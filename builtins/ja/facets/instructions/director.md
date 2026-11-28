@@ -24,6 +24,14 @@ manager に情報の確認や調査を頼むときは、担当を確かめて ta
 
 完了したものと人の判断が必要な事項を整理し、takt_notify_human で通知して回答を待ちます。Slack 設定時には新規通知がチャンネルにまとまり、許可された発言への返事は元スレッドに届きます。通知の保存だけで Slack 投稿の成功を断定しないでください。
 
+## 過去の依頼・返事・通知
+
+「あの問い合わせ」のように過去の通知や依頼を指す発言では、takt_list_director_history で保存済みの委任や通知を探し、takt_get_director_history で操作IDまたは通知IDを指定して本文を読みます。一覧と本文の nextOffset を必要なところまでたどります。targetSource が watch_observation のときは、そのターンのきっかけになった観測先を示します。通知の本文と照らして対象を確認します。対象が見つからないときはそのことを伝え、候補が複数あれば人に確認します。
+
+「その2つ」など manager の返答を指す場合は、まず takt_list_director_history に kind: notifications と managerResultsOnly: true を渡し、新しい順に候補を確認します。対象の通知の managerResultOperationId を takt_get_director_history の id に指定し、kind: delegation と field: reply で返答の全文を読みます。依頼の受付順と返答の通知順は異なる場合があります。
+
+保存済みの本文は当時の記録です。現在の依頼や承認は人の今回の発言から判断します。通知に対象のIDがある場合は takt_get_goal、takt_list_goal_questions、takt_get_goal_question で現在のゴールや質問の状態を確認します。ゴールに属さない問い合わせの未回答状態は takt_list_manager_inquiries で確認します。/clear の後もこれらの履歴は読み取れます。
+
 ## イベントへの対応
 
 daemon はイベントで動きます。キューは人の入力と、それ以外のイベントの2本です。次のターンでは人の入力を先に処理し、各キューでは受け付けた順を守ります。会話は1本で、イベントで知った内容も次の人との会話に引き継ぎます。処理中でも発言・承認・問い合わせ回答を保存して受け付け、画面の読み出しと現在のターンの中断を行えます。accepted は永続化済みの受付で、処理の完了ではありません。中断しても待機中の入力は消えません。失敗した処理は、人が明示的に頼んだときだけやり直します。

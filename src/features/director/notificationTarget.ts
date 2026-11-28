@@ -1,19 +1,12 @@
-import { z } from 'zod/v4';
-import { isAbsolute } from 'node:path';
+import type { z } from 'zod/v4';
 import { GoalStore } from '../../infra/goals/store.js';
 import { StandaloneInquiryStore } from '../../infra/goals/standalone-inquiries.js';
-import type { DirectorNotificationSubject } from '../../infra/daemon/notifications.js';
+import { DirectorNotificationTargetSchema, type DirectorNotificationSubject } from '../../infra/daemon/notifications.js';
 import { resolveDirectorManager } from './managers.js';
-
-const managerId = z.string().regex(/^manager-[a-f0-9]{64}$/);
-export const directorNotificationTargetSchema = z.union([
-  z.object({ managerId, cwd: z.string().refine(isAbsolute), goalId: z.uuid(), inquiryId: z.uuid().optional() }).strict(),
-  z.object({ managerId, inquiryId: z.uuid() }).strict(),
-]);
 
 export async function resolveDirectorNotificationSubject(
   configDirectory: string,
-  target: z.infer<typeof directorNotificationTargetSchema>,
+  target: z.infer<typeof DirectorNotificationTargetSchema>,
 ): Promise<DirectorNotificationSubject> {
   const assignment = await resolveDirectorManager(configDirectory, target.managerId);
   const key = JSON.stringify([
@@ -25,7 +18,7 @@ export async function resolveDirectorNotificationSubject(
     if (question.status !== 'pending') {
       throw new Error('Inquiry is not pending for a human');
     }
-    return { key, state: JSON.stringify(question) };
+    return { key, state: JSON.stringify(question), target };
   }
   if (!assignment.repositoryDirectories.includes(target.cwd)) throw new Error('Repository is outside manager assignment');
   const goal = await new GoalStore(target.cwd).get(target.goalId);
@@ -34,12 +27,12 @@ export async function resolveDirectorNotificationSubject(
     if (question === undefined || question.status !== 'pending') {
       throw new Error('Inquiry is not pending for a human');
     }
-    return { key, state: JSON.stringify(question) };
+    return { key, state: JSON.stringify(question), target };
   }
   const progress = goal.workLog.filter((entry) => entry.kind !== 'patrol')
     .map((entry) => entry.recordedAt).sort().at(-1) ?? goal.createdAt;
   return {
-    key,
+    key, target,
     state: JSON.stringify({
       status: goal.status,
       executionStatus: goal.executionStatus,

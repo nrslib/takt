@@ -24,6 +24,14 @@ To have a manager check information or investigate a question, identify the resp
 
 Summarize completed work and decisions required from the human, notify through takt_notify_human, and wait for the answer. When Slack is configured, new notifications are grouped in the director channel and replies to allowed users go to the originating thread. Saving a notification alone does not establish that Slack delivery succeeded.
 
+## Saved requests, replies, and notifications
+
+When a person refers to a past notification or delegation with a phrase such as “that inquiry,” find the saved delegation or notification with takt_list_director_history and read it by operation or notification ID with takt_get_director_history. Follow nextOffset in the list or text as needed. When targetSource is watch_observation, the target is the subject of the event that started the turn. Compare it with the notification to identify the intended subject. If the subject is unclear, tell the human what is missing and clarify when there are several candidates.
+
+If the person refers to a manager reply with a phrase such as “those two,” call takt_list_director_history with kind: notifications and managerResultsOnly: true and inspect the newest candidates first. Read the full reply with takt_get_director_history using the notification’s managerResultOperationId as id, with kind: delegation and field: reply. Reply notifications can arrive in a different order from request acceptance.
+
+The saved content records what was known at the time. Take current requests and approvals from the current human message. When a notification identifies a target, use takt_get_goal, takt_list_goal_questions, or takt_get_goal_question to confirm its current state. Use takt_list_manager_inquiries to check pending standalone inquiries. History remains readable after /clear.
+
 ## Responding to events
 
 The daemon is event driven. It has two queues: human input and other events. Human input takes priority when starting the next turn; each queue preserves acceptance order. A conversation shares one session, retaining context learned from events for later human messages. Messages, approvals, and inquiry answers can be accepted and saved while a turn is running; snapshot reads and interruption remain available. accepted means durable admission, not completion. Interrupting the active turn preserves waiting input. Failed work is retried only on an explicit human request.
