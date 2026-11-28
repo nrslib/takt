@@ -59,7 +59,7 @@ async function fixture() {
   const routing = new DaemonRouting('/unused');
   vi.spyOn(routing, 'display').mockResolvedValue({ kind: 'repository', repositoryDirectory: '/repository', repositoryDirectories: [] });
   const notices = new DaemonNotifications('/unused');
-  vi.spyOn(notices, 'iterate').mockImplementation(async function* () {});
+  vi.spyOn(notices, 'iterateHistory').mockImplementation(async function* () {});
   const events = new MemoryEventStore();
   const owner = new DaemonConversations(store, routing, notices, (id, output, version, signal) => service.deliver(id, output, version, signal), (error) => { throw error; }, events);
   const starts: TurnStart[] = [];
