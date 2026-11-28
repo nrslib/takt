@@ -1567,7 +1567,7 @@ it('keeps live manager results and their durable history through restart and cle
     await publishing.promise;
     accepted(await f.dispatcher.accept(input('何か結果は届いた？', director)));
     await executeHumanTurn(f, await f.runner.started(3));
-    expect(turnData(callProvider.mock.calls[0]![0])).toMatchObject({ text: '何か結果は届いた？' });
+    expect(turnData(callProvider.mock.calls[0]![0])).toEqual({ ...expected, text: '何か結果は届いた？' });
     expect(await history.readDirectorDelegation(operationId, manager.signal)).toMatchObject({ state: 'settling', request, reply });
     publish.resolve();
     await vi.waitFor(() => expect(outputs).toContainEqual({ kind: 'notice', id: `result-${operationId}`,
