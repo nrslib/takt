@@ -222,8 +222,9 @@ it.each(['approve_summary', 'dismiss_summary'] as const)('reflects TUI %s on the
 
 async function proposeObjective(f: Awaited<ReturnType<typeof fixture>>, objective: string) {
   const next = { ...summary, objective };
+  const replacesRevision = (await f.state()).pending?.revision;
   f.execute.mockImplementationOnce(async () => ({ message: '登録案を更新しました',
-    summary: { ...next, managerId: f.managerId, repositoryDirectory: f.repository }, sessionId: undefined, assignment: undefined }));
+    summary: { ...next, managerId: f.managerId, repositoryDirectory: f.repository, replacesRevision }, sessionId: undefined, assignment: undefined }));
   expect(await f.submit({ kind: 'message', text: 'この内容で登録案を作成して' })).toMatchObject({ kind: 'accepted' });
   await f.settled();
   expect((await f.state()).pending?.summary).toEqual(next);
@@ -317,7 +318,7 @@ it('updates the same Slack post to revision five, rejects both old buttons and d
   await propose(f);
   const oldButtons = buttons(f.client.postMessage.mock.calls[0]![2]);
   f.execute.mockImplementationOnce(async () => ({ message: '登録案を更新しました', summary: { ...summary, objective: '検索付き記事一覧',
-    managerId: f.managerId, repositoryDirectory: f.repository }, sessionId: undefined, assignment: undefined }));
+    managerId: f.managerId, repositoryDirectory: f.repository, replacesRevision: 4 }, sessionId: undefined, assignment: undefined }));
   expect(await f.submit({ kind: 'message', text: '検索も追加して' })).toMatchObject({ kind: 'accepted' });
   await f.settled();
   expect((await f.state()).pending).toMatchObject({ revision: 5, summary: { objective: '検索付き記事一覧' } });

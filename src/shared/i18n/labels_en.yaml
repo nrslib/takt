@@ -445,6 +445,8 @@ tui:
     exceededStart: "Saved stopping position: {start} (iteration {iteration})"
 
 director:
+  dismissProposal: "Dismiss proposal"
+  proposalHint: "The proposal stays pending when you send a separate request. To edit it, send the changes you want."
   slackGoalRegistered: "Goal registered: {id}"
   slackNotifications: "Director updates: completed work and decisions for the human"
   patrolFailed: "Director patrol failed"

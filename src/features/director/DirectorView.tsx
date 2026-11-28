@@ -215,7 +215,8 @@ export function DirectorView({ client, lang, onExit }: {
     <TranscriptView entries={entries} userMessageColors={FALLBACK_USER_MESSAGE_COLORS}
       startupNotice={getLabel('director.experimentalNotice', lang)} />
     {summary !== '' && <Text>{summary}</Text>}
-    {shownProposal != null && !modal && <ManagerSummaryDialog approve={approve} lang={lang} />}
+    {shownProposal != null && !modal && <ManagerSummaryDialog approve={approve} lang={lang}
+      dismissal={{ label: getLabel('director.dismissProposal', lang), hint: getLabel('director.proposalHint', lang) }} />}
     {selection.selection !== null && <ManagerSelectionDialog selection={selection.selection} lang={lang} />}
     {questionAnswer.answerTarget !== null && selection.selection === null && <ManagerAnswerDialog answerTarget={questionAnswer.answerTarget} bodyText={questionAnswer.bodyText} lang={lang} />}
     {snapshot.error !== null && <Text>{toDisplayText(snapshot.error)}</Text>}

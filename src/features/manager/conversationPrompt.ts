@@ -1,3 +1,4 @@
+import type { PendingSummary } from '../../infra/conversations/schema.js';
 import type { ManagerImageAttachmentReference } from '../../shared/types/image-attachments.js';
 import type { ManagerRuntimeAssignment } from './runtimeAssignmentSelection.js';
 import type { TurnEvent } from '../../core/daemon/events.js';
@@ -39,6 +40,7 @@ export function buildManagerSystemPrompt(input: ManagerSystemPromptInput): strin
 export function buildManagerTurnPrompt(input: {
   lang: 'ja' | 'en';
   event: TurnEvent & { unreadableGoalIds?: readonly string[] };
+  directorPendingProposal?: PendingSummary | null;
   question?: string;
   interruptedMessage?: string | null;
   imageAttachments?: readonly ManagerImageAttachmentReference[];
@@ -50,6 +52,7 @@ export function buildManagerTurnPrompt(input: {
     case 'human_command':
       if (event.command.kind !== 'message') throw new Error('Only message commands start model turns');
       body = JSON.stringify({ speaker: event.speaker, text: event.command.text,
+        ...(input.directorPendingProposal == null ? {} : { pendingProposal: input.directorPendingProposal }),
         ...(event.command.requestProposal === true ? { requestProposal: true } : {}),
       });
       break;

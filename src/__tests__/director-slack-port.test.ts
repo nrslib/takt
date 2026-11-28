@@ -275,7 +275,7 @@ it('posts a TUI-originated director proposal with both buttons without a Slack s
     const buttons = proposalButtons(blocks);
     expect(buttons.map((button) => button.action_id)).toEqual([SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS]);
     expect(buttons.map((button) => button.text.text)).toEqual([
-      getLabel('manager.slackGoalApprove', 'en'), getLabel('manager.slackGoalDismiss', 'en'),
+      getLabel('manager.slackGoalApprove', 'en'), getLabel('director.dismissProposal', 'en'),
     ]);
     for (const button of buttons) expect(JSON.parse(button.value!)).toEqual({ conversationId: id, revision: 4 });
     expect(input.submit).not.toHaveBeenCalled();

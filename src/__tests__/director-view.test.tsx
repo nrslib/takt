@@ -32,6 +32,7 @@ it('shows the director proposal contents and selected manager and submits one ex
       expect(frame).toContain(text);
     }
     expect(app.lastFrame()).toContain(getLabel('manager.summary.approve', 'en'));
+    expect(app.lastFrame()).toContain(getLabel('director.dismissProposal', 'en'));
   });
   expect(client.commands()).toEqual([]);
   app.stdin.write('\x1b[A');

@@ -6,6 +6,7 @@ import { getManagerOutputSchema, parseManagerResponse } from '../manager/turnRes
 
 const managerIdSchema = z.string().regex(/^manager-[a-f0-9]{64}$/);
 const repositorySchema = z.string().min(1).refine(isAbsolute);
+const replacesRevisionSchema = z.number().int().safe().nonnegative().nullish();
 const envelopeSchema = z.object({ message: z.string().min(1), summary: z.unknown() }).strict();
 
 interface OutputSchema {
@@ -14,6 +15,8 @@ interface OutputSchema {
   anyOf?: OutputSchema[];
   required?: string[];
   pattern?: string;
+  minimum?: number;
+  description?: string;
 }
 
 export function getDirectorOutputSchema(provider: ProviderType, eventTurn?: true): Record<string, unknown> {
@@ -24,7 +27,11 @@ export function getDirectorOutputSchema(provider: ProviderType, eventTurn?: true
   if (summary?.properties === undefined || summary.required === undefined) throw new Error('Missing goal summary output schema');
   summary.properties.managerId = { type: 'string', pattern: '^manager-[a-f0-9]{64}$' };
   summary.properties.repositoryDirectory = { type: 'string' };
-  summary.required = [...new Set([...summary.required, 'managerId', 'repositoryDirectory'])];
+  summary.properties.replacesRevision = {
+    anyOf: [{ type: 'integer', minimum: 0 }, { type: 'null' }],
+    description: 'Revision of the pending proposal the human asked to edit. Use null when creating a new proposal.',
+  };
+  summary.required = [...new Set([...summary.required, 'managerId', 'repositoryDirectory', 'replacesRevision'])];
   return schema;
 }
 
@@ -34,10 +41,12 @@ export function parseDirectorResponse(response: AgentResponse, provider: Provide
   const envelope = envelopeSchema.parse(raw);
   if (envelope.summary === null) return { ...parseManagerResponse({ ...response, structuredOutput: envelope }, provider), summary: null };
   const summary = z.record(z.string(), z.unknown()).parse(envelope.summary);
-  const { managerId, ...content } = summary;
+  const { managerId, replacesRevision, ...content } = summary;
+  const revision = replacesRevisionSchema.parse(replacesRevision);
   const selectedManager = managerIdSchema.parse(managerId);
   const parsed = parseManagerResponse({ ...response, structuredOutput: { ...envelope, summary: content } }, provider);
   if (parsed.summary === null) throw new Error('Missing director goal summary');
   return { ...parsed, summary: { ...parsed.summary, managerId: selectedManager,
-    repositoryDirectory: repositorySchema.parse(parsed.summary.repositoryDirectory) } };
+    repositoryDirectory: repositorySchema.parse(parsed.summary.repositoryDirectory),
+    ...(revision == null ? {} : { replacesRevision: revision }) } };
 }
