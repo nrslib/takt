@@ -269,6 +269,18 @@ it('exposes saved director delegations and notifications with complete text thro
     await notifications.save(notice, signal());
   }
 
+  const workspaceOperationId = randomUUID();
+  const workspaceResultId = managerResultNotificationId(workspaceOperationId);
+  const workspaceManager = conversationId({ kind: 'workspace', workspaceId: randomUUID() });
+  const workspaceReply = `${workspaceManager} (${workspaceOperationId}): ${'問い合わせへの回答を受け取りました。\n'.repeat(350)}`;
+  const legacyKey = createHash('sha256').update(workspaceResultId).digest('hex');
+  const legacyPath = join(directory, 'director-notifications', `${legacyKey}.json`);
+  writeFileSync(legacyPath, JSON.stringify({
+    id: workspaceResultId, message: workspaceReply, clearOperationId: null,
+  }), { mode: 0o600 });
+  const workspaceSavedAt = new Date(Date.UTC(2026, 10, 3, 0, 0, 2));
+  await utimes(legacyPath, workspaceSavedAt, workspaceSavedAt);
+
   const { client } = await connectMcp();
   const getName = 'takt_get_director_history';
   const tools = (await client.listTools()).tools;
@@ -289,22 +301,24 @@ it('exposes saved director delegations and notifications with complete text thro
     delegations: [{ operationId: delegated.operationId }, { operationId: later.operationId }],
   });
   expect(await call(listName, { kind: 'notifications', managerResultsOnly: true })).toMatchObject({
-    totalCount: 2,
+    totalCount: 3,
     notifications: [
+      { id: workspaceResultId, managerResultOperationId: workspaceOperationId },
       { id: resultId, managerResultOperationId: delegated.operationId },
       { id: earlierResultId, managerResultOperationId: later.operationId },
     ],
   });
   const first = await call(listName, { kind: 'notifications', limit: 1 });
   const rest = await call(listName, { kind: 'notifications', offset: first.nextOffset });
-  expect(first).toMatchObject({ totalCount: 4, nextOffset: 1 });
-  expect(rest).toMatchObject({ totalCount: 4, nextOffset: null });
+  expect(first).toMatchObject({ totalCount: 5, nextOffset: 1 });
+  expect(rest).toMatchObject({ totalCount: 5, nextOffset: null });
   expect([...(first.notifications as Array<{ id: string }>), ...(rest.notifications as Array<{ id: string }>)]
-    .map(({ id }) => id).sort()).toEqual([resultId, earlierResultId, oldNotice.id, newNotice.id].sort());
+    .map(({ id }) => id).sort()).toEqual([workspaceResultId, resultId, earlierResultId, oldNotice.id, newNotice.id].sort());
   for (const [args, expected] of [
     [{ kind: 'delegation', id: delegated.operationId, field: 'request' }, request],
     [{ kind: 'delegation', id: delegated.operationId, field: 'reply' }, reply],
     [{ kind: 'notification', id: resultId }, reply],
+    [{ kind: 'notification', id: workspaceResultId }, workspaceReply],
   ] as const) {
     let offset: number | null = 0;
     let content = '';
@@ -324,6 +338,7 @@ it('exposes saved director delegations and notifications with complete text thro
   });
   expect((await client.callTool({ name: getName, arguments: { kind: 'notification', id: unrelated.id } })).isError).toBe(true);
   expect((await client.callTool({ name: getName, arguments: { kind: 'delegation', id: observed.operationId } })).isError).toBe(true);
+  expect((await client.callTool({ name: getName, arguments: { kind: 'delegation', id: workspaceOperationId } })).isError).toBe(true);
 });
 
 it('lists all repository and workspace managers and reuses the existing paged goal and inquiry readers', async () => {

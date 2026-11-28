@@ -125,7 +125,7 @@ export function createDirectorMcpServer(configDirectory: string, actions: Direct
     return jsonResult(await actions.tellManager(value.managerId, value.text, value.origin));
   }));
   server.registerTool('takt_list_director_history', {
-    description: 'List previous requests sent to managers by this director, in acceptance order, or saved director notifications in newest-first order. Set managerResultsOnly for manager result notifications and use managerResultOperationId to read the saved delegation reply. Use offset, limit and nextOffset to page through every entry. Previews can be incomplete. Use takt_get_director_history with a delegation operationId or notification id for full text. These are historical records; check current goal and question state separately.',
+    description: 'List previous requests sent to managers by this director, in acceptance order, or saved director notifications in newest-first order, ordered by ID when saved at the same time. Set managerResultsOnly for manager result notifications. Read the full result with takt_get_director_history using kind notification and the notification id. managerResultOperationId is for correlation and can refer to a turn without a delegation record. Use offset, limit and nextOffset to page through every entry. Previews can be incomplete. Use takt_get_director_history with a delegation operationId or notification id for full text. These are historical records; check current goal and question state separately.',
     inputSchema: listDirectorHistorySchema,
   }, guarded((input: z.infer<typeof listDirectorHistorySchema>, active) => history.list(input, active)));
   server.registerTool('takt_get_director_history', {
