@@ -64,7 +64,13 @@ async function startWorker(args: readonly string[], environmentToken?: string): 
   });
   const entry: { child: ChildProcess; owned: OwnedProcess | undefined } = { child, owned: undefined };
   started.push(entry);
-  entry.owned = await captureOwnedChild(child);
+  try {
+    entry.owned = await captureOwnedChild(child);
+  } catch (error) {
+    child.kill('SIGKILL');
+    await exited.catch(() => undefined);
+    throw error;
+  }
   return { child, stdout: () => stdout, stderr: () => stderr, exited };
 }
 
