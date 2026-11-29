@@ -301,9 +301,10 @@ export class DaemonConversations implements ConversationOwner {
         for await (const item of directorInquiryProjection(this.routing, this.displayFiles)) items.push(item);
       }
     } catch (error) { projectionError = error; }
-    for await (const notice of this.notifications.iterate()) {
+    for await (const notice of this.notifications.iterateHistory()) {
       if ((notice.conversationId ?? conversationId({ kind: 'daemon' })) === id) {
-        items.push({ kind: 'display_event', event: { id: notice.id, message: notice.message } });
+        items.push({ kind: 'display_event', event: { id: notice.id, message: notice.message },
+          ...(current.state.assignment.kind === 'daemon' ? { directorNotificationRecordedAt: notice.recordedAt } : {}) });
       }
     }
     if (withTools) {

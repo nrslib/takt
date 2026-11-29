@@ -34,6 +34,23 @@ async function fixture(kind: 'repository' | 'daemon' = 'repository') {
     command: { kind: 'message', text } });
   return { port, ingress, loadSnapshot, selected, opened, submit, delivery };
 }
+it('preserves the notification time in the director TUI snapshot without altering diagnostics', async () => {
+  const f = await fixture('daemon');
+  const snapshot = await f.ingress.snapshot(f.selected.conversationId);
+  const notice = { kind: 'display_event', directorNotificationRecordedAt: '2026-10-01T00:00:00Z', event: { id: 'notice', message: 'Saved' } } as const;
+  const diagnostic = { kind: 'display_event', event: { id: 'diagnostic', message: 'Cannot read assignment' } } as const;
+  f.loadSnapshot.mockImplementation(async () => ({ ...snapshot, items: (async function* () {
+    yield { ...notice, recordedAt: '2026-10-01T00:00:00Z' };
+    yield diagnostic;
+  })() }));
+  try {
+    const read = await f.port.snapshot(f.opened.attachmentId);
+    const items = [];
+    for await (const item of read.items) items.push(item);
+    expect(items).toEqual([notice, diagnostic]);
+  } finally { f.port.close(); }
+});
+
 it('admits a director TUI question answer as an inquiry answer', async () => {
   const f = await fixture('daemon');
   const command = { kind: 'answer_question' as const, questionId: '11111111-1111-4111-8111-111111111111',
