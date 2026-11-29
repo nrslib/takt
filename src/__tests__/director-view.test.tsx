@@ -2,7 +2,7 @@ import { createElement } from 'react';
 import { cleanup, render } from 'ink-testing-library';
 import { afterEach, expect, it, vi } from 'vitest';
 import { DirectorView } from '../features/director/DirectorView.js';
-import { ManagerClientDouble } from './helpers/manager-tui-fixtures.js';
+import { DOWN, ManagerClientDouble } from './helpers/manager-tui-fixtures.js';
 import { getLabel } from '../shared/i18n/index.js';
 import { measureWidth } from '../shared/utils/grapheme.js';
 import { stripAnsi } from '../shared/utils/text.js';
@@ -172,6 +172,11 @@ it('closes a displayed inquiry after delegation and shows the same inquiry again
 });
 it('lets the operator answer inquiries from repositories read successfully in an incomplete snapshot', async () => {
   const item = humanInquiry();
+  const added: typeof item = { kind: 'inquiry', inquiry: {
+    target: { goalId: randomUUID(), repositoryDirectory: '/another' },
+    objective: 'Import goal',
+    question: { ...item.inquiry.question, id: randomUUID(), body: 'Which import format?' },
+  } };
   const client = new ManagerClientDouble({ readStatus: 'incomplete', items: [item] });
   const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit: vi.fn() }));
   await vi.waitFor(() => {
@@ -180,16 +185,21 @@ it('lets the operator answer inquiries from repositories read successfully in an
   });
   app.stdin.write('\x12');
   await vi.waitFor(() => expect(app.lastFrame()).toContain('Export goal'));
+  client.change({ items: [item, added] });
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(added.inquiry.objective));
+  app.stdin.write(DOWN);
   app.stdin.write('\r');
-  await vi.waitFor(() => expect(app.lastFrame()).toContain(item.inquiry.question.body));
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(added.inquiry.question.body));
   app.stdin.write('\r');
   await vi.waitFor(() => expect(client.commands()).toEqual([{
-    kind: 'answer_question', target: item.inquiry.target, questionId: item.inquiry.question.id, answer: { text: 'CSV' },
+    kind: 'answer_question', target: added.inquiry.target, questionId: added.inquiry.question.id, answer: { text: 'CSV' },
   }]));
 });
 
 it('keeps a drafted director answer while the saved inquiry snapshot is incomplete', async () => {
   const item = humanInquiry();
+  delete item.inquiry.question.options;
+  const draft = 'Use JSON with UTF-8';
   const client = new ManagerClientDouble({ items: [item] });
   const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit: vi.fn() }));
   const count = getLabel('director.pendingQuestions', 'en', { count: '1' });
@@ -198,16 +208,20 @@ it('keeps a drafted director answer while the saved inquiry snapshot is incomple
   await vi.waitFor(() => expect(app.lastFrame()).toContain('Export goal'));
   app.stdin.write('\r');
   await vi.waitFor(() => expect(app.lastFrame()).toContain(item.inquiry.question.body));
+  app.stdin.write(draft);
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(draft));
   client.change({ readStatus: 'incomplete', items: [] });
   await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('manager.conversation.incomplete', 'en')));
   expect(app.lastFrame()).toContain(item.inquiry.question.body);
+  expect(app.lastFrame()).toContain(draft);
   expect(app.lastFrame()).not.toContain(count);
   expect(client.commands()).toEqual([]);
   client.change({ readStatus: 'complete', items: [item] });
   await vi.waitFor(() => expect(app.lastFrame()).toContain(count));
+  expect(app.lastFrame()).toContain(draft);
   app.stdin.write('\r');
   await vi.waitFor(() => expect(client.commands()).toEqual([{
-    kind: 'answer_question', target: item.inquiry.target, questionId: item.inquiry.question.id, answer: { text: 'CSV' },
+    kind: 'answer_question', target: item.inquiry.target, questionId: item.inquiry.question.id, answer: { text: draft },
   }]));
 });
 

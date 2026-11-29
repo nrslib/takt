@@ -82,8 +82,8 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
   };
   const edit = (next: typeof editor): void => { editorRef.current = next; setEditor(next); };
   useEffect(() => {
-    if (!currentSnapshot) return;
     selection.refresh({ questions, goals: [] });
+    if (!currentSnapshot) return;
     const target = questionAnswer.answerTarget?.pending;
     if (target !== undefined && !questions.some((entry) => entry.question.id === target.question.id
       && entry.goalId === target.goalId && entry.goalId !== null && target.goalId !== null
