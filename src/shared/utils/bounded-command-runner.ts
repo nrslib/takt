@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import { forceTerminateWindowsProcess } from './spawn.js';
 import { truncateUtf8 } from './utf8.js';
 
@@ -29,6 +29,7 @@ export interface BoundedCommandResult {
 
 export function runBoundedCommand(options: {
   command: string;
+  args?: string[];
   cwd: string;
   timeoutMs: number;
   env: NodeJS.ProcessEnv;
@@ -43,13 +44,16 @@ export function runBoundedCommand(options: {
       resolve(result);
       return;
     }
-    const child = spawn(options.command, {
+    const spawnOptions: SpawnOptions = {
       cwd: options.cwd,
-      shell: true,
+      shell: options.args === undefined,
       detached: process.platform !== 'win32',
       stdio: ['ignore', 'pipe', 'pipe'],
       env: options.env,
-    });
+    };
+    const child: ChildProcess = options.args === undefined
+      ? spawn(options.command, spawnOptions)
+      : spawn(options.command, options.args, spawnOptions);
     let outputBytes = 0;
     let settled = false;
     let terminating = false;

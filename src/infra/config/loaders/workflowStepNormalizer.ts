@@ -24,6 +24,11 @@ import {
 import type { CompanionSelection } from '../../../core/models/companion-types.js';
 import { applyQualityGateOverrides } from './qualityGateOverrides.js';
 import {
+  applyMachineCheckOverrides,
+  rejectUnsupportedMachineCheckStepOverrides,
+} from './machineCheckOverrides.js';
+import type { MachineCheckRegistry } from './machineCheckDefinitionLoader.js';
+import {
   type FacetResolutionContext,
   type WorkflowSections,
   extractPersonaDisplayName,
@@ -43,7 +48,7 @@ import { resolveCapabilitySets } from './capabilitySetResolver.js';
 import { resolveWorkflowMcpReferences } from './workflowMcpReferenceResolver.js';
 import type { McpServerConfig } from '../../../core/models/index.js';
 import { isWorkflowParamReference } from './workflowCallableParamRef.js';
-import { normalizeQualityGates } from '../configNormalizers.js';
+import { normalizeMachineChecks, normalizeQualityGates } from '../configNormalizers.js';
 import { withWorkflowConfigErrorPath as withWorkflowStepErrorPath } from '../../../core/workflow/workflow-config-error.js';
 
 function normalizeCompletionRetry(
@@ -96,6 +101,7 @@ type RawSelectorGuidance = NonNullable<NonNullable<RawStep['dynamic_facets']>['s
 export interface WorkflowLevelDefinitions {
   capabilityOptions?: StepProviderOptions;
   mcpServers?: Record<string, McpServerConfig>;
+  machineCheckRegistry?: MachineCheckRegistry;
 }
 
 function normalizeWorkflowCallArgs(
@@ -392,6 +398,14 @@ export function normalizeStepFromRaw(
   );
   validateWorkflowMcpServers(step.name, resolvedMcpServers, stepPath, workflowMcpServersPolicy);
 
+  if (isWorkflowCallStep || isSystemStep) {
+    rejectUnsupportedMachineCheckStepOverrides({
+      stepName: step.name,
+      projectOverrides,
+      globalOverrides,
+    });
+  }
+
   if (isWorkflowCallStep) {
     if (isWorkflowParamReference(step.call)) {
       throw withWorkflowStepErrorPath(
@@ -445,6 +459,21 @@ export function normalizeStepFromRaw(
     globalOverrides,
     step.parallel === undefined && step.arpeggio === undefined,
   ));
+  const machineChecks = normalizeStepField(stepPath, ['machine_checks'], () => {
+    const resolved = applyMachineCheckOverrides({
+      stepName: step.name,
+      workflowChecks: normalizeMachineChecks(step.machine_checks),
+      edit: step.edit,
+      inheritCommonChecks: step.parallel === undefined && step.arpeggio === undefined,
+      projectOverrides,
+      globalOverrides,
+      registry: workflowDefinitions?.machineCheckRegistry,
+    });
+    if (resolved !== undefined && resolved.length > 0 && (step.parallel !== undefined || step.arpeggio !== undefined)) {
+      throw new Error('machine_checks is not supported on parallel parent or arpeggio steps');
+    }
+    return resolved;
+  });
 
   // A step's own `capabilities:` replaces the workflow default rather than merging. Capability
   // options remain a separate layer from runtime profile options and never become a direct
@@ -516,6 +545,7 @@ export function normalizeStepFromRaw(
       ))
       : undefined,
     qualityGates,
+    machineChecks,
     passPreviousResponse: step.pass_previous_response ?? true,
     policyContents,
     knowledgeContents,

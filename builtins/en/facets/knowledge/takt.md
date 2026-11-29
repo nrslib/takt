@@ -8,7 +8,7 @@ TAKT does not defend in code against AI agents following instructions that the c
 
 ## Synchronizing Project Configuration into Worktrees
 
-Some TAKT worktree creation paths synchronize project-local settings and runtime assets from `.takt/`; reuse also synchronizes them under certain conditions. The synchronized resources are `config.yaml`, `workflows`, `facets`, `steps`, and `quality-gates`, excluding generated `quality-gates/logs`. If synchronized content differs from the checked-out branch, it can appear as a worktree diff before the task makes any edits.
+Some TAKT worktree creation paths synchronize project-local settings and runtime assets from `.takt/`; reuse also synchronizes them under certain conditions. The synchronized resources are `config.yaml`, `workflows`, `facets`, `steps`, `quality-gates`, and `checks`, excluding generated `quality-gates/logs`. If synchronized content differs from the checked-out branch, it can appear as a worktree diff before the task makes any edits.
 
 ## Core Structure
 
@@ -36,6 +36,8 @@ Normal steps execute in up to 3 phases. Sessions persist across phases.
 | Phase 1 | Main work | Step's allowed_tools | Always |
 | Phase 2 | Report output | Read-only tools | When output_contracts defined |
 | Phase 3 | Status judgment | None (judgment only) | When tag-based rules exist |
+
+Legacy `run_at: before_report` command gates and external `machine_checks` run after Phase 1 and before Phases 2/3. A required machine check FAIL retries the same step up to the binding's `max_attempts`; `on_exhausted: abort` (the default) or ERROR stops without AI judgment, while `on_exhausted: continue` preserves unresolved FAIL and all attempts for Phase 2 and later reviewers. Advisory checks continue without retry and pass distinct evidence for every status. Attempt artifacts and the all-attempt summary live under `.takt/runs/<run>/machine-checks/`; missing reviewer results are NOT RUN, not PASS.
 
 ## Rule Evaluation
 

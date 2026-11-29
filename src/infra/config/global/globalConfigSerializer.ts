@@ -187,6 +187,11 @@ export function serializeGlobalConfig(config: GlobalConfig): Record<string, unkn
       custom_scripts: config.workflowCommandGates.customScripts,
     };
   }
+  if (config.workflowMachineChecks) {
+    raw.workflow_machine_checks = {
+      custom_scripts: config.workflowMachineChecks.customScripts,
+    };
+  }
   if (config.workflowSystemCommands) {
     raw.workflow_system_commands = {
       custom_scripts: config.workflowSystemCommands.customScripts,

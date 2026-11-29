@@ -109,6 +109,8 @@ section map は任意です。facet は bare name で直接参照できます（
 
 `policy` と `knowledge` は、`$param` 展開後、さらに `include` / `extends` を展開した後の内容が同じファセットについて、最初の指定だけを残し、出現順を保ちます。参照名やパス、ファイル・インライン定義の違いにかかわらず、展開後の内容が同じなら1回だけ組み込みます。同じ実パスを参照していても、参照元の層によって `include` / `extends` の解決結果が異なる場合は両方を保持します。`instruction` の繰り返しと、ファセット内部の `{{include:...}}` の繰り返しは保持します。
 
+policy section では、常に残すルール本文とは別に、独立した1行の `{{machine_check:<namespace>/<name>}}` で検査を関連付けられます。directive は定義 registry で ID を検証し、日英の固定レビュー手順へ展開します。未知 ID と散文中の directive は facet 解決エラーです。required PASS の同一構文だけ重複指摘を避け、対象外構文、NOT RUN、NOT_APPLICABLE、UNKNOWN、advisory FAIL/ERROR、exhausted 後の continue で未解消の FAIL は通常レビューします。実際の構造化結果は facet へ埋め込まず、Phase 1 / Phase 2 instruction の `Machine check results` に result/log/summary への参照とともに渡します。inline の例示と policy 以外の疑似 directive は文字列のまま保持します。
+
 ### ワークフロー横断ルール（`all_steps.rules`）
 
 すべての agent step に適用するルールは `all_steps.rules` に宣言します。各要素はルール参照文字列、または `ref` と任意の `position: before_instruction` を持つ object です。`position` を省略すると自動実行ルールの後に配置され、`before_instruction` は step の `Instructions` セクション直前に配置されます。
@@ -194,7 +196,7 @@ steps:
           - condition: needs_fix
 ```
 
-呼び出し側のフィールドが fragment を上書きします。object は deep merge、`parallel` などの配列は呼び出し側の配列全体で置換します。ただし、呼び出し側の rule tree は参照解決時にルーティングだけを上書きするもので、fragment に定義された parallel 構造は置換しません。名前は呼び出し側の `name`、fragment の `name`、`uses` の末尾名の順に決まります。YAML key の記述順は runtime の動作に影響しませんが、例では可読性のため `name`、`uses`、その他の field、`rules` の順に記述します。
+呼び出し側のフィールドが fragment を上書きします。object は deep merge、`parallel` などの配列は呼び出し側の配列全体で置換します。例外として `machine_checks` は fragment 側の後に呼び出し側を連結する additive merge です。呼び出し側の rule tree は参照解決時にルーティングだけを上書きするもので、fragment に定義された parallel 構造は置換しません。名前は呼び出し側の `name`、fragment の `name`、`uses` の末尾名の順に決まります。YAML key の記述順は runtime の動作に影響しませんが、例では可読性のため `name`、`uses`、その他の field、`rules` の順に記述します。
 
 fragment から別 fragment を参照できますが、循環参照は設定エラーです。bare name は project、global、選択言語の builtin `steps/` を順に検索し、package workflow では package-local `steps/` が最優先です。各候補層では `.yaml` を `.yml` より先に最初の一致として採用し、nested bare 参照は親 fragment の解決元以降の候補層を検索します。
 
@@ -204,13 +206,58 @@ workflow 全体で nested 展開は64段、参照は512個までで、各 fragme
 
 `session_key` は通常の agent step と parallel sub-step で指定できます。system step、workflow-call step、loop-monitor judge、parallel parent step は再開可能な agent session を持たないため指定できません。同じ persona を使う複数の agent step のセッションを分離したい場合、または別の agent step で意図的に同じセッションを共有したい場合に使います。実行時の有効キーは `session_key` と解決済み provider を JSON 配列で表します。例えば `["shared-coder","claude-sdk"]` です。別名 `claude` も同じ SDK キーを使います。`session_key` を省略した場合は persona キー、persona が無い場合は step 名が使われます。空文字列と空白のみの値は workflow 検証で拒否されます。
 
-`quality_gates` の文字列は従来どおり agent step の AI への完了条件としてプロンプトに含まれます。`type: command` の gate は agent step 完了後に worktree 内で実行され、終了コード `0` の場合のみ成功します。workflow YAML の command gate を使うには config 側で `workflow_command_gates.custom_scripts: true` を有効にする必要があります。失敗時は command のメタデータ、cwd、終了コードまたは timeout / output limit 情報、非公開 output log path が同じ agent step の差し戻し入力に含まれます。サニタイズ済み stdout / stderr はローカルの非公開ログだけに保存され、agent feedback には挿入されません。`system` と `workflow_call` step では `quality_gates` を指定できません。
+`quality_gates` の文字列は従来どおり agent step の AI への完了条件としてプロンプトに含まれ、機械検査ではありません。`type: command` の gate は後方互換のために残す legacy な機械検査で、agent step 完了後に worktree 内で実行され、終了コード `0` の場合のみ成功します。新しい機械検査には `machine_checks` を使ってください。workflow YAML の command gate を使うには config 側で `workflow_command_gates.custom_scripts: true` を有効にする必要があります。失敗時は command のメタデータ、cwd、終了コードまたは timeout / output limit 情報、非公開 output log path が同じ agent step の差し戻し入力に含まれます。サニタイズ済み stdout / stderr はローカルの非公開ログだけに保存され、agent feedback には挿入されません。`system` と `workflow_call` step では `quality_gates` を指定できません。
 
 `run_at: before_report` を指定すると、作業フェーズ（Phase 1）の完了後、レポート生成と判定の前にコマンドを実行します。失敗時はレポートを生成せず、終了コードなどの診断情報と利用可能なログの参照を同じステップの次の作業に渡します。成功時は今回の実行記録を保存し、レポート生成の入力に含めます。並列ステップでは各サブステップに指定してください。並列の親ステップと arpeggio ステップでは指定できません。共通設定の `workflow_overrides.quality_gates` に置いた報告前ゲートは、並列の子などの対応するエージェントステップだけが継承します。
 
 Phase 1 では TAKT が担当する完了確認を AI に案内します。ゲートが直接実行するのは `command` です。`run_at: before_report` のゲートでは、ラッパーの内部などで同じ完了確認を行うコマンドを任意の `covers` に指定できます。各項目には空白以外の文字が必要です。AI は `command` または `covers` のコマンドと実行ディレクトリの両方が一致する完了確認を TAKT に任せます。プロンプトには `cwd` をワークツリーのルートからの相対パスで表示します。`cwd` を省略すると `.`（ルート）になります。ラッパーが別のディレクトリを検証する場合は、ゲートの `cwd` を起点に対象を特定できるコマンドを `covers` に指定します。たとえば、ルートから `packages/api` を検証するには `npm --prefix packages/api test` を指定します。AI はほかの必須の検証を実施します。`guidance` に書いたコマンドにはこの扱いを適用しません。作業中に必要な対象テストや失敗の再現は実行できます。
 
 任意の `guidance` は空白以外の文字を含む補足です。事前案内に含まれ、失敗時は該当ゲートの診断とともに渡されます。`covers` と `guidance` の波括弧は文字として扱います。同じゲートが重複した場合は一度だけ実行します。`covers` と `guidance` は項目ごとに、グローバル設定、プロジェクト設定、workflow YAML の順で最初に指定された値を使います。`covers` の一覧を結合することはなく、空の一覧を明示すると追加の対象コマンドはありません。
+
+### 外部定義の機械検査（`machine_checks`）
+
+新しい決定論的検査には `machine_checks` を使います。通常 agent step、Team Leader step、parallel agent sub-step で指定できます。parallel 親、arpeggio、system、workflow-call step では拒否されます。
+
+```yaml
+machine_checks:
+  - uses: ai-antipattern/redundant-optional-call
+    enforcement: required       # required | advisory。省略時は定義の default を継承
+    max_attempts: 3             # 初回を含む上限。省略時は定義の default を継承
+    on_exhausted: abort         # abort | continue。省略時は定義の default（abort）を継承
+```
+
+`uses` は、同梱の `builtins/checks/`、global `~/.takt/checks/`、project `.takt/checks/` 配下を再帰的に読んだ定義から同じ形式で ID を解決します。ID は namespace 付きの小文字名で、`<namespace>/<name>.yaml` の path と一致している必要があります。`.yaml` / `.yml` だけを定義として読み、script を定義と誤認しません。未知 ID、path と name の不一致、全 override 適用後の重複、無効な条件、symlink による外部参照、任意の source 間の同名定義は workflow 読み込みエラーになり、global や project が別の定義を黙って上書きすることはありません。step fragment にも `machine_checks` を書け、参照と command 許可は fragment 展開後に検証されます。
+
+外部 YAML は strict schema です。
+
+```yaml
+name: project/existing-script
+executor:
+  type: command               # command、または builtin + check: redundant_optional_call
+  command: ./.takt/quality-gates/check.sh
+  cwd: .                      # 任意。repository root 相対で、root 内に限定
+  timeout_ms: 300000           # 任意
+applicability:
+  changed_files:
+    any: ['**/*.ts', '**/*.tsx']
+  project_files:
+    any: [package.json]
+  tools:
+    all: [node]
+defaults:
+  scope: task_diff
+  enforcement: required
+  max_attempts: 3
+  on_exhausted: abort
+```
+
+`applicability` と `defaults` は必須で、無条件なら `applicability: {}` と書きます。指定した条件群は AND です。`changed_files.any` は task diff、`project_files.any` は repository 相対ファイルに対する glob、`tools.all` は `PATH` 上の実行可能ファイルの全件条件です。条件を満たさない場合は executor を実行せず NOT_APPLICABLE を記録します。対象なのに tool が不足する場合は ERROR です。
+
+`scope: task_diff` は TAKT の task review scope を再利用し、コミット済み・staged・unstaged・untracked を含みます。削除済み path は applicability の照合には残りますが、ソースとしては読みません。command は `TAKT_MACHINE_CHECK_REPOSITORY_ROOT` と private JSON 入力パス `TAKT_MACHINE_CHECK_INPUT` を受け取ります。入力には `scope`、`repository_root`、`changed_files` が含まれます。既存 script の出力形式を変える必要はなく、終了コード `0` は PASS、通常の非 0 は FAIL です。起動失敗、timeout、中断、出力上限超過は ERROR です。
+
+required は PASS または NOT_APPLICABLE で継続します。FAIL は finding と正確な result/stdout/stderr path を同じ編集 step へ戻します。既定の `on_exhausted: abort` では、`max_attempts` 回目の FAIL 後にレポート生成・rule 判定・loop monitor・AI レビューを行わず ABORT します。最終 `workflow:abort` は専用の `machine_check` kind を使い、check ID・試行回数・成果物参照を含む最終証跡を構造化して保持するため、通常の agent `step_error` と区別できます。同じ kind と sanitize 済み証跡を execution state・terminal payload・`.takt/runs/<run>/meta.json` の `failure` に保持し、再読み込み時にも検証します。`on_exhausted: continue` の場合は、status FAIL、`exhausted: true`、全試行の証跡を保持したまま Phase 2 と後続 reviewer へ進みます。PASS に偽装せず、最初から差し戻さない advisory とも区別します。証跡保存失敗を含む required の ERROR は即 ABORT です。advisory は再試行も transition 阻止もせず、PASS / FAIL / NOT_APPLICABLE / ERROR を区別して記録し、レポート生成へ渡します。advisory binding や advisory の外部定義 default に再試行設定を書いた場合は、黙って無視せず読み込みエラーにします。scope 解決後の各試行は機密情報を sanitize した private な `input.json`、`stdout.log`、`stderr.log`、`result.json` を `.takt/runs/<run>/machine-checks/steps/<step>/<namespace>/<name>/attempts/<NNN>/` に保存し、再入場や parallel 実行で上書きしません。scope・保存失敗は ERROR として記録し、保存できなかった成果物への参照は省略します。既に書かれた result は ERROR へ更新するか、現在の証跡から参照を外します。`result.json` には check ID、status、enforcement、attempt/max_attempts、exhausted、continue 状態、開始・終了時刻、finding、executor、cwd、終了コード/ERROR 詳細、成果物への相対参照を持たせます。`.takt/runs/<run>/machine-checks/summary.json` から全状態・全試行を辿れ、同じ情報を Phase 2 と後続 reviewer instruction で共有します。reviewer の JSON は現在の入場系列だけの `current_results`（全試行と `latest_result` を含む）と `previous_results` に分かれ、現在の結果がない check は PASS ではなく明示的に NOT_RUN です。
+
+global / project の command executor には `workflow_machine_checks.custom_scripts: true` も必要です。[設定](configuration.ja.md)を参照してください。legacy の `workflow_command_gates.custom_scripts` とは独立しています。`command` は実行ファイルと quote 可能な引数であり、任意の shell program ではありません。shell 演算子や expansion は解釈しません。裸の実行ファイル名は `PATH` から解決します。パス形式の実行ファイルと `cwd` は定義ファイルの場所ではなく、実行時の ProjectRoot（実際の worktree）を基準に解決するため、既存の `./scripts/takt/check.sh` や `./.takt/quality-gates/check.sh` をそのまま使えます。実行対象は実行権限のある通常ファイルが必要です。traversal・絶対パス・symlink が ProjectRoot 外を指す場合は拒否し、実体が ProjectRoot 内に留まる symlink は許可します。不存在・非実行可能な script は起動前に ERROR とし、起動後に script が意図的に返す 126 / 127 は FAIL のままです。定義は各 source ディレクトリに置き、実行成果物は `.takt/runs/<run>/machine-checks/` に分離します。
 
 ## 利用可能な変数
 
@@ -766,7 +813,7 @@ step が別の workflow を名前で呼び出します。子 workflow は同じ 
 
 `workflow_call` の rules に書けるのは `COMPLETE`、`ABORT`、または子が宣言する semantic return label だけです。子 workflow は `subworkflow.returns` にラベルを列挙し（例: `returns: [approved, needs_fix]`、予約結果の `COMPLETE` / `ABORT` は列挙できません）、子 step の rule は `next:` の代わりに `return:` でラベルを返してサブワークフローを終了します。親の rules は上の例の `approved` / `needs_fix` のように、そのラベルでルーティングします。
 
-子 workflow が反復上限、`ABORT` への遷移、`blocked`、実行エラーなどで停止し、親に一致する `ABORT` rule がない場合は、子の停止理由と失敗元 step を保持して親も停止します。反復上限などの停止理由は `rule_no_match` に置き換わりません。一致する `ABORT` rule があれば、その明示的な分岐に従います。一方、中断は親自身への中断として処理され、停止種別は `interrupt` のまま、記録される step は親の実行中の step になります。中断は `ABORT` rule より優先されます。`uses:` で展開された `workflow_call` や parallel 内の呼び出しにも同じ扱いが適用されます。
+子 workflow が反復上限、`ABORT` への遷移、`blocked`、実行エラーなどで停止し、親に一致する `ABORT` rule がない場合は、子の停止理由と失敗元 step を保持して親も停止します。反復上限などの停止理由は `rule_no_match` に置き換わりません。その他の子の失敗では、一致する `ABORT` rule があれば、その明示的な分岐に従います。required machine check の ABORT は例外で、親の rule を評価する前に `machine_check` kind と最終の構造化証跡を必ず親へ伝播します。一方、中断は親自身への中断として処理され、停止種別は `interrupt` のまま、記録される step は親の実行中の step になります。中断は `ABORT` rule より優先されます。`uses:` で展開された `workflow_call` や parallel 内の呼び出しにも同じ扱いが適用されます。
 
 `workflow_call` step では provider、model、provider options、routing の override は指定できません。子 workflow は親で解決済みの runtime コンテキストを継承します。provider target、profile、options、routing は `runtime.yaml` で設定してください。
 
@@ -787,7 +834,7 @@ step が別の workflow を名前で呼び出します。子 workflow は同じ 
 
 ### System Step
 
-system step は TAKT エンジン自身が実行する step で、agent は起動しません。`kind: system`（または短縮形の `mode: system`。両方の宣言は設定エラー）で宣言します。system step には `persona`、`instruction`、`provider`、`structured_output`、`output_contracts`、`quality_gates` などの agent 用フィールドを宣言できません。完全なスキーマは `src/core/models/workflow-system-schemas.ts` を参照してください。builtin の `auto-improvement-loop` workflow（`builtins/ja/workflows/auto-improvement-loop.yaml`）が参考実装で、system step と planner agent step だけで PR 対応・Issue 駆動計画・新規改善計画の間をルーティングします。
+system step は TAKT エンジン自身が実行する step で、agent は起動しません。`kind: system`（または短縮形の `mode: system`。両方の宣言は設定エラー）で宣言します。system step には `persona`、`instruction`、`provider`、`structured_output`、`output_contracts`、`quality_gates`、`machine_checks` などの agent 用フィールドを宣言できません。完全なスキーマは `src/core/models/workflow-system-schemas.ts` を参照してください。builtin の `auto-improvement-loop` workflow（`builtins/ja/workflows/auto-improvement-loop.yaml`）が参考実装で、system step と planner agent step だけで PR 対応・Issue 駆動計画・新規改善計画の間をルーティングします。
 
 `system_inputs` では、エンジンが提供するコンテキストを読むか固定コマンドを実行し、各エントリに `as` で名前を付けます。利用できる type は `task_context`、`branch_context`、`pr_context`、`issue_context`、`task_queue_context`、`pr_list`、`pr_selection`、`issue_list`、`issue_selection`、`pr_status`、`pr_ci_failure`、`command` です（`pr_list` / `pr_selection` は `where` フィルタを受け取り、両者の `where` は一致している必要があります）。`command` の実行には許可設定が必要です。詳細は[固定コマンドの input](#固定コマンドの-input)を参照してください。名前（binding 名）は step 内で一意でなければなりません。値は `context.<step>.<binding>...` として `when()` rule の条件で評価でき、後続の agent instruction からは `{context:step.binding.field}` で参照できます。
 
@@ -1004,7 +1051,8 @@ promotion は並列サブ step ではサポートされません。
 | `allow_git_commit` | `false` | step 指示内での `git add` / `commit` / `push` を許可。デフォルトは禁止（1 PR = 1 タスクを保つため） |
 | `required_permission_mode` | - | 最低限の権限モード: `readonly`, `edit`, `full` |
 | `output_contracts` | - | レポートファイル設定（name, format） |
-| `quality_gates` | - | agent step 完了 gate。文字列は AI 向け指示、`type: command` は step 完了後に実行し、失敗時は同じ agent step に差し戻す |
+| `quality_gates` | - | agent step 完了 gate。文字列は AI 向け指示、`type: command` は互換性のために残す legacy 機械検査 |
+| `machine_checks` | - | 外部定義の決定論的検査。required/advisory、実行条件、証跡、上限付き再試行を指定 |
 
 `completion_retry` には object を指定して有効にします。省略すると無効です。object には instruction facet `retry_instruction` が必須で、元の reviewer instruction の scope や権限を変えずにレビューの不足を補う方法を記述します。
 

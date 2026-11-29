@@ -19,6 +19,7 @@ import { renderPhaseContext } from '../../../shared/prompts/phase-context.js';
 import type { InjectedReport, Phase1ReportInputs } from './prepared-instruction.js';
 import type { Phase1ExecutionLogReference } from '../phase1-execution-log.js';
 import type { CommandQualityGateEvidence } from '../quality-gates/types.js';
+import { renderMachineCheckReviewResults } from '../machine-checks/review-results.js';
 
 /**
  * Context for building report phase instruction.
@@ -36,6 +37,7 @@ export interface ReportInstructionContext {
   reportDir: string;
   /** Step iteration (for {step_iteration} replacement) */
   stepIteration: number;
+  machineCheckEntrySequence?: number;
   /** Language */
   language?: Language;
   /** Target report file name (when generating a single report) */
@@ -45,6 +47,7 @@ export interface ReportInstructionContext {
   /** Engine-managed reference to evidence from the current Phase 1 execution. */
   phase1ExecutionLog?: Phase1ExecutionLogReference;
   beforeReportGateEvidence?: readonly CommandQualityGateEvidence[];
+  machineCheckEvidence?: readonly import('../../models/machine-check-types.js').MachineCheckEvidence[];
   /** Advisory diagnostics emitted by the reviewer completion check. */
   completionRetryDiagnostic?: string;
   /** Engine-computed changed file set for `{review_scope}` in output contracts. */
@@ -145,6 +148,13 @@ export class ReportInstructionBuilder {
       phase1ExecutionLogBytes: String(this.context.phase1ExecutionLog?.byteSize ?? 0),
       hasBeforeReportGateEvidence: (this.context.beforeReportGateEvidence?.length ?? 0) > 0,
       beforeReportGateEvidence: JSON.stringify(this.context.beforeReportGateEvidence ?? []),
+      machineCheckEvidence: renderMachineCheckReviewResults({
+        step: this.step,
+        entrySequence: this.context.machineCheckEntrySequence,
+        evidence: this.context.machineCheckEvidence,
+        directiveCheckIds: this.step.policyContents?.flatMap((content) => content.machineCheckIds ?? []) ?? [],
+        language,
+      }),
       hasCompletionRetryDiagnostic:
         this.context.completionRetryDiagnostic !== undefined,
       completionRetryDiagnostic: this.context.completionRetryDiagnostic ?? '',

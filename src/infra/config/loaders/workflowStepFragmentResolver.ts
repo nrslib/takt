@@ -140,9 +140,11 @@ function mergeStepValues(base: RawRecord, override: RawRecord): RawRecord {
   for (const [key, overrideValue] of Object.entries(override)) {
     if (overrideValue === undefined) continue;
     const baseValue = getOwnValue(base, key);
-    result[key] = isPlainObject(baseValue) && isPlainObject(overrideValue)
-      ? mergeStepValues(baseValue, overrideValue)
-      : overrideValue;
+    result[key] = key === 'machine_checks' && Array.isArray(baseValue) && Array.isArray(overrideValue)
+      ? [...baseValue, ...overrideValue]
+      : isPlainObject(baseValue) && isPlainObject(overrideValue)
+        ? mergeStepValues(baseValue, overrideValue)
+        : overrideValue;
   }
   return result;
 }

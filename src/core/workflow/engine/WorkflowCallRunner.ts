@@ -225,6 +225,9 @@ export class WorkflowCallRunner {
     step: WorkflowCallStep,
     childState: WorkflowCallExecutionResult,
   ): AgentResponse {
+    if (childState.abortFailure?.kind === 'machine_check') {
+      throw new WorkflowCallAbortedError(childState.abortFailure);
+    }
     const { abortKind, abortReason, returnValue } = childState;
     const terminalStatus = childState.status === 'completed' ? 'COMPLETE' : 'ABORT';
     const matchedCondition = returnValue ?? terminalStatus;

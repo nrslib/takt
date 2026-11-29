@@ -1,0 +1,353 @@
+import { createHash } from 'node:crypto';
+
+import { basename, join, relative } from 'node:path';
+import { z } from 'zod/v4';
+import {
+  MACHINE_CHECK_STATUSES,
+  type MachineCheckEvidence,
+  type MachineCheckExecutor,
+} from '../../models/machine-check-types.js';
+import { assertPathSegmentsAreSafe } from '../../../shared/utils/index.js';
+import {
+  ensurePrivateDirectory,
+  readPrivateFileState,
+  writeNewPrivateFileWithMode,
+  writePrivateFile,
+} from '../../../shared/utils/private-file.js';
+import { sanitizeSensitiveText } from '../quality-gates/commandGateMessage.js';
+
+const MACHINE_CHECK_ARTIFACTS_DIR = 'machine-checks';
+
+interface MachineCheckAttemptPaths {
+  readonly attemptDirectory: string;
+  readonly inputPath: string;
+  readonly stdoutPath: string;
+  readonly stderrPath: string;
+  readonly resultPath: string;
+  readonly summaryPath: string;
+}
+
+export interface MachineCheckArtifactReferences {
+  readonly inputPath: string;
+  readonly stdoutPath: string;
+  readonly stderrPath: string;
+  readonly resultPath: string;
+  readonly summaryPath: string;
+  readonly absoluteInputPath: string;
+}
+
+function sanitizeValue(value: unknown): unknown {
+  if (typeof value === 'string') return sanitizeSensitiveText(value);
+  if (Array.isArray(value)) return value.map(sanitizeValue);
+  if (value !== null && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, sanitizeValue(entry)]));
+  }
+  return value;
+}
+
+export function sanitizeMachineCheckEvidence(evidence: MachineCheckEvidence): MachineCheckEvidence {
+  return sanitizeValue(evidence) as MachineCheckEvidence;
+}
+
+function artifactSegment(value: string): string {
+  const sanitized = value.replace(/[^A-Za-z0-9._-]/g, '_').replace(/^\.+/, '_');
+  const nonempty = sanitized.length > 0 ? sanitized : '_';
+  return `${nonempty}-${createHash('sha256').update(value).digest('hex').slice(0, 12)}`;
+}
+
+function checkPathSegments(uses: string): string[] {
+  const segments = uses.split('/');
+  if (segments.length < 2 || segments.some((segment) => !/^[a-z0-9][a-z0-9-]*$/.test(segment))) {
+    throw new Error(`Invalid machine check ID for evidence path: ${uses}`);
+  }
+  return segments;
+}
+
+function projectRelative(projectRoot: string, path: string): string {
+  return relative(projectRoot, path);
+}
+
+function resolveAttemptPaths(input: {
+  readonly runRoot: string;
+  readonly projectRoot: string;
+  readonly stepName: string;
+  readonly uses: string;
+  readonly artifactSequence: number;
+}): MachineCheckAttemptPaths {
+  const machineChecksRoot = join(input.runRoot, MACHINE_CHECK_ARTIFACTS_DIR);
+  const checkRoot = join(
+    machineChecksRoot,
+    'steps',
+    artifactSegment(input.stepName),
+    ...checkPathSegments(input.uses),
+  );
+  const attemptDirectory = join(
+    checkRoot,
+    'attempts',
+    String(input.artifactSequence).padStart(3, '0'),
+  );
+  assertPathSegmentsAreSafe(input.runRoot, attemptDirectory, () => new Error('Unsafe machine check evidence directory'));
+  return {
+    attemptDirectory,
+    inputPath: join(attemptDirectory, 'input.json'),
+    stdoutPath: join(attemptDirectory, 'stdout.log'),
+    stderrPath: join(attemptDirectory, 'stderr.log'),
+    resultPath: join(attemptDirectory, 'result.json'),
+    summaryPath: join(machineChecksRoot, 'summary.json'),
+  };
+}
+
+function toReferences(projectRoot: string, paths: MachineCheckAttemptPaths): MachineCheckArtifactReferences {
+  return {
+    inputPath: projectRelative(projectRoot, paths.inputPath),
+    stdoutPath: projectRelative(projectRoot, paths.stdoutPath),
+    stderrPath: projectRelative(projectRoot, paths.stderrPath),
+    resultPath: projectRelative(projectRoot, paths.resultPath),
+    summaryPath: projectRelative(projectRoot, paths.summaryPath),
+    absoluteInputPath: paths.inputPath,
+  };
+}
+
+export function writeMachineCheckInput(input: {
+  readonly runRoot: string;
+  readonly projectRoot: string;
+  readonly stepName: string;
+  readonly uses: string;
+  readonly artifactSequence: number;
+  readonly repositoryRoot: string;
+  readonly changedFiles: readonly string[];
+}): MachineCheckArtifactReferences {
+  const paths = resolveAttemptPaths(input);
+  try {
+    ensurePrivateDirectory(paths.attemptDirectory);
+    const references = toReferences(input.projectRoot, paths);
+    writeNewPrivateFileWithMode(paths.inputPath, `${JSON.stringify(sanitizeValue({
+      scope: 'task_diff',
+      repository_root: input.repositoryRoot,
+      changed_files: input.changedFiles,
+    }), null, 2)}\n`, 0o600);
+    return references;
+  } catch (error) {
+    throw new Error(`Could not save machine check evidence: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+  }
+}
+
+function serializeExecutor(executor: MachineCheckExecutor): Record<string, unknown> {
+  if (executor.type === 'builtin') return { type: executor.type, check: executor.check };
+  return {
+    type: executor.type,
+    command: executor.command,
+    ...(executor.timeoutMs === undefined ? {} : { timeout_ms: executor.timeoutMs }),
+  };
+}
+
+interface EvidenceWriteInput {
+  readonly runRoot: string;
+  readonly projectRoot: string;
+  readonly evidence: MachineCheckEvidence;
+  readonly executor: MachineCheckExecutor;
+  readonly cwd: string;
+  readonly stdout?: string;
+  readonly stderr?: string;
+  readonly history: MachineCheckEvidence[];
+}
+
+function serializeResult(input: EvidenceWriteInput, evidence: MachineCheckEvidence): string {
+  return `${JSON.stringify(sanitizeValue({
+    run_id: basename(input.runRoot),
+    step: evidence.stepName,
+    entry_sequence: evidence.entrySequence,
+    check_id: evidence.uses,
+    status: evidence.status,
+    enforcement: evidence.enforcement,
+    on_exhausted: evidence.onExhausted,
+    attempt: evidence.attempt,
+    artifact_sequence: evidence.artifactSequence,
+    max_attempts: evidence.maxAttempts,
+    exhausted: evidence.exhausted,
+    continued_after_exhaustion: evidence.continuedAfterExhaustion,
+    started_at: evidence.startedAt,
+    completed_at: evidence.completedAt,
+    findings: evidence.findings,
+    executor: serializeExecutor(input.executor),
+    cwd: input.cwd,
+    exit_code: evidence.exitCode ?? null,
+    error: evidence.reason === undefined ? null : { message: evidence.reason },
+    artifacts: {
+      ...(evidence.inputPath === undefined ? {} : { input: 'input.json' }),
+      ...(evidence.stdoutPath === undefined ? {} : { stdout: 'stdout.log' }),
+      ...(evidence.stderrPath === undefined ? {} : { stderr: 'stderr.log' }),
+    },
+  }), null, 2)}\n`;
+}
+
+function serializeSummary(history: readonly MachineCheckEvidence[], evidence: MachineCheckEvidence): string {
+  return `${JSON.stringify(sanitizeValue({
+    version: 1,
+    attempts: [...history, evidence].map(toSummaryAttempt),
+  }), null, 2)}\n`;
+}
+
+function saveFailureReason(error: unknown): string {
+  return `Could not save machine check evidence: ${error instanceof Error ? error.message : String(error)}`;
+}
+
+export function writeMachineCheckEvidence(input: EvidenceWriteInput): MachineCheckEvidence {
+  const paths = resolveAttemptPaths({
+    runRoot: input.runRoot,
+    projectRoot: input.projectRoot,
+    stepName: input.evidence.stepName,
+    uses: input.evidence.uses,
+    artifactSequence: input.evidence.artifactSequence,
+  });
+  const references = toReferences(input.projectRoot, paths);
+  let evidence = sanitizeMachineCheckEvidence({
+    ...input.evidence,
+    ...(input.evidence.inputPath === undefined ? {} : { inputPath: references.inputPath }),
+  });
+  let resultWritten = false;
+  try {
+    ensurePrivateDirectory(paths.attemptDirectory);
+    writeNewPrivateFileWithMode(paths.stdoutPath, sanitizeSensitiveText(input.stdout ?? ''), 0o600);
+    evidence = { ...evidence, stdoutPath: references.stdoutPath };
+    writeNewPrivateFileWithMode(paths.stderrPath, sanitizeSensitiveText(input.stderr ?? ''), 0o600);
+    evidence = { ...evidence, stderrPath: references.stderrPath };
+    const resultEvidence = { ...evidence, resultPath: references.resultPath };
+    writeNewPrivateFileWithMode(paths.resultPath, serializeResult(input, resultEvidence), 0o600);
+    evidence = resultEvidence;
+    resultWritten = true;
+    const summaryEvidence = { ...evidence, summaryPath: references.summaryPath };
+    writePrivateFile(paths.summaryPath, serializeSummary(input.history, summaryEvidence));
+    evidence = summaryEvidence;
+  } catch (error) {
+    evidence = sanitizeMachineCheckEvidence({
+      ...evidence,
+      status: 'ERROR',
+      exhausted: false,
+      continuedAfterExhaustion: false,
+      completedAt: new Date().toISOString(),
+      reason: saveFailureReason(error),
+    });
+    try {
+      const resultEvidence = { ...evidence, resultPath: references.resultPath };
+      if (resultWritten) writePrivateFile(paths.resultPath, serializeResult(input, resultEvidence));
+      else writeNewPrivateFileWithMode(paths.resultPath, serializeResult(input, resultEvidence), 0o600);
+      evidence = resultEvidence;
+    } catch (resultError) {
+      evidence = {
+        ...evidence,
+        resultPath: undefined,
+        reason: `${evidence.reason}\n${saveFailureReason(resultError)}`,
+      };
+    }
+    try {
+      const summaryEvidence = { ...evidence, summaryPath: references.summaryPath };
+      writePrivateFile(paths.summaryPath, serializeSummary(input.history, summaryEvidence));
+      evidence = summaryEvidence;
+    } catch (summaryError) {
+      evidence = {
+        ...evidence,
+        summaryPath: undefined,
+        reason: `${evidence.reason}\n${saveFailureReason(summaryError)}`,
+      };
+    }
+  }
+  evidence = sanitizeMachineCheckEvidence(evidence);
+  input.history.push(evidence);
+  return evidence;
+}
+
+const MachineCheckSummaryAttemptSchema = z.object({
+  step: z.string(),
+  entry_sequence: z.number().int().positive(),
+  check_id: z.string(),
+  status: z.enum(MACHINE_CHECK_STATUSES),
+  enforcement: z.enum(['required', 'advisory']),
+  on_exhausted: z.enum(['abort', 'continue']),
+  attempt: z.number().int().positive(),
+  artifact_sequence: z.number().int().positive(),
+  max_attempts: z.number().int().positive(),
+  exhausted: z.boolean(),
+  continued_after_exhaustion: z.boolean(),
+  started_at: z.string(),
+  completed_at: z.string(),
+  findings: z.array(z.object({
+    message: z.string(),
+    path: z.string().optional(),
+    line: z.number().int().positive().optional(),
+  }).strict()),
+  exit_code: z.number().int().nullable().optional(),
+  error: z.string().optional(),
+  result: z.string().optional(),
+  input: z.string().optional(),
+  stdout: z.string().optional(),
+  stderr: z.string().optional(),
+}).strict();
+
+const MachineCheckSummarySchema = z.object({
+  version: z.literal(1),
+  attempts: z.array(MachineCheckSummaryAttemptSchema),
+}).strict();
+
+type MachineCheckSummaryAttempt = z.output<typeof MachineCheckSummaryAttemptSchema>;
+
+function toSummaryAttempt(attempt: MachineCheckEvidence): MachineCheckSummaryAttempt {
+  return {
+    step: attempt.stepName,
+    entry_sequence: attempt.entrySequence,
+    check_id: attempt.uses,
+    status: attempt.status,
+    enforcement: attempt.enforcement,
+    on_exhausted: attempt.onExhausted,
+    attempt: attempt.attempt,
+    artifact_sequence: attempt.artifactSequence,
+    max_attempts: attempt.maxAttempts,
+    exhausted: attempt.exhausted,
+    continued_after_exhaustion: attempt.continuedAfterExhaustion,
+    started_at: attempt.startedAt,
+    completed_at: attempt.completedAt,
+    findings: attempt.findings.map((finding) => ({ ...finding })),
+    ...(attempt.exitCode === undefined ? {} : { exit_code: attempt.exitCode }),
+    ...(attempt.reason === undefined ? {} : { error: attempt.reason }),
+    ...(attempt.resultPath === undefined ? {} : { result: attempt.resultPath }),
+    ...(attempt.inputPath === undefined ? {} : { input: attempt.inputPath }),
+    ...(attempt.stdoutPath === undefined ? {} : { stdout: attempt.stdoutPath }),
+    ...(attempt.stderrPath === undefined ? {} : { stderr: attempt.stderrPath }),
+  };
+}
+
+export function readMachineCheckEvidenceHistory(input: {
+  readonly runRoot: string;
+  readonly projectRoot: string;
+}): MachineCheckEvidence[] {
+  const summaryPath = join(input.runRoot, MACHINE_CHECK_ARTIFACTS_DIR, 'summary.json');
+  const snapshot = readPrivateFileState(summaryPath);
+  if (!('content' in snapshot)) return [];
+  const parsed = MachineCheckSummarySchema.safeParse(JSON.parse(snapshot.content.toString('utf8')));
+  if (!parsed.success) {
+    throw new Error(`Invalid machine check summary ${summaryPath}: ${parsed.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`).join('; ')}`);
+  }
+  return parsed.data.attempts.map((attempt): MachineCheckEvidence => ({
+    uses: attempt.check_id,
+    stepName: attempt.step,
+    entrySequence: attempt.entry_sequence,
+    enforcement: attempt.enforcement,
+    onExhausted: attempt.on_exhausted,
+    status: attempt.status,
+    attempt: attempt.attempt,
+    artifactSequence: attempt.artifact_sequence,
+    maxAttempts: attempt.max_attempts,
+    exhausted: attempt.exhausted,
+    continuedAfterExhaustion: attempt.continued_after_exhaustion,
+    startedAt: attempt.started_at,
+    completedAt: attempt.completed_at,
+    findings: attempt.findings.map((finding) => ({ ...finding })),
+    ...(attempt.exit_code === undefined ? {} : { exitCode: attempt.exit_code }),
+    ...(attempt.error === undefined ? {} : { reason: attempt.error }),
+    ...(attempt.result === undefined ? {} : { resultPath: attempt.result }),
+    ...(attempt.input === undefined ? {} : { inputPath: attempt.input }),
+    ...(attempt.stdout === undefined ? {} : { stdoutPath: attempt.stdout }),
+    ...(attempt.stderr === undefined ? {} : { stderrPath: attempt.stderr }),
+    summaryPath: projectRelative(input.projectRoot, summaryPath),
+  }));
+}

@@ -1044,6 +1044,18 @@ describe('config traced env overrides', () => {
   });
 
 
+  it('project config は workflow_machine_checks の leaf env を反映する', () => {
+    const projectDir = join(testRoot, 'project-workflow-machine-checks-leaf-env');
+    const configDir = getProjectConfigDir(projectDir);
+    mkdirSync(configDir, { recursive: true });
+    writeFileSync(join(configDir, 'config.yaml'), 'provider: codex\n', 'utf-8');
+    process.env.TAKT_WORKFLOW_MACHINE_CHECKS_CUSTOM_SCRIPTS = 'true';
+
+    const config = loadProjectConfig(projectDir);
+
+    expect(config.workflowMachineChecks).toEqual({ customScripts: true });
+  });
+
   it('project config は workflow_arpeggio の新 env 名を反映する', () => {
     const projectDir = join(testRoot, 'project-workflow-arpeggio-env');
     const configDir = getProjectConfigDir(projectDir);
@@ -1229,6 +1241,16 @@ describe('config traced env overrides', () => {
     expect(config.workflowCommandGates).toEqual({
       customScripts: true,
     });
+  });
+
+  it('global config は workflow_machine_checks の root JSON env を反映する', () => {
+    mkdirSync(globalTaktDir, { recursive: true });
+    writeFileSync(globalConfigPath, 'language: ja\n', 'utf-8');
+    process.env.TAKT_WORKFLOW_MACHINE_CHECKS = JSON.stringify({ custom_scripts: true });
+
+    const config = loadGlobalConfig();
+
+    expect(config.workflowMachineChecks).toEqual({ customScripts: true });
   });
 
   it('global config は sync_project_local_takt_on_retry の env override を反映する', () => {

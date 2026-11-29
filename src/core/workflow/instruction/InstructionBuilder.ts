@@ -25,6 +25,7 @@ import { isNormalOrTeamLeaderWorkflowStep } from '../../models/workflow-types.js
 import { getCompanionInstructionCopy } from '../companion/evidence.js';
 import { renderWorkflowWideRules } from './workflow-wide-rules.js';
 import { formatCommandGateCwd, sanitizeCommandGatePromptText } from '../quality-gates/commandGateMessage.js';
+import { renderMachineCheckReviewResults } from '../machine-checks/review-results.js';
 
 const CONTEXT_MAX_CHARS = 2000;
 
@@ -310,6 +311,13 @@ export class InstructionBuilder {
       knowledgeContent,
       hasQualityGates,
       qualityGatesContent,
+      machineCheckResults: renderMachineCheckReviewResults({
+        step: this.step,
+        entrySequence: this.context.machineCheckEntrySequence,
+        evidence: this.context.machineCheckEvidence,
+        directiveCheckIds: policyContents?.flatMap((content) => content.machineCheckIds ?? []) ?? [],
+        language,
+      }),
       beforeReportGates: renderBeforeReportGates(this.step, this.context.cwd),
       beforeReportGateFailed: this.context.previousOutput?.beforeReportGateFailed === true,
       failedGateGuidance: failedGateGuidance === undefined ? '' : JSON.stringify(failedGateGuidance),

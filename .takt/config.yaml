@@ -7,6 +7,10 @@ workflow_command_gates:
 workflow_overrides:
   steps:
     implement:
+      machine_checks: &takt-machine-checks
+        - uses: ai-antipattern/redundant-optional-call
+          enforcement: required
+          max_attempts: 3
       quality_gates:
         - &changed-build
           type: command
@@ -33,6 +37,7 @@ workflow_overrides:
         - "Besides the required `npm test`, `npm run test:it`, the specific covering test files above, and checks explicitly required by the user request or accepted plan, do not run unrelated full suites or whole test groups. Run an affected broader group only when you changed test infrastructure itself (vitest configs, test runner scripts, shared fixtures/setup), or re-run the exact failing command when fixing a failure reported from a quality gate or final-gate run. Run test commands sequentially and do not duplicate overlapping runs"
         - "Run `npm run test:e2e:smoke` when the user request or accepted plan explicitly requires it, or when the changed behavior affects CLI startup, workflow execution, provider selection, config loading, sandboxing, or runtime preparation, and verify the smoke E2E passes"
     reimplement:
+      machine_checks: *takt-machine-checks
       quality_gates:
         - *changed-build
         - *changed-lint
@@ -42,6 +47,7 @@ workflow_overrides:
         - "Besides the required `npm test`, `npm run test:it`, the specific covering test files above, and checks explicitly required by the user request or accepted plan, do not run unrelated full suites or whole test groups. Run an affected broader group only when you changed test infrastructure itself (vitest configs, test runner scripts, shared fixtures/setup), or re-run the exact failing command when fixing a failure reported from a quality gate or final-gate run. Run test commands sequentially and do not duplicate overlapping runs"
         - "Run `npm run test:e2e:smoke` when the user request or accepted plan explicitly requires it, or when the changed behavior affects CLI startup, workflow execution, provider selection, config loading, sandboxing, or runtime preparation, and verify the smoke E2E passes"
     fix:
+      machine_checks: *takt-machine-checks
       quality_gates:
         # Verify IT classification when IT files or classification inputs change from HEAD.
         - &changed-it-wiring
@@ -65,11 +71,13 @@ workflow_overrides:
         - "Besides the required `npm test`, `npm run test:it`, the specific covering test files above, and checks explicitly required by the user request or accepted plan, do not run unrelated full suites or whole test groups. Run an affected broader group only when you changed test infrastructure itself (vitest configs, test runner scripts, shared fixtures/setup), or re-run the exact failing command when fixing a failure reported from a quality gate or final-gate run. Run test commands sequentially and do not duplicate overlapping runs"
         - "Run `npm run test:e2e:smoke` when the user request or accepted plan explicitly requires it, or when the changed behavior affects CLI startup, workflow execution, provider selection, config loading, sandboxing, or runtime preparation, and verify the smoke E2E passes"
     fix-retry:
+      machine_checks: *takt-machine-checks
       quality_gates:
         - *changed-it-wiring
         - *changed-build
         - *changed-lint
     ai-antipattern-fix:
+      machine_checks: *takt-machine-checks
       quality_gates:
         - *changed-build
         - *changed-lint

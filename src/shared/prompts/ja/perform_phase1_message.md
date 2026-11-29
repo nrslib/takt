@@ -7,7 +7,7 @@
         hasReport, reportInfo, hasTaskSection, userRequest, hasPreviousResponse,
         previousResponse, hasUserInputs, userInputs, hasRetryNote, retryNote, hasPrContext, prContext, hasPolicy,
         policyContent, hasKnowledge, knowledgeContent, hasQualityGates, qualityGatesContent,
-        beforeReportGates, beforeReportGateFailed, failedGateGuidance,
+        beforeReportGates, beforeReportGateFailed, failedGateGuidance, machineCheckResults,
         hasWorkflowRulesAfterExecution, workflowRulesNoticeAfterExecution, workflowRulesAfterExecution,
         hasWorkflowRulesBeforeInstruction, workflowRulesNoticeBeforeInstruction, workflowRulesBeforeInstruction,
         instructions, hasReportPreparation, reportPreparation
@@ -89,6 +89,12 @@
 
 {{failedGateGuidance}}
 {{/if}}
+## Machine check results
+
+JSON は現在の step・入場系列だけの current_results と、過去の previous_results に分かれています。現在の各 check について attempts に全再試行を保持し、latest_result を確定結果とします。NOT_RUN は現在の入場系列に結果がない状態であり、previous_results を現在の PASS として使わないでください。検査をレビューするときは存在する result とログ参照を読んでください。advisory FAIL/ERROR と、exhausted 後の continue で未解消の FAIL は PASS ではなく、通常レビューの対象です。
+
+{{machineCheckResults}}
+
 {{#if hasWorkflowRulesBeforeInstruction}}{{workflowRulesNoticeBeforeInstruction}}
 {{workflowRulesBeforeInstruction}}
 

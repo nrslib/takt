@@ -16,6 +16,7 @@ import type {
   WorkflowSystemInput,
 } from './workflow-system-input-types.js';
 import type { WorkflowRuleCondition } from './workflow-rule-condition.js';
+import type { ResolvedMachineCheck } from './machine-check-types.js';
 import type {
   CompanionSelection,
   CompanionWorkflowState,
@@ -242,6 +243,7 @@ export interface ResolvedFacetContent {
   readonly sourcePath?: string;
   readonly refName?: string;
   readonly literalContent?: true;
+  readonly machineCheckIds?: readonly string[];
 }
 
 export interface ResolvedFacetPoolCandidate {
@@ -354,6 +356,7 @@ interface AgentWorkflowStepBase extends WorkflowStepBase {
   capabilityProviderOptions?: StepProviderOptions;
   edit?: boolean;
   qualityGates?: QualityGate[];
+  machineChecks?: ResolvedMachineCheck[];
   structuredOutput?: WorkflowStructuredOutput;
   systemInputs?: never;
   effects?: never;
@@ -474,6 +477,7 @@ export interface SystemWorkflowStep extends WorkflowStepBase {
   providerOptions?: never;
   edit?: never;
   qualityGates?: never;
+  machineChecks?: never;
   structuredOutput?: never;
   systemInputs?: WorkflowSystemInput[];
   effects?: WorkflowEffect[];
@@ -509,6 +513,7 @@ export interface WorkflowCallStep extends WorkflowStepBase {
   providerOptions?: never;
   edit?: never;
   qualityGates?: never;
+  machineChecks?: never;
   structuredOutput?: never;
   systemInputs?: never;
   effects?: never;

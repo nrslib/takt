@@ -140,6 +140,7 @@ export const auditedIntegrationBoundaryTestFiles = Object.freeze([
   // Launches a real Chrome/Chromium child process for browser layout assertions.
   'src/__tests__/it-web-ui-retry-dom.test.ts',
   'src/__tests__/kiro-config.test.ts',
+  'src/__tests__/machine-check-engine.test.ts',
   'src/__tests__/manager-slack-conversation.integration.test.ts',
   'src/__tests__/mcp-enqueue-draft-pr.integration.test.ts',
   'src/__tests__/mock-call-log.test.ts',
@@ -460,6 +461,9 @@ export const lightNamedIntegrationTestFiles = Object.freeze([
   'src/__tests__/it-workflow-policy.test.ts',
   'src/__tests__/kiro-provider-integration.test.ts',
   'src/__tests__/local-mcp-response-resources.integration.test.ts',
+  'src/__tests__/machine-check-directives.integration.test.ts',
+  'src/__tests__/machine-check-evidence.integration.test.ts',
+  'src/__tests__/machine-check-loader.integration.test.ts',
   'src/__tests__/manager-conversation-answers.integration.test.ts',
   'src/__tests__/manager-conversation-client.integration.test.ts',
   'src/__tests__/manager-conversation-sequential-reads.integration.test.ts',

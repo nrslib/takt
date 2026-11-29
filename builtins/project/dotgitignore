@@ -12,6 +12,8 @@
 !workflows/**
 !steps/
 !steps/**
+!checks/
+!checks/**
 !facets/
 !facets/personas/
 !facets/personas/**

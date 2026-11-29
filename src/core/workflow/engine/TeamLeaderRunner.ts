@@ -196,6 +196,9 @@ export interface TeamLeaderRunnerDeps {
   readonly companionFixPolicy: CompanionFixPolicy;
   readonly getAbortSignal?: () => AbortSignal | undefined;
   readonly getCwd: () => string;
+  readonly getReviewScope?: () => import('../review-scope.js').TaskReviewScope;
+  readonly machineCheckAttempts?: import('../machine-checks/attempts.js').MachineCheckAttemptTracker;
+  readonly machineCheckEvidence?: import('../../models/machine-check-types.js').MachineCheckEvidence[];
   readonly getTask: () => string;
   readonly getState: () => WorkflowState;
   readonly getWorkflowName: () => string;
@@ -257,6 +260,7 @@ export class TeamLeaderRunner {
     runtime?: RuntimeStepResolution,
     activeStepIteration?: number,
     executionDeadlineContext?: WorkflowStepExecutionDeadlineContext,
+    machineCheckEntry?: import('../machine-checks/attempts.js').MachineCheckEntry,
   ): Promise<StepRunResult> {
     if (!step.teamLeader) {
       throw new Error(`Step "${step.name}" has no teamLeader configuration`);
@@ -296,6 +300,8 @@ export class TeamLeaderRunner {
       maxSteps,
       runtime?.fallback,
       instructionTransaction,
+      undefined,
+      machineCheckEntry,
     );
     const instruction = preparedInstruction.text;
     const liveIntervention = this.deps.engineOptions.liveIntervention;
@@ -948,7 +954,8 @@ export class TeamLeaderRunner {
     const executionAbortScope = createAbortScope(leaderBaseOptions.abortSignal);
     let beforeReportGateSucceeded = false;
     const runBeforeReportGates: TeamLeaderExecutionOptions['runBeforeReportGates'] = executableStep.qualityGates
-      ?.some((gate) => typeof gate !== 'string' && gate.runAt === 'before_report')
+      ?.some((gate) => typeof gate !== 'string' && gate.runAt === 'before_report') === true
+      || (executableStep.machineChecks?.length ?? 0) > 0
       ? async (terminalPartResults) => {
           const results = selectTeamLeaderOutcomePartResults(
             structuredClone(terminalPartResults) as PartResult[],
@@ -971,6 +978,11 @@ export class TeamLeaderRunner {
             observabilityEnabled: this.deps.observabilityEnabled,
             runId: this.deps.observabilityRunId,
             workflowName: this.deps.getWorkflowName(),
+            getReviewScope: this.deps.getReviewScope,
+            machineCheckAttempts: this.deps.machineCheckAttempts,
+            machineCheckEntry,
+            machineCheckRunRoot: this.deps.getRunPaths().runRootAbs,
+            machineCheckEvidenceHistory: this.deps.machineCheckEvidence,
           });
           beforeReportGateSucceeded = result.ok;
           return result;
@@ -1338,7 +1350,9 @@ export class TeamLeaderRunner {
         response: beforeReportGateResult.response,
         instruction,
         providerInfo: leaderProviderInfo,
-        qualityGateFailure: { response: beforeReportGateResult.response, stepIteration },
+        ...(beforeReportGateResult.response.status === 'error'
+          ? {}
+          : { qualityGateFailure: { response: beforeReportGateResult.response, stepIteration } }),
       };
     }
     const writtenReportNames: string[] = [];
@@ -1367,6 +1381,8 @@ export class TeamLeaderRunner {
           stepIteration,
         ),
       beforeReportGateResult?.evidence,
+      this.deps.machineCheckEvidence,
+      machineCheckEntry,
     );
 
     state.stepOutputs.set(step.name, aggregatedResponse);

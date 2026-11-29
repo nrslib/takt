@@ -1,0 +1,139 @@
+import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { extname, join, relative } from 'node:path';
+import { parse as parseYaml } from 'yaml';
+import type {
+  MachineCheckDefinition,
+  MachineCheckReference,
+  ResolvedMachineCheck,
+} from '../../../core/models/machine-check-types.js';
+import { MachineCheckDefinitionSchema } from '../../../core/workflow/machine-checks/definition-schema.js';
+import { getResourcesDir } from '../../resources/index.js';
+import { getGlobalConfigDir } from '../paths.js';
+
+const MAX_DEFINITION_BYTES = 1024 * 1024;
+
+type ParsedDefinition = ReturnType<typeof MachineCheckDefinitionSchema.parse>;
+
+function listDefinitionFiles(root: string): string[] {
+  if (!existsSync(root)) return [];
+  if (lstatSync(root).isSymbolicLink() || !lstatSync(root).isDirectory()) {
+    throw new Error(`Machine check directory must be a real directory: ${root}`);
+  }
+  const files: string[] = [];
+  for (const entry of readdirSync(root, { withFileTypes: true }).sort((left, right) => left.name.localeCompare(right.name))) {
+    const entryPath = join(root, entry.name);
+    if (entry.isSymbolicLink()) throw new Error(`Machine check entries must not be symlinks: ${entryPath}`);
+    if (entry.isDirectory()) files.push(...listDefinitionFiles(entryPath));
+    if (entry.isFile() && ['.yaml', '.yml'].includes(extname(entry.name))) files.push(entryPath);
+  }
+  return files;
+}
+
+function readDefinition(sourcePath: string): ParsedDefinition {
+  if (statSync(sourcePath).size > MAX_DEFINITION_BYTES) {
+    throw new Error(`Machine check definition exceeds ${MAX_DEFINITION_BYTES} bytes: ${sourcePath}`);
+  }
+  let raw: unknown;
+  try {
+    raw = parseYaml(readFileSync(sourcePath, 'utf8'));
+  } catch (error) {
+    throw new Error(`Failed to parse machine check definition ${sourcePath}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+  }
+  const result = MachineCheckDefinitionSchema.safeParse(raw);
+  if (!result.success) {
+    throw new Error(`Invalid machine check definition ${sourcePath}: ${result.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`).join('; ')}`);
+  }
+  return result.data;
+}
+
+function toDefinition(
+  parsed: ParsedDefinition,
+  source: MachineCheckDefinition['source'],
+  sourcePath: string,
+): MachineCheckDefinition {
+  return {
+    name: parsed.name,
+    source,
+    sourcePath,
+    executor: parsed.executor.type === 'builtin'
+      ? { type: 'builtin', check: parsed.executor.check }
+      : {
+          type: 'command',
+          command: parsed.executor.command,
+          ...(parsed.executor.cwd === undefined ? {} : { cwd: parsed.executor.cwd }),
+          ...(parsed.executor.timeout_ms === undefined ? {} : { timeoutMs: parsed.executor.timeout_ms }),
+        },
+    applicability: {
+      ...(parsed.applicability.changed_files === undefined ? {} : { changedFiles: { any: [...parsed.applicability.changed_files.any] } }),
+      ...(parsed.applicability.project_files === undefined ? {} : { projectFiles: { any: [...parsed.applicability.project_files.any] } }),
+      ...(parsed.applicability.tools === undefined ? {} : { tools: { all: [...parsed.applicability.tools.all] } }),
+    },
+    defaults: {
+      scope: parsed.defaults.scope,
+      enforcement: parsed.defaults.enforcement,
+      maxAttempts: parsed.defaults.max_attempts,
+      onExhausted: parsed.defaults.on_exhausted,
+    },
+  };
+}
+
+function addDefinitions(
+  definitions: Map<string, MachineCheckDefinition>,
+  root: string,
+  source: MachineCheckDefinition['source'],
+): void {
+  for (const sourcePath of listDefinitionFiles(root)) {
+    const definition = toDefinition(readDefinition(sourcePath), source, sourcePath);
+    const expectedPath = `${definition.name}${extname(sourcePath)}`;
+    if (relative(root, sourcePath).split(/[\\/]/).join('/') !== expectedPath) {
+      throw new Error(`Machine check name "${definition.name}" does not match its definition path: ${sourcePath}`);
+    }
+    const existing = definitions.get(definition.name);
+    if (existing !== undefined) {
+      throw new Error(`Duplicate machine check name "${definition.name}" in ${existing.sourcePath} and ${sourcePath}`);
+    }
+    definitions.set(definition.name, definition);
+  }
+}
+
+export class MachineCheckRegistry {
+  private readonly definitions = new Map<string, MachineCheckDefinition>();
+
+  constructor(input: {
+    readonly projectRoot: string;
+    readonly customCommandsAllowed: boolean;
+    readonly builtinChecksDir?: string;
+    readonly globalChecksDir?: string;
+  }) {
+    addDefinitions(this.definitions, input.builtinChecksDir ?? join(getResourcesDir(), 'checks'), 'builtin');
+    addDefinitions(this.definitions, input.globalChecksDir ?? join(getGlobalConfigDir(), 'checks'), 'global');
+    addDefinitions(this.definitions, join(input.projectRoot, '.takt', 'checks'), 'project');
+    this.customCommandsAllowed = input.customCommandsAllowed;
+  }
+
+  private readonly customCommandsAllowed: boolean;
+
+  assertExists(uses: string): void {
+    if (!this.definitions.has(uses)) throw new Error(`Unknown machine check "${uses}"`);
+  }
+
+  resolve(reference: MachineCheckReference): ResolvedMachineCheck {
+    this.assertExists(reference.uses);
+    const definition = this.definitions.get(reference.uses)!;
+    const enforcement = reference.enforcement ?? definition.defaults.enforcement;
+    if (enforcement === 'advisory'
+      && (reference.maxAttempts !== undefined || reference.onExhausted !== undefined)) {
+      throw new Error(`advisory machine checks do not accept max_attempts or on_exhausted: "${reference.uses}"`);
+    }
+    if (definition.source !== 'builtin' && definition.executor.type === 'command' && !this.customCommandsAllowed) {
+      throw new Error(`Custom command machine check "${reference.uses}" is disabled by default. Configure workflow_machine_checks.custom_scripts in project/global config to allow it.`);
+    }
+    return {
+      uses: reference.uses,
+      enforcement,
+      maxAttempts: reference.maxAttempts ?? definition.defaults.maxAttempts,
+      onExhausted: reference.onExhausted ?? definition.defaults.onExhausted,
+      definition,
+    };
+  }
+}

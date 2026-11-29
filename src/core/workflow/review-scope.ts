@@ -93,6 +93,7 @@ export type TaskReviewScope =
   | { readonly kind: 'not_a_git_repository' }
   | {
     readonly kind: 'collected';
+    readonly repositoryRoot: string;
     /** 重複排除・ソート済みのリポジトリ相対パス。 */
     readonly paths: readonly string[];
     readonly source: ReviewScopeSource;
@@ -414,6 +415,7 @@ function collectPullRequestScope(
 
   return {
     kind: 'collected',
+    repositoryRoot: cwd,
     paths: sortedUnique([...pullRequestPaths, ...workingTreePaths]),
     source: {
       kind: 'pull_request',
@@ -443,6 +445,7 @@ export function collectTaskReviewScope(input: TaskReviewScopeInput): TaskReviewS
   const workingTreePaths = excludeOutputs(collectWorkingTreePaths(repositoryRoot, input.baseRange, untracked, env));
   return {
     kind: 'collected',
+    repositoryRoot,
     paths: workingTreePaths,
     source: { kind: 'working_tree', baseRange: input.baseRange },
   };

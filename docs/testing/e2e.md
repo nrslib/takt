@@ -59,6 +59,11 @@ provider E2E スクリプトの対象は `claude-sdk` / `claude`（SDK別名）/
 GitHub Actions の CI（`ci.yml`）が実行する E2E は `test:e2e:mock` のみ。provider E2E は API 課金を伴うため CI には含めず、メンテナーが PR コメントコマンド `/ci`（OWNER 限定）で必要時にのみ実行する。
 
 ## シナリオ一覧
+- Machine checks（`e2e/specs/machine-checks.e2e.ts`）
+  - 目的: ProjectRoot 内の既存 `scripts/takt/check.sh` を custom machine check として実行し、構造化証跡を使う実 workflow の状態遷移を確認。
+  - LLM: 呼び出さない（mock provider と隔離した scenario を使用）。
+  - 内容: FAIL の result/log を読んだ Phase 1 の修正と再検査 PASS、advisory FAIL の非再試行、`max_attempts` 到達後の abort / continue、required ERROR の即時 abort、script を実行しない NOT_APPLICABLE を確認する。各ケースで `.takt/runs/<run>/machine-checks/summary.json` と attempt 成果物を読み、ERROR と exhausted abort では `meta.json` の `machine_check` kind・check ID・attempt・result/log/summary 参照も検証する。
+  - 対象だけの実行: 先に `npm run build` を実行し、`TAKT_E2E_PROVIDER=mock npx vitest run --config vitest.config.e2e.mock.ts e2e/specs/machine-checks.e2e.ts` を使用する。
 - Add task and run（`e2e/specs/add-and-run.e2e.ts`）
   - 目的: `.takt/tasks.yaml` に pending タスクを配置し、`takt run` が実行できることを確認。
   - LLM: 条件付き（`TAKT_E2E_PROVIDER` が mock 以外の実 provider の場合に呼び出す）

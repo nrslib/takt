@@ -1,0 +1,20 @@
+name: ai-antipattern/redundant-optional-call
+executor:
+  type: builtin
+  check: redundant_optional_call
+applicability:
+  changed_files:
+    any:
+      - '**/*.js'
+      - '**/*.jsx'
+      - '**/*.mjs'
+      - '**/*.cjs'
+      - '**/*.ts'
+      - '**/*.tsx'
+      - '**/*.mts'
+      - '**/*.cts'
+defaults:
+  scope: task_diff
+  enforcement: required
+  max_attempts: 3
+  on_exhausted: abort

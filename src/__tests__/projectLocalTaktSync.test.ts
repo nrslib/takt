@@ -445,6 +445,18 @@ describe('syncProjectLocalTaktForRetry', () => {
     expect(existsSync(join(worktreePath, '.takt', 'steps', 'removed.yaml'))).toBe(false);
   });
 
+  it('should synchronize recursive machine check definitions for retry worktrees', () => {
+    const projectDir = createTempDir('takt-sync-project-');
+    const worktreePath = createTempDir('takt-sync-worktree-');
+    const definitionDir = join(projectDir, '.takt', 'checks', 'custom');
+    mkdirSync(definitionDir, { recursive: true });
+    writeFileSync(join(definitionDir, 'check.yaml'), 'name: custom/check\n', 'utf-8');
+
+    syncProjectLocalTaktForRetry(projectDir, worktreePath);
+
+    expect(readFileSync(join(worktreePath, '.takt', 'checks', 'custom', 'check.yaml'), 'utf-8')).toBe('name: custom/check\n');
+  });
+
   it('should not sync generated quality gate logs into retry worktrees', () => {
     const projectDir = createTempDir('takt-sync-project-');
     const worktreePath = createTempDir('takt-sync-worktree-');

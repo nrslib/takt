@@ -15,6 +15,7 @@ import {
   assertAllowedPersonaPath,
 } from './workflowPersonaPathPolicy.js';
 import { expandFacetIncludes } from '#faceted-prompting/cli/facet-includes';
+import { expandMachineCheckDirectives } from '../../../core/workflow/machine-checks/directives.js';
 import {
   buildCandidateDirsWithPackage,
   buildFacetsRoots,
@@ -51,6 +52,7 @@ export interface ResolvedFacetContent {
   facetType?: FacetType;
   refName?: string;
   literalContent?: true;
+  machineCheckIds?: readonly string[];
 }
 
 export type ResolvedSectionMap = Record<string, ResolvedFacetContent>;
@@ -646,7 +648,23 @@ function applyFacetIncludes(
     repertoireDirs: [],
     allowedRoots: includeRoots,
   });
-  return body !== resolved.content ? { ...resolved, content: body } : resolved;
+  if (resolved.facetType !== 'policies' || !body.includes('{{machine_check:')) {
+    return body !== resolved.content ? { ...resolved, content: body } : resolved;
+  }
+  if (context.assertMachineCheckExists === undefined) {
+    throw new Error(`Machine check directives require a definition registry: ${resolved.sourcePath}`);
+  }
+  const expanded = expandMachineCheckDirectives({
+    content: body,
+    sourceLabel: resolved.sourcePath,
+    language: context.lang,
+    assertKnown: context.assertMachineCheckExists,
+  });
+  return {
+    ...resolved,
+    content: expanded.content,
+    machineCheckIds: expanded.machineCheckIds,
+  };
 }
 
 export interface ResolveRefToContentWithSourceOptions {

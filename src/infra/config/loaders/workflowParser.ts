@@ -3,7 +3,7 @@
  */
 
 import { join } from 'node:path';
-import type { WorkflowArpeggioConfig, WorkflowCommandGatesConfig, WorkflowSystemCommandsConfig, WorkflowMcpServersConfig, WorkflowOverrides, WorkflowRuntimePrepareConfig } from '../../../core/models/config-types.js';
+import type { WorkflowArpeggioConfig, WorkflowCommandGatesConfig, WorkflowMachineChecksConfig, WorkflowSystemCommandsConfig, WorkflowMcpServersConfig, WorkflowOverrides, WorkflowRuntimePrepareConfig } from '../../../core/models/config-types.js';
 import { WorkflowConfigRawSchema } from '../../../core/models/index.js';
 import type {
   WorkflowCallArgValue,
@@ -50,6 +50,7 @@ import { attachWorkflowResolvedSections } from './workflowSourceMetadata.js';
 import { withWorkflowConfigErrorPath as withWorkflowStepErrorPath } from '../../../core/workflow/workflow-config-error.js';
 import { validateDynamicParallelContracts } from '../../../core/workflow/dynamic-parallel/validator.js';
 import { resolveWorkflowWideRules } from './workflowAllStepsRuleResolver.js';
+import { MachineCheckRegistry } from './machineCheckDefinitionLoader.js';
 
 type RawSubworkflowParams = NonNullable<ReturnType<typeof WorkflowConfigRawSchema.parse>['subworkflow']>['params'];
 
@@ -99,14 +100,32 @@ function normalizeSubworkflowConfig(
   };
 }
 
+function rawStepsHaveMachineChecks(steps: RawWorkflowSteps): boolean {
+  for (const step of steps) {
+    if (step.machine_checks !== undefined) return true;
+    const children = step.parallel === undefined
+      ? []
+      : enumerateRawParallelSubSteps(step.parallel, ['parallel']).map(({ subStep }) => subStep);
+    if (rawStepsHaveMachineChecks(children as RawWorkflowSteps)) return true;
+  }
+  return false;
+}
+
+function overridesHaveMachineChecks(overrides: WorkflowOverrides | undefined): boolean {
+  return overrides?.machineChecks !== undefined
+    || Object.values(overrides?.steps ?? {}).some((step) => step?.machineChecks !== undefined);
+}
+
 interface NormalizeWorkflowConfigOptions {
   callableArgs?: Record<string, WorkflowCallArgValue>,
   callableArgPolicy?: WorkflowCallArgResolutionPolicy,
   callableArgMode?: 'runtime' | 'discovery',
   workflowCommandGatesPolicy?: WorkflowCommandGatesConfig,
+  workflowMachineChecksPolicy?: WorkflowMachineChecksConfig,
   workflowSystemCommandsPolicy?: WorkflowSystemCommandsConfig,
   workflowPath?: string,
   workflowTrustInfo?: WorkflowTrustInfo,
+  getMachineCheckRegistry?: () => MachineCheckRegistry,
 }
 
 export function normalizeWorkflowConfig(
@@ -125,9 +144,11 @@ export function normalizeWorkflowConfig(
     callableArgPolicy,
     callableArgMode = 'runtime',
     workflowCommandGatesPolicy,
+    workflowMachineChecksPolicy,
     workflowSystemCommandsPolicy,
     workflowPath,
     workflowTrustInfo,
+    getMachineCheckRegistry: providedMachineCheckRegistry,
   } = options;
   const parsedRaw = parseWorkflowRaw(raw, {
     context,
@@ -135,6 +156,20 @@ export function normalizeWorkflowConfig(
     trustInfo: workflowTrustInfo,
   });
   try {
+  let machineCheckRegistry: MachineCheckRegistry | undefined;
+  const getMachineCheckRegistry = providedMachineCheckRegistry ?? ((): MachineCheckRegistry => {
+    machineCheckRegistry ??= new MachineCheckRegistry({
+      projectRoot: context?.projectDir ?? workflowDir,
+      customCommandsAllowed: workflowMachineChecksPolicy?.customScripts === true,
+    });
+    return machineCheckRegistry;
+  });
+  const facetContext: FacetResolutionContext | undefined = context === undefined
+    ? undefined
+    : {
+        ...context,
+        assertMachineCheckExists: (uses) => getMachineCheckRegistry().assertExists(uses),
+      };
   const callableDiscovery = callableArgMode === 'discovery'
     ? prepareCallableSubworkflowDiscoveryArgs(parsedRaw)
     : { raw: parsedRaw, callableArgs };
@@ -144,7 +179,7 @@ export function normalizeWorkflowConfig(
       args: callableDiscovery.callableArgs ?? callableArgs,
       argPolicy: callableArgPolicy,
       workflowDir,
-      context,
+      context: facetContext,
     },
   );
   const workflowWideRules = resolveWorkflowWideRules(
@@ -155,17 +190,17 @@ export function normalizeWorkflowConfig(
     context?.resourceRoot,
   );
   const selectorInstructionRefs = collectSelectorInstructionRefs(parsed.steps);
-  const resolvedPoliciesWithSource = resolveSectionMapWithSource(parsed.policies, workflowDir, 'policies', context);
-  const resolvedKnowledgeWithSource = resolveSectionMapWithSource(parsed.knowledge, workflowDir, 'knowledge', context);
+  const resolvedPoliciesWithSource = resolveSectionMapWithSource(parsed.policies, workflowDir, 'policies', facetContext);
+  const resolvedKnowledgeWithSource = resolveSectionMapWithSource(parsed.knowledge, workflowDir, 'knowledge', facetContext);
   const resolvedInstructionsWithSource = resolveSectionMapWithSource(
     parsed.instructions,
     workflowDir,
     'instructions',
-    context,
+    facetContext,
     undefined,
     selectorInstructionRefs,
   );
-  const resolvedReportFormatsWithSource = resolveSectionMapWithSource(parsed.report_formats, workflowDir, 'output-contracts', context);
+  const resolvedReportFormatsWithSource = resolveSectionMapWithSource(parsed.report_formats, workflowDir, 'output-contracts', facetContext);
   const sections: WorkflowSections = {
     personas: parsed.personas,
     resolvedPolicies: unwrapResolvedSectionMap(resolvedPoliciesWithSource),
@@ -187,6 +222,15 @@ export function normalizeWorkflowConfig(
       ? { capabilityOptions: resolveCapabilitySets(parsed.capabilities, workflowDir, context) }
       : {}),
     ...(parsed.mcp_servers !== undefined ? { mcpServers: parsed.mcp_servers } : {}),
+    ...(
+      rawStepsHaveMachineChecks(parsed.steps)
+      || overridesHaveMachineChecks(projectOverrides)
+      || overridesHaveMachineChecks(globalOverrides)
+      ? {
+          machineCheckRegistry: getMachineCheckRegistry(),
+        }
+      : {}
+    ),
   };
   const steps: WorkflowStep[] = parsed.steps.map((step, index) =>
     normalizeStepFromRaw(
@@ -196,7 +240,7 @@ export function normalizeWorkflowConfig(
       parsed.schemas,
       ['steps', index],
       undefined,
-      context,
+      facetContext,
       projectOverrides,
       globalOverrides,
       workflowArpeggioPolicy,
@@ -205,9 +249,9 @@ export function normalizeWorkflowConfig(
     ),
   );
 
-  const loopMonitors = normalizeLoopMonitors(parsed.loop_monitors, workflowDir, sections, context);
+  const loopMonitors = normalizeLoopMonitors(parsed.loop_monitors, workflowDir, sections, facetContext);
   validateDynamicParallelContracts(steps, ['steps']);
-  const facetPools = compileWorkflowFacetPools(parsed.facet_pools, workflowDir, context, sections);
+  const facetPools = compileWorkflowFacetPools(parsed.facet_pools, workflowDir, facetContext, sections);
   validateDynamicFacetsReferences(parsed.steps, facetPools);
   const config: WorkflowConfig = {
     name: parsed.name,

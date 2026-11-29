@@ -483,6 +483,7 @@ describe('StepExecutor dynamic facet integration', () => {
           selectedIds: ['backend'],
           effectivePolicyContents: ['policy-content'],
           effectiveKnowledgeContents: ['knowledge-content'],
+          machineCheckIds: [],
           snapshot: {
             identity: 'id',
             step_name: 'fix',

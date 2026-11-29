@@ -89,7 +89,7 @@ function createBuilder(
 }
 
 describe('automatic progress notes requests', () => {
-  const scope: TaskReviewScope = { kind: 'collected', paths: ['src/input.ts'], source: { kind: 'working_tree', baseRange: { kind: 'base_branch_head' } } };
+  const scope: TaskReviewScope = { kind: 'collected', repositoryRoot: '/project', paths: ['src/input.ts'], source: { kind: 'working_tree', baseRange: { kind: 'base_branch_head' } } };
 
   it.each([
     { label: 'non-editing step', step: createStep({ name: 'plan', edit: false }), revisionBound: true },

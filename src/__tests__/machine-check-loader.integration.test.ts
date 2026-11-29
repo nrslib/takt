@@ -1,0 +1,522 @@
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { GlobalConfig } from '../core/models/config-types.js';
+import type { ResolvedMachineCheck } from '../core/models/index.js';
+
+const globalState = vi.hoisted(() => ({ config: {} as Partial<GlobalConfig> }));
+
+vi.mock('../infra/config/global/globalConfig.js', () => ({
+  loadGlobalConfig: vi.fn((): GlobalConfig => ({
+    language: 'en',
+    autoFetch: false,
+    ...globalState.config,
+  })),
+}));
+
+vi.mock('../infra/config/resolveWorkflowConfigValue.js', () => ({
+  resolveWorkflowConfigValue: vi.fn(() => 'en'),
+}));
+
+import { loadWorkflowFromFile } from '../infra/config/loaders/workflowFileLoader.js';
+import { evaluateMachineCheckApplicability } from '../core/workflow/machine-checks/applicability.js';
+import { runMachineChecks } from '../core/workflow/machine-checks/runner.js';
+import { MachineCheckAttemptTracker } from '../core/workflow/machine-checks/attempts.js';
+import { MachineCheckRegistry } from '../infra/config/loaders/machineCheckDefinitionLoader.js';
+
+const roots: string[] = [];
+
+function createProject(): string {
+  const root = mkdtempSync(join(tmpdir(), 'takt-machine-check-loader-'));
+  roots.push(root);
+  mkdirSync(join(root, '.takt', 'workflows'), { recursive: true });
+  return root;
+}
+
+function writeDefinition(root: string, name: string, enforcement: 'required' | 'advisory' = 'required'): void {
+  const path = join(root, '.takt', 'checks', ...`${name}.yaml`.split('/'));
+  mkdirSync(join(path, '..'), { recursive: true });
+  writeFileSync(path, `
+name: ${name}
+executor:
+  type: command
+  command: ./.takt/quality-gates/check.sh
+applicability: {}
+defaults:
+  scope: task_diff
+  enforcement: ${enforcement}${enforcement === 'advisory' ? '' : '\n  max_attempts: 3\n  on_exhausted: abort'}
+`);
+}
+
+function writeWorkflow(root: string, machineChecks = '[]', stepFields = ''): string {
+  const path = join(root, '.takt', 'workflows', 'machine.yaml');
+  writeFileSync(path, `
+name: machine-check-test
+initial_step: edit
+steps:
+  - name: edit
+    edit: true
+    instruction: Edit the source
+    machine_checks: ${machineChecks}
+    rules:
+      - condition: when(true)
+        next: COMPLETE
+${stepFields}
+`);
+  return path;
+}
+
+function writeUnsupportedStepWorkflow(root: string, kind: 'system' | 'workflow_call'): string {
+  const stepName = kind === 'system' ? 'wait' : 'delegate';
+  const path = join(root, '.takt', 'workflows', `${kind}.yaml`);
+  writeFileSync(path, `
+name: unsupported-${kind}
+initial_step: ${stepName}
+steps:
+  - name: ${stepName}
+    kind: ${kind}${kind === 'workflow_call' ? '\n    call: child' : ''}
+    rules: [{condition: ${kind === 'workflow_call' ? 'COMPLETE' : 'when(true)'}, next: COMPLETE}]
+`);
+  return path;
+}
+
+afterEach(() => {
+  globalState.config = {};
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+describe('machine check definition loading', () => {
+  it('expands a shipped policy directive through the shared definition registry', () => {
+    const root = createProject();
+    const path = join(root, '.takt', 'workflows', 'policy.yaml');
+    writeFileSync(path, `
+name: machine-check-policy-test
+initial_step: edit
+steps:
+  - name: edit
+    policy: ai-antipattern
+    instruction: Review the source
+    machine_checks: []
+    rules: [{condition: when(true), next: COMPLETE}]
+`);
+
+    const config = loadWorkflowFromFile(path, root);
+
+    const policy = config.steps[0]?.policyContents?.[0]?.content;
+    expect(policy).toContain('Machine check coordination: ai-antipattern/redundant-optional-call');
+    expect(policy).toContain('Redundant Conditional Branch Detection');
+    expect(policy).not.toContain('{{machine_check:');
+  });
+
+  it('resolves the language-independent builtin definition', () => {
+    const root = createProject();
+    const config = loadWorkflowFromFile(writeWorkflow(root, `
+    - uses: ai-antipattern/redundant-optional-call
+`), root);
+
+    expect(config.steps[0]?.machineChecks?.[0]).toMatchObject({
+      uses: 'ai-antipattern/redundant-optional-call',
+      enforcement: 'required',
+      maxAttempts: 3,
+      definition: { source: 'builtin' },
+    });
+  });
+
+  it('loads a recursive project definition only after custom commands are allowed', () => {
+    const root = createProject();
+    writeDefinition(root, 'project/nested/check');
+    const workflowPath = writeWorkflow(root, '[{uses: project/nested/check}]');
+
+    expect(() => loadWorkflowFromFile(workflowPath, root)).toThrow('workflow_machine_checks.custom_scripts');
+
+    writeFileSync(join(root, '.takt', 'config.yaml'), 'workflow_machine_checks:\n  custom_scripts: true\n');
+    const config = loadWorkflowFromFile(workflowPath, root);
+    expect(config.steps[0]?.machineChecks?.[0]?.definition).toMatchObject({
+      name: 'project/nested/check',
+      source: 'project',
+      executor: { command: './.takt/quality-gates/check.sh' },
+    });
+  });
+
+  it('rejects unknown checks and duplicate bindings at load time', () => {
+    const root = createProject();
+    expect(() => loadWorkflowFromFile(writeWorkflow(root, '[{uses: missing/check}]'), root)).toThrow('Unknown machine check');
+    expect(() => loadWorkflowFromFile(writeWorkflow(root, `
+    - uses: ai-antipattern/redundant-optional-call
+    - uses: ai-antipattern/redundant-optional-call
+`), root)).toThrow('Duplicate machine check');
+  });
+
+  it('rejects an invalid applicability condition and inappropriate step kinds', () => {
+    const root = createProject();
+    const invalidCondition = join(root, '.takt', 'checks', 'project', 'invalid.yaml');
+    mkdirSync(join(invalidCondition, '..'), { recursive: true });
+    writeFileSync(invalidCondition, `
+name: project/invalid
+executor: {type: builtin, check: redundant_optional_call}
+applicability: {changed_files: {any: []}}
+defaults: {scope: task_diff}
+`);
+    expect(() => loadWorkflowFromFile(writeWorkflow(root), root)).toThrow('Invalid machine check definition');
+
+    rmSync(invalidCondition);
+    const systemPath = join(root, '.takt', 'workflows', 'system.yaml');
+    writeFileSync(systemPath, `
+name: invalid-system-machine-check
+initial_step: wait
+steps:
+  - name: wait
+    kind: system
+    machine_checks: [{uses: ai-antipattern/redundant-optional-call}]
+    rules: [{condition: when(true), next: COMPLETE}]
+`);
+    expect(() => loadWorkflowFromFile(systemPath, root)).toThrow('machine_checks is only supported on agent steps');
+  });
+
+  it('evaluates project_files.any against repository files', () => {
+    const root = createProject();
+    writeFileSync(join(root, 'package.json'), '{}\n');
+
+    expect(evaluateMachineCheckApplicability(
+      { projectFiles: { any: ['package.json', 'tsconfig.json'] } },
+      { repositoryRoot: root, changedFiles: [] },
+    )).toEqual({ status: 'APPLICABLE' });
+    expect(evaluateMachineCheckApplicability(
+      { projectFiles: { any: ['tsconfig.json'] } },
+      { repositoryRoot: root, changedFiles: [] },
+    )).toMatchObject({ status: 'NOT_APPLICABLE' });
+  });
+
+  it('ignores current and previous run artifacts in project_files.any without excluding other .takt files', async () => {
+    const root = createProject();
+    const applicability = { projectFiles: { any: ['.takt/runs/**/input.json', '.takt/checks/input.json'] } };
+    const input = { repositoryRoot: root, changedFiles: [] };
+    expect(evaluateMachineCheckApplicability(applicability, input)).toMatchObject({ status: 'NOT_APPLICABLE' });
+
+    const previousInput = join(root, '.takt', 'runs', 'previous', 'machine-checks', 'input.json');
+    mkdirSync(join(previousInput, '..'), { recursive: true });
+    writeFileSync(previousInput, '{}\n');
+    expect(evaluateMachineCheckApplicability(applicability, input)).toMatchObject({ status: 'NOT_APPLICABLE' });
+
+    const check: ResolvedMachineCheck = {
+      uses: 'custom/project-files',
+      enforcement: 'advisory',
+      maxAttempts: 3,
+      onExhausted: 'abort',
+      definition: {
+        name: 'custom/project-files',
+        source: 'project',
+        sourcePath: join(root, '.takt', 'checks', 'custom', 'project-files.yaml'),
+        executor: { type: 'command', command: './scripts/must-not-run.sh' },
+        applicability,
+        defaults: { scope: 'task_diff', enforcement: 'advisory', maxAttempts: 3, onExhausted: 'abort' },
+      },
+    };
+    const attempts = new MachineCheckAttemptTracker();
+    const result = await runMachineChecks({
+      machineChecks: [check],
+      projectRoot: root,
+      runRoot: join(root, '.takt', 'runs', 'current'),
+      entry: attempts.beginStep('edit', 'project-files/edit'),
+      getReviewScope: () => ({
+        kind: 'collected',
+        repositoryRoot: root,
+        paths: [],
+        source: { kind: 'working_tree', baseRange: { kind: 'base_branch_head' } },
+      }),
+      attempts,
+      evidenceHistory: [],
+    });
+
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.evidence?.[0]).toMatchObject({ status: 'NOT_APPLICABLE' });
+      expect(existsSync(join(root, result.evidence![0]!.inputPath!))).toBe(true);
+    }
+    expect(evaluateMachineCheckApplicability(applicability, input)).toMatchObject({ status: 'NOT_APPLICABLE' });
+
+    mkdirSync(join(root, '.takt', 'checks'), { recursive: true });
+    writeFileSync(join(root, '.takt', 'checks', 'input.json'), '{}\n');
+    expect(evaluateMachineCheckApplicability(applicability, input)).toEqual({ status: 'APPLICABLE' });
+  });
+
+  it('records review-scope resolution failure as advisory ERROR evidence', async () => {
+    const root = createProject();
+    const attempts = new MachineCheckAttemptTracker();
+    const result = await runMachineChecks({
+      machineChecks: [{
+        uses: 'custom/scope-error',
+        enforcement: 'advisory',
+        maxAttempts: 3,
+        onExhausted: 'abort',
+        definition: {
+          name: 'custom/scope-error',
+          source: 'project',
+          sourcePath: join(root, '.takt', 'checks', 'custom', 'scope-error.yaml'),
+          executor: { type: 'command', command: './.takt/quality-gates/check.sh' },
+          applicability: {},
+          defaults: { scope: 'task_diff', enforcement: 'advisory', maxAttempts: 3, onExhausted: 'abort' },
+        },
+      }],
+      projectRoot: root,
+      runRoot: join(root, '.takt', 'runs', 'scope-error'),
+      entry: attempts.beginStep('edit', 'machine-check-loader/edit'),
+      getReviewScope: () => { throw new Error('scope unavailable'); },
+      attempts,
+      evidenceHistory: [],
+    });
+
+    expect(result).toMatchObject({
+      ok: true,
+      evidence: [expect.objectContaining({ status: 'ERROR', reason: 'scope unavailable' })],
+    });
+    if (result.ok) {
+      const evidence = result.evidence?.[0];
+      expect(evidence?.inputPath).toBeUndefined();
+      expect(evidence?.resultPath).toBeDefined();
+      const resultDocument = JSON.parse(readFileSync(join(root, evidence!.resultPath!), 'utf8')) as {
+        artifacts: Record<string, string>;
+      };
+      expect(resultDocument.artifacts).not.toHaveProperty('input');
+      for (const path of [evidence?.resultPath, evidence?.stdoutPath, evidence?.stderrPath, evidence?.summaryPath]) {
+        expect(path).toBeDefined();
+        expect(existsSync(join(root, path!))).toBe(true);
+      }
+      const summary = JSON.parse(readFileSync(join(root, evidence!.summaryPath!), 'utf8')) as {
+        attempts: Array<Record<string, unknown>>;
+      };
+      expect(summary.attempts[0]).not.toHaveProperty('input');
+      expect(summary.attempts[0]).toMatchObject({ status: 'ERROR', error: 'scope unavailable' });
+    }
+  });
+
+  it('loads global definitions from the configured global checks directory', () => {
+    const projectRoot = createProject();
+    const globalRoot = createProject();
+    writeDefinition(globalRoot, 'custom/global-check');
+    const registry = new MachineCheckRegistry({
+      projectRoot,
+      globalChecksDir: join(globalRoot, '.takt', 'checks'),
+      customCommandsAllowed: true,
+    });
+
+    expect(registry.resolve({ uses: 'custom/global-check' }).definition).toMatchObject({
+      source: 'global',
+      name: 'custom/global-check',
+    });
+  });
+
+  it('rejects a definition whose name does not match its namespace path', () => {
+    const root = createProject();
+    writeDefinition(root, 'custom/declared');
+    const definitionPath = join(root, '.takt', 'checks', 'custom', 'declared.yaml');
+    writeFileSync(definitionPath, readFileSync(definitionPath, 'utf8').replace('name: custom/declared', 'name: custom/other'));
+
+    expect(() => loadWorkflowFromFile(writeWorkflow(root, '[{uses: custom/other}]'), root))
+      .toThrow('does not match its definition path');
+  });
+
+  it('rejects retry settings on advisory defaults and bindings', () => {
+    const root = createProject();
+    writeDefinition(root, 'custom/advisory', 'advisory');
+    const definitionPath = join(root, '.takt', 'checks', 'custom', 'advisory.yaml');
+    writeFileSync(definitionPath, `${readFileSync(definitionPath, 'utf8')}  on_exhausted: continue\n`);
+    expect(() => loadWorkflowFromFile(writeWorkflow(root), root)).toThrow('advisory machine checks do not accept');
+
+    writeDefinition(root, 'custom/advisory', 'advisory');
+    expect(() => loadWorkflowFromFile(writeWorkflow(root, `
+    - uses: custom/advisory
+      max_attempts: 2
+`), root)).toThrow(/advisory machine checks do not accept/i);
+  });
+
+  it('rejects a project definition that collides with a builtin instead of overriding it', () => {
+    const root = createProject();
+    writeDefinition(root, 'ai-antipattern/redundant-optional-call');
+
+    expect(() => loadWorkflowFromFile(writeWorkflow(root), root)).toThrow('Duplicate machine check name');
+  });
+
+  it('applies global and project common checks to parallel children without inheriting them on the parent', () => {
+    const root = createProject();
+    writeDefinition(root, 'custom/global');
+    writeDefinition(root, 'custom/project');
+    globalState.config = {
+      workflowMachineChecks: { customScripts: true },
+      workflowOverrides: { machineChecks: [{ uses: 'custom/global' }] },
+    };
+    writeFileSync(join(root, '.takt', 'config.yaml'), `
+workflow_machine_checks: {custom_scripts: true}
+workflow_overrides:
+  machine_checks: [{uses: custom/project}]
+`);
+    const path = join(root, '.takt', 'workflows', 'parallel.yaml');
+    writeFileSync(path, `
+name: machine-check-parallel-inheritance
+initial_step: review
+steps:
+  - name: review
+    parallel:
+      - name: edit
+        edit: true
+        instruction: Edit the source
+        rules: [{condition: when(true), next: COMPLETE}]
+    rules: [{condition: when(true), next: COMPLETE}]
+`);
+
+    const config = loadWorkflowFromFile(path, root);
+
+    expect(config.steps[0]?.machineChecks).toBeUndefined();
+    const parallel = config.steps[0]?.parallel;
+    expect(Array.isArray(parallel)).toBe(true);
+    if (Array.isArray(parallel)) {
+      expect(parallel[0]?.machineChecks?.map((check) => check.uses)).toEqual([
+        'custom/global',
+        'custom/project',
+      ]);
+    }
+  });
+
+  it('still rejects direct and step-specific checks on parallel parents', () => {
+    const root = createProject();
+    const directPath = join(root, '.takt', 'workflows', 'parallel-direct.yaml');
+    writeFileSync(directPath, `
+name: machine-check-parallel-direct
+initial_step: review
+steps:
+  - name: review
+    parallel: []
+    machine_checks: [{uses: ai-antipattern/redundant-optional-call}]
+    rules: [{condition: when(true), next: COMPLETE}]
+`);
+    expect(() => loadWorkflowFromFile(directPath, root)).toThrow('machine_checks is not supported');
+
+    globalState.config = {
+      workflowOverrides: {
+        steps: { review: { machineChecks: [{ uses: 'ai-antipattern/redundant-optional-call' }] } },
+      },
+    };
+    const overriddenPath = join(root, '.takt', 'workflows', 'parallel-override.yaml');
+    writeFileSync(overriddenPath, readFileSync(directPath, 'utf8').replace('    machine_checks: [{uses: ai-antipattern/redundant-optional-call}]\n', ''));
+    expect(() => loadWorkflowFromFile(overriddenPath, root)).toThrow('machine_checks is not supported');
+  });
+});
+
+describe('machine check override and fragment resolution', () => {
+  it.each([
+    { source: 'global', kind: 'system' },
+    { source: 'global', kind: 'workflow_call' },
+    { source: 'project', kind: 'system' },
+    { source: 'project', kind: 'workflow_call' },
+  ] as const)('rejects $source step-specific overrides on $kind steps in the runtime loader', ({ source, kind }) => {
+    const root = createProject();
+    const stepName = kind === 'system' ? 'wait' : 'delegate';
+    const override = `steps:\n    ${stepName}:\n      machine_checks: [{uses: ai-antipattern/redundant-optional-call}]`;
+    if (source === 'global') {
+      globalState.config = {
+        workflowOverrides: {
+          steps: { [stepName]: { machineChecks: [{ uses: 'ai-antipattern/redundant-optional-call' }] } },
+        },
+      };
+    } else {
+      writeFileSync(join(root, '.takt', 'config.yaml'), `workflow_overrides:\n  ${override}\n`);
+    }
+    const path = writeUnsupportedStepWorkflow(root, kind);
+
+    expect(() => loadWorkflowFromFile(path, root)).toThrow('machine_checks is only supported on agent steps');
+  });
+
+  it.each(['system', 'workflow_call'] as const)('does not inherit common overrides on %s steps', (kind) => {
+    const root = createProject();
+    globalState.config = {
+      workflowOverrides: { machineChecks: [{ uses: 'ai-antipattern/redundant-optional-call' }] },
+    };
+    writeFileSync(join(root, '.takt', 'config.yaml'), `
+workflow_overrides:
+  machine_checks: [{uses: ai-antipattern/redundant-optional-call}]
+`);
+    const path = writeUnsupportedStepWorkflow(root, kind);
+
+    const config = loadWorkflowFromFile(path, root);
+
+    expect(config.steps[0]).not.toHaveProperty('machineChecks');
+  });
+
+  it('adds global, project, fragment, and workflow bindings in deterministic order', () => {
+    const root = createProject();
+    const ids = ['global', 'global-step', 'project', 'project-step', 'fragment', 'workflow']
+      .map((id) => `custom/${id}`);
+    for (const [index, id] of ids.entries()) {
+      writeDefinition(root, id, index === 3 ? 'advisory' : 'required');
+    }
+    globalState.config = {
+      workflowMachineChecks: { customScripts: true },
+      workflowOverrides: {
+        machineChecks: [{ uses: 'custom/global' }],
+        steps: { edit: { machineChecks: [{ uses: 'custom/global-step', maxAttempts: 1 }] } },
+      },
+    };
+    writeFileSync(join(root, '.takt', 'config.yaml'), `
+workflow_machine_checks: {custom_scripts: true}
+workflow_overrides:
+  machine_checks: [{uses: custom/project}]
+  steps:
+    edit:
+      machine_checks: [{uses: custom/project-step, enforcement: advisory}]
+`);
+    mkdirSync(join(root, '.takt', 'steps'), { recursive: true });
+    writeFileSync(join(root, '.takt', 'steps', 'shared.yaml'), `
+edit: true
+machine_checks: [{uses: custom/fragment}]
+`);
+    const path = join(root, '.takt', 'workflows', 'machine.yaml');
+    writeFileSync(path, `
+name: machine-check-fragment-test
+initial_step: edit
+steps:
+  - uses: shared
+    name: edit
+    instruction: Edit the source
+    machine_checks: [{uses: custom/workflow}]
+    rules: [{condition: when(true), next: COMPLETE}]
+`);
+
+    const config = loadWorkflowFromFile(path, root);
+
+    expect(config.steps[0]?.machineChecks?.map((check) => check.uses)).toEqual(ids);
+    expect(config.steps[0]?.machineChecks?.map((check) => check.enforcement)).toEqual([
+      'required', 'required', 'required', 'advisory', 'required', 'required',
+    ]);
+    expect(config.steps[0]?.machineChecks?.[1]?.maxAttempts).toBe(1);
+  });
+
+  it('uses machine_checks_edit_only independently and rejects fragment duplicates after expansion', () => {
+    const root = createProject();
+    writeDefinition(root, 'custom/shared');
+    globalState.config = {
+      workflowMachineChecks: { customScripts: true },
+      workflowOverrides: {
+        machineChecks: [{ uses: 'custom/shared' }],
+        machineChecksEditOnly: true,
+        steps: { edit: { machineChecks: [{ uses: 'custom/fragment' }] } },
+      },
+    };
+    writeDefinition(root, 'custom/fragment');
+    mkdirSync(join(root, '.takt', 'steps'), { recursive: true });
+    writeFileSync(join(root, '.takt', 'steps', 'shared.yaml'), 'machine_checks: [{uses: custom/shared}]\n');
+    const path = join(root, '.takt', 'workflows', 'machine.yaml');
+    writeFileSync(path, `
+name: duplicate-fragment-test
+initial_step: edit
+steps:
+  - uses: shared
+    name: edit
+    instruction: Edit the source
+    machine_checks: [{uses: custom/shared}]
+    rules: [{condition: when(true), next: COMPLETE}]
+`);
+
+    expect(() => loadWorkflowFromFile(path, root)).toThrow(/Duplicate machine check/);
+  });
+});

@@ -2743,6 +2743,49 @@ steps:
     }
   });
 
+  it.each([
+    { source: 'global', kind: 'system' },
+    { source: 'global', kind: 'workflow_call' },
+    { source: 'project', kind: 'system' },
+    { source: 'project', kind: 'workflow_call' },
+  ] as const)('reports $source step-specific machine check overrides on $kind steps as doctor errors', ({ source, kind }) => {
+    const stepName = kind === 'system' ? 'wait' : 'delegate';
+    const config = `workflow_overrides:
+  steps:
+    ${stepName}:
+      machine_checks: [{uses: ai-antipattern/redundant-optional-call}]
+`;
+    writeWorkflow(source === 'global' ? process.env.TAKT_CONFIG_DIR! : projectDir, source === 'global' ? 'config.yaml' : '.takt/config.yaml', config);
+    invalidateGlobalConfigCache();
+    invalidateAllResolvedConfigCache();
+    const workflowPath = writeWorkflow(projectDir, `.takt/workflows/${kind}-override.yaml`, `name: ${kind}-override
+initial_step: ${stepName}
+steps:
+  - name: ${stepName}
+    kind: ${kind}${kind === 'workflow_call' ? '\n    call: child' : ''}
+    rules: [{condition: ${kind === 'workflow_call' ? 'COMPLETE' : 'when(true)'}, next: COMPLETE}]
+`);
+    if (kind === 'workflow_call') {
+      writeWorkflow(projectDir, '.takt/workflows/child.yaml', `name: child
+subworkflow: {callable: true}
+initial_step: edit
+steps:
+  - name: edit
+    instruction: Edit
+    rules: [{condition: when(true), next: COMPLETE}]
+`);
+    }
+
+    const report = inspectWorkflowFile(workflowPath, projectDir);
+
+    expect(report.diagnostics).toEqual([
+      expect.objectContaining({
+        level: 'error',
+        message: expect.stringContaining('machine_checks is only supported on agent steps'),
+      }),
+    ]);
+  });
+
   it('resolves named workflow targets and validates them', async () => {
     writeWorkflow(projectDir, '.takt/workflows/named.yaml', `name: named
 max_steps: 10

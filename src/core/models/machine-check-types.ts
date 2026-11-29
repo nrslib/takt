@@ -1,0 +1,83 @@
+export const MACHINE_CHECK_STATUSES = ['PASS', 'FAIL', 'NOT_APPLICABLE', 'ERROR'] as const;
+export type MachineCheckStatus = typeof MACHINE_CHECK_STATUSES[number];
+export type MachineCheckEnforcement = 'required' | 'advisory';
+export type MachineCheckOnExhausted = 'abort' | 'continue';
+
+export const DEFAULT_MACHINE_CHECK_MAX_ATTEMPTS = 3;
+export const DEFAULT_MACHINE_CHECK_ON_EXHAUSTED: MachineCheckOnExhausted = 'abort';
+
+export interface MachineCheckReference {
+  readonly uses: string;
+  readonly enforcement?: MachineCheckEnforcement;
+  readonly maxAttempts?: number;
+  readonly onExhausted?: MachineCheckOnExhausted;
+}
+
+export type MachineCheckExecutor =
+  | {
+    readonly type: 'builtin';
+    readonly check: 'redundant_optional_call';
+  }
+  | {
+    readonly type: 'command';
+    readonly command: string;
+    readonly cwd?: string;
+    readonly timeoutMs?: number;
+  };
+
+export interface MachineCheckApplicability {
+  readonly changedFiles?: { readonly any: readonly string[] };
+  readonly projectFiles?: { readonly any: readonly string[] };
+  readonly tools?: { readonly all: readonly string[] };
+}
+
+export interface MachineCheckDefinition {
+  readonly name: string;
+  readonly source: 'builtin' | 'global' | 'project';
+  readonly sourcePath: string;
+  readonly executor: MachineCheckExecutor;
+  readonly applicability: MachineCheckApplicability;
+  readonly defaults: {
+    readonly scope: 'task_diff';
+    readonly enforcement: MachineCheckEnforcement;
+    readonly maxAttempts: number;
+    readonly onExhausted: MachineCheckOnExhausted;
+  };
+}
+
+export interface ResolvedMachineCheck extends MachineCheckReference {
+  readonly enforcement: MachineCheckEnforcement;
+  readonly maxAttempts: number;
+  readonly onExhausted: MachineCheckOnExhausted;
+  readonly definition: MachineCheckDefinition;
+}
+
+export interface MachineCheckFinding {
+  readonly message: string;
+  readonly path?: string;
+  readonly line?: number;
+}
+
+export interface MachineCheckEvidence {
+  readonly uses: string;
+  readonly stepName: string;
+  readonly entrySequence: number;
+  readonly enforcement: MachineCheckEnforcement;
+  readonly onExhausted: MachineCheckOnExhausted;
+  readonly status: MachineCheckStatus;
+  readonly attempt: number;
+  readonly artifactSequence: number;
+  readonly maxAttempts: number;
+  readonly exhausted: boolean;
+  readonly continuedAfterExhaustion: boolean;
+  readonly startedAt: string;
+  readonly completedAt: string;
+  readonly findings: readonly MachineCheckFinding[];
+  readonly reason?: string;
+  readonly exitCode?: number | null;
+  readonly resultPath?: string;
+  readonly inputPath?: string;
+  readonly stdoutPath?: string;
+  readonly stderrPath?: string;
+  readonly summaryPath?: string;
+}

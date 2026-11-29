@@ -7,7 +7,7 @@
         hasReport, reportInfo, hasTaskSection, userRequest, hasPreviousResponse,
         previousResponse, hasUserInputs, userInputs, hasRetryNote, retryNote, hasPrContext, prContext, hasPolicy,
         policyContent, hasKnowledge, knowledgeContent, hasQualityGates, qualityGatesContent,
-        beforeReportGates, beforeReportGateFailed, failedGateGuidance,
+        beforeReportGates, beforeReportGateFailed, failedGateGuidance, machineCheckResults,
         hasWorkflowRulesAfterExecution, workflowRulesNoticeAfterExecution, workflowRulesAfterExecution,
         hasWorkflowRulesBeforeInstruction, workflowRulesNoticeBeforeInstruction, workflowRulesBeforeInstruction,
         instructions, hasReportPreparation, reportPreparation
@@ -88,6 +88,12 @@ Guidance for the failed check:
 
 {{failedGateGuidance}}
 {{/if}}
+## Machine check results
+
+The JSON separates current_results for this exact step and step occurrence from previous_results. For each current check, attempts retains its full retry series and latest_result is decisive. NOT_RUN means no result exists for that check in the current occurrence; never use previous_results as a current PASS. Read existing referenced result and log files when reviewing a check. Advisory FAIL/ERROR and unresolved FAIL continued after exhaustion remain findings to review, not passes.
+
+{{machineCheckResults}}
+
 {{#if hasWorkflowRulesBeforeInstruction}}{{workflowRulesNoticeBeforeInstruction}}
 {{workflowRulesBeforeInstruction}}
 

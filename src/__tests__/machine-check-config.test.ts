@@ -1,0 +1,103 @@
+import { describe, expect, it } from 'vitest';
+import type { MachineCheckReference } from '../core/models/machine-check-types.js';
+import type { MachineCheckRegistry } from '../infra/config/loaders/machineCheckDefinitionLoader.js';
+import { applyMachineCheckOverrides } from '../infra/config/loaders/machineCheckOverrides.js';
+import {
+  denormalizeWorkflowOverrides,
+  normalizeWorkflowOverrides,
+} from '../infra/config/configNormalizers.js';
+import { WorkflowOverridesSchema } from '../core/models/config-schemas.js';
+
+function registry(): MachineCheckRegistry {
+  return {
+    resolve: (reference: MachineCheckReference) => ({
+      ...reference,
+      enforcement: reference.enforcement ?? 'required',
+      maxAttempts: reference.maxAttempts ?? 3,
+      onExhausted: reference.onExhausted ?? 'abort',
+      definition: {
+        name: reference.uses,
+        source: 'builtin',
+        sourcePath: '/checks/builtin.yaml',
+        executor: { type: 'builtin', check: 'redundant_optional_call' },
+        applicability: {},
+        defaults: { scope: 'task_diff', enforcement: 'required', maxAttempts: 3, onExhausted: 'abort' },
+      },
+    }),
+  } as MachineCheckRegistry;
+}
+
+describe('machine check configuration', () => {
+  it('normalizes and serializes shared, step, enforcement, and edit-only settings', () => {
+    const raw = WorkflowOverridesSchema.parse({
+      machine_checks: [{ uses: 'custom/global', enforcement: 'required', max_attempts: 1, on_exhausted: 'continue' }],
+      machine_checks_edit_only: true,
+      steps: { edit: { machine_checks: [{ uses: 'custom/step' }] } },
+    });
+
+    const normalized = normalizeWorkflowOverrides(raw);
+
+    expect(normalized).toMatchObject({
+      machineChecks: [{ uses: 'custom/global', enforcement: 'required', maxAttempts: 1, onExhausted: 'continue' }],
+      machineChecksEditOnly: true,
+      steps: { edit: { machineChecks: [{ uses: 'custom/step' }] } },
+    });
+    expect(denormalizeWorkflowOverrides(normalized)).toEqual(raw);
+  });
+
+  it('applies global and project shared checks before step and workflow checks', () => {
+    const result = applyMachineCheckOverrides({
+      stepName: 'edit',
+      workflowChecks: [{ uses: 'custom/workflow' }],
+      edit: true,
+      inheritCommonChecks: true,
+      globalOverrides: {
+        machineChecks: [{ uses: 'custom/global' }],
+        steps: { edit: { machineChecks: [{ uses: 'custom/global-step', onExhausted: 'continue' }] } },
+      },
+      projectOverrides: {
+        machineChecks: [{ uses: 'custom/project' }],
+        steps: { edit: { machineChecks: [{ uses: 'custom/project-step' }] } },
+      },
+      registry: registry(),
+    });
+
+    expect(result?.map((check) => check.uses)).toEqual([
+      'custom/global', 'custom/global-step', 'custom/project', 'custom/project-step', 'custom/workflow',
+    ]);
+    expect(result?.[1]?.onExhausted).toBe('continue');
+  });
+
+  it('filters shared checks independently by edit while retaining step-specific checks', () => {
+    const result = applyMachineCheckOverrides({
+      stepName: 'review',
+      workflowChecks: undefined,
+      edit: false,
+      inheritCommonChecks: true,
+      globalOverrides: {
+        machineChecks: [{ uses: 'custom/global' }],
+        machineChecksEditOnly: true,
+        steps: { review: { machineChecks: [{ uses: 'custom/review' }] } },
+      },
+      projectOverrides: {
+        machineChecks: [{ uses: 'custom/project' }],
+        machineChecksEditOnly: false,
+      },
+      registry: registry(),
+    });
+
+    expect(result?.map((check) => check.uses)).toEqual(['custom/review', 'custom/project']);
+  });
+
+  it('rejects machine checks on persona overrides and invalid attempt limits', () => {
+    expect(WorkflowOverridesSchema.safeParse({
+      personas: { coder: { machine_checks: [{ uses: 'custom/check' }] } },
+    }).success).toBe(false);
+    expect(WorkflowOverridesSchema.safeParse({
+      machine_checks: [{ uses: 'custom/check', max_attempts: 0 }],
+    }).success).toBe(false);
+    expect(WorkflowOverridesSchema.safeParse({
+      machine_checks: [{ uses: 'custom/check', enforcement: 'advisory', on_exhausted: 'continue' }],
+    }).success).toBe(false);
+  });
+});

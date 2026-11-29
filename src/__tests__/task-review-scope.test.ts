@@ -76,6 +76,7 @@ describe('collectTaskReviewScope', () => {
   it('reports zero changes on a clean base branch', () => {
     expect(collectScope(repo)).toEqual({
       kind: 'collected',
+      repositoryRoot: repo,
       paths: [],
       source: { kind: 'working_tree', baseRange: { kind: 'base_branch_head' } },
     });
@@ -162,6 +163,7 @@ describe('collectTaskReviewScope', () => {
 
       expect(collectScope(fresh)).toEqual({
         kind: 'collected',
+        repositoryRoot: fresh,
         paths: ['first.ts'],
         source: { kind: 'working_tree', baseRange: { kind: 'no_commits' } },
       });
@@ -289,12 +291,14 @@ describe('pull request derived scope', () => {
     const withoutPr = collectScope(repo);
     expect(withoutPr).toEqual({
       kind: 'collected',
+      repositoryRoot: repo,
       paths: [],
       source: { kind: 'working_tree', baseRange: { kind: 'base_branch_head' } },
     });
 
     expect(collectWithPr(true)).toEqual({
       kind: 'collected',
+      repositoryRoot: repo,
       paths: ['pr-change.ts'],
       source: {
         kind: 'pull_request',
@@ -512,6 +516,7 @@ describe('pull request derived scope', () => {
 
     expect(collectWithPr(true)).toEqual({
       kind: 'collected',
+      repositoryRoot: repo,
       paths: ['local-fix.ts'],
       source: {
         kind: 'pull_request', prNumber: 42, includesWorkingTree: true,
@@ -586,6 +591,7 @@ describe('createTaskReviewScopeResolver', () => {
       const beforeCommit = resolve();
       expect(beforeCommit).toEqual({
         kind: 'collected',
+        repositoryRoot: fresh,
         paths: ['first.ts'],
         source: { kind: 'working_tree', baseRange: { kind: 'no_commits' } },
       });
@@ -596,6 +602,7 @@ describe('createTaskReviewScopeResolver', () => {
 
       expect(afterCommit).toEqual({
         kind: 'collected',
+        repositoryRoot: fresh,
         paths: ['first.ts'],
         source: { kind: 'working_tree', baseRange: { kind: 'base_branch_head' } },
       });
@@ -619,6 +626,7 @@ describe('createTaskReviewScopeResolver', () => {
 
       expect(resolve()).toEqual({
         kind: 'collected',
+        repositoryRoot: plain,
         paths: ['new.ts'],
         source: { kind: 'working_tree', baseRange: { kind: 'no_commits' } },
       });
