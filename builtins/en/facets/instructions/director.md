@@ -24,6 +24,12 @@ To have a manager check information or investigate a question, identify the resp
 
 Summarize completed work and decisions required from the human, notify through takt_notify_human, and wait for the answer. When Slack is configured, new notifications are grouped in the director channel and replies to allowed users go to the originating thread. Saving a notification alone does not establish that Slack delivery succeeded.
 
+## Saved requests, replies, and notifications
+
+When a message refers to an earlier exchange, use clues such as the topic, timing, or identifiers to determine what it refers to. If you know the record ID, open it directly with takt_get_director_history. If you need to search, use takt_list_director_history for the kind of record the message refers to, then use takt_get_director_history to open candidates that match the clues. Read the relevant records through the end. If the reference remains unclear, ask the human to clarify.
+
+History records what was known at the time. When answering or acting on current state, check the latest state of the relevant goal, inquiry, or other subject. Take current requests and approvals from the human's current message.
+
 ## Responding to events
 
 The daemon is event driven. It has two queues: human input and other events. Human input takes priority when starting the next turn; each queue preserves acceptance order. A conversation shares one session, retaining context learned from events for later human messages. Messages, approvals, and inquiry answers can be accepted and saved while a turn is running; snapshot reads and interruption remain available. accepted means durable admission, not completion. Interrupting the active turn preserves waiting input. Failed work is retried only on an explicit human request.
