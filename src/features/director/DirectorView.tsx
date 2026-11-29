@@ -211,6 +211,8 @@ export function DirectorView({ client, lang, onExit }: {
     const editing = resolveEditorKey(input, key, width);
     if (editing !== null) edit(applyEditorKey(editorRef.current, editing));
   });
+  const choosingProposal = !modal && shownProposal != null && editor.text.length === 0;
+  const canDecideProposal = snapshot.connection === 'connected' && snapshot.readStatus === 'complete' && !active;
   return <Box flexDirection="column" width={columns}>
     <TranscriptView entries={entries} userMessageColors={FALLBACK_USER_MESSAGE_COLORS}
       startupNotice={getLabel('director.experimentalNotice', lang)} />
@@ -227,7 +229,9 @@ export function DirectorView({ client, lang, onExit }: {
     <StatusLine busy={active} label={statusLabel} streamed="" />
     {queued > 0 && <Text dimColor wrap="truncate-end">{getLabel('tui.ui.queuedCount', lang, { count: String(queued) })}</Text>}
     <PromptInput text={editor.text} cursor={editor.cursor} contentWidth={width}
-      placeholder={getLabel('director.placeholder', lang)} hint={getLabel('director.inputHint', lang)} completions={[]} completionIndex={0} disabled={selection.selection !== null} />
+      hint={getLabel(choosingProposal ? 'director.proposalInputHint' : 'director.inputHint', lang)}
+      showHint={!choosingProposal || canDecideProposal}
+      placeholder={getLabel('director.placeholder', lang)} completions={[]} completionIndex={0} disabled={selection.selection !== null} />
     <Text dimColor wrap="truncate-end">
       {'director'}{questions.length > 0 ? ` | ${getLabel('director.pendingQuestions', lang, { count: String(questions.length) })}` : ''}
     </Text>
