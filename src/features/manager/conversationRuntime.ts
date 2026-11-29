@@ -14,12 +14,19 @@ import type { ConversationDisplayAssignment } from './conversationPort.js';
 import { CODEX_SESSION_CONTRACT } from '../../shared/codex-session-contract.js';
 import { closeOpenCodeWorkspaceServers } from '../../infra/opencode/server-pool.js';
 
+type ManagerTurnOutput = Awaited<ReturnType<ReturnType<typeof createManagerTurnExecutor>['execute']>>;
+type ConversationTurnOutput = Omit<ManagerTurnOutput, 'summary'> & {
+  summary: (NonNullable<ManagerTurnOutput['summary']> & { managerId?: string; replacesRevision?: number }) | null;
+};
+
 export interface PreparedConversationRuntime {
   provider: ProviderType;
   model: string | null;
   language: 'ja' | 'en';
   contextKey: string;
-  executor: ReturnType<typeof createManagerTurnExecutor>;
+  executor: {
+    execute(input: ManagerTurnInput): Promise<ConversationTurnOutput>;
+  };
   release?(): Promise<void>;
 }
 export interface ConversationRuntime {

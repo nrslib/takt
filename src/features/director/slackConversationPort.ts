@@ -51,7 +51,7 @@ export function createDirectorSlackConversationPort(options: {
         return { kind: 'delivered' };
       }
       proposalState = { revision: pending.revision, delivered: false };
-      const messages = buildSlackGoalProposal(id, pending, options.language);
+      const messages = buildSlackGoalProposal(id, pending, options.language, getLabel('director.dismissProposal', options.language));
       for (let index = 0; index < Math.max(messages.length, proposalPosts.length); index++) {
         const message = messages[index];
         const thread = proposalPosts[index];

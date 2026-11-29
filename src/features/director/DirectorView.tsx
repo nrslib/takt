@@ -26,9 +26,11 @@ import { measureWidth } from '../../shared/utils/grapheme.js';
 import type { PortOutput } from '../manager/conversationPort.js';
 import type { ToolActivityEntry } from '../../shared/tool-activity/types.js';
 
-export function DirectorView({ client, lang, onExit }: {
+const directorNotificationTool = /^(?:mcp__takt_director__|takt_director_)?takt_(?:notify_human|(?:list|get)_director_history)$/u;
+
+export function DirectorView({ client, lang, onExit, startedAt }: {
   client: Pick<ConversationIpcClient, 'getSnapshot' | 'subscribe' | 'onOutput' | 'submit' | 'refresh' | 'close'>;
-  lang: 'ja' | 'en'; onExit(): void;
+  lang: 'ja' | 'en'; onExit(): void; startedAt: number;
 }) {
   const snapshot = useSyncExternalStore(client.subscribe, client.getSnapshot);
   const [entries, setEntries] = useState<TranscriptEntry[]>([]);
@@ -62,6 +64,7 @@ export function DirectorView({ client, lang, onExit }: {
   const [proposalChoice, setProposalChoice] = useState<{ revision: number; approve: boolean } | null>(null);
   const proposalChoiceRef = useRef(proposalChoice);
   const approve = proposalChoice?.revision === pending?.revision && proposalChoice?.approve === true;
+  const currentSnapshot = snapshot.connection === 'connected' && snapshot.readStatus === 'complete';
   const questions: PendingQuestion[] = snapshot.items.flatMap((item): PendingQuestion[] => {
     if (item.kind !== 'inquiry' || item.inquiry.question.status !== 'pending' || item.inquiry.question.recipient !== 'human') return [];
     const { target, question, objective } = item.inquiry;
@@ -69,6 +72,7 @@ export function DirectorView({ client, lang, onExit }: {
     if (objective === undefined) throw new Error('Missing inquiry objective');
     return [{ ...target, question, objective }];
   });
+  const pendingQuestionCount = questions.length;
   const append = (message: string, role: TranscriptEntry['role'] = 'assistant'): void => {
     if (mounted.current) setEntries((prior) => [...prior, { role, content: toDisplayText(sanitizeSensitiveText(message)) }]);
   };
@@ -79,13 +83,14 @@ export function DirectorView({ client, lang, onExit }: {
   const edit = (next: typeof editor): void => { editorRef.current = next; setEditor(next); };
   useEffect(() => {
     selection.refresh({ questions, goals: [] });
+    if (!currentSnapshot) return;
     const target = questionAnswer.answerTarget?.pending;
     if (target !== undefined && !questions.some((entry) => entry.question.id === target.question.id
       && entry.goalId === target.goalId && entry.goalId !== null && target.goalId !== null
       && entry.repositoryDirectory === target.repositoryDirectory)) {
       questionAnswer.clearAnswer(); edit(createEditorState(''));
     }
-  }, [snapshot.items]);
+  }, [snapshot.items, currentSnapshot]);
   useEffect(() => {
     const resized = (): void => { setColumns(stdout.columns ?? 80); setRows(stdout.rows ?? 24); };
     stdout.on('resize', resized);
@@ -121,12 +126,19 @@ export function DirectorView({ client, lang, onExit }: {
   useEffect(() => {
     for (const item of snapshot.items) {
       if (item.kind === 'display_event' && !displayed.current.has(item.event.id)) {
-        displayed.current.add(item.event.id); append(item.event.message);
-      } else if (item.kind === 'tool_history' && snapshot.connection === 'connected' && snapshot.readStatus === 'complete') {
-        for (const entry of item.history.history.entries) appendTool(entry);
+        displayed.current.add(item.event.id);
+        if (item.directorNotificationRecordedAt === undefined || Date.parse(item.directorNotificationRecordedAt) >= startedAt) {
+          append(item.event.message);
+        }
+      } else if (item.kind === 'tool_history' && currentSnapshot) {
+        for (const entry of item.history.history.entries) {
+          const historical = entry.completedAt === undefined || entry.completedAt < startedAt;
+          const hideBody = historical && directorNotificationTool.test(entry.tool);
+          appendTool(hideBody ? { ...entry, input: {}, output: '', result: undefined } : entry);
+        }
       }
     }
-  }, [snapshot.items, snapshot.connection, snapshot.readStatus]);
+  }, [snapshot.items, currentSnapshot, startedAt]);
 
   const summary = shownProposal == null ? '' : formatPendingSummary(shownProposal, lang);
   const modal = selection.selection !== null || questionAnswer.answerTarget !== null;
@@ -134,9 +146,9 @@ export function DirectorView({ client, lang, onExit }: {
   const summaryRows = summary === '' ? 0 : 6 + summary.split('\n').reduce((total, line) =>
     total + Math.max(1, Math.ceil(measureWidth(line) / Math.max(1, columns))), 0);
   // Keep the history shortcut visible when the proposal leaves no room for details.
-  const toolHeight = tools.height(modal ? 0 : Math.max(1, rows - promptRows - summaryRows - 6
+  const toolHeight = tools.height(modal ? 0 : Math.max(1, rows - promptRows - summaryRows - 5
     - Number(snapshot.error !== null) - Number(snapshot.readStatus !== 'complete') - Number(snapshot.state?.interrupted === true)
-    - Number(queued > 0)));
+    - Number(queued > 0) - Number(pendingQuestionCount > 0)));
   usePaste((text) => edit(applyEditorKey(editorRef.current, { kind: 'paste', text })));
   useInput((input, key) => {
     if (key.ctrl && (input === 'c' || input === 'd')) { onExit(); return; }
@@ -211,11 +223,14 @@ export function DirectorView({ client, lang, onExit }: {
     const editing = resolveEditorKey(input, key, width);
     if (editing !== null) edit(applyEditorKey(editorRef.current, editing));
   });
+  const choosingProposal = !modal && shownProposal != null && editor.text.length === 0;
+  const canDecideProposal = snapshot.connection === 'connected' && snapshot.readStatus === 'complete' && !active;
   return <Box flexDirection="column" width={columns}>
     <TranscriptView entries={entries} userMessageColors={FALLBACK_USER_MESSAGE_COLORS}
       startupNotice={getLabel('director.experimentalNotice', lang)} />
     {summary !== '' && <Text>{summary}</Text>}
-    {shownProposal != null && !modal && <ManagerSummaryDialog approve={approve} lang={lang} />}
+    {shownProposal != null && !modal && <ManagerSummaryDialog approve={approve} lang={lang}
+      dismissal={{ label: getLabel('director.dismissProposal', lang), hint: getLabel('director.proposalHint', lang) }} />}
     {selection.selection !== null && <ManagerSelectionDialog selection={selection.selection} lang={lang} />}
     {questionAnswer.answerTarget !== null && selection.selection === null && <ManagerAnswerDialog answerTarget={questionAnswer.answerTarget} bodyText={questionAnswer.bodyText} lang={lang} />}
     {snapshot.error !== null && <Text>{toDisplayText(snapshot.error)}</Text>}
@@ -226,9 +241,11 @@ export function DirectorView({ client, lang, onExit }: {
     <StatusLine busy={active} label={statusLabel} streamed="" />
     {queued > 0 && <Text dimColor wrap="truncate-end">{getLabel('tui.ui.queuedCount', lang, { count: String(queued) })}</Text>}
     <PromptInput text={editor.text} cursor={editor.cursor} contentWidth={width}
-      placeholder={getLabel('director.placeholder', lang)} hint={getLabel('director.inputHint', lang)} completions={[]} completionIndex={0} disabled={selection.selection !== null} />
-    <Text dimColor wrap="truncate-end">
-      {'director'}{questions.length > 0 ? ` | ${getLabel('director.pendingQuestions', lang, { count: String(questions.length) })}` : ''}
-    </Text>
+      hint={getLabel(choosingProposal ? 'director.proposalInputHint' : 'director.inputHint', lang)}
+      showHint={!choosingProposal || canDecideProposal}
+      placeholder={getLabel('director.placeholder', lang)} completions={[]} completionIndex={0} disabled={selection.selection !== null} />
+    {pendingQuestionCount > 0 && <Text dimColor wrap="truncate-end">
+      {getLabel('director.pendingQuestions', lang, { count: String(pendingQuestionCount) })}
+    </Text>}
   </Box>;
 }

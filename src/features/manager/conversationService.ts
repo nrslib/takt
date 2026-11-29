@@ -171,8 +171,9 @@ export function createConversationTurnService(configDirectory: string, runtime: 
             kind: 'reply', message: getLabel('interactive.ui.verifyUnavailable', language),
           } };
         }
-        if (human && command.kind !== 'approve_summary' && command.kind !== 'propose_summary' && !verify) {
-          if (command.kind === 'dismiss_summary' && priorPending?.revision !== command.revision) throw new ConversationError('stale_summary');
+        if (human && command.kind === 'dismiss_summary' && priorPending?.revision !== command.revision) throw new ConversationError('stale_summary');
+        if (human && (command.kind === 'dismiss_summary' || assignment.kind !== 'daemon'
+          && command.kind !== 'approve_summary' && command.kind !== 'propose_summary' && !verify)) {
           await state.save({ proposal: { revision: nextRevision(state.current.revision), pending: null } });
         }
         if (assignment.kind !== 'daemon' && command.kind === 'propose_summary') {
@@ -280,8 +281,9 @@ export function createConversationTurnService(configDirectory: string, runtime: 
               await state.save({ session: { ...state.current.session,
                 imageAttachmentIds: [...new Set([...state.current.session.imageAttachmentIds, ...imageIds])] } });
             }
-            const prompt = buildManagerTurnPrompt({ ...(imageAttachments.length === 0 ? {} : { imageAttachments }), lang: language, event: promptEvent, question,
-              directorManagerReplies: assignment.kind === 'daemon' ? input.directorManagerReplies : undefined,
+            const prompt = buildManagerTurnPrompt({
+              directorPendingProposal: human && assignment.kind === 'daemon' ? priorPending : null,
+              ...(imageAttachments.length === 0 ? {} : { imageAttachments }), lang: language, event: promptEvent, question,
               interruptedMessage: verify ? null : interruptedMessage });
             const output = await resolved.executor.execute({
               prompt,
@@ -317,14 +319,15 @@ export function createConversationTurnService(configDirectory: string, runtime: 
             let pending: PendingSummary | null = null;
             if (output.summary !== null && !human) throw new Error('Event turns cannot propose a registration');
             if (output.summary !== null && human && assignment.kind === 'daemon') {
-              const summary = output.summary as typeof output.summary & { managerId?: string };
-              if (summary.managerId === undefined || summary.repositoryDirectory === undefined) throw new ConversationError('invalid_assignment');
-              const { managerId, repositoryDirectory: requested, ...content } = summary;
+              const { managerId, repositoryDirectory: requested, replacesRevision, ...content } = output.summary;
+              if (replacesRevision === undefined && priorPending !== null) throw new ConversationError('proposal_pending');
+              if (replacesRevision !== undefined && replacesRevision !== priorPending?.revision) throw new ConversationError('stale_summary');
+              if (managerId === undefined || requested === undefined) throw new ConversationError('invalid_assignment');
               const manager = await resolveDirectorManager(configDirectory, managerId);
               const repositoryDirectory = await resolveAssignedProjectRoot(requested, manager);
               validateManagerSummary(content);
               validateGoalBranchReferences(repositoryDirectory, content.startBranch, content.integrationBranch);
-              pending = { revision: state.current.revision, repositoryDirectory, managerId, summary: content };
+              pending = { revision: nextRevision(state.current.revision), repositoryDirectory, managerId, summary: content };
             }
             if (output.summary !== null && human && command.requestProposal === true && !verify && assignment.kind !== 'daemon') {
               const { repositoryDirectory: requested, ...summary } = output.summary;
@@ -345,7 +348,8 @@ export function createConversationTurnService(configDirectory: string, runtime: 
                     : [...new Set([...(state.current.session.imageAttachmentIds ?? []), ...imageIds])] }) },
               ...(interruptedMessageDelivered ? { interruptedMessage: null,
                 ...(state.current.interruptedImageAttachmentIds === undefined ? {} : { interruptedImageAttachmentIds: [] }) } : {}),
-              ...(human && !verify ? { proposal: { revision: state.current.revision, pending } } : {}),
+              ...(human && !verify && (assignment.kind !== 'daemon' || pending !== null)
+                ? { proposal: { revision: pending?.revision ?? state.current.revision, pending } } : {}),
             }) }) };
           } finally { await resolved.release?.(); }
         } else if (human && command.kind === 'dismiss_summary') {

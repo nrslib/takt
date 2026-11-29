@@ -1,13 +1,11 @@
 import { createHash } from 'node:crypto';
-import { lstat, opendir, unlink } from 'node:fs/promises';
+import { opendir, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
+import { truncateUtf8 } from '../../shared/utils/utf8.js';
+import type { TurnIdentity, TurnResult } from '../../core/daemon/messages.js';
 import type { AcceptedEvent } from '../../core/daemon/events.js';
-import { MAX_DIRECTOR_MANAGER_REPLIES, MAX_DIRECTOR_MANAGER_REPLY_CONTEXT_BYTES,
-  type DirectorManagerReply, type TurnIdentity, type TurnResult } from '../../core/daemon/messages.js';
 import type { ConversationTurns, EventStore, StoredEvent } from '../../core/daemon/ports.js';
-import { CLEAR_COMMAND } from '../../features/manager/conversationCommands.js';
-import { truncateUtf8WithMarker } from '../../shared/utils/text.js';
 import { conversationId as idForAssignment } from '../conversations/identity.js';
 import type { ConversationAssignment } from '../conversations/schema.js';
 import { AcceptedEventSchema, EventRecordSchema, EventRecordWriteSchema, isRetiredWatchEvent, storedStandaloneInboxAnswer, TurnResultSchema, StoredTurnSchema, type EventRecord } from './eventRecord.js';
@@ -15,38 +13,30 @@ import { ensurePrivateDirectory, hasCode, readEntirePrivateFile, writePrivateFil
 import { FileAsyncLock } from './lock.js';
 import { ConversationStateStore } from './conversationStateStore.js';
 import { DaemonPersistedFiles } from './persistedFiles.js';
-import type { DaemonNotifications } from './notifications.js';
 
 const fileKey = (id: string): string => createHash('sha256').update(id).digest('hex');
 const requestKey = (event: AcceptedEvent): string => JSON.stringify([event.conversationId, event.requestId]);
 const directorId = idForAssignment({ kind: 'daemon' });
-const MAX_REQUEST_EXCERPT_BYTES = 384;
-const omittedBytesMarker = (bytes: number): string => `\n[TRUNCATED: ${bytes} bytes omitted]`;
-const REPLY_TRUNCATION_MARKER = '\n[TRUNCATED]';
-const jsonStringContentBytes = (value: string): number => Buffer.byteLength(JSON.stringify(value)) - 2;
-
-function excerptForJson(text: string, budget: number): string | undefined {
-  const markerBytes = jsonStringContentBytes(REPLY_TRUNCATION_MARKER);
-  let bytes = 0;
-  let offset = 0;
-  let excerptEnd = 0;
-  for (const character of text) {
-    bytes += jsonStringContentBytes(character);
-    if (bytes > budget) return budget < markerBytes ? undefined : text.slice(0, excerptEnd) + REPLY_TRUNCATION_MARKER;
-    offset += character.length;
-    if (bytes + markerBytes <= budget) excerptEnd = offset;
-  }
-  return text;
-}
-
-function isDirectorClear(event: AcceptedEvent): boolean {
-  return event.conversationId === directorId && event.event.kind === 'human_command'
-    && event.event.command.kind === 'message' && event.event.command.text.trim() === CLEAR_COMMAND;
-}
-
 function isDirectorDelegation(event: AcceptedEvent): event is AcceptedEvent & { event: Extract<AcceptedEvent['event'], { kind: 'director_message' }> } {
   return event.source === 'director' && event.event.kind === 'director_message'
     && event.event.inquiryAnswer === undefined && event.event.directorConversationId === directorId && event.conversationId !== directorId;
+}
+
+function toDirectorDelegation(record: EventRecord) {
+  const { event, state } = record;
+  if (!isDirectorDelegation(event)) throw new Error('Stored director delegation identity mismatch');
+  const outcome = state === 'settled' || state === 'settling' ? record.result.outcome : undefined;
+  const result = outcome?.kind === 'completed' ? outcome.result : outcome;
+  return {
+    operationId: event.operationId, managerId: event.conversationId, requestedAt: event.occurredAt, origin: event.event.origin ?? null,
+    request: event.event.text, state, outcome: result?.kind ?? null,
+    reply: result !== undefined && 'message' in result ? result.message ?? null : null,
+  };
+}
+function summarizeDirectorDelegation(record: EventRecord) {
+  const { request, reply, ...details } = toDirectorDelegation(record);
+  return { ...details, requestPreview: truncateUtf8(request, 384).value, requestBytes: Buffer.byteLength(request),
+    replyPreview: reply === null ? null : truncateUtf8(reply, 384).value, replyBytes: reply === null ? null : Buffer.byteLength(reply) };
 }
 
 export class FileEventStore implements EventStore, ConversationTurns {
@@ -55,7 +45,8 @@ export class FileEventStore implements EventStore, ConversationTurns {
   private readonly requests = new Map<string, string>();
   private readonly sequences = new Map<number, string>();
   private readonly byConversation = new Map<string, Map<string, string>>();
-  private readonly directorContext = new Map<number, { path: string; kind: 'delegation'; operationId: string } | { path: string; kind: 'clear' }>();
+  private readonly directorDelegations = new Map<string, { path: string; sequence: number; managerId: string }>();
+  private readonly directorObservations = new Map<string, string>();
   private readonly knownFiles = new Set<string>();
   private readonly lock = new FileAsyncLock();
   private readonly conversations: ConversationStateStore;
@@ -135,8 +126,12 @@ export class FileEventStore implements EventStore, ConversationTurns {
       this.byConversation.set(event.conversationId, conversation);
     }
     conversation.set(event.eventId, path);
-    if (isDirectorDelegation(event)) this.directorContext.set(event.acceptedSequence, { path, kind: 'delegation', operationId: event.operationId });
-    else if (isDirectorClear(event)) this.directorContext.set(event.acceptedSequence, { path, kind: 'clear' });
+    if (isDirectorDelegation(event)) {
+      this.directorDelegations.set(event.operationId, { path, sequence: event.acceptedSequence, managerId: event.conversationId });
+    } else if (event.conversationId === directorId && event.event.kind === 'watch_observation'
+      && event.event.observation.kind === 'director_state_changed') {
+      this.directorObservations.set(event.operationId, path);
+    }
     this.lastSequence = Math.max(this.lastSequence, event.acceptedSequence);
     this.knownFiles.add(path);
   }
@@ -168,56 +163,49 @@ export class FileEventStore implements EventStore, ConversationTurns {
     });
   }
 
-  readDirectorManagerReplies(notifications: DaemonNotifications): Promise<readonly DirectorManagerReply[]> {
+  readDirectorDelegations(offset: number, limit: number, managerId: string | undefined, signal: AbortSignal) {
     return this.exclusive(async () => {
+      signal.throwIfAborted();
       await this.refresh();
-      const replies: DirectorManagerReply[] = [];
-      for (const path of await this.directorReplyPaths(notifications)) {
+      const candidates = [...this.directorDelegations.values()].filter((entry) => managerId === undefined || entry.managerId === managerId)
+        .sort((left, right) => left.sequence - right.sequence);
+      const entries: ReturnType<typeof summarizeDirectorDelegation>[] = [];
+      let totalCount = candidates.length;
+      for (const { path } of candidates.slice(offset, offset + limit)) {
+        signal.throwIfAborted();
         const record = await this.readStored(path);
         if (record === undefined) {
+          totalCount--;
           this.forget(path);
           continue;
         }
-        // A reply can be visible from apply() before its event is marked settled.
-        if (record.state !== 'settling' && record.state !== 'settled') continue;
-        const { event, result: { outcome } } = record;
-        if (outcome.kind !== 'completed' || outcome.result.kind !== 'reply' || !isDirectorDelegation(event)) continue;
-        const reply = { managerId: event.conversationId, operationId: event.operationId, requestedAt: event.occurredAt,
-          request: truncateUtf8WithMarker(event.event.text, MAX_REQUEST_EXCERPT_BYTES, omittedBytesMarker),
-          reply: '' };
-        const remaining = MAX_DIRECTOR_MANAGER_REPLY_CONTEXT_BYTES - Buffer.byteLength(JSON.stringify([...replies, reply]));
-        if (remaining <= 0) break;
-        const excerpt = excerptForJson(outcome.result.message, remaining);
-        if (excerpt === undefined) break;
-        replies.push({ ...reply, reply: excerpt });
-        if (replies.length === MAX_DIRECTOR_MANAGER_REPLIES) break;
+        entries.push(summarizeDirectorDelegation(record));
       }
-      return replies;
+      return { entries, totalCount };
     });
   }
 
-  private async directorReplyPaths(notifications: DaemonNotifications): Promise<string[]> {
-    const candidates: Array<{ path: string; sequence: number; publishedAt: bigint }> = [];
-    const clear = await notifications.directorContextClear();
-    let legacyClearedAt: bigint | undefined;
-    for (const [sequence, candidate] of [...this.directorContext].sort(([left], [right]) => right - left)) {
-      const { path } = candidate;
-      if (candidate.kind === 'clear') {
-        if (clear !== undefined || legacyClearedAt !== undefined) continue;
-        // Older clears have only the durable event timestamp.
-        const record = await this.readStored(path);
-        if (record === undefined) this.forget(path);
-        else if (record.state === 'settled' && record.result.outcome.kind === 'completed' && record.result.outcome.result.kind === 'notice') {
-          legacyClearedAt = (await lstat(path, { bigint: true })).mtimeNs;
-        }
-        continue;
+  readDirectorDelegation(operationId: string, signal: AbortSignal) {
+    return this.exclusive(async () => {
+      signal.throwIfAborted();
+      await this.refresh();
+      const entry = this.directorDelegations.get(operationId);
+      return entry === undefined ? undefined : toDirectorDelegation(await this.read(entry.path));
+    });
+  }
+
+  readDirectorObservation(operationId: string, signal: AbortSignal) {
+    return this.exclusive(async () => {
+      signal.throwIfAborted();
+      await this.refresh();
+      const path = this.directorObservations.get(operationId);
+      if (path === undefined) return undefined;
+      const { event } = (await this.read(path)).event;
+      if (event.kind !== 'watch_observation' || event.observation.kind !== 'director_state_changed') {
+        throw new Error('Stored director observation identity mismatch');
       }
-      // The reply can become visible in a different order from request admission or event settlement.
-      const publishedAt = await notifications.managerResultPublishedAt(candidate.operationId, clear);
-      if (publishedAt !== undefined) candidates.push({ path, sequence, publishedAt });
-    }
-    return candidates.filter(({ publishedAt }) => legacyClearedAt === undefined || publishedAt > legacyClearedAt)
-      .sort((left, right) => Number(right.publishedAt - left.publishedAt) || right.sequence - left.sequence).map(({ path }) => path);
+      return event.observation;
+    });
   }
 
   private async refresh(): Promise<void> {
@@ -260,8 +248,9 @@ export class FileEventStore implements EventStore, ConversationTurns {
     for (const [sequence, eventId] of this.sequences) {
       if (!removedIds.has(eventId)) continue;
       this.sequences.delete(sequence);
-      this.directorContext.delete(sequence);
     }
+    for (const [id, entry] of this.directorDelegations) if (entry.path === path) this.directorDelegations.delete(id);
+    for (const [id, entry] of this.directorObservations) if (entry === path) this.directorObservations.delete(id);
     for (const [conversationId, conversation] of this.byConversation) {
       for (const eventId of removedIds) conversation.delete(eventId);
       if (conversation.size === 0) this.byConversation.delete(conversationId);

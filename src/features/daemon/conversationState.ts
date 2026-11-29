@@ -144,10 +144,6 @@ export class DaemonConversations implements ConversationOwner {
       if (result.outcome.kind === 'interrupted') this.interrupted.add(result.conversationId);
       else this.interrupted.delete(result.conversationId);
       const outcome = result.outcome;
-      if (current.state.assignment.kind === 'daemon' && outcome.kind === 'completed' && outcome.result.kind === 'notice'
-        && event.kind === 'human_command' && event.command.kind === 'message' && event.command.text.trim() === CLEAR_COMMAND) {
-        await this.notifications.recordDirectorContextClear(result.operationId);
-      }
       this.send(result.conversationId, { kind: 'pending', state: { conversationId: result.conversationId, assignment: current.state.assignment,
         revision: current.state.revision, pending: current.state.pending, approval: current.state.approval, running: null,
         interrupted: outcome.kind === 'interrupted' } }, this.version(result.conversationId, current.state.revision, result.operationId));
@@ -305,9 +301,10 @@ export class DaemonConversations implements ConversationOwner {
         for await (const item of directorInquiryProjection(this.routing, this.displayFiles)) items.push(item);
       }
     } catch (error) { projectionError = error; }
-    for await (const notice of this.notifications.iterate()) {
+    for await (const notice of this.notifications.iterateHistory()) {
       if ((notice.conversationId ?? conversationId({ kind: 'daemon' })) === id) {
-        items.push({ kind: 'display_event', event: { id: notice.id, message: notice.message } });
+        items.push({ kind: 'display_event', event: { id: notice.id, message: notice.message },
+          ...(current.state.assignment.kind === 'daemon' ? { directorNotificationRecordedAt: notice.recordedAt } : {}) });
       }
     }
     if (withTools) {

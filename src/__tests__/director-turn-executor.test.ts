@@ -31,11 +31,11 @@ it.each(['structuredOutput', 'content'] as const)('returns the selected manager 
   const f = fixture();
   const summary = { managerId: `manager-${'b'.repeat(64)}`, repositoryDirectory: '/blog',
     objective: '記事一覧を追加する', outOfScope: ['記事の編集'], acceptanceCriteria: ['公開記事を一覧できる'], constraints: [] };
-  const output = { message: 'ブログの担当に任せます', summary };
+  const output = { message: 'ブログの担当に任せます', summary: { ...summary, replacesRevision: null } };
   f.call.mockResolvedValueOnce({ ...success, ...(source === 'content'
     ? { content: JSON.stringify(output) } : { structuredOutput: output }) });
 
-  expect(await f.executor.execute(f.input)).toMatchObject(output);
+  expect(await f.executor.execute(f.input)).toMatchObject({ message: output.message, summary });
   expect(() => validateStructuredOutputAgainstSchema(output, f.call.mock.calls[0]![1].outputSchema!)).not.toThrow();
   expect(f.dispose).toHaveBeenCalledOnce();
 });
@@ -51,7 +51,7 @@ it('allows only a reply in the provider output for a director event turn', async
   const f = fixture();
   const output = { message: 'The manager started work.', summary: null };
   const proposal = { managerId: `manager-${'b'.repeat(64)}`, repositoryDirectory: '/blog',
-    objective: 'Publish articles', outOfScope: [], acceptanceCriteria: ['List articles'], constraints: [] };
+    objective: 'Publish articles', outOfScope: [], acceptanceCriteria: ['List articles'], constraints: [], replacesRevision: null };
   f.call.mockResolvedValueOnce({ ...success, structuredOutput: output });
 
   expect(await f.executor.execute({ ...f.input, eventTurn: true })).toMatchObject(output);
