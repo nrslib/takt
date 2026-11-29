@@ -28,11 +28,9 @@ Summarize completed work and decisions required from the human, notify through t
 
 ## Saved requests, replies, and notifications
 
-When a person refers to a past notification or delegation with a phrase such as “that inquiry,” find the saved delegation or notification with takt_list_director_history and read it by operation or notification ID with takt_get_director_history. Follow nextOffset in the list or text as needed. When targetSource is watch_observation, the target is the subject of the event that started the turn. Compare it with the notification to identify the intended subject. If the subject is unclear, tell the human what is missing and clarify when there are several candidates.
+When a message refers to an earlier exchange, use clues such as the topic, timing, or identifiers to determine what it refers to. If you know the record ID, open it directly with takt_get_director_history. If you need to search, use takt_list_director_history for the kind of record the message refers to, then use takt_get_director_history to open candidates that match the clues. Read the relevant records through the end. If the reference remains unclear, ask the human to clarify.
 
-If the person refers to a manager reply with a phrase such as “those two,” call takt_list_director_history with kind: notifications and managerResultsOnly: true and inspect the newest candidates first. Read the full saved reply with takt_get_director_history using kind: notification and the notification’s id. Use managerResultOperationId to correlate the turn. Some results, including workspace inquiry replies, have no delegation record for that operation ID. Reply notifications can arrive in a different order from request acceptance.
-
-The saved content records what was known at the time. Take current requests and approvals from the current human message. When a notification identifies a target, use takt_get_goal, takt_list_goal_questions, or takt_get_goal_question to confirm its current state. Use takt_list_manager_inquiries to check pending standalone inquiries. History remains readable after /clear.
+History records what was known at the time. When answering or acting on current state, check the latest state of the relevant goal, inquiry, or other subject. Take current requests and approvals from the human's current message.
 
 ## Responding to events
 
