@@ -28,7 +28,7 @@ Names such as `takt_add_manager` are tools used by director. As a user, make the
 
 Once the manager is selected, director presents a proposal containing the manager, repository, objective, out-of-scope items, acceptance criteria, and constraints. Review it. If changes are needed, describe them in the conversation and review the revised proposal.
 
-In the TUI, leave the input field empty, use `↑↓` to select “Register goal,” and press `Enter`. Select “Return to conversation without registering” or press `Esc` to dismiss it. Returning to the conversation is also the default selection.
+In the TUI, leave the input field empty, use `↑↓` to select “Register goal,” and press `Enter`. The default selection is “Dismiss proposal.” Select it or press `Esc` to dismiss the proposal. Discussing other requests keeps the proposal pending. Use `/clear` to reset the conversation session while keeping the proposal.
 
 One human confirmation registers the goal with the selected manager. No second confirmation in manager is required. The goal records `director` as its creation origin and saves the approved proposal revision. AI text or a message to manager cannot register it without human confirmation.
 
@@ -45,7 +45,7 @@ director:
 
 Use the same Slack App as manager and invite the bot to the director channel. Set `TAKT_SLACK_APP_TOKEN` and `TAKT_SLACK_BOT_TOKEN` in the shell that starts the daemon. Keep tokens out of configuration files. Restart the daemon after changing Slack settings. See the [configuration guide](./configuration.md#slack-conversations-with-director) for setup.
 
-Proposals also appear in the configured channel. Click “Register goal” to register or “Return to conversation without registering” to dismiss. In Japanese these buttons are “登録する” and “登録せずに会話に戻る.” Confirm the current proposal rather than an older revision.
+Proposals also appear in the configured channel. Click “Register goal” to register or “Dismiss proposal” to dismiss. In Japanese these buttons are “登録する” and “登録案を取り下げる.” Confirm the current proposal rather than an older revision.
 
 `director.slack.allowed_user_ids` applies to messages and director registration and inquiry buttons. A registration click from a user outside the list does not register a goal. The key is required when Slack is configured; an empty list accepts no users' messages or actions. Manager inquiry operations use the separate `manager.slack.allowed_user_ids` list.
 

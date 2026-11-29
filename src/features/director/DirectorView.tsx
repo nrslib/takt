@@ -223,11 +223,14 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
     const editing = resolveEditorKey(input, key, width);
     if (editing !== null) edit(applyEditorKey(editorRef.current, editing));
   });
+  const choosingProposal = !modal && shownProposal != null && editor.text.length === 0;
+  const canDecideProposal = snapshot.connection === 'connected' && snapshot.readStatus === 'complete' && !active;
   return <Box flexDirection="column" width={columns}>
     <TranscriptView entries={entries} userMessageColors={FALLBACK_USER_MESSAGE_COLORS}
       startupNotice={getLabel('director.experimentalNotice', lang)} />
     {summary !== '' && <Text>{summary}</Text>}
-    {shownProposal != null && !modal && <ManagerSummaryDialog approve={approve} lang={lang} />}
+    {shownProposal != null && !modal && <ManagerSummaryDialog approve={approve} lang={lang}
+      dismissal={{ label: getLabel('director.dismissProposal', lang), hint: getLabel('director.proposalHint', lang) }} />}
     {selection.selection !== null && <ManagerSelectionDialog selection={selection.selection} lang={lang} />}
     {questionAnswer.answerTarget !== null && selection.selection === null && <ManagerAnswerDialog answerTarget={questionAnswer.answerTarget} bodyText={questionAnswer.bodyText} lang={lang} />}
     {snapshot.error !== null && <Text>{toDisplayText(snapshot.error)}</Text>}
@@ -238,7 +241,9 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
     <StatusLine busy={active} label={statusLabel} streamed="" />
     {queued > 0 && <Text dimColor wrap="truncate-end">{getLabel('tui.ui.queuedCount', lang, { count: String(queued) })}</Text>}
     <PromptInput text={editor.text} cursor={editor.cursor} contentWidth={width}
-      placeholder={getLabel('director.placeholder', lang)} hint={getLabel('director.inputHint', lang)} completions={[]} completionIndex={0} disabled={selection.selection !== null} />
+      hint={getLabel(choosingProposal ? 'director.proposalInputHint' : 'director.inputHint', lang)}
+      showHint={!choosingProposal || canDecideProposal}
+      placeholder={getLabel('director.placeholder', lang)} completions={[]} completionIndex={0} disabled={selection.selection !== null} />
     {pendingQuestionCount > 0 && <Text dimColor wrap="truncate-end">
       {getLabel('director.pendingQuestions', lang, { count: String(pendingQuestionCount) })}
     </Text>}

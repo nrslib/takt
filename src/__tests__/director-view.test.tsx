@@ -35,11 +35,40 @@ it('shows the director proposal contents and selected manager and submits one ex
       expect(frame).toContain(text);
     }
     expect(app.lastFrame()).toContain(getLabel('manager.summary.approve', 'en'));
+    expect(app.lastFrame()).toContain(getLabel('director.dismissProposal', 'en'));
   });
   expect(client.commands()).toEqual([]);
   app.stdin.write('\x1b[A');
   app.stdin.write('\r');
   await vi.waitFor(() => expect(client.commands()).toEqual([{ kind: 'approve_summary', revision: 4, conversationId: client.getSnapshot().state!.conversationId }]));
+});
+
+it.each(['ja', 'en'] as const)('switches the director prompt hint between conversation, proposal controls and draft (%s)', async (lang) => {
+  const { client } = proposalClient();
+  const state = client.getSnapshot().state!;
+  const messageHint = getLabel('director.inputHint', lang);
+  const proposalHint = getLabel('director.proposalInputHint', lang);
+  client.change({ state: { ...state, pending: null } });
+  const app = render(createElement(DirectorView, { client, startedAt, lang, onExit: vi.fn() }));
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(messageHint));
+
+  client.change({ state });
+  await vi.waitFor(() => {
+    expect(app.lastFrame()).toContain(proposalHint);
+    expect(app.lastFrame()).not.toContain(messageHint);
+  });
+
+  app.stdin.write('Check other work');
+  await vi.waitFor(() => {
+    expect(app.lastFrame()).toContain('Check other work');
+    expect(app.lastFrame()).toContain(messageHint);
+    expect(app.lastFrame()).not.toContain(proposalHint);
+  });
+  app.stdin.write('\r');
+  await vi.waitFor(() => {
+    expect(client.commands()).toEqual([{ kind: 'message', text: 'Check other work' }]);
+    expect(app.lastFrame()).toContain(proposalHint);
+  });
 });
 
 it('updates the proposal and resets the selected approval on the same director screen', async () => {
@@ -60,11 +89,32 @@ it.each(['disconnected', 'reading'].flatMap((status) => [true, false].map((appro
     client.change(status === 'disconnected' ? { connection: 'disconnected' } : { readStatus: 'reading' });
     const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit: vi.fn() }));
     await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel(`manager.conversation.${status}`, 'en')));
+    expect(app.lastFrame()).not.toContain(getLabel('director.proposalInputHint', 'en'));
+    expect(app.lastFrame()).not.toContain(getLabel('director.inputHint', 'en'));
     if (approve) app.stdin.write('\x1b[A');
     app.stdin.write('\r');
     await new Promise<void>((resolve) => setImmediate(resolve));
     expect(client.commands()).toEqual([]);
   });
+
+it('hides the proposal controls while a director turn is running with an empty draft', async () => {
+  const { client } = proposalClient();
+  const state = client.getSnapshot().state!;
+  const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit: vi.fn() }));
+  const hint = getLabel('director.proposalInputHint', 'en');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(hint));
+
+  client.change({ state: { ...state, running: { operationId: randomUUID(), kind: 'turn' } } });
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('tui.ui.thinking', 'en')));
+  expect(app.lastFrame()).not.toContain(hint);
+  expect(app.lastFrame()).not.toContain(getLabel('director.inputHint', 'en'));
+  app.stdin.write('\x1b[27u');
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(client.commands()).toEqual([]);
+
+  client.change({ state });
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(hint));
+});
 
 function humanInquiry(): Extract<SnapshotValue, { kind: 'inquiry' }> {
   return { kind: 'inquiry', inquiry: {
