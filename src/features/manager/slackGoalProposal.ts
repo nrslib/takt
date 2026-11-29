@@ -16,7 +16,8 @@ export function parseSlackGoalProposal(value: string): { conversationId: string;
   return { conversationId: fields.conversationId, revision: fields.revision as number };
 }
 
-export function buildSlackGoalProposal(conversationId: string, pending: PendingSummary, language: 'ja' | 'en'): { text: string; blocks: KnownBlock[] }[] {
+export function buildSlackGoalProposal(conversationId: string, pending: PendingSummary, language: 'ja' | 'en',
+  dismissLabel?: string): { text: string; blocks: KnownBlock[] }[] {
   const summary = pending.summary;
   const sections = [
     ...(pending.managerId === undefined ? [] : [`${getLabel('manager.summary.manager', language)}: ${pending.managerId}`]),
@@ -51,7 +52,7 @@ export function buildSlackGoalProposal(conversationId: string, pending: PendingS
   const value = JSON.stringify({ conversationId, revision: pending.revision });
   final.blocks.push({ type: 'actions', elements: [
     { type: 'button', action_id: SLACK_GOAL_APPROVE, text: { type: 'plain_text', text: getLabel('manager.slackGoalApprove', language) }, value },
-    { type: 'button', action_id: SLACK_GOAL_DISMISS, text: { type: 'plain_text', text: getLabel('manager.slackGoalDismiss', language) }, value },
+    { type: 'button', action_id: SLACK_GOAL_DISMISS, text: { type: 'plain_text', text: dismissLabel ?? getLabel('manager.slackGoalDismiss', language) }, value },
   ] });
   return messages;
 }

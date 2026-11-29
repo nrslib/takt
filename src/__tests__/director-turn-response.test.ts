@@ -10,19 +10,19 @@ it.each(['mock', 'codex'] as const)('requires an assignment in the %s output sch
   const before = structuredClone(getManagerOutputSchema(provider));
   const schema = getDirectorOutputSchema(provider) as { properties: { summary: { anyOf: { type: string; required: string[]; properties: Record<string, unknown> }[] } } };
   const proposal = schema.properties.summary.anyOf.find((branch) => branch.type === 'object')!;
-  expect(proposal.required).toEqual(expect.arrayContaining(['managerId', 'repositoryDirectory']));
+  expect(proposal.required).toEqual(expect.arrayContaining(['managerId', 'repositoryDirectory', 'replacesRevision']));
   expect(proposal.properties.repositoryDirectory).toEqual({ type: 'string' });
   expect(getManagerOutputSchema(provider)).toEqual(before);
 });
 
 it('normalizes Codex nullable fields while preserving the selected manager', () => {
   const parsed = parseDirectorResponse({ ...response, structuredOutput: { message: 'Review the proposal', summary: {
-    ...summary, specifications: { gherkin: 'Feature: Articles', quint: null, alloy: null }, startBranch: null, integrationBranch: null,
+    ...summary, replacesRevision: 4, specifications: { gherkin: 'Feature: Articles', quint: null, alloy: null }, startBranch: null, integrationBranch: null,
   } } }, 'codex');
-  expect(parsed.summary).toEqual({ ...summary, specifications: { gherkin: 'Feature: Articles' } });
+  expect(parsed.summary).toEqual({ ...summary, replacesRevision: 4, specifications: { gherkin: 'Feature: Articles' } });
 });
 
-it.each([{}, { managerId: 'unknown' }, { repositoryDirectory: 'relative' }, { repositoryDirectory: null }])('rejects an incomplete or invalid director assignment %j', (change) => {
+it.each([{}, { managerId: 'unknown' }, { repositoryDirectory: 'relative' }, { repositoryDirectory: null }, { replacesRevision: '4' }])('rejects an incomplete or invalid director assignment %j', (change) => {
   const proposal = Object.keys(change).length === 0 ? { ...summary, managerId: undefined } : { ...summary, ...change };
   expect(() => parseDirectorResponse({ ...response, structuredOutput: { message: 'Review', summary: proposal } }, 'mock')).toThrow();
 });

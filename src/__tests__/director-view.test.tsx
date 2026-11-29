@@ -2,7 +2,7 @@ import { createElement } from 'react';
 import { cleanup, render } from 'ink-testing-library';
 import { afterEach, expect, it, vi } from 'vitest';
 import { DirectorView } from '../features/director/DirectorView.js';
-import { ManagerClientDouble } from './helpers/manager-tui-fixtures.js';
+import { DOWN, ManagerClientDouble } from './helpers/manager-tui-fixtures.js';
 import { getLabel } from '../shared/i18n/index.js';
 import { measureWidth } from '../shared/utils/grapheme.js';
 import { stripAnsi } from '../shared/utils/text.js';
@@ -12,6 +12,9 @@ import { conversationId } from '../infra/conversations/identity.js';
 import type { ToolActivityEntry } from '../shared/tool-activity/types.js';
 
 afterEach(cleanup);
+
+const startedAt = Date.parse('2026-11-01T00:00:00Z');
+const newNoticeTime = new Date(startedAt + 1000).toISOString();
 
 function proposalClient() {
   const managerId = conversationId({ kind: 'repository', repositoryDirectory: '/blog' });
@@ -25,13 +28,14 @@ function proposalClient() {
 
 it('shows the director proposal contents and selected manager and submits one explicit approval', async () => {
   const { client, pending } = proposalClient();
-  const app = render(createElement(DirectorView, { client, lang: 'en', onExit: vi.fn() }));
+  const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit: vi.fn() }));
   await vi.waitFor(() => {
     const frame = app.lastFrame()!.replace(/\s+/gu, '');
     for (const text of [pending.summary.objective, ...pending.summary.outOfScope, ...pending.summary.acceptanceCriteria, pending.managerId]) {
       expect(frame).toContain(text);
     }
     expect(app.lastFrame()).toContain(getLabel('manager.summary.approve', 'en'));
+    expect(app.lastFrame()).toContain(getLabel('director.dismissProposal', 'en'));
   });
   expect(client.commands()).toEqual([]);
   app.stdin.write('\x1b[A');
@@ -39,9 +43,37 @@ it('shows the director proposal contents and selected manager and submits one ex
   await vi.waitFor(() => expect(client.commands()).toEqual([{ kind: 'approve_summary', revision: 4, conversationId: client.getSnapshot().state!.conversationId }]));
 });
 
+it.each(['ja', 'en'] as const)('switches the director prompt hint between conversation, proposal controls and draft (%s)', async (lang) => {
+  const { client } = proposalClient();
+  const state = client.getSnapshot().state!;
+  const messageHint = getLabel('director.inputHint', lang);
+  const proposalHint = getLabel('director.proposalInputHint', lang);
+  client.change({ state: { ...state, pending: null } });
+  const app = render(createElement(DirectorView, { client, startedAt, lang, onExit: vi.fn() }));
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(messageHint));
+
+  client.change({ state });
+  await vi.waitFor(() => {
+    expect(app.lastFrame()).toContain(proposalHint);
+    expect(app.lastFrame()).not.toContain(messageHint);
+  });
+
+  app.stdin.write('Check other work');
+  await vi.waitFor(() => {
+    expect(app.lastFrame()).toContain('Check other work');
+    expect(app.lastFrame()).toContain(messageHint);
+    expect(app.lastFrame()).not.toContain(proposalHint);
+  });
+  app.stdin.write('\r');
+  await vi.waitFor(() => {
+    expect(client.commands()).toEqual([{ kind: 'message', text: 'Check other work' }]);
+    expect(app.lastFrame()).toContain(proposalHint);
+  });
+});
+
 it('updates the proposal and resets the selected approval on the same director screen', async () => {
   const { client, pending } = proposalClient();
-  const app = render(createElement(DirectorView, { client, lang: 'en', onExit: vi.fn() }));
+  const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit: vi.fn() }));
   await vi.waitFor(() => expect(app.lastFrame()).toContain(pending.summary.objective));
   app.stdin.write('\x1b[A');
   const changed = { ...pending, revision: 5, summary: { ...pending.summary, objective: '検索付き記事一覧' } };
@@ -55,13 +87,34 @@ it.each(['disconnected', 'reading'].flatMap((status) => [true, false].map((appro
   'does not submit a director proposal while $status (approve: $approve)', async ({ status, approve }) => {
     const { client } = proposalClient();
     client.change(status === 'disconnected' ? { connection: 'disconnected' } : { readStatus: 'reading' });
-    const app = render(createElement(DirectorView, { client, lang: 'en', onExit: vi.fn() }));
+    const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit: vi.fn() }));
     await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel(`manager.conversation.${status}`, 'en')));
+    expect(app.lastFrame()).not.toContain(getLabel('director.proposalInputHint', 'en'));
+    expect(app.lastFrame()).not.toContain(getLabel('director.inputHint', 'en'));
     if (approve) app.stdin.write('\x1b[A');
     app.stdin.write('\r');
     await new Promise<void>((resolve) => setImmediate(resolve));
     expect(client.commands()).toEqual([]);
   });
+
+it('hides the proposal controls while a director turn is running with an empty draft', async () => {
+  const { client } = proposalClient();
+  const state = client.getSnapshot().state!;
+  const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit: vi.fn() }));
+  const hint = getLabel('director.proposalInputHint', 'en');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(hint));
+
+  client.change({ state: { ...state, running: { operationId: randomUUID(), kind: 'turn' } } });
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('tui.ui.thinking', 'en')));
+  expect(app.lastFrame()).not.toContain(hint);
+  expect(app.lastFrame()).not.toContain(getLabel('director.inputHint', 'en'));
+  app.stdin.write('\x1b[27u');
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(client.commands()).toEqual([]);
+
+  client.change({ state });
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(hint));
+});
 
 function humanInquiry(): Extract<SnapshotValue, { kind: 'inquiry' }> {
   return { kind: 'inquiry', inquiry: {
@@ -75,7 +128,7 @@ function humanInquiry(): Extract<SnapshotValue, { kind: 'inquiry' }> {
 it('answers a human inquiry from the initial director snapshot without sending a message to the AI', async () => {
   const item = humanInquiry();
   const client = new ManagerClientDouble({ items: [item] });
-  const app = render(createElement(DirectorView, { client, lang: 'en', onExit: vi.fn() }));
+  const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit: vi.fn() }));
   await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('director.pendingQuestions', 'en', { count: '1' })));
   app.stdin.write('\x12');
   await vi.waitFor(() => expect(app.lastFrame()).toContain('Export goal'));
@@ -92,7 +145,7 @@ it('answers a human inquiry from the initial director snapshot without sending a
 it('closes a displayed inquiry after delegation and shows the same inquiry again when it returns to the human', async () => {
   const item = humanInquiry();
   const client = new ManagerClientDouble();
-  const app = render(createElement(DirectorView, { client, lang: 'en', onExit: vi.fn() }));
+  const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit: vi.fn() }));
   await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('director.placeholder', 'en')));
   client.change({ items: [item] });
   await vi.waitFor(() => expect(app.lastFrame()).toContain('Pending questions: 1'));
@@ -117,9 +170,64 @@ it('closes a displayed inquiry after delegation and shows the same inquiry again
     kind: 'answer_question', target: item.inquiry.target, questionId: item.inquiry.question.id, answer: { text: 'CSV' },
   }]));
 });
+it('lets the operator answer inquiries from repositories read successfully in an incomplete snapshot', async () => {
+  const item = humanInquiry();
+  const added: typeof item = { kind: 'inquiry', inquiry: {
+    target: { goalId: randomUUID(), repositoryDirectory: '/another' },
+    objective: 'Import goal',
+    question: { ...item.inquiry.question, id: randomUUID(), body: 'Which import format?' },
+  } };
+  const client = new ManagerClientDouble({ readStatus: 'incomplete', items: [item] });
+  const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit: vi.fn() }));
+  await vi.waitFor(() => {
+    expect(app.lastFrame()).toContain(getLabel('manager.conversation.incomplete', 'en'));
+    expect(app.lastFrame()).toContain(getLabel('director.pendingQuestions', 'en', { count: '1' }));
+  });
+  app.stdin.write('\x12');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('Export goal'));
+  client.change({ items: [item, added] });
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(added.inquiry.objective));
+  app.stdin.write(DOWN);
+  app.stdin.write('\r');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(added.inquiry.question.body));
+  app.stdin.write('\r');
+  await vi.waitFor(() => expect(client.commands()).toEqual([{
+    kind: 'answer_question', target: added.inquiry.target, questionId: added.inquiry.question.id, answer: { text: 'CSV' },
+  }]));
+});
+
+it('keeps a drafted director answer while the saved inquiry snapshot is incomplete', async () => {
+  const item = humanInquiry();
+  delete item.inquiry.question.options;
+  const draft = 'Use JSON with UTF-8';
+  const client = new ManagerClientDouble({ items: [item] });
+  const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit: vi.fn() }));
+  const count = getLabel('director.pendingQuestions', 'en', { count: '1' });
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(count));
+  app.stdin.write('\x12');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('Export goal'));
+  app.stdin.write('\r');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(item.inquiry.question.body));
+  app.stdin.write(draft);
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(draft));
+  client.change({ readStatus: 'incomplete', items: [] });
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('manager.conversation.incomplete', 'en')));
+  expect(app.lastFrame()).toContain(item.inquiry.question.body);
+  expect(app.lastFrame()).toContain(draft);
+  expect(app.lastFrame()).not.toContain(count);
+  expect(client.commands()).toEqual([]);
+  client.change({ readStatus: 'complete', items: [item] });
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(count));
+  expect(app.lastFrame()).toContain(draft);
+  app.stdin.write('\r');
+  await vi.waitFor(() => expect(client.commands()).toEqual([{
+    kind: 'answer_question', target: item.inquiry.target, questionId: item.inquiry.question.id, answer: { text: draft },
+  }]));
+});
+
 it('keeps a CR-only bracketed paste as an unsent multi-line draft until Enter', async () => {
   const client = new ManagerClientDouble();
-  const app = render(createElement(DirectorView, { client, lang: 'en', onExit: vi.fn() }));
+  const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit: vi.fn() }));
   await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('director.placeholder', 'en')));
 
   app.stdin.write('\x1b[200~first\rsecond\x1b[201~');
@@ -134,7 +242,7 @@ it.each(['ja', 'en'] as const)('shows queue capacity rejection in the submitting
   const client = new ManagerClientDouble();
   const message = getLabel('manager.conversation.queue_full', lang);
   client.submit.mockResolvedValueOnce({ kind: 'error', code: 'queue_full', message });
-  const app = render(createElement(DirectorView, { client, lang, onExit: vi.fn() }));
+  const app = render(createElement(DirectorView, { client, startedAt, lang, onExit: vi.fn() }));
   await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('director.placeholder', lang)));
   app.stdin.write('capacity request');
   await vi.waitFor(() => expect(app.lastFrame()).toContain('capacity request'));
@@ -147,7 +255,7 @@ it('accepts speech during a running director turn and shows its waiting count', 
   const client = new ManagerClientDouble();
   client.change({ state: { ...client.getSnapshot().state!, running: { operationId: randomUUID(), kind: 'message' }, queuedMessageCount: 1 } });
   client.submit.mockResolvedValueOnce({ kind: 'accepted', operationId: randomUUID(), queuedMessageCount: 2 });
-  const app = render(createElement(DirectorView, { client, lang: 'en', onExit: vi.fn() }));
+  const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit: vi.fn() }));
   await vi.waitFor(() => {
     expect(app.lastFrame()).toContain(getLabel('tui.ui.thinking', 'en'));
     expect(app.lastFrame()).toContain(getLabel('tui.ui.queuedCount', 'en', { count: '1' }));
@@ -161,7 +269,7 @@ it('accepts speech during a running director turn and shows its waiting count', 
 });
 it('shows a remote message once and avoids repeating its own accepted message', async () => {
   const client = new ManagerClientDouble();
-  const app = render(createElement(DirectorView, { client, lang: 'en', onExit: vi.fn() }));
+  const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit: vi.fn() }));
   await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('director.placeholder', 'en')));
   const remote = { kind: 'user_message' as const, operationId: randomUUID(), message: 'Remote request' };
   client.output(remote); client.output(remote);
@@ -181,13 +289,14 @@ it.each(['ja', 'en'] as const)('shows a compact idle screen at 80 columns and de
   const client = new ManagerClientDouble();
   client.change({ state: { ...client.getSnapshot().state!, queuedMessageCount: 0 } });
   const exit = vi.fn();
-  const app = render(createElement(DirectorView, { client, lang, onExit: exit }));
+  const app = render(createElement(DirectorView, { client, startedAt, lang, onExit: exit }));
   await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('director.placeholder', lang)));
   Object.defineProperty(app.stdout, 'columns', { configurable: true, get: () => 80 });
   app.stdout.emit('resize');
   expect(app.frames.join('\n').replace(/\s+/gu, ' ')).toContain(getLabel('director.experimentalNotice', lang));
   expect(app.frames.join('\n')).not.toMatch(/provider\s*API/iu);
   expect(app.lastFrame()).toContain(getLabel('director.inputHint', lang));
+  expect(stripAnsi(app.lastFrame()!).split('\n').map((line) => line.trim())).not.toContain('director');
   expect(app.lastFrame()).not.toContain(getLabel('manager.conversation.waiting', lang, { count: '0' }));
   expect(app.lastFrame()).not.toContain(getLabel('tui.ui.queuedCount', lang, { count: '0' }));
   expect(app.lastFrame()).not.toContain(getLabel('director.pendingQuestions', lang, { count: '0' }));
@@ -210,7 +319,7 @@ it.each(['ja', 'en'] as const)('shows a compact idle screen at 80 columns and de
 
 it('shows director turn status, a running tool, and completed tool details after the reply', async () => {
   const client = new ManagerClientDouble();
-  const app = render(createElement(DirectorView, { client, lang: 'ja', onExit: vi.fn() }));
+  const app = render(createElement(DirectorView, { client, startedAt, lang: 'ja', onExit: vi.fn() }));
   await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('director.placeholder', 'ja')));
   const operationId = randomUUID();
   const generation = 1;
@@ -249,23 +358,64 @@ it('shows director turn status, a running tool, and completed tool details after
   expect(client.commands()).toEqual([]);
 });
 
-it('restores completed tool details from the snapshot on reconnect', async () => {
+it('replays older ordinary tools and retains notification tool details only in the expanded view on reconnect', async () => {
   const client = new ManagerClientDouble({ connection: 'disconnected', readStatus: 'incomplete' });
-  const app = render(createElement(DirectorView, { client, lang: 'en', onExit: vi.fn() }));
+  const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit: vi.fn() }));
   await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('manager.conversation.disconnected', 'en')));
+  const ordinaryTurn = { operationId: randomUUID(), generation: 1 };
+  const noticeTurn = { operationId: randomUUID(), generation: 2 };
+  const completion = { status: 'success', association: 'matched', completedAt: startedAt - 1000 } as const;
+  const ordinary: ToolActivityEntry = {
+    ...completion, key: 'structured', tool: 'StructuredOutput', toolId: 'structured',
+    context: { ...ordinaryTurn, callId: 'structured' }, input: {}, output: '', result: 'Saved structured reply',
+  };
+  const notificationTools: ToolActivityEntry[] = [
+    'mcp__takt_director__takt_notify_human',
+    'takt_director_takt_list_director_history',
+    'takt_get_director_history',
+  ].map((tool, index) => ({
+    ...completion, key: tool, tool, toolId: tool, context: { ...noticeTurn, callId: tool },
+    input: { query: `Historical input ${index}` }, output: `Historical output ${index}`, result: `Historical notification ${index}`,
+  }));
+  client.change({ connection: 'connected', readStatus: 'complete', items: [
+    { kind: 'tool_history', history: { ...ordinaryTurn, finished: true, history: { entries: [ordinary] } } },
+    { kind: 'tool_history', history: { ...noticeTurn, finished: true, history: { entries: notificationTools } } },
+    { kind: 'turn_result', operationId: noticeTurn.operationId, acceptedSequence: 2, result: { kind: 'reply', message: 'Previous reply' } },
+  ] });
+  await vi.waitFor(() => {
+    const frame = app.lastFrame()!;
+    expect(frame).toContain('Ctrl+O');
+    expect(frame).toContain(ordinary.result);
+    for (const { tool } of notificationTools) expect(frame).toContain(tool);
+  });
+  const transcript = app.frames.join('\n');
+  expect(transcript).not.toContain('Previous reply');
+  for (const entry of notificationTools) {
+    for (const text of [entry.input.query, entry.output, entry.result]) expect(transcript).not.toContain(text);
+  }
+  app.stdin.write('\x0f');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(notificationTools[0]!.result));
+});
+
+it.each(['StructuredOutput', 'mcp__takt_director__takt_notify_human'])('shows the result of %s saved after the director screen started', async (tool) => {
   const operationId = randomUUID();
   const turn = { operationId, generation: 1 };
-  const tool = 'mcp__takt_director__takt_list_managers';
-  const entry: ToolActivityEntry = { key: 'saved', tool, toolId: 'saved', context: { ...turn, callId: 'call' },
-    input: {}, output: '', result: 'A saved tool result', status: 'success', association: 'matched' };
-  client.change({ connection: 'connected', readStatus: 'complete', items: [
+  const entry: ToolActivityEntry = {
+    key: 'tool', tool, toolId: 'tool', context: { ...turn, callId: 'tool' },
+    input: { message: 'Current tool result', summary: null }, output: '', result: 'Saved in this session', status: 'success',
+    association: 'matched', completedAt: startedAt + 1000,
+  };
+  const client = new ManagerClientDouble({ items: [
     { kind: 'tool_history', history: { ...turn, finished: true, history: { entries: [entry] } } },
-    { kind: 'turn_result', operationId, acceptedSequence: 1, result: { kind: 'reply', message: 'Previous reply' } },
   ] });
-  await vi.waitFor(() => expect(app.lastFrame()).toContain('Ctrl+O'));
-  expect(app.frames.join('\n')).not.toContain('Previous reply');
-  app.stdin.write('\x0f');
-  await vi.waitFor(() => expect(app.lastFrame()).toContain(entry.result));
+  const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit: vi.fn() }));
+  await vi.waitFor(() => {
+    const frame = app.lastFrame()!;
+    expect(frame).toContain(tool);
+    expect(frame).toContain(entry.result);
+  });
+  client.output({ kind: 'tool_completed', entry });
+  await vi.waitFor(() => expect(app.lastFrame()!.split(tool)).toHaveLength(2));
 });
 
 it('lets the operator page through tool details when a proposal fills the screen', async () => {
@@ -276,7 +426,7 @@ it('lets the operator page through tool details when a proposal fills the screen
   const entry: ToolActivityEntry = { key: 'many', tool: 'takt_list_managers', toolId: 'many', context: { ...turn, callId: 'call' },
     input: {}, output: '', result: resultLines.join('\n'), status: 'success', association: 'matched' };
   client.change({ items: [{ kind: 'tool_history', history: { ...turn, finished: true, history: { entries: [entry] } } }] });
-  const app = render(createElement(DirectorView, { client, lang: 'en', onExit: vi.fn() }));
+  const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit: vi.fn() }));
   Object.defineProperties(app.stdout, { columns: { configurable: true, value: 80 }, rows: { configurable: true, value: 24 } });
   app.stdout.emit('resize');
   await vi.waitFor(() => {
@@ -296,16 +446,41 @@ it('lets the operator page through tool details when a proposal fills the screen
   expect(client.commands()).toEqual([]);
 });
 
+it('suppresses saved director notifications on startup and preserves diagnostic and live notices', async () => {
+  const old = { id: 'old', message: 'Previous notification' };
+  const diagnostic = { id: 'diagnostic', message: 'Cannot read assigned goal' };
+  const fresh = { id: 'new', message: 'New notification' };
+  const missed = { id: 'missed', message: 'Notification during initial read' };
+  const client = new ManagerClientDouble({ readStatus: 'incomplete', items: [
+    { kind: 'display_event', directorNotificationRecordedAt: new Date(startedAt - 1000).toISOString(), event: old },
+    { kind: 'display_event', event: diagnostic },
+    { kind: 'display_event', directorNotificationRecordedAt: newNoticeTime, event: missed },
+  ] });
+  const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit: vi.fn() }));
+  await vi.waitFor(() => {
+    const frame = app.lastFrame()!;
+    expect(frame).toContain(diagnostic.message);
+    expect(frame).toContain(missed.message);
+    expect(frame).toContain(getLabel('manager.conversation.incomplete', 'en'));
+  });
+  client.output({ kind: 'notice', ...fresh });
+  client.change({ items: [...client.getSnapshot().items, { kind: 'display_event', directorNotificationRecordedAt: newNoticeTime, event: fresh }] });
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(fresh.message));
+  const frame = app.lastFrame()!;
+  expect(app.frames.join('\n')).not.toContain(old.message);
+  expect(frame.split(fresh.message)).toHaveLength(2);
+});
+
 it('keeps the acceptance visible and appends a later manager result once in the same director screen', async () => {
   const client = new ManagerClientDouble();
   const operationId = '11111111-1111-4111-8111-111111111111';
   const accepted = `queued:${operationId}`;
   const message = `manager result ${operationId}: completed`;
-  const app = render(createElement(DirectorView, { client, lang: 'en', onExit: vi.fn() }));
-  await vi.waitFor(() => expect(app.lastFrame()).toContain('director'));
+  const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit: vi.fn() }));
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('director.placeholder', 'en')));
   client.output({ kind: 'result', operationId: '22222222-2222-4222-8222-222222222222', result: { kind: 'reply', message: accepted } });
   await vi.waitFor(() => expect(app.lastFrame()!.replace(/\s+/gu, ' ')).toContain(accepted));
-  const notification = { kind: 'display_event' as const, event: { id: '33333333-3333-4333-8333-333333333333', message } };
+  const notification = { kind: 'display_event' as const, directorNotificationRecordedAt: newNoticeTime, event: { id: '33333333-3333-4333-8333-333333333333', message } };
   client.refresh.mockImplementation(async () => { client.change({ items: [notification] }); });
   await vi.waitFor(() => expect(app.lastFrame()!.replace(/\s+/gu, ' ')).toContain(message), { timeout: 2000 });
   expect(app.lastFrame()!.replace(/\s+/gu, ' ')).toContain(accepted);

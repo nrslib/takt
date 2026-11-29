@@ -8,11 +8,12 @@ import { DirectorView } from './DirectorView.js';
 
 export async function runDirector(_input: { cwd: string; agentOverrides?: AssistantCliOverrides }): Promise<void> {
   if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error('takt director requires an interactive terminal');
+  const startedAt = Date.now();
   const configDirectory = await resolveDaemonConfigDirectory(getGlobalConfigDir());
   const client = new ConversationIpcClient({ kind: 'daemon' }, _input.agentOverrides);
   try {
     await client.connect();
-    await mountInk<void>(({ settle }) => <DirectorView client={client} lang={resolveConfigValue(configDirectory, 'language')} onExit={() => settle()} />,
+    await mountInk<void>(({ settle }) => <DirectorView client={client} startedAt={startedAt} lang={resolveConfigValue(configDirectory, 'language')} onExit={() => settle()} />,
       'Director TUI exited before completing its session');
   } finally { client.close(); }
 }
