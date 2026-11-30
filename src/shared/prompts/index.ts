@@ -108,7 +108,7 @@ export function _resetCache(): void {
  *
  * Shared by StepExecutor.buildPhase1Instruction (providers without native
  * structured-output support) and the OpenCode client's post-degradation
- * retry (src/infra/opencode/structured-output-recovery.ts), so the two call
+ * calls (src/infra/opencode/attempt-runner.ts), so the two call
  * sites can never drift on the wrapping contract.
  */
 export function buildStructuredJsonSchemaInstruction(

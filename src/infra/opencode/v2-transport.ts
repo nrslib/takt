@@ -42,14 +42,12 @@ function messageFromV2(message: SessionMessageInfo): OpenCodeMessage {
 
 export async function createV2Transport(baseUrl: string, password: string, mcpServerNames: readonly string[] = []): Promise<ManagedOpenCodeTransport> {
   const { modules, directory, stale } = await loadManagedSdk('opencode');
-  const { OpenCode } = modules[1];
+  const [{ OpenCode }] = modules;
   const client = OpenCode.make({ baseUrl, headers: { Authorization: `Basic ${Buffer.from(`opencode:${password}`).toString('base64')}` } });
   const forms = new Map<string, FormInfo>();
 
   return {
     sdkState: { directory, stale },
-    nativeStructuredOutput: false,
-    requiresExplicitMcpTools: true,
     async resolveModel(input, options): Promise<OpenCodeResolvedModel> {
       const location = { directory: input.directory };
       if (input.agent !== undefined) {
@@ -81,7 +79,6 @@ export async function createV2Transport(baseUrl: string, password: string, mcpSe
     },
     session: {
       async create(input, options) {
-        if (input.directory === undefined) throw new Error('OpenCode v2 requires a session directory');
         const session = await client.session.create({ location: { directory: input.directory }, agent: 'takt' }, options);
         return { data: { id: session.id } };
       },
@@ -99,7 +96,6 @@ export async function createV2Transport(baseUrl: string, password: string, mcpSe
         return { data: messages };
       },
       async promptAsync(input, options) {
-        if (input.directory === undefined) throw new Error('OpenCode v2 requires a prompt directory');
         const location = { directory: input.directory };
         // The v2 inventory does not await cold-location plugin activation.
         const activationSignal = options?.signal === undefined ? AbortSignal.timeout(10_000) : AbortSignal.any([options.signal, AbortSignal.timeout(10_000)]);
@@ -112,10 +108,6 @@ export async function createV2Transport(baseUrl: string, password: string, mcpSe
           }
           await delay(50, undefined, { signal: activationSignal });
         }
-        if (input.tools === undefined || input.model === undefined || input.agent === undefined || input.parts === undefined) {
-          throw new Error('OpenCode v2 requires explicit tools, model and agent');
-        }
-        if (input.format !== undefined) throw new Error('OpenCode v2 requires formatless structured output');
         const tools = toV2Tools(input.tools);
         const expectedMcpTools = Object.entries(input.tools).filter(([name, enabled]) => enabled && !managedTools.has(name)).map(([name]) => name);
         const approvedServers = input.allowedMcpServers ?? [];
@@ -175,10 +167,7 @@ export async function createV2Transport(baseUrl: string, password: string, mcpSe
         await client.session.switchModel({ sessionID: input.sessionID, model: {
           providerID: input.model.providerID, id: input.model.modelID, ...(input.variant === undefined ? {} : { variant: input.variant }),
         } }, options);
-        const text = input.parts.map((part) => {
-          if (part.type !== 'text') throw new Error('TAKT OpenCode v2 prompts must contain text parts');
-          return part.text;
-        }).join('\n');
+        const text = input.parts.map((part) => part.text).join('\n');
         await client.session.prompt({ sessionID: input.sessionID, text }, options);
       },
       async abort(input, options) {
@@ -187,7 +176,6 @@ export async function createV2Transport(baseUrl: string, password: string, mcpSe
         return { data: true };
       },
       async summarize(input, options) {
-        if (input.providerID === undefined || input.modelID === undefined) throw new Error('OpenCode v2 compaction requires a model');
         await client.session.switchModel({ sessionID: input.sessionID, model: { providerID: input.providerID, id: input.modelID } }, options);
         await client.session.compact({ sessionID: input.sessionID }, options);
       },

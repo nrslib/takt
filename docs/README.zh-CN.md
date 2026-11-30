@@ -126,7 +126,7 @@ TAKT 需要 Node.js `>=22.22.0` 和 Git `>=2.38`（目标完成判定使用 `git
 
 以下 provider 需要外部 CLI：
 
-- `opencode` — [OpenCode](https://opencode.ai/) CLI，还需运行 `takt install opencode` 安装 SDK。默认使用 v2；v1 需显式选择（参阅[版本配置](./configuration.zh-CN.md#opencode-v1v2-选择)）。
+- `opencode` — [OpenCode v2](https://opencode.ai/) CLI，还需运行 `takt install opencode` 安装 SDK。
 - `claude-headless` — [Claude Code](https://claude.ai/code)
 - `claude-terminal` — 在交互式终端会话中驱动 [Claude Code](https://claude.ai/code)，还需要 [`tmux`](https://github.com/tmux/tmux)
 - `copilot` — [GitHub Copilot CLI](https://docs.github.com/en/copilot/github-copilot-in-the-cli)

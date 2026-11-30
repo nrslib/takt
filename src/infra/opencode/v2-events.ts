@@ -78,6 +78,7 @@ export function v2EventTranslator(): (event: V2Event) => OpenCodeStreamEvent | u
           cost: event.data.cost, tokens: event.data.tokens,
         } } };
       case 'session.step.failed':
+        return { type: 'session.error', properties: { sessionID: event.data.sessionID, error: event.data.error, stepFailure: true } };
       case 'session.execution.failed':
         return { type: 'session.error', properties: { sessionID: event.data.sessionID, error: event.data.error } };
       case 'session.retry.scheduled':
@@ -85,7 +86,7 @@ export function v2EventTranslator(): (event: V2Event) => OpenCodeStreamEvent | u
           type: 'retry', attempt: event.data.attempt, next: event.data.at, message: event.data.error.message,
         } } };
       case 'session.execution.interrupted':
-        return { type: 'session.error', properties: { sessionID: event.data.sessionID, error: { message: 'OpenCode execution interrupted' } } };
+        return { type: 'session.interrupted', properties: { sessionID: event.data.sessionID, reason: event.data.reason } };
       case 'session.idle':
       case 'session.execution.succeeded':
         return { type: 'session.idle', properties: { sessionID: event.data.sessionID } };

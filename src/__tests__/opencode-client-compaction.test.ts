@@ -26,10 +26,6 @@ vi.mock('node:net', () => ({
   },
 }));
 
-vi.mock('@opencode-ai/sdk/v2', () => ({
-  createOpencode: createOpencodeMock,
-}));
-
 vi.mock('../infra/opencode/server-process.js', () => ({
   startOpenCodeServer: createOpenCodeServerStartMock(createOpencodeMock),
 }));
@@ -116,7 +112,6 @@ describe('OpenCodeClient compactSession', () => {
       directory: '/repo',
       providerID: 'opencode',
       modelID: 'big-pickle',
-      auto: false,
     }, {
       signal: expect.any(AbortSignal),
     });
@@ -207,7 +202,6 @@ describe('OpenCodeClient compactSession', () => {
       directory: '/repo',
       providerID: 'opencode',
       modelID: 'runtime-default',
-      auto: false,
     }, { signal: expect.any(AbortSignal) });
     expect(createOpencodeMock.mock.calls[0]?.[0].config).not.toHaveProperty('model');
   });
@@ -1006,7 +1000,7 @@ describe('OpenCodeClient compactSession', () => {
   });
 
   it('Given a summary message with no id in the pre-summarize snapshot When compactSession runs Then it fails fast instead of silently accepting the message', async () => {
-    // AssistantMessage.id は SDK の型（node_modules/@opencode-ai/sdk/dist/v2/
+    // AssistantMessage.id は SDK の契約（
     // gen/types.gen.d.ts）で必須のフィールド。id が無い summary は契約違反で
     // あり、id で「今回の要約」を識別できない以上、過去の要約を今回のものと
     // 取り違える余地を残す。collectExistingSummaryIds()（summarize 前の

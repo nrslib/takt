@@ -79,10 +79,22 @@ it('rejects input with an unsupported version or a malformed execution configura
   expect(RemoteExecutionInputSchema.safeParse(missingOpenCode).success).toBe(false);
 });
 
+it.each(['v1', 'v2', ' v1 '])('loads a queued OpenCode snapshot with legacy version %j', (version) => {
+  const snapshot = RemoteExecutionInputSchema.parse({
+    ...input(),
+    openCode: { version, path: '/daemon/opencode', eventLimit: '10' },
+  });
+
+  expect(snapshot.openCode).toEqual({ path: '/daemon/opencode', eventLimit: '10' });
+  expect(applyRemoteOpenCodeEnvironment({}, snapshot.openCode)).toEqual({
+    TAKT_OPENCODE_PATH: '/daemon/opencode',
+    TAKT_OPENCODE_STREAM_EVENT_LIMIT: '10',
+  });
+});
+
 const guardPolicy = () => resolveOpenCodeGuardPolicy({ eventLimit: 2, textByteLimit: 16, reasoningByteLimit: 32 }, 'minimal');
 const openCodeEnvironmentCases = [
   { field: 'path', variable: 'TAKT_OPENCODE_PATH', value: '/daemon/opencode', worker: '/worker/opencode', expected: '/daemon/opencode', read: () => openCodeRuntimeSelection().command },
-  { field: 'version', variable: 'TAKT_OPENCODE_VERSION', value: 'v2', worker: 'v1', expected: 'v2', read: () => openCodeRuntimeSelection().generation },
   { field: 'callTimeoutMs', variable: 'TAKT_OPENCODE_CALL_TIMEOUT_MS', value: '60000', worker: '120000', expected: 60000, read: () => guardPolicy().callTimeoutMs },
   { field: 'messageCycleBudget', variable: 'TAKT_OPENCODE_MESSAGE_CYCLE_BUDGET', value: '7', worker: '8', expected: 7, read: () => guardPolicy().messageCycleBudget },
   { field: 'eventLimit', variable: 'TAKT_OPENCODE_STREAM_EVENT_LIMIT', value: '3', worker: '100', expected: 3, read: () => guardPolicy().streamEventLimit },

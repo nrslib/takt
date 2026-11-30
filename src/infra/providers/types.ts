@@ -45,6 +45,10 @@ export interface ProviderCallOptions {
   sessionId?: string;
   internalAgentIsolation?: InternalAgentIsolation;
   executionPhase?: 1 | 2 | 3;
+  /** Stop a successfully compacted turn when the caller can recover in the same session. */
+  stopOnCompaction?: true;
+  /** Holds a successfully compacted in-memory session until its handoff ends. */
+  retainCompactedSession?: (release: () => void) => void;
   /** Current TAKT assignment for a Phase 1 compaction handoff. */
   compactionAssignment?: string;
   /** TAKT-owned private directory for this Phase 1 call's immutable recovery input. */
@@ -111,7 +115,7 @@ export interface ProviderAgent {
   call(prompt: string, options: ProviderCallOptions): Promise<AgentResponse>;
   /** Resume the same provider session after a Phase 1 context_compacted event. */
   recoverFromCompaction?(prompt: string, options: ProviderCallOptions): Promise<AgentResponse>;
-  /** Codex-only semantic check for a completed Phase 1 response after compaction. */
+  /** Check whether the assigned work was completed before recovering a compacted turn. */
   assessCompactedResponse?(
     instruction: string,
     response: AgentResponse,

@@ -11,35 +11,20 @@ function version(stdout: string, error: Error | null = null): void {
 }
 
 describe('OpenCode runtime compatibility', () => {
-  it('selects v2 by default and checks its CLI before starting a server', async () => {
-    vi.stubEnv('TAKT_OPENCODE_VERSION', undefined);
+  it('checks the version of the default executable', async () => {
     vi.stubEnv('TAKT_OPENCODE_PATH', undefined);
     version('opencode v2.0.18\n');
-    await expect(resolveOpenCodeRuntime()).resolves.toEqual({ generation: 'v2', command: 'opencode', version: 'opencode v2.0.18' });
-  });
-
-  it('accepts an explicitly selected v1 runtime', async () => {
-    vi.stubEnv('TAKT_OPENCODE_VERSION', 'v1');
-    version('1.18.2\n');
-    await expect(resolveOpenCodeRuntime()).resolves.toMatchObject({ generation: 'v1', version: '1.18.2' });
-  });
-
-  it('rejects a v1 CLI when the runtime selection is omitted', async () => {
-    vi.stubEnv('TAKT_OPENCODE_VERSION', undefined);
-    version('1.18.2\n');
-    await expect(resolveOpenCodeRuntime()).rejects.toThrow();
+    await expect(resolveOpenCodeRuntime()).resolves.toEqual({ command: 'opencode', version: 'opencode v2.0.18' });
   });
 
   it('accepts the official v2 version prefix and selected binary', async () => {
-    vi.stubEnv('TAKT_OPENCODE_VERSION', 'v2');
     vi.stubEnv('TAKT_OPENCODE_PATH', '/isolated/opencode');
     version('opencode v2.0.18\n');
-    await expect(resolveOpenCodeRuntime()).resolves.toEqual({ generation: 'v2', command: '/isolated/opencode', version: 'opencode v2.0.18' });
+    await expect(resolveOpenCodeRuntime()).resolves.toEqual({ command: '/isolated/opencode', version: 'opencode v2.0.18' });
     expect(execFile).toHaveBeenCalledWith('/isolated/opencode', ['--version'], expect.objectContaining({ timeout: 10_000 }), expect.any(Function));
   });
 
-  it.each([['v1', 'opencode v2.0.18'], ['v2', '1.18.2'], ['v2', 'unrecognized']])('rejects %s transport with CLI %s', async (generation, cli) => {
-    vi.stubEnv('TAKT_OPENCODE_VERSION', generation);
+  it.each(['1.18.2', '3.0.0', 'unrecognized'])('rejects incompatible CLI version %s', async (cli) => {
     version(cli);
     await expect(resolveOpenCodeRuntime()).rejects.toThrow('incompatible');
   });
@@ -59,9 +44,6 @@ describe('OpenCode runtime compatibility', () => {
   });
 
   it('rejects invalid selection before invoking the CLI', () => {
-    vi.stubEnv('TAKT_OPENCODE_VERSION', 'v3');
-    expect(openCodeRuntimeSelection).toThrow('v1 or v2');
-    vi.stubEnv('TAKT_OPENCODE_VERSION', 'v2');
     vi.stubEnv('TAKT_OPENCODE_PATH', ' ');
     expect(openCodeRuntimeSelection).toThrow('must not be empty');
     expect(execFile).not.toHaveBeenCalled();

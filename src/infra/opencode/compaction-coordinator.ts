@@ -175,7 +175,6 @@ export async function compactOpenCodeSessionWithCoordinator(options: OpenCodeCom
       directory: options.cwd,
       providerID: modelRef.providerID,
       modelID: modelRef.modelID,
-      auto: false,
     }, { signal }));
     await waitForSummary(client.client, options.sessionId, options.cwd, existingIds, deadline);
     throwIfSharedServerInvalidated(client.invalidationSignal);
