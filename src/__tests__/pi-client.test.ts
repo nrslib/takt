@@ -1,6 +1,7 @@
 vi.mock('../infra/managed-providers/loader.js', () => import('./helpers/managed-sdk.js'));
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { setImmediate } from 'node:timers/promises';
 import * as path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { AgentSessionEvent, CreateAgentSessionOptions, DefaultPackageManager, ResolvedPaths } from '@earendil-works/pi-coding-agent';
@@ -691,9 +692,14 @@ export default function registerLifecycleTool(pi) {
       onStream: (event) => { if (event.type === 'init') sessionIds.push(event.data.sessionId!); },
     });
     if (!willRetry) {
-      await abortStarted;
-      expect(mocks.session.prompt).toHaveBeenCalledOnce();
-      confirmStopped();
+      try {
+        await abortStarted;
+        await mocks.session.prompt.mock.results[0]?.value;
+        await setImmediate();
+        expect(mocks.session.prompt).toHaveBeenCalledOnce();
+      } finally {
+        confirmStopped();
+      }
     }
     const result = await run;
 

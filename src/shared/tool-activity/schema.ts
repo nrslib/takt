@@ -10,7 +10,7 @@ const input = z.record(z.string(), z.unknown());
 export const ToolActivityEventSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('tool_use'), data: z.object({ id: toolId, tool: z.string(), input }).strict(), toolActivity: context.optional() }).strict(),
   z.object({ type: z.literal('tool_result'), data: z.object({ id: toolId.optional(), completedToolIds: z.array(toolId).optional(),
-    content: z.string(), isError: z.boolean() }).strict(), toolActivity: context.optional() }).strict(),
+    content: z.string(), isError: z.boolean(), fileChangeApplied: z.literal(true).optional() }).strict(), toolActivity: context.optional() }).strict(),
   z.object({ type: z.literal('tool_output'), data: z.object({ id: toolId.optional(), tool: z.string(), output: z.string() }).strict(),
     toolActivity: context.optional() }).strict(),
 ]) satisfies z.ZodType<ToolActivityEvent>;

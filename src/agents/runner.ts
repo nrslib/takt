@@ -433,12 +433,13 @@ export class AgentRunner {
           ...(recovering ? { callerManagedSession: true as const } : {}),
           onStream: (event: Parameters<NonNullable<ProviderCallOptions['onStream']>>[0]) => {
             recorder.observe(event);
-            if (event.type === 'tool_result' && !event.data.isError && event.data.content.trim() !== '') {
-              const fingerprint = createHash('sha256').update(event.data.content.trim()).digest('hex');
-              if (!previousToolResults.has(fingerprint)) {
-                previousToolResults.add(fingerprint);
+            if (event.type === 'tool_result' && !event.data.isError) {
+              const content = event.data.content.trim();
+              const fingerprint = content === '' ? undefined : createHash('sha256').update(content).digest('hex');
+              if (event.data.fileChangeApplied || (fingerprint !== undefined && !previousToolResults.has(fingerprint))) {
                 madeToolProgress = true;
               }
+              if (fingerprint !== undefined) previousToolResults.add(fingerprint);
             }
             if (event.type === 'context_compacted') {
               compactionDetected = true;

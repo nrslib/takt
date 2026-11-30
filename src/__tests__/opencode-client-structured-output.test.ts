@@ -1,4 +1,5 @@
 vi.mock('../infra/managed-providers/loader.js', () => import('./helpers/managed-sdk.js'));
+import { setImmediate } from 'node:timers/promises';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createOpenCodeServerStartMock } from './helpers/opencode-server-process-test-helpers.js';
 import {
@@ -128,11 +129,11 @@ describe('OpenCodeClient structured output', () => {
     expect(sessions).toEqual(reason === 'auto' ? [sessionId] : []);
   });
 
-  it.each(['interrupted', 'completed', 'failed'] as const)('waits for the compaction stop and preserves the %s turn', async (ending) => {
+  it.each(['interrupted', 'completed', 'failed', 'eof', 'stop-failed'] as const)('waits for the compaction stop and preserves the %s turn', async (ending) => {
     const { OpenCodeClient } = await import('../infra/opencode/client.js');
     const sessionId = 'session-active-compaction';
-    let confirmStopped!: (value: { data: true }) => void;
-    const stopped = new Promise<{ data: true }>((resolve) => { confirmStopped = resolve; });
+    let confirmStopped!: (value: { data: boolean }) => void;
+    const stopped = new Promise<{ data: boolean }>((resolve) => { confirmStopped = resolve; });
     let drained!: () => void;
     const streamDrained = new Promise<void>((resolve) => { drained = resolve; });
     const abort = vi.fn(() => stopped);
@@ -146,7 +147,7 @@ describe('OpenCodeClient structured output', () => {
         } else if (ending === 'interrupted') {
           yield { type: 'session.error', properties: { sessionID: sessionId, error: { type: 'aborted', message: 'Step interrupted' }, stepFailure: true } };
           yield { type: 'session.interrupted', properties: { sessionID: sessionId, reason: 'user' } };
-        } else {
+        } else if (ending === 'failed') {
           yield { type: 'session.error', properties: { sessionID: sessionId, error: { type: 'aborted', message: 'Execution failed' } } };
         }
       } finally {
@@ -164,15 +165,20 @@ describe('OpenCodeClient structured output', () => {
       cwd: '/tmp', model: 'opencode/big-pickle', stopOnCompaction: true,
     });
     const returned = vi.fn();
-    void call.then(returned);
-    await streamDrained;
-    expect(abort).toHaveBeenCalledExactlyOnceWith({ sessionID: sessionId, directory: '/tmp' }, { signal: expect.any(AbortSignal) });
-    expect(returned).not.toHaveBeenCalled();
-
-    confirmStopped({ data: true });
+    void call.then(returned, returned);
+    try {
+      await streamDrained;
+      await setImmediate();
+      expect(abort).toHaveBeenCalledExactlyOnceWith({ sessionID: sessionId, directory: '/tmp' }, { signal: expect.any(AbortSignal) });
+      expect(returned).not.toHaveBeenCalled();
+    } finally {
+      confirmStopped({ data: ending !== 'stop-failed' });
+    }
     const response = await call;
     if (ending === 'failed') {
       expect(response).toMatchObject({ status: 'error', sessionId, error: 'Execution failed' });
+    } else if (ending === 'stop-failed') {
+      expect(response).toMatchObject({ status: 'error', error: expect.stringContaining('OpenCode server session abort failed') });
     } else {
       expect(response).toMatchObject({
         status: 'done', sessionId,

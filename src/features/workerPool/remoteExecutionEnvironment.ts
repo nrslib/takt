@@ -23,7 +23,7 @@ const openCodeEnvironmentShape = Object.fromEntries(
 export const RemoteOpenCodeEnvironmentSchema = z.object({
   ...openCodeEnvironmentShape,
   // Queued execution snapshots created before v1 removal can still carry this field.
-  version: z.literal('v2').optional(),
+  version: z.string().optional(),
 }).strict().transform(({ version: _legacyVersion, ...settings }) => settings);
 type RemoteOpenCodeEnvironment = z.infer<typeof RemoteOpenCodeEnvironmentSchema>;
 

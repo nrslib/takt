@@ -1907,6 +1907,9 @@ export class OpenCodeAttemptRunner {
     if (compactionStop !== undefined) {
       const stopped = await compactionStop;
       if (!stopped.ok) throw stopped.error;
+      // The v2 stop RPC waits until the session is idle, even if SSE closed first.
+      idleConfirmed = true;
+      sessionLifecycle.confirmIdle();
     }
     throwIfServerInvalidated();
 

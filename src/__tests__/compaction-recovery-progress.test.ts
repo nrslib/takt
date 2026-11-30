@@ -4,6 +4,7 @@ import type { RunAgentOptions } from '../agents/types.js';
 import type { AgentResponse } from '../core/models/index.js';
 import type { ProgressNotesRequest } from '../core/workflow/progress-notes.js';
 import type { Provider, ProviderAgent, ProviderCallOptions } from '../infra/providers/types.js';
+import { createStreamTrackingState, emitCodexItemCompleted } from '../infra/codex/CodexStreamHandler.js';
 
 const { getProviderMock, storeState } = vi.hoisted(() => ({
   getProviderMock: vi.fn(),
@@ -208,6 +209,31 @@ describe('compaction recovery limit', () => {
 
     expect(response).toMatchObject({ status: 'error', sessionId: 'thread' });
     expect(recoverFromCompaction).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([
+    { name: 'completed edits', status: 'completed', changes: [{ kind: 'update', path: 'src/retry.ts' }], expected: 'done', recoveries: 5 },
+    { name: 'failed edits', status: 'failed', changes: [{ kind: 'update', path: 'src/retry.ts' }], expected: 'error', recoveries: 3 },
+    { name: 'empty patches', status: 'completed', changes: [], expected: 'error', recoveries: 3 },
+  ])('counts only applied Codex file changes, including repeated summaries ($name)', async ({ status, changes, expected, recoveries }) => {
+    const patchTurn = (index: number): Turn => (options) => {
+      emitCodexItemCompleted(
+        { id: `patch-${index}`, type: 'file_change', status, changes },
+        options.onStream,
+        createStreamTrackingState(),
+      );
+      compact(options);
+      return done('');
+    };
+    const { recoverFromCompaction } = provideTurns([
+      ...[1, 2, 3, 4, 5].map(patchTurn),
+      (options) => finalAnswer(options, 'Work complete.'),
+    ]);
+
+    const response = await runPhase1();
+
+    expect(response).toMatchObject({ status: expected, sessionId: 'thread' });
+    expect(recoverFromCompaction).toHaveBeenCalledTimes(recoveries);
   });
 
   it('resets the recovery count for new tool output and stops after three subsequent recoveries without tools', async () => {

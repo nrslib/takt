@@ -79,6 +79,19 @@ it('rejects input with an unsupported version or a malformed execution configura
   expect(RemoteExecutionInputSchema.safeParse(missingOpenCode).success).toBe(false);
 });
 
+it.each(['v1', 'v2', ' v1 '])('loads a queued OpenCode snapshot with legacy version %j', (version) => {
+  const snapshot = RemoteExecutionInputSchema.parse({
+    ...input(),
+    openCode: { version, path: '/daemon/opencode', eventLimit: '10' },
+  });
+
+  expect(snapshot.openCode).toEqual({ path: '/daemon/opencode', eventLimit: '10' });
+  expect(applyRemoteOpenCodeEnvironment({}, snapshot.openCode)).toEqual({
+    TAKT_OPENCODE_PATH: '/daemon/opencode',
+    TAKT_OPENCODE_STREAM_EVENT_LIMIT: '10',
+  });
+});
+
 const guardPolicy = () => resolveOpenCodeGuardPolicy({ eventLimit: 2, textByteLimit: 16, reasoningByteLimit: 32 }, 'minimal');
 const openCodeEnvironmentCases = [
   { field: 'path', variable: 'TAKT_OPENCODE_PATH', value: '/daemon/opencode', worker: '/worker/opencode', expected: '/daemon/opencode', read: () => openCodeRuntimeSelection().command },
