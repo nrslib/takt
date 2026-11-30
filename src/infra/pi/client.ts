@@ -1091,6 +1091,23 @@ function createPiClient(modules: PiModules['modules']): PiClient {
     return extractTextContent((result as Record<string, unknown>).content);
   }
 
+  function hasAppliedPiEdit(
+    event: Extract<AgentSessionEvent, { type: 'tool_execution_end' }>,
+    session: AgentSession,
+  ): boolean {
+    if (event.isError || event.toolName !== 'edit') return false;
+    const result: unknown = event.result;
+    if (result === null || typeof result !== 'object' || !('details' in result)) return false;
+    const { details } = result;
+    // The native edit tool provides both details only after writing changed content.
+    return details !== null && typeof details === 'object'
+      && 'diff' in details && typeof details.diff === 'string' && details.diff.trim() !== ''
+      && 'patch' in details && typeof details.patch === 'string' && details.patch.trim() !== ''
+      && session.getAllTools().some(({ name, sourceInfo }) =>
+        name === 'edit' && sourceInfo.source === 'builtin' && sourceInfo.path === 'builtin:edit',
+      );
+  }
+
   function emitResult(
     onStream: StreamCallback | undefined,
     content: string,
@@ -1752,6 +1769,7 @@ function createPiClient(modules: PiModules['modules']): PiClient {
     options: PiCallOptions,
     state: PiTurnState,
     sessionId: string,
+    session: AgentSession,
     onCompaction: () => void,
   ): void {
     if (event.type === 'compaction_end') {
@@ -1814,6 +1832,7 @@ function createPiClient(modules: PiModules['modules']): PiClient {
           id: event.toolCallId,
           content: extractToolResultText(event.result),
           isError: event.isError,
+          ...(hasAppliedPiEdit(event, session) ? { fileChangeApplied: true } : {}),
         },
       });
       return;
@@ -1932,7 +1951,7 @@ function createPiClient(modules: PiModules['modules']): PiClient {
         const unsubscribe = session.subscribe((event) => {
           if (event.type === 'agent_start') agentRunning = true;
           if (event.type === 'agent_end') agentRunning = false;
-          handlePiEvent(event, options, state, activeSessionId, onCompaction);
+          handlePiEvent(event, options, state, activeSessionId, session, onCompaction);
         });
         let rejectPromptAbort: ((error: unknown) => void) | undefined;
         let abortCleanup: Promise<void> | undefined;

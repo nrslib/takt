@@ -6,6 +6,7 @@ import * as path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { AgentSessionEvent, CreateAgentSessionOptions, DefaultPackageManager, ResolvedPaths } from '@earendil-works/pi-coding-agent';
 import { DebugLogger } from '../shared/utils/debug.js';
+import type { StreamEvent } from '../shared/types/provider.js';
 import { runAgent } from '../agents/runner.js';
 
 type MockResolvedPaths = {
@@ -771,6 +772,74 @@ export default function registerLifecycleTool(pi) {
       messages: [{ role: 'user', content: expect.stringContaining(verdict), timestamp: expect.any(Number) }],
     }, expect.objectContaining({ cacheRetention: 'none' }));
     expect(onStream.mock.calls.flat().map((event) => event.data.text).filter(Boolean)).toEqual([verdict]);
+  });
+
+  it.each([
+    { name: 'applied edits', toolName: 'edit', isError: false, expected: 'done', toolCalls: 5 },
+    { name: 'repeated reads', toolName: 'read', isError: false, expected: 'error', toolCalls: 4 },
+    { name: 'failed edits', toolName: 'edit', isError: true, expected: 'error', toolCalls: 4 },
+  ] as const)('counts Pi edits with the same success text as new recovery progress ($name)', async ({
+    name, toolName, isError, expected, toolCalls,
+  }) => {
+    mocks.resetTransient();
+    const { createEditTool } = await vi.importActual<PiCodingAgentModule>('@earendil-works/pi-coding-agent');
+    const { model, ...options } = sessionOptions(`pi-compaction-progress-${name}`);
+    const filePath = 'retry.ts';
+    let fileContent = 'export const version = 0;\n';
+    const edit = createEditTool(options.cwd, {
+      operations: {
+        access: async () => {},
+        readFile: async () => Buffer.from(fileContent),
+        writeFile: async (_path, content) => { fileContent = content; },
+      },
+    });
+    let turn = 0;
+    const toolResults: Array<Extract<StreamEvent, { type: 'tool_result' }>['data']> = [];
+    let response: Awaited<ReturnType<typeof runAgent>> | undefined;
+    await mocks.session.prompt.withImplementation(async () => {
+      turn++;
+      if (turn === 6) {
+        mocks.emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'Work complete.' } });
+        return;
+      }
+      const toolCallId = `call-${turn}`;
+      const args = {
+        path: filePath,
+        edits: [{ oldText: `version = ${turn - 1}`, newText: `version = ${turn}` }],
+      };
+      const result = toolName === 'edit' && !isError
+        ? await edit.execute(toolCallId, args)
+        : { content: [{ type: 'text', text: isError ? 'Unable to apply edit' : fileContent }] };
+      mocks.emit({ type: 'tool_execution_start', toolCallId, toolName, args } satisfies AgentSessionEvent);
+      mocks.emit({ type: 'tool_execution_end', toolCallId, toolName, result, isError } satisfies AgentSessionEvent);
+      mocks.emit({
+        type: 'compaction_end', reason: 'threshold', willRetry: false, aborted: false,
+        result: { summary: 'earlier context', firstKeptEntryId: 'entry-1', tokensBefore: 120000 },
+      } satisfies AgentSessionEvent);
+    }, async () => {
+      response = await runAgent(undefined, 'Work on retry.ts', {
+        ...options,
+        executionPhase: 1,
+        edit: true,
+        resolvedExecution: { provider: 'pi', model, providerOptions: undefined, permissionMode: 'edit' },
+        progressNotesRecorder: { observe: vi.fn(), finish: vi.fn(), recoveryInstruction: () => 'Finish work on retry.ts' },
+        onStream: (event) => { if (event.type === 'tool_result') toolResults.push(event.data); },
+      });
+    });
+
+    expect(response).toMatchObject(expected === 'done'
+      ? { status: 'done', content: 'Work complete.' }
+      : { status: 'error', error: 'Provider compaction recovery limit reached' });
+    expect(toolResults).toHaveLength(toolCalls);
+    expect(fileContent).toBe(`export const version = ${expected === 'done' ? toolCalls : 0};\n`);
+    const content = toolResults[0]!.content;
+    expect(content).not.toBe('');
+    expect(toolResults).toEqual(Array.from({ length: toolCalls }, (_item, index) => ({
+      id: `call-${index + 1}`,
+      content,
+      isError,
+      ...(expected === 'done' ? { fileChangeApplied: true } : {}),
+    })));
   });
 
   it('invalidates extension runtime when SDK session creation fails', async () => {

@@ -448,6 +448,42 @@ describe('OpenCode v2 events and configuration', () => {
   });
 
   it.each([
+    { tool: 'edit', changes: 1, failed: false, applied: true },
+    { tool: 'edit', changes: 0, failed: false, applied: false },
+    { tool: 'edit', changes: 1, failed: true, applied: false },
+    { tool: 'read', changes: 1, failed: false, applied: false },
+    { tool: 'write', changes: 0, failed: false, applied: false },
+  ])('signals applied OpenCode edits without forwarding patch metadata ($tool, changes=$changes, failed=$failed)', ({
+    tool, changes, failed, applied,
+  }) => {
+    const translate = v2EventTranslator();
+    const state = createStreamTrackingState();
+    const onStream = vi.fn();
+    const data = { sessionID: 's1', assistantMessageID: 'm1', id: 't1', name: tool };
+    const emit = (type: string, extra = {}) => {
+      const event = translate({ type, data: { ...data, ...extra } } as V2Event) as OpenCodeMessagePartUpdatedEvent;
+      handlePartUpdated(event.properties.part, event.properties.delta, onStream, state);
+    };
+    emit('session.tool.input.started');
+    emit('session.tool.called', { input: { path: 'target.txt' } });
+    const content = [{ type: 'text', text: 'Tool completed.' }];
+    const metadata = { files: [{ file: 'target.txt', patch: '@@ -1 +1 @@\n-old\n+new', additions: changes, deletions: changes }] };
+    if (failed) {
+      emit('session.tool.failed', { error: { message: 'Tool failed.' }, metadata });
+    } else {
+      emit('session.tool.success', { content, metadata: tool === 'write' ? { truncated: false } : metadata });
+    }
+
+    expect(onStream).toHaveBeenLastCalledWith({
+      type: 'tool_result',
+      data: {
+        id: 't1', content: failed ? 'Tool failed.' : 'Tool completed.', isError: failed,
+        ...(applied ? { fileChangeApplied: true } : {}),
+      },
+    });
+  });
+
+  it.each([
     { type: 'session.compaction.ended', reason: 'auto', notified: true },
     { type: 'session.compaction.ended', reason: 'manual', notified: false },
     { type: 'session.compaction.started', reason: 'auto', notified: false },
