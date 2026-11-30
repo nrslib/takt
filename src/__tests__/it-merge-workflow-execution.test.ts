@@ -13,6 +13,7 @@ import { cacciaEffect } from '../features/caccia/system-effect.js';
 import { createDefaultSystemStepServices } from '../infra/workflow/system/DefaultSystemStepServices.js';
 import { buildEditRule } from '../core/workflow/instruction/instruction-context.js';
 import { GitHubProvider } from '../infra/github/GitHubProvider.js';
+import { hasCodeRabbitReviewThreads } from '../infra/github/pr.js';
 import { runPrCommand } from '../infra/github/pr-command.js';
 import { marked } from 'marked';
 import { syncWithRootEffect, resolveConflictsWithAiEffect } from '../infra/workflow/system/system-sync-effects.js';
@@ -28,6 +29,9 @@ vi.mock('../infra/workflow/system/system-sync-effects.js', () => ({
 }));
 
 vi.mock('../infra/github/pr-command.js', () => ({ runPrCommand: vi.fn() }));
+vi.mock('../infra/github/pr.js', async (original) => ({
+  ...await original<typeof import('../infra/github/pr.js')>(), hasCodeRabbitReviewThreads: vi.fn(),
+}));
 
 vi.mock('../core/workflow/phase1-execution-log.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../core/workflow/phase1-execution-log.js')>();
@@ -104,7 +108,7 @@ interface Scenario {
   gatherFailed?: boolean;
   prePushRemoteConflicting?: boolean;
   prePushRemoteHeadDiffers?: boolean;
-  caccia?: Record<string, unknown>;
+  caccia?: Record<string, unknown> | ((headSha: string) => Record<string, unknown>);
   cacciaError?: Error;
   ciFailures?: Array<{ verdict: 'defect' | 'external' | 'insufficient_evidence'; summary: string }>;
   rerunFails?: boolean;
@@ -122,11 +126,17 @@ interface Scenario {
   externalCiCheck?: boolean;
 }
 
+function cacciaWithoutReviewThreads(headSha: string) {
+  return { success: true, failed: false, outcome: 'skipped', headSha, unresolvedCount: 0,
+    skipReason: 'no_review_threads', reason: 'No unresolved CodeRabbit review threads' };
+}
+
 describe('Builtin PR merge workflow execution', () => {
   let project: string;
   beforeEach(() => {
     project = mkdtempSync(join(tmpdir(), 'takt-merge-workflows-'));
     vi.clearAllMocks();
+    vi.mocked(hasCodeRabbitReviewThreads).mockReset().mockResolvedValue(false);
     vi.useFakeTimers();
   });
   afterEach(() => {
@@ -367,11 +377,6 @@ describe('Builtin PR merge workflow execution', () => {
       }
       throw new Error(`Unexpected PR command: ${args.join(' ')}`);
     });
-    const resolveSystemInput = vi.fn((input: NonNullable<WorkflowStep['systemInputs']>[number]) => {
-      if (input.type === 'task_context') return { exists: true, body: `Review PR ${prNumber}` };
-      if (input.type === 'branch_context') return { exists: true, name: 'feature/pr' };
-      return currentPrStatus();
-    });
     const executeEffect = vi.fn(async (effect: WorkflowEffect, payload: Record<string, unknown>, state: WorkflowState) => {
       calls.push(effect.type);
       if (effect.type === 'sync_with_root' || effect.type === 'resolve_conflicts_with_ai') {
@@ -384,9 +389,13 @@ describe('Builtin PR merge workflow execution', () => {
             prExecutionContext: { prNumber, headBranch: 'feature/pr', baseBranch: 'main',
               headSha, headRepositoryUrl: '/remote', headRepositoryPushUrls: ['/remote'] } }, prNumber);
         }
-        const result = scenario.caccia ?? { success: true, failed: false, outcome: 'skipped',
+        const result = (typeof scenario.caccia === 'function' ? scenario.caccia(headSha) : scenario.caccia)
+          ?? { success: true, failed: false, outcome: 'skipped',
           headSha, unresolvedCount: 0, skipReason: 'config_disabled', reason: 'Caccia is disabled' };
-        if (typeof result.headSha === 'string') headSha = result.headSha;
+        if (typeof result.headSha === 'string' && result.headSha !== headSha) {
+          headSha = result.headSha;
+          ciFinished = scenario.ciRunning !== true;
+        }
         return result;
       }
       if (effect.type === 'comment_pr') {
@@ -491,10 +500,9 @@ describe('Builtin PR merge workflow execution', () => {
             const context = (options as unknown as { prExecutionContext?: { prNumber: number } }).prExecutionContext;
             childContexts.push({ cwd: options.cwd, projectCwd: options.projectCwd, prNumber: context?.prNumber });
           }
-          if (name !== 'merge-review' && !['task_context', 'branch_context'].includes(input.type)) {
-            return recoveryServices.resolveSystemInput(input, state, stepName, resolutionContext);
-          }
-          return resolveSystemInput(input);
+          if (input.type === 'task_context') return { exists: true, body: `Review PR ${prNumber}` };
+          if (input.type === 'branch_context') return { exists: true, name: 'feature/pr' };
+          return recoveryServices.resolveSystemInput(input, state, stepName, resolutionContext);
         },
         executeEffect: (effect, payload, state: WorkflowState) => {
           if (String(effect.type) === 'rerun_ci') {
@@ -959,6 +967,7 @@ describe('Builtin PR merge workflow execution', () => {
         expect((await running).status).toBe('completed');
         expect(h.failures).toEqual([]);
         expect(h.observedStatuses.at(-1)?.headSha).toBe(updatedHead);
+        if (outcome === 'skipped') expect(hasCodeRabbitReviewThreads).not.toHaveBeenCalled();
         expect(h.calls.filter((call) => call === 'merge_pr')).toHaveLength(name === 'merge-review' ? 0 : 1);
         if (name !== 'merge-review') {
           expect(h.calls.indexOf('commit_and_push')).toBeLessThan(h.calls.indexOf('caccia'));
@@ -1008,6 +1017,75 @@ describe('Builtin PR merge workflow execution', () => {
           .toEqual([[expect.anything(), expect.objectContaining({ pr: 123, body: h.comments[0] }), expect.anything()]]);
       });
     });
+  });
+
+  it.each([
+    ...(['ja', 'en'] as const).flatMap((language) =>
+      ['merge-prepare', 'merge-review-fix', 'merge-review-fix-simple', 'merge-review']
+        .map((name) => ({ language, name, initialOutcome: 'no_review_threads' }))),
+    { language: 'ja', name: 'merge-prepare', initialOutcome: 'success' },
+  ])('$languageの$nameはCacciaの$initialOutcome後に届いた指摘を処理し、修正後のHEADのCIを待つ', async ({ language, name, initialOutcome }) => {
+    const fixedHead = 'd'.repeat(40);
+    const caccia = vi.fn<(headSha: string) => Record<string, unknown>>(() => { throw new Error('Unexpected extra Caccia run'); })
+      .mockImplementationOnce((headSha) => initialOutcome === 'success'
+        ? { success: true, failed: false, outcome: 'success', headSha, unresolvedCount: 0, skipReason: null, reason: null }
+        : cacciaWithoutReviewThreads(headSha))
+      .mockReturnValueOnce({ success: true, failed: false, outcome: 'success', headSha: fixedHead,
+        unresolvedCount: 0, skipReason: null, reason: null });
+    const h = harness(name, { ciRunning: true, caccia }, language);
+    const firstWait = nextStepStart(h.engine, 'wait_ci');
+    const running = h.engine.run();
+    await firstWait;
+    await vi.advanceTimersByTimeAsync(0);
+    const reviewedHead = h.observedStatuses.at(-1)?.headSha;
+    expect(caccia).toHaveBeenCalledExactlyOnceWith(reviewedHead);
+    expect(h.observedStatuses.at(-1)).toMatchObject({ finished: false });
+    expect(hasCodeRabbitReviewThreads).not.toHaveBeenCalled();
+
+    vi.mocked(hasCodeRabbitReviewThreads).mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    h.finishCi();
+    await vi.advanceTimersByTimeAsync(15_000);
+
+    expect(caccia.mock.calls).toEqual([[reviewedHead], [reviewedHead]]);
+    expect(hasCodeRabbitReviewThreads).toHaveBeenCalledExactlyOnceWith(
+      123, project, reviewedHead, expect.any(AbortSignal), undefined, expect.any(Number),
+    );
+    expect(h.observedStatuses.at(-1)).toMatchObject({ headSha: fixedHead, finished: false });
+    expect(h.calls).not.toContain('merge_pr');
+    expect(h.comments).toEqual([]);
+
+    h.finishCi();
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect((await running).status, h.failures.join('\n')).toBe('completed');
+    expect(hasCodeRabbitReviewThreads).toHaveBeenCalledTimes(2);
+    expect(hasCodeRabbitReviewThreads).toHaveBeenLastCalledWith(
+      123, project, fixedHead, expect.any(AbortSignal), undefined, expect.any(Number),
+    );
+    expect(h.observedStatuses.at(-1)).toMatchObject({ headSha: fixedHead, finished: true });
+    expect(h.calls.filter((call) => call === 'merge_pr')).toHaveLength(name.startsWith('merge-review-fix') ? 1 : 0);
+    expect(h.comments).toHaveLength(1);
+    if (name !== 'merge-review') expect(h.comments[0]).toContain(fixedHead);
+  });
+
+  it('Cacciaがスレッドなしでスキップした後にCIが成功済みなら再確認して準備完了に進む', async () => {
+    vi.mocked(hasCodeRabbitReviewThreads).mockResolvedValue(false);
+    const h = harness('merge-prepare', { caccia: cacciaWithoutReviewThreads });
+
+    expect((await h.engine.run()).status, h.failures.join('\n')).toBe('completed');
+    expect(hasCodeRabbitReviewThreads).toHaveBeenCalledOnce();
+    expect(h.calls.filter((call) => call === 'caccia')).toHaveLength(1);
+    expect(h.comments[0]).toContain(h.observedStatuses.at(-1)?.headSha);
+  });
+
+  it.each([
+    { name: 'merge-review', scenario: { ciPassed: false }, reason: 'CI checks failed' },
+    { name: 'merge-prepare', scenario: { reviewDecision: 'CHANGES_REQUESTED' }, reason: 'CHANGES_REQUESTED' },
+    { name: 'merge-prepare', scenario: { mergeable: 'UNKNOWN' }, reason: 'mergeability is UNKNOWN' },
+  ])('$reasonで止まる場合はCodeRabbitのスレッドを再確認しない', async ({ name, scenario, reason }) => {
+    const h = harness(name, { ...scenario, caccia: cacciaWithoutReviewThreads }, 'en');
+    expect((await h.engine.run()).status, h.failures.join('\n')).toBe('aborted');
+    expect(h.comments[0]).toContain(reason);
+    expect(hasCodeRabbitReviewThreads).not.toHaveBeenCalled();
   });
 
   it.each(['ja', 'en'] as const)('%sのsimpleは単体レビューと共通最終ゲートを経てpush後のCIを待ってmergeする', async (language) => {
@@ -1689,8 +1767,9 @@ describe('Builtin PR merge workflow execution', () => {
       expect(h.calls).not.toContain('close_pr');
     });
   it.each(['ja', 'en'] as const)('%sのmerge-prepareは通常のCI待機でも先端の変更を報告して止まる', async (language) => {
-    const h = harness('merge-prepare', { headChangesDuringCi: true }, language);
+    const h = harness('merge-prepare', { headChangesDuringCi: true, caccia: cacciaWithoutReviewThreads }, language);
     expect((await h.engine.run()).status).toBe('aborted');
+    expect(hasCodeRabbitReviewThreads).not.toHaveBeenCalled();
     expect(h.calls).not.toContain('merge_pr');
     expect(h.comments).toHaveLength(1);
     expect(h.comments[0]).toContain('b'.repeat(40));

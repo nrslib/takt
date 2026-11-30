@@ -6,7 +6,7 @@
 
 import { execFile, execFileSync } from 'node:child_process';
 import { z } from 'zod';
-import { PrHeadObservationMismatchError, type PrDetails } from '../../core/workflow/system/pr-execution-context.js';
+import { PrHeadObservationMismatchError, PrStatusTimeoutError, type PrDetails } from '../../core/workflow/system/pr-execution-context.js';
 import { createLogger, getErrorMessage } from '../../shared/utils/index.js';
 import { fetchPaginatedApi } from '../git/paginated-api.js';
 import { isTaktManagedPrBody } from '../git/format.js';
@@ -635,6 +635,15 @@ const codeRabbitThreadPresencePageSchema = z.object({
   })),
 });
 
+function assertCodeRabbitThreadPresenceHead(prNumber: number, expectedHeadSha: string, observedHeadSha: unknown): void {
+  if (typeof observedHeadSha !== 'string' || !/^[0-9a-f]{40}$/i.test(observedHeadSha)) {
+    throw new Error(`Invalid head SHA while reading review threads for pull request #${prNumber}`);
+  }
+  if (observedHeadSha !== expectedHeadSha) {
+    throw new PrHeadObservationMismatchError(prNumber, expectedHeadSha, observedHeadSha);
+  }
+}
+
 function parseCodeRabbitThreadPresencePage(raw: string, prNumber: number, expectedHeadSha: string) {
   const parsed = JSON.parse(raw) as {
     data?: { repository?: { pullRequest?: { headRefOid?: unknown; reviewThreads?: unknown } | null } | null };
@@ -644,10 +653,9 @@ function parseCodeRabbitThreadPresencePage(raw: string, prNumber: number, expect
     throw new Error(parsed.errors.map((error) => error.message).join('; '));
   }
   const pullRequest = parsed.data?.repository?.pullRequest;
-  if (pullRequest?.headRefOid !== expectedHeadSha) {
-    throw new Error(`Pull request #${prNumber} head changed while reading review threads`);
-  }
-  return codeRabbitThreadPresencePageSchema.parse(pullRequest.reviewThreads);
+  const reviewThreads = codeRabbitThreadPresencePageSchema.parse(pullRequest?.reviewThreads);
+  assertCodeRabbitThreadPresenceHead(prNumber, expectedHeadSha, pullRequest?.headRefOid);
+  return reviewThreads;
 }
 
 function parseCodeRabbitReviewThreadsResponse(
@@ -1309,35 +1317,41 @@ export async function hasCodeRabbitReviewThreads(
   expectedHeadSha: string,
   signal?: AbortSignal,
   target?: GitHubPullRequestTarget,
+  deadlineAt?: number,
 ): Promise<boolean> {
-  const locator = await fetchPullRequestLocatorAsync(prNumber, cwd, undefined, signal, target);
-  if (locator.headSha !== expectedHeadSha) {
-    throw new Error(`Pull request #${prNumber} head changed before reading review threads`);
-  }
-  let endCursor: string | undefined;
-  for (let page = 1; page <= GRAPHQL_PAGINATION_HARD_CAP; page += 1) {
-    const raw = await runGhCommand(
-      buildCodeRabbitGraphqlArgs(locator.owner, locator.repo, prNumber, CODERABBIT_REVIEW_THREAD_PRESENCE_QUERY, endCursor),
-      cwd,
-      undefined,
-      signal,
-      undefined,
-      locator.hostname,
-    );
-    const response = parseCodeRabbitThreadPresencePage(raw, prNumber, expectedHeadSha);
-    for (const thread of response.nodes) {
-      if (thread.isResolved) continue;
-      const starter = thread.comments.nodes[0];
-      if (!starter) {
-        throw new Error(`Missing starter comment for review thread ${thread.id} in pull request #${prNumber}`);
+  signal?.throwIfAborted();
+  try {
+    const locator = await fetchPullRequestLocatorAsync(prNumber, cwd, deadlineAt, signal, target);
+    assertCodeRabbitThreadPresenceHead(prNumber, expectedHeadSha, locator.headSha);
+    let endCursor: string | undefined;
+    for (let page = 1; page <= GRAPHQL_PAGINATION_HARD_CAP; page += 1) {
+      const raw = await runGhCommand(
+        buildCodeRabbitGraphqlArgs(locator.owner, locator.repo, prNumber, CODERABBIT_REVIEW_THREAD_PRESENCE_QUERY, endCursor),
+        cwd,
+        deadlineAt,
+        signal,
+        undefined,
+        locator.hostname,
+      );
+      const response = parseCodeRabbitThreadPresencePage(raw, prNumber, expectedHeadSha);
+      for (const thread of response.nodes) {
+        if (thread.isResolved) continue;
+        const starter = thread.comments.nodes[0];
+        if (!starter) {
+          throw new Error(`Missing starter comment for review thread ${thread.id} in pull request #${prNumber}`);
+        }
+        if (starter.author?.login.toLowerCase() === CODERABBIT_LOGIN) return true;
       }
-      if (starter.author?.login.toLowerCase() === CODERABBIT_LOGIN) return true;
+      if (!response.pageInfo.hasNextPage) return false;
+      if (!response.pageInfo.endCursor) {
+        throw new Error(`Missing reviewThreads endCursor for pull request #${prNumber}`);
+      }
+      endCursor = response.pageInfo.endCursor;
     }
-    if (!response.pageInfo.hasNextPage) return false;
-    if (!response.pageInfo.endCursor) {
-      throw new Error(`Missing reviewThreads endCursor for pull request #${prNumber}`);
-    }
-    endCursor = response.pageInfo.endCursor;
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (error instanceof ReviewStatusDeadlineExceededError) throw new PrStatusTimeoutError();
+    throw error;
   }
   throw new Error(`Pagination limit exceeded while fetching pull request #${prNumber} review threads (>${GRAPHQL_PAGINATION_HARD_CAP} pages)`);
 }
