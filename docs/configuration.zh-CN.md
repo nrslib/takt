@@ -578,7 +578,7 @@ worktree、clone metadata，以及 worktree 内 `.takt/runs` 下的 reports 和 
 manager:
   workflows:
     - default: 涉及多个职责或使用路径，需要多角度审查或裁定的开发工作。
-    - simple: 影响范围明确，可通过针对性测试和一位审查者验证的功能或修复。
+    - simple: 影响范围有限，可通过针对性测试和一位审查者验证的功能或修复。
     - takt-default
 ```
 
