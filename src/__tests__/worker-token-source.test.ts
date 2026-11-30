@@ -4,12 +4,21 @@
  */
 import { createHash, randomInt, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
+import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { resolveWorkerToken } from '../features/workerPool/workerToken.js';
 import { startWorker } from '../features/workerPool/workerCommands.js';
 import { createRemoteTaskExecutor } from '../features/workerPool/remoteTaskExecutor.js';
 import type { RemoteExecutionPort, RemoteTaskExecutor } from '../features/workerPool/remoteWorker.js';
 import { RemoteAssignmentSchema } from '../core/worker-pool/remoteProtocol.js';
 import * as spawn from '../shared/utils/spawn.js';
+
+vi.mock('node:fs', async (original) => {
+  const actual = await original<typeof import('node:fs')>();
+  return { ...actual, readFileSync: vi.fn(actual.readFileSync) };
+});
 
 const doubles = vi.hoisted(() => ({ run: vi.fn() }));
 vi.mock('../features/workerPool/remoteWorker.js', () => ({ runRemoteWorker: doubles.run }));
@@ -35,6 +44,26 @@ afterEach(() => {
   for (const [name, value] of Object.entries(savedEnvironment)) {
     if (value === undefined) delete process.env[name];
     else process.env[name] = value;
+  }
+});
+
+it.skipIf(process.platform === 'win32')('reads the already checked token file when its path is replaced', async () => {
+  const original = await vi.importActual<typeof import('node:fs')>('node:fs');
+  const directory = mkdtempSync(join(tmpdir(), 'takt-token-file-'));
+  try {
+    const file = join(directory, 'token');
+    const replacement = join(directory, 'replacement');
+    const token = fakeToken();
+    writeFileSync(file, token, { mode: 0o600 });
+    writeFileSync(replacement, fakeToken(), { mode: 0o600 });
+    vi.mocked(readFileSync).mockImplementationOnce((fileOrDescriptor) => {
+      renameSync(replacement, file);
+      return original.readFileSync(fileOrDescriptor, 'utf8');
+    });
+
+    expect(resolveWorkerToken({ tokenFile: file }, {}).token).toBe(token);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
   }
 });
 

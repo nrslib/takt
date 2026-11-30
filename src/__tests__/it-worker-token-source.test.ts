@@ -151,6 +151,16 @@ it.skipIf(process.platform === 'win32')('refuses a token file that group or othe
   expect(worker.stdout()).not.toContain(token);
 });
 
+it.skipIf(process.platform === 'win32')('rejects a FIFO token file without waiting for a writer', async () => {
+  const path = join(home, 'token-pipe');
+  const fifo = spawnSync('mkfifo', [path], { encoding: 'utf8' });
+  expect(fifo.status, fifo.stderr).toBe(0);
+
+  const worker = await startWorker(['--token-file', path]);
+  exitedBeforeConnecting(worker, await worker.exited);
+  expect(worker.stderr()).toContain('is not a regular file');
+});
+
 it.each([
   { ways: ['TAKT_WORKER_TOKEN', '--token-file'], named: '(TAKT_WORKER_TOKEN, --token-file)' },
   { ways: ['--token-file', '--token'], named: '(--token-file, --token)' },

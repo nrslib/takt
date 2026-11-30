@@ -1,4 +1,4 @@
-import { readFileSync, statSync, type Stats } from 'node:fs';
+import { closeSync, constants, fstatSync, openSync, readFileSync } from 'node:fs';
 
 /**
  * Resolves the worker registration token from exactly one source: the TAKT_WORKER_TOKEN
@@ -30,29 +30,25 @@ export function resolveWorkerToken(
 }
 
 function readWorkerTokenFile(tokenFile: string): string {
-  let stats: Stats;
+  let descriptor: number | undefined;
   try {
-    stats = statSync(tokenFile);
+    // Open without waiting on a FIFO so fstat can reject it as a non-regular file.
+    descriptor = openSync(tokenFile, constants.O_RDONLY | constants.O_NONBLOCK);
+    const stats = fstatSync(descriptor);
+    if (!stats.isFile()) throw new Error(`Worker token file ${tokenFile} is not a regular file`);
+    if (process.platform !== 'win32' && (stats.mode & 0o077) !== 0) {
+      const mode = (stats.mode & 0o777).toString(8).padStart(3, '0');
+      throw new Error(`Worker token file ${tokenFile} must not be accessible by group or others (mode ${mode}). Run: chmod 600 ${tokenFile}`);
+    }
+    const token = readFileSync(descriptor, 'utf8').trim();
+    if (token === '') throw new Error(`Worker token file ${tokenFile} is empty`);
+    return token;
   } catch (error) {
-    throw new Error(`Cannot read worker token file ${tokenFile}: ${errorCode(error)}`);
+    if (error instanceof Error && 'code' in error && typeof error.code === 'string') {
+      throw new Error(`Cannot read worker token file ${tokenFile}: ${error.code}`, { cause: error });
+    }
+    throw error;
+  } finally {
+    if (descriptor !== undefined) closeSync(descriptor);
   }
-  if (!stats.isFile()) throw new Error(`Worker token file ${tokenFile} is not a regular file`);
-  if (process.platform !== 'win32' && (stats.mode & 0o077) !== 0) {
-    const mode = (stats.mode & 0o777).toString(8).padStart(3, '0');
-    throw new Error(`Worker token file ${tokenFile} must not be accessible by group or others (mode ${mode}). Run: chmod 600 ${tokenFile}`);
-  }
-  let content: string;
-  try {
-    content = readFileSync(tokenFile, 'utf8');
-  } catch (error) {
-    throw new Error(`Cannot read worker token file ${tokenFile}: ${errorCode(error)}`);
-  }
-  const token = content.trim();
-  if (token === '') throw new Error(`Worker token file ${tokenFile} is empty`);
-  return token;
-}
-
-function errorCode(error: unknown): string {
-  if (error instanceof Error && 'code' in error && typeof error.code === 'string') return error.code;
-  return 'unknown error';
 }
