@@ -28,7 +28,7 @@ export async function requireProviderInstallation(provider: ManagedProvider): Pr
 interface ManagedModuleTypes {
   'claude-sdk': [typeof import('@anthropic-ai/claude-agent-sdk')];
   codex: [typeof import('@openai/codex-sdk')];
-  opencode: [typeof import('@opencode-ai/sdk/v2'), typeof import('@opencode/client')];
+  opencode: [typeof import('@opencode/client')];
   pi: [typeof import('@earendil-works/pi-coding-agent'), typeof import('@earendil-works/pi-ai')];
 }
 

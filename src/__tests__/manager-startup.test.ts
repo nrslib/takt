@@ -187,7 +187,7 @@ describe('daemon manager runtime preparation', () => {
     expect(doubles.codex).not.toHaveBeenCalled();
   });
   it.each(['missing CLI', 'wrong version', 'success'] as const)('prepares the selected OpenCode CLI: %s', async (outcome) => {
-    vi.stubEnv('TAKT_OPENCODE_VERSION', 'v2'); vi.stubEnv('TAKT_OPENCODE_PATH', '/test/opencode');
+vi.stubEnv('TAKT_OPENCODE_PATH', '/test/opencode');
     doubles.execFile.mockImplementationOnce((_command, _args, _options, callback) => {
       callback(outcome === 'missing CLI' ? new Error('ENOENT') : null, outcome === 'wrong version' ? '1.18.2' : 'opencode v2.0.18', '');
     });

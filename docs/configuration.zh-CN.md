@@ -932,13 +932,9 @@ model: opus     # 所有 step 的默认 model（除非被覆盖）
 
 workflow 的 `promotion` 只能推进 `runtime.yaml` 选择的 target ladder，不能包含 provider、model、provider-options 或 condition 字段。workflow 中用 `capabilities` 请求工具、网络、sandbox 或 skill 能力，但不选择 runtime。
 
-### OpenCode v1/v2 选择
+### OpenCode v2 CLI
 
-OpenCode provider 会启动外部 `opencode serve` CLI，并通过 SDK 连接到该服务；仅配置 API key 不足以运行。默认使用 v2（`@opencode/client` 和 `@opencode/plugin` 2.2.5）。如需使用 v1（`@opencode-ai/sdk` 1.18.28），请显式设置 `TAKT_OPENCODE_VERSION=v1`。已验证的 CLI 版本分别为 v1 1.18.2 和 v2 2.0.18，并已验证 client/plugin 2.2.5 与 v2 CLI 2.0.18 组合下的服务器启动和基本 prompt/tool 调用；TAKT 会在启动前拒绝与所选版本不匹配的 CLI。`TAKT_OPENCODE_PATH` 可指定 CLI 命令名或路径，未设置时使用 `PATH` 中的 `opencode`。版本和路径设置适用于整个 TAKT 进程；切换版本后请启动新的 run。
-
-```sh
-TAKT_OPENCODE_VERSION=v1 TAKT_OPENCODE_PATH=/path/to/opencode-v1 takt run
-```
+OpenCode provider 通过 `opencode serve` 启动私有服务，并使用 SDK 连接。请安装 OpenCode v2 CLI，再运行 `takt install opencode` 安装 SDK。已使用 CLI 2.0.18 与 client/plugin 2.2.5 验证服务启动、提示词发送和基本工具调用。TAKT 会在服务启动前检查 CLI 主版本。`TAKT_OPENCODE_PATH` 可指定可执行文件，默认是 `PATH` 上的 `opencode`。更换可执行文件后请重启 TAKT。
 
 在 v2 中，随包提供的 plugin 负责应用工具权限。plugin 不可用时，TAKT 会在执行前报错。执行时使用配置的工具列表和获准的 MCP 设置，响应返回后按 schema 校验结构化输出。
 
@@ -1408,7 +1404,7 @@ mcp:
 | Provider / 执行方式 | Runtime header 变量引用 |
 |---------------------|-------------------------|
 | Codex，包括仅使用 MCP 的执行（已验证 CLI 0.162.1） | 支持：`Authorization: "Bearer ${env:X}"` 使用 `bearer_token_env_var`；整个 header 值为 `${env:X}` 时使用 `env_http_headers`。 |
-| OpenCode v1 / v2（已验证 CLI 1.18.2 / 2.0.18） | 支持：在 `OPENCODE_CONFIG_CONTENT` 中转换为 `{env:X}`，可包含周围文本。 |
+| OpenCode v2（已验证 CLI 2.0.18） | 支持：在 `OPENCODE_CONFIG_CONTENT` 中转换为 `{env:X}`，可包含周围文本。 |
 | Claude SDK / Headless / Terminal | TAKT 的 inline/file/terminal 执行方式尚未验证，受影响的 server 会被排除。 |
 | Cursor / Copilot / 其他 provider | 尚未验证，受影响的 server 会被排除。 |
 

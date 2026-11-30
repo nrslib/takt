@@ -13,7 +13,6 @@ export const MANAGED_MODULES = {
   'claude-sdk': [{ name: '@anthropic-ai/claude-agent-sdk', export: '.', required: ['query', 'AbortError'] }],
   codex: [{ name: '@openai/codex-sdk', export: '.', required: ['Codex'] }],
   opencode: [
-    { name: '@opencode-ai/sdk', export: './v2', required: ['createOpencodeClient'] },
     { name: '@opencode/client', export: '.', required: ['OpenCode'] },
   ],
   pi: [

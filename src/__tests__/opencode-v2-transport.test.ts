@@ -108,7 +108,6 @@ describe('OpenCode v2 transport', () => {
       metadata: { preserved: 1, takt: { system: 'report persona', tools: { write: true } } },
     }), undefined);
     expect(api.session.prompt).toHaveBeenCalledTimes(2);
-    expect(transport.nativeStructuredOutput).toBe(false);
   });
 
   it('allows the TAKT context directory while keeping other external paths denied', async () => {

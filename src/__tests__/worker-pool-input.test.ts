@@ -82,7 +82,6 @@ it('rejects input with an unsupported version or a malformed execution configura
 const guardPolicy = () => resolveOpenCodeGuardPolicy({ eventLimit: 2, textByteLimit: 16, reasoningByteLimit: 32 }, 'minimal');
 const openCodeEnvironmentCases = [
   { field: 'path', variable: 'TAKT_OPENCODE_PATH', value: '/daemon/opencode', worker: '/worker/opencode', expected: '/daemon/opencode', read: () => openCodeRuntimeSelection().command },
-  { field: 'version', variable: 'TAKT_OPENCODE_VERSION', value: 'v2', worker: 'v1', expected: 'v2', read: () => openCodeRuntimeSelection().generation },
   { field: 'callTimeoutMs', variable: 'TAKT_OPENCODE_CALL_TIMEOUT_MS', value: '60000', worker: '120000', expected: 60000, read: () => guardPolicy().callTimeoutMs },
   { field: 'messageCycleBudget', variable: 'TAKT_OPENCODE_MESSAGE_CYCLE_BUDGET', value: '7', worker: '8', expected: 7, read: () => guardPolicy().messageCycleBudget },
   { field: 'eventLimit', variable: 'TAKT_OPENCODE_STREAM_EVENT_LIMIT', value: '3', worker: '100', expected: 3, read: () => guardPolicy().streamEventLimit },

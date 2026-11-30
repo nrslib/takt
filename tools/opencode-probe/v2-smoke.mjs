@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -13,11 +13,16 @@ import { runAgent } from '../../dist/agents/runner.js';
 import { ProviderNeutralStructuredCaller } from '../../dist/agents/structured-caller.js';
 import { runStatusJudgmentPhase } from '../../dist/core/workflow/status-judgment-phase.js';
 import { normalizeRule } from '../../dist/infra/config/loaders/workflowRuleNormalizer.js';
+import { managedPackageRoot } from '../../dist/infra/managed-providers/package.js';
 
-await ensureOwnedProbeEntrypoint(import.meta.url);
+await ensureOwnedProbeEntrypoint(import.meta.url, (environment) => {
+  const config = join(environment.HOME, '.takt');
+  mkdirSync(config);
+  symlinkSync(managedPackageRoot('opencode'), join(config, 'opencode'), process.platform === 'win32' ? 'junction' : 'dir');
+  environment.TAKT_CONFIG_DIR = config;
+});
 const cli = process.argv[process.argv.indexOf('--cli') + 1];
 if (!process.argv.includes('--cli') || !cli) throw new Error('Pass --cli /absolute/path/to/opencode-v2');
-process.env.TAKT_OPENCODE_VERSION = 'v2';
 process.env.TAKT_OPENCODE_PATH = resolve(cli);
 process.env.OPENCODE_CONFIG_PROJECT_DISABLE = '1';
 process.env.OPENCODE_DISABLE_MODELS_FETCH = '1';
@@ -28,6 +33,7 @@ const captures = [];
 const contexts = [];
 const counts = new Map();
 let abortOnRequest;
+let awaitingCompactionResume = false;
 const toolFor = (name, input) => {
   if (name === 'skill_repo' || name === 'skill_user' || name === 'skill_ask' || name === 'skill_deny' || name?.startsWith('skill_workflow_')) {
     const fixture = name === 'skill_user' ? 'probe-user' : 'probe-repo';
@@ -35,7 +41,7 @@ const toolFor = (name, input) => {
     const id = blocks.find((block) => block[2] === fixture)?.[1];
     return { name: 'skill', args: { id: id ?? 'probe-repo' } };
   }
-  if (name === 'read') return { name: 'read', args: { path: target, offset: '1', limit: '10' } };
+  if (name === 'read' || name === 'auto_compaction') return { name: 'read', args: { path: target, offset: '1', limit: '10' } };
   if (name === 'write' || name === 'write_again' || name === 'denied') return { name: 'write', args: { path: target, content: name } };
   if (name === 'mcp' || name === 'mcp_auto') return { name: 'probe_echo', args: { text: 'MCP_OK' } };
   if (name === 'question') return { name: 'question', args: { questions: [{ header: 'Choice', question: 'Select one', options: [{ label: 'A', description: 'First' }, { label: 'B', description: 'Second' }] }] } };
@@ -54,26 +60,43 @@ const provider = createServer((request, response) => {
     const lastUser = input.messages?.filter((message) => message.role === 'user').at(-1);
     const title = input.messages?.some((message) => message.role === 'system' && JSON.stringify(message.content).includes('title generator'));
     const compact = body.includes('Do not include the <template> tags');
-    const name = title || compact ? undefined : JSON.stringify(lastUser).match(/PROBE_CASE:([a-z_]+)/)?.[1];
+    const latestPrompt = JSON.stringify(lastUser) ?? '';
+    const assessment = latestPrompt.includes('candidateResponse') && latestPrompt.includes('currentAssignment');
+    const name = title || compact || assessment ? undefined : latestPrompt.match(/PROBE_CASE:([a-z_]+)/)?.[1];
     if (name) captures.push({ name, input });
     const count = (counts.get(name) ?? 0) + 1;
     counts.set(name, count);
     if (name === 'abort') { abortOnRequest(); return; }
     const tool = count === 1 ? toolFor(name, input) : undefined;
+    if (awaitingCompactionResume && !title && !compact && !assessment) {
+      if (!latestPrompt.includes('PROBE_SAVED_NOTES')) return;
+      awaitingCompactionResume = false;
+    }
     const status = body.includes('PROBE_CASE:skill_status');
-    const content = compact ? '## Objective\nVerify the TAKT OpenCode integration.\n## Next Move\nContinue the probe.' : status ? '{"step":1,"reason":"approved"}' : name === 'judge' ? '{"verdict":"ok"}' : `OK:${name ?? 'title'}`;
+    const content = compact ? '## Objective\nVerify the TAKT OpenCode integration.\n## Next Move\nContinue the probe.' : assessment ? '{"decision":"needs_recovery"}' : status ? '{"step":1,"reason":"approved"}' : name === 'judge' ? '{"verdict":"ok"}' : `OK:${name ?? 'title'}`;
     response.writeHead(200, { 'content-type': 'text/event-stream' });
     const send = (delta, finish_reason = null) => response.write(`data: ${JSON.stringify({
       id: 'probe', object: 'chat.completion.chunk', model: 'probe',
       choices: [{ index: 0, delta, finish_reason }],
     })}\n\n`);
     if (tool) {
+      if (name === 'auto_compaction') {
+        awaitingCompactionResume = true;
+        send({ role: 'assistant', content: 'PROBE_SAVED_NOTES: the target file was read.' });
+      }
       send({ role: 'assistant', tool_calls: [{ index: 0, id: `call_${name}`, type: 'function', function: { name: tool.name, arguments: '' } }] });
       send({ tool_calls: [{ index: 0, function: { arguments: JSON.stringify(tool.args) } }] });
       send({}, 'tool_calls');
     } else {
       send({ role: 'assistant', content });
       send({}, 'stop');
+    }
+
+    if (name === 'auto_compaction' && count === 1) {
+      response.write(`data: ${JSON.stringify({
+        id: 'probe', object: 'chat.completion.chunk', model: 'probe', choices: [],
+        usage: { prompt_tokens: 31_000, completion_tokens: 100, total_tokens: 31_100 },
+      })}\n\n`);
     }
     response.end('data: [DONE]\n\n');
   });
@@ -342,13 +365,6 @@ async function probeSkills() {
 }
 let success = false;
 try {
-  process.env.TAKT_OPENCODE_VERSION = 'v1';
-  const mismatch = await client.callCustom('probe', 'PROBE_CASE:mismatch', 'SYSTEM_MISMATCH', defaults);
-  assert.equal(mismatch.status, 'error');
-  assert.ok(mismatch.content.includes('incompatible'));
-  assert.equal(captures.length, 0);
-  results.push({ name: 'generation_guard', status: 'rejected_before_prompt' });
-  process.env.TAKT_OPENCODE_VERSION = 'v2';
   const read = await call('read');
   reportProbePhase('ready');
   assert.deepEqual(toolsFor('read'), ['read']);
@@ -412,6 +428,26 @@ createInterface({input:process.stdin}).on('line',line=>{
   } });
   assert.ok(toolsFor('mcp_auto').includes('probe_echo'));
   assert.equal(automaticMcp.debugInfo.toolHealth.totalSuccesses, 1);
+  const autoInstruction = 'PROBE_CASE:auto_compaction\nRead the file and report the result.';
+  const autoEvents = [];
+  const autoResult = await runAgent(undefined, autoInstruction, {
+    cwd: workspace, executionPhase: 1,
+    resolvedExecution: { provider: 'opencode', model: 'probe/probe', permissionMode: 'readonly' },
+    allowedTools: ['Read'], abortSignal: AbortSignal.timeout(20_000),
+    progressNotes: {
+      reportDir: join(workspace, 'reports'), task: 'Review the target', stepName: 'review',
+      definition: 'Read the file and report the result.', bindsSourceRevision: false,
+    },
+    onStream: (event) => autoEvents.push(event),
+  });
+  const autoTurns = autoEvents.filter((event) => event.type === 'init').map((event) => event.data.sessionId);
+  const autoCompactions = autoEvents.filter((event) => event.type === 'context_compacted').map((event) => event.data.sessionId);
+  assert.deepEqual(autoCompactions, [autoResult.sessionId], JSON.stringify(autoEvents));
+  assert.deepEqual(autoTurns, [autoResult.sessionId, autoResult.sessionId], JSON.stringify(autoEvents));
+  assert.equal(autoResult.status, 'done', JSON.stringify(autoResult));
+  assert.equal(autoResult.content, 'OK:auto_compaction');
+  assert.ok(JSON.stringify(captures.at(-1).input).includes('PROBE_SAVED_NOTES'));
+  results.push({ name: 'automatic_compaction', status: autoResult.status, sessionId: autoResult.sessionId });
   await probeSkills();
   assert.deepEqual(skillFailures, [], JSON.stringify(skillFailures));
   success = true;

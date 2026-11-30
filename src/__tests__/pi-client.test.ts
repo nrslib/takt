@@ -118,6 +118,7 @@ const mocks = vi.hoisted(() => {
     getModels: vi.fn(() => [{ provider: 'test', id: 'model' }]),
     registerProvider: vi.fn(),
     registerNativeProvider: vi.fn(),
+    completeSimple: vi.fn(),
   };
 
   const packageManager = {
@@ -237,6 +238,7 @@ const mocks = vi.hoisted(() => {
       mocks.modelRuntime.getModels.mockClear();
       mocks.modelRuntime.registerProvider.mockClear();
       mocks.modelRuntime.registerNativeProvider.mockClear();
+      mocks.modelRuntime.completeSimple.mockReset();
     },
     setExtensionLoadErrors: (errors: Array<{ path: string; error: string }>) => {
       extensionLoadErrors = errors;
@@ -647,39 +649,122 @@ export default function registerLifecycleTool(pi) {
     { reason: 'overflow', willRetry: true, promptCalls: 1 },
     { reason: 'overflow', willRetry: false, promptCalls: 2 },
     { reason: 'threshold', willRetry: false, promptCalls: 2 },
-  ] as const)('coordinates the Phase 1 recovery replay with Pi SDK continuation ($reason, willRetry=$willRetry)', async ({ reason, willRetry, promptCalls }) => {
+  ] as const)('coordinates Phase 1 replay with Pi SDK continuation ($reason, willRetry=$willRetry)', async ({ reason, willRetry, promptCalls }) => {
     mocks.resetTransient();
-    const prompt = mocks.session.prompt.getMockImplementation()!;
     const sdkContinue = vi.fn(async () => {
       mocks.emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'SDK continued review' } });
       mocks.emit({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop' } });
     });
-    mocks.session.prompt.mockImplementationOnce(async (...args) => {
+    let confirmStopped!: () => void;
+    const stopped = new Promise<void>((resolve) => { confirmStopped = resolve; });
+    let abortRequested!: () => void;
+    const abortStarted = new Promise<void>((resolve) => { abortRequested = resolve; });
+    if (!willRetry) {
+      mocks.session.abort.mockImplementationOnce(() => {
+        abortRequested();
+        return stopped.then(() => undefined);
+      });
+    }
+    mocks.session.prompt.mockImplementationOnce(async () => {
+      mocks.emit({ type: 'agent_start' });
       mocks.emit({
         type: 'compaction_end', reason, willRetry, aborted: false,
         result: { summary: 'earlier context', firstKeptEntryId: 'entry-1', tokensBefore: 120000 },
       } satisfies AgentSessionEvent);
-      // Pi's post-run loop continues inside prompt(), before its promise resolves.
-      if (willRetry) await sdkContinue();
-      else await prompt(...args);
+      if (willRetry) {
+        await sdkContinue();
+      } else {
+        await abortStarted;
+        mocks.emit({ type: 'message_end', message: { role: 'assistant', stopReason: 'aborted' } });
+      }
     });
     const sessionIds: string[] = [];
     const { model, ...options } = sessionOptions(`runner-compaction-${reason}-${willRetry}`);
-    const result = await runAgent(undefined, 'Review the remaining call path', {
+    const original = 'Review the remaining call path';
+    const recovery = `${original}\n\nProgress notes: checked caller; check provider next.`;
+    const run = runAgent(undefined, original, {
       ...options,
       executionPhase: 1,
       edit: false,
       resolvedExecution: { provider: 'pi', model, providerOptions: undefined, permissionMode: 'readonly' },
-      progressNotesRecorder: { observe: vi.fn(), finish: vi.fn(), recoveryInstruction: () => 'Review the remaining call path' },
+      progressNotesRecorder: { observe: vi.fn(), finish: vi.fn(), recoveryInstruction: () => recovery },
       onStream: (event) => { if (event.type === 'init') sessionIds.push(event.data.sessionId!); },
     });
+    if (!willRetry) {
+      await abortStarted;
+      expect(mocks.session.prompt).toHaveBeenCalledOnce();
+      confirmStopped();
+    }
+    const result = await run;
+
     expect(result.status).toBe('done');
     expect(result.content).toBe(willRetry ? 'SDK continued review' : 'hello from pi');
     expect(sdkContinue).toHaveBeenCalledTimes(willRetry ? 1 : 0);
+    expect(mocks.session.abort).toHaveBeenCalledTimes(willRetry ? 0 : 1);
     expect(mocks.session.prompt).toHaveBeenCalledTimes(promptCalls);
-    expect(mocks.session.prompt.mock.calls.map(([instruction]) => instruction)).toEqual(Array(promptCalls).fill('Review the remaining call path'));
+    expect(mocks.session.prompt.mock.calls.map(([instruction]) => instruction)).toEqual(willRetry ? [original] : [original, recovery]);
     expect(sessionIds).toEqual(Array(promptCalls).fill(result.sessionId));
     expect(mocks.createAgentSession).toHaveBeenCalledOnce();
+  });
+
+  it('accepts a completed REJECT after post-turn compaction without replaying the review', async () => {
+    mocks.resetTransient();
+    const original = 'Review the remaining call path';
+    const verdict = 'REJECT: src/retry.ts reads the same record twice.';
+    mocks.session.prompt.mockImplementationOnce(async () => {
+      mocks.emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: verdict } });
+      mocks.emit({ type: 'agent_end', messages: [] });
+      mocks.emit({
+        type: 'compaction_end', reason: 'threshold', willRetry: false, aborted: false,
+        result: { summary: 'earlier context', firstKeptEntryId: 'entry-1', tokensBefore: 120000 },
+      } satisfies AgentSessionEvent);
+    });
+    const completeSimple = vi.fn().mockResolvedValueOnce({
+      role: 'assistant', content: [{ type: 'text', text: '{"decision":"complete"}' }], stopReason: 'stop',
+      usage: { input: 12, output: 2, totalTokens: 14, cacheRead: 0, cacheWrite: 0 },
+    });
+    mocks.modelRuntimeCreate.mockResolvedValueOnce({ ...mocks.modelRuntime, completeSimple });
+    const { cwd, sessionId } = sessionOptions('runner-compaction-complete');
+    const extensionModel = { provider: 'extension-provider', id: 'custom-chat' };
+    const extensionSource = './review-model.ts';
+    const extensionPath = '/private/tmp/takt-review-model.ts';
+    configureExplicitExtensions([{ source: extensionSource, path: extensionPath, toolNames: [] }]);
+    mocks.setPendingProviderRegistrations([{
+      name: extensionModel.provider,
+      config: { apiKey: 'extension-credential' },
+      extensionPath,
+    }]);
+    const previousModel = mocks.session.model;
+    mocks.session.model = extensionModel;
+    const providerOptions = { pi: { extensions: [extensionSource] } };
+    const recoveryInstruction = vi.fn(() => original);
+    const onStream = vi.fn();
+    try {
+      const result = await runAgent(undefined, original, {
+        cwd,
+        sessionId,
+        executionPhase: 1,
+        edit: false,
+        resolvedExecution: { provider: 'pi', model: `${extensionModel.provider}/${extensionModel.id}`, providerOptions, permissionMode: 'readonly' },
+        progressNotesRecorder: { observe: vi.fn(), finish: vi.fn(), recoveryInstruction },
+        onStream,
+      });
+
+      expect(result).toMatchObject({ status: 'done', content: verdict });
+    } finally {
+      mocks.session.model = previousModel;
+    }
+
+    expect(mocks.session.abort).not.toHaveBeenCalled();
+    expect(recoveryInstruction).toHaveBeenCalledOnce();
+    expect(mocks.session.prompt).toHaveBeenCalledExactlyOnceWith(original, undefined);
+    expect(mocks.createAgentSession).toHaveBeenCalledOnce();
+    expect(mocks.modelRuntime.registerProvider).toHaveBeenCalledWith(extensionModel.provider, { apiKey: 'extension-credential' });
+    expect(completeSimple).toHaveBeenCalledExactlyOnceWith(extensionModel, {
+      systemPrompt: expect.any(String),
+      messages: [{ role: 'user', content: expect.stringContaining(verdict), timestamp: expect.any(Number) }],
+    }, expect.objectContaining({ cacheRetention: 'none' }));
+    expect(onStream.mock.calls.flat().map((event) => event.data.text).filter(Boolean)).toEqual([verdict]);
   });
 
   it('invalidates extension runtime when SDK session creation fails', async () => {
@@ -3597,4 +3682,65 @@ export default function registerLifecycleTool(pi) {
     expect(response.status).toBe('error');
     expect(response.failureCategory).toBe('external_abort');
   });
+
+  it('retains the compacted Pi record under cache pressure and requires its lease for replay', async () => {
+    mocks.resetTransient();
+    // Use a fresh cache so this test does not evict sessions owned by other cases.
+    vi.resetModules();
+    const { callPi, completePiCompactionAssessment } = await import('../infra/pi/client.js');
+    const createSession = mocks.createAgentSession.getMockImplementation()!;
+    const originalDispose = vi.fn();
+    mocks.createAgentSession.mockImplementationOnce(async () => {
+      const original = await createSession();
+      return { ...original, session: { ...original.session, dispose: originalDispose } };
+    });
+    mocks.session.prompt.mockImplementationOnce(async () => {
+      mocks.emit({
+        type: 'compaction_end', reason: 'threshold', willRetry: false, aborted: false,
+        result: { summary: 'earlier context', firstKeptEntryId: 'entry-1', tokensBefore: 120000 },
+      } satisfies AgentSessionEvent);
+    });
+    let release: (() => void) | undefined;
+    const retainCompactedSession = (handoff: () => void) => { release = handoff; };
+    const options = { ...sessionOptions('compaction-cache-origin'), stopOnCompaction: true as const, retainCompactedSession };
+    const original = await callPi('reviewer', 'original assignment', options);
+    expect(original).toMatchObject({ status: 'done', sessionId: expect.any(String) });
+    expect(release).toEqual(expect.any(Function));
+    const replay = { ...options, sessionId: original.sessionId, resumeCompactedSession: true as const };
+    try {
+      for (let index = 0; index < 64; index++) {
+        const pressure = await callPi('worker', 'fill the session cache', sessionOptions(`compaction-cache-${index}`));
+        expect(pressure).toMatchObject({ status: 'done', content: 'hello from pi' });
+      }
+      expect(originalDispose).not.toHaveBeenCalled();
+      expect(await callPi('reviewer', 'resume original assignment', replay))
+        .toMatchObject({ status: 'done', sessionId: original.sessionId, content: 'hello from pi' });
+      expect(mocks.createAgentSession).toHaveBeenCalledTimes(65);
+
+      const signal = new AbortController().signal;
+      mocks.modelRuntime.completeSimple.mockResolvedValueOnce({
+        role: 'assistant', content: [{ type: 'text', text: '{"decision":"complete"}' }], stopReason: 'stop',
+        usage: { input: 12, output: 2, totalTokens: 14, cacheRead: 3, cacheWrite: 0 },
+      });
+      expect(await completePiCompactionAssessment('assessor', 'tools-free review', { ...replay, abortSignal: signal }))
+        .toMatchObject({ status: 'done', providerUsage: { inputTokens: 12, outputTokens: 2, totalTokens: 14, cachedInputTokens: 3, usageMissing: false } });
+      expect(mocks.modelRuntime.completeSimple).toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.objectContaining({ signal }));
+
+      const controller = new AbortController();
+      mocks.modelRuntime.completeSimple.mockImplementationOnce(() => {
+        controller.abort('cancel the assessment');
+        return new Promise<never>(() => {});
+      });
+      expect(await completePiCompactionAssessment('assessor', 'cancel the assessment', { ...replay, abortSignal: controller.signal }))
+        .toMatchObject({ status: 'error', failureCategory: 'external_abort' });
+      expect(mocks.session.abort).not.toHaveBeenCalled();
+    } finally {
+      release?.();
+    }
+
+    expect(await callPi('reviewer', 'stale handoff', replay))
+      .toMatchObject({ status: 'error', error: expect.stringContaining('Original Pi compaction session is unavailable') });
+    expect(mocks.createAgentSession).toHaveBeenCalledTimes(65);
+  });
+
 });

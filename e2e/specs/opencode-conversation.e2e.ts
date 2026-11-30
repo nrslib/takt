@@ -142,24 +142,10 @@ describe('OpenCode real E2E conversation', () => {
     const secondTurnParts = messages.slice(lastUserIndex + 1).flatMap((message) => message.parts);
     expect(secondTurnParts.length).toBeGreaterThan(0);
     expect(secondTurnParts.filter((part) => part.type === 'tool')).toEqual([]);
-    // OpenCode (>=1.17) rewrites session.permission from the prompt's tools map
-    // on every turn that carries one. After this empty-map turn the snapshot
-    // collapses to all-deny (matching the NO-READ-TOOL result above), so it no
-    // longer retains turn-1's relaxed rules. external_directory denial is not
-    // enforced through this snapshot but through the server-config layer
-    // (client.ts `permission: { external_directory: 'deny' }`); turn 1's
-    // permission_summary above already asserts resolvedPermissions carries
-    // external_directory:deny, and out-of-workspace reads are blocked at the
-    // tool layer regardless of the session snapshot.
-    // v2 has no tools map; TAKT writes the per-prompt rules into
-    // session.permissions ({ action, resource, effect }) instead.
     const session = await getOpenCodeSessionSnapshot(MODEL, sessionId, process.cwd()) as {
-      permission?: Array<{ action?: unknown }>;
       permissions?: Array<{ effect?: unknown }>;
     };
-    const effects = process.env.TAKT_OPENCODE_VERSION === 'v2'
-      ? session.permissions?.map((rule) => rule.effect)
-      : session.permission?.map((rule) => rule.action);
+    const effects = session.permissions?.map((rule) => rule.effect);
     if (!effects) {
       throw new Error('OpenCode session permission is required for verification');
     }

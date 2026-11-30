@@ -1132,7 +1132,7 @@ isolatedWorkerTest('releases a failed reservation on goal abort and accepts work
 async function configuredRealWorker(f: Awaited<ReturnType<typeof fixture>>, options: {
   project?: Record<string, unknown>; global?: Record<string, unknown>; workflow?: string;
   autoPr?: boolean; prMode?: string; clonePermission?: string;
-  openCode?: { workerPath: string; workerVersion: string; workerBin: string };
+  openCode?: { workerPath: string; workerBin: string };
   guard?: { workerLimit: string; eventCount: number };
 }) {
   writeFileSync(join(f.project, '.takt/config.yaml'), JSON.stringify({ provider: 'mock', concurrency: 2, ...options.project }));
@@ -1173,9 +1173,8 @@ if (process.argv.includes('worker')) {
   }
   if (${JSON.stringify(options.openCode !== undefined)}) {
     process.env.TAKT_OPENCODE_PATH = ${JSON.stringify(options.openCode?.workerPath)};
-    process.env.TAKT_OPENCODE_VERSION = ${JSON.stringify(options.openCode?.workerVersion)};
     process.env.PATH = ${JSON.stringify(options.openCode?.workerBin)} + ':' + process.env.PATH;
-    record({ kind: 'worker-selection', path: process.env.TAKT_OPENCODE_PATH, version: process.env.TAKT_OPENCODE_VERSION });
+    record({ kind: 'worker-selection', path: process.env.TAKT_OPENCODE_PATH });
   }
 }
 GitHubProvider.prototype.findExistingPr = function(branch, cwd) {
@@ -1289,12 +1288,10 @@ isolatedWorkerTest.each(['ja', 'en'] as const)('uses daemon %s instructions and 
 });
 
 isolatedWorkerTest.each([
-  { name: 'explicit baseline', daemonVersion: 'v2', workerPath: 'A', workerVersion: 'v2', pathCliVersion: '2.0.18', success: true },
-  { name: 'conflicting worker path', daemonVersion: 'v2', workerPath: 'B', workerVersion: 'v2', pathCliVersion: '2.0.18', success: true },
-  { name: 'conflicting worker generation', daemonVersion: 'v2', workerPath: 'A', workerVersion: 'v1', pathCliVersion: '2.0.18', success: true },
-  { name: 'incompatible daemon generation', daemonVersion: 'v1', workerPath: 'A', workerVersion: 'v2', pathCliVersion: '2.0.18', success: false },
-  { name: 'unspecified daemon selection', daemonVersion: undefined, workerPath: 'B', workerVersion: 'v1', pathCliVersion: '2.0.18', success: true },
-  { name: 'incompatible default CLI', daemonVersion: undefined, workerPath: 'B', workerVersion: 'v1', pathCliVersion: '1.18.2', success: false },
+  { name: 'explicit baseline', daemonPath: true, workerPath: 'A', pathCliVersion: '2.0.18', success: true },
+  { name: 'conflicting worker path', daemonPath: true, workerPath: 'B', pathCliVersion: '2.0.18', success: true },
+  { name: 'unspecified daemon selection', daemonPath: false, workerPath: 'B', pathCliVersion: '2.0.18', success: true },
+  { name: 'incompatible default CLI', daemonPath: false, workerPath: 'B', pathCliVersion: '1.18.2', success: false },
 ])('resolves transferred OpenCode selection in the task child: $name', async (entry) => {
   const cliDirectory = mkdtempSync(join(tmpdir(), 'takt-remote-opencode-'));
   const probesPath = join(cliDirectory, 'probes.jsonl');
@@ -1303,25 +1300,24 @@ isolatedWorkerTest.each([
     [join(cliDirectory, 'opencode'), 'PATH', entry.pathCliVersion]]) {
     writeFileSync(path!, `#!/usr/bin/env node\nrequire('node:fs').appendFileSync(${JSON.stringify(probesPath)}, JSON.stringify({ name: ${JSON.stringify(name)}, ppid: process.ppid, args: process.argv.slice(2) }) + '\\n');\nprocess.stdout.write(${JSON.stringify(version + '\n')});\n`, { mode: 0o755 });
   }
-  vi.stubEnv('TAKT_OPENCODE_PATH', entry.daemonVersion === undefined ? undefined : paths.A);
-  vi.stubEnv('TAKT_OPENCODE_VERSION', entry.daemonVersion);
+  vi.stubEnv('TAKT_OPENCODE_PATH', !entry.daemonPath ? undefined : paths.A);
   let f: Awaited<ReturnType<typeof fixture>> | undefined;
   try {
     f = await fixture();
     expect(existsSync(probesPath)).toBe(false);
     const result = await configuredRealWorker(f, {
       workflow: 'name: remote-fixture\nsteps:\n  - name: work\n    instruction: Work\n    rules:\n      - condition: when(true)\n        next: COMPLETE\n',
-      openCode: { workerPath: entry.workerPath === 'A' ? paths.A : paths.B, workerVersion: entry.workerVersion, workerBin: cliDirectory },
+      openCode: { workerPath: entry.workerPath === 'A' ? paths.A : paths.B, workerBin: cliDirectory },
     });
     expect(result.task.status, result.worker.output()).toBe(entry.success ? 'completed' : 'failed');
     expect(result.task.completion?.success).toBe(entry.success);
     expect(result.observed.find((value) => value.kind === 'worker-selection')).toMatchObject({
-      path: entry.workerPath === 'A' ? paths.A : paths.B, version: entry.workerVersion,
+      path: entry.workerPath === 'A' ? paths.A : paths.B,
     });
     const observations = result.observed.filter((value) => value.kind === 'opencode');
     expect(observations).toHaveLength(1);
     expect(observations[0]).toMatchObject({ selection: {
-      command: entry.daemonVersion === undefined ? 'opencode' : paths.A, generation: entry.daemonVersion ?? 'v2',
+      command: !entry.daemonPath ? 'opencode' : paths.A,
     }, auth: ['worker-mcp-auth', 'worker-provider-auth', '/worker-git-auth'] });
     if (entry.success) expect(observations[0]).not.toHaveProperty('error');
     else {
@@ -1329,7 +1325,7 @@ isolatedWorkerTest.each([
       expect(result.task.failure?.error).toEqual(expect.any(String));
     }
     const probes = readFileSync(probesPath, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
-    expect(probes).toEqual([{ name: entry.daemonVersion === undefined ? 'PATH' : 'A', ppid: observations[0]!.pid, args: ['--version'] }]);
+    expect(probes).toEqual([{ name: !entry.daemonPath ? 'PATH' : 'A', ppid: observations[0]!.pid, args: ['--version'] }]);
   } finally { await f?.close(); vi.unstubAllEnvs(); rmSync(cliDirectory, { recursive: true, force: true }); }
 });
 
