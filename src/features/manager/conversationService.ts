@@ -2,6 +2,8 @@ import { managerImageDirectory, resolveManagerImages } from './imageAttachments.
 import { randomUUID } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
 import { FileEventStore } from '../../infra/daemon/eventStore.js';
+import { DaemonLogger } from '../../infra/daemon/logger.js';
+import { reportDaemonError } from '../../infra/daemon/diagnostics.js';
 import { DaemonEpicFiles } from '../../infra/daemon/epicFiles.js';
 import { isDeepStrictEqual } from 'node:util';
 import { buildManagerTurnPrompt } from './conversationPrompt.js';
@@ -40,6 +42,8 @@ import { reconcileLostRun } from '../daemonTurn/reconcileLostRun.js';
 import { isGoalPatrolCandidate } from '../../infra/goals/activity.js';
 import { readWatchTasks, type WatchTask } from '../daemon/watchers/state.js';
 import { createLogger } from '../../shared/utils/debug.js';
+import { getErrorMessage } from '../../shared/utils/error.js';
+import { sanitizeSensitiveText } from '../../shared/utils/sensitive-text.js';
 import { resolveManagerWorkspaceAccess, managerWorkspaceAccessNotice } from './workspaceAccess.js';
 
 const log = createLogger('manager-conversation-service');
@@ -285,10 +289,19 @@ export function createConversationTurnService(configDirectory: string, runtime: 
               await state.save({ session: { ...state.current.session,
                 imageAttachmentIds: [...new Set([...state.current.session.imageAttachmentIds, ...imageIds])] } });
             }
-            const availableManagerResults = input.managerResultCandidates === undefined ? undefined
-              : await events.readPendingDirectorResults(input.managerResultCandidates, io.signal);
+            const managerResultContext = input.managerResultCandidates === undefined ? {}
+              : await events.readPendingDirectorResults(input.managerResultCandidates, io.signal).then(
+                (availableManagerResults) => ({ availableManagerResults }),
+                async (error: unknown) => {
+                  io.signal.throwIfAborted();
+                  const message = sanitizeSensitiveText(`Cannot read saved manager results: ${getErrorMessage(error)}`);
+                  await new DaemonLogger(configDirectory).write('error', message).catch(reportDaemonError);
+                  io.signal.throwIfAborted();
+                  return { managerResultLookupFailed: true as const };
+                },
+              );
             const prompt = buildManagerTurnPrompt({
-              availableManagerResults,
+              ...managerResultContext,
               directorPendingProposal: human && assignment.kind === 'daemon' ? priorPending : null,
               ...(imageAttachments.length === 0 ? {} : { imageAttachments }), lang: language, event: promptEvent, question,
               interruptedMessage: verify ? null : interruptedMessage });

@@ -89,7 +89,7 @@ export class DaemonConversations implements ConversationOwner {
     });
   }
 
-  notification(id: string, notice: Parameters<DaemonNotifications['save']>[0], signal: AbortSignal, duplicate?: 'keep'): Promise<boolean> {
+  notification(id: string, notice: Parameters<DaemonNotifications['save']>[0], signal: AbortSignal, duplicate?: 'match_content'): Promise<boolean> {
     return this.ordered(id, async () => {
       const saved = await this.notifications.save(notice, signal, duplicate);
       if (saved) {

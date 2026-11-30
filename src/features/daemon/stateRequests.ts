@@ -7,7 +7,7 @@ import type { DaemonWaitCommands } from './waitCommands.js';
 import type { DaemonIngress, DaemonStateOwner } from '../../core/daemon/ports.js';
 import type { DaemonStateReply } from '../../core/daemon/processProtocol.js';
 import { conversationId } from '../../infra/conversations/identity.js';
-import { managerResultNotificationId } from '../../infra/daemon/notifications.js';
+import { managerResultNotificationId, ManagerResultNotificationConflictError } from '../../infra/daemon/notifications.js';
 import { DaemonPersistedFiles } from '../../infra/daemon/persistedFiles.js';
 import { DaemonConversations } from './conversationState.js';
 import { inquiryAnswerEvent } from './inquiryAnswerEvent.js';
@@ -88,9 +88,14 @@ export function createDaemonStateRequests(options: {
       // Reprocessing a result turn can find a notice already saved by an earlier attempt.
       const subject = managerResult === undefined || request.subject === undefined ? request.subject
         : { ...request.subject, key: notificationId };
-      await conversations.notification(turn.conversationId, { id: notificationId, message: request.message,
-        subject, turnOperationId: turn.operationId }, signal, managerResult === undefined ? undefined : 'keep');
-      return { kind: 'notification_saved', notificationId };
+      try {
+        await conversations.notification(turn.conversationId, { id: notificationId, message: request.message,
+          subject, turnOperationId: turn.operationId }, signal, managerResult === undefined ? undefined : 'match_content');
+        return { kind: 'notification_saved', notificationId };
+      } catch (error) {
+        if (!(error instanceof ManagerResultNotificationConflictError)) throw error;
+        return { kind: 'error', code: 'forbidden', message: error.message };
+      }
     }
     return ordered(async (): Promise<DaemonStateReply> => {
       signal.throwIfAborted();

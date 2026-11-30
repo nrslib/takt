@@ -7,7 +7,7 @@ import * as spawnModule from '../shared/utils/spawn.js';
 import { createTurnProcessHost } from '../features/daemon/turnProcessHost.js';
 import type { DaemonProcessMessage } from '../core/daemon/processProtocol.js';
 import type { ConversationChange, InquiryNotice, RuntimeMessage, TurnResult, TurnStart } from '../core/daemon/messages.js';
-import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import * as slackPorts from '../features/daemon/slackPorts.js';
@@ -1502,8 +1502,11 @@ it.each([
   expect(delivery.turn.conversationId).toBe(director);
   expect(delivery.input.event.event).toEqual({ kind: 'manager_result', managerId: f.id, operationId, outcome: status });
   expect(await f.dispatcher.request(delivery.turn, request, delivery.signal)).toMatchObject({ kind: 'error', code: 'forbidden' });
-  expect(await f.conversations.notifications.read(`result-${operationId}`)).toBeUndefined();
   await f.runner.finish(delivery, { kind: 'completed', result: { kind: 'notice', message: '' } });
+  await f.dispatcher.drain();
+  const notices = [];
+  for await (const notice of f.conversations.notifications.iterate()) notices.push(notice);
+  expect(notices).toEqual([]);
   expect(f.dispatcher.hasPendingEvents).toBe(false);
   expect(f.runner.calls).toHaveLength(3);
 });
@@ -1628,6 +1631,30 @@ it.each([false, true])('reads the complete saved result before its event turn (i
   } finally { snapshot.cancel(); }
 });
 
+it('processes a director message and records the error when result candidates cannot be read', async () => {
+  const f = await fixture();
+  const director = conversationId({ kind: 'daemon' });
+  const text = 'Check for my saved manager result';
+  accepted(await f.dispatcher.accept(input(text, director)));
+  const call = await f.runner.started(1);
+  const service = goalAnswerService(f.directory, async ({ prompt }) => {
+    expect(turnData(prompt)).toEqual({ text, speaker: { namespace: 'test', id: 'person' }, managerResultLookupFailed: true });
+    return { message: 'I could not verify the result', summary: null, sessionId: 'director-session', assignment: undefined };
+  });
+  const malformed = join(f.directory, 'daemon-events', 'invalid-event.json');
+  await writeFile(malformed, '{', { mode: 0o600 });
+  try {
+    const outcome = await service.execute({ ...call.input, managerResultCandidates: [{ operationId: randomUUID(), managerId: f.id }] },
+      { signal: call.signal, progress() {}, request: (request) => f.dispatcher.request(call.turn, request, call.signal) });
+    expect(outcome).toMatchObject({ kind: 'completed', result: { kind: 'reply', message: 'I could not verify the result' } });
+    expect(await readFile(malformed, 'utf8')).toBe('{');
+    const logDirectory = join(f.directory, 'daemon-logs');
+    const logs = await Promise.all((await readdir(logDirectory)).map(async (name) => JSON.parse(await readFile(join(logDirectory, name), 'utf8')) as unknown));
+    expect(logs).toContainEqual(expect.objectContaining({ level: 'error', message: expect.stringContaining('Cannot read saved manager results') }));
+    await f.runner.finish(call, outcome);
+  } finally { await unlink(malformed); }
+});
+
 it('posts one Slack batch for a saved result notice after restart and a settlement retry', async () => {
   const deliver = vi.fn(async (_batch: readonly { id: string; message: string }[]) => {});
   vi.spyOn(slackPorts, 'createDaemonSlackPorts').mockResolvedValue({ listening: false, notifications: { deliver },
@@ -1657,8 +1684,10 @@ it('posts one Slack batch for a saved result notice after restart and a settleme
   const resumed = await fixture();
   const retry = await resumed.runner.started(1);
   expect(retry.turn.operationId).toBe(result.turn.operationId);
-  expect(await resumed.dispatcher.request(retry.turn, { ...request, notificationId: randomUUID(), message: 'Replacement notice' }, retry.signal))
+  expect(await resumed.dispatcher.request(retry.turn, { ...request, notificationId: randomUUID() }, retry.signal))
     .toEqual({ kind: 'notification_saved', notificationId: id });
+  expect(await resumed.dispatcher.request(retry.turn, { ...request, notificationId: randomUUID(), message: 'Replacement notice' }, retry.signal))
+    .toMatchObject({ kind: 'error', code: 'forbidden' });
   const markSettled = FileEventStore.prototype.markSettled;
   let failed = false;
   vi.spyOn(FileEventStore.prototype, 'markSettled').mockImplementation(async function (this: FileEventStore, eventId, result) {
@@ -2159,7 +2188,9 @@ it.each([
   expect(delivery.input.event.event).toEqual({ kind: 'manager_result', managerId: f.id, operationId, outcome: status });
   if (priorNotice !== undefined) {
     expect(await f.dispatcher.request(delivery.turn, { kind: 'notify_director', notificationId: randomUUID(),
-      message: 'Another summary of the same result' }, delivery.signal)).toEqual({ kind: 'notification_saved', notificationId: priorNotice.id });
+      message: priorNotice.message }, delivery.signal)).toEqual({ kind: 'notification_saved', notificationId: priorNotice.id });
+    expect(await f.dispatcher.request(delivery.turn, { kind: 'notify_director', notificationId: randomUUID(),
+      message: 'Another summary of the same result' }, delivery.signal)).toMatchObject({ kind: 'error', code: 'forbidden' });
   }
   await f.runner.finish(delivery, { kind: 'completed', result: { kind: 'notice', message: '' } });
   await f.dispatcher.drain();

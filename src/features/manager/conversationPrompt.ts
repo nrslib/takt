@@ -43,6 +43,7 @@ export function buildManagerTurnPrompt(input: {
   event: TurnEvent & { unreadableGoalIds?: readonly string[] };
   directorPendingProposal?: PendingSummary | null;
   availableManagerResults?: readonly ManagerDelegationRef[];
+  managerResultLookupFailed?: true;
   question?: string;
   interruptedMessage?: string | null;
   imageAttachments?: readonly ManagerImageAttachmentReference[];
@@ -56,6 +57,7 @@ export function buildManagerTurnPrompt(input: {
       body = JSON.stringify({ speaker: event.speaker, text: event.command.text,
         ...(input.directorPendingProposal == null ? {} : { pendingProposal: input.directorPendingProposal }),
         ...(input.availableManagerResults === undefined || input.availableManagerResults.length === 0 ? {} : { availableManagerResults: input.availableManagerResults }),
+        ...(input.managerResultLookupFailed ? { managerResultLookupFailed: true } : {}),
         ...(event.command.requestProposal === true ? { requestProposal: true } : {}),
       });
       break;

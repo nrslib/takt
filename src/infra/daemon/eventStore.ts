@@ -191,7 +191,11 @@ export class FileEventStore implements EventStore, ConversationTurns {
         signal.throwIfAborted();
         const entry = this.directorDelegations.get(candidate.operationId);
         if (entry?.managerId !== candidate.managerId) continue;
-        const record = await this.read(entry.path);
+        const record = await this.readStored(entry.path);
+        if (record === undefined) {
+          this.forget(entry.path);
+          continue;
+        }
         if ((record.state === 'settled' || record.state === 'settling') && record.result.outcome.kind !== 'deferred') results.push(candidate);
       }
       return results;
