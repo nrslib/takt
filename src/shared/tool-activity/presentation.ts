@@ -137,6 +137,15 @@ export function projectToolActivity(
   };
 }
 
+export function projectToolActivityDetail(
+  entry: ToolActivityEntry,
+  offset: number,
+  view = toolActivityResultView(entry),
+): ToolActivityProjection {
+  return { ...projectToolActivity(entry, 'expanded', view),
+    result: toolActivityDetail(entry, offset, undefined, undefined, view) };
+}
+
 export function toolActivityGroupSummary(first: ToolActivityProjection, count: number): string {
   return count === 1 ? first.action : `${first.action} ${count}${canonicalToolName(first.tool) === 'Read' ? ' files' : ' operations'}`;
 }
