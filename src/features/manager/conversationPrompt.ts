@@ -58,7 +58,8 @@ export function buildManagerTurnPrompt(input: {
       break;
     case 'director_message':
       kind = event.inquiryAnswer === undefined ? `director_message_${event.origin ?? 'unknown'}` : 'inquiry_answered';
-      body = JSON.stringify(event.inquiryAnswer === undefined ? { text: event.text, origin: event.origin ?? 'unknown', directorConversationId: event.directorConversationId }
+      body = JSON.stringify(event.inquiryAnswer === undefined ? { text: event.text, origin: event.origin ?? 'unknown', directorConversationId: event.directorConversationId,
+        ...(event.repositoryDirectory === undefined ? {} : { repositoryDirectory: event.repositoryDirectory }) }
         : { goalId: null, ...event.inquiryAnswer });
       break;
     case 'goal_resumed':

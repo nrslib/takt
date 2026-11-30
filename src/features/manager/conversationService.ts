@@ -82,6 +82,8 @@ export function createConversationTurnService(configDirectory: string, runtime: 
       let promptEvent = event;
       try {
         io.signal.throwIfAborted();
+        if (directorMessage && event.repositoryDirectory !== undefined
+          && !assignment.repositoryDirectories.includes(event.repositoryDirectory)) throw new ConversationError('invalid_assignment');
         if ((command.kind === 'approve_summary' || command.kind === 'dismiss_summary' || command.kind === 'propose_summary')
           && command.conversationId !== input.turn.conversationId) throw new ConversationError('invalid_assignment');
         if (event.kind === 'epic_verification_result' || event.kind === 'epic_completed') {
