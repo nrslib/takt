@@ -300,6 +300,8 @@ steps:
 | `takt workflow inspect` | 检查 workflow 的配置与解析来源 |
 | `takt repertoire add` | 从 GitHub 安装 repertoire package |
 | `takt daemon stop` | 停止后台 daemon |
+| `takt daemon --resident` | 在没有打开 TUI 时保持 daemon 运行 |
+| `takt worker` | 在另一台机器上执行目标任务。参阅 [worker pool 部署指南](./worker-pool.zh-CN.md) |
 | `takt caccia` | 处理 PR 的 CodeRabbit 审查讨论 |
 | `takt resume` | 恢复最近失败或中止的直接运行 |
 | `takt clear` | 清除智能体对话 session |
