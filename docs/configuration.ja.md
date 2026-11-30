@@ -988,6 +988,14 @@ TAKT_OPENCODE_VERSION=v1 TAKT_OPENCODE_PATH=/path/to/opencode-v1 takt run
 
 v2 のツール権限は同梱 plugin で適用します。plugin を利用できない場合は実行前にエラーになります。TAKT が指定したツール一覧と MCP の許可設定が実行に使われます。構造化出力は応答を schema で検証します。
 
+#### manager の担当クローン
+
+OpenCode の manager は担当リポジトリの `.takt/tasks.yaml` に保存された `goal_id`・`branch`・`worktree_path` を、同じリポジトリの保存済みゴールと `.takt/clone-meta/` の branch・clonePath に照合して隔離クローンを読み取り専用で参照します。許可には TAKT のローカル生成による対応情報が必要で、HEAD または index に追跡された task・goal・clone-meta の記録は認可に使用しません。クローン内の `.takt/runs/<run>` のログやレポートも対象です。完了・失敗したタスクも参照でき、会話中のクローン追加や対応削除は権限判定のたびに反映します。担当を確認できない外部クローンや関係のない外部ディレクトリは許可しません。パスの名前や会話中の手動許可だけでは対象にならず、追加設定も不要です。
+
+認可に使う `.takt/tasks.yaml`、`.takt/goals/`、`.takt/clone-meta/` と、由来確認に使う gitfile・Git directory・common directory への OpenCode の直接編集と新規作成は拒否します。TAKT のゴール管理、タスク保存、クローン生成による正規の更新は維持します。認可記録が submodule 内にある場合も、その記録を管理する repository の HEAD と index を確認します。書き込み保護によって外部ディレクトリの読み取り許可を追加することはありません。
+
+担当クローンへの編集・新規ファイル作成・patch は拒否します。workspace 内のクローンにもこの制限が優先されます。V1 の patch は全対象を事前に確認し、担当クローン、認可記録、由来確認に使う Git 管理情報、設定済み readonly directory に触れる対象が1つでもあれば全体を拒否します。通常 workspace 内だけを変更する patch は実行できます。shell による書き込みを防ぐため、クローンがまだない場合も manager 呼び出しでは OpenCode の shell ツールを無効にします。通常の workspace ファイルの編集と `/verify` の読み取り専用動作は維持します。クローンで動く run から外部 context を参照する既存の権限も維持します。
+
 #### 読み取り専用の外部ディレクトリ
 
 `~/.takt/config.yaml` または project の `.takt/config.yaml` の `provider_options.opencode.readonly_directories` に読み取りを許可する外部ディレクトリを指定すると、manager と workflow の OpenCode 呼び出しで参照できます。値には存在するディレクトリの絶対パスを指定します。それ以外の外部ディレクトリは引き続き拒否され、指定先への書き込みも許可しません。編集可能な workspace と同じパスを指定した場合も、この設定の読み取り専用制限が優先されます。この設定を使う呼び出しでは、許可された外部パスへ shell コマンドで書き込めないよう OpenCode の shell ツールを無効にし、workspace 内のファイル編集は維持します。

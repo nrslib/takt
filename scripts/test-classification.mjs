@@ -309,7 +309,6 @@ export const fileSystemIntegrationTestFiles = Object.freeze([
   'src/__tests__/opencode-list-tool-shim.test.ts',
   'src/__tests__/opencode-readonly-directory-guard.test.ts',
   'src/__tests__/opencode-types.test.ts',
-  'src/__tests__/opencode-v2-transport.test.ts',
   'src/__tests__/orderReader.test.ts',
   'src/__tests__/orderRevision.test.ts',
   'src/__tests__/pathBoundary.test.ts',
@@ -492,6 +491,8 @@ export const lightIntegrationTestFiles = Object.freeze([
 ]);
 
 export const heavyParallelIntegrationTestFiles = Object.freeze([
+  'src/__tests__/opencode-authorization-paths.integration.test.ts',
+  'src/__tests__/opencode-v2-transport.test.ts',
   'src/__tests__/it-goal-run-specifications.test.ts',
   'src/__tests__/it-pr-merge-goal-specifications.test.ts',
   'src/__tests__/tool-activity-runner-exit.integration.test.ts',

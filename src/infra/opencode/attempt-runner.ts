@@ -9,6 +9,7 @@ import type { AgentResponse } from '../../core/models/index.js';
 import type { OpenCodeExecutionContext } from './execution-context.js';
 import { openCodeRuntimeSelection } from './runtime.js';
 import { isOpenCodeExternalDirectoryRequestAllowed, normalizeOpenCodeExternalDirectories, normalizeOpenCodeWorkspaceDirectories } from './external-directories.js';
+import { resolveOpenCodeManagerCloneDirectories } from './manager-clone-directories.js';
 import { mapsToOpenCodeEditPermission, toOpenCodeMcpServerPermission } from './allowedTools.js';
 import { AskUserQuestionDeniedError } from '../../core/workflow/ask-user-question-error.js';
 import { parseStructuredOutputObject } from '../../agents/structured-caller/shared.js';
@@ -1347,6 +1348,7 @@ export class OpenCodeAttemptRunner {
       opencodeApiClient.requiresExplicitMcpTools ? options.allowedMcpTools : allowedMcpPermissions,
       options.strictToolAllowlist,
       options.readonlyDirectories,
+      options.workspaceAccess?.directories,
     );
     if (options.disableSkills === true) {
       promptTools.skill = false;
@@ -1678,6 +1680,7 @@ export class OpenCodeAttemptRunner {
                 ...normalizeOpenCodeWorkspaceDirectories(options.workspaceAccess.directories),
                 ...normalizeOpenCodeExternalDirectories(options.externalDirectoryAllowlist),
                 ...normalizeOpenCodeExternalDirectories(options.readonlyDirectories),
+                ...await resolveOpenCodeManagerCloneDirectories(options.workspaceAccess.directories),
               ]) ? 'once' : 'reject';
             }
             if (openCodeRuntimeSelection().generation === 'v2' && permProps.permission === 'skill') {

@@ -359,6 +359,7 @@ export function buildOpenCodePromptTools(
   allowedMcpTools?: readonly string[],
   strictToolAllowlist?: OpenCodeAllowedTools,
   readonlyDirectories?: readonly string[],
+  workspaceDirectories?: readonly string[],
 ): Record<string, boolean> {
   const enabledPermissions = new Set<string>();
   if (allowedTools !== undefined) {
@@ -393,7 +394,7 @@ export function buildOpenCodePromptTools(
   for (const permission of allowedMcpTools ?? []) {
     tools[permission] = enabledPermissions.has(permission);
   }
-  if ((readonlyDirectories?.length ?? 0) > 0) tools.bash = false;
+  if ((readonlyDirectories?.length ?? 0) > 0 || workspaceDirectories !== undefined) tools.bash = false;
   return tools;
 }
 

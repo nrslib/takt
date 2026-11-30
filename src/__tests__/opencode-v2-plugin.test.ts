@@ -1,9 +1,20 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import plugin from '../infra/opencode/plugins/v2-session/index.js';
 import { isOpenCodeExternalDirectoryRequestAllowed } from '../infra/opencode/external-directories.js';
+import { resolveOpenCodeManagerCloneDirectories } from '../infra/opencode/manager-clone-directories.js';
 
-vi.mock('../infra/opencode/external-directories.js', () => ({ isOpenCodeExternalDirectoryRequestAllowed: vi.fn() }));
-beforeEach(() => { vi.mocked(isOpenCodeExternalDirectoryRequestAllowed).mockReset(); });
+vi.mock('../infra/opencode/external-directories.js', () => ({
+  isOpenCodeExternalDirectoryRequestAllowed: vi.fn(),
+  isOpenCodePathWithinDirectories: vi.fn(() => false),
+}));
+vi.mock('../infra/opencode/manager-clone-directories.js', () => ({ resolveOpenCodeManagerCloneDirectories: vi.fn() }));
+vi.mock('../infra/opencode/manager-authorization.js', () => ({
+  resolveOpenCodeManagerWriteProtectedPaths: vi.fn(async () => []), isOpenCodeManagerWriteProtected: vi.fn(async () => false),
+}));
+beforeEach(() => {
+  vi.mocked(isOpenCodeExternalDirectoryRequestAllowed).mockReset();
+  vi.mocked(resolveOpenCodeManagerCloneDirectories).mockReset().mockResolvedValue([]);
+});
 
 describe('OpenCode v2 session policy plugin', () => {
   it('evaluates the current session workspace policy even after a saved allow and preserves other actions', async () => {

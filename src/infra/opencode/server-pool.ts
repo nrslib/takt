@@ -199,10 +199,11 @@ function buildV1ServerConfig(
     pluginPath('coerce-tool-args.js'),
     ...(versionAllowsListToolShim(runtime.version) ? [pluginPath('list-tool.js')] : []),
   ];
-  if (readonlyDirectoryList.length > 0) {
+  if (readonlyDirectoryList.length > 0 || workspaceDirectories !== undefined) {
     plugins.push([
       pluginPath('readonly-directory-guard.js'),
-      { readonlyDirectories: [...readonlyDirectoryList] },
+      { readonlyDirectories: [...readonlyDirectoryList],
+        ...(workspaceDirectories === undefined ? {} : { workspaceDirectories: [...workspaceDirectories] }) },
     ]);
   }
   const v1ProviderConfig: Record<string, unknown> = {
