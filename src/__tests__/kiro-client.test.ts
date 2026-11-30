@@ -1466,6 +1466,7 @@ describe('callKiro output cleanup (issue #781)', () => {
         id: 'kiro-tool-1',
         tool: 'takt_get_run',
         input: { runSlug: 'run-from-kiro' },
+        kind: 'execute',
       },
     });
     expect(onStream).toHaveBeenCalledWith({
@@ -1681,7 +1682,7 @@ describe('callKiro with real kiro-cli ACP stream-json payload', () => {
     expect(result).toMatchObject({ status: 'done', sessionId });
     const toolUses = onStream.mock.calls.filter(([event]) => event.type === 'tool_use');
     expect(toolUses).toEqual([[
-      { type: 'tool_use', data: { id: 'tc-1', tool: 'Read File', input: { path: 'a.ts' } } },
+      { type: 'tool_use', data: { id: 'tc-1', tool: 'Read File', input: { path: 'a.ts' }, kind: 'read' } },
     ]]);
     const toolResults = onStream.mock.calls.filter(([event]) => event.type === 'tool_result');
     expect(toolResults).toEqual([[

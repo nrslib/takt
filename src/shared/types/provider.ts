@@ -48,6 +48,12 @@ export interface StreamToolUseEventData {
   tool: string;
   input: Record<string, unknown>;
   id: string;
+  /**
+   * Provider permission capability of the call, when the provider reports one
+   * separately from the display label in `tool` (Kiro V3 ACP `kind`:
+   * read/search/edit/execute/...). Used for report-phase tool checks.
+   */
+  kind?: string;
 }
 
 export interface StreamToolResultEventData {

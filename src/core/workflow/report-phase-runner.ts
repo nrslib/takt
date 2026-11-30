@@ -410,13 +410,18 @@ function buildFallbackReportOptions(
   });
 }
 
-function detectReportPhaseToolCall(
+export function detectReportPhaseToolCall(
   event: StreamEvent,
   allowedTools: ReadonlySet<string>,
   allowedCalls: Map<string, string>,
 ): ReportPhaseToolCallError | undefined {
   if (event.type === 'tool_use') {
-    if (!allowedTools.has(event.data.tool) || !event.data.id) {
+    // When the provider reports a permission kind, `tool` is only a display label
+    // (free text for some calls), so the kind alone decides.
+    const allowed = event.data.kind !== undefined
+      ? allowedTools.has(event.data.kind)
+      : allowedTools.has(event.data.tool);
+    if (!allowed || !event.data.id) {
       return new ReportPhaseToolCallError(`Report phase does not allow tool "${event.data.tool}".`);
     }
     allowedCalls.set(event.data.id, event.data.tool);

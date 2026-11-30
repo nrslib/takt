@@ -331,12 +331,16 @@ function parseAcpToolCall(update: Record<string, unknown>): StreamEvent | undefi
     return undefined;
   }
   const tool = firstNonEmptyString([update.title, update.kind, update.name]) ?? 'unknown';
+  // `title` is free text (for shell calls the model writes it), so report-phase
+  // checks must use `kind`, the permission capability, instead of `tool`.
+  const kind = firstNonEmptyString([update.kind]);
   return {
     type: 'tool_use',
     data: {
       id,
       tool,
       input: toRecord(update.rawInput ?? update.input) ?? {},
+      ...(kind === undefined ? {} : { kind }),
     },
   };
 }

@@ -19,7 +19,8 @@ export function reportPhaseEventTools(provider: RunAgentOptions['resolvedProvide
     case 'copilot':
       return ['view', 'glob', 'grep'];
     case 'kiro':
-      return ['read', 'grep'];
+      // Kiro V3 ACP tool kinds: file reads are `read`, grep/glob/list are `search`.
+      return ['read', 'search'];
     case 'cursor':
       return ['readToolCall', 'lsToolCall', 'globToolCall', 'grepToolCall',
         'semSearchToolCall', 'readLintsToolCall', 'readTodosToolCall'];
