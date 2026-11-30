@@ -2079,6 +2079,7 @@ describe('CodexClient retry', () => {
 
   it.skipIf(process.platform !== 'darwin' && process.platform !== 'linux').each([
     'interrupted', 'interrupted after reconnect', 'completed', 'external abort', 'provider failure', 'rate limit', 'unconfirmed stop',
+    'transient rate limit event', 'transient rate limit exit',
   ] as const)('coordinates the native exec interruption with the live rollout ($0)', async (outcome) => {
     const now = new Date();
     const threadId = 'native-thread';
@@ -2134,7 +2135,14 @@ describe('CodexClient retry', () => {
           yield { type: 'turn.failed', error: { message: "You've hit your usage limit." } };
           return;
         }
+        if (outcome === 'transient rate limit event') {
+          yield { type: 'turn.failed', error: { message: 'HTTP 429: rate limit exceeded' } };
+          return;
+        }
         child.exitCode = 1;
+        if (outcome === 'transient rate limit exit') {
+          throw new Error('Codex Exec exited with code 1: HTTP 429: rate limit exceeded');
+        }
         append({ type: 'event_msg', payload: { type: 'turn_aborted', reason: 'interrupted',
           turn_id: outcome === 'unconfirmed stop' ? 'another-turn' : turnId,
         } });
@@ -2175,6 +2183,8 @@ describe('CodexClient retry', () => {
           expect(response).toMatchObject({ status: 'done', sessionId: threadId, content: 'REJECT: a.ts accepts invalid input.' });
         } else if (outcome === 'rate limit') {
           expect(response).toMatchObject({ status: 'rate_limited', errorKind: 'rate_limit', rateLimitInfo: { rateLimitClass: 'Exhausted' } });
+        } else if (outcome === 'transient rate limit event' || outcome === 'transient rate limit exit') {
+          expect(response).toMatchObject({ status: 'rate_limited', errorKind: 'rate_limit', rateLimitInfo: { rateLimitClass: 'Transient' } });
         } else {
           expect(response).toMatchObject({ status: 'error', failureCategory: outcome === 'external abort' ? 'external_abort' : 'provider_error' });
         }
@@ -2182,6 +2192,43 @@ describe('CodexClient retry', () => {
     } finally {
       capture.mockReset();
     }
+  });
+
+  it.each([
+    { finalThread: 'saved-thread', compacted: true },
+    { finalThread: 'different-thread', compacted: false },
+  ])('detects an earlier attempt’s rollout compaction only for the final thread ($finalThread)', async ({ finalThread, compacted }) => {
+    vi.useFakeTimers();
+    vi.stubEnv('CODEX_HOME', projectDirectory);
+    const now = new Date();
+    const directory = path.join(projectDirectory, 'sessions', String(now.getFullYear()),
+      String(now.getMonth() + 1).padStart(2, '0'), String(now.getDate()).padStart(2, '0'));
+    fs.mkdirSync(directory, { recursive: true });
+    const threadId = 'saved-thread';
+    const rollout = path.join(directory, `rollout-test-${threadId}.jsonl`);
+    fs.writeFileSync(rollout, JSON.stringify({ type: 'session_meta', payload: { id: threadId } }) + '\n');
+    runPlans = [{
+      type: 'stream',
+      createEvents: () => (async function* () {
+        yield { type: 'thread.started', thread_id: threadId };
+        fs.appendFileSync(rollout, JSON.stringify({ type: 'compacted', payload: { replacement_history: [] } }) + '\n');
+        yield { type: 'turn.failed', error: { message: 'stream disconnected before completion' } };
+      })(),
+    }, {
+      type: 'events',
+      events: [
+        { type: 'thread.started', thread_id: finalThread },
+        { type: 'item.completed', item: { id: 'review', type: 'agent_message', text: 'Review complete.' } },
+        { type: 'turn.completed', usage: { input_tokens: 1, output_tokens: 1 } },
+      ],
+    }];
+    const onStream = vi.fn();
+    const pending = new CodexClient().call('reviewer', 'Review the change', { cwd: projectDirectory, sessionId: threadId, onStream });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(await pending).toMatchObject({ status: 'done', sessionId: finalThread, retryCount: 1 });
+    expect(onStream.mock.calls.filter(([event]) => event.type === 'context_compacted')).toEqual(compacted
+      ? [[{ type: 'context_compacted', data: { sessionId: threadId } }]]
+      : []);
   });
 
   it.each([false, true])('rollout の compacted 検出後に同一 thread・同一 options で元の Phase 1 指示を再投入する (explicit new_context=%s)', async (explicitNewContext) => {

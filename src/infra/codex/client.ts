@@ -390,6 +390,7 @@ export class CodexClient {
     };
     let isolation: Awaited<ReturnType<typeof prepareCodexMcpIsolation>> | undefined;
     let mcpExclusions: string[] = [];
+    let callRolloutObservation: ReturnType<typeof createCodexRolloutObservation>;
     try {
       isolation = options.mcpOnlySideEffects || options.internalAgentIsolation === 'strict-readonly'
         ? await prepareCodexMcpIsolation(options, codexConfig, codexEnvironment, permissionConfigOverrides)
@@ -397,6 +398,7 @@ export class CodexClient {
       if (isolation === undefined) {
         mcpExclusions = await prepareCodexMcpExclusions(options, codexConfig, codexEnvironment);
       }
+      callRolloutObservation = createCodexRolloutObservation(codexEnvironment, threadId, new Date());
     } catch (error) {
       const failure = createProviderErrorFailure(getErrorMessage(error));
       const errorResponse = this.buildErrorResponse(agentType, threadId, failure, options, 0);
@@ -424,7 +426,9 @@ export class CodexClient {
 
     while (true) {
       const attempt = standardRetryCount + timeoutRetryCount + refusalRetryCount + 1;
-      const rolloutObservation = createCodexRolloutObservation(codexEnvironment, threadId, new Date());
+      const attemptRolloutObservation = canInterruptCompaction
+        ? (attempt === 1 ? callRolloutObservation : createCodexRolloutObservation(codexEnvironment, threadId, new Date()))
+        : undefined;
       const onStream = withToolActivityCall(options.onStream);
       options.onActivity?.({ kind: 'attempt_started' });
       let currentThreadId = threadId;
@@ -447,9 +451,9 @@ export class CodexClient {
 
       let idleTimeoutId: ReturnType<typeof setTimeout> | undefined;
       const streamAbortController = new AbortController();
-      const compactionInterrupt = canInterruptCompaction
-        ? createCodexCompactionInterrupt(rolloutObservation, streamAbortController.signal)
-        : undefined;
+      const compactionInterrupt = attemptRolloutObservation === undefined
+        ? undefined
+        : createCodexCompactionInterrupt(attemptRolloutObservation, streamAbortController.signal);
       if (compactionInterrupt !== undefined) {
         captureCodexSdkExec(streamAbortController.signal, compactionInterrupt.capture);
       }
@@ -625,7 +629,7 @@ export class CodexClient {
             failure.category === AGENT_FAILURE_CATEGORIES.PROVIDER_ERROR
             && (rateLimitClass === 'Exhausted'
               || (rateLimitClass === 'Transient'
-                && (state.observedToolUse || standardRetryCount >= RATE_LIMIT_MAX_RETRIES)))
+                && (compactionInterrupt?.wasRequested() || state.observedToolUse || standardRetryCount >= RATE_LIMIT_MAX_RETRIES)))
           ) {
             const rateLimitedResponse = this.buildRateLimitedResponse(
               agentType,
@@ -733,7 +737,7 @@ export class CodexClient {
         }
 
         if (!compactedThreadIds.has(currentThreadId)
-          && await detectCodexCompaction(rolloutObservation, currentThreadId)) {
+          && await detectCodexCompaction(callRolloutObservation, currentThreadId)) {
           signalCompaction(currentThreadId);
         }
         emitResult(onStream, true, finalAnswer, currentThreadId);
@@ -769,7 +773,7 @@ export class CodexClient {
           failure.category === AGENT_FAILURE_CATEGORIES.PROVIDER_ERROR
           && (rateLimitClass === 'Exhausted'
             || (rateLimitClass === 'Transient'
-              && (state.observedToolUse || standardRetryCount >= RATE_LIMIT_MAX_RETRIES)))
+              && (compactionInterrupt?.wasRequested() || state.observedToolUse || standardRetryCount >= RATE_LIMIT_MAX_RETRIES)))
         ) {
           const rateLimitedResponse = this.buildRateLimitedResponse(
             agentType,
