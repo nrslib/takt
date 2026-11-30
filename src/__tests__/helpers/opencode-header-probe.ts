@@ -3,7 +3,6 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer, type IncomingHttpHeaders } from 'node:http';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import type { OpencodeClient } from '@opencode-ai/sdk/v2';
 import { OpenCode } from '@opencode/client';
 import { vi } from 'vitest';
 import { resolveRuntimeEnvironment } from '../../infra/config/runtime-provider/provider-environment.js';
@@ -13,7 +12,7 @@ import { installManagedSdk } from '../../infra/managed-providers/package.js';
 import { acquireOpenCodeClient, resetSharedServerPool } from '../../../dist/infra/opencode/server-pool.js';
 import * as spawnModule from '../../../dist/shared/utils/spawn.js';
 
-export async function probeOpenCodeHeaders(executable: string, generation: 'v1' | 'v2', tenantSource: 'fixed' | 'legacy') {
+export async function probeOpenCodeHeaders(executable: string, tenantSource: 'fixed' | 'legacy') {
   const command = resolve(executable);
   const version = execFileSync(command, ['--version'], { encoding: 'utf8', timeout: 10_000 }).trim();
   const temp = resolve('.tmp');
@@ -42,13 +41,11 @@ export async function probeOpenCodeHeaders(executable: string, generation: 'v1' 
     children.push(child);
     const startup = { content: String(args[2].env?.OPENCODE_CONFIG_CONTENT), args: args[1], output: '' };
     startups.push(startup);
-    if (generation === 'v2') {
-      const port = args[1].find((arg) => arg.startsWith('--port='))?.slice('--port='.length);
-      const password = args[2].env?.OPENCODE_PASSWORD;
-      if (port === undefined || password === undefined) throw new Error('Missing OpenCode pool connection');
-      nativeClients.push(OpenCode.make({ baseUrl: `http://127.0.0.1:${port}`,
-        headers: { Authorization: `Basic ${Buffer.from(`opencode:${password}`).toString('base64')}` } }));
-    }
+    const port = args[1].find((arg) => arg.startsWith('--port='))?.slice('--port='.length);
+    const password = args[2].env?.OPENCODE_PASSWORD;
+    if (port === undefined || password === undefined) throw new Error('Missing OpenCode pool connection');
+    nativeClients.push(OpenCode.make({ baseUrl: `http://127.0.0.1:${port}`,
+      headers: { Authorization: `Basic ${Buffer.from(`opencode:${password}`).toString('base64')}` } }));
     child.stdout?.on('data', (chunk) => { startup.output += String(chunk); });
     child.stderr?.on('data', (chunk) => { startup.output += String(chunk); });
     return child;
@@ -57,7 +54,7 @@ export async function probeOpenCodeHeaders(executable: string, generation: 'v1' 
     process.env = {
       ...(originalEnv.PATH === undefined ? {} : { PATH: originalEnv.PATH }),
       HOME: root, XDG_CONFIG_HOME: root, XDG_DATA_HOME: root, XDG_CACHE_HOME: root,
-      TAKT_CONFIG_DIR: join(root, 'takt'), TAKT_OPENCODE_VERSION: generation, TAKT_OPENCODE_PATH: command,
+      TAKT_CONFIG_DIR: join(root, 'takt'), TAKT_OPENCODE_PATH: command,
       OPENCODE_DISABLE_AUTOUPDATE: 'true', OPENCODE_DISABLE_MODELS_FETCH: '1', OPENCODE_CONFIG_PROJECT_DISABLE: '1',
       MCP_HEADER_ACCESS: 'synthetic-access-fragment.signature-fragment', MCP_HEADER_KEY: 'synthetic-key-fragment',
     };
@@ -100,14 +97,8 @@ export async function probeOpenCodeHeaders(executable: string, generation: 'v1' 
           const deadline = Date.now() + 10_000;
           let connected = false;
           do {
-            if (generation === 'v1') {
-              const native = acquired.client as unknown as Pick<OpencodeClient, 'mcp'>;
-              const status = await native.mcp.status({ directory: cwd }, { signal: AbortSignal.timeout(10_000) });
-              connected = status.data?.probe?.status === 'connected';
-            } else {
-              const status = await nativeClients.at(-1)!.mcp.list({ location: { directory: cwd } }, { signal: AbortSignal.timeout(10_000) });
-              connected = status.data.some((entry) => entry.name === 'probe' && entry.status.status === 'connected');
-            }
+            const status = await nativeClients.at(-1)!.mcp.list({ location: { directory: cwd } }, { signal: AbortSignal.timeout(10_000) });
+            connected = status.data.some((entry) => entry.name === 'probe' && entry.status.status === 'connected');
             if (!connected) await delay(50);
           } while (!connected && Date.now() < deadline);
           observations.push({ tenant, connected, reused: previousClient === acquired.client,

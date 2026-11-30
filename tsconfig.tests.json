@@ -641,7 +641,6 @@
     "src/__tests__/opencode-tool-guard.test.ts",
     "src/__tests__/opencode-tool-stream.test.ts",
     "src/__tests__/opencode-types.test.ts",
-    "src/__tests__/opencode-v1-transport.test.ts",
     "src/__tests__/opencode-v2-plugin.test.ts",
     "src/__tests__/opencode-v2-transport.test.ts",
     "src/__tests__/operationFeedback.test.ts",

@@ -20,9 +20,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **BREAKING:** TAKT now requires OpenCode v2. Upgrade the OpenCode CLI, then run `takt install opencode` with the updated TAKT. Set `TAKT_OPENCODE_PATH` if the v2 executable is outside your PATH (#2130). See the [OpenCode configuration guide](docs/configuration.md#opencode-v2-cli).
 - Updated the managed Codex SDK to 0.172.0. Verified `gpt-6.2-sol` in the Codex E2E suite. Run `takt install codex` to update an existing managed installation.
 - The review after an AI resolves merge conflicts focuses on the conflict resolution. Caccia can stop waiting once GitHub shows that CodeRabbit finished without posting a review (#2108).
 - Builtin review and adjudication require evidence of a current requirement before asking for stronger guarantees (#2106).
+- With Codex, Pi, and OpenCode, TAKT keeps completed work after context compaction and resumes unfinished work in the same session using the current assignment and available progress notes (#2130).
+- Manager selects a workflow based on the scope of the change and the tests and reviews it needs (#2131).
 
 ### Fixed
 

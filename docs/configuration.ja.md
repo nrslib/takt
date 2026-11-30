@@ -582,8 +582,8 @@ worktree、clone metadata、worktree 内の `.takt/runs` の reports・logs は�
 ```yaml
 manager:
   workflows:
-    - default: 普通の機能追加や不具合の修正。計画からレビューまで一通り行う
-    - simple: 1〜2 ファイルで済む小さな修正。軽い流れで進める
+    - default: 複数の責務や利用経路にまたがり、複数の観点からのレビューや裁定が必要な開発。
+    - simple: 影響範囲が限られ、対象を絞ったテストと一人のレビュアーで確認できる機能追加や修正。
     - takt-default
 ```
 
@@ -974,19 +974,9 @@ provider: claude-sdk
 model: opus     # すべての step のデフォルトモデル（上書きされない限り）
 ```
 
-### OpenCode v1/v2 の選択
+### OpenCode v2 CLI
 
-OpenCode provider は外部 `opencode` CLI の `serve` を起動し、SDK で専用サーバーへ接続します。API キーだけでは実行できません。既定は v2 で、`@opencode/client` と `@opencode/plugin` 2.2.5 を使います。明示的に v1 を選ぶ場合は `@opencode-ai/sdk` 1.18.28 を使います。検証済み CLI は v1 1.18.2 と v2 2.0.18 で、client/plugin 2.2.5 と v2 CLI 2.0.18 の組み合わせによるサーバー起動と基本的な prompt/tool 呼び出しを確認しています。最低対応版を保証する記載ではありません。選択した世代と CLI の major version が一致しない場合はサーバー起動前にエラーにします。v1 CLI だけを導入している環境では v1 の明示選択が必要です。OpenCode v2 は同名の `opencode` を置き換えるため、自動判定や自動更新は行いません。
-
-```sh
-# 既存 CLI を更新せず v2 を隔離して導入
-npm install --prefix /path/to/opencode-v2 @opencode/cli@2.0.18
-TAKT_OPENCODE_PATH=/path/to/opencode-v2/node_modules/.bin/opencode takt run
-# v1 に戻す場合も、対応するバイナリを明示
-TAKT_OPENCODE_VERSION=v1 TAKT_OPENCODE_PATH=/path/to/opencode-v1 takt run
-```
-
-この 2 変数は TAKT プロセス全体の実行環境を選びます。CI やランチャーにも同じ値を保存してください。`TAKT_OPENCODE_PATH` には CLI のコマンド名またはパスを指定でき、未指定時は `PATH` の `opencode` を使います。世代を切り替えた後は新しい実行を開始してください。
+OpenCode プロバイダーは `opencode serve` で専用サーバーを起動し、SDK で接続します。OpenCode v2 CLI を導入し、`takt install opencode` で SDK を入れてください。CLI 2.0.18 と client/plugin 2.2.5 の組み合わせでサーバーの起動、プロンプトの送信、基本的なツール呼び出しを確認しています。サーバーの起動前に CLI のメジャーバージョンを検査します。実行ファイルは `TAKT_OPENCODE_PATH` で指定できます。既定は `PATH` 上の `opencode` です。実行ファイルを切り替えたら TAKT を起動し直してください。
 
 v2 のツール権限は同梱 plugin で適用します。plugin を利用できない場合は実行前にエラーになります。TAKT が指定したツール一覧と MCP の許可設定が実行に使われます。構造化出力は応答を schema で検証します。
 
@@ -1000,8 +990,6 @@ provider_options:
     readonly_directories:
       - /path/to/reference
 ```
-
-OpenCode v1 はセッション作成時にディレクトリ権限を保存し、再開時に更新できません。TAKT が再開セッションの workspace access と読み取り専用ディレクトリの設定が現在と一致すると確認できない場合はエラーにし、新しい workflow session または manager conversation の開始を案内します。既存セッションと会話履歴は保持します。
 
 #### OpenCode の Skill
 
@@ -1316,7 +1304,7 @@ provider:
 
 `auto` は組み立て済みのsystem/user指示、構造化出力schema、指示で全文を読む必要があるpolicy/knowledgeを固定量として概算します。本文に含まれるreportは本文として数え、重ねて加算しません。初期の必要量は `ceil((固定量 * 2 + 150000) * 1.2)` です。これはtokenizerによる実測や後続のツール使用量の予測ではありません。ASCIIは4文字で1 token、CJKは1文字で0.75 token、その他の非ASCIIは1文字で0.5 tokenとして概算します。係数は日本語中心のPhase 1観測を参考にした粗い値で、実際のtoken数はモデルと内容で変わります。各段階の実効容量を比較し、収まるならモデルの既定値を維持し、必要に応じて500000と確認済み上限を検討します。同じ容量以下の段階は飛ばします。圧縮を検知すると同じセッションの次回呼び出し・復帰で次の段階へ上げ、完了済み応答はやり直しません。整数指定は固定値として渡し、自動選定や圧縮時昇格を適用しません。
 
-Codexは実効`CODEX_HOME`の`models_cache.json`から、選択モデルの`context_window`、`max_context_window`、`effective_context_window_percent`を読みます。Codexのbase設定と選択された`config_profile`に`model_context_window`があれば、設定の優先順位に従った値を既定容量として扱います。作業ディレクトリ側の設定に同じキーがある場合は、Codexの信頼判定をTAKT側で確定できないため`auto`による上書きを見送ります。この場合も明示的な`initial`を持つobjectは初期値をそのまま渡し、全設定レイヤーの検査後にcacheの上限が確認できればcompaction時に昇格します。設定を読めない場合、custom catalogを指定した場合、モデル情報が欠けている場合は上限も使いません。OpenCode v1/v2のモデルカタログにある`limit.context`は、拡張可能な上限を示しません。現在は確認済みの上限を登録していないため、`auto`は既定値を維持し、モデル情報を調べるための追加サーバーを起動しません。整数指定とobjectの`initial`は両プロバイダーのnative設定へそのまま渡します。objectの`auto_expand: true`は初回の見積による変更をせず、同じセッションのcompaction時だけ確認済みの次段階へ昇格します。上限が不明な場合や`initial`が確認済み上限以上の場合は昇格しません。`auto_expand: false`と省略時は整数指定と同様に固定します。選択値と概算理由は本文を含めずログへ記録します。
+Codexは実効`CODEX_HOME`の`models_cache.json`から、選択モデルの`context_window`、`max_context_window`、`effective_context_window_percent`を読みます。Codexのbase設定と選択された`config_profile`に`model_context_window`があれば、設定の優先順位に従った値を既定容量として扱います。作業ディレクトリ側の設定に同じキーがある場合は、Codexの信頼判定をTAKT側で確定できないため`auto`による上書きを見送ります。この場合も明示的な`initial`を持つobjectは初期値をそのまま渡し、全設定レイヤーの検査後にcacheの上限が確認できればcompaction時に昇格します。設定を読めない場合、custom catalogを指定した場合、モデル情報が欠けている場合は上限も使いません。OpenCode v2 のモデルカタログにある`limit.context`は、拡張可能な上限を示しません。現在は確認済みの上限を登録していないため、`auto`は既定値を維持し、モデル情報を調べるための追加サーバーを起動しません。整数指定とobjectの`initial`は両プロバイダーのnative設定へそのまま渡します。objectの`auto_expand: true`は初回の見積による変更をせず、同じセッションのcompaction時だけ確認済みの次段階へ昇格します。上限が不明な場合や`initial`が確認済み上限以上の場合は昇格しません。`auto_expand: false`と省略時は整数指定と同様に固定します。選択値と概算理由は本文を含めずログへ記録します。
 
 `provider` は継承解決後も必須です。codex、claude、claude-sdk、claude-headless、claude-terminal、copilot、cursor、kiro、pi、deepseek-harness、mock では `model` を省略できます。`extends` で親に model があれば継承し、継承後も model がなければプロバイダーの既定モデルに委ねます。選択されなかった defaults や低優先度の別 profile から model を補完しません。明示的な CLI `--model` または環境変数 `TAKT_MODEL` は優先されます。opencode は例外で、`provider/model` 形式の `model` が必要です。
 
@@ -1513,7 +1501,7 @@ mcp:
 | Provider / 実行経路 | runtime ヘッダ参照への対応 |
 |---|---|
 | Codex（MCP 専用実行を含む。CLI 0.162.1 で確認） | 対応。`Authorization: "Bearer ${env:X}"` は `bearer_token_env_var`、値全体が `${env:X}` のヘッダは `env_http_headers` へ変換 |
-| OpenCode v1 / v2（CLI 1.18.2 / 2.0.18 で確認） | 対応。`OPENCODE_CONFIG_CONTENT` 内の `{env:X}` へ変換。前後の文字列も利用可能 |
+| OpenCode v2（CLI 2.0.18 で確認） | 対応。`OPENCODE_CONFIG_CONTENT` 内の `{env:X}` へ変換。前後の文字列も利用可能 |
 | Claude SDK / Headless / Terminal | TAKT のインライン・ファイル・terminal 経路は未確認のため対象サーバを除外 |
 | Cursor / Copilot / その他の provider | 未確認のため対象サーバを除外 |
 
@@ -1880,9 +1868,11 @@ runtime profile または capability preset で設定できます。legacy モ�
 
 Codex の developer instructions には、TAKT が各 turn に渡す現在の担当指示を優先する固定ルールを設定します。担当、persona、フェーズなどの現在の指示は turn の `taktCurrentInstructions` に、作業依頼は `userInstruction` に分けて渡します。現在の担当指示は過去の担当や progress notes より優先されます。利用者の既存の `developer_instructions` 設定はこのルールで上書きしますが、設定ファイルは変更しません。ルールの変更前に作られた workflow session は新しい session key では再開せず、現在の指示から開始します。報告フェーズでは保存済みの作業結果を新しい依頼に含めます。
 
-Codex が Phase 1 で `compacted` event を記録し、同じ session の turn が完了した場合、TAKT は応答が現在の担当ステップを完了したか判定します。判定には MCP ツールを持たない独立した読み取り専用の Codex session を使います。具体的な指摘を伴う REJECT もレビューの完了として扱い、元の応答を返します。担当を見失った場合は作業中の thread を resume し、元の Phase 1 指示と現在の担当・権限を再提示します。判定に失敗した場合や結果が不正な場合は、候補応答を採用せず provider call を失敗にします。
+macOS と Linux では、管理されている Codex が Phase 1 の圧縮済み履歴を rollout に保存すると、TAKT は進行中の turn を中断できます。プロセスの終了を待ち、同じ rollout で中断を確認してから、元の指示と保存済みの progress notes を使ってその thread を再開します。中断との競合で turn が完了した場合や、Windows・カスタム Codex 実行ファイルなどで turn の終了後にしか圧縮を確認できない場合は、応答を判定してから再開の要否を決めます。
 
-復帰 turn でツールを使わず再び compaction が起き、さらに復帰が必要になる状態が3回連続すると失敗を返します。復帰 turn でツールを使うと回数をリセットするため、復帰の累計回数には上限を設けません。progress notes の利用や保存の成否は回数に影響しません。assistant の応答文から compaction を推測することはありません。この event を発行しない provider や復帰に対応しない provider の動作は変わりません。この自動復帰は workflow の `session: compact` とは別の処理です。
+完了判定には MCP ツールを持たない独立した読み取り専用の Codex session を使います。具体的な指摘を伴う REJECT もレビューの完了として扱い、元の応答を返します。担当ステップが未完了なら、作業中の thread に元の Phase 1 指示の全文と現在の権限を渡して再開します。判定に失敗した場合や結果が不正な場合は provider call を失敗にします。
+
+復帰 turn でツールによる進展がなく、再び compaction が起きて復帰が必要になる状態が3回連続すると失敗を返します。成功したツールの新しい出力や適用済みのファイル変更があれば回数をリセットするため、復帰の累計回数には上限を設けません。progress notes の利用や保存の成否は回数に影響しません。assistant の応答文から compaction を推測することはありません。この event を発行しない provider や復帰に対応しない provider の動作は変わりません。この自動復帰は workflow の `session: compact` とは別の処理です。
 
 #### Codex の fast mode (`fast_mode`)
 

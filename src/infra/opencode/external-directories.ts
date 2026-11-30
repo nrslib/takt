@@ -41,20 +41,6 @@ export function isOpenCodeExternalDirectoryRequestAllowed(resources: readonly st
   });
 }
 
-export function isOpenCodePathWithinReadonlyDirectories(
-  pathname: string,
-  directories: readonly string[],
-): boolean {
-  if (!isAbsolute(pathname)) {
-    throw new Error(`OpenCode write path must be absolute: ${pathname}`);
-  }
-  const canonicalPath = resolveRequestedDirectory(pathname);
-  return normalizeOpenCodeExternalDirectories(directories).some((root) => {
-    const child = relative(root, canonicalPath);
-    return child === '' || child !== '..' && !child.startsWith(`..${sep}`) && !isAbsolute(child);
-  });
-}
-
 export function normalizeOpenCodeExternalDirectories(
   directories: readonly string[] | undefined,
 ): string[] {
@@ -83,26 +69,6 @@ function normalizeDirectories(directories: readonly string[], forPatterns: boole
 export function openCodeExternalDirectoryPattern(directory: string): string {
   // OpenCode checks external directories using the directory boundary with one `*` suffix.
   return join(directory, '*');
-}
-
-export function buildOpenCodeV1ExternalDirectoryPermissions(
-  directories: readonly string[] | undefined,
-  workspaceDirectories?: readonly string[],
-  readonlyDirectories?: readonly string[],
-): {
-  external_directory: 'deny' | 'ask' | Record<string, 'allow' | 'deny'>;
-} {
-  const normalized = normalizeOpenCodeExternalDirectories(directories);
-  const readonly = normalizeOpenCodeExternalDirectories(readonlyDirectories);
-  if (workspaceDirectories !== undefined) return { external_directory: 'ask' };
-  if (normalized.length === 0 && readonly.length === 0) return { external_directory: 'deny' };
-  const externalDirectory: Record<string, 'allow' | 'deny'> = { '*': 'deny' };
-  for (const directory of new Set([...normalized, ...readonly])) {
-    externalDirectory[openCodeExternalDirectoryPattern(directory)] = 'allow';
-  }
-  return {
-    external_directory: externalDirectory,
-  };
 }
 
 export function buildOpenCodeV2ExternalDirectoryRules(

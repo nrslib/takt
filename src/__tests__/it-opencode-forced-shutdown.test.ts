@@ -189,7 +189,6 @@ function spawnShutdownWorker(
     env: {
       ...process.env,
       TAKT_OPENCODE_PATH: opencodeCommand,
-      TAKT_OPENCODE_VERSION: 'v1',
       ...(projectShutdown === undefined ? {} : { TAKT_SHUTDOWN_TIMEOUT_MS: '50' }),
     },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -213,7 +212,7 @@ import { appendFileSync } from 'node:fs';
 const logPath = ${JSON.stringify(logPath)};
 const args = process.argv.slice(2);
 if (args[0] === '--version') {
-  process.stdout.write('1.18.2\\n');
+  process.stdout.write('2.0.18\\n');
   process.exit(0);
 }
 if (args[0] !== 'serve') process.exit(2);
@@ -226,7 +225,7 @@ process.on('SIGTERM', () => {
 process.on('exit', (code) => appendFileSync(logPath, 'child-exit:' + process.pid + ':' + code + '\\n'));
 setInterval(() => undefined, 60_000);
 appendFileSync(logPath, 'ready:' + process.pid + '\\n');
-process.stdout.write('opencode server listening on http://127.0.0.1:' + port + '\\n');
+process.stdout.write('server listening on http://127.0.0.1:' + port + '\\n');
 `;
   writeFileSync(path, source);
   chmodSync(path, 0o755);

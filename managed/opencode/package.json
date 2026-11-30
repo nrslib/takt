@@ -3,7 +3,6 @@
   "version": "1.0.0",
   "private": true,
   "dependencies": {
-    "@opencode-ai/sdk": "1.18.28",
     "@opencode/client": "2.2.5"
   }
 }

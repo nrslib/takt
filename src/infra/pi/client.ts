@@ -21,7 +21,7 @@ import type {
   ImageContent,
   Model,
 } from '@earendil-works/pi-ai';
-import type { AgentResponse } from '../../core/models/index.js';
+import type { AgentResponse, ProviderUsageSnapshot } from '../../core/models/index.js';
 import type { PiProviderOptions } from '../../core/models/workflow-provider-options.js';
 import { buildEnvWithNestedObservabilitySnapshot } from '../../shared/telemetry/index.js';
 import {
@@ -45,6 +45,7 @@ type PiModules = Awaited<ReturnType<typeof loadManagedSdk<'pi'>>>;
 
 interface PiClient {
   call: (agentType: string, prompt: string, options: PiCallOptions, prepare?: () => Promise<void>) => Promise<AgentResponse>;
+  completeCompactionAssessment: (agentType: string, prompt: string, options: PiCallOptions) => Promise<AgentResponse>;
   ownsSession: (options: PiCallOptions) => boolean;
   cachedSessions: () => { lastUsedAt: number; activeOperations: number; retire: () => void }[];
   canDiscard: () => boolean;
@@ -111,10 +112,17 @@ function createPiClient(modules: PiModules['modules']): PiClient {
     cwd: string;
     operationTail: Promise<void>;
     activeOperations: number;
+    compactionHolders?: Map<NonNullable<PiCallOptions['retainCompactedSession']>, PiCompactedRuntime>;
     lastUsedAt: number;
     retired: boolean;
     disposed: boolean;
     disposalPromise?: Promise<void>;
+  }
+
+  interface PiCompactedRuntime {
+    current: PiSessionRuntime;
+    model: AgentSession['model'];
+    thinkingLevel: AgentSession['thinkingLevel'];
   }
 
   interface PiSessionCreation {
@@ -1083,6 +1091,23 @@ function createPiClient(modules: PiModules['modules']): PiClient {
     return extractTextContent((result as Record<string, unknown>).content);
   }
 
+  function hasAppliedPiEdit(
+    event: Extract<AgentSessionEvent, { type: 'tool_execution_end' }>,
+    session: AgentSession,
+  ): boolean {
+    if (event.isError || event.toolName !== 'edit') return false;
+    const result: unknown = event.result;
+    if (result === null || typeof result !== 'object' || !('details' in result)) return false;
+    const { details } = result;
+    // The native edit tool provides both details only after writing changed content.
+    return details !== null && typeof details === 'object'
+      && 'diff' in details && typeof details.diff === 'string' && details.diff.trim() !== ''
+      && 'patch' in details && typeof details.patch === 'string' && details.patch.trim() !== ''
+      && session.getAllTools().some(({ name, sourceInfo }) =>
+        name === 'edit' && sourceInfo.source === 'builtin' && sourceInfo.path === 'builtin:edit',
+      );
+  }
+
   function emitResult(
     onStream: StreamCallback | undefined,
     content: string,
@@ -1467,8 +1492,11 @@ function createPiClient(modules: PiModules['modules']): PiClient {
     record.current.assertPiToolPolicyHealthy();
     const agentDir = getAgentDir();
     const fingerprint = buildSessionConfigurationFingerprint(options, agentDir);
-    if (record.current.configurationFingerprint === fingerprint
-      && record.current.shutdownPromise === undefined) return;
+    const configurationChanged = record.current.configurationFingerprint !== fingerprint;
+    if (!configurationChanged && record.current.shutdownPromise === undefined) return;
+    if (configurationChanged && (record.compactionHolders?.size ?? 0) > 0) {
+      throw new Error('Cannot change Pi session configuration during compaction recovery');
+    }
     const thinkingLevelOverrideActive = record.current.thinkingLevelOverrideActive;
     const shutdown = getPiRuntimeShutdown(record.current);
     const signal = options.abortSignal;
@@ -1518,12 +1546,7 @@ function createPiClient(modules: PiModules['modules']): PiClient {
       return;
     }
     creation.handoffLeaseHeld = false;
-    creation.record.activeOperations -= 1;
-    if (creation.record.retired && creation.record.activeOperations === 0) {
-      void disposePiSessionRecord(creation.record);
-    } else if (creation.record.activeOperations === 0) {
-      enforcePiSessionCacheLimit();
-    }
+    releasePiSessionLease(creation.record);
   }
 
   async function waitForPiSessionCreation(
@@ -1650,6 +1673,64 @@ function createPiClient(modules: PiModules['modules']): PiClient {
     return record;
   }
 
+  function releasePiSessionLease(record: PiSessionRecord): void {
+    record.activeOperations -= 1;
+    if (record.activeOperations !== 0) return;
+    if (record.retired) {
+      // Cleanup can outlive a call or a queued operation.
+      void disposePiSessionRecord(record);
+    } else {
+      enforcePiSessionCacheLimit();
+    }
+  }
+
+  function retainPiCompactedSession(record: PiSessionRecord, retain: PiCallOptions['retainCompactedSession']): void {
+    if (retain === undefined) return;
+    const { current } = record;
+    record.compactionHolders ??= new Map();
+    const alreadyHeld = record.compactionHolders.has(retain);
+    record.compactionHolders.set(retain, {
+      current, model: current.session.model, thinkingLevel: current.session.thinkingLevel,
+    });
+    if (alreadyHeld) return;
+    // Recovery can now leave the turn lock without making this record evictable.
+    record.activeOperations += 1;
+    retain(() => {
+      if (record.compactionHolders?.delete(retain)) releasePiSessionLease(record);
+    });
+  }
+
+  function findCompactedPiSession(options: PiCallOptions): (PiCompactedRuntime & { record: PiSessionRecord }) | undefined {
+    const { sessionId, retainCompactedSession } = options;
+    if (sessionId === undefined || retainCompactedSession === undefined) return undefined;
+    const record = sessions.get(sessionCacheKey(sessionId, options.cwd));
+    const held = record?.compactionHolders?.get(retainCompactedSession);
+    // A cache entry with the same ID may have been rebuilt after retirement.
+    return record !== undefined && held !== undefined ? { ...held, record } : undefined;
+  }
+
+  function acquireCompactedPiSession(options: PiCallOptions): PiCompactedRuntime & { record: PiSessionRecord } {
+    const held = findCompactedPiSession(options);
+    if (held === undefined) throw new Error('Original Pi compaction session is unavailable');
+    held.record.activeOperations += 1;
+    return held;
+  }
+
+  async function waitForPiOperation<T>(operation: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+    if (signal === undefined) return operation;
+    let onAbort!: () => void;
+    const aborted = new Promise<never>((_resolve, reject) => {
+      onAbort = () => reject(new Error('Pi session aborted'));
+      signal.addEventListener('abort', onAbort, { once: true });
+      if (signal.aborted) onAbort();
+    });
+    try {
+      return await Promise.race([aborted, operation]);
+    } finally {
+      signal.removeEventListener('abort', onAbort);
+    }
+  }
+
   /** Serializes logical-session operations and releases their leases on every exit. */
   async function runWithPiSessionLock<T>(
     record: PiSessionRecord,
@@ -1663,23 +1744,8 @@ function createPiClient(modules: PiModules['modules']): PiClient {
     });
     record.operationTail = previous.then(() => gate);
     try {
-      if (abortSignal === undefined) {
-        await previous;
-      } else if (abortSignal.aborted) {
-        throw new Error('Pi session aborted');
-      } else {
-        await new Promise<void>((resolve, reject) => {
-          const onAbort = (): void => {
-            abortSignal.removeEventListener('abort', onAbort);
-            reject(new Error('Pi session aborted'));
-          };
-          abortSignal.addEventListener('abort', onAbort, { once: true });
-          void previous.then(() => {
-            abortSignal.removeEventListener('abort', onAbort);
-            resolve();
-          });
-        });
-      }
+      await waitForPiOperation(previous, abortSignal);
+      if (isAbortRequested(abortSignal)) throw new Error('Pi session aborted');
       if (record.retired) {
         throw new Error('Pi session configuration changed while the call was waiting');
       }
@@ -1687,15 +1753,8 @@ function createPiClient(modules: PiModules['modules']): PiClient {
       return await action();
     } finally {
       release();
-      record.activeOperations -= 1;
       record.lastUsedAt = Date.now();
-      if (record.retired && record.activeOperations === 0) {
-        // The record owns cleanup even if shutdown handlers never settle; a
-        // retired record must not hold this call or an already queued call open.
-        void disposePiSessionRecord(record);
-      } else if (record.activeOperations === 0) {
-        enforcePiSessionCacheLimit();
-      }
+      releasePiSessionLease(record);
     }
   }
 
@@ -1704,6 +1763,7 @@ function createPiClient(modules: PiModules['modules']): PiClient {
     calledTool: boolean;
     assistantError?: string;
     assistantAborted: boolean;
+    compacted: boolean;
     partialToolOutput: Map<string, string>;
   }
 
@@ -1712,12 +1772,16 @@ function createPiClient(modules: PiModules['modules']): PiClient {
     options: PiCallOptions,
     state: PiTurnState,
     sessionId: string,
+    session: AgentSession,
+    onCompaction: () => void,
   ): void {
     if (event.type === 'compaction_end') {
       const automatic = event.reason === 'threshold' || event.reason === 'overflow';
       // Pi continues retrying turns inside prompt(); TAKT must not replay them again.
       if (automatic && event.willRetry === false && event.result !== undefined && !event.aborted && event.errorMessage === undefined) {
+        state.compacted = true;
         options.onStream?.({ type: 'context_compacted', data: { sessionId } });
+        onCompaction();
       }
       return;
     }
@@ -1771,6 +1835,7 @@ function createPiClient(modules: PiModules['modules']): PiClient {
           id: event.toolCallId,
           content: extractToolResultText(event.result),
           isError: event.isError,
+          ...(hasAppliedPiEdit(event, session) ? { fileChangeApplied: true } : {}),
         },
       });
       return;
@@ -1841,7 +1906,9 @@ function createPiClient(modules: PiModules['modules']): PiClient {
         throw new Error('Pi session aborted');
       }
       validatePiThinkingConfiguration(options.providerOptions?.thinkingLevel);
-      const record = await getOrCreatePiSession(options);
+      const record = options.resumeCompactedSession
+        ? acquireCompactedPiSession(options).record
+        : await getOrCreatePiSession(options);
       const activeSessionId = record.current.session.sessionId;
       sessionId = activeSessionId;
       return await runWithPiSessionLock(record, options.abortSignal, async () => {
@@ -1863,10 +1930,32 @@ function createPiClient(modules: PiModules['modules']): PiClient {
           calledTool: false,
           assistantError: undefined,
           assistantAborted: false,
+          compacted: false,
           partialToolOutput: new Map(),
         };
         const initialMessageCount = session.messages.length;
-        const unsubscribe = session.subscribe((event) => handlePiEvent(event, options, state, activeSessionId));
+        type StopResult = { ok: true } | { ok: false; error: unknown };
+        let compactionStop: Promise<StopResult> | undefined;
+        let stopResult: StopResult | undefined;
+        let agentRunning = false;
+        const onCompaction = (): void => {
+          // Before agent_start the full prompt is still queued locally. After agent_end
+          // the SDK is settling its finished response. Only interrupt active generation.
+          if (options.stopOnCompaction && agentRunning && compactionStop === undefined && !options.abortSignal?.aborted) {
+            compactionStop = session.abort().then(
+              () => ({ ok: true }),
+              (error: unknown) => {
+                void retireSessionRecord(record);
+                return { ok: false, error };
+              },
+            );
+          }
+        };
+        const unsubscribe = session.subscribe((event) => {
+          if (event.type === 'agent_start') agentRunning = true;
+          if (event.type === 'agent_end') agentRunning = false;
+          handlePiEvent(event, options, state, activeSessionId, session, onCompaction);
+        });
         let rejectPromptAbort: ((error: unknown) => void) | undefined;
         let abortCleanup: Promise<void> | undefined;
         let abortStarted = false;
@@ -1882,8 +1971,7 @@ function createPiClient(modules: PiModules['modules']): PiClient {
           // Retire before releasing the session lock so a following call cannot
           // acquire this session while the SDK is still stopping it.
           void retireSessionRecord(record);
-          abortCleanup = Promise.resolve()
-            .then(() => session.abort())
+          abortCleanup = (compactionStop ?? Promise.resolve().then(() => session.abort()))
             .then(() => undefined)
             .catch(() => undefined);
           rejectPromptAbort?.(new Error('Pi session aborted'));
@@ -1922,10 +2010,13 @@ function createPiClient(modules: PiModules['modules']): PiClient {
           unsubscribe();
           if (abortCleanup !== undefined) {
             await awaitAbortCleanup(abortCleanup);
+          } else if (compactionStop !== undefined) {
+            stopResult = await compactionStop;
           }
         }
 
-        if (isAbortRequested(options.abortSignal) || state.assistantAborted) {
+        if (stopResult?.ok === false) throw stopResult.error;
+        if (isAbortRequested(options.abortSignal) || (state.assistantAborted && compactionStop === undefined)) {
           throw new Error('Pi session aborted');
         }
         current.assertPiToolPolicyHealthy();
@@ -1938,7 +2029,7 @@ function createPiClient(modules: PiModules['modules']): PiClient {
 
         // A turn that ends with a tool call has an empty answer, not an unreadable output: the session
         // continues (empty continuation) instead of a fresh session repeating the tools' side effects.
-        if (!state.responseText && !state.calledTool) {
+        if (!state.responseText && !state.calledTool && !(options.stopOnCompaction && state.compacted)) {
           const newMessages = session.messages.slice(initialMessageCount);
           const lastAssistant = [...newMessages].reverse().find((message) => message.role === 'assistant');
           state.responseText = extractAssistantText(lastAssistant);
@@ -1947,6 +2038,7 @@ function createPiClient(modules: PiModules['modules']): PiClient {
           }
         }
 
+        if (state.compacted) retainPiCompactedSession(record, options.retainCompactedSession);
         emitResult(options.onStream, state.responseText, true, activeSessionId);
         return {
           persona: agentType,
@@ -1961,14 +2053,70 @@ function createPiClient(modules: PiModules['modules']): PiClient {
     }
   }
 
+  async function completeCompactionAssessment(
+    agentType: string,
+    prompt: string,
+    options: PiCallOptions,
+  ): Promise<AgentResponse> {
+    let providerUsage: ProviderUsageSnapshot | undefined;
+    try {
+      const { record, current, model, thinkingLevel } = acquireCompactedPiSession(options);
+      return await runWithPiSessionLock(record, options.abortSignal, async () => {
+        if (current !== record.current || current.shutdownPromise !== undefined) {
+          throw new Error('Original Pi compaction model runtime is unavailable');
+        }
+        if (model === undefined) throw new Error('Pi compaction session has no selected model');
+        options.onActivity?.({ kind: 'attempt_started' });
+        // Use the original model and auth registry with an independent, tools-free transcript.
+        const signal = options.abortSignal;
+        signal?.throwIfAborted();
+        const operation = current.runtime.completeSimple(model, {
+          systemPrompt: options.systemPrompt,
+          messages: [{ role: 'user', content: prompt, timestamp: Date.now() }],
+        }, {
+          signal,
+          reasoning: thinkingLevel === 'off' ? undefined : thinkingLevel,
+          cacheRetention: 'none',
+        });
+        const assessment = await waitForPiOperation(operation, signal);
+        const { usage } = assessment;
+        providerUsage = {
+          inputTokens: usage.input,
+          outputTokens: usage.output,
+          totalTokens: usage.totalTokens,
+          cachedInputTokens: usage.cacheRead,
+          cacheCreationInputTokens: usage.cacheWrite,
+          usageMissing: false,
+        };
+        if (isAbortRequested(options.abortSignal) || assessment.stopReason === 'aborted') {
+          throw new Error('Pi session aborted');
+        }
+        if (assessment.stopReason !== 'stop') {
+          throw new Error(assessment.errorMessage ?? `Pi compaction assessment ended with ${assessment.stopReason}`);
+        }
+        return {
+          persona: agentType,
+          status: 'done',
+          content: extractAssistantText(assessment),
+          timestamp: new Date(),
+          providerUsage,
+        };
+      });
+    } catch (error) {
+      return { ...createFailureResponse(agentType, error, options, options.sessionId), providerUsage };
+    }
+  }
+
   return {
     call: async (...args) => {
       activeCalls += 1;
       try { return await callPi(...args); }
       finally { activeCalls -= 1; }
     },
-    ownsSession: (options) => options.sessionId !== undefined
-      && (sessions.has(sessionCacheKey(options.sessionId, options.cwd))
+    completeCompactionAssessment,
+    ownsSession: (options) => options.resumeCompactedSession
+      ? findCompactedPiSession(options) !== undefined
+      : options.sessionId !== undefined && (sessions.has(sessionCacheKey(options.sessionId, options.cwd))
         || sessionCreations.has(sessionCacheKey(options.sessionId, options.cwd))),
     cachedSessions: () => [...new Set(sessions.values())].map((record) => ({
       lastUsedAt: record.lastUsedAt,
@@ -2004,6 +2152,7 @@ export async function callPi(agentType: string, prompt: string, options: PiCallO
         if (loaded.directory !== owned[0]) warnStaleProvider('pi');
       });
     } else {
+      if (options.resumeCompactedSession) throw new Error('Original Pi compaction session is unavailable');
       const loaded = await loadManagedSdk('pi');
       stale = loaded.stale;
       let client = clients.get(loaded.directory);
@@ -2015,11 +2164,24 @@ export async function callPi(agentType: string, prompt: string, options: PiCallO
     }
     return managedFailureResponse(response, stale, 'pi');
   } catch (error) {
-    const failure = createProviderErrorFailure(getErrorMessage(error));
+    const failure = options.abortSignal?.aborted
+      ? classifyAbortSignalReason(options.abortSignal.reason)
+      : createProviderErrorFailure(getErrorMessage(error));
     const content = formatAgentFailure(failure);
     options.onStream?.({ type: 'result', data: { success: false, result: content, sessionId: options.sessionId ?? 'unknown', error: content, failureCategory: failure.category } });
     return { persona: agentType, status: 'error', content, error: content, failureCategory: failure.category, timestamp: new Date() };
   } finally {
     enforcePiSessionCacheLimit();
   }
+}
+
+export async function completePiCompactionAssessment(
+  agentType: string,
+  prompt: string,
+  options: PiCallOptions,
+): Promise<AgentResponse> {
+  const retainedOptions = { ...options, resumeCompactedSession: true as const };
+  const client = [...clients.values()].find((candidate) => candidate.ownsSession(retainedOptions));
+  if (client === undefined) throw new Error('Original Pi compaction session is unavailable');
+  return client.completeCompactionAssessment(agentType, prompt, retainedOptions);
 }

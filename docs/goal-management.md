@@ -60,8 +60,8 @@ Set `manager.workflows` in global `~/.takt/config.yaml` or project `.takt/config
 ```yaml
 manager:
   workflows:
-    - default: Regular features and bug fixes, covering planning through review.
-    - simple: Small changes in one or two files, using a lightweight workflow.
+    - default: Development across responsibilities or user flows that needs multiple review perspectives or adjudication.
+    - simple: Features and fixes with bounded impact that focused tests and one reviewer can cover.
     - takt-default
 ```
 

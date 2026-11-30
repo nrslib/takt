@@ -2,7 +2,6 @@ import { z } from 'zod/v4';
 
 const openCodeEnvironmentVariables = {
   path: 'TAKT_OPENCODE_PATH',
-  version: 'TAKT_OPENCODE_VERSION',
   callTimeoutMs: 'TAKT_OPENCODE_CALL_TIMEOUT_MS',
   messageCycleBudget: 'TAKT_OPENCODE_MESSAGE_CYCLE_BUDGET',
   eventLimit: 'TAKT_OPENCODE_STREAM_EVENT_LIMIT',
@@ -21,7 +20,11 @@ const openCodeEnvironmentShape = Object.fromEntries(
   Object.keys(openCodeEnvironmentVariables).map((field) => [field, z.string().optional()]),
 ) as Record<OpenCodeEnvironmentField, z.ZodOptional<z.ZodString>>;
 
-export const RemoteOpenCodeEnvironmentSchema = z.object(openCodeEnvironmentShape).strict();
+export const RemoteOpenCodeEnvironmentSchema = z.object({
+  ...openCodeEnvironmentShape,
+  // Queued execution snapshots created before v1 removal can still carry this field.
+  version: z.string().optional(),
+}).strict().transform(({ version: _legacyVersion, ...settings }) => settings);
 type RemoteOpenCodeEnvironment = z.infer<typeof RemoteOpenCodeEnvironmentSchema>;
 
 export function captureRemoteOpenCodeEnvironment(environment: NodeJS.ProcessEnv): RemoteOpenCodeEnvironment {

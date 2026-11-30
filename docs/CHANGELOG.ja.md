@@ -20,9 +20,12 @@
 
 ### Changed
 
+- **BREAKING:** OpenCode は v2 CLI が必要になりました。OpenCode の CLI を更新し、新しい TAKT で `takt install opencode` を実行してください。v2 CLI が PATH にない場合は `TAKT_OPENCODE_PATH` で指定できます (#2130)。詳しくは [OpenCode の設定ガイド](./configuration.ja.md#opencode-v2-cli)を参照してください。
 - Codex SDK を 0.172.0 に更新しました。Codex の E2E では `gpt-6.2-sol` で動作を確認しました。インストール済みの管理 SDK は `takt install codex` で更新できます。
 - AI がマージの競合を解消した後のレビューでは、競合の解消内容に確認範囲を絞ります。CodeRabbit がレビューを投稿せずに処理を終えたことを GitHub で確認できれば、Caccia は待機を終えます (#2108)。
 - 組み込みのレビューと裁定で保証を追加するよう求めるときは、現在の要件に根拠があるかを確かめるようにしました (#2106)。
+- Codex、Pi、OpenCode でコンテキストを圧縮した後も、完了した作業を保持するようにしました。作業が残っているときは現在の指示と保存できた進捗をもとに、同じセッションで作業を続けます (#2130)。
+- manager がワークフローを選ぶときに、変更の影響範囲と必要なテストやレビューを考慮するようにしました (#2131)。
 
 ### Fixed
 

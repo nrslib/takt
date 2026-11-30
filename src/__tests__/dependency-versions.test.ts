@@ -254,7 +254,7 @@ describe('managed provider distribution', () => {
   const providers = [
     ['claude-sdk', ['@anthropic-ai/claude-agent-sdk']],
     ['codex', ['@openai/codex-sdk']],
-    ['opencode', ['@opencode-ai/sdk', '@opencode/client']],
+    ['opencode', ['@opencode/client']],
     ['pi', ['@earendil-works/pi-ai', '@earendil-works/pi-coding-agent']],
   ] as const;
 
@@ -392,7 +392,7 @@ describe('managed provider public boundary', () => {
   it.each(['public API', 'takt', 'takt-cli', 'takt-acp', 'takt-mcp'])('starts %s without provider SDK packages', (entrypoint) => {
     const hookPath = join(generatedRoot, 'without-provider-sdks.mjs');
     writeFileSync(hookPath, `import { registerHooks } from 'node:module';
-const packages = ['@anthropic-ai/claude-agent-sdk', '@openai/codex-sdk', '@opencode-ai/sdk', '@opencode/client', '@earendil-works/pi-ai', '@earendil-works/pi-coding-agent', '@deepseek-ai/dsh-sdk-client', '@deepseek-ai/dsh-llm', '@deepseek-ai/dsh'];
+const packages = ['@anthropic-ai/claude-agent-sdk', '@openai/codex-sdk', '@opencode/client', '@earendil-works/pi-ai', '@earendil-works/pi-coding-agent', '@deepseek-ai/dsh-sdk-client', '@deepseek-ai/dsh-llm', '@deepseek-ai/dsh'];
 registerHooks({ resolve(specifier, context, next) {
   if (packages.some(name => specifier === name || specifier.startsWith(name + '/'))) {
     throw new Error('Provider SDK is unavailable: ' + specifier);

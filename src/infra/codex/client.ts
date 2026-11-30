@@ -4,7 +4,7 @@
  * Uses @openai/codex-sdk for native TypeScript integration.
  */
 
-import './codex-spawn-guard.js';
+import { captureCodexSdkExec } from './codex-spawn-guard.js';
 import type {
   CodexOptions,
   Input,
@@ -56,6 +56,7 @@ import {
   createCodexRolloutObservation,
   detectCodexCompaction,
 } from './compaction.js';
+import { createCodexCompactionInterrupt } from './compaction-interrupt.js';
 
 export type { CodexCallOptions } from './types.js';
 
@@ -334,15 +335,19 @@ export class CodexClient {
       emitResult(options.onStream, false, response.error ?? response.content, options.sessionId, failure.category);
       return response;
     }
+    const canInterruptCompaction = options.executionPhase === 1 && options.stopOnCompaction === true
+      && options.codexPathOverride === undefined && !loaded.stale
+      && (process.platform === 'darwin' || process.platform === 'linux');
     const response = await this.callWithSdk(agentType, prompt, {
       ...options,
       onStream: managedFailureStream(options.onStream, loaded.stale, 'codex'),
-    }, loaded.modules[0].Codex);
+    }, loaded.modules[0].Codex, canInterruptCompaction);
     return managedFailureResponse(response, loaded.stale, 'codex');
   }
 
   private async callWithSdk(
     agentType: string, prompt: string, options: CodexCallOptions, Codex: typeof import('@openai/codex-sdk')['Codex'],
+    canInterruptCompaction: boolean,
   ): Promise<AgentResponse> {
     let threadId = options.sessionId;
 
@@ -385,7 +390,7 @@ export class CodexClient {
     };
     let isolation: Awaited<ReturnType<typeof prepareCodexMcpIsolation>> | undefined;
     let mcpExclusions: string[] = [];
-    let rolloutObservation: Awaited<ReturnType<typeof createCodexRolloutObservation>>;
+    let callRolloutObservation: ReturnType<typeof createCodexRolloutObservation>;
     try {
       isolation = options.mcpOnlySideEffects || options.internalAgentIsolation === 'strict-readonly'
         ? await prepareCodexMcpIsolation(options, codexConfig, codexEnvironment, permissionConfigOverrides)
@@ -393,11 +398,7 @@ export class CodexClient {
       if (isolation === undefined) {
         mcpExclusions = await prepareCodexMcpExclusions(options, codexConfig, codexEnvironment);
       }
-      rolloutObservation = createCodexRolloutObservation(
-        codexEnvironment,
-        threadId,
-        new Date(),
-      );
+      callRolloutObservation = createCodexRolloutObservation(codexEnvironment, threadId, new Date());
     } catch (error) {
       const failure = createProviderErrorFailure(getErrorMessage(error));
       const errorResponse = this.buildErrorResponse(agentType, threadId, failure, options, 0);
@@ -425,6 +426,9 @@ export class CodexClient {
 
     while (true) {
       const attempt = standardRetryCount + timeoutRetryCount + refusalRetryCount + 1;
+      const attemptRolloutObservation = canInterruptCompaction
+        ? (attempt === 1 ? callRolloutObservation : createCodexRolloutObservation(codexEnvironment, threadId, new Date()))
+        : undefined;
       const onStream = withToolActivityCall(options.onStream);
       options.onActivity?.({ kind: 'attempt_started' });
       let currentThreadId = threadId;
@@ -447,6 +451,12 @@ export class CodexClient {
 
       let idleTimeoutId: ReturnType<typeof setTimeout> | undefined;
       const streamAbortController = new AbortController();
+      const compactionInterrupt = attemptRolloutObservation === undefined
+        ? undefined
+        : createCodexCompactionInterrupt(attemptRolloutObservation, streamAbortController.signal);
+      if (compactionInterrupt !== undefined) {
+        captureCodexSdkExec(streamAbortController.signal, compactionInterrupt.capture);
+      }
       const timeoutMessage = `Codex stream timed out after ${Math.floor(CODEX_STREAM_IDLE_TIMEOUT_MS / 60000)} minutes of inactivity`;
       let abortCause: 'timeout' | 'external' | undefined;
       let diagRef: StreamDiagnostics | undefined;
@@ -507,70 +517,90 @@ export class CodexClient {
         let providerUsage: ProviderUsageSnapshot | undefined;
         let sawTurnCompleted = false;
         let lastStreamErrorMessage: string | undefined;
+        let stoppedForCompaction = false;
 
-        for await (const event of events as AsyncGenerator<CodexEvent>) {
-          resetIdleTimeout();
-          diag.onFirstEvent(event.type);
-          diag.onEvent(event.type);
+        try {
+          for await (const event of events as AsyncGenerator<CodexEvent>) {
+            resetIdleTimeout();
+            diag.onFirstEvent(event.type);
+            diag.onEvent(event.type);
 
-          if (event.type === 'thread.started') {
-            currentThreadId = typeof event.thread_id === 'string' ? event.thread_id : currentThreadId;
-            emitInit(onStream, options.model, currentThreadId);
-            continue;
-          }
-
-          if (event.type === 'compacted') {
-            signalCompaction(currentThreadId);
-            continue;
-          }
-
-          if (event.type === 'turn.completed') {
-            sawTurnCompleted = true;
-            providerUsage = extractProviderUsageFromTurnCompleted(event);
-            continue;
-          }
-
-          if (event.type === 'turn.failed') {
-            success = false;
-            if (event.error && typeof event.error === 'object' && 'message' in event.error) {
-              failureMessage = String((event.error as { message?: unknown }).message ?? '');
-            }
-            diag.onStreamError('turn.failed', failureMessage);
-            break;
-          }
-
-          if (event.type === 'error') {
-            lastStreamErrorMessage = typeof event.message === 'string' ? event.message : 'Unknown error';
-            diag.onStreamError('error', lastStreamErrorMessage);
-            continue;
-          }
-
-          if (event.type === 'item.started' || event.type === 'item.updated' || event.type === 'item.completed') {
-            const item = event.item as CodexItem | undefined;
-            if (!item) {
+            if (event.type === 'thread.started') {
+              currentThreadId = typeof event.thread_id === 'string' ? event.thread_id : currentThreadId;
+              emitInit(onStream, options.model, currentThreadId);
               continue;
             }
-            if (isCodexToolItem(item)) {
-              lastAgentMessage = { text: '', completed: false };
-            } else if (event.type !== 'item.started' && item.type === 'agent_message' && typeof item.text === 'string') {
-              lastAgentMessage = { text: item.text, completed: event.type === 'item.completed' };
-              sawAgentText ||= item.text.trim().length > 0;
+
+            if (event.type === 'turn.started') {
+              compactionInterrupt?.start(currentThreadId);
+              continue;
             }
-            if (event.type === 'item.started') {
-              emitCodexItemStart(item, onStream, state);
-            } else if (event.type === 'item.updated') {
-              emitCodexItemUpdate(item, onStream, state);
-            } else {
-              emitCodexItemCompleted(item, onStream, state);
+
+            if (event.type === 'compacted') {
+              signalCompaction(currentThreadId);
+              continue;
             }
-            continue;
+
+            if (event.type === 'turn.completed') {
+              compactionInterrupt?.stopWatching();
+              sawTurnCompleted = true;
+              providerUsage = extractProviderUsageFromTurnCompleted(event);
+              continue;
+            }
+
+            if (event.type === 'turn.failed') {
+              compactionInterrupt?.stopWatching();
+              success = false;
+              if (event.error && typeof event.error === 'object' && 'message' in event.error) {
+                failureMessage = String((event.error as { message?: unknown }).message ?? '');
+              }
+              diag.onStreamError('turn.failed', failureMessage);
+              break;
+            }
+
+            if (event.type === 'error') {
+              // Exec also emits reconnect notices as errors without its retry marker.
+              lastStreamErrorMessage = typeof event.message === 'string' ? event.message : 'Unknown error';
+              diag.onStreamError('error', lastStreamErrorMessage);
+              continue;
+            }
+
+            if (event.type === 'item.started' || event.type === 'item.updated' || event.type === 'item.completed') {
+              const item = event.item as CodexItem | undefined;
+              if (!item) {
+                continue;
+              }
+              if (isCodexToolItem(item)) {
+                lastAgentMessage = { text: '', completed: false };
+              } else if (event.type !== 'item.started' && item.type === 'agent_message' && typeof item.text === 'string') {
+                lastAgentMessage = { text: item.text, completed: event.type === 'item.completed' };
+                sawAgentText ||= item.text.trim().length > 0;
+              }
+              if (event.type === 'item.started') {
+                emitCodexItemStart(item, onStream, state);
+              } else if (event.type === 'item.updated') {
+                emitCodexItemUpdate(item, onStream, state);
+              } else {
+                emitCodexItemCompleted(item, onStream, state);
+              }
+              continue;
+            }
           }
+        } catch (error) {
+          // Exec exposes an interrupted turn as exit 1 with no terminal JSONL event.
+          // Its independently persisted turn record must confirm that this was our interrupt.
+          if (sawTurnCompleted || !getErrorMessage(error).startsWith('Codex Exec exited with code 1:')
+            || !await compactionInterrupt?.confirmStopped()) throw error;
+          streamAbortController.signal.throwIfAborted();
+          signalCompaction(currentThreadId);
+          stoppedForCompaction = true;
         }
 
-        const finalAnswer = lastAgentMessage.text.trim();
+        const finalAnswer = stoppedForCompaction && !lastAgentMessage.completed ? '' : lastAgentMessage.text.trim();
         const completedAnswer = lastAgentMessage.completed ? finalAnswer : '';
         const streamErrorFailureMessage = success
           && !sawTurnCompleted
+          && !stoppedForCompaction
           && !sawAgentText
           ? lastStreamErrorMessage
           : undefined;
@@ -599,7 +629,7 @@ export class CodexClient {
             failure.category === AGENT_FAILURE_CATEGORIES.PROVIDER_ERROR
             && (rateLimitClass === 'Exhausted'
               || (rateLimitClass === 'Transient'
-                && (state.observedToolUse || standardRetryCount >= RATE_LIMIT_MAX_RETRIES)))
+                && (compactionInterrupt?.wasRequested() || state.observedToolUse || standardRetryCount >= RATE_LIMIT_MAX_RETRIES)))
           ) {
             const rateLimitedResponse = this.buildRateLimitedResponse(
               agentType,
@@ -612,7 +642,8 @@ export class CodexClient {
             return rateLimitedResponse;
           }
 
-          if (!options.callerManagedSession && (!failedAfterStreamError || rateLimitClass === 'Transient')
+          if (!options.callerManagedSession && !compactionInterrupt?.wasRequested()
+            && (!failedAfterStreamError || rateLimitClass === 'Transient')
             && this.shouldRetry(failure, standardRetryCount, timeoutRetryCount)) {
             const boundedFailureMessage = boundCodexFailureMessage(failure.reason, options, true);
             log.info('Retrying Codex call after transient failure', {
@@ -675,7 +706,7 @@ export class CodexClient {
           && (finalAnswer.startsWith('{') || finalAnswer.startsWith('```'));
         const refusalDetected = !looksLikePureStructuredOutput && isCodexSafetyRefusal(finalAnswer);
         if (refusalDetected) {
-          if (!options.callerManagedSession && refusalRetryCount < CODEX_REFUSAL_MAX_RETRIES) {
+          if (!options.callerManagedSession && !stoppedForCompaction && refusalRetryCount < CODEX_REFUSAL_MAX_RETRIES) {
             refusalRetryCount += 1;
             log.info('Retrying Codex call after safety-filter refusal', { agentType, attempt, refusalRetryCount });
             // 拒否文脈を持ち越さないため、この call がセッションを開始した場合は
@@ -706,7 +737,7 @@ export class CodexClient {
         }
 
         if (!compactedThreadIds.has(currentThreadId)
-          && await detectCodexCompaction(rolloutObservation, currentThreadId)) {
+          && await detectCodexCompaction(callRolloutObservation, currentThreadId)) {
           signalCompaction(currentThreadId);
         }
         emitResult(onStream, true, finalAnswer, currentThreadId);
@@ -717,6 +748,8 @@ export class CodexClient {
           content: finalAnswer,
           timestamp: new Date(),
           sessionId: currentThreadId,
+          ...(stoppedForCompaction && !lastAgentMessage.completed && lastAgentMessage.text.trim() !== ''
+            ? { partialOutput: lastAgentMessage.text } : {}),
           structuredOutput,
           providerUsage: providerUsage ?? {
             usageMissing: true,
@@ -740,7 +773,7 @@ export class CodexClient {
           failure.category === AGENT_FAILURE_CATEGORIES.PROVIDER_ERROR
           && (rateLimitClass === 'Exhausted'
             || (rateLimitClass === 'Transient'
-              && (state.observedToolUse || standardRetryCount >= RATE_LIMIT_MAX_RETRIES)))
+              && (compactionInterrupt?.wasRequested() || state.observedToolUse || standardRetryCount >= RATE_LIMIT_MAX_RETRIES)))
         ) {
           const rateLimitedResponse = this.buildRateLimitedResponse(
             agentType,
@@ -766,7 +799,8 @@ export class CodexClient {
           boundedErrorMessage,
         );
 
-        if (!options.callerManagedSession && this.shouldRetry(failure, standardRetryCount, timeoutRetryCount)) {
+        if (!options.callerManagedSession && !compactionInterrupt?.wasRequested()
+          && this.shouldRetry(failure, standardRetryCount, timeoutRetryCount)) {
           const retryErrorMessage = boundCodexFailureMessage(errorMessage, options, true);
           log.info('Retrying Codex call after transient exception', {
             agentType,
@@ -804,6 +838,7 @@ export class CodexClient {
 
         return errorResponse;
       } finally {
+        compactionInterrupt?.stopWatching();
         if (idleTimeoutId !== undefined) {
           clearTimeout(idleTimeoutId);
         }

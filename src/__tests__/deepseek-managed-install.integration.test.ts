@@ -80,9 +80,9 @@ vi.mock('@earendil-works/pi-coding-agent', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@earendil-works/pi-coding-agent')>()),
   createAgentSession: mockSdkInvocation,
 }));
-vi.mock('@opencode-ai/sdk/v2', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@opencode-ai/sdk/v2')>()),
-  createOpencodeClient: mockSdkInvocation,
+vi.mock('@opencode/client', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@opencode/client')>()),
+  OpenCode: { make: mockSdkInvocation },
 }));
 vi.mock('../shared/prompt/index.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../shared/prompt/index.js')>()),
@@ -401,7 +401,7 @@ function interruptNewHandlers(previous: ReturnType<typeof process.rawListeners>)
 const managedTargets = [
   { provider: 'claude-sdk', packageName: '@anthropic-ai/claude-agent-sdk' },
   { provider: 'codex', packageName: '@openai/codex-sdk' },
-  { provider: 'opencode', packageName: '@opencode-ai/sdk' },
+  { provider: 'opencode', packageName: '@opencode/client' },
   { provider: 'pi', packageName: '@earendil-works/pi-coding-agent' },
 ] as const;
 
@@ -531,7 +531,6 @@ describe.skipIf(!supported)('managed DeepSeek installation', () => {
       const command = join(temporaryRoot, 'opencode.cjs');
       await writeFile(command, '#!/usr/bin/env node\nconsole.log("2.0.0");\n', { mode: 0o755 });
       vi.stubEnv('TAKT_OPENCODE_PATH', command);
-      vi.stubEnv('TAKT_OPENCODE_VERSION', 'v2');
     }
     const spawn = vi.spyOn(managedProcess, 'spawnManagedProcess').mockImplementation(() => {
       throw new Error('Unexpected process during provider execution');

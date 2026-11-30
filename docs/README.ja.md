@@ -128,7 +128,7 @@ TAKT の実行には Node.js `>=22.22.0` と Git `>=2.38` が必要です。ゴ�
 
 次のプロバイダーには外部 CLI のインストールが必要です。
 
-- `opencode`: [OpenCode](https://opencode.ai/) CLI。SDK 用に `takt install opencode` も必要です。既定は v2 です。v1 を使う場合は明示的に選択します（[移行設定](./configuration.ja.md#opencode-v1v2-の選択)）。
+- `opencode`: [OpenCode v2](https://opencode.ai/) CLI。SDK 用に `takt install opencode` も必要です。
 - `claude-headless`: [Claude Code](https://claude.ai/code)
 - `claude-terminal`: [Claude Code](https://claude.ai/code) を対話型ターミナルセッションで動かします。[`tmux`](https://github.com/tmux/tmux) も必要です。
 - `copilot`: [GitHub Copilot CLI](https://docs.github.com/en/copilot/github-copilot-in-the-cli)

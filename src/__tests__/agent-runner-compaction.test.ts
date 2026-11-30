@@ -489,6 +489,8 @@ describe('AgentRunner compaction recovery', () => {
     expect(recoverFromCompaction).toHaveBeenCalledOnce();
     expect(recoverFromCompaction).toHaveBeenCalledWith('original Phase 1 instruction', {
       ...call.mock.calls[0]![1],
+      callerManagedSession: true,
+      contextWindow: undefined,
       onStream: expect.any(Function),
       sessionId: 'current-thread',
     });
@@ -585,7 +587,7 @@ describe('AgentRunner compaction recovery', () => {
     ]]);
   });
 
-  it('keeps recovering beyond three attempts when recoveries use tools and returns the completed review', async () => {
+  it('keeps recovering beyond three attempts with new tool output and returns the completed review', async () => {
     const onStream = vi.fn();
     const call = vi.fn<ProviderAgent['call']>(async (_instruction, options) => {
       options.onStream?.({ type: 'context_compacted', data: { sessionId: 'current-thread' } });
@@ -594,7 +596,9 @@ describe('AgentRunner compaction recovery', () => {
     });
     const recoverFromCompaction = vi.fn<NonNullable<ProviderAgent['recoverFromCompaction']>>(async (_instruction, options): Promise<AgentResponse> => {
       const content = recoverFromCompaction.mock.calls.length === 5 ? 'REJECT: review complete' : 'unresolved';
-      options.onStream?.({ type: 'tool_use', data: { tool: 'Read', input: {}, id: 'read' } });
+      const offset = recoverFromCompaction.mock.calls.length;
+      options.onStream?.({ type: 'tool_use', data: { tool: 'Read', input: { path: 'src/current.ts', offset }, id: 'read' } });
+      options.onStream?.({ type: 'tool_result', data: { id: 'read', content: `export const part${offset} = 1;`, isError: false } });
       options.onStream?.({ type: 'context_compacted', data: { sessionId: 'current-thread' } });
       options.onStream?.({ type: 'result', data: { result: content, sessionId: 'current-thread', success: true } });
       return makeResponse(content, 'current-thread');
@@ -877,6 +881,8 @@ describe('AgentRunner compaction recovery', () => {
 
     expect(recoverFromCompaction).toHaveBeenCalledWith('original Phase 1 instruction', {
       ...call.mock.calls[0]![1],
+      callerManagedSession: true,
+      contextWindow: undefined,
       onStream: expect.any(Function),
       sessionId: 'previous-thread',
     });
