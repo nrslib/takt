@@ -1492,8 +1492,11 @@ function createPiClient(modules: PiModules['modules']): PiClient {
     record.current.assertPiToolPolicyHealthy();
     const agentDir = getAgentDir();
     const fingerprint = buildSessionConfigurationFingerprint(options, agentDir);
-    if (record.current.configurationFingerprint === fingerprint
-      && record.current.shutdownPromise === undefined) return;
+    const configurationChanged = record.current.configurationFingerprint !== fingerprint;
+    if (!configurationChanged && record.current.shutdownPromise === undefined) return;
+    if (configurationChanged && (record.compactionHolders?.size ?? 0) > 0) {
+      throw new Error('Cannot change Pi session configuration during compaction recovery');
+    }
     const thinkingLevelOverrideActive = record.current.thinkingLevelOverrideActive;
     const shutdown = getPiRuntimeShutdown(record.current);
     const signal = options.abortSignal;

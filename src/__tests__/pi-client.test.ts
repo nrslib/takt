@@ -297,7 +297,7 @@ vi.mock('@earendil-works/pi-ai', () => ({
   InMemoryModelsStore: class {},
 }));
 
-import { callPi } from '../infra/pi/client.js';
+import { callPi, completePiCompactionAssessment } from '../infra/pi/client.js';
 
 /** Builds mutable SDK metadata so tests can model provenance tampering. */
 function sourceInfo(sourcePath: string, source: string) {
@@ -712,6 +712,54 @@ export default function registerLifecycleTool(pi) {
     expect(mocks.session.prompt.mock.calls.map(([instruction]) => instruction)).toEqual(willRetry ? [original] : [original, recovery]);
     expect(sessionIds).toEqual(Array(promptCalls).fill(result.sessionId));
     expect(mocks.createAgentSession).toHaveBeenCalledOnce();
+  });
+
+  it('protects the compacted Pi runtime from a concurrent configuration change until recovery releases it', async () => {
+    mocks.resetTransient();
+    const options = sessionOptions('pi-config-during-compaction-recovery');
+    const changedOptions = { ...options, providerOptions: { noSkills: true } };
+    const originalDispose = vi.fn();
+    const createSession = mocks.createAgentSession.getMockImplementation()!;
+    mocks.createAgentSession.mockImplementationOnce(async () => {
+      const original = await createSession();
+      return { ...original, session: { ...original.session, dispose: originalDispose } };
+    });
+    let competingCall: ReturnType<typeof callPi> | undefined;
+    mocks.session.prompt.mockImplementationOnce(async () => {
+      competingCall = callPi('worker', 'use the new configuration', changedOptions);
+      mocks.emit({
+        type: 'compaction_end', reason: 'threshold', willRetry: false, aborted: false,
+        result: { summary: 'earlier context', firstKeptEntryId: 'entry-1', tokensBefore: 120000 },
+      } satisfies AgentSessionEvent);
+    });
+    let release: (() => void) | undefined;
+    const retainCompactedSession = (handoff: () => void) => { release = handoff; };
+
+    try {
+      const initial = await callPi('worker', 'original assignment', { ...options, stopOnCompaction: true, retainCompactedSession });
+      expect(initial.status).toBe('done');
+      expect(await competingCall).toMatchObject({
+        status: 'error', error: 'Cannot change Pi session configuration during compaction recovery',
+      });
+      expect(originalDispose).not.toHaveBeenCalled();
+
+      const replay = { ...options, sessionId: initial.sessionId, retainCompactedSession, resumeCompactedSession: true as const };
+      mocks.modelRuntime.completeSimple.mockResolvedValueOnce({
+        role: 'assistant', content: [{ type: 'text', text: '{"decision":"needs_recovery"}' }], stopReason: 'stop',
+        usage: { input: 3, output: 2, totalTokens: 5, cacheRead: 0, cacheWrite: 0 },
+      });
+      expect(await completePiCompactionAssessment('assessor', 'check the original turn', replay))
+        .toMatchObject({ status: 'done', content: '{"decision":"needs_recovery"}' });
+      expect(await callPi('worker', 'resume the original assignment', replay))
+        .toMatchObject({ status: 'done', sessionId: initial.sessionId });
+      expect(mocks.createAgentSession).toHaveBeenCalledOnce();
+    } finally {
+      release?.();
+    }
+
+    expect(await callPi('worker', 'use the new configuration after recovery', changedOptions)).toMatchObject({ status: 'done' });
+    expect(originalDispose).toHaveBeenCalledOnce();
+    expect(mocks.createAgentSession).toHaveBeenCalledTimes(2);
   });
 
   it('accepts a completed REJECT after post-turn compaction without replaying the review', async () => {
