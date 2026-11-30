@@ -1,4 +1,4 @@
-import type { OpencodeClient as V1Client } from '@opencode-ai/sdk/v2';
+import type { OpenCodeWorkspaceAccess } from '../providers/types.js';
 
 type RequestOptions = { signal?: AbortSignal };
 type SessionRequest = { sessionID: string; directory: string };
@@ -26,20 +26,26 @@ export interface OpenCodeMessage {
 
 /** The operations used by TAKT's attempt and compaction runners. */
 export interface OpenCodeTransport {
-  nativeStructuredOutput?: boolean;
-  requiresExplicitMcpTools?: boolean;
   resolveModel?(input: { directory: string; sessionID?: string; agent?: string }, options?: RequestOptions): Promise<OpenCodeResolvedModel>;
   session: {
-    create(input: NonNullable<Parameters<V1Client['session']['create']>[0]>, options?: RequestOptions): Promise<Result<{ id: string }>>;
+    create(input: { directory: string }, options?: RequestOptions): Promise<Result<{ id: string }>>;
     get(input: SessionRequest, options?: RequestOptions): Promise<Result<{ id: string }>>;
     messages(input: SessionRequest, options?: RequestOptions): Promise<Result<OpenCodeMessage[]>>;
-    promptAsync(input: Parameters<V1Client['session']['promptAsync']>[0] & {
+    promptAsync(input: SessionRequest & {
+      agent: string;
+      model: OpenCodeResolvedModel;
+      parts: readonly { type: 'text'; text: string }[];
+      tools: Record<string, boolean>;
+      system?: string;
+      variant?: string;
       allowConfiguredMcpTools?: boolean;
       allowedMcpServers?: readonly string[];
       externalDirectoryAllowlist?: readonly string[];
+      readonlyDirectories?: readonly string[];
+      workspaceAccess?: OpenCodeWorkspaceAccess;
     }, options?: RequestOptions): Promise<unknown>;
     abort(input: SessionRequest, options: RequestOptions): Promise<Result<boolean>>;
-    summarize(input: Parameters<V1Client['session']['summarize']>[0], options?: RequestOptions): Promise<unknown>;
+    summarize(input: SessionRequest & { providerID: string; modelID: string }, options?: RequestOptions): Promise<unknown>;
   };
   event: {
     subscribe(input: { directory: string; sessionID: string }, options: RequestOptions): Promise<{ stream: AsyncIterable<unknown> }>;

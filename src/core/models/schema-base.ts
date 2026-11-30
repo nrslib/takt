@@ -93,6 +93,7 @@ const CodexProviderOptionShape = {
   network_access: z.boolean().optional(),
   permission_control: z.enum(['takt', 'codex']).optional(),
   config_profile: CodexConfigProfileSchema.optional(),
+  readonly_permission_base: CodexConfigProfileSchema.optional(),
   reasoning_effort: ProviderEffortSchema.optional(),
   fast_mode: z.boolean().optional(),
   skills: z.object(CodexSkillsShape).optional(),
@@ -123,6 +124,7 @@ const OpenCodeProviderOptionShape = {
   skills: z.object({ enabled: z.boolean().optional() }).strict().optional(),
   variant: z.string().min(1).optional(),
   allowed_tools: z.array(z.string()).optional(),
+  readonly_directories: z.array(z.string().min(1)).optional(),
   guards: z.object(OpenCodeGuardOptionShape).optional(),
 };
 
@@ -525,11 +527,20 @@ export const OutputContractsFieldSchema = z.object({
 
 const CommandQualityGateInputSchema = z.object({
   type: z.literal('command'),
+  run_at: z.literal('before_report').optional(),
   name: z.string().min(1).optional(),
+  covers: z.array(z.string().trim().min(1)).optional(),
+  guidance: z.string().trim().min(1).optional(),
   command: z.string({ error: 'command quality gate requires "command"' }).min(1),
   cwd: z.string().min(1).optional(),
   timeout_ms: z.number().int().positive().optional(),
-}).strict();
+}).strict().refine((gate) => gate.guidance === undefined || gate.run_at === 'before_report', {
+  path: ['guidance'],
+  message: 'command quality gate guidance requires run_at: before_report',
+}).refine((gate) => gate.covers === undefined || gate.run_at === 'before_report', {
+  path: ['covers'],
+  message: 'command quality gate covers requires run_at: before_report',
+});
 
 const QualityGateRawSchema = z.unknown().superRefine((gate, ctx) => {
   if (typeof gate === 'string') {
@@ -665,6 +676,7 @@ const NormalizedStepProviderOptionsSchema = z.object({
     networkAccess: z.boolean().optional(),
     permissionControl: z.enum(['takt', 'codex']).optional(),
     configProfile: CodexConfigProfileSchema.optional(),
+    readonlyPermissionBase: CodexConfigProfileSchema.optional(),
     reasoningEffort: ProviderEffortSchema.optional(),
     fastMode: z.boolean().optional(),
     guards: z.object({
@@ -677,6 +689,7 @@ const NormalizedStepProviderOptionsSchema = z.object({
     skills: z.object({ enabled: z.boolean().optional() }).strict().optional(),
     variant: z.string().min(1).optional(),
     allowedTools: z.array(z.string()).optional(),
+    readonlyDirectories: z.array(z.string().min(1)).optional(),
     guards: z.object({
       profile: z.enum(OPENCODE_GUARD_PROFILES).optional(),
       modelProfiles: z.record(

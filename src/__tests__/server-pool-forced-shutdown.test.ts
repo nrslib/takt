@@ -1,3 +1,4 @@
+import { setImmediate } from 'node:timers/promises';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { cleanupPendingSessionsMock, startServerMock } = vi.hoisted(() => ({
@@ -24,8 +25,8 @@ vi.mock('../infra/opencode/model-selection-session-cleanup.js', () => ({
 }));
 
 vi.mock('../infra/opencode/runtime.js', () => ({
-  openCodeRuntimeSelection: vi.fn(() => ({ generation: 'v1', command: 'opencode' })),
-  resolveOpenCodeRuntime: vi.fn(async () => ({ generation: 'v1', command: 'opencode', version: '1.18.2' })),
+  openCodeRuntimeSelection: vi.fn(() => ({ command: 'opencode' })),
+  resolveOpenCodeRuntime: vi.fn(async () => ({ command: 'opencode', version: '2.0.18' })),
 }));
 
 vi.mock('../infra/opencode/server-process.js', () => ({
@@ -46,7 +47,7 @@ async function expectPromisePending(promise: Promise<unknown>): Promise<void> {
     () => { settled = true; },
     () => { settled = true; },
   );
-  await Promise.resolve();
+  await setImmediate();
   expect(settled).toBe(false);
 }
 
@@ -154,6 +155,48 @@ describe('OpenCode server pool forced shutdown', () => {
     childExit.resolve();
     await shutdown;
 
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it('waits for an invalidated workspace server when its owner closes', async () => {
+    const childExit = deferred<void>();
+    const closeStarted = deferred<void>();
+    const close = vi.fn(() => {
+      closeStarted.resolve();
+      return childExit.promise;
+    });
+    startServerMock.mockResolvedValue(serverStartResult(close));
+    const { acquireOpenCodeClient, closeOpenCodeWorkspaceServers } = await loadServerPool();
+
+    const acquired = await acquireOpenCodeClient('opencode/model', undefined, undefined, undefined, undefined,
+      undefined, false, undefined, undefined, undefined,
+      { ownerId: 'invalidated-workspace-owner', directories: ['/tmp'] });
+    acquired.invalidate(new Error('server invalidated'));
+    await closeStarted.promise;
+    const closing = closeOpenCodeWorkspaceServers('invalidated-workspace-owner');
+
+    await expectPromisePending(closing);
+    childExit.resolve();
+    await closing;
+
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it('reports an invalidated workspace server stop failure when its owner closes', async () => {
+    const stopFailure = new Error('invalidated workspace server did not stop');
+    const close = vi.fn().mockRejectedValue(stopFailure);
+    startServerMock.mockResolvedValue(serverStartResult(close));
+    const { acquireOpenCodeClient, closeOpenCodeWorkspaceServers } = await loadServerPool();
+
+    const acquired = await acquireOpenCodeClient('opencode/model', undefined, undefined, undefined, undefined,
+      undefined, false, undefined, undefined, undefined,
+      { ownerId: 'failed-invalidated-workspace-owner', directories: ['/tmp'] });
+    acquired.invalidate(new Error('server invalidated'));
+    const closeError = await closeOpenCodeWorkspaceServers('failed-invalidated-workspace-owner')
+      .catch((error: unknown) => error);
+
+    expect(closeError).toBeInstanceOf(AggregateError);
+    expect((closeError as AggregateError).errors).toContain(stopFailure);
     expect(close).toHaveBeenCalledOnce();
   });
 

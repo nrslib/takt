@@ -128,7 +128,7 @@ TAKT の実行には Node.js `>=22.22.0` と Git `>=2.38` が必要です。ゴ�
 
 次のプロバイダーには外部 CLI のインストールが必要です。
 
-- `opencode`: [OpenCode](https://opencode.ai/) CLI。SDK 用に `takt install opencode` も必要です。既定は v2 です。v1 を使う場合は明示的に選択します（[移行設定](./configuration.ja.md#opencode-v1v2-の選択)）。
+- `opencode`: [OpenCode v2](https://opencode.ai/) CLI。SDK 用に `takt install opencode` も必要です。
 - `claude-headless`: [Claude Code](https://claude.ai/code)
 - `claude-terminal`: [Claude Code](https://claude.ai/code) を対話型ターミナルセッションで動かします。[`tmux`](https://github.com/tmux/tmux) も必要です。
 - `copilot`: [GitHub Copilot CLI](https://docs.github.com/en/copilot/github-copilot-in-the-cli)
@@ -305,8 +305,29 @@ workflow ファイルの正式ディレクトリ名は `workflows/` です。
 | `takt workflow doctor` | カスタム workflow の定義を静的検証します |
 | `takt workflow inspect` | workflow の設定と、その設定を読み込んだ場所を検査します |
 | `takt repertoire add` | GitHub から repertoire パッケージをインストールします |
+| `takt daemon stop` | バックグラウンドの daemon を停止します |
+| `takt daemon --resident` | TUI を閉じていても daemon を常駐させます |
+| `takt worker` | 別のマシンでゴールのタスクを実行します。[worker pool ガイド](./worker-pool.ja.md)を参照してください |
+| `takt caccia` | PR の CodeRabbit レビュースレッドに対応します |
+| `takt resume` | 最後に失敗・中止した直接実行の run を再開します |
+| `takt clear` | エージェントの会話セッションを消去します |
+| `takt reset config` | バックアップを作り、グローバル設定をテンプレートに戻します |
+| `takt reset categories` | ワークフローカテゴリを組み込みの状態に戻します |
+| `takt prompt` | 各 step に渡すプロンプトをプレビューします |
+| `takt export-cc` | workflow と agent を Claude Code のスキルとして出力します |
+| `takt export-codex` | workflow と agent を Codex のスキルとして出力します |
+| `takt catalog` | 利用できる facet を一覧表示します |
+| `takt workflow bundle attach` | 過去のソースから作った workflow bundle を旧形式の run に関連付けます |
+| `takt metrics review` | レビューの品質指標を表示します |
+| `takt purge` | 古い分析イベントファイルを削除します |
+| `takt telemetry status`、`takt telemetry enable`、`takt telemetry disable` | ローカルのルーティング記録を確認・変更します |
+| `takt repertoire remove`、`takt repertoire list` | 導入済みの repertoire パッケージを削除・一覧表示します |
 
 manager との会話は daemon で処理されるため、TUI を閉じても作業は続きます。同じリポジトリや workspace で開き直せば、同じ会話を続けられます。ゴールの登録、会話の再開、処理の中断については[ゴール管理](./goal-management.ja.md)を参照してください。daemon を止めるには `takt daemon stop` を使います。
+
+manager に画像を貼り付けると、参照した画像は会話とともに保存されます。manager が保存済み画像のパスをタスクの指示に含めた場合、TAKT は画像をタスクの添付ファイルへコピーし、workflow から読めるようにします。終了したゴールは manager の実行中ゴールの文脈から外れますが、`Ctrl+G` で見つけて削除できます。
+
+`config.yaml` の `manager.runtime_assignments` で、manager がタスクごとに選べる runtime assignment の候補を指定できます。名前は `runtime.yaml` の `provider.assignments` を参照し、リトライ・リキューでも選択を引き継ぎます。TUI の更新間隔は `manager.refresh_interval_ms` または `TAKT_MANAGER_REFRESH_INTERVAL_MS` で変更できます。詳しくは[ゴール管理](./goal-management.ja.md)と[設定ガイド](./configuration.ja.md)を参照してください。
 
 manager は実験的機能で、動作・設定・保存データの形式は予告なく変わることがあります。タスクを自動で投入・実行するため、provider の API 費用がかかります。
 
@@ -360,7 +381,9 @@ takt director --help
 
 会話は daemon に保存されるため、TUI を閉じても、開き直せば続けられます。別の担当リポジトリから起動しても同じ会話につながりますが、前の画面の発言や返事は再表示されません。director は実験的機能で、動作や保存するデータの形式は予告なく変わることがあります。人の発言やイベントの処理では provider を呼び出すため費用がかかります。時刻だけをきっかけにモデルを呼び出すことはありません。
 
-manager は担当するリポジトリまたは workspace のゴールを進め、タスクの投入、成果の取り込み、完成の申請を行います。director は全 manager のゴールと未回答の問い合わせを確認し、対応が必要な事項を人に知らせ、manager に連絡します。判断は人が行い、マージの明示指示も担当 manager に転送されます。マージを実行するのは担当 manager です。
+manager は担当するリポジトリまたは workspace のゴールを進め、タスクの投入、成果の取り込み、完成の申請を行います。director は manager のゴールと未回答の問い合わせを確認して人に知らせ、依頼から担当 manager を選びます。必要なら人が伝えた Git リポジトリの絶対パスに manager を用意し、人が1回確認する登録案を出します。任されたゴールの通常質問には答え、人の判断が必要な質問は直接人に届けます。マージの明示指示は担当 manager に転送し、マージは担当 manager が実行します。
+
+担当選択、登録、Slack のボタン、質問の宛先、昇格と戻し、manager の解除（fire）、Slack の制限は[director の使い方](./director.ja.md)を参照してください。
 
 `takt_tell_manager` で送った伝言は、manager が処理中でも保存されます。ツールは保存後すぐに操作 ID と宛先の manager を返し、manager の返事を待ちません。伝言は保存順に処理され、返事・失敗・中断の結果が同じ操作 ID とともに director の画面へ通知されます。manager 一覧を取得するときは、読み取れない project とその理由を表示し、ほかの manager の処理を続けます。
 
@@ -408,9 +431,13 @@ hooks や MCP サーバーなど、sandbox の外で動くプロセスは止ま�
 どちらのキーも既定では未指定で、`claude-terminal` は対象外です。
 詳しくは[Claude Code の Read 拒否ルール](./configuration.ja.md#claude-read-deny-rules)を参照してください。
 
+レポートを作る前にテストやビルドで確認するには、[コマンドの品質ゲート](./workflows.ja.md#workflow-スキーマ)を設定します。
+
 ### プロバイダー設定専用レイヤー（`runtime.yaml`）
 
 プロバイダ、モデル、ルーティングは `~/.takt/runtime.yaml` または `<project>/.takt/runtime.yaml` にまとめて設定できます。プロジェクト側の設定が優先されます。ワークフローの定義と実行環境の設定を分けたい場合に使ってください。`runtime.yaml` を使う場合は旧来のプロバイダ設定と混在させず、移行方法を[設定ガイド](./configuration.ja.md)で確認してください。
+
+Codex と OpenCode のプロファイルでは、`context_window: auto`、固定の正の整数、`{ initial: 500000, auto_expand: true }` を指定できます。自動選定と拡張には確認済みのモデル上限を使い、`auto` で上限を確認できないときは provider の既定値を維持します。数値を指定すると容量を固定できます。詳しくは[設定ガイド](./configuration.ja.md)を参照してください。
 
 companion reviewer は既定で無効です。有効にするには `runtime.yaml` のトップレベルに `companion.enabled: true` を設定します。グローバルとプロジェクトの両方に設定した場合は、両方が `true` のときだけ有効になります。グローバルで `false` に設定されている場合、プロジェクト側で `true` にしても有効になりません。
 

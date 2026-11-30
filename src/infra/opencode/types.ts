@@ -221,13 +221,13 @@ export type OpenCodeAllowedTools = readonly string[];
  * restriction is enforced by the explicit per-prompt tools map instead
  * (see buildOpenCodePromptTools).
  *
- * `external_directory` is denied except for explicitly supplied TAKT context
- * directories. This session-scoped rule only holds until the first prompt: a prompt-level tools map is
- * materialized into `session.permission` by OpenCode and replaces this
- * ruleset. The external-directory deny and its narrow exceptions live in
- * the server config passed to `createOpencode` in `server-pool.ts`, which the
- * rewrite does not touch; the rule here covers the window before the first
- * prompt.
+ * Without workspace access, `external_directory` is denied except for TAKT
+ * context directories. With workspace access, requests are checked against
+ * literal workspace and context roots and approved once, never persisted as
+ * wildcard grants. OpenCode materializes each prompt's tools map into session
+ * permissions, replacing these initial rules. The server config in
+ * `server-pool.ts` retains the same external policy across that rewrite;
+ * the initial rules also protect the window before the first prompt.
  */
 export function buildOpenCodeSessionPermission(
   mode?: PermissionMode,
@@ -236,12 +236,22 @@ export function buildOpenCodeSessionPermission(
   allowedMcpTools?: readonly string[],
   strictToolAllowlist?: OpenCodeAllowedTools,
   externalDirectoryAllowlist?: readonly string[],
+  workspaceDirectories?: readonly string[],
+  readonlyDirectories?: readonly string[],
 ): OpenCodePermissionRule[] {
-  const externalDirectoryRules = buildExternalDirectorySessionRules(externalDirectoryAllowlist);
+  const externalDirectoryRules = buildExternalDirectorySessionRules(externalDirectoryAllowlist, workspaceDirectories, readonlyDirectories);
+  const readonlyDirectoryRules = normalizeOpenCodeExternalDirectories(readonlyDirectories).flatMap((directory) => (
+    (['edit', 'write'] as const).map((permission) => ({
+      permission,
+      pattern: openCodeExternalDirectoryPattern(directory),
+      action: 'deny' as const,
+    }))
+  ));
   if (strictToolAllowlist !== undefined) {
     return [
       ...buildOpenCodePermissionRuleset(mode, networkAccess, allowedTools, allowedMcpTools),
       ...externalDirectoryRules,
+      ...readonlyDirectoryRules,
     ];
   }
   const rules = buildOpenCodePermissionRuleset(mode, networkAccess, allowedTools, allowedMcpTools)
@@ -256,16 +266,21 @@ export function buildOpenCodeSessionPermission(
     }
   }
   rules.push(...externalDirectoryRules);
+  rules.push(...readonlyDirectoryRules);
   return rules;
 }
 
 function buildExternalDirectorySessionRules(
   directories: readonly string[] | undefined,
+  workspaceDirectories: readonly string[] | undefined,
+  readonlyDirectories: readonly string[] | undefined,
 ): OpenCodePermissionRule[] {
   const normalized = normalizeOpenCodeExternalDirectories(directories);
+  const readonly = normalizeOpenCodeExternalDirectories(readonlyDirectories);
+  if (workspaceDirectories !== undefined) return [{ permission: 'external_directory', pattern: '*', action: 'ask' }];
   return [
     { permission: 'external_directory', pattern: '*', action: 'deny' },
-    ...normalized.map((directory) => ({
+    ...[...new Set([...normalized, ...readonly])].map((directory) => ({
       permission: 'external_directory',
       pattern: openCodeExternalDirectoryPattern(directory),
       action: 'allow' as const,
@@ -279,22 +294,11 @@ function buildExternalDirectorySessionRules(
  * agent level and never re-enables it per prompt. `skill` loads skill files
  * (read-shaped), so it follows the read permission.
  *
- * バージョン差への頑健性（opencode 1.17.18 実測）: 'list' / 'patch' /
- * 'todoread' は 1.17.18 の tool registry に存在しない（'ls' への改名でもなく
- * 削除。プローブで tools 配列を実測: 既定有効集合は bash, edit, glob, grep,
- * question, read, skill, todowrite, webfetch, write）。未知 ID を per-prompt
- * tools マップで送ってもサーバは黙って無視する（実測で無害）一方、マップは
- * 全ツールを明示制御する full-coverage 契約なので、これらの ID が実在する
- * 旧バージョンでのフェーズ制限リークを防ぐため**送信は継続**する。ただし
- * モデルへ提示する「有効ツール一覧」（unavailable-tool recovery の前置文）には
- * 載せない — OPEN_CODE_WIRE_ONLY_TOOL_IDS を参照。
  */
 const OPEN_CODE_TOOL_IDS_BY_PERMISSION: Record<Exclude<OpenCodePermissionKey, 'task'>, readonly string[]> = {
   read: ['read', 'list', 'skill'],
   glob: ['glob'],
   grep: ['grep'],
-  // 'apply_patch' は 1.17.18 の registry に実在する（tool.ids で実測）。
-  // edit 権限で明示制御し、report フェーズ等での漏れを防ぐ。
   edit: ['edit', 'write', 'patch', 'apply_patch'],
   write: ['write'],
   bash: ['bash'],
@@ -303,24 +307,6 @@ const OPEN_CODE_TOOL_IDS_BY_PERMISSION: Record<Exclude<OpenCodePermissionKey, 't
   webfetch: ['webfetch'],
   question: ['question'],
 };
-
-/**
- * ワイヤ（per-prompt tools マップ）でのみ送る ID。現行 opencode（1.17.18 の
- * `/experimental/tool/ids` で実測: invalid, question, bash, read, glob, grep,
- * edit, write, task, webfetch, todowrite, websearch, skill, apply_patch）の
- * registry に存在せず、モデルからは呼べない。旧バージョン互換の制御のため
- * だけに送り続けるが、モデル向けの有効ツール一覧には決して載せない
- * （v3-r4: recovery 前置文が 'list' を「利用可能」と誤誘導し、fresh session
- * 後も同名再発 → 確定失敗した死因の再発防止）。
- *
- * 'list' の扱い: TAKT の list 互換シム（plugins/list-tool.ts）が登録された
- * サーバでは 'list' は実ツールになり、写像 read → list:true がそのまま可視性
- * 制御として機能する（read 無効フェーズでは非表示）。シムの登録は起動時の
- * registry プローブで upstream 衝突を排除した場合のみ（client.ts の
- * shouldRegisterListToolShim）。シム無効時もワイヤ送信は継続する（無害・
- * 旧バージョン互換）。
- */
-export const OPEN_CODE_WIRE_ONLY_TOOL_IDS: readonly string[] = Object.freeze(['list', 'patch', 'todoread']);
 
 /** 全プロンプトで明示するツール ID の完全集合（固着リーク防止の契約） */
 export const OPEN_CODE_MANAGED_TOOL_IDS = Object.freeze([
@@ -343,6 +329,7 @@ export function buildOpenCodePromptTools(
   allowedTools?: OpenCodeAllowedTools,
   allowedMcpTools?: readonly string[],
   strictToolAllowlist?: OpenCodeAllowedTools,
+  readonlyDirectories?: readonly string[],
 ): Record<string, boolean> {
   const enabledPermissions = new Set<string>();
   if (allowedTools !== undefined) {
@@ -377,6 +364,7 @@ export function buildOpenCodePromptTools(
   for (const permission of allowedMcpTools ?? []) {
     tools[permission] = enabledPermissions.has(permission);
   }
+  if ((readonlyDirectories?.length ?? 0) > 0) tools.bash = false;
   return tools;
 }
 
@@ -481,12 +469,17 @@ function toOpenCodeAllowedPermission(tool: string): string | null {
 /** Options for calling OpenCode */
 export interface OpenCodeCallOptions {
   callerManagedSession?: true;
+  stopOnCompaction?: true;
   cwd: string;
   /** Exact TAKT-owned context directories approved for external reads. */
   externalDirectoryAllowlist?: readonly string[];
+  /** User-configured external directories with read-only access. */
+  readonlyDirectories?: readonly string[];
+  workspaceAccess?: import('../providers/types.js').OpenCodeWorkspaceAccess;
   abortSignal?: AbortSignal;
   sessionId?: string;
   model?: string;
+  contextWindow?: number;
   /** Workflow-only permission to resolve an omitted model through OpenCode. */
   allowDefaultModel?: boolean;
   systemPrompt?: string;

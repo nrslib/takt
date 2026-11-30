@@ -126,7 +126,7 @@ TAKT 需要 Node.js `>=22.22.0` 和 Git `>=2.38`（目标完成判定使用 `git
 
 以下 provider 需要外部 CLI：
 
-- `opencode` — [OpenCode](https://opencode.ai/) CLI，还需运行 `takt install opencode` 安装 SDK。默认使用 v2；v1 需显式选择（参阅[版本配置](./configuration.zh-CN.md#opencode-v1v2-选择)）。
+- `opencode` — [OpenCode v2](https://opencode.ai/) CLI，还需运行 `takt install opencode` 安装 SDK。
 - `claude-headless` — [Claude Code](https://claude.ai/code)
 - `claude-terminal` — 在交互式终端会话中驱动 [Claude Code](https://claude.ai/code)，还需要 [`tmux`](https://github.com/tmux/tmux)
 - `copilot` — [GitHub Copilot CLI](https://docs.github.com/en/copilot/github-copilot-in-the-cli)
@@ -299,8 +299,29 @@ steps:
 | `takt workflow doctor` | 验证 workflow 定义 |
 | `takt workflow inspect` | 检查 workflow 的配置与解析来源 |
 | `takt repertoire add` | 从 GitHub 安装 repertoire package |
+| `takt daemon stop` | 停止后台 daemon |
+| `takt daemon --resident` | 在没有打开 TUI 时保持 daemon 运行 |
+| `takt worker` | 在另一台机器上执行目标任务。参阅 [worker pool 部署指南](./worker-pool.zh-CN.md) |
+| `takt caccia` | 处理 PR 的 CodeRabbit 审查讨论 |
+| `takt resume` | 恢复最近失败或中止的直接运行 |
+| `takt clear` | 清除智能体对话 session |
+| `takt reset config` | 备份全局配置并恢复模板 |
+| `takt reset categories` | 恢复 builtin workflow 分类 |
+| `takt prompt` | 预览各 step 组装后的 prompt |
+| `takt export-cc` | 将 workflow 和 agent 导出为 Claude Code skill |
+| `takt export-codex` | 将 workflow 和 agent 导出为 Codex skill |
+| `takt catalog` | 列出可用 facet |
+| `takt workflow bundle attach` | 从历史源码为旧格式 run 附加 workflow bundle |
+| `takt metrics review` | 显示审查质量指标 |
+| `takt purge` | 删除旧分析事件文件 |
+| `takt telemetry status`、`takt telemetry enable`、`takt telemetry disable` | 查看或修改本地路由事件记录 |
+| `takt repertoire remove`、`takt repertoire list` | 删除或列出已安装的 repertoire package |
 
 manager 对话由 daemon 处理，关闭 TUI 后工作仍会继续。为同一个仓库或 workspace 重新打开 TUI，即可继续同一对话。目标注册、恢复对话和中断处理的详情请参阅[目标管理（英文）](./goal-management.md)。使用 `takt daemon stop` 可停止 daemon。
+
+manager 支持粘贴图片，并随对话保存被引用的图片。如果 manager 在任务指令中引用已保存的图片路径，TAKT 会将图片复制到任务附件中，供 workflow 读取。已结束的目标不再加入活动目标上下文；可以使用 `Ctrl+G` 找到并删除它们。
+
+在 `config.yaml` 的 `manager.runtime_assignments` 中列出 manager 可为每个任务选择的 runtime assignment。名称对应 `runtime.yaml` 的 `provider.assignments`，重试或重新排队时保留任务的选择。使用 `manager.refresh_interval_ms` 或 `TAKT_MANAGER_REFRESH_INTERVAL_MS` 调整 TUI 刷新间隔。详情请参阅[目标管理（英文）](./goal-management.md)和[配置指南](./configuration.zh-CN.md)。
 
 manager 是实验性功能，行为、设置和保存的数据格式可能随时更改。它会自动将任务加入队列并执行，因此会产生 provider API 费用。
 
@@ -356,7 +377,9 @@ takt director --help
 
 对话由 daemon 持有，关闭并重新打开 TUI 后会继续同一个对话。从另一个负责的仓库启动，也会连接到同一个对话。之前的发言和回复不会重新显示。director 是实验性功能，行为和保存的数据格式可能随时更改，恕不另行通知。对话和事件处理都会调用 provider 并产生费用。
 
-manager 推进其负责的仓库或 workspace 的目标，提交任务、整合成果并申请完成。director 查看所有 manager 的目标和未回答的询问，将需要处理的事项告知人，并通过 manager 对话传达信息。决定仍由人作出；director 只把人明确提出的合并指令转发给负责的 manager，自己不执行合并。
+manager 推进其负责的仓库或 workspace 的目标，提交任务、整合成果并申请完成。director 为请求选择 manager，需要时按人提供的 Git 仓库绝对路径准备 manager，并提出只需人工确认一次的注册方案。它回答受托目标的普通问题，需要人工判断的问题直接交给人。director 只将人明确提出的合并指令转发给负责的 manager，自己不执行合并。
+
+manager 选择、注册、Slack 按钮、问题接收方、提升与交回、移除 manager（fire）和 Slack 限制，参阅 [director 使用指南](./director.zh-CN.md)。
 
 通过 `takt_tell_manager` 发送的消息，即使 manager 正忙也会保存。工具在保存后立即返回操作 ID 和 manager，无需等待回复；消息按保存顺序处理。回复、失败和中断结果会保存，稍后在 director 界面中以同一操作 ID 通知。manager 列表和状态确认会说明无法读取的 project 及其原因，并继续处理其余 manager。
 
@@ -470,6 +493,8 @@ hooks、MCP server 等在 sandbox 之外运行的进程不会被阻止。
 ### 专用 provider 配置（`runtime.yaml`）
 
 provider、model、provider options、自动路由和内部 agent 分配可以放入专用层：`~/.takt/runtime.yaml` 与 `<project>/.takt/runtime.yaml`，项目层优先。`runtime.yaml` 是配置层默认值；CLI 和环境变量覆盖仍然可用。workflow YAML 不能设置 provider/model/options/routing；已移除的字段会在加载时失败并给出迁移提示。
+
+Codex 和 OpenCode profile 支持 `context_window: auto`、固定正整数或 `{ initial: 500000, auto_expand: true }`。自动选择和扩展使用已确认的模型上限；无法确认时，`auto` 保留 provider 原生默认值。指定数字可固定容量。详情请参阅[配置指南](./configuration.zh-CN.md)。
 
 Companion reviewer 默认禁用。要启用它们，请在 `runtime.yaml` 设置顶层策略：
 

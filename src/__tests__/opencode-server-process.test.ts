@@ -14,9 +14,7 @@ vi.mock('../shared/utils/spawn.js', () => ({
   crossSpawn: crossSpawnMock,
 }));
 
-vi.mock('@opencode-ai/sdk/v2', () => ({
-  createOpencodeClient: createClientMock,
-}));
+vi.mock('@opencode/client', () => ({ OpenCode: { make: createClientMock } }));
 
 interface TestChildProcess {
   child: ChildProcess;
@@ -81,7 +79,7 @@ function startOptions(timeoutMs = 100): {
   config: Record<string, unknown>;
 } {
   return {
-    runtime: { generation: 'v1', command: 'opencode', version: '1.18.2' },
+    runtime: { command: 'opencode', version: 'opencode v2.0.18' },
     port: 62000,
     timeoutMs,
     config: { model: 'opencode/model' },
@@ -119,7 +117,7 @@ describe('OpenCode server process', () => {
         ...startOptions(),
         childProcessEnv: { GH_REPO: 'child/repo' },
       });
-      testChild.stdout.emit('data', 'opencode server listening on http://127.0.0.1:62000\n');
+      testChild.stdout.emit('data', 'server listening on http://127.0.0.1:62000\n');
       const server = await startPromise;
       closeServer = server.close;
 
@@ -149,7 +147,7 @@ describe('OpenCode server process', () => {
 
       const startOpenCodeServer = await getStartOpenCodeServer();
       const startPromise = startOpenCodeServer(startOptions());
-      testChild.stdout.emit('data', 'opencode server listening on http://127.0.0.1:62000\n');
+      testChild.stdout.emit('data', 'server listening on http://127.0.0.1:62000\n');
       const server = await startPromise;
       const errors: Error[] = [];
       server.onError((error) => errors.push(error));
@@ -171,7 +169,7 @@ describe('OpenCode server process', () => {
 
     const startOpenCodeServer = await getStartOpenCodeServer();
     const startPromise = startOpenCodeServer(startOptions());
-    testChild.stdout.emit('data', 'opencode server listening on http://127.0.0.1:62000\n');
+    testChild.stdout.emit('data', 'server listening on http://127.0.0.1:62000\n');
     const server = await startPromise;
     const errors: Error[] = [];
     server.onError((error) => errors.push(error));
@@ -191,7 +189,7 @@ describe('OpenCode server process', () => {
 
     const startOpenCodeServer = await getStartOpenCodeServer();
     const startPromise = startOpenCodeServer(startOptions());
-    testChild.stdout.emit('data', 'opencode server listening on http://127.0.0.1:62000\n');
+    testChild.stdout.emit('data', 'server listening on http://127.0.0.1:62000\n');
     const server = await startPromise;
     const errors: Error[] = [];
     server.onError((error) => errors.push(error));
@@ -213,13 +211,15 @@ describe('OpenCode server process', () => {
 
     const startOpenCodeServer = await getStartOpenCodeServer();
     const startPromise = startOpenCodeServer(startOptions());
-    testChild.stdout.emit('data', 'opencode server listening on http://127.0.0.1:62000');
+    testChild.stdout.emit('data', 'server listening on http://127.0.0.1:62000');
     await expectPromisePending(startPromise);
 
     testChild.stdout.emit('data', '\n');
     const server = await startPromise;
 
-    expect(createClientMock).toHaveBeenCalledWith({ baseUrl: 'http://127.0.0.1:62000' });
+    expect(createClientMock).toHaveBeenCalledWith({
+      baseUrl: 'http://127.0.0.1:62000', headers: { Authorization: expect.stringMatching(/^Basic /) },
+    });
     await server.close();
   });
 
@@ -230,13 +230,15 @@ describe('OpenCode server process', () => {
 
     const startOpenCodeServer = await getStartOpenCodeServer();
     const startPromise = startOpenCodeServer(startOptions());
-    testChild.stdout.emit('data', 'opencode server listening');
+    testChild.stdout.emit('data', 'server listening');
     await expectPromisePending(startPromise);
 
     testChild.stdout.emit('data', ' on http://127.0.0.1:62000\n');
     const server = await startPromise;
 
-    expect(createClientMock).toHaveBeenCalledWith({ baseUrl: 'http://127.0.0.1:62000' });
+    expect(createClientMock).toHaveBeenCalledWith({
+      baseUrl: 'http://127.0.0.1:62000', headers: { Authorization: expect.stringMatching(/^Basic /) },
+    });
     await server.close();
   });
 
@@ -306,7 +308,7 @@ describe('OpenCode server process', () => {
       const startOpenCodeServer = await getStartOpenCodeServer();
       const startPromise = startOpenCodeServer(startOptions());
       const rejection = expect(startPromise).rejects.toThrow('transport initialization failed');
-      testChild.stdout.emit('data', 'opencode server listening on http://127.0.0.1:62000\n');
+      testChild.stdout.emit('data', 'server listening on http://127.0.0.1:62000\n');
 
       await expectPromisePending(startPromise);
       await vi.waitFor(() => expect(testChild.kill).toHaveBeenCalledWith('SIGTERM'));
@@ -325,7 +327,7 @@ describe('OpenCode server process', () => {
 
     const startOpenCodeServer = await getStartOpenCodeServer();
     const startPromise = startOpenCodeServer(startOptions());
-    testChild.stdout.emit('data', 'opencode server listening on http://127.0.0.1:62000\n');
+    testChild.stdout.emit('data', 'server listening on http://127.0.0.1:62000\n');
     const server = await startPromise;
     const errors: Error[] = [];
     server.onError((error) => errors.push(error));
@@ -343,7 +345,7 @@ describe('OpenCode server process', () => {
 
     const startOpenCodeServer = await getStartOpenCodeServer();
     const startPromise = startOpenCodeServer(startOptions());
-    testChild.stdout.emit('data', 'opencode server listening on http://127.0.0.1:62000\n');
+    testChild.stdout.emit('data', 'server listening on http://127.0.0.1:62000\n');
     const server = await startPromise;
     const errors: Error[] = [];
     server.onError((error) => errors.push(error));
@@ -356,7 +358,7 @@ describe('OpenCode server process', () => {
     testChild.stdin.emit('error', new Error('stdin after close'));
     testChild.stdout.emit('error', new Error('stdout after close'));
     testChild.stderr.emit('error', new Error('stderr after close'));
-    testChild.stdout.emit('data', 'opencode server listening on http://127.0.0.1:62000\n');
+    testChild.stdout.emit('data', 'server listening on http://127.0.0.1:62000\n');
     testChild.child.emit('error', new Error('child after close'));
     testChild.child.emit('exit', 1, null);
 
@@ -372,7 +374,7 @@ describe('OpenCode server process', () => {
 
       const startOpenCodeServer = await getStartOpenCodeServer();
       const startPromise = startOpenCodeServer(startOptions());
-      testChild.stdout.emit('data', 'opencode server listening on http://127.0.0.1:62000\n');
+      testChild.stdout.emit('data', 'server listening on http://127.0.0.1:62000\n');
       const server = await startPromise;
       testChild.kill.mockImplementation(() => true);
       const closePromise = server.close();
@@ -402,7 +404,7 @@ describe('OpenCode server process', () => {
 
     const startOpenCodeServer = await getStartOpenCodeServer();
     const startPromise = startOpenCodeServer(startOptions());
-    testChild.stdout.emit('data', 'opencode server listening on http://127.0.0.1:62000\n');
+    testChild.stdout.emit('data', 'server listening on http://127.0.0.1:62000\n');
     const server = await startPromise;
     const closePromise = server.close();
 
@@ -465,7 +467,7 @@ describe('OpenCode server process', () => {
 
         const startOpenCodeServer = await getStartOpenCodeServer();
         const startPromise = startOpenCodeServer(startOptions());
-        testChild.stdout.emit('data', 'opencode server listening on http://127.0.0.1:62000\n');
+        testChild.stdout.emit('data', 'server listening on http://127.0.0.1:62000\n');
         const server = await startPromise;
         const exitListenerCountBeforeClose = testChild.child.listenerCount('exit');
         const closePromise = server.close();
@@ -537,7 +539,7 @@ describe('OpenCode server process', () => {
 
       const startOpenCodeServer = await getStartOpenCodeServer();
       const startPromise = startOpenCodeServer(startOptions());
-      testChild.stdout.emit('data', 'opencode server listening on http://127.0.0.1:62000\n');
+      testChild.stdout.emit('data', 'server listening on http://127.0.0.1:62000\n');
       const server = await startPromise;
       const closePromise = server.close();
 

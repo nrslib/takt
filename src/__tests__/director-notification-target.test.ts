@@ -1,5 +1,6 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-import { resolveDirectorNotificationSubject, directorNotificationTargetSchema } from '../features/director/notificationTarget.js';
+import { DirectorNotificationTargetSchema } from '../infra/daemon/notifications.js';
+import { resolveDirectorNotificationSubject } from '../features/director/notificationTarget.js';
 import { goalRecord } from './helpers/goal-fixtures.js';
 import type { Goal } from '../infra/goals/schema.js';
 
@@ -36,6 +37,7 @@ it('distinguishes repositories and pending inquiry identities', async () => {
   expect((await resolveDirectorNotificationSubject('/config', { ...target, cwd: '/other' })).key).not.toBe(first.key);
   const inquiry = await resolveDirectorNotificationSubject('/config', { ...target, inquiryId: question.id });
   expect(inquiry.key).not.toBe(first.key);
+  expect(inquiry.target).toEqual({ ...target, inquiryId: question.id });
   expect(JSON.parse(inquiry.state)).toEqual(question);
   expect(await resolveDirectorNotificationSubject('/config', { managerId: target.managerId, inquiryId: question.id })).toMatchObject({ state: inquiry.state });
   expect(doubles.inquiry).toHaveBeenCalledWith(question.id);
@@ -77,8 +79,8 @@ it.each(['manager', 'goal', 'inquiry'] as const)('propagates %s read failure ins
 });
 
 it('validates identifiers and requires an absolute repository or a standalone inquiry', () => {
-  expect(directorNotificationTargetSchema.safeParse(target).success).toBe(true);
+  expect(DirectorNotificationTargetSchema.safeParse(target).success).toBe(true);
   for (const input of [{ ...target, cwd: 'relative' }, { ...target, goalId: 'unknown' }, { managerId: target.managerId }, { ...target, state: 'invented' }]) {
-    expect(directorNotificationTargetSchema.safeParse(input).success).toBe(false);
+    expect(DirectorNotificationTargetSchema.safeParse(input).success).toBe(false);
   }
 });

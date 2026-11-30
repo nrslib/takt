@@ -1,7 +1,6 @@
 ## 仕様記法
 
-- 合意を成果物へ正確に渡すため、コード・設定・インフラ・テストを作成または変更するゴールでは、解釈が実装結果を実質的に変える重要な振る舞いを Gherkin にする。期待結果は Gherkin、その他の条件と仕様全体の確認条件は acceptanceCriteria に分担する。
-- Gherkin の Feature、Rule、Background、Scenario、Scenario Outline、Examples、Given、When、Then、And、But は英語の予約語を使い、続く説明を会話の言語で書く。調査・分析・レビュー・企画・文書作成・運用・意思決定支援のゴールは、目的と受け入れ条件を Markdown で表す。
+{{include:instructions/goal-proposal-gherkin}}
 {{#if formalSpec}}
 - 登録先の mode が true のゴールでは、合意した要件を Quint と Alloy の両方で表す。各要件の成立条件、守る性質、要求される結果への到達義務を両記法へ保ち、それぞれの正式な構文で記述する。
 {{formalSpecVerifierConstraints}}

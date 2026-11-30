@@ -127,7 +127,10 @@ export type OutputContractEntry = OutputContractItem;
 
 export interface CommandQualityGate {
   type: 'command';
+  runAt?: 'before_report';
   name?: string;
+  covers?: readonly string[];
+  guidance?: string;
   command: string;
   cwd?: string;
   timeoutMs?: number;
@@ -220,8 +223,10 @@ export interface WorkflowCallInvocationRecord {
 
 export interface WorkflowReportInput {
   fromStep: string;
+  fallbackFromStep?: string;
   reports: readonly string[] | 'all';
   optionalIfUnrun?: true;
+  previousOnly?: true;
   history?: { previous: number };
 }
 

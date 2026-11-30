@@ -13,6 +13,12 @@ import { getGlobalTracedSchema, getProjectTracedSchema } from '../infra/config/t
 import type { StepProviderOptions } from '../core/models/workflow-provider-options.js';
 
 describe('provider option schema', () => {
+  it('accepts a list of OpenCode read-only external directories', () => {
+    expect(StepProviderOptionsObjectSchema.parse({ opencode: { readonly_directories: ['/refs/api'] } })).toEqual({
+      opencode: { readonly_directories: ['/refs/api'] },
+    });
+  });
+
   it.each([true, false])('accepts an explicit Codex boolean value: %s', (fastMode) => {
     expect(StepProviderOptionsObjectSchema.parse({ codex: { fast_mode: fastMode } })).toEqual({
       codex: { fast_mode: fastMode },
@@ -118,6 +124,11 @@ describe('merge config origin tracking', () => {
 });
 
 describe('denormalizeProviderOptions', () => {
+  it('round-trips OpenCode read-only external directories', () => {
+    const raw = { opencode: { readonly_directories: ['/refs/api'] } };
+    expect(denormalizeProviderOptions(normalizeProviderOptions(raw))).toEqual(raw);
+  });
+
   it('should convert camelCase provider options into persisted snake_case format', () => {
     const result = denormalizeProviderOptions({
       codex: { networkAccess: true },
@@ -271,6 +282,25 @@ describe('denormalizeProviderOptions', () => {
 
     expect(normalizedProviderOptions).toEqual({
       codex: { configProfile: 'automation-review' },
+    });
+    expect(denormalizeProviderOptions(normalizedProviderOptions)).toEqual(rawProviderOptions);
+  });
+
+  it('should round-trip Codex readonly permission base', () => {
+    const rawProviderOptions = {
+      codex: {
+        permission_control: 'codex' as const,
+        readonly_permission_base: 'takt-review-p2',
+      },
+    };
+
+    const normalizedProviderOptions = normalizeProviderOptions(rawProviderOptions);
+
+    expect(normalizedProviderOptions).toEqual({
+      codex: {
+        permissionControl: 'codex',
+        readonlyPermissionBase: 'takt-review-p2',
+      },
     });
     expect(denormalizeProviderOptions(normalizedProviderOptions)).toEqual(rawProviderOptions);
   });
@@ -615,6 +645,30 @@ describe('buildRawTaktProvidersOrThrow', () => {
     });
   });
 
+  it('should round-trip Codex readonly permission base through selector provider options', () => {
+    const normalized = normalizeTaktSelectorProvider({
+      provider: 'codex',
+      provider_options: {
+        codex: { permission_control: 'codex', readonly_permission_base: 'takt-review-p2' },
+      },
+    });
+
+    expect(normalized).toEqual({
+      provider: 'codex',
+      providerOptions: {
+        codex: { permissionControl: 'codex', readonlyPermissionBase: 'takt-review-p2' },
+      },
+    });
+    expect(buildRawTaktProvidersOrThrow({ selector: normalized })).toEqual({
+      selector: {
+        provider: 'codex',
+        provider_options: {
+          codex: { permission_control: 'codex', readonly_permission_base: 'takt-review-p2' },
+        },
+      },
+    });
+  });
+
   it('should round-trip Pi thinking level through selector provider options', () => {
     const normalized = normalizeTaktSelectorProvider({
       provider: 'pi',
@@ -684,6 +738,26 @@ describe('buildRawTaktProvidersOrThrow', () => {
         },
       },
     });
+  });
+
+  it('should round-trip OpenCode readonlyDirectories through the strict normalized selector schema', () => {
+    const directories = ['/refs/api'];
+
+    expect(buildRawTaktProvidersOrThrow({
+      selector: {
+        provider: 'opencode',
+        providerOptions: { opencode: { readonlyDirectories: directories } },
+      },
+    })).toEqual({
+      selector: {
+        provider: 'opencode',
+        provider_options: { opencode: { readonly_directories: directories } },
+      },
+    });
+    expect(() => NormalizedTaktSelectorProviderEntrySchema.parse({
+      provider: 'opencode',
+      providerOptions: { opencode: { readonlyDirectories: [''] } },
+    })).toThrow();
   });
 
   it.each([true, false])('should preserve Codex fastMode=%s through the strict normalized selector schema', (fastMode) => {

@@ -1,6 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { utimes } from 'node:fs/promises';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -10,6 +11,8 @@ import { invalidateGlobalConfigCache, loadGlobalConfig, saveGlobalConfig } from 
 import { invalidateAllResolvedConfigCache } from '../infra/config/resolveConfigValue.js';
 import { registerProject } from '../infra/config/global/projectRegistry.js';
 import { createWorkspace } from '../infra/config/global/workspaceRegistry.js';
+import { FileEventStore } from '../infra/daemon/eventStore.js';
+import { DaemonNotifications, managerResultNotificationId } from '../infra/daemon/notifications.js';
 import { conversationId } from '../infra/conversations/identity.js';
 import { createInquiry } from '../infra/goals/inquiry.js';
 import { StandaloneInquiryStore } from '../infra/goals/standalone-inquiries.js';
@@ -23,9 +26,11 @@ import { createDaemonConversationRuntime } from '../features/director/conversati
 import { createDirectorConversationPlan } from '../features/director/conversationPlan.js';
 import { resolveAssistantProviderModel } from '../features/interactive/assistantConfig.js';
 import { resolveNonWorkflowProviderOptions } from '../infra/config/index.js';
-import { createDirectorMcpServer, DIRECTOR_MCP_SERVER_NAME, DIRECTOR_TOOL_NAMES, DIRECTOR_TOOL_ALLOWLIST } from '../features/director/mcp.js';
+import { createDirectorMcpServer, DIRECTOR_MCP_SERVER_NAME, DIRECTOR_TOOL_NAMES, DIRECTOR_TOOL_ALLOWLIST, type DirectorStateActions } from '../features/director/mcp.js';
 import { listDirectorManagers } from '../features/director/managers.js';
 import { createDirectorManagerPort } from '../features/director/managerPort.js';
+import { changeDirectorGoalQuestionRoute } from '../features/director/goalQuestions.js';
+import type { AcceptedEvent } from '../core/daemon/events.js';
 import { ConversationIpcClient } from '../features/manager/conversationIpcClient.js';
 import { startLocalMcpConnection } from '../features/mcp/localConnection.js';
 import { startManagerMcpConnection } from '../features/manager/managerMcpConnection.js';
@@ -64,14 +69,15 @@ import type { RunMeta } from '../core/workflow/run/run-meta.js';
 import { packageVersion } from '../shared/package-info.js';
 import * as privateFiles from '../shared/utils/private-file.js';
 
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 vi.mock('../infra/task/repositoryDirectory.js', async (original) => ({
   ...await original<typeof import('../infra/task/repositoryDirectory.js')>(), resolveGitRepositoryDirectory: async (value: string) => value,
 }));
 vi.mock('../infra/task/runner.js', () => ({ TaskRunner: class { listTaskStateItems() { return []; } } }));
 vi.mock('../features/daemon/lifecycle.js', () => ({ ensureDaemon: vi.fn(async () => {}) }));
 
-const actions = { tellManager: vi.fn(async () => ({ kind: 'accepted' })), notifyHuman: vi.fn(async (message: string) => ({ id: randomUUID(), message })) };
+const actions = { setQuestionRoute: vi.fn(async () => ({})), authorizeAddManager: vi.fn<() => void>(), addManager: vi.fn(async () => ({ managerId: `manager-${'a'.repeat(64)}` })),
+  fireManager: vi.fn(async (managerId: string) => ({ managerId })),
+  tellManager: vi.fn(async () => ({ kind: 'accepted' })), notifyHuman: vi.fn(async (message: string) => ({ id: randomUUID(), message })) };
 let directory: string;
 const cleanups: Array<() => Promise<unknown>> = [];
 beforeEach(() => {
@@ -88,12 +94,11 @@ function decoded(result: Awaited<ReturnType<Client['callTool']>>): Record<string
   const content = result.content as Array<{ type: string; text?: string }>;
   return JSON.parse(content.find((item) => item.type === 'text')!.text!) as Record<string, unknown>;
 }
-async function connectMcp() {
-  const server = createDirectorMcpServer(directory, actions, signal());
+async function connectMcp(stateActions: DirectorStateActions = actions) {
+  const connection = await startLocalMcpConnection((_request, _connection, resources) => createDirectorMcpServer(directory, stateActions, signal(), resources));
   const client = new Client({ name: 'director-test', version: '1' });
-  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-  await server.connect(serverTransport); await client.connect(clientTransport);
-  cleanups.push(async () => { await client.close(); await server.close(); });
+  await client.connect(new StreamableHTTPClientTransport(new URL(connection.config.url), { requestInit: { headers: connection.config.headers } }));
+  cleanups.push(async () => { await client.close(); await connection.dispose(); });
   return { client };
 }
 async function seedManager(name: string) {
@@ -102,6 +107,104 @@ async function seedManager(name: string) {
   await registerProject({ globalConfigDirectory: directory, projectDirectory: repository, command: 'manager', managerUsed: true });
   return repository;
 }
+
+function humanRouteEvent(): AcceptedEvent {
+  return { eventId: randomUUID(), requestId: randomUUID(), conversationId: conversationId({ kind: 'daemon' }),
+    source: 'tui', occurredAt: new Date().toISOString(), operationId: randomUUID(), acceptedSequence: 1, lane: 'human',
+    event: { kind: 'human_command', command: { kind: 'message', text: 'Please change the question route' },
+      speaker: { namespace: 'tui-user', id: 'human' } } };
+}
+
+it('changes the question route only in a real human turn and preserves existing questions and answers across both changes', async () => {
+  const repository = await seedManager('routing');
+  const saved = saveGoal(repository, 'created', 'active');
+  const managerId = conversationId({ kind: 'repository', repositoryDirectory: repository });
+  const pending = saved.questions[0]!;
+  const permission = createInquiry({ body: 'Permission?', questionType: 'permission' });
+  const history = { ...createInquiry({ body: 'Previous?' }), status: 'answered' as const,
+    answer: { text: 'Earlier', source: 'tui' as const, answeredBy: 'human' as const, answeredAt: new Date().toISOString() } };
+  await new GoalStore(repository).update(saved.id, goal => ({ ...goal, questions: [pending, permission, history] }));
+  const target = { managerId, cwd: repository, goalId: saved.id };
+  let event = humanRouteEvent();
+  const setQuestionRoute = vi.fn<DirectorStateActions['setQuestionRoute']>(
+    async (value, route, origin) => changeDirectorGoalQuestionRoute(directory, value, route, origin, event, signal()));
+  const { client } = await connectMcp({ ...actions, setQuestionRoute });
+  const change = (questionRoute: 'human' | 'director', origin = 'human') => client.callTool({ name: 'takt_set_goal_question_route',
+    arguments: { ...target, questionRoute, origin } });
+  expect((await change('director')).isError).toBeUndefined();
+  expect(await new GoalStore(repository).get(saved.id)).toMatchObject({ creationOrigin: 'manager', questionRoute: 'director',
+    questions: [{ id: pending.id, recipient: 'director' }, { id: permission.id, recipient: 'human' }, history] });
+  expect((await change('human')).isError).toBeUndefined();
+  expect((await new GoalStore(repository).get(saved.id)).questions).toEqual([pending, permission, history]);
+  const before = await new GoalStore(repository).get(saved.id);
+  expect((await change('director', 'director')).isError).toBe(true);
+  event = { ...event, source: 'watcher', event: { kind: 'patrol', goalIds: [saved.id] } };
+  expect((await change('director')).isError).toBe(true);
+  event = { ...humanRouteEvent(), event: { kind: 'human_command', command: { kind: 'message', text: 'Fake human' },
+    speaker: { namespace: 'agent', id: 'director' } } };
+  expect((await change('director')).isError).toBe(true);
+  expect(await new GoalStore(repository).get(saved.id)).toEqual(before);
+});
+
+it('answers only director inquiries through the dedicated tools and hands an unsure question to the human', async () => {
+  const repository = await seedManager('answers');
+  const saved = saveGoal(repository, 'created', 'active');
+  const managerId = conversationId({ kind: 'repository', repositoryDirectory: repository });
+  const direct = createInquiry({ body: 'Use an array?', recipient: 'director' });
+  const unclear = createInquiry({ body: 'Unclear requirement', recipient: 'director' });
+  await new GoalStore(repository).update(saved.id, goal => ({ ...goal, creationOrigin: 'director', questionRoute: 'director',
+    questions: [direct, unclear, ...saved.questions] }));
+  const { client } = await connectMcp();
+  const target = { managerId, cwd: repository, goalId: saved.id };
+  const answer = (questionId: string, extra = {}) => client.callTool({ name: 'takt_answer_goal_question',
+    arguments: { ...target, questionId, answer: { text: 'Use the existing array', ...extra } } });
+  expect((await answer(saved.questions[0]!.id)).isError).toBe(true);
+  expect((await answer(direct.id, { answeredBy: 'human' })).isError).toBe(true);
+  expect((await client.callTool({ name: 'takt_answer_goal_question', arguments: { ...target, managerId: `manager-${'0'.repeat(64)}`,
+    questionId: direct.id, answer: { text: 'Wrong owner' } } })).isError).toBe(true);
+  expect((await answer(direct.id)).isError).toBeUndefined();
+  expect((await new GoalStore(repository).get(saved.id)).questions?.[0]).toMatchObject({ status: 'answered',
+    answer: { text: 'Use the existing array', answeredBy: 'director', source: 'mcp' } });
+  expect(readManagerEvents(repository).find(({ event }) => event.kind === 'answer' && event.questionId === direct.id)).toMatchObject({
+    event: { kind: 'answer', answer: { answeredBy: 'director', source: 'mcp' } } });
+  expect((await client.callTool({ name: 'takt_escalate_goal_question', arguments: { ...target, questionId: unclear.id } })).isError).toBeUndefined();
+  expect((await new GoalStore(repository).get(saved.id))).toMatchObject({ questionRoute: 'director',
+    questions: expect.arrayContaining([expect.objectContaining({ id: direct.id, status: 'answered' }),
+      expect.objectContaining({ id: unclear.id, recipient: 'human', questionType: 'unsure' })]) });
+  expect((await answer(unclear.id)).isError).toBe(true);
+  const listed = decoded(await client.callTool({ name: 'takt_list_goal_questions', arguments: { ...target, offset: 0, limit: 20 } }));
+  expect(JSON.stringify(listed)).toContain('director');
+  expect(decoded(await client.callTool({ name: 'takt_get_goal_question', arguments: { ...target, questionId: direct.id } }))).toMatchObject({
+    question: { answer: { answeredBy: 'director', source: 'mcp' } } });
+});
+it('rejects retired approval answers after a human promotes a legacy goal', async () => {
+  const repository = await seedManager('legacy-approval');
+  const saved = saveGoal(repository, 'created', 'active');
+  const approval = createInquiry({ body: 'Legacy tool approval', kind: 'approval',
+    operation: { toolName: 'Bash', args: '{}', cwd: repository } });
+  const file = join(repository, '.takt', 'goals', saved.id, 'goal.json');
+  writeFileSync(file, JSON.stringify({ ...saved, creationOrigin: undefined, questionRoute: undefined,
+    questions: [{ ...approval, questionType: undefined }] }));
+  const target = { managerId: conversationId({ kind: 'repository', repositoryDirectory: repository }), cwd: repository, goalId: saved.id };
+  const setQuestionRoute: DirectorStateActions['setQuestionRoute'] = (value, route, origin) =>
+    changeDirectorGoalQuestionRoute(directory, value, route, origin, humanRouteEvent(), signal());
+  const { client } = await connectMcp({ ...actions, setQuestionRoute });
+  expect((await client.callTool({ name: 'takt_set_goal_question_route', arguments: { ...target,
+    questionRoute: 'director', origin: 'human' } })).isError).toBeUndefined();
+  expect((await new GoalStore(repository).get(saved.id)).questions?.[0]).toMatchObject({
+    id: approval.id, recipient: 'director', kind: 'approval', questionType: 'routine', status: 'pending' });
+  const before = readFileSync(file, 'utf8');
+  const events = readManagerEvents(repository);
+  for (const answer of [{ text: 'Allow the operation' }, { report: 'completed' }, { decision: 'allow' }]) {
+    const result = await client.callTool({ name: 'takt_answer_goal_question', arguments: { ...target,
+      questionId: approval.id, answer } });
+    expect(result.isError).toBe(true);
+    expect(readFileSync(file, 'utf8')).toBe(before);
+    expect(readManagerEvents(repository)).toEqual(events);
+  }
+  expect(decoded(await client.callTool({ name: 'takt_get_goal_question', arguments: { ...target, questionId: approval.id } })))
+    .toMatchObject({ question: { kind: 'approval', status: 'pending' } });
+});
 function saveGoal(repository: string, status: 'created' | 'awaiting_merge', executionStatus: 'active' | 'paused') {
   const goal = { ...goalRecord(), status, executionStatus, questions: [createInquiry({ body: 'Choose the specification', recipient: 'human' })],
     notifications: [{ id: randomUUID(), kind: 'blocked', body: 'Human decision pending', recordedAt: new Date().toISOString() }],
@@ -115,6 +218,128 @@ function saveGoal(repository: string, status: 'created' | 'awaiting_merge', exec
   return goal;
 }
 
+
+it('exposes saved director delegations and notifications with complete text through MCP pages', async () => {
+  const directorId = conversationId({ kind: 'daemon' });
+  const cwd = join(directory, 'history-project');
+  const managerId = conversationId({ kind: 'repository', repositoryDirectory: cwd });
+  const events = new FileEventStore(directory);
+  const notifications = new DaemonNotifications(directory);
+  const request = 'この件を調べてください。📌\n'.repeat(350);
+  const reply = '確認済みの事項と根拠 📝 "\u0000"\n'.repeat(550);
+  const delegated = {
+    ...humanRouteEvent(), conversationId: managerId, source: 'director', lane: 'other',
+    event: { kind: 'director_message', directorConversationId: directorId, text: request, origin: 'human' },
+  } satisfies AcceptedEvent;
+  const otherManager = conversationId({ kind: 'repository', repositoryDirectory: join(directory, 'other-history-project') });
+  const later: AcceptedEvent = {
+    ...delegated, eventId: randomUUID(), requestId: randomUUID(), operationId: randomUUID(),
+    acceptedSequence: 2, conversationId: otherManager, event: { ...delegated.event, text: 'Another request' },
+  };
+  await events.accept(delegated);
+  await events.accept(later);
+  for (const [entry, message] of [[later, 'Earlier manager reply'], [delegated, reply]] as const) {
+    const turn = { operationId: entry.operationId, conversationId: entry.conversationId, generation: 1 };
+    const outcome = { ...turn, event: entry, outcome: { kind: 'completed' as const, result: { kind: 'reply' as const, message } } };
+    await events.markStarted(entry.eventId, turn);
+    await events.saveResult(entry.eventId, outcome);
+    await events.markSettled(entry.eventId, outcome);
+    const id = managerResultNotificationId(entry.operationId);
+    await notifications.save({ id, message }, signal());
+    const savedAt = new Date(Date.UTC(2026, 10, 3, 0, 0, entry === later ? 0 : 1));
+    const key = createHash('sha256').update(id).digest('hex');
+    await utimes(join(directory, 'director-notifications', `${key}.json`), savedAt, savedAt);
+  }
+
+  const goalId = randomUUID();
+  const questionId = randomUUID();
+  const observed: AcceptedEvent = {
+    ...humanRouteEvent(), acceptedSequence: 3, source: 'watcher', lane: 'other',
+    event: { kind: 'watch_observation', observation: { kind: 'director_state_changed', managerConversationId: managerId,
+      repositoryDirectory: cwd, goalId, state: JSON.stringify({ pendingQuestions: [{ id: questionId }] }),
+      observedAt: '2026-11-03T00:00:00Z', targetId: goalId, generation: 'change' } },
+  };
+  await events.accept(observed);
+  const resultId = managerResultNotificationId(delegated.operationId);
+  const earlierResultId = managerResultNotificationId(later.operationId);
+  const oldNotice = { id: randomUUID(), message: 'Past notification', turnOperationId: observed.operationId, subject: { key: 'legacy-hash', state: '{}' } };
+  const newNotice = { id: randomUUID(), message: 'Past question', subject: { key: 'target-hash', state: '{}', target: { managerId, inquiryId: questionId } } };
+  const unrelated = { id: randomUUID(), message: 'Unrelated workspace notice', conversationId: managerId };
+  for (const notice of [oldNotice, newNotice, unrelated]) {
+    await notifications.save(notice, signal());
+  }
+
+  const workspaceOperationId = randomUUID();
+  const workspaceResultId = managerResultNotificationId(workspaceOperationId);
+  const workspaceManager = conversationId({ kind: 'workspace', workspaceId: randomUUID() });
+  const workspaceReply = `${workspaceManager} (${workspaceOperationId}): ${'問い合わせへの回答を受け取りました。\n'.repeat(350)}`;
+  const legacyKey = createHash('sha256').update(workspaceResultId).digest('hex');
+  const legacyPath = join(directory, 'director-notifications', `${legacyKey}.json`);
+  writeFileSync(legacyPath, JSON.stringify({
+    id: workspaceResultId, message: workspaceReply, clearOperationId: null,
+  }), { mode: 0o600 });
+  const workspaceSavedAt = new Date(Date.UTC(2026, 10, 3, 0, 0, 2));
+  await utimes(legacyPath, workspaceSavedAt, workspaceSavedAt);
+
+  const { client } = await connectMcp();
+  const getName = 'takt_get_director_history';
+  const tools = (await client.listTools()).tools;
+  expect(tools.find(({ name }) => name === getName)?.inputSchema).toMatchObject({
+    type: 'object', properties: { kind: { enum: ['delegation', 'notification'] }, id: { type: 'string' } },
+  });
+  const call = async (name: string, args: Record<string, unknown>) => {
+    const result = await client.callTool({ name, arguments: args });
+    expect(result.isError).not.toBe(true);
+    expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThanOrEqual(64 * 1024);
+    return decoded(result);
+  };
+  const listName = 'takt_list_director_history';
+  expect(await call(listName, { kind: 'delegations', managerId })).toMatchObject({
+    totalCount: 1, delegations: [{ operationId: delegated.operationId, requestBytes: Buffer.byteLength(request), replyBytes: Buffer.byteLength(reply) }],
+  });
+  expect(await call(listName, { kind: 'delegations' })).toMatchObject({
+    delegations: [{ operationId: delegated.operationId }, { operationId: later.operationId }],
+  });
+  expect(await call(listName, { kind: 'notifications', managerResultsOnly: true })).toMatchObject({
+    totalCount: 3,
+    notifications: [
+      { id: workspaceResultId, managerResultOperationId: workspaceOperationId },
+      { id: resultId, managerResultOperationId: delegated.operationId },
+      { id: earlierResultId, managerResultOperationId: later.operationId },
+    ],
+  });
+  const first = await call(listName, { kind: 'notifications', limit: 1 });
+  const rest = await call(listName, { kind: 'notifications', offset: first.nextOffset });
+  expect(first).toMatchObject({ totalCount: 5, nextOffset: 1 });
+  expect(rest).toMatchObject({ totalCount: 5, nextOffset: null });
+  expect([...(first.notifications as Array<{ id: string }>), ...(rest.notifications as Array<{ id: string }>)]
+    .map(({ id }) => id).sort()).toEqual([workspaceResultId, resultId, earlierResultId, oldNotice.id, newNotice.id].sort());
+  for (const [args, expected] of [
+    [{ kind: 'delegation', id: delegated.operationId, field: 'request' }, request],
+    [{ kind: 'delegation', id: delegated.operationId, field: 'reply' }, reply],
+    [{ kind: 'notification', id: resultId }, reply],
+    [{ kind: 'notification', id: workspaceResultId }, workspaceReply],
+  ] as const) {
+    let offset: number | null = 0;
+    let content = '';
+    do {
+      const result = await call(getName, { ...args, offset });
+      const page = result.page as { content: string; nextOffset: number | null };
+      content += page.content;
+      offset = page.nextOffset;
+    } while (offset !== null);
+    expect(content).toBe(expected);
+  }
+  expect(await call(getName, { kind: 'notification', id: oldNotice.id })).toMatchObject({
+    target: { managerId, cwd, goalId }, targetSource: 'watch_observation', observedPendingQuestionIds: [questionId], page: { content: oldNotice.message },
+  });
+  expect(await call(getName, { kind: 'notification', id: newNotice.id })).toMatchObject({
+    target: newNotice.subject.target, targetSource: 'notification', observedPendingQuestionIds: [], page: { content: newNotice.message },
+  });
+  expect((await client.callTool({ name: getName, arguments: { kind: 'notification', id: unrelated.id } })).isError).toBe(true);
+  expect((await client.callTool({ name: getName, arguments: { kind: 'delegation', id: observed.operationId } })).isError).toBe(true);
+  expect((await client.callTool({ name: getName, arguments: { kind: 'delegation', id: workspaceOperationId } })).isError).toBe(true);
+});
 
 it('lists all repository and workspace managers and reuses the existing paged goal and inquiry readers', async () => {
   const a = await seedManager('repository-a');
@@ -210,6 +435,35 @@ it('filters an assigned manager repository goal list by state', async () => {
   expect(await list({ state: 'open' })).toEqual({ ids: [open.id], totalCount: 1, nextOffset: null });
   expect(await list({ state: 'finished', limit: 1 })).toEqual({ ids: [completed.id], totalCount: 2, nextOffset: 1 });
   expect(await list({ state: 'finished', limit: 1, offset: 1 })).toEqual({ ids: [aborted.id], totalCount: 2, nextOffset: null });
+});
+
+it('reads human answered history through director tools with question paging and answer text continuation', async () => {
+  const repository = await seedManager('human-answer-history');
+  const managerId = conversationId({ kind: 'repository', repositoryDirectory: repository });
+  const goal = saveGoal(repository, 'created', 'active');
+  const questionId = goal.questions[0]!.id;
+  const answerText = '日本語の回答'.repeat(20);
+  const file = join(repository, '.takt', 'goals', goal.id, 'goal.json');
+  const saved = JSON.stringify({ ...goal, questions: [{ ...goal.questions[0], status: 'answered',
+    answer: { answeredBy: 'human' as const, text: answerText, source: 'mcp', answeredAt: '2026-11-18T00:00:00.000Z' } }] });
+  writeFileSync(file, saved);
+  const { client } = await connectMcp();
+  const args = { managerId, cwd: repository, goalId: goal.id };
+
+  const history = await client.callTool({ name: 'takt_get_goal', arguments: { ...args, path: 'questions', limit: 1 } });
+  expect(history.isError).toBeUndefined();
+  expect(decoded(history)).toMatchObject({ totalCount: 1, items: [{ id: questionId, status: 'answered',
+    answer: { text: answerText, source: 'mcp', answeredBy: 'human' } }] });
+  const detail = await client.callTool({ name: 'takt_get_goal', arguments: { ...args, path: 'questions.answer', recordId: questionId } });
+  expect(detail.isError).toBeUndefined();
+  expect(decoded(detail)).toMatchObject({ value: { source: 'mcp', answeredBy: 'human', text: answerText } });
+  const textArgs = { ...args, path: 'questions.answer.text', recordId: questionId, maxBytes: 9 };
+  const first = decoded(await client.callTool({ name: 'takt_get_goal', arguments: textArgs }));
+  expect(first).toMatchObject({ content: '日本語', nextOffset: 9, truncated: true });
+  expect(decoded(await client.callTool({ name: 'takt_get_goal', arguments: { ...textArgs, textOffset: first.nextOffset } })))
+    .toMatchObject({ content: 'の回答', offset: 9 });
+  expect((await client.callTool({ name: 'takt_get_goal', arguments: { ...args, cwd: join(directory, 'unassigned'), path: 'questions' } })).isError).toBe(true);
+  expect(readFileSync(file, 'utf8')).toBe(saved);
 });
 
 it('uses global assistant settings and runtime profiles and rejects providers without strict tool support', () => {

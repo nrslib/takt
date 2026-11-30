@@ -1,9 +1,19 @@
 import type { ConfigEntry } from '@opencode/client';
-import type { Config as V1Config } from '@opencode-ai/sdk/v2/types';
 import { loadTemplate } from '../../shared/prompts/index.js';
 import { buildOpenCodeV2ExternalDirectoryRules } from './external-directories.js';
+import { parseProviderModel } from '../../shared/utils/providerModel.js';
 
 type V2Config = Extract<ConfigEntry, { type: 'document' }>['info'];
+
+type McpServerConfig = { enabled?: boolean; timeout?: number } & (
+  | { type: 'local'; command: string[]; environment?: Record<string, string> }
+  | {
+    type: 'remote';
+    url: string;
+    headers?: Record<string, string>;
+    oauth?: false | { clientId?: string; clientSecret?: string; scope?: string; callbackPort?: number; redirectUri?: string };
+  }
+);
 
 export function buildV2ServerConfig(
   model: string | undefined,
@@ -12,9 +22,24 @@ export function buildV2ServerConfig(
   mcp: Record<string, unknown> | undefined,
   skillsEnabled = false,
   externalDirectoryAllowlist?: readonly string[],
+  contextWindow?: number,
+  workspaceAccess?: import('../providers/types.js').OpenCodeWorkspaceAccess,
+  readonlyDirectories?: readonly string[],
 ): V2Config {
+  const contextModel = model !== undefined && contextWindow !== undefined
+    ? parseProviderModel(model, 'OpenCode model')
+    : undefined;
+  const providers: NonNullable<V2Config['providers']> = {
+    ...(apiKey === undefined ? {} : { opencode: { settings: { apiKey } } }),
+  };
+  if (contextModel !== undefined) {
+    providers[contextModel.providerID] = {
+      ...providers[contextModel.providerID],
+      models: { [contextModel.modelID]: { limit: { context: contextWindow } } },
+    };
+  }
   const servers: NonNullable<NonNullable<V2Config['mcp']>['servers']> = {};
-  for (const [name, config] of Object.entries((mcp ?? {}) as NonNullable<V1Config['mcp']>)) {
+  for (const [name, config] of Object.entries((mcp ?? {}) as Record<string, McpServerConfig>)) {
     if (!('type' in config)) throw new Error('OpenCode v2 MCP server must declare a transport');
     const common = {
       disabled: config.enabled === false, codemode: false,
@@ -37,9 +62,9 @@ export function buildV2ServerConfig(
   return {
     ...(model === undefined ? {} : { model }),
     plugins: [plugin],
-    permissions: buildOpenCodeV2ExternalDirectoryRules(externalDirectoryAllowlist),
+    permissions: buildOpenCodeV2ExternalDirectoryRules(externalDirectoryAllowlist, workspaceAccess?.directories, readonlyDirectories),
     agents: { takt: agent('opencode_agent_prompt'), 'takt-review': agent('opencode_review_agent_prompt'), 'takt-report': agent('opencode_report_agent_prompt'), 'takt-read': agent('opencode_read_agent_prompt') },
-    ...(apiKey === undefined ? {} : { providers: { opencode: { settings: { apiKey } } } }),
+    ...(Object.keys(providers).length === 0 ? {} : { providers }),
     ...(mcp === undefined ? {} : { mcp: { servers } }),
   };
 }

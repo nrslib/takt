@@ -113,7 +113,10 @@ function normalizeQualityGate(gate: RawQualityGate): QualityGate {
   }
   return {
     type: gate.type,
+    ...(gate.run_at === undefined ? {} : { runAt: gate.run_at }),
     ...(gate.name !== undefined ? { name: gate.name } : {}),
+    ...(gate.covers !== undefined ? { covers: [...gate.covers] } : {}),
+    ...(gate.guidance !== undefined ? { guidance: gate.guidance } : {}),
     command: gate.command,
     ...(gate.cwd !== undefined ? { cwd: gate.cwd } : {}),
     ...(gate.timeout_ms !== undefined ? { timeoutMs: gate.timeout_ms } : {}),
@@ -130,7 +133,10 @@ function denormalizeQualityGate(gate: QualityGate): RawQualityGate {
   }
   return {
     type: gate.type,
+    ...(gate.runAt === undefined ? {} : { run_at: gate.runAt }),
     ...(gate.name !== undefined ? { name: gate.name } : {}),
+    ...(gate.covers !== undefined ? { covers: [...gate.covers] } : {}),
+    ...(gate.guidance !== undefined ? { guidance: gate.guidance } : {}),
     command: gate.command,
     ...(gate.cwd !== undefined ? { cwd: gate.cwd } : {}),
     ...(gate.timeoutMs !== undefined ? { timeout_ms: gate.timeoutMs } : {}),
@@ -752,6 +758,7 @@ export function denormalizeProviderOptions(
     || providerOptions.codex?.networkAccess !== undefined
     || providerOptions.codex?.permissionControl !== undefined
     || providerOptions.codex?.configProfile !== undefined
+    || providerOptions.codex?.readonlyPermissionBase !== undefined
     || providerOptions.codex?.reasoningEffort !== undefined
     || providerOptions.codex?.fastMode !== undefined
     || providerOptions.codex?.guards?.callTimeoutMs !== undefined
@@ -770,6 +777,9 @@ export function denormalizeProviderOptions(
         : {}),
       ...(providerOptions.codex.configProfile !== undefined
         ? { config_profile: providerOptions.codex.configProfile }
+        : {}),
+      ...(providerOptions.codex.readonlyPermissionBase !== undefined
+        ? { readonly_permission_base: providerOptions.codex.readonlyPermissionBase }
         : {}),
       ...(providerOptions.codex.reasoningEffort !== undefined
         ? { reasoning_effort: providerOptions.codex.reasoningEffort }
@@ -796,6 +806,7 @@ export function denormalizeProviderOptions(
     || providerOptions.opencode?.skills?.enabled !== undefined
     || providerOptions.opencode?.variant !== undefined
     || providerOptions.opencode?.allowedTools !== undefined
+    || providerOptions.opencode?.readonlyDirectories !== undefined
     || providerOptions.opencode?.guards !== undefined
   ) {
     raw.opencode = {
@@ -810,6 +821,9 @@ export function denormalizeProviderOptions(
         : {}),
       ...(providerOptions.opencode.allowedTools !== undefined
         ? { allowed_tools: providerOptions.opencode.allowedTools }
+        : {}),
+      ...(providerOptions.opencode.readonlyDirectories !== undefined
+        ? { readonly_directories: providerOptions.opencode.readonlyDirectories }
         : {}),
       ...(providerOptions.opencode.guards !== undefined
         ? {

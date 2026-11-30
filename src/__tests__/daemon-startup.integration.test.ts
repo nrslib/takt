@@ -15,7 +15,7 @@ import { createTuiConversationPort } from '../features/manager/tuiConversationPo
 import { Client } from './helpers/conversation-ipc-client.js';
 import { ControlledTurnRunner } from './helpers/controlledDaemon.js';
 import { deferred } from './helpers/daemon-turn.js';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { registerProject } from '../infra/config/global/projectRegistry.js';
 import { FileDaemonWatchSource } from '../features/daemon/watchSource.js';
@@ -23,7 +23,14 @@ import { readWatchTasks } from '../features/daemon/watchers/state.js';
 
 const doubles = vi.hoisted(() => ({ spawn: vi.fn() }));
 vi.mock('node:net', async (original) => ({ ...await original<typeof import('node:net')>() }));
-vi.mock('node:child_process', async (original) => ({ ...await original<typeof import('node:child_process')>(), spawn: doubles.spawn }));
+vi.mock('node:child_process', async (original) => {
+  const actual = await original<typeof import('node:child_process')>();
+  return { ...actual, spawn: (...args: Parameters<typeof actual.spawn>) => {
+    if (args[1]?.[0] === lifecycle.daemonEntryPath()) return doubles.spawn(...args);
+    return actual.spawn(...args);
+  } };
+});
+const startLoop = watchLoop.startWatchLoop;
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
   try { for (const close of cleanups.splice(0).reverse()) await close(); }
@@ -35,7 +42,6 @@ async function fixture(existing = true) {
   vi.spyOn(Date, 'now').mockImplementation(() => now);
   vi.spyOn(daemonProcess, 'readProcessOwner').mockImplementation(async (pid) => ({ pid, startTime: 'fixture' }));
   vi.spyOn(owners, 'isDaemonOwnerRunning').mockResolvedValue(true);
-  const startLoop = watchLoop.startWatchLoop;
   let checkIdle!: () => Promise<void>;
   vi.spyOn(watchLoop, 'startWatchLoop').mockImplementation((interval, check, onError) => {
     if (interval !== 500) return startLoop(interval, check, onError);
@@ -155,6 +161,53 @@ it('preserves idle shutdown after an ordinary ensure without retaining an attach
   await lifecycle.ensureDaemon();
   await vi.waitFor(async () => { await f.idleAfter(500); expect(f.runner.closed).toBe(true); });
   await f.stopWhenIdle();
+});
+
+it('starts when a registered project reuses a workflow quality gate through a YAML alias', async () => {
+  const directory = getGlobalConfigDir();
+  const repository = join(directory, 'repository');
+  await mkdir(join(repository, '.takt'), { recursive: true });
+  await writeFile(join(repository, '.takt', 'config.yaml'), `workflow_overrides:
+  steps:
+    implement:
+      quality_gates:
+        - &build
+          type: command
+          run_at: before_report
+          command: npm run build
+    fix:
+      quality_gates:
+        - *build
+`);
+  await registerProject({ globalConfigDirectory: directory, projectDirectory: repository, command: 'manager', managerUsed: true });
+
+  const f = await fixture(false);
+  const socket = await lifecycle.ensureDaemon({ retainConnection: true });
+  cleanups.push(async () => { socket.destroy(); });
+  expect(await readDaemonIpcState(f.directory)).toBeDefined();
+});
+
+it.each(['global', 'project'] as const)('starts and completes a manager conversation read with a %s configuration symlink', async (scope) => {
+  const directory = getGlobalConfigDir();
+  const repository = join(directory, 'repository');
+  const projectConfigDirectory = join(repository, '.takt');
+  await mkdir(projectConfigDirectory, { recursive: true });
+  await registerProject({ globalConfigDirectory: directory, projectDirectory: repository, command: 'manager', managerUsed: true });
+  const target = join(directory, 'dotfiles-config.yaml');
+  await writeFile(target, 'language: ja\nmanager:\n  auto_run: false\n');
+  await symlink(target, join(scope === 'global' ? directory : projectConfigDirectory, 'config.yaml'), 'file');
+
+  const f = await fixture(false);
+  const client = new ConversationIpcClient({ kind: 'repository', repositoryDirectory: repository }, undefined, {
+    port: createTuiConversationPort(f.directory, { async deliver() { return { kind: 'delivered' }; } }), reconnect: false,
+  });
+  cleanups.push(async () => { client.close(); });
+
+  await client.connect();
+  await vi.waitFor(() => expect(client.getSnapshot().readStatus).toBe('complete'));
+  expect(client.getSnapshot().state?.assignment).toEqual({ kind: 'repository', repositoryDirectory: repository });
+  expect(await readDaemonIpcState(f.directory)).toBeDefined();
+  expect(doubles.spawn).toHaveBeenCalledTimes(1);
 });
 
 it.each([true, false])('keeps saved work when the idle scan starts before saving: %s', async (scanBeforeSave) => {

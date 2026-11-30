@@ -1,3 +1,4 @@
+import type { ManagerImageAttachmentReference } from '../../shared/types/image-attachments.js';
 import type { Goal, GoalAnswerInput, GoalQuestion, ManagerGoalSummary } from '../../infra/goals/schema.js';
 import type { InquiryOwner } from '../../infra/goals/standalone-inquiries.js';
 import type { ConversationActor, ConversationAssignment, ConversationRecord, PortBinding } from '../../infra/conversations/schema.js';
@@ -11,7 +12,7 @@ import type { ToolActivityTurnState, ToolActivityEntry } from '../../shared/tool
 export type ConversationDisplayAssignment = ManagerAssignment | { readonly kind: 'daemon'; readonly repositoryDirectories: readonly string[] };
 
 export type ConversationCommand =
-  | { kind: 'message'; text: string; display?: boolean; requestProposal?: boolean }
+  | { kind: 'message'; text: string; display?: boolean; requestProposal?: boolean; imageAttachmentIds?: string[] }
   | { kind: 'approve_summary'; revision: number; conversationId: string; requirePending?: boolean }
   | { kind: 'dismiss_summary'; revision: number; conversationId: string }
   | { kind: 'propose_summary'; conversationId: string; repositoryDirectory?: string; summary: ManagerGoalSummary }
@@ -39,7 +40,7 @@ export type SnapshotValue =
   | { kind: 'assignment'; assignment: ConversationDisplayAssignment }
   | { kind: 'goal'; goal: Pick<Goal, 'id' | 'objective' | 'status' | 'executionStatus'> & { repositoryDirectory: string; awaitingHumanMerge: boolean } }
   | { kind: 'inquiry'; inquiry: { target: QuestionTarget; question: GoalQuestion; objective?: string } }
-  | { kind: 'display_event'; event: ManagerDisplayEvent };
+  | { kind: 'display_event'; event: ManagerDisplayEvent; directorNotificationRecordedAt?: string };
 export type SnapshotItem = SnapshotValue | { kind: 'remove'; key: string };
 export type SnapshotMode = 'initial' | 'delta';
 export interface OutputVersion { revision: number; stateSequence: number; operationId: string | null }
@@ -87,6 +88,7 @@ export interface ConversationOpen {
 export interface ConversationInput {
   open(input: ConversationOpen, delivery: ConversationDelivery, enqueueSnapshot?: (read: SnapshotRead, attachmentId: string) => void): Promise<{ attachmentId: string; read: SnapshotRead }>;
   submit(input: { attachmentId: string; requestId: string; speaker: ConversationActor; command: ConversationCommand }): Promise<Submission>;
+  prepareImage(input: { attachmentId: string; sourcePath: string }): Promise<ManagerImageAttachmentReference>;
   snapshot(attachmentId: string, options?: { enqueueSnapshot?: (read: SnapshotRead) => void }): Promise<SnapshotRead>;
   detach(attachmentId: string): void;
 }

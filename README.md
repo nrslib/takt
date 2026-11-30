@@ -126,7 +126,7 @@ The `deepseek-harness` provider uses the official TypeScript SDK and its runtime
 
 These providers require an external CLI:
 
-- `opencode` — [OpenCode](https://opencode.ai/) CLI, plus `takt install opencode` for its SDK. v2 is the default; select v1 explicitly ([migration settings](./docs/configuration.md#opencode-v1v2-selection)).
+- `opencode` — [OpenCode v2](https://opencode.ai/) CLI, plus `takt install opencode` for its SDK.
 - `claude-headless` — [Claude Code](https://claude.ai/code)
 - `claude-terminal` — [Claude Code](https://claude.ai/code) driven in an interactive terminal session (also requires [`tmux`](https://github.com/tmux/tmux))
 - `copilot` — [GitHub Copilot CLI](https://docs.github.com/en/copilot/github-copilot-in-the-cli)
@@ -301,8 +301,29 @@ See the [Builtin Catalog](./docs/builtin-catalog.md) for all workflows and perso
 | `takt workflow doctor` | Validate workflow definitions |
 | `takt workflow inspect` | Inspect a workflow's configuration and resolution sources |
 | `takt repertoire add` | Install a repertoire package from GitHub |
+| `takt daemon stop` | Stop the background daemon |
+| `takt daemon --resident` | Keep the daemon running without an open TUI |
+| `takt worker` | Run goal tasks on another machine. See the [worker pool guide](./docs/worker-pool.md) |
+| `takt caccia` | Handle CodeRabbit review threads for a PR |
+| `takt resume` | Resume the latest failed or aborted direct run |
+| `takt clear` | Clear agent conversation sessions |
+| `takt reset config` | Restore the global configuration template with a backup |
+| `takt reset categories` | Restore builtin workflow categories |
+| `takt prompt` | Preview each step's assembled prompts |
+| `takt export-cc` | Export workflows and agents as a Claude Code skill |
+| `takt export-codex` | Export workflows and agents as a Codex skill |
+| `takt catalog` | List available facets |
+| `takt workflow bundle attach` | Attach a historical workflow bundle to a legacy run |
+| `takt metrics review` | Show review quality metrics |
+| `takt purge` | Remove old analytics event files |
+| `takt telemetry status`, `takt telemetry enable`, `takt telemetry disable` | Inspect or change local routing event recording |
+| `takt repertoire remove`, `takt repertoire list` | Remove or list installed repertoire packages |
 
 Manager conversations run in the daemon, so work continues after you close the TUI. Reopen it for the same repository or workspace to continue the conversation. See [Goal Management](./docs/goal-management.md) for goal registration, conversation recovery, and interruption. Use `takt daemon stop` to stop the daemon.
+
+Manager accepts pasted images and keeps referenced images with the conversation. When manager includes a saved image path in a task's instructions, TAKT copies the image into the task's attachments for the workflow to read. Finished goals stay out of the active goal context; use `Ctrl+G` to find them and choose Delete.
+
+Set `manager.runtime_assignments` in `config.yaml` to list the runtime assignments manager may choose for each task. The names refer to `provider.assignments` in `runtime.yaml`; a task keeps its selected assignment when retried or requeued. `manager.refresh_interval_ms` or `TAKT_MANAGER_REFRESH_INTERVAL_MS` controls the TUI refresh interval. See [Goal Management](./docs/goal-management.md) and the [configuration guide](./docs/configuration.md).
 
 Manager is experimental: behavior, settings, and saved data formats may change without notice. It automatically queues and runs tasks, incurring provider API costs.
 
@@ -363,7 +384,9 @@ takt director --help
 
 The daemon owns the conversation. Close and reopen the TUI to continue it; starting from another assigned repository connects to the same conversation. Previous messages and replies are not redisplayed. Director is experimental: behavior and saved data formats may change without notice. Human and event turns call the provider and incur costs; a clock alone does not trigger a model call.
 
-Manager advances goals within its repository or workspace, submits tasks, integrates results, and requests completion. Director checks goals and unanswered inquiries across all managers, notifies the human when attention is needed, and communicates through manager conversations. Human decisions remain with the human: director only relays an explicit request to merge to the responsible manager and never performs the merge itself.
+Manager advances goals within its repository or workspace, submits tasks, integrates results, and requests completion. Director selects a manager for your request, prepares a manager at an absolute Git repository path you supply when needed, and presents a goal proposal for one human confirmation. It answers ordinary questions for delegated goals and sends questions requiring human judgment directly to you. Director only relays an explicit human request to merge to the responsible manager and never performs the merge itself.
+
+See [Using director](./docs/director.md) for manager selection, registration, Slack buttons, question routing, promotion and return, removing a manager (fire), and Slack limitations.
 
 Messages sent through `takt_tell_manager` are saved even while manager is busy. The tool returns an operation ID and manager as soon as the message is saved, without waiting for a reply; messages are processed in saved order. Replies, failures, and interruptions are saved and shown later in the director TUI with the same operation ID. Manager listing reports unreadable projects with reasons and continues with readable managers.
 
@@ -422,6 +445,8 @@ Set `provider_options.claude.permissions.import_user_read_deny: true` to also im
 Neither key is set by default, and `claude-terminal` is not affected.
 See [Claude Code read-deny rules](./docs/configuration.md#claude-read-deny-rules).
 
+Use [command quality gates](./docs/workflows.md#workflow-schema) to run completion checks before report generation.
+
 ### Dedicated provider configuration (`runtime.yaml`)
 
 You can keep provider, model, and routing settings in `~/.takt/runtime.yaml`
@@ -429,6 +454,8 @@ or `<project>/.takt/runtime.yaml`; the project settings take precedence. Use
 this to keep execution settings separate from workflow definitions. When
 switching to `runtime.yaml`, do not mix in legacy provider settings. See the
 [Configuration Guide](./docs/configuration.md) for migration steps.
+
+Codex and OpenCode profiles accept `context_window: auto`, a fixed positive integer, or `{ initial: 500000, auto_expand: true }`. Automatic selection and expansion use confirmed model limits; `auto` keeps native defaults when those limits cannot be confirmed. A fixed number keeps the capacity fixed. See [context window selection](./docs/configuration.md).
 
 Companion reviewers are disabled by default. Enable them with the top-level
 `companion.enabled: true` policy in `runtime.yaml`; global and project policies

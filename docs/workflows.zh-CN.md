@@ -86,7 +86,10 @@ steps:
       - "Review the implementation before finishing" # AI 指令
       - type: command                # 机器执行的命令 gate
         name: quality-check
+        run_at: before_report        # 在工作结束后、生成报告前执行
         command: "./.takt/quality-gates/check.sh"
+        covers: ["npm test -- fixtures.test.ts"]
+        guidance: "检查失败时查看生成的测试夹具"
         cwd: "."
         timeout_ms: 300000
 ```
@@ -183,6 +186,12 @@ steps:
 
 对象字段深合并；`parallel` 等数组整体替换。名称按调用方 `name` → fragment `name` → `uses` 最终名称解析。fragment 可以引用其他 fragment，但循环引用会失败。裸名称按项目、全局、所选语言 builtin 的 `steps/` 查找；`@owner/repo/name` 显式选择 repertoire package。最多展开 64 层、总计 512 个引用；每个 fragment 必须是可读的普通文件且不超过 1 MiB。绝对路径、遍历、符号链接逃逸、不可读文件、循环引用和未知引用都是配置错误。
 
+`type: command` 的质量门禁可设置 `run_at: before_report`，在工作阶段（Phase 1）结束后、生成报告和判定前执行。失败时，TAKT 会将退出码等诊断信息和可用的私有日志路径交给同一步骤的下一次工作。成功时，执行记录会传给报告阶段。并行步骤请在子步骤中设置。并行父步骤和 arpeggio 步骤不支持此设置。共享 `workflow_overrides.quality_gates` 中的报告前门禁只由支持此设置的代理步骤继承，包括并行子步骤。
+
+Phase 1 会告诉代理哪些完成检查由 TAKT 负责。门禁只直接执行 `command`。对于 `run_at: before_report`，可用可选的 `covers` 列出门禁已执行的命令，例如由包装脚本调用的命令。每一项必须是非空白字符串。代理仅在检查命令（`command` 或 `covers` 中的一项）及其工作目录均匹配时，才将该检查交给 TAKT。提示中的 `cwd` 相对于工作树根目录。省略时为 `.`，即根目录。如果包装脚本检查其他目录，请在 `covers` 中使用能从门禁的 `cwd` 明确定位目标的命令，例如 `npm --prefix packages/api test`。代理仍需执行其余必需的验证。仅在 `guidance` 中提及的命令不算已覆盖。工作过程中仍可按需运行有针对性的测试或复现故障。
+
+可选的 `guidance` 必须是非空白字符串。TAKT 会将其放入初始提示，并在该检查失败时随诊断信息一并提供。`covers` 和 `guidance` 中的花括号按原文保留。重复的门禁只运行一次。对于 `covers` 和 `guidance`，分别按全局配置、项目配置、workflow YAML 的顺序采用首个指定的值。`covers` 列表不会合并，显式的空列表表示没有额外覆盖的命令。
+
 ## 可用变量
 
 | 变量 | 说明 |
@@ -254,7 +263,7 @@ rules:
 
 ### `command_gates`
 
-`command_gates` 控制选中规则的 command quality gate。`required` 会在规则和 transition 解析后、应用 transition 前执行该 step 的 command gate，并且只在 gate 成功后应用 transition。`skip` 不执行 command gate，直接应用选中的 transition。省略时等同于 `required`。
+`command_gates` 控制省略 `run_at` 的命令质量门禁。`required` 在规则解析后执行门禁，并仅在通过后应用 transition。`skip` 直接应用选中的 transition。省略时等同于 `required`。设置 `run_at: before_report` 的门禁在选择规则前执行。
 
 ## Step 类型
 
@@ -337,7 +346,7 @@ TAKT 支持 Normal、Parallel、Dynamic Parallel、Arpeggio、Team Leader、Work
 
 `pool` 必须非空，且每个候选项都需要非空 `description`，说明该候选项的职责。如果仅凭职责无法确定何时选择候选项，可以用 `selection_hint` 编写选择标准。`selection_hint` 是仅允许用于 `pool` 候选项的可选字段，指定时必须是非空字符串。selector 同时参考 `description` 和 `selection_hint`。没有 `selection_hint` 的现有 YAML 仍按原有方式，仅根据 `description` 选择。在其他 step 或子 step 中设置 `selection_hint` 会导致加载错误。
 
-`fixed` 总是运行，selector 只能选择展开后的 pool step name。`replace`（默认）在新 round 替换上一轮 pool selection；`cumulative` 保留之前选中的 item。恢复运行不会恢复保存的 selection，而是针对当前 pool 再次调用 selector。
+`fixed` 总是运行，selector 只能选择展开后的 pool step name。`replace`（默认）在新 round 替换上一轮 pool selection；`cumulative` 保留之前选中的 item。在 `replace` 模式下，如果重试时仍有未解决的报告前门禁，则保留上一次选择，让相应的子步骤重新运行其门禁。恢复运行不会恢复保存的 selection，而是针对当前 pool 再次调用 selector。
 
 `all()` 和 `any()` 只聚合当前 round 的 fixed 与 selected pool item。selector 输出无效或选择未知项时，在任何 agent 启动前失败；没有 all-pool fallback。缺失/空 pool、重复展开名称、非 agent 子 step、无效 selection mode、provider 未解析、严格 structured output 无效或 fixed 加 selected 为空都会在执行前失败。Selector 输入包括任务、Report Directory 路径、目标 report 名称、相对 `HEAD` 的变更文件路径、候选项 ID 及其 `description`（职责）和 `selection_hint`（若指定，则为选择标准）、`cumulative` 的上一轮 selection 以及是否首次进入/新 round。报告引用按当前 scope、resume snapshot 和父 scope 解析；读取工具只允许 `Read`、`Glob` 和 `Grep`。
 
@@ -856,9 +865,9 @@ Reviewer 每次成功响应后，新的 completion judge 使用其解析后的 r
 
 `review_completion` 仍可作为已弃用别名使用，不能与 `completion_retry` 同时指定。Provider 和 model 不是 workflow 字段，必须由 `runtime.yaml` 的 profile/routing 提供；CLI 和环境变量覆盖仍可使用。在 workflow 中写入已移除字段会在加载时失败，并显示迁移提示。
 
-由 TAKT 管理 Codex 权限时，显式 `edit: false` 会禁止 Phase 1 写入，不受解析出的 permission mode 影响。设置 `network_access: true` 时，TAKT 传递允许网络访问的只读权限 profile；否则使用 `read-only` sandbox。使用 `permission_control: codex` 时，即使设置 `edit: false`，写入与网络权限也由 Codex 自身配置决定。team leader 的 part（通过 `part_edit` 或继承的 `edit`）、parallel 子 step 和 `workflow_call` 子 workflow 中的各 step，分别使用自身的实际 `edit` 设置。Phase 2 和以 `strict-readonly` 运行的 TAKT 内部调用（例如隔离的结构化调用）始终使用 `read-only` sandbox 并禁用网络访问，即使委托权限也不例外。通用权限解析与其他 provider 的行为保持不变。详见 [Codex 权限控制](./configuration.zh-CN.md#codex-权限控制permission_control)。
+由 TAKT 管理 Codex 权限时，显式 `edit: false` 会禁止 Phase 1 写入，不受解析出的 permission mode 影响。设置 `network_access: true` 时，TAKT 传递允许网络访问的只读权限 profile；否则使用 `read-only` sandbox。使用 `permission_control: codex` 时，即使设置 `edit: false`，写入与网络权限也由 Codex 自身配置决定。team leader 的 part（通过 `part_edit` 或继承的 `edit`）、parallel 子 step 和 `workflow_call` 子 workflow 中的各 step，分别使用自身的实际 `edit` 设置。Phase 2 和以 `strict-readonly` 运行的 TAKT 内部调用（例如隔离的结构化调用）即使委托权限也由 TAKT 管理。未设置 `readonly_permission_base` 时使用 `read-only` sandbox 并禁用网络访问；设置后使用继承基础 profile 的只读、禁用网络的权限 profile。通用权限解析与其他 provider 的行为保持不变。详见 [Codex 权限控制](./configuration.zh-CN.md#codex-权限控制permission_control)。
 
-TAKT 管理权限的 Codex 调用也会为可写 step、新 session 和恢复的 session 传递 `--ignore-rules`，防止用户或项目 execpolicy `.rules` 绕过 sandbox。委托给 Codex 的调用保留这些规则，但 Phase 2 和以 `strict-readonly` 运行的 TAKT 内部调用（例如隔离的结构化调用）始终禁用规则并禁止写入和网络访问。Phase 2 和这些内部调用选择的 `config_profile` 可与 `--ignore-rules` 同时生效。
+TAKT 管理权限的 Codex 调用也会为可写 step、新 session 和恢复的 session 传递 `--ignore-rules`，防止用户或项目 execpolicy `.rules` 绕过 sandbox。委托给 Codex 的调用保留这些规则，但 Phase 2 和以 `strict-readonly` 运行的 TAKT 内部调用（例如隔离的结构化调用）始终禁用规则并禁止写入和网络访问。Phase 2 和这些内部调用选择的 `config_profile` 可与 `--ignore-rules` 同时生效。设置 `readonly_permission_base` 时，TAKT 还会省略 `--sandbox`。
 
 ## Workflow 级配置
 
@@ -1171,6 +1180,8 @@ Merge 命令在 workflow 开始前检查 fork 威胁，无论是指定 PR 编号
 
 `takt merge` 的默认 workflow 是 `merge-review-fix-simple`，先将 PR 与 base branch 同步。无冲突时跳过完整 review，直接进入 push；初次同步或重新同步中只要 AI 解决了冲突，就调用 `review-fix-simple`。收集上下文后，一个只读 reviewer 使用与变更相符的 facet 审查。其他 step 分别裁定问题、制定修复计划、修复、验证完成情况并再次审查。Review 流程还会进行最终需求检查，然后进入共同流程：push、执行 Caccia、检查其返回 head 的 CI、GitHub review 和可合并状态，再合并。子 workflow 中止时不合并，并在 PR 中评论结果。CI 失败时进入下述恢复处理。需要并行专家审查时，可选择 `merge-review-fix`。
 
+`merge-prepare` 和 `merge-review-fix-simple` 的同步后审查会检查 PR 的完整累积差异和 base branch 新增的变更。只修复冲突解决错误，以及两侧变更组合后产生的缺陷，包括无冲突文件中的缺陷。与同步无关的既有问题会记录原因并留待后续处理，不触发修复计划、修复或最终检查的退回。无冲突同步仍跳过完整审查，常规开发的审查和裁定标准保持不变。
+
 ### 仅审查 CI 已成功的 PR
 
 `merge-review-ci` 只在显式选择时运行。首个 system step 读取现有 `pr_status`，仅当 `ci.finished` 和 `ci.passed` 都为真时，才通过 `workflow_call` 调用 `merge-review`。成功定义与现有逻辑相同，包括 `SUCCESS`、`NEUTRAL` 和 `SKIPPED`。检查未完成、失败或尚未创建时，以 `COMPLETE` 结束，不执行 review、Caccia 或评估评论。初次检查不等待、不重试，也不新增配置项或 CLI 选项。
@@ -1198,9 +1209,11 @@ caccia:
 
 `comment_pr`支持可选的`body_format: plain_text`。整个插值后的正文使用代码块输出，反引号分隔符比正文中的最长连续反引号更长。CI恢复停止及push失败评论使用该格式，使检查名、job名、调查摘要和错误保持为字面文本。未指定时继续按原样传递Markdown正文。
 
-恢复输入`pr_ci_failure`接受`source: current_pr`和完整的HEAD状态引用`head_sha`，返回PR、HEAD、完整性、包含run/attempt/job及日志的`checks`、`unavailable`、`fixRounds`、`rerunCount`及评论用`details`。`rerun_ci` effect接受`pr`和完整证据引用`failure`，仅在证据完整且调查判断为外部原因时对失败run去重并重跑一次。其`rerun`结果保存PR、HEAD及旧attempt；将完整引用传给`pr_status.rerun_from`即可等待新attempt。重跑step执行前，该可选引用保持普通polling。计数属于同一次workflow执行。
+恢复输入`pr_ci_failure`接受`source: current_pr`和完整的HEAD状态引用`head_sha`，返回PR、HEAD、完整性、包含run/attempt/job及日志的`checks`、`unavailable`、`fixRounds`、`rerunCount`及评论用`details`。commit status、第三方check等没有Actions日志的失败列在`external`中；它们仍视为失败，但不会使其他check的证据变为不完整。只有应当存在的证据进入`unavailable`，或没有任何可判断的Actions check时，`complete`才为`false`。`rerun_ci` effect接受`pr`和完整证据引用`failure`，仅在证据完整且调查判断为外部原因时对失败run去重并重跑一次。其`rerun`结果保存PR、HEAD及旧attempt；将完整引用传给`pr_status.rerun_from`即可等待新attempt。重跑step执行前，该可选引用保持普通polling。计数属于同一次workflow执行。
 
 ### Caccia system effect
+
+在 GitHub 上，effect 验证开始时的 head 后，检查由 `coderabbitai` 发起且尚未解决的线程。没有符合条件的线程时，不等待审查，直接返回 `skipped`，原因为 `skipReason: no_review_threads`。合并 workflow 继续进入 `wait_ci`，等待返回 head 的 CI 完成。有符合条件的线程时，执行既有的审查处理循环。独立命令 `takt caccia` 和 PR 发布后的自动 Caccia 保留初次审查等待。
 
 此 effect 要求 `takt merge` 或 `enqueue_task mode: from_pr` 任务提供与目标 PR 一致的隔离 clone 执行上下文。`pr` 接受正整数或完整模板引用，不接受普通字符串中的嵌入引用。effect 使用既有 `caccia.enabled`、`wait_timeout_ms`、`max_iterations` 和 `workflow` 配置；关闭或未配置时跳过 CodeRabbit 审查等待。独立命令 `takt caccia <PR>` 不受 `enabled` 限制。
 
@@ -1221,7 +1234,7 @@ caccia:
         next: wait_ci
 ```
 
-正常结果包含 `success: true`、`failed: false`、`outcome`（`success` / `skipped` / `limit`）、`headSha`、`unresolvedCount`、`skipReason` 和 `reason`；不适用的原因字段为 `null`。条件使用 `effect.<step>.caccia.*`，模板使用 `{effect:<step>.caccia.<field>}`。跳过原因包括 `config_disabled`、`github_unavailable`、`initial_review_unavailable`、`review_rate_limited` 和 `review_skipped`。失败返回 `success: false`、`failed: true` 与 `error`，不保证 head。读取正常字段前先判断失败。
+正常结果包含 `success: true`、`failed: false`、`outcome`（`success` / `skipped` / `limit`）、`headSha`、`unresolvedCount`、`skipReason` 和 `reason`；不适用的原因字段为 `null`。条件使用 `effect.<step>.caccia.*`，模板使用 `{effect:<step>.caccia.<field>}`。跳过原因包括 `config_disabled`、`github_unavailable`、`no_review_threads`、`initial_review_unavailable`、`review_rate_limited` 和 `review_skipped`。失败返回 `success: false`、`failed: true` 与 `error`，不保证 head。读取正常字段前先判断失败。
 
 修复 push 后验证 SHA 并对同一个 clone 进行 fast-forward。CI 将 PR status 的 head 与 `effect.caccia.caccia.headSha` 对照，合并使用 clone 当前 HEAD 作为 expected SHA。此前 push effect 的结果作为历史记录保留。
 

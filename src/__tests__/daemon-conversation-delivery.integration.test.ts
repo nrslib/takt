@@ -3,6 +3,7 @@ import type { Socket } from 'node:net';
 import { randomUUID } from 'node:crypto';
 import { afterEach, expect, it, vi } from 'vitest';
 import { attachConversationConnection } from '../features/daemon/conversationConnection.js';
+import { ManagerImageAttachments } from './../features/manager/imageAttachments.js';
 import { createDaemonConversationInput } from '../features/manager/daemonConversationPort.js';
 import { DaemonDispatcher } from '../features/daemon/dispatcher.js';
 import { deferred, MemoryEventStore } from './helpers/controlledDaemon.js';
@@ -58,7 +59,7 @@ async function fixture() {
   const routing = new DaemonRouting('/unused');
   vi.spyOn(routing, 'display').mockResolvedValue({ kind: 'repository', repositoryDirectory: '/repository', repositoryDirectories: [] });
   const notices = new DaemonNotifications('/unused');
-  vi.spyOn(notices, 'iterate').mockImplementation(async function* () {});
+  vi.spyOn(notices, 'iterateHistory').mockImplementation(async function* () {});
   const events = new MemoryEventStore();
   const owner = new DaemonConversations(store, routing, notices, (id, output, version, signal) => service.deliver(id, output, version, signal), (error) => { throw error; }, events);
   const starts: TurnStart[] = [];
@@ -67,7 +68,7 @@ async function fixture() {
     stateRequests: { handle: async () => ({ kind: 'error', code: 'forbidden', message: 'Unused state request' }) },
     resources: { close: async () => {} }, limits: { maxPendingEvents: 32, maxPendingBytes: 1024 * 1024 }, onFailure: ({error}) => { throw error; } });
   await dispatcher.restore(0, (async function* () {})());
-  const service = createDaemonConversationInput({ ingress: dispatcher, resolveAssignment: async (assignment) => assignment });
+  const service = createDaemonConversationInput({ configDirectory: '/unused', images: new ManagerImageAttachments({ hasImageReference: async () => false }), onImageCleanupError: (error: unknown) => { throw error; }, ingress: dispatcher, resolveAssignment: async (assignment) => assignment });
   const turn: TurnStart = { turn: { conversationId: record.id, operationId: randomUUID(), generation: 1 }, state,
     event: { eventId: 'first', requestId: 'first', conversationId: record.id, operationId: '', acceptedSequence: 1, lane: 'human',
       occurredAt: new Date().toISOString(), source: 'tui', event: { kind: 'human_command', speaker: record.counterpart, command: { kind: 'message', text: 'first' } } } };

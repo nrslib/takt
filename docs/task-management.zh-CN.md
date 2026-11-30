@@ -163,6 +163,8 @@ MCP 客户端可以加入任务队列、读取 task/run 状态，并向正在运
 
 ### 并行执行（Concurrency）
 
+本节介绍单机并行执行。若要将 daemon 自动执行的 manager 目标任务分配到其他机器，请参阅 [worker pool 部署指南](./worker-pool.zh-CN.md)。`takt run`、`takt watch` 和交互模式不需要注册 worker 或启动常驻 daemon。
+
 `takt run` 和 `takt watch` 使用同一个 worker pool，默认顺序执行（`concurrency: 1`）。在 `~/.takt/config.yaml` 中配置：
 
 ```yaml
@@ -316,6 +318,10 @@ TAKT 管理的远程 push 会禁用 Git 的 HTTPS 终端和 askpass 提示，以
 
 父 workflow 名称相同且继续同一 call instance 时，只将所选恢复位置对应的子 workflow 状态作为该子 workflow 的初始快照继承。即使在进入子 workflow 前失败，下次恢复也能使用该状态。不会复制子 workflow 过去的逐次执行快照，也不会将上一次子 workflow 的结果复制到新调用或新循环中。父 workflow 名称改变时，不继承子 workflow 结果。不具备此保存格式的旧 run 会警告，并按原有方式从空结果恢复；step 引用未保存的前段结果时，会在该 step 产生引用错误。
 
+恢复时继承的报告参与记录和调用记录按 workflow 名称、step 名称和调用位置进行匹配。即使定义的内容哈希发生变化，也可以使用同一位置的记录。不匹配或有冲突的记录，以及来自未完成调用的输入会被排除并发出警告，执行会从指定位置继续。即使从子 workflow 的中途恢复，也可以在子 workflow 完成后，将本次未重新执行的前段 step 的报告传给后续 step。如果找不到对应的正文，会发出警告并省略该输入，不会使用其他调用位置的同名报告补充。在本次 run 中重新执行生成该报告的 step 后，会按通常条件检查该次执行的完成状态和输出。
+
+保存的报告引用还会匹配调用路径上每个 workflow_call 的执行实例。同一调用实例的引用在定义内容哈希变化后仍可继承，不会使用其他实例的引用。无法确定调用实例的旧引用会被排除并发出警告，执行仍从指定位置继续。
+
 `/go` 后 retry 对话会显示更新后的指示，提供 **Save as Task**（首项且默认）和 **Continue editing**。选择 Save as Task 会更新原任务并将其放回 `pending`，但不会立即启动 worker。Retry 对话不提供 `/retry`、`/replay` 或立即执行选项；使用 `/cancel` 可在不修改任务的情况下退出。
 
 ### 非交互模式（`--non-interactive`）
@@ -375,7 +381,7 @@ takt list --non-interactive --action delete --status failed pr_failed --format j
 
 `merge-review-fix` 和 `merge-review-fix-simple` 在每次 CI 确定失败后，使用失败检查、run/attempt/job 引用、日志内容、PR 累计差异及相关代码进行调查。仓库缺陷（包括不稳定测试及 main 上也存在的失败）在当前 PR 工作树中根本修复，经只读审查后执行 push → Caccia → CI，最多两轮。只有证据证明是外部原因时才允许重跑一次；该预算独立于修复轮数，两轮修复后仍可使用。重跑后等待同一 HEAD 的新 attempt，并重新检查所有检查及既有合并条件。证据不足、两轮修复后仍有缺陷、修复审查 REJECT 或重跑失败时，将次数、最后失败的检查及引用、调查要点评论到 PR，然后 ABORT。调查和修复报告保留在 run 中。CI 首次通过时不执行恢复流程，CI timeout 时评论后以 ABORT 结束，`merge-review` 仍只发表评论。GitHub Actions 日志及重跑权限不足、Provider 不支持时会明确报告。
 
-Caccia 会等待 CodeRabbit 的审查，只处理由 `coderabbitai` 发起且尚未解决的线程。每轮都在临时克隆中运行指定 workflow，将判断报告保存在 `.takt/runs/`，推送修复后只解决本轮判断过的线程，再等待 CodeRabbit 审查已推送的 commit。由人工发起的线程会继续保持未解决。Caccia 不会回复审查评论。成功和达到迭代上限的结果会写入日志，并通过已配置的通知路径发送。
+`caccia` system effect 在配置关闭时返回 `skipped`，原因为 `skipReason: config_disabled`。配置启用但提供商不是 GitHub 时，返回 `skipped`，原因为 `skipReason: github_unavailable`。仅当配置启用且提供商为 GitHub 时，effect 才检查由 `coderabbitai` 发起且尚未解决的线程，并在没有符合条件的线程时跳过 CodeRabbit 审查等待，返回 `skipped`，原因为 `skipReason: no_review_threads`。合并 workflow 继续进入 `wait_ci`，等待返回 head 的 CI 完成。有符合条件的线程时，执行既有的审查处理循环。独立命令 `takt caccia` 和 PR 发布后的自动 Caccia 保留初次审查等待。每轮都在临时克隆中运行指定 workflow，将判断报告保存在 `.takt/runs/`，推送修复后只解决本轮判断过的线程，再等待 CodeRabbit 审查已推送的 commit。由人工发起的线程会继续保持未解决。Caccia 不会回复审查评论。成功和达到迭代上限的结果会写入日志，并通过已配置的通知路径发送。
 
 `wait_timeout_ms` 规定初次审查和每次推送后复审的等待期限，重新请求审查也包含在内。若审查限额通知给出的可重试时间早于期限，Caccia 会在该时间到达时通过 `@coderabbitai review` 评论请求一次审查；若可重试时间为期限或更晚，则立即跳过。收到限额通知后，审查到期限仍未完成时也会跳过。未收到限额通知时，初次等待超时会跳过，推送后的等待超时会记录为错误。system effect 返回 `success: false` 与 `error`；单独运行 `takt caccia` 时，跳过或出错都会以非零状态退出。
 

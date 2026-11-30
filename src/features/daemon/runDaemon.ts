@@ -21,6 +21,7 @@ import { resolveDaemonConfigDirectory } from '../../infra/daemon/ipcEndpoint.js'
 import { installDaemonErrorLog, reportDaemonError } from '../../infra/daemon/diagnostics.js';
 import { DaemonLogger } from '../../infra/daemon/logger.js';
 import { conversationId } from '../../infra/conversations/identity.js';
+import { ManagerImageAttachments, managerImageDirectory } from '../manager/imageAttachments.js';
 import { createDaemonConversationInput } from '../manager/daemonConversationPort.js';
 import { createConversationIpcServer } from './conversationIpcServer.js';
 import { createDaemonSlackPorts, type SlackRepositoryConfig } from './slackPorts.js';
@@ -36,6 +37,12 @@ import { receiveInboxChange, restoreLegacyConversations, retireLegacyPatrols } f
 import { globalDaemonConfiguration, readDaemonConfiguration } from './configuration.js';
 import { startManagerPatrols } from './patrols.js';
 import { inquiryAnswerEvent } from './inquiryAnswerEvent.js';
+import { TaskDispatcher } from './taskDispatcher.js';
+import { BuiltinWorkerAdapter } from '../../infra/worker-pool/builtinWorkerAdapter.js';
+import { BuiltinProjectHost } from '../../infra/worker-pool/projectHost.js';
+import { readProjectRegistry } from '../../infra/config/global/projectRegistry.js';
+import { RemoteWorkerRuntime } from '../workerPool/remoteWorkerRuntime.js';
+import { createWorkerServer } from '../../infra/worker-pool/remoteTransport.js';
 
 class DaemonCleanupError extends AggregateError {}
 
@@ -58,8 +65,14 @@ export async function startDaemon(options: {
   const slackReady = new Promise<typeof slack>((resolve) => { resolveSlack = resolve; });
   let watchers: ReturnType<typeof startDaemonWatchers> | undefined;
   let idleCheck: WatchLoop | undefined;
+  let imageCleanup: WatchLoop | undefined;
   let waitCommandCheck: WatchLoop | undefined;
   let patrols: WatchLoop | undefined;
+  let taskPool: DaemonResources | undefined;
+  let taskLoop: WatchLoop | undefined;
+  let tasks: TaskDispatcher | undefined;
+  let remoteWorkers: RemoteWorkerRuntime | undefined;
+  let workerServer: Awaited<ReturnType<typeof createWorkerServer>> | undefined;
   let epicWatcher: WatchLoop | undefined;
   let storageRetry: ReturnType<typeof setTimeout> | undefined;
   let stopping = false;
@@ -69,14 +82,22 @@ export async function startDaemon(options: {
   const stopped = new Promise<void>((resolve) => { markStopped = resolve; });
   const conversations = new DaemonConversations(store, routing, notifications, async (id, output, version, signal) => {
     await input.deliver(id, output, version, signal);
-    if (output.kind === 'inquiry') await (await slackReady)?.delivery.deliver(id, output, version);
-    if (output.kind === 'result' && id === conversationId({ kind: 'daemon' })) {
-      const batch = [];
-      for await (const notice of notifications.iterate()) if (notice.turnOperationId === output.operationId) batch.push(notice);
-      await (await slackReady)?.notifications.deliver(batch);
-    }
-    if (output.kind === 'notice' && id === conversationId({ kind: 'daemon' }) && (version.operationId === null || output.id.startsWith('result-'))) {
-      await (await slackReady)?.notifications.deliver([{ id: output.id, message: output.message }]);
+    const director = id === conversationId({ kind: 'daemon' });
+    try {
+      if (output.kind === 'inquiry' || director && (output.kind === 'pending'
+        || output.kind === 'result' && output.result.kind === 'goal_registered')) {
+        const result = await (await slackReady)?.delivery.deliver(id, output, version);
+        if (result?.kind === 'unavailable') throw new Error(result.reason);
+      }
+    } finally {
+      if (output.kind === 'result' && director) {
+        const batch = [];
+        for await (const notice of notifications.iterate()) if (notice.turnOperationId === output.operationId) batch.push(notice);
+        await (await slackReady)?.notifications.deliver(batch);
+      }
+      if (output.kind === 'notice' && director && (version.operationId === null || output.id.startsWith('result-'))) {
+        await (await slackReady)?.notifications.deliver([{ id: output.id, message: output.message }]);
+      }
     }
   }, reportDaemonError, eventStore);
   const bus: DaemonBus = { post: (message) => dispatcher.post(message), request: (turn, request, signal) => dispatcher.request(turn, request, signal) };
@@ -93,16 +114,19 @@ export async function startDaemon(options: {
   };
   const resources = { async close() {
     await startupFinished;
-    const results = await Promise.allSettled([closeResource(waitGoals), closeResource(waitCommandCheck), closeResource(idleCheck),
-      closeResource(epicWatcher), closeResource(patrols), closeResource(watchers), closeResource(slack), closeResource(ipc)]);
+    const results = await Promise.allSettled([closeResource(imageCleanup), closeResource(waitGoals), closeResource(waitCommandCheck), closeResource(idleCheck),
+      closeResource(epicWatcher), closeResource(patrols), closeResource(watchers), closeResource(slack), closeResource(ipc), closeResource(taskPool)]);
     const delivery = await Promise.allSettled([closeResource(conversations)]);
-    input.close();
-    const errors = [...results, ...delivery].flatMap((result) => result.status === 'rejected' ? [result.reason as unknown] : []);
+    const images = await Promise.allSettled([(async () => { await input.close(); await cleanupImages(); })()]);
+    const errors = [...results, ...delivery, ...images].flatMap((result) => result.status === 'rejected' ? [result.reason as unknown] : []);
     if (errors.length > 0) throw new AggregateError(errors, 'Cannot close daemon resources');
   } };
   const dispatcher: DaemonDispatcher = new DaemonDispatcher({ store: eventStore, conversations, stateRequests: createDaemonStateRequests({ conversations, waitCommands,
     ingress: { accept: (event) => dispatcher.accept(event) }, connectedPorts: (id) => input.connectedPorts(id) }),
-  runner: { async start(value, signal) { await conversations.started(value); runner.start(value, signal); },
+  runner: { async start(value, signal) {
+    await conversations.started(value);
+    runner.start(value, signal);
+  },
     interrupt: (turn) => runner.interrupt(turn), resultCommitted: (turn) => runner.resultCommitted(turn), close: () => closeResource(runner) },
   resources, limits: { maxPendingEvents, maxPendingBytes: 1024 * 1024 },
   onFailure: ({ phase, error }) => {
@@ -114,11 +138,20 @@ export async function startDaemon(options: {
     }, 1000);
     storageRetry.unref();
   } });
-  const input = createDaemonConversationInput({ ingress: dispatcher, async resolveAssignment(selected) {
+  const images = new ManagerImageAttachments(eventStore);
+  const input = createDaemonConversationInput({ ingress: dispatcher, configDirectory: directory,
+    images, onImageCleanupError: reportDaemonError, async resolveAssignment(selected) {
     const assignment = await routing.resolve(selected);
     await conversations.ensure(assignment);
     return assignment;
   } });
+  const cleanupImages = async (): Promise<void> => {
+    for await (const record of store.iterate()) {
+      if (record.assignment.kind === 'daemon') continue;
+      const root = await managerImageDirectory(record.assignment, directory);
+      await images.cleanup(root, record.id, () => input.connectedImageOwners(record.id));
+    }
+  };
   let closing: Promise<void> | undefined;
   const close = (): Promise<void> => {
     stopping = true; clearTimeout(storageRetry);
@@ -155,7 +188,36 @@ export async function startDaemon(options: {
     const restored = await eventStore.restore();
     options.signal.throwIfAborted();
     await dispatcher.restore(restored.lastAcceptedSequence, restored.pending);
+    await cleanupImages();
+    imageCleanup = startWatchLoop(5000, cleanupImages, reportDaemonError);
     const global = await globalDaemonConfiguration(directory);
+    tasks = new TaskDispatcher({ workers: [new BuiltinWorkerAdapter({ name: 'builtin', kind: 'builtin',
+      concurrency: global.daemon?.builtin_worker?.concurrency })],
+      async projects() {
+        const registry = await readProjectRegistry(directory);
+        return registry.projects.filter((project) => project.available && project.managerUsed === true).map((project) => project.canonicalDirectory);
+      },
+      factory: { create: (cwd, finished) => new BuiltinProjectHost(cwd, directory, finished, global.daemon?.remote_worker !== undefined) },
+      wake: () => taskLoop?.wake(), onError: reportDaemonError,
+    });
+    const pool = tasks;
+    taskPool = { async close() {
+      const failures: unknown[] = [];
+      for (const resource of [taskLoop, workerServer, remoteWorkers, pool]) {
+        try { await resource?.close(); } catch (error) { failures.push(error); }
+      }
+      if (failures.length > 0) throw new AggregateError(failures, 'Worker pool shutdown failed');
+    } };
+    if (global.daemon?.remote_worker !== undefined) {
+      remoteWorkers = new RemoteWorkerRuntime({ directory, dispatcher: pool, version: options.owner.version, now: Date.now,
+        credentials: global.daemon.remote_worker.credentials });
+      await remoteWorkers.restore();
+      workerServer = await createWorkerServer({ ...global.daemon.remote_worker, runtime: remoteWorkers, onError: reportDaemonError });
+    }
+    taskLoop = startWatchLoop(1_000, async () => {
+      if (remoteWorkers === undefined) await pool.dispatch();
+      else await remoteWorkers.check();
+    }, reportDaemonError);
     const repositories: SlackRepositoryConfig[] = [];
     for (const route of await routing.routes()) {
       const assignment = routeAssignment(route);
@@ -193,6 +255,7 @@ export async function startDaemon(options: {
     watchers = startDaemonWatchers({ source: watchSource,
       processes: new AsyncProcess(), commands: new AsyncCommand(), records, ingress: dispatcher,
       async filesChanged(change) {
+        taskLoop?.wake();
         if (change.target.kind === 'inbox') await receiveInboxChange(change, files, conversations, dispatcher);
         else {
           for (const assignment of await routing.assignments()) await conversations.ensure(assignment);
@@ -209,7 +272,8 @@ export async function startDaemon(options: {
     resolveSlack(slack);
     options.signal.throwIfAborted();
     waitCommandCheck = startWatchLoop(5000, () => waitCommands.check(), reportDaemonError);
-    const idle = (): boolean => !stopping && !slack?.listening && input.attachmentCount === 0
+    const idle = (): boolean => !stopping && options.owner.resident !== true && !slack?.listening && input.attachmentCount === 0 && tasks?.activeTaskCount === 0
+      && (remoteWorkers?.connectionCount ?? 0) === 0
       && ipc?.initializingCount === 0 && !dispatcher.hasPendingEvents && !waitCommands.hasWork;
     // 起動元が接続する猶予は旧 daemon と同じ500msにする。
     const idleAfter = Date.now() + 500;
@@ -220,7 +284,8 @@ export async function startDaemon(options: {
       // 確認中に接続が成立すると、切断済みでも保存内容が変わっている可能性がある。
       if (!await watchSource.hasWork(files) && idle() && input.attachmentGeneration === attachmentGeneration) void close().catch(reportDaemonError);
     }, reportDaemonError);
-    return { dispatcher, input, conversations, watchers, stopped, close };
+    return { dispatcher, input, conversations, watchers, stopped, close,
+      ...(workerServer === undefined ? {} : { workerPort: workerServer.port }) };
   } catch (error) {
     resolveSlack(undefined);
     finishStartup();
@@ -229,7 +294,7 @@ export async function startDaemon(options: {
   } finally { finishStartup(); options.signal.removeEventListener('abort', stopDuringStartup); }
 }
 
-export async function runDaemon(): Promise<void> {
+export async function runDaemon(resident = false): Promise<void> {
   const directory = await resolveDaemonConfigDirectory(process.env.TAKT_CONFIG_DIR || join(homedir(), '.takt'));
   const io = { signal: new AbortController().signal, timeoutMs: 5000 };
   const identity = await readProcessOwner(process.pid, io);
@@ -238,8 +303,13 @@ export async function runDaemon(): Promise<void> {
   if (content === undefined) throw new Error('Missing package metadata');
   const metadata = JSON.parse(content.toString('utf8')) as { version: string };
   const owner: DaemonOwner = { pid: process.pid, identity: { startTime: identity.startTime }, version: metadata.version,
-    cliPath: fileURLToPath(new URL('../../app/daemon/index.js', import.meta.url)) };
-  if (!await registerDaemonOwner(directory, owner, io)) return;
+    cliPath: fileURLToPath(new URL('../../app/daemon/index.js', import.meta.url)), ...(resident ? { resident: true } : {}) };
+  if (!await registerDaemonOwner(directory, owner, io)) {
+    if (resident) {
+      throw new Error('A daemon is already running; resident startup was not performed. Run "takt daemon stop", then start it with "takt daemon --resident".');
+    }
+    return;
+  }
   const appToken = process.env.TAKT_SLACK_APP_TOKEN;
   const botToken = process.env.TAKT_SLACK_BOT_TOKEN;
   delete process.env.TAKT_SLACK_APP_TOKEN;
@@ -255,7 +325,7 @@ export async function runDaemon(): Promise<void> {
   const failures: unknown[] = [];
   try {
     daemon = await startDaemon({ configDirectory: directory, owner, tokens: appToken && botToken ? { appToken, botToken } : undefined, signal: controller.signal });
-    await logger.write('info', `Daemon started (${process.pid})`);
+    await logger.write('info', `Daemon started (${process.pid})${daemon.workerPort === undefined ? '' : `, worker port: ${daemon.workerPort}`}`);
     await Promise.race([stopped, daemon.stopped]);
   } catch (error) {
     if (daemon === undefined) cleanupSucceeded = !(error instanceof DaemonCleanupError);

@@ -7,7 +7,6 @@ import { buildEnvWithNestedObservabilitySnapshot } from '../../shared/telemetry/
 import type { OpenCodeRuntime } from './runtime.js';
 import type { ManagedOpenCodeTransport } from './transport.js';
 import { createV2Transport } from './v2-transport.js';
-import { createV1Transport } from './v1-transport.js';
 
 const OPENCODE_SERVER_HOSTNAME = '127.0.0.1';
 const CHILD_TERMINATION_GRACE_MS = 500;
@@ -132,7 +131,7 @@ function formatStreamError(stream: string, error: unknown): Error {
 export async function startOpenCodeServer(
   options: OpenCodeServerStartOptions,
 ): Promise<OpenCodeServerProcess> {
-  const password = options.runtime.generation === 'v2' ? randomBytes(32).toString('base64url') : undefined;
+  const password = randomBytes(32).toString('base64url');
   const child = crossSpawn(
     options.runtime.command,
     ['serve', `--hostname=${OPENCODE_SERVER_HOSTNAME}`, `--port=${options.port}`],
@@ -140,7 +139,7 @@ export async function startOpenCodeServer(
       env: {
         ...buildEnvWithNestedObservabilitySnapshot(process.env, options.childProcessEnv),
         OPENCODE_CONFIG_CONTENT: JSON.stringify(options.config),
-        ...(password === undefined ? {} : { OPENCODE_PASSWORD: password }),
+        OPENCODE_PASSWORD: password,
       },
     },
   );
@@ -194,8 +193,7 @@ export async function startOpenCodeServer(
     const onStderrError = onChildStreamError('stderr');
 
     const processOutputLine = (line: string): void => {
-      const prefix = options.runtime.generation === 'v2' ? 'server listening' : 'opencode server listening';
-      if (started || settled || !line.startsWith(prefix)) return;
+      if (started || settled || !line.startsWith('server listening')) return;
       const match = line.match(/on\s+(https?:\/\/[^\s]+)/);
       if (!match) {
         fail(new Error(`Failed to parse server url from output: ${line}`));
@@ -277,7 +275,7 @@ export async function startOpenCodeServer(
   });
 
   try {
-    const client = password === undefined ? await createV1Transport(url) : await createV2Transport(url, password, options.mcpServerNames);
+    const client = await createV2Transport(url, password, options.mcpServerNames);
     let closePromise: Promise<void> | undefined;
     return {
       client,

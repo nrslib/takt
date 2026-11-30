@@ -6,7 +6,6 @@ import { dirname, join } from 'node:path';
 import { OpenCodeProvider } from '../infra/providers/opencode.js';
 import { OpenCodeClient } from '../infra/opencode/client.js';
 import { resetSharedServerPool } from '../infra/opencode/server-pool.js';
-import { buildOpenCodePromptTools } from '../infra/opencode/types.js';
 import { runAgent } from '../agents/runner.js';
 import { createDirectorConversationPlan } from '../features/director/conversationPlan.js';
 import { createDirectorTurnExecutor } from '../features/director/turnExecutor.js';
@@ -44,7 +43,7 @@ vi.mock('../shared/prompt/confirm.js', () => ({ confirmWithCancel: vi.fn() }));
 vi.mock('../infra/opencode/runtime.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../infra/opencode/runtime.js')>();
   return { ...actual, resolveOpenCodeRuntime: async (): Promise<OpenCodeRuntime> => ({
-    ...actual.openCodeRuntimeSelection(), version: actual.openCodeRuntimeSelection().generation === 'v1' ? '1.18.2' : 'opencode v2.0.18',
+    ...actual.openCodeRuntimeSelection(), version: 'opencode v2.0.18',
   }) };
 });
 
@@ -83,7 +82,6 @@ function agentPermissions(agent: string): Array<{ action: string; resource: stri
 beforeEach(() => {
   resetSharedServerPool();
   vi.clearAllMocks();
-  vi.stubEnv('TAKT_OPENCODE_VERSION', 'v2');
   replies.splice(0);
   eventPlans.splice(0);
   let sessionCount = 0;
@@ -94,7 +92,6 @@ beforeEach(() => {
     let summaryCount = 0;
     const client: ManagedOpenCodeTransport = {
       sdkState: { directory: '/test/managed/opencode', stale: false },
-      nativeStructuredOutput: false,
       resolveModel,
       session: {
         create: createSession,
@@ -130,7 +127,7 @@ afterEach(() => {
 });
 
 describe('OpenCode Skill execution contract', () => {
-  it('limits director tools to its six MCP tools on new, resumed and retried calls while preserving manager skills', async () => {
+  it('limits director tools to its MCP allowlist on new, resumed and retried calls while preserving manager skills', async () => {
     const directory = getGlobalConfigDir();
     writeFileSync(join(directory, 'config.yaml'), JSON.stringify({ provider: 'opencode', model: 'probe/probe', language: 'en',
       provider_options: { opencode: { skills: { enabled: true } } } }));
@@ -150,8 +147,10 @@ describe('OpenCode Skill execution contract', () => {
       expect(promptAsync).toHaveBeenCalledTimes(4);
       expect(promptAsync.mock.calls[1]![0].sessionID).toBe(first.sessionId);
       expect(promptAsync.mock.calls[3]![0].sessionID).not.toBe(first.sessionId);
-      const expected = DIRECTOR_TOOL_ALLOWLIST.map((tool) => toOpenCodeMcpToolName(tool)!);
-      expect(expected).toHaveLength(6);
+      const expected = DIRECTOR_TOOL_ALLOWLIST.map(toOpenCodeMcpToolName);
+      expect(expected).toEqual(expect.arrayContaining([
+        'takt_director_takt_list_director_history', 'takt_director_takt_get_director_history',
+      ]));
       const hooks = new Map<string, (input: Record<string, unknown>) => Promise<void> | void>();
       const dispose = async () => {};
       const hook = async (name: string, callback: (input: Record<string, unknown>) => Promise<void> | void) => {
@@ -162,7 +161,7 @@ describe('OpenCode Skill execution contract', () => {
         expect(payload.tools.skill).toBe(false);
         const context = { session: { hook, get: async () => ({ metadata: {
           [TAKT_V2_METADATA_KEY]: { system: plan.systemPrompt, tools: payload.tools },
-        } }) }, tool: { hook }, rpc: { register: async () => ({ dispose }) } };
+        } }) }, tool: { hook }, permission: { hook }, rpc: { register: async () => ({ dispose }) } };
         const cleanup = await plugin.setup(context as unknown as Parameters<typeof plugin.setup>[0]);
         try {
           const request = { sessionID: payload.sessionID, system: [], tools: Object.fromEntries(
@@ -252,8 +251,7 @@ describe('OpenCode Skill execution contract', () => {
     }
   });
 
-  it.each(['v1', 'v2'] as const)('disables Skill on both report routes while preserving readonly file tools on %s', async (generation) => {
-    vi.stubEnv('TAKT_OPENCODE_VERSION', generation);
+  it('disables Skill on both report routes while preserving readonly file tools', async () => {
     const builder = optionsBuilder();
     for (const options of [
       builder.buildResumeOptions(step, 'phase1-session', {}),
@@ -413,10 +411,9 @@ describe('OpenCode Skill execution contract', () => {
     }
   });
 
-  it.each(['v1', 'v2'] as const)('does not use Skill input for a general permission request on %s', async (generation) => {
-    vi.stubEnv('TAKT_OPENCODE_VERSION', generation);
+  it('does not use Skill input for a general permission request', async () => {
     eventPlans.push([
-      { type: generation === 'v2' ? 'permission.asked' : 'permission.updated', properties: { id: 'permission', permission: 'write', type: 'write', patterns: ['target'] } },
+      { type: 'permission.asked', properties: { id: 'permission', permission: 'write', type: 'write', patterns: ['target'] } },
       { type: 'session.idle', properties: {} },
     ]);
     const handler = vi.fn(async () => true);
@@ -448,17 +445,6 @@ describe('OpenCode Skill execution contract', () => {
     await new OpenCodeProvider().setup({ name: 'coder' }).call('task', { ...callOptions(false), onPermissionRequest: handler });
     expect(handler).not.toHaveBeenCalled();
     expect(permissionReply).toHaveBeenCalledWith(expect.objectContaining({ reply: 'reject' }), expect.anything());
-  });
-
-  it.each([undefined, false, true])('ignores the Skill setting on v1: %s', async (enabled) => {
-    vi.stubEnv('TAKT_OPENCODE_VERSION', 'v1');
-    const response = await new OpenCodeProvider().setup({ name: 'coder' }).call('task', { ...callOptions(enabled), allowedTools: ['Read'] });
-    expect(response.status).toBe('done');
-    expect(sentTools(0)).toEqual(buildOpenCodePromptTools(undefined, undefined, ['Read']));
-    const config = startServer.mock.calls[0]![0].config;
-    expect(config.agent.takt.tools).toEqual({ task: false });
-    expect(config.agent['takt-review'].tools).toEqual({ task: false });
-    expect(config.permission).toEqual({ external_directory: 'deny' });
   });
 
   it('reuses the same server for equal Skill settings', async () => {
@@ -529,18 +515,21 @@ describe('OpenCode Skill execution contract', () => {
   });
 
   it.each([false, true])('preserves Skill settings through fresh-session recovery: %s', async (enabled) => {
-    eventPlans.push([
-      unavailableToolErrorEvent('tool-1', 'call-1', 'StructuredOutput'),
-      unavailableToolErrorEvent('tool-2', 'call-2', 'StructuredOutput'),
-    ]);
+    for (const attempt of [1, 2]) {
+      eventPlans.push([
+        unavailableToolErrorEvent(`tool-${attempt}-1`, `call-${attempt}-1`, 'unknown_search'),
+        unavailableToolErrorEvent(`tool-${attempt}-2`, `call-${attempt}-2`, 'unknown_search'),
+      ]);
+    }
     const response = await new OpenCodeProvider().setup({ name: 'coder' }).call('task', {
       ...callOptions(enabled), sessionId: 'old-session',
     });
     expect(response.status).toBe('done');
     expect(response.sessionId).not.toBe('old-session');
-    expect(promptAsync).toHaveBeenCalledTimes(2);
+    expect(promptAsync).toHaveBeenCalledTimes(3);
     expect(promptAsync.mock.calls[0]![0].sessionID).toBe('old-session');
-    expect(promptAsync.mock.calls[1]![0].sessionID).toBe(response.sessionId);
+    expect(promptAsync.mock.calls[1]![0].sessionID).toBe('old-session');
+    expect(promptAsync.mock.calls[2]![0].sessionID).toBe(response.sessionId);
     for (const [payload] of promptAsync.mock.calls) expect(payload.tools.skill).toBe(enabled);
     expect(createSession).toHaveBeenCalledTimes(1);
     expect(startServer).toHaveBeenCalledTimes(1);

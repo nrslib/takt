@@ -11,11 +11,13 @@ import { withoutDiagnosticLogging } from '../../shared/utils/diagnostic-context.
 import type { ConversationActivity } from '../../shared/types/conversation-activity.js';
 import { verifyManagerConversation } from './formalSpecVerification.js';
 import type { ResolvedFormalSpecConfiguration } from '../interactive/taskInstructionFormat.js';
-import { createTurnActivityReporter, reportManagerStream } from './turnActivity.js';
+import { createToolEventIdentifier, createTurnActivityReporter, reportTurnStream } from './turnActivity.js';
 import { callWithManagerSessionRecovery } from './sessionRecovery.js';
-import { randomUUID } from 'node:crypto';
 import type { ToolActivityEvent } from '../../shared/tool-activity/types.js';
+import type { ImageAttachmentReference } from '../../shared/types/image-attachments.js';
+import { expandImageAttachmentPlaceholders } from '../../infra/providers/imageAttachmentPrompt.js';
 import { withProgressNotesGuidance } from '../../shared/prompts/progress-notes.js';
+import { getLabel } from '../../shared/i18n/index.js';
 
 const managerToolNames = [
   ...TAKT_MCP_MANAGER_TOOL_NAMES, 'takt_pause_goal', 'takt_resume_goal', 'takt_abort_goal',
@@ -29,12 +31,15 @@ const addRepositoryTools = new Set([
 ]);
 
 export interface ManagerTurnInput {
+  openCodeWorkspaceAccess?: import('../../infra/providers/types.js').OpenCodeWorkspaceAccess;
   requestDaemon?: (request: DaemonStateRequest) => Promise<DaemonStateReply>;
   operationId?: string;
   prompt: string;
+  imageAttachments?: ImageAttachmentReference[];
   sessionId: string | undefined;
   abortSignal: AbortSignal;
   assignment: ManagerAssignmentIdentity | undefined;
+  eventTurn?: true;
   patrol?: boolean;
   verify?: ResolvedFormalSpecConfiguration & { repositoryDirectory: string };
   onProviderOutput?: () => void;
@@ -51,21 +56,7 @@ export function createManagerTurnExecutor(cwd: string, plan: ManagerConversation
       const run = async () => {
         const signal = input.abortSignal;
         signal.throwIfAborted();
-        const callId = randomUUID();
-        const unidentified = new Map<string, string[]>();
-        const identify = (event: ToolActivityEvent): ToolActivityEvent => {
-          const context = event.toolActivity ?? { callId };
-          const pending = unidentified.get(context.callId) ?? [];
-          unidentified.set(context.callId, pending);
-          const id = event.data.id || (event.type === 'tool_use' ? randomUUID()
-            : event.type === 'tool_result' ? event.data.completedToolIds?.[0] ?? pending[0] ?? randomUUID() : pending[0] ?? randomUUID());
-          if ((event.type === 'tool_use' || event.type === 'tool_output') && !pending.includes(id)) pending.push(id);
-          if (event.type === 'tool_result') {
-            const completed = [id, ...(event.data.completedToolIds ?? [])];
-            for (const value of completed) { const index = pending.indexOf(value); if (index >= 0) pending.splice(index, 1); }
-          }
-          return { ...event, data: { ...event.data, id }, toolActivity: context } as ToolActivityEvent;
-        };
+        const identify = createToolEventIdentifier();
         if (input.verify !== undefined) return verifyManagerConversation(cwd, plan, input, input.verify, identify);
         let assignment = input.assignment;
         const reporter = createTurnActivityReporter((activity) => input.onActivity?.(activity), (message) => input.onText?.(message));
@@ -87,14 +78,22 @@ export function createManagerTurnExecutor(cwd: string, plan: ManagerConversation
           }
           signal.throwIfAborted();
           const additions = new Set<string>();
+          const native = plan.ctx.provider.supportsNativeImageInput;
+          const basePrompt = native ? input.prompt : expandImageAttachmentPlaceholders(input.prompt, input.imageAttachments);
+          const prompt = plan.ctx.providerType === 'opencode' && input.openCodeWorkspaceAccess !== undefined
+            ? `${basePrompt}\n\n${getLabel('manager.workspaceAccessTiming', plan.ctx.lang)}` : basePrompt;
+          if (!native && input.imageAttachments?.length) input.onText?.(`Provider "${plan.ctx.providerType}" does not support native image input; image paths were added to the prompt.`);
           const response = await callWithManagerSessionRecovery(agent, {
-            resume: input.prompt,
+            resume: prompt,
             fresh: input.recovery === undefined || input.recovery.context.length === 0
-              ? input.prompt : `${input.prompt}\n\nBusiness context (not approval): ${input.recovery.context}`,
+              ? prompt : `${prompt}\n\nBusiness context (not approval): ${input.recovery.context}`,
           }, {
             cwd, model: plan.ctx.model, sessionId: input.patrol ? undefined : input.sessionId, abortSignal: signal,
             providerOptions: plan.ctx.providerOptions, permissionMode: 'full',
+            ...(plan.ctx.providerType === 'opencode' && input.openCodeWorkspaceAccess !== undefined
+              ? { openCodeWorkspaceAccess: input.openCodeWorkspaceAccess } : {}),
             aiReviewPermissions: plan.ctx.aiReviewPermissions,
+            ...(native && input.imageAttachments?.length ? { imageAttachments: input.imageAttachments } : {}),
             ...(servers?.[TAKT_MANAGER_MCP_SERVER_NAME] !== undefined
               && (plan.ctx.providerType === 'claude' || plan.ctx.providerType === 'claude-sdk')
               ? { allowedTools: managerToolNames.map((name) => `mcp__${TAKT_MANAGER_MCP_SERVER_NAME}__${name}`) }
@@ -103,7 +102,7 @@ export function createManagerTurnExecutor(cwd: string, plan: ManagerConversation
             ...(input.recovery === undefined ? {} : { callerManagedSession: true as const }),
             mcpServers: servers, preparedMcp: prepared, callerManagedMcp: true,
             onStream: (raw) => {
-              const event = reportManagerStream(raw, identify, reporter, input);
+              const event = reportTurnStream(raw, identify, reporter, input);
               if (event.type === 'tool_use') {
                 if (addRepositoryTools.has(event.data.tool)) additions.add(event.data.id);
               }

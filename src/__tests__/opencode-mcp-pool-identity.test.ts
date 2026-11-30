@@ -6,6 +6,7 @@ import { McpSectionSchema } from '../infra/config/runtime-provider/mcp-schema.js
 import { resolveMcpAssignment } from '../infra/config/runtime-provider/mcp-assignment.js';
 import { createOpenCodeMcpAdapter } from '../infra/providers/mcp/opencode.js';
 import { acquireOpenCodeClient, resetSharedServerPool } from '../infra/opencode/server-pool.js';
+import { readOpenCodeModelContextWindow } from '../infra/opencode/model-context-window.js';
 import { startOpenCodeServer } from '../infra/opencode/server-process.js';
 import type { ManagedOpenCodeTransport } from '../infra/opencode/transport.js';
 
@@ -17,7 +18,7 @@ vi.mock('../infra/opencode/runtime.js', async (importOriginal) => {
     ...actual,
     resolveOpenCodeRuntime: vi.fn(async () => ({
       ...actual.openCodeRuntimeSelection(),
-      version: actual.openCodeRuntimeSelection().generation === 'v1' ? '1.18.2' : '2.0.0',
+      version: '2.0.0',
     })),
   };
 });
@@ -54,9 +55,8 @@ async function prepare(headers: Record<string, string>) {
   });
 }
 
-describe.each(['v1', 'v2'] as const)('OpenCode %s MCP pool identity', (generation) => {
+describe('OpenCode MCP pool identity', () => {
   beforeEach(() => {
-    vi.stubEnv('TAKT_OPENCODE_VERSION', generation);
     vi.stubEnv('TAKT_OPENCODE_PATH', 'opencode-test');
     vi.stubEnv('PROJECT_A_TOKEN', 'synthetic-project-a');
     vi.stubEnv('PROJECT_B_TOKEN', 'synthetic-project-b');
@@ -90,7 +90,7 @@ describe.each(['v1', 'v2'] as const)('OpenCode %s MCP pool identity', (generatio
         expect(startOpenCodeServer).toHaveBeenCalledTimes(reuse ? 1 : 2);
         const startup = vi.mocked(startOpenCodeServer).mock.calls.at(-1)![0];
         const mcp = startup.config.mcp as Record<string, unknown>;
-        const servers = (generation === 'v1' ? mcp : mcp.servers) as Record<string, unknown>;
+        const servers = mcp.servers as Record<string, unknown>;
         expect(servers.datadog).toMatchObject({
           type: 'remote', url: 'https://example.com/mcp',
           headers: { Authorization: `Bearer {env:${reference}}` },
@@ -119,7 +119,7 @@ describe.each(['v1', 'v2'] as const)('OpenCode %s MCP pool identity', (generatio
         expect(startOpenCodeServer).toHaveBeenCalledTimes(reuse ? 1 : 2);
         const startup = vi.mocked(startOpenCodeServer).mock.calls.at(-1)![0];
         const mcp = startup.config.mcp as Record<string, unknown>;
-        const servers = (generation === 'v1' ? mcp : mcp.servers) as Record<string, unknown>;
+        const servers = mcp.servers as Record<string, unknown>;
         expect(servers.datadog).toMatchObject(preparedB.serverConfig!.datadog!);
         expect(preparedB.identity).not.toContain('tenant-');
         expect(preparedB.identity).not.toContain('synthetic-project-a');
@@ -149,23 +149,51 @@ describe.each(['v1', 'v2'] as const)('OpenCode %s MCP pool identity', (generatio
       expect(startOpenCodeServer).toHaveBeenCalledTimes(2);
       const firstConfig = vi.mocked(startOpenCodeServer).mock.calls[0]![0].config;
       const secondConfig = vi.mocked(startOpenCodeServer).mock.calls[1]![0].config;
-      if (generation === 'v1') {
-        expect(firstConfig.permission).toMatchObject({
-          external_directory: { '*': 'deny', [join(canonicalContextA, '*')]: 'allow' },
-        });
-        expect(secondConfig.permission).toMatchObject({
-          external_directory: { '*': 'deny', [join(canonicalContextB, '*')]: 'allow' },
-        });
-      } else {
-        expect(firstConfig.permissions).toContainEqual({
-          action: 'external_directory', resource: join(canonicalContextA, '*'), effect: 'allow',
-        });
-        expect(secondConfig.permissions).toContainEqual({
-          action: 'external_directory', resource: join(canonicalContextB, '*'), effect: 'allow',
-        });
-      }
+      expect(firstConfig.permissions).toContainEqual({
+        action: 'external_directory', resource: join(canonicalContextA, '*'), effect: 'allow',
+      });
+      expect(secondConfig.permissions).toContainEqual({
+        action: 'external_directory', resource: join(canonicalContextB, '*'), effect: 'allow',
+      });
     } finally {
       b.release();
+    }
+  });
+
+  it('isolates different context windows while retaining the model and native settings', async () => {
+    const a = await acquireOpenCodeClient(
+      'opencode/model', undefined, undefined, undefined, 'same-session', undefined, false, undefined, undefined, 300_000,
+    );
+    a.release();
+    const b = await acquireOpenCodeClient(
+      'opencode/model', undefined, undefined, undefined, 'same-session', undefined, false, undefined, undefined, 500_000,
+    );
+    try {
+      expect(b.client).not.toBe(a.client);
+      expect(startOpenCodeServer).toHaveBeenCalledTimes(2);
+      const first = vi.mocked(startOpenCodeServer).mock.calls[0]![0].config;
+      const second = vi.mocked(startOpenCodeServer).mock.calls[1]![0].config;
+      expect(first).toMatchObject({ model: 'opencode/model', providers: { opencode: { models: { model: { limit: { context: 300_000 } } } } } });
+      expect(second).toMatchObject({ model: 'opencode/model', providers: { opencode: { models: { model: { limit: { context: 500_000 } } } } } });
+    } finally {
+      b.release();
+    }
+  });
+
+  it('does not start an extra server for auto limits with prepared MCP', async () => {
+    const prepared = await prepare({ Authorization: 'Bearer ${env:PROJECT_A_TOKEN}' });
+    try {
+      expect(await readOpenCodeModelContextWindow({
+        cwd: '/test/project', model: 'opencode/model', preparedMcp: prepared,
+      })).toBeUndefined();
+      expect(startOpenCodeServer).not.toHaveBeenCalled();
+      const acquired = await acquireOpenCodeClient(
+        'opencode/model', undefined, undefined, undefined, 'same-session', prepared,
+      );
+      acquired.release();
+      expect(startOpenCodeServer).toHaveBeenCalledOnce();
+    } finally {
+      await prepared.dispose();
     }
   });
 });

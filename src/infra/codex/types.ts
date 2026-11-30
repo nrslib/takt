@@ -26,10 +26,12 @@ export interface CodexCallOptions {
   executionPhase?: 1 | 2 | 3;
   cwd: string;
   callerManagedSession?: true;
+  stopOnCompaction?: true;
   internalAgentIsolation?: InternalAgentIsolation;
   abortSignal?: AbortSignal;
   sessionId?: string;
   model?: string;
+  contextWindow?: number;
   reasoningEffort?: string;
   fastMode?: boolean;
   systemPrompt?: string;
@@ -41,6 +43,8 @@ export interface CodexCallOptions {
   permissionControl?: CodexPermissionControl;
   /** Name of the Codex config profile selected by the caller. */
   configProfile?: string;
+  /** Base permission profile that Phase 2 and strict-readonly calls inherit from. */
+  readonlyPermissionBase?: string;
   /** Enable network access for the TAKT-controlled sandbox */
   networkAccess?: boolean;
   /** Enable streaming mode with callback (best-effort) */

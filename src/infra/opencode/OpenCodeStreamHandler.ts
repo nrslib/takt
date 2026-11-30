@@ -443,6 +443,7 @@ export function emitToolResult(
   id: string,
   tool?: string,
   input?: Record<string, unknown>,
+  fileChangeApplied = false,
 ): void {
   if (!onStream) return;
   const contentWithoutToolBody = tool === undefined
@@ -454,6 +455,7 @@ export function emitToolResult(
       id,
       content: sanitizeSensitiveTextWithKnownValues(contentWithoutToolBody, sensitiveSources),
       isError,
+      ...(fileChangeApplied ? { fileChangeApplied: true } : {}),
     },
   });
 }
@@ -575,18 +577,31 @@ export function handlePartUpdated(
   return true;
 }
 
+function hasAppliedOpenCodeEdit(metadata: Record<string, unknown> | undefined): boolean {
+  const files = metadata?.files;
+  return Array.isArray(files) && files.some((file: unknown) => {
+    if (file === null || typeof file !== 'object') return false;
+    // OpenCode v2 edit includes an applied patch and change counts in its success metadata.
+    const { patch, additions, deletions } = file as Record<string, unknown>;
+    return typeof patch === 'string' && patch.trim() !== ''
+      && ((typeof additions === 'number' && additions > 0) || (typeof deletions === 'number' && deletions > 0));
+  });
+}
+
 function handleToolPartUpdated(
   toolPart: OpenCodeToolPart,
   onStream: StreamCallback | undefined,
   state: StreamTrackingState,
 ): boolean {
+  state.sensitiveSources.collect(toolPart.state.input);
+  // pending は入力生成中。v2 の input.started には実引数がなく、後続の running で確定する。
+  if (toolPart.state.status === 'pending') return true;
+
   const toolId = toolPart.callID || toolPart.id;
   const isNewTool = !state.startedTools.has(toolId);
   if (isNewTool) {
     state.startedTools.add(toolId);
   }
-  state.sensitiveSources.collect(toolPart.state.input);
-
   if (!onStream) return true;
 
   if (isNewTool || toolPart.state.status === 'completed' || toolPart.state.status === 'error') {
@@ -606,6 +621,7 @@ function handleToolPartUpdated(
         toolId,
         toolPart.tool,
         toolPart.state.input,
+        toolPart.tool === 'edit' && hasAppliedOpenCodeEdit(toolPart.state.metadata),
       );
       break;
     case 'error':

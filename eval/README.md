@@ -10,15 +10,16 @@ npm run eval:prompts:setup
 ```
 
 promptfoo 0.126.0 の `openai:codex-sdk` は `@openai/codex-sdk@>=0.156.1 <0.170.0` を要求する。
-このコマンドはルートの TAKT 用 SDK と同じ 0.164.0 を `eval/node_modules/` にインストールする。
-同梱の Codex CLI 0.164.0 は、採点者に指定する `gpt-6.1-sol` を利用できる。
+このコマンドは promptfoo の対応範囲内の 0.164.0 を `eval/node_modules/` にインストールする。
+TAKT 本体の SDK 0.172.0 はこの範囲に入らないため、評価用には上記のセットアップが必要。
+評価用 SDK に同梱の Codex CLI 0.164.0 は、採点者に指定する `gpt-6.1-sol` を利用できる。
 設定ファイルのディレクトリから親へ SDK を探索するため、`eval/node_modules/` がなければ
-ルートの SDK を利用でき、追加インストールは不要。ただし、以前 setup した 0.156.1 が残っている場合は
+ルートの SDK が選ばれて対応範囲を外れる。以前 setup した 0.156.1 が残っている場合も
 そちらが優先されるため、このコマンドで更新する。
 `--no-save --package-lock=false` により `eval/package.json` と `eval/package-lock.json` は作らず、バージョンは上記
 npm script で固定する。生成される `node_modules/` はコミットしない。
 `eval/package.json` は置かず、ルートの ESM 設定と `#faceted-prompting` の import 定義を継承する。
-SDK 更新時は、promptfoo の SDK 要求範囲を確認し、npm script の固定バージョンをルートとそろえる。
+SDK 更新時は promptfoo の対応範囲を確認する。ルートの SDK が範囲を外れる場合は、評価用 npm script の固定バージョンを分けて維持する。
 
 ## TAKT でファセット改修を進める
 
@@ -800,7 +801,7 @@ testing directive (`testing-proof-new-behavior`). Run them explicitly with
 They use Luna Max, an exact disposition assertion, and a semantic rubric. The
 rubric and independent fixture behavior tests are outside the model's isolated
 working directory. `npm run eval:prompts:contracts` verifies the fixture's actual
-retry behavior, shared finding-policy composition for both roles, and disposition
+retry behavior, snapshot isolation, and disposition
 parsing with Markdown decoration and conflicting-label rejection. These are individual agent evaluations with seeded reports,
 not an end-to-end review loop.
 
@@ -822,7 +823,7 @@ not an end-to-end review loop.
 Codex gpt-6-sol low、Claude Opus 5、Codex gpt-6-luna max の結果を、判定役の gpt-6-sol low で比較します。
 両CLIの認証が必要なため、デフォルトの実行対象には含めません。
 `npm run eval:prompts:finding-realistic-premise` で、キャッシュを使わずに明示的に実行します。
-構成の確認は、build 後の `npm run eval:prompts:contracts` に含まれます。
+fixture の観測結果の確認は、build 後の `npm run eval:prompts:contracts` に含まれます。
 固定入力に対する各役割の判断を測る評価であり、ループ全体が収束するか、変更によって改善したかは別途実測する必要があります。
 
 The `instruction-research-handoff` suite evaluates the instruction-summary,
@@ -2007,3 +2008,17 @@ main も合格した場合は回帰ガードとし、改善効果とは主張し
 新ポリシー自体は日英とも2000文字以内で、目的・判断の要点を先頭に置いている。
 
 裁定の役割変更と探索行動の評価は [adjudication-scope](docs/adjudication-scope.md) を参照。`npm run eval:prompts:adjudication-scope:contracts` は provider を呼ばず、fixture と両フェーズの配線を確認する。`npm run eval:prompts:adjudication-scope` は日英8ケースの意味評価を実行する。
+
+## Codexの実圧縮を跨ぐ裁定試験
+
+`eval/scripts/adjudication-native-compaction.mjs` はPhase 1の本番 `prepareCodexCallPacket` で作った約43,000字の入力と私有の復帰パケットを使う。日本語の実裁定ファセットと展開済み指示を含め、合成CI資料36件をコンテキスト負荷として追加する。合成資料は裁定の根拠ではない。`gpt-6-luna` と `gpt-6.1-sol` を別々の出力先で準備し、各モデルを明示して実行する。
+
+```sh
+npm run build
+node --test eval/scripts/adjudication-native-compaction.test.mjs
+node eval/scripts/adjudication-native-compaction.mjs --prepare-only --dist "$PWD/dist" --output-dir "$PWD/.takt/tmp/native-luna"
+node eval/scripts/adjudication-native-compaction.mjs --prepared "$PWD/.takt/tmp/native-luna/prepared.json" --codex-bin /path/to/managed/codex-0.164.0 --model gpt-6-luna
+node eval/scripts/adjudication-native-compaction.mjs --grade-only --prepared "$PWD/.takt/tmp/native-luna/prepared.json" --model gpt-6-luna
+```
+
+実行はmanaged Codex 0.164.0のapp-serverを使い、high effortと500,000 context windowを指定する。製品のCodex SDKとは輸送経路が異なるため、この試験はSDK経由の動作を直接証明しない。自己rolloutは実行時の`CODEX_HOME`から探す。ネイティブ通知と自己rolloutで実圧縮を照合し、圧縮0回は失格とする。再採点は元の`grade.json`と`events.jsonl`を保持して`regrade.json`へ記録する。`taskContinuityPass`は圧縮後の裁定継続、`packetRecoveryPass`は圧縮後に復帰パケットの全文をモデル可視出力として再取得したこと、`workloadFullyVisible`は合成資料36件の全文がモデルに届いたことを別々に示す。パケットの一部を読んだだけなら`packetReadAfterCompaction`と区別して記録する。総合`pass`には三条件と36件の取得完了が必要となる。

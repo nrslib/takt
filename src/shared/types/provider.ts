@@ -61,6 +61,8 @@ export interface StreamToolResultEventData {
   completedToolIds?: readonly string[];
   content: string;
   isError: boolean;
+  /** The provider confirmed that a native file change completed. */
+  fileChangeApplied?: true;
 }
 
 export interface StreamToolOutputEventData {

@@ -43,6 +43,8 @@ export interface RateLimitInfo {
   detectedAt: Date;
   resetAtRaw?: string;
   source: 'sdk_error' | 'stream_marker' | 'error_text';
+  /** Classification of the full provider text, made before the error message is truncated. */
+  rateLimitClass?: 'Transient' | 'Exhausted';
 }
 
 /** Response from an agent execution */
@@ -67,6 +69,11 @@ export interface AgentResponse {
   /** How the rule match was detected */
   matchedRuleMethod?: RuleMatchMethod;
   systemWaitTimeout?: boolean;
+  /** Workflow-side failure that must be sent to the next work attempt. */
+  beforeReportGateFailed?: true;
+  beforeReportGateGuidance?: string;
+  /** Failures from the latest parallel attempt, scoped to their originating child. */
+  parallelBeforeReportGateFailures?: readonly AgentResponse[];
   /** Structured output returned by provider SDK (JSON Schema mode) */
   structuredOutput?: Record<string, unknown>;
   /** Provider-native usage payload normalized for TAKT observability */

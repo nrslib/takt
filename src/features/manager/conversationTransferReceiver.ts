@@ -22,8 +22,8 @@ const stateSchema = z.object({ conversationId: ConversationIdSchema, assignment:
   running: RunningOperationSchema.omit({ owner: true }).extend({ kind: z.string().min(1), generation: sequence.optional(), startedAt: sequence.optional() }).nullable(), interrupted: z.boolean(),
   queuedMessageCount: sequence.optional() }).strict()
   .superRefine((state, ctx) => {
-    if (state.assignment.kind === 'daemon' && (state.pending !== null || state.approval !== null)) {
-      ctx.addIssue({ code: 'custom', message: 'Director state contains manager operations' });
+    if (state.assignment.kind === 'daemon' && [state.pending, state.approval].some((value) => value !== null && value.managerId === undefined)) {
+      ctx.addIssue({ code: 'custom', message: 'Director proposal requires its manager' });
     }
     if (conversationId(state.assignment) !== state.conversationId || state.pending !== null && state.pending.revision !== state.revision) {
       ctx.addIssue({ code: 'custom', message: 'Inconsistent conversation state' });
@@ -66,7 +66,8 @@ const snapshotItemSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('goal'), goal: GoalRecordObjectSchema.pick({ id: true, objective: true, status: true, executionStatus: true })
     .extend({ repositoryDirectory: repository, awaitingHumanMerge: z.boolean() }).strict() }).strict(),
   z.object({ kind: z.literal('inquiry'), inquiry: inquirySchema }).strict(),
-  z.object({ kind: z.literal('display_event'), event: z.object({ id: z.string(), message: z.string() }).strict() }).strict(),
+  z.object({ kind: z.literal('display_event'), event: z.object({ id: z.string(), message: z.string() }).strict(),
+    directorNotificationRecordedAt: z.iso.datetime().optional() }).strict(),
   z.object({ kind: z.literal('remove'), key: z.string().min(1) }).strict(),
 ]);
 const outputItemSchema = z.discriminatedUnion('kind', [
@@ -235,7 +236,8 @@ export class ConversationTransferReceiver {
           }
           const directory = parsed.kind === 'goal' ? parsed.goal.repositoryDirectory
             : parsed.kind === 'inquiry' && parsed.inquiry.target.goalId !== null ? parsed.inquiry.target.repositoryDirectory : undefined;
-          if (directory !== undefined && (transfer.assignment === undefined || !transfer.assignment.repositoryDirectories.includes(directory))) {
+          const directorInquiry = transfer.assignment?.kind === 'daemon' && parsed.kind === 'inquiry' && parsed.inquiry.target.goalId !== null;
+          if (directory !== undefined && !directorInquiry && (transfer.assignment === undefined || !transfer.assignment.repositoryDirectories.includes(directory))) {
             throw new Error('Display repository outside assignment');
           }
           if (parsed.kind === 'epic' && (transfer.assignment?.kind !== 'workspace' || parsed.epic.workspaceId !== transfer.assignment.workspaceId

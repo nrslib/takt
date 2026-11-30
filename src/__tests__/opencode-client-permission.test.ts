@@ -1,3 +1,6 @@
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 vi.mock('../infra/managed-providers/loader.js', () => import('./helpers/managed-sdk.js'));
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createOpenCodeServerStartMock } from './helpers/opencode-server-process-test-helpers.js';
@@ -5,7 +8,6 @@ import { AskUserQuestionDeniedError } from '../core/workflow/ask-user-question-e
 import { buildFormalSpecGenerationPrompt } from '../features/interactive/formalSpecPrompts.js';
 import {
   MockEventStream,
-  EMPTY_TOOLS_SESSION_PERMISSION_RULESET,
   sessionIdle,
   successfulSessionAbort,
   startTimerPump,
@@ -32,15 +34,36 @@ vi.mock('node:net', () => ({
   },
 }));
 
-vi.mock('@opencode-ai/sdk/v2', () => ({
-  createOpencode: createOpencodeMock,
-}));
-
 vi.mock('../infra/opencode/server-process.js', () => ({
   startOpenCodeServer: createOpenCodeServerStartMock(createOpencodeMock),
 }));
 
 describe('OpenCodeClient permissions', () => {
+  it.each(['full', 'readonly'] as const)('checks every external request against literal workspace roots without persistent approval (%s)', async (permissionMode) => {
+    const { OpenCodeClient } = await import('../infra/opencode/client.js');
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'takt-permission-workspace-')));
+    const repository = join(root, 'api*'); const outside = join(root, 'api?');
+    mkdirSync(repository); mkdirSync(outside);
+    const requests = [[join(repository, '*')], [join(outside, '*')], [join(repository, '*'), join(outside, '*')], []];
+    const stream = new MockEventStream([
+      ...requests.map((patterns, index) => ({ type: 'permission.asked', properties: {
+        id: `external-${index}`, sessionID: 'workspace-session', permission: 'external_directory', patterns, always: patterns,
+      } })), sessionIdle('workspace-session'),
+    ], 'workspace-session');
+    const reply = vi.fn().mockResolvedValue({ data: {} });
+    createOpencodeMock.mockResolvedValue({ client: {
+      session: { create: vi.fn(async () => ({ data: { id: 'workspace-session' } })), promptAsync: vi.fn(async () => {}), abort: successfulSessionAbort() },
+      event: { subscribe: vi.fn(async () => ({ stream })) }, permission: { reply },
+    }, server: { close: vi.fn() } });
+    try {
+      const result = await new OpenCodeClient().call('manager', 'inspect', {
+        cwd: root, model: 'probe/model', permissionMode, workspaceAccess: { ownerId: 'manager', directories: [repository] },
+      });
+      expect(result.status).toBe('done');
+      expect(reply.mock.calls.map(([input]) => input.reply)).toEqual(['once', 'reject', 'reject', 'reject']);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
   it('enforces strict tools and permission replies across the SDK boundary', async () => {
     const { OpenCodeClient } = await import('../infra/opencode/client.js');
     const permissions = ['read', 'takt_takt_get_run', 'write', 'takt_takt_create_goal'];
@@ -71,7 +94,6 @@ describe('OpenCodeClient permissions', () => {
     const tools = promptAsync.mock.calls[0]![0].tools as Record<string, boolean>;
     expect(Object.keys(tools).filter((name) => tools[name]).sort()).toEqual(['read', 'takt_takt_get_run']);
     expect(tools['*']).toBe(false);
-    expect(sessionCreate.mock.calls[0]![0].permission).not.toContainEqual(expect.objectContaining({ permission: 'write', action: 'allow' }));
     expect(reply.mock.calls.map(([request]) => [request.requestID, request.reply])).toEqual([
       ['perm-read', 'once'], ['perm-takt_takt_get_run', 'once'], ['perm-write', 'reject'], ['perm-takt_takt_create_goal', 'reject'],
     ]);
@@ -287,7 +309,7 @@ describe('OpenCodeClient permissions', () => {
     );
   });
 
-  it('should pass allowed tools as a permission whitelist to session.create', async () => {
+  it('should restrict prompt tools to the allowlist', async () => {
     const { OpenCodeClient } = await import('../infra/opencode/client.js');
     const stream = new MockEventStream([
       {
@@ -327,20 +349,6 @@ describe('OpenCodeClient permissions', () => {
     });
 
     expect(result.status).toBe('done');
-    expect(sessionCreate.mock.calls[0]?.[0]).toEqual({
-      directory: '/tmp',
-      permission: [
-        { permission: '*', pattern: '*', action: 'deny' },
-        { permission: 'read', pattern: '*', action: 'allow' },
-        { permission: 'edit', pattern: '*', action: 'allow' },
-        { permission: 'todowrite', pattern: '*', action: 'allow' },
-        { permission: 'bash', pattern: '*', action: 'allow' },
-        { permission: 'websearch', pattern: '*', action: 'allow' },
-        { permission: 'webfetch', pattern: '*', action: 'allow' },
-        { permission: 'write', pattern: '*', action: 'allow' },
-        { permission: 'external_directory', pattern: '*', action: 'deny' },
-      ],
-    });
     expect(promptAsync).toHaveBeenCalledWith(
       expect.objectContaining({
         tools: expect.objectContaining({
@@ -401,17 +409,6 @@ describe('OpenCodeClient permissions', () => {
     });
 
     expect(result.status).toBe('done');
-    expect(sessionCreate.mock.calls[0]?.[0]).toEqual({
-      directory: '/tmp',
-      permission: [
-        { permission: '*', pattern: '*', action: 'deny' },
-        { permission: 'read', pattern: '*', action: 'allow' },
-        { permission: 'bash', pattern: '*', action: 'allow' },
-        { permission: 'edit', pattern: '*', action: 'allow' },
-        { permission: 'write', pattern: '*', action: 'allow' },
-        { permission: 'external_directory', pattern: '*', action: 'deny' },
-      ],
-    });
     expect(promptAsync).toHaveBeenCalledWith(
       expect.objectContaining({
         tools: expect.objectContaining({
@@ -427,57 +424,7 @@ describe('OpenCodeClient permissions', () => {
     );
   });
 
-  it('should pass allow-all permission ruleset for full mode without tool or network overrides', async () => {
-    const { OpenCodeClient } = await import('../infra/opencode/client.js');
-    const stream = new MockEventStream([
-      {
-        type: 'message.updated',
-        properties: {
-          info: {
-            sessionID: 'session-full-permission',
-            role: 'assistant',
-            time: { created: Date.now(), completed: Date.now() + 1 },
-          },
-        },
-      },
-      sessionIdle('session-full-permission'),
-    ], 'session-full-permission');
-
-    const promptAsync = vi.fn().mockResolvedValue(undefined);
-    const sessionCreate = vi.fn().mockResolvedValue({ data: { id: 'session-full-permission' } });
-    const disposeInstance = vi.fn().mockResolvedValue({ data: {} });
-    const subscribe = vi.fn().mockResolvedValue({ stream });
-
-    createOpencodeMock.mockResolvedValue({
-      client: {
-        instance: { dispose: disposeInstance },
-        session: { create: sessionCreate, promptAsync, abort: successfulSessionAbort() },
-        event: { subscribe },
-        permission: { reply: vi.fn() },
-      },
-      server: { close: vi.fn() },
-    });
-
-    const client = new OpenCodeClient();
-    const result = await client.call('coder', 'hello', {
-      cwd: '/tmp',
-      model: 'opencode/big-pickle',
-      permissionMode: 'full',
-    });
-
-    expect(result.status).toBe('done');
-    expect(sessionCreate.mock.calls[0]?.[0]).toEqual({
-      directory: '/tmp',
-      permission: [
-        { permission: '*', pattern: '*', action: 'allow' },
-        { permission: 'edit', pattern: '*', action: 'allow' },
-        { permission: 'write', pattern: '*', action: 'allow' },
-        { permission: 'external_directory', pattern: '*', action: 'deny' },
-      ],
-    });
-  });
-
-  it('should pass deny-all permission ruleset when allowedTools is an explicit empty array', async () => {
+  it('should select the report agent and disable all tools for an empty allowlist', async () => {
     const { OpenCodeClient } = await import('../infra/opencode/client.js');
     const stream = new MockEventStream([
       {
@@ -519,19 +466,15 @@ describe('OpenCodeClient permissions', () => {
 
     expect(result.status).toBe('done');
     const config = createOpencodeMock.mock.calls[0]![0].config as {
-      agent: Record<string, { prompt: string }>;
+      agents: Record<string, { system: string }>;
     };
-    const reportPrompt = config.agent['takt-report']!.prompt;
+    const reportPrompt = config.agents['takt-report']!.system;
     expect(reportPrompt).toMatch(/Do NOT enclose the entire response in a code fence unless the caller explicitly requests a fence around the entire response/i);
     expect(reportPrompt).toMatch(/Code blocks within the report are allowed when needed, including quint and alloy specification blocks/i);
     expect(reportPrompt).toMatch(/Follow the requested output format, including code fences when requested/i);
     expect(reportPrompt).not.toMatch(/^\s*-\s*(?!Do NOT\b)(?:wrap|enclose)\b[^\n]*\bentire response\b[^\n]*\bcode fence\b/im);
     expect(reportPrompt).not.toMatch(/do not wrap it in code blocks/i);
     expect(reportPrompt).not.toMatch(/simply write[^\n]*as plain text/i);
-    expect(sessionCreate.mock.calls[0]?.[0]).toEqual({
-      directory: '/tmp',
-      permission: EMPTY_TOOLS_SESSION_PERMISSION_RULESET,
-    });
     expect(promptAsync).toHaveBeenCalledWith(
       expect.objectContaining({
         agent: 'takt-report',
@@ -767,12 +710,9 @@ describe('OpenCodeClient permissions', () => {
       agent: internalAgentIsolation === 'strict-readonly' ? 'takt-read' : 'takt-review',
       system: 'Interpret the verification results.',
     }), expect.anything());
-    const config = createOpencodeMock.mock.calls[0]![0].config as { agent: Record<string, { prompt: string }> };
-    expect(config.agent['takt-read']!.prompt).toMatch(/caller.*system instructions/i);
-    expect(config.agent['takt-read']!.prompt).not.toMatch(/code reviewer|review code/i);
-    expect(sessionCreate).toHaveBeenCalledWith(expect.objectContaining({
-      permission: expect.arrayContaining([{ permission: 'read', pattern: '*', action: 'allow' }]),
-    }), expect.objectContaining({ signal: expect.any(AbortSignal) }));
+    const config = createOpencodeMock.mock.calls[0]![0].config as { agents: Record<string, { system: string }> };
+    expect(config.agents['takt-read']!.system).toMatch(/caller.*system instructions/i);
+    expect(config.agents['takt-read']!.system).not.toMatch(/code reviewer|review code/i);
     const tools = promptAsync.mock.calls[0]![0].tools as Record<string, boolean>;
     expect(tools.read).toBe(true);
     for (const tool of ['write', 'edit', 'apply_patch', 'patch', 'bash', 'task', 'websearch', 'webfetch', 'todowrite', 'question']) {
@@ -841,53 +781,6 @@ describe('OpenCodeClient permissions', () => {
         ],
       },
     });
-  });
-
-  it('should pass permission ruleset to session.create', async () => {
-    const { OpenCodeClient } = await import('../infra/opencode/client.js');
-    const stream = new MockEventStream([
-      {
-        type: 'message.updated',
-        properties: {
-          info: {
-            sessionID: 'session-ruleset',
-            role: 'assistant',
-            time: { created: Date.now(), completed: Date.now() + 1 },
-          },
-        },
-      },
-      sessionIdle('session-ruleset'),
-    ], 'session-ruleset');
-
-    const promptAsync = vi.fn().mockResolvedValue(undefined);
-    const sessionCreate = vi.fn().mockResolvedValue({ data: { id: 'session-ruleset' } });
-    const disposeInstance = vi.fn().mockResolvedValue({ data: {} });
-    const subscribe = vi.fn().mockResolvedValue({ stream });
-
-    createOpencodeMock.mockResolvedValue({
-      client: {
-        instance: { dispose: disposeInstance },
-        session: { create: sessionCreate, promptAsync, abort: successfulSessionAbort() },
-        event: { subscribe },
-        permission: { reply: vi.fn() },
-      },
-      server: { close: vi.fn() },
-    });
-
-    const client = new OpenCodeClient();
-    await client.call('coder', 'hello', {
-      cwd: '/tmp',
-      model: 'opencode/big-pickle',
-      permissionMode: 'edit',
-    });
-
-    expect(sessionCreate.mock.calls[0]?.[0]).toEqual(expect.objectContaining({
-      directory: '/tmp',
-      permission: expect.arrayContaining([
-        expect.objectContaining({ permission: 'edit', action: 'allow' }),
-        expect.objectContaining({ permission: 'question', action: 'deny' }),
-      ]),
-    }));
   });
 
   it('should fail fast when permission reply times out', async () => {
@@ -1088,7 +981,7 @@ describe('OpenCodeClient permissions', () => {
     expect(createOpencodeMock).toHaveBeenCalledWith(
       expect.objectContaining({
         config: expect.objectContaining({
-          permission: { external_directory: 'deny' },
+          permissions: [{ action: 'external_directory', resource: '*', effect: 'deny' }],
         }),
       }),
     );

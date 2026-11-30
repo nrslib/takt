@@ -1,5 +1,5 @@
 vi.mock('../infra/managed-providers/loader.js', () => import('./helpers/managed-sdk.js'));
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -7,6 +7,9 @@ import type { V2Event } from '@opencode/client';
 import { createV2Transport } from '../infra/opencode/v2-transport.js';
 import { v2EventTranslator } from '../infra/opencode/v2-events.js';
 import { buildV2ServerConfig } from '../infra/opencode/v2-config.js';
+import { createStreamTrackingState, handlePartUpdated, type OpenCodeMessagePartUpdatedEvent } from '../infra/opencode/OpenCodeStreamHandler.js';
+import { createProviderEventLogger } from '../core/logging/providerEventLogger.js';
+import type { ProviderEventLogRecord } from '../core/logging/providerEvent.js';
 
 const { api } = vi.hoisted(() => ({ api: {
   session: { create: vi.fn(), get: vi.fn(), update: vi.fn(), switchAgent: vi.fn(), switchModel: vi.fn(), prompt: vi.fn(), interrupt: vi.fn(), wait: vi.fn(), compact: vi.fn() },
@@ -105,7 +108,6 @@ describe('OpenCode v2 transport', () => {
       metadata: { preserved: 1, takt: { system: 'report persona', tools: { write: true } } },
     }), undefined);
     expect(api.session.prompt).toHaveBeenCalledTimes(2);
-    expect(transport.nativeStructuredOutput).toBe(false);
   });
 
   it('allows the TAKT context directory while keeping other external paths denied', async () => {
@@ -124,6 +126,99 @@ describe('OpenCode v2 transport', () => {
       { action: 'external_directory', resource: join(canonicalContextDirectory, '*'), effect: 'allow' },
       { action: 'edit', resource: join(canonicalContextDirectory, '*'), effect: 'deny' },
     ]);
+  });
+
+  it.each([true, false])('allows workspace directories without changing the prompt edit capability (editable=%s)', async (editable) => {
+    const context = createExternalContextDirectory();
+    const repositoryB = createExternalContextDirectory();
+    const repositoryC = createExternalContextDirectory();
+    const transport = await createV2Transport('http://localhost', 'password');
+    const input = {
+      ...prompt, tools: { read: true, write: editable, edit: editable, bash: false },
+      externalDirectoryAllowlist: [context.contextDirectory],
+      workspaceAccess: { ownerId: 'workspace-conversation', directories: [repositoryB.contextDirectory, repositoryC.contextDirectory] },
+    };
+
+    await transport.session.promptAsync(input);
+
+    const permissions = api.session.update.mock.calls[0]![0].permissions as Array<{
+      action: string; resource: string; effect: string;
+    }>;
+    expect(permissions.filter((rule) => rule.action === 'external_directory')).toEqual([
+      { action: 'external_directory', resource: '*', effect: 'ask' },
+    ]);
+    expect(api.session.update.mock.calls[0]![0].metadata.takt).toMatchObject({
+      workspaceDirectories: [repositoryB.canonicalContextDirectory, repositoryC.canonicalContextDirectory].sort(),
+      contextDirectories: [context.canonicalContextDirectory],
+    });
+    const editRules = permissions.filter((rule) => rule.action === 'edit');
+    expect(editRules).toEqual([
+      ...(editable ? [{ action: 'edit', resource: '*', effect: 'allow' }] : []),
+      { action: 'edit', resource: join(context.canonicalContextDirectory, '*'), effect: 'deny' },
+    ]);
+    expect(api.session.prompt).toHaveBeenCalledOnce();
+  });
+
+  it('keeps context edits denied when the context is inside a writable workspace repository', async () => {
+    const context = createExternalContextDirectory();
+    const repository = realpathSync(join(context.canonicalContextDirectory, '..'));
+    const input = {
+      ...prompt, tools: { read: true, write: true },
+      externalDirectoryAllowlist: [context.contextDirectory],
+      workspaceAccess: { ownerId: 'workspace-conversation', directories: [repository] },
+    };
+
+    await (await createV2Transport('http://localhost', 'password')).session.promptAsync(input);
+
+    const permissions = api.session.update.mock.calls[0]![0].permissions as Array<{
+      action: string; resource: string; effect: string;
+    }>;
+    expect(permissions).toContainEqual({ action: 'external_directory', resource: '*', effect: 'ask' });
+    expect(permissions.filter((rule) => rule.action === 'edit')).toEqual([
+      { action: 'edit', resource: '*', effect: 'allow' },
+      { action: 'edit', resource: join(context.canonicalContextDirectory, '*'), effect: 'deny' },
+    ]);
+  });
+
+  it('keeps configured read-only references denied for edits in a writable workspace session', async () => {
+    const repository = createExternalContextDirectory();
+    const reference = createExternalContextDirectory();
+    const input = {
+      ...prompt,
+      tools: { read: true, write: true, edit: true, bash: false },
+      workspaceAccess: { ownerId: 'workspace-conversation', directories: [repository.contextDirectory] },
+      readonlyDirectories: [reference.contextDirectory],
+    };
+
+    await (await createV2Transport('http://localhost', 'password')).session.promptAsync(input);
+
+    const update = api.session.update.mock.calls[0]![0];
+    expect(update.permissions).toContainEqual({
+      action: 'edit', resource: join(reference.canonicalContextDirectory, '*'), effect: 'deny',
+    });
+    expect(update.metadata.takt.tools.shell).toBe(false);
+    expect(update.permissions).not.toContainEqual({ action: 'shell', resource: '*', effect: 'allow' });
+    expect(update.metadata.takt).toMatchObject({
+      workspaceDirectories: [repository.canonicalContextDirectory],
+      readonlyDirectories: [reference.canonicalContextDirectory],
+    });
+  });
+
+  it('replaces workspace exceptions on the same v2 session after registration changes', async () => {
+    const repositoryB = createExternalContextDirectory();
+    const repositoryC = createExternalContextDirectory();
+    const transport = await createV2Transport('http://localhost', 'password');
+    for (const directories of [[repositoryB.contextDirectory], [repositoryC.contextDirectory]]) {
+      const input = { ...prompt, tools: { read: true, write: true }, workspaceAccess: { ownerId: 'workspace-conversation', directories } };
+      await transport.session.promptAsync(input);
+    }
+
+    expect(api.session.update.mock.calls.map(([input]) => ({ sessionID: input.sessionID,
+      external: input.permissions.filter((rule: { action: string }) => rule.action === 'external_directory'),
+      directories: input.metadata.takt.workspaceDirectories })))
+      .toEqual([repositoryB, repositoryC].map((repository) => ({ sessionID: 's1', external: [
+        { action: 'external_directory', resource: '*', effect: 'ask' },
+      ], directories: [repository.canonicalContextDirectory] })));
   });
 
   it('switches to the neutral read agent while carrying interpretation instructions and read-only tools', async () => {
@@ -249,6 +344,42 @@ describe('OpenCode v2 transport', () => {
     expect(events).toEqual([{ type: 'session.idle', properties: { sessionID: 's1' } }]);
   });
 
+  it.each([
+    { name: 'read', tool: 'read', input: { path: '/context/specifications/gherkin.feature' } },
+    { name: 'shell', tool: 'bash', input: { command: 'cat /context/specifications/gherkin.feature' } },
+  ])('$name の実引数と ID を結果より先に provider ログへ記録する', async ({ name, tool, input }) => {
+    const logsDir = mkdtempSync(join(tmpdir(), 'takt-opencode-tool-input-'));
+    temporaryDirectories.push(logsDir);
+    const logger = createProviderEventLogger({ logsDir, sessionId: 's1', runId: 'run', enabled: true });
+    const data = { sessionID: 's1', assistantMessageID: 'm1', id: 'tool-1' };
+    const durable = { aggregateID: 's1', seq: 1, version: 1 } as const;
+    const source: V2Event[] = [
+      { type: 'session.tool.input.started', id: 'e1', created: 1, durable, data: { ...data, name } },
+      { type: 'session.tool.input.delta', id: 'e2', created: 2, data: { ...data, delta: JSON.stringify(input).slice(0, 12) } },
+      { type: 'session.tool.input.ended', id: 'e3', created: 3, durable: { ...durable, seq: 2 }, data: { ...data, text: JSON.stringify(input) } },
+      { type: 'session.tool.called', id: 'e4', created: 4, durable: { ...durable, seq: 3 }, data: { ...data, input, executed: false } },
+      { type: 'session.tool.progress', id: 'e5', created: 5, data: { ...data, metadata: { title: '仕様読み取り' } } },
+      { type: 'session.tool.success', id: 'e6', created: 6, durable: { ...durable, seq: 4, version: 2 },
+        data: { ...data, content: [{ type: 'text', text: '仕様本文' }], executed: false } },
+    ];
+    api.event.subscribe.mockReturnValue((async function* () {
+      yield { type: 'server.connected' };
+      yield* source;
+    })());
+    const state = createStreamTrackingState();
+    const { stream } = await (await createV2Transport('http://localhost', '')).event.subscribe({ directory: '/work', sessionID: 's1' }, {});
+    for await (const event of stream) {
+      const updated = event as OpenCodeMessagePartUpdatedEvent;
+      expect(updated.type).toBe('message.part.updated');
+      handlePartUpdated(updated.properties.part, updated.properties.delta,
+        (output) => logger.logEvent({ provider: 'opencode', providerModel: 'test', step: 'inspect' }, output), state);
+    }
+    const records = readFileSync(logger.filepath, 'utf8').trim().split('\n').map((line) => JSON.parse(line) as ProviderEventLogRecord);
+    expect(records.map((record) => record.event_type)).toEqual(['tool_use', 'tool_result']);
+    expect(records[0]?.data).toEqual({ tool, id: data.id, input: name === 'read' ? { ...input, filePath: input.path } : input });
+    expect(records[1]?.data).toEqual({ id: data.id, content: '仕様本文', isError: false });
+  });
+
   it('waits for interruption before completing abort', async () => {
     const order: string[] = [];
     api.session.interrupt.mockImplementation(async () => { order.push('interrupt'); });
@@ -314,6 +445,42 @@ describe('OpenCode v2 events and configuration', () => {
     event('session.tool.input.started');
     event('session.tool.called', { input: { command: 'pwd' } });
     expect(event('session.tool.success', { content: [{ type: 'text', text: '/work' }], metadata: {} })).toMatchObject({ properties: { part: { state: { status: 'completed', output: '/work' } } } });
+  });
+
+  it.each([
+    { tool: 'edit', changes: 1, failed: false, applied: true },
+    { tool: 'edit', changes: 0, failed: false, applied: false },
+    { tool: 'edit', changes: 1, failed: true, applied: false },
+    { tool: 'read', changes: 1, failed: false, applied: false },
+    { tool: 'write', changes: 0, failed: false, applied: false },
+  ])('signals applied OpenCode edits without forwarding patch metadata ($tool, changes=$changes, failed=$failed)', ({
+    tool, changes, failed, applied,
+  }) => {
+    const translate = v2EventTranslator();
+    const state = createStreamTrackingState();
+    const onStream = vi.fn();
+    const data = { sessionID: 's1', assistantMessageID: 'm1', id: 't1', name: tool };
+    const emit = (type: string, extra = {}) => {
+      const event = translate({ type, data: { ...data, ...extra } } as V2Event) as OpenCodeMessagePartUpdatedEvent;
+      handlePartUpdated(event.properties.part, event.properties.delta, onStream, state);
+    };
+    emit('session.tool.input.started');
+    emit('session.tool.called', { input: { path: 'target.txt' } });
+    const content = [{ type: 'text', text: 'Tool completed.' }];
+    const metadata = { files: [{ file: 'target.txt', patch: '@@ -1 +1 @@\n-old\n+new', additions: changes, deletions: changes }] };
+    if (failed) {
+      emit('session.tool.failed', { error: { message: 'Tool failed.' }, metadata });
+    } else {
+      emit('session.tool.success', { content, metadata: tool === 'write' ? { truncated: false } : metadata });
+    }
+
+    expect(onStream).toHaveBeenLastCalledWith({
+      type: 'tool_result',
+      data: {
+        id: 't1', content: failed ? 'Tool failed.' : 'Tool completed.', isError: failed,
+        ...(applied ? { fileChangeApplied: true } : {}),
+      },
+    });
   });
 
   it.each([

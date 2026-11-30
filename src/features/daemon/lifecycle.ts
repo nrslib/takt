@@ -1,11 +1,11 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { open } from 'node:fs/promises';
+import { open, realpath } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { getGlobalConfigDir } from '../../infra/config/paths.js';
-import { isDaemonOwnerRunning, readDaemonOwner, removeDaemonOwner } from '../../infra/daemon/owner.js';
+import { isDaemonOwnerRunning, readDaemonOwner, removeDaemonOwner, type DaemonOwner } from '../../infra/daemon/owner.js';
 import { packageVersion } from '../../shared/package-info.js';
 import { buildChildProcessEnv } from '../../shared/utils/child-process-env.js';
 import { createLogger } from '../../shared/utils/debug.js';
@@ -21,6 +21,15 @@ const PROCESS_POLL_MS = 50;
 const log = createLogger('daemon');
 const io = () => ({ signal: new AbortController().signal, timeoutMs: PROCESS_WAIT_MS });
 export const daemonEntryPath = (): string => fileURLToPath(new URL('../../app/daemon/index.js', import.meta.url));
+
+/**
+ * daemon が起動時に記録した実パスと、呼出し側のパスが今指している実体を比べる。
+ * 記録側は解決し直さない。起動後にその場所が別の配置へのリンクに置き換わると、古い daemon を新しい配置と取り違えるため。
+ */
+async function isCurrentInstallation(owner: DaemonOwner, cliPath: string): Promise<boolean> {
+  if (owner.version !== packageVersion) return false;
+  return owner.cliPath === cliPath || owner.cliPath === await realpath(cliPath);
+}
 
 export async function stopDaemon(): Promise<void> {
   const directory = resolve(getGlobalConfigDir());
@@ -53,7 +62,7 @@ export async function ensureDaemon(options?: { retainConnection: true }): Promis
   const args = [cliPath];
   const owner = await readDaemonOwner(directory);
   if (owner !== undefined && await isDaemonOwnerRunning(owner, io())) {
-    if (owner.version === packageVersion && owner.cliPath === cliPath) {
+    if (await isCurrentInstallation(owner, cliPath)) {
       const deadline = Date.now() + PROCESS_WAIT_MS;
       while (Date.now() < deadline) {
         if (!await isDaemonOwnerRunning(owner, io())) {
@@ -66,6 +75,9 @@ export async function ensureDaemon(options?: { retainConnection: true }): Promis
       }
       if (await isDaemonOwnerRunning(owner, io())) throw new Error('Daemon IPC readiness was not confirmed');
     } else {
+      if (owner.resident === true) {
+        throw new Error(`Resident daemon version/CLI path mismatch (daemon: ${owner.version} at ${owner.cliPath}; manager: ${packageVersion} at ${cliPath}). Run "takt daemon stop", then restart it with the new version using "takt daemon --resident".`);
+      }
       await stopDaemon();
     }
   }
@@ -91,7 +103,7 @@ export async function ensureDaemon(options?: { retainConnection: true }): Promis
     const started = await readDaemonOwner(directory);
     // A concurrent caller may have started the same daemon first; the child then exits as the loser.
     if (started !== undefined && await isDaemonOwnerRunning(started, io())
-      && (started.pid === child.pid || (started.version === packageVersion && started.cliPath === cliPath))) {
+      && (started.pid === child.pid || await isCurrentInstallation(started, cliPath))) {
       const socket = await connectConversationIpc(directory, started);
       if (socket !== undefined) {
         log.info('Daemon startup confirmed', { pid: started.pid });
@@ -106,8 +118,8 @@ export async function ensureDaemon(options?: { retainConnection: true }): Promis
 }
 
 /** 手動起動も daemon 専用入口に入り、端末・シグナル・終了状態を引き継ぐ。 */
-export async function runDaemonForeground(): Promise<void> {
-  const child = spawn(process.execPath, [daemonEntryPath()], { stdio: 'inherit', shell: false, env: buildChildProcessEnv() });
+export async function runDaemonForeground(resident: boolean): Promise<void> {
+  const child = spawn(process.execPath, [daemonEntryPath(), ...(resident ? ['--resident'] : [])], { stdio: 'inherit', shell: false, env: buildChildProcessEnv() });
   const forward = (signal: NodeJS.Signals): void => { child.kill(signal); };
   const interrupt = (): void => forward('SIGINT');
   const terminate = (): void => forward('SIGTERM');

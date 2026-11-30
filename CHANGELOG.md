@@ -12,6 +12,70 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Migrated the Kiro provider to the V3 agent engine (`--agent-engine v3`). Turns emit ACP `stream-json`, tool calls and updates stream as structured events, and sessions resume with `--resume-id` and V3 `sess_` IDs. The session ID is taken from the run's own stream-json output; when the output carries no ID the next turn starts a fresh session instead of guessing one from `--list-sessions`. `provider_options.kiro.trust_workspace: true` is honored only from user-managed sources (global `config.yaml`, environment variables, CLI overrides).
 
+## [0.78.0] - 2026-11-30
+
+### Added
+
+- Run a resident daemon with `takt daemon --resident` and connect workers on other machines with `takt worker`. Remote workers execute eligible goal tasks and send their results, logs, and reports back to the daemon. Worker registration tokens can be supplied through `TAKT_WORKER_TOKEN` or `--token-file` (#2073, #2122). See the [worker pool guide](docs/worker-pool.md).
+- Command quality gates with `run_at: before_report` run after the agent finishes its work and before TAKT generates the report. A failed gate returns diagnostics to the same step. The optional `covers` list lets the agent leave equivalent completion checks to the gate (#2116).
+- Experimental director can choose or set up a manager for a request and register a goal after one human confirmation in the TUI or Slack. Director handles routine questions for delegated goals and sends questions that need human judgment to people (#2099).
+- Director can consult saved exchanges with managers and shows turn status and tool activity in its TUI (#2117, #2118, #2123).
+- OpenCode can read explicitly configured external directories through `provider_options.opencode.readonly_directories`. Manager can also access registered workspace repositories when using a compatible OpenCode session (#2110).
+
+### Changed
+
+- **BREAKING:** TAKT now requires OpenCode v2. Upgrade the OpenCode CLI, then run `takt install opencode` with the updated TAKT. Set `TAKT_OPENCODE_PATH` if the v2 executable is outside your PATH (#2130). See the [OpenCode configuration guide](docs/configuration.md#opencode-v2-cli).
+- Updated the managed Codex SDK to 0.172.0. Verified `gpt-6.2-sol` in the Codex E2E suite. Run `takt install codex` to update an existing managed installation.
+- The review after an AI resolves merge conflicts focuses on the conflict resolution. Caccia can stop waiting once GitHub shows that CodeRabbit finished without posting a review (#2108).
+- Builtin review and adjudication require evidence of a current requirement before asking for stronger guarantees (#2106).
+- With Codex, Pi, and OpenCode, TAKT keeps completed work after context compaction and resumes unfinished work in the same session using the current assignment and available progress notes (#2130).
+- Manager selects a workflow based on the scope of the change and the tests and reviews it needs (#2131).
+
+### Fixed
+
+- The daemon can start when its CLI path or global configuration file is a symlink. It also accepts YAML aliases in project configuration (#2100, #2119, #2121).
+- Manager and director can use Claude SDK installed by `takt install claude-sdk` (#2128).
+- Codex can switch to the configured fallback when its completion check reaches a usage limit after context compaction (#2107).
+- Unreadable saved sessions are preserved so they can be used again after access is restored (#2111).
+- PR preparation can continue recovering actionable CI failures when another check has no GitHub Actions logs. A timestamp-only file change no longer stops a merge after AI conflict resolution (#2101, #2102).
+- MCP goal listings fetch PR information only for goals included in the response (#2126).
+
+### Internal
+
+- Updated release E2E assertions for image pasting and saved goal specifications. GitHub pipeline E2E creates a unique branch and limits verification and cleanup to its own PR.
+- Isolated test runs from the developer's TAKT configuration and reduced the cost of redacting long output (#2109, #2112, #2113).
+
+## [0.77.0] - 2026-11-24
+
+### Added
+
+- Codex and OpenCode runtime profiles accept `context_window: auto`, a fixed positive integer, or `{ initial: 500000, auto_expand: true }` (#2091, #2092). Automatic selection and expansion use confirmed model limits; when limits are unknown, `auto` keeps the provider's native defaults. A fixed number disables automatic expansion.
+- Standalone MCP clients can create, list, inspect, approve, and reject goal proposals with the `takt_*_goal_proposal` tools (#2060, #2083). Approval checks the proposal owner and revision before registering the goal. `takt_update_goal_branches` updates a goal's saved branch references after a branch change; changing a hosted PR's base remains a separate operation (#2065).
+- Experimental manager improvements: paste and retain images across daemon restarts, and copy referenced saved-image paths into task attachments (#2082); select and retain a per-task runtime assignment from `manager.runtime_assignments` (#2084); configure TUI polling with `manager.refresh_interval_ms` or `TAKT_MANAGER_REFRESH_INTERVAL_MS` (#2074).
+- `provider_options.codex.readonly_permission_base` lets Codex report-output and strictly read-only phases extend an existing permission profile, retaining its deny rules while disabling writes and network access (#2095, #2096). It requires `permission_control: codex`.
+
+### Changed
+
+- Goal tasks receive saved Gherkin, Quint, and Alloy specifications as files in the run context so workflow steps can read the original specification (#2076).
+- Finished goals stay out of manager's active goal context and can be found with `Ctrl+G` and deleted, with Epic references checked before deletion (#2072). Goal responses now include linked PR state (#2066).
+- Builtin review adjudication focuses on accepting or rejecting findings; repair choices and impact investigation belong to fix planning (#2089).
+
+### Fixed
+
+- OpenCode tool events retain the finalized input instead of recording an empty pending input. Tool results can therefore be matched to the files and commands actually requested, including saved goal specifications.
+- Codex keeps a completed response even if the turn also compacted its context, avoiding unnecessary recovery loops (#2080). Adjudication instructions and input references survive compaction as well (#2094).
+- Report generation retries with a new session when context compaction interrupts report output (#2087).
+- Workflow resume matches saved inherited records and reports by workflow name and call position, allowing them to survive workflow-body changes (#2097).
+- Worktree clone fallback detects shallow-reference errors even under a non-English Git locale (#2086). Synchronization merges explicitly use `--ff --no-edit`, allowing divergent branches to merge when local `merge.ff=only` is set (#2079).
+- Identical policy and knowledge bodies are injected only once into an agent's instructions (#2077).
+
+### Internal
+
+- Indexed daemon turns and director notifications to avoid rereading unrelated conversation history (#2067, #2081).
+- Added an explicit opt-in guard for full local Heavy IT runs; pull requests continue to run the full gate in CI (#2075).
+- Added a lint rule requiring caught errors in catch-block logs, refreshed daemon diagnostic probes and evaluation dependencies, and removed obsolete tests and design documents (#2078, #2093, #2085, #2088, #2090).
+- Refreshed the dependency lockfile and synchronized the Nix dependency hash for this release.
+
 ## [0.76.1] - 2026-11-17
 
 ### Fixed

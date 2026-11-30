@@ -97,9 +97,46 @@ takt update codex     # 仅更新指定提供者
 
 打开 manager 时会按需启动 daemon，并等待准备就绪。TUI 向 daemon 发送对话请求并显示结果。已接受的轮次在 TUI 关闭后仍继续执行。重新打开同一仓库或 workspace，或为同一负责对象打开第二个 TUI，都会连接到同一对话，重新显示待批准的摘要。会话日志也会按每轮的发言、已完成工具记录、回复的顺序恢复显示，不包括 Thinking 和工具调用之间的中间正文。消息接受与等待、保存内容及 daemon 重启后的中断处理参阅[目标管理指南](./goal-management.md)。
 
-`takt daemon stop` 可明确停止 manager 的后台 daemon。只有负责的项目均无未完成目标、待处理事件、pending/running 任务，无项目检查，无 TUI 连接，且所有对话的初始化、运行和清理操作都已结束时，daemon 才自动退出。仅保存了待批准摘要不会让 daemon 一直运行。
-
 `takt manager` 在交互终端中打开目标咨询 TUI。这是实验性功能，行为、配置和保存的数据格式可能随时更改。自动投入和执行任务会产生 provider API 费用。
+
+## daemon 的常驻启动与自动退出
+
+Slack 接收正在运行时，或使用 `takt daemon --resident` 启动时，daemon 不会自动退出。不使用 Slack 时，可通过以下命令常驻运行：
+
+```bash
+takt daemon --resident
+```
+
+如果 daemon 已在运行，该命令会保留现有 daemon，说明无法常驻启动的原因和重启步骤，然后以非零状态退出。要常驻启动，请先运行 `takt daemon stop` 停止现有 daemon，再运行 `takt daemon --resident`。
+
+该命令会在前台持续运行。可在另一终端运行 `takt daemon stop`，或发送 SIGTERM 等信号显式停止。普通 `takt daemon` 和 manager 自动启动的 daemon 保持原有行为：Slack 接收未运行时，只有以下项目全部消失后才会自动退出。
+
+- TUI 连接和正在初始化的会话连接
+- 远程 worker 连接和 worker pool 中正在执行的任务
+- 待处理或执行中的事件、未完成的等待请求及其结果投递
+- 受监测项目中未完成的目标，即 `status` 不是 `completed` 且 `executionStatus` 不是 `aborted` 的目标
+- inbox 中的 JSON 事件、`pending` 或 `running` 的任务、尚未投递的询问回答
+
+daemon 会等待项目检查完成，再次确认上述条件。无法读取目标、不能确认其完成状态时，也会继续运行。仅有 Slack 配置或令牌不足以保持运行，接收必须实际运行。仅保存待批准的摘要不会阻止自动退出。
+
+如果 `takt manager` 的版本或 CLI 路径与常驻 daemon 不同，manager 不会替换 daemon，而是保留其运行，显示差异和重启步骤后退出。更新时，请先运行 `takt daemon stop`，再使用准备采用的新版本执行 `takt daemon --resident`，然后打开 manager。版本和 CLI 路径相同的 manager 会复用正在运行的 daemon。
+
+## worker
+
+`takt worker` 在其他机器上执行 daemon 的目标任务。原理和云端配置见 [worker pool 部署指南](./worker-pool.zh-CN.md)。
+
+| 命令 | 行为 |
+|------|------|
+| `takt worker --url <url>` | 连接 daemon 并持续执行分配的任务；`--url` 必填，令牌用 `TAKT_WORKER_TOKEN`、`--token-file <path>`、`--token <token>`（已弃用：ps 可读，会打印警告）中的恰好一种方式传递 |
+| `takt worker add <name> --concurrency <number>` | 注册 worker，并向标准输出显示一次连接令牌 |
+| `takt worker list` | 以制表符分隔显示注册名称和 concurrency |
+| `takt worker remove <name>` | 删除注册并断开连接 |
+
+以 daemon 的用户、使用同一全局配置目录运行 add/list/remove。可通过 `TAKT_CONFIG_DIR` 选择目录。`add` 必须指定 `--concurrency`，接受非负安全整数。0表示不向该 worker 分配任务。`builtin` 是保留名称。列表不显示令牌或连接状态。修改 concurrency 时，先删除再重新注册，并将新令牌提供给 worker。
+
+启动 URL 在 localhost 以外必须使用 HTTPS，不能包含认证信息、query 或 fragment。worker 和 daemon 应使用相同的 TAKT 版本。名称和上限由注册决定，启动时没有 `--name` 或 `--concurrency` 选项。可通过 SIGINT 或 SIGTERM 停止 worker。
+
+删除注册会使连接令牌失效，但不会撤销已分发的 Git 令牌。必要时还需在 GitHub 上撤销。内置上限和分发的认证信息见 [daemon 配置](./configuration.zh-CN.md#daemon-worker-pool)。
 
 ## director（实验性）
 
@@ -116,6 +153,8 @@ takt director --help
 
 director 是实验性功能，行为和保存的数据格式可能随时更改，恕不另行通知。对话会产生 provider 费用；事件处理也会调用 provider 并产生费用。
 
+manager 选择与准备、一次确认注册、Slack 按钮、问题接收方、提升与交回、fire 和 Slack 限制，参阅 [director 使用指南](./director.zh-CN.md)。
+
 ### 与 manager 的分工和人工决定
 
 manager 推进其负责的仓库或 workspace 的目标，提交任务、整合成果并申请完成。director 查看所有 manager 的目标和未回答的询问，对需要人工处理的事项保存通知，包括等待合并、已暂停的目标、已保存的 `blocked` 通知和未回答的询问。向 manager 提问或传达信息时，通过 manager 对话发送，并将 `director` 记录为发言者。同一对象的保存状态不变时，不会重复通知。
@@ -126,7 +165,7 @@ manager 推进其负责的仓库或 workspace 的目标，提交任务、整合�
 
 daemon 重启后，尚未开始的消息即使没有客户端连接也会执行。因 daemon 停止而中断的消息，以及启动时仍为 `running` 的消息，会按原始接收顺序重新投递。用户明确中断的消息不会重新投递。
 
-director 不能执行 shell 命令、写入文件或修改配置。run 阶段、裁定、日志等任务内部信息由各 manager 检查。合并决策、规格决策以及删除等不可逆操作仍由人决定；director 不代替人回答询问。
+director 不能执行 shell 命令、写入文件或修改配置。run 阶段、裁定、日志等任务内部信息由各 manager 检查。director 回答受托目标在约定范围内的普通问题；授予权限、不可逆操作、更改约定、只有人能完成的工作、只有人知道的事实以及 director 拿不准的问题都交给人。director 不代替人回答这些问题，合并决定也由人作出。
 
 只有人明确指示“合并目标 G”时，director 才会请 G 的 manager 使用 `takt merge` 合并其 PR。转发前，director 会唯一确定仓库、目标和 manager，确认当前目标为 `awaiting_merge`，并读取已保存的 PR 编号和 URL。如果对象不明确、状态不同、没有保存 PR 或读取失败，会向人说明原因而不转发。director 自己不执行合并；manager 通过 `takt_merge_goal_pr` 调用 `takt merge`。转发或接受指令本身不代表合并成功；director 会根据稍后收到的同一操作 ID 的结果报告成败。执行时仍会通过现有检查：如果目标已暂停、已中止、不再是 `awaiting_merge`，或 PR 编号与保存的编号不符，则不会合并。
 
@@ -141,7 +180,7 @@ manager 列表（`takt_list_managers`）会列出无法读取的 project 及原�
 | 配置项 | 含义 |
 |--------|------|
 | `director.slack.channel_id` | 用于 director 对话和汇总通知的 Slack 频道。 |
-| `director.slack.allowed_user_ids` | 允许从 Slack 向 director 发言的用户。配置 `director.slack` 时必填；空数组表示不接受任何用户的发言。 |
+| `director.slack.allowed_user_ids` | 允许从 Slack 向 director 发言及操作其注册、询问按钮的用户。配置 `director.slack` 时必填；空数组表示不接受任何用户的发言或操作。 |
 
 参阅[全局配置字段参考](./configuration.zh-CN.md#全局配置字段参考)。
 

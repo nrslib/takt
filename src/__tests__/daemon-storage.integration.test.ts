@@ -22,19 +22,19 @@ import { readDaemonOwner, registerDaemonOwner, removeDaemonOwner, writeDaemonOwn
 import { conversationIpcEndpoint, readDaemonIpcState, resolveDaemonConfigDirectory, writeDaemonIpcState } from '../infra/daemon/ipcEndpoint.js';
 import { DaemonLogger } from '../infra/daemon/logger.js';
 import { DaemonPersistedFiles } from '../infra/daemon/persistedFiles.js';
-import { DaemonNotifications } from '../infra/daemon/notifications.js';
+import { DaemonNotifications, managerResultNotificationId } from '../infra/daemon/notifications.js';
 import { answerInquiry, createInquiry } from '../infra/goals/inquiry.js';
 import { SlackInquiryBindings } from '../infra/slack/inquiryBindings.js';
 import { conversationId } from '../infra/conversations/identity.js';
 import { ConversationRecordSchema } from '../infra/conversations/schema.js';
 import type { AcceptedEvent } from '../core/daemon/events.js';
-import type { TurnIdentity, TurnResult } from '../core/daemon/messages.js';
+import { type TurnIdentity, type TurnResult } from '../core/daemon/messages.js';
 import type { IoOptions } from '../core/daemon/io.js';
 import { deferred } from './helpers/controlledDaemon.js';
 import { goalId, goalRecord } from './helpers/goal-fixtures.js';
 import { scenarioText, secretFragmentsIn, splitSecretScenarios } from './helpers/split-secret-scenarios.js';
 
-const injection = vi.hoisted(() => ({ beforeSync: undefined as (() => Promise<void>) | undefined, afterRename: undefined as (() => void) | undefined, renameFailure: false, afterRenameFailure: false, lockReleaseFailure: false }));
+const injection = vi.hoisted(() => ({ beforeSync: undefined as (() => Promise<void>) | undefined, afterRename: undefined as (() => void) | undefined, renameFailure: false, afterRenameFailure: false, lockReleaseFailure: false, unlinkBeforeOpen: undefined as string | undefined }));
 vi.mock('node:fs/promises', async (original) => {
   const fs = await original<typeof import('node:fs/promises')>();
   return { ...fs,
@@ -46,6 +46,10 @@ vi.mock('node:fs/promises', async (original) => {
       await fs.unlink(...args);
     },
     open: async (...args: Parameters<typeof fs.open>) => {
+      if (injection.unlinkBeforeOpen !== undefined && String(args[0]).endsWith(injection.unlinkBeforeOpen)) {
+        injection.unlinkBeforeOpen = undefined;
+        await fs.unlink(String(args[0])).catch(() => undefined);
+      }
       const file = await fs.open(...args);
       if (!String(args[0]).endsWith('.tmp')) return file;
       return new Proxy(file, { get(target, property) {
@@ -71,6 +75,16 @@ const roots: string[] = [];
 const signal = (): AbortSignal => new AbortController().signal;
 const io = (): IoOptions => ({ signal: signal(), timeoutMs: 5000 });
 async function root(): Promise<string> { const path = await mkdtemp(join(tmpdir(), 'takt-daemon-storage-')); roots.push(path); return path; }
+it('rejects a director recipient in standalone inquiry storage without changing the saved file', async () => {
+  const directory = await root();
+  const workspaceId = randomUUID();
+  const question = { ...createInquiry({ body: 'Standalone question' }), recipient: 'director' };
+  const path = join(directory, 'workspaces', workspaceId, 'inquiries', `${question.id}.json`);
+  const serialized = JSON.stringify(question);
+  await writePrivateFile(path, serialized);
+  await expect(new DaemonPersistedFiles(directory).readWorkspaceInquiry(workspaceId, question.id)).rejects.toThrow();
+  expect(await readFile(path, 'utf8')).toBe(serialized);
+});
 function event(id: string, sequence: number, text = id): AcceptedEvent {
   return { eventId: id, requestId: id, conversationId: 'conversation', source: 'tui', occurredAt: '2026-11-03T00:00:00Z',
     event: { kind: 'human_command', command: { kind: 'message', text }, speaker: { namespace: 'test', id: 'human' }, agentOverrides: { provider: 'codex', model: 'test' } },
@@ -78,6 +92,16 @@ function event(id: string, sequence: number, text = id): AcceptedEvent {
 }
 function result(input: AcceptedEvent): TurnResult {
   return { conversationId: input.conversationId, operationId: input.operationId, generation: 1, event: input, outcome: { kind: 'interrupted' } };
+}
+function directorRequest(name: string, sequence: number): AcceptedEvent {
+  return { ...event(name, sequence), conversationId: conversationId({ kind: 'repository', repositoryDirectory: `/repository-${name}` }),
+    source: 'director', lane: 'other', event: { kind: 'director_message', directorConversationId: conversationId({ kind: 'daemon' }), text: name } };
+}
+async function settle(store: FileEventStore, input: AcceptedEvent, outcome: TurnResult['outcome']): Promise<void> {
+  const output = { ...result(input), outcome };
+  await store.markStarted(input.eventId, output);
+  await store.saveResult(input.eventId, output);
+  await store.markSettled(input.eventId, output);
 }
 const assignment = { kind: 'repository' as const, repositoryDirectory: '/repo' };
 const id = conversationId(assignment);
@@ -90,8 +114,35 @@ function record() {
 afterEach(async () => {
   vi.restoreAllMocks();
   vi.useRealTimers();
-  injection.beforeSync = undefined; injection.afterRename = undefined; injection.renameFailure = false; injection.afterRenameFailure = false; injection.lockReleaseFailure = false;
+  injection.beforeSync = undefined; injection.afterRename = undefined; injection.renameFailure = false; injection.afterRenameFailure = false; injection.lockReleaseFailure = false; injection.unlinkBeforeOpen = undefined;
   for (const path of roots.splice(0)) await rm(path, { recursive: true, force: true });
+});
+
+it('cancels conversation creation before publication and permits a later retry', async () => {
+  const directory = await root(); const store = new ConversationStateStore(directory); const controller = new AbortController();
+  injection.beforeSync = async () => { controller.abort(); };
+  await expect(store.create(record(), controller.signal)).rejects.toThrow();
+  expect(await store.read(id)).toBeUndefined();
+  expect((await readdir(join(directory, 'conversations'))).some((name) => name.endsWith('.tmp'))).toBe(false);
+  injection.beforeSync = undefined;
+  await store.create(record());
+  expect((await store.read(id))?.record).toEqual(record());
+});
+
+it('stops a conversation creation waiting for its storage lock when its request is cancelled', async () => {
+  const directory = await root(); await ensurePrivateDirectory(join(directory, 'conversations'));
+  const path = join(directory, 'conversations', `${id}.json.lock`);
+  const unlock = await new FileAsyncLock().acquire(path, io());
+  const attempted = deferred<void>(); const acquire = FileAsyncLock.prototype.acquire;
+  vi.spyOn(FileAsyncLock.prototype, 'acquire').mockImplementation(function(this: FileAsyncLock, ...args) {
+    attempted.resolve(); return acquire.apply(this, args);
+  });
+  const store = new ConversationStateStore(directory); const controller = new AbortController();
+  const rejected = expect(store.create(record(), controller.signal)).rejects.toThrow();
+  try {
+    await attempted.promise; controller.abort(); await rejected;
+    expect(await store.read(id)).toBeUndefined();
+  } finally { await unlock(); }
 });
 
 async function patrolRecords(directory: string) {
@@ -188,6 +239,43 @@ describe('durable manager patrol timestamps', () => {
 });
 
 describe('durable daemon event storage', () => {
+  it('reads queued and completed director delegations in acceptance order across clear and restart', async () => {
+    const directory = await root();
+    const store = new FileEventStore(directory);
+    const requests = Array.from({ length: 8 }, (_, index) => directorRequest(`request-${index}`, index + 1));
+    const [first, ...rest] = requests;
+    const clear = { ...event('clear', 9, '/clear'), conversationId: conversationId({ kind: 'daemon' }) };
+    const reply = '確認済み 📝 "#2043"\n'.repeat(900);
+    for (const request of [...requests, clear]) await store.accept(request);
+    await settle(store, first!, { kind: 'completed', result: { kind: 'reply', message: reply } });
+    await settle(store, clear, { kind: 'completed', result: { kind: 'notice', message: 'cleared' } });
+
+    const reopened = new FileEventStore(directory);
+    const before = await reopened.readDirectorDelegations(0, 2, undefined, signal());
+    const after = await reopened.readDirectorDelegations(2, 10, undefined, signal());
+    expect(before.totalCount).toBe(8);
+    expect([...before.entries, ...after.entries].map(({ operationId }) => operationId)).toEqual(requests.map(({ operationId }) => operationId));
+    expect(before.entries[0]).toMatchObject({ state: 'settled', outcome: 'reply', replyBytes: Buffer.byteLength(reply) });
+    expect(before.entries[0]!.replyPreview).toBeTruthy();
+    expect(reply.startsWith(before.entries[0]!.replyPreview!)).toBe(true);
+    expect(before.entries[1]).toMatchObject({ state: 'queued', replyBytes: null });
+    expect(await reopened.readDirectorDelegation(first!.operationId, signal())).toMatchObject({ reply });
+    expect((await reopened.readDirectorDelegations(0, 2, rest[0]!.conversationId, signal())).entries)
+      .toMatchObject([{ operationId: rest[0]!.operationId }]);
+    expect(await reopened.readDirectorDelegation(clear.operationId, signal())).toBeUndefined();
+  });
+
+  it('reads legacy manager result notification files and deduplicates a replay independently of the old clear epoch', async () => {
+    const directory = await root();
+    const notices = new DaemonNotifications(directory);
+    const id = managerResultNotificationId('legacy-delegation');
+    const key = createHash('sha256').update(id).digest('hex');
+    const message = 'Legacy manager result';
+    await writePrivateFile(join(directory, 'director-notifications', `${key}.json`), JSON.stringify({ id, message, clearOperationId: 'old-clear' }));
+    await expect(notices.save({ id, message }, signal())).resolves.toBe(false);
+    expect(await notices.read(id)).toEqual({ id, message, recordedAt: expect.any(String) });
+  });
+
   it('recovers visible messages in acceptance order even after settlement, excluding hidden messages and failed admissions', async () => {
     const directory = await root();
     const store = new FileEventStore(directory);
@@ -207,6 +295,92 @@ describe('durable daemon event storage', () => {
     const restarted = new FileEventStore(directory);
     await restarted.restore();
     expect((await restarted.readTurns(first.conversationId)).filter((turn) => turn.message !== undefined)).toEqual(settled);
+  });
+
+  it('readTurns does not read event files of other conversations', async () => {
+    const directory = await root();
+    const store = new FileEventStore(directory);
+    const own = event('own message', 1);
+    const other = { ...event('other message', 2), conversationId: 'another' };
+    await store.accept(own); await store.accept(other);
+    // Damage the other conversation's stored event after both events have
+    // been indexed. Reading one conversation's turns must not depend on the
+    // files of other conversations.
+    const otherFile = join(directory, 'daemon-events', `${createHash('sha256').update(other.eventId).digest('hex')}.json`);
+    await writeFile(otherFile, 'not json');
+    const turns = await store.readTurns(own.conversationId);
+    expect(turns.filter((turn) => turn.message !== undefined).map((turn) => turn.message)).toEqual(['own message']);
+  });
+
+  it('readTurns survives an indexed event file disappearing after a rollback in another instance', async () => {
+    const directory = await root();
+    const writer = new FileEventStore(directory);
+    const kept = event('kept message', 1);
+    const vanished = event('vanished message', 2);
+    await writer.accept(kept); await writer.accept(vanished);
+    // A second instance indexes both events.
+    const reader = new FileEventStore(directory);
+    expect((await reader.readTurns(kept.conversationId)).filter((turn) => turn.message !== undefined)).toHaveLength(2);
+    // The rollback in accept() unlinks the file after releasing the lock, so
+    // an event file another instance has already indexed can disappear.
+    const vanishedFile = join(directory, 'daemon-events', `${createHash('sha256').update(vanished.eventId).digest('hex')}.json`);
+    await rm(vanishedFile);
+    const turns = await reader.readTurns(kept.conversationId);
+    expect(turns.filter((turn) => turn.message !== undefined).map((turn) => turn.message)).toEqual(['kept message']);
+  });
+
+  it('readTurns survives a new event reusing a vanished event sequence and request', async () => {
+    const directory = await root();
+    const writer = new FileEventStore(directory);
+    const kept = event('kept message', 1);
+    const vanished = event('vanished message', 2);
+    await writer.accept(kept); await writer.accept(vanished);
+    const reader = new FileEventStore(directory);
+    expect((await reader.readTurns(kept.conversationId)).filter((turn) => turn.message !== undefined)).toHaveLength(2);
+    const vanishedFile = join(directory, 'daemon-events', `${createHash('sha256').update(vanished.eventId).digest('hex')}.json`);
+    await rm(vanishedFile);
+    // After the rollback a restarted instance re-accepts the same request
+    // under a new event id, reusing the vanished event's sequence.
+    const reaccepted = { ...event('reaccepted message', 2), eventId: 'reaccepted', requestId: vanished.requestId, operationId: 'operation-reaccepted' };
+    await new FileEventStore(directory).accept(reaccepted);
+    const turns = await reader.readTurns(kept.conversationId);
+    expect(turns.filter((turn) => turn.message !== undefined).map((turn) => turn.message)).toEqual(['kept message', 'reaccepted message']);
+  });
+
+  it('readTurns survives an indexed event file disappearing between the refresh listing and the read', async () => {
+    const directory = await root();
+    const writer = new FileEventStore(directory);
+    const kept = event('kept message', 1);
+    const vanished = event('vanished message', 2);
+    await writer.accept(kept); await writer.accept(vanished);
+    const reader = new FileEventStore(directory);
+    expect((await reader.readTurns(kept.conversationId)).filter((turn) => turn.message !== undefined)).toHaveLength(2);
+    // The rollback in accept() unlinks after releasing the lock, so the
+    // unlink can land after refresh() has listed the file and before
+    // readTurns() reads it. Remove the file at the moment the reader
+    // opens it, which reproduces that interleaving.
+    injection.unlinkBeforeOpen = `${createHash('sha256').update(vanished.eventId).digest('hex')}.json`;
+    const turns = await reader.readTurns(kept.conversationId);
+    expect(turns.filter((turn) => turn.message !== undefined).map((turn) => turn.message)).toEqual(['kept message']);
+    // The index entry is dropped, so later reads keep working.
+    expect((await reader.readTurns(kept.conversationId)).filter((turn) => turn.message !== undefined)).toHaveLength(1);
+  });
+
+  it('readTurns survives a new event file disappearing between the refresh listing and its indexing read', async () => {
+    const directory = await root();
+    const writer = new FileEventStore(directory);
+    const kept = event('kept message', 1);
+    await writer.accept(kept);
+    const reader = new FileEventStore(directory);
+    expect((await reader.readTurns(kept.conversationId)).filter((turn) => turn.message !== undefined)).toHaveLength(1);
+    // Another instance accepts an event the reader has not indexed yet,
+    // and its rollback unlink lands after the reader's refresh() listing
+    // but before the indexing read of the new file.
+    const vanished = event('vanished message', 2);
+    await writer.accept(vanished);
+    injection.unlinkBeforeOpen = `${createHash('sha256').update(vanished.eventId).digest('hex')}.json`;
+    const turns = await reader.readTurns(kept.conversationId);
+    expect(turns.filter((turn) => turn.message !== undefined).map((turn) => turn.message)).toEqual(['kept message']);
   });
 
   it('indexes retired PR retry observations and restores only unfinished settlement', async () => {
@@ -706,6 +880,24 @@ describe('private asynchronous I/O and existing files', () => {
     await writeDaemonOwner(directory, owner);
     await removeDaemonOwner(directory, owner, io());
     expect(await readDaemonOwner(directory)).toBeUndefined();
+  });
+
+  it('preserves the resident startup flag when registering and reading the daemon owner', async () => {
+    const directory = await resolveDaemonConfigDirectory(await root());
+    const owner = { pid: process.pid, identity: { startTime: 'darwin-start-v2:1234' }, version: 'test', cliPath: '/cli', resident: true };
+
+    expect(await registerDaemonOwner(directory, owner, io())).toBe(true);
+    expect(await readDaemonOwner(directory)).toEqual(owner);
+  });
+
+  it('roundtrips resident owner metadata through IPC storage', async () => {
+    const directory = await resolveDaemonConfigDirectory(await root());
+    const owner = { pid: process.pid, identity: { startTime: 'darwin-start-v2:1234' }, version: 'test', cliPath: '/cli', resident: true };
+    const state = { protocolVersion: 1 as const, endpoint: conversationIpcEndpoint(directory, process.platform, 501), capability: 'a'.repeat(64), owner };
+
+    await writeDaemonIpcState(directory, state);
+
+    expect(await readDaemonIpcState(directory)).toEqual(state);
   });
 
   it('persists log writes before close and rejects writes after close', async () => {

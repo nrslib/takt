@@ -2,9 +2,11 @@ import { createHash } from 'node:crypto';
 import { opendir, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import type { AcceptedEvent } from '../../core/daemon/events.js';
+import { truncateUtf8 } from '../../shared/utils/utf8.js';
 import type { TurnIdentity, TurnResult } from '../../core/daemon/messages.js';
+import type { AcceptedEvent } from '../../core/daemon/events.js';
 import type { ConversationTurns, EventStore, StoredEvent } from '../../core/daemon/ports.js';
+import { conversationId as idForAssignment } from '../conversations/identity.js';
 import type { ConversationAssignment } from '../conversations/schema.js';
 import { AcceptedEventSchema, EventRecordSchema, EventRecordWriteSchema, isRetiredWatchEvent, storedStandaloneInboxAnswer, TurnResultSchema, StoredTurnSchema, type EventRecord } from './eventRecord.js';
 import { ensurePrivateDirectory, hasCode, readEntirePrivateFile, writePrivateFile } from './privateFile.js';
@@ -14,12 +16,37 @@ import { DaemonPersistedFiles } from './persistedFiles.js';
 
 const fileKey = (id: string): string => createHash('sha256').update(id).digest('hex');
 const requestKey = (event: AcceptedEvent): string => JSON.stringify([event.conversationId, event.requestId]);
+const directorId = idForAssignment({ kind: 'daemon' });
+function isDirectorDelegation(event: AcceptedEvent): event is AcceptedEvent & { event: Extract<AcceptedEvent['event'], { kind: 'director_message' }> } {
+  return event.source === 'director' && event.event.kind === 'director_message'
+    && event.event.inquiryAnswer === undefined && event.event.directorConversationId === directorId && event.conversationId !== directorId;
+}
+
+function toDirectorDelegation(record: EventRecord) {
+  const { event, state } = record;
+  if (!isDirectorDelegation(event)) throw new Error('Stored director delegation identity mismatch');
+  const outcome = state === 'settled' || state === 'settling' ? record.result.outcome : undefined;
+  const result = outcome?.kind === 'completed' ? outcome.result : outcome;
+  return {
+    operationId: event.operationId, managerId: event.conversationId, requestedAt: event.occurredAt, origin: event.event.origin ?? null,
+    request: event.event.text, state, outcome: result?.kind ?? null,
+    reply: result !== undefined && 'message' in result ? result.message ?? null : null,
+  };
+}
+function summarizeDirectorDelegation(record: EventRecord) {
+  const { request, reply, ...details } = toDirectorDelegation(record);
+  return { ...details, requestPreview: truncateUtf8(request, 384).value, requestBytes: Buffer.byteLength(request),
+    replyPreview: reply === null ? null : truncateUtf8(reply, 384).value, replyBytes: reply === null ? null : Buffer.byteLength(reply) };
+}
 
 export class FileEventStore implements EventStore, ConversationTurns {
   private readonly directory: string;
   private readonly ids = new Map<string, string>();
   private readonly requests = new Map<string, string>();
   private readonly sequences = new Map<number, string>();
+  private readonly byConversation = new Map<string, Map<string, string>>();
+  private readonly directorDelegations = new Map<string, { path: string; sequence: number; managerId: string }>();
+  private readonly directorObservations = new Map<string, string>();
   private readonly knownFiles = new Set<string>();
   private readonly lock = new FileAsyncLock();
   private readonly conversations: ConversationStateStore;
@@ -39,8 +66,18 @@ export class FileEventStore implements EventStore, ConversationTurns {
   }
 
   private async read(path: string): Promise<EventRecord> {
+    const record = await this.readStored(path);
+    if (record === undefined) throw new Error(`Missing stored event: ${path}`);
+    return record;
+  }
+
+  // The rollback in accept() unlinks after releasing the lock, so a file
+  // another instance has just confirmed in refresh() can still disappear
+  // before it is read. Callers that iterate stored events tolerate the
+  // disappearance through this variant instead of failing the whole read.
+  private async readStored(path: string): Promise<EventRecord | undefined> {
     const content = await readEntirePrivateFile(path);
-    if (content === undefined) throw new Error(`Missing stored event: ${path}`);
+    if (content === undefined) return undefined;
     const input: unknown = JSON.parse(content.toString('utf8'));
     const record = EventRecordSchema.parse(input);
     if (path !== this.path(record.event.eventId)) throw new Error('Stored event identity mismatch');
@@ -83,6 +120,18 @@ export class FileEventStore implements EventStore, ConversationTurns {
     this.ids.set(event.eventId, path);
     this.requests.set(request, path);
     this.sequences.set(event.acceptedSequence, event.eventId);
+    let conversation = this.byConversation.get(event.conversationId);
+    if (conversation === undefined) {
+      conversation = new Map<string, string>();
+      this.byConversation.set(event.conversationId, conversation);
+    }
+    conversation.set(event.eventId, path);
+    if (isDirectorDelegation(event)) {
+      this.directorDelegations.set(event.operationId, { path, sequence: event.acceptedSequence, managerId: event.conversationId });
+    } else if (event.conversationId === directorId && event.event.kind === 'watch_observation'
+      && event.event.observation.kind === 'director_state_changed') {
+      this.directorObservations.set(event.operationId, path);
+    }
     this.lastSequence = Math.max(this.lastSequence, event.acceptedSequence);
     this.knownFiles.add(path);
   }
@@ -92,12 +141,18 @@ export class FileEventStore implements EventStore, ConversationTurns {
       await this.refresh();
       const turns: Awaited<ReturnType<ConversationTurns['readTurns']>>[number][] = [];
       // Completed turns and background-turn order must survive missed live
-      // delivery. Read durable events without keeping a separate history index.
-      for await (const entry of await opendir(this.directory)) {
-        if (!entry.name.endsWith('.json')) continue;
-        const record = await this.read(join(this.directory, entry.name));
+      // delivery. Read the durable events of this conversation through the
+      // index that refresh() and accept() maintain, instead of reading every
+      // event file in the shared directory on every call.
+      const paths = this.byConversation.get(conversationId);
+      if (paths === undefined) return turns;
+      for (const path of [...paths.values()]) {
+        const record = await this.readStored(path);
+        if (record === undefined) {
+          this.forget(path);
+          continue;
+        }
         const { event } = record;
-        if (event.conversationId !== conversationId) continue;
         const message = event.event.kind === 'human_command' && event.event.command.kind === 'message'
           && event.event.command.display !== false ? event.event.command.text : undefined;
         turns.push({ operationId: event.operationId, ...(message === undefined ? {} : { message }),
@@ -108,15 +163,97 @@ export class FileEventStore implements EventStore, ConversationTurns {
     });
   }
 
+  readDirectorDelegations(offset: number, limit: number, managerId: string | undefined, signal: AbortSignal) {
+    return this.exclusive(async () => {
+      signal.throwIfAborted();
+      await this.refresh();
+      const candidates = [...this.directorDelegations.values()].filter((entry) => managerId === undefined || entry.managerId === managerId)
+        .sort((left, right) => left.sequence - right.sequence);
+      const entries: ReturnType<typeof summarizeDirectorDelegation>[] = [];
+      let totalCount = candidates.length;
+      for (const { path } of candidates.slice(offset, offset + limit)) {
+        signal.throwIfAborted();
+        const record = await this.readStored(path);
+        if (record === undefined) {
+          totalCount--;
+          this.forget(path);
+          continue;
+        }
+        entries.push(summarizeDirectorDelegation(record));
+      }
+      return { entries, totalCount };
+    });
+  }
+
+  readDirectorDelegation(operationId: string, signal: AbortSignal) {
+    return this.exclusive(async () => {
+      signal.throwIfAborted();
+      await this.refresh();
+      const entry = this.directorDelegations.get(operationId);
+      return entry === undefined ? undefined : toDirectorDelegation(await this.read(entry.path));
+    });
+  }
+
+  readDirectorObservation(operationId: string, signal: AbortSignal) {
+    return this.exclusive(async () => {
+      signal.throwIfAborted();
+      await this.refresh();
+      const path = this.directorObservations.get(operationId);
+      if (path === undefined) return undefined;
+      const { event } = (await this.read(path)).event;
+      if (event.kind !== 'watch_observation' || event.observation.kind !== 'director_state_changed') {
+        throw new Error('Stored director observation identity mismatch');
+      }
+      return event.observation;
+    });
+  }
+
   private async refresh(): Promise<void> {
     await ensurePrivateDirectory(this.directory);
+    const present = new Set<string>();
     for await (const entry of await opendir(this.directory)) {
       if (!entry.name.endsWith('.json')) continue;
-      const path = join(this.directory, entry.name);
+      present.add(join(this.directory, entry.name));
+    }
+    // A file another instance indexed can disappear afterwards (the
+    // rollback in accept() unlinks after releasing the lock). Drop index
+    // entries whose file is gone before registering new files: a new
+    // event may reuse the vanished event's sequence or request key, and
+    // registering it against the stale entry would throw a conflict.
+    for (const path of this.knownFiles) {
+      if (!present.has(path)) this.forget(path);
+    }
+    for (const path of present) {
       if (!this.knownFiles.has(path)) {
-        const record = await this.read(path);
+        const record = await this.readStored(path);
+        if (record === undefined) continue;
         this.index(record, path);
       }
+    }
+  }
+
+  private forget(path: string): void {
+    this.knownFiles.delete(path);
+    const removedIds = new Set<string>();
+    for (const [eventId, candidate] of this.ids) {
+      if (candidate === path) {
+        this.ids.delete(eventId);
+        removedIds.add(eventId);
+      }
+    }
+    for (const [request, candidate] of this.requests) {
+      if (candidate === path) this.requests.delete(request);
+    }
+    if (removedIds.size === 0) return;
+    for (const [sequence, eventId] of this.sequences) {
+      if (!removedIds.has(eventId)) continue;
+      this.sequences.delete(sequence);
+    }
+    for (const [id, entry] of this.directorDelegations) if (entry.path === path) this.directorDelegations.delete(id);
+    for (const [id, entry] of this.directorObservations) if (entry === path) this.directorObservations.delete(id);
+    for (const [conversationId, conversation] of this.byConversation) {
+      for (const eventId of removedIds) conversation.delete(eventId);
+      if (conversation.size === 0) this.byConversation.delete(conversationId);
     }
   }
 
@@ -150,10 +287,7 @@ export class FileEventStore implements EventStore, ConversationTurns {
       if (writing) {
         // 保存後の応答・ロック解放の失敗でも、拒否した発言を復元させない。
         await unlink(this.path(event.eventId)).catch((cleanup: unknown) => { if (!hasCode(cleanup, 'ENOENT')) throw cleanup; });
-        this.ids.delete(event.eventId);
-        this.requests.delete(requestKey(event));
-        this.sequences.delete(event.acceptedSequence);
-        this.knownFiles.delete(this.path(event.eventId));
+        this.forget(this.path(event.eventId));
       }
       throw error;
     }
@@ -212,6 +346,27 @@ export class FileEventStore implements EventStore, ConversationTurns {
       await this.refresh();
       return { lastAcceptedSequence: this.lastSequence, pending: this.pending() };
     });
+  }
+
+  async hasImageReference(conversationId: string, imageId: string, activeOnly = false): Promise<boolean> {
+    return this.conversations.withConversationLock(conversationId, async () => this.exclusive(async () => {
+      const state = activeOnly ? (await this.conversations.read(conversationId))?.state : undefined;
+      if (state?.interruptedImageAttachmentIds?.includes(imageId)) return true;
+      if (state?.session.sessionId !== null && state?.session.imageAttachmentIds?.includes(imageId)) return true;
+      // Task 1 sessions did not record ownership. Preserve their accepted images until an explicit session switch.
+      const legacySession = state !== undefined && state.session.sessionId !== null && state.session.imageAttachmentIds === undefined;
+      await ensurePrivateDirectory(this.directory);
+      for await (const entry of await opendir(this.directory)) {
+        if (!entry.name.endsWith('.json')) continue;
+        const record = await this.readStored(join(this.directory, entry.name));
+        if (record === undefined) continue;
+        const event = record.event.event;
+        if ((!activeOnly || legacySession || record.state !== 'settled')
+          && record.event.conversationId === conversationId && event.kind === 'human_command'
+          && event.command.kind === 'message' && event.command.imageAttachmentIds?.includes(imageId)) return true;
+      }
+      return false;
+    }));
   }
 
   async hasGoalRegistration(repositoryDirectory: string, goalId: string): Promise<boolean> {

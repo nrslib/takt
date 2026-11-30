@@ -86,7 +86,10 @@ steps:
       - "Review the implementation before finishing" # AI directive
       - type: command                # Machine-executed command gate
         name: quality-check
+        run_at: before_report        # Run after work and before reporting
         command: "./.takt/quality-gates/check.sh"
+        covers: ["npm test -- fixtures.test.ts"]
+        guidance: "Check generated fixtures if this gate fails"
         cwd: "."
         timeout_ms: 300000
 ```
@@ -197,6 +200,11 @@ The caller overrides fragment fields. Objects are deep-merged; arrays such as `p
 
 String `quality_gates` remain AI completion directives and are injected into agent step prompts. `type: command` gates run inside the worktree after an agent step completes and pass only when the command exits with code `0`. Workflow YAML command gates require `workflow_command_gates.custom_scripts: true` in config. On failure, TAKT feeds command metadata, cwd, exit code or timeout/output-limit details, and the private output log path back into the same agent step. Sanitized stdout and stderr are available only in that local private log and are not inserted into agent feedback. `system` and `workflow_call` steps do not accept `quality_gates`.
 
+Set `run_at: before_report` to run a command after the work phase (Phase 1) and before reporting and rule judgment. On failure, TAKT skips report generation and provides the exit code or other failure details and any available log reference to the next work attempt of the same step. On success, TAKT saves the execution record and includes it in the report-generation input. For a parallel step, configure the gate on the individual sub-step. Parallel parents and arpeggio steps do not support this setting. Shared `workflow_overrides.quality_gates` entries with `run_at: before_report` apply only to supported agent steps, including parallel children.
+
+Phase 1 tells the agent which completion checks TAKT handles. The gate executes only its `command`. For `run_at: before_report`, use the optional `covers` list to identify commands that the gate already performs, for example through a wrapper. Each entry must be a non-blank string. The agent leaves a check to TAKT only when both its command (`command` or a `covers` entry) and working directory match. The prompt shows `cwd` relative to the worktree root. If omitted, it is `.` (the root). When a wrapper checks a different directory, use a `covers` command that identifies the target from the gate’s `cwd`, such as `npm --prefix packages/api test`. The agent runs any other required verification. Commands mentioned only in `guidance` do not count as covered. The agent can still run targeted tests or reproduce failures while working.
+
+The optional `guidance` must be a non-blank string. TAKT includes it in the initial notice and in the failing check’s diagnostic. Braces in `covers` and `guidance` are literal. Otherwise identical gates run once. For `covers` and `guidance` separately, TAKT uses the first supplied value in merge order: global config, project config, then workflow YAML. Coverage lists are not combined. An explicit empty list declares no additional covered commands.
 
 ## Available Variables
 
@@ -277,7 +285,7 @@ A rule with `interactive_only: true` is only considered during interactive execu
 
 ### Rule Field: `command_gates`
 
-`command_gates` controls command quality gates for the selected rule. `required` runs the step's command gates after rule resolution and before applying the transition; the transition is applied only after the gates succeed. `skip` applies the selected transition without running command gates. Omitting the field is equivalent to `required`.
+`command_gates` controls command gates that omit `run_at`. `required` runs those gates after rule resolution and applies the transition after they succeed. `skip` applies the transition immediately. Omitting the field is equivalent to `required`. Gates with `run_at: before_report` run before the rule is selected.
 
 ## Step Types
 
@@ -362,7 +370,7 @@ Sub-steps execute concurrently, and the parent aggregates sub-step matches via `
 - Add `selection_hint` when a candidate's role alone does not make clear when to select it. This optional field is allowed only on `pool` candidates and must be a non-empty string when specified. The selector uses both `description` and `selection_hint`. Existing YAML without `selection_hint` continues to use only `description` for selection. Setting `selection_hint` on any other step or sub-step causes a load-time error.
 - A `fixed` or `pool` item that declares `uses` owns its `rules` at that call site. The referenced fragment must not define them.
 - `fixed` always runs. The selector can select only expanded `pool` step names, and execution follows YAML order.
-- `replace` (the default) replaces a previous pool selection on a new round. `cumulative` retains every pool item selected in earlier rounds.
+- `replace` (the default) replaces a previous pool selection on a new round. `cumulative` retains every pool item selected in earlier rounds. In `replace` mode, a retry with an unresolved before-report gate keeps the previous selection so that the affected child can run its gate again.
 - A process resume does not restore a saved selection; it invokes the selector again against the current pool.
 - `all()` and `any()` aggregate only the fixed and selected pool items of the current round. Dynamic parallel rejects position-dependent aggregate expressions.
 - Invalid selector output or an unknown selection fails before a fixed or pool agent starts; there is no all-pool fallback.
@@ -926,6 +934,8 @@ An agent step, `workflow_call`, or parallel parent/sub-step can declare report i
 
 `reports: all` selects all reports produced by the source's completed execution, including selected parallel reviewers and nested calls. An explicit list selects those public report file names and rejects missing or ambiguous matches. `{report:filename}` inserts a selected report's body at that position, even when another report with the same name exists in the consumer's local or ancestor scope. If `reports: all` selects several reports with that name, a single `{report:filename}` is ambiguous and fails. Selected reports without a placeholder are appended to the agent's Phase 1 instruction. Names selected across declared producers must be unique, including `reports: all` and optional unrun sources; doctor and runtime reject ambiguous declarations even without a placeholder. A `workflow_call` passes the same selected inputs to its child agents, including through nested calls. A parallel parent's declaration applies to its children unless a child declares its own inputs. A missing, incomplete, or unrelated report fails the step; TAKT does not search neighboring report directories. Use `optional_if_unrun: true` only when a valid route reaches the consumer before its source has executed. Before the source runs, its contracted report names are reserved, so `{report:filename}` cannot fall back to an unrelated local or ancestor report of the same name. Once the source starts, its reports are required.
 
+`fallback_from_step` selects a completed report from another step with the same report contract only while `from_step` has not run. An incomplete or missing report after the primary source starts still fails. `previous_only: true` with the consumer's own step as `from_step` selects the latest completed report before the current execution. It marks an absent previous version as unavailable. `previous_only` requires explicit report names and cannot be combined with `fallback_from_step` or `optional_if_unrun`.
+
 Multiple producers can be declared as a nonempty array. The single-object form remains supported. Each entry independently applies `optional_if_unrun` and `history`:
 
 ```yaml
@@ -938,9 +948,11 @@ input_reports:
     optional_if_unrun: true
 ```
 
-`{report:filename}` inserts at most 8,000 UTF-16 code units of the current body. Longer bodies include an omission notice and the exact immutable version path for reading the remainder. This code constant also applies to automatically appended current reports; it is not configurable in YAML.
+`{report:filename}` inserts at most 8,000 UTF-16 code units of the current body. Longer bodies include an omission notice and the exact immutable version path for reading the remainder. The immutable path and execution identity of completed reports are supplied regardless of body length. This code constant also applies to automatically appended current reports; it is not configurable in YAML.
 
 `history: {previous: N}` selects up to N completed executions before the current execution from the same producer and execution lineage. N is a nonnegative safe integer; zero selects no previous executions. `{report_history:filename}` inserts an oldest-first list, never past bodies. Every row gives the execution identity, order, completion status, producer, and immutable version path. Plans and reports from the same execution share its identity. All selected rows are supplied, with no additional list limit. Insufficient history, incomplete executions, and missing reports are identified; gaps are not filled with unrelated or older versions. Parallel execution, nested calls, and resume preserve these identities and versions. Old runs without execution records have unavailable history; timestamps are not used to infer it. Unreferenced declared history is appended automatically.
+
+A completed public report from an old run without execution records still supplies its body. TAKT marks the original completed execution version and ID as unavailable. A path created for a long body is labeled as a snapshot for this input, separate from a version fixed by the original execution.
 
 Inputs requesting history also include current execution records. Start and completion orders use a counter shared by the execution lineage. Alongside the call execution identity, each report's actual producer has its own start and completion orders, allowing comparison of verification start against repair completion. Missing orders are marked unavailable.
 
@@ -1003,9 +1015,9 @@ The effective tool list may be narrower than configured. When `edit: false`, or 
 
 The Pi provider maps generic `Read`, `Glob`, `Grep`, `Edit`, `Write`, and `Bash` names to Pi SDK tools. Pi does not support TAKT MCP servers or structured output; step-level MCP settings are dropped, while session-level MCP settings require a provider that supports them. `max_turns` is ignored for Pi calls.
 
-With TAKT-managed Codex permissions, an explicit `edit: false` prevents writes in Phase 1 regardless of the resolved permission mode. With `network_access: true`, TAKT passes a read-only permission profile that enables network access; otherwise it uses the `read-only` sandbox. With `permission_control: codex`, Codex's own settings determine both permissions, even with `edit: false`. Each team leader part (via `part_edit` or inherited `edit`), parallel sub-step, and step within a `workflow_call` child workflow uses its own effective `edit` setting. Phase 2 and TAKT internal calls running with `strict-readonly` (such as isolated structured calls) always use the `read-only` sandbox and disable network access, including with delegated permissions. Common permission resolution and other providers keep their existing behavior. See [Codex permission control](./configuration.md#codex-permission-control-permission_control).
+With TAKT-managed Codex permissions, an explicit `edit: false` prevents writes in Phase 1 regardless of the resolved permission mode. With `network_access: true`, TAKT passes a read-only permission profile that enables network access; otherwise it uses the `read-only` sandbox. With `permission_control: codex`, Codex's own settings determine both permissions, even with `edit: false`. Each team leader part (via `part_edit` or inherited `edit`), parallel sub-step, and step within a `workflow_call` child workflow uses its own effective `edit` setting. Phase 2 and TAKT internal calls running with `strict-readonly` (such as isolated structured calls) remain managed by TAKT even with delegated permissions. Without `readonly_permission_base`, they use the `read-only` sandbox and disable network access; with it, TAKT uses a permission profile that extends the base with read-only filesystem access and network disabled. Common permission resolution and other providers keep their existing behavior. See [Codex permission control](./configuration.md#codex-permission-control-permission_control).
 
-TAKT-managed Codex calls also pass `--ignore-rules` for writable steps and for new and resumed sessions, so user or project execpolicy `.rules` cannot bypass the configured sandbox. Delegated Codex calls retain those rules except in Phase 2 and TAKT internal calls running with `strict-readonly` (such as isolated structured calls), which always disable them and prohibit writes and network access. A selected `config_profile` continues to apply alongside `--ignore-rules` in Phase 2 and these internal calls.
+TAKT-managed Codex calls also pass `--ignore-rules` for writable steps and for new and resumed sessions, so user or project execpolicy `.rules` cannot bypass the configured sandbox. Delegated Codex calls retain those rules except in Phase 2 and TAKT internal calls running with `strict-readonly` (such as isolated structured calls), which always disable them and prohibit writes and network access. A selected `config_profile` continues to apply alongside `--ignore-rules` in Phase 2 and these internal calls. When `readonly_permission_base` is set, TAKT also omits `--sandbox`.
 
 ## Workflow-level Configuration
 
@@ -1308,6 +1320,8 @@ The merge command checks fork threats before starting the workflow, whether a PR
 
 The default `takt merge` workflow, `merge-review-fix-simple`, synchronizes the PR with its base branch. A clean sync skips the full review and proceeds to push; every AI conflict resolution calls `review-fix-simple`, on both initial synchronization and resynchronization. After gathering context, one read-only reviewer uses facets suited to the changes. Separate steps adjudicate findings, plan and apply fixes, verify completion, and review again. The review path also completes the final requirement check before joining the shared flow: push changes, run the Caccia effect, check CI and GitHub review and mergeability on its returned head, then merge. An aborted child workflow stops the merge and produces a PR comment. CI failures enter the recovery process described below. Select `merge-review-fix` for parallel specialist reviews.
 
+After synchronization, `merge-prepare` and `merge-review-fix-simple` review the entire cumulative PR diff and incoming base-branch changes. They fix only incorrect conflict resolution and defects caused by combining the two sides, including defects in non-conflicted files. Pre-existing issues unrelated to synchronization are recorded with reasons and carried forward without triggering fix planning, implementation, or rejection at the final check. Clean synchronization still skips the full review, and normal development review and adjudication criteria remain unchanged.
+
 ### CI-gated review
 
 `merge-review-ci` is opt-in. Its first system step reads the existing `pr_status` and requires both `ci.finished` and `ci.passed` before calling `merge-review` through `workflow_call`. Success follows the existing definition, including `SUCCESS`, `NEUTRAL` and `SKIPPED`. Pending, failed or absent checks end `COMPLETE` without review, Caccia or evaluation comments. This initial check does not wait or retry and adds no configuration or CLI options.
@@ -1335,9 +1349,11 @@ Before rerunning, TAKT fetches the current PR HEAD and rejects evidence for a di
 
 `comment_pr` accepts optional `body_format: plain_text`. It encloses the entire interpolated body in a code block whose backtick delimiter is longer than any backtick sequence in the body. CI recovery stop and push-failure comments use this format so check/job names, investigation summaries and errors remain literal text. Without this option the body is passed through as Markdown.
 
-For recovery, `pr_ci_failure` takes `source: current_pr` and a full `head_sha` state reference. It returns `number`, `headSha`, `complete`, failed `checks` with run/attempt/job identifiers and log contents, `unavailable` reasons, `fixRounds`, `rerunCount`, and scalar `details` for comments. The `rerun_ci` effect takes `pr` and a full `failure` reference. It requires complete evidence and an external investigation verdict, deduplicates failed runs, and reruns failed jobs once. Its `rerun` result stores the PR, HEAD and previous attempts; pass its full reference as `pr_status.rerun_from` to wait for newer attempts. Before the rerun step executes, this optional reference leaves ordinary polling in place. Fix and rerun counters belong to the same workflow execution.
+For recovery, `pr_ci_failure` takes `source: current_pr` and a full `head_sha` state reference. It returns `number`, `headSha`, `complete`, failed `checks` with run/attempt/job identifiers and log contents, `unavailable` reasons, `fixRounds`, `rerunCount`, and scalar `details` for comments. Failed checks with no Actions log, such as commit statuses and third-party checks, are listed in `external`; they remain failed, but do not make the other checks' evidence incomplete. `complete` is `false` when evidence that should exist is listed in `unavailable`, or when no Actions check is left to judge. The `rerun_ci` effect takes `pr` and a full `failure` reference. It requires complete evidence and an external investigation verdict, deduplicates failed runs, and reruns failed jobs once. Its `rerun` result stores the PR, HEAD and previous attempts; pass its full reference as `pr_status.rerun_from` to wait for newer attempts. Before the rerun step executes, this optional reference leaves ordinary polling in place. Fix and rerun counters belong to the same workflow execution.
 
 ### Caccia system effect
+
+On GitHub, the effect checks unresolved threads started by `coderabbitai` after verifying the starting head. If no matching threads exist, it returns `skipped` with `skipReason: no_review_threads` without waiting for a review. The merge workflow continues to `wait_ci`, which waits for CI on the returned head. With matching threads, the existing review loop runs. Standalone `takt caccia` and automatic post-PR Caccia retain their initial review waits.
 
 The effect requires a matching isolated PR execution context from `takt merge` or an `enqueue_task mode: from_pr` task. `pr` accepts a positive integer or a full template reference; it cannot be an embedded string. The effect reads the existing `caccia.enabled`, `wait_timeout_ms`, `max_iterations`, and `workflow` settings. Disabled or unset configuration skips the CodeRabbit review wait. Standalone `takt caccia <PR>` remains available regardless of `enabled`.
 
@@ -1358,7 +1374,7 @@ Before execution on GitHub, the effect compares the PR head with the clone's sta
         next: wait_ci
 ```
 
-Normal results include `success: true`, `failed: false`, `outcome` (`success`, `skipped`, or `limit`), `headSha`, `unresolvedCount`, `skipReason`, and `reason`. Unused reason fields are `null`. Read them through `effect.<step>.caccia.*` in conditions or `{effect:<step>.caccia.<field>}` in templates. Skip reasons are `config_disabled`, `github_unavailable`, `initial_review_unavailable`, `review_rate_limited`, and `review_skipped`. Failures return `success: false`, `failed: true`, and `error`; no head is guaranteed on failure. Check failure before reading normal fields.
+Normal results include `success: true`, `failed: false`, `outcome` (`success`, `skipped`, or `limit`), `headSha`, `unresolvedCount`, `skipReason`, and `reason`. Unused reason fields are `null`. Read them through `effect.<step>.caccia.*` in conditions or `{effect:<step>.caccia.<field>}` in templates. Skip reasons are `config_disabled`, `github_unavailable`, `no_review_threads`, `initial_review_unavailable`, `review_rate_limited`, and `review_skipped`. Failures return `success: false`, `failed: true`, and `error`; no head is guaranteed on failure. Check failure before reading normal fields.
 
 After a repair push, the same clone is synchronized with a verified fast-forward. CI should compare PR status head with `effect.caccia.caccia.headSha`; merge uses the clone's current head as its expected SHA. Historical push effect results remain unchanged.
 

@@ -1,35 +1,20 @@
 import { execFile } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import type { Options } from '@anthropic-ai/claude-agent-sdk';
+import { inspectManagedProvider } from '../managed-providers/package.js';
 
-function resolveBundledCli(): string {
-  const sdkRequire = createRequire(createRequire(import.meta.url).resolve('@anthropic-ai/claude-agent-sdk'));
-  const base = `@anthropic-ai/claude-agent-sdk-${process.platform === 'android' ? 'linux' : process.platform}-${process.arch}`;
-  const report = (process.platform === 'linux' ? process.report?.getReport() : undefined) as
-    { header: { glibcVersionRuntime?: string } } | undefined;
-  const musl = report !== undefined && report.header.glibcVersionRuntime === undefined;
-  const packages = process.platform === 'android' ? [`${base}-android`]
-    : process.platform === 'linux' ? (musl ? [`${base}-musl`, base] : [base, `${base}-musl`])
-    : [base];
-  // Match the SDK's optional native-package selection without starting a query.
-  for (const name of packages) {
-    let path: string;
-    try {
-      path = sdkRequire.resolve(`${name}/claude${process.platform === 'win32' ? '.exe' : ''}`);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'MODULE_NOT_FOUND') continue;
-      throw error;
-    }
-    if (existsSync(path)) return path;
-  }
-  throw new Error('Claude SDK native CLI is missing. Reinstall with optional dependencies or configure claude_cli_path.');
+// The preflight checks the files recorded at installation and launches the verified CLI.
+async function resolveBundledCli(): Promise<string> {
+  const missing = 'Claude SDK is not installed or failed an integrity check. Run `takt install claude-sdk`.';
+  const { state, directory, cause, cliPath } = await inspectManagedProvider('claude-sdk');
+  if (state === 'missing' || directory === undefined || cliPath === undefined) throw new Error(missing, { cause });
+  return cliPath;
 }
 
 export async function assertClaudeSdkRuntime(options: Options, abortSignal?: AbortSignal): Promise<void> {
   abortSignal?.throwIfAborted();
-  const path = options.pathToClaudeCodeExecutable || resolveBundledCli();
+  const path = options.pathToClaudeCodeExecutable || await resolveBundledCli();
   const isScript = ['.js', '.mjs', '.tsx', '.ts', '.jsx'].some((extension) => path.endsWith(extension));
+  abortSignal?.throwIfAborted();
   const help = await new Promise<string>((resolve, reject) => {
     execFile(isScript ? process.execPath : path, [...(isScript ? [path] : []), '--help'], {
       cwd: options.cwd,

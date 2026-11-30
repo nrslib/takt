@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { getTaktGoal, getTaktRun, listTaktGoals, listTaktTasks, enqueueTaktTask, type McpOperationDependencies } from '../features/mcp/operations.js';
+import { randomUUID } from 'node:crypto';
+import { RemoteAssignmentSchema } from '../core/worker-pool/remoteProtocol.js';
 import * as fsPromises from 'node:fs/promises';
-import { getTaktGoal, listTaktGoals, listTaktTasks, enqueueTaktTask, type McpOperationDependencies } from '../features/mcp/operations.js';
 import { createTaktGoal } from '../features/mcp/goalOperations.js';
 import { TaskRunner, type TaskState } from '../infra/task/index.js';
 import * as goalGit from '../infra/goals/git-command.js';
@@ -12,12 +14,16 @@ import { goalId, goalInput, goalRecord } from './helpers/goal-fixtures.js';
 import { goalSummary, goalWriteSummary } from '../features/mcp/goalResponse.js';
 import { MCP_RESPONSE_MAX_BYTES, responseBytes } from '../features/mcp/response.js';
 import type { Goal, GoalCreateInput } from '../infra/goals/schema.js';
+import * as lifecycle from '../infra/conversations/managerLifecycleLock.js';
 
 vi.mock('node:fs/promises', async (original) => ({
   ...await original<typeof import('node:fs/promises')>(),
 }));
 
 const goalDoubles = vi.hoisted(() => ({ list: vi.fn(), get: vi.fn() }));
+const runDoubles = vi.hoisted(() => ({ read: vi.fn(), ownership: vi.fn() }));
+vi.mock('../features/interactive/runSessionReader.js', () => ({ loadRunSessionPage: runDoubles.read }));
+vi.mock('../features/tasks/taskStateWorktreeOwnership.js', () => ({ assertTaskStateWorktreeOwnership: runDoubles.ownership }));
 vi.mock('../infra/goals/store.js', () => ({
   GoalStore: class {
     async list(project?: (goal: Goal) => unknown) {
@@ -77,6 +83,60 @@ describe('MCP task goal integration', () => {
   });
 
   afterEach(() => { vi.restoreAllMocks(); });
+
+  it('returns the execution worker name from the running task', async () => {
+    const running = { ...task({ kind: 'running', status: 'running', completion: undefined }),
+      executionId: 'execution-a', workerName: 'builtin' };
+    vi.mocked(TaskRunner.prototype.listTaskStateItems).mockReturnValue([running]);
+    expect((await list()).tasks).toEqual([expect.objectContaining({
+      name: running.name, status: 'running', executionId: 'execution-a', workerName: 'builtin',
+    })]);
+  });
+
+  it('reads the same remote run from the daemon through connection loss and failure', () => {
+    const assignment = RemoteAssignmentSchema.parse({ projectId: cwd, taskName: 'remote-task', workerId: 'w1', workerName: 'w1',
+      registrationGeneration: randomUUID(), executionId: randomUUID(), assignmentGeneration: 1, requestId: 'remote-pull',
+      originalSha: 'a'.repeat(40), origin: 'https://example.test/repo.git', branch: 'takt/remote-task',
+      leaseExpiresAt: 60_000, lastAcknowledgedLogSequence: 1, controlSequence: 0,
+      workLocation: '/worker-only/clone', retryReservation: false });
+    let remote = task({ name: assignment.taskName, kind: 'running', status: 'running', completion: undefined,
+      remoteAssignment: assignment, executionId: assignment.executionId, runSlug: 'remote-run',
+      workerName: 'w1', worktreePath: '/worker-only/clone' });
+    vi.mocked(TaskRunner.prototype.listTaskStateItems).mockImplementation(() => [remote]);
+    runDoubles.ownership.mockImplementation(() => { throw new Error('Worker clone is unavailable on daemon'); });
+    runDoubles.read.mockImplementation((runCwd: string) => {
+      if (runCwd !== cwd) throw new Error('Run must be read from daemon');
+      return { currentStep: 'implement', logs: ['first'], reports: ['saved report'] };
+    });
+
+    for (const phase of ['running', 'disconnected', 'failed'] as const) {
+      if (phase === 'disconnected') remote = { ...remote, remoteAssignment: { ...assignment, leaseExpiresAt: 0 } };
+      if (phase === 'failed') remote = { ...remote, kind: 'failed', status: 'failed', failure: { error: 'Connection lost' } };
+      const result = getTaktRun({ cwd, runSlug: 'remote-run' });
+      expect(result.isError).toBeUndefined();
+      expect(JSON.parse(firstTextContent(result.content))).toMatchObject({ runSlug: 'remote-run',
+        currentStep: 'implement', logs: ['first'], reports: ['saved report'] });
+      expect(runDoubles.read).toHaveBeenLastCalledWith(cwd, 'remote-run', expect.objectContaining({ liveInterventionProjectCwd: cwd }));
+    }
+    expect(runDoubles.ownership).not.toHaveBeenCalled();
+  });
+
+  it('keeps clone ownership validation before reading a local run', () => {
+    vi.mocked(TaskRunner.prototype.listTaskStateItems).mockReturnValue([task({ runSlug: 'local-run', worktreePath: '/local/clone' })]);
+    runDoubles.ownership.mockImplementation(() => { throw new Error('Invalid local clone owner'); });
+    expect(getTaktRun({ cwd, runSlug: 'local-run' }).isError).toBe(true);
+    expect(runDoubles.ownership).toHaveBeenCalledOnce();
+    expect(runDoubles.read).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('returns the waiting reason without changing pending status for mergeTask=%s', async (mergeTask) => {
+    const pending = { ...task({ kind: 'pending', status: 'pending', completion: undefined, mergeTask }),
+      waitingReason: 'No executable worker is available' };
+    vi.mocked(TaskRunner.prototype.listTaskStateItems).mockReturnValue([pending]);
+    expect((await list()).tasks).toEqual([expect.objectContaining({
+      name: pending.name, status: 'pending', waitingReason: pending.waitingReason,
+    })]);
+  });
 
   it('returns integrated for a completion commit reachable from the goal branch', async () => {
     const output = await list();
@@ -582,6 +642,19 @@ describe('MCP goal pull request state', () => {
     expect(readGoalPullRequestStatus.mock.calls.map(([, goal]) => goal.pullRequest?.number)).toEqual([2001, 2002]);
   });
 
+  it('reads pull request status only for goals that fit in the size-limited page', async () => {
+    const goals = Array.from({ length: 50 }, (_, index) => ({ ...prGoal(index), branch: `takt/${'x'.repeat(2000)}`,
+      pullRequest: { number: 3000 + index, url: `https://github.com/example/project/pull/${3000 + index}` } }));
+    goalDoubles.list.mockResolvedValue({ goals, errors: [] });
+    readGoalPullRequestStatus.mockResolvedValue(available('MERGED'));
+    const listed = JSON.parse(firstTextContent((await listTaktGoals({ cwd: '/repo' }, deps)).content));
+    expect(listed.goals.length).toBeLessThan(50);
+    expect(listed.nextOffset).toBe(listed.goals.length);
+    expect(listed.goals.every((goal: { pullRequest: { state: string } }) => goal.pullRequest.state === 'merged')).toBe(true);
+    expect(readGoalPullRequestStatus.mock.calls.map(([, goal]) => goal.pullRequest?.number))
+      .toEqual(listed.goals.map((goal: { pullRequest: { number: number } }) => goal.pullRequest.number));
+  });
+
   it('passes only the pull request reference and branch fields to the status read when listing', async () => {
     goalDoubles.list.mockResolvedValue({ goals: [prGoal()], errors: [] });
     readGoalPullRequestStatus.mockResolvedValue(available('OPEN'));
@@ -854,6 +927,10 @@ describe('MCP create goal operation', () => {
     vi.resetAllMocks();
     vi.spyOn(repositoryDirectory, 'resolveGitRepositoryDirectory').mockResolvedValue(input.cwd);
     vi.spyOn(fsPromises, 'realpath').mockResolvedValue(input.cwd);
+    vi.spyOn(fsPromises, 'mkdir').mockResolvedValue(undefined);
+    vi.spyOn(lifecycle, 'withManagerLifecycleLock').mockImplementation(async (_directory, _id, signal, action) => {
+      signal.throwIfAborted(); return action();
+    });
   });
 
   afterEach(() => { vi.restoreAllMocks(); });

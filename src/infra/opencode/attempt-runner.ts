@@ -1,15 +1,16 @@
 /**
  * OpenCode SDK integration for agent interactions
  *
- * Uses @opencode-ai/sdk/v2 for native TypeScript integration.
+ * Runs calls through the OpenCode v2 transport.
  * Follows the same patterns as the Codex client.
  */
 
 import type { AgentResponse } from '../../core/models/index.js';
 import type { OpenCodeExecutionContext } from './execution-context.js';
-import { openCodeRuntimeSelection } from './runtime.js';
+import { isOpenCodeExternalDirectoryRequestAllowed, normalizeOpenCodeExternalDirectories, normalizeOpenCodeWorkspaceDirectories } from './external-directories.js';
 import { mapsToOpenCodeEditPermission, toOpenCodeMcpServerPermission } from './allowedTools.js';
 import { AskUserQuestionDeniedError } from '../../core/workflow/ask-user-question-error.js';
+import { buildStructuredJsonSchemaInstruction } from '../../shared/prompts/index.js';
 import { parseStructuredOutputObject } from '../../agents/structured-caller/shared.js';
 import { createLogger, getErrorMessage, createStreamDiagnostics, type StreamDiagnostics } from '../../shared/utils/index.js';
 import { parseProviderModel } from '../../shared/utils/providerModel.js';
@@ -56,20 +57,10 @@ import {
 } from './guards/index.js';
 import { extractOpenCodeToolRejection } from './guards/tool-events.js';
 import {
-  STRUCTURED_OUTPUT_TOOL_NAME,
-  buildFormatlessStructuredPrompt,
-  createStructuredOutputRecoveryState,
-  degradeToFormatless,
-  planStructuredOutputAttempt,
-  recoverStaleSession,
-  shouldDegradeToFormatless,
-  shouldRecoverStaleSession,
-} from './structured-output-recovery.js';
-import {
   parseServerAvailableTools,
 } from './unavailable-tool-recovery.js';
 import { createOpenCodeSessionLifecycle } from './session-lifecycle.js';
-import type { OpenCodeSessionLifecycle } from './session-lifecycle.js';
+import type { OpenCodeSessionLifecycle, OpenCodeSessionStopResult } from './session-lifecycle.js';
 import {
   AGENT_FAILURE_CATEGORIES,
   createPartTimeoutReason,
@@ -723,7 +714,6 @@ function buildPermissionRejectedMessage(permission: string | undefined): string 
 }
 
 interface OpenCodeCallState {
-  recoveryState: ReturnType<typeof createStructuredOutputRecoveryState>;
   toolGuardRecovery: ReturnType<typeof createToolGuardRecoveryState>;
   maxAttempts: number;
 }
@@ -806,7 +796,6 @@ export class OpenCodeAttemptRunner {
     const abortFromCaller = (): void => callAbortController.abort(options.abortSignal?.reason);
     if (options.abortSignal?.aborted) abortFromCaller();
     else options.abortSignal?.addEventListener('abort', abortFromCaller, { once: true });
-    const hasInitialSessionId = options.sessionId !== undefined;
     const provisionalKey = `provisional-${nextProvisionalId++}`;
     let guardSuite: OpenCodeGuardSuite | undefined;
     let modelResolutionTimeoutId: ReturnType<typeof setTimeout> | undefined;
@@ -839,6 +828,7 @@ export class OpenCodeAttemptRunner {
               options.skillsEnabled,
               executionContext,
               options.externalDirectoryAllowlist,
+              undefined, options.workspaceAccess, options.readonlyDirectories,
             );
             try {
               const signal = AbortSignal.any([resolutionSignal, acquired.invalidationSignal]);
@@ -946,7 +936,6 @@ export class OpenCodeAttemptRunner {
         abortSignal: callAbortController.signal,
       };
       const callState: OpenCodeCallState = {
-        recoveryState: createStructuredOutputRecoveryState(options.outputSchema !== undefined),
         toolGuardRecovery: createToolGuardRecoveryState(activeGuardSuite.policy.toolGuard.editCorrectionLimit),
         maxAttempts: OPENCODE_RETRY_MAX_ATTEMPTS,
       };
@@ -957,7 +946,6 @@ export class OpenCodeAttemptRunner {
           prompt,
           guardedOptions,
           attempt,
-          hasInitialSessionId,
           provisionalKey,
           activeGuardSuite,
           callState,
@@ -978,7 +966,6 @@ export class OpenCodeAttemptRunner {
     prompt: string,
     options: OpenCodeCallOptions & { abortSignal: AbortSignal; model: string },
     attempt: number,
-    hasInitialSessionId: boolean,
     provisionalKey: string,
   guardSuite: OpenCodeGuardSuite,
   callState: OpenCodeCallState,
@@ -991,6 +978,7 @@ export class OpenCodeAttemptRunner {
   let release: (() => void) | undefined;
   let opencodeApiClient: OpencodeClient | undefined;
   let sessionLifecycle: OpenCodeSessionLifecycle | undefined;
+  let compactionStop: Promise<OpenCodeSessionStopResult> | undefined;
   let serverInvalidationError: OpenCodeSharedServerInvalidationError | undefined;
   let removeServerInvalidationListener: (() => void) | undefined;
   let pendingResultEmission: {
@@ -1006,14 +994,6 @@ export class OpenCodeAttemptRunner {
   let attemptCleanupError: AggregateError | undefined;
   let rateLimitClass: RateLimitClass = 'NotRateLimit';
   let toolExecutionObserved = false;
-  const structuredAttemptPlan = planStructuredOutputAttempt(callState.recoveryState, hasInitialSessionId);
-  // tool-guard fresh recovery 後の attempt は fresh session を強制する。
-  // plan の sessionMode を実態に合わせないと、後段の
-  // stale StructuredOutput 判定（plan.sessionMode === 'resume' が条件）が
-  // 「fresh なのに resume 扱い」で誤発動し、救済の連鎖で attempt が増える。
-  const attemptPlan = callState.toolGuardRecovery.freshSessionUsed
-    ? { ...structuredAttemptPlan, sessionMode: 'fresh' as const }
-    : structuredAttemptPlan;
   // tool-loop correction attempt は直前の attempt のセッションを再開する
   // （同一セッション内で1回だけの是正指示 — tool-guard.ts 参照）。
   const pendingToolGuardCorrection = callState.toolGuardRecovery.pendingCorrection;
@@ -1022,7 +1002,7 @@ export class OpenCodeAttemptRunner {
   }
   let sessionId: string | undefined = pendingToolGuardCorrection !== undefined
     ? pendingToolGuardCorrection.sessionId
-    : (attemptPlan.sessionMode === 'fresh' ? undefined : options.sessionId);
+    : callState.toolGuardRecovery.freshSessionUsed ? undefined : options.sessionId;
   let promptCompletion: Promise<unknown> | undefined;
   let promptCompletionWait: Promise<void> | undefined;
   let promptError: string | undefined;
@@ -1144,7 +1124,7 @@ export class OpenCodeAttemptRunner {
   ): Promise<AgentResponse | typeof RETRY_ATTEMPT> => {
     throwIfCallAborted();
     throwIfServerInvalidated();
-    if (!options.callerManagedSession && classification === 'Transient' && !toolExecutionObserved && attempt < OPENCODE_RETRY_MAX_ATTEMPTS) {
+    if (!options.callerManagedSession && compactionStop === undefined && classification === 'Transient' && !toolExecutionObserved && attempt < OPENCODE_RETRY_MAX_ATTEMPTS) {
       await this.waitForRetryDelay(attempt, options.abortSignal);
       throwIfCallAborted();
       throwIfServerInvalidated();
@@ -1192,6 +1172,9 @@ export class OpenCodeAttemptRunner {
       options.skillsEnabled,
       executionContext,
       options.externalDirectoryAllowlist,
+      options.contextWindow,
+      options.workspaceAccess,
+      options.readonlyDirectories,
     );
     throwIfCallAborted();
     registerSharedServerExitCleanup();
@@ -1218,9 +1201,8 @@ export class OpenCodeAttemptRunner {
       release = undefined;
       throw new Error(OPENCODE_STREAM_ABORTED_MESSAGE);
     }
-    // Every tool of an approved server is allowed by its `<server>_*` permission rule.
-    // Only the rules and a v1 prompt carry that wildcard: a v2 prompt names concrete
-    // tool ids, so v2 receives the server names and resolves their registered tools.
+    // Permission replies accept approved server namespaces. The wire prompt uses
+    // concrete tool IDs resolved by the transport.
     const allowedMcpPermissions = options.allowedMcpTools === undefined && options.allowedMcpServers === undefined
       ? undefined
       : [...(options.allowedMcpTools ?? []), ...(options.allowedMcpServers ?? []).map(toOpenCodeMcpServerPermission)];
@@ -1230,11 +1212,6 @@ export class OpenCodeAttemptRunner {
       options.allowedTools,
       allowedMcpPermissions,
     );
-    // The session is created once per step and reused across phases: a
-    // session-scoped deny can never be escalated later, and recreating the
-    // session drops the conversation history the report/judgment phases
-    // depend on. Per-phase tool restriction rides on the explicit prompt
-    // tools map below instead.
     const appliedPermissionRuleset = sessionId === undefined;
     const sessionPermission = buildOpenCodeSessionPermission(
       options.permissionMode,
@@ -1243,12 +1220,13 @@ export class OpenCodeAttemptRunner {
       allowedMcpPermissions,
       options.strictToolAllowlist,
       options.externalDirectoryAllowlist,
+      options.workspaceAccess?.directories,
+      options.readonlyDirectories,
     );
     if (sessionId === undefined) {
       throwIfCallAborted();
       const sessionResult = await opencodeApiClient.session.create({
         directory: options.cwd,
-        permission: sessionPermission,
       }, { signal: streamAbortController.signal });
       throwIfCallAborted();
 
@@ -1308,29 +1286,19 @@ export class OpenCodeAttemptRunner {
       options.permissionMode,
       options.networkAccess,
       options.allowedTools,
-      opencodeApiClient.requiresExplicitMcpTools ? options.allowedMcpTools : allowedMcpPermissions,
+      options.allowedMcpTools,
       options.strictToolAllowlist,
+      options.readonlyDirectories,
     );
-    if (options.disableSkills === true) {
-      promptTools.skill = false;
-    } else if (openCodeRuntimeSelection().generation === 'v2') {
-      promptTools.skill = options.skillsEnabled === true;
-    }
+    promptTools.skill = options.disableSkills !== true && options.skillsEnabled === true;
     log.debug('Selecting OpenCode agent', {
       agentName,
       allowedTools: options.allowedTools,
       promptTools,
     });
-    // native format 劣化後の attempt は、structured_json_schema_instruction
-    // でスキーマと fenced JSON 契約・StructuredOutput 禁止を明示したプロンプトへ
-    // 包み直す。この attempt は session も fresh 強制済み（attemptPlan 参照）。
-    // Native structured output adds a StructuredOutput tool outside the strict allowlist.
-    const formatless = options.strictToolAllowlist !== undefined
-      || attemptPlan.structuredMode === 'formatless'
-      || opencodeApiClient.nativeStructuredOutput === false;
-    const basePromptText = formatless && options.outputSchema !== undefined
-      ? buildFormatlessStructuredPrompt(prompt, options.outputSchema, options.language ?? 'en')
-      : prompt;
+    const basePromptText = options.outputSchema === undefined
+      ? prompt
+      : buildStructuredJsonSchemaInstruction(prompt, options.outputSchema, options.language ?? 'en');
     // tool-guard recovery の attempt:
     // - correction: 同一セッション再開なので元プロンプトは再送しない
     //   （セッションに文脈がある）。是正指示だけを送る。
@@ -1341,30 +1309,24 @@ export class OpenCodeAttemptRunner {
       : callState.toolGuardRecovery.freshSessionUsed && callState.toolGuardRecovery.freshReason !== undefined
         ? buildToolGuardRetryPrompt(basePromptText, callState.toolGuardRecovery.freshReason)
         : basePromptText;
-    const promptPayload: Record<string, unknown> = {
-      ...(opencodeApiClient.requiresExplicitMcpTools ? { allowConfiguredMcpTools: options.allowedTools === undefined && options.permissionMode !== 'readonly' } : {}),
-      ...(opencodeApiClient.requiresExplicitMcpTools && options.allowedMcpServers !== undefined ? { allowedMcpServers: options.allowedMcpServers } : {}),
-      ...(opencodeApiClient.requiresExplicitMcpTools && options.externalDirectoryAllowlist !== undefined
-        ? { externalDirectoryAllowlist: options.externalDirectoryAllowlist }
-        : {}),
+    const promptPayload: Parameters<OpencodeClient['session']['promptAsync']>[0] = {
+      workspaceAccess: options.workspaceAccess,
+      allowConfiguredMcpTools: options.allowedTools === undefined && options.permissionMode !== 'readonly',
+      allowedMcpServers: options.allowedMcpServers,
+      externalDirectoryAllowlist: options.externalDirectoryAllowlist,
+      readonlyDirectories: options.readonlyDirectories,
       sessionID: activeSessionId,
       directory: options.cwd,
       model: parsedModel,
       tools: promptTools,
-      ...(agentName !== undefined ? { agent: agentName } : {}),
+      agent: agentName,
       ...(options.variant !== undefined ? { variant: options.variant } : {}),
       ...(options.systemPrompt !== undefined ? { system: options.systemPrompt } : {}),
-      // ネイティブ構造化出力: OpenCode がスキーマのキー構造を強制する
-      // （enum 等の値制約までは保証されないため、下流のスキーマ検証は維持）。
-      ...(!formatless && attemptPlan.structuredMode === 'native' && options.outputSchema !== undefined
-        ? { format: { type: 'json_schema' as const, schema: options.outputSchema, retryCount: 2 } }
-        : {}),
       parts: [{ type: 'text' as const, text: promptText }],
     };
-    const promptPayloadForSdk = promptPayload as unknown as Parameters<typeof opencodeApiClient.session.promptAsync>[0];
     throwIfCallAborted();
     sessionLifecycle.markPromptSent();
-    promptCompletion = opencodeApiClient.session.promptAsync(promptPayloadForSdk, {
+    promptCompletion = opencodeApiClient.session.promptAsync(promptPayload, {
       signal: streamAbortController.signal,
     }).catch((error) => {
       promptError = getErrorMessage(error);
@@ -1386,7 +1348,6 @@ export class OpenCodeAttemptRunner {
     // 狙っていたツール名を残す。stale StructuredOutput recovery の対象判定
     // （呼ばれたツールが正確に StructuredOutput か）と、一般 unavailable-tool
     // recovery の対象判定（StructuredOutput 以外か）の両方に使う。
-    let unavailableLoopToolName: string | undefined;
     let unavailableLoopServerTools: readonly string[] | undefined;
     let toolGuardFailure: ToolGuardRecoverableFailure | undefined;
     let idleConfirmed = false;
@@ -1504,7 +1465,6 @@ export class OpenCodeAttemptRunner {
             : sanitizeToolGuardFailure(recoveryFailure, toolPart.tool, toolPart.state.input);
           failureMessage = toolGuardFailure.message;
           if (toolGuardFailure.kind === 'unavailable_tool_loop') {
-            unavailableLoopToolName = toolGuardFailure.tool;
             unavailableLoopServerTools = parseServerAvailableTools(toolGuardFailure.message);
           }
         }
@@ -1632,7 +1592,14 @@ export class OpenCodeAttemptRunner {
               permProps.permission,
               options.allowedTools !== undefined ? permissionRuleset : undefined,
             );
-            if (openCodeRuntimeSelection().generation === 'v2' && permProps.permission === 'skill') {
+            if (permProps.permission === 'external_directory' && options.workspaceAccess !== undefined) {
+              reply = isOpenCodeExternalDirectoryRequestAllowed(permProps.patterns ?? [], [
+                ...normalizeOpenCodeWorkspaceDirectories(options.workspaceAccess.directories),
+                ...normalizeOpenCodeExternalDirectories(options.externalDirectoryAllowlist),
+                ...normalizeOpenCodeExternalDirectories(options.readonlyDirectories),
+              ]) ? 'once' : 'reject';
+            }
+            if (permProps.permission === 'skill') {
               reply = 'reject';
               if (promptTools.skill === true
                 && (options.onPermissionRequest !== undefined || options.onSkillPermissionRequest !== undefined)) {
@@ -1845,12 +1812,24 @@ export class OpenCodeAttemptRunner {
 
       if (sseEvent.type === 'session.compacted') {
         const properties = sseEvent.properties as { sessionID?: string; reason?: string };
-        // Only the v2 automatic-completion notification carries a verified reason.
-        // A v1 session.compacted event cannot distinguish manual compaction.
         if (properties.sessionID === activeSessionId && properties.reason === 'auto') {
           options.onStream?.({ type: 'context_compacted', data: { sessionId: activeSessionId } });
+          if (options.stopOnCompaction && compactionStop === undefined && !streamAbortController.signal.aborted) {
+            compactionStop = sessionLifecycle.stopServerSessionOnce();
+          }
         }
         continue;
+      }
+
+      if (sseEvent.type === 'session.interrupted') {
+        if (compactionStop !== undefined && sseEvent.properties.reason === 'user') {
+          idleConfirmed = true;
+          sessionLifecycle.confirmIdle();
+        } else {
+          success = false;
+          failureMessage = 'OpenCode execution interrupted';
+        }
+        break;
       }
 
       if (sseEvent.type === 'session.status') {
@@ -1879,9 +1858,13 @@ export class OpenCodeAttemptRunner {
       if (sseEvent.type === 'session.error') {
         const errorProps = sseEvent.properties as {
           sessionID?: string;
-          error?: unknown;
+          error?: { type?: string };
+          stepFailure?: boolean;
         };
         if (errorProps.sessionID === activeSessionId) {
+          // The interrupt can abort an in-flight model step before the terminal
+          // execution event. Keep consuming the session stream until that event.
+          if (compactionStop !== undefined && errorProps.stepFailure === true && errorProps.error?.type === 'aborted') continue;
           success = false;
           failureMessage = extractOpenCodeErrorMessage(errorProps.error) ?? 'OpenCode session error';
           resumeFailureCategory = rejectedResumeCategory(errorProps.error, options);
@@ -1921,6 +1904,13 @@ export class OpenCodeAttemptRunner {
       throw streamCloseError;
     }
 
+    if (compactionStop !== undefined) {
+      const stopped = await compactionStop;
+      if (!stopped.ok) throw stopped.error;
+      // The v2 stop RPC waits until the session is idle, even if SSE closed first.
+      idleConfirmed = true;
+      sessionLifecycle.confirmIdle();
+    }
     throwIfServerInvalidated();
 
     // Guard-triggered and external aborts cancel the stream. If the
@@ -2026,72 +2016,18 @@ export class OpenCodeAttemptRunner {
       if (rateLimitClass !== 'NotRateLimit') {
         return await handleRateLimitFailure(message, rateLimitClass, activeSessionId);
       }
-      // Failures that point at the native json_schema request itself: a
-      // model that never emits the StructuredOutput tool ("did not produce
-      // structured output"), or a gateway/model that rejects the json_schema
-      // response format outright (surfaced as an upstream request error).
-      // shouldDegradeToFormatless owns this classification.
-      // These fall back to formatless structured output in a fresh session —
-      // resuming the same session would let the model keep "remembering" the
-      // native tool it just failed to use. Generic transient errors
-      // (transport/network) must not trigger this, or they would burn the
-      // one-shot fallback budget before a real format failure arrives.
-      if (!options.callerManagedSession && options.strictToolAllowlist === undefined
-        && shouldDegradeToFormatless(callState.recoveryState, message, toolGuardFailure !== undefined)) {
-        throwIfCallAborted();
-        callState.recoveryState = degradeToFormatless(callState.recoveryState);
-        callState.maxAttempts = Math.max(callState.maxAttempts, attempt + 1);
-        log.debug('OpenCode native structured output failed; degrading to formatless prompt in a fresh session', {
-          agentType,
-          previousAttempt: attempt,
-          previousSessionId: activeSessionId,
-          message: sanitizeAttemptError(message),
-        });
-        await this.waitForRetryDelay(attempt, options.abortSignal);
-        throwIfCallAborted();
-        throwIfServerInvalidated();
-        return RETRY_ATTEMPT;
-      }
-
-      // A resumed session can carry native StructuredOutput success history
-      // from an earlier (unrelated) step. When this attempt does not request
-      // structured output at all (plain) but the model still calls the now-
-      // unavailable StructuredOutput tool until the loop detector fires,
-      // that is stale session memory, not a real failure of this request —
-      // retry the same prompt once in a fresh session instead of failing
-      // the step outright.
-      if (!options.callerManagedSession && shouldRecoverStaleSession(callState.recoveryState, attemptPlan, unavailableLoopToolName)) {
-        throwIfCallAborted();
-        callState.recoveryState = recoverStaleSession(callState.recoveryState);
-        callState.maxAttempts = Math.max(callState.maxAttempts, attempt + 1);
-        log.debug('OpenCode resumed session called a stale StructuredOutput tool; retrying prompt in a fresh session', {
-          agentType,
-          previousAttempt: attempt,
-          previousSessionId: activeSessionId,
-          tool: unavailableLoopToolName,
-        });
-        await this.waitForRetryDelay(attempt, options.abortSignal);
-        throwIfCallAborted();
-        throwIfServerInvalidated();
-        return RETRY_ATTEMPT;
-      }
-
-      const recoverableToolFailure = toolGuardFailure?.kind === 'unavailable_tool_loop'
-        && toolGuardFailure.tool === STRUCTURED_OUTPUT_TOOL_NAME
-        ? undefined
-        : toolGuardFailure;
-      if (!options.callerManagedSession && recoverableToolFailure !== undefined) {
+      if (!options.callerManagedSession && compactionStop === undefined && toolGuardFailure !== undefined) {
         const toolGuardRecoveryAction = resolveToolGuardRecoveryAction(
           callState.toolGuardRecovery,
-          getToolGuardFailureFingerprint(recoverableToolFailure),
+          getToolGuardFailureFingerprint(toolGuardFailure),
         );
         if (toolGuardRecoveryAction === 'correction') {
           throwIfCallAborted();
           callState.toolGuardRecovery = markToolGuardCorrectionPending(
             callState.toolGuardRecovery,
             activeSessionId,
-            getToolGuardFailureFingerprint(recoverableToolFailure),
-            buildToolGuardCorrectionPrompt(recoverableToolFailure, unavailableLoopServerTools),
+            getToolGuardFailureFingerprint(toolGuardFailure),
+            buildToolGuardCorrectionPrompt(toolGuardFailure, unavailableLoopServerTools),
           );
           guardSuite.noteRecovery();
           callState.maxAttempts = Math.max(callState.maxAttempts, attempt + 1);
@@ -2099,8 +2035,8 @@ export class OpenCodeAttemptRunner {
             agentType,
             previousAttempt: attempt,
             sessionId: activeSessionId,
-            kind: recoverableToolFailure.kind,
-            fingerprint: getToolGuardFailureFingerprint(recoverableToolFailure).slice(0, 12),
+            kind: toolGuardFailure.kind,
+            fingerprint: getToolGuardFailureFingerprint(toolGuardFailure).slice(0, 12),
             toolHealth: guardSuite.stats(),
           });
           await this.waitForRetryDelay(attempt, options.abortSignal);
@@ -2111,14 +2047,14 @@ export class OpenCodeAttemptRunner {
 
         if (toolGuardRecoveryAction === 'fresh_session') {
           throwIfCallAborted();
-          callState.toolGuardRecovery = markToolGuardFreshSessionUsed(callState.toolGuardRecovery, recoverableToolFailure.kind);
+          callState.toolGuardRecovery = markToolGuardFreshSessionUsed(callState.toolGuardRecovery, toolGuardFailure.kind);
           guardSuite.noteRecovery();
           callState.maxAttempts = Math.max(callState.maxAttempts, attempt + 1);
           log.debug('OpenCode tool guard failure; retrying prompt once in a fresh session with a continuation preamble', {
             agentType,
             previousAttempt: attempt,
             previousSessionId: activeSessionId,
-            reason: recoverableToolFailure.kind,
+            reason: toolGuardFailure.kind,
             toolHealth: guardSuite.stats(),
           });
           await this.waitForRetryDelay(attempt, options.abortSignal);
@@ -2134,7 +2070,7 @@ export class OpenCodeAttemptRunner {
       // 混同しない。
       const retriable = toolGuardFailure === undefined
         && this.isRetriableError(message, abortCause);
-      if (!options.callerManagedSession && retriable && attempt < OPENCODE_RETRY_MAX_ATTEMPTS) {
+      if (!options.callerManagedSession && compactionStop === undefined && retriable && attempt < OPENCODE_RETRY_MAX_ATTEMPTS) {
         throwIfCallAborted();
         log.info('Retrying OpenCode call after transient failure', {
           agentType,
@@ -2147,13 +2083,11 @@ export class OpenCodeAttemptRunner {
         return RETRY_ATTEMPT;
       }
 
-      if (callState.recoveryState.nativeDegraded || callState.recoveryState.staleSessionRecoveryUsed || callState.toolGuardRecovery.freshSessionUsed) {
+      if (callState.toolGuardRecovery.freshSessionUsed) {
         log.debug('OpenCode recovery attempt finished', {
           agentType,
           attempt,
           sessionId: activeSessionId,
-          nativeDegraded: callState.recoveryState.nativeDegraded,
-          staleSessionRecoveryUsed: callState.recoveryState.staleSessionRecoveryUsed,
           toolGuardFreshSessionUsed: callState.toolGuardRecovery.freshSessionUsed,
           outcome: 'error',
           message: sanitizeAttemptError(message),
@@ -2182,13 +2116,11 @@ export class OpenCodeAttemptRunner {
       };
     }
 
-    if (callState.recoveryState.nativeDegraded || callState.recoveryState.staleSessionRecoveryUsed || callState.toolGuardRecovery.freshSessionUsed) {
+    if (callState.toolGuardRecovery.freshSessionUsed) {
       log.debug('OpenCode recovery attempt finished', {
         agentType,
         attempt,
         sessionId: activeSessionId,
-        nativeDegraded: callState.recoveryState.nativeDegraded,
-        staleSessionRecoveryUsed: callState.recoveryState.staleSessionRecoveryUsed,
         toolGuardFreshSessionUsed: callState.toolGuardRecovery.freshSessionUsed,
         outcome: 'success',
       });
@@ -2289,12 +2221,13 @@ export class OpenCodeAttemptRunner {
 
     const retriable = (stopResult === undefined || stopResult.ok)
       && this.isRetriableError(errorMessage, abortCause);
-    if (!options.callerManagedSession && retriable && attempt < OPENCODE_RETRY_MAX_ATTEMPTS) {
+    if (!options.callerManagedSession && compactionStop === undefined && retriable && attempt < OPENCODE_RETRY_MAX_ATTEMPTS) {
       throwIfCallAborted();
       log.info('Retrying OpenCode call after transient exception', {
         agentType,
         attempt,
         errorMessage: sanitizeAttemptError(errorMessage),
+        error: sanitizeAttemptError(message),
       });
       await this.waitForRetryDelay(attempt, options.abortSignal);
       throwIfCallAborted();
