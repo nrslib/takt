@@ -466,6 +466,17 @@ it('reads human answered history through director tools with question paging and
   expect(readFileSync(file, 'utf8')).toBe(saved);
 });
 
+it.each(['ja', 'en'] as const)('assembles the current %s director instructions and policy into the system prompt', (language) => {
+  writeFileSync(join(directory, 'config.yaml'), `provider: mock\nlanguage: ${language}\n`);
+  invalidateGlobalConfigCache(); invalidateAllResolvedConfigCache();
+  const plan = createDirectorConversationPlan(directory, {});
+  for (const category of ['instructions', 'policies']) {
+    const content = readFileSync(join(process.cwd(), 'builtins', language, 'facets', category, 'director.md'), 'utf8').trim();
+    expect(plan.systemPrompt).toContain(content);
+  }
+  expect(plan.ctx.lang).toBe(language);
+});
+
 it('uses global assistant settings and runtime profiles and rejects providers without strict tool support', () => {
   const project = join(directory, 'launching-repository', '.takt');
   mkdirSync(project, { recursive: true });

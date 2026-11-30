@@ -7,7 +7,7 @@ import { cleanup,render } from 'ink-testing-library';
 import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { ServerResponse } from 'node:http';
-import { existsSync,mkdirSync,mkdtempSync,readFileSync,realpathSync,rmSync,symlinkSync,writeFileSync } from 'node:fs';
+import { cpSync,existsSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,realpathSync,rmSync,symlinkSync,writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename,join } from 'node:path';
 import { createElement } from 'react';
@@ -54,6 +54,9 @@ import * as assignmentLocks from '../infra/conversations/assignmentLock.js';
 import { createDaemonDispatcher } from '../features/daemon/dispatcher.js';
 import { ControlledTurnRunner, input } from './helpers/controlledDaemon.js';
 import { StandaloneInquiryStore } from '../infra/goals/standalone-inquiries.js';
+import { createInquiry } from '../infra/goals/inquiry.js';
+import * as goalPullRequests from '../infra/goals/pull-request-status.js';
+import { buildManagerTurnPrompt } from '../features/manager/conversationPrompt.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { HttpResponseResources } from '../features/mcp/responseResources.js';
 import { FileAsyncLock } from '../infra/daemon/lock.js';
@@ -262,7 +265,7 @@ describe('manager workspace storage and repository boundaries', () => {
       const f = await director({ kind: 'human_command', command: { kind: 'message', text: `${quoted ? JSON.stringify(directory) : directory} でやって` },
         speaker: { namespace: 'test', id: 'operator' } });
       expect((await f.add(directory)).managerId).toBe(managerId(canonical));
-      expect(f.requests).toContainEqual({ kind: 'add_director_manager', repositoryDirectory: directory });
+      expect(f.requests).toContainEqual({ kind: 'add_director_manager', repositoryDirectories: [directory] });
       expect((await f.list()).managers.map(({ id }) => id)).toContain(managerId(canonical));
     });
 
@@ -618,7 +621,7 @@ describe('manager workspace storage and repository boundaries', () => {
       expect((await f.call('takt_list_manager_inquiries', { managerId: managerId(repositoryA) })).inquiries)
         .toEqual(expect.arrayContaining([expect.objectContaining({ question: expect.objectContaining({ body: text }) })]));
       reached.mockClear();
-      const result = await dispatcher.request(turn.turn, { kind: 'add_director_manager', repositoryDirectory: repositoryC }, f.signal);
+      const result = await dispatcher.request(turn.turn, { kind: 'add_director_manager', repositoryDirectories: [repositoryC] }, f.signal);
       const record = await f.store.read(managerId(repositoryC)); const listed = (await f.list()).managers.map(({ id }) => id);
       if (origin !== 'watcher') {
         expect(result).toEqual({ kind: 'director_manager_added', managerId: managerId(repositoryC) });
@@ -646,6 +649,336 @@ describe('manager workspace storage and repository boundaries', () => {
       const store = new ConversationStateStore(globalDirectory);
       await store.create(conversationRecord(repositoryDirectory));
     }
+
+    function capacityRepositories(count: number): string[] {
+      return Array.from({ length: count }, (_, index) => {
+        const directory = join(root, `capacity-${index}`);
+        mkdirSync(directory);
+        cpSync(join(repositoryA, '.git'), join(directory, '.git'), { recursive: true });
+        return directory;
+      });
+    }
+
+    function savedManagerState(): Record<string, string> {
+      const files: Record<string, string> = {};
+      const visit = (relative: string) => {
+        const directory = join(globalDirectory, relative);
+        if (!existsSync(directory)) return;
+        for (const entry of readdirSync(directory, { withFileTypes: true })) {
+          const path = join(relative, entry.name);
+          if (entry.isDirectory()) visit(path);
+          else if (entry.isFile() && entry.name.endsWith('.json')) files[path] = readFileSync(join(globalDirectory, path), 'utf8');
+        }
+      };
+      for (const directory of ['workspaces', 'conversations', 'projects', join('director', 'managers')]) visit(directory);
+      return files;
+    }
+
+    it.each([128, 129])('checks %i explicit repositories before saving and keeps accepted routes deliverable', async (count) => {
+      const directories = capacityRepositories(count);
+      const f = await director();
+      const before = savedManagerState();
+      const listed = await listDirectorManagers(globalDirectory);
+      const result = await f.client.callTool({ name: 'takt_add_manager', arguments: { repositoryDirectories: directories } });
+      if (count === 129) {
+        expect(result.isError).toBe(true);
+        expect(firstTextContent(result.content)).toMatch(/128/);
+        expect(savedManagerState()).toEqual(before);
+        expect(await listDirectorManagers(globalDirectory)).toEqual(listed);
+        expect(await f.routing.routes()).toEqual([]);
+        expect(f.accept).not.toHaveBeenCalled();
+        return;
+      }
+      expect(result.isError, firstTextContent(result.content)).not.toBe(true);
+      const { managerId: id } = JSON.parse(firstTextContent(result.content)) as { managerId: string };
+      const routes = await f.routing.routes();
+      expect(routes.map(route => route.repositoryDirectory).sort()).toEqual([...directories].sort());
+      expect(routes).toHaveLength(128);
+      const assignment = { kind: 'workspace' as const, workspaceId: (await readWorkspaceRegistry(globalDirectory))[0]!.id };
+      expect((await listDirectorManagers(globalDirectory)).managers).toMatchObject([{ ...assignment, repositoryDirectories: directories }]);
+      expect((await f.store.read(id))?.record.assignment).toEqual(assignment);
+      expect((await readProjectRegistry(globalDirectory)).projects).toHaveLength(128);
+      expect(await f.routing.resolve({ kind: 'repository', repositoryDirectory: directories.at(-1)! })).toEqual(assignment);
+      expect(await f.routing.permits({ kind: 'repository', repositoryDirectory: directories.at(-1)! }, id)).toBe(true);
+      expect(await f.call('takt_tell_manager', { managerId: id, cwd: directories.at(-1)!, text: 'check this repository', origin: 'human' }))
+        .toMatchObject({ kind: 'accepted', managerId: id });
+      expect(f.accept).toHaveBeenCalledWith(expect.objectContaining({ conversationId: id,
+        event: expect.objectContaining({ repositoryDirectory: directories.at(-1) }) }));
+      expect(await new DirectorManagerStateStore(globalDirectory).isFired(id)).toBe(false);
+    });
+
+    it.each([128, 129, 130])('diagnoses every invalid path in a %i-path request without saving a partial manager', async count => {
+      const directories = capacityRepositories(count - 4);
+      const missing = join(root, 'missing-repo');
+      const nonGit = join(root, 'non-git');
+      mkdirSync(nonGit);
+      const repositoryDirectories = [...directories, 'relative-repo', missing, nonGit, directories[0]!];
+      const f = await director();
+      const before = savedManagerState();
+      const listed = await listDirectorManagers(globalDirectory);
+      const result = await f.client.callTool({ name: 'takt_add_manager', arguments: { repositoryDirectories } });
+      expect(result.isError).toBe(true);
+      expect(JSON.parse(firstTextContent(result.content))).toEqual({ errors: [
+        { repositoryDirectory: 'relative-repo', reason: expect.stringMatching(/absolute/i) },
+        { repositoryDirectory: missing, reason: expect.stringMatching(/not found|exist|ENOENT/i) },
+        { repositoryDirectory: nonGit, reason: expect.stringMatching(/git repository/i) },
+        { repositoryDirectory: directories[0], reason: expect.stringMatching(/duplicate/i) },
+      ] });
+      expect(savedManagerState()).toEqual(before);
+      const direct = await f.request({ kind: 'add_director_manager', repositoryDirectories });
+      expect(direct).toMatchObject({ kind: 'error' });
+      if (direct.kind !== 'error') throw new Error('Expected repository validation failure');
+      for (const path of ['relative-repo', missing, nonGit, directories[0]!]) expect(direct.message).toContain(path);
+      for (const reason of [/absolute/i, /exist|ENOENT/i, /git repository/i, /duplicate/i]) expect(direct.message).toMatch(reason);
+      expect(savedManagerState()).toEqual(before);
+      expect(await listDirectorManagers(globalDirectory)).toEqual(listed);
+      expect(await f.routing.routes()).toEqual([]);
+      expect(f.accept).not.toHaveBeenCalled();
+    });
+
+    it.each([126, 127])('checks two new paths against %i existing workspace routes without partial saves', async (count) => {
+      const existing = await createWorkspace({ globalConfigDirectory: globalDirectory, name: 'existing', repositoryDirectories: capacityRepositories(count) });
+      const f = await director();
+      const existingAssignment = { kind: 'workspace' as const, workspaceId: existing.id };
+      await f.conversations.ensure(existingAssignment);
+      await new DirectorManagerStateStore(globalDirectory).setFired(conversationId(existingAssignment), true, f.signal);
+      const before = savedManagerState();
+      const result = await f.client.callTool({ name: 'takt_add_manager', arguments: { repositoryDirectories: [repositoryB, repositoryC] } });
+      if (count === 127) {
+        expect(result.isError).toBe(true);
+        expect(firstTextContent(result.content)).toMatch(/128/);
+        expect(savedManagerState()).toEqual(before);
+        expect(await listDirectorManagers(globalDirectory)).toEqual({ managers: [], errors: [] });
+        expect(await f.routing.routes()).toHaveLength(127);
+        return;
+      }
+      expect(result.isError, firstTextContent(result.content)).not.toBe(true);
+      const { managerId: id } = JSON.parse(firstTextContent(result.content)) as { managerId: string };
+      expect(await f.routing.routes()).toHaveLength(128);
+      expect(await f.call('takt_tell_manager', { managerId: id, cwd: repositoryC, text: 'check this repository', origin: 'human' }))
+        .toMatchObject({ kind: 'accepted', managerId: id });
+      expect((await readWorkspace(globalDirectory, existing.id))?.repositoryDirectories).toEqual(existing.repositoryDirectories);
+      expect(await new DirectorManagerStateStore(globalDirectory).isFired(conversationId(existingAssignment))).toBe(true);
+    });
+
+    it.each([127, 128])('checks a single input against %i existing workspace routes', async (count) => {
+      const existing = await createWorkspace({ globalConfigDirectory: globalDirectory, name: 'existing', repositoryDirectories: capacityRepositories(count) });
+      const f = await director();
+      const existingAssignment = { kind: 'workspace' as const, workspaceId: existing.id };
+      await f.conversations.ensure(existingAssignment);
+      await new DirectorManagerStateStore(globalDirectory).setFired(conversationId(existingAssignment), true, f.signal);
+      const before = savedManagerState();
+      const result = await f.client.callTool({ name: 'takt_add_manager', arguments: { repositoryDirectory: repositoryC } });
+      if (count === 128) {
+        expect(result.isError).toBe(true);
+        expect(firstTextContent(result.content)).toMatch(/128/);
+        expect(savedManagerState()).toEqual(before);
+        expect(await listDirectorManagers(globalDirectory)).toEqual({ managers: [], errors: [] });
+        return;
+      }
+      expect(result.isError, firstTextContent(result.content)).not.toBe(true);
+      expect(JSON.parse(firstTextContent(result.content))).toEqual({ managerId: managerId(repositoryC) });
+      expect(await f.routing.routes()).toHaveLength(128);
+      expect((await f.store.read(managerId(repositoryC)))?.record.assignment).toEqual({ kind: 'repository', repositoryDirectory: repositoryC });
+      expect(await f.call('takt_tell_manager', { managerId: managerId(repositoryC), cwd: repositoryC, text: 'check this repository', origin: 'human' }))
+        .toMatchObject({ kind: 'accepted', managerId: managerId(repositoryC) });
+      expect(await readWorkspaceRegistry(globalDirectory)).toEqual([existing]);
+      expect(await new DirectorManagerStateStore(globalDirectory).isFired(conversationId(existingAssignment))).toBe(true);
+    });
+
+    it('reuses a fired workspace at 128 routes but refuses replacing a member with an unrouted path', async () => {
+      const workspace = await createWorkspace({ globalConfigDirectory: globalDirectory, name: 'apps', repositoryDirectories: [repositoryA, repositoryB] });
+      await createWorkspace({ globalConfigDirectory: globalDirectory, name: 'others', repositoryDirectories: capacityRepositories(126) });
+      const f = await director();
+      const assignment = { kind: 'workspace' as const, workspaceId: workspace.id };
+      const id = conversationId(assignment);
+      await f.conversations.ensure(assignment);
+      const states = new DirectorManagerStateStore(globalDirectory);
+      await states.setFired(id, true, f.signal);
+      const workspaceBefore = readFileSync(join(globalDirectory, 'workspaces', workspace.id, 'workspace.json'), 'utf8');
+      const conversationBefore = readFileSync(join(globalDirectory, 'conversations', `${id}.json`), 'utf8');
+      expect(await f.call('takt_add_manager', { repositoryDirectories: [repositoryB, repositoryA] })).toEqual({ managerId: id });
+      expect(await states.isFired(id)).toBe(false);
+      expect(readFileSync(join(globalDirectory, 'workspaces', workspace.id, 'workspace.json'), 'utf8')).toBe(workspaceBefore);
+      expect(readFileSync(join(globalDirectory, 'conversations', `${id}.json`), 'utf8')).toBe(conversationBefore);
+      expect(await f.routing.routes()).toHaveLength(128);
+      const before = savedManagerState();
+      const result = await f.client.callTool({ name: 'takt_add_manager', arguments: { repositoryDirectories: [repositoryA, repositoryC] } });
+      expect(result.isError).toBe(true);
+      expect(firstTextContent(result.content)).toMatch(/128/);
+      expect(savedManagerState()).toEqual(before);
+      expect(await f.routing.routes()).toHaveLength(128);
+    });
+
+    it('creates one workspace manager from explicit repositories through HTTP, IPC and daemon routing', async () => {
+      const f = await director(humanMessage(`${repositoryA} と ${repositoryB} を1人で担当して`));
+      const result = await f.call('takt_add_manager', { repositoryDirectories: [repositoryA, repositoryB] });
+      const workspaces = await readWorkspaceRegistry(globalDirectory);
+      expect(workspaces).toHaveLength(1);
+      const workspace = workspaces[0]!;
+      const assignment = { kind: 'workspace' as const, workspaceId: workspace.id };
+      const id = conversationId(assignment);
+      expect(result).toEqual({ managerId: id });
+      expect(workspace.repositoryDirectories).toEqual([repositoryA, repositoryB]);
+      expect((await f.list()).managers).toEqual([{ id, assignment: {
+        ...assignment, name: workspace.name, repositoryDirectories: [repositoryA, repositoryB],
+      } }]);
+      expect((await f.store.read(id))?.record.assignment).toEqual(assignment);
+      expect(await f.routing.resolve({ kind: 'repository', repositoryDirectory: repositoryA })).toEqual(assignment);
+      expect(await f.routing.resolve({ kind: 'repository', repositoryDirectory: repositoryB })).toEqual(assignment);
+      expect((await readProjectRegistry(globalDirectory)).projects.map(({ canonicalDirectory }) => canonicalDirectory).sort())
+        .toEqual([repositoryA, repositoryB].sort());
+      expect(await f.store.read(managerId(repositoryA))).toBeUndefined();
+      expect(await f.store.read(managerId(repositoryB))).toBeUndefined();
+    });
+
+    it('reuses the saved workspace UUID for reversed repository order and restores it after fire on the same connection', async () => {
+      const workspace = await createWorkspace({ globalConfigDirectory: globalDirectory, name: 'apps', repositoryDirectories: [repositoryA, repositoryB] });
+      const assignment = { kind: 'workspace' as const, workspaceId: workspace.id };
+      const f = await director();
+      await f.conversations.ensure(assignment);
+      const id = conversationId(assignment);
+      const workspacePath = join(globalDirectory, 'workspaces', workspace.id, 'workspace.json');
+      const conversationPath = join(globalDirectory, 'conversations', `${id}.json`);
+      const before = [workspacePath, conversationPath].map(path => readFileSync(path, 'utf8'));
+      const add = (repositoryDirectories: string[]) => f.call('takt_add_manager', { repositoryDirectories });
+      expect((await f.list()).managers.map(entry => entry.id)).toEqual([id]);
+      expect(await add([repositoryB, repositoryA])).toEqual({ managerId: id });
+      expect(await add([repositoryA, repositoryB])).toEqual({ managerId: id });
+      await f.fire(id);
+      expect((await f.list()).managers).toEqual([]);
+      expect(await add([repositoryB, repositoryA])).toEqual({ managerId: id });
+      expect((await f.list()).managers).toMatchObject([{ id, assignment: { repositoryDirectories: [repositoryA, repositoryB] } }]);
+      expect(await readWorkspaceRegistry(globalDirectory)).toEqual([workspace]);
+      expect([workspacePath, conversationPath].map(path => readFileSync(path, 'utf8'))).toEqual(before);
+      expect(await new DirectorManagerStateStore(globalDirectory).isFired(id)).toBe(false);
+    });
+
+    it('rejects a partially overlapping repository set without changing the saved workspace or creating a manager', async () => {
+      const workspace = await createWorkspace({ globalConfigDirectory: globalDirectory, name: 'apps', repositoryDirectories: [repositoryA, repositoryB] });
+      const f = await director();
+      const before = await readProjectRegistry(globalDirectory);
+      const result = await f.client.callTool({ name: 'takt_add_manager', arguments: { repositoryDirectories: [repositoryA, repositoryC] } });
+      expect(result.isError).toBe(true);
+      expect(firstTextContent(result.content)).toContain(repositoryA);
+      expect(firstTextContent(result.content)).toMatch(/workspace|ワークスペース/i);
+      expect(await readWorkspaceRegistry(globalDirectory)).toEqual([workspace]);
+      expect(await readProjectRegistry(globalDirectory)).toEqual(before);
+      expect((await f.list()).managers.map(entry => entry.id)).toEqual([conversationId({ kind: 'workspace', workspaceId: workspace.id })]);
+      expect(await f.store.read(managerId(repositoryC))).toBeUndefined();
+    });
+
+    it.each(['relative', 'missing', 'non-git', 'duplicate', 'subdirectory', 'alias'] as const)(
+      'rejects a mixed repository request containing a %s path without restoring or partially creating managers', async (kind) => {
+        const nonGit = join(root, 'not-git'); mkdirSync(nonGit);
+        const nested = join(repositoryA, 'src'); mkdirSync(nested);
+        const alias = join(root, 'alias'); symlinkSync(repositoryA, alias, 'dir');
+        const invalid = kind === 'relative' ? 'relative/repo' : kind === 'missing' ? join(root, 'missing')
+          : kind === 'non-git' ? nonGit : kind === 'subdirectory' ? nested : kind === 'alias' ? alias : repositoryA;
+        const reason = kind === 'relative' ? /absolute|相対|絶対/i : kind === 'missing' ? /exist|ENOENT|not found|存在/i
+          : kind === 'non-git' ? /git|repository|リポジトリ/i : /duplicat|重複/i;
+        await seed(repositoryA);
+        const f = await director();
+        const id = managerId(repositoryA);
+        await f.fire(id);
+        const before = await readProjectRegistry(globalDirectory);
+        const conversationFiles = readdirSync(join(globalDirectory, 'conversations')).sort();
+        const statePath = join(globalDirectory, 'director', 'managers', `${id}.json`);
+        const fired = readFileSync(statePath, 'utf8');
+        const result = await f.client.callTool({ name: 'takt_add_manager', arguments: {
+          repositoryDirectories: [repositoryA, repositoryB, invalid],
+        } });
+        expect(result.isError).toBe(true);
+        expect(firstTextContent(result.content)).toContain(invalid);
+        expect(firstTextContent(result.content)).toMatch(reason);
+        expect(await readWorkspaceRegistry(globalDirectory)).toEqual([]);
+        expect(await readProjectRegistry(globalDirectory)).toEqual(before);
+        expect(readdirSync(join(globalDirectory, 'conversations')).sort()).toEqual(conversationFiles);
+        expect(readFileSync(statePath, 'utf8')).toBe(fired);
+        expect((await f.list()).managers).toEqual([]);
+      },
+    );
+
+    it('refuses a parent directory instead of discovering its child repositories', async () => {
+      const f = await director();
+      const result = await f.client.callTool({ name: 'takt_add_manager', arguments: { repositoryDirectories: [repositoryA, root] } });
+      expect(result.isError).toBe(true);
+      expect(firstTextContent(result.content)).toContain(root);
+      expect((await readProjectRegistry(globalDirectory)).projects).toEqual([]);
+      expect(await readWorkspaceRegistry(globalDirectory)).toEqual([]);
+      expect((await f.list()).managers).toEqual([]);
+    });
+
+    it('refuses multi-repository preparation in a watcher turn before resolving Git paths', async () => {
+      const f = await director({ kind: 'watch_observation', observation: { kind: 'watch_failed', reason: 'check managers',
+        targetId: 'watch', generation: '1', observedAt: '2026-11-29T00:00:00Z' } });
+      const git = vi.spyOn(gitRepositories, 'resolveGitRepositoryDirectory');
+      const result = await f.client.callTool({ name: 'takt_add_manager', arguments: { repositoryDirectories: [repositoryA, repositoryB] } });
+      expect(result.isError).toBe(true);
+      expect(git).not.toHaveBeenCalled();
+      expect(f.requests).toEqual([]);
+      expect(await readWorkspaceRegistry(globalDirectory)).toEqual([]);
+      expect((await readProjectRegistry(globalDirectory)).projects).toEqual([]);
+    });
+
+    it.each(['takt_list_goals', 'takt_get_goal', 'takt_list_goal_questions', 'takt_get_goal_question'] as const)(
+      'selects the requested workspace repository for %s when goal and question IDs collide', async (name) => {
+        const workspace = await createWorkspace({ globalConfigDirectory: globalDirectory, name: 'apps', repositoryDirectories: [repositoryA, repositoryB] });
+        const question = createInquiry({ body: 'shared question', recipient: 'human' });
+        vi.spyOn(goalPullRequests, 'readGoalPullRequestStatus').mockResolvedValue({ status: 'unavailable' });
+        for (const [cwd, label] of [[repositoryA, 'A'], [repositoryB, 'B']] as const) {
+          const number = label === 'A' ? 101 : 202;
+          await new GoalStore(cwd).create({ ...goalRecord(), objective: `objective ${label}`,
+            pullRequest: { number, url: `https://github.com/example/${label}/pull/${number}` }, questions: [{ ...question, body: `question ${label}`,
+            status: 'answered', answer: { text: `answer ${label}`, answeredBy: 'human', source: 'tui', answeredAt: '2026-11-29T00:00:00Z' } }] });
+        }
+        const f = await director();
+        const id = conversationId({ kind: 'workspace', workspaceId: workspace.id });
+        for (const [cwd, label] of [[repositoryB, 'B'], [repositoryA, 'A']] as const) {
+          const result = await f.call(name, { managerId: id, cwd, ...(name === 'takt_list_goals' ? {} : { goalId: goalRecord().id }),
+            ...(name === 'takt_get_goal_question' ? { questionId: question.id } : {}) });
+          const goal = { id: goalRecord().id, objective: `objective ${label}`, pullRequest: { number: label === 'A' ? 101 : 202 } };
+          if (name === 'takt_list_goals') expect(result.goals).toMatchObject([goal]);
+          else if (name === 'takt_get_goal') expect(result.goal).toMatchObject(goal);
+          else if (name === 'takt_list_goal_questions') expect(result.questions).toMatchObject([{ id: question.id, body: `question ${label}`, answer: { text: `answer ${label}` } }]);
+          else expect(result.question).toMatchObject({ id: question.id, body: `question ${label}`, answer: { text: `answer ${label}` } });
+        }
+        const rejected = await f.client.callTool({ name, arguments: { managerId: id, cwd: repositoryC,
+          ...(name === 'takt_list_goals' ? {} : { goalId: goalRecord().id }),
+          ...(name === 'takt_get_goal_question' ? { questionId: question.id } : {}) } });
+        expect(rejected.isError).toBe(true);
+      },
+    );
+
+    it('persists and restores the repository selected by a director merge request through the production message path', async () => {
+      const workspace = await createWorkspace({ globalConfigDirectory: globalDirectory, name: 'apps', repositoryDirectories: [repositoryA, repositoryB] });
+      const f = await director();
+      await f.add(repositoryA);
+      const id = conversationId({ kind: 'workspace', workspaceId: workspace.id });
+      const events = new FileEventStore(globalDirectory);
+      f.accept.mockImplementation(async event => {
+        const accepted = { ...event, operationId: 'manager-message', acceptedSequence: 1, lane: 'other' as const };
+        await events.accept(accepted);
+        return { kind: 'accepted', eventId: event.eventId, operationId: accepted.operationId, acceptedSequence: 1 };
+      });
+      const result = await f.call('takt_tell_manager', { managerId: id, cwd: repositoryB, text: 'merge the saved goal PR', origin: 'human' });
+      expect(result).toMatchObject({ kind: 'accepted', operationId: 'manager-message', managerId: id });
+      expect(f.requests).toContainEqual(expect.objectContaining({ kind: 'accept_director_message', repositoryDirectory: repositoryB, origin: 'human' }));
+      const restored = await new FileEventStore(globalDirectory).restore();
+      const pending = [];
+      for await (const record of restored.pending) pending.push(record);
+      expect(pending).toHaveLength(1);
+      const saved = pending[0]!.event;
+      expect(saved.event).toEqual({ kind: 'director_message', directorConversationId: conversationId({ kind: 'daemon' }),
+        text: 'merge the saved goal PR', origin: 'human', repositoryDirectory: repositoryB });
+      const state = (await f.store.read(id))!.state;
+      const envelope = { protocolVersion: TURN_PROTOCOL_VERSION, launchId: 'targeted-message', kind: 'start_turn',
+        input: { event: saved, turn: { conversationId: id, operationId: saved.operationId, generation: 1 }, state } };
+      const message = parseDaemonProcessMessage(JSON.parse(JSON.stringify(envelope)), envelope.launchId);
+      if (message.kind !== 'start_turn') throw new Error('Expected manager turn');
+      const prompt = buildManagerTurnPrompt({ lang: 'en', event: message.input.event.event });
+      expect(JSON.parse(prompt.slice(prompt.lastIndexOf('\n\n') + 2))).toMatchObject({ repositoryDirectory: repositoryB, origin: 'human' });
+    });
 
     function membership(source: { kind: 'repository'; repositoryDirectory: string } | { kind: 'workspace'; workspaceId: string }, remove = false) {
       const messages: Array<Record<string, unknown>> = []; const updates = new Set<() => void>();

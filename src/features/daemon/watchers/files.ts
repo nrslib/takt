@@ -32,16 +32,20 @@ export async function readSmallJson(path: string): Promise<unknown> {
   return JSON.parse(await readSmallText(path)) as unknown;
 }
 
-export async function listWatchEntries(path: string): Promise<readonly Dirent[]> {
+export async function* iterateWatchEntries(path: string): AsyncGenerator<Dirent> {
   let directory;
   try { directory = await opendir(path, { bufferSize: 16 }); }
   catch (error) {
-    if (isMissing(error)) return [];
+    if (isMissing(error)) return;
     throw error;
   }
-  const entries: Dirent[] = [];
   for await (const entry of directory) {
-    entries.push(entry);
+    yield entry;
   }
+}
+
+export async function listWatchEntries(path: string): Promise<readonly Dirent[]> {
+  const entries: Dirent[] = [];
+  for await (const entry of iterateWatchEntries(path)) entries.push(entry);
   return entries.sort((left, right) => left.name.localeCompare(right.name));
 }

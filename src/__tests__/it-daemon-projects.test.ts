@@ -3,12 +3,22 @@ import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { readDaemonProjectRoutes } from '../features/daemon/projects.js';
-import { listWatchEntries, MAX_WATCH_ENTRIES, MAX_WATCH_FILE_BYTES, readSmallText } from '../features/daemon/watchers/files.js';
+import { iterateWatchEntries, listWatchEntries, MAX_WATCH_ENTRIES, MAX_WATCH_FILE_BYTES, readSmallText } from '../features/daemon/watchers/files.js';
 import { readWatchTasks } from '../features/daemon/watchers/state.js';
 import { registerProject, readProjectRegistry } from '../infra/config/global/projectRegistry.js';
 import { getGlobalConfigDir } from '../infra/config/paths.js';
+
+const opened = vi.hoisted(() => [] as import('node:fs').Dir[]);
+vi.mock('node:fs/promises', async original => {
+  const filesystem = await original<typeof import('node:fs/promises')>();
+  return { ...filesystem, opendir: async (...args: Parameters<typeof filesystem.opendir>) => {
+    const directory = await filesystem.opendir(...args);
+    opened.push(directory);
+    return directory;
+  } };
+});
 
 async function projects(directory: string) { return (await readDaemonProjectRoutes(directory)).map((route) => route.repositoryDirectory); }
 
@@ -19,7 +29,7 @@ beforeEach(() => {
   cwd = join(root, 'project');
   mkdirSync(cwd);
 });
-afterEach(() => { rmSync(root, { recursive: true, force: true }); });
+afterEach(() => { opened.length = 0; rmSync(root, { recursive: true, force: true }); });
 
 it('preserves the manager mark across other commands and keeps legacy registrations valid', async () => {
   const options = { globalConfigDirectory: getGlobalConfigDir(), projectDirectory: cwd };
@@ -106,6 +116,32 @@ it('enumerates directories above one watch page without rejecting or dropping en
   expect((await listWatchEntries(directory)).length).toBe(MAX_WATCH_ENTRIES);
   await writeFile(join(directory, 'extra.json'), '{}');
   expect(await listWatchEntries(directory)).toHaveLength(MAX_WATCH_ENTRIES + 1);
+});
+
+it.each([128, 129])('keeps manager routes with %i non-manager project registrations', async count => {
+  const globalConfigDirectory = getGlobalConfigDir();
+  for (let index = 0; index < count; index++) {
+    const directory = join(root, `unused-${index}`);
+    await mkdir(directory);
+    await registerProject({ globalConfigDirectory, projectDirectory: directory, command: 'ui' });
+  }
+  await registerProject({ globalConfigDirectory, projectDirectory: cwd, command: 'manager', managerUsed: true });
+  expect(await readDaemonProjectRoutes(globalConfigDirectory)).toEqual([{ repositoryDirectory: cwd, workspaceId: null }]);
+});
+
+it.each(['complete', 'break', 'throw'])('closes the real directory after %s consumption', async mode => {
+  await writeFile(join(cwd, 'second'), '');
+  await writeFile(join(cwd, 'first'), '');
+  const consume = async () => {
+    for await (const _entry of iterateWatchEntries(cwd)) {
+      if (mode === 'break') break;
+      if (mode === 'throw') throw new Error('consumer failed');
+    }
+  };
+  if (mode === 'throw') await expect(consume()).rejects.toThrow();
+  else await consume();
+  expect(opened).toHaveLength(1);
+  await expect(opened[0]!.read()).rejects.toMatchObject({ code: 'ERR_DIR_CLOSED' });
 });
 
 it('rejects YAML aliases without expanding them into a large observation payload', async () => {
