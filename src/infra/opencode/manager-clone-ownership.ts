@@ -1,16 +1,20 @@
-import { realpathSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import type { WatchTask } from '../task/taskStateReader.js';
-import { readPrivateFileState } from '../../shared/utils/private-file.js';
-import { areOpenCodeManagerAuthorizationRecordsLocal, openCodeManagerAuthorizationRecords } from './manager-authorization.js';
+import { getCloneMetaPath } from '../task/clone-meta.js';
+import { isValidLocalBranchName } from '../../shared/utils/gitBranchValidation.js';
 
 export async function isOpenCodeManagerCloneOwned(repository: string, task: WatchTask): Promise<boolean> {
-  if (task.worktree_path === undefined || !isAbsolute(task.worktree_path)) return false;
-  const paths = openCodeManagerAuthorizationRecords(repository, task);
-  if (!await areOpenCodeManagerAuthorizationRecordsLocal(repository, paths)) return false;
-  const snapshot = readPrivateFileState(paths[2]!);
-  if (!('content' in snapshot)) return false;
-  const value: unknown = JSON.parse(snapshot.content.toString('utf8'));
+  if (task.worktree_path === undefined || !isAbsolute(task.worktree_path)
+    || task.branch === undefined || !isValidLocalBranchName(task.branch)) return false;
+  let content: string;
+  try {
+    content = readFileSync(getCloneMetaPath(repository, task.branch), 'utf8');
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return false;
+    throw error;
+  }
+  const value: unknown = JSON.parse(content);
   return typeof value === 'object' && value !== null && !Array.isArray(value)
     && 'branch' in value && value.branch === task.branch
     && 'clonePath' in value && typeof value.clonePath === 'string' && isAbsolute(value.clonePath)

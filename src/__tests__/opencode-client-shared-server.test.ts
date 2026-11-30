@@ -114,7 +114,7 @@ describe('OpenCodeClient shared server', () => {
         ]);
       }
       for (const [input] of promptAsync.mock.calls) {
-        expect(input.tools).toMatchObject({ bash: false, read: true, edit: true, write: true });
+        expect(input.tools).toMatchObject({ bash: true, read: true, edit: true, write: true });
         if (generation === 'v2') {
           expect(input.workspaceAccess?.ownerId).toBe('workspace-manager');
           expect([...new Set(input.workspaceAccess?.directories.map((directory) => realpathSync(directory)))].sort())

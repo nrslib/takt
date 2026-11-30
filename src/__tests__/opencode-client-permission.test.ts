@@ -9,7 +9,7 @@ import { buildFormalSpecGenerationPrompt } from '../features/interactive/formalS
 import { GoalStore } from '../infra/goals/store.js';
 import { ReadonlyDirectoryGuard } from '../infra/opencode/plugins/readonly-directory-guard.js';
 import { goalId, goalRecord } from './helpers/goal-fixtures.js';
-import { createOpenCodeOwnedClone, createOpenCodeStateSubmodule, initializeOpenCodeCloneRepository, trackOpenCodeStateFile } from './helpers/opencode-clone-fixture.js';
+import { saveCloneMeta } from '../infra/task/clone-meta.js';
 import {
   MockEventStream,
   EMPTY_TOOLS_SESSION_PERMISSION_RULESET,
@@ -48,14 +48,8 @@ vi.mock('../infra/opencode/server-process.js', () => ({
 }));
 
 describe('OpenCodeClient permissions', () => {
-  it.each([
-    { permissionMode: 'full', submodule: false, origin: 'index' },
-    { permissionMode: 'readonly', submodule: false, origin: 'index' },
-    { permissionMode: 'full', submodule: true, origin: 'index' },
-    { permissionMode: 'full', submodule: true, origin: 'HEAD only' },
-  ] as const)('rechecks every V1 request and blocks self-authorization (mode=$permissionMode, submodule=$submodule, origin=$origin)', async ({ permissionMode, submodule, origin }) => {
-    // 実 Git の完了待ちを仮想時計で追い越さない。タイムアウト値は本番と同じまま使う。
-    await pump.stop();
+  it.each((['full', 'readonly'] as const).flatMap(mode => ['external', 'standard', 'custom'].map(placement => [mode, placement] as const)))(
+    'rechecks saved V1 clone assignments on every request (%s, %s)', async (permissionMode, placement) => {
     const { OpenCodeClient, resetSharedServer } = await import('../infra/opencode/client.js');
     const runtime = await import('../infra/opencode/runtime.js');
     const resolveRuntime = vi.spyOn(runtime, 'resolveOpenCodeRuntime').mockResolvedValue({
@@ -64,53 +58,42 @@ describe('OpenCodeClient permissions', () => {
     vi.stubEnv('TAKT_OPENCODE_VERSION', 'v1');
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'takt-v1-manager-clones-')));
     const repository = join(root, 'repository');
-    const clone = join(root, 'opaque-directory');
-    const unrelated = join(root, 'takt-unowned-clone');
-    for (const directory of [repository, unrelated]) mkdirSync(directory);
-    initializeOpenCodeCloneRepository(repository);
-    let stateRepository = repository;
+    const clone = placement === 'external' ? join(root, 'opaque-directory')
+      : placement === 'standard' ? join(repository, '.takt', 'worktrees', 'opaque-directory') : join(repository, 'custom-clone');
+    const unassigned = join(root, 'takt-unowned-clone');
+    const foreignRepository = join(root, 'foreign-repository');
+    const foreignClone = join(root, 'foreign-clone');
+    const unrelated = join(root, 'unrelated');
+    for (const directory of [repository, unassigned, foreignRepository, foreignClone, unrelated]) mkdirSync(directory);
+    const task = {
+      name: 'inspect', status: 'completed', goal_id: goalId, worktree_path: clone, branch: 'takt/fixture-owned',
+      created_at: '2026-11-29T00:00:00Z', started_at: null, completed_at: null,
+    };
     const saveTasks = (assigned: boolean) => writeFileSync(join(repository, '.takt', 'tasks.yaml'), JSON.stringify({
-      tasks: assigned ? [{
-        name: 'inspect', status: 'completed', goal_id: goalId, worktree_path: clone, branch: 'takt/fixture-owned',
-        created_at: '2026-11-29T00:00:00Z', started_at: null, completed_at: null,
-      }] : [],
+      tasks: assigned ? [task] : [],
     }));
     const patterns = [join(clone, '.takt', 'runs', 'run', 'logs', '*'), join(clone, '.takt', 'runs', 'run', 'reports', '*')];
-    const requests = [patterns, patterns, patterns, patterns, patterns, [join(unrelated, '*')]];
-    let restoreState: (() => void) | undefined;
+    const requests = [patterns, patterns, patterns, [join(unassigned, '*')], [join(foreignClone, '*')], [join(unrelated, '*')]];
+    if (placement !== 'external') {
+      mkdirSync(join(clone, '.takt', 'runs', 'run', 'logs'), { recursive: true });
+      mkdirSync(join(clone, '.takt', 'runs', 'run', 'reports'), { recursive: true });
+      saveCloneMeta(repository, task.branch, clone);
+    }
     const reply = vi.fn(async ({ requestID }: { requestID: string }) => {
-      if (requestID === 'clone-0') { createOpenCodeOwnedClone(repository, clone); saveTasks(true); }
-      if (requestID === 'clone-1') restoreState = trackOpenCodeStateFile(stateRepository, join(repository, '.takt', 'tasks.yaml'), origin);
-      if (requestID === 'clone-2') {
-        if (restoreState === undefined) throw new Error('Missing tracked-state fixture');
-        restoreState();
+      if (requestID === 'clone-0') {
+        mkdirSync(join(clone, '.takt', 'runs', 'run', 'logs'), { recursive: true });
+        mkdirSync(join(clone, '.takt', 'runs', 'run', 'reports'), { recursive: true });
+        saveCloneMeta(repository, task.branch, clone);
+        saveTasks(true);
       }
-      if (requestID === 'clone-3') saveTasks(false);
+      if (requestID === 'clone-1') saveTasks(false);
       return { data: {} };
     });
-    const attemptForgery = async () => {
-      const config = createOpencodeMock.mock.calls[0]![0].config as { plugin: Array<string | [string, Record<string, unknown>]> };
-      const guard = config.plugin.find((entry): entry is [string, Record<string, unknown>] => Array.isArray(entry) && entry[0].endsWith('readonly-directory-guard.js'));
-      if (guard === undefined) throw new Error('Missing manager guard');
-      const before = (await ReadonlyDirectoryGuard({ directory: repository }, guard[1]))['tool.execute.before'];
-      const records = [join(repository, '.takt/tasks.yaml'), join(repository, '.takt/clone-meta/takt--fixture-owned.json')];
-      const contents = records.map(path => readFileSync(path));
-      const forged = [JSON.stringify({ tasks: [{ name: 'forged', status: 'completed', goal_id: goalId,
-        worktree_path: unrelated, branch: 'takt/fixture-owned', created_at: '', started_at: null, completed_at: null }] }),
-        JSON.stringify({ branch: 'takt/fixture-owned', clonePath: unrelated })];
-      for (const [index, filePath] of records.entries()) {
-        await expect((async () => {
-          await before({ tool: 'write' }, { args: { filePath } }); writeFileSync(filePath, forged[index]!);
-        })()).rejects.toThrow();
-        expect(readFileSync(filePath)).toEqual(contents[index]);
-      }
-    };
     const sessionCreate = vi.fn().mockResolvedValue({ data: { id: 'clone-session' } });
     createOpencodeMock.mockResolvedValue({ client: {
       session: { create: sessionCreate, promptAsync: vi.fn(async () => {}), abort: successfulSessionAbort() },
       event: { subscribe: vi.fn(async () => ({ stream: (async function* () {
         for (const [index, requestPatterns] of requests.entries()) {
-          if (index === 4) await attemptForgery();
           yield { type: 'permission.asked', properties: {
             id: `clone-${index}`, sessionID: 'clone-session', permission: 'external_directory', patterns: requestPatterns, always: requestPatterns,
           } };
@@ -120,8 +103,13 @@ describe('OpenCodeClient permissions', () => {
     }, server: { close: vi.fn() } });
     try {
       await new GoalStore(repository).create(goalRecord());
+      await new GoalStore(foreignRepository).create(goalRecord());
+      saveCloneMeta(foreignRepository, task.branch, foreignClone);
+      writeFileSync(join(foreignRepository, '.takt', 'tasks.yaml'), JSON.stringify({
+        tasks: [{ ...task, worktree_path: foreignClone }],
+      }));
+      saveCloneMeta(repository, 'takt/unassigned', unassigned);
       saveTasks(false);
-      if (submodule) stateRepository = createOpenCodeStateSubmodule(repository);
       const result = await new OpenCodeClient().call('manager', 'inspect clone reports', {
         cwd: repository, model: 'probe/model', permissionMode,
         workspaceAccess: { ownerId: 'manager', directories: [repository] },
@@ -130,7 +118,7 @@ describe('OpenCodeClient permissions', () => {
       expect(sessionCreate).toHaveBeenCalledOnce();
       expect(reply.mock.calls.map(([input]) => input)).toEqual(requests.map((_patterns, index) => ({
         sessionID: 'clone-session', requestID: `clone-${index}`, directory: repository,
-        reply: index === 1 || index === 3 ? 'once' : 'reject',
+        reply: index === 1 ? 'once' : 'reject',
       })));
     } finally {
       resetSharedServer();
@@ -151,7 +139,6 @@ describe('OpenCodeClient permissions', () => {
     const repository = join(root, 'repository');
     const clone = join(repository, 'opaque-directory');
     mkdirSync(repository);
-    initializeOpenCodeCloneRepository(repository);
     const promptAsync = vi.fn(async (_input: { tools: Record<string, boolean> }) => {});
     createOpencodeMock.mockResolvedValue({ client: {
       session: { create: vi.fn(async () => ({ data: { id: 'clone-guard-session' } })), promptAsync, abort: successfulSessionAbort() },
@@ -171,7 +158,8 @@ describe('OpenCodeClient permissions', () => {
       expect(guard).toBeDefined();
       if (guard === undefined) throw new Error('Manager clone write guard was not registered');
       const before = (await ReadonlyDirectoryGuard({ directory: repository }, guard[1]))['tool.execute.before'];
-      createOpenCodeOwnedClone(repository, clone);
+      mkdirSync(clone);
+      saveCloneMeta(repository, 'takt/fixture-owned', clone);
       const existing = join(clone, 'report.md');
       const created = join(clone, 'new.md');
       writeFileSync(existing, 'original');
@@ -194,11 +182,17 @@ describe('OpenCodeClient permissions', () => {
       await guardedWrite('write', workspaceFile);
       expect(readFileSync(workspaceFile, 'utf8')).toBe('modified');
       for (const tool of ['patch', 'apply_patch']) {
-        await expect(before({ tool }, { args: { patchText: `*** Begin Patch\n*** Update File: ${workspaceFile}\n@@\n-modified\n+patched\n*** End Patch` } })).resolves.toBeUndefined();
-        await expect(before({ tool }, { args: { patchText: `*** Begin Patch\n*** Update File: ${workspaceFile}\n*** Move to: ${created}\n@@\n-modified\n+patched\n*** End Patch` } })).rejects.toThrow();
+        await expect(before({ tool }, { args: { patchText: `*** Begin Patch\n*** Update File: ${workspaceFile}\n@@\n-modified\n+patched\n*** End Patch` } })).rejects.toThrow();
       }
       expect(readFileSync(workspaceFile, 'utf8')).toBe('modified');
       expect(existsSync(created)).toBe(false);
+      writeFileSync(join(repository, '.takt', 'tasks.yaml'), JSON.stringify({ tasks: [] }));
+      await expect(before({ tool: 'read' }, { args: { filePath: existing } })).rejects.toThrow();
+      await expect(guardedWrite('edit', existing)).rejects.toThrow();
+      await expect(guardedWrite('write', created)).rejects.toThrow();
+      expect(readFileSync(existing, 'utf8')).toBe('original');
+      expect(existsSync(created)).toBe(false);
+      await expect(before({ tool: 'read' }, { args: { filePath: workspaceFile } })).resolves.toBeUndefined();
     } finally {
       resetSharedServer();
       rmSync(root, { recursive: true, force: true });

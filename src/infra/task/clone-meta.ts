@@ -17,6 +17,25 @@ export function getCloneMetaPath(projectDir: string, branch: string, metadataDir
     : path.join(metadataDirectory, `${encodeBranchName(branch)}.json`);
 }
 
+export function readClonePaths(projectDir: string): string[] {
+  const directory = path.join(projectDir, '.takt', CLONE_META_DIR);
+  let files: string[];
+  try {
+    files = fs.readdirSync(directory);
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return [];
+    throw error;
+  }
+  return files.filter((file) => file.endsWith('.json')).map((file) => {
+    const value: unknown = JSON.parse(fs.readFileSync(path.join(directory, file), 'utf8'));
+    if (typeof value !== 'object' || value === null || !('clonePath' in value)
+      || typeof value.clonePath !== 'string' || !path.isAbsolute(value.clonePath)) {
+      throw new Error(`Invalid clone path metadata: ${file}`);
+    }
+    return value.clonePath;
+  });
+}
+
 export function saveCloneMeta(projectDir: string, branch: string, clonePath: string, metadataDirectory?: string): void {
   writeCloneMeta(projectDir, branch, clonePath, metadataDirectory, true);
 }
