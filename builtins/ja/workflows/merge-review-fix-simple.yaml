@@ -127,10 +127,10 @@ steps:
         next: prepared_head_changed
       - condition: when(context.wait_ci.status.rerunHeadChanged == true)
         next: collect_ci_failure
-      - condition: when(context.wait_ci.status.ci.finished == true && context.wait_ci.status.ci.passed == false)
-        next: collect_ci_failure
       - condition: when(context.wait_ci.status.preparedNeedsSync == true)
         next: sync
+      - condition: when(context.wait_ci.status.ci.finished == true && context.wait_ci.status.ci.passed == false)
+        next: collect_ci_failure
       - condition: when(context.wait_ci.status.mergeable == "CONFLICTING" && effect.sync.sync_with_root.resyncCount < effect.sync.sync_with_root.resyncLimit)
         next: sync
       - condition: when(context.wait_ci.status.hasLateCodeRabbitReviewThreads == true)
