@@ -78,6 +78,7 @@ export type WorkflowSystemInput =
     type: 'pr_status';
     source: 'current_pr';
     rerun_from?: WorkflowTemplateReference;
+    recheck_caccia_from?: string;
   })
   | (WorkflowSystemBinding & {
     type: 'pr_ci_failure';
