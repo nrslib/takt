@@ -53,6 +53,7 @@ export const SystemInputRawSchema = z.discriminatedUnion('type', [
     type: z.literal('pr_status'),
     source: z.literal('current_pr'),
     rerun_from: TemplateReferenceSchema.optional(),
+    recheck_caccia_from: z.string().min(1).optional(),
   }),
   SystemInputBindingSchema.extend({
     type: z.literal('pr_ci_failure'),
@@ -230,6 +231,7 @@ export const WorkflowEffectRawSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('merge_pr'),
     pr: EffectReferenceScalarSchema,
+    head_sha: TemplateReferenceSchema.optional(),
   }).strict(),
   z.object({
     type: z.literal('close_pr'),

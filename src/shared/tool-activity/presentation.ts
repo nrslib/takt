@@ -129,12 +129,22 @@ export function projectToolActivity(
     input: input.text + (input.truncated ? INPUT_TRUNCATION_MARKER : ''), status: entry.status,
     startedAt: entry.startedAt, completedAt: entry.completedAt,
     startSequence: entry.startSequence, completionSequence: entry.completionSequence,
+    ...(entry.transcriptSummaryOnly ? { transcriptSummaryOnly: true } : {}),
     durationMs: entry.startedAt === undefined || entry.completedAt === undefined
       ? undefined : Math.max(0, entry.completedAt - entry.startedAt),
     result: textPage(text, 0,
       mode === 'compact' ? COMPACT_RESULT_LINES : CI_RESULT_LINES,
       mode === 'compact' ? COMPACT_RESULT_BYTES : CI_RESULT_BYTES),
   };
+}
+
+export function projectToolActivityDetail(
+  entry: ToolActivityEntry,
+  offset: number,
+  view = toolActivityResultView(entry),
+): ToolActivityProjection {
+  return { ...projectToolActivity(entry, 'expanded', view),
+    result: toolActivityDetail(entry, offset, undefined, undefined, view) };
 }
 
 export function toolActivityGroupSummary(first: ToolActivityProjection, count: number): string {

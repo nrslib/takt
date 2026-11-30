@@ -38,10 +38,6 @@ vi.mock('node:net', () => ({
   },
 }));
 
-vi.mock('@opencode-ai/sdk/v2', () => ({
-  createOpencode: createOpencodeMock,
-}));
-
 vi.mock('../infra/opencode/server-process.js', () => ({
   startOpenCodeServer: createOpenCodeServerStartMock(createOpencodeMock),
 }));
@@ -68,13 +64,8 @@ describe('OpenCodeClient shared server', () => {
     resetSharedServer();
   });
 
-  it.each(['v1', 'v2'] as const)('carries every writable workspace directory to %s server and session permissions while reusing canonical sets', async (generation) => {
+  it('carries every writable workspace directory to server and session permissions while reusing canonical sets', async () => {
     const { OpenCodeClient, resetSharedServer } = await import('../infra/opencode/client.js');
-    const runtime = await import('../infra/opencode/runtime.js');
-    const selection = vi.mocked(runtime.openCodeRuntimeSelection).getMockImplementation()!;
-    const resolution = vi.mocked(runtime.resolveOpenCodeRuntime).getMockImplementation()!;
-    vi.mocked(runtime.openCodeRuntimeSelection).mockReturnValue({ generation, command: 'opencode' });
-    vi.mocked(runtime.resolveOpenCodeRuntime).mockResolvedValue({ generation, command: 'opencode', version: generation === 'v1' ? '1.18.2' : '2.0.0' });
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'takt-opencode-workspace-')));
     const directories = ['b', 'c', 'context'].map((name) => join(root, name));
     for (const directory of directories) mkdirSync(directory);
@@ -82,11 +73,10 @@ describe('OpenCodeClient shared server', () => {
     const alias = join(root, 'b-link');
     symlinkSync(repositoryB, alias, 'dir');
     let sequence = 0;
-    const sessionCreate = vi.fn(async (_input: { permission: Array<{ permission: string; pattern: string; action: string }> }) => ({ data: { id: `workspace-${++sequence}` } }));
+    const sessionCreate = vi.fn(async () => ({ data: { id: `workspace-${++sequence}` } }));
     const promptAsync = vi.fn(async (_input: { tools: Record<string, boolean>; workspaceAccess?: { ownerId: string; directories: readonly string[] } }) => {});
     const close = vi.fn();
     createOpencodeMock.mockResolvedValue({ client: {
-      requiresExplicitMcpTools: generation === 'v2',
       session: { create: sessionCreate, promptAsync, abort: successfulSessionAbort() },
       event: { subscribe: vi.fn(async ({ sessionID }: { sessionID: string }) => ({
         stream: new MockEventStream([sessionIdle(sessionID)], sessionID),
@@ -102,30 +92,20 @@ describe('OpenCodeClient shared server', () => {
 
       expect(createOpencodeMock).toHaveBeenCalledOnce();
       const config = createOpencodeMock.mock.calls[0]![0].config;
-      if (generation === 'v1') expect(config.permission).toEqual({ external_directory: 'ask' });
-      else expect(config.permissions).toEqual([
+      expect(config.permissions).toEqual([
         { action: 'external_directory', resource: '*', effect: 'ask' },
         { action: 'edit', resource: join(context, '*'), effect: 'deny' },
       ]);
       expect(sessionCreate).toHaveBeenCalledTimes(2);
-      if (generation === 'v1') for (const [input] of sessionCreate.mock.calls) {
-        expect(input.permission.filter((rule) => rule.permission === 'external_directory')).toEqual([
-          { permission: 'external_directory', pattern: '*', action: 'ask' },
-        ]);
-      }
       for (const [input] of promptAsync.mock.calls) {
         expect(input.tools).toMatchObject({ read: true, edit: true, write: true });
-        if (generation === 'v2') {
-          expect(input.workspaceAccess?.ownerId).toBe('workspace-manager');
-          expect([...new Set(input.workspaceAccess?.directories.map((directory) => realpathSync(directory)))].sort())
-            .toEqual([repositoryB, repositoryC].sort());
-        }
+        expect(input.workspaceAccess?.ownerId).toBe('workspace-manager');
+        expect([...new Set(input.workspaceAccess?.directories.map((directory) => realpathSync(directory)))].sort())
+          .toEqual([repositoryB, repositoryC].sort());
       }
       expect(close).not.toHaveBeenCalled();
     } finally {
       resetSharedServer(); rmSync(root, { recursive: true, force: true });
-      vi.mocked(runtime.openCodeRuntimeSelection).mockImplementation(selection);
-      vi.mocked(runtime.resolveOpenCodeRuntime).mockImplementation(resolution);
     }
   });
 
@@ -181,11 +161,6 @@ describe('OpenCodeClient shared server', () => {
 
   it('reports an earlier workspace server retirement failure when the owner closes', async () => {
     const { acquireOpenCodeClient, closeOpenCodeWorkspaceServers, resetSharedServerPool } = await import('../infra/opencode/server-pool.js');
-    const runtime = await import('../infra/opencode/runtime.js');
-    const selection = vi.mocked(runtime.openCodeRuntimeSelection).getMockImplementation()!;
-    const resolution = vi.mocked(runtime.resolveOpenCodeRuntime).getMockImplementation()!;
-    vi.mocked(runtime.openCodeRuntimeSelection).mockReturnValue({ generation: 'v2', command: 'opencode' });
-    vi.mocked(runtime.resolveOpenCodeRuntime).mockResolvedValue({ generation: 'v2', command: 'opencode', version: '2.0.0' });
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'takt-opencode-workspace-close-failure-')));
     const repositoryB = join(root, 'b'); const repositoryC = join(root, 'c');
     mkdirSync(repositoryB); mkdirSync(repositoryC);
@@ -199,13 +174,13 @@ describe('OpenCodeClient shared server', () => {
     try {
       const original = await acquireOpenCodeClient(
         'probe/model', undefined, undefined, undefined, undefined, undefined, false, undefined,
-        undefined, undefined, root, { ownerId: 'close-failure-owner', directories: [repositoryB] },
+        undefined, undefined, { ownerId: 'close-failure-owner', directories: [repositoryB] },
       );
       original.release();
 
       const current = await acquireOpenCodeClient(
         'probe/model', undefined, undefined, undefined, undefined, undefined, false, undefined,
-        undefined, undefined, root, { ownerId: 'close-failure-owner', directories: [repositoryC] },
+        undefined, undefined, { ownerId: 'close-failure-owner', directories: [repositoryC] },
       );
       current.release();
       await vi.waitFor(() => expect(closeOld).toHaveBeenCalledOnce());
@@ -222,8 +197,6 @@ describe('OpenCodeClient shared server', () => {
     } finally {
       resetSharedServerPool();
       rmSync(root, { recursive: true, force: true });
-      vi.mocked(runtime.openCodeRuntimeSelection).mockImplementation(selection);
-      vi.mocked(runtime.resolveOpenCodeRuntime).mockImplementation(resolution);
     }
   });
 
@@ -238,7 +211,7 @@ describe('OpenCodeClient shared server', () => {
       .mockResolvedValueOnce({ client: {}, server: { close: closeNew } });
     const acquire = (directories: string[], session: string) => acquireOpenCodeClient(
       'probe/model', undefined, undefined, undefined, session, undefined, false, undefined,
-      undefined, undefined, root, { ownerId: 'initializing-manager', directories });
+      undefined, undefined, { ownerId: 'initializing-manager', directories });
     const pending = acquire([repositoryB], 'provisional');
     await vi.waitFor(() => expect(createOpencodeMock).toHaveBeenCalledOnce());
     let current: Awaited<ReturnType<typeof acquire>> | undefined;
@@ -274,7 +247,7 @@ describe('OpenCodeClient shared server', () => {
       .mockResolvedValueOnce({ client: {}, server: { close: closeNew } });
     const acquire = (directory: string, session: string) => acquireOpenCodeClient(
       'probe/model', undefined, undefined, undefined, session, undefined, false, undefined,
-      undefined, undefined, root, { ownerId: 'queued-manager', directories: [directory] });
+      undefined, undefined, { ownerId: 'queued-manager', directories: [directory] });
     const first = await acquire(repositoryB, 'same-session');
     const pending = acquire(repositoryB, 'same-session');
     const current = await acquire(repositoryC, 'new-session');

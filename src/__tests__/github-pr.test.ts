@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { PrHeadObservationMismatchError } from '../core/workflow/system/pr-execution-context.js';
+import { PrHeadObservationMismatchError, PrStatusTimeoutError } from '../core/workflow/system/pr-execution-context.js';
 import { parseGitHubPullRequestTarget } from '../infra/github/pull-request-target.js';
 import {
   closePr,
@@ -448,12 +448,14 @@ describe('GitHub PR command boundary', () => {
   });
 
   describe('CodeRabbit review thread presence', () => {
-    const locator = { url: 'https://github.com/org/repo/pull/7', headRefOid: 'head-7' };
+    const headSha = 'a'.repeat(40);
+    const otherHeadSha = 'b'.repeat(40);
+    const locator = { url: 'https://github.com/org/repo/pull/7', headRefOid: headSha };
     function thread(login: string | null, isResolved = false) {
       return { id: 'thread-7', isResolved,
         comments: { nodes: [{ author: login === null ? null : { login } }] } };
     }
-    function page(nodes: Array<ReturnType<typeof thread> & { isOutdated?: boolean }>, hasNextPage = false, endCursor: string | null = null, headRefOid = 'head-7') {
+    function page(nodes: Array<ReturnType<typeof thread> & { isOutdated?: boolean }>, hasNextPage = false, endCursor: string | null = null, headRefOid = headSha) {
       return { data: { repository: { pullRequest: { headRefOid,
         reviewThreads: { nodes, pageInfo: { hasNextPage, endCursor } } } } } };
     }
@@ -462,7 +464,7 @@ describe('GitHub PR command boundary', () => {
       const signal = new AbortController().signal;
       queueAsyncGhResponses(locator, page([thread('CodeRabbitAI')], true, 'later-page'));
 
-      await expect(hasCodeRabbitReviewThreads(7, '/source', 'head-7', signal)).resolves.toBe(true);
+      await expect(hasCodeRabbitReviewThreads(7, '/source', headSha, signal)).resolves.toBe(true);
 
       expect(execFile).toHaveBeenCalledTimes(2);
       for (const [, , options] of execFile.mock.calls) expect(options).toMatchObject({ cwd: '/source', signal });
@@ -478,7 +480,7 @@ describe('GitHub PR command boundary', () => {
 
     it('keeps outdated unresolved CodeRabbit starters eligible', async () => {
       queueAsyncGhResponses(locator, page([{ ...thread('coderabbitai'), isOutdated: true }]));
-      await expect(hasCodeRabbitReviewThreads(7, '/source', 'head-7')).resolves.toBe(true);
+      await expect(hasCodeRabbitReviewThreads(7, '/source', headSha)).resolves.toBe(true);
     });
 
     it.each([
@@ -490,21 +492,21 @@ describe('GitHub PR command boundary', () => {
       } }]],
     ])('returns false for %s without fetching replies', async (_label, nodes) => {
       queueAsyncGhResponses(locator, page(nodes));
-      await expect(hasCodeRabbitReviewThreads(7, '/source', 'head-7')).resolves.toBe(false);
+      await expect(hasCodeRabbitReviewThreads(7, '/source', headSha)).resolves.toBe(false);
       expect(execFile).toHaveBeenCalledTimes(2);
     });
 
     it.each([false, true])('checks later pages before returning presence=%s', async (resolved) => {
       queueAsyncGhResponses(locator, page([thread('reviewer')], true, 'next-page'), page([thread('coderabbitai', resolved)]));
-      await expect(hasCodeRabbitReviewThreads(7, '/source', 'head-7')).resolves.toBe(!resolved);
+      await expect(hasCodeRabbitReviewThreads(7, '/source', headSha)).resolves.toBe(!resolved);
       expect(execFile).toHaveBeenCalledTimes(3);
       expect(execFile.mock.calls[2]![1]).toContain('endCursor=next-page');
     });
 
     it.each(['github.com', 'ghe.example.test'])('uses the published target on %s', async (hostname) => {
       const target = parseGitHubPullRequestTarget(`https://${hostname}/acme/target/pull/123`);
-      queueAsyncGhResponses({ url: target.url, headRefOid: 'head-7' }, page([], true, 'next-page'), page([thread('coderabbitai')]));
-      await expect(hasCodeRabbitReviewThreads(123, '/source', 'head-7', undefined, target)).resolves.toBe(true);
+      queueAsyncGhResponses({ url: target.url, headRefOid: headSha }, page([], true, 'next-page'), page([thread('coderabbitai')]));
+      await expect(hasCodeRabbitReviewThreads(123, '/source', headSha, undefined, target)).resolves.toBe(true);
       expect(execFile.mock.calls[0]![1]).toEqual(['pr', 'view', target.url, '--json', 'url,headRefOid']);
       for (const [, args] of execFile.mock.calls.slice(1)) {
         expect(args).toEqual(expect.arrayContaining(['owner=acme', 'repo=target', 'number=123']));
@@ -515,20 +517,59 @@ describe('GitHub PR command boundary', () => {
     it('rejects a locator for a different published target', async () => {
       const target = parseGitHubPullRequestTarget('https://github.com/acme/target/pull/7');
       queueAsyncGhResponses(locator);
-      await expect(hasCodeRabbitReviewThreads(7, '/source', 'head-7', undefined, target)).rejects.toThrow();
+      await expect(hasCodeRabbitReviewThreads(7, '/source', headSha, undefined, target)).rejects.toThrow();
       expect(execFile).toHaveBeenCalledOnce();
     });
 
     it('rejects a changed locator head before querying threads', async () => {
-      queueAsyncGhResponses({ ...locator, headRefOid: 'other-head' });
-      await expect(hasCodeRabbitReviewThreads(7, '/source', 'head-7')).rejects.toThrow();
+      queueAsyncGhResponses({ ...locator, headRefOid: otherHeadSha });
+      await expect(hasCodeRabbitReviewThreads(7, '/source', headSha)).rejects.toBeInstanceOf(PrHeadObservationMismatchError);
       expect(execFile).toHaveBeenCalledOnce();
     });
 
     it.each([false, true])('rejects a changed page head before accepting a match (later page=%s)', async (later) => {
       queueAsyncGhResponses(locator, ...(later ? [page([], true, 'next-page')] : []),
-        page([thread('coderabbitai')], false, null, 'other-head'));
-      await expect(hasCodeRabbitReviewThreads(7, '/source', 'head-7')).rejects.toThrow();
+        page([thread('coderabbitai')], false, null, otherHeadSha));
+      await expect(hasCodeRabbitReviewThreads(7, '/source', headSha)).rejects.toMatchObject({
+        name: 'PrHeadObservationMismatchError', firstHeadSha: headSha, lastHeadSha: otherHeadSha,
+      });
+    });
+
+    it.each(['locator', 'later page'] as const)('bounds the %s when a presence deadline is supplied', async (stage) => {
+      const timeout = Object.assign(new Error('gh timed out'), { killed: true, signal: 'SIGKILL' });
+      if (stage === 'locator') queueAsyncGhResponses(timeout);
+      else queueAsyncGhResponses(locator, page([], true, 'next-page'), timeout);
+      const deadline = Date.now() + 15_000;
+      await expect(hasCodeRabbitReviewThreads(7, '/source', headSha, undefined, undefined, deadline))
+        .rejects.toBeInstanceOf(PrStatusTimeoutError);
+      expect(execFile).toHaveBeenCalledTimes(stage === 'locator' ? 1 : 3);
+      for (const [, , options] of execFile.mock.calls) {
+        expect(options).toMatchObject({ killSignal: 'SIGKILL', timeout: expect.any(Number) });
+        expect(options.timeout).toBeGreaterThan(0);
+        expect(options.timeout).toBeLessThanOrEqual(15_000);
+      }
+    });
+
+    it('uses the remaining shared deadline for each presence command', async () => {
+      queueAsyncGhResponses(locator, page([], true, 'next-page'), page([]));
+      const now = vi.spyOn(Date, 'now').mockReturnValueOnce(100).mockReturnValueOnce(140).mockReturnValueOnce(180);
+      try {
+        await expect(hasCodeRabbitReviewThreads(7, '/source', headSha, undefined, undefined, 200)).resolves.toBe(false);
+      } finally {
+        now.mockRestore();
+      }
+      expect(execFile.mock.calls.map(([, , options]) => options.timeout)).toEqual([100, 60, 20]);
+    });
+
+    it('preserves the caller abort reason when a bounded CLI request rejects', async () => {
+      const controller = new AbortController();
+      const reason = new Error('Workflow cancelled');
+      execFile.mockImplementationOnce((_file, _args, _options, callback) => {
+        controller.abort(reason);
+        callback(new DOMException('The operation was aborted', 'AbortError'), '');
+      });
+      await expect(hasCodeRabbitReviewThreads(7, '/source', headSha, controller.signal, undefined, Date.now() + 15_000))
+        .rejects.toBe(reason);
     });
 
     it.each([
@@ -536,22 +577,29 @@ describe('GitHub PR command boundary', () => {
       new DOMException('The operation was aborted', 'AbortError'),
     ])('propagates command failures: %s', async (failure) => {
       queueAsyncGhResponses(locator, failure);
-      await expect(hasCodeRabbitReviewThreads(7, '/source', 'head-7')).rejects.toBe(failure);
+      await expect(hasCodeRabbitReviewThreads(7, '/source', headSha)).rejects.toBe(failure);
     });
 
     it('rejects GraphQL errors rather than reporting no threads', async () => {
       queueAsyncGhResponses(locator, { errors: [{ message: 'Forbidden' }] });
-      await expect(hasCodeRabbitReviewThreads(7, '/source', 'head-7')).rejects.toThrow();
+      await expect(hasCodeRabbitReviewThreads(7, '/source', headSha)).rejects.toThrow();
+    });
+
+    it('keeps malformed GitHub data distinct from an observed head change', async () => {
+      queueAsyncGhResponses(locator, page([], false, null, 'invalid-sha'));
+      const result = hasCodeRabbitReviewThreads(7, '/source', headSha);
+      await expect(result).rejects.toThrow();
+      await expect(result).rejects.not.toBeInstanceOf(PrHeadObservationMismatchError);
     });
 
     it('rejects a missing starter on an unresolved thread', async () => {
       queueAsyncGhResponses(locator, page([{ id: 'missing-starter', isResolved: false, comments: { nodes: [] } }]));
-      await expect(hasCodeRabbitReviewThreads(7, '/source', 'head-7')).rejects.toThrow();
+      await expect(hasCodeRabbitReviewThreads(7, '/source', headSha)).rejects.toThrow();
     });
 
     it('rejects a missing cursor when more pages are required', async () => {
       queueAsyncGhResponses(locator, page([], true));
-      await expect(hasCodeRabbitReviewThreads(7, '/source', 'head-7')).rejects.toThrow();
+      await expect(hasCodeRabbitReviewThreads(7, '/source', headSha)).rejects.toThrow();
       expect(execFile).toHaveBeenCalledTimes(2);
     });
 
@@ -559,7 +607,7 @@ describe('GitHub PR command boundary', () => {
       queueAsyncGhResponses(locator,
         ...Array.from({ length: 99 }, (_, index) => page([], true, `page-${index + 2}`)),
         page(boundary === 'match' ? [thread('coderabbitai')] : [], boundary !== 'last-page', 'page-101'));
-      const result = hasCodeRabbitReviewThreads(7, '/source', 'head-7');
+      const result = hasCodeRabbitReviewThreads(7, '/source', headSha);
       if (boundary === 'more-pages') await expect(result).rejects.toThrow();
       else await expect(result).resolves.toBe(boundary === 'match');
       expect(execFile).toHaveBeenCalledTimes(101);

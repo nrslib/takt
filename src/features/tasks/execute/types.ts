@@ -205,6 +205,7 @@ export interface WorkflowExecutionResult {
   abortKind?: WorkflowAbortKind;
   /** Whether the root or a started child workflow defines an explicit Caccia effect. */
   workflowHasCaccia?: boolean;
+  preparedPrHeadSha?: string;
   reason?: string;
   retryable?: boolean;
   lastStep?: string;

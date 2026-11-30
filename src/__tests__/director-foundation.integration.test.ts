@@ -69,6 +69,8 @@ import * as localMcp from '../features/mcp/localConnection.js';
 import type { RunMeta } from '../core/workflow/run/run-meta.js';
 import { packageVersion } from '../shared/package-info.js';
 import * as privateFiles from '../shared/utils/private-file.js';
+import * as gitRemotes from '../infra/git/detect.js';
+import * as githubCommands from '../infra/github/pr-command.js';
 
 vi.mock('../infra/task/repositoryDirectory.js', async (original) => ({
   ...await original<typeof import('../infra/task/repositoryDirectory.js')>(), resolveGitRepositoryDirectory: async (value: string) => value,
@@ -115,6 +117,40 @@ function humanRouteEvent(): AcceptedEvent {
     event: { kind: 'human_command', command: { kind: 'message', text: 'Please change the question route' },
       speaker: { namespace: 'tui-user', id: 'human' } } };
 }
+
+it('looks up only unassigned GitHub items through read-only queries', async () => {
+  const assigned = await seedManager('assigned');
+  const origin = vi.spyOn(gitRemotes, 'getOriginRemoteUrl');
+  origin.mockImplementation((cwd) => cwd === assigned ? 'git@github.com:OWNER/Assigned.git' : undefined);
+  const run = vi.spyOn(githubCommands, 'runPrCommand');
+  const { client } = await connectMcp();
+  const lookup = (url: string, view?: 'reviews' | 'ci') =>
+    client.callTool({ name: 'takt_get_github_item', arguments: { url, ...(view === undefined ? {} : { view }) } });
+  expect(decoded(await lookup('https://github.com/owner/assigned/issues/12'))).toEqual({
+    kind: 'assigned', managerIds: [conversationId({ kind: 'repository', repositoryDirectory: assigned })],
+  });
+  origin.mockImplementation((cwd) => cwd === assigned ? 'ssh://git@ssh.github.com:443/OWNER/Assigned.git' : undefined);
+  expect(decoded(await lookup('https://github.com/owner/assigned/pull/13', 'ci'))).toEqual({
+    kind: 'assigned', managerIds: [conversationId({ kind: 'repository', repositoryDirectory: assigned })],
+  });
+  expect((await lookup('https://another.example/owner/repo/issues/12')).isError).toBe(true);
+  expect(run).not.toHaveBeenCalled();
+  const issue = 'https://github.com/owner/other/issues/12';
+  run.mockResolvedValueOnce(JSON.stringify({ number: 12, url: issue, title: 'Issue', state: 'OPEN' }));
+  expect(decoded(await lookup(issue))).toMatchObject({ kind: 'issue', result: { number: 12, url: issue, state: 'OPEN' } });
+  expect(run.mock.calls[0]?.[0]).toEqual(['issue', 'view', issue, '--json', expect.any(String)]);
+
+  const pr = 'https://github.com/owner/other/pull/13';
+  const head = 'a'.repeat(40);
+  run.mockResolvedValueOnce(JSON.stringify({ number: 13, url: pr, headRefOid: head, reviewDecision: 'CHANGES_REQUESTED' }));
+  expect(decoded(await lookup(pr, 'reviews'))).toMatchObject({ kind: 'reviews', result: { number: 13, headRefOid: head, reviewDecision: 'CHANGES_REQUESTED' } });
+  run.mockResolvedValueOnce(JSON.stringify({ number: 13, url: pr, headRefOid: head, state: 'OPEN', mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN',
+    reviewDecision: null, statusCheckRollup: [{ __typename: 'CheckRun', name: 'CI', status: 'COMPLETED', conclusion: 'SUCCESS' }] }));
+  expect(decoded(await lookup(pr, 'ci'))).toMatchObject({ kind: 'ci', url: pr, result: { headSha: head, ci: { finished: true, passed: true } } });
+  expect(run.mock.calls.slice(1).map(([args]) => args.slice(0, 4))).toEqual([
+    ['pr', 'view', pr, '--json'], ['pr', 'view', pr, '--json'],
+  ]);
+});
 
 it('changes the question route only in a real human turn and preserves existing questions and answers across both changes', async () => {
   const repository = await seedManager('routing');
@@ -300,6 +336,9 @@ it('exposes saved director delegations and notifications with complete text thro
   });
   expect(await call(listName, { kind: 'delegations' })).toMatchObject({
     delegations: [{ operationId: delegated.operationId }, { operationId: later.operationId }],
+  });
+  expect(await call(listName, { kind: 'delegations', order: 'newest_first', limit: 1 })).toMatchObject({
+    delegations: [{ operationId: later.operationId }], totalCount: 2, nextOffset: 1,
   });
   expect(await call(listName, { kind: 'notifications', managerResultsOnly: true })).toMatchObject({
     totalCount: 3,

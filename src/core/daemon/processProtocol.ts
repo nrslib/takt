@@ -1,3 +1,4 @@
+import { ManagerDelegationRefSchema, ManagerResultEventSchema } from './managerResult.js';
 import { WaitCommandCompletedSchema, WaitCommandInputSchema } from './waitCommand.js';
 import { EpicEventSchema, PatrolEventSchema } from './epicEvent.js';
 import { z } from 'zod/v4';
@@ -52,6 +53,7 @@ const answerCommand = z.custom<Extract<TurnEvent, { kind: 'inquiry_answer' }>['c
 const event = z.discriminatedUnion('kind', [
   EpicEventSchema,
   WaitCommandCompletedSchema,
+  ManagerResultEventSchema,
   z.object({ kind: z.literal('inquiry_answered'), ...repositoryGoal, goalId: id, questionId: id, answer: GoalAnswerSchema }).strict(),
   z.object({ kind: z.literal('human_command'), command: humanCommand, speaker: ConversationActorSchema,
     agentOverrides: ConversationAgentOverridesSchema.optional() }).strict(),
@@ -81,7 +83,7 @@ const outcome = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('failed'), message: text, change: change.optional() }).strict(),
   z.object({ kind: z.literal('interrupted'), message: text.optional(), change: change.optional() }).strict(),
 ]) satisfies z.ZodType<TurnOutcome>;
-const start = z.object({ event: acceptedEvent, turn: TurnIdentitySchema, state }).strict().refine((value) =>
+const start = z.object({ event: acceptedEvent, turn: TurnIdentitySchema, state, managerResultCandidates: z.array(ManagerDelegationRefSchema).optional() }).strict().refine((value) =>
   value.event.conversationId === value.turn.conversationId && value.event.operationId === value.turn.operationId) satisfies z.ZodType<TurnStart>;
 
 const stateRequest = z.discriminatedUnion('kind', [

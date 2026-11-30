@@ -39,13 +39,10 @@ const TAKT_READ_TOOLS = ['takt_takt_get_goal', 'takt_takt_get_goal_proposal', 't
 
 describe('assistant MCP servers through the default OpenCode v2 transport', () => {
   let projectCwd: string | undefined;
-  let savedVersion: string | undefined;
 
   beforeEach(() => {
     resetSharedServerPool();
     vi.clearAllMocks();
-    savedVersion = process.env.TAKT_OPENCODE_VERSION;
-    delete process.env.TAKT_OPENCODE_VERSION;
     startServer.mockImplementation(async (options: { mcpServerNames?: readonly string[] }) => ({
       client: await createV2Transport('http://localhost', 'password', options.mcpServerNames),
       close: vi.fn(async () => {}),
@@ -63,11 +60,6 @@ describe('assistant MCP servers through the default OpenCode v2 transport', () =
 
   afterEach(() => {
     resetSharedServerPool();
-    if (savedVersion === undefined) {
-      delete process.env.TAKT_OPENCODE_VERSION;
-    } else {
-      process.env.TAKT_OPENCODE_VERSION = savedVersion;
-    }
     if (projectCwd !== undefined) {
       rmSync(projectCwd, { recursive: true, force: true });
       projectCwd = undefined;

@@ -1,1 +1,4 @@
-export function ensureOwnedProbeEntrypoint(scriptUrl: string): Promise<void>;
+export function ensureOwnedProbeEntrypoint(
+  scriptUrl: string,
+  prepareEnvironment?: (environment: NodeJS.ProcessEnv) => void | Promise<void>,
+): Promise<void>;

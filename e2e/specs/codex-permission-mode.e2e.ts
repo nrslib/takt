@@ -3,7 +3,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createIsolatedEnv, type IsolatedEnv, updateIsolatedConfig } from '../helpers/isolated-env';
 import { createLocalRepo, type LocalRepo } from '../helpers/test-repo';
-import { runTakt } from '../helpers/takt-runner';
+import { formatTaktRunResult, runTakt } from '../helpers/takt-runner';
 
 describe('E2E: Codex permission mode readonly/full', () => {
   let isolatedEnv: IsolatedEnv;
@@ -68,6 +68,7 @@ describe('E2E: Codex permission mode readonly/full', () => {
         'read-only',
         'Read-only',
       ].some((marker) => readonlyOutput.includes(marker)),
+      formatTaktRunResult(readonlyResult),
     ).toBe(true);
 
     updateIsolatedConfig(isolatedEnv.taktDir, {

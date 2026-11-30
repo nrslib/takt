@@ -1,3 +1,4 @@
+import { ManagerResultEventSchema } from '../../core/daemon/managerResult.js';
 import { WaitCommandCompletedSchema } from '../../core/daemon/waitCommand.js';
 import { EpicEventSchema, PatrolEventSchema } from '../../core/daemon/epicEvent.js';
 import { z } from 'zod/v4';
@@ -35,6 +36,7 @@ const inquiryAnswer = z.object({ questionId: id, question: z.string().optional()
 const event = z.discriminatedUnion('kind', [
   EpicEventSchema,
   WaitCommandCompletedSchema,
+  ManagerResultEventSchema,
   z.object({ kind: z.literal('inquiry_answered'), ...repositoryGoal, goalId: id, questionId: id, answer: GoalAnswerSchema }).strict(),
   z.object({ kind: z.literal('human_command'), command: ConversationCommandSchema.refine((command) => command.kind !== 'abort_turn' && command.kind !== 'answer_question'),
     speaker: ConversationActorSchema, agentOverrides: ConversationAgentOverridesSchema.optional() }).strict(),

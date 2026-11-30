@@ -10,9 +10,9 @@ import {
   type OpenCodeCompactSessionOptions,
 } from '../opencode/index.js';
 import { keepsOpenCodeAllowedToolWithoutEdit, toOpenCodeMcpToolName } from '../opencode/allowedTools.js';
-import { resumeCompactedSession } from './compaction-recovery.js';
+import { createCompactionAssessor, resumeCompactedSession } from './compaction-recovery.js';
 import { resolveOpenCodeAllowedPermissions } from '../opencode/types.js';
-import { openCodeRuntimeSelection, resolveOpenCodeRuntime } from '../opencode/runtime.js';
+import { resolveOpenCodeRuntime } from '../opencode/runtime.js';
 import { parseProviderModel } from '../../shared/utils/providerModel.js';
 import { readOpenCodeModelContextWindow } from '../opencode/model-context-window.js';
 import { toV2ToolName } from '../opencode/v2-contract.js';
@@ -35,10 +35,6 @@ import {
 
 const log = createLogger('opencode-provider');
 
-const OPENCODE_TOOL_NAMING_FALLBACK = [
-  'OpenCode tool names are lowercase.',
-  'Use bash for shell commands, glob for file discovery, grep for search, read for file reads, edit/write for changes, and todowrite for todos.',
-].join(' ');
 const OPENCODE_V2_TOOL_NAMING = 'OpenCode tool names are lowercase. Use shell for shell commands, glob for file discovery, grep for search, read for files and directories, and edit/write/patch for changes.';
 const OPENCODE_MODEL_REQUIRED_MESSAGE = "OpenCode provider requires model in 'provider/model' format (e.g. 'opencode/big-pickle').";
 
@@ -49,10 +45,8 @@ function buildToolNamingInstruction(
   skillsEnabled: boolean,
 ): string | null {
   const permissions = resolveOpenCodeAllowedPermissions(mode, networkAccess, allowedTools);
-  const names = openCodeRuntimeSelection().generation === 'v2'
-    ? permissions.filter((name) => name !== 'todowrite').map(toV2ToolName)
-    : permissions;
-  if (openCodeRuntimeSelection().generation === 'v2' && skillsEnabled) names.push('skill');
+  const names = permissions.filter((name) => name !== 'todowrite').map(toV2ToolName);
+  if (skillsEnabled) names.push('skill');
   if (names.length === 0) {
     return null;
   }
@@ -94,6 +88,7 @@ function toOpenCodeOptions(options: ProviderCallOptions): OpenCodeCallOptions {
       ? {}
       : { externalDirectoryAllowlist: options.openCodeExternalDirectories }),
     callerManagedSession: options.callerManagedSession,
+    stopOnCompaction: options.stopOnCompaction,
     abortSignal: options.abortSignal,
     sessionId: options.sessionId,
     ...(model === undefined ? {} : { model }),
@@ -204,7 +199,7 @@ export class OpenCodeProvider implements Provider {
 
   getRuntimeInstructions(allowedTools?: string[], permissionMode?: PermissionMode, networkAccess?: boolean, callOptions?: ProviderCallOptions): string | null {
     if (allowedTools === undefined) {
-      return openCodeRuntimeSelection().generation === 'v2' ? OPENCODE_V2_TOOL_NAMING : OPENCODE_TOOL_NAMING_FALLBACK;
+      return OPENCODE_V2_TOOL_NAMING;
     }
     const skillsEnabled = callOptions?.providerOptions?.opencode?.skills?.enabled === true && !shouldDisableSkills(callOptions);
     if (allowedTools.length === 0 && !skillsEnabled) {
@@ -226,7 +221,11 @@ export class OpenCodeProvider implements Provider {
     const call = async (prompt: string, options: ProviderCallOptions): Promise<AgentResponse> => systemPrompt
       ? callOpenCodeCustom(name, prompt, systemPrompt, toOpenCodeOptions(options))
       : callOpenCode(name, prompt, toOpenCodeOptions(options));
-    return { call, recoverFromCompaction: resumeCompactedSession(name, call) };
+    return {
+      call,
+      recoverFromCompaction: resumeCompactedSession(name, call),
+      assessCompactedResponse: createCompactionAssessor(config, (assessor) => this.setupIsolatedStructured(assessor)),
+    };
   }
 
   setupIsolatedStructured(config: AgentSetup): ProviderAgent {

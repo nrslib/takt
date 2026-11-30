@@ -10,15 +10,16 @@ npm run eval:prompts:setup
 ```
 
 promptfoo 0.126.0 の `openai:codex-sdk` は `@openai/codex-sdk@>=0.156.1 <0.170.0` を要求する。
-このコマンドはルートの TAKT 用 SDK と同じ 0.164.0 を `eval/node_modules/` にインストールする。
-同梱の Codex CLI 0.164.0 は、採点者に指定する `gpt-6.1-sol` を利用できる。
+このコマンドは promptfoo の対応範囲内の 0.164.0 を `eval/node_modules/` にインストールする。
+TAKT 本体の SDK 0.172.0 はこの範囲に入らないため、評価用には上記のセットアップが必要。
+評価用 SDK に同梱の Codex CLI 0.164.0 は、採点者に指定する `gpt-6.1-sol` を利用できる。
 設定ファイルのディレクトリから親へ SDK を探索するため、`eval/node_modules/` がなければ
-ルートの SDK を利用でき、追加インストールは不要。ただし、以前 setup した 0.156.1 が残っている場合は
+ルートの SDK が選ばれて対応範囲を外れる。以前 setup した 0.156.1 が残っている場合も
 そちらが優先されるため、このコマンドで更新する。
 `--no-save --package-lock=false` により `eval/package.json` と `eval/package-lock.json` は作らず、バージョンは上記
 npm script で固定する。生成される `node_modules/` はコミットしない。
 `eval/package.json` は置かず、ルートの ESM 設定と `#faceted-prompting` の import 定義を継承する。
-SDK 更新時は、promptfoo の SDK 要求範囲を確認し、npm script の固定バージョンをルートとそろえる。
+SDK 更新時は promptfoo の対応範囲を確認する。ルートの SDK が範囲を外れる場合は、評価用 npm script の固定バージョンを分けて維持する。
 
 ## TAKT でファセット改修を進める
 

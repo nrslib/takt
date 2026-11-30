@@ -7,8 +7,10 @@ import type { WorkflowExecutionRequest } from '../features/tasks/execute/workflo
 import type { WorkflowExecutionEvent } from '../features/tasks/execute/types.js';
 import type { WorkflowResumePoint } from '../core/models/workflow-types.js';
 import type { runSyncConflictResolver } from '../infra/service/runSyncConflictResolver.js';
+import type { runCaccia } from '../features/caccia/index.js';
 
-const mocks = vi.hoisted(() => ({ details: vi.fn(), status: vi.fn(), workflow: vi.fn(), logError: vi.fn(), agent: vi.fn(), comment: vi.fn(), merge: vi.fn(), resolver: vi.fn() }));
+const mocks = vi.hoisted(() => ({ details: vi.fn(), status: vi.fn(), workflow: vi.fn(), logError: vi.fn(), agent: vi.fn(), comment: vi.fn(), merge: vi.fn(), resolver: vi.fn(),
+  reviewThreads: vi.fn(), caccia: vi.fn() }));
 vi.mock('../infra/service/runSyncConflictResolver.js', () => ({ runSyncConflictResolver: mocks.resolver }));
 vi.mock('../infra/git/index.js', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
@@ -17,10 +19,14 @@ vi.mock('../infra/git/index.js', async (importOriginal) => ({
 }));
 vi.mock('../infra/github/pr.js', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()), fetchPrDetails: mocks.details, fetchPrStatus: mocks.status,
+  hasCodeRabbitReviewThreads: mocks.reviewThreads,
 }));
 vi.mock('../infra/github/issue.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../infra/github/issue.js')>()),
   checkGhCli: () => ({ available: true }),
+}));
+vi.mock('../features/caccia/index.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../features/caccia/index.js')>()), runCaccia: mocks.caccia,
 }));
 vi.mock('../agents/agent-usecases.js', () => ({ executeAgent: mocks.agent }));
 vi.mock('../agents/runner.js', () => ({ runAgent: vi.fn() }));
@@ -58,6 +64,9 @@ import { completeGoal, getGoalTaskSource, integrateGoalTask } from '../infra/goa
 import { synchronizeGoalBranch } from '../infra/goals/branch-sync.js';
 import { normalizeWorkflowConfig } from '../infra/config/loaders/workflowParser.js';
 import { removeTaktGoalTask } from '../features/mcp/goalTaskRemovalOperations.js';
+import { GitHubProvider } from '../infra/github/GitHubProvider.js';
+import { invalidateAllResolvedConfigCache } from '../infra/config/index.js';
+import { deferred } from './helpers/controlledDaemon.js';
 
 describe('Merge PR persistent clone ownership', () => {
   let root: string;
@@ -1324,6 +1333,208 @@ describe('Merge PR persistent clone ownership', () => {
         expect((await new GoalStore(project).get(goal.id)).status).toBe('awaiting_merge');
       },
     );
+
+    it.each([
+      'unchanged', 'rerunning_ci', 'new_caccia_fix', 'unresolved_caccia', 'unknown_after_caccia_push',
+      'behind', 'behind_after_caccia', 'behind_after_caccia_failed_ci', 'blocked', 'blocked_then_resolved',
+      'late_threads_block_merge', 'unstable', 'prepare_caccia_rate_limited',
+      'head_changed_after_prepare', 'head_changed_in_wait', 'head_changed_at_prepare_completion',
+    ] as const)('uses the prepared head only while the current PR supports it: %s', async (scenario) => {
+      const { goal, runner, queued } = await queuedGoal('prepare');
+      writeFileSync(join(project, '.takt', 'config.yaml'),
+        'provider: mock\nlanguage: en\nvcs_provider: github\ncaccia:\n  enabled: true\n');
+      invalidateAllResolvedConfigCache();
+      const actual = await vi.importActual<typeof import('../features/tasks/execute/workflowExecutionApi.js')>(
+        '../features/tasks/execute/workflowExecutionApi.js',
+      );
+      let step = '';
+      let phase: 'prepare' | 'merge' = 'prepare';
+      let merged = false;
+      let cacciaResolved = false;
+      let lateThreadsArrived = false;
+      let pendingHead: string | undefined;
+      let changedHead: string | undefined;
+      let preparedHead: string | undefined;
+      const statusReads: { step: string; head: string; pending: boolean; mergeStateStatus: string }[] = [];
+      const waiting = deferred<void>();
+      const advancesBaseWithFailedCi = scenario === 'behind_after_caccia_failed_ci';
+      const baseMovesDuringCaccia = scenario === 'behind_after_caccia' || advancesBaseWithFailedCi;
+      const expectsWait = baseMovesDuringCaccia || ['rerunning_ci', 'new_caccia_fix', 'head_changed_in_wait',
+        'unknown_after_caccia_push', 'late_threads_block_merge'].includes(scenario);
+      const author = join(root, 'author');
+      const remoteHead = () => git(fork, 'rev-parse', 'refs/heads/feature/pr');
+      const advancePr = () => {
+        git(author, 'pull', '--ff-only', 'origin', 'feature/pr');
+        git(author, 'commit', '--allow-empty', '-m', 'Change PR after preparation');
+        git(author, 'push', 'origin', 'HEAD:refs/heads/feature/pr');
+        changedHead = remoteHead();
+      };
+      const advanceBase = () => {
+        git(author, 'checkout', 'main');
+        writeFileSync(join(author, 'base-update.txt'), 'base update\n');
+        git(author, 'add', '--', 'base-update.txt');
+        git(author, 'commit', '-m', 'Advance merge base');
+        git(author, 'push', 'origin', 'main');
+      };
+      mocks.workflow.mockImplementation((request: WorkflowExecutionRequest, context) => actual.runWorkflowExecution({
+        ...request, agentOverrides: { provider: 'mock' }, outputMode: 'silent',
+        eventSink: (event) => {
+          if (event.type === 'step_started') step = event.step;
+        },
+      }, context));
+      mocks.details.mockImplementation(async () => ({ number: 123, headBranch: goal.branch, baseBranch: 'main',
+        headSha: remoteHead(), headRepositoryUrl: fork, headRepositoryPushUrls: [fork], sameRepository: true }));
+      mocks.status.mockImplementation(async () => {
+        if (phase === 'merge' && step === 'wait_prepared_ci' && scenario === 'head_changed_in_wait'
+          && changedHead === undefined && pendingHead !== undefined) advancePr();
+        const head = remoteHead();
+        const behindAfterCaccia = phase === 'merge' && baseMovesDuringCaccia && cacciaResolved && head === preparedHead;
+        if (behindAfterCaccia && step === 'wait_ci') {
+          expect(statusReads.filter((read) => read.step === 'wait_ci' && read.head === head)).toHaveLength(0);
+        }
+        const pending = phase === 'merge' && pendingHead === undefined
+          && ((step === 'wait_prepared_ci' && (scenario === 'rerunning_ci' || scenario === 'head_changed_in_wait'))
+            || (step === 'wait_ci' && scenario === 'new_caccia_fix' && head === changedHead)
+            || (step === 'wait_ci' && baseMovesDuringCaccia && head !== preparedHead)
+            || (step === 'wait_ci' && scenario === 'late_threads_block_merge'));
+        const unknown = phase === 'merge' && step === 'wait_ci' && scenario === 'unknown_after_caccia_push'
+          && head === changedHead && pendingHead === undefined;
+        if (pending || unknown) {
+          pendingHead = head;
+          vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+          waiting.resolve();
+        }
+        const blockedByThreads = !cacciaResolved && (scenario === 'blocked_then_resolved' || lateThreadsArrived);
+        const mergeStateStatus = phase !== 'merge' ? 'CLEAN'
+          : unknown ? 'UNKNOWN'
+          : scenario === 'blocked' || blockedByThreads ? 'BLOCKED'
+          : scenario === 'unstable' ? 'UNSTABLE'
+          : behindAfterCaccia || (scenario === 'behind' && head === preparedHead) ? 'BEHIND' : 'CLEAN';
+        const ciPending = pending || (behindAfterCaccia && !advancesBaseWithFailedCi);
+        if (pending && scenario === 'late_threads_block_merge') lateThreadsArrived = true;
+        statusReads.push({ step, head, pending: ciPending, mergeStateStatus });
+        return { number: 123, headSha: head, ci: { finished: !ciPending, passed: !ciPending && !behindAfterCaccia }, merged,
+          mergeable: unknown ? 'UNKNOWN' : 'MERGEABLE', mergeStateStatus,
+          reviewDecision: scenario === 'blocked' && phase === 'merge' ? 'REVIEW_REQUIRED' : 'APPROVED' };
+      });
+      const hasNewThreads = baseMovesDuringCaccia
+        || ['new_caccia_fix', 'unresolved_caccia', 'unknown_after_caccia_push', 'blocked_then_resolved'].includes(scenario);
+      mocks.reviewThreads.mockImplementation(async () => phase === 'merge'
+        ? (hasNewThreads || lateThreadsArrived) && !cacciaResolved : scenario === 'prepare_caccia_rate_limited');
+      mocks.caccia.mockImplementation(async (input: Parameters<typeof runCaccia>[0]) => {
+        expect(input.entry).toBe('linked');
+        if (input.entry !== 'linked') throw new Error('Expected linked Caccia');
+        expect(input.expectedInitialHeadSha).toBe(preparedHead);
+        if (scenario === 'unresolved_caccia' || scenario === 'prepare_caccia_rate_limited') {
+          return { outcome: 'skipped', headSha: preparedHead, unresolvedCount: 0,
+            skipReason: 'review_rate_limited', reason: 'CodeRabbit review was rate limited' };
+        }
+        cacciaResolved = true;
+        if (baseMovesDuringCaccia || scenario === 'blocked_then_resolved' || scenario === 'late_threads_block_merge') {
+          if (baseMovesDuringCaccia) advanceBase();
+          return { outcome: 'success', headSha: preparedHead, unresolvedCount: 0 };
+        }
+        advancePr();
+        input.onPushedHead?.(changedHead!);
+        return { outcome: 'success', headSha: changedHead, unresolvedCount: 0 };
+      });
+      const comment = vi.spyOn(GitHubProvider.prototype, 'commentOnPr').mockImplementation((_pr, body) => {
+        if (scenario === 'head_changed_at_prepare_completion' && step === 'prepared') advancePr();
+        return mocks.comment(123, body);
+      });
+      const merge = vi.spyOn(GitHubProvider.prototype, 'mergePr').mockImplementation((_pr, _cwd, _method, expectedHead) => {
+        expect(expectedHead).toBe(remoteHead());
+        merged = true;
+        return { success: true };
+      });
+      const fetchCiFailure = vi.spyOn(GitHubProvider.prototype, 'fetchPrCiFailure')
+        .mockRejectedValue(new Error('Unexpected CI failure evidence lookup'));
+      const gitCommands = vi.spyOn(cloneExec, 'runGitCommandAbortable');
+      async function runNext() {
+        const task = runner.claimNextTasks(1)[0]!;
+        return executePersistedPrMergeTask(task, runner, project, undefined, { outputMode: 'silent' });
+      }
+
+      preparedHead = remoteHead();
+      expect(await runNext()).toMatchObject({ success: true, outcome: 'prepared' });
+      const completedPreparation = runner.listTaskStateItems().find((task) => task.name === queued.taskName)?.completion;
+      const savedPreparation = scenario !== 'head_changed_at_prepare_completion' && scenario !== 'prepare_caccia_rate_limited';
+      expect(completedPreparation?.preparedPrHeadSha).toBe(savedPreparation ? preparedHead : undefined);
+      expect(merge).not.toHaveBeenCalled();
+      expect(mocks.reviewThreads).toHaveBeenCalledTimes(scenario === 'prepare_caccia_rate_limited' ? 1 : 2);
+
+      if (scenario === 'head_changed_after_prepare') advancePr();
+      if (scenario === 'behind' || scenario === 'unchanged') advanceBase();
+      phase = 'merge';
+      statusReads.length = 0;
+      gitCommands.mockClear();
+      await mergeGoalPr(project, goal, 'merge', new AbortController().signal);
+      const running = runNext();
+      if (expectsWait) {
+        await Promise.race([waiting.promise, running]);
+        expect(pendingHead).toBeDefined();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(merge).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(15_000);
+        vi.useRealTimers();
+      }
+      const result = await running;
+
+      const pushes = gitCommands.mock.calls.filter(([, args]) => args[0] === 'push');
+      const baseFetches = gitCommands.mock.calls.filter(([, args]) =>
+        args[0] === 'fetch' && args.at(-1)?.startsWith('refs/heads/main:'));
+      const requiresSync = !savedPreparation || baseMovesDuringCaccia || scenario === 'behind' || scenario === 'head_changed_after_prepare';
+      expect(pushes).toHaveLength(requiresSync ? 1 : 0);
+      expect(baseFetches).toHaveLength(requiresSync ? 2 : 1);
+      expect(runAgent).not.toHaveBeenCalled();
+      if (scenario === 'blocked' || scenario === 'head_changed_in_wait' || scenario === 'unresolved_caccia') {
+        expect(result).toMatchObject({ success: false, outcome: 'unresolved' });
+        expect(merge).not.toHaveBeenCalled();
+        if (scenario === 'blocked') expect(comment.mock.calls.at(-1)?.[1]).toMatch(/BLOCKED.*REVIEW_REQUIRED/);
+        if (scenario === 'unresolved_caccia') expect(mocks.caccia).toHaveBeenCalledOnce();
+        return;
+      }
+      expect(result).toMatchObject({ success: true, outcome: 'merged' });
+      expect(merge).toHaveBeenCalledExactlyOnceWith(123, project, 'squash', remoteHead(), { deleteBranch: false });
+      expect(mocks.caccia).toHaveBeenCalledTimes(hasNewThreads || lateThreadsArrived || scenario === 'prepare_caccia_rate_limited' ? 1 : 0);
+      if (scenario === 'late_threads_block_merge') {
+        expect(statusReads.filter((read) => read.step === 'wait_ci')).toEqual([
+          { step: 'wait_ci', head: preparedHead, pending: true, mergeStateStatus: 'CLEAN' },
+          { step: 'wait_ci', head: preparedHead, pending: false, mergeStateStatus: 'BLOCKED' },
+          { step: 'wait_ci', head: preparedHead, pending: false, mergeStateStatus: 'CLEAN' },
+        ]);
+      }
+      if (scenario === 'blocked_then_resolved') {
+        expect(statusReads).toContainEqual({ step: 'wait_prepared_ci', head: preparedHead, pending: false, mergeStateStatus: 'BLOCKED' });
+        expect(statusReads).toContainEqual({ step: 'wait_ci', head: preparedHead, pending: false, mergeStateStatus: 'CLEAN' });
+      }
+      if (baseMovesDuringCaccia) {
+        expect(fetchCiFailure).not.toHaveBeenCalled();
+        const mergedHead = remoteHead();
+        expect(mergedHead).not.toBe(preparedHead);
+        expect(git(fork, 'merge-base', mergedHead, 'main')).toBe(git(fork, 'rev-parse', 'main'));
+        expect(statusReads.filter((read) => read.step === 'wait_ci').map(({ head, pending, mergeStateStatus }) =>
+          ({ head, pending, mergeStateStatus }))).toEqual([
+          { head: preparedHead, pending: !advancesBaseWithFailedCi, mergeStateStatus: 'BEHIND' },
+          { head: mergedHead, pending: true, mergeStateStatus: 'CLEAN' },
+          { head: mergedHead, pending: false, mergeStateStatus: 'CLEAN' },
+        ]);
+      }
+      if (scenario === 'unknown_after_caccia_push') {
+        expect(statusReads.filter((read) => read.step === 'wait_ci' && read.head === changedHead)
+          .map(({ pending, mergeStateStatus }) => ({ pending, mergeStateStatus }))).toEqual([
+          { pending: false, mergeStateStatus: 'UNKNOWN' },
+          { pending: false, mergeStateStatus: 'CLEAN' },
+        ]);
+      }
+      if (scenario === 'rerunning_ci' || scenario === 'new_caccia_fix') {
+        expect(pendingHead).toBe(scenario === 'new_caccia_fix' ? changedHead : preparedHead);
+        const reads = statusReads.filter((read) => read.head === pendingHead);
+        const pendingRead = reads.findIndex((read) => read.pending);
+        expect(pendingRead).toBeGreaterThanOrEqual(0);
+        expect(reads.slice(pendingRead + 1).some((read) => !read.pending)).toBe(true);
+      }
+    });
 
     it('normalizes a saved PR URL with a trailing slash before enqueue validation', async () => {
       const { runner } = await queuedGoal('prepare', true);

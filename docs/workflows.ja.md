@@ -875,6 +875,8 @@ TAKT は command のテンプレート展開や引数の追加をしません。
         next: resolve_conflicts
 ```
 
+`merge_pr` の `head_sha` には確認済みコミットを指すテンプレート参照を指定できます。PR のクローンの HEAD がその SHA と一致した場合に、同じ SHA を指定して GitHub にマージを要求します。
+
 `delay_before_ms` は step 実行前に指定ミリ秒だけ待機します。builtin workflow の `wait_before_next_scan` のようなポーリングループに便利です。
 
 system step は agent step の `structured_output` と組み合わせて使います。agent step は `structured_output: { schema_ref: <name> }` を宣言し、`<name>` はトップレベルの `schemas:` マップを参照します。検証済みの出力は rule から `when(structured.<step>.<field> ...)` で、effect からは `{structured:step.field}` で参照できます。`structured_output` 自体は agent step のフィールドであり、system step には宣言できません。
@@ -1351,6 +1353,10 @@ caccia:
 ### Caccia システム効果
 
 GitHub では開始時の head を照合してから、`coderabbitai` が開始した未解決スレッドを確認します。対象スレッドがなければレビューを待たず、`skipReason: no_review_threads` の `skipped` を返します。マージ用 workflow は `wait_ci` へ進み、返された head の CI 完了を待ちます。対象スレッドがある場合は既存の指摘対応を実行します。単独の `takt caccia` と PR 公開後の自動 Caccia は初回レビューを待ちます。
+
+組み込みのマージ・レビュー workflow は `pr_status.recheck_caccia_from` に Caccia のステップ名を指定します。そのステップの結果が `success` または `no_review_threads` で、同じ head の CI が成功して次に進める状態なら、未解決スレッドを再確認します。`hasLateCodeRabbitReviewThreads` が `true` なら Caccia に戻り、Caccia が push した場合は新しい head の CI を待ちます。
+
+再確認の照会が期限切れになった場合は、CI 待機の再試行枠内で取得し直します。スレッドの照会中に head が変わった場合は PR 状態を再取得します。PR 状態に旧 head が残っている間も、CI 待機の再試行枠内で取得し直します。
 
 この効果は `takt merge` または `enqueue_task mode: from_pr` のタスクが持つ、対象 PR と一致した隔離クローンの実行文脈を必要とします。`pr` は正の整数または完全なテンプレート参照です。通常文字列に埋め込んだ参照は受理しません。既存の `caccia.enabled`、`wait_timeout_ms`、`max_iterations`、`workflow` を読みます。無効・未設定なら CodeRabbit のレビューを待たずにスキップします。単独の `takt caccia <PR>` は `enabled` に関係なく利用できます。
 

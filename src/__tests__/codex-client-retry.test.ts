@@ -1,5 +1,10 @@
 vi.mock('../infra/managed-providers/loader.js', () => import('./helpers/managed-sdk.js'));
+vi.mock('../infra/codex/codex-spawn-guard.js', async (original) => ({
+  ...await original<typeof import('../infra/codex/codex-spawn-guard.js')>(),
+  captureCodexSdkExec: vi.fn(),
+}));
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ChildProcess } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -8,6 +13,7 @@ import { resolveMcpAssignment } from '../infra/config/runtime-provider/mcp-assig
 import { createCodexMcpAdapter } from '../infra/providers/mcp/codex.js';
 import { CODEX_SPAWN_OPTIONS, type CodexSpawnEnvironment } from '../infra/codex/types.js';
 import { withToolActivityCall } from '../shared/tool-activity/stream.js';
+import { captureCodexSdkExec } from '../infra/codex/codex-spawn-guard.js';
 
 type MockEvent = Record<string, unknown>;
 type RunPlan =
@@ -2069,6 +2075,160 @@ describe('CodexClient retry', () => {
         failureCategory: 'external_abort',
       }),
     });
+  });
+
+  it.skipIf(process.platform !== 'darwin' && process.platform !== 'linux').each([
+    'interrupted', 'interrupted after reconnect', 'completed', 'external abort', 'provider failure', 'rate limit', 'unconfirmed stop',
+    'transient rate limit event', 'transient rate limit exit',
+  ] as const)('coordinates the native exec interruption with the live rollout ($0)', async (outcome) => {
+    const now = new Date();
+    const threadId = 'native-thread';
+    const turnId = 'native-turn';
+    const directory = path.join(projectDirectory, 'sessions', String(now.getFullYear()),
+      String(now.getMonth() + 1).padStart(2, '0'), String(now.getDate()).padStart(2, '0'));
+    fs.mkdirSync(directory, { recursive: true });
+    const rollout = path.join(directory, `rollout-test-${threadId}.jsonl`);
+    vi.stubEnv('CODEX_HOME', projectDirectory);
+    const append = (...records: MockEvent[]) => fs.appendFileSync(rollout,
+      records.map((record) => JSON.stringify(record) + '\n').join(''));
+    append({ type: 'session_meta', payload: { id: threadId } });
+    const controller = new AbortController();
+    let markStopRequested!: () => void;
+    const stopRequested = new Promise<void>((resolve) => { markStopRequested = resolve; });
+    const child = {
+      exitCode: null as number | null,
+      signalCode: null,
+      killed: false,
+      kill: vi.fn(() => { markStopRequested(); return true; }),
+    };
+    const capture = vi.mocked(captureCodexSdkExec).mockImplementationOnce(
+      (_signal, receive) => receive(child as unknown as ChildProcess),
+    );
+    const onStream = vi.fn();
+    runPlans = [{
+      type: 'stream',
+      createEvents: (signal) => (async function* () {
+        yield { type: 'thread.started', thread_id: threadId };
+        yield { type: 'turn.started' };
+        if (outcome === 'interrupted after reconnect' || outcome === 'rate limit') {
+          yield { type: 'error', message: CODEX_RECONNECT_FAILURE_MESSAGE };
+        }
+        append(
+          { type: 'event_msg', payload: { type: 'task_started', turn_id: turnId } },
+          { type: 'compacted', payload: { replacement_history: [{ role: 'assistant', content: '圧縮後の要約' }] } },
+          { type: 'turn_context', payload: { turn_id: turnId } },
+        );
+        const deadline = setTimeout(() => controller.abort(new Error('fixture did not receive SIGINT')), 2_000);
+        try { await Promise.race([stopRequested, waitForAbort(signal)]); } finally { clearTimeout(deadline); }
+        if (outcome === 'completed') {
+          yield { type: 'item.completed', item: { type: 'agent_message', id: 'verdict', text: 'REJECT: a.ts accepts invalid input.' } };
+          yield { type: 'turn.completed', usage: { input_tokens: 1, output_tokens: 1 } };
+          child.exitCode = 0;
+          return;
+        }
+        if (outcome === 'external abort') controller.abort(new Error('user cancelled'));
+        if (outcome === 'provider failure') {
+          yield { type: 'turn.failed', error: { message: 'stream disconnected before completion' } };
+          return;
+        }
+        if (outcome === 'rate limit') {
+          yield { type: 'turn.failed', error: { message: "You've hit your usage limit." } };
+          return;
+        }
+        if (outcome === 'transient rate limit event') {
+          yield { type: 'turn.failed', error: { message: 'HTTP 429: rate limit exceeded' } };
+          return;
+        }
+        child.exitCode = 1;
+        if (outcome === 'transient rate limit exit') {
+          throw new Error('Codex Exec exited with code 1: HTTP 429: rate limit exceeded');
+        }
+        append({ type: 'event_msg', payload: { type: 'turn_aborted', reason: 'interrupted',
+          turn_id: outcome === 'unconfirmed stop' ? 'another-turn' : turnId,
+        } });
+        throw new Error('Codex Exec exited with code 1: stream disconnected before completion');
+      })(),
+    }, {
+      type: 'events',
+      events: [
+        { type: 'item.completed', item: { type: 'agent_message', id: 'response',
+          text: outcome === 'completed' ? '{"decision":"complete"}' : 'Recovered in the original thread.',
+        } },
+        { type: 'turn.completed', usage: { input_tokens: 1, output_tokens: 1 } },
+      ],
+    }];
+    try {
+      const { AgentRunner } = await import('../agents/runner.js');
+      const response = await new AgentRunner().run(undefined, 'Original Phase 1 assignment', {
+        cwd: projectDirectory, executionPhase: 1, sessionId: threadId, edit: false,
+        abortSignal: controller.signal, childProcessEnv: { CODEX_HOME: projectDirectory }, onStream,
+        resolvedExecution: { provider: 'codex', model: 'gpt-test', providerOptions: undefined, permissionMode: 'readonly' },
+        progressNotesRecorder: {
+          observe: vi.fn(), finish: vi.fn(),
+          recoveryInstruction: () => 'Original Phase 1 assignment\n\nSaved progress: checked the caller.',
+        },
+      });
+
+      expect(capture).toHaveBeenCalled();
+      expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGINT');
+      const recovered = outcome === 'interrupted' || outcome === 'interrupted after reconnect';
+      expect(runPlanIndex).toBe(recovered || outcome === 'completed' ? 2 : 1);
+      if (recovered) {
+        expect(response).toMatchObject({ status: 'done', sessionId: threadId, content: 'Recovered in the original thread.' });
+        expect(resumeThreadCalls.map((call) => call.threadId)).toEqual([threadId, threadId]);
+        expect(runStreamedInputs[1]).toContain('Saved progress: checked the caller.');
+      } else {
+        expect(resumeThreadCalls.map((call) => call.threadId)).toEqual([threadId]);
+        if (outcome === 'completed') {
+          expect(response).toMatchObject({ status: 'done', sessionId: threadId, content: 'REJECT: a.ts accepts invalid input.' });
+        } else if (outcome === 'rate limit') {
+          expect(response).toMatchObject({ status: 'rate_limited', errorKind: 'rate_limit', rateLimitInfo: { rateLimitClass: 'Exhausted' } });
+        } else if (outcome === 'transient rate limit event' || outcome === 'transient rate limit exit') {
+          expect(response).toMatchObject({ status: 'rate_limited', errorKind: 'rate_limit', rateLimitInfo: { rateLimitClass: 'Transient' } });
+        } else {
+          expect(response).toMatchObject({ status: 'error', failureCategory: outcome === 'external abort' ? 'external_abort' : 'provider_error' });
+        }
+      }
+    } finally {
+      capture.mockReset();
+    }
+  });
+
+  it.each([
+    { finalThread: 'saved-thread', compacted: true },
+    { finalThread: 'different-thread', compacted: false },
+  ])('detects an earlier attempt’s rollout compaction only for the final thread ($finalThread)', async ({ finalThread, compacted }) => {
+    vi.useFakeTimers();
+    vi.stubEnv('CODEX_HOME', projectDirectory);
+    const now = new Date();
+    const directory = path.join(projectDirectory, 'sessions', String(now.getFullYear()),
+      String(now.getMonth() + 1).padStart(2, '0'), String(now.getDate()).padStart(2, '0'));
+    fs.mkdirSync(directory, { recursive: true });
+    const threadId = 'saved-thread';
+    const rollout = path.join(directory, `rollout-test-${threadId}.jsonl`);
+    fs.writeFileSync(rollout, JSON.stringify({ type: 'session_meta', payload: { id: threadId } }) + '\n');
+    runPlans = [{
+      type: 'stream',
+      createEvents: () => (async function* () {
+        yield { type: 'thread.started', thread_id: threadId };
+        fs.appendFileSync(rollout, JSON.stringify({ type: 'compacted', payload: { replacement_history: [] } }) + '\n');
+        yield { type: 'turn.failed', error: { message: 'stream disconnected before completion' } };
+      })(),
+    }, {
+      type: 'events',
+      events: [
+        { type: 'thread.started', thread_id: finalThread },
+        { type: 'item.completed', item: { id: 'review', type: 'agent_message', text: 'Review complete.' } },
+        { type: 'turn.completed', usage: { input_tokens: 1, output_tokens: 1 } },
+      ],
+    }];
+    const onStream = vi.fn();
+    const pending = new CodexClient().call('reviewer', 'Review the change', { cwd: projectDirectory, sessionId: threadId, onStream });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(await pending).toMatchObject({ status: 'done', sessionId: finalThread, retryCount: 1 });
+    expect(onStream.mock.calls.filter(([event]) => event.type === 'context_compacted')).toEqual(compacted
+      ? [[{ type: 'context_compacted', data: { sessionId: threadId } }]]
+      : []);
   });
 
   it.each([false, true])('rollout の compacted 検出後に同一 thread・同一 options で元の Phase 1 指示を再投入する (explicit new_context=%s)', async (explicitNewContext) => {

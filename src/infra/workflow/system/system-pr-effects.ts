@@ -24,7 +24,7 @@ export function commentPrEffect(
 
 export function mergePrEffect(
   options: SystemStepServicesOptions,
-  payload: { pr: number },
+  payload: { pr: number; head_sha?: string },
 ): Record<string, unknown> {
   const gitProvider = options.gitProvider ?? getGitProvider();
   let result;
@@ -36,12 +36,18 @@ export function mergePrEffect(
       const headSha = execFileSync('git', ['rev-parse', 'HEAD'], {
         cwd: options.cwd, encoding: 'utf8', stdio: 'pipe',
       }).trim();
+      if (payload.head_sha !== undefined && headSha !== payload.head_sha) {
+        return { success: false, failed: true, error: 'PR clone head differs from the commit verified by CI' };
+      }
       result = gitProvider.mergePr(payload.pr, options.projectCwd, options.mergeMethod, headSha,
         ...(options.prExecutionContext.preserveHeadBranch === true ? [{ deleteBranch: false }] : []));
     } catch (error) {
       return { success: false, failed: true, error: String(error) };
     }
   } else {
+    if (payload.head_sha !== undefined) {
+      return { success: false, failed: true, error: 'A matching PR clone is required for merge' };
+    }
     result = gitProvider.mergePr(payload.pr, options.projectCwd, options.mergeMethod);
   }
   return {

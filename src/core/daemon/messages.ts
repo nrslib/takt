@@ -1,6 +1,7 @@
 import type { ConversationAssignment, ConversationRecord } from '../../infra/conversations/schema.js';
 import type { OperationResult, SnapshotRead, SnapshotItem, QuestionTarget } from '../../features/manager/conversationPort.js';
 import type { GoalQuestion } from '../../infra/goals/schema.js';
+import type { ManagerDelegationRef } from './managerResult.js';
 import type { AcceptedEvent } from './events.js';
 import type { AssistantCliOverrides } from '../config/provider-resolution.js';
 import type { ConversationProgress } from '../../shared/types/conversation-activity.js';
@@ -48,6 +49,7 @@ export interface TurnStart {
   event: AcceptedEvent;
   turn: TurnIdentity;
   state: ConversationTurnState;
+  managerResultCandidates?: ManagerDelegationRef[];
 }
 
 export type TurnOutcome =

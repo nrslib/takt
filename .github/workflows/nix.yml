@@ -35,7 +35,7 @@ jobs:
             test -f "$package_root/managed/$provider/package.json"
             test -f "$package_root/managed/$provider/package-lock.json"
           done
-          for sdk in @anthropic-ai/claude-agent-sdk @openai/codex-sdk @opencode-ai/sdk @opencode/client @earendil-works/pi-ai @earendil-works/pi-coding-agent; do
+          for sdk in @anthropic-ai/claude-agent-sdk @openai/codex-sdk @opencode/client @earendil-works/pi-ai @earendil-works/pi-coding-agent; do
             test ! -d "$package_root/node_modules/$sdk"
           done
       - name: Verify the takt wrapper exposes npm for takt install

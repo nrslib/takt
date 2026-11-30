@@ -1,3 +1,4 @@
+import type { ManagerResultEvent } from './managerResult.js';
 import type { WaitCommandCompleted } from './waitCommand.js';
 import type { EpicEvent } from './epicEvent.js';
 import type { ConversationActor, DirectorMessageOrigin } from '../../infra/conversations/schema.js';
@@ -36,6 +37,7 @@ export type WatchObservation = {
 export type TurnEvent =
   | EpicEvent
   | WaitCommandCompleted
+  | ManagerResultEvent
   // 接続ごとの指定を発言に固定する。session の provider/model は上書き指定の代用にしない。
   | { kind: 'human_command'; command: HumanCommand; speaker: ConversationActor; agentOverrides?: AssistantCliOverrides }
   | { kind: 'inquiry_answer'; command: Extract<ConversationCommand, { kind: 'answer_question' }> }

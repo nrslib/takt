@@ -382,6 +382,23 @@ describe('runReportPhase retry with new session', () => {
     );
   });
 
+  it('should accept deterministically validated report output after compaction', async () => {
+    const sessionId = 'session-report';
+    const report = '# Report\nThe requested result.';
+    const ctx = createContext(join(tmpRoot, 'reports'), 'Implemented feature X', sessionId);
+    queueRunAgentAttempts([{
+      streamEvents: [{ type: 'context_compacted', data: { sessionId } }],
+      response: { persona: 'coder', status: 'done', content: report, timestamp: new Date(), sessionId },
+    }]);
+
+    const result = await generateReportPhase(createStep('compacted-report.md'), 1, ctx, {
+      validateReportContent: (content) => ({ valid: content === report }),
+    });
+
+    expect(result).toMatchObject({ reports: [{ reportContent: report }] });
+    expect(vi.mocked(runAgent)).toHaveBeenCalledOnce();
+  });
+
   it('should accept a report when a compaction event belongs to another session', async () => {
     // Given
     const reportDir = join(tmpRoot, '.takt', 'runs', 'sample-run', 'reports');

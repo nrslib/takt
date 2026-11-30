@@ -23,13 +23,14 @@ describe('daemon turn process protocol', () => {
     expect(() => parseTurnProcessMessage({ ...cancellation, requestId: '' }, common.launchId)).toThrow();
     expect(() => parseTurnProcessMessage({ ...cancellation, launchId: 'old' }, common.launchId)).toThrow();
   });
-  it('roundtrips tool identities, batched completions and results larger than the intermediate text limit', () => {
+  it('roundtrips tool identities, batched completions and applied file changes', () => {
     const toolActivity = { callId: 'call', operationId: turn.operationId, generation: turn.generation };
     const toolId = 'provider-tool-'.repeat(30);
     for (const event of [
       { type: 'tool_use', data: { id: toolId, tool: 'Read', input: { file_path: 'a.ts' } }, toolActivity },
       { type: 'tool_output', data: { id: toolId, tool: 'Read', output: 'stream' }, toolActivity },
       { type: 'tool_result', data: { id: toolId, completedToolIds: [toolId, 'second'], content: '日'.repeat(MAX_PROCESS_PROGRESS_BYTES), isError: true }, toolActivity },
+      { type: 'tool_result', data: { id: 'patch', content: 'update: a.ts', isError: false, fileChangeApplied: true }, toolActivity },
     ]) {
       const message = { ...common, kind: 'turn_progress', turn, message: { kind: 'tool_event', eventId: 'event', event } };
       expect(parseTurnProcessMessage(JSON.parse(JSON.stringify(message)), common.launchId)).toEqual(message);
