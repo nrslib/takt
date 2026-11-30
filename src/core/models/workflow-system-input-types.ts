@@ -199,6 +199,7 @@ export type WorkflowEffect =
   | {
     type: 'merge_pr';
     pr: WorkflowEffectScalarReference;
+    head_sha?: WorkflowTemplateReference;
   }
   | {
     type: 'close_pr';

@@ -3512,6 +3512,27 @@ describe('DefaultSystemStepServices', () => {
       ...(preserveHeadBranch ? [{ deleteBranch: false }] : []));
   });
 
+  it('does not merge if the clone HEAD differs from the configured verified SHA', async () => {
+    const verifiedHead = 'a'.repeat(40);
+    mockExecFileSync.mockReturnValue('b'.repeat(40));
+    const services = new DefaultSystemStepServices({
+      cwd: '/repo/clone', projectCwd: '/repo', task: 'Merge verified head',
+      prExecutionContext: {
+        prNumber: 42, headBranch: 'feature/pr', baseBranch: 'main', headSha: verifiedHead,
+        headRepositoryUrl: '/repo', headRepositoryPushUrls: ['/repo'],
+      },
+    });
+
+    const result = await services.executeEffect(
+      { type: 'merge_pr', pr: 42, head_sha: '{context:wait_ci.status.headSha}' },
+      { pr: 42, head_sha: verifiedHead },
+      {} as never,
+    );
+
+    expect(result).toMatchObject({ success: false });
+    expect(mockMergePr).not.toHaveBeenCalled();
+  });
+
   it('returns failed merge_pr effect results with provider errors', async () => {
     mockMergePr.mockReturnValue({ success: false, error: 'merge blocked by checks' });
 

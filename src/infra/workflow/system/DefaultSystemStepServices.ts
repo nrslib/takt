@@ -1,6 +1,7 @@
 import { TaskRunner } from '../../task/index.js';
 import { resolveCommandInput } from './system-command-input.js';
 import { getGitProvider } from '../../git/index.js';
+import type { PrStatus } from '../../../core/workflow/system/pr-execution-context.js';
 import { commitAndPushEffect } from './system-pr-code-effects.js';
 import type {
   WorkflowEffect,
@@ -81,6 +82,26 @@ function resolveTaskQueueInput(
   return buildTaskQueueContext(tasks.filter((task) => task.runSlug !== runSlug));
 }
 
+function preparedPrStatus(
+  status: PrStatus,
+  preparedHeadSha: string | undefined,
+  state: WorkflowState | undefined,
+) {
+  const preparedWithoutSync = (preparedHeadSha !== undefined || state?.stepIterations.has('wait_prepared_ci') === true)
+    && state?.effectResults.has('sync') !== true;
+  return {
+    preparedWithoutSync,
+    preparedHeadMatches: status.headSha === preparedHeadSha,
+    preparedMergeStatePending: preparedWithoutSync
+      && (status.mergeable === 'UNKNOWN' || status.mergeStateStatus === 'UNKNOWN'),
+    preparedNeedsSync: preparedWithoutSync && (status.mergeable === 'CONFLICTING'
+      || status.mergeStateStatus === 'DIRTY' || status.mergeStateStatus === 'BEHIND'),
+    preparedMergeable: status.mergeable === 'MERGEABLE' && !status.merged
+      && ['CLEAN', 'HAS_HOOKS', 'UNSTABLE'].includes(status.mergeStateStatus)
+      && ['', 'APPROVED'].includes(status.reviewDecision),
+  };
+}
+
 function resolveInput(
   options: SystemStepServicesOptions,
   input: WorkflowSystemInput,
@@ -100,6 +121,7 @@ function resolveInput(
       const status = provider.fetchPrStatus(context.prNumber, options.projectCwd,
         prCiStatusOptions(input, state, resolutionContext?.prStatusFetchOptions ?? { signal: options.abortSignal }));
       return status.then((value) => ({ ...value,
+        ...preparedPrStatus(value, context.preparedHeadSha, state),
         rerunHeadChanged: value.ci.rerunHeadChange !== undefined,
         rerunHeadChangeReason: value.ci.rerunHeadChange?.reason ?? '',
       }));

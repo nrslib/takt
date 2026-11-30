@@ -875,6 +875,8 @@ TAKT は command のテンプレート展開や引数の追加をしません。
         next: resolve_conflicts
 ```
 
+`merge_pr` の `head_sha` には確認済みコミットを指すテンプレート参照を指定できます。PR のクローンの HEAD がその SHA と一致した場合に、同じ SHA を指定して GitHub にマージを要求します。
+
 `delay_before_ms` は step 実行前に指定ミリ秒だけ待機します。builtin workflow の `wait_before_next_scan` のようなポーリングループに便利です。
 
 system step は agent step の `structured_output` と組み合わせて使います。agent step は `structured_output: { schema_ref: <name> }` を宣言し、`<name>` はトップレベルの `schemas:` マップを参照します。検証済みの出力は rule から `when(structured.<step>.<field> ...)` で、effect からは `{structured:step.field}` で参照できます。`structured_output` 自体は agent step のフィールドであり、system step には宣言できません。

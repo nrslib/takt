@@ -871,6 +871,8 @@ No inactivity timeout applies. On POSIX, timeout or cancellation sends SIGTERM t
         next: resolve_conflicts
 ```
 
+A `merge_pr` effect can supply `head_sha` as a template reference to the verified commit. The PR clone HEAD must equal that SHA. TAKT asks GitHub to merge that same SHA.
+
 `delay_before_ms` waits the given number of milliseconds before the step executes — useful for polling loops such as `wait_before_next_scan` in the builtin workflow.
 
 System steps pair with agent-step `structured_output`. An agent step declares `structured_output: { schema_ref: <name> }`, where `<name>` references the top-level `schemas:` map, and its validated output is available to rules as `when(structured.<step>.<field> ...)` and to effects as `{structured:step.field}`. `structured_output` itself belongs on agent steps, not system steps.
