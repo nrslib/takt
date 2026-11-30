@@ -119,14 +119,14 @@ steps:
         as: status
         rerun_from: "{effect:rerun_ci.rerun_ci.rerun}"
     wait:
-      until: 'when(context.wait_ci.status.rerunHeadChanged == true || context.wait_ci.status.preparedWithoutSync == true && context.wait_ci.status.headSha != effect.caccia.caccia.headSha || context.wait_ci.status.ci.finished == true && context.wait_ci.status.headSha == effect.caccia.caccia.headSha && context.wait_ci.status.preparedMergeStatePending == false)'
+      until: 'when(context.wait_ci.status.rerunHeadChanged == true || context.wait_ci.status.preparedWithoutSync == true && context.wait_ci.status.headSha != effect.caccia.caccia.headSha || context.wait_ci.status.preparedNeedsSync == true || context.wait_ci.status.ci.finished == true && context.wait_ci.status.headSha == effect.caccia.caccia.headSha && context.wait_ci.status.preparedMergeStatePending == false)'
       on_timeout: timeout
     rules:
       - condition: when(context.wait_ci.status.preparedWithoutSync == true && context.wait_ci.status.headSha != effect.caccia.caccia.headSha)
         next: prepared_head_changed
       - condition: when(context.wait_ci.status.rerunHeadChanged == true)
         next: collect_ci_failure
-      - condition: when(context.wait_ci.status.ci.passed == false)
+      - condition: when(context.wait_ci.status.ci.finished == true && context.wait_ci.status.ci.passed == false)
         next: collect_ci_failure
       - condition: when(context.wait_ci.status.preparedNeedsSync == true)
         next: sync

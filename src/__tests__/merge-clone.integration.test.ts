@@ -1336,7 +1336,7 @@ describe('Merge PR persistent clone ownership', () => {
 
     it.each([
       'unchanged', 'rerunning_ci', 'new_caccia_fix', 'unresolved_caccia', 'unknown_after_caccia_push',
-      'behind', 'blocked', 'blocked_then_resolved', 'unstable', 'prepare_caccia_rate_limited',
+      'behind', 'behind_after_caccia', 'blocked', 'blocked_then_resolved', 'unstable', 'prepare_caccia_rate_limited',
       'head_changed_after_prepare', 'head_changed_in_wait', 'head_changed_at_prepare_completion',
     ] as const)('uses the prepared head only while the current PR supports it: %s', async (scenario) => {
       const { goal, runner, queued } = await queuedGoal('prepare');
@@ -1355,7 +1355,8 @@ describe('Merge PR persistent clone ownership', () => {
       let preparedHead: string | undefined;
       const statusReads: { step: string; head: string; pending: boolean; mergeStateStatus: string }[] = [];
       const waiting = deferred<void>();
-      const expectsWait = ['rerunning_ci', 'new_caccia_fix', 'head_changed_in_wait', 'unknown_after_caccia_push'].includes(scenario);
+      const expectsWait = ['rerunning_ci', 'new_caccia_fix', 'head_changed_in_wait', 'unknown_after_caccia_push',
+        'behind_after_caccia'].includes(scenario);
       const author = join(root, 'author');
       const remoteHead = () => git(fork, 'rev-parse', 'refs/heads/feature/pr');
       const advancePr = () => {
@@ -1363,6 +1364,13 @@ describe('Merge PR persistent clone ownership', () => {
         git(author, 'commit', '--allow-empty', '-m', 'Change PR after preparation');
         git(author, 'push', 'origin', 'HEAD:refs/heads/feature/pr');
         changedHead = remoteHead();
+      };
+      const advanceBase = () => {
+        git(author, 'checkout', 'main');
+        writeFileSync(join(author, 'base-update.txt'), 'base update\n');
+        git(author, 'add', '--', 'base-update.txt');
+        git(author, 'commit', '-m', 'Advance merge base');
+        git(author, 'push', 'origin', 'main');
       };
       mocks.workflow.mockImplementation((request: WorkflowExecutionRequest, context) => actual.runWorkflowExecution({
         ...request, agentOverrides: { provider: 'mock' }, outputMode: 'silent',
@@ -1376,9 +1384,15 @@ describe('Merge PR persistent clone ownership', () => {
         if (phase === 'merge' && step === 'wait_prepared_ci' && scenario === 'head_changed_in_wait'
           && changedHead === undefined && pendingHead !== undefined) advancePr();
         const head = remoteHead();
+        const behindAfterCaccia = phase === 'merge' && scenario === 'behind_after_caccia'
+          && cacciaResolved && head === preparedHead;
+        if (behindAfterCaccia && step === 'wait_ci') {
+          expect(statusReads.filter((read) => read.step === 'wait_ci' && read.head === head)).toHaveLength(0);
+        }
         const pending = phase === 'merge' && pendingHead === undefined
           && ((step === 'wait_prepared_ci' && (scenario === 'rerunning_ci' || scenario === 'head_changed_in_wait'))
-            || (step === 'wait_ci' && scenario === 'new_caccia_fix' && head === changedHead));
+            || (step === 'wait_ci' && scenario === 'new_caccia_fix' && head === changedHead)
+            || (step === 'wait_ci' && scenario === 'behind_after_caccia' && head !== preparedHead));
         const unknown = phase === 'merge' && step === 'wait_ci' && scenario === 'unknown_after_caccia_push'
           && head === changedHead && pendingHead === undefined;
         if (pending || unknown) {
@@ -1390,13 +1404,15 @@ describe('Merge PR persistent clone ownership', () => {
           : unknown ? 'UNKNOWN'
           : scenario === 'blocked' || (scenario === 'blocked_then_resolved' && !cacciaResolved) ? 'BLOCKED'
           : scenario === 'unstable' ? 'UNSTABLE'
-          : scenario === 'behind' && head === preparedHead ? 'BEHIND' : 'CLEAN';
-        statusReads.push({ step, head, pending, mergeStateStatus });
-        return { number: 123, headSha: head, ci: { finished: !pending, passed: !pending }, merged,
+          : behindAfterCaccia || (scenario === 'behind' && head === preparedHead) ? 'BEHIND' : 'CLEAN';
+        const ciPending = pending || behindAfterCaccia;
+        statusReads.push({ step, head, pending: ciPending, mergeStateStatus });
+        return { number: 123, headSha: head, ci: { finished: !ciPending, passed: !ciPending }, merged,
           mergeable: unknown ? 'UNKNOWN' : 'MERGEABLE', mergeStateStatus,
           reviewDecision: scenario === 'blocked' && phase === 'merge' ? 'REVIEW_REQUIRED' : 'APPROVED' };
       });
-      const hasNewThreads = ['new_caccia_fix', 'unresolved_caccia', 'unknown_after_caccia_push', 'blocked_then_resolved'].includes(scenario);
+      const hasNewThreads = ['new_caccia_fix', 'unresolved_caccia', 'unknown_after_caccia_push', 'blocked_then_resolved',
+        'behind_after_caccia'].includes(scenario);
       mocks.reviewThreads.mockImplementation(async () => phase === 'merge'
         ? hasNewThreads && !cacciaResolved : scenario === 'prepare_caccia_rate_limited');
       mocks.caccia.mockImplementation(async (input: Parameters<typeof runCaccia>[0]) => {
@@ -1408,7 +1424,8 @@ describe('Merge PR persistent clone ownership', () => {
             skipReason: 'review_rate_limited', reason: 'CodeRabbit review was rate limited' };
         }
         cacciaResolved = true;
-        if (scenario === 'blocked_then_resolved') {
+        if (scenario === 'blocked_then_resolved' || scenario === 'behind_after_caccia') {
+          if (scenario === 'behind_after_caccia') advanceBase();
           return { outcome: 'success', headSha: preparedHead, unresolvedCount: 0 };
         }
         advancePr();
@@ -1439,13 +1456,7 @@ describe('Merge PR persistent clone ownership', () => {
       expect(mocks.reviewThreads).toHaveBeenCalledOnce();
 
       if (scenario === 'head_changed_after_prepare') advancePr();
-      if (scenario === 'behind' || scenario === 'unchanged') {
-        git(author, 'checkout', 'main');
-        writeFileSync(join(author, 'base-update.txt'), 'base update\n');
-        git(author, 'add', '--', 'base-update.txt');
-        git(author, 'commit', '-m', 'Advance merge base');
-        git(author, 'push', 'origin', 'main');
-      }
+      if (scenario === 'behind' || scenario === 'unchanged') advanceBase();
       phase = 'merge';
       statusReads.length = 0;
       gitCommands.mockClear();
@@ -1464,7 +1475,7 @@ describe('Merge PR persistent clone ownership', () => {
       const pushes = gitCommands.mock.calls.filter(([, args]) => args[0] === 'push');
       const baseFetches = gitCommands.mock.calls.filter(([, args]) =>
         args[0] === 'fetch' && args.at(-1)?.startsWith('refs/heads/main:'));
-      const requiresSync = !savedPreparation || scenario === 'behind' || scenario === 'head_changed_after_prepare';
+      const requiresSync = !savedPreparation || ['behind', 'behind_after_caccia', 'head_changed_after_prepare'].includes(scenario);
       expect(pushes).toHaveLength(requiresSync ? 1 : 0);
       expect(baseFetches).toHaveLength(requiresSync ? 2 : 1);
       expect(runAgent).not.toHaveBeenCalled();
@@ -1481,6 +1492,17 @@ describe('Merge PR persistent clone ownership', () => {
       if (scenario === 'blocked_then_resolved') {
         expect(statusReads).toContainEqual({ step: 'wait_prepared_ci', head: preparedHead, pending: false, mergeStateStatus: 'BLOCKED' });
         expect(statusReads).toContainEqual({ step: 'wait_ci', head: preparedHead, pending: false, mergeStateStatus: 'CLEAN' });
+      }
+      if (scenario === 'behind_after_caccia') {
+        const mergedHead = remoteHead();
+        expect(mergedHead).not.toBe(preparedHead);
+        expect(git(fork, 'merge-base', mergedHead, 'main')).toBe(git(fork, 'rev-parse', 'main'));
+        expect(statusReads.filter((read) => read.step === 'wait_ci').map(({ head, pending, mergeStateStatus }) =>
+          ({ head, pending, mergeStateStatus }))).toEqual([
+          { head: preparedHead, pending: true, mergeStateStatus: 'BEHIND' },
+          { head: mergedHead, pending: true, mergeStateStatus: 'CLEAN' },
+          { head: mergedHead, pending: false, mergeStateStatus: 'CLEAN' },
+        ]);
       }
       if (scenario === 'unknown_after_caccia_push') {
         expect(statusReads.filter((read) => read.step === 'wait_ci' && read.head === changedHead)
