@@ -24,6 +24,7 @@ import { createTuiConversationPort } from '../features/manager/tuiConversationPo
 import { createConversationIpcServer } from '../features/daemon/conversationIpcServer.js';
 import { createDaemonConversationRuntime } from '../features/director/conversationRuntime.js';
 import { createDirectorConversationPlan } from '../features/director/conversationPlan.js';
+import { resolveFacetByName, resolveFacetByNameWithSource, resolveRefToContent } from '../infra/config/loaders/resource-resolver.js';
 import { resolveAssistantProviderModel } from '../features/interactive/assistantConfig.js';
 import { resolveNonWorkflowProviderOptions } from '../infra/config/index.js';
 import { createDirectorMcpServer, DIRECTOR_MCP_SERVER_NAME, DIRECTOR_TOOL_NAMES, DIRECTOR_TOOL_ALLOWLIST, type DirectorStateActions } from '../features/director/mcp.js';
@@ -470,10 +471,15 @@ it.each(['ja', 'en'] as const)('assembles the current %s director instructions a
   writeFileSync(join(directory, 'config.yaml'), `provider: mock\nlanguage: ${language}\n`);
   invalidateGlobalConfigCache(); invalidateAllResolvedConfigCache();
   const plan = createDirectorConversationPlan(directory, {});
-  for (const category of ['instructions', 'policies']) {
-    const content = readFileSync(join(process.cwd(), 'builtins', language, 'facets', category, 'director.md'), 'utf8').trim();
-    expect(plan.systemPrompt).toContain(content);
-  }
+  const context = { projectDir: directory, lang: language };
+  const instructionSource = resolveFacetByNameWithSource('director', 'instructions', context);
+  const instructions = instructionSource === undefined ? undefined
+    : resolveRefToContent('director', { director: instructionSource }, directory, 'instructions', context);
+  const policy = resolveFacetByName('director', 'policies', context);
+  expect(instructions).toBeDefined();
+  expect(policy).toBeDefined();
+  expect(plan.systemPrompt).toContain(instructions!.trim());
+  expect(plan.systemPrompt).toContain(policy!.trim());
   expect(plan.ctx.lang).toBe(language);
 });
 
