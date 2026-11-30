@@ -101,9 +101,10 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
         displayedMessages.current.add(output.operationId);
         append(output.message, 'user');
       } else if (output.kind === 'result') {
-        append(output.result.kind === 'goal_registered'
+        const message = output.result.kind === 'goal_registered'
           ? getLabel('manager.goalRegistered', lang, { name: output.result.goal.objective, id: output.result.goal.id, branch: output.result.goal.branch })
-          : output.result.message);
+          : output.result.message;
+        if (message !== '') append(message);
       } else if (output.kind === 'activity' || output.kind === 'turn_text') {
         const current = client.getSnapshot();
         const turn = current.state?.running;

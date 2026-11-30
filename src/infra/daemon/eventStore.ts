@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { truncateUtf8 } from '../../shared/utils/utf8.js';
 import type { TurnIdentity, TurnResult } from '../../core/daemon/messages.js';
+import { isDirectorDelegation, type ManagerDelegationRef } from '../../core/daemon/managerResult.js';
 import type { AcceptedEvent } from '../../core/daemon/events.js';
 import type { ConversationTurns, EventStore, StoredEvent } from '../../core/daemon/ports.js';
 import { conversationId as idForAssignment } from '../conversations/identity.js';
@@ -17,10 +18,6 @@ import { DaemonPersistedFiles } from './persistedFiles.js';
 const fileKey = (id: string): string => createHash('sha256').update(id).digest('hex');
 const requestKey = (event: AcceptedEvent): string => JSON.stringify([event.conversationId, event.requestId]);
 const directorId = idForAssignment({ kind: 'daemon' });
-function isDirectorDelegation(event: AcceptedEvent): event is AcceptedEvent & { event: Extract<AcceptedEvent['event'], { kind: 'director_message' }> } {
-  return event.source === 'director' && event.event.kind === 'director_message'
-    && event.event.inquiryAnswer === undefined && event.event.directorConversationId === directorId && event.conversationId !== directorId;
-}
 
 function toDirectorDelegation(record: EventRecord) {
   const { event, state } = record;
@@ -163,12 +160,12 @@ export class FileEventStore implements EventStore, ConversationTurns {
     });
   }
 
-  readDirectorDelegations(offset: number, limit: number, managerId: string | undefined, signal: AbortSignal) {
+  readDirectorDelegations(offset: number, limit: number, managerId: string | undefined, signal: AbortSignal, order?: 'newest_first') {
     return this.exclusive(async () => {
       signal.throwIfAborted();
       await this.refresh();
       const candidates = [...this.directorDelegations.values()].filter((entry) => managerId === undefined || entry.managerId === managerId)
-        .sort((left, right) => left.sequence - right.sequence);
+        .sort((left, right) => order === 'newest_first' ? right.sequence - left.sequence : left.sequence - right.sequence);
       const entries: ReturnType<typeof summarizeDirectorDelegation>[] = [];
       let totalCount = candidates.length;
       for (const { path } of candidates.slice(offset, offset + limit)) {
@@ -182,6 +179,26 @@ export class FileEventStore implements EventStore, ConversationTurns {
         entries.push(summarizeDirectorDelegation(record));
       }
       return { entries, totalCount };
+    });
+  }
+
+  readPendingDirectorResults(candidates: readonly ManagerDelegationRef[], signal: AbortSignal) {
+    return this.exclusive(async () => {
+      signal.throwIfAborted();
+      await this.refresh();
+      const results = [];
+      for (const candidate of candidates) {
+        signal.throwIfAborted();
+        const entry = this.directorDelegations.get(candidate.operationId);
+        if (entry?.managerId !== candidate.managerId) continue;
+        const record = await this.readStored(entry.path);
+        if (record === undefined) {
+          this.forget(entry.path);
+          continue;
+        }
+        if ((record.state === 'settled' || record.state === 'settling') && record.result.outcome.kind !== 'deferred') results.push(candidate);
+      }
+      return results;
     });
   }
 

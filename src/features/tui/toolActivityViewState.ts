@@ -165,7 +165,7 @@ export function toolActivityViewPage(
       case 'groupResult': {
         const preview: { entry: ToolActivityProjection; offset: number; text: string }[] = [];
         for (const item of group.entries) {
-          if (item.result.text !== '') {
+          if (!item.transcriptSummaryOnly && item.result.text !== '') {
             const lines = item.result.text.split('\n').slice(0, COMPACT_RESULT_LINES - preview.length);
             let offset = 0;
             for (const text of lines) {
@@ -196,8 +196,9 @@ export function toolActivityViewPage(
           addSingleRow(`${symbol(entry)} ${title}`);
           position = advance('time');
         } else {
-          rows.push(rowWithSuffix(entry.input === '' ? title : `${title} ${entry.input}`, compactStatus(entry, labels), width));
-          position = advance('result');
+          const input = entry.transcriptSummaryOnly ? '' : entry.input;
+          rows.push(rowWithSuffix(input === '' ? title : `${title} ${input}`, compactStatus(entry, labels), width));
+          position = entry.transcriptSummaryOnly ? nextEntry(groups, position) : advance('result');
         }
         break;
       }

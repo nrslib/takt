@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { DaemonEpicFiles } from '../../infra/daemon/epicFiles.js';
 import { epicEventId, epicEvents } from './epicEvents.js';
 import { join } from 'node:path';
+import { isDirectorDelegation } from '../../core/daemon/managerResult.js';
 import { eventGoalReference } from '../../core/daemon/events.js';
 import { DaemonPersistedFiles } from '../../infra/daemon/persistedFiles.js';
 import { globalDaemonConfiguration, readDaemonConfiguration } from './configuration.js';
@@ -72,10 +73,10 @@ export class DaemonConversations implements ConversationOwner {
     return result;
   }
 
-  send(id: string, output: PortOutput, version: OutputVersion): void {
+  send(id: string, output: PortOutput, version: OutputVersion): Promise<void> {
     const pending = this.deliver(id, output, version);
     this.deliveries.add(pending);
-    void pending.then(() => { this.deliveries.delete(pending); }, (error: unknown) => {
+    return pending.then(() => { this.deliveries.delete(pending); }, (error: unknown) => {
       this.deliveries.delete(pending); this.onError(error);
     });
   }
@@ -84,17 +85,17 @@ export class DaemonConversations implements ConversationOwner {
   refresh(id: string): Promise<void> {
     return this.ordered(id, async () => {
       const read = await this.captureSnapshot(id, false);
-      this.send(id, { kind: 'snapshot', read }, read);
+      void this.send(id, { kind: 'snapshot', read }, read);
     });
   }
 
-  notification(id: string, notice: Parameters<DaemonNotifications['save']>[0], signal: AbortSignal): Promise<boolean> {
+  notification(id: string, notice: Parameters<DaemonNotifications['save']>[0], signal: AbortSignal, duplicate?: 'match_content'): Promise<boolean> {
     return this.ordered(id, async () => {
-      const saved = await this.notifications.save(notice, signal);
+      const saved = await this.notifications.save(notice, signal, duplicate);
       if (saved) {
         const current = await this.store.read(id);
         // director の通知は、会話が初めて開かれるより先に保存されることもある。
-        this.send(id, { kind: 'notice', id: notice.id, message: notice.message }, this.version(id, current?.state.revision ?? 0, notice.turnOperationId ?? null));
+        void this.send(id, { kind: 'notice', id: notice.id, message: notice.message }, this.version(id, current?.state.revision ?? 0, notice.turnOperationId ?? null));
       }
       return saved;
     });
@@ -114,10 +115,10 @@ export class DaemonConversations implements ConversationOwner {
       this.running.set(turn.conversationId, { state: running });
       this.interrupted.delete(turn.conversationId);
       if (event.event.kind === 'human_command' && event.event.command.kind === 'message' && event.event.command.display !== false) {
-        this.send(turn.conversationId, { kind: 'user_message', operationId: turn.operationId, message: event.event.command.text },
+        void this.send(turn.conversationId, { kind: 'user_message', operationId: turn.operationId, message: event.event.command.text },
           this.version(turn.conversationId, state.revision, turn.operationId));
       }
-      this.send(turn.conversationId, { kind: 'running', state: { conversationId: turn.conversationId, assignment: state.assignment,
+      void this.send(turn.conversationId, { kind: 'running', state: { conversationId: turn.conversationId, assignment: state.assignment,
         revision: state.revision, pending: state.pending, approval: state.approval, interrupted: false, running } },
         this.version(turn.conversationId, state.revision, turn.operationId));
     });
@@ -144,11 +145,10 @@ export class DaemonConversations implements ConversationOwner {
       if (result.outcome.kind === 'interrupted') this.interrupted.add(result.conversationId);
       else this.interrupted.delete(result.conversationId);
       const outcome = result.outcome;
-      this.send(result.conversationId, { kind: 'pending', state: { conversationId: result.conversationId, assignment: current.state.assignment,
+      void this.send(result.conversationId, { kind: 'pending', state: { conversationId: result.conversationId, assignment: current.state.assignment,
         revision: current.state.revision, pending: current.state.pending, approval: current.state.approval, running: null,
         interrupted: outcome.kind === 'interrupted' } }, this.version(result.conversationId, current.state.revision, result.operationId));
-      if (outcome.kind !== 'deferred') this.send(result.conversationId, { kind: 'result', operationId: result.operationId,
-        result: operationResultOf(outcome) }, this.version(result.conversationId, current.state.revision, result.operationId));
+      if (event.kind !== 'manager_result') void this.sendResult(result, current.state.revision);
       return { current };
     });
     if (result.outcome.kind === 'failed' && current.state.assignment.kind !== 'daemon') {
@@ -166,7 +166,24 @@ export class DaemonConversations implements ConversationOwner {
         }
       } catch (error) { this.onError(error); }
     }
-    if (result.outcome.kind !== 'deferred' && result.event.event.kind === 'director_message') await this.notifyResult(result);
+    if (result.outcome.kind !== 'deferred' && result.event.event.kind === 'director_message' && !isDirectorDelegation(result.event)) {
+      await this.notifyResult(result);
+    }
+  }
+
+  private sendResult(result: TurnResult, revision: number): Promise<void> | undefined {
+    if (result.outcome.kind === 'deferred') return undefined;
+    return this.send(result.conversationId, { kind: 'result', operationId: result.operationId,
+      result: operationResultOf(result.outcome) }, this.version(result.conversationId, revision, result.operationId));
+  }
+
+  async deliverSettledResult(result: TurnResult): Promise<void> {
+    const { delivery } = await this.ordered(result.conversationId, async () => {
+      const current = await this.store.read(result.conversationId);
+      if (current === undefined) throw new Error('Missing result conversation');
+      return { delivery: this.sendResult(result, current.state.revision) };
+    });
+    await delivery;
   }
 
   async notifyResult(result: TurnResult): Promise<void> {

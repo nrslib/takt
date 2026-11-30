@@ -50,7 +50,7 @@ export class ToolTurn {
         const entry: ToolActivityEntry = { key: randomUUID(), toolId: id,
           context: { ...event.toolActivity }, tool: event.type === 'tool_result' ? 'Tool' : sanitizeNormalizedToolResultText(event.data.tool, normalized),
           input: {}, output: '', status: 'running', association: event.type === 'tool_use' ? 'matched' : 'unmatched',
-          startedAt: Date.now() };
+          startedAt: Date.now(), ...(message.transcriptSummaryOnly ? { transcriptSummaryOnly: true } : {}) };
         tool = { entry, redactor: createSensitiveTextStreamRedactor(), terminal: new TerminalTextStream(), outputCount: 0 };
         this.active.set(identity, tool);
         if (event.type === 'tool_output') outputs.push({ kind: 'tool_started', entry: { ...entry } });

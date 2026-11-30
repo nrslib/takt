@@ -58,6 +58,7 @@ export async function createTurnBusiness(configDirectory: string, assignment: Co
       const notificationId = randomUUID();
       const reply = await current.io.request({ kind: 'notify_director', notificationId, message,
         ...(subject === undefined ? {} : { subject: { ...subject, key: createHash('sha256').update(subject.key).digest('hex') } }) });
+      if (reply.kind === 'error') throw new Error(reply.message);
       if (reply.kind !== 'notification_saved') throw new Error('Director notification was not saved');
       return { id: reply.notificationId, message };
     },
