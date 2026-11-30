@@ -8,6 +8,39 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.78.0] - 2026-11-30
+
+### Added
+
+- Run a resident daemon with `takt daemon --resident` and connect workers on other machines with `takt worker`. Remote workers execute eligible goal tasks and send their results, logs, and reports back to the daemon. Worker registration tokens can be supplied through `TAKT_WORKER_TOKEN` or `--token-file` (#2073, #2122). See the [worker pool guide](docs/worker-pool.md).
+- Command quality gates with `run_at: before_report` run after the agent finishes its work and before TAKT generates the report. A failed gate returns diagnostics to the same step. The optional `covers` list lets the agent leave equivalent completion checks to the gate (#2116).
+- Experimental director can choose or set up a manager for a request and register a goal after one human confirmation in the TUI or Slack. Director handles routine questions for delegated goals and sends questions that need human judgment to people (#2099).
+- Director can consult saved exchanges with managers and shows turn status and tool activity in its TUI (#2117, #2118, #2123).
+- OpenCode can read explicitly configured external directories through `provider_options.opencode.readonly_directories`. Manager can also access registered workspace repositories when using a compatible OpenCode session (#2110).
+
+### Changed
+
+- **BREAKING:** TAKT now requires OpenCode v2. Upgrade the OpenCode CLI, then run `takt install opencode` with the updated TAKT. Set `TAKT_OPENCODE_PATH` if the v2 executable is outside your PATH (#2130). See the [OpenCode configuration guide](docs/configuration.md#opencode-v2-cli).
+- Updated the managed Codex SDK to 0.172.0. Verified `gpt-6.2-sol` in the Codex E2E suite. Run `takt install codex` to update an existing managed installation.
+- The review after an AI resolves merge conflicts focuses on the conflict resolution. Caccia can stop waiting once GitHub shows that CodeRabbit finished without posting a review (#2108).
+- Builtin review and adjudication require evidence of a current requirement before asking for stronger guarantees (#2106).
+- With Codex, Pi, and OpenCode, TAKT keeps completed work after context compaction and resumes unfinished work in the same session using the current assignment and available progress notes (#2130).
+- Manager selects a workflow based on the scope of the change and the tests and reviews it needs (#2131).
+
+### Fixed
+
+- The daemon can start when its CLI path or global configuration file is a symlink. It also accepts YAML aliases in project configuration (#2100, #2119, #2121).
+- Manager and director can use Claude SDK installed by `takt install claude-sdk` (#2128).
+- Codex can switch to the configured fallback when its completion check reaches a usage limit after context compaction (#2107).
+- Unreadable saved sessions are preserved so they can be used again after access is restored (#2111).
+- PR preparation can continue recovering actionable CI failures when another check has no GitHub Actions logs. A timestamp-only file change no longer stops a merge after AI conflict resolution (#2101, #2102).
+- MCP goal listings fetch PR information only for goals included in the response (#2126).
+
+### Internal
+
+- Updated release E2E assertions for image pasting and saved goal specifications. GitHub pipeline E2E creates a unique branch and limits verification and cleanup to its own PR.
+- Isolated test runs from the developer's TAKT configuration and reduced the cost of redacting long output (#2109, #2112, #2113).
+
 ## [0.77.0] - 2026-11-24
 
 ### Added

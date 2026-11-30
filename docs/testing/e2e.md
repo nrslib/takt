@@ -2,7 +2,7 @@
 E2Eテストの目的・前提条件・実行方法をまとめた索引です。
 E2Eテストを追加・変更した場合は、このドキュメントも更新してください。
 
-daemon の mock E2E（`e2e/specs/daemon.e2e.ts`）は、専用入口からの起動、manager・director のターン実行、manager の HTTP MCP 呼出し、会話の保存と再起動後の復元、停止を確認する。実 PTY では manager の複数行下書きへの BEL/ST（ESC \\）終端の分割 OSC 1337 画像挿入、カーソル位置と末尾本文の保持、不正画像の通知、provider 境界での永続パスの読取と切断後の画像保持も確認する。node-pty と build 済み dist が必要。実 provider、OS clipboard、GitHub は使わない。
+daemon の mock E2E（`e2e/specs/daemon.e2e.ts`）は、専用入口からの起動、manager・director のターン実行、manager の HTTP MCP 呼出し、会話の保存と再起動後の復元、停止を確認する。実 PTY では manager の複数行下書きへの BEL/ST（ESC \\）終端の分割 OSC 1337 画像挿入、カーソル位置と末尾本文の保持、不正画像の通知、その後の本文だけの送信と固有の応答完了、provider 境界での永続パスの読取と切断後の画像保持も確認する。node-pty と build 済み dist が必要。実 provider、OS clipboard、GitHub は使わない。
 
 画像入力の検証では、不正画像の通知後に送った本文だけの二件目が provider へ届き、画像を引き継がないことも確認する。
 
@@ -71,7 +71,7 @@ GitHub Actions の CI（`ci.yml`）が実行する E2E は `test:e2e:mock` の�
   - LLM: 実 provider を呼び出す（API 課金あり）。
   - 手順（ユーザー行動/コマンド）:
     - `createLocalRepo()` と `createIsolatedEnv()` で一時環境を用意する。`creationOrigin: 'manager'`、`questionRoute: 'human'` を明示したゴールに、`GoalStore.create()` でランダム値を含む gherkin の AC-2 を保存する。
-    - 本番の `enqueueTaktGoalTask()` と同じく `worktree: true`、ゴールのブランチを `base_branch` に指定する。`prepareTaskSpecDirectory()` と `TaskRunner.addTask()` で、本文が AC-2 の達成指示だけのタスクを `tasks.yaml` に保存する。
+    - 本番の `enqueueTaktGoalTask()` と同じく `worktree: true`、ゴールのブランチを `base_branch` に指定する。`prepareTaskSpecDirectory()` と `TaskRunner.addTask()` で、本文が仕様ファイルをフルパスで直接読む指示と AC-2 の達成指示だけのタスクを `tasks.yaml` に保存する。
     - 既存の単一ステップ `simple.yaml` を使い、`takt run` を実行する。
     - 成功終了とタスクの完了、隔離クローンの `answer.txt` の1行目とランダム値の一致を確認する。
     - タスク本文・元の `order.md`・`tasks.yaml` に値がなく、実行時の `order.md` にも値がないこと、クローンに元のゴール記録がなく、`context/task/specifications/gherkin.feature` に保存した仕様があることを確認する。
@@ -100,9 +100,9 @@ GitHub Actions の CI（`ci.yml`）が実行する E2E は `test:e2e:mock` の�
   - 目的: ブランチ作成→タスク実行→コミット→push→PR作成の一連フローを確認。
   - LLM: 条件付き（`TAKT_E2E_PROVIDER` が mock 以外の実 provider の場合に呼び出す）
   - 手順（ユーザー行動/コマンド）:
-    - `takt --pipeline --task 'Create a file called hello.txt with the content "Hello World"' --workflow e2e/fixtures/workflows/simple.yaml --auto-pr --repo <owner>/<repo>` を実行する。
+    - `takt --pipeline --branch <unique-test-branch> --task 'Create a file called hello.txt with the content "Hello World"' --workflow e2e/fixtures/workflows/simple.yaml --auto-pr --repo <owner>/<repo>` を実行する。
     - 出力に `completed` と `PR created` が含まれることを確認する。
-    - `gh pr list --repo <owner>/<repo>` でPRが作成されていることを確認する。
+    - `gh pr list --head <unique-test-branch> --repo <owner>/<repo>` で、そのテストのPRが作成されていることを確認する。後片付けも同じ固有ブランチとPRだけを対象にする。
 - Task run auto PR（`e2e/specs/task-auto-pr.e2e.ts`）
   - 目的: MCPで指定した `draftPr:false` がプロジェクト設定の `draft_pr:true` より優先され、同じタスクのworktree成功後に作成した実PRが非draftとなることを確認。
   - LLM: 条件付き（`TAKT_E2E_PROVIDER` が mock 以外の実 provider の場合に呼び出す）
@@ -121,9 +121,10 @@ GitHub Actions の CI（`ci.yml`）が実行する E2E は `test:e2e:mock` の�
   - 手順（ユーザー行動/コマンド）:
     - `gh issue create --title 'E2E Test Issue' --body 'Create a file called issue-test.txt with the content \"Issue resolved\"' --repo <owner>/<repo>` でIssueを作成する。
     - 作成したIssue番号を控える。
-    - `takt --pipeline --issue <issue-number> --workflow e2e/fixtures/workflows/simple.yaml --auto-pr --repo <owner>/<repo>` を実行する。
+    - `takt --pipeline --branch <unique-test-branch> --issue <issue-number> --workflow e2e/fixtures/workflows/simple.yaml --auto-pr --repo <owner>/<repo>` を実行する。
     - 出力に `Issue #` / `completed` / `PR created` が含まれることを確認する。
-    - `gh pr list --repo <owner>/<repo>` でPR一覧にIssueタイトルがあることを確認する。
+    - `gh pr list --head <unique-test-branch> --repo <owner>/<repo>` で、そのテストのPRにIssueタイトルがあることを確認する。
+    - 後片付けでは `gh issue close <issue-number> --repo <owner>/<repo>` で、控えておいた番号のIssueを閉じる。同じテストで作った固有ブランチとPRも片付ける。
 - Direct task execution（`e2e/specs/direct-task.e2e.ts`）
   - 目的: `--task` の直接実行がプロンプトなしで完了することを確認。
   - LLM: 呼び出さない（mock providerと固定scenarioを使用。runtime設定の由来を検証するケースだけはCLI provider overrideを注入しない）
@@ -394,6 +395,7 @@ GitHub Actions の CI（`ci.yml`）が実行する E2E は `test:e2e:mock` の�
   - 目的: 並列 reviewer pool の動的選択（selector）による選択実行、YAML 順序の維持、CLI override、resume 時の選択再利用、レポート・台帳の保持を確認。
 - OpenCode conversation（`e2e/specs/opencode-conversation.e2e.ts`）
   - 目的: 実 OpenCode SDK での複数ターン会話（sessionId 引き継ぎ、`allowedTools` 空指定時の tool 非公開）を確認（opencode provider suite 限定）。
+  - SDK はテスト開始時に一時ディレクトリへインストールし、会話テストもそのインストール先を参照する。
 - Repertoire add/remove（`e2e/specs/repertoire.e2e.ts`）
   - 目的: `takt repertoire add` の正常系・上書き・バリデーションと、`remove` のパッケージ削除・参照警告・owner ディレクトリ整理を確認。
 - Repertoire real GitHub fixtures（`e2e/specs/repertoire-real.e2e.ts`）

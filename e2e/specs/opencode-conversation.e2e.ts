@@ -1,11 +1,18 @@
-import { describe, it, expect, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, inject, vi } from 'vitest';
 import { getOpenCodeSessionMessages, getOpenCodeSessionSnapshot, resetSharedServer } from '../../src/infra/opencode/client.js';
 import { OpenCodeProvider } from '../../src/infra/providers/opencode.js';
 
 const MODEL = process.env.TAKT_E2E_MODEL ?? process.env.OPENCODE_E2E_MODEL ?? 'kimi-code-plan-global/k3';
 describe('OpenCode real E2E conversation', () => {
+  beforeAll(() => {
+    const managedConfigDir = inject('managedConfigDir');
+    if (!managedConfigDir) throw new Error('The OpenCode E2E SDK installation is required');
+    vi.stubEnv('TAKT_CONFIG_DIR', managedConfigDir);
+  });
+
   afterAll(() => {
     resetSharedServer();
+    vi.unstubAllEnvs();
   });
 
   it('should complete a two-turn conversation with sessionId inheritance', async () => {
@@ -21,7 +28,7 @@ describe('OpenCode real E2E conversation', () => {
       model: MODEL,
     });
 
-    expect(result1.status).toBe('done');
+    expect(result1.status, result1.error).toBe('done');
     expect(result1.sessionId).toBeDefined();
 
     // 2ターン目: sessionId を引き継いで送る（conversationLoop と同じ）
@@ -31,7 +38,7 @@ describe('OpenCode real E2E conversation', () => {
       sessionId: result1.sessionId,
     });
 
-    expect(result2.status).toBe('done');
+    expect(result2.status, result2.error).toBe('done');
     // 同じセッションを再利用している
     expect(result2.sessionId).toBe(result1.sessionId);
     // 会話が引き継がれていれば "apple" に言及するはず
@@ -61,7 +68,7 @@ describe('OpenCode real E2E conversation', () => {
         sessionId: prevSessionId,
       });
 
-      expect(result.status).toBe('done');
+      expect(result.status, result.error).toBe('done');
       results.push(result);
       prevSessionId = result.sessionId;
     }
@@ -90,7 +97,7 @@ describe('OpenCode real E2E conversation', () => {
       onStream: (event) => streamEvents.push(event),
     });
 
-    expect(result1.status).toBe('done');
+    expect(result1.status, result1.error).toBe('done');
     expect(result1.sessionId).toBeDefined();
     const sessionId = result1.sessionId;
     if (!sessionId) {
@@ -124,7 +131,7 @@ describe('OpenCode real E2E conversation', () => {
       },
     );
 
-    expect(result2.status).toBe('done');
+    expect(result2.status, result2.error).toBe('done');
     // セッションは再作成されず、同一 ID のまま継続する
     expect(result2.sessionId).toBe(sessionId);
     // 再開ターンでは permission_summary は再発行されない（セッション権限は不変）

@@ -1,6 +1,6 @@
 {
   "name": "takt",
-  "version": "0.77.0",
+  "version": "0.78.0",
   "description": "Workflow control for AI coding agents",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -270,7 +270,7 @@
     "typescript-eslint": "^8.53.1",
     "vitest": "^4.1.12",
     "@anthropic-ai/claude-agent-sdk": "0.3.300",
-    "@openai/codex-sdk": "0.164.0",
+    "@openai/codex-sdk": "0.172.0",
     "@opencode/client": "2.2.5",
     "@earendil-works/pi-ai": "1.5.2",
     "@earendil-works/pi-coding-agent": "1.5.2",

@@ -6,7 +6,7 @@ import { conversationId } from '../../src/infra/conversations/identity.js';
 import { ConversationImageStore } from '../../src/infra/conversations/imageAttachments.js';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
-import { expect, it, vi } from 'vitest';
+import { expect, it } from 'vitest';
 import { createIsolatedEnv, updateIsolatedConfig } from '../helpers/isolated-env.js';
 import { createLocalRepo } from '../helpers/test-repo.js';
 
@@ -36,8 +36,8 @@ MockProvider.prototype.setup = function(config) {
 };
 `);
   const scenario = join(isolated.taktDir, 'images.json');
-  writeFileSync(scenario, JSON.stringify(Array.from({ length: 2 }, () => ({ persona: 'manager', content: '',
-    structured_output: { message: 'Image request completed.', summary: null } }))));
+  writeFileSync(scenario, JSON.stringify(['Image request completed.', 'Text request completed.'].map((message) => ({ persona: 'manager', content: '',
+    structured_output: { message, summary: null } }))));
   let session: TaktPtySession | undefined;
   try {
     session = startTaktPty({ args: ['manager'], cwd: repository.path, injectProvider: false,
@@ -65,12 +65,10 @@ MockProvider.prototype.setup = function(config) {
     await session.waitForScreen('paste failure without payload in the draft', (screen) => screen.includes('The image could not be pasted.') && screen.includes('本文'));
     expect((await session.visibleScreen()).join('\n')).not.toContain('1337;File');
     session.write('\r');
-    await session.waitForScreen('text-only draft submitted after image failure', (screen) => screen.includes('Discuss your goal'));
-    await vi.waitFor(() => {
-      const turns = readFileSync(observed, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
-      expect(turns).toHaveLength(2);
-      expect(turns[1]).toEqual({ text: '本文', images: [] });
-    });
+    await session.waitForScreen('text-only draft submitted after image failure', (screen) => screen.includes('Text request completed.') && screen.includes('Discuss your goal'));
+    const turns = readFileSync(observed, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+    expect(turns).toHaveLength(2);
+    expect(turns[1]).toEqual({ text: '本文', images: [] });
     session.write('\x03'); expect(await session.waitForExit()).toBe(0);
     expect((await images.read()).images).toEqual(saved);
     expect(readFileSync(images.path(saved[0]!.fileName))).toEqual(png);
