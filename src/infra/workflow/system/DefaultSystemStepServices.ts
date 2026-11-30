@@ -1,7 +1,5 @@
 import { TaskRunner } from '../../task/index.js';
 import { resolveCommandInput } from './system-command-input.js';
-import { getGitProvider } from '../../git/index.js';
-import type { PrStatus } from '../../../core/workflow/system/pr-execution-context.js';
 import { commitAndPushEffect } from './system-pr-code-effects.js';
 import type {
   WorkflowEffect,
@@ -28,8 +26,8 @@ import {
 import { enqueueTaskEffect } from './system-enqueue-effect.js';
 import { resolveConflictsWithAiEffect, syncWithRootEffect } from './system-sync-effects.js';
 import { resolveIssueListInput, resolveIssueSelectionInput } from './system-issue-input-resolver.js';
-import { resolvePrListInput, resolvePrSelectionInput } from './system-pr-input-resolver.js';
-import { prCiStatusOptions, resolvePrCiFailure, rerunCiEffect } from './system-pr-ci.js';
+import { resolvePrListInput, resolvePrSelectionInput, resolvePrStatusInput } from './system-pr-input-resolver.js';
+import { resolvePrCiFailure, rerunCiEffect } from './system-pr-ci.js';
 
 function listQueueTasks(projectCwd: string) {
   return new TaskRunner(projectCwd).listAllTaskItems();
@@ -82,26 +80,6 @@ function resolveTaskQueueInput(
   return buildTaskQueueContext(tasks.filter((task) => task.runSlug !== runSlug));
 }
 
-function preparedPrStatus(
-  status: PrStatus,
-  preparedHeadSha: string | undefined,
-  state: WorkflowState | undefined,
-) {
-  const preparedWithoutSync = (preparedHeadSha !== undefined || state?.stepIterations.has('wait_prepared_ci') === true)
-    && state?.effectResults.has('sync') !== true;
-  return {
-    preparedWithoutSync,
-    preparedHeadMatches: status.headSha === preparedHeadSha,
-    preparedMergeStatePending: preparedWithoutSync
-      && (status.mergeable === 'UNKNOWN' || status.mergeStateStatus === 'UNKNOWN'),
-    preparedNeedsSync: preparedWithoutSync && (status.mergeable === 'CONFLICTING'
-      || status.mergeStateStatus === 'DIRTY' || status.mergeStateStatus === 'BEHIND'),
-    preparedMergeable: status.mergeable === 'MERGEABLE' && !status.merged
-      && ['CLEAN', 'HAS_HOOKS', 'UNSTABLE'].includes(status.mergeStateStatus)
-      && ['', 'APPROVED'].includes(status.reviewDecision),
-  };
-}
-
 function resolveInput(
   options: SystemStepServicesOptions,
   input: WorkflowSystemInput,
@@ -113,19 +91,9 @@ function resolveInput(
     case 'command':
       if (state === undefined) throw new Error('Command system input requires workflow state');
       return resolveCommandInput(input, options, state);
-    case 'pr_status': {
-      const context = options.prExecutionContext;
-      if (!context) throw new Error('pr_status requires PR execution context');
-      const provider = options.gitProvider ?? getGitProvider();
-      if (!provider.fetchPrStatus) throw new Error('PR status is not supported by this Git provider');
-      const status = provider.fetchPrStatus(context.prNumber, options.projectCwd,
-        prCiStatusOptions(input, state, resolutionContext?.prStatusFetchOptions ?? { signal: options.abortSignal }));
-      return status.then((value) => ({ ...value,
-        ...preparedPrStatus(value, context.preparedHeadSha, state),
-        rerunHeadChanged: value.ci.rerunHeadChange !== undefined,
-        rerunHeadChangeReason: value.ci.rerunHeadChange?.reason ?? '',
-      }));
-    }
+    case 'pr_status':
+      return resolvePrStatusInput(options, input, state,
+        resolutionContext?.prStatusFetchOptions ?? { signal: options.abortSignal });
     case 'pr_ci_failure':
       return resolvePrCiFailure(options, input, state,
         resolutionContext?.prStatusFetchOptions ?? { signal: options.abortSignal });

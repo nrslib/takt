@@ -1572,9 +1572,11 @@ describe('workflow results across resume', () => {
       steps: [{ name: 'review', instruction: 'Review', rules: [{ condition: 'when(true)', next: 'COMPLETE' }] }],
     }, project);
     let number = 100;
-    const resolveSystemInput = vi.fn(() => ({
+    const resolveSystemInput = vi.fn<SystemStepServices['resolveSystemInput']>((input) => ({
       number, headSha: 'reviewed-head', ci: { passed: true, finished: true },
       mergeable: 'MERGEABLE', reviewDecision: 'APPROVED', rerunHeadChanged: false,
+      ...(input.type === 'pr_status' && input.recheck_caccia_from !== undefined
+        ? { hasLateCodeRabbitReviewThreads: false } : {}),
     }));
     const executeEffect = vi.fn<SystemStepServices['executeEffect']>(async (effect) => ({
       success: true,

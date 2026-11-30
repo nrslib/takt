@@ -48,6 +48,7 @@ steps:
       - type: pr_status
         source: current_pr
         as: status
+        recheck_caccia_from: caccia
     wait:
       until: 'when(context.wait_ci.status.ci.finished == true && context.wait_ci.status.headSha == effect.caccia.caccia.headSha)'
       on_timeout: timeout
@@ -56,6 +57,8 @@ steps:
         next: ci_failed
       - condition: when(context.wait_ci.status.mergeable != "MERGEABLE")
         next: unmergeable
+      - condition: when(context.wait_ci.status.hasLateCodeRabbitReviewThreads == true)
+        next: caccia
       - condition: when(true)
         next: judge
   - name: judge

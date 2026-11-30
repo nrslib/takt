@@ -225,6 +225,33 @@ describe('WorkflowConfigRawSchema', () => {
     expect(result.max_steps).toBe(10);
   });
 
+  describe('recheck_caccia_from', () => {
+    const statusStep = {
+      name: 'wait_ci', mode: 'system',
+      system_inputs: [{ type: 'pr_status', source: 'current_pr', as: 'status', recheck_caccia_from: 'review_threads' }],
+      rules: [{ condition: 'when(true)', next: 'COMPLETE' }],
+    };
+
+    it.each([
+      { label: 'missing step', steps: [statusStep] },
+      { label: 'step with another effect', steps: [statusStep, {
+        name: 'review_threads', mode: 'system', effects: [{ type: 'comment_pr', pr: 123, body: 'Done' }],
+        rules: [{ condition: 'when(true)', next: 'wait_ci' }],
+      }] },
+    ])('rejects a reference to a $label during loading', ({ steps }) => {
+      expect(() => normalizeWorkflowConfig({ name: 'review', initial_step: steps.at(-1)?.name, steps }, process.cwd()))
+        .toThrow(/recheck_caccia_from.*review_threads/s);
+    });
+
+    it('accepts a Caccia step declared later in the list', () => {
+      const workflow = normalizeWorkflowConfig({ name: 'review', initial_step: 'review_threads', steps: [statusStep, {
+        name: 'review_threads', mode: 'system', effects: [{ type: 'caccia', pr: 123 }],
+        rules: [{ condition: 'when(true)', next: 'wait_ci' }],
+      }] }, process.cwd());
+      expect(workflow.steps[0]?.systemInputs?.[0]).toMatchObject({ recheck_caccia_from: 'review_threads' });
+    });
+  });
+
   it.each([
     {
       label: 'agent step',

@@ -53,6 +53,7 @@ export const SystemInputRawSchema = z.discriminatedUnion('type', [
     type: z.literal('pr_status'),
     source: z.literal('current_pr'),
     rerun_from: TemplateReferenceSchema.optional(),
+    recheck_caccia_from: z.string().min(1).optional(),
   }),
   SystemInputBindingSchema.extend({
     type: z.literal('pr_ci_failure'),

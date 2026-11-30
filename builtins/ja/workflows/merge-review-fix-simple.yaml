@@ -118,6 +118,7 @@ steps:
         source: current_pr
         as: status
         rerun_from: "{effect:rerun_ci.rerun_ci.rerun}"
+        recheck_caccia_from: caccia
     wait:
       until: 'when(context.wait_ci.status.rerunHeadChanged == true || context.wait_ci.status.preparedWithoutSync == true && context.wait_ci.status.headSha != effect.caccia.caccia.headSha || context.wait_ci.status.preparedNeedsSync == true || context.wait_ci.status.ci.finished == true && context.wait_ci.status.headSha == effect.caccia.caccia.headSha && context.wait_ci.status.preparedMergeStatePending == false)'
       on_timeout: timeout
@@ -132,6 +133,8 @@ steps:
         next: sync
       - condition: when(context.wait_ci.status.mergeable == "CONFLICTING" && effect.sync.sync_with_root.resyncCount < effect.sync.sync_with_root.resyncLimit)
         next: sync
+      - condition: when(context.wait_ci.status.hasLateCodeRabbitReviewThreads == true)
+        next: caccia
       - condition: when(context.wait_ci.status.mergeable != "MERGEABLE" && context.wait_ci.status.mergeable != "BEHIND")
         next: unmergeable
       - condition: when(context.wait_ci.status.reviewDecision == "CHANGES_REQUESTED")
