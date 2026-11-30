@@ -231,6 +231,7 @@ export const WorkflowEffectRawSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('merge_pr'),
     pr: EffectReferenceScalarSchema,
+    head_sha: TemplateReferenceSchema.optional(),
   }).strict(),
   z.object({
     type: z.literal('close_pr'),

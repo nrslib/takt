@@ -9,6 +9,15 @@ import {
 } from './mapper.js';
 import { TaskStore } from './store.js';
 
+export interface PreparedPrHead {
+  readonly goalId: string;
+  readonly prNumber: number;
+  readonly prUrl: string;
+  readonly headBranch: string;
+  readonly baseBranch: string;
+  readonly headSha: string;
+}
+
 export class TaskQueryService {
   constructor(
     private readonly projectDir: string,
@@ -53,6 +62,15 @@ export class TaskQueryService {
   listTaskStateItems(): TaskState[] {
     const state = this.store.read();
     return state.tasks.map((task) => toTaskState(this.tasksFile, task));
+  }
+
+  hasPreparedPrHead(target: PreparedPrHead): boolean {
+    return this.store.read().tasks.some((task) => task.status === 'completed'
+      && task.merge_task === true && task.merge_until === 'prepare'
+      && task.goal_id === target.goalId && task.pr_number === target.prNumber && task.pr_url === target.prUrl
+      && task.branch === target.headBranch && task.base_branch === target.baseBranch
+      && task.completion?.success === true && task.completion.mergeOutcome === 'prepared'
+      && task.completion.preparedPrHeadSha === target.headSha);
   }
 
   listFailedTasks(): TaskListItem[] {

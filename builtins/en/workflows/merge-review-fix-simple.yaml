@@ -11,8 +11,39 @@ steps:
         source: current_pr
         as: pr
     rules:
+      - condition: when(context.identify.pr.preparedHeadMatches == true)
+        next: wait_prepared_ci
       - condition: when(true)
         next: sync
+  - name: wait_prepared_ci
+    description: Wait for CI on the prepared head and check whether the PR still needs synchronization.
+    mode: system
+    system_inputs:
+      - type: pr_status
+        source: current_pr
+        as: status
+    wait:
+      until: 'when(context.wait_prepared_ci.status.preparedHeadMatches == false || context.wait_prepared_ci.status.preparedNeedsSync == true || context.wait_prepared_ci.status.ci.finished == true && context.wait_prepared_ci.status.preparedMergeStatePending == false)'
+      on_timeout: timeout
+    rules:
+      - condition: when(context.wait_prepared_ci.status.preparedHeadMatches == false)
+        next: prepared_head_changed
+      - condition: when(context.wait_prepared_ci.status.preparedNeedsSync == true)
+        next: sync
+      - condition: when(context.wait_prepared_ci.status.reviewDecision == "CHANGES_REQUESTED")
+        next: changes_requested
+      - condition: when(true)
+        next: caccia
+  - name: prepared_head_changed
+    description: Stop when the PR head changes after preparation.
+    mode: system
+    effects:
+      - type: comment_pr
+        pr: "{context:identify.pr.number}"
+        body: "TAKT merge stopped: PR head changed after preparation. Prepare the new head again."
+    rules:
+      - condition: when(true)
+        next: ABORT
   - name: sync
     description: Merge base branch changes into the target PR and check the synchronization result.
     mode: system
@@ -89,29 +120,58 @@ steps:
         rerun_from: "{effect:rerun_ci.rerun_ci.rerun}"
         recheck_caccia_from: caccia
     wait:
-      until: 'when(context.wait_ci.status.rerunHeadChanged == true || context.wait_ci.status.ci.finished == true && context.wait_ci.status.headSha == effect.caccia.caccia.headSha)'
+      until: 'when(context.wait_ci.status.rerunHeadChanged == true || context.wait_ci.status.preparedWithoutSync == true && context.wait_ci.status.headSha != effect.caccia.caccia.headSha || context.wait_ci.status.preparedNeedsSync == true || context.wait_ci.status.ci.finished == true && context.wait_ci.status.headSha == effect.caccia.caccia.headSha && context.wait_ci.status.preparedMergeStatePending == false)'
       on_timeout: timeout
     rules:
+      - condition: when(context.wait_ci.status.preparedWithoutSync == true && context.wait_ci.status.headSha != effect.caccia.caccia.headSha)
+        next: prepared_head_changed
       - condition: when(context.wait_ci.status.rerunHeadChanged == true)
         next: collect_ci_failure
-      - condition: when(context.wait_ci.status.ci.passed == false)
+      - condition: when(context.wait_ci.status.preparedNeedsSync == true)
+        next: sync
+      - condition: when(context.wait_ci.status.ci.finished == true && context.wait_ci.status.ci.passed == false)
         next: collect_ci_failure
       - condition: when(context.wait_ci.status.mergeable == "CONFLICTING" && effect.sync.sync_with_root.resyncCount < effect.sync.sync_with_root.resyncLimit)
         next: sync
+      - condition: when(context.wait_ci.status.hasLateCodeRabbitReviewThreads == true)
+        next: caccia
       - condition: when(context.wait_ci.status.mergeable != "MERGEABLE" && context.wait_ci.status.mergeable != "BEHIND")
         next: unmergeable
       - condition: when(context.wait_ci.status.reviewDecision == "CHANGES_REQUESTED")
         next: changes_requested
-      - condition: when(context.wait_ci.status.hasLateCodeRabbitReviewThreads == true)
-        next: caccia
+      - condition: when(context.wait_ci.status.preparedWithoutSync == true && context.wait_ci.status.preparedMergeable == false)
+        next: prepared_blocked
+      - condition: when(context.wait_ci.status.preparedWithoutSync == true && effect.caccia.caccia.outcome == "skipped" && effect.caccia.caccia.skipReason != "no_review_threads" && effect.caccia.caccia.skipReason != "config_disabled" && effect.caccia.caccia.skipReason != "github_unavailable")
+        next: prepared_caccia_unavailable
       - condition: when(true)
         next: merge
+  - name: prepared_blocked
+    description: Report that GitHub is blocking the prepared PR.
+    mode: system
+    effects:
+      - type: comment_pr
+        pr: "{context:identify.pr.number}"
+        body: "TAKT merge stopped: GitHub merge state is {context:wait_ci.status.mergeStateStatus} and review decision is {context:wait_ci.status.reviewDecision}."
+    rules:
+      - condition: when(true)
+        next: ABORT
+  - name: prepared_caccia_unavailable
+    description: Report that Caccia could not resolve new review threads.
+    mode: system
+    effects:
+      - type: comment_pr
+        pr: "{context:identify.pr.number}"
+        body: "TAKT merge stopped: Caccia could not resolve new review threads. {effect:caccia.caccia.reason}"
+    rules:
+      - condition: when(true)
+        next: ABORT
   - name: merge
     description: Merge the target PR and check whether it succeeded.
     mode: system
     effects:
       - type: merge_pr
         pr: "{context:identify.pr.number}"
+        head_sha: "{context:wait_ci.status.headSha}"
     rules:
       - condition: when(effect.merge.merge_pr.success == true)
         next: merged

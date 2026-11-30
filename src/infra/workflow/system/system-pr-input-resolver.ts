@@ -24,6 +24,26 @@ import {
   selectNextCandidate,
 } from './system-selection-helpers.js';
 
+function preparedPrStatus(
+  status: PrStatus,
+  preparedHeadSha: string | undefined,
+  state: WorkflowState | undefined,
+) {
+  const preparedWithoutSync = (preparedHeadSha !== undefined || state?.stepIterations.has('wait_prepared_ci') === true)
+    && state?.effectResults.has('sync') !== true;
+  return {
+    preparedWithoutSync,
+    preparedHeadMatches: status.headSha === preparedHeadSha,
+    preparedMergeStatePending: preparedWithoutSync
+      && (status.mergeable === 'UNKNOWN' || status.mergeStateStatus === 'UNKNOWN'),
+    preparedNeedsSync: preparedWithoutSync && (status.mergeable === 'CONFLICTING'
+      || status.mergeStateStatus === 'DIRTY' || status.mergeStateStatus === 'BEHIND'),
+    preparedMergeable: status.mergeable === 'MERGEABLE' && !status.merged
+      && ['CLEAN', 'HAS_HOOKS', 'UNSTABLE'].includes(status.mergeStateStatus)
+      && ['', 'APPROVED'].includes(status.reviewDecision),
+  };
+}
+
 function shouldRecheckCaccia(status: PrStatus, state: WorkflowState | undefined, cacciaStepName: string): boolean {
   if (!status.ci.finished || !status.ci.passed || status.ci.rerunHeadChange !== undefined) return false;
   if ((status.mergeable !== 'MERGEABLE' && status.mergeable !== 'BEHIND')
@@ -51,8 +71,10 @@ export function resolvePrStatusInput(
   return fetchStatus(statusOptions).then(async (value) => {
     const cacciaStep = input.recheck_caccia_from;
     let status = value;
+    let prepared = preparedPrStatus(status, context.preparedHeadSha, state);
     let hasLateCodeRabbitReviewThreads = false;
-    if (cacciaStep !== undefined && shouldRecheckCaccia(value, state, cacciaStep)) {
+    if (cacciaStep !== undefined && !prepared.preparedNeedsSync && !prepared.preparedMergeStatePending
+      && shouldRecheckCaccia(status, state, cacciaStep)) {
       const target = context.prUrl === undefined ? undefined : parseGitHubPullRequestTarget(context.prUrl);
       const deadlineAt = Date.now() + (fetchOptions.timeoutMs ?? PR_STATUS_TIMEOUT_MS);
       try {
@@ -65,11 +87,12 @@ export function resolvePrStatusInput(
         const timeoutMs = deadlineAt - Date.now();
         if (timeoutMs <= 0) throw new PrStatusTimeoutError();
         status = await fetchStatus({ ...statusOptions, timeoutMs });
+        prepared = preparedPrStatus(status, context.preparedHeadSha, state);
         // The status endpoint may still report the old head after the thread endpoint sees the new one.
         if (status.headSha === value.headSha) throw new PrStatusTimeoutError();
       }
     }
-    return { ...status, rerunHeadChanged: status.ci.rerunHeadChange !== undefined,
+    return { ...status, ...prepared, rerunHeadChanged: status.ci.rerunHeadChange !== undefined,
       rerunHeadChangeReason: status.ci.rerunHeadChange?.reason ?? '',
       ...(cacciaStep === undefined ? {} : { hasLateCodeRabbitReviewThreads }) };
   });

@@ -731,6 +731,8 @@ TAKT 不展开 command 占位符，也不追加参数。`TAKT_PREVIOUS_RESPONSE_
         next: resolve_conflicts
 ```
 
+`merge_pr` 的 `head_sha` 可引用已验证提交的 SHA。PR 克隆的 HEAD 与该 SHA 一致后，TAKT 会向 GitHub 请求合并同一个 SHA。
+
 System step 可与 agent step 的 `structured_output` 配合：agent step 使用 `structured_output: { schema_ref: <name> }`，引用顶层 `schemas:` map；验证后的字段可用于 `when(structured.<step>.<field> ...)` 和 `{structured:step.field}`。`structured_output` 不属于 system step。
 
 ## Output Contract（Report 文件）
