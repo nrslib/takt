@@ -9,12 +9,12 @@ export interface ManagerWorkflow {
 
 const defaultWorkflows = {
   ja: [
-    { default: '普通の機能追加や不具合の修正。計画からレビューまで一通り行う' },
-    { simple: '1〜2 ファイルで済む小さな修正。軽い流れで進める' },
+    { default: '複数の責務や利用経路にまたがり、複数の観点からのレビューや裁定が必要な開発。' },
+    { simple: '影響範囲が限られ、対象を絞ったテストと一人のレビュアーで確認できる機能追加や修正。' },
   ],
   en: [
-    { default: 'Regular features and bug fixes, covering planning through review.' },
-    { simple: 'Small changes in one or two files, using a lightweight workflow.' },
+    { default: 'Development across responsibilities or user flows that needs multiple review perspectives or adjudication.' },
+    { simple: 'Features and fixes with bounded impact that focused tests and one reviewer can cover.' },
   ],
 } satisfies Record<'ja' | 'en', ManagerWorkflowsConfig>;
 
