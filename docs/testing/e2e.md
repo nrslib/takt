@@ -123,7 +123,8 @@ GitHub Actions の CI（`ci.yml`）が実行する E2E は `test:e2e:mock` の�
     - 作成したIssue番号を控える。
     - `takt --pipeline --branch <unique-test-branch> --issue <issue-number> --workflow e2e/fixtures/workflows/simple.yaml --auto-pr --repo <owner>/<repo>` を実行する。
     - 出力に `Issue #` / `completed` / `PR created` が含まれることを確認する。
-    - `gh pr list --head <unique-test-branch> --repo <owner>/<repo>` で、そのテストのPRにIssueタイトルがあることを確認する。後片付けも同じ固有ブランチとPRだけを対象にする。
+    - `gh pr list --head <unique-test-branch> --repo <owner>/<repo>` で、そのテストのPRにIssueタイトルがあることを確認する。
+    - 後片付けでは `gh issue close <issue-number> --repo <owner>/<repo>` で、控えておいた番号のIssueを閉じる。同じテストで作った固有ブランチとPRも片付ける。
 - Direct task execution（`e2e/specs/direct-task.e2e.ts`）
   - 目的: `--task` の直接実行がプロンプトなしで完了することを確認。
   - LLM: 呼び出さない（mock providerと固定scenarioを使用。runtime設定の由来を検証するケースだけはCLI provider overrideを注入しない）
