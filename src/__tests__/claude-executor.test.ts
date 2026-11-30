@@ -55,6 +55,7 @@ vi.mock('../shared/utils/index.js', async (importOriginal) => {
 });
 
 import { QueryExecutor } from '../infra/claude/executor.js';
+import * as managedLoader from '../infra/managed-providers/loader.js';
 import { buildSdkOptions } from '../infra/claude/options-builder.js';
 import { getActiveQueryCount } from '../infra/claude/query-manager.js';
 import { sdkMessageToStreamEvent } from '../infra/claude/stream-converter.js';
@@ -1680,5 +1681,36 @@ describe('sdkMessageToStreamEvent', () => {
         isUsingOverage: false,
       },
     });
+  });
+});
+
+describe('QueryExecutor CLI path from the managed SDK', () => {
+  beforeEach(() => { vi.clearAllMocks(); });
+
+  // Runs one query while the loader reports a verified managed CLI, and returns the CLI the SDK was given.
+  async function cliGivenToTheQuery(configured?: string): Promise<string | undefined> {
+    const loaded = await managedLoader.loadManagedSdk('claude-sdk');
+    const load = vi.spyOn(managedLoader, 'loadManagedSdk')
+      .mockResolvedValue({ ...loaded, cliPath: '/managed/claude' } as typeof loaded);
+    queryMock.mockReturnValueOnce(createMockQuery([{ type: 'result', subtype: 'success', result: 'done' }]));
+    try {
+      const result = await new QueryExecutor().execute('run', {
+        cwd: '/tmp/project', pathToClaudeCodeExecutable: configured,
+      });
+      expect(result).toMatchObject({ success: true, content: 'done' });
+      expect(load).toHaveBeenCalledExactlyOnceWith('claude-sdk');
+    } finally {
+      load.mockRestore();
+    }
+    expect(queryMock).toHaveBeenCalledOnce();
+    return (queryMock.mock.calls[0]![0] as { options: Options }).options.pathToClaudeCodeExecutable;
+  }
+
+  it('passes the integrity-checked CLI path to the SDK query when claude_cli_path is not set', async () => {
+    expect(await cliGivenToTheQuery()).toBe('/managed/claude');
+  });
+
+  it('keeps the configured claude_cli_path over the managed CLI path', async () => {
+    expect(await cliGivenToTheQuery('/configured/claude')).toBe('/configured/claude');
   });
 });

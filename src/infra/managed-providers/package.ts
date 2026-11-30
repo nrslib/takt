@@ -18,6 +18,8 @@ export interface ManagedProviderInstallation {
   state: 'missing' | 'stale' | 'ready';
   directory?: string;
   cause?: unknown;
+  entries?: string[];
+  cliPath?: string;
 }
 export interface ManagedInstallOptions { force?: boolean; signal?: AbortSignal; npmPath?: string; npmTimeoutMs?: number }
 const READY_FILE = '.ready.json';
@@ -87,31 +89,51 @@ export async function managedModulePath(directory: string, name: string, exportN
   return ownedPath(directory, resolve(dirname(manifestPath), entry));
 }
 
-async function installationFiles(provider: SdkProvider, directory: string, assets: Assets): Promise<Record<string, string>> {
+export function claudeNativeExecutable(platform: NodeJS.Platform, arch: string, glibcVersionRuntime: string | undefined): string {
+  const suffix = platform === 'linux' && !glibcVersionRuntime ? '-musl' : '';
+  const name = `@anthropic-ai/claude-agent-sdk-${platform}-${arch}${suffix}`;
+  return `${name}/${platform === 'win32' ? 'claude.exe' : 'claude'}`;
+}
+
+export async function importManagedModules(provider: SdkProvider, entries: string[]): Promise<Record<string, unknown>[]> {
+  const modules: Record<string, unknown>[] = [];
+  const definitions = MANAGED_MODULES[provider];
+  for (let i = 0; i < entries.length; i += 1) {
+    const sdk = await import(pathToFileURL(entries[i]!).href) as Record<string, unknown>;
+    const definition = definitions[i];
+    if (definition) {
+      for (const name of definition.required) {
+        if (typeof sdk[name] !== 'function' && typeof sdk[name] !== 'object') throw new Error(`Managed SDK export is missing: ${name}`);
+      }
+    }
+    modules.push(sdk);
+  }
+  return modules;
+}
+
+async function installationFiles(provider: SdkProvider, directory: string, assets: Assets): Promise<{ files: Record<string, string>; entries: string[]; cliPath?: string }> {
   const files: Record<string, string> = Object.create(null) as Record<string, string>;
-  // ownedPath returns real paths, so key them against the real directory.
   const realDirectory = await realpath(directory);
-  const add = async (path: string): Promise<void> => {
+  const add = async (path: string): Promise<string> => {
     const owned = await ownedPath(directory, path);
     files[relative(realDirectory, owned)] = await hashFile(owned);
+    return owned;
   };
   for (const [name, version] of Object.entries(assets.manifest.dependencies)) {
     const manifestPath = join(directory, 'node_modules', name, 'package.json');
     await add(manifestPath);
     if ((JSON.parse(await readFile(manifestPath, 'utf8')) as { version: string }).version !== version) throw new Error(`Managed package version mismatch: ${name}`);
   }
+  const entries: string[] = [];
   for (const module of MANAGED_MODULES[provider]) {
     const entry = await managedModulePath(directory, module.name, module.export);
-    await add(entry);
-    const sdk = await import(pathToFileURL(entry).href) as Record<string, unknown>;
-    for (const name of module.required) {
-      if (typeof sdk[name] !== 'function' && typeof sdk[name] !== 'object') throw new Error(`Managed SDK export is missing: ${name}`);
-    }
+    entries.push(await add(entry));
   }
+  let cliPath: string | undefined;
   if (provider === 'claude-sdk') {
-    const suffix = process.platform === 'linux' && !(process.report?.getReport() as { header?: { glibcVersionRuntime?: string } }).header?.glibcVersionRuntime ? '-musl' : '';
-    const name = `@anthropic-ai/claude-agent-sdk-${process.platform}-${process.arch}${suffix}`;
-    await add(join(directory, 'node_modules', name, process.platform === 'win32' ? 'claude.exe' : 'claude'));
+    const glibcVersionRuntime = (process.report?.getReport() as { header?: { glibcVersionRuntime?: string } } | undefined)?.header?.glibcVersionRuntime;
+    const native = claudeNativeExecutable(process.platform, process.arch, glibcVersionRuntime);
+    cliPath = await add(join(directory, 'node_modules', ...native.split('/')));
   } else if (provider === 'codex') {
     const sdkRequire = createRequire(join(directory, 'node_modules', '@openai/codex-sdk', 'package.json'));
     const cliManifest = await ownedPath(directory, sdkRequire.resolve('@openai/codex/package.json'));
@@ -126,14 +148,15 @@ async function installationFiles(provider: SdkProvider, directory: string, asset
     await add(join(nativeRoot, 'codex-package.json'));
     await add(join(nativeRoot, 'bin', process.platform === 'win32' ? 'codex.exe' : 'codex'));
   }
-  return files;
+  return { files, entries, cliPath };
 }
 
-async function verify(provider: SdkProvider, directory: string, assets: Assets): Promise<void> {
+async function verify(provider: SdkProvider, directory: string, assets: Assets): Promise<{ entries: string[]; cliPath?: string }> {
   const marker = JSON.parse(await readFile(join(directory, READY_FILE), 'utf8')) as ReadyRecord;
   if (marker.manifestSha256 !== hash(assets.manifestBytes) || marker.lockSha256 !== hash(assets.lockBytes)) throw new Error('Managed generation integrity check failed.');
-  const files = await installationFiles(provider, directory, assets);
+  const { files, entries, cliPath } = await installationFiles(provider, directory, assets);
   if (JSON.stringify(files) !== JSON.stringify(marker.files)) throw new Error('Managed SDK integrity check failed.');
+  return { entries, cliPath };
 }
 
 async function isCurrentGeneration(root: string, directory: string): Promise<boolean | undefined> {
@@ -163,9 +186,9 @@ export async function inspectManagedProvider(provider: SdkProvider): Promise<Man
     const directory = await resolveManagedGeneration(root, { platform: process.platform });
     if (directory === undefined) return { state: 'missing' };
     const installed = await readAssets(directory);
-    await verify(provider, directory, installed);
+    const verified = await verify(provider, directory, installed);
     const bundled = await readAssets(bundledDirectory(provider));
-    return { state: hash(installed.manifestBytes) === hash(bundled.manifestBytes) && hash(installed.lockBytes) === hash(bundled.lockBytes) ? 'ready' : 'stale', directory };
+    return { state: hash(installed.manifestBytes) === hash(bundled.manifestBytes) && hash(installed.lockBytes) === hash(bundled.lockBytes) ? 'ready' : 'stale', directory, entries: verified.entries, cliPath: verified.cliPath };
   } catch (cause) { return { state: 'missing', cause }; }
 }
 
@@ -178,7 +201,21 @@ export async function installManagedSdk(provider: SdkProvider, options: ManagedI
   await runPrivateFileExclusiveAsync(join(root, 'install.lock'), async () => {
     options.signal?.throwIfAborted();
     await recoverManagedPublication(root, { platform: process.platform });
-    if (!options.force && (await inspectManagedProvider(provider)).state === 'ready') return;
+    if (!options.force) {
+      const inspected = await inspectManagedProvider(provider);
+      if (inspected.state === 'ready') {
+        if (!inspected.entries) {
+          // No verified paths: reinstall.
+        } else {
+          try {
+            await importManagedModules(provider, inspected.entries);
+            return;
+          } catch {
+            // Load failed although files passed: reinstall.
+          }
+        }
+      }
+    }
     const stage = await mkdtemp(join(root, '.sdk-stage-'));
     const directory = join(root, `sdk-${randomUUID()}`);
     let published = false;
@@ -194,9 +231,10 @@ export async function installManagedSdk(provider: SdkProvider, options: ManagedI
       const { code } = await managedProcess.wait();
       if (code !== 0) throw new Error(`Managed npm ci failed with status ${String(code)}.`);
       controller.signal.throwIfAborted();
-      const marker: ReadyRecord = { manifestSha256: hash(assets.manifestBytes), lockSha256: hash(assets.lockBytes), files: await installationFiles(provider, stage, assets) };
+      const marker: ReadyRecord = { manifestSha256: hash(assets.manifestBytes), lockSha256: hash(assets.lockBytes), files: (await installationFiles(provider, stage, assets)).files };
       await writeFile(join(stage, READY_FILE), JSON.stringify(marker), { mode: 0o600 });
-      await verify(provider, stage, assets);
+      const verifiedStage = await verify(provider, stage, assets);
+      await importManagedModules(provider, verifiedStage.entries);
       controller.signal.throwIfAborted();
       await rename(stage, directory);
       await publishManagedGeneration(root, directory, { platform: process.platform, signal: controller.signal });

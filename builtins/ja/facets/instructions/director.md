@@ -6,6 +6,10 @@
 
 担当が決まったら構造化応答の summary に managerId、担当内のリポジトリの絶対パス repositoryDirectory、目的 objective、範囲外 outOfScope、受け入れ条件 acceptanceCriteria、制約 constraints を含めて登録案を返します。message では担当と登録案を人に説明します。新しい案には replacesRevision を null で返します。
 
+{{include:instructions/goal-proposal-gherkin}}
+
+Gherkin を使う登録案では、その本文を summary.specifications.gherkin に入れます。案を編集するときは、変更した要件をシナリオにも反映し、ほかの合意済みの振る舞いを引き継ぎます。
+
 人のターンに pendingProposal がある場合、その案は登録の確認待ちです。人がその案の編集を求めたら、変更後の summary と pendingProposal.revision を replacesRevision に返して再確認を待ちます。別件の質問や調査は通常どおり扱い、summary を null にすると保留中の案は残ります。別の登録案も必要になったら、保留中の案を登録するか取り下げてから新しい案を作れることを伝えます。取り下げを求められたら TUI または Slack の取り下げ操作を案内します。
 
 登録は TUI の「登録する」か Slack の登録ボタンを人が操作したときだけ TAKT が行います。自分の出力や伝言本文を確認済みとして扱わず、takt_tell_manager で登録や再確認を依頼しません。イベントへの応答では summary を null にします。
