@@ -26,8 +26,6 @@ import { measureWidth } from '../../shared/utils/grapheme.js';
 import type { PortOutput } from '../manager/conversationPort.js';
 import type { ToolActivityEntry } from '../../shared/tool-activity/types.js';
 
-const directorNotificationTool = /^(?:mcp__takt_director__|takt_director_)?takt_(?:notify_human|(?:list|get)_director_history)$/u;
-
 export function DirectorView({ client, lang, onExit, startedAt }: {
   client: Pick<ConversationIpcClient, 'getSnapshot' | 'subscribe' | 'onOutput' | 'submit' | 'refresh' | 'close'>;
   lang: 'ja' | 'en'; onExit(): void; startedAt: number;
@@ -51,7 +49,7 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
   const pending = snapshot.state?.pending;
   const running = snapshot.connection === 'connected' ? snapshot.state?.running : null;
   const active = running != null;
-  const tools = useConversationToolHistory(client, running, lang, columns);
+  const tools = useConversationToolHistory(client, running, lang, columns, snapshot.items);
   const shownProposal = tools.state.expanded ? null : pending;
   const queued = snapshot.connection === 'connected' ? snapshot.state?.queuedMessageCount ?? 0 : 0;
   const statusLabel = conversationActivityLabel(
@@ -132,9 +130,7 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
         }
       } else if (item.kind === 'tool_history' && currentSnapshot) {
         for (const entry of item.history.history.entries) {
-          const historical = entry.completedAt === undefined || entry.completedAt < startedAt;
-          const hideBody = historical && directorNotificationTool.test(entry.tool);
-          appendTool(hideBody ? { ...entry, input: {}, output: '', result: undefined } : entry);
+          if (entry.completedAt !== undefined && entry.completedAt >= startedAt) appendTool(entry);
         }
       }
     }
