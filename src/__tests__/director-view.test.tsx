@@ -492,3 +492,34 @@ it('keeps the acceptance visible and appends a later manager result once in the 
   expect(client.commands()).toEqual([]);
   app.unmount();
 });
+
+it('only shows the history tool name and status unless a manager result is inspected', async () => {
+  const client = new ManagerClientDouble();
+  const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit: vi.fn() }));
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('director.placeholder', 'en')));
+  const operationId = randomUUID();
+  const generation = 1;
+  const context = { operationId, generation, callId: 'result' };
+  const tool = 'mcp__takt_director__takt_get_director_history';
+  const body = 'Manager report available on inspection';
+  const entry: ToolActivityEntry = {
+    context, toolId: 'history', key: 'history', tool, status: 'running', association: 'matched',
+    input: {}, output: '', transcriptSummaryOnly: true,
+  };
+  const state = { ...client.getSnapshot().state!, running: { operationId, generation, kind: 'turn' } };
+  client.output({ kind: 'running', state });
+  client.output({ kind: 'tool_started', entry });
+  client.output({ kind: 'tool_output', key: entry.key, text: body, tail: '' });
+  await vi.waitFor(() => expect(app.lastFrame()).toMatch(/◆ .*takt_get_director_history.*…/u));
+  expect(app.frames.join('\n')).not.toContain(body);
+  const completed: ToolActivityEntry = { ...entry, status: 'success', completedAt: Date.now(), result: body };
+  client.output({ kind: 'tool_completed', entry: completed });
+  client.output({ kind: 'pending', state: { ...state, running: null } });
+  client.output({ kind: 'result', operationId, result: { kind: 'notice', message: '' } });
+  client.change({ items: [{ kind: 'tool_history', history: { operationId, generation, finished: true, history: { entries: [completed] } } }] });
+  await vi.waitFor(() => expect(app.lastFrame()).toMatch(/◆ .*takt_get_director_history.*✓/u));
+  expect(app.frames.join('\n')).not.toContain(body);
+  app.stdin.write('\x0f');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(body));
+  app.unmount();
+});

@@ -18,6 +18,7 @@ import { answerDirectorGoalQuestion, assertDirectorGoalTarget, escalateDirectorG
 import { jsonResult, pagedResult } from '../mcp/response.js';
 import { listDirectorManagers, resolveDirectorManager } from './managers.js';
 import { resolveDirectorNotificationSubject } from './notificationTarget.js';
+import { githubLookupInput, readUnassignedGitHubItem } from './githubLookup.js';
 import { DirectorHistory, getDirectorHistorySchema, listDirectorHistorySchema } from './history.js';
 import { DirectorMessageOriginSchema, type DirectorMessageOrigin } from '../../infra/conversations/schema.js';
 
@@ -25,7 +26,7 @@ export const DIRECTOR_MCP_SERVER_NAME = 'takt_director';
 export const DIRECTOR_TOOL_NAMES = [
   'takt_add_manager', 'takt_fire_manager',
   'takt_list_managers', 'takt_list_goals', 'takt_get_goal', 'takt_list_manager_inquiries', 'takt_tell_manager', 'takt_notify_human',
-  'takt_list_director_history', 'takt_get_director_history',
+  'takt_list_director_history', 'takt_get_director_history', 'takt_get_github_item',
   'takt_list_goal_questions', 'takt_get_goal_question', 'takt_answer_goal_question', 'takt_set_goal_question_route', 'takt_escalate_goal_question',
 ] as const;
 export const DIRECTOR_TOOL_ALLOWLIST = DIRECTOR_TOOL_NAMES.map((name) => `mcp__${DIRECTOR_MCP_SERVER_NAME}__${name}`);
@@ -118,20 +119,24 @@ export function createDirectorMcpServer(configDirectory: string, actions: Direct
     return pagedResult('inquiries', result.inquiries.slice(offset, offset + (value.limit ?? 50)), result.inquiries.length, offset,
       result.errors.length > 0, { errors: result.errors.map(({ repositoryDirectory, goalId }) => ({ repositoryDirectory, goalId })) });
   }));
-  server.registerTool('takt_tell_manager', { description: 'Save a message for a manager through daemon IPC and return accepted with operationId and managerId immediately. Saved messages are processed in order. Replies, failures, and interruptions appear later as director notifications with the same operationId. Acceptance does not mean a requested merge succeeded. Never automatically resend an accepted message.',
+  server.registerTool('takt_tell_manager', { description: 'Save a message for a manager through daemon IPC and return accepted with operationId and managerId immediately. Saved messages are processed in order. Replies, failures, and interruptions are saved and delivered to the director as events with the same operationId and managerId. The director decides what to notify the human. Acceptance does not mean a requested merge succeeded. Never automatically resend an accepted message.',
     inputSchema: z.object({ managerId, text: z.string().min(1), origin: DirectorMessageOriginSchema.describe('Use director for your own request. Use human only to relay an instruction received from a person; put that instruction in text and keep your own requests separate.') }).strict() }, guarded(async (value: { managerId: string; text: string; origin: DirectorMessageOrigin }) => {
     await resolveDirectorManager(configDirectory, value.managerId);
     signal.throwIfAborted();
     return jsonResult(await actions.tellManager(value.managerId, value.text, value.origin));
   }));
   server.registerTool('takt_list_director_history', {
-    description: 'List previous requests sent to managers by this director, in acceptance order, or saved director notifications in newest-first order, ordered by ID when saved at the same time. Set managerResultsOnly for manager result notifications. Read the full result with takt_get_director_history using kind notification and the notification id. managerResultOperationId is for correlation and can refer to a turn without a delegation record. Use offset, limit and nextOffset to page through every entry. Previews can be incomplete. Use takt_get_director_history with a delegation operationId or notification id for full text. These are historical records; check current goal and question state separately.',
+    description: 'List previous requests sent to managers by this director, in acceptance order unless order is newest_first, or saved director notifications in newest-first order, ordered by ID when saved at the same time. Set managerResultsOnly for notices about manager results. Use delegations to find manager results whether or not any notice exists. Read the full result with takt_get_director_history using kind notification and the notification id. managerResultOperationId is for correlation and can refer to a turn without a delegation record. Use offset, limit and nextOffset to page through every entry. Previews can be incomplete. Use takt_get_director_history with a delegation operationId or notification id for full text. These are historical records; check current goal and question state separately.',
     inputSchema: listDirectorHistorySchema,
   }, guarded((input: z.infer<typeof listDirectorHistorySchema>, active) => history.list(input, active)));
   server.registerTool('takt_get_director_history', {
-    description: 'Read a saved director record by ID. For a delegation use its operationId as id and field request (default) or reply. reply has a null page when no result text has been saved. For a notification use its id and read any saved goal or question target. Follow page.nextOffset to retrieve complete UTF-8 text. A watch_observation target describes the event that triggered the turn. It may only be a candidate for the notification target. Historical bodies and observed question IDs describe the past.',
+    description: 'Read a saved director record by ID. For a delegation use its operationId as id and field request (default) or reply. Read reply for the saved result even when the result event has not been processed. reply has a null page when no result text has been saved. Its notificationId identifies a human-facing notice if one has been recorded. For a notification use its id and read any saved goal or question target. Follow page.nextOffset to retrieve complete UTF-8 text. A watch_observation target describes the event that triggered the turn. It may only be a candidate for the notification target. Historical bodies and observed question IDs describe the past.',
     inputSchema: getDirectorHistorySchema,
   }, guarded((input: z.infer<typeof getDirectorHistorySchema>, active) => history.get(input, active)));
+  server.registerTool('takt_get_github_item', {
+    description: 'Read details for one GitHub.com Issue or pull request, or review and CI status for one pull request. If the repository has an assigned manager, returns assigned and its manager IDs. Use takt_tell_manager for an assigned repository. This tool performs no GitHub writes and does not create a manager.',
+    inputSchema: githubLookupInput,
+  }, guarded(async (input: z.infer<typeof githubLookupInput>, active) => jsonResult(await readUnassignedGitHubItem(configDirectory, input, active))));
   server.registerTool('takt_notify_human', { description: 'Save a director notification and show it in the director conversation. New notifications from this turn are grouped into one post when director Slack is configured.',
     inputSchema: z.object({ message: z.string().min(1), target: DirectorNotificationTargetSchema.optional() }).strict() },
   guarded(async (value: { message: string; target?: z.infer<typeof DirectorNotificationTargetSchema> }) => {

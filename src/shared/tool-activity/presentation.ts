@@ -129,6 +129,7 @@ export function projectToolActivity(
     input: input.text + (input.truncated ? INPUT_TRUNCATION_MARKER : ''), status: entry.status,
     startedAt: entry.startedAt, completedAt: entry.completedAt,
     startSequence: entry.startSequence, completionSequence: entry.completionSequence,
+    ...(entry.transcriptSummaryOnly ? { transcriptSummaryOnly: true } : {}),
     durationMs: entry.startedAt === undefined || entry.completedAt === undefined
       ? undefined : Math.max(0, entry.completedAt - entry.startedAt),
     result: textPage(text, 0,

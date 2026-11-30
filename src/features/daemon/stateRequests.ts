@@ -7,6 +7,7 @@ import type { DaemonWaitCommands } from './waitCommands.js';
 import type { DaemonIngress, DaemonStateOwner } from '../../core/daemon/ports.js';
 import type { DaemonStateReply } from '../../core/daemon/processProtocol.js';
 import { conversationId } from '../../infra/conversations/identity.js';
+import { managerResultNotificationId } from '../../infra/daemon/notifications.js';
 import { DaemonPersistedFiles } from '../../infra/daemon/persistedFiles.js';
 import { DaemonConversations } from './conversationState.js';
 import { inquiryAnswerEvent } from './inquiryAnswerEvent.js';
@@ -30,7 +31,7 @@ export function createDaemonStateRequests(options: {
     return result;
   };
   const forbidden = (): DaemonStateReply => ({ kind: 'error', code: 'forbidden', message: 'Conversation is outside the current assignment' });
-  return { async handle(turn, request, signal) {
+  return { async handle(turn, request, signal, managerResult) {
     signal.throwIfAborted();
     if (request.kind === 'save_conversation') return conversations.store.save(turn, request.change, signal);
     const source = await conversations.store.read(turn.conversationId);
@@ -83,8 +84,13 @@ export function createDaemonStateRequests(options: {
     }
     if (source?.state.assignment.kind !== 'daemon' || turn.conversationId !== conversationId({ kind: 'daemon' })) return forbidden();
     if (request.kind === 'notify_director') {
-      await conversations.notification(turn.conversationId, { id: request.notificationId, message: request.message, subject: request.subject, turnOperationId: turn.operationId }, signal);
-      return { kind: 'notification_saved', notificationId: request.notificationId };
+      const notificationId = managerResult === undefined ? request.notificationId : managerResultNotificationId(managerResult.operationId);
+      // Reprocessing a result turn can find a notice already saved by an earlier attempt.
+      const subject = managerResult === undefined || request.subject === undefined ? request.subject
+        : { ...request.subject, key: notificationId };
+      await conversations.notification(turn.conversationId, { id: notificationId, message: request.message,
+        subject, turnOperationId: turn.operationId }, signal, managerResult === undefined ? undefined : 'keep');
+      return { kind: 'notification_saved', notificationId };
     }
     return ordered(async (): Promise<DaemonStateReply> => {
       signal.throwIfAborted();

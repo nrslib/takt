@@ -56,7 +56,7 @@ export class DaemonNotifications {
     this.directory = join(directory, 'director-notifications');
   }
 
-  async save(input: z.infer<typeof notification>, signal: AbortSignal): Promise<boolean> {
+  async save(input: z.infer<typeof notification>, signal: AbortSignal, duplicate?: 'keep'): Promise<boolean> {
     const value = notification.parse(input);
     return this.lock.exclusive(join(this.directory, '.lock'), async () => {
       signal.throwIfAborted();
@@ -65,7 +65,7 @@ export class DaemonNotifications {
       const serialized = JSON.stringify(value);
       const previous = await this.readNotice(value.id);
       if (previous !== undefined) {
-        if (JSON.stringify(previous.value) === serialized) return false;
+        if (duplicate === 'keep' || JSON.stringify(previous.value) === serialized) return false;
         throw new Error('Notification ID reused with different content');
       }
       if (value.subject !== undefined) {

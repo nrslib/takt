@@ -210,7 +210,7 @@ Manager advances goals within its assigned repository or workspace: it submits t
 
 `takt_tell_manager` sends director_message to the dispatcher even during a manager turn and returns an operation ID and manager after durable admission. Director messages enter the other-event queue, behind waiting human input. They use the same manager conversation; replies, failures, and interruptions arrive later with the same operation ID.
 
-Replies, failures, and interruptions are saved with the same operation ID and shown later in the director TUI. If saving the message fails, the tool returns a failure without accepting it. An accepted message remains saved after a lost connection, and director does not automatically resend it.
+Replies, failures, and interruptions are delivered to director as durable events with the same operation ID and manager ID. Director reads the saved result and decides which outcomes or decisions to notify the human about. If a human asks first, director can already read the saved result. After pressing Esc to interrupt the director turn that reads a result, the human can ask for it again using the same operation ID. If saving the message fails, the tool returns a failure without accepting it. An accepted message remains saved after a lost connection, and director does not automatically resend it.
 
 After a daemon restart, messages that have not started run even without a client connection. Director messages interrupted by daemon shutdown, or found still `running` at startup, are redelivered in their original acceptance order. Explicitly interrupted messages are not redelivered.
 
