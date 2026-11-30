@@ -183,7 +183,9 @@ function resolveMachineCheckEntry(
 ): { entry: MachineCheckEntry | undefined; qualityGateRetry: boolean } {
   const retryEntry = deps.getMachineCheckRetryEntry();
   deps.setMachineCheckRetryEntry(undefined);
-  if (retryEntry !== undefined) return { entry: retryEntry, qualityGateRetry: true };
+  if (retryEntry !== undefined) {
+    return { entry: { ...retryEntry, continued: true }, qualityGateRetry: true };
+  }
   const tracker = deps.machineCheckAttempts;
   if (tracker === undefined) return { entry: undefined, qualityGateRetry: false };
   return {
@@ -200,6 +202,22 @@ function hasPendingParallelMachineCheckFailure(response: AgentResponse): boolean
   return response.parallelBeforeReportGateFailures?.some((failure) => (
     failure.beforeReportGateFailed === true && failure.machineCheckEvidence !== undefined
   )) === true;
+}
+
+function retainMachineCheckEntryForContinuation(
+  deps: WorkflowRunLoopDeps,
+  entry: MachineCheckEntry | undefined,
+  qualityGateRetry: boolean,
+  response: AgentResponse,
+): void {
+  if (entry === undefined) return;
+  if (
+    qualityGateRetry
+    || hasPendingParallelMachineCheckFailure(response)
+    || deps.machineCheckAttempts?.hasStartedCheck(entry) === true
+  ) {
+    deps.setMachineCheckRetryEntry(entry);
+  }
 }
 
 async function runWithStepDeadline<T>(
@@ -898,7 +916,6 @@ async function runWorkflowToCompletionCore(deps: WorkflowRunLoopDeps): Promise<W
     }
 
     const step = deps.getStep(deps.state.currentStep);
-    const { entry: machineCheckEntry, qualityGateRetry } = resolveMachineCheckEntry(deps, step);
     const consumesIterationBudget = getWorkflowStepKind(step) !== 'workflow_call';
     const maxSteps = deps.getMaxSteps();
     if (
@@ -926,6 +943,7 @@ async function runWorkflowToCompletionCore(deps: WorkflowRunLoopDeps): Promise<W
       break;
     }
 
+    const { entry: machineCheckEntry, qualityGateRetry } = resolveMachineCheckEntry(deps, step);
     const userInputRuntimeAbort = validateUserInputRuntime(deps, step);
     if (userInputRuntimeAbort) {
       abort = userInputRuntimeAbort;
@@ -1146,9 +1164,7 @@ async function runWorkflowToCompletionCore(deps: WorkflowRunLoopDeps): Promise<W
           abort = fallbackResult.abort;
           break;
         }
-        if (qualityGateRetry || hasPendingParallelMachineCheckFailure(response)) {
-          deps.setMachineCheckRetryEntry(machineCheckEntry);
-        }
+        retainMachineCheckEntryForContinuation(deps, machineCheckEntry, qualityGateRetry, response);
         continue;
       }
 
@@ -1167,6 +1183,7 @@ async function runWorkflowToCompletionCore(deps: WorkflowRunLoopDeps): Promise<W
         deps.emit('step:blocked', step, response);
         const result = await handleBlocked(step, response, deps.options);
         if (result.kind === 'continued') {
+          retainMachineCheckEntryForContinuation(deps, machineCheckEntry, qualityGateRetry, response);
           deps.addUserInput(result.userInput);
           deps.emit('step:user_input', step, result.userInput);
           continue;
@@ -1209,6 +1226,7 @@ async function runWorkflowToCompletionCore(deps: WorkflowRunLoopDeps): Promise<W
           abort = abortWorkflow(deps, 'user_input_cancelled', 'User input cancelled');
           break;
         }
+        retainMachineCheckEntryForContinuation(deps, machineCheckEntry, qualityGateRetry, response);
         deps.addUserInput(userInput);
         deps.emit('step:user_input', step, userInput);
         deps.state.currentStep = step.name;
@@ -1512,9 +1530,7 @@ async function runSingleWorkflowIterationCore(deps: WorkflowRunLoopDeps): Promis
       consumedStepIterations,
     );
     if (fallbackResult.queued) {
-      if (qualityGateRetry || hasPendingParallelMachineCheckFailure(response)) {
-        deps.setMachineCheckRetryEntry(machineCheckEntry);
-      }
+      retainMachineCheckEntryForContinuation(deps, machineCheckEntry, qualityGateRetry, response);
       return { response, nextStep: step.name, isComplete: false, loopDetected: loopCheck.isLoop };
     }
     return {
@@ -1574,6 +1590,7 @@ async function runSingleWorkflowIterationCore(deps: WorkflowRunLoopDeps): Promis
       const abort = abortWorkflow(deps, 'user_input_cancelled', 'User input cancelled');
       return { response, nextStep: ABORT_STEP, isComplete: true, loopDetected: loopCheck.isLoop, abort };
     }
+    retainMachineCheckEntryForContinuation(deps, machineCheckEntry, qualityGateRetry, response);
     deps.addUserInput(userInput);
     deps.emit('step:user_input', step, userInput);
     deps.state.currentStep = step.name;

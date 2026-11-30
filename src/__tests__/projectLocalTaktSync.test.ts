@@ -457,6 +457,20 @@ describe('syncProjectLocalTaktForRetry', () => {
     expect(readFileSync(join(worktreePath, '.takt', 'checks', 'custom', 'check.yaml'), 'utf-8')).toBe('name: custom/check\n');
   });
 
+  it('should sync machine check assets below a checks quality-gates/logs path', () => {
+    const projectDir = createTempDir('takt-sync-project-');
+    const worktreePath = createTempDir('takt-sync-worktree-');
+    const scriptDir = join(projectDir, '.takt', 'checks', 'quality-gates', 'logs');
+    mkdirSync(scriptDir, { recursive: true });
+    writeFileSync(join(scriptDir, 'check.sh'), '#!/usr/bin/env bash\nexit 0\n', 'utf-8');
+
+    syncProjectLocalTaktForRetry(projectDir, worktreePath);
+
+    expect(readFileSync(join(worktreePath, '.takt', 'checks', 'quality-gates', 'logs', 'check.sh'), 'utf-8')).toBe(
+      '#!/usr/bin/env bash\nexit 0\n',
+    );
+  });
+
   it('should not sync generated quality gate logs into retry worktrees', () => {
     const projectDir = createTempDir('takt-sync-project-');
     const worktreePath = createTempDir('takt-sync-worktree-');

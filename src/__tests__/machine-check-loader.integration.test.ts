@@ -1,6 +1,6 @@
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { GlobalConfig } from '../core/models/config-types.js';
 import type { ResolvedMachineCheck } from '../core/models/index.js';
@@ -180,18 +180,67 @@ steps:
 
     expect(evaluateMachineCheckApplicability(
       { projectFiles: { any: ['package.json', 'tsconfig.json'] } },
-      { repositoryRoot: root, changedFiles: [] },
+      { repositoryRoot: root, changedFiles: [], projectRoot: root, commandCwd: root },
     )).toEqual({ status: 'APPLICABLE' });
     expect(evaluateMachineCheckApplicability(
       { projectFiles: { any: ['tsconfig.json'] } },
-      { repositoryRoot: root, changedFiles: [] },
+      { repositoryRoot: root, changedFiles: [], projectRoot: root, commandCwd: root },
     )).toMatchObject({ status: 'NOT_APPLICABLE' });
+  });
+
+  it('allows a normal system executable outside ProjectRoot in tools.all', () => {
+    const root = createProject();
+    const originalPath = process.env.PATH;
+    process.env.PATH = dirname(process.execPath);
+
+    try {
+      expect(evaluateMachineCheckApplicability(
+        { tools: { all: [basename(process.execPath)] } },
+        { repositoryRoot: root, changedFiles: [], projectRoot: root, commandCwd: root },
+      )).toEqual({ status: 'APPLICABLE' });
+    } finally {
+      if (originalPath === undefined) delete process.env.PATH;
+      else process.env.PATH = originalPath;
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')('stops project_files.any traversal as soon as a match is found', () => {
+    const root = createProject();
+    writeFileSync(join(root, 'package.json'), '{}\n');
+    const unreadable = join(root, 'unreadable');
+    mkdirSync(unreadable);
+    chmodSync(unreadable, 0o000);
+
+    try {
+      expect(evaluateMachineCheckApplicability(
+        { projectFiles: { any: ['package.json'] } },
+        { repositoryRoot: root, changedFiles: [], projectRoot: root, commandCwd: root },
+      )).toEqual({ status: 'APPLICABLE' });
+    } finally {
+      chmodSync(unreadable, 0o700);
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')('does not report NOT_APPLICABLE when an unreadable directory can contain a match', () => {
+    const root = createProject();
+    const unreadable = join(root, 'unreadable');
+    mkdirSync(unreadable);
+    chmodSync(unreadable, 0o000);
+
+    try {
+      expect(() => evaluateMachineCheckApplicability(
+        { projectFiles: { any: ['tsconfig.json'] } },
+        { repositoryRoot: root, changedFiles: [], projectRoot: root, commandCwd: root },
+      )).toThrow();
+    } finally {
+      chmodSync(unreadable, 0o700);
+    }
   });
 
   it('ignores current and previous run artifacts in project_files.any without excluding other .takt files', async () => {
     const root = createProject();
     const applicability = { projectFiles: { any: ['.takt/runs/**/input.json', '.takt/checks/input.json'] } };
-    const input = { repositoryRoot: root, changedFiles: [] };
+    const input = { repositoryRoot: root, changedFiles: [], projectRoot: root, commandCwd: root };
     expect(evaluateMachineCheckApplicability(applicability, input)).toMatchObject({ status: 'NOT_APPLICABLE' });
 
     const previousInput = join(root, '.takt', 'runs', 'previous', 'machine-checks', 'input.json');
@@ -289,6 +338,21 @@ steps:
       expect(summary.attempts[0]).not.toHaveProperty('input');
       expect(summary.attempts[0]).toMatchObject({ status: 'ERROR', error: 'scope unavailable' });
     }
+  });
+
+  it.skipIf(process.platform === 'win32')('rejects a project .takt ancestor symlink before reading external definitions', () => {
+    const root = createProject();
+    const external = createProject();
+    writeDefinition(external, 'custom/external');
+    rmSync(join(root, '.takt'), { recursive: true });
+    symlinkSync(join(external, '.takt'), join(root, '.takt'), 'dir');
+
+    expect(() => new MachineCheckRegistry({
+      projectRoot: root,
+      builtinChecksDir: join(external, 'no-builtins'),
+      globalChecksDir: join(external, 'no-global'),
+      customCommandsAllowed: true,
+    })).toThrow('Machine check directory must be a real directory');
   });
 
   it('loads global definitions from the configured global checks directory', () => {

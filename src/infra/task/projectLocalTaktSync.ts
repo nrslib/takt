@@ -131,7 +131,9 @@ function syncDirectory(sourceDir: string, targetDir: string, targetRoot: string)
 }
 
 function shouldSkipTaktSyncEntry(sourceDir: string, entry: string): boolean {
-  return path.basename(sourceDir) === 'quality-gates' && QUALITY_GATES_GENERATED_DIRS.has(entry);
+  return path.basename(path.dirname(sourceDir)) === '.takt'
+    && path.basename(sourceDir) === 'quality-gates'
+    && QUALITY_GATES_GENERATED_DIRS.has(entry);
 }
 
 function ensureWorktreeTaktGitignoreFile(targetTaktDir: string): void {

@@ -43,7 +43,7 @@ const ExecutorSchema = z.discriminatedUnion('type', [
     type: z.literal('command'),
     command: z.string().trim().min(1),
     cwd: z.string().trim().min(1).optional(),
-    timeout_ms: z.number().int().positive().safe().optional(),
+    timeout_ms: z.number().int().positive().max(2_147_483_647).safe().optional(),
   }).strict(),
 ]);
 

@@ -2405,6 +2405,7 @@ describe('WorkflowRunLoop step deadline', () => {
     vi.useFakeTimers();
     const tmpDir = mkdtempSync(join(tmpdir(), 'takt-parallel-deadline-'));
     const longProviderTimeout = THREE_HOURS;
+    const buildAgentOptions = vi.spyOn(OptionsBuilder.prototype, 'buildAgentOptions');
     let providerSignal: AbortSignal | undefined;
     let resolvedProvider: string | undefined;
     let resolvedModel: string | undefined;
@@ -2475,6 +2476,8 @@ describe('WorkflowRunLoop step deadline', () => {
       expect(resolvedProviderOptions).toEqual({
         opencode: { guards: { callTimeoutMs: longProviderTimeout } },
       });
+      expect(buildAgentOptions).toHaveBeenCalledOnce();
+      expect(providerSignal).toBe(buildAgentOptions.mock.results[0]?.value.abortSignal);
 
       await vi.advanceTimersByTimeAsync(60 * MINUTE);
       expect(providerSignal?.aborted).toBe(false);
@@ -2485,6 +2488,7 @@ describe('WorkflowRunLoop step deadline', () => {
       expect(providerSignal?.aborted).toBe(true);
       expect(vi.getTimerCount()).toBe(0);
     } finally {
+      buildAgentOptions.mockRestore();
       engine.removeAllListeners();
       rmSync(tmpDir, { recursive: true, force: true });
     }

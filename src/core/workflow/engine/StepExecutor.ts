@@ -357,6 +357,7 @@ export class StepExecutor {
     readonly originalInstruction: string;
     readonly getReviewRequirementsInstruction: () => string;
     readonly initialResponse: AgentResponse;
+    readonly signal: AbortSignal | undefined;
     readonly executeRetry: (
       instruction: string,
       sessionId: string | undefined,
@@ -468,7 +469,7 @@ export class StepExecutor {
                 language: this.deps.getLanguage(),
                 workflowMeta,
                 executionPhase: 3,
-                abortSignal: this.resolveAbortSignal(),
+                abortSignal: input.signal,
                 childProcessEnv: judgeOptions.childProcessEnv,
                 failureDir: judgeOptions.failureDir,
                 ...(judgeOptions.openCodeExternalDirectories === undefined
@@ -530,7 +531,7 @@ export class StepExecutor {
           throw error;
         }
       },
-      isAbort: (error) => isAbortError(error) || this.resolveAbortSignal()?.aborted === true,
+      isAbort: (error) => isAbortError(error) || input.signal?.aborted === true,
     });
     return {
       response: result.response,
@@ -1626,6 +1627,7 @@ export class StepExecutor {
       this.deps.getCurrentWorkflowStack?.() ?? [],
     );
     const reviewScope = this.deps.getReviewScope();
+    const policyMachineCheckIds = step.policyContents?.flatMap((policy) => policy.machineCheckIds ?? []);
     const instruction = new InstructionBuilder(step, {
       task,
       goalSpecificationPaths: this.deps.goalSpecificationPaths,
@@ -1653,12 +1655,12 @@ export class StepExecutor {
       machineCheckEvidence: this.deps.machineCheckEvidence,
       machineCheckEntrySequence: machineCheckEntry?.entrySequence,
       policyContents: policySnapshot
-        ? policySnapshot.content.map((content, index) => ({
+        ? policySnapshot.content.map((content) => ({
           content,
           sourcePath: policySnapshot.sourcePath,
-          ...(step.policyContents?.[index]?.machineCheckIds === undefined
+          ...(policyMachineCheckIds === undefined || policyMachineCheckIds.length === 0
             ? {}
-            : { machineCheckIds: step.policyContents[index]!.machineCheckIds }),
+            : { machineCheckIds: policyMachineCheckIds }),
         }))
         : step.policyContents,
       policySourcePath: policySnapshot?.sourcePath,
@@ -2404,6 +2406,7 @@ export class StepExecutor {
           instructionWithoutLiveIntervention, undefined,
         ),
         initialResponse: response,
+        signal: this.resolveAbortSignal(),
         executeRetry: async (retryInstruction, retrySessionId) => {
           phase1RecoveryInstruction = composeRecoveryInstruction(phase1RecoveryInstruction, retryInstruction);
           const retryRecoveryInstruction = this.appendLiveInterventionInstruction(phase1RecoveryInstruction, undefined);

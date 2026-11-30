@@ -6,10 +6,13 @@ import type {
   ResolvedMachineCheck,
 } from '../../models/machine-check-types.js';
 import type { TaskReviewScope } from '../review-scope.js';
+import { resolveGateCwd } from '../quality-gates/commandGateCwd.js';
 import type { MachineCheckAttemptTracker, MachineCheckEntry } from './attempts.js';
 import { evaluateMachineCheckApplicability, type MachineCheckApplicabilityResult } from './applicability.js';
 import { runCommandMachineCheck, type MachineCheckExecutionResult } from './command.js';
 import {
+  MachineCheckAttemptReservationConflictError,
+  reserveMachineCheckAttempt,
   sanitizeMachineCheckEvidence,
   writeMachineCheckEvidence,
   writeMachineCheckInput,
@@ -118,29 +121,75 @@ export async function runMachineChecks(options: RunMachineChecksOptions): Promis
   const evidenceItems: MachineCheckEvidence[] = [];
   for (const check of options.machineChecks) {
     options.signal?.throwIfAborted();
-    const { attempt, artifactSequence, entrySequence } = options.attempts.nextAttempt(options.entry, check.uses);
+    const retainedEvidence = options.evidenceHistory.find((evidence) => (
+      evidence.entrySequence === options.entry.entrySequence
+      && evidence.uses === check.uses
+      && evidence.continuedAfterExhaustion
+    ));
+    if (retainedEvidence !== undefined) {
+      evidenceItems.push(retainedEvidence);
+      continue;
+    }
+    const allocatedAttempt = options.attempts.nextAttempt(options.entry, check.uses);
+    const { attempt, entrySequence } = allocatedAttempt;
+    let artifactSequence = allocatedAttempt.artifactSequence;
     const startedAt = new Date().toISOString();
     let execution: MachineCheckExecutionResult;
     let references: MachineCheckArtifactReferences | undefined;
+    let inputPath: string | undefined;
     try {
-      const scope = options.getReviewScope();
-      if (scope.kind !== 'collected') {
-        execution = unavailableScopeResult('task_diff review scope is unavailable because the execution directory is not a Git repository', options.projectRoot);
-      } else {
+      for (;;) {
+        try {
+          references = reserveMachineCheckAttempt({
+            runRoot: options.runRoot,
+            projectRoot: options.projectRoot,
+            stepName: options.entry.stepName,
+            uses: check.uses,
+            artifactSequence,
+            entrySequence,
+          });
+        } catch (error) {
+          if (!(error instanceof MachineCheckAttemptReservationConflictError)) throw error;
+          artifactSequence = options.attempts.nextArtifactSequence(options.entry, check.uses);
+          continue;
+        }
+        options.signal?.throwIfAborted();
+        const scope = options.getReviewScope();
+        options.signal?.throwIfAborted();
+        if (scope.kind !== 'collected') {
+          execution = unavailableScopeResult('task_diff review scope is unavailable because the execution directory is not a Git repository', options.projectRoot);
+          break;
+        }
         const applicability = evaluateMachineCheckApplicability(check.definition.applicability, {
           repositoryRoot: scope.repositoryRoot,
           changedFiles: scope.paths,
           excludedProjectFileRoots: [dirname(options.runRoot)],
-        });
-        references = writeMachineCheckInput({
-          runRoot: options.runRoot,
           projectRoot: options.projectRoot,
-          stepName: options.entry.stepName,
-          uses: check.uses,
-          artifactSequence,
-          repositoryRoot: scope.repositoryRoot,
-          changedFiles: scope.paths,
+          commandCwd: resolveGateCwd(
+            options.projectRoot,
+            check.definition.executor.type === 'command' ? check.definition.executor.cwd : undefined,
+          ),
         });
+        try {
+          options.signal?.throwIfAborted();
+          writeMachineCheckInput({
+            runRoot: options.runRoot,
+            projectRoot: options.projectRoot,
+            stepName: options.entry.stepName,
+            uses: check.uses,
+            artifactSequence,
+            entrySequence,
+            repositoryRoot: scope.repositoryRoot,
+            changedFiles: scope.paths,
+          });
+          inputPath = references.inputPath;
+        } catch (error) {
+          if (!(error instanceof MachineCheckAttemptReservationConflictError)) throw error;
+          references = undefined;
+          artifactSequence = options.attempts.nextArtifactSequence(options.entry, check.uses);
+          continue;
+        }
+        options.signal?.throwIfAborted();
         execution = await executeMachineCheck(
           check,
           scope.repositoryRoot,
@@ -149,11 +198,13 @@ export async function runMachineChecks(options: RunMachineChecksOptions): Promis
           applicability,
           options,
         );
+        break;
       }
     } catch (error) {
       options.signal?.throwIfAborted();
       execution = unavailableScopeResult(error instanceof Error ? error.message : String(error), options.projectRoot);
     }
+    options.signal?.throwIfAborted();
     const exhausted = check.enforcement === 'required' && execution.status === 'FAIL' && attempt >= check.maxAttempts;
     let evidence = sanitizeMachineCheckEvidence({
       uses: check.uses,
@@ -172,9 +223,10 @@ export async function runMachineChecks(options: RunMachineChecksOptions): Promis
       findings: execution.findings.map((finding): MachineCheckFinding => ({ ...finding })),
       ...(execution.reason === undefined ? {} : { reason: execution.reason }),
       ...(execution.exitCode === undefined ? {} : { exitCode: execution.exitCode }),
-      ...(references === undefined ? {} : { inputPath: references.inputPath }),
+      ...(inputPath === undefined ? {} : { inputPath }),
     });
     try {
+      options.signal?.throwIfAborted();
       evidence = writeMachineCheckEvidence({
         runRoot: options.runRoot,
         projectRoot: options.projectRoot,
@@ -186,6 +238,7 @@ export async function runMachineChecks(options: RunMachineChecksOptions): Promis
         history: options.evidenceHistory,
       });
     } catch (error) {
+      options.signal?.throwIfAborted();
       evidence = {
         ...evidence,
         status: 'ERROR',
@@ -197,9 +250,6 @@ export async function runMachineChecks(options: RunMachineChecksOptions): Promis
       options.evidenceHistory.push(evidence);
     }
 
-    if (evidence.status !== 'FAIL' || evidence.enforcement === 'advisory' || evidence.continuedAfterExhaustion) {
-      options.attempts.complete(options.entry, check.uses);
-    }
     if (evidence.enforcement === 'advisory') {
       evidenceItems.push(evidence);
       continue;

@@ -891,7 +891,9 @@ export class OptionsBuilder {
     iteration?: number,
     runtime?: RuntimeStepResolution,
     onProviderAttempt?: ReportPhaseRunnerContext['onProviderAttempt'],
+    abortSignal?: AbortSignal,
   ): ReportPhaseRunnerContext & StatusJudgmentPhaseContext {
+    const phaseAbortSignal = abortSignal ?? this.resolveAbortSignal();
     const stepProvider = this.resolveStepProviderModel(step, runtime);
     const mcpServers = this.resolveMcpServersForStep(step, stepProvider.provider);
     const mcpServerIdentity = this.resolveMcpServerIdentityForEffectiveServers(mcpServers);
@@ -921,7 +923,7 @@ export class OptionsBuilder {
       ),
       getCurrentWorkflowStack: this.getCurrentWorkflowStack,
       childProcessEnv: this.engineOptions.childProcessEnv,
-      abortSignal: this.resolveAbortSignal(),
+      abortSignal: phaseAbortSignal,
       ...(this.getFailureDir === undefined ? {} : { failureDir: this.getFailureDir() }),
       mcpServers,
       mcpAssignment: this.engineOptions.mcpAssignment,
@@ -949,10 +951,18 @@ export class OptionsBuilder {
           mcpServerIdentity: this.resolveMcpServerIdentityForEffectiveServers(mcpServers),
         });
       },
-      buildResumeOptions: (step, sessionId, overrides) => this.buildResumeOptions(step, sessionId, overrides, runtime),
-      buildNewSessionReportOptions: (step, overrides) => this.buildNewSessionReportOptions(step, overrides, runtime),
-      buildFallbackReportOptions: (step, failedPrimaryOptions, overrides) =>
-        this.buildFallbackReportOptions(step, failedPrimaryOptions, overrides),
+      buildResumeOptions: (step, sessionId, overrides) => ({
+        ...this.buildResumeOptions(step, sessionId, overrides, runtime),
+        abortSignal: phaseAbortSignal,
+      }),
+      buildNewSessionReportOptions: (step, overrides) => ({
+        ...this.buildNewSessionReportOptions(step, overrides, runtime),
+        abortSignal: phaseAbortSignal,
+      }),
+      buildFallbackReportOptions: (step, failedPrimaryOptions, overrides) => {
+        const options = this.buildFallbackReportOptions(step, failedPrimaryOptions, overrides);
+        return options === undefined ? undefined : { ...options, abortSignal: phaseAbortSignal };
+      },
       resolveReportFallbackProviderModel: () => this.engineOptions.reportFallbackProvider,
       updatePersonaSession,
       onPhaseStart,

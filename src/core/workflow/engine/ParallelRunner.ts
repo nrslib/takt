@@ -515,6 +515,7 @@ export class ParallelRunner {
       throw new LiveInterventionParallelRestartRequested(parentOccurrence);
     };
     const restartIfLiveInterventionPending = (parentOccurrence?: number): void => {
+      throwIfAbortRequested();
       if (hasPendingOutsideDelivery(liveIntervention, liveDelivery)) {
         requestRestart(parentOccurrence);
       }
@@ -543,7 +544,23 @@ export class ParallelRunner {
         if (deadline !== undefined) executionDeadlineContext?.finish(key);
       }
     }
-    this.resolveAbortSignal()?.throwIfAborted();
+    const machineCheckAbortController = subSteps.some((subStep) => (
+      isWorkflowCallStep(subStep) || (subStep.machineChecks?.length ?? 0) > 0
+    ))
+      ? new AbortController()
+      : undefined;
+    const throwIfAbortRequested = (): void => {
+      this.resolveAbortSignal()?.throwIfAborted();
+      machineCheckAbortController?.signal.throwIfAborted();
+    };
+    const resolveSubStepAbortSignal = (): AbortSignal | undefined => {
+      const workflowAbortSignal = this.resolveAbortSignal();
+      if (machineCheckAbortController === undefined) return workflowAbortSignal;
+      return workflowAbortSignal === undefined
+        ? machineCheckAbortController.signal
+        : AbortSignal.any([workflowAbortSignal, machineCheckAbortController.signal]);
+    };
+    throwIfAbortRequested();
     log.debug('Running parallel step', {
       step: step.name,
       subSteps: subSteps.map(s => s.name),
@@ -734,6 +751,7 @@ export class ParallelRunner {
         let reportExecution: string | undefined;
         let completed = false;
         try {
+          throwIfAbortRequested();
           reportExecution = this.deps.beginReportExecution?.(subStep, step.name);
           restartIfLiveInterventionPending();
           const startedAt = Date.now();
@@ -741,6 +759,7 @@ export class ParallelRunner {
           const result = await runWithSubStepDeadline(
             subStep,
             async () => {
+          const abortSignal = resolveSubStepAbortSignal();
           if (isWorkflowCallStep(subStep)) {
             if (workflowCallResumeStack === undefined) {
               throw new Error(
@@ -764,6 +783,7 @@ export class ParallelRunner {
               startedAt,
               workflowCallResumeStack,
               scopedWorkflowCallLiveIntervention,
+              abortSignal,
             );
           }
           if (!isAgentParallelSubStep(subStep)) {
@@ -792,7 +812,7 @@ export class ParallelRunner {
             : this.deps.machineCheckAttempts?.beginParallelSubStep(
                 machineCheckParentEntry,
                 subStep.name,
-                gateFailure !== undefined,
+                gateFailure !== undefined || machineCheckParentEntry.continued,
               );
           const subInstruction = this.deps.stepExecutor.prepareInstruction(
             step.inputReports === undefined || executableSubStep.inputReports !== undefined
@@ -843,6 +863,7 @@ export class ParallelRunner {
         };
         const baseOptions: RunAgentOptions = {
           ...this.deps.optionsBuilder.buildAgentOptions(executableSubStep, subExecutionRuntime),
+          abortSignal,
           progressNotes: this.deps.optionsBuilder.buildProgressNotesRequest(executableSubStep, subInstruction.reviewScope),
         };
         let progressNotesRequest = progressNotesRequests.get(subStep.name);
@@ -904,6 +925,7 @@ export class ParallelRunner {
               },
             };
         const promptResolvedAttempts = new Set<number>();
+        abortSignal?.throwIfAborted();
         const phase1Result = await runPhase1WithEmptyRecovery({
           workflowMeta: agentOptions.workflowMeta,
           language: agentOptions.language,
@@ -1062,6 +1084,7 @@ export class ParallelRunner {
             originalInstruction: subInstruction.text,
             getReviewRequirementsInstruction: () => phase1Instruction,
             initialResponse: subResponse,
+            signal: abortSignal,
             executeRetry: async (instruction, sessionId) => {
               // Completion retry prefixes this attempt's original instruction; retain only its retry suffix across restarts.
               const retrySuffix = instruction.slice(subInstruction.text.length);
@@ -1197,7 +1220,7 @@ export class ParallelRunner {
           projectRoot: this.deps.getCwd(),
           step: subStep,
           childProcessEnv: this.deps.engineOptions.childProcessEnv,
-          signal: this.resolveAbortSignal(),
+          signal: abortSignal,
           runWithoutInactivityTimeout: this.deps.runWithoutInactivityTimeout,
           observabilityEnabled: this.deps.observabilityEnabled,
           runId: this.deps.observabilityRunId,
@@ -1209,6 +1232,9 @@ export class ParallelRunner {
           machineCheckEvidenceHistory: this.deps.machineCheckEvidence,
         });
         if (!beforeReportGates.ok) {
+          if (beforeReportGates.response.machineCheckAbort === true) {
+            machineCheckAbortController?.abort();
+          }
           pendingGateFailures.set(subStep.name, beforeReportGates.response);
           state.stepOutputs.set(subStep.name, beforeReportGates.response);
           return {
@@ -1250,6 +1276,7 @@ export class ParallelRunner {
                 usage,
               );
             },
+            abortSignal,
           );
           const phaseCtx = completionRetryDiagnostic === undefined
             ? basePhaseContext
@@ -1258,6 +1285,7 @@ export class ParallelRunner {
           if (subStep.outputContracts && subStep.outputContracts.length > 0) {
             let reportGenerationError: ReportPhaseGenerationError | undefined;
             try {
+              abortSignal?.throwIfAborted();
               const reportResult = await runReportPhase(executableSubStep, subIteration, {
                 ...phaseCtx,
                 lastStructuredOutput: subResponse.structuredOutput,
@@ -1356,6 +1384,7 @@ export class ParallelRunner {
           let match;
           let commandGates: 'required' | 'skip' = 'required';
           try {
+            abortSignal?.throwIfAborted();
             restartIfLiveInterventionPending();
             match = await evaluatePostExecutionRules(
               subStep,
@@ -1436,8 +1465,16 @@ export class ParallelRunner {
         };
             },
           );
+          if (result.response.machineCheckAbort === true) {
+            machineCheckAbortController?.abort();
+          }
           completed = result.response.status === 'done' && result.response.beforeReportGateFailed !== true;
           return result;
+        } catch (error) {
+          if (error instanceof WorkflowCallAbortedError && error.failure.kind === 'machine_check') {
+            machineCheckAbortController?.abort();
+          }
+          throw error;
         } finally {
           if (reportExecution !== undefined) this.deps.finishReportExecution?.(reportExecution, completed);
           if (semaphore) {
@@ -1449,7 +1486,13 @@ export class ParallelRunner {
 
     parallelLogger?.flush();
 
-    if (restartRequested || hasPendingOutsideDelivery(liveIntervention, liveDelivery)) {
+    const hasTerminalMachineCheckAbort = settled.some((result) => (
+      result.status === 'fulfilled'
+        ? result.value.response.machineCheckAbort === true
+        : result.reason instanceof WorkflowCallAbortedError && result.reason.failure.kind === 'machine_check'
+    ));
+    if (!hasTerminalMachineCheckAbort
+      && (restartRequested || hasPendingOutsideDelivery(liveIntervention, liveDelivery))) {
       if (liveIntervention === undefined) {
         throw new Error('Live intervention restart requested without a live intervention channel');
       }
@@ -1791,6 +1834,7 @@ export class ParallelRunner {
     startedAt: number,
     resumeStackPrefix: readonly WorkflowResumePointEntry[],
     liveIntervention?: LiveInterventionChannel,
+    abortSignal?: AbortSignal,
   ): Promise<ParallelSubStepResult> {
     if (!isWorkflowCallStep(subStep)) {
       throw new Error(`Parallel sub-step "${subStep.name}" is not a workflow_call`);
@@ -1820,7 +1864,7 @@ export class ParallelRunner {
         subRuntime,
         resumeStackPrefix,
         workflowCallExecution,
-        { liveIntervention: liveIntervention ?? null },
+        { liveIntervention: liveIntervention ?? null, abortSignal },
       );
       return {
         subStep,

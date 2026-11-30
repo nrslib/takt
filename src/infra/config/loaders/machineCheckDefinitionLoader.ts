@@ -14,6 +14,19 @@ const MAX_DEFINITION_BYTES = 1024 * 1024;
 
 type ParsedDefinition = ReturnType<typeof MachineCheckDefinitionSchema.parse>;
 
+function assertRealDefinitionAncestor(path: string): void {
+  let stat: ReturnType<typeof lstatSync>;
+  try {
+    stat = lstatSync(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw error;
+  }
+  if (stat.isSymbolicLink() || !stat.isDirectory()) {
+    throw new Error(`Machine check directory must be a real directory: ${path}`);
+  }
+}
+
 function listDefinitionFiles(root: string): string[] {
   if (!existsSync(root)) return [];
   if (lstatSync(root).isSymbolicLink() || !lstatSync(root).isDirectory()) {
@@ -107,6 +120,7 @@ export class MachineCheckRegistry {
   }) {
     addDefinitions(this.definitions, input.builtinChecksDir ?? join(getResourcesDir(), 'checks'), 'builtin');
     addDefinitions(this.definitions, input.globalChecksDir ?? join(getGlobalConfigDir(), 'checks'), 'global');
+    assertRealDefinitionAncestor(join(input.projectRoot, '.takt'));
     addDefinitions(this.definitions, join(input.projectRoot, '.takt', 'checks'), 'project');
     this.customCommandsAllowed = input.customCommandsAllowed;
   }

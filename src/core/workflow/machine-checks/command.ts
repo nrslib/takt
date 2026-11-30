@@ -1,5 +1,4 @@
-import { accessSync, constants, realpathSync, statSync } from 'node:fs';
-import { isAbsolute, resolve } from 'node:path';
+import { statSync } from 'node:fs';
 import type { MachineCheckExecutor, MachineCheckFinding } from '../../models/machine-check-types.js';
 import { DEFAULT_COMMAND_GATE_TIMEOUT_MS } from '../../models/quality-gate-defaults.js';
 import { pickCommandGateNestedObservabilityEnv } from '../../../shared/telemetry/index.js';
@@ -7,7 +6,7 @@ import { buildCommandEnv, runBoundedCommand } from '../../../shared/utils/bounde
 import { isRealPathInside } from '../../../shared/utils/index.js';
 import { truncateUtf8 } from '../../../shared/utils/utf8.js';
 import { resolveGateCwd } from '../quality-gates/commandGateCwd.js';
-import { findMachineCheckExecutable } from './applicability.js';
+import { resolveMachineCheckExecutable } from './executable.js';
 
 export interface MachineCheckExecutionResult {
   readonly status: 'PASS' | 'FAIL' | 'NOT_APPLICABLE' | 'ERROR';
@@ -52,10 +51,8 @@ function parseCommand(command: string): ParsedCommand {
     if (quote === '"') {
       if (character === '"') {
         quote = undefined;
-      } else if (character === '\\') {
-        const escaped = command[++index];
-        if (escaped === undefined) throw new Error('Command ends with an incomplete escape');
-        token += escaped;
+      } else if (character === '\\' && (command[index + 1] === '"' || command[index + 1] === '\\')) {
+        token += command[++index];
       } else {
         token += character;
       }
@@ -67,9 +64,13 @@ function parseCommand(command: string): ParsedCommand {
     } else if (/\s/.test(character)) {
       finishToken();
     } else if (character === '\\') {
-      const escaped = command[++index];
-      if (escaped === undefined) throw new Error('Command ends with an incomplete escape');
-      token += escaped;
+      const escaped = command[index + 1];
+      if (escaped !== undefined && (/\s/.test(escaped) || escaped === '\\' || escaped === '"' || escaped === "'")) {
+        token += escaped;
+        index++;
+      } else {
+        token += character;
+      }
       tokenStarted = true;
     } else {
       token += character;
@@ -81,28 +82,6 @@ function parseCommand(command: string): ParsedCommand {
   const [executable, ...args] = tokens;
   if (executable === undefined) throw new Error('Command must include an executable');
   return { executable, args };
-}
-
-function resolveExecutable(
-  executable: string,
-  projectRoot: string,
-  env: NodeJS.ProcessEnv,
-): string {
-  if (!isAbsolute(executable) && !/[\\/]/.test(executable)) {
-    const resolved = findMachineCheckExecutable(executable, env.PATH ?? env.Path, env.PATHEXT);
-    if (resolved === undefined) throw new Error(`Executable is unavailable on PATH: ${executable}`);
-    return resolved;
-  }
-  const candidate = isAbsolute(executable) ? resolve(executable) : resolve(projectRoot, executable);
-  const canonical = realpathSync(candidate);
-  if (!isRealPathInside(projectRoot, canonical)) {
-    throw new Error(`Machine check executable must stay inside the project root: ${executable}`);
-  }
-  if (!statSync(canonical).isFile()) {
-    throw new Error(`Machine check executable is not a regular file: ${executable}`);
-  }
-  accessSync(canonical, process.platform === 'win32' ? constants.F_OK : constants.X_OK);
-  return canonical;
 }
 
 export async function runCommandMachineCheck(input: {
@@ -133,7 +112,7 @@ export async function runCommandMachineCheck(input: {
   let executable: string;
   try {
     command = parseCommand(input.executor.command);
-    executable = resolveExecutable(command.executable, input.projectRoot, env);
+    executable = resolveMachineCheckExecutable(command.executable, input.projectRoot, cwd, env);
     if (!statSync(cwd).isDirectory()) throw new Error(`Machine check cwd is not a directory: ${cwd}`);
   } catch (error) {
     return {
@@ -169,6 +148,24 @@ export async function runCommandMachineCheck(input: {
             ? 'Command exceeded the bounded output limit'
             : 'Command was aborted'),
       exitCode: result.exitCode,
+      ...output,
+    };
+  }
+  if (result.signal !== undefined) {
+    return {
+      status: 'ERROR',
+      findings: [],
+      reason: `Command terminated by signal ${result.signal}`,
+      exitCode: result.exitCode,
+      ...output,
+    };
+  }
+  if (result.exitCode === null) {
+    return {
+      status: 'ERROR',
+      findings: [],
+      reason: 'Command exited without an exit code or signal',
+      exitCode: null,
       ...output,
     };
   }

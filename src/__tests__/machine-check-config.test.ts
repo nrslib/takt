@@ -7,6 +7,7 @@ import {
   normalizeWorkflowOverrides,
 } from '../infra/config/configNormalizers.js';
 import { WorkflowOverridesSchema } from '../core/models/config-schemas.js';
+import { MachineCheckDefinitionSchema } from '../core/workflow/machine-checks/definition-schema.js';
 
 function registry(): MachineCheckRegistry {
   return {
@@ -98,6 +99,24 @@ describe('machine check configuration', () => {
     }).success).toBe(false);
     expect(WorkflowOverridesSchema.safeParse({
       machine_checks: [{ uses: 'custom/check', enforcement: 'advisory', on_exhausted: 'continue' }],
+    }).success).toBe(false);
+  });
+
+  it('accepts only command timeouts within the Node.js timer range', () => {
+    const definition = {
+      name: 'custom/check',
+      executor: { type: 'command', command: 'node --version' },
+      applicability: {},
+      defaults: { scope: 'task_diff' },
+    };
+
+    expect(MachineCheckDefinitionSchema.safeParse({
+      ...definition,
+      executor: { ...definition.executor, timeout_ms: 2_147_483_647 },
+    }).success).toBe(true);
+    expect(MachineCheckDefinitionSchema.safeParse({
+      ...definition,
+      executor: { ...definition.executor, timeout_ms: 2_147_483_648 },
     }).success).toBe(false);
   });
 });

@@ -115,11 +115,13 @@ function matchesRedundantOptionalCall(
   const option = longer.arguments.at(-1)!;
   if (!ts.isObjectLiteralExpression(option) || option.properties.length !== 1) return false;
   const property = option.properties[0]!;
-  if (!ts.isPropertyAssignment(property)) return false;
+  if (!ts.isPropertyAssignment(property) && !ts.isShorthandPropertyAssignment(property)) return false;
+  if (ts.isShorthandPropertyAssignment(property) && property.objectAssignmentInitializer !== undefined) return false;
   const propertyName = getOptionPropertyName(property.name);
   const conditionValue = getConditionValue(statement.expression, longerBranch);
   if (propertyName === undefined || conditionValue === undefined) return false;
-  if (printNode(property.initializer, sourceFile, printer) !== printNode(conditionValue, sourceFile, printer)) return false;
+  const propertyValue = ts.isPropertyAssignment(property) ? property.initializer : property.name;
+  if (printNode(propertyValue, sourceFile, printer) !== printNode(conditionValue, sourceFile, printer)) return false;
   if (ts.isIdentifier(conditionValue)) return propertyName === conditionValue.text;
   return ts.isPropertyAccessExpression(conditionValue) && propertyName === conditionValue.name.text;
 }

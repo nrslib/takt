@@ -1,15 +1,19 @@
 import { createHash } from 'node:crypto';
+import { chmodSync, mkdirSync, readdirSync } from 'node:fs';
 
-import { basename, join, relative } from 'node:path';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { z } from 'zod/v4';
 import {
   MACHINE_CHECK_STATUSES,
   type MachineCheckEvidence,
   type MachineCheckExecutor,
 } from '../../models/machine-check-types.js';
+import type { MachineCheckAttemptAllocation } from './attempts.js';
 import { assertPathSegmentsAreSafe } from '../../../shared/utils/index.js';
+import { lstatOrUndefined, UnsafePrivateArtifactPathError } from '../../../shared/utils/private-path-identity.js';
 import {
-  ensurePrivateDirectory,
+  capturePrivateDirectoryReadSnapshot,
+  PrivateArtifactPublicationConflictError,
   readPrivateFileState,
   writeNewPrivateFileWithMode,
   writePrivateFile,
@@ -17,9 +21,11 @@ import {
 import { sanitizeSensitiveText } from '../quality-gates/commandGateMessage.js';
 
 const MACHINE_CHECK_ARTIFACTS_DIR = 'machine-checks';
+const MACHINE_CHECK_ALLOCATION_FILENAME = 'allocation.json';
 
 interface MachineCheckAttemptPaths {
   readonly attemptDirectory: string;
+  readonly allocationPath: string;
   readonly inputPath: string;
   readonly stdoutPath: string;
   readonly stderrPath: string;
@@ -34,6 +40,13 @@ export interface MachineCheckArtifactReferences {
   readonly resultPath: string;
   readonly summaryPath: string;
   readonly absoluteInputPath: string;
+}
+
+export class MachineCheckAttemptReservationConflictError extends Error {
+  constructor(message: string, options: ErrorOptions) {
+    super(message, options);
+    this.name = 'MachineCheckAttemptReservationConflictError';
+  }
 }
 
 function sanitizeValue(value: unknown): unknown {
@@ -86,9 +99,14 @@ function resolveAttemptPaths(input: {
     'attempts',
     String(input.artifactSequence).padStart(3, '0'),
   );
-  assertPathSegmentsAreSafe(input.runRoot, attemptDirectory, () => new Error('Unsafe machine check evidence directory'));
+  assertPathSegmentsAreSafe(input.runRoot, attemptDirectory, (_violation, segmentPath) => (
+    segmentPath === resolve(attemptDirectory)
+      ? new PrivateArtifactPublicationConflictError('Unsafe machine check evidence directory')
+      : new UnsafePrivateArtifactPathError('Unsafe machine check evidence directory')
+  ));
   return {
     attemptDirectory,
+    allocationPath: join(attemptDirectory, MACHINE_CHECK_ALLOCATION_FILENAME),
     inputPath: join(attemptDirectory, 'input.json'),
     stdoutPath: join(attemptDirectory, 'stdout.log'),
     stderrPath: join(attemptDirectory, 'stderr.log'),
@@ -108,27 +126,81 @@ function toReferences(projectRoot: string, paths: MachineCheckAttemptPaths): Mac
   };
 }
 
-export function writeMachineCheckInput(input: {
+interface MachineCheckAttemptReservationInput {
   readonly runRoot: string;
   readonly projectRoot: string;
   readonly stepName: string;
   readonly uses: string;
   readonly artifactSequence: number;
+  readonly entrySequence: number;
+}
+
+function inputSaveError(error: unknown, attemptDirectoryReserved: boolean): Error {
+  const message = saveFailureReason(error);
+  if (error instanceof PrivateArtifactPublicationConflictError
+    || attemptDirectoryReserved && error instanceof UnsafePrivateArtifactPathError) {
+    return new MachineCheckAttemptReservationConflictError(message, { cause: error });
+  }
+  return new Error(message, { cause: error });
+}
+
+function ensureAttemptParentDirectory(path: string): void {
+  const absolute = resolve(path);
+  const firstCreated = mkdirSync(absolute, { recursive: true, mode: 0o700 });
+  if (process.platform !== 'win32' && firstCreated !== undefined) {
+    let current = firstCreated;
+    chmodSync(current, 0o700);
+    for (const component of relative(firstCreated, absolute).split(sep).filter(Boolean)) {
+      current = join(current, component);
+      chmodSync(current, 0o700);
+    }
+  }
+  capturePrivateDirectoryReadSnapshot(absolute);
+}
+
+export function reserveMachineCheckAttempt(input: MachineCheckAttemptReservationInput): MachineCheckArtifactReferences {
+  let attemptDirectoryReserved = false;
+  try {
+    const paths = resolveAttemptPaths(input);
+    ensureAttemptParentDirectory(dirname(paths.attemptDirectory));
+    const references = toReferences(input.projectRoot, paths);
+    try {
+      mkdirSync(paths.attemptDirectory, { mode: 0o700 });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+        throw new PrivateArtifactPublicationConflictError(`Machine check attempt directory already exists: ${paths.attemptDirectory}`, { cause: error });
+      }
+      throw error;
+    }
+    attemptDirectoryReserved = true;
+    writeNewPrivateFileWithMode(paths.allocationPath, `${JSON.stringify({
+      version: 1,
+      step: input.stepName,
+      entry_sequence: input.entrySequence,
+      check_id: input.uses,
+      artifact_sequence: input.artifactSequence,
+    }, null, 2)}\n`, 0o600);
+    return references;
+  } catch (error) {
+    throw inputSaveError(error, attemptDirectoryReserved);
+  }
+}
+
+export function writeMachineCheckInput(input: MachineCheckAttemptReservationInput & {
   readonly repositoryRoot: string;
   readonly changedFiles: readonly string[];
 }): MachineCheckArtifactReferences {
-  const paths = resolveAttemptPaths(input);
   try {
-    ensurePrivateDirectory(paths.attemptDirectory);
-    const references = toReferences(input.projectRoot, paths);
+    const paths = resolveAttemptPaths(input);
+    capturePrivateDirectoryReadSnapshot(paths.attemptDirectory);
     writeNewPrivateFileWithMode(paths.inputPath, `${JSON.stringify(sanitizeValue({
       scope: 'task_diff',
       repository_root: input.repositoryRoot,
       changed_files: input.changedFiles,
     }), null, 2)}\n`, 0o600);
-    return references;
+    return toReferences(input.projectRoot, paths);
   } catch (error) {
-    throw new Error(`Could not save machine check evidence: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+    throw inputSaveError(error, true);
   }
 }
 
@@ -207,7 +279,7 @@ export function writeMachineCheckEvidence(input: EvidenceWriteInput): MachineChe
   });
   let resultWritten = false;
   try {
-    ensurePrivateDirectory(paths.attemptDirectory);
+    capturePrivateDirectoryReadSnapshot(paths.attemptDirectory);
     writeNewPrivateFileWithMode(paths.stdoutPath, sanitizeSensitiveText(input.stdout ?? ''), 0o600);
     evidence = { ...evidence, stdoutPath: references.stdoutPath };
     writeNewPrivateFileWithMode(paths.stderrPath, sanitizeSensitiveText(input.stderr ?? ''), 0o600);
@@ -255,6 +327,48 @@ export function writeMachineCheckEvidence(input: EvidenceWriteInput): MachineChe
   evidence = sanitizeMachineCheckEvidence(evidence);
   input.history.push(evidence);
   return evidence;
+}
+
+const MachineCheckAttemptAllocationSchema = z.object({
+  version: z.literal(1),
+  step: z.string(),
+  entry_sequence: z.number().int().positive(),
+  check_id: z.string(),
+  artifact_sequence: z.number().int().positive(),
+}).strict();
+
+function readMachineCheckAttemptAllocationDirectory(directory: string): MachineCheckAttemptAllocation[] {
+  const allocations: MachineCheckAttemptAllocation[] = [];
+  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    const path = join(directory, entry.name);
+    if (entry.name === MACHINE_CHECK_ALLOCATION_FILENAME) {
+      const snapshot = readPrivateFileState(path);
+      if (!('content' in snapshot)) throw new Error(`Machine check allocation disappeared while reading: ${path}`);
+      const parsed = MachineCheckAttemptAllocationSchema.safeParse(JSON.parse(snapshot.content.toString('utf8')));
+      if (!parsed.success) {
+        throw new Error(`Invalid machine check allocation ${path}: ${parsed.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`).join('; ')}`);
+      }
+      allocations.push({
+        stepName: parsed.data.step,
+        uses: parsed.data.check_id,
+        entrySequence: parsed.data.entry_sequence,
+        artifactSequence: parsed.data.artifact_sequence,
+      });
+    } else if (entry.isDirectory()) {
+      allocations.push(...readMachineCheckAttemptAllocationDirectory(path));
+    }
+  }
+  return allocations;
+}
+
+export function readMachineCheckAttemptAllocations(runRoot: string): MachineCheckAttemptAllocation[] {
+  const stepsRoot = join(runRoot, MACHINE_CHECK_ARTIFACTS_DIR, 'steps');
+  const stat = lstatOrUndefined(stepsRoot);
+  if (stat === undefined) return [];
+  if (!stat.isDirectory() || stat.isSymbolicLink()) {
+    throw new Error(`Machine check steps path is not a regular directory: ${stepsRoot}`);
+  }
+  return readMachineCheckAttemptAllocationDirectory(stepsRoot);
 }
 
 const MachineCheckSummaryAttemptSchema = z.object({

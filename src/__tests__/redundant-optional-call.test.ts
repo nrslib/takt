@@ -52,6 +52,18 @@ describe('redundant optional call machine check', () => {
     expect(findings).toHaveLength(1);
   });
 
+  it('detects a shorthand property tied to the branch condition', () => {
+    const findings = findRedundantOptionalCalls(`
+      if (format) {
+        processFile(input, { format });
+      } else {
+        processFile(input);
+      }
+    `);
+
+    expect(findings).toHaveLength(1);
+  });
+
   it.each([
     ['different callees', 'if (options.format !== undefined) { first(input, { format: options.format }); } else { second(input); }'],
     ['different common arguments', 'if (options.format !== undefined) { processFile(other, { format: options.format }); } else { processFile(input); }'],

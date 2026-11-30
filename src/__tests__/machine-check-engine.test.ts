@@ -1,11 +1,18 @@
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MachineCheckEnforcement, MachineCheckEvidence, MachineCheckOnExhausted, ResolvedMachineCheck, WorkflowConfig, WorkflowStep } from '../core/models/index.js';
 import { renderMachineCheckReviewResults } from '../core/workflow/machine-checks/review-results.js';
+import { findMachineCheckExecutable } from '../core/workflow/machine-checks/executable.js';
+import { reserveMachineCheckAttempt, writeMachineCheckInput } from '../core/workflow/machine-checks/evidence.js';
+import * as redundantOptionalCall from '../core/workflow/machine-checks/redundant-optional-call.js';
+import * as machineCheckApplicability from '../core/workflow/machine-checks/applicability.js';
+import * as reviewScope from '../core/workflow/review-scope.js';
 import { GitSelectorCommandRunner } from '../infra/task/selector-git-command-runner.js';
+import { LiveInterventionFileStore } from '../infra/workflow/live-intervention-store.js';
 import { ReportInstructionBuilder } from '../core/workflow/instruction/ReportInstructionBuilder.js';
 import { RunMetaManager } from '../features/tasks/execute/runMeta.js';
 import { buildRunPaths } from '../core/workflow/run/run-paths.js';
@@ -102,6 +109,23 @@ function makeCheck(
   };
 }
 
+function makeBuiltinCheck(): ResolvedMachineCheck {
+  return {
+    uses: 'ai-antipattern/redundant-optional-call',
+    enforcement: 'required',
+    maxAttempts: 1,
+    onExhausted: 'abort',
+    definition: {
+      name: 'ai-antipattern/redundant-optional-call',
+      source: 'builtin',
+      sourcePath: 'builtins/checks/ai-antipattern/redundant-optional-call.yaml',
+      executor: { type: 'builtin', check: 'redundant_optional_call' },
+      applicability: { changedFiles: { any: ['**/*.ts'] } },
+      defaults: { scope: 'task_diff', enforcement: 'required', maxAttempts: 3, onExhausted: 'abort' },
+    },
+  };
+}
+
 function makeRequiredAbortCheck(failure: 'error' | 'exhausted'): ResolvedMachineCheck {
   const baseCheck = failure === 'error'
     ? makeCheck('./.takt/quality-gates/check.sh', 'required', 3)
@@ -152,21 +176,63 @@ function makeConfig(check: ResolvedMachineCheck): WorkflowConfig {
   };
 }
 
-function createEngine(check: ResolvedMachineCheck): void {
+function createEngine(check: ResolvedMachineCheck, abortSignal?: AbortSignal): void {
   engine = new WorkflowEngine(makeConfig(check), cwd, 'Edit the source', {
     projectCwd: cwd,
     provider: 'mock',
     reportDirName: 'machine-checks',
+    abortSignal,
   });
   engine.on('workflow:abort', (_state, reason) => {
     lastAbortReason = String(reason);
   });
 }
 
+function makeContinuationConfig(
+  execution: 'direct' | 'parallel',
+  check: ResolvedMachineCheck,
+): WorkflowConfig {
+  const checkedStep = makeStep('edit', {
+    persona: 'edit',
+    edit: true,
+    machineChecks: [check],
+    outputContracts: [{ name: 'edit.md', format: 'Changes and verification' }],
+    rules: [makeRule('done', 'COMPLETE')],
+  });
+  if (execution === 'direct') {
+    return {
+      name: 'machine-check-continuation-direct',
+      maxSteps: 10,
+      initialStep: checkedStep.name,
+      steps: [checkedStep],
+    };
+  }
+  return {
+    name: 'machine-check-continuation-parallel',
+    maxSteps: 10,
+    initialStep: 'work',
+    steps: [makeStep('work', {
+      parallel: [checkedStep],
+      rules: [makeRule('done', 'COMPLETE')],
+    })],
+  };
+}
+
+function makeUserInputConfig(check: ResolvedMachineCheck): WorkflowConfig {
+  const config = makeConfig(check);
+  config.steps[0]!.requiresUserInput = true;
+  config.steps[0]!.rules = [
+    makeRule('needs_details', '', { requiresUserInput: true }),
+    makeRule('done', 'COMPLETE'),
+  ];
+  return config;
+}
+
 interface MachineCheckSummary {
   attempts: Array<{
     check_id: string;
     entry_sequence: number;
+    artifact_sequence: number;
     status: string;
     attempt: number;
     exhausted: boolean;
@@ -184,6 +250,24 @@ function readSummary(runName = 'machine-checks'): MachineCheckSummary {
 
 function readResult(resultPath: string): Record<string, unknown> {
   return JSON.parse(readFileSync(join(cwd, resultPath), 'utf8')) as Record<string, unknown>;
+}
+
+function expectInterruptedAttemptWithoutEvidence(
+  check: ResolvedMachineCheck,
+  inputSaved: boolean,
+): void {
+  const stepSegment = `edit-${createHash('sha256').update('edit').digest('hex').slice(0, 12)}`;
+  const attemptDirectory = join(
+    cwd, '.takt', 'runs', 'machine-checks', 'machine-checks', 'steps', stepSegment,
+    ...check.uses.split('/'), 'attempts', '001',
+  );
+  const runRoot = join(cwd, '.takt', 'runs', 'machine-checks');
+  expect(existsSync(join(attemptDirectory, 'allocation.json'))).toBe(true);
+  expect(existsSync(join(attemptDirectory, 'input.json'))).toBe(inputSaved);
+  expect(existsSync(join(attemptDirectory, 'stdout.log'))).toBe(false);
+  expect(existsSync(join(attemptDirectory, 'stderr.log'))).toBe(false);
+  expect(existsSync(join(attemptDirectory, 'result.json'))).toBe(false);
+  expect(existsSync(join(runRoot, 'machine-checks', 'summary.json'))).toBe(false);
 }
 
 function reviewView(
@@ -248,8 +332,19 @@ afterEach(() => {
   for (const root of externalRoots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-async function runAdvisoryCommand(command: string) {
-  createEngine(makeCheck(command, 'advisory'));
+async function runAdvisoryCommand(
+  command: string,
+  commandCwd?: string,
+  applicability: ResolvedMachineCheck['definition']['applicability'] = {},
+) {
+  const check = makeCheck(command, 'advisory', 2, applicability);
+  createEngine(commandCwd === undefined ? check : {
+    ...check,
+    definition: {
+      ...check.definition,
+      executor: { type: 'command', command, cwd: commandCwd, timeoutMs: 5000 },
+    },
+  });
   mockRuleEvaluation.mockReturnValueOnce({ index: 0, method: 'auto_select' });
   const state = await engine!.run();
   expect(state.status, lastAbortReason).toBe('completed');
@@ -301,6 +396,44 @@ describe('WorkflowEngine machine checks', () => {
     expect(lastAbortReason).toContain(summary.attempts[0]!.stderr);
   });
 
+  it('resumes an interrupted partial attempt in a new directory without synthesizing its result', async () => {
+    const check = makeCheck(writeScript(1), 'required', 1);
+    const runRoot = join(cwd, '.takt', 'runs', 'machine-checks');
+    reserveMachineCheckAttempt({
+      runRoot,
+      projectRoot: cwd,
+      stepName: 'edit',
+      uses: check.uses,
+      artifactSequence: 1,
+      entrySequence: 1,
+    });
+    const partial = writeMachineCheckInput({
+      runRoot,
+      projectRoot: cwd,
+      stepName: 'edit',
+      uses: check.uses,
+      artifactSequence: 1,
+      entrySequence: 1,
+      repositoryRoot: cwd,
+      changedFiles: ['input.ts'],
+    });
+    const originalInput = readFileSync(join(cwd, partial.inputPath), 'utf8');
+    createEngine(check);
+    mockRuleEvaluation.mockReturnValueOnce({ index: 0, method: 'auto_select' });
+
+    const state = await engine!.run();
+
+    expect(state.status, lastAbortReason).toBe('completed');
+    const summary = readSummary();
+    expect(summary.attempts).toHaveLength(1);
+    expect(summary.attempts[0]).toMatchObject({
+      status: 'PASS', attempt: 1, artifact_sequence: 2, entry_sequence: 2,
+    });
+    expect(readFileSync(join(cwd, partial.inputPath), 'utf8')).toBe(originalInput);
+    expect(existsSync(join(cwd, partial.inputPath, '..', 'result.json'))).toBe(false);
+    expect(readFileSync(join(cwd, '.takt', 'check-count'), 'utf8')).toBe('1');
+  });
+
   it('retries the same editing step and reports evidence after an intermediate success', async () => {
     createEngine(makeCheck(writeScript(2), 'required', 3));
     mockRuleEvaluation.mockReturnValueOnce({ index: 0, method: 'auto_select' });
@@ -323,6 +456,32 @@ describe('WorkflowEngine machine checks', () => {
     expect(retryInstruction).toContain(summary.attempts[0]!.stdout);
     expect(retryInstruction).toContain(summary.attempts[0]!.stderr);
     expect(retryInstruction).toContain('not ready');
+  });
+
+  it('retains the retry entry when the iteration limit is extended', async () => {
+    const check = makeCheck(writeScript(99), 'required', 2);
+    const config = makeConfig(check);
+    config.maxSteps = 1;
+    const onIterationLimit = vi.fn().mockResolvedValueOnce(1);
+    engine = new WorkflowEngine(config, cwd, 'Edit within an extended budget', {
+      projectCwd: cwd,
+      provider: 'mock',
+      reportDirName: 'machine-checks',
+      onIterationLimit,
+    });
+    const abort = vi.fn();
+    engine.on('workflow:abort', abort);
+    engine.on('workflow:abort', (_state, reason) => { lastAbortReason = String(reason); });
+
+    const state = await engine.run();
+
+    expect(state.status, lastAbortReason).toBe('aborted');
+    expect(onIterationLimit).toHaveBeenCalledOnce();
+    expect(abort).toHaveBeenCalledOnce();
+    expect(abort.mock.calls[0]?.[2]).toBe('machine_check');
+    const summary = readSummary();
+    expect(summary.attempts.map((attempt) => attempt.attempt)).toEqual([1, 2]);
+    expect(new Set(summary.attempts.map((attempt) => attempt.entry_sequence)).size).toBe(1);
   });
 
   it('starts a new attempt series when a reviewer sends the workflow back to the editing step', async () => {
@@ -640,6 +799,57 @@ exit 0
     expect(fallbackView.previous_results).toEqual([]);
   });
 
+  it('keeps the required attempt series when a blocked parallel sibling continues with user input', async () => {
+    const checkedStep = makeStep('edit', {
+      persona: 'edit',
+      edit: true,
+      machineChecks: [makeCheck(writeScript(99), 'required', 2)],
+      rules: [makeRule('done', 'COMPLETE')],
+    });
+    const sibling = makeStep('sibling', {
+      persona: 'sibling',
+      rules: [makeRule('done', 'COMPLETE')],
+    });
+    const config: WorkflowConfig = {
+      name: 'machine-check-sibling-blocked',
+      maxSteps: 10,
+      initialStep: 'work',
+      steps: [makeStep('work', {
+        parallel: [checkedStep, sibling],
+        rules: [makeRule('done', 'COMPLETE')],
+      })],
+    };
+    const onUserInput = vi.fn().mockResolvedValue('Continue with the implementation');
+    engine = new WorkflowEngine(config, cwd, 'Edit through sibling user input', {
+      projectCwd: cwd,
+      provider: 'mock',
+      reportDirName: 'machine-checks',
+      onUserInput,
+    });
+    engine.on('workflow:abort', (_state, reason) => { lastAbortReason = String(reason); });
+    let siblingCalls = 0;
+    vi.mocked(runAgent).mockImplementation(async (persona, _instruction, options) => {
+      options.onPromptResolved?.({ systemPrompt: '', userInstruction: 'Run parallel work' });
+      siblingCalls += persona === 'sibling' ? 1 : 0;
+      if (persona === 'sibling' && siblingCalls === 1) {
+        return makeResponse({ persona, status: 'blocked', content: '質問: Continue?' });
+      }
+      return makeResponse({ persona, content: 'done' });
+    });
+
+    const state = await engine.run();
+
+    expect(state.status, lastAbortReason).toBe('aborted');
+    expect(lastAbortReason).toContain('2 attempts');
+    expect(onUserInput).toHaveBeenCalledOnce();
+    expect(vi.mocked(runAgent).mock.calls.map(([persona]) => persona).filter((persona) => persona === 'edit')).toHaveLength(2);
+    expect(readFileSync(join(cwd, '.takt', 'check-count'), 'utf8')).toBe('2');
+    const summary = readSummary();
+    expect(summary.attempts.map((attempt) => attempt.attempt)).toEqual([1, 2]);
+    expect(new Set(summary.attempts.map((attempt) => attempt.entry_sequence)).size).toBe(1);
+    expect(summary.attempts[1]).toMatchObject({ status: 'FAIL', exhausted: true });
+  });
+
   it('continues to Phase 2 with unresolved FAIL evidence after exhausting attempts', async () => {
     createEngine(makeCheck(writeScript(99), 'required', 2, {}, 'continue'));
     mockRuleEvaluation.mockReturnValueOnce({ index: 0, method: 'auto_select' });
@@ -662,6 +872,208 @@ exit 0
     expect(vi.mocked(runReportPhase).mock.calls[0]?.[2].machineCheckEvidence).toEqual([
       expect.objectContaining({ status: 'FAIL', exhausted: false, continuedAfterExhaustion: false }),
       expect.objectContaining({ status: 'FAIL', exhausted: true, continuedAfterExhaustion: true }),
+    ]);
+  });
+
+  it.each([
+    { execution: 'direct', api: 'full' },
+    { execution: 'direct', api: 'single' },
+    { execution: 'parallel', api: 'full' },
+    { execution: 'parallel', api: 'single' },
+  ] as const)('preserves exhausted-continue evidence through Phase 2 rate-limit fallback in $execution $api execution', async ({ execution, api }) => {
+    const check = makeCheck(writeScript(99), 'required', 1, {}, 'continue');
+    engine = new WorkflowEngine(makeContinuationConfig(execution, check), cwd, 'Continue after an exhausted check', {
+      projectCwd: cwd,
+      provider: 'codex',
+      model: 'primary-model',
+      reportDirName: 'machine-checks',
+      rateLimitFallback: { switchChain: [{ provider: 'opencode', model: 'fallback-model' }] },
+    });
+    engine.on('workflow:abort', (_state, reason) => { lastAbortReason = String(reason); });
+    vi.mocked(runReportPhase)
+      .mockResolvedValueOnce({
+        rateLimited: true,
+        response: makeResponse({
+          persona: 'edit',
+          status: 'rate_limited',
+          content: '',
+          error: 'Rate limit',
+          errorKind: 'rate_limit',
+        }),
+        providerInfo: { provider: 'codex', model: 'primary-model' },
+      })
+      .mockResolvedValue(undefined);
+    mockRuleEvaluation.mockReturnValue({ index: 0, method: 'auto_select' });
+
+    if (api === 'full') {
+      const state = await engine.run();
+      expect(state.status, lastAbortReason).toBe('completed');
+    } else {
+      const rateLimited = await engine.runSingleIteration();
+      expect(rateLimited.isComplete).toBe(false);
+      expect(rateLimited.response.status).toBe('rate_limited');
+      const completed = await engine.runSingleIteration();
+      expect(completed.isComplete).toBe(true);
+      expect(completed.abort).toBeUndefined();
+      expect(engine.getState().status).toBe('completed');
+    }
+
+    expect(readFileSync(join(cwd, '.takt', 'check-count'), 'utf8')).toBe('1');
+    expect(vi.mocked(runAgent)).toHaveBeenCalledTimes(2);
+    const summary = readSummary();
+    expect(summary.attempts).toHaveLength(1);
+    expect(summary.attempts[0]).toMatchObject({
+      status: 'FAIL', attempt: 1, exhausted: true, continued_after_exhaustion: true,
+    });
+    expect(vi.mocked(runReportPhase).mock.calls.map((call) => call[2].machineCheckEntrySequence)).toEqual([
+      summary.attempts[0]!.entry_sequence,
+      summary.attempts[0]!.entry_sequence,
+    ]);
+    expect(vi.mocked(runReportPhase).mock.calls[1]?.[2].machineCheckEvidence).toEqual([
+      expect.objectContaining({
+        entrySequence: summary.attempts[0]!.entry_sequence,
+        attempt: 1,
+        status: 'FAIL',
+        continuedAfterExhaustion: true,
+        resultPath: summary.attempts[0]!.result,
+      }),
+    ]);
+  });
+
+  it.each(['direct', 'parallel'] as const)('preserves exhausted-continue evidence when Phase 2 blocks in %s execution', async (execution) => {
+    const check = makeCheck(writeScript(99), 'required', 1, {}, 'continue');
+    const onUserInput = vi.fn().mockResolvedValue('Continue with the existing evidence');
+    engine = new WorkflowEngine(makeContinuationConfig(execution, check), cwd, 'Continue after a blocked report', {
+      projectCwd: cwd,
+      provider: 'mock',
+      reportDirName: 'machine-checks',
+      onUserInput,
+    });
+    engine.on('workflow:abort', (_state, reason) => { lastAbortReason = String(reason); });
+    vi.mocked(runReportPhase)
+      .mockResolvedValueOnce({
+        blocked: true,
+        response: makeResponse({ persona: 'edit', status: 'blocked', content: 'Continue?' }),
+        providerInfo: { provider: 'mock', model: undefined },
+      })
+      .mockResolvedValue(undefined);
+    mockRuleEvaluation.mockReturnValue({ index: 0, method: 'auto_select' });
+
+    const state = await engine.run();
+
+    expect(state.status, lastAbortReason).toBe('completed');
+    expect(onUserInput).toHaveBeenCalledOnce();
+    expect(readFileSync(join(cwd, '.takt', 'check-count'), 'utf8')).toBe('1');
+    expect(vi.mocked(runAgent)).toHaveBeenCalledTimes(2);
+    const summary = readSummary();
+    expect(summary.attempts).toHaveLength(1);
+    expect(summary.attempts[0]).toMatchObject({
+      status: 'FAIL', attempt: 1, exhausted: true, continued_after_exhaustion: true,
+    });
+    expect(vi.mocked(runReportPhase).mock.calls.map((call) => call[2].machineCheckEntrySequence)).toEqual([
+      summary.attempts[0]!.entry_sequence,
+      summary.attempts[0]!.entry_sequence,
+    ]);
+  });
+
+  it.each(['full', 'single'] as const)('continues the current retry entry and attempts after user input in %s execution', async (api) => {
+    const check = makeCheck(writeScript(2), 'required', 3);
+    const onUserInput = vi.fn().mockResolvedValue('Use the requested export target');
+    engine = new WorkflowEngine(makeUserInputConfig(check), cwd, 'Continue a retry with user input', {
+      projectCwd: cwd,
+      provider: 'mock',
+      reportDirName: 'machine-checks',
+      interactive: true,
+      onUserInput,
+    });
+    engine.on('workflow:abort', (_state, reason) => { lastAbortReason = String(reason); });
+    mockRuleEvaluation
+      .mockReturnValueOnce({ index: 0, method: 'auto_select' })
+      .mockReturnValueOnce({ index: 1, method: 'auto_select' });
+
+    if (api === 'full') {
+      const state = await engine.run();
+      expect(state.status, lastAbortReason).toBe('completed');
+    } else {
+      const failed = await engine.runSingleIteration();
+      expect(failed.isComplete).toBe(false);
+      const waiting = await engine.runSingleIteration();
+      expect(waiting.isComplete).toBe(false);
+      expect(onUserInput).toHaveBeenCalledOnce();
+      const completed = await engine.runSingleIteration();
+      expect(completed.isComplete).toBe(true);
+      expect(completed.abort).toBeUndefined();
+      expect(engine.getState().status).toBe('completed');
+    }
+
+    expect(onUserInput).toHaveBeenCalledOnce();
+    expect(vi.mocked(runAgent)).toHaveBeenCalledTimes(3);
+    const summary = readSummary();
+    expect(summary.attempts.map((attempt) => attempt.attempt)).toEqual([1, 2, 3]);
+    expect(summary.attempts.map((attempt) => attempt.status)).toEqual(['FAIL', 'PASS', 'PASS']);
+    expect(new Set(summary.attempts.map((attempt) => attempt.entry_sequence)).size).toBe(1);
+    expect(new Set(summary.attempts.map((attempt) => attempt.result)).size).toBe(3);
+    const finalReport = vi.mocked(runReportPhase).mock.calls.at(-1)?.[2];
+    expect(finalReport?.machineCheckEntrySequence).toBe(summary.attempts[0]!.entry_sequence);
+    expect(finalReport?.machineCheckEvidence?.map((evidence) => ({
+      entrySequence: evidence.entrySequence,
+      attempt: evidence.attempt,
+      resultPath: evidence.resultPath,
+    }))).toEqual(summary.attempts.map((attempt) => ({
+      entrySequence: attempt.entry_sequence,
+      attempt: attempt.attempt,
+      resultPath: attempt.result,
+    })));
+  });
+
+  it.each(['full', 'single'] as const)('retains exhausted-continue evidence without re-execution after user input in %s execution', async (api) => {
+    const check = makeCheck(writeScript(99), 'required', 1, {}, 'continue');
+    const onUserInput = vi.fn().mockResolvedValue('Continue with the unresolved finding');
+    engine = new WorkflowEngine(makeUserInputConfig(check), cwd, 'Continue an exhausted check with user input', {
+      projectCwd: cwd,
+      provider: 'mock',
+      reportDirName: 'machine-checks',
+      interactive: true,
+      onUserInput,
+    });
+    engine.on('workflow:abort', (_state, reason) => { lastAbortReason = String(reason); });
+    mockRuleEvaluation
+      .mockReturnValueOnce({ index: 0, method: 'auto_select' })
+      .mockReturnValueOnce({ index: 1, method: 'auto_select' });
+
+    if (api === 'full') {
+      const state = await engine.run();
+      expect(state.status, lastAbortReason).toBe('completed');
+    } else {
+      const waiting = await engine.runSingleIteration();
+      expect(waiting.isComplete).toBe(false);
+      expect(onUserInput).toHaveBeenCalledOnce();
+      const completed = await engine.runSingleIteration();
+      expect(completed.isComplete).toBe(true);
+      expect(completed.abort).toBeUndefined();
+      expect(engine.getState().status).toBe('completed');
+    }
+
+    expect(onUserInput).toHaveBeenCalledOnce();
+    expect(vi.mocked(runAgent)).toHaveBeenCalledTimes(2);
+    expect(readFileSync(join(cwd, '.takt', 'check-count'), 'utf8')).toBe('1');
+    const summary = readSummary();
+    expect(summary.attempts).toHaveLength(1);
+    expect(summary.attempts[0]).toMatchObject({
+      status: 'FAIL', attempt: 1, exhausted: true, continued_after_exhaustion: true,
+    });
+    expect(vi.mocked(runReportPhase).mock.calls.map((call) => call[2].machineCheckEntrySequence)).toEqual([
+      summary.attempts[0]!.entry_sequence,
+      summary.attempts[0]!.entry_sequence,
+    ]);
+    expect(vi.mocked(runReportPhase).mock.calls[1]?.[2].machineCheckEvidence).toEqual([
+      expect.objectContaining({
+        entrySequence: summary.attempts[0]!.entry_sequence,
+        attempt: 1,
+        status: 'FAIL',
+        continuedAfterExhaustion: true,
+        resultPath: summary.attempts[0]!.result,
+      }),
     ]);
   });
 
@@ -799,6 +1211,131 @@ exit 0
     expect(evidence).toMatchObject({ status: 'PASS', exitCode: 0 });
   });
 
+  it.skipIf(process.platform === 'win32')('rejects a ProjectRoot PATH candidate whose symlink target is outside ProjectRoot', async () => {
+    const outsideScript = writeExternalScript();
+    const toolDirectory = join(cwd, 'tools');
+    mkdirSync(toolDirectory, { recursive: true });
+    symlinkSync(outsideScript, join(toolDirectory, 'outside-check'));
+    const originalPath = process.env.PATH;
+    process.env.PATH = `tools:${originalPath ?? ''}`;
+
+    let evidence: MachineCheckEvidence;
+    try {
+      evidence = await runAdvisoryCommand('outside-check');
+    } finally {
+      if (originalPath === undefined) delete process.env.PATH;
+      else process.env.PATH = originalPath;
+    }
+
+    expect(evidence.status).toBe('ERROR');
+    expect(existsSync(join(cwd, 'escape-marker'))).toBe(false);
+  });
+
+  it.skipIf(process.platform === 'win32')('rejects an outside symlink in tools.all before launching the project command', async () => {
+    const outsideScript = writeExternalScript();
+    const toolDirectory = join(cwd, 'tools');
+    mkdirSync(toolDirectory, { recursive: true });
+    symlinkSync(outsideScript, join(toolDirectory, 'outside-check'));
+    const originalPath = process.env.PATH;
+    process.env.PATH = `${toolDirectory}:${originalPath ?? ''}`;
+
+    let evidence: MachineCheckEvidence;
+    try {
+      evidence = await runAdvisoryCommand(writeScript(1), undefined, { tools: { all: ['outside-check'] } });
+    } finally {
+      if (originalPath === undefined) delete process.env.PATH;
+      else process.env.PATH = originalPath;
+    }
+
+    expect(evidence.status).toBe('ERROR');
+    expect(existsSync(join(cwd, '.takt', 'check-count'))).toBe(false);
+    expect(existsSync(join(cwd, 'escape-marker'))).toBe(false);
+  });
+
+  it.skipIf(process.platform === 'win32').each([
+    {
+      label: 'an unquoted Windows script path',
+      command: String.raw`node.exe scripts\check.js`,
+      expectedArgs: [String.raw`scripts\check.js`],
+    },
+    {
+      label: 'a quoted Windows script path containing spaces',
+      command: String.raw`node.exe "scripts folder\check.js"`,
+      expectedArgs: [String.raw`scripts folder\check.js`],
+    },
+    {
+      label: 'Unix quoting and escapes',
+      command: String.raw`node.exe plain\ value "double quoted" 'single quoted' \"literal\" "say \"hello\"" dir\\file`,
+      expectedArgs: ['plain value', 'double quoted', 'single quoted', '"literal"', 'say "hello"', String.raw`dir\file`],
+    },
+  ])('preserves $label when tokenizing a command', async ({ command, expectedArgs }) => {
+    const toolDirectory = join(cwd, 'tools');
+    mkdirSync(toolDirectory, { recursive: true });
+    const nodeShim = join(toolDirectory, 'node.exe');
+    writeFileSync(nodeShim, '#!/usr/bin/env node\nprocess.stdout.write(JSON.stringify(process.argv.slice(2)));\n');
+    execFileSync('chmod', ['+x', nodeShim]);
+    const originalPath = process.env.PATH;
+    process.env.PATH = `tools:${originalPath ?? ''}`;
+
+    let evidence: MachineCheckEvidence;
+    try {
+      evidence = await runAdvisoryCommand(command);
+    } finally {
+      if (originalPath === undefined) delete process.env.PATH;
+      else process.env.PATH = originalPath;
+    }
+
+    expect(evidence).toMatchObject({ status: 'PASS', exitCode: 0 });
+    expect(JSON.parse(readFileSync(join(cwd, evidence.stdoutPath!), 'utf8'))).toEqual(expectedArgs);
+  });
+
+  it.skipIf(process.platform === 'win32')('resolves relative PATH entries from the command cwd for applicability and launch', async () => {
+    const toolDirectory = join(cwd, 'src', 'tools');
+    mkdirSync(toolDirectory, { recursive: true });
+    const executable = join(toolDirectory, 'relative-check');
+    writeFileSync(executable, '#!/bin/sh\nprintf ran > relative-path-marker\n');
+    execFileSync('chmod', ['+x', executable]);
+    const originalPath = process.env.PATH;
+    process.env.PATH = `tools:${originalPath ?? ''}`;
+
+    let evidence: MachineCheckEvidence;
+    try {
+      evidence = await runAdvisoryCommand('relative-check', 'src', { tools: { all: ['relative-check'] } });
+    } finally {
+      if (originalPath === undefined) delete process.env.PATH;
+      else process.env.PATH = originalPath;
+    }
+
+    expect(evidence).toMatchObject({ status: 'PASS', exitCode: 0 });
+    expect(existsSync(join(cwd, 'src', 'relative-path-marker'))).toBe(true);
+  });
+
+  it('does not select Windows batch shims for shell-free execution', () => {
+    const toolDirectory = join(cwd, 'windows-tools');
+    mkdirSync(toolDirectory, { recursive: true });
+    writeFileSync(join(toolDirectory, 'check.cmd'), 'exit 0\r\n');
+    writeFileSync(join(toolDirectory, 'check.exe'), 'binary');
+    const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+
+    try {
+      expect(findMachineCheckExecutable('check', toolDirectory, '.CMD;.EXE', cwd)).toBe(join(toolDirectory, 'check.exe'));
+      expect(findMachineCheckExecutable('check.cmd', toolDirectory, '.CMD;.EXE', cwd)).toBeUndefined();
+    } finally {
+      platform.mockRestore();
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')('records signal termination as ERROR rather than an ordinary FAIL', async () => {
+    const scriptPath = writeScript(1);
+    writeFileSync(join(cwd, scriptPath), '#!/bin/sh\nkill -TERM $$\n');
+    execFileSync('chmod', ['+x', join(cwd, scriptPath)]);
+
+    const evidence = await runAdvisoryCommand(scriptPath);
+
+    expect(evidence).toMatchObject({ status: 'ERROR', exitCode: null });
+    expect(evidence.reason).toContain('SIGTERM');
+  });
+
   it('runs the builtin AST check against the task diff before reporting', async () => {
     writeFileSync(join(cwd, 'input.ts'), `
 export function run(input: string, options: { format?: string }): void {
@@ -809,20 +1346,7 @@ export function run(input: string, options: { format?: string }): void {
   }
 }
 `);
-    const check: ResolvedMachineCheck = {
-      uses: 'ai-antipattern/redundant-optional-call',
-      enforcement: 'required',
-      maxAttempts: 1,
-      onExhausted: 'abort',
-      definition: {
-        name: 'ai-antipattern/redundant-optional-call',
-        source: 'builtin',
-        sourcePath: 'builtins/checks/ai-antipattern/redundant-optional-call.yaml',
-        executor: { type: 'builtin', check: 'redundant_optional_call' },
-        applicability: { changedFiles: { any: ['**/*.ts'] } },
-        defaults: { scope: 'task_diff', enforcement: 'required', maxAttempts: 3, onExhausted: 'abort' },
-      },
-    };
+    const check = makeBuiltinCheck();
     createEngine(check);
 
     const state = await engine!.run();
@@ -832,6 +1356,78 @@ export function run(input: string, options: { format?: string }): void {
     const result = readResult(summary.attempts[0]!.result);
     expect(result.findings).toEqual([expect.objectContaining({ path: 'input.ts' })]);
     expect(runReportPhase).not.toHaveBeenCalled();
+  });
+
+  it('interrupts without saving evidence when scope resolution is aborted', async () => {
+    const controller = new AbortController();
+    const check = makeBuiltinCheck();
+    let phase1Completed = false;
+    vi.mocked(runAgent).mockImplementation(async (_persona, _task, options) => {
+      options.onPromptResolved?.({ systemPrompt: '', userInstruction: 'Edit the source' });
+      phase1Completed = true;
+      return makeResponse({ persona: 'edit', content: 'done' });
+    });
+    const createResolver = reviewScope.createTaskReviewScopeResolver;
+    const scopeSpy = vi.spyOn(reviewScope, 'createTaskReviewScopeResolver').mockImplementation((deps) => {
+      const resolve = createResolver(deps);
+      return () => {
+        const scope = resolve();
+        if (phase1Completed && !controller.signal.aborted) controller.abort(new Error('cancelled'));
+        return scope;
+      };
+    });
+    createEngine(check, controller.signal);
+    const abort = vi.fn();
+    engine!.on('workflow:abort', abort);
+
+    const state = await engine!.run().finally(() => {
+      scopeSpy.mockRestore();
+    });
+
+    expect(state.status, lastAbortReason).toBe('aborted');
+    expect(abort.mock.calls[0]?.[2]).toBe('interrupt');
+    expectInterruptedAttemptWithoutEvidence(check, false);
+  });
+
+  it('interrupts before saving input when applicability evaluation is aborted', async () => {
+    const controller = new AbortController();
+    const check = makeBuiltinCheck();
+    const evaluate = machineCheckApplicability.evaluateMachineCheckApplicability;
+    const applicabilitySpy = vi.spyOn(machineCheckApplicability, 'evaluateMachineCheckApplicability').mockImplementationOnce((...args) => {
+      controller.abort(new Error('cancelled'));
+      return evaluate(...args);
+    });
+    createEngine(check, controller.signal);
+    const abort = vi.fn();
+    engine!.on('workflow:abort', abort);
+
+    const state = await engine!.run().finally(() => {
+      applicabilitySpy.mockRestore();
+    });
+
+    expect(state.status, lastAbortReason).toBe('aborted');
+    expect(abort.mock.calls[0]?.[2]).toBe('interrupt');
+    expectInterruptedAttemptWithoutEvidence(check, false);
+  });
+
+  it('interrupts without saving evidence when builtin execution is aborted', async () => {
+    const controller = new AbortController();
+    const check = makeBuiltinCheck();
+    const builtinSpy = vi.spyOn(redundantOptionalCall, 'runRedundantOptionalCallCheck').mockImplementationOnce(() => {
+      controller.abort(new Error('cancelled'));
+      return [];
+    });
+    createEngine(check, controller.signal);
+    const abort = vi.fn();
+    engine!.on('workflow:abort', abort);
+
+    const state = await engine!.run().finally(() => {
+      builtinSpy.mockRestore();
+    });
+
+    expect(state.status, lastAbortReason).toBe('aborted');
+    expect(abort.mock.calls[0]?.[2]).toBe('interrupt');
+    expectInterruptedAttemptWithoutEvidence(check, true);
   });
 
   it('records NOT_APPLICABLE separately and does not execute the command', async () => {
@@ -845,6 +1441,41 @@ export function run(input: string, options: { format?: string }): void {
     expect(existsSync(join(cwd, '.takt', 'check-count'))).toBe(false);
     expect(vi.mocked(runReportPhase).mock.calls[0]?.[2].machineCheckEvidence).toEqual([
       expect.objectContaining({ status: 'NOT_APPLICABLE', findings: [] }),
+    ]);
+  });
+
+  it('retains directive IDs from every policy when the instruction snapshot merges them', async () => {
+    const review = makeStep('review', {
+      policyContents: [
+        { content: 'First policy' },
+        { content: 'Second policy', machineCheckIds: ['custom/second-policy'] },
+      ],
+      rules: [makeRule('done', 'COMPLETE')],
+    });
+    engine = new WorkflowEngine({
+      name: 'machine-check-merged-policy-directives',
+      maxSteps: 3,
+      initialStep: review.name,
+      steps: [review],
+    }, cwd, 'Review merged policies', {
+      projectCwd: cwd,
+      provider: 'mock',
+      reportDirName: 'machine-checks',
+    });
+    engine.on('workflow:abort', (_state, reason) => { lastAbortReason = String(reason); });
+    mockRuleEvaluation.mockReturnValueOnce({ index: 0, method: 'auto_select' });
+    let instruction = '';
+    vi.mocked(runAgent).mockImplementation(async (persona, task, options) => {
+      instruction = task;
+      options?.onPromptResolved?.({ systemPrompt: '', userInstruction: task });
+      return makeResponse({ persona, content: 'done' });
+    });
+
+    const state = await engine.run();
+
+    expect(state.status, lastAbortReason).toBe('completed');
+    expect(instructionReviewView(instruction).current_results).toEqual([
+      expect.objectContaining({ check_id: 'custom/second-policy', status: 'NOT_RUN', attempts: [] }),
     ]);
   });
 
@@ -996,6 +1627,320 @@ export function run(input: string, options: { format?: string }): void {
     expect(summary.attempts.map((attempt) => attempt.entry_sequence)).toEqual([2, 2]);
     expect(new Set(summary.attempts.map((attempt) => attempt.result)).size).toBe(2);
     expect(lastAbortReason).toContain('2 attempts');
+  });
+
+  it.skipIf(process.platform === 'win32')('prioritizes a terminal machine check over a pending parallel live restart', async () => {
+    const scriptPath = writeScript(99);
+    writeFileSync(join(cwd, scriptPath), `#!/bin/sh
+printf '%s\\n' '{"type":"issued","instructionId":1,"issuedAt":"2026-01-01T00:00:00.000Z","content":"Do not restart a terminal machine check"}' >> .takt/runs/machine-checks/interventions.jsonl
+exit 7
+`);
+    execFileSync('chmod', ['+x', join(cwd, scriptPath)]);
+    const store = new LiveInterventionFileStore(cwd, 'machine-checks');
+    const config: WorkflowConfig = {
+      name: 'machine-check-live-restart-priority',
+      maxSteps: 5,
+      initialStep: 'work',
+      steps: [makeStep('work', {
+        parallel: [makeStep('edit', {
+          edit: true,
+          machineChecks: [makeCheck(scriptPath, 'required', 1)],
+          rules: [makeRule('done', 'COMPLETE')],
+        })],
+        rules: [makeRule('done', 'COMPLETE')],
+      })],
+    };
+    engine = new WorkflowEngine(config, cwd, 'Preserve terminal machine check evidence', {
+      projectCwd: cwd,
+      provider: 'mock',
+      reportDirName: 'machine-checks',
+      liveIntervention: store,
+    });
+    const abort = vi.fn();
+    engine.on('workflow:abort', abort);
+    engine.on('workflow:abort', (_state, reason) => { lastAbortReason = String(reason); });
+
+    const state = await engine.run();
+
+    expect(state.status, lastAbortReason).toBe('aborted');
+    expect(abort).toHaveBeenCalledOnce();
+    expect(abort.mock.calls[0]?.[2]).toBe('machine_check');
+    expect(abort.mock.calls[0]?.[3]).toMatchObject({
+      kind: 'machine_check',
+      machineCheckEvidence: { status: 'FAIL', attempt: 1, exhausted: true },
+    });
+    expect(vi.mocked(runAgent)).toHaveBeenCalledOnce();
+    expect(readSummary().attempts).toHaveLength(1);
+    expect(store.read().deliveredNextStep).toBe(0);
+  });
+
+  it('stops queued parallel siblings and cancels running siblings when a required ERROR is determined', async () => {
+    const checked = makeStep('edit', {
+      persona: 'edit',
+      edit: true,
+      machineChecks: [makeRequiredAbortCheck('error')],
+      rules: [makeRule('done', 'COMPLETE')],
+    });
+    const running = makeStep('running', {
+      persona: 'running',
+      rules: [makeRule('done', 'COMPLETE')],
+    });
+    const queued = makeStep('queued', {
+      persona: 'queued',
+      rules: [makeRule('done', 'COMPLETE')],
+    });
+    const config: WorkflowConfig = {
+      name: 'machine-check-parallel-cancellation',
+      maxSteps: 5,
+      initialStep: 'work',
+      steps: [makeStep('work', {
+        concurrency: 2,
+        parallel: [checked, running, queued],
+        rules: [makeRule('done', 'COMPLETE')],
+      })],
+    };
+    engine = new WorkflowEngine(config, cwd, 'Cancel parallel siblings', {
+      projectCwd: cwd,
+      provider: 'mock',
+      reportDirName: 'machine-checks',
+    });
+    const abort = vi.fn();
+    engine.on('workflow:abort', abort);
+    engine.on('workflow:abort', (_state, reason) => { lastAbortReason = String(reason); });
+    let runningSiblingAborted = false;
+    vi.mocked(runAgent).mockImplementation(async (persona, _instruction, options) => {
+      options.onPromptResolved?.({ systemPrompt: '', userInstruction: persona ?? '' });
+      if (persona !== 'running') return makeResponse({ persona, content: 'done' });
+      return new Promise((resolve, reject) => {
+        // This guard reports a missing cancellation instead of leaving the test pending.
+        const fallback = setTimeout(() => {
+          resolve(makeResponse({ persona, status: 'error', content: '', error: 'sibling was not cancelled' }));
+        }, 1000);
+        const onAbort = () => {
+          clearTimeout(fallback);
+          runningSiblingAborted = true;
+          reject(options.abortSignal?.reason);
+        };
+        if (options.abortSignal?.aborted === true) onAbort();
+        else options.abortSignal?.addEventListener('abort', onAbort, { once: true });
+      });
+    });
+
+    const state = await engine.run();
+
+    expect(state.status, lastAbortReason).toBe('aborted');
+    expect(abort).toHaveBeenCalledOnce();
+    expect(abort.mock.calls[0]?.[2]).toBe('machine_check');
+    expect(abort.mock.calls[0]?.[3]).toMatchObject({
+      kind: 'machine_check',
+      step: 'edit',
+      machineCheckEvidence: { status: 'ERROR', attempt: 1 },
+    });
+    expect(runningSiblingAborted).toBe(true);
+    expect(vi.mocked(runAgent).mock.calls.map(([persona]) => persona)).toEqual(['edit', 'running']);
+  });
+
+  it('cancels a parallel sibling completion judge when a required ERROR is determined', async () => {
+    const checked = makeStep('checked', {
+      persona: 'checked',
+      edit: true,
+      machineChecks: [makeRequiredAbortCheck('error')],
+      rules: [makeRule('done', 'COMPLETE')],
+    });
+    const judging = makeStep('judging', {
+      persona: 'judging',
+      completionRetry: { minRetry: 0, maxRetry: 1, retryInstruction: 'Recheck review gaps.' },
+      outputContracts: [{ name: 'judging.md', format: 'Review' }],
+      rules: [makeRule('done', 'COMPLETE')],
+    });
+    const config: WorkflowConfig = {
+      name: 'machine-check-completion-judge-cancellation',
+      maxSteps: 5,
+      initialStep: 'work',
+      steps: [makeStep('work', {
+        parallel: [checked, judging],
+        rules: [makeRule('done', 'COMPLETE')],
+      })],
+    };
+    engine = new WorkflowEngine(config, cwd, 'Cancel a completion judge', {
+      projectCwd: cwd,
+      provider: 'mock',
+      reportDirName: 'machine-checks',
+    });
+    const abort = vi.fn();
+    engine.on('workflow:abort', abort);
+    engine.on('workflow:abort', (_state, reason) => { lastAbortReason = String(reason); });
+    let notifyJudgeStarted: (() => void) | undefined;
+    const judgeStarted = new Promise<void>((resolve) => { notifyJudgeStarted = resolve; });
+    let judgeAborted = false;
+    vi.mocked(runAgent).mockImplementation(async (persona, _instruction, options) => {
+      if (options.internalAgentName === 'review-completion-judge') {
+        notifyJudgeStarted?.();
+        return new Promise((resolve, reject) => {
+          // This guard reports a missing cancellation instead of leaving the test pending.
+          const fallback = setTimeout(() => {
+            resolve(makeResponse({
+              persona: 'review-completion-judge',
+              structuredOutput: { complete: true, reason: 'covered', missing_paths: [] },
+            }));
+          }, 1000);
+          const onAbort = () => {
+            clearTimeout(fallback);
+            judgeAborted = true;
+            reject(options.abortSignal?.reason);
+          };
+          if (options.abortSignal?.aborted === true) onAbort();
+          else options.abortSignal?.addEventListener('abort', onAbort, { once: true });
+        });
+      }
+      options.onPromptResolved?.({ systemPrompt: '', userInstruction: persona ?? '' });
+      if (persona === 'checked') await judgeStarted;
+      return makeResponse({ persona, content: 'done' });
+    });
+
+    const state = await engine.run();
+
+    expect(state.status, lastAbortReason).toBe('aborted');
+    expect(abort).toHaveBeenCalledOnce();
+    expect(abort.mock.calls[0]?.[2]).toBe('machine_check');
+    expect(abort.mock.calls[0]?.[3]).toMatchObject({
+      kind: 'machine_check',
+      step: 'checked',
+      machineCheckEvidence: { status: 'ERROR', attempt: 1 },
+    });
+    expect(judgeAborted).toBe(true);
+    expect(runReportPhase).not.toHaveBeenCalled();
+  });
+
+  it('cancels a direct sibling while its report phase is running when a required ERROR is determined', async () => {
+    const checked = makeStep('checked', {
+      persona: 'checked',
+      edit: true,
+      machineChecks: [makeRequiredAbortCheck('error')],
+      rules: [makeRule('done', 'COMPLETE')],
+    });
+    const reporting = makeStep('reporting', {
+      persona: 'reporting',
+      outputContracts: [{ name: 'report.md', format: 'Report' }],
+      rules: [makeRule('done', 'COMPLETE')],
+    });
+    const config: WorkflowConfig = {
+      name: 'machine-check-report-cancellation',
+      maxSteps: 5,
+      initialStep: 'work',
+      steps: [makeStep('work', {
+        parallel: [checked, reporting],
+        rules: [makeRule('done', 'COMPLETE')],
+      })],
+    };
+    engine = new WorkflowEngine(config, cwd, 'Cancel a reporting sibling', {
+      projectCwd: cwd,
+      provider: 'mock',
+      reportDirName: 'machine-checks',
+    });
+    const abort = vi.fn();
+    engine.on('workflow:abort', abort);
+    engine.on('workflow:abort', (_state, reason) => { lastAbortReason = String(reason); });
+    let notifyReportStarted: (() => void) | undefined;
+    const reportStarted = new Promise<void>((resolve) => { notifyReportStarted = resolve; });
+    let reportingSiblingAborted = false;
+    vi.mocked(runAgent).mockImplementation(async (persona, _instruction, options) => {
+      options.onPromptResolved?.({ systemPrompt: '', userInstruction: persona ?? '' });
+      if (persona === 'checked') await reportStarted;
+      return makeResponse({ persona, content: 'done' });
+    });
+    vi.mocked(runReportPhase).mockImplementation(async (step, _iteration, context) => {
+      if (step.name !== 'reporting') return undefined;
+      notifyReportStarted?.();
+      return new Promise<void>((resolve, reject) => {
+        // This guard reports a missing cancellation instead of leaving the test pending.
+        const fallback = setTimeout(() => {
+          context.abortSignal?.removeEventListener('abort', onAbort);
+          resolve();
+        }, 1000);
+        const onAbort = () => {
+          clearTimeout(fallback);
+          reportingSiblingAborted = true;
+          reject(context.abortSignal?.reason);
+        };
+        if (context.abortSignal?.aborted === true) onAbort();
+        else context.abortSignal?.addEventListener('abort', onAbort, { once: true });
+      });
+    });
+
+    const state = await engine.run();
+
+    expect(state.status, lastAbortReason).toBe('aborted');
+    expect(abort).toHaveBeenCalledOnce();
+    expect(abort.mock.calls[0]?.[2]).toBe('machine_check');
+    expect(abort.mock.calls[0]?.[3]).toMatchObject({
+      kind: 'machine_check',
+      step: 'checked',
+      machineCheckEvidence: { status: 'ERROR', attempt: 1 },
+    });
+    expect(reportingSiblingAborted).toBe(true);
+  });
+
+  it('propagates a required parallel abort into a running workflow_call sibling', async () => {
+    const checked = makeStep('edit', {
+      persona: 'edit',
+      edit: true,
+      machineChecks: [makeRequiredAbortCheck('error')],
+      rules: [makeRule('done', 'COMPLETE')],
+    });
+    const call = makeCall('delegate');
+    const child = makeCallableChild('running-child', makeStep('nested-running', {
+      persona: 'running',
+      rules: [makeRule('done', 'COMPLETE')],
+    }));
+    const config: WorkflowConfig = {
+      name: 'machine-check-workflow-call-cancellation',
+      maxSteps: 5,
+      initialStep: 'work',
+      steps: [makeStep('work', {
+        parallel: [checked, call],
+        rules: [makeRule('done', 'COMPLETE')],
+      })],
+    };
+    engine = new WorkflowEngine(config, cwd, 'Cancel a delegated sibling', {
+      projectCwd: cwd,
+      provider: 'mock',
+      reportDirName: 'machine-checks',
+      workflowCallResolver: () => child,
+    });
+    const abort = vi.fn();
+    engine.on('workflow:abort', abort);
+    engine.on('workflow:abort', (_state, reason) => { lastAbortReason = String(reason); });
+    let nestedSiblingAborted = false;
+    vi.mocked(runAgent).mockImplementation(async (persona, _instruction, options) => {
+      options.onPromptResolved?.({ systemPrompt: '', userInstruction: persona ?? '' });
+      if (persona !== 'running') return makeResponse({ persona, content: 'done' });
+      return new Promise((resolve, reject) => {
+        // This guard reports a missing cancellation instead of leaving the test pending.
+        const fallback = setTimeout(() => {
+          resolve(makeResponse({ persona, status: 'error', content: '', error: 'sibling was not cancelled' }));
+        }, 1000);
+        const onAbort = () => {
+          clearTimeout(fallback);
+          nestedSiblingAborted = true;
+          reject(options.abortSignal?.reason);
+        };
+        if (options.abortSignal?.aborted === true) onAbort();
+        else options.abortSignal?.addEventListener('abort', onAbort, { once: true });
+      });
+    });
+
+    const state = await engine.run();
+
+    expect(state.status, lastAbortReason).toBe('aborted');
+    expect(abort).toHaveBeenCalledOnce();
+    expect(abort.mock.calls[0]?.[2]).toBe('machine_check');
+    expect(abort.mock.calls[0]?.[3]).toMatchObject({
+      kind: 'machine_check',
+      step: 'edit',
+      machineCheckEvidence: { status: 'ERROR', attempt: 1 },
+    });
+    expect(nestedSiblingAborted).toBe(true);
   });
 
   it.each(['error', 'exhausted'] as const)('does not let a parallel explicit error rule override required %s abort', async (failure) => {
@@ -1276,7 +2221,7 @@ export function run(input: string, options: { format?: string }): void {
     expect(state.status, lastAbortReason).toBe('aborted');
     const ordinaryOutput = state.stepOutputs.get('ordinary');
     expect(ordinaryOutput).toMatchObject({ status: 'error' });
-    expect(ordinaryOutput?.error).toContain('ordinary child failed');
+    expect(ordinaryOutput?.error).toEqual(expect.any(String));
     expect(abort).toHaveBeenCalledOnce();
     expect(abort.mock.calls[0]?.[2]).toBe('machine_check');
     const finalFailure = abort.mock.calls[0]?.[3];
@@ -1337,55 +2282,6 @@ export function run(input: string, options: { format?: string }): void {
       exhausted: failure === 'exhausted',
     });
     expect(runReportPhase).not.toHaveBeenCalled();
-  });
-
-  it('keeps definition order when direct and nested machine checks both abort', async () => {
-    const nestedCheck = makeRequiredAbortCheck('error');
-    const directCheck = makeRequiredAbortCheck('error');
-    const machineCall = makeCall('machine');
-    const machineChild = makeCallableChild('machine-child', makeStep('inner', {
-      edit: true,
-      machineChecks: [nestedCheck],
-      rules: [makeRule('done', 'COMPLETE')],
-    }));
-    const config: WorkflowConfig = {
-      name: 'parallel-machine-check-definition-order',
-      maxSteps: 10,
-      initialStep: 'work',
-      steps: [makeStep('work', {
-        parallel: [
-          machineCall,
-          makeStep('edit', {
-            edit: true,
-            machineChecks: [directCheck],
-            rules: [makeRule('done', 'COMPLETE')],
-          }),
-        ],
-        rules: [makeRule('done', 'COMPLETE')],
-      })],
-    };
-    engine = new WorkflowEngine(config, cwd, 'Run parallel machine checks', {
-      projectCwd: cwd,
-      provider: 'mock',
-      reportDirName: 'machine-checks',
-      workflowCallResolver: () => machineChild,
-    });
-    const abort = vi.fn();
-    engine.on('workflow:abort', (_state, reason) => { lastAbortReason = String(reason); });
-    engine.on('workflow:abort', abort);
-    mockRuleEvaluation.mockReturnValue({ index: 0, method: 'auto_select' });
-
-    const state = await engine.run();
-
-    expect(state.status, lastAbortReason).toBe('aborted');
-    expect(abort).toHaveBeenCalledOnce();
-    expect(abort.mock.calls[0]?.[2]).toBe('machine_check');
-    expect(abort.mock.calls[0]?.[3]).toMatchObject({
-      kind: 'machine_check',
-      step: 'inner',
-      machineCheckEvidence: { stepName: 'inner', status: 'ERROR', attempt: 1 },
-    });
-    expect(readSummary().attempts).toHaveLength(2);
   });
 
   it('separates reviewer evidence for parallel parent reentry and same-named children in another parent', async () => {

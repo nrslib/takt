@@ -64,7 +64,10 @@ import {
   ensureRunDirsExist,
   type WorkflowEngineServices,
 } from './WorkflowEngineSetup.js';
-import { readMachineCheckEvidenceHistory } from '../machine-checks/evidence.js';
+import {
+  readMachineCheckAttemptAllocations,
+  readMachineCheckEvidenceHistory,
+} from '../machine-checks/evidence.js';
 import type { MachineCheckEntry } from '../machine-checks/attempts.js';
 import {
   createStructuredOutputNormalizerRegistry,
@@ -285,7 +288,10 @@ export class WorkflowEngine extends EventEmitter {
         projectRoot: cwd,
       }));
     }
-    this.sharedRuntime.machineCheckAttempts?.restoreArtifactSequences(this.sharedRuntime.machineCheckEvidence);
+    this.sharedRuntime.machineCheckAttempts?.restoreArtifactSequences(
+      this.sharedRuntime.machineCheckEvidence,
+      readMachineCheckAttemptAllocations(runPaths.runRootAbs),
+    );
     if (restartPoint !== undefined) {
       const sourceRunSlug = this.options.resumeSource?.sourceRunSlug;
       const restoredSourceResumePoint = sourceResumePoint ?? (sourceRunSlug === undefined

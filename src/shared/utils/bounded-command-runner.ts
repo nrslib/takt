@@ -24,6 +24,7 @@ export interface BoundedCommandResult {
   timedOut: boolean;
   aborted: boolean;
   outputLimitExceeded: boolean;
+  signal?: NodeJS.Signals;
   error?: Error;
 }
 
@@ -155,9 +156,10 @@ export function runBoundedCommand(options: {
       result.stderr ||= error.message;
       settle();
     });
-    child.once('close', (code: number | null) => {
+    child.once('close', (code: number | null, signal: NodeJS.Signals | null) => {
       if (settled) return;
       result.exitCode = code;
+      if (signal != null) result.signal = signal;
       // A process-group leader can close on TERM while descendants still need KILL.
       if (terminating && !forceKillSent) return;
       settle();

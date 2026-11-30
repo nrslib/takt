@@ -8,6 +8,8 @@ describe('machine check applicability', () => {
       tools: { all: ['node', 'git'] },
     }, {
       repositoryRoot: '/unused',
+      projectRoot: '/unused',
+      commandCwd: '/unused',
       changedFiles: ['src/input.ts'],
     }, () => true)).toEqual({ status: 'APPLICABLE' });
   });
@@ -18,6 +20,8 @@ describe('machine check applicability', () => {
       tools: { all: ['missing'] },
     }, {
       repositoryRoot: '/unused',
+      projectRoot: '/unused',
+      commandCwd: '/unused',
       changedFiles: ['src/input.ts'],
     }, () => false)).toMatchObject({ status: 'NOT_APPLICABLE' });
   });
@@ -28,6 +32,8 @@ describe('machine check applicability', () => {
       tools: { all: ['node', 'missing'] },
     }, {
       repositoryRoot: '/unused',
+      projectRoot: '/unused',
+      commandCwd: '/unused',
       changedFiles: ['src/input.ts'],
     }, (tool) => tool === 'node')).toMatchObject({ status: 'ERROR', reason: expect.stringContaining('missing') });
   });

@@ -188,7 +188,17 @@ function expectMachineCheckAbortMetadata(status: 'ERROR' | 'FAIL', attempt: numb
   };
   expect(result).toMatchObject({ check_id: evidence.uses, status, attempt });
   const summary = JSON.parse(readFileSync(join(repo.path, evidence.summaryPath), 'utf8')) as Summary;
-  expect(summary.attempts.at(-1)).toMatchObject({ check_id: evidence.uses, status, attempt });
+  const finalAttempt = summary.attempts.at(-1);
+  expect(finalAttempt).toMatchObject({ check_id: evidence.uses, status, attempt });
+  expect({
+    resultPath: evidence.resultPath,
+    stdoutPath: evidence.stdoutPath,
+    stderrPath: evidence.stderrPath,
+  }).toEqual({
+    resultPath: finalAttempt?.result,
+    stdoutPath: finalAttempt?.stdout,
+    stderrPath: finalAttempt?.stderr,
+  });
 }
 
 function readPrompts(path: string): Array<{ personaName: string; prompt: string }> {
