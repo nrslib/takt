@@ -8,8 +8,8 @@
 import type { AgentResponse } from '../../core/models/index.js';
 import type { OpenCodeExecutionContext } from './execution-context.js';
 import { openCodeRuntimeSelection } from './runtime.js';
-import { isOpenCodeExternalDirectoryRequestAllowed, normalizeOpenCodeExternalDirectories, normalizeOpenCodeWorkspaceDirectories } from './external-directories.js';
-import { resolveOpenCodeManagerCloneDirectories } from './manager-clone-directories.js';
+import { normalizeOpenCodeExternalDirectories, normalizeOpenCodeWorkspaceDirectories } from './external-directories.js';
+import { isOpenCodeManagerExternalDirectoryRequestAllowed, resolveOpenCodeManagerAccess } from './manager-access.js';
 import { mapsToOpenCodeEditPermission, toOpenCodeMcpServerPermission } from './allowedTools.js';
 import { AskUserQuestionDeniedError } from '../../core/workflow/ask-user-question-error.js';
 import { parseStructuredOutputObject } from '../../agents/structured-caller/shared.js';
@@ -1348,7 +1348,6 @@ export class OpenCodeAttemptRunner {
       opencodeApiClient.requiresExplicitMcpTools ? options.allowedMcpTools : allowedMcpPermissions,
       options.strictToolAllowlist,
       options.readonlyDirectories,
-      options.workspaceAccess?.directories,
     );
     if (options.disableSkills === true) {
       promptTools.skill = false;
@@ -1676,12 +1675,11 @@ export class OpenCodeAttemptRunner {
               options.allowedTools !== undefined ? permissionRuleset : undefined,
             );
             if (permProps.permission === 'external_directory' && options.workspaceAccess !== undefined) {
-              reply = isOpenCodeExternalDirectoryRequestAllowed(permProps.patterns ?? [], [
+              reply = isOpenCodeManagerExternalDirectoryRequestAllowed(permProps.patterns ?? [], [
                 ...normalizeOpenCodeWorkspaceDirectories(options.workspaceAccess.directories),
                 ...normalizeOpenCodeExternalDirectories(options.externalDirectoryAllowlist),
                 ...normalizeOpenCodeExternalDirectories(options.readonlyDirectories),
-                ...await resolveOpenCodeManagerCloneDirectories(options.workspaceAccess.directories),
-              ]) ? 'once' : 'reject';
+              ], await resolveOpenCodeManagerAccess(options.workspaceAccess.directories)) ? 'once' : 'reject';
             }
             if (openCodeRuntimeSelection().generation === 'v2' && permProps.permission === 'skill') {
               reply = 'reject';

@@ -3,9 +3,12 @@ import {
   isOpenCodePathWithinDirectories,
   normalizeOpenCodeExternalDirectories,
 } from '../external-directories.js';
-import { resolveOpenCodeManagerCloneDirectories } from '../manager-clone-directories.js';
-import { parseOpenCodeV1PatchTargets } from '../patch-targets.js';
-import { isOpenCodeManagerWriteProtected, resolveOpenCodeManagerWriteProtectedPaths } from '../manager-authorization.js';
+import {
+  isOpenCodeManagerReadAllowed,
+  isOpenCodeManagerSearchAllowed,
+  resolveOpenCodeManagerAccess,
+  resolveOpenCodeSearchPath,
+} from '../manager-access.js';
 
 interface PluginInput {
   directory: string;
@@ -45,28 +48,38 @@ export const ReadonlyDirectoryGuard = async (
 
   return {
     'tool.execute.before': async (hookInput, output) => {
-      let paths: string[];
-      if (hookInput.tool === 'patch' || hookInput.tool === 'apply_patch') {
-        paths = parseOpenCodeV1PatchTargets(output.args.patchText);
-      } else {
-        if (hookInput.tool !== 'edit' && hookInput.tool !== 'write') return;
-        const filePath = output.args.filePath;
-        if (typeof filePath !== 'string' || filePath.trim() === '') {
-          throw new Error(`OpenCode ${hookInput.tool} requires a file path`);
-        }
-        paths = [filePath];
+      const patch = hookInput.tool === 'patch' || hookInput.tool === 'apply_patch';
+      const read = hookInput.tool === 'read';
+      const search = hookInput.tool === 'grep' || hookInput.tool === 'glob';
+      const list = hookInput.tool === 'list';
+      if (!patch && !read && !search && !list && hookInput.tool !== 'edit' && hookInput.tool !== 'write') return;
+      if ((read || search || list) && workspaceDirectories === undefined) return;
+      const access = await resolveOpenCodeManagerAccess(workspaceDirectories ?? []);
+      if (search || list) {
+        const path = output.args.path;
+        const requestedPath = resolveOpenCodeSearchPath(input.directory, list && typeof path === 'string' ? path.trim() : path);
+        const allowed = search ? isOpenCodeManagerSearchAllowed(requestedPath, access) : isOpenCodeManagerReadAllowed(requestedPath, access);
+        if (!allowed) throw new Error(`OpenCode ${hookInput.tool} denied for an unassigned clone: ${requestedPath}`);
+        return;
       }
-      const authorizationPaths = workspaceDirectories === undefined ? []
-        : await resolveOpenCodeManagerWriteProtectedPaths(workspaceDirectories);
-      const cloneDirectories = workspaceDirectories === undefined ? []
-        : await resolveOpenCodeManagerCloneDirectories(workspaceDirectories);
-      const protectedDirectories = [...normalizeOpenCodeExternalDirectories(readonlyDirectories), ...cloneDirectories];
-      for (const path of paths) {
-        const requestedPath = isAbsolute(path) ? path : resolve(input.directory, path);
-        if (await isOpenCodeManagerWriteProtected(requestedPath, authorizationPaths)
-          || isOpenCodePathWithinDirectories(requestedPath, protectedDirectories)) {
-          throw new Error(`OpenCode ${hookInput.tool} cannot modify a read-only directory: ${requestedPath}`);
+      const protectedDirectories = [...normalizeOpenCodeExternalDirectories(readonlyDirectories), ...access.cloneDirectories];
+      if (patch) {
+        if (protectedDirectories.length > 0) {
+          throw new Error('OpenCode patch tools are disabled while directory write protection is active');
         }
+        return;
+      }
+      const filePath = output.args.filePath;
+      if (typeof filePath !== 'string' || filePath.trim() === '') {
+        throw new Error(`OpenCode ${hookInput.tool} requires a file path`);
+      }
+      const requestedPath = isAbsolute(filePath) ? filePath : resolve(input.directory, filePath);
+      if (read) {
+        if (!isOpenCodeManagerReadAllowed(requestedPath, access)) {
+          throw new Error(`OpenCode read denied for an unassigned clone: ${requestedPath}`);
+        }
+      } else if (isOpenCodePathWithinDirectories(requestedPath, protectedDirectories)) {
+        throw new Error(`OpenCode ${hookInput.tool} cannot modify a read-only directory: ${requestedPath}`);
       }
     },
   };
