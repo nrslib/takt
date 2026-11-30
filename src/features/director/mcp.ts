@@ -34,7 +34,7 @@ export const DIRECTOR_TOOL_ALLOWLIST = DIRECTOR_TOOL_NAMES.map((name) => `mcp__$
 export interface DirectorStateActions {
   setQuestionRoute(target: DirectorGoalTarget, route: 'human' | 'director', origin: DirectorMessageOrigin): Promise<Record<string, unknown>>;
   authorizeAddManager(): void;
-  addManager(repositoryDirectories: readonly string[], signal: AbortSignal): Promise<{ managerId: string }>;
+  addManager(canonicalRepositoryDirectories: readonly string[], signal: AbortSignal): Promise<{ managerId: string }>;
   fireManager(managerId: string, signal: AbortSignal): Promise<{ managerId: string }>;
   tellManager(managerId: string, text: string, origin: DirectorMessageOrigin, cwd?: string): Promise<Record<string, unknown>>;
   notifyHuman(message: string, subject?: DirectorNotificationSubject): Promise<{ id: string; message: string }>;
@@ -93,7 +93,7 @@ export function createDirectorMcpServer(configDirectory: string, actions: Direct
     if (prepared === undefined) throw new Error('Manager request was not prepared');
     if ('error' in prepared) throw prepared.error;
     active.throwIfAborted();
-    try { return jsonResult(await actions.addManager(prepared.suppliedDirectories, active)); }
+    try { return jsonResult(await actions.addManager(prepared.directories, active)); }
     catch (error) {
       // The caller already supplied these paths; keep them separate from sanitized internal error details.
       return jsonResult({ repositoryDirectories: prepared.suppliedDirectories, reason: safeExternalErrorMessage(error) }, true);

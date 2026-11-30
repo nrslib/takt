@@ -22,7 +22,7 @@ director は実験的機能です。動作、設定、保存するデータの�
 
 まだ manager がない場所で作業する場合は「/work/new-app でやって」のように Git リポジトリの絶対パスを伝えます。director が `takt_add_manager` で manager を用意すると、その ID が返り、ゴールがなくても一覧に出ます。相対パス、存在しない場所、Git リポジトリでない場所は拒否されます。director が代わりのリポジトリを探し回ることはありません。
 
-複数のリポジトリを1人に任せる場合は「/work/frontend と /work/backend を1人の manager に任せて」のように、対象の絶対パスをすべて伝えます。director は `takt_add_manager` の `repositoryDirectories: ["/work/frontend", "/work/backend"]` で workspace manager を1人用意します。一覧の `assignment` に全対象が表示されます。単一パスには従来の `repositoryDirectory` を使い、既存の manager ID と会話を引き続き利用できます。2つの入力フィールドは同時には指定できません。
+複数のリポジトリを1人に任せる場合は「/work/frontend と /work/backend を1人の manager に任せて」のように、対象の絶対パスをすべて伝えます。director は `takt_add_manager` の `repositoryDirectories: ["/work/frontend", "/work/backend"]` で workspace manager を1人用意します。一覧の `assignment` に全対象が表示されます。単一パスには `repositoryDirectory` を使います。すでに担当 manager がいる場合は、その ID と会話を引き続き利用できます。2つの入力フィールドは同時には指定できません。単独 manager が担当中のリポジトリを含む workspace の追加要求は拒否されます。
 
 相対パス、不存在、非 Git、重複が1つでも含まれると、その要求全体が拒否されて対象のパスと理由が返ります。同じ Git ルートを指す別表記も重複です。正常な分だけ作られることはなく、親ディレクトリ配下の自動探索もしません。同じ組み合わせを逆順で頼んでも保存済みの ID が返ります。既存 workspace と一部だけ重なる組み合わせでは担当を拡張せず、要求を拒否します。
 

@@ -22,7 +22,7 @@ director 是实验性功能，行为、配置和保存的数据格式可能随�
 
 如果仓库还没有 manager，请提供 Git 仓库的绝对路径，例如“在 /work/new-app 中做这项工作”。director 使用 `takt_add_manager` 准备 manager，返回其 ID；即使没有目标，该 manager 也会出现在列表中。相对路径、不存在的位置和非 Git 仓库目录会被拒绝。director 不会搜索其他仓库代替它。
 
-要让一个 manager 负责多个仓库，请明确提供所有绝对路径，例如“把 /work/frontend 和 /work/backend 交给一个 manager”。director 使用 `takt_add_manager` 的 `repositoryDirectories: ["/work/frontend", "/work/backend"]` 创建一个 workspace manager，列表的 `assignment` 中会显示全部仓库。单个路径仍使用 `repositoryDirectory`，保留现有 manager ID 和对话。这两个输入字段不能同时提供。
+要让一个 manager 负责多个仓库，请明确提供所有绝对路径，例如“把 /work/frontend 和 /work/backend 交给一个 manager”。director 使用 `takt_add_manager` 的 `repositoryDirectories: ["/work/frontend", "/work/backend"]` 创建一个 workspace manager，列表的 `assignment` 中会显示全部仓库。单个路径使用 `repositoryDirectory`。如果仓库已有负责的 manager，director 会继续使用该 manager 的 ID 和对话。两个输入字段只能提供其中一个。如果组合中的仓库已有正在负责的独立 manager，创建 workspace 的请求会被拒绝。
 
 只要包含相对路径、不存在的位置、非 Git 目录或重复路径，整个请求就会被拒绝，并返回相关路径和原因。指向同一 Git 根目录的不同写法也算重复。不会只创建有效部分，也不会自动搜索父目录下的仓库。同一组仓库即使顺序相反，也返回已保存的 ID。与现有 workspace 仅部分重叠的组合会被拒绝，不会自动扩展负责范围。
 

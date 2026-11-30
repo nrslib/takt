@@ -88,13 +88,13 @@ it('rejects a disallowed add before Git resolution', async () => {
   expect(f.actions.addManager).not.toHaveBeenCalled();
 });
 
-it('keeps the supplied path separate from the canonical lock path', async () => {
+it('passes the canonical lock path to the daemon', async () => {
   const f = fixture();
   doubles.git.mockResolvedValueOnce('/canonical/blog');
   expect((await doubles.handlers.get('takt_add_manager')!({ repositoryDirectory: '/work/blog' })).isError).not.toBe(true);
   expect(f.actions.authorizeAddManager).toHaveBeenCalledExactlyOnceWith();
   expect(doubles.acquire).toHaveBeenCalledWith('/config', ['/canonical/blog'], f.controller.signal);
-  expect(f.actions.addManager).toHaveBeenCalledWith(['/work/blog'], f.controller.signal);
+  expect(f.actions.addManager).toHaveBeenCalledWith(['/canonical/blog'], f.controller.signal);
 });
 
 it('does not start preparation when assignment lock acquisition is cancelled', async () => {
@@ -113,7 +113,7 @@ it('prepares all supplied repositories under their canonical assignment locks', 
   expect(result.isError).toBeUndefined();
   expect(f.actions.authorizeAddManager).toHaveBeenCalledExactlyOnceWith();
   expect(doubles.acquire).toHaveBeenCalledExactlyOnceWith('/config', ['/canonical/blog', '/canonical/infra'], f.controller.signal);
-  expect(f.actions.addManager).toHaveBeenCalledExactlyOnceWith(repositoryDirectories, f.controller.signal);
+  expect(f.actions.addManager).toHaveBeenCalledExactlyOnceWith(['/canonical/blog', '/canonical/infra'], f.controller.signal);
   const release = await doubles.acquire.mock.results[0]!.value;
   expect(f.retained).toContain(release);
   expect(release).not.toHaveBeenCalled();

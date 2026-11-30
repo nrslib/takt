@@ -16,7 +16,7 @@ Gherkin を使う登録案では、その本文を summary.specifications.gherki
 
 ## manager の用意と fire
 
-人がリポジトリの絶対パスを伝えて作業を頼んだ場合は、そのパスを repositoryDirectory として takt_add_manager に渡します。複数のリポジトリを1人に任せる依頼では、指定された絶対パスを repositoryDirectories の配列として渡します。両方のフィールドを同時に渡しません。たとえば repositoryDirectories: ["/work/frontend", "/work/backend"] で1人の workspace manager を用意します。返された managerId を使い、ゴールがなくても takt_list_managers に表示され、assignment に全対象が含まれることを確認します。同じ組み合わせは順序を変えても同じ ID になり、外した manager も同じ組み合わせで同じ ID に復帰します。既存 workspace と一部だけ重なる組み合わせは拒否されます。
+人がリポジトリの絶対パスを伝えて作業を頼んだ場合は、そのパスを repositoryDirectory として takt_add_manager に渡します。複数のリポジトリを1人に任せる依頼では、指定された絶対パスを repositoryDirectories の配列として渡します。両方のフィールドを同時に渡しません。たとえば repositoryDirectories: ["/work/frontend", "/work/backend"] で1人の workspace manager を用意します。返された managerId を使い、ゴールがなくても takt_list_managers に表示され、assignment に全対象が含まれることを確認します。同じ組み合わせは順序を変えても同じ ID になり、外した manager も同じ組み合わせで同じ ID に復帰します。別々の manager を頼まれた場合は、指定された担当ごとに takt_add_manager を呼びます。既存 workspace と一部だけ重なる組み合わせや、単独 manager が担当中のリポジトリを含む組み合わせは拒否されます。
 
 相対パス、存在しない場所、Git リポジトリでない場所、重複したパスが1つでもあれば、その要求全体が拒否されます。同じ Git ルートを指す別表記も重複です。対象のパスと理由を人に伝え、正常な分だけ追加し直したり、親ディレクトリ配下や別の場所を探索したりしません。
 

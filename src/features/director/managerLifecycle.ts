@@ -15,11 +15,15 @@ import { resolveManagerRepositories } from './managerRepositories.js';
 import { MAX_WATCH_ENTRIES } from '../daemon/watchers/files.js';
 
 export async function addDirectorManager(conversations: Pick<DaemonConversations, 'routing' | 'ensure'>,
-  repositoryDirectories: readonly string[], signal: AbortSignal): Promise<{ managerId: string }> {
-  const directories = await resolveManagerRepositories(repositoryDirectories, signal);
+  lockedDirectories: readonly string[], signal: AbortSignal): Promise<{ managerId: string }> {
+  const directories = await resolveManagerRepositories(lockedDirectories, signal);
+  if (directories.some((directory, index) => directory !== lockedDirectories[index])) {
+    throw new Error('Repository path changed after assignment locking');
+  }
   const configDirectory = conversations.routing.directory;
   const routes = await conversations.routing.routes();
   signal.throwIfAborted();
+  const states = new DirectorManagerStateStore(configDirectory);
   const routedDirectories = new Set([...routes.map(route => route.repositoryDirectory), ...directories]);
   if (routedDirectories.size > MAX_WATCH_ENTRIES) {
     throw new Error(`Daemon route count exceeds the limit of ${MAX_WATCH_ENTRIES}`);
@@ -30,6 +34,13 @@ export async function addDirectorManager(conversations: Pick<DaemonConversations
     const route = routes.find((entry) => entry.repositoryDirectory === directory);
     assignment = route === undefined ? { kind: 'repository', repositoryDirectory: directory } : routeAssignment(route);
   } else {
+    for (const route of routes) {
+      if (route.workspaceId !== null || !directories.includes(route.repositoryDirectory)) continue;
+      const managerId = conversationId(routeAssignment(route));
+      if (!await states.isFired(managerId)) {
+        throw new Error(`Repository already has a standalone manager (${managerId}): ${route.repositoryDirectory}`);
+      }
+    }
     const workspace = await getOrCreateWorkspaceForRepositories(configDirectory, directories, signal);
     assignment = { kind: 'workspace', workspaceId: workspace.id };
   }
@@ -38,7 +49,7 @@ export async function addDirectorManager(conversations: Pick<DaemonConversations
     await registerProject({ globalConfigDirectory: configDirectory, projectDirectory: directory, command: 'director', managerUsed: true, signal });
   }
   const managerId = conversationId(assignment);
-  await new DirectorManagerStateStore(configDirectory).setFired(managerId, false, signal);
+  await states.setFired(managerId, false, signal);
   return { managerId };
 }
 

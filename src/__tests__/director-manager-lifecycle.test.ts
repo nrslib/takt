@@ -48,8 +48,8 @@ function conversations() {
 it('prepares the resolved conversation and returns its existing identity', async () => {
   const owner = conversations();
   const abortSignal = signal();
-  expect(await addDirectorManager(owner, ['/repo/subdirectory'], abortSignal)).toEqual({ managerId: id });
-  expect(doubles.git).toHaveBeenCalledExactlyOnceWith('/repo/subdirectory');
+  expect(await addDirectorManager(owner, ['/repo'], abortSignal)).toEqual({ managerId: id });
+  expect(doubles.git).toHaveBeenCalledExactlyOnceWith('/repo');
   expect(doubles.register).toHaveBeenCalledWith({ globalConfigDirectory: '/config', projectDirectory: '/repo', command: 'director', managerUsed: true, signal: abortSignal });
   expect(owner.ensure).toHaveBeenCalledWith(identity, abortSignal);
   expect(owner.ensure.mock.invocationCallOrder[0]).toBeLessThan(doubles.register.mock.invocationCallOrder[0]!);
@@ -62,6 +62,34 @@ it('reuses a resolved workspace identity when preparing a member repository', as
   vi.mocked(owner.routing.routes).mockResolvedValue([{ repositoryDirectory: '/repo', workspaceId: workspace.workspaceId }]);
   expect(await addDirectorManager(owner, ['/repo'], signal())).toEqual({ managerId: conversationId(workspace) });
   expect(owner.ensure).toHaveBeenCalledWith(workspace, expect.any(AbortSignal));
+});
+
+it.each([false, true])('only allows a workspace to take a standalone assignment when the existing manager is fired (%s)', async (fired) => {
+  const owner = conversations();
+  doubles.git.mockImplementation(async (path: string) => path);
+  doubles.isFired.mockResolvedValue(fired);
+  vi.mocked(owner.routing.routes).mockResolvedValue([{ repositoryDirectory: '/repo', workspaceId: null }]);
+
+  const adding = addDirectorManager(owner, ['/new', '/repo'], signal());
+  if (fired) {
+    await expect(adding).resolves.toEqual({ managerId: conversationId({ kind: 'workspace', workspaceId: '550e8400-e29b-41d4-a716-446655440000' }) });
+    expect(doubles.workspace).toHaveBeenCalledWith('/config', ['/new', '/repo'], expect.any(AbortSignal));
+  } else {
+    await expect(adding).rejects.toThrow(/standalone manager/);
+    expect(doubles.workspace).not.toHaveBeenCalled();
+    expect(owner.ensure).not.toHaveBeenCalled();
+    expect(doubles.register).not.toHaveBeenCalled();
+    expect(doubles.setFired).not.toHaveBeenCalled();
+  }
+  expect(doubles.isFired).toHaveBeenCalledExactlyOnceWith(id);
+});
+
+it('refuses to prepare a different repository than the one locked for the request', async () => {
+  const owner = conversations();
+  doubles.git.mockResolvedValue('/other');
+  await expect(addDirectorManager(owner, ['/repo'], signal())).rejects.toThrow();
+  expect(owner.ensure).not.toHaveBeenCalled();
+  expect(doubles.register).not.toHaveBeenCalled();
 });
 
 it.each([126, 127])('checks %i existing routes before adding two new repositories', async (count) => {
@@ -87,16 +115,16 @@ it.each([126, 127])('checks %i existing routes before adding two new repositorie
 
 it('counts canonical routes once when reusing repositories at capacity', async () => {
   const owner = conversations();
-  doubles.git.mockImplementation(async (path: string) => path.replace('/alias-', '/existing-'));
+  doubles.git.mockImplementation(async (path: string) => path);
   vi.mocked(owner.routing.routes).mockResolvedValue(Array.from({ length: 128 }, (_, index) => ({
     repositoryDirectory: `/existing-${index}`, workspaceId: index < 2 ? '550e8400-e29b-41d4-a716-446655440000' : null,
   })));
-  await expect(addDirectorManager(owner, ['/alias-1', '/alias-0'], signal())).resolves.toEqual({
+  await expect(addDirectorManager(owner, ['/existing-1', '/existing-0'], signal())).resolves.toEqual({
     managerId: conversationId({ kind: 'workspace', workspaceId: '550e8400-e29b-41d4-a716-446655440000' }),
   });
   expect(doubles.workspace).toHaveBeenCalledWith('/config', ['/existing-1', '/existing-0'], expect.any(AbortSignal));
   doubles.workspace.mockClear(); owner.ensure.mockClear(); doubles.register.mockClear(); doubles.setFired.mockClear();
-  await expect(addDirectorManager(owner, ['/alias-1', '/new'], signal())).rejects.toThrow(/128/);
+  await expect(addDirectorManager(owner, ['/existing-1', '/new'], signal())).rejects.toThrow(/128/);
   expect(doubles.workspace).not.toHaveBeenCalled();
   expect(owner.ensure).not.toHaveBeenCalled();
   expect(doubles.register).not.toHaveBeenCalled();
