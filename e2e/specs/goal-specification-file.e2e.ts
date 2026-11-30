@@ -85,7 +85,7 @@ describe('E2E: Goal specification file', () => {
       startBranch,
       integrationBranch: startBranch,
     });
-    const taskContent = 'Satisfy acceptance criterion AC-2.';
+    const taskContent = 'Read the saved Gherkin specification directly using its full file path, then satisfy acceptance criterion AC-2.';
     const prepared = prepareTaskSpecDirectory(repo.path, taskContent);
     const runner = new TaskRunner(repo.path);
     const task = runner.addTask(taskContent, {
