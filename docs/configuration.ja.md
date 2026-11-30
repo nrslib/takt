@@ -1868,7 +1868,9 @@ runtime profile または capability preset で設定できます。legacy モ�
 
 Codex の developer instructions には、TAKT が各 turn に渡す現在の担当指示を優先する固定ルールを設定します。担当、persona、フェーズなどの現在の指示は turn の `taktCurrentInstructions` に、作業依頼は `userInstruction` に分けて渡します。現在の担当指示は過去の担当や progress notes より優先されます。利用者の既存の `developer_instructions` 設定はこのルールで上書きしますが、設定ファイルは変更しません。ルールの変更前に作られた workflow session は新しい session key では再開せず、現在の指示から開始します。報告フェーズでは保存済みの作業結果を新しい依頼に含めます。
 
-Codex が Phase 1 で `compacted` event を記録し、同じ session の turn が完了した場合、TAKT は応答が現在の担当ステップを完了したか判定します。判定には MCP ツールを持たない独立した読み取り専用の Codex session を使います。具体的な指摘を伴う REJECT もレビューの完了として扱い、元の応答を返します。担当を見失った場合は作業中の thread を resume し、元の Phase 1 指示と現在の担当・権限を再提示します。判定に失敗した場合や結果が不正な場合は、候補応答を採用せず provider call を失敗にします。
+macOS と Linux では、管理されている Codex が Phase 1 の圧縮済み履歴を rollout に保存すると、TAKT は進行中の turn を中断できます。プロセスの終了を待ち、同じ rollout で中断を確認してから、元の指示と保存済みの progress notes を使ってその thread を再開します。中断との競合で turn が完了した場合や、Windows・カスタム Codex 実行ファイルなどで turn の終了後にしか圧縮を確認できない場合は、応答を判定してから再開の要否を決めます。
+
+完了判定には MCP ツールを持たない独立した読み取り専用の Codex session を使います。具体的な指摘を伴う REJECT もレビューの完了として扱い、元の応答を返します。担当ステップが未完了なら、作業中の thread に元の Phase 1 指示の全文と現在の権限を渡して再開します。判定に失敗した場合や結果が不正な場合は provider call を失敗にします。
 
 復帰 turn でツールによる進展がなく、再び compaction が起きて復帰が必要になる状態が3回連続すると失敗を返します。成功したツールの新しい出力や適用済みのファイル変更があれば回数をリセットするため、復帰の累計回数には上限を設けません。progress notes の利用や保存の成否は回数に影響しません。assistant の応答文から compaction を推測することはありません。この event を発行しない provider や復帰に対応しない provider の動作は変わりません。この自動復帰は workflow の `session: compact` とは別の処理です。
 

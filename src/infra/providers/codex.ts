@@ -34,6 +34,7 @@ function toCodexOptions(options: ProviderCallOptions): CodexCallOptions {
   return {
     cwd: options.cwd,
     callerManagedSession: options.callerManagedSession,
+    stopOnCompaction: options.stopOnCompaction,
     executionPhase: options.executionPhase,
     abortSignal: options.abortSignal,
     sessionId: options.sessionId,
