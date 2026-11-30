@@ -1,12 +1,15 @@
 import type { Plugin } from '@opencode/plugin';
 import { TAKT_V2_METADATA_KEY, TAKT_V2_PLUGIN_ID } from '../../v2-contract.js';
-import { isOpenCodeExternalDirectoryRequestAllowed } from '../../external-directories.js';
+import { isOpenCodeExternalDirectoryRequestAllowed, isOpenCodePathWithinDirectories } from '../../external-directories.js';
+import { resolveOpenCodeManagerCloneDirectories } from '../../manager-clone-directories.js';
+import { isOpenCodeManagerWriteProtected, resolveOpenCodeManagerWriteProtectedPaths } from '../../manager-authorization.js';
 
 const plugin: Plugin.Plugin = {
   id: TAKT_V2_PLUGIN_ID,
   async setup(context) {
     const permission = await context.permission.hook('evaluate', async (request) => {
-      if (request.action !== 'external_directory') return;
+      if (request.action !== 'external_directory' && request.action !== 'edit') return;
+      if (request.action === 'edit' && request.effect === 'deny') return;
       const session = await context.session.get({ sessionID: request.sessionID });
       const settings = session.metadata?.[TAKT_V2_METADATA_KEY];
       if (typeof settings !== 'object' || settings === null || Array.isArray(settings)
@@ -19,7 +22,27 @@ const plugin: Plugin.Plugin = {
         || !Array.isArray(readonly) || !readonly.every((directory) => typeof directory === 'string')) {
         throw new Error('TAKT workspace policy is invalid');
       }
-      request.effect = isOpenCodeExternalDirectoryRequestAllowed(request.resources, [...workspace, ...directories, ...readonly]) ? 'allow' : 'deny';
+      if (request.action === 'edit') {
+        const protectedPaths = await resolveOpenCodeManagerWriteProtectedPaths(workspace);
+        try {
+          for (const path of request.resources) {
+            if (await isOpenCodeManagerWriteProtected(path, protectedPaths)) {
+              request.effect = 'deny';
+              return;
+            }
+          }
+        } catch (error) {
+          request.effect = 'deny';
+          throw error;
+        }
+      }
+      const clones = await resolveOpenCodeManagerCloneDirectories(workspace);
+      if (request.action === 'external_directory') {
+        request.effect = isOpenCodeExternalDirectoryRequestAllowed(request.resources, [...workspace, ...directories, ...readonly, ...clones]) ? 'allow' : 'deny';
+      } else if (request.resources.length === 0
+        || request.resources.some((pathname) => isOpenCodePathWithinDirectories(pathname, [...directories, ...readonly, ...clones]))) {
+        request.effect = 'deny';
+      }
     });
     const registration = await context.session.hook('context', async (request) => {
       const session = await context.session.get({ sessionID: request.sessionID });

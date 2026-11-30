@@ -1,8 +1,9 @@
 vi.mock('../infra/managed-providers/loader.js', () => import('./helpers/managed-sdk.js'));
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import * as childProcess from 'node:child_process';
 import type { V2Event } from '@opencode/client';
 import { createV2Transport } from '../infra/opencode/v2-transport.js';
 import { v2EventTranslator } from '../infra/opencode/v2-events.js';
@@ -10,6 +11,12 @@ import { buildV2ServerConfig } from '../infra/opencode/v2-config.js';
 import { createStreamTrackingState, handlePartUpdated, type OpenCodeMessagePartUpdatedEvent } from '../infra/opencode/OpenCodeStreamHandler.js';
 import { createProviderEventLogger } from '../core/logging/providerEventLogger.js';
 import type { ProviderEventLogRecord } from '../core/logging/providerEvent.js';
+import plugin from '../infra/opencode/plugins/v2-session/index.js';
+import { GoalStore } from '../infra/goals/store.js';
+import { readWatchTasks, type WatchTask } from '../infra/task/taskStateReader.js';
+import { goalId, goalRecord } from './helpers/goal-fixtures.js';
+import { createOpenCodeOwnedClone, createOpenCodeStateSubmodule, initializeOpenCodeCloneRepository, trackOpenCodeStateFile } from './helpers/opencode-clone-fixture.js';
+import { getCloneMetaPath } from '../infra/task/clone-meta.js';
 
 const { api } = vi.hoisted(() => ({ api: {
   session: { create: vi.fn(), get: vi.fn(), update: vi.fn(), switchAgent: vi.fn(), switchModel: vi.fn(), prompt: vi.fn(), interrupt: vi.fn(), wait: vi.fn(), compact: vi.fn() },
@@ -18,6 +25,10 @@ const { api } = vi.hoisted(() => ({ api: {
   rpc: { call: vi.fn() }, mcp: { list: vi.fn() },
 } }));
 vi.mock('@opencode/client', () => ({ OpenCode: { make: () => api } }));
+vi.mock('node:child_process', async original => {
+  const actual = await original<typeof import('node:child_process')>();
+  return { ...actual, execFile: vi.fn(actual.execFile) };
+});
 const prompt = {
   sessionID: 's1', directory: '/work', agent: 'takt-review', system: 'review persona',
   model: { providerID: 'probe', modelID: 'probe' }, parts: [{ type: 'text' as const, text: 'review' }],
@@ -40,18 +51,266 @@ function createExternalContextDirectory() {
 }
 
 afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   for (const directory of temporaryDirectories) {
     rmSync(directory, { recursive: true, force: true });
   }
   temporaryDirectories.length = 0;
 });
 
-beforeEach(() => {
+beforeEach(async () => {
+  const actual = await vi.importActual<typeof import('node:child_process')>('node:child_process');
+  vi.mocked(childProcess.execFile).mockImplementation(actual.execFile);
   vi.clearAllMocks();
   api.plugin.list.mockResolvedValue({ data: [{ id: 'takt.session', state: { status: 'active' } }] });
   api.session.get.mockResolvedValue({ id: 's1', location: { directory: '/work' }, metadata: { preserved: 1 } });
   api.agent.list.mockResolvedValue({ data: [{ id: 'takt', name: 'takt' }] });
   api.model.default.mockResolvedValue({ location: { directory: '/work' }, data: { providerID: 'probe', id: 'runtime-default' } });
+});
+
+describe('OpenCode v2 manager clone permissions', () => {
+  async function setupClonePolicy(nested = false, initiallyCreated = true, repositoryCount: 1 | 2 = 1) {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'takt-v2-manager-clones-')));
+    temporaryDirectories.push(root);
+    const repository = join(root, 'repository');
+    const foreignRepository = join(root, 'foreign-repository');
+    const clone = join(nested ? repository : root, 'opaque-directory');
+    for (const directory of [repository, foreignRepository]) mkdirSync(directory, { recursive: true });
+    initializeOpenCodeCloneRepository(repository);
+    if (repositoryCount === 2) initializeOpenCodeCloneRepository(foreignRepository);
+    const registeredRepositories = repositoryCount === 2 ? [foreignRepository, repository] : [repository];
+    const logDirectory = join(clone, '.takt', 'runs', 'run', 'logs');
+    const reportDirectory = join(clone, '.takt', 'runs', 'run', 'reports');
+    function createClone() {
+      createOpenCodeOwnedClone(repository, clone);
+      mkdirSync(logDirectory, { recursive: true });
+      mkdirSync(reportDirectory, { recursive: true });
+    }
+    if (initiallyCreated) createClone();
+    const store = new GoalStore(repository);
+    await store.create(goalRecord());
+    const task: WatchTask = {
+      name: 'inspect-clone', status: 'completed', goal_id: goalId, worktree_path: clone, branch: 'takt/fixture-owned',
+      created_at: '2026-11-29T00:00:00Z', started_at: null, completed_at: null,
+    };
+    function saveTasks(tasks: readonly WatchTask[], directory = repository) {
+      mkdirSync(join(directory, '.takt'), { recursive: true });
+      writeFileSync(join(directory, '.takt', 'tasks.yaml'), JSON.stringify({ tasks }));
+    }
+    saveTasks([]);
+    const transport = await createV2Transport('http://localhost', 'password');
+    await transport.session.promptAsync({
+      ...prompt, directory: '/work', tools: { read: true, edit: true, write: true, bash: false },
+      workspaceAccess: { ownerId: 'manager', directories: registeredRepositories },
+    });
+    // 実 transport が生成した metadata を同じ session の評価で使う。
+    const metadata = api.session.update.mock.calls.at(-1)![0].metadata;
+    const hooks = new Map<string, (request: Record<string, unknown>) => void | Promise<void>>();
+    const dispose = async () => {};
+    const hook = async (name: string, callback: (request: Record<string, unknown>) => void | Promise<void>) => {
+      hooks.set(name, callback);
+      return { dispose };
+    };
+    const context = {
+      permission: { hook }, session: { hook, get: async () => ({ metadata }) }, tool: { hook },
+      rpc: { register: async () => ({ dispose }) },
+    };
+    const cleanup = await plugin.setup(context as unknown as Parameters<typeof plugin.setup>[0]);
+    async function evaluateRequest(request: { sessionID: string; action: string; resources: string[]; effect: string }) {
+      await hooks.get('evaluate')!(request);
+    }
+    async function evaluate(action: string, resources: string[], effect = 'ask') {
+      const request = { sessionID: 's1', action, resources, effect };
+      await evaluateRequest(request);
+      return request.effect;
+    }
+    return { root, repository, foreignRepository, clone, logDirectory, reportDirectory, task, store, createClone, saveTasks, evaluate, evaluateRequest, cleanup, metadata, registeredRepositories };
+  }
+
+  it('allows logs and reports owned only by the second registered repository and revokes them on the same session', async () => {
+    const policy = await setupClonePolicy(false, true, 2);
+    expect(policy.metadata.takt.workspaceDirectories).toEqual(policy.registeredRepositories);
+    expect(await readWatchTasks(policy.foreignRepository)).toEqual([]);
+    expect(new GoalStore(policy.foreignRepository).find(goalId)).toBeUndefined();
+    policy.saveTasks([policy.task]);
+    const resources = [join(policy.logDirectory, '*'), join(policy.reportDirectory, '*')];
+    expect(await policy.evaluate('external_directory', resources)).toBe('allow');
+    policy.saveTasks([]);
+    expect(await policy.evaluate('external_directory', resources, 'allow')).toBe('deny');
+    if (typeof policy.cleanup === 'function') await policy.cleanup();
+  });
+
+  it('edits distinct case-sensitive names while denying real authorization and Git resources through the transport policy', async () => {
+    const policy = await setupClonePolicy();
+    vi.stubGlobal('process', { ...process, platform: 'darwin' });
+    const ordinary = join(policy.repository, 'ordinary-state'); mkdirSync(join(ordinary, 'goals'), { recursive: true });
+    const ordinaryGit = join(policy.repository, 'ordinary-git'); mkdirSync(ordinaryGit);
+    const native = realpathSync.native;
+    vi.spyOn(realpathSync, 'native').mockImplementation(value => native(String(value)
+      .replace(join(policy.repository, '.TAKT'), ordinary).replace(join(policy.repository, '.GIT'), ordinaryGit)));
+    const record = join(policy.repository, '.takt/goals/note.md'); writeFileSync(record, 'protected');
+    for (const [target, physical, protectedPath] of [
+      [join(policy.repository, '.TAKT/goals/note.md'), join(ordinary, 'goals/note.md'), record],
+      [join(policy.repository, '.GIT/config'), join(ordinaryGit, 'config'), join(policy.repository, '.git/config')],
+    ]) {
+      writeFileSync(physical!, 'before'); const original = readFileSync(protectedPath!);
+      const allowed = await policy.evaluate('edit', [target!], 'allow');
+      expect(allowed).toBe('allow'); if (allowed === 'allow') writeFileSync(physical!, 'after');
+      expect(readFileSync(physical!, 'utf8')).toBe('after');
+      expect(await policy.evaluate('edit', [target!, protectedPath!], 'allow')).toBe('deny');
+      expect(readFileSync(protectedPath!)).toEqual(original);
+    }
+  });
+
+  it('denies and propagates a failed required volume lookup without blocking unrelated edits', async () => {
+    const policy = await setupClonePolicy(); const tasks = join(policy.repository, '.takt/tasks.yaml'); rmSync(tasks);
+    vi.stubGlobal('process', { ...process, platform: 'darwin' });
+    const error = new Error('Volume lookup failed');
+    const { execFile: original } = await vi.importActual<typeof import('node:child_process')>('node:child_process');
+    vi.mocked(childProcess.execFile).mockImplementation(((...args: unknown[]) => {
+      if (args[0] !== '/usr/bin/osascript') return Reflect.apply(original, childProcess, args);
+      const callback = args[3] as (error: Error, stdout: string, stderr: string) => void;
+      queueMicrotask(() => callback(error, '', ''));
+      return new childProcess.ChildProcess();
+    }) as typeof childProcess.execFile);
+    expect(await policy.evaluate('edit', [join(policy.repository, 'main.ts')], 'allow')).toBe('allow');
+    // evaluate の例外後も effect を観測するため、同じ permission hook を通す。
+    const request = { sessionID: 's1', action: 'edit', resources: [join(policy.repository, '.takt/TASKS.YAML')], effect: 'allow' };
+    await expect(policy.evaluateRequest(request)).rejects.toBe(error);
+    expect(request.effect).toBe('deny'); expect(existsSync(tasks)).toBe(false);
+  });
+
+  it.each([0, 1, 2].flatMap(record => (['index', 'HEAD only'] as const).map(origin => ({ record, origin })) ))(
+    'denies submodule record $record from $origin after an earlier approval on the same session', async ({ record, origin }) => {
+      const policy = await setupClonePolicy(); policy.saveTasks([policy.task]);
+      const child = createOpenCodeStateSubmodule(policy.repository);
+      const resources = [join(policy.reportDirectory, '*')];
+      expect(await policy.evaluate('external_directory', resources)).toBe('allow');
+      const paths = [join(policy.repository, '.takt/tasks.yaml'), join(policy.repository, '.takt/goals', goalId, 'goal.json'),
+        getCloneMetaPath(policy.repository, policy.task.branch!)];
+      const path = paths[record]!; const content = readFileSync(path);
+      trackOpenCodeStateFile(child, path, origin);
+      expect(readFileSync(path)).toEqual(content);
+      expect(await policy.evaluate('external_directory', resources, 'allow')).toBe('deny');
+    });
+
+  it('denies writes to authorization and Git state without creating an external read approval', async () => {
+    const policy = await setupClonePolicy(); policy.saveTasks([]);
+    const unrelated = join(policy.root, 'unrelated'); mkdirSync(unrelated);
+    const paths = [join(policy.repository, '.takt/tasks.yaml'), getCloneMetaPath(policy.repository, policy.task.branch!)];
+    const original = paths.map(path => readFileSync(path));
+    const forged = [JSON.stringify({ tasks: [{ ...policy.task, worktree_path: unrelated }] }),
+      JSON.stringify({ branch: policy.task.branch, clonePath: unrelated })];
+    for (const [index, path] of paths.entries()) {
+      const effect = await policy.evaluate('edit', [path], 'allow');
+      if (effect === 'allow') writeFileSync(path, forged[index]!);
+      expect(effect).toBe('deny'); expect(readFileSync(path)).toEqual(original[index]);
+    }
+    for (const path of [join(policy.repository, '.takt/goals/new/goal.json'), join(policy.repository, '.takt/clone-meta/new.json'),
+      join(policy.repository, '.git/config')]) expect(await policy.evaluate('edit', [path], 'allow')).toBe('deny');
+    expect(await policy.evaluate('external_directory', [join(unrelated, '*')])).toBe('deny');
+    expect(await policy.evaluate('edit', [join(policy.repository, 'main.ts')], 'allow')).toBe('allow');
+    policy.saveTasks([policy.task]);
+    expect(await policy.evaluate('external_directory', [join(policy.reportDirectory, '*')])).toBe('allow');
+  });
+
+  it('rechecks saved clone ownership after creation and removal on the same session', async () => {
+    const policy = await setupClonePolicy(false, false);
+    const resources = [join(policy.logDirectory, '*'), join(policy.reportDirectory, '*')];
+    expect(await policy.evaluate('external_directory', resources)).toBe('deny');
+    policy.createClone();
+    policy.saveTasks([policy.task]);
+    expect(await readWatchTasks(policy.repository)).toEqual([policy.task]);
+    expect(policy.store.find(goalId)?.id).toBe(goalId);
+    expect(await policy.evaluate('external_directory', resources)).toBe('allow');
+    policy.saveTasks([]);
+    expect(await policy.evaluate('external_directory', resources, 'allow')).toBe('deny');
+    policy.saveTasks([{ ...policy.task, status: 'failed' }]);
+    expect(await policy.evaluate('external_directory', resources)).toBe('allow');
+    rmSync(join(policy.repository, '.takt', 'goals', goalId), { recursive: true });
+    expect(await policy.evaluate('external_directory', resources, 'allow')).toBe('deny');
+    if (typeof policy.cleanup === 'function') await policy.cleanup();
+  });
+
+  it('revokes an earlier V2 approval when ownership metadata becomes checkout controlled', async () => {
+    const policy = await setupClonePolicy();
+    policy.saveTasks([policy.task]);
+    const resources = [join(policy.logDirectory, '*')];
+    expect(await policy.evaluate('external_directory', resources)).toBe('allow');
+    const metadataPath = getCloneMetaPath(policy.repository, 'takt/fixture-owned');
+    const content = readFileSync(metadataPath);
+    const restore = trackOpenCodeStateFile(policy.repository, metadataPath, 'HEAD only');
+    expect(readFileSync(metadataPath)).toEqual(content);
+    expect(await policy.evaluate('external_directory', resources, 'allow')).toBe('deny');
+    restore();
+    expect(await policy.evaluate('external_directory', resources)).toBe('allow');
+    if (typeof policy.cleanup === 'function') await policy.cleanup();
+  });
+
+  it.each(['foreign repository', 'missing goal', 'missing goal id', 'missing clone path', 'relative clone path', 'file clone path', 'deleted clone'])(
+    'denies clone access with %s instead of a valid saved assignment', async (condition) => {
+      const policy = await setupClonePolicy();
+      let task = policy.task;
+      let resources = [join(policy.logDirectory, '*')];
+      if (condition === 'foreign repository') {
+        await new GoalStore(policy.foreignRepository).create(goalRecord());
+        policy.saveTasks([task], policy.foreignRepository);
+      } else {
+        if (condition === 'missing goal') rmSync(join(policy.repository, '.takt', 'goals', goalId), { recursive: true });
+        if (condition === 'missing goal id') { const { goal_id: _goal, ...rest } = task; task = rest; }
+        if (condition === 'missing clone path') { const { worktree_path: _path, ...rest } = task; task = rest; }
+        if (condition === 'relative clone path') task = { ...task, worktree_path: '../opaque-directory' };
+        if (condition === 'file clone path') {
+          const file = join(policy.root, 'file');
+          writeFileSync(file, 'not a clone');
+          task = { ...task, worktree_path: file };
+          resources = [join(file, '*')];
+        }
+        if (condition === 'deleted clone') rmSync(policy.clone, { recursive: true });
+        policy.saveTasks([task]);
+      }
+      expect(await policy.evaluate('external_directory', resources, 'allow')).toBe('deny');
+    },
+  );
+
+  it('rejects unrelated names, parent access, symlink escapes and mixed requests beside an owned clone', async () => {
+    const policy = await setupClonePolicy();
+    policy.saveTasks([policy.task]);
+    const unrelated = join(policy.root, 'takt-unowned-clone');
+    mkdirSync(unrelated);
+    symlinkSync(unrelated, join(policy.clone, 'escape'), 'dir');
+    for (const resources of [
+      [join(unrelated, '*')], [join(policy.root, '*')], [join(policy.clone, 'escape', '*')],
+      [join(policy.logDirectory, '*'), join(unrelated, '*')], [],
+    ]) {
+      expect(await policy.evaluate('external_directory', resources, 'allow')).toBe('deny');
+    }
+    expect(await policy.evaluate('external_directory', [join(policy.reportDirectory, '*')])).toBe('allow');
+  });
+
+  it.each([false, true])('denies clone edits after read approval while preserving normal workspace edits (nested=%s)', async (nested) => {
+    const policy = await setupClonePolicy(nested);
+    policy.saveTasks([policy.task]);
+    await policy.evaluate('external_directory', [join(policy.reportDirectory, '*')]);
+    expect(await policy.evaluate('edit', [join(policy.reportDirectory, 'report.md')], 'allow')).toBe('deny');
+    expect(await policy.evaluate('edit', [join(policy.clone, 'new-file.ts')], 'allow')).toBe('deny');
+    expect(await policy.evaluate('edit', [join(policy.repository, 'main.ts')], 'allow')).toBe('allow');
+    expect(await policy.evaluate('edit', [join(policy.repository, 'main.ts')], 'deny')).toBe('deny');
+  });
+
+  it.each(['tasks', 'goal'])('does not keep a previous clone approval after saved %s data becomes invalid', async (artifact) => {
+    const policy = await setupClonePolicy();
+    policy.saveTasks([policy.task]);
+    const resources = [join(policy.reportDirectory, '*')];
+    expect(await policy.evaluate('external_directory', resources)).toBe('allow');
+    const path = artifact === 'tasks' ? join(policy.repository, '.takt', 'tasks.yaml')
+      : join(policy.repository, '.takt', 'goals', goalId, 'goal.json');
+    writeFileSync(path, '{');
+    const [result] = await Promise.allSettled([policy.evaluate('external_directory', resources, 'allow')]);
+    if (result.status === 'fulfilled') expect(result.value).toBe('deny');
+    else expect(result.reason).toBeInstanceOf(Error);
+  });
 });
 
 describe('OpenCode v2 transport', () => {

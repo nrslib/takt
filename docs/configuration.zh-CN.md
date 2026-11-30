@@ -940,6 +940,14 @@ TAKT_OPENCODE_VERSION=v1 TAKT_OPENCODE_PATH=/path/to/opencode-v1 takt run
 
 在 v2 中，随包提供的 plugin 负责应用工具权限。plugin 不可用时，TAKT 会在执行前报错。执行时使用配置的工具列表和获准的 MCP 设置，响应返回后按 schema 校验结构化输出。
 
+#### manager 负责的隔离克隆
+
+OpenCode manager 会将负责的 repository 中 `.takt/tasks.yaml` 保存的 `goal_id`、`branch`、`worktree_path` 与同一 repository 的已保存 goal 和 `.takt/clone-meta/` 中的 branch、clonePath 对照，只读访问对应的隔离克隆。授权要求 TAKT 在本地生成的对应记录；HEAD 或 index 中受跟踪的 task、goal 或克隆元数据不能用于授权。访问范围包括 `.takt/runs/<run>` 下的日志和报告，已完成和失败的 task 也可读取。每次权限判断都读取当前保存的对应关系，因此会话期间新增克隆或删除对应关系也会生效。无法确认归属的外部克隆和无关外部目录仍被拒绝。路径名称或会话中的手动许可不能证明归属，无需新增设置。
+
+OpenCode 文件工具不能直接修改或新建授权记录 `.takt/tasks.yaml`、`.takt/goals/`、`.takt/clone-meta/`，也不能修改用于确认来源的 gitfile、Git directory 和 common directory。TAKT 的正常 goal 操作、task 保存和克隆生成仍可更新这些记录。位于 submodule 内的记录也会根据实际管理该记录的 repository 的 HEAD 和 index 检查。这些写入限制不会增加外部目录的读取权限。
+
+manager 不能在负责的克隆中编辑、新建文件或应用 patch；即使克隆位于可写 workspace 内，也优先执行此限制。V1 在执行前检查 patch 的全部目标，只要一个目标涉及负责的克隆、授权记录、用于确认来源的 Git 管理信息或配置的只读目录，就拒绝整个 patch。只修改普通可写 workspace 文件的 patch 可以执行。为防止 shell 写入，manager 调用会禁用 OpenCode shell 工具，即使尚未创建克隆。普通 workspace 文件编辑和只读 `/verify` 的权限保持不变，克隆中的 run 也保留读取外部 TAKT context 的既有权限。
+
 #### OpenCode Skills
 
 v2 默认禁用环境中的 Skill。在旧版全局/项目配置、routing 条目或 workflow/step capability 文件中，将布尔值 `provider_options.opencode.skills.enabled` 设为 `true`，可在 Phase 1 启用原生 Skill 发现和权限。仅有 `Read` 权限不会启用 Skill。TAKT 不会把原生的 `allow`、`deny`、`ask` 强制改为 `allow`，也不会修改 OpenCode 配置或 Skill 文件。
