@@ -80,8 +80,9 @@ function fixture() {
     remoteSnapshots: (): ReturnType<TaskDispatcher['remoteSnapshots']> => [snapshotAvailable
       ? { projectId: '/project', kind: 'observed' as const, records: structuredClone(records) }
       : { projectId: '/project', kind: 'missing' as const }],
-    hasProjectSnapshot: () => snapshotAvailable,
+    hasProjectSnapshot: (_projectId: string) => snapshotAvailable,
     hasCompleteSnapshot: () => snapshotAvailable, restore: vi.fn(async () => {}),
+    isProjectQuarantined: (_projectId: string) => false,
     project: vi.fn((projectId: string) => projectId === '/project' ? ({ inspect: async () => ({ concurrency: 2, available: true, tasks: [] }),
       remote, start: async () => ({ kind: 'declined' as const }), setWaitingReasons: async () => ({ kind: 'updated' as const }), close: async () => {} }) : undefined),
     pull: vi.fn((workerName: string) => pending[0] === undefined ? undefined : { projectId: '/project', taskName: pending[0], workerName }),
@@ -581,6 +582,7 @@ it('expires a healthy project lease and answers its pending pull after two hosts
     expect(f.messages.some((message) => message.kind === 'assignment' && message.requestId === waiting.requestId)).toBe(false);
 
     await pool.hostFailed(unavailableProject, inspectionError);
+    expect(pool.isProjectQuarantined(unavailableProject)).toBe(false);
     await pool.dispatch();
     f.advance(60_001);
     f.pending.push('b');
@@ -596,31 +598,60 @@ it('expires a healthy project lease and answers its pending pull after two hosts
   }
 });
 
-it('waits to replay a retiring project claim and rejects credentials until its snapshot returns', async () => {
+it('isolates a quarantined execution from another project on the same worker connection', async () => {
   const f = fixture();
   const runtime = f.makeRuntime();
   try {
     await runtime.restore(); await f.connect(runtime);
+    await f.send(runtime, f.message({ kind: 'pull' as const }));
+    const healthy = f.records[0]!;
     const pull = f.message({ kind: 'pull' as const });
-    await f.send(runtime, pull);
-    const reply = f.messages.at(-1);
-    const assignment = executionIdentity(f.records[0]!.assignment);
-    const snapshots = vi.spyOn(f.pool, 'remoteSnapshots');
-    f.setSnapshotAvailable(false);
-    snapshots.mockReturnValue([{ projectId: assignment.projectId, kind: 'retiring' }]);
+    const quarantined: RemoteTaskRecord = { status: 'running', assignment: { ...healthy.assignment,
+      projectId: '/unavailable', requestId: pull.requestId, executionId: randomUUID() } };
+    f.records.push(quarantined);
+    let quarantinedSnapshotAvailable = true;
+    vi.spyOn(f.pool, 'remoteSnapshots').mockImplementation(() => [
+      { projectId: '/project', kind: 'observed', records: [structuredClone(healthy)] },
+      quarantinedSnapshotAvailable ? { projectId: '/unavailable', kind: 'observed', records: [structuredClone(quarantined)] }
+        : { projectId: '/unavailable', kind: 'quarantined' },
+    ]);
+    vi.spyOn(f.pool, 'isProjectQuarantined').mockImplementation((projectId) =>
+      projectId === '/unavailable' && !quarantinedSnapshotAvailable);
+    vi.spyOn(f.pool, 'hasProjectSnapshot').mockImplementation((projectId) =>
+      projectId === '/project' || projectId === '/unavailable' && quarantinedSnapshotAvailable);
+    vi.spyOn(f.pool, 'hasCompleteSnapshot').mockImplementation(() => quarantinedSnapshotAvailable);
+    await runtime.check();
+    const active = [executionIdentity(quarantined.assignment), executionIdentity(healthy.assignment)];
+    const initialLease = healthy.assignment.leaseExpiresAt;
+    quarantinedSnapshotAvailable = false;
+    f.advance(1000);
     f.messages.length = 0;
 
     await f.send(runtime, pull);
-    await expect(f.send(runtime, f.message({ kind: 'execution' as const, assignment, command: { kind: 'credentials' as const } })))
-      .rejects.toBeInstanceOf(WorkerRejectedError);
-    expect(f.messages).toEqual([]);
-    expect(f.records).toHaveLength(1);
+    expect(f.messages).toMatchObject([
+      { kind: 'stop', assignment: active[0] },
+      { kind: 'assignment', requestId: pull.requestId, assignment: quarantined.assignment },
+    ]);
+    await f.send(runtime, f.message({ kind: 'execution' as const, assignment: active[0]!, command: { kind: 'credentials' as const } }));
+    expect(f.messages.at(-1)).toMatchObject({ kind: 'execution', response: { kind: 'credentials', environment: {}, error: expect.any(String) } });
+    await f.send(runtime, f.message({ kind: 'execution' as const, assignment: active[0]!, command: { kind: 'input-manifest' as const } }));
+    expect(f.messages.at(-1)).toMatchObject({ kind: 'stop', assignment: active[0] });
+    await f.send(runtime, f.message({ kind: 'heartbeat' as const, active }));
+    expect(f.messages.at(-1)).toMatchObject({ kind: 'heartbeat', stop: [active[0]] });
+    expect(healthy.assignment.leaseExpiresAt).toBeGreaterThan(initialLease);
+    expect(quarantined.assignment.leaseExpiresAt).toBe(initialLease);
 
-    snapshots.mockRestore();
-    f.setSnapshotAvailable(true);
-    await runtime.check();
-    expect(f.messages).toEqual([reply]);
-    expect(f.records).toHaveLength(1);
+    await f.send(runtime, f.message({ kind: 'connect' as const, version: '1.0', canExecute: true, active }));
+    expect(f.messages.at(-1)).toMatchObject({ kind: 'connected', running: [healthy.assignment], stop: [active[0]] });
+    await f.send(runtime, f.message({ kind: 'complete' as const, assignment: active[0]!, success: false }));
+    expect(f.messages.at(-1)).toMatchObject({ kind: 'completed', accepted: false });
+    await f.send(runtime, f.message({ kind: 'complete' as const, assignment: active[1]!, success: true }));
+    expect(f.messages.at(-1)).toMatchObject({ kind: 'completed', accepted: true });
+    await f.send(runtime, f.message({ kind: 'pull' as const }));
+    expect(f.messages.at(-1)).toMatchObject({ kind: 'assignment', assignment: { projectId: '/project', taskName: 'b' } });
+    expect(healthy.status).toBe('completed');
+    expect(quarantined.status).toBe('running');
+    expect(f.sink.close).not.toHaveBeenCalled();
   } finally { await runtime.close(); }
 });
 

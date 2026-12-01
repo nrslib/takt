@@ -7,12 +7,14 @@ interface WorkerProjectFactory {
 }
 
 type HostCleanup = { kind: 'closed' } | { kind: 'failed'; error: unknown };
+type RetiringHost = { projectId: string; cleanup: Promise<HostCleanup>; failed: boolean };
 type RemoteProjectSnapshot = { projectId: string; kind: 'observed'; records: RemoteTaskRecord[] }
-  | { projectId: string; kind: 'retiring' | 'missing' };
+  | { projectId: string; kind: 'quarantined' | 'missing' };
+const MAX_RETIRING_HOSTS_PER_PROJECT = 2;
 
 export class TaskDispatcher implements WorkerPullPort {
   private readonly hosts = new Map<string, WorkerProject>();
-  private readonly retiringHosts = new Map<WorkerProject, { projectId: string; cleanup: Promise<HostCleanup> }>();
+  private readonly retiringHosts = new Map<WorkerProject, RetiringHost>();
   private readonly work = new Map<string, ProjectWork>();
   private readonly active = new Map<string, PoolAssignment>();
   private running: Promise<void> | undefined;
@@ -36,13 +38,17 @@ export class TaskDispatcher implements WorkerPullPort {
 
   hasCompleteSnapshot(): boolean { return this.projectsToInspect.every((projectId) => this.hasProjectSnapshot(projectId)); }
 
+  isProjectQuarantined(projectId: string): boolean {
+    return this.retiringHostCount(projectId, true) >= MAX_RETIRING_HOSTS_PER_PROJECT;
+  }
+
   setRemoteWorkers(workers: readonly PoolWorker[]): void { this.remoteWorkers = workers.map((worker) => ({ ...worker })); }
 
   remoteSnapshots(): RemoteProjectSnapshot[] {
     return this.projectsToInspect.map((projectId) => {
       const work = this.work.get(projectId);
       return work === undefined
-        ? { projectId, kind: this.retiringHostCount(projectId) === 0 ? 'missing' : 'retiring' }
+        ? { projectId, kind: this.isProjectQuarantined(projectId) ? 'quarantined' : 'missing' }
         : { projectId, kind: 'observed', records: structuredClone(work.remoteRecords ?? []) };
     });
   }
@@ -61,10 +67,10 @@ export class TaskDispatcher implements WorkerPullPort {
     if (this.active.size !== previous) this.input.wake();
   }
 
-  private retiringHostCount(projectId: string): number {
+  private retiringHostCount(projectId: string, failedOnly = false): number {
     let count = 0;
     for (const entry of this.retiringHosts.values()) {
-      if (entry.projectId === projectId) count++;
+      if (entry.projectId === projectId && (!failedOnly || entry.failed)) count++;
     }
     return count;
   }
@@ -83,11 +89,13 @@ export class TaskDispatcher implements WorkerPullPort {
         return { kind: 'closed' };
       },
       (error: unknown) => {
+        retirement.failed = true;
         this.input.onError(error);
         return { kind: 'failed', error };
       },
     );
-    this.retiringHosts.set(host, { projectId, cleanup });
+    const retirement: RetiringHost = { projectId, cleanup, failed: false };
+    this.retiringHosts.set(host, retirement);
     return cleanup;
   }
 
@@ -142,7 +150,7 @@ export class TaskDispatcher implements WorkerPullPort {
       try {
         if (host === undefined) {
           // Allow one replacement to inspect persisted state while the original host's cleanup is unconfirmed.
-          if (this.retiringHostCount(cwd) >= 2) continue;
+          if (this.retiringHostCount(cwd) >= MAX_RETIRING_HOSTS_PER_PROJECT) continue;
           host = this.input.factory.create(cwd, (taskName) => {
             if (this.hosts.get(cwd) !== host) return;
             if (taskName === undefined) {
