@@ -1,10 +1,19 @@
 import type { ConfigEntry } from '@opencode/client';
-import type { Config as V1Config } from '@opencode-ai/sdk/v2/types';
 import { loadTemplate } from '../../shared/prompts/index.js';
 import { buildOpenCodeV2ExternalDirectoryRules } from './external-directories.js';
 import { parseProviderModel } from '../../shared/utils/providerModel.js';
 
 type V2Config = Extract<ConfigEntry, { type: 'document' }>['info'];
+
+type McpServerConfig = { enabled?: boolean; timeout?: number } & (
+  | { type: 'local'; command: string[]; environment?: Record<string, string> }
+  | {
+    type: 'remote';
+    url: string;
+    headers?: Record<string, string>;
+    oauth?: false | { clientId?: string; clientSecret?: string; scope?: string; callbackPort?: number; redirectUri?: string };
+  }
+);
 
 export function buildV2ServerConfig(
   model: string | undefined,
@@ -30,7 +39,7 @@ export function buildV2ServerConfig(
     };
   }
   const servers: NonNullable<NonNullable<V2Config['mcp']>['servers']> = {};
-  for (const [name, config] of Object.entries((mcp ?? {}) as NonNullable<V1Config['mcp']>)) {
+  for (const [name, config] of Object.entries((mcp ?? {}) as Record<string, McpServerConfig>)) {
     if (!('type' in config)) throw new Error('OpenCode v2 MCP server must declare a transport');
     const common = {
       disabled: config.enabled === false, codemode: false,

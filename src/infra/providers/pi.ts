@@ -1,9 +1,11 @@
+import { buildStructuredJsonSchemaInstruction } from '../../shared/prompts/index.js';
+import { parseStructuredOutputObject } from '../../agents/structured-caller/shared.js';
 import type { PiCallOptions } from '../pi/types.js';
 import type { AgentResponse } from '../../core/models/index.js';
 import { createLogger } from '../../shared/utils/index.js';
 import type { AgentSetup, Provider, ProviderAgent, ProviderCallOptions } from './types.js';
 import { keepsPiToolWithoutEdit, PI_READONLY_TOOLS } from './pi-tool-policy.js';
-import { resumeCompactedSession } from './compaction-recovery.js';
+import { createCompactionAssessor, resumeCompactedSession } from './compaction-recovery.js';
 
 const log = createLogger('pi-provider');
 
@@ -36,6 +38,8 @@ function toPiOptions(options: ProviderCallOptions, systemPrompt?: string): PiCal
   return {
     cwd: options.cwd,
     abortSignal: options.abortSignal,
+    stopOnCompaction: options.stopOnCompaction,
+    retainCompactedSession: options.retainCompactedSession,
     sessionId: options.sessionId,
     model: options.model,
     systemPrompt,
@@ -71,7 +75,37 @@ export class PiProvider implements Provider {
     const { name, systemPrompt } = config;
     const call = (prompt: string, options: ProviderCallOptions): Promise<AgentResponse> =>
       callPiLazy(name, prompt, toPiOptions(options, systemPrompt));
-    return { call, recoverFromCompaction: resumeCompactedSession(name, call) };
+    return {
+      call,
+      recoverFromCompaction: resumeCompactedSession(name, (prompt, options) =>
+        callPiLazy(name, prompt, { ...toPiOptions(options, systemPrompt), resumeCompactedSession: true })),
+      assessCompactedResponse: createCompactionAssessor(config, ({ name: assessorName, systemPrompt: instructions }) => ({
+        call: async (prompt, options) => {
+          const { outputSchema } = options;
+          if (outputSchema === undefined) throw new Error('Pi compaction assessment requires a schema');
+          const { completePiCompactionAssessment } = await import('../pi/index.js');
+          const response = await completePiCompactionAssessment(
+            assessorName,
+            buildStructuredJsonSchemaInstruction(prompt, outputSchema, options.language ?? 'en'),
+            {
+              cwd: options.cwd,
+              sessionId: options.sessionId,
+              retainCompactedSession: options.retainCompactedSession,
+              systemPrompt: instructions,
+              abortSignal: options.abortSignal,
+              onActivity: options.onActivity,
+            },
+          );
+          if (response.status !== 'done') return response;
+          try {
+            return { ...response, structuredOutput: parseStructuredOutputObject(response.content) };
+          } catch {
+            // The common assessor rejects an absent or malformed decision.
+            return response;
+          }
+        },
+      })),
+    };
   }
 
 }

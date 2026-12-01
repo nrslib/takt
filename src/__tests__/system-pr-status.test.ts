@@ -6,9 +6,20 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDefaultSystemStepServices } from '../infra/workflow/system/DefaultSystemStepServices.js';
 import type { WorkflowEffect, WorkflowSystemInput } from '../core/models/types.js';
 import type { PrCiFailure } from '../core/workflow/system/pr-ci.js';
+import { PrStatusTimeoutError, type PrStatus } from '../core/workflow/system/pr-execution-context.js';
 import { normalizeWorkflowConfig } from '../infra/config/loaders/workflowParser.js';
 import { createInitialState } from '../core/workflow/engine/state-manager.js';
 import { buildRunPaths } from '../core/workflow/run/run-paths.js';
+
+const ghCommand = vi.hoisted(() => vi.fn());
+vi.mock('node:child_process', async (importOriginal) => {
+  const original = await importOriginal<typeof import('node:child_process')>();
+  const { promisify } = await import('node:util');
+  const execFile = (file: string, ...args: unknown[]) =>
+    file === 'gh' ? ghCommand(file, ...args) : Reflect.apply(original.execFile, undefined, [file, ...args]);
+  Object.defineProperty(execFile, promisify.custom, { value: Reflect.get(original.execFile, promisify.custom) });
+  return { ...original, execFile };
+});
 
 let failFirstEvidenceWrite = false;
 vi.mock('node:fs/promises', async (importOriginal) => {
@@ -26,6 +37,8 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 describe('PR status system input target ownership', () => {
   const fetchPrStatus = vi.fn();
   const findExistingPr = vi.fn();
+  const headSha = 'a'.repeat(40);
+  const changedHeadSha = 'b'.repeat(40);
   beforeEach(() => {
     vi.resetAllMocks();
     findExistingPr.mockReturnValue({ number: 999, url: 'https://github.com/org/repo/pull/999' });
@@ -86,6 +99,67 @@ describe('PR status system input target ownership', () => {
       cache: new Map(), resolvedBindings: new Map(), prStatusFetchOptions,
     });
     expect(fetchPrStatus).toHaveBeenCalledWith(123, '/project', prStatusFetchOptions);
+  });
+
+  function resolveCacciaStatus() {
+    const config = normalizeWorkflowConfig({ name: 'check', initial_step: 'wait', steps: [
+      { name: 'wait', mode: 'system', rules: [{ condition: 'when(true)', next: 'COMPLETE' }] },
+    ] }, '/project');
+    const state = createInitialState(config, { provider: 'mock', projectCwd: '/project' });
+    state.effectResults.set('caccia', { caccia: { headSha, outcome: 'skipped', skipReason: 'no_review_threads' } });
+    return services(true).resolveSystemInput({
+      type: 'pr_status', source: 'current_pr', as: 'status', recheck_caccia_from: 'caccia',
+    }, state, 'wait', {
+      cache: new Map(), resolvedBindings: new Map(),
+      prStatusFetchOptions: { timeoutMs: 1000, signal: new AbortController().signal },
+    });
+  }
+
+  const passedStatus: PrStatus = { number: 123, headSha, ci: { finished: true, passed: true },
+    mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', reviewDecision: 'APPROVED', merged: false };
+
+  function replyToGh(args: string[], output: unknown) {
+    ghCommand.mockImplementationOnce((_file, actualArgs, _options, callback) => {
+      expect(actualArgs.slice(0, args.length)).toEqual(args);
+      callback(null, JSON.stringify(output));
+    });
+  }
+
+  function replyWithChangedReviewHead() {
+    replyToGh(['pr', 'view', '123'], { url: 'https://github.com/org/repo/pull/123', headRefOid: headSha });
+    replyToGh(['api', 'graphql'], { data: { repository: { pullRequest: { headRefOid: changedHeadSha,
+      reviewThreads: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
+    } } } });
+  }
+
+  it('スレッドの取得中にheadが変わると新headのCI状態を返す', async () => {
+    const refreshedStatus = { ...passedStatus, headSha: changedHeadSha, ci: { finished: false, passed: false } };
+    fetchPrStatus.mockResolvedValueOnce(passedStatus).mockResolvedValueOnce(refreshedStatus);
+    replyWithChangedReviewHead();
+
+    await expect(resolveCacciaStatus()).resolves.toMatchObject({ ...refreshedStatus, hasLateCodeRabbitReviewThreads: false });
+    expect(fetchPrStatus).toHaveBeenCalledTimes(2);
+    expect(fetchPrStatus.mock.calls[1]?.[2]).toMatchObject({ signal: fetchPrStatus.mock.calls[0]?.[2].signal });
+    expect(fetchPrStatus.mock.calls[1]?.[2].timeoutMs).toBeGreaterThan(0);
+    expect(fetchPrStatus.mock.calls[1]?.[2].timeoutMs).toBeLessThanOrEqual(1000);
+  });
+
+  it('スレッド照会でheadが変わりPR状態に旧headが残る間はCI待機を再試行する', async () => {
+    fetchPrStatus.mockResolvedValue(passedStatus);
+    replyWithChangedReviewHead();
+
+    await expect(resolveCacciaStatus()).rejects.toBeInstanceOf(PrStatusTimeoutError);
+    expect(fetchPrStatus).toHaveBeenCalledTimes(2);
+  });
+
+  it('スレッド照会のCLIが期限切れになるとCI待機を再試行する', async () => {
+    fetchPrStatus.mockResolvedValue(passedStatus);
+    ghCommand.mockImplementationOnce((_file, _args, _options, callback) => {
+      callback(Object.assign(new Error('gh timed out'), { killed: true, signal: 'SIGKILL' }), '');
+    });
+
+    await expect(resolveCacciaStatus()).rejects.toBeInstanceOf(PrStatusTimeoutError);
+    expect(fetchPrStatus).toHaveBeenCalledOnce();
   });
 });
 

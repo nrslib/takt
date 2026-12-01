@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { basename, join } from 'node:path';
 import { readFile, unlink } from 'node:fs/promises';
+import { isDirectorDelegation } from '../../core/daemon/managerResult.js';
 import type { EventInput } from '../../core/daemon/events.js';
 import type { DaemonIngress, EventStore } from '../../core/daemon/ports.js';
 import { DaemonPersistedFiles } from '../../infra/daemon/persistedFiles.js';
@@ -101,9 +102,11 @@ export async function restoreLegacyConversations(conversations: DaemonConversati
       const result = { conversationId: record.id, operationId: running.operationId, generation: 1, event: canonical, outcome };
       await store.markStarted(id, result);
       await store.saveResult(id, result);
-      await conversations.apply(result);
-      await conversations.notifyResult(result);
-      await store.markSettled(id, result);
+      if (!isDirectorDelegation(canonical)) {
+        await conversations.apply(result);
+        await conversations.notifyResult(result);
+        await store.markSettled(id, result);
+      }
       await conversations.store.retireLegacy(record.id, null);
     }
   }

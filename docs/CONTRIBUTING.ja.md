@@ -14,7 +14,6 @@ npm run build
 npm run lint
 npm test
 npm run test:it
-npm run test:opencode-probe
 npm run test:e2e:smoke
 ```
 
@@ -48,11 +47,10 @@ npm run build
 npm run lint
 npm test
 npm run test:it
-npm run test:opencode-probe
 npm run test:e2e:smoke
 ```
 
-`npm test` は高速なユニットテストを実行します。DeepSeek の型契約ステップでは `managed/deepseek-harness` をインストールし、製品側の SDK 境界型と実 managed SDK の適合を確認します。通常の build はこの managed インストールを必要としません。実装を終えたら `npm run test:it` で軽い結合テストも確認してください。結合テストを追加・変更した場合は `npm test -- src/__tests__/releaseVerificationWiring.test.ts` を単体で実行します。重い結合テストを変更した場合は、PR を提出する前に `npm test -- <test-file>` で対象ファイルも実行してください。`npm run test:opencode-probe` は OpenCode のプロンプトを使ったスモークテストです。
+`npm test` は高速なユニットテストを実行します。DeepSeek の型契約ステップでは `managed/deepseek-harness` をインストールし、製品側の SDK 境界型と実 managed SDK の適合を確認します。通常の build はこの managed インストールを必要としません。実装を終えたら `npm run test:it` で軽い結合テストも確認してください。結合テストを追加・変更した場合は `npm test -- src/__tests__/releaseVerificationWiring.test.ts` を単体で実行します。重い結合テストを変更した場合は、PR を提出する前に `npm test -- <test-file>` で対象ファイルも実行してください。OpenCode v2 をローカルのモックモデルで検証する場合は、`takt install opencode` で SDK を入れ、`npm run test:opencode-v2-probe -- --cli /path/to/opencode` を実行します。
 
 GitHub Actions ではプルリクエスト時に重い結合テストを全件実行します。ローカルでは対象ファイルを指定してください。ローカルで意図的に全件実行する場合は `TAKT_ALLOW_FULL_HEAVY_IT=1 npm run test:it:heavy` を使います。
 

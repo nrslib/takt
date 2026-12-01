@@ -1,10 +1,11 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createIsolatedEnv, type IsolatedEnv } from '../helpers/isolated-env';
-import { createTestRepo, type TestRepo } from '../helpers/test-repo';
-import { runTakt } from '../helpers/takt-runner';
+import { createIsolatedEnv, type IsolatedEnv } from '../helpers/isolated-env.js';
+import { createTestRepo, type TestRepo } from '../helpers/test-repo.js';
+import { runTakt } from '../helpers/takt-runner.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -26,7 +27,7 @@ describe.skipIf(!isGitHubAvailable())('E2E: GitHub Issue processing', () => {
 
   beforeEach(() => {
     isolatedEnv = createIsolatedEnv();
-    testRepo = createTestRepo({ skipBranch: true });
+    testRepo = createTestRepo({ skipBranch: true, branch: `e2e-issue-${randomUUID()}` });
 
     // Create a test issue
     const createOutput = execFileSync(
@@ -78,6 +79,7 @@ describe.skipIf(!isGitHubAvailable())('E2E: GitHub Issue processing', () => {
     const result = runTakt({
       args: [
         '--pipeline',
+        '--branch', testRepo.branch,
         '--issue', issueNumber,
         '--workflow', workflowPath,
         '--auto-pr',
@@ -94,7 +96,7 @@ describe.skipIf(!isGitHubAvailable())('E2E: GitHub Issue processing', () => {
     // Verify PR exists on GitHub
     const prList = execFileSync(
       'gh',
-      ['pr', 'list', '--repo', testRepo.repoName, '--json', 'title', '--jq', '.[].title'],
+      ['pr', 'list', '--head', testRepo.branch, '--repo', testRepo.repoName, '--json', 'title', '--jq', '.[].title'],
       { encoding: 'utf-8' },
     ).trim();
     expect(prList).toContain('E2E Test Issue');

@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { getLabel } from '../../shared/i18n/index.js';
-import { toolActivityGroupSummary } from '../../shared/tool-activity/presentation.js';
+import { groupToolActivities, projectToolActivityDetail, toolActivityGroupSummary } from '../../shared/tool-activity/presentation.js';
 import type { ToolActivityEntry } from '../../shared/tool-activity/types.js';
 import { MARKER_WIDTH } from '../tui/transcriptOutput.js';
 import {
@@ -15,6 +15,7 @@ export function useConversationToolHistory(
   running: NonNullable<ConversationClientSnapshot['state']>['running'] | undefined,
   lang: 'ja' | 'en',
   columns: number,
+  snapshotItems?: ConversationClientSnapshot['items'],
 ) {
   const [store] = useState(() => new ToolActivityDisplayStore(client));
   const { display, ready } = useSyncExternalStore(store.subscribe, store.getSnapshot);
@@ -30,8 +31,20 @@ export function useConversationToolHistory(
     setNavigation(createToolActivityViewState());
   }, [turn]);
 
-  const allGroups = ready ? display.groups() : [];
-  const compactGroups = allGroups.flatMap((group) => {
+  const turnGroups = ready ? display.groups() : [];
+  const pastEntries = useMemo(() => {
+    const entries = new Map<string, ToolActivityEntry>();
+    if (!ready || !state.expanded || snapshotItems === undefined) return entries;
+    for (const item of snapshotItems.slice().reverse()) {
+      if (item.kind !== 'tool_history' || toolTurnKey(item.history) === turn) continue;
+      for (const entry of item.history.history.entries) {
+        if (entry.status !== 'running') entries.set(entry.key, entry);
+      }
+    }
+    return entries;
+  }, [ready, snapshotItems, state.expanded, turn]);
+  const pastGroups = useMemo(() => groupToolActivities([...pastEntries.values()]), [pastEntries]);
+  const compactGroups = turnGroups.flatMap((group) => {
     const entries = group.entries.filter((entry) => entry.status === 'running');
     return entries.length === 0 ? [] : [{ ...group, summary: toolActivityGroupSummary(entries[0]!, entries.length), entries }];
   });
@@ -40,10 +53,17 @@ export function useConversationToolHistory(
     more: getLabel('tui.ui.toolHistoryMore', lang), end: getLabel('tui.ui.toolHistoryEnd', lang),
     completion: getLabel('tui.ui.toolHistoryCompletion', lang), running: getLabel('tui.ui.toolHistoryRunning', lang),
   };
-  const groupsFor = (view: ToolActivityViewState) => view.expanded ? allGroups : compactGroups;
-  const page = (height: number, view = state) => toolActivityViewPage(display, groupsFor(view), view, columns - MARKER_WIDTH,
+  const groupsFor = (view: ToolActivityViewState) => view.expanded ? [...turnGroups, ...pastGroups] : compactGroups;
+  const reader = {
+    detail(key: string, offset: number) {
+      const entry = pastEntries.get(key);
+      return entry === undefined ? display.detail(key, offset) : projectToolActivityDetail(entry, offset);
+    },
+  };
+  const page = (height: number, view = state) => toolActivityViewPage(reader, groupsFor(view), view, columns - MARKER_WIDTH,
     Math.max(0, height - 1), labels);
-  const height = (availableRows: number): number => allGroups.length === 0 ? 0
+  const hasHistory = turnGroups.length > 0 || (ready && snapshotItems?.some((item) => item.kind === 'tool_history') === true);
+  const height = (availableRows: number): number => !hasHistory ? 0
     : groupsFor(state).length === 0 ? Math.min(1, availableRows) : availableRows;
 
   const committed = useRef(new Set<string>());

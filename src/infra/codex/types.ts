@@ -26,6 +26,7 @@ export interface CodexCallOptions {
   executionPhase?: 1 | 2 | 3;
   cwd: string;
   callerManagedSession?: true;
+  stopOnCompaction?: true;
   internalAgentIsolation?: InternalAgentIsolation;
   abortSignal?: AbortSignal;
   sessionId?: string;

@@ -198,10 +198,6 @@ vi.mock('node:net', () => ({
   },
 }));
 
-vi.mock('@opencode-ai/sdk/v2', () => ({
-  createOpencode: createOpencodeMock,
-}));
-
 vi.mock('../infra/opencode/server-process.js', () => ({
   startOpenCodeServer: createOpenCodeServerStartMock(createOpencodeMock),
 }));

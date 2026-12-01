@@ -8,6 +8,8 @@
 
 在 `~/.takt/config.yaml` 中配置 TAKT 默认值。首次运行时会自动创建该文件，所有字段均可省略。
 
+daemon 支持全局 `config.yaml` 和项目 `.takt/config.yaml` 指向普通文件的符号链接，包括由 home-manager 或 GNU Stow 管理的配置。目标必须是大小不超过 256 KiB 的普通文件。断开的链接和无效目标会导致错误；配置文件本身不存在时使用默认值。此支持仅限配置文件，不适用于 daemon 的其他私有文件。
+
 ```yaml
 # ~/.takt/config.yaml
 language: en                  # UI 语言：'en' 或 'ja'
@@ -575,8 +577,8 @@ worktree、clone metadata，以及 worktree 内 `.takt/runs` 下的 reports 和 
 ```yaml
 manager:
   workflows:
-    - default: 常规功能开发和缺陷修复，从计划到审查。
-    - simple: 只需修改一两个文件的小任务。
+    - default: 涉及多个职责或使用路径，需要多角度审查或裁定的开发工作。
+    - simple: 影响范围有限，可通过针对性测试和一位审查者验证的功能或修复。
     - takt-default
 ```
 
@@ -930,13 +932,9 @@ model: opus     # 所有 step 的默认 model（除非被覆盖）
 
 workflow 的 `promotion` 只能推进 `runtime.yaml` 选择的 target ladder，不能包含 provider、model、provider-options 或 condition 字段。workflow 中用 `capabilities` 请求工具、网络、sandbox 或 skill 能力，但不选择 runtime。
 
-### OpenCode v1/v2 选择
+### OpenCode v2 CLI
 
-OpenCode provider 会启动外部 `opencode serve` CLI，并通过 SDK 连接到该服务；仅配置 API key 不足以运行。默认使用 v2（`@opencode/client` 和 `@opencode/plugin` 2.2.5）。如需使用 v1（`@opencode-ai/sdk` 1.18.28），请显式设置 `TAKT_OPENCODE_VERSION=v1`。已验证的 CLI 版本分别为 v1 1.18.2 和 v2 2.0.18，并已验证 client/plugin 2.2.5 与 v2 CLI 2.0.18 组合下的服务器启动和基本 prompt/tool 调用；TAKT 会在启动前拒绝与所选版本不匹配的 CLI。`TAKT_OPENCODE_PATH` 可指定 CLI 命令名或路径，未设置时使用 `PATH` 中的 `opencode`。版本和路径设置适用于整个 TAKT 进程；切换版本后请启动新的 run。
-
-```sh
-TAKT_OPENCODE_VERSION=v1 TAKT_OPENCODE_PATH=/path/to/opencode-v1 takt run
-```
+OpenCode provider 通过 `opencode serve` 启动私有服务，并使用 SDK 连接。请安装 OpenCode v2 CLI，再运行 `takt install opencode` 安装 SDK。已使用 CLI 2.0.18 与 client/plugin 2.2.5 验证服务启动、提示词发送和基本工具调用。TAKT 会在服务启动前检查 CLI 主版本。`TAKT_OPENCODE_PATH` 可指定可执行文件，默认是 `PATH` 上的 `opencode`。更换可执行文件后请重启 TAKT。
 
 在 v2 中，随包提供的 plugin 负责应用工具权限。plugin 不可用时，TAKT 会在执行前报错。执行时使用配置的工具列表和获准的 MCP 设置，响应返回后按 schema 校验结构化输出。
 
@@ -944,7 +942,9 @@ TAKT_OPENCODE_VERSION=v1 TAKT_OPENCODE_PATH=/path/to/opencode-v1 takt run
 
 OpenCode manager 会将负责的 repository 中 `.takt/tasks.yaml` 保存的 `goal_id`、`branch`、`worktree_path` 与同一 repository 的已保存 goal 和 `.takt/clone-meta/` 中的 branch、clonePath 对照，只读访问对应的隔离克隆。访问范围包括 `.takt/runs/<run>` 下的日志和报告，已完成和失败的 task 也可读取。每次权限判断都读取当前保存的对应关系，因此会话期间新增克隆或删除对应关系也会生效。无法确认归属的外部克隆和无关外部目录仍被拒绝。路径名称或会话中的手动许可不能证明归属，无需新增设置。
 
-文件工具不能在负责的克隆中编辑或新建文件；即使克隆位于可写 workspace 内，也优先执行此限制。只要检测到任何克隆边界，或配置了只读目录，V1 就拒绝整个 patch 或 apply_patch，无论克隆是否归当前 manager 负责，也无论修改目标位于何处。删除 task 记录后残留的克隆也包括在内。普通 manager 调用可以使用 bash；配置只读目录的调用仍会禁用 shell 工具。普通 workspace 文件编辑和只读 `/verify` 的权限保持不变，克隆中的 run 也保留读取外部 TAKT context 的既有权限。
+文件工具不能在负责的克隆中编辑或新建文件；即使克隆位于可写 workspace 内，也优先执行此限制。删除 task 记录后残留的克隆也包括在内。普通 manager 调用可以使用 bash；配置只读目录的调用仍会禁用 shell 工具。普通 workspace 文件编辑和只读 `/verify` 的权限保持不变，克隆中的 run 也保留读取外部 TAKT context 的既有权限。
+
+上述归属判断适用于 OpenCode 的文件、搜索工具和 `external_directory` 请求。Bash 可用时，shell 命令仍可访问未负责的克隆等路径；TAKT 不在 OS 层面限制此类访问。
 
 #### OpenCode Skills
 
@@ -1412,7 +1412,7 @@ mcp:
 | Provider / 执行方式 | Runtime header 变量引用 |
 |---------------------|-------------------------|
 | Codex，包括仅使用 MCP 的执行（已验证 CLI 0.162.1） | 支持：`Authorization: "Bearer ${env:X}"` 使用 `bearer_token_env_var`；整个 header 值为 `${env:X}` 时使用 `env_http_headers`。 |
-| OpenCode v1 / v2（已验证 CLI 1.18.2 / 2.0.18） | 支持：在 `OPENCODE_CONFIG_CONTENT` 中转换为 `{env:X}`，可包含周围文本。 |
+| OpenCode v2（已验证 CLI 2.0.18） | 支持：在 `OPENCODE_CONFIG_CONTENT` 中转换为 `{env:X}`，可包含周围文本。 |
 | Claude SDK / Headless / Terminal | TAKT 的 inline/file/terminal 执行方式尚未验证，受影响的 server 会被排除。 |
 | Cursor / Copilot / 其他 provider | 尚未验证，受影响的 server 会被排除。 |
 

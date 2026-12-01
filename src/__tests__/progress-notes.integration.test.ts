@@ -34,7 +34,7 @@ vi.mock('node:child_process', { spy: true });
 
 const { providerMock, clientMock } = vi.hoisted(() => ({ providerMock: vi.fn(), clientMock: vi.fn() }));
 vi.mock('../infra/codex/index.js', () => ({ callCodex: clientMock, callCodexCustom: clientMock }));
-vi.mock('../infra/pi/index.js', () => ({ callPi: clientMock }));
+vi.mock('../infra/pi/index.js', () => ({ callPi: clientMock, completePiCompactionAssessment: clientMock }));
 vi.mock('../infra/copilot/index.js', () => ({ callCopilot: clientMock, callCopilotCustom: clientMock }));
 vi.mock('../infra/kiro/index.js', () => ({ callKiro: clientMock }));
 vi.mock('../infra/opencode/index.js', () => ({ callOpenCode: clientMock, callOpenCodeCustom: clientMock, compactOpenCodeSession: vi.fn() }));
@@ -360,30 +360,47 @@ describe('progress notes across provider attempts', () => {
     const actual = await vi.importActual<typeof import('../infra/providers/index.js')>('../infra/providers/index.js');
     const implementation = actual.getProvider(name);
     providerMock.mockReturnValue(implementation);
+    const followUp = 'Inspect the new concurrency constraint.';
+    const fullAssignment = `${originalInstruction}\n\n${followUp}`;
     let calls = 0;
-    clientMock.mockImplementation(async (_name: string, prompt: string, optionsOrPrompt: ProviderCallOptions | string, customOptions?: ProviderCallOptions) => {
+    clientMock.mockImplementation(async (agentName: string, prompt: string, optionsOrPrompt: ProviderCallOptions | string, customOptions?: ProviderCallOptions) => {
       const callOptions = typeof optionsOrPrompt === 'string' ? customOptions! : optionsOrPrompt;
       calls++;
-      if (name === 'codex' && callOptions.outputSchema !== undefined) {
-        return { ...response('done'), structuredOutput: { decision: 'needs_recovery' } };
+      if (agentName === 'compaction-completion-assessor') {
+        expect(callOptions.sessionId).toBe(name === 'pi' ? 'thread' : undefined);
+        expect(prompt).toContain(originalInstruction);
+        expect(prompt).toContain(followUp);
+        const decision = { decision: 'needs_recovery' };
+        return name === 'pi'
+          ? { ...response('done'), content: JSON.stringify(decision) }
+          : { ...response('done'), structuredOutput: decision };
       }
       if (calls === 1) {
+        expect(prompt).toContain(followUp);
+        expect(prompt).not.toContain(originalInstruction);
         leaveNote(callOptions, laterProgress);
         callOptions.onStream?.({ type: 'context_compacted', data: { sessionId: 'thread' } });
       } else {
+        expect(prompt).toContain(originalInstruction);
+        expect(prompt).toContain(followUp);
         expect(progressNotesData(providerPrompt(name, prompt))).toContain(laterProgress);
         expect(callOptions.sessionId).toBe('thread');
         expect(callOptions.permissionMode).toBe('readonly');
       }
       return response('done');
     });
-    const result = await runAgent(undefined, originalInstruction, { ...options, resolvedProvider: name });
+    const result = await runAgent(undefined, followUp, {
+      ...options,
+      sessionId: 'thread',
+      progressNotesRecoveryInstruction: fullAssignment,
+      resolvedProvider: name,
+    });
     expect(result.status).toBe('done');
-    expect(calls).toBe(name === 'codex' ? 3 : 2);
+    expect(calls).toBe(3);
     const agent = implementation.setup({ name: 'coding-review' });
     const missingSession = await agent.recoverFromCompaction!(originalInstruction, { cwd, permissionMode: 'readonly' });
     expect(missingSession.status).toBe('error');
-    expect(calls).toBe(name === 'codex' ? 3 : 2);
+    expect(calls).toBe(3);
   });
 
   it('does not invent automatic recovery on real unsupported adapters, and keeps DeepSeek readonly fail-closed', async () => {

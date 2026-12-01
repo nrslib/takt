@@ -47,6 +47,12 @@ type SpawnFn = (
 ) => ChildProcess;
 
 let installed = false;
+const execCaptures = new WeakMap<AbortSignal, (child: ChildProcess) => void>();
+
+/** Associates an SDK attempt's private signal with its exec child. */
+export function captureCodexSdkExec(signal: AbortSignal, capture: (child: ChildProcess) => void): void {
+  execCaptures.set(signal, capture);
+}
 
 function isArgumentList(
   value: readonly string[] | SpawnOptions | undefined,
@@ -172,6 +178,14 @@ export function installCodexSpawnGuard(): void {
     child.on('close', onClose);
     child.on('error', onError);
 
+    const signal = spawnOptions?.signal;
+    if (signal !== undefined && args[0] === CODEX_SDK_ARGUMENT_PREFIX[0]
+      && args[1] === CODEX_SDK_ARGUMENT_PREFIX[1]
+      && spawnOptions?.env?.[CODEX_SDK_ORIGINATOR_ENV] !== undefined) {
+      const capture = execCaptures.get(signal);
+      execCaptures.delete(signal);
+      capture?.(child);
+    }
     return child;
   };
 

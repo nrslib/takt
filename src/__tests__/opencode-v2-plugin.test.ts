@@ -89,6 +89,24 @@ describe('OpenCode v2 session policy plugin', () => {
     expect(isOpenCodeManagerReadAllowed).toHaveBeenCalledOnce();
   });
 
+  it.each(['/external/clone', '/work/custom-clone', '/work/.takt/worktrees/opaque-directory'])(
+    'allows native reads throughout an owned clone without limiting them to run artifacts (%s)', async (clone) => {
+      const { hooks } = await setup({ manager: { takt: { workspaceDirectories: ['/work'], contextDirectories: [] } } });
+      const access = { cloneDirectories: [clone], ownedCloneDirectories: [clone] };
+      vi.mocked(resolveOpenCodeManagerAccess).mockResolvedValue(access);
+
+      for (const path of [clone, `${clone}/src`, `${clone}/src/main.ts`]) {
+        const request = { sessionID: 'manager', action: 'read', resources: [path], effect: 'allow' };
+        await hooks.get('evaluate')!(request);
+        expect(request.effect).toBe('allow');
+        expect(isOpenCodeManagerReadAllowed).toHaveBeenCalledWith(path, access);
+      }
+      const denied = { sessionID: 'manager', action: 'read', resources: [`${clone}/src/main.ts`], effect: 'deny' };
+      await hooks.get('evaluate')!(denied);
+      expect(denied.effect).toBe('deny');
+    },
+  );
+
   it('keeps parallel session instructions and tool visibility isolated', async () => {
     const { hooks } = await setup({ a: { takt: { system: 'persona A', tools: { read: true } } }, b: { takt: { system: 'persona B', tools: { write: true } } } });
     const a = { sessionID: 'a', system: [], tools: { read: {}, write: {}, execute: {} } };

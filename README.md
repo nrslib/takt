@@ -126,7 +126,7 @@ The `deepseek-harness` provider uses the official TypeScript SDK and its runtime
 
 These providers require an external CLI:
 
-- `opencode` — [OpenCode](https://opencode.ai/) CLI, plus `takt install opencode` for its SDK. v2 is the default; select v1 explicitly ([migration settings](./docs/configuration.md#opencode-v1v2-selection)).
+- `opencode` — [OpenCode v2](https://opencode.ai/) CLI, plus `takt install opencode` for its SDK.
 - `claude-headless` — [Claude Code](https://claude.ai/code)
 - `claude-terminal` — [Claude Code](https://claude.ai/code) driven in an interactive terminal session (also requires [`tmux`](https://github.com/tmux/tmux))
 - `copilot` — [GitHub Copilot CLI](https://docs.github.com/en/copilot/github-copilot-in-the-cli)
@@ -302,6 +302,8 @@ See the [Builtin Catalog](./docs/builtin-catalog.md) for all workflows and perso
 | `takt workflow inspect` | Inspect a workflow's configuration and resolution sources |
 | `takt repertoire add` | Install a repertoire package from GitHub |
 | `takt daemon stop` | Stop the background daemon |
+| `takt daemon --resident` | Keep the daemon running without an open TUI |
+| `takt worker` | Run goal tasks on another machine. See the [worker pool guide](./docs/worker-pool.md) |
 | `takt caccia` | Handle CodeRabbit review threads for a PR |
 | `takt resume` | Resume the latest failed or aborted direct run |
 | `takt clear` | Clear agent conversation sessions |
@@ -442,6 +444,8 @@ Hooks, MCP servers, and other processes outside the sandbox are not blocked.
 Set `provider_options.claude.permissions.import_user_read_deny: true` to also import the `Read(` rules from `~/.claude/settings.json`.
 Neither key is set by default, and `claude-terminal` is not affected.
 See [Claude Code read-deny rules](./docs/configuration.md#claude-read-deny-rules).
+
+Use [command quality gates](./docs/workflows.md#workflow-schema) to run completion checks before report generation.
 
 ### Dedicated provider configuration (`runtime.yaml`)
 

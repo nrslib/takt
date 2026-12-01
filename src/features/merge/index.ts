@@ -1,4 +1,4 @@
-import { resolveMergeSettings } from './settings.js';
+import { DEFAULT_PR_MERGE_WORKFLOW, resolveMergeSettings } from './settings.js';
 import { existsSync, lstatSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -202,6 +202,7 @@ export async function executePersistedPrMergeTask(
     const completion: GoalTaskResult = {
       success: result.success, interrupted: false,
       workflowResult: result.success ? 'completed' : 'aborted', mergeOutcome: result.outcome,
+      ...(result.preparedPrHeadSha === undefined ? {} : { preparedPrHeadSha: result.preparedPrHeadSha }),
       ...(branchSynchronization === undefined ? {} : { branchSynchronization }),
       ...(workflowFailure === undefined ? {} : { failureReason: sanitizeSensitiveText(workflowFailure) }),
     };
@@ -269,7 +270,7 @@ export async function executePersistedPrMergeTask(
 
 async function runPrMergeWorkflow(
   request: PrWorkflowRequest, task: TaskInfo, runner: TaskRunner, runSlug: string,
-): Promise<PrMergeResult & { headSha?: string; failureReason?: string }> {
+): Promise<PrMergeResult & { headSha?: string; failureReason?: string; preparedPrHeadSha?: string }> {
   const provider = request.pullRequest === undefined ? getGitProvider() : new GitHubProvider(request.pullRequest);
   if (!provider.fetchPrDetails || !provider.fetchPrStatus) throw new Error('The VCS provider does not support PR merge workflow execution');
   const details = await provider.fetchPrDetails(request.prNumber, request.projectCwd, request.abortSignal);
@@ -382,6 +383,12 @@ async function runPrMergeWorkflow(
     assertSavedPrMergeIdentity(data, latest, request.prNumber);
     if (latest.headSha !== details.headSha) throw new Error('PR head changed during retry synchronization');
   }
+  const reusePreparedHead = data.goal_id !== undefined && data.merge_until === 'merge'
+    && request.workflow === DEFAULT_PR_MERGE_WORKFLOW && request.pullRequest !== undefined
+    && headSha === details.headSha && runner.hasPreparedPrHead({
+      goalId: data.goal_id, prNumber: request.prNumber, prUrl: request.pullRequest.url,
+      headBranch: details.headBranch, baseBranch: details.baseBranch, headSha,
+    }) && (!isRetry || (await git(['status', '--porcelain=v1', '--untracked-files=all'])).stdout === '');
   const result = await runWorkflowExecution({
     ...request.display,
     eventSink: (event) => {
@@ -413,6 +420,7 @@ async function runPrMergeWorkflow(
       ...(request.pullRequest === undefined ? {} : { prUrl: request.pullRequest.url }),
       headSha,
       headRepositoryUrl: cloneGit.headRepositoryUrl, headRepositoryPushUrls: cloneGit.headRepositoryPushUrls,
+      ...(reusePreparedHead ? { preparedHeadSha: headSha } : {}),
       preserveConflictState: true,
       preserveHeadBranch: data.goal_id !== undefined,
       mergeConcurrency: request.settings.concurrency,
@@ -431,7 +439,10 @@ async function runPrMergeWorkflow(
   if (!result.success) log.error('PR workflow failed', { prNumber: request.prNumber });
   const { merged, headSha: publishedHeadSha } = await provider.fetchPrStatus(request.prNumber, request.projectCwd,
     { signal: request.abortSignal });
+  const preparedPrHeadSha = data.goal_id !== undefined && data.merge_until === 'prepare' && result.success && !merged
+    && result.preparedPrHeadSha === publishedHeadSha ? result.preparedPrHeadSha : undefined;
   return { success: result.success, merged, headSha: publishedHeadSha,
+    ...(preparedPrHeadSha === undefined ? {} : { preparedPrHeadSha }),
     ...(!result.success && result.reason !== undefined ? { failureReason: sanitizeSensitiveText(result.reason) } : {}),
     outcome: result.success ? (merged ? 'merged' : 'prepared') : 'unresolved' };
 }

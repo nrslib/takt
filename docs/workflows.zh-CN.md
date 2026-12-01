@@ -731,6 +731,8 @@ TAKT 不展开 command 占位符，也不追加参数。`TAKT_PREVIOUS_RESPONSE_
         next: resolve_conflicts
 ```
 
+`merge_pr` 的 `head_sha` 可引用已验证提交的 SHA。PR 克隆的 HEAD 与该 SHA 一致后，TAKT 会向 GitHub 请求合并同一个 SHA。
+
 System step 可与 agent step 的 `structured_output` 配合：agent step 使用 `structured_output: { schema_ref: <name> }`，引用顶层 `schemas:` map；验证后的字段可用于 `when(structured.<step>.<field> ...)` 和 `{structured:step.field}`。`structured_output` 不属于 system step。
 
 ## Output Contract（Report 文件）
@@ -1214,6 +1216,10 @@ caccia:
 ### Caccia system effect
 
 在 GitHub 上，effect 验证开始时的 head 后，检查由 `coderabbitai` 发起且尚未解决的线程。没有符合条件的线程时，不等待审查，直接返回 `skipped`，原因为 `skipReason: no_review_threads`。合并 workflow 继续进入 `wait_ci`，等待返回 head 的 CI 完成。有符合条件的线程时，执行既有的审查处理循环。独立命令 `takt caccia` 和 PR 发布后的自动 Caccia 保留初次审查等待。
+
+内置合并和审查 workflow 通过 `pr_status.recheck_caccia_from` 指定 Caccia 步骤名称。Caccia 成功或因 `no_review_threads` 跳过后，如果同一个 head 的 CI 通过且 PR 可以继续处理，此输入会再次检查未解决的线程。`hasLateCodeRabbitReviewThreads` 为 `true` 时，workflow 返回 Caccia。如果 Caccia 推送修复，则等待新 head 的 CI。
+
+如果复查超时，workflow 会在现有的 CI 等待限制内重试。如果查询线程时 PR 的 head 发生变化，workflow 会重新获取 PR 状态。如果状态仍报告旧的 head，也会按 CI 等待规则重试。
 
 此 effect 要求 `takt merge` 或 `enqueue_task mode: from_pr` 任务提供与目标 PR 一致的隔离 clone 执行上下文。`pr` 接受正整数或完整模板引用，不接受普通字符串中的嵌入引用。effect 使用既有 `caccia.enabled`、`wait_timeout_ms`、`max_iterations` 和 `workflow` 配置；关闭或未配置时跳过 CodeRabbit 审查等待。独立命令 `takt caccia <PR>` 不受 `enabled` 限制。
 

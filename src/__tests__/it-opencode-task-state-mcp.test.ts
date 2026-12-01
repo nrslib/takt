@@ -47,10 +47,6 @@ vi.mock('node:net', () => ({
   }),
 }));
 
-vi.mock('@opencode-ai/sdk/v2', () => ({
-  createOpencode: createOpencodeMock,
-}));
-
 vi.mock('../infra/opencode/server-process.js', () => ({
   startOpenCodeServer: startOpenCodeServerMock,
 }));
@@ -117,8 +113,8 @@ function createOpenCodeClientMock(
   const stream = new MockEventStream([
     ...permissionEvents,
     ...(structuredOutput === undefined ? [] : [{
-      type: 'message.updated',
-      properties: { info: { sessionID: sessionId, role: 'assistant', structured: structuredOutput } },
+      type: 'message.part.updated',
+      properties: { part: { id: 'structured', sessionID: sessionId, type: 'text', text: JSON.stringify(structuredOutput) } },
     }]),
     sessionIdle(sessionId),
   ], sessionId);
@@ -144,13 +140,6 @@ function createOpenCodeClientMock(
   return { sessionCreate, promptAsync, permissionReply };
 }
 
-function getPermissionRule(
-  rules: readonly OpenCodePermissionRule[],
-  permission: string,
-): OpenCodePermissionRule | undefined {
-  return rules.find((rule) => rule.permission === permission);
-}
-
 function getFirstOpenCodeStartConfig(): Record<string, unknown> {
   const options = createOpencodeMock.mock.calls[0]?.[0] as { config?: Record<string, unknown> } | undefined;
   if (options?.config === undefined) {
@@ -164,11 +153,10 @@ describe('OpenCode task-state MCP integration', () => {
 
   beforeEach(async () => {
     vi.resetAllMocks();
-    vi.stubEnv('TAKT_OPENCODE_VERSION', 'v1');
     execFileMock.mockImplementation((...args: unknown[]) => {
       const callback = args.at(-1);
       if (typeof callback === 'function') {
-        callback(null, '1.17.18\n', '');
+        callback(null, '2.0.18\n', '');
       }
       return undefined;
     });
@@ -198,7 +186,7 @@ describe('OpenCode task-state MCP integration', () => {
     const permissions = ['backlog_get_issue', 'backlog_add_issue', 'takt-full_takt_enqueue_goal_task',
       'takt_takt_list_tasks', 'takt_takt_get_run', 'takt_takt_list_goals', 'takt_takt_get_goal',
       'takt_takt_enqueue_goal_task', 'other_get_issue'];
-    const { sessionCreate, promptAsync, permissionReply } = createOpenCodeClientMock('assistant-user-mcp', permissions);
+    const { promptAsync, permissionReply } = createOpenCodeClientMock('assistant-user-mcp', permissions);
     const plan = createPlan(projectCwd);
 
     const outcome = await callAIWithRetry('read and register issues', plan.strategy.systemPrompt, plan.strategy.allowedTools,
@@ -206,15 +194,11 @@ describe('OpenCode task-state MCP integration', () => {
 
     expect(outcome.error).toBeUndefined();
     expect(outcome.result?.success).toBe(true);
-    const config = getFirstOpenCodeStartConfig().mcp as Record<string, unknown>;
+    const config = (getFirstOpenCodeStartConfig().mcp as { servers: Record<string, unknown> }).servers;
     expect(Object.keys(config).sort()).toEqual(['backlog', 'takt', 'takt-full']);
-    const rules = sessionCreate.mock.calls[0]![0].permission as OpenCodePermissionRule[];
-    expect(getPermissionRule(rules, 'backlog_*')).toEqual({ permission: 'backlog_*', pattern: '*', action: 'allow' });
-    expect(getPermissionRule(rules, 'takt-full_*')).toEqual({ permission: 'takt-full_*', pattern: '*', action: 'allow' });
-    expect(getPermissionRule(rules, 'takt_*')).toBeUndefined();
+    expect(promptAsync.mock.calls[0]![0].allowedMcpServers).toEqual(['backlog', 'takt-full']);
     const tools = promptAsync.mock.calls[0]![0].tools as Record<string, boolean>;
-    expect(tools).toMatchObject({ 'backlog_*': true, 'takt-full_*': true,
-      takt_takt_list_tasks: true, takt_takt_get_run: true, takt_takt_list_goals: true, takt_takt_get_goal: true });
+    expect(tools).toMatchObject({ takt_takt_list_tasks: true, takt_takt_get_run: true, takt_takt_list_goals: true, takt_takt_get_goal: true });
     expect(permissionReply.mock.calls.map(([request]) => request.reply)).toEqual([
       'once', 'once', 'once', 'once', 'once', 'once', 'once', 'reject', 'reject',
     ]);
@@ -232,7 +216,7 @@ describe('OpenCode task-state MCP integration', () => {
       } }));
       const permissions = [`${serverName}_get_issue`, `${serverName}_add_issue`,
         'backlog_get_issue', 'takt_takt_enqueue_goal_task', 'takt_takt_get_run'];
-      const { sessionCreate, promptAsync, permissionReply } = createOpenCodeClientMock('assistant-named-mcp', permissions);
+      const { promptAsync, permissionReply } = createOpenCodeClientMock('assistant-named-mcp', permissions);
       const plan = createPlan(projectCwd);
 
       const outcome = await callAIWithRetry('read and register issues', plan.strategy.systemPrompt, plan.strategy.allowedTools,
@@ -240,19 +224,9 @@ describe('OpenCode task-state MCP integration', () => {
 
       expect(outcome.error).toBeUndefined();
       expect(outcome.result?.success).toBe(true);
-      expect(Object.keys(getFirstOpenCodeStartConfig().mcp as Record<string, unknown>).sort())
+      expect(Object.keys((getFirstOpenCodeStartConfig().mcp as { servers: Record<string, unknown> }).servers).sort())
         .toEqual([serverName, 'takt'].sort());
-      const rules = sessionCreate.mock.calls[0]![0].permission as OpenCodePermissionRule[];
-      expect(getPermissionRule(rules, `${serverName}_*`)).toEqual({ permission: `${serverName}_*`, pattern: '*', action: 'allow' });
-      expect(rules.filter((rule) => rule.permission.startsWith(`${serverName}_`)).map((rule) => rule.permission))
-        .toEqual([`${serverName}_*`]);
-      expect(getPermissionRule(rules, 'backlog_*')).toBeUndefined();
-      expect(getPermissionRule(rules, 'takt_*')).toBeUndefined();
-      expect(rules.filter((rule) => rule.permission.startsWith('takt_')).map((rule) => rule.permission).sort())
-        .toEqual(['takt_takt_get_goal', 'takt_takt_get_goal_proposal', 'takt_takt_get_run', 'takt_takt_list_goal_proposals', 'takt_takt_list_goals', 'takt_takt_list_tasks']);
-      const tools = promptAsync.mock.calls[0]![0].tools as Record<string, boolean>;
-      expect(tools[`${serverName}_*`]).toBe(true);
-      expect(tools['backlog_*']).toBeUndefined();
+      expect(promptAsync.mock.calls[0]![0].allowedMcpServers).toEqual([serverName]);
       expect(permissionReply.mock.calls.map(([request]) => request.reply)).toEqual([
         'once', 'once', 'reject', 'reject', 'once',
       ]);
@@ -284,14 +258,12 @@ describe('OpenCode task-state MCP integration', () => {
         assignment: undefined, abortSignal: new AbortController().signal }))
         .toMatchObject({ message: 'What is your goal?', summary: null });
 
-      expect(getFirstOpenCodeStartConfig().mcp).toEqual({
+      expect((getFirstOpenCodeStartConfig().mcp as { servers: unknown }).servers).toMatchObject({
         [serverName]: {
           type: 'remote', url: server.url, headers: server.headers,
         },
       });
       expect(sessionCreate).toHaveBeenCalledTimes(1);
-      const sessionOptions = sessionCreate.mock.calls[0]![0] as { permission: OpenCodePermissionRule[] };
-      expect(getPermissionRule(sessionOptions.permission, '*')).toEqual({ permission: '*', pattern: '*', action: 'allow' });
       expect(promptAsync).toHaveBeenCalledTimes(1);
       const promptOptions = promptAsync.mock.calls[0]![0] as { sessionID: string; tools: Record<string, boolean> };
       expect(promptOptions.sessionID).toBe(sessionId);
@@ -313,7 +285,7 @@ describe('OpenCode task-state MCP integration', () => {
   ])('propagates task-state permissions through OpenCode for $name', async ({ mode, expectedReply }) => {
     projectCwd = mkdtempSync(join(tmpdir(), 'takt-opencode-task-state-mcp-'));
     const sessionId = `new-session-${mode ?? 'default'}`;
-    const { sessionCreate, promptAsync, permissionReply } = createOpenCodeClientMock(
+    const { promptAsync, permissionReply } = createOpenCodeClientMock(
       sessionId,
       [...OPEN_CODE_TASK_STATE_TOOLS, ...OPEN_CODE_TASK_STATE_WRITE_TOOLS, UNKNOWN_PERMISSION],
     );
@@ -338,26 +310,11 @@ describe('OpenCode task-state MCP integration', () => {
       throw new Error('The assistant plan did not generate its trusted task-state server');
     }
     const config = getFirstOpenCodeStartConfig();
-    const mcpConfig = config.mcp as Record<string, { type: string; command: string[] }>;
-    expect(mcpConfig.takt).toEqual({
+    const mcpConfig = (config.mcp as { servers: Record<string, unknown> }).servers;
+    expect(mcpConfig.takt).toMatchObject({
       type: 'local',
       command: [taskStateServer.command, ...(taskStateServer.args ?? [])],
     });
-
-    const sessionOptions = sessionCreate.mock.calls[0]?.[0] as {
-      permission: OpenCodePermissionRule[];
-    } | undefined;
-    expect(sessionOptions).toBeDefined();
-    for (const tool of OPEN_CODE_TASK_STATE_TOOLS) {
-      expect(getPermissionRule(sessionOptions!.permission, tool)).toEqual({
-        permission: tool,
-        pattern: '*',
-        action: 'allow',
-      });
-    }
-    for (const tool of OPEN_CODE_TASK_STATE_WRITE_TOOLS) {
-      expect(getPermissionRule(sessionOptions!.permission, tool)).toBeUndefined();
-    }
 
     const promptOptions = promptAsync.mock.calls[0]?.[0] as { tools: Record<string, boolean> } | undefined;
     expect(promptOptions).toBeDefined();

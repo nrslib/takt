@@ -38,7 +38,11 @@ vi.mock('../infra/codex/cli-runtime.js', () => ({ resolveCodexSdkCli: () => ({ e
 vi.mock('@openai/codex-sdk', () => ({ Codex: doubles.codex }));
 vi.mock('../infra/config/index.js', async (original) => ({
   ...await original<typeof import('../infra/config/index.js')>(), resolveOpenaiApiKey: () => undefined,
-  resolveCodexCliPath: () => '/test/codex', resolveClaudeCliPath: () => '/test/claude',
+  resolveCodexCliPath: () => '/test/codex',
+}));
+// The config/index.js mock does not reach the resolveClaudeCliPath that claude.ts calls, so mock its source module.
+vi.mock('../infra/config/global/globalConfigResolvers.js', async (original) => ({
+  ...await original<typeof import('../infra/config/global/globalConfigResolvers.js')>(), resolveClaudeCliPath: () => '/test/claude',
 }));
 
 const assignment = { kind: 'repository' as const, repositoryDirectory: '/canonical/repository', repositoryDirectories: ['/canonical/repository'] };
@@ -183,7 +187,7 @@ describe('daemon manager runtime preparation', () => {
     expect(doubles.codex).not.toHaveBeenCalled();
   });
   it.each(['missing CLI', 'wrong version', 'success'] as const)('prepares the selected OpenCode CLI: %s', async (outcome) => {
-    vi.stubEnv('TAKT_OPENCODE_VERSION', 'v2'); vi.stubEnv('TAKT_OPENCODE_PATH', '/test/opencode');
+vi.stubEnv('TAKT_OPENCODE_PATH', '/test/opencode');
     doubles.execFile.mockImplementationOnce((_command, _args, _options, callback) => {
       callback(outcome === 'missing CLI' ? new Error('ENOENT') : null, outcome === 'wrong version' ? '1.18.2' : 'opencode v2.0.18', '');
     });

@@ -37,7 +37,7 @@ function awaitBeforeDeadline(operation, deadline, label) {
   ]).finally(() => clearTimeout(timeoutId));
 }
 
-export async function ensureOwnedProbeEntrypoint(scriptUrl) {
+export async function ensureOwnedProbeEntrypoint(scriptUrl, prepareEnvironment) {
   if (isProbeWorkerEnvironment(process.env)) {
     return;
   }
@@ -47,6 +47,7 @@ export async function ensureOwnedProbeEntrypoint(scriptUrl) {
   let failure;
   try {
     const isolatedEnvironment = prepareIsolatedProbeEnvironment(process.env, runtimeRoot);
+    await prepareEnvironment?.(isolatedEnvironment);
     try {
       result = await runProbeProcess(fileURLToPath(scriptUrl), process.argv.slice(2), {
         startupTimeout: 120_000,

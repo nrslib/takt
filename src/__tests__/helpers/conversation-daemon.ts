@@ -73,6 +73,7 @@ export async function conversationDaemon(directory: string, runtime: Conversatio
     const assignment = await routing.resolve(selected);
     await conversations.ensure(assignment); return assignment;
   } });
+  await conversations.ensure({ kind: 'daemon' });
   const restored = await events.restore();
   await dispatcher.restore(restored.lastAcceptedSequence, restored.pending);
   async function settled(): Promise<void> {

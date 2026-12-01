@@ -17,6 +17,7 @@ import { prepareCodexMcpIsolation } from '../codex/mcp-isolation.js';
 import { createCodexMcpAdapter } from './mcp/codex.js';
 import { buildMcpServerSetIdentity } from '../config/runtime-provider/mcp-schema.js';
 import { loadTemplate } from '../../shared/prompts/index.js';
+import { createCompactionAssessor } from './compaction-recovery.js';
 import { prepareCodexCallPacket } from '../codex/call-packet.js';
 import { UnsafePrivateArtifactPathError } from '../../shared/utils/private-path-identity.js';
 import {
@@ -33,6 +34,7 @@ function toCodexOptions(options: ProviderCallOptions): CodexCallOptions {
   return {
     cwd: options.cwd,
     callerManagedSession: options.callerManagedSession,
+    stopOnCompaction: options.stopOnCompaction,
     executionPhase: options.executionPhase,
     abortSignal: options.abortSignal,
     sessionId: options.sessionId,
@@ -159,52 +161,11 @@ export class CodexProvider implements Provider {
         edit: options.edit === undefined ? 'unspecified' : String(options.edit),
       }), options);
     };
-    const assessCompactedResponse: NonNullable<ProviderAgent['assessCompactedResponse']> = async (
-      instruction,
-      response,
-      options,
-    ) => {
-      const assessor = this.setupIsolatedStructured({
-        name: 'compaction-completion-assessor',
-        systemPrompt: loadTemplate('codex_compaction_assessment', options.language ?? 'en'),
-      });
-      const assessment = await assessor.call(JSON.stringify({
-        currentAssignment: options.compactionAssignment ?? name,
-        currentInstructions: systemPrompt ?? null,
-        currentRequest: instruction,
-        permissionMode: options.permissionMode ?? null,
-        edit: options.edit ?? null,
-        candidateResponse: response.content,
-      }).replaceAll('<', '\\u003c').replaceAll('>', '\\u003e').replaceAll('&', '\\u0026'), {
-        ...options,
-        callerManagedSession: true,
-        onStream: () => options.onActivity?.(),
-        onActivity: options.onActivity,
-        outputSchema: {
-          type: 'object',
-          additionalProperties: false,
-          required: ['decision'],
-          properties: { decision: { type: 'string', enum: ['complete', 'needs_recovery'] } },
-        },
-      });
-      if (assessment.status !== 'done') {
-        // The client also reports a transient 429 seen after a tool event as a rate limit; only usage limits switch providers here.
-        const usageLimited = assessment.errorKind === 'rate_limit' && assessment.rateLimitInfo?.rateLimitClass === 'Exhausted';
-        return {
-          decision: 'error',
-          error: assessment.error ?? 'Compaction completion assessment failed',
-          failureCategory: assessment.failureCategory ?? 'provider_error',
-          ...(usageLimited ? { errorKind: assessment.errorKind, rateLimitInfo: assessment.rateLimitInfo } : {}),
-          usage: assessment.providerUsage,
-        };
-      }
-      const decision = assessment.structuredOutput?.decision;
-      if (decision !== 'complete' && decision !== 'needs_recovery') {
-        return { decision: 'error', error: 'Compaction completion assessment returned an invalid decision', usage: assessment.providerUsage };
-      }
-      return { decision, usage: assessment.providerUsage };
+    return {
+      call,
+      recoverFromCompaction,
+      assessCompactedResponse: createCompactionAssessor(config, (assessor) => this.setupIsolatedStructured(assessor)),
     };
-    return { call, recoverFromCompaction, assessCompactedResponse };
   }
 
   setupIsolatedStructured(config: AgentSetup): ProviderAgent {

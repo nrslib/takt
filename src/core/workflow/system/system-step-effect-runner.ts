@@ -140,6 +140,9 @@ export function validateSystemEffectPayload(
       throw new Error('System effect requires body_format "plain_text"');
     }
   }
+  if (effect.type === 'merge_pr' && effect.head_sha !== undefined) {
+    requireString(payload.head_sha, 'head_sha');
+  }
   if (
     effect.type === 'caccia'
     || effect.type === 'sync_with_root'

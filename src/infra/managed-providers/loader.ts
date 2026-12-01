@@ -1,13 +1,12 @@
-import { pathToFileURL } from 'node:url';
 import { inspectDeepSeekHarnessInstallation, installDeepSeekHarness } from '../deepseek-harness/managed-package.js';
 import { warnStaleProvider } from './messages.js';
 export { warnStaleProvider } from './messages.js';
-import { inspectManagedProvider, installManagedSdk, managedModulePath, type ManagedInstallOptions, type ManagedProviderInstallation } from './package.js';
-import { MANAGED_MODULES, type ManagedProvider } from './definitions.js';
+import { importManagedModules, inspectManagedProvider, installManagedSdk, type ManagedInstallOptions, type ManagedProviderInstallation } from './package.js';
+import type { ManagedProvider } from './definitions.js';
 
 export class ManagedProviderInstallRequiredError extends Error {
   constructor(provider: ManagedProvider, cause?: unknown) {
-    super(`Managed provider ${provider} is not installed or failed an integrity check. Run \`takt install ${provider}\`.`, { cause });
+    super(`Managed provider ${provider} is not installed, failed an integrity check, or failed to load. Run \`takt install ${provider}\`.`, { cause });
   }
 }
 
@@ -29,15 +28,24 @@ export async function requireProviderInstallation(provider: ManagedProvider): Pr
 interface ManagedModuleTypes {
   'claude-sdk': [typeof import('@anthropic-ai/claude-agent-sdk')];
   codex: [typeof import('@openai/codex-sdk')];
-  opencode: [typeof import('@opencode-ai/sdk/v2'), typeof import('@opencode/client')];
+  opencode: [typeof import('@opencode/client')];
   pi: [typeof import('@earendil-works/pi-coding-agent'), typeof import('@earendil-works/pi-ai')];
 }
 
-export async function loadManagedSdk<P extends keyof ManagedModuleTypes>(provider: P): Promise<{ directory: string; modules: ManagedModuleTypes[P]; stale: boolean }> {
+const SDK_LOAD_FAILED_MESSAGE = 'Managed SDK failed to load after its integrity check passed.';
+const MISSING_VERIFIED_PATH_MESSAGE = 'Managed SDK integrity check returned no verified path.';
+
+export async function loadManagedSdk<P extends keyof ManagedModuleTypes>(provider: P): Promise<{ directory: string; modules: ManagedModuleTypes[P]; stale: boolean } & (P extends 'claude-sdk' ? { cliPath: string } : Record<never, never>)> {
   const state = await requireProviderInstallation(provider);
-  const modules = await Promise.all(MANAGED_MODULES[provider].map(async (module) => {
-    const entry = await managedModulePath(state.directory, module.name, module.export);
-    return import(pathToFileURL(entry).href);
-  }));
-  return { directory: state.directory, modules: modules as ManagedModuleTypes[P], stale: state.state === 'stale' };
+  if (!state.entries || state.entries.length === 0 || (provider === 'claude-sdk' && !state.cliPath)) {
+    throw new ManagedProviderInstallRequiredError(provider, new Error(MISSING_VERIFIED_PATH_MESSAGE));
+  }
+  let modules: Record<string, unknown>[];
+  try {
+    modules = await importManagedModules(provider, state.entries);
+  } catch (cause) {
+    throw new ManagedProviderInstallRequiredError(provider, new Error(SDK_LOAD_FAILED_MESSAGE, { cause }));
+  }
+  const base = { directory: state.directory, modules: modules as ManagedModuleTypes[P], stale: state.state === 'stale' };
+  return (provider === 'claude-sdk' ? { ...base, cliPath: state.cliPath as string } : base) as { directory: string; modules: ManagedModuleTypes[P]; stale: boolean } & (P extends 'claude-sdk' ? { cliPath: string } : Record<never, never>);
 }

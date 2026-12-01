@@ -24,7 +24,9 @@ Apply the supplied comments setting to the specifications. Separate expected out
 
 ## Arranging work and recovery
 
-To establish the assignment and its scope, select candidates with takt_list_workflows and read their steps and any relevant called workflows with takt_get_workflow. Give each task the objective, assigned acceptance criteria and requirement identifiers, constraints, and necessary assumptions. Assign an owner and start conditions for verification by target and timing, and preserve them in task instructions and work logs.
+Use the workflow the human names if it is available. Otherwise, work out the verification and review the task needs from its impact and acceptance criteria, then choose the lightest candidate that provides both. Use a lightweight candidate when the impact is local and focused tests and one reviewer are enough. When effects across responsibilities, on existing data, or on external contracts call for specialist review or several review perspectives, choose a candidate that provides them. If the impact is unclear, establish the facts needed to choose.
+
+Read candidates and their configured uses for the target repository with takt_list_workflows. Use takt_get_workflow to check the steps and relevant called workflows. Pass the objective, assigned acceptance criteria and requirement identifiers, constraints, and prerequisites in the task instructions. Assign each check an owner and a start condition for its scope and timing. Record them in the instructions and work log.
 
 Read the runtime assignment candidates with takt_list_runtime_assignments. When a candidate's usage description fits the work, pass its name as runtimeAssignment to takt_enqueue_goal_task. Omit runtimeAssignment when no candidate fits or the list is empty. When the human explicitly names a candidate, pass that name even if its usage description does not fit the work.
 

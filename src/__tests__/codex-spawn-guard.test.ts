@@ -15,7 +15,7 @@ import {
 } from '../infra/config/index.js';
 import { createInterface } from 'node:readline';
 import type { Readable } from 'node:stream';
-import '../infra/codex/codex-spawn-guard.js';
+import { captureCodexSdkExec } from '../infra/codex/codex-spawn-guard.js';
 import { CODEX_SPAWN_OPTIONS } from '../infra/codex/types.js';
 
 vi.mock('../infra/codex/mcp-list.js', () => ({
@@ -470,6 +470,26 @@ describe('codex-spawn-guard', () => {
 
   it('synchronizes the CJS patch into ESM child_process bindings', () => {
     expect(childProcessModule.spawn).toBe(esmSpawn);
+  });
+
+  it.skipIf(process.platform === 'win32')('captures only the first SDK exec child with the registered AbortSignal', async () => {
+    const executable = makeFakeExecutable('codex');
+    const otherExecutable = makeFakeExecutable('other');
+    const args = ['exec', '--experimental-json'];
+    const signal = new AbortController().signal;
+    const unrelatedSignal = new AbortController().signal;
+    const env = { ...process.env, CODEX_INTERNAL_ORIGINATOR_OVERRIDE: 'codex_sdk_ts' };
+    const capture = vi.fn();
+    captureCodexSdkExec(signal, capture);
+
+    const auxiliary = esmSpawn(executable, ['mcp', 'list'], { env, signal });
+    const unrelatedExec = esmSpawn(executable, args, { env, signal: unrelatedSignal });
+    const unrelatedBinary = esmSpawn(otherExecutable, args, { env: {}, signal });
+    const ownedExec = esmSpawn(executable, args, { env, signal });
+    const duplicate = esmSpawn(executable, args, { env, signal });
+
+    await Promise.all([auxiliary, unrelatedExec, unrelatedBinary, ownedExec, duplicate].map(waitForClose));
+    expect(capture).toHaveBeenCalledExactlyOnceWith(ownedExec);
   });
 
   it('attaches and removes stdio listeners independently for parallel Codex spawns', async () => {

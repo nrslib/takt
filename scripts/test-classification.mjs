@@ -305,9 +305,6 @@ export const fileSystemIntegrationTestFiles = Object.freeze([
   'src/__tests__/notification-sound.test.ts',
   'src/__tests__/observability-compose.test.ts',
   'src/__tests__/opencode-client-permission.test.ts',
-  'src/__tests__/opencode-coerce-tool-args.test.ts',
-  'src/__tests__/opencode-list-tool-shim.test.ts',
-  'src/__tests__/opencode-readonly-directory-guard.test.ts',
   'src/__tests__/opencode-types.test.ts',
   'src/__tests__/opencode-v2-transport.test.ts',
   'src/__tests__/orderReader.test.ts',
@@ -411,6 +408,7 @@ export const lightContractIntegrationTestFiles = Object.freeze([
 // precedence over the broad filename globs so these stay in the normal light
 // IT gate instead of being promoted solely because of their names.
 export const lightNamedIntegrationTestFiles = Object.freeze([
+  'src/__tests__/daemon-configuration.integration.test.ts',
   'src/__tests__/daemon-conversation-events.integration.test.ts',
   'src/__tests__/daemon-conversation-ipc.integration.test.ts',
   'src/__tests__/daemon-retired-watch-events.integration.test.ts',
