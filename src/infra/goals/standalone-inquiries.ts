@@ -121,34 +121,36 @@ export class StandaloneInquiryStore {
 
   async answer(id: string, answer: string | GoalAnswerInput,
     source: NonNullable<GoalQuestion['answer']>['source'] = 'tui'): Promise<GoalQuestion> {
-    const path = join(await this.directory(), `${IdSchema.parse(id)}.json`);
-    const answered = answerInquiry(await this.read(path, id), answer, source, 'human');
-    return this.write(path, answered);
+    return this.update(id, (question) => answerInquiry(question, answer, source, 'human'));
   }
 
   async answerForPublication(id: string, answer: string | GoalAnswerInput,
     source: NonNullable<GoalQuestion['answer']>['source'] = 'tui'): Promise<GoalQuestion> {
-    const path = join(await this.directory(), `${IdSchema.parse(id)}.json`);
-    const answered = answerInquiry(await this.read(path, id), answer, source, 'human');
-    const pending = StandaloneInquirySchema.parse({ ...answered, answerPublicationPending: true });
-    this.write(path, pending);
-    return pending;
+    return this.update(id, (question) => ({
+      ...answerInquiry(question, answer, source, 'human'), answerPublicationPending: true,
+    }));
   }
 
   async markAnswerPublished(id: string): Promise<GoalQuestion> {
-    const path = join(await this.directory(), `${IdSchema.parse(id)}.json`);
-    const question = await this.read(path, id);
-    if (question.answerPublicationPending !== true) return question;
-    const result = StandaloneInquirySchema.parse({ ...question, answerPublicationPending: undefined });
-    this.write(path, result);
-    return result;
+    return this.update(id, (question) => question.answerPublicationPending === true
+      ? { ...question, answerPublicationPending: undefined }
+      : question);
   }
 
-  async withdraw(id: string, reason?: string): Promise<GoalQuestion> {
-    const path = join(await this.directory(), `${IdSchema.parse(id)}.json`);
-    const question = await this.read(path, id);
-    const withdrawn = withdrawInquiry(question, reason);
-    return withdrawn === question ? question : this.write(path, withdrawn);
+  async withdraw(id: string, reason?: string, validate?: (question: GoalQuestion) => void): Promise<GoalQuestion> {
+    return this.update(id, (question) => {
+      validate?.(question);
+      return withdrawInquiry(question, reason);
+    });
+  }
+
+  private async update(id: string, transform: (question: GoalQuestion) => GoalQuestion): Promise<GoalQuestion> {
+    return withInquiryLock(this.configDirectory, async () => {
+      const path = join(await this.directory(), `${IdSchema.parse(id)}.json`);
+      const question = await this.read(path, id);
+      const updated = transform(question);
+      return updated === question ? question : this.write(path, updated);
+    });
   }
 
   private async directory(): Promise<string> {

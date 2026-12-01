@@ -71,6 +71,27 @@ describe('daemon turn process protocol', () => {
     }
   });
 
+  it('roundtrips one manager request containing all repository paths', () => {
+    const message = { ...request, request: { kind: 'add_director_manager', repositoryDirectories: ['/work/a', '/work/b'] } };
+    expect(parseTurnProcessMessage(JSON.parse(JSON.stringify(message)), common.launchId)).toEqual(message);
+    expect(() => parseTurnProcessMessage({ ...request, request: { kind: 'add_director_manager', repositoryDirectory: '/work/a' } }, common.launchId)).toThrow();
+  });
+
+  it('preserves a targeted director message through request, event storage and manager process delivery', () => {
+    const value = { kind: 'accept_director_message', eventId: 'targeted', requestId: 'targeted', conversationId: 'conversation',
+      occurredAt: '2026-11-10T00:00:00Z', text: 'merge the saved PR', origin: 'human', repositoryDirectory: '/work/b' };
+    const message = { ...request, request: value };
+    expect(parseTurnProcessMessage(JSON.parse(JSON.stringify(message)), common.launchId)).toEqual(message);
+    const event = { ...acceptedEvent, lane: 'other', source: 'director', event: {
+      kind: 'director_message', directorConversationId: 'director', text: value.text, origin: value.origin, repositoryDirectory: value.repositoryDirectory,
+    } };
+    const record = { state: 'queued', event };
+    expect(EventRecordWriteSchema.parse(JSON.parse(JSON.stringify(record)))).toEqual(record);
+    expect(EventRecordSchema.parse(JSON.parse(JSON.stringify(record)))).toEqual(record);
+    const start = { ...common, kind: 'start_turn', input: { event, turn, state: turnState() } };
+    expect(parseDaemonProcessMessage(JSON.parse(JSON.stringify(start)), common.launchId)).toEqual(start);
+  });
+
   it('preserves the session context key in start_turn, save_conversation and turn results through JSON', () => {
     const state = turnState();
     const session = { ...state.session, contextKey: 'system-prompt-fingerprint' };
