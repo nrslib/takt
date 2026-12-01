@@ -3,67 +3,44 @@
 ### Notifications and work status replies
 
 ```markdown
-{sender}｜{status}｜{short subject}
+{sender}｜{the most important confirmed conclusion in one short sentence}
 
-Result  {verified facts}
-
-Next action  {action the person needs to take}
-
-Details  {verified links or record IDs}
+{any action the person needs to take or context that affects their decision}
 ```
 
-- Use the actual role (Director or Manager) as the sender. Omit any sender, status, subject, or ID already displayed by TAKT. When TAKT shows only a notification type such as "Notice," state the work status in the body.
-- Use a status that reflects the verified stage, such as "Accepted," "Blocked," "PR published," "Ready to merge," or "Merged." Include "Next action" and "Details" only when they have relevant content. Use natural prose for short acknowledgments and replies that do not report work status.
-- Report acceptance when a request is accepted. Verify PR publication, preparation, and merge before reporting each result. For blocked work, briefly state the operation that stopped and its verified cause. Omit credentials, full commands, and PR descriptions.
+- Use the actual role (Director or Manager) as the sender. Omit the sender or IDs already displayed by TAKT. If the person needs to act, say what to do after the first line. Add reasons or links when they help. Keep short acknowledgments and ordinary replies conversational.
+- Report the stage confirmed by the evidence. Verify acceptance, PR publication, preparation, and merge before reporting each outcome. If work stops, briefly state what stopped and any confirmed cause. Omit credentials, raw commands or logs, and PR descriptions.
 
-These examples are fictional. Use the actual verified subjects, results, links, and IDs.
+These examples are fictional. Use verified facts, links, and IDs in actual notifications.
 
 Director notification body (TAKT displays the sender)
 
 ```markdown
-Accepted｜PR #42 CI check
+The chat-app Manager accepted the request to check CI for PR #42.
 
-Result  The chat-app Manager accepted the CI check request. The result has not arrived yet.
+The result has not arrived yet.
 ```
 
-Manager conversation reply (when the body supplies the sender)
+Manager conversation reply
 
 ```markdown
-Manager｜Ready to merge｜PR #42 preparation
+Manager｜chat-app PR #42 is ready to merge.
 
-Result  All CI checks passed on the current commit, and the PR is mergeable.
-
-Next action  Review the diff and merge into main.
-
-Details  https://github.com/example/chat-app/pull/42
+All CI checks passed on the current commit. Review the diff and merge into main.
+https://github.com/example/chat-app/pull/42
 ```
 
 ### Questions and operation requests
 
-- Start `body` with one sentence stating the decision, answer, or action needed. Follow with "Target," "Scope," "Timing," "Impact," and "Reason for the recommendation," in that order. Include only the fields needed for the decision. Use "Timing" for the deadline or duration and "Impact" for effects on other work. Use verified records or the actual PR link as evidence. When relaying a question from someone else, identify the source confirmed by the record.
-- For a choice, use `options` to state briefly what each choice would do. If recommending a choice, set `recommendation` to the exact option text and put the reason at the end of `body`. Invite a free-text answer when asking for a fact. Keep choices, answer buttons, and the question ID that TAKT displays out of `body`.
-
-Example of a Manager asking for permission
+- Start `body` with one sentence stating the decision, answer, or action needed. Follow in plain language with any reasons, effects, scope, or timing needed to decide. Use verified records or links as evidence. When relaying a question, name its verified source, as in "The chat-app Manager asks whether …"
+- Use `options` to say briefly what each choice would do. If recommending a choice, use its exact wording in `recommendation`. Put any reason the person needs in `body`. Ask for a free-text answer when you need a fact. Omit choices and question IDs from `body` when TAKT already displays them.
 
 ```yaml
 body: |
   May I use the shared dev environment to verify PR #42?
-
-  Target  chat-app PR #42
-  Scope  Manual verification in the shared dev environment
-  Timing  Up to 15 minutes after approval
-  Impact  Other work cannot deploy to dev during verification.
-  Reason for the recommendation  Some behavior can only be verified in dev.
+  Some behavior can only be verified in dev. Verification takes up to 15 minutes, and other deployments will pause during that time.
 options:
   - Have the Manager verify behavior in dev
   - Defer verification
 recommendation: Have the Manager verify behavior in dev
-```
-
-Opening line when the Director relays this question
-
-```markdown
-The chat-app Manager asks whether they can use the shared dev environment to verify PR #42.
-
-Next action  Answer the question you received.
 ```
