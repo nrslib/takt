@@ -59,7 +59,7 @@ const event = z.discriminatedUnion('kind', [
     agentOverrides: ConversationAgentOverridesSchema.optional() }).strict(),
   z.object({ kind: z.literal('inquiry_answer'), command: answerCommand }).strict(),
   z.object({ kind: z.enum(['task_completed', 'task_failed']), task, result: GoalTaskResultSchema }).strict(),
-  z.object({ kind: z.literal('director_message'), directorConversationId: id, text, origin: DirectorMessageOriginSchema.optional(), repositoryDirectory: text.optional(), inquiryAnswer: z.object({ questionId: id, question: text.optional(), answer: GoalAnswerSchema }).strict().optional() }).strict(),
+  z.object({ kind: z.literal('director_message'), directorConversationId: id, text, origin: DirectorMessageOriginSchema.optional(), humanInstructionAt: z.iso.datetime().optional(), repositoryDirectory: text.optional(), inquiryAnswer: z.object({ questionId: id, question: text.optional(), answer: GoalAnswerSchema }).strict().optional() }).strict(),
   z.object({ kind: z.literal('goal_pr_failed'), ...repositoryGoal, expectedSha: z.string(), reason: z.string() }).strict(),
   z.object({ kind: z.literal('goal_registered'), ...repositoryGoal }).strict(),
   z.object({ kind: z.literal('goal_resumed'), ...repositoryGoal, origin: GoalExecutionOriginSchema.optional() }).strict(),

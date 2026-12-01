@@ -77,6 +77,14 @@ async function recover(path: string, selfStartTime: string | undefined, options:
   try { await removeUnchanged(path, content); } catch (error) { if (!hasCode(error, 'ENOENT')) throw error; }
 }
 
+export interface FileLockContentionOptions {
+  failIfLocked?: true;
+}
+
+export class FileLockBusyError extends Error {
+  constructor() { super('File lock is held'); }
+}
+
 export class FileAsyncLock implements AsyncLock {
   exclusive<T>(path: string, action: () => Promise<T>, options: IoOptions): Promise<T> {
     return this.runExclusive(path, action, options, 'operation');
@@ -110,12 +118,14 @@ export class FileAsyncLock implements AsyncLock {
     } finally { scope.close(); }
   }
 
-  async acquire(path: string, options: IoOptions): Promise<() => Promise<void>> {
+  async acquire(path: string, options: IoOptions & FileLockContentionOptions): Promise<() => Promise<void>> {
     const scope = ioScope(options);
     const absolute = resolve(path);
     let content: Buffer | undefined;
     let releaseLocal: (() => void) | undefined;
     try {
+      scope.signal.throwIfAborted();
+      if (options.failIfLocked === true && localTails.has(absolute)) throw new FileLockBusyError();
       releaseLocal = await acquireLocal(absolute, scope.signal);
       scope.signal.throwIfAborted();
       await ensurePrivateDirectory(dirname(absolute));
@@ -140,6 +150,7 @@ export class FileAsyncLock implements AsyncLock {
           }
           break;
         }
+        if (options.failIfLocked === true) throw new FileLockBusyError();
         if (Date.now() >= nextRecovery) {
           await recover(absolute, owner?.startTime, { signal: scope.signal, timeoutMs: options.timeoutMs });
           nextRecovery = Date.now() + RECOVERY_INTERVAL_MS;
