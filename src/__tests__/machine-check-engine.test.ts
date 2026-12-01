@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MachineCheckEnforcement, MachineCheckEvidence, MachineCheckOnExhausted, ResolvedMachineCheck, WorkflowConfig, WorkflowStep } from '../core/models/index.js';
+import type { StepProviderInfo } from '../core/workflow/types.js';
 import { renderMachineCheckReviewResults } from '../core/workflow/machine-checks/review-results.js';
 import { findMachineCheckExecutable, resolveMachineCheckExecutable } from '../core/workflow/machine-checks/executable.js';
 import { reserveMachineCheckAttempt, writeMachineCheckInput } from '../core/workflow/machine-checks/evidence.js';
@@ -12,6 +13,8 @@ import * as redundantOptionalCall from '../core/workflow/machine-checks/redundan
 import * as machineCheckApplicability from '../core/workflow/machine-checks/applicability.js';
 import * as reviewScope from '../core/workflow/review-scope.js';
 import { GitSelectorCommandRunner } from '../infra/task/selector-git-command-runner.js';
+import { MachineCheckRegistry } from '../infra/config/loaders/machineCheckDefinitionLoader.js';
+import { loadWorkflowFromFile } from '../infra/config/loaders/workflowFileLoader.js';
 import { LiveInterventionFileStore } from '../infra/workflow/live-intervention-store.js';
 import { ReportInstructionBuilder } from '../core/workflow/instruction/ReportInstructionBuilder.js';
 import { RunMetaManager } from '../features/tasks/execute/runMeta.js';
@@ -126,20 +129,11 @@ function makeLaterCheck(): ResolvedMachineCheck {
 }
 
 function makeBuiltinCheck(): ResolvedMachineCheck {
-  return {
+  return new MachineCheckRegistry({ projectRoot: cwd, customCommandsAllowed: false }).resolve({
     uses: 'ai-antipattern/redundant-optional-call',
     enforcement: 'required',
     maxAttempts: 1,
-    onExhausted: 'abort',
-    definition: {
-      name: 'ai-antipattern/redundant-optional-call',
-      source: 'builtin',
-      sourcePath: 'builtins/checks/ai-antipattern/redundant-optional-call.yaml',
-      executor: { type: 'builtin', check: 'redundant_optional_call' },
-      applicability: { changedFiles: { any: ['**/*.ts'] } },
-      defaults: { scope: 'task_diff', enforcement: 'required', maxAttempts: 3, onExhausted: 'abort' },
-    },
-  };
+  });
 }
 
 function makeRequiredAbortCheck(failure: 'error' | 'exhausted'): ResolvedMachineCheck {
@@ -1062,8 +1056,13 @@ process.exit(count % 2 === 1 ? 7 : 0);
       rateLimitFallback: { switchChain: [{ provider: 'opencode', model: 'fallback-model' }] },
     });
     engine.on('workflow:abort', (_state, reason) => { lastAbortReason = String(reason); });
-    vi.mocked(runReportPhase)
-      .mockResolvedValueOnce({
+    const reportProviders: Array<Pick<StepProviderInfo, 'provider' | 'model'>> = [];
+    vi.mocked(runReportPhase).mockImplementation(async (step, _iteration, context) => {
+      const providerInfo = context.resolveStepProviderModel(step);
+      const { provider, model } = providerInfo;
+      reportProviders.push({ provider, model });
+      if (reportProviders.length > 1) return undefined;
+      return {
         rateLimited: true,
         response: makeResponse({
           persona: 'edit',
@@ -1072,9 +1071,9 @@ process.exit(count % 2 === 1 ? 7 : 0);
           error: 'Rate limit',
           errorKind: 'rate_limit',
         }),
-        providerInfo: { provider: 'codex', model: 'primary-model' },
-      })
-      .mockResolvedValue(undefined);
+        providerInfo,
+      };
+    });
     mockRuleEvaluation.mockReturnValue({ index: 0, method: 'auto_select' });
 
     if (api === 'full') {
@@ -1090,6 +1089,10 @@ process.exit(count % 2 === 1 ? 7 : 0);
       expect(engine.getState().status).toBe('completed');
     }
 
+    expect(reportProviders).toEqual([
+      { provider: 'codex', model: 'primary-model' },
+      { provider: 'opencode', model: 'fallback-model' },
+    ]);
     expect(readFileSync(join(cwd, '.takt', 'check-count'), 'utf8')).toBe('1');
     expect(vi.mocked(runAgent)).toHaveBeenCalledTimes(2);
     const summary = readSummary();
@@ -1673,7 +1676,7 @@ writeFileSync(${JSON.stringify(receivedPath)}, JSON.stringify({
     expect(evidence.reason).toContain('SIGTERM');
   });
 
-  it('runs the builtin AST check against the task diff before reporting', async () => {
+  it('aborts before reporting when the builtin AST check is explicitly required', async () => {
     writeFileSync(join(cwd, 'input.ts'), `
 export function run(input: string, options: { format?: string }): void {
   if (options.format !== undefined) {
@@ -1693,6 +1696,66 @@ export function run(input: string, options: { format?: string }): void {
     const result = readResult(summary.attempts[0]!.result);
     expect(result.findings).toEqual([expect.objectContaining({ path: 'input.ts' })]);
     expect(runReportPhase).not.toHaveBeenCalled();
+  });
+
+  it('passes a default advisory finding on an arity-sensitive call to Phase 2 and normal review', async () => {
+    writeFileSync(join(cwd, 'input.ts'), `
+function f(a: string, options?: { opt: string }): string {
+  return arguments.length === 1 ? a : options!.opt;
+}
+export function run(a: string, x: string): void {
+  if (x) f(a, { opt: x }); else f(a);
+}
+`);
+    const workflowPath = join(cwd, 'workflow.yaml');
+    writeFileSync(workflowPath, `
+name: builtin-advisory-review
+steps:
+  - name: edit
+    edit: true
+    instruction: Edit the source
+    machine_checks: [{uses: ai-antipattern/redundant-optional-call}]
+    output_contracts:
+      report: [{name: edit.md, format: Changes and verification}]
+    rules: [{condition: when(true), next: review}]
+  - name: review
+    policy: ai-antipattern
+    instruction: Review the source
+    rules: [{condition: when(true), next: COMPLETE}]
+`);
+    const config = loadWorkflowFromFile(workflowPath, cwd);
+    engine = new WorkflowEngine(config, cwd, 'Edit and review arity-sensitive code', {
+      projectCwd: cwd,
+      provider: 'mock',
+      reportDirName: 'machine-checks',
+    });
+    engine.on('workflow:abort', (_state, reason) => { lastAbortReason = String(reason); });
+    mockRuleEvaluation.mockReturnValue({ index: 0, method: 'auto_select' });
+
+    const state = await engine.run();
+
+    expect(state.status, lastAbortReason).toBe('completed');
+    const { attempts } = readSummary();
+    expect(attempts).toHaveLength(1);
+    expect(attempts[0]).toMatchObject({
+      check_id: 'ai-antipattern/redundant-optional-call', status: 'FAIL', attempt: 1, exhausted: false,
+    });
+    expect(runReportPhase).toHaveBeenCalledOnce();
+    const advisoryFinding = expect.objectContaining({
+      uses: 'ai-antipattern/redundant-optional-call',
+      enforcement: 'advisory',
+      status: 'FAIL',
+      resultPath: attempts[0]!.result,
+      findings: [expect.objectContaining({ path: 'input.ts' })],
+    });
+    expect(vi.mocked(runReportPhase).mock.calls[0]?.[2].machineCheckEvidence).toEqual([advisoryFinding]);
+    const workCalls = vi.mocked(runAgent).mock.calls;
+    expect(workCalls).toHaveLength(2);
+    const reviewView = instructionReviewView(workCalls[1]![1]);
+    expect(reviewView.current_results).toEqual([
+      { check_id: 'ai-antipattern/redundant-optional-call', status: 'NOT_RUN', attempts: [] },
+    ]);
+    expect(reviewView.previous_results).toEqual([advisoryFinding]);
   });
 
   it('interrupts without saving evidence when scope resolution is aborted', async () => {

@@ -15,6 +15,4 @@ applicability:
       - '**/*.cts'
 defaults:
   scope: task_diff
-  enforcement: required
-  max_attempts: 3
-  on_exhausted: abort
+  enforcement: advisory

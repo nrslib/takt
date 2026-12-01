@@ -537,6 +537,7 @@
     "src/__tests__/machine-check-directives.integration.test.ts",
     "src/__tests__/machine-check-engine.test.ts",
     "src/__tests__/machine-check-evidence.integration.test.ts",
+    "src/__tests__/machine-check-executable.test.ts",
     "src/__tests__/machine-check-loader.integration.test.ts",
     "src/__tests__/managed-provider-claude-native.test.ts",
     "src/__tests__/managed-provider-evaluation-order.test.ts",

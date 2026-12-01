@@ -207,8 +207,12 @@ describe('machine check reviewer results', () => {
     })).build();
 
     const view = reviewerView(instruction);
-    expect(view.current_results[0]?.attempts).toEqual([failed, passed]);
-    expect(view.current_results[0]?.latest_result).toEqual(passed);
+    expect(view.current_results).toEqual([{
+      check_id: 'custom/check',
+      status: 'PASS',
+      attempts: [failed, passed],
+      latest_result: passed,
+    }]);
     expect(view.previous_results).toEqual([]);
   });
 

@@ -226,6 +226,8 @@ machine_checks:
     on_exhausted: abort         # abort | continue。省略時は定義の default（abort）を継承
 ```
 
+同梱の `ai-antipattern/redundant-optional-call` は構文に一致する呼び出しを検出し、呼び出しの意味は呼び出し先に依存するため、既定は `advisory` です。上の例では `required` を明示的に選んでいます。既定では再試行や遷移の阻止をせず、検出結果を Phase 2 と reviewer に渡します。
+
 `uses` は、同梱の `builtins/checks/`、global `~/.takt/checks/`、project `.takt/checks/` 配下を再帰的に読んだ定義から同じ形式で ID を解決します。ID は namespace 付きの小文字名で、`<namespace>/<name>.yaml` の path と一致している必要があります。`.yaml` / `.yml` だけを定義として読み、script を定義と誤認しません。未知 ID、path と name の不一致、全 override 適用後の重複、無効な条件、symlink による外部参照、任意の source 間の同名定義は workflow 読み込みエラーになり、global や project が別の定義を黙って上書きすることはありません。step fragment にも `machine_checks` を書け、参照と command 許可は fragment 展開後に検証されます。
 
 外部 YAML は strict schema です。
@@ -251,7 +253,7 @@ defaults:
   on_exhausted: abort
 ```
 
-`applicability` と `defaults` は必須で、無条件なら `applicability: {}` と書きます。指定した条件群は AND です。`changed_files.any` と `project_files.any` はリポジトリ相対の glob で、ドットで始まるファイルやディレクトリにも一致します。`changed_files.any` はタスク差分を対象とします。`project_files.any` はリポジトリを走査し、階層を問わず `node_modules` ディレクトリを除外します。ルートの `.git` と `.takt/runs`、別途指定された実行成果物の保存ルートも除外します。`tools.all` は、指定した実行可能ファイルがすべて `PATH` 上にあることを要求します。ファイル条件を満たさない場合は executor を実行せず NOT_APPLICABLE を記録します。対象のチェックでツールを解決できない場合は、理由を添えて ERROR を記録します。
+`applicability` と `defaults` は必須で、無条件なら `applicability: {}` と書きます。指定した条件群は AND です。`changed_files.any` と `project_files.any` は大文字と小文字を区別するリポジトリ相対の glob で、ドットで始まるファイルやディレクトリにも一致します。波括弧を展開した各候補も含め、絶対パス（UNC パスを含む）、Windows のドライブ相対パス、`..` セグメントは拒否されます。`changed_files.any` はタスク差分を対象とします。`project_files.any` はリポジトリを走査し、階層を問わず `node_modules` ディレクトリを除外します。ルートの `.git` と `.takt/runs`、別途指定された実行成果物の保存ルートも除外します。`tools.all` は、指定した実行可能ファイルがすべて `PATH` 上にあることを要求します。ファイル条件を満たさない場合は executor を実行せず NOT_APPLICABLE を記録します。対象のチェックでツールを解決できない場合は、理由を添えて ERROR を記録します。
 
 `scope: task_diff` は TAKT の task review scope を再利用し、コミット済み・staged・unstaged・untracked を含みます。削除済み path は applicability の照合には残りますが、ソースとしては読みません。command は `TAKT_MACHINE_CHECK_REPOSITORY_ROOT` と private JSON 入力パス `TAKT_MACHINE_CHECK_INPUT` を受け取ります。入力には `scope` と、収集したままの `repository_root`、`changed_files` が含まれます。既存 script の出力形式を変える必要はなく、終了コード `0` は PASS、通常の非 0 は FAIL です。起動失敗、timeout、signal による終了、出力上限超過は ERROR です。利用者による中断は、実行中の子プロセスの停止処理が完了してから run の interrupt として伝播し、機械検査の FAIL / ERROR へ変換せず、再試行や `on_exhausted: continue` も実行しません。中断した試行の完了 result や summary 項目は合成しません。
 

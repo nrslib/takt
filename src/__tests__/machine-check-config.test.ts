@@ -139,4 +139,30 @@ describe('machine check configuration', () => {
       executor: { ...definition.executor, timeout_ms: 2_147_483_648 },
     }).success).toBe(false);
   });
+
+  it.each([
+    ['src/**', true],
+    ['src\\**', true],
+    ['{src,test}/**', true],
+    ['/repo/src/**', false],
+    ['C:/repo/src/**', false],
+    ['C:\\repo\\src\\**', false],
+    ['C:src/**', false],
+    ['//server/share/src/**', false],
+    ['\\\\server\\share\\src\\**', false],
+    ['src/../**', false],
+    ['src\\..\\**', false],
+    ['{/repo/src,src}/**', false],
+    ['{C:/repo/src,src}/**', false],
+    ['src/{..,test}/**', false],
+  ])('validates repository-relative applicability glob %s (accepted: %s)', (pattern, accepted) => {
+    const result = MachineCheckDefinitionSchema.safeParse({
+      name: 'custom/check',
+      executor: { type: 'builtin', check: 'redundant_optional_call' },
+      applicability: { changed_files: { any: [pattern] } },
+      defaults: { scope: 'task_diff' },
+    });
+
+    expect(result.success).toBe(accepted);
+  });
 });

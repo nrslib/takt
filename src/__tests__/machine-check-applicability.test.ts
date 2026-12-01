@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { evaluateMachineCheckApplicability } from '../core/workflow/machine-checks/applicability.js';
+import { compileMachineCheckGlob } from '../core/workflow/machine-checks/applicability-glob.js';
 import { resolveMachineCheckExecutable } from '../core/workflow/machine-checks/executable.js';
 
 vi.mock('../core/workflow/machine-checks/executable.js', () => ({
@@ -7,6 +8,14 @@ vi.mock('../core/workflow/machine-checks/executable.js', () => ({
 }));
 
 describe('machine check applicability', () => {
+  it('matches repository paths case-sensitively in both literal and wildcard segments', () => {
+    const glob = compileMachineCheckGlob('src/**/*.ts');
+
+    expect(glob.match('src/a.ts')).toBe(true);
+    expect(glob.match('Src/a.ts')).toBe(false);
+    expect(glob.match('src/a.TS')).toBe(false);
+  });
+
   it('matches any changed-file glob and all required tools', () => {
     expect(evaluateMachineCheckApplicability({
       changedFiles: { any: ['**/*.ts', '**/*.tsx'] },

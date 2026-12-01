@@ -1,3 +1,4 @@
+import { win32 } from 'node:path';
 import { z } from 'zod/v4';
 import {
   DEFAULT_MACHINE_CHECK_MAX_ATTEMPTS,
@@ -10,17 +11,24 @@ const MachineCheckNameSchema = z.string().regex(
   'machine check name must be a namespaced lowercase identifier',
 );
 
-const GlobSchema = z.string().trim().min(1).refine(
-  (pattern) => !pattern.startsWith('/') && !pattern.split('/').includes('..'),
-  'glob must be repository-relative and cannot contain ".."',
-).refine((pattern) => {
+function isRepositoryRelativeGlob(pattern: string): boolean {
+  return win32.parse(pattern).root === '' && !pattern.split('/').includes('..');
+}
+
+const GlobSchema = z.string().trim().min(1).superRefine((pattern, ctx) => {
+  const normalizedPattern = pattern.replaceAll('\\', '/');
+  let expandedPatterns: string[];
   try {
-    compileMachineCheckGlob(pattern);
-    return true;
+    expandedPatterns = compileMachineCheckGlob(normalizedPattern).globSet;
   } catch {
-    return false;
+    ctx.addIssue({ code: 'custom', message: 'glob must be valid' });
+    return;
   }
-}, 'glob must be valid');
+  // Check the alternatives before minimatch's path optimization can remove '..' segments.
+  if (!isRepositoryRelativeGlob(normalizedPattern) || !expandedPatterns.every(isRepositoryRelativeGlob)) {
+    ctx.addIssue({ code: 'custom', message: 'glob must be repository-relative and cannot contain ".."' });
+  }
+});
 
 const ApplicabilitySchema = z.object({
   changed_files: z.object({

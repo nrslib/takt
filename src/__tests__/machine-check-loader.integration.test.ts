@@ -175,8 +175,7 @@ ${withPolicy ? '    policy: ai-antipattern\n' : ''}    instruction: Review the s
 
     expect(config.steps[0]?.machineChecks?.[0]).toMatchObject({
       uses: 'ai-antipattern/redundant-optional-call',
-      enforcement: 'required',
-      maxAttempts: 3,
+      enforcement: 'advisory',
       definition: { source: 'builtin' },
     });
   });
@@ -617,6 +616,10 @@ describe('machine check override and fragment resolution', () => {
         const workflow = loadWorkflowFromFile(path, root);
         const checks = workflow.steps.find((step) => step.name === 'implement')?.machineChecks;
         expect(checks?.map((check) => check.uses), name).toContain('project/lint');
+        expect(checks, name).toContainEqual(expect.objectContaining({
+          uses: 'ai-antipattern/redundant-optional-call',
+          enforcement: 'advisory',
+        }));
       }
     },
   );
