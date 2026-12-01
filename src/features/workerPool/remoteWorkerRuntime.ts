@@ -67,8 +67,9 @@ export class RemoteWorkerRuntime {
     this.records = this.records.map((current) => sameExecution(current.assignment, record.assignment) ? record : current);
   }
 
-  private isQuarantined(projectId: string): boolean {
-    return this.observedProjects.has(projectId) && this.input.dispatcher.isProjectQuarantined(projectId);
+  private isProjectUnavailable(projectId: string): boolean {
+    return this.observedProjects.has(projectId) && this.input.dispatcher.isProjectQuarantined(projectId)
+      && !this.input.dispatcher.hasProjectSnapshot(projectId);
   }
 
   private observeProjects(): RemoteTaskRecord[] {
@@ -222,7 +223,7 @@ export class RemoteWorkerRuntime {
           if (request.assignment.workerId !== request.workerId || request.assignment.registrationGeneration !== request.registrationGeneration) {
             throw new WorkerRejectedError('Workspace assignment does not belong to this worker');
           }
-          if (this.isQuarantined(request.assignment.projectId)) return;
+          if (this.isProjectUnavailable(request.assignment.projectId)) return;
           if (request.error !== undefined || request.operation === 'remove' && request.exists) return;
           const result = await this.project(request.assignment.projectId, request.operation === 'remove'
             ? { kind: 'cleanup', assignment: request.assignment, cleanupId: request.cleanupId ?? '' }
@@ -233,7 +234,7 @@ export class RemoteWorkerRuntime {
           if (request.assignment.workerId !== request.workerId || request.assignment.registrationGeneration !== request.registrationGeneration) {
             throw new WorkerRejectedError('Execution assignment does not belong to this worker');
           }
-          if (this.isQuarantined(request.assignment.projectId)) {
+          if (this.isProjectUnavailable(request.assignment.projectId)) {
             if (request.command.kind === 'credentials') {
               sink.send({ ...envelope, kind: 'execution', response: { kind: 'credentials', environment: {}, error: PROJECT_UNAVAILABLE } });
             } else {
@@ -265,7 +266,7 @@ export class RemoteWorkerRuntime {
           if (request.assignment.workerId !== request.workerId || request.assignment.registrationGeneration !== request.registrationGeneration) {
             throw new WorkerRejectedError('Completion assignment does not belong to this worker');
           }
-          if (this.isQuarantined(request.assignment.projectId)) {
+          if (this.isProjectUnavailable(request.assignment.projectId)) {
             // The worker may send completion in response to stop, while the project still cannot persist it.
             sink.send({ ...envelope, kind: 'completed', accepted: false });
             return;
@@ -290,7 +291,7 @@ export class RemoteWorkerRuntime {
     if (assignment === undefined) return;
     this.pending.delete(responseKey(request));
     const envelope = this.envelope(request, request.requestId);
-    if (assignment !== null && (this.isQuarantined(assignment.projectId)
+    if (assignment !== null && (this.isProjectUnavailable(assignment.projectId)
       || !this.records.some((record) => record.status === 'running' && sameExecution(record.assignment, assignment)))) {
       sink.send({ ...envelope, kind: 'stop', assignment: executionIdentity(assignment), reason: 'Remote assignment is no longer running' });
     }
@@ -298,7 +299,7 @@ export class RemoteWorkerRuntime {
   }
 
   private async renew(assignment: RemoteAssignment): Promise<RemoteAssignment | undefined> {
-    if (this.isQuarantined(assignment.projectId)) return undefined;
+    if (this.isProjectUnavailable(assignment.projectId)) return undefined;
     const result = await this.project(assignment.projectId, { kind: 'renew', assignment: executionIdentity(assignment),
       now: this.input.now(), leaseExpiresAt: this.input.now() + WORKER_LEASE_MS });
     if (result.kind !== 'updated') throw new Error('Unexpected remote lease result');
