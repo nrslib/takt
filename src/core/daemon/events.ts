@@ -55,7 +55,7 @@ export function eventGoalReference(event: TurnEvent): { repositoryDirectory: str
     case 'task_completed': case 'task_failed': return event.task;
     case 'goal_pr_failed': case 'goal_registered': case 'goal_resumed': case 'inquiry_answered': return event;
     case 'wait_command_completed': return { repositoryDirectory: event.repositoryDirectory };
-    case 'patrol': return event.repositoryDirectory === undefined ? undefined : { repositoryDirectory: event.repositoryDirectory };
+    case 'director_message': case 'patrol': return event.repositoryDirectory === undefined ? undefined : { repositoryDirectory: event.repositoryDirectory };
     case 'watch_observation': {
       const observation = event.observation;
       switch (observation.kind) {

@@ -1100,6 +1100,24 @@ it.each(['task_completed', 'pr_changed'] as const)('notifies the event repositor
   expect(await f.service.execute(f.input, f.io)).toMatchObject({ kind: 'completed', result: { kind: 'error' } });
   expect(doubles.notify).toHaveBeenCalledExactlyOnceWith('/second', goalId, failure, f.input.turn.operationId);
 });
+it.each([
+  { target: '/second', notificationRepository: '/second' },
+  { target: undefined, notificationRepository: '/repository' },
+])('notifies $notificationRepository when a workspace director message for $target fails', async ({ target, notificationRepository }) => {
+  const f = fixture();
+  f.input.state.assignment = { kind: 'workspace', workspaceId: randomUUID() };
+  const id = conversationId(f.input.state.assignment);
+  f.input.turn.conversationId = id;
+  f.input.event.conversationId = id;
+  f.input.event.lane = 'other';
+  doubles.assignment.mockResolvedValue({ ...f.input.state.assignment, name: 'Workspace', repositoryDirectories: ['/repository', '/second'] });
+  f.input.event.event = { kind: 'director_message', directorConversationId: conversationId({ kind: 'daemon' }), text: 'check goals',
+    ...(target === undefined ? {} : { repositoryDirectory: target }) };
+  const failure = new Error('provider failed');
+  f.execute.mockRejectedValue(failure);
+  expect(await f.service.execute(f.input, f.io)).toMatchObject({ kind: 'completed', result: { kind: 'error' } });
+  expect(doubles.notify).toHaveBeenCalledExactlyOnceWith(notificationRepository, undefined, failure, f.input.turn.operationId);
+});
 it('does not turn an event response into a human goal proposal', async () => {
   const f = fixture(); f.input.event.lane = 'other';
   f.input.event.event = { kind: 'director_message', directorConversationId: 'director', text: 'check goals' };
@@ -1366,6 +1384,7 @@ it('rejects a director message whose target is outside the current workspace bef
   expect(await f.service.execute(f.input, f.io)).toMatchObject({ kind: 'completed', result: { kind: 'error' } });
   expect(f.execute).not.toHaveBeenCalled();
   expect(doubles.mergePr).not.toHaveBeenCalled();
+  expect(doubles.notify).toHaveBeenCalledExactlyOnceWith('/A', undefined, expect.any(Error), f.input.turn.operationId);
 });
 
 
