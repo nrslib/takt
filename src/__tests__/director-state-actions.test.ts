@@ -29,9 +29,9 @@ beforeEach(() => { vi.resetAllMocks(); doubles.handlers.clear(); doubles.schemas
   doubles.git.mockImplementation(async (path: string) => path); doubles.acquire.mockResolvedValue(vi.fn(async () => {})); });
 function fixture() {
   const actions = { setQuestionRoute: vi.fn(async () => ({})), authorizeAddManager: vi.fn<() => void>(), tellManager: vi.fn(async () => ({ kind: 'accepted', operationId: 'operation', managerId: 'manager' })),
-    addManager: vi.fn(async (_repositoryDirectory: string) => ({ managerId: `manager-${'a'.repeat(64)}` })),
+    addManager: vi.fn(async (_repositoryDirectories: readonly string[]) => ({ managerId: `manager-${'a'.repeat(64)}` })),
     fireManager: vi.fn(async (managerId: string) => ({ managerId })),
-    notifyHuman: vi.fn(async (message: string) => ({ id: 'notice', message })) };
+    withdrawManagerInquiry: vi.fn(async () => ({ status: 'withdrawn' as const })), notifyHuman: vi.fn(async (message: string) => ({ id: 'notice', message })) };
   const controller = new AbortController();
   const retained: Array<() => Promise<void>> = [];
   createDirectorMcpServer('/config', actions, controller.signal, {
@@ -45,7 +45,7 @@ function fixture() {
 it.each(['human', 'director'] as const)('sends %s messages through the state action and returns durable acceptance', async (origin) => {
   const f = fixture();
   const result = await doubles.handlers.get('takt_tell_manager')!({ managerId: 'manager', text: 'message', origin });
-  expect(f.actions.tellManager).toHaveBeenCalledExactlyOnceWith('manager', 'message', origin);
+  expect(f.actions.tellManager).toHaveBeenCalledExactlyOnceWith('manager', 'message', origin, undefined);
   expect(result.isError).toBeUndefined();
 });
 
@@ -63,7 +63,7 @@ it('delegates the supplied repository to the daemon action and returns its manag
   expect(handler).toBeTypeOf('function');
   const result = await handler!({ repositoryDirectory: '/work/blog' });
   expect(f.actions.authorizeAddManager).toHaveBeenCalledExactlyOnceWith();
-  expect(f.actions.addManager).toHaveBeenCalledExactlyOnceWith('/work/blog', f.controller.signal);
+  expect(f.actions.addManager).toHaveBeenCalledExactlyOnceWith(['/work/blog'], f.controller.signal);
   expect(result.isError).toBeUndefined();
   expect(JSON.parse(firstTextContent(result.content))).toEqual({ managerId: `manager-${'a'.repeat(64)}` });
   const release = await doubles.acquire.mock.results[0]!.value;
@@ -88,13 +88,13 @@ it('rejects a disallowed add before Git resolution', async () => {
   expect(f.actions.addManager).not.toHaveBeenCalled();
 });
 
-it('keeps the supplied path separate from the canonical lock path', async () => {
+it('passes the canonical lock path to the daemon', async () => {
   const f = fixture();
   doubles.git.mockResolvedValueOnce('/canonical/blog');
   expect((await doubles.handlers.get('takt_add_manager')!({ repositoryDirectory: '/work/blog' })).isError).not.toBe(true);
   expect(f.actions.authorizeAddManager).toHaveBeenCalledExactlyOnceWith();
   expect(doubles.acquire).toHaveBeenCalledWith('/config', ['/canonical/blog'], f.controller.signal);
-  expect(f.actions.addManager).toHaveBeenCalledWith('/work/blog', f.controller.signal);
+  expect(f.actions.addManager).toHaveBeenCalledWith(['/canonical/blog'], f.controller.signal);
 });
 
 it('does not start preparation when assignment lock acquisition is cancelled', async () => {
@@ -103,6 +103,129 @@ it('does not start preparation when assignment lock acquisition is cancelled', a
   expect((await doubles.handlers.get('takt_add_manager')!({ repositoryDirectory: '/work/blog' })).isError).toBe(true);
   expect(f.actions.addManager).not.toHaveBeenCalled();
   expect(doubles.acquire).toHaveBeenCalledOnce();
+});
+
+it('prepares all supplied repositories under their canonical assignment locks', async () => {
+  const f = fixture();
+  doubles.git.mockImplementation(async (path: string) => path.replace('/work/', '/canonical/'));
+  const repositoryDirectories = ['/work/blog', '/work/infra'];
+  const result = await doubles.handlers.get('takt_add_manager')!({ repositoryDirectories });
+  expect(result.isError).toBeUndefined();
+  expect(f.actions.authorizeAddManager).toHaveBeenCalledExactlyOnceWith();
+  expect(doubles.acquire).toHaveBeenCalledExactlyOnceWith('/config', ['/canonical/blog', '/canonical/infra'], f.controller.signal);
+  expect(f.actions.addManager).toHaveBeenCalledExactlyOnceWith(['/canonical/blog', '/canonical/infra'], f.controller.signal);
+  const release = await doubles.acquire.mock.results[0]!.value;
+  expect(f.retained).toContain(release);
+  expect(release).not.toHaveBeenCalled();
+});
+
+it('reports each rejected input path while sanitizing internal error details', async () => {
+  const f = fixture();
+  doubles.git.mockImplementation(async (path: string) => {
+    if (path === '/missing') throw new Error('ENOENT: no such file or directory, /internal/private');
+    if (path === '/not-git') throw new Error('not a Git repository at /internal/private; API_KEY=secret-value');
+    return path;
+  });
+  const result = await doubles.handlers.get('takt_add_manager')!({ repositoryDirectories: ['/valid', '/missing', '/not-git'] });
+  expect(result.isError).toBe(true);
+  expect(JSON.parse(firstTextContent(result.content))).toEqual({ errors: [
+    { repositoryDirectory: '/missing', reason: 'not found' },
+    { repositoryDirectory: '/not-git', reason: expect.stringMatching(/not a Git repository/) },
+  ] });
+  expect(firstTextContent(result.content)).not.toContain('/internal/private');
+  expect(firstTextContent(result.content)).not.toContain('secret-value');
+  expect(f.actions.addManager).not.toHaveBeenCalled();
+  expect(doubles.acquire).not.toHaveBeenCalled();
+});
+
+it('keeps the supplied repository set in a daemon refusal without exposing internal paths', async () => {
+  const f = fixture();
+  f.actions.addManager.mockRejectedValueOnce(new Error('Repository already belongs to workspace apps: /internal/private; API_KEY=secret-value'));
+  const result = await doubles.handlers.get('takt_add_manager')!({ repositoryDirectories: ['/work/a', '/work/b'] });
+  expect(result.isError).toBe(true);
+  expect(JSON.parse(firstTextContent(result.content))).toMatchObject({ repositoryDirectories: ['/work/a', '/work/b'],
+    reason: expect.stringContaining('workspace apps') });
+  expect(firstTextContent(result.content)).not.toContain('/internal/private');
+  expect(firstTextContent(result.content)).not.toContain('secret-value');
+});
+
+it('rejects an unauthorized multi-repository request before Git resolution and locking', async () => {
+  const f = fixture();
+  f.actions.authorizeAddManager.mockImplementationOnce(() => { throw new Error('not authorized'); });
+  const result = await doubles.handlers.get('takt_add_manager')!({ repositoryDirectories: ['/work/blog', '/work/infra'] });
+  expect(result.isError).toBe(true);
+  expect(f.actions.authorizeAddManager).toHaveBeenCalledExactlyOnceWith();
+  expect(doubles.git).not.toHaveBeenCalled();
+  expect(doubles.acquire).not.toHaveBeenCalled();
+  expect(f.actions.addManager).not.toHaveBeenCalled();
+});
+
+it('accepts exactly one nonempty manager repository input', () => {
+  fixture();
+  const schema = doubles.schemas.get('takt_add_manager')!;
+  for (const value of [
+    { repositoryDirectory: '/work/blog' },
+    { repositoryDirectories: ['/work/blog'] },
+    { repositoryDirectories: ['/work/blog', '/work/infra'] },
+  ]) expect(schema.safeParse(value).success).toBe(true);
+  for (const value of [
+    {}, { repositoryDirectories: [] }, { repositoryDirectories: ['/work/blog', ''] },
+    { repositoryDirectories: '/work/blog' },
+    { repositoryDirectory: '/work/blog', repositoryDirectories: ['/work/infra'] },
+  ]) expect(schema.safeParse(value).success).toBe(false);
+});
+
+it('accepts 128 repositories and rejects 129 valid paths before locking or preparation', async () => {
+  const f = fixture();
+  const schema = doubles.schemas.get('takt_add_manager')!;
+  const repositoryDirectories = Array.from({ length: 128 }, (_, index) => `/repo-${index}`);
+  expect(schema.safeParse({ repositoryDirectories }).success).toBe(true);
+  const oversized = { repositoryDirectories: [...repositoryDirectories, '/extra'] };
+  expect(schema.safeParse(oversized).success).toBe(true);
+  expect((await doubles.handlers.get('takt_add_manager')!(oversized)).isError).toBe(true);
+  expect(doubles.git.mock.calls).toEqual(oversized.repositoryDirectories.map(directory => [directory]));
+  expect(doubles.acquire).not.toHaveBeenCalled();
+  expect(f.actions.addManager).not.toHaveBeenCalled();
+});
+
+it.each([128, 129, 130])('returns invalid paths and reasons for a %i-path request before preparation', async count => {
+  const f = fixture();
+  const directories = Array.from({ length: count - 4 }, (_, index) => `/repo-${index}`);
+  doubles.git.mockImplementation(async (path: string) => {
+    if (path === '/missing') throw new Error('ENOENT: no such file or directory, /internal/private');
+    if (path === '/not-git') throw new Error('not a Git repository at /internal/private; API_KEY=secret-value');
+    return path;
+  });
+  const result = await doubles.handlers.get('takt_add_manager')!({
+    repositoryDirectories: [...directories, 'relative-repo', '/missing', '/not-git', directories[0]!],
+  });
+  expect(result.isError).toBe(true);
+  expect(JSON.parse(firstTextContent(result.content))).toEqual({ errors: [
+    { repositoryDirectory: 'relative-repo', reason: expect.stringMatching(/absolute/i) },
+    { repositoryDirectory: '/missing', reason: 'not found' },
+    { repositoryDirectory: '/not-git', reason: expect.stringMatching(/Git/i) },
+    { repositoryDirectory: directories[0], reason: expect.stringMatching(/duplicate/i) },
+  ] });
+  expect(firstTextContent(result.content)).not.toContain('/internal/private');
+  expect(firstTextContent(result.content)).not.toContain('secret-value');
+  expect(doubles.acquire).not.toHaveBeenCalled();
+  expect(f.actions.addManager).not.toHaveBeenCalled();
+});
+
+it.each(['human', 'director'] as const)('passes the selected repository and %s origin to the message action', async (origin) => {
+  const f = fixture();
+  doubles.resolveManager.mockResolvedValue({ kind: 'workspace', repositoryDirectories: ['/work/blog', '/work/infra'] });
+  const result = await doubles.handlers.get('takt_tell_manager')!({ managerId: 'manager', text: 'merge the saved PR', origin, cwd: '/work/infra' });
+  expect(result.isError).toBeUndefined();
+  expect(f.actions.tellManager).toHaveBeenCalledExactlyOnceWith('manager', 'merge the saved PR', origin, '/work/infra');
+});
+
+it('rejects a message outside the selected workspace before delegation', async () => {
+  const f = fixture();
+  doubles.resolveManager.mockResolvedValue({ kind: 'workspace', repositoryDirectories: ['/work/blog', '/work/infra'] });
+  const result = await doubles.handlers.get('takt_tell_manager')!({ managerId: 'manager', text: 'merge the saved PR', origin: 'human', cwd: '/work/outside' });
+  expect(result.isError).toBe(true);
+  expect(f.actions.tellManager).not.toHaveBeenCalled();
 });
 
 it.each([

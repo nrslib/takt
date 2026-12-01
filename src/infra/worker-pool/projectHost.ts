@@ -1,20 +1,29 @@
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { getErrorMessage } from '../../shared/utils/error.js';
 import { spawnManagedProcess } from '../../shared/utils/spawn.js';
 import { ProjectReplySchema, type ProjectReply, type ProjectRequest } from '../../core/worker-pool/projectProtocol.js';
 import type { PendingTaskReason, ProjectClaimRetry, ProjectStartResult, ProjectWaitingResult, ProjectWork, WorkerProject } from '../../core/worker-pool/types.js';
 import { reportDaemonError } from '../daemon/diagnostics.js';
 import type { RemoteProjectRequest, RemoteProjectReply } from '../../core/worker-pool/remoteProtocol.js';
 
+interface PendingRequest {
+  kind: string;
+  sentAt: number;
+  resolve(reply: ProjectReply): void;
+  reject(error: unknown): void;
+}
+
 export class BuiltinProjectHost implements WorkerProject {
   private readonly managed;
   private readonly exited: Promise<void>;
-  private readonly pending = new Map<string, { resolve(reply: ProjectReply): void; reject(error: unknown): void }>();
+  private readonly pending = new Map<string, PendingRequest>();
   private closing: Promise<void> | undefined;
+  private failure: { reason: unknown } | undefined;
   private ended = false;
   private stderr = '';
 
-  constructor(cwd: string, configDirectory: string, private readonly finished: (taskName?: string) => void, remoteEnabled = false) {
+  constructor(private readonly cwd: string, configDirectory: string, private readonly finished: (taskName?: string) => void, remoteEnabled = false) {
     // Source execution uses the repository's installed tsx ESM loader; packaged execution needs no loader.
     const sourceLoader = import.meta.url.endsWith('.ts')
       ? ` --import ${JSON.stringify(new URL('../../../node_modules/tsx/dist/esm/index.mjs', import.meta.url).href)}` : '';
@@ -29,16 +38,24 @@ export class BuiltinProjectHost implements WorkerProject {
       this.stderr = (this.stderr + chunk.toString('utf8')).slice(-8_192);
     });
     this.exited = this.managed.waitForExit().then(async (exit) => {
-      await this.managed.terminate();
-      const failure = new Error(`Builtin worker process exited (code=${exit.code}, signal=${exit.signal}): ${this.stderr}`);
-      if (exit.code !== 0) this.report(failure);
-      this.end(failure);
+      const describeExit = () => new Error(`Builtin worker process exited (code=${exit.code}, signal=${exit.signal}): ${this.stderr}`);
+      if (exit.code !== 0 || this.closing === undefined) this.recordFailure(describeExit());
+      try { await this.managed.terminate(); }
+      finally {
+        const failure = describeExit();
+        if (exit.code !== 0) this.report(failure);
+        this.end(failure);
+      }
     }, async (error: unknown) => {
-      if (this.managed.child.pid !== undefined) await this.managed.terminate();
-      this.end(error);
+      this.recordFailure(error);
+      try { if (this.managed.child.pid !== undefined) await this.managed.terminate(); }
+      finally { this.end(error); }
     });
-    void this.exited.catch((error: unknown) => this.report(error));
+    void this.exited.catch((error: unknown) => {
+      if (this.closing === undefined) this.reportCleanupFailure(error);
+    });
     this.managed.child.on('message', (value: unknown) => {
+      if (this.failure !== undefined || this.ended) return;
       try {
         const reply = ProjectReplySchema.parse(value);
         if (reply.kind === 'finished') { this.finished(reply.taskName); return; }
@@ -47,34 +64,66 @@ export class BuiltinProjectHost implements WorkerProject {
         this.pending.delete(reply.id);
         if (reply.kind === 'error') request.reject(new Error(reply.message));
         else request.resolve(reply);
-      } catch (error) { this.report(error); void this.close().catch((failure: unknown) => this.report(failure)); }
+      } catch (error) { this.closeAfterFailure(error); }
     });
-    this.managed.child.on('disconnect', () => { void this.close().catch((error: unknown) => this.report(error)); });
+    this.managed.child.on('disconnect', () => {
+      if (this.closing === undefined) this.closeAfterFailure(new Error('Builtin worker IPC disconnected'));
+    });
   }
 
   private report(error: unknown): void {
     reportDaemonError(error);
   }
 
-  private end(error: unknown = new Error('Builtin worker process exited')): void {
+  private get workerDescription(): string {
+    return `cwd=${JSON.stringify(this.cwd)}, pid=${this.managed.child.pid}`;
+  }
+
+  private reportCleanupFailure(error: unknown): void {
+    this.report(new Error(`Builtin worker cleanup failed (${this.workerDescription}): ${getErrorMessage(error)}`));
+  }
+
+  private recordFailure(reason: unknown): void {
+    if (this.failure !== undefined || this.ended) return;
+    this.failure = { reason };
+    if (this.pending.size === 0) this.report(new Error(`Builtin worker failed (${this.workerDescription}): ${getErrorMessage(reason)}`));
+    const failedAt = performance.now();
+    for (const request of this.pending.values()) {
+      const elapsedMs = Math.round(failedAt - request.sentAt);
+      this.report(new Error(`Builtin worker ${request.kind} request failed (${this.workerDescription}, elapsedMs=${elapsedMs}): ${getErrorMessage(reason)}`));
+    }
+  }
+
+  private closeAfterFailure(reason: unknown): void {
+    this.recordFailure(reason);
+    void this.close();
+  }
+
+  private end(error: unknown): void {
+    if (this.ended) return;
     this.ended = true;
-    for (const request of this.pending.values()) request.reject(error);
+    const reason = this.failure === undefined ? error : this.failure.reason;
+    for (const request of this.pending.values()) request.reject(reason);
     this.pending.clear();
     this.finished();
   }
 
   private async request(request: ProjectRequest): Promise<ProjectReply> {
-    if (this.closing !== undefined || this.ended) throw new Error('Builtin worker process is closed');
+    if (this.closing !== undefined || this.failure !== undefined || this.ended) throw new Error('Builtin worker process is closed');
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       return await new Promise<ProjectReply>((resolve, reject) => {
-        this.pending.set(request.id, { resolve, reject });
-        timer = setTimeout(() => {
-          void this.close().then(() => reject(new Error('Builtin worker request timed out')), reject);
-        }, 30_000);
-        this.managed.child.send(request, (error: Error | null) => {
-          if (error !== null) void this.close().then(() => reject(error), reject);
-        });
+        const failRequest = (error: unknown): void => {
+          if (this.pending.has(request.id)) this.closeAfterFailure(error);
+        };
+        const kind = request.kind === 'remote' ? `remote/${request.request.kind}` : request.kind;
+        this.pending.set(request.id, { kind, sentAt: performance.now(), resolve, reject });
+        timer = setTimeout(() => failRequest(new Error('Builtin worker request timed out')), 30_000);
+        try {
+          this.managed.child.send(request, (error: Error | null) => {
+            if (error !== null) failRequest(error);
+          });
+        } catch (error) { failRequest(error); }
       });
     } finally { clearTimeout(timer); this.pending.delete(request.id); }
   }
@@ -106,13 +155,19 @@ export class BuiltinProjectHost implements WorkerProject {
   }
 
   close(): Promise<void> {
-    return this.closing ??= (async () => {
+    if (this.closing !== undefined) return this.closing;
+    this.closing = Promise.resolve().then(async () => {
       if (!this.ended && this.managed.child.connected) this.managed.child.send({ kind: 'shutdown', id: randomUUID() }, () => {});
       let timer: ReturnType<typeof setTimeout> | undefined;
       try { await Promise.race([this.exited, new Promise<void>((resolve) => { timer = setTimeout(resolve, 5_000); })]); }
       finally { clearTimeout(timer); }
       if (this.managed.child.pid !== undefined) await this.managed.terminate();
       await this.exited;
-    })();
+    }).catch((error: unknown) => {
+      this.end(error);
+      throw error;
+    });
+    void this.closing.catch((error: unknown) => this.reportCleanupFailure(error));
+    return this.closing;
   }
 }

@@ -202,12 +202,24 @@ export class FileEventStore implements EventStore, ConversationTurns {
     });
   }
 
-  readDirectorDelegation(operationId: string, signal: AbortSignal) {
+  async readDirectorDelegation(operationId: string, signal: AbortSignal) {
+    const record = await this.readDirectorDelegationRecord(operationId, signal);
+    return record === undefined ? undefined : toDirectorDelegation(record);
+  }
+
+  async readDirectorDelegationEvent(operationId: string, signal: AbortSignal) {
+    const record = await this.readDirectorDelegationRecord(operationId, signal);
+    if (record === undefined) return undefined;
+    if (!isDirectorDelegation(record.event)) throw new Error('Stored director delegation identity mismatch');
+    return record.event;
+  }
+
+  private readDirectorDelegationRecord(operationId: string, signal: AbortSignal) {
     return this.exclusive(async () => {
       signal.throwIfAborted();
       await this.refresh();
       const entry = this.directorDelegations.get(operationId);
-      return entry === undefined ? undefined : toDirectorDelegation(await this.read(entry.path));
+      return entry === undefined ? undefined : this.read(entry.path);
     });
   }
 

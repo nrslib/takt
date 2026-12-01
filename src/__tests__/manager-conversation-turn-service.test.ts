@@ -14,6 +14,7 @@ import { epicRecord, verificationRunId, verificationStartedAt, verificationResul
 import { beginEpicVerification, applyEpicVerificationResult, finishEpic, epicView } from '../infra/epics/state.js';
 import type { AssistantCliOverrides } from '../core/config/provider-resolution.js';
 import { mergeTaktGoalPr } from '../features/mcp/goalIntegrationOperations.js';
+import { GoalStore } from '../infra/goals/store.js';
 import type { TurnEvent } from '../core/daemon/events.js';
 import type { ConversationChange } from '../core/daemon/messages.js';
 import { getLabel } from '../shared/i18n/index.js';
@@ -44,7 +45,12 @@ vi.mock('../features/daemon/watchers/state.js', () => ({ readWatchTasks: doubles
 vi.mock('../infra/goals/execution.js', async (original) => ({ ...await original<typeof import('../infra/goals/execution.js')>(), setGoalExecutionStatus: doubles.setStatus }));
 vi.mock('../infra/task/runner.js', () => ({ TaskRunner: class { invalidatePendingGoalTasks = doubles.invalidate; } }));
 vi.mock('../features/manager/mergeGoalPr.js', () => ({ mergeGoalPr: doubles.mergePr }));
-vi.mock('../infra/goals/store.js', () => ({ GoalStore: class { find = doubles.findGoal; get = doubles.getGoal; update = doubles.updateGoal; } }));
+vi.mock('../infra/goals/store.js', () => ({ GoalStore: class {
+  constructor(private readonly directory: string) {}
+  find = doubles.findGoal;
+  get(id: string) { return doubles.getGoal(id, this.directory); }
+  update = doubles.updateGoal;
+} }));
 vi.mock('../features/daemonTurn/reconcileLostRun.js', () => ({ reconcileLostRun: doubles.reconcile }));
 vi.mock('../features/manager/assignment.js', async (original) => ({ ...await original<typeof import('../features/manager/assignment.js')>(),
   resolveCurrentManagerAssignment: doubles.assignment, resolveAssignedProjectRoot: async (path: string, assignment: ManagerAssignment) => {
@@ -1094,6 +1100,24 @@ it.each(['task_completed', 'pr_changed'] as const)('notifies the event repositor
   expect(await f.service.execute(f.input, f.io)).toMatchObject({ kind: 'completed', result: { kind: 'error' } });
   expect(doubles.notify).toHaveBeenCalledExactlyOnceWith('/second', goalId, failure, f.input.turn.operationId);
 });
+it.each([
+  { target: '/second', notificationRepository: '/second' },
+  { target: undefined, notificationRepository: '/repository' },
+])('notifies $notificationRepository when a workspace director message for $target fails', async ({ target, notificationRepository }) => {
+  const f = fixture();
+  f.input.state.assignment = { kind: 'workspace', workspaceId: randomUUID() };
+  const id = conversationId(f.input.state.assignment);
+  f.input.turn.conversationId = id;
+  f.input.event.conversationId = id;
+  f.input.event.lane = 'other';
+  doubles.assignment.mockResolvedValue({ ...f.input.state.assignment, name: 'Workspace', repositoryDirectories: ['/repository', '/second'] });
+  f.input.event.event = { kind: 'director_message', directorConversationId: conversationId({ kind: 'daemon' }), text: 'check goals',
+    ...(target === undefined ? {} : { repositoryDirectory: target }) };
+  const failure = new Error('provider failed');
+  f.execute.mockRejectedValue(failure);
+  expect(await f.service.execute(f.input, f.io)).toMatchObject({ kind: 'completed', result: { kind: 'error' } });
+  expect(doubles.notify).toHaveBeenCalledExactlyOnceWith(notificationRepository, undefined, failure, f.input.turn.operationId);
+});
 it('does not turn an event response into a human goal proposal', async () => {
   const f = fixture(); f.input.event.lane = 'other';
   f.input.event.event = { kind: 'director_message', directorConversationId: 'director', text: 'check goals' };
@@ -1313,6 +1337,54 @@ it.each(['human', 'event'] as const)('executes the saved goal PR merge during a 
   });
   expect(await f.service.execute(f.input, f.io)).toMatchObject({ kind: 'completed', result: { kind: 'reply', message: 'merged' } });
   expect(doubles.mergePr).toHaveBeenCalledExactlyOnceWith('/repository', goal, 'merge', f.io.signal);
+});
+
+it('uses the director-selected workspace repository and its saved PR when goal IDs collide', async () => {
+  const f = fixture();
+  const assignment = { kind: 'workspace' as const, workspaceId: '550e8400-e29b-41d4-a716-446655440000',
+    name: 'apps', repositoryDirectories: ['/A', '/B'] };
+  doubles.assignment.mockResolvedValue(assignment);
+  f.input.state.assignment = { kind: 'workspace', workspaceId: assignment.workspaceId };
+  f.input.turn.conversationId = conversationId(f.input.state.assignment);
+  f.input.event.conversationId = f.input.turn.conversationId;
+  f.input.event.lane = 'other';
+  const event = { kind: 'director_message' as const, directorConversationId: conversationId({ kind: 'daemon' }),
+    text: `merge the saved PR for ${goalRecord().id}`, origin: 'human' as const, repositoryDirectory: '/B' };
+  f.input.event.event = event;
+  const completion = { goalBranch: goalRecord().branch, goalSha: 'a'.repeat(40), targetBranch: 'main', summary: 'checked', instructions: [],
+    changeSummary: { filesChanged: 0, additions: 0, deletions: 0, files: [], truncated: false, totalsTruncated: false } };
+  const first = { ...goalRecord(), status: 'awaiting_merge', completion, pullRequest: { number: 101, url: 'https://github.com/example/a/pull/101' } };
+  const selected = { ...first, pullRequest: { number: 202, url: 'https://github.com/example/b/pull/202' } };
+  doubles.getGoal.mockImplementation(async (_id: string, directory: string) => directory === '/B' ? selected : first);
+  doubles.mergePr.mockResolvedValue({ taskName: 'merge-pr-202', status: 'pending' });
+  f.execute.mockImplementation(async turn => {
+    const target = turnData(turn.prompt);
+    expect(target).toMatchObject({ repositoryDirectory: '/B', text: event.text, origin: 'human' });
+    const goal = await new GoalStore(target.repositoryDirectory).get(goalRecord().id);
+    const result = await mergeTaktGoalPr({ cwd: target.repositoryDirectory, goalId: goal.id, prNumber: goal.pullRequest!.number, until: 'merge' }, {}, turn.abortSignal);
+    expect(result.isError).toBeUndefined();
+    return { message: 'submitted', summary: null, sessionId: 'session-after', assignment: turn.assignment };
+  });
+  expect(await f.service.execute(f.input, f.io)).toMatchObject({ kind: 'completed', result: { kind: 'reply', message: 'submitted' } });
+  expect(doubles.mergePr).toHaveBeenCalledExactlyOnceWith('/B', selected, 'merge', f.io.signal);
+});
+
+it('rejects a director message whose target is outside the current workspace before provider execution', async () => {
+  const f = fixture();
+  const assignment = { kind: 'workspace' as const, workspaceId: '550e8400-e29b-41d4-a716-446655440000',
+    name: 'apps', repositoryDirectories: ['/A', '/B'] };
+  doubles.assignment.mockResolvedValue(assignment);
+  f.input.state.assignment = { kind: 'workspace', workspaceId: assignment.workspaceId };
+  f.input.turn.conversationId = conversationId(f.input.state.assignment);
+  f.input.event.conversationId = f.input.turn.conversationId;
+  f.input.event.lane = 'other';
+  const event = { kind: 'director_message' as const, directorConversationId: 'director', text: 'merge the saved PR', origin: 'human' as const,
+    repositoryDirectory: '/outside' };
+  f.input.event.event = event;
+  expect(await f.service.execute(f.input, f.io)).toMatchObject({ kind: 'completed', result: { kind: 'error' } });
+  expect(f.execute).not.toHaveBeenCalled();
+  expect(doubles.mergePr).not.toHaveBeenCalled();
+  expect(doubles.notify).toHaveBeenCalledExactlyOnceWith('/A', undefined, expect.any(Error), f.input.turn.operationId);
 });
 
 

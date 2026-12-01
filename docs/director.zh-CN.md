@@ -22,6 +22,14 @@ director 是实验性功能，行为、配置和保存的数据格式可能随�
 
 如果仓库还没有 manager，请提供 Git 仓库的绝对路径，例如“在 /work/new-app 中做这项工作”。director 使用 `takt_add_manager` 准备 manager，返回其 ID；即使没有目标，该 manager 也会出现在列表中。相对路径、不存在的位置和非 Git 仓库目录会被拒绝。director 不会搜索其他仓库代替它。
 
+要让一个 manager 负责多个仓库，请明确提供所有绝对路径，例如“把 /work/frontend 和 /work/backend 交给一个 manager”。director 使用 `takt_add_manager` 的 `repositoryDirectories: ["/work/frontend", "/work/backend"]` 创建一个 workspace manager，列表的 `assignment` 中会显示全部仓库。单个路径使用 `repositoryDirectory`。如果仓库已有负责的 manager，director 会继续使用该 manager 的 ID 和对话。两个输入字段只能提供其中一个。如果组合中的仓库已有正在负责的独立 manager，创建 workspace 的请求会被拒绝。
+
+只要包含相对路径、不存在的位置、非 Git 目录或重复路径，整个请求就会被拒绝，并返回相关路径和原因。指向同一 Git 根目录的不同写法也算重复。不会只创建有效部分，也不会自动搜索父目录下的仓库。同一组仓库即使顺序相反，也返回已保存的 ID。与现有 workspace 仅部分重叠的组合会被拒绝，不会自动扩展负责范围。
+
+查询 workspace 的目标列表、目标详情、问题列表或问题详情时，请说明目标仓库。director 使用 `managerId` 和该仓库的绝对路径 `cwd` 读取记录。针对仓库的消息（包括合并指示）也通过 `takt_tell_manager` 的 `cwd` 区分，不会混淆不同仓库中相同的 `goalId` 或 `questionId`。负责范围外的 `cwd` 会被拒绝。不指定目标仓库的一般消息可以省略它。
+
+一次准备 manager 的请求最多可指定128个仓库。包括现有分配在内，daemon 的路由目标总数也不能超过128个不同仓库，已有路由中的同一仓库不会重复计数。超过任一上限的请求会在保存前被拒绝并返回原因，workspace、对话、项目注册和 manager 恢复状态均保持不变。
+
 `takt_add_manager` 等名称是 director 使用的工具。用户通过对话提出请求即可。
 
 ## 确认一次即可注册
@@ -81,6 +89,8 @@ director 只有收到当前人的指示，才会通过 `takt_set_goal_question_r
 明确提出“移除博客的 manager”等请求后，director 会确认对象并使用 `takt_fire_manager`。只要负责范围内还有既未完成也未中止的目标，就会拒绝、说明原因，并将 manager 保留在列表中。暂停和等待合并的目标也属于未完成。
 
 成功后，manager 不再出现在 director 列表中，仓库、目标记录、分支和对话都会保留。要恢复，请再次提供同一仓库的绝对路径并要求在那里工作；通过 `takt_add_manager` 重新准备后就会回到列表。没有自动隐藏长期未使用 manager 的机制，也没有专用的恢复操作。
+
+恢复 workspace manager 时，请提供同一组仓库。即使顺序改变，也会以相同的已保存 ID 返回列表，负责范围和对话保持不变。
 
 ## 不支持的功能
 

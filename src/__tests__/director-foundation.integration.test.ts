@@ -1,3 +1,18 @@
+import { parseDaemonProcessMessage, parseTurnProcessMessage, TURN_PROTOCOL_VERSION } from '../core/daemon/processProtocol.js';
+import { createDaemonDispatcher } from '../features/daemon/dispatcher.js';
+import { createDaemonStateRequests } from '../features/daemon/stateRequests.js';
+import { DaemonConversations } from '../features/daemon/conversationState.js';
+import { DaemonRouting } from '../features/daemon/routing.js';
+import { ConversationStateStore } from '../infra/daemon/conversationStateStore.js';
+import { createTurnBusiness } from '../features/daemonTurn/turnBusiness.js';
+import * as directorRuntime from '../features/director/conversationRuntime.js';
+import * as conversationService from '../features/manager/conversationService.js';
+import { ControlledTurnRunner, deferred, input } from './helpers/controlledDaemon.js';
+import * as assignmentLocks from '../infra/conversations/assignmentLock.js';
+import { withManagerLifecycleLock } from '../infra/conversations/managerLifecycleLock.js';
+import { FileAsyncLock } from '../infra/daemon/lock.js';
+import { DirectorManagerStateStore } from '../infra/director/managerState.js';
+import type { EventInput } from '../core/daemon/events.js';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
@@ -24,6 +39,7 @@ import { createTuiConversationPort } from '../features/manager/tuiConversationPo
 import { createConversationIpcServer } from '../features/daemon/conversationIpcServer.js';
 import { createDaemonConversationRuntime } from '../features/director/conversationRuntime.js';
 import { createDirectorConversationPlan } from '../features/director/conversationPlan.js';
+import { resolveFacetByName, resolveFacetByNameWithSource, resolveRefToContent } from '../infra/config/loaders/resource-resolver.js';
 import { resolveAssistantProviderModel } from '../features/interactive/assistantConfig.js';
 import { resolveNonWorkflowProviderOptions } from '../infra/config/index.js';
 import { createDirectorMcpServer, DIRECTOR_MCP_SERVER_NAME, DIRECTOR_TOOL_NAMES, DIRECTOR_TOOL_ALLOWLIST, type DirectorStateActions } from '../features/director/mcp.js';
@@ -69,6 +85,7 @@ import type { RunMeta } from '../core/workflow/run/run-meta.js';
 import { packageVersion } from '../shared/package-info.js';
 import * as privateFiles from '../shared/utils/private-file.js';
 import * as gitRemotes from '../infra/git/detect.js';
+import * as gitRepositories from '../infra/task/gitRepositoryDirectory.js';
 import * as githubCommands from '../infra/github/pr-command.js';
 
 vi.mock('../infra/task/repositoryDirectory.js', async (original) => ({
@@ -79,7 +96,7 @@ vi.mock('../features/daemon/lifecycle.js', () => ({ ensureDaemon: vi.fn(async ()
 
 const actions = { setQuestionRoute: vi.fn(async () => ({})), authorizeAddManager: vi.fn<() => void>(), addManager: vi.fn(async () => ({ managerId: `manager-${'a'.repeat(64)}` })),
   fireManager: vi.fn(async (managerId: string) => ({ managerId })),
-  tellManager: vi.fn(async () => ({ kind: 'accepted' })), notifyHuman: vi.fn(async (message: string) => ({ id: randomUUID(), message })) };
+  tellManager: vi.fn(async () => ({ kind: 'accepted' })), withdrawManagerInquiry: vi.fn(async () => ({ status: 'withdrawn' as const })), notifyHuman: vi.fn(async (message: string) => ({ id: randomUUID(), message })) };
 let directory: string;
 const cleanups: Array<() => Promise<unknown>> = [];
 beforeEach(() => {
@@ -96,12 +113,36 @@ function decoded(result: Awaited<ReturnType<Client['callTool']>>): Record<string
   const content = result.content as Array<{ type: string; text?: string }>;
   return JSON.parse(content.find((item) => item.type === 'text')!.text!) as Record<string, unknown>;
 }
-async function connectMcp(stateActions: DirectorStateActions = actions) {
+async function connectMcp(stateActions: DirectorStateActions = actions, legacyBatch = false) {
   const connection = await startLocalMcpConnection((_request, _connection, resources) => createDirectorMcpServer(directory, stateActions, signal(), resources));
   const client = new Client({ name: 'director-test', version: '1' });
-  await client.connect(new StreamableHTTPClientTransport(new URL(connection.config.url), { requestInit: { headers: connection.config.headers } }));
+  const batchProtocol = '2025-03-26';
+  const transport = new StreamableHTTPClientTransport(new URL(connection.config.url), {
+    requestInit: { headers: connection.config.headers },
+    ...(legacyBatch ? { fetch: async (url, options) => {
+      if (typeof options?.body === 'string') {
+        const message = JSON.parse(options.body) as { method: string; params: Record<string, unknown> };
+        if (message.method === 'initialize') return fetch(url, { ...options, body: JSON.stringify({
+          ...message, params: { ...message.params, protocolVersion: batchProtocol },
+        }) });
+      }
+      return fetch(url, options);
+    } } : {}),
+  });
   cleanups.push(async () => { await client.close(); await connection.dispose(); });
-  return { client };
+  await client.connect(transport);
+  const postBatch = async (calls: Array<{ name: string; arguments: Record<string, unknown> }>) => {
+    expect(transport.protocolVersion).toBe(batchProtocol);
+    const response = await fetch(connection.config.url, { method: 'POST', headers: {
+      ...connection.config.headers, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream',
+      'Mcp-Session-Id': transport.sessionId!, 'MCP-Protocol-Version': batchProtocol,
+    }, body: JSON.stringify(calls.map((params, index) => ({ jsonrpc: '2.0', id: index + 100, method: 'tools/call', params }))),
+    signal: AbortSignal.timeout(10000) });
+    expect(response.status).toBe(200);
+    const replies = await response.json() as Array<{ id: number; result: Awaited<ReturnType<Client['callTool']>> }>;
+    return replies.sort((left, right) => left.id - right.id).map(({ result }) => result);
+  };
+  return { client, postBatch };
 }
 async function seedManager(name: string) {
   const repository = join(directory, name);
@@ -116,6 +157,298 @@ function humanRouteEvent(): AcceptedEvent {
     event: { kind: 'human_command', command: { kind: 'message', text: 'Please change the question route' },
       speaker: { namespace: 'tui-user', id: 'human' } } };
 }
+
+async function withdrawalFixture(assignment: { kind: 'repository'; repositoryDirectory: string } | { kind: 'workspace'; workspaceId: string },
+  others: readonly { kind: 'repository'; repositoryDirectory: string }[] = [], legacyBatch = false) {
+  const director = { kind: 'daemon' as const };
+  const directorId = conversationId(director);
+  const managerId = conversationId(assignment);
+  const events = new FileEventStore(directory);
+  const routing = new DaemonRouting(directory);
+  const store = new ConversationStateStore(directory);
+  const conversations = new DaemonConversations(store, routing, new DaemonNotifications(directory), async () => {},
+    (error) => { throw error; }, events);
+  await Promise.all([director, assignment, ...others].map((owner) => conversations.ensure(owner)));
+  const runner = new ControlledTurnRunner();
+  const dispatcher = await createDaemonDispatcher({ store: events, conversations, runner,
+    stateRequests: createDaemonStateRequests({ conversations, ingress: { accept: (event) => dispatcher.accept(event) },
+      connectedPorts: () => [] }),
+    resources: { close: () => conversations.close() }, limits: { maxPendingEvents: 32, maxPendingBytes: 1024 * 1024 },
+    onFailure: ({ error }) => { throw error; } });
+  runner.bus = dispatcher;
+  cleanups.push(async () => { await dispatcher.control({ kind: 'stop' }); });
+
+  let stateActions!: DirectorStateActions;
+  let operate: () => Promise<void>;
+  vi.spyOn(directorRuntime, 'createDaemonConversationRuntime').mockImplementationOnce((_directory, value) => {
+    stateActions = value;
+    return { async resolve() { throw new Error('Provider execution is outside this test'); }, async close() {} };
+  });
+  vi.spyOn(conversationService, 'createConversationTurnService').mockReturnValueOnce({ async execute() {
+    await operate();
+    return { kind: 'completed', result: { kind: 'reply', message: 'done' } };
+  } });
+  const business = await createTurnBusiness(directory, director);
+  cleanups.push(() => business.close());
+  const { client, postBatch } = await connectMcp(stateActions, legacyBatch);
+
+  const tool = (name: string, args: Record<string, unknown>) => client.callTool({ name, arguments: args });
+  const relay = async (text: string, cwd?: string, origin: 'human' | 'director' = 'human') => {
+    const result = await tool('takt_tell_manager', { managerId, text, origin, ...(cwd === undefined ? {} : { cwd }) });
+    expect(result.isError).not.toBe(true);
+    const saved = decoded(result);
+    expect(saved).toMatchObject({ kind: 'accepted', managerId, operationId: expect.any(String) });
+    return saved.operationId as string;
+  };
+  const withdraw = (operationId: string, target: Record<string, unknown>) =>
+    tool('takt_withdraw_manager_inquiry', { operationId, target: { managerId, ...target } });
+  const run = async (eventId: string, action: () => Promise<void>, event: Partial<Pick<EventInput, 'source' | 'event' | 'occurredAt'>> = {}) => {
+    const submission = await dispatcher.accept({ ...input(eventId, directorId), occurredAt: '2026-11-18T12:00:00Z', ...event });
+    expect(submission.kind).toBe('accepted');
+    const active = await vi.waitFor(() => {
+      const started = runner.calls.find(({ input }) => input.event.eventId === eventId);
+      expect(started).toBeDefined();
+      return started!;
+    });
+    const envelope = { protocolVersion: TURN_PROTOCOL_VERSION, launchId: 'director-inquiry-withdrawal', turn: active.turn, requestId: 'request' };
+    operate = action;
+    try {
+      await business.execute(active.input, { signal: active.signal, progress() {}, async request(value, signal) {
+        const request = parseTurnProcessMessage({ ...envelope, kind: 'daemon_request', request: value }, envelope.launchId);
+        if (request.kind !== 'daemon_request') throw new Error('Expected daemon request');
+        const reply = await dispatcher.request(active.turn, request.request, signal ?? active.signal);
+        const response = parseDaemonProcessMessage({ ...envelope, kind: 'daemon_reply', reply }, envelope.launchId);
+        if (response.kind !== 'daemon_reply') throw new Error('Expected daemon reply');
+        return response.reply;
+      } });
+    } finally { await runner.finish(active); }
+  };
+  return { managerId, events, relay, withdraw, run, postBatch };
+}
+
+it('withdraws only the exact goal question after its human instruction is relayed', async () => {
+  const a = await seedManager('withdraw-a');
+  const b = await seedManager('withdraw-b');
+  const c = await seedManager('withdraw-c');
+  const workspace = await createWorkspace({ globalConfigDirectory: directory, name: 'withdraw', repositoryDirectories: [a, b] });
+  const otherAssignment = { kind: 'repository' as const, repositoryDirectory: c };
+  const f = await withdrawalFixture({ kind: 'workspace', workspaceId: workspace.id }, [otherAssignment]);
+  const prior = { ...createInquiry({ body: 'May I merge this PR?', questionType: 'permission' }), createdAt: '2026-11-18T11:59:00Z' };
+  const later = { ...createInquiry({ body: 'May I delete the deployment?' }), createdAt: '2026-11-18T12:01:00Z' };
+  const goals = [a, b, c].map((cwd) => new GoalStore(cwd));
+  const goal = { ...goalRecord(), questions: [prior, later] };
+  await Promise.all(goals.map((store) => store.create(goal)));
+  const target = { cwd: a, goalId: goal.id, questionId: prior.id };
+  let operationId!: string;
+
+  await f.run('merge-the-pr', async () => {
+    operationId = await f.relay('Merge the saved PR', a);
+    for (const [op, ref] of [[randomUUID(), target], [operationId, { ...target, cwd: b }],
+      [operationId, { ...target, cwd: c, managerId: conversationId(otherAssignment) }],
+      [operationId, { ...target, questionId: later.id }]] as const) {
+      expect((await f.withdraw(op, ref)).isError).toBe(true);
+    }
+    expect(decoded(await f.withdraw(operationId, target))).toMatchObject({ status: 'withdrawn' });
+  });
+  await f.run('retry-the-withdrawal', async () => {
+    expect(decoded(await f.withdraw(operationId, target))).toMatchObject({ status: 'withdrawn' });
+  }, { source: 'slack' });
+
+  const [updated, sameIds, otherManager] = await Promise.all(goals.map((store) => store.get(goal.id)));
+  expect(updated!.questions).toEqual([{ ...prior, status: 'withdrawn', withdrawnAt: expect.any(String),
+    withdrawalReason: expect.stringContaining(operationId) }, later]);
+  expect(sameIds!.questions).toEqual(goal.questions);
+  expect(otherManager!.questions).toEqual(goal.questions);
+  expect(await f.events.readTurns(f.managerId)).toEqual([expect.objectContaining({ operationId })]);
+});
+
+it('rejects autonomous recovery and an unverified human claim before withdrawing a standalone inquiry', async () => {
+  const cwd = await seedManager('withdraw-standalone');
+  const assignment = { kind: 'repository' as const, repositoryDirectory: cwd };
+  const inquiries = new StandaloneInquiryStore(directory, assignment);
+  const question = await inquiries.create({ body: 'May I publish the standalone report?' });
+  const f = await withdrawalFixture(assignment);
+  const target = { inquiryId: question.id };
+  const time = { occurredAt: new Date(Date.parse(question.createdAt!) + 1).toISOString() };
+  const agent: EventInput['event'] = { kind: 'human_command', command: { kind: 'message', text: 'Publish it' },
+    speaker: { namespace: 'agent', id: 'automation' } };
+  let claimed!: string;
+  let operationId!: string;
+  await f.run('agent-claim', async () => {
+    claimed = await f.relay('Publish it');
+  }, { ...time, event: agent });
+  await f.run('human-instruction', async () => {
+    expect((await f.withdraw(claimed, target)).isError).toBe(true);
+    const directorRequest = await f.relay('Please inspect the report', undefined, 'director');
+    expect((await f.withdraw(directorRequest, target)).isError).toBe(true);
+    operationId = await f.relay('Publish it');
+  }, time);
+  await f.run('watcher', async () => {
+    expect((await f.withdraw(operationId, target)).isError).toBe(true);
+  }, { ...time, source: 'watcher', event: { kind: 'watch_observation', observation: {
+    kind: 'director_state_changed', managerConversationId: f.managerId, repositoryDirectory: cwd,
+    goalId: null, targetId: question.id, generation: '1', observedAt: time.occurredAt, state: '{}',
+  } } });
+  expect(await inquiries.get(question.id)).toEqual(question);
+  const managers = new DirectorManagerStateStore(directory);
+  await managers.setFired(f.managerId, true, signal());
+  await f.run('withdraw-after-removal', async () => {
+    expect((await f.withdraw(operationId, target)).isError).toBe(true);
+  }, time);
+  expect(await inquiries.get(question.id)).toEqual(question);
+  await managers.setFired(f.managerId, false, signal());
+  await f.run('human-retry', async () => {
+    expect(decoded(await f.withdraw(operationId, target))).toMatchObject({ status: 'withdrawn' });
+  }, time);
+  expect(await inquiries.get(question.id)).toEqual({ ...question, status: 'withdrawn', withdrawnAt: expect.any(String),
+    withdrawalReason: expect.stringContaining(operationId) });
+});
+
+it('preserves the human answer saved after relay acceptance and before withdrawal', async () => {
+  const cwd = await seedManager('withdraw-answer');
+  const assignment = { kind: 'repository' as const, repositoryDirectory: cwd };
+  const inquiries = new StandaloneInquiryStore(directory, assignment);
+  const question = await inquiries.create({ body: 'May I publish this?' });
+  const f = await withdrawalFixture(assignment);
+  const target = { inquiryId: question.id };
+  await f.run('publish-this', async () => {
+    const operationId = await f.relay('Publish this');
+    const saved = await inquiries.answerForPublication(question.id, { text: 'Please wait' }, 'slack');
+    const result = decoded(await f.withdraw(operationId, target));
+    expect(result).toMatchObject({ status: 'answered' });
+    expect(await inquiries.get(question.id)).toEqual(saved);
+    expect(await f.events.readTurns(f.managerId)).toEqual([expect.objectContaining({ operationId })]);
+  }, { occurredAt: new Date(Date.parse(question.createdAt!) + 1).toISOString() });
+});
+
+it('serializes concurrent standalone answer and withdrawal updates', async () => {
+  const cwd = await seedManager('withdraw-concurrent');
+  const assignment = { kind: 'repository' as const, repositoryDirectory: cwd };
+  const store = new StandaloneInquiryStore(directory, assignment);
+  const question = await store.create({ body: 'May I publish this?' });
+  const [withdrawn, answered] = await Promise.allSettled([
+    store.withdraw(question.id, 'Superseded by the instruction'),
+    new StandaloneInquiryStore(directory, assignment).answerForPublication(question.id, 'Please wait', 'slack'),
+  ]);
+  const saved = await store.get(question.id);
+  expect(withdrawn).toEqual({ status: 'fulfilled', value: saved });
+  if (answered.status === 'fulfilled') {
+    expect(saved).toEqual(answered.value);
+    expect(saved).toMatchObject({ status: 'answered', answerPublicationPending: true });
+  } else {
+    expect(saved).toMatchObject({ status: 'withdrawn' });
+    expect(saved.answer).toBeUndefined();
+  }
+});
+
+it.each([
+  { kind: 'goal', conflicts: true },
+  { kind: 'repository standalone', conflicts: true },
+  { kind: 'workspace standalone', conflicts: false },
+  { kind: 'other repository standalone', conflicts: false },
+] as const)('handles $kind withdrawal in the same HTTP batch as manager preparation', async ({ kind, conflicts }) => {
+  const cwd = await seedManager('batch-withdrawal');
+  const addDirectory = kind === 'other repository standalone' ? await seedManager('batch-add') : cwd;
+  vi.spyOn(gitRepositories, 'resolveGitRepositoryDirectory').mockImplementation(async (value) => value);
+  const assignment = kind === 'workspace standalone'
+    ? { kind: 'workspace' as const, workspaceId: (await createWorkspace({ globalConfigDirectory: directory, name: 'batch-withdrawal',
+      repositoryDirectories: [cwd] })).id }
+    : { kind: 'repository' as const, repositoryDirectory: cwd };
+  const f = await withdrawalFixture(assignment, [], true);
+  const goal = new GoalStore(cwd);
+  const standalone = new StandaloneInquiryStore(directory, assignment);
+  const goalRecordWithQuestion = { ...goalRecord(), questions: [createInquiry({ body: 'May I publish?' })] };
+  if (kind === 'goal') await goal.create(goalRecordWithQuestion);
+  const question = kind === 'goal' ? goalRecordWithQuestion.questions[0]! : await standalone.create({ body: 'May I publish?' });
+  const target = kind === 'goal' ? { cwd, goalId: goalRecordWithQuestion.id, questionId: question.id } : { inquiryId: question.id };
+  const readStatus = async () => kind === 'goal'
+    ? (await goal.get(goalRecordWithQuestion.id))?.questions?.find(({ id }) => id === question.id)?.status
+    : (await standalone.get(question.id)).status;
+
+  await f.run('publish-after-acceptance', async () => {
+    const operationId = await f.relay('Publish', kind === 'goal' ? cwd : undefined);
+    const [added, result] = await f.postBatch([
+      { name: 'takt_add_manager', arguments: { repositoryDirectory: addDirectory } },
+      { name: 'takt_withdraw_manager_inquiry', arguments: { operationId, target: { managerId: f.managerId, ...target } } },
+    ]);
+    expect(added!.isError).not.toBe(true);
+    const expectedManager = addDirectory === cwd ? f.managerId : conversationId({ kind: 'repository', repositoryDirectory: addDirectory });
+    expect(decoded(added!)).toMatchObject({ managerId: expectedManager });
+    if (conflicts) {
+      expect(result!.isError).toBe(true);
+      expect(result!.content).toContainEqual(expect.objectContaining({ text: expect.stringContaining('separate MCP request') }));
+      expect(await readStatus()).toBe('pending');
+      expect(decoded(await f.withdraw(operationId, target))).toMatchObject({ status: 'withdrawn' });
+    } else {
+      expect(decoded(result!)).toMatchObject({ status: 'withdrawn' });
+    }
+    expect(await readStatus()).toBe('withdrawn');
+  }, { occurredAt: new Date(Date.parse(question.createdAt!) + 1).toISOString() });
+});
+
+it('returns the mixed HTTP batch while a workspace update holds its manager lock and waits for the add lock', async () => {
+  const addDirectory = await seedManager('competing-workspace-add');
+  const cwd = await seedManager('competing-workspace-member');
+  vi.spyOn(gitRepositories, 'resolveGitRepositoryDirectory').mockImplementation(async (value) => value);
+  const workspace = await createWorkspace({ globalConfigDirectory: directory, name: 'competing-workspace', repositoryDirectories: [cwd] });
+  const assignment = { kind: 'workspace' as const, workspaceId: workspace.id };
+  const f = await withdrawalFixture(assignment, [], true);
+  const inquiries = new StandaloneInquiryStore(directory, assignment);
+  const question = await inquiries.create({ body: 'May I publish?' });
+
+  const workspaceHeld = deferred<void>();
+  const addHeld = deferred<void>();
+  const workspaceWaiting = deferred<void>();
+  const releaseWorkspace = deferred<void>();
+  const workspaceSignal = signal();
+  const repositoryLock = join(directory, 'conversations', 'assignment-locks',
+    `${conversationId({ kind: 'repository', repositoryDirectory: addDirectory })}.lock`);
+  const acquire = FileAsyncLock.prototype.acquire;
+  vi.spyOn(FileAsyncLock.prototype, 'acquire').mockImplementation(function (this: FileAsyncLock, path, options) {
+    const pending = acquire.call(this, path, options);
+    if (path === repositoryLock && options.signal === workspaceSignal) workspaceWaiting.resolve();
+    return pending;
+  });
+  const acquireAssignments = assignmentLocks.acquireRepositoryAssignmentLocks;
+  vi.spyOn(assignmentLocks, 'acquireRepositoryAssignmentLocks').mockImplementation(async (...args) => {
+    const release = await acquireAssignments(...args);
+    addHeld.resolve();
+    await workspaceWaiting.promise;
+    return release;
+  });
+
+  const competingUpdate = withManagerLifecycleLock(directory, f.managerId, workspaceSignal, async () => {
+    workspaceHeld.resolve();
+    await addHeld.promise;
+    try {
+      await assignmentLocks.withRepositoryAssignmentLocks(directory, [addDirectory], workspaceSignal, async () => {});
+    } finally { await releaseWorkspace.promise; }
+  });
+  void competingUpdate.catch((error: unknown) => workspaceHeld.reject(error));
+
+  try {
+    await workspaceHeld.promise;
+    await f.run('publish-with-batch-contention', async () => {
+      const operationId = await f.relay('Publish');
+      const target = { inquiryId: question.id };
+      const [added, withdrawn] = await f.postBatch([
+        { name: 'takt_add_manager', arguments: { repositoryDirectory: addDirectory } },
+        { name: 'takt_withdraw_manager_inquiry', arguments: { operationId, target: { managerId: f.managerId, ...target } } },
+      ]);
+      expect(added!.isError).not.toBe(true);
+      expect(withdrawn!.isError).toBe(true);
+      expect(withdrawn!.content).toContainEqual(expect.objectContaining({ text: expect.stringContaining('separate MCP request') }));
+      expect(await inquiries.get(question.id)).toEqual(question);
+      releaseWorkspace.resolve();
+      await competingUpdate;
+      expect(decoded(await f.withdraw(operationId, target))).toMatchObject({ status: 'withdrawn' });
+    }, { occurredAt: new Date(Date.parse(question.createdAt!) + 1).toISOString() });
+  } finally {
+    addHeld.resolve();
+    releaseWorkspace.resolve();
+    await competingUpdate;
+  }
+});
 
 it('looks up only unassigned GitHub items through read-only queries', async () => {
   const assigned = await seedManager('assigned');
@@ -503,6 +836,22 @@ it('reads human answered history through director tools with question paging and
     .toMatchObject({ content: 'の回答', offset: 9 });
   expect((await client.callTool({ name: 'takt_get_goal', arguments: { ...args, cwd: join(directory, 'unassigned'), path: 'questions' } })).isError).toBe(true);
   expect(readFileSync(file, 'utf8')).toBe(saved);
+});
+
+it.each(['ja', 'en'] as const)('assembles the current %s director instructions and policy into the system prompt', (language) => {
+  writeFileSync(join(directory, 'config.yaml'), `provider: mock\nlanguage: ${language}\n`);
+  invalidateGlobalConfigCache(); invalidateAllResolvedConfigCache();
+  const plan = createDirectorConversationPlan(directory, {});
+  const context = { projectDir: directory, lang: language };
+  const instructionSource = resolveFacetByNameWithSource('director', 'instructions', context);
+  const instructions = instructionSource === undefined ? undefined
+    : resolveRefToContent('director', { director: instructionSource }, directory, 'instructions', context);
+  const policy = resolveFacetByName('director', 'policies', context);
+  expect(instructions).toBeDefined();
+  expect(policy).toBeDefined();
+  expect(plan.systemPrompt).toContain(instructions!.trim());
+  expect(plan.systemPrompt).toContain(policy!.trim());
+  expect(plan.ctx.lang).toBe(language);
 });
 
 it('uses global assistant settings and runtime profiles and rejects providers without strict tool support', () => {
