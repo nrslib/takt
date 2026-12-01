@@ -31,7 +31,7 @@ export function createDaemonStateRequests(options: {
     return result;
   };
   const forbidden = (): DaemonStateReply => ({ kind: 'error', code: 'forbidden', message: 'Conversation is outside the current assignment' });
-  return { async handle(turn, request, signal, managerResult) {
+  return { async handle(turn, request, signal, context) {
     signal.throwIfAborted();
     if (request.kind === 'save_conversation') return conversations.store.save(turn, request.change, signal);
     const source = await conversations.store.read(turn.conversationId);
@@ -84,6 +84,7 @@ export function createDaemonStateRequests(options: {
     }
     if (source?.state.assignment.kind !== 'daemon' || turn.conversationId !== conversationId({ kind: 'daemon' })) return forbidden();
     if (request.kind === 'notify_director') {
+      const managerResult = context?.kind === 'manager_result' ? context : undefined;
       const notificationId = managerResult === undefined ? request.notificationId : managerResultNotificationId(managerResult.operationId);
       // Reprocessing a result turn can find a notice already saved by an earlier attempt.
       const subject = managerResult === undefined || request.subject === undefined ? request.subject
@@ -124,6 +125,7 @@ export function createDaemonStateRequests(options: {
       signal.throwIfAborted();
       const admission = await options.ingress.accept({ eventId: request.eventId, requestId: request.requestId, conversationId: request.conversationId,
         occurredAt: request.occurredAt, source: 'director', event: { kind: 'director_message', directorConversationId: turn.conversationId, text: request.text, origin: request.origin,
+          ...(context?.kind === 'human_instruction' ? { humanInstructionAt: context.occurredAt } : {}),
           ...(request.repositoryDirectory === undefined ? {} : { repositoryDirectory: request.repositoryDirectory }) } });
       return { kind: 'event_accepted', admission };
     });

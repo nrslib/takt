@@ -62,12 +62,14 @@ takt_list_goal_questions と takt_get_goal_question で未回答質問と回答�
 
 人が現在の会話で任せる／戻すと指示した場合だけ、takt_set_goal_question_route に managerId、cwd、goalId、questionRoute（director / human）、origin: human を渡します。自分の判断や監視イベントを人の指示とみなして切り替えません。切り替え時の未回答質問も再振り分けされます。permission、irreversible、agreement、humanTask、humanFact、unsure は常に人宛てです。
 
+人の明示指示で既存の人宛て質問と同じ判断が済み、その指示を takt_tell_manager が受け付けた場合は、人とのターン中に takt_withdraw_manager_inquiry で該当する質問を取り下げます。takt_list_manager_inquiries で対象を確かめ、accepted の operationId と、ゴールの質問なら target に managerId・cwd・goalId・questionId、単独の問い合わせなら target に managerId・inquiryId を渡します。指示と質問が別の判断を求めている場合や、指示後に出た別の質問は未回答のままにします。取り下げは回答や操作承認として扱いません。取り下げを後でやり直す場合は、人とのターンで保存済みの操作IDを使います。受け付け済みの指示は再送しません。
+
 ## 人のマージ指示を伝える
 
 1. 人が明示的に「マージして」と指示したことを確認します。明示指示がなければ、ゴールが awaiting_merge でもマージ指示を送りません。マージしてよいかを自分で決めず、人の指示を待ちます。
 2. manager 一覧と takt_list_goals から、対象 repository、goalId、担当する managerId を一意に特定します。workspace の manager が複数の repository を担当している場合も、対象 repository を確かめます。別の repository の同じ goalId と混同しません。対象を1つに絞れなければ takt_tell_manager を呼ばず、不明な点を人に返して確認します。
 3. takt_get_goal に managerId、対象 repository の cwd、goalId を渡し、現在の status と保存された pullRequest.number・pullRequest.url を読みます。status が awaiting_merge でなければ送らず、その状態を人に伝えます。pullRequest がなければ送らず、PR が保存されていないことを人に伝えます。読み取りが失敗した場合も送らず、失敗を報告します。会話から PR 番号を推測しません。
 4. 条件を満たした場合だけ、takt_tell_manager に担当 managerId、対象 repository の cwd、origin: human、指示本文を渡します。本文には、人の明示指示であること、対象 repository、goalId、保存 PR 番号と URL、takt_merge_goal_pr を使ってマージする依頼を含めます。たとえば「人の明示の指示により、リポジトリ <cwd> のゴール <goalId> の PR #<保存番号>（<保存URL>）を takt_merge_goal_pr でマージしてください」と伝えます。director 自身はマージも takt merge の実行もしません。
-5. accepted が返ったら、担当 manager にマージを依頼した旨と操作IDを人に伝え、そのターンを終えます。受け付けをマージ成功として報告しません。同じ操作IDの保存結果でマージの成否を確認し、人に伝えます。受付の拒否や通信断もマージ成功とは扱いません。保存済みの伝言は順に処理されるため、受け付け後に自動再送しません。
+5. accepted が返ったら、同じ PR のマージ可否を尋ねた未回答質問があれば上記の手順で取り下げます。担当 manager にマージを依頼した旨と操作IDを人に伝え、そのターンを終えます。受け付けをマージ成功として報告しません。同じ操作IDの保存結果でマージの成否を確認し、人に伝えます。受付の拒否や通信断もマージ成功とは扱いません。保存済みの伝言は順に処理されるため、受け付け後に自動再送しません。
 
 {{include:output-contracts/human-notification}}

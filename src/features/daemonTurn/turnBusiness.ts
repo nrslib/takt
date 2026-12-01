@@ -10,6 +10,7 @@ import type { TurnBusiness, TurnIo } from './processRuntime.js';
 import { createDaemonConversationRuntime } from '../director/conversationRuntime.js';
 import { createConversationTurnService } from '../manager/conversationService.js';
 import { prepareSharedServerPoolForForcedShutdown } from '../../infra/opencode/server-pool.js';
+import { withdrawDirectorManagerInquiry } from '../director/withdrawInquiry.js';
 import { changeDirectorGoalQuestionRoute } from '../director/goalQuestions.js';
 import { assertDirectorManagerHumanMessage } from '../../core/daemon/directorAuthorization.js';
 
@@ -52,6 +53,11 @@ export async function createTurnBusiness(configDirectory: string, assignment: Co
         || conversationId(reply.assignment) !== managerId) throw new Error('Unknown manager delivery');
       return tellDirectorManager({ turn: turn.input.turn,
         bus: { request: (_turn, request, _signal) => turn.io.request(request) } }, managerId, text, origin, turn.io.signal, cwd);
+    },
+    async withdrawManagerInquiry(input, signal, failIfAssignmentLocked) {
+      const turn = current;
+      if (turn === undefined || turn.input.state.assignment.kind !== 'daemon') throw new Error('Director turn required');
+      return withdrawDirectorManagerInquiry(configDirectory, input, turn.input.event, signal, failIfAssignmentLocked);
     },
     async notifyHuman(message, subject) {
       if (current === undefined) throw new Error('Active turn required');

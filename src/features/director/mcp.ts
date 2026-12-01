@@ -1,7 +1,9 @@
+import { DirectorInquiryWithdrawalSchema, type DirectorInquiryWithdrawal } from '../../core/daemon/directorInquiry.js';
 import type { TurnToolScope } from '../daemonTurn/toolScope.js';
 import { ManagerRepositoriesError, resolveManagerRepositories } from './managerRepositories.js';
 import { safeExternalErrorMessage } from '../../shared/utils/safeExternalErrorMessage.js';
 import { acquireRepositoryAssignmentLocks } from '../../infra/conversations/assignmentLock.js';
+import { FileLockBusyError } from '../../infra/daemon/lock.js';
 import type { McpResponseResources } from '../mcp/responseResources.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod/v4';
@@ -24,9 +26,10 @@ import { DirectorMessageOriginSchema, type DirectorMessageOrigin } from '../../i
 import { MAX_WATCH_ENTRIES } from '../daemon/watchers/files.js';
 
 export const DIRECTOR_MCP_SERVER_NAME = 'takt_director';
+const WITHDRAW_INQUIRY_TOOL = 'takt_withdraw_manager_inquiry';
 export const DIRECTOR_TOOL_NAMES = [
   'takt_add_manager', 'takt_fire_manager',
-  'takt_list_managers', 'takt_list_goals', 'takt_get_goal', 'takt_list_manager_inquiries', 'takt_tell_manager', 'takt_notify_human',
+  'takt_list_managers', 'takt_list_goals', 'takt_get_goal', 'takt_list_manager_inquiries', 'takt_tell_manager', WITHDRAW_INQUIRY_TOOL, 'takt_notify_human',
   'takt_list_director_history', 'takt_get_director_history', 'takt_get_github_item',
   'takt_list_goal_questions', 'takt_get_goal_question', 'takt_answer_goal_question', 'takt_set_goal_question_route', 'takt_escalate_goal_question',
 ] as const;
@@ -38,6 +41,7 @@ export interface DirectorStateActions {
   addManager(canonicalRepositoryDirectories: readonly string[], signal: AbortSignal): Promise<{ managerId: string }>;
   fireManager(managerId: string, signal: AbortSignal): Promise<{ managerId: string }>;
   tellManager(managerId: string, text: string, origin: DirectorMessageOrigin, cwd?: string): Promise<Record<string, unknown>>;
+  withdrawManagerInquiry(input: DirectorInquiryWithdrawal, signal: AbortSignal, failIfAssignmentLocked: boolean): Promise<{ status: 'answered' | 'withdrawn' }>;
   notifyHuman(message: string, subject?: DirectorNotificationSubject): Promise<{ id: string; message: string }>;
 }
 
@@ -48,29 +52,42 @@ export function createDirectorMcpServer(configDirectory: string, actions: Direct
     repositoryDirectories: z.array(z.string().min(1)).min(1).optional() }).strict()
     .refine(input => (input.repositoryDirectory === undefined) !== (input.repositoryDirectories === undefined),
       'Supply exactly one of repositoryDirectory or repositoryDirectories');
-  type PreparedRepository = { suppliedDirectories: readonly string[]; directories: readonly string[] } | { error: unknown };
-  const repositories = new Map<RequestId, PreparedRepository>();
+  type PreparedTool = { suppliedDirectories: readonly string[]; directories: readonly string[] } | { error: unknown }
+    | { failIfAssignmentLocked: true };
+  const preparedTools = new Map<RequestId, PreparedTool>();
   const requests = responses.bind(server, signal, async (messages, active, retain) => {
-    const prepared: Array<[RequestId, PreparedRepository]> = [];
+    const prepared = new Map<RequestId, PreparedTool>();
+    const recordPreparation = (id: RequestId, value: PreparedTool) => {
+      prepared.set(id, value);
+      preparedTools.set(id, value);
+    };
     await retain('director-prepared-requests', async () => async () => {
-      for (const [id, value] of prepared) if (repositories.get(id) === value) repositories.delete(id);
+      for (const [id, value] of prepared) if (preparedTools.get(id) === value) preparedTools.delete(id);
     });
     for (const message of messages) {
       if (message.method !== 'tools/call' || message.params?.name !== 'takt_add_manager') continue;
-      let value: PreparedRepository;
+      let value: PreparedTool;
       try {
         const input = addInput.parse(message.params.arguments);
         actions.authorizeAddManager();
         const suppliedDirectories = input.repositoryDirectory === undefined ? input.repositoryDirectories! : [input.repositoryDirectory];
         value = { suppliedDirectories, directories: await resolveManagerRepositories(suppliedDirectories, active) };
       } catch (error) { value = { error }; }
-      prepared.push([message.id, value]); repositories.set(message.id, value);
+      recordPreparation(message.id, value);
     }
-    const directories = prepared.flatMap(([, value]) => 'directories' in value ? value.directories : []);
+    const directories = [...prepared.values()].flatMap((value) => 'directories' in value ? value.directories : []);
     if (directories.length === 0) return;
     try { await retain('director-assignment-locks', () => acquireRepositoryAssignmentLocks(configDirectory, directories, active)); }
     catch (error) {
-      for (const entry of prepared) if ('directories' in entry[1]) { entry[1] = { error }; repositories.set(entry[0], entry[1]); }
+      for (const [id, value] of prepared) if ('directories' in value) recordPreparation(id, { error });
+      return;
+    }
+
+    // This response holds repository locks while another operation holding a manager lock could wait on them.
+    for (const message of messages) {
+      if (message.method === 'tools/call' && message.params?.name === WITHDRAW_INQUIRY_TOOL) {
+        recordPreparation(message.id, { failIfAssignmentLocked: true });
+      }
     }
   });
   const managerId = z.string().regex(/^manager-[a-f0-9]{64}$/);
@@ -90,8 +107,8 @@ export function createDirectorMcpServer(configDirectory: string, actions: Direct
   server.registerTool('takt_add_manager', { description: `Prepare or restore one manager for the explicit absolute repository path or paths supplied by the human. Use repositoryDirectory for one path or repositoryDirectories for an array, never both. Multiple repositories share a workspace manager. Accept at most ${MAX_WATCH_ENTRIES} repositories per request and ${MAX_WATCH_ENTRIES} distinct daemon routes including existing assignments; count already routed repositories only once. Reject limit violations before saving. Reject the entire request for any invalid or duplicate repository. Never discover repositories under a parent directory. Return managerId without creating a goal.`,
     inputSchema: addInput },
   guarded(async (_value: z.infer<typeof addInput>, active, requestId) => {
-    const prepared = repositories.get(requestId);
-    if (prepared === undefined) throw new Error('Manager request was not prepared');
+    const prepared = preparedTools.get(requestId);
+    if (prepared === undefined || 'failIfAssignmentLocked' in prepared) throw new Error('Manager request was not prepared');
     if ('error' in prepared) throw prepared.error;
     active.throwIfAborted();
     try { return jsonResult(await actions.addManager(prepared.directories, active)); }
@@ -137,6 +154,18 @@ export function createDirectorMcpServer(configDirectory: string, actions: Direct
     if (value.cwd !== undefined && !assignment.repositoryDirectories.includes(value.cwd)) throw new Error('Repository is outside manager assignment');
     signal.throwIfAborted();
     return jsonResult(await actions.tellManager(value.managerId, value.text, value.origin, value.cwd));
+  }));
+  server.registerTool(WITHDRAW_INQUIRY_TOOL, {
+    description: 'Withdraw one human inquiry when a human explicitly instructed the same manager about the same pending decision and takt_tell_manager already accepted the instruction. Use only in a human message turn. Supply the accepted operationId and exact target. Keep separate inquiries pending. The saved status is withdrawn or answered if a human already answered. Withdrawal grants no approval and sends no message to the manager.',
+    inputSchema: DirectorInquiryWithdrawalSchema,
+  }, guarded(async (input: DirectorInquiryWithdrawal, active, requestId) => {
+    const prepared = preparedTools.get(requestId);
+    const failIfAssignmentLocked = prepared !== undefined && 'failIfAssignmentLocked' in prepared;
+    try { return jsonResult({ ...input, ...await actions.withdrawManagerInquiry(input, active, failIfAssignmentLocked) }); }
+    catch (error) {
+      if (!(error instanceof FileLockBusyError)) throw error;
+      throw new Error('Retry inquiry withdrawal in a separate MCP request because a manager or repository assignment lock is held');
+    }
   }));
   server.registerTool('takt_list_director_history', {
     description: 'List previous requests sent to managers by this director, in acceptance order unless order is newest_first, or saved director notifications in newest-first order, ordered by ID when saved at the same time. Set managerResultsOnly for notices about manager results. Use delegations to find manager results whether or not any notice exists. Read the full result with takt_get_director_history using kind notification and the notification id. managerResultOperationId is for correlation and can refer to a turn without a delegation record. Use offset, limit and nextOffset to page through every entry. Previews can be incomplete. Use takt_get_director_history with a delegation operationId or notification id for full text. These are historical records; check current goal and question state separately.',
