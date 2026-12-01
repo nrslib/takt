@@ -942,7 +942,6 @@ it('recalls both drafts with Down when a question is removed while browsing inpu
   client.change({ items: [assignment] });
   await waitFor(() => {
     expect(app.lastFrame()).toContain(getLabel('manager.discussionDraftSaved', 'ja'));
-    expect(app.lastFrame()).toContain('履歴は ↑↓');
     expect(promptFrame(context)).toContain('Earlier message');
   });
   app.stdin.write(DOWN);

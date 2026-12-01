@@ -700,7 +700,7 @@ manager:
   answerDiscussShortcut: "Tab Discuss this question"
   discussionHeading: "Discussing question {id} · {project}"
   discussionClosed: "This question is no longer open."
-  discussionDraftSaved: "This question is closed. Your discussion draft is in input history. Use ↑↓ to browse it."
+  discussionDraftSaved: "This question is closed. Your discussion draft was saved to input history."
   discussionHint: "Enter Send discussion / Esc Back to question"
   discussionPlaceholder: "Ask about the options or evidence"
   answerScroll: "Body lines {start}–{end}/{total} · PgUp/PgDn Scroll"

@@ -532,14 +532,17 @@ it('only shows the history tool name and status unless a manager result is inspe
   app.unmount();
 });
 
-it('closes an externally removed Director question and retains its discussion draft', async () => {
+it.each([false, true])('closes an externally removed Director question and retains its discussion draft (proposal=%s)', async (hasProposal) => {
   const target = { goalId: '550e8400-e29b-41d4-a716-446655440000', repositoryDirectory: '/project' };
   const question = createInquiry({ body: 'Which branch?', options: ['A', 'B'] });
-  const client = new ManagerClientDouble({ items: [{ kind: 'inquiry', inquiry: { target, question, objective: 'Choose a branch' } }] });
+  const proposal = hasProposal ? proposalClient() : undefined;
+  const client = proposal?.client ?? new ManagerClientDouble({ items: [] });
+  const { state, items } = client.getSnapshot();
+  client.change({ items: [...items, { kind: 'inquiry', inquiry: { target, question, objective: 'Choose a branch' } }] });
   const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit: vi.fn() }));
   try {
     await vi.waitFor(() => expect(app.lastFrame()).toContain('Pending questions: 1'));
-    app.stdin.write('Original draft');
+    if (!hasProposal) app.stdin.write('Original draft');
     app.stdin.write('\x12');
     await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('manager.selectionTitles.answer', 'en')));
     app.stdin.write('\r');
@@ -550,17 +553,32 @@ it('closes an externally removed Director question and retains its discussion dr
     await vi.waitFor(() => expect(app.lastFrame()).toContain('Discussing question'));
     app.stdin.write('Discussion draft');
     await vi.waitFor(() => expect(app.lastFrame()).toContain('Discussion draft'));
-    client.change({ items: [] });
+    client.change({ items });
+    const savedNotice = getLabel('manager.discussionDraftSaved', 'en');
     await vi.waitFor(() => {
-      expect(app.lastFrame()).toContain(getLabel('manager.discussionDraftSaved', 'en'));
-      expect(app.lastFrame()).toContain('Use ↑↓');
-      expect(app.lastFrame()).toContain('Original draft');
+      expect(app.lastFrame()).toContain(savedNotice);
       expect(app.lastFrame()).not.toContain('Discussing question');
     });
-    app.stdin.write('\x1b[27u');
+    expect(savedNotice).not.toMatch(/[↑↓]/u);
+    expect(client.commands()).toEqual([]);
+
+    const expectedCommands = proposal === undefined ? [] : [
+      { kind: 'approve_summary', revision: proposal.pending.revision, conversationId: state!.conversationId },
+    ];
+    if (proposal !== undefined) {
+      expect(app.lastFrame()).toContain(getLabel('director.proposalInputHint', 'en'));
+      app.stdin.write('\x1b[A');
+      app.stdin.write('\r');
+      await vi.waitFor(() => expect(client.commands()).toEqual(expectedCommands));
+      client.change({ state: { ...state!, pending: null } });
+      await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('director.inputHint', 'en')));
+    } else {
+      expect(app.lastFrame()).toContain('Original draft');
+      app.stdin.write('\x1b[27u');
+    }
     app.stdin.write('\x1b[A');
     await vi.waitFor(() => expect(app.lastFrame()).toContain('Discussion draft'));
-    expect(client.commands()).toEqual([]);
+    expect(client.commands()).toEqual(expectedCommands);
   } finally { app.unmount(); }
 });
 

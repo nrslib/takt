@@ -700,7 +700,7 @@ manager:
   answerDiscussShortcut: "Tab この質問について相談する"
   discussionHeading: "質問 {id} について相談 · {project}"
   discussionClosed: "この質問は回答の受付を終了しました。"
-  discussionDraftSaved: "回答の受付は終了しました。相談の下書きは入力履歴にあります。履歴は ↑↓ で移動できます。"
+  discussionDraftSaved: "回答の受付は終了しました。相談の下書きは入力履歴に保存しました。"
   discussionHint: "Enter 相談を送信 / Esc 質問に戻る"
   discussionPlaceholder: "選択肢の違いや判断材料について聞く"
   answerScroll: "本文 {start}–{end}/{total} 行 · PgUp/PgDn スクロール"
