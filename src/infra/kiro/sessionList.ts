@@ -11,8 +11,14 @@ const LIST_SESSIONS_TIMEOUT_MS = 10_000;
 /** V3 sessions are reported as `sess_<id>`; bare-UUID IDs belong to the V2 store. */
 export const KIRO_V3_SESSION_ID_PATTERN = /^sess_[A-Za-z0-9._:-]+$/;
 
+export const KIRO_V2_SESSION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export function isKiroV3SessionId(sessionId: string): boolean {
   return KIRO_V3_SESSION_ID_PATTERN.test(sessionId);
+}
+
+export function isKiroV2SessionId(sessionId: string): boolean {
+  return KIRO_V2_SESSION_ID_PATTERN.test(sessionId);
 }
 
 export interface KiroListedSession {

@@ -625,15 +625,83 @@ describe('callKiro', () => {
     expect(mockSpawn).not.toHaveBeenCalled();
   });
 
-  it('Given a V2-store (non-sess_) session ID, When called, Then rejects it before spawn', async () => {
+  it('Given a V2-store UUID session ID, When called, Then starts a new session without --resume-id', async () => {
+    const v2SessionId = '123e4567-e89b-12d3-a456-426614174000';
+    const streamSessionId = 'sess_new-v3-session';
+    mockSpawnWithScenario({
+      stdout: [
+        JSON.stringify({ type: 'runStarted', data: { sessionId: streamSessionId, engine: 'v3' } }),
+        JSON.stringify({ type: 'sessionUpdate', data: { sessionId: streamSessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'done' } } } }),
+        JSON.stringify({ type: 'runFinished', data: { sessionId: streamSessionId, status: 'success' } }),
+        '',
+      ].join('\n'),
+      code: 0,
+    });
+
+    const onStream = vi.fn();
     const result = await callKiro('coder', 'inspect', {
       cwd: '/repo',
-      sessionId: '123e4567-e89b-12d3-a456-426614174000',
+      sessionId: v2SessionId,
+      onStream,
+    });
+
+    expect(result.status).toBe('done');
+    expect(result.sessionId).toBe(streamSessionId);
+    expect(mockSpawn).toHaveBeenCalledTimes(1);
+    const [, args] = mockSpawn.mock.calls[0] as [string, string[]];
+    expect(args).not.toContain('--resume-id');
+    expect(args).not.toContain(v2SessionId);
+    expect(onStream).toHaveBeenCalledWith({
+      type: 'result',
+      data: expect.objectContaining({ sessionId: streamSessionId, success: true }),
+    });
+  });
+
+  it('Given a V2-store UUID session ID and a runError, When called, Then does not return the V2 session ID', async () => {
+    const v2SessionId = '123e4567-e89b-12d3-a456-426614174000';
+    const streamSessionId = 'sess_failed-v3-session';
+    mockSpawnWithScenario({
+      stdout: [
+        JSON.stringify({ type: 'runStarted', data: { sessionId: streamSessionId, engine: 'v3' } }),
+        JSON.stringify({ type: 'runError', data: { sessionId: streamSessionId, stage: 'model', message: 'Model does not exist', errorType: 'InvalidModel' } }),
+        '',
+      ].join('\n'),
+      code: 0,
+    });
+
+    const onStream = vi.fn();
+    const result = await callKiro('coder', 'inspect', {
+      cwd: '/repo',
+      sessionId: v2SessionId,
+      onStream,
     });
 
     expect(result.status).toBe('error');
-    expect(result.content).toContain('Invalid Kiro session ID');
-    expect(mockSpawn).not.toHaveBeenCalled();
+    expect(result.error).toBe('Model does not exist');
+    expect(result.sessionId).toBeUndefined();
+    const [, args] = mockSpawn.mock.calls[0] as [string, string[]];
+    expect(args).not.toContain('--resume-id');
+    expect(onStream).toHaveBeenCalledWith({
+      type: 'result',
+      data: expect.objectContaining({ sessionId: '', success: false }),
+    });
+  });
+
+  it('Given an uppercase V2-store UUID session ID, When called, Then starts a new session without --resume-id', async () => {
+    const v2SessionId = '123E4567-E89B-12D3-A456-426614174000';
+    mockSpawnWithScenario({ stdout: 'done', code: 0 });
+
+    const result = await callKiro('coder', 'inspect', {
+      cwd: '/repo',
+      sessionId: v2SessionId,
+    });
+
+    expect(result.status).toBe('done');
+    expect(result.sessionId).toBeUndefined();
+    expect(mockSpawn).toHaveBeenCalledTimes(1);
+    const [, args] = mockSpawn.mock.calls[0] as [string, string[]];
+    expect(args).not.toContain('--resume-id');
+    expect(args).not.toContain(v2SessionId);
   });
 
   it('Given agent option, When called, Then passes --agent with the agent name before the positional input', async () => {

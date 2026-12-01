@@ -229,6 +229,34 @@ describe('KiroProvider integration', () => {
     expect(mockSpawn).toHaveBeenCalledTimes(1);
   });
 
+  it('Given a V2-store UUID session ID, When provider agent calls the real client, Then spawns kiro-cli without --resume-id', async () => {
+    writeFileSync(
+      join(taktDir, 'config.yaml'),
+      [
+        'language: en',
+        'provider: kiro',
+      ].join('\n'),
+      'utf-8',
+    );
+    mockSpawnSuccess('v2 migration ok');
+
+    const provider = new KiroProvider();
+    const agent = provider.setup({ name: 'coder' });
+    const v2SessionId = '123e4567-e89b-12d3-a456-426614174000';
+
+    const result = await agent.call('implement', {
+      cwd: testDir,
+      permissionMode: 'readonly',
+      sessionId: v2SessionId,
+    });
+
+    expect(result.status).toBe('done');
+    expect(mockSpawn).toHaveBeenCalledTimes(1);
+    const [, args] = mockSpawn.mock.calls[0] as [string, string[]];
+    expect(args).not.toContain('--resume-id');
+    expect(args).not.toContain(v2SessionId);
+  });
+
   it('Given no providerOptions, When provider agent calls real client, Then spawn args have no --agent flag', async () => {
     writeFileSync(
       join(taktDir, 'config.yaml'),

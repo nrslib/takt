@@ -2,7 +2,7 @@ import type { AgentResponse } from '../../core/models/index.js';
 import type { StreamEvent } from '../../shared/types/provider.js';
 import { createLogger, getErrorMessage, stripAnsi } from '../../shared/utils/index.js';
 import { execKiro, type KiroExecError } from './process.js';
-import { isKiroV3SessionId } from './sessionList.js';
+import { isKiroV2SessionId, isKiroV3SessionId } from './sessionList.js';
 import type { KiroCallOptions } from './types.js';
 import {
   extractStructuredText,
@@ -63,6 +63,16 @@ function validateSessionId(sessionId: string): void {
     // session store and would resume a different conversation.
     throw new Error('Invalid Kiro session ID. Expected a V3 session ID starting with "sess_".');
   }
+}
+
+function omitV2SessionId(options: KiroCallOptions): KiroCallOptions {
+  if (options.sessionId === undefined || !isKiroV2SessionId(options.sessionId)) {
+    return options;
+  }
+  log.debug('Ignoring V2 Kiro session ID; starting a new V3 session', { sessionId: options.sessionId });
+  const withoutV2Session = { ...options };
+  delete withoutV2Session.sessionId;
+  return withoutV2Session;
 }
 
 function validateAgentName(agent: string): void {
@@ -595,15 +605,16 @@ function emitResult(
 
 export class KiroClient {
   async call(agentType: string, prompt: string, options: KiroCallOptions): Promise<AgentResponse> {
-    const promptText = buildPrompt(prompt, options.systemPrompt);
-    const effectiveKiroApiKey = resolveEffectiveKiroApiKey(options.kiroApiKey);
-    const effectiveOptions = effectiveKiroApiKey === options.kiroApiKey
-      ? options
-      : { ...options, kiroApiKey: effectiveKiroApiKey };
+    const sessionOptions = omitV2SessionId(options);
+    const promptText = buildPrompt(prompt, sessionOptions.systemPrompt);
+    const effectiveKiroApiKey = resolveEffectiveKiroApiKey(sessionOptions.kiroApiKey);
+    const effectiveOptions = effectiveKiroApiKey === sessionOptions.kiroApiKey
+      ? sessionOptions
+      : { ...sessionOptions, kiroApiKey: effectiveKiroApiKey };
 
     try {
       const args = buildArgs(effectiveOptions);
-      options.onActivity?.({ kind: 'attempt_started' });
+      effectiveOptions.onActivity?.({ kind: 'attempt_started' });
       const { stdout } = await execKiro(args, effectiveOptions, promptText);
       const parsed = parseKiroOutput(stdout);
       if ('error' in parsed) {
@@ -611,15 +622,15 @@ export class KiroClient {
         // as process errors — a runError message can embed credential
         // material, and the stream and the response share the masked value.
         const errorMessage = redactedTrimmedDetail(parsed.error, effectiveKiroApiKey);
-        emitRedactedEvents(options, parsed.events ?? [], effectiveKiroApiKey);
-        emitResult(options, '', false, errorMessage, options.sessionId);
+        emitRedactedEvents(effectiveOptions, parsed.events ?? [], effectiveKiroApiKey);
+        emitResult(effectiveOptions, '', false, errorMessage, effectiveOptions.sessionId);
         return {
           persona: agentType,
           status: 'error',
           content: errorMessage,
           error: errorMessage,
           timestamp: new Date(),
-          sessionId: options.sessionId,
+          sessionId: effectiveOptions.sessionId,
         };
       }
       // The assembled answer also leaves through `result.data.result` and the
@@ -634,15 +645,15 @@ export class KiroClient {
         const toolEvents = parsed.events.filter((event) => event.type === 'tool_use'
           || event.type === 'tool_output'
           || event.type === 'tool_result');
-        emitRedactedEvents(options, toolEvents, effectiveKiroApiKey);
-        emitResult(options, '', false, outputError, options.sessionId);
+        emitRedactedEvents(effectiveOptions, toolEvents, effectiveKiroApiKey);
+        emitResult(effectiveOptions, '', false, outputError, effectiveOptions.sessionId);
         return {
           persona: agentType,
           status: 'error',
           content: outputError,
           error: outputError,
           timestamp: new Date(),
-          sessionId: options.sessionId,
+          sessionId: effectiveOptions.sessionId,
         };
       }
 
@@ -651,10 +662,10 @@ export class KiroClient {
       // Without one the ID stays unresolved and the next turn starts a fresh
       // session — `--list-sessions` is not consulted, because its newest entry
       // can belong to another chat or a parallel step in the same workspace.
-      const resolvedSessionId = options.sessionId ?? parsed.sessionId;
+      const resolvedSessionId = effectiveOptions.sessionId ?? parsed.sessionId;
 
-      emitRedactedEvents(options, parsed.events, effectiveKiroApiKey, redaction);
-      emitResult(options, content, true, undefined, resolvedSessionId);
+      emitRedactedEvents(effectiveOptions, parsed.events, effectiveKiroApiKey, redaction);
+      emitResult(effectiveOptions, content, true, undefined, resolvedSessionId);
 
       return {
         persona: agentType,
@@ -679,12 +690,12 @@ export class KiroClient {
         // unredacted secret, and the masked process diagnostic already
         // reports it.
         if (partial.rawText !== true && partial.events !== undefined && partial.events.length > 0) {
-          emitRedactedEvents(options, partial.events, effectiveKiroApiKey);
+          emitRedactedEvents(effectiveOptions, partial.events, effectiveKiroApiKey);
         }
         // Only a run-declared terminal diagnostic replaces the process
         // diagnostic — a parser extraction failure (e.g. stdout held only a
         // runStarted line) must not hide the exit code and stderr detail.
-        if ('error' in partial && partial.terminal === true && !options.abortSignal?.aborted) {
+        if ('error' in partial && partial.terminal === true && !effectiveOptions.abortSignal?.aborted) {
           const detail = redactedTrimmedDetail(partial.error, effectiveKiroApiKey);
           if (detail.length > 0) {
             // The bare exit-code summary is generic enough to replace; specific
@@ -696,18 +707,18 @@ export class KiroClient {
           }
         }
       }
-      emitResult(options, '', false, message, options.sessionId);
+      emitResult(effectiveOptions, '', false, message, effectiveOptions.sessionId);
       return {
         persona: agentType,
         status: 'error',
         content: message,
         error: message,
         timestamp: new Date(),
-        sessionId: options.sessionId,
+        sessionId: effectiveOptions.sessionId,
       };
     } finally {
       try {
-        await options.preparedMcp?.dispose?.();
+        await effectiveOptions.preparedMcp?.dispose?.();
       } catch (error) {
         log.debug('Failed to clean up Kiro MCP config', { error: getErrorMessage(error) });
       }
