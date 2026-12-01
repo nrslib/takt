@@ -1758,6 +1758,38 @@ steps:
     expect(reviewView.previous_results).toEqual([advisoryFinding]);
   });
 
+  it('passes the required builtin AST check with a source-suffixed gitlink directory', async () => {
+    const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd, encoding: 'utf8' }).trim();
+    const submodulePath = 'vendor.ts';
+    mkdirSync(join(cwd, submodulePath));
+    git('update-index', '--add', '--cacheinfo', `160000,${head},${submodulePath}`);
+    createEngine(makeBuiltinCheck());
+    mockRuleEvaluation.mockReturnValue({ index: 0, method: 'auto_select' });
+
+    const state = await engine!.run();
+
+    expect(state.status, lastAbortReason).toBe('completed');
+    const { attempts } = readSummary();
+    expect(attempts).toHaveLength(1);
+    expect(attempts[0]?.status).toBe('PASS');
+    expect(JSON.parse(readFileSync(join(cwd, attempts[0]!.input), 'utf8'))).toMatchObject({
+      changed_files: expect.arrayContaining([submodulePath, 'input.ts']),
+    });
+  });
+
+  it.skipIf(process.platform === 'win32')('rejects a source path resolving to a directory outside the repository', async () => {
+    const outsideDirectory = mkdtempSync(join(tmpdir(), 'takt-machine-check-source-'));
+    externalRoots.push(outsideDirectory);
+    symlinkSync(outsideDirectory, join(cwd, 'outside.ts'), 'dir');
+    createEngine(makeBuiltinCheck());
+
+    const state = await engine!.run();
+
+    expect(state.status).toBe('aborted');
+    expect(readSummary().attempts[0]?.status).toBe('ERROR');
+    expect(lastAbortReason).toMatch(/inside the repository.*outside\.ts/);
+  });
+
   it('interrupts without saving evidence when scope resolution is aborted', async () => {
     const controller = new AbortController();
     const check = makeBuiltinCheck();
@@ -2470,6 +2502,15 @@ process.exit(7);
     const abort = vi.fn();
     engine.on('workflow:abort', (_state, reason) => { lastAbortReason = String(reason); });
     engine.on('workflow:abort', abort);
+    let notifyOrdinaryAbortReachedParent!: () => void;
+    const ordinaryAbortReachedParent = new Promise<void>((resolve) => {
+      notifyOrdinaryAbortReachedParent = resolve;
+    });
+    engine.on('workflow_call:complete', (event) => {
+      if (event.step === 'ordinary' && event.result.status === 'aborted') {
+        notifyOrdinaryAbortReachedParent();
+      }
+    });
     vi.mocked(runAgent).mockImplementation(async (persona, _task, options) => {
       if (options?.outputSchema !== undefined) {
         return makeResponse({
@@ -2481,6 +2522,7 @@ process.exit(7);
       if (persona === 'broken') {
         return makeResponse({ persona: 'broken', status: 'error', content: '', error: 'ordinary child failed' });
       }
+      await ordinaryAbortReachedParent;
       return makeResponse({ persona, content: 'done' });
     });
 

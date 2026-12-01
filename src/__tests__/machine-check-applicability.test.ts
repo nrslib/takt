@@ -18,7 +18,7 @@ describe('machine check applicability', () => {
 
   it('matches any changed-file glob and all required tools', () => {
     expect(evaluateMachineCheckApplicability({
-      changedFiles: { any: ['**/*.ts', '**/*.tsx'] },
+      changedFiles: { any: ['**/*.tsx', '**/*.ts'] },
       tools: { all: ['node', 'git'] },
     }, {
       repositoryRoot: '/unused',

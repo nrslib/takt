@@ -163,7 +163,9 @@ export function runRedundantOptionalCallCheck(input: {
     let canonicalPath: string;
     try {
       canonicalPath = realpathSync(absolutePath);
-      if (!isRealPathInside(input.repositoryRoot, canonicalPath) || !statSync(canonicalPath).isFile()) {
+      const stat = isRealPathInside(input.repositoryRoot, canonicalPath) ? statSync(canonicalPath) : undefined;
+      if (stat?.isDirectory()) continue;
+      if (!stat?.isFile()) {
         throw new Error(`Machine check source must be a file inside the repository: ${changedFile}`);
       }
     } catch (error) {

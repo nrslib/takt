@@ -107,7 +107,7 @@ describe('machine check configuration', () => {
     expect(applyMachineCheckOverrides({ ...options, edit: false })?.map((check) => check.uses))
       .toEqual(['custom/review']);
     expect(() => applyMachineCheckOverrides({ ...options, edit: true }))
-      .toThrow('Step "review" contains duplicate machine check "custom/review" after applying overrides');
+      .toThrow(/duplicate machine check "custom\/review"/i);
   });
 
   it('rejects machine checks on persona overrides and invalid attempt limits', () => {

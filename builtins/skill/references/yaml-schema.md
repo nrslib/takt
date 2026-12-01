@@ -277,7 +277,7 @@ required の FAIL は同じ step へ差し戻す。`max_attempts` は同じ step
 
 global / project config の `workflow_overrides.machine_checks` と `workflow_overrides.steps.<name>.machine_checks`、step fragment、workflow step を additive に連結する。順序は global 共通 → global step → project 共通 → project step → fragment → workflow step。重複 ID はエラー。`machine_checks_edit_only` は共通一覧を `edit: true` に限定し、step 固有指定には影響しない。system / workflow_call は step 固有の global / project override も拒否し、共通一覧は継承しない。persona 単位の指定はない。
 
-global / project の command executor は `workflow_machine_checks.custom_scripts: true` を別途必要とする。legacy の `workflow_command_gates.custom_scripts` では許可されない。command は既存 script をそのまま使え、終了コード 0 を PASS、通常の非 0 を FAIL、起動失敗 / timeout / signal 終了 / 出力上限超過を ERROR とする。`timeout_ms` は 1..2147483647。利用者中断は検査結果へ変換せず run の interrupt として即時伝播し、中断試行の完了 result / summary 項目は合成しない。`TAKT_MACHINE_CHECK_INPUT` が task_diff の JSON 入力を指す。
+global / project の command executor は `workflow_machine_checks.custom_scripts: true` を別途必要とする。legacy の `workflow_command_gates.custom_scripts` では許可されない。command は既存 script をそのまま使え、終了コード 0 を PASS、通常の非 0 を FAIL、起動失敗 / timeout / signal 終了 / 出力上限超過を ERROR とする。`timeout_ms` は 1..2147483647。利用者中断は、実行中の子プロセスがあればその停止処理が完了してから run の interrupt として伝播する。検査結果の FAIL / ERROR へ変換せず、中断試行の完了 result / summary 項目は合成しない。`TAKT_MACHINE_CHECK_INPUT` が task_diff の JSON 入力を指す。
 
 ## テンプレート変数
 

@@ -1,4 +1,4 @@
-import { lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { readdirSync, readFileSync, statSync, type Stats } from 'node:fs';
 import { extname, join, relative } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import type {
@@ -7,6 +7,8 @@ import type {
   ResolvedMachineCheck,
 } from '../../../core/models/machine-check-types.js';
 import { MachineCheckDefinitionSchema } from '../../../core/workflow/machine-checks/definition-schema.js';
+import { lstatIfExists } from '../../../shared/utils/pathBoundary.js';
+import { hasMatchingDirectoryIdentity } from '../../../shared/utils/private-path-identity.js';
 import { getResourcesDir } from '../../resources/index.js';
 import { getGlobalConfigDir } from '../paths.js';
 
@@ -14,35 +16,22 @@ const MAX_DEFINITION_BYTES = 1024 * 1024;
 
 type ParsedDefinition = ReturnType<typeof MachineCheckDefinitionSchema.parse>;
 
-function assertRealDefinitionAncestor(path: string): void {
-  let stat: ReturnType<typeof lstatSync>;
-  try {
-    stat = lstatSync(path);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
-    throw error;
-  }
-  if (stat.isSymbolicLink() || !stat.isDirectory()) {
+function readDefinitionDirectory(path: string): Stats | null {
+  const stat = lstatIfExists(path);
+  if (stat !== null && (stat.isSymbolicLink() || !stat.isDirectory())) {
     throw new Error(`Machine check directory must be a real directory: ${path}`);
   }
+  return stat;
 }
 
 function listDefinitionFiles(root: string): string[] {
-  let stat: ReturnType<typeof lstatSync>;
-  try {
-    stat = lstatSync(root);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
-    throw error;
-  }
-  if (stat.isSymbolicLink() || !stat.isDirectory()) {
-    throw new Error(`Machine check directory must be a real directory: ${root}`);
-  }
   const files: string[] = [];
   for (const entry of readdirSync(root, { withFileTypes: true }).sort((left, right) => left.name.localeCompare(right.name))) {
     const entryPath = join(root, entry.name);
     if (entry.isSymbolicLink()) throw new Error(`Machine check entries must not be symlinks: ${entryPath}`);
-    if (entry.isDirectory()) files.push(...listDefinitionFiles(entryPath));
+    if (entry.isDirectory() && readDefinitionDirectory(entryPath) !== null) {
+      files.push(...listDefinitionFiles(entryPath));
+    }
     if (entry.isFile() && ['.yaml', '.yml'].includes(extname(entry.name))) files.push(entryPath);
   }
   return files;
@@ -100,7 +89,12 @@ function addDefinitions(
   definitions: Map<string, MachineCheckDefinition>,
   root: string,
   source: MachineCheckDefinition['source'],
-): void {
+  loadedDirectory: Stats | null = null,
+): Stats | null {
+  const directory = readDefinitionDirectory(root);
+  if (directory === null || (loadedDirectory !== null && hasMatchingDirectoryIdentity(loadedDirectory, directory))) {
+    return directory;
+  }
   for (const sourcePath of listDefinitionFiles(root)) {
     const definition = toDefinition(readDefinition(sourcePath), source, sourcePath);
     const expectedPath = `${definition.name}${extname(sourcePath)}`;
@@ -113,6 +107,7 @@ function addDefinitions(
     }
     definitions.set(definition.name, definition);
   }
+  return directory;
 }
 
 export class MachineCheckRegistry {
@@ -138,10 +133,10 @@ export class MachineCheckRegistry {
   private getDefinitions(): Map<string, MachineCheckDefinition> {
     if (this.definitions === undefined) {
       const definitions = new Map(this.getBuiltins());
-      addDefinitions(definitions, this.input.globalChecksDir ?? join(getGlobalConfigDir(), 'checks'), 'global');
+      const globalDirectory = addDefinitions(definitions, this.input.globalChecksDir ?? join(getGlobalConfigDir(), 'checks'), 'global');
       const projectTakt = join(this.input.projectRoot, '.takt');
-      assertRealDefinitionAncestor(projectTakt);
-      addDefinitions(definitions, join(projectTakt, 'checks'), 'project');
+      readDefinitionDirectory(projectTakt);
+      addDefinitions(definitions, join(projectTakt, 'checks'), 'project', globalDirectory);
       this.definitions = definitions;
     }
     return this.definitions;

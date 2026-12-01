@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -17,6 +17,11 @@ import { runMachineChecks } from '../core/workflow/machine-checks/runner.js';
 import { renderMachineCheckReviewResults } from '../core/workflow/machine-checks/review-results.js';
 import * as redundantOptionalCall from '../core/workflow/machine-checks/redundant-optional-call.js';
 import { makeStep } from './engine-test-helpers.js';
+
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return { ...actual, lstatSync: vi.fn(actual.lstatSync) };
+});
 
 const roots: string[] = [];
 
@@ -72,7 +77,7 @@ function writeAttempt(input: {
     artifactSequence: input.artifactSequence,
     entrySequence: input.entrySequence ?? 1,
   });
-  writeMachineCheckInput({
+  const { inputPath } = writeMachineCheckInput({
     runRoot: input.runRoot,
     projectRoot: input.projectRoot,
     stepName: input.stepName,
@@ -86,7 +91,7 @@ function writeAttempt(input: {
     runRoot: input.runRoot,
     projectRoot: input.projectRoot,
     reservedStepName: input.stepName,
-    evidence: evidence(input.stepName, input.artifactSequence, input.status, input.entrySequence),
+    evidence: { ...evidence(input.stepName, input.artifactSequence, input.status, input.entrySequence), inputPath },
     executor: { type: 'command', command: './scripts/check.sh' },
     cwd: input.projectRoot,
     stdout: 'token=top-secret\ncheck output\n',
@@ -97,7 +102,7 @@ function writeAttempt(input: {
 
 async function runPassingCheckWithSaveFailure(
   projectRoot: string,
-  failure: 'result' | 'summary',
+  failure: 'paths' | 'result' | 'summary',
   enforcement: MachineCheckEvidence['enforcement'],
 ) {
   const runRoot = join(projectRoot, '.takt', 'runs', 'run');
@@ -122,11 +127,17 @@ async function runPassingCheckWithSaveFailure(
   };
   const evidenceHistory: MachineCheckEvidence[] = [];
   const attempts = new MachineCheckAttemptTracker();
-  const resultConflict = failure === 'result'
+  const checkExecutor = failure !== 'summary'
     ? vi.spyOn(redundantOptionalCall, 'runRedundantOptionalCallCheck').mockImplementationOnce(() => {
-        mkdirSync(join(
-          machineChecksRoot, 'steps', stepSegment, 'custom', 'check', 'attempts', '001', 'result.json',
-        ), { recursive: true });
+        if (failure === 'paths') {
+          vi.mocked(lstatSync).mockImplementationOnce((path) => {
+            throw Object.assign(new Error(`EACCES: permission denied, lstat '${path}'`), { code: 'EACCES', path });
+          });
+        } else {
+          mkdirSync(join(
+            machineChecksRoot, 'steps', stepSegment, 'custom', 'check', 'attempts', '001', 'result.json',
+          ), { recursive: true });
+        }
         return [];
       })
     : undefined;
@@ -147,7 +158,8 @@ async function runPassingCheckWithSaveFailure(
     });
     return { result, evidenceHistory };
   } finally {
-    resultConflict?.mockRestore();
+    checkExecutor?.mockRestore();
+    vi.mocked(lstatSync).mockReset();
   }
 }
 
@@ -201,7 +213,14 @@ describe('machine check evidence persistence', () => {
 
     const restored = readMachineCheckEvidenceHistory({ runRoot, projectRoot });
     const allocations = readMachineCheckAttemptAllocations(runRoot);
-    expect(restored).toEqual([expect.objectContaining({ entrySequence: 1, artifactSequence: 1 })]);
+    expect(restored).toEqual([expect.objectContaining({
+      entrySequence: 1, artifactSequence: 1, inputPath: expect.any(String),
+    })]);
+    expect(JSON.parse(readFileSync(join(projectRoot, restored[0]!.inputPath!), 'utf8'))).toEqual({
+      scope: 'task_diff',
+      repository_root: projectRoot,
+      changed_files: ['src/input.ts'],
+    });
     expect(allocations).toContainEqual({ stepName: 'edit', uses: 'custom/check', entrySequence: 4, artifactSequence: 2 });
     expect(allocations).toContainEqual({ stepName: 'edit', uses: 'custom/other', entrySequence: 4, artifactSequence: 9 });
     const resumedTracker = new MachineCheckAttemptTracker();
@@ -771,6 +790,32 @@ describe('machine check evidence persistence', () => {
     expect(saved).toHaveLength(1);
     expect(saved[0]).toMatchObject({ status: 'ERROR', enforcement });
     expect(saved[0]!.resultPath).toBeUndefined();
+  });
+
+  it('redacts the path from an evidence path resolution error before publishing the failure', async () => {
+    const sensitiveValue = 'fixture-save-secret';
+    const projectRoot = join(project(), `token=${sensitiveValue}`);
+    mkdirSync(projectRoot);
+
+    const { result, evidenceHistory } = await runPassingCheckWithSaveFailure(projectRoot, 'paths', 'required');
+
+    expect(evidenceHistory).toEqual([expect.objectContaining({
+      status: 'ERROR',
+      reason: expect.stringMatching(/EACCES.*token=\[REDACTED\]/),
+    })]);
+    expect(result).toMatchObject({
+      ok: false,
+      response: {
+        machineCheckAbort: true,
+        machineCheckEvidence: evidenceHistory[0],
+        content: expect.stringContaining('EACCES'),
+      },
+    });
+    if (!result.ok) {
+      expect(JSON.stringify(result.response.machineCheckEvidence)).not.toContain(sensitiveValue);
+      expect(result.response.content).not.toContain(sensitiveValue);
+      expect(result.response.error).not.toContain(sensitiveValue);
+    }
   });
 
   it.each(['required', 'advisory'] as const)('makes a written result consistent when %s summary saving fails', async (enforcement) => {

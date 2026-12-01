@@ -175,8 +175,25 @@ ${withPolicy ? '    policy: ai-antipattern\n' : ''}    instruction: Review the s
 
     expect(config.steps[0]?.machineChecks?.[0]).toMatchObject({
       uses: 'ai-antipattern/redundant-optional-call',
-      enforcement: 'advisory',
-      definition: { source: 'builtin' },
+      definition: { source: 'builtin', executor: { type: 'builtin' } },
+    });
+  });
+
+  it('resolves omitted binding settings from a check definition', () => {
+    const root = createProject();
+    const checks = join(root, '.takt', 'checks', 'custom');
+    mkdirSync(checks, { recursive: true });
+    writeFileSync(join(checks, 'defaults.yaml'), `
+name: custom/defaults
+executor: {type: builtin, check: redundant_optional_call}
+applicability: {}
+defaults: {scope: task_diff, enforcement: required, max_attempts: 7, on_exhausted: continue}
+`);
+
+    const config = loadWorkflowFromFile(writeWorkflow(root, '[{uses: custom/defaults}]'), root);
+
+    expect(config.steps[0]?.machineChecks?.[0]).toMatchObject({
+      uses: 'custom/defaults', enforcement: 'required', maxAttempts: 7, onExhausted: 'continue',
     });
   });
 
@@ -501,6 +518,65 @@ steps:
     });
   });
 
+  it('loads a shared checks directory once when TAKT_CONFIG_DIR points to the project config', () => {
+    const root = createProject();
+    writeDefinition(root, 'custom/shared');
+    const configDir = join(root, '.takt');
+    const workflow = writeWorkflow(root, '[{uses: custom/shared}]');
+    globalState.config = { workflowMachineChecks: { customScripts: true } };
+    vi.stubEnv('TAKT_CONFIG_DIR', configDir);
+
+    try {
+      const config = loadWorkflowFromFile(workflow, root);
+
+      expect(config.steps[0]?.machineChecks?.map((check) => check.uses)).toEqual(['custom/shared']);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')('loads the shared checks directory through a global config ancestor symlink', () => {
+    const root = createProject();
+    writeDefinition(root, 'custom/shared');
+    const configAlias = join(createProject(), 'config-link');
+    symlinkSync(join(root, '.takt'), configAlias, 'dir');
+
+    const check = new MachineCheckRegistry({
+      projectRoot: root,
+      globalChecksDir: join(configAlias, 'checks'),
+      customCommandsAllowed: true,
+    }).resolve({ uses: 'custom/shared' });
+
+    expect(check.definition.name).toBe('custom/shared');
+  });
+
+  it('loads case aliases of a checks directory once on a case-insensitive filesystem', (context) => {
+    const root = createProject();
+    writeDefinition(root, 'custom/shared');
+    const globalChecksDir = join(root, '.takt', 'CHECKS');
+    if (!existsSync(globalChecksDir)) {
+      context.skip();
+      return;
+    }
+    const registry = new MachineCheckRegistry({ projectRoot: root, globalChecksDir, customCommandsAllowed: true });
+
+    expect(registry.resolve({ uses: 'custom/shared' }).definition.name).toBe('custom/shared');
+  });
+
+  it('rejects duplicate names from distinct global and project checks directories', () => {
+    const root = createProject();
+    const globalRoot = createProject();
+    writeDefinition(root, 'custom/shared');
+    writeDefinition(globalRoot, 'custom/shared');
+    const registry = new MachineCheckRegistry({
+      projectRoot: root,
+      globalChecksDir: join(globalRoot, '.takt', 'checks'),
+      customCommandsAllowed: true,
+    });
+
+    expect(() => registry.resolve({ uses: 'custom/shared' })).toThrow(/Duplicate machine check name "custom\/shared"/);
+  });
+
   it('rejects a definition whose name does not match its namespace path', () => {
     const root = createProject();
     writeDefinition(root, 'custom/declared');
@@ -600,14 +676,14 @@ steps:
 });
 
 describe('machine check override and fragment resolution', () => {
-  it.each([['en', 'configuration.md'], ['ja', 'configuration.ja.md']])(
+  it.each([['en', 'configuration.md', '\n'], ['ja', 'configuration.ja.md', '\r\n']])(
     'loads the %s configuration example with the standard implementation workflows',
-    (language, docName) => {
+    (language, docName, lineEnding) => {
       const root = createProject();
       writeDefinition(root, 'project/lint');
       writeDefinition(root, 'project/existing-script');
-      const doc = readFileSync(new URL(`../../docs/${docName}`, import.meta.url), 'utf8');
-      const example = doc.match(/^```yaml\n(workflow_overrides:\n  machine_checks:\n[\s\S]+?)^```$/m)?.[1];
+      const doc = readFileSync(new URL(`../../docs/${docName}`, import.meta.url), 'utf8').replace(/\r?\n/g, lineEnding);
+      const example = doc.replaceAll('\r\n', '\n').match(/^```yaml\n(workflow_overrides:\n  machine_checks:\n[\s\S]+?)^```$/m)?.[1];
       if (example === undefined) throw new Error(`Machine check configuration example missing from ${docName}`);
       writeFileSync(join(root, '.takt', 'config.yaml'), `workflow_machine_checks: {custom_scripts: true}\n${example}`);
 
@@ -618,7 +694,7 @@ describe('machine check override and fragment resolution', () => {
         expect(checks?.map((check) => check.uses), name).toContain('project/lint');
         expect(checks, name).toContainEqual(expect.objectContaining({
           uses: 'ai-antipattern/redundant-optional-call',
-          enforcement: 'advisory',
+          definition: expect.objectContaining({ source: 'builtin' }),
         }));
       }
     },

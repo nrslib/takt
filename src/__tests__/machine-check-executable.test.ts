@@ -1,6 +1,6 @@
 import { accessSync, constants, realpathSync, statSync } from 'node:fs';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { resolveMachineCheckExecutable } from '../core/workflow/machine-checks/executable.js';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { findMachineCheckExecutable, type resolveMachineCheckExecutable } from '../core/workflow/machine-checks/executable.js';
 
 vi.mock('node:fs', async (importOriginal) => ({
   ...(await importOriginal<typeof import('node:fs')>()),
@@ -9,9 +9,9 @@ vi.mock('node:fs', async (importOriginal) => ({
   statSync: vi.fn(() => ({ isFile: () => true })),
 }));
 
-vi.mock('node:path', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('node:path')>();
-  return { ...actual.win32, default: actual.win32, win32: actual.win32, posix: actual.posix };
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.resetAllMocks();
 });
 
 describe('Windows machine check executable resolution', () => {
@@ -19,17 +19,31 @@ describe('Windows machine check executable resolution', () => {
   const cwd = String.raw`C:\work`;
   const env = { PATH: String.raw`C:\tools`, PATHEXT: '.EXE' };
   const canonical = String.raw`E:\canonical\tool.exe`;
+  let resolveExecutable: typeof resolveMachineCheckExecutable;
+
+  beforeAll(async () => {
+    vi.resetModules();
+    vi.doMock('node:path', async (importOriginal) => {
+      const actual = await importOriginal<typeof import('node:path')>();
+      return { ...actual.win32, default: actual.win32, win32: actual.win32, posix: actual.posix };
+    });
+    ({ resolveMachineCheckExecutable: resolveExecutable } = await import('../core/workflow/machine-checks/executable.js'));
+  });
+
+  afterAll(() => vi.doUnmock('node:path'));
 
   beforeEach(() => {
     vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
-    vi.mocked(realpathSync).mockReturnValue(canonical);
-    vi.mocked(realpathSync.native).mockReturnValue(canonical);
   });
 
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.clearAllMocks();
-  });
+  function mockCanonicalPath(expected: string): void {
+    const canonicalize = (candidate: unknown) => {
+      if (candidate === expected) return canonical;
+      throw Object.assign(new Error(`No such file: ${String(candidate)}`), { code: 'ENOENT' });
+    };
+    vi.mocked(realpathSync).mockImplementation(canonicalize);
+    vi.mocked(realpathSync.native).mockImplementation(canonicalize);
+  }
 
   it.each([
     ['C:tool.exe', String.raw`C:\project\tool.exe`],
@@ -37,17 +51,35 @@ describe('Windows machine check executable resolution', () => {
     [String.raw`D:bin\tool.exe`, String.raw`C:\project\bin\tool.exe`],
     [String.raw`D:\bin\tool.exe`, String.raw`D:\bin\tool.exe`],
   ])('resolves explicit path %s to %s before canonicalizing it', (executable, candidate) => {
-    expect(resolveMachineCheckExecutable(executable, projectRoot, cwd, env)).toBe(canonical);
+    mockCanonicalPath(candidate);
 
-    expect(realpathSync).toHaveBeenCalledExactlyOnceWith(candidate);
-    expect(realpathSync.native).not.toHaveBeenCalled();
+    expect(resolveExecutable(executable, projectRoot, cwd, env)).toBe(canonical);
     expect(statSync).toHaveBeenCalledExactlyOnceWith(canonical);
     expect(accessSync).toHaveBeenCalledExactlyOnceWith(canonical, constants.F_OK);
   });
 
   it('looks up a bare executable name on PATH', () => {
-    expect(resolveMachineCheckExecutable('tool', projectRoot, cwd, env)).toBe(canonical);
+    mockCanonicalPath(String.raw`C:\tools\tool.exe`);
 
-    expect(realpathSync.native).toHaveBeenCalledExactlyOnceWith(String.raw`C:\tools\tool.exe`);
+    expect(resolveExecutable('tool', projectRoot, cwd, env)).toBe(canonical);
+  });
+});
+
+describe.skipIf(process.platform === 'win32')('POSIX machine check PATH lookup', () => {
+  const cwd = '/work';
+  const localTool = '/work/local-check';
+
+  beforeEach(() => {
+    vi.mocked(accessSync).mockImplementation((candidate) => {
+      if (candidate !== localTool) throw Object.assign(new Error('No such file'), { code: 'ENOENT' });
+    });
+  });
+
+  it.each([':/usr/bin', '/usr/bin:', ''])('searches command cwd for an empty entry in PATH %j', (path) => {
+    expect(findMachineCheckExecutable('local-check', path, undefined, cwd)).toBe(localTool);
+  });
+
+  it('has no search entries when PATH is unset', () => {
+    expect(findMachineCheckExecutable('local-check', undefined, undefined, cwd)).toBeUndefined();
   });
 });

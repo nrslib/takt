@@ -35,7 +35,7 @@ export function findMachineCheckExecutable(
   pathExt: string | undefined,
   baseDirectory: string,
 ): string | undefined {
-  const pathEntries = (pathValue ?? '').split(delimiter).filter((entry) => entry.length > 0);
+  const pathEntries = pathValue === undefined ? [] : pathValue.split(delimiter);
   for (const entry of pathEntries) {
     for (const candidate of executableCandidates(tool, pathExt)) {
       const path = resolve(baseDirectory, entry, candidate);

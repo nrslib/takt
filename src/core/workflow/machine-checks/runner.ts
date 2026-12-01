@@ -242,14 +242,14 @@ export async function runMachineChecks(options: RunMachineChecksOptions): Promis
       });
     } catch (error) {
       options.signal?.throwIfAborted();
-      evidence = {
+      evidence = sanitizeMachineCheckEvidence({
         ...evidence,
         status: 'ERROR',
         exhausted: false,
         continuedAfterExhaustion: false,
         completedAt: new Date().toISOString(),
         reason: `Could not save machine check evidence: ${error instanceof Error ? error.message : String(error)}`,
-      };
+      });
     }
     options.evidenceHistory.push(evidence);
 
