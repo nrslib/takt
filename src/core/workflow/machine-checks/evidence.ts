@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { chmodSync, mkdirSync, readdirSync } from 'node:fs';
 
-import { basename, dirname, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { z } from 'zod/v4';
 import {
   MACHINE_CHECK_STATUSES,
@@ -15,6 +15,7 @@ import {
   capturePrivateDirectoryReadSnapshot,
   PrivateArtifactPublicationConflictError,
   readPrivateFileState,
+  repairPrivateDirectory,
   writeNewPrivateFileWithMode,
   writePrivateFile,
 } from '../../../shared/utils/private-file.js';
@@ -151,14 +152,21 @@ function inputSaveError(error: unknown, attemptDirectoryReserved: boolean): Erro
 
 function ensureAttemptParentDirectory(path: string): void {
   const absolute = resolve(path);
-  const firstCreated = mkdirSync(absolute, { recursive: true, mode: 0o700 });
-  if (process.platform !== 'win32' && firstCreated !== undefined) {
-    let current = firstCreated;
-    chmodSync(current, 0o700);
-    for (const component of relative(firstCreated, absolute).split(sep).filter(Boolean)) {
-      current = join(current, component);
-      chmodSync(current, 0o700);
+  const missing: string[] = [];
+  for (let current = absolute; current !== dirname(current); current = dirname(current)) {
+    if (lstatOrUndefined(current) !== undefined) break;
+    missing.push(current);
+  }
+  for (const directory of missing.reverse()) {
+    try {
+      mkdirSync(directory, { mode: 0o700 });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      capturePrivateDirectoryReadSnapshot(directory);
+      continue;
     }
+    // A restrictive umask can prevent creation of children until this directory is searchable.
+    repairPrivateDirectory(directory);
   }
   capturePrivateDirectoryReadSnapshot(absolute);
 }

@@ -72,10 +72,11 @@ describe('machine check applicability', () => {
 
   it('returns the executable resolution reasons for all unavailable tools', () => {
     const resolver = vi.mocked(resolveMachineCheckExecutable);
-    resolver
-      .mockReturnValueOnce('/bin/node')
-      .mockImplementationOnce(() => { throw new Error('Use a directly executable binary such as node.exe'); })
-      .mockImplementationOnce(() => { throw new Error('Executable is unavailable on PATH: check'); });
+    resolver.mockImplementation((tool) => {
+      if (tool === 'node') return '/bin/node';
+      if (tool === 'npm') throw new Error('Use a directly executable binary such as node.exe');
+      throw new Error(`Executable is unavailable on PATH: ${tool}`);
+    });
 
     const result = evaluateMachineCheckApplicability({ tools: { all: ['node', 'npm', 'check'] } }, {
       repositoryRoot: '/unused',
@@ -84,6 +85,7 @@ describe('machine check applicability', () => {
       changedFiles: [],
     });
 
+    expect(resolver.mock.calls.map(([tool]) => tool)).toEqual(['node', 'npm', 'check']);
     expect(result).toMatchObject({
       status: 'ERROR',
       reason: expect.stringMatching(/npm.*node\.exe.*check.*unavailable on PATH/s),

@@ -489,6 +489,42 @@ describe('machine check evidence persistence', () => {
     });
   });
 
+  it.skipIf(process.platform === 'win32')('reserves the first attempt before steps exist under umask 0777', () => {
+    const projectRoot = project();
+    const runRoot = join(projectRoot, '.takt', 'runs', 'run');
+    const machineChecksRoot = join(runRoot, 'machine-checks');
+    const stepsRoot = join(machineChecksRoot, 'steps');
+    mkdirSync(machineChecksRoot, { recursive: true });
+    chmodSync(machineChecksRoot, 0o750);
+    expect(existsSync(stepsRoot)).toBe(false);
+
+    const originalUmask = process.umask(0o777);
+    try {
+      const { absoluteInputPath } = reserveMachineCheckAttempt({
+        runRoot,
+        projectRoot,
+        stepName: 'edit',
+        uses: 'custom/check',
+        entrySequence: 1,
+        artifactSequence: 1,
+      });
+
+      expect(JSON.parse(readFileSync(join(dirname(absoluteInputPath), 'allocation.json'), 'utf8'))).toEqual({
+        version: 1,
+        step: 'edit',
+        entry_sequence: 1,
+        check_id: 'custom/check',
+        artifact_sequence: 1,
+      });
+      expect(statSync(stepsRoot).mode & 0o777).toBe(0o700);
+      expect(statSync(machineChecksRoot).mode & 0o777).toBe(0o750);
+    } finally {
+      process.umask(originalUmask);
+      // Let the test cleanup remove a mode-0000 steps directory after a regression.
+      if (existsSync(stepsRoot)) chmodSync(stepsRoot, 0o700);
+    }
+  });
+
   it.skipIf(process.platform === 'win32')('preserves existing parent and attempt modes and contents under a restrictive umask when a reservation is relocated', () => {
     const projectRoot = project();
     const runRoot = join(projectRoot, '.takt', 'runs', 'run');
