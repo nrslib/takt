@@ -29,7 +29,7 @@ const plugin: Plugin.Plugin = {
   async setup(context) {
     const permission = await context.permission.hook('evaluate', async (request) => {
       if (!['external_directory', 'read', 'edit'].includes(request.action)) return;
-      if (request.action !== 'external_directory' && request.effect === 'deny') return;
+      if (request.effect === 'deny') return;
       const session = await context.session.get({ sessionID: request.sessionID });
       const policy = workspacePolicy(session.metadata?.[TAKT_V2_METADATA_KEY]);
       if (policy === undefined) return;

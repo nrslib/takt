@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import plugin from '../infra/opencode/plugins/v2-session/index.js';
+import { isOpenCodePathWithinDirectories } from '../infra/opencode/external-directories.js';
 import {
   isOpenCodeManagerExternalDirectoryRequestAllowed,
   isOpenCodeManagerReadAllowed,
@@ -17,6 +18,7 @@ vi.mock('../infra/opencode/manager-access.js', async (original) => ({
   resolveOpenCodeManagerAccess: vi.fn(),
 }));
 beforeEach(() => {
+  vi.mocked(isOpenCodePathWithinDirectories).mockReset().mockReturnValue(false);
   vi.mocked(isOpenCodeManagerExternalDirectoryRequestAllowed).mockReset();
   vi.mocked(isOpenCodeManagerReadAllowed).mockReset().mockReturnValue(true);
   vi.mocked(isOpenCodeManagerSearchAllowed).mockReset().mockReturnValue(true);
@@ -61,7 +63,25 @@ describe('OpenCode v2 session policy plugin', () => {
     const other = { ...request, sessionID: 'other', effect: 'ask' };
     await hooks.get('evaluate')!(other);
     expect(other.effect).toBe('ask');
+
+    const previouslyDenied = { ...request, resources: ['/api*/*'], effect: 'deny' };
+    vi.mocked(isOpenCodeManagerExternalDirectoryRequestAllowed).mockReturnValueOnce(true);
+    await hooks.get('evaluate')!(previouslyDenied);
+    expect(previouslyDenied.effect).toBe('deny');
     expect(isOpenCodeManagerExternalDirectoryRequestAllowed).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(['/context/file.md', '/readonly/file.md'])('denies edits inside context and readonly directories (%s)', async (path) => {
+    const { hooks } = await setup({ manager: { takt: {
+      workspaceDirectories: ['/work'], contextDirectories: ['/context'], readonlyDirectories: ['/readonly'],
+    } } });
+    vi.mocked(isOpenCodePathWithinDirectories).mockReturnValue(true);
+    const request = { sessionID: 'manager', action: 'edit', resources: [path], effect: 'allow' };
+
+    await hooks.get('evaluate')!(request);
+
+    expect(request.effect).toBe('deny');
+    expect(isOpenCodePathWithinDirectories).toHaveBeenCalledWith(path, ['/context', '/readonly']);
   });
 
   async function setup(policies: Record<string, unknown>) {

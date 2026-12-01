@@ -43,7 +43,7 @@ async function fixture(placement: 'external' | 'fallback' | 'custom' = 'external
   return { root, repository, clone, metadataPath: getCloneMetaPath(repository, clone.branch), runner, running };
 }
 
-it.each(['fallback', 'custom'] as const)('keeps a %s clone protected after finished goal task deletion', async (placement) => {
+async function expectCloneAccessRevokedAfterFinishedGoalTaskDeletion(placement: 'fallback' | 'custom') {
   const f = await fixture(placement);
   if (placement === 'fallback') expect(dirname(f.clone.path)).toBe(join(f.repository, '.takt', 'worktrees'));
   const report = join(f.clone.path, '.takt', 'runs', 'run', 'reports', 'report.md');
@@ -58,6 +58,15 @@ it.each(['fallback', 'custom'] as const)('keeps a %s clone protected after finis
   expect(new GoalStore(f.repository).find(goalId)?.id).toBe(goalId);
   expect(isOpenCodeManagerReadAllowed(report, await resolveOpenCodeManagerAccess([f.repository]))).toBe(false);
   expect(readFileSync(report, 'utf8')).toBe('REPORT');
+}
+
+it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+  'keeps a fallback clone protected after finished goal task deletion',
+  async () => expectCloneAccessRevokedAfterFinishedGoalTaskDeletion('fallback'),
+);
+
+it('keeps a custom clone protected after finished goal task deletion', async () => {
+  await expectCloneAccessRevokedAfterFinishedGoalTaskDeletion('custom');
 });
 
 it('authorizes a clone produced by CloneManager with the saved task execution', async () => {
