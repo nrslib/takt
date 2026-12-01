@@ -151,7 +151,10 @@ function redactEventValue(value: unknown, kiroApiKey: string): unknown {
     return value;
   }
   return Object.fromEntries(
-    Object.entries(record).map(([key, entry]) => [key, redactEventValue(entry, kiroApiKey)]),
+    Object.entries(record).map(([key, entry]) => [
+      redactDetail(key, kiroApiKey),
+      redactEventValue(entry, kiroApiKey),
+    ]),
   );
 }
 
@@ -357,7 +360,10 @@ function parseAcpToolCallResult(update: Record<string, unknown>): StreamEvent | 
   if (id === undefined) {
     return undefined;
   }
-  const content = firstNonEmptyString([toRecord(update.rawOutput)?.message])
+  const content = firstNonEmptyString([
+    typeof update.rawOutput === 'string' ? update.rawOutput : undefined,
+    toRecord(update.rawOutput)?.message,
+  ])
     ?? extractStructuredText(update.content ?? update.output ?? update.result)
     ?? '';
   return {
@@ -673,9 +679,14 @@ export class KiroClient {
       // collected before the failure result, and prefer the run's own
       // diagnostic (masked) over the exit-code summary when one exists.
       // Spawn failures and aborts keep their classified message.
-      const partial = typeof error.stdout === 'string' && error.stdout.length > 0
-        ? parseKiroOutput(error.stdout)
-        : undefined;
+      let partial: ReturnType<typeof parseKiroOutput> | undefined;
+      try {
+        partial = typeof error.stdout === 'string' && error.stdout.length > 0
+          ? parseKiroOutput(error.stdout)
+          : undefined;
+      } catch (parseError) {
+        log.debug('Failed to parse partial Kiro stdout after process failure', { error: getErrorMessage(parseError) });
+      }
       if (partial !== undefined) {
         // Un-parsed stdout stays out of the stream: it may carry an
         // unredacted secret, and the masked process diagnostic already

@@ -30,3 +30,7 @@ export function reportPhaseEventTools(provider: RunAgentOptions['resolvedProvide
       return [];
   }
 }
+
+export function reportPhaseToolsMatchByKindOnly(provider: RunAgentOptions['resolvedProvider']): boolean {
+  return provider === 'kiro';
+}

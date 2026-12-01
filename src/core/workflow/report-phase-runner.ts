@@ -12,7 +12,7 @@ import type { PhasePromptParts, StepProviderInfo } from './types.js';
 import type { ReportPhaseRunnerContext } from './phase-runner.js';
 import { runWithPhaseSpan } from './observability/workflowSpans.js';
 import { writeReportFile } from './report-writer.js';
-import { reportPhaseEventTools } from './report-phase-tools.js';
+import { reportPhaseEventTools, reportPhaseToolsMatchByKindOnly } from './report-phase-tools.js';
 import { AGENT_FAILURE_CATEGORIES } from '../../shared/types/agent-failure.js';
 
 const log = createLogger('phase-runner');
@@ -416,13 +416,14 @@ export function detectReportPhaseToolCall(
   event: StreamEvent,
   allowedTools: ReadonlySet<string>,
   allowedCalls: Map<string, string>,
+  matchByKindOnly = false,
 ): ReportPhaseToolCallError | undefined {
   if (event.type === 'tool_use') {
     // When the provider reports a permission kind, `tool` is only a display label
     // (free text for some calls), so the kind alone decides.
     const allowed = event.data.kind !== undefined
       ? allowedTools.has(event.data.kind)
-      : allowedTools.has(event.data.tool);
+      : !matchByKindOnly && allowedTools.has(event.data.tool);
     if (!allowed || !event.data.id) {
       return new ReportPhaseToolCallError(`Report phase does not allow tool "${event.data.tool}".`);
     }
@@ -505,6 +506,7 @@ async function runSingleReportAttempt(
   let reportToolCallError: ReportPhaseToolCallError | undefined;
   const attemptProviderInfo = resolveReportAttemptProviderInfo(step, options, ctx);
   const allowedTools = new Set(reportPhaseEventTools(attemptProviderInfo.provider));
+  const matchByKindOnly = reportPhaseToolsMatchByKindOnly(attemptProviderInfo.provider);
   const allowedCalls = new Map<string, string>();
   let compactionDetected = false;
   let compactionSessionId: string | undefined;
@@ -534,7 +536,7 @@ async function runSingleReportAttempt(
         compactionDetected = true;
         compactionSessionId = event.data.sessionId;
       }
-      const detected = detectReportPhaseToolCall(event, allowedTools, allowedCalls);
+      const detected = detectReportPhaseToolCall(event, allowedTools, allowedCalls, matchByKindOnly);
       if (detected !== undefined) {
         reportToolCallError ??= detected;
         throw reportToolCallError;

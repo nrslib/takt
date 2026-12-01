@@ -1796,6 +1796,28 @@ describe('callKiro with real kiro-cli ACP stream-json payload', () => {
     ]]);
   });
 
+  it('Given a completed tool_call_update whose rawOutput is a string, When called, Then uses it as the tool_result content', async () => {
+    mockSpawnWithScenario({
+      stdout: [
+        JSON.stringify({ type: 'runStarted', data: { sessionId, engine: 'v3' } }),
+        JSON.stringify({ type: 'sessionUpdate', data: { sessionId, update: { sessionUpdate: 'tool_call', toolCallId: 'tc-string', title: 'Read File', kind: 'read', rawInput: { path: 'a.ts' } } } }),
+        JSON.stringify({ type: 'sessionUpdate', data: { sessionId, update: { sessionUpdate: 'tool_call_update', toolCallId: 'tc-string', status: 'completed', rawOutput: 'file contents' } } }),
+        JSON.stringify({ type: 'runFinished', data: { sessionId, status: 'success', finalText: '' } }),
+        '',
+      ].join('\n'),
+      code: 0,
+    });
+
+    const onStream = vi.fn();
+    const result = await callKiro('coder', 'read a.ts', { cwd: '/repo', onStream });
+
+    expect(result.status).toBe('done');
+    expect(onStream).toHaveBeenCalledWith({
+      type: 'tool_result',
+      data: { id: 'tc-string', content: 'file contents', isError: false },
+    });
+  });
+
   // 終了コード 0 のラン失敗でも、それまでに発行されたツールイベントは失敗の
   // result より先に届く必要がある（対話側の表示・利用記録が落ちないよう）。
   it.each(['runError', 'runFinished'])('Given a %s failure after tool events, When called, Then emits the collected tool events before the failure result', async (failure) => {
@@ -1891,6 +1913,26 @@ describe('callKiro with real kiro-cli ACP stream-json payload', () => {
     expect(emitted).toEqual(['result']);
     const resultEvent = onStream.mock.calls.at(-1)?.[0] as { data: { error?: string } };
     expect(resultEvent.data.error).toContain('code 1');
+  });
+
+  it('Given a non-zero exit whose stdout nesting exceeds the collector recursion limit, When called, Then returns the process error instead of rejecting', async () => {
+    const deeplyNestedJson = `${'{"data":'.repeat(50_000)}null${'}'.repeat(50_000)}`;
+    mockSpawnWithScenario({
+      stdout: `${deeplyNestedJson}\n`,
+      code: 1,
+      stderr: 'model process failed',
+    });
+
+    const onStream = vi.fn();
+    const result = await callKiro('coder', 'say hi', { cwd: '/repo', onStream });
+
+    expect(result.status).toBe('error');
+    expect(result.error).toBe('Kiro CLI exited with code 1: model process failed');
+    expect(onStream.mock.calls.map(([event]) => event.type)).toEqual(['result']);
+    expect(debugSpy).toHaveBeenCalledWith(
+      'Failed to parse partial Kiro stdout after process failure',
+      expect.objectContaining({ error: expect.any(String) }),
+    );
   });
 
   // ツール完了後に中断した場合も、非ゼロ終了と同様に収集済みの構造化
@@ -2046,6 +2088,32 @@ describe('callKiro with real kiro-cli ACP stream-json payload', () => {
     expect(result.status).toBe('done');
     expect(JSON.stringify(onStream.mock.calls)).not.toContain('kiro-secret-123');
     expect(JSON.stringify(onStream.mock.calls)).toContain('[REDACTED]');
+  });
+
+  it('Given ACP tool input property names embedding the API key, When called, Then masks the keys inside the streamed tool_use input', async () => {
+    const secret = 'kiro-secret-123';
+    mockSpawnWithScenario({
+      stdout: [
+        JSON.stringify({ type: 'sessionUpdate', data: { sessionId, update: { sessionUpdate: 'tool_call', toolCallId: 'tc-key', title: 'run_command', kind: 'execute', rawInput: { [`path-${secret}`]: 'a.ts', nested: { [`inner-${secret}`]: true } } } } }),
+        JSON.stringify({ type: 'sessionUpdate', data: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'done' } } } }),
+        JSON.stringify({ type: 'runFinished', data: { sessionId, status: 'success', finalText: '' } }),
+        '',
+      ].join('\n'),
+      code: 0,
+    });
+
+    const onStream = vi.fn();
+    const result = await callKiro('coder', 'say hi', { cwd: '/repo', onStream, kiroApiKey: secret, sessionId });
+
+    expect(result.status).toBe('done');
+    const toolUse = onStream.mock.calls.map(([event]) => event)
+      .find((event) => event.type === 'tool_use') as { data: { input: Record<string, unknown> } } | undefined;
+    expect(toolUse).toBeDefined();
+    expect(toolUse?.data.input).toEqual({
+      'path-[REDACTED]': 'a.ts',
+      nested: { 'inner-[REDACTED]': true },
+    });
+    expect(JSON.stringify(toolUse?.data.input)).not.toContain(secret);
   });
 
   it('Given a successful answer embedding the API key, When called, Then masks the key in the response content and the streamed events', async () => {
