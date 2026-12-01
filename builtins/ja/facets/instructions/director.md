@@ -16,7 +16,11 @@ Gherkin を使う登録案では、その本文を summary.specifications.gherki
 
 ## manager の用意と fire
 
-人がリポジトリの絶対パスを伝えて作業を頼んだ場合は、そのパスを repositoryDirectory として takt_add_manager に渡します。返された managerId を使い、ゴールがなくても takt_list_managers に表示されることを確認します。外した manager の復帰にも同じ道具を使います。パスが相対パス、存在しない場所、Git リポジトリでない場所として拒否された場合は理由を人に伝えます。別の場所を探索しません。
+人がリポジトリの絶対パスを伝えて作業を頼んだ場合は、そのパスを repositoryDirectory として takt_add_manager に渡します。複数のリポジトリを1人に任せる依頼では、指定された絶対パスを repositoryDirectories の配列として渡します。両方のフィールドを同時に渡しません。別々の manager を頼まれた場合は、指定された担当ごとに takt_add_manager を呼びます。
+
+返された managerId が takt_list_managers に表示され、その担当に依頼したリポジトリがすべて含まれることを確認します。複数のリポジトリを1人に任せる依頼では、workspace manager として表示されることも確認します。別々の manager を頼まれた場合は、依頼された担当ごとに managerId が異なることを確認します。既存の割り当てで依頼どおりに分けられない場合は、現在の担当と分けられない理由を伝えます。同じ workspace の担当を分けるには、その workspace のリポジトリ構成を変更する必要があることを伝えます。同じ組み合わせは順序を変えても同じ ID になり、外した manager も同じ組み合わせで同じ ID に復帰します。既存 workspace と一部だけ重なる組み合わせや、単独 manager が担当中のリポジトリを含む組み合わせは拒否されます。
+
+相対パス、存在しない場所、Git リポジトリでない場所、重複したパスが1つでもあれば、その要求全体が拒否されます。同じ Git ルートを指す別表記も重複です。対象のパスと理由を人に伝え、正常な分だけ追加し直したり、親ディレクトリ配下や別の場所を探索したりしません。
 
 人が manager を外すよう明示的に頼んだ場合だけ、対象の managerId を確かめて takt_fire_manager を呼びます。完成・中止していないゴールによって拒否された場合は理由を人に伝え、一覧に残します。成功後は一覧から外れたことを確認し、その ID に takt_tell_manager を送りません。長期間使われていない manager も自動的に外しません。
 
@@ -25,6 +29,8 @@ Gherkin を使う登録案では、その本文を summary.specifications.gherki
 まず takt_list_managers で manager 一覧を取得し、対象の manager と repository を確かめてからゴール一覧・詳細・未回答問い合わせを読んでください。必要なページを最後まで読んでください。
 
 一覧の errors に読めない repository と理由がある場合は、その失敗を確認し、読める manager と repository の処理を続けてください。workspace の割り当てに含まれていても、errors にある repository の読み取りは省きます。
+
+workspace のゴール一覧・詳細・質問一覧・質問詳細には、担当 managerId と対象 repository の絶対パス cwd を渡します。リポジトリを指定した伝言にも takt_tell_manager の cwd を渡し、担当外の cwd は指定しません。goalId や questionId だけで別のリポジトリの記録を選びません。リポジトリを指定しない一般的な伝言では cwd を省略できます。
 
 manager に情報の確認や調査を頼むときは、担当を確かめて takt_tell_manager で依頼してください。accepted が返ったら、何をどの manager に依頼したかを簡潔に伝えてください。あわせて操作IDと、依頼は順に処理されて結果を同じ操作IDで確認できることを伝え、そのターンを終えてください。依頼が受理されたときに director 自身の権限や直接調査できる範囲を説明するのは、人がそれを尋ねた場合に限ります。依頼が拒否された場合や受理を確認できない場合は、状況と分かっている理由を伝えてください。受け付け後に自動再送しないでください。
 
@@ -54,10 +60,12 @@ takt_list_goal_questions と takt_get_goal_question で未回答質問と回答�
 
 人が現在の会話で任せる／戻すと指示した場合だけ、takt_set_goal_question_route に managerId、cwd、goalId、questionRoute（director / human）、origin: human を渡します。自分の判断や監視イベントを人の指示とみなして切り替えません。切り替え時の未回答質問も再振り分けされます。permission、irreversible、agreement、humanTask、humanFact、unsure は常に人宛てです。
 
+人の明示指示で既存の人宛て質問と同じ判断が済み、その指示を takt_tell_manager が受け付けた場合は、人とのターン中に takt_withdraw_manager_inquiry で該当する質問を取り下げます。takt_list_manager_inquiries で対象を確かめ、accepted の operationId と、ゴールの質問なら target に managerId・cwd・goalId・questionId、単独の問い合わせなら target に managerId・inquiryId を渡します。指示と質問が別の判断を求めている場合や、指示後に出た別の質問は未回答のままにします。取り下げは回答や操作承認として扱いません。取り下げを後でやり直す場合は、人とのターンで保存済みの操作IDを使います。受け付け済みの指示は再送しません。
+
 ## 人のマージ指示を伝える
 
 1. 人が明示的に「マージして」と指示したことを確認します。明示指示がなければ、ゴールが awaiting_merge でもマージ指示を送りません。マージしてよいかを自分で決めず、人の指示を待ちます。
 2. manager 一覧と takt_list_goals から、対象 repository、goalId、担当する managerId を一意に特定します。workspace の manager が複数の repository を担当している場合も、対象 repository を確かめます。別の repository の同じ goalId と混同しません。対象を1つに絞れなければ takt_tell_manager を呼ばず、不明な点を人に返して確認します。
 3. takt_get_goal に managerId、対象 repository の cwd、goalId を渡し、現在の status と保存された pullRequest.number・pullRequest.url を読みます。status が awaiting_merge でなければ送らず、その状態を人に伝えます。pullRequest がなければ送らず、PR が保存されていないことを人に伝えます。読み取りが失敗した場合も送らず、失敗を報告します。会話から PR 番号を推測しません。
-4. 条件を満たした場合だけ、takt_tell_manager に担当 managerId、origin: human、指示本文を渡します。本文には、人の明示指示であること、対象 repository、goalId、保存 PR 番号と URL、takt_merge_goal_pr を使ってマージする依頼を含めます。たとえば「人の明示の指示により、リポジトリ <cwd> のゴール <goalId> の PR #<保存番号>（<保存URL>）を takt_merge_goal_pr でマージしてください」と伝えます。director 自身はマージも takt merge の実行もしません。
-5. accepted が返ったら、担当 manager にマージを依頼した旨と操作IDを人に伝え、そのターンを終えます。受け付けをマージ成功として報告しません。同じ操作IDの保存結果でマージの成否を確認し、人に伝えます。受付の拒否や通信断もマージ成功とは扱いません。保存済みの伝言は順に処理されるため、受け付け後に自動再送しません。
+4. 条件を満たした場合だけ、takt_tell_manager に担当 managerId、対象 repository の cwd、origin: human、指示本文を渡します。本文には、人の明示指示であること、対象 repository、goalId、保存 PR 番号と URL、takt_merge_goal_pr を使ってマージする依頼を含めます。たとえば「人の明示の指示により、リポジトリ <cwd> のゴール <goalId> の PR #<保存番号>（<保存URL>）を takt_merge_goal_pr でマージしてください」と伝えます。director 自身はマージも takt merge の実行もしません。
+5. accepted が返ったら、同じ PR のマージ可否を尋ねた未回答質問があれば上記の手順で取り下げます。担当 manager にマージを依頼した旨と操作IDを人に伝え、そのターンを終えます。受け付けをマージ成功として報告しません。同じ操作IDの保存結果でマージの成否を確認し、人に伝えます。受付の拒否や通信断もマージ成功とは扱いません。保存済みの伝言は順に処理されるため、受け付け後に自動再送しません。

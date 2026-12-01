@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { BuiltinProjectHost } from '../infra/worker-pool/projectHost.js';
+import { installDaemonErrorLog } from '../infra/daemon/diagnostics.js';
 import { ProjectRequestSchema, ProjectReplySchema } from '../core/worker-pool/projectProtocol.js';
 import { deferred } from './helpers/controlledDaemon.js';
 
@@ -77,6 +78,138 @@ it('retains occupied slots until the exited process tree has terminated', async 
   expect(f.finished).toHaveBeenCalledExactlyOnceWith();
   await f.host.close();
   await expect(f.host.start('a', 'builtin')).rejects.toThrow('closed');
+});
+
+it.each(['process exit', 'wait failure'] as const)('settles pending requests when process cleanup fails after %s', async (cause) => {
+  vi.useFakeTimers();
+  try {
+    const f = fixture();
+    const exitError = new Error('child process error');
+    const cleanupError = Object.assign(new Error('kill EPERM'), { code: 'EPERM' });
+    f.terminate.mockRejectedValue(cleanupError);
+    const pending = f.host.inspect().catch((error: unknown) => error);
+
+    if (cause === 'process exit') f.exited.resolve({ code: 1, signal: null });
+    else f.exited.reject(exitError);
+
+    await expect(f.host.close()).rejects.toBe(cleanupError);
+    expect(f.finished).toHaveBeenCalledExactlyOnceWith();
+    if (cause === 'wait failure') expect(await pending).toBe(exitError);
+    else expect(await pending).toBeInstanceOf(Error);
+    await expect(f.host.start('a', 'builtin')).rejects.toThrow('closed');
+  } finally { vi.useRealTimers(); }
+});
+
+it('settles pending requests when forced cleanup fails before the process exits', async () => {
+  vi.useFakeTimers();
+  try {
+    const f = fixture();
+    const cleanupError = Object.assign(new Error('kill EPERM'), { code: 'EPERM' });
+    f.terminate.mockRejectedValue(cleanupError);
+    const pending = f.host.inspect().catch((error: unknown) => error);
+    f.child.connected = false;
+    const closed = expect(f.host.close()).rejects.toBe(cleanupError);
+
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    await closed;
+    expect(f.finished).toHaveBeenCalledExactlyOnceWith();
+    expect(await pending).toBe(cleanupError);
+    f.exited.resolve({ code: 0, signal: null });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.finished).toHaveBeenCalledExactlyOnceWith();
+  } finally { vi.useRealTimers(); }
+});
+
+it.each(['timeout', 'send callback error', 'send exception'] as const)('preserves the request failure and reports cleanup failure after %s', async (cause) => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  const diagnostics = vi.fn(async (_message: string) => {});
+  const restore = installDaemonErrorLog(diagnostics);
+  try {
+    const f = fixture();
+    const sendError = Object.assign(new Error('write EPIPE'), { code: 'EPIPE' });
+    const cleanupError = Object.assign(new Error('kill EPERM'), { code: 'EPERM' });
+    f.terminate.mockRejectedValue(cleanupError);
+    f.child.send.mockImplementation((request, callback) => {
+      if (request.kind === 'shutdown' || cause === 'timeout') callback(null);
+      else if (cause === 'send exception') throw sendError;
+      else callback(sendError);
+    });
+
+    const pending = f.host.inspect().catch((error: unknown) => error);
+    if (cause === 'timeout') await vi.advanceTimersByTimeAsync(30_000);
+    const reason = cause === 'timeout' ? 'timed out' : sendError.message;
+    const requestDiagnostic = diagnostics.mock.calls.find(([message]) => message.includes(reason))?.[0];
+
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    expect(requestDiagnostic).toEqual(expect.stringContaining('inspect'));
+    expect(requestDiagnostic).toEqual(expect.stringContaining('/project'));
+    expect(requestDiagnostic).toEqual(expect.stringContaining('pid=42'));
+    expect(requestDiagnostic).toEqual(expect.stringContaining(cause === 'timeout' ? 'elapsedMs=30000' : 'elapsedMs=0'));
+    expect(diagnostics).toHaveBeenCalledWith(expect.stringContaining(cleanupError.message));
+    if (cause === 'timeout') expect(await pending).toEqual(expect.objectContaining({ message: expect.stringContaining(reason) }));
+    else expect(await pending).toBe(sendError);
+  } finally {
+    restore();
+    vi.useRealTimers();
+  }
+});
+
+it.each(['disconnect', 'process exit', 'wait failure'] as const)('diagnoses requests interrupted by %s even if cleanup fails', async (cause) => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  const diagnostics = vi.fn(async (_message: string) => {});
+  const restore = installDaemonErrorLog(diagnostics);
+  try {
+    const f = fixture();
+    const waitError = new Error('child wait failed');
+    const cleanupError = new Error('kill EPERM');
+    f.terminate.mockRejectedValue(cleanupError);
+    const result = f.host.inspect().catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(1_250);
+
+    if (cause === 'process exit') f.exited.resolve({ code: 1, signal: null });
+    else if (cause === 'wait failure') f.exited.reject(waitError);
+    else {
+      f.child.connected = false;
+      f.child.emit('disconnect');
+    }
+    await vi.advanceTimersByTimeAsync(cause === 'disconnect' ? 5_000 : 0);
+
+    const reason = cause === 'process exit' ? 'exited (code=1' : cause === 'wait failure' ? waitError.message : 'disconnected';
+    const requestDiagnostic = diagnostics.mock.calls.find(([message]) => message.includes(reason))?.[0];
+    expect(requestDiagnostic).toEqual(expect.stringContaining('inspect'));
+    expect(requestDiagnostic).toEqual(expect.stringContaining('/project'));
+    expect(requestDiagnostic).toEqual(expect.stringContaining('pid=42'));
+    expect(requestDiagnostic).toEqual(expect.stringContaining('elapsedMs=1250'));
+    expect(diagnostics).toHaveBeenCalledWith(expect.stringContaining(cleanupError.message));
+    expect(await result).toEqual(expect.objectContaining({ message: expect.stringContaining(reason) }));
+  } finally {
+    restore();
+    vi.useRealTimers();
+  }
+});
+
+it('does not report the IPC disconnect triggered by graceful shutdown as a failure', async () => {
+  const diagnostics = vi.fn(async (_message: string) => {});
+  const restore = installDaemonErrorLog(diagnostics);
+  try {
+    const f = fixture();
+    f.child.send.mockImplementation((request, callback) => {
+      callback(null);
+      if (request.kind !== 'shutdown') return;
+      f.child.connected = false;
+      f.child.emit('disconnect');
+      f.exited.resolve({ code: 0, signal: null });
+    });
+    const result = f.host.inspect().catch((error: unknown) => error);
+
+    await f.host.close();
+
+    expect(await result).toBeInstanceOf(Error);
+    expect(f.finished).toHaveBeenCalledExactlyOnceWith();
+    expect(diagnostics).not.toHaveBeenCalled();
+  } finally { restore(); }
 });
 
 it('propagates an error reply without inventing a successful claim', async () => {

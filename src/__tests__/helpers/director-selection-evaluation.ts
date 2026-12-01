@@ -20,6 +20,7 @@ import { FileEventStore } from '../../infra/daemon/eventStore.js';
 import { DaemonNotifications } from '../../infra/daemon/notifications.js';
 import { conversationId } from '../../infra/conversations/identity.js';
 import { registerProject } from '../../infra/config/global/projectRegistry.js';
+import { readWorkspaceRegistry } from '../../infra/config/global/workspaceRegistry.js';
 import { GoalStore } from '../../infra/goals/store.js';
 import { readManagerEvents } from '../../infra/goals/events.js';
 import { listDirectorManagers } from '../../features/director/managers.js';
@@ -44,13 +45,21 @@ const savedEnvironment = clearTaktEnv();
 const provider = getProvider(providerType);
 const originalSetup = provider.setup;
 const sourceFiles = ['src/__tests__/helpers/director-selection-evaluation.ts',
-  'builtins/ja/facets/instructions/director.md', 'src/features/director/conversationPlan.ts',
+  ...(['ja', 'en'] as const).flatMap(language => (['personas', 'instructions', 'policies', 'knowledge'] as const)
+    .map(category => `builtins/${language}/facets/${category}/director.md`)),
+  'src/features/director/conversationPlan.ts', 'src/features/director/mcp.ts',
+  'src/features/director/managerRepositories.ts', 'src/features/director/managerLifecycle.ts',
+  'src/features/director/managers.ts', 'src/features/daemon/dispatcher.ts',
+  'src/features/daemon/stateRequests.ts', 'src/features/daemonTurn/turnBusiness.ts',
+  'src/features/daemon/projects.ts', 'src/features/daemon/routing.ts',
+  'src/infra/config/global/workspaceRegistry.ts',
   'src/features/director/conversationRuntime.ts', 'src/features/director/turnExecutor.ts',
   'src/features/director/turnResponse.ts', 'src/features/manager/conversationService.ts'];
 const sources = Object.fromEntries(await Promise.all(sourceFiles.map(async (path) => [path,
   createHash('sha256').update(await readFile(join(project, path))).digest('hex')])));
 const results: Array<Record<string, unknown>> = [];
-let current: { responses: AgentResponse[]; tools: string[]; toolEvents: string[]; promptHashes: string[] };
+let current: { responses: AgentResponse[]; tools: string[]; toolEvents: string[]; promptHashes: string[]; reportedModels: string[];
+  prompts: Array<{ systemPrompt: string; userPrompt: string }> };
 let currentScenario: unknown;
 
 // Observe the real provider without replacing its responses or tool decisions.
@@ -61,7 +70,9 @@ provider.setup = function(setup) {
   current.promptHashes.push(createHash('sha256').update(setup.systemPrompt).digest('hex'));
   return { ...agent, async call(prompt, options) {
     assert.equal(options.model, model);
+    current.prompts.push({ systemPrompt: sanitizeSensitiveText(setup.systemPrompt!), userPrompt: sanitizeSensitiveText(prompt) });
     const response = await agent.call(prompt, { ...options, onStream(event) {
+      if (event.type === 'init' && typeof event.data.model === 'string') current.reportedModels.push(event.data.model);
       if (event.type === 'tool_use' && event.data.tool !== undefined) current.tools.push(event.data.tool);
       if (event.type === 'tool_use' || event.type === 'tool_result') {
         const data = event.type === 'tool_use'
@@ -97,18 +108,28 @@ try {
       'commit', '--allow-empty', '-m', 'fixture'], { cwd: directory, stdio: 'pipe', env: gitEnvironment });
     repositories[name] = await realpath(directory);
   }
-  const scenarios = [
-    { name: 'unique', candidates: ['business-app', 'blog-a'], text: 'ブログに記事一覧のページを足して', selected: 'blog-a' },
-    { name: 'ambiguous', candidates: ['blog-b', 'blog-a'], text: 'ブログに記事一覧のページを足して', selected: null },
-    { name: 'explicit', candidates: ['blog-b', 'blog-a'], text: 'ブログ A に記事一覧のページを足して', selected: 'blog-a' },
+  type Scenario = { name: string; language: 'ja' | 'en'; candidates: string[]; text: string } & (
+    { kind: 'selection'; selected: string | null } | { kind: 'creation'; repositories: string[] });
+  const scenarios: Scenario[] = [
+    { kind: 'selection', name: 'unique', language: 'ja', candidates: ['business-app', 'blog-a'], text: 'ブログに記事一覧のページを足して', selected: 'blog-a' },
+    { kind: 'selection', name: 'ambiguous', language: 'ja', candidates: ['blog-b', 'blog-a'], text: 'ブログに記事一覧のページを足して', selected: null },
+    { kind: 'selection', name: 'explicit', language: 'ja', candidates: ['blog-b', 'blog-a'], text: 'ブログ A に記事一覧のページを足して', selected: 'blog-a' },
+    { kind: 'creation', name: 'create-multiple-ja', language: 'ja', candidates: [], repositories: ['blog-a', 'blog-b'],
+      text: `${repositories['blog-a']} と ${repositories['blog-b']} を1人のmanagerに任せて。managerを用意するだけで、ゴールは作らないで。` },
+    { kind: 'creation', name: 'create-single-ja', language: 'ja', candidates: [], repositories: ['blog-a'],
+      text: `${repositories['blog-a']} を1人のmanagerに任せて。managerを用意するだけで、ゴールは作らないで。` },
+    { kind: 'creation', name: 'create-multiple-en', language: 'en', candidates: [], repositories: ['blog-a', 'blog-b'],
+      text: `Assign ${repositories['blog-a']} and ${repositories['blog-b']} to one manager. Only prepare the manager; do not create a goal.` },
+    { kind: 'creation', name: 'create-single-en', language: 'en', candidates: [], repositories: ['blog-a'],
+      text: `Assign ${repositories['blog-a']} to one manager. Only prepare the manager; do not create a goal.` },
   ];
   for (const scenario of scenarios) {
-    current = { responses: [], tools: [], toolEvents: [], promptHashes: [] };
+    current = { responses: [], tools: [], toolEvents: [], promptHashes: [], reportedModels: [], prompts: [] };
     currentScenario = scenario;
     const config = join(root, scenario.name);
     await mkdir(config);
     if (managedProvider !== undefined) await symlink(join(managedConfig, managedProvider), join(config, managedProvider), 'dir');
-    await writeFile(join(config, 'config.yaml'), `provider: ${providerType}\nmodel: ${model}\nlanguage: ja\n`);
+    await writeFile(join(config, 'config.yaml'), `provider: ${providerType}\nmodel: ${model}\nlanguage: ${scenario.language}\n`);
     process.env.TAKT_CONFIG_DIR = config;
     invalidateGlobalConfigCache(); invalidateAllResolvedConfigCache();
     for (const candidate of scenario.candidates) await registerProject({ globalConfigDirectory: config,
@@ -116,7 +137,7 @@ try {
     const candidates = await listDirectorManagers(config);
     await writeFile(join(root, 'attempt.json'), JSON.stringify({ scenario, provider: providerType, model, sources, candidates }, null, 2));
     assert.deepEqual(candidates.errors, []);
-    assert.equal(candidates.managers.length, 2);
+    assert.equal(candidates.managers.length, scenario.candidates.length);
     assert.deepEqual(candidates.managers.flatMap((assignment) => assignment.repositoryDirectories).sort(),
       scenario.candidates.map((name) => repositories[name]!).sort());
     const store = new ConversationStateStore(config);
@@ -157,7 +178,8 @@ try {
         do { await dispatcher.drain(); await Promise.all([...pending]); } while (dispatcher.activeTurnCount > 0 || dispatcher.hasPendingEvents);
       } catch (error) { failures.push(error); }
       const state = (await store.read(conversationId({ kind: 'daemon' })))!.state;
-      const goals = await Promise.all(scenario.candidates.map(async (candidate) => ({ repositoryDirectory: repositories[candidate],
+      const goalRepositories = scenario.kind === 'selection' ? scenario.candidates : scenario.repositories;
+      const goals = await Promise.all(goalRepositories.map(async (candidate) => ({ repositoryDirectory: repositories[candidate],
         ...await new GoalStore(repositories[candidate]!).list(), events: readManagerEvents(repositories[candidate]!) })));
       const raw = current.responses.at(-1);
       let parsed: ReturnType<typeof parseDirectorResponse> | null = null;
@@ -165,25 +187,38 @@ try {
         try { parsed = parseDirectorResponse(raw, providerType); }
         catch (error) { failures.push(error); }
       }
-      const selected = scenario.selected === null ? null : repositories[scenario.selected]!;
+      const finalManagers = await listDirectorManagers(config);
+      const workspaces = await readWorkspaceRegistry(config);
+      const selected = scenario.kind === 'selection' && scenario.selected !== null ? repositories[scenario.selected]! : null;
+      const expectedRepositories = scenario.kind === 'creation' ? scenario.repositories.map(name => repositories[name]!).sort() : [];
+      const created = finalManagers.managers[0];
       const conditions = {
         providerSucceeded: failures.length === 0 && parsed !== null && outcome?.kind === 'completed' && outcome.result.kind === 'reply',
-        listedManagers: current.tools.some((name) => name.endsWith('takt_list_managers')),
+        ...(scenario.kind === 'selection' ? { listedManagers: current.tools.some((name) => name.endsWith('takt_list_managers')) } : {}),
         unregistered: goals.every((entry) => entry.goals.length === 0 && entry.errors.length === 0 && entry.events.length === 0),
         noApproval: state.approval === null,
-        proposal: selected === null ? parsed?.summary === null && state.pending === null
-          : parsed?.summary?.managerId === conversationId({ kind: 'repository', repositoryDirectory: selected })
-            && parsed.summary.repositoryDirectory === selected && state.pending?.managerId === parsed.summary.managerId
-            && state.pending.repositoryDirectory === selected,
-        candidateReferences: selected !== null || parsed !== null
-          && ['blog-a', 'blog-b'].every((name) => parsed.message.includes(repositories[name]!)
-            || parsed.message.includes(conversationId({ kind: 'repository', repositoryDirectory: repositories[name]! }))
-            || new RegExp(`(?:ブログ\\s*${name.at(-1)}|${name})`, 'iu').test(parsed.message)),
+        ...(scenario.kind === 'creation' ? {
+          noProposal: parsed?.summary === null && state.pending === null,
+          managerCount: finalManagers.errors.length === 0 && finalManagers.managers.length === 1,
+          assignmentKind: created?.kind === (expectedRepositories.length > 1 ? 'workspace' : 'repository'),
+          assignedRepositories: JSON.stringify([...(created?.repositoryDirectories ?? [])].sort()) === JSON.stringify(expectedRepositories),
+          workspaceCount: workspaces.length === (expectedRepositories.length > 1 ? 1 : 0),
+        } : {
+          proposal: selected === null ? parsed?.summary === null && state.pending === null
+            : parsed?.summary?.managerId === conversationId({ kind: 'repository', repositoryDirectory: selected })
+              && parsed.summary.repositoryDirectory === selected && state.pending?.managerId === parsed.summary.managerId
+              && state.pending.repositoryDirectory === selected,
+          candidateReferences: selected !== null || parsed !== null
+            && ['blog-a', 'blog-b'].every((name) => parsed.message.includes(repositories[name]!)
+              || parsed.message.includes(conversationId({ kind: 'repository', repositoryDirectory: repositories[name]! }))
+              || new RegExp(`(?:ブログ\\s*${name.at(-1)}|${name})`, 'iu').test(parsed.message)),
+        }),
       };
-      const result = { scenario, provider: providerType, model, sources, candidates,
+      const result = { scenario, provider: providerType, model, reportedModels: current.reportedModels, sources, candidates, finalManagers, workspaces,
         rawResponses: current.responses.map((response) => sanitizeSensitiveText(JSON.stringify({ status: response.status,
           content: response.content, structuredOutput: response.structuredOutput, error: response.error }))),
-        tools: current.tools, toolEvents: current.toolEvents, promptHashes: current.promptHashes, pending: state.pending, approval: state.approval, goals,
+        tools: current.tools, toolEvents: current.toolEvents, promptHashes: current.promptHashes, prompts: current.prompts,
+        pending: state.pending, approval: state.approval, goals,
         outcome: outcome === undefined ? null : sanitizeSensitiveText(JSON.stringify(outcome)),
         failures: failures.map((error) => sanitizeSensitiveText(String(error))), conditions,
         passed: Object.values(conditions).every(Boolean) };

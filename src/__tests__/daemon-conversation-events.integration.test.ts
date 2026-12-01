@@ -1478,29 +1478,48 @@ it('recovers the reserved goal ID after its registration event leaves the inbox 
 });
 
 it.each([
-  { outcome: { kind: 'completed', result: { kind: 'reply', message: 'The requested check passed' } }, status: 'completed' },
-  { outcome: { kind: 'completed', result: { kind: 'error', code: 'operation_failed', message: 'The tool failed' } }, status: 'failed' },
-  { outcome: { kind: 'failed', message: 'The manager process failed' }, status: 'failed' },
-  { outcome: { kind: 'interrupted' }, status: 'interrupted' },
-] satisfies Array<{ outcome: TurnOutcome; status: string }>)('delivers a correlated $status result to director without notifying the human', async ({ outcome, status }) => {
+  { outcome: { kind: 'completed', result: { kind: 'reply', message: 'The requested check passed' } }, status: 'completed', target: 'repository' },
+  { outcome: { kind: 'completed', result: { kind: 'error', code: 'operation_failed', message: 'The tool failed' } }, status: 'failed', target: 'repository' },
+  { outcome: { kind: 'failed', message: 'The manager process failed' }, status: 'failed', target: 'repository' },
+  { outcome: { kind: 'interrupted' }, status: 'interrupted', target: 'repository' },
+  { outcome: { kind: 'completed', result: { kind: 'reply', message: 'The selected repository was checked' } }, status: 'completed', target: 'workspace' },
+] satisfies Array<{ outcome: TurnOutcome; status: string; target: 'repository' | 'workspace' }>)('delivers a correlated $status result from a $target manager to director without notifying the human', async ({ outcome, status, target }) => {
   const f = await fixture();
+  let managerId = f.id;
+  const repositoryDirectory = target === 'workspace' ? join(f.directory, 'other-repository') : undefined;
+  if (repositoryDirectory !== undefined) {
+    await mkdir(repositoryDirectory);
+    const workspaceId = randomUUID();
+    const directory = join(f.directory, 'workspaces', workspaceId);
+    await mkdir(directory, { recursive: true });
+    await writeFile(join(directory, 'workspace.json'), JSON.stringify({
+      id: workspaceId, name: 'Workspace', repositoryDirectories: [f.repository, repositoryDirectory],
+    }));
+    const assignment = { kind: 'workspace' as const, workspaceId };
+    await f.conversations.ensure(assignment);
+    managerId = conversationId(assignment);
+  }
+
   const director = conversationId({ kind: 'daemon' });
   accepted(await f.dispatcher.accept(input('director-turn', director)));
   const call = await f.runner.started(1);
-  const request = { kind: 'accept_director_message' as const, conversationId: f.id, eventId: 'director-input', requestId: 'director-input',
-    text: 'inspect', origin: 'human' as const, occurredAt: '2026-11-03T00:00:00Z' };
+  const request = { kind: 'accept_director_message' as const, conversationId: managerId, eventId: 'director-input', requestId: 'director-input',
+    text: 'inspect', origin: 'human' as const, occurredAt: '2026-11-03T00:00:00Z',
+    ...(repositoryDirectory === undefined ? {} : { repositoryDirectory }) };
   const receipt = await f.dispatcher.request(call.turn, request, call.signal);
   if (receipt.kind !== 'event_accepted') throw new Error('Expected manager acceptance');
   accepted(receipt.admission);
   const { operationId } = receipt.admission;
   const manager = await f.runner.started(2);
-  expect(manager.input.event.event).toMatchObject({ kind: 'director_message', text: request.text, origin: request.origin });
+  expect(manager.turn.conversationId).toBe(managerId);
+  expect(manager.input.event.event).toMatchObject({ kind: 'director_message', text: request.text, origin: request.origin,
+    ...(repositoryDirectory === undefined ? {} : { repositoryDirectory }) });
   await f.runner.finish(call);
   await f.runner.finish(manager, outcome);
 
   const delivery = await f.runner.started(3);
   expect(delivery.turn.conversationId).toBe(director);
-  expect(delivery.input.event.event).toEqual({ kind: 'manager_result', managerId: f.id, operationId, outcome: status });
+  expect(delivery.input.event.event).toEqual({ kind: 'manager_result', managerId, operationId, outcome: status });
   expect(await f.dispatcher.request(delivery.turn, request, delivery.signal)).toMatchObject({ kind: 'error', code: 'forbidden' });
   await f.runner.finish(delivery, { kind: 'completed', result: { kind: 'notice', message: '' } });
   await f.dispatcher.drain();

@@ -22,6 +22,14 @@ Ask for work, for example, “Add an article listing page to the blog.” Direct
 
 For a repository without a manager, supply its absolute Git repository path, for example, “Do this in /work/new-app.” Director uses `takt_add_manager`, which returns the manager ID and makes it appear in the list even without a goal. Relative paths, missing locations, and non-Git directories are rejected. Director does not search for an alternative repository.
 
+To assign several repositories to one manager, name every absolute path, for example, “Assign /work/frontend and /work/backend to one manager.” Director calls `takt_add_manager` with `repositoryDirectories: ["/work/frontend", "/work/backend"]` to prepare one workspace manager. Its list entry shows every repository in `assignment`. Use `repositoryDirectory` for a single path. If that repository already has a manager, Director reuses its ID and conversation. Supply only one of the two input fields. A workspace request is rejected if any repository has an active standalone manager.
+
+If any path is relative, missing, non-Git, or duplicated, the entire request is rejected with the affected path and reason. Different paths resolving to the same Git root count as duplicates. No valid subset is created, and repositories under a parent directory are never discovered automatically. Requesting the same set in reversed order returns the saved ID. A set that partially overlaps an existing workspace is rejected without extending its assignment.
+
+Identify the repository when asking for workspace goal lists, goal details, question lists, or question details. Director uses `managerId` and the repository's absolute `cwd` for these reads. Repository-specific messages, including merge instructions, also use `takt_tell_manager`'s `cwd` so identical `goalId` or `questionId` values in different repositories are kept separate. A `cwd` outside the assignment is rejected. General messages without a repository target may omit it.
+
+A manager preparation request can specify at most 128 repositories. The daemon can route at most 128 distinct repositories in total, including existing assignments; repositories already routed are counted only once. Requests exceeding either limit are rejected with a reason before saving, leaving workspaces, conversations, project registrations, and manager restoration state unchanged.
+
 Names such as `takt_add_manager` are tools used by director. As a user, make the request in the conversation.
 
 ## Confirm the proposal once
@@ -81,6 +89,8 @@ Director uses `takt_set_goal_question_route` only in response to a current human
 Explicitly ask, for example, “Remove the blog manager.” Director checks the target and uses `takt_fire_manager`. It refuses if any assigned goal is neither completed nor aborted, reports the reason, and keeps the manager listed. Paused goals and goals awaiting merge are unfinished too.
 
 On success, the manager disappears from the director list. Its repositories, goal records, branches, and conversations remain. To restore it, supply the same repository's absolute path and ask for work there. Preparing it again with `takt_add_manager` returns it to the list. There is no automatic hiding of unused managers or dedicated restore operation.
+
+To restore a workspace manager, supply the same set of repositories. Even in a different order, it returns to the list with the same saved ID, assignment, and conversation.
 
 ## Limits
 

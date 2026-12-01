@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { isDirectorDelegation, type ManagerDelegationRef, type ManagerResultEvent } from '../../core/daemon/managerResult.js';
-import { assertDirectorManagerHumanMessage } from '../../core/daemon/directorAuthorization.js';
+import { assertDirectorManagerHumanMessage, isDirectorHumanInstruction } from '../../core/daemon/directorAuthorization.js';
 import { getErrorMessage } from '../../shared/utils/error.js';
 import type { AcceptedEvent, Admission, ControlEvent, ControlReceipt, EventInput } from '../../core/daemon/events.js';
 import type { ConversationSnapshot, RuntimeMessage, TurnIdentity, TurnOutcome, TurnResult } from '../../core/daemon/messages.js';
@@ -502,7 +502,9 @@ export class DaemonDispatcher implements DaemonIngress, DaemonBus {
     const id = ++this.nextId;
     active.requests.set(id, response);
     const requestSignal = AbortSignal.any([signal, active.abort.signal, active.requestAbort.signal]);
-    const context = event.kind === 'manager_result' && request.kind === 'notify_director' ? [event] as const : [];
+    const context = event.kind === 'manager_result' && request.kind === 'notify_director' ? [event] as const
+      : request.kind === 'accept_director_message' && request.origin === 'human' && isDirectorHumanInstruction(active.event)
+        ? [{ kind: 'human_instruction', occurredAt: active.event.occurredAt }] as const : [];
     effects.push(effect(() => this.dependencies.stateRequests.handle(turn, request, requestSignal, ...context),
       (result) => ({ kind: 'request_completed', turn, id, result })));
   }
