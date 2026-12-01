@@ -1,6 +1,7 @@
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { GlobalConfig } from '../core/models/config-types.js';
 import type { ResolvedMachineCheck } from '../core/models/index.js';
@@ -244,6 +245,33 @@ steps:
       { projectFiles: { any: ['tsconfig.json'] } },
       { repositoryRoot: root, changedFiles: [], projectRoot: root, commandCwd: root },
     )).toMatchObject({ status: 'NOT_APPLICABLE' });
+  });
+
+  it('does not search root or nested node_modules for project files', () => {
+    const root = createProject();
+    const dependencyDirs = [join(root, 'node_modules'), join(root, 'packages', 'app', 'node_modules')];
+    for (const directory of dependencyDirs) {
+      mkdirSync(directory, { recursive: true });
+      writeFileSync(join(directory, 'dependency.d.ts'), '');
+    }
+    const applicability = { projectFiles: { any: ['**/*.ts'] } };
+    const input = { repositoryRoot: root, changedFiles: [], projectRoot: root, commandCwd: root };
+
+    expect(evaluateMachineCheckApplicability(applicability, input)).toMatchObject({ status: 'NOT_APPLICABLE' });
+    for (const directory of dependencyDirs) {
+      expect(fileSystemState.reads).not.toContain(directory);
+    }
+  });
+
+  it('matches project files inside a hidden directory', () => {
+    const root = createProject();
+    mkdirSync(join(root, '.storybook'));
+    writeFileSync(join(root, '.storybook', 'main.ts'), '');
+
+    expect(evaluateMachineCheckApplicability(
+      { projectFiles: { any: ['**/*.ts'] } },
+      { repositoryRoot: root, changedFiles: [], projectRoot: root, commandCwd: root },
+    )).toEqual({ status: 'APPLICABLE' });
   });
 
   it('allows a normal system executable outside ProjectRoot in tools.all', () => {
@@ -560,6 +588,26 @@ steps:
 });
 
 describe('machine check override and fragment resolution', () => {
+  it.each([['en', 'configuration.md'], ['ja', 'configuration.ja.md']])(
+    'loads the %s configuration example with the standard implementation workflows',
+    (language, docName) => {
+      const root = createProject();
+      writeDefinition(root, 'project/lint');
+      writeDefinition(root, 'project/existing-script');
+      const doc = readFileSync(new URL(`../../docs/${docName}`, import.meta.url), 'utf8');
+      const example = doc.match(/^```yaml\n(workflow_overrides:\n  machine_checks:\n[\s\S]+?)^```$/m)?.[1];
+      if (example === undefined) throw new Error(`Machine check configuration example missing from ${docName}`);
+      writeFileSync(join(root, '.takt', 'config.yaml'), `workflow_machine_checks: {custom_scripts: true}\n${example}`);
+
+      for (const name of ['development-implement', 'development-implement-dynamic', 'development-implement-team']) {
+        const path = fileURLToPath(new URL(`../../builtins/${language}/workflows/${name}.yaml`, import.meta.url));
+        const workflow = loadWorkflowFromFile(path, root);
+        const checks = workflow.steps.find((step) => step.name === 'implement')?.machineChecks;
+        expect(checks?.map((check) => check.uses), name).toContain('project/lint');
+      }
+    },
+  );
+
   it.each([
     { source: 'global', kind: 'system' },
     { source: 'global', kind: 'workflow_call' },

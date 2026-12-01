@@ -90,6 +90,26 @@ describe('machine check configuration', () => {
     expect(result?.map((check) => check.uses)).toEqual(['custom/review', 'custom/project']);
   });
 
+  it('filters edit-only shared checks before checking for duplicate IDs', () => {
+    const options = {
+      stepName: 'review',
+      workflowChecks: undefined,
+      inheritCommonChecks: true,
+      globalOverrides: {
+        machineChecks: [{ uses: 'custom/review' }],
+        machineChecksEditOnly: true,
+        steps: { review: { machineChecks: [{ uses: 'custom/review' }] } },
+      },
+      projectOverrides: undefined,
+      registry: registry(),
+    };
+
+    expect(applyMachineCheckOverrides({ ...options, edit: false })?.map((check) => check.uses))
+      .toEqual(['custom/review']);
+    expect(() => applyMachineCheckOverrides({ ...options, edit: true }))
+      .toThrow('Step "review" contains duplicate machine check "custom/review" after applying overrides');
+  });
+
   it('rejects machine checks on persona overrides and invalid attempt limits', () => {
     expect(WorkflowOverridesSchema.safeParse({
       personas: { coder: { machine_checks: [{ uses: 'custom/check' }] } },

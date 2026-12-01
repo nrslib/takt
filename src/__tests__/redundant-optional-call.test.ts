@@ -52,6 +52,10 @@ describe('redundant optional call machine check', () => {
     expect(findings).toHaveLength(1);
   });
 
+  it('detects an options property whose key differs from the condition value', () => {
+    expect(findRedundantOptionalCalls('if (x) f(a, {opt: x}); else f(a);')).toHaveLength(1);
+  });
+
   it('detects a shorthand property tied to the branch condition', () => {
     const findings = findRedundantOptionalCalls(`
       if (format) {
@@ -74,6 +78,7 @@ describe('redundant optional call machine check', () => {
     ['multiple statements', 'if (options.format !== undefined) { prepare(); processFile(input, { format: options.format }); } else { processFile(input); }'],
     ['different await behavior', 'if (options.format !== undefined) { await processFile(input, { format: options.format }); } else { processFile(input); }'],
     ['an unrelated options value', 'if (options.format !== undefined) { processFile(input, { format: options.other }); } else { processFile(input); }'],
+    ['a computed options key', 'if (format) { processFile(input, { [getKey()]: format }); } else { processFile(input); }'],
     ['multiple options properties', 'if (options.format !== undefined) { processFile(input, { format: options.format, other: true }); } else { processFile(input); }'],
     ['return statements', 'if (options.format !== undefined) { return processFile(input, { format: options.format }); } else { return processFile(input); }'],
   ])('does not report %s', (_name, source) => {

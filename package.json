@@ -238,6 +238,7 @@
     "commander": "^12.1.0",
     "cross-spawn": "^7.0.6",
     "ink": "7.1.1",
+    "minimatch": "11.0.4",
     "react": "19.2.8",
     "semver": "^7.8.5",
     "smol-toml": "1.9.1",

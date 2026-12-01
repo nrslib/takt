@@ -22,6 +22,11 @@ import { sanitizeSensitiveText } from '../quality-gates/commandGateMessage.js';
 
 const MACHINE_CHECK_ARTIFACTS_DIR = 'machine-checks';
 const MACHINE_CHECK_ALLOCATION_FILENAME = 'allocation.json';
+const MACHINE_CHECK_INPUT_FILENAME = 'input.json';
+const MACHINE_CHECK_STDOUT_FILENAME = 'stdout.log';
+const MACHINE_CHECK_STDERR_FILENAME = 'stderr.log';
+const MACHINE_CHECK_RESULT_FILENAME = 'result.json';
+const MACHINE_CHECK_SUMMARY_FILENAME = 'summary.json';
 
 interface MachineCheckAttemptPaths {
   readonly attemptDirectory: string;
@@ -107,11 +112,11 @@ function resolveAttemptPaths(input: {
   return {
     attemptDirectory,
     allocationPath: join(attemptDirectory, MACHINE_CHECK_ALLOCATION_FILENAME),
-    inputPath: join(attemptDirectory, 'input.json'),
-    stdoutPath: join(attemptDirectory, 'stdout.log'),
-    stderrPath: join(attemptDirectory, 'stderr.log'),
-    resultPath: join(attemptDirectory, 'result.json'),
-    summaryPath: join(machineChecksRoot, 'summary.json'),
+    inputPath: join(attemptDirectory, MACHINE_CHECK_INPUT_FILENAME),
+    stdoutPath: join(attemptDirectory, MACHINE_CHECK_STDOUT_FILENAME),
+    stderrPath: join(attemptDirectory, MACHINE_CHECK_STDERR_FILENAME),
+    resultPath: join(attemptDirectory, MACHINE_CHECK_RESULT_FILENAME),
+    summaryPath: join(machineChecksRoot, MACHINE_CHECK_SUMMARY_FILENAME),
   };
 }
 
@@ -196,11 +201,11 @@ export function writeMachineCheckInput(input: MachineCheckAttemptReservationInpu
   try {
     const paths = resolveAttemptPaths(input);
     capturePrivateDirectoryReadSnapshot(paths.attemptDirectory);
-    writeNewPrivateFileWithMode(paths.inputPath, `${JSON.stringify(sanitizeValue({
+    writeNewPrivateFileWithMode(paths.inputPath, `${JSON.stringify({
       scope: 'task_diff',
       repository_root: input.repositoryRoot,
       changed_files: input.changedFiles,
-    }), null, 2)}\n`, 0o600);
+    }, null, 2)}\n`, 0o600);
     return toReferences(input.projectRoot, paths);
   } catch (error) {
     throw inputSaveError(error, true);
@@ -225,7 +230,7 @@ interface EvidenceWriteInput {
   readonly cwd: string;
   readonly stdout?: string;
   readonly stderr?: string;
-  readonly history: MachineCheckEvidence[];
+  readonly history: readonly MachineCheckEvidence[];
 }
 
 function serializeResult(input: EvidenceWriteInput, evidence: MachineCheckEvidence): string {
@@ -250,9 +255,9 @@ function serializeResult(input: EvidenceWriteInput, evidence: MachineCheckEviden
     exit_code: evidence.exitCode ?? null,
     error: evidence.reason === undefined ? null : { message: evidence.reason },
     artifacts: {
-      ...(evidence.inputPath === undefined ? {} : { input: 'input.json' }),
-      ...(evidence.stdoutPath === undefined ? {} : { stdout: 'stdout.log' }),
-      ...(evidence.stderrPath === undefined ? {} : { stderr: 'stderr.log' }),
+      ...(evidence.inputPath === undefined ? {} : { input: MACHINE_CHECK_INPUT_FILENAME }),
+      ...(evidence.stdoutPath === undefined ? {} : { stdout: MACHINE_CHECK_STDOUT_FILENAME }),
+      ...(evidence.stderrPath === undefined ? {} : { stderr: MACHINE_CHECK_STDERR_FILENAME }),
     },
   }), null, 2)}\n`;
 }
@@ -328,9 +333,7 @@ export function writeMachineCheckEvidence(input: EvidenceWriteInput): MachineChe
       };
     }
   }
-  evidence = sanitizeMachineCheckEvidence(evidence);
-  input.history.push(evidence);
-  return evidence;
+  return sanitizeMachineCheckEvidence(evidence);
 }
 
 const MachineCheckAttemptAllocationSchema = z.object({
@@ -444,7 +447,7 @@ export function readMachineCheckEvidenceHistory(input: {
   readonly runRoot: string;
   readonly projectRoot: string;
 }): MachineCheckEvidence[] {
-  const summaryPath = join(input.runRoot, MACHINE_CHECK_ARTIFACTS_DIR, 'summary.json');
+  const summaryPath = join(input.runRoot, MACHINE_CHECK_ARTIFACTS_DIR, MACHINE_CHECK_SUMMARY_FILENAME);
   const snapshot = readPrivateFileState(summaryPath);
   if (!('content' in snapshot)) return [];
   const parsed = MachineCheckSummarySchema.safeParse(JSON.parse(snapshot.content.toString('utf8')));

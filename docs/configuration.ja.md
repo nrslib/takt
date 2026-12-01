@@ -536,14 +536,14 @@ workflow_machine_checks:
   custom_scripts: true
 ```
 
-project の明示値（`false` を含む）は global より優先されます。`TAKT_WORKFLOW_MACHINE_CHECKS_CUSTOM_SCRIPTS=true|false` はファイル値より優先され、root object は `TAKT_WORKFLOW_MACHINE_CHECKS={"custom_scripts":true}` でも指定できます。許可なしの global / project custom command 参照は、step fragment や config override 由来でも workflow 読み込み時に失敗します。builtin check にはこの許可は不要です。command と cwd は実行時の ProjectRoot を基準にするため、global 定義でも各 project の `./scripts/...` を共有できます。
+project の明示値（`false` を含む）は global より優先されます。`TAKT_WORKFLOW_MACHINE_CHECKS_CUSTOM_SCRIPTS=true|false` はファイル値より優先され、root object は `TAKT_WORKFLOW_MACHINE_CHECKS={"custom_scripts":true}` でも指定できます。許可なしの global / project custom command 参照は、step fragment や config override 由来でも workflow 読み込み時に失敗します。builtin check にはこの許可は不要です。相対指定の実行ファイルパスと `cwd` は実行時の ProjectRoot を基準に解決するため、global 定義でも各 project の `./scripts/...` を利用できます。実行ファイルと `cwd` は ProjectRoot 外も指定できます。
 
-`~/.takt/config.yaml` と project `.takt/config.yaml` の両方で、共通および step 固有の検査を指定できます。
+`~/.takt/config.yaml` と project `.takt/config.yaml` の両方で、共通および step 固有の検査を指定できます。この例では `.takt/checks/project/` に `project/lint` と `project/existing-script` を定義し、カスタムスクリプトを有効にしておきます。
 
 ```yaml
 workflow_overrides:
   machine_checks:
-    - uses: ai-antipattern/redundant-optional-call
+    - uses: project/lint
       enforcement: required
       max_attempts: 3
       on_exhausted: abort

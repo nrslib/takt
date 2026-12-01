@@ -135,15 +135,15 @@ function normalizeCompletionRetryAlias(
   return normalized;
 }
 
-function mergeStepValues(base: RawRecord, override: RawRecord): RawRecord {
+function mergeStepValues(base: RawRecord, override: RawRecord, appendMachineChecks: boolean): RawRecord {
   const result: RawRecord = { ...base };
   for (const [key, overrideValue] of Object.entries(override)) {
     if (overrideValue === undefined) continue;
     const baseValue = getOwnValue(base, key);
-    result[key] = key === 'machine_checks' && Array.isArray(baseValue) && Array.isArray(overrideValue)
+    result[key] = appendMachineChecks && key === 'machine_checks' && Array.isArray(baseValue) && Array.isArray(overrideValue)
       ? [...baseValue, ...overrideValue]
       : isPlainObject(baseValue) && isPlainObject(overrideValue)
-        ? mergeStepValues(baseValue, overrideValue)
+        ? mergeStepValues(baseValue, overrideValue, false)
         : overrideValue;
   }
   return result;
@@ -580,7 +580,7 @@ function expandStep(
   }
   delete inlineStep.rules;
   delete inlineStep.with;
-  const merged = mergeStepValues(fragmentValue, inlineStep);
+  const merged = mergeStepValues(fragmentValue, inlineStep, true);
   const fragmentParallelContext = getOwnValue(fragmentInline, 'parallel') === undefined
     ? expandedBase.parallelContext
     : { scope: fragmentScope, stack: fragmentStack };

@@ -1,9 +1,9 @@
-import { matchesGlob } from 'node:path';
 import { z } from 'zod/v4';
 import {
   DEFAULT_MACHINE_CHECK_MAX_ATTEMPTS,
   DEFAULT_MACHINE_CHECK_ON_EXHAUSTED,
 } from '../../models/machine-check-types.js';
+import { compileMachineCheckGlob } from './applicability-glob.js';
 
 const MachineCheckNameSchema = z.string().regex(
   /^[a-z0-9][a-z0-9-]*(?:\/[a-z0-9][a-z0-9-]*)+$/,
@@ -15,7 +15,7 @@ const GlobSchema = z.string().trim().min(1).refine(
   'glob must be repository-relative and cannot contain ".."',
 ).refine((pattern) => {
   try {
-    matchesGlob('machine-check', pattern);
+    compileMachineCheckGlob(pattern);
     return true;
   } catch {
     return false;

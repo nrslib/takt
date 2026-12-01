@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import { evaluateMachineCheckApplicability } from '../core/workflow/machine-checks/applicability.js';
+import { resolveMachineCheckExecutable } from '../core/workflow/machine-checks/executable.js';
+
+vi.mock('../core/workflow/machine-checks/executable.js', () => ({
+  resolveMachineCheckExecutable: vi.fn(),
+}));
 
 describe('machine check applicability', () => {
   it('matches any changed-file glob and all required tools', () => {
@@ -12,6 +17,21 @@ describe('machine check applicability', () => {
       commandCwd: '/unused',
       changedFiles: ['src/input.ts'],
     }, () => true)).toEqual({ status: 'APPLICABLE' });
+  });
+
+  it.each([
+    ['**/*.ts', '.storybook/main.ts'],
+    ['.github/*/check.ts', '.github/.scripts/check.ts'],
+    ['**/{main,check}.@(ts|tsx)', '.github/scripts/check.ts'],
+    ['**/*.ts', 'src/.config.ts'],
+    ['**/.*.ts', 'src/.config.ts'],
+  ])('matches glob %s against changed path %s including hidden entries', (pattern, path) => {
+    expect(evaluateMachineCheckApplicability({ changedFiles: { any: [pattern] } }, {
+      repositoryRoot: '/unused',
+      projectRoot: '/unused',
+      commandCwd: '/unused',
+      changedFiles: [path],
+    })).toEqual({ status: 'APPLICABLE' });
   });
 
   it('returns NOT_APPLICABLE before checking tools when no changed file matches', () => {
@@ -39,5 +59,25 @@ describe('machine check applicability', () => {
       commandCwd: '/unused',
       changedFiles: ['src/input.ts'],
     }, (tool) => tool === 'node')).toMatchObject({ status: 'ERROR', reason: expect.stringContaining('missing') });
+  });
+
+  it('returns the executable resolution reasons for all unavailable tools', () => {
+    const resolver = vi.mocked(resolveMachineCheckExecutable);
+    resolver
+      .mockReturnValueOnce('/bin/node')
+      .mockImplementationOnce(() => { throw new Error('Use a directly executable binary such as node.exe'); })
+      .mockImplementationOnce(() => { throw new Error('Executable is unavailable on PATH: check'); });
+
+    const result = evaluateMachineCheckApplicability({ tools: { all: ['node', 'npm', 'check'] } }, {
+      repositoryRoot: '/unused',
+      projectRoot: '/unused',
+      commandCwd: '/unused',
+      changedFiles: [],
+    });
+
+    expect(result).toMatchObject({
+      status: 'ERROR',
+      reason: expect.stringMatching(/npm.*node\.exe.*check.*unavailable on PATH/s),
+    });
   });
 });

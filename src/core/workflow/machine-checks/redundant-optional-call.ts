@@ -67,11 +67,6 @@ function sameTypeArguments(
   ));
 }
 
-function getOptionPropertyName(name: ts.PropertyName): string | undefined {
-  if (ts.isIdentifier(name) || ts.isStringLiteral(name)) return name.text;
-  return undefined;
-}
-
 function getConditionValue(
   condition: ts.Expression,
   longerBranch: 'then' | 'else',
@@ -117,13 +112,12 @@ function matchesRedundantOptionalCall(
   const property = option.properties[0]!;
   if (!ts.isPropertyAssignment(property) && !ts.isShorthandPropertyAssignment(property)) return false;
   if (ts.isShorthandPropertyAssignment(property) && property.objectAssignmentInitializer !== undefined) return false;
-  const propertyName = getOptionPropertyName(property.name);
+  if (!ts.isIdentifier(property.name) && !ts.isStringLiteral(property.name)) return false;
   const conditionValue = getConditionValue(statement.expression, longerBranch);
-  if (propertyName === undefined || conditionValue === undefined) return false;
+  if (conditionValue === undefined
+    || (!ts.isIdentifier(conditionValue) && !ts.isPropertyAccessExpression(conditionValue))) return false;
   const propertyValue = ts.isPropertyAssignment(property) ? property.initializer : property.name;
-  if (printNode(propertyValue, sourceFile, printer) !== printNode(conditionValue, sourceFile, printer)) return false;
-  if (ts.isIdentifier(conditionValue)) return propertyName === conditionValue.text;
-  return ts.isPropertyAccessExpression(conditionValue) && propertyName === conditionValue.name.text;
+  return printNode(propertyValue, sourceFile, printer) === printNode(conditionValue, sourceFile, printer);
 }
 
 function inspectSource(sourceFile: ts.SourceFile): MachineCheckFinding[] {

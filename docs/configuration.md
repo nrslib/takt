@@ -540,14 +540,14 @@ workflow_machine_checks:
   custom_scripts: true
 ```
 
-An explicit project value, including `false`, overrides global. `TAKT_WORKFLOW_MACHINE_CHECKS_CUSTOM_SCRIPTS=true|false` overrides file values; the root object also accepts `TAKT_WORKFLOW_MACHINE_CHECKS={"custom_scripts":true}`. Referencing a global or project custom command without permission fails during workflow loading, including when the reference came from a step fragment or config override. Builtin checks do not need this permission. Commands and cwd resolve from the runtime ProjectRoot, so a global definition can reuse `./scripts/...` independently in each project.
+An explicit project value, including `false`, overrides global. `TAKT_WORKFLOW_MACHINE_CHECKS_CUSTOM_SCRIPTS=true|false` overrides file values; the root object also accepts `TAKT_WORKFLOW_MACHINE_CHECKS={"custom_scripts":true}`. Referencing a global or project custom command without permission fails during workflow loading, including when the reference came from a step fragment or config override. Builtin checks do not need this permission. Relative executable paths and relative `cwd` resolve from the runtime ProjectRoot, so a global definition can reuse `./scripts/...` independently in each project. Executable paths and `cwd` can also point outside ProjectRoot.
 
-Both `~/.takt/config.yaml` and project `.takt/config.yaml` accept shared and step-specific checks:
+Both `~/.takt/config.yaml` and project `.takt/config.yaml` accept shared and step-specific checks. This example assumes you have defined `project/lint` and `project/existing-script` under `.takt/checks/project/` and enabled custom scripts.
 
 ```yaml
 workflow_overrides:
   machine_checks:
-    - uses: ai-antipattern/redundant-optional-call
+    - uses: project/lint
       enforcement: required
       max_attempts: 3
       on_exhausted: abort

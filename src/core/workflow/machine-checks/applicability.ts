@@ -1,7 +1,9 @@
 import { readdirSync } from 'node:fs';
-import { isAbsolute, join, matchesGlob, relative, resolve, sep } from 'node:path';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { MachineCheckApplicability } from '../../models/machine-check-types.js';
 import { buildCommandEnv } from '../../../shared/utils/bounded-command-runner.js';
+import { getErrorMessage } from '../../../shared/utils/error.js';
+import { compileMachineCheckGlob } from './applicability-glob.js';
 import { resolveMachineCheckExecutable } from './executable.js';
 
 export type MachineCheckApplicabilityResult =
@@ -24,19 +26,21 @@ function* listProjectFiles(root: string, excludedRoots: readonly string[]): Gene
     for (const entry of readdirSync(directory, { withFileTypes: true })) {
       if (directory === root && entry.name === '.git') continue;
       const absolutePath = join(directory, entry.name);
-      if (entry.isDirectory()) pending.push(absolutePath);
-      if (!entry.isDirectory()) yield relative(root, absolutePath).split(sep).join('/');
+      if (entry.isDirectory()) {
+        if (entry.name !== 'node_modules') pending.push(absolutePath);
+      } else {
+        yield relative(root, absolutePath).split(sep).join('/');
+      }
     }
   }
 }
 
-function isMachineCheckToolAvailable(tool: string, projectRoot: string, commandCwd: string): boolean {
-  try {
-    resolveMachineCheckExecutable(tool, projectRoot, commandCwd, buildCommandEnv(process.env));
-    return true;
-  } catch {
-    return false;
+function matchesAnyPath(paths: Iterable<string>, patterns: readonly string[]): boolean {
+  const globs = patterns.map(compileMachineCheckGlob);
+  for (const path of paths) {
+    if (globs.some((glob) => glob.match(path))) return true;
   }
+  return false;
 }
 
 export function evaluateMachineCheckApplicability(
@@ -48,27 +52,29 @@ export function evaluateMachineCheckApplicability(
     readonly projectRoot: string;
     readonly commandCwd: string;
   },
-  toolAvailable: (tool: string) => boolean = (tool) => (
-    isMachineCheckToolAvailable(tool, input.projectRoot, input.commandCwd)
-  ),
+  toolAvailable: (tool: string) => boolean = (tool) => {
+    resolveMachineCheckExecutable(tool, input.projectRoot, input.commandCwd, buildCommandEnv(process.env));
+    return true;
+  },
 ): MachineCheckApplicabilityResult {
   if (applicability.changedFiles !== undefined
-    && !applicability.changedFiles.any.some((pattern) => input.changedFiles.some((path) => matchesGlob(path, pattern)))) {
+    && !matchesAnyPath(input.changedFiles, applicability.changedFiles.any)) {
     return { status: 'NOT_APPLICABLE', reason: 'changed_files.any did not match the task diff' };
   }
-  if (applicability.projectFiles !== undefined) {
-    let matched = false;
-    for (const path of listProjectFiles(input.repositoryRoot, input.excludedProjectFileRoots ?? [])) {
-      if (applicability.projectFiles.any.some((pattern) => matchesGlob(path, pattern))) {
-        matched = true;
-        break;
-      }
-    }
-    if (!matched) {
-      return { status: 'NOT_APPLICABLE', reason: 'project_files.any did not match a project file' };
+  if (applicability.projectFiles !== undefined && !matchesAnyPath(
+    listProjectFiles(input.repositoryRoot, input.excludedProjectFileRoots ?? []),
+    applicability.projectFiles.any,
+  )) {
+    return { status: 'NOT_APPLICABLE', reason: 'project_files.any did not match a project file' };
+  }
+  const missingTools: string[] = [];
+  for (const tool of applicability.tools?.all ?? []) {
+    try {
+      if (!toolAvailable(tool)) missingTools.push(tool);
+    } catch (error) {
+      missingTools.push(`${tool} (${getErrorMessage(error)})`);
     }
   }
-  const missingTools = applicability.tools?.all.filter((tool) => !toolAvailable(tool)) ?? [];
   if (missingTools.length > 0) {
     return { status: 'ERROR', reason: `Required tools are unavailable: ${missingTools.join(', ')}` };
   }

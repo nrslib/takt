@@ -3,7 +3,6 @@ import type { MachineCheckExecutor, MachineCheckFinding } from '../../models/mac
 import { DEFAULT_COMMAND_GATE_TIMEOUT_MS } from '../../models/quality-gate-defaults.js';
 import { pickCommandGateNestedObservabilityEnv } from '../../../shared/telemetry/index.js';
 import { buildCommandEnv, runBoundedCommand } from '../../../shared/utils/bounded-command-runner.js';
-import { isRealPathInside } from '../../../shared/utils/index.js';
 import { truncateUtf8 } from '../../../shared/utils/utf8.js';
 import { resolveGateCwd } from '../quality-gates/commandGateCwd.js';
 import { resolveMachineCheckExecutable } from './executable.js';
@@ -94,14 +93,6 @@ export async function runCommandMachineCheck(input: {
 }): Promise<MachineCheckExecutionResult> {
   input.signal?.throwIfAborted();
   const cwd = resolveGateCwd(input.projectRoot, input.executor.cwd);
-  if (!isRealPathInside(input.projectRoot, cwd)) {
-    return {
-      status: 'ERROR',
-      findings: [],
-      reason: `Machine check cwd must stay inside the project root: ${cwd}`,
-      cwd,
-    };
-  }
   const env = {
     ...buildCommandEnv(process.env),
     ...pickCommandGateNestedObservabilityEnv(input.childProcessEnv),

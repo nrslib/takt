@@ -716,6 +716,39 @@ args:
     });
   });
 
+  it('overrides a callable argument named machine_checks when expanding a step fragment', () => {
+    writeFile(projectDir, '.takt/workflows/called.yaml', `name: called
+subworkflow:
+  callable: true
+  params:
+    machine_checks:
+      type: companion_ref[]
+  returns: [done]
+initial_step: child
+steps:
+  - name: child
+    instruction: child
+    companion:
+      $param: machine_checks
+    rules:
+      - condition: done
+        return: done
+`);
+    writeProjectFragment(projectDir, 'delegate-with-check-args', `kind: workflow_call
+call: called
+args:
+  machine_checks: [reviewer-a]
+`);
+    const workflowPath = writeWorkflow(projectDir, 'call-check-args', `  - uses: delegate-with-check-args
+    args:
+      machine_checks: [reviewer-b]${COMPLETE_CALLER_RULES}`, 'delegate-with-check-args');
+
+    expect(loadWorkflowFromFile(workflowPath, projectDir).steps[0]).toMatchObject({
+      kind: 'workflow_call',
+      args: { machine_checks: ['reviewer-b'] },
+    });
+  });
+
   it('should reject circular fragment references with the complete reference chain', () => {
     writeProjectFragment(projectDir, 'first', 'uses: second\n');
     writeProjectFragment(projectDir, 'second', 'uses: first\n');

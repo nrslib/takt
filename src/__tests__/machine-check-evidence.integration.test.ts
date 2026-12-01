@@ -62,7 +62,7 @@ function writeAttempt(input: {
   artifactSequence: number;
   status: MachineCheckEvidence['status'];
   entrySequence?: number;
-  history: MachineCheckEvidence[];
+  history: readonly MachineCheckEvidence[];
 }): MachineCheckEvidence {
   reserveMachineCheckAttempt({
     runRoot: input.runRoot,
@@ -152,10 +152,11 @@ async function runPassingCheckWithSaveFailure(
 }
 
 describe('machine check evidence persistence', () => {
-  it('preserves ordinary changed file paths and redacts sensitive text in the saved input', () => {
+  it('preserves original paths in input.json and keeps the file private', () => {
     const projectRoot = project();
     const runRoot = join(projectRoot, '.takt', 'runs', 'run');
     const changedFile = 'src/token=top-secret.ts';
+    const repositoryRoot = join(projectRoot, 'token=top-secret');
     reserveMachineCheckAttempt({
       runRoot,
       projectRoot,
@@ -172,24 +173,25 @@ describe('machine check evidence persistence', () => {
       uses: 'custom/check',
       artifactSequence: 1,
       entrySequence: 1,
-      repositoryRoot: join(projectRoot, 'token=top-secret'),
+      repositoryRoot,
       changedFiles: ['src/input.ts', changedFile],
     });
 
-    expect(JSON.parse(readFileSync(join(projectRoot, references.inputPath), 'utf8'))).toEqual({
+    const inputPath = join(projectRoot, references.inputPath);
+    expect(JSON.parse(readFileSync(inputPath, 'utf8'))).toEqual({
       scope: 'task_diff',
-      repository_root: join(projectRoot, 'token=[REDACTED]'),
-      changed_files: ['src/input.ts', 'src/token=[REDACTED]'],
+      repository_root: repositoryRoot,
+      changed_files: ['src/input.ts', changedFile],
     });
+    if (process.platform !== 'win32') expect(statSync(inputPath).mode & 0o777).toBe(0o600);
   });
 
   it('restores sequences when the latest allocation is newer than the summary', () => {
     const projectRoot = project();
     const runRoot = join(projectRoot, '.takt', 'runs', 'run');
-    const history: MachineCheckEvidence[] = [];
     const tracker = new MachineCheckAttemptTracker();
     const first = tracker.nextAttempt(tracker.beginStep('edit', 'resume/edit'), 'custom/check');
-    writeAttempt({ projectRoot, runRoot, stepName: 'edit', artifactSequence: first.artifactSequence, status: 'FAIL', history });
+    writeAttempt({ projectRoot, runRoot, stepName: 'edit', artifactSequence: first.artifactSequence, status: 'FAIL', history: [] });
     reserveMachineCheckAttempt({
       projectRoot, runRoot, stepName: 'edit', uses: 'custom/check', entrySequence: 2, artifactSequence: 2,
     });
@@ -202,12 +204,14 @@ describe('machine check evidence persistence', () => {
     resumedTracker.restoreArtifactSequences(restored, allocations);
     const resumed = resumedTracker.nextAttempt(resumedTracker.beginStep('edit', 'resume/edit'), 'custom/check');
     expect(resumed).toEqual({ attempt: 1, artifactSequence: 3, entrySequence: 3 });
-    writeAttempt({
+    const resumedEvidence = writeAttempt({
       projectRoot, runRoot, stepName: 'edit', artifactSequence: resumed.artifactSequence,
       status: 'PASS', entrySequence: resumed.entrySequence, history: restored,
     });
 
     const summary = readMachineCheckEvidenceHistory({ runRoot, projectRoot });
+    expect(restored.map(({ artifactSequence }) => artifactSequence)).toEqual([1]);
+    expect(summary.at(-1)).toEqual(resumedEvidence);
     expect(summary.map((attempt) => [attempt.artifactSequence, attempt.status])).toEqual([[1, 'FAIL'], [3, 'PASS']]);
     expect(summary[0]!.resultPath).toContain(join('attempts', '001'));
     expect(summary[1]!.resultPath).toContain(join('attempts', '003'));
@@ -293,14 +297,15 @@ describe('machine check evidence persistence', () => {
   it('keeps sanitized step paths distinct for distinct raw step names', () => {
     const projectRoot = project();
     const runRoot = join(projectRoot, '.takt', 'runs', 'run');
-    const history: MachineCheckEvidence[] = [];
-    const first = writeAttempt({ projectRoot, runRoot, stepName: 'a/b', artifactSequence: 1, status: 'FAIL', history });
-    const second = writeAttempt({ projectRoot, runRoot, stepName: 'a:b', artifactSequence: 1, status: 'PASS', history });
+    const first = writeAttempt({ projectRoot, runRoot, stepName: 'a/b', artifactSequence: 1, status: 'FAIL', history: [] });
+    const second = writeAttempt({ projectRoot, runRoot, stepName: 'a:b', artifactSequence: 1, status: 'PASS', history: [first] });
     const collidingSanitizedName = `a_b-${createHash('sha256').update('a/b').digest('hex').slice(0, 12)}`;
-    const third = writeAttempt({ projectRoot, runRoot, stepName: collidingSanitizedName, artifactSequence: 1, status: 'PASS', history });
+    const third = writeAttempt({
+      projectRoot, runRoot, stepName: collidingSanitizedName, artifactSequence: 1, status: 'PASS', history: [first, second],
+    });
 
     expect(new Set([first.resultPath, second.resultPath, third.resultPath]).size).toBe(3);
-    expect(history).toHaveLength(3);
+    expect(readMachineCheckEvidenceHistory({ runRoot, projectRoot })).toEqual([first, second, third]);
   });
 
   it('writes evidence to the reserved raw step directory after sanitizing the step name', async () => {

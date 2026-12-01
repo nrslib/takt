@@ -103,7 +103,7 @@ function writeWorkflow(options: {
     ).replace('applicability: {}', "applicability:\n  changed_files:\n    any: ['**/*.py']"));
   }
   if (options.executionError === true) {
-    writeFileSync(definitionPath, readFileSync(definitionPath, 'utf8').replace('cwd: .', 'cwd: ..'));
+    writeFileSync(definitionPath, readFileSync(definitionPath, 'utf8').replace('cwd: .', 'cwd: missing-working-directory'));
   }
   const workflowPath = join(repo.path, '.takt', 'workflows', 'machine-checks.yaml');
   mkdirSync(join(workflowPath, '..'), { recursive: true });

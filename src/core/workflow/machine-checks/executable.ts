@@ -1,6 +1,5 @@
 import { accessSync, constants, realpathSync, statSync } from 'node:fs';
-import { basename, delimiter, dirname, extname, isAbsolute, join, resolve } from 'node:path';
-import { isPathInside, isRealPathInside } from '../../../shared/utils/index.js';
+import { delimiter, extname, isAbsolute, resolve } from 'node:path';
 
 function executableCandidates(tool: string, pathExt: string | undefined): string[] {
   if (process.platform !== 'win32') return [tool];
@@ -52,7 +51,9 @@ export function resolveMachineCheckExecutable(
   cwd: string,
   env: NodeJS.ProcessEnv,
 ): string {
-  if (!isAbsolute(executable) && !/[\\/]/.test(executable)) {
+  const absolute = isAbsolute(executable);
+  const driveRelative = process.platform === 'win32' && !absolute && /^[a-z]:/i.test(executable);
+  if (!absolute && !driveRelative && !/[\\/]/.test(executable)) {
     const resolved = findMachineCheckExecutable(executable, env.PATH ?? env.Path, env.PATHEXT, cwd);
     if (resolved === undefined) {
       const windowsGuidance = process.platform === 'win32'
@@ -60,23 +61,15 @@ export function resolveMachineCheckExecutable(
         : '';
       throw new Error(`Executable is unavailable on PATH: ${executable}${windowsGuidance}`);
     }
-    const canonicalProjectRoot = realpathSync.native(projectRoot);
     const canonical = realpathSync.native(resolved);
-    const candidateLocation = join(realpathSync.native(dirname(resolved)), basename(resolved));
     assertWindowsExecutableExtension(executable, canonical);
-    const isProjectCandidate = isPathInside(projectRoot, resolved)
-      || isPathInside(canonicalProjectRoot, candidateLocation);
-    if (isProjectCandidate && !isPathInside(canonicalProjectRoot, canonical)) {
-      throw new Error(`Machine check executable must stay inside the project root: ${executable}`);
-    }
     return canonical;
   }
-  const candidate = isAbsolute(executable) ? resolve(executable) : resolve(projectRoot, executable);
+  // Drive-relative executables use ProjectRoot instead of Windows' per-drive working directory.
+  const relativePath = driveRelative ? `./${executable.slice(2)}` : executable;
+  const candidate = absolute ? resolve(executable) : resolve(projectRoot, relativePath);
   const canonical = realpathSync(candidate);
   assertWindowsExecutableExtension(executable, canonical);
-  if (!isRealPathInside(projectRoot, canonical)) {
-    throw new Error(`Machine check executable must stay inside the project root: ${executable}`);
-  }
   if (!statSync(canonical).isFile()) {
     throw new Error(`Machine check executable is not a regular file: ${executable}`);
   }

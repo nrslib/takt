@@ -1,5 +1,4 @@
 import { dirname } from 'node:path';
-import { sanitizeSensitiveText } from '../../../shared/utils/sensitiveText.js';
 import type { AgentResponse } from '../../models/response.js';
 import type {
   MachineCheckEvidence,
@@ -88,12 +87,6 @@ async function executeMachineCheck(
       };
     }
     if (check.definition.executor.type === 'command') {
-      if (sanitizeSensitiveText(repositoryRoot) !== repositoryRoot) {
-        throw new Error('Machine check cannot execute because the repository root would be redacted in its input');
-      }
-      if (changedFiles.some((path) => sanitizeSensitiveText(path) !== path)) {
-        throw new Error('Machine check cannot execute because a changed file path would be redacted in its input');
-      }
       return await runCommandMachineCheck({
         executor: check.definition.executor,
         repositoryRoot,
@@ -257,8 +250,8 @@ export async function runMachineChecks(options: RunMachineChecksOptions): Promis
         completedAt: new Date().toISOString(),
         reason: `Could not save machine check evidence: ${error instanceof Error ? error.message : String(error)}`,
       };
-      options.evidenceHistory.push(evidence);
     }
+    options.evidenceHistory.push(evidence);
 
     if (evidence.enforcement === 'advisory') {
       evidenceItems.push(evidence);

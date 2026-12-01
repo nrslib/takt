@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join, relative } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MachineCheckEnforcement, MachineCheckEvidence, MachineCheckOnExhausted, ResolvedMachineCheck, WorkflowConfig, WorkflowStep } from '../core/models/index.js';
 import { renderMachineCheckReviewResults } from '../core/workflow/machine-checks/review-results.js';
@@ -84,7 +84,7 @@ function writeExternalScript(): string {
   const root = mkdtempSync(join(tmpdir(), 'takt-machine-check-outside-'));
   externalRoots.push(root);
   const scriptPath = join(root, 'outside.sh');
-  writeFileSync(scriptPath, '#!/bin/sh\nprintf ran > escape-marker\n', { mode: 0o700 });
+  writeFileSync(scriptPath, '#!/bin/sh\nprintf ran > outside-check-marker\n', { mode: 0o700 });
   return scriptPath;
 }
 
@@ -143,18 +143,9 @@ function makeBuiltinCheck(): ResolvedMachineCheck {
 }
 
 function makeRequiredAbortCheck(failure: 'error' | 'exhausted'): ResolvedMachineCheck {
-  const baseCheck = failure === 'error'
+  return failure === 'error'
     ? makeCheck('./.takt/quality-gates/check.sh', 'required', 3)
     : makeCheck(writeScript(99), 'required', 1);
-  return failure === 'error'
-    ? {
-        ...baseCheck,
-        definition: {
-          ...baseCheck.definition,
-          executor: { type: 'command', command: './.takt/quality-gates/check.sh', cwd: '..' },
-        },
-      }
-    : baseCheck;
 }
 
 function makeCall(name: string): WorkflowStep {
@@ -1357,14 +1348,7 @@ process.exit(count % 2 === 1 ? 7 : 0);
 
   it('records advisory ERROR distinctly from PASS and continues', async () => {
     const check = makeCheck('./.takt/quality-gates/check.sh', 'advisory', 3);
-    const erroredCheck: ResolvedMachineCheck = {
-      ...check,
-      definition: {
-        ...check.definition,
-        executor: { type: 'command', command: './.takt/quality-gates/check.sh', cwd: '..' },
-      },
-    };
-    createEngine(erroredCheck);
+    createEngine(check);
     mockRuleEvaluation.mockReturnValueOnce({ index: 0, method: 'auto_select' });
 
     const state = await engine!.run();
@@ -1396,11 +1380,14 @@ process.exit(count % 2 === 1 ? 7 : 0);
     expect(result.status).toBe('ERROR');
   });
 
-  it('aborts a required ERROR immediately without retrying', async () => {
-    const check = makeCheck('./.takt/quality-gates/check.sh', 'required', 3);
+  it.each(['missing', 'regular file'])('aborts a required check without retrying when cwd is a %s path', async (kind) => {
+    const command = writeScript(1);
+    const invalidCwd = 'invalid-working-directory';
+    if (kind === 'regular file') writeFileSync(join(cwd, invalidCwd), 'not a directory');
+    const check = makeCheck(command, 'required', 3);
     createEngine({
       ...check,
-      definition: { ...check.definition, executor: { type: 'command', command: check.definition.executor.type === 'command' ? check.definition.executor.command : 'unreachable', cwd: '..' } },
+      definition: { ...check.definition, executor: { type: 'command', command, cwd: invalidCwd } },
     });
 
     const state = await engine!.run();
@@ -1411,21 +1398,20 @@ process.exit(count % 2 === 1 ? 7 : 0);
     expect(existsSync(join(cwd, '.takt', 'check-count'))).toBe(false);
   });
 
-  it.each(['traversal', 'absolute'] as const)('rejects %s escape before executing the outside script', async (kind) => {
+  it.each(['traversal', 'absolute'] as const)('launches an external executable specified by %s path', async (kind) => {
     const outsideExecutable = process.platform === 'win32' ? process.execPath : writeExternalScript();
     const path = kind === 'traversal' ? relative(cwd, outsideExecutable) : outsideExecutable;
     const args = process.platform === 'win32'
-      ? ` -e "require('node:fs').writeFileSync('escape-marker', 'ran')"`
+      ? ` -e "require('node:fs').writeFileSync('outside-check-marker', 'ran')"`
       : '';
 
     const evidence = await runAdvisoryCommand(`"${path}"${args}`);
 
-    expect(evidence.status).toBe('ERROR');
-    expect(evidence.reason).toMatch(/must stay inside the project root/i);
-    expect(existsSync(join(cwd, 'escape-marker'))).toBe(false);
+    expect(evidence).toMatchObject({ status: 'PASS', exitCode: 0 });
+    expect(readFileSync(join(cwd, 'outside-check-marker'), 'utf8')).toBe('ran');
   });
 
-  it.skipIf(process.platform === 'win32')('rejects a symlink whose executable target is outside ProjectRoot', async () => {
+  it.skipIf(process.platform === 'win32')('directly launches a project symlink to an external executable', async () => {
     const outsideScript = writeExternalScript();
     const linkPath = join(cwd, '.takt', 'quality-gates', 'outside-link.sh');
     mkdirSync(join(linkPath, '..'), { recursive: true });
@@ -1433,9 +1419,20 @@ process.exit(count % 2 === 1 ? 7 : 0);
 
     const evidence = await runAdvisoryCommand('./.takt/quality-gates/outside-link.sh');
 
-    expect(evidence.status).toBe('ERROR');
-    expect(evidence.reason).toMatch(/must stay inside the project root/i);
-    expect(existsSync(join(cwd, 'escape-marker'))).toBe(false);
+    expect(evidence).toMatchObject({ status: 'PASS', exitCode: 0 });
+    expect(readFileSync(join(cwd, 'outside-check-marker'), 'utf8')).toBe('ran');
+  });
+
+  it.each(['relative', 'absolute'] as const)('runs the command from an external %s cwd', async (kind) => {
+    const outsideDirectory = mkdtempSync(join(tmpdir(), 'takt-machine-check-cwd-'));
+    externalRoots.push(outsideDirectory);
+    const commandCwd = kind === 'relative' ? relative(cwd, outsideDirectory) : outsideDirectory;
+    const command = `node -e "require('node:fs').writeFileSync('cwd-marker', 'ran')"`;
+
+    const evidence = await runAdvisoryCommand(command, commandCwd);
+
+    expect(evidence).toMatchObject({ status: 'PASS', exitCode: 0 });
+    expect(readFileSync(join(outsideDirectory, 'cwd-marker'), 'utf8')).toBe('ran');
   });
 
   it.skipIf(process.platform === 'win32')('allows a symlink whose executable target stays inside ProjectRoot', async () => {
@@ -1478,38 +1475,38 @@ process.exit(count % 2 === 1 ? 7 : 0);
     expect(evidence).toMatchObject({ status: 'PASS', exitCode: 0 });
   });
 
-  it('reports an input path changed by redaction as ERROR before launching the command', async () => {
-    const changedFile = 'token=example-secret.ts';
-    writeFileSync(join(cwd, changedFile), 'export const value = 1;\n');
-
-    const evidence = await runAdvisoryCommand(writeScript(1));
-
-    expect(evidence.status).toBe('ERROR');
-    expect(evidence.reason).toMatch(/changed file path.*redact/i);
-    expect(existsSync(join(cwd, '.takt', 'check-count'))).toBe(false);
-    const input = JSON.parse(readFileSync(join(cwd, evidence.inputPath!), 'utf8')) as { changed_files: string[] };
-    expect(input.changed_files).toContain('token=[REDACTED]');
-    expect(input.changed_files.join('\n')).not.toContain('example-secret');
-  });
-
-  it('records ERROR without launching when redaction would change the repository root', async () => {
+  it('runs the command with the original repository root and changed file paths in private input', async () => {
     externalRoots.push(cwd);
-    cwd = join(cwd, 'token=example-secret');
+    cwd = join(cwd, 'token=example-path');
     mkdirSync(cwd);
     git('init', '-q', '-b', 'main', '.');
-    writeFileSync(join(cwd, 'input.ts'), 'export const value = 1;\n');
+    mkdirSync(join(cwd, '.git', 'info'), { recursive: true });
+    writeFileSync(join(cwd, '.git', 'info', 'exclude'), '/.takt/\n');
+    const changedFile = 'token=example-file.ts';
+    const source = 'export const value = 1;\n';
+    writeFileSync(join(cwd, changedFile), source);
+    const command = writeScript(1);
+    const receivedPath = '.takt/received-input.json';
+    writeFileSync(scriptFilePath(), `
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+const input = JSON.parse(readFileSync(process.env.TAKT_MACHINE_CHECK_INPUT, 'utf8'));
+const contents = input.changed_files.map((path) => readFileSync(join(input.repository_root, path), 'utf8'));
+writeFileSync(${JSON.stringify(receivedPath)}, JSON.stringify({
+  input, contents, repositoryRootEnv: process.env.TAKT_MACHINE_CHECK_REPOSITORY_ROOT,
+}));
+`);
 
-    const evidence = await runAdvisoryCommand(writeScript(1));
+    const evidence = await runAdvisoryCommand(command);
 
-    expect(evidence.status).toBe('ERROR');
-    expect(evidence.reason).toMatch(/repository root.*redact/i);
-    expect(existsSync(join(cwd, '.takt', 'check-count'))).toBe(false);
-    const input = JSON.parse(readFileSync(join(cwd, evidence.inputPath!), 'utf8')) as {
-      repository_root: string;
-      changed_files: string[];
-    };
-    expect(basename(input.repository_root)).toBe('token=[REDACTED]');
-    expect(input.changed_files).toContain('input.ts');
+    expect(evidence).toMatchObject({ status: 'PASS', exitCode: 0 });
+    const inputPath = join(cwd, evidence.inputPath!);
+    const repositoryRoot = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd, encoding: 'utf8' }).trimEnd();
+    const expectedInput = { scope: 'task_diff', repository_root: repositoryRoot, changed_files: [changedFile] };
+    expect(JSON.parse(readFileSync(inputPath, 'utf8'))).toEqual(expectedInput);
+    expect(JSON.parse(readFileSync(join(cwd, receivedPath), 'utf8'))).toEqual({
+      input: expectedInput, contents: [source], repositoryRootEnv: repositoryRoot,
+    });
   });
 
   it.skipIf(process.platform === 'win32')('preserves the requested PATH command name as argv[0] after canonicalization', async () => {
@@ -1532,7 +1529,7 @@ process.exit(count % 2 === 1 ? 7 : 0);
     expect(readFileSync(join(cwd, evidence.stdoutPath!), 'utf8')).toBe(requestedCommand);
   });
 
-  it.skipIf(process.platform === 'win32')('rejects a ProjectRoot PATH candidate whose symlink target is outside ProjectRoot', async () => {
+  it.skipIf(process.platform === 'win32')('launches a project PATH candidate that links to an external executable', async () => {
     const outsideScript = writeExternalScript();
     const toolDirectory = join(cwd, 'tools');
     mkdirSync(toolDirectory, { recursive: true });
@@ -1548,28 +1545,11 @@ process.exit(count % 2 === 1 ? 7 : 0);
       else process.env.PATH = originalPath;
     }
 
-    expect(evidence.status).toBe('ERROR');
-    expect(evidence.reason).toMatch(/must stay inside the project root/i);
-    expect(existsSync(join(cwd, 'escape-marker'))).toBe(false);
+    expect(evidence).toMatchObject({ status: 'PASS', exitCode: 0 });
+    expect(readFileSync(join(cwd, 'outside-check-marker'), 'utf8')).toBe('ran');
   });
 
-  it.skipIf(process.platform === 'win32')('rejects a ProjectRoot PATH candidate through a case-only alias on a case-insensitive filesystem', (context) => {
-    const outsideScript = writeExternalScript();
-    const toolDirectory = join(cwd, 'tools');
-    mkdirSync(toolDirectory, { recursive: true });
-    symlinkSync(outsideScript, join(toolDirectory, 'outside-check'));
-    const aliasedToolDirectory = join(dirname(cwd), basename(cwd).toUpperCase(), 'tools');
-    if (!existsSync(aliasedToolDirectory)) {
-      context.skip();
-      return;
-    }
-
-    expect(aliasedToolDirectory).not.toBe(toolDirectory);
-    expect(() => resolveMachineCheckExecutable('outside-check', cwd, cwd, { PATH: aliasedToolDirectory }))
-      .toThrow('Machine check executable must stay inside the project root');
-  });
-
-  it.skipIf(process.platform === 'win32')('rejects an outside symlink in tools.all before launching the project command', async () => {
+  it.skipIf(process.platform === 'win32')('accepts a project PATH symlink to an external tool in tools.all and launches the command', async () => {
     const outsideScript = writeExternalScript();
     const toolDirectory = join(cwd, 'tools');
     mkdirSync(toolDirectory, { recursive: true });
@@ -1585,10 +1565,8 @@ process.exit(count % 2 === 1 ? 7 : 0);
       else process.env.PATH = originalPath;
     }
 
-    expect(evidence.status).toBe('ERROR');
-    expect(evidence.reason).toMatch(/required tools are unavailable: outside-check/i);
-    expect(existsSync(join(cwd, '.takt', 'check-count'))).toBe(false);
-    expect(existsSync(join(cwd, 'escape-marker'))).toBe(false);
+    expect(evidence).toMatchObject({ status: 'PASS', exitCode: 0 });
+    expect(readFileSync(join(cwd, '.takt', 'check-count'), 'utf8')).toBe('1');
   });
 
   it.skipIf(process.platform === 'win32').each([
@@ -1835,7 +1813,7 @@ export function run(input: string, options: { format?: string }): void {
     ]);
   });
 
-  it.each(['direct', 'parallel'] as const)('passes selected dynamic directive IDs and current evidence to Phase 2 in $execution execution', async (execution) => {
+  it.each(['direct', 'parallel'] as const)('passes selected dynamic directive IDs to Phase 1 and Phase 2 in %s execution', async (execution) => {
     const selectedStep = makeStep('edit', {
       edit: true,
       dynamicFacets: { pool: 'review-checks' },
@@ -1895,6 +1873,16 @@ export function run(input: string, options: { format?: string }): void {
     const state = await engine.run();
 
     expect(state.status, lastAbortReason).toBe('completed');
+    const phase1Call = vi.mocked(runAgent).mock.calls.find(
+      ([persona, , options]) => persona === selectedStep.persona && options?.executionPhase === 1,
+    );
+    expect(phase1Call).toBeDefined();
+    expect(instructionReviewView(phase1Call![1]).current_results).toContainEqual({
+      check_id: 'project/not-run',
+      status: 'NOT_RUN',
+      attempts: [],
+    });
+
     const reportCall = vi.mocked(runReportPhase).mock.calls[0];
     expect(reportCall).toBeDefined();
     const [reportStep, , reportContext] = reportCall!;
@@ -2251,18 +2239,9 @@ process.exit(7);
   });
 
   it.each(['error', 'exhausted'] as const)('does not let a parallel explicit error rule override required %s abort', async (failure) => {
-    const baseCheck = failure === 'error'
+    const check = failure === 'error'
       ? makeCheck('./.takt/quality-gates/check.sh', 'required', 3)
       : makeCheck(writeScript(99), 'required', 2);
-    const check = failure === 'error'
-      ? {
-          ...baseCheck,
-          definition: {
-            ...baseCheck.definition,
-            executor: { type: 'command' as const, command: './.takt/quality-gates/check.sh', cwd: '..' },
-          },
-        }
-      : baseCheck;
     const config: WorkflowConfig = {
       name: `parallel-machine-check-${failure}`,
       maxSteps: 6,
@@ -2319,18 +2298,9 @@ process.exit(7);
     { execution: 'parallel isolated', failure: 'exhausted' },
     { execution: 'parallel isolated', failure: 'error' },
   ] as const)('does not let a $execution workflow_call ABORT rule override required $failure abort', async ({ execution, failure }) => {
-    const baseCheck = failure === 'error'
+    const check = failure === 'error'
       ? makeCheck('./.takt/quality-gates/check.sh', 'required', 3)
       : makeCheck(writeScript(99), 'required', 2);
-    const check = failure === 'error'
-      ? {
-          ...baseCheck,
-          definition: {
-            ...baseCheck.definition,
-            executor: { type: 'command' as const, command: './.takt/quality-gates/check.sh', cwd: '..' },
-          },
-        }
-      : baseCheck;
     const child: WorkflowConfig = {
       name: 'machine-check-abort-child',
       subworkflow: { callable: true },
