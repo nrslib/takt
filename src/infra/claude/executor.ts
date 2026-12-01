@@ -140,7 +140,7 @@ export class QueryExecutor {
     let loaded: Awaited<ReturnType<typeof loadManagedSdk<'claude-sdk'>>>;
     try { loaded = await loadManagedSdk('claude-sdk'); }
     catch (error) { return { success: false, content: '', error: getErrorMessage(error) }; }
-    let executionOptions = { ...options, onStream: managedFailureStream(options.onStream, loaded.stale, 'claude-sdk') };
+    let executionOptions = { ...options, pathToClaudeCodeExecutable: options.pathToClaudeCodeExecutable || loaded.cliPath, onStream: managedFailureStream(options.onStream, loaded.stale, 'claude-sdk') };
     let result: QueryAttemptResult;
     let retries = 0;
     let resumedWithoutSession = false;

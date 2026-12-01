@@ -4,7 +4,7 @@ import { classifyToolResult } from '../tool-activity/result.js';
 import { RunningToolResult } from '../tool-activity/runningResult.js';
 import { normalizeToolResultText, toolResultSensitiveValues } from '../tool-activity/sanitize.js';
 import { CI_RESULT_BYTES, CI_RESULT_LINES, COMPACT_RESULT_BYTES, COMPACT_RESULT_LINES, groupToolActivities,
-  projectLabel, projectToolActivity, toolActivityDetail, toolActivityResultView, type ToolActivityResultView } from '../tool-activity/presentation.js';
+  projectLabel, projectToolActivity, projectToolActivityDetail, toolActivityResultView, type ToolActivityResultView } from '../tool-activity/presentation.js';
 import type { ToolActivityDisplayMode, ToolActivityEntry, ToolActivityGroup, ToolActivityProjection } from '../tool-activity/types.js';
 import { RETAINED_TOOL_OUTPUT_BYTES } from '../tool-activity/outputLimit.js';
 import { truncateUtf8 } from '../utils/utf8.js';
@@ -140,9 +140,7 @@ export class ToolActivityDisplay {
   detail(key: string, offset: number): ToolActivityProjection {
     const entry = this.history.get(key);
     if (entry === undefined) throw new RangeError('Unknown tool activity key');
-    const view = this.resultView(entry);
-    return { ...projectToolActivity(entry, 'expanded', view),
-      result: toolActivityDetail(entry, offset, undefined, undefined, view) };
+    return projectToolActivityDetail(entry, offset, this.resultView(entry));
   }
 
   flush(): void {

@@ -2,11 +2,11 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, relative } from 'node:path';
+import { basename, dirname, join, relative } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MachineCheckEnforcement, MachineCheckEvidence, MachineCheckOnExhausted, ResolvedMachineCheck, WorkflowConfig, WorkflowStep } from '../core/models/index.js';
 import { renderMachineCheckReviewResults } from '../core/workflow/machine-checks/review-results.js';
-import { findMachineCheckExecutable } from '../core/workflow/machine-checks/executable.js';
+import { findMachineCheckExecutable, resolveMachineCheckExecutable } from '../core/workflow/machine-checks/executable.js';
 import { reserveMachineCheckAttempt, writeMachineCheckInput } from '../core/workflow/machine-checks/evidence.js';
 import * as redundantOptionalCall from '../core/workflow/machine-checks/redundant-optional-call.js';
 import * as machineCheckApplicability from '../core/workflow/machine-checks/applicability.js';
@@ -57,32 +57,34 @@ function git(...args: string[]): void {
   execFileSync('git', args, { cwd, stdio: 'ignore' });
 }
 
-function writeScript(passOnCall: number): string {
-  const scriptPath = join(cwd, '.takt', 'quality-gates', 'check.sh');
+function scriptFilePath(): string {
+  return join(cwd, '.takt', 'quality-gates', 'check.mjs');
+}
+
+function writeScript(passOnCall: number, scriptName = 'check'): string {
+  const scriptPath = join(cwd, '.takt', 'quality-gates', `${scriptName}.mjs`);
   mkdirSync(join(scriptPath, '..'), { recursive: true });
-  writeFileSync(scriptPath, `#!/bin/sh
-count=0
-if [ -f .takt/check-count ]; then count=$(cat .takt/check-count); fi
-count=$((count + 1))
-printf '%s' "$count" > .takt/check-count
-[ -f "$TAKT_MACHINE_CHECK_INPUT" ] || exit 98
-printf 'check output %s\\n' "$count"
-if [ "$count" -lt ${passOnCall} ]; then
-  printf 'not ready\\n' >&2
-  exit 7
-fi
-exit 0
+  writeFileSync(scriptPath, `
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+const countPath = '.takt/${scriptName}-count';
+const count = (existsSync(countPath) ? Number(readFileSync(countPath, 'utf8')) : 0) + 1;
+writeFileSync(countPath, String(count));
+const inputPath = process.env.TAKT_MACHINE_CHECK_INPUT;
+if (inputPath === undefined || !existsSync(inputPath)) process.exit(98);
+console.log(\`check output \${count}\`);
+if (count < ${passOnCall}) {
+  console.error('not ready');
+  process.exit(7);
+}
 `);
-  execFileSync('chmod', ['+x', scriptPath]);
-  return './.takt/quality-gates/check.sh';
+  return `node ./.takt/quality-gates/${scriptName}.mjs`;
 }
 
 function writeExternalScript(): string {
   const root = mkdtempSync(join(tmpdir(), 'takt-machine-check-outside-'));
   externalRoots.push(root);
-  const scriptPath = join(root, 'outside.sh');
-  writeFileSync(scriptPath, '#!/bin/sh\nprintf ran > escape-marker\n');
-  execFileSync('chmod', ['+x', scriptPath]);
+  const scriptPath = join(root, 'outside.mjs');
+  writeFileSync(scriptPath, "import { writeFileSync } from 'node:fs';\nwriteFileSync('escape-marker', 'ran');\n");
   return scriptPath;
 }
 
@@ -354,8 +356,35 @@ async function runAdvisoryCommand(
 }
 
 describe('WorkflowEngine machine checks', () => {
+  it('passes a machine check and reaches Phase 2 with caller-provided partial shared runtime', async () => {
+    const check = makeCheck(writeScript(1), 'required', 1);
+    engine = new WorkflowEngine(makeConfig(check), cwd, 'Edit with a shared runtime', {
+      projectCwd: cwd,
+      provider: 'mock',
+      reportDirName: 'machine-checks',
+      sharedRuntime: { startedAtMs: 0 },
+    });
+    engine.on('workflow:abort', (_state, reason) => {
+      lastAbortReason = String(reason);
+    });
+    mockRuleEvaluation.mockReturnValueOnce({ index: 0, method: 'auto_select' });
+
+    const state = await engine.run();
+
+    expect(state.status, lastAbortReason).toBe('completed');
+    expect(runReportPhase).toHaveBeenCalledOnce();
+    const phase2 = vi.mocked(runReportPhase).mock.calls[0]?.[2];
+    expect(phase2?.machineCheckEvidence).toEqual([
+      expect.objectContaining({ status: 'PASS', attempt: 1, entrySequence: 1 }),
+    ]);
+    expect(readSummary().attempts).toEqual([
+      expect.objectContaining({ status: 'PASS', attempt: 1, entry_sequence: 1, artifact_sequence: 1 }),
+    ]);
+  });
+
   it('aborts after the initial failure when max_attempts is 1', async () => {
-    createEngine(makeCheck(writeScript(2), 'required', 1));
+    const command = writeScript(2);
+    createEngine(makeCheck(command, 'required', 1));
 
     const state = await engine!.run();
 
@@ -380,7 +409,7 @@ describe('WorkflowEngine machine checks', () => {
       exhausted: true,
       continued_after_exhaustion: false,
       exit_code: 7,
-      executor: { type: 'command', command: './.takt/quality-gates/check.sh' },
+      executor: { type: 'command', command },
       artifacts: { input: 'input.json', stdout: 'stdout.log', stderr: 'stderr.log' },
     });
     expect(result).toHaveProperty('started_at');
@@ -434,6 +463,31 @@ describe('WorkflowEngine machine checks', () => {
     expect(readFileSync(join(cwd, '.takt', 'check-count'), 'utf8')).toBe('1');
   });
 
+  it('resumes after a malformed allocation by allocating a new attempt directory', async () => {
+    const check = makeCheck(writeScript(1), 'required', 1);
+    const runRoot = join(cwd, '.takt', 'runs', 'machine-checks');
+    const reservation = reserveMachineCheckAttempt({
+      runRoot,
+      projectRoot: cwd,
+      stepName: 'edit',
+      uses: check.uses,
+      artifactSequence: 1,
+      entrySequence: 1,
+    });
+    const allocationPath = join(cwd, reservation.inputPath, '..', 'allocation.json');
+    writeFileSync(allocationPath, '{"incomplete"');
+    createEngine(check);
+    mockRuleEvaluation.mockReturnValueOnce({ index: 0, method: 'auto_select' });
+
+    const state = await engine!.run();
+
+    expect(state.status, lastAbortReason).toBe('completed');
+    expect(readSummary().attempts).toEqual([
+      expect.objectContaining({ status: 'PASS', artifact_sequence: 2, entry_sequence: 1 }),
+    ]);
+    expect(readFileSync(allocationPath, 'utf8')).toBe('{"incomplete"');
+  });
+
   it('retries the same editing step and reports evidence after an intermediate success', async () => {
     createEngine(makeCheck(writeScript(2), 'required', 3));
     mockRuleEvaluation.mockReturnValueOnce({ index: 0, method: 'auto_select' });
@@ -456,6 +510,75 @@ describe('WorkflowEngine machine checks', () => {
     expect(retryInstruction).toContain(summary.attempts[0]!.stdout);
     expect(retryInstruction).toContain(summary.attempts[0]!.stderr);
     expect(retryInstruction).toContain('not ready');
+  });
+
+  it('retries a passing check after a later check fails without counting PASS attempts toward max_attempts', async () => {
+    const first = makeCheck(writeScript(1), 'required', 1);
+    const laterCommand = writeScript(2, 'later-check');
+    const laterBase = makeCheck(laterCommand, 'required', 2);
+    const later: ResolvedMachineCheck = {
+      ...laterBase,
+      uses: 'project/later-check',
+      definition: {
+        ...laterBase.definition,
+        name: 'project/later-check',
+        sourcePath: join(cwd, '.takt', 'checks', 'project', 'later-check.yaml'),
+      },
+    };
+    const config = makeConfig(first);
+    config.steps[0]!.machineChecks = [first, later];
+    engine = new WorkflowEngine(config, cwd, 'Edit until both checks pass', {
+      projectCwd: cwd,
+      provider: 'mock',
+      reportDirName: 'machine-checks',
+    });
+    const abort = vi.fn();
+    engine.on('workflow:abort', abort);
+    engine.on('workflow:abort', (_state, reason) => { lastAbortReason = String(reason); });
+    mockRuleEvaluation.mockReturnValueOnce({ index: 0, method: 'auto_select' });
+
+    const state = await engine.run();
+
+    expect(state.status, lastAbortReason).toBe('completed');
+    expect(abort).not.toHaveBeenCalled();
+    expect(vi.mocked(runAgent)).toHaveBeenCalledTimes(2);
+    const summary = readSummary();
+    expect(summary.attempts.map((attempt) => ({
+      checkId: attempt.check_id,
+      status: attempt.status,
+      attempt: attempt.attempt,
+      entrySequence: attempt.entry_sequence,
+      artifactSequence: attempt.artifact_sequence,
+      exhausted: attempt.exhausted,
+    }))).toEqual([
+      { checkId: first.uses, status: 'PASS', attempt: 1, entrySequence: 1, artifactSequence: 1, exhausted: false },
+      { checkId: later.uses, status: 'FAIL', attempt: 1, entrySequence: 1, artifactSequence: 1, exhausted: false },
+      { checkId: first.uses, status: 'PASS', attempt: 2, entrySequence: 1, artifactSequence: 2, exhausted: false },
+      { checkId: later.uses, status: 'PASS', attempt: 2, entrySequence: 1, artifactSequence: 2, exhausted: false },
+    ]);
+    expect(readResult(summary.attempts[2]!.result)).toMatchObject({
+      check_id: first.uses,
+      status: 'PASS',
+      attempt: 2,
+      max_attempts: 1,
+      entry_sequence: 1,
+      exhausted: false,
+    });
+    const finalReport = vi.mocked(runReportPhase).mock.calls[0]?.[2];
+    expect(finalReport?.machineCheckEntrySequence).toBe(1);
+    expect(finalReport?.machineCheckEvidence?.map((evidence) => ({
+      checkId: evidence.uses,
+      status: evidence.status,
+      attempt: evidence.attempt,
+      entrySequence: evidence.entrySequence,
+      resultPath: evidence.resultPath,
+    }))).toEqual(summary.attempts.map((attempt) => ({
+      checkId: attempt.check_id,
+      status: attempt.status,
+      attempt: attempt.attempt,
+      entrySequence: attempt.entry_sequence,
+      resultPath: attempt.result,
+    })));
   });
 
   it('retains the retry entry when the iteration limit is extended', async () => {
@@ -485,17 +608,15 @@ describe('WorkflowEngine machine checks', () => {
   });
 
   it('starts a new attempt series when a reviewer sends the workflow back to the editing step', async () => {
-    const scriptPath = writeScript(1);
-    writeFileSync(join(cwd, '.takt', 'quality-gates', 'check.sh'), `#!/bin/sh
-count=0
-if [ -f .takt/check-count ]; then count=$(cat .takt/check-count); fi
-count=$((count + 1))
-printf '%s' "$count" > .takt/check-count
-if [ $((count % 2)) -eq 1 ]; then exit 7; fi
-exit 0
+    const command = writeScript(1);
+    writeFileSync(scriptFilePath(), `
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+const countPath = '.takt/check-count';
+const count = (existsSync(countPath) ? Number(readFileSync(countPath, 'utf8')) : 0) + 1;
+writeFileSync(countPath, String(count));
+process.exit(count % 2 === 1 ? 7 : 0);
 `);
-    execFileSync('chmod', ['+x', join(cwd, '.takt', 'quality-gates', 'check.sh')]);
-    const check = makeCheck(scriptPath, 'required', 2);
+    const check = makeCheck(command, 'required', 2);
     const config = makeConfig(check);
     config.steps[0]!.rules = [makeRule('done', 'review')];
     config.steps.push(makeStep('review', {
@@ -940,9 +1061,71 @@ exit 0
     ]);
   });
 
-  it.each(['direct', 'parallel'] as const)('preserves exhausted-continue evidence when Phase 2 blocks in %s execution', async (execution) => {
+  it.each(['direct', 'parallel'] as const)('continues a pending retry entry when Phase 2 blocks in %s single-iteration execution', async (execution) => {
+    const check = makeCheck(writeScript(2), 'required', 3);
+    const userInput = 'Continue with the pending retry evidence';
+    const onUserInput = vi.fn().mockResolvedValue(userInput);
+    engine = new WorkflowEngine(makeContinuationConfig(execution, check), cwd, 'Continue a retry after a blocked report', {
+      projectCwd: cwd,
+      provider: 'mock',
+      reportDirName: 'machine-checks',
+      onUserInput,
+    });
+    engine.on('workflow:abort', (_state, reason) => { lastAbortReason = String(reason); });
+    vi.mocked(runReportPhase)
+      .mockResolvedValueOnce({
+        blocked: true,
+        response: makeResponse({ persona: 'edit', status: 'blocked', content: 'Continue?' }),
+        providerInfo: { provider: 'mock', model: undefined },
+      })
+      .mockResolvedValue(undefined);
+    mockRuleEvaluation.mockReturnValue({ index: 0, method: 'auto_select' });
+
+    const failed = await engine.runSingleIteration();
+    const blocked = await engine.runSingleIteration();
+    const completed = await engine.runSingleIteration();
+
+    expect(failed.isComplete).toBe(false);
+    expect(blocked).toMatchObject({
+      isComplete: false,
+      nextStep: execution === 'direct' ? 'edit' : 'work',
+      response: { status: 'blocked' },
+    });
+    expect(completed.isComplete).toBe(true);
+    expect(completed.abort).toBeUndefined();
+    expect(engine.getState().status, lastAbortReason).toBe('completed');
+    expect(engine.getState().userInputs).toEqual([userInput]);
+    expect(onUserInput).toHaveBeenCalledOnce();
+    expect(vi.mocked(runAgent)).toHaveBeenCalledTimes(3);
+    const summary = readSummary();
+    expect(summary.attempts.map((attempt) => attempt.attempt)).toEqual([1, 2, 3]);
+    expect(summary.attempts.map((attempt) => attempt.status)).toEqual(['FAIL', 'PASS', 'PASS']);
+    expect(new Set(summary.attempts.map((attempt) => attempt.entry_sequence)).size).toBe(1);
+    expect(new Set(summary.attempts.map((attempt) => attempt.result)).size).toBe(3);
+    expect(vi.mocked(runReportPhase).mock.calls.map((call) => call[2].machineCheckEntrySequence)).toEqual([
+      summary.attempts[0]!.entry_sequence,
+      summary.attempts[0]!.entry_sequence,
+    ]);
+    expect(vi.mocked(runReportPhase).mock.calls[1]?.[2].machineCheckEvidence?.map((evidence) => ({
+      entrySequence: evidence.entrySequence,
+      attempt: evidence.attempt,
+      resultPath: evidence.resultPath,
+    }))).toEqual(summary.attempts.map((attempt) => ({
+      entrySequence: attempt.entry_sequence,
+      attempt: attempt.attempt,
+      resultPath: attempt.result,
+    })));
+  });
+
+  it.each([
+    { execution: 'direct', api: 'full' },
+    { execution: 'direct', api: 'single' },
+    { execution: 'parallel', api: 'full' },
+    { execution: 'parallel', api: 'single' },
+  ] as const)('preserves exhausted-continue evidence when Phase 2 blocks in $execution $api execution', async ({ execution, api }) => {
     const check = makeCheck(writeScript(99), 'required', 1, {}, 'continue');
-    const onUserInput = vi.fn().mockResolvedValue('Continue with the existing evidence');
+    const userInput = 'Continue with the existing evidence';
+    const onUserInput = vi.fn().mockResolvedValue(userInput);
     engine = new WorkflowEngine(makeContinuationConfig(execution, check), cwd, 'Continue after a blocked report', {
       projectCwd: cwd,
       provider: 'mock',
@@ -959,9 +1142,23 @@ exit 0
       .mockResolvedValue(undefined);
     mockRuleEvaluation.mockReturnValue({ index: 0, method: 'auto_select' });
 
-    const state = await engine.run();
+    if (api === 'full') {
+      const state = await engine.run();
+      expect(state.status, lastAbortReason).toBe('completed');
+    } else {
+      const blocked = await engine.runSingleIteration();
+      expect(blocked).toMatchObject({
+        isComplete: false,
+        nextStep: execution === 'direct' ? 'edit' : 'work',
+        response: { status: 'blocked' },
+      });
+      const completed = await engine.runSingleIteration();
+      expect(completed.isComplete).toBe(true);
+      expect(completed.abort).toBeUndefined();
+      expect(engine.getState().status, lastAbortReason).toBe('completed');
+    }
 
-    expect(state.status, lastAbortReason).toBe('completed');
+    expect(engine.getState().userInputs).toEqual([userInput]);
     expect(onUserInput).toHaveBeenCalledOnce();
     expect(readFileSync(join(cwd, '.takt', 'check-count'), 'utf8')).toBe('1');
     expect(vi.mocked(runAgent)).toHaveBeenCalledTimes(2);
@@ -973,6 +1170,13 @@ exit 0
     expect(vi.mocked(runReportPhase).mock.calls.map((call) => call[2].machineCheckEntrySequence)).toEqual([
       summary.attempts[0]!.entry_sequence,
       summary.attempts[0]!.entry_sequence,
+    ]);
+    expect(vi.mocked(runReportPhase).mock.calls[1]?.[2].machineCheckEvidence).toEqual([
+      expect.objectContaining({
+        status: 'FAIL',
+        continuedAfterExhaustion: true,
+        resultPath: summary.attempts[0]!.result,
+      }),
     ]);
   });
 
@@ -1171,11 +1375,11 @@ exit 0
   });
 
   it.skipIf(process.platform === 'win32')('allows a symlink whose executable target stays inside ProjectRoot', async () => {
-    const target = writeScript(1);
-    const linkPath = join(cwd, '.takt', 'quality-gates', 'inside-link.sh');
-    symlinkSync(join(cwd, target), linkPath);
+    writeScript(1);
+    const linkPath = join(cwd, '.takt', 'quality-gates', 'inside-link.mjs');
+    symlinkSync(scriptFilePath(), linkPath);
 
-    const evidence = await runAdvisoryCommand('./.takt/quality-gates/inside-link.sh');
+    const evidence = await runAdvisoryCommand('node ./.takt/quality-gates/inside-link.mjs');
 
     expect(evidence.status).toBe('PASS');
     expect(readFileSync(join(cwd, '.takt', 'check-count'), 'utf8')).toBe('1');
@@ -1196,11 +1400,10 @@ exit 0
   });
 
   it.each([126, 127])('keeps an intentional script exit %s as FAIL after a successful launch', async (exitCode) => {
-    const scriptPath = writeScript(1);
-    writeFileSync(join(cwd, scriptPath), `#!/bin/sh\nexit ${exitCode}\n`);
-    execFileSync('chmod', ['+x', join(cwd, scriptPath)]);
+    const command = writeScript(1);
+    writeFileSync(scriptFilePath(), `process.exit(${exitCode});\n`);
 
-    const evidence = await runAdvisoryCommand(scriptPath);
+    const evidence = await runAdvisoryCommand(command);
 
     expect(evidence).toMatchObject({ status: 'FAIL', exitCode });
   });
@@ -1229,6 +1432,23 @@ exit 0
 
     expect(evidence.status).toBe('ERROR');
     expect(existsSync(join(cwd, 'escape-marker'))).toBe(false);
+  });
+
+  it.skipIf(process.platform === 'win32')('rejects a ProjectRoot PATH candidate through a case-only alias on a case-insensitive filesystem', (context) => {
+    const outsideScript = writeExternalScript();
+    execFileSync('chmod', ['+x', outsideScript]);
+    const toolDirectory = join(cwd, 'tools');
+    mkdirSync(toolDirectory, { recursive: true });
+    symlinkSync(outsideScript, join(toolDirectory, 'outside-check'));
+    const aliasedToolDirectory = join(dirname(cwd), basename(cwd).toUpperCase(), 'tools');
+    if (!existsSync(aliasedToolDirectory)) {
+      context.skip();
+      return;
+    }
+
+    expect(aliasedToolDirectory).not.toBe(toolDirectory);
+    expect(() => resolveMachineCheckExecutable('outside-check', cwd, cwd, { PATH: aliasedToolDirectory }))
+      .toThrow('Machine check executable must stay inside the project root');
   });
 
   it.skipIf(process.platform === 'win32')('rejects an outside symlink in tools.all before launching the project command', async () => {
@@ -1313,24 +1533,40 @@ exit 0
   it('does not select Windows batch shims for shell-free execution', () => {
     const toolDirectory = join(cwd, 'windows-tools');
     mkdirSync(toolDirectory, { recursive: true });
+    writeFileSync(join(toolDirectory, 'check'), 'extensionless');
     writeFileSync(join(toolDirectory, 'check.cmd'), 'exit 0\r\n');
+    writeFileSync(join(toolDirectory, 'check.js'), 'module.exports = {};\n');
     writeFileSync(join(toolDirectory, 'check.exe'), 'binary');
     const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
 
     try {
-      expect(findMachineCheckExecutable('check', toolDirectory, '.CMD;.EXE', cwd)).toBe(join(toolDirectory, 'check.exe'));
+      expect(findMachineCheckExecutable('check', toolDirectory, '.JS;.CMD;.EXE', cwd)).toBe(join(toolDirectory, 'check.exe'));
       expect(findMachineCheckExecutable('check.cmd', toolDirectory, '.CMD;.EXE', cwd)).toBeUndefined();
+      expect(findMachineCheckExecutable('check.js', toolDirectory, '.JS;.EXE', cwd)).toBeUndefined();
+    } finally {
+      platform.mockRestore();
+    }
+  });
+
+  it.each(['check.js', 'check.cmd', 'check.bat', 'check'])('rejects an explicit Windows executable path for %s', (name) => {
+    const toolDirectory = join(cwd, 'windows-explicit-tools');
+    mkdirSync(toolDirectory, { recursive: true });
+    const executable = join(toolDirectory, name);
+    writeFileSync(executable, 'not directly executable');
+    const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+
+    try {
+      expect(() => resolveMachineCheckExecutable(executable, cwd, cwd, {})).toThrow();
     } finally {
       platform.mockRestore();
     }
   });
 
   it.skipIf(process.platform === 'win32')('records signal termination as ERROR rather than an ordinary FAIL', async () => {
-    const scriptPath = writeScript(1);
-    writeFileSync(join(cwd, scriptPath), '#!/bin/sh\nkill -TERM $$\n');
-    execFileSync('chmod', ['+x', join(cwd, scriptPath)]);
+    const command = writeScript(1);
+    writeFileSync(scriptFilePath(), "process.kill(process.pid, 'SIGTERM');\n");
 
-    const evidence = await runAdvisoryCommand(scriptPath);
+    const evidence = await runAdvisoryCommand(command);
 
     expect(evidence).toMatchObject({ status: 'ERROR', exitCode: null });
     expect(evidence.reason).toContain('SIGTERM');
@@ -1447,7 +1683,7 @@ export function run(input: string, options: { format?: string }): void {
   it('retains directive IDs from every policy when the instruction snapshot merges them', async () => {
     const review = makeStep('review', {
       policyContents: [
-        { content: 'First policy' },
+        { content: 'First policy', machineCheckIds: ['custom/first-policy'] },
         { content: 'Second policy', machineCheckIds: ['custom/second-policy'] },
       ],
       rules: [makeRule('done', 'COMPLETE')],
@@ -1475,6 +1711,7 @@ export function run(input: string, options: { format?: string }): void {
 
     expect(state.status, lastAbortReason).toBe('completed');
     expect(instructionReviewView(instruction).current_results).toEqual([
+      expect.objectContaining({ check_id: 'custom/first-policy', status: 'NOT_RUN', attempts: [] }),
       expect.objectContaining({ check_id: 'custom/second-policy', status: 'NOT_RUN', attempts: [] }),
     ]);
   });
@@ -1629,13 +1866,13 @@ export function run(input: string, options: { format?: string }): void {
     expect(lastAbortReason).toContain('2 attempts');
   });
 
-  it.skipIf(process.platform === 'win32')('prioritizes a terminal machine check over a pending parallel live restart', async () => {
-    const scriptPath = writeScript(99);
-    writeFileSync(join(cwd, scriptPath), `#!/bin/sh
-printf '%s\\n' '{"type":"issued","instructionId":1,"issuedAt":"2026-01-01T00:00:00.000Z","content":"Do not restart a terminal machine check"}' >> .takt/runs/machine-checks/interventions.jsonl
-exit 7
+  it('prioritizes a terminal machine check over a pending parallel live restart', async () => {
+    const command = writeScript(99);
+    writeFileSync(scriptFilePath(), `
+import { appendFileSync } from 'node:fs';
+appendFileSync('.takt/runs/machine-checks/interventions.jsonl', JSON.stringify({ type: 'issued', instructionId: 1, issuedAt: '2026-01-01T00:00:00.000Z', content: 'Do not restart a terminal machine check' }) + '\\n');
+process.exit(7);
 `);
-    execFileSync('chmod', ['+x', join(cwd, scriptPath)]);
     const store = new LiveInterventionFileStore(cwd, 'machine-checks');
     const config: WorkflowConfig = {
       name: 'machine-check-live-restart-priority',
@@ -1644,7 +1881,7 @@ exit 7
       steps: [makeStep('work', {
         parallel: [makeStep('edit', {
           edit: true,
-          machineChecks: [makeCheck(scriptPath, 'required', 1)],
+          machineChecks: [makeCheck(command, 'required', 1)],
           rules: [makeRule('done', 'COMPLETE')],
         })],
         rules: [makeRule('done', 'COMPLETE')],
@@ -1671,7 +1908,14 @@ exit 7
     });
     expect(vi.mocked(runAgent)).toHaveBeenCalledOnce();
     expect(readSummary().attempts).toHaveLength(1);
-    expect(store.read().deliveredNextStep).toBe(0);
+    const intervention = store.read();
+    expect(intervention.instructions).toEqual([
+      expect.objectContaining({
+        instructionId: 1,
+        content: 'Do not restart a terminal machine check',
+      }),
+    ]);
+    expect(intervention.deliveredNextStep).toBe(0);
   });
 
   it('stops queued parallel siblings and cancels running siblings when a required ERROR is determined', async () => {

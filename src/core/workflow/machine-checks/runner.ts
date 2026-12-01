@@ -230,6 +230,7 @@ export async function runMachineChecks(options: RunMachineChecksOptions): Promis
       evidence = writeMachineCheckEvidence({
         runRoot: options.runRoot,
         projectRoot: options.projectRoot,
+        reservedStepName: options.entry.stepName,
         evidence,
         executor: check.definition.executor,
         cwd: execution.cwd,

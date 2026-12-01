@@ -1,11 +1,18 @@
-import { describe, it, expect, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, inject, vi } from 'vitest';
 import { getOpenCodeSessionMessages, getOpenCodeSessionSnapshot, resetSharedServer } from '../../src/infra/opencode/client.js';
 import { OpenCodeProvider } from '../../src/infra/providers/opencode.js';
 
 const MODEL = process.env.TAKT_E2E_MODEL ?? process.env.OPENCODE_E2E_MODEL ?? 'kimi-code-plan-global/k3';
 describe('OpenCode real E2E conversation', () => {
+  beforeAll(() => {
+    const managedConfigDir = inject('managedConfigDir');
+    if (!managedConfigDir) throw new Error('The OpenCode E2E SDK installation is required');
+    vi.stubEnv('TAKT_CONFIG_DIR', managedConfigDir);
+  });
+
   afterAll(() => {
     resetSharedServer();
+    vi.unstubAllEnvs();
   });
 
   it('should complete a two-turn conversation with sessionId inheritance', async () => {
@@ -21,7 +28,7 @@ describe('OpenCode real E2E conversation', () => {
       model: MODEL,
     });
 
-    expect(result1.status).toBe('done');
+    expect(result1.status, result1.error).toBe('done');
     expect(result1.sessionId).toBeDefined();
 
     // 2ターン目: sessionId を引き継いで送る（conversationLoop と同じ）
@@ -31,7 +38,7 @@ describe('OpenCode real E2E conversation', () => {
       sessionId: result1.sessionId,
     });
 
-    expect(result2.status).toBe('done');
+    expect(result2.status, result2.error).toBe('done');
     // 同じセッションを再利用している
     expect(result2.sessionId).toBe(result1.sessionId);
     // 会話が引き継がれていれば "apple" に言及するはず
@@ -61,7 +68,7 @@ describe('OpenCode real E2E conversation', () => {
         sessionId: prevSessionId,
       });
 
-      expect(result.status).toBe('done');
+      expect(result.status, result.error).toBe('done');
       results.push(result);
       prevSessionId = result.sessionId;
     }
@@ -90,7 +97,7 @@ describe('OpenCode real E2E conversation', () => {
       onStream: (event) => streamEvents.push(event),
     });
 
-    expect(result1.status).toBe('done');
+    expect(result1.status, result1.error).toBe('done');
     expect(result1.sessionId).toBeDefined();
     const sessionId = result1.sessionId;
     if (!sessionId) {
@@ -124,7 +131,7 @@ describe('OpenCode real E2E conversation', () => {
       },
     );
 
-    expect(result2.status).toBe('done');
+    expect(result2.status, result2.error).toBe('done');
     // セッションは再作成されず、同一 ID のまま継続する
     expect(result2.sessionId).toBe(sessionId);
     // 再開ターンでは permission_summary は再発行されない（セッション権限は不変）
@@ -142,24 +149,10 @@ describe('OpenCode real E2E conversation', () => {
     const secondTurnParts = messages.slice(lastUserIndex + 1).flatMap((message) => message.parts);
     expect(secondTurnParts.length).toBeGreaterThan(0);
     expect(secondTurnParts.filter((part) => part.type === 'tool')).toEqual([]);
-    // OpenCode (>=1.17) rewrites session.permission from the prompt's tools map
-    // on every turn that carries one. After this empty-map turn the snapshot
-    // collapses to all-deny (matching the NO-READ-TOOL result above), so it no
-    // longer retains turn-1's relaxed rules. external_directory denial is not
-    // enforced through this snapshot but through the server-config layer
-    // (client.ts `permission: { external_directory: 'deny' }`); turn 1's
-    // permission_summary above already asserts resolvedPermissions carries
-    // external_directory:deny, and out-of-workspace reads are blocked at the
-    // tool layer regardless of the session snapshot.
-    // v2 has no tools map; TAKT writes the per-prompt rules into
-    // session.permissions ({ action, resource, effect }) instead.
     const session = await getOpenCodeSessionSnapshot(MODEL, sessionId, process.cwd()) as {
-      permission?: Array<{ action?: unknown }>;
       permissions?: Array<{ effect?: unknown }>;
     };
-    const effects = process.env.TAKT_OPENCODE_VERSION === 'v2'
-      ? session.permissions?.map((rule) => rule.effect)
-      : session.permission?.map((rule) => rule.action);
+    const effects = session.permissions?.map((rule) => rule.effect);
     if (!effects) {
       throw new Error('OpenCode session permission is required for verification');
     }

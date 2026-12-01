@@ -26,6 +26,7 @@ import type { ExecuteTaskOptions, WorkflowExecutionOptions, WorkflowExecutionRes
 import { buildTraceTaskMetadata } from './traceTaskMetadata.js';
 import { resolveWorkflowSystemCommandsForProject } from '../../../infra/config/loaders/workflowNormalizationPolicies.js';
 import { getWorkflowTrustInfo } from '../../../infra/config/loaders/workflowTrustSource.js';
+import { DEFAULT_PR_MERGE_WORKFLOW } from '../../merge/settings.js';
 
 const log = createLogger('task');
 
@@ -194,11 +195,13 @@ export async function executeTaskWorkflow(
   const config = resolveWorkflowConfigValues(projectCwd, ['language', 'personaProviders', 'providerRouting', 'providerProfiles']);
   const providerOptions = resolveProviderOptionsWithTrace(projectCwd);
   const concurrency = prExecutionContext?.mergeConcurrency;
+  const isBuiltinWorkflow = getWorkflowTrustInfo(workflowConfig, projectCwd).source === 'builtin';
+  const preparedHeadCanBeReused = isBuiltinWorkflow && workflowConfig.name === DEFAULT_PR_MERGE_WORKFLOW;
   // Each conflict resolution can repeat a full child review within the shared step budget.
   const mergeResyncBudget = concurrency !== undefined
     && workflowConfig.maxSteps !== 'infinite'
     && ['merge-review-fix', 'merge-review-fix-simple', 'merge-prepare'].includes(workflowConfig.name)
-    && getWorkflowTrustInfo(workflowConfig, projectCwd).source === 'builtin'
+    && isBuiltinWorkflow
     ? workflowConfig.maxSteps * Math.max(2, concurrency - 1) : 0;
   const maxSteps = maxStepsOverride ?? workflowConfig.maxSteps;
   return workflowExecutor(workflowConfig, task, cwd, {
@@ -258,7 +261,8 @@ export async function executeTaskWorkflow(
     cacciaExecutionSource,
     cacciaPushedHead,
     prMergePushRecorder,
-    prExecutionContext,
+    prExecutionContext: prExecutionContext?.preparedHeadSha !== undefined && !preparedHeadCanBeReused
+      ? { ...prExecutionContext, preparedHeadSha: undefined } : prExecutionContext,
     mergeMethod,
     prGitOperations,
     ...(loopAnalysisPublication === undefined

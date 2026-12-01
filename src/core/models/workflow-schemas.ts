@@ -1148,6 +1148,27 @@ function validateOutputContractIdentities(
   });
 }
 
+function validateCacciaRecheckReferences(
+  steps: readonly z.infer<typeof WorkflowConfigStepRawSchema>[],
+  ctx: z.core.$RefinementCtx,
+): void {
+  for (const [stepIndex, step] of steps.entries()) {
+    for (const [inputIndex, input] of (step.system_inputs ?? []).entries()) {
+      if (input.type !== 'pr_status' || input.recheck_caccia_from === undefined) continue;
+      const stepName = input.recheck_caccia_from;
+      const source = steps.find((candidate) => candidate.name === stepName);
+      if (source?.effects?.some((effect) => effect.type === 'caccia')) continue;
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['steps', stepIndex, 'system_inputs', inputIndex, 'recheck_caccia_from'],
+        message: source === undefined
+          ? `recheck_caccia_from references missing step "${stepName}"`
+          : `recheck_caccia_from references step "${stepName}", which has no caccia effect`,
+      });
+    }
+  }
+}
+
 /** Workflow configuration schema - raw YAML format */
 export const WorkflowConfigRawSchema = z.object({
   name: z.string().min(1),
@@ -1182,4 +1203,5 @@ export const WorkflowConfigRawSchema = z.object({
   loop_monitors: z.array(LoopMonitorSchema).optional(),
 }).strict().superRefine((workflow, ctx) => {
   validateOutputContractIdentities(workflow.steps as readonly OutputContractStep[], ctx);
+  validateCacciaRecheckReferences(workflow.steps, ctx);
 });

@@ -28,7 +28,7 @@ director 是实验性功能，行为、配置和保存的数据格式可能随�
 
 确定负责的 manager 后，director 会提出包含 manager、仓库、目的、范围外事项、验收条件和约束的注册方案。请检查内容，如需更改，在对话中说明并确认修改后的方案。
 
-在 TUI 中清空输入框，用 `↑↓` 选择“Register goal”，然后按 `Enter`。选择“Return to conversation without registering”或按 `Esc` 则不注册，默认选项也是返回对话。日语界面中的这两个选项分别是“登録する”和“登録せずに会話に戻る”。当前界面不提供中文按钮名。
+在 TUI 中清空输入框，用 `↑↓` 选择“Register goal”，然后按 `Enter`。默认选项是“Dismiss proposal”。选择该项或按 `Esc` 可撤回方案。讨论其他请求时，待确认的方案会保留。`/clear` 会重置会话并保留方案。日语界面中的这两个选项分别是“登録する”和“登録案を取り下げる”。当前界面不提供中文按钮名。
 
 人确认一次后，目标就会注册到选定的 manager，无需在 manager 中再次确认。目标会保存创建来源 `director` 和已确认方案的版本。没有人工确认，AI 发言或发送给 manager 的消息都不能完成注册。
 
@@ -45,7 +45,7 @@ director:
 
 使用与 manager 相同的 Slack App，并将机器人邀请到 director 频道。在启动 daemon 的 shell 中设置 `TAKT_SLACK_APP_TOKEN` 和 `TAKT_SLACK_BOT_TOKEN`，不要把令牌写进配置文件。修改 Slack 配置后重新启动 daemon。详细步骤参阅[配置指南](./configuration.zh-CN.md#通过-slack-与-director-对话)。
 
-注册方案也会显示在配置的频道中。点击“Register goal”注册，或点击“Return to conversation without registering”取消注册。日语显示分别为“登録する”和“登録せずに会話に戻る”。请确认当前方案，不要使用更改前的旧版本。
+注册方案也会显示在配置的频道中。点击“Register goal”注册，或点击“Dismiss proposal”撤回方案。日语显示分别为“登録する”和“登録案を取り下げる”。请确认当前方案，不要使用更改前的旧版本。
 
 `director.slack.allowed_user_ids` 适用于发言、director 的注册按钮和询问按钮。不在列表中的人点击注册按钮也不会注册目标。配置 Slack 时此项必填，空数组表示不接受任何人的发言或操作。manager 的询问操作使用独立的 `manager.slack.allowed_user_ids`。
 

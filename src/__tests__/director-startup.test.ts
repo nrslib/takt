@@ -44,6 +44,17 @@ it('opens the same daemon conversation from different startup repositories and c
   expect(doubles.close).toHaveBeenCalledTimes(2);
 });
 
+it('captures the director start time before opening its daemon connection', async () => {
+  const startupTime = 1_793_000_000_000;
+  const now = vi.spyOn(Date, 'now').mockReturnValue(startupTime);
+  doubles.connect.mockImplementationOnce(async () => { now.mockReturnValue(startupTime + 1000); });
+  doubles.mount.mockImplementationOnce(async (tree: (handlers: { settle(): void }) => ReactElement) => {
+    expect(tree({ settle: vi.fn() }).props).toMatchObject({ startedAt: startupTime });
+  });
+  try { await runDirector({ cwd: '/repository' }); }
+  finally { now.mockRestore(); }
+});
+
 it('closes the client when connection fails and never mounts the screen', async () => {
   doubles.connect.mockRejectedValueOnce(new Error('daemon unavailable'));
   await expect(runDirector({ cwd: '/repository' })).rejects.toThrow();

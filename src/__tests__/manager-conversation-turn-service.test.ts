@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createConversationTurnService } from '../features/manager/conversationService.js';
+import * as conversationAnswers from '../features/manager/conversationAnswers.js';
 import { buildManagerEventPrompt } from '../features/daemon/inboxEvent.js';
 
 const turnData = (prompt: string) => JSON.parse(prompt.slice(prompt.lastIndexOf('\n\n') + 2));
@@ -242,13 +243,67 @@ it('registers the saved director proposal after one human approval without anoth
   expect(f.execute).toHaveBeenCalledOnce();
 });
 
+it('keeps the same pending director proposal after an unrelated reply and a failed model turn', async () => {
+  const f = conversationFixture('daemon');
+  f.execute.mockResolvedValueOnce({ message: '登録案', summary: directorSummary(), sessionId: undefined, assignment: undefined });
+  await f.run(humanMessage('ブログに記事一覧を足して'));
+  const pending = f.state().pending!;
+
+  f.execute.mockResolvedValueOnce({ message: '状態を確認しました', summary: null, sessionId: 'continued', assignment: undefined });
+  expect(await f.run(humanMessage('別件の進捗は？'))).toMatchObject({ result: { kind: 'reply' } });
+  expect(turnData(f.execute.mock.lastCall![0].prompt)).toMatchObject({ text: '別件の進捗は？', pendingProposal: pending });
+  expect(f.state()).toMatchObject({ revision: pending.revision, pending });
+  f.execute.mockRejectedValueOnce(new Error('provider failed'));
+  expect(await f.run(humanMessage('別件の調査も頼む'))).toMatchObject({ result: { kind: 'error' } });
+  expect(f.state()).toMatchObject({ revision: pending.revision, pending });
+});
+
+it('keeps the pending director proposal when answering a human inquiry succeeds or fails', async () => {
+  const f = conversationFixture('daemon');
+  f.execute.mockResolvedValueOnce({ message: '登録案', summary: directorSummary(), sessionId: undefined, assignment: undefined });
+  await f.run(humanMessage('ブログに記事一覧を足して'));
+  const pending = f.state().pending!;
+  const event: TurnEvent = { kind: 'inquiry_answer', command: {
+    kind: 'answer_question', target: { goalId: goalRecord().id, repositoryDirectory: '/blog' },
+    questionId: randomUUID(), answer: { text: 'JSON' },
+  } };
+  const answer = vi.spyOn(conversationAnswers, 'answerConversationInquiry');
+  answer.mockResolvedValueOnce({ kind: 'notice', message: 'Answer saved' });
+  expect(await f.run(event)).toMatchObject({ result: { kind: 'notice' } });
+  expect(f.state()).toMatchObject({ revision: pending.revision, pending });
+  answer.mockRejectedValueOnce(new Error('answer failed'));
+  expect(await f.run(event)).toMatchObject({ result: { kind: 'error' } });
+  expect(f.state()).toMatchObject({ revision: pending.revision, pending });
+  expect(f.execute).toHaveBeenCalledOnce();
+});
+
+it('rejects a second director proposal until the pending proposal is dismissed', async () => {
+  const f = conversationFixture('daemon');
+  const output = { message: '登録案', summary: directorSummary(), sessionId: undefined, assignment: undefined };
+  f.execute.mockResolvedValueOnce(output);
+  await f.run(humanMessage('ブログに記事一覧を足して'));
+  const pending = f.state().pending!;
+  const another = { ...output, summary: directorSummary('別件の登録案') };
+  f.execute.mockResolvedValueOnce(another);
+  expect(await f.run(humanMessage('別件も頼む'))).toMatchObject({ result: { kind: 'error', code: 'proposal_pending' } });
+  expect(f.state()).toMatchObject({ pending });
+  const dismiss: TurnEvent = { kind: 'human_command', speaker: { namespace: 'human', id: 'test' }, command: {
+    kind: 'dismiss_summary', revision: pending.revision, conversationId: f.input.turn.conversationId,
+  } };
+  expect(await f.run(dismiss)).toMatchObject({ result: { kind: 'notice' } });
+  expect(f.state().pending).toBeNull();
+  f.execute.mockResolvedValueOnce(another);
+  expect(await f.run(humanMessage('別件の案を作って'))).toMatchObject({ result: { kind: 'reply' } });
+  expect(f.state().pending).toMatchObject({ summary: { objective: '別件の登録案' } });
+});
+
 it('assigns the next revision to a changed proposal in the same director conversation', async () => {
   const f = conversationFixture('daemon', 3);
   f.execute.mockResolvedValueOnce({ message: '登録案', summary: directorSummary(), sessionId: undefined, assignment: undefined });
   await f.run(humanMessage('ブログに記事一覧を足して'));
   const first = f.state().revision;
   expect(f.state().pending).toMatchObject({ revision: 4, summary: { objective: '記事一覧' } });
-  f.execute.mockResolvedValueOnce({ message: '変更した登録案', summary: directorSummary('検索付き記事一覧'), sessionId: undefined, assignment: undefined });
+  f.execute.mockResolvedValueOnce({ message: '変更した登録案', summary: { ...directorSummary('検索付き記事一覧'), replacesRevision: first }, sessionId: undefined, assignment: undefined });
   await f.run(humanMessage('検索も範囲に含めて'));
 
   expect(f.state()).toMatchObject({ revision: first + 1,
@@ -261,7 +316,7 @@ it('rejects the old revision after a director proposal changes and leaves the ne
   f.execute.mockResolvedValueOnce({ message: '登録案', summary: directorSummary(), sessionId: undefined, assignment: undefined });
   await f.run(humanMessage('ブログに記事一覧を足して'));
   const first = f.state().revision;
-  f.execute.mockResolvedValueOnce({ message: '変更した登録案', summary: directorSummary('検索付き記事一覧'), sessionId: undefined, assignment: undefined });
+  f.execute.mockResolvedValueOnce({ message: '変更した登録案', summary: { ...directorSummary('検索付き記事一覧'), replacesRevision: first }, sessionId: undefined, assignment: undefined });
   await f.run(humanMessage('検索も範囲に含めて'));
   const changed = f.state().pending;
   expect(changed).toMatchObject({ revision: 5, summary: { objective: '検索付き記事一覧' } });
@@ -635,6 +690,20 @@ it.each([false, true])('clears interrupted input references on /clear without in
   expect(f.request).not.toHaveBeenCalled();
   expect(f.resolve).not.toHaveBeenCalled();
   expect(f.execute).not.toHaveBeenCalled();
+});
+
+it('keeps the saved director proposal and revision while clearing the conversation session', async () => {
+  const f = conversationFixture('daemon');
+  const summary = directorSummary();
+  f.execute.mockResolvedValueOnce({ message: '登録案', summary, sessionId: 'old-session', assignment: undefined });
+  await f.run(humanMessage('記事一覧を作って'));
+  const pending = f.state().pending!;
+
+  await f.run(humanMessage('/clear'));
+  expect(f.state()).toMatchObject({ session: { sessionId: null }, pending, revision: pending.revision });
+  await f.run(humanMessage('登録案を確認したい'));
+  expect(turnData(f.execute.mock.lastCall![0].prompt)).toMatchObject({ pendingProposal: pending });
+  expect(f.execute.mock.lastCall![0].sessionId).toBeUndefined();
 });
 
 it('starts the next message in a new session without the interrupted message after /clear', async () => {

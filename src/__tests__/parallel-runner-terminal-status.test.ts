@@ -568,6 +568,22 @@ describe('ParallelRunner terminal sub-step statuses', () => {
     expect(deps.stepExecutor.completeReviewerResponse).not.toHaveBeenCalled();
   });
 
+  it('passes the child abort signal to ordinary command gates', async () => {
+    const { runner, deps } = makeRunner();
+    const controller = new AbortController();
+    deps.engineOptions.abortSignal = controller.signal;
+    const step = makeParallelStep();
+    queueAgentResponse(makeAgentResponse({ persona: 'ai-antipattern-review-2nd' }));
+    queueAgentResponse(makeAgentResponse({ persona: 'security-review' }));
+
+    await runner.runParallelStep(step, makeState(), 'test task', 5, vi.fn());
+
+    expect(vi.mocked(deps.runQualityGates).mock.calls.map(([options]) => options.signal)).toEqual([
+      controller.signal,
+      controller.signal,
+    ]);
+  });
+
   it('records command quality gate metrics from parallel sub-steps when observability is enabled', async () => {
     const projectDir = mkdtempSync(join(tmpdir(), 'takt-parallel-quality-gate-metrics-'));
     try {

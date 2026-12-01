@@ -313,6 +313,7 @@ export interface ParallelRunnerDeps {
     projectRoot: string;
     step: WorkflowStep;
     childProcessEnv?: Readonly<Record<string, string>>;
+    signal?: AbortSignal;
     observabilityEnabled: boolean;
     runId?: string;
     workflowName?: string;
@@ -1425,6 +1426,7 @@ export class ParallelRunner {
             projectRoot: this.deps.getCwd(),
             step: subStep,
             childProcessEnv: this.deps.engineOptions.childProcessEnv,
+            signal: abortSignal,
             observabilityEnabled: this.deps.observabilityEnabled,
             runId: this.deps.observabilityRunId,
             workflowName: this.deps.getWorkflowName(),

@@ -92,6 +92,7 @@ function normalizeWorkflowEffect(effect: RawWorkflowEffect): WorkflowEffect {
     return {
       type: 'merge_pr',
       pr: requireEffectScalarReference(effect.pr, 'effects.pr'),
+      ...(effect.head_sha === undefined ? {} : { head_sha: normalizeTemplateReference(effect.head_sha, 'effects.head_sha') }),
     };
   case 'commit_and_push':
     return {

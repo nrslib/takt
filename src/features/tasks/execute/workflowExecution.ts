@@ -11,7 +11,9 @@ import { join } from 'node:path';
 import { resolveConfigValues } from '../../../infra/config/resolveConfigValue.js';
 import { resolveTaskRepositoryIdentityEnv } from '../../../infra/git/repository-env.js';
 import { getLabel } from '../../../shared/i18n/index.js';
-import type { AgentResponse, WorkflowConfig, WorkflowStep } from '../../../core/models/index.js';
+import type { AgentResponse, WorkflowConfig, WorkflowState, WorkflowStep } from '../../../core/models/index.js';
+import { getWorkflowTrustInfo } from '../../../infra/config/loaders/workflowTrustSource.js';
+import { DEFAULT_PR_PREPARE_WORKFLOW } from '../../merge/settings.js';
 import type { WorkflowExecutionResult, WorkflowExecutionOptions } from './types.js';
 import { createDefaultSystemStepServices } from '../../../infra/workflow/system/DefaultSystemStepServices.js';
 import { createDefaultStructuredOutputNormalizers } from '../../../infra/workflow/structured-output/followup-task-normalizer.js';
@@ -98,6 +100,21 @@ import { sanitizeTerminalText } from '../../../shared/utils/text.js';
 import { closeOpenCodeServersForExternalDirectories } from '../../../infra/opencode/server-pool.js';
 
 export type { WorkflowExecutionResult, WorkflowExecutionOptions };
+
+function readPreparedPrHead(state: WorkflowState): string | undefined {
+  if (state.status !== 'completed') return undefined;
+  const caccia = state.effectResults.get('caccia')?.caccia;
+  const status = state.systemContexts.get('wait_ci')?.status;
+  if (typeof caccia !== 'object' || caccia === null || !('headSha' in caccia) || typeof caccia.headSha !== 'string'
+    || !('outcome' in caccia) || typeof status !== 'object' || status === null
+    || !('headSha' in status) || status.headSha !== caccia.headSha
+    || !('ci' in status) || typeof status.ci !== 'object' || status.ci === null
+    || !('passed' in status.ci) || status.ci.passed !== true) return undefined;
+  if (caccia.outcome !== 'success' && !(caccia.outcome === 'skipped' && 'skipReason' in caccia
+    && (caccia.skipReason === 'no_review_threads' || caccia.skipReason === 'config_disabled'
+      || caccia.skipReason === 'github_unavailable'))) return undefined;
+  return caccia.headSha;
+}
 
 function warnUnconsumedLiveInstructions(
   out: ReturnType<typeof createOutputFns>,
@@ -648,8 +665,13 @@ async function executeWorkflowInternal(
       liveInterventionTerminalizationOwned = true;
       const finalState = await engine.run();
       await eventBridge.flushEventSink();
+      const preparedPrHeadSha = options.cacciaExecutionSource === 'merge' && options.preparedWorkflowBundle === undefined
+        && workflowConfig.name === DEFAULT_PR_PREPARE_WORKFLOW
+        && getWorkflowTrustInfo(workflowConfig, options.projectCwd).source === 'builtin'
+        ? readPreparedPrHead(finalState) : undefined;
       executionResult = {
         interrupted: eventBridge.getStagedAbort()?.status === 'aborted',
+        ...(preparedPrHeadSha === undefined ? {} : { preparedPrHeadSha }),
         success: finalState.status === 'completed',
         workflowHasCaccia: [...startedWorkflows].some((workflow) => hasCacciaEffect(workflow.steps)),
         reason: eventBridge.state.failure?.error ?? eventBridge.state.abortReason,

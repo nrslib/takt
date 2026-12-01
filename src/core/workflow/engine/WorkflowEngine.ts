@@ -68,7 +68,7 @@ import {
   readMachineCheckAttemptAllocations,
   readMachineCheckEvidenceHistory,
 } from '../machine-checks/evidence.js';
-import type { MachineCheckEntry } from '../machine-checks/attempts.js';
+import { MachineCheckAttemptTracker, type MachineCheckEntry } from '../machine-checks/attempts.js';
 import {
   createStructuredOutputNormalizerRegistry,
   type StructuredOutputNormalizerRegistry,
@@ -281,6 +281,7 @@ export class WorkflowEngine extends EventEmitter {
       this.options.resumePoint,
       initialMaxSteps,
     );
+    this.sharedRuntime.machineCheckAttempts ??= new MachineCheckAttemptTracker();
     this.sharedRuntime.machineCheckEvidence ??= [];
     if (this.sharedRuntime.machineCheckEvidence.length === 0) {
       this.sharedRuntime.machineCheckEvidence.push(...readMachineCheckEvidenceHistory({

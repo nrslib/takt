@@ -4,6 +4,7 @@ import { createOpenCodeServerStartMock } from './helpers/opencode-server-process
 import type { AgentResponse } from '../core/models/response.js';
 import {
   MockEventStream,
+  unavailableToolErrorEvent,
   deferred,
   successfulSessionAbort,
 } from './helpers/opencode-client-test-helpers.js';
@@ -29,10 +30,6 @@ vi.mock('node:net', () => ({
       close: vi.fn((cb?: (err?: Error) => void) => cb?.()),
     };
   },
-}));
-
-vi.mock('@opencode-ai/sdk/v2', () => ({
-  createOpencode: createOpencodeMock,
 }));
 
 vi.mock('../infra/opencode/server-process.js', () => ({
@@ -472,57 +469,26 @@ describe('OpenCodeClient session queue', () => {
     expect(r2.status).toBe('done');
   });
 
-  it('should queue a fresh-session follow-up started from stale-resume recovery init', async () => {
+  it('should queue a fresh-session follow-up started from tool-guard recovery init', async () => {
     const { OpenCodeClient } = await import('../infra/opencode/client.js');
 
     const recoveredPrompt = deferred<void>();
     const followUpPrompt = deferred<void>();
-    const resumedSessionId = 'session-stale-resume';
+    const resumedSessionId = 'session-with-tool-loop';
     const recoveredSessionId = 'session-recovered-from-resume';
     const sessionCreate = vi.fn().mockResolvedValue({ data: { id: recoveredSessionId } });
     const promptAsync = vi.fn()
       .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(undefined)
       .mockImplementationOnce(() => recoveredPrompt.promise)
       .mockImplementationOnce(() => followUpPrompt.promise);
+    const loopEvents = (attempt: number) => new MockEventStream([
+      unavailableToolErrorEvent(`unknown-tool-${attempt}-1`, `unknown-call-${attempt}-1`, 'unknown_search'),
+      unavailableToolErrorEvent(`unknown-tool-${attempt}-2`, `unknown-call-${attempt}-2`, 'unknown_search'),
+    ], resumedSessionId);
     const subscribe = vi.fn()
-      .mockResolvedValueOnce({
-        stream: new MockEventStream([
-          {
-            type: 'message.part.updated',
-            properties: {
-              part: {
-                id: 'stale-tool-1',
-                sessionID: resumedSessionId,
-                type: 'tool',
-                callID: 'stale-call-1',
-                tool: 'StructuredOutput',
-                state: {
-                  status: 'error',
-                  input: {},
-                  error: "Model tried to call unavailable tool 'StructuredOutput'. Available tools: bash, read.",
-                },
-              },
-            },
-          },
-          {
-            type: 'message.part.updated',
-            properties: {
-              part: {
-                id: 'stale-tool-2',
-                sessionID: resumedSessionId,
-                type: 'tool',
-                callID: 'stale-call-2',
-                tool: 'StructuredOutput',
-                state: {
-                  status: 'error',
-                  input: {},
-                  error: "Model tried to call unavailable tool 'StructuredOutput'. Available tools: bash, read.",
-                },
-              },
-            },
-          },
-        ]),
-      })
+      .mockResolvedValueOnce({ stream: loopEvents(1) })
+      .mockResolvedValueOnce({ stream: loopEvents(2) })
       .mockResolvedValueOnce({
         stream: new MockEventStream([
           { type: 'session.idle', properties: { sessionID: recoveredSessionId } },
@@ -546,7 +512,7 @@ describe('OpenCodeClient session queue', () => {
 
     const client = new OpenCodeClient();
     let followUpCall: Promise<AgentResponse> | undefined;
-    const recoveredCall = client.call('reviewer', 'recover stale resume', {
+    const recoveredCall = client.call('reviewer', 'recover unavailable tool', {
       cwd: '/tmp',
       model: 'opencode/test-model',
       sessionId: resumedSessionId,
@@ -564,13 +530,13 @@ describe('OpenCodeClient session queue', () => {
     await vi.waitFor(() => {
       expect(sessionCreate).toHaveBeenCalledTimes(1);
       expect(followUpCall).toBeDefined();
-      expect(promptAsync).toHaveBeenCalledTimes(2);
+      expect(promptAsync).toHaveBeenCalledTimes(3);
     }, { timeout: ASYNC_START_TIMEOUT_MS });
 
     recoveredPrompt.resolve();
 
     await vi.waitFor(() => {
-      expect(promptAsync).toHaveBeenCalledTimes(3);
+      expect(promptAsync).toHaveBeenCalledTimes(4);
     }, { timeout: ASYNC_START_TIMEOUT_MS });
 
     followUpPrompt.resolve();

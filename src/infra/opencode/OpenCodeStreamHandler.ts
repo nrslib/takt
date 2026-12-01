@@ -443,6 +443,7 @@ export function emitToolResult(
   id: string,
   tool?: string,
   input?: Record<string, unknown>,
+  fileChangeApplied = false,
 ): void {
   if (!onStream) return;
   const contentWithoutToolBody = tool === undefined
@@ -454,6 +455,7 @@ export function emitToolResult(
       id,
       content: sanitizeSensitiveTextWithKnownValues(contentWithoutToolBody, sensitiveSources),
       isError,
+      ...(fileChangeApplied ? { fileChangeApplied: true } : {}),
     },
   });
 }
@@ -575,6 +577,17 @@ export function handlePartUpdated(
   return true;
 }
 
+function hasAppliedOpenCodeEdit(metadata: Record<string, unknown> | undefined): boolean {
+  const files = metadata?.files;
+  return Array.isArray(files) && files.some((file: unknown) => {
+    if (file === null || typeof file !== 'object') return false;
+    // OpenCode v2 edit includes an applied patch and change counts in its success metadata.
+    const { patch, additions, deletions } = file as Record<string, unknown>;
+    return typeof patch === 'string' && patch.trim() !== ''
+      && ((typeof additions === 'number' && additions > 0) || (typeof deletions === 'number' && deletions > 0));
+  });
+}
+
 function handleToolPartUpdated(
   toolPart: OpenCodeToolPart,
   onStream: StreamCallback | undefined,
@@ -608,6 +621,7 @@ function handleToolPartUpdated(
         toolId,
         toolPart.tool,
         toolPart.state.input,
+        toolPart.tool === 'edit' && hasAppliedOpenCodeEdit(toolPart.state.metadata),
       );
       break;
     case 'error':

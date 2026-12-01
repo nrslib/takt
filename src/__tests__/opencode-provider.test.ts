@@ -132,7 +132,7 @@ describe('OpenCodeProvider tool naming addendum', () => {
     }
   });
   it('uses actual v2 tool names in runtime instructions', () => {
-    vi.stubEnv('TAKT_OPENCODE_VERSION', 'v2');
+
     try {
       const provider = new OpenCodeProvider();
       expect(provider.getRuntimeInstructions(['Bash'])).toContain('shell');
@@ -145,7 +145,7 @@ describe('OpenCodeProvider tool naming addendum', () => {
   });
 
   beforeEach(() => {
-    openCodeMocks.resolveRuntime.mockReset().mockResolvedValue({ generation: 'v1', command: 'opencode', version: '1.18.2' });
+    openCodeMocks.resolveRuntime.mockReset().mockResolvedValue({ command: 'opencode', version: 'opencode v2.0.18' });
     openCodeMocks.callOpenCode.mockReset();
     openCodeMocks.callOpenCodeCustom.mockReset();
     openCodeMocks.callOpenCode.mockResolvedValue({

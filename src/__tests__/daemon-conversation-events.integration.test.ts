@@ -12,6 +12,7 @@ import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import * as slackPorts from '../features/daemon/slackPorts.js';
 import * as watcherModule from '../features/daemon/watchers/index.js';
+import * as patrolModule from '../features/daemon/patrols.js';
 import { WatchGoalReader, type WatchGoal } from '../features/daemon/watchers/goalReader.js';
 import * as workspaceRegistry from '../infra/config/global/workspaceRegistry.js';
 import { createDaemonDispatcher } from '../features/daemon/dispatcher.js';
@@ -444,6 +445,7 @@ const goalWithQuestion = (questionId: string, body: string, answerText: string):
   questions: [{ id: questionId, recipient: 'human' as const, body, status: 'answered' as const, answer: savedGoalAnswer(answerText) }] });
 
 async function goalAnswerFixture(...goals: Goal[]) {
+  vi.spyOn(patrolModule, 'startManagerPatrols').mockReturnValue({ wake() {}, async drain() {}, async close() {} });
   vi.spyOn(watcherModule, 'startDaemonWatchers').mockImplementation(() => ({ changed() {}, async drain() {}, async close() {} }));
   vi.spyOn(workspaceRegistry, 'findWorkspaceForRepository').mockResolvedValue(undefined);
   vi.spyOn(autoRun, 'ensureManagerRun').mockResolvedValue(undefined);
@@ -1498,7 +1500,7 @@ it.each<TurnOutcome>([
   expect(repeated).toEqual(saved);
 });
 
-it('passes a manager reply to the director provider as soon as it is notified and after restart', async () => {
+it('keeps live manager results and their durable history through restart and clear without injecting them into the provider prompt', async () => {
   const f = await fixture(async (directory) => { await writeFile(join(directory, 'config.yaml'), 'provider: mock\nlanguage: ja\n'); });
   const assignment = { kind: 'daemon' as const };
   const director = conversationId(assignment);
@@ -1561,12 +1563,14 @@ it('passes a manager reply to the director provider as soon as it is notified an
   });
   const completing = f.runner.finish(manager, { kind: 'completed', result: { kind: 'reply', message: reply } });
   const followUp = 'ではその２つ直すようにして';
-  const expected = { text: followUp, directorManagerReplies: [{ managerId: f.id, operationId, requestedAt, request, reply }] };
+  const expected = { text: followUp, speaker: { namespace: 'test', id: 'person' } };
+  const history = new FileEventStore(f.directory);
   try {
     await publishing.promise;
     accepted(await f.dispatcher.accept(input('何か結果は届いた？', director)));
     await executeHumanTurn(f, await f.runner.started(3));
-    expect(turnData(callProvider.mock.calls[0]![0])).not.toHaveProperty('directorManagerReplies');
+    expect(turnData(callProvider.mock.calls[0]![0])).toEqual({ ...expected, text: '何か結果は届いた？' });
+    expect(await history.readDirectorDelegation(operationId, manager.signal)).toMatchObject({ state: 'settling', request, reply });
     publish.resolve();
     await vi.waitFor(() => expect(outputs).toContainEqual({ kind: 'notice', id: `result-${operationId}`,
       message: `${f.id} (${operationId}): ${reply}` }));
@@ -1574,7 +1578,7 @@ it('passes a manager reply to the director provider as soon as it is notified an
     expect(f.runner.calls).toHaveLength(3);
     accepted(await f.dispatcher.accept(input(followUp, director)));
     await executeHumanTurn(f, await f.runner.started(4));
-    expect(turnData(callProvider.mock.calls[1]![0])).toMatchObject(expected);
+    expect(turnData(callProvider.mock.calls[1]![0])).toEqual(expected);
   } finally {
     publish.resolve();
     release.resolve();
@@ -1593,7 +1597,7 @@ it('passes a manager reply to the director provider as soon as it is notified an
     eventId: 'late-request', requestId: 'late-request', text: lateRequest, origin: 'human', occurredAt: requestedAt }, afterRestart.signal))
     .toMatchObject({ kind: 'event_accepted', admission: { kind: 'accepted' } });
   await executeHumanTurn(restarted, afterRestart);
-  expect(turnData(callProvider.mock.calls[2]![0])).toMatchObject(expected);
+  expect(turnData(callProvider.mock.calls[2]![0])).toEqual(expected);
   expect(callProvider.mock.calls[2]![1]?.sessionId).toBe('director-session');
 
   const lateManager = await restarted.runner.started(2);
@@ -1622,9 +1626,13 @@ it('passes a manager reply to the director provider as soon as it is notified an
 
   accepted(await restarted.dispatcher.accept(input('新しい話題', director)));
   await executeHumanTurn(restarted, await restarted.runner.started(4));
-  expect(turnData(callProvider.mock.calls[3]![0])).toMatchObject({ directorManagerReplies: [{
+  expect(turnData(callProvider.mock.calls[3]![0])).toEqual({ ...expected, text: '新しい話題' });
+  const savedHistory = new FileEventStore(restarted.directory);
+  const historySignal = new AbortController().signal;
+  expect(await savedHistory.readDirectorDelegation(operationId, historySignal)).toMatchObject({ managerId: f.id, operationId, requestedAt, request, reply });
+  expect(await savedHistory.readDirectorDelegation(lateOperationId, historySignal)).toMatchObject({
     managerId: f.id, operationId: lateOperationId, requestedAt, request: lateRequest, reply: lateReply,
-  }] });
+  });
 });
 
 it('retires an unread legacy patrol without starting a turn and only deletes other inbox files after acceptance', async () => {

@@ -9,7 +9,7 @@ export function renderMachineCheckReviewResults(input: {
 }): string {
   const evidence = input.evidence ?? [];
   const currentAttempts = evidence.filter((attempt) => (
-    attempt.stepName === input.step.name && attempt.entrySequence === input.entrySequence
+    attempt.entrySequence === input.entrySequence
   ));
   const checkIds = new Set<string>([
     ...input.directiveCheckIds,

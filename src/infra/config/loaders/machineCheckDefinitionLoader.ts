@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { extname, join, relative } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import type {
@@ -28,8 +28,14 @@ function assertRealDefinitionAncestor(path: string): void {
 }
 
 function listDefinitionFiles(root: string): string[] {
-  if (!existsSync(root)) return [];
-  if (lstatSync(root).isSymbolicLink() || !lstatSync(root).isDirectory()) {
+  let stat: ReturnType<typeof lstatSync>;
+  try {
+    stat = lstatSync(root);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  }
+  if (stat.isSymbolicLink() || !stat.isDirectory()) {
     throw new Error(`Machine check directory must be a real directory: ${root}`);
   }
   const files: string[] = [];

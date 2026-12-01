@@ -14,7 +14,6 @@ npm run build
 npm run lint
 npm test
 npm run test:it
-npm run test:opencode-probe
 npm run test:e2e:smoke
 ```
 
@@ -48,11 +47,10 @@ npm run build
 npm run lint
 npm test
 npm run test:it
-npm run test:opencode-probe
 npm run test:e2e:smoke
 ```
 
-`npm test` runs the fast unit tests. Its DeepSeek type-contract step installs `managed/deepseek-harness` and checks the product-owned SDK boundary against the real managed SDK; the normal build does not require this managed installation. After implementation, run `npm run test:it` for light integration coverage. If you add or change an integration test, run `npm test -- src/__tests__/releaseVerificationWiring.test.ts` separately. For a changed heavy integration test, also run its file with `npm test -- <test-file>` before submitting the PR. `npm run test:opencode-probe` checks the OpenCode prompts.
+`npm test` runs the fast unit tests. Its DeepSeek type-contract step installs `managed/deepseek-harness` and checks the product-owned SDK boundary against the real managed SDK; the normal build does not require this managed installation. After implementation, run `npm run test:it` for light integration coverage. If you add or change an integration test, run `npm test -- src/__tests__/releaseVerificationWiring.test.ts` separately. For a changed heavy integration test, also run its file with `npm test -- <test-file>` before submitting the PR. To run the OpenCode v2 probe against a local model stub, install the managed SDK with `takt install opencode` and run `npm run test:opencode-v2-probe -- --cli /path/to/opencode`.
 
 GitHub Actions pull requests run the full Heavy IT gate. To run Heavy IT locally, specify the test files. To intentionally run the full suite locally, use `TAKT_ALLOW_FULL_HEAVY_IT=1 npm run test:it:heavy`.
 

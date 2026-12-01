@@ -129,6 +129,15 @@ async function containsCompaction(
   }
 }
 
+export function findObservedCodexRollout(
+  observation: CodexRolloutObservation,
+  sessionId: string,
+): string | undefined {
+  return observation.initialSessionId === sessionId
+    ? observation.rolloutPath
+    : findInitialRollout(observation.sessionsRoot, observation.startedAt, sessionId);
+}
+
 /** Confirms compaction in this call's rollout range, not its cause (automatic vs explicit new_context). */
 export async function detectCodexCompaction(
   observation: CodexRolloutObservation,
@@ -136,17 +145,9 @@ export async function detectCodexCompaction(
 ): Promise<boolean> {
   try {
     if (sessionId === undefined) return false;
-    if (observation.initialSessionId === sessionId) {
-      return observation.rolloutPath !== undefined
-        && await containsCompaction(observation.rolloutPath, observation.byteOffset);
-    }
-
-    const rolloutPath = findInitialRollout(
-      observation.sessionsRoot,
-      observation.startedAt,
-      sessionId,
-    );
-    return rolloutPath !== undefined && await containsCompaction(rolloutPath, 0);
+    const rolloutPath = findObservedCodexRollout(observation, sessionId);
+    const offset = observation.initialSessionId === sessionId ? observation.byteOffset : 0;
+    return rolloutPath !== undefined && await containsCompaction(rolloutPath, offset);
   } catch {
     // An unreadable or incomplete rollout disables optional detection; it does not fail the completed turn.
     return false;

@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -6,6 +6,23 @@ import type { GlobalConfig } from '../core/models/config-types.js';
 import type { ResolvedMachineCheck } from '../core/models/index.js';
 
 const globalState = vi.hoisted(() => ({ config: {} as Partial<GlobalConfig> }));
+const fileSystemState = vi.hoisted(() => ({
+  denied: undefined as { directory: string; error: NodeJS.ErrnoException } | undefined,
+  reads: [] as string[],
+}));
+
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return {
+    ...actual,
+    readdirSync: (...args: Parameters<typeof actual.readdirSync>) => {
+      const path = String(args[0]);
+      fileSystemState.reads.push(path);
+      if (path === fileSystemState.denied?.directory) throw fileSystemState.denied.error;
+      return actual.readdirSync(...args);
+    },
+  };
+});
 
 vi.mock('../infra/config/global/globalConfig.js', () => ({
   loadGlobalConfig: vi.fn((): GlobalConfig => ({
@@ -83,6 +100,8 @@ steps:
 
 afterEach(() => {
   globalState.config = {};
+  fileSystemState.denied = undefined;
+  fileSystemState.reads = [];
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
@@ -204,37 +223,39 @@ steps:
     }
   });
 
-  it.skipIf(process.platform === 'win32')('stops project_files.any traversal as soon as a match is found', () => {
+  it('stops project_files.any traversal as soon as a match is found', () => {
     const root = createProject();
     writeFileSync(join(root, 'package.json'), '{}\n');
     const unreadable = join(root, 'unreadable');
     mkdirSync(unreadable);
-    chmodSync(unreadable, 0o000);
+    fileSystemState.denied = {
+      directory: unreadable,
+      error: Object.assign(new Error('access denied'), { code: 'EACCES' }),
+    };
 
-    try {
-      expect(evaluateMachineCheckApplicability(
-        { projectFiles: { any: ['package.json'] } },
-        { repositoryRoot: root, changedFiles: [], projectRoot: root, commandCwd: root },
-      )).toEqual({ status: 'APPLICABLE' });
-    } finally {
-      chmodSync(unreadable, 0o700);
-    }
+    expect(evaluateMachineCheckApplicability(
+      { projectFiles: { any: ['package.json'] } },
+      { repositoryRoot: root, changedFiles: [], projectRoot: root, commandCwd: root },
+    )).toEqual({ status: 'APPLICABLE' });
+    expect(fileSystemState.reads).not.toContain(unreadable);
   });
 
-  it.skipIf(process.platform === 'win32')('does not report NOT_APPLICABLE when an unreadable directory can contain a match', () => {
+  it('does not report NOT_APPLICABLE when a directory read fails before a match', () => {
     const root = createProject();
     const unreadable = join(root, 'unreadable');
     mkdirSync(unreadable);
-    chmodSync(unreadable, 0o000);
+    const input = { repositoryRoot: root, changedFiles: [], projectRoot: root, commandCwd: root };
+    expect(evaluateMachineCheckApplicability(
+      { projectFiles: { any: ['tsconfig.json'] } }, input,
+    )).toMatchObject({ status: 'NOT_APPLICABLE' });
+    fileSystemState.reads = [];
+    const failure = Object.assign(new Error('access denied'), { code: 'EACCES' });
+    fileSystemState.denied = { directory: unreadable, error: failure };
 
-    try {
-      expect(() => evaluateMachineCheckApplicability(
-        { projectFiles: { any: ['tsconfig.json'] } },
-        { repositoryRoot: root, changedFiles: [], projectRoot: root, commandCwd: root },
-      )).toThrow();
-    } finally {
-      chmodSync(unreadable, 0o700);
-    }
+    expect(() => evaluateMachineCheckApplicability(
+      { projectFiles: { any: ['tsconfig.json'] } }, input,
+    )).toThrow(failure);
+    expect(fileSystemState.reads.filter((path) => path === unreadable)).toHaveLength(1);
   });
 
   it('ignores current and previous run artifacts in project_files.any without excluding other .takt files', async () => {
@@ -351,6 +372,32 @@ steps:
       projectRoot: root,
       builtinChecksDir: join(external, 'no-builtins'),
       globalChecksDir: join(external, 'no-global'),
+      customCommandsAllowed: true,
+    })).toThrow('Machine check directory must be a real directory');
+  });
+
+  it('rejects a checks root that is a regular file', () => {
+    const root = createProject();
+    writeFileSync(join(root, '.takt', 'checks'), 'not a directory\n');
+
+    expect(() => new MachineCheckRegistry({
+      projectRoot: root,
+      builtinChecksDir: join(root, 'no-builtins'),
+      globalChecksDir: join(root, 'no-global'),
+      customCommandsAllowed: true,
+    })).toThrow('Machine check directory must be a real directory');
+  });
+
+  it.skipIf(process.platform === 'win32').each(['linked', 'dangling'] as const)('rejects a %s checks root symlink', (kind) => {
+    const root = createProject();
+    const external = createProject();
+    const target = kind === 'linked' ? join(external, '.takt') : join(root, 'missing-checks');
+    symlinkSync(target, join(root, '.takt', 'checks'), 'dir');
+
+    expect(() => new MachineCheckRegistry({
+      projectRoot: root,
+      builtinChecksDir: join(root, 'no-builtins'),
+      globalChecksDir: join(root, 'no-global'),
       customCommandsAllowed: true,
     })).toThrow('Machine check directory must be a real directory');
   });
@@ -489,6 +536,50 @@ describe('machine check override and fragment resolution', () => {
     const path = writeUnsupportedStepWorkflow(root, kind);
 
     expect(() => loadWorkflowFromFile(path, root)).toThrow('machine_checks is only supported on agent steps');
+  });
+
+  it.each([
+    { source: 'global', kind: 'parallel' },
+    { source: 'global', kind: 'arpeggio' },
+    { source: 'project', kind: 'parallel' },
+    { source: 'project', kind: 'arpeggio' },
+  ] as const)('rejects empty $source step-specific overrides on $kind parents', ({ source, kind }) => {
+    const root = createProject();
+    if (source === 'global') {
+      globalState.config = {
+        workflowOverrides: {
+          steps: { review: { machineChecks: [] } },
+        },
+      };
+    } else {
+      writeFileSync(join(root, '.takt', 'config.yaml'), `
+workflow_overrides:
+  steps:
+    review:
+      machine_checks: []
+`);
+    }
+    const stepFields = kind === 'parallel'
+      ? `parallel:
+      - name: child
+        instruction: Review the child
+        rules: [{condition: when(true), next: COMPLETE}]`
+      : `arpeggio:
+      source: csv
+      source_path: items.csv
+      template: prompt.md`;
+    const path = join(root, '.takt', 'workflows', `${kind}-${source}-empty-override.yaml`);
+    writeFileSync(path, `
+name: ${kind}-${source}-empty-override
+initial_step: review
+steps:
+  - name: review
+    instruction: Review the source
+    ${stepFields}
+    rules: [{condition: when(true), next: COMPLETE}]
+`);
+
+    expect(() => loadWorkflowFromFile(path, root)).toThrow('machine_checks is not supported');
   });
 
   it.each(['system', 'workflow_call'] as const)('does not inherit common overrides on %s steps', (kind) => {

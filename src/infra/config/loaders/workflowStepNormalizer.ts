@@ -460,6 +460,15 @@ export function normalizeStepFromRaw(
     step.parallel === undefined && step.arpeggio === undefined,
   ));
   const machineChecks = normalizeStepField(stepPath, ['machine_checks'], () => {
+    if (
+      (step.parallel !== undefined || step.arpeggio !== undefined)
+      && (
+        globalOverrides?.steps?.[step.name]?.machineChecks !== undefined
+        || projectOverrides?.steps?.[step.name]?.machineChecks !== undefined
+      )
+    ) {
+      throw new Error('machine_checks is not supported on parallel parent or arpeggio steps');
+    }
     const resolved = applyMachineCheckOverrides({
       stepName: step.name,
       workflowChecks: normalizeMachineChecks(step.machine_checks),
@@ -469,9 +478,6 @@ export function normalizeStepFromRaw(
       globalOverrides,
       registry: workflowDefinitions?.machineCheckRegistry,
     });
-    if (resolved !== undefined && resolved.length > 0 && (step.parallel !== undefined || step.arpeggio !== undefined)) {
-      throw new Error('machine_checks is not supported on parallel parent or arpeggio steps');
-    }
     return resolved;
   });
 

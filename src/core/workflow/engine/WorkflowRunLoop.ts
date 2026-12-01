@@ -1511,7 +1511,17 @@ async function runSingleWorkflowIterationCore(deps: WorkflowRunLoopDeps): Promis
   }
 
   if (response.status === 'blocked') {
-    const abort = abortWorkflow(deps, 'blocked', 'Workflow blocked and no user input provided');
+    deps.emit('step:blocked', step, response);
+    const blockedResult = await handleBlocked(step, response, deps.options);
+    if (blockedResult.kind === 'continued') {
+      retainMachineCheckEntryForContinuation(deps, machineCheckEntry, qualityGateRetry, response);
+      deps.addUserInput(blockedResult.userInput);
+      deps.emit('step:user_input', step, blockedResult.userInput);
+      return { response, nextStep: step.name, isComplete: false, loopDetected: loopCheck.isLoop };
+    }
+    const abort = blockedResult.kind === 'cancelled'
+      ? abortWorkflow(deps, 'user_input_cancelled', 'User input cancelled')
+      : abortWorkflow(deps, 'blocked', 'Workflow blocked and no user input provided');
     return { response, nextStep: ABORT_STEP, isComplete: true, loopDetected: loopCheck.isLoop, abort };
   }
   if (response.status === 'rate_limited') {

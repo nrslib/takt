@@ -166,6 +166,9 @@ export function reserveMachineCheckAttempt(input: MachineCheckAttemptReservation
     const references = toReferences(input.projectRoot, paths);
     try {
       mkdirSync(paths.attemptDirectory, { mode: 0o700 });
+      if (process.platform !== 'win32') {
+        chmodSync(paths.attemptDirectory, 0o700);
+      }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
         throw new PrivateArtifactPublicationConflictError(`Machine check attempt directory already exists: ${paths.attemptDirectory}`, { cause: error });
@@ -216,6 +219,7 @@ function serializeExecutor(executor: MachineCheckExecutor): Record<string, unkno
 interface EvidenceWriteInput {
   readonly runRoot: string;
   readonly projectRoot: string;
+  readonly reservedStepName: string;
   readonly evidence: MachineCheckEvidence;
   readonly executor: MachineCheckExecutor;
   readonly cwd: string;
@@ -268,7 +272,7 @@ export function writeMachineCheckEvidence(input: EvidenceWriteInput): MachineChe
   const paths = resolveAttemptPaths({
     runRoot: input.runRoot,
     projectRoot: input.projectRoot,
-    stepName: input.evidence.stepName,
+    stepName: input.reservedStepName,
     uses: input.evidence.uses,
     artifactSequence: input.evidence.artifactSequence,
   });
@@ -344,7 +348,13 @@ function readMachineCheckAttemptAllocationDirectory(directory: string): MachineC
     if (entry.name === MACHINE_CHECK_ALLOCATION_FILENAME) {
       const snapshot = readPrivateFileState(path);
       if (!('content' in snapshot)) throw new Error(`Machine check allocation disappeared while reading: ${path}`);
-      const parsed = MachineCheckAttemptAllocationSchema.safeParse(JSON.parse(snapshot.content.toString('utf8')));
+      let raw: unknown;
+      try {
+        raw = JSON.parse(snapshot.content.toString('utf8'));
+      } catch {
+        continue;
+      }
+      const parsed = MachineCheckAttemptAllocationSchema.safeParse(raw);
       if (!parsed.success) {
         throw new Error(`Invalid machine check allocation ${path}: ${parsed.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`).join('; ')}`);
       }

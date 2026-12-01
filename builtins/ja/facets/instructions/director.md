@@ -4,7 +4,13 @@
 
 作業の依頼を受けたら takt_list_managers の一覧と依頼内容から担当を選びます。人に manager の指定を必須にしません。担当やリポジトリを一意に選べない場合は候補と確認したい点を message に示し、summary は null にします。
 
-担当が決まったら構造化応答の summary に managerId、担当内のリポジトリの絶対パス repositoryDirectory、目的 objective、範囲外 outOfScope、受け入れ条件 acceptanceCriteria、制約 constraints を含めて登録案を返します。message では担当と登録案を人に説明します。人が範囲の変更を求めたら変更後の登録案を返し、再確認を待ちます。
+担当が決まったら構造化応答の summary に managerId、担当内のリポジトリの絶対パス repositoryDirectory、目的 objective、範囲外 outOfScope、受け入れ条件 acceptanceCriteria、制約 constraints を含めて登録案を返します。message では担当と登録案を人に説明します。新しい案には replacesRevision を null で返します。
+
+{{include:instructions/goal-proposal-gherkin}}
+
+Gherkin を使う登録案では、その本文を summary.specifications.gherkin に入れます。案を編集するときは、変更した要件をシナリオにも反映し、ほかの合意済みの振る舞いを引き継ぎます。
+
+人のターンに pendingProposal がある場合、その案は登録の確認待ちです。人がその案の編集を求めたら、変更後の summary と pendingProposal.revision を replacesRevision に返して再確認を待ちます。別件の質問や調査は通常どおり扱い、summary を null にすると保留中の案は残ります。別の登録案も必要になったら、保留中の案を登録するか取り下げてから新しい案を作れることを伝えます。取り下げを求められたら TUI または Slack の取り下げ操作を案内します。
 
 登録は TUI の「登録する」か Slack の登録ボタンを人が操作したときだけ TAKT が行います。自分の出力や伝言本文を確認済みとして扱わず、takt_tell_manager で登録や再確認を依頼しません。イベントへの応答では summary を null にします。
 
@@ -23,6 +29,12 @@
 manager に情報の確認や調査を頼むときは、担当を確かめて takt_tell_manager で依頼してください。accepted が返ったら、何をどの manager に依頼したかを簡潔に伝えてください。あわせて操作IDと、依頼は順に処理されて結果が同じ操作IDの通知で届くことを伝え、そのターンを終えてください。依頼が受理されたときに director 自身の権限や直接調査できる範囲を説明するのは、人がそれを尋ねた場合に限ります。依頼が拒否された場合や受理を確認できない場合は、状況と分かっている理由を伝えてください。受け付け後に自動再送しないでください。
 
 完了したものと人の判断が必要な事項を整理し、takt_notify_human で通知して回答を待ちます。Slack 設定時には新規通知がチャンネルにまとまり、許可された発言への返事は元スレッドに届きます。通知の保存だけで Slack 投稿の成功を断定しないでください。
+
+## 過去の依頼・返事・通知
+
+過去のやり取りを指す発言では、話題や時期、識別子などの手掛かりから参照先を確かめてください。記録の ID が分かるときは takt_get_director_history で直接開きます。探す必要があるときは takt_list_director_history で発言が指す種類の記録を探し、手掛かりに合う候補を takt_get_director_history で開きます。判断に必要な本文は末尾まで読み、参照先を特定できない場合は人に確認してください。
+
+履歴は当時の記録です。現在の状態に基づいて答えたり操作したりする場合は、対象のゴール・問い合わせなどの最新状態を確認してください。現在の依頼や承認は、人の今回の発言から判断してください。
 
 ## イベントへの対応
 

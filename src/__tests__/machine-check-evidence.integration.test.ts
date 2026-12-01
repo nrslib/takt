@@ -14,7 +14,9 @@ import {
   writeMachineCheckInput,
 } from '../core/workflow/machine-checks/evidence.js';
 import { runMachineChecks } from '../core/workflow/machine-checks/runner.js';
+import { renderMachineCheckReviewResults } from '../core/workflow/machine-checks/review-results.js';
 import * as redundantOptionalCall from '../core/workflow/machine-checks/redundant-optional-call.js';
+import { makeStep } from './engine-test-helpers.js';
 
 const roots: string[] = [];
 
@@ -83,6 +85,7 @@ function writeAttempt(input: {
   return writeMachineCheckEvidence({
     runRoot: input.runRoot,
     projectRoot: input.projectRoot,
+    reservedStepName: input.stepName,
     evidence: evidence(input.stepName, input.artifactSequence, input.status, input.entrySequence),
     executor: { type: 'command', command: './scripts/check.sh' },
     cwd: input.projectRoot,
@@ -263,6 +266,66 @@ describe('machine check evidence persistence', () => {
     expect(history).toHaveLength(3);
   });
 
+  it('writes evidence to the reserved raw step directory after sanitizing the step name', async () => {
+    const projectRoot = project();
+    const runRoot = join(projectRoot, '.takt', 'runs', 'run');
+    const stepName = 'token=top-secret';
+    const attempts = new MachineCheckAttemptTracker();
+    const check: ResolvedMachineCheck = {
+      uses: 'custom/check',
+      enforcement: 'required',
+      maxAttempts: 1,
+      onExhausted: 'abort',
+      definition: {
+        name: 'custom/check',
+        source: 'project',
+        sourcePath: join(projectRoot, '.takt', 'checks', 'custom', 'check.yaml'),
+        executor: { type: 'builtin', check: 'redundant_optional_call' },
+        applicability: {},
+        defaults: { scope: 'task_diff', enforcement: 'required', maxAttempts: 1, onExhausted: 'abort' },
+      },
+    };
+
+    const entry = attempts.beginStep(stepName, 'machine-check-evidence/edit');
+    const result = await runMachineChecks({
+      machineChecks: [check],
+      projectRoot,
+      runRoot,
+      entry,
+      getReviewScope: () => ({
+        kind: 'collected',
+        repositoryRoot: projectRoot,
+        paths: [],
+        source: { kind: 'working_tree', baseRange: { kind: 'base_branch_head' } },
+      }),
+      attempts,
+      evidenceHistory: [],
+    });
+
+    expect(result.ok, result.ok ? undefined : result.response.error).toBe(true);
+    if (result.ok) {
+      const saved = result.evidence?.[0];
+      const stepSegment = `token_top-secret-${createHash('sha256').update(stepName).digest('hex').slice(0, 12)}`;
+      expect(saved).toMatchObject({ status: 'PASS', stepName: 'token=[REDACTED]' });
+      expect(saved?.resultPath).toContain(stepSegment);
+      expect(existsSync(join(projectRoot, saved!.resultPath!))).toBe(true);
+      const view = JSON.parse(renderMachineCheckReviewResults({
+        step: makeStep(stepName, { machineChecks: [check] }),
+        entrySequence: entry.entrySequence,
+        evidence: result.evidence,
+        directiveCheckIds: [],
+        language: 'en',
+      })) as {
+        current_results: Array<{ status: string; attempts: MachineCheckEvidence[] }>;
+        previous_results: MachineCheckEvidence[];
+      };
+      expect(view.current_results).toEqual([
+        expect.objectContaining({ status: 'PASS', attempts: [saved] }),
+      ]);
+      expect(view.previous_results).toEqual([]);
+    }
+  });
+
   it('rejects a symlinked summary instead of reading through it on resume', () => {
     const projectRoot = project();
     const runRoot = join(projectRoot, '.takt', 'runs', 'run');
@@ -274,7 +337,38 @@ describe('machine check evidence persistence', () => {
     expect(() => readMachineCheckEvidenceHistory({ runRoot, projectRoot })).toThrow('not a regular file');
   });
 
-  it.skipIf(process.platform === 'win32')('preserves existing parent and attempt modes and contents when a reservation is relocated', () => {
+  it.skipIf(process.platform === 'win32')('sets new parent and attempt modes to 0700 under a restrictive umask', () => {
+    const projectRoot = project();
+    const runRoot = join(projectRoot, '.takt', 'runs', 'run');
+    const stepSegment = `edit-${createHash('sha256').update('edit').digest('hex').slice(0, 12)}`;
+    const checkRoot = join(runRoot, 'machine-checks', 'steps', stepSegment, 'custom', 'check');
+    const attemptsRoot = join(checkRoot, 'attempts');
+    const attemptDirectory = join(attemptsRoot, '001');
+    mkdirSync(checkRoot, { recursive: true });
+    const originalUmask = process.umask(0o777);
+    try {
+      reserveMachineCheckAttempt({
+        runRoot,
+        projectRoot,
+        stepName: 'edit',
+        uses: 'custom/check',
+        entrySequence: 1,
+        artifactSequence: 1,
+      });
+    } finally {
+      process.umask(originalUmask);
+    }
+
+    expect(statSync(attemptsRoot).mode & 0o777).toBe(0o700);
+    expect(statSync(attemptDirectory).mode & 0o777).toBe(0o700);
+    expect(JSON.parse(readFileSync(join(attemptDirectory, 'allocation.json'), 'utf8'))).toMatchObject({
+      version: 1,
+      entry_sequence: 1,
+      artifact_sequence: 1,
+    });
+  });
+
+  it.skipIf(process.platform === 'win32')('preserves existing parent and attempt modes and contents under a restrictive umask when a reservation is relocated', () => {
     const projectRoot = project();
     const runRoot = join(projectRoot, '.takt', 'runs', 'run');
     const stepSegment = `edit-${createHash('sha256').update('edit').digest('hex').slice(0, 12)}`;
@@ -295,8 +389,13 @@ describe('machine check evidence persistence', () => {
       artifactSequence: 1,
     };
 
-    expect(() => reserveMachineCheckAttempt(reservation)).toThrow(MachineCheckAttemptReservationConflictError);
-    reserveMachineCheckAttempt({ ...reservation, artifactSequence: 2 });
+    const originalUmask = process.umask(0o777);
+    try {
+      expect(() => reserveMachineCheckAttempt(reservation)).toThrow(MachineCheckAttemptReservationConflictError);
+      reserveMachineCheckAttempt({ ...reservation, artifactSequence: 2 });
+    } finally {
+      process.umask(originalUmask);
+    }
 
     expect(statSync(attemptsRoot).mode & 0o777).toBe(0o755);
     expect(statSync(oldAttemptDirectory).mode & 0o777).toBe(0o750);
@@ -511,7 +610,7 @@ describe('machine check evidence persistence', () => {
       expect.objectContaining({ status: 'ERROR', attempt: 1, artifactSequence: 2, entrySequence: 2 }),
     ]);
     expect(readFileSync(join(projectRoot, initialResultPath!), 'utf8')).toBe(initialResult);
-    expect(readMachineCheckAttemptAllocations(runRoot).map((allocation) => allocation.artifactSequence)).toEqual([1, 2]);
+    expect(readMachineCheckAttemptAllocations(runRoot).map((allocation) => allocation.artifactSequence).sort((left, right) => left - right)).toEqual([1, 2]);
     expect(readMachineCheckEvidenceHistory({ runRoot, projectRoot })).toEqual([
       expect.objectContaining({ status: 'ERROR', artifactSequence: 2, entrySequence: 2 }),
     ]);

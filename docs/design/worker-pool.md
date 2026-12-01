@@ -141,7 +141,7 @@ worker は URL とトークンだけを持ち、外向きに接続する。接�
 
 設定 snapshot は実行制御用ディレクトリと clone の両方に適用し、権限設定の優先順位と step の権限下限、言語、`ignore_exceed` を通常の実行と同じ規則で解決する。worker の6系統の CLI パス環境変数による上書きは実行子プロセスへ渡さず、daemon の CLI 設定を使う。worker の HOME・PATH と Git・provider・MCP の認証環境は保持する。
 
-OpenCode の `TAKT_OPENCODE_PATH` と `TAKT_OPENCODE_VERSION` は daemon の指定状態を入力の必須 `openCode` オブジェクトへ保存する。内部の `path`・`version` は省略可能とし、未指定ならタスク子の同名環境変数を除く。実行ごとの子環境へ適用し、worker 自身の環境は変更しない。既定の `opencode`・v2、不正値と CLI 世代の不一致は既存 resolver で判定する。入力準備時に CLI は起動しない。
+OpenCode の `TAKT_OPENCODE_PATH` は daemon の入力にある必須の `openCode` オブジェクトへ保存する。`path` が未指定ならタスク子の同名環境変数を除く。実行ごとの子環境へ適用し、worker 自身の環境は変更しない。CLI はタスクの起動前に検査する。入力準備時に CLI は起動しない。
 
 同じ `openCode` オブジェクトには無応答時間、message cycle、イベント数、text・reasoning のバイト数、追跡 ID 数、tool error の window・rate・連続回数、edit conflict・correction の上限について、daemon の環境変数の指定状態も保存する。パス・世代と合わせた13変数の対応を一か所に定義し、schema、取得、実行別環境への適用で共有する。値は省略可能な文字列のまま転送し、daemon で未指定なら worker の同名値を除く。数値変換、不正値時の fallback またはエラー、guard の上限比較・profile・再試行規則は既存 consumer に残す。認証環境や HOME・PATH を一括して転送・除去しない。
 

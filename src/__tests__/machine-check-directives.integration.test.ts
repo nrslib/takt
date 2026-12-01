@@ -171,7 +171,7 @@ describe('machine check reviewer results', () => {
       name: 'review',
       outputContracts: [{ name: 'report.md', format: 'Findings' }],
     });
-    const context = makeInstructionContext({ stepIteration: 1, machineCheckEntrySequence: 1, machineCheckEvidence: [previous] });
+    const context = makeInstructionContext({ stepIteration: 1, machineCheckEntrySequence: 2, machineCheckEvidence: [previous] });
 
     const work = new InstructionBuilder(step, context).build();
     const report = new ReportInstructionBuilder(step, { ...context, reportDir: projectDir }).build();
