@@ -866,6 +866,85 @@ describe('callKiro', () => {
     );
   });
 
+  it('Given tool events followed only by a context compaction notice, When command succeeds, Then emits the tool events without the notice before the error result', async () => {
+    const notice = 'The context window has overflowed, summarizing the history...';
+    const sessionId = 'sess_compaction-after-tool';
+    mockSpawnWithScenario({
+      stdout: [
+        JSON.stringify({ type: 'runStarted', data: { sessionId, engine: 'v3' } }),
+        JSON.stringify({
+          type: 'sessionUpdate',
+          data: {
+            sessionId,
+            update: {
+              sessionUpdate: 'tool_call',
+              toolCallId: 'tc-compaction',
+              title: 'Write File',
+              kind: 'edit',
+              rawInput: { path: 'a.ts', content: 'changed' },
+            },
+          },
+        }),
+        JSON.stringify({
+          type: 'sessionUpdate',
+          data: {
+            sessionId,
+            update: {
+              sessionUpdate: 'tool_call_update',
+              toolCallId: 'tc-compaction',
+              status: 'completed',
+              rawOutput: { message: 'written' },
+            },
+          },
+        }),
+        JSON.stringify({
+          type: 'sessionUpdate',
+          data: {
+            sessionId,
+            update: {
+              sessionUpdate: 'agent_message_chunk',
+              content: { type: 'text', text: notice },
+            },
+          },
+        }),
+        '',
+      ].join('\n'),
+      code: 0,
+    });
+
+    const onStream = vi.fn();
+    const result = await callKiro('planner', 'write the report', {
+      cwd: '/repo',
+      onStream,
+      sessionId,
+    });
+
+    expect(result.status).toBe('error');
+    expect(result.error).toBe('kiro-cli compacted the context without returning a response');
+    expect(onStream.mock.calls.map(([event]) => event.type)).toEqual(['tool_use', 'tool_result', 'result']);
+    expect(onStream).toHaveBeenNthCalledWith(1, {
+      type: 'tool_use',
+      data: {
+        id: 'tc-compaction',
+        tool: 'Write File',
+        input: { path: 'a.ts', content: 'changed' },
+        kind: 'edit',
+      },
+    });
+    expect(onStream).toHaveBeenNthCalledWith(2, {
+      type: 'tool_result',
+      data: { id: 'tc-compaction', content: 'written', isError: false },
+    });
+    expect(onStream).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'text' }));
+    expect(onStream).toHaveBeenNthCalledWith(3, {
+      type: 'result',
+      data: expect.objectContaining({
+        success: false,
+        error: 'kiro-cli compacted the context without returning a response',
+      }),
+    });
+  });
+
   it('Given onStream callback, When command succeeds, Then emits text and successful result events', async () => {
     mockSpawnWithScenario({
       stdout: 'stream content',

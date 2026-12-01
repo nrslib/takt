@@ -631,6 +631,10 @@ export class KiroClient {
         : undefined;
 
       if (outputError !== undefined) {
+        const toolEvents = parsed.events.filter((event) => event.type === 'tool_use'
+          || event.type === 'tool_output'
+          || event.type === 'tool_result');
+        emitRedactedEvents(options, toolEvents, effectiveKiroApiKey);
         emitResult(options, '', false, outputError, options.sessionId);
         return {
           persona: agentType,

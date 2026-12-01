@@ -83,6 +83,47 @@ describe('interactive session continuation refusal', () => {
     expect(result.result?.success).toBe(false);
   });
 
+  it('does not resend a Kiro prompt after tool activity when the turn ends in a context compaction error', async () => {
+    const compactionError = 'kiro-cli compacted the context without returning a response';
+    const providerCall = vi.fn<ProviderAgent['call']>().mockImplementation(async (_prompt, callOptions) => {
+      callOptions.onStream?.({
+        type: 'tool_use',
+        data: { id: 'tool-1', tool: 'Write File', input: { path: 'a.ts' }, kind: 'edit' },
+      });
+      callOptions.onStream?.({
+        type: 'tool_result',
+        data: { id: 'tool-1', content: 'written', isError: false },
+      });
+      return {
+        persona: 'interactive',
+        status: 'error',
+        content: '',
+        error: compactionError,
+        sessionId: 'sess_stale-session',
+        timestamp: new Date(),
+      };
+    });
+    const provider = makeProvider({ setup: () => ({ call: providerCall }) });
+
+    const result = await callAIWithRetry(
+      'apply the edit',
+      'system prompt',
+      [],
+      '/workspace',
+      makeSessionContext({ provider, providerType: 'kiro', sessionId: 'sess_stale-session' }),
+      { outputMode: 'silent', persistSession: false },
+    );
+
+    expect(providerCall).toHaveBeenCalledOnce();
+    expect(providerCall.mock.calls[0]?.[1].sessionId).toBe('sess_stale-session');
+    expect(providerCall.mock.calls[0]?.[1].effort).toBeUndefined();
+    expect(result.result).toMatchObject({
+      success: false,
+      content: compactionError,
+      sessionId: 'sess_stale-session',
+    });
+  });
+
   it('still retries a failed session call that produced no tool activity', async () => {
     const providerCall = vi.fn<ProviderAgent['call']>()
       .mockResolvedValueOnce({
