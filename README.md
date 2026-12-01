@@ -570,9 +570,19 @@ TAKT is supported by [CodeRabbit](https://coderabbit.link/nrslib) through its Op
 
 <a href="https://coderabbit.link/nrslib">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://victorious-bubble-f69a016683.media.strapiapp.com/White_Typemark_79b9189d19.svg">
-    <source media="(prefers-color-scheme: light)" srcset="https://victorious-bubble-f69a016683.media.strapiapp.com/Orange_Typemark_43bf516c9d.svg">
-    <img alt="CodeRabbit" src="https://victorious-bubble-f69a016683.media.strapiapp.com/Orange_Typemark_43bf516c9d.svg" height="40">
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/coderabbit-logo-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="./docs/assets/coderabbit-logo.svg">
+    <img alt="CodeRabbit" src="./docs/assets/coderabbit-logo.svg" height="40">
+  </picture>
+</a>
+
+## Development Partner
+
+<a href="https://dotloft.jp/">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/dotloft-logo-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="./docs/assets/dotloft-logo.svg">
+    <img alt="Dotloft" src="./docs/assets/dotloft-logo.svg" height="40">
   </picture>
 </a>
 
