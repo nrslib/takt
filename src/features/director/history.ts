@@ -1,7 +1,7 @@
 import { z } from 'zod/v4';
 import { conversationId } from '../../infra/conversations/identity.js';
 import { FileEventStore } from '../../infra/daemon/eventStore.js';
-import { DaemonNotifications, managerResultOperationId, type DirectorNotificationSubject } from '../../infra/daemon/notifications.js';
+import { DaemonNotifications, managerResultNotificationId, managerResultOperationId, type DirectorNotificationSubject } from '../../infra/daemon/notifications.js';
 import { sliceUtf8, truncateUtf8 } from '../../shared/utils/utf8.js';
 import { jsonResult, MCP_TEXT_PAGE_BYTES, pagedResult } from '../mcp/response.js';
 
@@ -19,9 +19,10 @@ export const listDirectorHistorySchema = z.object({
   kind: z.enum(['delegations', 'notifications']),
   ...historyPage,
   managerId: managerIdSchema.optional().describe('Filter the delegation history by manager.'),
+  order: z.literal('newest_first').optional().describe('For delegations, return the newest accepted requests first.'),
   managerResultsOnly: z.boolean().optional().describe('For notifications, return only saved manager results.'),
-}).strict().refine((input) => input.kind === 'delegations' ? input.managerResultsOnly === undefined : input.managerId === undefined,
-  'managerId applies to delegations and managerResultsOnly applies to notifications');
+}).strict().refine((input) => input.kind === 'delegations' ? input.managerResultsOnly === undefined : input.managerId === undefined && input.order === undefined,
+  'managerId and order apply to delegations and managerResultsOnly applies to notifications');
 
 export const getDirectorHistorySchema = z.object({
   kind: z.enum(['delegation', 'notification']),
@@ -56,7 +57,7 @@ export class DirectorHistory {
     const offset = input.offset ?? 0;
     const limit = input.limit ?? 25;
     if (input.kind === 'delegations') {
-      const { entries, totalCount } = await this.events.readDirectorDelegations(offset, limit, input.managerId, signal);
+      const { entries, totalCount } = await this.events.readDirectorDelegations(offset, limit, input.managerId, signal, input.order);
       return pagedResult('delegations', entries, totalCount, offset);
     }
     const entries = [];
@@ -81,7 +82,11 @@ export class DirectorHistory {
       const { request, reply, ...metadata } = entry;
       const field = input.field ?? 'request';
       const text = field === 'request' ? request : reply;
-      return jsonResult({ ...metadata, field, page: text === null ? null : sliceUtf8(text, offset, maxBytes) });
+      const notification = field === 'reply' ? await this.notifications.read(managerResultNotificationId(entry.operationId)) : undefined;
+      signal.throwIfAborted();
+      return jsonResult({ ...metadata, field,
+        ...(field === 'reply' ? { notificationId: notification !== undefined && isDirectorNotification(notification) ? notification.id : null } : {}),
+        page: text === null ? null : sliceUtf8(text, offset, maxBytes) });
     }
     const notice = await this.notifications.read(input.id);
     signal.throwIfAborted();

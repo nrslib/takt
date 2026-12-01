@@ -95,7 +95,7 @@ export async function startDaemon(options: {
         for await (const notice of notifications.iterate()) if (notice.turnOperationId === output.operationId) batch.push(notice);
         await (await slackReady)?.notifications.deliver(batch);
       }
-      if (output.kind === 'notice' && director && (version.operationId === null || output.id.startsWith('result-'))) {
+      if (output.kind === 'notice' && director && version.operationId === null) {
         await (await slackReady)?.notifications.deliver([{ id: output.id, message: output.message }]);
       }
     }

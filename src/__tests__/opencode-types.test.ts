@@ -22,7 +22,6 @@ import {
 import { toOpenCodeMcpServerPermission, toOpenCodeMcpToolName } from '../infra/opencode/allowedTools.js';
 import { toV2Tools } from '../infra/opencode/v2-contract.js';
 import {
-  buildOpenCodeV1ExternalDirectoryPermissions,
   buildOpenCodeV2ExternalDirectoryRules,
   normalizeOpenCodeExternalDirectories,
   normalizeOpenCodeWorkspaceDirectories,
@@ -397,18 +396,6 @@ describe('buildOpenCodeSessionPermission', () => {
     }
   });
 
-  it('allows only the selected external context without denying edits in v1 session rules', () => {
-    const { contextDirectory, canonicalContextDirectory } = createExternalContextDirectories();
-    const rules = buildOpenCodeSessionPermission(
-      'edit', undefined, undefined, undefined, undefined, [contextDirectory],
-    );
-
-    expect(rules.slice(-2)).toEqual([
-      { permission: 'external_directory', pattern: '*', action: 'deny' },
-      { permission: 'external_directory', pattern: join(canonicalContextDirectory, '*'), action: 'allow' },
-    ]);
-    expect(rules.some((rule) => rule.permission === 'edit' && rule.action === 'deny')).toBe(false);
-  });
 });
 
 describe('OpenCode external directory rules', () => {
@@ -484,7 +471,6 @@ describe('OpenCode external directory rules', () => {
 
   it('routes even empty workspace policies to request evaluation while retaining context edits', () => {
     const { contextDirectory, canonicalContextDirectory } = createExternalContextDirectories();
-    expect(buildOpenCodeV1ExternalDirectoryPermissions([contextDirectory], [])).toEqual({ external_directory: 'ask' });
     expect(buildOpenCodeV2ExternalDirectoryRules([contextDirectory], [])).toEqual([
       { action: 'external_directory', resource: '*', effect: 'ask' },
       { action: 'edit', resource: join(canonicalContextDirectory, '*'), effect: 'deny' },
@@ -494,16 +480,6 @@ describe('OpenCode external directory rules', () => {
       { permission: 'external_directory', pattern: '*', action: 'ask' },
     ]);
     expect(() => normalizeOpenCodeWorkspaceDirectories(['relative'])).toThrow();
-  });
-
-  it('builds v1 external permissions without an edit deny rule', () => {
-    const { contextDirectory, canonicalContextDirectory } = createExternalContextDirectories();
-    expect(buildOpenCodeV1ExternalDirectoryPermissions([contextDirectory])).toEqual({
-      external_directory: {
-        '*': 'deny',
-        [join(canonicalContextDirectory, '*')]: 'allow',
-      },
-    });
   });
 
   it('builds ordered v2 external permissions with the exact directory exception', () => {
@@ -523,11 +499,6 @@ describe('OpenCode external directory rules', () => {
     const readonlyDirectory = join(root, 'reference');
     mkdirSync(workspaceDirectory); mkdirSync(contextDirectory); mkdirSync(readonlyDirectory);
 
-    expect(buildOpenCodeV1ExternalDirectoryPermissions(undefined, [workspaceDirectory], [readonlyDirectory]))
-      .toEqual({ external_directory: 'ask' });
-    expect(buildOpenCodeV1ExternalDirectoryPermissions(undefined, undefined, [readonlyDirectory])).toEqual({
-      external_directory: { '*': 'deny', [join(readonlyDirectory, '*')]: 'allow' },
-    });
     expect(buildOpenCodeSessionPermission(
       'full', undefined, undefined, undefined, undefined, undefined, [workspaceDirectory], [readonlyDirectory],
     )).toEqual(expect.arrayContaining([

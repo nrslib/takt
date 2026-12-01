@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   loadCustomAgents,
   loadAgentPrompt,
@@ -44,6 +45,7 @@ import { type ResolvedMcpServers } from '../infra/config/runtime-provider/mcp-as
 import { redactMcpServerForLog, buildMcpServerSetIdentity } from '../infra/config/runtime-provider/mcp-schema.js';
 import { startProgressNotes } from '../infra/progress-notes/session.js';
 import type { StreamEvent } from '../shared/types/provider.js';
+import { classifyAbortSignalReason, formatAgentFailure } from '../shared/types/agent-failure.js';
 import {
   promoteContextWindow,
   selectContextWindow,
@@ -404,115 +406,148 @@ export class AgentRunner {
     let recoveriesWithoutProgress = 0;
     let currentOptions = selectedOptions;
     const usages: (ProviderUsageSnapshot | undefined)[] = [];
-    while (true) {
-      let compactionDetected = false;
-      let compactionSessionId: string | undefined;
-      let resultEvent: StreamEvent | undefined;
-      let calledTool = false;
-      const callOptions = {
-        ...currentOptions,
-        onStream: (event: Parameters<NonNullable<ProviderCallOptions['onStream']>>[0]) => {
-          recorder.observe(event);
-          if (event.type === 'tool_use') {
-            calledTool = true;
-          }
-          if (event.type === 'context_compacted') {
-            compactionDetected = true;
-            compactionSessionId = event.data.sessionId;
-          }
-          if (event.type === 'result') {
-            resultEvent = event;
-            return;
-          }
-          currentOptions.onStream?.(event);
-        },
-      };
-      const instruction = recovering ? recorder.recoveryInstruction() : task;
-      const response = recovering
-        ? await recoverFromCompaction.call(agent, instruction, callOptions)
-        : await agent.call(instruction, callOptions);
-      recorder.finish(response);
-      usages.push(response.providerUsage);
-      const responseSessionId = response.sessionId ?? currentOptions.sessionId;
-      const compactionMatchesResponse = compactionSessionId === undefined
-        || compactionSessionId === responseSessionId;
-      const compactionMatchesPromotion = compactionSessionId !== undefined
-        && compactionSessionId === responseSessionId;
-      recordSelection(responseSessionId, currentOptions.sessionId, compactionDetected && compactionMatchesPromotion);
-      if (selection !== undefined) {
-        currentOptions = { ...currentOptions, contextWindow: selection.override ?? options.contextWindow };
-      }
-      if (response.status !== 'done' || !compactionDetected || !compactionMatchesResponse) {
-        if (resultEvent !== undefined) currentOptions.onStream?.(resultEvent);
-        return withCompactionUsage(response, usages);
-      }
-      if (recovering) {
-        recoveriesWithoutProgress = calledTool ? 0 : recoveriesWithoutProgress + 1;
-      }
-
-      let needsRecovery: boolean = true;
-      if (agent.assessCompactedResponse !== undefined && responseSessionId !== undefined) {
-        let assessment: Awaited<ReturnType<NonNullable<ProviderAgent['assessCompactedResponse']>>>;
-        try {
-          assessment = await agent.assessCompactedResponse(instruction, response, callOptions);
-        } catch (cause) {
-          assessment = {
-            decision: 'error',
-            error: getErrorMessage(cause),
-            failureCategory: currentOptions.abortSignal?.aborted ? 'external_abort' : 'provider_error',
-          };
+    const previousToolResults = new Set<string>();
+    let releaseCompactedSession: (() => void) | undefined;
+    const retainCompactedSession = providerName === 'pi'
+      ? (release: () => void) => { releaseCompactedSession = release; }
+      : undefined;
+    const finishCancellation = (response: AgentResponse, signal: AbortSignal): AgentResponse => {
+      const failure = classifyAbortSignalReason(signal.reason);
+      const error = formatAgentFailure(failure);
+      return withCompactionUsage({
+        persona: response.persona, timestamp: response.timestamp, sessionId: response.sessionId,
+        providerUsage: response.providerUsage, partialOutput: response.partialOutput,
+        status: 'error', content: error, error, failureCategory: failure.category,
+      }, usages);
+    };
+    try {
+      while (true) {
+        let compactionDetected = false;
+        let compactionSessionId: string | undefined;
+        let resultEvent: StreamEvent | undefined;
+        let madeToolProgress = false;
+        const callOptions = {
+          ...currentOptions,
+          stopOnCompaction: true as const,
+          ...(retainCompactedSession === undefined ? {} : { retainCompactedSession }),
+          ...(recovering ? { callerManagedSession: true as const } : {}),
+          onStream: (event: Parameters<NonNullable<ProviderCallOptions['onStream']>>[0]) => {
+            recorder.observe(event);
+            if (event.type === 'tool_result' && !event.data.isError) {
+              const content = event.data.content.trim();
+              const fingerprint = content === '' ? undefined : createHash('sha256').update(content).digest('hex');
+              if (event.data.fileChangeApplied || (fingerprint !== undefined && !previousToolResults.has(fingerprint))) {
+                madeToolProgress = true;
+              }
+              if (fingerprint !== undefined) previousToolResults.add(fingerprint);
+            }
+            if (event.type === 'context_compacted') {
+              compactionDetected = true;
+              compactionSessionId = event.data.sessionId;
+            }
+            if (event.type === 'result') {
+              resultEvent = event;
+              return;
+            }
+            currentOptions.onStream?.(event);
+          },
+        };
+        const instruction = recovering ? recorder.recoveryInstruction() : task;
+        const response = recovering
+          ? await recoverFromCompaction.call(agent, instruction, callOptions)
+          : await agent.call(instruction, callOptions);
+        recorder.finish(response);
+        usages.push(response.providerUsage);
+        const responseSessionId = response.sessionId ?? currentOptions.sessionId;
+        const compactionMatchesResponse = compactionSessionId === undefined
+          || compactionSessionId === responseSessionId;
+        const compactionMatchesPromotion = compactionSessionId !== undefined
+          && compactionSessionId === responseSessionId;
+        recordSelection(responseSessionId, currentOptions.sessionId, compactionDetected && compactionMatchesPromotion);
+        if (selection !== undefined) {
+          currentOptions = { ...currentOptions, contextWindow: selection.override ?? options.contextWindow };
         }
-        usages.push(assessment.usage);
-        if (assessment.decision === 'error') {
-          const error = assessment.error ?? 'Compaction completion assessment failed';
-          if (assessment.errorKind === 'rate_limit') {
+        if (response.status !== 'done' || !compactionDetected || !compactionMatchesResponse) {
+          if (resultEvent !== undefined) currentOptions.onStream?.(resultEvent);
+          return withCompactionUsage(response, usages);
+        }
+        if (currentOptions.abortSignal?.aborted) return finishCancellation(response, currentOptions.abortSignal);
+        if (recovering) {
+          recoveriesWithoutProgress = madeToolProgress ? 0 : recoveriesWithoutProgress + 1;
+        }
+
+        let needsRecovery: boolean = true;
+        if (agent.assessCompactedResponse !== undefined && responseSessionId !== undefined
+          && (response.content.trim() !== '' || response.structuredOutput !== undefined)) {
+          let assessment: Awaited<ReturnType<NonNullable<ProviderAgent['assessCompactedResponse']>>>;
+          try {
+            assessment = await agent.assessCompactedResponse(
+              recorder.recoveryInstruction(),
+              response,
+              { ...callOptions, sessionId: responseSessionId },
+            );
+          } catch (cause) {
+            assessment = {
+              decision: 'error',
+              error: getErrorMessage(cause),
+              failureCategory: currentOptions.abortSignal?.aborted ? 'external_abort' : 'provider_error',
+            };
+          }
+          usages.push(assessment.usage);
+          if (currentOptions.abortSignal?.aborted) return finishCancellation(response, currentOptions.abortSignal);
+          if (assessment.decision === 'error') {
+            const error = assessment.error ?? 'Compaction completion assessment failed';
+            if (assessment.errorKind === 'rate_limit') {
+              currentOptions.onStream?.({
+                type: 'result',
+                data: { result: error, sessionId: responseSessionId ?? 'unknown', success: false, error },
+              });
+              // The candidate was not accepted, so none of its output fields are carried over.
+              return withCompactionUsage({
+                persona: response.persona,
+                timestamp: response.timestamp,
+                sessionId: response.sessionId,
+                providerUsage: response.providerUsage,
+                retryCount: response.retryCount,
+                status: 'rate_limited',
+                content: '',
+                error,
+                errorKind: assessment.errorKind,
+                rateLimitInfo: assessment.rateLimitInfo,
+              }, usages);
+            }
+            const failureCategory = assessment.failureCategory ?? 'provider_error';
             currentOptions.onStream?.({
               type: 'result',
-              data: { result: error, sessionId: responseSessionId ?? 'unknown', success: false, error },
+              data: { result: error, sessionId: responseSessionId ?? 'unknown', success: false, error, failureCategory },
             });
-            // The candidate was not accepted, so none of its output fields are carried over.
-            return withCompactionUsage({
-              persona: response.persona,
-              timestamp: response.timestamp,
-              sessionId: response.sessionId,
-              providerUsage: response.providerUsage,
-              retryCount: response.retryCount,
-              status: 'rate_limited',
-              content: '',
-              error,
-              errorKind: assessment.errorKind,
-              rateLimitInfo: assessment.rateLimitInfo,
-            }, usages);
+            return withCompactionUsage({ ...response, status: 'error', content: error, error, failureCategory }, usages);
           }
-          const failureCategory = assessment.failureCategory ?? 'provider_error';
+          needsRecovery = assessment.decision === 'needs_recovery';
+        }
+        if (!needsRecovery) {
+          if (resultEvent !== undefined) currentOptions.onStream?.(resultEvent);
+          return withCompactionUsage(response, usages);
+        }
+        if (recoveriesWithoutProgress === MAX_COMPACTION_RECOVERIES_WITHOUT_PROGRESS) {
+          const error = 'Provider compaction recovery limit reached';
           currentOptions.onStream?.({
             type: 'result',
-            data: { result: error, sessionId: responseSessionId ?? 'unknown', success: false, error, failureCategory },
+            data: {
+              result: error,
+              sessionId: responseSessionId ?? 'unknown',
+              success: false,
+              error,
+              failureCategory: 'provider_error',
+            },
           });
-          return withCompactionUsage({ ...response, status: 'error', content: error, error, failureCategory }, usages);
+          return withCompactionUsage({ ...response, status: 'error', content: error, error, failureCategory: 'provider_error' }, usages);
         }
-        needsRecovery = assessment.decision === 'needs_recovery';
+        currentOptions = { ...currentOptions, sessionId: responseSessionId };
+        recovering = true;
       }
-      if (!needsRecovery) {
-        if (resultEvent !== undefined) currentOptions.onStream?.(resultEvent);
-        return withCompactionUsage(response, usages);
-      }
-      if (recoveriesWithoutProgress === MAX_COMPACTION_RECOVERIES_WITHOUT_PROGRESS) {
-        const error = 'Provider compaction recovery limit reached';
-        currentOptions.onStream?.({
-          type: 'result',
-          data: {
-            result: error,
-            sessionId: responseSessionId ?? 'unknown',
-            success: false,
-            error,
-            failureCategory: 'provider_error',
-          },
-        });
-        return withCompactionUsage({ ...response, status: 'error', content: error, error, failureCategory: 'provider_error' }, usages);
-      }
-      currentOptions = { ...currentOptions, sessionId: responseSessionId };
-      recovering = true;
+    } finally {
+      releaseCompactedSession?.();
     }
   }
 

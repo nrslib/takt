@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { BigIntStats } from 'node:fs';
 import { lstat, opendir, stat } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod/v4';
 import { FileAsyncLock } from './lock.js';
 import { ensurePrivateDirectory, hasCode, readEntirePrivateFile, writePrivateFile } from './privateFile.js';
@@ -43,6 +44,12 @@ const MAX_CACHED_NOTIFICATION_BYTES = 16 * 1024 * 1024;
 const fileIdentity = (info: BigIntStats): string =>
   `${info.dev}:${info.ino}:${info.mtimeNs}:${info.ctimeNs}:${info.size}`;
 
+export class ManagerResultNotificationConflictError extends Error {
+  constructor(notificationId: string) {
+    super(`A different notification is already saved as ${notificationId}`);
+  }
+}
+
 export class DaemonNotifications {
   private readonly directory: string;
   private readonly lock = new FileAsyncLock();
@@ -56,7 +63,7 @@ export class DaemonNotifications {
     this.directory = join(directory, 'director-notifications');
   }
 
-  async save(input: z.infer<typeof notification>, signal: AbortSignal): Promise<boolean> {
+  async save(input: z.infer<typeof notification>, signal: AbortSignal, duplicate?: 'match_content'): Promise<boolean> {
     const value = notification.parse(input);
     return this.lock.exclusive(join(this.directory, '.lock'), async () => {
       signal.throwIfAborted();
@@ -66,6 +73,11 @@ export class DaemonNotifications {
       const previous = await this.readNotice(value.id);
       if (previous !== undefined) {
         if (JSON.stringify(previous.value) === serialized) return false;
+        if (duplicate === 'match_content') {
+          if (previous.value.message === value.message
+            && isDeepStrictEqual(previous.value.subject?.target, value.subject?.target)) return false;
+          throw new ManagerResultNotificationConflictError(value.id);
+        }
         throw new Error('Notification ID reused with different content');
       }
       if (value.subject !== undefined) {

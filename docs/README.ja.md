@@ -128,7 +128,7 @@ TAKT の実行には Node.js `>=22.22.0` と Git `>=2.38` が必要です。ゴ�
 
 次のプロバイダーには外部 CLI のインストールが必要です。
 
-- `opencode`: [OpenCode](https://opencode.ai/) CLI。SDK 用に `takt install opencode` も必要です。既定は v2 です。v1 を使う場合は明示的に選択します（[移行設定](./configuration.ja.md#opencode-v1v2-の選択)）。
+- `opencode`: [OpenCode v2](https://opencode.ai/) CLI。SDK 用に `takt install opencode` も必要です。
 - `claude-headless`: [Claude Code](https://claude.ai/code)
 - `claude-terminal`: [Claude Code](https://claude.ai/code) を対話型ターミナルセッションで動かします。[`tmux`](https://github.com/tmux/tmux) も必要です。
 - `copilot`: [GitHub Copilot CLI](https://docs.github.com/en/copilot/github-copilot-in-the-cli)
@@ -306,6 +306,8 @@ workflow ファイルの正式ディレクトリ名は `workflows/` です。
 | `takt workflow inspect` | workflow の設定と、その設定を読み込んだ場所を検査します |
 | `takt repertoire add` | GitHub から repertoire パッケージをインストールします |
 | `takt daemon stop` | バックグラウンドの daemon を停止します |
+| `takt daemon --resident` | TUI を閉じていても daemon を常駐させます |
+| `takt worker` | 別のマシンでゴールのタスクを実行します。[worker pool ガイド](./worker-pool.ja.md)を参照してください |
 | `takt caccia` | PR の CodeRabbit レビュースレッドに対応します |
 | `takt resume` | 最後に失敗・中止した直接実行の run を再開します |
 | `takt clear` | エージェントの会話セッションを消去します |
@@ -428,6 +430,8 @@ hooks や MCP サーバーなど、sandbox の外で動くプロセスは止ま�
 `provider_options.claude.permissions.import_user_read_deny: true` を指定すると、`~/.claude/settings.json` の `Read(` ルールも取り込みます。
 どちらのキーも既定では未指定で、`claude-terminal` は対象外です。
 詳しくは[Claude Code の Read 拒否ルール](./configuration.ja.md#claude-read-deny-rules)を参照してください。
+
+レポートを作る前にテストやビルドで確認するには、[コマンドの品質ゲート](./workflows.ja.md#workflow-スキーマ)を設定します。
 
 ### プロバイダー設定専用レイヤー（`runtime.yaml`）
 

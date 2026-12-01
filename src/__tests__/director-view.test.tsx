@@ -358,7 +358,7 @@ it('shows director turn status, a running tool, and completed tool details after
   expect(client.commands()).toEqual([]);
 });
 
-it('replays older ordinary tools and retains notification tool details only in the expanded view on reconnect', async () => {
+it('opens tools from multiple past turns only in the expanded history after connecting', async () => {
   const client = new ManagerClientDouble({ connection: 'disconnected', readStatus: 'incomplete' });
   const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit: vi.fn() }));
   await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('manager.conversation.disconnected', 'en')));
@@ -366,8 +366,8 @@ it('replays older ordinary tools and retains notification tool details only in t
   const noticeTurn = { operationId: randomUUID(), generation: 2 };
   const completion = { status: 'success', association: 'matched', completedAt: startedAt - 1000 } as const;
   const ordinary: ToolActivityEntry = {
-    ...completion, key: 'structured', tool: 'StructuredOutput', toolId: 'structured',
-    context: { ...ordinaryTurn, callId: 'structured' }, input: {}, output: '', result: 'Saved structured reply',
+    ...completion, status: 'failure', key: 'structured', tool: 'StructuredOutput', toolId: 'structured',
+    context: { ...ordinaryTurn, callId: 'structured' }, input: {}, output: '', result: 'Saved structured error',
   };
   const notificationTools: ToolActivityEntry[] = [
     'mcp__takt_director__takt_notify_human',
@@ -382,19 +382,26 @@ it('replays older ordinary tools and retains notification tool details only in t
     { kind: 'tool_history', history: { ...noticeTurn, finished: true, history: { entries: notificationTools } } },
     { kind: 'turn_result', operationId: noticeTurn.operationId, acceptedSequence: 2, result: { kind: 'reply', message: 'Previous reply' } },
   ] });
-  await vi.waitFor(() => {
-    const frame = app.lastFrame()!;
-    expect(frame).toContain('Ctrl+O');
-    expect(frame).toContain(ordinary.result);
-    for (const { tool } of notificationTools) expect(frame).toContain(tool);
-  });
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('Ctrl+O'));
   const transcript = app.frames.join('\n');
   expect(transcript).not.toContain('Previous reply');
-  for (const entry of notificationTools) {
-    for (const text of [entry.input.query, entry.output, entry.result]) expect(transcript).not.toContain(text);
+  for (const entry of [ordinary, ...notificationTools]) {
+    expect(transcript).not.toContain(entry.tool);
+    expect(transcript).not.toContain(entry.result);
   }
+
+  Object.defineProperty(app.stdout, 'rows', { configurable: true, value: 18 });
+  app.stdout.emit('resize');
   app.stdin.write('\x0f');
   await vi.waitFor(() => expect(app.lastFrame()).toContain(notificationTools[0]!.result));
+  app.stdin.write('\x1b[6~');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(ordinary.result));
+  app.stdin.write('\x0f');
+  await vi.waitFor(() => {
+    const frame = app.lastFrame()!;
+    expect(frame).toContain(getLabel('tui.ui.toolHistoryCompact', 'en'));
+    expect(frame).not.toContain(ordinary.result);
+  });
 });
 
 it.each(['StructuredOutput', 'mcp__takt_director__takt_notify_human'])('shows the result of %s saved after the director screen started', async (tool) => {
@@ -490,5 +497,36 @@ it('keeps the acceptance visible and appends a later manager result once in the 
   await vi.waitFor(() => expect(app.lastFrame()).toContain('refresh complete'));
   expect(app.lastFrame()!.replace(/\s+/gu, ' ').split(message)).toHaveLength(2);
   expect(client.commands()).toEqual([]);
+  app.unmount();
+});
+
+it('only shows the history tool name and status unless a manager result is inspected', async () => {
+  const client = new ManagerClientDouble();
+  const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit: vi.fn() }));
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('director.placeholder', 'en')));
+  const operationId = randomUUID();
+  const generation = 1;
+  const context = { operationId, generation, callId: 'result' };
+  const tool = 'mcp__takt_director__takt_get_director_history';
+  const body = 'Manager report available on inspection';
+  const entry: ToolActivityEntry = {
+    context, toolId: 'history', key: 'history', tool, status: 'running', association: 'matched',
+    input: {}, output: '', transcriptSummaryOnly: true,
+  };
+  const state = { ...client.getSnapshot().state!, running: { operationId, generation, kind: 'turn' } };
+  client.output({ kind: 'running', state });
+  client.output({ kind: 'tool_started', entry });
+  client.output({ kind: 'tool_output', key: entry.key, text: body, tail: '' });
+  await vi.waitFor(() => expect(app.lastFrame()).toMatch(/◆ .*takt_get_director_history.*…/u));
+  expect(app.frames.join('\n')).not.toContain(body);
+  const completed: ToolActivityEntry = { ...entry, status: 'success', completedAt: Date.now(), result: body };
+  client.output({ kind: 'tool_completed', entry: completed });
+  client.output({ kind: 'pending', state: { ...state, running: null } });
+  client.output({ kind: 'result', operationId, result: { kind: 'notice', message: '' } });
+  client.change({ items: [{ kind: 'tool_history', history: { operationId, generation, finished: true, history: { entries: [completed] } } }] });
+  await vi.waitFor(() => expect(app.lastFrame()).toMatch(/◆ .*takt_get_director_history.*✓/u));
+  expect(app.frames.join('\n')).not.toContain(body);
+  app.stdin.write('\x0f');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(body));
   app.unmount();
 });

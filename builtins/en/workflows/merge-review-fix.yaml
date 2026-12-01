@@ -82,6 +82,7 @@ steps:
         source: current_pr
         as: status
         rerun_from: "{effect:rerun_ci.rerun_ci.rerun}"
+        recheck_caccia_from: caccia
     wait:
       until: 'when(context.wait_ci.status.rerunHeadChanged == true || context.wait_ci.status.ci.finished == true && context.wait_ci.status.headSha == effect.caccia.caccia.headSha)'
       on_timeout: timeout
@@ -96,6 +97,8 @@ steps:
         next: unmergeable
       - condition: when(context.wait_ci.status.reviewDecision == "CHANGES_REQUESTED")
         next: changes_requested
+      - condition: when(context.wait_ci.status.hasLateCodeRabbitReviewThreads == true)
+        next: caccia
       - condition: when(true)
         next: merge
   - name: merge

@@ -184,13 +184,12 @@ it('transfers unexpanded MCP references and resolves only worker credentials, in
   expect(() => resolveMcpAssignment(assignment, context)).toThrow(/undefined environment variable "DD_ACCESS_TOKEN"/);
 });
 
-it.each([{}, { path: '/daemon/opencode', version: 'v2' }])('transfers daemon OpenCode selection without probing the CLI: %j', async (openCode) => {
+it.each([{}, { path: '/daemon/opencode' }])('transfers daemon OpenCode selection without probing the CLI: %j', async (openCode) => {
   const f = fixture();
   mkdirSync(join(f.cwd, '.takt/workflows'), { recursive: true });
   writeFileSync(join(getGlobalConfigDir(), 'config.yaml'), 'provider: mock\n');
   writeFileSync(join(f.cwd, '.takt/workflows/root.yaml'), 'name: root\nsteps:\n  - name: work\n    instruction: Work\n    rules:\n      - condition: when(true)\n        next: COMPLETE\n');
   vi.stubEnv('TAKT_OPENCODE_PATH', 'path' in openCode ? openCode.path : undefined);
-  vi.stubEnv('TAKT_OPENCODE_VERSION', 'version' in openCode ? openCode.version : undefined);
   invalidateGlobalConfigCache();
   prepareRemoteExecutionInput(f.cwd, TaskRecordSchema.parse({ name: 'T', status: 'pending', content: 'work', workflow: 'root',
     created_at: new Date().toISOString(), started_at: null, completed_at: null }), f.executionId);

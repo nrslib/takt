@@ -122,6 +122,7 @@ export const GoalTaskResultSchema = z.object({
   shaUnavailableReason: z.string().optional(),
   failureReason: z.string().optional(),
   mergeOutcome: z.enum(['prepared', 'merged', 'unresolved']).optional(),
+  preparedPrHeadSha: goalSha.optional(),
   branchSynchronization: GoalBranchSyncSchema.optional(),
   workflowResult: z.enum(['completed', 'aborted', 'exceeded', 'error']).optional(),
 }).strict();

@@ -85,7 +85,7 @@ describe('E2E: Goal specification file', () => {
       startBranch,
       integrationBranch: startBranch,
     });
-    const taskContent = 'Satisfy acceptance criterion AC-2.';
+    const taskContent = 'Read the saved Gherkin specification directly using its full file path, then satisfy acceptance criterion AC-2.';
     const prepared = prepareTaskSpecDirectory(repo.path, taskContent);
     const runner = new TaskRunner(repo.path);
     const task = runner.addTask(taskContent, {
@@ -141,13 +141,12 @@ describe('E2E: Goal specification file', () => {
       `The AC-2 value first appeared outside a tool output or result: ${JSON.stringify(firstValueEvent)}`)
       .toContain(firstValueEvent.event_type);
     const specificationPath = join(runPaths.contextTaskAbs, 'specifications', 'gherkin.feature');
-    const specificationCalls = events.slice(0, firstValueEventIndex)
-      .filter((event) => event.event_type === 'tool_use'
-        && toolInputPaths(event.data.input)
-          .some((path) => matchesGlob(specificationPath, resolve(worktreePath, path))));
-    expect(specificationCalls.some((call) => typeof call.data.id === 'string'
-      && call.data.id === firstValueEvent.data.id),
-    `The first tool output or result containing the AC-2 value was not from the specification: ${JSON.stringify(firstValueEvent)}`).toBe(true);
+    const valueCalls = events.slice(0, firstValueEventIndex)
+      .filter((event) => event.event_type === 'tool_use' && typeof event.data.id === 'string'
+        && event.data.id === firstValueEvent.data.id);
+    expect(valueCalls.some((call) => toolInputPaths(call.data.input)
+      .some((path) => matchesGlob(specificationPath, resolve(worktreePath, path)))),
+    `Expected first AC-2 value to come from ${specificationPath}. Calls: ${JSON.stringify(valueCalls)}. Output: ${JSON.stringify(firstValueEvent)}`).toBe(true);
     expect(readFileSync(specificationPath, 'utf-8')).toBe(goal.specifications!.gherkin);
     expect(readFileSync(runPaths.contextTaskOrderAbs, 'utf-8')).not.toContain(answer);
     expect(readFileSync(tasksFile, 'utf-8')).not.toContain(answer);

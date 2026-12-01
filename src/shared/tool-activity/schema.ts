@@ -10,7 +10,7 @@ const input = z.record(z.string(), z.unknown());
 export const ToolActivityEventSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('tool_use'), data: z.object({ id: toolId, tool: z.string(), input }).strict(), toolActivity: context.optional() }).strict(),
   z.object({ type: z.literal('tool_result'), data: z.object({ id: toolId.optional(), completedToolIds: z.array(toolId).optional(),
-    content: z.string(), isError: z.boolean() }).strict(), toolActivity: context.optional() }).strict(),
+    content: z.string(), isError: z.boolean(), fileChangeApplied: z.literal(true).optional() }).strict(), toolActivity: context.optional() }).strict(),
   z.object({ type: z.literal('tool_output'), data: z.object({ id: toolId.optional(), tool: z.string(), output: z.string() }).strict(),
     toolActivity: context.optional() }).strict(),
 ]) satisfies z.ZodType<ToolActivityEvent>;
@@ -25,7 +25,7 @@ export const ManagerToolActivityEntrySchema = z.object({ key: z.string().min(1),
   tool: z.string(), input, output: z.string(), result: z.string().optional(),
   status: z.enum(['running', 'success', 'failure']), association: z.enum(['matched', 'unmatched']),
   startedAt: z.number().optional(), completedAt: z.number().optional(),
-  startSequence: sequence.optional(), completionSequence: sequence.optional(),
+  startSequence: sequence.optional(), completionSequence: sequence.optional(), transcriptSummaryOnly: z.literal(true).optional(),
 }).strict();
 
 export const ToolActivityTurnStateSchema = z.object({ operationId: id, generation: sequence.refine((value) => value > 0),

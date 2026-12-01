@@ -265,6 +265,21 @@ describe('durable daemon event storage', () => {
     expect(await reopened.readDirectorDelegation(clear.operationId, signal())).toBeUndefined();
   });
 
+  it('keeps other saved result candidates when an indexed event disappears after refresh', async () => {
+    const directory = await root();
+    const store = new FileEventStore(directory);
+    const requests = [directorRequest('vanished', 1), directorRequest('kept', 2)];
+    for (const request of requests) {
+      await store.accept(request);
+      await settle(store, request, { kind: 'completed', result: { kind: 'reply', message: request.eventId } });
+    }
+    const candidates = requests.map(({ operationId, conversationId }) => ({ operationId, managerId: conversationId }));
+    expect(await store.readPendingDirectorResults(candidates, signal())).toEqual(candidates);
+    injection.unlinkBeforeOpen = `${createHash('sha256').update(requests[0]!.eventId).digest('hex')}.json`;
+    expect(await store.readPendingDirectorResults(candidates, signal())).toEqual([candidates[1]]);
+    expect(await store.readDirectorDelegation(candidates[0]!.operationId, signal())).toBeUndefined();
+  });
+
   it('reads legacy manager result notification files and deduplicates a replay independently of the old clear epoch', async () => {
     const directory = await root();
     const notices = new DaemonNotifications(directory);

@@ -86,26 +86,6 @@ export function openCodeExternalDirectoryPattern(directory: string): string {
   return join(directory, '*');
 }
 
-export function buildOpenCodeV1ExternalDirectoryPermissions(
-  directories: readonly string[] | undefined,
-  workspaceDirectories?: readonly string[],
-  readonlyDirectories?: readonly string[],
-): {
-  external_directory: 'deny' | 'ask' | Record<string, 'allow' | 'deny'>;
-} {
-  const normalized = normalizeOpenCodeExternalDirectories(directories);
-  const readonly = normalizeOpenCodeExternalDirectories(readonlyDirectories);
-  if (workspaceDirectories !== undefined) return { external_directory: 'ask' };
-  if (normalized.length === 0 && readonly.length === 0) return { external_directory: 'deny' };
-  const externalDirectory: Record<string, 'allow' | 'deny'> = { '*': 'deny' };
-  for (const directory of new Set([...normalized, ...readonly])) {
-    externalDirectory[openCodeExternalDirectoryPattern(directory)] = 'allow';
-  }
-  return {
-    external_directory: externalDirectory,
-  };
-}
-
 export function buildOpenCodeV2ExternalDirectoryRules(
   directories: readonly string[] | undefined,
   workspaceDirectories?: readonly string[],

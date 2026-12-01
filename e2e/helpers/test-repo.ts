@@ -42,6 +42,8 @@ export function createLocalRepo(): LocalRepo {
 export interface CreateTestRepoOptions {
   /** Skip creating a test branch (stay on default branch). Use for pipeline tests. */
   skipBranch?: boolean;
+  /** Test-owned branch. With skipBranch, reserve it for the CLI to create. */
+  branch?: string;
 }
 
 function getGitHubUser(): string {
@@ -98,8 +100,8 @@ export function createOfflineTestRepo(options?: CreateTestRepoOptions): TestRepo
   execFileSync('git', ['commit', '-m', 'init'], { cwd: repoPath, stdio: 'pipe' });
   execFileSync('git', ['push', '-u', 'origin', 'HEAD'], { cwd: repoPath, stdio: 'pipe' });
 
-  const testBranch = options?.skipBranch ? undefined : `e2e-test-${Date.now()}`;
-  if (testBranch) {
+  const testBranch = options?.branch ?? (options?.skipBranch ? undefined : `e2e-test-${Date.now()}`);
+  if (testBranch && !options?.skipBranch) {
     execFileSync('git', ['checkout', '-b', testBranch], {
       cwd: repoPath,
       stdio: 'pipe',
@@ -167,10 +169,8 @@ export function createTestRepo(options?: CreateTestRepoOptions): TestRepo {
   });
 
   // Create test branch (unless skipped for pipeline tests)
-  const testBranch = options?.skipBranch
-    ? undefined
-    : `e2e-test-${Date.now()}`;
-  if (testBranch) {
+  const testBranch = options?.branch ?? (options?.skipBranch ? undefined : `e2e-test-${Date.now()}`);
+  if (testBranch && !options?.skipBranch) {
     execFileSync('git', ['checkout', '-b', testBranch], {
       cwd: repoPath,
       stdio: 'pipe',
@@ -217,25 +217,6 @@ export function createTestRepo(options?: CreateTestRepoOptions): TestRepo {
           }
         } catch {
           // No PRs or already closed; ignore
-        }
-      } else {
-        // Pipeline mode: clean up takt-created PRs (best-effort)
-        try {
-          const prNumbers = execFileSync(
-            'gh',
-            ['pr', 'list', '--state', 'open', '--repo', repoName, '--json', 'number', '--jq', '.[].number'],
-            { encoding: 'utf-8', stdio: 'pipe' },
-          ).trim();
-
-          for (const prNumber of prNumbers.split('\n').filter(Boolean)) {
-            execFileSync(
-              'gh',
-              ['pr', 'close', prNumber, '--repo', repoName, '--delete-branch'],
-              { stdio: 'pipe' },
-            );
-          }
-        } catch {
-          // ignore
         }
       }
 

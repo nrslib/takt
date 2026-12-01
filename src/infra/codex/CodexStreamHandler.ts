@@ -142,9 +142,13 @@ export function emitToolResult(
   content: string,
   isError: boolean,
   id: string,
+  fileChangeApplied = false,
 ): void {
   if (!onStream) return;
-  onStream({ type: 'tool_result', data: { id, content, isError } });
+  onStream({
+    type: 'tool_result',
+    data: { id, content, isError, ...(fileChangeApplied ? { fileChangeApplied: true } : {}) },
+  });
 }
 
 export function emitToolOutput(
@@ -326,9 +330,12 @@ export function emitCodexItemCompleted(
       }
       const status = typeof item.status === 'string' ? item.status : '';
       const isError = status === 'failed';
-      const changes = Array.isArray(item.changes) ? item.changes : [];
-      const summary = formatFileChangeSummary(changes as Array<{ path?: string; kind?: string }>);
-      emitToolResult(onStream, summary || 'Applied patch', isError, id);
+      const changes = (Array.isArray(item.changes) ? item.changes : []) as Array<{ path?: string; kind?: string }>;
+      const summary = formatFileChangeSummary(changes);
+      const fileChangeApplied = status === 'completed' && changes.some(({ kind, path }) =>
+        (kind === 'add' || kind === 'delete' || kind === 'update') && typeof path === 'string' && path.trim() !== '',
+      );
+      emitToolResult(onStream, summary || 'Applied patch', isError, id, fileChangeApplied);
       clearActiveTool(state, id);
       break;
     }

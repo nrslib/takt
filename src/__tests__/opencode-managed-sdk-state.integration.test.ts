@@ -5,13 +5,13 @@ import { OpenCodeClient } from '../infra/opencode/client.js';
 import * as serverPool from '../infra/opencode/server-pool.js';
 import { deferred } from './helpers/opencode-client-test-helpers.js';
 
-const { loadSdk, startServer, runtime } = vi.hoisted(() => ({
-  loadSdk: vi.fn(), startServer: vi.fn(), runtime: { generation: 'v1' as 'v1' | 'v2' },
+const { loadSdk, startServer } = vi.hoisted(() => ({
+  loadSdk: vi.fn(), startServer: vi.fn(),
 }));
 vi.mock('../infra/managed-providers/loader.js', () => ({ loadManagedSdk: loadSdk }));
 vi.mock('../infra/opencode/runtime.js', () => ({
-  openCodeRuntimeSelection: () => ({ generation: runtime.generation, command: 'opencode' }),
-  resolveOpenCodeRuntime: async () => ({ generation: runtime.generation, command: 'opencode', version: runtime.generation === 'v1' ? '1.18.2' : '2.0.18' }),
+  openCodeRuntimeSelection: () => ({ command: 'opencode' }),
+  resolveOpenCodeRuntime: async () => ({ command: 'opencode', version: '2.0.18' }),
 }));
 vi.mock('node:net', () => ({ createServer: () => ({
   unref: vi.fn(), on: vi.fn(), listen: (_port: number, _host: string, ready: () => void) => ready(),
@@ -54,21 +54,6 @@ function createSdk(generation: 'A' | 'B') {
     if (state.fail === 'model') throw failure;
     return { providerID: 'opencode', modelID: 'big-pickle' };
   };
-  const v1 = {
-    app: { agents: vi.fn(async () => ({ data: [{ name: 'takt', model: model() }] })) },
-    session: {
-      create: vi.fn(async () => ({ data: { id: 'session-1' } })),
-      get: vi.fn(async () => ({ data: { id: 'session-1' } })),
-      messages: vi.fn(async () => ({ data: messages() })),
-      promptAsync: vi.fn(runPrompt), abort: vi.fn(async () => ({ data: true })),
-      summarize: vi.fn(summarize),
-    },
-    event: { subscribe: vi.fn(async () => ({ stream: (async function* () {
-      yield { type: 'message.part.updated', properties: { part: { id: 'text-1', sessionID: 'session-1', type: 'text', text: 'success' } } };
-      yield { type: 'session.idle', properties: { sessionID: 'session-1' } };
-    })() })) },
-    permission: { reply: vi.fn() }, question: { reply: vi.fn(), reject: vi.fn() },
-  };
   const v2 = {
     agent: { list: vi.fn(async () => ({ data: [{ id: 'takt', name: 'takt', model: { providerID: model().providerID, id: 'big-pickle' } }] })) },
     session: {
@@ -88,9 +73,9 @@ function createSdk(generation: 'A' | 'B') {
     })()) },
     permission: { reply: vi.fn() },
   };
-  return { state, v1, v2, loaded: {
+  return { state, v2, loaded: {
     directory: `/test/managed/opencode/sdk-${generation}`, stale: generation === 'A',
-    modules: [{ createOpencodeClient: () => v1 }, { OpenCode: { make: () => v2 } }],
+    modules: [{ OpenCode: { make: () => v2 } }],
   } };
 }
 
@@ -104,10 +89,8 @@ beforeEach(() => {
   sdkA = createSdk('A'); sdkB = createSdk('B');
   loadSdk.mockResolvedValue(sdkA.loaded);
   startServer.mockImplementation(async () => {
-    const { createV1Transport } = await import('../infra/opencode/v1-transport.js');
     const { createV2Transport } = await import('../infra/opencode/v2-transport.js');
-    const client = runtime.generation === 'v1'
-      ? await createV1Transport('http://localhost') : await createV2Transport('http://localhost', 'fixture');
+    const client = await createV2Transport('http://localhost', 'fixture');
     return { client, close: vi.fn(async () => undefined), onError: (listener: (error: Error) => void) => {
       serverError = listener;
       return () => undefined;
@@ -125,14 +108,11 @@ function expectAdvice(message: string, stale: boolean) {
   expect.soft(message.match(/takt update opencode/g) ?? []).toHaveLength(stale || alreadyAdvised ? 1 : 0);
 }
 
-describe.each([
-  ['v1', 'codex'], ['v1', 'opencode'], ['v2', 'codex'], ['v2', 'opencode'],
-] as const)('OpenCode %s managed SDK generation with existing %s update advice', (version, advisedProvider) => {
+describe.each(['codex', 'opencode'] as const)('OpenCode managed SDK state with existing %s update advice', (advisedProvider) => {
   beforeEach(() => {
     failure = new Error(`controlled SDK failure. Run \`takt update ${advisedProvider}\`.`);
   });
   it.each([false, true])('preserves successful session reuse after update, custom=%s', async (custom) => {
-    runtime.generation = version;
     const agent = new OpenCodeProvider().setup({ name: 'coder', ...(custom ? { systemPrompt: 'You are a helpful assistant.' } : {}) });
     const events: StreamEvent[] = [];
     await agent.call('initial', options);
@@ -144,17 +124,14 @@ describe.each([
     ]);
     expect(startServer).toHaveBeenCalledOnce();
     expect(sdkB.state.operations).toEqual([]);
-    const prompts = version === 'v1' ? sdkA.v1.session.promptAsync : sdkA.v2.session.update;
+    const prompts = sdkA.v2.session.update;
     expect(prompts).toHaveBeenCalledTimes(2);
     if (custom) {
-      expect(prompts.mock.calls[1]![0]).toEqual(expect.objectContaining(version === 'v1'
-        ? { system: expect.stringContaining('You are a helpful assistant.') }
-        : { metadata: expect.objectContaining({ takt: expect.objectContaining({ system: expect.stringContaining('You are a helpful assistant.') }) }) }));
+      expect(prompts.mock.calls[1]![0]).toEqual(expect.objectContaining({ metadata: expect.objectContaining({ takt: expect.objectContaining({ system: expect.stringContaining('You are a helpful assistant.') }) }) }));
     }
   });
 
   it.each(['call', 'custom', 'summarize'] as const)('checks current installation before reusing a transport: %s', async (operation) => {
-    runtime.generation = version;
     const client = new OpenCodeClient();
     await client.call('coder', 'initial', options);
     const previousOperations = [...sdkA.state.operations];
@@ -173,7 +150,6 @@ describe.each([
 
   for (const stale of [true, false]) {
     it.each(['call', 'custom', 'summarize'] as const)(`uses the selected SDK when a queued session is rejected: %s, stale=${stale}`, async (operation) => {
-      runtime.generation = version;
       if (!stale) loadSdk.mockResolvedValue(sdkB.loaded);
       const client = new OpenCodeClient();
       await client.call('coder', 'initial', options);
@@ -219,7 +195,6 @@ describe.each([
   }
 
   it.each(['A', 'B'] as const)('isolates SDK state in parallel calls when %s completes first', async (first) => {
-    runtime.generation = version;
     const client = new OpenCodeClient();
     await client.call('coder', 'initial', options);
     loadSdk.mockResolvedValue(sdkB.loaded);
@@ -255,7 +230,6 @@ describe.each([
       it.each(['call', 'custom', 'model', 'summarize', 'summary'] as const)(
         `keeps failure advice tied to the used SDK: %s, update after creation=${publishAfterCreation}, repetition=${repetition}`,
         async (operation) => {
-          runtime.generation = version;
           if (!publishAfterCreation) loadSdk.mockResolvedValue(sdkB.loaded);
           const used = publishAfterCreation ? sdkA : sdkB;
           const agent = new OpenCodeProvider().setup({ name: 'coder', ...(operation === 'custom' ? { systemPrompt: 'You are a helpful assistant.' } : {}) });

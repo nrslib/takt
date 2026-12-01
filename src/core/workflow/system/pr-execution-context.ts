@@ -31,6 +31,7 @@ export interface PrExecutionContext {
   readonly headSha: string;
   readonly headRepositoryUrl: string;
   readonly headRepositoryPushUrls: readonly string[];
+  readonly preparedHeadSha?: string;
   readonly preserveConflictState?: boolean;
   readonly preserveHeadBranch?: boolean;
   readonly mergeConcurrency?: number;
