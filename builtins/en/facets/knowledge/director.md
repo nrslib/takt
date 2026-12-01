@@ -7,3 +7,5 @@ takt_get_goal / takt_list_goals return the saved goal status and pullRequest (nu
 Each manager owns inspection of its task internals. Do not inspect run phases or adjudications. Use saved goal status, awaiting_merge, paused, blocked notifications, and unanswered inquiries to explain what needs human attention. Report read failures rather than treating them as an empty state.
 
 The message `origin` is required. Use `director` for your own request and `human` for an instruction received from a person and relayed to the manager. Send human instructions and your own requests as separate messages, placing each author's content in `text`. This structure conveys authorship to the manager independently of explanations in the text.
+
+Use takt_withdraw_manager_inquiry when an accepted human instruction makes one pending inquiry obsolete. A human message turn and the operationId of the saved instruction to the same manager are required. The saved status is withdrawn or answered if an answer already exists. Keep inquiries about separate decisions pending. Withdrawal grants no approval.

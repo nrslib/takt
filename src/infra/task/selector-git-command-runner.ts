@@ -1,5 +1,5 @@
 import type { SelectorGitCommandRunner, SelectorGitOutput } from '../../core/workflow/dynamic-parallel/selector-git-command-runner.js';
-import { lstatSync } from 'node:fs';
+import { lstat } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { formatProcessExitCause } from '../../shared/utils/process-exit.js';
 import { spawnManagedProcess } from '../../shared/utils/spawn.js';
@@ -7,11 +7,11 @@ import { buildSafeGitEnvironment } from './git-environment.js';
 
 const MAX_SELECTOR_GIT_ERROR_BYTES = 64 * 1024;
 
-function hasGitControlEntry(cwd: string): boolean {
+async function hasGitControlEntry(cwd: string): Promise<boolean> {
   let directory = resolve(cwd);
   while (true) {
     try {
-      lstatSync(join(directory, '.git'));
+      await lstat(join(directory, '.git'));
       return true;
     } catch (error) {
       const code = error instanceof Error && 'code' in error ? error.code : undefined;
@@ -89,8 +89,10 @@ export class GitSelectorCommandRunner implements SelectorGitCommandRunner {
     if (result.code === 0 && result.signal === null) {
       if (output === 'true') return true;
       if (output === 'false') return false;
-    } else if (result.code !== 0 && result.signal === null && !hasGitControlEntry(cwd)) {
-      return false;
+    } else if (result.code !== 0 && result.signal === null) {
+      const hasControlEntry = await hasGitControlEntry(cwd);
+      signal?.throwIfAborted();
+      if (!hasControlEntry) return false;
     }
 
     const errorOutput = stderr.snapshot();

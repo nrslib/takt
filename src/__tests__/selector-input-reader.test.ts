@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as asyncFiles from 'node:fs/promises';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,6 +9,8 @@ import type {
   SelectorGitOutput,
 } from '../core/workflow/dynamic-parallel/selector-git-command-runner.js';
 import { GitSelectorCommandRunner } from '../infra/task/selector-git-command-runner.js';
+
+vi.mock('node:fs/promises', async (original) => ({ ...await original<typeof import('node:fs/promises')>() }));
 
 const temporaryDirectories: string[] = [];
 
@@ -38,6 +41,7 @@ class FakeGitCommandRunner implements SelectorGitCommandRunner {
 }
 
 afterEach(() => {
+  vi.restoreAllMocks();
   for (const directory of temporaryDirectories.splice(0)) {
     rmSync(directory, { recursive: true, force: true });
   }
@@ -78,6 +82,36 @@ describe('SelectorInputReader', () => {
       cwd,
       undefined,
     )).rejects.toThrow('worktree probe failed');
+  });
+
+  it('should reject a broken Git control entry instead of returning non-repository inputs', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'takt-selector-invalid-control-'));
+    temporaryDirectories.push(cwd);
+    writeFileSync(join(cwd, '.git'), 'invalid Git control file');
+    const runner = new GitSelectorCommandRunner();
+    const run = vi.spyOn(runner, 'run');
+
+    await expect(new SelectorInputReader(runner).readInputs(join(cwd, 'reports'), [], cwd, undefined)).rejects.toThrow();
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it('should reject cancellation during asynchronous Git control lookup before returning non-repository inputs', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'takt-selector-control-cancelled-'));
+    temporaryDirectories.push(cwd);
+    const controller = new AbortController();
+    const reason = new Error('input collection aborted');
+    const lstat = asyncFiles.lstat;
+    vi.spyOn(asyncFiles, 'lstat').mockImplementation(async (...args) => {
+      if (args[0] === join(cwd, '.git')) controller.abort(reason);
+      return lstat(...args);
+    });
+    const runner = new GitSelectorCommandRunner();
+    const run = vi.spyOn(runner, 'run');
+
+    await expect(new SelectorInputReader(runner).readInputs(join(cwd, 'reports'), [], cwd, controller.signal))
+      .rejects.toThrow(reason.message);
+    expect(controller.signal.aborted).toBe(true);
+    expect(run).not.toHaveBeenCalled();
   });
 
   it('should enumerate tracked and untracked names, exclude run-local paths, and avoid per-path reads', async () => {
