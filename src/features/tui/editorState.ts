@@ -109,12 +109,22 @@ export function applyEditorKey(state: EditorState, key: EditorKey): EditorState 
 }
 
 export function rememberEditorText(state: EditorState, text: string): EditorState {
-  return { ...state, history: recordSubmission(state.history, text), historyIndex: null, draftBeforeHistory: null };
+  const history = recordSubmission(state.history, text);
+  if (history === state.history) return state;
+  if (state.historyIndex === null) return { ...state, history };
+  const dropped = state.history.length + 1 - history.length;
+  const historyIndex = state.historyIndex - dropped;
+  if (historyIndex >= 0) return { ...state, history, historyIndex };
+
+  const recoveredHistory = state.text === state.history[state.historyIndex]
+    ? history
+    : recordSubmission(recordSubmission(state.history, state.text), text);
+  return restoreStashedDraft({ ...state, history: recoveredHistory });
 }
 
 /** Push the submitted text onto history and return a cleared editor. */
 export function commitEditorInput(state: EditorState, submitted: string): EditorState {
-  return { ...rememberEditorText(state, submitted), text: '', cursor: 0 };
+  return { ...createEditorState(''), history: recordSubmission(state.history, submitted) };
 }
 
 /** Replace the whole buffer, placing the cursor at the end (used by completion accept). */
@@ -225,6 +235,10 @@ function recallNewerEntry(state: EditorState): EditorState {
   if (index < state.history.length) {
     return loadHistoryEntry(state, index, state.draftBeforeHistory);
   }
+  return restoreStashedDraft(state);
+}
+
+function restoreStashedDraft(state: EditorState): EditorState {
   const draft = state.draftBeforeHistory;
   if (draft === null) {
     throw new Error('History browsing is active but no draft was stashed');

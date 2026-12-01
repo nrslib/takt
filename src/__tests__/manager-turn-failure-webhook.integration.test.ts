@@ -66,7 +66,7 @@ it.each([
   }
 });
 
-it.each(['ja', 'en'] as const)('preserves mentions after the %s turn failure prefix in an ordinary MCP blocked error', async (language) => {
+it.each(['ja', 'en'] as const)('escapes mentions after the %s turn failure prefix in an ordinary MCP blocked error', async (language) => {
   writeFileSync(join(cwd, '.takt', 'config.yaml'), `language: ${language}\nmanager:\n  notifications:\n    blocked: true\n`);
   const store = new GoalStore(cwd);
   const goal = goalRecord();
@@ -79,8 +79,8 @@ it.each(['ja', 'en'] as const)('preserves mentions after the %s turn failure pre
   expect(result.isError).toBeUndefined();
   expect(fetchMock).toHaveBeenCalledExactlyOnceWith(webhookUrl, expect.objectContaining({ method: 'POST' }));
   const payload = JSON.parse(fetchMock.mock.calls[0]![1]!.body as string) as { text: string };
-  expect(payload.text).toContain(body);
-  expect(payload.text).not.toContain('&lt;');
+  expect(payload.text).not.toMatch(/<[@!]/u);
+  expect(payload.text.replaceAll('&lt;', '<')).toContain(body);
   const saved = await store.get(goal.id);
   expect(saved.notifications).toHaveLength(1);
   expect(saved.notifications![0]!.body).toBe(body);

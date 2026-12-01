@@ -84,13 +84,18 @@ it.each([
   { kind: 'blocked' as const, severity: 'warning' as const },
   { kind: 'blocked' as const, severity: undefined },
   { kind: 'custom' as const, severity: 'error' as const },
-])('preserves mention syntax for non-failure $kind notifications (severity=$severity)', async ({ kind, severity }) => {
-  const body = '<@U012AB3CD> <!channel> <https://example.test|details>';
+  { kind: 'completed' as const, severity: undefined },
+])('escapes mentions while preserving links in saved $kind notices (severity=$severity)', async ({ kind, severity }) => {
+  const body = '<@U012AB3CD> <!channel> <https://example.test|details> [Docs](https://example.test/docs)';
   const current = { ...goalRecord(), notifications: [{ ...notice, kind, severity, body }] };
 
   await sendSavedGoalNotifications('/project', goalRecord(), current, 'https://example.test/secret');
 
-  expect(doubles.send).toHaveBeenCalledExactlyOnceWith('https://example.test/secret', expect.stringContaining(body));
+  expect(doubles.send).toHaveBeenCalledExactlyOnceWith('https://example.test/secret', expect.stringContaining(
+    '&lt;@U012AB3CD> &lt;!channel> <https://example.test|details> <https://example.test/docs|Docs>',
+  ));
+  expect(doubles.send.mock.calls[0]![1]).not.toMatch(/<[@!]/u);
+  expect(current.notifications[0]!.body).toBe(body);
 });
 
 it.each(['ja', 'en'] as const)('escapes only the %s turn failure webhook after a locale change while preserving the saved body and TUI text', async (language) => {

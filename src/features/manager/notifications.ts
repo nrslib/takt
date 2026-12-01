@@ -40,15 +40,13 @@ export async function sendSavedGoalNotifications(
   if (previous.status === 'awaiting_merge' && current.status !== 'awaiting_merge'
     || previous.pullRequest?.url !== current.pullRequest?.url && current.pullRequest !== undefined && !hasFailure
     || notices.some((notice) => notice.source === 'goal_pr_published')
-    || reconciledPr && current.pullRequest !== undefined && !hasFailure
-      && previous.notifications?.some((notice) => notice.prFailure !== undefined)) {
+    || reconciledPr && !hasFailure) {
     await deliverSlackPrState(cwd, current.id, webhookUrl, null);
   }
   const existingPr = current.pullRequest !== undefined && previous.pullRequest?.url === current.pullRequest.url;
   for (const notification of notices) {
     if (notification.kind === 'awaiting_merge' && notification.source !== 'goal_pr_published' && (hasFailure || existingPr)) continue;
-    const text = slackLinks(formatGoalNotification(current, notification, language, project));
-    const message = notification.source === 'manager_turn_failure' || notification.kind === 'question' ? escapeSlackMentions(text) : text;
+    const message = escapeSlackMentions(slackLinks(formatGoalNotification(current, notification, language, project)));
     if (notification.prFailure !== undefined) {
       await deliverSlackPrState(cwd, current.id, webhookUrl, { fingerprint: notification.prFailure.fingerprint, message });
     } else {

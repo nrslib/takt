@@ -2390,6 +2390,32 @@ describe('goal PR publication and merge through manager MCP', () => {
     });
   });
 
+  it('sends the same Slack PR failure again after a successful body update without republishing the PR', async () => {
+    const webhookUrl = 'https://example.test/goal-notice';
+    const post = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('ok'));
+    vi.stubEnv('TAKT_NOTIFY_WEBHOOK', webhookUrl);
+    try {
+      await withServer(cwd, 'manager', async (client) => {
+        expect((await complete(client)).isError).toBeUndefined();
+        expect(post).toHaveBeenCalledOnce();
+
+        failBodyEdit = true;
+        expect((await complete(client)).isError).toBe(true);
+        expect((await complete(client)).isError).toBe(true);
+        expect(post).toHaveBeenCalledTimes(2);
+
+        failBodyEdit = false;
+        expect((await complete(client)).isError).toBeUndefined();
+        expect(post).toHaveBeenCalledTimes(2);
+
+        failBodyEdit = true;
+        expect((await complete(client)).isError).toBe(true);
+        expect(post.mock.calls.map(([url]) => url)).toEqual([webhookUrl, webhookUrl, webhookUrl]);
+        expect(prs).toHaveLength(1);
+      });
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it('restores saved PR identity in get and list responses after completion', async () => {
     await withServer(cwd, 'manager', async (client) => {
       const result = await complete(client);

@@ -13,7 +13,7 @@ import { measureWidth } from '../shared/utils/grapheme.js';
 import { FALLBACK_USER_MESSAGE_COLORS } from '../features/tui/terminalColors.js';
 import { stripAnsi } from '../shared/utils/text.js';
 import { goalRecord } from './helpers/goal-fixtures.js';
-import { approveSummary, cwd, DOWN, ENTER, ESC, ManagerClientDouble, managerConversationId, mount, promptFrame, QUESTION_MENU, showProposal, typeAndSubmit, waitFor } from './helpers/manager-tui-fixtures.js';
+import { approveSummary, cwd, DOWN, ENTER, ESC, ManagerClientDouble, managerConversationId, mount, promptFrame, QUESTION_MENU, showProposal, typeAndSubmit, UP, waitFor } from './helpers/manager-tui-fixtures.js';
 
 vi.mock('../features/tui/TranscriptEntryView.js', async (original) => {
   const actual = await original<typeof import('../features/tui/TranscriptEntryView.js')>();
@@ -908,33 +908,46 @@ it('opens a separate discussion draft for an identified question and preserves t
   await waitFor(() => expect(app.lastFrame()).toContain('Unrelated draft'));
 });
 
-it('closes a discussion whose question was removed and keeps its draft in input history', async () => {
+it('recalls both drafts with Down when a question is removed while browsing input history', async () => {
   const client = new ManagerClientDouble();
   const assignment = client.getSnapshot().items[0]!;
   const question = createInquiry({ body: 'Which configuration?', options: ['A', 'B'] });
   const target = { goalId: null, owner: { kind: 'repository', repositoryDirectory: cwd } } as const;
   client.change({ items: [assignment, { kind: 'inquiry', inquiry: { target, question } }] });
-  const { app } = mount('en', client);
-  await waitFor(() => expect(app.lastFrame()).toContain('Pending 1'));
+  const context = mount('ja', client);
+  const { app } = context;
+  await waitFor(() => expect(app.lastFrame()).toContain(getLabel('manager.counts', 'ja', { goals: '0', awaiting: '0', questions: '1' })));
+
+  await typeAndSubmit(context, 'Earlier message');
+  const previousMessage = { kind: 'message', text: 'Earlier message' };
+  await waitFor(() => expect(client.commands()).toEqual([previousMessage]));
   app.stdin.write('Original draft');
+  await waitFor(() => expect(promptFrame(context)).toContain('Original draft'));
+  app.stdin.write(UP);
+  await waitFor(() => expect(promptFrame(context)).toContain('Earlier message'));
+
   app.stdin.write(QUESTION_MENU);
-  await waitFor(() => expect(app.lastFrame()).toContain(getLabel('manager.selectionTitles.answer', 'en')));
+  await waitFor(() => expect(app.lastFrame()).toContain(getLabel('manager.selectionTitles.answer', 'ja')));
   app.stdin.write(ENTER);
-  await waitFor(() => expect(app.lastFrame()).toContain('Discuss this question'));
+  const discuss = getLabel('manager.answerDiscuss', 'ja');
+  await waitFor(() => expect(app.lastFrame()).toContain(discuss));
   app.stdin.write('\t');
-  await waitFor(() => expect(app.lastFrame()).toContain('› Discuss this question'));
+  await waitFor(() => expect(app.lastFrame()).toContain('› ' + discuss));
   app.stdin.write(ENTER);
-  await waitFor(() => expect(app.lastFrame()).toContain('Discussing question'));
+  const discussionPlaceholder = getLabel('manager.discussionPlaceholder', 'ja');
+  await waitFor(() => expect(promptFrame(context)).toContain(discussionPlaceholder));
   app.stdin.write('Discussion draft');
-  await waitFor(() => expect(app.lastFrame()).toContain('Discussion draft'));
+  await waitFor(() => expect(promptFrame(context)).toContain('Discussion draft'));
+
   client.change({ items: [assignment] });
   await waitFor(() => {
-    expect(app.lastFrame()).toContain(getLabel('manager.discussionDraftSaved', 'en'));
-    expect(app.lastFrame()).toContain('Original draft');
-    expect(app.lastFrame()).not.toContain('Discussing question');
+    expect(app.lastFrame()).toContain(getLabel('manager.discussionDraftSaved', 'ja'));
+    expect(app.lastFrame()).toContain('履歴は ↑↓');
+    expect(promptFrame(context)).toContain('Earlier message');
   });
-  app.stdin.write(ESC);
-  app.stdin.write('\x1b[A');
-  await waitFor(() => expect(app.lastFrame()).toContain('Discussion draft'));
-  expect(client.commands()).toEqual([]);
+  app.stdin.write(DOWN);
+  await waitFor(() => expect(promptFrame(context)).toContain('Discussion draft'));
+  app.stdin.write(DOWN);
+  await waitFor(() => expect(promptFrame(context)).toContain('Original draft'));
+  expect(client.commands()).toEqual([previousMessage]);
 });

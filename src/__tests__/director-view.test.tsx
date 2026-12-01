@@ -553,6 +553,7 @@ it('closes an externally removed Director question and retains its discussion dr
     client.change({ items: [] });
     await vi.waitFor(() => {
       expect(app.lastFrame()).toContain(getLabel('manager.discussionDraftSaved', 'en'));
+      expect(app.lastFrame()).toContain('Use ↑↓');
       expect(app.lastFrame()).toContain('Original draft');
       expect(app.lastFrame()).not.toContain('Discussing question');
     });

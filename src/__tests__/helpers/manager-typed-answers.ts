@@ -204,7 +204,9 @@ export function registerManagerTypedAnswerTests(): void {
           expect(vi.mocked(PromptInput).mock.calls.at(-1)![0]).toMatchObject({ text: '', placeholder: 'Discuss your goal' });
           expect(frame()).not.toContain(question.body);
         });
-        expect(session!.results.at(-1)).toMatchObject({ kind: failure ? 'error' : 'answer_saved', answerSaved: true });
+        await waitFor(() => expect(session!.results.at(-1)).toMatchObject({
+          kind: failure ? 'error' : 'answer_saved', answerSaved: true,
+        }));
         if (failure) {
           for (const effect of [saveManagerEvent, ensureDaemon, ensureManagerRun]) expect(effect).not.toHaveBeenCalled();
         }
@@ -295,7 +297,11 @@ export function registerManagerTypedAnswerTests(): void {
       await waitFor(() => {
         expect(frame()).toMatch(/\bCompleted\b|\bDone\b/u);
         expect(frame()).toMatch(/\bUnable\b|\bCannot complete\b/u);
+        expect(selectedRows()).toEqual([]);
       });
+      await choose(/^(?:Unable|Cannot complete)$/u);
+      await comment('Connection failed');
+      await expectAnswer({ report: 'unable', text: 'Connection failed' });
     });
 
     it('lists and answers an inquiry stored only in the second assigned repository', async () => {
