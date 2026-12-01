@@ -872,3 +872,38 @@ it('accepts another registration when the live result of an approval arrives aft
     { kind: 'approve_summary', revision: 4, conversationId: managerConversationId },
   ]));
 });
+
+it('opens a separate discussion draft for an identified question and preserves the conversation draft on cancel', async () => {
+  const client = new ManagerClientDouble();
+  const question = createInquiry({ body: 'Which configuration?', options: ['A', 'B'] });
+  const target = { goalId: null, owner: { kind: 'repository', repositoryDirectory: cwd } } as const;
+  client.change({ items: [client.getSnapshot().items[0]!, { kind: 'inquiry', inquiry: { target, question } }] });
+  const { app } = mount('en', client);
+  await waitFor(() => expect(app.lastFrame()).toContain(getLabel('manager.counts', 'en', { goals: '0', awaiting: '0', questions: '1' })));
+
+  app.stdin.write('Unrelated draft');
+  app.stdin.write(QUESTION_MENU);
+  await waitFor(() => expect(app.lastFrame()).toContain(getLabel('manager.selectionTitles.answer', 'en')));
+  app.stdin.write(ENTER);
+  await waitFor(() => expect(app.lastFrame()).toContain('Discuss this question'));
+  app.stdin.write('Draft answer');
+  app.stdin.write('\t');
+  await waitFor(() => expect(app.lastFrame()).toContain('› Discuss this question'));
+  app.stdin.write(ENTER);
+  await waitFor(() => expect(app.lastFrame()).toContain('Discussing question'));
+  expect(app.lastFrame()).not.toContain('Draft answer');
+  app.stdin.write('Never sent');
+  app.stdin.write(ESC);
+  await waitFor(() => expect(app.lastFrame()).toContain('Draft answer'));
+  expect(client.commands()).toEqual([]);
+  app.stdin.write(ENTER);
+  await waitFor(() => expect(app.lastFrame()).toContain('Discussing question'));
+  app.stdin.write('What do A and B change?');
+  app.stdin.write(ENTER);
+  await waitFor(() => {
+    expect(client.commands()).toEqual([{ kind: 'message', text: expect.stringContaining(question.id) }]);
+    expect(client.commands()[0]).toMatchObject({ text: expect.stringContaining('What do A and B change?') });
+    expect(client.commands()[0]).toMatchObject({ text: expect.stringContaining(cwd) });
+  });
+  await waitFor(() => expect(app.lastFrame()).toContain('Unrelated draft'));
+});

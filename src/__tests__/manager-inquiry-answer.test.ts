@@ -22,7 +22,7 @@ function mountAnswer(pending: PendingQuestion, onCancel?: () => void) {
   const save = vi.fn<SaveManagerAnswer>().mockResolvedValue(undefined);
   let currentAnswer!: ReturnType<typeof useManagerQuestionAnswer>;
   function Probe({ pending, bodyWidth }: { pending: PendingQuestion; bodyWidth: number }) {
-    const answer = useManagerQuestionAnswer(bodyWidth);
+    const answer = useManagerQuestionAnswer(bodyWidth, 'en');
     currentAnswer = answer;
     const [editorState, setEditorState] = useState(() => createEditorState(''));
     const editor = useRef(editorState);

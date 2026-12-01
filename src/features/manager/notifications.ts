@@ -1,10 +1,18 @@
 import { basename } from 'node:path';
 import { resolveConfigValue } from '../../infra/config/resolveConfigValue.js';
 import { resolveManagerConfig } from '../../infra/config/managerConfig.js';
-import { formatGoalNotification, formatStandaloneQuestionNotification, type GoalNotificationPolicy } from '../../infra/goals/notifications.js';
-import type { Goal, GoalQuestion } from '../../infra/goals/schema.js';
+import { formatGoalNotification, formatPreparedGoalPrNotification, formatStandaloneQuestionNotification, type GoalNotificationPolicy } from '../../infra/goals/notifications.js';
+import type { Goal, GoalQuestion, GoalTaskResult } from '../../infra/goals/schema.js';
 import { getSlackWebhookUrl, sendSlackNotification } from '../../shared/utils/slackWebhook.js';
-import { escapeSlackMentions } from '../../shared/utils/slackText.js';
+import { parseGitHubPullRequestTarget } from '../../infra/github/pull-request-target.js';
+import { saveManagerEvent } from '../../infra/goals/events.js';
+import type { TaskInfo, TaskRunner } from '../../infra/task/index.js';
+import { createLogger } from '../../shared/utils/debug.js';
+import { getErrorMessage } from '../../shared/utils/error.js';
+import { sanitizeSensitiveText } from '../../shared/utils/sensitiveText.js';
+import { GoalStore } from '../../infra/goals/store.js';
+import { deliverSlackPrState } from './slackPrFailureDelivery.js';
+import { escapeSlackMentions, slackLinks } from '../../shared/utils/slackText.js';
 
 export function resolveManagerNotificationOptions(cwd: string): {
   policy: GoalNotificationPolicy; webhookUrl: string | undefined; mainMerge: 'auto' | 'approve'; preserveGoalWorktree: boolean;
@@ -17,7 +25,7 @@ export async function sendSavedStandaloneQuestionNotification(cwd: string, quest
   const { policy, webhookUrl } = resolveManagerNotificationOptions(cwd);
   if (!policy.question || !webhookUrl) return;
   const language = resolveConfigValue(cwd, 'language');
-  await sendSlackNotification(webhookUrl, formatStandaloneQuestionNotification(question, language, basename(cwd)));
+  await sendSlackNotification(webhookUrl, escapeSlackMentions(slackLinks(formatStandaloneQuestionNotification(question, language, basename(cwd)))));
 }
 
 export async function sendSavedGoalNotifications(
@@ -27,11 +35,51 @@ export async function sendSavedGoalNotifications(
   const language = resolveConfigValue(cwd, 'language');
   const project = basename(cwd);
   const sent = new Set(previous.notifications?.map((notification) => notification.id));
-  for (const notification of current.notifications ?? []) {
-    if (sent.has(notification.id)) continue;
-    const message = formatGoalNotification(current, notification, language, project);
-    const turnFailure = notification.source === 'manager_turn_failure';
-    await sendSlackNotification(webhookUrl, turnFailure
-      ? escapeSlackMentions(message) : message);
+  const notices = (current.notifications ?? []).filter((notice) => !sent.has(notice.id));
+  const hasFailure = notices.some((notice) => notice.prFailure !== undefined);
+  if (previous.status === 'awaiting_merge' && current.status !== 'awaiting_merge'
+    || previous.pullRequest?.url !== current.pullRequest?.url && current.pullRequest !== undefined && !hasFailure
+    || notices.some((notice) => notice.source === 'goal_pr_published')) {
+    await deliverSlackPrState(cwd, current.id, webhookUrl, null);
   }
+  for (const notification of notices) {
+    if (notification.kind === 'awaiting_merge' && hasFailure && notification.source !== 'goal_pr_published') continue;
+    const text = slackLinks(formatGoalNotification(current, notification, language, project));
+    const message = notification.source === 'manager_turn_failure' || notification.kind === 'question' ? escapeSlackMentions(text) : text;
+    if (notification.prFailure !== undefined) {
+      await deliverSlackPrState(cwd, current.id, webhookUrl, { fingerprint: notification.prFailure.fingerprint, message });
+    } else {
+      await sendSlackNotification(webhookUrl, message);
+    }
+  }
+}
+
+const log = createLogger('manager-notifications');
+
+/** Publish durable completion before starting the optional Webhook delivery. */
+export function publishGoalTaskCompletion(cwd: string, runner: Pick<TaskRunner, 'hasPreparedPrHead'>, task: TaskInfo,
+  goalId: string, runSlug: string, result: GoalTaskResult, signal?: AbortSignal): Promise<void> | undefined {
+  saveManagerEvent(cwd, { kind: 'completion', goalId, taskName: task.name, runSlug, result });
+  const data = task.data;
+  if (!result.success || result.interrupted || result.mergeOutcome !== 'prepared' || result.preparedPrHeadSha === undefined
+    || data?.merge_task !== true || data.merge_until !== 'prepare' || data.goal_id !== goalId || data.pr_number === undefined
+    || task.prUrl === undefined || data.branch === undefined || data.base_branch === undefined) return undefined;
+  const target = { goalId, prNumber: data.pr_number, prUrl: task.prUrl, headBranch: data.branch,
+    baseBranch: data.base_branch, headSha: result.preparedPrHeadSha };
+  return sendPreparedGoalPrNotification(cwd, runner, target, signal).catch((error: unknown) => {
+    log.error('Cannot notify that goal PR preparation completed', { goalId, error: sanitizeSensitiveText(getErrorMessage(error)) });
+  });
+}
+
+async function sendPreparedGoalPrNotification(cwd: string, runner: Pick<TaskRunner, 'hasPreparedPrHead'>, target: {
+  goalId: string; prNumber: number; prUrl: string; headBranch: string; baseBranch: string; headSha: string;
+}, signal?: AbortSignal): Promise<void> {
+  const { policy, webhookUrl } = resolveManagerNotificationOptions(cwd);
+  if (signal?.aborted || !policy.awaiting_merge || !webhookUrl) return;
+  const goal = await new GoalStore(cwd).get(target.goalId);
+  if (signal?.aborted || goal.status !== 'awaiting_merge' || goal.executionStatus !== 'active' || goal.pullRequest?.number !== target.prNumber
+    || parseGitHubPullRequestTarget(goal.pullRequest.url).url !== target.prUrl || goal.branch !== target.headBranch
+    || goal.integrationBranch !== target.baseBranch || !runner.hasPreparedPrHead(target)) return;
+  const language = resolveConfigValue(cwd, 'language');
+  await sendSlackNotification(webhookUrl, escapeSlackMentions(formatPreparedGoalPrNotification(goal, language, basename(cwd))), signal);
 }

@@ -5,7 +5,7 @@ import type { ConversationAssignment } from '../../infra/conversations/schema.js
 import { conversationId } from '../../infra/conversations/identity.js';
 import { ConversationError } from '../manager/conversationErrors.js';
 import type { ConversationDisplayAssignment } from '../manager/conversationPort.js';
-import { readDaemonProjectRoutes } from './projects.js';
+import { readDaemonProjectRoutes, type DaemonProjectRoute } from './projects.js';
 import { listWatchEntries, readSmallJson } from './watchers/files.js';
 import { z } from 'zod/v4';
 
@@ -16,11 +16,11 @@ export const routeAssignment = (route: { repositoryDirectory: string; workspaceI
 export class DaemonRouting {
   constructor(readonly directory: string) {}
 
-  routes() { return readDaemonProjectRoutes(this.directory); }
+  routes(onReadError?: (error: unknown) => void) { return readDaemonProjectRoutes(this.directory, onReadError); }
 
-  async assignments(): Promise<readonly ConversationAssignment[]> {
+  async assignments(routes?: readonly DaemonProjectRoute[]): Promise<readonly ConversationAssignment[]> {
     const assignments = new Map<string, ConversationAssignment>();
-    for (const route of await this.routes()) {
+    for (const route of routes ?? await this.routes()) {
       const assignment = routeAssignment(route);
       assignments.set(conversationId(assignment), assignment);
     }

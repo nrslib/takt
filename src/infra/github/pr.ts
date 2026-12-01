@@ -1855,8 +1855,9 @@ export function createPullRequest(options: CreatePrOptions, cwd: string): Create
     return { success: true, url };
   } catch (err) {
     const errorMessage = getErrorMessage(err);
+    const output = err instanceof Error && 'stderr' in err && typeof err.stderr === 'string' ? err.stderr.trim() : '';
     log.error('PR creation failed', { error: errorMessage });
-    return { success: false, error: errorMessage };
+    return { success: false, error: errorMessage, ...(output === '' ? {} : { errorOutput: output }) };
   }
 }
 

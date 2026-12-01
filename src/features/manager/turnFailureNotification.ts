@@ -4,7 +4,7 @@ import type { Goal } from '../../infra/goals/schema.js';
 import { GoalStore } from '../../infra/goals/store.js';
 import { basename } from 'node:path';
 import { sendSlackNotification } from '../../shared/utils/slackWebhook.js';
-import { escapeSlackMentions } from '../../shared/utils/slackText.js';
+import { containsSlackPrBodyCommand, escapeSlackMentions } from '../../shared/utils/slackText.js';
 import { getLabel } from '../../shared/i18n/index.js';
 import { createLogger } from '../../shared/utils/debug.js';
 import { getErrorMessage } from '../../shared/utils/error.js';
@@ -22,10 +22,14 @@ export async function notifyManagerTurnFailure(cwd: string, goalId: string | und
     if (goalId === undefined) {
       const reason = normalizeErrorReason(error);
       const message = [
-        getLabel('manager.notificationHumanHeadings.blocked', language, { project: basename(cwd), context: '' }),
+        `*Manager｜${getLabel('manager.slack.goalStatuses.blocked', language)} · ${basename(cwd)}*`,
         getLabel('manager.conversationFailureNotification', language, { reason }),
       ].join('\n');
-      if (webhookUrl) await sendSlackNotification(webhookUrl, escapeSlackMentions(message));
+      if (webhookUrl) {
+        const text = containsSlackPrBodyCommand(message)
+          ? getLabel('manager.slack.failureDetailOmitted', language) : escapeSlackMentions(message);
+        await sendSlackNotification(webhookUrl, text);
+      }
       return message;
     }
     const notification = managerTurnFailureNotification(goalId, error, language);

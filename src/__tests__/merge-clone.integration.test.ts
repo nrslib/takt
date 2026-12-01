@@ -7,6 +7,7 @@ import type { WorkflowExecutionRequest } from '../features/tasks/execute/workflo
 import type { WorkflowExecutionEvent } from '../features/tasks/execute/types.js';
 import type { WorkflowResumePoint } from '../core/models/workflow-types.js';
 import type { runSyncConflictResolver } from '../infra/service/runSyncConflictResolver.js';
+import * as slackWebhook from '../shared/utils/slackWebhook.js';
 import type { runCaccia } from '../features/caccia/index.js';
 
 const mocks = vi.hoisted(() => ({ details: vi.fn(), status: vi.fn(), workflow: vi.fn(), logError: vi.fn(), agent: vi.fn(), comment: vi.fn(), merge: vi.fn(), resolver: vi.fn(),
@@ -1344,6 +1345,17 @@ describe('Merge PR persistent clone ownership', () => {
       writeFileSync(join(project, '.takt', 'config.yaml'),
         'provider: mock\nlanguage: en\nvcs_provider: github\ncaccia:\n  enabled: true\n');
       invalidateAllResolvedConfigCache();
+      const webhookUrl = 'https://example.test/notifications';
+      vi.stubEnv('TAKT_NOTIFY_WEBHOOK', webhookUrl);
+      const notificationStarted = deferred<void>();
+      const finishNotification = deferred<void>();
+      let eventsAtPost: ReturnType<typeof readManagerEvents> = [];
+      const notify = vi.spyOn(slackWebhook, 'sendSlackNotification').mockImplementation(async () => {
+        eventsAtPost = readManagerEvents(project);
+        notificationStarted.resolve();
+        if (scenario === 'unchanged') await finishNotification.promise;
+        return true;
+      });
       const actual = await vi.importActual<typeof import('../features/tasks/execute/workflowExecutionApi.js')>(
         '../features/tasks/execute/workflowExecutionApi.js',
       );
@@ -1456,10 +1468,30 @@ describe('Merge PR persistent clone ownership', () => {
       }
 
       preparedHead = remoteHead();
-      expect(await runNext()).toMatchObject({ success: true, outcome: 'prepared' });
+      let runFinished = false;
+      const preparing = runWithWorkerPool(runner, [], 1, project, { provider: 'mock' }, undefined, 10, 'run')
+        .finally(() => { runFinished = true; });
+      if (scenario === 'unchanged') {
+        try {
+          await Promise.race([notificationStarted.promise, preparing]);
+          expect(notify).toHaveBeenCalledOnce();
+          expect(runFinished).toBe(false);
+          expect(eventsAtPost).toContainEqual(expect.objectContaining({ event: expect.objectContaining({ kind: 'completion',
+            taskName: queued.taskName, runSlug: expect.any(String), result: expect.objectContaining({ preparedPrHeadSha: preparedHead }) }) }));
+        } finally { finishNotification.resolve(); await preparing; }
+      }
+      expect(await preparing).toMatchObject({ success: 1, fail: 0, executedTaskNames: [queued.taskName] });
       const completedPreparation = runner.listTaskStateItems().find((task) => task.name === queued.taskName)?.completion;
       const savedPreparation = scenario !== 'head_changed_at_prepare_completion' && scenario !== 'prepare_caccia_rate_limited';
       expect(completedPreparation?.preparedPrHeadSha).toBe(savedPreparation ? preparedHead : undefined);
+      if (savedPreparation) {
+        expect(notify).toHaveBeenCalledExactlyOnceWith(webhookUrl, expect.stringContaining(goal.pullRequest.url), expect.any(AbortSignal));
+        expect(notify.mock.calls[0]?.[1]).toContain('Preparation completed');
+        expect(eventsAtPost).toContainEqual(expect.objectContaining({ event: expect.objectContaining({ kind: 'completion',
+          taskName: queued.taskName, result: completedPreparation }) }));
+      } else {
+        expect(notify).not.toHaveBeenCalled();
+      }
       expect(merge).not.toHaveBeenCalled();
       expect(mocks.reviewThreads).toHaveBeenCalledTimes(scenario === 'prepare_caccia_rate_limited' ? 1 : 2);
 

@@ -14,7 +14,7 @@ import { DaemonNotifications, managerResultNotificationId } from '../../infra/da
 import { conversationId } from '../../infra/conversations/identity.js';
 import type { ConversationAssignment } from '../../infra/conversations/schema.js';
 import type { ConversationState, OperationResult, OutputVersion, PortOutput, SnapshotItem } from '../manager/conversationPort.js';
-import { conversationProjection, directorInquiryProjection } from './conversationProjection.js';
+import { conversationProjection, directorProjection } from './conversationProjection.js';
 import { CLEAR_COMMAND } from '../manager/conversationCommands.js';
 import { DaemonRouting } from './routing.js';
 import type { ConversationProgress } from '../../shared/types/conversation-activity.js';
@@ -315,7 +315,7 @@ export class DaemonConversations implements ConversationOwner {
         for await (const item of conversationProjection(this.routing, this.displayFiles, current.state.assignment)) items.push(item);
       } else {
         items.push({ kind: 'assignment', assignment: await this.routing.display(current.state.assignment) });
-        for await (const item of directorInquiryProjection(this.routing, this.displayFiles)) items.push(item);
+        for await (const item of directorProjection(this.routing, this.displayFiles)) items.push(item);
       }
     } catch (error) { projectionError = error; }
     for await (const notice of this.notifications.iterateHistory()) {

@@ -92,11 +92,19 @@ export const GoalQuestionSchema = GoalInquiryInputSchema.extend({
 export const StandaloneInquirySchema = GoalQuestionSchema.refine(question => question.recipient === 'human', {
   message: 'Standalone inquiries must be addressed to a human',
 }).transform(({ questionType: _questionType, ...question }) => question);
+export const GoalPrNotificationFailureSchema = z.object({
+  operation: z.enum(['configuration', 'origin', 'push', 'create', 'body']),
+  cause: z.enum(['repository_unavailable', 'access_denied', 'authentication_required', 'unknown']),
+  fingerprint: z.string().regex(/^[a-f0-9]{64}$/u),
+}).strict();
+export type GoalPrNotificationFailure = z.infer<typeof GoalPrNotificationFailureSchema>;
+
 export const GoalNotificationInputSchema = z.object({
   kind: z.enum(MANAGER_NOTIFICATION_KINDS),
   body: z.string().refine((value) => value.trim().length > 0),
   severity: z.enum(['info', 'warning', 'error']).optional(),
-  source: z.literal('manager_turn_failure').optional(),
+  source: z.enum(['manager_turn_failure', 'goal_pr_published']).optional(),
+  prFailure: GoalPrNotificationFailureSchema.optional(),
 }).strict();
 // Existing callers may construct questions without kind; parsing always supplies it.
 export type GoalQuestion = Omit<z.infer<typeof GoalQuestionSchema>, 'kind' | 'questionType'> & {

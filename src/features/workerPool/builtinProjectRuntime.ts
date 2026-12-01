@@ -8,6 +8,7 @@ import { invalidateGlobalConfigCache, resolveWorkflowConfigValues } from '../../
 import { acquireProjectExecutionLock, getProjectExecutionOwner, ProjectExecutionAlreadyRunningError,
   type ProjectExecutionLock } from '../../infra/task/project-execution-lock.js';
 import { saveManagerEvent } from '../../infra/goals/events.js';
+import { publishGoalTaskCompletion } from '../manager/notifications.js';
 import { executeRunTaskAndCompleteWithDetails } from '../tasks/execute/runTaskExecution.js';
 import { CLAIM_RETRY_INTERVAL_MS, failInterruptedTasksWithGoalEvents } from '../tasks/execute/claimTasks.js';
 import { checkQueuedTaskProviders } from '../tasks/execute/providerPreflight.js';
@@ -221,8 +222,7 @@ export class BuiltinProjectRuntime implements WorkerProject {
         this.config.ignoreExceed ? { ignoreIterationLimit: true } : undefined)
         .then((result) => {
           if (result.completion === undefined || result.runSlug === undefined) throw new Error('Goal task result was not saved');
-          saveManagerEvent(this.cwd, { kind: 'completion', goalId: record.goal_id!, taskName,
-            runSlug: result.runSlug, result: result.completion });
+          void publishGoalTaskCompletion(this.cwd, this.runner, task, record.goal_id!, result.runSlug, result.completion, this.controller.signal);
           settled = true;
         })
         .finally(() => {

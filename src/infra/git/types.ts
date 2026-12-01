@@ -59,6 +59,7 @@ export interface CreatePrResult {
   success: boolean;
   url?: string;
   error?: string;
+  errorOutput?: string;
 }
 
 export interface CommentResult {

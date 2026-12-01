@@ -530,3 +530,93 @@ it('only shows the history tool name and status unless a manager result is inspe
   await vi.waitFor(() => expect(app.lastFrame()).toContain(body));
   app.unmount();
 });
+
+it('finds a PR prepared before the Director TUI opened without replaying its notice', async () => {
+  const manager = { kind: 'repository' as const, repositoryDirectory: '/project', repositoryDirectories: ['/project'] };
+  const preparedPr = { number: 313, url: 'https://github.com/team/project/pull/313', head: 'a'.repeat(40) };
+  const client = new ManagerClientDouble({ items: [
+    { kind: 'director_manager', manager },
+    { kind: 'director_goal', managerId: conversationId(manager), preparedPr, goal: {
+      id: '550e8400-e29b-41d4-a716-446655440010', repositoryDirectory: '/project', objective: 'Roll out the new timeout',
+      status: 'awaiting_merge', executionStatus: 'active', awaitingHumanMerge: true,
+    } },
+    { kind: 'display_event', event: { id: 'prepared-pr-313', message: 'History before the TUI opened' },
+      directorNotificationRecordedAt: new Date(startedAt - 1000).toISOString() },
+  ] });
+  const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit: vi.fn() }));
+  try {
+    await vi.waitFor(() => expect(app.lastFrame()).toContain('PRs with saved preparation: 1'));
+    expect(app.lastFrame()).not.toContain('History before the TUI opened');
+    app.stdin.write('\x07');
+    await vi.waitFor(() => expect(app.lastFrame()).toContain('PR #313 · preparation saved'));
+    app.stdin.write('\r');
+    await vi.waitFor(() => {
+      expect(app.lastFrame()).toContain(preparedPr.url);
+      expect(app.lastFrame()).toContain(preparedPr.head);
+    });
+  } finally { app.unmount(); }
+});
+
+it('opens read-only goal and manager lists, retains the draft, and follows snapshot updates', async () => {
+  const workspaceId = '650e8400-e29b-41d4-a716-446655440023';
+  const manager = { kind: 'workspace' as const, workspaceId, name: 'Delivery workspace', repositoryDirectories: ['/org/export', '/org/import'] };
+  const goal: SnapshotValue = { kind: 'director_goal', managerId: conversationId(manager), goal: {
+    id: '550e8400-e29b-41d4-a716-446655440010', repositoryDirectory: '/org/export', objective: 'Export monthly data',
+    status: 'created', executionStatus: 'paused', awaitingHumanMerge: false,
+  } };
+  const directorManager: SnapshotValue = { kind: 'director_manager', manager };
+  const client = new ManagerClientDouble({ items: [directorManager, goal] });
+  const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit: vi.fn() }));
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('Ctrl+G Goals / Ctrl+L Managers'));
+  app.stdin.write('Prior conversation draft');
+  app.stdin.write('\x07');
+  await vi.waitFor(() => {
+    expect(app.lastFrame()).toContain('Export monthly data');
+    expect(app.lastFrame()).toContain(getLabel('manager.goalStates.paused', 'en'));
+    expect(app.lastFrame()).toContain(manager.name);
+  });
+  app.stdin.write('\r');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(goal.goal.id));
+  app.stdin.write('\x1b[27u');
+  app.stdin.write('\x1b[27u');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('Prior conversation draft'));
+  app.stdin.write('\x0c');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(manager.name));
+  app.stdin.write('\r');
+  await vi.waitFor(() => {
+    expect(app.lastFrame()).toContain('/org/export');
+    expect(app.lastFrame()).toContain('/org/import');
+  });
+  app.stdin.write('\x1b[27u');
+  client.change({ items: [], readStatus: 'incomplete' });
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('director.inventory.incomplete', 'en')));
+  client.change({ readStatus: 'complete' });
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('director.inventory.noManagers', 'en')));
+  expect(client.commands()).toEqual([]);
+});
+
+it('discusses the precise director question through the conversation composer only on send', async () => {
+  const item = humanInquiry();
+  const client = new ManagerClientDouble({ items: [item] });
+  const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit: vi.fn() }));
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('Pending questions: 1'));
+  app.stdin.write('Prior draft');
+  app.stdin.write('\x12');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('Export goal'));
+  app.stdin.write('\r');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('Discuss this question'));
+  app.stdin.write('\t');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('› Discuss this question'));
+  app.stdin.write('\r');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('Discussing question'));
+  expect(client.commands()).toEqual([]);
+  app.stdin.write('What is the tradeoff between the options?');
+  app.stdin.write('\r');
+  await vi.waitFor(() => {
+    expect(client.commands()).toEqual([{ kind: 'message', text: expect.stringContaining(item.inquiry.question.id) }]);
+    const command = client.commands()[0];
+    expect(command).toMatchObject({ text: expect.stringContaining('"/assigned"') });
+    expect(command).toMatchObject({ text: expect.stringContaining('What is the tradeoff between the options?') });
+    expect(app.lastFrame()).toContain('Prior draft');
+  });
+});

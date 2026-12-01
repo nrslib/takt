@@ -137,6 +137,49 @@ export async function fetchPrStatus(prNumber: number, cwd: string, options?: PrS
   if (target !== undefined) assertGitHubPullRequestTarget(JSON.parse(output).url, target);
   const raw = PrStatusSchema.parse(JSON.parse(output));
   if (raw.number !== prNumber) throw new Error('PR status response does not match the requested PR');
+  return summarizePrStatus(raw, cwd, options, target);
+}
+
+const PreparedPrIdentitySchema = PrMergeStatusSchema.pick({ number: true, url: true, state: true });
+const PreparedPrBranchesSchema = PrMergeStatusSchema.pick({ headRefName: true, baseRefName: true })
+  .extend({ headRefOid: PrStatusSchema.shape.headRefOid });
+
+export type PreparedPrObservation = { kind: 'different' } | {
+  kind: 'observed';
+  state: 'OPEN' | 'CLOSED' | 'MERGED';
+  head: string;
+  branch: string;
+  baseBranch: string;
+  status?: PrStatus;
+};
+
+export async function fetchPreparedPrObservation(target: GitHubPullRequestTarget, cwd: string,
+  options: PrStatusFetchOptions, expected: { head: string; branch: string; baseBranch: string }): Promise<PreparedPrObservation> {
+  const raw: unknown = JSON.parse(await runPrCommand([
+    'pr', 'view', target.url, '--json', 'number,url,headRefName,baseRefName,headRefOid,state,mergeable,mergeStateStatus,reviewDecision,statusCheckRollup',
+  ], cwd, options));
+  const identity = PreparedPrIdentitySchema.parse(raw);
+  try { assertGitHubPullRequestTarget(identity.url, target); }
+  catch { return { kind: 'different' }; }
+  if (identity.number !== target.number) return { kind: 'different' };
+  const refs = PreparedPrBranchesSchema.safeParse(raw);
+  if (!refs.success) {
+    if (identity.state !== 'OPEN') return { kind: 'different' };
+    throw refs.error;
+  }
+  const observation: PreparedPrObservation = { kind: 'observed', state: identity.state,
+    head: refs.data.headRefOid, branch: refs.data.headRefName, baseBranch: refs.data.baseRefName };
+  if (observation.state === 'OPEN' && observation.head === expected.head
+    && observation.branch === expected.branch && observation.baseBranch === expected.baseBranch) {
+    // A CI read failure must not erase the PR identity or state from the original response.
+    try { observation.status = await summarizePrStatus(PrStatusSchema.parse(raw), cwd, options, target); }
+    catch { /* The caller can still report the verified preparation. */ }
+  }
+  return observation;
+}
+
+async function summarizePrStatus(raw: z.infer<typeof PrStatusSchema>, cwd: string, options?: PrStatusFetchOptions,
+  target?: GitHubPullRequestTarget): Promise<PrStatus> {
   const current = await currentCheckRuns(raw.statusCheckRollup, raw.headRefOid, cwd, options, target);
   const checks = current.checks.map((check) => {
     if (check.__typename === 'StatusContext') {

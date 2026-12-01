@@ -4,7 +4,7 @@ import { Box, Text, useStdout } from 'ink';
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactElement } from 'react';
 import { useManagerAbortConfirmation, type ManagerGoalConfirmationTarget } from './useManagerAbortConfirmation.js';
 import { useManagerQuestionAnswer, type SaveManagerAnswer } from './useManagerQuestionAnswer.js';
-import type { PendingQuestion } from './inquiryAnswer.js';
+import { isPendingHumanQuestion, questionDiscussionMessage, questionProject, type PendingQuestion } from './inquiryAnswer.js';
 import { useManagerSummaryApproval } from './useManagerSummaryApproval.js';
 import { MAKE_GOAL_COMMAND, useManagerInput } from './useManagerInput.js';
 import { ManagerAnswerDialog } from './ManagerAnswerDialog.js';
@@ -65,6 +65,8 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
   const [editor, setEditor] = useState(editorRef.current);
   const answerEditorRef = useRef(createEditorState(''));
   const [answerEditor, setAnswerEditor] = useState(answerEditorRef.current);
+  const discussionEditorRef = useRef(createEditorState(''));
+  const [discussionEditor, setDiscussionEditor] = useState(discussionEditorRef.current);
   const [entries, setEntries] = useState<TranscriptEntry[]>(() => initialDiagnostics.map((content) => ({ role: 'system', content: toDisplayText(content) })));
   const [transcriptGeneration, setTranscriptGeneration] = useState(0);
   const [approve, setApprove] = useState(false);
@@ -101,13 +103,13 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     return () => { stdout.off('resize', handleResize); };
   }, [stdout]);
   const contentWidth = Math.max(1, (columns ?? 80) - 6);
-  const bodyWidth = Math.max(1, (columns ?? 80) - 2);
+  const bodyWidth = Math.max(1, (columns ?? 80) - 4);
   const ja = lang === 'ja';
   const resetChoice = (): void => { selected.current = false; setApprove(false); };
   const abortConfirmation = useManagerAbortConfirmation({ selected, setApprove, resetChoice });
   const { abortTarget, setAbortTarget } = abortConfirmation;
-  const questionAnswer = useManagerQuestionAnswer(bodyWidth);
-  const { answerTarget, clearAnswer, beginAnswer } = questionAnswer;
+  const questionAnswer = useManagerQuestionAnswer(bodyWidth, lang);
+  const { answerTarget, clearAnswer, beginAnswer, discussion, finishDiscussion } = questionAnswer;
   const selection = useManagerSelection();
   const slashCompletion = useSlashCompletion(resolveSlashCompletions(editor.text, lang, { formalSpec: true }, MANAGER_COMMANDS));
   const state = snapshot.state;
@@ -174,6 +176,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
   const { pending, setPending } = summaryApproval;
   const edit = (next: EditorState): void => { editorRef.current = next; setEditor(next); };
   const editAnswer = (next: EditorState): void => { answerEditorRef.current = next; setAnswerEditor(next); };
+  const editDiscussion = (next: EditorState): void => { discussionEditorRef.current = next; setDiscussionEditor(next); };
   const currentAssignment = snapshot.items.find((item) => item.kind === 'assignment')?.assignment ?? assignment;
   if (currentAssignment.kind === 'daemon') throw new Error('Manager view received a director assignment');
   const epicItems = snapshot.items.flatMap((item) => item.kind === 'epic' ? [item] : []);
@@ -183,7 +186,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     ? [] : formatManagerEpicDetail(epics.selected, lang, bodyWidth);
   const goals = snapshot.items.flatMap((item) => item.kind === 'goal' ? [item.goal] : []);
   const questions: PendingQuestion[] = snapshot.items.flatMap((item): PendingQuestion[] => {
-    if (item.kind !== 'inquiry') return [];
+    if (item.kind !== 'inquiry' || !isPendingHumanQuestion(item.inquiry.question)) return [];
     const { target, question, objective } = item.inquiry;
     if (target.goalId === null) return [{ ...target, question }];
     if (objective === undefined) throw new Error('Missing inquiry objective');
@@ -335,17 +338,19 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     if (await send({ kind: 'approve_summary', revision, conversationId }) === null) registering.current = false;
   };
   const submit = (text: string): void => {
-    const summaryRequest = text.trim() === MAKE_GOAL_COMMAND;
+    const discussing = finishDiscussion();
+    const summaryRequest = discussing === null && text.trim() === MAKE_GOAL_COMMAND;
     if (summaryRequest) setSummarizing(true);
     resetChoice();
     const sending = messageQueue.current.then(async () => {
       const resolved = await images.resolve(text);
       void send({ kind: 'message', ...(resolved.ids.length === 0 ? {} : { imageAttachmentIds: resolved.ids }),
-        text: summaryRequest ? getLabel('manager.goSummaryRequest', lang) : resolved.text,
+        text: summaryRequest ? getLabel('manager.goSummaryRequest', lang)
+          : discussing === null ? resolved.text : questionDiscussionMessage(discussing, resolved.text, lang),
         ...(summaryRequest ? { display: false, requestProposal: true } : {}) },
       (accepted) => {
         if (summaryRequest) summaryOperation.current = accepted;
-        if (text.trim() === CLEAR_COMMAND) clearOperation.current = accepted;
+        if (discussing === null && text.trim() === CLEAR_COMMAND) clearOperation.current = accepted;
       }).then((id) => { if (id === null && summaryRequest) setSummarizing(false); });
     });
     messageQueue.current = sending.catch((error: unknown) => {
@@ -404,14 +409,19 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     resetChoice(); selection.close(); epics.open();
     void client.refresh().catch((error: unknown) => append(getErrorMessage(error)));
   };
-  const visibleEditor = answerTarget === null ? editor : answerEditor;
+  const questionInput = answerTarget !== null || discussion !== null;
+  const visibleEditor = discussion !== null ? discussionEditor : answerTarget !== null ? answerEditor : editor;
   const conversationInput = !epicsOpen && answerTarget === null && selection.selection === null && abortTarget === null;
   const [imageNotice, setImageNotice] = useState<string | null>(null);
   const images = useManagerImages({ lang, client, connection: snapshot.connection, enabled: conversationInput && !exiting.current,
-    insert: (text) => { edit(applyEditorKey(editorRef.current, { kind: 'insert', text })); slashCompletion.reset(); },
+    insert: (text) => {
+      if (discussion === null) edit(applyEditorKey(editorRef.current, { kind: 'insert', text }));
+      else editDiscussion(applyEditorKey(discussionEditorRef.current, { kind: 'insert', text }));
+      slashCompletion.reset();
+    },
     notice: setImageNotice,
   });
-  const summaryVisible = !epicsOpen && !registering.current && pending !== null && selection.selection === null && answerTarget === null && abortTarget === null;
+  const summaryVisible = !epicsOpen && !registering.current && pending !== null && selection.selection === null && !questionInput && abortTarget === null;
   const selectingSummary = summaryVisible && editor.text === '';
   const repositoryDirectories = currentAssignment.repositoryDirectories;
   const startupRepositoryDirectory = assignment.startupRepositoryDirectory ?? cwd;
@@ -491,8 +501,8 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
       - Number(snapshot.connection !== 'connected') - Number(snapshot.readStatus !== 'complete') - Number(state?.interrupted === true));
   const toolHeight = tools.height(toolContentHeight);
   useManagerInput({
-    exiting, active, registering, savingAnswer, editorRef: answerTarget === null ? editorRef : answerEditorRef,
-    edit: answerTarget === null ? edit : editAnswer, submit, images, currentHandlers: currentInputHandlers,
+    exiting, active, registering, savingAnswer, editorRef: discussion !== null ? discussionEditorRef : answerTarget !== null ? answerEditorRef : editorRef,
+    edit: discussion !== null ? editDiscussion : answerTarget !== null ? editAnswer : edit, submit, images, currentHandlers: currentInputHandlers,
     onExit: () => { void images.stop().then(onExit); }, contentWidth, canApprove,
     abortTurn: () => {
       const running = latest.current.state?.running;
@@ -528,7 +538,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
       detailLines={epicDetailLines} pageRows={epicPageRows} titleLines={epicTitleLines} hintLines={epicHintLines}
       lang={lang} workspace={currentAssignment.kind === 'workspace'} />}
     {selection.selection !== null && <ManagerSelectionDialog selection={selection.selection} lang={lang} />}
-    {answerTarget !== null && selection.selection === null && <ManagerAnswerDialog answerTarget={answerTarget} bodyText={questionAnswer.bodyText} lang={lang} />}
+    {answerTarget !== null && selection.selection === null && <ManagerAnswerDialog answerTarget={answerTarget} bodyText={questionAnswer.bodyText} bodyRange={questionAnswer.bodyRange} lang={lang} />}
     {!epicsOpen && abortTarget !== null && selection.selection === null && <ManagerAbortDialog abortTarget={abortTarget} approve={approve} lang={lang} />}
     {summaryVisible && <ManagerSummaryDialog approve={approve} lang={lang} />}
     {!epicsOpen && toolHeight > 0 && <ToolActivityView page={tools.page(toolHeight)} state={tools.state} labels={tools.labels} height={toolHeight} />}
@@ -536,15 +546,21 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     <StatusLine busy={busy} label={statusLabel} streamed="" />
     {queueRows > 0 && <QueueView heading={queueHeading}
       lines={queuedMessages.slice(0, queueRows - 1).map((message) => sanitizeSensitiveText(message))} />}
+    {discussion !== null && <Text bold>{getLabel('manager.discussionHeading', lang, {
+      id: discussion.pending.question.id.slice(0, 8), project: toDisplayText(questionProject(discussion.pending)),
+    })}</Text>}
     <PromptInput text={visibleEditor.text} cursor={visibleEditor.cursor} contentWidth={contentWidth}
-      placeholder={answerTarget === null ? (ja ? 'ゴールを相談してください' : 'Discuss your goal') : (ja ? '回答を入力してください' : 'Enter your answer')}
+      placeholder={discussion !== null ? getLabel('manager.discussionPlaceholder', lang)
+        : answerTarget === null ? (ja ? 'ゴールを相談してください' : 'Discuss your goal') : getLabel('manager.answerPrompt', lang)}
       hint={inputHint} showHint={false}
       maxVisibleRows={epicsOpen ? epicPromptRows : undefined}
-      completions={conversationInput ? slashCompletion.completions : []}
+      completions={conversationInput && discussion === null ? slashCompletion.completions : []}
       completionIndex={slashCompletion.completionIndex}
       maxVisibleCompletions={3}
       disabled={epicsOpen || selection.selection !== null || abortTarget !== null || selectingSummary} />
-    {epicsOpen ? <Text dimColor wrap="truncate-end">{epicFooterLines.join('\n')}</Text> : <Box flexWrap="wrap">{hintItems.map((item) =>
+    {discussion !== null ? <Text dimColor>{getLabel('manager.discussionHint', lang)}</Text>
+      : questionInput || selection.selection?.kind === 'answer' ? null
+      : epicsOpen ? <Text dimColor wrap="truncate-end">{epicFooterLines.join('\n')}</Text> : <Box flexWrap="wrap">{hintItems.map((item) =>
       <Box key={item} width={measureWidth(item)} flexShrink={0}><Text dimColor>{item}</Text></Box>,
     )}</Box>}
     <Box flexDirection={splitStatus ? 'column' : 'row'} width={statusWidth}>
