@@ -11,7 +11,12 @@ import { observeProcess, readProcessOwner } from './process.js';
 const RETRY_MS = 25;
 const RECOVERY_INTERVAL_MS = 1000;
 const STALE_MS = 30_000;
-const localTails = new Map<string, Promise<void>>();
+interface LocalLockQueue {
+  tail: Promise<void>;
+  pending: number;
+}
+
+const localQueues = new Map<string, LocalLockQueue>();
 let processOwner: ReturnType<typeof readProcessOwner> | undefined;
 
 async function waitWithSignal<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
@@ -31,13 +36,28 @@ function getProcessOwner(options: IoOptions): ReturnType<typeof readProcessOwner
   return processOwner;
 }
 
-async function acquireLocal(path: string, signal: AbortSignal): Promise<() => void> {
-  const previous = localTails.get(path) ?? Promise.resolve();
-  let release!: () => void;
-  const held = new Promise<void>((resolve) => { release = resolve; });
-  const tail = previous.then(() => held);
-  localTails.set(path, tail);
-  void tail.then(() => { if (localTails.get(path) === tail) localTails.delete(path); });
+async function acquireLocal(path: string, signal: AbortSignal, failIfLocked: true | undefined): Promise<() => void> {
+  signal.throwIfAborted();
+  const current = localQueues.get(path);
+  if (failIfLocked === true && current !== undefined) throw new FileLockBusyError();
+  const queue = current ?? { tail: Promise.resolve(), pending: 0 };
+  const previous = queue.tail;
+
+  let resolveHold!: () => void;
+  const held = new Promise<void>((resolve) => { resolveHold = resolve; });
+  queue.pending++;
+  queue.tail = previous.then(() => held);
+  localQueues.set(path, queue);
+
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    resolveHold();
+    queue.pending--;
+    // A cancelled waiter can finish before its predecessor, so only the last live entry can retire the queue.
+    if (queue.pending === 0) localQueues.delete(path);
+  };
   try {
     await waitWithSignal(previous, signal);
     return release;
@@ -124,9 +144,7 @@ export class FileAsyncLock implements AsyncLock {
     let content: Buffer | undefined;
     let releaseLocal: (() => void) | undefined;
     try {
-      scope.signal.throwIfAborted();
-      if (options.failIfLocked === true && localTails.has(absolute)) throw new FileLockBusyError();
-      releaseLocal = await acquireLocal(absolute, scope.signal);
+      releaseLocal = await acquireLocal(absolute, scope.signal, options.failIfLocked);
       scope.signal.throwIfAborted();
       await ensurePrivateDirectory(dirname(absolute));
       scope.signal.throwIfAborted();

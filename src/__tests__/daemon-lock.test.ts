@@ -164,6 +164,51 @@ describe('FileAsyncLock contention', () => {
     expect(files.has(path)).toBe(false);
   });
 
+  it.each([false, true])('acquires without waiting immediately after release (cancelled waiter: %s)', async (cancelWaiter) => {
+    const lock = new FileAsyncLock();
+    const release = await lock.acquire(path, options());
+    if (cancelWaiter) {
+      const abort = new AbortController();
+      const blocked = lock.acquire(path, { ...options(), signal: abort.signal });
+      abort.abort();
+      await expect(blocked).rejects.toMatchObject({ name: 'AbortError' });
+    }
+
+    await release();
+    const releaseAgain = await lock.acquire(path, { ...options(), failIfLocked: true });
+    await releaseAgain();
+
+    expect(files.has(path)).toBe(false);
+  });
+
+  it('reserves the next waiter before opening the lock file when a later waiter was cancelled', async () => {
+    const lock = new FileAsyncLock();
+    const release = await lock.acquire(path, options());
+    const openFile = vi.mocked(open).getMockImplementation()!;
+    const opening = deferred<void>();
+    const create = deferred<void>();
+    vi.mocked(open).mockImplementationOnce(async (...args) => {
+      opening.resolve();
+      await create.promise;
+      return openFile(...args);
+    });
+    const next = lock.acquire(path, options());
+    const abort = new AbortController();
+    const cancelled = lock.acquire(path, { ...options(), signal: abort.signal });
+    abort.abort();
+    await expect(cancelled).rejects.toMatchObject({ name: 'AbortError' });
+
+    await release();
+    await opening.promise;
+    try {
+      expect(files.has(path)).toBe(false);
+      await expect(lock.acquire(path, { ...options(), failIfLocked: true })).rejects.toBeInstanceOf(FileLockBusyError);
+    } finally { create.resolve(); }
+    const releaseNext = await next;
+    await releaseNext();
+    expect(files.has(path)).toBe(false);
+  });
+
   it('limits acquisition without expiring a held operation and keeps contenders waiting', async () => {
     const lock = new FileAsyncLock();
     const release = await lock.acquire(path, { ...options(), timeoutMs: 100 });
