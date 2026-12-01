@@ -165,21 +165,6 @@ export interface KiroProviderOptions {
   effort?: KiroEffort;
   /** kiro-cli `--mode` (V3 agent mode). An `--agent` selection overrides the mode. */
   mode?: KiroMode;
-  /**
-   * kiro-cli `--trust-workspace` (V3). Sent only when explicitly `true`
-   * outside readonly mode: workspace `.kiro` agents/hooks/MCP then load
-   * without a trust prompt — workspace-defined hooks and MCP stdio servers
-   * execute without confirmation. A `true` grants the flag only when it comes
-   * from user-managed configuration (the global `~/.takt/config.yaml` or an
-   * env/CLI override): a `true` in project config, workflow step/persona
-   * options, or promotion is ignored because shared repo files must not
-   * self-grant trust, while `false` refuses from any layer. Unset also omits
-   * the flag, and in readonly mode the flag is never sent. Omission controls
-   * only the launch flag: a folder the user already trusted in Kiro CLI keeps
-   * its persisted trust (stored outside the checkout) and may still load
-   * `.kiro`.
-   */
-  trustWorkspace?: boolean;
   guards?: ProviderGuardOptions;
 }
 

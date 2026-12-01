@@ -34,7 +34,6 @@ function toKiroOptions(options: ProviderCallOptions, systemPrompt?: string): Kir
     agent: options.providerOptions?.kiro?.agent,
     effort: options.providerOptions?.kiro?.effort,
     mode: options.providerOptions?.kiro?.mode,
-    trustWorkspace: options.providerOptions?.kiro?.trustWorkspace,
     childProcessEnv: options.childProcessEnv,
     preparedMcp: options.preparedMcp,
   };
@@ -43,9 +42,9 @@ function toKiroOptions(options: ProviderCallOptions, systemPrompt?: string): Kir
 export class KiroProvider implements Provider {
   readonly supportsStructuredOutput = false;
   readonly supportsNativeImageInput = false;
-  // kiro-cli には MCP 設定を実行時に注入する CLI フラグが無い。V3 は `--trust-workspace`
-  // で cwd の `.kiro` 配下（agents / MCP）を読み込むが、takt が任意の MCP 設定を実行時
-  // 指定する手段は依然ないため、runtime MCP 割り当ては非対応と宣言する。
+  // kiro-cli には MCP 設定を実行時に注入する CLI フラグが無い。V3 は cwd の
+  // `.kiro` 配下の MCP 設定を読み込むが、takt が任意の MCP 設定を実行時指定する
+  // 手段は依然ないため、runtime MCP 割り当ては非対応と宣言する。
   // 対話モードは MCP 利用不可の通知を出して継続し、workflow の割り当ては fail-fast する。
   readonly supportedMcpTransports: ReadonlySet<'stdio' | 'sse' | 'http'> = new Set();
 

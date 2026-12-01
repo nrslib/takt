@@ -1,7 +1,6 @@
 import * as globalConfigModule from './global/globalConfig.js';
 import { loadGlobalConfigTraceState } from './global/globalConfigCore.js';
 import {
-  isDenyWinsProviderOptionPath,
   mergeProviderOptions,
   resolveEffectiveProviderOptions,
 } from './providerOptions.js';
@@ -644,40 +643,7 @@ export function resolveProviderOptionsWithTrace(
     projectTrace,
   );
 
-  const providerOptionValue = (options: StepProviderOptions | undefined, path: string): unknown =>
-    path.split('.').reduce<unknown>((current, segment) => (
-      current !== null && typeof current === 'object'
-        ? (current as Record<string, unknown>)[segment]
-        : undefined
-    ), options);
-
   const originResolver: ProviderOptionsOriginResolver = (path: string) => {
-    if (isDenyWinsProviderOptionPath(path)) {
-      const tracePath = toProviderOptionsTracePath(path);
-      // A `false` refusal decides the effective value — attribute the layer
-      // that refused, not a layer that merely granted `true`.
-      if (providerOptionValue(project.providerOptions, path) === false) {
-        return projectTrace.getOrigin(tracePath);
-      }
-      if (providerOptionValue(global.providerOptions, path) === false) {
-        return globalTrace.getOrigin(tracePath);
-      }
-      // A `true` grants only from user-managed origins: an env/CLI value in
-      // either trace, or the user's global config file holding `true` at this
-      // leaf itself — an unrelated `provider_options` ancestor must not lend
-      // its 'global' origin to a project-layer `true`.
-      const projectOrigin = projectTrace.getOrigin(tracePath);
-      if (projectOrigin === 'env' || projectOrigin === 'cli') {
-        return projectOrigin;
-      }
-      const globalOrigin = globalTrace.getOrigin(tracePath);
-      if (globalOrigin === 'env' || globalOrigin === 'cli') {
-        return globalOrigin;
-      }
-      if (globalTrace.getFileValue(tracePath) === true) {
-        return 'global';
-      }
-    }
     if (
       path === 'codex.baseUrl'
       || path === 'claude.baseUrl'

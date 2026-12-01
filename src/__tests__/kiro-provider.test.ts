@@ -204,28 +204,6 @@ describe('KiroProvider', () => {
     );
   });
 
-  it.each([true, false])('Given providerOptions.kiro.trustWorkspace=%s, When agent is called, Then passes the flag to callKiro', async (trustWorkspace) => {
-    mockCallKiro.mockResolvedValue(doneResponse('planner'));
-
-    const provider = new KiroProvider();
-    const agent = provider.setup({ name: 'planner' });
-
-    await agent.call('plan the feature', {
-      cwd: '/tmp/work',
-      providerOptions: {
-        kiro: { trustWorkspace },
-      },
-    });
-
-    expect(mockCallKiro).toHaveBeenCalledWith(
-      'planner',
-      'plan the feature',
-      expect.objectContaining({
-        trustWorkspace,
-      }),
-    );
-  });
-
   it('Given no providerOptions, When agent is called, Then passes undefined agent to callKiro', async () => {
     mockCallKiro.mockResolvedValue(doneResponse('coder'));
 

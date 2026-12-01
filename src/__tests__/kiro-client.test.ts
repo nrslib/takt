@@ -777,64 +777,23 @@ describe('callKiro', () => {
     expect(args).not.toContain('--mode');
   });
 
-  it('Given trustWorkspace false, When called, Then omits --trust-workspace', async () => {
-    mockSpawnWithScenario({
-      stdout: 'done',
-      code: 0,
-    });
+  it.each([undefined, 'readonly', 'edit', 'full'] as const)(
+    'Given any permission mode, When buildArgs runs, Then it does not add --trust-workspace',
+    async (permissionMode) => {
+      mockSpawnWithScenario({
+        stdout: 'done',
+        code: 0,
+      });
 
-    await callKiro('coder', 'implement', { cwd: '/repo', trustWorkspace: false });
+      await callKiro('coder', 'implement', {
+        cwd: '/repo',
+        ...(permissionMode === undefined ? {} : { permissionMode }),
+      });
 
-    const [, args] = mockSpawn.mock.calls[0] as [string, string[]];
-    expect(args).not.toContain('--trust-workspace');
-    expect(args).toContain('--agent-engine');
-  });
-
-  // --trust-workspace は workspace 定義の hooks/MCP という外部プロセス実行を
-  // 許可するフラグなので、未設定では付与しない（Kiro CLI の永続信頼が実効）。
-  it('Given no trustWorkspace option, When called, Then omits --trust-workspace', async () => {
-    mockSpawnWithScenario({
-      stdout: 'done',
-      code: 0,
-    });
-
-    await callKiro('coder', 'implement', { cwd: '/repo' });
-
-    const [, args] = mockSpawn.mock.calls[0] as [string, string[]];
-    expect(args).not.toContain('--trust-workspace');
-  });
-
-  it('Given trustWorkspace true, When called, Then adds --trust-workspace', async () => {
-    mockSpawnWithScenario({
-      stdout: 'done',
-      code: 0,
-    });
-
-    await callKiro('coder', 'implement', { cwd: '/repo', trustWorkspace: true });
-
-    const [, args] = mockSpawn.mock.calls[0] as [string, string[]];
-    expect(args).toContain('--trust-workspace');
-  });
-
-  // --trust-workspace は workspace 定義の hooks/MCP という外部プロセスを
-  // 信頼するフラグなので、読み取り専用サンドボックスとは両立しない。
-  // readonly では明示的な true 指定でも付与しない。
-  it('Given readonly permission, When called, Then omits --trust-workspace even when trustWorkspace is true', async () => {
-    mockSpawnWithScenario({
-      stdout: 'done',
-      code: 0,
-    });
-
-    await callKiro('coder', 'inspect', {
-      cwd: '/repo',
-      permissionMode: 'readonly',
-      trustWorkspace: true,
-    });
-
-    const [, args] = mockSpawn.mock.calls[0] as [string, string[]];
-    expect(args).not.toContain('--trust-workspace');
-    expect(args).toContain('--trust-tools=read_file,list_directory,file_search,grep_search');
-  });
+      const [, args] = mockSpawn.mock.calls[0] as [string, string[]];
+      expect(args).not.toContain('--trust-workspace');
+    },
+  );
 
   it('Given no agent option, When called, Then does not add an --agent flag', async () => {
     mockSpawnWithScenario({

@@ -608,9 +608,9 @@ describe('resolveProviderOptionsWithTrace', () => {
     expect(result.originResolver('codex.networkAccess')).toBe('local');
   });
 
-  // 公開環境変数名 → 取り込み（mode文字列 / trust_workspace真偽値変換）→
-  // env origin の設定元受け渡し → 実効値解決 までの境界を通しで検証する。
-  it('kiro.mode / trust_workspace の env が step の競合値より優先され実効値に届く', () => {
+  // 公開環境変数名 → 取り込み（mode文字列）→ env origin の設定元受け渡し →
+  // 実効値解決 までの境界を通しで検証する。
+  it('kiro.mode の env が step の競合値より優先され実効値に届く', () => {
     const configDir = getProjectConfigDir(projectDir);
     mkdirSync(configDir, { recursive: true });
     writeFileSync(
@@ -619,233 +619,21 @@ describe('resolveProviderOptionsWithTrace', () => {
         'provider_options:',
         '  kiro:',
         '    mode: default',
-        '    trust_workspace: true',
       ].join('\n'),
       'utf-8',
     );
     process.env.TAKT_PROVIDER_OPTIONS_KIRO_MODE = 'spec';
-    process.env.TAKT_PROVIDER_OPTIONS_KIRO_TRUST_WORKSPACE = 'false';
 
     const resolved = resolveProviderOptionsWithTrace(projectDir);
     const effective = resolveEffectiveProviderOptions(
       resolved.source,
       resolved.originResolver,
       resolved.value,
-      { kiro: { mode: 'default', trustWorkspace: true } },
+      { kiro: { mode: 'default' } },
     );
 
     expect(resolved.originResolver('kiro.mode')).toBe('env');
-    expect(resolved.originResolver('kiro.trustWorkspace')).toBe('env');
     expect(effective?.kiro?.mode).toBe('spec');
-    expect(effective?.kiro?.trustWorkspace).toBe(false);
   });
 
-  // ユーザーの global config による trust_workspace:false は、対象リポジトリの
-  // project config による true で覆せない（deny-wins）。拒否の優先が実効値に
-  // 届くことを global→project の merge 境界で検証する。
-  it('global の kiro.trust_workspace: false は project の true に覆されない', () => {
-    writeFileSync(
-      globalConfigPath,
-      [
-        'language: en',
-        'provider_options:',
-        '  kiro:',
-        '    trust_workspace: false',
-      ].join('\n'),
-      'utf-8',
-    );
-    invalidateGlobalConfigCache();
-
-    const configDir = getProjectConfigDir(projectDir);
-    mkdirSync(configDir, { recursive: true });
-    writeFileSync(
-      join(configDir, 'config.yaml'),
-      ['provider_options:', '  kiro:', '    trust_workspace: true'].join('\n'),
-      'utf-8',
-    );
-
-    const resolved = resolveProviderOptionsWithTrace(projectDir);
-    const effective = resolveEffectiveProviderOptions(
-      resolved.source,
-      resolved.originResolver,
-      resolved.value,
-      { kiro: { trustWorkspace: true } },
-    );
-
-    expect(resolved.value?.kiro?.trustWorkspace).toBe(false);
-    // 拒否側レイヤーが帰属する（true を書いた project ではなく global）。
-    expect(resolved.originResolver('kiro.trustWorkspace')).toBe('global');
-    expect(effective?.kiro?.trustWorkspace).toBe(false);
-  });
-
-  // trust_workspace:true の付与はユーザー管理レイヤー（global config / env /
-  // CLI）から来た場合のみ効く。リポジトリにコミットされる project config の
-  // true は共有ファイルが自分自身にワークスペース信頼を与えられないよう無視
-  // する（false はどのレイヤーでも拒否として効く）。
-  it('project の kiro.trust_workspace: true は付与にならないが global/env の true は付与になる', () => {
-    const configDir = getProjectConfigDir(projectDir);
-    mkdirSync(configDir, { recursive: true });
-    writeFileSync(
-      join(configDir, 'config.yaml'),
-      ['provider_options:', '  kiro:', '    trust_workspace: true'].join('\n'),
-      'utf-8',
-    );
-
-    const projectOnly = resolveProviderOptionsWithTrace(projectDir);
-    expect(resolveEffectiveProviderOptions(
-      projectOnly.source,
-      projectOnly.originResolver,
-      projectOnly.value,
-      { kiro: { trustWorkspace: true } },
-    )?.kiro?.trustWorkspace).toBeUndefined();
-
-    // project 側の true を残したまま global にも true を書く。共有設定の
-    // true が帰属を 'local' に上書きしてユーザーの global 付与を隠しては
-    // いけない（拒否がない限り global/env/CLI の許可は有効）。
-    writeFileSync(
-      globalConfigPath,
-      [
-        'language: en',
-        'provider_options:',
-        '  kiro:',
-        '    trust_workspace: true',
-      ].join('\n'),
-      'utf-8',
-    );
-    invalidateGlobalConfigCache();
-    invalidateAllResolvedConfigCache();
-
-    const globalGranted = resolveProviderOptionsWithTrace(projectDir);
-    expect(globalGranted.originResolver('kiro.trustWorkspace')).toBe('global');
-    expect(resolveEffectiveProviderOptions(
-      globalGranted.source,
-      globalGranted.originResolver,
-      globalGranted.value,
-      undefined,
-    )?.kiro?.trustWorkspace).toBe(true);
-
-    invalidateGlobalConfigCache();
-    invalidateAllResolvedConfigCache();
-    process.env.TAKT_PROVIDER_OPTIONS_KIRO_TRUST_WORKSPACE = 'true';
-    const envGranted = resolveProviderOptionsWithTrace(projectDir);
-    expect(resolveEffectiveProviderOptions(
-      envGranted.source,
-      envGranted.originResolver,
-      envGranted.value,
-      undefined,
-    )?.kiro?.trustWorkspace).toBe(true);
-  });
-
-  // ファイル側の trust_workspace:false と env の true が同一設定ファイルの
-  // 境界（traced config の env 取り込み）で競合した場合でも、拒否優先の
-  // ルールにより false が rawConfig に残る。env 取り込みで file の拒否が
-  // 消えると下流の deny-wins merge が拒否を見られない。
-  it('project の kiro.trust_workspace: false は env の true に覆されない', () => {
-    const configDir = getProjectConfigDir(projectDir);
-    mkdirSync(configDir, { recursive: true });
-    writeFileSync(
-      join(configDir, 'config.yaml'),
-      ['provider_options:', '  kiro:', '    trust_workspace: false'].join('\n'),
-      'utf-8',
-    );
-    process.env.TAKT_PROVIDER_OPTIONS_KIRO_TRUST_WORKSPACE = 'true';
-
-    const resolved = resolveProviderOptionsWithTrace(projectDir);
-    const effective = resolveEffectiveProviderOptions(
-      resolved.source,
-      resolved.originResolver,
-      resolved.value,
-      { kiro: { trustWorkspace: true } },
-    );
-
-    expect(resolved.value?.kiro?.trustWorkspace).toBe(false);
-    expect(resolved.originResolver('kiro.trustWorkspace')).toBe('local');
-    expect(effective?.kiro?.trustWorkspace).toBe(false);
-  });
-
-  it('global の kiro.trust_workspace: false は env の true に覆されない', () => {
-    writeFileSync(
-      globalConfigPath,
-      [
-        'language: en',
-        'provider_options:',
-        '  kiro:',
-        '    trust_workspace: false',
-      ].join('\n'),
-      'utf-8',
-    );
-    invalidateGlobalConfigCache();
-    process.env.TAKT_PROVIDER_OPTIONS_KIRO_TRUST_WORKSPACE = 'true';
-
-    const resolved = resolveProviderOptionsWithTrace(projectDir);
-    const effective = resolveEffectiveProviderOptions(
-      resolved.source,
-      resolved.originResolver,
-      resolved.value,
-      { kiro: { trustWorkspace: true } },
-    );
-
-    expect(resolved.value?.kiro?.trustWorkspace).toBe(false);
-    expect(resolved.originResolver('kiro.trustWorkspace')).toBe('global');
-    expect(effective?.kiro?.trustWorkspace).toBe(false);
-  });
-
-  // global 側に trust_workspace が無く無関係な provider_options だけがある
-  // 場合、祖先の 'global' 帰属が project の true を付与に転用してはいけない。
-  // 付与は「対象キー自体がユーザー管理ソースで true」の場合に限る。
-  it('global が kiro.mode のみで project だけが trust_workspace:true の場合は付与にならない', () => {
-    writeFileSync(
-      globalConfigPath,
-      [
-        'language: en',
-        'provider_options:',
-        '  kiro:',
-        '    mode: spec',
-      ].join('\n'),
-      'utf-8',
-    );
-    invalidateGlobalConfigCache();
-
-    const configDir = getProjectConfigDir(projectDir);
-    mkdirSync(configDir, { recursive: true });
-    writeFileSync(
-      join(configDir, 'config.yaml'),
-      ['provider_options:', '  kiro:', '    trust_workspace: true'].join('\n'),
-      'utf-8',
-    );
-
-    const resolved = resolveProviderOptionsWithTrace(projectDir);
-    const effective = resolveEffectiveProviderOptions(
-      resolved.source,
-      resolved.originResolver,
-      resolved.value,
-      undefined,
-    );
-
-    expect(resolved.value?.kiro?.trustWorkspace).toBe(true);
-    expect(resolved.originResolver('kiro.trustWorkspace')).toBe('local');
-    expect(effective?.kiro?.trustWorkspace).toBeUndefined();
-  });
-
-  // TAKT_PROVIDER_OPTIONS の root JSON にある trust_workspace:false も拒否。
-  // 同じ env 優先度の leaf 変数に true を書くと leaf trace entry が上書きされ、
-  // root JSON の拒否が見えなくなる — env 合成の前に祖先 JSON の拒否を拾う。
-  it('TAKT_PROVIDER_OPTIONS の kiro.trust_workspace: false は leaf env の true に覆されない', () => {
-    process.env.TAKT_PROVIDER_OPTIONS = JSON.stringify({
-      kiro: { trust_workspace: false },
-    });
-    process.env.TAKT_PROVIDER_OPTIONS_KIRO_TRUST_WORKSPACE = 'true';
-
-    const resolved = resolveProviderOptionsWithTrace(projectDir);
-    const effective = resolveEffectiveProviderOptions(
-      resolved.source,
-      resolved.originResolver,
-      resolved.value,
-      undefined,
-    );
-
-    expect(resolved.value?.kiro?.trustWorkspace).toBe(false);
-    expect(resolved.originResolver('kiro.trustWorkspace')).toBe('env');
-    expect(effective?.kiro?.trustWorkspace).toBe(false);
-  });
 });

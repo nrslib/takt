@@ -10,7 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
-- Migrated the Kiro provider to the V3 agent engine (`--agent-engine v3`). Turns emit ACP `stream-json`, tool calls and updates stream as structured events, and sessions resume with `--resume-id` and V3 `sess_` IDs. Saved pre-migration V2 session IDs are not resumed; that turn starts a new session instead. The session ID is taken from the run's own stream-json output; when the output carries no ID the next turn starts a fresh session instead of guessing one from `--list-sessions`. `provider_options.kiro.trust_workspace: true` is honored only from user-managed sources (global `config.yaml`, environment variables, CLI overrides).
+- Migrated the Kiro provider to the V3 agent engine (`--agent-engine v3`), which requires Kiro CLI 3.5.0 or later. Turns emit ACP `stream-json`, tool calls and updates stream as structured events, and sessions resume with `--resume-id` and V3 `sess_` IDs. Saved pre-migration V2 session IDs are not resumed; that turn starts a new session instead. The session ID is taken from the run's own stream-json output. On an initial invocation — when no session ID is passed in — if the output carries no ID the next turn starts a fresh session instead of guessing one from `--list-sessions`; on a resumed invocation, TAKT keeps using the ID passed to the invocation even if the output carries no ID. Non-interactive V3 runs load workspace `.kiro` hooks, agents, and MCP configuration regardless of workspace trust.
 
 ## [0.78.0] - 2026-11-30
 

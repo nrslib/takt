@@ -195,24 +195,6 @@ describe('resolveEffectiveProviderOptions', () => {
     expect(selectEnvironmentProviderOptions(providerOptions, () => 'local', ['pi'])).toBeUndefined();
   });
 
-  // `kiro.trustWorkspace` は deny-wins パス — env/CLI に加えてグローバル設定
-  // ファイルの `true` も runtime 環境へ引き継ぐ（ドキュメント化された付与契約）。
-  // プロジェクト由来の値は引き続き除外する。
-  it.each(['env', 'cli', 'global'] as const)(
-    'selects kiro.trustWorkspace for runtime environments from a %s origin',
-    (origin) => {
-      const providerOptions = asProviderOptions({ kiro: { trustWorkspace: true } });
-      expect(selectEnvironmentProviderOptions(providerOptions, () => origin, ['kiro']))
-        .toEqual({ kiro: { trustWorkspace: true } });
-    },
-  );
-
-  it('excludes a project-origin kiro.trustWorkspace from runtime environments', () => {
-    const providerOptions = asProviderOptions({ kiro: { trustWorkspace: true } });
-    expect(selectEnvironmentProviderOptions(providerOptions, () => 'local', ['kiro']))
-      .toBeUndefined();
-  });
-
   it('preserves Pi systemPromptMode in a team-leader part while removing Claude allowed tools', () => {
     const result = resolveEffectiveTeamLeaderPartProviderOptions(
       'project',
@@ -797,183 +779,7 @@ describe('resolveEffectiveProviderOptions', () => {
     )).toBe('env');
   });
 
-  // trust_workspace はワークスペース定義の hooks/MCP プロセス起動を許可する
-  // 信頼付与なので、どのレイヤーの false も他レイヤーの true を上書きできない
-  // 拒否優先（deny-wins）で解決する。ユーザーの拒否をリポジトリ/ワークフローが
-  // 覆せないことが要件。
-  it('kiro.trustWorkspace はどのレイヤーの false も優先される deny-wins で解決される', () => {
-    expect(resolveEffectiveProviderOptions(
-      'project',
-      undefined,
-      { kiro: { trustWorkspace: true } },
-      { kiro: { trustWorkspace: false } },
-      { kiro: { trustWorkspace: true } },
-    )).toEqual({
-      kiro: { trustWorkspace: false },
-    });
-
-    expect(resolveEffectiveProviderOptions(
-      'project',
-      undefined,
-      { kiro: { trustWorkspace: false } },
-      undefined,
-      { kiro: { trustWorkspace: true } },
-    )).toEqual({
-      kiro: { trustWorkspace: false },
-    });
-
-    expect(resolveEffectiveProviderOptions(
-      'project',
-      undefined,
-      { kiro: { trustWorkspace: true } },
-      { kiro: { trustWorkspace: true } },
-      undefined,
-    )).toBeUndefined();
-  });
-
-  // trust_workspace はワークスペース定義の hooks/MCP の実行を許可する付与なので、
-  // リポジトリにコミットされる設定（project config / step / persona / promotion）
-  // は自分自身に信頼を与えられない。true の付与が効くのはユーザー管理のレイヤー
-  // （global config / env / CLI オーバーライド）だけで、false はどのレイヤーでも
-  // 拒否として効く。
-  it('kiro.trustWorkspace の true が効くのはユーザー管理のレイヤーだけ', () => {
-    // project source の config true は付与にならない（step/persona の true も同様）。
-    expect(resolveEffectiveProviderOptions(
-      'project',
-      undefined,
-      { kiro: { trustWorkspace: true } },
-      { kiro: { trustWorkspace: true } },
-      { kiro: { trustWorkspace: true } },
-    )).toBeUndefined();
-
-    // ただし global config の true も step の false の拒否は覆せない。
-    expect(resolveEffectiveProviderOptions(
-      'global',
-      undefined,
-      { kiro: { trustWorkspace: true } },
-      { kiro: { trustWorkspace: false } },
-      undefined,
-    )).toEqual({
-      kiro: { trustWorkspace: false },
-    });
-    expect(resolveEffectiveProviderOptions(
-      'global',
-      undefined,
-      { kiro: { trustWorkspace: true } },
-      undefined,
-      { kiro: { trustWorkspace: true } },
-    )).toEqual({
-      kiro: { trustWorkspace: true },
-    });
-
-    // env/CLI origin の true もユーザー管理なので付与される。
-    expect(resolveEffectiveProviderOptions(
-      'project',
-      (path: string) => (path === 'kiro.trustWorkspace' ? 'env' : 'local'),
-      { kiro: { trustWorkspace: true } },
-      { kiro: { trustWorkspace: true } },
-      undefined,
-    )).toEqual({
-      kiro: { trustWorkspace: true },
-    });
-  });
-
-  it('mergeProviderOptions でも kiro.trustWorkspace の false は後続レイヤーの true を抑止する', () => {
-    // global config の false が project config の true に覆されない（deny-wins）。
-    expect(mergeProviderOptions(
-      asProviderOptions({ kiro: { trustWorkspace: false } }),
-      asProviderOptions({ kiro: { trustWorkspace: true } }),
-    )).toEqual({ kiro: { trustWorkspace: false } });
-
-    expect(mergeProviderOptions(
-      asProviderOptions({ kiro: { trustWorkspace: true } }),
-      asProviderOptions({ kiro: { trustWorkspace: false } }),
-    )).toEqual({ kiro: { trustWorkspace: false } });
-
-    expect(mergeProviderOptions(
-      asProviderOptions({ kiro: { trustWorkspace: true } }),
-      asProviderOptions({ kiro: { effort: 'low' } }),
-    )).toEqual({ kiro: { trustWorkspace: true, effort: 'low' } });
-  });
-
-  it('env origin の kiro.trustWorkspace は step/persona より優先される', () => {
-    expect(resolveEffectiveProviderOptions(
-      'project',
-      (path: string) => (path === 'kiro.trustWorkspace' ? 'env' : 'local'),
-      { kiro: { trustWorkspace: false } },
-      { kiro: { trustWorkspace: true } },
-      { kiro: { trustWorkspace: true } },
-    )).toEqual({
-      kiro: { trustWorkspace: false },
-    });
-
-    expect(resolveProviderOptionSource(
-      'kiro.trustWorkspace',
-      { kiro: { trustWorkspace: true } },
-      [],
-      { kiro: { trustWorkspace: false } },
-      (path: string) => (path === 'kiro.trustWorkspace' ? 'env' : 'local'),
-      'project',
-    )).toBe('env');
-  });
-
-  // deny-wins で実効値が false になるとき、source は true を設定した
-  // レイヤーではなく拒否したレイヤーを指す。config/step/persona のどの
-  // レイヤーが拒否しても、そのレイヤーが source として報告される。
-  it('kiro.trustWorkspace の source は deny-wins で拒否したレイヤーを示す', () => {
-    expect(resolveProviderOptionSource(
-      'kiro.trustWorkspace',
-      { kiro: { trustWorkspace: true } },
-      [],
-      { kiro: { trustWorkspace: false } },
-      (path: string) => (path === 'kiro.trustWorkspace' ? 'local' : 'default'),
-      'project',
-    )).toBe('project');
-
-    expect(resolveProviderOptionSource(
-      'kiro.trustWorkspace',
-      { kiro: { trustWorkspace: false } },
-      [],
-      { kiro: { trustWorkspace: true } },
-      (path: string) => (path === 'kiro.trustWorkspace' ? 'local' : 'default'),
-      'project',
-    )).toBe('step');
-
-    expect(resolveProviderOptionSource(
-      'kiro.trustWorkspace',
-      { kiro: { trustWorkspace: true } },
-      [{ source: 'persona_providers', options: { kiro: { trustWorkspace: false } } }],
-      { kiro: { trustWorkspace: true } },
-      (path: string) => (path === 'kiro.trustWorkspace' ? 'local' : 'default'),
-      'project',
-    )).toBe('persona_providers');
-  });
-
-  // promotion でも deny-wins は成立する。env/cli 由来の基準値保護フィルタが
-  // ラダー側の false を捨てると拒否が実行用オプションへ届かないため、
-  // 拒否値はフィルタを通過させる。基準側の false は source も保持する。
-  it('promotion の kiro.trustWorkspace でも拒否値はフィルタを通過し source は拒否側を指す', () => {
-    const promotedRefusal = resolvePromotionProviderOptions(
-      {
-        providerOptions: { kiro: { trustWorkspace: true } },
-        providerOptionsSources: { 'kiro.trustWorkspace': 'env' },
-      },
-      { kiro: { trustWorkspace: false } },
-    );
-    expect(promotedRefusal.providerOptions?.kiro?.trustWorkspace).toBe(false);
-    expect(promotedRefusal.providerOptionsSources?.['kiro.trustWorkspace']).toBe('promotion');
-
-    const retainedRefusal = resolvePromotionProviderOptions(
-      {
-        providerOptions: { kiro: { trustWorkspace: false } },
-        providerOptionsSources: { 'kiro.trustWorkspace': 'global' },
-      },
-      { kiro: { trustWorkspace: true } },
-    );
-    expect(retainedRefusal.providerOptions?.kiro?.trustWorkspace).toBe(false);
-    expect(retainedRefusal.providerOptionsSources?.['kiro.trustWorkspace']).toBe('global');
-
-    // 拒否値以外は従来どおり env/cli 由来の基準値を promotion が上書きしない。
+  it('promotion は env/cli 由来の kiro.effort を上書きしない', () => {
     const filteredGrant = resolvePromotionProviderOptions(
       {
         providerOptions: { kiro: { effort: 'low' } },
@@ -983,25 +789,6 @@ describe('resolveEffectiveProviderOptions', () => {
     );
     expect(filteredGrant.providerOptions?.kiro?.effort).toBe('low');
     expect(filteredGrant.providerOptionsSources?.['kiro.effort']).toBe('env');
-  });
-
-  // promotion はワークフロー定義由来のレイヤーなので trust_workspace の true
-  // 付与はできない（ワークフローファイルが自分自身に信頼を与えられないよう）。
-  // false の拒否だけが promotion を通過する。
-  it('promotion の kiro.trustWorkspace: true はフィルタで落ちる', () => {
-    const granted = resolvePromotionProviderOptions(
-      { providerOptions: undefined, providerOptionsSources: {} },
-      { kiro: { trustWorkspace: true } },
-    );
-    expect(granted.providerOptions?.kiro?.trustWorkspace).toBeUndefined();
-    expect(granted.providerOptionsSources?.['kiro.trustWorkspace']).toBeUndefined();
-
-    const refused = resolvePromotionProviderOptions(
-      { providerOptions: undefined, providerOptionsSources: {} },
-      { kiro: { trustWorkspace: false } },
-    );
-    expect(refused.providerOptions?.kiro?.trustWorkspace).toBe(false);
-    expect(refused.providerOptionsSources?.['kiro.trustWorkspace']).toBe('promotion');
   });
 
   it('kiro.effort のみ指定でも結果は undefined にならない', () => {
@@ -1622,7 +1409,6 @@ describe('providerOptionsContract', () => {
       'provider_options.kiro.agent',
       'provider_options.kiro.effort',
       'provider_options.kiro.mode',
-      'provider_options.kiro.trust_workspace',
       'provider_options.kiro.guards.call_timeout_ms',
       'provider_options.cursor.guards.call_timeout_ms',
       'provider_options.deepseek_harness.base_url',
@@ -1668,7 +1454,6 @@ describe('providerOptionsContract', () => {
     expect(PROVIDER_OPTIONS_TRACE_PATHS).toContain('provider_options.kiro.agent');
     expect(PROVIDER_OPTIONS_TRACE_PATHS).toContain('provider_options.kiro.effort');
     expect(PROVIDER_OPTIONS_TRACE_PATHS).toContain('provider_options.kiro.mode');
-    expect(PROVIDER_OPTIONS_TRACE_PATHS).toContain('provider_options.kiro.trust_workspace');
     expect(PROVIDER_OPTIONS_TRACE_PATHS).toContain('provider_options.kiro.guards.call_timeout_ms');
     expect(PROVIDER_OPTIONS_TRACE_PATHS).toContain('provider_options.cursor.guards.call_timeout_ms');
     expect(PROVIDER_OPTIONS_TRACE_PATHS).toContain('provider_options.deepseek_harness');

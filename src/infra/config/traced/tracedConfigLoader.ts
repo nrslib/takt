@@ -11,10 +11,7 @@ import { loadTraceEntriesViaRuntime } from './tracedConfigRuntimeBridge.js';
 import {
   assertNoRemovedProviderOptionConfigurationValues,
   assertNoRemovedProviderOptionEnvironmentVariables,
-  PROVIDER_OPTIONS_DENY_WINS_ENV_PATHS,
 } from '../providerOptionsContract.js';
-
-const DENY_WINS_ENV_PATHS: ReadonlySet<string> = new Set(PROVIDER_OPTIONS_DENY_WINS_ENV_PATHS);
 
 type TraceEntry = {
   traced: TracedValue<unknown>;
@@ -129,33 +126,6 @@ function getBlockingAncestorTraceEntry(
   return undefined;
 }
 
-/**
- * A `false` refusal inside an env/CLI JSON ancestor — e.g.
- * TAKT_PROVIDER_OPTIONS={"kiro":{"trust_workspace":false}} — cannot be seen
- * in the leaf trace entry once a same-precedence leaf env `true` overwrites
- * it, so the denial must be recovered from the ancestor's value.
- */
-function hasEnvJsonRefusalAtPath(
-  traceEntries: ReadonlyMap<string, TracedValue<unknown>>,
-  path: string,
-): boolean {
-  const segments = path.split('.');
-  for (let index = 1; index < segments.length; index += 1) {
-    const traced = traceEntries.get(segments.slice(0, index).join('.'));
-    if (
-      traced === undefined
-      || (traced.origin !== 'env' && traced.origin !== 'cli')
-      || !isRecord(traced.value)
-    ) {
-      continue;
-    }
-    if (getNestedConfigValue(traced.value, segments.slice(index).join('.')) === false) {
-      return true;
-    }
-  }
-  return false;
-}
-
 function buildRawConfig(
   schemaKeys: readonly string[],
   traceEntries: ReadonlyMap<string, TracedValue<unknown>>,
@@ -175,15 +145,7 @@ function buildRawConfig(
     if (getBlockingAncestorTraceEntry(traceEntries, key)) {
       continue;
     }
-    // Clone object values: traced.value is shared with the trace entry, and a
-    // deeper key's write must not mutate the record origins are read from.
-    setNestedConfigValue(
-      rawConfig,
-      key,
-      typeof traced.value === 'object' && traced.value !== null
-        ? structuredClone(traced.value)
-        : traced.value,
-    );
+    setNestedConfigValue(rawConfig, key, traced.value);
   }
 
   for (const path of filePreferredEnvPaths) {
@@ -193,22 +155,6 @@ function buildRawConfig(
     const parsedValue = getNestedConfigValue(parsedConfig, path);
     if (parsedValue !== undefined) {
       setNestedConfigValue(rawConfig, path, parsedValue);
-    }
-  }
-
-  for (const path of DENY_WINS_ENV_PATHS) {
-    if (!schemaKeys.includes(path)) {
-      continue;
-    }
-    // A `false` is a refusal wherever it is declared — the file or an
-    // env/cli JSON ancestor such as TAKT_PROVIDER_OPTIONS. A leaf env `true`
-    // must not overwrite it here, or the deny-wins merge downstream would
-    // never see the refusal.
-    if (
-      getNestedConfigValue(parsedConfig, path) === false
-      || hasEnvJsonRefusalAtPath(traceEntries, path)
-    ) {
-      setNestedConfigValue(rawConfig, path, false);
     }
   }
 
@@ -253,12 +199,6 @@ export function loadConfigTrace(options: LoadConfigTraceOptions): {
       if (
         filePreferredEnvPaths.has(path)
         && getNestedConfigValue(parsedConfig, path) !== undefined
-      ) {
-        return options.fileOrigin;
-      }
-      if (
-        DENY_WINS_ENV_PATHS.has(path)
-        && getNestedConfigValue(parsedConfig, path) === false
       ) {
         return options.fileOrigin;
       }

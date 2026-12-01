@@ -87,17 +87,8 @@ function buildArgs(options: KiroCallOptions): string[] {
     '--no-interactive',
     '--agent-engine',
     'v3',
-    // V3 only, per-launch and not persisted. Sent only when
-    // provider_options.kiro.trust_workspace is explicitly true: the flag
-    // trusts workspace-defined hooks/MCP servers, which start external
-    // processes outside the tool sandbox, so granting it requires an explicit
-    // opt-in — never a default. Without the flag, Kiro's own persisted
-    // workspace trust (approved interactively, stored outside the checkout)
-    // still governs whether .kiro hooks/agents/MCP load. Never sent under
-    // readonly either way.
-    ...(options.permissionMode !== 'readonly' && options.trustWorkspace === true
-      ? ['--trust-workspace']
-      : []),
+    // Non-interactive V3 loads workspace `.kiro` hooks/agents/MCP regardless
+    // of workspace trust, so TAKT does not pass `--trust-workspace`.
     '--output-format',
     'stream-json',
     ...buildTrustArgs(options),

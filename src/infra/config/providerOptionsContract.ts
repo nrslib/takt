@@ -127,7 +127,6 @@ const PROVIDER_OPTIONS_ENV_SPEC_ENTRIES = [
   { path: 'provider_options.kiro.agent', type: 'string' },
   { path: 'provider_options.kiro.effort', type: 'string' },
   { path: 'provider_options.kiro.mode', type: 'string' },
-  { path: 'provider_options.kiro.trust_workspace', type: 'boolean' },
   { path: 'provider_options.kiro.guards.call_timeout_ms', type: 'number' },
   { path: 'provider_options.cursor.guards.call_timeout_ms', type: 'number' },
   { path: 'provider_options.devin.guards.call_timeout_ms', type: 'number' },
@@ -206,7 +205,6 @@ const PROVIDER_OPTIONS_TRACE_PATH_ENTRIES = [
   'provider_options.kiro.agent',
   'provider_options.kiro.effort',
   'provider_options.kiro.mode',
-  'provider_options.kiro.trust_workspace',
   'provider_options.kiro.guards',
   'provider_options.kiro.guards.call_timeout_ms',
   'provider_options.cursor',
@@ -240,13 +238,6 @@ const PROVIDER_OPTIONS_FILE_PREFERRED_ENV_PATH_ENTRIES = [
   'provider_options.claude.base_url',
   'provider_options.deepseek_harness.base_url',
   'provider_options.deepseek_harness.plugins',
-] as const;
-
-// Boolean options where `false` is a refusal, not a preference: when the file
-// and the dedicated env variable disagree, `false` must survive into rawConfig
-// so the cross-layer deny-wins merge can see it.
-const PROVIDER_OPTIONS_DENY_WINS_ENV_PATH_ENTRIES = [
-  'provider_options.kiro.trust_workspace',
 ] as const;
 
 const PROVIDER_OPTIONS_INTERNAL_PATH_ENTRIES = [
@@ -289,7 +280,6 @@ const PROVIDER_OPTIONS_INTERNAL_PATH_ENTRIES = [
   'kiro.agent',
   'kiro.effort',
   'kiro.mode',
-  'kiro.trustWorkspace',
   'kiro.guards.callTimeoutMs',
   'cursor.guards.callTimeoutMs',
   'devin.guards.callTimeoutMs',
@@ -317,8 +307,6 @@ export const PROVIDER_OPTIONS_ENV_SPECS: readonly EnvSpec[] = PROVIDER_OPTIONS_E
 export const PROVIDER_OPTIONS_TRACE_PATHS: readonly ProviderOptionsTracePath[] = PROVIDER_OPTIONS_TRACE_PATH_ENTRIES;
 export const PROVIDER_OPTIONS_FILE_PREFERRED_ENV_PATHS: readonly ProviderOptionsTracePath[] =
   PROVIDER_OPTIONS_FILE_PREFERRED_ENV_PATH_ENTRIES;
-export const PROVIDER_OPTIONS_DENY_WINS_ENV_PATHS: readonly ProviderOptionsTracePath[] =
-  PROVIDER_OPTIONS_DENY_WINS_ENV_PATH_ENTRIES;
 export const PROVIDER_OPTIONS_TRACKED_KEYS = [
   'provider_options',
   'provider_options.codex',

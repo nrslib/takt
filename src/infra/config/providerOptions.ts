@@ -93,7 +93,6 @@ type RawProviderOptions = {
     agent?: string;
     effort?: KiroEffort;
     mode?: KiroMode;
-    trust_workspace?: boolean;
     guards?: RawProviderGuardOptions;
   };
   cursor?: {
@@ -457,12 +456,11 @@ export function normalizeProviderOptions(
         : {}),
     };
   }
-  if (options.kiro?.agent !== undefined || options.kiro?.effort !== undefined || options.kiro?.mode !== undefined || options.kiro?.trust_workspace !== undefined || options.kiro?.guards !== undefined) {
+  if (options.kiro?.agent !== undefined || options.kiro?.effort !== undefined || options.kiro?.mode !== undefined || options.kiro?.guards !== undefined) {
     result.kiro = {
       ...(options.kiro.agent !== undefined ? { agent: options.kiro.agent } : {}),
       ...(options.kiro.effort !== undefined ? { effort: options.kiro.effort } : {}),
       ...(options.kiro.mode !== undefined ? { mode: options.kiro.mode } : {}),
-      ...(options.kiro.trust_workspace !== undefined ? { trustWorkspace: options.kiro.trust_workspace } : {}),
       ...(options.kiro.guards?.call_timeout_ms !== undefined
         ? { guards: { callTimeoutMs: options.kiro.guards.call_timeout_ms } }
         : {}),
@@ -723,15 +721,6 @@ export function mergeProviderOptions(
         ...(layer.kiro.mode !== undefined
           ? { mode: layer.kiro.mode }
           : {}),
-        // trust_workspace is deny-wins: an explicit false in any layer keeps
-        // the flag off — a repo/workflow `true` cannot undo a user's refusal.
-        ...(layer.kiro.trustWorkspace !== undefined
-          ? {
-              trustWorkspace: result.kiro?.trustWorkspace === false
-                ? false
-                : layer.kiro.trustWorkspace,
-            }
-          : {}),
         ...(layer.kiro.guards !== undefined
           ? { guards: { ...result.kiro?.guards, ...layer.kiro.guards } }
           : {}),
@@ -850,15 +839,7 @@ export function selectEnvironmentProviderOptions(
     }
 
     const origin = resolveProviderOptionOrigin(originResolver, path, 'default');
-    // Other roots stay env/CLI-only so runtime profiles cannot inherit
-    // project/global provider options — but a deny-wins grant path keeps
-    // every user-managed origin (env/CLI and the global config file's `true`
-    // leaf), matching the documented grant contract. A project-origin value
-    // is still excluded.
-    const eligible = isDenyWinsProviderOptionPath(path)
-      ? isDenyWinsGrantOrigin(origin)
-      : origin === 'env' || origin === 'cli';
-    if (!eligible) {
+    if (origin !== 'env' && origin !== 'cli') {
       continue;
     }
 
@@ -1029,27 +1010,16 @@ export function resolveEffectiveProviderOptions(
 ): StepProviderOptions | undefined {
   if (!resolvedConfigOptions) {
     const merged = mergeProviderOptions(personaOptions, stepOptions);
-    // Without a config layer there is no user-managed origin to grant
-    // `trust_workspace` — workflow layers can refuse it but never grant it.
-    const effective = merged?.kiro?.trustWorkspace === true
-      ? stripKiroTrustGrant(merged)
-      : merged;
     if (resolvedProvider === 'codex') {
-      assertCodexPermissionControlOptions(effective?.codex);
+      assertCodexPermissionControlOptions(merged?.codex);
     }
-    return effective;
+    return merged;
   }
   if (!personaOptions && !stepOptions) {
-    const effective = resolvedConfigOptions.kiro?.trustWorkspace === true
-      && !isDenyWinsGrantOrigin(
-        resolveProviderOptionOrigin(originResolver, 'kiro.trustWorkspace', source),
-      )
-      ? stripKiroTrustGrant(resolvedConfigOptions)
-      : resolvedConfigOptions;
     if (resolvedProvider === 'codex') {
-      assertCodexPermissionControlOptions(effective?.codex);
+      assertCodexPermissionControlOptions(resolvedConfigOptions.codex);
     }
-    return effective;
+    return resolvedConfigOptions;
   }
 
   const claudeSandbox = {
@@ -1279,20 +1249,6 @@ export function resolveEffectiveProviderOptions(
     stepOptions?.kiro?.mode,
     resolveProviderOptionOrigin(originResolver, 'kiro.mode', source),
   );
-  // Deny-wins: an explicit false in any layer vetoes the flag. A `true`
-  // grants it only when the config leaf itself comes from a user-managed
-  // origin (env/CLI or the user's global config) — the flag runs
-  // repo-controlled workspace hooks/MCP processes, so a checked-in
-  // project/workflow value must not be able to grant it.
-  const kiroTrustWorkspace = resolvedConfigOptions.kiro?.trustWorkspace === false
-    || personaOptions?.kiro?.trustWorkspace === false
-    || stepOptions?.kiro?.trustWorkspace === false
-    ? false
-    : isDenyWinsGrantOrigin(
-          resolveProviderOptionOrigin(originResolver, 'kiro.trustWorkspace', source),
-        ) && resolvedConfigOptions.kiro?.trustWorkspace === true
-      ? true
-      : undefined;
   const deepseekHarnessBaseUrl = selectProviderValueByScope(
     resolvedConfigOptions.deepseekHarness?.baseUrl,
     personaOptions?.deepseekHarness?.baseUrl,
@@ -1554,13 +1510,12 @@ export function resolveEffectiveProviderOptions(
           },
         }
       : {}),
-    ...(kiroAgent !== undefined || kiroEffort !== undefined || kiroMode !== undefined || kiroTrustWorkspace !== undefined || kiroCallTimeoutMs !== undefined
+    ...(kiroAgent !== undefined || kiroEffort !== undefined || kiroMode !== undefined || kiroCallTimeoutMs !== undefined
       ? {
           kiro: {
             ...(kiroAgent !== undefined ? { agent: kiroAgent } : {}),
             ...(kiroEffort !== undefined ? { effort: kiroEffort } : {}),
             ...(kiroMode !== undefined ? { mode: kiroMode } : {}),
-            ...(kiroTrustWorkspace !== undefined ? { trustWorkspace: kiroTrustWorkspace } : {}),
             ...(kiroCallTimeoutMs !== undefined
               ? { guards: { callTimeoutMs: kiroCallTimeoutMs } }
               : {}),
@@ -1825,7 +1780,6 @@ export const PROVIDER_OPTION_PATHS = [
   'kiro.agent',
   'kiro.effort',
   'kiro.mode',
-  'kiro.trustWorkspace',
   'kiro.guards.callTimeoutMs',
   'cursor.guards.callTimeoutMs',
   'devin.guards.callTimeoutMs',
@@ -1859,42 +1813,8 @@ const FILE_PREFERRED_PROVIDER_OPTION_PATHS: ReadonlySet<string> = new Set([
   'deepseekHarness.baseUrl',
 ]);
 
-const DENY_WINS_PROVIDER_OPTION_PATHS: ReadonlySet<string> = new Set([
-  'kiro.trustWorkspace',
-]);
-
-/**
- * Origins that may grant a deny-wins option's `true`. Granting
- * `kiro.trustWorkspace` runs repo-controlled workspace hooks/MCP processes, so
- * only user-managed configuration — env/CLI overrides or the user's global
- * config — can supply a grant; a `true` from project config or any workflow
- * layer (step, persona, routing, promotion) is repo-controlled and ignored.
- * `false` is honored from every layer (deny-wins).
- */
-export function isDenyWinsGrantOrigin(origin: ProviderOptionsTraceOrigin): boolean {
-  return origin === 'env' || origin === 'cli' || origin === 'global';
-}
-
-/** Remove a non-grantable `kiro.trustWorkspace: true`, dropping empty shells. */
-export function stripKiroTrustGrant(options: StepProviderOptions): StepProviderOptions | undefined {
-  const result: StepProviderOptions = { ...options };
-  const restKiro = { ...options.kiro };
-  delete restKiro.trustWorkspace;
-  if (Object.keys(restKiro).length > 0) {
-    result.kiro = restKiro;
-  } else {
-    delete result.kiro;
-  }
-  return Object.keys(result).length > 0 ? result : undefined;
-}
-
 export function isFilePreferredProviderOptionPath(path: string): boolean {
   return FILE_PREFERRED_PROVIDER_OPTION_PATHS.has(path);
-}
-
-/** Options where `false` in any layer vetoes `true` — a refusal must never be dropped. */
-export function isDenyWinsProviderOptionPath(path: string): boolean {
-  return DENY_WINS_PROVIDER_OPTION_PATHS.has(path);
 }
 
 function getValueAtPath(
@@ -1934,23 +1854,6 @@ export function resolveProviderOptionSource(
   const configValue = getValueAtPath(configOptions, path);
   const stepValue = getValueAtPath(stepOptions, path);
   const origin = resolveProviderOptionOrigin(originResolver, path, configSource);
-
-  if (path === 'kiro.trustWorkspace') {
-    // trustWorkspace resolves deny-wins: when `false` is the effective value,
-    // attribute the layer that refused rather than a layer that granted `true`.
-    if (stepValue === false) return 'step';
-    for (const layer of [...layers].reverse()) {
-      if (getValueAtPath(layer.options, path) === false) {
-        return layer.source;
-      }
-    }
-    if (configValue === false) return originToResolutionSource(origin);
-    // A `true` takes effect (and is attributable) only when the config leaf
-    // comes from a user-managed origin — project/workflow layers cannot grant.
-    return configValue === true && isDenyWinsGrantOrigin(origin)
-      ? originToResolutionSource(origin)
-      : undefined;
-  }
 
   if (
     path !== 'claude.baseUrl'

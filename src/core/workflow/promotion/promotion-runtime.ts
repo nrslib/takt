@@ -10,7 +10,6 @@ import { isDelegatedWorkflowStep } from '../step-kind.js';
 import { applyProviderModelOverride, assertTagMatchesAgree, tagRoutingEntryIdentity } from '../provider-resolution.js';
 import { countMatchedLadderStages } from './PromotionEvaluator.js';
 import {
-  isDenyWinsProviderOptionPath,
   isFilePreferredProviderOptionPath,
   mergeProviderOptions,
   PROVIDER_OPTION_PATHS,
@@ -85,14 +84,7 @@ function filterPromotionProviderOptions(
       continue;
     }
     const baseSource = baseSources?.[path];
-    if (isDenyWinsProviderOptionPath(path)) {
-      // Deny-wins paths pass refusals through (even over env/CLI bases) but a
-      // promotion can never *grant* — a `true` grant comes only from
-      // user-managed config origins (env/CLI or the user's global config).
-      if (value !== false) {
-        continue;
-      }
-    } else if (
+    if (
       !isFilePreferredProviderOptionPath(path)
       && (baseSource === 'env' || baseSource === 'cli')
     ) {
@@ -118,11 +110,9 @@ function resolvePromotionProviderOptionsSources(
     ...baseSources,
   };
   for (const path of PROVIDER_OPTION_PATHS) {
-    const value = getProviderOptionValue(promotionOptions, path);
-    if (value === undefined) {
-      continue;
+    if (getProviderOptionValue(promotionOptions, path) !== undefined) {
+      sources[path] = 'promotion';
     }
-    sources[path] = 'promotion';
   }
   return Object.keys(sources).length > 0 ? sources : undefined;
 }

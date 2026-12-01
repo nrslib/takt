@@ -504,25 +504,6 @@ describe('denormalizeProviderOptions', () => {
     })).toThrow();
   });
 
-  it.each([true, false])('should round-trip kiro trust_workspace through the schema and normalizers: %s', (trustWorkspace) => {
-    const rawProviderOptions = {
-      kiro: {
-        trust_workspace: trustWorkspace,
-      },
-    };
-
-    const parsedProviderOptions = StepProviderOptionsObjectSchema.parse(rawProviderOptions);
-    const normalizedProviderOptions = normalizeProviderOptions(parsedProviderOptions);
-    const denormalizedProviderOptions = denormalizeProviderOptions(normalizedProviderOptions);
-
-    expect(normalizedProviderOptions).toEqual({
-      kiro: {
-        trustWorkspace,
-      },
-    });
-    expect(denormalizedProviderOptions).toEqual(rawProviderOptions);
-  });
-
   it('should round-trip kiro agent through normalize and denormalize', () => {
     const rawProviderOptions = {
       kiro: {
