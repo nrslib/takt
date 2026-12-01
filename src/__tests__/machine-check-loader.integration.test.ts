@@ -647,8 +647,8 @@ workflow_overrides:
     const root = createProject();
     const ids = ['global', 'global-step', 'project', 'project-step', 'fragment', 'workflow']
       .map((id) => `custom/${id}`);
-    for (const [index, id] of ids.entries()) {
-      writeDefinition(root, id, index === 3 ? 'advisory' : 'required');
+    for (const id of ids) {
+      writeDefinition(root, id);
     }
     globalState.config = {
       workflowMachineChecks: { customScripts: true },
@@ -691,7 +691,43 @@ steps:
     expect(config.steps[0]?.machineChecks?.[1]?.maxAttempts).toBe(1);
   });
 
-  it('uses machine_checks_edit_only independently and rejects fragment duplicates after expansion', () => {
+  it('applies common edit-only checks only to edit steps and keeps step-specific checks on non-edit steps', () => {
+    const root = createProject();
+    writeDefinition(root, 'custom/shared');
+    writeDefinition(root, 'custom/review');
+    writeFileSync(join(root, '.takt', 'config.yaml'), `
+workflow_machine_checks: {custom_scripts: true}
+workflow_overrides:
+  machine_checks: [{uses: custom/shared}]
+  machine_checks_edit_only: true
+  steps:
+    review:
+      machine_checks: [{uses: custom/review}]
+`);
+    const path = join(root, '.takt', 'workflows', 'machine.yaml');
+    writeFileSync(path, `
+name: edit-only-checks
+initial_step: edit
+steps:
+  - name: edit
+    edit: true
+    instruction: Edit the source
+    rules: [{condition: when(true), next: review}]
+  - name: review
+    edit: false
+    instruction: Review the source
+    rules: [{condition: when(true), next: COMPLETE}]
+`);
+
+    const config = loadWorkflowFromFile(path, root);
+
+    expect(config.steps.map((step) => [step.name, step.machineChecks?.map((check) => check.uses)])).toEqual([
+      ['edit', ['custom/shared']],
+      ['review', ['custom/review']],
+    ]);
+  });
+
+  it('rejects fragment duplicates after expansion with machine_checks_edit_only enabled', () => {
     const root = createProject();
     writeDefinition(root, 'custom/shared');
     globalState.config = {

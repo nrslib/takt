@@ -20,9 +20,13 @@ export interface MachineCheckAttemptAllocation {
   readonly entrySequence: number;
 }
 
+function entryCheckKey(entry: MachineCheckEntry, uses: string): string {
+  return `${entry.entrySequence}\0${entry.stepIdentity}\0${uses}`;
+}
+
 export class MachineCheckAttemptTracker {
   private entrySequence = 0;
-  private readonly attempts = new Map<string, number>();
+  private readonly attemptCounts = new Map<string, { attempts: number; failures: number }>();
   private readonly artifactSequences = new Map<string, number>();
   private readonly parallelEntries = new Map<string, MachineCheckEntry>();
   private readonly parallelParentSequences = new Map<number, number>();
@@ -59,11 +63,20 @@ export class MachineCheckAttemptTracker {
       this.startedEntrySequences.add(entrySequence);
       entrySequence = this.parallelParentSequences.get(entrySequence);
     }
-    const key = `${entry.entrySequence}\0${entry.stepIdentity}\0${uses}`;
-    const attempt = (this.attempts.get(key) ?? 0) + 1;
+    const key = entryCheckKey(entry, uses);
+    const counts = this.attemptCounts.get(key) ?? { attempts: 0, failures: 0 };
+    counts.attempts++;
+    this.attemptCounts.set(key, counts);
     const artifactSequence = this.nextArtifactSequence(entry, uses);
-    this.attempts.set(key, attempt);
-    return { attempt, artifactSequence, entrySequence: entry.entrySequence };
+    return { attempt: counts.attempts, artifactSequence, entrySequence: entry.entrySequence };
+  }
+
+  recordFailure(entry: MachineCheckEntry, uses: string): number {
+    const counts = this.attemptCounts.get(entryCheckKey(entry, uses));
+    if (counts === undefined) {
+      throw new Error('Machine check failure requires an allocated attempt');
+    }
+    return ++counts.failures;
   }
 
   nextArtifactSequence(entry: MachineCheckEntry, uses: string): number {

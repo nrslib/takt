@@ -554,12 +554,18 @@ export class ParallelRunner {
       this.resolveAbortSignal()?.throwIfAborted();
       machineCheckAbortController?.signal.throwIfAborted();
     };
-    const resolveSubStepAbortSignal = (): AbortSignal | undefined => {
-      const workflowAbortSignal = this.resolveAbortSignal();
-      if (machineCheckAbortController === undefined) return workflowAbortSignal;
-      return workflowAbortSignal === undefined
+    // The active deadline can hide the workflow signal once a sub-step enters its scope.
+    const workflowAbortSignal = this.resolveAbortSignal();
+    const resolveSubStepAbortSignal = (agentAbortSignal?: AbortSignal): AbortSignal | undefined => {
+      if (machineCheckAbortController === undefined) return agentAbortSignal;
+      const signals = [...new Set([
+        workflowAbortSignal,
+        agentAbortSignal,
+        machineCheckAbortController.signal,
+      ])].filter((signal) => signal !== undefined);
+      return signals.length === 1
         ? machineCheckAbortController.signal
-        : AbortSignal.any([workflowAbortSignal, machineCheckAbortController.signal]);
+        : AbortSignal.any(signals);
     };
     throwIfAbortRequested();
     log.debug('Running parallel step', {
@@ -760,7 +766,6 @@ export class ParallelRunner {
           const result = await runWithSubStepDeadline(
             subStep,
             async () => {
-          const abortSignal = resolveSubStepAbortSignal();
           if (isWorkflowCallStep(subStep)) {
             if (workflowCallResumeStack === undefined) {
               throw new Error(
@@ -784,7 +789,7 @@ export class ParallelRunner {
               startedAt,
               workflowCallResumeStack,
               scopedWorkflowCallLiveIntervention,
-              abortSignal,
+              resolveSubStepAbortSignal(),
             );
           }
           if (!isAgentParallelSubStep(subStep)) {
@@ -862,8 +867,10 @@ export class ParallelRunner {
             maxSteps,
           },
         };
+        const phase1Options = this.deps.optionsBuilder.buildAgentOptions(executableSubStep, subExecutionRuntime);
+        const abortSignal = resolveSubStepAbortSignal(phase1Options.abortSignal);
         const baseOptions: RunAgentOptions = {
-          ...this.deps.optionsBuilder.buildAgentOptions(executableSubStep, subExecutionRuntime),
+          ...phase1Options,
           abortSignal,
           progressNotes: this.deps.optionsBuilder.buildProgressNotesRequest(executableSubStep, subInstruction.reviewScope),
         };

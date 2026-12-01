@@ -88,6 +88,9 @@ async function executeMachineCheck(
       };
     }
     if (check.definition.executor.type === 'command') {
+      if (sanitizeSensitiveText(repositoryRoot) !== repositoryRoot) {
+        throw new Error('Machine check cannot execute because the repository root would be redacted in its input');
+      }
       if (changedFiles.some((path) => sanitizeSensitiveText(path) !== path)) {
         throw new Error('Machine check cannot execute because a changed file path would be redacted in its input');
       }
@@ -209,7 +212,9 @@ export async function runMachineChecks(options: RunMachineChecksOptions): Promis
       execution = unavailableScopeResult(error instanceof Error ? error.message : String(error), options.projectRoot);
     }
     options.signal?.throwIfAborted();
-    const exhausted = check.enforcement === 'required' && execution.status === 'FAIL' && attempt >= check.maxAttempts;
+    const exhausted = check.enforcement === 'required'
+      && execution.status === 'FAIL'
+      && options.attempts.recordFailure(options.entry, check.uses) >= check.maxAttempts;
     let evidence = sanitizeMachineCheckEvidence({
       uses: check.uses,
       stepName: options.entry.stepName,

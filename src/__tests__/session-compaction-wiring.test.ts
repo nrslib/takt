@@ -597,9 +597,9 @@ describe('session compaction Phase 1 wiring', () => {
     }
 
     expect(compactSessionMock).toHaveBeenCalledOnce();
-    expect(compactSessionMock).toHaveBeenCalledWith(expect.objectContaining({
-      sessionId: 'session-1', abortSignal: abortController.signal,
-    }));
+    const [compactionOptions] = compactSessionMock.mock.calls[0]!;
+    expect(compactionOptions.sessionId).toBe('session-1');
+    expect(compactionOptions.abortSignal).toBe(abortController.signal);
     expect(executeAgent).not.toHaveBeenCalled();
     expect(compactionWarnMock).not.toHaveBeenCalled();
     expect(updatePersonaSession).not.toHaveBeenCalled();

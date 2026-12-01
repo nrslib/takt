@@ -183,28 +183,34 @@ describe('machine check evidence persistence', () => {
     });
   });
 
-  it('restores the summary and artifact sequence without overwriting an earlier run attempt', () => {
+  it('restores sequences when the latest allocation is newer than the summary', () => {
     const projectRoot = project();
     const runRoot = join(projectRoot, '.takt', 'runs', 'run');
     const history: MachineCheckEvidence[] = [];
     const tracker = new MachineCheckAttemptTracker();
     const first = tracker.nextAttempt(tracker.beginStep('edit', 'resume/edit'), 'custom/check');
     writeAttempt({ projectRoot, runRoot, stepName: 'edit', artifactSequence: first.artifactSequence, status: 'FAIL', history });
-
-    const restored = readMachineCheckEvidenceHistory({ runRoot, projectRoot });
-    const resumedTracker = new MachineCheckAttemptTracker();
-    resumedTracker.restoreArtifactSequences(restored, readMachineCheckAttemptAllocations(runRoot));
-    const second = resumedTracker.nextAttempt(resumedTracker.beginStep('edit', 'resume/edit'), 'custom/check');
-    writeAttempt({
-      projectRoot, runRoot, stepName: 'edit', artifactSequence: second.artifactSequence,
-      status: 'PASS', entrySequence: second.entrySequence, history: restored,
+    reserveMachineCheckAttempt({
+      projectRoot, runRoot, stepName: 'edit', uses: 'custom/check', entrySequence: 2, artifactSequence: 2,
     });
 
-    expect(second).toEqual({ attempt: 1, artifactSequence: 2, entrySequence: 2 });
+    const restored = readMachineCheckEvidenceHistory({ runRoot, projectRoot });
+    const allocations = readMachineCheckAttemptAllocations(runRoot);
+    expect(restored).toEqual([expect.objectContaining({ entrySequence: 1, artifactSequence: 1 })]);
+    expect(allocations).toContainEqual({ stepName: 'edit', uses: 'custom/check', entrySequence: 2, artifactSequence: 2 });
+    const resumedTracker = new MachineCheckAttemptTracker();
+    resumedTracker.restoreArtifactSequences(restored, allocations);
+    const resumed = resumedTracker.nextAttempt(resumedTracker.beginStep('edit', 'resume/edit'), 'custom/check');
+    expect(resumed).toEqual({ attempt: 1, artifactSequence: 3, entrySequence: 3 });
+    writeAttempt({
+      projectRoot, runRoot, stepName: 'edit', artifactSequence: resumed.artifactSequence,
+      status: 'PASS', entrySequence: resumed.entrySequence, history: restored,
+    });
+
     const summary = readMachineCheckEvidenceHistory({ runRoot, projectRoot });
-    expect(summary.map((attempt) => [attempt.artifactSequence, attempt.status])).toEqual([[1, 'FAIL'], [2, 'PASS']]);
+    expect(summary.map((attempt) => [attempt.artifactSequence, attempt.status])).toEqual([[1, 'FAIL'], [3, 'PASS']]);
     expect(summary[0]!.resultPath).toContain(join('attempts', '001'));
-    expect(summary[1]!.resultPath).toContain(join('attempts', '002'));
+    expect(summary[1]!.resultPath).toContain(join('attempts', '003'));
     expect(readFileSync(join(projectRoot, summary[0]!.resultPath!), 'utf8')).toContain('"status": "FAIL"');
     expect(readFileSync(join(projectRoot, summary[0]!.stdoutPath!), 'utf8')).not.toContain('top-secret');
     if (process.platform !== 'win32') {
@@ -523,6 +529,66 @@ describe('machine check evidence persistence', () => {
     const history = readMachineCheckEvidenceHistory({ runRoot, projectRoot });
     expect(history).toHaveLength(1);
     expect(history[0]).toMatchObject({ status: 'PASS', artifactSequence: 2 });
+  });
+
+  it('relocates an attempt when input.json appears after reservation', async () => {
+    const projectRoot = project();
+    const runRoot = join(projectRoot, '.takt', 'runs', 'run');
+    const stepSegment = `edit-${createHash('sha256').update('edit').digest('hex').slice(0, 12)}`;
+    const firstAttempt = join(runRoot, 'machine-checks', 'steps', stepSegment, 'custom', 'check', 'attempts', '001');
+    const inputPath = join(firstAttempt, 'input.json');
+    const originalInput = 'competing input\n';
+    const check: ResolvedMachineCheck = {
+      uses: 'custom/check',
+      enforcement: 'required',
+      maxAttempts: 1,
+      onExhausted: 'abort',
+      definition: {
+        name: 'custom/check',
+        source: 'project',
+        sourcePath: join(projectRoot, '.takt', 'checks', 'custom', 'check.yaml'),
+        executor: { type: 'builtin', check: 'redundant_optional_call' },
+        applicability: {},
+        defaults: { scope: 'task_diff', enforcement: 'required', maxAttempts: 1, onExhausted: 'abort' },
+      },
+    };
+    const scope = {
+      kind: 'collected',
+      repositoryRoot: projectRoot,
+      paths: ['src/input.ts'],
+      source: { kind: 'working_tree', baseRange: { kind: 'base_branch_head' } },
+    } as const;
+    const getReviewScope = vi.fn(() => scope).mockImplementationOnce(() => {
+      expect(readMachineCheckAttemptAllocations(runRoot)).toEqual([
+        { stepName: 'edit', uses: check.uses, entrySequence: 1, artifactSequence: 1 },
+      ]);
+      writeFileSync(inputPath, originalInput, { flag: 'wx' });
+      return scope;
+    });
+    const attempts = new MachineCheckAttemptTracker();
+
+    const result = await runMachineChecks({
+      machineChecks: [check],
+      projectRoot,
+      runRoot,
+      entry: attempts.beginStep('edit', 'save-failure/edit'),
+      getReviewScope,
+      attempts,
+      evidenceHistory: [],
+    });
+
+    expect(result.ok, result.ok ? undefined : result.response.error).toBe(true);
+    expect(readFileSync(inputPath, 'utf8')).toBe(originalInput);
+    expect(readdirSync(firstAttempt).sort()).toEqual(['allocation.json', 'input.json']);
+    const history = readMachineCheckEvidenceHistory({ runRoot, projectRoot });
+    expect(history).toEqual([
+      expect.objectContaining({ status: 'PASS', attempt: 1, entrySequence: 1, artifactSequence: 2 }),
+    ]);
+    const relocatedInputPath = history[0]!.inputPath!;
+    expect(relocatedInputPath).toContain(join('attempts', '002', 'input.json'));
+    expect(JSON.parse(readFileSync(join(projectRoot, relocatedInputPath), 'utf8'))).toEqual({
+      scope: 'task_diff', repository_root: projectRoot, changed_files: scope.paths,
+    });
   });
 
   it.each(['not_a_git_repository', 'resolution_error'] as const)('relocates an existing attempt without modifying it when scope resolution ends in %s', async (scopeFailure) => {
