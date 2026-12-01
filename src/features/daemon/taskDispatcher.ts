@@ -6,8 +6,14 @@ interface WorkerProjectFactory {
   create(cwd: string, finished: (taskName?: string) => void): WorkerProject;
 }
 
+type HostCleanup = { kind: 'closed' } | { kind: 'failed'; error: unknown };
+type RemoteProjectSnapshot = { projectId: string; kind: 'observed'; records: RemoteTaskRecord[] }
+  | { projectId: string; kind: 'quarantined' | 'missing' };
+const MAX_RETIRING_HOSTS_PER_PROJECT = 2;
+
 export class TaskDispatcher implements WorkerPullPort {
   private readonly hosts = new Map<string, WorkerProject>();
+  private readonly retiringHosts = new Map<WorkerProject, { projectId: string; cleanup: Promise<HostCleanup> }>();
   private readonly work = new Map<string, ProjectWork>();
   private readonly active = new Map<string, PoolAssignment>();
   private running: Promise<void> | undefined;
@@ -31,10 +37,19 @@ export class TaskDispatcher implements WorkerPullPort {
 
   hasCompleteSnapshot(): boolean { return this.projectsToInspect.every((projectId) => this.hasProjectSnapshot(projectId)); }
 
+  isProjectQuarantined(projectId: string): boolean {
+    return this.retiringHostCount(projectId) !== 0;
+  }
+
   setRemoteWorkers(workers: readonly PoolWorker[]): void { this.remoteWorkers = workers.map((worker) => ({ ...worker })); }
 
-  remoteRecords(): RemoteTaskRecord[] {
-    return [...this.work.values()].flatMap((work) => work.remoteRecords ?? []).map((record) => structuredClone(record));
+  remoteSnapshots(): RemoteProjectSnapshot[] {
+    return this.projectsToInspect.map((projectId) => {
+      const work = this.work.get(projectId);
+      return work === undefined
+        ? { projectId, kind: this.isProjectQuarantined(projectId) ? 'quarantined' : 'missing' }
+        : { projectId, kind: 'observed', records: structuredClone(work.remoteRecords ?? []) };
+    });
   }
 
   release(assignment: PoolAssignment): void {
@@ -43,10 +58,43 @@ export class TaskDispatcher implements WorkerPullPort {
   }
 
   private releaseLocalProject(projectId: string): void {
+    const previous = this.active.size;
     for (const [key, assignment] of this.active) {
       if (assignment.projectId === projectId && this.input.workers.some((adapter) =>
         adapter.worker.name === assignment.workerName && adapter.worker.kind === 'builtin')) this.active.delete(key);
     }
+    if (this.active.size !== previous) this.input.wake();
+  }
+
+  private retiringHostCount(projectId: string): number {
+    let count = 0;
+    for (const entry of this.retiringHosts.values()) {
+      if (entry.projectId === projectId) count++;
+    }
+    return count;
+  }
+
+  private retireProjectHost(projectId: string): Promise<HostCleanup> | undefined {
+    const host = this.hosts.get(projectId);
+    if (host === undefined) return undefined;
+    // A replacement can inspect persisted assignments, but cannot reserve work during retirement.
+    const ownsLocalAssignments = !this.isProjectQuarantined(projectId);
+    this.hosts.delete(projectId);
+    this.work.delete(projectId);
+    const cleanup = Promise.resolve().then(() => host.close()).then<HostCleanup, HostCleanup>(
+      () => {
+        this.retiringHosts.delete(host);
+        if (ownsLocalAssignments) this.releaseLocalProject(projectId);
+        return { kind: 'closed' };
+      },
+      (error: unknown) => {
+        // close() retains its result. Keep the host and its reservations without proof that the tree stopped.
+        this.input.onError(error);
+        return { kind: 'failed', error };
+      },
+    );
+    this.retiringHosts.set(host, { projectId, cleanup });
+    return cleanup;
   }
 
   // All adapters reserve through this synchronous boundary before transferring a task to an executor.
@@ -56,7 +104,7 @@ export class TaskDispatcher implements WorkerPullPort {
     if (worker === undefined) throw new Error(`Unknown worker: ${workerName}`);
     const assignment = scheduleWorkerPool({ workers: [...this.input.workers.map((adapter) => adapter.worker), ...this.remoteWorkers], requestedWorker: worker.name,
       projects: [...this.work].map(([projectId, work]) => ({ projectId, concurrency: work.concurrency })),
-      pendingTasks: [...this.work].flatMap(([projectId, work]) => work.available
+      pendingTasks: [...this.work].flatMap(([projectId, work]) => work.available && !this.isProjectQuarantined(projectId)
         ? work.tasks.map((task) => ({ ...task, projectId })) : []), activeAssignments: [...this.active.values()],
     })[0];
     if (assignment !== undefined) this.active.set(JSON.stringify([assignment.projectId, assignment.taskName]), assignment);
@@ -72,11 +120,7 @@ export class TaskDispatcher implements WorkerPullPort {
 
   async hostFailed(projectId: string, error: unknown): Promise<void> {
     this.input.onError(error);
-    const host = this.hosts.get(projectId);
-    this.work.delete(projectId);
-    await host?.close();
-    this.hosts.delete(projectId);
-    this.releaseLocalProject(projectId);
+    await this.retireProjectHost(projectId);
   }
 
   dispatch(): Promise<void> {
@@ -94,34 +138,32 @@ export class TaskDispatcher implements WorkerPullPort {
     this.projectsToInspect = [...directories];
     if (this.closing !== undefined) return;
     this.work.clear();
-    for (const [cwd, host] of this.hosts) {
+    for (const cwd of this.hosts.keys()) {
       if (directories.includes(cwd)) continue;
-      await host.close();
-      this.hosts.delete(cwd);
+      await this.retireProjectHost(cwd);
     }
     for (const cwd of directories) {
       if (this.closing !== undefined) return;
       let host = this.hosts.get(cwd);
       try {
         if (host === undefined) {
+          // Allow one replacement to inspect persisted state while the original host's cleanup is unconfirmed.
+          if (this.retiringHostCount(cwd) >= MAX_RETIRING_HOSTS_PER_PROJECT) continue;
           host = this.input.factory.create(cwd, (taskName) => {
-            let released = taskName !== undefined;
+            if (this.hosts.get(cwd) !== host) return;
             if (taskName === undefined) {
-              const previous = this.active.size;
-              this.releaseLocalProject(cwd);
-              released = this.active.size !== previous;
-              if (this.hosts.get(cwd) === host) { this.hosts.delete(cwd); this.work.delete(cwd); }
+              void this.retireProjectHost(cwd);
             } else {
               this.active.delete(JSON.stringify([cwd, taskName]));
               const work = this.work.get(cwd);
               if (work !== undefined) work.tasks = work.tasks.filter((task) => task.taskName !== taskName);
+              this.input.wake();
             }
-            if (released) this.input.wake();
           });
           this.hosts.set(cwd, host);
         }
         const work = await host.inspect();
-        if (!('kind' in work)) {
+        if (this.hosts.get(cwd) === host && !('kind' in work)) {
           this.work.set(cwd, { ...work, tasks: [...work.tasks] });
           for (const [key, assignment] of this.active) {
             if (assignment.projectId === cwd && assignment.retryReservation) this.active.delete(key);
@@ -143,6 +185,7 @@ export class TaskDispatcher implements WorkerPullPort {
     for (const adapter of this.input.workers) await adapter.dispatch(this);
     for (const [cwd, work] of this.work) {
       if (this.closing !== undefined) return;
+      if (this.isProjectQuarantined(cwd)) continue;
       try {
         const result = await this.hosts.get(cwd)?.setWaitingReasons(work.tasks.map((task) => ({ taskName: task.taskName,
           reason: workerPoolAvailability({ ...task, projectId: cwd }, { projectId: cwd, concurrency: work.concurrency },
@@ -155,9 +198,10 @@ export class TaskDispatcher implements WorkerPullPort {
 
   close(): Promise<void> {
     return this.closing ??= (async () => {
-      const results = await Promise.allSettled([...this.hosts.values()].map((host) => host.close()));
+      for (const cwd of this.hosts.keys()) void this.retireProjectHost(cwd);
       await this.running;
-      const errors = results.flatMap((result) => result.status === 'rejected' ? [result.reason as unknown] : []);
+      const results = await Promise.all([...this.retiringHosts.values()].map((entry) => entry.cleanup));
+      const errors = results.flatMap((result) => result.kind === 'failed' ? [result.error] : []);
       if (errors.length > 0) throw new AggregateError(errors, 'Worker pool shutdown failed');
       this.hosts.clear(); this.work.clear(); this.active.clear();
     })();

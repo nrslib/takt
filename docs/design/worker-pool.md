@@ -39,6 +39,8 @@ daemon:
 
 worker の使用数は全リポジトリの実行中割り当ての合計、プロジェクトの使用数は当該プロジェクトの実行中割り当ての合計である。worker とプロジェクトの両方に空きがあるときだけ同じ dispatch 内で確保する。起動失敗、確定取得の拒否、実行終了で解放する。プロセスが異常終了した場合は、そのプロセスツリーの終了を確認してから解放する。実行待ちは daemon 側の pending に残す。
 
+組み込み worker の終了処理に失敗すると、同じ daemon の稼働中は該当プロジェクトの実行枠を解放せず、新規割り当てを保留する。終了処理の結果は同じ host に保持されるため、dispatcher は失敗した終了処理を再試行せず、daemon の停止処理に失敗を伝える。代替 host で保存済み状態を読めればリモートタスクの照合を再開できる。状態を読めない間はそのプロジェクトのリモート実行だけを停止対象とし、状態を読める他プロジェクトの照合を続ける。
+
 `src/core/worker-pool/scheduler.ts:3` が共通の判断を所有する。PR マージ用タスクと origin のないプロジェクトのタスクは `builtin` だけを候補にする。ラベルによる振り分けは導入しない。
 
 `daemon.builtin_worker.concurrency` の schema は `src/core/models/daemon-config-schema.ts:3`、非同期読込は `src/features/daemon/configuration.ts:16`、読込・直列化は `src/infra/config/global/globalConfigCore.ts:234` と `src/infra/config/global/globalConfigSerializer.ts:22` にある。
