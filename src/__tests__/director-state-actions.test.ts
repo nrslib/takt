@@ -31,7 +31,7 @@ function fixture() {
   const actions = { setQuestionRoute: vi.fn(async () => ({})), authorizeAddManager: vi.fn<() => void>(), tellManager: vi.fn(async () => ({ kind: 'accepted', operationId: 'operation', managerId: 'manager' })),
     addManager: vi.fn(async (_repositoryDirectories: readonly string[]) => ({ managerId: `manager-${'a'.repeat(64)}` })),
     fireManager: vi.fn(async (managerId: string) => ({ managerId })),
-    notifyHuman: vi.fn(async (message: string) => ({ id: 'notice', message })) };
+    withdrawManagerInquiry: vi.fn(async () => ({ status: 'withdrawn' as const })), notifyHuman: vi.fn(async (message: string) => ({ id: 'notice', message })) };
   const controller = new AbortController();
   const retained: Array<() => Promise<void>> = [];
   createDirectorMcpServer('/config', actions, controller.signal, {
