@@ -46,12 +46,23 @@ describe('machine check configuration', () => {
     expect(denormalizeWorkflowOverrides(normalized)).toEqual(raw);
   });
 
-  it('applies global and project shared checks before step and workflow checks', () => {
+  it.each([
+    {
+      inheritCommonChecks: true,
+      expected: ['custom/global', 'custom/global-step', 'custom/project', 'custom/project-step', 'custom/workflow'],
+    },
+    {
+      inheritCommonChecks: false,
+      expected: ['custom/global-step', 'custom/project-step', 'custom/workflow'],
+    },
+  ])('composes step and workflow checks with inheritCommonChecks=$inheritCommonChecks', ({
+    inheritCommonChecks, expected,
+  }) => {
     const result = applyMachineCheckOverrides({
       stepName: 'edit',
       workflowChecks: [{ uses: 'custom/workflow' }],
       edit: true,
-      inheritCommonChecks: true,
+      inheritCommonChecks,
       globalOverrides: {
         machineChecks: [{ uses: 'custom/global' }],
         steps: { edit: { machineChecks: [{ uses: 'custom/global-step', onExhausted: 'continue' }] } },
@@ -63,10 +74,8 @@ describe('machine check configuration', () => {
       registry: registry(),
     });
 
-    expect(result?.map((check) => check.uses)).toEqual([
-      'custom/global', 'custom/global-step', 'custom/project', 'custom/project-step', 'custom/workflow',
-    ]);
-    expect(result?.[1]?.onExhausted).toBe('continue');
+    expect(result?.map((check) => check.uses)).toEqual(expected);
+    expect(result?.find((check) => check.uses === 'custom/global-step')?.onExhausted).toBe('continue');
   });
 
   it('filters shared checks independently by edit while retaining step-specific checks', () => {

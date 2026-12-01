@@ -6,6 +6,7 @@ import { invalidateAllResolvedConfigCache, invalidateGlobalConfigCache } from '.
 import { WorkflowEngine } from './helpers/workflow-engine.js';
 import { loadWorkflowFromFile } from '../infra/config/loaders/workflowFileLoader.js';
 import { resolveWorkflowCallTarget } from '../infra/config/loaders/workflowCallResolver.js';
+import { parseWorkflowRaw } from '../infra/config/loaders/workflowRawParser.js';
 
 function writeFile(root: string, relativePath: string, content: string): string {
   const filePath = join(root, relativePath);
@@ -172,6 +173,84 @@ describe('workflow step fragment provenance', () => {
     expect(message).toContain('step fragment "review"');
     expect(message).toContain(fragmentPath);
     expect(message).not.toContain('invalid field is defined by the workflow');
+  });
+
+  it('attributes merged machine check diagnostics to each fragment or the workflow caller', () => {
+    const innerPath = writeFile(projectDir, '.takt/steps/inner.yaml', `
+instruction: Review the source
+machine_checks:
+  - uses: custom/inner
+    enforcement: advisory
+    max_attempts: 2
+`);
+    const outerPath = writeFile(projectDir, '.takt/steps/outer.yaml', `
+uses: inner
+machine_checks:
+  - uses: custom/outer
+    enforcement: advisory
+    max_attempts: 2
+`);
+    const workflowPath = join(projectDir, '.takt', 'workflows', 'review.yaml');
+    const raw = {
+      name: 'review',
+      steps: [{
+        name: 'review',
+        uses: 'outer',
+        machine_checks: [{ uses: 'custom/inner' }],
+        rules: [{ condition: 'when(true)', next: 'COMPLETE' }],
+      }],
+    };
+
+    expect(() => parseWorkflowRaw(raw, { workflowPath, context: { projectDir, lang: 'en' } }))
+      .toThrow(expect.objectContaining({
+        issues: [
+          expect.objectContaining({
+            path: ['steps', 0, 'machine_checks', 0],
+            message: expect.stringContaining(`from step fragment "inner" at ${innerPath}`),
+          }),
+          expect.objectContaining({
+            path: ['steps', 0, 'machine_checks', 1],
+            message: expect.stringContaining(`from step fragment "outer" at ${outerPath}`),
+          }),
+          expect.objectContaining({
+            path: ['steps', 0, 'machine_checks', 2, 'uses'],
+            message: expect.stringMatching(/Duplicate machine check "custom\/inner".*invalid field is defined by the workflow/),
+          }),
+        ],
+      }));
+  });
+
+  it('attributes an appended parallel child check to the fragment that declares the child', () => {
+    writeFile(projectDir, '.takt/steps/reviewer.yaml', `
+instruction: Review the source
+machine_checks:
+  - uses: custom/check
+`);
+    const parentPath = writeFile(projectDir, '.takt/steps/reviewers.yaml', `
+parallel:
+  - uses: reviewer
+    machine_checks:
+      - uses: custom/check
+`);
+    const workflowPath = join(projectDir, '.takt', 'workflows', 'review.yaml');
+    const raw = {
+      name: 'review',
+      steps: [{
+        uses: 'reviewers',
+        rules: {
+          self: [{ condition: 'all("approved")', next: 'COMPLETE' }],
+          parallel: { reviewer: [{ condition: 'approved' }] },
+        },
+      }],
+    };
+
+    expect(() => parseWorkflowRaw(raw, { workflowPath, context: { projectDir, lang: 'en' } }))
+      .toThrow(expect.objectContaining({
+        issues: [expect.objectContaining({
+          path: ['steps', 0, 'parallel', 0, 'machine_checks', 1, 'uses'],
+          message: expect.stringContaining(`from step fragment "reviewers" at ${parentPath}`),
+        })],
+      }));
   });
 
   it('attributes a removed promotion target to the outer fragment with a ladder migration hint', () => {

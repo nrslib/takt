@@ -1,10 +1,15 @@
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MachineCheckEvidence, ResolvedMachineCheck } from '../core/models/index.js';
 import { InstructionBuilder } from '../core/workflow/instruction/InstructionBuilder.js';
 import { ReportInstructionBuilder } from '../core/workflow/instruction/ReportInstructionBuilder.js';
+import {
+  readMachineCheckEvidenceHistory,
+  reserveMachineCheckAttempt,
+  writeMachineCheckEvidence,
+} from '../core/workflow/machine-checks/evidence.js';
 import { resolveRefToContent, resolveRefToContentWithSource, type FacetResolutionContext } from '../infra/config/loaders/resource-resolver.js';
 import { makeInstructionContext, makeStep } from './test-helpers.js';
 
@@ -93,7 +98,7 @@ function reviewerView(instruction: string): MachineCheckReviewView {
 }
 
 function reviewerEvidence(overrides: Partial<MachineCheckEvidence> = {}): MachineCheckEvidence {
-  return {
+  const evidence: MachineCheckEvidence = {
     uses: 'custom/check',
     stepName: 'edit',
     entrySequence: 1,
@@ -108,12 +113,23 @@ function reviewerEvidence(overrides: Partial<MachineCheckEvidence> = {}): Machin
     startedAt: '2026-01-01T00:00:00.000Z',
     completedAt: '2026-01-01T00:00:01.000Z',
     findings: [{ message: 'still failing' }],
-    resultPath: '.takt/runs/run/machine-checks/steps/edit/custom/check/attempts/001/result.json',
-    stdoutPath: '.takt/runs/run/machine-checks/steps/edit/custom/check/attempts/001/stdout.log',
-    stderrPath: '.takt/runs/run/machine-checks/steps/edit/custom/check/attempts/001/stderr.log',
-    summaryPath: '.takt/runs/run/machine-checks/summary.json',
     ...overrides,
   };
+  const location = { projectRoot: projectDir, runRoot: join(projectDir, '.takt', 'runs', 'run') };
+  const { stepName, uses, artifactSequence, entrySequence } = evidence;
+  const { resultPath, stdoutPath, stderrPath, summaryPath } = reserveMachineCheckAttempt({
+    ...location, stepName, uses, artifactSequence, entrySequence,
+  });
+  const saved = writeMachineCheckEvidence({
+    ...location,
+    reservedStepName: stepName,
+    evidence,
+    executor: { type: 'builtin', check: 'redundant_optional_call' },
+    cwd: projectDir,
+    history: readMachineCheckEvidenceHistory(location),
+  });
+  expect(saved).toMatchObject({ status: evidence.status, resultPath, stdoutPath, stderrPath, summaryPath });
+  return saved;
 }
 
 function resolvedReviewerCheck(): ResolvedMachineCheck {
@@ -214,6 +230,7 @@ describe('machine check reviewer results', () => {
       latest_result: passed,
     }]);
     expect(view.previous_results).toEqual([]);
+    expect([failed, passed].map(({ resultPath }) => basename(dirname(resultPath!)))).toEqual(['001', '002']);
   });
 
   it('selects current NOT_APPLICABLE after re-entry without mixing in the previous PASS', () => {

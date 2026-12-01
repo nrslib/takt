@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MachineCheckEvidence, ResolvedMachineCheck } from '../core/models/index.js';
 import { MachineCheckAttemptTracker } from '../core/workflow/machine-checks/attempts.js';
@@ -249,6 +249,34 @@ describe('machine check evidence persistence', () => {
     if (process.platform !== 'win32') {
       expect(statSync(join(projectRoot, summary[0]!.resultPath!)).mode & 0o777).toBe(0o600);
     }
+  });
+
+  it.each([
+    { winner: 'artifact', summaryStep: 'edit', summaryArtifact: 7, summaryEntry: 2, nextArtifact: 8, nextEntry: 6 },
+    { winner: 'entry', summaryStep: 'edit', summaryArtifact: 2, summaryEntry: 8, nextArtifact: 5, nextEntry: 9 },
+  ])('restores maximum sequences when the summary has the highest $winner number', ({
+    summaryStep, summaryArtifact, summaryEntry, nextArtifact, nextEntry,
+  }) => {
+    const projectRoot = project();
+    const runRoot = join(projectRoot, '.takt', 'runs', 'run');
+    const saved = writeAttempt({
+      projectRoot, runRoot, stepName: summaryStep, status: 'PASS', history: [],
+      artifactSequence: summaryArtifact, entrySequence: summaryEntry,
+    });
+    // Keep the completed attempt in the summary while the allocation scan sees only the other attempt.
+    rmSync(join(projectRoot, dirname(saved.resultPath!), 'allocation.json'));
+    reserveMachineCheckAttempt({
+      projectRoot, runRoot, stepName: 'edit', uses: 'custom/check', artifactSequence: 4, entrySequence: 5,
+    });
+
+    const tracker = new MachineCheckAttemptTracker();
+    tracker.restoreArtifactSequences(
+      readMachineCheckEvidenceHistory({ runRoot, projectRoot }),
+      readMachineCheckAttemptAllocations(runRoot),
+    );
+    const resumed = tracker.nextAttempt(tracker.beginStep('edit', 'resume/edit'), 'custom/check');
+
+    expect(resumed).toEqual({ attempt: 1, artifactSequence: nextArtifact, entrySequence: nextEntry });
   });
 
   it('allocates a new attempt directory when resuming an interrupted partial attempt', async () => {

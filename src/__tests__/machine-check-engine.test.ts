@@ -1,8 +1,8 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, relative } from 'node:path';
+import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MachineCheckEnforcement, MachineCheckEvidence, MachineCheckOnExhausted, ResolvedMachineCheck, WorkflowConfig, WorkflowStep } from '../core/models/index.js';
 import type { StepProviderInfo } from '../core/workflow/types.js';
@@ -15,6 +15,7 @@ import * as reviewScope from '../core/workflow/review-scope.js';
 import { GitSelectorCommandRunner } from '../infra/task/selector-git-command-runner.js';
 import { MachineCheckRegistry } from '../infra/config/loaders/machineCheckDefinitionLoader.js';
 import { loadWorkflowFromFile } from '../infra/config/loaders/workflowFileLoader.js';
+import { getBuiltinWorkflowsDir } from '../infra/config/paths.js';
 import { LiveInterventionFileStore } from '../infra/workflow/live-intervention-store.js';
 import { ReportInstructionBuilder } from '../core/workflow/instruction/ReportInstructionBuilder.js';
 import { RunMetaManager } from '../features/tasks/execute/runMeta.js';
@@ -41,6 +42,7 @@ vi.mock('../shared/utils/index.js', async (importOriginal) => ({
 import { runAgent } from '../agents/runner.js';
 import { WorkflowEngine } from '../core/workflow/index.js';
 import { runReportPhase } from '../core/workflow/phase-runner.js';
+import { writePhaseReportFixture } from './helpers/phase-report-fixture.js';
 import { mockRuleEvaluation } from './rule-evaluator-test-double.js';
 import {
   applyDefaultMocks,
@@ -89,6 +91,15 @@ function writeExternalScript(): string {
   const scriptPath = join(root, 'outside.sh');
   writeFileSync(scriptPath, '#!/bin/sh\nprintf ran > outside-check-marker\n', { mode: 0o700 });
   return scriptPath;
+}
+
+function externalWindowsExecutable(kind: 'traversal' | 'absolute'): string {
+  if (kind === 'absolute' || !isAbsolute(relative(cwd, process.execPath))) return process.execPath;
+  const root = mkdtempSync(join(dirname(cwd), 'takt-machine-check-outside-'));
+  externalRoots.push(root);
+  const executable = join(root, 'node.exe');
+  copyFileSync(process.execPath, executable);
+  return executable;
 }
 
 function makeCheck(
@@ -1406,8 +1417,12 @@ process.exit(count % 2 === 1 ? 7 : 0);
   });
 
   it.each(['traversal', 'absolute'] as const)('launches an external executable specified by %s path', async (kind) => {
-    const outsideExecutable = process.platform === 'win32' ? process.execPath : writeExternalScript();
+    const outsideExecutable = process.platform === 'win32' ? externalWindowsExecutable(kind) : writeExternalScript();
     const path = kind === 'traversal' ? relative(cwd, outsideExecutable) : outsideExecutable;
+    if (kind === 'traversal') {
+      expect(isAbsolute(path)).toBe(false);
+      expect(path.startsWith(`..${sep}`)).toBe(true);
+    }
     const args = process.platform === 'win32'
       ? ` -e "require('node:fs').writeFileSync('outside-check-marker', 'ran')"`
       : '';
@@ -1756,6 +1771,55 @@ steps:
       { check_id: 'ai-antipattern/redundant-optional-call', status: 'NOT_RUN', attempts: [] },
     ]);
     expect(reviewView.previous_results).toEqual([advisoryFinding]);
+  });
+
+  it('checks edits introduced during builtin dynamic reimplementation before completing', async () => {
+    const config = loadWorkflowFromFile(
+      join(getBuiltinWorkflowsDir('en'), 'development-implement-dynamic.yaml'),
+      cwd,
+    );
+    engine = new WorkflowEngine(config, cwd, 'Edit the source', {
+      projectCwd: cwd,
+      provider: 'mock',
+      reportDirName: 'machine-checks',
+      selectorProvider: { provider: 'mock', model: undefined },
+      selectorGitCommandRunner: new GitSelectorCommandRunner(),
+    });
+    engine.on('workflow:abort', (_state, reason) => { lastAbortReason = String(reason); });
+    vi.mocked(runAgent).mockImplementation(async (persona, task, options) => {
+      if (options?.outputSchema !== undefined) {
+        return makeResponse({ persona, structuredOutput: { selected_ids: [], rationale: 'No extra facets needed' } });
+      }
+      options?.onPromptResolved?.({ systemPrompt: '', userInstruction: task });
+      return makeResponse({ persona, content: 'done' });
+    });
+    vi.mocked(runReportPhase).mockImplementation(async (step, _iteration, context, onReportWritten) => {
+      for (const report of step.outputContracts ?? []) {
+        writePhaseReportFixture(context, report.name, 'Recorded implementation');
+        onReportWritten?.(report.name);
+      }
+    });
+    const reimplementRuleIndex = config.steps[0]!.rules!.findIndex((rule) => rule.next === 'reimplement');
+    mockRuleEvaluation
+      .mockReturnValueOnce({ index: reimplementRuleIndex, method: 'auto_select' })
+      .mockReturnValueOnce({ index: 0, method: 'auto_select' });
+    engine.on('step:start', (step) => {
+      if (step.name !== 'reimplement') return;
+      writeFileSync(join(cwd, 'input.ts'), `
+export function run(input: string, format?: string): void {
+  if (format !== undefined) processFile(input, { format });
+  else processFile(input);
+}
+`);
+    });
+
+    const state = await engine.run();
+
+    expect(state.status, lastAbortReason).toBe('completed');
+    expect(readSummary().attempts).toMatchObject([
+      { step: 'implement', check_id: 'ai-antipattern/redundant-optional-call', status: 'PASS' },
+      { step: 'reimplement', check_id: 'ai-antipattern/redundant-optional-call', status: 'FAIL', enforcement: 'advisory' },
+    ]);
   });
 
   it('passes the required builtin AST check with a source-suffixed gitlink directory', async () => {

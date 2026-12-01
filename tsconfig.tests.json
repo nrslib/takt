@@ -950,6 +950,7 @@
     "src/__tests__/workflow-run-loop-cycle-order.test.ts",
     "src/__tests__/workflow-run-loop-failure-metadata.test.ts",
     "src/__tests__/workflow-session-state-removal.test.ts",
+    "src/__tests__/workflow-step-fragment-provenance.test.ts",
     "src/__tests__/workflow-validator.test.ts",
     "src/__tests__/workflowCallExecutor-restart.test.ts",
     "src/__tests__/workflowCallExecutor.test.ts",
