@@ -109,10 +109,10 @@ export async function runCommandMachineCheck(input: {
     TAKT_MACHINE_CHECK_REPOSITORY_ROOT: input.repositoryRoot,
   };
   let command: ParsedCommand;
-  let executable: string;
+  let executablePath: string;
   try {
     command = parseCommand(input.executor.command);
-    executable = resolveMachineCheckExecutable(command.executable, input.projectRoot, cwd, env);
+    executablePath = resolveMachineCheckExecutable(command.executable, input.projectRoot, cwd, env);
     if (!statSync(cwd).isDirectory()) throw new Error(`Machine check cwd is not a directory: ${cwd}`);
   } catch (error) {
     return {
@@ -124,8 +124,9 @@ export async function runCommandMachineCheck(input: {
   }
   const timeoutMs = input.executor.timeoutMs ?? DEFAULT_COMMAND_GATE_TIMEOUT_MS;
   const result = await runBoundedCommand({
-    command: executable,
+    command: executablePath,
     args: command.args,
+    argv0: command.executable,
     cwd,
     timeoutMs,
     env,

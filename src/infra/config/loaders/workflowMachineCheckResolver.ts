@@ -11,15 +11,11 @@ export function createWorkflowMachineCheckResolver(input: {
     input.globalConfig.workflowMachineChecks,
     input.projectConfig.workflowMachineChecks,
   );
-  let machineCheckRegistry: MachineCheckRegistry | undefined;
   return {
     workflowMachineChecksPolicy,
-    getMachineCheckRegistry: (): MachineCheckRegistry => {
-      machineCheckRegistry ??= new MachineCheckRegistry({
-        projectRoot: input.projectDir,
-        customCommandsAllowed: workflowMachineChecksPolicy?.customScripts === true,
-      });
-      return machineCheckRegistry;
-    },
+    machineCheckRegistry: new MachineCheckRegistry({
+      projectRoot: input.projectDir,
+      customCommandsAllowed: workflowMachineChecksPolicy?.customScripts === true,
+    }),
   };
 }

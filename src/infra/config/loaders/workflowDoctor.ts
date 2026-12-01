@@ -175,7 +175,7 @@ export function resolveWorkflowDoctorTargets(targets: string[], projectDir: stri
 }
 
 function buildContext(projectDir: string, filePath: string): FacetResolutionContext {
-  const { getMachineCheckRegistry } = createWorkflowMachineCheckResolver({
+  const { machineCheckRegistry } = createWorkflowMachineCheckResolver({
     projectDir,
     globalConfig: loadGlobalConfig(),
     projectConfig: loadProjectConfig(projectDir),
@@ -185,7 +185,7 @@ function buildContext(projectDir: string, filePath: string): FacetResolutionCont
     workflowDir: dirname(filePath),
     projectDir,
     repertoireDir: getRepertoireDir(),
-    assertMachineCheckExists: (uses) => getMachineCheckRegistry().assertExists(uses),
+    assertMachineCheckExists: (uses) => machineCheckRegistry.assertDirectiveExists(uses),
   };
 }
 

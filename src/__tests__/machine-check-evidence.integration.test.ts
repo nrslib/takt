@@ -152,6 +152,37 @@ async function runPassingCheckWithSaveFailure(
 }
 
 describe('machine check evidence persistence', () => {
+  it('preserves ordinary changed file paths and redacts sensitive text in the saved input', () => {
+    const projectRoot = project();
+    const runRoot = join(projectRoot, '.takt', 'runs', 'run');
+    const changedFile = 'src/token=top-secret.ts';
+    reserveMachineCheckAttempt({
+      runRoot,
+      projectRoot,
+      stepName: 'edit',
+      uses: 'custom/check',
+      artifactSequence: 1,
+      entrySequence: 1,
+    });
+
+    const references = writeMachineCheckInput({
+      runRoot,
+      projectRoot,
+      stepName: 'edit',
+      uses: 'custom/check',
+      artifactSequence: 1,
+      entrySequence: 1,
+      repositoryRoot: join(projectRoot, 'token=top-secret'),
+      changedFiles: ['src/input.ts', changedFile],
+    });
+
+    expect(JSON.parse(readFileSync(join(projectRoot, references.inputPath), 'utf8'))).toEqual({
+      scope: 'task_diff',
+      repository_root: join(projectRoot, 'token=[REDACTED]'),
+      changed_files: ['src/input.ts', 'src/token=[REDACTED]'],
+    });
+  });
+
   it('restores the summary and artifact sequence without overwriting an earlier run attempt', () => {
     const projectRoot = project();
     const runRoot = join(projectRoot, '.takt', 'runs', 'run');
@@ -326,13 +357,21 @@ describe('machine check evidence persistence', () => {
     }
   });
 
-  it('rejects a symlinked summary instead of reading through it on resume', () => {
+  it('rejects a file-symlinked summary instead of reading through it on resume', (context) => {
     const projectRoot = project();
     const runRoot = join(projectRoot, '.takt', 'runs', 'run');
     mkdirSync(join(runRoot, 'machine-checks'), { recursive: true });
     const target = join(projectRoot, 'outside.json');
     writeFileSync(target, '{}\n');
-    symlinkSync(target, join(runRoot, 'machine-checks', 'summary.json'));
+    try {
+      symlinkSync(target, join(runRoot, 'machine-checks', 'summary.json'), 'file');
+    } catch (error) {
+      if (['EACCES', 'EPERM'].includes((error as NodeJS.ErrnoException).code ?? '')) {
+        context.skip();
+        return;
+      }
+      throw error;
+    }
 
     expect(() => readMachineCheckEvidenceHistory({ runRoot, projectRoot })).toThrow('not a regular file');
   });
@@ -652,12 +691,18 @@ describe('machine check evidence persistence', () => {
     expect(saved.resultPath).toBeDefined();
     const resultDocument = JSON.parse(readFileSync(join(projectRoot, saved.resultPath!), 'utf8')) as {
       status: string;
-      artifacts: Record<string, string>;
+      artifacts: { input: string; stdout: string; stderr: string };
     };
     expect(resultDocument.status).toBe('ERROR');
-    for (const artifact of Object.values(resultDocument.artifacts)) {
-      expect(existsSync(join(projectRoot, saved.resultPath!, '..', artifact))).toBe(true);
-    }
+    const { input, stdout, stderr } = resultDocument.artifacts;
+    const resultDir = join(projectRoot, saved.resultPath!, '..');
+    expect(resultDocument.artifacts).toEqual({ input: 'input.json', stdout: 'stdout.log', stderr: 'stderr.log' });
+    expect(join(resultDir, input)).toBe(join(projectRoot, saved.inputPath!));
+    expect(join(resultDir, stdout)).toBe(join(projectRoot, saved.stdoutPath!));
+    expect(join(resultDir, stderr)).toBe(join(projectRoot, saved.stderrPath!));
+    expect(JSON.parse(readFileSync(join(resultDir, input), 'utf8'))).toMatchObject({ scope: 'task_diff', changed_files: [] });
+    expect(readFileSync(join(resultDir, stdout), 'utf8')).toBe('');
+    expect(readFileSync(join(resultDir, stderr), 'utf8')).toBe('');
   });
 
   it('retains an exhausted continued binding for its entry and resets it on a new entry', async () => {

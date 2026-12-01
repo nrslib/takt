@@ -100,22 +100,6 @@ function normalizeSubworkflowConfig(
   };
 }
 
-function rawStepsHaveMachineChecks(steps: RawWorkflowSteps): boolean {
-  for (const step of steps) {
-    if (step.machine_checks !== undefined) return true;
-    const children = step.parallel === undefined
-      ? []
-      : enumerateRawParallelSubSteps(step.parallel, ['parallel']).map(({ subStep }) => subStep);
-    if (rawStepsHaveMachineChecks(children as RawWorkflowSteps)) return true;
-  }
-  return false;
-}
-
-function overridesHaveMachineChecks(overrides: WorkflowOverrides | undefined): boolean {
-  return overrides?.machineChecks !== undefined
-    || Object.values(overrides?.steps ?? {}).some((step) => step?.machineChecks !== undefined);
-}
-
 interface NormalizeWorkflowConfigOptions {
   callableArgs?: Record<string, WorkflowCallArgValue>,
   callableArgPolicy?: WorkflowCallArgResolutionPolicy,
@@ -125,7 +109,7 @@ interface NormalizeWorkflowConfigOptions {
   workflowSystemCommandsPolicy?: WorkflowSystemCommandsConfig,
   workflowPath?: string,
   workflowTrustInfo?: WorkflowTrustInfo,
-  getMachineCheckRegistry?: () => MachineCheckRegistry,
+  machineCheckRegistry?: MachineCheckRegistry,
 }
 
 export function normalizeWorkflowConfig(
@@ -148,7 +132,7 @@ export function normalizeWorkflowConfig(
     workflowSystemCommandsPolicy,
     workflowPath,
     workflowTrustInfo,
-    getMachineCheckRegistry: providedMachineCheckRegistry,
+    machineCheckRegistry: providedMachineCheckRegistry,
   } = options;
   const parsedRaw = parseWorkflowRaw(raw, {
     context,
@@ -156,19 +140,15 @@ export function normalizeWorkflowConfig(
     trustInfo: workflowTrustInfo,
   });
   try {
-  let machineCheckRegistry: MachineCheckRegistry | undefined;
-  const getMachineCheckRegistry = providedMachineCheckRegistry ?? ((): MachineCheckRegistry => {
-    machineCheckRegistry ??= new MachineCheckRegistry({
-      projectRoot: context?.projectDir ?? workflowDir,
-      customCommandsAllowed: workflowMachineChecksPolicy?.customScripts === true,
-    });
-    return machineCheckRegistry;
+  const machineCheckRegistry = providedMachineCheckRegistry ?? new MachineCheckRegistry({
+    projectRoot: context?.projectDir ?? workflowDir,
+    customCommandsAllowed: workflowMachineChecksPolicy?.customScripts === true,
   });
   const facetContext: FacetResolutionContext | undefined = context === undefined
     ? undefined
     : {
         ...context,
-        assertMachineCheckExists: (uses) => getMachineCheckRegistry().assertExists(uses),
+        assertMachineCheckExists: (uses) => machineCheckRegistry.assertDirectiveExists(uses),
       };
   const callableDiscovery = callableArgMode === 'discovery'
     ? prepareCallableSubworkflowDiscoveryArgs(parsedRaw)
@@ -222,15 +202,7 @@ export function normalizeWorkflowConfig(
       ? { capabilityOptions: resolveCapabilitySets(parsed.capabilities, workflowDir, context) }
       : {}),
     ...(parsed.mcp_servers !== undefined ? { mcpServers: parsed.mcp_servers } : {}),
-    ...(
-      rawStepsHaveMachineChecks(parsed.steps)
-      || overridesHaveMachineChecks(projectOverrides)
-      || overridesHaveMachineChecks(globalOverrides)
-      ? {
-          machineCheckRegistry: getMachineCheckRegistry(),
-        }
-      : {}
-    ),
+    machineCheckRegistry,
   };
   const steps: WorkflowStep[] = parsed.steps.map((step, index) =>
     normalizeStepFromRaw(

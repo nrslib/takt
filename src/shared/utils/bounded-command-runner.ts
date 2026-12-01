@@ -31,6 +31,7 @@ export interface BoundedCommandResult {
 export function runBoundedCommand(options: {
   command: string;
   args?: string[];
+  argv0?: string;
   cwd: string;
   timeoutMs: number;
   env: NodeJS.ProcessEnv;
@@ -48,6 +49,7 @@ export function runBoundedCommand(options: {
     const spawnOptions: SpawnOptions = {
       cwd: options.cwd,
       shell: options.args === undefined,
+      ...(options.argv0 === undefined ? {} : { argv0: options.argv0 }),
       detached: process.platform !== 'win32',
       stdio: ['ignore', 'pipe', 'pipe'],
       env: options.env,

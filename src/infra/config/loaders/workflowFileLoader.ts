@@ -74,7 +74,7 @@ function loadWorkflowFromFileInternal(
   const workflowDir = useLogicalRepertoireBoundary
     ? logicalWorkflowDir
     : dirname(canonicalFilePath);
-  const { workflowMachineChecksPolicy, getMachineCheckRegistry } = createWorkflowMachineCheckResolver({
+  const { workflowMachineChecksPolicy, machineCheckRegistry } = createWorkflowMachineCheckResolver({
     projectDir,
     globalConfig,
     projectConfig,
@@ -85,7 +85,7 @@ function loadWorkflowFromFileInternal(
     workflowDir,
     repertoireDir,
     resourceRoot: options?.resourceRoot,
-    assertMachineCheckExists: (uses) => getMachineCheckRegistry().assertExists(uses),
+    assertMachineCheckExists: (uses) => machineCheckRegistry.assertDirectiveExists(uses),
   };
 
   const config = normalizeWorkflowConfig(
@@ -115,7 +115,7 @@ function loadWorkflowFromFileInternal(
         projectConfig.workflowCommandGates,
       ),
       workflowMachineChecksPolicy,
-      getMachineCheckRegistry,
+      machineCheckRegistry,
       workflowSystemCommandsPolicy: options?.workflowSystemCommandsPolicy ?? resolveWorkflowSystemCommandsForProject(
         globalConfig, projectConfig,
       ),

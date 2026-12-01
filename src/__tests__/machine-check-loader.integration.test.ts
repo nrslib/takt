@@ -66,7 +66,7 @@ defaults:
 `);
 }
 
-function writeWorkflow(root: string, machineChecks = '[]', stepFields = ''): string {
+function writeWorkflow(root: string, machineChecks: string, stepFields = ''): string {
   const path = join(root, '.takt', 'workflows', 'machine.yaml');
   writeFileSync(path, `
 name: machine-check-test
@@ -106,7 +106,7 @@ afterEach(() => {
 });
 
 describe('machine check definition loading', () => {
-  it('expands a shipped policy directive through the shared definition registry', () => {
+  it('expands a shipped policy directive using the shipped check definition', () => {
     const root = createProject();
     const path = join(root, '.takt', 'workflows', 'policy.yaml');
     writeFileSync(path, `
@@ -126,6 +126,44 @@ steps:
     expect(policy).toContain('Machine check coordination: ai-antipattern/redundant-optional-call');
     expect(policy).toContain('Redundant Conditional Branch Detection');
     expect(policy).not.toContain('{{machine_check:');
+  });
+
+  it('validates a custom policy directive without requiring command execution permission', () => {
+    const root = createProject();
+    writeDefinition(root, 'custom/check');
+    const policyPath = join(root, '.takt', 'facets', 'policies', 'review.md');
+    mkdirSync(dirname(policyPath), { recursive: true });
+    writeFileSync(policyPath, '{{machine_check:custom/check}}\n');
+
+    const config = loadWorkflowFromFile(writeWorkflow(root, '[]', '    policy: review'), root);
+
+    expect(config.steps[0]?.policyContents?.[0]?.machineCheckIds).toEqual(['custom/check']);
+    expect(config.steps[0]?.machineChecks).toEqual([]);
+  });
+
+  it.skipIf(process.platform === 'win32').each([false, true])('loads empty machine checks through a project .takt symlink (policy directive: %s)', (withPolicy) => {
+    const root = createProject();
+    const linkedProject = createProject();
+    const linkedWorkflow = join(linkedProject, '.takt', 'workflows', 'policy.yaml');
+    writeFileSync(linkedWorkflow, `
+name: linked-machine-check-policy-test
+initial_step: edit
+steps:
+  - name: edit
+${withPolicy ? '    policy: ai-antipattern\n' : ''}    instruction: Review the source
+    machine_checks: []
+    rules: [{condition: when(true), next: COMPLETE}]
+`);
+    rmSync(join(root, '.takt'), { recursive: true });
+    symlinkSync(join(linkedProject, '.takt'), join(root, '.takt'), 'dir');
+
+    const config = loadWorkflowFromFile(join(root, '.takt', 'workflows', 'policy.yaml'), root);
+
+    expect(config.steps[0]?.machineChecks).toEqual([]);
+    if (withPolicy) {
+      expect(config.steps[0]?.policyContents?.[0]?.content)
+        .toContain('Machine check coordination: ai-antipattern/redundant-optional-call');
+    }
   });
 
   it('resolves the language-independent builtin definition', () => {
@@ -177,7 +215,8 @@ executor: {type: builtin, check: redundant_optional_call}
 applicability: {changed_files: {any: []}}
 defaults: {scope: task_diff}
 `);
-    expect(() => loadWorkflowFromFile(writeWorkflow(root), root)).toThrow('Invalid machine check definition');
+    expect(() => loadWorkflowFromFile(writeWorkflow(root, '[{uses: project/invalid}]'), root))
+      .toThrow('Invalid machine check definition');
 
     rmSync(invalidCondition);
     const systemPath = join(root, '.takt', 'workflows', 'system.yaml');
@@ -368,24 +407,27 @@ steps:
     rmSync(join(root, '.takt'), { recursive: true });
     symlinkSync(join(external, '.takt'), join(root, '.takt'), 'dir');
 
-    expect(() => new MachineCheckRegistry({
+    const registry = new MachineCheckRegistry({
       projectRoot: root,
       builtinChecksDir: join(external, 'no-builtins'),
       globalChecksDir: join(external, 'no-global'),
       customCommandsAllowed: true,
-    })).toThrow('Machine check directory must be a real directory');
+    });
+    expect(() => registry.resolve({ uses: 'custom/external' })).toThrow('Machine check directory must be a real directory');
+    expect(fileSystemState.reads).not.toContain(join(root, '.takt', 'checks'));
   });
 
   it('rejects a checks root that is a regular file', () => {
     const root = createProject();
     writeFileSync(join(root, '.takt', 'checks'), 'not a directory\n');
 
-    expect(() => new MachineCheckRegistry({
+    const registry = new MachineCheckRegistry({
       projectRoot: root,
       builtinChecksDir: join(root, 'no-builtins'),
       globalChecksDir: join(root, 'no-global'),
       customCommandsAllowed: true,
-    })).toThrow('Machine check directory must be a real directory');
+    });
+    expect(() => registry.resolve({ uses: 'custom/check' })).toThrow('Machine check directory must be a real directory');
   });
 
   it.skipIf(process.platform === 'win32').each(['linked', 'dangling'] as const)('rejects a %s checks root symlink', (kind) => {
@@ -394,12 +436,13 @@ steps:
     const target = kind === 'linked' ? join(external, '.takt') : join(root, 'missing-checks');
     symlinkSync(target, join(root, '.takt', 'checks'), 'dir');
 
-    expect(() => new MachineCheckRegistry({
+    const registry = new MachineCheckRegistry({
       projectRoot: root,
       builtinChecksDir: join(root, 'no-builtins'),
       globalChecksDir: join(root, 'no-global'),
       customCommandsAllowed: true,
-    })).toThrow('Machine check directory must be a real directory');
+    });
+    expect(() => registry.resolve({ uses: 'custom/check' })).toThrow('Machine check directory must be a real directory');
   });
 
   it('loads global definitions from the configured global checks directory', () => {
@@ -433,7 +476,8 @@ steps:
     writeDefinition(root, 'custom/advisory', 'advisory');
     const definitionPath = join(root, '.takt', 'checks', 'custom', 'advisory.yaml');
     writeFileSync(definitionPath, `${readFileSync(definitionPath, 'utf8')}  on_exhausted: continue\n`);
-    expect(() => loadWorkflowFromFile(writeWorkflow(root), root)).toThrow('advisory machine checks do not accept');
+    expect(() => loadWorkflowFromFile(writeWorkflow(root, '[{uses: custom/advisory}]'), root))
+      .toThrow('advisory machine checks do not accept');
 
     writeDefinition(root, 'custom/advisory', 'advisory');
     expect(() => loadWorkflowFromFile(writeWorkflow(root, `
@@ -446,7 +490,8 @@ steps:
     const root = createProject();
     writeDefinition(root, 'ai-antipattern/redundant-optional-call');
 
-    expect(() => loadWorkflowFromFile(writeWorkflow(root), root)).toThrow('Duplicate machine check name');
+    expect(() => loadWorkflowFromFile(writeWorkflow(root, '[{uses: ai-antipattern/redundant-optional-call}]'), root))
+      .toThrow('Duplicate machine check name');
   });
 
   it('applies global and project common checks to parallel children without inheriting them on the parent', () => {

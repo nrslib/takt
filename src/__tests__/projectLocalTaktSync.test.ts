@@ -457,16 +457,19 @@ describe('syncProjectLocalTaktForRetry', () => {
     expect(readFileSync(join(worktreePath, '.takt', 'checks', 'custom', 'check.yaml'), 'utf-8')).toBe('name: custom/check\n');
   });
 
-  it('should sync machine check assets below a checks quality-gates/logs path', () => {
+  it.each([
+    { pathSegments: ['checks', 'quality-gates', 'logs'] },
+    { pathSegments: ['checks', 'nested', '.takt', 'quality-gates', 'logs'] },
+  ])('should sync machine check assets below nested quality-gates/logs path $pathSegments', ({ pathSegments }) => {
     const projectDir = createTempDir('takt-sync-project-');
     const worktreePath = createTempDir('takt-sync-worktree-');
-    const scriptDir = join(projectDir, '.takt', 'checks', 'quality-gates', 'logs');
+    const scriptDir = join(projectDir, '.takt', ...pathSegments);
     mkdirSync(scriptDir, { recursive: true });
     writeFileSync(join(scriptDir, 'check.sh'), '#!/usr/bin/env bash\nexit 0\n', 'utf-8');
 
     syncProjectLocalTaktForRetry(projectDir, worktreePath);
 
-    expect(readFileSync(join(worktreePath, '.takt', 'checks', 'quality-gates', 'logs', 'check.sh'), 'utf-8')).toBe(
+    expect(readFileSync(join(worktreePath, '.takt', ...pathSegments, 'check.sh'), 'utf-8')).toBe(
       '#!/usr/bin/env bash\nexit 0\n',
     );
   });

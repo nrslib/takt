@@ -355,6 +355,27 @@ async function runAdvisoryCommand(
   return evidence![0]!;
 }
 
+function createAbortObserver() {
+  let notifyStarted!: () => void;
+  const started = new Promise<void>((resolve) => { notifyStarted = resolve; });
+  const onAbort = vi.fn();
+  return {
+    started,
+    onAbort,
+    waitForAbort(signal: AbortSignal | undefined): Promise<never> {
+      if (signal === undefined) throw new Error('Expected an abort signal for the running sibling');
+      signal.throwIfAborted();
+      return new Promise((_, reject) => {
+        signal.addEventListener('abort', () => {
+          onAbort();
+          reject(signal.reason);
+        }, { once: true });
+        notifyStarted();
+      });
+    },
+  };
+}
+
 describe('WorkflowEngine machine checks', () => {
   it('passes a machine check and reaches Phase 2 with caller-provided partial shared runtime', async () => {
     const check = makeCheck(writeScript(1), 'required', 1);
@@ -644,10 +665,10 @@ process.exit(count % 2 === 1 ? 7 : 0);
     expect(summary.attempts.map((attempt) => attempt.entry_sequence)).toEqual([1, 1, 3, 3]);
     expect(new Set(summary.attempts.map((attempt) => attempt.result)).size).toBe(4);
     expect(summary.attempts.map((attempt) => attempt.result)).toEqual([
-      expect.stringContaining('/attempts/001/'),
-      expect.stringContaining('/attempts/002/'),
-      expect.stringContaining('/attempts/003/'),
-      expect.stringContaining('/attempts/004/'),
+      expect.stringMatching(/[\\/]attempts[\\/]001[\\/]/),
+      expect.stringMatching(/[\\/]attempts[\\/]002[\\/]/),
+      expect.stringMatching(/[\\/]attempts[\\/]003[\\/]/),
+      expect.stringMatching(/[\\/]attempts[\\/]004[\\/]/),
     ]);
     const secondEntryReport = vi.mocked(runReportPhase).mock.calls[1]?.[2];
     expect(secondEntryReport?.machineCheckEntrySequence).toBe(3);
@@ -1414,6 +1435,40 @@ process.exit(count % 2 === 1 ? 7 : 0);
     expect(evidence).toMatchObject({ status: 'PASS', exitCode: 0 });
   });
 
+  it('reports an input path changed by redaction as ERROR before launching the command', async () => {
+    const changedFile = 'token=example-secret.ts';
+    writeFileSync(join(cwd, changedFile), 'export const value = 1;\n');
+
+    const evidence = await runAdvisoryCommand(writeScript(1));
+
+    expect(evidence.status).toBe('ERROR');
+    expect(evidence.reason).toMatch(/changed file path.*redact/i);
+    expect(existsSync(join(cwd, '.takt', 'check-count'))).toBe(false);
+    const input = JSON.parse(readFileSync(join(cwd, evidence.inputPath!), 'utf8')) as { changed_files: string[] };
+    expect(input.changed_files).toContain('token=[REDACTED]');
+    expect(input.changed_files.join('\n')).not.toContain('example-secret');
+  });
+
+  it.skipIf(process.platform === 'win32')('preserves the requested PATH command name as argv[0] after canonicalization', async () => {
+    const toolDirectory = mkdtempSync(join(tmpdir(), 'takt-machine-check-argv0-'));
+    externalRoots.push(toolDirectory);
+    const requestedCommand = 'requested-node';
+    symlinkSync(process.execPath, join(toolDirectory, requestedCommand));
+    const originalPath = process.env.PATH;
+    process.env.PATH = `${toolDirectory}:${originalPath ?? ''}`;
+
+    let evidence: MachineCheckEvidence;
+    try {
+      evidence = await runAdvisoryCommand(`${requestedCommand} -e "process.stdout.write(process.argv0)"`);
+    } finally {
+      if (originalPath === undefined) delete process.env.PATH;
+      else process.env.PATH = originalPath;
+    }
+
+    expect(evidence).toMatchObject({ status: 'PASS', exitCode: 0 });
+    expect(readFileSync(join(cwd, evidence.stdoutPath!), 'utf8')).toBe(requestedCommand);
+  });
+
   it.skipIf(process.platform === 'win32')('rejects a ProjectRoot PATH candidate whose symlink target is outside ProjectRoot', async () => {
     const outsideScript = writeExternalScript();
     const toolDirectory = join(cwd, 'tools');
@@ -1951,23 +2006,12 @@ process.exit(7);
     const abort = vi.fn();
     engine.on('workflow:abort', abort);
     engine.on('workflow:abort', (_state, reason) => { lastAbortReason = String(reason); });
-    let runningSiblingAborted = false;
+    const runningSibling = createAbortObserver();
     vi.mocked(runAgent).mockImplementation(async (persona, _instruction, options) => {
       options.onPromptResolved?.({ systemPrompt: '', userInstruction: persona ?? '' });
-      if (persona !== 'running') return makeResponse({ persona, content: 'done' });
-      return new Promise((resolve, reject) => {
-        // This guard reports a missing cancellation instead of leaving the test pending.
-        const fallback = setTimeout(() => {
-          resolve(makeResponse({ persona, status: 'error', content: '', error: 'sibling was not cancelled' }));
-        }, 1000);
-        const onAbort = () => {
-          clearTimeout(fallback);
-          runningSiblingAborted = true;
-          reject(options.abortSignal?.reason);
-        };
-        if (options.abortSignal?.aborted === true) onAbort();
-        else options.abortSignal?.addEventListener('abort', onAbort, { once: true });
-      });
+      if (persona === 'running') return runningSibling.waitForAbort(options.abortSignal);
+      if (persona === 'edit') await runningSibling.started;
+      return makeResponse({ persona, content: 'done' });
     });
 
     const state = await engine.run();
@@ -1980,7 +2024,7 @@ process.exit(7);
       step: 'edit',
       machineCheckEvidence: { status: 'ERROR', attempt: 1 },
     });
-    expect(runningSiblingAborted).toBe(true);
+    expect(runningSibling.onAbort).toHaveBeenCalledOnce();
     expect(vi.mocked(runAgent).mock.calls.map(([persona]) => persona)).toEqual(['edit', 'running']);
   });
 
@@ -2014,31 +2058,13 @@ process.exit(7);
     const abort = vi.fn();
     engine.on('workflow:abort', abort);
     engine.on('workflow:abort', (_state, reason) => { lastAbortReason = String(reason); });
-    let notifyJudgeStarted: (() => void) | undefined;
-    const judgeStarted = new Promise<void>((resolve) => { notifyJudgeStarted = resolve; });
-    let judgeAborted = false;
+    const judge = createAbortObserver();
     vi.mocked(runAgent).mockImplementation(async (persona, _instruction, options) => {
       if (options.internalAgentName === 'review-completion-judge') {
-        notifyJudgeStarted?.();
-        return new Promise((resolve, reject) => {
-          // This guard reports a missing cancellation instead of leaving the test pending.
-          const fallback = setTimeout(() => {
-            resolve(makeResponse({
-              persona: 'review-completion-judge',
-              structuredOutput: { complete: true, reason: 'covered', missing_paths: [] },
-            }));
-          }, 1000);
-          const onAbort = () => {
-            clearTimeout(fallback);
-            judgeAborted = true;
-            reject(options.abortSignal?.reason);
-          };
-          if (options.abortSignal?.aborted === true) onAbort();
-          else options.abortSignal?.addEventListener('abort', onAbort, { once: true });
-        });
+        return judge.waitForAbort(options.abortSignal);
       }
       options.onPromptResolved?.({ systemPrompt: '', userInstruction: persona ?? '' });
-      if (persona === 'checked') await judgeStarted;
+      if (persona === 'checked') await judge.started;
       return makeResponse({ persona, content: 'done' });
     });
 
@@ -2052,7 +2078,7 @@ process.exit(7);
       step: 'checked',
       machineCheckEvidence: { status: 'ERROR', attempt: 1 },
     });
-    expect(judgeAborted).toBe(true);
+    expect(judge.onAbort).toHaveBeenCalledOnce();
     expect(runReportPhase).not.toHaveBeenCalled();
   });
 
@@ -2085,31 +2111,15 @@ process.exit(7);
     const abort = vi.fn();
     engine.on('workflow:abort', abort);
     engine.on('workflow:abort', (_state, reason) => { lastAbortReason = String(reason); });
-    let notifyReportStarted: (() => void) | undefined;
-    const reportStarted = new Promise<void>((resolve) => { notifyReportStarted = resolve; });
-    let reportingSiblingAborted = false;
+    const report = createAbortObserver();
     vi.mocked(runAgent).mockImplementation(async (persona, _instruction, options) => {
       options.onPromptResolved?.({ systemPrompt: '', userInstruction: persona ?? '' });
-      if (persona === 'checked') await reportStarted;
+      if (persona === 'checked') await report.started;
       return makeResponse({ persona, content: 'done' });
     });
     vi.mocked(runReportPhase).mockImplementation(async (step, _iteration, context) => {
       if (step.name !== 'reporting') return undefined;
-      notifyReportStarted?.();
-      return new Promise<void>((resolve, reject) => {
-        // This guard reports a missing cancellation instead of leaving the test pending.
-        const fallback = setTimeout(() => {
-          context.abortSignal?.removeEventListener('abort', onAbort);
-          resolve();
-        }, 1000);
-        const onAbort = () => {
-          clearTimeout(fallback);
-          reportingSiblingAborted = true;
-          reject(context.abortSignal?.reason);
-        };
-        if (context.abortSignal?.aborted === true) onAbort();
-        else context.abortSignal?.addEventListener('abort', onAbort, { once: true });
-      });
+      return report.waitForAbort(context.abortSignal);
     });
 
     const state = await engine.run();
@@ -2122,7 +2132,7 @@ process.exit(7);
       step: 'checked',
       machineCheckEvidence: { status: 'ERROR', attempt: 1 },
     });
-    expect(reportingSiblingAborted).toBe(true);
+    expect(report.onAbort).toHaveBeenCalledOnce();
   });
 
   it('propagates a required parallel abort into a running workflow_call sibling', async () => {
@@ -2155,23 +2165,12 @@ process.exit(7);
     const abort = vi.fn();
     engine.on('workflow:abort', abort);
     engine.on('workflow:abort', (_state, reason) => { lastAbortReason = String(reason); });
-    let nestedSiblingAborted = false;
+    const nestedSibling = createAbortObserver();
     vi.mocked(runAgent).mockImplementation(async (persona, _instruction, options) => {
       options.onPromptResolved?.({ systemPrompt: '', userInstruction: persona ?? '' });
-      if (persona !== 'running') return makeResponse({ persona, content: 'done' });
-      return new Promise((resolve, reject) => {
-        // This guard reports a missing cancellation instead of leaving the test pending.
-        const fallback = setTimeout(() => {
-          resolve(makeResponse({ persona, status: 'error', content: '', error: 'sibling was not cancelled' }));
-        }, 1000);
-        const onAbort = () => {
-          clearTimeout(fallback);
-          nestedSiblingAborted = true;
-          reject(options.abortSignal?.reason);
-        };
-        if (options.abortSignal?.aborted === true) onAbort();
-        else options.abortSignal?.addEventListener('abort', onAbort, { once: true });
-      });
+      if (persona === 'running') return nestedSibling.waitForAbort(options.abortSignal);
+      if (persona === 'edit') await nestedSibling.started;
+      return makeResponse({ persona, content: 'done' });
     });
 
     const state = await engine.run();
@@ -2184,7 +2183,7 @@ process.exit(7);
       step: 'edit',
       machineCheckEvidence: { status: 'ERROR', attempt: 1 },
     });
-    expect(nestedSiblingAborted).toBe(true);
+    expect(nestedSibling.onAbort).toHaveBeenCalledOnce();
   });
 
   it.each(['error', 'exhausted'] as const)('does not let a parallel explicit error rule override required %s abort', async (failure) => {
@@ -2442,6 +2441,15 @@ process.exit(7);
     const abort = vi.fn();
     engine.on('workflow:abort', (_state, reason) => { lastAbortReason = String(reason); });
     engine.on('workflow:abort', abort);
+    let notifyOrdinaryAbortReachedParent!: () => void;
+    const ordinaryAbortReachedParent = new Promise<void>((resolve) => {
+      notifyOrdinaryAbortReachedParent = resolve;
+    });
+    engine.on('workflow_call:complete', (event) => {
+      if (event.step === 'ordinary' && event.result.status === 'aborted') {
+        notifyOrdinaryAbortReachedParent();
+      }
+    });
     vi.mocked(runAgent).mockImplementation(async (persona, _task, options) => {
       if (options?.outputSchema !== undefined) {
         return makeResponse({
@@ -2453,6 +2461,7 @@ process.exit(7);
       if (persona === 'broken') {
         return makeResponse({ persona: 'broken', status: 'error', content: '', error: 'ordinary child failed' });
       }
+      await ordinaryAbortReachedParent;
       return makeResponse({ persona: 'worker', content: 'done' });
     });
     mockRuleEvaluation.mockReturnValue({ index: 0, method: 'auto_select' });

@@ -116,36 +116,53 @@ function addDefinitions(
 }
 
 export class MachineCheckRegistry {
-  private readonly definitions = new Map<string, MachineCheckDefinition>();
+  private builtins?: Map<string, MachineCheckDefinition>;
+  private definitions?: Map<string, MachineCheckDefinition>;
 
-  constructor(input: {
+  constructor(private readonly input: {
     readonly projectRoot: string;
     readonly customCommandsAllowed: boolean;
     readonly builtinChecksDir?: string;
     readonly globalChecksDir?: string;
-  }) {
-    addDefinitions(this.definitions, input.builtinChecksDir ?? join(getResourcesDir(), 'checks'), 'builtin');
-    addDefinitions(this.definitions, input.globalChecksDir ?? join(getGlobalConfigDir(), 'checks'), 'global');
-    assertRealDefinitionAncestor(join(input.projectRoot, '.takt'));
-    addDefinitions(this.definitions, join(input.projectRoot, '.takt', 'checks'), 'project');
-    this.customCommandsAllowed = input.customCommandsAllowed;
+  }) {}
+
+  private getBuiltins(): Map<string, MachineCheckDefinition> {
+    if (this.builtins === undefined) {
+      const builtins = new Map<string, MachineCheckDefinition>();
+      addDefinitions(builtins, this.input.builtinChecksDir ?? join(getResourcesDir(), 'checks'), 'builtin');
+      this.builtins = builtins;
+    }
+    return this.builtins;
   }
 
-  private readonly customCommandsAllowed: boolean;
+  private getDefinitions(): Map<string, MachineCheckDefinition> {
+    if (this.definitions === undefined) {
+      const definitions = new Map(this.getBuiltins());
+      addDefinitions(definitions, this.input.globalChecksDir ?? join(getGlobalConfigDir(), 'checks'), 'global');
+      const projectTakt = join(this.input.projectRoot, '.takt');
+      assertRealDefinitionAncestor(projectTakt);
+      addDefinitions(definitions, join(projectTakt, 'checks'), 'project');
+      this.definitions = definitions;
+    }
+    return this.definitions;
+  }
 
-  assertExists(uses: string): void {
-    if (!this.definitions.has(uses)) throw new Error(`Unknown machine check "${uses}"`);
+  assertDirectiveExists(uses: string): void {
+    // Builtin policy coordination only needs the shipped ID, even when no check is bound.
+    if (!this.getBuiltins().has(uses) && !this.getDefinitions().has(uses)) {
+      throw new Error(`Unknown machine check "${uses}"`);
+    }
   }
 
   resolve(reference: MachineCheckReference): ResolvedMachineCheck {
-    this.assertExists(reference.uses);
-    const definition = this.definitions.get(reference.uses)!;
+    const definition = this.getDefinitions().get(reference.uses);
+    if (definition === undefined) throw new Error(`Unknown machine check "${reference.uses}"`);
     const enforcement = reference.enforcement ?? definition.defaults.enforcement;
     if (enforcement === 'advisory'
       && (reference.maxAttempts !== undefined || reference.onExhausted !== undefined)) {
       throw new Error(`advisory machine checks do not accept max_attempts or on_exhausted: "${reference.uses}"`);
     }
-    if (definition.source !== 'builtin' && definition.executor.type === 'command' && !this.customCommandsAllowed) {
+    if (definition.source !== 'builtin' && definition.executor.type === 'command' && !this.input.customCommandsAllowed) {
       throw new Error(`Custom command machine check "${reference.uses}" is disabled by default. Configure workflow_machine_checks.custom_scripts in project/global config to allow it.`);
     }
     return {

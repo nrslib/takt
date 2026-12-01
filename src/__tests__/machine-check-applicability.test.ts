@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { evaluateMachineCheckApplicability } from '../core/workflow/machine-checks/applicability.js';
 
 describe('machine check applicability', () => {
@@ -15,6 +15,8 @@ describe('machine check applicability', () => {
   });
 
   it('returns NOT_APPLICABLE before checking tools when no changed file matches', () => {
+    const toolAvailable = vi.fn(() => false);
+
     expect(evaluateMachineCheckApplicability({
       changedFiles: { any: ['**/*.py'] },
       tools: { all: ['missing'] },
@@ -23,7 +25,8 @@ describe('machine check applicability', () => {
       projectRoot: '/unused',
       commandCwd: '/unused',
       changedFiles: ['src/input.ts'],
-    }, () => false)).toMatchObject({ status: 'NOT_APPLICABLE' });
+    }, toolAvailable)).toMatchObject({ status: 'NOT_APPLICABLE' });
+    expect(toolAvailable).not.toHaveBeenCalled();
   });
 
   it('returns ERROR when an applicable check lacks a required tool', () => {

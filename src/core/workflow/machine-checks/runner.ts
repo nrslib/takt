@@ -1,4 +1,5 @@
 import { dirname } from 'node:path';
+import { sanitizeSensitiveText } from '../../../shared/utils/sensitiveText.js';
 import type { AgentResponse } from '../../models/response.js';
 import type {
   MachineCheckEvidence,
@@ -87,6 +88,9 @@ async function executeMachineCheck(
       };
     }
     if (check.definition.executor.type === 'command') {
+      if (changedFiles.some((path) => sanitizeSensitiveText(path) !== path)) {
+        throw new Error('Machine check cannot execute because a changed file path would be redacted in its input');
+      }
       return await runCommandMachineCheck({
         executor: check.definition.executor,
         repositoryRoot,

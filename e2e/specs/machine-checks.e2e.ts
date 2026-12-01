@@ -1,5 +1,4 @@
-import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createIsolatedEnv, type IsolatedEnv } from '../helpers/isolated-env.js';
@@ -8,7 +7,7 @@ import { formatTaktRunResult, runTakt } from '../helpers/takt-runner.js';
 
 interface ScenarioEntry {
   content: string;
-  file_condition?: { filename: string; state: 'readable'; includes: string };
+  file_condition?: { filename: string; parent_directory?: string; state: 'readable'; includes: string };
   file_writes?: Array<{ path: string; content: string }>;
 }
 
@@ -46,6 +45,7 @@ interface RunMetadata {
 
 let isolatedEnv: IsolatedEnv;
 let repo: LocalRepo;
+const reportFormat = 'Report the machine check outcome and evidence paths.';
 
 beforeEach(() => {
   isolatedEnv = createIsolatedEnv();
@@ -65,7 +65,7 @@ fi
 printf 'not ready\\n' >&2
 exit 7
 `);
-  execFileSync('chmod', ['+x', join(scriptDir, 'check.sh')]);
+  chmodSync(join(scriptDir, 'check.sh'), 0o755);
   const definitionDir = join(repo.path, '.takt', 'checks', 'project');
   mkdirSync(definitionDir, { recursive: true });
   writeFileSync(join(definitionDir, 'existing-script.yaml'), `name: project/existing-script
@@ -123,7 +123,7 @@ steps:
     output_contracts:
       report:
         - name: report.md
-          format: Report the machine check outcome and evidence paths.
+          format: ${reportFormat}
     rules:
       - condition: when(true)
         next: COMPLETE
@@ -205,9 +205,18 @@ function readPrompts(path: string): Array<{ personaName: string; prompt: string 
   return readFileSync(path, 'utf8').trim().split('\n').map((line) => JSON.parse(line) as { personaName: string; prompt: string });
 }
 
+function readPhase2Prompt(path: string): string {
+  const prompts = readPrompts(path).filter(({ prompt }) => (
+    /^You are now in the report phase \(Phase 2\) of step edit\b/m.test(prompt) && prompt.includes(reportFormat)
+  ));
+  expect(prompts).toHaveLength(1);
+  return prompts[0]!.prompt;
+}
+
 // E2E更新時は docs/testing/e2e.md も更新すること
 describe('E2E: machine checks (mock)', () => {
   it('lets Phase 1 read structured failure evidence, fix the existing script condition, and pass reinspection', () => {
+    const reportContent = 'PASS after retry; final stdout.log was read.';
     const { result, promptLogPath } = runWorkflow(writeWorkflow(), [
       { content: 'Initial edit complete.' },
       {
@@ -216,8 +225,8 @@ describe('E2E: machine checks (mock)', () => {
         file_writes: [{ path: 'fixed.marker', content: 'fixed\n' }],
       },
       {
-        content: 'PASS after retry; stdout.log was read.',
-        file_condition: { filename: 'summary.json', state: 'readable', includes: '"status": "PASS"' },
+        content: reportContent,
+        file_condition: { filename: 'stdout.log', parent_directory: '002', state: 'readable', includes: 'check output 2' },
       },
     ]);
 
@@ -227,12 +236,19 @@ describe('E2E: machine checks (mock)', () => {
     expect(summary.attempts.map((attempt) => attempt.attempt)).toEqual([1, 2]);
     expect(readFileSync(join(repo.path, summary.attempts[1]!.stdout), 'utf8')).toContain('check output 2');
     expect(existsSync(join(repo.path, 'fixed.marker'))).toBe(true);
-    const retryPrompt = readPrompts(promptLogPath)[1]?.prompt;
+    const retryPrompts = readPrompts(promptLogPath).filter(({ prompt }) => (
+      /^## Retry after a failed completion check$/m.test(prompt)
+    ));
+    expect(retryPrompts).toHaveLength(1);
+    const retryPrompt = retryPrompts[0]!.prompt;
     expect(retryPrompt).toContain(summary.attempts[0]!.result);
     expect(retryPrompt).toContain(summary.attempts[0]!.stdout);
     expect(retryPrompt).toContain(summary.attempts[0]!.stderr);
     expect(retryPrompt).toContain('not ready');
-    expect(existsSync(join(runDirectory(), 'reports', 'report.md'))).toBe(true);
+    const reportPrompt = readPhase2Prompt(promptLogPath);
+    expect(reportPrompt).toContain(summary.attempts[1]!.result);
+    expect(reportPrompt).toContain(summary.attempts[1]!.stdout);
+    expect(readFileSync(join(runDirectory(), 'reports', 'report.md'), 'utf8')).toContain(reportContent);
   }, 240_000);
 
   it('records advisory FAIL without retry and exposes the same artifact to Phase 2', () => {
@@ -249,7 +265,7 @@ describe('E2E: machine checks (mock)', () => {
     expect(summary.attempts).toHaveLength(1);
     expect(summary.attempts[0]).toMatchObject({ status: 'FAIL', enforcement: 'advisory', attempt: 1, exhausted: false });
     expect(readFileSync(join(repo.path, '.takt', 'check-count'), 'utf8')).toBe('1');
-    expect(readPrompts(promptLogPath)[1]?.prompt).toContain(summary.attempts[0]!.result);
+    expect(readPhase2Prompt(promptLogPath)).toContain(summary.attempts[0]!.result);
   }, 240_000);
 
   it.each([
@@ -278,7 +294,7 @@ describe('E2E: machine checks (mock)', () => {
     });
     expect(readFileSync(join(repo.path, '.takt', 'check-count'), 'utf8')).toBe('2');
     if (onExhausted === 'continue') {
-      expect(readPrompts(promptLogPath).at(-1)?.prompt).toContain(summary.attempts[1]!.result);
+      expect(readPhase2Prompt(promptLogPath)).toContain(summary.attempts[1]!.result);
     } else {
       expect(result.stdout).toContain(summary.attempts[1]!.result);
       expectMachineCheckAbortMetadata('FAIL', 2);
@@ -314,6 +330,6 @@ describe('E2E: machine checks (mock)', () => {
     expect(summary.attempts).toHaveLength(1);
     expect(summary.attempts[0]).toMatchObject({ status: 'NOT_APPLICABLE', exhausted: false });
     expect(existsSync(join(repo.path, '.takt', 'check-count'))).toBe(false);
-    expect(readPrompts(promptLogPath)[1]?.prompt).toContain(summary.attempts[0]!.result);
+    expect(readPhase2Prompt(promptLogPath)).toContain(summary.attempts[0]!.result);
   }, 240_000);
 });
