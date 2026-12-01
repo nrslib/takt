@@ -197,6 +197,19 @@ ${withPolicy ? '    policy: ai-antipattern\n' : ''}    instruction: Review the s
     });
   });
 
+  it('rejects a custom command when project false overrides global true', () => {
+    const root = createProject();
+    writeDefinition(root, 'project/check');
+    const workflowPath = writeWorkflow(root, '[{uses: project/check}]');
+    globalState.config = { workflowMachineChecks: { customScripts: true } };
+
+    expect(loadWorkflowFromFile(workflowPath, root).steps[0]?.machineChecks?.[0]?.uses).toBe('project/check');
+
+    writeFileSync(join(root, '.takt', 'config.yaml'), 'workflow_machine_checks:\n  custom_scripts: false\n');
+
+    expect(() => loadWorkflowFromFile(workflowPath, root)).toThrow('workflow_machine_checks.custom_scripts');
+  });
+
   it('rejects unknown checks and duplicate bindings at load time', () => {
     const root = createProject();
     expect(() => loadWorkflowFromFile(writeWorkflow(root, '[{uses: missing/check}]'), root)).toThrow('Unknown machine check');

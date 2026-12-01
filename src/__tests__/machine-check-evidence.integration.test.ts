@@ -193,17 +193,26 @@ describe('machine check evidence persistence', () => {
     const first = tracker.nextAttempt(tracker.beginStep('edit', 'resume/edit'), 'custom/check');
     writeAttempt({ projectRoot, runRoot, stepName: 'edit', artifactSequence: first.artifactSequence, status: 'FAIL', history: [] });
     reserveMachineCheckAttempt({
-      projectRoot, runRoot, stepName: 'edit', uses: 'custom/check', entrySequence: 2, artifactSequence: 2,
+      projectRoot, runRoot, stepName: 'edit', uses: 'custom/check', entrySequence: 4, artifactSequence: 2,
+    });
+    reserveMachineCheckAttempt({
+      projectRoot, runRoot, stepName: 'edit', uses: 'custom/other', entrySequence: 4, artifactSequence: 9,
     });
 
     const restored = readMachineCheckEvidenceHistory({ runRoot, projectRoot });
     const allocations = readMachineCheckAttemptAllocations(runRoot);
     expect(restored).toEqual([expect.objectContaining({ entrySequence: 1, artifactSequence: 1 })]);
-    expect(allocations).toContainEqual({ stepName: 'edit', uses: 'custom/check', entrySequence: 2, artifactSequence: 2 });
+    expect(allocations).toContainEqual({ stepName: 'edit', uses: 'custom/check', entrySequence: 4, artifactSequence: 2 });
+    expect(allocations).toContainEqual({ stepName: 'edit', uses: 'custom/other', entrySequence: 4, artifactSequence: 9 });
     const resumedTracker = new MachineCheckAttemptTracker();
     resumedTracker.restoreArtifactSequences(restored, allocations);
-    const resumed = resumedTracker.nextAttempt(resumedTracker.beginStep('edit', 'resume/edit'), 'custom/check');
-    expect(resumed).toEqual({ attempt: 1, artifactSequence: 3, entrySequence: 3 });
+    const resumedEntry = resumedTracker.beginStep('edit', 'resume/edit');
+    const resumed = resumedTracker.nextAttempt(resumedEntry, 'custom/check');
+    expect(resumed).toEqual({ attempt: 1, artifactSequence: 3, entrySequence: 5 });
+    expect(resumedTracker.nextAttempt(resumedEntry, 'custom/other'))
+      .toEqual({ attempt: 1, artifactSequence: 10, entrySequence: 5 });
+    expect(resumedTracker.nextAttempt(resumedTracker.beginStep('review', 'resume/review'), 'custom/check'))
+      .toEqual({ attempt: 1, artifactSequence: 1, entrySequence: 6 });
     const resumedEvidence = writeAttempt({
       projectRoot, runRoot, stepName: 'edit', artifactSequence: resumed.artifactSequence,
       status: 'PASS', entrySequence: resumed.entrySequence, history: restored,
@@ -212,7 +221,8 @@ describe('machine check evidence persistence', () => {
     const summary = readMachineCheckEvidenceHistory({ runRoot, projectRoot });
     expect(restored.map(({ artifactSequence }) => artifactSequence)).toEqual([1]);
     expect(summary.at(-1)).toEqual(resumedEvidence);
-    expect(summary.map((attempt) => [attempt.artifactSequence, attempt.status])).toEqual([[1, 'FAIL'], [3, 'PASS']]);
+    expect(summary.map((attempt) => [attempt.entrySequence, attempt.artifactSequence, attempt.status]))
+      .toEqual([[1, 1, 'FAIL'], [5, 3, 'PASS']]);
     expect(summary[0]!.resultPath).toContain(join('attempts', '001'));
     expect(summary[1]!.resultPath).toContain(join('attempts', '003'));
     expect(readFileSync(join(projectRoot, summary[0]!.resultPath!), 'utf8')).toContain('"status": "FAIL"');
@@ -308,7 +318,7 @@ describe('machine check evidence persistence', () => {
     expect(readMachineCheckEvidenceHistory({ runRoot, projectRoot })).toEqual([first, second, third]);
   });
 
-  it('writes evidence to the reserved raw step directory after sanitizing the step name', async () => {
+  it('publishes readable evidence paths without the sensitive step value', async () => {
     const projectRoot = project();
     const runRoot = join(projectRoot, '.takt', 'runs', 'run');
     const stepName = 'token=top-secret';
@@ -347,10 +357,7 @@ describe('machine check evidence persistence', () => {
     expect(result.ok, result.ok ? undefined : result.response.error).toBe(true);
     if (result.ok) {
       const saved = result.evidence?.[0];
-      const stepSegment = `token_top-secret-${createHash('sha256').update(stepName).digest('hex').slice(0, 12)}`;
       expect(saved).toMatchObject({ status: 'PASS', stepName: 'token=[REDACTED]' });
-      expect(saved?.resultPath).toContain(stepSegment);
-      expect(existsSync(join(projectRoot, saved!.resultPath!))).toBe(true);
       const view = JSON.parse(renderMachineCheckReviewResults({
         step: makeStep(stepName, { machineChecks: [check] }),
         entrySequence: entry.entrySequence,
@@ -358,13 +365,30 @@ describe('machine check evidence persistence', () => {
         directiveCheckIds: [],
         language: 'en',
       })) as {
-        current_results: Array<{ status: string; attempts: MachineCheckEvidence[] }>;
+        current_step: string;
+        current_results: Array<{ status: string; attempts: MachineCheckEvidence[]; latest_result: MachineCheckEvidence }>;
         previous_results: MachineCheckEvidence[];
       };
       expect(view.current_results).toEqual([
         expect.objectContaining({ status: 'PASS', attempts: [saved] }),
       ]);
       expect(view.previous_results).toEqual([]);
+      const published = view.current_results[0]!.latest_result;
+      for (const path of [published.inputPath, published.stdoutPath, published.stderrPath, published.resultPath]) {
+        expect(path).not.toContain('top-secret');
+        expect(statSync(join(projectRoot, path!)).isFile()).toBe(true);
+      }
+      expect(JSON.parse(readFileSync(join(projectRoot, published.resultPath!), 'utf8')))
+        .toMatchObject({ status: 'PASS', step: 'token=[REDACTED]' });
+      expect(view.current_step).toBe('token=[REDACTED]');
+      expect(readMachineCheckEvidenceHistory({ runRoot, projectRoot })).toEqual([published]);
+      expect(readMachineCheckAttemptAllocations(runRoot)).toEqual([
+        { stepName, uses: check.uses, artifactSequence: 1, entrySequence: entry.entrySequence },
+      ]);
+      const other = writeAttempt({
+        projectRoot, runRoot, stepName: 'token=other-secret', artifactSequence: 1, status: 'PASS', history: [published],
+      });
+      expect(other.resultPath).not.toBe(published.resultPath);
     }
   });
 

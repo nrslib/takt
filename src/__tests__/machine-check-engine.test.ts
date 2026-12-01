@@ -1160,10 +1160,12 @@ process.exit(count % 2 === 1 ? 7 : 0);
     expect(vi.mocked(runReportPhase).mock.calls[1]?.[2].machineCheckEvidence?.map((evidence) => ({
       entrySequence: evidence.entrySequence,
       attempt: evidence.attempt,
+      status: evidence.status,
       resultPath: evidence.resultPath,
     }))).toEqual(summary.attempts.map((attempt) => ({
       entrySequence: attempt.entry_sequence,
       attempt: attempt.attempt,
+      status: attempt.status,
       resultPath: attempt.result,
     })));
   });
@@ -1273,10 +1275,12 @@ process.exit(count % 2 === 1 ? 7 : 0);
     expect(finalReport?.machineCheckEvidence?.map((evidence) => ({
       entrySequence: evidence.entrySequence,
       attempt: evidence.attempt,
+      status: evidence.status,
       resultPath: evidence.resultPath,
     }))).toEqual(summary.attempts.map((attempt) => ({
       entrySequence: attempt.entry_sequence,
       attempt: attempt.attempt,
+      status: attempt.status,
       resultPath: attempt.result,
     })));
   });

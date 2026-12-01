@@ -1,4 +1,5 @@
 import type { MachineCheckEvidence, Language, WorkflowStep } from '../../models/types.js';
+import { sanitizeSensitiveText } from '../../../shared/utils/sensitiveText.js';
 
 export function renderMachineCheckReviewResults(input: {
   readonly step: WorkflowStep;
@@ -33,7 +34,7 @@ export function renderMachineCheckReviewResults(input: {
   });
   const currentAttemptSet = new Set(currentAttempts);
   return JSON.stringify({
-    current_step: input.step.name,
+    current_step: sanitizeSensitiveText(input.step.name),
     current_entry_sequence: input.entrySequence ?? null,
     current_results: currentResults,
     previous_results: evidence.filter((attempt) => !currentAttemptSet.has(attempt)),

@@ -67,10 +67,10 @@ export function sanitizeMachineCheckEvidence(evidence: MachineCheckEvidence): Ma
   return sanitizeValue(evidence) as MachineCheckEvidence;
 }
 
-function artifactSegment(value: string): string {
-  const sanitized = value.replace(/[^A-Za-z0-9._-]/g, '_').replace(/^\.+/, '_');
+function artifactSegment(stepName: string): string {
+  const sanitized = sanitizeSensitiveText(stepName).replace(/[^A-Za-z0-9._-]/g, '_').replace(/^\.+/, '_');
   const nonempty = sanitized.length > 0 ? sanitized : '_';
-  return `${nonempty}-${createHash('sha256').update(value).digest('hex').slice(0, 12)}`;
+  return `${nonempty}-${createHash('sha256').update(stepName).digest('hex').slice(0, 12)}`;
 }
 
 function checkPathSegments(uses: string): string[] {

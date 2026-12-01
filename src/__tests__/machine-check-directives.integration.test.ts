@@ -136,19 +136,30 @@ function resolvedReviewerCheck(): ResolvedMachineCheck {
 describe('machine check reviewer results', () => {
   it.each(['en', 'ja'] as const)('%s: passes structured evidence outside the facet body and marks missing results NOT RUN', (lang) => {
     writeFacet('policies', 'Rule body\n{{machine_check:custom/check}}\n');
-    const facet = resolveRefToContent('review', undefined, projectDir, 'policies', context(lang, vi.fn()))!;
+    const facet = resolveRefToContentWithSource(
+      'review', undefined, projectDir, 'policies', context(lang, vi.fn()),
+    )!;
     const evidence = reviewerEvidence();
-    const step = makeStep({ policyContents: [{ content: facet }] });
-    const withEvidence = new InstructionBuilder(step, makeInstructionContext({
+    const step = makeStep({ name: 'edit', policyContents: [facet] });
+    const instructionContext = makeInstructionContext({
       language: lang,
+      machineCheckEntrySequence: 1,
+    });
+    const withEvidence = new InstructionBuilder(step, {
+      ...instructionContext,
       machineCheckEvidence: [evidence],
-    })).build();
-    const withoutEvidence = new InstructionBuilder(step, makeInstructionContext({ language: lang })).build();
+    }).build();
+    const withoutEvidence = new InstructionBuilder(step, instructionContext).build();
 
-    expect(facet).not.toContain(evidence.resultPath);
-    expect(withEvidence).toContain(evidence.resultPath);
-    expect(withEvidence).toContain('still failing');
-    expect(withoutEvidence).toContain(lang === 'ja' ? '未実行です' : 'NOT RUN. Do not interpret missing results as PASS.');
+    expect(facet.content).not.toContain(evidence.resultPath);
+    const view = reviewerView(withEvidence);
+    expect(view.current_results).toMatchObject([
+      { check_id: 'custom/check', status: 'FAIL', latest_result: { resultPath: evidence.resultPath, findings: evidence.findings } },
+    ]);
+    expect(view.previous_results).toEqual([]);
+    expect(reviewerView(withoutEvidence).current_results).toMatchObject([
+      { check_id: 'custom/check', status: 'NOT_RUN', attempts: [] },
+    ]);
   });
 
   it('creates a check-specific NOT_RUN result from a directive when no check has ever run', () => {

@@ -10,9 +10,9 @@
  * base ブランチ上で PR をレビューする構成へ「変更 0 件」を注入しないこと。
  */
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync, unlinkSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync, unlinkSync } from 'node:fs';
 import { devNull, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   collectTaskReviewScope,
@@ -21,6 +21,11 @@ import {
   type TaskReviewScope,
 } from '../core/workflow/review-scope.js';
 import { createPullRequestContext } from '../core/workflow/pr-context.js';
+
+function createCanonicalTempDirectory(prefix: string): string {
+  // Git reports the canonical root with forward slashes, including on Windows.
+  return realpathSync(mkdtempSync(join(tmpdir(), prefix))).split(sep).join('/');
+}
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync('git', args, {
@@ -62,7 +67,7 @@ describe('collectTaskReviewScope', () => {
   let repo: string;
 
   beforeEach(() => {
-    repo = mkdtempSync(join(tmpdir(), 'takt-review-scope-'));
+    repo = createCanonicalTempDirectory('takt-review-scope-');
     git(repo, 'init', '--quiet', '--initial-branch=main');
     writeFileSync(join(repo, 'base.ts'), 'export const base = 1;\n');
     writeFileSync(join(repo, 'untouched.ts'), 'export const untouched = 1;\n');
@@ -143,7 +148,7 @@ describe('collectTaskReviewScope', () => {
   });
 
   it('reports that the directory is not a git repository', () => {
-    const plainDir = mkdtempSync(join(tmpdir(), 'takt-review-scope-plain-'));
+    const plainDir = createCanonicalTempDirectory('takt-review-scope-plain-');
     try {
       expect(collectScope(plainDir)).toEqual({ kind: 'not_a_git_repository' });
     } finally {
@@ -156,7 +161,7 @@ describe('collectTaskReviewScope', () => {
   });
 
   it('lists untracked files when the repository has no commits yet', () => {
-    const fresh = mkdtempSync(join(tmpdir(), 'takt-review-scope-empty-'));
+    const fresh = createCanonicalTempDirectory('takt-review-scope-empty-');
     try {
       git(fresh, 'init', '--quiet', '--initial-branch=main');
       writeFileSync(join(fresh, 'first.ts'), 'export const first = 1;\n');
@@ -250,7 +255,7 @@ describe('pull request derived scope', () => {
   let headRef: string;
 
   beforeEach(() => {
-    repo = mkdtempSync(join(tmpdir(), 'takt-review-scope-pr-'));
+    repo = createCanonicalTempDirectory('takt-review-scope-pr-');
     git(repo, 'init', '--quiet', '--initial-branch=main');
     writeFileSync(join(repo, 'base.ts'), 'export const base = 1;\n');
     commitAll(repo, 'base');
@@ -530,7 +535,7 @@ describe('createTaskReviewScopeResolver', () => {
   let repo: string;
 
   beforeEach(() => {
-    repo = mkdtempSync(join(tmpdir(), 'takt-review-scope-resolver-'));
+    repo = createCanonicalTempDirectory('takt-review-scope-resolver-');
     git(repo, 'init', '--quiet', '--initial-branch=main');
     writeFileSync(join(repo, 'base.ts'), 'export const base = 1;\n');
     commitAll(repo, 'base');
@@ -579,7 +584,7 @@ describe('createTaskReviewScopeResolver', () => {
 
   // no_commits を保持すると、初コミット後にトラッキング済み変更が恒久的に見えなくなる。
   it('re-resolves the base after the first commit lands in an empty repository', () => {
-    const fresh = mkdtempSync(join(tmpdir(), 'takt-review-scope-empty-resolver-'));
+    const fresh = createCanonicalTempDirectory('takt-review-scope-empty-resolver-');
     try {
       git(fresh, 'init', '--quiet', '--initial-branch=main');
       writeFileSync(join(fresh, 'first.ts'), 'export const first = 1;\n');
@@ -613,7 +618,7 @@ describe('createTaskReviewScopeResolver', () => {
 
   // not_a_git_repository も遷移する（worktree が後から作られる経路）。
   it('re-resolves once a directory becomes a git repository', () => {
-    const plain = mkdtempSync(join(tmpdir(), 'takt-review-scope-plain-resolver-'));
+    const plain = createCanonicalTempDirectory('takt-review-scope-plain-resolver-');
     try {
       const resolve = createTaskReviewScopeResolver({
         getCwd: () => plain,
