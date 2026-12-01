@@ -24,6 +24,7 @@ import { createTuiConversationPort } from '../features/manager/tuiConversationPo
 import { createConversationIpcServer } from '../features/daemon/conversationIpcServer.js';
 import { createDaemonConversationRuntime } from '../features/director/conversationRuntime.js';
 import { createDirectorConversationPlan } from '../features/director/conversationPlan.js';
+import { resolveFacetByName, resolveFacetByNameWithSource, resolveRefToContent } from '../infra/config/loaders/resource-resolver.js';
 import { resolveAssistantProviderModel } from '../features/interactive/assistantConfig.js';
 import { resolveNonWorkflowProviderOptions } from '../infra/config/index.js';
 import { createDirectorMcpServer, DIRECTOR_MCP_SERVER_NAME, DIRECTOR_TOOL_NAMES, DIRECTOR_TOOL_ALLOWLIST, type DirectorStateActions } from '../features/director/mcp.js';
@@ -503,6 +504,22 @@ it('reads human answered history through director tools with question paging and
     .toMatchObject({ content: 'の回答', offset: 9 });
   expect((await client.callTool({ name: 'takt_get_goal', arguments: { ...args, cwd: join(directory, 'unassigned'), path: 'questions' } })).isError).toBe(true);
   expect(readFileSync(file, 'utf8')).toBe(saved);
+});
+
+it.each(['ja', 'en'] as const)('assembles the current %s director instructions and policy into the system prompt', (language) => {
+  writeFileSync(join(directory, 'config.yaml'), `provider: mock\nlanguage: ${language}\n`);
+  invalidateGlobalConfigCache(); invalidateAllResolvedConfigCache();
+  const plan = createDirectorConversationPlan(directory, {});
+  const context = { projectDir: directory, lang: language };
+  const instructionSource = resolveFacetByNameWithSource('director', 'instructions', context);
+  const instructions = instructionSource === undefined ? undefined
+    : resolveRefToContent('director', { director: instructionSource }, directory, 'instructions', context);
+  const policy = resolveFacetByName('director', 'policies', context);
+  expect(instructions).toBeDefined();
+  expect(policy).toBeDefined();
+  expect(plan.systemPrompt).toContain(instructions!.trim());
+  expect(plan.systemPrompt).toContain(policy!.trim());
+  expect(plan.ctx.lang).toBe(language);
 });
 
 it('uses global assistant settings and runtime profiles and rejects providers without strict tool support', () => {

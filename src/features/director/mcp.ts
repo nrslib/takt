@@ -1,6 +1,6 @@
 import type { TurnToolScope } from '../daemonTurn/toolScope.js';
-import { isAbsolute } from 'node:path';
-import { resolveGitRepositoryDirectory } from '../../infra/task/gitRepositoryDirectory.js';
+import { ManagerRepositoriesError, resolveManagerRepositories } from './managerRepositories.js';
+import { safeExternalErrorMessage } from '../../shared/utils/safeExternalErrorMessage.js';
 import { acquireRepositoryAssignmentLocks } from '../../infra/conversations/assignmentLock.js';
 import type { McpResponseResources } from '../mcp/responseResources.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -21,6 +21,7 @@ import { resolveDirectorNotificationSubject } from './notificationTarget.js';
 import { githubLookupInput, readUnassignedGitHubItem } from './githubLookup.js';
 import { DirectorHistory, getDirectorHistorySchema, listDirectorHistorySchema } from './history.js';
 import { DirectorMessageOriginSchema, type DirectorMessageOrigin } from '../../infra/conversations/schema.js';
+import { MAX_WATCH_ENTRIES } from '../daemon/watchers/files.js';
 
 export const DIRECTOR_MCP_SERVER_NAME = 'takt_director';
 export const DIRECTOR_TOOL_NAMES = [
@@ -34,17 +35,20 @@ export const DIRECTOR_TOOL_ALLOWLIST = DIRECTOR_TOOL_NAMES.map((name) => `mcp__$
 export interface DirectorStateActions {
   setQuestionRoute(target: DirectorGoalTarget, route: 'human' | 'director', origin: DirectorMessageOrigin): Promise<Record<string, unknown>>;
   authorizeAddManager(): void;
-  addManager(repositoryDirectory: string, signal: AbortSignal): Promise<{ managerId: string }>;
+  addManager(canonicalRepositoryDirectories: readonly string[], signal: AbortSignal): Promise<{ managerId: string }>;
   fireManager(managerId: string, signal: AbortSignal): Promise<{ managerId: string }>;
-  tellManager(managerId: string, text: string, origin: DirectorMessageOrigin): Promise<Record<string, unknown>>;
+  tellManager(managerId: string, text: string, origin: DirectorMessageOrigin, cwd?: string): Promise<Record<string, unknown>>;
   notifyHuman(message: string, subject?: DirectorNotificationSubject): Promise<{ id: string; message: string }>;
 }
 
 export function createDirectorMcpServer(configDirectory: string, actions: DirectorStateActions, signal: AbortSignal,
   responses: McpResponseResources, turnScope?: TurnToolScope): McpServer {
   const server = new McpServer({ name: 'takt-director', version: packageVersion });
-  const addInput = z.object({ repositoryDirectory: z.string().min(1) }).strict();
-  type PreparedRepository = { suppliedDirectory: string; directory: string } | { error: unknown };
+  const addInput = z.object({ repositoryDirectory: z.string().min(1).optional(),
+    repositoryDirectories: z.array(z.string().min(1)).min(1).optional() }).strict()
+    .refine(input => (input.repositoryDirectory === undefined) !== (input.repositoryDirectories === undefined),
+      'Supply exactly one of repositoryDirectory or repositoryDirectories');
+  type PreparedRepository = { suppliedDirectories: readonly string[]; directories: readonly string[] } | { error: unknown };
   const repositories = new Map<RequestId, PreparedRepository>();
   const requests = responses.bind(server, signal, async (messages, active, retain) => {
     const prepared: Array<[RequestId, PreparedRepository]> = [];
@@ -56,17 +60,17 @@ export function createDirectorMcpServer(configDirectory: string, actions: Direct
       let value: PreparedRepository;
       try {
         const input = addInput.parse(message.params.arguments);
-        if (!isAbsolute(input.repositoryDirectory)) throw new Error('Repository directory must be an absolute path');
         actions.authorizeAddManager();
-        value = { suppliedDirectory: input.repositoryDirectory, directory: await resolveGitRepositoryDirectory(input.repositoryDirectory) };
+        const suppliedDirectories = input.repositoryDirectory === undefined ? input.repositoryDirectories! : [input.repositoryDirectory];
+        value = { suppliedDirectories, directories: await resolveManagerRepositories(suppliedDirectories, active) };
       } catch (error) { value = { error }; }
       prepared.push([message.id, value]); repositories.set(message.id, value);
     }
-    const directories = prepared.flatMap(([, value]) => 'directory' in value ? [value.directory] : []);
+    const directories = prepared.flatMap(([, value]) => 'directories' in value ? value.directories : []);
     if (directories.length === 0) return;
     try { await retain('director-assignment-locks', () => acquireRepositoryAssignmentLocks(configDirectory, directories, active)); }
     catch (error) {
-      for (const entry of prepared) if ('directory' in entry[1]) { entry[1] = { error }; repositories.set(entry[0], entry[1]); }
+      for (const entry of prepared) if ('directories' in entry[1]) { entry[1] = { error }; repositories.set(entry[0], entry[1]); }
     }
   });
   const managerId = z.string().regex(/^manager-[a-f0-9]{64}$/);
@@ -77,16 +81,24 @@ export function createDirectorMcpServer(configDirectory: string, actions: Direct
       const execute = async () => { signal.throwIfAborted(); return requests.run(extra.requestId, (active) => action(value, active, extra.requestId)); };
       return await (turnScope === undefined ? execute() : turnScope.run(execute));
     }
-    catch (error) { return errorResult('Director operation failed', error); }
+    catch (error) {
+      if (error instanceof ManagerRepositoriesError) return jsonResult({ errors: error.errors.map(({ repositoryDirectory, reason }) =>
+        ({ repositoryDirectory, reason: safeExternalErrorMessage(reason) })) }, true);
+      return errorResult('Director operation failed', error);
+    }
   };
-  server.registerTool('takt_add_manager', { description: 'Prepare or restore a manager for the Git repository at the absolute path supplied by the human. Return its managerId without creating a goal.',
+  server.registerTool('takt_add_manager', { description: `Prepare or restore one manager for the explicit absolute repository path or paths supplied by the human. Use repositoryDirectory for one path or repositoryDirectories for an array, never both. Multiple repositories share a workspace manager. Accept at most ${MAX_WATCH_ENTRIES} repositories per request and ${MAX_WATCH_ENTRIES} distinct daemon routes including existing assignments; count already routed repositories only once. Reject limit violations before saving. Reject the entire request for any invalid or duplicate repository. Never discover repositories under a parent directory. Return managerId without creating a goal.`,
     inputSchema: addInput },
-  guarded(async (_value: { repositoryDirectory: string }, active, requestId) => {
+  guarded(async (_value: z.infer<typeof addInput>, active, requestId) => {
     const prepared = repositories.get(requestId);
     if (prepared === undefined) throw new Error('Manager request was not prepared');
     if ('error' in prepared) throw prepared.error;
     active.throwIfAborted();
-    return jsonResult(await actions.addManager(prepared.suppliedDirectory, active));
+    try { return jsonResult(await actions.addManager(prepared.directories, active)); }
+    catch (error) {
+      // The caller already supplied these paths; keep them separate from sanitized internal error details.
+      return jsonResult({ repositoryDirectories: prepared.suppliedDirectories, reason: safeExternalErrorMessage(error) }, true);
+    }
   }));
   server.registerTool('takt_fire_manager', { description: 'Remove a manager from the director list only on a human request. Refuse when any assigned goal is unfinished. Preserve repositories, goals, branches, and conversations.',
     inputSchema: z.object({ managerId }).strict() },
@@ -120,10 +132,11 @@ export function createDirectorMcpServer(configDirectory: string, actions: Direct
       result.errors.length > 0, { errors: result.errors.map(({ repositoryDirectory, goalId }) => ({ repositoryDirectory, goalId })) });
   }));
   server.registerTool('takt_tell_manager', { description: 'Save a message for a manager through daemon IPC and return accepted with operationId and managerId immediately. Saved messages are processed in order. Replies, failures, and interruptions are saved and delivered to the director as events with the same operationId and managerId. The director decides what to notify the human. Acceptance does not mean a requested merge succeeded. Never automatically resend an accepted message.',
-    inputSchema: z.object({ managerId, text: z.string().min(1), origin: DirectorMessageOriginSchema.describe('Use director for your own request. Use human only to relay an instruction received from a person; put that instruction in text and keep your own requests separate.') }).strict() }, guarded(async (value: { managerId: string; text: string; origin: DirectorMessageOrigin }) => {
-    await resolveDirectorManager(configDirectory, value.managerId);
+    inputSchema: z.object({ managerId, cwd: z.string().min(1).optional().describe('Assigned repository cwd. Specify it for repository-specific requests, including merge instructions.'), text: z.string().min(1), origin: DirectorMessageOriginSchema.describe('Use director for your own request. Use human only to relay an instruction received from a person; put that instruction in text and keep your own requests separate.') }).strict() }, guarded(async (value: { managerId: string; cwd?: string; text: string; origin: DirectorMessageOrigin }) => {
+    const assignment = await resolveDirectorManager(configDirectory, value.managerId);
+    if (value.cwd !== undefined && !assignment.repositoryDirectories.includes(value.cwd)) throw new Error('Repository is outside manager assignment');
     signal.throwIfAborted();
-    return jsonResult(await actions.tellManager(value.managerId, value.text, value.origin));
+    return jsonResult(await actions.tellManager(value.managerId, value.text, value.origin, value.cwd));
   }));
   server.registerTool('takt_list_director_history', {
     description: 'List previous requests sent to managers by this director, in acceptance order unless order is newest_first, or saved director notifications in newest-first order, ordered by ID when saved at the same time. Set managerResultsOnly for notices about manager results. Use delegations to find manager results whether or not any notice exists. Read the full result with takt_get_director_history using kind notification and the notification id. managerResultOperationId is for correlation and can refer to a turn without a delegation record. Use offset, limit and nextOffset to page through every entry. Previews can be incomplete. Use takt_get_director_history with a delegation operationId or notification id for full text. These are historical records; check current goal and question state separately.',
