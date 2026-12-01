@@ -354,6 +354,11 @@ issue:
 
 # ===== Ink TUI =====
 tui:
+  skills:
+    syntax: "スキルは /skill:<ツール>:<スキル名> の形式で指定してください。"
+    tool: "対応しているスキルのツールは {tools} です。"
+    name: "スキル名にパス区切り、空白、.. は使用できません。"
+    readFailed: "スキル {reference} を読み込めませんでした。\n{paths}"
   ui:
     thinking: "考え中..."
     toolHistoryCompact: "ツール履歴: Ctrl+O で展開 · PageUp/PageDown で移動"

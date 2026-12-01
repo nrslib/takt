@@ -6,7 +6,7 @@ import { Terminal } from '@xterm/headless';
 import { PassThrough } from 'node:stream';
 import type { ReactNode } from 'react';
 import { sdkMessageToStreamEvent } from '../infra/claude/stream-converter.js';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ConversationView,
   type ConversationExit,
@@ -39,8 +39,11 @@ import {
 import { getLabel } from '../shared/i18n/index.js';
 import { matchSlashCommand } from '../features/interactive/commandMatcher.js';
 import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import * as skillFs from 'node:fs';
+import * as skillFsPromises from 'node:fs/promises';
+import * as skillOs from 'node:os';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import {
   cleanupImageAttachmentStore,
   createImageAttachmentStore,
@@ -49,8 +52,516 @@ import {
 import { stripAnsi } from '../shared/utils/text.js';
 import { makeProvider } from './test-helpers.js';
 import { expectUndeliveredPrompt } from './helpers/undelivered.js';
+import * as providerInstallation from '../infra/managed-providers/loader.js';
+
+// Native ESM namespaces are immutable; retain real I/O behind a spyable module facade.
+vi.mock('node:fs', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('node:fs')>()),
+}));
+vi.mock('node:fs/promises', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('node:fs/promises')>()),
+}));
+vi.mock('node:os', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('node:os')>()),
+}));
 
 const PNG_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+describe('TUI skill input', () => {
+  let home: string;
+  let app: ReturnType<typeof renderConversation> | undefined;
+  let store: ReturnType<typeof createImageAttachmentStore> | undefined;
+  const roots = {
+    claude: '.claude/skills',
+    codex: '.agents/skills',
+    codexSecondary: '.codex/skills',
+    opencode: '.config/opencode/skills',
+  } as const;
+
+  beforeEach(() => {
+    home = skillFs.realpathSync(mkdtempSync(join(tmpdir(), 'takt-skill-home-')));
+    vi.stubEnv('HOME', home);
+    vi.stubEnv('USERPROFILE', home);
+    vi.stubEnv('CODEX_HOME', join(home, 'unused-codex-home'));
+    vi.stubEnv('XDG_CONFIG_HOME', join(home, 'unused-config-home'));
+    vi.spyOn(skillOs, 'homedir').mockReturnValue(home);
+    vi.spyOn(providerInstallation, 'inspectProviderInstallation').mockResolvedValue({
+      state: 'ready', directory: join(home, 'managed-provider'),
+    });
+  });
+
+  afterEach(() => {
+    app?.unmount();
+    app = undefined;
+    if (store !== undefined) cleanupImageAttachmentStore(store);
+    store = undefined;
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  function writeSkill(root: string, name: string, body: string): string {
+    const directory = join(home, root, name);
+    skillFs.mkdirSync(directory, { recursive: true });
+    skillFs.writeFileSync(join(directory, 'SKILL.md'), body);
+    return directory;
+  }
+
+  function mountSkillInput(text: string, enabled = true, lang: 'en' | 'ja' = 'ja') {
+    const call = vi.fn<ProviderAgent['call']>().mockResolvedValue({
+      persona: 'interactive', status: 'done', content: 'provider response', timestamp: new Date(),
+    });
+    store = createImageAttachmentStore({ tmpRoot: join(home, 'images'), sessionId: 'skill-test' });
+    const cwd = join(home, 'project');
+    skillFs.mkdirSync(cwd, { recursive: true });
+    const conversation = createTuiConversation({
+      cwd,
+      plan: {
+        ctx: {
+          provider: makeProvider({ setup: () => ({ call }) }),
+          providerType: 'codex', model: 'test-model', lang,
+          personaName: 'interactive', sessionId: undefined,
+        },
+        strategy: {
+          systemPrompt: 'system', formalSpec: false, modelCheckTimeoutSeconds: 300,
+          allowedTools: [], transformPrompt: (message: string) => message,
+          introMessage: 'Interactive mode',
+        },
+      },
+      attachmentStore: store,
+      persistSession: false,
+    });
+    const onExit = vi.fn<ConversationViewProps['onExit']>();
+    app = renderConversation(conversation, 'chat', onExit, {
+      lang, enableSkillExpansion: enabled,
+      initialDraft: { text, cursor: text.length },
+    });
+    return { app, call, onExit };
+  }
+
+  async function send(view: ReturnType<typeof renderConversation>): Promise<void> {
+    await flushFrames();
+    view.stdin.write(ENTER);
+  }
+
+  function frame(view: ReturnType<typeof renderConversation>): string {
+    return stripAnsi(view.lastFrame() ?? '').replace(/\s/gu, '');
+  }
+
+  function errorRows(view: ReturnType<typeof renderConversation>): readonly string[] {
+    const initial = new Set(INITIAL_ENTRIES.map((entry) => entry.content));
+    // System messages use an indented row; their wording is not fixed for invalid input.
+    return stripAnsi(view.lastFrame() ?? '').split('\n')
+      .filter((line) => line.startsWith('  ') && line.trim() !== '' && !initial.has(line.trim()));
+  }
+
+  function readPaths() {
+    const sync = vi.spyOn(skillFs, 'readFileSync');
+    const async = vi.spyOn(skillFsPromises, 'readFile');
+    return () => [...sync.mock.calls, ...async.mock.calls].map(([path]) => {
+      const value = String(path);
+      return existsSync(value) ? skillFs.realpathSync(value) : value;
+    });
+  }
+
+  it.each([
+    ['claude', roots.claude],
+    ['codex', roots.codex],
+    ['codex', roots.codexSecondary],
+    ['opencode', roots.opencode],
+  ])('expands %s from fixed root %s into the provider prompt', async (tool, root) => {
+    if (root === roots.codexSecondary) writeSkill(roots.codex, 'other', 'OTHER_SKILL_BODY');
+    const directory = writeSkill(root, 'review-helper', '# Review\nレビュー手順');
+    const { app, call } = mountSkillInput(`/skill:${tool}:review-helper この差分を見て`);
+    await send(app);
+    await vi.waitFor(() => expect(call).toHaveBeenCalledOnce(), { timeout: 10_000 });
+    const prompt = call.mock.calls[0]![0];
+    expect(prompt).toContain('# Review\nレビュー手順');
+    expect(prompt).toContain(directory);
+    expect(prompt).toContain('この差分を見て');
+  });
+
+  it('uses the named tool independently of the codex conversation provider', async () => {
+    const directory = writeSkill(roots.claude, 'review-helper', 'CLAUDE_SKILL_BODY');
+    writeSkill(roots.codex, 'review-helper', 'CODEX_SKILL_BODY');
+    const { app, call } = mountSkillInput('/skill:claude:review-helper');
+    await send(app);
+    await vi.waitFor(() => expect(call).toHaveBeenCalledOnce(), { timeout: 10_000 });
+    expect(call.mock.calls[0]![0]).toContain('CLAUDE_SKILL_BODY');
+    expect(call.mock.calls[0]![0]).toContain(directory);
+    expect(call.mock.calls[0]![0]).not.toContain('CODEX_SKILL_BODY');
+  });
+
+  it('chooses the first codex root when both roots contain the same skill', async () => {
+    const first = writeSkill(roots.codex, 'review-helper', 'FIRST_ROOT_BODY');
+    const second = writeSkill(roots.codexSecondary, 'review-helper', 'SECOND_ROOT_BODY');
+    const { app, call } = mountSkillInput('/skill:codex:review-helper');
+    await send(app);
+    await vi.waitFor(() => expect(call).toHaveBeenCalledOnce(), { timeout: 10_000 });
+    expect(call.mock.calls[0]![0]).toContain('FIRST_ROOT_BODY');
+    expect(call.mock.calls[0]![0]).toContain(first);
+    expect(call.mock.calls[0]![0]).not.toContain('SECOND_ROOT_BODY');
+    expect(call.mock.calls[0]![0]).not.toContain(second);
+  });
+
+  it('preserves path expressions in the instruction following a valid skill name', async () => {
+    writeSkill(roots.claude, 'review-helper', 'REVIEW_BODY');
+    const { app, call } = mountSkillInput('/skill:claude:review-helper ../secretという文字列を説明して');
+    await send(app);
+    await vi.waitFor(() => expect(call).toHaveBeenCalledOnce(), { timeout: 10_000 });
+    expect(call.mock.calls[0]![0]).toContain('REVIEW_BODY');
+    expect(call.mock.calls[0]![0]).toContain('../secretという文字列を説明して');
+  });
+
+  it('reads only SKILL.md and leaves skill and auxiliary files unchanged', async () => {
+    const body = '# Review\n参照: references/rules.md\n';
+    const directory = writeSkill(roots.claude, 'review-helper', body);
+    const reference = join(directory, 'references', 'rules.md');
+    const script = join(directory, 'scripts', 'check.sh');
+    skillFs.mkdirSync(dirname(reference), { recursive: true });
+    skillFs.mkdirSync(dirname(script), { recursive: true });
+    skillFs.writeFileSync(reference, 'REFERENCE_SECRET_BODY');
+    skillFs.writeFileSync(script, 'SCRIPT_SECRET_BODY');
+    const reads = readPaths();
+    const { app, call } = mountSkillInput('/skill:claude:review-helper');
+    await send(app);
+    await vi.waitFor(() => expect(call).toHaveBeenCalledOnce(), { timeout: 10_000 });
+    const observedReads = reads();
+    expect(observedReads).toContain(join(directory, 'SKILL.md'));
+    expect(observedReads).not.toContain(reference);
+    expect(observedReads).not.toContain(script);
+    const prompt = call.mock.calls[0]![0];
+    expect(prompt).toContain(body);
+    expect(prompt).toContain(directory);
+    expect(prompt).not.toContain('REFERENCE_SECRET_BODY');
+    expect(prompt).not.toContain('SCRIPT_SECRET_BODY');
+    expect(skillFs.readFileSync(join(directory, 'SKILL.md'), 'utf8')).toBe(body);
+    expect(skillFs.readFileSync(reference, 'utf8')).toBe('REFERENCE_SECRET_BODY');
+    expect(skillFs.readFileSync(script, 'utf8')).toBe('SCRIPT_SECRET_BODY');
+    expect(readdirSync(directory).sort()).toEqual(['SKILL.md', 'references', 'scripts']);
+  });
+
+  it.each(['claude', 'codex'] as const)('shows the missing %s skill and all attempted paths without calling the provider', async (tool) => {
+    const { app, call, onExit } = mountSkillInput(`/skill:${tool}:missing`);
+    await send(app);
+    await vi.waitFor(() => expect(frame(app)).toContain(`スキル${tool}:missingを読み込めませんでした`));
+    const paths = tool === 'codex' ? [roots.codex, roots.codexSecondary] : [roots.claude];
+    for (const root of paths) expect(frame(app)).toContain(join(home, root, 'missing', 'SKILL.md'));
+    expect(call).not.toHaveBeenCalled();
+    expect(onExit).not.toHaveBeenCalled();
+  });
+
+  it('shows an English read failure with the codex reference and both attempted paths without calling the provider', async () => {
+    writeSkill(roots.codex, 'other', 'OTHER_SKILL_BODY');
+    const { app, call, onExit } = mountSkillInput('/skill:codex:missing', true, 'en');
+    const paths = [roots.codex, roots.codexSecondary].map((root) => join(home, root, 'missing', 'SKILL.md'));
+    const notice = getLabel('tui.skills.readFailed', 'en', { reference: 'codex:missing', paths: paths.join('\n') });
+    await send(app);
+    await vi.waitFor(() => expect(frame(app)).toContain(notice.replace(/\s/gu, '')));
+    expect(call).not.toHaveBeenCalled();
+    expect(onExit).not.toHaveBeenCalled();
+  });
+
+  it.each(['claude', 'codex'] as const)('shows a %s read failure without using another skill or sending the input', async (tool) => {
+    const directory = writeSkill(roots[tool], 'locked', 'LOCKED_BODY');
+    if (tool === 'codex') writeSkill(roots.codexSecondary, 'locked', 'SECOND_ROOT_BODY');
+    const path = join(directory, 'SKILL.md');
+    const asyncRead = skillFsPromises.readFile;
+    const syncRead = skillFs.readFileSync;
+    const denied = Object.assign(new Error('fixture read denied'), { code: 'EACCES' });
+    vi.spyOn(skillFsPromises, 'readFile').mockImplementation((...args) => {
+      if (String(args[0]) === path) return Promise.reject(denied);
+      return asyncRead(...args);
+    });
+    vi.spyOn(skillFs, 'readFileSync').mockImplementation((...args) => {
+      if (String(args[0]) === path) throw denied;
+      return syncRead(...args);
+    });
+    const { app, call, onExit } = mountSkillInput(`/skill:${tool}:locked`);
+    await send(app);
+    await vi.waitFor(() => expect(frame(app)).toContain(`スキル${tool}:lockedを読み込めませんでした`), { timeout: 10_000 });
+    expect(frame(app)).toContain(path);
+    if (tool === 'codex') expect(frame(app)).toContain(join(home, roots.codexSecondary, 'locked', 'SKILL.md'));
+    expect(call).not.toHaveBeenCalled();
+    expect(onExit).not.toHaveBeenCalled();
+  });
+
+  it('lists supported tools and refuses an unsupported tool before reading skill contents', async () => {
+    const reads = readPaths();
+    const { app, call, onExit } = mountSkillInput('/skill:cursor:review-helper');
+    await send(app);
+    await vi.waitFor(() => {
+      for (const tool of ['claude', 'codex', 'opencode']) expect(frame(app)).toContain(tool);
+    });
+    expect(reads().filter((path) => path.endsWith('/SKILL.md'))).toEqual([]);
+    expect(call).not.toHaveBeenCalled();
+    expect(onExit).not.toHaveBeenCalled();
+  });
+
+  it.each(['../secret', 'nested/secret', 'nested\\secret', 'review..helper'])('rejects invalid skill name %s before reading any skill body', async (name) => {
+    const outside = writeSkill('.claude', 'secret', 'OUTSIDE_SECRET');
+    writeSkill(roots.claude, 'nested/secret', 'NESTED_SECRET');
+    writeSkill(roots.claude, 'review..helper', 'DOTTED_SECRET');
+    const reads = readPaths();
+    const { app, call, onExit } = mountSkillInput(`/skill:claude:${name}`);
+    await send(app);
+    await vi.waitFor(() => expect(errorRows(app).length).toBeGreaterThan(0));
+    expect(reads()).not.toContain(join(outside, 'SKILL.md'));
+    expect(reads().filter((path) => path.endsWith('/SKILL.md'))).toEqual([]);
+    expect(call).not.toHaveBeenCalled();
+    expect(onExit).not.toHaveBeenCalled();
+  });
+
+  it.each(['/skill:', '/skill:claude', '/skill:claude:'])('refuses incomplete skill syntax %s instead of sending ordinary text', async (text) => {
+    const { app, call, onExit } = mountSkillInput(text);
+    await send(app);
+    await vi.waitFor(() => expect(errorRows(app).length).toBeGreaterThan(0));
+    expect(call).not.toHaveBeenCalled();
+    expect(onExit).not.toHaveBeenCalled();
+  });
+
+  it.each(['root', 'directory', 'file', 'prefix sibling'] as const)('refuses an outside symlink at the %s before reading its body', async (location) => {
+    const outsideRelative = location === 'prefix sibling' ? `${roots.claude}-outside` : 'outside-skills';
+    const outsideRoot = join(home, outsideRelative);
+    const outside = writeSkill(outsideRelative, 'review-helper', 'OUTSIDE_SECRET');
+    const root = join(home, roots.claude);
+    const directory = join(root, 'review-helper');
+    if (location === 'root') {
+      skillFs.mkdirSync(dirname(root), { recursive: true });
+      skillFs.symlinkSync(outsideRoot, root, 'dir');
+    } else if (location === 'directory' || location === 'prefix sibling') {
+      skillFs.mkdirSync(root, { recursive: true });
+      skillFs.symlinkSync(outside, directory, 'dir');
+    } else {
+      skillFs.mkdirSync(directory, { recursive: true });
+      skillFs.symlinkSync(join(outside, 'SKILL.md'), join(directory, 'SKILL.md'), 'file');
+    }
+    const reads = readPaths();
+    const { app, call, onExit } = mountSkillInput('/skill:claude:review-helper');
+    await send(app);
+    await vi.waitFor(() => expect(errorRows(app).length).toBeGreaterThan(0), { timeout: 10_000 });
+    expect(reads()).not.toContain(join(outside, 'SKILL.md'));
+    expect(call).not.toHaveBeenCalled();
+    expect(onExit).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['codex', 'unused-codex-home/skills'],
+    ['opencode', 'unused-config-home/opencode/skills'],
+    ['claude', 'project/.claude/skills'],
+    ['codex', 'project/.agents/skills'],
+    ['codex', 'project/.codex/skills'],
+    ['opencode', 'project/.opencode/skills'],
+  ])('does not discover %s skills from nonfixed root %s', async (tool, root) => {
+    const outside = writeSkill(root, 'outside-only', 'NONFIXED_SKILL_BODY');
+    const reads = readPaths();
+    const { app, call } = mountSkillInput(`/skill:${tool}:outside-only`);
+    await send(app);
+    await vi.waitFor(() => expect(frame(app)).toContain('読み込めませんでした'));
+    expect(reads()).not.toContain(join(outside, 'SKILL.md'));
+    expect(call).not.toHaveBeenCalled();
+  });
+
+  it('shows all three tools after TAB at the skill prefix', async () => {
+    const { app, call } = mountSkillInput('/skill:');
+    await flushFrames();
+    app.stdin.write(TAB);
+    await vi.waitFor(() => {
+      for (const tool of ['claude', 'codex', 'opencode']) expect(frame(app)).toContain(tool);
+    });
+    expect(call).not.toHaveBeenCalled();
+  });
+
+  it('completes a unique tool through its colon without adding a space', async () => {
+    const { app, call, onExit } = mountSkillInput('/skill:cl');
+    await flushFrames();
+    app.stdin.write(TAB);
+    await vi.waitFor(() => expect(app.lastFrame()).toContain('❯ /skill:claude:'));
+    app.stdin.write(CTRL_C);
+    await vi.waitFor(() => expect(onExit).toHaveBeenCalled());
+    expect(onExit.mock.calls[0]![1].draft?.text).toBe('/skill:claude:');
+    expect(call).not.toHaveBeenCalled();
+  });
+
+  it('offers only matching skills from the requested tool', async () => {
+    writeSkill(roots.claude, 'review-helper', 'REVIEW');
+    writeSkill(roots.claude, 'release-notes', 'RELEASE');
+    writeSkill(roots.codexSecondary, 'refactor', 'CODEX');
+    const reads = readPaths();
+    const { app } = mountSkillInput('/skill:claude:re');
+    await flushFrames();
+    app.stdin.write(TAB);
+    await vi.waitFor(() => {
+      expect(frame(app)).toContain('review-helper');
+      expect(frame(app)).toContain('release-notes');
+    });
+    expect(frame(app)).not.toContain('refactor');
+    expect(reads().filter((path) => path.endsWith('/SKILL.md'))).toEqual([]);
+  });
+
+  it('combines and deduplicates codex completion candidates from both roots', async () => {
+    writeSkill(roots.codex, 'review-helper', 'FIRST');
+    writeSkill(roots.codex, 'refactor', 'FIRST_ONLY');
+    writeSkill(roots.codexSecondary, 'review-helper', 'SECOND');
+    writeSkill(roots.codexSecondary, 'release-notes', 'SECOND_ONLY');
+    const { app } = mountSkillInput('/skill:codex:re');
+    await flushFrames();
+    app.stdin.write(TAB);
+    await vi.waitFor(() => {
+      for (const name of ['review-helper', 'refactor', 'release-notes']) expect(frame(app)).toContain(name);
+    });
+    const candidates = stripAnsi(app.lastFrame() ?? '').split('\n')
+      .filter((line) => !line.includes('│') && line.includes('review-helper'));
+    expect(candidates).toHaveLength(1);
+  });
+
+  it('completes a unique skill name without adding a trailing space', async () => {
+    writeSkill(roots.claude, 'review-helper', 'REVIEW');
+    writeSkill(roots.claude, 'release-notes', 'RELEASE');
+    const { app, onExit } = mountSkillInput('/skill:claude:rev');
+    await flushFrames();
+    app.stdin.write(TAB);
+    await vi.waitFor(() => expect(app.lastFrame()).toContain('❯ /skill:claude:review-helper'));
+    app.stdin.write(CTRL_C);
+    await vi.waitFor(() => expect(onExit).toHaveBeenCalled());
+    expect(onExit.mock.calls[0]![1].draft?.text).toBe('/skill:claude:review-helper');
+  });
+
+  it('completes a skill starting with a dot from a single dot prefix', async () => {
+    writeSkill(roots.claude, '.hidden', 'HIDDEN_SKILL_BODY');
+    const { app, call, onExit } = mountSkillInput('/skill:claude:.');
+    await vi.waitFor(() => expect(frame(app)).toContain('.hidden'));
+    app.stdin.write(TAB);
+    await vi.waitFor(() => expect(app.lastFrame()).toContain('❯ /skill:claude:.hidden'));
+    app.stdin.write(CTRL_C);
+    await vi.waitFor(() => expect(onExit).toHaveBeenCalled());
+    expect(onExit.mock.calls[0]![1].draft?.text).toBe('/skill:claude:.hidden');
+    expect(call).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    '/skill:opencode:',
+    '/skill:claude:review-helper /skill:cl',
+    '説明 /skill:claude:.',
+    '/skill:claude:..',
+    '/skill:claude:/',
+    '/skill:claude:\\',
+  ])('keeps draft %s unchanged when no completion applies', async (text) => {
+    writeSkill(roots.claude, '.hidden', 'HIDDEN_SKILL_BODY');
+    const { app, call, onExit } = mountSkillInput(text);
+    await flushFrames();
+    app.stdin.write(TAB);
+    await flushFrames();
+    expect(app.lastFrame()).toContain(`❯ ${text}`);
+    expect(stripAnsi(app.lastFrame() ?? '')).not.toMatch(/^\s*[❯ ]+\s*\/skill:/mu);
+    expect(onExit).not.toHaveBeenCalled();
+    app.stdin.write(CTRL_C);
+    await vi.waitFor(() => expect(onExit).toHaveBeenCalled());
+    expect(onExit.mock.calls[0]![1].draft?.text).toBe(text);
+    expect(call).not.toHaveBeenCalled();
+  });
+
+  it('excludes outside symlinks and invalid names from completion without reading their bodies', async () => {
+    writeSkill(roots.claude, 'review-helper', 'REVIEW');
+    writeSkill(roots.claude, 'review..invalid', 'INVALID');
+    const outside = writeSkill('outside-skills', 'review-leak', 'OUTSIDE_SECRET');
+    skillFs.symlinkSync(outside, join(home, roots.claude, 'review-leak'), 'dir');
+    const reads = readPaths();
+    const { app } = mountSkillInput('/skill:claude:re');
+    await flushFrames();
+    app.stdin.write(TAB);
+    await vi.waitFor(() => expect(frame(app)).toContain('review-helper'));
+    expect(frame(app)).not.toContain('review-leak');
+    expect(frame(app)).not.toContain('review..invalid');
+    expect(reads().filter((path) => path.endsWith('/SKILL.md'))).toEqual([]);
+  });
+
+  it.each([
+    '通常の質問',
+    '説明 /skill:claude:review-helper',
+    '`/skill:claude:review-helper`',
+    '> /skill:claude:review-helper',
+    '<!-- /skill:claude:review-helper -->',
+    '```\n/skill:claude:review-helper\n```',
+    '~~~\n/skill:claude:review-helper\n~~~',
+    '~~~\n```\n/skill:claude:review-helper\n```\n~~~',
+    '```\n/skill:claude:review-helper',
+    '~~~\n/skill:claude:review-helper',
+  ])('preserves nonprefix input %j in the provider prompt', async (text) => {
+    writeSkill(roots.claude, 'review-helper', 'UNREQUESTED_SKILL_BODY');
+    const reads = readPaths();
+    const { app, call } = mountSkillInput(text);
+    await send(app);
+    await vi.waitFor(() => expect(call).toHaveBeenCalledOnce());
+    expect(call.mock.calls[0]![0]).toBe(text);
+    expect(reads().filter((path) => path.endsWith('/SKILL.md'))).toEqual([]);
+  });
+
+  it('keeps existing slash completion and local command handling when skills are enabled', async () => {
+    const { app, call, onExit } = mountSkillInput('/can');
+    await flushFrames();
+    app.stdin.write(TAB);
+    await vi.waitFor(() => expect(app.lastFrame()).toContain('❯ /cancel'));
+    app.stdin.write(ENTER);
+    await vi.waitFor(() => expect(onExit).toHaveBeenCalled());
+    expect(onExit.mock.calls[0]![0]).toEqual({ kind: 'result', result: { action: 'cancel', task: '' } });
+    expect(call).not.toHaveBeenCalled();
+  });
+
+  it('keeps skill syntax as ordinary text when expansion is not enabled', async () => {
+    writeSkill(roots.claude, 'review-helper', 'UNREQUESTED_SKILL_BODY');
+    const text = '/skill:claude:review-helper';
+    const { app, call } = mountSkillInput(text, false);
+    await send(app);
+    await vi.waitFor(() => expect(call).toHaveBeenCalledOnce());
+    expect(call.mock.calls[0]![0]).toBe(text);
+  });
+
+  it('does not send an interrupted skill after its pending file read completes', async () => {
+    const directory = writeSkill(roots.claude, 'review-helper', 'REVIEW_BODY');
+    const path = join(directory, 'SKILL.md');
+    const actualRead = skillFsPromises.readFile;
+    let release!: (body: string) => void;
+    const pending = new Promise<string>((resolve) => { release = resolve; });
+    const read = vi.spyOn(skillFsPromises, 'readFile').mockImplementation((...args) =>
+      String(args[0]) === path ? pending : actualRead(...args));
+    const { app, call } = mountSkillInput('/skill:claude:review-helper');
+    await send(app);
+    await vi.waitFor(() => expect(read).toHaveBeenCalledWith(path, 'utf8'), { timeout: 10_000 });
+    app.stdin.write(ESC);
+    await vi.waitFor(() => expect(frame(app)).toContain(UI.responseInterrupted.replace(/\s/gu, '')));
+    release('REVIEW_BODY');
+    await pending;
+    await flushFrames();
+    expect(call).not.toHaveBeenCalled();
+    app.stdin.write('follow-up question');
+    await send(app);
+    await vi.waitFor(() => expect(call).toHaveBeenCalledOnce());
+    expect(call.mock.calls[0]![0]).toBe('follow-up question');
+  });
+
+  it('expands queued skill input separately while still merging adjacent ordinary messages', async () => {
+    writeSkill(roots.claude, 'review-helper', 'QUEUED_SKILL_BODY');
+    const { app, call } = mountSkillInput('first question');
+    let release!: (response: Awaited<ReturnType<ProviderAgent['call']>>) => void;
+    call.mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }));
+    await send(app);
+    await vi.waitFor(() => expect(call).toHaveBeenCalledOnce());
+    for (const text of ['plain one', 'plain two', '/skill:claude:review-helper queued note', 'plain three']) {
+      app.stdin.write(text);
+      await flushFrames();
+      app.stdin.write(ENTER);
+      await flushFrames();
+    }
+    release({ persona: 'interactive', status: 'done', content: 'first answer', timestamp: new Date() });
+    await vi.waitFor(() => expect(call).toHaveBeenCalledTimes(4), { timeout: 10_000 });
+    expect(call.mock.calls[1]![0]).toBe('plain one\nplain two');
+    expect(call.mock.calls[2]![0]).toContain('QUEUED_SKILL_BODY');
+    expect(call.mock.calls[2]![0]).toContain('queued note');
+    expect(call.mock.calls[2]![0]).not.toContain('plain three');
+    expect(call.mock.calls[3]![0]).toBe('plain three');
+  });
+});
 
 const ENTER = '\r';
 const ALT_ENTER = '\x1b\r';
@@ -251,6 +762,7 @@ function createScriptedConversation(
 }
 
 interface RenderOverrides {
+  readonly enableSkillExpansion?: boolean;
   readonly lang?: 'ja' | 'en';
   readonly autoSubmit?: boolean;
   readonly initialHistory?: readonly string[];
@@ -266,11 +778,12 @@ interface RenderOverrides {
 function renderConversation(
   conversation: TuiConversation,
   submitMode: 'chat' | 'summarize',
-  onExit: (exit: ConversationExit) => void,
+  onExit: ConversationViewProps['onExit'],
   overrides: RenderOverrides = {},
 ) {
   return render(
     <ConversationView
+      {...(overrides.enableSkillExpansion === undefined ? {} : { enableSkillExpansion: overrides.enableSkillExpansion })}
       ui={UI}
       lang={overrides.lang ?? 'en'}
       conversation={conversation}

@@ -40,6 +40,7 @@ export type TuiDispatchOutcome =
 type TuiDispatchResult = TuiDispatchOutcome | string | null;
 
 export interface TuiConversationRunOptions {
+  readonly enableSkillExpansion?: boolean;
   readonly cwd: string;
   readonly lang: 'en' | 'ja';
   readonly conversation: TuiConversation;
@@ -196,6 +197,7 @@ export async function runTuiConversation(
       readonly carried: ConversationCarryOver;
     }>(({ settle, fail }) => (
       <ConversationView
+        enableSkillExpansion={options.enableSkillExpansion}
         ui={{
           thinking: getLabel('tui.ui.thinking', options.lang),
           extendedThinking: getLabel('tui.ui.extendedThinking', options.lang),
