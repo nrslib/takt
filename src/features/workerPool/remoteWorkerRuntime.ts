@@ -26,12 +26,13 @@ export class RemoteWorkerRuntime {
   private readonly responseDirectory: string;
   private readonly connections = new Map<string, Connection>();
   private readonly pending = new Map<string, PendingPull>();
+  private observedProjects = new Set<string>();
   private records: RemoteTaskRecord[] = [];
   private tail: Promise<void> = Promise.resolve();
   private closed = false;
 
   constructor(private readonly input: { directory: string;
-    dispatcher: Pick<TaskDispatcher, 'setRemoteWorkers' | 'restore' | 'dispatch' | 'remoteRecords' | 'hasProjectSnapshot' | 'hasCompleteSnapshot' | 'project' | 'pull' | 'decline' | 'release'>;
+    dispatcher: Pick<TaskDispatcher, 'setRemoteWorkers' | 'restore' | 'dispatch' | 'remoteSnapshots' | 'hasProjectSnapshot' | 'hasCompleteSnapshot' | 'project' | 'pull' | 'decline' | 'release'>;
     version: string; now(): number; credentials?: RemoteCredentialsConfig }) {
     this.registry = new WorkerRegistry(input.directory);
     this.responseDirectory = join(input.directory, WORKER_PULL_RESPONSES_DIRECTORY);
@@ -64,16 +65,26 @@ export class RemoteWorkerRuntime {
     this.records = this.records.map((current) => sameExecution(current.assignment, record.assignment) ? record : current);
   }
 
+  private observeProjects(): RemoteTaskRecord[] {
+    const snapshots = this.input.dispatcher.remoteSnapshots();
+    const complete = snapshots.every(({ projectId, kind }) => kind === 'observed'
+      || kind === 'retiring' && this.observedProjects.has(projectId));
+    this.observedProjects = new Set(snapshots.filter(({ projectId, kind }) =>
+      kind === 'observed' || this.observedProjects.has(projectId)).map(({ projectId }) => projectId));
+    const observed = snapshots.flatMap((snapshot) => snapshot.kind === 'observed' ? snapshot.records : []);
+    // Keep previously observed reservations and claim identities until the project can be read again.
+    this.records = [...observed, ...this.records.filter((record) =>
+      !this.input.dispatcher.hasProjectSnapshot(record.assignment.projectId))];
+    if (!complete) throw new Error('Worker pool project assignments could not be restored');
+    return observed;
+  }
+
   private async refresh(): Promise<void> {
     if (this.closed) return;
     const registered = await this.registry.list();
     this.setWorkers(registered);
     await this.input.dispatcher.dispatch();
-    const observed = this.input.dispatcher.remoteRecords();
-    this.records = [...observed, ...this.records.filter((record) =>
-      !this.input.dispatcher.hasProjectSnapshot(record.assignment.projectId))];
-    if (!this.input.dispatcher.hasCompleteSnapshot()) throw new Error('Worker pool project assignments could not be restored');
-    for (const record of this.records) {
+    for (const record of this.observeProjects()) {
       if (record.cleanupId !== undefined && !record.cleanupAcknowledged) {
         const connection = this.connections.get(record.assignment.workerId);
         if (connection?.registration.registrationGeneration === record.assignment.registrationGeneration) {
@@ -217,6 +228,7 @@ export class RemoteWorkerRuntime {
           }
           if (request.command.kind === 'credentials') {
             const record = this.records.find((record) => record.status === 'running' && sameExecution(record.assignment, request.assignment)
+              && this.input.dispatcher.hasProjectSnapshot(record.assignment.projectId)
               && record.assignment.leaseExpiresAt > this.input.now());
             if (record === undefined) throw new WorkerRejectedError('Remote credential assignment is no longer valid');
             try {
@@ -256,6 +268,8 @@ export class RemoteWorkerRuntime {
   private async answerPull(request: Extract<WorkerRequest, { kind: 'pull' }>, registration: WorkerRegistration, sink: WorkerConnectionSink): Promise<void> {
     const assignment = await this.pull(request, registration);
     if (assignment === undefined) return;
+    if (assignment !== null && this.observedProjects.has(assignment.projectId)
+      && !this.input.dispatcher.hasProjectSnapshot(assignment.projectId)) return;
     this.pending.delete(responseKey(request));
     const envelope = this.envelope(request, request.requestId);
     if (assignment !== null && !this.records.some((record) => record.status === 'running' && sameExecution(record.assignment, assignment))) {
@@ -265,6 +279,7 @@ export class RemoteWorkerRuntime {
   }
 
   private async renew(assignment: RemoteAssignment): Promise<RemoteAssignment | undefined> {
+    if (!this.input.dispatcher.hasProjectSnapshot(assignment.projectId)) throw new Error('Remote worker project is unavailable');
     const result = await this.project(assignment.projectId, { kind: 'renew', assignment: executionIdentity(assignment),
       now: this.input.now(), leaseExpiresAt: this.input.now() + WORKER_LEASE_MS });
     if (result.kind !== 'updated') throw new Error('Unexpected remote lease result');

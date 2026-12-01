@@ -7,6 +7,8 @@ interface WorkerProjectFactory {
 }
 
 type HostCleanup = { kind: 'closed' } | { kind: 'failed'; error: unknown };
+type RemoteProjectSnapshot = { projectId: string; kind: 'observed'; records: RemoteTaskRecord[] }
+  | { projectId: string; kind: 'retiring' | 'missing' };
 
 export class TaskDispatcher implements WorkerPullPort {
   private readonly hosts = new Map<string, WorkerProject>();
@@ -36,8 +38,13 @@ export class TaskDispatcher implements WorkerPullPort {
 
   setRemoteWorkers(workers: readonly PoolWorker[]): void { this.remoteWorkers = workers.map((worker) => ({ ...worker })); }
 
-  remoteRecords(): RemoteTaskRecord[] {
-    return [...this.work.values()].flatMap((work) => work.remoteRecords ?? []).map((record) => structuredClone(record));
+  remoteSnapshots(): RemoteProjectSnapshot[] {
+    return this.projectsToInspect.map((projectId) => {
+      const work = this.work.get(projectId);
+      return work === undefined
+        ? { projectId, kind: this.retiringHostCount(projectId) === 0 ? 'missing' : 'retiring' }
+        : { projectId, kind: 'observed', records: structuredClone(work.remoteRecords ?? []) };
+    });
   }
 
   release(assignment: PoolAssignment): void {
