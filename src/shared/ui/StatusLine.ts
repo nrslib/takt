@@ -22,6 +22,11 @@ interface StatusLineOptions {
   readonly truncate?: boolean;
 }
 
+export interface StatusLineHandle {
+  update(message: string): void;
+  dispose(): void;
+}
+
 function truncateLine(text: string, columns: number): string {
   if (measureWidth(text) <= columns) return text;
   if (columns <= 0) return '';
@@ -59,7 +64,6 @@ function sharesOutputTerminal(stdoutFd: number, stderrFd: number): boolean {
 
 class StatusLineImpl {
   private active = false;
-  private message = '';
   private frame = 0;
   private intervalId?: ReturnType<typeof setInterval>;
   private rawStdoutWrite?: RawWrite;
@@ -69,27 +73,48 @@ class StatusLineImpl {
   private spinnerRendered = false;
   private outputLineOpen = false;
   private options: StatusLineOptions = {};
-  private suspendedStatus?: { message: string; options: StatusLineOptions };
+  private baseStatus?: { message: string; options: StatusLineOptions };
+  private readonly activities = new Map<symbol, string>();
   private suspendDepth = 0;
 
   /** Progress feedback must not corrupt streamed text or leak into redirected output. */
   start(message: string, options: StatusLineOptions = {}): void {
-    if (this.suspendDepth > 0) {
-      this.suspendedStatus = { message, options };
-      return;
-    }
-    if (this.active) {
-      this.message = message;
-      return;
-    }
     if (!process.stdout.isTTY) return;
+    this.baseStatus = {
+      message,
+      options: this.active && this.baseStatus !== undefined ? this.baseStatus.options : options,
+    };
+    this.startRendering();
+  }
+
+  registerActivity(message: string): StatusLineHandle {
+    const key = Symbol();
+    if (process.stdout.isTTY) {
+      this.activities.set(key, message);
+      this.startRendering();
+    }
+    return {
+      update: (nextMessage) => {
+        // 全体stopで無効になった表示元は、次のrunへ状態を持ち込まない。
+        if (!this.activities.has(key)) return;
+        this.activities.delete(key);
+        this.activities.set(key, nextMessage);
+      },
+      dispose: () => {
+        if (!this.activities.delete(key)) return;
+        if (this.activities.size === 0 && this.baseStatus === undefined) this.stopRendering();
+      },
+    };
+  }
+
+  private startRendering(): void {
+    if (this.active || this.suspendDepth > 0 || !process.stdout.isTTY) return;
 
     const stderrSharesOutputTerminal = process.stderr.isTTY === true
       && sharesOutputTerminal(process.stdout.fd, process.stderr.fd);
 
     this.active = true;
-    this.message = message;
-    this.options = options;
+    this.options = this.baseStatus?.options ?? {};
     this.frame = 0;
     this.outputLineOpen = false;
 
@@ -111,7 +136,8 @@ class StatusLineImpl {
         if (output.includes('\n')) {
           const lastNewline = output.lastIndexOf('\n');
           this.outputLineOpen = hasVisibleContent(output.slice(lastNewline + 1));
-          this.render();
+          // 即時の基底表示を保ち、活動状態はイベント処理後のタイマーで描く。
+          if (this.options.renderImmediately === true && this.activities.size === 0) this.render();
         } else if (hasVisibleContent(output)) {
           this.outputLineOpen = true;
         }
@@ -121,16 +147,14 @@ class StatusLineImpl {
     process.stdout.write = wrapWrite(raw, true);
     process.stderr.write = wrapWrite(rawStderrWrite, stderrSharesOutputTerminal);
 
-    if (options.renderImmediately === true) this.render();
-    this.intervalId = setInterval(() => this.render(), options.intervalMs ?? 80);
+    if (this.options.renderImmediately === true) this.render();
+    this.intervalId = setInterval(() => this.render(), this.options.intervalMs ?? 80);
   }
 
   update(message: string): void {
-    if (this.suspendDepth > 0) {
-      this.suspendedStatus = { message, options: this.suspendedStatus?.options ?? this.options };
-      return;
+    if (this.baseStatus !== undefined || this.suspendDepth > 0) {
+      this.baseStatus = { message, options: this.baseStatus?.options ?? this.options };
     }
-    this.message = message;
   }
 
   /** Readline can erase an unfinished body when its prompt begins on that body's line. */
@@ -144,14 +168,11 @@ class StatusLineImpl {
       return;
     }
 
-    const message = this.message;
-    const options = this.options;
     if (this.outputLineOpen) {
       this.rawStdoutWrite?.('\n');
       this.outputLineOpen = false;
     }
-    this.stop();
-    this.suspendedStatus = { message, options };
+    this.stopRendering();
     this.suspendDepth = 1;
   }
 
@@ -161,16 +182,18 @@ class StatusLineImpl {
     this.suspendDepth--;
     if (this.suspendDepth > 0) return;
 
-    if (this.suspendedStatus === undefined) return;
-    const { message, options } = this.suspendedStatus;
-    this.suspendedStatus = undefined;
-    this.start(message, options);
+    if (this.baseStatus !== undefined || this.activities.size > 0) this.startRendering();
   }
 
   /** Later tasks must not inherit terminal ownership or pending progress from an earlier task. */
   stop(): void {
     this.suspendDepth = 0;
-    this.suspendedStatus = undefined;
+    this.baseStatus = undefined;
+    this.activities.clear();
+    this.stopRendering();
+  }
+
+  private stopRendering(): void {
     this.options = {};
     if (!this.active) return;
     this.active = false;
@@ -197,7 +220,9 @@ class StatusLineImpl {
     this.rendering = true;
     try {
       const f = FRAMES[this.frame++ % FRAMES.length];
-      let line = `${f} ${this.message}`;
+      const activity = [...this.activities.values()].at(-1);
+      const message = [this.baseStatus?.message, activity].filter((part) => part !== undefined).join(' | ');
+      let line = `${f} ${message}`;
       if (this.options.truncate) {
         line = truncateLine(line, process.stdout.columns ?? 80);
       }

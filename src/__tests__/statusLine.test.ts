@@ -104,6 +104,27 @@ describe('StatusLine', () => {
     expect((await readTerminalText(stdoutChunks.join(''))).trim()).toMatch(/^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] Updated$/u);
   });
 
+  it('redraws immediate base progress after a newline and waits for activity updates before the next tick', () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    statusLine.start('Running...', { renderImmediately: true });
+    stdoutChunks = [];
+    process.stdout.write('base log\n');
+    expect(stdoutChunks.at(-1)).toContain('Running...');
+    const activity = statusLine.registerActivity('Read');
+    stdoutChunks = [];
+    process.stdout.write('first log\n');
+    process.stdout.write('second log\n');
+    activity.update('write_stdin');
+    const frames = () => stdoutChunks.filter((chunk) => /[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/u.test(chunk));
+    expect(frames()).toEqual([]);
+
+    vi.advanceTimersByTime(80);
+
+    expect(frames()).toHaveLength(1);
+    expect(frames()[0]).toContain('Running... | write_stdin');
+    expect(stdoutChunks.join('')).toContain('first log\nsecond log\n');
+  });
+
   it.each(['stdout', 'stderr'] as const)(
     'keeps the spinner running when %s terminal metadata cannot be read',
     async (streamName) => {
@@ -535,6 +556,33 @@ describe('StatusLine', () => {
     statusLine.start('test');
     statusLine.stop();
     statusLine.stop(); // should not throw
+  });
+
+  it('restores the output streams when the last standalone activity is disposed', () => {
+    vi.useFakeTimers();
+    const stdout = process.stdout.write;
+    const stderr = process.stderr.write;
+    const handle = statusLine.registerActivity('thinking...');
+    vi.advanceTimersByTime(80);
+    expect(stdoutChunks.join('')).toContain('thinking...');
+    handle.dispose();
+    expect(process.stdout.write).toBe(stdout);
+    expect(process.stderr.write).toBe(stderr);
+    stdoutChunks = [];
+    vi.advanceTimersByTime(160);
+    expect(stdoutChunks).toEqual([]);
+  });
+
+  it('ignores updates and disposal from a handle invalidated by a previous run', () => {
+    vi.useFakeTimers();
+    const old = statusLine.registerActivity('old activity');
+    statusLine.stop();
+    statusLine.start('next run');
+    old.update('stale activity');
+    old.dispose();
+    vi.advanceTimersByTime(80);
+    expect(stdoutChunks.join('')).toContain('next run');
+    expect(stdoutChunks.join('')).not.toContain('activity');
   });
 
   it('should be safe to call stop without start', () => {

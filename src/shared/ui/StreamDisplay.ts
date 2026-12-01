@@ -10,7 +10,7 @@ import { randomUUID } from 'node:crypto';
 import { ToolActivityDisplay, resolveToolActivityDisplayMode } from './ToolActivityDisplay.js';
 import type { ToolActivityDisplayMode } from '../tool-activity/types.js';
 import type { StreamEvent, StreamCallback } from '../types/provider.js';
-import { formatToolInput } from './toolInput.js';
+import { StreamStatus } from './StreamStatus.js';
 import { sanitizeTerminalStreamText, sanitizeTerminalText } from '../utils/text.js';
 
 /** Progress information for stream display */
@@ -33,11 +33,7 @@ export class StreamDisplay {
   private textBuffer = '';
   private isFirstText = true;
   private isFirstThinking = true;
-  private toolSpinner: {
-    intervalId: ReturnType<typeof setInterval>;
-  } | null = null;
-  private spinnerFrames = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
-  private spinnerFrame = 0;
+  private readonly streamStatus: StreamStatus;
 
   constructor(
     private agentName: string,
@@ -46,6 +42,7 @@ export class StreamDisplay {
     private readonly toolDisplayMode: ToolActivityDisplayMode = resolveToolActivityDisplayMode('terminal', process.stdout.isTTY !== true),
   ) {
     this.activity = this.createActivity();
+    this.streamStatus = new StreamStatus(this.toolDisplayMode, this.quiet);
   }
 
   private createActivity(): ToolActivityDisplay {
@@ -72,29 +69,6 @@ export class StreamDisplay {
     console.log(chalk.gray(`[${this.agentName}]${progressPart} Model: ${sanitizeTerminalText(model)}`));
   }
 
-
-  private startToolSpinner(tool: string, inputPreview: string): void {
-    this.stopToolSpinner();
-
-    const message = `${chalk.yellow(sanitizeTerminalText(tool))} ${chalk.gray(inputPreview)}`;
-    this.toolSpinner = {
-      intervalId: setInterval(() => {
-        const frame = this.spinnerFrames[this.spinnerFrame];
-        this.spinnerFrame = (this.spinnerFrame + 1) % this.spinnerFrames.length;
-        process.stdout.write(`\r  ${chalk.cyan(frame)} ${message}`);
-      }, 80),
-    };
-  }
-
-  private stopToolSpinner(): void {
-    if (this.toolSpinner) {
-      clearInterval(this.toolSpinner.intervalId);
-      process.stdout.write('\r\x1b[K');
-      this.toolSpinner = null;
-      this.spinnerFrame = 0;
-    }
-  }
-
   showToolUse(tool: string, input: Record<string, unknown>): void {
     this.handleToolEvent({ type: 'tool_use', data: { id: randomUUID(), tool, input } });
   }
@@ -110,38 +84,30 @@ export class StreamDisplay {
   }
 
   private handleToolEvent(event: StreamEvent): void {
-    this.stopToolSpinner();
-    this.flushThinking();
+    this.isFirstThinking = true;
     this.flushText();
-    const entries = this.activity.handle(event);
-    if (this.quiet || this.toolDisplayMode !== 'compact') return;
-    if (event.type === 'tool_use' || event.type === 'tool_output') {
-      const entry = entries.at(-1);
-      if (entry && entry.tool !== 'AskUserQuestion') {
-        const preview = formatToolInput(entry.tool, entry.input);
-        if (event.type === 'tool_use' || preview !== '') this.startToolSpinner(this.activity.toolLabel(entry), preview);
-      }
-    }
+    this.activity.handle(event);
+    this.streamStatus.tools(this.activity);
   }
 
   showThinking(_thinking: string): void {
     if (this.quiet || this.toolDisplayMode === 'silent') return;
-    this.stopToolSpinner();
     this.flushText();
     if (this.isFirstThinking) {
       const progress = this.buildProgressPrefix();
       console.log(chalk.magenta(`[${this.agentName}]${progress ? ` ${progress}` : ''} thinking:`));
       this.isFirstThinking = false;
     }
+    this.streamStatus.thinking();
   }
 
   flushThinking(): void {
+    this.streamStatus.clear();
     this.isFirstThinking = true;
   }
 
   showText(text: string): void {
     if (this.quiet || this.toolDisplayMode === 'silent') return;
-    this.stopToolSpinner();
     this.flushThinking();
 
     if (this.isFirstText) {
@@ -167,7 +133,7 @@ export class StreamDisplay {
   }
 
   flush(): void {
-    this.stopToolSpinner();
+    this.streamStatus.flush();
     this.flushThinking();
     this.flushText();
     this.activity.flush();
@@ -175,7 +141,7 @@ export class StreamDisplay {
 
   showResult(success: boolean, error?: string): void {
     if (this.toolDisplayMode === 'silent') return;
-    this.stopToolSpinner();
+    this.streamStatus.flush();
     this.flushThinking();
     this.flushText();
     console.log();
@@ -190,7 +156,7 @@ export class StreamDisplay {
   }
 
   reset(): void {
-    this.stopToolSpinner();
+    this.streamStatus.flush();
     this.activity = this.createActivity();
     this.textBuffer = '';
     this.isFirstText = true;
