@@ -2,13 +2,14 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { getLabel } from '../shared/i18n/index.js';
 import { goalRecord } from './helpers/goal-fixtures.js';
 import type { GoalQuestion } from '../infra/goals/schema.js';
+import { containsSlackPrBodyCommand, slackLinks } from '../shared/utils/slackText.js';
 import { formatGoalNotification, formatGoalQuestionNotification, formatStandaloneQuestionNotification, managerTurnFailureNotification } from '../infra/goals/notifications.js';
 const doubles = vi.hoisted(() => ({ config: vi.fn(), language: vi.fn(), webhook: vi.fn(), send: vi.fn() }));
 vi.mock('../infra/config/managerConfig.js', () => ({ resolveManagerConfig: doubles.config }));
 vi.mock('../infra/config/resolveConfigValue.js', async (original) => ({
   ...await original<typeof import('../infra/config/resolveConfigValue.js')>(), resolveConfigValue: doubles.language,
 }));
-vi.mock('../shared/utils/slackWebhook.js', () => ({ getSlackWebhookUrl: doubles.webhook, sendSlackNotification: doubles.send }));
+vi.mock('../shared/utils/slackWebhook.js', () => ({ getSlackWebhookUrl: doubles.webhook, sendSlackNotification: doubles.send, sendSlackNotificationWithStatus: doubles.send }));
 import { resolveManagerNotificationOptions, sendSavedGoalNotifications, sendSavedStandaloneQuestionNotification } from '../features/manager/notifications.js';
 const policy = { question: true, awaiting_merge: true, completed: true, progress: true, blocked: true, custom: true };
 beforeEach(() => {
@@ -30,7 +31,8 @@ it.each(['ja', 'en'] as const)('formats a standalone question with the same %s d
   expect(standaloneText[0]).toContain('project');
   expect(standaloneText).toContain(question.body);
   expect(standaloneText).toContain(getLabel('manager.slack.inquiryId', language, { id: question.id }));
-  expect(standaloneText).toEqual(goalText);
+  const [heading, ...questionLines] = standaloneText;
+  expect(goalText).toEqual([heading, '', goal.objective, ...questionLines]);
   expect(question).toEqual(before);
 });
 
@@ -205,12 +207,41 @@ it.each([
   if (kind === 'custom') expect(guidance).toContain('customer-export');
 });
 
-it('keeps an old raw command in the saved goal while emitting only safe Slack status', async () => {
-  const body = 'PR failed: Command failed: gh pr create --title fixture --body confidential pull request description';
+it.each([
+  ['single-line title', 'Command failed: gh pr create --title fixture --body confidential pull request description'],
+  ['multiline title with a managed body', 'Command failed: gh pr create --title First line\nSecond line'
+    + ' --body <!-- takt:goal-pr:start -->\n\nconfidential pull request description\n\n<!-- takt:goal-pr:end --> --head goal-branch --base main\n'
+    + 'GraphQL: repository not found'],
+  ['multiline title and plain body', 'Command failed: gh pr create --title First line\nSecond line'
+    + ' --body confidential pull request description\nBody continuation --head goal-branch\n'
+    + 'GraphQL: repository not found'],
+])('keeps an old raw command with %s in the saved goal while emitting only safe Slack status', async (_shape, command) => {
+  const body = 'PR failed: ' + command;
   const current = { ...goalRecord(), notifications: [{ ...notice, kind: 'blocked' as const, body }] };
   await sendSavedGoalNotifications('/work/customer-export', goalRecord(), current, 'https://example.test/secret');
-  expect(doubles.send.mock.calls[0]?.[1]).toContain(getLabel('manager.slack.goalStatuses.blocked', 'ja'));
-  expect(doubles.send.mock.calls[0]?.[1]).not.toMatch(/pr create|--body|confidential/iu);
+  expect(doubles.send).toHaveBeenCalledOnce();
+  const sentText: string = doubles.send.mock.calls[0]![1];
+  expect(sentText).toContain(getLabel('manager.slack.goalStatuses.blocked', 'ja'));
+  expect(sentText).toContain(getLabel('manager.slack.failureDetailOmitted', 'ja'));
+  expect(sentText).not.toMatch(/pr create|--body|confidential/iu);
   expect(current.notifications[0]?.body).toBe(body);
-  expect(formatGoalNotification(current, current.notifications[0]!, 'ja', 'customer-export', 'tui')).toContain(body);
+  expect(formatGoalNotification(current, current.notifications[0]!, 'ja', 'customer-export', 'tui')).toContain(body.split('\n', 1)[0]);
+});
+
+it('redacts actual PR body command failures and preserves prose about the flag on separate lines', () => {
+  expect(containsSlackPrBodyCommand('Command failed: gh pr edit URL --body=private draft\npermission denied')).toBe(true);
+  expect(containsSlackPrBodyCommand('Document gh pr create --draft.\nThe --body flag is optional in this example.')).toBe(false);
+  expect(containsSlackPrBodyCommand('Command failed: gh pr create --draft\nFor details about the --body flag, check the docs.')).toBe(false);
+  expect(containsSlackPrBodyCommand('Command failed: gh pr create --title fixture\nFor details about the --body flag, check the docs.')).toBe(false);
+  expect(containsSlackPrBodyCommand('Document gh pr create --body at the command line.')).toBe(false);
+});
+
+it('converts links only outside inline code and fenced code samples', () => {
+  const link = '[Docs](https://example.test)';
+  const ticks = '`';
+  const inline = ticks.repeat(2);
+  const fence = ticks.repeat(3);
+  const lines = [link, ticks + link + ticks, inline + link + inline, fence + 'md', link, fence + ticks, '~~~', link, '~~~', link];
+  const text = slackLinks(lines.join('\n')).split('\n');
+  expect(text).toEqual(['<https://example.test|Docs>', ...lines.slice(1, -1), '<https://example.test|Docs>']);
 });

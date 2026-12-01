@@ -14,7 +14,7 @@ export function ManagerAnswerDialog({ answerTarget, bodyText, bodyRange, lang }:
 }): ReactElement {
   const { pending, stage, choice } = answerTarget;
   const { question } = pending;
-  const choices = choice === null ? [] : questionChoices(answerTarget, lang);
+  const choices = stage === 'report' || choice !== null ? questionChoices(answerTarget, lang) : [];
   return (
     <Box borderStyle="round" flexDirection="column" paddingX={1}>
       <Text bold wrap="truncate-end">{getLabel(`manager.inquiryKinds.${question.kind ?? 'question'}`, lang)} · {toDisplayText(questionProject(pending))}</Text>

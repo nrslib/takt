@@ -15,7 +15,7 @@ import type { ConversationCommand, QuestionTarget } from '../manager/conversatio
 import { buildSlackGoalProposal, parseSlackGoalProposal, SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS } from '../manager/slackGoalProposal.js';
 import type { ConversationRecord, PendingSummary } from '../../infra/conversations/schema.js';
 import type { KnownBlock } from '@slack/types';
-import { containsSlackPrBodyCommand, fitSlackMarkdown, SLACK_MARKDOWN_LIMIT } from '../../shared/utils/slackText.js';
+import { containsSlackPrBodyCommand, escapeSlackMentions, fitSlackMarkdown, SLACK_MARKDOWN_LIMIT } from '../../shared/utils/slackText.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitiveText.js';
 import type { SlackDeliveryResult } from '../../infra/slack/client.js';
 
@@ -90,10 +90,9 @@ export function createDirectorSlackConversationPort(options: {
   };
   const postReply = async ({ channelId, parentTs }: SlackThread, status: string, message: string) => {
     const heading = getLabel(`director.slackStatuses.${status}`, options.language);
-    const { text } = fitSlackMarkdown(safeSlackText(message, options.language), SLACK_MARKDOWN_LIMIT,
-      '\n\n' + getLabel('director.slackReadDetails', options.language));
+    const text = escapeSlackMentions(safeSlackText(message, options.language));
     if (text === '') return { kind: 'delivered' as const };
-    const blocks = [statusBlock(heading), markdownBlock(text)];
+    const blocks = text.length <= SLACK_MARKDOWN_LIMIT ? [statusBlock(heading), markdownBlock(text)] : undefined;
     const sending = options.client.postThreadMessage({ channelId, parentTs }, `${heading}\n\n${text}`, blocks);
     postings.add(sending);
     try { return await sending; }

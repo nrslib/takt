@@ -2442,7 +2442,7 @@ it('delivers a saved PR publication failure through inbox admission to the manag
 });
 
 
-it.each(['verified', 'offline', 'stale-head', 'closed', 'disabled', 'superseded', 'no-slack', 'configured-offline', 'post-in-flight', 'same-head-new-run', 'retry', 'retry-closed'] as const)(
+it.each(['verified', 'offline', 'stale-head', 'closed', 'disabled', 'superseded', 'retry-storage', 'no-slack', 'configured-offline', 'post-in-flight', 'same-head-new-run', 'retry', 'retry-closed'] as const)(
   'routes the saved preparation result to Director independently of the manager turn (%s)', async (condition) => {
     vi.spyOn(FileDaemonWatchSource.prototype, 'pullRequests').mockResolvedValue([]);
     vi.spyOn(autoRun, 'ensureManagerRun').mockResolvedValue(undefined);
@@ -2532,6 +2532,21 @@ it.each(['verified', 'offline', 'stale-head', 'closed', 'disabled', 'superseded'
     await enqueue();
     await enqueue();
     expect(observation).not.toHaveBeenCalled();
+    if (condition === 'retry-storage') {
+      await writeFile(taskFile, '{bad');
+      await prepared.check(sender, signal);
+      expect(errors).toHaveBeenCalledOnce();
+      expect(await prepared.hasUnprocessedNotice()).toBe(false);
+      expect(observation).not.toHaveBeenCalled();
+      await writeFile(taskFile, JSON.stringify({ tasks: [task] }));
+      await prepared.check(sender, signal);
+      expect(errors).toHaveBeenCalledOnce();
+      expect(post).not.toHaveBeenCalled();
+      expect(observation).not.toHaveBeenCalled();
+      now += 5_000;
+      expect(await prepared.hasUnprocessedNotice()).toBe(true);
+      errors.mockClear();
+    }
     const checking = prepared.check(condition === 'configured-offline' ? undefined : sender, signal);
     if (condition === 'superseded') {
       await observationEntered.promise;
@@ -2557,7 +2572,7 @@ it.each(['verified', 'offline', 'stale-head', 'closed', 'disabled', 'superseded'
     for await (const notice of new DaemonNotifications(f.directory).iterate()) {
       if (notice.conversationId === director && notice.id.startsWith('prepared-pr-')) notices.push(notice);
     }
-    if (condition !== 'verified' && condition !== 'offline' && condition !== 'no-slack' && condition !== 'post-in-flight' && condition !== 'same-head-new-run' && !retrying) {
+    if (condition !== 'verified' && condition !== 'offline' && condition !== 'no-slack' && condition !== 'post-in-flight' && condition !== 'retry-storage' && condition !== 'same-head-new-run' && !retrying) {
       expect(notices).toEqual([]);
       expect(post).not.toHaveBeenCalled();
       expect(ordinary.mock.calls.flatMap(([batch]) => batch)).toEqual([]);

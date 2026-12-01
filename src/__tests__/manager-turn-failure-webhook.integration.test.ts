@@ -1,10 +1,11 @@
-import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { sendSavedGoalNotifications } from '../features/manager/notifications.js';
 import type { Goal } from '../infra/goals/schema.js';
+import { deliverSlackPrState } from '../features/manager/slackPrFailureDelivery.js';
 import { notifyManagerTurnFailure } from '../features/manager/turnFailureNotification.js';
 import { notifyTaktGoal } from '../features/mcp/goalNotificationOperations.js';
 import { invalidateGlobalConfigCache } from '../infra/config/global/globalConfig.js';
@@ -124,4 +125,50 @@ it('suppresses only the last successfully posted PR failure and sends it again a
   await sendSavedGoalNotifications(cwd, published, failedAgain, webhookUrl);
   expect(fetchMock).toHaveBeenCalledTimes(5);
   expect(messages()[4]).toContain(getLabel('manager.slack.failureOperations.create', 'ja'));
+
+  const reopenedAndCompleted: Goal = { ...failedAgain, notifications: [...failedAgain.notifications, {
+    id: randomUUID(), recordedAt: new Date().toISOString(), kind: 'awaiting_merge', body: 'Updated completion evidence',
+  }] };
+  await sendSavedGoalNotifications(cwd, { ...failedAgain, status: 'created' }, reopenedAndCompleted, webhookUrl, true);
+  expect(fetchMock).toHaveBeenCalledTimes(5);
+  const repeated = { ...reopenedAndCompleted, notifications: [
+    ...reopenedAndCompleted.notifications!, failure(otherFingerprint, 'PR failed again'),
+  ] };
+  await sendSavedGoalNotifications(cwd, reopenedAndCompleted, repeated, webhookUrl);
+  expect(fetchMock).toHaveBeenCalledTimes(6);
+});
+
+it.each(['invalid JSON', 'incorrect fields', 'oversized', 'unexpected file type'] as const)(
+  'writes a valid Slack receipt only when its existing contents are corrupt (%s)', async (kind) => {
+    const { id } = goalRecord();
+    const key = createHash('sha256').update(JSON.stringify([id, webhookUrl])).digest('hex');
+    const directory = join(cwd, '.takt', 'manager-slack');
+    mkdirSync(directory);
+    const path = join(directory, key + '.json');
+    if (kind === 'unexpected file type') mkdirSync(path);
+    else writeFileSync(path, kind === 'invalid JSON' ? '{' : kind === 'oversized' ? 'x'.repeat(4097) : '{"other":null}');
+    const failure = { fingerprint: 'a'.repeat(64), message: 'PR operation failed' };
+    await deliverSlackPrState(cwd, id, webhookUrl, failure);
+    if (kind === 'unexpected file type') {
+      expect(statSync(path).isDirectory()).toBe(true);
+      return;
+    }
+    await deliverSlackPrState(cwd, id, webhookUrl, failure);
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({ fingerprint: failure.fingerprint });
+  },
+);
+
+it.each(['ja', 'en'] as const)('keeps the %s standalone webhook heading when omitting PR command details', async (language) => {
+  writeFileSync(join(cwd, '.takt', 'config.yaml'), 'language: ' + language + '\n');
+  const error = new Error('Command failed: gh pr create --body private draft');
+  const notice = await notifyManagerTurnFailure(cwd, undefined, error);
+  const message = JSON.parse(String(fetchMock.mock.calls[0]![1]?.body)) as { text: string };
+  expect(message.text.split('\n')).toEqual([
+    expect.stringContaining(getLabel('manager.slack.goalStatuses.blocked', language)),
+    getLabel('manager.slack.standaloneFailureDetailOmitted', language),
+  ]);
+  expect(message.text).toContain(basename(cwd));
+  expect(message.text).not.toMatch(/--body|private draft/u);
+  expect(notice).toContain(error.message);
 });

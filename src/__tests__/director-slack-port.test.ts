@@ -397,6 +397,24 @@ it('delivers a human inquiry to director Slack and saves a thread reply as an an
   } finally { await port.close(); }
 });
 
+it('posts a long Director reply once as full text after escaping mentions', async () => {
+  const { port, input, client } = fixture();
+  try {
+    await port.receive(endpoint, 'status');
+    client.postThreadMessage.mockClear();
+    const mention = '<!channel>';
+    const body = 'あ'.repeat(12_000 - mention.length) + mention;
+    const delivery = input.open.mock.calls[0]![1];
+    await delivery.deliver(id, { ...result(), result: { kind: 'reply', message: body } }, version);
+
+    const heading = getLabel('director.slackStatuses.result', 'en');
+    const text = heading + '\n\n' + body.replace(mention, '&lt;!channel>');
+    expect(client.postThreadMessage).toHaveBeenCalledExactlyOnceWith(
+      { channelId: endpoint.channelId, parentTs: endpoint.parentTs }, text, undefined);
+    expect(input.detach).toHaveBeenCalledExactlyOnceWith('attachment');
+  } finally { await port.close(); }
+});
+
 it('acknowledges queued speech and later delivers its result to the same thread', async () => {
   const { port, input, client } = fixture();
   input.submit.mockResolvedValueOnce({ kind: 'accepted', operationId: 'operation', queuedMessageCount: 2 });

@@ -89,11 +89,13 @@ function slackHeading(label: string, project: string, title: string): string {
   return `*Manager｜${label} · ${project} · ${shortenText(singleLine(title), OBJECTIVE_LIMIT)}*`;
 }
 
-function formatSlackQuestion(question: GoalQuestion, language: Language, project: string, pullRequest?: Goal['pullRequest']): string {
+function formatSlackQuestion(question: GoalQuestion, language: Language, project: string, goal?: Pick<Goal, 'objective' | 'pullRequest'>): string {
   const status = question.status === 'pending' ? question.kind === 'operation_request' ? 'operation' : 'human' : question.status;
   const title = slackHeading(getLabel(`manager.slack.inquiryStatus.${status}`, language), project, question.body);
-  const lines = [title, '', `*${getLabel(question.kind === 'operation_request' ? 'manager.slack.requestedOperation' : 'manager.slack.decision', language)}*`,
-    shortenText(question.body, QUESTION_BODY_LIMIT)];
+  const lines = [title];
+  if (goal !== undefined) lines.push('', shortenText(singleLine(goal.objective), OBJECTIVE_LIMIT));
+  lines.push('', `*${getLabel(question.kind === 'operation_request' ? 'manager.slack.requestedOperation' : 'manager.slack.decision', language)}*`,
+    shortenText(question.body, QUESTION_BODY_LIMIT));
   if (question.recommendation !== undefined) {
     lines.push('', `*${getLabel('manager.answerRecommendation', language)}*`, shortenText(question.recommendation, QUESTION_RECOMMENDATION_LIMIT));
   }
@@ -111,7 +113,7 @@ function formatSlackQuestion(question: GoalQuestion, language: Language, project
   }
   if (question.status === 'pending' && question.kind !== 'approval') lines.push('', getLabel('manager.notificationAnswer', language));
   lines.push(getLabel('manager.slack.inquiryId', language, { id: question.id }));
-  if (pullRequest !== undefined) lines.push(pullRequest.url);
+  if (goal?.pullRequest !== undefined) lines.push(goal.pullRequest.url);
   return lines.join('\n');
 }
 
@@ -124,13 +126,13 @@ function slackCompletionSummary(summary: string, language: Language): string {
     : shortenText(completionDigest(summary, language), BODY_LIMIT);
 }
 
-export function formatPreparedGoalPrNotification(goal: Goal, language: Language, project: string): string {
+export function formatPreparedGoalPrNotification(goal: Goal, language: Language, project: string, head: string): string {
   const pullRequest = goal.pullRequest;
   if (pullRequest === undefined) throw new Error('Prepared PR notification requires a pull request');
   return [
     slackHeading(getLabel('manager.slack.mergeReady', language), project, `PR #${pullRequest.number}`),
     '', slackCompletionSummary(goal.completion?.summary ?? goal.objective, language),
-    '', getLabel('manager.slack.verifiedPreparation', language),
+    '', getLabel('manager.slack.recordedPreparation', language, { head }),
     getLabel('manager.slack.mergeAction', language, { branch: goal.integrationBranch }),
     pullRequest.url,
   ].join('\n');
@@ -142,11 +144,12 @@ function formatSlackGoalNotification(goal: Goal, notification: GoalNotificationI
   const pullRequest = goal.pullRequest;
   const question = kind === 'question' ? goal.questions?.find((saved) =>
     saved.recipient === 'human' && notification.body.startsWith(questionNotificationPrefix(saved.id))) : undefined;
-  if (question !== undefined) return formatSlackQuestion(question, language, project, pullRequest);
+  if (question !== undefined) return formatSlackQuestion(question, language, project, goal);
   if (kind === 'awaiting_merge') {
     return [
       slackHeading(getLabel(pullRequest === undefined ? 'manager.slack.prPending' : 'manager.slack.prPublished', language), project,
         pullRequest === undefined ? objective : `PR #${pullRequest.number}`),
+      ...(pullRequest === undefined ? [] : ['', shortenText(singleLine(objective), OBJECTIVE_LIMIT)]),
       '', slackCompletionSummary(goal.completion?.summary ?? notification.body, language),
       ...(pullRequest === undefined ? [] : ['', getLabel('manager.slack.prFinishingPending', language), pullRequest.url]),
     ].join('\n');

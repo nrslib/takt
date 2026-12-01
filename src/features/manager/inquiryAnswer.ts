@@ -1,6 +1,7 @@
 import { basename } from 'node:path';
 import type { GoalQuestion } from '../../infra/goals/schema.js';
 import type { QuestionTarget } from './conversationPort.js';
+import { snapshotItemKey } from './snapshotChanges.js';
 import type { InquiryOwner } from '../../infra/goals/standalone-inquiries.js';
 
 export type PendingQuestion = { readonly question: GoalQuestion } & (
@@ -10,6 +11,12 @@ export type PendingQuestion = { readonly question: GoalQuestion } & (
 
 export function isPendingHumanQuestion(question: GoalQuestion): boolean {
   return question.status === 'pending' && question.recipient === 'human' && question.kind !== 'approval';
+}
+
+export function includesPendingQuestion(questions: readonly PendingQuestion[], pending: PendingQuestion): boolean {
+  const key = snapshotItemKey({ kind: 'inquiry', inquiry: { target: pending, question: pending.question } });
+  return questions.some((candidate) =>
+    snapshotItemKey({ kind: 'inquiry', inquiry: { target: candidate, question: candidate.question } }) === key);
 }
 
 export function questionProject(target: QuestionTarget): string {

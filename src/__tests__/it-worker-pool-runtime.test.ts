@@ -148,7 +148,7 @@ async function queuePreparedPullRequest() {
     goalBranch: goal.branch, goalSha: sha, targetBranch: goal.integrationBranch, summary: 'done', instructions: [],
     changeSummary: { filesChanged: 0, files: [], additions: 0, deletions: 0, truncated: false, totalsTruncated: false },
   } }));
-  const preparation = runner.enqueuePrMergeTask({ goalId: goal.id, prUrl: pr.url, prNumber: pr.number,
+  const preparation = runner.enqueuePrMergeTask({ goalId: goal.id, prUrl: pr.url + '/?view=1#changes', prNumber: pr.number,
     headBranch: goal.branch, baseBranch: goal.integrationBranch, headSha: sha, headRepositoryUrl: 'git@github.com:example/project.git',
     headRepositoryPushUrls: ['git@github.com:example/project.git'], until: 'prepare', workflow: 'pr-merge', method: 'squash',
     worktreePath: join(cwd, 'clone'), threatCheckMaxDiffBytes: 1000 });
@@ -192,6 +192,7 @@ it('persists the prepared goal event and frees the builtin slot before a slow We
     const savedEvent = { kind: 'completion', goalId: goal.id, taskName: preparation.name, runSlug, result };
     expect(inFlight.events).toEqual([expect.objectContaining({ event: expect.objectContaining(savedEvent) })]);
     expect(inFlight.text).toContain(pr.url);
+    expect(inFlight.text).toContain(result.preparedPrHeadSha!);
     expect(inFlight.signal.aborted).toBe(false);
     expect(finished).toHaveBeenCalledExactlyOnceWith(preparation.name);
     expect(getProjectExecutionOwner(cwd)).toBeUndefined();

@@ -108,15 +108,13 @@ export function applyEditorKey(state: EditorState, key: EditorKey): EditorState 
   }
 }
 
+export function rememberEditorText(state: EditorState, text: string): EditorState {
+  return { ...state, history: recordSubmission(state.history, text), historyIndex: null, draftBeforeHistory: null };
+}
+
 /** Push the submitted text onto history and return a cleared editor. */
 export function commitEditorInput(state: EditorState, submitted: string): EditorState {
-  return {
-    text: '',
-    cursor: 0,
-    history: recordSubmission(state.history, submitted),
-    historyIndex: null,
-    draftBeforeHistory: null,
-  };
+  return { ...rememberEditorText(state, submitted), text: '', cursor: 0 };
 }
 
 /** Replace the whole buffer, placing the cursor at the end (used by completion accept). */

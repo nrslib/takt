@@ -121,13 +121,16 @@ export class PreparedGoalPrNotices {
         const candidate = candidateSchema.parse(JSON.parse(value.toString('utf8')) as unknown);
         if (candidateName(candidate) !== entry.name) throw new Error('Prepared PR work item identity mismatch');
         if (candidate.retryAt > this.now()) continue;
-        if (await this.process(candidate, sender, signal)) {
-          await unlink(path).catch((error: unknown) => { if (!hasCode(error, 'ENOENT')) throw error; });
-        } else {
-          const attempts = Math.min(candidate.attempts + 1, 4);
-          await writePrivateFile(path, JSON.stringify({ ...candidate, attempts, noticeHandled: true,
-            retryAt: this.now() + Math.min(5_000 * 2 ** candidate.attempts, 60_000) }), signal);
+        let finished: boolean;
+        try { finished = await this.process(candidate, sender, signal); }
+        catch (error) {
+          if (signal.aborted) throw error;
+          this.onError(error);
+          await this.defer(path, candidate, candidate.noticeHandled, signal);
+          continue;
         }
+        if (finished) await unlink(path).catch((error: unknown) => { if (!hasCode(error, 'ENOENT')) throw error; });
+        else await this.defer(path, candidate, true, signal);
       } catch (error) {
         if (signal.aborted) throw error;
         this.onError(error);
@@ -135,12 +138,18 @@ export class PreparedGoalPrNotices {
     }
   }
 
+  private async defer(path: string, candidate: Candidate, noticeHandled: boolean, signal: AbortSignal): Promise<void> {
+    const attempts = Math.min(candidate.attempts + 1, 4);
+    await writePrivateFile(path, JSON.stringify({ ...candidate, attempts, noticeHandled,
+      retryAt: this.now() + Math.min(5_000 * 2 ** candidate.attempts, 60_000) }), signal);
+  }
+
   async close(): Promise<void> {
     await this.scan?.return(undefined);
     this.scan = undefined;
   }
 
-  // Pending Slack posts alone do not keep a non-resident daemon without a listener alive.
+  // Deferred work remains durable without keeping a non-resident daemon alive during backoff.
   async hasUnprocessedNotice(): Promise<boolean> {
     for await (const entry of iterateWatchEntries(this.pending)) {
       if (!entry.isFile() || !/^[a-f0-9]{64}\.json$/u.test(entry.name)) continue;
@@ -148,7 +157,7 @@ export class PreparedGoalPrNotices {
         const raw = await readPrivateFile(join(this.pending, entry.name), 16 * 1024);
         if (raw === undefined) continue;
         const candidate = candidateSchema.parse(JSON.parse(raw.toString('utf8')) as unknown);
-        if (!candidate.noticeHandled) return true;
+        if (!candidate.noticeHandled && candidate.retryAt <= this.now()) return true;
       } catch { /* The delivery loop reports unreadable work items. */ }
     }
     return false;

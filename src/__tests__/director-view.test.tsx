@@ -9,6 +9,7 @@ import { stripAnsi } from '../shared/utils/text.js';
 import { randomUUID } from 'node:crypto';
 import type { SnapshotValue } from '../features/manager/conversationPort.js';
 import { conversationId } from '../infra/conversations/identity.js';
+import { createInquiry } from '../infra/goals/inquiry.js';
 import type { ToolActivityEntry } from '../shared/tool-activity/types.js';
 
 afterEach(cleanup);
@@ -529,6 +530,37 @@ it('only shows the history tool name and status unless a manager result is inspe
   app.stdin.write('\x0f');
   await vi.waitFor(() => expect(app.lastFrame()).toContain(body));
   app.unmount();
+});
+
+it('closes an externally removed Director question and retains its discussion draft', async () => {
+  const target = { goalId: '550e8400-e29b-41d4-a716-446655440000', repositoryDirectory: '/project' };
+  const question = createInquiry({ body: 'Which branch?', options: ['A', 'B'] });
+  const client = new ManagerClientDouble({ items: [{ kind: 'inquiry', inquiry: { target, question, objective: 'Choose a branch' } }] });
+  const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit: vi.fn() }));
+  try {
+    await vi.waitFor(() => expect(app.lastFrame()).toContain('Pending questions: 1'));
+    app.stdin.write('Original draft');
+    app.stdin.write('\x12');
+    await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('manager.selectionTitles.answer', 'en')));
+    app.stdin.write('\r');
+    await vi.waitFor(() => expect(app.lastFrame()).toContain('Discuss this question'));
+    app.stdin.write('\t');
+    await vi.waitFor(() => expect(app.lastFrame()).toContain('› Discuss this question'));
+    app.stdin.write('\r');
+    await vi.waitFor(() => expect(app.lastFrame()).toContain('Discussing question'));
+    app.stdin.write('Discussion draft');
+    await vi.waitFor(() => expect(app.lastFrame()).toContain('Discussion draft'));
+    client.change({ items: [] });
+    await vi.waitFor(() => {
+      expect(app.lastFrame()).toContain(getLabel('manager.discussionDraftSaved', 'en'));
+      expect(app.lastFrame()).toContain('Original draft');
+      expect(app.lastFrame()).not.toContain('Discussing question');
+    });
+    app.stdin.write('\x1b[27u');
+    app.stdin.write('\x1b[A');
+    await vi.waitFor(() => expect(app.lastFrame()).toContain('Discussion draft'));
+    expect(client.commands()).toEqual([]);
+  } finally { app.unmount(); }
 });
 
 it('finds a PR prepared before the Director TUI opened without replaying its notice', async () => {

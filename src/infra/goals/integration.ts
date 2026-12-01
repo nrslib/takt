@@ -253,14 +253,12 @@ export async function completeGoal(
     assertCompletionAllowed(current, goal);
     const updated = recordPullRequestFailure({ ...current, status: 'awaiting_merge', completion: waiting,
       pullRequest: bodyFailure === undefined ? pullRequest : current.pullRequest }, failure, notifications, language);
-    const previousPublication = current.notifications?.filter((notice) =>
-      notice.prFailure !== undefined || notice.source === 'goal_pr_published').at(-1);
     const published = failure === undefined && pullRequest !== undefined;
-    const changedPublication = published && (current.pullRequest?.url !== pullRequest.url || previousPublication?.prFailure !== undefined);
+    const changedPublication = published && current.pullRequest?.url !== pullRequest.url;
     return current.status === 'awaiting_merge' && !changedPublication
       ? updated : appendGoalNotification(updated, {
         kind: 'awaiting_merge', body: summary,
-        ...(published ? { source: 'goal_pr_published' as const } : {}),
+        ...(changedPublication ? { source: 'goal_pr_published' as const } : {}),
       }, notifications);
   });
   if (failure !== undefined) {

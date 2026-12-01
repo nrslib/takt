@@ -7,7 +7,7 @@ import { StatusLine } from '../tui/StatusLine.js';
 import { ToolActivityView } from '../tui/ToolActivityView.js';
 import { TranscriptView, type TranscriptEntry } from '../tui/TranscriptEntryView.js';
 import { FALLBACK_USER_MESSAGE_COLORS } from '../tui/terminalColors.js';
-import { createEditorState, applyEditorKey, commitEditorInput } from '../tui/editorState.js';
+import { createEditorState, applyEditorKey, commitEditorInput, rememberEditorText } from '../tui/editorState.js';
 import { resolveEditorKey } from '../tui/editorKeys.js';
 import { toDisplayText } from '../tui/displayText.js';
 import { getLabel } from '../../shared/i18n/index.js';
@@ -17,7 +17,7 @@ import { useManagerQuestionAnswer } from '../manager/useManagerQuestionAnswer.js
 import { useManagerSelection } from '../manager/useManagerSelection.js';
 import { ManagerAnswerDialog } from '../manager/ManagerAnswerDialog.js';
 import { ManagerSelectionDialog } from '../manager/ManagerSelectionDialog.js';
-import { isPendingHumanQuestion, questionDiscussionMessage, questionProject, type PendingQuestion } from '../manager/inquiryAnswer.js';
+import { includesPendingQuestion, isPendingHumanQuestion, questionDiscussionMessage, questionProject, type PendingQuestion } from '../manager/inquiryAnswer.js';
 import { ManagerSummaryDialog } from '../manager/ManagerSummaryDialog.js';
 import { formatPendingSummary } from '../manager/summaryDisplay.js';
 import { useConversationToolHistory } from '../manager/useConversationToolHistory.js';
@@ -92,12 +92,20 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
     selection.refresh({ questions, goals: [] });
     if (!currentSnapshot) return;
     const target = questionAnswer.answerTarget?.pending;
-    if (target !== undefined && !questions.some((entry) => entry.question.id === target.question.id
-      && entry.goalId === target.goalId && entry.goalId !== null && target.goalId !== null
-      && entry.repositoryDirectory === target.repositoryDirectory)) {
-      questionAnswer.clearAnswer(); editAnswer(createEditorState(''));
+    if (target !== undefined && !includesPendingQuestion(questions, target)) {
+      questionAnswer.clearAnswer();
+      editAnswer(createEditorState(''));
     }
-  }, [snapshot.items, currentSnapshot]);
+    if (discussion !== null && !includesPendingQuestion(questions, discussion.pending)) {
+      const draft = discussionEditorRef.current.text;
+      finishDiscussion();
+      editDiscussion(createEditorState(''));
+      if (draft.trim() !== '') {
+        edit(rememberEditorText(editorRef.current, draft));
+        append(getLabel('manager.discussionDraftSaved', lang));
+      } else append(getLabel('manager.discussionClosed', lang));
+    }
+  }, [snapshot.items, currentSnapshot, discussion]);
   useEffect(() => {
     const resized = (): void => { setColumns(stdout.columns ?? 80); setRows(stdout.rows ?? 24); };
     stdout.on('resize', resized);
@@ -158,8 +166,9 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
     - Number(snapshot.error !== null) - Number(snapshot.readStatus !== 'complete') - Number(snapshot.state?.interrupted === true)
     - Number(queued > 0) - Number(pendingQuestionCount > 0) - 1));
   usePaste((text) => {
-    if (selection.isOpen() || inventory.isOpen() || savingAnswer.current || answerTarget?.stage === 'report') return;
+    if (selection.isOpen() || inventory.isOpen() || savingAnswer.current) return;
     if (answerTarget !== null) questionAnswer.switchToFreeText();
+    if (answerTarget?.stage === 'report') return;
     if (discussion !== null) editDiscussion(applyEditorKey(discussionEditorRef.current, { kind: 'paste', text }));
     else if (answerTarget !== null) editAnswer(applyEditorKey(answerEditorRef.current, { kind: 'paste', text }));
     else edit(applyEditorKey(editorRef.current, { kind: 'paste', text }));
@@ -193,12 +202,10 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
         } catch (error) { append(getErrorMessage(error)); }
         finally { savingAnswer.current = false; }
       })) return;
-      if (answerTarget.stage !== 'report') {
-        const editing = key.return && (key.shift || key.meta) ? { kind: 'newline' as const } : resolveEditorKey(input, key, width);
-        if (editing !== null) {
-          if (editing.kind === 'insert' && editing.text !== '') questionAnswer.switchToFreeText();
-          editAnswer(applyEditorKey(answerEditorRef.current, editing));
-        }
+      const editing = key.return && (key.shift || key.meta) ? { kind: 'newline' as const } : resolveEditorKey(input, key, width);
+      if (editing !== null) {
+        if (editing.kind === 'insert' && editing.text !== '') questionAnswer.switchToFreeText();
+        if (answerTarget.stage !== 'report') editAnswer(applyEditorKey(answerEditorRef.current, editing));
       }
       return;
     }

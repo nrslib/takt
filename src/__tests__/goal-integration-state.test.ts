@@ -1133,11 +1133,13 @@ it('saves PR recovery instructions and the failure reason when a PR is unavailab
   expect(goal.workLog.at(-1)?.summary).toContain('origin unavailable');
   expect(goal.notifications?.map((notification) => notification.kind)).toEqual(['blocked', 'awaiting_merge']);
   const completion = structuredClone(goal.completion);
+  const beforeRetry = structuredClone(goal.notifications ?? []);
   await completeGoal('/project', goal.id, sourceSha, 'new evidence', 'approve', undefined, policy, undefined, 'ja');
   expect(goal.pullRequest).toMatchObject({ number: 1950 });
   expect(goal.completion).toEqual({ ...completion, summary: 'new evidence' });
-  expect(goal.notifications?.slice(0, 2).map((notification) => notification.kind)).toEqual(['blocked', 'awaiting_merge']);
-  expect(goal.notifications?.at(-1)).toMatchObject({ kind: 'awaiting_merge', source: 'goal_pr_published' });
+  expect(goal.notifications).toEqual([...beforeRetry,
+    expect.objectContaining({ kind: 'awaiting_merge', source: 'goal_pr_published' }),
+  ]);
 });
 
 it('does not pass saved human checks when resubmitting a different reviewed SHA', async () => {
@@ -1190,8 +1192,7 @@ it.each([undefined, 'New checks'])('rebuilds current evidence and changes after 
   expect(prepareGoalPullRequest).toHaveBeenLastCalledWith('/project', previous, expected, expected.humanChecks,
     'ja', undefined, expect.any(Function));
   expect(doubles.diff).toHaveBeenLastCalledWith('/project', advancedTarget, sourceSha, 50, undefined);
-  expect(goal.notifications?.slice(0, -1)).toEqual(previous.notifications);
-  expect(goal.notifications?.at(-1)).toMatchObject({ kind: 'awaiting_merge', source: 'goal_pr_published', body: 'Current evidence' });
+  expect(goal.notifications).toEqual(previous.notifications);
 });
 
 it.each(['read', 'update'] as const)('retains the PR and records every body %s failure regardless of blocked notification policy', async (operation) => {

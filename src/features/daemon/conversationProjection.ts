@@ -149,19 +149,20 @@ export async function* directorProjection(routing: DaemonRouting, files: DaemonD
       catch (error) { if (isMissing(error)) continue; throw error; }
       let tasks: readonly WatchTask[] = [];
       try { tasks = await readWatchTasks(directory); }
-      catch (error) {
-        errors.push(error);
-        yield readDiagnostic(join(directory, '.takt', TASKS_FILE_NAME), error);
-      }
+      catch (error) { yield readDiagnostic(join(directory, '.takt', TASKS_FILE_NAME), error); }
       for (const entry of await listWatchEntries(root)) {
         if (!entry.isDirectory() || !GoalIdSchema.safeParse(entry.name).success) continue;
         const path = join(root, entry.name, 'goal.json');
         try {
           const goal = await files.goal(path);
           if (goal.id !== entry.name) throw new Error('Display goal identity mismatch');
-          const prepared = currentPreparedGoalPr(goal, tasks);
-          const preparedPr = prepared !== undefined && !await isPreparedGoalPrObsolete(routing.directory, directory, goal.id, prepared)
-            ? { number: prepared.pr.number, url: prepared.pr.url, head: prepared.head } : undefined;
+          let preparedPr: Extract<SnapshotItem, { kind: 'director_goal' }>['preparedPr'];
+          try {
+            const prepared = currentPreparedGoalPr(goal, tasks);
+            if (prepared !== undefined && !await isPreparedGoalPrObsolete(routing.directory, directory, goal.id, prepared)) {
+              preparedPr = { number: prepared.pr.number, url: prepared.pr.url, head: prepared.head };
+            }
+          } catch (error) { yield readDiagnostic(path + ' (PR preparation)', error); }
           yield { kind: 'director_goal', goal: displayGoal(goal, directory, tasks), managerId, ...(preparedPr === undefined ? {} : { preparedPr }) };
           yield* goalInquiries(goal, directory);
         } catch (error) {

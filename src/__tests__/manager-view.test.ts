@@ -907,3 +907,34 @@ it('opens a separate discussion draft for an identified question and preserves t
   });
   await waitFor(() => expect(app.lastFrame()).toContain('Unrelated draft'));
 });
+
+it('closes a discussion whose question was removed and keeps its draft in input history', async () => {
+  const client = new ManagerClientDouble();
+  const assignment = client.getSnapshot().items[0]!;
+  const question = createInquiry({ body: 'Which configuration?', options: ['A', 'B'] });
+  const target = { goalId: null, owner: { kind: 'repository', repositoryDirectory: cwd } } as const;
+  client.change({ items: [assignment, { kind: 'inquiry', inquiry: { target, question } }] });
+  const { app } = mount('en', client);
+  await waitFor(() => expect(app.lastFrame()).toContain('Pending 1'));
+  app.stdin.write('Original draft');
+  app.stdin.write(QUESTION_MENU);
+  await waitFor(() => expect(app.lastFrame()).toContain(getLabel('manager.selectionTitles.answer', 'en')));
+  app.stdin.write(ENTER);
+  await waitFor(() => expect(app.lastFrame()).toContain('Discuss this question'));
+  app.stdin.write('\t');
+  await waitFor(() => expect(app.lastFrame()).toContain('› Discuss this question'));
+  app.stdin.write(ENTER);
+  await waitFor(() => expect(app.lastFrame()).toContain('Discussing question'));
+  app.stdin.write('Discussion draft');
+  await waitFor(() => expect(app.lastFrame()).toContain('Discussion draft'));
+  client.change({ items: [assignment] });
+  await waitFor(() => {
+    expect(app.lastFrame()).toContain(getLabel('manager.discussionDraftSaved', 'en'));
+    expect(app.lastFrame()).toContain('Original draft');
+    expect(app.lastFrame()).not.toContain('Discussing question');
+  });
+  app.stdin.write(ESC);
+  app.stdin.write('\x1b[A');
+  await waitFor(() => expect(app.lastFrame()).toContain('Discussion draft'));
+  expect(client.commands()).toEqual([]);
+});

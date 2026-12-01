@@ -4,7 +4,7 @@ import { Box, Text, useStdout } from 'ink';
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactElement } from 'react';
 import { useManagerAbortConfirmation, type ManagerGoalConfirmationTarget } from './useManagerAbortConfirmation.js';
 import { useManagerQuestionAnswer, type SaveManagerAnswer } from './useManagerQuestionAnswer.js';
-import { isPendingHumanQuestion, questionDiscussionMessage, questionProject, type PendingQuestion } from './inquiryAnswer.js';
+import { includesPendingQuestion, isPendingHumanQuestion, questionDiscussionMessage, questionProject, type PendingQuestion } from './inquiryAnswer.js';
 import { useManagerSummaryApproval } from './useManagerSummaryApproval.js';
 import { MAKE_GOAL_COMMAND, useManagerInput } from './useManagerInput.js';
 import { ManagerAnswerDialog } from './ManagerAnswerDialog.js';
@@ -28,7 +28,7 @@ import { resolveSlashCompletions } from '../tui/slashCompletion.js';
 import { useSlashCompletion } from '../tui/useSlashCompletion.js';
 import { TranscriptView, type TranscriptEntry } from '../tui/TranscriptEntryView.js';
 import { StatusLine } from '../tui/StatusLine.js';
-import { applyEditorKey, createEditorState, type EditorState } from '../tui/editorState.js';
+import { applyEditorKey, createEditorState, rememberEditorText, type EditorState } from '../tui/editorState.js';
 import { FALLBACK_USER_MESSAGE_COLORS } from '../tui/terminalColors.js';
 import { toDisplayText, toSingleLineText } from '../tui/displayText.js';
 import { getErrorMessage } from '../../shared/utils/index.js';
@@ -197,12 +197,21 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     if (snapshot.connection !== 'connected' || snapshot.readStatus === 'complete') savingAnswer.current = null;
   }, [snapshot.connection, snapshot.readStatus]);
   useEffect(() => {
-    if (snapshot.connection !== 'connected' || snapshot.readStatus !== 'complete' || answerTarget === null) return;
-    if (!questions.some(({ question }) => question.id === answerTarget.pending.question.id)) {
+    if (snapshot.connection !== 'connected' || snapshot.readStatus !== 'complete') return;
+    if (answerTarget !== null && !includesPendingQuestion(questions, answerTarget.pending)) {
       clearAnswer(answerTarget.pending.question.id);
       editAnswer(createEditorState(''));
     }
-  }, [snapshot.connection, snapshot.readStatus, snapshot.items]);
+    if (discussion !== null && !includesPendingQuestion(questions, discussion.pending)) {
+      const draft = discussionEditorRef.current.text;
+      finishDiscussion();
+      editDiscussion(createEditorState(''));
+      if (draft.trim() !== '') {
+        edit(rememberEditorText(editorRef.current, draft));
+        append(getLabel('manager.discussionDraftSaved', lang));
+      } else append(getLabel('manager.discussionClosed', lang));
+    }
+  }, [snapshot.connection, snapshot.readStatus, snapshot.items, discussion]);
   useEffect(() => {
     setPending(state?.pending ?? null);
     resetChoice();
@@ -497,7 +506,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
   }
   const toolContentHeight = epicsOpen || selection.selection !== null || answerTarget !== null || abortTarget !== null ? 0
     : Math.max(0, (rows ?? 24) - promptRows - 2 - completionRows - 1 - hintRows - queueRows
-      - (splitStatus ? 2 : 1) - (summaryVisible ? 6 : 0)
+      - (splitStatus ? 2 : 1) - (summaryVisible ? 6 : 0) - Number(discussion !== null)
       - Number(snapshot.connection !== 'connected') - Number(snapshot.readStatus !== 'complete') - Number(state?.interrupted === true));
   const toolHeight = tools.height(toolContentHeight);
   useManagerInput({
@@ -546,7 +555,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     <StatusLine busy={busy} label={statusLabel} streamed="" />
     {queueRows > 0 && <QueueView heading={queueHeading}
       lines={queuedMessages.slice(0, queueRows - 1).map((message) => sanitizeSensitiveText(message))} />}
-    {discussion !== null && <Text bold>{getLabel('manager.discussionHeading', lang, {
+    {discussion !== null && <Text bold wrap="truncate-end">{getLabel('manager.discussionHeading', lang, {
       id: discussion.pending.question.id.slice(0, 8), project: toDisplayText(questionProject(discussion.pending)),
     })}</Text>}
     <PromptInput text={visibleEditor.text} cursor={visibleEditor.cursor} contentWidth={contentWidth}

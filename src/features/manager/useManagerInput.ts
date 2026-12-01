@@ -63,8 +63,8 @@ export function useManagerInput({
     if (exiting.current || savingAnswer.current) return;
     if (selection.isOpen() || isEpicsOpen()) return;
     if (abortTarget !== null) { onInputUnavailable(abortTarget.kind); return; }
-    if (answerTarget?.stage === 'report') return;
     if (answerTarget !== null) questionAnswer.switchToFreeText();
+    if (answerTarget?.stage === 'report') return;
     editDraft(applyEditorKey(editorRef.current, { kind, text }));
   };
   const pasteText = (text: string): void => {

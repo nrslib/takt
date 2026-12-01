@@ -7,6 +7,7 @@
 import { execFile, execFileSync } from 'node:child_process';
 import { z } from 'zod';
 import { PrHeadObservationMismatchError, PrStatusTimeoutError, type PrDetails } from '../../core/workflow/system/pr-execution-context.js';
+import { sanitizeSensitiveText } from '../../shared/utils/sensitiveText.js';
 import { createLogger, getErrorMessage } from '../../shared/utils/index.js';
 import { fetchPaginatedApi } from '../git/paginated-api.js';
 import { isTaktManagedPrBody } from '../git/format.js';
@@ -1854,10 +1855,12 @@ export function createPullRequest(options: CreatePrOptions, cwd: string): Create
 
     return { success: true, url };
   } catch (err) {
-    const errorMessage = getErrorMessage(err);
-    const output = err instanceof Error && 'stderr' in err && typeof err.stderr === 'string' ? err.stderr.trim() : '';
-    log.error('PR creation failed', { error: errorMessage });
-    return { success: false, error: errorMessage, ...(output === '' ? {} : { errorOutput: output }) };
+    const detail = getErrorMessage(err);
+    const stderr = err instanceof Error && 'stderr' in err && typeof err.stderr === 'string' ? err.stderr.trim() : '';
+    const error = stderr !== '' ? sanitizeSensitiveText(stderr)
+      : detail.startsWith('Command failed:') ? 'No diagnostic from GitHub CLI' : sanitizeSensitiveText(detail);
+    log.error('PR creation failed', { error });
+    return { success: false, error, ...(stderr === '' ? {} : { errorOutput: error }) };
   }
 }
 

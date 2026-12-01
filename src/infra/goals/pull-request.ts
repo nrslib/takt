@@ -148,7 +148,9 @@ export async function prepareGoalPullRequest(
       await runPrCommand(['pr', 'edit', existing.url, '--body', body], cwd, { signal });
     } catch (error) {
       signal?.throwIfAborted();
-      throw new GoalPullRequestUnavailableError(`Goal PR body update failed: ${safeExternalErrorMessage(error)}`, 'body');
+      const stderr = error instanceof Error && 'stderr' in error && typeof error.stderr === 'string' ? error.stderr.trim() : '';
+      const diagnostic = stderr === '' ? 'No diagnostic from GitHub CLI' : safeExternalErrorMessage(stderr);
+      throw new GoalPullRequestUnavailableError('Goal PR body update failed: ' + diagnostic, 'body', diagnostic);
     }
     signal?.throwIfAborted();
     return existing;

@@ -13,7 +13,12 @@ const TIMEOUT_MS = 10_000;
  *
  * Never throws: errors are written to stderr so the caller's flow is not disrupted.
  */
-export async function sendSlackNotification(webhookUrl: string, message: string, signal?: AbortSignal): Promise<boolean> {
+export async function sendSlackNotification(webhookUrl: string, message: string, signal?: AbortSignal): Promise<void> {
+  await sendSlackNotificationWithStatus(webhookUrl, message, signal);
+}
+
+/** Report whether Slack accepted a post when a caller owns a durable delivery receipt. */
+export async function sendSlackNotificationWithStatus(webhookUrl: string, message: string, signal?: AbortSignal): Promise<boolean> {
   try {
     const timeout = AbortSignal.timeout(TIMEOUT_MS);
     const response = await fetch(webhookUrl, {

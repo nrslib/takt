@@ -40,7 +40,9 @@ export async function goalWrite(
     }
     const options = resolveManagerNotificationOptions(input.cwd);
     const result = await action(options);
-    await sendSavedGoalNotifications(input.cwd, previous, await store.get(input.goalId), options.webhookUrl);
-    return jsonResult(result, tool === 'complete' && typeof result.pullRequestBodyError === 'string');
+    const prBodyFailed = tool === 'complete' && typeof result.pullRequestBodyError === 'string';
+    const reconciledPr = tool === 'complete' && result.status === 'awaiting_merge' && !prBodyFailed;
+    await sendSavedGoalNotifications(input.cwd, previous, await store.get(input.goalId), options.webhookUrl, reconciledPr);
+    return jsonResult(result, prBodyFailed);
   } catch (error) { return errorResult(errorContext, error); }
 }

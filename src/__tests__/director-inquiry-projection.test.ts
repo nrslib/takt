@@ -74,6 +74,17 @@ it('excludes the same questions when they are addressed to the director', async 
   for await (const item of directorProjection(routing, files)) items.push(item);
   expect(items.filter(({ kind }) => kind === 'inquiry')).toEqual([]);
 });
+it('completes Director projection when auxiliary task metadata is unreadable', async () => {
+  const { routing, files } = fixture('human');
+  io.tasks.mockRejectedValueOnce(new Error('bad task data'));
+  const items: SnapshotItem[] = [];
+  for await (const item of directorProjection(routing, files)) items.push(item);
+  expect(items).toContainEqual(expect.objectContaining({ kind: 'display_event', event: expect.objectContaining({
+    message: '/first/.takt/tasks.yaml: bad task data',
+  }) }));
+  expect(items.filter(({ kind }) => kind === 'director_goal')).toHaveLength(2);
+  expect(items.filter(({ kind }) => kind === 'inquiry')).toHaveLength(2);
+});
 it('keeps readable questions and a diagnostic while reporting the combined read failure', async () => {
   const { routing, files, read } = fixture('human');
   read.mockRejectedValueOnce(new Error('bad goal data'));

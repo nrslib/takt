@@ -29,7 +29,7 @@ export async function sendSavedStandaloneQuestionNotification(cwd: string, quest
 }
 
 export async function sendSavedGoalNotifications(
-  cwd: string, previous: Goal, current: Goal, webhookUrl: string | undefined,
+  cwd: string, previous: Goal, current: Goal, webhookUrl: string | undefined, reconciledPr = false,
 ): Promise<void> {
   if (!webhookUrl) return;
   const language = resolveConfigValue(cwd, 'language');
@@ -39,11 +39,14 @@ export async function sendSavedGoalNotifications(
   const hasFailure = notices.some((notice) => notice.prFailure !== undefined);
   if (previous.status === 'awaiting_merge' && current.status !== 'awaiting_merge'
     || previous.pullRequest?.url !== current.pullRequest?.url && current.pullRequest !== undefined && !hasFailure
-    || notices.some((notice) => notice.source === 'goal_pr_published')) {
+    || notices.some((notice) => notice.source === 'goal_pr_published')
+    || reconciledPr && current.pullRequest !== undefined && !hasFailure
+      && previous.notifications?.some((notice) => notice.prFailure !== undefined)) {
     await deliverSlackPrState(cwd, current.id, webhookUrl, null);
   }
+  const existingPr = current.pullRequest !== undefined && previous.pullRequest?.url === current.pullRequest.url;
   for (const notification of notices) {
-    if (notification.kind === 'awaiting_merge' && hasFailure && notification.source !== 'goal_pr_published') continue;
+    if (notification.kind === 'awaiting_merge' && notification.source !== 'goal_pr_published' && (hasFailure || existingPr)) continue;
     const text = slackLinks(formatGoalNotification(current, notification, language, project));
     const message = notification.source === 'manager_turn_failure' || notification.kind === 'question' ? escapeSlackMentions(text) : text;
     if (notification.prFailure !== undefined) {
@@ -76,10 +79,11 @@ async function sendPreparedGoalPrNotification(cwd: string, runner: Pick<TaskRunn
 }, signal?: AbortSignal): Promise<void> {
   const { policy, webhookUrl } = resolveManagerNotificationOptions(cwd);
   if (signal?.aborted || !policy.awaiting_merge || !webhookUrl) return;
+  const pr = parseGitHubPullRequestTarget(target.prUrl);
   const goal = await new GoalStore(cwd).get(target.goalId);
   if (signal?.aborted || goal.status !== 'awaiting_merge' || goal.executionStatus !== 'active' || goal.pullRequest?.number !== target.prNumber
-    || parseGitHubPullRequestTarget(goal.pullRequest.url).url !== target.prUrl || goal.branch !== target.headBranch
+    || parseGitHubPullRequestTarget(goal.pullRequest.url).url !== pr.url || goal.branch !== target.headBranch
     || goal.integrationBranch !== target.baseBranch || !runner.hasPreparedPrHead(target)) return;
   const language = resolveConfigValue(cwd, 'language');
-  await sendSlackNotification(webhookUrl, escapeSlackMentions(formatPreparedGoalPrNotification(goal, language, basename(cwd))), signal);
+  await sendSlackNotification(webhookUrl, escapeSlackMentions(formatPreparedGoalPrNotification(goal, language, basename(cwd), target.headSha)), signal);
 }

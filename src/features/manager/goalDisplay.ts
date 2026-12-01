@@ -30,5 +30,5 @@ export function formatInquirySummary(body: string): string {
 export function formatPendingQuestion(pending: PendingQuestion, lang: 'en' | 'ja'): string {
   const { question } = pending;
   const objective = pending.goalId === null ? getLabel('manager.inquiryNoGoal', lang) : pending.objective;
-  return `${getLabel(`manager.inquiryKinds.${question.kind ?? 'question'}`, lang)}: ${toDisplayText(questionProject(pending))} · ${question.id.slice(0, 8)} · ${formatGoalName(objective)} — ${formatInquirySummary(question.body)}`;
+  return `${getLabel(`manager.inquiryKinds.${question.kind ?? 'question'}`, lang)}: ${formatInquirySummary(question.body)} · ${question.id.slice(0, 8)} · ${formatGoalName(objective)} · ${formatGoalName(questionProject(pending))}`;
 }

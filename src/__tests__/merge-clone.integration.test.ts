@@ -1354,7 +1354,6 @@ describe('Merge PR persistent clone ownership', () => {
         eventsAtPost = readManagerEvents(project);
         notificationStarted.resolve();
         if (scenario === 'unchanged') await finishNotification.promise;
-        return true;
       });
       const actual = await vi.importActual<typeof import('../features/tasks/execute/workflowExecutionApi.js')>(
         '../features/tasks/execute/workflowExecutionApi.js',

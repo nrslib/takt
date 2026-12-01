@@ -73,7 +73,7 @@ export function useManagerQuestionAnswer(bodyWidth: number, lang: 'ja' | 'en') {
     }
     const bodyPage = key.pageUp || key.pageDown;
     const bodyArrow = (key.upArrow || key.downArrow)
-      && (key.shift || (target.choice === null && editorRef.current.text === ''));
+      && (key.shift || (target.stage !== 'report' && target.choice === null && editorRef.current.text === ''));
     if (bodyPage || bodyArrow) {
       const last = Math.max(0, getBodyRows(target.pending.question.body, bodyWidth).length - BODY_VIEW_ROWS);
       const offset = Math.min(target.bodyOffset, last);
@@ -81,9 +81,9 @@ export function useManagerQuestionAnswer(bodyWidth: number, lang: 'ja' | 'en') {
       update({ ...target, bodyOffset: Math.max(0, Math.min(last, offset + (key.pageUp || key.upArrow ? -step : step))) });
       return true;
     }
-    if (target.choice !== null && (key.upArrow || key.downArrow)) {
+    if ((target.choice !== null || target.stage === 'report') && (key.upArrow || key.downArrow)) {
       const last = questionChoices(target, lang).length - 1;
-      update({ ...target, choice: Math.max(0, Math.min(last, target.choice + (key.upArrow ? -1 : 1))) });
+      update({ ...target, choice: target.choice === null ? 0 : Math.max(0, Math.min(last, target.choice + (key.upArrow ? -1 : 1))) });
       return true;
     }
     return false;

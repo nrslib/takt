@@ -8,7 +8,7 @@ import { conversationId } from '../../infra/conversations/identity.js';
 import type { ConversationAssignment } from '../../infra/conversations/schema.js';
 import type { SlackClient, SlackThread } from '../../infra/slack/client.js';
 import { getLabel } from '../../shared/i18n/index.js';
-import { containsSlackPrBodyCommand, escapeSlackMentions, fitSlackMarkdown, SLACK_MARKDOWN_LIMIT } from '../../shared/utils/slackText.js';
+import { containsSlackPrBodyCommand, escapeSlackMentions, SLACK_MARKDOWN_LIMIT } from '../../shared/utils/slackText.js';
 import { conversationErrorResult } from './conversationErrors.js';
 import type { ConversationDelivery, ConversationInput, ConversationPort, ConversationCommand, QuestionTarget } from './conversationPort.js';
 import { SlackInquiryBindings, slackInquiryKey } from '../../infra/slack/inquiryBindings.js';
@@ -126,10 +126,9 @@ export function createSlackConversationPort(options: {
               { name: formatGoalName(goal.objective), id: goal.id, branch: goal.branch }));
           }
           if (output.result.kind !== 'reply' && output.result.kind !== 'notice' && output.result.kind !== 'error') return { kind: 'delivered' };
-          const { text } = fitSlackMarkdown(containsSlackPrBodyCommand(output.result.message)
-            ? getLabel('manager.slack.failureDetailOmitted', options.language) : output.result.message,
-          SLACK_MARKDOWN_LIMIT, '\n\n' + getLabel('manager.slack.readConversationInTui', options.language));
-          const blocks: MarkdownBlock[] = [{ type: 'markdown', text }];
+          const text = escapeSlackMentions(containsSlackPrBodyCommand(output.result.message)
+            ? getLabel('manager.slack.failureDetailOmitted', options.language) : output.result.message);
+          const blocks: MarkdownBlock[] | undefined = text.length <= SLACK_MARKDOWN_LIMIT ? [{ type: 'markdown', text }] : undefined;
           return await options.client.postThreadMessage(target.endpoint, text, blocks);
         } finally { detach(target.attachmentId); }
       },

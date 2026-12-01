@@ -21,14 +21,12 @@ export async function notifyManagerTurnFailure(cwd: string, goalId: string | und
     const language = resolveConfigValue(cwd, 'language');
     if (goalId === undefined) {
       const reason = normalizeErrorReason(error);
-      const message = [
-        `*Manager｜${getLabel('manager.slack.goalStatuses.blocked', language)} · ${basename(cwd)}*`,
-        getLabel('manager.conversationFailureNotification', language, { reason }),
-      ].join('\n');
+      const heading = `*Manager｜${getLabel('manager.slack.goalStatuses.blocked', language)} · ${basename(cwd)}*`;
+      const message = heading + '\n' + getLabel('manager.conversationFailureNotification', language, { reason });
       if (webhookUrl) {
-        const text = containsSlackPrBodyCommand(message)
-          ? getLabel('manager.slack.failureDetailOmitted', language) : escapeSlackMentions(message);
-        await sendSlackNotification(webhookUrl, text);
+        const text = containsSlackPrBodyCommand(getErrorMessage(error))
+          ? heading + '\n' + getLabel('manager.slack.standaloneFailureDetailOmitted', language) : message;
+        await sendSlackNotification(webhookUrl, escapeSlackMentions(text));
       }
       return message;
     }
