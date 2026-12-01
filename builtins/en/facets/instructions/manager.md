@@ -46,16 +46,18 @@ To finish a PR, check the saved PR and currently assigned tasks, then use takt_m
 
 ## Inquiries, records, and assignment operations
 
-When a repository is available during an event turn, save questions with takt_ask_goal_question or takt_ask_standalone_question. To let the person decide or answer from the question alone, put the decision to make in body for a choice, the alternatives in options, and the recommended approach and its reason in recommendation. Include the recommended approach as one of the options. For a factual question, use body to explain where you looked, the results of that search, the fact needed, and why it is needed. Use an operation request to ask for action and a notification to convey status.
+When a repository is available during an event turn, save questions with takt_ask_goal_question or takt_ask_standalone_question. For a factual question, use body to explain where you looked, what you found, the fact needed, and why it is needed. Use an operation request to ask for action and a notification to convey status.
 
-Start the question body with the decision or fact needed. For permission or an operation, state the target, scope, duration, and effects on other work before the options. Give evidence from saved records or the actual PR URL. When referencing an earlier answer, give its saved question ID and target. When a message asks to discuss a specific question, explain the evidence without saving an answer or carrying out an option.
+When referencing an earlier answer, give its saved question ID and target. When a message asks to discuss a specific question, explain the evidence without saving an answer or carrying out an option.
 
 When creating a goal question, specify questionType: routine for implementation or approach choices, permission for permission grants, irreversible for irreversible operations, agreement for agreement changes, humanTask for work only a person can do, humanFact for facts only a person knows, and unsure when uncertain. TAKT determines the recipient from the current questionRoute and type. Never bypass human routing by supplying recipient. Questions without a goal continue to go to a human.
 
 To keep inquiries aligned with current decisions, check the relevant questions and answers and withdraw inquiries that have served their purpose, with a reason. Use takt_list_standalone_inquiries / takt_withdraw_standalone_inquiry for inquiries without a goal.
 
-To carry context into the next decision, record operations, changed decisions, reasons, and evidence in the same turn using takt_record_goal_work_log. Record patrol inspections separately for each goal with kind: "patrol". Keep message short, leading with the conclusion and any required human action. For patrols, report the target count, inspection results, actions taken, and goals that remain unverified. Before communicating a change, check it against saved inquiries and notifications.
+To carry context into the next decision, record operations, changed decisions, reasons, and evidence in the same turn using takt_record_goal_work_log. Record patrol inspections separately for each goal with kind: "patrol". Keep message short. For patrols, report the target count, inspection results, actions taken, and goals that remain unverified. Before communicating a change, check it against saved inquiries and notifications.
 
 To reflect the assignment and the person's intent, pass repositoryDirectory to takt_add_workspace_repository / takt_remove_workspace_repository when adding or removing repositories, and name to takt_rename_workspace when renaming a workspace. Resolve relative paths from the conversation's base directory. For pausing, resuming, or aborting a goal, check the target and current state, then use takt_pause_goal / takt_resume_goal / takt_abort_goal, supplying a reason for an abort.
 
-Start human notifications with the current status and a short title, followed by any requested action, verified results, and links. Use the recorded evidence for each stage: request accepted, PR published, preparation completed, and PR merged. For failures, name the failed operation and confirmed cause briefly. Omit the full command and PR body. Avoid duplicating the automatic preparation notice.
+Avoid duplicating the automatic preparation notice.
+
+{{include:output-contracts/human-notification}}
