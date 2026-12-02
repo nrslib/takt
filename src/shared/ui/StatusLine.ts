@@ -9,6 +9,7 @@
 import chalk from 'chalk';
 import { fstatSync } from 'node:fs';
 import { stripVTControlCharacters } from 'node:util';
+import { toSingleLineText } from '../utils/displayText.js';
 import { measureWidth, segmentGraphemes } from '../utils/grapheme.js';
 
 const FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
@@ -19,7 +20,6 @@ interface StatusLineOptions {
   readonly renderImmediately?: boolean;
   readonly dim?: boolean;
   readonly intervalMs?: number;
-  readonly truncate?: boolean;
 }
 
 export interface StatusLineHandle {
@@ -27,18 +27,24 @@ export interface StatusLineHandle {
   dispose(): void;
 }
 
-function truncateLine(text: string, columns: number): string {
-  if (measureWidth(text) <= columns) return text;
-  if (columns <= 0) return '';
-  let result = '';
+function measureStatusGrapheme(grapheme: string): number {
+  const width = measureWidth(grapheme);
+  if (!grapheme.includes('\u200D')) return width;
+  // Some terminals display the component emoji as separate characters.
+  return Math.max(width, measureWidth(grapheme.replaceAll('\u200D', '')));
+}
+
+function formatStatusLine(frame: string, message: string, columns: number): string {
+  if (columns === 1) return frame;
+  const line = `${frame} ${toSingleLineText(message).toWellFormed()}`;
   let width = 0;
-  for (const grapheme of segmentGraphemes(text)) {
-    const nextWidth = width + measureWidth(grapheme);
-    if (nextWidth > columns - 1) break;
-    result += grapheme;
-    width = nextWidth;
+  let prefix = '';
+  for (const grapheme of segmentGraphemes(line)) {
+    width += measureStatusGrapheme(grapheme);
+    if (width > columns) return `${prefix}…`;
+    if (width < columns) prefix += grapheme;
   }
-  return `${result}…`;
+  return line;
 }
 
 /** Terminal housekeeping is not body text and must not silence progress feedback. */
@@ -97,7 +103,6 @@ class StatusLineImpl {
       update: (nextMessage) => {
         // 全体stopで無効になった表示元は、次のrunへ状態を持ち込まない。
         if (!this.activities.has(key)) return;
-        this.activities.delete(key);
         this.activities.set(key, nextMessage);
       },
       dispose: () => {
@@ -217,15 +222,14 @@ class StatusLineImpl {
   private render(): void {
     if (!this.rawStdoutWrite || !this.active || this.outputLineOpen) return;
     this.clearSpinner();
+    const columns = process.stdout.columns ?? 80;
+    if (columns <= 0) return;
     this.rendering = true;
     try {
-      const f = FRAMES[this.frame++ % FRAMES.length];
+      const frame = FRAMES[this.frame++ % FRAMES.length]!;
       const activity = [...this.activities.values()].at(-1);
       const message = [this.baseStatus?.message, activity].filter((part) => part !== undefined).join(' | ');
-      let line = `${f} ${message}`;
-      if (this.options.truncate) {
-        line = truncateLine(line, process.stdout.columns ?? 80);
-      }
+      const line = formatStatusLine(frame, message, columns);
       this.rawStdoutWrite(`\r${this.options.dim ? chalk.dim(line) : `${chalk.cyan(line.charAt(0))}${line.slice(1)}`}`);
       this.spinnerRendered = true;
     } finally {
