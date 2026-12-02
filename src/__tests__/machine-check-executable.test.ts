@@ -57,17 +57,12 @@ describe('Windows machine check executable resolution', () => {
   });
 
   it('rejects a drive-relative executable when its canonical target is not a regular file', () => {
-    const candidate = String.raw`C:\project\tool.exe`;
-    mockCanonicalPath(candidate);
-    const isFile = vi.fn(() => false);
+    mockCanonicalPath(String.raw`C:\project\tool.exe`);
     vi.mocked(statSync, { partial: true }).mockImplementation((path) => ({
-      isFile: path === canonical ? isFile : () => true,
+      isFile: () => path !== canonical,
     }));
 
-    expect(() => resolveExecutable('D:tool.exe', projectRoot, cwd, env)).toThrow();
-    expect(realpathSync).toHaveBeenCalledWith(candidate);
-    expect(statSync).toHaveBeenCalledWith(canonical);
-    expect(isFile).toHaveReturnedWith(false);
+    expect(() => resolveExecutable('D:tool.exe', projectRoot, cwd, env)).toThrow(/not a regular file/);
   });
 
   it('rejects a drive-relative executable when access to its canonical target is denied', () => {

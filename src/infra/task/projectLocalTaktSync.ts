@@ -333,8 +333,11 @@ export function syncProjectLocalTaktForRetry(projectDir: string, worktreePath: s
   }
 
   const sourceTaktDir = path.join(projectDir, '.takt');
-  const sourceTaktKind = ensureSourcePathKind(sourceTaktDir);
-  if (sourceTaktKind !== 'missing' && sourceTaktKind !== 'directory') {
+  const sourceTaktKind = getPathKind(sourceTaktDir);
+  const sourceTaktIsDirectory = sourceTaktKind === 'symlink'
+    ? fs.statSync(sourceTaktDir).isDirectory()
+    : sourceTaktKind === 'directory';
+  if (sourceTaktKind !== 'missing' && !sourceTaktIsDirectory) {
     throw new Error(`Project-local .takt must be a directory: ${sourceTaktDir}`);
   }
 
@@ -354,6 +357,9 @@ export function syncProjectLocalTaktForRetry(projectDir: string, worktreePath: s
     if (sourceKind === 'directory') {
       syncDirectory(sourcePath, targetPath, sourceTaktDir, targetTaktDir);
       continue;
+    }
+    if (resource === 'checks') {
+      throw new Error(`Machine check directory must be a real directory: ${sourcePath}`);
     }
     if (sourceKind !== 'file') {
       throw new Error(`Expected file while syncing project-local .takt: ${sourcePath}`);

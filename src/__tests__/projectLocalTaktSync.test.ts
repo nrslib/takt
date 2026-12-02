@@ -457,6 +457,54 @@ describe('syncProjectLocalTaktForRetry', () => {
     expect(readFileSync(join(worktreePath, '.takt', 'checks', 'custom', 'check.yaml'), 'utf-8')).toBe('name: custom/check\n');
   });
 
+  it.skipIf(process.platform === 'win32')('should sync machine checks through a linked project .takt', () => {
+    const projectDir = createTempDir('takt-sync-project-');
+    const worktreePath = createTempDir('takt-sync-worktree-');
+    const sourceTaktDir = createTempDir('takt-sync-linked-config-');
+    const definition = join('checks', 'custom', 'check.yaml');
+    const content = 'name: custom/check\n';
+    mkdirSync(join(sourceTaktDir, 'checks', 'custom'), { recursive: true });
+    writeFileSync(join(sourceTaktDir, definition), content);
+    symlinkSync(sourceTaktDir, join(projectDir, '.takt'), 'dir');
+
+    syncProjectLocalTaktForRetry(projectDir, worktreePath);
+
+    const copiedDefinition = join(worktreePath, '.takt', definition);
+    expect(lstatSync(copiedDefinition).isFile()).toBe(true);
+    expect(readFileSync(copiedDefinition, 'utf-8')).toBe(content);
+  });
+
+  it.skipIf(process.platform === 'win32').each(['directory', 'definition'] as const)(
+    'should reject a symlinked checks %s under a linked project .takt',
+    (kind) => {
+      const projectDir = createTempDir('takt-sync-project-');
+      const worktreePath = createTempDir('takt-sync-worktree-');
+      const sourceTaktDir = createTempDir('takt-sync-linked-config-');
+      const checks = join(sourceTaktDir, 'checks');
+      const definitions = join(sourceTaktDir, 'definitions');
+      const definition = join('custom', 'check.yaml');
+      mkdirSync(join(definitions, 'custom'), { recursive: true });
+      writeFileSync(join(definitions, definition), 'name: custom/check\n');
+      const relativeEntry = kind === 'directory' ? 'checks' : join('checks', definition);
+      if (kind === 'definition') mkdirSync(join(checks, 'custom'), { recursive: true });
+      symlinkSync(kind === 'directory' ? definitions : join(definitions, definition), join(sourceTaktDir, relativeEntry));
+      symlinkSync(sourceTaktDir, join(projectDir, '.takt'), 'dir');
+
+      expect(() => syncProjectLocalTaktForRetry(projectDir, worktreePath)).toThrow(`/${relativeEntry}`);
+      expect(existsSync(join(worktreePath, '.takt', relativeEntry))).toBe(false);
+    },
+  );
+
+  it('should reject a checks path that is a regular file', () => {
+    const projectDir = createTempDir('takt-sync-project-');
+    const worktreePath = createTempDir('takt-sync-worktree-');
+    mkdirSync(join(projectDir, '.takt'));
+    writeFileSync(join(projectDir, '.takt', 'checks'), 'not a directory\n');
+
+    expect(() => syncProjectLocalTaktForRetry(projectDir, worktreePath)).toThrow();
+    expect(existsSync(join(worktreePath, '.takt', 'checks'))).toBe(false);
+  });
+
   it.each([
     { pathSegments: ['checks', 'quality-gates', 'logs'] },
     { pathSegments: ['checks', 'nested', '.takt', 'quality-gates', 'logs'] },

@@ -319,7 +319,7 @@ function instructionReviewView(instruction: string) {
       attempts: MachineCheckEvidence[];
       latest_result: MachineCheckEvidence;
     }>;
-    previous_results: unknown[];
+    previous_results: MachineCheckEvidence[];
   };
 }
 
@@ -2109,11 +2109,15 @@ steps:
       expect(branch.previous_results).toEqual(completedResults.map(({ result }) => (
         expect.objectContaining({ resultPath: result })
       )));
-      const joinedResults = [...(joined.upstream_results?.[0]?.attempts ?? []), ...joined.previous_results];
-      expect(joinedResults).toEqual(expect.arrayContaining(
-        summary.attempts.map(({ result }) => expect.objectContaining({ resultPath: result })),
-      ));
-      expect(new Set(readSummary().attempts.map(({ result }) => result)).size).toBe(readSummary().attempts.length);
+      const joinedAttempts = [
+        ...(joined.upstream_results ?? []).flatMap(({ attempts }) => attempts),
+        ...joined.previous_results,
+      ];
+      // A sibling runs again on resume and saves another attempt before the join.
+      const savedResultPaths = readSummary().attempts.map(({ result }) => result);
+      expect(joinedAttempts.map(({ resultPath }) => resultPath).sort())
+        .toEqual(savedResultPaths.sort());
+      expect(new Set(savedResultPaths).size).toBe(savedResultPaths.length);
     },
   );
 

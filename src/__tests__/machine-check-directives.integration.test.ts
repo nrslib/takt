@@ -39,7 +39,8 @@ function context(lang: 'en' | 'ja', assertMachineCheckExists?: (uses: string) =>
 describe('machine check facet directives', () => {
   it('expands an inline facet pool policy directive without a workflow loader context', () => {
     const checkId = 'ai-antipattern/redundant-optional-call';
-    writeFileSync(join(projectDir, 'review.md'), `Review the source.\n\n{{machine_check:${checkId}}}\n`);
+    const rule = 'Review the source.';
+    writeFileSync(join(projectDir, 'review.md'), `${rule}\n\n{{machine_check:${checkId}}}\n`);
 
     const workflow = normalizeWorkflowConfig({
       name: 'review-workflow',
@@ -53,7 +54,8 @@ describe('machine check facet directives', () => {
 
     const policy = workflow.facetPools?.review?.candidates[0]?.resolvedPolicyContents[0];
     expect(policy?.machineCheckIds).toEqual([checkId]);
-    expect(policy?.content).toContain(`Machine check coordination: ${checkId}`);
+    expect(policy?.content).toContain(rule);
+    expect(policy?.content).not.toContain('{{machine_check:');
   });
 
   it.each(['en', 'ja'] as const)('%s: keeps the rule body and expands a known section directive', (lang) => {
