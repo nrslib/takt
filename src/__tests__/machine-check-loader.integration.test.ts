@@ -172,8 +172,9 @@ ${withPolicy ? '    policy: ai-antipattern\n' : ''}    instruction: Review the s
 
     expect(config.steps[0]?.machineChecks).toEqual([]);
     if (withPolicy) {
-      expect(config.steps[0]?.policyContents?.[0]?.content)
-        .toContain('Machine check coordination: ai-antipattern/redundant-optional-call');
+      const policy = config.steps[0]?.policyContents?.[0];
+      expect(policy?.machineCheckIds).toContain('ai-antipattern/redundant-optional-call');
+      expect(policy?.content).not.toContain('{{machine_check:');
     }
   });
 
