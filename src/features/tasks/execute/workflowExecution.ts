@@ -253,20 +253,6 @@ async function executeWorkflowInternal(
     ? { prExecutionContext: options.prExecutionContext, prGitOperations: options.prGitOperations }
     : await resolveTaskPrExecutionContext({ ...options, cwd, prContext, gitProvider: runContext?.gitProvider });
   const parentRunPid = process.pid;
-  const preparedBundle = options.preparedWorkflowBundle ?? prepareWorkflowExecutionBundle({
-    rootWorkflow: workflowConfig,
-    workflowCallResolver: createWorkflowCallResolver(
-      createWorkflowExecutionContext(
-        workflowConfig,
-        options.projectCwd,
-        options.workflowResourceRoot,
-        options.workflowSystemCommandsPolicy,
-      ),
-    ),
-    projectCwd: options.projectCwd,
-    lookupCwd: cwd,
-    centralExecution: options.runPathsDirectory !== undefined,
-  });
   const runLifecycle = createWorkflowRunLifecycle({
     cwd,
     ...(options.runPathsDirectory === undefined ? {} : { runPathsDirectory: options.runPathsDirectory }),
@@ -301,6 +287,21 @@ async function executeWorkflowInternal(
   let runtimeReportDiagnostics: ReturnType<typeof validateWorkflowReportReferences>;
   const bootstrapFailureOut = createOutputFns(undefined, options.outputMode);
   try {
+    // Prepared after beginRun so an unresolvable workflow_call still leaves run meta and logs.
+    const preparedBundle = options.preparedWorkflowBundle ?? prepareWorkflowExecutionBundle({
+      rootWorkflow: workflowConfig,
+      workflowCallResolver: createWorkflowCallResolver(
+        createWorkflowExecutionContext(
+          workflowConfig,
+          options.projectCwd,
+          options.workflowResourceRoot,
+          options.workflowSystemCommandsPolicy,
+        ),
+      ),
+      projectCwd: options.projectCwd,
+      lookupCwd: cwd,
+      centralExecution: options.runPathsDirectory !== undefined,
+    });
     publishWorkflowExecutionBundle(activeRun.runPaths, preparedBundle);
     executionBundle = loadWorkflowExecutionBundle(activeRun.runPaths);
     const bundledWorkflowConfig = executionBundle.rootWorkflow;

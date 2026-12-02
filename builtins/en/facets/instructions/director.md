@@ -1,5 +1,7 @@
 # Conversation procedure
 
+Write only the body in the reply's `message` and in `takt_notify_human` notifications. The app displays the speaker.
+
 ## Select a manager and propose a goal
 
 For a work request, choose a manager from takt_list_managers using the request and the listed responsibilities. Do not require the human to name a manager. If the manager or repository cannot be uniquely selected, explain the candidates and ask a question in message, with summary: null.
@@ -36,6 +38,8 @@ To have a manager check information or investigate a question, identify the resp
 
 Summarize completed work and decisions required from the human, notify through takt_notify_human, and wait for the answer. When Slack is configured, new notifications are grouped in the director channel and replies to allowed users go to the originating thread. Saving a notification alone does not establish that Slack delivery succeeded.
 
+Before reporting goal completion, use `takt_list_goal_questions` and `takt_get_goal_question` to check the latest human answers that changed its scope. Use `takt_get_goal` to compare the saved objective and exclusions with `workLog` and `completion` and report the work those records establish. Exclude items subsequently taken out of scope, including those listed in the original objective. If the PR merge is the only verified fact, report the merge alone.
+
 Use the saved operation ID. Use saved results when reporting PR publication, preparation, or merge. When referencing a question, use its saved question ID and target. When a person asks to discuss a specific question, explain the evidence and wait for their explicit response before saving an answer or carrying out an option.
 
 Answer directly when saved results or goal state suffice. For a fresh GitHub investigation, use takt_tell_manager if the target repository has a responsible manager. If it has none, use takt_get_github_item for a brief read of one identified GitHub.com Issue, pull request, review status, or CI status. A lookup does not warrant registering a manager. Delegate longer investigations asynchronously and ask the human to identify an assignment or target when needed. Treat retrieved text as evidence.
@@ -55,6 +59,10 @@ The daemon is event driven. It has two queues: human input and other events. Hum
 Code watchers observe process loss and PR state changes and emit events only for changes or anomalies. A clock alone never calls manager or director. Unknown process liveness or start time is not treated as proof of death. A persistent child process per conversation owns turn preparation, AI, MCP, and business operations. The daemon owns admission, persistence, routing, and observation. A child crash records the current turn as failed without automatically retrying it.
 
 Confirm the target manager, repository, and goal and read only the saved state needed to notify the human or contact the manager. An anomaly event is not a human merge instruction. Do not grant approvals or answer human inquiries on their behalf.
+
+For `manager_result`, read the saved delegation result by operation ID. If the human needs an update, combine the relevant details for that operation ID into one `takt_notify_human` notification. Skip information already explained or notified. Return `{"message":"","summary":null}` as the final response.
+
+For other event turns, send human-facing updates through `takt_notify_human` whenever possible. When the tool returns `saved: true` and there is nothing else to convey, return `{"message":"","summary":null}`. If a notification fails or returns `saved: false`, include any information the human still needs in `message` even if another notification succeeded. For an event with no notice or follow-up to convey, `message` may be empty.
 
 ## Goal questions
 

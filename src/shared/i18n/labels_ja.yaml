@@ -451,7 +451,8 @@ tui:
 
 director:
   dismissProposal: "登録案を取り下げる"
-  proposalInputHint: "↑↓ 選択 / Enter 決定 / Esc 登録案を取り下げる / Ctrl+C 終了"
+  proposalInputHint: "↑↓ 選択·↵ 決定·Esc 取消·^R 問合·Ctrl+G ゴール·Ctrl+L Manager·Ctrl+O 履歴·^C 終了"
+  compactProposalInputHint: "↑↓·↵決定·Esc ×·^R?·^Gゴール·^L Mgr·^O履歴·^C終了"
   proposalHint: "別件を送っても登録案は残ります。案を変える場合は修正内容を送ってください。"
   slackGoalRegistered: "ゴール登録完了: {id}"
   slackStatuses:
@@ -467,8 +468,12 @@ director:
   description: "実験的な director 会話 TUI を開きます"
   experimentalNotice: "director は実験的機能です。動作や保存形式は変更されます。"
   pendingQuestions: "未回答の質問: {count}"
-  inputHint: "Enter: 送信 / Ctrl+R: 質問に回答 / Ctrl+C: 終了"
-  inventoryShortcutHint: "Ctrl+G ゴール一覧 / Ctrl+L Manager 一覧"
+  author: "Director"
+  managerAuthor: "Manager"
+  inputHint: "Enter 送信 · Ctrl+R 問い合わせ · Ctrl+G ゴール · Ctrl+L Manager · Ctrl+O 履歴 · Ctrl+C 終了"
+  compactInputHint: "Enter 送信·Ctrl+R 質問回答·Ctrl+G ゴール·Ctrl+L Manager·Ctrl+O 履歴·Ctrl+C 終了"
+  navigationInputHint: "Ctrl+R 質問回答 · Ctrl+G ゴール · Ctrl+L Manager · Ctrl+O 履歴 · Ctrl+C 終了"
+  compactNavigationInputHint: "^R 質問回答·^G ゴール·^L Manager·^O 履歴·^C 終了"
   inventory:
     goals: "ゴール一覧"
     managers: "Manager 一覧"
@@ -483,10 +488,15 @@ director:
     preparedPr: "PR #{number} · 仕上げ完了を記録済み"
     preparedHead: "仕上げたコミット {head}"
     verifyPreparedPr: "マージ前に現在の PR と必須チェックを確認してください。"
-    preparedCount: "仕上げを記録した PR {count} 件 · Ctrl+G ゴール一覧"
     listHint: "↑↓ 選択 / PgUp/PgDn ページ移動 / Enter 詳細 / Esc 閉じる"
     detailHint: "↑↓ / PgUp/PgDn スクロール / Esc 一覧へ"
     missing: "選んだ項目は現在の一覧にありません。"
+    deleteHint: "D 削除"
+    deleteWarning: "ゴール、関連タスク、保存済みの Manager イベントの記録を削除します。削除は取り消せません。"
+    deleteChoiceHint: "↑ キャンセル / ↓ 削除 / Enter 決定 / Esc 戻る"
+    deleteStale: "削除を取り消しました。最新の一覧で対象のゴールを確認してください。"
+    deleteWaiting: "ゴールの削除結果を待っています。"
+    deleteUnconfirmed: "ゴールの削除結果を確認できませんでした。"
   preparedPr:
     heading: "仕上げ完了 · {project} · PR #{number}"
     preparedHead: "確認済み　ゴール {goalId} の仕上げタスクがコミット {head} を検証しました。"

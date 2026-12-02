@@ -90,9 +90,9 @@ export function createDaemonStateRequests(options: {
       const subject = managerResult === undefined || request.subject === undefined ? request.subject
         : { ...request.subject, key: notificationId };
       try {
-        await conversations.notification(turn.conversationId, { id: notificationId, message: request.message,
+        const saved = await conversations.notification(turn.conversationId, { id: notificationId, message: request.message,
           subject, turnOperationId: turn.operationId }, signal, managerResult === undefined ? undefined : 'match_content');
-        return { kind: 'notification_saved', notificationId };
+        return { kind: 'notification_saved', notificationId, saved };
       } catch (error) {
         if (!(error instanceof ManagerResultNotificationConflictError)) throw error;
         return { kind: 'error', code: 'forbidden', message: error.message };

@@ -384,6 +384,7 @@ ignore_exceed: false          # takt run / takt watch で --ignore-exceed 相当
 #   kiro:
 #     agent: my-default-agent
 #     effort: medium
+#     mode: spec          # Kiro CLI V3 エージェントモード: default または spec（この例のように agent を指定すると無視される）
 #   pi:
 #     extensions: [npm:pi-fff]
 #     no_skills: true
@@ -962,7 +963,9 @@ workflow の `promotion` entry は `runtime.yaml` で選択された target ladd
 
 **GitHub Copilot CLI** は `model` を `copilot --model <model>` にそのまま渡します。省略時は Copilot CLI のデフォルトが使用されます。
 
-**Kiro CLI** は `model` を `kiro-cli chat --model <model>` にそのまま渡します。省略時は Kiro CLI のデフォルトが使用されます。
+**Kiro CLI** は `model` を `kiro-cli chat --model <model>` にそのまま渡します。省略時は Kiro CLI のデフォルトが使用されます。Kiro provider には Kiro CLI 3.5.0 以降が必要です。TAKT は常に V3 エンジンで起動します（`kiro-cli chat --no-interactive --agent-engine v3`）。セッション ID は `sess_<uuid>` 形式です。`provider_options.kiro.mode` で V3 のモード（`default` または `spec`）を選択できます。`provider_options.kiro.agent` の明示指定が優先され、新規セッションでは Kiro 側の `chat.defaultAgent` 設定も `--mode` より優先されます。非対話実行では、Kiro はワークスペースの信頼状態に関係なく、作業フォルダーの `.kiro` 配下の hook・agent・MCP サーバー設定を読み込みます。`readonly` でも hook と MCP サーバーのコマンドは実行され、`permissions.yaml` では止められません。hook や MCP サーバーの起動に対応する capability がないためです（[Kiro の Workspace trust ドキュメント](https://kiro.dev/docs/permissions.md#workspace-trust)）。そのため、`.kiro` の中身を信頼できるリポジトリでだけ、TAKT で Kiro を使ってください。
+
+**Kiro CLI の権限。** TAKT は、解決した権限モードを `--trust-tools` に対応させます。`readonly` では読み取りと検索のツールだけを信頼します。`edit` ではファイルの書き込みとシェルのツールも信頼し、`full` では `--trust-all-tools` を渡します。プロバイダーのプロファイルの既定は、すべてのステップで `edit` です。`plan` のように `edit: false` のステップも `edit` で動きます。これらを読み取り専用で動かすには、`provider_profiles.kiro.step_permission_overrides` を設定します(例: `plan: readonly`)。動的な並列、`dynamic_facets`、Companion のプールの選択(selector)の呼び出しには、ステップや persona の `provider_options` が引き継がれません。そのため `provider_options.kiro.agent` は使われず、Kiro の既定の agent とモデルが `readonly` で動きます。指定した agent で動かすには、`takt_providers.selector.provider_options.kiro.agent` を設定します。TAKT は Kiro をヘッドレスで動かすので、ワークスペースの hook が `ask` を返しても承認する人がいません。`readonly` と `edit` ではそのツールの呼び出しは実行されず、モデルには確認に応答がなかったと伝わります。`full` では `--trust-all-tools` によって自動で承認されます。TAKT で使う hook は、最終的な `allow` か `deny` を返すようにしてください。
 
 **Devin CLI** は `model` を `devin acp --model <model>` に渡します（例: `swe-2-max`、`swe-2-high`、`swe-2-medium`）。ACP session はその名前を `model` と `thought_level` の config option に解決し、解決・適用できない名前はデフォルトへフォールバックせずエラーになります。この検証は新規 session のみに適用され、再開 session は作成時のモデルを維持するため、指定された名前の再解決は行いません。省略時はユーザーの Devin config に設定されたデフォルトモデルが使用されます。
 
@@ -979,6 +982,14 @@ model: opus     # すべての step のデフォルトモデル（上書きさ�
 OpenCode プロバイダーは `opencode serve` で専用サーバーを起動し、SDK で接続します。OpenCode v2 CLI を導入し、`takt install opencode` で SDK を入れてください。CLI 2.0.18 と client/plugin 2.2.5 の組み合わせでサーバーの起動、プロンプトの送信、基本的なツール呼び出しを確認しています。サーバーの起動前に CLI のメジャーバージョンを検査します。実行ファイルは `TAKT_OPENCODE_PATH` で指定できます。既定は `PATH` 上の `opencode` です。実行ファイルを切り替えたら TAKT を起動し直してください。
 
 v2 のツール権限は同梱 plugin で適用します。plugin を利用できない場合は実行前にエラーになります。TAKT が指定したツール一覧と MCP の許可設定が実行に使われます。構造化出力は応答を schema で検証します。
+
+#### manager の担当クローン
+
+OpenCode の manager は担当リポジトリの `.takt/tasks.yaml` に保存された `goal_id`・`branch`・`worktree_path` を、同じリポジトリの保存済みゴールと `.takt/clone-meta/` の branch・clonePath に照合して隔離クローンを読み取り専用で参照します。クローン内の `.takt/runs/<run>` のログやレポートも対象です。完了・失敗したタスクも参照でき、会話中のクローン追加や対応削除は権限判定のたびに反映します。担当を確認できない外部クローンや関係のない外部ディレクトリは許可しません。パスの名前や会話中の手動許可だけでは対象にならず、追加設定も不要です。
+
+ファイルツールによる担当クローンへの編集・新規ファイル作成は拒否します。workspace 内のクローンにもこの制限が優先されます。task 記録を削除した後に残るクローンも対象です。通常の manager 呼び出しでは bash を利用できます。readonly directory を設定した呼び出しでは従来どおり shell ツールを無効にします。通常の workspace ファイルの編集と `/verify` の読み取り専用動作は維持します。`.takt/clone-meta/` の inventory が不明な clone path (`hasUnknownPath`) を報告した場合は fail-closed となり、workspace 直下以外のファイル編集も拒否します。この場合も workspace 直下の通常ファイルは編集できます。クローンで動く run から外部 context を参照する既存の権限も維持します。
+
+この担当判定は OpenCode のファイル・検索ツールと `external_directory` 要求に適用されます。Bash が利用可能な呼び出しでは、shell コマンドによる未担当クローンなどへのアクセスを OS レベルで制限していません。
 
 #### 読み取り専用の外部ディレクトリ
 
@@ -1756,7 +1767,7 @@ provider option は対応する `TAKT_PROVIDER_OPTIONS_*` 環境変数でも指�
 | Codex の権限と Skill | `TAKT_PROVIDER_OPTIONS_CODEX_PERMISSION_CONTROL=codex`、`TAKT_PROVIDER_OPTIONS_CODEX_SKILLS_REPO=true`、`TAKT_PROVIDER_OPTIONS_CODEX_SKILLS_USER=true` |
 | Claude の Skill | `TAKT_PROVIDER_OPTIONS_CLAUDE_SKILLS_ENABLED=true` |
 | Claude terminal | `TAKT_PROVIDER_OPTIONS_CLAUDE_TERMINAL_BACKEND=tmux`、`TAKT_PROVIDER_OPTIONS_CLAUDE_TERMINAL_TIMEOUT_MS=900000`、`TAKT_PROVIDER_OPTIONS_CLAUDE_TERMINAL_KEEP_SESSION=false`、`TAKT_PROVIDER_OPTIONS_CLAUDE_TERMINAL_TRANSCRIPT_POLL_INTERVAL_MS=500` |
-| Kiro の agent と effort | `TAKT_PROVIDER_OPTIONS_KIRO_AGENT=planner-agent`、`TAKT_PROVIDER_OPTIONS_KIRO_EFFORT=medium` |
+| Kiro の agent・effort・mode | `TAKT_PROVIDER_OPTIONS_KIRO_AGENT=planner-agent`、`TAKT_PROVIDER_OPTIONS_KIRO_EFFORT=medium`、`TAKT_PROVIDER_OPTIONS_KIRO_MODE=spec` |
 | Pi の推論・リソース | `TAKT_PROVIDER_OPTIONS_PI_THINKING_LEVEL=high`、`TAKT_PROVIDER_OPTIONS_PI_EXTENSIONS='["npm:pi-fff"]'`、`TAKT_PROVIDER_OPTIONS_PI_NO_EXTENSIONS=true`、`TAKT_PROVIDER_OPTIONS_PI_NO_SKILLS=true`、`TAKT_PROVIDER_OPTIONS_PI_NO_PROMPT_TEMPLATES=true`、`TAKT_PROVIDER_OPTIONS_PI_NO_THEMES=true`、`TAKT_PROVIDER_OPTIONS_PI_NO_CONTEXT_FILES=true` |
 | Pi の system prompt | `TAKT_PROVIDER_OPTIONS_PI_SYSTEM_PROMPT_MODE=append` または `replace` |
 
@@ -2135,7 +2146,7 @@ others_category_name: "Other Workflows"  # 未分類カテゴリの名前
 - カテゴリ名の下にさらにカテゴリを置けます。
 - `workflows:` に `- 名前: 説明` と書くと選択画面に workflow の説明を表示できます。同じワークフローを複数カテゴリに置く場合は説明を揃えてください。
 - いずれのカテゴリにも列挙されていない workflow は「その他」カテゴリに自動収集されます。`show_others_category: false` で無効化できます。
-- `enable_builtin_workflows: false` ですべてのビルトイン workflow を無効化できます。`disabled_builtins: [name1, name2]` では名前を指定して無効化できます。
+- `enable_builtin_workflows: false` ですべてのビルトイン workflow を無効化できます。`disabled_builtins: [name1, name2]` では名前を指定して無効化できます。`workflow_call` にも効くため、外したビルトインを呼ぶ（例: `call: development-core`）と失敗します。`takt workflow doctor` と実行時のエラーは、呼び出し名・探したパス・ビルトインを外した理由を示します。対象 workflow（`enable_builtin_workflows: false` の場合は、それが呼び出す依存ビルトイン workflow も依存関係に沿って再帰的に）を `.takt/workflows/` へコピーするか、ビルトインを有効に戻してください。
 
 ### カテゴリのリセット
 

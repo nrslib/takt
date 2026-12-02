@@ -37,7 +37,6 @@ export function useDirectorInventory(items: readonly SnapshotDisplayItem[], rows
   const current = useRef<Navigation | null>(null);
   const update = (next: Navigation | null): void => { current.current = next; setNavigation(next); };
   const managers = new Map(items.flatMap((item) => item.kind === 'director_manager' ? [[conversationId(item.manager), item]] : []));
-  const preparedCount = items.filter((item) => item.kind === 'director_goal' && item.preparedPr !== undefined).length;
   const candidates = navigation === null ? [] : items.filter((item): item is ManagerItem | GoalItem => item.kind === navigation.kind);
   const managerLabel = (id: string) => {
     const item = managers.get(id);
@@ -45,6 +44,12 @@ export function useDirectorInventory(items: readonly SnapshotDisplayItem[], rows
   };
   const index = Math.max(0, candidates.findIndex((item) => snapshotItemKey(item) === navigation?.key));
   const selected = candidates.find((item) => snapshotItemKey(item) === navigation?.key);
+  const selectedGoal = navigation?.detailOffset === null && selected?.kind === 'director_goal' ? selected : undefined;
+  const readSelectedGoal = (): GoalItem | undefined => {
+    const target = current.current;
+    if (target?.kind !== 'director_goal' || target.detailOffset !== null) return undefined;
+    return items.find((item): item is GoalItem => item.kind === 'director_goal' && snapshotItemKey(item) === target.key);
+  };
   const pageRows = Math.max(2, Math.min(12, rows - 9));
   const pageSize = Math.floor(pageRows / 2);
   const pageStart = Math.floor(index / pageSize) * pageSize;
@@ -88,9 +93,9 @@ export function useDirectorInventory(items: readonly SnapshotDisplayItem[], rows
     }
     return true;
   };
-  const entries = candidates.slice(pageStart, pageStart + pageSize).map((item, position) => {
+  const entries = candidates.slice(pageStart, pageStart + pageSize).map((item) => {
     const key = snapshotItemKey(item);
-    const selected = index === pageStart + position;
+    const selected = key === navigation?.key;
     if (item.kind === 'director_manager') {
       const assignment = item.manager;
       const title = `${shortManagerId(conversationId(assignment))} · ${managerName(item)}`;
@@ -104,14 +109,15 @@ export function useDirectorInventory(items: readonly SnapshotDisplayItem[], rows
     return { key, selected, title, description };
   });
   const offset = Math.min(navigation?.detailOffset ?? 0, lastOffset);
-  return { navigation, entries, preparedCount, detail: detail.slice(offset, offset + pageRows), count: candidates.length,
-    open, handleInput, isOpen: () => current.current !== null };
+  return { navigation, entries, detail: detail.slice(offset, offset + pageRows), count: candidates.length,
+    open, handleInput, selectedGoal, readSelectedGoal, isOpen: () => current.current !== null };
 }
 
-export function DirectorInventoryDialog({ inventory, lang, readStatus }: {
+export function DirectorInventoryDialog({ inventory, lang, readStatus, canDeleteGoal }: {
   inventory: ReturnType<typeof useDirectorInventory>;
   lang: Language;
   readStatus: 'reading' | 'complete' | 'incomplete';
+  canDeleteGoal: boolean;
 }) {
   if (inventory.navigation === null) return null;
   const label = (key: string) => getLabel(`director.inventory.${key}`, lang);
@@ -126,6 +132,6 @@ export function DirectorInventoryDialog({ inventory, lang, readStatus }: {
           <Text inverse={item.selected} wrap="truncate-end">{item.title}</Text>
           <Text dimColor wrap="truncate-end">{item.description}</Text>
         </Box>)}
-    <Text dimColor>{label(detail ? 'detailHint' : 'listHint')}</Text>
+    <Text dimColor>{label(detail ? 'detailHint' : 'listHint')}{canDeleteGoal && ` / ${label('deleteHint')}`}</Text>
   </Box>;
 }

@@ -48,6 +48,20 @@ it('restores a director proposal and its approval through snapshots and live sta
   expect(f.observer.state).toHaveBeenLastCalledWith(approved, expect.objectContaining({ revision: 5, stateSequence: 2 }));
 });
 
+it('transfers Director notice attribution with live and saved messages and accepts older notices without it', async () => {
+  const f = fixture({ kind: 'daemon' });
+  const context = { author: 'director', context: 'repository', prefixLength: '/path/repository (id): '.length };
+  const event = { id: 'notice-id', message: '/path/repository (id): Completed.' };
+  const live = { kind: 'notice', ...event, directorNotice: context };
+  const saved = { kind: 'display_event', event, directorNotice: context, directorNotificationRecordedAt: '2026-11-03T00:00:00.000Z' };
+  const legacy = { kind: 'display_event', event: { id: 'legacy-id', message: 'Previous report' } };
+  const read = f.metadata(4, 1);
+  for (const frame of await f.frames(read, [{ kind: 'state', state: f.state }, saved, legacy])) f.receiver.receive(frame);
+  for (const frame of await f.frames(f.metadata(4, 2), [live], 'output')) f.receiver.receive(frame);
+  expect(f.observer.item.mock.calls.map(([item]) => item)).toEqual([saved, legacy]);
+  expect(f.observer.output).toHaveBeenCalledExactlyOnceWith(live, expect.objectContaining({ revision: 4, stateSequence: 2 }));
+});
+
 it('transfers identified tool starts, replacement tails and completions in order', async () => {
   const operationId = randomUUID();
   const source = new ToolActivityHistory(() => 1000);

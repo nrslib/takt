@@ -170,7 +170,7 @@ it.each(['/daemon-cli-A', '/daemon-cli-C'])('passes the daemon CLI paths to ever
       } else expect(launches[launch]).toHaveBeenCalledWith('agent', 'work', expect.objectContaining({ [option]: path }));
     }
     launches.session.mockResolvedValue({ stdout: '', stderr: '', exitCode: 0 });
-    await (await import('../infra/kiro/sessionExistence.js')).kiroSessionExists('/worker/clone', '12345678-1234-1234-1234-123456789abc');
-    expect(launches.session).toHaveBeenCalledWith(['chat', '--list-sessions'], expect.objectContaining({ kiroCliPath: path }));
+    await (await import('../infra/kiro/sessionExistence.js')).kiroSessionExists('/worker/clone', 'sess_12345678-1234-1234-1234-123456789abc');
+    expect(launches.session).toHaveBeenCalledWith(['chat', '--list-sessions', '--format', 'json'], expect.objectContaining({ kiroCliPath: path }));
   });
 });
