@@ -1,7 +1,13 @@
+import { isProxy } from 'node:util/types';
 import type { AgentResponse } from '../models/types.js';
 import { projectNativeStructuredOutputSchema } from '../models/native-structured-output-schema.js';
 import { getErrorMessage } from '../../shared/utils/index.js';
-import { sanitizeSensitiveValue } from '../../shared/utils/sensitive-value.js';
+import { sanitizeSensitiveText, sanitizeTextWithValues } from '../../shared/utils/sensitive-text.js';
+import {
+  collectSensitiveStringValues,
+  MAX_INSPECTED_BYTES_PER_SOURCE,
+  sanitizeSensitiveValueWithStringReplacer,
+} from '../../shared/utils/sensitive-value.js';
 import { truncateUtf8 } from '../../shared/utils/utf8.js';
 import { parseStructuredOutputObject } from '../../agents/structured-caller/shared.js';
 import {
@@ -27,6 +33,9 @@ export interface SelectorContract {
 
 export const SELECTOR_READ_ONLY_TOOLS = ['Read', 'Glob', 'Grep'] as const;
 const RETURNED_IDS_MAX_BYTES = 512;
+// The shared collector silently stops at 10,000 nodes.
+const MAX_DIAGNOSTIC_OUTPUT_NODES = 1_000;
+const OMITTED_DIAGNOSTIC = 'Selector returned invalid structured output (diagnostic values omitted)';
 
 export function buildSelectorGuidanceLines(selectorInstruction: string | undefined): readonly string[] {
   return selectorInstruction === undefined
@@ -63,27 +72,58 @@ export function createSelectorContract(
 
 type Redact = (text: string) => string;
 
-function redactJson(value: unknown, redact: Redact): unknown {
-  if (typeof value === 'string') return redact(value);
-  if (Array.isArray(value)) return value.map((item) => redactJson(item, redact));
+function redactJsonKeys(value: unknown, redact: Redact): unknown {
+  if (Array.isArray(value)) return value.map((item) => redactJsonKeys(item, redact));
   if (value !== null && typeof value === 'object') {
-    return Object.fromEntries(Object.entries(value).map(([key, item]) => [redact(key), redactJson(item, redact)]));
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [redact(key), redactJsonKeys(item, redact)]));
   }
   return value;
 }
 
 /**
- * Masks whatever sits under a secret key, then redacts each string and key before encoding: an
- * escaped or shortened secret no longer matches its known value.
+ * Match learned values in raw strings before generic masking changes embedded text.
+ * The shared sanitizer still masks all values under a secret key.
  */
 function renderIds(ids: unknown, redact: Redact): string {
-  return JSON.stringify(redactJson(sanitizeSensitiveValue(ids), redact));
+  const sanitized = sanitizeSensitiveValueWithStringReplacer(ids, (text) => ({
+    value: sanitizeSensitiveText(redact(text)),
+  }));
+  return JSON.stringify(redactJsonKeys(sanitized, redact));
 }
 
 function renderReturnedIds(returned: unknown, redact: Redact): string {
   const rendered = renderIds(returned, redact);
   const truncated = truncateUtf8(rendered, RETURNED_IDS_MAX_BYTES).value;
   return truncated === rendered ? rendered : `${truncated}... (truncated)`;
+}
+
+function canInspectRejectedOutput(output: Record<string, unknown>): boolean {
+  const pending: unknown[] = [output];
+  const seen = new WeakSet<object>();
+  let remainingNodes = MAX_DIAGNOSTIC_OUTPUT_NODES - 1;
+  while (pending.length > 0) {
+    const value = pending.pop();
+    if (value === null || typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+      continue;
+    }
+    if (typeof value !== 'object' || isProxy(value) || seen.has(value)) return false;
+    seen.add(value);
+
+    const isArray = Array.isArray(value);
+    const prototype = Object.getPrototypeOf(value);
+    if (isArray ? prototype !== Array.prototype : prototype !== Object.prototype && prototype !== null) return false;
+    if (isArray && value.length > MAX_DIAGNOSTIC_OUTPUT_NODES) return false;
+    const keys = Reflect.ownKeys(value);
+    remainingNodes -= keys.length - (isArray ? 1 : 0);
+    if (remainingNodes < 0) return false;
+    for (const key of keys) {
+      if (isArray && key === 'length') continue;
+      const property = Object.getOwnPropertyDescriptor(value, key);
+      if (typeof key !== 'string' || !property?.enumerable || !('value' in property)) return false;
+      pending.push(property.value);
+    }
+  }
+  return true;
 }
 
 function invalidSelectorOutputMessage(
@@ -94,11 +134,26 @@ function invalidSelectorOutputMessage(
   redact: Redact,
   label: SelectorResponseLabel,
 ): string {
+  let redactDiagnostic = redact;
+  let diagnosticDetail = detail;
+  if (structuredOutput !== undefined) {
+    if (!canInspectRejectedOutput(structuredOutput)) return OMITTED_DIAGNOSTIC;
+    const { values, inspectedBytes } = collectSensitiveStringValues(structuredOutput, MAX_INSPECTED_BYTES_PER_SOURCE);
+    if (inspectedBytes > MAX_INSPECTED_BYTES_PER_SOURCE) return OMITTED_DIAGNOSTIC;
+    if (values.size > 0) {
+      redactDiagnostic = (text) => redact(sanitizeTextWithValues(text, values));
+      const detailValues = new Set(values);
+      // Schema errors can quote an unexpected property name as a JSON string.
+      for (const value of values) detailValues.add(JSON.stringify(value).slice(1, -1));
+      diagnosticDetail = sanitizeTextWithValues(detail, detailValues);
+    }
+  }
+
   const returned = structuredOutput?.selected_ids;
-  return redact([
-    `${label.label} selector for "${stepName}" returned invalid structured output: ${detail}`,
-    ...(returned === undefined ? [] : [`returned selected_ids: ${renderReturnedIds(returned, redact)}`]),
-    `allowed candidate ids: ${renderIds(contract.candidateIds, redact)}`,
+  return redactDiagnostic([
+    `${label.label} selector for "${stepName}" returned invalid structured output: ${diagnosticDetail}`,
+    ...(returned === undefined ? [] : [`returned selected_ids: ${renderReturnedIds(returned, redactDiagnostic)}`]),
+    `allowed candidate ids: ${renderIds(contract.candidateIds, redactDiagnostic)}`,
   ].join('; '));
 }
 
