@@ -1474,7 +1474,10 @@ describe('OptionsBuilder.buildFallbackReportOptions', () => {
 
   it('propagates a phase abort override through report retry and fallback options', () => {
     const step = createStep({ provider: 'opencode', model: 'opencode/report-model' });
+    const workflowSignal = new AbortController().signal;
+    const phaseSignal = new AbortController().signal;
     const builder = createBuilder(step, {
+      abortSignal: workflowSignal,
       reportFallbackProvider: { provider: 'codex', model: 'gpt-5.1-mini' },
       structuredCaller: {
         judgeStatus: vi.fn(),
@@ -1486,7 +1489,6 @@ describe('OptionsBuilder.buildFallbackReportOptions', () => {
     const state = createInitialState({
       name: 'report-abort-context', maxSteps: 1, initialStep: step.name, steps: [step],
     }, { projectCwd: '/project' });
-    const controller = new AbortController();
 
     const ctx = builder.buildPhaseRunnerContext(
       step,
@@ -1499,7 +1501,7 @@ describe('OptionsBuilder.buildFallbackReportOptions', () => {
       undefined,
       undefined,
       undefined,
-      controller.signal,
+      phaseSignal,
     );
     const primaryOptions = ctx.buildResumeOptions(step, 'session', {});
     const retryOptions = ctx.buildNewSessionReportOptions(step, {});
@@ -1507,10 +1509,10 @@ describe('OptionsBuilder.buildFallbackReportOptions', () => {
       cwd: '/project', resolvedProvider: 'opencode',
     }, {});
 
-    expect(ctx.abortSignal).toBe(controller.signal);
-    expect(primaryOptions.abortSignal).toBe(controller.signal);
-    expect(retryOptions.abortSignal).toBe(controller.signal);
-    expect(fallbackOptions?.abortSignal).toBe(controller.signal);
+    expect(ctx.abortSignal).toBe(phaseSignal);
+    expect(primaryOptions.abortSignal).toBe(phaseSignal);
+    expect(retryOptions.abortSignal).toBe(phaseSignal);
+    expect(fallbackOptions?.abortSignal).toBe(phaseSignal);
   });
 
   it('should expose report resolution coordinates through status judgment context', () => {

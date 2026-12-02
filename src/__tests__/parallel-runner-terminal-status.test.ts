@@ -840,31 +840,32 @@ describe('ParallelRunner terminal sub-step statuses', () => {
   it('preserves the OptionsBuilder abort signal for providers and command gates in an ordinary parallel', async () => {
     const { runner, deps } = makeRunner();
     const workflowSignal = new AbortController().signal;
-    const subStepDeadlineSignal = new AbortController().signal;
     deps.engineOptions.abortSignal = workflowSignal;
-    vi.mocked(deps.optionsBuilder.buildAgentOptions).mockReturnValue({
-      cwd: deps.getCwd(),
-      abortSignal: subStepDeadlineSignal,
-    });
     const step = makeParallelStep();
     if (!Array.isArray(step.parallel)) {
       throw new Error('parallel sub-steps are required for this test');
     }
+    const subStepSignals = new Map<string, AbortSignal>();
     for (const subStep of step.parallel) {
+      subStepSignals.set(subStep.name, new AbortController().signal);
       subStep.qualityGates = [{ type: 'command', name: 'verify', command: 'node --version' }];
     }
+    vi.mocked(deps.optionsBuilder.buildAgentOptions).mockImplementation((subStep) => ({
+      cwd: deps.getCwd(),
+      abortSignal: subStepSignals.get(subStep.name),
+    }));
     queueAgentResponse(makeAgentResponse({ persona: 'ai-antipattern-review-2nd' }));
     queueAgentResponse(makeAgentResponse({ persona: 'security-review' }));
 
     await runner.runParallelStep(step, makeState(), 'test task', 5, vi.fn());
 
     expect(executeAgent).toHaveBeenCalledTimes(2);
-    for (const [, , options] of vi.mocked(executeAgent).mock.calls) {
-      expect(options.abortSignal).toBe(subStepDeadlineSignal);
-    }
     expect(deps.runQualityGates).toHaveBeenCalledTimes(2);
-    for (const [options] of vi.mocked(deps.runQualityGates).mock.calls) {
-      expect(options.signal).toBe(subStepDeadlineSignal);
+    for (const [name, signal] of subStepSignals) {
+      const providerCall = vi.mocked(executeAgent).mock.calls.find(([, instruction]) => instruction === `instruction:${name}`);
+      const gateCall = vi.mocked(deps.runQualityGates).mock.calls.find(([options]) => options.step.name === name);
+      expect(providerCall?.[2].abortSignal, name).toBe(signal);
+      expect(gateCall?.[0].signal, name).toBe(signal);
     }
   });
 

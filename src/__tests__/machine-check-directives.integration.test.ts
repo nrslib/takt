@@ -402,9 +402,9 @@ describe('machine check reviewer results', () => {
     const upstreamPass = reviewerEvidence({
       entrySequence: 41, attempt: 2, artifactSequence: 42, status: 'PASS', findings: [],
     });
-    const currentFailure = reviewerEvidence({ entrySequence: 42, artifactSequence: 43 });
+    const currentFailure = reviewerEvidence({ enforcement: 'required', entrySequence: 42, artifactSequence: 43 });
     const currentPass = reviewerEvidence({
-      entrySequence: 42, attempt: 2, artifactSequence: 44, status: 'PASS', findings: [],
+      enforcement: 'required', entrySequence: 42, attempt: 2, artifactSequence: 44, status: 'PASS', findings: [],
     });
     const step = makeStep({
       name: 'edit',

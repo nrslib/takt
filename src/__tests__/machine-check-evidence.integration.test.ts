@@ -127,20 +127,21 @@ async function runPassingCheckWithSaveFailure(
   };
   const evidenceHistory: MachineCheckEvidence[] = [];
   const attempts = new MachineCheckAttemptTracker();
-  const checkExecutor = failure !== 'summary'
-    ? vi.spyOn(redundantOptionalCall, 'runRedundantOptionalCallCheck').mockImplementationOnce(() => {
-        if (failure === 'paths') {
-          vi.mocked(lstatSync).mockImplementationOnce((path) => {
-            throw Object.assign(new Error(`EACCES: permission denied, lstat '${path}'`), { code: 'EACCES', path });
-          });
-        } else {
-          mkdirSync(join(
-            machineChecksRoot, 'steps', stepSegment, 'custom', 'check', 'attempts', '001', 'result.json',
-          ), { recursive: true });
-        }
-        return [];
-      })
-    : undefined;
+  const checkExecutor = vi.spyOn(redundantOptionalCall, 'runRedundantOptionalCallCheck');
+  if (failure !== 'summary') {
+    checkExecutor.mockImplementationOnce(() => {
+      if (failure === 'paths') {
+        vi.mocked(lstatSync).mockImplementationOnce((path) => {
+          throw Object.assign(new Error(`EACCES: permission denied, lstat '${path}'`), { code: 'EACCES', path });
+        });
+      } else {
+        mkdirSync(join(
+          machineChecksRoot, 'steps', stepSegment, 'custom', 'check', 'attempts', '001', 'result.json',
+        ), { recursive: true });
+      }
+      return [];
+    });
+  }
   try {
     const result = await runMachineChecks({
       machineChecks: [check],
@@ -156,9 +157,11 @@ async function runPassingCheckWithSaveFailure(
       attempts,
       evidenceHistory,
     });
+    expect(checkExecutor).toHaveBeenCalledTimes(1);
+    expect(checkExecutor).toHaveReturnedWith([]);
     return { result, evidenceHistory };
   } finally {
-    checkExecutor?.mockRestore();
+    checkExecutor.mockRestore();
     vi.mocked(lstatSync).mockReset();
   }
 }

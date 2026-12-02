@@ -367,14 +367,22 @@ steps:
 
   it('ignores current and previous run artifacts in project_files.any without excluding other .takt files', async () => {
     const root = createProject();
-    const applicability = { projectFiles: { any: ['.takt/runs/**/input.json', '.takt/checks/input.json'] } };
+    const runsRoot = join(root, 'custom-runs');
+    const applicability = {
+      projectFiles: { any: ['.takt/runs/**/input.json', 'custom-runs/**/input.json', '.takt/checks/input.json'] },
+    };
     const input = { repositoryRoot: root, changedFiles: [], projectRoot: root, commandCwd: root };
-    expect(evaluateMachineCheckApplicability(applicability, input)).toMatchObject({ status: 'NOT_APPLICABLE' });
 
     const previousInput = join(root, '.takt', 'runs', 'previous', 'machine-checks', 'input.json');
     mkdirSync(join(previousInput, '..'), { recursive: true });
     writeFileSync(previousInput, '{}\n');
-    expect(evaluateMachineCheckApplicability(applicability, input)).toMatchObject({ status: 'NOT_APPLICABLE' });
+
+    const previousCustomInput = join(runsRoot, 'previous', 'machine-checks', 'input.json');
+    mkdirSync(dirname(previousCustomInput), { recursive: true });
+    writeFileSync(previousCustomInput, '{}\n');
+    const excludedInput = { ...input, excludedProjectFileRoots: [runsRoot] };
+    expect(evaluateMachineCheckApplicability(applicability, excludedInput)).toMatchObject({ status: 'NOT_APPLICABLE' });
+    expect(evaluateMachineCheckApplicability(applicability, input)).toEqual({ status: 'APPLICABLE' });
 
     const check: ResolvedMachineCheck = {
       uses: 'custom/project-files',
@@ -394,7 +402,7 @@ steps:
     const result = await runMachineChecks({
       machineChecks: [check],
       projectRoot: root,
-      runRoot: join(root, '.takt', 'runs', 'current'),
+      runRoot: join(runsRoot, 'current'),
       entry: attempts.beginStep('edit', 'project-files/edit'),
       getReviewScope: () => ({
         kind: 'collected',
@@ -411,11 +419,11 @@ steps:
       expect(result.evidence?.[0]).toMatchObject({ status: 'NOT_APPLICABLE' });
       expect(existsSync(join(root, result.evidence![0]!.inputPath!))).toBe(true);
     }
-    expect(evaluateMachineCheckApplicability(applicability, input)).toMatchObject({ status: 'NOT_APPLICABLE' });
+    expect(evaluateMachineCheckApplicability(applicability, excludedInput)).toMatchObject({ status: 'NOT_APPLICABLE' });
 
     mkdirSync(join(root, '.takt', 'checks'), { recursive: true });
     writeFileSync(join(root, '.takt', 'checks', 'input.json'), '{}\n');
-    expect(evaluateMachineCheckApplicability(applicability, input)).toEqual({ status: 'APPLICABLE' });
+    expect(evaluateMachineCheckApplicability(applicability, excludedInput)).toEqual({ status: 'APPLICABLE' });
   });
 
   it('records review-scope resolution failure as advisory ERROR evidence', async () => {
