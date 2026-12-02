@@ -544,9 +544,19 @@ TAKT は [CodeRabbit](https://coderabbit.link/nrslib) の Open Source Support Pr
 
 <a href="https://coderabbit.link/nrslib">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://victorious-bubble-f69a016683.media.strapiapp.com/White_Typemark_79b9189d19.svg">
-    <source media="(prefers-color-scheme: light)" srcset="https://victorious-bubble-f69a016683.media.strapiapp.com/Orange_Typemark_43bf516c9d.svg">
-    <img alt="CodeRabbit" src="https://victorious-bubble-f69a016683.media.strapiapp.com/Orange_Typemark_43bf516c9d.svg" height="40">
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/coderabbit-logo-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="./assets/coderabbit-logo.svg">
+    <img alt="CodeRabbit" src="./assets/coderabbit-logo.svg" height="40">
+  </picture>
+</a>
+
+## 開発協力
+
+<a href="https://dotloft.jp/">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/dotloft-logo-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="./assets/dotloft-logo.svg">
+    <img alt="Dotloft" src="./assets/dotloft-logo.svg" height="40">
   </picture>
 </a>
 
