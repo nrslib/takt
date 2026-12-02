@@ -3,8 +3,15 @@ import { isOpenCodeManagerCloneOwned } from '../infra/opencode/manager-clone-own
 import type { WatchTask } from '../infra/task/taskStateReader.js';
 
 const doubles = vi.hoisted(() => ({ metadataPath: vi.fn(), read: vi.fn(), realpath: vi.fn() }));
-vi.mock('../infra/task/clone-meta.js', () => ({ getCloneMetaPath: doubles.metadataPath }));
-vi.mock('node:fs', () => ({ readFileSync: doubles.read, realpathSync: doubles.realpath }));
+vi.mock('../infra/task/clone-meta.js', async (original) => ({
+  ...await original<typeof import('../infra/task/clone-meta.js')>(),
+  getCloneMetaPath: doubles.metadataPath,
+}));
+vi.mock('node:fs', async (original) => ({
+  ...await original<typeof import('node:fs')>(),
+  readFileSync: doubles.read,
+  realpathSync: doubles.realpath,
+}));
 
 const task: WatchTask = {
   name: 'owned', status: 'completed', goal_id: '550e8400-e29b-41d4-a716-446655440000',
@@ -57,8 +64,8 @@ describe('OpenCode clone ownership', () => {
     await expect(isOpenCodeManagerCloneOwned('/repo', task)).rejects.toBe(error);
   });
 
-  it('propagates malformed metadata', async () => {
+  it('rejects ownership of a clone with malformed metadata', async () => {
     doubles.read.mockReturnValue('{');
-    await expect(isOpenCodeManagerCloneOwned('/repo', task)).rejects.toThrow();
+    expect(await isOpenCodeManagerCloneOwned('/repo', task)).toBe(false);
   });
 });

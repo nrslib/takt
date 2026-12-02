@@ -7,23 +7,24 @@ import {
   resolveOpenCodeManagerAccess,
 } from '../infra/opencode/manager-access.js';
 
-const doubles = vi.hoisted(() => ({ tasks: vi.fn(), metadata: vi.fn(), entries: vi.fn(), owned: vi.fn() }));
+const doubles = vi.hoisted(() => ({ tasks: vi.fn(), metadata: vi.fn(), entries: vi.fn(), owned: vi.fn(), lstat: vi.fn() }));
 vi.mock('../infra/task/taskStateReader.js', () => ({ readWatchTasks: doubles.tasks }));
-vi.mock('../infra/task/clone-meta.js', () => ({ readClonePaths: doubles.metadata }));
+vi.mock('../infra/task/clone-meta.js', () => ({ readClonePathInventory: doubles.metadata }));
 vi.mock('../infra/opencode/manager-clone-directories.js', () => ({ resolveOpenCodeManagerCloneDirectories: doubles.owned }));
-vi.mock('node:fs', () => ({ readdirSync: doubles.entries, realpathSync: (path: string) => path }));
+vi.mock('node:fs', () => ({ lstatSync: doubles.lstat, readdirSync: doubles.entries, realpathSync: (path: string) => path }));
 
 beforeEach(() => {
   vi.resetAllMocks();
   doubles.tasks.mockResolvedValue([]);
-  doubles.metadata.mockReturnValue([]);
+  doubles.metadata.mockReturnValue({ paths: [], hasUnknownPath: false });
   doubles.entries.mockReturnValue([]);
   doubles.owned.mockResolvedValue([]);
+  doubles.lstat.mockReturnValue({ isDirectory: () => true });
 });
 
 it('identifies clones from task paths, retained metadata and the standard layout without granting ownership', async () => {
   doubles.tasks.mockResolvedValue([{ worktree_path: '/repo/task-clone' }]);
-  doubles.metadata.mockReturnValue(['/repo/custom-clone']);
+  doubles.metadata.mockReturnValue({ paths: ['/repo/custom-clone'], hasUnknownPath: false });
   doubles.entries.mockReturnValue([{ name: 'standard-clone', isDirectory: () => true }]);
   const access = await resolveOpenCodeManagerAccess(['/repo']);
   for (const path of ['/repo/task-clone', '/repo/custom-clone', '/repo/.takt/worktrees/standard-clone']) {
@@ -33,7 +34,7 @@ it('identifies clones from task paths, retained metadata and the standard layout
 });
 
 it('rechecks ownership while retaining a custom clone boundary after task removal', async () => {
-  doubles.metadata.mockReturnValue(['/repo/custom-clone']);
+  doubles.metadata.mockReturnValue({ paths: ['/repo/custom-clone'], hasUnknownPath: false });
   const path = '/repo/custom-clone/report.md';
   expect(isOpenCodeManagerReadAllowed(path, await resolveOpenCodeManagerAccess(['/repo']))).toBe(false);
   doubles.owned.mockResolvedValue(['/repo/custom-clone']);
@@ -67,6 +68,13 @@ it('denies recursive searches that include an unassigned clone while preserving 
   expect(isOpenCodeManagerSearchAllowed('/repo/clone/reports', access)).toBe(true);
   access.ownedCloneDirectories.push('/repo/clone/child');
   expect(isOpenCodeManagerSearchAllowed('/repo', access)).toBe(true);
+});
+
+it('does not allow recursive search when it cannot check whether an unassigned clone exists', () => {
+  const access = { cloneDirectories: ['/repo/clone'], ownedCloneDirectories: [] };
+  const error = Object.assign(new Error('unavailable clone path'), { code: 'EACCES' });
+  doubles.lstat.mockImplementation(() => { throw error; });
+  expect(() => isOpenCodeManagerSearchAllowed('/repo', access)).toThrow(error);
 });
 
 it('resolves omitted and relative search paths from the session directory', () => {

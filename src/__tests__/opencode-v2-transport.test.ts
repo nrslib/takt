@@ -135,6 +135,62 @@ describe('OpenCode v2 manager clone permissions', () => {
     if (typeof policy.cleanup === 'function') await policy.cleanup();
   });
 
+  it.each(['grep', 'glob'])('allows repository %s after a retained custom clone directory is removed', async (tool) => {
+    const policy = await setupClonePolicy(true);
+    await expect(policy.execute(tool, { pattern: '*.md' })).rejects.toThrow();
+
+    rmSync(policy.clone, { recursive: true });
+
+    expect(existsSync(getCloneMetaPath(policy.repository, policy.task.branch!))).toBe(true);
+    await expect(policy.execute(tool, { pattern: '*.md' })).resolves.toBeUndefined();
+    expect(await policy.evaluate('edit', [join(policy.clone, 'new.md')], 'allow')).toBe('deny');
+  });
+
+  it.each(['', 'child'])('keeps a dangling clone boundary during a repository search (suffix=%s)', async (suffix) => {
+    const policy = await setupClonePolicy(true, false);
+    symlinkSync(join(policy.root, 'absent'), policy.clone, 'dir');
+    saveCloneMeta(policy.repository, policy.task.branch!, join(policy.clone, suffix));
+
+    await expect(policy.execute('grep', { pattern: '*.md' })).rejects.toThrow();
+  });
+
+  it('denies external directory and recursive search requests when a clone location is unknown', async () => {
+    const policy = await setupClonePolicy(true);
+    const metadata = getCloneMetaPath(policy.repository, policy.task.branch!);
+    writeFileSync(metadata, '{');
+
+    expect(await policy.evaluate('external_directory', [join(policy.repository, '*')], 'allow')).toBe('deny');
+    await expect(policy.execute('grep', { pattern: '*.md' })).rejects.toThrow();
+  });
+
+  it('keeps access to ordinary workspace root files when malformed metadata leaves a nested clone unidentified', async () => {
+    const policy = await setupClonePolicy(true);
+    const workspaceFile = join(policy.repository, 'README.md');
+    const retainedFile = join(policy.clone, 'README.md');
+    writeFileSync(workspaceFile, 'WORKSPACE');
+    writeFileSync(retainedFile, 'REPORT');
+    writeFileSync(getCloneMetaPath(policy.repository, policy.task.branch!), '{');
+
+    for (const action of ['read', 'edit']) {
+      expect(await policy.evaluate(action, [workspaceFile], 'allow')).toBe('allow');
+      expect(await policy.evaluate(action, [retainedFile], 'allow')).toBe('deny');
+      expect(await policy.evaluate(action, [join(policy.repository, 'missing.md')], 'allow')).toBe('deny');
+    }
+  });
+
+  it('preserves read-only access to a verified clone root file when other metadata is malformed', async () => {
+    const policy = await setupClonePolicy(true);
+    policy.saveTasks([policy.task]);
+    const damagedBranch = 'takt/damaged';
+    saveCloneMeta(policy.repository, damagedBranch, join(policy.repository, 'damaged'));
+    writeFileSync(getCloneMetaPath(policy.repository, damagedBranch), '{');
+    const cloneFile = join(policy.clone, 'README.md');
+    writeFileSync(cloneFile, 'REPORT');
+
+    expect(await policy.evaluate('read', [cloneFile], 'allow')).toBe('allow');
+    expect(await policy.evaluate('edit', [cloneFile], 'allow')).toBe('deny');
+  });
+
   it('allows logs and reports owned only by the second registered repository and revokes them on the same session', async () => {
     const policy = await setupClonePolicy(false, true, 2);
     expect(policy.metadata.takt.workspaceDirectories).toEqual(policy.registeredRepositories);

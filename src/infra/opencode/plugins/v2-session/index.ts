@@ -3,6 +3,7 @@ import { isAbsolute, resolve } from 'node:path';
 import { TAKT_V2_METADATA_KEY, TAKT_V2_PLUGIN_ID } from '../../v2-contract.js';
 import { isOpenCodePathWithinDirectories } from '../../external-directories.js';
 import {
+  isOpenCodeManagerEditAllowed,
   isOpenCodeManagerExternalDirectoryRequestAllowed,
   isOpenCodeManagerReadAllowed,
   isOpenCodeManagerSearchAllowed,
@@ -41,7 +42,7 @@ const plugin: Plugin.Plugin = {
         const paths = request.resources.map((path) => isAbsolute(path) ? path : resolve(session.location.directory, path));
         if (paths.length === 0 || paths.some((path) => request.action === 'read'
           ? !isOpenCodeManagerReadAllowed(path, access)
-          : isOpenCodePathWithinDirectories(path, [...directories, ...readonly, ...access.cloneDirectories]))) {
+          : isOpenCodePathWithinDirectories(path, [...directories, ...readonly]) || !isOpenCodeManagerEditAllowed(path, access))) {
           request.effect = 'deny';
         }
       }
@@ -71,8 +72,11 @@ const plugin: Plugin.Plugin = {
         const policy = workspacePolicy(session.metadata?.[TAKT_V2_METADATA_KEY]);
         if (policy !== undefined) {
           const path = resolveOpenCodeSearchPath(session.location.directory, args.path);
-          if (!isOpenCodeManagerSearchAllowed(path, await resolveOpenCodeManagerAccess(policy.workspace))) {
-            throw new Error(`OpenCode ${request.tool} denied for an unassigned clone: ${path}`);
+          const access = await resolveOpenCodeManagerAccess(policy.workspace);
+          if (!isOpenCodeManagerSearchAllowed(path, access)) {
+            const reason = access.workspaceDirectoriesWithUnknownCloneLocations === undefined
+              ? 'for an unassigned clone' : 'because a clone location could not be verified';
+            throw new Error(`OpenCode ${request.tool} denied ${reason}: ${path}`);
           }
         }
       }
