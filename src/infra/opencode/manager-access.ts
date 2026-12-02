@@ -37,9 +37,12 @@ export async function resolveOpenCodeManagerAccess(repositories: readonly string
       if (entry.isDirectory() || entry.isSymbolicLink()) paths.add(resolveOpenCodePath(join(directory, entry.name)));
     }
   }
+  const ownedCloneDirectories = await resolveOpenCodeManagerCloneDirectories(repositories);
+  // Ownership resolution can see clones created after the inventory was read.
+  for (const directory of ownedCloneDirectories) paths.add(directory);
   return {
     cloneDirectories: [...paths],
-    ownedCloneDirectories: await resolveOpenCodeManagerCloneDirectories(repositories),
+    ownedCloneDirectories,
     // A custom clone can be inside any registered workspace, regardless of where its metadata is stored.
     ...(hasUnknownPath ? { workspaceDirectoriesWithUnknownCloneLocations: repositories.map(resolveOpenCodePath) } : {}),
   };

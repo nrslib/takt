@@ -1,5 +1,6 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import {
+  isOpenCodeManagerEditAllowed,
   isOpenCodeManagerExternalDirectoryRequestAllowed,
   isOpenCodeManagerReadAllowed,
   isOpenCodeManagerSearchAllowed,
@@ -41,6 +42,16 @@ it('rechecks ownership while retaining a custom clone boundary after task remova
   expect(isOpenCodeManagerReadAllowed(path, await resolveOpenCodeManagerAccess(['/repo']))).toBe(true);
   doubles.owned.mockResolvedValue([]);
   expect(isOpenCodeManagerReadAllowed(path, await resolveOpenCodeManagerAccess(['/repo']))).toBe(false);
+});
+
+it('limits a clone first observed during ownership resolution to read-only access', async () => {
+  doubles.owned.mockResolvedValue(['/repo/new-clone']);
+  const access = await resolveOpenCodeManagerAccess(['/repo']);
+  const cloneFile = '/repo/new-clone/report.md';
+
+  expect(isOpenCodeManagerReadAllowed(cloneFile, access)).toBe(true);
+  expect(isOpenCodeManagerEditAllowed(cloneFile, access)).toBe(false);
+  expect(isOpenCodeManagerEditAllowed('/repo/README.md', access)).toBe(true);
 });
 
 it('keeps workspace access while denying unassigned clones and mixed directory requests', () => {
