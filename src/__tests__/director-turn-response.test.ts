@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import { getDirectorOutputSchema, parseDirectorResponse } from '../features/director/turnResponse.js';
 import { getManagerOutputSchema } from '../features/manager/turnResponse.js';
+import { validateStructuredOutputAgainstSchema } from '../core/workflow/engine/structured-output-schema-validator.js';
 
 const summary = { managerId: `manager-${'a'.repeat(64)}`, repositoryDirectory: '/blog',
   objective: 'Publish articles', outOfScope: ['Editing'], acceptanceCriteria: ['List articles'], constraints: [] };
@@ -30,6 +31,17 @@ it.each([{}, { managerId: 'unknown' }, { repositoryDirectory: 'relative' }, { re
 it('preserves a candidate question without proposing registration', () => {
   expect(parseDirectorResponse({ ...response, content: JSON.stringify({ message: 'Blog A or Blog B?', summary: null }) }, 'mock'))
     .toEqual({ message: 'Blog A or Blog B?', summary: null });
+});
+
+it.each(['mock', 'codex'] as const)('accepts a notification-only %s event response and still requires a human reply', (provider) => {
+  const output = { message: '', summary: null };
+  const eventSchema = getDirectorOutputSchema(provider, true);
+  expect(() => validateStructuredOutputAgainstSchema(output, eventSchema)).not.toThrow();
+  expect(() => validateStructuredOutputAgainstSchema({ message: 'Follow-up', summary }, eventSchema)).toThrow();
+  expect(parseDirectorResponse({ ...response, structuredOutput: output }, provider, true)).toEqual(output);
+  expect(parseDirectorResponse({ ...response, content: JSON.stringify(output) }, provider, true)).toEqual(output);
+  expect(() => parseDirectorResponse({ ...response, structuredOutput: { message: 'Follow-up', summary } }, provider, true)).toThrow();
+  expect(() => parseDirectorResponse({ ...response, structuredOutput: output }, provider)).toThrow();
 });
 
 it('rejects invalid structured output rather than using a valid content proposal', () => {

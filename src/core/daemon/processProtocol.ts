@@ -108,7 +108,7 @@ const stateReply = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('wait_command_registered'), id: z.uuid() }).strict(),
   z.object({ kind: z.literal('state_saved'), version, duplicate: z.boolean() }).strict(),
   z.object({ kind: z.literal('event_accepted'), admission }).strict(),
-  z.object({ kind: z.literal('notification_saved'), notificationId: id }).strict(),
+  z.object({ kind: z.literal('notification_saved'), notificationId: id, saved: z.boolean().optional() }).strict(),
   z.object({ kind: z.literal('delivery'), conversationId: id, assignment: ConversationAssignmentSchema,
     connectedPorts: z.array(id) }).strict(),
   z.object({ kind: z.literal('error'), code: z.enum(['stale_turn', 'version_conflict', 'forbidden', 'capacity', 'storage', 'stopping']), message: text }).strict(),

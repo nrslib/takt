@@ -11,6 +11,7 @@ import type { ConversationState, OutputVersion, PortOutput, SnapshotValue, Snaps
 import { directorManagerItemKey, snapshotItemKey } from './snapshotChanges.js';
 import { ToolActivityTurnStateSchema, ManagerToolActivityEntrySchema } from '../../shared/tool-activity/schema.js';
 import type { ConversationDisplayAssignment } from './conversationPort.js';
+import { DirectorNoticeAttributionSchema } from '../director/notificationDisplay.js';
 
 const sequence = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const repository = z.string().refine(isAbsolute);
@@ -43,7 +44,7 @@ const inquirySchema = z.object({ target: targetSchema, question: GoalQuestionSch
   question.recipient === 'human' && question.status === 'pending'), objective: z.string().optional() }).strict()
   .refine((inquiry) => inquiry.target.goalId === null || inquiry.objective !== undefined,
     { message: 'Missing inquiry objective' });
-const noticeSchema = z.object({ id: z.string().min(1), message: z.string() }).strict();
+const noticeSchema = z.object({ id: z.string().min(1), message: z.string(), directorNotice: DirectorNoticeAttributionSchema.optional() }).strict();
 const displayManagerSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('repository'), repositoryDirectory: repository, repositoryDirectories: z.array(repository) }).strict(),
   z.object({ kind: z.literal('workspace'), workspaceId: z.uuid(), name: z.string(), repositoryDirectories: z.array(repository) }).strict(),
@@ -81,7 +82,7 @@ const snapshotItemSchema = z.discriminatedUnion('kind', [
     preparedPr === undefined || goal.status === 'awaiting_merge' && goal.executionStatus === 'active'),
   z.object({ kind: z.literal('inquiry'), inquiry: inquirySchema }).strict(),
   z.object({ kind: z.literal('display_event'), event: z.object({ id: z.string(), message: z.string() }).strict(),
-    directorNotificationRecordedAt: z.iso.datetime().optional() }).strict(),
+    directorNotificationRecordedAt: z.iso.datetime().optional(), directorNotice: DirectorNoticeAttributionSchema.optional() }).strict(),
   z.object({ kind: z.literal('remove'), key: z.string().min(1) }).strict(),
 ]);
 const outputItemSchema = z.discriminatedUnion('kind', [

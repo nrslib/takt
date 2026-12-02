@@ -47,9 +47,9 @@ it('returns the candidate question without a proposal when the manager is undeci
   expect(await f.executor.execute(f.input)).toMatchObject(output);
 });
 
-it('allows only a reply in the provider output for a director event turn', async () => {
+it.each(['The manager started work.', ''])('passes the event response %j through the provider and parser', async (message) => {
   const f = fixture();
-  const output = { message: 'The manager started work.', summary: null };
+  const output = { message, summary: null };
   const proposal = { managerId: `manager-${'b'.repeat(64)}`, repositoryDirectory: '/blog',
     objective: 'Publish articles', outOfScope: [], acceptanceCriteria: ['List articles'], constraints: [], replacesRevision: null };
   f.call.mockResolvedValueOnce({ ...success, structuredOutput: output });
@@ -58,7 +58,6 @@ it('allows only a reply in the provider output for a director event turn', async
   const schema = f.call.mock.calls[0]![1].outputSchema!;
   expect(() => validateStructuredOutputAgainstSchema(output, schema)).not.toThrow();
   expect(() => validateStructuredOutputAgainstSchema({ ...output, summary: proposal }, schema)).toThrow();
-  expect(() => validateStructuredOutputAgainstSchema({ ...output, message: '' }, schema)).toThrow();
 });
 
 it('rejects a registration proposal without its selected manager', async () => {

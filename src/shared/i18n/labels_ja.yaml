@@ -451,7 +451,7 @@ tui:
 
 director:
   dismissProposal: "登録案を取り下げる"
-  proposalInputHint: "↑↓ 選択 / Enter 決定 / Esc 登録案を取り下げる / Ctrl+C 終了"
+  proposalInputHint: "↑↓ 選択 · Enter 決定 · Esc 取下げ · Ctrl+R · Ctrl+G · Ctrl+L · Ctrl+O · Ctrl+C"
   proposalHint: "別件を送っても登録案は残ります。案を変える場合は修正内容を送ってください。"
   slackGoalRegistered: "ゴール登録完了: {id}"
   slackStatuses:
@@ -467,8 +467,11 @@ director:
   description: "実験的な director 会話 TUI を開きます"
   experimentalNotice: "director は実験的機能です。動作や保存形式は変更されます。"
   pendingQuestions: "未回答の質問: {count}"
-  inputHint: "Enter: 送信 / Ctrl+R: 質問に回答 / Ctrl+C: 終了"
-  inventoryShortcutHint: "Ctrl+G ゴール一覧 / Ctrl+L Manager 一覧"
+  author: "Director"
+  managerAuthor: "Manager"
+  inputHint: "Enter 送信 · Ctrl+R 問い合わせ · Ctrl+G ゴール · Ctrl+L Manager · Ctrl+O 履歴 · Ctrl+C 終了"
+  compactInputHint: "Enter 送信·Ctrl+R 質問回答·Ctrl+G ゴール·Ctrl+L Manager·Ctrl+O 履歴·Ctrl+C 終了"
+  navigationInputHint: "Ctrl+R 質問回答 · Ctrl+G ゴール · Ctrl+L Manager · Ctrl+O 履歴 · Ctrl+C 終了"
   inventory:
     goals: "ゴール一覧"
     managers: "Manager 一覧"
@@ -483,7 +486,6 @@ director:
     preparedPr: "PR #{number} · 仕上げ完了を記録済み"
     preparedHead: "仕上げたコミット {head}"
     verifyPreparedPr: "マージ前に現在の PR と必須チェックを確認してください。"
-    preparedCount: "仕上げを記録した PR {count} 件 · Ctrl+G ゴール一覧"
     listHint: "↑↓ 選択 / PgUp/PgDn ページ移動 / Enter 詳細 / Esc 閉じる"
     detailHint: "↑↓ / PgUp/PgDn スクロール / Esc 一覧へ"
     missing: "選んだ項目は現在の一覧にありません。"
