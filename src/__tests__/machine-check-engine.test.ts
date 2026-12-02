@@ -302,11 +302,12 @@ function reviewView(
 }
 
 function instructionReviewView(instruction: string) {
-  const resultJson = instruction.match(
-    /## Machine check results[\s\S]*?(\{\n  "current_step":[\s\S]*?\n\})\n+## /,
-  )?.[1];
-  expect(resultJson).toBeDefined();
-  return JSON.parse(resultJson!) as {
+  const section = instruction.split(/^##[ \t]+/m).find((part) => /^Machine check results[ \t]*\r?\n/.test(part));
+  if (section === undefined) throw new Error('Missing Machine check results section');
+  const jsonStart = section.search(/^[ \t]*\{/m);
+  expect(jsonStart).toBeGreaterThanOrEqual(0);
+  const view = JSON.parse(section.slice(jsonStart)) as {
+    current_step: string;
     current_entry_sequence: number | null;
     current_results: Array<{
       check_id: string;
@@ -321,6 +322,13 @@ function instructionReviewView(instruction: string) {
     }>;
     previous_results: MachineCheckEvidence[];
   };
+  expect(view).toMatchObject({
+    current_step: expect.any(String),
+    current_results: expect.any(Array),
+    previous_results: expect.any(Array),
+  });
+  if (view.current_entry_sequence !== null) expect(view.current_entry_sequence).toEqual(expect.any(Number));
+  return view;
 }
 
 beforeEach(() => {
@@ -545,6 +553,54 @@ describe('WorkflowEngine machine checks', () => {
       expect.objectContaining({ status: 'PASS', artifact_sequence: 2, entry_sequence: 1 }),
     ]);
     expect(readFileSync(allocationPath, 'utf8')).toBe('{"incomplete"');
+  });
+
+  it.each(['unresolved', 'PR diff'] as const)('checks a detached HEAD after an allocation collision with %s scope', async (scope) => {
+    git('checkout', '-q', '--detach');
+    writeFileSync(join(cwd, 'committed.ts'), 'export const committed = true;\n');
+    git('add', 'committed.ts');
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'task change');
+
+    const check = makeCheck(writeScript(1), 'required', 1);
+    const reservation = reserveMachineCheckAttempt({
+      runRoot: join(cwd, '.takt', 'runs', 'machine-checks'),
+      projectRoot: cwd,
+      stepName: 'edit',
+      uses: check.uses,
+      artifactSequence: 1,
+      entrySequence: 1,
+    });
+    writeFileSync(join(cwd, reservation.inputPath, '..', 'allocation.json'), '{"incomplete"');
+    engine = new WorkflowEngine(makeConfig(check), cwd, 'Edit the source', {
+      projectCwd: cwd,
+      provider: 'mock',
+      reportDirName: 'machine-checks',
+      ...(scope === 'PR diff' ? {
+        prContext: {
+          source: 'pr_review', prNumber: 42, baseBranch: 'main', headBranch: 'feature',
+          baseBranchSource: 'pull_request',
+        },
+      } : {}),
+    });
+    mockRuleEvaluation.mockReturnValueOnce({ index: 0, method: 'auto_select' });
+
+    const state = await engine.run();
+
+    const [attempt] = readSummary().attempts;
+    expect(attempt).toMatchObject({ artifact_sequence: 2, attempt: 1 });
+    if (scope === 'unresolved') {
+      expect(state.status).toBe('aborted');
+      expect(readResult(attempt!.result)).toMatchObject({
+        status: 'ERROR', error: { message: expect.stringContaining('HEAD is detached') },
+      });
+      expect(existsSync(join(cwd, '.takt', 'check-count'))).toBe(false);
+    } else {
+      expect(state.status).toBe('completed');
+      expect(attempt).toMatchObject({ status: 'PASS' });
+      expect(readResult(attempt!.input)).toMatchObject({
+        changed_files: expect.arrayContaining(['committed.ts', 'input.ts']),
+      });
+    }
   });
 
   it('retries the same editing step and reports evidence after an intermediate success', async () => {

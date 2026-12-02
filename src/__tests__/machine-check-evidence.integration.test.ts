@@ -953,8 +953,8 @@ describe('machine check evidence persistence', () => {
       getReviewScope: scope, attempts, evidenceHistory,
     });
 
-    expect(initial.ok).toBe(false);
-    expect(retried.ok).toBe(false);
+    expect(initial).toMatchObject({ ok: false, response: { beforeReportGateFailed: true } });
+    expect(retried).toMatchObject({ ok: false, response: { machineCheckAbort: true } });
     expect(evidenceHistory.map((item) => [item.uses, item.entrySequence, item.attempt])).toEqual([
       ['custom/first', 1, 1],
       ['custom/second', 1, 1],

@@ -126,10 +126,9 @@ steps:
 
     const config = loadWorkflowFromFile(path, root);
 
-    const policy = config.steps[0]?.policyContents?.[0]?.content;
-    expect(policy).toContain('Machine check coordination: ai-antipattern/redundant-optional-call');
-    expect(policy).toContain('Redundant Conditional Branch Detection');
-    expect(policy).not.toContain('{{machine_check:');
+    const policy = config.steps[0]?.policyContents?.[0];
+    expect(policy?.machineCheckIds).toContain('ai-antipattern/redundant-optional-call');
+    expect(policy?.content).not.toContain('{{machine_check:');
   });
 
   it.each(['global', 'project'] as const)(
@@ -931,6 +930,7 @@ steps:
       },
     };
     writeDefinition(root, 'custom/fragment');
+    writeDefinition(root, 'custom/inline');
     mkdirSync(join(root, '.takt', 'steps'), { recursive: true });
     writeFileSync(join(root, '.takt', 'steps', 'shared.yaml'), 'machine_checks: [{uses: custom/shared}]\n');
     const path = join(root, '.takt', 'workflows', 'machine.yaml');
@@ -940,11 +940,12 @@ initial_step: edit
 steps:
   - uses: shared
     name: edit
+    edit: true
     instruction: Edit the source
-    machine_checks: [{uses: custom/shared}]
+    machine_checks: [{uses: custom/inline}]
     rules: [{condition: when(true), next: COMPLETE}]
 `);
 
-    expect(() => loadWorkflowFromFile(path, root)).toThrow(/Duplicate machine check/);
+    expect(() => loadWorkflowFromFile(path, root)).toThrow(/duplicate machine check "custom\/shared" after applying overrides/i);
   });
 });

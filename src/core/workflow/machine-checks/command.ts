@@ -31,6 +31,7 @@ interface ParsedCommand {
 
 function parseCommand(command: string): ParsedCommand {
   const tokens: string[] = [];
+  const windows = process.platform === 'win32';
   let token = '';
   let tokenStarted = false;
   let quote: "'" | '"' | undefined;
@@ -47,11 +48,22 @@ function parseCommand(command: string): ParsedCommand {
       else token += character;
       continue;
     }
-    if (character === '\\' && command[index + 1] === '\\' && command[index + 2] !== '\\'
-      && process.platform === 'win32' && tokens.length === 0 && token.length === 0) {
-      token += '\\\\';
+    if (windows && character === '\\') {
+      let end = index + 1;
+      while (command[end] === '\\') end++;
+      const next = command[end];
+      if (next === '"' || (quote === undefined && next === "'")) {
+        const count = end - index;
+        token += '\\'.repeat(Math.floor(count / 2));
+        if (count % 2 === 1) {
+          token += next;
+          end++;
+        }
+      } else {
+        token += command.slice(index, end);
+      }
       tokenStarted = true;
-      index++;
+      index = end - 1;
       continue;
     }
     if (quote === '"') {

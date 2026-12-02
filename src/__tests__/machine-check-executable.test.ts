@@ -102,7 +102,8 @@ describe('Windows machine check executable resolution', () => {
     vi.mocked(runBoundedCommand).mockResolvedValue({
       exitCode: 0, stdout: '', stderr: '', timedOut: false, aborted: false, outputLimitExceeded: false,
     });
-    const command = String.raw`${token} "two words" unquoted\ space "a\"b"`;
+    const command = String.raw`${token} "two words" C:\work\ next \\server\share\ "\\server\shared folder\\" "a\"b" 'C:\with space\'`
+      + ' C:\\end\\';
 
     const result = await runCommandMachineCheck({
       executor: { type: 'command', command },
@@ -112,9 +113,13 @@ describe('Windows machine check executable resolution', () => {
     });
 
     expect(result, result.reason).toMatchObject({ status: 'PASS', exitCode: 0 });
-    expect(runBoundedCommand).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      command: canonical, argv0: executable, args: ['two words', 'unquoted space', 'a"b'],
-    }));
+    expect(runBoundedCommand).toHaveBeenCalledOnce();
+    const { command: executablePath, argv0, args } = vi.mocked(runBoundedCommand).mock.calls[0]![0];
+    expect({ executablePath, argv0, args }).toEqual({
+      executablePath: canonical,
+      argv0: executable,
+      args: ['two words', 'C:\\work\\', 'next', '\\\\server\\share\\', '\\\\server\\shared folder\\', 'a"b', 'C:\\with space\\', 'C:\\end\\'],
+    });
   });
 });
 
