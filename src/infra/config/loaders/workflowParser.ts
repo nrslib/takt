@@ -31,7 +31,7 @@ import {
 import { normalizeLoopMonitors } from './workflowLoopMonitorNormalizer.js';
 import { normalizeStepFromRaw, type WorkflowLevelDefinitions } from './workflowStepNormalizer.js';
 import { resolveCapabilitySets } from './capabilitySetResolver.js';
-import { compileFacetPool, type FacetPoolCompilationInput } from './facetPoolCompiler.js';
+import { compileFacetPool, type FacetPoolCompilationInput, type MachineCheckDirectiveContext } from './facetPoolCompiler.js';
 import { hasOwnFacetPool } from './workflowFacetPoolLookup.js';
 import type { ResolvedFacetPool } from '../../../core/models/index.js';
 import {
@@ -144,12 +144,10 @@ export function normalizeWorkflowConfig(
     projectRoot: context?.projectDir ?? workflowDir,
     customCommandsAllowed: workflowMachineChecksPolicy?.customScripts === true,
   });
+  const assertMachineCheckExists = (uses: string) => machineCheckRegistry.assertDirectiveAllowed(uses);
   const facetContext: FacetResolutionContext | undefined = context === undefined
     ? undefined
-    : {
-        ...context,
-        assertMachineCheckExists: (uses) => machineCheckRegistry.assertDirectiveExists(uses),
-      };
+    : { ...context, assertMachineCheckExists };
   const callableDiscovery = callableArgMode === 'discovery'
     ? prepareCallableSubworkflowDiscoveryArgs(parsedRaw)
     : { raw: parsedRaw, callableArgs };
@@ -223,7 +221,10 @@ export function normalizeWorkflowConfig(
 
   const loopMonitors = normalizeLoopMonitors(parsed.loop_monitors, workflowDir, sections, facetContext);
   validateDynamicParallelContracts(steps, ['steps']);
-  const facetPools = compileWorkflowFacetPools(parsed.facet_pools, workflowDir, facetContext, sections);
+  const facetPools = compileWorkflowFacetPools(parsed.facet_pools, workflowDir, facetContext, sections, {
+    lang: context?.lang ?? 'en',
+    assertMachineCheckExists,
+  });
   validateDynamicFacetsReferences(parsed.steps, facetPools);
   const config: WorkflowConfig = {
     name: parsed.name,
@@ -317,6 +318,7 @@ function compileWorkflowFacetPools(
   workflowDir: string,
   context: FacetResolutionContext | undefined,
   sections: WorkflowSections,
+  machineCheckContext: MachineCheckDirectiveContext,
 ): Record<string, ResolvedFacetPool> | undefined {
   if (!raw) return undefined;
   const result: Record<string, ResolvedFacetPool> = {};
@@ -335,7 +337,7 @@ function compileWorkflowFacetPools(
           ...(c.knowledge === undefined ? {} : { knowledge: c.knowledge }),
         })),
       };
-    result[name] = compileFacetPool(input, workflowDir, context, { workflowSections: sections });
+    result[name] = compileFacetPool(input, workflowDir, context, { workflowSections: sections, machineCheckContext });
   }
   return result;
 }

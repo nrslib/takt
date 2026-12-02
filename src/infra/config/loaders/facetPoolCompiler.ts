@@ -5,6 +5,8 @@ import type { ResolvedFacetPool, ResolvedFacetPoolCandidate, ResolvedFacetConten
 import { loadExternalFacetPoolFile, type ResolvedExternalFacetPoolResource } from './facetPoolResourceResolver.js';
 import { expandMachineCheckDirectives } from '../../../core/workflow/machine-checks/directives.js';
 
+export type MachineCheckDirectiveContext = Pick<FacetResolutionContext, 'lang' | 'assertMachineCheckExists'>;
+
 interface InlinePoolInput {
   readonly kind: 'inline';
   readonly name: string;
@@ -70,7 +72,7 @@ function mergeResolvedSections(
 
 function preservePolicyMachineCheckDirectives(
   resolved: ResolvedFacetContent,
-  context: FacetResolutionContext | undefined,
+  context: MachineCheckDirectiveContext | undefined,
 ): ResolvedFacetContent {
   const preserved: ResolvedFacetContent = {
     content: resolved.content,
@@ -101,7 +103,7 @@ function resolveCandidate(
   sections: ResolvedSections,
   baseDir: string,
   context: FacetResolutionContext | undefined,
-  machineCheckContext: FacetResolutionContext | undefined,
+  machineCheckContext: MachineCheckDirectiveContext | undefined,
   resolveOptions?: { readonly strictBareName?: boolean; readonly trustedRoot?: string; readonly requireFile?: boolean },
 ): ResolvedFacetPoolCandidate {
   const policyRefs = normalizeRefs(candidate.policy);
@@ -145,13 +147,14 @@ function compileInlinePool(
   baseDir: string,
   context: FacetResolutionContext | undefined,
   workflowSections: WorkflowSections | undefined,
+  machineCheckContext: MachineCheckDirectiveContext | undefined,
 ): ResolvedFacetPool {
   const poolSections = buildResolvedSections(input.policies, input.knowledge, baseDir, context);
   // Inline pool candidates use the workflow-local facet namespace: alias and bare facet lookup
   // must resolve against the workflow's resolved section maps. Pool-side aliases win on collision.
   const sections = mergeResolvedSections(poolSections, workflowSections);
   const candidates = input.candidates.map((candidate) =>
-    resolveCandidate(candidate, sections, baseDir, context, context, { requireFile: true }),
+    resolveCandidate(candidate, sections, baseDir, context, machineCheckContext, { requireFile: true }),
   );
   return {
     name: input.name,
@@ -209,10 +212,11 @@ export function compileFacetPool(
     candidateDirs?: readonly string[];
     scopedCandidateDirs?: ReadonlyMap<string, readonly string[]>;
     workflowSections?: WorkflowSections;
+    machineCheckContext?: MachineCheckDirectiveContext;
   } = {},
 ): ResolvedFacetPool {
   if (input.kind === 'inline') {
-    return compileInlinePool(input, baseDir, context, options.workflowSections);
+    return compileInlinePool(input, baseDir, context, options.workflowSections, options.machineCheckContext ?? context);
   }
   return compileExternalPool(input, context, options);
 }

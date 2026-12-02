@@ -85,7 +85,7 @@ function loadWorkflowFromFileInternal(
     workflowDir,
     repertoireDir,
     resourceRoot: options?.resourceRoot,
-    assertMachineCheckExists: (uses) => machineCheckRegistry.assertDirectiveExists(uses),
+    assertMachineCheckExists: (uses) => machineCheckRegistry.assertDirectiveAllowed(uses),
   };
 
   const config = normalizeWorkflowConfig(

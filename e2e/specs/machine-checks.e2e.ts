@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -51,28 +51,40 @@ const reportFormat = 'Report the machine check outcome and evidence paths.';
 beforeEach(() => {
   isolatedEnv = createIsolatedEnv();
   repo = createLocalRepo();
+});
+
+function writeCommandCheckFixture(): string {
   const scriptDir = join(repo.path, 'scripts', 'takt');
   mkdirSync(scriptDir, { recursive: true });
-  writeFileSync(join(scriptDir, 'check.sh'), `#!/bin/sh
-count=0
-if [ -f .takt/check-count ]; then count=$(cat .takt/check-count); fi
-count=$((count + 1))
-printf '%s' "$count" > .takt/check-count
-[ -f "$TAKT_MACHINE_CHECK_INPUT" ] || exit 98
-printf 'check output %s\\n' "$count"
-if [ -f fixed.marker ]; then
-  exit 0
-fi
-printf 'not ready\\n' >&2
-exit 7
+  writeFileSync(join(scriptDir, 'check.mjs'), String.raw`import { readFileSync, statSync, writeFileSync } from 'node:fs';
+
+function isFile(path) {
+  try {
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
+const countPath = '.takt/check-count';
+const count = isFile(countPath) ? Number(readFileSync(countPath, 'utf8')) + 1 : 1;
+writeFileSync(countPath, String(count));
+
+if (!isFile(process.env.TAKT_MACHINE_CHECK_INPUT)) process.exit(98);
+
+process.stdout.write('check output ' + count + '\n');
+if (!isFile('fixed.marker')) {
+  process.stderr.write('not ready\n');
+  process.exitCode = 7;
+}
 `);
-  chmodSync(join(scriptDir, 'check.sh'), 0o755);
   const definitionDir = join(repo.path, '.takt', 'checks', 'project');
   mkdirSync(definitionDir, { recursive: true });
-  writeFileSync(join(definitionDir, 'existing-script.yaml'), `name: project/existing-script
+  const definitionPath = join(definitionDir, 'existing-script.yaml');
+  writeFileSync(definitionPath, `name: project/existing-script
 executor:
   type: command
-  command: ./scripts/takt/check.sh
+  command: node ./scripts/takt/check.mjs
   cwd: .
   timeout_ms: 5000
 applicability: {}
@@ -83,7 +95,8 @@ defaults:
   on_exhausted: abort
 `);
   writeFileSync(join(repo.path, '.takt', 'config.yaml'), 'workflow_machine_checks:\n  custom_scripts: true\n');
-});
+  return definitionPath;
+}
 
 afterEach(() => {
   try { repo.cleanup(); } catch { /* best-effort */ }
@@ -96,7 +109,7 @@ function writeWorkflow(options: {
   notApplicable?: boolean;
   executionError?: boolean;
 } = {}): string {
-  const definitionPath = join(repo.path, '.takt', 'checks', 'project', 'existing-script.yaml');
+  const definitionPath = writeCommandCheckFixture();
   if (options.notApplicable === true) {
     writeFileSync(definitionPath, readFileSync(
       definitionPath,
@@ -343,6 +356,11 @@ steps:
     const summary = readSummary();
     expect(summary.attempts.map((attempt) => attempt.status)).toEqual(['FAIL', 'PASS']);
     expect(summary.attempts.map((attempt) => attempt.attempt)).toEqual([1, 2]);
+    expect(statSync(join(repo.path, 'scripts', 'takt', 'check.mjs')).isFile()).toBe(true);
+    expect(JSON.parse(readFileSync(join(repo.path, summary.attempts[0]!.result), 'utf8'))).toMatchObject({
+      executor: { type: 'command', command: 'node ./scripts/takt/check.mjs' },
+      exit_code: 7,
+    });
     expect(readFileSync(join(repo.path, summary.attempts[1]!.stdout), 'utf8')).toContain('check output 2');
     expect(existsSync(join(repo.path, 'fixed.marker'))).toBe(true);
     const retryPrompts = readPrompts(promptLogPath).filter(({ prompt }) => (

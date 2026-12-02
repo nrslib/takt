@@ -11,6 +11,7 @@ import {
   writeMachineCheckEvidence,
 } from '../core/workflow/machine-checks/evidence.js';
 import { resolveRefToContent, resolveRefToContentWithSource, type FacetResolutionContext } from '../infra/config/loaders/resource-resolver.js';
+import { normalizeWorkflowConfig } from '../infra/config/loaders/workflowParser.js';
 import { makeInstructionContext, makeStep } from './test-helpers.js';
 
 const roots: string[] = [];
@@ -36,6 +37,25 @@ function context(lang: 'en' | 'ja', assertMachineCheckExists?: (uses: string) =>
 }
 
 describe('machine check facet directives', () => {
+  it('expands an inline facet pool policy directive without a workflow loader context', () => {
+    const checkId = 'ai-antipattern/redundant-optional-call';
+    writeFileSync(join(projectDir, 'review.md'), `Review the source.\n\n{{machine_check:${checkId}}}\n`);
+
+    const workflow = normalizeWorkflowConfig({
+      name: 'review-workflow',
+      facet_pools: {
+        review: {
+          candidates: [{ id: 'review', description: 'Review with machine checks', policy: './review.md' }],
+        },
+      },
+      steps: [{ name: 'review', instruction: 'Review the source.', dynamic_facets: { pool: 'review' } }],
+    }, projectDir);
+
+    const policy = workflow.facetPools?.review?.candidates[0]?.resolvedPolicyContents[0];
+    expect(policy?.machineCheckIds).toEqual([checkId]);
+    expect(policy?.content).toContain(`Machine check coordination: ${checkId}`);
+  });
+
   it.each(['en', 'ja'] as const)('%s: keeps the rule body and expands a known section directive', (lang) => {
     writeFacet('policies', 'Always review this rule.\n\n{{machine_check:custom/check}}\n');
     const assertKnown = vi.fn();

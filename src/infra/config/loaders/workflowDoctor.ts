@@ -185,7 +185,7 @@ function buildContext(projectDir: string, filePath: string): FacetResolutionCont
     workflowDir: dirname(filePath),
     projectDir,
     repertoireDir: getRepertoireDir(),
-    assertMachineCheckExists: (uses) => machineCheckRegistry.assertDirectiveExists(uses),
+    assertMachineCheckExists: (uses) => machineCheckRegistry.assertDirectiveAllowed(uses),
   };
 }
 

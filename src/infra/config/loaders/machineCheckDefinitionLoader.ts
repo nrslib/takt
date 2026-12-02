@@ -144,11 +144,17 @@ export class MachineCheckRegistry {
     return this.definitions;
   }
 
-  assertDirectiveExists(uses: string): void {
-    // Builtin policy coordination only needs the shipped ID, even when no check is bound.
-    if (!this.getBuiltins().has(uses) && !this.getDefinitions().has(uses)) {
-      throw new Error(`Unknown machine check "${uses}"`);
+  private assertDefinitionAllowed(definition: MachineCheckDefinition): void {
+    if (definition.source !== 'builtin' && definition.executor.type === 'command' && !this.input.customCommandsAllowed) {
+      throw new Error(`Custom command machine check "${definition.name}" is disabled by default. Configure workflow_machine_checks.custom_scripts in project/global config to allow it.`);
     }
+  }
+
+  assertDirectiveAllowed(uses: string): void {
+    // Builtin policy coordination only needs the shipped ID, even when no check is bound.
+    const definition = this.getBuiltins().get(uses) ?? this.getDefinitions().get(uses);
+    if (definition === undefined) throw new Error(`Unknown machine check "${uses}"`);
+    this.assertDefinitionAllowed(definition);
   }
 
   resolve(reference: MachineCheckReference): ResolvedMachineCheck {
@@ -159,9 +165,7 @@ export class MachineCheckRegistry {
       && (reference.maxAttempts !== undefined || reference.onExhausted !== undefined)) {
       throw new Error(`advisory machine checks do not accept max_attempts or on_exhausted: "${reference.uses}"`);
     }
-    if (definition.source !== 'builtin' && definition.executor.type === 'command' && !this.input.customCommandsAllowed) {
-      throw new Error(`Custom command machine check "${reference.uses}" is disabled by default. Configure workflow_machine_checks.custom_scripts in project/global config to allow it.`);
-    }
+    this.assertDefinitionAllowed(definition);
     return {
       uses: reference.uses,
       enforcement,

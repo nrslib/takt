@@ -44,6 +44,7 @@ import { evaluateMachineCheckApplicability } from '../core/workflow/machine-chec
 import { runMachineChecks } from '../core/workflow/machine-checks/runner.js';
 import { MachineCheckAttemptTracker } from '../core/workflow/machine-checks/attempts.js';
 import { MachineCheckRegistry } from '../infra/config/loaders/machineCheckDefinitionLoader.js';
+import { getGlobalConfigDir } from '../infra/config/paths.js';
 
 const roots: string[] = [];
 
@@ -131,18 +132,26 @@ steps:
     expect(policy).not.toContain('{{machine_check:');
   });
 
-  it('validates a custom policy directive without requiring command execution permission', () => {
-    const root = createProject();
-    writeDefinition(root, 'custom/check');
-    const policyPath = join(root, '.takt', 'facets', 'policies', 'review.md');
-    mkdirSync(dirname(policyPath), { recursive: true });
-    writeFileSync(policyPath, '{{machine_check:custom/check}}\n');
+  it.each(['global', 'project'] as const)(
+    'requires permission to reference a %s custom command in a policy directive without a binding',
+    (source) => {
+      const root = createProject();
+      const uses = 'custom/check';
+      writeDefinition(source === 'global' ? dirname(getGlobalConfigDir()) : root, uses);
+      const policyPath = join(root, '.takt', 'facets', 'policies', 'review.md');
+      mkdirSync(dirname(policyPath), { recursive: true });
+      writeFileSync(policyPath, `{{machine_check:${uses}}}\n`);
+      const workflowPath = writeWorkflow(root, '[]', '    policy: review');
 
-    const config = loadWorkflowFromFile(writeWorkflow(root, '[]', '    policy: review'), root);
+      expect(() => loadWorkflowFromFile(workflowPath, root)).toThrow('workflow_machine_checks.custom_scripts');
 
-    expect(config.steps[0]?.policyContents?.[0]?.machineCheckIds).toEqual(['custom/check']);
-    expect(config.steps[0]?.machineChecks).toEqual([]);
-  });
+      writeFileSync(join(root, '.takt', 'config.yaml'), 'workflow_machine_checks: {custom_scripts: true}\n');
+      const config = loadWorkflowFromFile(workflowPath, root);
+
+      expect(config.steps[0]?.policyContents?.[0]?.machineCheckIds).toEqual([uses]);
+      expect(config.steps[0]?.machineChecks).toEqual([]);
+    },
+  );
 
   it.skipIf(process.platform === 'win32').each([false, true])('loads empty machine checks through a project .takt symlink (policy directive: %s)', (withPolicy) => {
     const root = createProject();
