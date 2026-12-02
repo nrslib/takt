@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { chmodSync, mkdirSync, readdirSync } from 'node:fs';
 
 import { basename, dirname, join, relative, resolve } from 'node:path';
@@ -8,8 +7,12 @@ import {
   type MachineCheckEvidence,
   type MachineCheckExecutor,
 } from '../../models/machine-check-types.js';
-import type { MachineCheckAttemptAllocation } from './attempts.js';
-import { MachineCheckBranchAncestrySchema } from './evidence-schema.js';
+import {
+  machineCheckArtifactStepHash,
+  machineCheckFingerprint,
+  type MachineCheckAttemptAllocation,
+} from './attempts.js';
+import { MachineCheckFingerprintSchema, MachineCheckBranchAncestrySchema } from './evidence-schema.js';
 import { assertPathSegmentsAreSafe } from '../../../shared/utils/index.js';
 import { lstatOrUndefined, UnsafePrivateArtifactPathError } from '../../../shared/utils/private-path-identity.js';
 import {
@@ -74,7 +77,7 @@ export function sanitizeMachineCheckEvidence(evidence: MachineCheckEvidence): Ma
 function artifactSegment(stepName: string): string {
   const sanitized = sanitizeSensitiveText(stepName).replace(/[^A-Za-z0-9._-]/g, '_').replace(/^\.+/, '_');
   const nonempty = sanitized.length > 0 ? sanitized : '_';
-  return `${nonempty.slice(0, MAX_STEP_SLUG_LENGTH)}-${createHash('sha256').update(stepName).digest('hex').slice(0, 12)}`;
+  return `${nonempty.slice(0, MAX_STEP_SLUG_LENGTH)}-${machineCheckArtifactStepHash(stepName)}`;
 }
 
 function checkPathSegments(uses: string): string[] {
@@ -194,7 +197,8 @@ export function reserveMachineCheckAttempt(input: MachineCheckAttemptReservation
     attemptDirectoryReserved = true;
     writeNewPrivateFileWithMode(paths.allocationPath, `${JSON.stringify({
       version: 1,
-      step: input.stepName,
+      step: sanitizeSensitiveText(input.stepName),
+      artifact_step_id: machineCheckFingerprint(input.stepName),
       entry_sequence: input.entrySequence,
       check_id: input.uses,
       artifact_sequence: input.artifactSequence,
@@ -301,6 +305,7 @@ export function writeMachineCheckEvidence(input: EvidenceWriteInput): MachineChe
   const references = toReferences(input.projectRoot, paths);
   let evidence = sanitizeMachineCheckEvidence({
     ...input.evidence,
+    artifactStepId: machineCheckFingerprint(input.reservedStepName),
     ...(input.evidence.inputPath === undefined ? {} : { inputPath: references.inputPath }),
   });
   let resultWritten = false;
@@ -356,6 +361,7 @@ export function writeMachineCheckEvidence(input: EvidenceWriteInput): MachineChe
 const MachineCheckAttemptAllocationSchema = z.object({
   version: z.literal(1),
   step: z.string(),
+  artifact_step_id: MachineCheckFingerprintSchema.optional(),
   entry_sequence: z.number().int().positive(),
   check_id: z.string(),
   artifact_sequence: z.number().int().positive(),
@@ -380,6 +386,7 @@ function readMachineCheckAttemptAllocationDirectory(directory: string): MachineC
       }
       allocations.push({
         stepName: parsed.data.step,
+        artifactStepId: parsed.data.artifact_step_id ?? machineCheckFingerprint(parsed.data.step),
         uses: parsed.data.check_id,
         entrySequence: parsed.data.entry_sequence,
         artifactSequence: parsed.data.artifact_sequence,
@@ -403,6 +410,7 @@ export function readMachineCheckAttemptAllocations(runRoot: string): MachineChec
 
 const MachineCheckSummaryAttemptSchema = z.object({
   step: z.string(),
+  artifact_step_id: MachineCheckFingerprintSchema.optional(),
   entry_sequence: z.number().int().positive(),
   branch_ancestry: MachineCheckBranchAncestrySchema,
   check_id: z.string(),
@@ -439,6 +447,7 @@ type MachineCheckSummaryAttempt = z.output<typeof MachineCheckSummaryAttemptSche
 function toSummaryAttempt(attempt: MachineCheckEvidence): MachineCheckSummaryAttempt {
   return {
     step: attempt.stepName,
+    ...(attempt.artifactStepId === undefined ? {} : { artifact_step_id: [...attempt.artifactStepId] }),
     entry_sequence: attempt.entrySequence,
     ...(attempt.branchAncestry === undefined ? {} : { branch_ancestry: attempt.branchAncestry.map(({ parallel, occurrence, branch }) => ({
       parallel: [...parallel], occurrence, branch: [...branch],
@@ -478,6 +487,7 @@ export function readMachineCheckEvidenceHistory(input: {
   return parsed.data.attempts.map((attempt): MachineCheckEvidence => ({
     uses: attempt.check_id,
     stepName: attempt.step,
+    ...(attempt.artifact_step_id === undefined ? {} : { artifactStepId: attempt.artifact_step_id }),
     entrySequence: attempt.entry_sequence,
     ...(attempt.branch_ancestry === undefined ? {} : { branchAncestry: attempt.branch_ancestry }),
     enforcement: attempt.enforcement,

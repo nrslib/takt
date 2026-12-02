@@ -46,9 +46,9 @@ describe('Windows machine check executable resolution', () => {
     vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
   });
 
-  function mockCanonicalPath(expected: string): void {
+  function mockCanonicalPath(expected: string, canonicalPath = canonical): void {
     const canonicalize = (candidate: unknown) => {
-      if (candidate === expected) return canonical;
+      if (candidate === expected) return canonicalPath;
       throw Object.assign(new Error(`No such file: ${String(candidate)}`), { code: 'ENOENT' });
     };
     vi.mocked(realpathSync).mockImplementation(canonicalize);
@@ -58,15 +58,15 @@ describe('Windows machine check executable resolution', () => {
   it.each([
     ['C:tool.exe', String.raw`C:\project\tool.exe`],
     ['D:tool.exe', String.raw`C:\project\tool.exe`],
-    ['D:tool.COM', String.raw`C:\project\tool.COM`],
+    ['D:tool.COM', String.raw`C:\project\tool.COM`, String.raw`E:\canonical\tool.COM`],
     [String.raw`D:bin\tool.exe`, String.raw`C:\project\bin\tool.exe`],
     [String.raw`D:\bin\tool.exe`, String.raw`D:\bin\tool.exe`],
     [uncExecutable, uncExecutable],
     [String.raw`\\server\share\tool.EXE`, String.raw`\\server\share\tool.EXE`],
-  ])('resolves explicit path %s to %s before canonicalizing it', (executable, candidate) => {
-    mockCanonicalPath(candidate);
+  ])('resolves explicit path %s to %s before canonicalizing it', (executable, candidate, canonicalPath = canonical) => {
+    mockCanonicalPath(candidate, canonicalPath);
 
-    expect(resolveExecutable(executable, projectRoot, cwd, env)).toBe(canonical);
+    expect(resolveExecutable(executable, projectRoot, cwd, env)).toBe(canonicalPath);
   });
 
   it('rejects a drive-relative executable when its canonical target is not a regular file', () => {
@@ -97,9 +97,10 @@ describe('Windows machine check executable resolution', () => {
     ['tool', 'tool.com', '.COM'],
   ])('looks up %s on PATH as %s with PATHEXT=%s', (tool, fileName, pathExt) => {
     const candidate = String.raw`C:\tools` + '\\' + fileName;
-    mockCanonicalPath(candidate);
+    const canonicalPath = String.raw`E:\canonical` + '\\' + fileName;
+    mockCanonicalPath(candidate, canonicalPath);
 
-    expect(resolveExecutable(tool, projectRoot, cwd, { ...env, PATHEXT: pathExt })).toBe(canonical);
+    expect(resolveExecutable(tool, projectRoot, cwd, { ...env, PATHEXT: pathExt })).toBe(canonicalPath);
   });
 
   it.each([

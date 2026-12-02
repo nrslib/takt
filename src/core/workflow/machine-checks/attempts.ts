@@ -1,13 +1,13 @@
 import { createHash } from 'node:crypto';
 import type {
   MachineCheckBranch,
-  MachineCheckBranchFingerprint,
   MachineCheckEvidence,
+  MachineCheckFingerprint,
 } from '../../models/machine-check-types.js';
 import type { WorkflowResumePointEntry } from '../../models/workflow-types.js';
 
 interface ParallelScope {
-  readonly parallel: MachineCheckBranchFingerprint;
+  readonly parallel: MachineCheckFingerprint;
   readonly occurrence: number;
 }
 
@@ -27,6 +27,7 @@ export interface MachineCheckAttempt {
 
 export interface MachineCheckAttemptAllocation {
   readonly stepName: string;
+  readonly artifactStepId: MachineCheckFingerprint;
   readonly uses: string;
   readonly artifactSequence: number;
   readonly entrySequence: number;
@@ -44,20 +45,47 @@ function parallelInvocationKey(stack: readonly WorkflowResumePointEntry[]): stri
   return JSON.stringify(stack.map(frameIdentity));
 }
 
-function fingerprint(value: string): MachineCheckBranchFingerprint {
-  // Store numeric digests so redaction of workflow and branch names cannot change scope matching.
+export function machineCheckFingerprint(value: string): MachineCheckFingerprint {
+  // Store numeric digests so text redaction cannot change identities.
   const digest = createHash('sha256').update(value).digest();
   return [digest.readUInt32BE(0), digest.readUInt32BE(4), digest.readUInt32BE(8), digest.readUInt32BE(12)];
 }
 
-function sameFingerprint(left: MachineCheckBranchFingerprint, right: MachineCheckBranchFingerprint): boolean {
+function sameFingerprint(left: MachineCheckFingerprint, right: MachineCheckFingerprint): boolean {
   return left.every((part, index) => part === right[index]);
+}
+
+function artifactHashPrefix(stepId: MachineCheckFingerprint): number {
+  return stepId[0] * 0x1_0000 + (stepId[1] >>> 16);
+}
+
+export function machineCheckArtifactStepHash(stepName: string): string {
+  return artifactHashPrefix(machineCheckFingerprint(stepName)).toString(16).padStart(12, '0');
+}
+
+function legacyArtifactHashPrefix(attempt: MachineCheckEvidence): number | undefined {
+  // Before step IDs were saved, artifact references retained the original step's hash prefix.
+  const checkSegments = attempt.uses.split('/');
+  for (const reference of [attempt.resultPath, attempt.inputPath, attempt.stdoutPath, attempt.stderrPath]) {
+    if (reference === undefined) continue;
+    const segments = reference.split(/[/\\]/);
+    const stepIndex = segments.length - checkSegments.length - 4;
+    const hash = segments[stepIndex]?.match(/-([a-f0-9]{12})$/)?.[1];
+    if (hash !== undefined
+      && segments[stepIndex - 1] === 'steps'
+      && checkSegments.every((segment, index) => segments[stepIndex + index + 1] === segment)
+      && segments.at(-3) === 'attempts') {
+      return Number.parseInt(hash, 16);
+    }
+  }
+  return undefined;
 }
 
 export class MachineCheckAttemptTracker {
   private entrySequence = 0;
   private readonly attemptCounts = new Map<string, { attempts: number; failures: number }>();
   private readonly artifactSequences = new Map<string, number>();
+  private readonly legacyArtifactSequences = new Map<string, number>();
   private readonly parallelEntries = new Map<string, MachineCheckEntry>();
   private readonly parallelParentSequences = new Map<number, number>();
   private readonly parallelScopesByEntry = new Map<number, ParallelScope>();
@@ -72,7 +100,7 @@ export class MachineCheckAttemptTracker {
         if (frame.kind !== 'parallel' || branch === undefined) continue;
         const scope = this.parallelScopesByInvocation.get(parallelInvocationKey(stack.slice(0, index + 1)));
         if (scope === undefined) throw new Error('Missing machine check scope for active parallel ancestor');
-        branchAncestry.push({ ...scope, branch: fingerprint(branch.step) });
+        branchAncestry.push({ ...scope, branch: machineCheckFingerprint(branch.step) });
       }
     }
     return { entrySequence: ++this.entrySequence, stepName, stepIdentity, continued: false, branchAncestry };
@@ -87,7 +115,7 @@ export class MachineCheckAttemptTracker {
     if (scope === undefined) {
       const frame = stack.at(-1)!;
       scope = {
-        parallel: fingerprint(JSON.stringify([stack.slice(0, -1).map(frameIdentity), frame.workflow, frame.step])),
+        parallel: machineCheckFingerprint(JSON.stringify([stack.slice(0, -1).map(frameIdentity), frame.workflow, frame.step])),
         occurrence: frame.occurrence,
       };
       this.parallelScopesByEntry.set(entry.entrySequence, scope);
@@ -109,7 +137,7 @@ export class MachineCheckAttemptTracker {
       ? { ...existing, continued: true }
       : {
           ...this.beginStep(stepName, stepIdentity),
-          branchAncestry: [...parentEntry.branchAncestry, { ...scope, branch: fingerprint(stepName) }],
+          branchAncestry: [...parentEntry.branchAncestry, { ...scope, branch: machineCheckFingerprint(stepName) }],
         };
     this.parallelEntries.set(key, entry);
     this.parallelParentSequences.set(entry.entrySequence, parentEntry.entrySequence);
@@ -161,8 +189,13 @@ export class MachineCheckAttemptTracker {
   }
 
   nextArtifactSequence(entry: MachineCheckEntry, uses: string): number {
-    const artifactKey = `${entry.stepName}\0${uses}`;
-    const artifactSequence = (this.artifactSequences.get(artifactKey) ?? 0) + 1;
+    const stepId = machineCheckFingerprint(entry.stepName);
+    const artifactKey = `${stepId.join(',')}\0${uses}`;
+    const legacyKey = `${artifactHashPrefix(stepId)}\0${uses}`;
+    const artifactSequence = Math.max(
+      this.artifactSequences.get(artifactKey) ?? 0,
+      this.legacyArtifactSequences.get(legacyKey) ?? 0,
+    ) + 1;
     this.artifactSequences.set(artifactKey, artifactSequence);
     return artifactSequence;
   }
@@ -172,9 +205,18 @@ export class MachineCheckAttemptTracker {
     allocations: readonly MachineCheckAttemptAllocation[],
   ): void {
     for (const attempt of [...evidence, ...allocations]) {
-      const key = `${attempt.stepName}\0${attempt.uses}`;
-      this.artifactSequences.set(key, Math.max(this.artifactSequences.get(key) ?? 0, attempt.artifactSequence));
       this.entrySequence = Math.max(this.entrySequence, attempt.entrySequence);
+      if ('status' in attempt && attempt.artifactStepId === undefined) {
+        const prefix = legacyArtifactHashPrefix(attempt);
+        if (prefix !== undefined) {
+          const key = `${prefix}\0${attempt.uses}`;
+          this.legacyArtifactSequences.set(key, Math.max(this.legacyArtifactSequences.get(key) ?? 0, attempt.artifactSequence));
+          continue;
+        }
+      }
+      const stepId = attempt.artifactStepId ?? machineCheckFingerprint(attempt.stepName);
+      const key = `${stepId.join(',')}\0${attempt.uses}`;
+      this.artifactSequences.set(key, Math.max(this.artifactSequences.get(key) ?? 0, attempt.artifactSequence));
     }
   }
 }

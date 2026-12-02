@@ -7,7 +7,7 @@ import type {
 } from '../../models/machine-check-types.js';
 import type { TaskReviewScope } from '../review-scope.js';
 import { resolveGateCwd } from '../quality-gates/commandGateCwd.js';
-import type { MachineCheckAttemptTracker, MachineCheckEntry } from './attempts.js';
+import { machineCheckFingerprint, type MachineCheckAttemptTracker, type MachineCheckEntry } from './attempts.js';
 import { evaluateMachineCheckApplicability, type MachineCheckApplicabilityResult } from './applicability.js';
 import { runCommandMachineCheck, type MachineCheckExecutionResult } from './command.js';
 import {
@@ -218,6 +218,7 @@ export async function runMachineChecks(options: RunMachineChecksOptions): Promis
     let evidence = sanitizeMachineCheckEvidence({
       uses: check.uses,
       stepName: options.entry.stepName,
+      artifactStepId: machineCheckFingerprint(options.entry.stepName),
       entrySequence,
       branchAncestry: options.entry.branchAncestry.map(({ parallel, occurrence, branch }) => ({ parallel, occurrence, branch })),
       enforcement: check.enforcement,

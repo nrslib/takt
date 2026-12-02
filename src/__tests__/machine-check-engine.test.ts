@@ -3209,6 +3209,20 @@ process.exit(7);
       if (reference === undefined) throw new Error('Machine check artifact reference is missing');
       expect(existsSync(join(cwd, reference)), reference).toBe(true);
     }
+    const summary = readSummary();
+    expect(summary.attempts).toHaveLength(expectedAttempt);
+    const savedAttempt = summary.attempts.at(-1)!;
+    expect(savedAttempt).toMatchObject({
+      status: expectedStatus,
+      attempt: expectedAttempt,
+      exhausted: failure === 'exhausted',
+    });
+    const savedReferences = {
+      resultPath: savedAttempt.result,
+      stdoutPath: savedAttempt.stdout,
+      stderrPath: savedAttempt.stderr,
+    };
+    expect(evidence).toMatchObject(savedReferences);
     runMetaManager.projectTerminal({
       status: 'failed',
       iterations: state.iteration,
@@ -3234,15 +3248,9 @@ process.exit(7);
           uses: 'project/existing-script',
           status: expectedStatus,
           attempt: expectedAttempt,
+          ...savedReferences,
         },
       },
-    });
-    const summary = readSummary();
-    expect(summary.attempts).toHaveLength(expectedAttempt);
-    expect(summary.attempts.at(-1)).toMatchObject({
-      status: expectedStatus,
-      attempt: expectedAttempt,
-      exhausted: failure === 'exhausted',
     });
     expect(runReportPhase).not.toHaveBeenCalled();
   });
