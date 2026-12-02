@@ -61,6 +61,7 @@ describe('machine check configuration', () => {
     const result = applyMachineCheckOverrides({
       stepName: 'edit',
       workflowChecks: [{ uses: 'custom/workflow' }],
+      workflowChecksPath: ['steps', 0, 'machine_checks'],
       edit: true,
       inheritCommonChecks,
       globalOverrides: {
@@ -82,6 +83,7 @@ describe('machine check configuration', () => {
     const result = applyMachineCheckOverrides({
       stepName: 'review',
       workflowChecks: undefined,
+      workflowChecksPath: ['steps', 0, 'machine_checks'],
       edit: false,
       inheritCommonChecks: true,
       globalOverrides: {
@@ -103,6 +105,7 @@ describe('machine check configuration', () => {
     const options = {
       stepName: 'review',
       workflowChecks: undefined,
+      workflowChecksPath: ['steps', 0, 'machine_checks'],
       inheritCommonChecks: true,
       globalOverrides: {
         machineChecks: [{ uses: 'custom/review' }],

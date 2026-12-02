@@ -58,12 +58,16 @@ describe('Windows machine check executable resolution', () => {
   it.each([
     ['C:tool.exe', String.raw`C:\project\tool.exe`],
     ['D:tool.exe', String.raw`C:\project\tool.exe`],
+    ['D:tool.COM', String.raw`C:\project\tool.COM`],
     [String.raw`D:bin\tool.exe`, String.raw`C:\project\bin\tool.exe`],
     [String.raw`D:\bin\tool.exe`, String.raw`D:\bin\tool.exe`],
+    [uncExecutable, uncExecutable],
+    [String.raw`\\server\share\tool.EXE`, String.raw`\\server\share\tool.EXE`],
   ])('resolves explicit path %s to %s before canonicalizing it', (executable, candidate) => {
     mockCanonicalPath(candidate);
 
     expect(resolveExecutable(executable, projectRoot, cwd, env)).toBe(canonical);
+    expect(statSync).toHaveBeenCalledExactlyOnceWith(canonical);
   });
 
   it('rejects a drive-relative executable when its canonical target is not a regular file', () => {
@@ -85,10 +89,36 @@ describe('Windows machine check executable resolution', () => {
       .toThrow(expect.objectContaining({ code: 'EACCES' }));
   });
 
-  it('looks up a bare executable name on PATH', () => {
-    mockCanonicalPath(String.raw`C:\tools\tool.exe`);
+  it.each([
+    ['tool.exe', 'tool.exe', '.COM'],
+    ['tool.com', 'tool.com', '.EXE'],
+    ['tool.EXE', 'tool.EXE', '.COM'],
+    ['tool.COM', 'tool.COM', '.EXE'],
+    ['tool', 'tool.exe', '.EXE'],
+    ['tool', 'tool.com', '.COM'],
+  ])('looks up %s on PATH as %s with PATHEXT=%s', (tool, fileName, pathExt) => {
+    const candidate = String.raw`C:\tools` + '\\' + fileName;
+    mockCanonicalPath(candidate);
 
-    expect(resolveExecutable('tool', projectRoot, cwd, env)).toBe(canonical);
+    expect(resolveExecutable(tool, projectRoot, cwd, { ...env, PATHEXT: pathExt })).toBe(canonical);
+    expect(statSync).toHaveBeenCalledExactlyOnceWith(candidate);
+  });
+
+  it.each(['tool.exe', 'tool.com', 'tool.EXE', 'tool.COM'])(
+    'only probes the specified name when %s is missing on PATH',
+    (tool) => {
+      vi.mocked(statSync, { partial: true }).mockReturnValue({ isFile: () => false });
+
+      expect(() => resolveExecutable(tool, projectRoot, cwd, { ...env, PATHEXT: '.EXE;.COM' }))
+        .toThrow(/unavailable on PATH/);
+      expect(statSync).toHaveBeenCalledExactlyOnceWith(String.raw`C:\tools` + '\\' + tool);
+    },
+  );
+
+  it.each(['tool.cmd', 'tool.bat'])('rejects unsupported PATH executable %s', (tool) => {
+    expect(() => resolveExecutable(tool, projectRoot, cwd, { ...env, PATHEXT: '.EXE;.COM;.CMD;.BAT' }))
+      .toThrow(/unavailable on PATH/);
+    expect(statSync).not.toHaveBeenCalled();
   });
 
   it.each([

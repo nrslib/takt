@@ -4,11 +4,12 @@ import { delimiter, extname, isAbsolute, resolve } from 'node:path';
 function executableCandidates(tool: string, pathExt: string | undefined): string[] {
   if (process.platform !== 'win32') return [tool];
   const toolExtension = extname(tool).toLowerCase();
-  if (toolExtension !== '' && toolExtension !== '.exe' && toolExtension !== '.com') return [];
+  if (toolExtension !== '') {
+    return toolExtension === '.exe' || toolExtension === '.com' ? [tool] : [];
+  }
   const extensions = (pathExt ?? '.EXE;.COM').split(';')
     .filter((extension) => ['.exe', '.com'].includes(extension.toLowerCase()));
-  return (toolExtension === '' ? [] : [tool])
-    .concat(extensions.map((extension) => `${tool}${extension.toLowerCase()}`))
+  return extensions.map((extension) => `${tool}${extension.toLowerCase()}`)
     .concat(extensions.map((extension) => `${tool}${extension.toUpperCase()}`));
 }
 

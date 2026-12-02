@@ -25,6 +25,7 @@ import type { CompanionSelection } from '../../../core/models/companion-types.js
 import { applyQualityGateOverrides } from './qualityGateOverrides.js';
 import {
   applyMachineCheckOverrides,
+  MachineCheckOverrideResolutionError,
   rejectUnsupportedMachineCheckStepOverrides,
 } from './machineCheckOverrides.js';
 import type { MachineCheckRegistry } from './machineCheckDefinitionLoader.js';
@@ -462,26 +463,26 @@ export function normalizeStepFromRaw(
     globalOverrides,
     step.parallel === undefined && step.arpeggio === undefined,
   ));
-  const machineChecks = normalizeStepField(stepPath, ['machine_checks'], () => {
-    if (
-      (step.parallel !== undefined || step.arpeggio !== undefined)
-      && (
-        globalOverrides?.steps?.[step.name]?.machineChecks !== undefined
-        || projectOverrides?.steps?.[step.name]?.machineChecks !== undefined
-      )
-    ) {
-      throw new Error('machine_checks is not supported on parallel parent or arpeggio steps');
-    }
-    const resolved = applyMachineCheckOverrides({
-      stepName: step.name,
-      workflowChecks: normalizeMachineChecks(step.machine_checks),
-      edit: step.edit,
-      inheritCommonChecks: step.parallel === undefined && step.arpeggio === undefined,
-      projectOverrides,
-      globalOverrides,
-      registry: workflowDefinitions?.machineCheckRegistry,
-    });
-    return resolved;
+  const machineChecksPath = [...stepPath, 'machine_checks'];
+  const inheritCommonChecks = step.parallel === undefined && step.arpeggio === undefined;
+  if (!inheritCommonChecks && (
+    globalOverrides?.steps?.[step.name]?.machineChecks !== undefined
+    || projectOverrides?.steps?.[step.name]?.machineChecks !== undefined
+  )) {
+    throw withWorkflowStepErrorPath(
+      new Error('machine_checks is not supported on parallel parent or arpeggio steps'),
+      machineChecksPath,
+    );
+  }
+  const machineChecks = applyMachineCheckOverrides({
+    stepName: step.name,
+    workflowChecks: normalizeMachineChecks(step.machine_checks),
+    workflowChecksPath: machineChecksPath,
+    edit: step.edit,
+    inheritCommonChecks,
+    projectOverrides,
+    globalOverrides,
+    registry: workflowDefinitions?.machineCheckRegistry,
   });
 
   // A step's own `capabilities:` replaces the workflow default rather than merging. Capability
@@ -678,6 +679,7 @@ export function normalizeStepFromRaw(
     machineChecks,
   };
   } catch (error) {
+    if (error instanceof MachineCheckOverrideResolutionError) throw error;
     throw withWorkflowStepErrorPath(error, stepPath);
   }
 }
