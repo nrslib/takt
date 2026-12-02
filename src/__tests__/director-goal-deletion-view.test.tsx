@@ -6,7 +6,7 @@ import type { SnapshotDisplayItem } from '../features/manager/snapshotChanges.js
 import type { ConversationClientSnapshot } from '../features/manager/conversationIpcClient.js';
 import { conversationId } from '../infra/conversations/identity.js';
 import { getLabel } from '../shared/i18n/index.js';
-import { DOWN, ENTER, GOAL_MENU, ManagerClientDouble, waitFor } from './helpers/manager-tui-fixtures.js';
+import { DOWN, ENTER, GOAL_MENU, ManagerClientDouble, UP, waitFor } from './helpers/manager-tui-fixtures.js';
 
 type GoalItem = Extract<SnapshotDisplayItem, { kind: 'director_goal' }>;
 const goalId = '550e8400-e29b-41d4-a716-446655440000';
@@ -67,6 +67,8 @@ it.each([
     expect(frame).not.toContain('second-repo');
   });
   client.change({ items: [first] });
+  app.stdin.write(UP);
+  await waitFor(() => expect(app.lastFrame()).toContain(label('deleteHint')));
 });
 
 it.each([
