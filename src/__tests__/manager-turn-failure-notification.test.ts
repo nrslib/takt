@@ -26,7 +26,7 @@ beforeEach(() => {
   doubles.options.mockReturnValue({ policy, webhookUrl: 'https://example.test/notify', mainMerge: 'approve' });
   doubles.language.mockReturnValue('en');
   doubles.label.mockImplementation((_key: string, _language: string, vars: { goalId: string; reason: string }) =>
-    `Goal ${vars.goalId}: ${vars.reason}`);
+    vars === undefined ? 'blocked' : `Goal ${vars.goalId}: ${vars.reason}`);
   doubles.update.mockImplementation(async (_id: string, transform: (current: Goal) => Goal) => {
     goal = transform(goal);
     return goal;
@@ -90,7 +90,7 @@ describe('notifyManagerTurnFailure', () => {
       { name: 'long emoji graphemes', raw: '👨‍👩‍👧‍👦'.repeat(600), expected: `${'👨‍👩‍👧‍👦'.repeat(249)}…` },
     ])('uses the conversation rule for $name', async ({ raw, expected }) => {
       doubles.label.mockImplementation((key: string, _language: string, vars: { reason?: string }) =>
-        key === 'manager.notificationHumanHeadings.blocked' ? 'blocked' : vars.reason);
+        key === 'manager.slack.goalStatuses.blocked' ? 'blocked' : vars.reason);
       const error = new Error(raw);
       const result = conversationErrorResult(error, 'en');
 
@@ -104,7 +104,7 @@ describe('notifyManagerTurnFailure', () => {
         expect(doubles.send).toHaveBeenCalledExactlyOnceWith('/project', expect.any(Object), goal, 'https://example.test/notify');
         expect(doubles.slack).not.toHaveBeenCalled();
       } else {
-        expect(message).toBe(`blocked\n${expected}`);
+        expect(message).toBe(`*Manager｜blocked · project*\n${expected}`);
         expect(doubles.slack).toHaveBeenCalledExactlyOnceWith('https://example.test/notify', message);
         expect(doubles.update).not.toHaveBeenCalled();
         expect(doubles.send).not.toHaveBeenCalled();
@@ -191,15 +191,15 @@ describe('notifyManagerTurnFailure', () => {
 
 it('delivers a conversation failure without creating goal state, including repeated attempts', async () => {
   doubles.label.mockImplementation((key: string, _language: string, vars: { reason?: string }) =>
-    key === 'manager.notificationHumanHeadings.blocked' ? 'blocked' : `Failure: ${vars.reason}`);
+    key === 'manager.slack.goalStatuses.blocked' ? 'blocked' : `Failure: ${vars.reason}`);
   for (let attempt = 0; attempt < 2; attempt++) {
     const message = await notifyManagerTurnFailure('/project', undefined, new Error('provider failed token=fixture-secret'));
-    expect(message).toBe('blocked\nFailure: provider failed token=[REDACTED]');
+    expect(message).toBe('*Manager｜blocked · project*\nFailure: provider failed token=[REDACTED]');
   }
   expect(doubles.update).not.toHaveBeenCalled();
   expect(doubles.send).not.toHaveBeenCalled();
   expect(doubles.slack).toHaveBeenCalledTimes(2);
-  expect(doubles.slack).toHaveBeenLastCalledWith('https://example.test/notify', 'blocked\nFailure: provider failed token=[REDACTED]');
+  expect(doubles.slack).toHaveBeenLastCalledWith('https://example.test/notify', '*Manager｜blocked · project*\nFailure: provider failed token=[REDACTED]');
 });
 
 it('does not display or send a conversation notification when blocked is disabled', async () => {

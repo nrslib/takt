@@ -26,6 +26,7 @@ export interface ToolActivityEntry {
   completedAt?: number;
   startSequence?: number;
   completionSequence?: number;
+  transcriptSummaryOnly?: true;
 }
 
 export interface ToolActivityPage {
@@ -46,6 +47,7 @@ export interface ToolActivityProjection {
   startSequence?: number;
   completionSequence?: number;
   durationMs?: number;
+  transcriptSummaryOnly?: true;
   result: ToolActivityPage;
 }
 

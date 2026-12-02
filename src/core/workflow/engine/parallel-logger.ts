@@ -1,5 +1,6 @@
 import { ToolActivityDisplay, resolveToolActivityDisplayMode } from '../../../shared/ui/ToolActivityDisplay.js';
 import type { ToolActivityDisplayMode } from '../../../shared/tool-activity/types.js';
+import { StreamStatus } from '../../../shared/ui/StreamStatus.js';
 /**
  * Parallel step log display
  *
@@ -72,6 +73,7 @@ export interface ParallelLoggerOptions {
  */
 export class ParallelLogger {
   private readonly activities = new Map<string, ToolActivityDisplay>();
+  private readonly streamStatuses = new Map<string, StreamStatus>();
   private readonly thinkingSteps = new Set<string>();
   private readonly toolDisplayMode: ToolActivityDisplayMode;
   private readonly quiet: boolean;
@@ -172,9 +174,16 @@ export class ParallelLogger {
    */
   createStreamHandler(subStepName: string, index: number): StreamCallback {
     const prefix = this.buildPrefix(subStepName, index);
+    let streamStatus = this.streamStatuses.get(subStepName);
+    if (streamStatus === undefined) {
+      streamStatus = new StreamStatus(this.toolDisplayMode, this.quiet);
+      this.streamStatuses.set(subStepName, streamStatus);
+    }
+    const status = streamStatus;
 
     return (event: StreamEvent) => {
       if (event.type !== 'thinking') this.thinkingSteps.delete(subStepName);
+      if (event.type === 'text' || event.type === 'result' || event.type === 'error') status.clear();
       switch (event.type) {
         case 'text':
           if (this.quiet || this.toolDisplayMode === 'silent') break;
@@ -186,6 +195,11 @@ export class ParallelLogger {
         case 'tool_output':
         case 'thinking':
           this.handleBlockEvent(subStepName, prefix, event);
+          if (event.type === 'thinking') status.thinking();
+          else {
+            const activity = this.activities.get(subStepName);
+            if (activity !== undefined) status.tools(activity);
+          }
           break;
 
         case 'init':
@@ -266,11 +280,21 @@ export class ParallelLogger {
    * Call after all sub-steps complete to output any trailing partial lines.
    */
   flush(): void {
+    for (const status of this.streamStatuses.values()) status.flush();
+    this.thinkingSteps.clear();
     for (const activity of this.activities.values()) activity.flush();
     const pending = this.lineBuffer.flushAll();
     for (const { key, text } of pending) {
       this.flushPartialLine(key, text);
     }
+  }
+
+  flushSubStep(name: string): void {
+    this.streamStatuses.get(name)?.flush();
+    this.thinkingSteps.delete(name);
+    this.activities.get(name)?.flush();
+    const pending = this.lineBuffer.flushKey(name);
+    if (pending !== undefined) this.flushPartialLine(name, pending);
   }
 
   /**

@@ -1,6 +1,7 @@
 import { mkdir, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { acquireFileLocks, withFileLocks } from '../daemon/fileLocks.js';
+import type { FileLockContentionOptions } from '../daemon/lock.js';
 import { conversationId } from './identity.js';
 
 async function assignmentLockPaths(configDirectory: string, repositories: readonly string[]): Promise<string[]> {
@@ -16,6 +17,6 @@ export async function acquireRepositoryAssignmentLocks(configDirectory: string, 
 }
 
 export async function withRepositoryAssignmentLocks<T>(configDirectory: string, canonicalRepositories: readonly string[],
-  signal: AbortSignal, action: () => Promise<T>): Promise<T> {
-  return withFileLocks(await assignmentLockPaths(configDirectory, canonicalRepositories), signal, action);
+  signal: AbortSignal, action: () => Promise<T>, options?: FileLockContentionOptions): Promise<T> {
+  return withFileLocks(await assignmentLockPaths(configDirectory, canonicalRepositories), signal, action, options);
 }

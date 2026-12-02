@@ -1,6 +1,6 @@
-import { FileAsyncLock } from './lock.js';
+import { FileAsyncLock, type FileLockContentionOptions } from './lock.js';
 
-export async function acquireFileLocks(paths: readonly string[], signal: AbortSignal): Promise<() => Promise<void>> {
+export async function acquireFileLocks(paths: readonly string[], signal: AbortSignal, options?: FileLockContentionOptions): Promise<() => Promise<void>> {
   const releases: Array<() => Promise<void>> = [];
   const release = async () => {
     const failures: unknown[] = [];
@@ -13,7 +13,7 @@ export async function acquireFileLocks(paths: readonly string[], signal: AbortSi
   try {
     for (const path of [...new Set(paths)].sort()) {
       signal.throwIfAborted();
-      releases.push(await new FileAsyncLock().acquire(path, { signal, timeoutMs: 5000 }));
+      releases.push(await new FileAsyncLock().acquire(path, { signal, timeoutMs: 5000, ...options }));
     }
     signal.throwIfAborted();
     return release;
@@ -23,8 +23,9 @@ export async function acquireFileLocks(paths: readonly string[], signal: AbortSi
   }
 }
 
-export async function withFileLocks<T>(paths: readonly string[], signal: AbortSignal, action: () => Promise<T>): Promise<T> {
-  const release = await acquireFileLocks(paths, signal);
+export async function withFileLocks<T>(paths: readonly string[], signal: AbortSignal, action: () => Promise<T>,
+  options?: FileLockContentionOptions): Promise<T> {
+  const release = await acquireFileLocks(paths, signal, options);
   const failures: unknown[] = [];
   let value!: T;
   try { signal.throwIfAborted(); value = await action(); } catch (error) { failures.push(error); }

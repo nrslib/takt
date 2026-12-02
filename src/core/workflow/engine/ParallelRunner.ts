@@ -1493,6 +1493,7 @@ export class ParallelRunner {
           }
           throw error;
         } finally {
+          parallelLogger?.flushSubStep(subStep.name);
           if (reportExecution !== undefined) this.deps.finishReportExecution?.(reportExecution, completed);
           if (semaphore) {
             semaphore.release();

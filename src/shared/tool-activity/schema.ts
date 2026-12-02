@@ -25,7 +25,7 @@ export const ManagerToolActivityEntrySchema = z.object({ key: z.string().min(1),
   tool: z.string(), input, output: z.string(), result: z.string().optional(),
   status: z.enum(['running', 'success', 'failure']), association: z.enum(['matched', 'unmatched']),
   startedAt: z.number().optional(), completedAt: z.number().optional(),
-  startSequence: sequence.optional(), completionSequence: sequence.optional(),
+  startSequence: sequence.optional(), completionSequence: sequence.optional(), transcriptSummaryOnly: z.literal(true).optional(),
 }).strict();
 
 export const ToolActivityTurnStateSchema = z.object({ operationId: id, generation: sequence.refine((value) => value > 0),

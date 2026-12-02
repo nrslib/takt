@@ -1,7 +1,9 @@
+import { DirectorInquiryWithdrawalSchema, type DirectorInquiryWithdrawal } from '../../core/daemon/directorInquiry.js';
 import type { TurnToolScope } from '../daemonTurn/toolScope.js';
-import { isAbsolute } from 'node:path';
-import { resolveGitRepositoryDirectory } from '../../infra/task/gitRepositoryDirectory.js';
+import { ManagerRepositoriesError, resolveManagerRepositories } from './managerRepositories.js';
+import { safeExternalErrorMessage } from '../../shared/utils/safeExternalErrorMessage.js';
 import { acquireRepositoryAssignmentLocks } from '../../infra/conversations/assignmentLock.js';
+import { FileLockBusyError } from '../../infra/daemon/lock.js';
 import type { McpResponseResources } from '../mcp/responseResources.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod/v4';
@@ -18,14 +20,17 @@ import { answerDirectorGoalQuestion, assertDirectorGoalTarget, escalateDirectorG
 import { jsonResult, pagedResult } from '../mcp/response.js';
 import { listDirectorManagers, resolveDirectorManager } from './managers.js';
 import { resolveDirectorNotificationSubject } from './notificationTarget.js';
+import { githubLookupInput, readUnassignedGitHubItem } from './githubLookup.js';
 import { DirectorHistory, getDirectorHistorySchema, listDirectorHistorySchema } from './history.js';
 import { DirectorMessageOriginSchema, type DirectorMessageOrigin } from '../../infra/conversations/schema.js';
+import { MAX_WATCH_ENTRIES } from '../daemon/watchers/files.js';
 
 export const DIRECTOR_MCP_SERVER_NAME = 'takt_director';
+const WITHDRAW_INQUIRY_TOOL = 'takt_withdraw_manager_inquiry';
 export const DIRECTOR_TOOL_NAMES = [
   'takt_add_manager', 'takt_fire_manager',
-  'takt_list_managers', 'takt_list_goals', 'takt_get_goal', 'takt_list_manager_inquiries', 'takt_tell_manager', 'takt_notify_human',
-  'takt_list_director_history', 'takt_get_director_history',
+  'takt_list_managers', 'takt_list_goals', 'takt_get_goal', 'takt_list_manager_inquiries', 'takt_tell_manager', WITHDRAW_INQUIRY_TOOL, 'takt_notify_human',
+  'takt_list_director_history', 'takt_get_director_history', 'takt_get_github_item',
   'takt_list_goal_questions', 'takt_get_goal_question', 'takt_answer_goal_question', 'takt_set_goal_question_route', 'takt_escalate_goal_question',
 ] as const;
 export const DIRECTOR_TOOL_ALLOWLIST = DIRECTOR_TOOL_NAMES.map((name) => `mcp__${DIRECTOR_MCP_SERVER_NAME}__${name}`);
@@ -33,39 +38,56 @@ export const DIRECTOR_TOOL_ALLOWLIST = DIRECTOR_TOOL_NAMES.map((name) => `mcp__$
 export interface DirectorStateActions {
   setQuestionRoute(target: DirectorGoalTarget, route: 'human' | 'director', origin: DirectorMessageOrigin): Promise<Record<string, unknown>>;
   authorizeAddManager(): void;
-  addManager(repositoryDirectory: string, signal: AbortSignal): Promise<{ managerId: string }>;
+  addManager(canonicalRepositoryDirectories: readonly string[], signal: AbortSignal): Promise<{ managerId: string }>;
   fireManager(managerId: string, signal: AbortSignal): Promise<{ managerId: string }>;
-  tellManager(managerId: string, text: string, origin: DirectorMessageOrigin): Promise<Record<string, unknown>>;
+  tellManager(managerId: string, text: string, origin: DirectorMessageOrigin, cwd?: string): Promise<Record<string, unknown>>;
+  withdrawManagerInquiry(input: DirectorInquiryWithdrawal, signal: AbortSignal, failIfAssignmentLocked: boolean): Promise<{ status: 'answered' | 'withdrawn' }>;
   notifyHuman(message: string, subject?: DirectorNotificationSubject): Promise<{ id: string; message: string }>;
 }
 
 export function createDirectorMcpServer(configDirectory: string, actions: DirectorStateActions, signal: AbortSignal,
   responses: McpResponseResources, turnScope?: TurnToolScope): McpServer {
   const server = new McpServer({ name: 'takt-director', version: packageVersion });
-  const addInput = z.object({ repositoryDirectory: z.string().min(1) }).strict();
-  type PreparedRepository = { suppliedDirectory: string; directory: string } | { error: unknown };
-  const repositories = new Map<RequestId, PreparedRepository>();
+  const addInput = z.object({ repositoryDirectory: z.string().min(1).optional(),
+    repositoryDirectories: z.array(z.string().min(1)).min(1).optional() }).strict()
+    .refine(input => (input.repositoryDirectory === undefined) !== (input.repositoryDirectories === undefined),
+      'Supply exactly one of repositoryDirectory or repositoryDirectories');
+  type PreparedTool = { suppliedDirectories: readonly string[]; directories: readonly string[] } | { error: unknown }
+    | { failIfAssignmentLocked: true };
+  const preparedTools = new Map<RequestId, PreparedTool>();
   const requests = responses.bind(server, signal, async (messages, active, retain) => {
-    const prepared: Array<[RequestId, PreparedRepository]> = [];
+    const prepared = new Map<RequestId, PreparedTool>();
+    const recordPreparation = (id: RequestId, value: PreparedTool) => {
+      prepared.set(id, value);
+      preparedTools.set(id, value);
+    };
     await retain('director-prepared-requests', async () => async () => {
-      for (const [id, value] of prepared) if (repositories.get(id) === value) repositories.delete(id);
+      for (const [id, value] of prepared) if (preparedTools.get(id) === value) preparedTools.delete(id);
     });
     for (const message of messages) {
       if (message.method !== 'tools/call' || message.params?.name !== 'takt_add_manager') continue;
-      let value: PreparedRepository;
+      let value: PreparedTool;
       try {
         const input = addInput.parse(message.params.arguments);
-        if (!isAbsolute(input.repositoryDirectory)) throw new Error('Repository directory must be an absolute path');
         actions.authorizeAddManager();
-        value = { suppliedDirectory: input.repositoryDirectory, directory: await resolveGitRepositoryDirectory(input.repositoryDirectory) };
+        const suppliedDirectories = input.repositoryDirectory === undefined ? input.repositoryDirectories! : [input.repositoryDirectory];
+        value = { suppliedDirectories, directories: await resolveManagerRepositories(suppliedDirectories, active) };
       } catch (error) { value = { error }; }
-      prepared.push([message.id, value]); repositories.set(message.id, value);
+      recordPreparation(message.id, value);
     }
-    const directories = prepared.flatMap(([, value]) => 'directory' in value ? [value.directory] : []);
+    const directories = [...prepared.values()].flatMap((value) => 'directories' in value ? value.directories : []);
     if (directories.length === 0) return;
     try { await retain('director-assignment-locks', () => acquireRepositoryAssignmentLocks(configDirectory, directories, active)); }
     catch (error) {
-      for (const entry of prepared) if ('directory' in entry[1]) { entry[1] = { error }; repositories.set(entry[0], entry[1]); }
+      for (const [id, value] of prepared) if ('directories' in value) recordPreparation(id, { error });
+      return;
+    }
+
+    // This response holds repository locks while another operation holding a manager lock could wait on them.
+    for (const message of messages) {
+      if (message.method === 'tools/call' && message.params?.name === WITHDRAW_INQUIRY_TOOL) {
+        recordPreparation(message.id, { failIfAssignmentLocked: true });
+      }
     }
   });
   const managerId = z.string().regex(/^manager-[a-f0-9]{64}$/);
@@ -76,16 +98,24 @@ export function createDirectorMcpServer(configDirectory: string, actions: Direct
       const execute = async () => { signal.throwIfAborted(); return requests.run(extra.requestId, (active) => action(value, active, extra.requestId)); };
       return await (turnScope === undefined ? execute() : turnScope.run(execute));
     }
-    catch (error) { return errorResult('Director operation failed', error); }
+    catch (error) {
+      if (error instanceof ManagerRepositoriesError) return jsonResult({ errors: error.errors.map(({ repositoryDirectory, reason }) =>
+        ({ repositoryDirectory, reason: safeExternalErrorMessage(reason) })) }, true);
+      return errorResult('Director operation failed', error);
+    }
   };
-  server.registerTool('takt_add_manager', { description: 'Prepare or restore a manager for the Git repository at the absolute path supplied by the human. Return its managerId without creating a goal.',
+  server.registerTool('takt_add_manager', { description: `Prepare or restore one manager for the explicit absolute repository path or paths supplied by the human. Use repositoryDirectory for one path or repositoryDirectories for an array, never both. Multiple repositories share a workspace manager. Accept at most ${MAX_WATCH_ENTRIES} repositories per request and ${MAX_WATCH_ENTRIES} distinct daemon routes including existing assignments; count already routed repositories only once. Reject limit violations before saving. Reject the entire request for any invalid or duplicate repository. Never discover repositories under a parent directory. Return managerId without creating a goal.`,
     inputSchema: addInput },
-  guarded(async (_value: { repositoryDirectory: string }, active, requestId) => {
-    const prepared = repositories.get(requestId);
-    if (prepared === undefined) throw new Error('Manager request was not prepared');
+  guarded(async (_value: z.infer<typeof addInput>, active, requestId) => {
+    const prepared = preparedTools.get(requestId);
+    if (prepared === undefined || 'failIfAssignmentLocked' in prepared) throw new Error('Manager request was not prepared');
     if ('error' in prepared) throw prepared.error;
     active.throwIfAborted();
-    return jsonResult(await actions.addManager(prepared.suppliedDirectory, active));
+    try { return jsonResult(await actions.addManager(prepared.directories, active)); }
+    catch (error) {
+      // The caller already supplied these paths; keep them separate from sanitized internal error details.
+      return jsonResult({ repositoryDirectories: prepared.suppliedDirectories, reason: safeExternalErrorMessage(error) }, true);
+    }
   }));
   server.registerTool('takt_fire_manager', { description: 'Remove a manager from the director list only on a human request. Refuse when any assigned goal is unfinished. Preserve repositories, goals, branches, and conversations.',
     inputSchema: z.object({ managerId }).strict() },
@@ -118,20 +148,37 @@ export function createDirectorMcpServer(configDirectory: string, actions: Direct
     return pagedResult('inquiries', result.inquiries.slice(offset, offset + (value.limit ?? 50)), result.inquiries.length, offset,
       result.errors.length > 0, { errors: result.errors.map(({ repositoryDirectory, goalId }) => ({ repositoryDirectory, goalId })) });
   }));
-  server.registerTool('takt_tell_manager', { description: 'Save a message for a manager through daemon IPC and return accepted with operationId and managerId immediately. Saved messages are processed in order. Replies, failures, and interruptions appear later as director notifications with the same operationId. Acceptance does not mean a requested merge succeeded. Never automatically resend an accepted message.',
-    inputSchema: z.object({ managerId, text: z.string().min(1), origin: DirectorMessageOriginSchema.describe('Use director for your own request. Use human only to relay an instruction received from a person; put that instruction in text and keep your own requests separate.') }).strict() }, guarded(async (value: { managerId: string; text: string; origin: DirectorMessageOrigin }) => {
-    await resolveDirectorManager(configDirectory, value.managerId);
+  server.registerTool('takt_tell_manager', { description: 'Save a message for a manager through daemon IPC and return accepted with operationId and managerId immediately. Saved messages are processed in order. Replies, failures, and interruptions are saved and delivered to the director as events with the same operationId and managerId. The director decides what to notify the human. Acceptance does not mean a requested merge succeeded. Never automatically resend an accepted message.',
+    inputSchema: z.object({ managerId, cwd: z.string().min(1).optional().describe('Assigned repository cwd. Specify it for repository-specific requests, including merge instructions.'), text: z.string().min(1), origin: DirectorMessageOriginSchema.describe('Use director for your own request. Use human only to relay an instruction received from a person; put that instruction in text and keep your own requests separate.') }).strict() }, guarded(async (value: { managerId: string; cwd?: string; text: string; origin: DirectorMessageOrigin }) => {
+    const assignment = await resolveDirectorManager(configDirectory, value.managerId);
+    if (value.cwd !== undefined && !assignment.repositoryDirectories.includes(value.cwd)) throw new Error('Repository is outside manager assignment');
     signal.throwIfAborted();
-    return jsonResult(await actions.tellManager(value.managerId, value.text, value.origin));
+    return jsonResult(await actions.tellManager(value.managerId, value.text, value.origin, value.cwd));
+  }));
+  server.registerTool(WITHDRAW_INQUIRY_TOOL, {
+    description: 'Withdraw one human inquiry when a human explicitly instructed the same manager about the same pending decision and takt_tell_manager already accepted the instruction. Use only in a human message turn. Supply the accepted operationId and exact target. Keep separate inquiries pending. The saved status is withdrawn or answered if a human already answered. Withdrawal grants no approval and sends no message to the manager.',
+    inputSchema: DirectorInquiryWithdrawalSchema,
+  }, guarded(async (input: DirectorInquiryWithdrawal, active, requestId) => {
+    const prepared = preparedTools.get(requestId);
+    const failIfAssignmentLocked = prepared !== undefined && 'failIfAssignmentLocked' in prepared;
+    try { return jsonResult({ ...input, ...await actions.withdrawManagerInquiry(input, active, failIfAssignmentLocked) }); }
+    catch (error) {
+      if (!(error instanceof FileLockBusyError)) throw error;
+      throw new Error('Retry inquiry withdrawal in a separate MCP request because a manager or repository assignment lock is held');
+    }
   }));
   server.registerTool('takt_list_director_history', {
-    description: 'List previous requests sent to managers by this director, in acceptance order, or saved director notifications in newest-first order, ordered by ID when saved at the same time. Set managerResultsOnly for manager result notifications. Read the full result with takt_get_director_history using kind notification and the notification id. managerResultOperationId is for correlation and can refer to a turn without a delegation record. Use offset, limit and nextOffset to page through every entry. Previews can be incomplete. Use takt_get_director_history with a delegation operationId or notification id for full text. These are historical records; check current goal and question state separately.',
+    description: 'List previous requests sent to managers by this director, in acceptance order unless order is newest_first, or saved director notifications in newest-first order, ordered by ID when saved at the same time. Set managerResultsOnly for notices about manager results. Use delegations to find manager results whether or not any notice exists. Read the full result with takt_get_director_history using kind notification and the notification id. managerResultOperationId is for correlation and can refer to a turn without a delegation record. Use offset, limit and nextOffset to page through every entry. Previews can be incomplete. Use takt_get_director_history with a delegation operationId or notification id for full text. These are historical records; check current goal and question state separately.',
     inputSchema: listDirectorHistorySchema,
   }, guarded((input: z.infer<typeof listDirectorHistorySchema>, active) => history.list(input, active)));
   server.registerTool('takt_get_director_history', {
-    description: 'Read a saved director record by ID. For a delegation use its operationId as id and field request (default) or reply. reply has a null page when no result text has been saved. For a notification use its id and read any saved goal or question target. Follow page.nextOffset to retrieve complete UTF-8 text. A watch_observation target describes the event that triggered the turn. It may only be a candidate for the notification target. Historical bodies and observed question IDs describe the past.',
+    description: 'Read a saved director record by ID. For a delegation use its operationId as id and field request (default) or reply. Read reply for the saved result even when the result event has not been processed. reply has a null page when no result text has been saved. Its notificationId identifies a human-facing notice if one has been recorded. For a notification use its id and read any saved goal or question target. Follow page.nextOffset to retrieve complete UTF-8 text. A watch_observation target describes the event that triggered the turn. It may only be a candidate for the notification target. Historical bodies and observed question IDs describe the past.',
     inputSchema: getDirectorHistorySchema,
   }, guarded((input: z.infer<typeof getDirectorHistorySchema>, active) => history.get(input, active)));
+  server.registerTool('takt_get_github_item', {
+    description: 'Read details for one GitHub.com Issue or pull request, or review and CI status for one pull request. If the repository has an assigned manager, returns assigned and its manager IDs. Use takt_tell_manager for an assigned repository. This tool performs no GitHub writes and does not create a manager.',
+    inputSchema: githubLookupInput,
+  }, guarded(async (input: z.infer<typeof githubLookupInput>, active) => jsonResult(await readUnassignedGitHubItem(configDirectory, input, active))));
   server.registerTool('takt_notify_human', { description: 'Save a director notification and show it in the director conversation. New notifications from this turn are grouped into one post when director Slack is configured.',
     inputSchema: z.object({ message: z.string().min(1), target: DirectorNotificationTargetSchema.optional() }).strict() },
   guarded(async (value: { message: string; target?: z.infer<typeof DirectorNotificationTargetSchema> }) => {

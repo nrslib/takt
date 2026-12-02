@@ -1,5 +1,5 @@
 import { closeSync, openSync } from 'node:fs';
-import { format } from 'node:util';
+import { format, stripVTControlCharacters } from 'node:util';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -12,10 +12,10 @@ import { confirm } from '../shared/prompt/confirm.js';
 import { selectOption } from '../shared/prompt/select.js';
 
 /** Replay captured ANSI output and return the text actually visible on screen. */
-async function readTerminalText(output: string): Promise<string> {
-  const terminal = new Terminal({ cols: 120, rows: 30, allowProposedApi: true });
+async function readTerminalText(output: string, columns = 120): Promise<string> {
+  const terminal = new Terminal({ cols: columns, rows: 30, allowProposedApi: true });
   try {
-    const ttyOutput = output.replace(/\r?\n/gu, '\r\n');
+    const ttyOutput = Buffer.from(output.replace(/\r?\n/gu, '\r\n'), 'utf8');
     await new Promise<void>((resolve) => terminal.write(ttyOutput, resolve));
     const baseY = terminal.buffer.active.baseY;
     return Array.from({ length: terminal.rows }, (_, index) => (
@@ -31,6 +31,7 @@ describe('StatusLine', () => {
   let savedStderrIsTTY: boolean | undefined;
   let savedStdoutFd: number;
   let savedStderrFd: number;
+  let savedStdoutColumns: PropertyDescriptor | undefined;
   let savedStdoutWrite: typeof process.stdout.write;
   let savedStderrWrite: typeof process.stderr.write;
   let stdoutFd: number;
@@ -43,6 +44,7 @@ describe('StatusLine', () => {
     savedStderrIsTTY = process.stderr.isTTY;
     savedStdoutFd = process.stdout.fd;
     savedStderrFd = process.stderr.fd;
+    savedStdoutColumns = Object.getOwnPropertyDescriptor(process.stdout, 'columns');
     savedStdoutWrite = process.stdout.write;
     savedStderrWrite = process.stderr.write;
     stdoutFd = openSync(process.execPath, 'r');
@@ -72,6 +74,8 @@ describe('StatusLine', () => {
     Object.defineProperty(process.stderr, 'isTTY', { value: savedStderrIsTTY, configurable: true });
     Object.defineProperty(process.stdout, 'fd', { value: savedStdoutFd, configurable: true });
     Object.defineProperty(process.stderr, 'fd', { value: savedStderrFd, configurable: true });
+    if (savedStdoutColumns === undefined) Reflect.deleteProperty(process.stdout, 'columns');
+    else Object.defineProperty(process.stdout, 'columns', savedStdoutColumns);
     process.stdout.write = savedStdoutWrite;
     process.stderr.write = savedStderrWrite;
     closeSync(stdoutFd);
@@ -102,6 +106,27 @@ describe('StatusLine', () => {
     expect(stdoutChunks.join('')).toBe(initialOutput);
     vi.advanceTimersByTime(1);
     expect((await readTerminalText(stdoutChunks.join(''))).trim()).toMatch(/^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] Updated$/u);
+  });
+
+  it('redraws immediate base progress after a newline and waits for activity updates before the next tick', () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    statusLine.start('Running...', { renderImmediately: true });
+    stdoutChunks = [];
+    process.stdout.write('base log\n');
+    expect(stdoutChunks.at(-1)).toContain('Running...');
+    const activity = statusLine.registerActivity('Read');
+    stdoutChunks = [];
+    process.stdout.write('first log\n');
+    process.stdout.write('second log\n');
+    activity.update('write_stdin');
+    const frames = () => stdoutChunks.filter((chunk) => /[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/u.test(chunk));
+    expect(frames()).toEqual([]);
+
+    vi.advanceTimersByTime(80);
+
+    expect(frames()).toHaveLength(1);
+    expect(frames()[0]).toContain('Running... | write_stdin');
+    expect(stdoutChunks.join('')).toContain('first log\nsecond log\n');
   });
 
   it.each(['stdout', 'stderr'] as const)(
@@ -457,7 +482,7 @@ describe('StatusLine', () => {
 
   it('erases the previous longer message when redrawing a shorter message', async () => {
     vi.useFakeTimers();
-    statusLine.start('a much longer message', { dim: true, intervalMs: 120, truncate: true });
+    statusLine.start('a much longer message', { dim: true, intervalMs: 120 });
     vi.advanceTimersByTime(120);
     statusLine.update('short');
     vi.advanceTimersByTime(120);
@@ -467,9 +492,118 @@ describe('StatusLine', () => {
     expect((await readTerminalText(output)).trim()).toMatch(/^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] short$/u);
   });
 
+  it.each([
+    { name: 'base status and activity', columns: 80, base: 'Running...', prefix: 'Running... | ', label: 'Read ' },
+    { name: 'standalone activity', columns: 8, base: undefined, prefix: '', label: '' },
+  ])('keeps $name in one terminal row across redraws', async ({ columns, base, prefix, label }) => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    Object.defineProperty(process.stdout, 'columns', { value: columns, configurable: true });
+    if (base !== undefined) statusLine.start(base);
+    const longDetail = '界'.repeat(40);
+    const activity = statusLine.registerActivity(`${label}${longDetail}`);
+    vi.advanceTimersByTime(240);
+
+    const screen = await readTerminalText(stdoutChunks.join(''), columns);
+    const visibleRows = screen.trimEnd().split('\n');
+    expect(visibleRows).toHaveLength(1);
+    const detailColumns = columns - 2 - prefix.length - label.length;
+    const visibleDetail = longDetail.slice(0, Math.floor((detailColumns - 1) / 2));
+    expect(visibleRows[0]?.slice(2)).toBe(`${prefix}${label}${visibleDetail}…`);
+
+    process.stdout.write('log\n');
+    activity.update('Read');
+    vi.advanceTimersByTime(80);
+
+    const updatedScreen = await readTerminalText(stdoutChunks.join(''), columns);
+    const updatedRows = updatedScreen.trimEnd().split('\n');
+    expect(updatedRows).toHaveLength(2);
+    expect(updatedRows[0]).toBe('log');
+    expect(updatedRows[1]?.slice(2)).toBe(`${prefix}Read`);
+  });
+
+  it('keeps the spinner visible when the terminal is one column wide', () => {
+    vi.useFakeTimers();
+    Object.defineProperty(process.stdout, 'columns', { value: 1, configurable: true });
+    statusLine.start('Running...');
+
+    vi.advanceTimersByTime(80);
+
+    const output = stripVTControlCharacters(stdoutChunks.join(''));
+    expect(output).toMatch(/^\r[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]$/u);
+  });
+
+  it.each([
+    { columns: 20, tool: 'Read', message: 'Read file.ts' },
+    { columns: 25, tool: 'Read', message: 'Read file.ts' },
+    { columns: 25, tool: 'CustomToolWithLongToolName', message: 'CustomToolWithLongTool…' },
+    { columns: 80, tool: 'Read', message: 'Running tasks... | Read file.ts' },
+  ])('keeps $tool identifiable in a $columns-column terminal', async ({ columns, tool, message }) => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    Object.defineProperty(process.stdout, 'columns', { value: columns, configurable: true });
+    const display = new StreamDisplay('test-agent', false);
+    try {
+      statusLine.start('Running tasks...');
+      vi.advanceTimersByTime(80);
+      display.showToolUse(tool, { file_path: 'file.ts' });
+      vi.advanceTimersByTime(160);
+
+      const screen = await readTerminalText(stdoutChunks.join(''), columns);
+      const rows = screen.trimEnd().split('\n');
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.slice(2)).toBe(message);
+    } finally {
+      display.reset();
+    }
+  });
+
+  it.each([
+    { name: 'a path preview ending in a split surrogate', path: `${'a'.repeat(55)}界😀abc`, visible: `${'a'.repeat(55)}界�.…` },
+    { name: 'a joined emoji at the terminal edge', path: `${'界'.repeat(29)}👨‍👩‍👧‍👦`, visible: `${'界'.repeat(29)}…` },
+    { name: 'a joined emoji with enough space', path: `${'界'.repeat(26)}👨‍👩‍👧‍👦`, visible: `${'界'.repeat(26)}👨‍👩‍👧‍👦` },
+    { name: 'ASCII and full-width text that exactly fit', path: `${'界'.repeat(29)}ab`, visible: `${'界'.repeat(29)}ab` },
+  ])('renders $name on one UTF-8 terminal row', async ({ path, visible }) => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const columns = 80;
+    Object.defineProperty(process.stdout, 'columns', { value: columns, configurable: true });
+    const display = new StreamDisplay('test-agent', false);
+    try {
+      statusLine.start('Running...');
+      display.showToolUse('Read', { file_path: path });
+      vi.advanceTimersByTime(240);
+
+      const screen = await readTerminalText(stdoutChunks.join(''), columns);
+      const rows = screen.trimEnd().split('\n');
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.slice(2)).toBe(`Running... | Read ${visible}`);
+    } finally {
+      display.reset();
+    }
+  });
+
+  it('skips drawing when the terminal reports zero columns', () => {
+    vi.useFakeTimers();
+    Object.defineProperty(process.stdout, 'columns', { value: 0, configurable: true });
+    statusLine.start('Running...');
+
+    vi.advanceTimersByTime(80);
+
+    expect(stdoutChunks).toEqual([]);
+  });
+
+  it('keeps line breaks and control characters in status messages from moving the cursor', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    statusLine.start('first\nsecond');
+    statusLine.registerActivity('third\x1b[2A\tfourth');
+
+    vi.advanceTimersByTime(160);
+
+    const screen = await readTerminalText(stdoutChunks.join(''));
+    expect(screen.trimEnd()).toMatch(/^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] first.*second \| third.*fourth$/u);
+  });
+
   it('preserves the display style and interval across suspend and resume', () => {
     vi.useFakeTimers();
-    statusLine.start('dim message', { dim: true, intervalMs: 120, truncate: true });
+    statusLine.start('dim message', { dim: true, intervalMs: 120 });
     statusLine.suspend();
     statusLine.update('new message');
     stdoutChunks = [];
@@ -535,6 +669,57 @@ describe('StatusLine', () => {
     statusLine.start('test');
     statusLine.stop();
     statusLine.stop(); // should not throw
+  });
+
+  it('restores the output streams when the last standalone activity is disposed', () => {
+    vi.useFakeTimers();
+    const stdout = process.stdout.write;
+    const stderr = process.stderr.write;
+    const handle = statusLine.registerActivity('thinking...');
+    vi.advanceTimersByTime(80);
+    expect(stdoutChunks.join('')).toContain('thinking...');
+    handle.dispose();
+    expect(process.stdout.write).toBe(stdout);
+    expect(process.stderr.write).toBe(stderr);
+    stdoutChunks = [];
+    vi.advanceTimersByTime(160);
+    expect(stdoutChunks).toEqual([]);
+  });
+
+  it('keeps the latest registered activity selected across updates until it is disposed', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    statusLine.start('Running...');
+    const first = statusLine.registerActivity('Read');
+    const second = statusLine.registerActivity('Write');
+    const currentMessage = async () => (await readTerminalText(stdoutChunks.join(''))).trimEnd().slice(2);
+
+    vi.advanceTimersByTime(80);
+    expect(await currentMessage()).toBe('Running... | Write');
+
+    first.update('Read updated');
+    vi.advanceTimersByTime(80);
+    expect(await currentMessage()).toBe('Running... | Write');
+
+    second.update('Write updated');
+    vi.advanceTimersByTime(80);
+    expect(await currentMessage()).toBe('Running... | Write updated');
+
+    second.dispose();
+    second.update('stale');
+    vi.advanceTimersByTime(80);
+    expect(await currentMessage()).toBe('Running... | Read updated');
+  });
+
+  it('ignores updates and disposal from a handle invalidated by a previous run', () => {
+    vi.useFakeTimers();
+    const old = statusLine.registerActivity('old activity');
+    statusLine.stop();
+    statusLine.start('next run');
+    old.update('stale activity');
+    old.dispose();
+    vi.advanceTimersByTime(80);
+    expect(stdoutChunks.join('')).toContain('next run');
+    expect(stdoutChunks.join('')).not.toContain('activity');
   });
 
   it('should be safe to call stop without start', () => {

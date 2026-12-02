@@ -159,46 +159,6 @@ function mockSpawnWithScenario(scenario: SpawnScenario): void {
   });
 }
 
-function mockSpawnSequence(scenarios: SpawnScenario[]): void {
-  let callIndex = 0;
-  mockSpawn.mockImplementation((_cmd: string, _args: string[], _options: object) => {
-    const scenario = scenarios[callIndex];
-    callIndex += 1;
-    const child = createMockChildProcess();
-
-    queueMicrotask(() => {
-      if (!scenario) {
-        const error = Object.assign(new Error(`Unexpected spawn call #${callIndex} (only ${scenarios.length} scenarios defined)`), {
-          code: 'ERR_TEST_UNEXPECTED_SPAWN',
-        });
-        child.emit('error', error);
-        return;
-      }
-
-      if (scenario.stdout) {
-        child.stdout.emit('data', Buffer.from(scenario.stdout, 'utf-8'));
-      }
-      if (scenario.stderr) {
-        child.stderr.emit('data', Buffer.from(scenario.stderr, 'utf-8'));
-      }
-
-      if (scenario.error) {
-        const error = Object.assign(new Error(scenario.error.message), scenario.error);
-        child.emit('error', error);
-        return;
-      }
-
-      child.emit(
-        'close',
-        scenario.code === undefined ? 0 : scenario.code,
-        scenario.signal === undefined ? null : scenario.signal,
-      );
-    });
-
-    return child;
-  });
-}
-
 describe('callKiro', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -219,7 +179,7 @@ describe('callKiro', () => {
 
     const result = await callKiro('coder', 'implement feature', {
       cwd: '/repo',
-      sessionId: 'sess-prev',
+      sessionId: 'sess_prev',
       permissionMode: 'full',
       kiroApiKey: 'kiro-secret',
       onActivity,
@@ -227,7 +187,7 @@ describe('callKiro', () => {
 
     expect(result.status).toBe('done');
     expect(result.content).toBe('Implementation complete.');
-    expect(result.sessionId).toBe('sess-prev');
+    expect(result.sessionId).toBe('sess_prev');
     expect(onActivity).toHaveBeenCalledOnce();
 
     expect(mockSpawn).toHaveBeenCalledTimes(1);
@@ -243,12 +203,12 @@ describe('callKiro', () => {
       'chat',
       '--no-interactive',
       '--agent-engine',
-      'v2',
+      'v3',
       '--output-format',
       'stream-json',
       '--trust-all-tools',
       '--resume-id',
-      'sess-prev',
+      'sess_prev',
     ]);
     expect(child.stdin.write).toHaveBeenCalledWith('implement feature');
     expect(child.stdin.end).toHaveBeenCalledWith();
@@ -270,7 +230,7 @@ describe('callKiro', () => {
     });
 
     const [, args] = mockSpawn.mock.calls[0] as [string, string[]];
-    expect(args).toContain('--trust-tools=read,grep,write,shell');
+    expect(args).toContain('--trust-tools=read_file,list_directory,file_search,grep_search,fs_write,fs_append,str_replace,run_command,execute_pwsh,execute_bash');
     expect(args).not.toContain('--trust-all-tools');
   });
 
@@ -286,8 +246,8 @@ describe('callKiro', () => {
     });
 
     const [, args] = mockSpawn.mock.calls[0] as [string, string[]];
-    expect(args).toContain('--trust-tools=read,grep');
-    expect(args).not.toContain('--trust-tools=read,grep,write,shell');
+    expect(args).toContain('--trust-tools=read_file,list_directory,file_search,grep_search');
+    expect(args).not.toContain('--trust-tools=read_file,list_directory,file_search,grep_search,fs_write,fs_append,str_replace,run_command,execute_pwsh,execute_bash');
   });
 
   it('Given no permission mode, When called, Then does not add Kiro trust flags', async () => {
@@ -549,10 +509,10 @@ describe('callKiro', () => {
       'chat',
       '--no-interactive',
       '--agent-engine',
-      'v2',
+      'v3',
       '--output-format',
       'stream-json',
-      '--trust-tools=read,grep',
+      '--trust-tools=read_file,list_directory,file_search,grep_search',
     ]);
     expect(child.stdin.write).toHaveBeenCalledWith('- fix the Kiro provider');
   });
@@ -574,7 +534,7 @@ describe('callKiro', () => {
       'chat',
       '--no-interactive',
       '--agent-engine',
-      'v2',
+      'v3',
       '--output-format',
       'stream-json',
     ]);
@@ -598,7 +558,7 @@ describe('callKiro', () => {
       'chat',
       '--no-interactive',
       '--agent-engine',
-      'v2',
+      'v3',
       '--output-format',
       'stream-json',
     ]);
@@ -626,10 +586,10 @@ describe('callKiro', () => {
       'chat',
       '--no-interactive',
       '--agent-engine',
-      'v2',
+      'v3',
       '--output-format',
       'stream-json',
-      '--trust-tools=read,grep',
+      '--trust-tools=read_file,list_directory,file_search,grep_search',
     ]);
     expect(child.stdin.write).toHaveBeenCalledWith('inspect & whoami | cat');
     expect(options.shell).toBeUndefined();
@@ -665,6 +625,85 @@ describe('callKiro', () => {
     expect(mockSpawn).not.toHaveBeenCalled();
   });
 
+  it('Given a V2-store UUID session ID, When called, Then starts a new session without --resume-id', async () => {
+    const v2SessionId = '123e4567-e89b-12d3-a456-426614174000';
+    const streamSessionId = 'sess_new-v3-session';
+    mockSpawnWithScenario({
+      stdout: [
+        JSON.stringify({ type: 'runStarted', data: { sessionId: streamSessionId, engine: 'v3' } }),
+        JSON.stringify({ type: 'sessionUpdate', data: { sessionId: streamSessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'done' } } } }),
+        JSON.stringify({ type: 'runFinished', data: { sessionId: streamSessionId, status: 'success' } }),
+        '',
+      ].join('\n'),
+      code: 0,
+    });
+
+    const onStream = vi.fn();
+    const result = await callKiro('coder', 'inspect', {
+      cwd: '/repo',
+      sessionId: v2SessionId,
+      onStream,
+    });
+
+    expect(result.status).toBe('done');
+    expect(result.sessionId).toBe(streamSessionId);
+    expect(mockSpawn).toHaveBeenCalledTimes(1);
+    const [, args] = mockSpawn.mock.calls[0] as [string, string[]];
+    expect(args).not.toContain('--resume-id');
+    expect(args).not.toContain(v2SessionId);
+    expect(onStream).toHaveBeenCalledWith({
+      type: 'result',
+      data: expect.objectContaining({ sessionId: streamSessionId, success: true }),
+    });
+  });
+
+  it('Given a V2-store UUID session ID and a runError, When called, Then does not return the V2 session ID', async () => {
+    const v2SessionId = '123e4567-e89b-12d3-a456-426614174000';
+    const streamSessionId = 'sess_failed-v3-session';
+    mockSpawnWithScenario({
+      stdout: [
+        JSON.stringify({ type: 'runStarted', data: { sessionId: streamSessionId, engine: 'v3' } }),
+        JSON.stringify({ type: 'runError', data: { sessionId: streamSessionId, stage: 'model', message: 'Model does not exist', errorType: 'InvalidModel' } }),
+        '',
+      ].join('\n'),
+      code: 0,
+    });
+
+    const onStream = vi.fn();
+    const result = await callKiro('coder', 'inspect', {
+      cwd: '/repo',
+      sessionId: v2SessionId,
+      onStream,
+    });
+
+    expect(result.status).toBe('error');
+    expect(result.error).toBe('Model does not exist');
+    expect(result.sessionId).toBeUndefined();
+    const [, args] = mockSpawn.mock.calls[0] as [string, string[]];
+    expect(args).not.toContain('--resume-id');
+    expect(onStream).toHaveBeenCalledWith({
+      type: 'result',
+      data: expect.objectContaining({ sessionId: '', success: false }),
+    });
+  });
+
+  it('Given an uppercase V2-store UUID session ID, When called, Then starts a new session without --resume-id', async () => {
+    const v2SessionId = '123E4567-E89B-12D3-A456-426614174000';
+    mockSpawnWithScenario({ stdout: 'done', code: 0 });
+
+    const result = await callKiro('coder', 'inspect', {
+      cwd: '/repo',
+      sessionId: v2SessionId,
+    });
+
+    expect(result.status).toBe('done');
+    expect(result.sessionId).toBeUndefined();
+    expect(mockSpawn).toHaveBeenCalledTimes(1);
+    const [, args] = mockSpawn.mock.calls[0] as [string, string[]];
+    expect(args).not.toContain('--resume-id');
+    expect(args).not.toContain(v2SessionId);
+  });
+
   it('Given agent option, When called, Then passes --agent with the agent name before the positional input', async () => {
     mockSpawnWithScenario({
       stdout: 'planned',
@@ -694,7 +733,7 @@ describe('callKiro', () => {
 
     await callKiro('coder', 'implement feature', {
       cwd: '/repo',
-      sessionId: 'sess-prev',
+      sessionId: 'sess_prev',
       permissionMode: 'full',
       agent: 'coder-agent',
     });
@@ -702,11 +741,59 @@ describe('callKiro', () => {
     const [, args] = mockSpawn.mock.calls[0] as [string, string[]];
     expect(args).toContain('--trust-all-tools');
     expect(args).toContain('--resume-id');
-    expect(args).toContain('sess-prev');
+    expect(args).toContain('sess_prev');
     const agentFlagIndex = args.indexOf('--agent');
     expect(agentFlagIndex).toBeGreaterThanOrEqual(0);
     expect(args[agentFlagIndex + 1]).toBe('coder-agent');
   });
+
+  it('Given mode option, When called, Then passes --mode with the mode value', async () => {
+    mockSpawnWithScenario({
+      stdout: 'spec done',
+      code: 0,
+    });
+
+    const result = await callKiro('coder', 'plan the spec', {
+      cwd: '/repo',
+      mode: 'spec',
+    });
+
+    expect(result.status).toBe('done');
+    const [, args] = mockSpawn.mock.calls[0] as [string, string[]];
+    const modeFlagIndex = args.indexOf('--mode');
+    expect(modeFlagIndex).toBeGreaterThanOrEqual(0);
+    expect(args[modeFlagIndex + 1]).toBe('spec');
+  });
+
+  it('Given no mode option, When called, Then does not add a --mode flag', async () => {
+    mockSpawnWithScenario({
+      stdout: 'done',
+      code: 0,
+    });
+
+    await callKiro('coder', 'implement', { cwd: '/repo' });
+
+    const [, args] = mockSpawn.mock.calls[0] as [string, string[]];
+    expect(args).not.toContain('--mode');
+  });
+
+  it.each([undefined, 'readonly', 'edit', 'full'] as const)(
+    'Given any permission mode, When buildArgs runs, Then it does not add --trust-workspace',
+    async (permissionMode) => {
+      mockSpawnWithScenario({
+        stdout: 'done',
+        code: 0,
+      });
+
+      await callKiro('coder', 'implement', {
+        cwd: '/repo',
+        ...(permissionMode === undefined ? {} : { permissionMode }),
+      });
+
+      const [, args] = mockSpawn.mock.calls[0] as [string, string[]];
+      expect(args).not.toContain('--trust-workspace');
+    },
+  );
 
   it('Given no agent option, When called, Then does not add an --agent flag', async () => {
     mockSpawnWithScenario({
@@ -788,7 +875,7 @@ describe('callKiro', () => {
     const result = await callKiro('planner', 'write the report', {
       cwd: '/repo',
       onStream,
-      sessionId: '123e4567-e89b-12d3-a456-426614174000',
+      sessionId: 'sess_123e4567-e89b-12d3-a456-426614174000',
     });
 
     expect(result.status).toBe('error');
@@ -804,6 +891,85 @@ describe('callKiro', () => {
     expect(onStream).not.toHaveBeenCalledWith(
       expect.objectContaining({ type: 'text' }),
     );
+  });
+
+  it('Given tool events followed only by a context compaction notice, When command succeeds, Then emits the tool events without the notice before the error result', async () => {
+    const notice = 'The context window has overflowed, summarizing the history...';
+    const sessionId = 'sess_compaction-after-tool';
+    mockSpawnWithScenario({
+      stdout: [
+        JSON.stringify({ type: 'runStarted', data: { sessionId, engine: 'v3' } }),
+        JSON.stringify({
+          type: 'sessionUpdate',
+          data: {
+            sessionId,
+            update: {
+              sessionUpdate: 'tool_call',
+              toolCallId: 'tc-compaction',
+              title: 'Write File',
+              kind: 'edit',
+              rawInput: { path: 'a.ts', content: 'changed' },
+            },
+          },
+        }),
+        JSON.stringify({
+          type: 'sessionUpdate',
+          data: {
+            sessionId,
+            update: {
+              sessionUpdate: 'tool_call_update',
+              toolCallId: 'tc-compaction',
+              status: 'completed',
+              rawOutput: { message: 'written' },
+            },
+          },
+        }),
+        JSON.stringify({
+          type: 'sessionUpdate',
+          data: {
+            sessionId,
+            update: {
+              sessionUpdate: 'agent_message_chunk',
+              content: { type: 'text', text: notice },
+            },
+          },
+        }),
+        '',
+      ].join('\n'),
+      code: 0,
+    });
+
+    const onStream = vi.fn();
+    const result = await callKiro('planner', 'write the report', {
+      cwd: '/repo',
+      onStream,
+      sessionId,
+    });
+
+    expect(result.status).toBe('error');
+    expect(result.error).toBe('kiro-cli compacted the context without returning a response');
+    expect(onStream.mock.calls.map(([event]) => event.type)).toEqual(['tool_use', 'tool_result', 'result']);
+    expect(onStream).toHaveBeenNthCalledWith(1, {
+      type: 'tool_use',
+      data: {
+        id: 'tc-compaction',
+        tool: 'Write File',
+        input: { path: 'a.ts', content: 'changed' },
+        kind: 'edit',
+      },
+    });
+    expect(onStream).toHaveBeenNthCalledWith(2, {
+      type: 'tool_result',
+      data: { id: 'tc-compaction', content: 'written', isError: false },
+    });
+    expect(onStream).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'text' }));
+    expect(onStream).toHaveBeenNthCalledWith(3, {
+      type: 'result',
+      data: expect.objectContaining({
+        success: false,
+        error: 'kiro-cli compacted the context without returning a response',
+      }),
+    });
   });
 
   it('Given onStream callback, When command succeeds, Then emits text and successful result events', async () => {
@@ -1111,138 +1277,82 @@ describe('callKiro session ID resolution (issue #781)', () => {
     restoreEnv();
   });
 
-  const uuid = '123e4567-e89b-12d3-a456-426614174000';
+  const sessionId = 'sess_123e4567-e89b-12d3-a456-426614174000';
 
-  it('Given no session ID, When the main call succeeds, Then resolves the real session by invoking chat --list-sessions and returns its UUID', async () => {
-    mockSpawnSequence([
-      { stdout: 'Implementation complete.', code: 0 },
-      { stderr: `${uuid}  updated just now`, code: 0 },
-    ]);
+  const listSessionsCalls = () => mockSpawn.mock.calls.filter(
+    (call) => Array.isArray(call[1]) && (call[1] as string[]).includes('--list-sessions'),
+  );
+
+  it('Given no session ID and stream-json events carrying the run session ID, When called, Then returns that ID without spawning --list-sessions', async () => {
+    mockSpawnWithScenario({
+      stdout: [
+        JSON.stringify({ type: 'sessionUpdate', data: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'done' } } } }),
+        JSON.stringify({ type: 'runFinished', data: { sessionId, status: 'success' } }),
+        '',
+      ].join('\n'),
+      code: 0,
+    });
+
+    const onStream = vi.fn();
+    const result = await callKiro('coder', 'implement feature', { cwd: '/repo', onStream });
+
+    expect(result.status).toBe('done');
+    expect(result.sessionId).toBe(sessionId);
+    expect(onStream).toHaveBeenCalledWith({
+      type: 'result',
+      data: expect.objectContaining({ sessionId, success: true }),
+    });
+    expect(mockSpawn).toHaveBeenCalledTimes(1);
+    expect(listSessionsCalls()).toHaveLength(0);
+  });
+
+  // --list-sessions の先頭は同じワークスペースの対話中 Kiro や並列ステップの
+  // セッションであり得る。出力に ID が無ければ推測せず未解決にし、次ターンは
+  // 新規セッションで始める。
+  it('Given no session ID and output without a session ID, When the call succeeds, Then leaves the session ID unresolved without spawning --list-sessions', async () => {
+    mockSpawnWithScenario({ stdout: 'Implementation complete.', code: 0 });
+
+    const onStream = vi.fn();
+    const result = await callKiro('coder', 'implement feature', { cwd: '/repo', onStream });
+
+    expect(result.status).toBe('done');
+    expect(result.content).toBe('Implementation complete.');
+    expect(result.sessionId).toBeUndefined();
+    expect(onStream).toHaveBeenCalledWith({
+      type: 'result',
+      data: expect.objectContaining({ sessionId: '', success: true }),
+    });
+    expect(mockSpawn).toHaveBeenCalledTimes(1);
+    expect(listSessionsCalls()).toHaveLength(0);
+  });
+
+  it('Given stream-json events carrying a non-V3 session ID, When called, Then leaves the session ID unresolved', async () => {
+    mockSpawnWithScenario({
+      stdout: [
+        JSON.stringify({ type: 'sessionUpdate', data: { sessionId: '123e4567-e89b-12d3-a456-426614174000', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'done' } } } }),
+        '',
+      ].join('\n'),
+      code: 0,
+    });
 
     const result = await callKiro('coder', 'implement feature', { cwd: '/repo' });
 
     expect(result.status).toBe('done');
-    expect(result.content).toBe('Implementation complete.');
-    expect(result.sessionId).toBe(uuid);
-
-    expect(mockSpawn).toHaveBeenCalledTimes(2);
-    const [, firstArgs] = mockSpawn.mock.calls[0] as [string, string[]];
-    const [, secondArgs, secondOptions] = mockSpawn.mock.calls[1] as [
-      string,
-      string[],
-      { cwd?: string },
-    ];
-    expect(firstArgs).toEqual([
-      'chat',
-      '--no-interactive',
-      '--agent-engine',
-      'v2',
-      '--output-format',
-      'stream-json',
-    ]);
-    expect(secondArgs).toEqual(['chat', '--list-sessions']);
-    expect(secondOptions.cwd).toBe('/repo');
-    const firstChild = mockSpawn.mock.results[0]?.value as MockChildProcess;
-    const secondChild = mockSpawn.mock.results[1]?.value as MockChildProcess;
-    expect(firstChild.stdin.write).toHaveBeenCalledWith('implement feature');
-    // The --list-sessions spawn must not receive prompt input on stdin.
-    expect(secondChild.stdin.write).not.toHaveBeenCalled();
-    expect(secondChild.stdin.end).toHaveBeenCalledOnce();
+    expect(result.sessionId).toBeUndefined();
+    expect(listSessionsCalls()).toHaveLength(0);
   });
 
-  it('Given an existing session ID (resume turn), When called, Then does not invoke --list-sessions and returns the same session ID', async () => {
+  it('Given an existing session ID (resume turn), When called, Then returns the same session ID with a single spawn', async () => {
     mockSpawnWithScenario({ stdout: 'done', code: 0 });
 
     const result = await callKiro('coder', 'continue', {
       cwd: '/repo',
-      sessionId: 'sess-prev',
+      sessionId: 'sess_prev',
     });
 
     expect(result.status).toBe('done');
-    expect(result.sessionId).toBe('sess-prev');
+    expect(result.sessionId).toBe('sess_prev');
     expect(mockSpawn).toHaveBeenCalledTimes(1);
-  });
-
-  it('Given no session ID, When --list-sessions fails after the main call already succeeded, Then still returns success with an undefined session ID', async () => {
-    mockSpawnSequence([
-      { stdout: 'Implementation complete.', code: 0 },
-      { code: 1 },
-    ]);
-
-    const result = await callKiro('coder', 'implement feature', { cwd: '/repo' });
-
-    expect(result.status).toBe('done');
-    expect(result.content).toBe('Implementation complete.');
-    expect(result.sessionId).toBeUndefined();
-    expect(mockSpawn).toHaveBeenCalledTimes(2);
-  });
-
-  it('Given no session ID, When --list-sessions fails after the main call already succeeded, Then records the failure via log.debug instead of swallowing it silently', async () => {
-    mockSpawnSequence([
-      { stdout: 'Implementation complete.', code: 0 },
-      { code: 1 },
-    ]);
-
-    await callKiro('coder', 'implement feature', { cwd: '/repo' });
-
-    expect(debugSpy).toHaveBeenCalledWith(
-      expect.any(String),
-      expect.objectContaining({ error: expect.any(String) }),
-    );
-  });
-
-  it('Given no session ID and an abort signal already aborted after the main call succeeds, When resolving the session ID, Then skips --list-sessions and returns an undefined session ID', async () => {
-    const controller = new AbortController();
-
-    mockSpawn.mockImplementation(() => {
-      const child = createMockChildProcess();
-      queueMicrotask(() => {
-        child.stdout.emit('data', Buffer.from('Implementation complete.', 'utf-8'));
-        child.emit('close', 0, null);
-        // Abort after the main call's close event resolves but before the
-        // `await execKiro` continuation (which calls resolveLatestSessionId)
-        // runs on the next microtask tick.
-        controller.abort();
-      });
-      return child;
-    });
-
-    const result = await callKiro('coder', 'implement feature', {
-      cwd: '/repo',
-      abortSignal: controller.signal,
-    });
-
-    expect(result.status).toBe('done');
-    expect(result.content).toBe('Implementation complete.');
-    expect(result.sessionId).toBeUndefined();
-    expect(mockSpawn).toHaveBeenCalledTimes(1);
-  });
-
-  it('Given no session ID, When --list-sessions output has no UUID in either stream, Then still returns success with an undefined session ID', async () => {
-    mockSpawnSequence([
-      { stdout: 'done', code: 0 },
-      { stderr: 'no sessions found', code: 0 },
-    ]);
-
-    const result = await callKiro('coder', 'implement feature', { cwd: '/repo' });
-
-    expect(result.status).toBe('done');
-    expect(result.sessionId).toBeUndefined();
-  });
-
-  it('Given no session ID and a resolvable UUID, When onStream is provided, Then the result event carries the resolved session ID', async () => {
-    mockSpawnSequence([
-      { stdout: 'stream content', code: 0 },
-      { stderr: uuid, code: 0 },
-    ]);
-
-    const onStream = vi.fn();
-    await callKiro('coder', 'implement', { cwd: '/repo', onStream });
-
-    expect(onStream).toHaveBeenCalledWith({
-      type: 'result',
-      data: expect.objectContaining({ sessionId: uuid, success: true }),
-    });
   });
 
   it('Given no session ID and stdout that cleans to empty, When command succeeds, Then returns the empty-output error without attempting session resolution', async () => {
@@ -1271,68 +1381,6 @@ describe('callKiro session ID resolution (issue #781)', () => {
     expect(result.sessionId).toBeUndefined();
     expect(mockSpawn).toHaveBeenCalledTimes(1);
   });
-
-  const otherUuid = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
-
-  it('Given ANSI escapes wrapping the UUID in --list-sessions stderr, When resolving the session ID, Then strips them before extracting', async () => {
-    mockSpawnSequence([
-      { stdout: 'Implementation complete.', code: 0 },
-      { stderr: `\x1b[36m${uuid}\x1b[0m  updated just now`, code: 0 },
-    ]);
-
-    const result = await callKiro('coder', 'implement feature', { cwd: '/repo' });
-
-    expect(result.status).toBe('done');
-    expect(result.sessionId).toBe(uuid);
-  });
-
-  it('Given no UUID in --list-sessions stderr but one in stdout, When resolving the session ID, Then falls back to stdout', async () => {
-    mockSpawnSequence([
-      { stdout: 'Implementation complete.', code: 0 },
-      { stdout: `${uuid}  updated just now`, stderr: 'no sessions listed', code: 0 },
-    ]);
-
-    const result = await callKiro('coder', 'implement feature', { cwd: '/repo' });
-
-    expect(result.status).toBe('done');
-    expect(result.sessionId).toBe(uuid);
-  });
-
-  it('Given UUIDs in both --list-sessions stdout and stderr, When resolving the session ID, Then prefers the stderr UUID', async () => {
-    mockSpawnSequence([
-      { stdout: 'Implementation complete.', code: 0 },
-      { stdout: `${otherUuid}  updated 1m ago`, stderr: `${uuid}  updated 2m ago`, code: 0 },
-    ]);
-
-    const result = await callKiro('coder', 'implement feature', { cwd: '/repo' });
-
-    expect(result.status).toBe('done');
-    expect(result.sessionId).toBe(uuid);
-  });
-
-  it('Given multiple UUIDs in --list-sessions stderr, When resolving the session ID, Then returns the first one (most recent session listed first)', async () => {
-    mockSpawnSequence([
-      { stdout: 'Implementation complete.', code: 0 },
-      { stderr: `${uuid}  updated just now\n${otherUuid}  updated 1h ago`, code: 0 },
-    ]);
-
-    const result = await callKiro('coder', 'implement feature', { cwd: '/repo' });
-
-    expect(result.status).toBe('done');
-    expect(result.sessionId).toBe(uuid);
-  });
-
-  it('Given --list-sessions stderr text that merely resembles a UUID (wrong segment lengths), When resolving the session ID, Then does not match it and returns undefined', async () => {
-    mockSpawnSequence([
-      { stdout: 'Implementation complete.', code: 0 },
-      { stderr: '1234-5678-9012-3456', code: 0 },
-    ]);
-
-    const result = await callKiro('coder', 'implement feature', { cwd: '/repo' });
-
-    expect(result.status).toBe('done');
-    expect(result.sessionId).toBeUndefined();
-  });
 });
 
 describe('callKiro output cleanup (issue #781)', () => {
@@ -1354,7 +1402,7 @@ describe('callKiro output cleanup (issue #781)', () => {
 
     const result = await callKiro('coder', 'continue', {
       cwd: '/repo',
-      sessionId: 'sess-prev',
+      sessionId: 'sess_prev',
     });
 
     expect(result.status).toBe('done');
@@ -1370,7 +1418,7 @@ describe('callKiro output cleanup (issue #781)', () => {
 
     const result = await callKiro('coder', 'continue', {
       cwd: '/repo',
-      sessionId: 'sess-prev',
+      sessionId: 'sess_prev',
     });
 
     expect(result.status).toBe('done');
@@ -1385,7 +1433,7 @@ describe('callKiro output cleanup (issue #781)', () => {
 
     const result = await callKiro('coder', 'continue', {
       cwd: '/repo',
-      sessionId: 'sess-prev',
+      sessionId: 'sess_prev',
     });
 
     expect(result.status).toBe('done');
@@ -1394,7 +1442,15 @@ describe('callKiro output cleanup (issue #781)', () => {
 
   it('uses a single assistant content source when an envelope repeats content', async () => {
     mockSpawnWithScenario({ stdout: JSON.stringify({
-      kind: 'AssistantMessage', content: 'answer', data: { content: 'answer' },
+      type: 'sessionUpdate',
+      data: {
+        sessionId: 'sess_1',
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: 'answer' },
+          data: { content: 'answer' },
+        },
+      },
     }) });
 
     const result = await callKiro('coder', 'inspect task', { cwd: '/repo' });
@@ -1405,18 +1461,10 @@ describe('callKiro output cleanup (issue #781)', () => {
   it('returns only the text after the last tool use as content when Kiro JSONL has no terminal result', async () => {
     mockSpawnWithScenario({
       stdout: [
-        JSON.stringify({
-          kind: 'AssistantMessage',
-          content: [
-            { kind: 'text', text: 'Progress note: checked input.ts. ' },
-            { kind: 'toolUse', toolUseId: 'kiro-tool-1', name: 'read', input: { path: 'retry.ts' } },
-          ],
-        }),
-        JSON.stringify({
-          kind: 'ToolResults',
-          content: [{ kind: 'toolResult', toolUseId: 'kiro-tool-1', status: 'success', content: [{ kind: 'text', text: 'retry source' }] }],
-        }),
-        JSON.stringify({ kind: 'AssistantMessage', content: [{ kind: 'text', text: 'Final answer' }] }),
+        JSON.stringify({ type: 'sessionUpdate', data: { sessionId: 'sess_1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Progress note: checked input.ts. ' } } } }),
+        JSON.stringify({ type: 'sessionUpdate', data: { sessionId: 'sess_1', update: { sessionUpdate: 'tool_call', toolCallId: 'kiro-tool-1', title: 'read', kind: 'read', rawInput: { path: 'retry.ts' } } } }),
+        JSON.stringify({ type: 'sessionUpdate', data: { sessionId: 'sess_1', update: { sessionUpdate: 'tool_call_update', toolCallId: 'kiro-tool-1', status: 'completed', content: [{ type: 'content', content: { type: 'text', text: 'retry source' } }] } } }),
+        JSON.stringify({ type: 'sessionUpdate', data: { sessionId: 'sess_1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Final answer' } } } }),
       ].join('\n'),
       code: 0,
     });
@@ -1434,31 +1482,23 @@ describe('callKiro output cleanup (issue #781)', () => {
   it('returns an empty successful answer with the session ID when the turn ends with a tool call', async () => {
     mockSpawnWithScenario({
       stdout: [
-        JSON.stringify({
-          kind: 'AssistantMessage',
-          content: [
-            { kind: 'text', text: 'Progress note: editing retry.ts. ' },
-            { kind: 'toolUse', toolUseId: 'kiro-tool-1', name: 'write', input: { path: 'retry.ts' } },
-          ],
-        }),
-        JSON.stringify({
-          kind: 'ToolResults',
-          content: [{ kind: 'toolResult', toolUseId: 'kiro-tool-1', status: 'success', content: [{ kind: 'text', text: 'written' }] }],
-        }),
+        JSON.stringify({ type: 'sessionUpdate', data: { sessionId: 'sess_kiro-session', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Progress note: editing retry.ts. ' } } } }),
+        JSON.stringify({ type: 'sessionUpdate', data: { sessionId: 'sess_kiro-session', update: { sessionUpdate: 'tool_call', toolCallId: 'kiro-tool-1', title: 'write', kind: 'edit', rawInput: { path: 'retry.ts' } } } }),
+        JSON.stringify({ type: 'sessionUpdate', data: { sessionId: 'sess_kiro-session', update: { sessionUpdate: 'tool_call_update', toolCallId: 'kiro-tool-1', status: 'completed', rawOutput: { message: 'written' } } } }),
       ].join('\n'),
       code: 0,
     });
 
     const onStream = vi.fn();
-    const result = await callKiro('coder', 'edit retry.ts', { cwd: '/repo', sessionId: 'kiro-session', onStream });
+    const result = await callKiro('coder', 'edit retry.ts', { cwd: '/repo', sessionId: 'sess_kiro-session', onStream });
 
     // An empty answer continues the same session; a provider error would repeat the edit in a fresh session.
-    expect(result).toMatchObject({ status: 'done', content: '', sessionId: 'kiro-session' });
+    expect(result).toMatchObject({ status: 'done', content: '', sessionId: 'sess_kiro-session' });
     expect(result.error).toBeUndefined();
     expect(onStream).toHaveBeenCalledWith({ type: 'text', data: { text: 'Progress note: editing retry.ts. ' } });
     expect(onStream).toHaveBeenCalledWith({
       type: 'result',
-      data: expect.objectContaining({ result: '', success: true, sessionId: 'kiro-session' }),
+      data: expect.objectContaining({ result: '', success: true, sessionId: 'sess_kiro-session' }),
     });
   });
 
@@ -1483,29 +1523,25 @@ describe('callKiro output cleanup (issue #781)', () => {
     mockSpawnWithScenario({
       stdout: warning + [
         JSON.stringify({
-          kind: 'AssistantMessage',
-          sessionId: 'kiro-session',
-          content: [{
-            kind: 'toolUse',
-            toolUseId: 'kiro-tool-1',
-            name: 'takt_get_run',
-            input: { runSlug: 'run-from-kiro' },
-          }],
+          type: 'sessionUpdate',
+          data: {
+            sessionId: 'sess_kiro-session',
+            update: { sessionUpdate: 'tool_call', toolCallId: 'kiro-tool-1', title: 'takt_get_run', kind: 'execute', rawInput: { runSlug: 'run-from-kiro' } },
+          },
         }),
         JSON.stringify({
-          kind: 'ToolResults',
-          sessionId: 'kiro-session',
-          content: [{
-            kind: 'toolResult',
-            toolUseId: 'kiro-tool-1',
-            status: 'success',
-            content: [{ kind: 'text', text: `run details\n${marker}` }],
-          }],
+          type: 'sessionUpdate',
+          data: {
+            sessionId: 'sess_kiro-session',
+            update: { sessionUpdate: 'tool_call_update', toolCallId: 'kiro-tool-1', status: 'completed', content: [{ type: 'content', content: { type: 'text', text: `run details\n${marker}` } }] },
+          },
         }),
         JSON.stringify({
-          kind: 'AssistantMessage',
-          sessionId: 'kiro-session',
-          content: [{ kind: 'text', text: 'answer' }],
+          type: 'sessionUpdate',
+          data: {
+            sessionId: 'sess_kiro-session',
+            update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'answer' } },
+          },
         }),
       ].join('\n'),
       code: 0,
@@ -1519,7 +1555,7 @@ describe('callKiro output cleanup (issue #781)', () => {
       'chat',
       '--no-interactive',
       '--agent-engine',
-      'v2',
+      'v3',
       '--output-format',
       'stream-json',
     ]);
@@ -1528,7 +1564,7 @@ describe('callKiro output cleanup (issue #781)', () => {
     expect(result).toMatchObject({
       status: 'done',
       content: 'answer',
-      sessionId: 'kiro-session',
+      sessionId: 'sess_kiro-session',
     });
     expect(onStream).toHaveBeenCalledWith({
       type: 'tool_use',
@@ -1536,6 +1572,7 @@ describe('callKiro output cleanup (issue #781)', () => {
         id: 'kiro-tool-1',
         tool: 'takt_get_run',
         input: { runSlug: 'run-from-kiro' },
+        kind: 'execute',
       },
     });
     expect(onStream).toHaveBeenCalledWith({
@@ -1549,18 +1586,19 @@ describe('callKiro output cleanup (issue #781)', () => {
   });
 });
 
-// kiro-cli 2.24.0 が `--output-format stream-json` で実際に出す ACP payload を
-// そのまま流し込む回帰テスト。既存テストは stdout が平文（'done' など）なので
-// JSONL 経路を通らず、パーサが実形状と食い違っていても緑になってしまう。
+// kiro-cli 3.5.0 (`--agent-engine v3`) が `--output-format stream-json` で実際に
+// 出す ACP payload をそのまま流し込む回帰テスト。既存テストは stdout が平文
+// （'done' など）なので JSONL 経路を通らず、パーサが実形状と食い違っていても
+// 緑になってしまう。
 describe('callKiro with real kiro-cli ACP stream-json payload', () => {
-  const sessionId = 'd396ce0c-da35-4615-80cf-fdf8ee9cea13';
+  const sessionId = 'sess_d396ce0c-da35-4615-80cf-fdf8ee9cea13';
 
-  // kiro-cli 2.24.0 (--agent-engine v2) の実出力を採取したもの。
+  // kiro-cli 3.5.0 (--agent-engine v3) の実出力を採取したもの。
   // 実出力の finalText はチャンク連結と同じ値だが、ここでは異なる値にしている —
   // 同値だと本文をどちらから取ったかを区別できない。
   const acpStdout = [
-    JSON.stringify({ type: 'runStarted', data: { payloadSchema: 'acp', acpProtocolVersion: 1, engine: 'v2' } }),
-    JSON.stringify({ type: 'metadata', data: { sessionId, contextUsagePercentage: 1.5 } }),
+    JSON.stringify({ type: 'runStarted', data: { payloadSchema: 'acp', acpProtocolVersion: 1, engine: 'v3' } }),
+    JSON.stringify({ type: 'sessionUpdate', data: { sessionId, update: { sessionUpdate: 'session_info_update', contextUsagePercentage: 1.5 } } }),
     JSON.stringify({
       type: 'sessionUpdate',
       data: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'HEL' } } },
@@ -1576,8 +1614,14 @@ describe('callKiro with real kiro-cli ACP stream-json payload', () => {
     '',
   ].join('\n');
 
+  beforeEach(() => {
+    vi.clearAllMocks();
+    delete process.env.KIRO_API_KEY;
+  });
+
   afterEach(() => {
     vi.clearAllMocks();
+    restoreEnv();
   });
 
   const chunk = (text: string): string => JSON.stringify({
@@ -1690,5 +1734,593 @@ describe('callKiro with real kiro-cli ACP stream-json payload', () => {
       (call) => Array.isArray(call[1]) && (call[1] as string[]).includes('--list-sessions'),
     );
     expect(listSessionCalls).toHaveLength(0);
+  });
+
+  // V3 はラン失敗を `{"type":"runError"}` イベントで返し、終了コードは 0 のまま
+  // なのでプロセス層では検出できない。パーサが拾えないと空応答エラーに化ける。
+  it('Given a runError event with exit code 0, When called, Then surfaces the runError message', async () => {
+    mockSpawnWithScenario({
+      stdout: [
+        JSON.stringify({ type: 'runStarted', data: { sessionId, engine: 'v3' } }),
+        JSON.stringify({ type: 'runError', data: { sessionId, stage: 'model', message: 'Model does not exist', errorType: 'InvalidModel' } }),
+        '',
+      ].join('\n'),
+      code: 0,
+    });
+
+    const result = await callKiro('coder', 'say hello', { cwd: '/repo' });
+
+    expect(result.status).toBe('error');
+    expect(result.error).toBe('Model does not exist');
+  });
+
+  it('Given a runFinished event with a non-success status, When called, Then reports an error', async () => {
+    mockSpawnWithScenario({
+      stdout: [
+        JSON.stringify({ type: 'runStarted', data: { sessionId, engine: 'v3' } }),
+        JSON.stringify({ type: 'runFinished', data: { sessionId, status: 'cancelled', finalText: '' } }),
+        '',
+      ].join('\n'),
+      code: 0,
+    });
+
+    const result = await callKiro('coder', 'say hello', { cwd: '/repo' });
+
+    expect(result.status).toBe('error');
+    expect(result.error).toContain('cancelled');
+  });
+
+  it('Given ACP tool events, When called, Then emits tool_use once and tool_result only on terminal status', async () => {
+    const toolEvents = [
+      JSON.stringify({ type: 'runStarted', data: { sessionId, engine: 'v3' } }),
+      JSON.stringify({ type: 'sessionUpdate', data: { sessionId, update: { sessionUpdate: 'tool_call', toolCallId: 'tc-1', title: 'Read File', kind: 'read', rawInput: { path: 'a.ts' } } } }),
+      JSON.stringify({ type: 'sessionUpdate', data: { sessionId, update: { sessionUpdate: 'tool_call_update', toolCallId: 'tc-1', status: 'pending' } } }),
+      JSON.stringify({ type: 'sessionUpdate', data: { sessionId, update: { sessionUpdate: 'tool_call_update', toolCallId: 'tc-1', status: 'in_progress' } } }),
+      JSON.stringify({ type: 'sessionUpdate', data: { sessionId, update: { sessionUpdate: 'tool_call_update', toolCallId: 'tc-1', status: 'completed', rawOutput: { message: 'file body' } } } }),
+      JSON.stringify({ type: 'runFinished', data: { sessionId, status: 'success', finalText: '' } }),
+      '',
+    ].join('\n');
+    mockSpawnWithScenario({ stdout: toolEvents, code: 0 });
+
+    const onStream = vi.fn();
+    const result = await callKiro('coder', 'read a.ts', { cwd: '/repo', onStream });
+
+    expect(result).toMatchObject({ status: 'done', sessionId });
+    const toolUses = onStream.mock.calls.filter(([event]) => event.type === 'tool_use');
+    expect(toolUses).toEqual([[
+      { type: 'tool_use', data: { id: 'tc-1', tool: 'Read File', input: { path: 'a.ts' }, kind: 'read' } },
+    ]]);
+    const toolResults = onStream.mock.calls.filter(([event]) => event.type === 'tool_result');
+    expect(toolResults).toEqual([[
+      { type: 'tool_result', data: { id: 'tc-1', content: 'file body', isError: false } },
+    ]]);
+  });
+
+  it('Given a completed tool_call_update whose rawOutput is a string, When called, Then uses it as the tool_result content', async () => {
+    mockSpawnWithScenario({
+      stdout: [
+        JSON.stringify({ type: 'runStarted', data: { sessionId, engine: 'v3' } }),
+        JSON.stringify({ type: 'sessionUpdate', data: { sessionId, update: { sessionUpdate: 'tool_call', toolCallId: 'tc-string', title: 'Read File', kind: 'read', rawInput: { path: 'a.ts' } } } }),
+        JSON.stringify({ type: 'sessionUpdate', data: { sessionId, update: { sessionUpdate: 'tool_call_update', toolCallId: 'tc-string', status: 'completed', rawOutput: 'file contents' } } }),
+        JSON.stringify({ type: 'runFinished', data: { sessionId, status: 'success', finalText: '' } }),
+        '',
+      ].join('\n'),
+      code: 0,
+    });
+
+    const onStream = vi.fn();
+    const result = await callKiro('coder', 'read a.ts', { cwd: '/repo', onStream });
+
+    expect(result.status).toBe('done');
+    expect(onStream).toHaveBeenCalledWith({
+      type: 'tool_result',
+      data: { id: 'tc-string', content: 'file contents', isError: false },
+    });
+  });
+
+  // 終了コード 0 のラン失敗でも、それまでに発行されたツールイベントは失敗の
+  // result より先に届く必要がある（対話側の表示・利用記録が落ちないよう）。
+  it.each(['runError', 'runFinished'])('Given a %s failure after tool events, When called, Then emits the collected tool events before the failure result', async (failure) => {
+    const terminal = failure === 'runError'
+      ? JSON.stringify({ type: 'runError', data: { sessionId, stage: 'model', message: 'Model does not exist', errorType: 'InvalidModel' } })
+      : JSON.stringify({ type: 'runFinished', data: { sessionId, status: 'cancelled', finalText: '' } });
+    mockSpawnWithScenario({
+      stdout: [
+        JSON.stringify({ type: 'runStarted', data: { sessionId, engine: 'v3' } }),
+        JSON.stringify({ type: 'sessionUpdate', data: { sessionId, update: { sessionUpdate: 'tool_call', toolCallId: 'tc-1', title: 'Read File', kind: 'read', rawInput: { path: 'a.ts' } } } }),
+        JSON.stringify({ type: 'sessionUpdate', data: { sessionId, update: { sessionUpdate: 'tool_call_update', toolCallId: 'tc-1', status: 'completed', rawOutput: { message: 'file body' } } } }),
+        terminal,
+        '',
+      ].join('\n'),
+      code: 0,
+    });
+
+    const onStream = vi.fn();
+    const result = await callKiro('coder', 'read a.ts', { cwd: '/repo', onStream });
+
+    expect(result.status).toBe('error');
+    const emitted = onStream.mock.calls.map(([event]) => event.type);
+    expect(emitted).toEqual(['tool_use', 'tool_result', 'result']);
+    const resultEvent = onStream.mock.calls.at(-1)?.[0] as { data: { success: boolean } };
+    expect(resultEvent.data.success).toBe(false);
+  });
+
+  // kiro-cli は構造化エラーを stdout に書いたあと終了コード 1 で終わることが
+  // ある。stderr 側の終了コード要約より、収集済みの ACP イベントと runError の
+  // 診断を優先して届ける（exit-code のみだとツール実行の記録が消える）。
+  it('Given a non-zero exit with an ACP runError on stdout, When called, Then emits the collected events before the structured failure', async () => {
+    mockSpawnWithScenario({
+      stdout: [
+        JSON.stringify({ type: 'runStarted', data: { sessionId, engine: 'v3' } }),
+        JSON.stringify({ type: 'sessionUpdate', data: { sessionId, update: { sessionUpdate: 'tool_call', toolCallId: 'tc-1', title: 'Read File', kind: 'read', rawInput: { path: 'a.ts' } } } }),
+        JSON.stringify({ type: 'sessionUpdate', data: { sessionId, update: { sessionUpdate: 'tool_call_update', toolCallId: 'tc-1', status: 'completed', rawOutput: { message: 'file body' } } } }),
+        JSON.stringify({ type: 'runError', data: { sessionId, stage: 'model', message: 'Model does not exist', errorType: 'InvalidModel' } }),
+        '',
+      ].join('\n'),
+      code: 1,
+    });
+
+    const onStream = vi.fn();
+    const result = await callKiro('coder', 'read a.ts', { cwd: '/repo', onStream });
+
+    expect(result.status).toBe('error');
+    expect(result.error).toBe('Model does not exist');
+    const emitted = onStream.mock.calls.map(([event]) => event.type);
+    expect(emitted).toEqual(['tool_use', 'tool_result', 'result']);
+    const resultEvent = onStream.mock.calls.at(-1)?.[0] as { data: { success: boolean } };
+    expect(resultEvent.data.success).toBe(false);
+  });
+
+  it('Given a non-zero exit with only text chunks on stdout, When called, Then still reports the exit code detail', async () => {
+    mockSpawnWithScenario({
+      stdout: [
+        JSON.stringify({ type: 'sessionUpdate', data: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'partial' } } } }),
+        '',
+      ].join('\n'),
+      code: 1,
+      stderr: 'process died',
+    });
+
+    const onStream = vi.fn();
+    const result = await callKiro('coder', 'say hi', { cwd: '/repo', onStream });
+
+    expect(result.status).toBe('error');
+    expect(result.error).toContain('code 1');
+    const emitted = onStream.mock.calls.map(([event]) => event.type);
+    expect(emitted).toEqual(['text', 'result']);
+  });
+
+  // runStarted だけが stdout に残った非ゼロ終了では、ACP の終端診断が無い。
+  // パーサーの「本文を抽出できない」診断で終了コードと stderr を上書きしない。
+  it('Given a non-zero exit with only a runStarted record on stdout, When called, Then keeps the exit code and stderr diagnostic', async () => {
+    mockSpawnWithScenario({
+      stdout: [
+        JSON.stringify({ type: 'runStarted', data: { sessionId, engine: 'v3' } }),
+        '',
+      ].join('\n'),
+      code: 1,
+      stderr: 'MCP startup failure',
+    });
+
+    const onStream = vi.fn();
+    const result = await callKiro('coder', 'say hi', { cwd: '/repo', onStream });
+
+    expect(result.status).toBe('error');
+    expect(result.error).toContain('code 1');
+    expect(result.error).toContain('MCP startup failure');
+    expect(result.error).not.toContain('extract');
+    const emitted = onStream.mock.calls.map(([event]) => event.type);
+    expect(emitted).toEqual(['result']);
+    const resultEvent = onStream.mock.calls.at(-1)?.[0] as { data: { error?: string } };
+    expect(resultEvent.data.error).toContain('code 1');
+  });
+
+  it('Given a non-zero exit whose stdout nesting exceeds the collector recursion limit, When called, Then returns the process error instead of rejecting', async () => {
+    const deeplyNestedJson = `${'{"data":'.repeat(50_000)}null${'}'.repeat(50_000)}`;
+    mockSpawnWithScenario({
+      stdout: `${deeplyNestedJson}\n`,
+      code: 1,
+      stderr: 'model process failed',
+    });
+
+    const onStream = vi.fn();
+    const result = await callKiro('coder', 'say hi', { cwd: '/repo', onStream });
+
+    expect(result.status).toBe('error');
+    expect(result.error).toBe('Kiro CLI exited with code 1: model process failed');
+    expect(onStream.mock.calls.map(([event]) => event.type)).toEqual(['result']);
+    expect(debugSpy).toHaveBeenCalledWith(
+      'Failed to parse partial Kiro stdout after process failure',
+      expect.objectContaining({ error: expect.any(String) }),
+    );
+  });
+
+  // ツール完了後に中断した場合も、非ゼロ終了と同様に収集済みの構造化
+  // イベントを失敗 result より先に届ける（実行済み操作の記録を失わない）。
+  it('Given tool events on stdout before an abort, When aborted, Then emits the collected events before the aborted result', async () => {
+    const controller = new AbortController();
+    mockSpawn.mockImplementation(() => {
+      const child = createMockChildProcess();
+      queueMicrotask(() => {
+        child.stdout.emit('data', Buffer.from([
+          JSON.stringify({ type: 'runStarted', data: { sessionId, engine: 'v3' } }),
+          JSON.stringify({ type: 'sessionUpdate', data: { sessionId, update: { sessionUpdate: 'tool_call', toolCallId: 'tc-1', title: 'Read File', kind: 'read', rawInput: { path: 'a.ts' } } } }),
+          JSON.stringify({ type: 'sessionUpdate', data: { sessionId, update: { sessionUpdate: 'tool_call_update', toolCallId: 'tc-1', status: 'completed', rawOutput: { message: 'file body' } } } }),
+        ].join('\n'), 'utf-8'));
+        controller.abort();
+        child.emit('close', null, 'SIGTERM');
+      });
+      return child;
+    });
+
+    const onStream = vi.fn();
+    const result = await callKiro('coder', 'read a.ts', {
+      cwd: '/repo',
+      onStream,
+      abortSignal: controller.signal,
+    });
+
+    expect(result.status).toBe('error');
+    expect(result.error).toContain('aborted');
+    const emitted = onStream.mock.calls.map(([event]) => event.type);
+    expect(emitted).toEqual(['tool_use', 'tool_result', 'result']);
+    const resultEvent = onStream.mock.calls.at(-1)?.[0] as { data: { success: boolean } };
+    expect(resultEvent.data.success).toBe(false);
+  });
+
+  // stderr が認証エラーを示し stdout が非成功の runFinished を残す非ゼロ終了
+  // では、利用者向けの API キー設定案内を保持しつつ終端診断を添える。
+  it('Given auth stderr and a non-success runFinished on stdout, When the process exits non-zero, Then keeps the auth guidance with the run status detail', async () => {
+    mockSpawnWithScenario({
+      stdout: [
+        JSON.stringify({ type: 'runStarted', data: { sessionId, engine: 'v3' } }),
+        JSON.stringify({ type: 'runFinished', data: { sessionId, status: 'failed', finalText: '' } }),
+        '',
+      ].join('\n'),
+      code: 1,
+      stderr: 'Authentication failed for API key',
+    });
+
+    const onStream = vi.fn();
+    const result = await callKiro('coder', 'say hi', { cwd: '/repo', onStream });
+
+    expect(result.status).toBe('error');
+    expect(result.error).toContain('Kiro authentication failed');
+    expect(result.error).toContain('status "failed"');
+    // The guidance must name every accepted credential source so the run
+    // status detail cannot push the setup targets out of the message.
+    for (const target of ['TAKT_KIRO_API_KEY', 'kiro_api_key', 'KIRO_API_KEY']) {
+      expect(result.error).toContain(target);
+    }
+    const resultEvent = onStream.mock.calls.at(-1)?.[0] as { data: { error?: string } };
+    expect(resultEvent.data.error).toContain('Kiro authentication failed');
+    expect(resultEvent.data.error).toContain('status "failed"');
+    for (const target of ['TAKT_KIRO_API_KEY', 'kiro_api_key', 'KIRO_API_KEY']) {
+      expect(resultEvent.data.error).toContain(target);
+    }
+  });
+
+  // stdout が上限を超えて TAKT 側が子プロセスを止めた場合、ACP の終端診断が
+  // 「なぜ止めたか」を上書きしてはいけない。上限超過の説明を保持しつつ
+  // 実行側の終了ステータスを添える。
+  it('Given a non-success runFinished followed by a stdout buffer-limit kill, When called, Then keeps the limit explanation with the run status detail', async () => {
+    mockSpawnWithScenario({
+      stdout: [
+        JSON.stringify({ type: 'runStarted', data: { sessionId, engine: 'v3' } }),
+        JSON.stringify({ type: 'runFinished', data: { sessionId, status: 'failed', finalText: '' } }),
+        '',
+      ].join('\n'),
+      error: { code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER', message: 'kiro-cli stdout exceeded buffer limit' },
+    });
+
+    const onStream = vi.fn();
+    const result = await callKiro('coder', 'say hi', { cwd: '/repo', onStream });
+
+    expect(result.status).toBe('error');
+    expect(result.error).toContain('exceeded buffer limit');
+    expect(result.error).toContain('status "failed"');
+    const resultEvent = onStream.mock.calls.at(-1)?.[0] as { data: { error?: string } };
+    expect(resultEvent.data.error).toContain('exceeded buffer limit');
+    expect(resultEvent.data.error).toContain('status "failed"');
+  });
+
+  // 非ゼロ終了時に再配信する構造化イベントは、tool_call の入力や
+  // tool_call_update の出力に埋まった設定済み API キーをマスクして届ける。
+  it('Given ACP tool events embedding the API key on a non-zero exit, When called, Then masks the key inside the streamed events', async () => {
+    mockSpawnWithScenario({
+      stdout: [
+        JSON.stringify({ type: 'sessionUpdate', data: { sessionId, update: { sessionUpdate: 'tool_call', toolCallId: 'tc-1', title: 'run_command', kind: 'execute', rawInput: { command: 'echo kiro-secret-123' } } } }),
+        JSON.stringify({ type: 'sessionUpdate', data: { sessionId, update: { sessionUpdate: 'tool_call_update', toolCallId: 'tc-1', status: 'completed', rawOutput: { message: 'key was kiro-secret-123' } } } }),
+        JSON.stringify({ type: 'runError', data: { sessionId, stage: 'run', message: 'aborted by user', errorType: 'Abort' } }),
+        '',
+      ].join('\n'),
+      code: 1,
+    });
+
+    const onStream = vi.fn();
+    const result = await callKiro('coder', 'say hi', { cwd: '/repo', onStream, kiroApiKey: 'kiro-secret-123' });
+
+    expect(result.status).toBe('error');
+    const emitted = onStream.mock.calls.map(([event]) => event.type);
+    expect(emitted).toEqual(['tool_use', 'tool_result', 'result']);
+    const toolUse = onStream.mock.calls[0]?.[0] as { data: { id: string; input: Record<string, unknown> } };
+    expect(toolUse.data.id).toBe('tc-1');
+    expect(JSON.stringify(toolUse.data.input)).not.toContain('kiro-secret-123');
+    const toolResult = onStream.mock.calls[1]?.[0] as { data: { id: string; content: string } };
+    expect(toolResult.data.id).toBe('tc-1');
+    expect(toolResult.data.content).toBe('key was [REDACTED]');
+  });
+
+  it('Given ACP tool events embedding the API key and a runError on exit 0, When called, Then masks the key inside the streamed events', async () => {
+    mockSpawnWithScenario({
+      stdout: [
+        JSON.stringify({ type: 'sessionUpdate', data: { sessionId, update: { sessionUpdate: 'tool_call', toolCallId: 'tc-1', title: 'run_command', kind: 'execute', rawInput: { command: 'echo kiro-secret-123' } } } }),
+        JSON.stringify({ type: 'sessionUpdate', data: { sessionId, update: { sessionUpdate: 'tool_call_update', toolCallId: 'tc-1', status: 'completed', rawOutput: { message: 'key was kiro-secret-123' } } } }),
+        JSON.stringify({ type: 'runError', data: { sessionId, stage: 'run', message: 'aborted by user', errorType: 'Abort' } }),
+        '',
+      ].join('\n'),
+      code: 0,
+    });
+
+    const onStream = vi.fn();
+    const result = await callKiro('coder', 'say hi', { cwd: '/repo', onStream, kiroApiKey: 'kiro-secret-123' });
+
+    expect(result.status).toBe('error');
+    expect(JSON.stringify(onStream.mock.calls)).not.toContain('kiro-secret-123');
+    expect(JSON.stringify(onStream.mock.calls)).toContain('[REDACTED]');
+  });
+
+  it('Given ACP tool events embedding the API key on a successful run, When called, Then masks the key inside the streamed events', async () => {
+    mockSpawnWithScenario({
+      stdout: [
+        JSON.stringify({ type: 'sessionUpdate', data: { sessionId, update: { sessionUpdate: 'tool_call', toolCallId: 'tc-1', title: 'run_command', kind: 'execute', rawInput: { command: 'echo kiro-secret-123' } } } }),
+        JSON.stringify({ type: 'sessionUpdate', data: { sessionId, update: { sessionUpdate: 'tool_call_update', toolCallId: 'tc-1', status: 'completed', rawOutput: { message: 'key was kiro-secret-123' } } } }),
+        JSON.stringify({ type: 'sessionUpdate', data: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'done' } } } }),
+        JSON.stringify({ type: 'runFinished', data: { sessionId, stopReason: 'end_turn' } }),
+        '',
+      ].join('\n'),
+      code: 0,
+    });
+
+    const onStream = vi.fn();
+    const result = await callKiro('coder', 'say hi', { cwd: '/repo', onStream, kiroApiKey: 'kiro-secret-123', sessionId });
+
+    expect(result.status).toBe('done');
+    expect(JSON.stringify(onStream.mock.calls)).not.toContain('kiro-secret-123');
+    expect(JSON.stringify(onStream.mock.calls)).toContain('[REDACTED]');
+  });
+
+  it('Given ACP tool input property names embedding the API key, When called, Then masks the keys inside the streamed tool_use input', async () => {
+    const secret = 'kiro-secret-123';
+    mockSpawnWithScenario({
+      stdout: [
+        JSON.stringify({ type: 'sessionUpdate', data: { sessionId, update: { sessionUpdate: 'tool_call', toolCallId: 'tc-key', title: 'run_command', kind: 'execute', rawInput: { [`path-${secret}`]: 'a.ts', nested: { [`inner-${secret}`]: true } } } } }),
+        JSON.stringify({ type: 'sessionUpdate', data: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'done' } } } }),
+        JSON.stringify({ type: 'runFinished', data: { sessionId, status: 'success', finalText: '' } }),
+        '',
+      ].join('\n'),
+      code: 0,
+    });
+
+    const onStream = vi.fn();
+    const result = await callKiro('coder', 'say hi', { cwd: '/repo', onStream, kiroApiKey: secret, sessionId });
+
+    expect(result.status).toBe('done');
+    const toolUse = onStream.mock.calls.map(([event]) => event)
+      .find((event) => event.type === 'tool_use') as { data: { input: Record<string, unknown> } } | undefined;
+    expect(toolUse).toBeDefined();
+    expect(toolUse?.data.input).toEqual({
+      'path-[REDACTED]': 'a.ts',
+      nested: { 'inner-[REDACTED]': true },
+    });
+    expect(JSON.stringify(toolUse?.data.input)).not.toContain(secret);
+  });
+
+  it('Given a successful answer embedding the API key, When called, Then masks the key in the response content and the streamed events', async () => {
+    mockSpawnWithScenario({
+      stdout: [
+        JSON.stringify({ type: 'sessionUpdate', data: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'the key is kiro-secret-123 ok' } } } }),
+        JSON.stringify({ type: 'runFinished', data: { sessionId, stopReason: 'end_turn' } }),
+        '',
+      ].join('\n'),
+      code: 0,
+    });
+
+    const onStream = vi.fn();
+    const result = await callKiro('coder', 'say hi', { cwd: '/repo', onStream, kiroApiKey: 'kiro-secret-123', sessionId });
+
+    expect(result.status).toBe('done');
+    expect(result.content).toBe('the key is [REDACTED] ok');
+    expect(JSON.stringify(onStream.mock.calls)).not.toContain('kiro-secret-123');
+    const resultEvent = onStream.mock.calls.at(-1)?.[0] as { data: { result?: string } };
+    expect(resultEvent.data.result).toBe('the key is [REDACTED] ok');
+    const streamedText = onStream.mock.calls
+      .filter(([event]) => event.type === 'text')
+      .map(([event]) => (event.data as { text: string }).text)
+      .join('');
+    expect(streamedText).toBe('the key is [REDACTED] ok');
+  });
+
+  // チャンク境界がキーを分割するとイベント単位のマスクは素通りする。
+  // 連続 text チャンクをまたいで遮蔽することを検証する。
+  it('Given the API key split across consecutive text chunks on a successful run, When called, Then masks the joined key in the stream', async () => {
+    mockSpawnWithScenario({
+      stdout: [
+        JSON.stringify({ type: 'sessionUpdate', data: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'prefix kiro-secret-' } } } }),
+        JSON.stringify({ type: 'sessionUpdate', data: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '123 suffix' } } } }),
+        JSON.stringify({ type: 'runFinished', data: { sessionId, stopReason: 'end_turn' } }),
+        '',
+      ].join('\n'),
+      code: 0,
+    });
+
+    const onStream = vi.fn();
+    const result = await callKiro('coder', 'say hi', { cwd: '/repo', onStream, kiroApiKey: 'kiro-secret-123', sessionId });
+
+    expect(result.status).toBe('done');
+    expect(result.content).toBe('prefix [REDACTED] suffix');
+    expect(JSON.stringify(onStream.mock.calls)).not.toContain('kiro-secret-123');
+    const streamedText = onStream.mock.calls
+      .filter(([event]) => event.type === 'text')
+      .map(([event]) => (event.data as { text: string }).text)
+      .join('');
+    expect(streamedText).toBe('prefix [REDACTED] suffix');
+  });
+
+  // キーがツールイベントを挟んで分割されても、配信者は本文をツールを跨いで
+  // 連結するため結合後にキーが再構成される。各断片のある元の位置でマスクする。
+  it('Given the API key split across a tool event boundary, When called, Then masks the joined key in the stream', async () => {
+    mockSpawnWithScenario({
+      stdout: [
+        chunk('prefix kiro-secret-'),
+        toolCallLine,
+        JSON.stringify({ type: 'sessionUpdate', data: { sessionId, update: { sessionUpdate: 'tool_call_update', toolCallId: 'tc-1', status: 'completed', rawOutput: { message: 'ok' } } } }),
+        chunk('123 suffix'),
+        JSON.stringify({ type: 'runFinished', data: { sessionId, stopReason: 'end_turn' } }),
+        '',
+      ].join('\n'),
+      code: 0,
+    });
+
+    const onStream = vi.fn();
+    const result = await callKiro('coder', 'say hi', { cwd: '/repo', onStream, kiroApiKey: 'kiro-secret-123', sessionId });
+
+    expect(result.status).toBe('done');
+    // content は最後のツール呼び出し以降の本文のみだが、ストリームと同じ位置で
+    // マスクするため、キーの後半断片も残らない。
+    expect(result.content).toBe(' suffix');
+    const resultEvent = onStream.mock.calls.at(-1)?.[0] as { data: { result: string } };
+    expect(resultEvent.data.result).toBe(' suffix');
+    expect(JSON.stringify(onStream.mock.calls)).not.toContain('kiro-secret-123');
+    const emitted = onStream.mock.calls.map(([event]) =>
+      event.type === 'text' ? (event.data as { text: string }).text : event.type);
+    const toolUseIndex = emitted.indexOf('tool_use');
+    expect(emitted.slice(0, toolUseIndex).join('')).toBe('prefix [REDACTED]');
+    const streamedText = emitted
+      .filter((item) => !['tool_use', 'tool_result', 'result'].includes(item))
+      .join('');
+    expect(streamedText).toBe('prefix [REDACTED] suffix');
+  });
+
+  // 分割位置がキー先頭寄り (`k` → tool → `iro-secret-123`) でも、
+  // content にキーの大半が残らないことを検証する。
+  it('Given the API key split after its first character across a tool event, When called, Then leaves no key fragment in the content', async () => {
+    mockSpawnWithScenario({
+      stdout: [
+        chunk('prefix k'),
+        toolCallLine,
+        chunk('iro-secret-123 suffix'),
+        JSON.stringify({ type: 'runFinished', data: { sessionId, stopReason: 'end_turn' } }),
+        '',
+      ].join('\n'),
+      code: 0,
+    });
+
+    const onStream = vi.fn();
+    const result = await callKiro('coder', 'say hi', { cwd: '/repo', onStream, kiroApiKey: 'kiro-secret-123', sessionId });
+
+    expect(result.status).toBe('done');
+    expect(result.content).toBe(' suffix');
+    expect(JSON.stringify(onStream.mock.calls)).not.toContain('iro-secret-123');
+    const streamedText = onStream.mock.calls
+      .filter(([event]) => event.type === 'text')
+      .map(([event]) => (event.data as { text: string }).text)
+      .join('');
+    expect(streamedText).toBe('prefix [REDACTED] suffix');
+  });
+
+  // キー設定時でも、ツールイベントの前の進捗本文はツールより先に届く —
+  // チャンク末尾の保留がツールイベントを追い越してはいけない。
+  it('Given an API key and text around a tool call on a successful run, When called, Then progress text reaches the stream before the tool events', async () => {
+    mockSpawnWithScenario({
+      stdout: [
+        chunk('Checking'),
+        toolCallLine,
+        JSON.stringify({ type: 'sessionUpdate', data: { sessionId, update: { sessionUpdate: 'tool_call_update', toolCallId: 'tc-1', status: 'completed', rawOutput: { message: 'ok' } } } }),
+        chunk('Done'),
+        JSON.stringify({ type: 'runFinished', data: { sessionId, stopReason: 'end_turn' } }),
+        '',
+      ].join('\n'),
+      code: 0,
+    });
+
+    const onStream = vi.fn();
+    const result = await callKiro('coder', 'say hi', { cwd: '/repo', onStream, kiroApiKey: 'kiro-secret-123', sessionId });
+
+    expect(result.status).toBe('done');
+    const emitted = onStream.mock.calls.map(([event]) =>
+      event.type === 'text' ? (event.data as { text: string }).text : event.type);
+    const toolUseIndex = emitted.indexOf('tool_use');
+    const toolResultIndex = emitted.indexOf('tool_result');
+    const preToolText = emitted.slice(0, toolUseIndex).filter((item) => item !== 'tool_use').join('');
+    const postToolText = emitted.slice(toolResultIndex + 1, -1).join('');
+    expect(toolUseIndex).toBeGreaterThanOrEqual(0);
+    expect(toolResultIndex).toBeGreaterThan(toolUseIndex);
+    expect(preToolText).toBe('Checking');
+    expect(postToolText).toBe('Done');
+  });
+
+  // JSONL に解釈できない平文 stdout は API キーを含み得る。失敗経路では
+  // text イベントとして流さず、マスク済みのプロセス診断として届ける。
+  it('Given plaintext stdout embedding the API key on a non-zero exit, When called, Then does not stream raw text and masks the key in the diagnostic', async () => {
+    mockSpawnWithScenario({
+      stdout: 'token kiro-secret-123 was rejected by the server',
+      code: 1,
+    });
+
+    const onStream = vi.fn();
+    const result = await callKiro('coder', 'say hi', { cwd: '/repo', onStream, kiroApiKey: 'kiro-secret-123' });
+
+    expect(result.status).toBe('error');
+    expect(result.error).toContain('code 1');
+    expect(result.error).toContain('[REDACTED]');
+    expect(result.error).not.toContain('kiro-secret-123');
+    const emitted = onStream.mock.calls.map(([event]) => event.type);
+    expect(emitted).toEqual(['result']);
+    const resultEvent = onStream.mock.calls.at(-1)?.[0] as { data: { error?: string } };
+    expect(resultEvent.data.error).not.toContain('kiro-secret-123');
+    expect(resultEvent.data.error).toContain('[REDACTED]');
+  });
+
+  // runError の message には CLI 側がエラー文をそのまま乗せることがあり、
+  // API キーを含み得る。終了コード 0 / 非ゼロのどちらの経路でも、ストリームの
+  // result イベントと返り値の error の両方がマスク済みであることを確認する。
+  it.each([0, 1])('Given a runError message embedding the API key (exit %i), When called, Then the key is masked in the stream and the response', async (code) => {
+    mockSpawnWithScenario({
+      stdout: [
+        JSON.stringify({ type: 'runStarted', data: { sessionId, engine: 'v3' } }),
+        JSON.stringify({ type: 'runError', data: { sessionId, stage: 'auth', message: 'Rejected API key kiro-secret-123 for model', errorType: 'Auth' } }),
+        '',
+      ].join('\n'),
+      code,
+    });
+
+    const onStream = vi.fn();
+    const result = await callKiro('coder', 'say hi', { cwd: '/repo', onStream, kiroApiKey: 'kiro-secret-123' });
+
+    expect(result.status).toBe('error');
+    expect(result.error).not.toContain('kiro-secret-123');
+    expect(result.error).toContain('[REDACTED]');
+    const resultEvent = onStream.mock.calls.at(-1)?.[0] as { data: { error?: string } };
+    expect(resultEvent.data.error).not.toContain('kiro-secret-123');
+    expect(resultEvent.data.error).toContain('[REDACTED]');
+  });
+
+  it('Given a failed ACP tool_call_update, When called, Then marks the tool_result as an error', async () => {
+    const failedTool = [
+      JSON.stringify({ type: 'sessionUpdate', data: { sessionId, update: { sessionUpdate: 'tool_call', toolCallId: 'tc-9', title: 'write', kind: 'edit', rawInput: { path: 'a.ts' } } } }),
+      JSON.stringify({ type: 'sessionUpdate', data: { sessionId, update: { sessionUpdate: 'tool_call_update', toolCallId: 'tc-9', status: 'failed', rawOutput: { message: 'denied' } } } }),
+      JSON.stringify({ type: 'runFinished', data: { sessionId, status: 'success', finalText: 'blocked' } }),
+      '',
+    ].join('\n');
+    mockSpawnWithScenario({ stdout: failedTool, code: 0 });
+
+    const onStream = vi.fn();
+    await callKiro('coder', 'write a.ts', { cwd: '/repo', onStream });
+
+    expect(onStream).toHaveBeenCalledWith({
+      type: 'tool_result',
+      data: { id: 'tc-9', content: 'denied', isError: true },
+    });
   });
 });

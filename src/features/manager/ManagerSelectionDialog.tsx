@@ -10,7 +10,7 @@ export function ManagerSelectionDialog({ selection, lang }: {
   const end = selection.start + MANAGER_SELECTION_PAGE_SIZE;
   const rows = selection.kind === 'answer'
     ? selection.candidates.slice(selection.start, end).map((pending) => ({
-      key: JSON.stringify([pending.goalId, pending.question.id]), text: formatPendingQuestion(pending, lang),
+      key: JSON.stringify([pending.goalId === null ? pending.owner : pending.repositoryDirectory, pending.goalId, pending.question.id]), text: formatPendingQuestion(pending, lang),
     }))
     : selection.kind === 'action' ? selection.candidates.slice(selection.start, end).map((action) => ({
       key: action, text: getLabel(`manager.goalActions.${action}`, lang),

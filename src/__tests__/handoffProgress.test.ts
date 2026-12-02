@@ -24,7 +24,7 @@ describe('handoff progress', () => {
   it.each(['selectTask', 'selectStart'] as const)('shows %s without a stream observer', async (stage) => {
     await withHandoffProgress(true, stage, 'ja', async (onStream) => {
       expect(onStream).toBeUndefined();
-      expect(statusLine.start).toHaveBeenCalledWith(`ja:tui.ui.${stage}`, { dim: true, intervalMs: 120, truncate: true, renderImmediately: true });
+      expect(statusLine.start).toHaveBeenCalledWith(`ja:tui.ui.${stage}`, { dim: true, intervalMs: 120, renderImmediately: true });
       expect(statusLine.stop).not.toHaveBeenCalled();
     });
     expect(statusLine.update).not.toHaveBeenCalled();

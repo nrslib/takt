@@ -25,6 +25,11 @@ function expectInputHint(context: ReturnType<typeof mount>): void {
   const footer = rows.slice(promptEnd + 1).join('').replace(/\s+/gu, '');
   expect(footer).toContain(getLabel('manager.inputHint', 'en').replace(/\s+/gu, ''));
 }
+function expectAnswerHint(context: ReturnType<typeof mount>, screen: 'list' | 'details'): void {
+  const hint = screen === 'list' ? 'manager.selectionHint' : 'manager.answerChoiceHint';
+  expect(context.app.lastFrame()).toContain(getLabel(hint, 'en'));
+  if (screen === 'details') expect(context.app.lastFrame()).toContain(getLabel('manager.answerDiscuss', 'en'));
+}
 async function chooseGoal(context: ReturnType<typeof mount>, action: 'pause' | 'resume' | 'abort') {
   await waitFor(() => expectInputHint(context));
   context.app.stdin.write(GOAL_MENU);
@@ -49,13 +54,13 @@ async function openAnswer(context: ReturnType<typeof mount>) {
   context.app.stdin.write(QUESTION_MENU);
   await waitFor(() => {
     expect(context.app.lastFrame()).toContain(getLabel('manager.selectionTitles.answer', 'en'));
-    expectInputHint(context);
+    expectAnswerHint(context, 'list');
   });
   context.app.stdin.write(ENTER);
   await waitFor(() => {
     expect(context.app.lastFrame()).toContain('Free text');
     expect(promptFrame(context)).toContain('Enter your answer');
-    expectInputHint(context);
+    expectAnswerHint(context, 'details');
   });
 }
 
@@ -65,7 +70,8 @@ it.each(['answer', 'goal'] as const)('keeps key guidance in the %s list and afte
   context.app.stdin.write(kind === 'answer' ? QUESTION_MENU : GOAL_MENU);
   await waitFor(() => {
     expect(context.app.lastFrame()).toContain(getLabel('manager.selectionTitles.' + kind, 'en'));
-    expectInputHint(context);
+    if (kind === 'answer') expectAnswerHint(context, 'list');
+    else expectInputHint(context);
   });
   context.app.stdin.write(ESC);
   await waitFor(() => {
@@ -204,7 +210,8 @@ it('sends /make-goal as a free-text inquiry answer without requesting a goal pro
   context.app.stdin.write('/make-goal');
   await waitFor(() => {
     expect(promptFrame(context)).toContain('/make-goal');
-    expectInputHint(context);
+    expect(context.app.lastFrame()).toContain(getLabel('manager.answerTextHint', 'en'));
+    expect(context.app.lastFrame()).toContain(getLabel('manager.answerDiscussShortcut', 'en'));
   });
   context.app.stdin.write(ENTER);
   await waitFor(() => expect(context.client.commands()).toEqual([{

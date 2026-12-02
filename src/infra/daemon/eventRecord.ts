@@ -1,3 +1,4 @@
+import { ManagerResultEventSchema } from '../../core/daemon/managerResult.js';
 import { WaitCommandCompletedSchema } from '../../core/daemon/waitCommand.js';
 import { EpicEventSchema, PatrolEventSchema } from '../../core/daemon/epicEvent.js';
 import { z } from 'zod/v4';
@@ -35,12 +36,13 @@ const inquiryAnswer = z.object({ questionId: id, question: z.string().optional()
 const event = z.discriminatedUnion('kind', [
   EpicEventSchema,
   WaitCommandCompletedSchema,
+  ManagerResultEventSchema,
   z.object({ kind: z.literal('inquiry_answered'), ...repositoryGoal, goalId: id, questionId: id, answer: GoalAnswerSchema }).strict(),
   z.object({ kind: z.literal('human_command'), command: ConversationCommandSchema.refine((command) => command.kind !== 'abort_turn' && command.kind !== 'answer_question'),
     speaker: ConversationActorSchema, agentOverrides: ConversationAgentOverridesSchema.optional() }).strict(),
   z.object({ kind: z.literal('inquiry_answer'), command: ConversationCommandSchema.refine((command) => command.kind === 'answer_question') }).strict(),
   z.object({ kind: z.enum(['task_completed', 'task_failed']), task, result: GoalTaskResultSchema }).strict(),
-  z.object({ kind: z.literal('director_message'), directorConversationId: id, text: z.string(), origin: DirectorMessageOriginSchema.optional(), inquiryAnswer: inquiryAnswer.optional() }).strict(),
+  z.object({ kind: z.literal('director_message'), directorConversationId: id, text: z.string(), origin: DirectorMessageOriginSchema.optional(), humanInstructionAt: z.iso.datetime().optional(), repositoryDirectory: z.string().optional(), inquiryAnswer: inquiryAnswer.optional() }).strict(),
   z.object({ kind: z.literal('goal_pr_failed'), ...repositoryGoal, expectedSha: z.string(), reason: z.string() }).strict(),
   z.object({ kind: z.literal('goal_registered'), repositoryDirectory: z.string(), goalId: id }).strict(),
   z.object({ kind: z.literal('goal_resumed'), repositoryDirectory: z.string(), goalId: id, origin: GoalExecutionOriginSchema.optional() }).strict(),

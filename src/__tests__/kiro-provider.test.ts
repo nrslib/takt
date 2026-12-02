@@ -74,7 +74,7 @@ describe('KiroProvider', () => {
     await agent.call('implement', {
       cwd: '/tmp/work',
       model: 'claude-3-opus',
-      sessionId: 'sess-1',
+      sessionId: 'sess_1',
       permissionMode: 'full',
       onActivity,
     });
@@ -85,7 +85,7 @@ describe('KiroProvider', () => {
       expect.objectContaining({
         cwd: '/tmp/work',
         model: 'claude-3-opus',
-        sessionId: 'sess-1',
+        sessionId: 'sess_1',
         permissionMode: 'full',
         onActivity,
         kiroApiKey: 'resolved-key',
@@ -178,6 +178,28 @@ describe('KiroProvider', () => {
       'implement',
       expect.objectContaining({
         effort: 'medium',
+      }),
+    );
+  });
+
+  it('Given providerOptions.kiro.mode, When agent is called, Then passes the mode to callKiro', async () => {
+    mockCallKiro.mockResolvedValue(doneResponse('planner'));
+
+    const provider = new KiroProvider();
+    const agent = provider.setup({ name: 'planner' });
+
+    await agent.call('plan the feature', {
+      cwd: '/tmp/work',
+      providerOptions: {
+        kiro: { mode: 'spec' },
+      },
+    });
+
+    expect(mockCallKiro).toHaveBeenCalledWith(
+      'planner',
+      'plan the feature',
+      expect.objectContaining({
+        mode: 'spec',
       }),
     );
   });

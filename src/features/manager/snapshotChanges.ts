@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { SnapshotItem, SnapshotRead, SnapshotValue } from './conversationPort.js';
+import { conversationId } from '../../infra/conversations/identity.js';
 import { compareInquiries } from '../../infra/goals/inquiry-order.js';
 
 export type SnapshotDisplayItem = Exclude<SnapshotValue, { kind: 'state' }>;
@@ -8,7 +9,7 @@ export function orderSnapshotItems(items: ReadonlyMap<string, SnapshotDisplayIte
   const assignment = items.get('assignment');
   const repositories = new Map(assignment?.kind === 'assignment'
     ? assignment.assignment.repositoryDirectories.map((directory, index) => [directory, index]) : []);
-  const groups = { assignment: 0, goal: 1, epic: 2, inquiry: 3, display_event: 4, user_message: 5, tool_history: 5, turn_result: 5 };
+  const groups = { assignment: 0, director_manager: 1, director_goal: 1, goal: 1, epic: 2, inquiry: 3, display_event: 4, user_message: 5, tool_history: 5, turn_result: 5 };
   const ordered = [...items.values()].sort((left, right) => {
     if (left.kind === 'epic' && right.kind === 'epic') return left.epic.workspaceId.localeCompare(right.epic.workspaceId) || left.epic.id.localeCompare(right.epic.id);
     if (left.kind === 'goal' && right.kind === 'goal') {
@@ -67,6 +68,10 @@ function turnOperationId(item: SnapshotDisplayItem): string | undefined {
   return item.kind === 'tool_history' ? item.history.operationId : item.kind === 'user_message' ? item.operationId : undefined;
 }
 
+export function directorManagerItemKey(managerId: string): string {
+  return JSON.stringify(['director_manager', managerId]);
+}
+
 export function snapshotItemKey(item: SnapshotValue): string {
   switch (item.kind) {
     case 'state': return 'state';
@@ -75,6 +80,8 @@ export function snapshotItemKey(item: SnapshotValue): string {
     case 'tool_history': return JSON.stringify(['tool_history', item.history.operationId, item.history.generation]);
     case 'user_message': return JSON.stringify(['user_message', item.operationId]);
     case 'turn_result': return JSON.stringify(['turn_result', item.operationId]);
+    case 'director_manager': return directorManagerItemKey(conversationId(item.manager));
+    case 'director_goal': return JSON.stringify(['director_goal', item.goal.repositoryDirectory, item.goal.id]);
     case 'goal': return JSON.stringify(['goal', item.goal.repositoryDirectory, item.goal.id]);
     case 'inquiry': {
       const { target, question } = item.inquiry;

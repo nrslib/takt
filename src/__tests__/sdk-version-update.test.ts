@@ -2,10 +2,12 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
+type PackageOverrides = Record<string, string | Record<string, string>>;
+
 type PackageManifest = {
   dependencies: Record<string, string>;
   devDependencies: Record<string, string>;
-  overrides: Record<string, string>;
+  overrides: PackageOverrides;
 };
 
 type PackageLock = {
@@ -17,7 +19,7 @@ type PackageLock = {
   }>;
 };
 
-const PI_SDK_VERSION = '1.5.2';
+const PI_SDK_VERSION = '1.7.0';
 const PI_SDK_PACKAGES = [
   '@earendil-works/pi-ai',
   '@earendil-works/pi-coding-agent',
@@ -34,7 +36,7 @@ const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as
 const lockfile = JSON.parse(readFileSync(join(root, 'package-lock.json'), 'utf8')) as PackageLock;
 const managedManifest = JSON.parse(
   readFileSync(join(root, 'managed/pi/package.json'), 'utf8'),
-) as Pick<PackageManifest, 'dependencies'>;
+) as Pick<PackageManifest, 'dependencies' | 'overrides'>;
 const managedLockfile = JSON.parse(
   readFileSync(join(root, 'managed/pi/package-lock.json'), 'utf8'),
 ) as PackageLock;
@@ -46,7 +48,7 @@ const managedDeepSeekLockfile = JSON.parse(
 ) as PackageLock;
 
 describe('pi SDK dependency versions', () => {
-  it.each(PI_SDK_PACKAGES)('declares and locks %s at 1.5.2 for development only', (packageName) => {
+  it.each(PI_SDK_PACKAGES)('declares and locks %s at 1.7.0 for development only', (packageName) => {
     expect(manifest.dependencies[packageName]).toBeUndefined();
     expect(manifest.devDependencies[packageName]).toBe(PI_SDK_VERSION);
     expect(lockfile.packages['']?.devDependencies?.[packageName]).toBe(PI_SDK_VERSION);
@@ -54,17 +56,17 @@ describe('pi SDK dependency versions', () => {
     expect(lockfile.packages[`node_modules/${packageName}`]?.dev).toBe(true);
   });
 
-  it.each(PI_SDK_PACKAGES)('ships %s at 1.5.2 in the managed Pi manifest and lock', (packageName) => {
+  it.each(PI_SDK_PACKAGES)('ships %s at 1.7.0 in the managed Pi manifest and lock', (packageName) => {
     expect(managedManifest.dependencies[packageName]).toBe(PI_SDK_VERSION);
     expect(managedLockfile.packages['']?.dependencies?.[packageName]).toBe(PI_SDK_VERSION);
     expect(managedLockfile.packages[`node_modules/${packageName}`]?.version).toBe(PI_SDK_VERSION);
   });
 
-  it.each(PI_SDK_OVERRIDES)('overrides %s at 1.5.2', (packageName) => {
+  it.each(PI_SDK_OVERRIDES)('overrides %s at 1.7.0', (packageName) => {
     expect(manifest.overrides[packageName]).toBe(PI_SDK_VERSION);
   });
 
-  it.each([...PI_SDK_PACKAGES, ...PI_SDK_OVERRIDES])('locks all installed instances of %s at 1.5.2', (packageName) => {
+  it.each([...PI_SDK_PACKAGES, ...PI_SDK_OVERRIDES])('locks all installed instances of %s at 1.7.0', (packageName) => {
     for (const lock of [lockfile, managedLockfile]) {
       const entries = Object.entries(lock.packages).filter(([path]) => path.endsWith(`node_modules/${packageName}`));
       expect(entries.length).toBeGreaterThan(0);
@@ -72,7 +74,7 @@ describe('pi SDK dependency versions', () => {
     }
   });
 
-  it('resolves the existing managed DSH Pi AI range to 1.5.2', () => {
+  it('resolves the existing managed DSH Pi AI range to 1.7.0', () => {
     expect(managedDeepSeekManifest.overrides['@earendil-works/pi-ai']).toBe(PI_SDK_VERSION);
     expect(
       managedDeepSeekLockfile.packages['node_modules/@deepseek-ai/dsh-llm-pi-ai']
@@ -87,11 +89,29 @@ describe('pi SDK dependency versions', () => {
     ['root', lockfile],
     ['managed Pi', managedLockfile],
     ['managed DSH', managedDeepSeekLockfile],
-  ] as const)('locks every %s Pi SDK instance at 1.5.2', (_name, lock) => {
+  ] as const)('locks every %s Pi SDK instance at 1.7.0', (_name, lock) => {
     const entries = Object.entries(lock.packages).filter(([path]) =>
       /(?:^|\/)node_modules\/@earendil-works\/pi-[^/]+$/.test(path),
     );
     expect(entries.some(([path]) => path.endsWith('node_modules/@earendil-works/pi-ai'))).toBe(true);
     for (const [, entry] of entries) expect(entry.version).toBe(PI_SDK_VERSION);
   });
+
+  it.each([
+    ['root', lockfile, manifest.overrides],
+    ['managed Pi', managedLockfile, managedManifest.overrides],
+  ] as const)(
+    'resolves the undici required by the %s pi-coding-agent without an older override',
+    (_name, lock, overrides) => {
+      const piCodingAgentName = '@earendil-works/pi-coding-agent';
+      const piCodingAgentPath = `node_modules/${piCodingAgentName}`;
+      const required = lock.packages[piCodingAgentPath]?.dependencies?.undici;
+      expect(required).toBeDefined();
+      const nested = lock.packages[`${piCodingAgentPath}/node_modules/undici`]?.version;
+      const hoisted = lock.packages['node_modules/undici']?.version;
+      expect(nested ?? hoisted).toBe(required);
+      const override = overrides[piCodingAgentName];
+      expect(typeof override === 'object' ? override.undici : override).toBe(required);
+    },
+  );
 });

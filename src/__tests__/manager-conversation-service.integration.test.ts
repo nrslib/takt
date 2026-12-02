@@ -50,7 +50,11 @@ let id: string;
 beforeEach(async () => {
   execute.mockClear();
   resolveRuntime.mockReset();
-  resolveRuntime.mockResolvedValue({ provider: 'mock', model: null, language: 'en', contextKey: 'test', executor: { execute } });
+  const reviewManagerResult = async () => ({ message: 'Result reviewed', summary: null, sessionId: 'director-session', assignment: undefined });
+  resolveRuntime.mockImplementation(async (assignment: import('../infra/conversations/schema.js').ConversationAssignment) => ({
+    provider: 'mock', model: null, language: 'en', contextKey: 'test',
+    executor: { execute: assignment.kind === 'daemon' ? reviewManagerResult : execute },
+  }));
   const directory = getGlobalConfigDir(); repository = join(directory, 'repository');
   await mkdir(join(repository, '.takt'), { recursive: true });
   await writeFile(join(repository, '.takt', 'config.yaml'), 'provider: mock\nlanguage: en\nmanager:\n  auto_run: false\n');

@@ -366,3 +366,26 @@ it('does not create a PR if the goal pauses or its tip changes while push is run
   expect(doubles.find).not.toHaveBeenCalled();
   expect(doubles.create).not.toHaveBeenCalled();
 });
+
+
+it('classifies a PR body update by stderr and keeps its fingerprint stable across different bodies', async () => {
+  doubles.find.mockReturnValue(pr);
+  doubles.command.mockImplementation(async (args: string[]) => {
+    if (args[1] === 'view') return JSON.stringify({ body: expectedBody('en') });
+    throw Object.assign(new Error('Command failed: gh pr edit ' + pr.url + ' --body ' + args[4]), {
+      stderr: 'gh: Resource not accessible by integration (HTTP 403)',
+    });
+  });
+  const results = [];
+  for (const summary of ['repository not found (example)', 'another unpublished draft']) {
+    const result = await prepareGoalPullRequest('/project', goal, { ...completion, summary }, 'Check', 'en', signal, assertCurrent)
+      .catch((error: unknown) => error);
+    expect(result).toBeInstanceOf(GoalPullRequestUnavailableError);
+    if (!(result instanceof GoalPullRequestUnavailableError)) throw new Error('Expected PR body update failure');
+    expect(result.message).toContain('Resource not accessible');
+    expect(result.message).not.toMatch(/--body|unpublished draft|repository not found/u);
+    expect(result.notificationFailure).toMatchObject({ operation: 'body', cause: 'access_denied' });
+    results.push(result.notificationFailure.fingerprint);
+  }
+  expect(results[0]).toBe(results[1]);
+});

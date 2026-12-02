@@ -4,10 +4,12 @@ const {
   mockResolveNonWorkflowProviderModel,
   mockCaptureConflictFiles,
   mockValidateConflictFiles,
+  mockDisplayFlush,
 } = vi.hoisted(() => ({
   mockResolveNonWorkflowProviderModel: vi.fn(),
   mockCaptureConflictFiles: vi.fn(),
   mockValidateConflictFiles: vi.fn(),
+  mockDisplayFlush: vi.fn(),
 }));
 
 vi.mock('../infra/task/git-environment.js', () => ({
@@ -30,7 +32,7 @@ vi.mock('../shared/ui/index.js', () => ({
   success: vi.fn(),
   error: vi.fn(),
   StreamDisplay: vi.fn(function () {
-    return { createHandler: vi.fn(() => vi.fn()) };
+    return { createHandler: vi.fn(() => vi.fn()), flush: mockDisplayFlush };
   }),
 }));
 
@@ -226,6 +228,17 @@ describe('syncBranchWithRoot', () => {
     );
     expect(mockCaptureConflictFiles).toHaveBeenCalledWith(task.worktreePath, { SAFE_GIT: '1' });
     expect(mockValidateConflictFiles).toHaveBeenCalledOnce();
+    expect(mockDisplayFlush).toHaveBeenCalledOnce();
+  });
+
+  it('flushes conflict resolution progress when the provider rejects', async () => {
+    mockExecFileSync.mockReturnValueOnce('' as never)
+      .mockImplementationOnce(() => { throw new Error('CONFLICT'); });
+    mockAgentCall.mockRejectedValueOnce(new Error('provider rejected'));
+
+    await expect(syncBranchWithRoot(PROJECT_DIR, makeTask())).rejects.toThrow('provider rejected');
+
+    expect(mockDisplayFlush).toHaveBeenCalledOnce();
   });
 
   it('uses non-workflow provider/model resolution for conflict resolver', async () => {

@@ -1,3 +1,4 @@
+import type { ManagerResultEvent } from './managerResult.js';
 import type { AcceptedEvent, Admission, ControlEvent, ControlReceipt, EventInput } from './events.js';
 import type { DaemonStateRequest, DaemonStateReply } from './processProtocol.js';
 import type { ConversationSnapshot, RuntimeMessage, TurnIdentity, TurnOutcome, TurnResult, TurnStart } from './messages.js';
@@ -55,6 +56,7 @@ export interface ConversationOwner {
   begin(turn: TurnIdentity): Promise<void>;
   inquiry(notice: import('./messages.js').InquiryNotice): Promise<void>;
   apply(result: TurnResult): Promise<void>;
+  deliverSettledResult?(result: TurnResult): Promise<void>;
   progress(turn: TurnIdentity, message: ConversationProgress, signal: AbortSignal): Promise<void>;
   snapshot(conversationId: string, request: { toolHistory: boolean; capture?: (snapshot: ConversationSnapshot) => void }): Promise<ConversationSnapshot>;
 }
@@ -73,7 +75,8 @@ export interface TurnRunner {
  * 取消より先に確定した保存は成功を返してよい。dispatcher は全要求の完了後に結果を反映する。
  */
 export interface DaemonStateOwner {
-  handle(turn: TurnIdentity, request: DaemonStateRequest, signal: AbortSignal): Promise<DaemonStateReply>;
+  handle(turn: TurnIdentity, request: DaemonStateRequest, signal: AbortSignal,
+    context?: ManagerResultEvent | { kind: 'human_instruction'; occurredAt: string }): Promise<DaemonStateReply>;
 }
 
 /** 進捗・終了と、daemon が所有する限定状態の操作だけを受ける。 */

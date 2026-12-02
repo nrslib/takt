@@ -123,7 +123,7 @@ describe('KiroProvider integration', () => {
     const result = await agent.call('implement & verify | summarize', {
       cwd: testDir,
       permissionMode: 'edit',
-      sessionId: 'sess-chain',
+      sessionId: 'sess_chain',
     });
 
     expect(result.status).toBe('done');
@@ -140,12 +140,12 @@ describe('KiroProvider integration', () => {
       'chat',
       '--no-interactive',
       '--agent-engine',
-      'v2',
+      'v3',
       '--output-format',
       'stream-json',
-      '--trust-tools=read,grep,write,shell',
+      '--trust-tools=read_file,list_directory,file_search,grep_search,fs_write,fs_append,str_replace,run_command,execute_pwsh,execute_bash',
       '--resume-id',
-      'sess-chain',
+      'sess_chain',
     ]);
     expect(options.cwd).toBe(testDir);
     expect(options.env?.KIRO_API_KEY).toBe('kiro-chain-key');
@@ -187,7 +187,7 @@ describe('KiroProvider integration', () => {
     expect(child.stdin.write).toHaveBeenCalledWith('plan the feature');
   });
 
-  it('Given no session ID, When provider agent calls the real client and succeeds, Then resolves the session ID via a second --list-sessions spawn (issue #781)', async () => {
+  it('Given no session ID, When provider agent calls the real client and succeeds, Then takes the session ID from the stream-json output in a single spawn (issue #781)', async () => {
     const kiroCliPath = join(testDir, 'kiro-cli');
     writeFileSync(kiroCliPath, '#!/bin/sh\necho kiro\n', 'utf-8');
     chmodSync(kiroCliPath, 0o755);
@@ -201,24 +201,19 @@ describe('KiroProvider integration', () => {
       'utf-8',
     );
 
-    const uuid = '123e4567-e89b-12d3-a456-426614174000';
-    mockSpawn
-      .mockImplementationOnce(() => {
-        const child = createMockChildProcess();
-        queueMicrotask(() => {
-          child.stdout.emit('data', Buffer.from('turn one result', 'utf-8'));
-          child.emit('close', 0, null);
-        });
-        return child;
-      })
-      .mockImplementationOnce(() => {
-        const child = createMockChildProcess();
-        queueMicrotask(() => {
-          child.stderr.emit('data', Buffer.from(`${uuid}  updated just now`, 'utf-8'));
-          child.emit('close', 0, null);
-        });
-        return child;
+    const sessionId = 'sess_123e4567-e89b-12d3-a456-426614174000';
+    mockSpawn.mockImplementationOnce(() => {
+      const child = createMockChildProcess();
+      queueMicrotask(() => {
+        child.stdout.emit('data', Buffer.from([
+          JSON.stringify({ type: 'sessionUpdate', data: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'turn one result' } } } }),
+          JSON.stringify({ type: 'runFinished', data: { sessionId, status: 'success' } }),
+          '',
+        ].join('\n'), 'utf-8'));
+        child.emit('close', 0, null);
       });
+      return child;
+    });
 
     const provider = new KiroProvider();
     const agent = provider.setup({ name: 'coder' });
@@ -230,16 +225,36 @@ describe('KiroProvider integration', () => {
 
     expect(result.status).toBe('done');
     expect(result.content).toBe('turn one result');
-    expect(result.sessionId).toBe(uuid);
-    expect(mockSpawn).toHaveBeenCalledTimes(2);
+    expect(result.sessionId).toBe(sessionId);
+    expect(mockSpawn).toHaveBeenCalledTimes(1);
+  });
 
-    const [, secondArgs, secondOptions] = mockSpawn.mock.calls[1] as [
-      string,
-      string[],
-      { cwd?: string },
-    ];
-    expect(secondArgs).toEqual(['chat', '--list-sessions']);
-    expect(secondOptions.cwd).toBe(testDir);
+  it('Given a V2-store UUID session ID, When provider agent calls the real client, Then spawns kiro-cli without --resume-id', async () => {
+    writeFileSync(
+      join(taktDir, 'config.yaml'),
+      [
+        'language: en',
+        'provider: kiro',
+      ].join('\n'),
+      'utf-8',
+    );
+    mockSpawnSuccess('v2 migration ok');
+
+    const provider = new KiroProvider();
+    const agent = provider.setup({ name: 'coder' });
+    const v2SessionId = '123e4567-e89b-12d3-a456-426614174000';
+
+    const result = await agent.call('implement', {
+      cwd: testDir,
+      permissionMode: 'readonly',
+      sessionId: v2SessionId,
+    });
+
+    expect(result.status).toBe('done');
+    expect(mockSpawn).toHaveBeenCalledTimes(1);
+    const [, args] = mockSpawn.mock.calls[0] as [string, string[]];
+    expect(args).not.toContain('--resume-id');
+    expect(args).not.toContain(v2SessionId);
   });
 
   it('Given no providerOptions, When provider agent calls real client, Then spawn args have no --agent flag', async () => {

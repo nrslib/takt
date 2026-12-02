@@ -1,3 +1,4 @@
+import type { ManagerResultEvent } from './managerResult.js';
 import type { WaitCommandCompleted } from './waitCommand.js';
 import type { EpicEvent } from './epicEvent.js';
 import type { ConversationActor, DirectorMessageOrigin } from '../../infra/conversations/schema.js';
@@ -36,11 +37,12 @@ export type WatchObservation = {
 export type TurnEvent =
   | EpicEvent
   | WaitCommandCompleted
+  | ManagerResultEvent
   // 接続ごとの指定を発言に固定する。session の provider/model は上書き指定の代用にしない。
   | { kind: 'human_command'; command: HumanCommand; speaker: ConversationActor; agentOverrides?: AssistantCliOverrides }
   | { kind: 'inquiry_answer'; command: Extract<ConversationCommand, { kind: 'answer_question' }> }
   | { kind: 'task_completed' | 'task_failed'; task: TaskRef; result: GoalTaskResult }
-  | { kind: 'director_message'; directorConversationId: string; text: string; origin?: DirectorMessageOrigin; inquiryAnswer?: { questionId: string; question?: string; answer: NonNullable<GoalQuestion['answer']> } }
+  | { kind: 'director_message'; directorConversationId: string; text: string; origin?: DirectorMessageOrigin; humanInstructionAt?: string; repositoryDirectory?: string; inquiryAnswer?: { questionId: string; question?: string; answer: NonNullable<GoalQuestion['answer']> } }
   | { kind: 'goal_pr_failed'; repositoryDirectory: string; goalId: string; expectedSha: string; reason: string }
   | { kind: 'goal_registered'; repositoryDirectory: string; goalId: string }
   | { kind: 'goal_resumed'; repositoryDirectory: string; goalId: string; origin?: GoalExecutionOrigin }
@@ -53,7 +55,7 @@ export function eventGoalReference(event: TurnEvent): { repositoryDirectory: str
     case 'task_completed': case 'task_failed': return event.task;
     case 'goal_pr_failed': case 'goal_registered': case 'goal_resumed': case 'inquiry_answered': return event;
     case 'wait_command_completed': return { repositoryDirectory: event.repositoryDirectory };
-    case 'patrol': return event.repositoryDirectory === undefined ? undefined : { repositoryDirectory: event.repositoryDirectory };
+    case 'director_message': case 'patrol': return event.repositoryDirectory === undefined ? undefined : { repositoryDirectory: event.repositoryDirectory };
     case 'watch_observation': {
       const observation = event.observation;
       switch (observation.kind) {

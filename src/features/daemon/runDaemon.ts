@@ -34,6 +34,7 @@ import { startDaemonWatchers } from './watchers/index.js';
 import { startWatchLoop, type WatchLoop } from './watchers/loop.js';
 import { FileDaemonWatchSource } from './watchSource.js';
 import { receiveInboxChange, restoreLegacyConversations, retireLegacyPatrols } from './inbox.js';
+import { isPreparedGoalPrNotice, PreparedGoalPrNotices } from './preparedGoalPrNotice.js';
 import { globalDaemonConfiguration, readDaemonConfiguration } from './configuration.js';
 import { startManagerPatrols } from './patrols.js';
 import { inquiryAnswerEvent } from './inquiryAnswerEvent.js';
@@ -74,6 +75,7 @@ export async function startDaemon(options: {
   let remoteWorkers: RemoteWorkerRuntime | undefined;
   let workerServer: Awaited<ReturnType<typeof createWorkerServer>> | undefined;
   let epicWatcher: WatchLoop | undefined;
+  let preparedLoop: WatchLoop | undefined;
   let storageRetry: ReturnType<typeof setTimeout> | undefined;
   let stopping = false;
   let finishStartup!: () => void;
@@ -95,7 +97,7 @@ export async function startDaemon(options: {
         for await (const notice of notifications.iterate()) if (notice.turnOperationId === output.operationId) batch.push(notice);
         await (await slackReady)?.notifications.deliver(batch);
       }
-      if (output.kind === 'notice' && director && (version.operationId === null || output.id.startsWith('result-'))) {
+      if (output.kind === 'notice' && director && version.operationId === null && !isPreparedGoalPrNotice(output.id)) {
         await (await slackReady)?.notifications.deliver([{ id: output.id, message: output.message }]);
       }
     }
@@ -115,7 +117,7 @@ export async function startDaemon(options: {
   const resources = { async close() {
     await startupFinished;
     const results = await Promise.allSettled([closeResource(imageCleanup), closeResource(waitGoals), closeResource(waitCommandCheck), closeResource(idleCheck),
-      closeResource(epicWatcher), closeResource(patrols), closeResource(watchers), closeResource(slack), closeResource(ipc), closeResource(taskPool)]);
+      closeResource(epicWatcher), closeResource(preparedLoop), closeResource(patrols), closeResource(watchers), closeResource(slack), closeResource(ipc), closeResource(taskPool)]);
     const delivery = await Promise.allSettled([closeResource(conversations)]);
     const images = await Promise.allSettled([(async () => { await input.close(); await cleanupImages(); })()]);
     const errors = [...results, ...delivery, ...images].flatMap((result) => result.status === 'rejected' ? [result.reason as unknown] : []);
@@ -237,6 +239,7 @@ export async function startDaemon(options: {
     epicWatcher = startEpicWatcher(conversations, dispatcher, reportDaemonError);
     options.signal.throwIfAborted();
     const files = new DaemonPersistedFiles(directory);
+    const preparedNotices = new PreparedGoalPrNotices(files, conversations, reportDaemonError);
     const records = new FileWatchRecords(directory);
     const watchSource = new FileDaemonWatchSource(conversations, (notice) => dispatcher.inquiry(notice), reportDaemonError,
       new WatchObservations(records, dispatcher, Date.now), async (owner, question) => {
@@ -256,7 +259,8 @@ export async function startDaemon(options: {
       processes: new AsyncProcess(), commands: new AsyncCommand(), records, ingress: dispatcher,
       async filesChanged(change) {
         taskLoop?.wake();
-        if (change.target.kind === 'inbox') await receiveInboxChange(change, files, conversations, dispatcher);
+        if (change.target.kind === 'inbox') await receiveInboxChange(change, files, conversations, dispatcher, options.signal,
+          { notices: preparedNotices, wake: () => preparedLoop?.wake() });
         else {
           for (const assignment of await routing.assignments()) await conversations.ensure(assignment);
           watchers?.changed();
@@ -271,6 +275,8 @@ export async function startDaemon(options: {
         : { channelId: global.director.slack.channel_id, allowedUserIds: global.director.slack.allowed_user_ids } } });
     resolveSlack(slack);
     options.signal.throwIfAborted();
+    const loop = startWatchLoop(5_000, (signal) => preparedNotices.check(slack?.preparedNoticeSender, signal), reportDaemonError);
+    preparedLoop = { ...loop, async close() { await loop.close(); await preparedNotices.close(); } };
     waitCommandCheck = startWatchLoop(5000, () => waitCommands.check(), reportDaemonError);
     const idle = (): boolean => !stopping && options.owner.resident !== true && !slack?.listening && input.attachmentCount === 0 && tasks?.activeTaskCount === 0
       && (remoteWorkers?.connectionCount ?? 0) === 0
@@ -282,7 +288,7 @@ export async function startDaemon(options: {
       const attachmentGeneration = input.attachmentGeneration;
       await watchers?.drain();
       // 確認中に接続が成立すると、切断済みでも保存内容が変わっている可能性がある。
-      if (!await watchSource.hasWork(files) && idle() && input.attachmentGeneration === attachmentGeneration) void close().catch(reportDaemonError);
+      if (!await watchSource.hasWork(files) && !await preparedNotices.hasUnprocessedNotice() && idle() && input.attachmentGeneration === attachmentGeneration) void close().catch(reportDaemonError);
     }, reportDaemonError);
     return { dispatcher, input, conversations, watchers, stopped, close,
       ...(workerServer === undefined ? {} : { workerPort: workerServer.port }) };

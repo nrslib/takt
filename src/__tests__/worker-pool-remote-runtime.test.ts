@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createHash, randomUUID } from 'node:crypto';
 import { deferred } from './helpers/controlledDaemon.js';
+import { TaskDispatcher } from '../features/daemon/taskDispatcher.js';
 import { RemoteWorkerRuntime } from '../features/workerPool/remoteWorkerRuntime.js';
 import type { RemoteCredentialsConfig } from '../core/models/daemon-config-schema.js';
 import { RemoteAssignmentSchema, WorkerRejectedError, WorkerRequestSchema, executionIdentity, sameExecution, type RemoteTaskRecord, type WorkerRegistration,
@@ -45,14 +46,14 @@ function fixture() {
   const records: RemoteTaskRecord[] = [];
   const pending = ['a', 'b', 'c'];
   const operations: RemoteProjectRequest[] = [];
-  const remote = vi.fn(async (request: RemoteProjectRequest): Promise<RemoteProjectReply> => {
+  const remote = vi.fn(async (request: RemoteProjectRequest, projectId = '/project'): Promise<RemoteProjectReply> => {
     operations.push(request);
     if (request.kind === 'claim') {
       if (refuseClaim) return { kind: 'claim', assignment: null };
       const index = pending.indexOf(request.taskName);
       if (index < 0) return { kind: 'claim', assignment: null };
       pending.splice(index, 1);
-      const assignment = RemoteAssignmentSchema.parse({ projectId: '/project', taskName: request.taskName,
+      const assignment = RemoteAssignmentSchema.parse({ projectId, taskName: request.taskName,
         workerId: request.workerId, workerName: request.workerId, registrationGeneration: request.registrationGeneration,
         executionId: randomUUID(), assignmentGeneration: 1, requestId: request.requestId, originalSha: 'a'.repeat(40),
         origin: 'https://example.test/repo.git', branch: 'result', leaseExpiresAt: request.leaseExpiresAt,
@@ -75,16 +76,22 @@ function fixture() {
     return { kind: 'updated', record: structuredClone(record) };
   });
   const pool = {
-    setRemoteWorkers: vi.fn(), dispatch: vi.fn(async () => {}), remoteRecords: () => snapshotAvailable ? structuredClone(records) : [],
-    hasProjectSnapshot: () => snapshotAvailable,
+    setRemoteWorkers: vi.fn(), dispatch: vi.fn(async () => {}),
+    remoteSnapshots: (): ReturnType<TaskDispatcher['remoteSnapshots']> => [snapshotAvailable
+      ? { projectId: '/project', kind: 'observed' as const, records: structuredClone(records) }
+      : { projectId: '/project', kind: 'missing' as const }],
+    hasProjectSnapshot: (_projectId: string) => snapshotAvailable,
     hasCompleteSnapshot: () => snapshotAvailable, restore: vi.fn(async () => {}),
+    isProjectQuarantined: (_projectId: string) => false,
     project: vi.fn((projectId: string) => projectId === '/project' ? ({ inspect: async () => ({ concurrency: 2, available: true, tasks: [] }),
       remote, start: async () => ({ kind: 'declined' as const }), setWaitingReasons: async () => ({ kind: 'updated' as const }), close: async () => {} }) : undefined),
     pull: vi.fn((workerName: string) => pending[0] === undefined ? undefined : { projectId: '/project', taskName: pending[0], workerName }),
     decline: vi.fn(), release: vi.fn(), close: async () => {},
     get activeTaskCount() { return records.filter((record) => record.status === 'running').length; },
   };
-  const makeRuntime = (credentials?: RemoteCredentialsConfig) => new RemoteWorkerRuntime({ directory: '/config', dispatcher: pool, version: '1.0', now: () => now, credentials });
+  const makeRuntime = (credentials?: RemoteCredentialsConfig,
+    dispatcher: ConstructorParameters<typeof RemoteWorkerRuntime>[0]['dispatcher'] = pool) =>
+    new RemoteWorkerRuntime({ directory: '/config', dispatcher, version: '1.0', now: () => now, credentials });
   const worker = (name: string) => {
     const token = `test-${name}`;
     const registration = { name, registrationGeneration: randomUUID(), concurrency: 2, tokenHash: 'a'.repeat(64) };
@@ -536,6 +543,144 @@ it('retains the known execution when a local project host temporarily cannot ret
     f.setSnapshotAvailable(true); await runtime.check();
     expect(f.records[0]!.status).toBe('running');
   } finally { await runtime.close(); await f.pool.close(); }
+});
+
+function poolWithFailingProject(f: ReturnType<typeof fixture>, replacementFails = true) {
+  const originalCleanupError = new Error('Original host cleanup failed');
+  const replacementCleanupError = new Error('Replacement host cleanup failed');
+  const inspectionError = new Error('IPC disconnected');
+  const unavailableProject = '/unavailable';
+  const healthyProject = '/project';
+  const makeHost = (projectId: string) => ({
+    inspect: vi.fn(async () => ({ concurrency: 1, available: true,
+      remoteRecords: structuredClone(f.records.filter((record) => record.assignment.projectId === projectId)),
+      tasks: f.pending.filter((taskName) => (taskName === 'a') === (projectId === unavailableProject))
+        .map((taskName) => ({ taskName, mergeTask: false, origin: 'https://example.test/repo.git' })),
+    })),
+    start: async () => ({ kind: 'declined' as const }),
+    setWaitingReasons: async () => ({ kind: 'updated' as const }),
+    remote: (request: RemoteProjectRequest) => f.remote(request, projectId),
+    close: vi.fn(async () => {}),
+  });
+  const original = makeHost(unavailableProject);
+  original.close.mockRejectedValue(originalCleanupError);
+  const replacement = makeHost(unavailableProject);
+  if (replacementFails) {
+    replacement.inspect.mockRejectedValue(inspectionError);
+    replacement.close.mockRejectedValue(replacementCleanupError);
+  }
+  const failingHosts = [original, replacement];
+  const create = vi.fn((cwd: string) => {
+    if (cwd === healthyProject) return makeHost(cwd);
+    const host = failingHosts.shift();
+    if (host === undefined) throw new Error('Unexpected third project host');
+    return host;
+  });
+  const pool = new TaskDispatcher({ projects: async () => [unavailableProject, healthyProject], factory: { create },
+    workers: [], wake: vi.fn(), onError: vi.fn() });
+  return { pool, create, unavailableProject, healthyProject, errors: [originalCleanupError, replacementCleanupError],
+    failOriginal: () => { original.inspect.mockRejectedValueOnce(inspectionError); } };
+}
+
+it.each([1, 2])('expires a healthy project lease and answers its pending pull after %i host cleanup failures in another project', async (failures) => {
+  const f = fixture();
+  f.pending.splice(0, f.pending.length, 'b');
+  const { pool, create, unavailableProject, healthyProject, errors, failOriginal } = poolWithFailingProject(f);
+  const runtime = f.makeRuntime(undefined, pool);
+  try {
+    await runtime.restore(); await f.connect(runtime);
+    await f.send(runtime, f.message({ kind: 'pull' as const }));
+    const waiting = f.message({ kind: 'pull' as const });
+    await f.send(runtime, waiting);
+    expect(f.messages.some((message) => message.kind === 'assignment' && message.requestId === waiting.requestId)).toBe(false);
+
+    failOriginal();
+    if (failures === 2) await runtime.check();
+    f.advance(60_001);
+    f.pending.push('c');
+    await runtime.check();
+
+    expect(create.mock.calls.filter(([cwd]) => cwd === unavailableProject)).toHaveLength(failures);
+    expect(f.records[0]!.status).toBe('failed');
+    expect(f.messages).toContainEqual(expect.objectContaining({ kind: 'assignment', requestId: waiting.requestId,
+      assignment: expect.objectContaining({ projectId: healthyProject, taskName: 'c' }) }));
+  } finally {
+    await runtime.close();
+    await expect(pool.close()).rejects.toMatchObject({ errors: errors.slice(0, failures) });
+  }
+});
+
+it('isolates a quarantined execution from another project on the same worker connection', async () => {
+  const f = fixture();
+  const { pool, unavailableProject, healthyProject, errors, failOriginal } = poolWithFailingProject(f);
+  const runtime = f.makeRuntime(undefined, pool);
+  try {
+    await runtime.restore(); await f.connect(runtime);
+    const pull = f.message({ kind: 'pull' as const });
+    await f.send(runtime, pull);
+    await f.send(runtime, f.message({ kind: 'pull' as const }));
+    const quarantined = f.records.find((record) => record.assignment.projectId === unavailableProject)!;
+    const healthy = f.records.find((record) => record.assignment.projectId === healthyProject)!;
+    const active = [executionIdentity(quarantined.assignment), executionIdentity(healthy.assignment)];
+    const initialLease = healthy.assignment.leaseExpiresAt;
+    f.advance(1000);
+
+    failOriginal();
+    await f.send(runtime, f.message({ kind: 'execution' as const, assignment: active[0]!, command: { kind: 'credentials' as const } }));
+    expect(f.messages.at(-1)).toMatchObject({ kind: 'execution', response: { kind: 'credentials', environment: {}, error: expect.any(String) } });
+    f.messages.length = 0;
+
+    await f.send(runtime, pull);
+    expect(f.messages).toMatchObject([
+      { kind: 'stop', assignment: active[0] },
+      { kind: 'assignment', requestId: pull.requestId, assignment: quarantined.assignment },
+    ]);
+    await f.send(runtime, f.message({ kind: 'execution' as const, assignment: active[0]!, command: { kind: 'input-manifest' as const } }));
+    expect(f.messages.at(-1)).toMatchObject({ kind: 'stop', assignment: active[0] });
+    await f.send(runtime, f.message({ kind: 'heartbeat' as const, active }));
+    expect(f.messages.at(-1)).toMatchObject({ kind: 'heartbeat', stop: [active[0]] });
+    expect(healthy.assignment.leaseExpiresAt).toBeGreaterThan(initialLease);
+    expect(quarantined.assignment.leaseExpiresAt).toBe(initialLease);
+
+    await f.send(runtime, f.message({ kind: 'connect' as const, version: '1.0', canExecute: true, active }));
+    expect(f.messages.at(-1)).toMatchObject({ kind: 'connected', running: [healthy.assignment], stop: [active[0]] });
+    await f.send(runtime, f.message({ kind: 'complete' as const, assignment: active[0]!, success: false }));
+    expect(f.messages.at(-1)).toMatchObject({ kind: 'completed', accepted: false });
+    await f.send(runtime, f.message({ kind: 'complete' as const, assignment: active[1]!, success: true }));
+    expect(f.messages.at(-1)).toMatchObject({ kind: 'completed', accepted: true });
+    await f.send(runtime, f.message({ kind: 'pull' as const }));
+    expect(f.messages.at(-1)).toMatchObject({ kind: 'assignment', assignment: { projectId: healthyProject, taskName: 'c' } });
+    expect(healthy.status).toBe('completed');
+    expect(quarantined.status).toBe('running');
+    expect(f.sink.close).not.toHaveBeenCalled();
+  } finally {
+    await runtime.close();
+    await expect(pool.close()).rejects.toMatchObject({ errors });
+  }
+});
+
+it('renews a remote lease after the replacement host observes the assignment', async () => {
+  const f = fixture();
+  const { pool, errors, failOriginal } = poolWithFailingProject(f, false);
+  const runtime = f.makeRuntime(undefined, pool);
+  try {
+    await runtime.restore(); await f.connect(runtime);
+    await f.send(runtime, f.message({ kind: 'pull' as const }));
+    const record = f.records[0]!;
+    const deadline = record.assignment.leaseExpiresAt;
+    const active = [executionIdentity(record.assignment)];
+
+    failOriginal();
+    await runtime.check();
+    f.advance(1000);
+    await f.send(runtime, f.message({ kind: 'heartbeat' as const, active }));
+
+    expect(f.messages.at(-1)).toMatchObject({ kind: 'heartbeat', stop: [] });
+    expect(record.assignment.leaseExpiresAt).toBeGreaterThan(deadline);
+  } finally {
+    await runtime.close();
+    await expect(pool.close()).rejects.toMatchObject({ errors: errors.slice(0, 1) });
+  }
 });
 
 it('refuses startup and new pull requests until every project assignment snapshot has been restored', async () => {

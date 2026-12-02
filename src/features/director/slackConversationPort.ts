@@ -9,14 +9,28 @@ import type { ConversationDelivery, ConversationInput, ConversationPort } from '
 import type { DirectorNotificationDelivery } from './notificationDelivery.js';
 import { SlackInquiryBindings, slackInquiryKey } from '../../infra/slack/inquiryBindings.js';
 import { createSlackInquiryDelivery } from '../manager/slackInquiryDelivery.js';
-import { buildSlackInquiry, SLACK_INQUIRY_ACTION } from '../manager/slackInquiryBlocks.js';
+import { buildSlackInquiry, parseSlackInquiryReply, SLACK_INQUIRY_ACTION } from '../manager/slackInquiryBlocks.js';
+import { questionDiscussionMessage } from '../manager/inquiryAnswer.js';
 import type { ConversationCommand, QuestionTarget } from '../manager/conversationPort.js';
 import { buildSlackGoalProposal, parseSlackGoalProposal, SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS } from '../manager/slackGoalProposal.js';
 import type { ConversationRecord, PendingSummary } from '../../infra/conversations/schema.js';
+import type { KnownBlock } from '@slack/types';
+import { containsSlackPrBodyCommand, escapeSlackMentions, fitSlackMarkdown, SLACK_MARKDOWN_LIMIT } from '../../shared/utils/slackText.js';
+import { sanitizeSensitiveText } from '../../shared/utils/sensitiveText.js';
 import type { SlackDeliveryResult } from '../../infra/slack/client.js';
 
 interface DirectorSlackEndpoint extends SlackThread { teamId: string; userId: string }
 
+function safeSlackText(text: string, language: Language): string {
+  return containsSlackPrBodyCommand(text) ? getLabel('manager.slack.failureDetailOmitted', language)
+    : sanitizeSensitiveText(text);
+}
+
+function statusBlock(text: string): KnownBlock {
+  return { type: 'header', text: { type: 'plain_text', text } };
+}
+
+function markdownBlock(text: string): KnownBlock { return { type: 'markdown', text }; }
 
 export function createDirectorSlackConversationPort(options: {
   channelId: string; configDirectory: string; input: ConversationInput; client: SlackClient; language: Language;
@@ -24,7 +38,7 @@ export function createDirectorSlackConversationPort(options: {
   const assignment = { kind: 'daemon' as const };
   const id = conversationId(assignment);
   const bindings = new SlackInquiryBindings(options.configDirectory, id);
-  const inquiryDelivery = createSlackInquiryDelivery({ ...options, bindings });
+  const inquiryDelivery = createSlackInquiryDelivery({ ...options, bindings, source: 'Director' });
   const targets = new Map<string, { endpoint: DirectorSlackEndpoint; attachmentId: string }>();
   const attachments = new Set<string>();
   const admissions = new Set<Promise<void>>();
@@ -74,8 +88,12 @@ export function createDirectorSlackConversationPort(options: {
   const detach = (attachmentId: string): void => {
     if (attachments.delete(attachmentId)) options.input.detach(attachmentId);
   };
-  const postReply = async ({ channelId, parentTs }: SlackThread, text: string) => {
-    const sending = options.client.postThreadMessage({ channelId, parentTs }, text);
+  const postReply = async ({ channelId, parentTs }: SlackThread, status: string, message: string) => {
+    const heading = getLabel(`director.slackStatuses.${status}`, options.language);
+    const text = escapeSlackMentions(safeSlackText(message, options.language));
+    if (text === '') return { kind: 'delivered' as const };
+    const blocks = text.length <= SLACK_MARKDOWN_LIMIT ? [statusBlock(heading), markdownBlock(text)] : undefined;
+    const sending = options.client.postThreadMessage({ channelId, parentTs }, `${heading}\n\n${text}`, blocks);
     postings.add(sending);
     try { return await sending; }
     finally { postings.delete(sending); }
@@ -121,7 +139,7 @@ export function createDirectorSlackConversationPort(options: {
       targets.delete(output.operationId);
       try {
         return output.result.kind === 'goal_registered' ? { kind: 'delivered' }
-          : await postReply(target.endpoint, output.result.message);
+          : await postReply(target.endpoint, output.result.kind === 'error' ? 'error' : 'result', output.result.message);
       } finally { detach(target.attachmentId); }
     } };
     try {
@@ -139,14 +157,14 @@ export function createDirectorSlackConversationPort(options: {
         operationId = submission.operationId;
         targets.set(operationId, { endpoint, attachmentId });
         attachmentId = undefined;
-        await postReply(endpoint, options.language === 'ja' ? '受け付けて保存しました。' : 'Accepted and saved.');
+        await postReply(endpoint, 'accepted', getLabel('director.slackAcceptance', options.language, { id: submission.operationId }));
       } else {
         const message = submission.message;
-        await postReply(endpoint, message);
+        await postReply(endpoint, 'error', message);
       }
     } catch (error) {
       const code = error instanceof ConversationError ? error.code : 'operation_failed';
-      await postReply(endpoint, getLabel(`manager.conversation.${code}`, options.language));
+      await postReply(endpoint, 'error', getLabel(`manager.conversation.${code}`, options.language));
     } finally {
       admitted();
       if (attachmentId !== undefined) detach(attachmentId);
@@ -170,8 +188,16 @@ export function createDirectorSlackConversationPort(options: {
     const binding = await bindings.find(endpoint.channelId, endpoint.parentTs);
     if (binding === undefined) return receiveMessage(endpoint, { kind: 'message', text }, requestId);
     const current = await loadInquiry(endpoint, binding.target, binding.questionId);
-    if (current?.question.kind !== 'question') return;
-    return receiveMessage(endpoint, { kind: 'answer_question', target: binding.target, questionId: binding.questionId, answer: { text }, source: 'slack' }, requestId);
+    if (current === undefined || current.question.kind === 'approval') return;
+    const reply = parseSlackInquiryReply(text);
+    if (reply.kind === 'discussion') {
+      if (reply.text === '') return;
+      return receiveMessage(endpoint, { kind: 'message', text: questionDiscussionMessage(current, reply.text, options.language) }, requestId);
+    }
+    if (current.question.kind === 'question') {
+      return receiveMessage(endpoint, { kind: 'answer_question', target: binding.target, questionId: binding.questionId,
+        answer: { text: reply.text }, source: 'slack' }, requestId);
+    }
   };
   const receiveAction = async (endpoint: DirectorSlackEndpoint, actionId: string, value: string, requestId: string) => {
     if (endpoint.channelId !== options.channelId) return;
@@ -186,24 +212,53 @@ export function createDirectorSlackConversationPort(options: {
     if (binding === undefined || actionId !== `${SLACK_INQUIRY_ACTION}_${value}`) return;
     const current = await loadInquiry(endpoint, binding.target, binding.questionId);
     if (current === undefined) return;
-    const action = buildSlackInquiry(current, options.language, slackInquiryKey(binding.target, binding.questionId)).actions.get(value);
+    const action = buildSlackInquiry(current, options.language, slackInquiryKey(binding.target, binding.questionId), 'Director').actions.get(value);
     if (action === undefined) return;
     return receiveMessage(endpoint, { kind: 'answer_question', target: binding.target, questionId: binding.questionId, answer: action.answer, source: 'slack' }, requestId);
   };
   const notifications: DirectorNotificationDelivery = {
     async deliver(batch) {
       if (closed || batch.length === 0) return;
-      const text = [getLabel('director.slackNotifications', options.language), ...batch.map((notice) => notice.message)].join('\n\n');
+      const heading = getLabel('director.slackStatuses.notice', options.language);
       const sending = (async () => {
-        const result = await options.client.postMessage(options.channelId, text, []);
-        if (result.kind === 'unavailable') reportDaemonError('Cannot post director Slack notifications');
+        let messages: string[] = [];
+        let chars = 0;
+        const post = async (): Promise<void> => {
+          if (messages.length === 0) return;
+          const blocks = [statusBlock(heading), ...messages.map(markdownBlock)];
+          const result = await options.client.postMessage(options.channelId, [heading, ...messages].join('\n\n'), blocks);
+          if (result.kind === 'unavailable') reportDaemonError('Cannot post director Slack notifications');
+          messages = [];
+          chars = 0;
+        };
+        for (const notice of batch) {
+          const message = safeSlackText(notice.message, options.language);
+          const display = notice.id.startsWith('prepared-pr-') ? message.replace(/^[^\n]+/u, '**$&**') : message;
+          const { text: visible } = fitSlackMarkdown(display, SLACK_MARKDOWN_LIMIT,
+            '\n\n' + getLabel('director.slackReadNoticeDetails', options.language, { id: notice.id }));
+          if (chars + visible.length > SLACK_MARKDOWN_LIMIT || messages.length >= 40) await post();
+          messages.push(visible);
+          chars += visible.length;
+        }
+        await post();
       })();
       postings.add(sending);
       try { await sending; }
       finally { postings.delete(sending); }
     },
   };
-  return { ...port, notifications,
+  const deliverPreparedNotice = async (message: string): Promise<SlackDeliveryResult> => {
+    if (closed) return { kind: 'unavailable', reason: 'Slack port closed' };
+    const heading = getLabel('director.slackStatuses.notice', options.language);
+    const display = safeSlackText(message, options.language).replace(/^[^\n]+/u, '**$&**');
+    const { text } = fitSlackMarkdown(display, SLACK_MARKDOWN_LIMIT,
+      '\n\n' + getLabel('director.slackReadDetails', options.language));
+    const sending = options.client.postMessage(options.channelId, heading + '\n\n' + text, [statusBlock(heading), markdownBlock(text)]);
+    postings.add(sending);
+    try { return await sending; }
+    finally { postings.delete(sending); }
+  };
+  return { ...port, notifications, deliverPreparedNotice,
     async isInquiryThread(channelId: string, parentTs: string): Promise<boolean> { return await bindings.find(channelId, parentTs) !== undefined; },
     receiveAction(endpoint: DirectorSlackEndpoint, actionId: string, value: string, requestId: string = randomUUID()): Promise<void> {
       if (!accepting) return Promise.resolve();

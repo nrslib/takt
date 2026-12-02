@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, readdir } from 'node:fs/promises';
+import { readFile, readdir } from 'node:fs/promises';
 import { basename, isAbsolute, join } from 'node:path';
 import { z } from 'zod';
-import { writeFileAtomic } from '../project/sessionStore.js';
+import { writePrivateFile } from '../../daemon/privateFile.js';
 import { resolveGitRepositoryDirectory } from '../../task/repositoryDirectory.js';
 import { conversationId } from '../../conversations/identity.js';
 import { withManagerLifecycleLock } from '../../conversations/managerLifecycleLock.js';
@@ -21,11 +21,10 @@ function workspaceDirectory(globalConfigDirectory: string, id: string): string {
   return join(globalConfigDirectory, 'workspaces', WorkspaceIdSchema.parse(id));
 }
 
-async function writeWorkspace(globalConfigDirectory: string, workspace: Workspace): Promise<Workspace> {
+async function writeWorkspace(globalConfigDirectory: string, workspace: Workspace, signal: AbortSignal): Promise<Workspace> {
   const parsed = WorkspaceSchema.parse(workspace);
   const directory = workspaceDirectory(globalConfigDirectory, parsed.id);
-  await mkdir(directory, { recursive: true, mode: 0o700 });
-  writeFileAtomic(join(directory, WORKSPACE_FILE_NAME), `${JSON.stringify(parsed, null, 2)}\n`, 0o600);
+  await writePrivateFile(join(directory, WORKSPACE_FILE_NAME), `${JSON.stringify(parsed, null, 2)}\n`, signal);
   return parsed;
 }
 
@@ -86,11 +85,28 @@ export async function createWorkspace(options: {
   readonly repositoryDirectories: readonly string[];
 }): Promise<Workspace> {
   const repositoryDirectories = [...new Set(await Promise.all(options.repositoryDirectories.map(resolveGitRepositoryDirectory)))];
-  const workspace = WorkspaceSchema.parse({ id: randomUUID(), name: options.name, repositoryDirectories });
-  return withRepositoryAssignmentLocks(options.globalConfigDirectory, repositoryDirectories, new AbortController().signal, async () => {
-    for (const directory of repositoryDirectories) await assertUnassigned(options.globalConfigDirectory, directory, workspace.id);
-    return writeWorkspace(options.globalConfigDirectory, workspace);
-  });
+  const signal = new AbortController().signal;
+  return withRepositoryAssignmentLocks(options.globalConfigDirectory, repositoryDirectories, signal,
+    () => publishWorkspace(options.globalConfigDirectory, options.name, repositoryDirectories, signal));
+}
+
+async function publishWorkspace(globalConfigDirectory: string, name: string, repositoryDirectories: readonly string[], signal: AbortSignal): Promise<Workspace> {
+  signal.throwIfAborted();
+  const workspace = WorkspaceSchema.parse({ id: randomUUID(), name, repositoryDirectories });
+  for (const directory of repositoryDirectories) await assertUnassigned(globalConfigDirectory, directory, workspace.id);
+  signal.throwIfAborted();
+  return writeWorkspace(globalConfigDirectory, workspace, signal);
+}
+
+// The director retains assignment locks until its response completes; reacquiring them here would deadlock.
+export async function getOrCreateWorkspaceForRepositories(globalConfigDirectory: string, canonicalRepositories: readonly string[],
+  signal: AbortSignal): Promise<Workspace> {
+  signal.throwIfAborted();
+  const requested = new Set(canonicalRepositories);
+  const existing = (await readWorkspaceRegistry(globalConfigDirectory)).find(workspace =>
+    workspace.repositoryDirectories.length === requested.size && workspace.repositoryDirectories.every(directory => requested.has(directory)));
+  signal.throwIfAborted();
+  return existing ?? publishWorkspace(globalConfigDirectory, generateWorkspaceName(canonicalRepositories), canonicalRepositories, signal);
 }
 
 export function generateWorkspaceName(repositoryDirectories: readonly string[]): string {
@@ -123,6 +139,6 @@ async function updateWorkspace(globalConfigDirectory: string, id: string, reposi
   return withManagerLifecycleLock(globalConfigDirectory, managerId, signal, () => withRepositoryAssignmentLocks(globalConfigDirectory, repositories, signal, async () => {
     const workspace = await requireWorkspace(globalConfigDirectory, id);
     const updated = await update(workspace);
-    return updated === workspace ? workspace : writeWorkspace(globalConfigDirectory, updated);
+    return updated === workspace ? workspace : writeWorkspace(globalConfigDirectory, updated, signal);
   }));
 }

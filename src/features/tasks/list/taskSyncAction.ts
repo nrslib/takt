@@ -91,12 +91,18 @@ export async function syncBranchWithRoot(
     logError(`Cannot use AI conflict resolution: ${getGitCommandErrorDetail(err)}`);
     return false;
   }
-  const response = await runSyncConflictResolver({
-    projectCwd: projectDir,
-    cwd: worktreePath,
-    originalInstruction: resolveTargetInstruction(target),
-    onStream: new StreamDisplay('conflict-resolver', false).createHandler(),
-  });
+  const display = new StreamDisplay('conflict-resolver', false);
+  let response: Awaited<ReturnType<typeof runSyncConflictResolver>>;
+  try {
+    response = await runSyncConflictResolver({
+      projectCwd: projectDir,
+      cwd: worktreePath,
+      originalInstruction: resolveTargetInstruction(target),
+      onStream: display.createHandler(),
+    });
+  } finally {
+    display.flush();
+  }
 
   if (response.status === 'done') {
     try {

@@ -13,7 +13,7 @@ import { measureWidth } from '../shared/utils/grapheme.js';
 import { FALLBACK_USER_MESSAGE_COLORS } from '../features/tui/terminalColors.js';
 import { stripAnsi } from '../shared/utils/text.js';
 import { goalRecord } from './helpers/goal-fixtures.js';
-import { approveSummary, cwd, DOWN, ENTER, ESC, ManagerClientDouble, managerConversationId, mount, promptFrame, QUESTION_MENU, showProposal, typeAndSubmit, waitFor } from './helpers/manager-tui-fixtures.js';
+import { approveSummary, cwd, DOWN, ENTER, ESC, ManagerClientDouble, managerConversationId, mount, promptFrame, QUESTION_MENU, showProposal, typeAndSubmit, UP, waitFor } from './helpers/manager-tui-fixtures.js';
 
 vi.mock('../features/tui/TranscriptEntryView.js', async (original) => {
   const actual = await original<typeof import('../features/tui/TranscriptEntryView.js')>();
@@ -871,4 +871,82 @@ it('accepts another registration when the live result of an approval arrives aft
     { kind: 'approve_summary', revision: 4, conversationId: managerConversationId },
     { kind: 'approve_summary', revision: 4, conversationId: managerConversationId },
   ]));
+});
+
+it('opens a separate discussion draft for an identified question and preserves the conversation draft on cancel', async () => {
+  const client = new ManagerClientDouble();
+  const question = createInquiry({ body: 'Which configuration?', options: ['A', 'B'] });
+  const target = { goalId: null, owner: { kind: 'repository', repositoryDirectory: cwd } } as const;
+  client.change({ items: [client.getSnapshot().items[0]!, { kind: 'inquiry', inquiry: { target, question } }] });
+  const { app } = mount('en', client);
+  await waitFor(() => expect(app.lastFrame()).toContain(getLabel('manager.counts', 'en', { goals: '0', awaiting: '0', questions: '1' })));
+
+  app.stdin.write('Unrelated draft');
+  app.stdin.write(QUESTION_MENU);
+  await waitFor(() => expect(app.lastFrame()).toContain(getLabel('manager.selectionTitles.answer', 'en')));
+  app.stdin.write(ENTER);
+  await waitFor(() => expect(app.lastFrame()).toContain('Discuss this question'));
+  app.stdin.write('Draft answer');
+  app.stdin.write('\t');
+  await waitFor(() => expect(app.lastFrame()).toContain('› Discuss this question'));
+  app.stdin.write(ENTER);
+  await waitFor(() => expect(app.lastFrame()).toContain('Discussing question'));
+  expect(app.lastFrame()).not.toContain('Draft answer');
+  app.stdin.write('Never sent');
+  app.stdin.write(ESC);
+  await waitFor(() => expect(app.lastFrame()).toContain('Draft answer'));
+  expect(client.commands()).toEqual([]);
+  app.stdin.write(ENTER);
+  await waitFor(() => expect(app.lastFrame()).toContain('Discussing question'));
+  app.stdin.write('What do A and B change?');
+  app.stdin.write(ENTER);
+  await waitFor(() => {
+    expect(client.commands()).toEqual([{ kind: 'message', text: expect.stringContaining(question.id) }]);
+    expect(client.commands()[0]).toMatchObject({ text: expect.stringContaining('What do A and B change?') });
+    expect(client.commands()[0]).toMatchObject({ text: expect.stringContaining(cwd) });
+  });
+  await waitFor(() => expect(app.lastFrame()).toContain('Unrelated draft'));
+});
+
+it('recalls both drafts with Down when a question is removed while browsing input history', async () => {
+  const client = new ManagerClientDouble();
+  const assignment = client.getSnapshot().items[0]!;
+  const question = createInquiry({ body: 'Which configuration?', options: ['A', 'B'] });
+  const target = { goalId: null, owner: { kind: 'repository', repositoryDirectory: cwd } } as const;
+  client.change({ items: [assignment, { kind: 'inquiry', inquiry: { target, question } }] });
+  const context = mount('ja', client);
+  const { app } = context;
+  await waitFor(() => expect(app.lastFrame()).toContain(getLabel('manager.counts', 'ja', { goals: '0', awaiting: '0', questions: '1' })));
+
+  await typeAndSubmit(context, 'Earlier message');
+  const previousMessage = { kind: 'message', text: 'Earlier message' };
+  await waitFor(() => expect(client.commands()).toEqual([previousMessage]));
+  app.stdin.write('Original draft');
+  await waitFor(() => expect(promptFrame(context)).toContain('Original draft'));
+  app.stdin.write(UP);
+  await waitFor(() => expect(promptFrame(context)).toContain('Earlier message'));
+
+  app.stdin.write(QUESTION_MENU);
+  await waitFor(() => expect(app.lastFrame()).toContain(getLabel('manager.selectionTitles.answer', 'ja')));
+  app.stdin.write(ENTER);
+  const discuss = getLabel('manager.answerDiscuss', 'ja');
+  await waitFor(() => expect(app.lastFrame()).toContain(discuss));
+  app.stdin.write('\t');
+  await waitFor(() => expect(app.lastFrame()).toContain('› ' + discuss));
+  app.stdin.write(ENTER);
+  const discussionPlaceholder = getLabel('manager.discussionPlaceholder', 'ja');
+  await waitFor(() => expect(promptFrame(context)).toContain(discussionPlaceholder));
+  app.stdin.write('Discussion draft');
+  await waitFor(() => expect(promptFrame(context)).toContain('Discussion draft'));
+
+  client.change({ items: [assignment] });
+  await waitFor(() => {
+    expect(app.lastFrame()).toContain(getLabel('manager.discussionDraftSaved', 'ja'));
+    expect(promptFrame(context)).toContain('Earlier message');
+  });
+  app.stdin.write(DOWN);
+  await waitFor(() => expect(promptFrame(context)).toContain('Discussion draft'));
+  app.stdin.write(DOWN);
+  await waitFor(() => expect(promptFrame(context)).toContain('Original draft'));
+  expect(client.commands()).toEqual([previousMessage]);
 });
