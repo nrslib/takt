@@ -9,7 +9,7 @@
 import chalk from 'chalk';
 import { fstatSync } from 'node:fs';
 import { stripVTControlCharacters } from 'node:util';
-import { toSingleLineText } from '../utils/displayText.js';
+import { toDisplayText } from '../utils/displayText.js';
 import { measureWidth, segmentGraphemes } from '../utils/grapheme.js';
 
 const FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
@@ -36,7 +36,8 @@ function measureStatusGrapheme(grapheme: string): number {
 
 function formatStatusLine(frame: string, message: string, columns: number): string {
   if (columns === 1) return frame;
-  const line = `${frame} ${toSingleLineText(message).toWellFormed()}`;
+  const visibleMessage = toDisplayText(message).replace(/[\n\t]+/gu, ' ').toWellFormed();
+  const line = `${frame} ${visibleMessage}`;
   let width = 0;
   let prefix = '';
   for (const grapheme of segmentGraphemes(line)) {
