@@ -8,6 +8,7 @@ import type { EpicSnapshot } from '../../infra/epics/projection.js';
 import type { ManagerDisplayEvent } from './savedEvents.js';
 import type { ConversationActivity, ConversationText } from '../../shared/types/conversation-activity.js';
 import type { ToolActivityTurnState, ToolActivityEntry } from '../../shared/tool-activity/types.js';
+import type { DirectorNoticeAttribution } from '../director/notificationDisplay.js';
 
 export type ConversationDisplayAssignment = ManagerAssignment | { readonly kind: 'daemon'; readonly repositoryDirectories: readonly string[] };
 
@@ -47,7 +48,7 @@ export type SnapshotValue =
   | { kind: 'director_manager'; manager: ManagerAssignment }
   | { kind: 'director_goal'; goal: ConversationDisplayGoal; managerId: string; preparedPr?: { number: number; url: string; head: string } }
   | { kind: 'inquiry'; inquiry: { target: QuestionTarget; question: GoalQuestion; objective?: string } }
-  | { kind: 'display_event'; event: ManagerDisplayEvent; directorNotificationRecordedAt?: string };
+  | { kind: 'display_event'; event: ManagerDisplayEvent; directorNotificationRecordedAt?: string; directorNotice?: DirectorNoticeAttribution };
 export type SnapshotItem = SnapshotValue | { kind: 'remove'; key: string };
 export type SnapshotMode = 'initial' | 'delta';
 export interface OutputVersion { revision: number; stateSequence: number; operationId: string | null }
@@ -78,7 +79,7 @@ export type PortOutput =
   | { kind: 'user_message'; operationId: string; message: string }
   | { kind: 'reply' | 'progress'; operationId: string; message: string }
   | { kind: 'pending' | 'running'; state: ConversationState }
-  | { kind: 'notice'; id: string; message: string }
+  | { kind: 'notice'; id: string; message: string; directorNotice?: DirectorNoticeAttribution }
   | { kind: 'inquiry'; target: QuestionTarget; question: GoalQuestion }
   | { kind: 'result'; operationId: string; result: OperationResult };
 export interface ConversationDelivery {

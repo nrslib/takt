@@ -37,7 +37,6 @@ export function useDirectorInventory(items: readonly SnapshotDisplayItem[], rows
   const current = useRef<Navigation | null>(null);
   const update = (next: Navigation | null): void => { current.current = next; setNavigation(next); };
   const managers = new Map(items.flatMap((item) => item.kind === 'director_manager' ? [[conversationId(item.manager), item]] : []));
-  const preparedCount = items.filter((item) => item.kind === 'director_goal' && item.preparedPr !== undefined).length;
   const candidates = navigation === null ? [] : items.filter((item): item is ManagerItem | GoalItem => item.kind === navigation.kind);
   const managerLabel = (id: string) => {
     const item = managers.get(id);
@@ -104,7 +103,7 @@ export function useDirectorInventory(items: readonly SnapshotDisplayItem[], rows
     return { key, selected, title, description };
   });
   const offset = Math.min(navigation?.detailOffset ?? 0, lastOffset);
-  return { navigation, entries, preparedCount, detail: detail.slice(offset, offset + pageRows), count: candidates.length,
+  return { navigation, entries, detail: detail.slice(offset, offset + pageRows), count: candidates.length,
     open, handleInput, isOpen: () => current.current !== null };
 }
 

@@ -48,10 +48,9 @@ export function createDaemonConversationInput(options: {
           if (item.kind === 'remove') throw new Error('Conversation owner must provide a complete projection');
           if (item.kind === 'tool_history' && attachment.input.binding.port !== 'tui') continue;
           if (item.kind === 'display_event') {
-            if (attachment.input.assignment.kind !== 'daemon' && item.recordedAt !== undefined && Date.parse(item.recordedAt) < attachment.startedAt) continue;
-            yield { kind: 'display_event', event: item.event,
-              ...(item.directorNotificationRecordedAt === undefined ? {}
-                : { directorNotificationRecordedAt: item.directorNotificationRecordedAt }) };
+            const { recordedAt, ...display } = item;
+            if (attachment.input.assignment.kind !== 'daemon' && recordedAt !== undefined && Date.parse(recordedAt) < attachment.startedAt) continue;
+            yield display;
           } else if (item.kind === 'state') yield { ...item, state: { ...item.state, queuedMessageCount: snapshot.queuedMessageCount } };
           else yield item;
         }
