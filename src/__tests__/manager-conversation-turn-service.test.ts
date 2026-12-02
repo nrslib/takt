@@ -188,7 +188,7 @@ function directorSummary(objective = '記事一覧') {
   return { objective, outOfScope: ['記事編集'], acceptanceCriteria: ['公開記事を一覧できる'], constraints: [],
     managerId: conversationId({ kind: 'repository', repositoryDirectory: '/blog' }), repositoryDirectory: '/blog' };
 }
-function directorApproval(revision: number): TurnEvent {
+function directorApproval(revision: number): Extract<TurnEvent, { kind: 'human_command' }> {
   return { kind: 'human_command', speaker: { namespace: 'human', id: 'test' }, command: { kind: 'approve_summary', revision, conversationId: conversationId({ kind: 'daemon' }) } };
 }
 
@@ -279,6 +279,70 @@ it.each([false, true])('resumes a legacy reserved director goal with its origina
   expect(doubles.register).toHaveBeenCalledWith(expect.objectContaining({ id: reservedGoalId, cwd: repositoryDirectory,
     creationOrigin: 'director', directorProposal: { conversationId: directorConversationId, revision } }), f.io.signal);
   expect(f.request).not.toHaveBeenCalled();
+});
+
+it('returns the saved goal when a registered director approval is replayed without requiring a pending proposal', async () => {
+  const f = fixture();
+  const directorConversationId = conversationId({ kind: 'daemon' });
+  const { managerId, repositoryDirectory } = directorSummary();
+  const revision = 4;
+  const goalId = randomUUID();
+  const goal = { ...goalRecord(), id: goalId, creationOrigin: 'director' as const,
+    directorProposal: { conversationId: directorConversationId, revision } };
+  f.input.state.assignment = { kind: 'daemon' };
+  f.input.turn.conversationId = directorConversationId;
+  f.input.event.conversationId = directorConversationId;
+  f.input.state.revision = revision + 1;
+  f.input.state.pending = null;
+  f.input.state.approval = { state: 'registered', revision, goalId, managerId, repositoryDirectory };
+  f.input.event.event = directorApproval(revision);
+  doubles.getGoal.mockResolvedValue(goal);
+
+  const outcome = await f.service.execute(f.input, f.io);
+
+  expect(outcome).toMatchObject({ kind: 'completed', result: { kind: 'goal_registered', goal } });
+  expect(doubles.directorManager).toHaveBeenCalledWith('/config', managerId);
+  expect(doubles.getGoal).toHaveBeenCalledWith(goalId, repositoryDirectory);
+  expect(doubles.register).not.toHaveBeenCalled();
+  expect(f.request).not.toHaveBeenCalled();
+});
+
+it('keeps a pending-required replay of a registered director approval stale', async () => {
+  const f = fixture();
+  const directorConversationId = conversationId({ kind: 'daemon' });
+  const { managerId, repositoryDirectory } = directorSummary();
+  const revision = 4;
+  f.input.state.assignment = { kind: 'daemon' };
+  f.input.turn.conversationId = directorConversationId;
+  f.input.event.conversationId = directorConversationId;
+  f.input.state.revision = revision + 1;
+  f.input.state.pending = null;
+  f.input.state.approval = { state: 'registered', revision, goalId: randomUUID(), managerId, repositoryDirectory };
+  const approval = directorApproval(revision);
+  if (approval.command.kind !== 'approve_summary') throw new Error('Expected summary approval command');
+  f.input.event.event = { ...approval, command: { ...approval.command, requirePending: true } };
+
+  expect(await f.service.execute(f.input, f.io)).toMatchObject({ kind: 'completed', result: { kind: 'error', code: 'stale_summary' } });
+  expect(doubles.directorManager).not.toHaveBeenCalled();
+  expect(doubles.getGoal).not.toHaveBeenCalled();
+});
+
+it('does not return a registered director goal when its manager no longer owns the repository', async () => {
+  const f = fixture();
+  const directorConversationId = conversationId({ kind: 'daemon' });
+  const { managerId } = directorSummary();
+  const revision = 4;
+  f.input.state.assignment = { kind: 'daemon' };
+  f.input.turn.conversationId = directorConversationId;
+  f.input.event.conversationId = directorConversationId;
+  f.input.state.revision = revision + 1;
+  f.input.state.pending = null;
+  f.input.state.approval = { state: 'registered', revision, goalId: randomUUID(), managerId, repositoryDirectory: '/outside' };
+  f.input.event.event = directorApproval(revision);
+
+  expect(await f.service.execute(f.input, f.io)).toMatchObject({ kind: 'completed', result: { kind: 'error' } });
+  expect(doubles.directorManager).toHaveBeenCalledWith('/config', managerId);
+  expect(doubles.getGoal).not.toHaveBeenCalled();
 });
 
 it('rejects director approval before handoff when the proposal revision cannot advance', async () => {

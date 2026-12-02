@@ -250,6 +250,14 @@ export function createConversationTurnService(configDirectory: string, runtime: 
                 throw error;
               }
             }
+            if (existing?.state === 'registered' && existing.revision === command.revision) {
+              if (command.requirePending) throw new ConversationError('stale_summary');
+              if (existing.managerId === undefined) throw new ConversationError('stale_summary');
+              const approvedManager = await resolveDirectorManager(configDirectory, existing.managerId);
+              await resolveAssignedProjectRoot(existing.repositoryDirectory, approvedManager);
+              return { kind: 'completed', result: { kind: 'goal_registered',
+                goal: await new GoalStore(existing.repositoryDirectory).get(existing.goalId) } };
+            }
             if (priorPending === null || priorPending.revision !== command.revision || state.current.revision !== command.revision) {
               throw new ConversationError('stale_summary');
             }
