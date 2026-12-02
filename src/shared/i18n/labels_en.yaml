@@ -450,11 +450,13 @@ tui:
     exceededStart: "Saved stopping position: {start} (iteration {iteration})"
 
 director:
+  goalHandedOff: "The approved proposal was handed to the manager. Registration results will follow separately. Operation ID: {id}"
+  registrationCompleted: "Manager registration result ({kind}): {ids}"
+  registrationFailed: "Manager registration failed. Automatic retry is disabled. {reason}\nSaved IDs: {ids}"
   dismissProposal: "Dismiss proposal"
   proposalInputHint: "↑↓ Pick·↵ OK·Esc Drop·^R Q&A·Ctrl+G Goals·Ctrl+L Manager·Ctrl+O Tool log·^C Exit"
   compactProposalInputHint: "↑↓·↵ OK·Esc×·^R?·^G Goals·^L Mgr·^O Hist·^C Exit"
   proposalHint: "The proposal stays pending when you send a separate request. To edit it, send the changes you want."
-  slackGoalRegistered: "Goal registered: {id}"
   slackStatuses:
     accepted: "Director｜Request accepted"
     result: "Director｜Reply"

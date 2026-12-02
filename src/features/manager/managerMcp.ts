@@ -11,7 +11,7 @@ export const TAKT_MANAGER_MCP_SERVER_NAME = 'takt_mgr_9f92c6ea76364b51a45846a08e
 interface ManagerMcpOptions {
   turnScope: TurnToolScope;
   requestDaemon?: import('../mcp/server.js').TaktMcpServerOptions['requestDaemon'];
-  conversationTurn?: () => { patrol: boolean } | undefined;
+  conversationTurn?: import('../mcp/server.js').TaktMcpServerOptions['conversationTurn'];
 }
 
 export async function connectManagerMcp(

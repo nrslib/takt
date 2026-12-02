@@ -32,13 +32,17 @@ director 是实验性功能，行为、配置和保存的数据格式可能随�
 
 `takt_add_manager` 等名称是 director 使用的工具。用户通过对话提出请求即可。
 
-## 确认一次即可注册
+## 确认方案并交给 manager
 
-确定负责的 manager 后，director 会提出包含 manager、仓库、目的、范围外事项、验收条件和约束的注册方案。请检查内容，如需更改，在对话中说明并确认修改后的方案。
+确定负责的 manager 后，director 会提出包含 manager、仓库、目的、范围外事项、验收条件、Gherkin 和约束的注册方案。请检查内容，如需更改，在对话中说明并确认修改后的方案。
 
 在 TUI 中清空输入框，用 `↑↓` 选择“Register goal”，然后按 `Enter`。默认选项是“Dismiss proposal”。选择该项或按 `Esc` 可撤回方案。讨论其他请求时，待确认的方案会保留。`/clear` 会重置会话并保留方案。日语界面中的这两个选项分别是“登録する”和“登録案を取り下げる”。当前界面不提供中文按钮名。
 
-人确认一次后，目标就会注册到选定的 manager，无需在 manager 中再次确认。目标会保存创建来源 `director` 和已确认方案的版本。没有人工确认，AI 发言或发送给 manager 的消息都不能完成注册。
+点击注册按钮后，约定的原方案会被持久化并交给选定的 manager。交接完成与注册完成是两回事。manager 判断一个仓库即可完成时注册单个目标；需要修改多个仓库时注册 Epic 和各仓库的子目标。无需在 manager 中再次批准同一方案。
+
+目的、验收条件、Gherkin、约束和范围外事项保持约定的内容。Epic 的创建历史保留原方案，所有验收条件都分配给子目标。如需更改约定，manager 会先向人提问，不创建目标。目标保留 `creationOrigin: director`、初始 `questionRoute: director` 和已确认的方案版本。AI 发言和普通转达消息不构成批准。
+
+注册方式及创建的目标和 Epic ID 会保存在记录中并通知人。交接或注册失败时，原方案和已创建的部分结果仍会保留，并通知人。不会自动重试；daemon 或 manager 重启后，也不会从同一方案重复创建目标或 Epic。
 
 ## 通过 Slack 确认
 
@@ -53,7 +57,7 @@ director:
 
 使用与 manager 相同的 Slack App，并将机器人邀请到 director 频道。在启动 daemon 的 shell 中设置 `TAKT_SLACK_APP_TOKEN` 和 `TAKT_SLACK_BOT_TOKEN`，不要把令牌写进配置文件。修改 Slack 配置后重新启动 daemon。详细步骤参阅[配置指南](./configuration.zh-CN.md#通过-slack-与-director-对话)。
 
-注册方案也会显示在配置的频道中。点击“Register goal”注册，或点击“Dismiss proposal”撤回方案。日语显示分别为“登録する”和“登録案を取り下げる”。请确认当前方案，不要使用更改前的旧版本。
+注册方案也会显示在配置的频道中。点击“Register goal”将方案交给 manager，或点击“Dismiss proposal”撤回方案。日语显示分别为“登録する”和“登録案を取り下げる”。请确认当前方案，不要使用更改前的旧版本。
 
 `director.slack.allowed_user_ids` 适用于发言、director 的注册按钮和询问按钮。不在列表中的人点击注册按钮也不会注册目标。配置 Slack 时此项必填，空数组表示不接受任何人的发言或操作。manager 的询问操作使用独立的 `manager.slack.allowed_user_ids`。
 

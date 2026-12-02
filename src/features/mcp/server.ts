@@ -1,4 +1,6 @@
 import { WaitCommandInputSchema } from '../../core/daemon/waitCommand.js';
+import { DIRECTOR_REGISTRATION_TOOL, registerDirectorGoalTool } from './directorGoalRegistration.js';
+import type { DirectorRegistrationContext } from '../../core/daemon/goalRegistration.js';
 import type { DaemonStateReply, DaemonStateRequest } from '../../core/daemon/processProtocol.js';
 import { jsonResult } from './response.js';
 import { EPIC_TOOL_NAMES, registerEpicTools } from './epicOperations.js';
@@ -109,6 +111,7 @@ export const TAKT_MCP_READ_ONLY_TOOL_NAMES = [
 ] as const;
 
 export const TAKT_MCP_MANAGER_TOOL_NAMES = [
+  DIRECTOR_REGISTRATION_TOOL,
   ...EPIC_TOOL_NAMES,
   ...TAKT_MCP_READ_ONLY_TOOL_NAMES,
   'takt_add_workspace_repository', 'takt_remove_workspace_repository', 'takt_rename_workspace',
@@ -137,7 +140,7 @@ export interface TaktMcpServerOptions {
   toolSet?: TaktMcpToolSet;
   includeReferenceMarkers?: boolean;
   goalExecutionConnection?: ManagerMcpConnection;
-  conversationTurn?: () => { patrol: boolean } | undefined;
+  conversationTurn?: () => { patrol: boolean; directorRegistration?: DirectorRegistrationContext } | undefined;
 }
 
 function buildMcpOperationDependencies(
@@ -238,6 +241,8 @@ export function createTaktMcpServer(
     }, false));
   }
   if (options.toolSet === 'manager') {
+    registerDirectorGoalTool(server, { configDirectory: globalConfigDirectory, currentAssignment, withTurn, turnSignal,
+      currentProposal: () => options.conversationTurn?.()?.directorRegistration });
     registerEpicTools(server, { globalConfigDirectory, currentAssignment, withTurn, turnSignal,
       changed: options.requestDaemon === undefined ? undefined : async (workspaceId, epicId, reason) => {
         const reply = await options.requestDaemon!({ kind: 'publish_epic_events', workspaceId, epicId, reason });

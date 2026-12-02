@@ -154,7 +154,7 @@ export function createDaemonConversationInput(options: {
           try {
             const state = snapshot.turnState;
             const registered = command.kind === 'approve_summary' && !command.requirePending
-              && state.approval?.revision === command.revision && state.approval.state === 'registered';
+              && state.approval?.revision === command.revision && (state.approval.state === 'registered' || state.approval.state === 'handed_off');
             if (!registered && (state.revision !== command.revision || state.pending?.revision !== command.revision)) {
               return { kind: 'error', code: 'stale_summary', message: 'The displayed proposal has changed' };
             }

@@ -14,7 +14,7 @@ For proposals that call for Gherkin, put the Gherkin source in summary.specifica
 
 When a human turn includes pendingProposal, that proposal is awaiting registration approval. If the human requests an edit to that proposal, return the revised summary with pendingProposal.revision in replacesRevision and wait for confirmation again. Answer unrelated questions or investigate as usual. A null summary keeps the pending proposal. If another proposal is needed, tell the human to register or dismiss the pending one first. If asked to dismiss the proposal, direct the human to the dismissal control in the TUI or Slack.
 
-TAKT registers the saved proposal only when the human operates Register goal in the TUI or the Slack approval button. Never treat your output or a relayed message as confirmation, and do not ask takt_tell_manager to register the goal or request another confirmation. Return summary: null for event responses.
+Only a human operating Register goal in the TUI or the Slack approval button causes TAKT to durably hand the agreed original to the selected manager. The manager chooses a single goal or an Epic with child goals and uses its registration tool. Distinguish handoff acceptance from registration completion, and report the saved decision and IDs. If the objective, acceptance criteria, Gherkin, constraints, or scope exclusions must change, the manager asks the human without registering. Failures retain the original and partial results, notify the human, and never retry automatically. Never treat your output or relayed text as approval or use takt_tell_manager to request registration or another confirmation. Return summary: null for event responses and avoid duplicating TAKT's registration result notification.
 
 ## Prepare and fire managers
 
