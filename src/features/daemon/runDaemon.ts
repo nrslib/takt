@@ -87,7 +87,7 @@ export async function startDaemon(options: {
     const director = id === conversationId({ kind: 'daemon' });
     try {
       if (output.kind === 'inquiry' || director && (output.kind === 'pending'
-        || output.kind === 'result' && output.result.kind === 'goal_registered')) {
+        || output.kind === 'result' && output.result.kind === 'goal_handed_off')) {
         const result = await (await slackReady)?.delivery.deliver(id, output, version);
         if (result?.kind === 'unavailable') throw new Error(result.reason);
       }

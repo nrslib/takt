@@ -1,4 +1,5 @@
 import { ManagerDelegationRefSchema, ManagerResultEventSchema } from './managerResult.js';
+import { ApprovedDirectorGoalSchema } from './goalRegistration.js';
 import { WaitCommandCompletedSchema, WaitCommandInputSchema } from './waitCommand.js';
 import { EpicEventSchema, PatrolEventSchema } from './epicEvent.js';
 import { z } from 'zod/v4';
@@ -59,7 +60,7 @@ const event = z.discriminatedUnion('kind', [
     agentOverrides: ConversationAgentOverridesSchema.optional() }).strict(),
   z.object({ kind: z.literal('inquiry_answer'), command: answerCommand }).strict(),
   z.object({ kind: z.enum(['task_completed', 'task_failed']), task, result: GoalTaskResultSchema }).strict(),
-  z.object({ kind: z.literal('director_message'), directorConversationId: id, text, origin: DirectorMessageOriginSchema.optional(), humanInstructionAt: z.iso.datetime().optional(), repositoryDirectory: text.optional(), inquiryAnswer: z.object({ questionId: id, question: text.optional(), answer: GoalAnswerSchema }).strict().optional() }).strict(),
+  z.object({ kind: z.literal('director_message'), directorConversationId: id, text, origin: DirectorMessageOriginSchema.optional(), humanInstructionAt: z.iso.datetime().optional(), repositoryDirectory: text.optional(), registration: ApprovedDirectorGoalSchema.optional(), inquiryAnswer: z.object({ questionId: id, question: text.optional(), answer: GoalAnswerSchema }).strict().optional() }).strict(),
   z.object({ kind: z.literal('goal_pr_failed'), ...repositoryGoal, expectedSha: z.string(), reason: z.string() }).strict(),
   z.object({ kind: z.literal('goal_registered'), ...repositoryGoal }).strict(),
   z.object({ kind: z.literal('goal_resumed'), ...repositoryGoal, origin: GoalExecutionOriginSchema.optional() }).strict(),
@@ -71,6 +72,7 @@ const acceptedEvent = z.object({ eventId: id, requestId: id, conversationId: id,
   operationId: id, acceptedSequence: version.refine((v) => v > 0), lane: z.enum(['human', 'other']),
 }).strict().refine((value) => (value.lane === 'human') === ['human_command', 'inquiry_answer'].includes(value.event.kind)) satisfies z.ZodType<AcceptedEvent>;
 const operationResult = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('goal_handed_off'), revision: version, managerId: id, operationId: id, message: text }).strict(),
   z.object({ kind: z.literal('reply'), message: text }).strict(),
   z.object({ kind: z.literal('notice'), message: text }).strict(),
   z.object({ kind: z.literal('goal_registered'), goal: GoalSchema }).strict(),
@@ -87,6 +89,7 @@ const start = z.object({ event: acceptedEvent, turn: TurnIdentitySchema, state, 
   value.event.conversationId === value.turn.conversationId && value.event.operationId === value.turn.operationId) satisfies z.ZodType<TurnStart>;
 
 const stateRequest = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('handoff_director_goal'), revision: version.refine((value) => value > 0) }).strict(),
   z.object({ kind: z.literal('add_director_manager'), repositoryDirectories: z.array(z.string().min(1)).min(1) }).strict(),
   z.object({ kind: z.literal('fire_director_manager'), managerId: z.string().regex(/^manager-[a-f0-9]{64}$/) }).strict(),
   z.object({ kind: z.literal('publish_epic_events'), workspaceId: z.uuid(), epicId: z.uuid(), reason: z.string().trim().min(1) }).strict(),

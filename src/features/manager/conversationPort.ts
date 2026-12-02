@@ -63,6 +63,7 @@ export interface SnapshotRead extends OutputVersion {
 export type Submission = { kind: 'accepted'; operationId: string; eventId?: string; acceptedSequence?: number; queuedMessageCount?: number }
   | { kind: 'error'; code: string; message: string };
 export type OperationResult =
+  | { kind: 'goal_handed_off'; revision: number; managerId: string; operationId: string; message: string }
   | { kind: 'reply'; message: string }
   | { kind: 'notice'; message: string }
   | { kind: 'proposal_created'; proposal: { revision: number; repositoryDirectory: string }; message: string }

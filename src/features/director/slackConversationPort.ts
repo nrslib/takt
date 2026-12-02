@@ -54,8 +54,8 @@ export function createDirectorSlackConversationPort(options: {
       if (terminal === undefined && pending?.revision === proposalState?.revision && proposalState?.delivered) return { kind: 'delivered' };
       if (pending === null) {
         if (terminal === undefined && proposalState === null) return { kind: 'delivered' };
-        const text = terminal ?? (approval?.state === 'registered' && approval.revision === proposalState?.revision
-          ? getLabel('director.slackGoalRegistered', options.language, { id: approval.goalId })
+        const text = terminal ?? (approval?.state === 'handed_off' && approval.revision === proposalState?.revision
+          ? getLabel('director.goalHandedOff', options.language, { id: approval.operationId })
           : getLabel('manager.slackGoalDismiss', options.language));
         for (const thread of proposalPosts) {
           const result = await options.client.updateMessage(thread, text, []);
@@ -115,10 +115,8 @@ export function createDirectorSlackConversationPort(options: {
           return inquiryDelivery.deliver(output.target, output.question, () => accepting);
         }
         if (currentId !== id || output.kind !== 'result' || version.operationId !== output.operationId
-          || output.result.kind !== 'goal_registered') return { kind: 'delivered' };
-        const goal = output.result.goal;
-        return updateProposal(null, null, getLabel('manager.goalRegistered', options.language,
-          { name: goal.objective, id: goal.id, branch: goal.branch }));
+          || output.result.kind !== 'goal_handed_off') return { kind: 'delivered' };
+        return updateProposal(null, null, output.result.message);
       },
     },
   };
@@ -138,7 +136,7 @@ export function createDirectorSlackConversationPort(options: {
       if (target === undefined) return { kind: 'delivered' };
       targets.delete(output.operationId);
       try {
-        return output.result.kind === 'goal_registered' ? { kind: 'delivered' }
+        return output.result.kind === 'goal_registered' || output.result.kind === 'goal_handed_off' ? { kind: 'delivered' }
           : await postReply(target.endpoint, output.result.kind === 'error' ? 'error' : 'result', output.result.message);
       } finally { detach(target.attachmentId); }
     } };

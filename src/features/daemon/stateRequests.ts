@@ -1,4 +1,5 @@
 import { realpath, stat } from 'node:fs/promises';
+import { handoffDirectorGoal } from '../director/goalRegistration.js';
 import { DaemonEpicFiles } from '../../infra/daemon/epicFiles.js';
 import { publishEpicEvents } from './epicEvents.js';
 import { WaitCommandInputSchema } from '../../core/daemon/waitCommand.js';
@@ -83,6 +84,10 @@ export function createDaemonStateRequests(options: {
       return { kind: 'event_accepted', admission };
     }
     if (source?.state.assignment.kind !== 'daemon' || turn.conversationId !== conversationId({ kind: 'daemon' })) return forbidden();
+    if (request.kind === 'handoff_director_goal') {
+      if (context?.kind !== 'human_approval' || context.revision !== request.revision) return forbidden();
+      return { kind: 'event_accepted', admission: await handoffDirectorGoal(conversations, options.ingress, turn, request.revision, signal) };
+    }
     if (request.kind === 'notify_director') {
       const managerResult = context?.kind === 'manager_result' ? context : undefined;
       const notificationId = managerResult === undefined ? request.notificationId : managerResultNotificationId(managerResult.operationId);

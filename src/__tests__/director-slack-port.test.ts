@@ -10,7 +10,6 @@ import type { SlackInquiryBinding } from '../infra/slack/inquiryBindings.js';
 import { createInquiry } from '../infra/goals/inquiry.js';
 import { SLACK_INQUIRY_ACTION } from '../features/manager/slackInquiryBlocks.js';
 import { SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS } from '../features/manager/slackConversationPort.js';
-import { goalRecord } from './helpers/goal-fixtures.js';
 import type { KnownBlock } from '@slack/types';
 
 const inquiryBindings = vi.hoisted(() => new Map<string, SlackInquiryBinding>());
@@ -62,6 +61,10 @@ function fixture(language: 'ja' | 'en' = 'en') {
 function result(operationId = 'operation') {
   return { kind: 'result' as const, operationId, result: { kind: 'reply' as const, message: 'Director reply' } };
 }
+function handoffResult(language: 'ja' | 'en' = 'en') {
+  return { kind: 'goal_handed_off' as const, revision: 4, managerId: proposal().state.pending.managerId,
+    operationId: 'handoff-operation', message: getLabel('director.goalHandedOff', language, { id: 'handoff-operation' }) };
+}
 const version = { revision: 1, stateSequence: 1, operationId: 'operation' };
 
 function proposal(revision = 4) {
@@ -74,10 +77,10 @@ function proposalButtons(blocks: readonly KnownBlock[]) {
   return blocks.flatMap((block) => block.type === 'actions' ? block.elements.filter((element) => element.type === 'button') : []);
 }
 
-function registeredProposal(revision = 4) {
+function handedOffProposal(revision = 4) {
   const state = proposal(revision).state;
   return { kind: 'pending' as const, state: { ...state, revision: revision + 1, pending: null,
-    approval: { state: 'registered' as const, revision, goalId: goalRecord().id,
+    approval: { state: 'handed_off' as const, revision, operationId: 'handoff-operation',
       managerId: state.pending.managerId, repositoryDirectory: state.pending.repositoryDirectory } } };
 }
 
@@ -87,20 +90,20 @@ function proposalWithObjective(revision: number, objective: string) {
     summary: { ...current.state.pending.summary, objective } } } };
 }
 
-it.each(['registered', 'dismissed'] as const)('terminates only the successful initial post as %s after a later post fails', async (outcome) => {
+it.each(['handed_off', 'dismissed'] as const)('terminates only the successful initial post as %s after a later post fails', async (outcome) => {
   const { port, client, posts, postResults } = fixture();
   try {
     postResults.push({ kind: 'delivered' }, { kind: 'unavailable', reason: 'post-offline' });
     expect(await port.delivery.deliver(id, proposalWithObjective(4, 'A'.repeat(30000)), version)).toMatchObject({ kind: 'unavailable' });
     expect(client.postMessage).toHaveBeenCalledTimes(2);
     expect([...posts.keys()]).toEqual(['posted']);
-    const cleared = registeredProposal();
-    await port.delivery.deliver(id, outcome === 'registered' ? cleared
+    const cleared = handedOffProposal();
+    await port.delivery.deliver(id, outcome === 'handed_off' ? cleared
       : { ...cleared, state: { ...cleared.state, approval: null } }, version);
     expect(client.updateMessage).toHaveBeenCalledOnce();
     expect(client.updateMessage.mock.calls[0]![0]).toEqual({ channelId: 'C0DIR', parentTs: 'posted' });
-    expect(posts.get('posted')).toEqual({ text: outcome === 'registered'
-      ? getLabel('director.slackGoalRegistered', 'en', { id: goalRecord().id }) : getLabel('manager.slackGoalDismiss', 'en'), blocks: [] });
+    expect(posts.get('posted')).toEqual({ text: outcome === 'handed_off'
+      ? getLabel('director.goalHandedOff', 'en', { id: 'handoff-operation' }) : getLabel('manager.slackGoalDismiss', 'en'), blocks: [] });
   } finally { await port.close(); }
 });
 
@@ -113,9 +116,9 @@ it.each(['delivered', 'unavailable'] as const)('keeps the revised registration t
     expect(posts.size).toBe(kind === 'delivered' ? 2 : 1);
     const ids = [...posts.keys()];
     client.updateMessage.mockClear();
-    await port.delivery.deliver(id, registeredProposal(5), version);
+    await port.delivery.deliver(id, handedOffProposal(5), version);
     expect(client.updateMessage.mock.calls.map(([thread]) => thread.parentTs)).toEqual(ids);
-    for (const post of posts.values()) expect(post).toEqual({ text: getLabel('director.slackGoalRegistered', 'en', { id: goalRecord().id }), blocks: [] });
+    for (const post of posts.values()) expect(post).toEqual({ text: getLabel('director.goalHandedOff', 'en', { id: 'handoff-operation' }), blocks: [] });
   } finally { await port.close(); }
 });
 
@@ -128,9 +131,9 @@ it.each(['delivered', 'unavailable'] as const)('keeps the revised registration t
     expect(await port.delivery.deliver(id, proposal(5), version)).toMatchObject({ kind });
     if (kind === 'unavailable') expect(posts.get('posted')).toEqual(before);
     else expect(posts.get('posted')!.text).toContain('検索付き記事一覧');
-    await port.delivery.deliver(id, registeredProposal(5), version);
+    await port.delivery.deliver(id, handedOffProposal(5), version);
     expect(client.updateMessage).toHaveBeenCalledTimes(2);
-    expect(posts.get('posted')).toEqual({ text: getLabel('director.slackGoalRegistered', 'en', { id: goalRecord().id }), blocks: [] });
+    expect(posts.get('posted')).toEqual({ text: getLabel('director.goalHandedOff', 'en', { id: 'handoff-operation' }), blocks: [] });
   } finally { await port.close(); }
 });
 
@@ -140,11 +143,11 @@ it.each([4, 6])('classifies a partially delivered revision six using approval re
     await port.delivery.deliver(id, proposalWithObjective(4, 'A'.repeat(30000)), version);
     updateResults.push({ kind: 'delivered' }, { kind: 'unavailable', reason: 'revision-offline' });
     expect(await port.delivery.deliver(id, proposalWithObjective(6, 'B'.repeat(30000)), version)).toMatchObject({ kind: 'unavailable' });
-    const registered = registeredProposal(approvalRevision);
+    const registered = handedOffProposal(approvalRevision);
     await port.delivery.deliver(id, { ...registered, state: { ...registered.state, revision: 7 } }, version);
     expect(client.updateMessage).toHaveBeenCalledTimes(4);
     for (const post of posts.values()) expect(post).toEqual({ text: approvalRevision === 6
-      ? getLabel('director.slackGoalRegistered', 'en', { id: goalRecord().id }) : getLabel('manager.slackGoalDismiss', 'en'), blocks: [] });
+      ? getLabel('director.goalHandedOff', 'en', { id: 'handoff-operation' }) : getLabel('manager.slackGoalDismiss', 'en'), blocks: [] });
   } finally { await port.close(); }
 });
 
@@ -165,12 +168,12 @@ it('retains the registration target until all terminal updates succeed', async (
   try {
     await port.delivery.deliver(id, proposalWithObjective(4, 'A'.repeat(30000)), version);
     updateResults.push({ kind: 'delivered' }, { kind: 'unavailable', reason: 'terminal-offline' });
-    expect(await port.delivery.deliver(id, registeredProposal(), version)).toMatchObject({ kind: 'unavailable' });
+    expect(await port.delivery.deliver(id, handedOffProposal(), version)).toMatchObject({ kind: 'unavailable' });
     expect(proposalButtons(posts.get('posted-2')!.blocks)).toHaveLength(2);
-    expect(await port.delivery.deliver(id, registeredProposal(), version)).toEqual({ kind: 'delivered' });
+    expect(await port.delivery.deliver(id, handedOffProposal(), version)).toEqual({ kind: 'delivered' });
     expect(client.updateMessage).toHaveBeenCalledTimes(4);
-    for (const post of posts.values()) expect(post).toEqual({ text: getLabel('director.slackGoalRegistered', 'en', { id: goalRecord().id }), blocks: [] });
-    await port.delivery.deliver(id, registeredProposal(), version);
+    for (const post of posts.values()) expect(post).toEqual({ text: getLabel('director.goalHandedOff', 'en', { id: 'handoff-operation' }), blocks: [] });
+    await port.delivery.deliver(id, handedOffProposal(), version);
     expect(client.updateMessage).toHaveBeenCalledTimes(4);
   } finally { await port.close(); }
 });
@@ -193,35 +196,35 @@ it.each(['delivered', 'unavailable'] as const)('resends the same proposal only w
   } finally { await port.close(); }
 });
 
-it.each(['ja', 'en'] as const)('keeps the registered goal visible when only its detailed update fails (%s)', async (language) => {
+it.each(['ja', 'en'] as const)('keeps the handoff receipt visible when only its detailed update fails (%s)', async (language) => {
   const { port, client, posts, updateResults } = fixture(language);
   try {
     await port.delivery.deliver(id, proposal(), version);
     updateResults.push({ kind: 'delivered' }, { kind: 'unavailable', reason: 'detail-offline' });
-    expect(await port.delivery.deliver(id, registeredProposal(), version)).toEqual({ kind: 'delivered' });
+    expect(await port.delivery.deliver(id, handedOffProposal(), version)).toEqual({ kind: 'delivered' });
     expect(await port.delivery.deliver(id, { kind: 'result', operationId: 'operation',
-      result: { kind: 'goal_registered', goal: goalRecord() } }, version)).toMatchObject({ kind: 'unavailable' });
+      result: handoffResult(language) }, version)).toMatchObject({ kind: 'unavailable' });
     expect(client.updateMessage).toHaveBeenCalledTimes(2);
     const displayed = posts.get('posted')!;
-    expect(displayed.text).toBe(getLabel('director.slackGoalRegistered', language, { id: goalRecord().id }));
-    expect(displayed.text).toContain(goalRecord().id);
+    expect(displayed.text).toBe(getLabel('director.goalHandedOff', language, { id: 'handoff-operation' }));
+    expect(displayed.text).toContain('handoff-operation');
     expect(displayed.text).not.toContain(getLabel('manager.slackGoalDismiss', language));
     expect(proposalButtons(displayed.blocks)).toEqual([]);
   } finally { await port.close(); }
 });
 
-it('still delivers the detailed registration after its preceding update fails', async () => {
+it('still delivers the detailed handoff after its preceding update fails', async () => {
   const { port, client, posts, updateResults } = fixture();
   try {
     await port.delivery.deliver(id, proposal(), version);
     updateResults.push({ kind: 'unavailable', reason: 'receipt-offline' }, { kind: 'delivered' });
-    expect(await port.delivery.deliver(id, registeredProposal(), version)).toMatchObject({ kind: 'unavailable' });
+    expect(await port.delivery.deliver(id, handedOffProposal(), version)).toMatchObject({ kind: 'unavailable' });
     expect(proposalButtons(posts.get('posted')!.blocks)).toHaveLength(2);
     expect(await port.delivery.deliver(id, { kind: 'result', operationId: 'operation',
-      result: { kind: 'goal_registered', goal: goalRecord() } }, version)).toEqual({ kind: 'delivered' });
+      result: handoffResult() }, version)).toEqual({ kind: 'delivered' });
     expect(client.updateMessage).toHaveBeenCalledTimes(2);
     const displayed = posts.get('posted')!;
-    for (const value of [goalRecord().id, goalRecord().objective, goalRecord().branch]) expect(displayed.text).toContain(value);
+    expect(displayed.text).toContain('handoff-operation');
     expect(proposalButtons(displayed.blocks)).toEqual([]);
   } finally { await port.close(); }
 });
@@ -230,10 +233,10 @@ it('preserves a completed post on later empty output and dismisses a newer propo
   const { port, client, posts } = fixture();
   try {
     await port.delivery.deliver(id, proposal(), version);
-    const registered = registeredProposal();
+    const registered = handedOffProposal();
     await port.delivery.deliver(id, registered, version);
     await port.delivery.deliver(id, { kind: 'result', operationId: 'operation',
-      result: { kind: 'goal_registered', goal: goalRecord() } }, version);
+      result: handoffResult() }, version);
     const completed = structuredClone(posts.get('posted'));
     const count = client.updateMessage.mock.calls.length;
     await port.delivery.deliver(id, registered, version);
@@ -245,15 +248,15 @@ it('preserves a completed post on later empty output and dismisses a newer propo
     for (const button of proposalButtons(posts.get('posted')!.blocks)) expect(JSON.parse(button.value!).revision).toBe(6);
     await port.delivery.deliver(id, { ...registered, state: { ...registered.state, revision: 7 } }, version);
     expect(posts.get('posted')).toEqual({ text: getLabel('manager.slackGoalDismiss', 'en'), blocks: [] });
-    expect(posts.get('posted')!.text).not.toContain(goalRecord().id);
+    expect(posts.get('posted')!.text).not.toContain('handoff-operation');
   } finally { await port.close(); }
 });
 
-it.each(['reserved', 'registered'] as const)('displays the current proposal while an approval is %s', async (state) => {
+it.each([4, 6])('displays the current proposal with an earlier handoff revision %s', async (revision) => {
   const { port, posts } = fixture();
   try {
     const current = proposal(6);
-    const approval = { ...registeredProposal().state.approval, state, revision: state === 'reserved' ? 6 : 4 };
+    const approval = { ...handedOffProposal().state.approval, revision };
     await port.delivery.deliver(id, { ...current, state: { ...current.state, approval } }, version);
     const displayed = posts.get('posted')!;
     expect(displayed.text).toContain(current.state.pending.summary.objective);
@@ -318,21 +321,21 @@ it('updates the already posted director proposal when its scope changes in the s
   } finally { await port.close(); }
 });
 
-it.each(['dismissed', 'registered'] as const)('removes the proposal buttons from the original Slack post after it is %s', async (terminal) => {
+it.each(['dismissed', 'handed_off'] as const)('removes the proposal buttons from the original Slack post after it is %s', async (terminal) => {
   const { port, client } = fixture();
   try {
     await port.delivery.deliver(id, proposal(), { revision: 4, stateSequence: 1, operationId: null });
     expect(client.postMessage).toHaveBeenCalledOnce();
     const cleared = { ...proposal().state, revision: 5, pending: null,
-      approval: terminal === 'registered' ? registeredProposal().state.approval : null };
+      approval: terminal === 'handed_off' ? handedOffProposal().state.approval : null };
     await port.delivery.deliver(id, { kind: 'pending', state: cleared }, { revision: 5, stateSequence: 2, operationId: null });
-    if (terminal === 'registered') await port.delivery.deliver(id, { kind: 'result', operationId: 'operation',
-      result: { kind: 'goal_registered', goal: goalRecord() } }, { revision: 5, stateSequence: 3, operationId: 'operation' });
+    if (terminal === 'handed_off') await port.delivery.deliver(id, { kind: 'result', operationId: 'operation',
+      result: handoffResult() }, { revision: 5, stateSequence: 3, operationId: 'operation' });
     expect(client.updateMessage).toHaveBeenCalled();
     const [thread, text, blocks] = client.updateMessage.mock.calls.at(-1)!;
     expect(thread).toEqual({ channelId: 'C0DIR', parentTs: 'posted' });
     expect(proposalButtons(blocks)).toEqual([]);
-    if (terminal === 'registered') expect(text + JSON.stringify(blocks)).toContain(goalRecord().id);
+    if (terminal === 'handed_off') expect(text + JSON.stringify(blocks)).toContain('handoff-operation');
     else expect(text).toBe(getLabel('manager.slackGoalDismiss', 'en'));
   } finally { await port.close(); }
 });
@@ -498,7 +501,7 @@ it('releases only the matching registration attachment and leaves proposal updat
   await port.receiveAction(endpoint, SLACK_GOAL_APPROVE, JSON.stringify({ conversationId: id, revision: 4 }));
   const delivery = input.open.mock.calls[0]![1];
   const registered = { kind: 'result' as const, operationId: 'operation',
-    result: { kind: 'goal_registered' as const, goal: goalRecord() } };
+    result: handoffResult() };
   await delivery.deliver('other', registered, version);
   await delivery.deliver(id, registered, { ...version, operationId: 'other' });
   await delivery.deliver(id, { ...registered, operationId: 'other' }, { ...version, operationId: 'other' });
@@ -507,7 +510,7 @@ it('releases only the matching registration attachment and leaves proposal updat
   expect(input.detach).toHaveBeenCalledExactlyOnceWith('attachment');
   await port.delivery.deliver(id, registered, version);
   expect(client.updateMessage).toHaveBeenCalledExactlyOnceWith({ channelId: 'C0DIR', parentTs: 'posted' },
-    getLabel('manager.goalRegistered', 'en', { name: goalRecord().objective, id: goalRecord().id, branch: goalRecord().branch }), []);
+    getLabel('director.goalHandedOff', 'en', { id: 'handoff-operation' }), []);
   expect(client.postThreadMessage).toHaveBeenCalledOnce();
   await port.close();
   expect(input.detach).toHaveBeenCalledOnce();

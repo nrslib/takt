@@ -61,6 +61,7 @@ const displayAssignmentSchema = z.union([
   ...displayManagerSchema.options,
 ]);
 const operationResultSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('goal_handed_off'), revision: z.number().int().nonnegative(), managerId: z.string(), operationId: z.string(), message: z.string() }).strict(),
   z.object({ kind: z.literal('reply'), message: z.string() }).strict(),
   z.object({ kind: z.literal('notice'), message: z.string() }).strict(),
   z.object({ kind: z.literal('goal_registered'), goal: GoalSchema }).strict(),

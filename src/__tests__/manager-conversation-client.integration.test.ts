@@ -1831,6 +1831,7 @@ it('regenerates with /make-goal on the same screen and registers the new proposa
   await waitFor(async () => expect((await new ConversationStateStore(directory).read(record.id))?.record?.approval)
     .toMatchObject({ revision: 5, state: 'registered' }));
   const receipt = (await new ConversationStateStore(directory).read(record.id))?.record!.approval!;
+  if (!('goalId' in receipt)) throw new Error('Expected a manager registration receipt');
   const goals = (await new GoalStore(repository).list()).goals;
   expect(goals).toHaveLength(1);
   expect(await new GoalStore(repository).get(receipt.goalId)).toMatchObject(summary);
@@ -2071,6 +2072,7 @@ it.each([
     await waitFor(async () => expect((await fixture.store.read(selected.conversationId))?.record).toMatchObject({ pending: null, running: null }));
     if (kind === 'approve_summary') {
       const receipt = (await fixture.store.read(selected.conversationId))!.record.approval!;
+      if (!('goalId' in receipt)) throw new Error('Expected a manager registration receipt');
       expect(receipt).toMatchObject({ revision: 5, state: 'registered' });
       expect((await new GoalStore(repository).get(receipt.goalId)).objective).toBe(pending.summary.objective);
       expect(registration).toHaveBeenCalledOnce();

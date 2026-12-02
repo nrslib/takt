@@ -201,20 +201,34 @@ export function createConversationTurnService(configDirectory: string, runtime: 
         }
         if (human && command.kind === 'approve_summary') {
           const existing = state.current.approval;
+          if (assignment.kind === 'daemon') {
+            if (existing?.state === 'handed_off' && existing.revision === command.revision) {
+              return { kind: 'completed', result: { kind: 'goal_handed_off', revision: existing.revision,
+                managerId: existing.managerId, operationId: existing.operationId,
+                message: getLabel('director.goalHandedOff', language, { id: existing.operationId }) } };
+            }
+            if (priorPending === null || priorPending.revision !== command.revision || state.current.revision !== command.revision) {
+              throw new ConversationError('stale_summary');
+            }
+            const revision = nextRevision(state.current.revision);
+            const reply = await io.request({ kind: 'handoff_director_goal', revision: command.revision });
+            if (reply.kind !== 'event_accepted' || reply.admission.kind !== 'accepted') throw new Error('Director proposal handoff failed');
+            if (priorPending.managerId === undefined) throw new ConversationError('invalid_assignment');
+            return { kind: 'completed', result: { kind: 'goal_handed_off', revision: command.revision,
+              managerId: priorPending.managerId, operationId: reply.admission.operationId,
+              message: getLabel('director.goalHandedOff', language, { id: reply.admission.operationId }) },
+              change: state.change({ approval: { state: 'handed_off', revision: command.revision,
+                managerId: priorPending.managerId, operationId: reply.admission.operationId, repositoryDirectory: priorPending.repositoryDirectory },
+                proposal: { revision, pending: null } }) };
+          }
+          if (existing?.state === 'handed_off') throw new ConversationError('invalid_assignment');
           if (command.requirePending && (priorPending?.revision !== command.revision || state.current.revision !== command.revision)) throw new ConversationError('stale_summary');
-          const approvedProposal = existing?.revision === command.revision ? existing : priorPending;
-          const selectedManagerId = approvedProposal?.managerId;
-          const approvedManager = assignment.kind !== 'daemon' ? assignment : selectedManagerId === undefined
-            ? undefined : await resolveDirectorManager(configDirectory, selectedManagerId);
-          if (approvedManager === undefined) throw new ConversationError('stale_summary');
           if (existing?.revision === command.revision && existing.state === 'registered') {
-            if (assignment.kind === 'daemon') await resolveAssignedProjectRoot(existing.repositoryDirectory, approvedManager);
-            else if (!assignment.repositoryDirectories.includes(existing.repositoryDirectory)) throw new ConversationError('invalid_assignment');
+            if (!assignment.repositoryDirectories.includes(existing.repositoryDirectory)) throw new ConversationError('invalid_assignment');
             result = { kind: 'goal_registered', goal: await new GoalStore(existing.repositoryDirectory).get(existing.goalId) };
           } else {
             if (priorPending === null || priorPending.revision !== command.revision || state.current.revision !== command.revision) throw new ConversationError('stale_summary');
-            if (assignment.kind === 'daemon') await resolveAssignedProjectRoot(priorPending.repositoryDirectory, approvedManager);
-            else if (!assignment.repositoryDirectories.includes(priorPending.repositoryDirectory)) throw new ConversationError('invalid_assignment');
+            if (!assignment.repositoryDirectories.includes(priorPending.repositoryDirectory)) throw new ConversationError('invalid_assignment');
             validateManagerSummary(priorPending.summary);
             nextRevision(state.current.revision);
             const reservation = existing?.revision === command.revision ? existing
@@ -235,8 +249,7 @@ export function createConversationTurnService(configDirectory: string, runtime: 
               const managerId = conversationId({ kind: 'repository', repositoryDirectory });
               const goal = await withManagerLifecycleLock(configDirectory, managerId, io.signal,
                 () => registerReservedGoal({ ...priorPending.summary,
-                  ...(assignment.kind === 'daemon' ? { creationOrigin: 'director' as const,
-                    directorProposal: { conversationId: input.turn.conversationId, revision: reservation.revision } } : { creationOrigin: 'manager' as const }),
+                  creationOrigin: 'manager' as const,
                   cwd: repositoryDirectory, id: reservation.goalId }, io.signal));
               return { kind: 'completed', result: { kind: 'goal_registered', goal }, change: state.change({
                 approval: { ...reservation, state: 'registered' }, proposal: { revision: nextRevision(state.current.revision), pending: null },
@@ -308,6 +321,8 @@ export function createConversationTurnService(configDirectory: string, runtime: 
             const directorEventTurn = !human && assignment.kind === 'daemon';
             const output = await resolved.executor.execute({
               prompt,
+              ...(event.kind === 'director_message' && event.registration !== undefined
+                ? { directorRegistration: { operationId: input.turn.operationId, proposal: event.registration } } : {}),
               ...(directorEventTurn ? { eventTurn: true } : {}),
               ...(workspaceAccess === undefined ? {} : { openCodeWorkspaceAccess: workspaceAccess.access }),
               ...(imageAttachments.length === 0 ? {} : { imageAttachments }),

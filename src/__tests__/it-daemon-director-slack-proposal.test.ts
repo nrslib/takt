@@ -18,6 +18,7 @@ import { conversationId } from '../infra/conversations/identity.js';
 import { ConversationStateStore } from '../infra/daemon/conversationStateStore.js';
 import { installDaemonErrorLog } from '../infra/daemon/diagnostics.js';
 import { DaemonNotifications } from '../infra/daemon/notifications.js';
+import { FileEventStore } from '../infra/daemon/eventStore.js';
 import { GoalStore } from '../infra/goals/store.js';
 import { readManagerEvents } from '../infra/goals/events.js';
 import * as slackClient from '../infra/slack/client.js';
@@ -82,8 +83,8 @@ async function fixture(notifyOnApproval = false) {
   const errors: string[] = [];
   const restore = installDaemonErrorLog(async (message) => { errors.push(message); });
   cleanups.push(async () => { restore(); });
-  const execute = vi.fn<PreparedConversationRuntime['executor']['execute']>().mockImplementation(async () => ({
-    message: '登録案を確認してください', summary: { ...summary, managerId, repositoryDirectory: root }, sessionId: undefined, assignment: undefined,
+  const execute = vi.fn<PreparedConversationRuntime['executor']['execute']>().mockImplementation(async (input) => ({
+    message: input.eventTurn ? '' : '登録案を確認してください', summary: input.eventTurn ? null : { ...summary, managerId, repositoryDirectory: root }, sessionId: undefined, assignment: undefined,
   }));
   const business = createConversationTurnService(directory, {
     async resolve(assignment) { return { provider: 'mock', model: null, language: 'ja', contextKey: 'test',
@@ -154,7 +155,7 @@ it('delivers a saved TUI proposal through the daemon to director Slack with both
   expect(f.input.connectedPorts(id)).toEqual(['tui']);
   expect((await f.state()).pending).toMatchObject({ revision: 4, managerId: f.managerId, repositoryDirectory: f.repository });
   expect(await f.goals()).toEqual({ goals: [], errors: [] });
-  expect(f.client.postMessage).toHaveBeenCalledOnce();
+  expect(f.client.postMessage.mock.calls.filter(([, , blocks]) => buttons(blocks).length > 0)).toHaveLength(1);
   const [channel, text, blocks] = f.client.postMessage.mock.calls[0]!;
   expect(channel).toBe('C0DIR');
   for (const part of [summary.objective, ...summary.outOfScope, ...summary.acceptanceCriteria, f.managerId, f.repository]) {
@@ -181,26 +182,28 @@ async function propose(f: Awaited<ReturnType<typeof fixture>>) {
   await f.settled();
   expect((await f.state()).pending?.revision).toBe(4);
 }
-async function registeredGoal(f: Awaited<ReturnType<typeof fixture>>, revision: number, expectedSummary = summary, expectedTurns = 1) {
+async function handedOffProposal(f: Awaited<ReturnType<typeof fixture>>, revision: number, expectedSummary = summary, expectedTurns = 1) {
   const state = await f.state();
-  expect(state).toMatchObject({ pending: null, approval: { state: 'registered', revision } });
-  if (state.approval === null) throw new Error('Expected a saved approval');
-  const goal = await new GoalStore(f.repository).get(state.approval.goalId);
-  expect(goal).toMatchObject({ ...expectedSummary, creationOrigin: 'director', questionRoute: 'director',
-    directorProposal: { conversationId: id, revision } });
-  expect((await f.goals()).goals).toHaveLength(1);
-  expect(f.events()).toHaveLength(1);
-  expect(f.execute).toHaveBeenCalledTimes(expectedTurns);
-  return goal;
+  expect(state).toMatchObject({ pending: null, approval: { state: 'handed_off', revision } });
+  if (state.approval?.state !== 'handed_off') throw new Error('Expected a saved handoff');
+  const receipt = state.approval;
+  const saved = await new FileEventStore(f.directory).readDirectorDelegationEvent(receipt.operationId, new AbortController().signal);
+  expect(saved).toMatchObject({ conversationId: f.managerId, event: { registration: {
+    directorConversationId: id, revision, managerId: f.managerId, repositoryDirectory: f.repository, summary: expectedSummary,
+  } } });
+  expect(await f.goals()).toEqual({ goals: [], errors: [] });
+  expect(f.events()).toEqual([]);
+  expect(f.execute.mock.calls.filter(([input]) => input.eventTurn !== true)).toHaveLength(expectedTurns);
+  return receipt;
 }
-async function expectRegistered(f: Awaited<ReturnType<typeof fixture>>, revision: number) {
-  const goal = await registeredGoal(f, revision);
+async function expectHandedOff(f: Awaited<ReturnType<typeof fixture>>, revision: number) {
+  const receipt = await handedOffProposal(f, revision);
   const [thread, text, blocks] = f.client.updateMessage.mock.calls.at(-1)!;
   expect(thread).toEqual({ channelId: 'C0DIR', parentTs: 'posted' });
-  expect(text).toBe(getLabel('manager.goalRegistered', 'ja', { name: goal.objective, id: goal.id, branch: goal.branch }));
+  expect(text).toBe(getLabel('director.goalHandedOff', 'ja', { id: receipt.operationId }));
   expect(buttons(blocks)).toEqual([]);
   expect(f.posts.get('posted')).toEqual({ text, blocks });
-  return goal;
+  return receipt;
 }
 
 it.each(['approve_summary', 'dismiss_summary'] as const)('reflects TUI %s on the original Slack post and rejects revision three', async (kind) => {
@@ -214,7 +217,7 @@ it.each(['approve_summary', 'dismiss_summary'] as const)('reflects TUI %s on the
 
   expect(await f.submit({ kind, revision: 4, conversationId: id })).toMatchObject({ kind: 'accepted' });
   await f.settled();
-  if (kind === 'approve_summary') await expectRegistered(f, 4);
+  if (kind === 'approve_summary') await expectHandedOff(f, 4);
   else {
     expect(await f.state()).toMatchObject({ pending: null, approval: null });
     expect(await f.goals()).toEqual({ goals: [], errors: [] });
@@ -224,7 +227,7 @@ it.each(['approve_summary', 'dismiss_summary'] as const)('reflects TUI %s on the
     expect(f.posts.get('posted')).toEqual({ text: getLabel('manager.slackGoalDismiss', 'ja'), blocks: [] });
   }
   expect(f.outputs).toContainEqual(expect.objectContaining({ kind: 'result', result: expect.objectContaining({
-    kind: kind === 'approve_summary' ? 'goal_registered' : 'notice',
+    kind: kind === 'approve_summary' ? 'goal_handed_off' : 'notice',
   }) }));
 });
 
@@ -239,7 +242,7 @@ async function proposeObjective(f: Awaited<ReturnType<typeof fixture>>, objectiv
   return next;
 }
 
-it.each(['delivered', 'unavailable'] as const)('keeps both revised posts registered after TUI approval when the detailed update is %s', async (detail) => {
+it.each(['delivered', 'unavailable'] as const)('keeps both revised posts handed off after TUI approval when the detailed update is %s', async (detail) => {
   const f = await fixture(true);
   await proposeObjective(f, 'A'.repeat(30000));
   expect([...f.posts.keys()]).toEqual(['posted', 'posted-2']);
@@ -258,28 +261,27 @@ it.each(['delivered', 'unavailable'] as const)('keeps both revised posts registe
       : [{ kind: 'unavailable' as const, reason: 'detail-offline' }]));
   expect(await f.submit({ kind: 'approve_summary', revision: 5, conversationId: id })).toMatchObject({ kind: 'accepted' });
   await f.settled();
-  const goal = await registeredGoal(f, 5, revised, 2);
-  expect(f.outputs).toContainEqual(expect.objectContaining({ kind: 'result', result: { kind: 'goal_registered', goal } }));
+  const receipt = await handedOffProposal(f, 5, revised, 2);
+  expect(f.outputs).toContainEqual(expect.objectContaining({ kind: 'result', result: expect.objectContaining({ kind: 'goal_handed_off', operationId: receipt.operationId }) }));
   expect(f.updateResults).toEqual([]);
   expect(f.client.updateMessage).toHaveBeenCalledTimes(detail === 'delivered' ? 6 : 5);
   const terminalCalls = f.client.updateMessage.mock.calls.slice(2);
   expect(terminalCalls.slice(0, 2).map(([thread]) => thread.parentTs)).toEqual(['posted', 'posted-2']);
-  expect(terminalCalls[2]![1]).toContain(goal.branch);
+  expect(terminalCalls[2]![1]).toContain(receipt.operationId);
   for (const parentTs of ['posted', 'posted-2']) {
     const displayed = f.posts.get(parentTs)!;
-    expect(displayed.text).toBe(detail === 'delivered'
-      ? getLabel('manager.goalRegistered', 'ja', { name: goal.objective, id: goal.id, branch: goal.branch })
-      : getLabel('director.slackGoalRegistered', 'ja', { id: goal.id }));
-    expect(displayed.text).toContain(goal.id);
+    expect(displayed.text).toBe(getLabel('director.goalHandedOff', 'ja', { id: receipt.operationId }));
+    expect(displayed.text).toContain(receipt.operationId);
     expect(displayed.text).not.toContain(getLabel('manager.slackGoalDismiss', 'ja'));
     expect(buttons(displayed.blocks)).toEqual([]);
   }
   if (detail === 'unavailable') expect(f.errors).toContain('detail-offline');
-  expect(f.client.postMessage).toHaveBeenLastCalledWith('C0DIR', ...directorMessage('notice', '保存済みの通知'));
+  expect(f.client.postMessage).toHaveBeenCalledWith('C0DIR', ...directorMessage('notice', '保存済みの通知'));
+  expect(f.client.postMessage.mock.calls.filter(([, text]) => text.includes('保存済みの通知'))).toHaveLength(1);
   expect(f.input.attachmentCount).toBe(1);
 });
 
-it('registers the revised Slack button after an unused post fails to clear and rejects the old button', async () => {
+it('hands off the revised Slack button after an unused post fails to clear and rejects the old button', async () => {
   const f = await fixture(true);
   await proposeObjective(f, 'A'.repeat(30000));
   expect([...f.posts.keys()]).toEqual(['posted', 'posted-2']);
@@ -302,22 +304,23 @@ it('registers the revised Slack button after an unused post fails to clear and r
 
   f.updateResults.push({ kind: 'delivered' }, { kind: 'delivered' }, { kind: 'unavailable', reason: 'detail-offline' });
   await f.receive(actionEvent(approve.action_id, approve.value, 'U_ALLOWED'));
-  const goal = await registeredGoal(f, 5, revised, 2);
+  const receipt = await handedOffProposal(f, 5, revised, 2);
   expect(f.updateResults).toEqual([]);
   expect(f.client.updateMessage).toHaveBeenCalledTimes(5);
   expect(f.client.updateMessage.mock.calls.slice(2, 4).map(([thread]) => thread.parentTs)).toEqual(['posted', 'posted-2']);
-  expect(f.client.updateMessage.mock.calls[4]![1]).toContain(goal.branch);
+  expect(f.client.updateMessage.mock.calls[4]![1]).toContain(receipt.operationId);
   for (const parentTs of ['posted', 'posted-2']) expect(f.posts.get(parentTs)).toEqual({
-    text: getLabel('director.slackGoalRegistered', 'ja', { id: goal.id }), blocks: [],
+    text: getLabel('director.goalHandedOff', 'ja', { id: receipt.operationId }), blocks: [],
   });
   expect(f.errors).toContain('detail-offline');
-  expect(f.outputs).toContainEqual(expect.objectContaining({ kind: 'result', result: { kind: 'goal_registered', goal } }));
+  expect(f.outputs).toContainEqual(expect.objectContaining({ kind: 'result', result: expect.objectContaining({ kind: 'goal_handed_off', operationId: receipt.operationId }) }));
   expect(f.input.attachmentCount).toBe(1);
-  expect(f.client.postMessage).toHaveBeenCalledTimes(3);
-  expect(f.client.postMessage).toHaveBeenLastCalledWith('C0DIR', ...directorMessage('notice', '保存済みの通知'));
+  expect(f.client.postMessage.mock.calls.filter(([, , blocks]) => buttons(blocks).length > 0)).toHaveLength(1);
+  expect(f.client.postMessage).toHaveBeenCalledWith('C0DIR', ...directorMessage('notice', '保存済みの通知'));
+  expect(f.client.postMessage.mock.calls.filter(([, text]) => text.includes('保存済みの通知'))).toHaveLength(1);
   await f.receive(actionEvent(approve.action_id, approve.value, 'U_ALLOWED'));
-  expect((await f.goals()).goals.map(({ id }) => id)).toEqual([goal.id]);
-  expect(f.events()).toHaveLength(1);
+  expect(await f.goals()).toEqual({ goals: [], errors: [] });
+  expect(f.events()).toEqual([]);
   expect(f.client.updateMessage).toHaveBeenCalledTimes(5);
 });
 
@@ -330,7 +333,7 @@ it('updates the same Slack post to revision five, rejects both old buttons and d
   expect(await f.submit({ kind: 'message', text: '検索も追加して' })).toMatchObject({ kind: 'accepted' });
   await f.settled();
   expect((await f.state()).pending).toMatchObject({ revision: 5, summary: { objective: '検索付き記事一覧' } });
-  expect(f.client.postMessage).toHaveBeenCalledOnce();
+  expect(f.client.postMessage.mock.calls.filter(([, , blocks]) => buttons(blocks).length > 0)).toHaveLength(1);
   expect(f.client.updateMessage).toHaveBeenCalledOnce();
   const [thread, text, blocks] = f.client.updateMessage.mock.calls[0]!;
   expect(thread).toEqual({ channelId: 'C0DIR', parentTs: 'posted' });
@@ -352,7 +355,7 @@ it('updates the same Slack post to revision five, rejects both old buttons and d
   expect(f.input.attachmentCount).toBe(1);
 });
 
-it('registers a TUI proposal once through its emitted Slack button only for an allowed user', async () => {
+it('Slack approval hands the current proposal to its manager and reports handoff separately from registration', async () => {
   const f = await fixture();
   await propose(f);
   const approve = buttons(f.client.postMessage.mock.calls[0]![2]).find((button) => button.action_id === SLACK_GOAL_APPROVE)!;
@@ -365,21 +368,35 @@ it('registers a TUI proposal once through its emitted Slack button only for an a
   expect(f.events()).toEqual([]);
   expect(f.client.updateMessage).not.toHaveBeenCalled();
   await f.receive(actionEvent(approve.action_id, approve.value!, 'U_ALLOWED'));
-  const goal = await expectRegistered(f, 4);
-  expect(accept).toHaveBeenCalledOnce();
-  expect(f.client.updateMessage).toHaveBeenCalledTimes(2);
-  expect(f.client.postMessage).toHaveBeenCalledOnce();
+  expect(await f.goals()).toEqual({ goals: [], errors: [] });
+  expect(f.events()).toEqual([]);
+  const events = new FileEventStore(f.directory);
+  const signal = new AbortController().signal;
+  const history = await events.readDirectorDelegations(0, 10, f.managerId, signal);
+  expect(history.totalCount).toBe(1);
+  const saved = await events.readDirectorDelegationEvent(history.entries[0]!.operationId, signal);
+  expect(saved).toMatchObject({ conversationId: f.managerId, source: 'director',
+    event: { kind: 'director_message', directorConversationId: id } });
+  for (const value of [summary.objective, ...summary.acceptanceCriteria, ...summary.outOfScope]) {
+    expect(JSON.stringify(saved!.event)).toContain(JSON.stringify(value));
+  }
+  expect(f.outputs.filter((output) => output.kind === 'result' && output.result.kind === 'goal_registered')).toEqual([]);
+  expect(f.client.updateMessage).toHaveBeenCalled();
+  expect(buttons(f.posts.get('posted')!.blocks)).toEqual([]);
+  expect(f.posts.get('posted')!.text).not.toContain(getLabel('manager.slackGoalDismiss', 'ja'));
   expect(f.input.attachmentCount).toBe(1);
   await f.receive(actionEvent(approve.action_id, approve.value!, 'U_ALLOWED'));
-  expect(f.events()).toHaveLength(1);
-  expect((await f.goals()).goals.map(({ id }) => id)).toEqual([goal.id]);
-  expect(f.client.updateMessage).toHaveBeenCalledTimes(2);
+  const restored = new FileEventStore(f.directory);
+  expect((await restored.readDirectorDelegations(0, 10, f.managerId, signal)).totalCount).toBe(1);
+  expect(await restored.readDirectorDelegationEvent(history.entries[0]!.operationId, signal)).toEqual(saved);
+  expect(await f.goals()).toEqual({ goals: [], errors: [] });
+  expect(f.events()).toEqual([]);
 });
 
 it('posts a Slack-originated proposal and its terminal update once while replying and releasing its own attachments', async () => {
   const f = await fixture();
   await f.receive(messageEvent());
-  expect(f.client.postMessage).toHaveBeenCalledOnce();
+  expect(f.client.postMessage.mock.calls.filter(([, , blocks]) => buttons(blocks).length > 0)).toHaveLength(1);
   expect(f.client.updateMessage).not.toHaveBeenCalled();
   expect(f.client.postThreadMessage).toHaveBeenCalledTimes(2);
   for (const [thread] of f.client.postThreadMessage.mock.calls) expect(thread).toEqual({ channelId: 'C0DIR', parentTs: '1700000000.000001' });
@@ -387,8 +404,8 @@ it('posts a Slack-originated proposal and its terminal update once while replyin
   expect(f.input.attachmentCount).toBe(1);
   const approve = buttons(f.client.postMessage.mock.calls[0]![2]).find((button) => button.action_id === SLACK_GOAL_APPROVE)!;
   await f.receive(actionEvent(approve.action_id, approve.value!, 'U_ALLOWED'));
-  await expectRegistered(f, 4);
-  expect(f.client.postMessage).toHaveBeenCalledOnce();
+  await expectHandedOff(f, 4);
+  expect(f.client.postMessage.mock.calls.filter(([, , blocks]) => buttons(blocks).length > 0)).toHaveLength(1);
   expect(f.client.updateMessage).toHaveBeenCalledTimes(2);
   expect(f.client.postThreadMessage).toHaveBeenCalledTimes(3);
   expect(f.input.attachmentCount).toBe(1);
@@ -422,53 +439,51 @@ it('reports an unavailable proposal post while preserving the saved pending stat
   expect(f.outputs).toContainEqual(expect.objectContaining({ kind: 'result', result: { kind: 'reply', message: '登録案を確認してください' } }));
 });
 
-it('reports failed registration updates without rolling back or repeating registration and still delivers saved notifications', async () => {
+it('reports failed handoff updates without repeating delivery and still delivers saved notifications', async () => {
   const f = await fixture(true);
   await propose(f);
   const original = structuredClone(f.posts.get('posted'));
   f.client.updateMessage.mockResolvedValue({ kind: 'unavailable', reason: 'update-offline' });
   await f.submit({ kind: 'approve_summary', revision: 4, conversationId: id });
   await f.settled();
-  const state = await f.state();
-  expect(state).toMatchObject({ pending: null, approval: { state: 'registered', revision: 4 } });
-  if (state.approval === null) throw new Error('Expected a saved approval');
-  const goal = await new GoalStore(f.repository).get(state.approval.goalId);
-  expect(goal.directorProposal).toEqual({ conversationId: id, revision: 4 });
-  expect((await f.goals()).goals).toHaveLength(1);
-  expect(f.events()).toHaveLength(1);
-  expect(f.outputs).toContainEqual(expect.objectContaining({ kind: 'result', result: { kind: 'goal_registered', goal } }));
+  const receipt = await handedOffProposal(f, 4);
+  expect(f.outputs).toContainEqual(expect.objectContaining({ kind: 'result', result: expect.objectContaining({
+    kind: 'goal_handed_off', operationId: receipt.operationId,
+  }) }));
   expect(f.errors).toContain('update-offline');
-  expect(f.client.updateMessage).toHaveBeenCalledTimes(2);
+  expect(f.client.updateMessage).toHaveBeenCalledTimes(3);
   expect(f.posts.get('posted')).toEqual(original);
   for (const [, text] of f.client.updateMessage.mock.calls) expect(text).not.toContain(getLabel('manager.slackGoalDismiss', 'ja'));
-  expect(f.client.postMessage).toHaveBeenCalledTimes(2);
-  expect(f.client.postMessage).toHaveBeenLastCalledWith('C0DIR', ...directorMessage('notice', '保存済みの通知'));
-  expect(f.execute).toHaveBeenCalledOnce();
+  expect(f.client.postMessage.mock.calls.filter(([, text]) => text.includes('保存済みの通知'))).toHaveLength(1);
+  expect(f.client.postMessage).toHaveBeenCalledWith('C0DIR', ...directorMessage('notice', '保存済みの通知'));
+  expect(f.client.postMessage.mock.calls.filter(([, text]) => text.includes('保存済みの通知'))).toHaveLength(1);
+  expect(f.execute.mock.calls.filter(([input]) => input.eventTurn !== true)).toHaveLength(1);
 });
 
-it.each(['tui', 'slack'] as const)('retains a registered receipt after a %s approval when only the detailed Slack update fails', async (origin) => {
+it.each(['tui', 'slack'] as const)('retains a handoff receipt after a %s approval when only the detailed Slack update fails', async (origin) => {
   const f = await fixture(true);
   await propose(f);
   const approve = buttons(f.posts.get('posted')!.blocks).find((button) => button.action_id === SLACK_GOAL_APPROVE)!;
   f.updateResults.push({ kind: 'delivered' }, { kind: 'unavailable', reason: 'detail-offline' });
   if (origin === 'slack') await f.receive(actionEvent(approve.action_id, approve.value, 'U_ALLOWED'));
   else { await f.submit({ kind: 'approve_summary', revision: 4, conversationId: id }); await f.settled(); }
-  const goal = await registeredGoal(f, 4);
+  const receipt = await handedOffProposal(f, 4);
   expect(f.client.updateMessage).toHaveBeenCalledTimes(2);
   expect(f.updateResults).toEqual([]);
-  expect(f.client.updateMessage.mock.calls[1]![1]).toContain(goal.branch);
+  expect(f.client.updateMessage.mock.calls[1]![1]).toContain(receipt.operationId);
   expect(f.errors).toContain('detail-offline');
   const displayed = f.posts.get('posted')!;
-  expect(displayed.text).toBe(getLabel('director.slackGoalRegistered', 'ja', { id: goal.id }));
+  expect(displayed.text).toBe(getLabel('director.goalHandedOff', 'ja', { id: receipt.operationId }));
   expect(displayed.text).not.toContain(getLabel('manager.slackGoalDismiss', 'ja'));
   expect(buttons(displayed.blocks)).toEqual([]);
-  expect(f.outputs).toContainEqual(expect.objectContaining({ kind: 'result', result: { kind: 'goal_registered', goal } }));
+  expect(f.outputs).toContainEqual(expect.objectContaining({ kind: 'result', result: expect.objectContaining({ kind: 'goal_handed_off', operationId: receipt.operationId }) }));
   expect(f.input.attachmentCount).toBe(1);
-  expect(f.client.postMessage).toHaveBeenCalledTimes(2);
-  expect(f.client.postMessage).toHaveBeenLastCalledWith('C0DIR', ...directorMessage('notice', '保存済みの通知'));
+  expect(f.client.postMessage.mock.calls.filter(([, text]) => text.includes('保存済みの通知'))).toHaveLength(1);
+  expect(f.client.postMessage).toHaveBeenCalledWith('C0DIR', ...directorMessage('notice', '保存済みの通知'));
+  expect(f.client.postMessage.mock.calls.filter(([, text]) => text.includes('保存済みの通知'))).toHaveLength(1);
   await f.receive(actionEvent(approve.action_id, approve.value, 'U_ALLOWED'));
-  expect((await f.goals()).goals.map(({ id }) => id)).toEqual([goal.id]);
-  expect(f.events()).toHaveLength(1);
+  expect(await f.goals()).toEqual({ goals: [], errors: [] });
+  expect(f.events()).toEqual([]);
   expect(f.posts.get('posted')).toEqual(displayed);
   expect(f.client.updateMessage).toHaveBeenCalledTimes(2);
 });
