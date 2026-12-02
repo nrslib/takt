@@ -415,6 +415,21 @@ beforeEach(() => {
 });
 
 describe('runTui', () => {
+  it('enables skill expansion on the ordinary conversation view', async () => {
+    const tree = scriptRender();
+    const run = startRun();
+    await waitForMount(tree, 1);
+    try {
+      expect(tree.conversationProps()).toMatchObject({ enableSkillExpansion: true });
+    } finally {
+      tree.conversationProps().onExit(
+        { kind: 'result', result: { action: 'cancel', task: '' } }, { history: [], queue: [] },
+      );
+      const result = await run;
+      if (result.kind === 'selected') result.result.cleanupAttachments?.();
+    }
+  });
+
   describe('operation feedback in the same conversation', () => {
     const input = (text: string) => ({
       text, abortSignal: new AbortController().signal, onAssistantChunk: vi.fn(),

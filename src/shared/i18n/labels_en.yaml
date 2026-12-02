@@ -354,6 +354,11 @@ issue:
 
 # ===== Ink TUI =====
 tui:
+  skills:
+    syntax: "Specify a skill as /skill:<tool>:<skill-name>."
+    tool: "Supported skill tools: {tools}."
+    name: "Skill names cannot contain path separators, whitespace, or '..'."
+    readFailed: "Could not read skill {reference}.\n{paths}"
   ui:
     thinking: "Thinking..."
     toolHistoryCompact: "Tools: Ctrl+O to expand · PageUp/PageDown to scroll"
