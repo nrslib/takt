@@ -19,6 +19,7 @@ export type ConversationCommand =
   | { kind: 'answer_question'; target: QuestionTarget; questionId: string; answer: GoalAnswerInput;
       source?: 'tui' | 'slack' }
   | { kind: 'pause_goal' | 'resume_goal' | 'abort_goal' | 'delete_goal'; goalId: string }
+  | { kind: 'delete_director_goal'; target: { managerId: string; repositoryDirectory: string; goalId: string } }
   | { kind: 'abort_turn'; operationId: string; generation?: number };
 export type QuestionTarget = { goalId: string; repositoryDirectory: string } | { goalId: null; owner: InquiryOwner };
 export interface ConversationState {

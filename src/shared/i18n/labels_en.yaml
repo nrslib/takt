@@ -487,6 +487,12 @@ director:
     listHint: "↑↓ Select / PgUp/PgDn Page / Enter Details / Esc Close"
     detailHint: "↑↓ / PgUp/PgDn Scroll / Esc Back to list"
     missing: "The selected entry is no longer available."
+    deleteHint: "D Delete"
+    deleteWarning: "Permanently delete this goal, its task records, and its saved Manager events."
+    deleteChoiceHint: "↑ Cancel / ↓ Delete / Enter Select / Esc Back"
+    deleteStale: "Deletion canceled. Check the goal in the latest list."
+    deleteWaiting: "Waiting for the goal deletion result."
+    deleteUnconfirmed: "The goal deletion result could not be confirmed."
   preparedPr:
     heading: "Preparation completed · {project} · PR #{number}"
     preparedHead: "Verified: the preparation task for goal {goalId} checked commit {head}."

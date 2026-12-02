@@ -487,6 +487,12 @@ director:
     listHint: "↑↓ 選択 / PgUp/PgDn ページ移動 / Enter 詳細 / Esc 閉じる"
     detailHint: "↑↓ / PgUp/PgDn スクロール / Esc 一覧へ"
     missing: "選んだ項目は現在の一覧にありません。"
+    deleteHint: "D 削除"
+    deleteWarning: "ゴール、関連タスク、保存済みの Manager イベントの記録を削除します。削除は取り消せません。"
+    deleteChoiceHint: "↑ キャンセル / ↓ 削除 / Enter 決定 / Esc 戻る"
+    deleteStale: "削除を取り消しました。最新の一覧で対象のゴールを確認してください。"
+    deleteWaiting: "ゴールの削除結果を待っています。"
+    deleteUnconfirmed: "ゴールの削除結果を確認できませんでした。"
   preparedPr:
     heading: "仕上げ完了 · {project} · PR #{number}"
     preparedHead: "確認済み　ゴール {goalId} の仕上げタスクがコミット {head} を検証しました。"

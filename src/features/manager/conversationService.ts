@@ -31,6 +31,7 @@ import { hasGoalRegistrationArtifacts, registerReservedGoal } from '../../infra/
 import { validateGoalBranchReferences } from '../../infra/goals/git.js';
 import { setGoalExecutionStatus } from '../../infra/goals/execution.js';
 import { deleteFinishedGoal } from '../../infra/goals/deletion.js';
+import { deleteDirectorGoal } from '../director/deleteGoal.js';
 import { TaskRunner } from '../../infra/task/runner.js';
 import { ensureManagerRun } from './autoRun.js';
 import { resolveConfigValue } from '../../infra/config/resolveConfigValue.js';
@@ -89,6 +90,13 @@ export function createConversationTurnService(configDirectory: string, runtime: 
       let promptEvent = event;
       try {
         io.signal.throwIfAborted();
+        if (command.kind === 'delete_director_goal') {
+          if (assignment.kind !== 'daemon' || event.kind !== 'human_command' || input.event.source !== 'tui'
+            || event.speaker.namespace === 'agent') throw new ConversationError('invalid_input');
+          await deleteDirectorGoal(configDirectory, command.target, io.signal);
+          return { kind: 'completed', result: { kind: 'notice',
+            message: getLabel('manager.goalDeleted', language, { goalId: command.target.goalId }) } };
+        }
         if (managerResult && assignment.kind !== 'daemon') throw new ConversationError('invalid_assignment');
         if ((command.kind === 'approve_summary' || command.kind === 'dismiss_summary' || command.kind === 'propose_summary')
           && command.conversationId !== input.turn.conversationId) throw new ConversationError('invalid_assignment');

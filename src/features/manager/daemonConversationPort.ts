@@ -145,7 +145,12 @@ export function createDaemonConversationInput(options: {
             return { kind: 'accepted', operationId: command.operationId };
           } finally { snapshot.cancel(); }
         }
-        if (attachment.input.assignment.kind === 'daemon' && !['message', 'answer_question', 'approve_summary', 'dismiss_summary'].includes(command.kind)) throw new ConversationError('invalid_input');
+        if (command.kind === 'delete_director_goal') {
+          if (attachment.input.assignment.kind !== 'daemon' || attachment.input.binding.port !== 'tui'
+            || attachment.input.speaker.namespace === 'agent') throw new ConversationError('invalid_input');
+        } else if (attachment.input.assignment.kind === 'daemon' && !['message', 'answer_question', 'approve_summary', 'dismiss_summary'].includes(command.kind)) {
+          throw new ConversationError('invalid_input');
+        }
         if ((command.kind === 'approve_summary' || command.kind === 'dismiss_summary')
           && command.conversationId !== id) {
           return { kind: 'error', code: 'invalid_assignment', message: 'Conversation assignment changed' };
