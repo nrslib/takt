@@ -73,19 +73,32 @@ it.each(['ja', 'en'] as const)('switches the director prompt hint between conver
   });
 });
 
-it.each(['ja', 'en'] as const)('shows every available proposal shortcut on one line at 55 columns (%s)', async (lang) => {
+it.each([
+  { lang: 'ja', select: '↑↓ 選択', confirm: 'Enter 決定', dismiss: 'Esc 取下げ', goals: 'ゴール' },
+  { lang: 'en', select: '↑↓', confirm: 'Enter Confirm', dismiss: 'Esc Dismiss', goals: 'Goals' },
+] as const)('shows proposal actions and identifies list shortcuts as the terminal narrows ($lang)', async ({ lang, select, confirm, dismiss, goals }) => {
   const { client } = proposalClient();
   const state = client.getSnapshot().state!;
   const app = render(createElement(DirectorView, { client, startedAt, lang, onExit: vi.fn() }));
-  Object.defineProperty(app.stdout, 'columns', { configurable: true, value: 55 });
-  app.stdout.emit('resize');
+  const resize = (columns: number) => {
+    Object.defineProperty(app.stdout, 'columns', { configurable: true, value: columns });
+    app.stdout.emit('resize');
+  };
   const navigation = ['Ctrl+R', 'Ctrl+G', 'Ctrl+L', 'Ctrl+O', 'Ctrl+C'];
+  const lists = [`Ctrl+G ${goals}`, 'Ctrl+L Manager'];
   const footerKeys = () => stripAnsi(app.lastFrame()!).split('\n').at(-1)!.split('·');
+  resize(80);
+  await vi.waitFor(() => expect(footerKeys()).toEqual([select, confirm, dismiss, 'Ctrl+R', ...lists, 'Ctrl+O', 'Ctrl+C']));
+  resize(55);
+  const compact = ['↑↓', 'Enter', 'Esc', '^R', ...lists, '^O', '^C'];
+  await vi.waitFor(() => expect(footerKeys()).toEqual(compact));
+  resize(48);
   await vi.waitFor(() => expect(footerKeys()).toEqual(['↑↓', 'Enter', 'Esc', ...navigation]));
+  resize(55);
   client.change({ state: { ...state, running: { operationId: randomUUID(), kind: 'turn' } } });
   await vi.waitFor(() => expect(footerKeys()).toEqual(navigation));
   client.change({ state });
-  await vi.waitFor(() => expect(footerKeys()).toEqual(['↑↓', 'Enter', 'Esc', ...navigation]));
+  await vi.waitFor(() => expect(footerKeys()).toEqual(compact));
   app.stdin.write('\x1b[27u');
   await vi.waitFor(() => expect(client.commands()).toEqual([{ kind: 'dismiss_summary', revision: state.revision, conversationId: state.conversationId }]));
 });

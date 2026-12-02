@@ -451,7 +451,8 @@ tui:
 
 director:
   dismissProposal: "Dismiss proposal"
-  proposalInputHint: "↑↓ Select·Enter Confirm·Esc Dismiss·Ctrl+R·Ctrl+G·Ctrl+L·Ctrl+O·Ctrl+C"
+  proposalInputHint: "↑↓·Enter Confirm·Esc Dismiss·Ctrl+R·Ctrl+G Goals·Ctrl+L Manager·Ctrl+O·Ctrl+C"
+  compactProposalInputHint: "↑↓·Enter·Esc·^R·Ctrl+G Goals·Ctrl+L Manager·^O·^C"
   proposalHint: "The proposal stays pending when you send a separate request. To edit it, send the changes you want."
   slackGoalRegistered: "Goal registered: {id}"
   slackStatuses:

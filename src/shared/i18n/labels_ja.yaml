@@ -451,7 +451,8 @@ tui:
 
 director:
   dismissProposal: "登録案を取り下げる"
-  proposalInputHint: "↑↓ 選択 · Enter 決定 · Esc 取下げ · Ctrl+R · Ctrl+G · Ctrl+L · Ctrl+O · Ctrl+C"
+  proposalInputHint: "↑↓ 選択·Enter 決定·Esc 取下げ·Ctrl+R·Ctrl+G ゴール·Ctrl+L Manager·Ctrl+O·Ctrl+C"
+  compactProposalInputHint: "↑↓·Enter·Esc·^R·Ctrl+G ゴール·Ctrl+L Manager·^O·^C"
   proposalHint: "別件を送っても登録案は残ります。案を変える場合は修正内容を送ってください。"
   slackGoalRegistered: "ゴール登録完了: {id}"
   slackStatuses:

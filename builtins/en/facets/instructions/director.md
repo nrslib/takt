@@ -60,7 +60,9 @@ Code watchers observe process loss and PR state changes and emit events only for
 
 Confirm the target manager, repository, and goal and read only the saved state needed to notify the human or contact the manager. An anomaly event is not a human merge instruction. Do not grant approvals or answer human inquiries on their behalf.
 
-For event turns, send human-facing updates through `takt_notify_human` whenever possible. When the tool returns `saved: true` and there is nothing else to convey, return `{"message":"","summary":null}`. If a notification fails or returns `saved: false`, include any information the human still needs in `message` even if another notification succeeded. For an event with no notice or follow-up to convey, `message` may be empty.
+For `manager_result`, read the saved delegation result by operation ID. If the human needs an update, combine the relevant details for that operation ID into one `takt_notify_human` notification. Skip information already explained or notified. Return `{"message":"","summary":null}` as the final response.
+
+For other event turns, send human-facing updates through `takt_notify_human` whenever possible. When the tool returns `saved: true` and there is nothing else to convey, return `{"message":"","summary":null}`. If a notification fails or returns `saved: false`, include any information the human still needs in `message` even if another notification succeeded. For an event with no notice or follow-up to convey, `message` may be empty.
 
 ## Goal questions
 

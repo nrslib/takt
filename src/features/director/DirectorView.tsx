@@ -283,7 +283,8 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
   const abbreviatedKeys = '^R·^G·^L·^O·^C';
   const hints = choosingProposal
     ? canDecideProposal
-      ? [getLabel('director.proposalInputHint', lang), `↑↓·Enter·Esc·${navigationKeys}`, `↑↓·↵·Esc·${abbreviatedKeys}`]
+      ? [getLabel('director.proposalInputHint', lang), getLabel('director.compactProposalInputHint', lang),
+        `↑↓·Enter·Esc·${navigationKeys}`, `↑↓·↵·Esc·${abbreviatedKeys}`]
       : [getLabel('director.navigationInputHint', lang), navigationKeys, abbreviatedKeys]
     : [getLabel('director.inputHint', lang), getLabel('director.compactInputHint', lang), `Enter·${navigationKeys}`, `↵·${abbreviatedKeys}`];
   const promptHint = hints.find((hint) => measureWidth(hint) <= columns) ?? hints.at(-1)!;
