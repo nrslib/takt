@@ -706,6 +706,7 @@
     "src/__tests__/report-inheritance.test.ts",
     "src/__tests__/report-inputs.test.ts",
     "src/__tests__/report-phase-blocked.test.ts",
+    "src/__tests__/report-phase-kiro-tool-kind.test.ts",
     "src/__tests__/report-phase-retry.test.ts",
     "src/__tests__/report-phase-soft-error.test.ts",
     "src/__tests__/report-phase-structured-output-report.test.ts",

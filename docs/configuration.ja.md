@@ -384,6 +384,7 @@ ignore_exceed: false          # takt run / takt watch で --ignore-exceed 相当
 #   kiro:
 #     agent: my-default-agent
 #     effort: medium
+#     mode: spec          # Kiro CLI V3 エージェントモード: default または spec（この例のように agent を指定すると無視される）
 #   pi:
 #     extensions: [npm:pi-fff]
 #     no_skills: true
@@ -962,7 +963,9 @@ workflow の `promotion` entry は `runtime.yaml` で選択された target ladd
 
 **GitHub Copilot CLI** は `model` を `copilot --model <model>` にそのまま渡します。省略時は Copilot CLI のデフォルトが使用されます。
 
-**Kiro CLI** は `model` を `kiro-cli chat --model <model>` にそのまま渡します。省略時は Kiro CLI のデフォルトが使用されます。
+**Kiro CLI** は `model` を `kiro-cli chat --model <model>` にそのまま渡します。省略時は Kiro CLI のデフォルトが使用されます。Kiro provider には Kiro CLI 3.5.0 以降が必要です。TAKT は常に V3 エンジンで起動します（`kiro-cli chat --no-interactive --agent-engine v3`）。セッション ID は `sess_<uuid>` 形式です。`provider_options.kiro.mode` で V3 のモード（`default` または `spec`）を選択できます。`provider_options.kiro.agent` の明示指定が優先され、新規セッションでは Kiro 側の `chat.defaultAgent` 設定も `--mode` より優先されます。非対話実行では、Kiro はワークスペースの信頼状態に関係なく、作業フォルダーの `.kiro` 配下の hook・agent・MCP サーバー設定を読み込みます。`readonly` でも hook と MCP サーバーのコマンドは実行され、`permissions.yaml` では止められません。hook や MCP サーバーの起動に対応する capability がないためです（[Kiro の Workspace trust ドキュメント](https://kiro.dev/docs/permissions.md#workspace-trust)）。そのため、`.kiro` の中身を信頼できるリポジトリでだけ、TAKT で Kiro を使ってください。
+
+**Kiro CLI の権限。** TAKT は、解決した権限モードを `--trust-tools` に対応させます。`readonly` では読み取りと検索のツールだけを信頼します。`edit` ではファイルの書き込みとシェルのツールも信頼し、`full` では `--trust-all-tools` を渡します。プロバイダーのプロファイルの既定は、すべてのステップで `edit` です。`plan` のように `edit: false` のステップも `edit` で動きます。これらを読み取り専用で動かすには、`provider_profiles.kiro.step_permission_overrides` を設定します(例: `plan: readonly`)。動的な並列、`dynamic_facets`、Companion のプールの選択(selector)の呼び出しには、ステップや persona の `provider_options` が引き継がれません。そのため `provider_options.kiro.agent` は使われず、Kiro の既定の agent とモデルが `readonly` で動きます。指定した agent で動かすには、`takt_providers.selector.provider_options.kiro.agent` を設定します。TAKT は Kiro をヘッドレスで動かすので、ワークスペースの hook が `ask` を返しても承認する人がいません。`readonly` と `edit` ではそのツールの呼び出しは実行されず、モデルには確認に応答がなかったと伝わります。`full` では `--trust-all-tools` によって自動で承認されます。TAKT で使う hook は、最終的な `allow` か `deny` を返すようにしてください。
 
 **Devin CLI** は `model` を `devin acp --model <model>` に渡します（例: `swe-2-max`、`swe-2-high`、`swe-2-medium`）。ACP session はその名前を `model` と `thought_level` の config option に解決し、解決・適用できない名前はデフォルトへフォールバックせずエラーになります。この検証は新規 session のみに適用され、再開 session は作成時のモデルを維持するため、指定された名前の再解決は行いません。省略時はユーザーの Devin config に設定されたデフォルトモデルが使用されます。
 
@@ -1756,7 +1759,7 @@ provider option は対応する `TAKT_PROVIDER_OPTIONS_*` 環境変数でも指�
 | Codex の権限と Skill | `TAKT_PROVIDER_OPTIONS_CODEX_PERMISSION_CONTROL=codex`、`TAKT_PROVIDER_OPTIONS_CODEX_SKILLS_REPO=true`、`TAKT_PROVIDER_OPTIONS_CODEX_SKILLS_USER=true` |
 | Claude の Skill | `TAKT_PROVIDER_OPTIONS_CLAUDE_SKILLS_ENABLED=true` |
 | Claude terminal | `TAKT_PROVIDER_OPTIONS_CLAUDE_TERMINAL_BACKEND=tmux`、`TAKT_PROVIDER_OPTIONS_CLAUDE_TERMINAL_TIMEOUT_MS=900000`、`TAKT_PROVIDER_OPTIONS_CLAUDE_TERMINAL_KEEP_SESSION=false`、`TAKT_PROVIDER_OPTIONS_CLAUDE_TERMINAL_TRANSCRIPT_POLL_INTERVAL_MS=500` |
-| Kiro の agent と effort | `TAKT_PROVIDER_OPTIONS_KIRO_AGENT=planner-agent`、`TAKT_PROVIDER_OPTIONS_KIRO_EFFORT=medium` |
+| Kiro の agent・effort・mode | `TAKT_PROVIDER_OPTIONS_KIRO_AGENT=planner-agent`、`TAKT_PROVIDER_OPTIONS_KIRO_EFFORT=medium`、`TAKT_PROVIDER_OPTIONS_KIRO_MODE=spec` |
 | Pi の推論・リソース | `TAKT_PROVIDER_OPTIONS_PI_THINKING_LEVEL=high`、`TAKT_PROVIDER_OPTIONS_PI_EXTENSIONS='["npm:pi-fff"]'`、`TAKT_PROVIDER_OPTIONS_PI_NO_EXTENSIONS=true`、`TAKT_PROVIDER_OPTIONS_PI_NO_SKILLS=true`、`TAKT_PROVIDER_OPTIONS_PI_NO_PROMPT_TEMPLATES=true`、`TAKT_PROVIDER_OPTIONS_PI_NO_THEMES=true`、`TAKT_PROVIDER_OPTIONS_PI_NO_CONTEXT_FILES=true` |
 | Pi の system prompt | `TAKT_PROVIDER_OPTIONS_PI_SYSTEM_PROMPT_MODE=append` または `replace` |
 
