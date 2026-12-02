@@ -77,6 +77,12 @@ describe('parallel test runner configuration', () => {
 });
 
 describe('npm test execution', () => {
+  it('routes filesystem OpenCode permission tests to light integration instead of heavy integration', () => {
+    const target = 'src/__tests__/opencode-client-permission.test.ts';
+    expect(selectNpmTestRuns([target])).toEqual([
+      { npmArgs: ['run', 'test:it:light', '--', target] },
+    ]);
+  });
   it('should execute npm-cli through Node without a shell', () => {
     expect(resolveNpmInvocation('/opt/node/bin/node', '/opt/node/lib/node_modules/npm/bin/npm-cli.js')).toEqual({
       executable: '/opt/node/bin/node',

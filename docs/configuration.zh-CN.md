@@ -940,6 +940,14 @@ OpenCode provider 通过 `opencode serve` 启动私有服务，并使用 SDK 连
 
 在 v2 中，随包提供的 plugin 负责应用工具权限。plugin 不可用时，TAKT 会在执行前报错。执行时使用配置的工具列表和获准的 MCP 设置，响应返回后按 schema 校验结构化输出。
 
+#### manager 负责的隔离克隆
+
+OpenCode manager 会将负责的 repository 中 `.takt/tasks.yaml` 保存的 `goal_id`、`branch`、`worktree_path` 与同一 repository 的已保存 goal 和 `.takt/clone-meta/` 中的 branch、clonePath 对照，只读访问对应的隔离克隆。访问范围包括 `.takt/runs/<run>` 下的日志和报告，已完成和失败的 task 也可读取。每次权限判断都读取当前保存的对应关系，因此会话期间新增克隆或删除对应关系也会生效。无法确认归属的外部克隆和无关外部目录仍被拒绝。路径名称或会话中的手动许可不能证明归属，无需新增设置。
+
+文件工具不能在负责的克隆中编辑或新建文件；即使克隆位于可写 workspace 内，也优先执行此限制。删除 task 记录后残留的克隆也包括在内。普通 manager 调用可以使用 bash；配置只读目录的调用仍会禁用 shell 工具。普通 workspace 文件编辑和只读 `/verify` 的权限保持不变。如果 `.takt/clone-meta/` inventory 报告未知 clone path（`hasUnknownPath`），fail-closed 检查也会拒绝编辑 workspace 根目录下子目录中的文件；workspace 根目录的直接子文件仍可编辑。克隆中的 run 也保留读取外部 TAKT context 的既有权限。
+
+上述归属判断适用于 OpenCode 的文件、搜索工具和 `external_directory` 请求。Bash 可用时，shell 命令仍可访问未负责的克隆等路径；TAKT 不在 OS 层面限制此类访问。
+
 #### OpenCode Skills
 
 v2 默认禁用环境中的 Skill。在旧版全局/项目配置、routing 条目或 workflow/step capability 文件中，将布尔值 `provider_options.opencode.skills.enabled` 设为 `true`，可在 Phase 1 启用原生 Skill 发现和权限。仅有 `Read` 权限不会启用 Skill。TAKT 不会把原生的 `allow`、`deny`、`ask` 强制改为 `allow`，也不会修改 OpenCode 配置或 Skill 文件。
@@ -1983,7 +1991,7 @@ others_category_name: "Other Workflows"
 - **每类 workflow 列表**：`workflows:` 保存该分类显示的 workflow 名称。
 - **Workflow 描述**：把 `workflows:` 条目写成 `- 名称: 描述` 即可在选择项标签中追加简短说明（纯字符串条目仍然可用）。同一 workflow 列入多个分类时，每处都写相同的描述；同一文件内为同名 workflow 写不同描述会报 validation error。用户 overlay 按 workflow 名称覆盖 builtin，也可以添加仅用户存在的名称。
 - **Others 分类**：收集未列入任何分类的 workflow，可用 `show_others_category: false` 关闭。
-- **Builtin 过滤**：用 `enable_builtin_workflows: false` 关闭全部 builtin，或用 `disabled_builtins: [name1, name2]` 关闭指定名称。
+- **Builtin 过滤**：用 `enable_builtin_workflows: false` 关闭全部 builtin，或用 `disabled_builtins: [name1, name2]` 关闭指定名称。这也作用于 `workflow_call`：调用被排除的 builtin（例如 `call: development-core`）会失败。`takt workflow doctor` 和运行时错误会给出调用名、查找过的路径以及排除 builtin 的原因；请把该 workflow（当 `enable_builtin_workflows: false` 时，还包括它调用的依赖 builtin workflow，按依赖关系递归配置）复制到 `.takt/workflows/`，或重新启用 builtin。
 
 ### 重置分类
 

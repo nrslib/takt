@@ -25,6 +25,9 @@ import { conversationActivityLabel } from '../tui/statusText.js';
 import { measureWidth } from '../../shared/utils/grapheme.js';
 import type { PortOutput } from '../manager/conversationPort.js';
 import { DirectorInventoryDialog, useDirectorInventory } from './DirectorInventoryDialog.js';
+import { DirectorGoalDeletionDialog } from './DirectorGoalDeletionDialog.js';
+import { useDirectorGoalDeletion } from './useDirectorGoalDeletion.js';
+import { isGoalFinished } from '../../infra/goals/activity.js';
 import type { DirectorNoticeAttribution } from './notificationDisplay.js';
 
 export function DirectorView({ client, lang, onExit, startedAt }: {
@@ -50,7 +53,6 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
   const questionAnswer = useManagerQuestionAnswer(width, lang);
   const { answerTarget, discussion, finishDiscussion } = questionAnswer;
   const selection = useManagerSelection();
-  const inventory = useDirectorInventory(snapshot.items, rows, width, lang);
   const savingAnswer = useRef(false);
   const submittingProposal = useRef(false);
   const pending = snapshot.state?.pending;
@@ -81,6 +83,8 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
   const append = (message: string, role: TranscriptEntry['role'] = 'assistant'): void => {
     if (mounted.current) setEntries((prior) => [...prior, { role, content: toDisplayText(sanitizeSensitiveText(message)) }]);
   };
+  const deletion = useDirectorGoalDeletion(client, snapshot, lang, append);
+  const inventory = useDirectorInventory(deletion.items, rows, width, lang);
   const appendNotice = (message: string, attribution?: DirectorNoticeAttribution): void => {
     if (attribution?.author === 'system') { append(message); return; }
     const author = getLabel(attribution?.author === 'manager' ? 'director.managerAuthor' : 'director.author', lang);
@@ -121,6 +125,7 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
         displayedMessages.current.add(output.operationId);
         append(output.message, 'user');
       } else if (output.kind === 'result') {
+        if (deletion.observeResult(output.operationId, output.result)) return;
         const message = output.result.kind === 'goal_registered'
           ? getLabel('manager.goalRegistered', lang, { name: output.result.goal.objective, id: output.result.goal.id, branch: output.result.goal.branch })
           : output.result.message;
@@ -164,7 +169,8 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
     total + Math.max(1, Math.ceil(measureWidth(line) / Math.max(1, columns))), 0);
   const toolHeight = tools.height(modal ? 0 : Math.max(1, rows - promptRows - summaryRows - 3
     - Number(snapshot.error !== null) - Number(snapshot.connection !== 'connected') - Number(snapshot.readStatus !== 'complete')
-    - Number(snapshot.state?.interrupted === true) - Number(queued > 0) - Number(pendingQuestionCount > 0) - (active ? 2 : 0)));
+    - Number(snapshot.state?.interrupted === true) - Number(queued > 0) - Number(pendingQuestionCount > 0)
+    - Number(deletion.waiting) - (active ? 2 : 0)));
   usePaste((text) => {
     if (selection.isOpen() || inventory.isOpen() || savingAnswer.current) return;
     if (answerTarget !== null) questionAnswer.switchToFreeText();
@@ -182,7 +188,7 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
   };
   useInput((input, key) => {
     if (key.ctrl && (input === 'c' || input === 'd')) { onExit(); return; }
-    if (savingAnswer.current || inventory.handleInput(key)) return;
+    if (savingAnswer.current || deletion.handleInput(input, key, inventory.readSelectedGoal()) || inventory.handleInput(key)) return;
     if (selection.isOpen()) {
       selection.handleInput(key, (selected) => {
         if (selected.kind === 'answer') { questionAnswer.beginAnswer(selected.target, selected.onCancel); editAnswer(createEditorState('')); }
@@ -292,8 +298,12 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
     <TranscriptView entries={entries} userMessageColors={FALLBACK_USER_MESSAGE_COLORS}
       startupNotice={getLabel('director.experimentalNotice', lang)} />
     {summary !== '' && !modal && <Text>{summary}</Text>}
-    <DirectorInventoryDialog inventory={inventory} lang={lang}
-      readStatus={snapshot.connection === 'connected' ? snapshot.readStatus : 'incomplete'} />
+    {deletion.confirmation === null
+      ? <DirectorInventoryDialog inventory={inventory} lang={lang} canDeleteGoal={deletion.canConfirm
+        && inventory.selectedGoal !== undefined && isGoalFinished(inventory.selectedGoal.goal)}
+        readStatus={snapshot.connection === 'connected' ? snapshot.readStatus : 'incomplete'} />
+      : <DirectorGoalDeletionDialog goal={deletion.confirmation.item.goal} approve={deletion.confirmation.approve} lang={lang} />}
+    {deletion.waiting && <Text dimColor>{getLabel('director.inventory.deleteWaiting', lang)}</Text>}
     {shownProposal != null && !modal && <ManagerSummaryDialog approve={approve} lang={lang}
       dismissal={{ label: getLabel('director.dismissProposal', lang), hint: getLabel('director.proposalHint', lang) }} />}
     {selection.selection !== null && <ManagerSelectionDialog selection={selection.selection} lang={lang} />}

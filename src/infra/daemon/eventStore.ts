@@ -155,6 +155,8 @@ export class FileEventStore implements EventStore, ConversationTurns {
           && event.event.command.display !== false ? event.event.command.text : undefined;
         turns.push({ operationId: event.operationId, ...(message === undefined ? {} : { message }),
           acceptedSequence: event.acceptedSequence, pending: record.state === 'queued',
+          ...(event.event.kind === 'human_command' && event.event.command.kind === 'delete_director_goal'
+            ? { directorGoalDeletion: true } : {}),
           ...(record.state === 'settled' ? { outcome: record.result.outcome } : {}) });
       }
       return turns.sort((left, right) => left.acceptedSequence - right.acceptedSequence);

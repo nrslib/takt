@@ -350,11 +350,12 @@ export class DaemonConversations implements ConversationOwner {
       const turns = await this.turns.readTurns(id);
       const cleared = turns.filter(({ message, outcome }) => message?.trim() === CLEAR_COMMAND
         && outcome?.kind === 'completed' && outcome.result.kind === 'notice').at(-1);
-      for (const { outcome, ...saved } of turns) {
+      for (const { outcome, directorGoalDeletion, ...saved } of turns) {
         for (const item of items) {
           if (item.kind === 'tool_history' && item.history.operationId === saved.operationId) item.acceptedSequence = saved.acceptedSequence;
         }
-        if (cleared !== undefined && saved.acceptedSequence < cleared.acceptedSequence) continue;
+        // 切断時に受け取れなかった削除結果は、会話の本文を消した後も操作 ID で復元する。
+        if (cleared !== undefined && saved.acceptedSequence < cleared.acceptedSequence && !directorGoalDeletion) continue;
         if (saved.message !== undefined) items.push({ kind: 'user_message', ...saved, message: saved.message });
         if (outcome !== undefined && outcome.kind !== 'deferred') {
           items.push({ kind: 'turn_result', operationId: saved.operationId, acceptedSequence: saved.acceptedSequence, result: operationResultOf(outcome) });

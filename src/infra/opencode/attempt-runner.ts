@@ -7,7 +7,8 @@
 
 import type { AgentResponse } from '../../core/models/index.js';
 import type { OpenCodeExecutionContext } from './execution-context.js';
-import { isOpenCodeExternalDirectoryRequestAllowed, normalizeOpenCodeExternalDirectories, normalizeOpenCodeWorkspaceDirectories } from './external-directories.js';
+import { normalizeOpenCodeExternalDirectories, normalizeOpenCodeWorkspaceDirectories } from './external-directories.js';
+import { isOpenCodeManagerExternalDirectoryRequestAllowed, resolveOpenCodeManagerAccess } from './manager-access.js';
 import { mapsToOpenCodeEditPermission, toOpenCodeMcpServerPermission } from './allowedTools.js';
 import { AskUserQuestionDeniedError } from '../../core/workflow/ask-user-question-error.js';
 import { buildStructuredJsonSchemaInstruction } from '../../shared/prompts/index.js';
@@ -1593,11 +1594,11 @@ export class OpenCodeAttemptRunner {
               options.allowedTools !== undefined ? permissionRuleset : undefined,
             );
             if (permProps.permission === 'external_directory' && options.workspaceAccess !== undefined) {
-              reply = isOpenCodeExternalDirectoryRequestAllowed(permProps.patterns ?? [], [
+              reply = isOpenCodeManagerExternalDirectoryRequestAllowed(permProps.patterns ?? [], [
                 ...normalizeOpenCodeWorkspaceDirectories(options.workspaceAccess.directories),
                 ...normalizeOpenCodeExternalDirectories(options.externalDirectoryAllowlist),
                 ...normalizeOpenCodeExternalDirectories(options.readonlyDirectories),
-              ]) ? 'once' : 'reject';
+              ], await resolveOpenCodeManagerAccess(options.workspaceAccess.directories)) ? 'once' : 'reject';
             }
             if (permProps.permission === 'skill') {
               reply = 'reject';
