@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { link, lstat, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import type { PrCiFailure } from '../../../core/workflow/system/pr-ci.js';
+import { ciFailureRunKey, ciFailureRunsWithLogs, type PrCiFailure } from '../../../core/workflow/system/pr-ci.js';
 import type { RunPaths } from '../../../core/workflow/run/run-paths.js';
 import { isRealPathInside } from '../../../shared/utils/pathBoundary.js';
 import { ensureDirectoryIgnoredByGit, ensureWorktreeTaktRunsIgnored } from '../../task/projectLocalTaktSync.js';
@@ -36,6 +36,7 @@ async function saveIndex(
 ): Promise<{ failure: PrCiFailure; manifestPath: string; logCount: number }> {
   const saved = new Map<string, string>();
   const unavailable = [...failure.unavailable];
+  const runsWithLogs = ciFailureRunsWithLogs(failure);
   const addUnavailable = (item: PrCiFailure['unavailable'][number]) => {
     if (unavailable.some((existing) => existing.name === item.name && existing.url === item.url
       && existing.reason === item.reason)) return;
@@ -44,11 +45,16 @@ async function saveIndex(
   const checks = [];
   for (const check of failure.checks) {
     const jobs = [];
+    const checkRunKey = ciFailureRunKey(check.run);
     if (check.jobs.length === 0) {
       addUnavailable({ name: check.name, url: check.run.url, reason: 'Failed check has no job evidence' });
     }
     for (const job of check.jobs) {
       signal?.throwIfAborted();
+      if (job.cancelledBySibling === true && !job.log?.trim() && runsWithLogs.has(checkRunKey)) {
+        jobs.push({ id: job.id, name: job.name, url: job.url, logPath: null, cancelledBySibling: true });
+        continue;
+      }
       if (!job.log?.trim()) {
         if (!unavailable.some((item) => item.name === check.name && item.url === job.url)) {
           addUnavailable({ name: check.name, url: job.url, reason: 'Failed job log is missing' });
@@ -113,11 +119,16 @@ export async function saveCiFailureEvidence(
   const view = resolve(canonicalDirectory) === resolve(viewDirectory)
     ? canonical
     : await saveIndex(canonical.failure, viewDirectory, fixRounds, rerunCount, recoveryError, signal);
+  const cancelledBySibling = view.failure.checks.flatMap(({ jobs }) => jobs).filter((job) => job.cancelledBySibling === true).length;
   const external = view.failure.external?.length ?? 0;
+  const notes = [
+    ...(cancelledBySibling === 0 ? [] : [`${cancelledBySibling} failed job(s) are marked cancelledBySibling: cancelled mid-execution after a sibling job in the same run failed (such as fail-fast), so no failure log exists. Judge the sibling failure log, and do not treat them as passed.`]),
+    ...(external === 0 ? [] : [`${external} failed check(s) are listed under external: they have no Actions log and cannot be diagnosed or rerun here. They remain failed; judge the other checks on their own evidence.`]),
+  ];
   return { failure: view.failure,
     promptEvidence: [
-      `PR #${failure.number}; HEAD ${failure.headSha}; complete=${view.failure.complete}; checks=${view.failure.checks.length}; unique job logs=${view.logCount}; external checks=${external}; unavailable=${view.failure.unavailable.length}; fixRounds=${fixRounds}; rerunCount=${rerunCount}.`,
-      ...(external === 0 ? [] : [`${external} failed check(s) are listed under external: they have no Actions log and cannot be diagnosed or rerun here. They remain failed; judge the other checks on their own evidence.`]),
+      `PR #${failure.number}; HEAD ${failure.headSha}; complete=${view.failure.complete}; checks=${view.failure.checks.length}; unique job logs=${view.logCount}; cancelled by sibling jobs=${cancelledBySibling}; external checks=${external}; unavailable=${view.failure.unavailable.length}; fixRounds=${fixRounds}; rerunCount=${rerunCount}.`,
+      ...notes,
       `Evidence index: ${view.manifestPath}`,
     ].join('\n'),
   };
