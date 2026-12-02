@@ -124,6 +124,8 @@ interface Scenario {
   largeCiLogs?: boolean;
   /** Adds a failed external status beside the diagnosable check. */
   externalCiCheck?: boolean;
+  /** Adds a job cancelled mid-execution by a sibling failure (fail-fast) beside the diagnosable check. */
+  failFastCiEvidence?: boolean;
 }
 
 function cacciaWithoutReviewThreads(headSha: string) {
@@ -443,6 +445,11 @@ describe('Builtin PR merge workflow execution', () => {
       const check = { name: scenario.ciName?.field === 'check' ? scenario.ciName.value : `unit-round-${pushes}`,
         run: { id: 10 + pushes, attempt: reruns + 1, headSha, url: `https://github.com/org/repo/actions/runs/${10 + pushes}` },
         jobs };
+      if (scenario.failFastCiEvidence) {
+        return { number, headSha, complete, unavailable: [],
+          checks: [check, { name: 'e2e', run: check.run, jobs: [{ id: 91, name: 'e2e',
+            url: `${check.run.url}/job/91`, cancelledBySibling: true }] }] };
+      }
       return { number, headSha, complete, checks: scenario.largeCiLogs ? [check, { ...check, name: 'second-check' }] : [check],
         ...(scenario.externalCiCheck ? { external: [{ name: 'third-party', url: 'https://ci.example.test/builds/1' }] } : {}),
         unavailable: complete ? [] : [{ name: scenario.ciName?.field === 'unavailable' ? scenario.ciName.value : `unit-round-${pushes}`, reason: 'HTTP 403: cannot read logs' }] };
@@ -1436,7 +1443,7 @@ describe('Builtin PR merge workflow execution', () => {
       expect(path).toBeDefined();
       return JSON.parse(readFileSync(path!, 'utf8')) as {
         checks: Array<{ name: string; run: { id: number; attempt: number; headSha: string };
-          jobs: Array<{ id: number; logPath: string | null }> }>;
+          jobs: Array<{ id: number; logPath: string | null; cancelledBySibling?: boolean }> }>;
         external?: Array<{ name: string }>;
         unavailable: Array<{ reason: string }>;
       };
@@ -1499,6 +1506,23 @@ describe('Builtin PR merge workflow execution', () => {
       const index = evidenceIndex(investigation);
       expect(index.unavailable).toEqual([]);
       expect(index.external).toEqual([expect.objectContaining({ name: 'third-party' })]);
+    });
+
+    it('fail-fastによる実行途中取消が混在しても、診断できた欠陥はci_stoppedへ落ちず修正へ進む', async () => {
+      const h = await runRecovery({ ciFailures: [defect()], failFastCiEvidence: true });
+      expect(h.state.status).toBe('completed');
+      expect(h.calls.filter((call) => call.startsWith('agent:'))).toEqual([
+        'agent:investigate_ci', 'agent:fix_ci', 'agent:review_ci_fix',
+      ]);
+      expect(h.rerunPrCi).not.toHaveBeenCalled();
+      const investigation = h.recoveryPrompts[0]!.prompt;
+      for (const count of ['complete=true', 'unique job logs=1', 'cancelled by sibling jobs=1', 'unavailable=0']) {
+        expect(investigation).toContain(count);
+      }
+      const index = evidenceIndex(investigation);
+      expect(index.unavailable).toEqual([]);
+      expect(index.checks.map(({ jobs }) => jobs.map(({ logPath, cancelledBySibling }) => [logPath !== null, cancelledBySibling === true])))
+        .toEqual([[[true, false]], [[false, true]]]);
     });
 
     it('同じrunの複数checkと6件の長いjobログを一度だけ保存し3段階のpromptから参照できる', async () => {
