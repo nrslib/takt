@@ -1,4 +1,4 @@
-import { useRef } from 'react';
+import { useCallback, useRef } from 'react';
 import type { Key } from 'ink';
 import type { SlashCompletion } from './slashCompletion.js';
 import { useSkillCompletion } from './useSkillCompletion.js';
@@ -8,7 +8,7 @@ export function useConversationSkillCompletion(draft: string, enabled: boolean, 
   const skill = useSkillCompletion(draft, enabled);
   const slash = useSlashCompletion(enabled ? skill.active ? skill.candidates : fallback : []);
   const tabReady = useRef(false);
-  const reset = (): void => { tabReady.current = false; slash.reset(); };
+  const reset = useCallback((): void => { tabReady.current = false; slash.reset(); }, [slash.reset]);
   const handleInput = (key: Key, complete: (text: string) => void): boolean => {
     if (skill.active && key.tab) {
       if (slash.completions.length === 1 || tabReady.current) {

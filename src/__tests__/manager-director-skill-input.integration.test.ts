@@ -126,11 +126,12 @@ describe.each(['manager', 'director'] as const)('%s のスキル入力', (screen
     return { read, release };
   }
 
-  async function beginDiscussion() {
+  async function beginDiscussion(initialDraft?: string) {
     const question = createInquiry({ body: 'Which configuration?', options: ['A', 'B'] });
     const target = { goalId: '550e8400-e29b-41d4-a716-446655440000', repositoryDirectory: cwd };
     client.change({ items: [...client.getSnapshot().items, { kind: 'inquiry', inquiry: { target, question, objective: 'Choose configuration' } }] });
     const view = await mount();
+    if (initialDraft !== undefined) await type(view, initialDraft);
     view.stdin.write(QUESTION_MENU);
     await waitFor(() => expect(view.lastFrame()).toContain(getLabel('manager.selectionTitles.answer', 'en')));
     view.stdin.write(ENTER);
@@ -330,7 +331,22 @@ describe.each(['manager', 'director'] as const)('%s のスキル入力', (screen
       const view = await mount();
       await submit(view, ' /skill:claude:coding');
       await waitFor(() => expect(client.commands()).toEqual([{ kind: 'message', text: '/skill:claude:coding' }]));
+      view.stdin.write(UP);
+      await waitFor(() => expect(prompt(view)).toContain('❯  /skill:claude:coding'));
+      view.stdin.write(ENTER);
+      await waitFor(() => expect(client.commands()).toEqual([
+        { kind: 'message', text: '/skill:claude:coding' }, { kind: 'message', text: '/skill:claude:coding' },
+      ]));
       expect(reads().filter((path) => path.endsWith('/SKILL.md'))).toEqual([]);
+    });
+
+    it('質問相談でスキル読み込みに失敗しても入力を履歴から回収できる', async () => {
+      const { view } = await beginDiscussion();
+      const text = '/skill:claude:no-such-skill 詳しい依頼';
+      await submit(view, text);
+      await readFailure(view, 'claude', 'no-such-skill', [roots.claude]);
+      view.stdin.write(UP);
+      await waitFor(() => expect(prompt(view)).toContain(`❯ ${text}`));
     });
 
     it.each(['あり', 'なし'] as const)('質問相談の先頭空白付きスキル指定を展開せずtrimして送る（スキル%s）', async (presence) => {
@@ -405,4 +421,21 @@ describe.each(['manager', 'director'] as const)('%s のスキル入力', (screen
     expect(client.commands()[0]).toMatchObject({ kind: 'message', text: expect.stringContaining(expectedMessage('claude', directory, body, '')) });
     expect(client.commands()[0]).toMatchObject({ text: expect.stringContaining(JSON.stringify({ ...target, questionId: question.id })) });
   });
+
+  if (screen === 'manager') {
+    it('質問相談が閉じた後も通常入力のTAB補完を続けて使える', async () => {
+      writeSkill(roots.claude, 'coding', body);
+      writeSkill(roots.claude, 'copy', 'COPY_BODY');
+      const { view } = await beginDiscussion('/ver');
+      await type(view, '/skill:claude:co');
+      await waitFor(() => expect(stripAnsi(view.lastFrame() ?? '')).toMatch(/^❯ \/skill:claude:coding/mu));
+      view.stdin.write(DOWN);
+      await waitFor(() => expect(stripAnsi(view.lastFrame() ?? '')).toMatch(/^❯ \/skill:claude:copy/mu));
+
+      client.change({ items: client.getSnapshot().items.filter((item) => item.kind !== 'inquiry') });
+      await waitFor(() => expect(prompt(view)).toContain('❯ /ver'));
+      view.stdin.write('\t');
+      await waitFor(() => expect(prompt(view)).toContain('❯ /verify '));
+    });
+  }
 });

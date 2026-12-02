@@ -241,6 +241,7 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
         if (text.trim() === '') return;
         const target = finishDiscussion();
         if (target !== null) {
+          edit(rememberEditorText(editorRef.current, text));
           editDiscussion(createEditorState(''));
           sendMessage(text, target);
         }
@@ -297,7 +298,7 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
       const text = editorRef.current.text;
       const trimmed = text.trim();
       if (trimmed.length === 0) return;
-      edit(commitEditorInput(editorRef.current, trimmed));
+      edit(commitEditorInput(editorRef.current, text));
       sendMessage(text, null);
       return;
     }

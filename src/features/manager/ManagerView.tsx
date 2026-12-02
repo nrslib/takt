@@ -427,6 +427,8 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
   const conversationInput = !epicsOpen && answerTarget === null && selection.selection === null && abortTarget === null;
   const slashCompletion = useConversationSkillCompletion(visibleEditor.text, conversationInput,
     discussion === null ? resolveSlashCompletions(editor.text, lang, { formalSpec: true }, MANAGER_COMMANDS) : []);
+  const resetCompletion = slashCompletion.reset;
+  useEffect(() => { resetCompletion(); }, [discussion, resetCompletion]);
   const [imageNotice, setImageNotice] = useState<string | null>(null);
   const images = useManagerImages({ lang, client, connection: snapshot.connection, enabled: conversationInput && !exiting.current,
     insert: (text) => {
