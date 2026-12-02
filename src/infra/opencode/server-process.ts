@@ -1,4 +1,5 @@
 import type { ChildProcess } from 'node:child_process';
+import { StringDecoder } from 'node:string_decoder';
 import { randomBytes } from 'node:crypto';
 import { getErrorMessage } from '../../shared/utils/error.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitiveText.js';
@@ -146,8 +147,26 @@ export async function startOpenCodeServer(
 
   let output = '';
   const OUTPUT_TAIL_MAX_CHARS = 2000;
+  const stdoutDecoder = new StringDecoder('utf8');
+  const stderrDecoder = new StringDecoder('utf8');
+  let stdoutDecoderEnded = false;
+  let stderrDecoderEnded = false;
   const appendOutput = (text: string): void => {
     output = (output + text).slice(-OUTPUT_TAIL_MAX_CHARS);
+  };
+  const finishStdoutOutput = (): void => {
+    if (stdoutDecoderEnded) return;
+    stdoutDecoderEnded = true;
+    appendOutput(stdoutDecoder.end());
+  };
+  const finishStderrOutput = (): void => {
+    if (stderrDecoderEnded) return;
+    stderrDecoderEnded = true;
+    appendOutput(stderrDecoder.end());
+  };
+  const finishOutput = (): void => {
+    finishStdoutOutput();
+    finishStderrOutput();
   };
   let started = false;
   let closing = false;
@@ -169,6 +188,7 @@ export async function startOpenCodeServer(
 
     const fail = (error: Error): void => {
       if (settled) return;
+      finishOutput();
       settled = true;
       if (timeoutId !== undefined) clearTimeout(timeoutId);
       closing = true;
@@ -211,7 +231,8 @@ export async function startOpenCodeServer(
     };
 
     const onOutput = (stream: 'stdout' | 'stderr') => (chunk: Buffer | string): void => {
-      const text = chunk.toString();
+      const decoder = stream === 'stdout' ? stdoutDecoder : stderrDecoder;
+      const text = typeof chunk === 'string' ? chunk : decoder.write(chunk);
       appendOutput(text);
       if (started || settled) return;
       const buffered = stream === 'stdout' ? stdoutLineBuffer + text : stderrLineBuffer + text;
@@ -227,6 +248,8 @@ export async function startOpenCodeServer(
 
     const onStdoutData = onOutput('stdout');
     const onStderrData = onOutput('stderr');
+    const onStdoutEnd = (): void => finishStdoutOutput();
+    const onStderrEnd = (): void => finishStderrOutput();
     const onChildError = (error: unknown): void => {
       if (started) {
         notifyRuntimeError(formatStreamError('process', error));
@@ -237,6 +260,7 @@ export async function startOpenCodeServer(
       fail(error instanceof Error ? error : new Error(String(error)));
     };
     const onChildExit = (code: number | null, signal: NodeJS.Signals | null): void => {
+      finishOutput();
       if (started) {
         if (!closing) {
           notifyRuntimeError(formatServerExitError(output, code, signal));
@@ -251,6 +275,8 @@ export async function startOpenCodeServer(
     removeStartupDataListeners = (): void => {
       child.stdout?.removeListener('data', onStdoutData);
       child.stderr?.removeListener('data', onStderrData);
+      child.stdout?.removeListener('end', onStdoutEnd);
+      child.stderr?.removeListener('end', onStderrEnd);
     };
     removeProcessListeners = (): void => {
       removeStartupDataListeners();
@@ -272,6 +298,8 @@ export async function startOpenCodeServer(
     child.on('exit', onChildExit);
     child.stdout?.on('data', onStdoutData);
     child.stderr?.on('data', onStderrData);
+    child.stdout?.once('end', onStdoutEnd);
+    child.stderr?.once('end', onStderrEnd);
   });
 
   try {

@@ -740,6 +740,54 @@ it('classifies raw child authentication errors before redacting the network resu
   }
 });
 
+it('preserves a multibyte child stderr character split across chunk boundaries', async () => {
+  vi.spyOn(spawn, 'spawnManagedProcess').mockImplementation(() => {
+    const child = Object.assign(new EventEmitter(), {
+      connected: true,
+      stderr: new EventEmitter(),
+      send(message: { kind: string }) {
+        queueMicrotask(() => {
+          if (message.kind === 'start') {
+            const detail = 'fatal: ファイルを書く\n';
+            const bytes = Buffer.from(detail, 'utf8');
+            const index = bytes.indexOf(Buffer.from('書', 'utf8'));
+            child.stderr.emit('data', bytes.subarray(0, index + 1));
+            child.stderr.emit('data', bytes.subarray(index + 1));
+            child.stderr.emit('end');
+            child.emit('exit', 1, null);
+            child.emit('close', 1, null);
+          } else if (message.kind === 'stop') {
+            child.connected = false;
+          }
+        });
+      },
+      kill: vi.fn(),
+    });
+    return { child, terminate: vi.fn().mockResolvedValue(undefined) } as unknown as ReturnType<typeof spawn.spawnManagedProcess>;
+  });
+  const f = fixture();
+  directories.push(join(getGlobalConfigDir(), 'worker-executions', f.executionId));
+  const assignment = RemoteAssignmentSchema.parse({ workerId: 'w1', workerName: 'w1', registrationGeneration: randomUUID(),
+    projectId: f.cwd, taskName: 'T', executionId: f.executionId, assignmentGeneration: 1, requestId: 'claim',
+    originalSha: 'a'.repeat(40), origin: '/unused-origin', branch: 'result', leaseExpiresAt: Date.now() + 60_000,
+    lastAcknowledgedLogSequence: 0, controlSequence: 0, workLocation: null, retryReservation: false });
+  const bytes = Buffer.from(JSON.stringify({ version: 1, runSlug: `remote-${f.executionId}`, task: 'Work',
+    taskConfig: { workflow: 'root' }, hasTaskSpec: false, openCode: {}, project: {}, global: {}, projectTrace: {}, globalTrace: {},
+    runtime: { profileOrigins: [], assignmentOrigins: {} } }));
+  const port: RemoteExecutionPort = { async request(command) {
+    if (command.kind === 'credentials') return { kind: 'credentials', environment: {} };
+    if (command.kind === 'input-manifest') return { kind: 'input-manifest', manifest: { version: 1,
+      runSlug: `remote-${f.executionId}`, directories: [], files: [{ path: 'execution.json', size: bytes.length,
+        sha256: createHash('sha256').update(bytes).digest('hex') }] } };
+    if (command.kind === 'input-chunk') return { kind: 'input-chunk', data: bytes.toString('base64') };
+    if (command.kind === 'controls') return { kind: 'controls', controls: [] };
+    throw new Error('Unexpected execution command');
+  } };
+
+  await expect(createRemoteTaskExecutor({}).execute(assignment, new AbortController().signal, port))
+    .rejects.toThrow('ファイルを書く');
+});
+
 it('inspects and removes only the assignment workspace, including its nested retry attempts', async () => {
   const f = fixture();
   const assignment = RemoteAssignmentSchema.parse({ workerId: 'w1', workerName: 'w1', registrationGeneration: randomUUID(),

@@ -1286,6 +1286,35 @@ describe('callDevin', () => {
     expect(result.error).toContain('something exploded');
   });
 
+  it('Given stderr splits a multibyte character across chunks, When the process exits, Then preserves the stderr detail', async () => {
+    mockSpawn.mockImplementation((...call: unknown[]) => {
+      recordConfigArg(call);
+      const child = createAcpChild();
+      attachAcpServer(child, {
+        initialize: () => ({ protocolVersion: 1, agentCapabilities: {}, agentInfo: { name: 'x', version: '0' } }),
+        'session/new': () => ({ sessionId: 'keen-otter', modes: DEFAULT_MODES, configOptions: [] }),
+        'session/prompt': (_params, _api, _id) => {
+          queueMicrotask(() => {
+            const detail = 'fatal: ファイルを書く\n';
+            const bytes = Buffer.from(detail, 'utf8');
+            const index = bytes.indexOf(Buffer.from('書', 'utf8'));
+            child.stderr.emit('data', bytes.subarray(0, index + 1));
+            child.stderr.emit('data', bytes.subarray(index + 1));
+            child.emit('exit', 2, null);
+            queueMicrotask(() => child.emit('close', 2, null));
+          });
+          return undefined;
+        },
+      });
+      return child;
+    });
+
+    const result = await callDevin('coder', 'implement', { cwd: '/repo' });
+
+    expect(result.status).toBe('error');
+    expect(result.error).toContain('fatal: ファイルを書く');
+  });
+
   it('Given stdout EOFs before the exit settles, When the process dies mid-prompt, Then the exit error wins over the connection close', async () => {
     mockChildExitAfterPrompt(2, 'fatal: could not load config\n');
 

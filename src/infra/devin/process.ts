@@ -1,4 +1,5 @@
 import { execFileSync, type ChildProcess } from 'node:child_process';
+import { StringDecoder } from 'node:string_decoder';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createLogger, getErrorMessage, guardChildProcessStreams, spawnManagedProcess } from '../../shared/utils/index.js';
 import { pickNestedObservabilityEnv } from '../../shared/telemetry/index.js';
@@ -249,6 +250,8 @@ export function spawnDevinAcp(args: string[], options: DevinCallOptions): DevinA
   let stderr = '';
   let stderrBytes = 0;
   let stderrOverflowed = false;
+  const stderrDecoder = new StringDecoder('utf8');
+  let stderrDecoderEnded = false;
   let exit: DevinProcessExit | undefined;
 
   // Detached descendants must be discovered while the leader is alive —
@@ -343,15 +346,23 @@ export function spawnDevinAcp(args: string[], options: DevinCallOptions): DevinA
     });
   };
 
+  const finishStderr = (): string => {
+    if (!stderrDecoderEnded) {
+      stderrDecoderEnded = true;
+      stderr += stderrDecoder.end();
+    }
+    return stderr;
+  };
+  child.stderr?.once('end', finishStderr);
+
   child.stderr?.on('data', (chunk: Buffer | string) => {
-    const text = typeof chunk === 'string' ? chunk : chunk.toString('utf-8');
-    stderrBytes += Buffer.byteLength(text);
+    stderrBytes += typeof chunk === 'string' ? Buffer.byteLength(chunk) : chunk.length;
     if (stderrBytes > DEVIN_MAX_BUFFER_BYTES) {
       stderrOverflowed = true;
       terminate();
       return;
     }
-    stderr += text;
+    stderr += typeof chunk === 'string' ? chunk : stderrDecoder.write(chunk);
   });
 
   const recordExit = (code: number | null, signal: NodeJS.Signals | null): void => {
@@ -365,14 +376,15 @@ export function spawnDevinAcp(args: string[], options: DevinCallOptions): DevinA
     // pipes can stall indefinitely after the leader is gone. `exit` fires as
     // soon as the leader dies, so resolving on either unblocks the caller;
     // the first event wins.
-    child.on('exit', (code: number | null, signal: NodeJS.Signals | null) => {
+    const resolveExit = (code: number | null, signal: NodeJS.Signals | null): void => {
+      finishStderr();
       resolve({ code, signal });
-    });
-    child.on('close', (code: number | null, signal: NodeJS.Signals | null) => {
-      resolve({ code, signal });
-    });
+    };
+    child.on('exit', resolveExit);
+    child.on('close', resolveExit);
 
     guardChildProcessStreams(child, (error, source) => {
+      finishStderr();
       if (source === 'process') {
         reject(createExecError(error.message, {
           code: (error as NodeJS.ErrnoException).code,
@@ -391,7 +403,7 @@ export function spawnDevinAcp(args: string[], options: DevinCallOptions): DevinA
   return {
     child,
     exited,
-    stderrText: () => stderr,
+    stderrText: finishStderr,
     stderrOverflowed: () => stderrOverflowed,
     exitInfo: () => exit,
     refreshDescendants: refreshDescendantSnapshot,

@@ -3,6 +3,7 @@ import { constants } from 'node:fs';
 import { mkdir, open, readFile, lstat, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { StringDecoder } from 'node:string_decoder';
 import { z } from 'zod/v4';
 import { getGlobalConfigDir } from '../../infra/config/paths.js';
 import { remoteFilePath } from '../../infra/task/remoteExecutionStore.js';
@@ -86,8 +87,18 @@ export function createRemoteTaskExecutor(environment: NodeJS.ProcessEnv): Remote
     const child = managed.child;
     let failureOutput = '';
     const redactor = createSensitiveTextStreamRedactor();
-    child.stderr?.on('data', (bytes: Buffer) => { failureOutput = (failureOutput + redactor.write(bytes.toString('utf8'), secretSource)).slice(-8192); });
-    child.stderr?.once('end', () => { failureOutput = (failureOutput + redactor.flush(secretSource)).slice(-8192); });
+    const stderrDecoder = new StringDecoder('utf8');
+    let stderrOutputFinished = false;
+    const finishFailureOutput = (): void => {
+      if (stderrOutputFinished) return;
+      stderrOutputFinished = true;
+      failureOutput = (failureOutput + redactor.write(stderrDecoder.end(), secretSource) + redactor.flush(secretSource)).slice(-8192);
+    };
+    child.stderr?.on('data', (chunk: Buffer | string) => {
+      const text = typeof chunk === 'string' ? chunk : stderrDecoder.write(chunk);
+      failureOutput = (failureOutput + redactor.write(text, secretSource)).slice(-8192);
+    });
+    child.stderr?.once('end', finishFailureOutput);
     let acknowledgedControl = 0;
     let partialControl: { sequence: number; offset: number; size: number; sha256: string; chunks: Buffer[] } | undefined;
     let stopped = false;
@@ -123,6 +134,7 @@ export function createRemoteTaskExecutor(environment: NodeJS.ProcessEnv): Remote
       });
       child.once('error', reject);
       child.once('exit', (code, exitSignal) => { stopped = true; clearTimeout(timer);
+        finishFailureOutput();
         reject(new Error(`Remote task process exited (${exitSignal ?? code}): ${failureOutput}`)); });
     });
     const exited = new Promise<void>((resolve) => child.once('close', () => resolve()));

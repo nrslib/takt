@@ -96,6 +96,15 @@ async function expectPromisePending(promise: Promise<unknown>): Promise<void> {
   expect(settled).toBe(false);
 }
 
+function splitAtFirstByteOfUtf8Character(text: string, character: string): [Buffer, Buffer] {
+  const bytes = Buffer.from(text, 'utf8');
+  const index = bytes.indexOf(Buffer.from(character, 'utf8'));
+  if (index < 0) {
+    throw new Error(`test fixture does not contain ${character}`);
+  }
+  return [bytes.subarray(0, index + 1), bytes.subarray(index + 1)];
+}
+
 describe('OpenCode server process', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -135,6 +144,24 @@ describe('OpenCode server process', () => {
         else process.env.GH_REPO = originalGhRepo;
       }
     }
+  });
+
+  it('should preserve a multibyte startup output character split across chunk boundaries', async () => {
+    const testChild = createTestChildProcess();
+    crossSpawnMock.mockReturnValue(testChild.child);
+    createClientMock.mockReturnValue({});
+
+    const startOpenCodeServer = await getStartOpenCodeServer();
+    const startPromise = startOpenCodeServer(startOptions());
+    const output = '起動に失敗しました: ファイルを書く\n';
+    const [first, second] = splitAtFirstByteOfUtf8Character(output, '書');
+    const rejection = expect(startPromise).rejects.toThrow('起動に失敗しました: ファイルを書く');
+
+    testChild.stderr.emit('data', first);
+    testChild.stderr.emit('data', second);
+    emitExit(testChild, 1, null);
+
+    await rejection;
   });
 
   it.each(['stdin', 'stdout', 'stderr'] as const)(

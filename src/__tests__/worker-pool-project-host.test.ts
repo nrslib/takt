@@ -12,6 +12,7 @@ beforeEach(() => { vi.resetAllMocks(); });
 function fixture() {
   const exited = deferred<{ code: number; signal: null }>();
   const child = Object.assign(new EventEmitter(), { pid: 42, connected: true,
+    stderr: new EventEmitter(),
     send: vi.fn((request: { kind: string; id: string }, callback: (error: Error | null) => void) => {
       callback(null);
       if (request.kind === 'shutdown') exited.resolve({ code: 0, signal: null });
@@ -61,6 +62,23 @@ it('transfers the candidate origin from the project reply to the dispatcher snap
     const request = f.child.send.mock.calls[0]![0];
     f.child.emit('message', { ...reply, id: request.id });
     await expect(inspected).resolves.toEqual(work);
+  } finally { await f.host.close(); }
+});
+
+it('preserves a multibyte stderr character split across chunk boundaries', async () => {
+  const f = fixture();
+  try {
+    const inspected = f.host.inspect();
+    const rejection = expect(inspected).rejects.toThrow('ファイルを書く');
+    const output = 'worker failed: ファイルを書く\n';
+    const bytes = Buffer.from(output, 'utf8');
+    const index = bytes.indexOf(Buffer.from('書', 'utf8'));
+
+    f.child.stderr.emit('data', bytes.subarray(0, index + 1));
+    f.child.stderr.emit('data', bytes.subarray(index + 1));
+    f.exited.resolve({ code: 1, signal: null });
+
+    await rejection;
   } finally { await f.host.close(); }
 });
 
