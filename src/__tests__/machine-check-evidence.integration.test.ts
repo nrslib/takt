@@ -17,6 +17,7 @@ import { runMachineChecks } from '../core/workflow/machine-checks/runner.js';
 import { renderMachineCheckReviewResults } from '../core/workflow/machine-checks/review-results.js';
 import * as redundantOptionalCall from '../core/workflow/machine-checks/redundant-optional-call.js';
 import { makeStep } from './engine-test-helpers.js';
+import { makeMachineCheckEvidence } from './helpers/machine-check-evidence.js';
 
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>();
@@ -184,6 +185,18 @@ async function runPassingCheckWithSaveFailure(
 }
 
 describe('machine check evidence persistence', () => {
+  it('uses the reserved artifact references in the terminal evidence fixture', () => {
+    const projectRoot = project();
+    const fixture = makeMachineCheckEvidence();
+    const { stepName, uses, artifactSequence, entrySequence } = fixture;
+    const { absoluteInputPath: _absoluteInputPath, ...references } = reserveMachineCheckAttempt({
+      projectRoot, runRoot: join(projectRoot, '.takt', 'runs', 'run-1'),
+      stepName, uses, artifactSequence, entrySequence,
+    });
+
+    expect(fixture).toMatchObject(references);
+  });
+
   it('preserves original paths in input.json and keeps the file private', () => {
     const projectRoot = project();
     const runRoot = join(projectRoot, '.takt', 'runs', 'run');

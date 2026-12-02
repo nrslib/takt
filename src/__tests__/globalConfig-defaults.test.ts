@@ -1430,8 +1430,9 @@ describe('loadGlobalConfig', () => {
       writeFileSync(getGlobalConfigPath(), 'language: en\n', 'utf-8');
 
       const config = loadGlobalConfig();
-      config.workflowMachineChecks = { customScripts: true };
-      saveGlobalConfig(config);
+      const updated = { ...config, workflowMachineChecks: { customScripts: true } };
+      expect(loadGlobalConfig().workflowMachineChecks).toBeUndefined();
+      saveGlobalConfig(updated);
       invalidateGlobalConfigCache();
 
       const reloaded = loadGlobalConfig();

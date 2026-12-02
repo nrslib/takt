@@ -1,4 +1,10 @@
+import { join, normalize } from 'node:path';
 import type { MachineCheckEvidence } from '../../core/models/machine-check-types.js';
+
+// Captured from reserveMachineCheckAttempt so terminal tests can use real references without reserving files.
+const attemptDirectory = normalize(
+  '.takt/runs/run-1/machine-checks/steps/edit-262121c5372b/project/existing-script/attempts/002',
+);
 
 export function makeMachineCheckEvidence(
   overrides: Partial<MachineCheckEvidence> = {},
@@ -20,11 +26,11 @@ export function makeMachineCheckEvidence(
     findings: [{ message: 'not ready', path: 'input.ts', line: 1 }],
     reason: 'check failed',
     exitCode: 7,
-    resultPath: '.takt/runs/run-1/machine-checks/steps/edit/project/existing-script/attempts/002/result.json',
-    inputPath: '.takt/runs/run-1/machine-checks/steps/edit/project/existing-script/attempts/002/input.json',
-    stdoutPath: '.takt/runs/run-1/machine-checks/steps/edit/project/existing-script/attempts/002/stdout.log',
-    stderrPath: '.takt/runs/run-1/machine-checks/steps/edit/project/existing-script/attempts/002/stderr.log',
-    summaryPath: '.takt/runs/run-1/machine-checks/summary.json',
+    resultPath: join(attemptDirectory, 'result.json'),
+    inputPath: join(attemptDirectory, 'input.json'),
+    stdoutPath: join(attemptDirectory, 'stdout.log'),
+    stderrPath: join(attemptDirectory, 'stderr.log'),
+    summaryPath: normalize('.takt/runs/run-1/machine-checks/summary.json'),
     ...overrides,
   };
 }

@@ -43,6 +43,7 @@ vi.mock('../shared/utils/index.js', async (importOriginal) => ({
 import { runAgent } from '../agents/runner.js';
 import { WorkflowEngine } from '../core/workflow/index.js';
 import { runReportPhase } from '../core/workflow/phase-runner.js';
+import { parseMachineCheckReviewResults } from './helpers/machine-check-review-results.js';
 import { writePhaseReportFixture } from './helpers/phase-report-fixture.js';
 import { mockRuleEvaluation } from './rule-evaluator-test-double.js';
 import {
@@ -308,11 +309,7 @@ function reviewView(
 }
 
 function instructionReviewView(instruction: string) {
-  const section = instruction.split(/^##[ \t]+/m).find((part) => /^Machine check results[ \t]*\r?\n/.test(part));
-  if (section === undefined) throw new Error('Missing Machine check results section');
-  const jsonStart = section.search(/^[ \t]*\{/m);
-  expect(jsonStart).toBeGreaterThanOrEqual(0);
-  const view = JSON.parse(section.slice(jsonStart)) as {
+  const view = parseMachineCheckReviewResults(instruction) as {
     current_step: string;
     current_entry_sequence: number | null;
     current_results: Array<{
@@ -2463,6 +2460,7 @@ export function run(input: string, format?: string): void {
   });
 
   it('retains directive IDs from every policy when the instruction snapshot merges them', async () => {
+    const workflowRule = 'Use {example} as a placeholder in the report.';
     const review = makeStep('review', {
       policyContents: [
         { content: 'First policy', machineCheckIds: ['custom/first-policy'] },
@@ -2475,6 +2473,7 @@ export function run(input: string, format?: string): void {
       maxSteps: 3,
       initialStep: review.name,
       steps: [review],
+      allStepsRules: [{ ref: 'report-placeholder', position: 'before_instruction', content: workflowRule }],
     }, cwd, 'Review merged policies', {
       projectCwd: cwd,
       provider: 'mock',
@@ -2492,6 +2491,7 @@ export function run(input: string, format?: string): void {
     const state = await engine.run();
 
     expect(state.status, lastAbortReason).toBe('completed');
+    expect(instruction).toContain(workflowRule);
     expect(instructionReviewView(instruction).current_results).toEqual([
       expect.objectContaining({ check_id: 'custom/first-policy', status: 'NOT_RUN', attempts: [] }),
       expect.objectContaining({ check_id: 'custom/second-policy', status: 'NOT_RUN', attempts: [] }),

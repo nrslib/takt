@@ -12,6 +12,7 @@ import {
 } from '../core/workflow/machine-checks/evidence.js';
 import { resolveRefToContent, resolveRefToContentWithSource, type FacetResolutionContext } from '../infra/config/loaders/resource-resolver.js';
 import { normalizeWorkflowConfig } from '../infra/config/loaders/workflowParser.js';
+import { parseMachineCheckReviewResults } from './helpers/machine-check-review-results.js';
 import { makeInstructionContext, makeStep } from './test-helpers.js';
 
 const roots: string[] = [];
@@ -144,13 +145,7 @@ interface MachineCheckReviewView {
 }
 
 function reviewerView(instruction: string): MachineCheckReviewView {
-  const section = instruction.split(/^##[ \t]+/m)
-    .find((part) => /^Machine check results[ \t]*\r?\n/.test(part));
-  if (section === undefined) throw new Error('Missing Machine check results section');
-  const jsonStart = section.search(/^[ \t]*\{/m);
-  const jsonEnd = section.lastIndexOf('}');
-  if (jsonStart < 0 || jsonEnd < jsonStart) throw new Error('Missing machine check results JSON');
-  const view: unknown = JSON.parse(section.slice(jsonStart, jsonEnd + 1));
+  const view = parseMachineCheckReviewResults(instruction);
   if (typeof view !== 'object' || view === null) throw new Error('Expected machine check results object');
   if (!('current_results' in view) || !Array.isArray(view.current_results)) {
     throw new Error('Expected current_results array');
@@ -223,10 +218,10 @@ describe('machine check reviewer results', () => {
     expect(() => reviewerView(`## Machine check results\n${json}\n`)).toThrow(field);
   });
 
-  it.each([0, 2])('reads the results section with JSON indentation %i', (indent) => {
+  it.each([0, 2])('reads only the results object with JSON indentation %i', (indent) => {
     const expected: MachineCheckReviewView = {
       current_results: [{ check_id: 'custom/check', status: 'NOT_RUN', attempts: [] }],
-      previous_results: [],
+      previous_results: [reviewerEvidence({ reason: 'Unexpected "}" after C:\\temp\\' })],
     };
     const instruction = [
       '## Context',
@@ -234,6 +229,7 @@ describe('machine check reviewer results', () => {
       '## Machine check results',
       'Use the structured results.',
       JSON.stringify(expected, null, indent),
+      'Use {example} as a placeholder in the report.',
       '## Output',
       '{"other":"output"}',
     ].join('\n\n');
@@ -405,6 +401,8 @@ describe('machine check reviewer results', () => {
     for (const prompt of [report, ordinaryReport]) expect(prompt).toContain(reportFormat);
     for (const [output, prompt] of Object.entries({ work, report, ordinaryWork, ordinaryReport })) {
       expect(prompt, output).not.toContain(unrelated.resultPath);
+      expect(prompt, output).not.toContain(unrelated.stdoutPath);
+      expect(prompt, output).not.toContain(unrelated.stderrPath);
       expect(prompt, output).not.toContain(unrelatedFinding);
     }
     for (const prompt of [ordinaryWork, ordinaryReport]) {

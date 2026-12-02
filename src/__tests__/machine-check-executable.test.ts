@@ -95,10 +95,13 @@ describe('Windows machine check executable resolution', () => {
     ['tool.COM', 'tool.COM', '.EXE'],
     ['tool', 'tool.exe', '.EXE'],
     ['tool', 'tool.com', '.COM'],
+    ['python3.12', 'python3.12.exe', '.COM;.EXE'],
+    ['python3.12', 'python3.12.COM', '.EXE;.COM'],
   ])('looks up %s on PATH as %s with PATHEXT=%s', (tool, fileName, pathExt) => {
     const candidate = String.raw`C:\tools` + '\\' + fileName;
     const canonicalPath = String.raw`E:\canonical` + '\\' + fileName;
     mockCanonicalPath(candidate, canonicalPath);
+    vi.mocked(statSync, { partial: true }).mockImplementation((path) => ({ isFile: () => path === candidate }));
 
     expect(resolveExecutable(tool, projectRoot, cwd, { ...env, PATHEXT: pathExt })).toBe(canonicalPath);
   });
@@ -121,6 +124,9 @@ describe('Windows machine check executable resolution', () => {
   );
 
   it.each(['tool.cmd', 'tool.bat'])('rejects unsupported PATH executable %s', (tool) => {
+    const candidate = String.raw`C:\tools` + '\\' + tool;
+    vi.mocked(statSync, { partial: true }).mockImplementation((path) => ({ isFile: () => path === candidate }));
+
     expect(() => resolveExecutable(tool, projectRoot, cwd, { ...env, PATHEXT: '.EXE;.COM;.CMD;.BAT' }))
       .toThrow(/unavailable on PATH/);
   });
