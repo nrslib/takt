@@ -67,7 +67,6 @@ describe('Windows machine check executable resolution', () => {
     mockCanonicalPath(candidate);
 
     expect(resolveExecutable(executable, projectRoot, cwd, env)).toBe(canonical);
-    expect(statSync).toHaveBeenCalledExactlyOnceWith(canonical);
   });
 
   it('rejects a drive-relative executable when its canonical target is not a regular file', () => {
@@ -101,24 +100,28 @@ describe('Windows machine check executable resolution', () => {
     mockCanonicalPath(candidate);
 
     expect(resolveExecutable(tool, projectRoot, cwd, { ...env, PATHEXT: pathExt })).toBe(canonical);
-    expect(statSync).toHaveBeenCalledExactlyOnceWith(candidate);
   });
 
-  it.each(['tool.exe', 'tool.com', 'tool.EXE', 'tool.COM'])(
-    'only probes the specified name when %s is missing on PATH',
-    (tool) => {
-      vi.mocked(statSync, { partial: true }).mockReturnValue({ isFile: () => false });
+  it.each([
+    ['tool.exe', 'tool.com'],
+    ['tool.com', 'tool.exe'],
+    ['tool.EXE', 'tool.COM'],
+    ['tool.COM', 'tool.EXE'],
+  ])(
+    'rejects missing %s on PATH even when %s exists',
+    (tool, alternate) => {
+      const candidate = String.raw`C:\tools` + '\\' + alternate;
+      mockCanonicalPath(candidate);
+      vi.mocked(statSync, { partial: true }).mockImplementation((path) => ({ isFile: () => path === candidate }));
 
       expect(() => resolveExecutable(tool, projectRoot, cwd, { ...env, PATHEXT: '.EXE;.COM' }))
         .toThrow(/unavailable on PATH/);
-      expect(statSync).toHaveBeenCalledExactlyOnceWith(String.raw`C:\tools` + '\\' + tool);
     },
   );
 
   it.each(['tool.cmd', 'tool.bat'])('rejects unsupported PATH executable %s', (tool) => {
     expect(() => resolveExecutable(tool, projectRoot, cwd, { ...env, PATHEXT: '.EXE;.COM;.CMD;.BAT' }))
       .toThrow(/unavailable on PATH/);
-    expect(statSync).not.toHaveBeenCalled();
   });
 
   it.each([

@@ -1,6 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -12,6 +11,7 @@ import { findMachineCheckExecutable, resolveMachineCheckExecutable } from '../co
 import { reserveMachineCheckAttempt, writeMachineCheckInput } from '../core/workflow/machine-checks/evidence.js';
 import * as redundantOptionalCall from '../core/workflow/machine-checks/redundant-optional-call.js';
 import * as machineCheckApplicability from '../core/workflow/machine-checks/applicability.js';
+import * as machineCheckCommand from '../core/workflow/machine-checks/command.js';
 import * as reviewScope from '../core/workflow/review-scope.js';
 import { GitSelectorCommandRunner } from '../infra/task/selector-git-command-runner.js';
 import { MachineCheckRegistry } from '../infra/config/loaders/machineCheckDefinitionLoader.js';
@@ -271,13 +271,19 @@ function expectInterruptedAttemptWithoutEvidence(
   check: ResolvedMachineCheck,
   inputSaved: boolean,
 ): void {
-  const stepSegment = `edit-${createHash('sha256').update('edit').digest('hex').slice(0, 12)}`;
-  const attemptDirectory = join(
-    cwd, '.takt', 'runs', 'machine-checks', 'machine-checks', 'steps', stepSegment,
-    ...check.uses.split('/'), 'attempts', '001',
-  );
   const runRoot = join(cwd, '.takt', 'runs', 'machine-checks');
-  expect(existsSync(join(attemptDirectory, 'allocation.json'))).toBe(true);
+  const stepsRoot = join(runRoot, 'machine-checks', 'steps');
+  const allocations = readdirSync(stepsRoot, { recursive: true, withFileTypes: true }).filter((entry) => {
+    if (!entry.isFile() || entry.name !== 'allocation.json') return false;
+    const allocation = JSON.parse(readFileSync(join(entry.parentPath, entry.name), 'utf8')) as {
+      step: string;
+      check_id: string;
+      artifact_sequence: number;
+    };
+    return allocation.step === 'edit' && allocation.check_id === check.uses && allocation.artifact_sequence === 1;
+  });
+  expect(allocations).toHaveLength(1);
+  const attemptDirectory = allocations[0]!.parentPath;
   expect(existsSync(join(attemptDirectory, 'input.json'))).toBe(inputSaved);
   expect(existsSync(join(attemptDirectory, 'stdout.log'))).toBe(false);
   expect(existsSync(join(attemptDirectory, 'stderr.log'))).toBe(false);
@@ -2093,6 +2099,86 @@ steps:
       }]);
       expect(partViews[retry]?.upstream_results).toBeUndefined();
       expect(partViews[retry]?.previous_results).toEqual([]);
+    }
+  });
+
+  it.each([
+    { scenario: 'required exhaustion', check: () => makeRequiredAbortCheck('exhausted'), status: 'FAIL', aborts: true },
+    { scenario: 'required ERROR', check: () => makeRequiredAbortCheck('error'), status: 'ERROR', aborts: true },
+    { scenario: 'required PASS', check: () => makeCheck(writeScript(1)), status: 'PASS', aborts: false },
+    { scenario: 'advisory FAIL', check: () => makeCheck(writeScript(99), 'advisory'), status: 'FAIL', aborts: false },
+    {
+      scenario: 'required exhaustion with continue',
+      check: () => makeCheck(writeScript(99), 'required', 1, {}, 'continue'),
+      status: 'FAIL',
+      aborts: false,
+    },
+  ])('handles live Team Leader planning after a before-report check with $scenario', async ({ check, status, aborts }) => {
+    const binding = check();
+    const config = makeConfig(binding);
+    config.steps[0]!.teamLeader = { maxConcurrency: 1, timeoutMs: 10000, partEdit: true };
+    const store = new LiveInterventionFileStore(cwd, 'machine-checks');
+    const liveInstruction = 'Add the follow-up part';
+    const initialPart = { id: 'initial', title: 'Initial', instruction: 'Perform the initial change' };
+    const followUpPart = { id: 'follow-up', title: 'Follow-up', instruction: 'Perform the follow-up change' };
+    const requestMoreParts = vi.fn<StructuredCaller['requestMoreParts']>().mockImplementation(
+      async (instruction, _results, _ids, options) => {
+        options.onDispatch?.(undefined);
+        return instruction.includes(liveInstruction)
+          ? { done: false, reasoning: 'Follow the live instruction', cancelPartIds: [], parts: [followUpPart] }
+          : { done: true, reasoning: 'Work complete', cancelPartIds: [], parts: [] };
+      },
+    );
+    engine = new WorkflowEngine(config, cwd, 'Edit the source', {
+      projectCwd: cwd,
+      provider: 'mock',
+      reportDirName: 'machine-checks',
+      liveIntervention: store,
+      structuredCaller: {
+        decomposeTask: async (instruction, _limit, options) => {
+          options.onPromptResolved?.({ systemPrompt: '', userInstruction: instruction });
+          options.onDispatch?.(undefined);
+          return { parts: [initialPart], sessionId: 'leader-session' };
+        },
+        requestMoreParts,
+        evaluateCondition: async () => { throw new Error('Unexpected condition evaluation'); },
+        judgeStatus: async () => { throw new Error('Unexpected status judgment'); },
+      },
+    });
+    const abort = vi.fn();
+    engine.on('workflow:abort', abort);
+    mockRuleEvaluation.mockReturnValue({ index: 0, method: 'auto_select' });
+    const runCommand = machineCheckCommand.runCommandMachineCheck;
+    const checkCommand = vi.spyOn(machineCheckCommand, 'runCommandMachineCheck').mockImplementationOnce(async (input) => {
+      await store.issue(liveInstruction);
+      return runCommand(input);
+    });
+
+    const state = await engine.run().finally(() => checkCommand.mockRestore());
+
+    const expectedFeedback = aborts
+      ? [[initialPart.id]]
+      : [[initialPart.id], [initialPart.id], [initialPart.id, followUpPart.id]];
+    const expectedParts = aborts ? [initialPart] : [initialPart, followUpPart];
+    expect.soft(requestMoreParts.mock.calls.map(([, , ids]) => ids)).toEqual(expectedFeedback);
+    expect.soft(vi.mocked(runAgent).mock.calls.map(([, prompt]) => prompt)).toEqual(
+      expectedParts.map(({ instruction }) => expect.stringContaining(instruction)),
+    );
+    expect(state.status, abort.mock.calls[0]?.[1]).toBe(aborts ? 'aborted' : 'completed');
+    const { attempts } = readSummary();
+    expect(attempts[0]).toMatchObject({ check_id: binding.uses, status, attempt: 1 });
+    expect(store.read()).toMatchObject({ issuedTotal: 1, deliveredSameSession: aborts ? 0 : 1 });
+    if (aborts) {
+      expect(attempts).toHaveLength(1);
+      expect(abort).toHaveBeenCalledOnce();
+      expect(abort.mock.calls[0]?.[2]).toBe('machine_check');
+      expect(abort.mock.calls[0]?.[3]).toMatchObject({
+        machineCheckEvidence: { status, attempt: 1, exhausted: status === 'FAIL', resultPath: attempts[0]!.result },
+      });
+      expect(runReportPhase).not.toHaveBeenCalled();
+    } else {
+      expect(requestMoreParts.mock.calls[1]?.[0]).toContain(liveInstruction);
+      expect(runReportPhase).toHaveBeenCalledOnce();
     }
   });
 

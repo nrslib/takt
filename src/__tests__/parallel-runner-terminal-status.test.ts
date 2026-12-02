@@ -397,6 +397,85 @@ describe('ParallelRunner terminal sub-step statuses', () => {
     }
   });
 
+  it('expires only the corresponding provider deadline in a parallel with a machine check', async () => {
+    const { deps } = makeRunner();
+    configureDistinctProviderInfo(deps);
+    const checked = makeReviewStep('ai-antipattern-review-2nd');
+    checked.machineChecks = [makeRequiredMachineCheck()];
+    const sibling = makeReviewStep('security-review');
+    const step = makeStep({ name: 'reviewers', parallel: [checked, sibling] });
+    const state = makeState();
+    const workflow = new AbortController();
+    const checkedDeadline = new AbortController();
+    const siblingDeadline = new AbortController();
+    const signalContext = createWorkflowStepAbortSignalContext(workflow.signal);
+    const activeDeadlines = new Map<string, ReturnType<typeof createWorkflowStepDeadline>>();
+    const deadlineContext: WorkflowStepExecutionDeadlineContext = {
+      begin: (key, { provider, providerOptions }) => {
+        const source = provider === AI_PROVIDER_INFO.provider ? checkedDeadline : siblingDeadline;
+        const deadline = createWorkflowStepDeadline(provider, providerOptions, source.signal);
+        activeDeadlines.set(key, deadline);
+        return deadline;
+      },
+      finish: (key) => {
+        activeDeadlines.get(key)?.dispose();
+        activeDeadlines.delete(key);
+      },
+      runWith: signalContext.runWith,
+    };
+    vi.mocked(deps.optionsBuilder.buildAgentOptions).mockImplementation(() => ({
+      cwd: deps.getCwd(),
+      abortSignal: signalContext.getAbortSignal(),
+    }));
+    const runner = new ParallelRunner({ ...deps, getAbortSignal: signalContext.getAbortSignal });
+    const providerAborted = vi.fn();
+    const siblingEvents = new EventEmitter();
+    const cleanup = new AbortController();
+    vi.mocked(executeAgent).mockImplementation(async (persona, instruction, options) => {
+      options.onPromptResolved?.({ systemPrompt: 'system prompt', userInstruction: instruction });
+      const signal = options.abortSignal;
+      if (signal === undefined) throw new Error('The provider must receive an abort signal');
+      signal.throwIfAborted();
+      const aborted = once(signal, 'abort', { signal: cleanup.signal }).then(() => {
+        providerAborted(persona, signal.reason);
+        return makeAgentResponse({ persona, status: 'error', failureCategory: 'external_abort' });
+      });
+      return persona === sibling.persona
+        ? Promise.race([
+          aborted,
+          once(siblingEvents, 'finish', { signal: cleanup.signal }).then(() => makeAgentResponse({ persona })),
+        ])
+        : aborted;
+    });
+
+    vi.useFakeTimers();
+    const execution = runner.runParallelStep(step, state, 'task', 5, vi.fn(), undefined, 1, deadlineContext);
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(executeAgent).toHaveBeenCalledTimes(2);
+      expect(providerAborted).not.toHaveBeenCalled();
+
+      const reason = new Error('Provider deadline expired');
+      checkedDeadline.abort(reason);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(providerAborted).toHaveBeenCalledExactlyOnceWith(checked.persona, reason);
+      expect(siblingDeadline.signal.aborted).toBe(false);
+      expect(workflow.signal.aborted).toBe(false);
+      siblingEvents.emit('finish');
+      await execution;
+      expect(state.stepOutputs.get(sibling.name)?.status).toBe('done');
+      expect(activeDeadlines.size).toBe(0);
+    } finally {
+      cleanup.abort();
+      try {
+        await execution;
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+  });
+
   it('cancels the running sibling provider when a required machine check exhausts its attempts', async ({ onTestFinished }) => {
     const projectDir = mkdtempSync(join(tmpdir(), 'takt-parallel-machine-check-'));
     const cleanup = new AbortController();

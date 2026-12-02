@@ -29,6 +29,8 @@ const MACHINE_CHECK_STDOUT_FILENAME = 'stdout.log';
 const MACHINE_CHECK_STDERR_FILENAME = 'stderr.log';
 const MACHINE_CHECK_RESULT_FILENAME = 'result.json';
 const MACHINE_CHECK_SUMMARY_FILENAME = 'summary.json';
+// Leave room for the separator and 12-character hash within a 255-byte component.
+const MAX_STEP_SLUG_LENGTH = 242;
 
 interface MachineCheckAttemptPaths {
   readonly attemptDirectory: string;
@@ -72,7 +74,7 @@ export function sanitizeMachineCheckEvidence(evidence: MachineCheckEvidence): Ma
 function artifactSegment(stepName: string): string {
   const sanitized = sanitizeSensitiveText(stepName).replace(/[^A-Za-z0-9._-]/g, '_').replace(/^\.+/, '_');
   const nonempty = sanitized.length > 0 ? sanitized : '_';
-  return `${nonempty}-${createHash('sha256').update(stepName).digest('hex').slice(0, 12)}`;
+  return `${nonempty.slice(0, MAX_STEP_SLUG_LENGTH)}-${createHash('sha256').update(stepName).digest('hex').slice(0, 12)}`;
 }
 
 function checkPathSegments(uses: string): string[] {

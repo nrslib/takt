@@ -368,6 +368,21 @@ describe('machine check evidence persistence', () => {
     expect(readMachineCheckEvidenceHistory({ runRoot, projectRoot })).toEqual([first, second, third]);
   });
 
+  it.each(['a', '実装🚀'])('bounds long step names containing %s without losing their identity', (character) => {
+    const projectRoot = project();
+    const runRoot = join(projectRoot, '.takt', 'runs', 'run');
+    const stepsRoot = join(runRoot, 'machine-checks', 'steps');
+    const prefix = character.repeat(260);
+    const first = writeAttempt({ projectRoot, runRoot, stepName: `${prefix}-first`, artifactSequence: 1, status: 'PASS', history: [] });
+    const second = writeAttempt({ projectRoot, runRoot, stepName: `${prefix}-second`, artifactSequence: 1, status: 'PASS', history: [first] });
+
+    expect(first.resultPath).not.toBe(second.resultPath);
+    const segments = readdirSync(stepsRoot);
+    expect(segments).toHaveLength(2);
+    for (const segment of segments) expect(Buffer.byteLength(segment)).toBeLessThanOrEqual(255);
+    expect(readMachineCheckEvidenceHistory({ runRoot, projectRoot })).toEqual([first, second]);
+  });
+
   it('publishes readable evidence paths without the sensitive step value', async () => {
     const projectRoot = project();
     const runRoot = join(projectRoot, '.takt', 'runs', 'run');

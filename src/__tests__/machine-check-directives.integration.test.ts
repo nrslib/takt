@@ -144,10 +144,21 @@ interface MachineCheckReviewView {
 }
 
 function reviewerView(instruction: string): MachineCheckReviewView {
-  const section = instruction.split(/^## Machine check results[ \t]*$/m)[1];
-  const resultJson = section?.match(/^(\{\r?\n[\s\S]*?^\})/m)?.[1];
-  expect(resultJson).toBeDefined();
-  return JSON.parse(resultJson!) as MachineCheckReviewView;
+  const section = instruction.split(/^##[ \t]+/m)
+    .find((part) => /^Machine check results[ \t]*\r?\n/.test(part));
+  if (section === undefined) throw new Error('Missing Machine check results section');
+  const jsonStart = section.search(/^[ \t]*\{/m);
+  const jsonEnd = section.lastIndexOf('}');
+  if (jsonStart < 0 || jsonEnd < jsonStart) throw new Error('Missing machine check results JSON');
+  const view: unknown = JSON.parse(section.slice(jsonStart, jsonEnd + 1));
+  if (typeof view !== 'object' || view === null) throw new Error('Expected machine check results object');
+  if (!('current_results' in view) || !Array.isArray(view.current_results)) {
+    throw new Error('Expected current_results array');
+  }
+  if (!('previous_results' in view) || !Array.isArray(view.previous_results)) {
+    throw new Error('Expected previous_results array');
+  }
+  return view as MachineCheckReviewView;
 }
 
 function reviewerEvidence(overrides: Partial<MachineCheckEvidence> = {}): MachineCheckEvidence {
@@ -203,6 +214,33 @@ function resolvedReviewerCheck(): ResolvedMachineCheck {
 }
 
 describe('machine check reviewer results', () => {
+  it.each([
+    { json: '{"previous_results":[]}', field: 'current_results' },
+    { json: '{"current_results":[]}', field: 'previous_results' },
+    { json: '{"current_results":{},"previous_results":[]}', field: 'current_results' },
+    { json: '{"current_results":[],"previous_results":null}', field: 'previous_results' },
+  ])('rejects invalid $field in $json', ({ json, field }) => {
+    expect(() => reviewerView(`## Machine check results\n${json}\n`)).toThrow(field);
+  });
+
+  it.each([0, 2])('reads the results section with JSON indentation %i', (indent) => {
+    const expected: MachineCheckReviewView = {
+      current_results: [{ check_id: 'custom/check', status: 'NOT_RUN', attempts: [] }],
+      previous_results: [],
+    };
+    const instruction = [
+      '## Context',
+      '{"other":"context"}',
+      '## Machine check results',
+      'Use the structured results.',
+      JSON.stringify(expected, null, indent),
+      '## Output',
+      '{"other":"output"}',
+    ].join('\n\n');
+
+    expect(reviewerView(instruction)).toEqual(expected);
+  });
+
   it.each(['en', 'ja'] as const)('%s: passes structured evidence outside the facet body and marks missing results NOT RUN', (lang) => {
     writeFacet('policies', 'Rule body\n{{machine_check:custom/check}}\n');
     const facet = resolveRefToContentWithSource(
@@ -332,7 +370,10 @@ describe('machine check reviewer results', () => {
       outputContracts: [{ name: 'report.md', format: reportFormat }],
     };
     const upstream = reviewerEvidence();
-    const unrelated = reviewerEvidence({ uses: 'custom/unrelated' });
+    const unrelatedFinding = 'Unrelated setup check found a stale cache';
+    const unrelated = reviewerEvidence({
+      uses: 'custom/unrelated', findings: [{ message: unrelatedFinding }],
+    });
     const instructionContext = makeInstructionContext({
       language: lang, machineCheckEntrySequence: 2, machineCheckEvidence: [upstream, unrelated], reportDir: projectDir,
     });
@@ -349,6 +390,7 @@ describe('machine check reviewer results', () => {
       resultPath: upstream.resultPath,
       stdoutPath: upstream.stdoutPath,
       stderrPath: upstream.stderrPath,
+      findings: upstream.findings,
     };
     for (const prompt of [work, report]) {
       const view = reviewerView(prompt);
@@ -361,8 +403,9 @@ describe('machine check reviewer results', () => {
 
     for (const prompt of [work, ordinaryWork]) expect(prompt).toContain(reviewRule);
     for (const prompt of [report, ordinaryReport]) expect(prompt).toContain(reportFormat);
-    for (const prompt of [work, report, ordinaryWork, ordinaryReport]) {
-      expect(prompt).not.toContain(unrelated.resultPath);
+    for (const [output, prompt] of Object.entries({ work, report, ordinaryWork, ordinaryReport })) {
+      expect(prompt, output).not.toContain(unrelated.resultPath);
+      expect(prompt, output).not.toContain(unrelatedFinding);
     }
     for (const prompt of [ordinaryWork, ordinaryReport]) {
       expect(prompt).not.toMatch(sectionHeading);

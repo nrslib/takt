@@ -23,6 +23,12 @@ export class MachineCheckOverrideResolutionError extends Error {
   }
 }
 
+function bindingResolutionError(error: unknown, { source, path }: MachineCheckBinding): Error {
+  return source === 'workflow'
+    ? withWorkflowConfigErrorPath(error, path)
+    : new MachineCheckOverrideResolutionError(error, source, path);
+}
+
 export function rejectUnsupportedMachineCheckStepOverrides(input: {
   readonly stepName: string;
   readonly projectOverrides: WorkflowOverrides | undefined;
@@ -73,15 +79,17 @@ export function applyMachineCheckOverrides(input: {
   append(input.projectOverrides?.steps?.[input.stepName]?.machineChecks, 'project', stepOverridePath);
   append(input.workflowChecks, 'workflow', input.workflowChecksPath);
 
-  const seen = new Set<string>();
-  for (const { reference } of bindings) {
-    if (seen.has(reference.uses)) {
-      throw withWorkflowConfigErrorPath(
-        new Error(`Step "${input.stepName}" contains duplicate machine check "${reference.uses}" after applying overrides`),
-        input.workflowChecksPath,
-      );
+  const firstBindings = new Map<string, MachineCheckBinding>();
+  for (const binding of bindings) {
+    const { uses } = binding.reference;
+    const first = firstBindings.get(uses);
+    if (first !== undefined) {
+      const firstLocation = `${first.source} ${formatIssuePath(first.path)}`;
+      throw bindingResolutionError(new Error(
+        `Step "${input.stepName}" contains duplicate machine check "${uses}" after applying overrides (first declared in ${firstLocation})`,
+      ), binding);
     }
-    seen.add(reference.uses);
+    firstBindings.set(uses, binding);
   }
   if (bindings.length === 0) return input.workflowChecks === undefined ? undefined : [];
   const registry = input.registry;
@@ -91,12 +99,11 @@ export function applyMachineCheckOverrides(input: {
       input.workflowChecksPath,
     );
   }
-  return bindings.map(({ reference, source, path }) => {
+  return bindings.map((binding) => {
     try {
-      return registry.resolve(reference);
+      return registry.resolve(binding.reference);
     } catch (error) {
-      if (source === 'workflow') throw withWorkflowConfigErrorPath(error, path);
-      throw new MachineCheckOverrideResolutionError(error, source, path);
+      throw bindingResolutionError(error, binding);
     }
   });
 }

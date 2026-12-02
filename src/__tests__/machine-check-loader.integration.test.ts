@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { parseDocument } from 'yaml';
 import type { GlobalConfig } from '../core/models/config-types.js';
 import type { ResolvedMachineCheck } from '../core/models/index.js';
 
@@ -39,7 +40,8 @@ vi.mock('../infra/config/resolveWorkflowConfigValue.js', async (importOriginal) 
 }));
 
 import { loadWorkflowFromFile } from '../infra/config/loaders/workflowFileLoader.js';
-import { getBuiltinWorkflow, loadWorkflow } from '../infra/config/loaders/workflowLoader.js';
+import { resolveWorkflowCallTarget } from '../infra/config/loaders/workflowCallResolver.js';
+import { loadWorkflow } from '../infra/config/loaders/workflowLoader.js';
 import { evaluateMachineCheckApplicability } from '../core/workflow/machine-checks/applicability.js';
 import { runMachineChecks } from '../core/workflow/machine-checks/runner.js';
 import { MachineCheckAttemptTracker } from '../core/workflow/machine-checks/attempts.js';
@@ -483,13 +485,22 @@ steps:
     symlinkSync(join(external, '.takt'), join(root, '.takt'), 'dir');
 
     const workflow = loadWorkflow('takt-default', root);
-    const implementation = getBuiltinWorkflow('development-implement', root);
-
     expect(workflow?.name).toBe('takt-default');
-    expect(implementation?.steps[0]?.machineChecks).toContainEqual(expect.objectContaining({
-      uses: 'ai-antipattern/redundant-optional-call',
-      enforcement: 'advisory',
-    }));
+    const develop = workflow?.steps.find((step) => step.name === workflow.initialStep);
+    if (!workflow || develop?.kind !== 'workflow_call') throw new Error('Missing takt-default workflow call');
+    const core = resolveWorkflowCallTarget(workflow, develop, root);
+    const implement = core?.steps.find((step) => step.name === 'implement');
+    if (!core || implement?.kind !== 'workflow_call') throw new Error('Missing implementation workflow call');
+
+    const implementation = resolveWorkflowCallTarget(core, implement, root);
+
+    expect(implementation?.steps.find((step) => step.name === implementation.initialStep)).toMatchObject({
+      dynamicFacets: expect.any(Object),
+      machineChecks: expect.arrayContaining([expect.objectContaining({
+        uses: 'ai-antipattern/redundant-optional-call',
+        enforcement: 'advisory',
+      })]),
+    });
   });
 
   it.skipIf(process.platform === 'win32')('loads a project workflow, its step fragment and check definition through a linked .takt', () => {
@@ -736,14 +747,25 @@ steps:
 });
 
 describe('machine check override and fragment resolution', () => {
-  it.each([['en', 'configuration.md', '\n'], ['ja', 'configuration.ja.md', '\r\n']])(
-    'loads the %s configuration example with the standard implementation workflows',
-    (language, docName, lineEnding) => {
+  it.each([
+    { language: 'en', docName: 'configuration.md', lineEnding: '\n', insertComment: false },
+    { language: 'ja', docName: 'configuration.ja.md', lineEnding: '\r\n', insertComment: false },
+    { language: 'ja', docName: 'configuration.ja.md', lineEnding: '\r\n', insertComment: true },
+  ])(
+    'loads the $language configuration example with the standard implementation workflows (comments=$insertComment)',
+    ({ language, docName, lineEnding, insertComment }) => {
       const root = createProject();
       writeDefinition(root, 'project/lint');
       writeDefinition(root, 'project/existing-script');
-      const doc = readFileSync(new URL(`../../docs/${docName}`, import.meta.url), 'utf8').replace(/\r?\n/g, lineEnding);
-      const example = doc.replaceAll('\r\n', '\n').match(/^```yaml\n(workflow_overrides:\n  machine_checks:\n[\s\S]+?)^```$/m)?.[1];
+      const markdown = readFileSync(new URL(`../../docs/${docName}`, import.meta.url), 'utf8');
+      const doc = (insertComment
+        ? markdown.replace(/^workflow_overrides:[ \t]*$/gm, '$&\n  # Shared and step-specific checks')
+        : markdown).replace(/\r?\n/g, lineEnding);
+      const yamlBlocks = doc.replaceAll('\r\n', '\n').matchAll(/^```ya?ml[ \t]*\n([\s\S]*?)^```[ \t]*$/gm);
+      const example = Array.from(yamlBlocks, (block) => block[1]!).find((block) => {
+        const parsed = parseDocument(block);
+        return parsed.errors.length === 0 && parsed.hasIn(['workflow_overrides', 'machine_checks']);
+      });
       if (example === undefined) throw new Error(`Machine check configuration example missing from ${docName}`);
       writeFileSync(join(root, '.takt', 'config.yaml'), `workflow_machine_checks: {custom_scripts: true}\n${example}`);
 
@@ -895,6 +917,32 @@ steps:
     expect(config.steps[0]?.machineChecks?.[1]?.maxAttempts).toBe(1);
   });
 
+  it.each(['global', 'project'] as const)('reports the original and duplicate %s override locations', (source) => {
+    const root = createProject();
+    const uses = 'ai-antipattern/redundant-optional-call';
+    globalState.config = {
+      workflowOverrides: {
+        machineChecks: [{ uses }],
+        ...(source === 'global' ? { steps: { edit: { machineChecks: [{ uses }] } } } : {}),
+      },
+    };
+    if (source === 'project') {
+      writeFileSync(join(root, '.takt', 'config.yaml'), `
+workflow_overrides:
+  steps:
+    edit:
+      machine_checks: [{uses: ${uses}}]
+`);
+    }
+    const path = writeWorkflow(root, '[]');
+
+    expect(() => loadWorkflowFromFile(path, root)).toThrow(expect.objectContaining({
+      message: expect.stringMatching(new RegExp(
+        `^${source} workflow_overrides\\.steps\\.edit\\.machine_checks\\.0: .*duplicate machine check.*global workflow_overrides\\.machine_checks\\.0`,
+      )),
+    }));
+  });
+
   it('applies common edit-only checks only to edit steps and keeps step-specific checks on non-edit steps', () => {
     const root = createProject();
     writeDefinition(root, 'custom/shared');
@@ -959,6 +1007,9 @@ steps:
     rules: [{condition: when(true), next: COMPLETE}]
 `);
 
-    expect(() => loadWorkflowFromFile(path, root)).toThrow(/duplicate machine check "custom\/shared" after applying overrides/i);
+    expect(() => loadWorkflowFromFile(path, root)).toThrow(expect.objectContaining({
+      message: expect.stringMatching(/duplicate machine check "custom\/shared".*from step fragment "shared"/i),
+      cause: expect.objectContaining({ path: ['steps', 0, 'machine_checks', 0] }),
+    }));
   });
 });
