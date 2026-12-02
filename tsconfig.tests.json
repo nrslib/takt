@@ -214,6 +214,7 @@
     "src/__tests__/directRunResume.test.ts",
     "src/__tests__/director-evaluation-exchange.integration.test.ts",
     "src/__tests__/director-foundation.integration.test.ts",
+    "src/__tests__/director-goal-deletion-view.test.tsx",
     "src/__tests__/director-goal-questions.test.ts",
     "src/__tests__/director-inquiry-projection.test.ts",
     "src/__tests__/director-manager-authorization.test.ts",

@@ -84,6 +84,12 @@ For a goal started in manager, tell director “Take over this goal” to delega
 
 Director uses `takt_set_goal_question_route` only in response to a current human instruction. It does not switch based on its own decision or a watcher event. Pending questions are rerouted too, but the six human question types remain human after promotion. The creation origin (`creationOrigin`) and past answers stay unchanged; `questionRoute` records the current route.
 
+## Delete a finished goal
+
+Press `Ctrl+G`, select a completed or aborted goal and press `D`. Check the goal ID and repository path, then select Delete and press `Enter`. Cancel is selected by default.
+
+Deletion uses the same rules as the Manager goal menu. It removes the goal record, its task records and its saved Manager events. A pending or running task or a reference from an Epic prevents deletion. The Director TUI reports the result and updates the list after deletion succeeds.
+
 ## Remove a manager (fire)
 
 Explicitly ask, for example, “Remove the blog manager.” Director checks the target and uses `takt_fire_manager`. It refuses if any assigned goal is neither completed nor aborted, reports the reason, and keeps the manager listed. Paused goals and goals awaiting merge are unfinished too.
