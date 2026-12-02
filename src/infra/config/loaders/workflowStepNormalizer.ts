@@ -30,6 +30,7 @@ import {
 import type { MachineCheckRegistry } from './machineCheckDefinitionLoader.js';
 import {
   type FacetResolutionContext,
+  type MachineCheckDirectiveContext,
   type WorkflowSections,
   extractPersonaDisplayName,
   isResourcePath,
@@ -97,11 +98,12 @@ function normalizeCompletionRetry(
 type RawStep = z.output<typeof WorkflowStepRawSchema>;
 type RawSelectorGuidance = NonNullable<NonNullable<RawStep['dynamic_facets']>['selector']>;
 
-/** Workflow-level inputs threaded down to every step so `capabilities:` / `mcp:` references resolve. */
+/** Workflow-level inputs for resolving step references. */
 export interface WorkflowLevelDefinitions {
   capabilityOptions?: StepProviderOptions;
   mcpServers?: Record<string, McpServerConfig>;
   machineCheckRegistry?: MachineCheckRegistry;
+  machineCheckContext?: MachineCheckDirectiveContext;
 }
 
 function normalizeWorkflowCallArgs(
@@ -349,6 +351,7 @@ export function normalizeStepFromRaw(
       workflowDir,
       'policies',
       context,
+      { machineCheckContext: workflowDefinitions?.machineCheckContext },
     ));
   const knowledgeContents = isSystemStep || isWorkflowCallStep
     ? undefined
@@ -497,7 +500,7 @@ export function normalizeStepFromRaw(
 
   const normalizedAgentFields: Omit<
     NormalAgentWorkflowStep,
-    'session' | 'parallel' | 'concurrency' | 'arpeggio' | 'teamLeader' | 'dynamicFacets'
+    'session' | 'parallel' | 'concurrency' | 'arpeggio' | 'teamLeader' | 'dynamicFacets' | 'machineChecks'
   > = {
     name: step.name,
     inputReports: normalizeReportInputs(step.input_reports),
@@ -551,7 +554,6 @@ export function normalizeStepFromRaw(
       ))
       : undefined,
     qualityGates,
-    machineChecks,
     passPreviousResponse: step.pass_previous_response ?? true,
     policyContents,
     knowledgeContents,
@@ -665,6 +667,7 @@ export function normalizeStepFromRaw(
       ...normalizedAgentFields,
       teamLeader,
       dynamicFacets,
+      machineChecks,
     };
   }
 
@@ -672,6 +675,7 @@ export function normalizeStepFromRaw(
     ...normalizedAgentFields,
     session: step.session,
     dynamicFacets,
+    machineChecks,
   };
   } catch (error) {
     throw withWorkflowStepErrorPath(error, stepPath);

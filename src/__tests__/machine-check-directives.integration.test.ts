@@ -37,6 +37,36 @@ function context(lang: 'en' | 'ja', assertMachineCheckExists?: (uses: string) =>
 }
 
 describe('machine check facet directives', () => {
+  it.each(['./review-file.md', 'file'])('expands a normal policy file referenced as %s without a loader context', (ref) => {
+    const checkId = 'ai-antipattern/redundant-optional-call';
+    const inline = 'Example {{machine_check:missing/check}}';
+    writeFileSync(join(projectDir, 'review-file.md'), `Review the source.\n\n{{machine_check:${checkId}}}\n`);
+    writeFacet('policies', '{{machine_check:missing/check}}\n');
+
+    const workflow = normalizeWorkflowConfig({
+      name: 'review-workflow',
+      policies: { file: './review-file.md', inline },
+      steps: [{ name: 'review', instruction: 'Review the source.', policy: [ref, 'inline', 'review'] }],
+    }, projectDir);
+
+    const [policy, inlinePolicy, bareRef] = workflow.steps[0]!.policyContents!;
+    expect(policy?.machineCheckIds).toEqual([checkId]);
+    expect(policy?.content).toContain('Review the source.');
+    expect(policy?.content).not.toContain('{{machine_check:');
+    expect(inlinePolicy).toMatchObject({ content: inline });
+    expect(inlinePolicy?.machineCheckIds).toBeUndefined();
+    expect(bareRef).toMatchObject({ content: 'review' });
+  });
+
+  it('rejects an unknown normal policy directive without a loader context', () => {
+    writeFileSync(join(projectDir, 'review-file.md'), '{{machine_check:missing/check}}\n');
+
+    expect(() => normalizeWorkflowConfig({
+      name: 'review-workflow',
+      steps: [{ name: 'review', instruction: 'Review the source.', policy: './review-file.md' }],
+    }, projectDir)).toThrow(/Unknown machine check "missing\/check"/);
+  });
+
   it('expands an inline facet pool policy directive without a workflow loader context', () => {
     const checkId = 'ai-antipattern/redundant-optional-call';
     const rule = 'Review the source.';
@@ -179,7 +209,7 @@ describe('machine check reviewer results', () => {
       'review', undefined, projectDir, 'policies', context(lang, vi.fn()),
     )!;
     const evidence = reviewerEvidence();
-    const step = makeStep({ name: 'edit', policyContents: [facet] });
+    const step = makeStep({ name: 'edit', instruction: 'Review the fixture.', policyContents: [facet] });
     const instructionContext = makeInstructionContext({
       language: lang,
       machineCheckEntrySequence: 1,
@@ -190,7 +220,11 @@ describe('machine check reviewer results', () => {
     }).build();
     const withoutEvidence = new InstructionBuilder(step, instructionContext).build();
 
-    expect(facet.content).not.toContain(evidence.resultPath);
+    const renderedPolicy = withEvidence.split(/^Review the fixture\.$/m)[1];
+    expect(renderedPolicy).toContain('Rule body');
+    expect(renderedPolicy).not.toContain(evidence.resultPath);
+    expect(renderedPolicy).not.toMatch(/"(?:resultPath|findings)"\s*:/i);
+    for (const finding of evidence.findings) expect(renderedPolicy).not.toContain(finding.message);
     const view = reviewerView(withEvidence);
     expect(view.current_results).toMatchObject([
       { check_id: 'custom/check', status: 'FAIL', latest_result: { resultPath: evidence.resultPath, findings: evidence.findings } },
@@ -358,6 +392,39 @@ describe('machine check reviewer results', () => {
     }]);
     expect(view.previous_results).toEqual([]);
     expect([failed, passed].map(({ resultPath }) => basename(dirname(resultPath!)))).toEqual(['001', '002']);
+  });
+
+  it('bounds earlier attempts in the prompt while keeping all current and latest upstream attempts', () => {
+    const beforeUpstream = Array.from({ length: 40 }, (_, index) => reviewerEvidence({
+      entrySequence: index + 1, artifactSequence: index + 1,
+    }));
+    const upstreamFailure = reviewerEvidence({ entrySequence: 41, artifactSequence: 41 });
+    const upstreamPass = reviewerEvidence({
+      entrySequence: 41, attempt: 2, artifactSequence: 42, status: 'PASS', findings: [],
+    });
+    const currentFailure = reviewerEvidence({ entrySequence: 42, artifactSequence: 43 });
+    const currentPass = reviewerEvidence({
+      entrySequence: 42, attempt: 2, artifactSequence: 44, status: 'PASS', findings: [],
+    });
+    const step = makeStep({
+      name: 'edit',
+      machineChecks: [resolvedReviewerCheck()],
+      policyContents: [{ content: 'Review the source.', machineCheckIds: [currentPass.uses] }],
+    });
+
+    const instruction = new InstructionBuilder(step, makeInstructionContext({
+      machineCheckEntrySequence: 42,
+      machineCheckEvidence: [...beforeUpstream, upstreamFailure, upstreamPass, currentFailure, currentPass],
+    })).build();
+
+    const view = reviewerView(instruction);
+    expect(view.previous_results).toEqual(beforeUpstream.slice(20));
+    expect(view.current_results).toEqual([
+      { check_id: currentPass.uses, status: 'PASS', attempts: [currentFailure, currentPass], latest_result: currentPass },
+    ]);
+    expect(view.upstream_results).toEqual([
+      { check_id: upstreamPass.uses, status: 'PASS', attempts: [upstreamFailure, upstreamPass], latest_result: upstreamPass },
+    ]);
   });
 
   it('selects current NOT_APPLICABLE after re-entry without mixing in the previous PASS', () => {

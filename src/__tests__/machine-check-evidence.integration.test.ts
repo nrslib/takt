@@ -642,12 +642,13 @@ describe('machine check evidence persistence', () => {
     expect(history[0]).toMatchObject({ status: 'PASS', artifactSequence: 2 });
   });
 
-  it('relocates an attempt when input.json appears after reservation', async () => {
+  it.each(['file', 'directory'] as const)('relocates an attempt when input.json appears as a %s after reservation', async (kind) => {
     const projectRoot = project();
     const runRoot = join(projectRoot, '.takt', 'runs', 'run');
     const stepSegment = `edit-${createHash('sha256').update('edit').digest('hex').slice(0, 12)}`;
     const firstAttempt = join(runRoot, 'machine-checks', 'steps', stepSegment, 'custom', 'check', 'attempts', '001');
     const inputPath = join(firstAttempt, 'input.json');
+    const competingPath = kind === 'directory' ? join(inputPath, 'original.txt') : inputPath;
     const originalInput = 'competing input\n';
     const check: ResolvedMachineCheck = {
       uses: 'custom/check',
@@ -673,7 +674,8 @@ describe('machine check evidence persistence', () => {
       expect(readMachineCheckAttemptAllocations(runRoot)).toEqual([
         { stepName: 'edit', uses: check.uses, entrySequence: 1, artifactSequence: 1 },
       ]);
-      writeFileSync(inputPath, originalInput, { flag: 'wx' });
+      if (kind === 'directory') mkdirSync(inputPath);
+      writeFileSync(competingPath, originalInput, { flag: 'wx' });
       return scope;
     });
     const attempts = new MachineCheckAttemptTracker();
@@ -689,7 +691,8 @@ describe('machine check evidence persistence', () => {
     });
 
     expect(result.ok, result.ok ? undefined : result.response.error).toBe(true);
-    expect(readFileSync(inputPath, 'utf8')).toBe(originalInput);
+    expect(readFileSync(competingPath, 'utf8')).toBe(originalInput);
+    if (kind === 'directory') expect(readdirSync(inputPath)).toEqual(['original.txt']);
     expect(readdirSync(firstAttempt).sort()).toEqual(['allocation.json', 'input.json']);
     const history = readMachineCheckEvidenceHistory({ runRoot, projectRoot });
     expect(history).toEqual([

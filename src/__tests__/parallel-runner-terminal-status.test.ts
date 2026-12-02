@@ -397,108 +397,106 @@ describe('ParallelRunner terminal sub-step statuses', () => {
     }
   });
 
-  it('cancels the running sibling provider when a required machine check exhausts its attempts', async () => {
+  it('cancels the running sibling provider when a required machine check exhausts its attempts', async ({ onTestFinished }) => {
     const projectDir = mkdtempSync(join(tmpdir(), 'takt-parallel-machine-check-'));
-    try {
-      const changedFile = 'changed.ts';
-      writeFileSync(join(projectDir, changedFile), 'if (format) run({ format }); else run();\n');
-      const check = makeRequiredMachineCheck();
-      const checked = makeReviewStep('checked');
-      checked.machineChecks = [check];
-      const sibling = makeReviewStep('sibling');
-      const step = makeStep({ name: 'reviewers', parallel: [checked, sibling] });
-      const state = makeState();
-      const workflow = new AbortController();
-      const subStepDeadline = new AbortController();
-      const machineCheckAttempts = new MachineCheckAttemptTracker();
-      const machineCheckEvidence: MachineCheckEvidence[] = [];
-      const runPaths = buildRunPaths(projectDir, 'run-1');
-      const { deps } = makeRunner({ projectDir });
-      vi.mocked(deps.optionsBuilder.buildAgentOptions).mockReturnValue({
-        cwd: projectDir,
-        abortSignal: subStepDeadline.signal,
-      });
-      const runner = new ParallelRunner({
-        ...deps,
-        engineOptions: { ...deps.engineOptions, abortSignal: workflow.signal },
-        getRunPaths: () => runPaths,
-        getCurrentWorkflowStack: () => [{
-          workflow: 'test', workflow_ref: 'test', step: step.name, kind: 'parallel', occurrence: 1,
-        }],
-        getReviewScope: () => ({
-          kind: 'collected',
-          repositoryRoot: projectDir,
-          paths: [changedFile],
-          source: { kind: 'working_tree', baseRange: { kind: 'base_branch_head' } },
-        }),
-        machineCheckAttempts,
-        machineCheckEvidence,
-      });
-      const siblingEvents = new EventEmitter();
-      const cleanup = new AbortController();
-      const siblingStarted = once(siblingEvents, 'started', { signal: cleanup.signal });
-      const onSiblingAbort = vi.fn();
-      vi.mocked(executeAgent).mockImplementation(async (persona, instruction, options) => {
-        options.onPromptResolved?.({ systemPrompt: 'system prompt', userInstruction: instruction });
-        if (persona === checked.persona) {
-          await siblingStarted;
-          return makeAgentResponse({ persona });
-        }
-        if (persona !== sibling.persona) throw new Error(`Unexpected provider persona: ${persona}`);
-        const signal = options.abortSignal;
-        if (signal === undefined) throw new Error('The sibling provider must receive an abort signal');
-        signal.throwIfAborted();
-        const aborted = once(signal, 'abort', { signal: cleanup.signal });
-        siblingEvents.emit('started');
-        await aborted;
-        onSiblingAbort(machineCheckEvidence.at(-1));
-        return makeAgentResponse({
-          persona,
-          status: 'error',
-          content: '',
-          error: 'Provider cancelled',
-          failureCategory: 'external_abort',
-        });
-      });
-
-      // Bound broken event waits without cancelling either input signal.
-      const watchdog = setTimeout(() => cleanup.abort(), 5000);
-      const execution = runner.runParallelStep(
-        step, state, 'task', 5, vi.fn(), undefined, undefined, undefined,
-        machineCheckAttempts.beginStep(step.name, step.name),
-      );
+    const cleanup = new AbortController();
+    let execution: ReturnType<ParallelRunner['runParallelStep']> | undefined;
+    onTestFinished(async () => {
+      cleanup.abort();
       try {
-        const [result] = await Promise.all([execution, siblingStarted]);
-
-        expect(executeAgent).toHaveBeenCalledTimes(2);
-        expect(onSiblingAbort).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-          stepName: checked.name,
-          status: 'FAIL',
-          exhausted: true,
-        }));
-        expect(workflow.signal.aborted).toBe(false);
-        expect(subStepDeadline.signal.aborted).toBe(false);
-        expect(state.stepOutputs.get(sibling.name)?.status).toBe('error');
-        expect(result.response).toMatchObject({
-          status: 'error',
-          machineCheckAbort: true,
-          machineCheckEvidence: {
-            uses: check.uses,
-            stepName: checked.name,
-            status: 'FAIL',
-            attempt: 1,
-            maxAttempts: 1,
-            exhausted: true,
-          },
-        });
-      } finally {
-        clearTimeout(watchdog);
-        cleanup.abort();
         await execution;
+      } finally {
+        rmSync(projectDir, { recursive: true, force: true });
       }
-    } finally {
-      rmSync(projectDir, { recursive: true, force: true });
-    }
+    });
+
+    const changedFile = 'changed.ts';
+    writeFileSync(join(projectDir, changedFile), 'if (format) run({ format }); else run();\n');
+    const check = makeRequiredMachineCheck();
+    const checked = makeReviewStep('checked');
+    checked.machineChecks = [check];
+    const sibling = makeReviewStep('sibling');
+    const step = makeStep({ name: 'reviewers', parallel: [checked, sibling] });
+    const state = makeState();
+    const workflow = new AbortController();
+    const subStepDeadline = new AbortController();
+    const machineCheckAttempts = new MachineCheckAttemptTracker();
+    const machineCheckEvidence: MachineCheckEvidence[] = [];
+    const runPaths = buildRunPaths(projectDir, 'run-1');
+    const { deps } = makeRunner({ projectDir });
+    vi.mocked(deps.optionsBuilder.buildAgentOptions).mockReturnValue({
+      cwd: projectDir,
+      abortSignal: subStepDeadline.signal,
+    });
+    const runner = new ParallelRunner({
+      ...deps,
+      engineOptions: { ...deps.engineOptions, abortSignal: workflow.signal },
+      getRunPaths: () => runPaths,
+      getCurrentWorkflowStack: () => [{
+        workflow: 'test', workflow_ref: 'test', step: step.name, kind: 'parallel', occurrence: 1,
+      }],
+      getReviewScope: () => ({
+        kind: 'collected',
+        repositoryRoot: projectDir,
+        paths: [changedFile],
+        source: { kind: 'working_tree', baseRange: { kind: 'base_branch_head' } },
+      }),
+      machineCheckAttempts,
+      machineCheckEvidence,
+    });
+    const siblingEvents = new EventEmitter();
+    const siblingStarted = once(siblingEvents, 'started', { signal: cleanup.signal });
+    const onSiblingAbort = vi.fn();
+    vi.mocked(executeAgent).mockImplementation(async (persona, instruction, options) => {
+      options.onPromptResolved?.({ systemPrompt: 'system prompt', userInstruction: instruction });
+      if (persona === checked.persona) {
+        await siblingStarted;
+        return makeAgentResponse({ persona });
+      }
+      if (persona !== sibling.persona) throw new Error(`Unexpected provider persona: ${persona}`);
+      const signal = options.abortSignal;
+      if (signal === undefined) throw new Error('The sibling provider must receive an abort signal');
+      signal.throwIfAborted();
+      const aborted = once(signal, 'abort', { signal: cleanup.signal });
+      siblingEvents.emit('started');
+      await aborted;
+      onSiblingAbort(machineCheckEvidence.at(-1));
+      return makeAgentResponse({
+        persona,
+        status: 'error',
+        content: '',
+        error: 'Provider cancelled',
+        failureCategory: 'external_abort',
+      });
+    });
+
+    execution = runner.runParallelStep(
+      step, state, 'task', 5, vi.fn(), undefined, undefined, undefined,
+      machineCheckAttempts.beginStep(step.name, step.name),
+    );
+    const [result] = await Promise.all([execution, siblingStarted]);
+
+    expect(executeAgent).toHaveBeenCalledTimes(2);
+    expect(onSiblingAbort).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      stepName: checked.name,
+      status: 'FAIL',
+      exhausted: true,
+    }));
+    expect(workflow.signal.aborted).toBe(false);
+    expect(subStepDeadline.signal.aborted).toBe(false);
+    expect(state.stepOutputs.get(sibling.name)?.status).toBe('error');
+    expect(result.response).toMatchObject({
+      status: 'error',
+      machineCheckAbort: true,
+      machineCheckEvidence: {
+        uses: check.uses,
+        stepName: checked.name,
+        status: 'FAIL',
+        attempt: 1,
+        maxAttempts: 1,
+        exhausted: true,
+      },
+    });
   });
 
   it.each(['credential_binding_changed', 'session_continuation_unsupported'] as const)(

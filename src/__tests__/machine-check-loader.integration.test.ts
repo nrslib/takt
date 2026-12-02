@@ -745,6 +745,10 @@ describe('machine check override and fragment resolution', () => {
         const checks = workflow.steps.find((step) => step.name === 'implement')?.machineChecks;
         expect(checks?.map((check) => check.uses), name).toContain('project/lint');
         expect(checks, name).toContainEqual(expect.objectContaining({
+          uses: 'project/existing-script',
+          enforcement: 'advisory',
+        }));
+        expect(checks, name).toContainEqual(expect.objectContaining({
           uses: 'ai-antipattern/redundant-optional-call',
           definition: expect.objectContaining({ source: 'builtin' }),
         }));

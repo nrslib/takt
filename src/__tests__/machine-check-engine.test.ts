@@ -1589,6 +1589,8 @@ console.log('x'.repeat(${MAX_COMMAND_OUTPUT_BYTES}));
     const evidence = await runAdvisoryCommand('node --version');
 
     expect(evidence).toMatchObject({ status: 'PASS', exitCode: 0 });
+    expect(evidence.stdoutPath).toBeDefined();
+    expect(readFileSync(join(cwd, evidence.stdoutPath!), 'utf8').trim()).toMatch(/^v\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?$/);
   });
 
   it('runs the command with the original repository root and changed file paths in private input', async () => {
@@ -2033,7 +2035,7 @@ steps:
       edit: true,
       teamLeader: { maxConcurrency: 1, timeoutMs: 10000, partEdit: true },
       machineChecks: [check],
-      policyContents: [{ content: 'Use the check evidence.', machineCheckIds: [check.uses] }],
+      policyContents: [{ content: 'Use the check evidence.' }],
       rules: [makeRule('done', 'COMPLETE')],
     });
     engine = new WorkflowEngine({

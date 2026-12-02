@@ -1,11 +1,8 @@
 import { dirname, join, resolve } from 'node:path';
-import { resolveSectionMapWithSource, type FacetResolutionContext, type ResolvedSectionMap, type WorkflowSections } from './resource-resolver.js';
+import { resolveSectionMapWithSource, type FacetResolutionContext, type MachineCheckDirectiveContext, type ResolvedSectionMap, type WorkflowSections } from './resource-resolver.js';
 import { resolveRefToContentWithSource } from './resource-resolver.js';
 import type { ResolvedFacetPool, ResolvedFacetPoolCandidate, ResolvedFacetContent } from '../../../core/models/workflow-types.js';
 import { loadExternalFacetPoolFile, type ResolvedExternalFacetPoolResource } from './facetPoolResourceResolver.js';
-import { expandMachineCheckDirectives } from '../../../core/workflow/machine-checks/directives.js';
-
-export type MachineCheckDirectiveContext = Pick<FacetResolutionContext, 'lang' | 'assertMachineCheckExists'>;
 
 interface InlinePoolInput {
   readonly kind: 'inline';
@@ -70,32 +67,14 @@ function mergeResolvedSections(
   };
 }
 
-function preservePolicyMachineCheckDirectives(
-  resolved: ResolvedFacetContent,
-  context: MachineCheckDirectiveContext | undefined,
-): ResolvedFacetContent {
-  const preserved: ResolvedFacetContent = {
+function toPoolFacetContent(resolved: ResolvedFacetContent): ResolvedFacetContent {
+  return {
     content: resolved.content,
     ...(resolved.sourcePath === undefined ? {} : { sourcePath: resolved.sourcePath }),
     ...(resolved.refName === undefined ? {} : { refName: resolved.refName }),
     ...(resolved.literalContent === undefined ? {} : { literalContent: resolved.literalContent }),
     ...(resolved.machineCheckIds === undefined ? {} : { machineCheckIds: resolved.machineCheckIds }),
   };
-  if (resolved.sourcePath === undefined
-    || resolved.machineCheckIds !== undefined
-    || !resolved.content.includes('{{machine_check:')) {
-    return preserved;
-  }
-  if (context?.assertMachineCheckExists === undefined) {
-    throw new Error(`Machine check directives require a definition registry: ${resolved.sourcePath}`);
-  }
-  const expanded = expandMachineCheckDirectives({
-    content: resolved.content,
-    sourceLabel: resolved.sourcePath,
-    language: context.lang,
-    assertKnown: context.assertMachineCheckExists,
-  });
-  return { ...preserved, content: expanded.content, machineCheckIds: expanded.machineCheckIds };
 }
 
 function resolveCandidate(
@@ -109,13 +88,16 @@ function resolveCandidate(
   const policyRefs = normalizeRefs(candidate.policy);
   const knowledgeRefs = normalizeRefs(candidate.knowledge);
   const resolvedPolicyContents: ResolvedFacetContent[] = policyRefs.map((ref) => {
-    const resolved = resolveRefToContentWithSource(ref, sections.policies, baseDir, 'policies', context, resolveOptions);
+    const resolved = resolveRefToContentWithSource(ref, sections.policies, baseDir, 'policies', context, {
+      ...resolveOptions,
+      machineCheckContext,
+    });
     if (resolved === undefined) {
       throw new Error(
         `Configuration error: facet pool candidate "${candidate.id}" references unknown policy "${ref}"`,
       );
     }
-    return preservePolicyMachineCheckDirectives(resolved, machineCheckContext);
+    return toPoolFacetContent(resolved);
   });
   const resolvedKnowledgeContents: ResolvedFacetContent[] = knowledgeRefs.map((ref) => {
     const resolved = resolveRefToContentWithSource(ref, sections.knowledge, baseDir, 'knowledge', context, resolveOptions);
@@ -124,13 +106,7 @@ function resolveCandidate(
         `Configuration error: facet pool candidate "${candidate.id}" references unknown knowledge "${ref}"`,
       );
     }
-    return {
-      content: resolved.content,
-      ...(resolved.sourcePath === undefined ? {} : { sourcePath: resolved.sourcePath }),
-      ...(resolved.refName === undefined ? {} : { refName: resolved.refName }),
-      ...(resolved.literalContent === undefined ? {} : { literalContent: resolved.literalContent }),
-      ...(resolved.machineCheckIds === undefined ? {} : { machineCheckIds: resolved.machineCheckIds }),
-    };
+    return toPoolFacetContent(resolved);
   });
   return {
     id: candidate.id,

@@ -324,7 +324,12 @@ interface WorkflowStepBase {
   engineSynthesized?: true;
   /** Definition owner and runtime role of a step that has no tree row of its own. */
   internalPromptContext?:
-    | { readonly kind: 'team_part'; readonly ownerStepName: string; readonly partName: string }
+    | {
+        readonly kind: 'team_part';
+        readonly ownerStepName: string;
+        readonly partName: string;
+        readonly parentMachineCheckIds?: readonly string[];
+      }
     | { readonly kind: 'loop_monitor'; readonly ownerStepName: string };
   /** Engine-owned provider identity. Workflow YAML cannot set these fields. */
   provider?: ProviderType;
@@ -388,6 +393,7 @@ export interface ParallelWorkflowStep extends AgentWorkflowStepBase {
   arpeggio?: never;
   teamLeader?: never;
   dynamicFacets?: never;
+  machineChecks?: never;
 }
 
 export type DynamicParallelSelectionMode = 'replace' | 'cumulative';
@@ -431,6 +437,7 @@ export interface ArpeggioWorkflowStep extends AgentWorkflowStepBase {
   arpeggio: ArpeggioStepConfig;
   teamLeader?: never;
   dynamicFacets?: never;
+  machineChecks?: never;
 }
 
 export interface TeamLeaderWorkflowStep extends AgentWorkflowStepBase {

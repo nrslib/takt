@@ -17,6 +17,7 @@ import {
 import { normalizeRuntime } from '../configNormalizers.js';
 import type {
   FacetResolutionContext,
+  MachineCheckDirectiveContext,
   WorkflowSections,
 } from './resource-resolver.js';
 import {
@@ -31,7 +32,7 @@ import {
 import { normalizeLoopMonitors } from './workflowLoopMonitorNormalizer.js';
 import { normalizeStepFromRaw, type WorkflowLevelDefinitions } from './workflowStepNormalizer.js';
 import { resolveCapabilitySets } from './capabilitySetResolver.js';
-import { compileFacetPool, type FacetPoolCompilationInput, type MachineCheckDirectiveContext } from './facetPoolCompiler.js';
+import { compileFacetPool, type FacetPoolCompilationInput } from './facetPoolCompiler.js';
 import { hasOwnFacetPool } from './workflowFacetPoolLookup.js';
 import type { ResolvedFacetPool } from '../../../core/models/index.js';
 import {
@@ -145,6 +146,7 @@ export function normalizeWorkflowConfig(
     customCommandsAllowed: workflowMachineChecksPolicy?.customScripts === true,
   });
   const assertMachineCheckExists = (uses: string) => machineCheckRegistry.assertDirectiveAllowed(uses);
+  const machineCheckContext = { lang: context?.lang ?? 'en', assertMachineCheckExists };
   const facetContext: FacetResolutionContext | undefined = context === undefined
     ? undefined
     : { ...context, assertMachineCheckExists };
@@ -201,6 +203,7 @@ export function normalizeWorkflowConfig(
       : {}),
     ...(parsed.mcp_servers !== undefined ? { mcpServers: parsed.mcp_servers } : {}),
     machineCheckRegistry,
+    machineCheckContext,
   };
   const steps: WorkflowStep[] = parsed.steps.map((step, index) =>
     normalizeStepFromRaw(
@@ -221,10 +224,7 @@ export function normalizeWorkflowConfig(
 
   const loopMonitors = normalizeLoopMonitors(parsed.loop_monitors, workflowDir, sections, facetContext);
   validateDynamicParallelContracts(steps, ['steps']);
-  const facetPools = compileWorkflowFacetPools(parsed.facet_pools, workflowDir, facetContext, sections, {
-    lang: context?.lang ?? 'en',
-    assertMachineCheckExists,
-  });
+  const facetPools = compileWorkflowFacetPools(parsed.facet_pools, workflowDir, facetContext, sections, machineCheckContext);
   validateDynamicFacetsReferences(parsed.steps, facetPools);
   const config: WorkflowConfig = {
     name: parsed.name,

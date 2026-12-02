@@ -2,6 +2,8 @@ import type { MachineCheckEvidence, WorkflowStep } from '../../models/types.js';
 import { isNormalOrTeamLeaderWorkflowStep } from '../../models/workflow-types.js';
 import { sanitizeSensitiveText } from '../../../shared/utils/sensitiveText.js';
 
+const MAX_PREVIOUS_RESULTS = 20;
+
 function summarizeCheck(checkId: string, attempts: readonly MachineCheckEvidence[]) {
   const latest = attempts.at(-1);
   return {
@@ -19,17 +21,19 @@ export function renderMachineCheckReviewResults(input: {
   readonly directiveCheckIds: readonly string[];
 }): string {
   if (!isNormalOrTeamLeaderWorkflowStep(input.step)) return '';
+  const promptContext = input.step.internalPromptContext;
+  const teamPart = promptContext?.kind === 'team_part' ? promptContext : undefined;
   const directiveChecks = new Set(input.directiveCheckIds);
   const checkIds = new Set<string>([
     ...directiveChecks,
     ...(input.step.machineChecks?.map((check) => check.uses) ?? []),
+    ...(teamPart?.parentMachineCheckIds ?? []),
   ]);
   if (checkIds.size === 0) return '';
 
   const currentStep = sanitizeSensitiveText(input.step.name);
-  const promptContext = input.step.internalPromptContext;
-  const checkOwnerStep = promptContext?.kind === 'team_part'
-    ? sanitizeSensitiveText(promptContext.ownerStepName)
+  const checkOwnerStep = teamPart !== undefined
+    ? sanitizeSensitiveText(teamPart.ownerStepName)
     : currentStep;
   const { entrySequence } = input;
   const currentAttempts = new Map<string, MachineCheckEvidence[]>();
@@ -61,6 +65,8 @@ export function renderMachineCheckReviewResults(input: {
     current_entry_sequence: entrySequence ?? null,
     current_results: [...checkIds].map((checkId) => summarizeCheck(checkId, currentAttempts.get(checkId) ?? [])),
     ...(upstreamResults.length === 0 ? {} : { upstream_results: upstreamResults }),
-    previous_results: previousAttempts.filter((attempt) => attempt.entrySequence !== upstreamEntries.get(attempt.uses)),
+    previous_results: previousAttempts
+      .filter((attempt) => attempt.entrySequence !== upstreamEntries.get(attempt.uses))
+      .slice(-MAX_PREVIOUS_RESULTS),
   }, null, 2);
 }
