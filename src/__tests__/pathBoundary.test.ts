@@ -2,12 +2,13 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   assertPathSegmentsAreSafe,
   inspectSafePathSegments,
   isPathInside,
   isRealPathInside,
+  realpathNative,
   type BoundaryViolation,
 } from '../shared/utils/index.js';
 
@@ -158,6 +159,17 @@ describe('isPathInside and isRealPathInside boundary contracts', () => {
 
     expect(isPathInside(lfRoot, lfChild)).toBe(true);
     expect(isRealPathInside(lfRoot, lfChild)).toBe(true);
+  });
+
+  it('realpathNative uses fs.realpathSync.native when available', () => {
+    const spy = vi.spyOn(realpathSync, 'native');
+    try {
+      const resolved = realpathNative(tmpDir);
+      expect(spy).toHaveBeenCalledWith(tmpDir);
+      expect(resolved).toBe(realpathSync.native(tmpDir));
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('rejects a non-existent path whose existing ancestor is a symlink escaping root', () => {

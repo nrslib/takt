@@ -36,7 +36,9 @@ export function defaultPathPlatform(): PathPlatform {
 
 /** OS の実体解決（Windows では GetFinalPathNameByHandleW）を行う唯一の入口。 */
 export function realpathNative(targetPath: string): string {
-  return realpathSync.native(targetPath);
+  return typeof realpathSync.native === 'function'
+    ? realpathSync.native(targetPath)
+    : realpathSync(targetPath);
 }
 
 interface AbsolutePathShape {

@@ -2,10 +2,10 @@ import { WaitCommandInputSchema } from '../../core/daemon/waitCommand.js';
 import type { DaemonStateReply, DaemonStateRequest } from '../../core/daemon/processProtocol.js';
 import { jsonResult } from './response.js';
 import { EPIC_TOOL_NAMES, registerEpicTools } from './epicOperations.js';
-import * as fs from 'node:fs';
 import * as process from 'node:process';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { packageVersion } from '../../shared/package-info.js';
+import { realpathNative } from '../../shared/utils/pathBoundary.js';
 import {
   listGoalsInputSchema,
   getWorkflowInputSchema,
@@ -147,7 +147,7 @@ function buildMcpOperationDependencies(
 ): McpOperationDependencies {
   return {
     ...deps,
-    allowedProjectRoot: fs.realpathSync.native(options.allowedProjectRoot ?? process.cwd()),
+    allowedProjectRoot: realpathNative(options.allowedProjectRoot ?? process.cwd()),
     includeReferenceMarkers: options.includeReferenceMarkers,
     readOnly: options.toolSet === 'read-only',
   };

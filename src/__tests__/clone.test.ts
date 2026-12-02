@@ -25,8 +25,32 @@ vi.mock('node:child_process', () => ({
   spawn: vi.fn(),
 }));
 
-vi.mock('node:fs', () => ({
-  default: {
+vi.mock('node:fs', () => {
+  const createRealpathSyncMock = () => {
+    const mockFn = vi.fn((value: string) => value);
+    return Object.assign(mockFn, {
+      native: (value: string) => mockFn(value),
+    });
+  };
+  return {
+    default: {
+      mkdirSync: vi.fn(),
+      mkdtempSync: vi.fn(),
+      writeFileSync: vi.fn(),
+      chmodSync: vi.fn(),
+      renameSync: vi.fn(),
+      linkSync: vi.fn(),
+      lstatSync: vi.fn(),
+      readFileSync: vi.fn(),
+      statSync: vi.fn(() => ({ isFile: () => false })),
+      realpathSync: createRealpathSyncMock(),
+      existsSync: vi.fn(),
+      rmSync: vi.fn(),
+      readdirSync: vi.fn(),
+      unlinkSync: vi.fn(),
+      accessSync: vi.fn(),
+      constants: { W_OK: 2 },
+    },
     mkdirSync: vi.fn(),
     mkdtempSync: vi.fn(),
     writeFileSync: vi.fn(),
@@ -36,31 +60,15 @@ vi.mock('node:fs', () => ({
     lstatSync: vi.fn(),
     readFileSync: vi.fn(),
     statSync: vi.fn(() => ({ isFile: () => false })),
-    realpathSync: vi.fn((value: string) => value),
+    realpathSync: createRealpathSyncMock(),
     existsSync: vi.fn(),
     rmSync: vi.fn(),
     readdirSync: vi.fn(),
     unlinkSync: vi.fn(),
     accessSync: vi.fn(),
     constants: { W_OK: 2 },
-  },
-  mkdirSync: vi.fn(),
-  mkdtempSync: vi.fn(),
-  writeFileSync: vi.fn(),
-  chmodSync: vi.fn(),
-  renameSync: vi.fn(),
-  linkSync: vi.fn(),
-  lstatSync: vi.fn(),
-  readFileSync: vi.fn(),
-  statSync: vi.fn(() => ({ isFile: () => false })),
-  realpathSync: vi.fn((value: string) => value),
-  existsSync: vi.fn(),
-  rmSync: vi.fn(),
-  readdirSync: vi.fn(),
-  unlinkSync: vi.fn(),
-  accessSync: vi.fn(),
-  constants: { W_OK: 2 },
-}));
+  };
+});
 
 vi.mock('../shared/utils/index.js', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
