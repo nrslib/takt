@@ -74,9 +74,19 @@ it.each(['ja', 'en'] as const)('switches the director prompt hint between conver
 });
 
 it.each([
-  { lang: 'ja', select: '↑↓ 選択', confirm: 'Enter 決定', dismiss: 'Esc 取下げ', goals: 'ゴール' },
-  { lang: 'en', select: '↑↓', confirm: 'Enter Confirm', dismiss: 'Esc Dismiss', goals: 'Goals' },
-] as const)('shows proposal actions and identifies list shortcuts as the terminal narrows ($lang)', async ({ lang, select, confirm, dismiss, goals }) => {
+  {
+    lang: 'ja',
+    normal: ['↑↓ 選択', '↵ 決定', 'Esc 取消', '^R 問合', 'Ctrl+G ゴール', 'Ctrl+L Manager', 'Ctrl+O 履歴', '^C 終了'],
+    compact: ['↑↓', '↵決定', 'Esc取消', '^R問合', '^Gゴール', '^L Mgr', '^O履歴', '^C終了'],
+    waiting: ['^R 質問回答', '^G ゴール', '^L Manager', '^O 履歴', '^C 終了'],
+  },
+  {
+    lang: 'en',
+    normal: ['↑↓ Pick', '↵ OK', 'Esc Drop', '^R Q&A', 'Ctrl+G Goals', 'Ctrl+L Manager', 'Ctrl+O Tool log', '^C Exit'],
+    compact: ['↑↓', '↵ OK', 'Esc Drop', '^R Q&A', '^G Goals', '^L Mgr', '^O Hist', '^C Exit'],
+    waiting: ['^R Q&A', '^G Goals', '^L Manager', '^O Tool log', '^C Exit'],
+  },
+] as const)('shows proposal actions and shortcut purposes as the terminal narrows ($lang)', async ({ lang, normal, compact, waiting }) => {
   const { client } = proposalClient();
   const state = client.getSnapshot().state!;
   const app = render(createElement(DirectorView, { client, startedAt, lang, onExit: vi.fn() }));
@@ -85,18 +95,16 @@ it.each([
     app.stdout.emit('resize');
   };
   const navigation = ['Ctrl+R', 'Ctrl+G', 'Ctrl+L', 'Ctrl+O', 'Ctrl+C'];
-  const lists = [`Ctrl+G ${goals}`, 'Ctrl+L Manager'];
   const footerKeys = () => stripAnsi(app.lastFrame()!).split('\n').at(-1)!.split('·');
   resize(80);
-  await vi.waitFor(() => expect(footerKeys()).toEqual([select, confirm, dismiss, 'Ctrl+R', ...lists, 'Ctrl+O', 'Ctrl+C']));
+  await vi.waitFor(() => expect(footerKeys()).toEqual(normal));
   resize(55);
-  const compact = ['↑↓', 'Enter', 'Esc', '^R', ...lists, '^O', '^C'];
   await vi.waitFor(() => expect(footerKeys()).toEqual(compact));
   resize(48);
   await vi.waitFor(() => expect(footerKeys()).toEqual(['↑↓', 'Enter', 'Esc', ...navigation]));
   resize(55);
   client.change({ state: { ...state, running: { operationId: randomUUID(), kind: 'turn' } } });
-  await vi.waitFor(() => expect(footerKeys()).toEqual(navigation));
+  await vi.waitFor(() => expect(footerKeys()).toEqual(waiting));
   client.change({ state });
   await vi.waitFor(() => expect(footerKeys()).toEqual(compact));
   app.stdin.write('\x1b[27u');

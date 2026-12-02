@@ -451,8 +451,8 @@ tui:
 
 director:
   dismissProposal: "Dismiss proposal"
-  proposalInputHint: "↑↓·Enter Confirm·Esc Dismiss·Ctrl+R·Ctrl+G Goals·Ctrl+L Manager·Ctrl+O·Ctrl+C"
-  compactProposalInputHint: "↑↓·Enter·Esc·^R·Ctrl+G Goals·Ctrl+L Manager·^O·^C"
+  proposalInputHint: "↑↓ Pick·↵ OK·Esc Drop·^R Q&A·Ctrl+G Goals·Ctrl+L Manager·Ctrl+O Tool log·^C Exit"
+  compactProposalInputHint: "↑↓·↵ OK·Esc Drop·^R Q&A·^G Goals·^L Mgr·^O Hist·^C Exit"
   proposalHint: "The proposal stays pending when you send a separate request. To edit it, send the changes you want."
   slackGoalRegistered: "Goal registered: {id}"
   slackStatuses:
@@ -473,6 +473,7 @@ director:
   inputHint: "Enter send · Ctrl+R Inquiries · Ctrl+G Goals · Ctrl+L Manager · Ctrl+O History · Ctrl+C Exit"
   compactInputHint: "Enter send·Ctrl+R answer·Ctrl+G goals·Ctrl+L Manager·Ctrl+O history·Ctrl+C exit"
   navigationInputHint: "Ctrl+R Inquiries · Ctrl+G Goals · Ctrl+L Manager · Ctrl+O History · Ctrl+C Exit"
+  compactNavigationInputHint: "^R Q&A·^G Goals·^L Manager·^O Tool log·^C Exit"
   inventory:
     goals: "Goals"
     managers: "Managers"

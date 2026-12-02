@@ -285,7 +285,7 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
     ? canDecideProposal
       ? [getLabel('director.proposalInputHint', lang), getLabel('director.compactProposalInputHint', lang),
         `↑↓·Enter·Esc·${navigationKeys}`, `↑↓·↵·Esc·${abbreviatedKeys}`]
-      : [getLabel('director.navigationInputHint', lang), navigationKeys, abbreviatedKeys]
+      : [getLabel('director.navigationInputHint', lang), getLabel('director.compactNavigationInputHint', lang), navigationKeys, abbreviatedKeys]
     : [getLabel('director.inputHint', lang), getLabel('director.compactInputHint', lang), `Enter·${navigationKeys}`, `↵·${abbreviatedKeys}`];
   const promptHint = hints.find((hint) => measureWidth(hint) <= columns) ?? hints.at(-1)!;
   return <Box flexDirection="column" width={columns}>

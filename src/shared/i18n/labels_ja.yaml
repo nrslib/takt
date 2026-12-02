@@ -451,8 +451,8 @@ tui:
 
 director:
   dismissProposal: "登録案を取り下げる"
-  proposalInputHint: "↑↓ 選択·Enter 決定·Esc 取下げ·Ctrl+R·Ctrl+G ゴール·Ctrl+L Manager·Ctrl+O·Ctrl+C"
-  compactProposalInputHint: "↑↓·Enter·Esc·^R·Ctrl+G ゴール·Ctrl+L Manager·^O·^C"
+  proposalInputHint: "↑↓ 選択·↵ 決定·Esc 取消·^R 問合·Ctrl+G ゴール·Ctrl+L Manager·Ctrl+O 履歴·^C 終了"
+  compactProposalInputHint: "↑↓·↵決定·Esc取消·^R問合·^Gゴール·^L Mgr·^O履歴·^C終了"
   proposalHint: "別件を送っても登録案は残ります。案を変える場合は修正内容を送ってください。"
   slackGoalRegistered: "ゴール登録完了: {id}"
   slackStatuses:
@@ -473,6 +473,7 @@ director:
   inputHint: "Enter 送信 · Ctrl+R 問い合わせ · Ctrl+G ゴール · Ctrl+L Manager · Ctrl+O 履歴 · Ctrl+C 終了"
   compactInputHint: "Enter 送信·Ctrl+R 質問回答·Ctrl+G ゴール·Ctrl+L Manager·Ctrl+O 履歴·Ctrl+C 終了"
   navigationInputHint: "Ctrl+R 質問回答 · Ctrl+G ゴール · Ctrl+L Manager · Ctrl+O 履歴 · Ctrl+C 終了"
+  compactNavigationInputHint: "^R 質問回答·^G ゴール·^L Manager·^O 履歴·^C 終了"
   inventory:
     goals: "ゴール一覧"
     managers: "Manager 一覧"
