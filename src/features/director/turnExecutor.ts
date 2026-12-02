@@ -53,7 +53,7 @@ export function createDirectorTurnExecutor(plan: DirectorConversationPlan, confi
         response = await call();
       }
       input.abortSignal.throwIfAborted();
-      return { ...parseDirectorResponse(response, plan.ctx.providerType), sessionId: response.sessionId ?? sessionId, assignment: undefined };
+      return { ...parseDirectorResponse(response, plan.ctx.providerType, input.eventTurn), sessionId: response.sessionId ?? sessionId, assignment: undefined };
     } finally { await prepared.dispose(); }
   }) };
 }

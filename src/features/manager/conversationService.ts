@@ -313,9 +313,10 @@ export function createConversationTurnService(configDirectory: string, runtime: 
               directorPendingProposal: human && assignment.kind === 'daemon' ? priorPending : null,
               ...(imageAttachments.length === 0 ? {} : { imageAttachments }), lang: language, event: promptEvent, question,
               interruptedMessage: verify ? null : interruptedMessage });
+            const directorEventTurn = !human && assignment.kind === 'daemon';
             const output = await resolved.executor.execute({
               prompt,
-              ...(!human && assignment.kind === 'daemon' ? { eventTurn: true } : {}),
+              ...(directorEventTurn ? { eventTurn: true } : {}),
               ...(workspaceAccess === undefined ? {} : { openCodeWorkspaceAccess: workspaceAccess.access }),
               ...(imageAttachments.length === 0 ? {} : { imageAttachments }),
               requestDaemon: io.request,
@@ -325,7 +326,7 @@ export function createConversationTurnService(configDirectory: string, runtime: 
               assignment: assignment.kind === 'daemon' ? undefined : identityOf(assignment),
               abortSignal: io.signal,
               onActivity: (activity) => io.progress(activity),
-              ...(managerResult ? {} : { onText: (message: string) => io.progress({ kind: 'turn_text', message }) }),
+              ...(directorEventTurn ? {} : { onText: (message: string) => io.progress({ kind: 'turn_text', message }) }),
               onToolEvent: (event) => {
                 if (event.toolActivity === undefined || event.data.id === undefined || event.data.id === '') throw new Error('Missing tool call identity');
                 return io.progress({ kind: 'tool_event', eventId: randomUUID(), ...(managerResult ? { transcriptSummaryOnly: true } : {}), event: {

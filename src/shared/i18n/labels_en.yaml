@@ -451,7 +451,8 @@ tui:
 
 director:
   dismissProposal: "Dismiss proposal"
-  proposalInputHint: "↑↓ Choose / Enter Confirm / Esc Dismiss proposal / Ctrl+C Exit"
+  proposalInputHint: "↑↓ Pick·↵ OK·Esc Drop·^R Q&A·Ctrl+G Goals·Ctrl+L Manager·Ctrl+O Tool log·^C Exit"
+  compactProposalInputHint: "↑↓·↵ OK·Esc×·^R?·^G Goals·^L Mgr·^O Hist·^C Exit"
   proposalHint: "The proposal stays pending when you send a separate request. To edit it, send the changes you want."
   slackGoalRegistered: "Goal registered: {id}"
   slackStatuses:
@@ -467,8 +468,12 @@ director:
   description: "Open the experimental director conversation TUI"
   experimentalNotice: "director is experimental. Behavior, settings, and saved data formats may change."
   pendingQuestions: "Pending questions: {count}"
-  inputHint: "Enter: send / Ctrl+R: answer questions / Ctrl+C: exit"
-  inventoryShortcutHint: "Ctrl+G Goals / Ctrl+L Managers"
+  author: "Director"
+  managerAuthor: "Manager"
+  inputHint: "Enter send · Ctrl+R Inquiries · Ctrl+G Goals · Ctrl+L Manager · Ctrl+O History · Ctrl+C Exit"
+  compactInputHint: "Enter send·Ctrl+R answer·Ctrl+G goals·Ctrl+L Manager·Ctrl+O history·Ctrl+C exit"
+  navigationInputHint: "Ctrl+R Inquiries · Ctrl+G Goals · Ctrl+L Manager · Ctrl+O History · Ctrl+C Exit"
+  compactNavigationInputHint: "^R Q&A·^G Goals·^L Manager·^O Tool log·^C Exit"
   inventory:
     goals: "Goals"
     managers: "Managers"
@@ -483,7 +488,6 @@ director:
     preparedPr: "PR #{number} · preparation saved"
     preparedHead: "Prepared commit {head}"
     verifyPreparedPr: "Check the current PR and required checks before merging."
-    preparedCount: "PRs with saved preparation: {count} · Ctrl+G Goals"
     listHint: "↑↓ Select / PgUp/PgDn Page / Enter Details / Esc Close"
     detailHint: "↑↓ / PgUp/PgDn Scroll / Esc Back to list"
     missing: "The selected entry is no longer available."

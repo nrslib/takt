@@ -20,6 +20,7 @@ import { DaemonRouting } from './routing.js';
 import type { ConversationProgress } from '../../shared/types/conversation-activity.js';
 import { ToolTurn } from './toolTurn.js';
 import type { ToolActivityEntry, ToolActivityTurnState } from '../../shared/tool-activity/types.js';
+import { directorNoticeAttribution } from '../director/notificationDisplay.js';
 
 /** 配送する結果と読取で戻す結果を同じ形にし、再表示がライブ表示と食い違わないようにする。 */
 function operationResultOf(outcome: Exclude<TurnOutcome, { kind: 'deferred' }>): OperationResult {
@@ -95,7 +96,8 @@ export class DaemonConversations implements ConversationOwner {
       if (saved) {
         const current = await this.store.read(id);
         // director の通知は、会話が初めて開かれるより先に保存されることもある。
-        void this.send(id, { kind: 'notice', id: notice.id, message: notice.message }, this.version(id, current?.state.revision ?? 0, notice.turnOperationId ?? null));
+        void this.send(id, { kind: 'notice', id: notice.id, message: notice.message, directorNotice: directorNoticeAttribution(notice) },
+          this.version(id, current?.state.revision ?? 0, notice.turnOperationId ?? null));
       }
       return saved;
     });
@@ -321,7 +323,8 @@ export class DaemonConversations implements ConversationOwner {
     for await (const notice of this.notifications.iterateHistory()) {
       if ((notice.conversationId ?? conversationId({ kind: 'daemon' })) === id) {
         items.push({ kind: 'display_event', event: { id: notice.id, message: notice.message },
-          ...(current.state.assignment.kind === 'daemon' ? { directorNotificationRecordedAt: notice.recordedAt } : {}) });
+          ...(current.state.assignment.kind === 'daemon'
+            ? { directorNotificationRecordedAt: notice.recordedAt, directorNotice: directorNoticeAttribution(notice) } : {}) });
       }
     }
     if (withTools) {
