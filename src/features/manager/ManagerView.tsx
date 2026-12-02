@@ -25,7 +25,8 @@ import type { ConversationActivity } from '../../shared/types/conversation-activ
 import { MAX_VISIBLE_ROWS, PromptInput } from '../tui/PromptInput.js';
 import { layoutPromptRows } from '../tui/promptLayout.js';
 import { resolveSlashCompletions } from '../tui/slashCompletion.js';
-import { useSlashCompletion } from '../tui/useSlashCompletion.js';
+import { useConversationSkillCompletion } from '../tui/useConversationSkillCompletion.js';
+import { prepareSkillSubmission } from '../tui/skillSubmission.js';
 import { TranscriptView, type TranscriptEntry } from '../tui/TranscriptEntryView.js';
 import { StatusLine } from '../tui/StatusLine.js';
 import { applyEditorKey, createEditorState, rememberEditorText, type EditorState } from '../tui/editorState.js';
@@ -111,7 +112,6 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
   const questionAnswer = useManagerQuestionAnswer(bodyWidth, lang);
   const { answerTarget, clearAnswer, beginAnswer, discussion, finishDiscussion } = questionAnswer;
   const selection = useManagerSelection();
-  const slashCompletion = useSlashCompletion(resolveSlashCompletions(editor.text, lang, { formalSpec: true }, MANAGER_COMMANDS));
   const state = snapshot.state;
   const busy = sending || state?.running != null || (state?.queuedMessageCount ?? 0) > 0;
   const running = state?.running;
@@ -352,10 +352,14 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     if (summaryRequest) setSummarizing(true);
     resetChoice();
     const sending = messageQueue.current.then(async () => {
+      if (!mounted.current || exiting.current) return;
       const resolved = await images.resolve(text);
+      const prepared = await prepareSkillSubmission(resolved.text, lang);
+      if (!mounted.current || exiting.current) return;
+      if (prepared.kind === 'error') { append(prepared.message); return; }
       void send({ kind: 'message', ...(resolved.ids.length === 0 ? {} : { imageAttachmentIds: resolved.ids }),
         text: summaryRequest ? getLabel('manager.goSummaryRequest', lang)
-          : discussing === null ? resolved.text : questionDiscussionMessage(discussing, resolved.text, lang),
+          : discussing === null ? prepared.text : questionDiscussionMessage(discussing, prepared.text, lang),
         ...(summaryRequest ? { display: false, requestProposal: true } : {}) },
       (accepted) => {
         if (summaryRequest) summaryOperation.current = accepted;
@@ -421,6 +425,8 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
   const questionInput = answerTarget !== null || discussion !== null;
   const visibleEditor = discussion !== null ? discussionEditor : answerTarget !== null ? answerEditor : editor;
   const conversationInput = !epicsOpen && answerTarget === null && selection.selection === null && abortTarget === null;
+  const slashCompletion = useConversationSkillCompletion(visibleEditor.text, conversationInput,
+    discussion === null ? resolveSlashCompletions(editor.text, lang, { formalSpec: true }, MANAGER_COMMANDS) : []);
   const [imageNotice, setImageNotice] = useState<string | null>(null);
   const images = useManagerImages({ lang, client, connection: snapshot.connection, enabled: conversationInput && !exiting.current,
     insert: (text) => {
@@ -563,7 +569,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
         : answerTarget === null ? (ja ? 'ゴールを相談してください' : 'Discuss your goal') : getLabel('manager.answerPrompt', lang)}
       hint={inputHint} showHint={false}
       maxVisibleRows={epicsOpen ? epicPromptRows : undefined}
-      completions={conversationInput && discussion === null ? slashCompletion.completions : []}
+      completions={conversationInput ? slashCompletion.completions : []}
       completionIndex={slashCompletion.completionIndex}
       maxVisibleCompletions={3}
       disabled={epicsOpen || selection.selection !== null || abortTarget !== null || selectingSummary} />

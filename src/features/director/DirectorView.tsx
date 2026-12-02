@@ -7,7 +7,10 @@ import { StatusLine } from '../tui/StatusLine.js';
 import { ToolActivityView } from '../tui/ToolActivityView.js';
 import { TranscriptView, type TranscriptEntry } from '../tui/TranscriptEntryView.js';
 import { FALLBACK_USER_MESSAGE_COLORS } from '../tui/terminalColors.js';
-import { createEditorState, applyEditorKey, commitEditorInput, rememberEditorText } from '../tui/editorState.js';
+import { createEditorState, applyEditorKey, commitEditorInput, rememberEditorText, replaceEditorText } from '../tui/editorState.js';
+import { prepareSkillSubmission } from '../tui/skillSubmission.js';
+import { SKILL_PREFIX } from '../tui/skillInput.js';
+import { useConversationSkillCompletion } from '../tui/useConversationSkillCompletion.js';
 import { resolveEditorKey } from '../tui/editorKeys.js';
 import { toDisplayText } from '../tui/displayText.js';
 import { getLabel } from '../../shared/i18n/index.js';
@@ -39,6 +42,8 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
   const answerEditorRef = useRef(answerEditor);
   const [discussionEditor, setDiscussionEditor] = useState(() => createEditorState(''));
   const discussionEditorRef = useRef(discussionEditor);
+  const messageQueue = useRef(Promise.resolve());
+  const exiting = useRef(false);
   const displayed = useRef(new Set<string>());
   const displayedMessages = useRef(new Set<string>());
   const [activity, setActivity] = useState<Extract<PortOutput, { kind: 'activity' }> | null>(null);
@@ -85,9 +90,9 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
     const content = tools.transcript(entry);
     if (content !== undefined) append(content, 'tool');
   };
-  const edit = (next: typeof editor): void => { editorRef.current = next; setEditor(next); };
-  const editAnswer = (next: typeof editor): void => { answerEditorRef.current = next; setAnswerEditor(next); };
-  const editDiscussion = (next: typeof editor): void => { discussionEditorRef.current = next; setDiscussionEditor(next); };
+  const edit = (next: typeof editor): void => { editorRef.current = next; setEditor(next); completion.reset(); };
+  const editAnswer = (next: typeof editor): void => { answerEditorRef.current = next; setAnswerEditor(next); completion.reset(); };
+  const editDiscussion = (next: typeof editor): void => { discussionEditorRef.current = next; setDiscussionEditor(next); completion.reset(); };
   useEffect(() => {
     selection.refresh({ questions, goals: [] });
     if (!currentSnapshot) return;
@@ -157,6 +162,8 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
   const summary = shownProposal == null ? '' : formatPendingSummary(shownProposal, lang);
   const questionInput = answerTarget !== null || discussion !== null;
   const visibleEditor = discussion !== null ? discussionEditor : answerTarget !== null ? answerEditor : editor;
+  const completion = useConversationSkillCompletion(visibleEditor.text,
+    answerTarget === null && selection.selection === null && inventory.navigation === null, []);
   const modal = selection.selection !== null || questionInput || inventory.navigation !== null;
   const promptRows = Math.min(MAX_VISIBLE_ROWS, layoutPromptRows(visibleEditor.text, visibleEditor.cursor, width).rows.length);
   const summaryRows = summary === '' ? 0 : 6 + summary.split('\n').reduce((total, line) =>
@@ -164,7 +171,7 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
   // Keep the history shortcut visible when the proposal leaves no room for details.
   const toolHeight = tools.height(modal ? 0 : Math.max(1, rows - promptRows - summaryRows - 5
     - Number(snapshot.error !== null) - Number(snapshot.readStatus !== 'complete') - Number(snapshot.state?.interrupted === true)
-    - Number(queued > 0) - Number(pendingQuestionCount > 0) - 1));
+    - Number(queued > 0) - Number(pendingQuestionCount > 0) - Math.min(3, completion.completions.length) - 1));
   usePaste((text) => {
     if (selection.isOpen() || inventory.isOpen() || savingAnswer.current) return;
     if (answerTarget !== null) questionAnswer.switchToFreeText();
@@ -173,15 +180,26 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
     else if (answerTarget !== null) editAnswer(applyEditorKey(answerEditorRef.current, { kind: 'paste', text }));
     else edit(applyEditorKey(editorRef.current, { kind: 'paste', text }));
   });
-  const sendMessage = (text: string, display: string): void => {
-    append(display, 'user');
-    void client.submit({ kind: 'message', text }, (id) => { displayedMessages.current.add(id); }).then((result) => {
+  const sendMessage = (text: string, target: PendingQuestion | null): void => {
+    const sending = messageQueue.current.then(async () => {
+      if (!mounted.current || exiting.current) return;
+      const trimmed = text.trim();
+      const prepared = text.startsWith(SKILL_PREFIX)
+        ? await prepareSkillSubmission(trimmed, lang)
+        : { kind: 'message' as const, text: trimmed };
+      if (!mounted.current || exiting.current) return;
+      if (prepared.kind === 'error') { append(prepared.message); return; }
+      append(trimmed, 'user');
+      const result = await client.submit({ kind: 'message',
+        text: target === null ? prepared.text : questionDiscussionMessage(target, prepared.text, lang),
+      }, (id) => { displayedMessages.current.add(id); });
       if (result.kind === 'error') append(result.message);
       else if (result.queuedMessageCount !== undefined) append(getLabel('manager.conversation.queued', lang, { count: String(result.queuedMessageCount) }));
-    }).catch((error: unknown) => append(getErrorMessage(error)));
+    });
+    messageQueue.current = sending.catch((error: unknown) => append(getErrorMessage(error)));
   };
   useInput((input, key) => {
-    if (key.ctrl && (input === 'c' || input === 'd')) { onExit(); return; }
+    if (key.ctrl && (input === 'c' || input === 'd')) { exiting.current = true; onExit(); return; }
     if (savingAnswer.current || inventory.handleInput(key)) return;
     if (selection.isOpen()) {
       selection.handleInput(key, (selected) => {
@@ -211,13 +229,14 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
     }
     if (discussion !== null) {
       if (key.escape) { editDiscussion(createEditorState('')); finishDiscussion(true); return; }
+      if (completion.handleInput(key, (text) => editDiscussion(replaceEditorText(discussionEditorRef.current, text)))) return;
       if (key.return && !key.shift && !key.meta) {
-        const text = discussionEditorRef.current.text.trim();
-        if (text === '') return;
+        const text = discussionEditorRef.current.text;
+        if (text.trim() === '') return;
         const target = finishDiscussion();
         if (target !== null) {
           editDiscussion(createEditorState(''));
-          sendMessage(questionDiscussionMessage(target, text, lang), text);
+          sendMessage(text, target);
         }
       } else {
         const editing = key.return ? { kind: 'newline' as const } : resolveEditorKey(input, key, width);
@@ -237,6 +256,7 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
       tools.browse(key.ctrl ? 'toggle' : key.pageUp ? 'previous' : 'next', toolHeight);
       return;
     }
+    if (completion.handleInput(key, (text) => edit(replaceEditorText(editorRef.current, text)))) return;
     if (shownProposal != null && editorRef.current.text.length === 0 && (key.upArrow || key.downArrow || key.return || key.escape)) {
       if (key.upArrow || key.downArrow) {
         proposalChoiceRef.current = { revision: shownProposal.revision, approve: key.upArrow };
@@ -264,10 +284,11 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
     }
     if (key.return && (key.shift || key.meta)) { edit(applyEditorKey(editorRef.current, { kind: 'newline' })); return; }
     if (key.return) {
-      const text = editorRef.current.text.trim();
-      if (text.length === 0) return;
-      edit(commitEditorInput(editorRef.current, text));
-      sendMessage(text, text);
+      const text = editorRef.current.text;
+      const trimmed = text.trim();
+      if (trimmed.length === 0) return;
+      edit(commitEditorInput(editorRef.current, trimmed));
+      sendMessage(text, null);
       return;
     }
     const editing = resolveEditorKey(input, key, width);
@@ -303,7 +324,9 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
       hint={getLabel(discussion !== null ? 'manager.discussionHint' : choosingProposal ? 'director.proposalInputHint' : 'director.inputHint', lang)}
       showHint={discussion !== null || (!modal && (!choosingProposal || canDecideProposal))}
       placeholder={getLabel(discussion !== null ? 'manager.discussionPlaceholder'
-        : answerTarget !== null ? 'manager.answerPrompt' : 'director.placeholder', lang)} completions={[]} completionIndex={0} disabled={selection.selection !== null || inventory.navigation !== null || answerTarget?.stage === 'report'} />
+        : answerTarget !== null ? 'manager.answerPrompt' : 'director.placeholder', lang)}
+      completions={completion.completions} completionIndex={completion.completionIndex} maxVisibleCompletions={3}
+      disabled={selection.selection !== null || inventory.navigation !== null || answerTarget?.stage === 'report'} />
     {!modal && <Text dimColor>{getLabel('director.inventoryShortcutHint', lang)}</Text>}
     {pendingQuestionCount > 0 && <Text dimColor wrap="truncate-end">
       {getLabel('director.pendingQuestions', lang, { count: String(pendingQuestionCount) })}
