@@ -21,6 +21,7 @@ import { sanitizeSensitiveText } from '../../shared/utils/sensitiveText.js';
 import { terminateManagedProcesses } from '../../shared/utils/spawn.js';
 import { prepareSharedServerPoolForForcedShutdown } from '../../infra/opencode/server-pool.js';
 import { RemoteTaskLifecycle } from '../../infra/task/remoteTaskLifecycle.js';
+import { initGitProvider } from '../../infra/git/index.js';
 import type { RemoteProjectRequest, RemoteProjectReply } from '../../core/worker-pool/remoteProtocol.js';
 import { prepareRemoteExecutionInput } from './remoteExecutionInput.js';
 
@@ -180,6 +181,9 @@ export class BuiltinProjectRuntime implements WorkerProject {
     const retry = this.retryPending();
     if (retry !== undefined) return retry;
     this.config ??= this.resolveConfig();
+    // Select the git provider from this project's configuration before executing, as the remote
+    // task process does; the builtin worker has no CLI initialization that reads it.
+    initGitProvider(this.cwd);
     if (this.lock === undefined) {
       try { this.lock = acquireProjectExecutionLock(this.cwd, 'run'); this.lock.updateState('running'); }
       catch (error) { if (error instanceof ProjectExecutionAlreadyRunningError) return { kind: 'declined' }; throw error; }
