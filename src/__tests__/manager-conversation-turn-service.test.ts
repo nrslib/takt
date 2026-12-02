@@ -251,6 +251,36 @@ it('hands the saved director proposal to its manager after one human approval wi
   expect(f.execute).toHaveBeenCalledOnce();
 });
 
+it.each([false, true])('resumes a legacy reserved director goal with its original ID (goal already saved: %s)', async (goalAlreadySaved) => {
+  const f = fixture();
+  const directorConversationId = conversationId({ kind: 'daemon' });
+  const { managerId, repositoryDirectory, ...summary } = directorSummary();
+  const revision = 4;
+  const reservedGoalId = randomUUID();
+  const goal = { ...goalRecord(), id: reservedGoalId, creationOrigin: 'director' as const,
+    directorProposal: { conversationId: directorConversationId, revision } };
+  f.input.state.assignment = { kind: 'daemon' };
+  f.input.turn.conversationId = directorConversationId;
+  f.input.event.conversationId = directorConversationId;
+  f.input.state.revision = revision;
+  f.input.state.pending = { revision, managerId, repositoryDirectory, summary };
+  f.input.state.approval = { state: 'reserved', revision, goalId: reservedGoalId, managerId, repositoryDirectory };
+  f.input.event.event = directorApproval(revision);
+  doubles.findGoal.mockImplementation((id: string) => goalAlreadySaved && id === reservedGoalId ? goal : undefined);
+  doubles.register.mockResolvedValue(goal);
+
+  const outcome = await f.service.execute(f.input, f.io);
+
+  expect(outcome).toMatchObject({ kind: 'completed', result: { kind: 'goal_registered', goal },
+    change: { approval: { state: 'registered', goalId: reservedGoalId }, proposal: { revision: revision + 1, pending: null } } });
+  expect(doubles.directorManager).toHaveBeenCalledWith('/config', managerId);
+  expect(doubles.findGoal).toHaveBeenCalledWith(reservedGoalId);
+  expect(doubles.validateBranches).toHaveBeenCalledTimes(goalAlreadySaved ? 0 : 1);
+  expect(doubles.register).toHaveBeenCalledWith(expect.objectContaining({ id: reservedGoalId, cwd: repositoryDirectory,
+    creationOrigin: 'director', directorProposal: { conversationId: directorConversationId, revision } }), f.io.signal);
+  expect(f.request).not.toHaveBeenCalled();
+});
+
 it('rejects director approval before handoff when the proposal revision cannot advance', async () => {
   const f = conversationFixture('daemon', Number.MAX_SAFE_INTEGER - 1);
   f.execute.mockResolvedValueOnce({ message: '登録案', summary: directorSummary(), sessionId: undefined, assignment: undefined });
