@@ -4,6 +4,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync,
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import type { StructuredCaller } from '../agents/structured-caller.js';
 import type { MachineCheckEnforcement, MachineCheckEvidence, MachineCheckOnExhausted, ResolvedMachineCheck, WorkflowConfig, WorkflowResumePoint, WorkflowStep } from '../core/models/index.js';
 import type { StepProviderInfo } from '../core/workflow/types.js';
 import { renderMachineCheckReviewResults } from '../core/workflow/machine-checks/review-results.js';
@@ -306,7 +307,7 @@ function instructionReviewView(instruction: string) {
   )?.[1];
   expect(resultJson).toBeDefined();
   return JSON.parse(resultJson!) as {
-    current_entry_sequence: number;
+    current_entry_sequence: number | null;
     current_results: Array<{
       check_id: string;
       status: string;
@@ -1859,6 +1860,153 @@ steps:
       }]);
     },
   );
+
+  it('passes visible upstream machine check evidence to a Team Leader part inside a parallel branch', async () => {
+    const check = makeCheck(writeScript(1));
+    const unrelated = makeLaterCheck();
+    const neverRun = makeBuiltinCheck().uses;
+    const review = makeStep('review', {
+      teamLeader: { maxConcurrency: 1, timeoutMs: 10000, partEdit: false },
+      policyContents: [{ content: 'Review the check results.', machineCheckIds: [check.uses, neverRun] }],
+      rules: [makeRule('done', 'COMPLETE')],
+    });
+    const child = makeCallableChild('child-team', review);
+    const config: WorkflowConfig = {
+      name: 'team-part-check-visibility',
+      maxSteps: 10,
+      initialStep: 'prepare',
+      steps: [
+        makeStep('prepare', {
+          machineChecks: [check, { ...unrelated, enforcement: 'advisory' }],
+          rules: [makeRule('done', 'parallel-work')],
+        }),
+        makeStep('parallel-work', {
+          concurrency: 1,
+          parallel: [
+            makeStep('sibling', { machineChecks: [check], rules: [makeRule('done', 'COMPLETE')] }),
+            makeCall(child.name),
+          ],
+          rules: [makeRule('done', 'COMPLETE')],
+        }),
+      ],
+    };
+    const part = { id: 'audit', title: 'Audit', instruction: 'Audit the check evidence' };
+    const decomposeTask = vi.fn<StructuredCaller['decomposeTask']>().mockImplementation(async (instruction, _limit, options) => {
+      options.onPromptResolved?.({ systemPrompt: '', userInstruction: instruction });
+      return { parts: [part] };
+    });
+    engine = new WorkflowEngine(config, cwd, 'Implement and review', {
+      projectCwd: cwd,
+      provider: 'mock',
+      reportDirName: 'machine-checks',
+      workflowCallResolver: () => child,
+      structuredCaller: {
+        decomposeTask,
+        requestMoreParts: async (instruction, _results, _ids, options) => {
+          options.onPromptResolved?.({ systemPrompt: '', userInstruction: instruction });
+          return { done: true, reasoning: 'Audit complete', cancelPartIds: [], parts: [] };
+        },
+        evaluateCondition: async () => { throw new Error('Unexpected condition evaluation'); },
+        judgeStatus: async () => { throw new Error('Unexpected status judgment'); },
+      },
+    });
+    engine.on('workflow:abort', (_state, reason) => { lastAbortReason = String(reason); });
+    mockRuleEvaluation.mockReturnValue({ index: 0, method: 'auto_select' });
+
+    expect((await engine.run()).status, lastAbortReason).toBe('completed');
+
+    const { attempts } = readSummary();
+    expect(attempts).toMatchObject([
+      { step: 'prepare', check_id: check.uses, status: 'PASS' },
+      { step: 'prepare', check_id: unrelated.uses },
+      { step: 'sibling', check_id: check.uses, status: 'PASS' },
+    ]);
+    const leader = instructionReviewView(decomposeTask.mock.calls[0]![0]);
+    const partPrompt = vi.mocked(runAgent).mock.calls.find(([, prompt]) => prompt.includes(part.instruction))?.[1];
+    expect(partPrompt).toBeDefined();
+    const partView = instructionReviewView(partPrompt!);
+    const upstreamEvidence = {
+      stepName: 'prepare', status: 'PASS', resultPath: attempts[0]!.result,
+    };
+    expect(partView.upstream_results).toMatchObject([{
+      check_id: check.uses, status: 'PASS', attempts: [upstreamEvidence], latest_result: upstreamEvidence,
+    }]);
+    expect(partView.current_entry_sequence).toBe(leader.current_entry_sequence);
+    expect(partView.current_entry_sequence).toBeGreaterThan(attempts[2]!.entry_sequence);
+    expect(partView.current_results).toEqual([
+      { check_id: check.uses, status: 'NOT_RUN', attempts: [] },
+      { check_id: neverRun, status: 'NOT_RUN', attempts: [] },
+    ]);
+    expect(partView.previous_results).toEqual([]);
+  });
+
+  it('passes the parent machine check attempts as current results to a retried Team Leader part', async () => {
+    const check = makeCheck(writeScript(3), 'required', 3);
+    const part = { id: 'fix', title: 'Fix', instruction: 'Fix the source using the check evidence' };
+    const step = makeStep('edit', {
+      edit: true,
+      teamLeader: { maxConcurrency: 1, timeoutMs: 10000, partEdit: true },
+      machineChecks: [check],
+      policyContents: [{ content: 'Use the check evidence.', machineCheckIds: [check.uses] }],
+      rules: [makeRule('done', 'COMPLETE')],
+    });
+    engine = new WorkflowEngine({
+      name: 'team-part-check-retry', maxSteps: 5, initialStep: step.name, steps: [step],
+    }, cwd, 'Edit the source', {
+      projectCwd: cwd,
+      provider: 'mock',
+      reportDirName: 'machine-checks',
+      structuredCaller: {
+        decomposeTask: async (instruction, _limit, options) => {
+          options.onPromptResolved?.({ systemPrompt: '', userInstruction: instruction });
+          return { parts: [part] };
+        },
+        requestMoreParts: async (instruction, _results, _ids, options) => {
+          options.onPromptResolved?.({ systemPrompt: '', userInstruction: instruction });
+          return { done: true, reasoning: 'Part complete', cancelPartIds: [], parts: [] };
+        },
+        evaluateCondition: async () => { throw new Error('Unexpected condition evaluation'); },
+        judgeStatus: async () => { throw new Error('Unexpected status judgment'); },
+      },
+    });
+    engine.on('workflow:abort', (_state, reason) => { lastAbortReason = String(reason); });
+    mockRuleEvaluation.mockReturnValue({ index: 0, method: 'auto_select' });
+
+    expect((await engine.run()).status, lastAbortReason).toBe('completed');
+
+    const { attempts } = readSummary();
+    expect(attempts).toMatchObject([
+      { step: step.name, check_id: check.uses, status: 'FAIL', attempt: 1 },
+      { step: step.name, check_id: check.uses, status: 'FAIL', attempt: 2 },
+      { step: step.name, check_id: check.uses, status: 'PASS', attempt: 3 },
+    ]);
+    const entrySequence = attempts[0]!.entry_sequence;
+    expect(attempts.map((attempt) => attempt.entry_sequence)).toEqual([entrySequence, entrySequence, entrySequence]);
+
+    const partViews = vi.mocked(runAgent).mock.calls
+      .filter(([, prompt]) => prompt.includes(part.instruction))
+      .map(([, prompt]) => instructionReviewView(prompt));
+    expect(partViews.map((view) => view.current_entry_sequence)).toEqual([entrySequence, entrySequence, entrySequence]);
+    expect(partViews[0]?.current_results).toEqual([{ check_id: check.uses, status: 'NOT_RUN', attempts: [] }]);
+
+    const failures = attempts.slice(0, 2).map((attempt) => expect.objectContaining({
+      stepName: step.name,
+      entrySequence,
+      status: 'FAIL',
+      attempt: attempt.attempt,
+      resultPath: attempt.result,
+      inputPath: attempt.input,
+      stdoutPath: attempt.stdout,
+      stderrPath: attempt.stderr,
+    }));
+    for (const retry of [1, 2]) {
+      expect(partViews[retry]?.current_results).toEqual([{
+        check_id: check.uses, status: 'FAIL', attempts: failures.slice(0, retry), latest_result: failures[retry - 1],
+      }]);
+      expect(partViews[retry]?.upstream_results).toBeUndefined();
+      expect(partViews[retry]?.previous_results).toEqual([]);
+    }
+  });
 
   it.each([
     { occurrence: 1, savedFormat: 'provenance' },

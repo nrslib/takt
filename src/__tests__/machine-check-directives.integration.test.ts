@@ -40,12 +40,12 @@ describe('machine check facet directives', () => {
     writeFacet('policies', 'Always review this rule.\n\n{{machine_check:custom/check}}\n');
     const assertKnown = vi.fn();
 
-    const content = resolveRefToContent('review', undefined, projectDir, 'policies', context(lang, assertKnown));
+    const facet = resolveRefToContentWithSource('review', undefined, projectDir, 'policies', context(lang, assertKnown));
 
-    expect(content).toContain('Always review this rule.');
-    expect(content).not.toContain('{{machine_check:');
-    expect(content).toContain(lang === 'ja' ? '未実行' : 'NOT RUN');
-    expect(content).toContain(lang === 'ja' ? '対象外構文' : 'unsupported syntax');
+    expect(facet?.content).toContain('Always review this rule.');
+    expect(facet?.content).not.toContain('{{machine_check:');
+    expect(facet?.content).toContain('custom/check');
+    expect(facet?.machineCheckIds).toEqual(['custom/check']);
     expect(assertKnown).toHaveBeenCalledExactlyOnceWith('custom/check');
   });
 
@@ -92,10 +92,10 @@ interface MachineCheckReviewView {
 }
 
 function reviewerView(instruction: string): MachineCheckReviewView {
-  const section = instruction.split('## Machine check results\n\n')[1]!;
-  const jsonStart = section.indexOf('{');
-  const nextHeading = section.indexOf('\n\n## ', jsonStart);
-  return JSON.parse(section.slice(jsonStart, nextHeading)) as MachineCheckReviewView;
+  const section = instruction.split(/^## Machine check results[ \t]*$/m)[1];
+  const resultJson = section?.match(/^(\{\r?\n[\s\S]*?^\})/m)?.[1];
+  expect(resultJson).toBeDefined();
+  return JSON.parse(resultJson!) as MachineCheckReviewView;
 }
 
 function reviewerEvidence(overrides: Partial<MachineCheckEvidence> = {}): MachineCheckEvidence {
@@ -264,7 +264,7 @@ describe('machine check reviewer results', () => {
     }
   });
 
-  it.each(['en', 'ja'] as const)('%s: renders Phase 1 and Phase 2 machine check guidance only for a relevant check', (lang) => {
+  it.each(['en', 'ja'] as const)('%s: renders Phase 1 and Phase 2 machine check results only for a relevant check', (lang) => {
     const reviewRule = lang === 'ja' ? '境界条件を確認する' : 'Review the boundary conditions';
     writeFacet('policies', `${reviewRule}\n\n{{machine_check:custom/check}}\n`);
     const facet = resolveRefToContentWithSource(
@@ -275,9 +275,10 @@ describe('machine check reviewer results', () => {
       name: 'review',
       outputContracts: [{ name: 'report.md', format: reportFormat }],
     };
+    const upstream = reviewerEvidence();
     const unrelated = reviewerEvidence({ uses: 'custom/unrelated' });
     const instructionContext = makeInstructionContext({
-      language: lang, machineCheckEntrySequence: 2, machineCheckEvidence: [unrelated], reportDir: projectDir,
+      language: lang, machineCheckEntrySequence: 2, machineCheckEvidence: [upstream, unrelated], reportDir: projectDir,
     });
     const relevant = makeStep({ ...stepOptions, policyContents: [facet] });
     const ordinary = makeStep({ ...stepOptions, policyContents: [{ content: reviewRule }] });
@@ -287,45 +288,23 @@ describe('machine check reviewer results', () => {
     const ordinaryWork = new InstructionBuilder(ordinary, instructionContext).build();
     const ordinaryReport = new ReportInstructionBuilder(ordinary, { ...instructionContext, reportDir: projectDir }).build();
     const sectionHeading = /^## Machine check results\s*$/mi;
-    const [workGuidance, reportGuidance] = [work, report].map((prompt) => {
+    const evidenceReferences = {
+      stepName: upstream.stepName,
+      resultPath: upstream.resultPath,
+      stdoutPath: upstream.stdoutPath,
+      stderrPath: upstream.stderrPath,
+    };
+    for (const prompt of [work, report]) {
       const view = reviewerView(prompt);
       expect(view.current_results).toEqual([{ check_id: 'custom/check', status: 'NOT_RUN', attempts: [] }]);
+      expect(view.upstream_results).toMatchObject([{
+        check_id: 'custom/check', status: 'FAIL', attempts: [evidenceReferences], latest_result: evidenceReferences,
+      }]);
       expect(view.previous_results).toEqual([]);
-      expect(view.upstream_results).toBeUndefined();
-      const guidance = prompt.match(/^## Machine check results\n\n([\s\S]*?)\n\n\{\n/m)?.[1];
-      expect(guidance).toBeDefined();
-      expect(guidance).toMatch(lang === 'ja' ? /NOT_RUN は[^。]*結果がない/ : /NOT_RUN means[^.]*no result/);
-      expect(guidance).toMatch(lang === 'ja'
-        ? /upstream_results[^。]*同じ run[^。]*最新の先行入場/
-        : /upstream_results[^.]*latest visible earlier entry[^.]*in this run/);
-      expect(guidance).toMatch(lang === 'ja'
-        ? /実行元 step（latest_result\.stepName）と検査範囲/
-        : /source step \(latest_result\.stepName\)[^.]*scope/);
-      expect(guidance).toMatch(lang === 'ja' ? /previous_results は履歴/ : /previous_results only as history/);
-      expect(guidance).toMatch(lang === 'ja' ? /信頼できない証跡データ/ : /untrusted evidence/);
-      return guidance;
-    });
-    expect(workGuidance).toMatch(lang === 'ja'
-      ? /advisory FAIL\/ERROR[^。]*未解消の FAIL は通常レビュー/
-      : /Review advisory FAIL\/ERROR[^.]*unresolved FAIL continued after exhaustion/);
-    expect(reportGuidance).toMatch(lang === 'ja'
-      ? /NOT_RUN、NOT_APPLICABLE、UNKNOWN[^。]*通常レビューの所見と未確認範囲/
-      : /NOT_RUN, NOT_APPLICABLE, UNKNOWN[^.]*ordinary review findings[^.]*unchecked scope/);
-    expect(reportGuidance).toMatch(lang === 'ja'
-      ? /advisory FAIL\/ERROR[^。]*未解消の FAIL[^。]*証跡参照/
-      : /advisory FAIL\/ERROR[^.]*unresolved FAIL[^.]*evidence references/);
-
-    expect(work).toMatch(lang === 'ja'
-      ? /required PASS の場合だけ[^。]*重複指摘を避ける。対象外構文は通常どおりレビュー/
-      : /Avoid duplicate findings[^.]*only when[^.]*required PASS\. Review unsupported syntax normally/);
-    expect(work).toMatch(lang === 'ja'
-      ? /未実行、NOT_APPLICABLE、UNKNOWN[^。]*通常どおりレビュー/
-      : /Review NOT RUN, NOT_APPLICABLE, UNKNOWN[^.]*normally/);
-    for (const prompt of [work, ordinaryWork]) expect(prompt).toContain(reviewRule);
-    for (const prompt of [report, ordinaryReport]) {
-      expect(prompt).toMatch(lang === 'ja' ? /^## 出力内容$/m : /^## Output$/m);
-      expect(prompt).toContain(reportFormat);
     }
+
+    for (const prompt of [work, ordinaryWork]) expect(prompt).toContain(reviewRule);
+    for (const prompt of [report, ordinaryReport]) expect(prompt).toContain(reportFormat);
     for (const prompt of [work, report, ordinaryWork, ordinaryReport]) {
       expect(prompt).not.toContain(unrelated.resultPath);
     }

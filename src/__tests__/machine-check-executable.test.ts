@@ -1,4 +1,4 @@
-import { accessSync, constants, realpathSync, statSync } from 'node:fs';
+import { accessSync, realpathSync, statSync } from 'node:fs';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { findMachineCheckExecutable, type resolveMachineCheckExecutable } from '../core/workflow/machine-checks/executable.js';
 
@@ -54,8 +54,30 @@ describe('Windows machine check executable resolution', () => {
     mockCanonicalPath(candidate);
 
     expect(resolveExecutable(executable, projectRoot, cwd, env)).toBe(canonical);
-    expect(statSync).toHaveBeenCalledExactlyOnceWith(canonical);
-    expect(accessSync).toHaveBeenCalledExactlyOnceWith(canonical, constants.F_OK);
+  });
+
+  it('rejects a drive-relative executable when its canonical target is not a regular file', () => {
+    const candidate = String.raw`C:\project\tool.exe`;
+    mockCanonicalPath(candidate);
+    const isFile = vi.fn(() => false);
+    vi.mocked(statSync, { partial: true }).mockImplementation((path) => ({
+      isFile: path === canonical ? isFile : () => true,
+    }));
+
+    expect(() => resolveExecutable('D:tool.exe', projectRoot, cwd, env)).toThrow();
+    expect(realpathSync).toHaveBeenCalledWith(candidate);
+    expect(statSync).toHaveBeenCalledWith(canonical);
+    expect(isFile).toHaveReturnedWith(false);
+  });
+
+  it('rejects a drive-relative executable when access to its canonical target is denied', () => {
+    mockCanonicalPath(String.raw`C:\project\tool.exe`);
+    vi.mocked(accessSync).mockImplementation((candidate) => {
+      if (candidate === canonical) throw Object.assign(new Error('Access denied'), { code: 'EACCES' });
+    });
+
+    expect(() => resolveExecutable('D:tool.exe', projectRoot, cwd, env))
+      .toThrow(expect.objectContaining({ code: 'EACCES' }));
   });
 
   it('looks up a bare executable name on PATH', () => {

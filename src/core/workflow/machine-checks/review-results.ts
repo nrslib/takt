@@ -27,13 +27,17 @@ export function renderMachineCheckReviewResults(input: {
   if (checkIds.size === 0) return '';
 
   const currentStep = sanitizeSensitiveText(input.step.name);
+  const promptContext = input.step.internalPromptContext;
+  const checkOwnerStep = promptContext?.kind === 'team_part'
+    ? sanitizeSensitiveText(promptContext.ownerStepName)
+    : currentStep;
   const { entrySequence } = input;
   const currentAttempts = new Map<string, MachineCheckEvidence[]>();
   const previousAttempts: MachineCheckEvidence[] = [];
   const upstreamEntries = new Map<string, number>();
   for (const attempt of input.evidence ?? []) {
     if (entrySequence === undefined || !checkIds.has(attempt.uses)) continue;
-    if (attempt.entrySequence === entrySequence && attempt.stepName === currentStep) {
+    if (attempt.entrySequence === entrySequence && attempt.stepName === checkOwnerStep) {
       const current = currentAttempts.get(attempt.uses) ?? [];
       current.push(attempt);
       currentAttempts.set(attempt.uses, current);

@@ -84,6 +84,7 @@ import type { PreparedLiveInterventionDelivery } from '../live-intervention/type
 import { createLiveInterventionDeliveryCommitter } from '../live-intervention/delivery.js';
 import { resolveLiveInterventionPrompt } from '../live-intervention/prompt.js';
 import { Phase1ReportInputTracker } from '../instruction/report-inputs.js';
+import type { MachineCheckEntry } from '../machine-checks/attempts.js';
 
 const log = createLogger('team-leader-runner');
 
@@ -260,7 +261,7 @@ export class TeamLeaderRunner {
     runtime?: RuntimeStepResolution,
     activeStepIteration?: number,
     executionDeadlineContext?: WorkflowStepExecutionDeadlineContext,
-    machineCheckEntry?: import('../machine-checks/attempts.js').MachineCheckEntry,
+    machineCheckEntry?: MachineCheckEntry,
   ): Promise<StepRunResult> {
     if (!step.teamLeader) {
       throw new Error(`Step "${step.name}" has no teamLeader configuration`);
@@ -1220,6 +1221,7 @@ export class TeamLeaderRunner {
                 ? undefined
                 : (options) => activeTeamCompanionRuntime.composeOptions(options),
               singleCorrectionPartIds?.includes(part.id) === true,
+              machineCheckEntry,
               instructionTransaction,
               partAbortSignal,
               publicationFence,
@@ -1511,6 +1513,7 @@ export class TeamLeaderRunner {
     companionDiffBaseline: CompanionDiffBaseline | undefined,
     composeTeamCompanionOptions: ((options: RunAgentOptions) => RunAgentOptions) | undefined,
     skipCompanionReview: boolean,
+    machineCheckEntry: MachineCheckEntry | undefined,
     instructionTransaction?: InstructionBuildTransaction,
     executionAbortSignal?: AbortSignal,
     publicationFence?: TeamLeaderExecutionPublicationFence,
@@ -1541,6 +1544,7 @@ export class TeamLeaderRunner {
         sanitizeText: this.deps.sanitizeObservabilityText,
       },
       (partStep) => {
+        // Parts share the owning step's evidence visibility because they do not run machine checks themselves.
         const { text: instruction, reviewScope } = this.deps.stepExecutor.prepareInstruction(
           partStep,
           partIteration,
@@ -1549,6 +1553,8 @@ export class TeamLeaderRunner {
           maxSteps,
           runtime?.fallback,
           instructionTransaction,
+          undefined,
+          machineCheckEntry,
         );
         return {
           reviewScope,
