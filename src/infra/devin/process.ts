@@ -403,7 +403,7 @@ export function spawnDevinAcp(args: string[], options: DevinCallOptions): DevinA
   return {
     child,
     exited,
-    stderrText: finishStderr,
+    stderrText: () => stderr,
     stderrOverflowed: () => stderrOverflowed,
     exitInfo: () => exit,
     refreshDescendants: refreshDescendantSnapshot,

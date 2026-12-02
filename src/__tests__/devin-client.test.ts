@@ -32,6 +32,7 @@ vi.mock('../shared/utils/index.js', async (importOriginal) => ({
 }));
 
 import { callDevin } from '../infra/devin/client.js';
+import { spawnDevinAcp } from '../infra/devin/process.js';
 import { runPhase1WithEmptyRecovery } from '../core/workflow/engine/phase1-empty-recovery.js';
 
 interface WireMessage {
@@ -2027,5 +2028,102 @@ describe('callDevin', () => {
 
     expect(result.status).toBe('error');
     expect(dispose).toHaveBeenCalledOnce();
+  });
+});
+
+describe('spawnDevinAcp', () => {
+  const devinMaxBufferBytes = 10 * 1024 * 1024;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockExecFileSync.mockImplementation(() => '');
+  });
+
+  it('Given stderrText is read while a multibyte character is split, When the remaining bytes arrive, Then the final stderr is intact', async () => {
+    let spawned: MockAcpChild | undefined;
+    mockSpawn.mockImplementation(() => {
+      spawned = createAcpChild();
+      return spawned;
+    });
+    const proc = spawnDevinAcp(['acp'], { cwd: '/repo' });
+    const child = spawned!;
+    const detail = 'fatal: ファイルを書く\n';
+    const bytes = Buffer.from(detail, 'utf8');
+    const splitIndex = bytes.indexOf(Buffer.from('書', 'utf8'));
+
+    child.stderr.emit('data', bytes.subarray(0, splitIndex + 1));
+    const midstreamText = proc.stderrText();
+    child.stderr.emit('data', bytes.subarray(splitIndex + 1));
+    child.stderr.emit('end');
+    child.emit('exit', 2, null);
+    child.emit('close', 2, null);
+    await proc.exited;
+
+    expect(proc.stderrText()).toBe(detail);
+    expect(midstreamText).toBe('fatal: ファイルを');
+  });
+
+  it('Given stderr exactly at the byte limit with a split multibyte character, When the process exits, Then it does not overflow and the character is intact', async () => {
+    let spawned: MockAcpChild | undefined;
+    mockSpawn.mockImplementation(() => {
+      spawned = createAcpChild();
+      return spawned;
+    });
+    const proc = spawnDevinAcp(['acp'], { cwd: '/repo' });
+    const child = spawned!;
+    const character = Buffer.from('書', 'utf8');
+    const prefix = Buffer.alloc(devinMaxBufferBytes - character.length, 'a');
+
+    child.stderr.emit('data', prefix);
+    child.stderr.emit('data', character.subarray(0, 1));
+    child.stderr.emit('data', character.subarray(1));
+    child.stderr.emit('end');
+    child.emit('exit', 0, null);
+    child.emit('close', 0, null);
+    await proc.exited;
+
+    expect(proc.stderrOverflowed()).toBe(false);
+    const text = proc.stderrText();
+    expect(text).toHaveLength(devinMaxBufferBytes - character.length + 1);
+    expect(text.endsWith('a書')).toBe(true);
+    expect(text).not.toContain('\uFFFD');
+  });
+
+  it('Given stderr one byte over the byte limit, When received, Then it overflows and terminates the process', async () => {
+    let spawned: MockAcpChild | undefined;
+    const groupKills: { pid: number; signal: unknown }[] = [];
+    const realKill = process.kill.bind(process);
+    const killSpy = vi.spyOn(process, 'kill').mockImplementation(((pid: number, signal?: string | number) => {
+      if (pid < 0) {
+        if (signal === undefined || signal === 0) {
+          const missing = new Error('kill ESRCH') as NodeJS.ErrnoException;
+          missing.code = 'ESRCH';
+          throw missing;
+        }
+        groupKills.push({ pid, signal });
+        queueMicrotask(() => {
+          spawned?.emit('exit', null, signal as NodeJS.Signals);
+          spawned?.emit('close', null, signal as NodeJS.Signals);
+        });
+        return true;
+      }
+      return realKill(pid, signal as NodeJS.Signals);
+    }) as typeof process.kill);
+    try {
+      mockSpawn.mockImplementation(() => {
+        spawned = createAcpChild();
+        return spawned;
+      });
+      const proc = spawnDevinAcp(['acp'], { cwd: '/repo' });
+      const child = spawned!;
+
+      child.stderr.emit('data', Buffer.alloc(devinMaxBufferBytes + 1, 'a'));
+
+      expect(proc.stderrOverflowed()).toBe(true);
+      expect(groupKills).toContainEqual({ pid: -child.pid, signal: 'SIGTERM' });
+      await proc.exited;
+    } finally {
+      killSpy.mockRestore();
+    }
   });
 });
