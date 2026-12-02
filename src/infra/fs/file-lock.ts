@@ -1,4 +1,8 @@
-import { closeSync, fstatSync, openSync, readFileSync, statSync, unlinkSync, writeFileSync, type Stats } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import {
+  closeSync, fstatSync, linkSync, openSync, readFileSync, statSync, unlinkSync, writeFileSync,
+  type Stats,
+} from 'node:fs';
 import { resolve } from 'node:path';
 import {
   getProcessIdentity, getSelfProcessIdentity, hasProcessIdentityMismatch, isProcessAlive,
@@ -105,10 +109,29 @@ function recoverStaleLock(lockPath: string): void {
 function acquireLock(lockPath: string, content: string, timeoutMs: number): LockSnapshot {
   const deadline = Date.now() + timeoutMs;
   while (true) {
-    let descriptor: number;
+    const temporaryPath = `${lockPath}.${process.pid}.${randomUUID()}.tmp`;
+    const descriptor = openSync(temporaryPath, 'wx', 0o600);
+    let snapshot: LockSnapshot;
     try {
-      descriptor = openSync(lockPath, 'wx', 0o600);
+      writeFileSync(descriptor, content, 'utf8');
+      snapshot = { stat: fstatSync(descriptor), content };
     } catch (error) {
+      try { closeSync(descriptor); } catch { /* the write error is the one to report */ }
+      try { unlinkSync(temporaryPath); } catch { /* the write error is the one to report */ }
+      throw error;
+    }
+    try {
+      closeSync(descriptor);
+    } catch (error) {
+      try { unlinkSync(temporaryPath); } catch { /* the close error is the one to report */ }
+      throw error;
+    }
+    try {
+      // A killed writer must never publish a lock without its owner record.
+      // link is exclusive like 'wx'; rename would replace an existing holder.
+      linkSync(temporaryPath, lockPath);
+    } catch (error) {
+      try { unlinkSync(temporaryPath); } catch { /* the publish error is the one to report */ }
       if (!hasCode(error, 'EEXIST')) throw error;
       recoverStaleLock(lockPath);
       if (Date.now() >= deadline) {
@@ -117,23 +140,8 @@ function acquireLock(lockPath: string, content: string, timeoutMs: number): Lock
       Atomics.wait(waitBuffer, 0, 0, Math.min(RETRY_MS, deadline - Date.now()));
       continue;
     }
-    try {
-      writeFileSync(descriptor, content, 'utf8');
-      return { stat: fstatSync(descriptor), content };
-    } catch (error) {
-      try {
-        const stat = fstatSync(descriptor);
-        const partial = readSnapshot(lockPath);
-        if (partial !== undefined && partial.stat.dev === stat.dev && partial.stat.ino === stat.ino) {
-          unlinkSnapshot(lockPath, partial);
-        }
-      } catch {
-        // Cleanup failures must not hide the original acquisition error.
-      }
-      throw error;
-    } finally {
-      closeSync(descriptor);
-    }
+    try { unlinkSync(temporaryPath); } catch { /* the lock is already published */ }
+    return snapshot;
   }
 }
 
