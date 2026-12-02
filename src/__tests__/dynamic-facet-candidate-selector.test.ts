@@ -1,8 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
   createSelectorContract,
+  describeSelectorError,
   validateSelectorResponse,
 } from '../core/workflow/selector-contract.js';
+import {
+  StructuredAgentContractError,
+  StructuredAgentResponseError,
+  StructuredOutputRejectedError,
+} from '../agents/structured-caller/transport.js';
+import { createAgentFailureError } from '../shared/types/agent-failure.js';
 import type { AgentResponse } from '../core/models/types.js';
 import { assertStrictStructuredOutputSchema } from '../core/workflow/engine/structured-output-schema-validator.js';
 
@@ -58,7 +65,7 @@ describe('CandidateSelector strict ID selection primitive (C-SHARED-SELECTOR, C-
 
   describe('validateSelectorResponse', () => {
     const poolIds = ['backend', 'transaction', 'backward-compatibility'];
-    const { validationSchema } = createSelectorContract(candidates(poolIds));
+    const poolContract = createSelectorContract(candidates(poolIds));
 
     it('should accept a valid selection with unique IDs within the pool enum (C-SELECTOR-OUTPUT)', () => {
       const response: AgentResponse = {
@@ -70,7 +77,7 @@ describe('CandidateSelector strict ID selection primitive (C-SHARED-SELECTOR, C-
         },
       } as unknown as AgentResponse;
 
-      const result = validateSelectorResponse(response, validationSchema, 'fix', identity, { label: 'Dynamic facet' });
+      const result = validateSelectorResponse(response, poolContract, 'fix', identity, { label: 'Dynamic facet' });
       expect(result.selectedIds).toEqual(['backend', 'transaction']);
       expect(result.rationale).toBe('task needs backend and transaction expertise');
     });
@@ -82,7 +89,7 @@ describe('CandidateSelector strict ID selection primitive (C-SHARED-SELECTOR, C-
         structuredOutput: { selected_ids: [], rationale: 'no extra facets needed' },
       } as unknown as AgentResponse;
 
-      const result = validateSelectorResponse(response, validationSchema, 'fix', identity, { label: 'Dynamic facet' });
+      const result = validateSelectorResponse(response, poolContract, 'fix', identity, { label: 'Dynamic facet' });
       expect(result.selectedIds).toEqual([]);
     });
 
@@ -99,7 +106,7 @@ describe('CandidateSelector strict ID selection primitive (C-SHARED-SELECTOR, C-
 
       const result = validateSelectorResponse(
         response,
-        contract.validationSchema,
+        contract,
         'fix',
         identity,
         { label: 'Dynamic facet' },
@@ -116,7 +123,7 @@ describe('CandidateSelector strict ID selection primitive (C-SHARED-SELECTOR, C-
 
       const result = validateSelectorResponse(
         response,
-        validationSchema,
+        poolContract,
         'fix',
         (text) => text.replace('sensitive-value', '[REDACTED]'),
         { label: 'Dynamic facet' },
@@ -131,7 +138,11 @@ describe('CandidateSelector strict ID selection primitive (C-SHARED-SELECTOR, C-
         structuredOutput: { selected_ids: ['unknown-id'], rationale: 'x' },
       } as unknown as AgentResponse;
 
-      expect(() => validateSelectorResponse(response, validationSchema, 'fix', identity, { label: 'Dynamic facet' })).toThrow();
+      const reject = () => validateSelectorResponse(response, poolContract, 'fix', identity, { label: 'Dynamic facet' });
+
+      expect(reject).toThrow('Dynamic facet selector for "fix"');
+      expect(reject).toThrow('returned selected_ids: ["unknown-id"]');
+      expect(reject).toThrow('allowed candidate ids: ["backend","transaction","backward-compatibility"]');
     });
 
     it('should reject duplicate IDs (C-SELECTOR-FAILFAST: 重複)', () => {
@@ -141,7 +152,7 @@ describe('CandidateSelector strict ID selection primitive (C-SHARED-SELECTOR, C-
         structuredOutput: { selected_ids: ['backend', 'backend'], rationale: 'x' },
       } as unknown as AgentResponse;
 
-      expect(() => validateSelectorResponse(response, validationSchema, 'fix', identity, { label: 'Dynamic facet' })).toThrow();
+      expect(() => validateSelectorResponse(response, poolContract, 'fix', identity, { label: 'Dynamic facet' })).toThrow();
     });
 
     it('should reject a non-array selected_ids (C-SELECTOR-FAILFAST: 非配列)', () => {
@@ -151,7 +162,7 @@ describe('CandidateSelector strict ID selection primitive (C-SHARED-SELECTOR, C-
         structuredOutput: { selected_ids: 'backend', rationale: 'x' },
       } as unknown as AgentResponse;
 
-      expect(() => validateSelectorResponse(response, validationSchema, 'fix', identity, { label: 'Dynamic facet' })).toThrow();
+      expect(() => validateSelectorResponse(response, poolContract, 'fix', identity, { label: 'Dynamic facet' })).toThrow();
     });
 
     it('should reject a non-string element in selected_ids (C-SELECTOR-FAILFAST: 非文字列)', () => {
@@ -161,7 +172,7 @@ describe('CandidateSelector strict ID selection primitive (C-SHARED-SELECTOR, C-
         structuredOutput: { selected_ids: ['backend', 123], rationale: 'x' },
       } as unknown as AgentResponse;
 
-      expect(() => validateSelectorResponse(response, validationSchema, 'fix', identity, { label: 'Dynamic facet' })).toThrow();
+      expect(() => validateSelectorResponse(response, poolContract, 'fix', identity, { label: 'Dynamic facet' })).toThrow();
     });
 
     it('should reject a missing rationale (C-SELECTOR-OUTPUT: rationale 必須)', () => {
@@ -171,7 +182,7 @@ describe('CandidateSelector strict ID selection primitive (C-SHARED-SELECTOR, C-
         structuredOutput: { selected_ids: ['backend'] },
       } as unknown as AgentResponse;
 
-      expect(() => validateSelectorResponse(response, validationSchema, 'fix', identity, { label: 'Dynamic facet' })).toThrow();
+      expect(() => validateSelectorResponse(response, poolContract, 'fix', identity, { label: 'Dynamic facet' })).toThrow();
     });
 
     it('should reject when structured output is absent (C-SELECTOR-FAILFAST: structured output 不成立)', () => {
@@ -181,7 +192,7 @@ describe('CandidateSelector strict ID selection primitive (C-SHARED-SELECTOR, C-
         structuredOutput: undefined,
       } as unknown as AgentResponse;
 
-      expect(() => validateSelectorResponse(response, validationSchema, 'fix', identity, { label: 'Dynamic facet' })).toThrow();
+      expect(() => validateSelectorResponse(response, poolContract, 'fix', identity, { label: 'Dynamic facet' })).toThrow();
     });
 
     it('should reject a failed selector response status (C-SELECTOR-FAIL)', () => {
@@ -194,7 +205,7 @@ describe('CandidateSelector strict ID selection primitive (C-SHARED-SELECTOR, C-
 
       expect(() => validateSelectorResponse(
         response,
-        validationSchema,
+        poolContract,
         'fix',
         (text) => text.replace('sensitive-provider-detail', '[REDACTED]'),
         { label: 'Dynamic facet' },
@@ -212,7 +223,7 @@ describe('CandidateSelector strict ID selection primitive (C-SHARED-SELECTOR, C-
         },
       } as unknown as AgentResponse;
 
-      expect(() => validateSelectorResponse(response, validationSchema, 'fix', identity, { label: 'Dynamic facet' })).toThrow();
+      expect(() => validateSelectorResponse(response, poolContract, 'fix', identity, { label: 'Dynamic facet' })).toThrow();
     });
 
     it('should reject duplicate IDs even when the count exceeds max_selected (C-SELECTOR-FAILFAST: 重複かつ超過)', () => {
@@ -222,7 +233,7 @@ describe('CandidateSelector strict ID selection primitive (C-SHARED-SELECTOR, C-
         structuredOutput: { selected_ids: ['backend', 'transaction', 'backward-compatibility', 'backend'], rationale: 'x' },
       } as unknown as AgentResponse;
 
-      expect(() => validateSelectorResponse(response, validationSchema, 'fix', identity, { label: 'Dynamic facet' })).toThrow();
+      expect(() => validateSelectorResponse(response, poolContract, 'fix', identity, { label: 'Dynamic facet' })).toThrow();
     });
 
     it('should reject a selection above maxSelected in the shared validator (C-SELECTOR-FAILFAST: max_selected)', () => {
@@ -238,11 +249,158 @@ describe('CandidateSelector strict ID selection primitive (C-SHARED-SELECTOR, C-
 
       expect(() => validateSelectorResponse(
         response,
-        contract.validationSchema,
+        contract,
         'fix',
         identity,
         { label: 'Dynamic facet' },
       )).toThrow();
+    });
+  });
+
+  describe('describeSelectorError', () => {
+    const contract = createSelectorContract(candidates(['backend', 'transaction']));
+    const label = { label: 'Dynamic facet' };
+    const rejected = (response: Partial<AgentResponse>) => new StructuredAgentContractError(
+      '$.selected_ids[0] must be equal to one of the allowed values',
+      { persona: 'selector', status: 'done', content: '', timestamp: new Date(), ...response },
+    );
+
+    it.each([
+      ['an empty string id', [''], 'returned selected_ids: [""]'],
+      ['multiple candidates mixing valid and unknown ids', ['backend', 'unknown-a', 'unknown-b'], 'returned selected_ids: ["backend","unknown-a","unknown-b"]'],
+      ['an id containing newlines and control characters', ['line1\nline2\r\t"quoted"'], 'returned selected_ids: ["line1\\nline2\\r\\t\\"quoted\\""]'],
+    ])('should safely serialize %s in the failure reason', (_caseName, selectedIds, expectedReturned) => {
+      const message = describeSelectorError(
+        rejected({ structuredOutput: { selected_ids: selectedIds, rationale: 'x' } }),
+        contract,
+        'fix',
+        identity,
+        label,
+      );
+
+      expect(message).toContain('Dynamic facet selector for "fix" returned invalid structured output');
+      expect(message).toContain(expectedReturned);
+      expect(message).toContain('allowed candidate ids: ["backend","transaction"]');
+    });
+
+    it('should omit the returned ids when the rejected response is not a JSON object', () => {
+      const message = describeSelectorError(rejected({ content: 'I pick backend.' }), contract, 'fix', identity, label);
+
+      expect(message).not.toContain('returned selected_ids');
+      expect(message).toContain('allowed candidate ids: ["backend","transaction"]');
+    });
+
+    it('should bound the returned ids so one oversized selection cannot flood the failure reason', () => {
+      const message = describeSelectorError(
+        rejected({ structuredOutput: { selected_ids: ['x'.repeat(2000)], rationale: 'x' } }),
+        contract,
+        'fix',
+        identity,
+        label,
+      );
+
+      expect(message).not.toContain('x'.repeat(513));
+      expect(message).toContain('(truncated)');
+      expect(message).toContain('allowed candidate ids: ["backend","transaction"]');
+    });
+
+    it('should redact a returned id that needs JSON escaping before it is encoded', () => {
+      const message = describeSelectorError(
+        rejected({ structuredOutput: { selected_ids: ['pa"ss\\word'], rationale: 'x' } }),
+        contract,
+        'fix',
+        (text) => text.replaceAll('pa"ss\\word', '[REDACTED]'),
+        label,
+      );
+
+      expect(message).toContain('returned selected_ids: ["[REDACTED]"]');
+    });
+
+    const terminalRejected = (output: Record<string, unknown>) => new StructuredOutputRejectedError(
+      {
+        status: 'error',
+        content: '',
+        error: 'Claude terminal structured output validation failed: $.selected_ids[0] must be equal to one of the allowed values',
+      },
+      output,
+    );
+
+    it('should name the returned and allowed ids when the provider rejected the output itself', () => {
+      const message = describeSelectorError(
+        terminalRejected({ selected_ids: ['coding'], rationale: 'x' }),
+        contract,
+        'fix',
+        identity,
+        label,
+      );
+
+      expect(message).toContain('Dynamic facet selector for "fix" returned invalid structured output');
+      expect(message).toContain('returned selected_ids: ["coding"]');
+      expect(message).toContain('allowed candidate ids: ["backend","transaction"]');
+    });
+
+    it('should omit the returned ids line when the rejected output has no selected_ids', () => {
+      const message = describeSelectorError(terminalRejected({ rationale: 'x' }), contract, 'fix', identity, label);
+
+      expect(message).not.toContain('returned selected_ids');
+      expect(message).toContain('allowed candidate ids: ["backend","transaction"]');
+    });
+
+    it('should redact secrets in object keys at every depth before the returned ids are shortened', () => {
+      const secret = 'k'.repeat(600);
+      const nested = 'n'.repeat(600);
+      const message = describeSelectorError(
+        terminalRejected({ selected_ids: { [secret]: { [nested]: [secret] } }, rationale: 'x' }),
+        contract,
+        'fix',
+        (text) => text.replaceAll(secret, '[REDACTED]').replaceAll(nested, '[REDACTED]'),
+        label,
+      );
+
+      expect(message).toContain('returned selected_ids: {"[REDACTED]":{"[REDACTED]":["[REDACTED]"]}}');
+      expect(message).not.toContain('kkkk');
+      expect(message).not.toContain('nnnn');
+    });
+
+    it.each([
+      ['an array', { password: ['hunter2-array'] }],
+      ['an object', { api_key: { value: 'hunter2-object' } }],
+    ])('should redact %s held under a secret key even when the secret is not a known value', (_name, selectedIds) => {
+      const message = describeSelectorError(
+        terminalRejected({ selected_ids: selectedIds, rationale: 'x' }),
+        contract,
+        'fix',
+        identity,
+        label,
+      );
+
+      expect(message).toContain('returned selected_ids:');
+      expect(message).not.toContain('hunter2');
+    });
+
+    it.each([
+      ['a provider failure', createAgentFailureError('provider_error', 'connection reset: {"selected_ids":["coding"]}')],
+      ['a rate limit', new StructuredAgentResponseError('rate limited', {
+        persona: 'selector',
+        status: 'rate_limited',
+        content: '{"selected_ids":["coding"]}',
+        timestamp: new Date(),
+      })],
+    ])('should not treat %s as a contract violation', (_name, error) => {
+      const message = describeSelectorError(error, contract, 'fix', identity, label);
+
+      expect(message).not.toContain('returned selected_ids');
+      expect(message).not.toContain('allowed candidate ids');
+    });
+
+    it('should redact a failure that is not a contract violation without adding candidates', () => {
+      expect(describeSelectorError(
+        new Error('provider unavailable: sensitive-detail'),
+        contract,
+        'fix',
+        (text) => text.replace('sensitive-detail', '[REDACTED]'),
+        label,
+      )).toBe('provider unavailable: [REDACTED]');
     });
   });
 });

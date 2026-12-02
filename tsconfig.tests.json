@@ -15,6 +15,7 @@
   "include": [
     "e2e/helpers/managed-sdk-setup.ts",
     "e2e/specs/daemon.e2e.ts",
+    "e2e/specs/dynamic-facet-pool-selector.e2e.ts",
     "e2e/specs/github-issue.e2e.ts",
     "e2e/specs/goal-specification-file.e2e.ts",
     "e2e/specs/loop-analysis-worker.e2e.ts",
@@ -233,6 +234,7 @@
     "src/__tests__/director-turn-response.test.ts",
     "src/__tests__/director-unreadable-projects.integration.test.ts",
     "src/__tests__/director-view.test.tsx",
+    "src/__tests__/dynamic-facet-candidate-selector.test.ts",
     "src/__tests__/dynamic-facet-selector-coordinator.test.ts",
     "src/__tests__/dynamic-parallel-selector-coordinator.test.ts",
     "src/__tests__/e2e-helpers.test.ts",
@@ -795,6 +797,7 @@
     "src/__tests__/statusLine.test.ts",
     "src/__tests__/step-executor-provider-error-retry.test.ts",
     "src/__tests__/step-executor.test.ts",
+    "src/__tests__/structured-agent-transport.test.ts",
     "src/__tests__/summarize.test.ts",
     "src/__tests__/sync-conflict-index-fingerprint.integration.test.ts",
     "src/__tests__/sync-merge-ff.integration.test.ts",
