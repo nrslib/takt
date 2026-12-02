@@ -229,7 +229,7 @@ The results of saving, creating an Issue, or executing after /go, and of /tell, 
 
 ### Skill Expansion in the TUI
 
-Start a message in the ordinary conversation TUI with `/skill:<tool>:<skill-name>`:
+Start a message in the ordinary conversation TUI, the manager TUI, or the director TUI with `/skill:<tool>:<skill-name>`:
 
 ```text
 /skill:claude:review-helper Review this diff
@@ -249,7 +249,7 @@ The outgoing message includes the SKILL.md contents, the skill directory, and yo
 
 TAB completes tool and skill names. For example, `/skill:cl` becomes `/skill:claude:`. Multiple matches are displayed; use the arrow keys and TAB to select one. Codex candidates combine both locations without duplicates. A missing location produces no candidates and leaves the input unchanged.
 
-If a skill cannot be read, the TUI displays an error with the attempted path and sends nothing to the AI. Codex errors show both paths. Expansion does not apply to `/skill:` inside ordinary text, existing slash commands, or input in manager, exec, or Slack.
+If a skill cannot be read, the TUI displays an error with the attempted path and sends nothing to the AI. Codex errors show both paths. Expansion does not apply to `/skill:` inside ordinary text, existing slash commands, or input in exec or Slack.
 
 ### Formal Specification Verification
 

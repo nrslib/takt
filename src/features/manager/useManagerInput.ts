@@ -2,7 +2,7 @@ import { useInput, usePaste, type Key } from 'ink';
 import type { useManagerImages } from './useManagerImages.js';
 import type { RefObject } from 'react';
 import { applyEditorKey, commitEditorInput, createEditorState, replaceEditorText, type EditorState } from '../tui/editorState.js';
-import type { useSlashCompletion } from '../tui/useSlashCompletion.js';
+import type { useConversationSkillCompletion } from '../tui/useConversationSkillCompletion.js';
 import { resolveEditorKey } from '../tui/editorKeys.js';
 import type { ManagerGoalConfirmationTarget, useManagerAbortConfirmation } from './useManagerAbortConfirmation.js';
 import type { SaveManagerAnswer, useManagerQuestionAnswer } from './useManagerQuestionAnswer.js';
@@ -43,7 +43,7 @@ export function useManagerInput({
   isEpicsOpen: () => boolean;
   openEpics: () => void;
   handleEpicInput: (key: Key) => void;
-  slashCompletion: ReturnType<typeof useSlashCompletion>;
+  slashCompletion: ReturnType<typeof useConversationSkillCompletion>;
   browseTools: (direction: 'toggle' | 'previous' | 'next') => void;
 }): void {
   const { abortTarget } = abortConfirmation;
@@ -129,7 +129,7 @@ export function useManagerInput({
     }
     const editKey = resolveEditorKey(input, key, contentWidth);
     if (key.ctrl && editKey === null) return;
-    if (answerTarget === null && discussion === null && slashCompletion.handleInput(key, (text) => {
+    if (answerTarget === null && (discussion === null || slashCompletion.active) && slashCompletion.handleInput(key, (text) => {
       editDraft(replaceEditorText(editorRef.current, text));
     })) return;
     // Ink は本文と同じチャンクに入った CR/LF を Enter と分類しない。
