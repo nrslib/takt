@@ -272,8 +272,8 @@
     "@anthropic-ai/claude-agent-sdk": "0.3.300",
     "@openai/codex-sdk": "0.172.0",
     "@opencode/client": "2.2.5",
-    "@earendil-works/pi-ai": "1.5.2",
-    "@earendil-works/pi-coding-agent": "1.5.2",
+    "@earendil-works/pi-ai": "1.7.0",
+    "@earendil-works/pi-coding-agent": "1.7.0",
     "marked": "18.0.11"
   },
   "bundleDependencies": [
@@ -284,13 +284,13 @@
     "wrap-ansi"
   ],
   "overrides": {
-    "@earendil-works/pi-agent-core": "1.5.2",
-    "@earendil-works/pi-codemode": "1.5.2",
-    "@earendil-works/pi-mcp": "1.5.2",
-    "@earendil-works/pi-telemetry": "1.5.2",
-    "@earendil-works/pi-tui": "1.5.2",
+    "@earendil-works/pi-agent-core": "1.7.0",
+    "@earendil-works/pi-codemode": "1.7.0",
+    "@earendil-works/pi-mcp": "1.7.0",
+    "@earendil-works/pi-telemetry": "1.7.0",
+    "@earendil-works/pi-tui": "1.7.0",
     "@earendil-works/pi-coding-agent": {
-      "undici": "8.12.3"
+      "undici": "8.12.4"
     },
     "@modelcontextprotocol/client": "2.3.0",
     "@azure/identity": "4.14.1",

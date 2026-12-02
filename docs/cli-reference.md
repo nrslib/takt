@@ -227,6 +227,30 @@ Selections are temporary and are not persisted. Workflow, mode, provider, and mo
 
 The results of saving, creating an Issue, or executing after /go, and of /tell, /retry, and /requeue, are recorded in the conversation with the same facts as the screen notice. Subsequent messages and /go can refer to the saved task name, Issue number, cancellation, and failure reason. Saving or Issue creation failures return to the same conversation after displaying the reason. Cancelling the save settings also returns to the conversation without reopening the selector. If saving fails after an Issue was created, the notice distinguishes the existing Issue from the unsaved task. Notices for /issue and conversation settings changes are excluded from these operation records.
 
+### Skill Expansion in the TUI
+
+Start a message in the ordinary conversation TUI with `/skill:<tool>:<skill-name>`:
+
+```text
+/skill:claude:review-helper Review this diff
+```
+
+The referenced tool is independent of the conversation provider. Skills are read from these fixed locations:
+
+| Tool | SKILL.md location |
+|------|-------------------|
+| `claude` | `~/.claude/skills/<skill-name>/SKILL.md` |
+| `codex` | First `~/.agents/skills/<skill-name>/SKILL.md`, then `~/.codex/skills/<skill-name>/SKILL.md` |
+| `opencode` | `~/.config/opencode/skills/<skill-name>/SKILL.md` |
+
+For duplicate Codex names, the first location wins. The second is used only when the first candidate is absent; a read failure does not trigger fallback. Environment variables such as `CODEX_HOME` and `XDG_CONFIG_HOME`, configuration overrides, and project-local skills do not change this lookup.
+
+The outgoing message includes the SKILL.md contents, the skill directory, and your following instructions. Auxiliary files such as scripts and references are not embedded. Skill files are never modified. Names containing path separators or `..` are rejected, as are paths that escape the fixed location through symlinks.
+
+TAB completes tool and skill names. For example, `/skill:cl` becomes `/skill:claude:`. Multiple matches are displayed; use the arrow keys and TAB to select one. Codex candidates combine both locations without duplicates. A missing location produces no candidates and leaves the input unchanged.
+
+If a skill cannot be read, the TUI displays an error with the attempted path and sends nothing to the AI. Codex errors show both paths. Expansion does not apply to `/skill:` inside ordinary text, existing slash commands, or input in manager, exec, or Slack.
+
 ### Formal Specification Verification
 
 When formal specification mode is enabled for the current interactive session, run `/verify` to verify the current agreement in one shot. TAKT asks the assistant to output the current agreement as Quint and Alloy specifications, runs the verifiers on the extracted code blocks, and sends the results back to the same session for the assistant to interpret. The basic Quint stages run with nothing extra installed; model checking with `quint verify` and the Alloy Analyzer needs Java 17 or later.

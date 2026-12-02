@@ -1417,6 +1417,7 @@ export class ParallelRunner {
           completed = result.response.status === 'done' && result.response.beforeReportGateFailed !== true;
           return result;
         } finally {
+          parallelLogger?.flushSubStep(subStep.name);
           if (reportExecution !== undefined) this.deps.finishReportExecution?.(reportExecution, completed);
           if (semaphore) {
             semaphore.release();

@@ -1133,10 +1133,13 @@ it('saves PR recovery instructions and the failure reason when a PR is unavailab
   expect(goal.workLog.at(-1)?.summary).toContain('origin unavailable');
   expect(goal.notifications?.map((notification) => notification.kind)).toEqual(['blocked', 'awaiting_merge']);
   const completion = structuredClone(goal.completion);
+  const beforeRetry = structuredClone(goal.notifications ?? []);
   await completeGoal('/project', goal.id, sourceSha, 'new evidence', 'approve', undefined, policy, undefined, 'ja');
   expect(goal.pullRequest).toMatchObject({ number: 1950 });
   expect(goal.completion).toEqual({ ...completion, summary: 'new evidence' });
-  expect(goal.notifications?.map((notification) => notification.kind)).toEqual(['blocked', 'awaiting_merge']);
+  expect(goal.notifications).toEqual([...beforeRetry,
+    expect.objectContaining({ kind: 'awaiting_merge', source: 'goal_pr_published' }),
+  ]);
 });
 
 it('does not pass saved human checks when resubmitting a different reviewed SHA', async () => {

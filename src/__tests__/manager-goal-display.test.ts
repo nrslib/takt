@@ -32,17 +32,28 @@ describe('manager goal names', () => {
 });
 
 describe('manager inquiry summaries', () => {
-  it.each(['ja', 'en'] as const)('names a standalone approval without inventing a goal in %s', (lang) => {
-    const row = formatPendingQuestion({ goalId: null, owner: { kind: 'repository', repositoryDirectory: '/fixture' },
-      question: { id: 'standalone', kind: 'approval', recipient: 'human', status: 'pending', body: 'Write output' } }, lang);
-    expect(row).toBe(`${getLabel('manager.inquiryKinds.approval', lang)}: ${formatGoalName(getLabel('manager.inquiryNoGoal', lang))} — Write output`);
+  it.each(['ja', 'en'] as const)('identifies a standalone operation request without inventing a goal in %s', (lang) => {
+    const row = formatPendingQuestion({ goalId: null, owner: { kind: 'repository', repositoryDirectory: '/projects/standalone-tools' },
+      question: { id: '641a27cb-8468-4e9b-ace2-bf5bf516e349', kind: 'operation_request', recipient: 'human', status: 'pending', body: 'Write output' } }, lang);
+    expect(row).toBe(`${getLabel('manager.inquiryKinds.operation_request', lang)}: Write output · 641a27cb · ${formatGoalName(getLabel('manager.inquiryNoGoal', lang))} · standalone-tools`);
   });
-  it.each(['ja', 'en'] as const)('formats an inquiry row with the common name and summary in %s', (lang) => {
+  it.each(['ja', 'en'] as const)('identifies a goal question and uses the common goal name and summary in %s', (lang) => {
     const objective = '目的'.repeat(30);
     const body = '要点\n' + '本文'.repeat(40);
-    expect(formatPendingQuestion({ goalId: 'goal', repositoryDirectory: '/fixture', objective, question: {
-      id: 'question', recipient: 'human', status: 'pending', kind: 'approval', body,
-    } }, lang)).toBe(`${getLabel('manager.inquiryKinds.approval', lang)}: ${formatGoalName(objective)} — ${formatInquirySummary(body)}`);
+    const row = formatPendingQuestion({
+      goalId: '550e8400-e29b-41d4-a716-446655440000', repositoryDirectory: '/projects/reporting', objective,
+      question: { id: '72b5af80-848e-4633-ab44-015fdd91863b', recipient: 'human', status: 'pending', kind: 'question', body },
+    }, lang);
+    expect(row).toBe(`${getLabel('manager.inquiryKinds.question', lang)}: ${formatInquirySummary(body)} · 72b5af80 · ${formatGoalName(objective)} · reporting`);
+  });
+  it('keeps the body and question ID ahead of a bounded repository name', () => {
+    const row = formatPendingQuestion({
+      goalId: null, owner: { kind: 'repository', repositoryDirectory: '/projects/' + '長'.repeat(80) },
+      question: { id: '641a27cb-8468-4e9b-ace2-bf5bf516e349', kind: 'question', recipient: 'human', status: 'pending', body: 'Choose the format' },
+    }, 'en');
+    expect(row).toMatch(/^Question: Choose the format · 641a27cb/u);
+    expect(row).toContain('長'.repeat(23) + '…');
+    expect(row).not.toContain('長'.repeat(24));
   });
   it('normalizes the body into a single line', () => {
     expect(formatInquirySummary('  保存先\r\n を\t 選ぶ\n  ')).toBe('保存先 を 選ぶ');

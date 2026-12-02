@@ -41,7 +41,10 @@ async function readProjectRegistration(projectsDirectory: string, name: string,
       const directory = await realpath(project.canonicalDirectory);
       await access(directory, constants.R_OK | constants.X_OK);
       const info = await stat(directory);
-      available = directory === project.canonicalDirectory && info.isDirectory();
+      if (directory !== project.canonicalDirectory || !info.isDirectory()) {
+        throw new Error(`Project registration changed identity: ${project.canonicalDirectory}`);
+      }
+      available = true;
     } catch (error) { onReadError?.(error); }
     return { directory: project.canonicalDirectory, available, managerUsed: project.managerUsed === true };
   } catch (error) { onReadError?.(error); return undefined; }

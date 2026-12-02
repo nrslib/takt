@@ -49,6 +49,15 @@ const log = createLogger('claude-sdk');
 const ABORT_CLEANUP_TIMEOUT_MS = 30_000;
 type QueryAttemptResult = ClaudeResult & { rateLimitClass?: RateLimitClass; toolUseObserved?: boolean };
 
+function createInterruptedResult(): ClaudeResult {
+  return {
+    success: false,
+    content: '',
+    error: 'Query interrupted',
+    interrupted: true,
+  };
+}
+
 async function awaitAbortCleanup(cleanup: Promise<void>, queryId: string): Promise<void> {
   let timeoutId: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -137,9 +146,20 @@ export class QueryExecutor {
     prompt: string,
     options: ClaudeSpawnOptions,
   ): Promise<ClaudeResult> {
+    if (options.abortSignal?.aborted) {
+      return createInterruptedResult();
+    }
     let loaded: Awaited<ReturnType<typeof loadManagedSdk<'claude-sdk'>>>;
     try { loaded = await loadManagedSdk('claude-sdk'); }
-    catch (error) { return { success: false, content: '', error: getErrorMessage(error) }; }
+    catch (error) {
+      if (options.abortSignal?.aborted) {
+        return createInterruptedResult();
+      }
+      return { success: false, content: '', error: getErrorMessage(error) };
+    }
+    if (options.abortSignal?.aborted) {
+      return createInterruptedResult();
+    }
     let executionOptions = { ...options, pathToClaudeCodeExecutable: options.pathToClaudeCodeExecutable || loaded.cliPath, onStream: managedFailureStream(options.onStream, loaded.stale, 'claude-sdk') };
     let result: QueryAttemptResult;
     let retries = 0;
@@ -203,6 +223,9 @@ export class QueryExecutor {
     sdk: typeof import('@anthropic-ai/claude-agent-sdk'),
   ): Promise<QueryAttemptResult> {
     const { query, AbortError } = sdk;
+    if (options.abortSignal?.aborted) {
+      return createInterruptedResult();
+    }
     options.onActivity?.({ kind: 'attempt_started' });
     const queryId = generateQueryId();
 
@@ -333,6 +356,9 @@ export class QueryExecutor {
     };
 
     try {
+      if (options.abortSignal?.aborted) {
+        return createInterruptedResult();
+      }
       const q = query({ prompt: buildClaudePromptInput(prompt, options.imageAttachments), options: sdkOptions });
       registerQuery(queryId, q);
       iterator = q[Symbol.asyncIterator]();

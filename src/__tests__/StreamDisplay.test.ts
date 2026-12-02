@@ -4,6 +4,9 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest';
 import { StreamDisplay, type ProgressInfo } from '../shared/ui/index.js';
+import { statusLine } from '../shared/ui/StatusLine.js';
+
+const spinnerFrame = /[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/u;
 
 describe('StreamDisplay', () => {
   it.each(['response body', 'response body\n'])('should finish the response line before flushing unfinished tool output for %j', (body) => {
@@ -34,6 +37,7 @@ describe('StreamDisplay', () => {
   });
 
   afterEach(() => {
+    statusLine.stop();
     if (ttyDescriptor) Object.defineProperty(process.stdout, 'isTTY', ttyDescriptor);
     else Reflect.deleteProperty(process.stdout, 'isTTY');
     consoleLogSpy.mockRestore();
@@ -383,7 +387,7 @@ describe('StreamDisplay', () => {
         handler({ type: 'tool_output', data: { tool, output: 'ordinary output\n' } });
         vi.advanceTimersByTime(80);
         const writes = stdoutWriteSpy.mock.calls.map(([chunk]) => String(chunk));
-        const frames = writes.filter((chunk) => chunk.startsWith('\r  '));
+        const frames = writes.filter((chunk) => spinnerFrame.test(chunk));
         expect(frames).toHaveLength(3);
         for (const frame of frames) {
           const body = frame.slice(1);
@@ -439,7 +443,7 @@ describe('StreamDisplay', () => {
       }
     });
 
-    it('keeps an empty input preview empty and does not restart it after tool output', () => {
+    it('keeps an empty input preview empty while continuing progress after tool output', () => {
       vi.useFakeTimers();
       const display = new StreamDisplay('test-agent', false);
       try {
@@ -449,9 +453,9 @@ describe('StreamDisplay', () => {
         handler({ type: 'tool_output', data: { tool: 'CustomTool', output: 'ordinary output\n' } });
         vi.advanceTimersByTime(80);
         const frames = stdoutWriteSpy.mock.calls.map(([chunk]) => String(chunk))
-          .filter((chunk) => chunk.startsWith('\r  '));
-        expect(frames).toHaveLength(1);
-        expect(frames[0]?.replace(/\x1b\[[0-9;]*m/g, '')).toMatch(/CustomTool $/u);
+          .filter((chunk) => spinnerFrame.test(chunk));
+        expect(frames).toHaveLength(2);
+        for (const frame of frames) expect(frame.replace(/\x1b\[[0-9;]*m/g, '')).toMatch(/CustomTool $/u);
       } finally {
         display.reset();
         vi.useRealTimers();
@@ -470,7 +474,7 @@ describe('StreamDisplay', () => {
 
         const spinnerWrites = stdoutWriteSpy.mock.calls
           .map(([chunk]) => String(chunk))
-          .filter((chunk) => chunk.startsWith('\r  '));
+          .filter((chunk) => spinnerFrame.test(chunk));
         expect(spinnerWrites).toHaveLength(1);
         expect(spinnerWrites[0]).not.toContain('\n');
         expect(spinnerWrites[0]).toContain(`first second third fourth ${'x'.repeat(31)}...`);
@@ -491,7 +495,7 @@ describe('StreamDisplay', () => {
 
         const spinnerWrites = stdoutWriteSpy.mock.calls
           .map(([chunk]) => String(chunk))
-          .filter((chunk) => chunk.startsWith('\r  '));
+          .filter((chunk) => spinnerFrame.test(chunk));
         expect(spinnerWrites).toHaveLength(1);
         expect(spinnerWrites[0]).not.toContain('\n');
 
@@ -542,7 +546,7 @@ describe('StreamDisplay', () => {
         vi.advanceTimersByTime(80);
         handler({ type: 'tool_result', data: { content: 'done', isError: false } });
         const frames = stdoutWriteSpy.mock.calls.map(([chunk]) => String(chunk))
-          .filter((chunk) => chunk.startsWith('\r  '));
+          .filter((chunk) => spinnerFrame.test(chunk));
         expect(frames).toHaveLength(3);
         for (const frame of frames) {
           const body = frame.slice(1);
@@ -618,7 +622,7 @@ describe('StreamDisplay', () => {
         vi.advanceTimersByTime(80);
         handler({ type: 'tool_result', data: { content: 'returned content', isError: false } });
         const frames = stdoutWriteSpy.mock.calls.map(([chunk]) => String(chunk))
-          .filter((chunk) => chunk.startsWith('\r  '));
+          .filter((chunk) => spinnerFrame.test(chunk));
         expect(frames).toHaveLength(2);
         for (const frame of frames) {
           expect(frame.slice(1)).not.toMatch(/\x1b(?!\[[0-9;]*m)|[\x00-\x1a\x1c-\x1f\x7f-\x9f]/u);

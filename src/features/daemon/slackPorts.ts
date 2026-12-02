@@ -161,5 +161,7 @@ export async function createDaemonSlackPorts(options: {
       return results.find((result) => result.kind === 'unavailable') ?? { kind: 'delivered' };
     },
   };
-  return { get listening() { return listening; }, notifications, delivery, stopAccepting, close };
+  return { get listening() { return listening; }, notifications, delivery, stopAccepting, close,
+    ...(director === undefined ? {} : { preparedNoticeSender: { channelId: director.channelId, deliver: director.port.deliverPreparedNotice } }),
+  };
 }

@@ -263,6 +263,30 @@ TUI 中已发送的用户消息会以输出时的全宽背景带显示，正文�
 
 普通 CLI/TUI 的 `assistant`、`grill-me` 和 `persona` 对话可使用 `/issue <编号>` 或 `/issue <编号> <编号> ...`，从配置的 VCS provider 获取 Issue 并替换当前 Source Context。编号可为纯数字或带 `#`。会话历史和 AI session 保持不变，后续发言与 `/go` 使用替换后的内容。任一 Issue 获取失败时保留当前 context。`takt exec` 不提供此命令。
 
+### TUI 中的技能展开
+
+在普通对话 TUI 中，可以在消息开头输入 `/skill:<工具>:<技能名称>`：
+
+```text
+/skill:claude:review-helper 请检查此差异
+```
+
+引用的工具与当前对话的 provider 无关。技能仅从以下固定位置读取：
+
+| 工具 | SKILL.md 位置 |
+|------|---------------|
+| `claude` | `~/.claude/skills/<技能名称>/SKILL.md` |
+| `codex` | 首先读取 `~/.agents/skills/<技能名称>/SKILL.md`，其次读取 `~/.codex/skills/<技能名称>/SKILL.md` |
+| `opencode` | `~/.config/opencode/skills/<技能名称>/SKILL.md` |
+
+Codex 两处存在同名技能时使用第一处。只有第一处不存在时才使用第二处，读取失败不会切换。环境变量（如 `CODEX_HOME`、`XDG_CONFIG_HOME`）和配置不会改变路径，也不会搜索项目内的技能。
+
+发送给 AI 的消息包含 SKILL.md 正文、技能目录和后续指令。scripts、references 等辅助文件不会嵌入，技能文件也不会被修改。技能名称不能包含路径分隔符或 `..`。通过 symlink 指向固定位置外部的路径也会被拒绝。
+
+按 TAB 可补全工具和技能名称，例如 `/skill:cl` 补全为 `/skill:claude:`。多个候选会显示出来，可用上下键选择后按 TAB 确定。Codex 的候选合并两处位置并去重。位置不存在时不显示候选，也不改变输入。
+
+读取失败时显示错误和尝试读取的路径，不向 AI 发送消息。Codex 错误会显示两条路径。正文中的 `/skill:`、已有斜杠命令以及 manager、exec、Slack 的输入不会应用此展开。
+
 ### 形式规范验证
 
 在当前交互会话中启用形式规范模式后，运行 `/verify` 可以一次性验证当前达成共识的内容。TAKT 会要求 Assistant 将共识输出为 Quint 和 Alloy 规范，对提取出的代码块运行验证器，并把结果返回同一会话由 Assistant 解释。Quint 的基础阶段无需额外安装即可运行；使用 `quint verify` 和 Alloy Analyzer 进行模型检查需要 Java 17 或更高版本。

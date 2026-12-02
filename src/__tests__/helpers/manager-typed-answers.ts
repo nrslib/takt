@@ -24,6 +24,7 @@ import type { GoalAnswerInput, GoalQuestion, GoalQuestionInput } from '../../inf
 import { StandaloneInquiryStore } from '../../infra/goals/standalone-inquiries.js';
 import { GoalStore } from '../../infra/goals/store.js';
 import { MockProvider } from '../../infra/providers/mock.js';
+import { formatInquirySummary } from '../../features/manager/goalDisplay.js';
 import { getLabel } from '../../shared/i18n/index.js';
 import * as privateFiles from '../../shared/utils/private-file.js';
 import { goalId, goalRecord } from './goal-fixtures.js';
@@ -72,8 +73,9 @@ export function registerManagerTypedAnswerTests(): void {
 
     const frame = (): string => stripVTControlCharacters(app!.lastFrame()!);
     const boxes = (): string[] => frame().match(/╭[^\n]*\n[\s\S]*?╰[^\n]*/gu) ?? [];
+    const choiceText = (row: string): string => row.replace(/^│|│$/gu, '').trim().replace(/^› /u, '');
     const selectedRows = (): string[] => [...app!.lastFrame()!.matchAll(/\x1b\[7m([^\n]*?)\x1b\[27m/gu)]
-      .map((match) => stripVTControlCharacters(match[1]!).trim()).filter((row) => row !== '');
+      .map((match) => choiceText(stripVTControlCharacters(match[1]!))).filter((row) => row !== '');
     const press = (key: string): void => { app!.stdin.write(key); };
     const prompt = (): string => boxes().at(-1)!;
 
@@ -113,7 +115,7 @@ export function registerManagerTypedAnswerTests(): void {
       await session!.refresh();
       await waitFor(() => expect(frame()).not.toMatch(/処理中|Working/u));
       press('\x12');
-      await waitFor(() => expect(boxes().some((box) => box.includes(summary) && /↑|↓/u.test(box))).toBe(true));
+      await waitFor(() => expect(boxes().some((box) => box.includes(formatInquirySummary(summary)) && /↑|↓/u.test(box))).toBe(true));
       press(ENTER);
       await waitFor(() => {
         expect(frame()).not.toContain(getLabel('manager.selectionTitles.answer', language));
@@ -122,7 +124,7 @@ export function registerManagerTypedAnswerTests(): void {
     }
 
     async function choose(label: RegExp): Promise<void> {
-      await waitFor(() => expect(frame().split('\n').some((row) => label.test(row.replace(/^│\s*|\s*│$/gu, '').trim()))).toBe(true));
+      await waitFor(() => expect(frame().split('\n').some((row) => label.test(choiceText(row)))).toBe(true));
       if (selectedRows().length === 0) press(DOWN);
       await waitFor(() => expect(selectedRows().length).toBeGreaterThan(0));
       for (let index = 0; index < 7; index++) {
@@ -202,7 +204,9 @@ export function registerManagerTypedAnswerTests(): void {
           expect(vi.mocked(PromptInput).mock.calls.at(-1)![0]).toMatchObject({ text: '', placeholder: 'Discuss your goal' });
           expect(frame()).not.toContain(question.body);
         });
-        expect(session!.results.at(-1)).toMatchObject({ kind: failure ? 'error' : 'answer_saved', answerSaved: true });
+        await waitFor(() => expect(session!.results.at(-1)).toMatchObject({
+          kind: failure ? 'error' : 'answer_saved', answerSaved: true,
+        }));
         if (failure) {
           for (const effect of [saveManagerEvent, ensureDaemon, ensureManagerRun]) expect(effect).not.toHaveBeenCalled();
         }
@@ -293,7 +297,11 @@ export function registerManagerTypedAnswerTests(): void {
       await waitFor(() => {
         expect(frame()).toMatch(/\bCompleted\b|\bDone\b/u);
         expect(frame()).toMatch(/\bUnable\b|\bCannot complete\b/u);
+        expect(selectedRows()).toEqual([]);
       });
+      await choose(/^(?:Unable|Cannot complete)$/u);
+      await comment('Connection failed');
+      await expectAnswer({ report: 'unable', text: 'Connection failed' });
     });
 
     it('lists and answers an inquiry stored only in the second assigned repository', async () => {

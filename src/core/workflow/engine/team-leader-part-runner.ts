@@ -273,6 +273,7 @@ export async function runTeamLeaderPart(
       providerInfo: partProviderInfo,
     };
   } finally {
+    parallelLogger?.flushSubStep(part.id);
     dispose();
   }
 }

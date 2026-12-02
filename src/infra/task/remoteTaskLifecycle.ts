@@ -10,7 +10,7 @@ import { saveManagerEvent } from '../goals/events.js';
 import { TaskStore } from './store.js';
 import type { TaskRecord } from './schema.js';
 import { resolveTaskContent } from './mapper.js';
-import { buildTerminalTaskRecord } from './taskRecordMutations.js';
+import { buildTerminalTaskRecord, resumesLocalRun } from './taskRecordMutations.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitiveText.js';
 import { sanitizeRemoteFailureReason } from '../../core/worker-pool/remoteFailure.js';
 import { RemoteExecutionStore } from './remoteExecutionStore.js';
@@ -224,6 +224,7 @@ export class RemoteTaskLifecycle {
     if (origin === undefined) return { kind: 'claim', assignment: null };
     const record = this.store.read().tasks.find((task) => task.name === request.taskName);
     if (record?.goal_id === undefined || record.status !== 'pending' || record.merge_task === true) return { kind: 'claim', assignment: null };
+    if (resumesLocalRun(record)) return { kind: 'claim', assignment: null };
     const goal = new GoalStore(this.cwd).getSync(record.goal_id);
     if (isGoalPaused(goal) || goal.executionStatus === 'aborted') return { kind: 'claim', assignment: null };
     try { resolveTaskContent(this.cwd, record); }
@@ -239,6 +240,7 @@ export class RemoteTaskLifecycle {
     const saved = withGoalExecutionLock(this.cwd, () => this.store.update((current) => {
       const task = current.tasks.find((task) => task.name === request.taskName);
       if (task?.status !== 'pending' || task.goal_id !== record.goal_id || task.deletion !== undefined || task.merge_task === true
+        || resumesLocalRun(task)
         || current.tasks.filter((task) => task.status === 'running').length >= concurrency) return undefined;
       const currentGoal = new GoalStore(this.cwd).getSync(task.goal_id!);
       if (isGoalPaused(currentGoal) || currentGoal.executionStatus === 'aborted') return undefined;

@@ -3,6 +3,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { getLabel } from '../shared/i18n/index.js';
 import { expect, it, vi } from 'vitest';
 import { registerProject } from '../infra/config/global/projectRegistry.js';
 import { readDaemonOwner } from '../infra/daemon/owner.js';
@@ -161,10 +162,12 @@ it.each(['manager', 'director'] as const)('keeps Slack credentials out of %s pro
   child.stdout.on('data', (chunk) => { stdout += String(chunk); });
   child.stderr.on('data', (chunk) => { stderr += String(chunk); });
   const owner = await captureOwnedChild(child);
+  const heading = getLabel('director.slackStatuses.result', 'ja') + '\n\n';
+  const replyBody = (text: string): string => agent === 'director' && text.startsWith(heading) ? text.slice(heading.length) : text;
   try {
     await vi.waitFor(() => {
       const replies = existsSync(posted) ? readFileSync(posted, 'utf8').trim().split('\n').map((line) => JSON.parse(line) as { text: string }) : [];
-      expect(replies.some(({ text }) => text.startsWith('{')), stderr).toBe(true);
+      expect(replies.some(({ text }) => replyBody(text).startsWith('{')), stderr).toBe(true);
     }, { timeout: 30_000 });
     child.kill('SIGTERM');
     await vi.waitFor(() => expect(child.exitCode, stderr).toBe(0), { timeout: 15_000 });
@@ -172,9 +175,12 @@ it.each(['manager', 'director'] as const)('keeps Slack credentials out of %s pro
       thread: { channelId: string; parentTs: string }; text: string;
     });
     expect(posts).toHaveLength(2);
-    expect(posts[0]!.text).toBe('受け付けて保存しました。');
+    if (agent === 'director') {
+      expect(posts[0]!.text.split('\n')[0]).toBe(getLabel('director.slackStatuses.accepted', 'ja'));
+      expect(posts[1]!.text.startsWith(heading)).toBe(true);
+    } else expect(posts[0]!.text).toBe('受け付けて保存しました。');
     expect(posts[1]!.thread).toMatchObject({ channelId: 'C0123', parentTs: '1700000000.000001' });
-    expect(JSON.parse(posts[1]!.text)).toEqual({
+    expect(JSON.parse(replyBody(posts[1]!.text))).toEqual({
       credentials: ['TAKT_SLACK_APP_TOKEN', 'TAKT_SLACK_BOT_TOKEN'].map((key) => ({ key, present: false, encoded: null })), canary: 'kept',
     });
     const files = readdirSync(directory, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile());
