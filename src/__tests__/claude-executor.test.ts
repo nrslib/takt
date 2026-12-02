@@ -1135,6 +1135,7 @@ describe('QueryExecutor abortSignal wiring', () => {
       expect(getActiveQueryCount()).toBe(activeBefore);
 
       controller.abort(new Error('abort after completion'));
+      await new Promise<void>((resolve) => setImmediate(resolve));
       expect(mockQuery.interrupt).not.toHaveBeenCalled();
     } finally {
       loadSpy.mockRestore();
