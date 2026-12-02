@@ -182,6 +182,7 @@ loop_monitors:
           next: ABORT
   # implement / peer-review は子 workflow_call。子を離れて replan から戻る外側の往復だけを数え、
   # 子 engine 内の修正 monitor とは履歴を共有しない。
+  # implement の ABORT でも replan へ戻るため、子の完了済みレポートは前提にしない。
   - cycle:
       - replan
       - implement
@@ -190,9 +191,6 @@ loop_monitors:
       input_reports:
         - from_step: replan
           reports: [plan.md]
-          history: {previous: 2}
-        - from_step: implement
-          reports: [implementation-report.md]
           history: {previous: 2}
       persona: supervisor
       instruction: loop-monitor-reviewers-fix

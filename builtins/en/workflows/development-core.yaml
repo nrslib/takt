@@ -171,6 +171,7 @@ loop_monitors:
           next: ABORT
   # implement / peer-review are child workflow_calls. Count only the outer replan round trip and
   # never share history with the child engine fix monitor.
+  # implement can return to replan on ABORT, leaving no completed child report.
   - cycle:
       - replan
       - implement
@@ -179,9 +180,6 @@ loop_monitors:
       input_reports:
         - from_step: replan
           reports: [plan.md]
-          history: {previous: 2}
-        - from_step: implement
-          reports: [implementation-report.md]
           history: {previous: 2}
       persona: supervisor
       instruction: loop-monitor-reviewers-fix
