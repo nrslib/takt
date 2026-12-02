@@ -34,10 +34,7 @@ function measureStatusGrapheme(grapheme: string): number {
   return Math.max(width, measureWidth(grapheme.replaceAll('\u200D', '')));
 }
 
-function formatStatusLine(frame: string, message: string, columns: number): string {
-  if (columns === 1) return frame;
-  const visibleMessage = toDisplayText(message).replace(/[\n\t]+/gu, ' ').toWellFormed();
-  const line = `${frame} ${visibleMessage}`;
+function truncateStatusLine(line: string, columns: number): string {
   let width = 0;
   let prefix = '';
   for (const grapheme of segmentGraphemes(line)) {
@@ -46,6 +43,27 @@ function formatStatusLine(frame: string, message: string, columns: number): stri
     if (width < columns) prefix += grapheme;
   }
   return line;
+}
+
+function visibleStatusText(message: string): string {
+  return toDisplayText(message).replace(/[\n\t]+/gu, ' ').toWellFormed();
+}
+
+function formatStatusLine(frame: string, base: string | undefined, activity: string | undefined, columns: number): string {
+  if (columns === 1) return frame;
+  const framePrefix = `${frame} `;
+  if (base === undefined || activity === undefined) {
+    return truncateStatusLine(`${framePrefix}${visibleStatusText(base ?? activity ?? '')}`, columns);
+  }
+
+  const basePrefix = `${framePrefix}${visibleStatusText(base)} | `;
+  const activityText = visibleStatusText(activity);
+  const combined = truncateStatusLine(`${basePrefix}${activityText}`, columns);
+  const label = activityText.match(/^\s*\S+/u)?.[0];
+  if (label === undefined || combined.startsWith(`${basePrefix}${label}`)) return combined;
+
+  // Compact output relies on the spinner to show the running tool.
+  return truncateStatusLine(`${framePrefix}${activityText}`, columns);
 }
 
 /** Terminal housekeeping is not body text and must not silence progress feedback. */
@@ -229,8 +247,7 @@ class StatusLineImpl {
     try {
       const frame = FRAMES[this.frame++ % FRAMES.length]!;
       const activity = [...this.activities.values()].at(-1);
-      const message = [this.baseStatus?.message, activity].filter((part) => part !== undefined).join(' | ');
-      const line = formatStatusLine(frame, message, columns);
+      const line = formatStatusLine(frame, this.baseStatus?.message, activity, columns);
       this.rawStdoutWrite(`\r${this.options.dim ? chalk.dim(line) : `${chalk.cyan(line.charAt(0))}${line.slice(1)}`}`);
       this.spinnerRendered = true;
     } finally {

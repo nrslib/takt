@@ -493,22 +493,22 @@ describe('StatusLine', () => {
   });
 
   it.each([
-    { name: 'base status and activity', columns: 80, base: 'Running...', prefix: 'Running... | ' },
-    { name: 'standalone activity', columns: 8, base: undefined, prefix: '' },
-  ])('keeps $name in one terminal row across redraws', async ({ columns, base, prefix }) => {
+    { name: 'base status and activity', columns: 80, base: 'Running...', prefix: 'Running... | ', label: 'Read ' },
+    { name: 'standalone activity', columns: 8, base: undefined, prefix: '', label: '' },
+  ])('keeps $name in one terminal row across redraws', async ({ columns, base, prefix, label }) => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     Object.defineProperty(process.stdout, 'columns', { value: columns, configurable: true });
     if (base !== undefined) statusLine.start(base);
-    const longActivity = '界'.repeat(40);
-    const activity = statusLine.registerActivity(longActivity);
+    const longDetail = '界'.repeat(40);
+    const activity = statusLine.registerActivity(`${label}${longDetail}`);
     vi.advanceTimersByTime(240);
 
     const screen = await readTerminalText(stdoutChunks.join(''), columns);
     const visibleRows = screen.trimEnd().split('\n');
     expect(visibleRows).toHaveLength(1);
-    const activityColumns = columns - 2 - prefix.length;
-    const visibleActivity = longActivity.slice(0, Math.floor((activityColumns - 1) / 2));
-    expect(visibleRows[0]?.slice(2)).toBe(`${prefix}${visibleActivity}…`);
+    const detailColumns = columns - 2 - prefix.length - label.length;
+    const visibleDetail = longDetail.slice(0, Math.floor((detailColumns - 1) / 2));
+    expect(visibleRows[0]?.slice(2)).toBe(`${prefix}${label}${visibleDetail}…`);
 
     process.stdout.write('log\n');
     activity.update('Read');
@@ -530,6 +530,30 @@ describe('StatusLine', () => {
 
     const output = stripVTControlCharacters(stdoutChunks.join(''));
     expect(output).toMatch(/^\r[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]$/u);
+  });
+
+  it.each([
+    { columns: 20, tool: 'Read', message: 'Read file.ts' },
+    { columns: 25, tool: 'Read', message: 'Read file.ts' },
+    { columns: 25, tool: 'CustomToolWithLongToolName', message: 'CustomToolWithLongTool…' },
+    { columns: 80, tool: 'Read', message: 'Running tasks... | Read file.ts' },
+  ])('keeps $tool identifiable in a $columns-column terminal', async ({ columns, tool, message }) => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    Object.defineProperty(process.stdout, 'columns', { value: columns, configurable: true });
+    const display = new StreamDisplay('test-agent', false);
+    try {
+      statusLine.start('Running tasks...');
+      vi.advanceTimersByTime(80);
+      display.showToolUse(tool, { file_path: 'file.ts' });
+      vi.advanceTimersByTime(160);
+
+      const screen = await readTerminalText(stdoutChunks.join(''), columns);
+      const rows = screen.trimEnd().split('\n');
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.slice(2)).toBe(message);
+    } finally {
+      display.reset();
+    }
   });
 
   it.each([
