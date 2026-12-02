@@ -375,6 +375,7 @@ ignore_exceed: false          # 对 takt run 和 takt watch 应用 --ignore-exce
 #   kiro:
 #     agent: my-default-agent
 #     effort: medium
+#     mode: spec          # Kiro CLI V3 代理模式：default 或 spec（像本例这样设置 agent 时会被忽略）
 #   pi:
 #     extensions: [npm:pi-fff]
 #     no_skills: true
@@ -919,7 +920,8 @@ devin_cli_path: /usr/local/bin/devin
 - **Pi** 接受 `provider/model` 引用或能唯一匹配 Pi model 的裸 ID。reference 只按 `/` 分割，因此 `provider/model:high` 中的 `model:high` 是字面 model ID。thinking level 通过 `provider_options.pi.thinking_level` 或 `TAKT_PROVIDER_OPTIONS_PI_THINKING_LEVEL` 设置；省略时使用 Pi SDK 默认值 `medium`。显式设置的 level 会应用于每个 Pi turn。省略 model 时，TAKT 保留 Pi session 当前的 model。
 - **Cursor Agent** 将 model 原样传给 `cursor-agent --model <model>`。
 - **GitHub Copilot CLI** 将 model 原样传给 `copilot --model <model>`。
-- **Kiro CLI** 将 model 原样传给 `kiro-cli chat --model <model>`。
+- **Kiro CLI** 将 model 原样传给 `kiro-cli chat --model <model>`。Kiro provider 需要 Kiro CLI 3.5.0 或更高版本。TAKT 始终使用 V3 引擎运行（`kiro-cli chat --no-interactive --agent-engine v3`），会话 ID 使用 `sess_<uuid>` 格式。`provider_options.kiro.mode` 用于选择 V3 模式（`default` 或 `spec`）；显式指定 `provider_options.kiro.agent` 时优先于 mode，新会话中 Kiro 的 `chat.defaultAgent` 配置也优先于 `--mode`。在非交互运行中，无论工作区是否受信任，Kiro 都会加载工作文件夹 `.kiro` 下的 hook、agent 和 MCP 服务器配置。即使在 `readonly` 下，hook 和 MCP 服务器命令也会执行，并且 `permissions.yaml` 无法阻止，因为没有对应 hook 或 MCP 服务器启动的 capability（见 [Kiro 的 Workspace trust 文档](https://kiro.dev/docs/permissions.md#workspace-trust)）。因此，只应在 `.kiro` 内容可信的仓库中通过 TAKT 使用 Kiro。
+- **Kiro CLI 权限。** TAKT 将解析后的权限模式映射为 `--trust-tools`：`readonly` 只信任读取与搜索工具，`edit` 还信任文件写入与 shell 工具，`full` 传入 `--trust-all-tools`。provider profile 的默认权限对所有步骤均为 `edit`，包括 `plan` 等声明了 `edit: false` 的步骤。要以只读方式运行这些步骤，请设置 `provider_profiles.kiro.step_permission_overrides`（例如 `plan: readonly`）。动态并行、`dynamic_facets` 和 Companion 池的 selector 调用不会继承步骤或 persona 的 `provider_options`，因此 `provider_options.kiro.agent` 对其不生效，它们以 `readonly` 模式使用 Kiro 的默认 agent 和模型运行。要使用指定的 agent，请设置 `takt_providers.selector.provider_options.kiro.agent`。TAKT 以无头方式运行 Kiro，因此工作区 hook 返回 `ask` 时无人可以批准：在 `readonly` 和 `edit` 模式下该工具调用不会执行，模型会收到确认未获应答的通知；在 `full` 模式下 `--trust-all-tools` 会自动批准该请求。供 TAKT 使用的 hook 应返回最终的 `allow` 或 `deny`。
 - **Devin CLI** 将 model 传给 `devin acp --model <model>`（例如 `swe-2-max`、`swe-2-high`、`swe-2-medium`）；ACP session 会把该名称解析为 `model` 与 `thought_level` 配置项，无法解析或应用的名称会立即报错，而不是静默回退到默认值。该校验仅适用于新建 session；恢复的 session 保留创建时使用的 model，不会重新解析所指定的名称。省略时使用用户 Devin config 中配置的默认 model。
 
 ### 示例
