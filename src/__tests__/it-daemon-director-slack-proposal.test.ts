@@ -25,6 +25,14 @@ import type { SlackClient, SlackDeliveryResult, SlackEvent } from '../infra/slac
 import { directorConversationRecord } from './helpers/conversation-fixtures.js';
 import { getLabel } from '../shared/i18n/index.js';
 
+function directorMessage(status: 'notice' | 'result', body: string): [string, KnownBlock[]] {
+  const heading = getLabel(`director.slackStatuses.${status}`, 'ja');
+  return [heading + '\n\n' + body, [
+    { type: 'header', text: { type: 'plain_text', text: heading } },
+    { type: 'markdown', text: body },
+  ]];
+}
+
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
   try { for (const close of cleanups.splice(0).reverse()) await close(); }
@@ -267,7 +275,7 @@ it.each(['delivered', 'unavailable'] as const)('keeps both revised posts registe
     expect(buttons(displayed.blocks)).toEqual([]);
   }
   if (detail === 'unavailable') expect(f.errors).toContain('detail-offline');
-  expect(f.client.postMessage).toHaveBeenLastCalledWith('C0DIR', expect.stringContaining('保存済みの通知'), []);
+  expect(f.client.postMessage).toHaveBeenLastCalledWith('C0DIR', ...directorMessage('notice', '保存済みの通知'));
   expect(f.input.attachmentCount).toBe(1);
 });
 
@@ -306,7 +314,7 @@ it('registers the revised Slack button after an unused post fails to clear and r
   expect(f.outputs).toContainEqual(expect.objectContaining({ kind: 'result', result: { kind: 'goal_registered', goal } }));
   expect(f.input.attachmentCount).toBe(1);
   expect(f.client.postMessage).toHaveBeenCalledTimes(3);
-  expect(f.client.postMessage).toHaveBeenLastCalledWith('C0DIR', expect.stringContaining('保存済みの通知'), []);
+  expect(f.client.postMessage).toHaveBeenLastCalledWith('C0DIR', ...directorMessage('notice', '保存済みの通知'));
   await f.receive(actionEvent(approve.action_id, approve.value, 'U_ALLOWED'));
   expect((await f.goals()).goals.map(({ id }) => id)).toEqual([goal.id]);
   expect(f.events()).toHaveLength(1);
@@ -375,7 +383,7 @@ it('posts a Slack-originated proposal and its terminal update once while replyin
   expect(f.client.updateMessage).not.toHaveBeenCalled();
   expect(f.client.postThreadMessage).toHaveBeenCalledTimes(2);
   for (const [thread] of f.client.postThreadMessage.mock.calls) expect(thread).toEqual({ channelId: 'C0DIR', parentTs: '1700000000.000001' });
-  expect(f.client.postThreadMessage.mock.calls[1]![1]).toBe('登録案を確認してください');
+  expect(f.client.postThreadMessage.mock.calls[1]!.slice(1)).toEqual(directorMessage('result', '登録案を確認してください'));
   expect(f.input.attachmentCount).toBe(1);
   const approve = buttons(f.client.postMessage.mock.calls[0]![2]).find((button) => button.action_id === SLACK_GOAL_APPROVE)!;
   await f.receive(actionEvent(approve.action_id, approve.value!, 'U_ALLOWED'));
@@ -398,7 +406,7 @@ it.each(['tui', 'slack'] as const)('does not post a proposal for a %s request wh
   expect(f.events()).toEqual([]);
   if (origin === 'slack') {
     expect(f.client.postThreadMessage).toHaveBeenCalledTimes(2);
-    expect(f.client.postThreadMessage).toHaveBeenLastCalledWith({ channelId: 'C0DIR', parentTs: '1700000000.000001' }, 'どちらのブログですか');
+    expect(f.client.postThreadMessage).toHaveBeenLastCalledWith({ channelId: 'C0DIR', parentTs: '1700000000.000001' }, ...directorMessage('result', 'どちらのブログですか'));
   }
   expect(f.input.attachmentCount).toBe(1);
 });
@@ -434,7 +442,7 @@ it('reports failed registration updates without rolling back or repeating regist
   expect(f.posts.get('posted')).toEqual(original);
   for (const [, text] of f.client.updateMessage.mock.calls) expect(text).not.toContain(getLabel('manager.slackGoalDismiss', 'ja'));
   expect(f.client.postMessage).toHaveBeenCalledTimes(2);
-  expect(f.client.postMessage).toHaveBeenLastCalledWith('C0DIR', expect.stringContaining('保存済みの通知'), []);
+  expect(f.client.postMessage).toHaveBeenLastCalledWith('C0DIR', ...directorMessage('notice', '保存済みの通知'));
   expect(f.execute).toHaveBeenCalledOnce();
 });
 
@@ -457,7 +465,7 @@ it.each(['tui', 'slack'] as const)('retains a registered receipt after a %s appr
   expect(f.outputs).toContainEqual(expect.objectContaining({ kind: 'result', result: { kind: 'goal_registered', goal } }));
   expect(f.input.attachmentCount).toBe(1);
   expect(f.client.postMessage).toHaveBeenCalledTimes(2);
-  expect(f.client.postMessage).toHaveBeenLastCalledWith('C0DIR', expect.stringContaining('保存済みの通知'), []);
+  expect(f.client.postMessage).toHaveBeenLastCalledWith('C0DIR', ...directorMessage('notice', '保存済みの通知'));
   await f.receive(actionEvent(approve.action_id, approve.value, 'U_ALLOWED'));
   expect((await f.goals()).goals.map(({ id }) => id)).toEqual([goal.id]);
   expect(f.events()).toHaveLength(1);

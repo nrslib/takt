@@ -869,11 +869,20 @@ describe('manager questions, answers and notifications through production bounda
       expect(requests[0]).toMatchObject({ method: 'POST', contentType: 'application/json' });
       const text = requests[0]!.text;
       expect(text.split('\n')).toEqual([
-        language === 'ja' ? '質問があります — second-repository' : 'Question — second-repository',
+        `*Manager｜${getLabel('manager.slack.inquiryStatus.human', language)} · second-repository · ${askedQuestion.body}*`,
+        '',
+        `*${getLabel('manager.slack.decision', language)}*`,
         askedQuestion.body,
+        '',
+        `*${getLabel('manager.answerRecommendation', language)}*`,
+        askedQuestion.recommendation,
+        '',
+        `*${getLabel('manager.answerOptions', language)}*`,
         language === 'ja' ? '1. CSV（推奨）' : '1. CSV (recommended)',
         '2. JSON',
-        language === 'ja' ? 'takt manager を開き、Ctrl+R で答えてください。' : 'Open takt manager and press Ctrl+R to answer.',
+        '',
+        getLabel('manager.notificationAnswer', language),
+        getLabel('manager.slack.inquiryId', language, { id: questionId }),
       ]);
       expect(text).not.toContain(goalId);
     } finally { invalidateResolvedConfigCache(selected); }
@@ -1130,6 +1139,12 @@ describe('manager questions, answers and notifications through production bounda
       id: JSON.stringify([cwd, goalId, 'notification', saved.notifications![0]!.id]),
       message: formatGoalNotification(saved, saved.notifications![0]!, 'en', basename(cwd), 'tui'),
     });
+    if (kind === 'awaiting_merge') {
+      expect(requests[0]!.text).toContain(getLabel('manager.slack.prPublished', 'en'));
+      expect(requests[0]!.text).toContain(getLabel('manager.slack.prFinishingPending', 'en'));
+      expect(saved.pullRequest).toBeDefined();
+      expect(requests[0]!.text).toContain(saved.pullRequest!.url);
+    }
     if (kind === 'progress') {
       expect(saved.workLog).toHaveLength(1);
       expect(saved.workLog[0]!.summary).toContain('Integrated');

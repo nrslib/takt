@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { z } from 'zod/v4';
 import type { Language } from '../../core/models/types.js';
 import { getLabel } from '../../shared/i18n/index.js';
@@ -8,14 +9,23 @@ import { GitHubProvider } from '../github/GitHubProvider.js';
 import { parseGitHubPullRequestTarget } from '../github/pull-request-target.js';
 import { runPrCommand } from '../github/pr-command.js';
 import { runGoalGit } from './git-command.js';
-import type { Goal } from './schema.js';
+import type { Goal, GoalPrNotificationFailure } from './schema.js';
 import { resolveConfigValue } from '../config/resolveConfigValue.js';
 import { detectVcsProvider } from '../git/detect.js';
+import { sanitizeSensitiveText } from '../../shared/utils/sensitiveText.js';
 import { safeExternalErrorMessage } from '../../shared/utils/safeExternalErrorMessage.js';
 
 export class GoalPullRequestUnavailableError extends Error {
-  constructor(message: string, readonly operation?: 'body') {
+  readonly notificationFailure: GoalPrNotificationFailure;
+
+  constructor(message: string, readonly operation: GoalPrNotificationFailure['operation'] = 'create', diagnostic: string = message) {
     super(message);
+    const cause = /could not resolve to a repository|repository not found/iu.test(diagnostic) ? 'repository_unavailable'
+      : /resource not accessible|permission denied|403 forbidden|write access to repository not granted/iu.test(diagnostic) ? 'access_denied'
+      : /auth login|authentication required|not logged in|401 unauthorized/iu.test(diagnostic) ? 'authentication_required'
+      : 'unknown';
+    const fingerprint = createHash('sha256').update(JSON.stringify([operation, sanitizeSensitiveText(diagnostic).replace(/\s+/gu, ' ').trim()])).digest('hex');
+    this.notificationFailure = { operation, cause, fingerprint };
   }
 }
 
@@ -96,13 +106,13 @@ export async function prepareGoalPullRequest(
   signal?.throwIfAborted();
   const providerType = resolveConfigValue(cwd, 'vcsProvider') ?? detectVcsProvider(cwd);
   if (providerType !== 'github') {
-    throw new GoalPullRequestUnavailableError('Goal PR creation requires a GitHub origin or vcs_provider: github');
+    throw new GoalPullRequestUnavailableError('Goal PR creation requires a GitHub origin or vcs_provider: github', 'configuration');
   }
   try {
     await runGoalGit(cwd, ['remote', 'get-url', 'origin'], 4096, signal);
   } catch (error) {
     signal?.throwIfAborted();
-    throw new GoalPullRequestUnavailableError(`Goal PR origin unavailable: ${safeExternalErrorMessage(error)}`);
+    throw new GoalPullRequestUnavailableError(`Goal PR origin unavailable: ${safeExternalErrorMessage(error)}`, 'origin');
   }
   if (humanChecks === undefined || humanChecks.trim().length === 0) {
     throw new Error('humanChecks is required for a goal PR');
@@ -112,7 +122,7 @@ export async function prepareGoalPullRequest(
     await runGoalGit(cwd, ['push', '--', 'origin', `${completion.goalSha}:${toLocalBranchRef(goal.branch)}`], 4096, signal);
   } catch (error) {
     signal?.throwIfAborted();
-    throw new GoalPullRequestUnavailableError(`Goal PR push failed: ${safeExternalErrorMessage(error)}`);
+    throw new GoalPullRequestUnavailableError(`Goal PR push failed: ${safeExternalErrorMessage(error)}`, 'push');
   }
   await assertCurrent();
   const provider = new GitHubProvider();
@@ -138,7 +148,9 @@ export async function prepareGoalPullRequest(
       await runPrCommand(['pr', 'edit', existing.url, '--body', body], cwd, { signal });
     } catch (error) {
       signal?.throwIfAborted();
-      throw new GoalPullRequestUnavailableError(`Goal PR body update failed: ${safeExternalErrorMessage(error)}`, 'body');
+      const stderr = error instanceof Error && 'stderr' in error && typeof error.stderr === 'string' ? error.stderr.trim() : '';
+      const diagnostic = stderr === '' ? 'No diagnostic from GitHub CLI' : safeExternalErrorMessage(stderr);
+      throw new GoalPullRequestUnavailableError('Goal PR body update failed: ' + diagnostic, 'body', diagnostic);
     }
     signal?.throwIfAborted();
     return existing;
@@ -149,7 +161,12 @@ export async function prepareGoalPullRequest(
   const result = createPullRequestSafely(provider, {
     branch: goal.branch, base: goal.integrationBranch, title: truncateUtf8(goal.objective, 200).value, body,
   }, cwd);
-  if (!result.success) throw new GoalPullRequestUnavailableError(`Goal PR creation failed: ${result.error}`);
+  if (!result.success) {
+    // Child-process errors embed the generated PR body in the command line; use stderr for categorization instead.
+    const diagnostic = result.errorOutput ?? (result.error?.startsWith('Command failed:') === false
+      ? result.error : 'No diagnostic from GitHub CLI');
+    throw new GoalPullRequestUnavailableError(`Goal PR creation failed: ${result.error}`, 'create', diagnostic);
+  }
   if (result.url === undefined) throw new Error('Goal PR creation returned no URL');
   const { number, url } = parseGitHubPullRequestTarget(result.url);
   signal?.throwIfAborted();

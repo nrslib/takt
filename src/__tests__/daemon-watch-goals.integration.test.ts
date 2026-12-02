@@ -17,6 +17,7 @@ import { GoalSchema, type Goal } from '../infra/goals/schema.js';
 import { goalRecord } from './helpers/goal-fixtures.js';
 import { RemoteAssignmentSchema } from '../core/worker-pool/remoteProtocol.js';
 import { GoalStore } from '../infra/goals/store.js';
+import { getLabel } from '../shared/i18n/index.js';
 import { createWorkspace } from '../infra/config/global/workspaceRegistry.js';
 import { EpicStore } from '../infra/epics/store.js';
 import { abortEpic, completeEpic, getEpic, recordEpicVerificationResult, startEpicVerification } from '../infra/epics/index.js';
@@ -219,8 +220,10 @@ it.each(['manager', 'director'])('retries %s Slack updates across human director
       for (const channelId of ['manager', 'director']) {
         const message = f.messages.get(channelId)!;
         expect(message.parentTs).toBe(originalPosts.get(channelId));
-        expect(message.text).toContain(route === 'human' ? question.body : 'director');
-        expect(message.blocks.some(block => block.type === 'actions')).toBe(route === 'human');
+        expect(message.text).toContain(route === 'human' ? question.body : getLabel('manager.slack.inquiryStatus.director', 'en'));
+        const optionButtons = message.blocks.flatMap((block) => block.type === 'section' && block.accessory?.type === 'button'
+          ? [block.accessory.value] : []);
+        expect(optionButtons).toEqual(route === 'human' ? ['option_0', 'option_1'] : []);
       }
       expect(await f.questionCount(question.id)).toBe(route === 'human' ? 1 : 0);
       expect(f.posts).toHaveLength(2);

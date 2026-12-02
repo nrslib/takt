@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { ManagerNotificationKind } from '../../core/models/config-types.js';
 import type { Language } from '../../core/models/types.js';
 import { normalizeErrorReason } from '../../shared/utils/errorReason.js';
+import { containsSlackPrBodyCommand } from '../../shared/utils/slackText.js';
 import { getLabel } from '../../shared/i18n/index.js';
 import { GoalNotificationInputSchema, type Goal, type GoalNotificationInput, type GoalQuestion } from './schema.js';
 
@@ -44,28 +45,14 @@ function singleLine(text: string): string {
   return text.replace(/\s+/gu, ' ').trim();
 }
 
-function formatQuestionDetails(question: GoalQuestion, language: Language, shortenDetails: boolean, shortenOptions: boolean): string {
+function formatQuestionDetails(question: GoalQuestion, language: Language, shortenDetails: boolean): string {
   const lines = [shortenDetails ? shortenText(question.body, QUESTION_BODY_LIMIT) : question.body];
   if (question.options !== undefined) {
-    const visible = shortenOptions ? question.options.slice(0, VISIBLE_OPTIONS_LIMIT) : question.options;
-    const optionLimit = Math.floor(QUESTION_OPTIONS_LIMIT / visible.length);
-    if (shortenOptions) {
-      lines.push(...visible.map((option, index) => {
-        const text = shortenText(singleLine(option), optionLimit);
-        const suffix = option === question.recommendation ? getLabel('manager.notificationRecommended', language) : '';
-        return `${index + 1}. ${text}${suffix}`;
-      }));
-    } else {
-      lines.push(getLabel('manager.notificationOptions', language, { options: visible.join(', ') }));
-    }
-    if (visible.length < question.options.length) {
-      lines.push(getLabel('manager.notificationMoreOptions', language, { count: String(question.options.length - visible.length) }));
-    }
+    lines.push(getLabel('manager.notificationOptions', language, { options: question.options.join(', ') }));
   }
-  if (question.recommendation !== undefined && (!shortenOptions
-    || !question.options?.slice(0, VISIBLE_OPTIONS_LIMIT).includes(question.recommendation))) {
+  if (question.recommendation !== undefined) {
     lines.push(getLabel('manager.notificationRecommendation', language, {
-      recommendation: shortenDetails && !shortenOptions ? shortenText(question.recommendation, QUESTION_RECOMMENDATION_LIMIT) : question.recommendation,
+      recommendation: shortenDetails ? shortenText(question.recommendation, QUESTION_RECOMMENDATION_LIMIT) : question.recommendation,
     }));
   }
   return lines.join('\n');
@@ -98,10 +85,97 @@ export function formatIntegratedWorkNotification(purpose: string, language: Lang
   return getLabel('manager.notificationIntegratedBody', language, { purpose: singleLine(purpose) });
 }
 
+function slackHeading(label: string, project: string, title: string): string {
+  return `*Manager｜${label} · ${project} · ${shortenText(singleLine(title), OBJECTIVE_LIMIT)}*`;
+}
+
+function formatSlackQuestion(question: GoalQuestion, language: Language, project: string, goal?: Pick<Goal, 'objective' | 'pullRequest'>): string {
+  const status = question.status === 'pending' ? question.kind === 'operation_request' ? 'operation' : 'human' : question.status;
+  const title = slackHeading(getLabel(`manager.slack.inquiryStatus.${status}`, language), project, question.body);
+  const lines = [title];
+  if (goal !== undefined) lines.push('', shortenText(singleLine(goal.objective), OBJECTIVE_LIMIT));
+  lines.push('', `*${getLabel(question.kind === 'operation_request' ? 'manager.slack.requestedOperation' : 'manager.slack.decision', language)}*`,
+    shortenText(question.body, QUESTION_BODY_LIMIT));
+  if (question.recommendation !== undefined) {
+    lines.push('', `*${getLabel('manager.answerRecommendation', language)}*`, shortenText(question.recommendation, QUESTION_RECOMMENDATION_LIMIT));
+  }
+  if (question.options !== undefined && question.kind !== 'operation_request' && question.kind !== 'approval') {
+    const visible = question.options.slice(0, VISIBLE_OPTIONS_LIMIT);
+    lines.push('', `*${getLabel('manager.answerOptions', language)}*`,
+      ...visible.map((option, index) => {
+        const text = shortenText(singleLine(option), Math.floor(QUESTION_OPTIONS_LIMIT / visible.length));
+        const recommended = option === question.recommendation ? getLabel('manager.notificationRecommended', language) : '';
+        return `${index + 1}. ${text}${recommended}`;
+      }));
+    if (visible.length < question.options.length) {
+      lines.push(getLabel('manager.notificationMoreOptions', language, { count: String(question.options.length - visible.length) }));
+    }
+  }
+  if (question.status === 'pending' && question.kind !== 'approval') lines.push('', getLabel('manager.notificationAnswer', language));
+  lines.push(getLabel('manager.slack.inquiryId', language, { id: question.id }));
+  if (goal?.pullRequest !== undefined) lines.push(goal.pullRequest.url);
+  return lines.join('\n');
+}
+
 export function formatStandaloneQuestionNotification(question: GoalQuestion, language: Language, project: string): string {
-  const lines = [getLabel('manager.notificationHeadings.question', language, { project }),
-    formatQuestionDetails(question, language, true, true)];
-  if (question.status === 'pending') lines.push(getLabel('manager.notificationAnswer', language, { project, id: question.id }));
+  return formatSlackQuestion(question, language, project);
+}
+
+function slackCompletionSummary(summary: string, language: Language): string {
+  return containsSlackPrBodyCommand(summary) ? getLabel('manager.slack.failureDetailOmitted', language)
+    : shortenText(completionDigest(summary, language), BODY_LIMIT);
+}
+
+export function formatPreparedGoalPrNotification(goal: Goal, language: Language, project: string, head: string): string {
+  const pullRequest = goal.pullRequest;
+  if (pullRequest === undefined) throw new Error('Prepared PR notification requires a pull request');
+  return [
+    slackHeading(getLabel('manager.slack.mergeReady', language), project, `PR #${pullRequest.number}`),
+    '', slackCompletionSummary(goal.completion?.summary ?? goal.objective, language),
+    '', getLabel('manager.slack.recordedPreparation', language, { head }),
+    getLabel('manager.slack.mergeAction', language, { branch: goal.integrationBranch }),
+    pullRequest.url,
+  ].join('\n');
+}
+
+function formatSlackGoalNotification(goal: Goal, notification: GoalNotificationInput, language: Language, project: string): string {
+  const { kind } = notification;
+  const objective = notificationObjective(goal.objective, language);
+  const pullRequest = goal.pullRequest;
+  const question = kind === 'question' ? goal.questions?.find((saved) =>
+    saved.recipient === 'human' && notification.body.startsWith(questionNotificationPrefix(saved.id))) : undefined;
+  if (question !== undefined) return formatSlackQuestion(question, language, project, goal);
+  if (kind === 'awaiting_merge') {
+    return [
+      slackHeading(getLabel(pullRequest === undefined ? 'manager.slack.prPending' : 'manager.slack.prPublished', language), project,
+        pullRequest === undefined ? objective : `PR #${pullRequest.number}`),
+      ...(pullRequest === undefined ? [] : ['', shortenText(singleLine(objective), OBJECTIVE_LIMIT)]),
+      '', slackCompletionSummary(goal.completion?.summary ?? notification.body, language),
+      ...(pullRequest === undefined ? [] : ['', getLabel('manager.slack.prFinishingPending', language), pullRequest.url]),
+    ].join('\n');
+  }
+  const lines = [slackHeading(getLabel(`manager.slack.goalStatuses.${kind}`, language), project, objective)];
+  if (notification.severity !== undefined) {
+    lines.push(getLabel('manager.notificationSeverity', language, {
+      severity: getLabel(`manager.notificationSeverities.${notification.severity}`, language),
+    }));
+  }
+  lines.push('');
+  const failure = notification.prFailure;
+  if (kind === 'blocked' && (failure !== undefined || containsSlackPrBodyCommand(notification.body))) {
+    if (failure !== undefined) {
+      lines.push(getLabel(`manager.slack.failureOperations.${failure.operation}`, language));
+      lines.push(getLabel(`manager.slack.failureCauses.${failure.cause}`, language));
+    } else lines.push(getLabel('manager.slack.failureDetailOmitted', language));
+    lines.push('', getLabel('manager.slack.prFailureAction', language));
+  } else {
+    const body = containsSlackPrBodyCommand(notification.body) ? getLabel('manager.slack.failureDetailOmitted', language)
+      : shortenText(notification.body, BODY_LIMIT);
+    lines.push(body);
+    if (kind === 'custom' && body !== notification.body) lines.push(getLabel('manager.notificationFullMessage', language, { project }));
+    if (kind === 'blocked') lines.push(getLabel('manager.notificationHumanBlockedAction', language, { project }));
+  }
+  if (pullRequest !== undefined && (kind === 'blocked' || kind === 'completed')) lines.push(pullRequest.url);
   return lines.join('\n');
 }
 
@@ -109,24 +183,11 @@ export function formatGoalNotification(
   goal: Goal, notification: GoalNotificationInput, language: Language, project: string,
   destination: 'slack' | 'tui' = 'slack',
 ): string {
-  const awaitingMerge = notification.kind === 'awaiting_merge';
-  const objective = destination === 'slack' ? notificationObjective(goal.objective, language) : '';
-  const context = awaitingMerge
-    ? (goal.pullRequest === undefined ? '' : getLabel('manager.notificationPullRequest', language, { number: String(goal.pullRequest.number) }))
-    : getLabel('manager.notificationGoalContext', language, { objective });
-  const lines = destination === 'tui' ? [
+  if (destination === 'slack') return formatSlackGoalNotification(goal, notification, language, project);
+  const lines = [
     getLabel(`manager.notificationHeadings.${notification.kind}`, language, { project }),
     getLabel('manager.notificationGoal', language, { objective: shortenText(singleLine(goal.objective), OBJECTIVE_LIMIT), id: goal.id.slice(0, 8) }),
-  ] : [getLabel(`manager.notificationHumanHeadings.${notification.kind}`, language, { project, context })];
-  if (destination === 'slack' && awaitingMerge) {
-    lines.push(getLabel('manager.notificationHumanGoal', language, { objective }));
-    lines.push(getLabel('manager.notificationHumanMerge', language, { branch: goal.completion?.targetBranch ?? goal.integrationBranch }));
-    if (goal.pullRequest !== undefined) lines.push(goal.pullRequest.url);
-    lines.push('', getLabel('manager.notificationChanges', language, {
-      summary: completionDigest(goal.completion === undefined ? notification.body : goal.completion.summary, language),
-    }));
-    return lines.join('\n');
-  }
+  ];
   if (notification.severity !== undefined) {
     lines.push(getLabel('manager.notificationSeverity', language, {
       severity: getLabel(`manager.notificationSeverities.${notification.severity}`, language),
@@ -135,16 +196,14 @@ export function formatGoalNotification(
   const question = notification.kind === 'question' ? goal.questions?.find((saved) =>
     saved.recipient === 'human' && notification.body.startsWith(questionNotificationPrefix(saved.id))) : undefined;
   if (question !== undefined) {
-    lines.push(formatQuestionDetails(question, language, true, destination === 'slack'));
+    lines.push(formatQuestionDetails(question, language, true));
     if (question.status === 'pending') {
-      lines.push(destination === 'tui'
-        ? getLabel('manager.answerHint', language)
-        : getLabel('manager.notificationAnswer', language, { project, id: question.id }));
+      lines.push(getLabel('manager.answerHint', language));
     }
   } else {
     const source = notification.kind === 'awaiting_merge' && goal.completion !== undefined
       ? goal.completion.summary : notification.body;
-    if (destination === 'tui' && notification.kind !== 'question') {
+    if (notification.kind !== 'question') {
       const bodyLines = source.split('\n');
       const visibleLines = notification.kind === 'blocked' && notification.severity === 'error' ? 4 : 3;
       lines.push(bodyLines.slice(0, visibleLines).join('\n'));
@@ -152,14 +211,10 @@ export function formatGoalNotification(
         lines.push(getLabel('manager.notificationDigestHint', language));
       }
     } else {
-      const body = shortenText(source, BODY_LIMIT);
-      lines.push(body);
-      if (notification.kind === 'custom' && body !== source) {
-        lines.push(getLabel('manager.notificationFullMessage', language, { project }));
-      }
+      lines.push(shortenText(source, BODY_LIMIT));
     }
     if (notification.kind === 'blocked') {
-      lines.push(getLabel(destination === 'tui' ? 'manager.notificationBlockedAction' : 'manager.notificationHumanBlockedAction', language, { project }));
+      lines.push(getLabel('manager.notificationBlockedAction', language, { project }));
     }
   }
   if (notification.kind === 'awaiting_merge' && goal.completion !== undefined) {
@@ -175,5 +230,5 @@ function questionNotificationPrefix(questionId: string): string {
 }
 
 export function formatGoalQuestionNotification(question: GoalQuestion, language: Language): string {
-  return questionNotificationPrefix(question.id) + formatQuestionDetails(question, language, false, false);
+  return questionNotificationPrefix(question.id) + formatQuestionDetails(question, language, false);
 }

@@ -56,7 +56,8 @@ it.each([
   { length: 12_001, markdown: false },
   { length: 24_001, markdown: false },
   { length: 40_001, markdown: false },
-])('posts a $length-character reply exactly once (markdown=$markdown)', async ({ length, markdown }) => {
+  { length: 12_000, markdown: false, mention: '<@U012AB3CD>' },
+])('posts a $length-character reply exactly once (markdown=$markdown)', async ({ length, markdown, mention = '' }) => {
   const { port, input, client } = fixture();
   vi.mocked(input.open).mockResolvedValue({ attachmentId: 'attachment', read: read() });
   vi.mocked(input.submit).mockResolvedValue({ kind: 'accepted', operationId: 'operation' });
@@ -66,15 +67,34 @@ it.each([
   const record = conversationRecord('/canonical');
   const opening = '```ts\n';
   const closing = '\n```';
-  const message = opening + 'あ'.repeat(length - opening.length - closing.length) + closing;
+  const message = opening + 'あ'.repeat(length - opening.length - mention.length - closing.length) + mention + closing;
+  const text = message.replace('<@U012AB3CD>', '&lt;@U012AB3CD>');
   const output = { kind: 'result' as const, operationId: 'operation', result: { kind: 'reply' as const, message } };
   const before = structuredClone(output);
   try {
     expect(await port.delivery.deliver(record.id, output, { revision: record.revision, stateSequence: 1, operationId: 'operation' }))
       .toEqual({ kind: 'delivered' });
-    const blocks = markdown ? [{ type: 'markdown', text: message }] : undefined;
-    expect(post).toHaveBeenCalledExactlyOnceWith(endpoint, message, blocks);
+    const blocks = markdown ? [{ type: 'markdown', text }] : undefined;
+    expect(post).toHaveBeenCalledExactlyOnceWith(endpoint, text, blocks);
     expect(output).toEqual(before);
+  } finally { await port.close(); }
+});
+
+it('redacts a long PR body command before formatting the thread reply', async () => {
+  const { port, input, client } = fixture();
+  vi.mocked(input.open).mockResolvedValue({ attachmentId: 'attachment', read: read() });
+  vi.mocked(input.submit).mockResolvedValue({ kind: 'accepted', operationId: 'operation' });
+  try {
+    await port.receive(endpoint, 'check status');
+    vi.mocked(client.postThreadMessage).mockClear();
+    const record = conversationRecord('/canonical');
+    const message = 'Command failed: gh pr create --body ' + 'private draft '.repeat(1000);
+    await port.delivery.deliver(record.id,
+      { kind: 'result', operationId: 'operation', result: { kind: 'error', code: 'operation_failed', message } },
+      { revision: record.revision, stateSequence: 1, operationId: 'operation' });
+    const redaction = getLabel('manager.slack.failureDetailOmitted', 'ja');
+    expect(client.postThreadMessage).toHaveBeenCalledExactlyOnceWith(endpoint, redaction,
+      [{ type: 'markdown', text: redaction }]);
   } finally { await port.close(); }
 });
 

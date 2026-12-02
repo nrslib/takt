@@ -361,7 +361,7 @@ it('updates an existing Slack question through promotion and return and rejects 
     expect(client.postMessage).toHaveBeenCalledOnce();
     question = { ...question, recipient: 'director' };
     await port.delivery.deliver(id, { kind: 'inquiry', target, question }, version);
-    expect(client.updateMessage).toHaveBeenLastCalledWith({ channelId: 'C0DIR', parentTs: 'posted' }, expect.stringContaining('director'), []);
+    expect(client.updateMessage).toHaveBeenLastCalledWith({ channelId: 'C0DIR', parentTs: 'posted' }, expect.stringContaining(getLabel('manager.slack.inquiryStatus.director', 'en')), []);
     await port.receive(thread, 'Old reply');
     await port.receiveAction(thread, `${SLACK_INQUIRY_ACTION}_option_0`, 'option_0');
     expect(input.submit).not.toHaveBeenCalled();
@@ -369,7 +369,7 @@ it('updates an existing Slack question through promotion and return and rejects 
     await port.delivery.deliver(id, { kind: 'inquiry', target, question }, version);
     expect(client.postMessage).toHaveBeenCalledOnce();
     expect(client.updateMessage).toHaveBeenLastCalledWith({ channelId: 'C0DIR', parentTs: 'posted' }, expect.stringContaining('Which format?'),
-      expect.arrayContaining([expect.objectContaining({ type: 'actions' })]));
+      expect.arrayContaining([expect.objectContaining({ type: 'section', accessory: expect.objectContaining({ type: 'button' }) })]));
     await port.receiveAction(thread, `${SLACK_INQUIRY_ACTION}_option_0`, 'option_0');
     expect(input.submit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ command: {
       kind: 'answer_question', target, questionId: question.id, answer: { text: 'CSV' }, source: 'slack',
@@ -397,17 +397,35 @@ it('delivers a human inquiry to director Slack and saves a thread reply as an an
   } finally { await port.close(); }
 });
 
+it('posts a long Director reply once as full text after escaping mentions', async () => {
+  const { port, input, client } = fixture();
+  try {
+    await port.receive(endpoint, 'status');
+    client.postThreadMessage.mockClear();
+    const mention = '<!channel>';
+    const body = 'あ'.repeat(12_000 - mention.length) + mention;
+    const delivery = input.open.mock.calls[0]![1];
+    await delivery.deliver(id, { ...result(), result: { kind: 'reply', message: body } }, version);
+
+    const heading = getLabel('director.slackStatuses.result', 'en');
+    const text = heading + '\n\n' + body.replace(mention, '&lt;!channel>');
+    expect(client.postThreadMessage).toHaveBeenCalledExactlyOnceWith(
+      { channelId: endpoint.channelId, parentTs: endpoint.parentTs }, text, undefined);
+    expect(input.detach).toHaveBeenCalledExactlyOnceWith('attachment');
+  } finally { await port.close(); }
+});
+
 it('acknowledges queued speech and later delivers its result to the same thread', async () => {
   const { port, input, client } = fixture();
   input.submit.mockResolvedValueOnce({ kind: 'accepted', operationId: 'operation', queuedMessageCount: 2 });
   await port.receive(endpoint, 'status');
   expect(client.postThreadMessage).toHaveBeenCalledExactlyOnceWith({ channelId: endpoint.channelId, parentTs: endpoint.parentTs },
-    expect.any(String));
+    expect.stringContaining('operation'), expect.arrayContaining([expect.objectContaining({ type: 'header' })]));
   expect(input.detach).not.toHaveBeenCalled();
   const delivery = input.open.mock.calls[0]![1];
   await delivery.deliver(id, result(), version);
   expect(client.postThreadMessage).toHaveBeenCalledTimes(2);
-  expect(client.postThreadMessage).toHaveBeenLastCalledWith({ channelId: endpoint.channelId, parentTs: endpoint.parentTs }, 'Director reply');
+  expect(client.postThreadMessage).toHaveBeenLastCalledWith({ channelId: endpoint.channelId, parentTs: endpoint.parentTs }, expect.stringContaining('Director reply'), expect.arrayContaining([{ type: 'markdown', text: 'Director reply' }]));
   expect(input.detach).toHaveBeenCalledExactlyOnceWith('attachment');
   await port.close();
 });
@@ -419,7 +437,7 @@ it.each(['ja', 'en'] as const)('returns queue capacity rejection only to the ori
   await port.receive(endpoint, 'capacity request');
   expect(input.submit).toHaveBeenCalledOnce();
   expect(client.postThreadMessage).toHaveBeenCalledExactlyOnceWith(
-    { channelId: endpoint.channelId, parentTs: endpoint.parentTs }, message);
+    { channelId: endpoint.channelId, parentTs: endpoint.parentTs }, expect.stringContaining(message), expect.any(Array));
   expect(client.postMessage).not.toHaveBeenCalled();
   expect(input.detach).toHaveBeenCalledExactlyOnceWith('attachment');
   await port.close();
@@ -451,7 +469,7 @@ it('delivers an immediate result once to its own thread and detaches after faile
   await port.receive(endpoint, 'status');
   await delivering;
   await delivery.deliver(id, result(), version);
-  expect(client.postThreadMessage).toHaveBeenLastCalledWith({ channelId: 'C0DIR', parentTs: endpoint.parentTs }, 'Director reply');
+  expect(client.postThreadMessage).toHaveBeenLastCalledWith({ channelId: 'C0DIR', parentTs: endpoint.parentTs }, expect.stringContaining('Director reply'), expect.arrayContaining([{ type: 'markdown', text: 'Director reply' }]));
   expect(input.detach).toHaveBeenCalledExactlyOnceWith('attachment');
   await port.close();
   expect(input.detach).toHaveBeenCalledOnce();
@@ -533,7 +551,7 @@ it.each(['delivered', 'unavailable'] as const)('posts one notification batch and
   expect(client.postMessage).not.toHaveBeenCalled();
   port.stopAccepting();
   const sending = port.notifications.deliver([{ id: 'one', message: 'Completed A' }, { id: 'two', message: 'Decide B' }]);
-  expect(client.postMessage).toHaveBeenCalledExactlyOnceWith('C0DIR', expect.stringContaining('Completed A\n\nDecide B'), []);
+  expect(client.postMessage).toHaveBeenCalledExactlyOnceWith('C0DIR', expect.stringContaining('Completed A\n\nDecide B'), expect.arrayContaining([{ type: 'markdown', text: 'Completed A' }, { type: 'markdown', text: 'Decide B' }]));
   let closed = false;
   const closing = port.close().then(() => { closed = true; });
   await Promise.resolve();
@@ -542,4 +560,50 @@ it.each(['delivered', 'unavailable'] as const)('posts one notification batch and
   await Promise.all([sending, closing]);
   await port.notifications.deliver([{ id: 'late', message: 'ignored' }]);
   expect(client.postMessage).toHaveBeenCalledOnce();
+});
+
+
+it.each(['delivered', 'unavailable'] as const)('returns the actual Slack result for a preparation notice (%s)', async (kind) => {
+  const { port, client } = fixture();
+  const result = kind === 'delivered' ? { kind, parentTs: 'posted' } : { kind, reason: 'unavailable' };
+  client.postMessage.mockResolvedValueOnce(result);
+  try {
+    await expect(port.deliverPreparedNotice('Preparation completed · PR #313')).resolves.toMatchObject({ kind });
+    expect(client.postMessage).toHaveBeenCalledExactlyOnceWith('C0DIR', expect.stringContaining('PR #313'), expect.arrayContaining([
+      { type: 'markdown', text: '**Preparation completed · PR #313**' },
+    ]));
+  } finally { await port.close(); }
+});
+
+it('bounds each notification payload after escaping mentions and keeps a TUI link for details', async () => {
+  const { port, client } = fixture();
+  const long = '<@🚦'.repeat(7_000);
+  try {
+    await port.notifications.deliver([{ id: 'long', message: long }, { id: 'other', message: 'Other notice' }]);
+    expect(client.postMessage).toHaveBeenCalledTimes(2);
+    for (const [, text, blocks] of client.postMessage.mock.calls) {
+      const markdown = blocks.flatMap((block) => block.type === 'markdown' ? [block.text] : []).join('');
+      expect(markdown.length).toBeLessThanOrEqual(12_000);
+      expect(markdown).not.toMatch(/[\uD800-\uDFFF]/u);
+      expect(text).not.toContain('<@');
+    }
+    const [, text] = client.postMessage.mock.calls[0]!;
+    expect(text).toContain('In the Director TUI, ask for notification long');
+  } finally { await port.close(); }
+});
+
+it('keeps discussion in the bound question thread without saving an answer', async () => {
+  const { port, input, client, read } = fixture();
+  const target = { goalId: '550e8400-e29b-41d4-a716-446655440000', repositoryDirectory: '/assigned' };
+  const question = createInquiry({ kind: 'operation_request', body: 'Check the output.' });
+  read.items = (async function* () { yield { kind: 'inquiry' as const, inquiry: { target, question, objective: 'Prepare report' } }; })();
+  try {
+    await port.delivery.deliver(id, { kind: 'inquiry', target, question }, version);
+    await port.receive({ ...endpoint, parentTs: 'posted' }, '相談: What can go wrong?');
+    const [submission] = input.submit.mock.calls[0]!;
+    expect(submission.command).toMatchObject({ kind: 'message', text: expect.stringContaining(question.id) });
+    expect(submission.command).toMatchObject({ text: expect.stringContaining(target.repositoryDirectory) });
+    expect(submission.command).toMatchObject({ text: expect.stringContaining('What can go wrong?') });
+    expect(client.postThreadMessage.mock.calls[0]?.[0].parentTs).toBe('posted');
+  } finally { await port.close(); }
 });

@@ -8,12 +8,12 @@ import { conversationId } from '../../infra/conversations/identity.js';
 import type { ConversationAssignment } from '../../infra/conversations/schema.js';
 import type { SlackClient, SlackThread } from '../../infra/slack/client.js';
 import { getLabel } from '../../shared/i18n/index.js';
-import { escapeSlackMentions } from '../../shared/utils/slackText.js';
+import { containsSlackPrBodyCommand, escapeSlackMentions, SLACK_MARKDOWN_LIMIT } from '../../shared/utils/slackText.js';
 import { conversationErrorResult } from './conversationErrors.js';
 import type { ConversationDelivery, ConversationInput, ConversationPort, ConversationCommand, QuestionTarget } from './conversationPort.js';
 import { SlackInquiryBindings, slackInquiryKey } from '../../infra/slack/inquiryBindings.js';
-import type { PendingQuestion } from './inquiryAnswer.js';
-import { buildSlackInquiry, SLACK_INQUIRY_ACTION } from './slackInquiryBlocks.js';
+import { questionDiscussionMessage, type PendingQuestion } from './inquiryAnswer.js';
+import { buildSlackInquiry, parseSlackInquiryReply, SLACK_INQUIRY_ACTION } from './slackInquiryBlocks.js';
 import { createSlackInquiryDelivery } from './slackInquiryDelivery.js';
 import { formatGoalName } from './goalDisplay.js';
 import { buildSlackGoalProposal, parseSlackGoalProposal, SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS } from './slackGoalProposal.js';
@@ -23,7 +23,6 @@ export { SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS } from './slackGoalProposal.js';
 
 export interface SlackEndpoint extends SlackThread { teamId: string; userId: string }
 
-const MARKDOWN_MESSAGE_LIMIT = 12_000;
 
 export function createSlackConversationPort(options: {
   repositoryDirectory: string; configDirectory: string; resolveAssignment(): Promise<ManagerAssignment>; channelId: string; input: ConversationInput; client: SlackClient; language: 'ja' | 'en';
@@ -31,9 +30,9 @@ export function createSlackConversationPort(options: {
   const targets = new Map<string, { endpoint: SlackEndpoint; attachmentId: string; conversationId: string; makeGoal: boolean }>();
   const attachments = new Set<string>();
   const bindings = new SlackInquiryBindings(options.configDirectory, options.repositoryDirectory);
-  const inquiryDelivery = createSlackInquiryDelivery({ ...options, bindings });
+  const inquiryDelivery = createSlackInquiryDelivery({ ...options, bindings, source: 'Manager' });
   const messageFor = (current: { pending: PendingQuestion }) => {
-    return buildSlackInquiry(current.pending, options.language, randomUUID());
+    return buildSlackInquiry(current.pending, options.language, randomUUID(), 'Manager');
   };
   let accepting = true;
   const detach = (id: string): void => { attachments.delete(id); options.input.detach(id); };
@@ -74,7 +73,7 @@ export function createSlackConversationPort(options: {
           if (question.status !== 'pending' || question.recipient !== 'human' || !await matchesInquiryRepository(target, question, assignment)) return undefined;
           const pending: PendingQuestion = target.goalId === null ? { ...target, question }
             : { ...target, question, objective: item.inquiry.objective ?? question.body };
-          return { pending };
+          return { pending, conversationId: resolved.conversationId };
         }
       }
       return undefined;
@@ -127,14 +126,15 @@ export function createSlackConversationPort(options: {
               { name: formatGoalName(goal.objective), id: goal.id, branch: goal.branch }));
           }
           if (output.result.kind !== 'reply' && output.result.kind !== 'notice' && output.result.kind !== 'error') return { kind: 'delivered' };
-          const text = output.result.kind === 'error' ? escapeSlackMentions(output.result.message) : output.result.message;
-          const blocks: MarkdownBlock[] | undefined = text.length <= MARKDOWN_MESSAGE_LIMIT ? [{ type: 'markdown', text }] : undefined;
+          const text = escapeSlackMentions(containsSlackPrBodyCommand(output.result.message)
+            ? getLabel('manager.slack.failureDetailOmitted', options.language) : output.result.message);
+          const blocks: MarkdownBlock[] | undefined = text.length <= SLACK_MARKDOWN_LIMIT ? [{ type: 'markdown', text }] : undefined;
           return await options.client.postThreadMessage(target.endpoint, text, blocks);
         } finally { detach(target.attachmentId); }
       },
     },
   };
-  const submitCommand = async (endpoint: SlackEndpoint, command: ConversationCommand, makeGoal = false, expectedConversationId?: string, requestId: string = randomUUID()): Promise<void> => {
+  const submitCommand = async (endpoint: SlackEndpoint, command: ConversationCommand, makeGoal = false, expectedConversationId?: string, requestId: string = randomUUID(), discussionTarget?: QuestionTarget): Promise<void> => {
     if (!accepting || endpoint.channelId !== options.channelId) return;
     let attachmentId: string | undefined;
     let ownedOperationId: string | undefined;
@@ -150,9 +150,9 @@ export function createSlackConversationPort(options: {
       return port.delivery.deliver(...args);
     } };
     try {
-      const resolved = command.kind === 'answer_question'
-        ? await resolveInquiryEndpoint(endpoint, command.target) : await port.resolve(endpoint);
-      if (command.kind === 'answer_question' && !ownsInquiry(command.target, resolved.assignment)) return;
+      const inquiryTarget = command.kind === 'answer_question' ? command.target : discussionTarget;
+      const resolved = inquiryTarget === undefined ? await port.resolve(endpoint) : await resolveInquiryEndpoint(endpoint, inquiryTarget);
+      if (inquiryTarget !== undefined && !ownsInquiry(inquiryTarget, resolved.assignment)) return;
       if (expectedConversationId !== undefined && resolved.conversationId !== expectedConversationId) return;
       if (command.kind === 'answer_question') {
         const key = JSON.stringify([endpoint.teamId, endpoint.channelId]);
@@ -198,9 +198,16 @@ export function createSlackConversationPort(options: {
         return;
       }
       const current = await loadInquiry(endpoint, binding.target, binding.questionId);
-      if (current === undefined || current.pending.question.kind !== 'question') return;
-      await submitCommand(endpoint, { kind: 'answer_question', target: binding.target, questionId: binding.questionId,
-        answer: { text }, source: 'slack' }, false, undefined, requestId);
+      if (current === undefined || current.pending.question.kind === 'approval') return;
+      const reply = parseSlackInquiryReply(text);
+      if (reply.kind === 'discussion') {
+        if (reply.text === '') return;
+        await submitCommand(endpoint, { kind: 'message', text: questionDiscussionMessage(current.pending, reply.text, options.language) },
+          false, current.conversationId, requestId, binding.target);
+      } else if (current.pending.question.kind === 'question') {
+        await submitCommand(endpoint, { kind: 'answer_question', target: binding.target, questionId: binding.questionId,
+          answer: { text: reply.text }, source: 'slack' }, false, current.conversationId, requestId);
+      }
     },
     async receiveAction(endpoint: SlackEndpoint, actionId: string, value: string, requestId?: string): Promise<void> {
       if (!accepting) return;
