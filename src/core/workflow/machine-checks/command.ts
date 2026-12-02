@@ -47,6 +47,13 @@ function parseCommand(command: string): ParsedCommand {
       else token += character;
       continue;
     }
+    if (character === '\\' && command[index + 1] === '\\' && command[index + 2] !== '\\'
+      && process.platform === 'win32' && tokens.length === 0 && token.length === 0) {
+      token += '\\\\';
+      tokenStarted = true;
+      index++;
+      continue;
+    }
     if (quote === '"') {
       if (character === '"') {
         quote = undefined;

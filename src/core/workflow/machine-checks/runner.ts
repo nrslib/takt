@@ -12,6 +12,7 @@ import { evaluateMachineCheckApplicability, type MachineCheckApplicabilityResult
 import { runCommandMachineCheck, type MachineCheckExecutionResult } from './command.js';
 import {
   MachineCheckAttemptReservationConflictError,
+  appendEvidenceSaveFailureReason,
   reserveMachineCheckAttempt,
   sanitizeMachineCheckEvidence,
   writeMachineCheckEvidence,
@@ -250,7 +251,7 @@ export async function runMachineChecks(options: RunMachineChecksOptions): Promis
         exhausted: false,
         continuedAfterExhaustion: false,
         completedAt: new Date().toISOString(),
-        reason: `Could not save machine check evidence: ${error instanceof Error ? error.message : String(error)}`,
+        reason: appendEvidenceSaveFailureReason(evidence.reason, error),
       });
     }
     options.evidenceHistory.push(evidence);

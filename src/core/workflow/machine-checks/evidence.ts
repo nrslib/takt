@@ -283,6 +283,11 @@ function saveFailureReason(error: unknown): string {
   return `Could not save machine check evidence: ${error instanceof Error ? error.message : String(error)}`;
 }
 
+export function appendEvidenceSaveFailureReason(reason: string | undefined, error: unknown): string {
+  const saveReason = saveFailureReason(error);
+  return reason === undefined ? saveReason : `${reason}\n${saveReason}`;
+}
+
 export function writeMachineCheckEvidence(input: EvidenceWriteInput): MachineCheckEvidence {
   const paths = resolveAttemptPaths({
     runRoot: input.runRoot,
@@ -317,7 +322,7 @@ export function writeMachineCheckEvidence(input: EvidenceWriteInput): MachineChe
       exhausted: false,
       continuedAfterExhaustion: false,
       completedAt: new Date().toISOString(),
-      reason: saveFailureReason(error),
+      reason: appendEvidenceSaveFailureReason(evidence.reason, error),
     });
     try {
       const resultEvidence = { ...evidence, resultPath: references.resultPath };
@@ -328,7 +333,7 @@ export function writeMachineCheckEvidence(input: EvidenceWriteInput): MachineChe
       evidence = {
         ...evidence,
         resultPath: undefined,
-        reason: `${evidence.reason}\n${saveFailureReason(resultError)}`,
+        reason: appendEvidenceSaveFailureReason(evidence.reason, resultError),
       };
     }
     try {
@@ -339,7 +344,7 @@ export function writeMachineCheckEvidence(input: EvidenceWriteInput): MachineChe
       evidence = {
         ...evidence,
         summaryPath: undefined,
-        reason: `${evidence.reason}\n${saveFailureReason(summaryError)}`,
+        reason: appendEvidenceSaveFailureReason(evidence.reason, summaryError),
       };
     }
   }

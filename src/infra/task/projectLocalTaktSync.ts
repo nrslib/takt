@@ -220,8 +220,16 @@ function protectSyncedTaktResources(worktreePath: string): void {
   if (getPathKind(path.join(worktreePath, '.git')) === 'missing') {
     return;
   }
-  const resourcePaths: string[] = SYNCED_TAKT_RESOURCES.map((resource) => `.takt/${resource}`);
   const gitOptions = { cwd: worktreePath, encoding: 'utf-8' as const, stdio: 'pipe' as const };
+  const indexedTakt = execFileSync('git', ['ls-files', '--stage', '-z', '--', '.takt'], gitOptions);
+  if (/(?:^|\0)120000 [0-9a-f]+ 0\t\.takt\0/.test(indexedTakt)) {
+    // Adding any file under the overlay would replace the indexed .takt link.
+    replaceSyncedResourceIgnorePatterns(path.join(worktreePath, '.takt', '.gitignore'), ['/*']);
+    execFileSync('git', ['update-index', '--skip-worktree', '--', '.takt'], gitOptions);
+    return;
+  }
+
+  const resourcePaths: string[] = SYNCED_TAKT_RESOURCES.map((resource) => `.takt/${resource}`);
   const trackedPaths = execFileSync('git', ['ls-files', '-z', '--', ...resourcePaths], gitOptions);
   if (trackedPaths.length > 0) {
     execFileSync('git', ['update-index', '--no-skip-worktree', '-z', '--stdin'], {

@@ -9,6 +9,11 @@ vi.mock('node:fs', async (importOriginal) => ({
   statSync: vi.fn(() => ({ isFile: () => true })),
 }));
 
+vi.mock('../shared/utils/bounded-command-runner.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../shared/utils/bounded-command-runner.js')>()),
+  runBoundedCommand: vi.fn(),
+}));
+
 afterEach(() => {
   vi.restoreAllMocks();
   vi.resetAllMocks();
@@ -19,7 +24,10 @@ describe('Windows machine check executable resolution', () => {
   const cwd = String.raw`C:\work`;
   const env = { PATH: String.raw`C:\tools`, PATHEXT: '.EXE' };
   const canonical = String.raw`E:\canonical\tool.exe`;
+  const uncExecutable = String.raw`\\server\share\tool.exe`;
   let resolveExecutable: typeof resolveMachineCheckExecutable;
+  let runCommandMachineCheck: typeof import('../core/workflow/machine-checks/command.js').runCommandMachineCheck;
+  let runBoundedCommand: typeof import('../shared/utils/bounded-command-runner.js').runBoundedCommand;
 
   beforeAll(async () => {
     vi.resetModules();
@@ -28,6 +36,8 @@ describe('Windows machine check executable resolution', () => {
       return { ...actual.win32, default: actual.win32, win32: actual.win32, posix: actual.posix };
     });
     ({ resolveMachineCheckExecutable: resolveExecutable } = await import('../core/workflow/machine-checks/executable.js'));
+    ({ runCommandMachineCheck } = await import('../core/workflow/machine-checks/command.js'));
+    ({ runBoundedCommand } = await import('../shared/utils/bounded-command-runner.js'));
   });
 
   afterAll(() => vi.doUnmock('node:path'));
@@ -79,6 +89,32 @@ describe('Windows machine check executable resolution', () => {
     mockCanonicalPath(String.raw`C:\tools\tool.exe`);
 
     expect(resolveExecutable('tool', projectRoot, cwd, env)).toBe(canonical);
+  });
+
+  it.each([
+    [uncExecutable, uncExecutable],
+    [`"${uncExecutable}"`, uncExecutable],
+    [`'${uncExecutable}'`, uncExecutable],
+    [String.raw`"C:\Program Files\tool.exe"`, String.raw`C:\Program Files\tool.exe`],
+  ])('passes executable %s and parsed arguments to the command runner', async (token, executable) => {
+    mockCanonicalPath(executable);
+    vi.mocked(statSync, { partial: true }).mockReturnValue({ isFile: () => true, isDirectory: () => true });
+    vi.mocked(runBoundedCommand).mockResolvedValue({
+      exitCode: 0, stdout: '', stderr: '', timedOut: false, aborted: false, outputLimitExceeded: false,
+    });
+    const command = String.raw`${token} "two words" unquoted\ space "a\"b"`;
+
+    const result = await runCommandMachineCheck({
+      executor: { type: 'command', command },
+      repositoryRoot: projectRoot,
+      projectRoot,
+      inputPath: String.raw`C:\project\input.json`,
+    });
+
+    expect(result, result.reason).toMatchObject({ status: 'PASS', exitCode: 0 });
+    expect(runBoundedCommand).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      command: canonical, argv0: executable, args: ['two words', 'unquoted space', 'a"b'],
+    }));
   });
 });
 

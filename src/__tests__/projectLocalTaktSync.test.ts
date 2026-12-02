@@ -474,6 +474,46 @@ describe('syncProjectLocalTaktForRetry', () => {
     expect(readFileSync(copiedDefinition, 'utf-8')).toBe(content);
   });
 
+  it.skipIf(process.platform === 'win32').each([true, false])(
+    'should sync a linked project .takt without staging its replacement (tracked link: %s)',
+    (trackedLink) => {
+      const projectDir = createTempDir('takt-sync-git-project-');
+      const worktreePath = join(createTempDir('takt-sync-git-clone-'), 'clone');
+      const sourceTaktDir = createTempDir('takt-sync-linked-config-');
+      const definition = join('checks', 'custom', 'check.yaml');
+      const content = 'name: custom/check\n';
+      mkdirSync(join(sourceTaktDir, 'checks', 'custom'), { recursive: true });
+      writeFileSync(join(sourceTaktDir, definition), content);
+      git(projectDir, ['init', '--quiet']);
+      writeFileSync(join(projectDir, 'README.md'), 'base\n');
+      writeFileSync(join(projectDir, '.gitignore'), '!.takt/\n');
+      if (trackedLink) symlinkSync(sourceTaktDir, join(projectDir, '.takt'), 'dir');
+      git(projectDir, ['add', '-A']);
+      git(projectDir, ['-c', 'user.name=TAKT Test', '-c', 'user.email=takt@example.com', 'commit', '--quiet', '-m', 'base']);
+      git(projectDir, ['clone', '--quiet', projectDir, worktreePath]);
+      if (!trackedLink) {
+        symlinkSync(sourceTaktDir, join(projectDir, '.takt'), 'dir');
+        symlinkSync(sourceTaktDir, join(worktreePath, '.takt'), 'dir');
+      }
+
+      syncProjectLocalTaktForRetry(projectDir, worktreePath);
+      syncProjectLocalTaktForRetry(projectDir, worktreePath);
+
+      expect(lstatSync(join(projectDir, '.takt')).isSymbolicLink()).toBe(true);
+      expect(lstatSync(join(worktreePath, '.takt')).isDirectory()).toBe(true);
+      expect(readFileSync(join(worktreePath, '.takt', definition), 'utf-8')).toBe(content);
+      const status = git(worktreePath, ['status', '--porcelain', '--untracked-files=all']);
+      writeFileSync(join(worktreePath, 'README.md'), 'task edit\n');
+      writeFileSync(join(worktreePath, '.takt', 'checks', 'custom', 'task.yaml'), 'name: custom/task\n');
+      git(worktreePath, ['add', '-A']);
+      const staged = git(worktreePath, ['diff', '--cached', '--name-status']);
+      expect({ status, staged }).toEqual({
+        status: '',
+        staged: trackedLink ? 'M\tREADME.md\n' : 'A\t.takt/checks/custom/task.yaml\nM\tREADME.md\n',
+      });
+    },
+  );
+
   it.skipIf(process.platform === 'win32').each(['directory', 'definition'] as const)(
     'should reject a symlinked checks %s under a linked project .takt',
     (kind) => {

@@ -18,7 +18,7 @@ import { MachineCheckRegistry } from '../infra/config/loaders/machineCheckDefini
 import { loadWorkflowFromFile } from '../infra/config/loaders/workflowFileLoader.js';
 import { getBuiltinWorkflowsDir } from '../infra/config/paths.js';
 import { LiveInterventionFileStore } from '../infra/workflow/live-intervention-store.js';
-import { ReportInstructionBuilder } from '../core/workflow/instruction/ReportInstructionBuilder.js';
+import { MAX_COMMAND_OUTPUT_BYTES } from '../shared/utils/bounded-command-runner.js';
 import { RunMetaManager } from '../features/tasks/execute/runMeta.js';
 import { buildRunPaths } from '../core/workflow/run/run-paths.js';
 
@@ -375,14 +375,23 @@ async function runAdvisoryCommand(
 
 function createAbortObserver() {
   let notifyStarted!: () => void;
-  const started = new Promise<void>((resolve) => { notifyStarted = resolve; });
+  let rejectStarted!: (error: unknown) => void;
+  const started = new Promise<void>((resolve, reject) => {
+    notifyStarted = resolve;
+    rejectStarted = reject;
+  });
   const onAbort = vi.fn();
   return {
     started,
     onAbort,
     waitForAbort(signal: AbortSignal | undefined): Promise<never> {
-      if (signal === undefined) throw new Error('Expected an abort signal for the running sibling');
-      signal.throwIfAborted();
+      try {
+        if (signal === undefined) throw new Error('Expected an abort signal for the running sibling');
+        signal.throwIfAborted();
+      } catch (error) {
+        rejectStarted(error);
+        throw error;
+      }
       return new Promise((_, reject) => {
         signal.addEventListener('abort', () => {
           onAbort();
@@ -395,6 +404,17 @@ function createAbortObserver() {
 }
 
 describe('WorkflowEngine machine checks', () => {
+  it.each(['missing', 'already aborted'] as const)('rejects the abort observer startup when the signal is %s', async (state) => {
+    const observer = createAbortObserver();
+    const signal = state === 'missing' ? undefined : AbortSignal.abort(new Error('cancelled'));
+    const waitFailure = await Promise.resolve().then(() => observer.waitForAbort(signal)).catch((error: unknown) => error);
+
+    expect(waitFailure).toBeInstanceOf(Error);
+    const pending = Symbol('startup still pending');
+    const startFailure = await Promise.race([observer.started, Promise.resolve(pending)]).catch((error: unknown) => error);
+    expect(startFailure).toBe(waitFailure);
+  });
+
   it('passes a machine check and reaches Phase 2 with caller-provided partial shared runtime', async () => {
     const check = makeCheck(writeScript(1), 'required', 1);
     engine = new WorkflowEngine(makeConfig(check), cwd, 'Edit with a shared runtime', {
@@ -1387,23 +1407,33 @@ process.exit(count % 2 === 1 ? 7 : 0);
   });
 
   it('passes an advisory summary-save ERROR through shared history to Phase 2', async () => {
-    createEngine(makeCheck(writeScript(1), 'advisory'));
+    const command = writeScript(1);
+    writeFileSync(scriptFilePath(), `
+import { writeFileSync } from 'node:fs';
+writeFileSync('.takt/check-count', '1');
+console.log('x'.repeat(${MAX_COMMAND_OUTPUT_BYTES}));
+`);
+    createEngine(makeCheck(command, 'advisory'));
     mkdirSync(join(cwd, '.takt', 'runs', 'machine-checks', 'machine-checks', 'summary.json'), { recursive: true });
     mockRuleEvaluation.mockReturnValueOnce({ index: 0, method: 'auto_select' });
 
     const state = await engine!.run();
 
     expect(state.status, lastAbortReason).toBe('completed');
+    expect(readFileSync(join(cwd, '.takt', 'check-count'), 'utf8')).toBe('1');
     const evidence = vi.mocked(runReportPhase).mock.calls[0]?.[2].machineCheckEvidence;
     expect(evidence).toEqual([
       expect.objectContaining({
-        status: 'ERROR', enforcement: 'advisory',
+        status: 'ERROR', enforcement: 'advisory', exitCode: 0,
         reason: expect.stringContaining('Could not save machine check evidence'),
       }),
     ]);
+    expect(evidence![0]!.reason).toContain('bounded output limit');
     expect(evidence![0]!.summaryPath).toBeUndefined();
     const result = readResult(evidence![0]!.resultPath!);
-    expect(result.status).toBe('ERROR');
+    expect(result).toMatchObject({
+      status: 'ERROR', exit_code: 0, error: { message: expect.stringContaining('bounded output limit') },
+    });
   });
 
   it.each(['missing', 'regular file'])('aborts a required check without retrying when cwd is a %s path', async (kind) => {
@@ -1466,14 +1496,14 @@ process.exit(count % 2 === 1 ? 7 : 0);
   });
 
   it.skipIf(process.platform === 'win32')('allows a symlink whose executable target stays inside ProjectRoot', async () => {
-    writeScript(1);
-    const linkPath = join(cwd, '.takt', 'quality-gates', 'inside-link.mjs');
-    symlinkSync(scriptFilePath(), linkPath);
+    const scriptPath = join(cwd, 'inside.sh');
+    writeFileSync(scriptPath, '#!/bin/sh\nprintf ran > inside-check-marker\n', { mode: 0o700 });
+    symlinkSync(scriptPath, join(cwd, 'inside-link.sh'));
 
-    const evidence = await runAdvisoryCommand('node ./.takt/quality-gates/inside-link.mjs');
+    const evidence = await runAdvisoryCommand('./inside-link.sh');
 
-    expect(evidence.status).toBe('PASS');
-    expect(readFileSync(join(cwd, '.takt', 'check-count'), 'utf8')).toBe('1');
+    expect(evidence).toMatchObject({ status: 'PASS', exitCode: 0 });
+    expect(readFileSync(join(cwd, 'inside-check-marker'), 'utf8')).toBe('ran');
   });
 
   it.each(['missing', 'not-executable'] as const)('records a %s script as ERROR before shell exit classification', async (kind) => {
@@ -2369,17 +2399,8 @@ export function run(input: string, format?: string): void {
     });
     engine.on('workflow:abort', (_state, reason) => { lastAbortReason = String(reason); });
     mockRuleEvaluation.mockReturnValue({ index: 0, method: 'auto_select' });
-    let reportPrompt = '';
-    vi.mocked(runReportPhase).mockImplementation(async (step, _iteration, context) => {
-      reportPrompt = new ReportInstructionBuilder(step, {
-        cwd,
-        reportDir: join(cwd, 'reports'),
-        stepIteration: 1,
-        machineCheckEntrySequence: context.machineCheckEntrySequence,
-        machineCheckEvidence: context.machineCheckEvidence,
-        language: 'en',
-      }).build();
-    });
+    const actual = await vi.importActual<typeof import('../core/workflow/phase-runner.js')>('../core/workflow/phase-runner.js');
+    vi.mocked(runReportPhase).mockImplementation(actual.runReportPhase);
 
     const state = await engine.run();
 
@@ -2394,32 +2415,22 @@ export function run(input: string, format?: string): void {
       attempts: [],
     });
 
-    const reportCall = vi.mocked(runReportPhase).mock.calls[0];
-    expect(reportCall).toBeDefined();
-    const [reportStep, , reportContext] = reportCall!;
-    const directiveCheckIds = reportStep.policyContents?.flatMap((content) => content.machineCheckIds ?? []) ?? [];
-    expect(directiveCheckIds).toEqual(['project/existing-script', 'project/not-run']);
-    const resultJson = reportPrompt.match(
-      /## Machine check results[\s\S]*?(\{\n  "current_step":[\s\S]*?\n\})\n\n## Output/,
-    )?.[1];
-    expect(resultJson).toBeDefined();
-    const view = JSON.parse(resultJson!) as {
-      current_entry_sequence: number;
-      current_results: Array<{
-        check_id: string;
-        status: string;
-        attempts: unknown[];
-        latest_result?: unknown;
-      }>;
-      previous_results: unknown[];
-    };
-    expect(view.current_entry_sequence).toBe(reportContext.machineCheckEntrySequence);
+    const phase2Calls = vi.mocked(runAgent).mock.calls.filter(([, , options]) => options?.executionPhase === 2);
+    expect(phase2Calls).toHaveLength(1);
+    const view = instructionReviewView(phase2Calls[0]![1]);
+    const { attempts: [savedAttempt] } = readSummary();
+    expect(savedAttempt).toMatchObject({ check_id: 'project/existing-script', status: 'PASS' });
+    expect(view.current_entry_sequence).toBe(savedAttempt!.entry_sequence);
+    const currentAttempt = expect.objectContaining({
+      uses: 'project/existing-script', status: 'PASS', entrySequence: savedAttempt!.entry_sequence,
+      attempt: 1, resultPath: savedAttempt!.result,
+    });
     expect(view.current_results).toEqual([
       expect.objectContaining({
         check_id: 'project/existing-script',
         status: 'PASS',
-        attempts: [expect.any(Object)],
-        latest_result: expect.any(Object),
+        attempts: [currentAttempt],
+        latest_result: currentAttempt,
       }),
       {
         check_id: 'project/not-run',
