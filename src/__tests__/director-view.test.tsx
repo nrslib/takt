@@ -77,13 +77,13 @@ it.each([
   {
     lang: 'ja',
     normal: ['↑↓ 選択', '↵ 決定', 'Esc 取消', '^R 問合', 'Ctrl+G ゴール', 'Ctrl+L Manager', 'Ctrl+O 履歴', '^C 終了'],
-    compact: ['↑↓', '↵決定', 'Esc取消', '^R問合', '^Gゴール', '^L Mgr', '^O履歴', '^C終了'],
+    compact: ['↑↓', '↵決定', 'Esc ×', '^R?', '^Gゴール', '^L Mgr', '^O履歴', '^C終了'],
     waiting: ['^R 質問回答', '^G ゴール', '^L Manager', '^O 履歴', '^C 終了'],
   },
   {
     lang: 'en',
     normal: ['↑↓ Pick', '↵ OK', 'Esc Drop', '^R Q&A', 'Ctrl+G Goals', 'Ctrl+L Manager', 'Ctrl+O Tool log', '^C Exit'],
-    compact: ['↑↓', '↵ OK', 'Esc Drop', '^R Q&A', '^G Goals', '^L Mgr', '^O Hist', '^C Exit'],
+    compact: ['↑↓', '↵ OK', 'Esc×', '^R?', '^G Goals', '^L Mgr', '^O Hist', '^C Exit'],
     waiting: ['^R Q&A', '^G Goals', '^L Manager', '^O Tool log', '^C Exit'],
   },
 ] as const)('shows proposal actions and shortcut purposes as the terminal narrows ($lang)', async ({ lang, normal, compact, waiting }) => {
@@ -94,19 +94,24 @@ it.each([
     Object.defineProperty(app.stdout, 'columns', { configurable: true, value: columns });
     app.stdout.emit('resize');
   };
-  const navigation = ['Ctrl+R', 'Ctrl+G', 'Ctrl+L', 'Ctrl+O', 'Ctrl+C'];
-  const footerKeys = () => stripAnsi(app.lastFrame()!).split('\n').at(-1)!.split('·');
+  const footerKeys = (columns: number) => {
+    const lines = stripAnsi(app.lastFrame()!).split('\n');
+    expect(measureWidth(lines.at(-2)!)).toBe(columns);
+    return lines.at(-1)!.split('·');
+  };
   resize(80);
-  await vi.waitFor(() => expect(footerKeys()).toEqual(normal));
+  await vi.waitFor(() => expect(footerKeys(80)).toEqual(normal));
   resize(55);
-  await vi.waitFor(() => expect(footerKeys()).toEqual(compact));
+  await vi.waitFor(() => expect(footerKeys(55)).toEqual(compact));
   resize(48);
-  await vi.waitFor(() => expect(footerKeys()).toEqual(['↑↓', 'Enter', 'Esc', ...navigation]));
+  await vi.waitFor(() => expect(footerKeys(48)).toEqual(compact));
+  resize(36);
+  await vi.waitFor(() => expect(footerKeys(36)).toEqual(['↑↓', '↵', 'Esc', '^R', '^G', '^L', '^O', '^C']));
   resize(55);
   client.change({ state: { ...state, running: { operationId: randomUUID(), kind: 'turn' } } });
-  await vi.waitFor(() => expect(footerKeys()).toEqual(waiting));
+  await vi.waitFor(() => expect(footerKeys(55)).toEqual(waiting));
   client.change({ state });
-  await vi.waitFor(() => expect(footerKeys()).toEqual(compact));
+  await vi.waitFor(() => expect(footerKeys(55)).toEqual(compact));
   app.stdin.write('\x1b[27u');
   await vi.waitFor(() => expect(client.commands()).toEqual([{ kind: 'dismiss_summary', revision: state.revision, conversationId: state.conversationId }]));
 });
