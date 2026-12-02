@@ -136,6 +136,16 @@ describe('watch の共有 worker pool と tasks.yaml', () => {
     return added;
   }
 
+  function isLockOpenTarget(path: unknown, lockPath: string): boolean {
+    if (typeof path !== 'string') return false;
+    if (path === lockPath) return true;
+    const prefix = `${lockPath}.`;
+    if (!path.startsWith(prefix) || !path.endsWith('.tmp')) return false;
+    const [pid, uuid, ...rest] = path.slice(prefix.length, -'.tmp'.length).split('.');
+    return rest.length === 0 && /^\d+$/.test(pid ?? '')
+      && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(uuid ?? '');
+  }
+
   async function injectClaimFailure(stage: 'create' | 'metadata' | 'persistence', failures: number) {
     const nativeFs = await vi.importActual<typeof import('node:fs')>('node:fs');
     const failure = Object.assign(new Error('disk full'), { code: 'ENOSPC' });
@@ -158,7 +168,7 @@ describe('watch の共有 worker pool と tasks.yaml', () => {
       }
     };
     vi.mocked(fs.openSync).mockImplementation((path, flags, mode) => {
-      const claimLock = claiming && path === `${runner.getTasksFilePath()}.lock` && flags === 'wx';
+      const claimLock = claiming && isLockOpenTarget(path, `${runner.getTasksFilePath()}.lock`) && flags === 'wx';
       if (claimLock && stage === 'create') fail();
       const descriptor = nativeFs.openSync(path, flags, mode);
       if (claimLock) lockDescriptor = descriptor;
