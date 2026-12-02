@@ -61,6 +61,7 @@ GitHub Actions の CI（`ci.yml`）が実行する E2E は `test:e2e:mock` の�
 - Machine checks（`e2e/specs/machine-checks.e2e.ts`）
   - 目的: ProjectRoot 内の既存 `scripts/takt/check.sh` を custom machine check として実行し、構造化証跡を使う実 workflow の状態遷移を確認。
   - LLM: 呼び出さない（mock provider と隔離した scenario を使用）。
+  - TypeScript の読み込み回数は実 CLI プロセスの Node.js module hook で計測する。machine checks 未設定の workflow のプレビューと通常実行、標準 workflow の読み込み（`takt workflow inspect default`）、適用外の builtin check は0回。通常実行では TypeScript ファイルの変更と run の完了も確認する。TypeScript の変更を builtin check が検査し、対象の構文を検出する場合は1回。
   - 内容: 再試行 mock が FAIL の `result.json` を読み、再試行プロンプトに stdout / stderr のパスが渡ることを確認したうえで、修正後の再検査 PASS、advisory FAIL の非再試行、`max_attempts` 到達後の abort / continue、存在しない `cwd` による required ERROR の即時 abort、script を実行しない NOT_APPLICABLE を確認する。修正後の Phase 2 mock は、`file_condition.parent_directory` で最終試行の `stdout.log` を指定し、内容を読めた場合にレポートを返す。Phase 2 のプロンプトはフェーズの明示とレポート契約の文言で特定し、対応する `result.json` への参照を確認する。各ケースで `.takt/runs/<run>/machine-checks/summary.json` と attempt 成果物を読み、ERROR と exhausted abort では `meta.json` の `machine_check` kind・check ID・attempt・result/log/summary 参照も検証する。
   - 対象だけの実行: 先に `npm run build` を実行し、`npm run test:e2e:mock:serial -- e2e/specs/machine-checks.e2e.ts` を使用する。
 - Add task and run（`e2e/specs/add-and-run.e2e.ts`）

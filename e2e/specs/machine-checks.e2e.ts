@@ -1,5 +1,6 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createIsolatedEnv, type IsolatedEnv } from '../helpers/isolated-env.js';
 import { createLocalRepo, type LocalRepo } from '../helpers/test-repo.js';
@@ -131,7 +132,7 @@ steps:
   return workflowPath;
 }
 
-function runWorkflow(workflowPath: string, scenario: ScenarioEntry[]) {
+function runWorkflow(workflowPath: string, scenario: ScenarioEntry[], extraEnv?: NodeJS.ProcessEnv) {
   const scenarioPath = join(isolatedEnv.taktDir, 'machine-check-scenario.json');
   const promptLogPath = join(isolatedEnv.taktDir, 'machine-check-prompts.jsonl');
   writeFileSync(scenarioPath, JSON.stringify(scenario));
@@ -140,12 +141,34 @@ function runWorkflow(workflowPath: string, scenario: ScenarioEntry[]) {
     cwd: repo.path,
     env: {
       ...isolatedEnv.env,
+      ...extraEnv,
       TAKT_MOCK_SCENARIO: scenarioPath,
       TAKT_MOCK_PROMPT_LOG: promptLogPath,
     },
     timeout: 240_000,
   });
   return { result, promptLogPath };
+}
+
+function installCompilerLoadProbe() {
+  const probePath = join(isolatedEnv.taktDir, 'compiler-probe.mjs');
+  const probeLogPath = join(isolatedEnv.taktDir, 'compiler-probe.json');
+  writeFileSync(probePath, `
+import { writeFileSync } from 'node:fs';
+import { registerHooks } from 'node:module';
+let compilerLoads = 0;
+registerHooks({
+  load(url, context, nextLoad) {
+    if (url.endsWith('/typescript/lib/typescript.js')) compilerLoads++;
+    return nextLoad(url, context);
+  },
+});
+process.on('exit', () => writeFileSync(${JSON.stringify(probeLogPath)}, JSON.stringify(compilerLoads)));
+`);
+  return {
+    env: { NODE_OPTIONS: `--import=${pathToFileURL(probePath).href}` },
+    readLoadCount: (): number => JSON.parse(readFileSync(probeLogPath, 'utf8')) as number,
+  };
 }
 
 function runDirectory(): string {
@@ -213,8 +236,94 @@ function readPhase2Prompt(path: string): string {
   return prompts[0]!.prompt;
 }
 
+function writePlainWorkflow(): string {
+  const workflowPath = join(repo.path, 'plain.yaml');
+  writeFileSync(workflowPath, `
+name: plain
+steps:
+  - name: implement
+    edit: true
+    instruction: Implement the change.
+    rules: [{condition: when(true), next: COMPLETE}]
+`);
+  return workflowPath;
+}
+
 // E2E更新時は docs/testing/e2e.md も更新すること
 describe('E2E: machine checks (mock)', () => {
+  it('previews an ordinary workflow without loading the TypeScript compiler', () => {
+    const workflowPath = writePlainWorkflow();
+    const probe = installCompilerLoadProbe();
+
+    const result = runTakt({
+      args: ['prompt', workflowPath],
+      cwd: repo.path,
+      env: { ...isolatedEnv.env, ...probe.env },
+      injectProvider: false,
+    });
+
+    expect(result.exitCode, formatTaktRunResult(result)).toBe(0);
+    expect(result.stdout).toContain('Implement the change.');
+    expect(probe.readLoadCount()).toBe(0);
+  });
+
+  it('completes an ordinary workflow without loading the TypeScript compiler', () => {
+    const probe = installCompilerLoadProbe();
+    const source = 'export const value = 1;\n';
+    const { result } = runWorkflow(writePlainWorkflow(), [{
+      content: 'Implemented the change.',
+      file_writes: [{ path: 'changed.ts', content: source }],
+    }], probe.env);
+
+    expect(result.exitCode, formatTaktRunResult(result)).toBe(0);
+    expect(readFileSync(join(repo.path, 'changed.ts'), 'utf8')).toBe(source);
+    const metadata = JSON.parse(readFileSync(join(runDirectory(), 'meta.json'), 'utf8')) as RunMetadata;
+    expect(metadata.status).toBe('completed');
+    expect(probe.readLoadCount()).toBe(0);
+  });
+
+  it('loads the standard workflow without loading the TypeScript compiler', () => {
+    const probe = installCompilerLoadProbe();
+    const result = runTakt({
+      args: ['workflow', 'inspect', 'default'],
+      cwd: repo.path,
+      env: { ...isolatedEnv.env, ...probe.env },
+      injectProvider: false,
+    });
+
+    expect(result.exitCode, formatTaktRunResult(result)).toBe(0);
+    expect(result.stdout).toContain('Workflow inspect: default');
+    expect(probe.readLoadCount()).toBe(0);
+  });
+
+  it.each([
+    { path: 'changed.txt', status: 'NOT_APPLICABLE', loadCount: 0 },
+    { path: 'changed.ts', status: 'FAIL', loadCount: 1 },
+  ])('loads TypeScript $loadCount time(s) for a builtin check with $status', ({ path, status, loadCount }) => {
+    const workflowPath = join(repo.path, 'builtin-check.yaml');
+    writeFileSync(workflowPath, `
+name: builtin-check
+steps:
+  - name: edit
+    edit: true
+    instruction: Edit the source.
+    machine_checks:
+      - uses: ai-antipattern/redundant-optional-call
+    rules: [{condition: when(true), next: COMPLETE}]
+`);
+    const probe = installCompilerLoadProbe();
+    const { result } = runWorkflow(workflowPath, [{
+      content: 'Edited the source.',
+      file_writes: [{ path, content: 'if (format) run({ format }); else run();\n' }],
+    }], probe.env);
+
+    expect(result.exitCode, formatTaktRunResult(result)).toBe(0);
+    expect(readSummary().attempts).toMatchObject([
+      { check_id: 'ai-antipattern/redundant-optional-call', status },
+    ]);
+    expect(probe.readLoadCount()).toBe(loadCount);
+  });
+
   it('lets Phase 1 read structured failure evidence, fix the existing script condition, and pass reinspection', () => {
     const reportContent = 'PASS after retry; final stdout.log was read.';
     const { result, promptLogPath } = runWorkflow(writeWorkflow(), [

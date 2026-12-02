@@ -58,10 +58,19 @@ export interface MachineCheckFinding {
   readonly line?: number;
 }
 
+export type MachineCheckBranchFingerprint = readonly [number, number, number, number];
+
+export interface MachineCheckBranch {
+  readonly parallel: MachineCheckBranchFingerprint;
+  readonly occurrence: number;
+  readonly branch: MachineCheckBranchFingerprint;
+}
+
 export interface MachineCheckEvidence {
   readonly uses: string;
   readonly stepName: string;
   readonly entrySequence: number;
+  readonly branchAncestry?: readonly MachineCheckBranch[];
   readonly enforcement: MachineCheckEnforcement;
   readonly onExhausted: MachineCheckOnExhausted;
   readonly status: MachineCheckStatus;

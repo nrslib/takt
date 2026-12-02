@@ -1040,6 +1040,12 @@ steps:
 
     function reviewView(instruction: string): {
       current_results: Array<{ check_id: string; status: string; attempts: MachineCheckEvidence[] }>;
+      upstream_results?: Array<{
+        check_id: string;
+        status: string;
+        attempts: MachineCheckEvidence[];
+        latest_result: MachineCheckEvidence;
+      }>;
       previous_results: MachineCheckEvidence[];
     } {
       const section = instruction.split('## Machine check results\n\n')[1]!;
@@ -1083,7 +1089,14 @@ steps:
           expect(view.current_results).toEqual([
             expect.objectContaining({ check_id: checkId, status: 'NOT_RUN', attempts: [] }),
           ]);
-          expect(view.previous_results).toEqual(context === initialContext ? [] : [previous]);
+          if (context === initialContext) {
+            expect(view.upstream_results).toBeUndefined();
+          } else {
+            expect(view.upstream_results).toEqual([{
+              check_id: checkId, status: 'PASS', attempts: [previous], latest_result: previous,
+            }]);
+          }
+          expect(view.previous_results).toEqual([]);
         }
       }
     });

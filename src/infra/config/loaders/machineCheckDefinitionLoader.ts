@@ -10,14 +10,15 @@ import { MachineCheckDefinitionSchema } from '../../../core/workflow/machine-che
 import { lstatIfExists } from '../../../shared/utils/pathBoundary.js';
 import { hasMatchingDirectoryIdentity } from '../../../shared/utils/private-path-identity.js';
 import { getResourcesDir } from '../../resources/index.js';
-import { getGlobalConfigDir } from '../paths.js';
+import { getGlobalConfigDir, getProjectConfigDir } from '../paths.js';
 
 const MAX_DEFINITION_BYTES = 1024 * 1024;
 
 type ParsedDefinition = ReturnType<typeof MachineCheckDefinitionSchema.parse>;
 
-function readDefinitionDirectory(path: string): Stats | null {
-  const stat = lstatIfExists(path);
+function readDefinitionDirectory(path: string, followSymlink = false): Stats | null {
+  const entry = lstatIfExists(path);
+  const stat = followSymlink && entry?.isSymbolicLink() ? statSync(path) : entry;
   if (stat !== null && (stat.isSymbolicLink() || !stat.isDirectory())) {
     throw new Error(`Machine check directory must be a real directory: ${path}`);
   }
@@ -134,8 +135,9 @@ export class MachineCheckRegistry {
     if (this.definitions === undefined) {
       const definitions = new Map(this.getBuiltins());
       const globalDirectory = addDefinitions(definitions, this.input.globalChecksDir ?? join(getGlobalConfigDir(), 'checks'), 'global');
-      const projectTakt = join(this.input.projectRoot, '.takt');
-      readDefinitionDirectory(projectTakt);
+      const projectTakt = getProjectConfigDir(this.input.projectRoot);
+      // A project can share its configuration root without relaxing the checks directory boundary.
+      readDefinitionDirectory(projectTakt, true);
       addDefinitions(definitions, join(projectTakt, 'checks'), 'project', globalDirectory);
       this.definitions = definitions;
     }

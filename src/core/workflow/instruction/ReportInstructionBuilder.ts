@@ -153,7 +153,6 @@ export class ReportInstructionBuilder {
         entrySequence: this.context.machineCheckEntrySequence,
         evidence: this.context.machineCheckEvidence,
         directiveCheckIds: this.step.policyContents?.flatMap((content) => content.machineCheckIds ?? []) ?? [],
-        language,
       }),
       hasCompletionRetryDiagnostic:
         this.context.completionRetryDiagnostic !== undefined,

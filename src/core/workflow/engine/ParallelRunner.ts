@@ -663,8 +663,14 @@ export class ParallelRunner {
       }
     }
     const workflowCallResumeStack = subSteps.some(isWorkflowCallStep)
-      ? this.requireWorkflowCallResumeStack(step, stepIteration)
+      ? this.requireParallelResumeStack(step, stepIteration)
       : undefined;
+    if (machineCheckParentEntry !== undefined) {
+      this.deps.machineCheckAttempts?.registerParallelInvocation(
+        machineCheckParentEntry,
+        workflowCallResumeStack ?? this.requireParallelResumeStack(step, stepIteration),
+      );
+    }
     const parallelParentOccurrence = workflowCallResumeStack === undefined ? undefined : stepIteration;
     const providerInfoByStep = new Map(agentSubSteps.map((subStep) => {
       const routedProviderInfo = routedProviderInfoByStep.get(subStep.name);
@@ -1300,7 +1306,9 @@ export class ParallelRunner {
                 injectedReports: subInstruction.injectedReports,
                 reportInputs: reportInputTracker.snapshot(),
                 beforeReportGateEvidence: beforeReportGates.evidence,
-                machineCheckEvidence: this.deps.machineCheckEvidence,
+                machineCheckEvidence: this.deps.machineCheckAttempts?.promptEvidence(
+                  machineCheckEntry, this.deps.machineCheckEvidence,
+                ) ?? this.deps.machineCheckEvidence,
                 machineCheckEntrySequence: machineCheckEntry?.entrySequence,
                 phase1ExecutionLog: phase1ExecutionLog === undefined
                   ? undefined
@@ -1898,7 +1906,7 @@ export class ParallelRunner {
     }
   }
 
-  private requireWorkflowCallResumeStack(
+  private requireParallelResumeStack(
     step: WorkflowStep,
     occurrence: number,
   ): WorkflowResumePointEntry[] {
@@ -1912,7 +1920,7 @@ export class ParallelRunner {
       || parentFrame.occurrence !== occurrence
     ) {
       throw new Error(
-        `Parallel workflow_call parent "${this.deps.getWorkflowName()}/${step.name}" has no active resume frame`,
+        `Parallel parent "${this.deps.getWorkflowName()}/${step.name}" has no active resume frame`,
       );
     }
     return [...stack];

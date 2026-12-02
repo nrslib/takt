@@ -1652,7 +1652,9 @@ export class StepExecutor {
       retryNote: this.deps.getRetryNote(),
       prContext: this.deps.getPrContext?.(),
       reviewScope,
-      machineCheckEvidence: this.deps.machineCheckEvidence,
+      machineCheckEvidence: this.deps.machineCheckAttempts?.promptEvidence(
+        machineCheckEntry, this.deps.machineCheckEvidence,
+      ) ?? this.deps.machineCheckEvidence,
       machineCheckEntrySequence: machineCheckEntry?.entrySequence,
       policyContents: policySnapshot
         ? policySnapshot.content.map((content) => ({
@@ -1784,7 +1786,9 @@ export class StepExecutor {
             reportInputs,
             phase1ExecutionLog,
             beforeReportGateEvidence,
-            machineCheckEvidence,
+            machineCheckEvidence: this.deps.machineCheckAttempts?.promptEvidence(
+              machineCheckEntry, machineCheckEvidence,
+            ) ?? machineCheckEvidence,
             machineCheckEntrySequence: machineCheckEntry?.entrySequence,
           },
           (reportName) => {

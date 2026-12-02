@@ -9,6 +9,7 @@ import {
   type MachineCheckExecutor,
 } from '../../models/machine-check-types.js';
 import type { MachineCheckAttemptAllocation } from './attempts.js';
+import { MachineCheckBranchAncestrySchema } from './evidence-schema.js';
 import { assertPathSegmentsAreSafe } from '../../../shared/utils/index.js';
 import { lstatOrUndefined, UnsafePrivateArtifactPathError } from '../../../shared/utils/private-path-identity.js';
 import {
@@ -246,6 +247,7 @@ function serializeResult(input: EvidenceWriteInput, evidence: MachineCheckEviden
     run_id: basename(input.runRoot),
     step: evidence.stepName,
     entry_sequence: evidence.entrySequence,
+    branch_ancestry: evidence.branchAncestry,
     check_id: evidence.uses,
     status: evidence.status,
     enforcement: evidence.enforcement,
@@ -395,6 +397,7 @@ export function readMachineCheckAttemptAllocations(runRoot: string): MachineChec
 const MachineCheckSummaryAttemptSchema = z.object({
   step: z.string(),
   entry_sequence: z.number().int().positive(),
+  branch_ancestry: MachineCheckBranchAncestrySchema,
   check_id: z.string(),
   status: z.enum(MACHINE_CHECK_STATUSES),
   enforcement: z.enum(['required', 'advisory']),
@@ -430,6 +433,9 @@ function toSummaryAttempt(attempt: MachineCheckEvidence): MachineCheckSummaryAtt
   return {
     step: attempt.stepName,
     entry_sequence: attempt.entrySequence,
+    ...(attempt.branchAncestry === undefined ? {} : { branch_ancestry: attempt.branchAncestry.map(({ parallel, occurrence, branch }) => ({
+      parallel: [...parallel], occurrence, branch: [...branch],
+    })) }),
     check_id: attempt.uses,
     status: attempt.status,
     enforcement: attempt.enforcement,
@@ -466,6 +472,7 @@ export function readMachineCheckEvidenceHistory(input: {
     uses: attempt.check_id,
     stepName: attempt.step,
     entrySequence: attempt.entry_sequence,
+    ...(attempt.branch_ancestry === undefined ? {} : { branchAncestry: attempt.branch_ancestry }),
     enforcement: attempt.enforcement,
     onExhausted: attempt.on_exhausted,
     status: attempt.status,

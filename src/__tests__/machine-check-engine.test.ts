@@ -3,8 +3,8 @@ import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { MachineCheckEnforcement, MachineCheckEvidence, MachineCheckOnExhausted, ResolvedMachineCheck, WorkflowConfig, WorkflowStep } from '../core/models/index.js';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import type { MachineCheckEnforcement, MachineCheckEvidence, MachineCheckOnExhausted, ResolvedMachineCheck, WorkflowConfig, WorkflowResumePoint, WorkflowStep } from '../core/models/index.js';
 import type { StepProviderInfo } from '../core/workflow/types.js';
 import { renderMachineCheckReviewResults } from '../core/workflow/machine-checks/review-results.js';
 import { findMachineCheckExecutable, resolveMachineCheckExecutable } from '../core/workflow/machine-checks/executable.js';
@@ -242,9 +242,11 @@ function makeUserInputConfig(check: ResolvedMachineCheck): WorkflowConfig {
 
 interface MachineCheckSummary {
   attempts: Array<{
+    step: string;
     check_id: string;
     entry_sequence: number;
     artifact_sequence: number;
+    branch_ancestry?: unknown;
     status: string;
     attempt: number;
     exhausted: boolean;
@@ -292,7 +294,6 @@ function reviewView(
     entrySequence,
     evidence,
     directiveCheckIds: [],
-    language: 'en',
   })) as {
     current_results: Array<{ attempts: Array<{ entrySequence: number }> }>;
     previous_results: Array<{ entrySequence: number }>;
@@ -310,6 +311,12 @@ function instructionReviewView(instruction: string) {
       check_id: string;
       status: string;
       attempts: Array<{ attempt: number; entrySequence: number; resultPath: string }>;
+    }>;
+    upstream_results?: Array<{
+      check_id: string;
+      status: string;
+      attempts: MachineCheckEvidence[];
+      latest_result: MachineCheckEvidence;
     }>;
     previous_results: unknown[];
   };
@@ -1770,8 +1777,197 @@ steps:
     expect(reviewView.current_results).toEqual([
       { check_id: 'ai-antipattern/redundant-optional-call', status: 'NOT_RUN', attempts: [] },
     ]);
-    expect(reviewView.previous_results).toEqual([advisoryFinding]);
+    expect(reviewView.upstream_results).toEqual([{
+      check_id: 'ai-antipattern/redundant-optional-call', status: 'FAIL',
+      attempts: [advisoryFinding], latest_result: advisoryFinding,
+    }]);
+    expect(reviewView.upstream_results?.[0]?.latest_result.stepName).toBe('edit');
+    expect(reviewView.previous_results).toEqual([]);
   });
+
+  it('does not hand off check results from a different run in the same project', async () => {
+    const check = makeCheck(writeScript(1));
+    const options = { projectCwd: cwd, provider: 'mock' as const, reportDirName: 'machine-checks' };
+    engine = new WorkflowEngine(makeConfig(check), cwd, 'Implement', options);
+    mockRuleEvaluation.mockReturnValue({ index: 0, method: 'auto_select' });
+    expect((await engine.run()).status).toBe('completed');
+    expect(readSummary().attempts).toMatchObject([{ check_id: check.uses, status: 'PASS' }]);
+    cleanupWorkflowEngine(engine);
+    vi.mocked(runAgent).mockClear();
+
+    const review = makeStep('review', {
+      policyContents: [{ content: 'Review the check result.', machineCheckIds: [check.uses] }],
+      rules: [makeRule('done', 'COMPLETE')],
+    });
+    engine = new WorkflowEngine(
+      { name: 'review-run', maxSteps: 5, initialStep: review.name, steps: [review] },
+      cwd,
+      'Review',
+      { ...options, reportDirName: 'another-run' },
+    );
+
+    expect((await engine.run()).status).toBe('completed');
+    const view = instructionReviewView(vi.mocked(runAgent).mock.calls[0]![1]);
+    expect(view.current_results).toEqual([{ check_id: check.uses, status: 'NOT_RUN', attempts: [] }]);
+    expect(view.upstream_results).toBeUndefined();
+    expect(view.previous_results).toEqual([]);
+  });
+
+  it.each(['agent', 'workflow_call'] as const)(
+    'keeps a %s reviewer in a parallel branch from using sibling evidence before the join',
+    async (kind) => {
+      const check = makeCheck(writeScript(1));
+      const checkStep = makeStep('implement', { edit: true, machineChecks: [check], rules: [makeRule('done', 'COMPLETE')] });
+      const review = makeStep('branch-review', {
+        policyContents: [{ content: 'Review the check result.', machineCheckIds: [check.uses] }],
+        rules: [makeRule('done', 'COMPLETE')],
+      });
+      const child = makeCallableChild('child-review', review);
+      const joinedReview = { ...review, name: 'joined-review' };
+      const config: WorkflowConfig = {
+        name: 'parallel-check-visibility',
+        maxSteps: 10,
+        initialStep: 'work',
+        steps: [
+          makeStep('work', {
+            concurrency: 1,
+            parallel: [checkStep, kind === 'agent' ? review : makeCall(child.name)],
+            rules: [makeRule('done', joinedReview.name)],
+          }),
+          joinedReview,
+        ],
+      };
+      engine = new WorkflowEngine(config, cwd, 'Implement and review', {
+        projectCwd: cwd,
+        provider: 'mock',
+        reportDirName: 'machine-checks',
+        workflowCallResolver: () => child,
+      });
+      engine.on('workflow:abort', (_state, reason) => { lastAbortReason = String(reason); });
+      mockRuleEvaluation.mockReturnValue({ index: 0, method: 'auto_select' });
+
+      expect((await engine.run()).status, lastAbortReason).toBe('completed');
+      const prompts = vi.mocked(runAgent).mock.calls.map(([, prompt]) => prompt);
+      expect(prompts).toHaveLength(3);
+      const branch = instructionReviewView(prompts[1]!);
+      expect(branch.current_results).toEqual([{ check_id: check.uses, status: 'NOT_RUN', attempts: [] }]);
+      expect(branch.upstream_results).toBeUndefined();
+      expect(branch.previous_results).toEqual([]);
+      const afterJoin = instructionReviewView(prompts[2]!);
+      expect(afterJoin.upstream_results).toMatchObject([{
+        check_id: check.uses, status: 'PASS', latest_result: { stepName: checkStep.name, status: 'PASS' },
+      }]);
+    },
+  );
+
+  it.each([
+    { occurrence: 1, savedFormat: 'provenance' },
+    { occurrence: 1, savedFormat: 'legacy sibling evidence' },
+    { occurrence: 2, savedFormat: 'provenance' },
+  ])(
+    'isolates restored siblings of parallel occurrence $occurrence until the join with $savedFormat',
+    async ({ occurrence, savedFormat }) => {
+      const check = makeBuiltinCheck();
+      const scope = vi.spyOn(reviewScope, 'createTaskReviewScopeResolver').mockReturnValue(() => ({
+        kind: 'collected',
+        repositoryRoot: cwd,
+        paths: ['input.ts'],
+        source: { kind: 'working_tree', baseRange: { kind: 'base_branch_head' } },
+      }));
+      onTestFinished(() => { scope.mockRestore(); });
+      const checkedStep = (name: string, next: string) => makeStep(name, {
+        edit: true, machineChecks: [check], rules: [makeRule('done', next)],
+      });
+      const review = makeStep('branch-review', {
+        policyContents: [{ content: 'Review the check result.', machineCheckIds: [check.uses] }],
+        rules: [makeRule('done', 'COMPLETE')],
+      });
+      const joinedReview = makeStep('joined-review', {
+        policyContents: review.policyContents,
+        rules: [makeRule('done', 'COMPLETE'), makeRule('another round', 'work')],
+      });
+      const own = checkedStep('own-check', review.name);
+      const sibling = checkedStep('sibling-check', 'COMPLETE');
+      const setup = checkedStep('shared-check', 'work');
+      const child = { ...makeCallableChild('review-branch', own), steps: [own, review] };
+      const config: WorkflowConfig = {
+        name: 'parallel-check-resume',
+        maxSteps: 20,
+        initialStep: setup.name,
+        steps: [
+          setup,
+          makeStep('work', {
+            concurrency: 1,
+            parallel: [sibling, makeCall(child.name)],
+            rules: [makeRule('done', joinedReview.name)],
+          }),
+          joinedReview,
+        ],
+      };
+      const options = {
+        projectCwd: cwd,
+        provider: 'mock' as const,
+        reportDirName: 'machine-checks',
+        workflowCallResolver: () => child,
+      };
+      const runAgentNormally = vi.mocked(runAgent).getMockImplementation()!;
+      let resumePoint: WorkflowResumePoint | undefined;
+      vi.mocked(runAgent).mockImplementation(async (persona, instruction, agentOptions) => {
+        if (persona === review.persona && engine!.getResumePoint()?.stack[0]?.occurrence === occurrence) {
+          resumePoint = engine!.getResumePoint();
+          throw new Error('Stop at the branch reviewer');
+        }
+        return runAgentNormally(persona, instruction, agentOptions);
+      });
+      mockRuleEvaluation.mockImplementation((step) => ({
+        index: step.name === joinedReview.name && occurrence === 2 ? 1 : 0,
+        method: 'auto_select',
+      }));
+      engine = new WorkflowEngine(config, cwd, 'Implement and review', options);
+
+      expect((await engine.run()).status).toBe('aborted');
+      expect(resumePoint?.stack.map(({ step }) => step)).toEqual(['work', child.name, review.name]);
+      expect(resumePoint?.stack[0]?.occurrence).toBe(occurrence);
+      const summary = readSummary();
+      const completedRoundSteps = occurrence === 2 ? [sibling.name, own.name] : [];
+      expect(summary.attempts.map(({ step }) => step)).toEqual([
+        setup.name, ...completedRoundSteps, sibling.name, own.name,
+      ]);
+      const completedResults = summary.attempts.slice(0, -2);
+      const [originalSibling, ownResult] = summary.attempts.slice(-2);
+      if (savedFormat === 'legacy sibling evidence') {
+        const { branch_ancestry: _branchAncestry, ...legacyAttempt } = originalSibling!;
+        const summaryPath = join(cwd, '.takt', 'runs', options.reportDirName, 'machine-checks', 'summary.json');
+        writeFileSync(summaryPath, JSON.stringify({
+          ...summary, attempts: [...completedResults, legacyAttempt, ownResult],
+        }));
+      }
+      cleanupWorkflowEngine(engine);
+      vi.mocked(runAgent).mockClear().mockImplementation(runAgentNormally);
+      mockRuleEvaluation.mockReturnValue({ index: 0, method: 'auto_select' });
+      engine = new WorkflowEngine(config, cwd, 'Implement and review', {
+        ...options, resumePoint, startStep: 'work',
+      });
+      engine.on('workflow:abort', (_state, reason) => { lastAbortReason = String(reason); });
+
+      expect((await engine.run()).status, lastAbortReason).toBe('completed');
+      const prompts = vi.mocked(runAgent).mock.calls;
+      const branch = instructionReviewView(prompts.find(([persona]) => persona === review.persona)![1]);
+      const joined = instructionReviewView(prompts.find(([persona]) => persona === joinedReview.persona)![1]);
+      expect(branch.current_results).toEqual([{ check_id: check.uses, status: 'NOT_RUN', attempts: [] }]);
+      expect(branch.upstream_results).toMatchObject([{
+        attempts: [{ resultPath: ownResult!.result }], latest_result: { resultPath: ownResult!.result },
+      }]);
+      expect(branch.previous_results).toEqual(completedResults.map(({ result }) => (
+        expect.objectContaining({ resultPath: result })
+      )));
+      const joinedResults = [...(joined.upstream_results?.[0]?.attempts ?? []), ...joined.previous_results];
+      expect(joinedResults).toEqual(expect.arrayContaining(
+        summary.attempts.map(({ result }) => expect.objectContaining({ resultPath: result })),
+      ));
+      expect(new Set(readSummary().attempts.map(({ result }) => result)).size).toBe(readSummary().attempts.length);
+    },
+  );
 
   it('checks edits introduced during builtin dynamic reimplementation before completing', async () => {
     const config = loadWorkflowFromFile(

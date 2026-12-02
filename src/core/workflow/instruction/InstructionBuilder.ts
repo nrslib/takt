@@ -316,7 +316,6 @@ export class InstructionBuilder {
         entrySequence: this.context.machineCheckEntrySequence,
         evidence: this.context.machineCheckEvidence,
         directiveCheckIds: policyContents?.flatMap((content) => content.machineCheckIds ?? []) ?? [],
-        language,
       }),
       beforeReportGates: renderBeforeReportGates(this.step, this.context.cwd),
       beforeReportGateFailed: this.context.previousOutput?.beforeReportGateFailed === true,

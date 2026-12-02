@@ -193,7 +193,7 @@ function resolveMachineCheckEntry(
       workflow: deps.getWorkflowName(),
       stack: deps.getCurrentWorkflowStack(),
       step: step.name,
-    })),
+    }), deps.options.resumeStackPrefix),
     qualityGateRetry: false,
   };
 }

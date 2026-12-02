@@ -403,6 +403,9 @@ describe('ParallelRunner terminal sub-step statuses', () => {
         ...deps,
         engineOptions: { ...deps.engineOptions, abortSignal: workflow.signal },
         getRunPaths: () => runPaths,
+        getCurrentWorkflowStack: () => [{
+          workflow: 'test', workflow_ref: 'test', step: step.name, kind: 'parallel', occurrence: 1,
+        }],
         getReviewScope: () => ({
           kind: 'collected',
           repositoryRoot: projectDir,

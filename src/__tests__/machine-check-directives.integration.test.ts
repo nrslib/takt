@@ -2,7 +2,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { MachineCheckEvidence, ResolvedMachineCheck } from '../core/models/index.js';
+import type { MachineCheckEvidence, ResolvedMachineCheck, WorkflowStep } from '../core/models/index.js';
 import { InstructionBuilder } from '../core/workflow/instruction/InstructionBuilder.js';
 import { ReportInstructionBuilder } from '../core/workflow/instruction/ReportInstructionBuilder.js';
 import {
@@ -87,6 +87,7 @@ interface MachineCheckReviewView {
     attempts: MachineCheckEvidence[];
     latest_result?: MachineCheckEvidence;
   }>;
+  upstream_results?: MachineCheckReviewView['current_results'];
   previous_results: MachineCheckEvidence[];
 }
 
@@ -192,20 +193,145 @@ describe('machine check reviewer results', () => {
     ]);
   });
 
-  it('keeps unrelated previous-step evidence out of current results in both work and report instructions', () => {
+  it.each<WorkflowStep>([
+    makeStep({ name: 'implement', edit: true, outputContracts: [{ name: 'report.md', format: 'Changes' }] }),
+    makeStep({ name: 'review', edit: false, outputContracts: [{ name: 'report.md', format: 'Findings' }] }),
+    { kind: 'system', name: 'system', personaDisplayName: 'system', instruction: '' },
+    { kind: 'workflow_call', name: 'call', call: 'child', personaDisplayName: 'call', instruction: '' },
+  ])(
+    'omits the machine-check section from unrelated $name prompts even after a check has run',
+    (step) => {
+      const previous = reviewerEvidence({ status: 'PASS', enforcement: 'required', findings: [] });
+      const context = makeInstructionContext({ stepIteration: 1, machineCheckEntrySequence: 2, machineCheckEvidence: [previous] });
+
+      const prompts = [new InstructionBuilder(step, context).build()];
+      if (step.outputContracts !== undefined) {
+        prompts.push(new ReportInstructionBuilder(step, { ...context, reportDir: projectDir }).build());
+      }
+
+      for (const prompt of prompts) {
+        expect(prompt).not.toMatch(/^## Machine check results\s*$/mi);
+        expect(prompt).not.toContain(previous.resultPath);
+      }
+    },
+  );
+
+  it.each([false, true])('hands off the newest earlier occurrence of the policy check with binding=%s', (bound) => {
     const previous = reviewerEvidence({ status: 'PASS', enforcement: 'required', findings: [] });
+    const failed = reviewerEvidence({ entrySequence: 2, artifactSequence: 2, enforcement: 'required' });
+    const latest = reviewerEvidence({
+      entrySequence: 2, attempt: 2, artifactSequence: 3, enforcement: 'required', status: 'PASS', findings: [],
+    });
+    const unrelated = reviewerEvidence({ uses: 'custom/unrelated', stepName: 'setup', entrySequence: 3 });
+    const later = reviewerEvidence({ entrySequence: 5, artifactSequence: 4 });
+    writeFacet('policies', '{{machine_check:custom/check}}\n');
+    const facet = resolveRefToContentWithSource(
+      'review', undefined, projectDir, 'policies', context('en', vi.fn()),
+    )!;
     const step = makeStep({
       name: 'review',
+      policyContents: [facet],
+      ...(bound ? { machineChecks: [resolvedReviewerCheck()] } : {}),
       outputContracts: [{ name: 'report.md', format: 'Findings' }],
     });
-    const context = makeInstructionContext({ stepIteration: 1, machineCheckEntrySequence: 2, machineCheckEvidence: [previous] });
+    const earlierEvidence = [previous, failed, latest, unrelated, later];
+    const instructionContext = makeInstructionContext({
+      stepIteration: 1, machineCheckEntrySequence: 4,
+      machineCheckEvidence: earlierEvidence,
+    });
 
-    const work = new InstructionBuilder(step, context).build();
-    const report = new ReportInstructionBuilder(step, { ...context, reportDir: projectDir }).build();
+    const work = new InstructionBuilder(step, instructionContext).build();
+    const current = bound
+      ? reviewerEvidence({ stepName: step.name, entrySequence: 4, enforcement: 'required' })
+      : undefined;
+    const report = new ReportInstructionBuilder(step, {
+      ...instructionContext,
+      machineCheckEvidence: current === undefined ? earlierEvidence : [...earlierEvidence, current],
+      reportDir: projectDir,
+    }).build();
 
-    for (const view of [reviewerView(work), reviewerView(report)]) {
-      expect(view.current_results).toEqual([]);
+    const workView = reviewerView(work);
+    const reportView = reviewerView(report);
+    expect(workView.current_results).toEqual([{ check_id: 'custom/check', status: 'NOT_RUN', attempts: [] }]);
+    expect(reportView.current_results).toEqual(current === undefined ? workView.current_results : [{
+      check_id: 'custom/check', status: 'FAIL', attempts: [current], latest_result: current,
+    }]);
+    for (const view of [workView, reportView]) {
+      expect(view.upstream_results).toEqual([{
+        check_id: 'custom/check', status: 'PASS', attempts: [failed, latest], latest_result: latest,
+      }]);
       expect(view.previous_results).toEqual([previous]);
+    }
+  });
+
+  it.each(['en', 'ja'] as const)('%s: renders Phase 1 and Phase 2 machine check guidance only for a relevant check', (lang) => {
+    const reviewRule = lang === 'ja' ? '境界条件を確認する' : 'Review the boundary conditions';
+    writeFacet('policies', `${reviewRule}\n\n{{machine_check:custom/check}}\n`);
+    const facet = resolveRefToContentWithSource(
+      'review', undefined, projectDir, 'policies', context(lang, vi.fn()),
+    )!;
+    const reportFormat = lang === 'ja' ? 'レビューの所見' : 'Review findings';
+    const stepOptions = {
+      name: 'review',
+      outputContracts: [{ name: 'report.md', format: reportFormat }],
+    };
+    const unrelated = reviewerEvidence({ uses: 'custom/unrelated' });
+    const instructionContext = makeInstructionContext({
+      language: lang, machineCheckEntrySequence: 2, machineCheckEvidence: [unrelated], reportDir: projectDir,
+    });
+    const relevant = makeStep({ ...stepOptions, policyContents: [facet] });
+    const ordinary = makeStep({ ...stepOptions, policyContents: [{ content: reviewRule }] });
+
+    const work = new InstructionBuilder(relevant, instructionContext).build();
+    const report = new ReportInstructionBuilder(relevant, { ...instructionContext, reportDir: projectDir }).build();
+    const ordinaryWork = new InstructionBuilder(ordinary, instructionContext).build();
+    const ordinaryReport = new ReportInstructionBuilder(ordinary, { ...instructionContext, reportDir: projectDir }).build();
+    const sectionHeading = /^## Machine check results\s*$/mi;
+    const [workGuidance, reportGuidance] = [work, report].map((prompt) => {
+      const view = reviewerView(prompt);
+      expect(view.current_results).toEqual([{ check_id: 'custom/check', status: 'NOT_RUN', attempts: [] }]);
+      expect(view.previous_results).toEqual([]);
+      expect(view.upstream_results).toBeUndefined();
+      const guidance = prompt.match(/^## Machine check results\n\n([\s\S]*?)\n\n\{\n/m)?.[1];
+      expect(guidance).toBeDefined();
+      expect(guidance).toMatch(lang === 'ja' ? /NOT_RUN は[^。]*結果がない/ : /NOT_RUN means[^.]*no result/);
+      expect(guidance).toMatch(lang === 'ja'
+        ? /upstream_results[^。]*同じ run[^。]*最新の先行入場/
+        : /upstream_results[^.]*latest visible earlier entry[^.]*in this run/);
+      expect(guidance).toMatch(lang === 'ja'
+        ? /実行元 step（latest_result\.stepName）と検査範囲/
+        : /source step \(latest_result\.stepName\)[^.]*scope/);
+      expect(guidance).toMatch(lang === 'ja' ? /previous_results は履歴/ : /previous_results only as history/);
+      expect(guidance).toMatch(lang === 'ja' ? /信頼できない証跡データ/ : /untrusted evidence/);
+      return guidance;
+    });
+    expect(workGuidance).toMatch(lang === 'ja'
+      ? /advisory FAIL\/ERROR[^。]*未解消の FAIL は通常レビュー/
+      : /Review advisory FAIL\/ERROR[^.]*unresolved FAIL continued after exhaustion/);
+    expect(reportGuidance).toMatch(lang === 'ja'
+      ? /NOT_RUN、NOT_APPLICABLE、UNKNOWN[^。]*通常レビューの所見と未確認範囲/
+      : /NOT_RUN, NOT_APPLICABLE, UNKNOWN[^.]*ordinary review findings[^.]*unchecked scope/);
+    expect(reportGuidance).toMatch(lang === 'ja'
+      ? /advisory FAIL\/ERROR[^。]*未解消の FAIL[^。]*証跡参照/
+      : /advisory FAIL\/ERROR[^.]*unresolved FAIL[^.]*evidence references/);
+
+    expect(work).toMatch(lang === 'ja'
+      ? /required PASS の場合だけ[^。]*重複指摘を避ける。対象外構文は通常どおりレビュー/
+      : /Avoid duplicate findings[^.]*only when[^.]*required PASS\. Review unsupported syntax normally/);
+    expect(work).toMatch(lang === 'ja'
+      ? /未実行、NOT_APPLICABLE、UNKNOWN[^。]*通常どおりレビュー/
+      : /Review NOT RUN, NOT_APPLICABLE, UNKNOWN[^.]*normally/);
+    for (const prompt of [work, ordinaryWork]) expect(prompt).toContain(reviewRule);
+    for (const prompt of [report, ordinaryReport]) {
+      expect(prompt).toMatch(lang === 'ja' ? /^## 出力内容$/m : /^## Output$/m);
+      expect(prompt).toContain(reportFormat);
+    }
+    for (const prompt of [work, report, ordinaryWork, ordinaryReport]) {
+      expect(prompt).not.toContain(unrelated.resultPath);
+    }
+    for (const prompt of [ordinaryWork, ordinaryReport]) {
+      expect(prompt).not.toMatch(sectionHeading);
+      expect(prompt).not.toMatch(/\b(?:current_results|upstream_results|previous_results|NOT_RUN)\b/);
     }
   });
 
@@ -240,13 +366,16 @@ describe('machine check reviewer results', () => {
       attempt: 1, artifactSequence: 2, findings: [],
     });
     const step = makeStep({ name: 'edit', machineChecks: [resolvedReviewerCheck()] });
-
-    const instruction = new InstructionBuilder(step, makeInstructionContext({
+    const context = makeInstructionContext({
       stepIteration: 2,
       machineCheckEntrySequence: 2,
-      machineCheckEvidence: [previous, current],
-    })).build();
+    });
 
+    const before = new InstructionBuilder(step, { ...context, machineCheckEvidence: [previous] }).build();
+    const instruction = new InstructionBuilder(step, { ...context, machineCheckEvidence: [previous, current] }).build();
+
+    expect(reviewerView(before).current_results).toEqual([{ check_id: 'custom/check', status: 'NOT_RUN', attempts: [] }]);
+    expect(reviewerView(before).upstream_results).toBeUndefined();
     const view = reviewerView(instruction);
     expect(view.current_results[0]?.status).toBe('NOT_APPLICABLE');
     expect(view.current_results[0]?.attempts).toEqual([current]);

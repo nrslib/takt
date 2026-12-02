@@ -33,11 +33,13 @@ vi.mock('../infra/config/global/globalConfig.js', () => ({
   })),
 }));
 
-vi.mock('../infra/config/resolveWorkflowConfigValue.js', () => ({
+vi.mock('../infra/config/resolveWorkflowConfigValue.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../infra/config/resolveWorkflowConfigValue.js')>(),
   resolveWorkflowConfigValue: vi.fn(() => 'en'),
 }));
 
 import { loadWorkflowFromFile } from '../infra/config/loaders/workflowFileLoader.js';
+import { getBuiltinWorkflow, loadWorkflow } from '../infra/config/loaders/workflowLoader.js';
 import { evaluateMachineCheckApplicability } from '../core/workflow/machine-checks/applicability.js';
 import { runMachineChecks } from '../core/workflow/machine-checks/runner.js';
 import { MachineCheckAttemptTracker } from '../core/workflow/machine-checks/attempts.js';
@@ -457,21 +459,62 @@ steps:
     }
   });
 
-  it.skipIf(process.platform === 'win32')('rejects a project .takt ancestor symlink before reading external definitions', () => {
+  it.skipIf(process.platform === 'win32')('loads the standard workflow and its callable implementation through a linked project .takt', () => {
     const root = createProject();
     const external = createProject();
-    writeDefinition(external, 'custom/external');
     rmSync(join(root, '.takt'), { recursive: true });
     symlinkSync(join(external, '.takt'), join(root, '.takt'), 'dir');
 
-    const registry = new MachineCheckRegistry({
-      projectRoot: root,
-      builtinChecksDir: join(external, 'no-builtins'),
-      globalChecksDir: join(external, 'no-global'),
-      customCommandsAllowed: true,
+    const workflow = loadWorkflow('takt-default', root);
+    const implementation = getBuiltinWorkflow('development-implement', root);
+
+    expect(workflow?.name).toBe('takt-default');
+    expect(implementation?.steps[0]?.machineChecks).toContainEqual(expect.objectContaining({
+      uses: 'ai-antipattern/redundant-optional-call',
+      enforcement: 'advisory',
+    }));
+  });
+
+  it.skipIf(process.platform === 'win32')('loads a project workflow, its step fragment and check definition through a linked .takt', () => {
+    const root = createProject();
+    const external = createProject();
+    writeDefinition(external, 'custom/external');
+    mkdirSync(join(external, '.takt', 'steps'));
+    writeFileSync(join(external, '.takt', 'steps', 'edit.yaml'), `
+instruction: Edit the source from the fragment
+machine_checks: [{uses: custom/external}]
+`);
+    writeFileSync(join(external, '.takt', 'workflows', 'linked.yaml'), `
+name: linked
+steps:
+  - name: edit
+    uses: edit
+    rules: [{condition: when(true), next: COMPLETE}]
+`);
+    writeFileSync(join(external, '.takt', 'config.yaml'), 'workflow_machine_checks: {custom_scripts: true}\n');
+    rmSync(join(root, '.takt'), { recursive: true });
+    symlinkSync(join(external, '.takt'), join(root, '.takt'), 'dir');
+
+    const workflow = loadWorkflow('linked', root);
+
+    expect(workflow?.steps[0]).toMatchObject({
+      instruction: 'Edit the source from the fragment',
+      machineChecks: [{ uses: 'custom/external', definition: { source: 'project' } }],
     });
-    expect(() => registry.resolve({ uses: 'custom/external' })).toThrow('Machine check directory must be a real directory');
-    expect(fileSystemState.reads).not.toContain(join(root, '.takt', 'checks'));
+  });
+
+  it.skipIf(process.platform === 'win32')('still rejects a linked check definition in a linked project .takt', () => {
+    const root = createProject();
+    const external = createProject();
+    writeDefinition(external, 'custom/external');
+    const definition = join(external, '.takt', 'checks', 'custom', 'external.yaml');
+    symlinkSync(definition, join(dirname(definition), 'linked.yaml'), 'file');
+    rmSync(join(root, '.takt'), { recursive: true });
+    symlinkSync(join(external, '.takt'), join(root, '.takt'), 'dir');
+
+    const registry = new MachineCheckRegistry({ projectRoot: root, customCommandsAllowed: true });
+
+    expect(() => registry.resolve({ uses: 'custom/external' })).toThrow(/entries.*symlinks/i);
   });
 
   it('rejects a checks root that is a regular file', () => {

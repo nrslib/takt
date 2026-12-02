@@ -7,11 +7,20 @@ import {
 const nonEmptyString = z.string().min(1);
 const positiveInteger = z.number().int().positive();
 const artifactPath = nonEmptyString.optional();
+const uint32 = z.number().int().min(0).max(0xffff_ffff);
+const branchFingerprint = z.tuple([uint32, uint32, uint32, uint32]);
+
+export const MachineCheckBranchAncestrySchema = z.array(z.object({
+  parallel: branchFingerprint,
+  occurrence: positiveInteger,
+  branch: branchFingerprint,
+}).strict()).optional();
 
 export const MachineCheckEvidenceSchema = z.object({
   uses: nonEmptyString,
   stepName: nonEmptyString,
   entrySequence: positiveInteger,
+  branchAncestry: MachineCheckBranchAncestrySchema,
   enforcement: z.enum(['required', 'advisory']),
   onExhausted: z.enum(['abort', 'continue']),
   status: z.enum(MACHINE_CHECK_STATUSES),

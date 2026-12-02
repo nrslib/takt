@@ -18,7 +18,6 @@ import {
   writeMachineCheckInput,
   type MachineCheckArtifactReferences,
 } from './evidence.js';
-import { runRedundantOptionalCallCheck } from './redundant-optional-call.js';
 
 export type MachineCheckRunResult =
   | { readonly ok: true; readonly evidence?: readonly MachineCheckEvidence[] }
@@ -96,6 +95,8 @@ async function executeMachineCheck(
         signal: options.signal,
       });
     }
+    const { runRedundantOptionalCallCheck } = await import('./redundant-optional-call.js');
+    options.signal?.throwIfAborted();
     const findings = runRedundantOptionalCallCheck({ repositoryRoot, changedFiles });
     return {
       status: findings.length > 0 ? 'FAIL' : 'PASS',
@@ -212,6 +213,7 @@ export async function runMachineChecks(options: RunMachineChecksOptions): Promis
       uses: check.uses,
       stepName: options.entry.stepName,
       entrySequence,
+      branchAncestry: options.entry.branchAncestry.map(({ parallel, occurrence, branch }) => ({ parallel, occurrence, branch })),
       enforcement: check.enforcement,
       onExhausted: check.onExhausted,
       status: execution.status,

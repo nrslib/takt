@@ -410,7 +410,6 @@ describe('machine check evidence persistence', () => {
         entrySequence: entry.entrySequence,
         evidence: result.evidence,
         directiveCheckIds: [],
-        language: 'en',
       })) as {
         current_step: string;
         current_results: Array<{ status: string; attempts: MachineCheckEvidence[]; latest_result: MachineCheckEvidence }>;
