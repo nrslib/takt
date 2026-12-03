@@ -9,11 +9,12 @@ const SELECTOR_RATIONALE_MAX_BYTES = 1024;
 export function createCompanionSelectorRedactor(source: unknown): ReturnType<typeof createSelectorRedactor> {
   const sensitiveValues = createBoundedSensitiveValues();
   sensitiveValues.collect(source);
-  return createSelectorRedactor(sensitiveValues.values, (text) => truncateUtf8(text, SELECTOR_RATIONALE_MAX_BYTES).value);
+  return createSelectorRedactor(sensitiveValues.values);
 }
 
 export function sanitizeCompanionSelectorRationale(rationale: string, source: unknown): string {
-  return createCompanionSelectorRedactor(source)(rationale);
+  const redacted = createCompanionSelectorRedactor(source)(rationale);
+  return truncateUtf8(redacted, SELECTOR_RATIONALE_MAX_BYTES).value;
 }
 
 export async function selectActiveCompanions(input: {
