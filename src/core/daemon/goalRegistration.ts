@@ -16,7 +16,7 @@ export const DirectorRegistrationDecisionSchema = z.discriminatedUnion('kind', [
     repositoryDirectory: z.string().min(1),
     acceptanceCriteriaIndices: z.array(z.number().int().nonnegative()).min(1),
   }).strict()).min(2) }).strict(),
-  z.object({ kind: z.literal('question'), body: z.string().trim().min(1).max(128 * 1024)
+  z.object({ kind: z.literal('return'), reason: z.string().trim().min(1).max(128 * 1024)
     .describe('Required reason for returning the approved proposal to the director without registration.') }).strict(),
 ]);
 export type DirectorRegistrationDecision = z.infer<typeof DirectorRegistrationDecisionSchema>;

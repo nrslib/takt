@@ -287,12 +287,14 @@ it('TUI approval durably hands the unchanged proposal to the selected manager wi
 it('delivers the returned proposal and reason to the director through manager result history', async () => {
   const reason = '受け入れ条件を維持するには担当外のリポジトリの変更が必要です。'.repeat(30) + '原案を見直してください';
   const inquiry = { name: 'takt_ask_standalone_question', arguments: { cwd: repository, body: '担当リポジトリを追加しますか' } };
-  const f = await directorRegistrationFixture('forward', { decision: { kind: 'question', body: reason }, readHistory: true,
+  const f = await directorRegistrationFixture('forward', { decision: { kind: 'return', reason }, readHistory: true,
     beforeRegistrationTool: inquiry, followUpTool: inquiry });
   try {
     const pending = await f.propose();
     await f.submit({ kind: 'approve_summary', revision: pending.revision, conversationId: conversationId({ kind: 'daemon' }) });
     await f.daemon().settled();
+    expect(f.toolResults).toHaveLength(1);
+    expect(f.toolResults[0]!.isError, firstTextContent(f.toolResults[0]!.content)).not.toBe(true);
     const { event } = await savedDirectorProposal(f.directory, f.managerId);
     expect(f.beforeRegistrationResults).toHaveLength(1);
     expect(f.beforeRegistrationResults[0]!.isError).toBe(true);
@@ -315,13 +317,15 @@ it('delivers the returned proposal and reason to the director through manager re
 
 it('starts a new handoff only after approval of the revised proposal and ignores the returned revision', async () => {
   const directorId = conversationId({ kind: 'daemon' });
-  const decision = { kind: 'question' as const, body: '取得 API の担当を確定できないため案の修正が必要です' };
+  const decision = { kind: 'return' as const, reason: '取得 API の担当を確定できないため案の修正が必要です' };
   const f = await directorRegistrationFixture('forward', { decision });
   try {
     const original = await f.propose();
     const approval: ConversationCommand = { kind: 'approve_summary', revision: original.revision, conversationId: directorId };
     await f.submit(approval);
     await f.daemon().settled();
+    expect(f.toolResults).toHaveLength(1);
+    expect(f.toolResults[0]!.isError, firstTextContent(f.toolResults[0]!.content)).not.toBe(true);
     const saved = await savedDirectorProposal(f.directory, f.managerId);
     const returned = await f.daemon().events.readDirectorRegistration(saved.event.operationId, new AbortController().signal);
     f.directorExecute.mockResolvedValueOnce({ message: '一覧表示に絞った修正案です',
@@ -366,7 +370,7 @@ it('starts a new handoff only after approval of the revised proposal and ignores
 });
 
 it('preserves a saved return across interrupted settlement and daemon restart without retrying registration', async () => {
-  const decision = { kind: 'question' as const, body: '担当外のリポジトリが必要です' };
+  const decision = { kind: 'return' as const, reason: '担当外のリポジトリが必要です' };
   const f = await directorRegistrationFixture('forward', { decision });
   const stored = deferred<void>();
   f.afterRegistration.mockImplementationOnce(async (signal) => {
@@ -382,6 +386,8 @@ it('preserves a saved return across interrupted settlement and daemon restart wi
       conversationId: conversationId({ kind: 'daemon' }) };
     await f.submit(approval);
     await stored.promise;
+    expect(f.toolResults).toHaveLength(1);
+    expect(f.toolResults[0]!.isError, firstTextContent(f.toolResults[0]!.content)).not.toBe(true);
     const saved = await savedDirectorProposal(f.directory, f.managerId);
     expect(saved.entry.state).toBe('running');
     const returned = await f.daemon().events.readDirectorRegistration(saved.event.operationId, new AbortController().signal);
@@ -394,66 +400,11 @@ it('preserves a saved return across interrupted settlement and daemon restart wi
     expect(await f.daemon().events.readDirectorRegistration(saved.event.operationId, new AbortController().signal)).toEqual(returned);
     expect(returned).toMatchObject({ state: 'returned', decision, goals: [], createdGoalIds: [] });
     expect(JSON.parse((await f.daemon().events.readDirectorDelegation(saved.event.operationId, new AbortController().signal))!.reply!))
-      .toEqual({ state: 'returned', proposal: { directorConversationId: conversationId({ kind: 'daemon' }), ...pending }, reason: decision.body });
+      .toEqual({ state: 'returned', proposal: { directorConversationId: conversationId({ kind: 'daemon' }), ...pending }, reason: decision.reason });
     expect(f.managerExecute).toHaveBeenCalledOnce();
     expect(f.toolResults).toHaveLength(1);
     expect((await new GoalStore(repository).list()).goals).toEqual([]);
     expect(await new StandaloneInquiryStore(f.directory, { kind: 'repository', repositoryDirectory: repository }).list()).toEqual([]);
-  } finally { await f.close(); }
-});
-
-it.each([
-  { legacyState: 'question' as const, existingInquiry: true },
-  { legacyState: 'running' as const, existingInquiry: false },
-  { legacyState: 'running' as const, existingInquiry: true },
-])('restores legacy question progress after daemon restart without new registration: %j', async ({ legacyState, existingInquiry }) => {
-  const decision = { kind: 'question' as const, body: '担当外の変更が必要なため登録できません' };
-  const f = await directorRegistrationFixture('forward', { decision });
-  const stored = deferred<void>();
-  f.afterRegistration.mockImplementationOnce(async (signal) => {
-    if (signal === undefined) throw new Error('Expected a cancellable manager provider call');
-    stored.resolve();
-    await new Promise<void>((_resolve, reject) => {
-      signal.addEventListener('abort', () => reject(new Error('Interrupted with legacy question progress')), { once: true });
-    });
-  });
-  try {
-    const pending = await f.propose();
-    const approval: ConversationCommand = { kind: 'approve_summary', revision: pending.revision,
-      conversationId: conversationId({ kind: 'daemon' }) };
-    await f.submit(approval);
-    await stored.promise;
-    const saved = await savedDirectorProposal(f.directory, f.managerId);
-    const inquiries = new StandaloneInquiryStore(f.directory, { kind: 'repository', repositoryDirectory: repository });
-    const question = existingInquiry ? await inquiries.create({ recipient: 'human', questionType: 'agreement', body: decision.body }) : undefined;
-    if (legacyState === 'question' && question === undefined) throw new Error('Expected the saved legacy question');
-    const before = await inquiries.list();
-    const records = join(f.directory, 'daemon-events');
-    const original = readdirSync(records).filter((name) => name.endsWith('.json')).map((name) => ({
-      path: join(records, name), record: JSON.parse(readFileSync(join(records, name), 'utf8')) as { event: AcceptedEvent },
-    })).find(({ record }) => record.event.operationId === saved.event.operationId);
-    if (original === undefined) throw new Error('Expected the stored approved event');
-    writeFileSync(original.path, JSON.stringify({ ...original.record, registration: {
-      state: legacyState, operation: 'question', decision, goals: [], createdGoalIds: [],
-      ...(legacyState === 'question' ? { questionId: question!.id } : {}),
-    } }));
-    await f.restart();
-    await f.submit(approval);
-    await f.daemon().settled();
-    const restored = await savedDirectorProposal(f.directory, f.managerId);
-    expect(restored.event).toEqual(saved.event);
-    expect(restored.entry.state).toBe('settled');
-    const progress = await f.daemon().events.readDirectorRegistration(saved.event.operationId, new AbortController().signal);
-    expect(progress).toMatchObject({ state: legacyState === 'question' ? 'returned' : 'failed', decision, goals: [], createdGoalIds: [] });
-    expect(JSON.parse(readFileSync(original.path, 'utf8')).registration).toEqual(progress);
-    if (legacyState === 'question') {
-      expect(JSON.parse((await f.daemon().events.readDirectorDelegation(saved.event.operationId, new AbortController().signal))!.reply!))
-        .toEqual({ state: 'returned', proposal: { directorConversationId: conversationId({ kind: 'daemon' }), ...pending }, reason: decision.body });
-    } else expect(progress!.error).toEqual(expect.any(String));
-    expect(f.managerExecute).toHaveBeenCalledOnce();
-    expect(f.toolResults).toHaveLength(1);
-    expect((await new GoalStore(repository).list()).goals).toEqual([]);
-    expect(await inquiries.list()).toEqual(before);
   } finally { await f.close(); }
 });
 

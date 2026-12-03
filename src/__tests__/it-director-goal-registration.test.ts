@@ -155,17 +155,17 @@ it('manager registers an Epic and repository goals covering every approved crite
 
 it('returns the approved proposal without creating inquiries or registration artifacts', async () => {
   const f = await fixture();
-  const body = '受け入れ条件を変えずに登録するには担当リポジトリの追加が必要です';
-  const response = await f.register({ kind: 'question', body });
+  const reason = '受け入れ条件を変えずに登録するには担当リポジトリの追加が必要です';
+  const response = await f.register({ kind: 'return', reason });
   expect(response.isError, firstTextContent(response.content)).not.toBe(true);
   const progress = (await f.progress())!;
-  expect(progress).toMatchObject({ state: 'returned', decision: { kind: 'question', body }, goals: [], createdGoalIds: [] });
+  expect(progress).toMatchObject({ state: 'returned', decision: { kind: 'return', reason }, goals: [], createdGoalIds: [] });
   expect(JSON.parse(firstTextContent(response.content))).toEqual(progress);
   await f.settle();
   const saved = await f.events.readDirectorDelegationEvent(f.context.operationId, new AbortController().signal);
   expect(saved).toEqual(f.event);
   const history = await f.events.readDirectorDelegation(f.context.operationId, new AbortController().signal);
-  expect(JSON.parse(history!.reply!)).toEqual({ state: 'returned', proposal: f.context.proposal, reason: body });
+  expect(JSON.parse(history!.reply!)).toEqual({ state: 'returned', proposal: f.context.proposal, reason });
   expect(await new StandaloneInquiryStore(f.directory, f.owner).list()).toEqual([]);
   for (const repository of f.repositories) expect((await new GoalStore(repository).list()).goals).toEqual([]);
   expect((await new EpicStore(f.directory, f.workspace.id).list()).epics).toEqual([]);
@@ -175,7 +175,7 @@ it('rejects inquiry, Epic and workspace operations after returning within the sa
   const f = await fixture();
   const notify = vi.spyOn(notifications, 'sendSavedStandaloneQuestionNotification');
   const launch = vi.spyOn(autoRun, 'ensureManagerRun');
-  const decision = { kind: 'question' as const, body: '担当リポジトリの追加が必要です' };
+  const decision = { kind: 'return' as const, reason: '担当リポジトリの追加が必要です' };
   const question = { name: 'takt_ask_standalone_question', arguments: { cwd: f.repositories[0]!, body: '担当リポジトリを追加しますか' } };
   const epic = { name: 'takt_create_epic', arguments: { cwd: f.repositories[0]!, objective: '記事配信',
     acceptanceCriteria: [{ id: 'A1', description: '記事一覧を表示できる' }],
@@ -197,7 +197,7 @@ it('rejects inquiry, Epic and workspace operations after returning within the sa
   expect(launch).not.toHaveBeenCalled();
   expect((await f.settle()).filter((output) => output.kind === 'notice' || output.kind === 'inquiry')).toEqual([]);
   expect(JSON.parse((await f.events.readDirectorDelegation(f.context.operationId, new AbortController().signal))!.reply!))
-    .toEqual({ state: 'returned', proposal: f.context.proposal, reason: decision.body });
+    .toEqual({ state: 'returned', proposal: f.context.proposal, reason: decision.reason });
   await f.toolTurn(async (client) => {
     for (const request of [question, epic, rename]) expect((await client.callTool(request)).isError).not.toBe(true);
   }, false);
@@ -231,7 +231,7 @@ it.each((['takt_ask_standalone_question', 'takt_create_epic'] as const).flatMap(
       ? { cwd: f.repositories[0]!, body: '担当リポジトリを追加しますか' }
       : { cwd: f.repositories[0]!, objective: '記事配信', acceptanceCriteria: [{ id: 'A1', description: '記事一覧を表示できる' }],
         verificationProcedure: { version: 1, steps: ['一覧を確認'] }, reason: '作業を分割する' } };
-    const decision = { kind: 'question' as const, body: '担当外の変更が必要です' };
+    const decision = { kind: 'return' as const, reason: '担当外の変更が必要です' };
     await f.toolTurn(async (client) => {
       const registration = { name: DIRECTOR_REGISTRATION_TOOL, arguments: { decision } };
       const first = client.callTool(order === 'creation-first' ? request : registration);
@@ -264,7 +264,7 @@ it.each((['takt_ask_standalone_question', 'takt_create_epic'] as const).flatMap(
     });
     expect((await f.settle()).filter((output) => output.kind === 'notice' || output.kind === 'inquiry')).toEqual([]);
     expect(JSON.parse((await f.events.readDirectorDelegation(f.context.operationId, new AbortController().signal))!.reply!))
-      .toEqual({ state: 'returned', proposal: f.context.proposal, reason: decision.body });
+      .toEqual({ state: 'returned', proposal: f.context.proposal, reason: decision.reason });
     const previousInquiries = (await new StandaloneInquiryStore(f.directory, f.owner).list()).length;
     const previousEpics = (await new EpicStore(f.directory, f.workspace.id).list()).epics.length;
     const previousNotifications = notify.mock.calls.length;
@@ -306,10 +306,12 @@ it('rejects a read queued before a return is saved after the registration lock i
   const notify = vi.spyOn(notifications, 'sendSavedStandaloneQuestionNotification');
   await f.toolTurn(async (client) => {
     const registering = client.callTool({ name: DIRECTOR_REGISTRATION_TOOL,
-      arguments: { decision: { kind: 'question', body: '担当外の変更が必要です' } } });
+      arguments: { decision: { kind: 'return', reason: '担当外の変更が必要です' } } });
     let following: ReturnType<Client['callTool']> | undefined;
     try {
-      await enteringSave.promise;
+      await Promise.race([enteringSave.promise, registering.then((result) => {
+        expect(result.isError, firstTextContent(result.content)).not.toBe(true);
+      })]);
       let finished = false;
       following = client.callTool({ name: 'takt_list_goals',
         arguments: { cwd: f.repositories[0]! } }).then((result) => { finished = true; return result; });
@@ -333,7 +335,7 @@ it('rejects a read queued before a return is saved after the registration lock i
 
 it('does not resume a returned registration through another decision or a new manager connection', async () => {
   const f = await fixture();
-  const decision = { kind: 'question' as const, body: '担当外のリポジトリが必要です' };
+  const decision = { kind: 'return' as const, reason: '担当外のリポジトリが必要です' };
   expect((await f.register(decision)).isError).not.toBe(true);
   const returned = await f.progress();
   await f.settle();
