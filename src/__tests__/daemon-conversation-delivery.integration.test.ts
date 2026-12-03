@@ -44,7 +44,11 @@ class Connection extends Duplex {
   }
 }
 const connections: Connection[] = [];
-afterEach(() => { for (const connection of connections.splice(0)) { connection.release?.(); connection.destroy(); } vi.restoreAllMocks(); });
+afterEach(() => {
+  for (const connection of connections.splice(0)) { connection.release?.(); connection.destroy(); }
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
 const tick = () => new Promise<void>((resolve) => { setImmediate(resolve); });
 
 async function fixture() {
@@ -77,10 +81,10 @@ async function fixture() {
   const tool = (type: 'tool_use' | 'tool_result', id: string) => progress({ kind: 'tool_event', eventId: randomUUID(),
     event: type === 'tool_use' ? { type, toolActivity: { callId: 'call', operationId: turn.turn.operationId, generation: 1 }, data: { id, tool: 'Bash', input: {} } }
       : { type, toolActivity: { callId: 'call', operationId: turn.turn.operationId, generation: 1 }, data: { id, content: `${id} done`, isError: false } } });
-  const connect = async () => {
+  const connect = async (timingOutput?: (line: string) => void) => {
     const socket = new Connection(); connections.push(socket);
     attachConversationConnection(socket as unknown as Socket, service, '/unused', 'a'.repeat(64),
-      { pid: 1, identity: { startTime: 'test' }, version: 'test', cliPath: '/cli' }, () => {});
+      { pid: 1, identity: { startTime: 'test' }, version: 'test', cliPath: '/cli' }, () => {}, timingOutput);
     const hello = socket.request('hello', { capability: 'a'.repeat(64) });
     await vi.waitFor(() => expect(socket.frames.some((value) => (value as { requestId: string }).requestId === hello)).toBe(true));
     const opening = socket.request('open', selected);
@@ -104,6 +108,59 @@ function readConnection(socket: Connection) {
   for (const frame of socket.frames) if ((frame as { type: string }).type === 'event') receiver.receive(frame);
   return { delivered, states, items, removed, outputs };
 }
+
+it.each([
+  { enableTiming: false, disconnect: false },
+  { enableTiming: true, disconnect: false },
+  { enableTiming: true, disconnect: true },
+])('observes slow snapshot delivery with timing=$enableTiming and disconnect=$disconnect', async ({ enableTiming, disconnect }) => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  const write = vi.fn<(line: string) => void>();
+  const f = await fixture();
+  const socket = await f.connect(enableTiming ? write : undefined);
+  expect(write).not.toHaveBeenCalled();
+  const opened = socket.frames.find((frame) => (frame as { result?: { attachmentId?: string } }).result?.attachmentId !== undefined) as { result: { attachmentId: string } };
+  const entered = deferred<void>();
+  const release = deferred<void>();
+  const display = f.routing.display.bind(f.routing);
+  vi.mocked(f.routing.display).mockImplementationOnce(async (assignment) => {
+    entered.resolve();
+    await release.promise;
+    return display(assignment);
+  });
+  const requestId = socket.request('snapshot', { attachmentId: opened.result.attachmentId });
+
+  try {
+    await entered.promise;
+    await vi.advanceTimersByTimeAsync(4_500);
+    if (disconnect) { socket.destroy(); await tick(); }
+  } finally {
+    release.resolve();
+    await f.dispatcher.drain();
+    await tick();
+  }
+
+  const responded = socket.frames.some((frame) => (frame as { requestId?: string }).requestId === requestId);
+  expect(responded).toBe(!disconnect);
+  if (!disconnect) expect(readConnection(socket).delivered.filter((value) => value === 'snapshot')).toHaveLength(2);
+  if (!enableTiming) { expect(write).not.toHaveBeenCalled(); return; }
+
+  const records = write.mock.calls.map(([line]) => {
+    expect(line).not.toContain(requestId);
+    expect(line).not.toContain(opened.result.attachmentId);
+    expect(line).not.toContain('/repository');
+    return JSON.parse(line) as Record<string, unknown>;
+  });
+  expect(records).toMatchObject([
+    { event: 'pending', method: 'snapshot', requestIdHash: expect.stringMatching(/^[a-f0-9]{16}$/),
+      stagesMs: { dispatcherQueued: expect.any(Number), dispatcherReadStarted: expect.any(Number),
+        conversationQueued: expect.any(Number), conversationStarted: expect.any(Number), projectionStarted: expect.any(Number) } },
+    { event: disconnect ? 'request_disconnected' : 'transfer_finished', method: 'snapshot', requestIdHash: records[0]?.requestIdHash },
+  ]);
+  if (!disconnect) expect(records[1]?.stagesMs).toMatchObject({ snapshotCaptured: expect.any(Number),
+    responseQueued: expect.any(Number), responseWriteStarted: expect.any(Number), responseWritten: expect.any(Number),
+    transferQueued: expect.any(Number), transferWriteStarted: expect.any(Number) });
+});
 
 it('keeps the waiting message count in a snapshot sent after an epic or inquiry change', async () => {
   const f = await fixture(); const socket = await f.connect();

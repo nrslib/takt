@@ -20,6 +20,7 @@ import { DaemonRouting } from './routing.js';
 import type { ConversationProgress } from '../../shared/types/conversation-activity.js';
 import { ToolTurn } from './toolTurn.js';
 import type { ToolActivityEntry, ToolActivityTurnState } from '../../shared/tool-activity/types.js';
+import { currentIpcTiming, type IpcRequestTiming } from '../../shared/utils/ipc-request-timing.js';
 import { directorNoticeAttribution } from '../director/notificationDisplay.js';
 
 /** 配送する結果と読取で戻す結果を同じ形にし、再表示がライブ表示と食い違わないようにする。 */
@@ -254,8 +255,12 @@ export class DaemonConversations implements ConversationOwner {
   }
 
   snapshot(id: string, request: { toolHistory: boolean; capture?: (snapshot: ConversationSnapshot) => void }): Promise<ConversationSnapshot> {
+    const timing = currentIpcTiming();
+    timing?.mark('conversationQueued');
     return this.ordered(id, async () => {
-      const snapshot = await this.captureSnapshot(id, request.toolHistory);
+      timing?.mark('conversationStarted');
+      const snapshot = await this.captureSnapshot(id, request.toolHistory, timing);
+      timing?.mark('snapshotCaptured');
       request.capture?.(snapshot);
       return snapshot;
     });
@@ -280,9 +285,10 @@ export class DaemonConversations implements ConversationOwner {
     this.pendingToolWrites.delete(id);
   }
 
-  private async captureSnapshot(id: string, withTools: boolean): Promise<ConversationSnapshot> {
+  private async captureSnapshot(id: string, withTools: boolean, timing?: IpcRequestTiming): Promise<ConversationSnapshot> {
     const current = await this.store.read(id);
     if (current === undefined) throw new Error('Unknown conversation');
+    timing?.mark('conversationStateRead');
     const turn = this.running.get(id);
     const running = turn === undefined ? null : { ...turn.state };
     const state: ConversationState = { conversationId: id, assignment: current.state.assignment, revision: current.state.revision,
@@ -311,6 +317,7 @@ export class DaemonConversations implements ConversationOwner {
         if (entries.size > 0) items.push({ kind: 'tool_history', history: { ...turn, history: { entries: [...entries.values()] } } });
       }
     }
+    timing?.mark('projectionStarted');
     let projectionError: unknown;
     try {
       if (current.state.assignment.kind !== 'daemon') {
@@ -320,6 +327,7 @@ export class DaemonConversations implements ConversationOwner {
         for await (const item of directorProjection(this.routing, this.displayFiles)) items.push(item);
       }
     } catch (error) { projectionError = error; }
+    timing?.mark('projectionFinished');
     for await (const notice of this.notifications.iterateHistory()) {
       if ((notice.conversationId ?? conversationId({ kind: 'daemon' })) === id) {
         items.push({ kind: 'display_event', event: { id: notice.id, message: notice.message },
@@ -327,8 +335,10 @@ export class DaemonConversations implements ConversationOwner {
             ? { directorNotificationRecordedAt: notice.recordedAt, directorNotice: directorNoticeAttribution(notice) } : {}) });
       }
     }
+    timing?.mark('notificationHistoryRead');
     if (withTools) {
       const turns = await this.turns.readTurns(id);
+      timing?.mark('turnHistoryRead');
       const cleared = turns.filter(({ message, outcome }) => message?.trim() === CLEAR_COMMAND
         && outcome?.kind === 'completed' && outcome.result.kind === 'notice').at(-1);
       for (const { outcome, directorGoalDeletion, ...saved } of turns) {

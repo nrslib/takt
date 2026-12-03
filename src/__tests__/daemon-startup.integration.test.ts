@@ -15,7 +15,7 @@ import { createTuiConversationPort } from '../features/manager/tuiConversationPo
 import { Client } from './helpers/conversation-ipc-client.js';
 import { ControlledTurnRunner } from './helpers/controlledDaemon.js';
 import { deferred } from './helpers/daemon-turn.js';
-import { mkdir, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, stat, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { registerProject } from '../infra/config/global/projectRegistry.js';
 import { FileDaemonWatchSource } from '../features/daemon/watchSource.js';
@@ -34,7 +34,7 @@ const startLoop = watchLoop.startWatchLoop;
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
   try { for (const close of cleanups.splice(0).reverse()) await close(); }
-  finally { vi.restoreAllMocks(); }
+  finally { vi.unstubAllEnvs(); vi.restoreAllMocks(); }
 });
 
 async function fixture(existing = true) {
@@ -81,6 +81,38 @@ async function fixture(existing = true) {
     },
   };
 }
+
+it.each(['disabled', 'enabled', 'unavailable'] as const)('serves the first open with IPC timing output %s', async (mode) => {
+  vi.stubEnv('TAKT_LOGGING', undefined);
+  vi.stubEnv('TAKT_LOGGING_LEVEL', undefined);
+  vi.stubEnv('TAKT_LOGGING_TRACE', undefined);
+  vi.stubEnv('TAKT_LOGGING_DEBUG', mode === 'disabled' ? '0' : '1');
+  const logs = join(getGlobalConfigDir(), 'logs');
+  await mkdir(getGlobalConfigDir(), { recursive: true });
+  if (mode === 'unavailable') await writeFile(logs, 'unavailable');
+  else await mkdir(logs);
+
+  const f = await fixture();
+  const state = (await readDaemonIpcState(f.directory))!;
+  const connection = new Client(state.endpoint);
+  cleanups.push(async () => { connection.socket.destroy(); });
+  await connection.request('hello', { capability: state.capability });
+  const selected = await createTuiConversationPort(f.directory, { async deliver() { return { kind: 'delivered' }; } }).resolve({ kind: 'daemon' });
+  const opened = (await connection.request('open', selected)).result!;
+  expect(await connection.items(opened.read.transferId)).toContainEqual(expect.objectContaining({ kind: 'state' }));
+
+  await (await f.daemon()).close();
+  if (mode === 'unavailable') { expect(await readFile(logs, 'utf8')).toBe('unavailable'); return; }
+  const timingFiles = (await readdir(logs)).filter((file) => /^daemon-ipc-timing-.*\.jsonl$/.test(file));
+  if (mode === 'disabled') { expect(timingFiles).toHaveLength(0); return; }
+  expect(timingFiles).toHaveLength(1);
+  const timingFile = join(logs, timingFiles[0]!);
+  const metadata = await stat(timingFile);
+  expect(metadata.isFile()).toBe(true);
+  if (process.platform !== 'win32') expect(metadata.mode & 0o777).toBe(0o600);
+  const events = (await readFile(timingFile, 'utf8')).trim().split('\n').map((line) => JSON.parse(line) as unknown);
+  expect(events[0]).toMatchObject({ event: 'enabled', pid: f.owner.pid });
+});
 
 it.each(['new', 'existing'] as const)('keeps the %s daemon alive between authenticated readiness and the first open on the same socket', async (kind) => {
   const f = await fixture(kind === 'existing');

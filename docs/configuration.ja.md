@@ -2207,6 +2207,14 @@ logging:
 
 一般デバッグログはプロセス単位で `.takt/runs/debug-{timestamp}/logs/debug-{timestamp}.log` に NDJSON 形式で出力されます。プロンプト/レスポンスログは workflow run 単位で `.takt/runs/<run>/logs/<sessionId>-prompts.jsonl` に出力されます。
 
+### Daemon の IPC 遅延ログ
+
+Director・Manager の IPC 遅延を記録するには、グローバル設定で `logging.debug: true`、`logging.trace: true`、`logging.level: debug` のいずれかを設定し、`takt daemon stop` で停止してから daemon を起動し直します。起動時の環境変数 `TAKT_LOGGING` は `logging` 全体を上書きし、`TAKT_LOGGING_DEBUG`、`TAKT_LOGGING_TRACE`、`TAKT_LOGGING_LEVEL` は対応する項目をさらに上書きします。
+
+自動起動と `takt daemon --resident` のどちらでも、設定ディレクトリの `logs/daemon-ipc-timing-*.jsonl` に記録します。設定ディレクトリの既定値は `~/.takt` で、`TAKT_CONFIG_DIR` で変更できます。ログファイルを開けない場合も daemon は起動します。
+
+各リクエストは daemon が IPC フレームをデコードし、リクエスト処理を開始した時点から計測します。クライアントは 5 秒のタイムアウトを自身で計測します。`enabled` は計測の有効化、`pending` は daemon での処理開始から 4.5 秒が経過した時点で処理中のリクエストを示します。2 秒以上かかったリクエストでは、応答（`response_*`）、スナップショット転送（`transfer_*`）、または応答をキューに入れる前の切断（`request_disconnected`）の結果も記録します。`stagesMs` は処理開始からの経過時間で、dispatcher の待ち時間、スナップショットの取得、応答の書き込み、転送を切り分けられます。同じリクエストの行は `requestIdHash` で対応付けられます。計測数やログの書き込み待ちが上限に達すると一部の記録を省略します。
+
 ### 詳細コンソール出力
 
 `logging.level: debug` を設定すると、詳細なコンソール出力が有効になります。

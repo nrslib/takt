@@ -4,8 +4,10 @@ import { dirname, join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { conversationIpcEndpoint, readDaemonIpcState, writeDaemonIpcState } from '../../infra/daemon/ipcEndpoint.js';
 import { isDaemonOwnerRunning, type DaemonOwner } from '../../infra/daemon/owner.js';
+import { openIpcTimingLog } from '../../infra/daemon/ipcTimingLog.js';
 import type { ConversationInput } from '../manager/conversationPort.js';
 import { attachConversationConnection } from './conversationConnection.js';
+import { announceIpcTiming } from '../../shared/utils/ipc-request-timing.js';
 
 async function endpointIsListening(endpoint: string): Promise<boolean> {
   return new Promise((resolve, reject) => {
@@ -40,26 +42,31 @@ async function prepareEndpoint(configDirectory: string, endpoint: string, owner:
   await unlink(endpoint);
 }
 
-export async function createConversationIpcServer(configDirectory: string, owner: DaemonOwner, service: ConversationInput) {
+export async function createConversationIpcServer(configDirectory: string, owner: DaemonOwner, service: ConversationInput, enableTiming = false) {
   const endpoint = conversationIpcEndpoint(configDirectory, process.platform, process.getuid?.() ?? 0);
   await prepareEndpoint(configDirectory, endpoint, owner);
   const capability = randomBytes(32).toString('hex');
   const sockets = new Set<Socket>();
   let accepting = true;
   let initializingCount = 0;
+  let timingLog: Awaited<ReturnType<typeof openIpcTimingLog>>;
   const server = createServer((socket) => {
     if (!accepting) { socket.destroy(); return; }
     sockets.add(socket);
     socket.once('close', () => { sockets.delete(socket); });
-    attachConversationConnection(socket, service, configDirectory, capability, owner, (difference) => { initializingCount += difference; });
+    attachConversationConnection(socket, service, configDirectory, capability, owner, (difference) => { initializingCount += difference; }, timingLog?.write);
   });
   try {
     await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(endpoint, resolve); });
     if (process.platform !== 'win32') await chmod(endpoint, 0o600);
+    if (enableTiming) timingLog = await openIpcTimingLog(configDirectory);
+    if (timingLog !== undefined) announceIpcTiming(timingLog.write);
     await writeDaemonIpcState(configDirectory, { protocolVersion: 1, endpoint, owner, capability });
   } catch (error) {
-    for (const socket of sockets) socket.destroy();
-    if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve()));
+    try {
+      for (const socket of sockets) socket.destroy();
+      if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve()));
+    } finally { await timingLog?.close(); }
     throw error;
   }
   return {
@@ -67,11 +74,13 @@ export async function createConversationIpcServer(configDirectory: string, owner
     get initializingCount() { return initializingCount; },
     stopAccepting() { accepting = false; },
     async close() {
-      accepting = false;
-      for (const socket of sockets) socket.destroy();
-      await new Promise<void>((resolve, reject) => server.close((error) => error === undefined ? resolve() : reject(error)));
-      const state = await readDaemonIpcState(configDirectory);
-      if (state?.capability === capability) await rm(join(configDirectory, 'daemon-ipc.json'));
+      try {
+        accepting = false;
+        for (const socket of sockets) socket.destroy();
+        await new Promise<void>((resolve, reject) => server.close((error) => error === undefined ? resolve() : reject(error)));
+        const state = await readDaemonIpcState(configDirectory);
+        if (state?.capability === capability) await rm(join(configDirectory, 'daemon-ipc.json'));
+      } finally { await timingLog?.close(); }
     },
   };
 }

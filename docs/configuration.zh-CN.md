@@ -2052,6 +2052,14 @@ logging:
 
 常规 debug 日志按进程写入 `.takt/runs/debug-{timestamp}/logs/debug-{timestamp}.log`，格式为 NDJSON。prompt/response 日志按 workflow run 写入 `.takt/runs/<run>/logs/<sessionId>-prompts.jsonl`。
 
+### Daemon IPC 耗时日志
+
+要记录 Director 和 Manager 的慢 IPC 请求，请在全局配置中设置 `logging.debug: true`、`logging.trace: true` 或 `logging.level: debug`。运行 `takt daemon stop` 后重新启动 daemon。daemon 的 `TAKT_LOGGING` 环境变量覆盖整个 `logging` 对象。`TAKT_LOGGING_DEBUG`、`TAKT_LOGGING_TRACE` 和 `TAKT_LOGGING_LEVEL` 可进一步覆盖相应字段。
+
+自动启动和通过 `takt daemon --resident` 启动时，daemon 都将耗时记录写入配置目录下的 `logs/daemon-ipc-timing-*.jsonl`。配置目录默认为 `~/.takt`，可通过 `TAKT_CONFIG_DIR` 修改。无法打开耗时日志时，daemon 仍可启动。
+
+daemon 在解码 IPC 帧并开始处理请求时开始计时。客户端独立计量 5 秒超时。`enabled` 表示已启用诊断，`pending` 表示 daemon 处理请求已过 4.5 秒且仍在处理中。耗时至少 2 秒的请求还会记录响应（`response_*`）、快照传输（`transfer_*`）的结果，或客户端在响应入队前断开连接的情况（`request_disconnected`）。`stagesMs` 记录自请求开始处理起的累计耗时，可区分调度排队、快照获取、响应写入和快照传输。使用 `requestIdHash` 关联同一请求的日志。并行计时数或待写入日志达到上限时，daemon 会省略部分记录。
+
 ### 详细控制台输出
 
 ```yaml

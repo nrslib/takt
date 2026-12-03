@@ -35,7 +35,7 @@ import { startWatchLoop, type WatchLoop } from './watchers/loop.js';
 import { FileDaemonWatchSource } from './watchSource.js';
 import { receiveInboxChange, restoreLegacyConversations, retireLegacyPatrols } from './inbox.js';
 import { isPreparedGoalPrNotice, PreparedGoalPrNotices } from './preparedGoalPrNotice.js';
-import { globalDaemonConfiguration, readDaemonConfiguration } from './configuration.js';
+import { globalDaemonConfiguration, isDaemonDebugLoggingEnabled, readDaemonConfiguration } from './configuration.js';
 import { startManagerPatrols } from './patrols.js';
 import { inquiryAnswerEvent } from './inquiryAnswerEvent.js';
 import { TaskDispatcher } from './taskDispatcher.js';
@@ -235,7 +235,7 @@ export async function startDaemon(options: {
       }, channelId: config.manager.slack.channel_id,
         allowedUserIds: config.manager.slack.allowed_user_ids, language: config.language ?? global.language ?? 'en' });
     }
-    ipc = await createConversationIpcServer(directory, options.owner, input);
+    ipc = await createConversationIpcServer(directory, options.owner, input, isDaemonDebugLoggingEnabled(global.logging));
     epicWatcher = startEpicWatcher(conversations, dispatcher, reportDaemonError);
     options.signal.throwIfAborted();
     const files = new DaemonPersistedFiles(directory);

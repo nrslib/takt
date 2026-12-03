@@ -2244,6 +2244,14 @@ logging:
 
 General debug logs are process-scoped and written to `.takt/runs/debug-{timestamp}/logs/debug-{timestamp}.log` in NDJSON format. Prompt/response logs are workflow-run-scoped and written to `.takt/runs/<run>/logs/<sessionId>-prompts.jsonl`.
 
+### Daemon IPC timing logs
+
+To record slow Director and Manager IPC requests, set `logging.debug: true`, `logging.trace: true`, or `logging.level: debug` in the global configuration. Run `takt daemon stop`, then start the daemon again. The daemon's `TAKT_LOGGING` environment variable replaces the `logging` object. `TAKT_LOGGING_DEBUG`, `TAKT_LOGGING_TRACE`, and `TAKT_LOGGING_LEVEL` override the corresponding fields.
+
+Both automatic startup and `takt daemon --resident` write timing records to `logs/daemon-ipc-timing-*.jsonl` in the configuration directory. The configuration directory defaults to `~/.takt` and can be set with `TAKT_CONFIG_DIR`. The daemon can still start if it cannot open the timing log.
+
+The daemon measures each request from the start of request handling, after decoding the IPC frame. The client measures its 5-second timeout separately. An `enabled` event marks when diagnostics were enabled. A `pending` event marks a request still in progress after 4.5 seconds of daemon-side handling. Requests lasting 2 seconds or longer also record how the response (`response_*`) or snapshot transfer (`transfer_*`) ended, or whether the client disconnected before the response was queued (`request_disconnected`). The `stagesMs` fields are elapsed times since handling began and distinguish dispatcher queueing, snapshot capture, response writes, and transfer. Use `requestIdHash` to correlate records for the same request. The daemon skips some records when it reaches the limit on active measurements or queued log writes.
+
 ### Detailed Console Output
 
 Enable detailed console output by setting `logging.level: debug`:
