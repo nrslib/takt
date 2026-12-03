@@ -654,13 +654,12 @@ function parseMachineCheckEvidenceHistory(snapshot: PrivateFileReadSnapshot, inp
 }
 
 function machineCheckEvidenceKey(attempt: MachineCheckEvidence): string {
-  // The same attempt can be read from more than one summary.
+  // The same attempt can be read from more than one summary, even if its artifacts are missing.
   return JSON.stringify([
     attempt.artifactStepId ?? attempt.stepName,
     attempt.displayUses ?? attempt.uses,
     attempt.entrySequence,
     attempt.artifactSequence,
-    attempt.resultPath,
     attempt.startedAt,
   ]);
 }

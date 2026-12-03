@@ -164,7 +164,8 @@ export class ReportInstructionBuilder {
         entrySequence: this.context.machineCheckEntrySequence,
         evidence: this.context.machineCheckEvidence,
         displayCheckId: this.context.machineCheckDisplayId,
-        directiveCheckIds: this.step.policyContents?.flatMap((content) => content.machineCheckIds ?? []) ?? [],
+        directiveCheckIds: this.context.reportInputs?.directiveCheckIds
+          ?? this.step.policyContents?.flatMap((content) => content.machineCheckIds ?? []) ?? [],
       }),
     });
   }

@@ -2817,8 +2817,7 @@ export function run(input: string, format?: string): void {
     });
     const snapshot = readFileSync(join(runPaths.contextPolicyAbs, snapshotName!), 'utf8');
     expect(snapshot).toContain(fixedPolicy);
-    expect(snapshot.split('\n').filter((line) => line.startsWith('### Machine check coordination: ')))
-      .toEqual([`### Machine check coordination: ${alias}`]);
+    expect(snapshot.split(alias).length - 1).toBe(1);
     expect(snapshot).not.toContain(secret);
   });
 

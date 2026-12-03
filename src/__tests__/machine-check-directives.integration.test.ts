@@ -313,11 +313,19 @@ describe('machine check reviewer results', () => {
     expect(end).toBeGreaterThan(start);
     const renderedPolicy = withEvidence.slice(start, end);
     expect(renderedPolicy).not.toContain(evidence.resultPath);
+    expect(renderedPolicy).not.toContain(evidence.stdoutPath);
+    expect(renderedPolicy).not.toContain(evidence.stderrPath);
+    expect(renderedPolicy).not.toContain(evidence.summaryPath);
     expect(renderedPolicy).not.toMatch(/"(?:resultPath|findings)"\s*:/i);
     for (const finding of evidence.findings) expect(renderedPolicy).not.toContain(finding.message);
     const view = reviewerView(withEvidence);
     expect(view.current_results).toMatchObject([
-      { check_id: 'custom/check', status: 'FAIL', latest_result: { resultPath: evidence.resultPath, findings: evidence.findings } },
+      {
+        check_id: 'custom/check', status: 'FAIL', latest_result: {
+          resultPath: evidence.resultPath, findings: evidence.findings,
+          stdoutPath: evidence.stdoutPath, stderrPath: evidence.stderrPath, summaryPath: evidence.summaryPath,
+        },
+      },
     ]);
     expect(view.previous_results).toEqual([]);
     expect(reviewerView(withoutEvidence).current_results).toMatchObject([
@@ -336,6 +344,45 @@ describe('machine check reviewer results', () => {
 
     expect(reviewerView(instruction).current_results).toEqual([
       expect.objectContaining({ check_id: 'custom/check', status: 'NOT_RUN', attempts: [] }),
+    ]);
+  });
+
+  it('uses the Phase 1 effective policy directives in the report built from the original step', () => {
+    const fixedId = 'custom/fixed';
+    const selectedId = 'custom/check';
+    const selectedAlias = `~${'A'.repeat(64)}`;
+    const step = makeStep({
+      name: 'edit',
+      policyContents: [{ content: 'Fixed rule', machineCheckIds: [fixedId] }],
+      outputContracts: [{ name: 'report.md', format: 'Findings' }],
+    });
+    const instructionContext = makeInstructionContext({
+      machineCheckEntrySequence: 1,
+      machineCheckDisplayId: (id) => id === selectedId ? selectedAlias : id,
+    });
+    const work = new InstructionBuilder(step, {
+      ...instructionContext,
+      policyContents: [...step.policyContents!, { content: 'Selected rule', machineCheckIds: [selectedId] }],
+    }).prepare();
+    expect(reviewerView(work.text).current_results).toEqual([
+      { check_id: fixedId, status: 'NOT_RUN', attempts: [] },
+      { check_id: selectedAlias, status: 'NOT_RUN', attempts: [] },
+    ]);
+
+    const report = new ReportInstructionBuilder(step, {
+      ...instructionContext,
+      reportDir: projectDir,
+      reportInputs: work.reportInputs,
+      machineCheckEvidence: [reviewerEvidence(), reviewerEvidence({ uses: 'custom/unrelated' })],
+    }).build();
+
+    expect(reviewerView(report).current_results).toEqual([
+      { check_id: fixedId, status: 'NOT_RUN', attempts: [] },
+      expect.objectContaining({
+        check_id: selectedAlias,
+        status: 'FAIL',
+        latest_result: expect.objectContaining({ uses: selectedAlias, status: 'FAIL' }),
+      }),
     ]);
   });
 

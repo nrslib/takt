@@ -258,6 +258,7 @@ export class InstructionBuilder {
 
     // Policy facet content
     const policyContents = this.context.policyContents ?? this.step.policyContents;
+    const directiveCheckIds = policyContents?.flatMap((content) => content.machineCheckIds ?? []);
     const displayCheckId = this.context.machineCheckDisplayId ?? machineCheckDisplayResolver(this.context.machineCheckEvidence);
     const policyStrings = policyContents?.map((policy) => renderMachineCheckPolicy(policy, displayCheckId).content);
     const hasPolicy = !!(policyStrings && policyStrings.length > 0);
@@ -333,7 +334,7 @@ export class InstructionBuilder {
         entrySequence: this.context.machineCheckEntrySequence,
         evidence: this.context.machineCheckEvidence,
         displayCheckId,
-        directiveCheckIds: policyContents?.flatMap((content) => content.machineCheckIds ?? []) ?? [],
+        directiveCheckIds: directiveCheckIds ?? [],
       }),
     });
     const referencedReports = new Map(
@@ -349,6 +350,7 @@ export class InstructionBuilder {
       reportInputs: {
         userInputs: [...this.context.userInputs],
         ...(previousResponsePrepared ? { previousResponse: previousResponsePrepared } : {}),
+        ...(directiveCheckIds === undefined ? {} : { directiveCheckIds }),
       },
     };
   }

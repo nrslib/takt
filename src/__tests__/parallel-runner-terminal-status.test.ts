@@ -547,9 +547,14 @@ describe('ParallelRunner terminal sub-step statuses', () => {
       if (signal === undefined) throw new Error('The sibling provider must receive an abort signal');
       signal.throwIfAborted();
       const aborted = once(signal, 'abort', { signal: cleanup.signal });
+      const captureEvidence = () => onSiblingAbort([...machineCheckEvidence]);
+      signal.addEventListener('abort', captureEvidence, { once: true });
       siblingEvents.emit('started');
-      await aborted;
-      onSiblingAbort(machineCheckEvidence.at(-1));
+      try {
+        await aborted;
+      } finally {
+        signal.removeEventListener('abort', captureEvidence);
+      }
       return makeAgentResponse({
         persona,
         status: 'error',
@@ -566,11 +571,9 @@ describe('ParallelRunner terminal sub-step statuses', () => {
     const [result] = await Promise.all([execution, siblingStarted]);
 
     expect(executeAgent).toHaveBeenCalledTimes(2);
-    expect(onSiblingAbort).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      stepName: checked.name,
-      status: 'FAIL',
-      exhausted: true,
-    }));
+    expect(onSiblingAbort).toHaveBeenCalledExactlyOnceWith(expect.arrayContaining([
+      expect.objectContaining({ stepName: checked.name, status: 'FAIL', exhausted: true }),
+    ]));
     expect(workflow.signal.aborted).toBe(false);
     expect(subStepDeadline.signal.aborted).toBe(false);
     expect(state.stepOutputs.get(sibling.name)?.status).toBe('error');

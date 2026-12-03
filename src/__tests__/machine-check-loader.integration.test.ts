@@ -58,9 +58,16 @@ function createProject(): string {
   return root;
 }
 
-function writeDefinition(root: string, name: string, enforcement: 'required' | 'advisory' = 'required'): void {
+function writeDefinition(
+  root: string,
+  name: string,
+  defaults: 'advisory' | { maxAttempts: number; onExhausted: 'abort' | 'continue' } = { maxAttempts: 3, onExhausted: 'abort' },
+): void {
   const path = join(root, '.takt', 'checks', ...`${name}.yaml`.split('/'));
   mkdirSync(join(path, '..'), { recursive: true });
+  const settings = defaults === 'advisory'
+    ? 'enforcement: advisory'
+    : `enforcement: required\n  max_attempts: ${defaults.maxAttempts}\n  on_exhausted: ${defaults.onExhausted}`;
   writeFileSync(path, `
 name: ${name}
 executor:
@@ -69,7 +76,7 @@ executor:
 applicability: {}
 defaults:
   scope: task_diff
-  enforcement: ${enforcement}${enforcement === 'advisory' ? '' : '\n  max_attempts: 3\n  on_exhausted: abort'}
+  ${settings}
 `);
 }
 
@@ -758,11 +765,11 @@ describe('machine check override and fragment resolution', () => {
     { language: 'en', docName: 'configuration.md', lineEnding: '\n', insertComment: false },
     { language: 'ja', docName: 'configuration.ja.md', lineEnding: '\r\n', insertComment: false },
     { language: 'ja', docName: 'configuration.ja.md', lineEnding: '\r\n', insertComment: true },
-  ])(
-    'loads the $language configuration example with the standard implementation workflows (comments=$insertComment)',
-    ({ language, docName, lineEnding, insertComment }) => {
+  ].flatMap((example) => (['advisory', 'required'] as const).map((enforcement) => ({ ...example, enforcement }))))(
+    'loads the $language configuration example with the standard implementation workflows (comments=$insertComment, default=$enforcement)',
+    ({ language, docName, lineEnding, insertComment, enforcement }) => {
       const root = createProject();
-      writeDefinition(root, 'project/lint');
+      writeDefinition(root, 'project/lint', enforcement === 'advisory' ? 'advisory' : { maxAttempts: 7, onExhausted: 'continue' });
       writeDefinition(root, 'project/existing-script');
       const markdown = readFileSync(new URL(`../../docs/${docName}`, import.meta.url), 'utf8');
       const doc = (insertComment
@@ -780,7 +787,9 @@ describe('machine check override and fragment resolution', () => {
         const path = fileURLToPath(new URL(`../../builtins/${language}/workflows/${name}.yaml`, import.meta.url));
         const workflow = loadWorkflowFromFile(path, root);
         const checks = workflow.steps.find((step) => step.name === 'implement')?.machineChecks;
-        expect(checks?.map((check) => check.uses), name).toContain('project/lint');
+        expect(checks, name).toContainEqual(expect.objectContaining({
+          uses: 'project/lint', enforcement: 'required', maxAttempts: 3, onExhausted: 'abort',
+        }));
         expect(checks, name).toContainEqual(expect.objectContaining({
           uses: 'project/existing-script',
           enforcement: 'advisory',

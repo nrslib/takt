@@ -24,7 +24,7 @@ import * as redundantOptionalCall from '../core/workflow/machine-checks/redundan
 import { makeStep } from './engine-test-helpers.js';
 import { makeInstructionContext } from './test-helpers.js';
 import { makeMachineCheckEvidence } from './helpers/machine-check-evidence.js';
-import { parseMachineCheckReviewResults } from './helpers/machine-check-review-results.js';
+import { findMachineCheckReviewResultsBlock, parseMachineCheckReviewResults } from './helpers/machine-check-review-results.js';
 
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>();
@@ -486,8 +486,9 @@ describe('machine check evidence persistence', () => {
         check_id: displayUses, status, latest_result: { uses: displayUses, status, findings, resultPath },
       })),
     });
-    const headings = instruction.split('\n').filter((line) => line.startsWith('### Machine check coordination: '));
-    expect(headings).toEqual(aliases.map((alias) => `### Machine check coordination: ${alias}`));
+    const resultsBlock = findMachineCheckReviewResultsBlock(instruction)!;
+    const policyBody = instruction.replace(resultsBlock.text, '');
+    for (const alias of aliases) expect(policyBody.split(alias!).length - 1).toBe(1);
     for (const secret of fixtureSecrets) expect(instruction).not.toContain(secret);
 
     const summaryPath = join(runRoot, 'machine-checks', 'summary.json');
@@ -703,9 +704,9 @@ describe('machine check evidence persistence', () => {
       makeInstructionContext({ machineCheckEntrySequence: 2, machineCheckEvidence: restored }),
     ).build();
 
-    const heading = instruction.split('\n').find((line) => line.startsWith('### Machine check coordination: '));
     const displayId = restored[0]!.displayUses!;
-    expect(heading).toBe(`### Machine check coordination: ${displayId}`);
+    const resultsBlock = findMachineCheckReviewResultsBlock(instruction)!;
+    expect(instruction.replace(resultsBlock.text, '')).toContain(displayId);
     expect(instruction).not.toContain(secretValue);
     expect(parseMachineCheckReviewResults(instruction)).toMatchObject({
       current_results: [{ check_id: displayId, status: 'NOT_RUN' }],
@@ -1038,6 +1039,30 @@ describe('machine check evidence persistence', () => {
     }
 
     expect(() => readMachineCheckEvidenceHistory({ runRoot, projectRoot })).toThrow('not a regular file');
+  });
+
+  it.each(['omitted', 'broken'] as const)('deduplicates a restored attempt when its result reference is %s', (reference) => {
+    const projectRoot = project();
+    const runRoot = join(projectRoot, 'run');
+    const first = writeAttempt({
+      projectRoot, runRoot, stepName: 'edit', artifactSequence: 1, status: 'FAIL', history: [],
+    });
+    const second = writeAttempt({
+      projectRoot, runRoot, stepName: 'edit', artifactSequence: 2, status: 'PASS', history: [first],
+    });
+    if (reference === 'omitted') {
+      const summaryPath = join(projectRoot, first.summaryPath!);
+      const summary = JSON.parse(readFileSync(summaryPath, 'utf8'));
+      delete summary.attempts[0].result;
+      writeFileSync(summaryPath, JSON.stringify(summary));
+    } else {
+      rmSync(join(projectRoot, first.resultPath!));
+    }
+    const history = [first];
+
+    restoreMachineCheckEvidenceHistory({ projectRoot, runRoot, isChildWorkflow: true }, history);
+
+    expect(history).toEqual([first, second]);
   });
 
   it('only recovers a child summary read when the parent recorded a save failure for that summary', () => {
