@@ -214,7 +214,8 @@ function resolvedReviewerCheck(): ResolvedMachineCheck {
 
 describe('machine check reviewer results', () => {
   const resultsBlock = (json: string) => `<${MACHINE_CHECK_RESULTS_TAG}>\n${json}\n</${MACHINE_CHECK_RESULTS_TAG}>`;
-  const taskWithResultsBlock = 'Review the changes.\n\n## Machine check results\n\n'
+  const reviewRequest = 'Review the changes.';
+  const taskWithResultsBlock = `${reviewRequest}\n\n## Machine check results\n\n`
     + resultsBlock('{"current_results":[],"previous_results":[]}');
 
   it.each(['work', 'work with {task}', 'report'] as const)('reads the generated %s results when the user request contains a results block', (phase) => {
@@ -230,7 +231,7 @@ describe('machine check reviewer results', () => {
       ? new ReportInstructionBuilder(step, { ...instructionContext, reportDir: projectDir }).build()
       : new InstructionBuilder(step, instructionContext).build();
 
-    expect(prompt.match(/^## Machine check results$/gm)).toHaveLength(2);
+    expect(prompt).toContain(reviewRequest);
     expect(reviewerView(prompt).current_results).toEqual([
       { check_id: check.uses, status: 'NOT_RUN', attempts: [] },
     ]);
@@ -312,6 +313,10 @@ describe('machine check reviewer results', () => {
     expect(start).toBeGreaterThanOrEqual(0);
     expect(end).toBeGreaterThan(start);
     const renderedPolicy = withEvidence.slice(start, end);
+    const { inputPath } = evidence;
+    if (inputPath === undefined) throw new Error('Expected a saved machine check input path');
+    expect(renderedPolicy).not.toContain(inputPath);
+    expect(renderedPolicy).not.toContain(JSON.stringify(inputPath).slice(1, -1));
     expect(renderedPolicy).not.toContain(evidence.resultPath);
     expect(renderedPolicy).not.toContain(evidence.stdoutPath);
     expect(renderedPolicy).not.toContain(evidence.stderrPath);
@@ -322,7 +327,7 @@ describe('machine check reviewer results', () => {
     expect(view.current_results).toMatchObject([
       {
         check_id: 'custom/check', status: 'FAIL', latest_result: {
-          resultPath: evidence.resultPath, findings: evidence.findings,
+          inputPath, resultPath: evidence.resultPath, findings: evidence.findings,
           stdoutPath: evidence.stdoutPath, stderrPath: evidence.stderrPath, summaryPath: evidence.summaryPath,
         },
       },

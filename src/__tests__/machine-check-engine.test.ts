@@ -5,7 +5,7 @@ import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { StructuredCaller } from '../agents/structured-caller.js';
 import type { MachineCheckEnforcement, MachineCheckEvidence, MachineCheckOnExhausted, ResolvedMachineCheck, WorkflowConfig, WorkflowResumePoint, WorkflowStep } from '../core/models/index.js';
-import type { StepProviderInfo } from '../core/workflow/types.js';
+import type { StepProviderInfo, WorkflowEvents } from '../core/workflow/types.js';
 import { machineCheckIdFingerprint, machineCheckOpaqueId } from '../core/workflow/machine-checks/attempts.js';
 import { expandMachineCheckDirectives } from '../core/workflow/machine-checks/directives.js';
 import { renderMachineCheckReviewResults } from '../core/workflow/machine-checks/review-results.js';
@@ -62,7 +62,7 @@ let cwd: string;
 let engine: WorkflowEngine | undefined;
 let lastAbortReason: string | undefined;
 const externalRoots: string[] = [];
-const gitRepositoryEnvKeys = ['GIT_INDEX_FILE', 'GIT_DIR', 'GIT_WORK_TREE'] as const;
+const gitRepositoryEnvKeys = ['GIT_INDEX_FILE', 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_OBJECT_DIRECTORY'] as const;
 
 function git(...args: string[]): string {
   const env = { ...process.env };
@@ -1021,12 +1021,12 @@ process.exit(count % 2 === 1 ? 7 : 0);
     const abort = vi.fn();
     engine.on('workflow:abort', abort);
     engine.on('workflow:abort', (_state, reason) => { lastAbortReason = String(reason); });
-    const providersByStep = new Map<string | undefined, Array<string | undefined>>();
+    const providersByStep = new Map<string | undefined, Array<Pick<StepProviderInfo, 'provider' | 'model'>>>();
     const editInstructions: string[] = [];
     vi.mocked(runAgent).mockImplementation(async (persona, instruction, options) => {
       options.onPromptResolved?.({ systemPrompt: '', userInstruction: instruction });
       const providers = providersByStep.get(persona) ?? [];
-      providers.push(options.resolvedProvider);
+      providers.push({ provider: options.resolvedProvider, model: options.resolvedModel });
       providersByStep.set(persona, providers);
       if (persona === 'edit') editInstructions.push(instruction);
       if (persona === 'sibling' && options.resolvedProvider === 'codex') {
@@ -1061,8 +1061,14 @@ process.exit(count % 2 === 1 ? 7 : 0);
     }
 
     expect(providersByStep).toEqual(new Map([
-      ['edit', ['codex', 'codex']],
-      ['sibling', ['codex', 'opencode']],
+      ['edit', [
+        { provider: 'codex', model: 'primary-model' },
+        { provider: 'codex', model: 'primary-model' },
+      ]],
+      ['sibling', [
+        { provider: 'codex', model: 'primary-model' },
+        { provider: 'opencode', model: 'fallback-model' },
+      ]],
     ]));
     expect(readFileSync(join(cwd, '.takt', 'check-count'), 'utf8')).toBe('2');
     expect(runReportPhase).not.toHaveBeenCalled();
@@ -3485,7 +3491,7 @@ process.exit(7);
       reportDirName: 'machine-checks',
       workflowCallResolver: ({ step }) => step.name === 'ordinary' ? ordinaryChild : machineChild,
     });
-    const abort = vi.fn();
+    const abort = vi.fn<WorkflowEvents['workflow:abort']>();
     engine.on('workflow:abort', (_state, reason) => { lastAbortReason = String(reason); });
     engine.on('workflow:abort', abort);
     let notifyOrdinaryAbortReachedParent!: () => void;
@@ -3523,8 +3529,13 @@ process.exit(7);
     expect(ordinaryOutput).toMatchObject({ status: 'error' });
     expect(ordinaryOutput?.error).toEqual(expect.any(String));
     expect(abort).toHaveBeenCalledOnce();
-    expect(abort.mock.calls[0]?.[2]).toBe('machine_check');
-    const finalFailure = abort.mock.calls[0]?.[3];
+    const [, abortReason, abortKind, finalFailure] = abort.mock.calls[0]!;
+    expect(abortKind).toBe('machine_check');
+    const selectedError = state.stepOutputs.get(machineStep.name)?.error;
+    expect(selectedError).toContain(check.uses);
+    expect(selectedError).toContain(expectedStatus);
+    expect(abortReason).toBe(selectedError);
+    expect(finalFailure.error).toBe(selectedError);
     expect(finalFailure).toMatchObject({
       kind: 'machine_check',
       step: expectedStep,
@@ -3565,7 +3576,7 @@ process.exit(7);
     runMetaManager.projectTerminal({
       status: 'failed',
       iterations: state.iteration,
-      reason: String(abort.mock.calls[0]?.[1]),
+      reason: abortReason,
       failure: {
         step: finalFailure.step,
         error: finalFailure.error,
@@ -3574,15 +3585,14 @@ process.exit(7);
       },
       endTime: new Date().toISOString(),
     });
-    const metadata = JSON.parse(readFileSync(runPaths.metaAbs, 'utf8')) as {
-      status: string;
-      failure?: { kind?: string; step: string; machineCheckEvidence?: MachineCheckEvidence };
-    };
+    const metadata: unknown = JSON.parse(readFileSync(runPaths.metaAbs, 'utf8'));
     expect(metadata).toMatchObject({
       status: 'failed',
+      reason: abortReason,
       failure: {
         kind: 'machine_check',
         step: expectedStep,
+        error: finalFailure.error,
         machineCheckEvidence: {
           uses: 'project/existing-script',
           status: expectedStatus,

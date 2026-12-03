@@ -70,7 +70,7 @@ describe('machine check applicability', () => {
     }, (tool) => tool === 'node')).toMatchObject({ status: 'ERROR', reason: expect.stringContaining('missing') });
   });
 
-  it('returns the executable resolution reasons for all unavailable tools', () => {
+  it('returns the executable resolution reasons for all unavailable tool entries, including duplicates', () => {
     const npmReason = 'Use a directly executable binary such as node.exe';
     const checkReason = 'Executable is unavailable on PATH: check';
     const resolver = vi.mocked(resolveMachineCheckExecutable);
@@ -79,14 +79,15 @@ describe('machine check applicability', () => {
       throw new Error(tool === 'npm' ? npmReason : checkReason);
     });
 
-    const result = evaluateMachineCheckApplicability({ tools: { all: ['node', 'npm', 'check'] } }, {
+    const tools = ['node', 'npm', 'check', 'npm'];
+    const result = evaluateMachineCheckApplicability({ tools: { all: tools } }, {
       repositoryRoot: '/unused',
       projectRoot: '/unused',
       commandCwd: '/unused',
       changedFiles: [],
     });
 
-    expect(resolver.mock.calls.map(([tool]) => tool)).toEqual(['node', 'npm', 'check']);
+    expect(resolver.mock.calls.map(([tool]) => tool)).toEqual(tools);
     if (result.status !== 'ERROR') throw new Error(`Expected tool resolution ERROR, got ${result.status}`);
     const prefix = 'Required tools are unavailable: ';
     expect(result.reason.startsWith(prefix)).toBe(true);
@@ -94,6 +95,7 @@ describe('machine check applicability', () => {
       const [tool, reason] = entry.split(' (', 2);
       return [tool, reason?.slice(0, -1)] as const;
     });
-    expect(new Map(missingTools)).toEqual(new Map([['npm', npmReason], ['check', checkReason]]));
+    const expectedMissingTools = [['npm', npmReason], ['check', checkReason], ['npm', npmReason]];
+    expect(missingTools.sort()).toEqual(expectedMissingTools.sort());
   });
 });
