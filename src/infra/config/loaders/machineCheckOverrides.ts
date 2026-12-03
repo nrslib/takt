@@ -6,6 +6,7 @@ import type {
 import { withWorkflowConfigErrorPath } from '../../../core/workflow/workflow-config-error.js';
 import { getErrorMessage } from '../../../shared/utils/error.js';
 import { formatIssuePath } from '../issuePath.js';
+import { getGlobalConfigPath, getProjectConfigPath } from '../paths.js';
 import type { MachineCheckRegistry } from './machineCheckDefinitionLoader.js';
 
 type MachineCheckBindingSource = 'global' | 'project' | 'workflow';
@@ -17,8 +18,9 @@ interface MachineCheckBinding {
 }
 
 export class MachineCheckOverrideResolutionError extends Error {
-  constructor(cause: unknown, source: 'global' | 'project', path: readonly PropertyKey[]) {
-    super(`${source} ${formatIssuePath(path)}: ${getErrorMessage(cause)}`, { cause });
+  constructor(cause: unknown, source: 'global' | 'project', path: readonly PropertyKey[], configPath?: string) {
+    const location = configPath === undefined ? '' : ` (${configPath})`;
+    super(`${source} ${formatIssuePath(path)}: ${getErrorMessage(cause)}${location}`, { cause });
     this.name = 'MachineCheckOverrideResolutionError';
   }
 }
@@ -29,16 +31,23 @@ function bindingResolutionError(error: unknown, { source, path }: MachineCheckBi
     : new MachineCheckOverrideResolutionError(error, source, path);
 }
 
+function machineCheckStepOverridePath(stepName: string): readonly string[] {
+  return ['workflow_overrides', 'steps', stepName, 'machine_checks'];
+}
+
 export function rejectUnsupportedMachineCheckStepOverrides(input: {
   readonly stepName: string;
+  readonly projectDir: string;
+  readonly reason: string;
   readonly projectOverrides: WorkflowOverrides | undefined;
   readonly globalOverrides: WorkflowOverrides | undefined;
 }): void {
-  if (
-    input.globalOverrides?.steps?.[input.stepName]?.machineChecks !== undefined
-    || input.projectOverrides?.steps?.[input.stepName]?.machineChecks !== undefined
-  ) {
-    throw new Error('machine_checks is only supported on agent steps and parallel agent sub-steps');
+  const path = machineCheckStepOverridePath(input.stepName);
+  if (input.globalOverrides?.steps?.[input.stepName]?.machineChecks !== undefined) {
+    throw new MachineCheckOverrideResolutionError(new Error(input.reason), 'global', path, getGlobalConfigPath());
+  }
+  if (input.projectOverrides?.steps?.[input.stepName]?.machineChecks !== undefined) {
+    throw new MachineCheckOverrideResolutionError(new Error(input.reason), 'project', path, getProjectConfigPath(input.projectDir));
   }
 }
 
@@ -54,7 +63,7 @@ export function applyMachineCheckOverrides(input: {
 }): ResolvedMachineCheck[] | undefined {
   const bindings: MachineCheckBinding[] = [];
   const commonOverridePath = ['workflow_overrides', 'machine_checks'];
-  const stepOverridePath = ['workflow_overrides', 'steps', input.stepName, 'machine_checks'];
+  const stepOverridePath = machineCheckStepOverridePath(input.stepName);
   const append = (
     references: readonly MachineCheckReference[] | undefined,
     source: MachineCheckBindingSource,

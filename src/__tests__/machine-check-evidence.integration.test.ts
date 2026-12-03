@@ -9,6 +9,7 @@ import {
   readMachineCheckAttemptAllocations,
   readMachineCheckEvidenceHistory,
   reserveMachineCheckAttempt,
+  restoreMachineCheckEvidenceHistory,
   writeMachineCheckEvidence,
   writeMachineCheckInput,
 } from '../core/workflow/machine-checks/evidence.js';
@@ -17,6 +18,7 @@ import { renderMachineCheckReviewResults } from '../core/workflow/machine-checks
 import * as redundantOptionalCall from '../core/workflow/machine-checks/redundant-optional-call.js';
 import { makeStep } from './engine-test-helpers.js';
 import { makeMachineCheckEvidence } from './helpers/machine-check-evidence.js';
+import { parseMachineCheckReviewResults } from './helpers/machine-check-review-results.js';
 
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>();
@@ -75,6 +77,7 @@ function writeAttempt(input: {
   stepName: string;
   artifactSequence: number;
   status: MachineCheckEvidence['status'];
+  enforcement?: MachineCheckEvidence['enforcement'];
   entrySequence?: number;
   history: readonly MachineCheckEvidence[];
 }): MachineCheckEvidence {
@@ -100,7 +103,11 @@ function writeAttempt(input: {
     runRoot: input.runRoot,
     projectRoot: input.projectRoot,
     reservedStepName: input.stepName,
-    evidence: { ...evidence(input.stepName, input.artifactSequence, input.status, input.entrySequence), inputPath },
+    evidence: {
+      ...evidence(input.stepName, input.artifactSequence, input.status, input.entrySequence),
+      enforcement: input.enforcement ?? 'required',
+      inputPath,
+    },
     executor: { type: 'command', command: './scripts/check.sh' },
     cwd: input.projectRoot,
     stdout: 'token=top-secret\ncheck output\n',
@@ -513,7 +520,7 @@ describe('machine check evidence persistence', () => {
     if (result.ok) {
       const saved = result.evidence?.[0];
       expect(saved).toMatchObject({ status: 'PASS', stepName: 'token=[REDACTED]' });
-      const view = JSON.parse(renderMachineCheckReviewResults({
+      const view = parseMachineCheckReviewResults(renderMachineCheckReviewResults({
         step: makeStep(stepName, { machineChecks: [check] }),
         entrySequence: entry.entrySequence,
         evidence: result.evidence,
@@ -564,6 +571,97 @@ describe('machine check evidence persistence', () => {
     }
 
     expect(() => readMachineCheckEvidenceHistory({ runRoot, projectRoot })).toThrow('not a regular file');
+  });
+
+  it('only recovers a child summary read when the parent recorded a save failure for that summary', () => {
+    const projectRoot = project();
+    const runRoot = join(projectRoot, '.takt', 'runs', 'parent');
+    const otherRunRoot = join(projectRoot, '.takt', 'runs', 'other');
+    const summaryPath = join(runRoot, 'machine-checks', 'summary.json');
+    mkdirSync(summaryPath, { recursive: true });
+    mkdirSync(join(otherRunRoot, 'machine-checks', 'summary.json'), { recursive: true });
+    const history: MachineCheckEvidence[] = [];
+    history.push(writeAttempt({
+      projectRoot, runRoot, stepName: 'edit', artifactSequence: 1, status: 'PASS', enforcement: 'advisory', history,
+    }));
+    expect(history[0]).toMatchObject({ status: 'ERROR', enforcement: 'advisory' });
+    expect(history[0]!.summaryPath).toBeUndefined();
+
+    expect(() => restoreMachineCheckEvidenceHistory({ projectRoot, runRoot, isChildWorkflow: true }, history))
+      .not.toThrow();
+    expect(() => restoreMachineCheckEvidenceHistory({ projectRoot, runRoot: otherRunRoot, isChildWorkflow: true }, history))
+      .toThrow('not a regular file');
+    expect(() => restoreMachineCheckEvidenceHistory({ projectRoot, runRoot, isChildWorkflow: false }, []))
+      .toThrow('not a regular file');
+
+    rmSync(summaryPath, { recursive: true });
+    writeFileSync(summaryPath, '{');
+    expect(() => restoreMachineCheckEvidenceHistory({ projectRoot, runRoot, isChildWorkflow: true }, history))
+      .toThrow(SyntaxError);
+  });
+
+  it('recovers a child summary read after a different filesystem error on the same advisory summary write', () => {
+    const projectRoot = project();
+    const runRoot = join(projectRoot, 'parent');
+    const otherRunRoot = join(projectRoot, 'other');
+    const summaryPath = join(runRoot, 'machine-checks', 'summary.json');
+    const otherSummaryPath = join(otherRunRoot, 'machine-checks', 'summary.json');
+    const history: MachineCheckEvidence[] = [];
+    const lstat = vi.mocked(lstatSync);
+    const originalLstat = lstat.getMockImplementation()!;
+    const saveError = Object.assign(new Error('EACCES: summary save denied'), { code: 'EACCES', path: summaryPath });
+    const readError = Object.assign(new Error('EIO: summary read failed'), { code: 'EIO', path: summaryPath });
+    const otherReadError = Object.assign(new Error('EIO: other summary read failed'), { code: 'EIO', path: otherSummaryPath });
+
+    try {
+      lstat.mockImplementation((path, options) => {
+        if (path === summaryPath) throw saveError;
+        return originalLstat(path, options);
+      });
+      const saved = writeAttempt({
+        projectRoot, runRoot, stepName: 'edit', artifactSequence: 1, status: 'PASS', enforcement: 'advisory', history,
+      });
+      history.push(saved);
+      expect(saved).toMatchObject({ status: 'ERROR', enforcement: 'advisory' });
+      expect(saved.reason).toContain(saveError.message);
+      expect(saved.summaryPath).toBeUndefined();
+
+      lstat.mockImplementation((path, options) => {
+        if (path === summaryPath) throw readError;
+        if (path === otherSummaryPath) throw otherReadError;
+        return originalLstat(path, options);
+      });
+      expect(() => restoreMachineCheckEvidenceHistory({ projectRoot, runRoot, isChildWorkflow: true }, history))
+        .not.toThrow();
+      expect(history).toEqual([saved]);
+      expect(() => restoreMachineCheckEvidenceHistory({ projectRoot, runRoot: otherRunRoot, isChildWorkflow: true }, history))
+        .toThrow(otherReadError);
+      expect(() => restoreMachineCheckEvidenceHistory({ projectRoot, runRoot, isChildWorkflow: true }, [saved]))
+        .toThrow(readError);
+      expect(() => restoreMachineCheckEvidenceHistory({ projectRoot, runRoot, isChildWorkflow: false }, history))
+        .toThrow(readError);
+    } finally {
+      lstat.mockReset();
+    }
+
+    writeFileSync(summaryPath, '{');
+    expect(() => restoreMachineCheckEvidenceHistory({ projectRoot, runRoot, isChildWorkflow: true }, history))
+      .toThrow(SyntaxError);
+    writeFileSync(summaryPath, '{"version":1,"attempts":{}}');
+    expect(() => restoreMachineCheckEvidenceHistory({ projectRoot, runRoot, isChildWorkflow: true }, history))
+      .toThrow(/Invalid machine check summary/);
+  });
+
+  it.each([false, true])('propagates corrupt required summary JSON when isChildWorkflow is %s', (isChildWorkflow) => {
+    const projectRoot = project();
+    const runRoot = join(projectRoot, '.takt', 'runs', 'run');
+    const history: MachineCheckEvidence[] = [];
+    history.push(writeAttempt({ projectRoot, runRoot, stepName: 'edit', artifactSequence: 1, status: 'PASS', history }));
+    writeFileSync(join(projectRoot, history[0]!.summaryPath!), '{');
+
+    expect(() => restoreMachineCheckEvidenceHistory(
+      { projectRoot, runRoot, isChildWorkflow }, isChildWorkflow ? history : [],
+    )).toThrow(SyntaxError);
   });
 
   it.skipIf(process.platform === 'win32')('sets new parent and attempt modes to 0700 under a restrictive umask', () => {

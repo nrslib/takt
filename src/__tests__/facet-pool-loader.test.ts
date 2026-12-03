@@ -15,6 +15,7 @@ import type { WorkflowEngineOptions } from '../core/workflow/types.js';
 import { InstructionBuilder } from '../core/workflow/instruction/InstructionBuilder.js';
 import { ReportInstructionBuilder } from '../core/workflow/instruction/ReportInstructionBuilder.js';
 import { executeStructuredAgent } from '../agents/structured-caller/transport.js';
+import { parseMachineCheckReviewResults } from './helpers/machine-check-review-results.js';
 import { makeInstructionContext } from './test-helpers.js';
 
 vi.mock('../agents/structured-caller/transport.js', async (importOriginal) => {
@@ -1038,7 +1039,7 @@ steps:
       } as AgentWorkflowStep;
     }
 
-    function reviewView(instruction: string): {
+    type ReviewView = {
       current_results: Array<{ check_id: string; status: string; attempts: MachineCheckEvidence[] }>;
       upstream_results?: Array<{
         check_id: string;
@@ -1047,11 +1048,10 @@ steps:
         latest_result: MachineCheckEvidence;
       }>;
       previous_results: MachineCheckEvidence[];
-    } {
-      const section = instruction.split('## Machine check results\n\n')[1]!;
-      const jsonStart = section.indexOf('{');
-      const nextHeading = section.indexOf('\n\n## ', jsonStart);
-      return JSON.parse(section.slice(jsonStart, nextHeading));
+    };
+
+    function reviewView(instruction: string): ReviewView {
+      return parseMachineCheckReviewResults(instruction) as ReviewView;
     }
 
     it.each(['inline', 'external'] as const)('keeps the selected %s pool directive identity through Phase 1, Phase 2, and re-entry', async (kind) => {

@@ -71,11 +71,12 @@ describe('machine check applicability', () => {
   });
 
   it('returns the executable resolution reasons for all unavailable tools', () => {
+    const npmReason = 'Use a directly executable binary such as node.exe';
+    const checkReason = 'Executable is unavailable on PATH: check';
     const resolver = vi.mocked(resolveMachineCheckExecutable);
     resolver.mockImplementation((tool) => {
       if (tool === 'node') return '/bin/node';
-      if (tool === 'npm') throw new Error('Use a directly executable binary such as node.exe');
-      throw new Error(`Executable is unavailable on PATH: ${tool}`);
+      throw new Error(tool === 'npm' ? npmReason : checkReason);
     });
 
     const result = evaluateMachineCheckApplicability({ tools: { all: ['node', 'npm', 'check'] } }, {
@@ -86,9 +87,13 @@ describe('machine check applicability', () => {
     });
 
     expect(resolver.mock.calls.map(([tool]) => tool)).toEqual(['node', 'npm', 'check']);
-    expect(result).toMatchObject({
-      status: 'ERROR',
-      reason: expect.stringMatching(/npm.*node\.exe.*check.*unavailable on PATH/s),
+    if (result.status !== 'ERROR') throw new Error(`Expected tool resolution ERROR, got ${result.status}`);
+    const prefix = 'Required tools are unavailable: ';
+    expect(result.reason.startsWith(prefix)).toBe(true);
+    const missingTools = result.reason.slice(prefix.length).split(', ').map((entry) => {
+      const [tool, reason] = entry.split(' (', 2);
+      return [tool, reason?.slice(0, -1)] as const;
     });
+    expect(new Map(missingTools)).toEqual(new Map([['npm', npmReason], ['check', checkReason]]));
   });
 });

@@ -19,7 +19,7 @@ import { renderPhaseContext } from '../../../shared/prompts/phase-context.js';
 import type { InjectedReport, Phase1ReportInputs } from './prepared-instruction.js';
 import type { Phase1ExecutionLogReference } from '../phase1-execution-log.js';
 import type { CommandQualityGateEvidence } from '../quality-gates/types.js';
-import { renderMachineCheckReviewResults } from '../machine-checks/review-results.js';
+import { escapeMachineCheckResultTags, renderMachineCheckReviewResults } from '../machine-checks/review-results.js';
 
 /**
  * Context for building report phase instruction.
@@ -121,7 +121,7 @@ export class ReportInstructionBuilder {
       outputContract = replaceTemplatePlaceholders(targetContract.format.trimEnd(), this.step, instrContext);
       hasOutputContract = true;
     }
-    return loadTemplate('perform_phase2_message', language, {
+    const variables = {
       phaseContext: renderPhaseContext(this.context.workflowAssignment ?? {
         stepName: this.step.name,
         stepIteration: this.context.stepIteration,
@@ -148,12 +148,6 @@ export class ReportInstructionBuilder {
       phase1ExecutionLogBytes: String(this.context.phase1ExecutionLog?.byteSize ?? 0),
       hasBeforeReportGateEvidence: (this.context.beforeReportGateEvidence?.length ?? 0) > 0,
       beforeReportGateEvidence: JSON.stringify(this.context.beforeReportGateEvidence ?? []),
-      machineCheckEvidence: renderMachineCheckReviewResults({
-        step: this.step,
-        entrySequence: this.context.machineCheckEntrySequence,
-        evidence: this.context.machineCheckEvidence,
-        directiveCheckIds: this.step.policyContents?.flatMap((content) => content.machineCheckIds ?? []) ?? [],
-      }),
       hasCompletionRetryDiagnostic:
         this.context.completionRetryDiagnostic !== undefined,
       completionRetryDiagnostic: this.context.completionRetryDiagnostic ?? '',
@@ -161,6 +155,15 @@ export class ReportInstructionBuilder {
       reportOutput,
       hasOutputContract,
       outputContract,
+    };
+    return loadTemplate('perform_phase2_message', language, {
+      ...escapeMachineCheckResultTags(variables),
+      machineCheckEvidence: renderMachineCheckReviewResults({
+        step: this.step,
+        entrySequence: this.context.machineCheckEntrySequence,
+        evidence: this.context.machineCheckEvidence,
+        directiveCheckIds: this.step.policyContents?.flatMap((content) => content.machineCheckIds ?? []) ?? [],
+      }),
     });
   }
 

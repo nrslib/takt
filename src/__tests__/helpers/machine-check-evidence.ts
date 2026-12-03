@@ -1,5 +1,6 @@
 import { join, normalize } from 'node:path';
 import type { MachineCheckEvidence } from '../../core/models/machine-check-types.js';
+import { machineCheckFingerprint } from '../../core/workflow/machine-checks/attempts.js';
 
 // Captured from reserveMachineCheckAttempt so terminal tests can use real references without reserving files.
 const attemptDirectory = normalize(
@@ -9,10 +10,17 @@ const attemptDirectory = normalize(
 export function makeMachineCheckEvidence(
   overrides: Partial<MachineCheckEvidence> = {},
 ): MachineCheckEvidence {
+  const stepName = overrides.stepName ?? 'edit';
   return {
     uses: 'project/existing-script',
-    stepName: 'edit',
+    stepName,
+    artifactStepId: machineCheckFingerprint(stepName),
     entrySequence: 1,
+    branchAncestry: [{
+      parallel: machineCheckFingerprint('reviewers'),
+      occurrence: 1,
+      branch: machineCheckFingerprint(stepName),
+    }],
     enforcement: 'required',
     onExhausted: 'abort',
     status: 'FAIL',

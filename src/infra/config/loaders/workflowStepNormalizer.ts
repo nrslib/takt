@@ -405,6 +405,8 @@ export function normalizeStepFromRaw(
   if (isWorkflowCallStep || isSystemStep) {
     rejectUnsupportedMachineCheckStepOverrides({
       stepName: step.name,
+      projectDir: context?.projectDir ?? workflowDir,
+      reason: 'machine_checks is only supported on agent steps and parallel agent sub-steps',
       projectOverrides,
       globalOverrides,
     });
@@ -465,14 +467,14 @@ export function normalizeStepFromRaw(
   ));
   const machineChecksPath = [...stepPath, 'machine_checks'];
   const inheritCommonChecks = step.parallel === undefined && step.arpeggio === undefined;
-  if (!inheritCommonChecks && (
-    globalOverrides?.steps?.[step.name]?.machineChecks !== undefined
-    || projectOverrides?.steps?.[step.name]?.machineChecks !== undefined
-  )) {
-    throw withWorkflowStepErrorPath(
-      new Error('machine_checks is not supported on parallel parent or arpeggio steps'),
-      machineChecksPath,
-    );
+  if (!inheritCommonChecks) {
+    rejectUnsupportedMachineCheckStepOverrides({
+      stepName: step.name,
+      projectDir: context?.projectDir ?? workflowDir,
+      reason: 'machine_checks is not supported on parallel parent or arpeggio steps',
+      projectOverrides,
+      globalOverrides,
+    });
   }
   const machineChecks = applyMachineCheckOverrides({
     stepName: step.name,

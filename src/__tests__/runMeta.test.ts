@@ -13,6 +13,7 @@ import { RunMetaManager } from '../features/tasks/execute/runMeta.js';
 import { setExecutionSecrets } from '../shared/utils/execution-secrets.js';
 import { parseRunMeta } from '../core/workflow/run/run-meta.js';
 import { makeMachineCheckEvidence } from './helpers/machine-check-evidence.js';
+import { machineCheckFingerprint } from '../core/workflow/machine-checks/attempts.js';
 
 function createRunPaths(): RunPaths {
   return buildRunPaths('/tmp/project', '20260409-force-fail-test');
@@ -244,6 +245,15 @@ describe('RunMetaManager', () => {
   it('should round-trip machine check failure evidence through terminal metadata', () => {
     const manager = new RunMetaManager(createRunPaths(), 'Force fail task', 'default');
     const machineCheckEvidence = makeMachineCheckEvidence();
+    const identities = {
+      artifactStepId: machineCheckFingerprint('edit'),
+      branchAncestry: [{
+        parallel: machineCheckFingerprint('reviewers'),
+        occurrence: 1,
+        branch: machineCheckFingerprint('edit'),
+      }],
+    };
+    expect(machineCheckEvidence).toMatchObject(identities);
 
     manager.projectTerminal({
       status: 'failed',
@@ -264,14 +274,14 @@ describe('RunMetaManager', () => {
         step: 'edit',
         error: 'machine check exhausted',
         kind: 'machine_check',
-        machineCheckEvidence,
+        machineCheckEvidence: { ...machineCheckEvidence, ...identities },
       },
     });
     expect(parseRunMeta(saved).failure).toEqual({
       step: 'edit',
       error: 'machine check exhausted',
       kind: 'machine_check',
-      machineCheckEvidence,
+      machineCheckEvidence: { ...machineCheckEvidence, ...identities },
     });
   });
 

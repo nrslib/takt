@@ -25,7 +25,7 @@ import { isNormalOrTeamLeaderWorkflowStep } from '../../models/workflow-types.js
 import { getCompanionInstructionCopy } from '../companion/evidence.js';
 import { renderWorkflowWideRules } from './workflow-wide-rules.js';
 import { formatCommandGateCwd, sanitizeCommandGatePromptText } from '../quality-gates/commandGateMessage.js';
-import { renderMachineCheckReviewResults } from '../machine-checks/review-results.js';
+import { escapeMachineCheckResultTags, renderMachineCheckReviewResults } from '../machine-checks/review-results.js';
 
 const CONTEXT_MAX_CHARS = 2000;
 
@@ -281,7 +281,7 @@ export class InstructionBuilder {
       : '';
     const failedGateGuidance = this.context.previousOutput?.beforeReportGateGuidance;
 
-    const text = loadTemplate('perform_phase1_message', language, {
+    const variables = {
       phaseContext: renderPhaseContext(this.context.workflowAssignment ?? {
         stepName: this.step.name,
         stepIteration: this.context.stepIteration,
@@ -311,12 +311,6 @@ export class InstructionBuilder {
       knowledgeContent,
       hasQualityGates,
       qualityGatesContent,
-      machineCheckResults: renderMachineCheckReviewResults({
-        step: this.step,
-        entrySequence: this.context.machineCheckEntrySequence,
-        evidence: this.context.machineCheckEvidence,
-        directiveCheckIds: policyContents?.flatMap((content) => content.machineCheckIds ?? []) ?? [],
-      }),
       beforeReportGates: renderBeforeReportGates(this.step, this.context.cwd),
       beforeReportGateFailed: this.context.previousOutput?.beforeReportGateFailed === true,
       failedGateGuidance: failedGateGuidance === undefined ? '' : JSON.stringify(failedGateGuidance),
@@ -329,6 +323,15 @@ export class InstructionBuilder {
       instructions,
       hasReportPreparation: reportPreparation.length > 0,
       reportPreparation,
+    };
+    const text = loadTemplate('perform_phase1_message', language, {
+      ...escapeMachineCheckResultTags(variables),
+      machineCheckResults: renderMachineCheckReviewResults({
+        step: this.step,
+        entrySequence: this.context.machineCheckEntrySequence,
+        evidence: this.context.machineCheckEvidence,
+        directiveCheckIds: policyContents?.flatMap((content) => content.machineCheckIds ?? []) ?? [],
+      }),
     });
     const referencedReports = new Map(
       [...workflowRules.injectedReports, ...prepared.injectedReports].map((report) => [`${report.kind ?? 'current'}:${report.reference}`, report]),

@@ -297,7 +297,7 @@ function reviewView(
   entrySequence: number,
   evidence: readonly MachineCheckEvidence[],
 ) {
-  return JSON.parse(renderMachineCheckReviewResults({
+  return parseMachineCheckReviewResults(renderMachineCheckReviewResults({
     step,
     entrySequence,
     evidence,
@@ -1493,6 +1493,64 @@ console.log('x'.repeat(${MAX_COMMAND_OUTPUT_BYTES}));
     expect(result).toMatchObject({
       status: 'ERROR', exit_code: 0, error: { message: expect.stringContaining('bounded output limit') },
     });
+  });
+
+  it('runs a called workflow after a required PASS and an advisory summary-save ERROR', async () => {
+    const required = makeCheck(writeScript(1));
+    const advisoryCommand = writeScript(1, 'advisory-check');
+    const advisoryScript = join(cwd, '.takt', 'quality-gates', 'advisory-check.mjs');
+    const summaryPath = join(cwd, '.takt', 'runs', 'machine-checks', 'machine-checks', 'summary.json');
+    writeFileSync(advisoryScript, `
+import { mkdirSync, readFileSync, rmSync } from 'node:fs';
+const summaryPath = ${JSON.stringify(summaryPath)};
+const previous = JSON.parse(readFileSync(summaryPath, 'utf8')).attempts;
+if (previous.length !== 1 || previous[0].status !== 'PASS' || previous[0].enforcement !== 'required') {
+  process.exit(7);
+}
+rmSync(summaryPath);
+mkdirSync(summaryPath);
+`);
+    const advisory = makeCheck(advisoryCommand, 'advisory');
+    const uses = 'project/advisory-check';
+    const call = makeCall('child');
+    const child = makeCallableChild('child', makeStep('inner', {
+      outputContracts: [{ name: 'child.md', format: 'Child results' }],
+      rules: [makeRule('done', 'COMPLETE')],
+    }));
+    const config = {
+      ...makeConfig(required),
+      steps: [
+        makeStep('edit', {
+          edit: true,
+          machineChecks: [required, { ...advisory, uses, definition: { ...advisory.definition, name: uses } }],
+          outputContracts: [{ name: 'edit.md', format: 'Changes and verification' }],
+          rules: [makeRule('done', call.name)],
+        }),
+        call,
+      ],
+    };
+    engine = new WorkflowEngine(config, cwd, 'Run checks and delegate', {
+      projectCwd: cwd,
+      provider: 'mock',
+      reportDirName: 'machine-checks',
+      workflowCallResolver: () => child,
+    });
+    engine.on('workflow:abort', (_state, reason) => { lastAbortReason = String(reason); });
+    mockRuleEvaluation.mockReturnValue({ index: 0, method: 'auto_select' });
+
+    const state = await engine.run();
+
+    expect(statSync(summaryPath).isDirectory()).toBe(true);
+    const [parentReport] = vi.mocked(runReportPhase).mock.calls;
+    const evidence = parentReport?.[2].machineCheckEvidence;
+    expect(evidence).toEqual([
+      expect.objectContaining({ uses: required.uses, status: 'PASS', enforcement: 'required' }),
+      expect.objectContaining({ uses, status: 'ERROR', enforcement: 'advisory', exitCode: 0 }),
+    ]);
+    expect(evidence![1]!.summaryPath).toBeUndefined();
+    expect(readResult(evidence![1]!.resultPath!)).toMatchObject({ status: 'ERROR' });
+    expect(state.status, lastAbortReason).toBe('completed');
+    expect(vi.mocked(runReportPhase).mock.calls.map(([step]) => step.name)).toEqual(['edit', 'inner']);
   });
 
   it.each(['missing', 'regular file'])('aborts a required check without retrying when cwd is a %s path', async (kind) => {

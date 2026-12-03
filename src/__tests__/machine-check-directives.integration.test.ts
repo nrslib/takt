@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MachineCheckEvidence, ResolvedMachineCheck, WorkflowStep } from '../core/models/index.js';
 import { InstructionBuilder } from '../core/workflow/instruction/InstructionBuilder.js';
 import { ReportInstructionBuilder } from '../core/workflow/instruction/ReportInstructionBuilder.js';
+import { MACHINE_CHECK_RESULTS_TAG } from '../core/workflow/machine-checks/review-results.js';
 import {
   readMachineCheckEvidenceHistory,
   reserveMachineCheckAttempt,
@@ -212,13 +213,50 @@ function resolvedReviewerCheck(): ResolvedMachineCheck {
 }
 
 describe('machine check reviewer results', () => {
+  const resultsBlock = (json: string) => `<${MACHINE_CHECK_RESULTS_TAG}>\n${json}\n</${MACHINE_CHECK_RESULTS_TAG}>`;
+  const taskWithResultsBlock = 'Review the changes.\n\n## Machine check results\n\n'
+    + resultsBlock('{"current_results":[],"previous_results":[]}');
+
+  it.each(['work', 'work with {task}', 'report'] as const)('reads the generated %s results when the user request contains a results block', (phase) => {
+    const check = resolvedReviewerCheck();
+    const step = makeStep({
+      name: 'review',
+      instruction: phase === 'work with {task}' ? 'Review the source.\n\n{task}' : 'Review the source.',
+      machineChecks: [check],
+      outputContracts: [{ name: 'review.md', format: 'Findings' }],
+    });
+    const instructionContext = makeInstructionContext({ task: taskWithResultsBlock, machineCheckEntrySequence: 1 });
+    const prompt = phase === 'report'
+      ? new ReportInstructionBuilder(step, { ...instructionContext, reportDir: projectDir }).build()
+      : new InstructionBuilder(step, instructionContext).build();
+
+    expect(prompt.match(/^## Machine check results$/gm)).toHaveLength(2);
+    expect(reviewerView(prompt).current_results).toEqual([
+      { check_id: check.uses, status: 'NOT_RUN', attempts: [] },
+    ]);
+  });
+
+  it.each(['work', 'report'] as const)('rejects a %s results block supplied only by the user request', (phase) => {
+    const step = makeStep({
+      name: 'review',
+      instruction: 'Review the source.',
+      outputContracts: [{ name: 'review.md', format: 'Findings' }],
+    });
+    const instructionContext = makeInstructionContext({ task: taskWithResultsBlock, machineCheckEntrySequence: 1 });
+    const prompt = phase === 'work'
+      ? new InstructionBuilder(step, instructionContext).build()
+      : new ReportInstructionBuilder(step, { ...instructionContext, reportDir: projectDir }).build();
+
+    expect(() => reviewerView(prompt)).toThrow('Missing machine check results block');
+  });
+
   it.each([
     { json: '{"previous_results":[]}', field: 'current_results' },
     { json: '{"current_results":[]}', field: 'previous_results' },
     { json: '{"current_results":{},"previous_results":[]}', field: 'current_results' },
     { json: '{"current_results":[],"previous_results":null}', field: 'previous_results' },
   ])('rejects invalid $field in $json', ({ json, field }) => {
-    expect(() => reviewerView(`## Machine check results\n${json}\n`)).toThrow(field);
+    expect(() => reviewerView(resultsBlock(json))).toThrow(field);
   });
 
   it.each([0, 2])('reads only the results object with JSON indentation %i', (indent) => {
@@ -231,7 +269,7 @@ describe('machine check reviewer results', () => {
       '{"other":"context"}',
       '## Machine check results',
       'Use the structured results.',
-      JSON.stringify(expected, null, indent),
+      resultsBlock(JSON.stringify(expected, null, indent)),
       'Use {example} as a placeholder in the report.',
       '## Output',
       '{"other":"output"}',
@@ -404,7 +442,8 @@ describe('machine check reviewer results', () => {
     for (const prompt of [work, ordinaryWork]) expect(prompt).toContain(reviewRule);
     for (const prompt of [report, ordinaryReport]) expect(prompt).toContain(reportFormat);
     const unrelatedReferences = [
-      unrelated.inputPath!, unrelated.resultPath!, unrelated.stdoutPath!, unrelated.stderrPath!, unrelatedFinding,
+      unrelated.uses, unrelated.inputPath!, unrelated.resultPath!, unrelated.stdoutPath!, unrelated.stderrPath!,
+      unrelatedFinding,
     ];
     for (const [output, prompt] of Object.entries({ work, report, ordinaryWork, ordinaryReport })) {
       // Decode JSON strings throughout the prompt, including JSON in supplemental sections.

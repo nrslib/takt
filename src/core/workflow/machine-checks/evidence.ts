@@ -22,6 +22,7 @@ import {
   repairPrivateDirectory,
   writeNewPrivateFileWithMode,
   writePrivateFile,
+  type PrivateFileReadSnapshot,
 } from '../../../shared/utils/private-file.js';
 import { sanitizeSensitiveText } from '../quality-gates/commandGateMessage.js';
 
@@ -34,6 +35,13 @@ const MACHINE_CHECK_RESULT_FILENAME = 'result.json';
 const MACHINE_CHECK_SUMMARY_FILENAME = 'summary.json';
 // Leave room for the separator and 12-character hash within a 255-byte component.
 const MAX_STEP_SLUG_LENGTH = 242;
+
+// Parent and child share the same in-memory history, including failures that could not be persisted.
+const advisorySummarySaveFailures = new WeakMap<readonly MachineCheckEvidence[], Set<string>>();
+
+function machineCheckSummaryPath(runRoot: string): string {
+  return resolve(runRoot, MACHINE_CHECK_ARTIFACTS_DIR, MACHINE_CHECK_SUMMARY_FILENAME);
+}
 
 interface MachineCheckAttemptPaths {
   readonly attemptDirectory: string;
@@ -123,7 +131,7 @@ function resolveAttemptPaths(input: {
     stdoutPath: join(attemptDirectory, MACHINE_CHECK_STDOUT_FILENAME),
     stderrPath: join(attemptDirectory, MACHINE_CHECK_STDERR_FILENAME),
     resultPath: join(attemptDirectory, MACHINE_CHECK_RESULT_FILENAME),
-    summaryPath: join(machineChecksRoot, MACHINE_CHECK_SUMMARY_FILENAME),
+    summaryPath: machineCheckSummaryPath(input.runRoot),
   };
 }
 
@@ -303,6 +311,7 @@ export function writeMachineCheckEvidence(input: EvidenceWriteInput): MachineChe
     artifactSequence: input.evidence.artifactSequence,
   });
   const references = toReferences(input.projectRoot, paths);
+  advisorySummarySaveFailures.get(input.history)?.delete(paths.summaryPath);
   let evidence = sanitizeMachineCheckEvidence({
     ...input.evidence,
     artifactStepId: machineCheckFingerprint(input.reservedStepName),
@@ -348,6 +357,11 @@ export function writeMachineCheckEvidence(input: EvidenceWriteInput): MachineChe
       writePrivateFile(paths.summaryPath, serializeSummary(input.history, summaryEvidence));
       evidence = summaryEvidence;
     } catch (summaryError) {
+      if (evidence.enforcement === 'advisory') {
+        const failures = advisorySummarySaveFailures.get(input.history) ?? new Set<string>();
+        failures.add(paths.summaryPath);
+        advisorySummarySaveFailures.set(input.history, failures);
+      }
       evidence = {
         ...evidence,
         summaryPath: undefined,
@@ -477,9 +491,12 @@ export function readMachineCheckEvidenceHistory(input: {
   readonly runRoot: string;
   readonly projectRoot: string;
 }): MachineCheckEvidence[] {
-  const summaryPath = join(input.runRoot, MACHINE_CHECK_ARTIFACTS_DIR, MACHINE_CHECK_SUMMARY_FILENAME);
-  const snapshot = readPrivateFileState(summaryPath);
+  return parseMachineCheckEvidenceHistory(readPrivateFileState(machineCheckSummaryPath(input.runRoot)), input.projectRoot);
+}
+
+function parseMachineCheckEvidenceHistory(snapshot: PrivateFileReadSnapshot, projectRoot: string): MachineCheckEvidence[] {
   if (!('content' in snapshot)) return [];
+  const summaryPath = snapshot.state.path;
   const parsed = MachineCheckSummarySchema.safeParse(JSON.parse(snapshot.content.toString('utf8')));
   if (!parsed.success) {
     throw new Error(`Invalid machine check summary ${summaryPath}: ${parsed.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`).join('; ')}`);
@@ -507,7 +524,7 @@ export function readMachineCheckEvidenceHistory(input: {
     ...(attempt.input === undefined ? {} : { inputPath: attempt.input }),
     ...(attempt.stdout === undefined ? {} : { stdoutPath: attempt.stdout }),
     ...(attempt.stderr === undefined ? {} : { stderrPath: attempt.stderr }),
-    summaryPath: projectRelative(input.projectRoot, summaryPath),
+    summaryPath: projectRelative(projectRoot, summaryPath),
   }));
 }
 
@@ -528,19 +545,20 @@ export function restoreMachineCheckEvidenceHistory(input: {
   readonly projectRoot: string;
   readonly isChildWorkflow: boolean;
 }, history: MachineCheckEvidence[]): void {
-  let saved: MachineCheckEvidence[];
+  const summaryPath = machineCheckSummaryPath(input.runRoot);
+  const saveFailures = advisorySummarySaveFailures.get(history);
+  let snapshot: PrivateFileReadSnapshot;
   try {
-    saved = readMachineCheckEvidenceHistory(input);
+    snapshot = readPrivateFileState(summaryPath);
   } catch (error) {
-    if (error instanceof UnsafePrivateArtifactPathError
-      && input.isChildWorkflow
-      && history.every((attempt) => attempt.enforcement === 'advisory')
-      && history.some((attempt) => attempt.status === 'ERROR' && attempt.summaryPath === undefined)) {
+    if (input.isChildWorkflow && saveFailures?.has(summaryPath)) {
       // The parent already recorded the save failure; the child can continue with that evidence.
       return;
     }
     throw error;
   }
+  const saved = parseMachineCheckEvidenceHistory(snapshot, input.projectRoot);
+  saveFailures?.delete(summaryPath);
   if (saved.length === 0) return;
 
   const known = new Set(history.map(machineCheckEvidenceKey));

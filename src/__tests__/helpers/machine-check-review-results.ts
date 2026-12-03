@@ -1,20 +1,10 @@
-export function parseMachineCheckReviewResults(instruction: string): unknown {
-  const section = instruction.split(/^##[ \t]+/m)
-    .find((part) => /^Machine check results[ \t]*\r?\n/.test(part));
-  if (section === undefined) throw new Error('Missing Machine check results section');
-  const jsonStart = section.search(/^[ \t]*\{/m);
-  if (jsonStart < 0) throw new Error('Missing machine check results JSON');
+import { MACHINE_CHECK_RESULTS_TAG } from '../../core/workflow/machine-checks/review-results.js';
 
-  const json = section.slice(jsonStart);
-  let depth = 0;
-  // Match quoted strings as a whole so braces inside them do not affect the object boundary.
-  for (const match of json.matchAll(/"(?:[^"\\]|\\.)*"|[{}]/gs)) {
-    if (match[0] === '{') {
-      depth++;
-    } else if (match[0] === '}') {
-      depth--;
-      if (depth === 0) return JSON.parse(json.slice(0, match.index + 1)) as unknown;
-    }
-  }
-  throw new Error('Unterminated machine check results JSON');
+const RESULTS_BLOCK = new RegExp(`^<${MACHINE_CHECK_RESULTS_TAG}>\\r?\\n([\\s\\S]*?)^</${MACHINE_CHECK_RESULTS_TAG}>\\r?$`, 'gm');
+
+export function parseMachineCheckReviewResults(instruction: string): unknown {
+  const sections = [...instruction.matchAll(RESULTS_BLOCK)];
+  if (sections.length === 0) throw new Error('Missing machine check results block');
+  if (sections.length > 1) throw new Error('Multiple machine check results blocks');
+  return JSON.parse(sections[0]![1]!) as unknown;
 }

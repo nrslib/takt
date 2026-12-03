@@ -3,6 +3,15 @@ import { isNormalOrTeamLeaderWorkflowStep } from '../../models/workflow-types.js
 import { sanitizeSensitiveText } from '../../../shared/utils/sensitiveText.js';
 
 const MAX_PREVIOUS_RESULTS = 20;
+export const MACHINE_CHECK_RESULTS_TAG = 'takt-machine-check-results';
+const RESULTS_TAG_LINE = new RegExp(`^<(/?${MACHINE_CHECK_RESULTS_TAG})>(?=\\r?$)`, 'gm');
+
+export function escapeMachineCheckResultTags(variables: Record<string, string | boolean>): Record<string, string | boolean> {
+  // Reserve standalone tag lines for the structured block inserted by the builder.
+  return Object.fromEntries(Object.entries(variables).map(([key, value]) => [
+    key, typeof value === 'string' ? value.replace(RESULTS_TAG_LINE, '&lt;$1&gt;') : value,
+  ]));
+}
 
 function summarizeCheck(checkId: string, attempts: readonly MachineCheckEvidence[]) {
   const latest = attempts.at(-1);
@@ -60,7 +69,7 @@ export function renderMachineCheckReviewResults(input: {
     checkId,
     previousAttempts.filter((attempt) => attempt.uses === checkId && attempt.entrySequence === sourceEntry),
   ));
-  return JSON.stringify({
+  const json = JSON.stringify({
     current_step: currentStep,
     current_entry_sequence: entrySequence ?? null,
     current_results: [...checkIds].map((checkId) => summarizeCheck(checkId, currentAttempts.get(checkId) ?? [])),
@@ -69,4 +78,5 @@ export function renderMachineCheckReviewResults(input: {
       .filter((attempt) => attempt.entrySequence !== upstreamEntries.get(attempt.uses))
       .slice(-MAX_PREVIOUS_RESULTS),
   }, null, 2);
+  return `<${MACHINE_CHECK_RESULTS_TAG}>\n${json}\n</${MACHINE_CHECK_RESULTS_TAG}>`;
 }

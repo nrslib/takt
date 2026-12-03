@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -46,7 +46,8 @@ import { evaluateMachineCheckApplicability } from '../core/workflow/machine-chec
 import { runMachineChecks } from '../core/workflow/machine-checks/runner.js';
 import { MachineCheckAttemptTracker } from '../core/workflow/machine-checks/attempts.js';
 import { MachineCheckRegistry } from '../infra/config/loaders/machineCheckDefinitionLoader.js';
-import { getGlobalConfigDir } from '../infra/config/paths.js';
+import { getGlobalConfigDir, getGlobalConfigPath, getProjectConfigPath } from '../infra/config/paths.js';
+import { MachineCheckOverrideResolutionError } from '../infra/config/loaders/machineCheckOverrides.js';
 
 const roots: string[] = [];
 
@@ -733,6 +734,12 @@ steps:
     machine_checks: [{uses: ai-antipattern/redundant-optional-call}]
     rules: [{condition: when(true), next: COMPLETE}]
 `);
+    expect(() => loadWorkflowFromFile(directPath, root)).toThrow(expect.objectContaining({
+      issues: expect.arrayContaining([expect.objectContaining({
+        path: ['steps', 0, 'machine_checks'],
+        message: expect.stringContaining(realpathSync(directPath)),
+      })]),
+    }));
     expect(() => loadWorkflowFromFile(directPath, root)).toThrow('machine_checks is not supported');
 
     globalState.config = {
@@ -806,7 +813,12 @@ describe('machine check override and fragment resolution', () => {
     }
     const path = writeUnsupportedStepWorkflow(root, kind);
 
-    expect(() => loadWorkflowFromFile(path, root)).toThrow('machine_checks is only supported on agent steps');
+    const load = () => loadWorkflowFromFile(path, root);
+    const configPath = source === 'global' ? getGlobalConfigPath() : getProjectConfigPath(root);
+    expect(load).toThrow(MachineCheckOverrideResolutionError);
+    expect(load).toThrow(`${source} workflow_overrides.steps.${stepName}.machine_checks:`);
+    expect(load).toThrow(configPath);
+    expect(load).not.toThrow(realpathSync(path));
   });
 
   it.each([
@@ -850,7 +862,12 @@ steps:
     rules: [{condition: when(true), next: COMPLETE}]
 `);
 
-    expect(() => loadWorkflowFromFile(path, root)).toThrow('machine_checks is not supported');
+    const load = () => loadWorkflowFromFile(path, root);
+    const configPath = source === 'global' ? getGlobalConfigPath() : getProjectConfigPath(root);
+    expect(load).toThrow(MachineCheckOverrideResolutionError);
+    expect(load).toThrow(`${source} workflow_overrides.steps.review.machine_checks:`);
+    expect(load).toThrow(configPath);
+    expect(load).not.toThrow(realpathSync(path));
   });
 
   it.each(['system', 'workflow_call'] as const)('does not inherit common overrides on %s steps', (kind) => {
