@@ -61,6 +61,7 @@ GitHub Actions の CI（`ci.yml`）が実行する E2E は `test:e2e:mock` の�
 - Machine checks（`e2e/specs/machine-checks.e2e.ts`）
   - 目的: ProjectRoot 内に生成した `scripts/takt/check.mjs` を `node ./scripts/takt/check.mjs` で実行し、構造化証跡を使う実 workflow の状態遷移を確認。再試行シナリオで生成ファイルと、証跡に記録された command・初回終了コードも確認する。
   - LLM: 呼び出さない（mock provider と隔離した scenario を使用）。
+  - workflow 実行時は、親プロセスの `TAKT_WORKFLOW_MACHINE_CHECKS` と `TAKT_WORKFLOW_MACHINE_CHECKS_CUSTOM_SCRIPTS` を子 CLI の環境から除外し、fixture の設定とケース固有の `extraEnv` を使う。
   - TypeScript の読み込み回数は実 CLI プロセスの Node.js module hook で計測する。machine checks 未設定の workflow のプレビューと通常実行、標準 workflow の読み込み（`takt workflow inspect default`）、適用外の builtin check は0回。通常実行では TypeScript ファイルの変更と run の完了も確認する。TypeScript の変更を builtin check が検査し、対象の構文を検出する場合は1回。
   - 内容: 修正後の再検査 PASS、advisory FAIL の非再試行、`max_attempts` 到達後の abort / continue、存在しない `cwd` による required ERROR の即時 abort、script を実行しない NOT_APPLICABLE を確認する。Phase 2 のプロンプトはフェーズの明示とレポート契約の文言で特定し、対応する `result.json` への参照を確認する。
   - attempt 成果物の読取: 再試行 mock は初回 FAIL の `result.json` を読み、修正後の Phase 2 mock は `file_condition.parent_directory` で指定した最終試行の `stdout.log` の内容を読めた場合にレポートを返す。再試行プロンプトでは初回の result / stdout / stderr のパスを照合する。advisory FAIL と NOT_APPLICABLE の Phase 2 mock は対応する `result.json` を読む。required ERROR と exhausted abort では、最終試行の `result.json` を読み、`meta.json` の `machine_check` kind・check ID・attempt・result/log/summary 参照を検証する。

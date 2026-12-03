@@ -562,9 +562,9 @@ describe('machine check reviewer results', () => {
     const beforeUpstream = Array.from({ length: 40 }, (_, index) => reviewerEvidence({
       entrySequence: index + 1, artifactSequence: index + 1,
     }));
-    const upstreamFailure = reviewerEvidence({ entrySequence: 41, artifactSequence: 41 });
+    const upstreamFailure = reviewerEvidence({ enforcement: 'required', entrySequence: 41, artifactSequence: 41 });
     const upstreamPass = reviewerEvidence({
-      entrySequence: 41, attempt: 2, artifactSequence: 42, status: 'PASS', findings: [],
+      enforcement: 'required', entrySequence: 41, attempt: 2, artifactSequence: 42, status: 'PASS', findings: [],
     });
     const currentFailure = reviewerEvidence({ enforcement: 'required', entrySequence: 42, artifactSequence: 43 });
     const currentPass = reviewerEvidence({

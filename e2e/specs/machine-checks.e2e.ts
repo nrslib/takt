@@ -149,11 +149,14 @@ function runWorkflow(workflowPath: string, scenario: ScenarioEntry[], extraEnv?:
   const scenarioPath = join(isolatedEnv.taktDir, 'machine-check-scenario.json');
   const promptLogPath = join(isolatedEnv.taktDir, 'machine-check-prompts.jsonl');
   writeFileSync(scenarioPath, JSON.stringify(scenario));
+  const inheritedEnv = { ...isolatedEnv.env };
+  delete inheritedEnv.TAKT_WORKFLOW_MACHINE_CHECKS;
+  delete inheritedEnv.TAKT_WORKFLOW_MACHINE_CHECKS_CUSTOM_SCRIPTS;
   const result = runTakt({
     args: ['--task', 'Exercise machine checks', '--workflow', workflowPath, '--provider', 'mock'],
     cwd: repo.path,
     env: {
-      ...isolatedEnv.env,
+      ...inheritedEnv,
       ...extraEnv,
       TAKT_MOCK_SCENARIO: scenarioPath,
       TAKT_MOCK_PROMPT_LOG: promptLogPath,
