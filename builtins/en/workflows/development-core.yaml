@@ -215,6 +215,30 @@ loop_monitors:
           next: ABORT
         - condition: No feasible remedy exists that satisfies the requirements
           next: ABORT
+  - cycle:
+      - replan
+      - implement
+      - peer-review
+    threshold: 3
+    judge:
+      input_reports:
+        - from_step: replan
+          reports: [plan.md]
+          history: {previous: 2}
+        - from_step: peer-review
+          reports: [review-resolution.md]
+          history: {previous: 2}
+      persona: supervisor
+      instruction: loop-monitor-reviewers-fix
+      rules:
+        - condition: 'Healthy: review findings are being resolved and the reports are converging'
+          next: replan
+        - condition: The new re-plan has concrete diffs or verification results that can resolve the review findings
+          next: replan
+        - condition: The same finding repeats with no new related diffs, verification results, or knowledge
+          next: ABORT
+        - condition: No feasible remedy exists that satisfies the requirements
+          next: ABORT
 
 facet_pools:
   coding-facets:

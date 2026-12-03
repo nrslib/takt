@@ -226,6 +226,30 @@ loop_monitors:
           next: ABORT
         - condition: 要件を満たす実現可能な打開手段がない
           next: ABORT
+  - cycle:
+      - replan
+      - implement
+      - peer-review
+    threshold: 3
+    judge:
+      input_reports:
+        - from_step: replan
+          reports: [plan.md]
+          history: {previous: 2}
+        - from_step: peer-review
+          reports: [review-resolution.md]
+          history: {previous: 2}
+      persona: supervisor
+      instruction: loop-monitor-reviewers-fix
+      rules:
+        - condition: 健全（レビュー指摘の解決が進み、報告内容も収束している）
+          next: replan
+        - condition: 新しい再計画でレビュー指摘を解消できる具体的な差分・検証結果がある
+          next: replan
+        - condition: 同じ指摘が新しい関連差分・検証結果・知見なしに繰り返されている
+          next: ABORT
+        - condition: 要件を満たす実現可能な打開手段がない
+          next: ABORT
 
 steps:
   - name: plan

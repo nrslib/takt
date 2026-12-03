@@ -2721,6 +2721,36 @@ describe('Outer loop over nested workflow_call steps (simple)', () => {
     expect(childOnly.recordAndCheck('remediation', 'supervise').triggered).toBe(false);
   });
 
+  it.each(['ja', 'en'].flatMap(language => [
+    { language, name: 'development-core', first: 'replan', second: 'implement', third: 'peer-review', exit: 'COMPLETE' },
+    { language, name: 'simple', first: 'supervise', second: 'remediation', third: 'follow-up-review', exit: 'remediation' },
+  ]))('$language/$name detects its three-step round trip on the third return', ({ language, name, first, second, third, exit }) => {
+    const config = loadShipped(language, name);
+    expect(outgoing(config, first)).toContain(second);
+    expect(outgoing(config, second)).toContain(third);
+    expect(outgoing(config, third)).toContain(first);
+    expect(outgoing(config, third)).toContain(exit);
+
+    const detector = new CycleDetector(config.loopMonitors);
+    const exiting = new CycleDetector(config.loopMonitors);
+    for (let round = 1; round <= 3; round++) {
+      for (const history of [detector, exiting]) {
+        expect(history.recordAndCheck(first, second).triggered).toBe(false);
+        expect(history.recordAndCheck(second, third).triggered).toBe(false);
+      }
+      const returning = detector.recordAndCheck(third, first);
+      if (round < 3) {
+        expect(returning.triggered).toBe(false);
+      } else {
+        expect(returning).toMatchObject({ triggered: true, cycleCount: 3, monitor: { cycle: [first, second, third] } });
+        for (const rule of returning.monitor?.judge.rules ?? []) {
+          expect([first, 'ABORT']).toContain(rule.next);
+        }
+      }
+      expect(exiting.recordAndCheck(third, round < 3 ? first : exit).triggered).toBe(false);
+    }
+  });
+
   it.each(['ja', 'en'] as const)('%s: development-core monitors its re-planning round trips', (language) => {
     for (const name of ['simple', 'development-core'] as const) {
       const config = loadShipped(language, name);
