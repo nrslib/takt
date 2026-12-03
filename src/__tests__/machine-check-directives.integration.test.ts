@@ -313,22 +313,19 @@ describe('machine check reviewer results', () => {
     expect(start).toBeGreaterThanOrEqual(0);
     expect(end).toBeGreaterThan(start);
     const renderedPolicy = withEvidence.slice(start, end);
-    const { inputPath } = evidence;
-    if (inputPath === undefined) throw new Error('Expected a saved machine check input path');
-    expect(renderedPolicy).not.toContain(inputPath);
-    expect(renderedPolicy).not.toContain(JSON.stringify(inputPath).slice(1, -1));
-    expect(renderedPolicy).not.toContain(evidence.resultPath);
-    expect(renderedPolicy).not.toContain(evidence.stdoutPath);
-    expect(renderedPolicy).not.toContain(evidence.stderrPath);
-    expect(renderedPolicy).not.toContain(evidence.summaryPath);
+    const { inputPath, resultPath, stdoutPath, stderrPath, summaryPath } = evidence;
+    for (const [name, path] of Object.entries({ inputPath, resultPath, stdoutPath, stderrPath, summaryPath })) {
+      if (path === undefined) throw new Error(`Expected a saved machine check ${name}`);
+      expect(renderedPolicy, name).not.toContain(path);
+      expect(renderedPolicy, name).not.toContain(JSON.stringify(path).slice(1, -1));
+    }
     expect(renderedPolicy).not.toMatch(/"(?:resultPath|findings)"\s*:/i);
     for (const finding of evidence.findings) expect(renderedPolicy).not.toContain(finding.message);
     const view = reviewerView(withEvidence);
     expect(view.current_results).toMatchObject([
       {
         check_id: 'custom/check', status: 'FAIL', latest_result: {
-          inputPath, resultPath: evidence.resultPath, findings: evidence.findings,
-          stdoutPath: evidence.stdoutPath, stderrPath: evidence.stderrPath, summaryPath: evidence.summaryPath,
+          inputPath, resultPath, findings: evidence.findings, stdoutPath, stderrPath, summaryPath,
         },
       },
     ]);
@@ -408,7 +405,7 @@ describe('machine check reviewer results', () => {
       }
 
       for (const prompt of prompts) {
-        expect(prompt).not.toMatch(/^## Machine check results\s*$/mi);
+        expect(findMachineCheckReviewResultsBlock(prompt)).toBeUndefined();
         expect(prompt).not.toContain(previous.resultPath);
       }
     },
@@ -490,7 +487,6 @@ describe('machine check reviewer results', () => {
     const report = new ReportInstructionBuilder(relevant, { ...instructionContext, reportDir: projectDir }).build();
     const ordinaryWork = new InstructionBuilder(ordinary, instructionContext).build();
     const ordinaryReport = new ReportInstructionBuilder(ordinary, { ...instructionContext, reportDir: projectDir }).build();
-    const sectionHeading = /^## Machine check results\s*$/mi;
     const evidenceReferences = {
       stepName: upstream.stepName,
       inputPath: upstream.inputPath,
@@ -533,7 +529,7 @@ describe('machine check reviewer results', () => {
       }
     }
     for (const prompt of [ordinaryWork, ordinaryReport]) {
-      expect(prompt).not.toMatch(sectionHeading);
+      expect(findMachineCheckReviewResultsBlock(prompt)).toBeUndefined();
       expect(prompt).not.toMatch(/\b(?:current_results|upstream_results|previous_results|NOT_RUN)\b/);
     }
   });

@@ -138,7 +138,11 @@ describe('Windows machine check executable resolution', () => {
     [String.raw`"C:\Program Files\tool.exe"`, String.raw`C:\Program Files\tool.exe`],
   ])('passes executable %s and parsed arguments to the command runner', async (token, executable) => {
     mockCanonicalPath(executable);
-    vi.mocked(statSync, { partial: true }).mockReturnValue({ isFile: () => true, isDirectory: () => true });
+    vi.mocked(statSync, { partial: true }).mockImplementation((path) => {
+      if (path === canonical) return { isFile: () => true, isDirectory: () => false };
+      if (path === projectRoot) return { isFile: () => false, isDirectory: () => true };
+      throw Object.assign(new Error(`No such file: ${String(path)}`), { code: 'ENOENT' });
+    });
     vi.mocked(runBoundedCommand).mockResolvedValue({
       exitCode: 0, stdout: '', stderr: '', timedOut: false, aborted: false, outputLimitExceeded: false,
     });
