@@ -94,6 +94,20 @@ it('preserves multibyte stdout and stderr characters split across chunk boundari
   await expect(pending).resolves.toEqual({ stdout, stderr });
 });
 
+it('includes multibyte stderr characters split across chunk boundaries in the failure message', async () => {
+  const child = new FakeChildProcess();
+  vi.mocked(spawn).mockReturnValue(child as unknown as ReturnType<typeof spawn>);
+  const pending = runGitCommandAbortable('/project', ['status']);
+  const stderr = 'fatal: 出力を書く\n';
+  const [stderrFirst, stderrSecond] = splitAtFirstByteOfUtf8Character(stderr, '書');
+
+  child.stderr.emit('data', stderrFirst);
+  child.stderr.emit('data', stderrSecond);
+  child.emit('close', 1);
+
+  await expect(pending).rejects.toThrow(/^fatal: 出力を書く$/);
+});
+
 it.each([
   ['the unquoted wording', 'fatal: reference repository is shallow'],
   ['the quoted path wording', "fatal: reference repository '/work/project' is shallow"],

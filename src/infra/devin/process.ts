@@ -377,10 +377,13 @@ export function spawnDevinAcp(args: string[], options: DevinCallOptions): DevinA
     // soon as the leader dies, so resolving on either unblocks the caller;
     // the first event wins.
     const resolveExit = (code: number | null, signal: NodeJS.Signals | null): void => {
-      finishStderr();
       resolve({ code, signal });
     };
     child.on('exit', resolveExit);
+    // `exit` does not mean stderr reached EOF: a descendant may keep the pipe
+    // open and deliver the rest of a split character afterwards. Finalize the
+    // decoder only when stderr ends or the child closes.
+    child.once('close', finishStderr);
     child.on('close', resolveExit);
 
     guardChildProcessStreams(child, (error, source) => {

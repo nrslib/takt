@@ -188,11 +188,10 @@ export async function startOpenCodeServer(
 
     const fail = (error: Error): void => {
       if (settled) return;
-      finishOutput();
       settled = true;
       if (timeoutId !== undefined) clearTimeout(timeoutId);
       closing = true;
-      removeProcessListeners();
+      removeProcessEventHandlers();
       void stopChild(child).then(
         () => reject(error),
         (stopError: unknown) => reject(new AggregateError(
@@ -260,16 +259,21 @@ export async function startOpenCodeServer(
       fail(error instanceof Error ? error : new Error(String(error)));
     };
     const onChildExit = (code: number | null, signal: NodeJS.Signals | null): void => {
-      finishOutput();
       if (started) {
         if (!closing) {
           notifyRuntimeError(formatServerExitError(output, code, signal));
           closing = true;
         }
-        removeProcessListeners();
+        // `exit` is not stdio EOF; keep the data/end listeners so bytes that
+        // arrive afterwards are still decoded, and finalize on `close`.
+        removeProcessEventHandlers();
         return;
       }
       fail(formatServerExitError(output, code, signal));
+    };
+    const onChildClose = (): void => {
+      finishOutput();
+      removeProcessListeners();
     };
 
     removeStartupDataListeners = (): void => {
@@ -278,13 +282,17 @@ export async function startOpenCodeServer(
       child.stdout?.removeListener('end', onStdoutEnd);
       child.stderr?.removeListener('end', onStderrEnd);
     };
-    removeProcessListeners = (): void => {
-      removeStartupDataListeners();
+    const removeProcessEventHandlers = (): void => {
       child.stdin?.removeListener('error', onStdinError);
       child.stdout?.removeListener('error', onStdoutError);
       child.stderr?.removeListener('error', onStderrError);
       child.removeListener('error', onChildError);
       child.removeListener('exit', onChildExit);
+    };
+    removeProcessListeners = (): void => {
+      removeProcessEventHandlers();
+      removeStartupDataListeners();
+      child.removeListener('close', onChildClose);
     };
 
     const timeoutId = setTimeout(() => {
@@ -296,6 +304,7 @@ export async function startOpenCodeServer(
     child.stderr?.on('error', onStderrError);
     child.on('error', onChildError);
     child.on('exit', onChildExit);
+    child.once('close', onChildClose);
     child.stdout?.on('data', onStdoutData);
     child.stderr?.on('data', onStderrData);
     child.stdout?.once('end', onStdoutEnd);

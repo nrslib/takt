@@ -41,8 +41,10 @@ export class BuiltinProjectHost implements WorkerProject {
       this.appendStderr(typeof chunk === 'string' ? chunk : this.stderrDecoder.write(chunk));
     });
     this.managed.child.stderr?.once('end', () => this.finishStderr());
+    // `waitForExit()` resolves on the leader's `exit`; stderr can still receive
+    // bytes after that, so finalize the decoder on EOF/`close` instead.
+    this.managed.child.once('close', () => this.finishStderr());
     this.exited = this.managed.waitForExit().then(async (exit) => {
-      this.finishStderr();
       const describeExit = () => new Error(`Builtin worker process exited (code=${exit.code}, signal=${exit.signal}): ${this.stderr}`);
       if (exit.code !== 0 || this.closing === undefined) this.recordFailure(describeExit());
       try { await this.managed.terminate(); }
@@ -52,7 +54,6 @@ export class BuiltinProjectHost implements WorkerProject {
         this.end(failure);
       }
     }, async (error: unknown) => {
-      this.finishStderr();
       this.recordFailure(error);
       try { if (this.managed.child.pid !== undefined) await this.managed.terminate(); }
       finally { this.end(error); }

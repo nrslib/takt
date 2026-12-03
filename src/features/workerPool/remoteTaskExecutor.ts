@@ -89,6 +89,10 @@ export function createRemoteTaskExecutor(environment: NodeJS.ProcessEnv): Remote
     const redactor = createSensitiveTextStreamRedactor();
     const stderrDecoder = new StringDecoder('utf8');
     let stderrOutputFinished = false;
+    const flushFailureOutput = (): void => {
+      if (stderrOutputFinished) return;
+      failureOutput = (failureOutput + redactor.flush(secretSource)).slice(-8192);
+    };
     const finishFailureOutput = (): void => {
       if (stderrOutputFinished) return;
       stderrOutputFinished = true;
@@ -99,6 +103,9 @@ export function createRemoteTaskExecutor(environment: NodeJS.ProcessEnv): Remote
       failureOutput = (failureOutput + redactor.write(text, secretSource)).slice(-8192);
     });
     child.stderr?.once('end', finishFailureOutput);
+    // `exit` does not mean stderr reached EOF; finalize on `end`/`close` so
+    // bytes delivered after exit are still decoded with their prefix intact.
+    child.once('close', finishFailureOutput);
     let acknowledgedControl = 0;
     let partialControl: { sequence: number; offset: number; size: number; sha256: string; chunks: Buffer[] } | undefined;
     let stopped = false;
@@ -134,7 +141,7 @@ export function createRemoteTaskExecutor(environment: NodeJS.ProcessEnv): Remote
       });
       child.once('error', reject);
       child.once('exit', (code, exitSignal) => { stopped = true; clearTimeout(timer);
-        finishFailureOutput();
+        flushFailureOutput();
         reject(new Error(`Remote task process exited (${exitSignal ?? code}): ${failureOutput}`)); });
     });
     const exited = new Promise<void>((resolve) => child.once('close', () => resolve()));

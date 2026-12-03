@@ -2063,6 +2063,29 @@ describe('spawnDevinAcp', () => {
     expect(midstreamText).toBe('fatal: ファイルを');
   });
 
+  it('Given exit arrives between split multibyte stderr bytes, When the remaining bytes and EOF follow, Then stderrText keeps the character', async () => {
+    let spawned: MockAcpChild | undefined;
+    mockSpawn.mockImplementation(() => {
+      spawned = createAcpChild();
+      return spawned;
+    });
+    const proc = spawnDevinAcp(['acp'], { cwd: '/repo' });
+    const child = spawned!;
+    const detail = 'fatal: ファイルを書く\n';
+    const bytes = Buffer.from(detail, 'utf8');
+    const splitIndex = bytes.indexOf(Buffer.from('書', 'utf8'));
+
+    child.stderr.emit('data', bytes.subarray(0, splitIndex + 1));
+    child.emit('exit', 2, null);
+    await proc.exited;
+    child.stderr.emit('data', bytes.subarray(splitIndex + 1));
+    child.stderr.emit('end');
+    child.emit('close', 2, null);
+
+    expect(proc.stderrText()).toBe(detail);
+    expect(proc.stderrText()).not.toContain('\uFFFD');
+  });
+
   it('Given stderr exactly at the byte limit with a split multibyte character, When the process exits, Then it does not overflow and the character is intact', async () => {
     let spawned: MockAcpChild | undefined;
     mockSpawn.mockImplementation(() => {
