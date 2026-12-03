@@ -248,7 +248,7 @@ it('connects and posts director notifications without registering a manager or s
   const ports = await createDaemonSlackPorts({ ...options, repositories });
   try {
     await ports.notifications.deliver([{ id: 'notice', message: 'Decision required' }]);
-    expect(client.postMessage).toHaveBeenCalledWith('C0DIR', expect.stringContaining('Decision required'), []);
+    expect(client.postMessage).toHaveBeenCalledWith('C0DIR', expect.stringContaining('Decision required'), expect.any(Array));
     expect(doubles.port).not.toHaveBeenCalled();
   } finally { await ports.close(); }
 });
@@ -264,7 +264,7 @@ it.each([1, 2])('keeps director notifications enabled with %i managers sharing i
     expect(factory).toHaveBeenCalledOnce();
     expect(doubles.port).toHaveBeenCalledTimes(count === 1 ? 1 : 0);
     await ports.notifications.deliver([{ id: 'merge', message: 'Merge approval required' }, { id: 'inquiry', message: 'Answer required' }]);
-    expect(client.postMessage).toHaveBeenCalledExactlyOnceWith('C0DIR', expect.stringContaining('Merge approval required'), []);
+    expect(client.postMessage).toHaveBeenCalledExactlyOnceWith('C0DIR', expect.stringContaining('Merge approval required'), expect.any(Array));
     expect(client.postMessage.mock.calls[0]![1]).toContain('Answer required');
     await client.start.mock.calls[0]![0](message({ channel: 'C0DIR' }));
     expect(input.submit).toHaveBeenCalledOnce();
@@ -299,7 +299,7 @@ it('routes shared-channel speech only to director and replies in the originating
     await delivery.deliver(vi.mocked(input.open).mock.calls[0]![0].conversationId, { kind: 'result', operationId: 'director-operation',
       result: { kind: 'reply', message: '確認待ちです' } }, { revision: 1, stateSequence: 1, operationId: 'director-operation' });
     expect(client.postThreadMessage).toHaveBeenLastCalledWith(
-      { channelId: 'C0DIR', parentTs: '1700000000.000001' }, '確認待ちです');
+      { channelId: 'C0DIR', parentTs: '1700000000.000001' }, expect.stringContaining('確認待ちです'), expect.any(Array));
     expect(managerPort.receive).not.toHaveBeenCalled();
     ports.stopAccepting();
     await receive(message({ channel: 'C0DIR' }));

@@ -440,10 +440,13 @@ export async function callAIWithRetry(
       let disposal: Promise<void> | undefined;
       const cleanup = (): Promise<void> => {
         // Preparation failures are reported by the provider attempt below.
-        disposal ??= preparation.then(
-          (prepared) => disposeConversationMcp(prepared?.prepared),
-          () => {},
-        );
+        if (disposal === undefined) {
+          activeDisplay?.flush();
+          disposal = preparation.then(
+            (prepared) => disposeConversationMcp(prepared?.prepared),
+            () => {},
+          );
+        }
         return disposal;
       };
       cleanupCurrentAttempt = cleanup;
@@ -472,7 +475,6 @@ export async function callAIWithRetry(
 
     const firstAttempt = await callProvider(agent, sessionId, display);
     const response = firstAttempt.response;
-    display?.flush();
     const emptyResponse = response.status === 'done'
       && response.structuredOutput === undefined
       && response.content.trim().length === 0
@@ -495,6 +497,10 @@ export async function callAIWithRetry(
       && !success
       && !emptyResponse
       && canRetrySession
+      // Kiro only: after a tool ran, resending the same prompt to a fresh
+      // session can repeat side effects (writes, commands). Other providers
+      // keep their established stale-session retry behavior.
+      && (ctx.providerType !== 'kiro' || !firstAttempt.usedTools)
       // DeepSeek has no stale-session recovery. Retrying an unsupported
       // constraint without an ID cannot make that same constraint supported.
       && ctx.providerType !== 'deepseek-harness'
@@ -510,7 +516,6 @@ export async function callAIWithRetry(
       const retryAgent = ctx.provider.setup({ name: ctx.personaName, systemPrompt: resolvedSystemPrompt });
       const retryAttempt = await callProvider(retryAgent, undefined, retryDisplay);
       const retry = retryAttempt.response;
-      retryDisplay?.flush();
       if (retry.sessionId) {
         sessionId = retry.sessionId;
         if (shouldPersistSession()) {

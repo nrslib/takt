@@ -156,7 +156,7 @@ it.each([
       question: expect.objectContaining({ id: questionId, body, options: ['Export', 'Import'], recommendation: 'Export',
         operation: expect.objectContaining({ cwd: repository }) }) }));
     const question = await new StandaloneInquiryStore(configDirectory, owner).get(questionId);
-    const expected = buildSlackInquiry({ goalId: null, owner, question }, 'en', 'expected');
+    const expected = buildSlackInquiry({ goalId: null, owner, question }, 'en', 'expected', 'Manager');
     expect(sdk.post).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ channel: 'CW', text: expected.text }));
   } finally {
     await mcp.close(); await server.close(); await port.close(); await client.close(); await conversations.close();
@@ -199,7 +199,7 @@ it.each(['unchanged', 'removed', 'empty'] as const)('posts an MCP-created standa
     const output = { kind: 'inquiry' as const, target, question };
     await portA.delivery.deliver(workspaceId, output, version);
     await portB.delivery.deliver(workspaceId, output, version);
-    const expected = buildSlackInquiry({ ...target, question }, 'en', 'expected');
+    const expected = buildSlackInquiry({ ...target, question }, 'en', 'expected', 'Manager');
     expect(sdk.post).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ channel: 'CB', text: expected.text }));
     const posted = sdk.post.mock.calls[0]![0] as { blocks: unknown[] };
     expect(posted.blocks.slice(0, -1)).toEqual(expected.blocks.slice(0, -1));
@@ -217,6 +217,16 @@ it.each(['unchanged', 'removed', 'empty'] as const)('posts an MCP-created standa
       request?.capture?.(snapshot);
       return snapshot;
     });
+    const inquiryThread = { teamId: 'T1', userId: 'U1', channelId: 'CB', parentTs: 'posted-1' };
+    await portB.receive({ ...inquiryThread, channelId: 'CA' }, 'Discuss: Why choose Export?');
+    expect(events).toHaveLength(0);
+    await portB.receive(inquiryThread, '相談: Why choose Export?');
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ conversationId: workspaceId, event: { kind: 'human_command',
+      command: { kind: 'message', text: expect.stringContaining(questionId) } } });
+    expect(events[0]?.event).toMatchObject({ command: { text: expect.stringContaining('Why choose Export?') } });
+    expect(await store.get(questionId)).toMatchObject({ status: 'pending' });
+    events.length = 0;
     beforeSave = async (event) => {
       if (event.event.kind !== 'inquiry_answer') throw new Error('Expected a question answer');
       expect(await answerConversationInquiry(event.event.command, selected, configDirectory, { signal: new AbortController().signal,
@@ -385,4 +395,21 @@ it('checks the operation repository for standalone workspace inquiries on delive
     expect(events).toHaveLength(1);
     expect(events[0]?.event).toMatchObject({ kind: 'inquiry_answer', command: { target, questionId: question.id } });
   } finally { await portA.close(); await portB.close(); await client.close(); }
+});
+
+
+it.each(['question', 'operation_request'] as const)('routes an explicit Slack consultation for a %s as conversation', async (kind) => {
+  const question = createInquiry({ kind, body: 'Does this operation affect other jobs?' });
+  const target = { goalId: randomUUID(), repositoryDirectory };
+  items = [{ kind: 'inquiry', inquiry: { target, question, objective: 'Goal' } }];
+  await slack.delivery.deliver(id, { kind: 'inquiry', target, question }, version);
+  const parentTs = 'posted-1';
+  await emit(message('Discuss: ', '1700000000.000015', { thread_ts: parentTs }));
+  expect(events).toEqual([]);
+  await emit(message('Discuss: what is the scope?', '1700000000.000016', { thread_ts: parentTs }));
+  expect(events).toHaveLength(1);
+  expect(events[0]?.event).toMatchObject({ kind: 'human_command', command: { kind: 'message', text: expect.stringContaining(question.id) } });
+  expect(events[0]?.event).toMatchObject({ command: { text: expect.stringContaining(repositoryDirectory) } });
+  expect(events[0]?.event).toMatchObject({ command: { text: expect.stringContaining('what is the scope?') } });
+  expect(sdk.post).toHaveBeenLastCalledWith(expect.objectContaining({ thread_ts: parentTs }));
 });

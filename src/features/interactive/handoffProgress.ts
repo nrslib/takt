@@ -29,7 +29,7 @@ export async function withHandoffProgress<T>(
     };
 
   try {
-    statusLine.start(label, { dim: true, intervalMs: 120, truncate: true, renderImmediately: true });
+    statusLine.start(label, { dim: true, intervalMs: 120, renderImmediately: true });
     return await operation(onStream);
   } finally {
     active = false;

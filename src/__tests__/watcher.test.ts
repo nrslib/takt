@@ -262,12 +262,13 @@ describe('watch の共有 worker pool と tasks.yaml', () => {
         expect(executionOwner()).toEqual(owner);
         expect(executions).toHaveLength(1);
         interrupt();
-      } else {
+      }
+      expect(await outcome).toBeUndefined();
+      if (mode === 'run') {
         const messages = vi.mocked(console.log).mock.calls.map(([message]) => String(message));
         expect(messages.filter((message) => message.includes('Running tasks'))).toHaveLength(1);
         expect(messages.some((message) => message.includes('Tasks Summary'))).toBe(true);
       }
-      expect(await outcome).toBeUndefined();
       expect(existsSync(join(projectDir, '.takt', 'execution.lock'))).toBe(false);
       expect(vi.getTimerCount()).toBe(0);
     } finally {

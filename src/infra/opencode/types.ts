@@ -509,7 +509,7 @@ export interface OpenCodeCallOptions {
   opencodeApiKey?: string;
   interactionTimeoutMs?: number;
   childProcessEnv?: Readonly<Record<string, string>>;
-  /** JSON schema: native format on v1; prompt/extraction for strict calls and v2. */
+  /** JSON schema for prompt instructions and response validation. */
   outputSchema?: Record<string, unknown>;
   language?: Language;
   /** Provider-prepared MCP material (issue #1137). */

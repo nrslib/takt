@@ -72,22 +72,22 @@ describe('Phase 2 direct readonly access to the Phase 1 log', () => {
     expect(readFileSync(reference.path, 'utf8')).toBe(content);
   });
 
-  it.each([
+  it.each<[ProviderType, string, string?]>([
     ['claude', 'Read'], ['claude-sdk', 'Grep'], ['claude-headless', 'Glob'], ['claude-terminal', 'Read'],
     ['claude', 'Bash'], ['claude-sdk', 'Bash'], ['claude-headless', 'Bash'], ['claude-terminal', 'Bash'],
     ['codex', 'Bash'], ['opencode', 'read'], ['opencode', 'glob'], ['opencode', 'grep'],
     ['opencode', 'list'],
-    ['copilot', 'view'], ['copilot', 'glob'], ['copilot', 'grep'], ['kiro', 'read'], ['kiro', 'grep'],
+    ['copilot', 'view'], ['copilot', 'glob'], ['copilot', 'grep'], ['kiro', 'Read File', 'read'], ['kiro', 'Grep Search', 'search'],
     ['cursor', 'readToolCall'], ['cursor', 'lsToolCall'], ['cursor', 'globToolCall'], ['cursor', 'grepToolCall'],
     ['cursor', 'semSearchToolCall'], ['cursor', 'readLintsToolCall'], ['cursor', 'readTodosToolCall'],
     ['devin', 'read'], ['devin', 'glob'], ['devin', 'grep'],
     ['pi', 'read'], ['pi', 'find'], ['pi', 'grep'], ['pi', 'ls'], ['pi', 'codemode'], ['mock', 'Read'],
-  ] as const)('accepts %s/%s and its matching output in a single call', async (provider, tool) => {
+  ])('accepts %s/%s and its matching output in a single call', async (provider, tool, kind) => {
     const ctx = createContext(provider);
     const stream = vi.fn();
     ctx.onStream = stream;
     queue([
-      { type: 'tool_use', data: { id: 'read-1', tool, input: { path: reference.path, offset: 1, limit: 1 } } },
+      { type: 'tool_use', data: { id: 'read-1', tool, input: { path: reference.path, offset: 1, limit: 1 }, ...(kind === undefined ? {} : { kind }) } },
       { type: 'tool_output', data: { id: 'read-1', tool, output: 'evidence' } },
       { type: 'tool_result', data: { id: 'read-1', content: 'evidence', isError: false } },
     ]);

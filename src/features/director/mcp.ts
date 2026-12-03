@@ -20,6 +20,7 @@ import { answerDirectorGoalQuestion, assertDirectorGoalTarget, escalateDirectorG
 import { jsonResult, pagedResult } from '../mcp/response.js';
 import { listDirectorManagers, resolveDirectorManager } from './managers.js';
 import { resolveDirectorNotificationSubject } from './notificationTarget.js';
+import { directorNotificationTargetPrefix } from './notificationDisplay.js';
 import { githubLookupInput, readUnassignedGitHubItem } from './githubLookup.js';
 import { DirectorHistory, getDirectorHistorySchema, listDirectorHistorySchema } from './history.js';
 import { DirectorMessageOriginSchema, type DirectorMessageOrigin } from '../../infra/conversations/schema.js';
@@ -42,7 +43,7 @@ export interface DirectorStateActions {
   fireManager(managerId: string, signal: AbortSignal): Promise<{ managerId: string }>;
   tellManager(managerId: string, text: string, origin: DirectorMessageOrigin, cwd?: string): Promise<Record<string, unknown>>;
   withdrawManagerInquiry(input: DirectorInquiryWithdrawal, signal: AbortSignal, failIfAssignmentLocked: boolean): Promise<{ status: 'answered' | 'withdrawn' }>;
-  notifyHuman(message: string, subject?: DirectorNotificationSubject): Promise<{ id: string; message: string }>;
+  notifyHuman(message: string, subject?: DirectorNotificationSubject): Promise<{ id: string; message: string; saved?: boolean }>;
 }
 
 export function createDirectorMcpServer(configDirectory: string, actions: DirectorStateActions, signal: AbortSignal,
@@ -179,14 +180,13 @@ export function createDirectorMcpServer(configDirectory: string, actions: Direct
     description: 'Read details for one GitHub.com Issue or pull request, or review and CI status for one pull request. If the repository has an assigned manager, returns assigned and its manager IDs. Use takt_tell_manager for an assigned repository. This tool performs no GitHub writes and does not create a manager.',
     inputSchema: githubLookupInput,
   }, guarded(async (input: z.infer<typeof githubLookupInput>, active) => jsonResult(await readUnassignedGitHubItem(configDirectory, input, active))));
-  server.registerTool('takt_notify_human', { description: 'Save a director notification and show it in the director conversation. New notifications from this turn are grouped into one post when director Slack is configured.',
-    inputSchema: z.object({ message: z.string().min(1), target: DirectorNotificationTargetSchema.optional() }).strict() },
+  server.registerTool('takt_notify_human', { description: 'Save a director notification and show it in the director conversation. The saved flag reports whether a new notification was recorded. New notifications from this turn are grouped into one post when director Slack is configured.',
+    inputSchema: z.object({ message: z.string().min(1).describe('Notification body. The application displays the speaker.'),
+      target: DirectorNotificationTargetSchema.optional() }).strict() },
   guarded(async (value: { message: string; target?: z.infer<typeof DirectorNotificationTargetSchema> }) => {
     const subject = value.target === undefined ? undefined : await resolveDirectorNotificationSubject(configDirectory, value.target);
     signal.throwIfAborted();
-    const message = value.target === undefined ? value.message : 'goalId' in value.target
-      ? `${value.target.cwd} (${value.target.goalId}): ${value.message}`
-      : `${value.target.managerId} (${value.target.inquiryId}): ${value.message}`;
+    const message = value.target === undefined ? value.message : directorNotificationTargetPrefix(value.target) + value.message;
     const notification = await actions.notifyHuman(message, subject);
     return jsonResult(notification);
   }));

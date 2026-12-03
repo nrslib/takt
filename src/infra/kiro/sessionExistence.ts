@@ -1,30 +1,34 @@
 import { resolveKiroApiKey, resolveKiroCliPath } from '../config/index.js';
-import { execKiro } from './process.js';
+import { isKiroV3SessionId, listKiroSessions } from './sessionList.js';
 
-const LIST_TIMEOUT_MS = 10_000;
-const SESSION_ROW = /^\s*([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\s{2,}updated\s+.+$/i;
-
-/** Returns undefined when the listing cannot establish the session's existence. */
-export async function kiroSessionExists(cwd: string, sessionId: string): Promise<true | undefined> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), LIST_TIMEOUT_MS);
-  timer.unref?.();
-  try {
-    const result = await execKiro(['chat', '--list-sessions'], {
-      cwd,
-      kiroCliPath: resolveKiroCliPath(),
-      kiroApiKey: resolveKiroApiKey(),
-      abortSignal: controller.signal,
-    });
-    if (controller.signal.aborted) return undefined;
-    for (const line of `${result.stdout}\n${result.stderr}`.split(/\r?\n/)) {
-      const match = SESSION_ROW.exec(line);
-      if (match?.[1]?.toLowerCase() === sessionId.toLowerCase()) return true;
-    }
-    return undefined;
-  } catch {
-    return undefined;
-  } finally {
-    clearTimeout(timer);
+/**
+ * Returns true only for a session listed as `source: "v3"` in this workspace,
+ * false when the ID is definitively unresumable (a V2-store ID), and undefined
+ * when existence cannot be established (listing failed, or the ID is not — or
+ * not only-v3 — listed yet).
+ */
+export async function kiroSessionExists(cwd: string, sessionId: string): Promise<boolean | undefined> {
+  if (!isKiroV3SessionId(sessionId)) {
+    // Non-`sess_` IDs belong to the V2 session store; the V3 engine cannot
+    // resume them, so this is a definitive "not resumable", not "unknown".
+    return false;
   }
+  const sessions = await listKiroSessions({
+    cwd,
+    kiroCliPath: resolveKiroCliPath(),
+    kiroApiKey: resolveKiroApiKey(),
+  });
+  if (sessions === undefined) {
+    return undefined;
+  }
+  const id = sessionId.toLowerCase();
+  const matching = sessions.filter(
+    (session) => session.sessionId.toLowerCase() === id,
+  );
+  if (matching.some((session) => session.source === 'v3')) {
+    return true;
+  }
+  return matching.length > 0 && matching.every((session) => session.source !== undefined)
+    ? false
+    : undefined;
 }

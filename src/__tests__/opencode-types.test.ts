@@ -26,6 +26,7 @@ import {
   normalizeOpenCodeExternalDirectories,
   normalizeOpenCodeWorkspaceDirectories,
   isOpenCodeExternalDirectoryRequestAllowed,
+  isOpenCodePathWithinDirectories,
 } from '../infra/opencode/external-directories.js';
 
 const temporaryDirectories: string[] = [];
@@ -395,21 +396,21 @@ describe('buildOpenCodeSessionPermission', () => {
     }
   });
 
-  it('allows only the selected external context without denying edits in v1 session rules', () => {
-    const { contextDirectory, canonicalContextDirectory } = createExternalContextDirectories();
-    const rules = buildOpenCodeSessionPermission(
-      'edit', undefined, undefined, undefined, undefined, [contextDirectory],
-    );
-
-    expect(rules.slice(-2)).toEqual([
-      { permission: 'external_directory', pattern: '*', action: 'deny' },
-      { permission: 'external_directory', pattern: join(canonicalContextDirectory, '*'), action: 'allow' },
-    ]);
-    expect(rules.some((rule) => rule.permission === 'edit' && rule.action === 'deny')).toBe(false);
-  });
 });
 
 describe('OpenCode external directory rules', () => {
+  it.each(['clone*', 'clone?'])('checks literal read-only paths and symlink escapes (%s)', (name) => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'takt-clone-path-')));
+    temporaryDirectories.push(root);
+    const clone = join(root, name);
+    const outside = join(root, 'outside');
+    mkdirSync(clone); mkdirSync(outside);
+    symlinkSync(outside, join(clone, 'escape'), 'dir');
+    expect(isOpenCodePathWithinDirectories(join(clone, 'new', 'report.md'), [clone])).toBe(true);
+    expect(isOpenCodePathWithinDirectories(join(outside, 'report.md'), [clone])).toBe(false);
+    expect(isOpenCodePathWithinDirectories(join(clone, 'escape', 'report.md'), [clone])).toBe(false);
+  });
+
   it('retains filesystem roots for workspace access while rejecting them for context access', () => {
     const root = realpathSync(parse(tmpdir()).root);
     expect(normalizeOpenCodeWorkspaceDirectories([root, root])).toEqual([root]);

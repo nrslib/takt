@@ -37,6 +37,7 @@ interface ActiveTurn {
   requestAbort: AbortController;
   interruption: 'requested' | 'shutdown' | 'restart' | undefined;
   launchPending: boolean;
+  directorNotificationSaved: boolean;
   requests: Map<number, Reply<DaemonStateReply>>;
   progress: Map<number, { reply: Reply<void>; message: ConversationProgress }>;
   phase: 'starting' | 'reading' | 'running' | 'settling';
@@ -191,8 +192,11 @@ export class DaemonDispatcher implements DaemonIngress, DaemonBus {
         const response = active?.requests.get(notice.id);
         if (active === undefined || response === undefined) break;
         active.requests.delete(notice.id);
-        if (notice.result.ok) response.resolve(notice.result.value);
-        else response.reject(notice.result.error);
+        if (notice.result.ok) {
+          const receipt = notice.result.value;
+          if (receipt.kind === 'notification_saved' && receipt.saved === true) active.directorNotificationSaved = true;
+          response.resolve(receipt);
+        } else response.reject(notice.result.error);
         break;
       }
       case 'result_saved':
@@ -382,7 +386,7 @@ export class DaemonDispatcher implements DaemonIngress, DaemonBus {
 
   private newTurn(event: AcceptedEvent, turn: TurnIdentity): ActiveTurn {
     return { event, turn, abort: new AbortController(), requestAbort: new AbortController(), interruption: undefined, launchPending: false,
-      requests: new Map(), progress: new Map(), phase: 'starting', save: 'waiting', saveAttempt: 0 };
+      directorNotificationSaved: false, requests: new Map(), progress: new Map(), phase: 'starting', save: 'waiting', saveAttempt: 0 };
   }
 
   private schedule(effects: DispatcherEffect[]): void {
@@ -511,6 +515,10 @@ export class DaemonDispatcher implements DaemonIngress, DaemonBus {
 
   private finish(active: ActiveTurn, outcome: TurnOutcome, effects: DispatcherEffect[], preserveOutcome = false): void {
     const event = active.event.event;
+    if (active.directorNotificationSaved && active.event.lane === 'other' && event.kind !== 'manager_result'
+      && outcome.kind === 'completed' && outcome.result.kind === 'reply' && outcome.result.message === '') {
+      outcome = { ...outcome, result: { kind: 'notice', message: '' } };
+    }
     if (!preserveOutcome && outcome.kind === 'interrupted' && active.event.lane === 'other'
       && (active.interruption === 'shutdown' || active.interruption === 'restart')) {
       outcome = { kind: 'deferred' };

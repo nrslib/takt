@@ -1,7 +1,9 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { ParallelLogger } from '../core/workflow/engine/parallel-logger.js';
+import type { StreamCallback } from '../shared/types/provider.js';
 import {
   MAX_EXPLICIT_PARALLEL_ERROR_RETRIES,
   ParallelRunner,
@@ -159,6 +161,7 @@ function makeRunner(options: {
       buildProgressNotesRequest: vi.fn(),
       buildAgentOptions: vi.fn().mockReturnValue({}),
       buildPhaseRunnerContext: vi.fn().mockReturnValue({}),
+      buildProviderStream: vi.fn((_step: WorkflowStep, _provider: unknown, _model: unknown, onStream: StreamCallback) => onStream),
       resolveStepProviderModelBeforeAutoRouting: vi.fn().mockReturnValue({ provider: 'claude', model: 'claude-sonnet' }),
       resolveStepProviderModel: vi.fn().mockReturnValue({ provider: 'claude', model: 'claude-sonnet' }),
     } as unknown as ParallelRunnerDeps['optionsBuilder'],
@@ -221,6 +224,22 @@ function queueAgentRejection(error: Error): void {
 }
 
 describe('ParallelRunner terminal sub-step statuses', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it.each([false, true])('releases each sub-step display after execution (provider throws=%s)', async (throws) => {
+    const { runner, deps } = makeRunner();
+    deps.engineOptions.onStream = vi.fn();
+    const flush = vi.spyOn(ParallelLogger.prototype, 'flushSubStep');
+    const write = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    if (throws) queueAgentRejection(new Error('provider rejected'));
+    else queueAgentResponse(makeAgentResponse({}));
+    queueAgentResponse(makeAgentResponse({}));
+
+    await runner.runParallelStep(makeParallelStep(), makeState(), 'task', 5, vi.fn());
+
+    expect(flush.mock.calls.map(([name]) => name).sort()).toEqual(['ai-antipattern-review-2nd', 'security-review']);
+    write.mockRestore();
+  });
   beforeEach(() => {
     vi.resetAllMocks();
     vi.mocked(mockRuleEvaluation).mockImplementation((step) => {

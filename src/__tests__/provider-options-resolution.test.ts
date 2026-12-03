@@ -21,6 +21,7 @@ import {
   getPresentProviderOptionPaths,
   toProviderOptionsTracePath,
 } from '../infra/config/providerOptionsContract.js';
+import { resolvePromotionProviderOptions } from '../core/workflow/promotion/promotion-runtime.js';
 import type { StepProviderOptions } from '../core/models/workflow-provider-options.js';
 
 function asProviderOptions(value: unknown): StepProviderOptions {
@@ -724,6 +725,72 @@ describe('resolveEffectiveProviderOptions', () => {
     )).toBe('step');
   });
 
+  it('kiro.mode は step > persona > config の優先で解決される', () => {
+    expect(resolveEffectiveProviderOptions(
+      'project',
+      undefined,
+      { kiro: { mode: 'default' } },
+      { kiro: { mode: 'spec' } },
+      { kiro: { mode: 'default' } },
+    )).toEqual({
+      kiro: { mode: 'spec' },
+    });
+
+    expect(resolveEffectiveProviderOptions(
+      'project',
+      undefined,
+      { kiro: { mode: 'spec' } },
+      undefined,
+      { kiro: { mode: 'default' } },
+    )).toEqual({
+      kiro: { mode: 'default' },
+    });
+
+    expect(resolveProviderOptionSource(
+      'kiro.mode',
+      { kiro: { mode: 'spec' } },
+      [],
+      { kiro: { mode: 'default' } },
+      undefined,
+      'project',
+    )).toBe('step');
+  });
+
+  it('env origin の kiro.mode は step/persona より優先される', () => {
+    // selectProviderValue は origin が env/cli の config 値を step/persona より
+    // 優先する。env の spec と step/persona の default が競合したとき実効値は spec。
+    expect(resolveEffectiveProviderOptions(
+      'project',
+      (path: string) => (path === 'kiro.mode' ? 'env' : 'local'),
+      { kiro: { mode: 'spec' } },
+      { kiro: { mode: 'default' } },
+      { kiro: { mode: 'default' } },
+    )).toEqual({
+      kiro: { mode: 'spec' },
+    });
+
+    expect(resolveProviderOptionSource(
+      'kiro.mode',
+      { kiro: { mode: 'default' } },
+      [],
+      { kiro: { mode: 'spec' } },
+      (path: string) => (path === 'kiro.mode' ? 'env' : 'local'),
+      'project',
+    )).toBe('env');
+  });
+
+  it('promotion は env/cli 由来の kiro.effort を上書きしない', () => {
+    const filteredGrant = resolvePromotionProviderOptions(
+      {
+        providerOptions: { kiro: { effort: 'low' } },
+        providerOptionsSources: { 'kiro.effort': 'env' },
+      },
+      { kiro: { effort: 'high' } },
+    );
+    expect(filteredGrant.providerOptions?.kiro?.effort).toBe('low');
+    expect(filteredGrant.providerOptionsSources?.['kiro.effort']).toBe('env');
+  });
+
   it('kiro.effort のみ指定でも結果は undefined にならない', () => {
     const result = resolveEffectiveProviderOptions(
       'global',
@@ -1341,6 +1408,7 @@ describe('providerOptionsContract', () => {
       'provider_options.copilot.guards.call_timeout_ms',
       'provider_options.kiro.agent',
       'provider_options.kiro.effort',
+      'provider_options.kiro.mode',
       'provider_options.kiro.guards.call_timeout_ms',
       'provider_options.cursor.guards.call_timeout_ms',
       'provider_options.deepseek_harness.base_url',
@@ -1385,6 +1453,7 @@ describe('providerOptionsContract', () => {
     expect(PROVIDER_OPTIONS_TRACE_PATHS).toContain('provider_options.kiro');
     expect(PROVIDER_OPTIONS_TRACE_PATHS).toContain('provider_options.kiro.agent');
     expect(PROVIDER_OPTIONS_TRACE_PATHS).toContain('provider_options.kiro.effort');
+    expect(PROVIDER_OPTIONS_TRACE_PATHS).toContain('provider_options.kiro.mode');
     expect(PROVIDER_OPTIONS_TRACE_PATHS).toContain('provider_options.kiro.guards.call_timeout_ms');
     expect(PROVIDER_OPTIONS_TRACE_PATHS).toContain('provider_options.cursor.guards.call_timeout_ms');
     expect(PROVIDER_OPTIONS_TRACE_PATHS).toContain('provider_options.deepseek_harness');

@@ -9,7 +9,9 @@ import { stripAnsi } from '../shared/utils/text.js';
 import { randomUUID } from 'node:crypto';
 import type { SnapshotValue } from '../features/manager/conversationPort.js';
 import { conversationId } from '../infra/conversations/identity.js';
+import { createInquiry } from '../infra/goals/inquiry.js';
 import type { ToolActivityEntry } from '../shared/tool-activity/types.js';
+import { directorNoticeAttribution } from '../features/director/notificationDisplay.js';
 
 afterEach(cleanup);
 
@@ -71,6 +73,49 @@ it.each(['ja', 'en'] as const)('switches the director prompt hint between conver
   });
 });
 
+it.each([
+  {
+    lang: 'ja',
+    normal: ['↑↓ 選択', '↵ 決定', 'Esc 取消', '^R 問合', 'Ctrl+G ゴール', 'Ctrl+L Manager', 'Ctrl+O 履歴', '^C 終了'],
+    compact: ['↑↓', '↵決定', 'Esc ×', '^R?', '^Gゴール', '^L Mgr', '^O履歴', '^C終了'],
+    waiting: ['^R 質問回答', '^G ゴール', '^L Manager', '^O 履歴', '^C 終了'],
+  },
+  {
+    lang: 'en',
+    normal: ['↑↓ Pick', '↵ OK', 'Esc Drop', '^R Q&A', 'Ctrl+G Goals', 'Ctrl+L Manager', 'Ctrl+O Tool log', '^C Exit'],
+    compact: ['↑↓', '↵ OK', 'Esc×', '^R?', '^G Goals', '^L Mgr', '^O Hist', '^C Exit'],
+    waiting: ['^R Q&A', '^G Goals', '^L Manager', '^O Tool log', '^C Exit'],
+  },
+] as const)('shows proposal actions and shortcut purposes as the terminal narrows ($lang)', async ({ lang, normal, compact, waiting }) => {
+  const { client } = proposalClient();
+  const state = client.getSnapshot().state!;
+  const app = render(createElement(DirectorView, { client, startedAt, lang, onExit: vi.fn() }));
+  const resize = (columns: number) => {
+    Object.defineProperty(app.stdout, 'columns', { configurable: true, value: columns });
+    app.stdout.emit('resize');
+  };
+  const footerKeys = (columns: number) => {
+    const lines = stripAnsi(app.lastFrame()!).split('\n');
+    expect(measureWidth(lines.at(-2)!)).toBe(columns);
+    return lines.at(-1)!.split('·');
+  };
+  resize(80);
+  await vi.waitFor(() => expect(footerKeys(80)).toEqual(normal));
+  resize(55);
+  await vi.waitFor(() => expect(footerKeys(55)).toEqual(compact));
+  resize(48);
+  await vi.waitFor(() => expect(footerKeys(48)).toEqual(compact));
+  resize(36);
+  await vi.waitFor(() => expect(footerKeys(36)).toEqual(['↑↓', '↵', 'Esc', '^R', '^G', '^L', '^O', '^C']));
+  resize(55);
+  client.change({ state: { ...state, running: { operationId: randomUUID(), kind: 'turn' } } });
+  await vi.waitFor(() => expect(footerKeys(55)).toEqual(waiting));
+  client.change({ state });
+  await vi.waitFor(() => expect(footerKeys(55)).toEqual(compact));
+  app.stdin.write('\x1b[27u');
+  await vi.waitFor(() => expect(client.commands()).toEqual([{ kind: 'dismiss_summary', revision: state.revision, conversationId: state.conversationId }]));
+});
+
 it('updates the proposal and resets the selected approval on the same director screen', async () => {
   const { client, pending } = proposalClient();
   const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit: vi.fn() }));
@@ -89,8 +134,9 @@ it.each(['disconnected', 'reading'].flatMap((status) => [true, false].map((appro
     client.change(status === 'disconnected' ? { connection: 'disconnected' } : { readStatus: 'reading' });
     const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit: vi.fn() }));
     await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel(`manager.conversation.${status}`, 'en')));
+    expect(app.lastFrame()).toContain(getLabel('director.navigationInputHint', 'en'));
     expect(app.lastFrame()).not.toContain(getLabel('director.proposalInputHint', 'en'));
-    expect(app.lastFrame()).not.toContain(getLabel('director.inputHint', 'en'));
+    expect(app.lastFrame()).not.toContain('Enter send');
     if (approve) app.stdin.write('\x1b[A');
     app.stdin.write('\r');
     await new Promise<void>((resolve) => setImmediate(resolve));
@@ -106,8 +152,9 @@ it('hides the proposal controls while a director turn is running with an empty d
 
   client.change({ state: { ...state, running: { operationId: randomUUID(), kind: 'turn' } } });
   await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('tui.ui.thinking', 'en')));
+  expect(app.lastFrame()).toContain(getLabel('director.navigationInputHint', 'en'));
   expect(app.lastFrame()).not.toContain(hint);
-  expect(app.lastFrame()).not.toContain(getLabel('director.inputHint', 'en'));
+  expect(app.lastFrame()).not.toContain('Enter send');
   app.stdin.write('\x1b[27u');
   await new Promise<void>((resolve) => setImmediate(resolve));
   expect(client.commands()).toEqual([]);
@@ -295,13 +342,20 @@ it.each(['ja', 'en'] as const)('shows a compact idle screen at 80 columns and de
   app.stdout.emit('resize');
   expect(app.frames.join('\n').replace(/\s+/gu, ' ')).toContain(getLabel('director.experimentalNotice', lang));
   expect(app.frames.join('\n')).not.toMatch(/provider\s*API/iu);
-  expect(app.lastFrame()).toContain(getLabel('director.inputHint', lang));
+  await vi.waitFor(() => expect(app.lastFrame()!.split('\n').at(-1)).toBe(getLabel('director.compactInputHint', lang)));
+  Object.defineProperty(app.stdout, 'columns', { configurable: true, value: 100 });
+  app.stdout.emit('resize');
+  await vi.waitFor(() => expect(app.lastFrame()!.split('\n').at(-1)).toBe(getLabel('director.inputHint', lang)));
+  Object.defineProperty(app.stdout, 'columns', { configurable: true, value: 55 });
+  app.stdout.emit('resize');
+  await vi.waitFor(() => expect(app.lastFrame()!.split('\n').at(-1)).toBe('Enter·Ctrl+R·Ctrl+G·Ctrl+L·Ctrl+O·Ctrl+C'));
   expect(stripAnsi(app.lastFrame()!).split('\n').map((line) => line.trim())).not.toContain('director');
   expect(app.lastFrame()).not.toContain(getLabel('manager.conversation.waiting', lang, { count: '0' }));
   expect(app.lastFrame()).not.toContain(getLabel('tui.ui.queuedCount', lang, { count: '0' }));
   expect(app.lastFrame()).not.toContain(getLabel('director.pendingQuestions', lang, { count: '0' }));
   await vi.waitFor(() => {
-    for (const line of stripAnsi(app.lastFrame()!).split('\n')) expect(measureWidth(line)).toBeLessThanOrEqual(80);
+    const frame = stripAnsi(app.lastFrame()!);
+    for (const line of frame.slice(frame.lastIndexOf('╭')).split('\n')) expect(measureWidth(line)).toBeLessThanOrEqual(55);
   });
   app.stdin.write('status');
   await vi.waitFor(() => expect(app.lastFrame()).toContain('status'));
@@ -317,7 +371,7 @@ it.each(['ja', 'en'] as const)('shows a compact idle screen at 80 columns and de
   expect(client.close).toHaveBeenCalled();
 });
 
-it('shows director turn status, a running tool, and completed tool details after the reply', async () => {
+it('shows one status line above a blank row while keeping tool details in expanded history', async () => {
   const client = new ManagerClientDouble();
   const app = render(createElement(DirectorView, { client, startedAt, lang: 'ja', onExit: vi.fn() }));
   await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('director.placeholder', 'ja')));
@@ -335,26 +389,38 @@ it('shows director turn status, a running tool, and completed tool details after
   await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('tui.ui.extendedThinking', 'ja')));
   client.output({ kind: 'tool_started', entry });
   client.output({ kind: 'activity', operationId, generation, activity: { kind: 'tool', tool } });
-  await vi.waitFor(() => expect(app.lastFrame()).toMatch(/◆ .*takt_tell_manager.*…/u));
+  await vi.waitFor(() => {
+    const lines = stripAnsi(app.lastFrame()!).split('\n');
+    const prompt = lines.findIndex((line) => line.startsWith('╭'));
+    expect(lines.slice(prompt - 2, prompt + 1)).toEqual([expect.stringMatching(/^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] .*takt_tell_manager/u), '', expect.stringMatching(/^╭/u)]);
+    expect(lines.filter((line) => line.includes('takt_tell_manager'))).toHaveLength(1);
+  });
 
   const completed = { ...entry, status: 'failure' as const, result: 'request rejected\nreason one\nreason two\nvalidation detail' };
   client.output({ kind: 'tool_completed', entry: completed });
   client.output({ kind: 'activity', operationId, generation, activity: { kind: 'responding' } });
   await vi.waitFor(() => {
     expect(app.lastFrame()).toContain(getLabel('tui.ui.responding', 'ja'));
-    expect(app.frames.join('\n')).toMatch(/◆ .*takt_tell_manager.*✗/u);
+    expect(app.frames.join('\n')).not.toMatch(/◆|validation detail/u);
   });
   client.output({ kind: 'pending', state: { ...state, running: null } });
   client.output({ kind: 'result', operationId, result: { kind: 'reply', message: 'The handoff failed.' } });
   client.change({ items: [{ kind: 'tool_history', history: { operationId, generation, finished: true, history: { entries: [completed] } } }] });
   await vi.waitFor(() => {
-    expect(app.frames.join('\n')).toContain('The handoff failed.');
+    expect(app.frames.join('\n')).toContain('Director｜The handoff failed.');
     expect(app.lastFrame()).not.toContain(getLabel('tui.ui.responding', 'ja'));
     expect(app.lastFrame()).toContain('Ctrl+O');
   });
-  expect(app.lastFrame()).not.toContain('validation detail');
+  expect(app.lastFrame()).not.toMatch(/◆|validation detail|\[末尾\]|PageUp/u);
   app.stdin.write('\x0f');
-  await vi.waitFor(() => expect(app.lastFrame()).toContain('validation detail'));
+  await vi.waitFor(() => {
+    expect(app.lastFrame()).toContain('validation detail');
+    expect(app.lastFrame()).toMatch(/◆ ✗ .*takt_tell_manager/u);
+    expect(app.lastFrame()).toContain('[末尾]');
+    expect(app.lastFrame()).toContain('PageUp/PageDown');
+  });
+  app.stdin.write('\x0f');
+  await vi.waitFor(() => expect(app.lastFrame()).not.toMatch(/◆|validation detail|\[末尾\]|PageUp/u));
   expect(client.commands()).toEqual([]);
 });
 
@@ -399,12 +465,12 @@ it('opens tools from multiple past turns only in the expanded history after conn
   app.stdin.write('\x0f');
   await vi.waitFor(() => {
     const frame = app.lastFrame()!;
-    expect(frame).toContain(getLabel('tui.ui.toolHistoryCompact', 'en'));
+    expect(frame).not.toMatch(/◆|PageUp|\[end\]/u);
     expect(frame).not.toContain(ordinary.result);
   });
 });
 
-it.each(['StructuredOutput', 'mcp__takt_director__takt_notify_human'])('shows the result of %s saved after the director screen started', async (tool) => {
+it.each(['StructuredOutput', 'mcp__takt_director__takt_notify_human'])('shows the result of %s saved after startup only in expanded history', async (tool) => {
   const operationId = randomUUID();
   const turn = { operationId, generation: 1 };
   const entry: ToolActivityEntry = {
@@ -416,13 +482,16 @@ it.each(['StructuredOutput', 'mcp__takt_director__takt_notify_human'])('shows th
     { kind: 'tool_history', history: { ...turn, finished: true, history: { entries: [entry] } } },
   ] });
   const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit: vi.fn() }));
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('Ctrl+O'));
+  expect(app.lastFrame()).not.toContain(tool);
+  expect(app.lastFrame()).not.toContain(entry.result);
+  client.output({ kind: 'tool_completed', entry });
+  app.stdin.write('\x0f');
   await vi.waitFor(() => {
     const frame = app.lastFrame()!;
-    expect(frame).toContain(tool);
+    expect(frame.split(tool)).toHaveLength(2);
     expect(frame).toContain(entry.result);
   });
-  client.output({ kind: 'tool_completed', entry });
-  await vi.waitFor(() => expect(app.lastFrame()!.split(tool)).toHaveLength(2));
 });
 
 it('lets the operator page through tool details when a proposal fills the screen', async () => {
@@ -438,7 +507,8 @@ it('lets the operator page through tool details when a proposal fills the screen
   app.stdout.emit('resize');
   await vi.waitFor(() => {
     expect(app.lastFrame()).toContain(pending.summary.objective);
-    expect(app.lastFrame()).toContain(getLabel('tui.ui.toolHistoryCompact', 'en'));
+    expect(app.lastFrame()).toContain('Ctrl+O');
+    expect(app.lastFrame()).not.toContain('PageUp/PageDown');
   });
   app.stdin.write('\x0f');
   await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('tui.ui.toolHistoryExpanded', 'en')));
@@ -446,8 +516,9 @@ it('lets the operator page through tool details when a proposal fills the screen
   app.stdin.write('\r');
   app.stdin.write('\x1b[6~');
   await vi.waitFor(() => expect(app.lastFrame()).toContain(resultLines.at(-1)));
-  app.stdin.write('\x1b[5~');
+  app.stdin.write('\x1b[5;5~');
   await vi.waitFor(() => expect(app.lastFrame()).not.toContain(resultLines.at(-1)));
+  expect(app.lastFrame()).toContain(getLabel('tui.ui.toolHistoryExpanded', 'en'));
   app.stdin.write('\x0f');
   await vi.waitFor(() => expect(app.lastFrame()).toContain(pending.summary.objective));
   expect(client.commands()).toEqual([]);
@@ -476,6 +547,41 @@ it('suppresses saved director notifications on startup and preserves diagnostic 
   const frame = app.lastFrame()!;
   expect(app.frames.join('\n')).not.toContain(old.message);
   expect(frame.split(fresh.message)).toHaveLength(2);
+});
+
+it.each(['ja', 'en'] as const)('formats Director and Manager notices with compact source attribution (%s)', async (lang) => {
+  const target = { cwd: '/path/to/repository', goalId: randomUUID(), managerId: conversationId({ kind: 'repository', repositoryDirectory: '/path/to/repository' }) };
+  const notice = { id: 'director-target-notice', turnOperationId: randomUUID(), subject: { key: 'goal', state: 'done', target },
+    message: `${target.cwd} (${target.goalId}): PR #13 merged` };
+  const operationId = randomUUID();
+  const manager = { id: `result-${operationId}`, message: `${target.managerId} (${operationId}): Verification finished` };
+  const client = new ManagerClientDouble({ items: [{ kind: 'display_event', event: notice,
+    directorNotificationRecordedAt: newNoticeTime, directorNotice: directorNoticeAttribution(notice) }] });
+  const app = render(createElement(DirectorView, { client, startedAt, lang, onExit: vi.fn() }));
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('Director｜repository · PR #13 merged'));
+  client.output({ kind: 'notice', ...manager, directorNotice: directorNoticeAttribution(manager) });
+  client.output({ kind: 'notice', id: 'older-notice', message: 'Saved message without source metadata' });
+  await vi.waitFor(() => {
+    const transcript = app.lastFrame()!;
+    expect(transcript).toContain(`Manager｜${target.managerId.slice(8, 16)} · Verification finished`);
+    expect(transcript).toContain('Director｜Saved message without source metadata');
+    for (const fullId of [target.cwd, target.goalId, target.managerId, operationId]) expect(transcript).not.toContain(fullId);
+  });
+});
+
+it('attributes model replies without labeling framework notices as Director speech', async () => {
+  const client = new ManagerClientDouble();
+  const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit: vi.fn() }));
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('director.placeholder', 'en')));
+  const dismissal = getLabel('manager.conversation.dismissed', 'en');
+  const clear = getLabel('manager.conversation.cleared', 'en');
+  for (const message of [dismissal, clear]) client.output({ kind: 'result', operationId: randomUUID(), result: { kind: 'notice', message } });
+  client.output({ kind: 'result', operationId: randomUUID(), result: { kind: 'reply', message: 'I checked the pending work.' } });
+  await vi.waitFor(() => {
+    const lines = stripAnsi(app.lastFrame()!).split('\n');
+    for (const message of [dismissal, clear]) expect(lines.filter((line) => line.includes(message))).toEqual([`● ${message}`]);
+    expect(lines).toContain('● Director｜I checked the pending work.');
+  });
 });
 
 it('keeps the acceptance visible and appends a later manager result once in the same director screen', async () => {
@@ -517,16 +623,158 @@ it('only shows the history tool name and status unless a manager result is inspe
   client.output({ kind: 'running', state });
   client.output({ kind: 'tool_started', entry });
   client.output({ kind: 'tool_output', key: entry.key, text: body, tail: '' });
-  await vi.waitFor(() => expect(app.lastFrame()).toMatch(/◆ .*takt_get_director_history.*…/u));
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('tui.ui.thinking', 'en')));
+  expect(app.lastFrame()).not.toMatch(/◆|PageUp/u);
   expect(app.frames.join('\n')).not.toContain(body);
   const completed: ToolActivityEntry = { ...entry, status: 'success', completedAt: Date.now(), result: body };
   client.output({ kind: 'tool_completed', entry: completed });
   client.output({ kind: 'pending', state: { ...state, running: null } });
   client.output({ kind: 'result', operationId, result: { kind: 'notice', message: '' } });
   client.change({ items: [{ kind: 'tool_history', history: { operationId, generation, finished: true, history: { entries: [completed] } } }] });
-  await vi.waitFor(() => expect(app.lastFrame()).toMatch(/◆ .*takt_get_director_history.*✓/u));
+  await vi.waitFor(() => expect(app.lastFrame()).not.toContain(getLabel('tui.ui.thinking', 'en')));
   expect(app.frames.join('\n')).not.toContain(body);
   app.stdin.write('\x0f');
   await vi.waitFor(() => expect(app.lastFrame()).toContain(body));
   app.unmount();
+});
+
+it.each([false, true])('closes an externally removed Director question and retains its discussion draft (proposal=%s)', async (hasProposal) => {
+  const target = { goalId: '550e8400-e29b-41d4-a716-446655440000', repositoryDirectory: '/project' };
+  const question = createInquiry({ body: 'Which branch?', options: ['A', 'B'] });
+  const proposal = hasProposal ? proposalClient() : undefined;
+  const client = proposal?.client ?? new ManagerClientDouble({ items: [] });
+  const { state, items } = client.getSnapshot();
+  client.change({ items: [...items, { kind: 'inquiry', inquiry: { target, question, objective: 'Choose a branch' } }] });
+  const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit: vi.fn() }));
+  try {
+    await vi.waitFor(() => expect(app.lastFrame()).toContain('Pending questions: 1'));
+    if (!hasProposal) app.stdin.write('Original draft');
+    app.stdin.write('\x12');
+    await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('manager.selectionTitles.answer', 'en')));
+    app.stdin.write('\r');
+    await vi.waitFor(() => expect(app.lastFrame()).toContain('Discuss this question'));
+    app.stdin.write('\t');
+    await vi.waitFor(() => expect(app.lastFrame()).toContain('› Discuss this question'));
+    app.stdin.write('\r');
+    await vi.waitFor(() => expect(app.lastFrame()).toContain('Discussing question'));
+    app.stdin.write('Discussion draft');
+    await vi.waitFor(() => expect(app.lastFrame()).toContain('Discussion draft'));
+    client.change({ items });
+    const savedNotice = getLabel('manager.discussionDraftSaved', 'en');
+    await vi.waitFor(() => {
+      expect(app.lastFrame()).toContain(savedNotice);
+      expect(app.lastFrame()).not.toContain('Discussing question');
+    });
+    expect(savedNotice).not.toMatch(/[↑↓]/u);
+    expect(client.commands()).toEqual([]);
+
+    const expectedCommands = proposal === undefined ? [] : [
+      { kind: 'approve_summary', revision: proposal.pending.revision, conversationId: state!.conversationId },
+    ];
+    if (proposal !== undefined) {
+      expect(app.lastFrame()).toContain(getLabel('director.proposalInputHint', 'en'));
+      app.stdin.write('\x1b[A');
+      app.stdin.write('\r');
+      await vi.waitFor(() => expect(client.commands()).toEqual(expectedCommands));
+      client.change({ state: { ...state!, pending: null } });
+      await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('director.inputHint', 'en')));
+    } else {
+      expect(app.lastFrame()).toContain('Original draft');
+      app.stdin.write('\x1b[27u');
+    }
+    app.stdin.write('\x1b[A');
+    await vi.waitFor(() => expect(app.lastFrame()).toContain('Discussion draft'));
+    expect(client.commands()).toEqual(expectedCommands);
+  } finally { app.unmount(); }
+});
+
+it('finds a PR prepared before the Director TUI opened without replaying its notice', async () => {
+  const manager = { kind: 'repository' as const, repositoryDirectory: '/project', repositoryDirectories: ['/project'] };
+  const preparedPr = { number: 313, url: 'https://github.com/team/project/pull/313', head: 'a'.repeat(40) };
+  const client = new ManagerClientDouble({ items: [
+    { kind: 'director_manager', manager },
+    { kind: 'director_goal', managerId: conversationId(manager), preparedPr, goal: {
+      id: '550e8400-e29b-41d4-a716-446655440010', repositoryDirectory: '/project', objective: 'Roll out the new timeout',
+      status: 'awaiting_merge', executionStatus: 'active', awaitingHumanMerge: true,
+    } },
+    { kind: 'display_event', event: { id: 'prepared-pr-313', message: 'History before the TUI opened' },
+      directorNotificationRecordedAt: new Date(startedAt - 1000).toISOString() },
+  ] });
+  const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit: vi.fn() }));
+  try {
+    await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('director.inputHint', 'en')));
+    expect(app.lastFrame()).not.toMatch(/PR.*prepar/iu);
+    expect(app.lastFrame()).not.toContain('History before the TUI opened');
+    app.stdin.write('\x07');
+    await vi.waitFor(() => expect(app.lastFrame()).toContain('PR #313 · preparation saved'));
+    app.stdin.write('\r');
+    await vi.waitFor(() => {
+      expect(app.lastFrame()).toContain(preparedPr.url);
+      expect(app.lastFrame()).toContain(preparedPr.head);
+    });
+  } finally { app.unmount(); }
+});
+
+it('opens read-only goal and manager lists, retains the draft, and follows snapshot updates', async () => {
+  const workspaceId = '650e8400-e29b-41d4-a716-446655440023';
+  const manager = { kind: 'workspace' as const, workspaceId, name: 'Delivery workspace', repositoryDirectories: ['/org/export', '/org/import'] };
+  const goal: SnapshotValue = { kind: 'director_goal', managerId: conversationId(manager), goal: {
+    id: '550e8400-e29b-41d4-a716-446655440010', repositoryDirectory: '/org/export', objective: 'Export monthly data',
+    status: 'created', executionStatus: 'paused', awaitingHumanMerge: false,
+  } };
+  const directorManager: SnapshotValue = { kind: 'director_manager', manager };
+  const client = new ManagerClientDouble({ items: [directorManager, goal] });
+  const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit: vi.fn() }));
+  await vi.waitFor(() => expect(app.lastFrame()).toMatch(/Ctrl\+G.*Ctrl\+L/u));
+  app.stdin.write('Prior conversation draft');
+  app.stdin.write('\x07');
+  await vi.waitFor(() => {
+    expect(app.lastFrame()).toContain('Export monthly data');
+    expect(app.lastFrame()).toContain(getLabel('manager.goalStates.paused', 'en'));
+    expect(app.lastFrame()).toContain(manager.name);
+  });
+  app.stdin.write('\r');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(goal.goal.id));
+  app.stdin.write('\x1b[27u');
+  app.stdin.write('\x1b[27u');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('Prior conversation draft'));
+  app.stdin.write('\x0c');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(manager.name));
+  app.stdin.write('\r');
+  await vi.waitFor(() => {
+    expect(app.lastFrame()).toContain('/org/export');
+    expect(app.lastFrame()).toContain('/org/import');
+  });
+  app.stdin.write('\x1b[27u');
+  client.change({ items: [], readStatus: 'incomplete' });
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('director.inventory.incomplete', 'en')));
+  client.change({ readStatus: 'complete' });
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('director.inventory.noManagers', 'en')));
+  expect(client.commands()).toEqual([]);
+});
+
+it('discusses the precise director question through the conversation composer only on send', async () => {
+  const item = humanInquiry();
+  const client = new ManagerClientDouble({ items: [item] });
+  const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit: vi.fn() }));
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('Pending questions: 1'));
+  app.stdin.write('Prior draft');
+  app.stdin.write('\x12');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('Export goal'));
+  app.stdin.write('\r');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('Discuss this question'));
+  app.stdin.write('\t');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('› Discuss this question'));
+  app.stdin.write('\r');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('Discussing question'));
+  expect(client.commands()).toEqual([]);
+  app.stdin.write('What is the tradeoff between the options?');
+  app.stdin.write('\r');
+  await vi.waitFor(() => {
+    expect(client.commands()).toEqual([{ kind: 'message', text: expect.stringContaining(item.inquiry.question.id) }]);
+    const command = client.commands()[0];
+    expect(command).toMatchObject({ text: expect.stringContaining('"/assigned"') });
+    expect(command).toMatchObject({ text: expect.stringContaining('What is the tradeoff between the options?') });
+    expect(app.lastFrame()).toContain('Prior draft');
+  });
 });

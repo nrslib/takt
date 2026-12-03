@@ -5,7 +5,8 @@ export function normalizeOpenCodeWorkspaceDirectories(directories: readonly stri
   return normalizeDirectories(directories, false);
 }
 
-function resolveRequestedDirectory(directory: string): string {
+export function resolveOpenCodePath(directory: string): string {
+  if (!isAbsolute(directory)) throw new Error(`OpenCode path must be absolute: ${directory}`);
   const missing: string[] = [];
   let ancestor = directory;
   while (true) {
@@ -28,7 +29,7 @@ export function isOpenCodeExternalDirectoryRequestAllowed(resources: readonly st
     if (!isAbsolute(directory)) return false;
     let canonical: string;
     try {
-      canonical = resolveRequestedDirectory(directory);
+      canonical = resolveOpenCodePath(directory);
     } catch (error) {
       if (error instanceof Error && 'code' in error && error.code === 'ENOTDIR') return false;
       throw error;
@@ -38,6 +39,20 @@ export function isOpenCodeExternalDirectoryRequestAllowed(resources: readonly st
       const child = relative(root, canonical);
       return child === '' || child !== '..' && !child.startsWith(`..${sep}`) && !isAbsolute(child);
     });
+  });
+}
+
+export function isOpenCodePathWithinDirectories(
+  pathname: string,
+  canonicalDirectories: readonly string[],
+): boolean {
+  if (!isAbsolute(pathname)) {
+    throw new Error(`OpenCode write path must be absolute: ${pathname}`);
+  }
+  const canonicalPath = resolveOpenCodePath(pathname);
+  return canonicalDirectories.some((root) => {
+    const child = relative(root, canonicalPath);
+    return child === '' || child !== '..' && !child.startsWith(`..${sep}`) && !isAbsolute(child);
   });
 }
 
