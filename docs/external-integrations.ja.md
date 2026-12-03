@@ -22,6 +22,12 @@
 |-----|------|
 | [ScopeBlind/examples/takt-workflow-receipts](https://github.com/ScopeBlind/examples/tree/main/takt-workflow-receipts) | Ed25519 署名レシートと Cedar によるポリシー検証を追加します。config の `workflow_mcp_servers` でトランスポートを許可したうえで、step の `mcp_servers` に MCP サーバーを宣言して使います。レシートは TAKT の NDJSON ログとともに生成され、オフラインで検証できます。TAKT コアの変更は不要です。 |
 
+## run の監視
+
+| 統合 | 説明 |
+|-----|------|
+| [kanae-chaika/takt-dashboard](https://github.com/kanae-chaika/takt-dashboard) | CLI で起動した run を、複数のリポジトリと worktree にまたがって見張る、読み取り専用のローカル Web ダッシュボード。タイムライン、judge の結果、provider の切替、レポートを表示します。依存パッケージはなく、`npm install -g takt-dashboard` で導入できます。 |
+
 ## Runtime MCP と legacy workflow `mcp_servers` の関係
 
 TAKT には2つの MCP 設定モードがあります。
