@@ -25,10 +25,17 @@ function toDirectorDelegation(record: EventRecord) {
   if (!isDirectorDelegation(event)) throw new Error('Stored director delegation identity mismatch');
   const outcome = state === 'settled' || state === 'settling' ? record.result.outcome : undefined;
   const result = outcome?.kind === 'completed' ? outcome.result : outcome;
+  let reply = result !== undefined && 'message' in result ? result.message ?? null : null;
+  if (record.registration?.state === 'returned') {
+    if (event.event.registration === undefined || record.registration.decision?.kind !== 'question') {
+      throw new Error('Returned director registration requires the approved proposal and return reason');
+    }
+    reply = JSON.stringify({ state: 'returned', proposal: event.event.registration, reason: record.registration.decision.body });
+  }
   return {
     operationId: event.operationId, managerId: event.conversationId, requestedAt: event.occurredAt, origin: event.event.origin ?? null,
     request: event.event.text, state, outcome: result?.kind ?? null,
-    reply: result !== undefined && 'message' in result ? result.message ?? null : null,
+    reply,
   };
 }
 function summarizeDirectorDelegation(record: EventRecord) {

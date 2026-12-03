@@ -87,6 +87,7 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 
 import { z } from 'zod';
 import { getGlobalConfigDir } from '../../infra/config/paths.js';
+import { FileEventStore } from '../../infra/daemon/eventStore.js';
 import { resolveAssignedProjectRoot, resolveCurrentManagerAssignment, type ManagerAssignmentIdentity } from '../manager/assignment.js';
 import { addManagerRepository, removeManagerRepository, renameManagerWorkspace } from '../manager/workspaceOperations.js';
 import type { ManagerMcpConnection } from '../manager/managerMcpConnection.js';
@@ -177,8 +178,22 @@ export function createTaktMcpServer(
   const withTurn = (action: () => Promise<CallToolResult>): Promise<CallToolResult> => options.turnScope === undefined
     ? action() : options.turnScope.run(action);
   const turnSignal = (signal: AbortSignal): AbortSignal => options.turnScope === undefined ? signal : options.turnScope.signal(signal);
-  const operation = async (cwd: string, errorContext: string, action: (deps: McpOperationDependencies, assignment: ManagerAssignment | undefined) => CallToolResult | Promise<CallToolResult>, launchAfterOperation = true, configScopes: readonly ('workflow' | 'runtimeAssignments')[] = []): Promise<CallToolResult> => {
-    try { return await withTurn(async () => {
+  const withBusinessTurn = (action: () => Promise<CallToolResult>, toolName?: string): Promise<CallToolResult> => withTurn(async () => {
+    const context = options.conversationTurn?.()?.directorRegistration;
+    if (context === undefined) return action();
+    if (toolName === 'takt_ask_standalone_question' || toolName === 'takt_create_epic') {
+      throw new Error('Use takt_register_director_goal to register or return the approved director proposal');
+    }
+    const events = new FileEventStore(globalConfigDirectory);
+    const signal = turnSignal(new AbortController().signal);
+    return events.withDirectorRegistrationLock(context.operationId, signal, async () => {
+      const progress = await events.readDirectorRegistration(context.operationId, signal);
+      if (progress?.state === 'returned') throw new Error('The director proposal was returned; this registration turn cannot perform further operations');
+      return action();
+    });
+  });
+  const operation = async (cwd: string, errorContext: string, action: (deps: McpOperationDependencies, assignment: ManagerAssignment | undefined) => CallToolResult | Promise<CallToolResult>, launchAfterOperation = true, configScopes: readonly ('workflow' | 'runtimeAssignments')[] = [], toolName?: string): Promise<CallToolResult> => {
+    try { return await withBusinessTurn(async () => {
       const assignment = options.toolSet === 'manager' ? await currentAssignment() : undefined;
       const scopedDeps = { ...operationDeps, turnOperationId: options.turnScope?.operationId };
       const currentDeps = assignment !== undefined
@@ -213,7 +228,7 @@ export function createTaktMcpServer(
         }
       };
       return useConfigSnapshot ? withWorkflowConfig(projectCwd, execute) : execute();
-    }); } catch (error) { return errorResult(errorContext, error); }
+    }, toolName); } catch (error) { return errorResult(errorContext, error); }
   };
   const server = new McpServer({
     name: 'takt',
@@ -223,7 +238,7 @@ export function createTaktMcpServer(
     action: () => Promise<Workspace | undefined>,
     input: Pick<ListTasksInput, 'limit' | 'offset' | 'path' | 'textOffset' | 'maxBytes'> = {},
   ): Promise<CallToolResult> => {
-    try { return await withTurn(async () => workspaceResult(await action(), input)); }
+    try { return await withBusinessTurn(async () => workspaceResult(await action(), input)); }
     catch (error) { return errorResult('Workspace operation failed', error); }
   };
   const workspaceRetrieval = 'Responses fit 64 KiB, with explicit truncation. Managers can read the current workspace with takt_list_tasks view workspace and offset/limit (1-50), or path name or repositoryDirectories.N (saved index) and textOffset/maxBytes for text. cwd must be absolute and does not select the workspace.';
@@ -243,7 +258,7 @@ export function createTaktMcpServer(
   if (options.toolSet === 'manager') {
     registerDirectorGoalTool(server, { configDirectory: globalConfigDirectory, currentAssignment, withTurn, turnSignal,
       currentProposal: () => options.conversationTurn?.()?.directorRegistration });
-    registerEpicTools(server, { globalConfigDirectory, currentAssignment, withTurn, turnSignal,
+    registerEpicTools(server, { globalConfigDirectory, currentAssignment, withTurn: withBusinessTurn, turnSignal,
       changed: options.requestDaemon === undefined ? undefined : async (workspaceId, epicId, reason) => {
         const reply = await options.requestDaemon!({ kind: 'publish_epic_events', workspaceId, epicId, reason });
         if (reply.kind === 'error') throw new Error(reply.message);
@@ -314,7 +329,7 @@ export function createTaktMcpServer(
       const current = assignment ?? await currentAssignment();
       const cwd = assignment === undefined ? await resolveAssignedProjectRoot(input.cwd, current) : deps.allowedProjectRoot!;
       return askTaktStandaloneQuestion({ ...input, cwd }, globalConfigDirectory, current, turnSignal(extra.signal));
-    }, false));
+    }, false, [], 'takt_ask_standalone_question'));
     server.registerTool('takt_list_standalone_inquiries', {
       title: 'List standalone inquiries',
       description: 'Read only pending standalone inquiries owned by the current manager assignment. Includes id, kind, body and creation time without changing saved state. Use offset/limit (1-50) and nextOffset for continuation. Responses fit 64 KiB, with explicit truncation.',

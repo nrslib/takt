@@ -16,12 +16,13 @@ export const DirectorRegistrationDecisionSchema = z.discriminatedUnion('kind', [
     repositoryDirectory: z.string().min(1),
     acceptanceCriteriaIndices: z.array(z.number().int().nonnegative()).min(1),
   }).strict()).min(2) }).strict(),
-  z.object({ kind: z.literal('question'), body: z.string().trim().min(1).max(128 * 1024) }).strict(),
+  z.object({ kind: z.literal('question'), body: z.string().trim().min(1).max(128 * 1024)
+    .describe('Required reason for returning the approved proposal to the director without registration.') }).strict(),
 ]);
 export type DirectorRegistrationDecision = z.infer<typeof DirectorRegistrationDecisionSchema>;
 
 export const DirectorRegistrationProgressSchema = z.object({
-  state: z.enum(['running', 'completed', 'failed', 'question']),
+  state: z.enum(['running', 'completed', 'failed', 'returned']),
   decision: DirectorRegistrationDecisionSchema.optional(),
   goals: z.array(z.object({
     id: z.uuid(), repositoryDirectory: z.string().min(1),
@@ -29,8 +30,7 @@ export const DirectorRegistrationProgressSchema = z.object({
   }).strict()),
   createdGoalIds: z.array(z.uuid()),
   epicId: z.uuid().optional(),
-  questionId: z.uuid().optional(),
-  operation: z.enum(['goal', 'epic', 'member', 'question']).optional(),
+  operation: z.enum(['goal', 'epic', 'member']).optional(),
   error: z.string().optional(),
 }).strict();
 export type DirectorRegistrationProgress = z.infer<typeof DirectorRegistrationProgressSchema>;

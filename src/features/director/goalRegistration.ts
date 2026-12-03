@@ -27,7 +27,7 @@ export async function handoffDirectorGoal(conversations: DaemonConversations, in
   return ingress.accept({ eventId: key, requestId: key, conversationId: proposal.managerId,
     source: 'director', occurredAt: new Date().toISOString(), event: {
       kind: 'director_message', directorConversationId: turn.conversationId, origin: 'human',
-      text: 'Register the human-approved director proposal without changing the agreement. Choose one goal, an Epic, or a question.',
+      text: 'Register the human-approved director proposal without changing the agreement. Choose one goal, an Epic, or return the approved proposal to the director with a reason. Returning ends this handoff without creating artifacts or a human inquiry.',
       repositoryDirectory: proposal.repositoryDirectory, registration: proposal,
     } });
 }

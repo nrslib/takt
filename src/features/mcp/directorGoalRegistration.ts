@@ -18,7 +18,7 @@ export function registerDirectorGoalTool(server: McpServer, options: {
 }): void {
   server.registerTool(DIRECTOR_REGISTRATION_TOOL, {
     title: 'Register the human-approved director proposal',
-    description: 'Only the current approved director proposal can be registered. Choose goal, epic with assigned repository members and zero-based acceptanceCriteriaIndices covering every criterion, or question with body when the agreement cannot be preserved. Content is read from the durable original. Failure never retries automatically. Returns the decision and created IDs.',
+    description: 'Only the current approved director proposal can be registered. Choose goal, epic with assigned repository members and zero-based acceptanceCriteriaIndices covering every criterion, or question with body as the required reason to return the original proposal to the director when the agreement cannot be preserved. Returning creates no human inquiry, goal, or Epic and ends this handoff without resuming or retrying it. Content is read from the durable original. Failure never retries automatically. Returns the saved decision, terminal state, and created IDs.',
     inputSchema: z.object({ decision: DirectorRegistrationDecisionSchema }).strict(),
   }, async ({ decision }, extra) => {
     try {
