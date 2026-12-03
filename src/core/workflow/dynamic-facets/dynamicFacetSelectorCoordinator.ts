@@ -11,11 +11,13 @@ import type {
   WorkflowState,
 } from '../../models/types.js';
 import type { WorkflowEngineOptions } from '../types.js';
-import { createLogger, getErrorMessage } from '../../../shared/utils/index.js';
+import { createLogger } from '../../../shared/utils/index.js';
 import { recordAgentUsageEvent } from '../engine/agent-usage-event.js';
 import { buildDynamicParallelSelectionIdentityFromPath } from '../dynamic-parallel/identity.js';
 import {
   createSelectorContract,
+  createSelectorRedactor,
+  describeSelectorError,
   SELECTOR_READ_ONLY_TOOLS,
   validateSelectorResponse,
 } from '../selector-contract.js';
@@ -27,10 +29,7 @@ import { resolveSelectorReportNames } from '../dynamic-parallel/selector-input.j
 import { composeDynamicFacets, type FixedFacets } from './dynamicFacetComposer.js';
 import type { DynamicFacetSelectionStore } from './dynamicFacetSelectionStore.js';
 import { truncateUtf8 } from '../../../shared/utils/utf8.js';
-import {
-  createBoundedSensitiveValues,
-  sanitizeSensitiveTextWithKnownValues,
-} from '../../../shared/utils/sensitiveText.js';
+import { createBoundedSensitiveValues } from '../../../shared/utils/sensitiveText.js';
 import { SelectorInputReader } from '../dynamic-parallel/selector-input-reader.js';
 import type {
   ProviderActivityCallback,
@@ -43,6 +42,7 @@ import { renderPhaseContext } from '../../../shared/prompts/phase-context.js';
 
 const log = createLogger('dynamic-facet-selector');
 const SELECTOR_RATIONALE_LOG_MAX_BYTES = 1024;
+const SELECTOR_LABEL = { label: 'Dynamic facet' } as const;
 
 export interface DynamicFacetSelectorCoordinatorDeps {
   readonly engineOptions: WorkflowEngineOptions;
@@ -156,7 +156,7 @@ export class DynamicFacetSelectorCoordinator {
       targetAgentPrompt,
       candidates: pool.candidates.map((candidate) => ({ id: candidate.id, description: candidate.description })),
     });
-    const redact = (text: string): string => sanitizeSensitiveTextWithKnownValues(text, sensitiveValues);
+    const redact = createSelectorRedactor(sensitiveValues.values);
 
     let response: AgentResponse | undefined;
     let selectorResult: ReturnType<typeof validateSelectorResponse>;
@@ -204,10 +204,10 @@ export class DynamicFacetSelectorCoordinator {
       signal?.throwIfAborted();
       selectorResult = validateSelectorResponse(
         response,
-        selectorContract.validationSchema,
+        selectorContract,
         step.name,
         redact,
-        { label: 'Dynamic facet' },
+        SELECTOR_LABEL,
       );
       signal?.throwIfAborted();
       selectedIds = selectorResult.selectedIds;
@@ -241,7 +241,7 @@ export class DynamicFacetSelectorCoordinator {
         response?.providerUsage,
       );
       signal?.throwIfAborted();
-      throw new Error(redact(getErrorMessage(error)));
+      throw new Error(describeSelectorError(error, selectorContract, step.name, redact, SELECTOR_LABEL));
     }
     recordAgentUsageEvent(
       this.deps.engineOptions,
