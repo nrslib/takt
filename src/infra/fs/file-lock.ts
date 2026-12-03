@@ -111,31 +111,37 @@ function recoverStaleLock(lockPath: string): boolean {
 function acquireLock(lockPath: string, content: string, timeoutMs: number): LockSnapshot {
   const deadline = Date.now() + timeoutMs;
   let attemptedFullDiskRecovery = false;
+  function retryAfterEnospc(error: unknown): boolean {
+    if (!hasCode(error, 'ENOSPC') || attemptedFullDiskRecovery) return false;
+    attemptedFullDiskRecovery = true;
+    try {
+      // Removing a stale lock can free the inode or data block needed by the candidate.
+      return recoverStaleLock(lockPath) && Date.now() < deadline;
+    } catch {
+      return false;
+    }
+  }
+
   while (true) {
     const temporaryPath = `${lockPath}.${process.pid}.${randomUUID()}.tmp`;
     let descriptor: number;
     try {
       descriptor = openSync(temporaryPath, 'wx', 0o600);
     } catch (error) {
-      if (!hasCode(error, 'ENOSPC') || attemptedFullDiskRecovery) throw error;
-      attemptedFullDiskRecovery = true;
-      let recovered: boolean;
-      try {
-        // The dead owner's lock may be using the last inode.
-        recovered = recoverStaleLock(lockPath);
-      } catch {
-        throw error;
-      }
-      if (!recovered || Date.now() >= deadline) throw error;
-      continue;
+      if (retryAfterEnospc(error)) continue;
+      throw error;
     }
     let snapshot: LockSnapshot;
+    let writingOwner = true;
     try {
       writeFileSync(descriptor, content, 'utf8');
+      writingOwner = false;
       snapshot = { stat: fstatSync(descriptor), content };
     } catch (error) {
-      try { closeSync(descriptor); } catch { /* the write error is the one to report */ }
-      try { unlinkSync(temporaryPath); } catch { /* the write error is the one to report */ }
+      let cleanedUp = true;
+      try { closeSync(descriptor); } catch { cleanedUp = false; }
+      try { unlinkSync(temporaryPath); } catch { cleanedUp = false; }
+      if (writingOwner && cleanedUp && retryAfterEnospc(error)) continue;
       throw error;
     }
     try {
