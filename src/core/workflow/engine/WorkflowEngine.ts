@@ -66,7 +66,7 @@ import {
 } from './WorkflowEngineSetup.js';
 import {
   readMachineCheckAttemptAllocations,
-  readMachineCheckEvidenceHistory,
+  restoreMachineCheckEvidenceHistory,
 } from '../machine-checks/evidence.js';
 import { MachineCheckAttemptTracker, type MachineCheckEntry } from '../machine-checks/attempts.js';
 import {
@@ -282,15 +282,14 @@ export class WorkflowEngine extends EventEmitter {
       initialMaxSteps,
     );
     this.sharedRuntime.machineCheckAttempts ??= new MachineCheckAttemptTracker();
-    this.sharedRuntime.machineCheckEvidence ??= [];
-    if (this.sharedRuntime.machineCheckEvidence.length === 0) {
-      this.sharedRuntime.machineCheckEvidence.push(...readMachineCheckEvidenceHistory({
-        runRoot: runPaths.runRootAbs,
-        projectRoot: cwd,
-      }));
-    }
-    this.sharedRuntime.machineCheckAttempts?.restoreArtifactSequences(
-      this.sharedRuntime.machineCheckEvidence,
+    const machineCheckEvidence = this.sharedRuntime.machineCheckEvidence ??= [];
+    restoreMachineCheckEvidenceHistory({
+      runRoot: runPaths.runRootAbs,
+      projectRoot: cwd,
+      isChildWorkflow: (this.options.resumeStackPrefix?.length ?? 0) > 0,
+    }, machineCheckEvidence);
+    this.sharedRuntime.machineCheckAttempts.restoreArtifactSequences(
+      machineCheckEvidence,
       readMachineCheckAttemptAllocations(runPaths.runRootAbs),
     );
     if (restartPoint !== undefined) {

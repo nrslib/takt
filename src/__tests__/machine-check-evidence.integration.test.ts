@@ -1,7 +1,6 @@
-import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MachineCheckEvidence, ResolvedMachineCheck } from '../core/models/index.js';
 import { MachineCheckAttemptTracker } from '../core/workflow/machine-checks/attempts.js';
@@ -34,6 +33,15 @@ function project(): string {
   const root = mkdtempSync(join(tmpdir(), 'takt-machine-check-evidence-'));
   roots.push(root);
   return root;
+}
+
+function locateUnreservedInputPath(reservation: Parameters<typeof reserveMachineCheckAttempt>[0]): string {
+  const probeProject = project();
+  const probeRun = join(probeProject, 'run');
+  const { absoluteInputPath } = reserveMachineCheckAttempt({
+    ...reservation, projectRoot: probeProject, runRoot: probeRun,
+  });
+  return join(reservation.runRoot, relative(probeRun, absoluteInputPath));
 }
 
 function evidence(
@@ -438,10 +446,12 @@ describe('machine check evidence persistence', () => {
     const projectRoot = project();
     const runRoot = join(projectRoot, '.takt', 'runs', 'run');
     const first = writeAttempt({ projectRoot, runRoot, stepName: 'a/b', artifactSequence: 1, status: 'FAIL', history: [] });
+    const stepDirectories = readdirSync(join(runRoot, 'machine-checks', 'steps'));
+    expect(stepDirectories).toHaveLength(1);
+    const [collidingSanitizedName] = stepDirectories;
     const second = writeAttempt({ projectRoot, runRoot, stepName: 'a:b', artifactSequence: 1, status: 'PASS', history: [first] });
-    const collidingSanitizedName = `a_b-${createHash('sha256').update('a/b').digest('hex').slice(0, 12)}`;
     const third = writeAttempt({
-      projectRoot, runRoot, stepName: collidingSanitizedName, artifactSequence: 1, status: 'PASS', history: [first, second],
+      projectRoot, runRoot, stepName: collidingSanitizedName!, artifactSequence: 1, status: 'PASS', history: [first, second],
     });
 
     expect(new Set([first.resultPath, second.resultPath, third.resultPath]).size).toBe(3);
@@ -559,21 +569,13 @@ describe('machine check evidence persistence', () => {
   it.skipIf(process.platform === 'win32')('sets new parent and attempt modes to 0700 under a restrictive umask', () => {
     const projectRoot = project();
     const runRoot = join(projectRoot, '.takt', 'runs', 'run');
-    const stepSegment = `edit-${createHash('sha256').update('edit').digest('hex').slice(0, 12)}`;
-    const checkRoot = join(runRoot, 'machine-checks', 'steps', stepSegment, 'custom', 'check');
-    const attemptsRoot = join(checkRoot, 'attempts');
-    const attemptDirectory = join(attemptsRoot, '001');
-    mkdirSync(checkRoot, { recursive: true });
+    const reservation = { runRoot, projectRoot, stepName: 'edit', uses: 'custom/check', entrySequence: 1, artifactSequence: 1 };
+    const attemptDirectory = dirname(locateUnreservedInputPath(reservation));
+    const attemptsRoot = dirname(attemptDirectory);
+    mkdirSync(dirname(attemptsRoot), { recursive: true });
     const originalUmask = process.umask(0o777);
     try {
-      reserveMachineCheckAttempt({
-        runRoot,
-        projectRoot,
-        stepName: 'edit',
-        uses: 'custom/check',
-        entrySequence: 1,
-        artifactSequence: 1,
-      });
+      reserveMachineCheckAttempt(reservation);
     } finally {
       process.umask(originalUmask);
     }
@@ -627,24 +629,15 @@ describe('machine check evidence persistence', () => {
   it.skipIf(process.platform === 'win32')('preserves existing parent and attempt modes and contents under a restrictive umask when a reservation is relocated', () => {
     const projectRoot = project();
     const runRoot = join(projectRoot, '.takt', 'runs', 'run');
-    const stepSegment = `edit-${createHash('sha256').update('edit').digest('hex').slice(0, 12)}`;
-    const attemptsRoot = join(runRoot, 'machine-checks', 'steps', stepSegment, 'custom', 'check', 'attempts');
-    const oldAttemptDirectory = join(attemptsRoot, '001');
+    const reservation = { runRoot, projectRoot, stepName: 'edit', uses: 'custom/check', entrySequence: 1, artifactSequence: 1 };
+    const oldAttemptDirectory = dirname(locateUnreservedInputPath(reservation));
+    const attemptsRoot = dirname(oldAttemptDirectory);
     mkdirSync(oldAttemptDirectory, { recursive: true });
     chmodSync(attemptsRoot, 0o755);
     chmodSync(oldAttemptDirectory, 0o750);
     writeFileSync(join(oldAttemptDirectory, 'previous.txt'), 'previous attempt\n');
     writeFileSync(join(oldAttemptDirectory, 'allocation.json'), 'previous allocation\n');
     const originalEntries = readdirSync(oldAttemptDirectory).sort();
-    const reservation = {
-      runRoot,
-      projectRoot,
-      stepName: 'edit',
-      uses: 'custom/check',
-      entrySequence: 1,
-      artifactSequence: 1,
-    };
-
     const originalUmask = process.umask(0o777);
     try {
       expect(() => reserveMachineCheckAttempt(reservation)).toThrow(MachineCheckAttemptReservationConflictError);
@@ -668,17 +661,18 @@ describe('machine check evidence persistence', () => {
   it.each(['allocation', 'input', 'input-directory', 'attempt-symlink'] as const)('relocates an attempt after an existing %s reservation collision', async (collision) => {
     const projectRoot = project();
     const runRoot = join(projectRoot, '.takt', 'runs', 'run');
-    const stepSegment = `edit-${createHash('sha256').update('edit').digest('hex').slice(0, 12)}`;
-    const oldAttemptDirectory = join(runRoot, 'machine-checks', 'steps', stepSegment, 'custom', 'check', 'attempts', '001');
+    const stepName = 'edit';
+    const uses = 'custom/check';
+    const oldInputPath = locateUnreservedInputPath({ runRoot, projectRoot, stepName, uses, entrySequence: 1, artifactSequence: 1 });
+    const oldAttemptDirectory = dirname(oldInputPath);
     if (collision === 'attempt-symlink') {
-      mkdirSync(join(oldAttemptDirectory, '..'), { recursive: true });
+      mkdirSync(dirname(oldAttemptDirectory), { recursive: true });
       const oldAttemptTarget = join(projectRoot, 'previous-attempt');
       mkdirSync(oldAttemptTarget);
       symlinkSync(oldAttemptTarget, oldAttemptDirectory, process.platform === 'win32' ? 'junction' : 'dir');
     } else {
       mkdirSync(oldAttemptDirectory, { recursive: true });
     }
-    const oldInputPath = join(oldAttemptDirectory, 'input.json');
     const originalInput = 'previous input\n';
     if (collision === 'input-directory') {
       mkdirSync(oldInputPath);
@@ -692,12 +686,12 @@ describe('machine check evidence persistence', () => {
     const originalEntries = readdirSync(oldAttemptDirectory).sort();
     const originalMode = process.platform === 'win32' ? undefined : statSync(oldAttemptDirectory).mode & 0o777;
     const check: ResolvedMachineCheck = {
-      uses: 'custom/check',
+      uses,
       enforcement: 'required',
       maxAttempts: 1,
       onExhausted: 'abort',
       definition: {
-        name: 'custom/check',
+        name: uses,
         source: 'project',
         sourcePath: join(projectRoot, '.takt', 'checks', 'custom', 'check.yaml'),
         executor: { type: 'builtin', check: 'redundant_optional_call' },
@@ -711,7 +705,7 @@ describe('machine check evidence persistence', () => {
       machineChecks: [check],
       projectRoot,
       runRoot,
-      entry: attempts.beginStep('edit', 'save-failure/edit'),
+      entry: attempts.beginStep(stepName, 'save-failure/edit'),
       getReviewScope: () => ({
         kind: 'collected',
         repositoryRoot: projectRoot,
@@ -808,21 +802,23 @@ describe('machine check evidence persistence', () => {
   it.each(['not_a_git_repository', 'resolution_error'] as const)('relocates an existing attempt without modifying it when scope resolution ends in %s', async (scopeFailure) => {
     const projectRoot = project();
     const runRoot = join(projectRoot, '.takt', 'runs', 'run');
-    const stepSegment = `edit-${createHash('sha256').update('edit').digest('hex').slice(0, 12)}`;
-    const attemptsRoot = join(runRoot, 'machine-checks', 'steps', stepSegment, 'custom', 'check', 'attempts');
-    const oldAttemptDirectory = join(attemptsRoot, '001');
+    const stepName = 'edit';
+    const uses = 'custom/check';
+    const oldInputPath = locateUnreservedInputPath({ runRoot, projectRoot, stepName, uses, entrySequence: 1, artifactSequence: 1 });
+    const oldAttemptDirectory = dirname(oldInputPath);
+    const attemptsRoot = dirname(oldAttemptDirectory);
     mkdirSync(oldAttemptDirectory, { recursive: true });
     const oldMarkerPath = join(oldAttemptDirectory, 'previous.txt');
     writeFileSync(oldMarkerPath, 'previous attempt\n');
     const originalEntries = readdirSync(oldAttemptDirectory).sort();
     const originalMode = process.platform === 'win32' ? undefined : statSync(oldAttemptDirectory).mode & 0o777;
     const check: ResolvedMachineCheck = {
-      uses: 'custom/check',
+      uses,
       enforcement: 'required',
       maxAttempts: 1,
       onExhausted: 'abort',
       definition: {
-        name: 'custom/check',
+        name: uses,
         source: 'project',
         sourcePath: join(projectRoot, '.takt', 'checks', 'custom', 'check.yaml'),
         executor: { type: 'builtin', check: 'redundant_optional_call' },
@@ -837,7 +833,7 @@ describe('machine check evidence persistence', () => {
       machineChecks: [check],
       projectRoot,
       runRoot,
-      entry: attempts.beginStep('edit', 'scope-error/edit'),
+      entry: attempts.beginStep(stepName, 'scope-error/edit'),
       getReviewScope: () => {
         if (scopeFailure === 'resolution_error') throw new Error('scope resolution failed');
         return { kind: 'not_a_git_repository' };

@@ -510,3 +510,44 @@ export function readMachineCheckEvidenceHistory(input: {
     summaryPath: projectRelative(input.projectRoot, summaryPath),
   }));
 }
+
+function machineCheckEvidenceKey(attempt: MachineCheckEvidence): string {
+  // The same attempt can be read from more than one summary.
+  return JSON.stringify([
+    attempt.artifactStepId ?? attempt.stepName,
+    attempt.uses,
+    attempt.entrySequence,
+    attempt.artifactSequence,
+    attempt.resultPath,
+    attempt.startedAt,
+  ]);
+}
+
+export function restoreMachineCheckEvidenceHistory(input: {
+  readonly runRoot: string;
+  readonly projectRoot: string;
+  readonly isChildWorkflow: boolean;
+}, history: MachineCheckEvidence[]): void {
+  let saved: MachineCheckEvidence[];
+  try {
+    saved = readMachineCheckEvidenceHistory(input);
+  } catch (error) {
+    if (error instanceof UnsafePrivateArtifactPathError
+      && input.isChildWorkflow
+      && history.every((attempt) => attempt.enforcement === 'advisory')
+      && history.some((attempt) => attempt.status === 'ERROR' && attempt.summaryPath === undefined)) {
+      // The parent already recorded the save failure; the child can continue with that evidence.
+      return;
+    }
+    throw error;
+  }
+  if (saved.length === 0) return;
+
+  const known = new Set(history.map(machineCheckEvidenceKey));
+  for (const attempt of saved) {
+    const key = machineCheckEvidenceKey(attempt);
+    if (known.has(key)) continue;
+    history.push(attempt);
+    known.add(key);
+  }
+}

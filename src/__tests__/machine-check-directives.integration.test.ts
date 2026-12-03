@@ -9,6 +9,7 @@ import {
   readMachineCheckEvidenceHistory,
   reserveMachineCheckAttempt,
   writeMachineCheckEvidence,
+  writeMachineCheckInput,
 } from '../core/workflow/machine-checks/evidence.js';
 import { resolveRefToContent, resolveRefToContentWithSource, type FacetResolutionContext } from '../infra/config/loaders/resource-resolver.js';
 import { normalizeWorkflowConfig } from '../infra/config/loaders/workflowParser.js';
@@ -176,18 +177,20 @@ function reviewerEvidence(overrides: Partial<MachineCheckEvidence> = {}): Machin
   };
   const location = { projectRoot: projectDir, runRoot: join(projectDir, '.takt', 'runs', 'run') };
   const { stepName, uses, artifactSequence, entrySequence } = evidence;
-  const { resultPath, stdoutPath, stderrPath, summaryPath } = reserveMachineCheckAttempt({
-    ...location, stepName, uses, artifactSequence, entrySequence,
+  const reservation = { ...location, stepName, uses, artifactSequence, entrySequence };
+  const { resultPath, stdoutPath, stderrPath, summaryPath } = reserveMachineCheckAttempt(reservation);
+  const { inputPath } = writeMachineCheckInput({
+    ...reservation, repositoryRoot: projectDir, changedFiles: ['src/input.ts'],
   });
   const saved = writeMachineCheckEvidence({
     ...location,
     reservedStepName: stepName,
-    evidence,
+    evidence: { ...evidence, inputPath },
     executor: { type: 'builtin', check: 'redundant_optional_call' },
     cwd: projectDir,
     history: readMachineCheckEvidenceHistory(location),
   });
-  expect(saved).toMatchObject({ status: evidence.status, resultPath, stdoutPath, stderrPath, summaryPath });
+  expect(saved).toMatchObject({ status: evidence.status, inputPath, resultPath, stdoutPath, stderrPath, summaryPath });
   return saved;
 }
 
@@ -383,6 +386,7 @@ describe('machine check reviewer results', () => {
     const sectionHeading = /^## Machine check results\s*$/mi;
     const evidenceReferences = {
       stepName: upstream.stepName,
+      inputPath: upstream.inputPath,
       resultPath: upstream.resultPath,
       stdoutPath: upstream.stdoutPath,
       stderrPath: upstream.stderrPath,
@@ -399,11 +403,20 @@ describe('machine check reviewer results', () => {
 
     for (const prompt of [work, ordinaryWork]) expect(prompt).toContain(reviewRule);
     for (const prompt of [report, ordinaryReport]) expect(prompt).toContain(reportFormat);
+    const unrelatedReferences = [
+      unrelated.inputPath!, unrelated.resultPath!, unrelated.stdoutPath!, unrelated.stderrPath!, unrelatedFinding,
+    ];
     for (const [output, prompt] of Object.entries({ work, report, ordinaryWork, ordinaryReport })) {
-      expect(prompt, output).not.toContain(unrelated.resultPath);
-      expect(prompt, output).not.toContain(unrelated.stdoutPath);
-      expect(prompt, output).not.toContain(unrelated.stderrPath);
-      expect(prompt, output).not.toContain(unrelatedFinding);
+      // Decode JSON strings throughout the prompt, including JSON in supplemental sections.
+      const jsonStrings = Array.from(
+        prompt.matchAll(/"(?:[^"\\\p{Cc}]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"/gu),
+        ([literal]) => JSON.parse(literal) as string,
+      );
+      for (const reference of unrelatedReferences) {
+        expect(prompt, output).not.toContain(reference);
+        expect(prompt, output).not.toContain(JSON.stringify(reference).slice(1, -1));
+        expect(jsonStrings.find((value) => value.includes(reference)), output).toBeUndefined();
+      }
     }
     for (const prompt of [ordinaryWork, ordinaryReport]) {
       expect(prompt).not.toMatch(sectionHeading);

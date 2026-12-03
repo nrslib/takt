@@ -2179,6 +2179,138 @@ steps:
     }
   });
 
+  it('merges saved child evidence into a resumed workflow with parent evidence already loaded', async () => {
+    const check = makeBuiltinCheck();
+    const scope = vi.spyOn(reviewScope, 'createTaskReviewScopeResolver').mockReturnValue(() => ({
+      kind: 'collected',
+      repositoryRoot: cwd,
+      paths: ['input.ts'],
+      source: { kind: 'working_tree', baseRange: { kind: 'base_branch_head' } },
+    }));
+    onTestFinished(() => { scope.mockRestore(); });
+    const review = makeStep('child-review', {
+      policyContents: [{ content: 'Review the check result.', machineCheckIds: [check.uses] }],
+      rules: [makeRule('done', 'COMPLETE')],
+    });
+    const childCheck = makeStep('child-check', {
+      edit: true, machineChecks: [check], rules: [makeRule('done', review.name)],
+    });
+    const child = { ...makeCallableChild('child', childCheck), steps: [childCheck, review] };
+    const call = makeCall(child.name);
+    const parentCheck = makeStep('parent-check', {
+      edit: true, machineChecks: [check], rules: [makeRule('done', call.name)],
+    });
+    const config: WorkflowConfig = {
+      name: 'parent-check-resume', maxSteps: 10, initialStep: parentCheck.name, steps: [parentCheck, call],
+    };
+    const options = {
+      projectCwd: cwd,
+      provider: 'mock' as const,
+      reportDirName: 'machine-checks',
+      workflowCallResolver: () => child,
+    };
+    const runAgentNormally = vi.mocked(runAgent).getMockImplementation()!;
+    vi.mocked(runAgent).mockImplementation(async (persona, instruction, agentOptions) => {
+      if (persona === review.persona) throw new Error('Stop at the child reviewer');
+      return runAgentNormally(persona, instruction, agentOptions);
+    });
+    mockRuleEvaluation.mockReturnValue({ index: 0, method: 'auto_select' });
+    engine = new WorkflowEngine(config, cwd, 'Implement and review', options);
+
+    expect((await engine.run()).status).toBe('aborted');
+    const resumePoint = engine.getResumePoint();
+    expect(resumePoint?.stack.map(({ step }) => step)).toEqual([call.name, review.name]);
+    const summary = readSummary();
+    expect(summary.attempts.map(({ step }) => step)).toEqual([parentCheck.name, childCheck.name]);
+    const [parentEvidence, childEvidence] = summary.attempts;
+    const summaryPath = join(cwd, '.takt', 'runs', options.reportDirName, 'machine-checks', 'summary.json');
+    cleanupWorkflowEngine(engine);
+
+    // Expose the child history only after the parent has loaded its own evidence.
+    writeFileSync(summaryPath, JSON.stringify({ ...summary, attempts: [parentEvidence] }));
+    engine = new WorkflowEngine(config, cwd, 'Implement and review', {
+      ...options, resumePoint, startStep: call.name,
+    });
+    writeFileSync(summaryPath, JSON.stringify(summary));
+    vi.mocked(runAgent).mockClear().mockImplementation(runAgentNormally);
+    engine.on('workflow:abort', (_state, reason) => { lastAbortReason = String(reason); });
+
+    expect((await engine.run()).status, lastAbortReason).toBe('completed');
+    expect(runAgent).toHaveBeenCalledTimes(1);
+    const [persona, prompt] = vi.mocked(runAgent).mock.calls[0]!;
+    expect(persona).toBe(review.persona);
+    const view = instructionReviewView(prompt);
+    const savedChildAttempt = expect.objectContaining({ resultPath: childEvidence!.result });
+    expect(view.upstream_results).toEqual([{
+      check_id: check.uses, status: 'PASS', attempts: [savedChildAttempt], latest_result: savedChildAttempt,
+    }]);
+    expect(view.previous_results).toEqual([expect.objectContaining({ resultPath: parentEvidence!.result })]);
+  });
+
+  it('resumes a child after a parent advisory check fails to save its summary', async () => {
+    const check = makeCheck(writeScript(1), 'advisory');
+    const review = makeStep('child-review', { rules: [makeRule('done', 'COMPLETE')] });
+    const prepare = makeStep('child-prepare', { rules: [makeRule('done', review.name)] });
+    const child = { ...makeCallableChild('child', prepare), steps: [prepare, review] };
+    const advisory = makeStep('advisory', {
+      edit: true, machineChecks: [check], rules: [makeRule('done', 'COMPLETE')],
+    });
+    const joinedReview = makeStep('joined-review', {
+      policyContents: [{ content: 'Review the check result.', machineCheckIds: [check.uses] }],
+      rules: [makeRule('done', 'COMPLETE')],
+    });
+    const work = makeStep('work', {
+      concurrency: 1,
+      parallel: [advisory, makeCall(child.name)],
+      rules: [makeRule('done', joinedReview.name)],
+    });
+    const config: WorkflowConfig = {
+      name: 'advisory-child-resume', maxSteps: 10, initialStep: work.name, steps: [work, joinedReview],
+    };
+    const options = {
+      projectCwd: cwd,
+      provider: 'mock' as const,
+      reportDirName: 'machine-checks',
+      workflowCallResolver: () => child,
+    };
+    const runAgentNormally = vi.mocked(runAgent).getMockImplementation()!;
+    let resumePoint: WorkflowResumePoint | undefined;
+    vi.mocked(runAgent).mockImplementation(async (persona, instruction, agentOptions) => {
+      if (persona === review.persona) {
+        resumePoint = engine!.getResumePoint();
+        throw new Error('Stop at the child reviewer');
+      }
+      return runAgentNormally(persona, instruction, agentOptions);
+    });
+    mockRuleEvaluation.mockReturnValue({ index: 0, method: 'auto_select' });
+    engine = new WorkflowEngine(config, cwd, 'Implement and review', options);
+    expect((await engine.run()).status).toBe('aborted');
+    expect(resumePoint?.stack.map(({ step }) => step)).toEqual([work.name, child.name, review.name]);
+    cleanupWorkflowEngine(engine);
+    vi.mocked(runAgent).mockClear().mockImplementation(runAgentNormally);
+
+    const reportDirName = 'resumed-machine-checks';
+    engine = new WorkflowEngine(config, cwd, 'Implement and review', {
+      ...options, reportDirName, resumePoint, startStep: work.name,
+    });
+    engine.on('workflow:abort', (_state, reason) => { lastAbortReason = String(reason); });
+    const summaryPath = join(cwd, '.takt', 'runs', reportDirName, 'machine-checks', 'summary.json');
+    mkdirSync(summaryPath, { recursive: true });
+
+    expect((await engine.run()).status, lastAbortReason).toBe('completed');
+    const prompts = vi.mocked(runAgent).mock.calls;
+    expect(prompts.map(([persona]) => persona)).toEqual([advisory.persona, review.persona, joinedReview.persona]);
+    const view = instructionReviewView(prompts[2]![1]);
+    expect(view.upstream_results).toHaveLength(1);
+    const upstream = view.upstream_results![0]!;
+    expect(upstream.attempts).toHaveLength(1);
+    expect(upstream.latest_result).toMatchObject({
+      status: 'ERROR', enforcement: 'advisory', exitCode: 0, resultPath: expect.any(String),
+    });
+    expect(upstream.latest_result.summaryPath).toBeUndefined();
+    expect(readResult(upstream.latest_result.resultPath!)).toMatchObject({ status: 'ERROR', exit_code: 0 });
+  });
+
   it.each([
     { occurrence: 1, savedFormat: 'provenance' },
     { occurrence: 1, savedFormat: 'legacy sibling evidence' },
