@@ -125,7 +125,7 @@ it.each(['completed', 'failed', 'returned'] as const)('preserves a terminal %s r
   vi.spyOn(FileEventStore.prototype, 'withDirectorRegistrationLock').mockImplementation(async (_id, _signal, action) => action());
   vi.spyOn(FileEventStore.prototype, 'readDirectorDelegationEvent').mockResolvedValue(approvedEvent());
   const previous = DirectorRegistrationProgressSchema.parse({ state, goals: [], createdGoalIds: [],
-    ...(state === 'returned' ? { decision: { kind: 'question', body: '担当外のリポジトリが必要です' } } : {}) });
+    ...(state === 'returned' ? { decision: { kind: 'return', reason: '担当外のリポジトリが必要です' } } : {}) });
   vi.spyOn(FileEventStore.prototype, 'readDirectorRegistration').mockResolvedValue(previous);
   const save = vi.spyOn(FileEventStore.prototype, 'saveDirectorRegistration').mockResolvedValue(undefined);
   expect(await recoverDirectorRegistration('/unused', { operationId: 'approved-operation', proposal }, 'restart', new AbortController().signal)).toEqual(previous);
@@ -159,14 +159,33 @@ it('rejects registration without an approved turn context', async () => {
 
 it('does not accept replacement agreement content in a single-goal decision', () => {
   expect(DirectorRegistrationDecisionSchema.safeParse({ kind: 'goal', objective: 'changed' }).success).toBe(false);
-  expect(DirectorRegistrationDecisionSchema.safeParse({ kind: 'question', body: '範囲の変更が必要です' }).success).toBe(true);
 });
 
-it.each([undefined, '', ' \n\t '])('rejects an empty return reason: %j', (body) => {
-  expect(DirectorRegistrationDecisionSchema.safeParse({ kind: 'question', body }).success).toBe(false);
+it('accepts a return decision with a trimmed reason', () => {
+  expect(DirectorRegistrationDecisionSchema.parse({ kind: 'return', reason: ' \n範囲の変更が必要です\t ' }))
+    .toEqual({ kind: 'return', reason: '範囲の変更が必要です' });
 });
 
-it.each<DirectorRegistrationDecision>([{ kind: 'goal' }, { kind: 'question', body: '範囲の変更が必要です' }])(
+it.each([undefined, '', ' \n\t '])('rejects an empty return reason: %j', (reason) => {
+  expect(DirectorRegistrationDecisionSchema.safeParse({ kind: 'return', reason }).success).toBe(false);
+});
+
+it.each([
+  { kind: 'question', body: '範囲の変更が必要です' },
+  { kind: 'question', reason: '範囲の変更が必要です' },
+  { kind: 'return', body: '範囲の変更が必要です' },
+  { kind: 'return', reason: '範囲の変更が必要です', body: '旧フィールドは受け付けない' },
+])('rejects removed registration decision names without aliases: %j', (decision) => {
+  expect(DirectorRegistrationDecisionSchema.safeParse(decision).success).toBe(false);
+});
+
+it('preserves the return reason length limit', () => {
+  const reason = 'あ'.repeat(128 * 1024);
+  expect(DirectorRegistrationDecisionSchema.safeParse({ kind: 'return', reason }).success).toBe(true);
+  expect(DirectorRegistrationDecisionSchema.safeParse({ kind: 'return', reason: reason + 'あ' }).success).toBe(false);
+});
+
+it.each<DirectorRegistrationDecision>([{ kind: 'goal' }, { kind: 'return', reason: '範囲の変更が必要です' }])(
   'validates a manager decision without changing the agreed proposal: %j', (decision) => {
     const original = structuredClone(proposal);
     validateDirectorRegistrationDecision(proposal, assignment, decision);

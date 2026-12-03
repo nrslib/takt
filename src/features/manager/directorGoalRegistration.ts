@@ -62,7 +62,7 @@ export async function registerDirectorGoal(configDirectory: string, owner: Manag
         if (await new DirectorManagerStateStore(configDirectory).isFired(proposal.managerId)) throw new Error('Assigned manager was removed');
         const assignment = await resolveCurrentManagerAssignment(owner, configDirectory);
         validateDirectorRegistrationDecision(proposal, assignment, decision);
-        if (decision.kind === 'question') {
+        if (decision.kind === 'return') {
           progress = { ...progress, state: 'returned' };
           await events.saveDirectorRegistration(context.operationId, progress);
           return progress;

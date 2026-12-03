@@ -1,6 +1,5 @@
 import { ManagerResultEventSchema } from '../../core/daemon/managerResult.js';
-import { ApprovedDirectorGoalSchema, DirectorRegistrationDecisionSchema, DirectorRegistrationProgressSchema,
-  type DirectorRegistrationProgress } from '../../core/daemon/goalRegistration.js';
+import { ApprovedDirectorGoalSchema, DirectorRegistrationProgressSchema } from '../../core/daemon/goalRegistration.js';
 import { WaitCommandCompletedSchema } from '../../core/daemon/waitCommand.js';
 import { EpicEventSchema, PatrolEventSchema } from '../../core/daemon/epicEvent.js';
 import { z } from 'zod/v4';
@@ -162,31 +161,13 @@ const turnResult = z.object({ ...StoredTurnSchema.shape, event: writableEvent, o
 export const TurnResultSchema: z.ZodType<TurnResult> = turnResult;
 export const StoredResultSchema: z.ZodType<TurnResult> = turnResult.extend({ event: storedEvent });
 const registration = DirectorRegistrationProgressSchema.optional();
-const legacyQuestionRegistration = DirectorRegistrationProgressSchema.omit({ state: true, operation: true }).extend({
-  decision: DirectorRegistrationDecisionSchema.refine((decision) => decision.kind === 'question'),
-  operation: z.literal('question'), questionId: z.uuid().optional(), epicId: z.never().optional(),
-  goals: DirectorRegistrationProgressSchema.shape.goals.length(0),
-  createdGoalIds: DirectorRegistrationProgressSchema.shape.createdGoalIds.length(0),
-});
-// 直前の質問進捗の読込だけを支援し、旧形式の書込や処理再開は許可しない。
-const storedRegistration = z.union([
-  DirectorRegistrationProgressSchema,
-  z.discriminatedUnion('state', [
-    legacyQuestionRegistration.extend({ state: z.literal('question'), questionId: z.uuid() }),
-    legacyQuestionRegistration.extend({ state: z.literal('running'), questionId: z.undefined().optional() }),
-    legacyQuestionRegistration.extend({ state: z.literal('failed') }),
-  ]).transform(({ state, operation: _legacyOperation, questionId: _legacyQuestionId, ...progress }): DirectorRegistrationProgress => ({
-    ...progress, state: state === 'question' ? 'returned' : 'failed',
-    ...(state === 'running' ? { error: 'Registration stopped while creating a legacy question; automatic retry is disabled' } : {}),
-  })),
-]).optional();
 const queuedRecord = z.object({ state: z.literal('queued'), event: writableEvent, registration }).strict();
 const runningRecord = z.object({ state: z.literal('running'), event: writableEvent, turn: StoredTurnSchema, registration }).strict();
 const settledRecord = z.object({ state: z.enum(['settling', 'settled']), event: writableEvent, result: TurnResultSchema, registration }).strict();
 export const EventRecordWriteSchema = z.discriminatedUnion('state', [queuedRecord, runningRecord, settledRecord]);
 export const EventRecordSchema = z.discriminatedUnion('state', [
-  queuedRecord.extend({ event: storedEvent, registration: storedRegistration }),
-  runningRecord.extend({ event: storedEvent, registration: storedRegistration }),
-  settledRecord.extend({ event: storedEvent, result: StoredResultSchema, registration: storedRegistration }),
+  queuedRecord.extend({ event: storedEvent }),
+  runningRecord.extend({ event: storedEvent }),
+  settledRecord.extend({ event: storedEvent, result: StoredResultSchema }),
 ]);
 export type EventRecord = z.infer<typeof EventRecordSchema>;
