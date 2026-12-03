@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   createSelectorContract,
+  createSelectorRedactor,
   describeSelectorError,
   validateSelectorResponse,
 } from '../core/workflow/selector-contract.js';
@@ -14,13 +15,19 @@ import { MAX_INSPECTED_BYTES_PER_SOURCE } from '../shared/utils/sensitive-value.
 import type { AgentResponse } from '../core/models/types.js';
 import { assertStrictStructuredOutputSchema } from '../core/workflow/engine/structured-output-schema-validator.js';
 
-const identity = (text: string) => text;
+const redact = createSelectorRedactor(new Set());
 const candidates = (names: readonly string[]) => names.map((name) => ({
   name,
   description: `${name} description`,
 }));
 
 describe('CandidateSelector strict ID selection primitive (C-SHARED-SELECTOR, C-SELECTOR-OUTPUT, C-SELECTOR-FAILFAST)', () => {
+  it('combines request and response values before masking an ordinary text field', () => {
+    const redactField = createSelectorRedactor(new Set(['spring demo profile']));
+    expect(redactField('spring demo profile selected', new Set(['demo profile'])))
+      .toBe('[REDACTED] selected');
+  });
+
   describe('createSelectorContract', () => {
     it('should produce a provider-compatible schema and preserve semantic validation constraints (C-SELECTOR-OUTPUT)', () => {
       const contract = createSelectorContract(candidates(['backend', 'transaction', 'backward-compatibility']));
@@ -78,7 +85,7 @@ describe('CandidateSelector strict ID selection primitive (C-SHARED-SELECTOR, C-
         },
       } as unknown as AgentResponse;
 
-      const result = validateSelectorResponse(response, poolContract, 'fix', identity, { label: 'Dynamic facet' });
+      const result = validateSelectorResponse(response, poolContract, 'fix', redact, { label: 'Dynamic facet' });
       expect(result.selectedIds).toEqual(['backend', 'transaction']);
       expect(result.rationale).toBe('task needs backend and transaction expertise');
     });
@@ -90,7 +97,7 @@ describe('CandidateSelector strict ID selection primitive (C-SHARED-SELECTOR, C-
         structuredOutput: { selected_ids: [], rationale: 'no extra facets needed' },
       } as unknown as AgentResponse;
 
-      const result = validateSelectorResponse(response, poolContract, 'fix', identity, { label: 'Dynamic facet' });
+      const result = validateSelectorResponse(response, poolContract, 'fix', redact, { label: 'Dynamic facet' });
       expect(result.selectedIds).toEqual([]);
     });
 
@@ -109,7 +116,7 @@ describe('CandidateSelector strict ID selection primitive (C-SHARED-SELECTOR, C-
         response,
         contract,
         'fix',
-        identity,
+        redact,
         { label: 'Dynamic facet' },
       );
       expect(result.selectedIds).toEqual(['backend', 'transaction']);
@@ -139,7 +146,7 @@ describe('CandidateSelector strict ID selection primitive (C-SHARED-SELECTOR, C-
         structuredOutput: { selected_ids: ['unknown-id'], rationale: 'x' },
       } as unknown as AgentResponse;
 
-      const reject = () => validateSelectorResponse(response, poolContract, 'fix', identity, { label: 'Dynamic facet' });
+      const reject = () => validateSelectorResponse(response, poolContract, 'fix', redact, { label: 'Dynamic facet' });
 
       expect(reject).toThrow('Dynamic facet selector for "fix"');
       expect(reject).toThrow('returned selected_ids: ["unknown-id"]');
@@ -153,7 +160,7 @@ describe('CandidateSelector strict ID selection primitive (C-SHARED-SELECTOR, C-
         structuredOutput: { selected_ids: ['backend', 'backend'], rationale: 'x' },
       } as unknown as AgentResponse;
 
-      expect(() => validateSelectorResponse(response, poolContract, 'fix', identity, { label: 'Dynamic facet' })).toThrow();
+      expect(() => validateSelectorResponse(response, poolContract, 'fix', redact, { label: 'Dynamic facet' })).toThrow();
     });
 
     it('should reject a non-array selected_ids (C-SELECTOR-FAILFAST: 非配列)', () => {
@@ -163,7 +170,7 @@ describe('CandidateSelector strict ID selection primitive (C-SHARED-SELECTOR, C-
         structuredOutput: { selected_ids: 'backend', rationale: 'x' },
       } as unknown as AgentResponse;
 
-      expect(() => validateSelectorResponse(response, poolContract, 'fix', identity, { label: 'Dynamic facet' })).toThrow();
+      expect(() => validateSelectorResponse(response, poolContract, 'fix', redact, { label: 'Dynamic facet' })).toThrow();
     });
 
     it('should reject a non-string element in selected_ids (C-SELECTOR-FAILFAST: 非文字列)', () => {
@@ -173,7 +180,7 @@ describe('CandidateSelector strict ID selection primitive (C-SHARED-SELECTOR, C-
         structuredOutput: { selected_ids: ['backend', 123], rationale: 'x' },
       } as unknown as AgentResponse;
 
-      expect(() => validateSelectorResponse(response, poolContract, 'fix', identity, { label: 'Dynamic facet' })).toThrow();
+      expect(() => validateSelectorResponse(response, poolContract, 'fix', redact, { label: 'Dynamic facet' })).toThrow();
     });
 
     it('should reject a missing rationale (C-SELECTOR-OUTPUT: rationale 必須)', () => {
@@ -183,7 +190,7 @@ describe('CandidateSelector strict ID selection primitive (C-SHARED-SELECTOR, C-
         structuredOutput: { selected_ids: ['backend'] },
       } as unknown as AgentResponse;
 
-      expect(() => validateSelectorResponse(response, poolContract, 'fix', identity, { label: 'Dynamic facet' })).toThrow();
+      expect(() => validateSelectorResponse(response, poolContract, 'fix', redact, { label: 'Dynamic facet' })).toThrow();
     });
 
     it('should reject when structured output is absent (C-SELECTOR-FAILFAST: structured output 不成立)', () => {
@@ -193,7 +200,7 @@ describe('CandidateSelector strict ID selection primitive (C-SHARED-SELECTOR, C-
         structuredOutput: undefined,
       } as unknown as AgentResponse;
 
-      expect(() => validateSelectorResponse(response, poolContract, 'fix', identity, { label: 'Dynamic facet' })).toThrow();
+      expect(() => validateSelectorResponse(response, poolContract, 'fix', redact, { label: 'Dynamic facet' })).toThrow();
     });
 
     it('should reject a failed selector response status (C-SELECTOR-FAIL)', () => {
@@ -224,7 +231,7 @@ describe('CandidateSelector strict ID selection primitive (C-SHARED-SELECTOR, C-
         },
       } as unknown as AgentResponse;
 
-      expect(() => validateSelectorResponse(response, poolContract, 'fix', identity, { label: 'Dynamic facet' })).toThrow();
+      expect(() => validateSelectorResponse(response, poolContract, 'fix', redact, { label: 'Dynamic facet' })).toThrow();
     });
 
     it('should reject duplicate IDs even when the count exceeds max_selected (C-SELECTOR-FAILFAST: 重複かつ超過)', () => {
@@ -234,7 +241,7 @@ describe('CandidateSelector strict ID selection primitive (C-SHARED-SELECTOR, C-
         structuredOutput: { selected_ids: ['backend', 'transaction', 'backward-compatibility', 'backend'], rationale: 'x' },
       } as unknown as AgentResponse;
 
-      expect(() => validateSelectorResponse(response, poolContract, 'fix', identity, { label: 'Dynamic facet' })).toThrow();
+      expect(() => validateSelectorResponse(response, poolContract, 'fix', redact, { label: 'Dynamic facet' })).toThrow();
     });
 
     it('should reject a selection above maxSelected in the shared validator (C-SELECTOR-FAILFAST: max_selected)', () => {
@@ -252,7 +259,7 @@ describe('CandidateSelector strict ID selection primitive (C-SHARED-SELECTOR, C-
         response,
         contract,
         'fix',
-        identity,
+        redact,
         { label: 'Dynamic facet' },
       )).toThrow();
     });
@@ -275,7 +282,7 @@ describe('CandidateSelector strict ID selection primitive (C-SHARED-SELECTOR, C-
         rejected({ structuredOutput: { selected_ids: selectedIds, rationale: 'x' } }),
         contract,
         'fix',
-        identity,
+        redact,
         label,
       );
 
@@ -285,7 +292,7 @@ describe('CandidateSelector strict ID selection primitive (C-SHARED-SELECTOR, C-
     });
 
     it('should omit the returned ids when the rejected response is not a JSON object', () => {
-      const message = describeSelectorError(rejected({ content: 'I pick backend.' }), contract, 'fix', identity, label);
+      const message = describeSelectorError(rejected({ content: 'I pick backend.' }), contract, 'fix', redact, label);
 
       expect(message).not.toContain('returned selected_ids');
       expect(message).toContain('allowed candidate ids: ["backend","transaction"]');
@@ -296,7 +303,7 @@ describe('CandidateSelector strict ID selection primitive (C-SHARED-SELECTOR, C-
         rejected({ structuredOutput: { selected_ids: ['x'.repeat(2000)], rationale: 'x' } }),
         contract,
         'fix',
-        identity,
+        redact,
         label,
       );
 
@@ -334,7 +341,7 @@ describe('CandidateSelector strict ID selection primitive (C-SHARED-SELECTOR, C-
         terminalRejected({ selected_ids: ['coding'], rationale: 'x' }),
         contract,
         'fix',
-        identity,
+        redact,
         label,
       );
 
@@ -344,7 +351,7 @@ describe('CandidateSelector strict ID selection primitive (C-SHARED-SELECTOR, C-
     });
 
     it('should omit the returned ids line when the rejected output has no selected_ids', () => {
-      const message = describeSelectorError(terminalRejected({ rationale: 'x' }), contract, 'fix', identity, label);
+      const message = describeSelectorError(terminalRejected({ rationale: 'x' }), contract, 'fix', redact, label);
 
       expect(message).not.toContain('returned selected_ids');
       expect(message).toContain('allowed candidate ids: ["backend","transaction"]');
@@ -360,7 +367,7 @@ describe('CandidateSelector strict ID selection primitive (C-SHARED-SELECTOR, C-
         }, `invalid selection: ${secret}`),
         createSelectorContract(candidates(['backend', secret, 'transaction'])),
         'fix',
-        identity,
+        redact,
         label,
       );
       const [detail = '', returnedIds = '', allowedIds = ''] = message.split('; ');
@@ -394,7 +401,7 @@ describe('CandidateSelector strict ID selection primitive (C-SHARED-SELECTOR, C-
         }) }),
         contract,
         'fix',
-        identity,
+        redact,
         label,
       );
 
@@ -410,7 +417,7 @@ describe('CandidateSelector strict ID selection primitive (C-SHARED-SELECTOR, C-
         terminalRejected({ selected_ids: { password: secret, id: secret } }),
         createSelectorContract(candidates(['backend', secret])),
         'fix',
-        identity,
+        redact,
         label,
       );
 
@@ -435,7 +442,7 @@ describe('CandidateSelector strict ID selection primitive (C-SHARED-SELECTOR, C-
         },
         contract,
         'fix',
-        identity,
+        redact,
         label,
       ));
       await expect(result.catch((error: unknown) => error instanceof Error
@@ -474,7 +481,7 @@ describe('CandidateSelector strict ID selection primitive (C-SHARED-SELECTOR, C-
         }, `invalid selection: ${secret}`),
         createSelectorContract(candidates(['backend', secret])),
         secret,
-        identity,
+        redact,
         { label: secret },
       );
 
@@ -506,7 +513,7 @@ describe('CandidateSelector strict ID selection primitive (C-SHARED-SELECTOR, C-
         terminalRejected({ selected_ids: selectedIds, rationale: 'x' }),
         contract,
         'fix',
-        identity,
+        redact,
         label,
       );
 
@@ -523,7 +530,7 @@ describe('CandidateSelector strict ID selection primitive (C-SHARED-SELECTOR, C-
         timestamp: new Date(),
       })],
     ])('should not treat %s as a contract violation', (_name, error) => {
-      const message = describeSelectorError(error, contract, 'fix', identity, label);
+      const message = describeSelectorError(error, contract, 'fix', redact, label);
 
       expect(message).not.toContain('returned selected_ids');
       expect(message).not.toContain('allowed candidate ids');

@@ -1,20 +1,19 @@
 import type { ResolvedCompanionDefinition, CompanionSelection } from '../../models/companion-types.js';
 import { truncateUtf8 } from '../../../shared/utils/utf8.js';
-import {
-  createBoundedSensitiveValues,
-  sanitizeSensitiveTextWithKnownValues,
-} from '../../../shared/utils/sensitiveText.js';
+import { createBoundedSensitiveValues } from '../../../shared/utils/sensitiveText.js';
+import { createSelectorRedactor } from '../selector-contract.js';
 
 const MAX_ACTIVE_COMPANIONS = 3;
 const SELECTOR_RATIONALE_MAX_BYTES = 1024;
 
-export function sanitizeCompanionSelectorRationale(rationale: string, source: unknown): string {
+export function createCompanionSelectorRedactor(source: unknown): ReturnType<typeof createSelectorRedactor> {
   const sensitiveValues = createBoundedSensitiveValues();
   sensitiveValues.collect(source);
-  return truncateUtf8(
-    sanitizeSensitiveTextWithKnownValues(rationale, sensitiveValues),
-    SELECTOR_RATIONALE_MAX_BYTES,
-  ).value;
+  return createSelectorRedactor(sensitiveValues.values, (text) => truncateUtf8(text, SELECTOR_RATIONALE_MAX_BYTES).value);
+}
+
+export function sanitizeCompanionSelectorRationale(rationale: string, source: unknown): string {
+  return createCompanionSelectorRedactor(source)(rationale);
 }
 
 export async function selectActiveCompanions(input: {

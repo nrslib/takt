@@ -16,6 +16,7 @@ import { recordAgentUsageEvent } from '../engine/agent-usage-event.js';
 import { buildDynamicParallelSelectionIdentityFromPath } from '../dynamic-parallel/identity.js';
 import {
   createSelectorContract,
+  createSelectorRedactor,
   describeSelectorError,
   SELECTOR_READ_ONLY_TOOLS,
   validateSelectorResponse,
@@ -28,10 +29,7 @@ import { resolveSelectorReportNames } from '../dynamic-parallel/selector-input.j
 import { composeDynamicFacets, type FixedFacets } from './dynamicFacetComposer.js';
 import type { DynamicFacetSelectionStore } from './dynamicFacetSelectionStore.js';
 import { truncateUtf8 } from '../../../shared/utils/utf8.js';
-import {
-  createBoundedSensitiveValues,
-  sanitizeSensitiveTextWithKnownValues,
-} from '../../../shared/utils/sensitiveText.js';
+import { createBoundedSensitiveValues } from '../../../shared/utils/sensitiveText.js';
 import { SelectorInputReader } from '../dynamic-parallel/selector-input-reader.js';
 import type {
   ProviderActivityCallback,
@@ -158,7 +156,7 @@ export class DynamicFacetSelectorCoordinator {
       targetAgentPrompt,
       candidates: pool.candidates.map((candidate) => ({ id: candidate.id, description: candidate.description })),
     });
-    const redact = (text: string): string => sanitizeSensitiveTextWithKnownValues(text, sensitiveValues);
+    const redact = createSelectorRedactor(sensitiveValues.values);
 
     let response: AgentResponse | undefined;
     let selectorResult: ReturnType<typeof validateSelectorResponse>;

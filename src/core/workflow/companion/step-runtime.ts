@@ -36,6 +36,7 @@ import {
   type CompanionReviewRoundAudit,
 } from './review-round.js';
 import {
+  createCompanionSelectorRedactor,
   sanitizeCompanionSelectorRationale,
   selectActiveCompanions,
 } from './selection.js';
@@ -392,7 +393,7 @@ export class CompanionStepRuntime {
     const provider = this.deps.selectorProvider;
     if (provider === undefined) throw new Error('Companion pool selector has no resolved provider');
     const selectorContract = createSelectorContract(request.candidates, request.maxSelected);
-    const redact = (text: string): string => sanitizeCompanionSelectorRationale(text, request);
+    const redact = createCompanionSelectorRedactor(request);
     const validateSelection = (response: AgentResponse) => validateSelectorResponse(
       response,
       selectorContract,

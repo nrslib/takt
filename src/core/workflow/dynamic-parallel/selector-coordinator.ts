@@ -17,6 +17,7 @@ import { buildDynamicParallelSelectionIdentityFromPath } from './identity.js';
 import { createDynamicParallelSelectionSnapshot, resolveDynamicParallelSelection } from './snapshot.js';
 import {
   createSelectorContract,
+  createSelectorRedactor,
   describeSelectorError,
   SELECTOR_READ_ONLY_TOOLS,
   validateSelectorResponse,
@@ -28,10 +29,7 @@ import {
 import { SelectorInputReader } from './selector-input-reader.js';
 import type { DynamicParallelSelectionStore } from './selection-store.js';
 import { truncateUtf8 } from '../../../shared/utils/utf8.js';
-import {
-  createBoundedSensitiveValues,
-  sanitizeSensitiveTextWithKnownValues,
-} from '../../../shared/utils/sensitiveText.js';
+import { createBoundedSensitiveValues } from '../../../shared/utils/sensitiveText.js';
 import type {
   ProviderActivityCallback,
   StreamCallback,
@@ -164,8 +162,7 @@ export class DynamicParallelSelectorCoordinator {
         selectionHint,
       })),
     });
-    const redact = (text: string): string =>
-      sanitizeSensitiveTextWithKnownValues(text, sensitiveValues);
+    const redact = createSelectorRedactor(sensitiveValues.values);
     let response: AgentResponse | undefined;
     let selectorResult: ReturnType<typeof validateSelectorResponse>;
     let selected: Set<string>;

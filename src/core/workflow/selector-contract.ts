@@ -70,9 +70,19 @@ export function createSelectorContract(
   };
 }
 
-type Redact = (text: string) => string;
+type Redact = (text: string, additionalValues?: ReadonlySet<string>) => string;
 
-function redactJsonKeys(value: unknown, redact: Redact): unknown {
+export function createSelectorRedactor(
+  knownValues: ReadonlySet<string>,
+  finish: (text: string) => string = (text) => text,
+): Redact {
+  return (text, additionalValues) => {
+    const values = additionalValues === undefined ? knownValues : new Set([...knownValues, ...additionalValues]);
+    return finish(sanitizeTextWithValues(text, values));
+  };
+}
+
+function redactJsonKeys(value: unknown, redact: (text: string) => string): unknown {
   if (Array.isArray(value)) return value.map((item) => redactJsonKeys(item, redact));
   if (value !== null && typeof value === 'object') {
     return Object.fromEntries(Object.entries(value).map(([key, item]) => [redact(key), redactJsonKeys(item, redact)]));
@@ -85,10 +95,9 @@ function redactJsonKeys(value: unknown, redact: Redact): unknown {
  * The shared sanitizer still masks all values under a secret key.
  */
 function renderIds(ids: unknown, redact: Redact): string {
-  const sanitized = sanitizeSensitiveValueWithStringReplacer(ids, (text) => ({
-    value: sanitizeSensitiveText(redact(text)),
-  }));
-  return JSON.stringify(redactJsonKeys(sanitized, redact));
+  const redactString = (text: string) => sanitizeSensitiveText(redact(text));
+  const sanitized = sanitizeSensitiveValueWithStringReplacer(ids, (text) => ({ value: redactString(text) }));
+  return JSON.stringify(redactJsonKeys(sanitized, redactString));
 }
 
 function renderReturnedIds(returned: unknown, redact: Redact): string {
@@ -138,14 +147,16 @@ function invalidSelectorOutputMessage(
   let diagnosticDetail = detail;
   if (structuredOutput !== undefined) {
     if (!canInspectRejectedOutput(structuredOutput)) return OMITTED_DIAGNOSTIC;
-    const { values, inspectedBytes } = collectSensitiveStringValues(structuredOutput, MAX_INSPECTED_BYTES_PER_SOURCE);
+    const { values, inspectedBytes } = collectSensitiveStringValues(structuredOutput, MAX_INSPECTED_BYTES_PER_SOURCE, {
+      inspectPropertyNames: true,
+    });
     if (inspectedBytes > MAX_INSPECTED_BYTES_PER_SOURCE) return OMITTED_DIAGNOSTIC;
     if (values.size > 0) {
-      redactDiagnostic = (text) => redact(sanitizeTextWithValues(text, values));
+      redactDiagnostic = (text) => redact(text, values);
       const detailValues = new Set(values);
       // Schema errors can quote an unexpected property name as a JSON string.
       for (const value of values) detailValues.add(JSON.stringify(value).slice(1, -1));
-      diagnosticDetail = sanitizeTextWithValues(detail, detailValues);
+      diagnosticDetail = redact(detail, detailValues);
     }
   }
 
