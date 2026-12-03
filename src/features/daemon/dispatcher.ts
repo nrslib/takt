@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { isDirectorDelegation, type ManagerDelegationRef, type ManagerResultEvent } from '../../core/daemon/managerResult.js';
 import { assertDirectorManagerHumanMessage, isDirectorHumanInstruction } from '../../core/daemon/directorAuthorization.js';
 import { getErrorMessage } from '../../shared/utils/error.js';
+import { currentIpcTiming } from '../../shared/utils/ipc-request-timing.js';
 import type { AcceptedEvent, Admission, ControlEvent, ControlReceipt, EventInput } from '../../core/daemon/events.js';
 import type { ConversationSnapshot, RuntimeMessage, TurnIdentity, TurnOutcome, TurnResult } from '../../core/daemon/messages.js';
 import type {
@@ -117,7 +118,13 @@ export class DaemonDispatcher implements DaemonIngress, DaemonBus {
 
   snapshot(conversationId: string, request?: { toolHistory: boolean; capture?: (snapshot: ConversationSnapshot) => void }): Promise<ConversationSnapshot> {
     const response = reply<ConversationSnapshot>();
-    this.send({ kind: 'snapshot', conversationId, toolHistory: request?.toolHistory === true, capture: request?.capture, reply: response });
+    const timing = currentIpcTiming();
+    timing?.mark('dispatcherQueued');
+    const notice: DispatcherNotice = { kind: 'snapshot', conversationId, toolHistory: request?.toolHistory === true,
+      capture: request?.capture, reply: response, timing };
+    // Mailbox processing can launch unrelated effects. Restore timing only for this notice's read.
+    if (timing === undefined) this.send(notice);
+    else timing.runWithoutTracking(() => this.send(notice));
     return response.promise;
   }
 
@@ -204,13 +211,17 @@ export class DaemonDispatcher implements DaemonIngress, DaemonBus {
       case 'result_settled':
       case 'result_committed': this.resultCompleted(notice, effects); break;
       case 'snapshot': {
-        const { conversationId, reply: response } = notice;
+        const { conversationId, reply: response, timing } = notice;
         const id = ++this.nextId;
         this.ancillaryEffects.add(id);
-        effects.push(effect(() => this.dependencies.conversations.snapshot(conversationId, { toolHistory: notice.toolHistory, capture: (snapshot) => {
+        const read = () => this.dependencies.conversations.snapshot(conversationId, { toolHistory: notice.toolHistory, capture: (snapshot) => {
           snapshot.queuedMessageCount = this.queues.pending(conversationId).filter((event) => event.lane === 'human' && event.operationId !== snapshot.operationId).length;
           notice.capture?.(snapshot);
-        } }), (result) => ({ kind: 'snapshot_read', id, conversationId, reply: response, result })));
+        } });
+        effects.push(effect(() => {
+          timing?.mark('dispatcherReadStarted');
+          return timing === undefined ? read() : timing.run(read);
+        }, (result) => ({ kind: 'snapshot_read', id, conversationId, reply: response, result })));
         break;
       }
       case 'snapshot_read': {

@@ -1,6 +1,7 @@
 import { type Socket } from 'node:net';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import type { DaemonOwner } from '../../infra/daemon/owner.js';
+import { IpcRequestTiming, type IpcTimingOutput } from '../../shared/utils/ipc-request-timing.js';
 import type { ConversationDelivery, ConversationInput, SnapshotRead } from '../manager/conversationPort.js';
 import { conversationErrorResult, ConversationError } from '../manager/conversationErrors.js';
 import { createTuiConversationPort } from '../manager/tuiConversationPort.js';
@@ -12,7 +13,7 @@ const INPUT_BATCH_BYTES = 16 * 1024;
 const OUTPUT_QUEUE_CAPACITY = 16;
 
 export function attachConversationConnection(socket: Socket, service: ConversationInput, configDirectory: string, capability: string, owner: DaemonOwner,
-  onInitializingChange: (difference: number) => void) {
+  onInitializingChange: (difference: number) => void, timingOutput: IpcTimingOutput | undefined) {
   const decoder = new ConversationFrameDecoder();
   const owned = new Set<string>();
   let authenticated = false;
@@ -27,11 +28,15 @@ export function attachConversationConnection(socket: Socket, service: Conversati
   let pendingRequestBytes = 0;
   type QueuedSend = { write(): Promise<void>; fail?(): void; read?: SnapshotRead; replaceable?: boolean };
   const queue: QueuedSend[] = [];
+  const requestTimings = timingOutput === undefined ? undefined : new Set<IpcRequestTiming>();
   let current: QueuedSend | undefined;
   const fail = (): void => {
     finishInitializing();
     current?.fail?.();
     for (const pending of queue.splice(0)) pending.fail?.();
+    if (requestTimings !== undefined) {
+      for (const timing of requestTimings) timing.finish('request_disconnected');
+    }
     for (const id of owned) service.detach(id);
     owned.clear();
     socket.destroy();
@@ -61,8 +66,28 @@ export function attachConversationConnection(socket: Socket, service: Conversati
     current?.read?.cancel();
     for (const pending of queue) pending.read?.cancel();
   };
-  const respond = (value: unknown): void => { enqueue({ write: () => writeConversationFrame(socket, value) }); };
-  const beginRead = (read: SnapshotRead, replaceable: boolean): void => {
+  const respond = (value: unknown, timing: IpcRequestTiming | undefined, transferFollows: boolean): void => {
+    if (timing === undefined) {
+      enqueue({ write: () => writeConversationFrame(socket, value) });
+      return;
+    }
+    timing.mark('responseQueued');
+    enqueue({
+      fail() { timing.finish('response_dropped'); },
+      async write() {
+        timing.mark('responseWriteStarted');
+        try {
+          await writeConversationFrame(socket, value);
+          timing.mark('responseWritten');
+          if (!transferFollows) timing.finish('response_sent');
+        } catch (error) {
+          timing.finish('response_failed');
+          throw error;
+        }
+      },
+    });
+  };
+  const beginRead = (read: SnapshotRead, replaceable: boolean, timing?: IpcRequestTiming): void => {
     // 応答で transferId を知らせた read は、クライアントが待つので捨てない。
     // deliver で積まれ、まだ送り始めていない read だけを捨てる。差分は送り始めた時点で計算するので、順に送れば基準はずれない。
     if (replaceable) {
@@ -73,13 +98,17 @@ export function attachConversationConnection(socket: Socket, service: Conversati
         stale.read!.cancel();
       }
     }
-    enqueue({ read, replaceable, fail() { read.cancel(); }, async write() {
+    timing?.mark('transferQueued');
+    enqueue({ read, replaceable, fail() { timing?.finish('transfer_dropped'); read.cancel(); }, async write() {
+      timing?.mark('transferWriteStarted');
       try {
         for await (const fragment of conversationTransferFrames(read.conversationId, read, 'snapshot', read.items)) {
           await writeConversationFrame(socket, fragment.frame);
         }
         read.complete();
+        timing?.finish('transfer_finished');
       } catch {
+        timing?.finish('transfer_failed');
         read.cancel();
         await writeConversationFrame(socket, { protocolVersion: 1, type: 'event', conversationId: read.conversationId,
           output: { kind: 'transfer_error', transferId: read.transferId, code: 'read_failed' } });
@@ -110,19 +139,12 @@ export function attachConversationConnection(socket: Socket, service: Conversati
     },
   };
   const port = createTuiConversationPort(configDirectory, delivery);
-  const dispatch = async (raw: unknown): Promise<void> => {
-    const request = ConversationRequestSchema.parse(raw);
-    const response = (result: unknown): void => { respond({ protocolVersion: 1, type: 'response', requestId: request.requestId, result }); };
-    if (request.method === 'hello') {
-      if (authenticated || !timingSafeEqual(Buffer.from(capability, 'hex'), Buffer.from(request.params.capability, 'hex'))) { fail(); return; }
-      authenticated = true;
-      // readiness と最初の attachment を、同じ接続の寿命で連続させる。
-      awaitingOpen = true;
-      onInitializingChange(1);
-      response({ owner });
-      return;
-    }
-    if (!authenticated) { fail(); return; }
+  type AuthenticatedRequest = Exclude<ReturnType<typeof ConversationRequestSchema.parse>, { method: 'hello' }>;
+  const dispatchAuthenticated = async (request: AuthenticatedRequest, timing: IpcRequestTiming | undefined): Promise<void> => {
+    const response = (result: unknown, read?: SnapshotRead): void => {
+      respond({ protocolVersion: 1, type: 'response', requestId: request.requestId, result }, timing, read !== undefined);
+      if (read !== undefined) beginRead(read, false, timing);
+    };
     try {
       if (request.method === 'open') {
         onInitializingChange(1);
@@ -135,8 +157,7 @@ export function attachConversationConnection(socket: Socket, service: Conversati
           const opened = await service.open(request.params, port.delivery, (read, attachmentId) => {
             owned.add(attachmentId);
             finishInitializing();
-            response({ attachmentId, read: snapshotMetadata(read) });
-            beginRead(read, false);
+            response({ attachmentId, read: snapshotMetadata(read) }, read);
           });
           if (socket.destroyed) { service.detach(opened.attachmentId); opened.read.cancel(); }
         } finally { onInitializingChange(-1); }
@@ -154,8 +175,7 @@ export function attachConversationConnection(socket: Socket, service: Conversati
           }
           case 'snapshot': {
             await service.snapshot(request.params.attachmentId, { enqueueSnapshot: (read) => {
-              response({ read: snapshotMetadata(read) });
-              beginRead(read, false);
+              response({ read: snapshotMetadata(read) }, read);
             } });
             break;
           }
@@ -165,9 +185,38 @@ export function attachConversationConnection(socket: Socket, service: Conversati
         }
       }
     } catch (error) {
-      respond({ protocolVersion: 1, type: 'response', requestId: request.requestId, error: conversationErrorResult(error, 'en') });
+      timing?.mark('operationFailed');
+      respond({ protocolVersion: 1, type: 'response', requestId: request.requestId, error: conversationErrorResult(error, 'en') }, timing, false);
     }
   };
+  const dispatch = async (raw: unknown): Promise<void> => {
+    const dispatchStartedAt = requestTimings === undefined ? undefined : performance.now();
+    const request = ConversationRequestSchema.parse(raw);
+    if (request.method === 'hello') {
+      if (authenticated || !timingSafeEqual(Buffer.from(capability, 'hex'), Buffer.from(request.params.capability, 'hex'))) { fail(); return; }
+      authenticated = true;
+      // readiness と最初の attachment を、同じ接続の寿命で連続させる。
+      awaitingOpen = true;
+      onInitializingChange(1);
+      const timing = startTiming(request, dispatchStartedAt);
+      respond({ protocolVersion: 1, type: 'response', requestId: request.requestId, result: { owner } }, timing, false);
+      return;
+    }
+    if (!authenticated) { fail(); return; }
+    const timing = startTiming(request, dispatchStartedAt);
+    if (timing !== undefined && (request.method === 'open' || request.method === 'snapshot')) {
+      return timing.run(() => dispatchAuthenticated(request, timing));
+    }
+    return dispatchAuthenticated(request, timing);
+  };
+  function startTiming(request: Pick<ReturnType<typeof ConversationRequestSchema.parse>, 'method' | 'requestId'>,
+    dispatchStartedAt: number | undefined): IpcRequestTiming | undefined {
+    if (requestTimings === undefined || timingOutput === undefined || dispatchStartedAt === undefined) return undefined;
+    const timing = IpcRequestTiming.start(request.method, request.requestId, dispatchStartedAt, timingOutput,
+      (finished) => { requestTimings.delete(finished); });
+    if (timing !== undefined) requestTimings.add(timing);
+    return timing;
+  }
   let reading = false;
   const receive = async (): Promise<void> => {
     if (reading) return;
