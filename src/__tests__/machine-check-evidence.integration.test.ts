@@ -84,6 +84,7 @@ function evidence(
   artifactSequence: number,
   status: MachineCheckEvidence['status'],
   entrySequence = 1,
+  attempt = 1,
 ): MachineCheckEvidence {
   return {
     uses: 'custom/check',
@@ -92,7 +93,7 @@ function evidence(
     enforcement: 'required',
     onExhausted: 'abort',
     status,
-    attempt: 1,
+    attempt,
     artifactSequence,
     maxAttempts: 2,
     exhausted: false,
@@ -112,6 +113,7 @@ function writeAttempt(input: {
   status: MachineCheckEvidence['status'];
   enforcement?: MachineCheckEvidence['enforcement'];
   entrySequence?: number;
+  attempt?: number;
   history: readonly MachineCheckEvidence[];
 }): MachineCheckEvidence {
   reserveMachineCheckAttempt({
@@ -137,7 +139,7 @@ function writeAttempt(input: {
     projectRoot: input.projectRoot,
     reservedStepName: input.stepName,
     evidence: {
-      ...evidence(input.stepName, input.artifactSequence, input.status, input.entrySequence),
+      ...evidence(input.stepName, input.artifactSequence, input.status, input.entrySequence, input.attempt),
       enforcement: input.enforcement ?? 'required',
       inputPath,
     },
@@ -1056,7 +1058,7 @@ describe('machine check evidence persistence', () => {
       projectRoot, runRoot, stepName: 'edit', artifactSequence: 1, status: 'FAIL', history: [],
     });
     const second = writeAttempt({
-      projectRoot, runRoot, stepName: 'edit', artifactSequence: 2, status: 'PASS', history: [first],
+      projectRoot, runRoot, stepName: 'edit', attempt: 2, artifactSequence: 2, status: 'PASS', history: [first],
     });
     if (reference === 'omitted') {
       const summaryPath = join(projectRoot, first.summaryPath!);
@@ -1336,6 +1338,8 @@ describe('machine check evidence persistence', () => {
 
   it.each(['file', 'directory'] as const)('relocates an attempt when input.json appears as a %s after reservation', async (kind) => {
     const projectRoot = project();
+    mkdirSync(join(projectRoot, 'src'));
+    writeFileSync(join(projectRoot, 'src', 'input.ts'), 'export const value = 1;\n');
     const runRoot = join(projectRoot, '.takt', 'runs', 'run');
     const stepName = 'edit/source';
     const originalInput = 'competing input\n';

@@ -17,6 +17,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   collectTaskReviewScope,
   createTaskReviewScopeResolver,
+  readTaskReviewScopeDeletedPaths,
   resolveReviewScopeBaseRange,
   type TaskReviewScope,
 } from '../core/workflow/review-scope.js';
@@ -109,6 +110,23 @@ describe('collectTaskReviewScope', () => {
       expect(collectedPaths(callerCwd)).toEqual(['base.ts']);
     } finally { vi.unstubAllEnvs(); }
     expect(collectedPaths(repo)).toEqual([]);
+  });
+
+  it('uses the caller-relative alternate index to distinguish deletion from skip-worktree', ({ onTestFinished }) => {
+    onTestFinished(() => { vi.unstubAllEnvs(); });
+    const callerCwd = join(repo, 'app');
+    mkdirSync(callerCwd);
+    git(repo, 'update-index', '--skip-worktree', 'base.ts');
+    vi.stubEnv('GIT_INDEX_FILE', join(repo, '.git', 'review-index'));
+    git(callerCwd, 'read-tree', 'HEAD');
+    git(callerCwd, 'rm', '../base.ts');
+    vi.stubEnv('GIT_INDEX_FILE', '../.git/review-index');
+
+    const scope = collectScope(callerCwd);
+
+    expect(scope).toMatchObject({ kind: 'collected', paths: ['base.ts'] });
+    if (scope.kind !== 'collected') throw new Error('Expected a collected scope');
+    expect(readTaskReviewScopeDeletedPaths(scope)).toEqual(new Set(['base.ts']));
   });
 
   it('collects committed changes on a task branch when the working tree is clean', () => {

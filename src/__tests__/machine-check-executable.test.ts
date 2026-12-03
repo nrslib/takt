@@ -131,6 +131,15 @@ describe('Windows machine check executable resolution', () => {
       .toThrow(/unavailable on PATH/);
   });
 
+  it.each(['check.cmd', 'check.BAT'])('does not append a binary extension to %s on PATH', (tool) => {
+    const candidate = String.raw`C:\tools` + '\\' + tool + '.exe';
+    mockCanonicalPath(candidate);
+    vi.mocked(statSync, { partial: true }).mockImplementation((path) => ({ isFile: () => path === candidate }));
+
+    expect(() => resolveExecutable(tool, projectRoot, cwd, { ...env, PATHEXT: '.CMD;.EXE' }))
+      .toThrow(/unavailable on PATH/);
+  });
+
   it.each([
     [uncExecutable, uncExecutable],
     [`"${uncExecutable}"`, uncExecutable],

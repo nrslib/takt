@@ -1,5 +1,6 @@
 import ts from 'typescript';
 import type { MachineCheckFinding } from '../../models/machine-check-types.js';
+import type { TaskReviewScope } from '../review-scope.js';
 import { fingerprintRedundantOptionalCallSources } from './redundant-optional-call-sources.js';
 
 interface BranchCall {
@@ -58,6 +59,7 @@ function getConditionValue(
   condition: ts.Expression,
   longerBranch: 'then' | 'else',
 ): ts.Expression | undefined {
+  while (ts.isParenthesizedExpression(condition)) condition = condition.expression;
   if (longerBranch === 'then' && !ts.isBinaryExpression(condition)) return condition;
   if (!ts.isBinaryExpression(condition)) return undefined;
   const expectedOperator = longerBranch === 'then'
@@ -138,13 +140,22 @@ export function findRedundantOptionalCalls(
   return inspectSource(sourceFile);
 }
 
-export function runRedundantOptionalCallCheck(input: {
-  readonly repositoryRoot: string;
-  readonly changedFiles: readonly string[];
-}): { readonly findings: MachineCheckFinding[]; readonly sourceFingerprint: string | undefined } {
+function decodeSource(contents: Buffer): string {
+  if (contents[0] === 0xff && contents[1] === 0xfe) return contents.toString('utf16le', 2);
+  if (contents[0] === 0xfe && contents[1] === 0xff) {
+    const end = contents.length - contents.length % 2;
+    return Buffer.from(contents.subarray(2, end)).swap16().toString('utf16le');
+  }
+  const hasUtf8Bom = contents[0] === 0xef && contents[1] === 0xbb && contents[2] === 0xbf;
+  return contents.toString('utf8', hasUtf8Bom ? 3 : 0);
+}
+
+export function runRedundantOptionalCallCheck(
+  scope: Extract<TaskReviewScope, { kind: 'collected' }>,
+): { readonly findings: MachineCheckFinding[]; readonly sourceFingerprint: string | undefined } {
   const findings: MachineCheckFinding[] = [];
-  const sourceFingerprint = fingerprintRedundantOptionalCallSources(input.repositoryRoot, input.changedFiles, (path, contents, kind) => {
-    const sourceFile = ts.createSourceFile(path, contents.toString('utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind[kind]);
+  const sourceFingerprint = fingerprintRedundantOptionalCallSources(scope, (path, contents, kind) => {
+    const sourceFile = ts.createSourceFile(path, decodeSource(contents), ts.ScriptTarget.Latest, true, ts.ScriptKind[kind]);
     findings.push(...inspectSource(sourceFile));
   });
   return { findings, sourceFingerprint };

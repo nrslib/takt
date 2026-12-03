@@ -6,11 +6,12 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import type { StructuredCaller } from '../agents/structured-caller.js';
 import type { MachineCheckEnforcement, MachineCheckEvidence, MachineCheckOnExhausted, ResolvedMachineCheck, WorkflowConfig, WorkflowResumePoint, WorkflowStep } from '../core/models/index.js';
 import type { StepProviderInfo, WorkflowEvents } from '../core/workflow/types.js';
-import { machineCheckIdFingerprint, machineCheckOpaqueId } from '../core/workflow/machine-checks/attempts.js';
+import { MachineCheckAttemptTracker, machineCheckIdFingerprint, machineCheckOpaqueId } from '../core/workflow/machine-checks/attempts.js';
 import { expandMachineCheckDirectives } from '../core/workflow/machine-checks/directives.js';
 import { renderMachineCheckReviewResults } from '../core/workflow/machine-checks/review-results.js';
 import { findMachineCheckExecutable, resolveMachineCheckExecutable } from '../core/workflow/machine-checks/executable.js';
-import { reserveMachineCheckAttempt, writeMachineCheckInput } from '../core/workflow/machine-checks/evidence.js';
+import { readMachineCheckEvidenceHistory, reserveMachineCheckAttempt, writeMachineCheckInput } from '../core/workflow/machine-checks/evidence.js';
+import { runMachineChecks } from '../core/workflow/machine-checks/runner.js';
 import * as redundantOptionalCall from '../core/workflow/machine-checks/redundant-optional-call.js';
 import * as machineCheckApplicability from '../core/workflow/machine-checks/applicability.js';
 import * as machineCheckCommand from '../core/workflow/machine-checks/command.js';
@@ -548,7 +549,7 @@ describe('WorkflowEngine machine checks', () => {
     expect(readFileSync(join(cwd, '.takt', 'check-count'), 'utf8')).toBe('1');
   });
 
-  it('resumes after a malformed allocation by allocating a new attempt directory', async () => {
+  it.each(['{"incomplete"', '{}'])('resumes after invalid allocation %s by allocating a new attempt directory', async (invalidAllocation) => {
     const check = makeCheck(writeScript(1), 'required', 1);
     const runRoot = join(cwd, '.takt', 'runs', 'machine-checks');
     const reservation = reserveMachineCheckAttempt({
@@ -560,7 +561,7 @@ describe('WorkflowEngine machine checks', () => {
       entrySequence: 1,
     });
     const allocationPath = join(cwd, reservation.inputPath, '..', 'allocation.json');
-    writeFileSync(allocationPath, '{"incomplete"');
+    writeFileSync(allocationPath, invalidAllocation);
     createEngine(check);
     mockRuleEvaluation.mockReturnValueOnce({ index: 0, method: 'auto_select' });
 
@@ -570,7 +571,31 @@ describe('WorkflowEngine machine checks', () => {
     expect(readSummary().attempts).toEqual([
       expect.objectContaining({ status: 'PASS', artifact_sequence: 2, entry_sequence: 1 }),
     ]);
-    expect(readFileSync(allocationPath, 'utf8')).toBe('{"incomplete"');
+    expect(readFileSync(allocationPath, 'utf8')).toBe(invalidAllocation);
+  });
+
+  it('restores a valid allocation after an allocation with an invalid schema', async () => {
+    const check = makeCheck(writeScript(1), 'required', 1);
+    const reservation = {
+      runRoot: join(cwd, '.takt', 'runs', 'machine-checks'),
+      projectRoot: cwd,
+      stepName: 'edit',
+      uses: check.uses,
+    };
+    const first = reserveMachineCheckAttempt({ ...reservation, artifactSequence: 1, entrySequence: 1 });
+    const allocationPath = join(dirname(first.absoluteInputPath), 'allocation.json');
+    writeFileSync(allocationPath, '{}');
+    reserveMachineCheckAttempt({ ...reservation, artifactSequence: 2, entrySequence: 7 });
+    createEngine(check);
+    mockRuleEvaluation.mockReturnValueOnce({ index: 0, method: 'auto_select' });
+
+    const state = await engine!.run();
+
+    expect(state.status, lastAbortReason).toBe('completed');
+    expect(readSummary().attempts).toEqual([
+      expect.objectContaining({ status: 'PASS', attempt: 1, artifact_sequence: 3, entry_sequence: 8 }),
+    ]);
+    expect(readFileSync(allocationPath, 'utf8')).toBe('{}');
   });
 
   it.each(['unresolved', 'PR diff'] as const)('checks a detached HEAD after an allocation collision with %s scope', async (scope) => {
@@ -1740,6 +1765,43 @@ mkdirSync(summaryPath);
     expect(readFileSync(join(cwd, evidence.stdoutPath!), 'utf8').trim()).toMatch(/^v\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?$/);
   });
 
+  it.each([
+    { paths: [], status: 'NOT_APPLICABLE' },
+    { paths: ['.takt/config.json', '.takt/runs/other/machine-checks/user.json'], status: 'PASS' },
+  ])('filters the current machine check artifacts from runner inputs with status $status', async ({ paths, status }) => {
+    for (const path of paths) {
+      mkdirSync(dirname(join(cwd, path)), { recursive: true });
+      writeFileSync(join(cwd, path), '{}');
+    }
+    const check = makeCheck(writeScript(1), 'required', 1, { changedFiles: { any: ['**/*.json'] } });
+    writeFileSync(scriptFilePath(), `
+import { readFileSync } from 'node:fs';
+process.stdout.write(readFileSync(process.env.TAKT_MACHINE_CHECK_INPUT));
+`);
+    const runRoot = join(cwd, '.takt', 'runs', 'machine-checks');
+    const attempts = new MachineCheckAttemptTracker();
+    const getReviewScope = reviewScope.createTaskReviewScopeResolver({ getCwd: () => cwd, getPrContext: () => undefined });
+
+    const result = await runMachineChecks({
+      machineChecks: [check], projectRoot: cwd, runRoot, getReviewScope, attempts,
+      entry: attempts.beginStep('edit', 'edit'), evidenceHistory: [],
+    });
+
+    expect(getReviewScope()).toMatchObject({ paths: expect.arrayContaining([
+      expect.stringMatching(/^\.takt\/runs\/machine-checks\/machine-checks\/.*\/allocation\.json$/),
+    ]) });
+    expect(result).toMatchObject({ ok: true, evidence: [{ status }] });
+    const [attempt] = readSummary().attempts;
+    const changedFiles = ['.takt/quality-gates/check.mjs', ...paths, 'input.ts'].sort();
+    expect(readResult(attempt!.input).changed_files).toEqual(changedFiles);
+    const stdout = readFileSync(join(cwd, attempt!.stdout), 'utf8');
+    if (status === 'PASS') {
+      expect(JSON.parse(stdout)).toMatchObject({ changed_files: changedFiles });
+    } else {
+      expect(stdout).toBe('');
+    }
+  });
+
   it('runs the command with the original repository root and changed file paths in private input', async () => {
     externalRoots.push(cwd);
     cwd = join(cwd, 'token=example-path');
@@ -2699,6 +2761,83 @@ export function run(input: string, format?: string): void {
     expect(JSON.parse(readFileSync(join(cwd, attempts[0]!.input), 'utf8'))).toMatchObject({
       changed_files: expect.arrayContaining([submodulePath, 'input.ts']),
     });
+  });
+
+  it('requires complete current sources when a changed file is outside a sparse checkout', async () => {
+    const check = makeBuiltinCheck();
+    const runRoot = join(cwd, '.takt', 'runs', 'machine-checks');
+    git('checkout', '-qb', 'feature');
+    createEngine(check);
+    mockRuleEvaluation.mockReturnValue({ index: 0, method: 'auto_select' });
+    expect((await engine!.run()).status, lastAbortReason).toBe('completed');
+    const evidence = readMachineCheckEvidenceHistory({ runRoot, projectRoot: cwd });
+    expect(evidence).toEqual([expect.objectContaining({ status: 'PASS', sourceFingerprint: expect.any(String) })]);
+    cleanupWorkflowEngine(engine!);
+
+    const omittedSource = 'omitted/violation.ts';
+    mkdirSync(join(cwd, 'omitted'));
+    writeFileSync(join(cwd, omittedSource), 'if (opt) f(a, {opt}); else f(a);\n');
+    git('add', omittedSource);
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'add changed source');
+    git('sparse-checkout', 'set', '--cone', '--sparse-index', 'included');
+    expect(existsSync(join(cwd, omittedSource))).toBe(false);
+    const reviewStep = makeStep('review');
+    const getReviewScope = reviewScope.createTaskReviewScopeResolver({ getCwd: () => cwd, getPrContext: () => undefined });
+    const scope = getReviewScope();
+    expect(scope).toMatchObject({ paths: expect.arrayContaining(['input.ts', omittedSource]) });
+
+    const review = instructionReviewView(renderMachineCheckReviewResults({
+      step: reviewStep, entrySequence: 2, evidence, directiveCheckIds: [check.uses], reviewScope: scope,
+    }));
+    expect(review.upstream_results).toEqual([{
+      check_id: check.uses, status: 'PASS', attempts: [expect.objectContaining({ status: 'PASS' })],
+      latest_result: expect.objectContaining({ status: 'PASS' }),
+    }]);
+
+    createEngine(check);
+    const state = await engine!.run();
+
+    expect(state.status).toBe('aborted');
+    expect(readSummary().attempts.at(-1)).toMatchObject({ status: 'ERROR' });
+    expect(readSummary().attempts.at(-1)).not.toHaveProperty('source_fingerprint');
+    expect(lastAbortReason).toContain(omittedSource);
+  });
+
+  it.each(['unstaged', 'staged', 'committed'])('skips a %s source deletion in a required builtin check', async (kind) => {
+    const deletedSource = 'deleted.ts';
+    writeFileSync(join(cwd, deletedSource), 'if (opt) f(a, {opt}); else f(a);\n');
+    git('add', deletedSource);
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'add source');
+    git('checkout', '-qb', 'feature');
+    rmSync(join(cwd, deletedSource));
+    if (kind !== 'unstaged') git('add', deletedSource);
+    if (kind === 'committed') {
+      git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'delete source');
+    }
+    createEngine(makeBuiltinCheck());
+    mockRuleEvaluation.mockReturnValue({ index: 0, method: 'auto_select' });
+
+    const state = await engine!.run();
+
+    expect(state.status, lastAbortReason).toBe('completed');
+    const [attempt] = readSummary().attempts;
+    expect(attempt).toMatchObject({ status: 'PASS', source_fingerprint: expect.any(String) });
+    expect(readResult(attempt!.input).changed_files).toEqual(expect.arrayContaining([deletedSource, 'input.ts']));
+  });
+
+  it.each([
+    { encoding: 'UTF-16LE', bom: [0xff, 0xfe] },
+    { encoding: 'UTF-16BE', bom: [0xfe, 0xff] },
+  ])('parses $encoding source with a BOM in a required builtin check', async ({ encoding, bom }) => {
+    const source = Buffer.from('export const label = "日本語";\n', 'utf16le');
+    writeFileSync(join(cwd, 'input.ts'), Buffer.concat([Buffer.from(bom), encoding === 'UTF-16BE' ? source.swap16() : source]));
+    createEngine(makeBuiltinCheck());
+    mockRuleEvaluation.mockReturnValue({ index: 0, method: 'auto_select' });
+
+    const state = await engine!.run();
+
+    expect(state.status, lastAbortReason).toBe('completed');
+    expect(readSummary().attempts).toEqual([expect.objectContaining({ status: 'PASS', source_fingerprint: expect.any(String) })]);
   });
 
   it.skipIf(process.platform === 'win32')('rejects a source path resolving to a directory outside the repository', async () => {

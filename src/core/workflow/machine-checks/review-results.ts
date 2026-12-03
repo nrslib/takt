@@ -49,7 +49,7 @@ function reviewSourceFingerprint(scope: TaskReviewScope | undefined): string | u
     return undefined;
   }
   try {
-    return fingerprintRedundantOptionalCallSources(scope.repositoryRoot, scope.paths);
+    return fingerprintRedundantOptionalCallSources(scope);
   } catch {
     // Files that cannot be read contribute no proof of current coverage.
     return undefined;

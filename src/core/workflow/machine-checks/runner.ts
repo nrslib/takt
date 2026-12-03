@@ -13,6 +13,7 @@ import { runCommandMachineCheck, type MachineCheckExecutionResult } from './comm
 import {
   MachineCheckAttemptReservationConflictError,
   appendEvidenceSaveFailureReason,
+  excludeMachineCheckArtifactPaths,
   reserveMachineCheckAttempt,
   sanitizeMachineCheckEvidence,
   sanitizeMachineCheckEvidenceDetails,
@@ -75,12 +76,12 @@ function failureResponse(stepName: string, attempt: MachineCheckEvidence, termin
 
 async function executeMachineCheck(
   check: ResolvedMachineCheck,
-  repositoryRoot: string,
-  changedFiles: readonly string[],
+  scope: Extract<TaskReviewScope, { kind: 'collected' }>,
   inputPath: string,
   applicability: MachineCheckApplicabilityResult,
   options: RunMachineChecksOptions,
 ): Promise<MachineCheckExecution> {
+  const { repositoryRoot } = scope;
   try {
     if (applicability.status !== 'APPLICABLE') {
       return {
@@ -102,7 +103,7 @@ async function executeMachineCheck(
     }
     const { runRedundantOptionalCallCheck } = await import('./redundant-optional-call.js');
     options.signal?.throwIfAborted();
-    const { findings, sourceFingerprint } = runRedundantOptionalCallCheck({ repositoryRoot, changedFiles });
+    const { findings, sourceFingerprint } = runRedundantOptionalCallCheck(scope);
     const status = findings.length > 0 ? 'FAIL' : 'PASS';
     return {
       status,
@@ -181,9 +182,10 @@ export async function runMachineChecks(options: RunMachineChecksOptions): Promis
           execution = unavailableScopeResult(`task_diff review scope is unavailable because the review base is unresolved: ${baseRange.reason}`, options.projectRoot);
           break;
         }
+        const changedFiles = excludeMachineCheckArtifactPaths(scope.paths, scope.repositoryRoot, options.runRoot);
         const applicability = evaluateMachineCheckApplicability(check.definition.applicability, {
           repositoryRoot: scope.repositoryRoot,
-          changedFiles: scope.paths,
+          changedFiles,
           excludedProjectFileRoots: [dirname(options.runRoot)],
           projectRoot: options.projectRoot,
           commandCwd: resolveGateCwd(
@@ -202,7 +204,7 @@ export async function runMachineChecks(options: RunMachineChecksOptions): Promis
             artifactSequence,
             entrySequence,
             repositoryRoot: scope.repositoryRoot,
-            changedFiles: scope.paths,
+            changedFiles,
           });
           inputPath = references.inputPath;
         } catch (error) {
@@ -214,8 +216,7 @@ export async function runMachineChecks(options: RunMachineChecksOptions): Promis
         options.signal?.throwIfAborted();
         execution = await executeMachineCheck(
           check,
-          scope.repositoryRoot,
-          scope.paths,
+          { ...scope, paths: changedFiles },
           references.absoluteInputPath,
           applicability,
           options,

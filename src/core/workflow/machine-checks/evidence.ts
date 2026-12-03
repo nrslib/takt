@@ -19,9 +19,10 @@ import {
   type MachineCheckAttemptAllocation,
 } from './attempts.js';
 import { MachineCheckBranchAncestrySchema, MachineCheckFingerprintSchema, MachineCheckIdFingerprintSchema } from './evidence-schema.js';
-import { assertPathSegmentsAreSafe } from '../../../shared/utils/index.js';
+import { assertPathSegmentsAreSafe, createLogger } from '../../../shared/utils/index.js';
 import { getExecutionSecrets } from '../../../shared/utils/execution-secrets.js';
-import { lstatOrUndefined, UnsafePrivateArtifactPathError } from '../../../shared/utils/private-path-identity.js';
+import { isPathInside } from '../../../shared/utils/pathBoundary.js';
+import { artifactBoundary, lstatOrUndefined, UnsafePrivateArtifactPathError } from '../../../shared/utils/private-path-identity.js';
 import {
   capturePrivateDirectoryReadSnapshot,
   PrivateArtifactPublicationConflictError,
@@ -44,12 +45,22 @@ const MACHINE_CHECK_RESULT_FILENAME = 'result.json';
 const MACHINE_CHECK_SUMMARY_FILENAME = 'summary.json';
 // Leave room for the separator and 12-character hash within a 255-byte component.
 const MAX_STEP_SLUG_LENGTH = 242;
+const log = createLogger('machine-check-evidence');
 
 // Parent and child share the same in-memory history, including failures that could not be persisted.
 const advisorySummarySaveFailures = new WeakMap<readonly MachineCheckEvidence[], Set<string>>();
 
 function machineCheckSummaryPath(runRoot: string): string {
   return resolve(runRoot, MACHINE_CHECK_ARTIFACTS_DIR, MACHINE_CHECK_SUMMARY_FILENAME);
+}
+
+export function excludeMachineCheckArtifactPaths(
+  paths: readonly string[],
+  repositoryRoot: string,
+  runRoot: string,
+): string[] {
+  const { targetPath } = artifactBoundary(join(runRoot, MACHINE_CHECK_ARTIFACTS_DIR));
+  return paths.filter((path) => !isPathInside(targetPath, resolve(repositoryRoot, path)));
 }
 
 interface MachineCheckAttemptPaths {
@@ -494,7 +505,8 @@ function readMachineCheckAttemptAllocationDirectory(directory: string): MachineC
       }
       const parsed = MachineCheckAttemptAllocationSchema.safeParse(raw);
       if (!parsed.success) {
-        throw new Error(`Invalid machine check allocation ${path}: ${parsed.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`).join('; ')}`);
+        log.warn(sanitizeSensitiveText(`Skipping machine check allocation with an invalid schema: ${path}`, getExecutionSecrets()));
+        continue;
       }
       allocations.push({
         stepName: parsed.data.step,

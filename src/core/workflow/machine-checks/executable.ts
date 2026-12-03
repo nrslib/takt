@@ -5,6 +5,7 @@ function executableCandidates(tool: string, pathExt: string | undefined): string
   if (process.platform !== 'win32') return [tool];
   const toolExtension = extname(tool).toLowerCase();
   if (toolExtension === '.exe' || toolExtension === '.com') return [tool];
+  if (toolExtension === '.cmd' || toolExtension === '.bat') return [];
   const extensions = (pathExt ?? '.EXE;.COM').split(';')
     .filter((extension) => ['.exe', '.com'].includes(extension.toLowerCase()));
   return extensions.map((extension) => `${tool}${extension.toLowerCase()}`)

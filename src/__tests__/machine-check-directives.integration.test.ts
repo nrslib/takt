@@ -487,6 +487,7 @@ describe('machine check reviewer results', () => {
       resultPath: upstream.resultPath,
       stdoutPath: upstream.stdoutPath,
       stderrPath: upstream.stderrPath,
+      summaryPath: upstream.summaryPath,
       findings: upstream.findings,
     };
     for (const prompt of [work, report]) {
@@ -515,7 +516,10 @@ describe('machine check reviewer results', () => {
           text.matchAll(/"(?:[^"\\\p{Cc}]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"/gu),
           ([literal]) => JSON.parse(literal) as string,
         );
-        for (const reference of unrelatedReferences) {
+        const references = section === 'supplemental'
+          ? [...unrelatedReferences, upstream.summaryPath!]
+          : unrelatedReferences;
+        for (const reference of references) {
           expect(text, location).not.toContain(reference);
           expect(text, location).not.toContain(JSON.stringify(reference).slice(1, -1));
           expect(jsonStrings.find((value) => value.includes(reference)), location).toBeUndefined();
@@ -603,9 +607,9 @@ describe('machine check reviewer results', () => {
     expect(reviewerView(before).current_results).toEqual([{ check_id: 'custom/check', status: 'NOT_RUN', attempts: [] }]);
     expect(reviewerView(before).upstream_results).toBeUndefined();
     const view = reviewerView(instruction);
-    expect(view.current_results[0]?.status).toBe('NOT_APPLICABLE');
-    expect(view.current_results[0]?.attempts).toEqual([current]);
-    expect(view.current_results[0]?.latest_result).toEqual(current);
+    expect(view.current_results).toEqual([{
+      check_id: 'custom/check', status: 'NOT_APPLICABLE', attempts: [current], latest_result: current,
+    }]);
     expect(view.previous_results).toEqual([previous]);
   });
 });

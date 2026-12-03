@@ -62,6 +62,15 @@ describe('redundant optional call machine check', () => {
     expect(findRedundantOptionalCalls('if (x) f(a, {opt: x}); else f(a);')).toHaveLength(1);
   });
 
+  it.each([
+    'if ((opt)) f(a, {opt}); else f(a);',
+    'if ((((opt)))) f(a, {opt}); else f(a);',
+    'if (((opt !== undefined))) f(a, {opt}); else f(a);',
+    'if (((undefined === opt))) f(a); else f(a, {opt});',
+  ])('detects a condition wrapped in parentheses in %s', (source) => {
+    expect(findRedundantOptionalCalls(source)).toHaveLength(1);
+  });
+
   it('detects a shorthand property tied to the branch condition', () => {
     const findings = findRedundantOptionalCalls(`
       if (format) {
@@ -84,6 +93,7 @@ describe('redundant optional call machine check', () => {
     ['multiple statements', 'if (options.format !== undefined) { prepare(); processFile(input, { format: options.format }); } else { processFile(input); }'],
     ['different await behavior', 'if (options.format !== undefined) { await processFile(input, { format: options.format }); } else { processFile(input); }'],
     ['an unrelated options value', 'if (options.format !== undefined) { processFile(input, { format: options.other }); } else { processFile(input); }'],
+    ['a parenthesized compound condition', 'if ((opt && enabled)) f(a, {opt}); else f(a);'],
     ['a computed options key', 'if (format) { processFile(input, { [getKey()]: format }); } else { processFile(input); }'],
     ['multiple options properties', 'if (options.format !== undefined) { processFile(input, { format: options.format, other: true }); } else { processFile(input); }'],
     ['return statements', 'if (options.format !== undefined) { return processFile(input, { format: options.format }); } else { return processFile(input); }'],
