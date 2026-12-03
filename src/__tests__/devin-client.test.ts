@@ -2086,6 +2086,28 @@ describe('spawnDevinAcp', () => {
     expect(proc.stderrText()).not.toContain('\uFFFD');
   });
 
+  it('Given stdin errors between split multibyte stderr bytes, When the remaining bytes and close follow, Then stderrText keeps the character', async () => {
+    let spawned: MockAcpChild | undefined;
+    mockSpawn.mockImplementation(() => {
+      spawned = createAcpChild();
+      return spawned;
+    });
+    const proc = spawnDevinAcp(['acp'], { cwd: '/repo' });
+    const child = spawned!;
+    const detail = 'fatal: ファイルを書く\n';
+    const bytes = Buffer.from(detail, 'utf8');
+    const splitIndex = bytes.indexOf(Buffer.from('書', 'utf8'));
+
+    child.stderr.emit('data', bytes.subarray(0, splitIndex + 1));
+    child.stdin.emit('error', new Error('write EPIPE'));
+    child.stderr.emit('data', bytes.subarray(splitIndex + 1));
+    child.emit('close', null, 'SIGTERM');
+
+    await expect(proc.exited).rejects.toThrow('devin stdin stream error: write EPIPE');
+    expect(proc.stderrText()).toBe(detail);
+    expect(proc.stderrText()).not.toContain('\uFFFD');
+  });
+
   it('Given stderr exactly at the byte limit with a split multibyte character, When the process exits, Then it does not overflow and the character is intact', async () => {
     let spawned: MockAcpChild | undefined;
     mockSpawn.mockImplementation(() => {

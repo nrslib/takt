@@ -387,7 +387,9 @@ export function spawnDevinAcp(args: string[], options: DevinCallOptions): DevinA
     child.on('close', resolveExit);
 
     guardChildProcessStreams(child, (error, source) => {
-      finishStderr();
+      if (source === 'stderr') {
+        finishStderr();
+      }
       if (source === 'process') {
         reject(createExecError(error.message, {
           code: (error as NodeJS.ErrnoException).code,
