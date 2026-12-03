@@ -162,8 +162,13 @@ export async function runMachineChecks(options: RunMachineChecksOptions): Promis
           execution = unavailableScopeResult('task_diff review scope is unavailable because the execution directory is not a Git repository', options.projectRoot);
           break;
         }
-        const { source: { baseRange } } = scope;
-        if (baseRange.kind === 'unresolved' && (scope.source.kind !== 'pull_request' || scope.source.diffRange === undefined)) {
+        const { source } = scope;
+        if (source.kind === 'pull_request' && source.diffRange === undefined) {
+          execution = unavailableScopeResult(`task_diff review scope is unavailable because the diff range for PR #${source.prNumber} is unavailable in this checkout`, options.projectRoot);
+          break;
+        }
+        const { baseRange } = source;
+        if (source.kind === 'working_tree' && baseRange.kind === 'unresolved') {
           execution = unavailableScopeResult(`task_diff review scope is unavailable because the review base is unresolved: ${baseRange.reason}`, options.projectRoot);
           break;
         }

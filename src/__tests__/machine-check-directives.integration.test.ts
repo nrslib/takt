@@ -278,8 +278,15 @@ describe('machine check reviewer results', () => {
     expect(reviewerView(instruction)).toEqual(expected);
   });
 
-  it.each(['en', 'ja'] as const)('%s: passes structured evidence outside the facet body and marks missing results NOT RUN', (lang) => {
-    writeFacet('policies', 'Rule body\n{{machine_check:custom/check}}\n');
+  it.each([
+    { lang: 'en', placement: 'as rendered' },
+    { lang: 'ja', placement: 'as rendered' },
+    { lang: 'en', placement: 'after the policy' },
+    { lang: 'ja', placement: 'after the policy' },
+  ] as const)('$lang: isolates evidence $placement and marks missing results NOT RUN', ({ lang, placement }) => {
+    const policyStart = 'Rule body';
+    const policyEnd = 'End of fixture policy.';
+    writeFacet('policies', `${policyStart}\n{{machine_check:custom/check}}\n${policyEnd}\n`);
     const facet = resolveRefToContentWithSource(
       'review', undefined, projectDir, 'policies', context(lang, vi.fn()),
     )!;
@@ -289,14 +296,21 @@ describe('machine check reviewer results', () => {
       language: lang,
       machineCheckEntrySequence: 1,
     });
-    const withEvidence = new InstructionBuilder(step, {
+    const rendered = new InstructionBuilder(step, {
       ...instructionContext,
       machineCheckEvidence: [evidence],
     }).build();
+    const results = resultsBlock(JSON.stringify(reviewerView(rendered), null, 2));
+    const withEvidence = placement === 'after the policy'
+      ? `${rendered.replace(results, '').trimEnd()}\n\n${results}`
+      : rendered;
     const withoutEvidence = new InstructionBuilder(step, instructionContext).build();
 
-    const renderedPolicy = withEvidence.split(/^Review the fixture\.$/m)[1];
-    expect(renderedPolicy).toContain('Rule body');
+    const start = withEvidence.indexOf(`\n${policyStart}\n`);
+    const end = withEvidence.indexOf(`\n${policyEnd}\n`, start);
+    expect(start).toBeGreaterThanOrEqual(0);
+    expect(end).toBeGreaterThan(start);
+    const renderedPolicy = withEvidence.slice(start, end);
     expect(renderedPolicy).not.toContain(evidence.resultPath);
     expect(renderedPolicy).not.toMatch(/"(?:resultPath|findings)"\s*:/i);
     for (const finding of evidence.findings) expect(renderedPolicy).not.toContain(finding.message);

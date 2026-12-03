@@ -37,7 +37,9 @@ Normal steps execute in up to 3 phases. Sessions persist across phases.
 | Phase 2 | Report output | Read-only tools | When output_contracts defined |
 | Phase 3 | Status judgment | None (judgment only) | When tag-based rules exist |
 
-Legacy `run_at: before_report` command gates and external `machine_checks` run after Phase 1 and before Phases 2/3. A required machine check FAIL retries the same step up to the binding's `max_attempts`; `on_exhausted: abort` (the default) or ERROR stops without AI judgment, while `on_exhausted: continue` preserves unresolved FAIL and all attempts for Phase 2 and later reviewers. Advisory checks continue without retry and pass distinct evidence for every status. Attempt artifacts and the all-attempt summary live under `.takt/runs/<run>/machine-checks/`; missing reviewer results are NOT RUN, not PASS.
+Legacy `run_at: before_report` command gates and external `machine_checks` run after Phase 1 and before Phases 2/3. A required machine check FAIL retries the same step up to the binding's `max_attempts`. The default `on_exhausted: abort` stops on exhaustion, and required ERROR stops immediately, both without AI judgment. With `on_exhausted: continue`, the unresolved FAIL remains available as evidence after exhaustion. Advisory checks continue without retry and pass distinct evidence for every status.
+
+In Phase 2 and reviewer prompts, `current_results` retains all attempts for the current step entry. For each check referenced by a directive, `upstream_results` retains all attempts from the latest visible earlier entry in the same run. `previous_results` contains at most the 20 most recent remaining earlier attempts for the checks in scope. Attempt artifacts and the summary of all attempts are stored under `.takt/runs/<run>/machine-checks/`. A missing reviewer result is `NOT_RUN`.
 
 ## Rule Evaluation
 

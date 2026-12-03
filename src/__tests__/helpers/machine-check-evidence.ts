@@ -8,9 +8,9 @@ const attemptDirectory = normalize(
 );
 
 export function makeMachineCheckEvidence(
-  overrides: Partial<MachineCheckEvidence> = {},
+  { findings = [{ message: 'not ready', path: 'input.ts', line: 1 }] }: Partial<Pick<MachineCheckEvidence, 'findings'>> = {},
 ): MachineCheckEvidence {
-  const stepName = overrides.stepName ?? 'edit';
+  const stepName = 'edit';
   return {
     uses: 'project/existing-script',
     stepName,
@@ -31,7 +31,7 @@ export function makeMachineCheckEvidence(
     continuedAfterExhaustion: false,
     startedAt: '2026-11-29T00:00:00.000Z',
     completedAt: '2026-11-29T00:00:01.000Z',
-    findings: [{ message: 'not ready', path: 'input.ts', line: 1 }],
+    findings,
     reason: 'check failed',
     exitCode: 7,
     resultPath: join(attemptDirectory, 'result.json'),
@@ -39,6 +39,5 @@ export function makeMachineCheckEvidence(
     stdoutPath: join(attemptDirectory, 'stdout.log'),
     stderrPath: join(attemptDirectory, 'stderr.log'),
     summaryPath: normalize('.takt/runs/run-1/machine-checks/summary.json'),
-    ...overrides,
   };
 }

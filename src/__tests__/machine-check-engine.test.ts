@@ -606,6 +606,36 @@ describe('WorkflowEngine machine checks', () => {
     }
   });
 
+  it('rejects a missing PR diff even when the local branch base is known', async () => {
+    git('checkout', '-q', '-b', 'feature');
+    writeFileSync(join(cwd, 'committed.ts'), 'export const committed = true;\n');
+    git('add', 'committed.ts');
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'task change');
+    expect(reviewScope.resolveReviewScopeBaseRange(cwd)).toMatchObject({ kind: 'branch_base' });
+    const check = makeCheck(writeScript(1), 'required', 1);
+    engine = new WorkflowEngine(makeConfig(check), cwd, 'Edit the source', {
+      projectCwd: cwd,
+      provider: 'mock',
+      reportDirName: 'machine-checks',
+      prContext: {
+        source: 'pr_review', prNumber: 42, baseBranch: 'main', headBranch: 'feature',
+        baseBranchSource: 'pull_request', baseDiffRef: 'refs/takt/pr-base/another-checkout',
+      },
+    });
+    mockRuleEvaluation.mockReturnValueOnce({ index: 0, method: 'auto_select' });
+
+    const state = await engine.run();
+
+    expect(state.status, lastAbortReason).toBe('aborted');
+    const attempts = readSummary().attempts;
+    expect(attempts).toEqual([expect.objectContaining({ status: 'ERROR', attempt: 1 })]);
+    expect(readResult(attempts[0]!.result)).toMatchObject({
+      error: { message: expect.stringMatching(/diff range for PR #42/) },
+    });
+    expect(existsSync(join(cwd, '.takt', 'check-count'))).toBe(false);
+    expect(runReportPhase).not.toHaveBeenCalled();
+  });
+
   it('retries the same editing step and reports evidence after an intermediate success', async () => {
     createEngine(makeCheck(writeScript(2), 'required', 3));
     mockRuleEvaluation.mockReturnValueOnce({ index: 0, method: 'auto_select' });
@@ -1553,6 +1583,32 @@ mkdirSync(summaryPath);
     expect(vi.mocked(runReportPhase).mock.calls.map(([step]) => step.name)).toEqual(['edit', 'inner']);
   });
 
+  it('keeps a Phase 1 provider error when the required check would return ERROR', async () => {
+    createEngine(makeRequiredAbortCheck('error'));
+    const providerResponse = makeResponse({
+      persona: 'edit', status: 'error', content: 'Provider response content', error: 'Provider failed',
+    });
+    vi.mocked(runAgent).mockImplementation(async (_persona, _task, options) => {
+      options?.onPromptResolved?.({ systemPrompt: '', userInstruction: 'Edit the source' });
+      return providerResponse;
+    });
+    const abort = vi.fn();
+    engine!.on('workflow:abort', abort);
+
+    const state = await engine!.run();
+
+    expect(state.status, lastAbortReason).toBe('aborted');
+    expect(state.stepOutputs.get('edit'), lastAbortReason).toMatchObject({
+      status: 'error', content: providerResponse.content, error: providerResponse.error,
+    });
+    expect(abort).toHaveBeenCalledOnce();
+    expect(abort.mock.calls[0]?.[1]).toContain(providerResponse.error);
+    expect(abort.mock.calls[0]?.[2]).toBe('step_error');
+    expect(runAgent).toHaveBeenCalledTimes(2);
+    expect(existsSync(join(cwd, '.takt', 'runs', 'machine-checks', 'machine-checks', 'summary.json'))).toBe(false);
+    expect(runReportPhase).not.toHaveBeenCalled();
+  });
+
   it.each(['missing', 'regular file'])('aborts a required check without retrying when cwd is a %s path', async (kind) => {
     const command = writeScript(1);
     const invalidCwd = 'invalid-working-directory';
@@ -1562,10 +1618,15 @@ mkdirSync(summaryPath);
       ...check,
       definition: { ...check.definition, executor: { type: 'command', command, cwd: invalidCwd } },
     });
+    const abort = vi.fn();
+    engine!.on('workflow:abort', abort);
 
     const state = await engine!.run();
 
     expect(state.status, lastAbortReason).toBe('aborted');
+    expect(abort).toHaveBeenCalledOnce();
+    expect(abort.mock.calls[0]?.[2]).toBe('machine_check');
+    expect(abort.mock.calls[0]?.[3]).toMatchObject({ machineCheckEvidence: { status: 'ERROR' } });
     expect(vi.mocked(runAgent)).toHaveBeenCalledOnce();
     expect(runReportPhase).not.toHaveBeenCalled();
     expect(existsSync(join(cwd, '.takt', 'check-count'))).toBe(false);

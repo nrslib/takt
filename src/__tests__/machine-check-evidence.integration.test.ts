@@ -212,6 +212,14 @@ describe('machine check evidence persistence', () => {
     expect(fixture).toMatchObject(references);
   });
 
+  it('preserves the reserved attempt when replacing fixture findings', () => {
+    const original = makeMachineCheckEvidence();
+    const findings = [{ message: 'replacement finding', path: 'input.ts' }];
+    const overrides = { findings, artifactSequence: 3 };
+
+    expect(makeMachineCheckEvidence(overrides)).toEqual({ ...original, findings });
+  });
+
   it('preserves original paths in input.json and keeps the file private', () => {
     const projectRoot = project();
     const runRoot = join(projectRoot, '.takt', 'runs', 'run');

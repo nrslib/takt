@@ -155,7 +155,7 @@ import {
   type Phase1ExecutionLogReference,
 } from '../phase1-execution-log.js';
 import { runQualityGates } from '../quality-gates/qualityGateRunner.js';
-import type { CommandQualityGateEvidence, RunQualityGatesOptions } from '../quality-gates/types.js';
+import type { CommandQualityGateEvidence, QualityGateRunResult, RunQualityGatesOptions } from '../quality-gates/types.js';
 
 const log = createLogger('step-executor');
 
@@ -2547,23 +2547,26 @@ export class StepExecutor {
     }
 
     let terminalOperation: StepRunResult['terminalOperation'];
-    const runBeforeReportGates = () => runQualityGates({
-      qualityGates: response.status === 'done' ? step.qualityGates : undefined,
-      runAt: 'before_report',
-      projectRoot: this.deps.getCwd(),
-      step,
-      childProcessEnv: baseAgentOptions.childProcessEnv,
-      signal: this.resolveAbortSignal(),
-      runWithoutInactivityTimeout: this.deps.runWithoutInactivityTimeout,
-      observabilityEnabled: this.deps.observabilityEnabled?.() === true,
-      runId: this.deps.getObservabilityRunId?.(),
-      workflowName: this.deps.getWorkflowName(),
-      getReviewScope: this.deps.getReviewScope,
-      machineCheckAttempts: this.deps.machineCheckAttempts,
-      machineCheckEntry,
-      machineCheckRunRoot: this.deps.getRunPaths().runRootAbs,
-      machineCheckEvidenceHistory: this.deps.machineCheckEvidence,
-    });
+    const runBeforeReportGates = async (): Promise<QualityGateRunResult> => {
+      if (response.status !== 'done') return { ok: true };
+      return runQualityGates({
+        qualityGates: step.qualityGates,
+        runAt: 'before_report',
+        projectRoot: this.deps.getCwd(),
+        step,
+        childProcessEnv: baseAgentOptions.childProcessEnv,
+        signal: this.resolveAbortSignal(),
+        runWithoutInactivityTimeout: this.deps.runWithoutInactivityTimeout,
+        observabilityEnabled: this.deps.observabilityEnabled?.() === true,
+        runId: this.deps.getObservabilityRunId?.(),
+        workflowName: this.deps.getWorkflowName(),
+        getReviewScope: this.deps.getReviewScope,
+        machineCheckAttempts: this.deps.machineCheckAttempts,
+        machineCheckEntry,
+        machineCheckRunRoot: this.deps.getRunPaths().runRootAbs,
+        machineCheckEvidenceHistory: this.deps.machineCheckEvidence,
+      });
+    };
     let beforeReportGates = await runBeforeReportGates();
     while (beforeReportGates.ok
       && (beforeReportGates.evidence !== undefined || beforeReportGates.machineCheckEvidence !== undefined)) {
