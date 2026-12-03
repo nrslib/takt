@@ -179,6 +179,44 @@ describe('withFileLock', () => {
     expect(vi.mocked(fs.unlinkSync).mock.calls.filter(([path]) => path === lockPath)).toHaveLength(2);
   });
 
+  it('recovers a dead owner when its lock uses the last inode', () => {
+    content = otherContent;
+    vi.mocked(isProcessAlive).mockReturnValue(false);
+    const open = vi.mocked(fs.openSync).getMockImplementation()!;
+    vi.mocked(fs.openSync).mockImplementation((path, flags, mode) => {
+      if (flags === 'wx' && content !== undefined) {
+        throw Object.assign(new Error('no free inode'), { code: 'ENOSPC' });
+      }
+      return open(path, flags, mode);
+    });
+
+    expect(withFileLock(lockPath, () => content)).toBe(selfContent);
+    expect(content).toBeUndefined();
+  });
+
+  it.each(['live owner', 'failed inspection', 'still full'] as const)(
+    'preserves acquisition ENOSPC with %s', (condition) => {
+      const failure = Object.assign(new Error('no free inode'), { code: 'ENOSPC' });
+      content = otherContent;
+      stat = { ...stat, mtimeMs: 0 } as fs.Stats;
+      vi.mocked(isProcessAlive).mockReturnValue(condition === 'live owner');
+      const open = vi.mocked(fs.openSync).getMockImplementation()!;
+      vi.mocked(fs.openSync).mockImplementation((path, flags, mode) => {
+        if (flags === 'wx') throw failure;
+        if (condition === 'failed inspection') throw new Error('inspection failed');
+        return open(path, flags, mode);
+      });
+      const onAcquisitionError = vi.fn((error: unknown): never => { throw error; });
+      const action = vi.fn();
+
+      expect(() => withFileLock(lockPath, action, { onAcquisitionError })).toThrow(failure);
+
+      expect(onAcquisitionError).toHaveBeenCalledExactlyOnceWith(failure);
+      expect(action).not.toHaveBeenCalled();
+      expect(content).toBe(condition === 'still full' ? undefined : otherContent);
+    },
+  );
+
   it('times out after five seconds without deleting even an old live owner', () => {
     content = otherContent;
     stat = { ...stat, mtimeMs: 0 } as fs.Stats;
@@ -222,15 +260,20 @@ describe('withFileLock', () => {
     },
   );
 
-  it('does not remove a new holder after checking a stale snapshot', () => {
+  it.each(['contended', 'full'] as const)('does not remove a new holder after checking a stale snapshot when %s', (condition) => {
     content = otherContent;
+    const failure = Object.assign(new Error('no free inode'), { code: 'ENOSPC' });
+    if (condition === 'full') {
+      vi.mocked(fs.openSync).mockImplementationOnce(() => { throw failure; });
+    }
     vi.mocked(isProcessAlive).mockImplementationOnce(() => {
       stat = { ...stat, ino: stat.ino + 1 } as fs.Stats;
       content = JSON.stringify({ pid: 4102, processIdentity: identity });
       return false;
     });
     const action = vi.fn();
-    expect(() => withFileLock(lockPath, action, { timeoutMs: 25 })).toThrow(/timed out/);
+    expect(() => withFileLock(lockPath, action, { timeoutMs: 25 }))
+      .toThrow(condition === 'full' ? failure : /timed out/);
     expect(JSON.parse(content!).pid).toBe(4102);
     expect(fs.unlinkSync).not.toHaveBeenCalledWith(lockPath);
     expect(action).not.toHaveBeenCalled();

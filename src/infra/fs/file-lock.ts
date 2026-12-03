@@ -81,36 +81,54 @@ function readSnapshot(lockPath: string): LockSnapshot | undefined {
   }
 }
 
-function unlinkSnapshot(lockPath: string, expected: LockSnapshot): void {
+function unlinkSnapshot(lockPath: string, expected: LockSnapshot): boolean {
   const current = readSnapshot(lockPath);
   if (current === undefined || current.stat.dev !== expected.stat.dev
-    || current.stat.ino !== expected.stat.ino || current.content !== expected.content) return;
+    || current.stat.ino !== expected.stat.ino || current.content !== expected.content) return false;
   try {
     unlinkSync(lockPath);
+    return true;
   } catch (error) {
     if (!hasCode(error, 'ENOENT')) throw error;
+    return false;
   }
 }
 
-function recoverStaleLock(lockPath: string): void {
+function recoverStaleLock(lockPath: string): boolean {
   const snapshot = readSnapshot(lockPath);
-  if (snapshot === undefined) return;
+  if (snapshot === undefined) return false;
   const owner = parseOwner(snapshot.content);
   if (owner !== undefined) {
-    if (isRecordedProcessAlive(owner.pid, owner.processIdentity)) return;
+    if (isRecordedProcessAlive(owner.pid, owner.processIdentity)) return false;
   } else if (Date.now() - snapshot.stat.mtimeMs <= STALE_MS) {
-    return;
+    return false;
   }
   // 死んだ持ち主の回収と新しい取得が、再確認と削除の間で重なる窓は残る。
   // ローカルのツールとしてこの窓を受け入れ、保護を保証するテストは削除した。
-  unlinkSnapshot(lockPath, snapshot);
+  return unlinkSnapshot(lockPath, snapshot);
 }
 
 function acquireLock(lockPath: string, content: string, timeoutMs: number): LockSnapshot {
   const deadline = Date.now() + timeoutMs;
+  let attemptedFullDiskRecovery = false;
   while (true) {
     const temporaryPath = `${lockPath}.${process.pid}.${randomUUID()}.tmp`;
-    const descriptor = openSync(temporaryPath, 'wx', 0o600);
+    let descriptor: number;
+    try {
+      descriptor = openSync(temporaryPath, 'wx', 0o600);
+    } catch (error) {
+      if (!hasCode(error, 'ENOSPC') || attemptedFullDiskRecovery) throw error;
+      attemptedFullDiskRecovery = true;
+      let recovered: boolean;
+      try {
+        // The dead owner's lock may be using the last inode.
+        recovered = recoverStaleLock(lockPath);
+      } catch {
+        throw error;
+      }
+      if (!recovered || Date.now() >= deadline) throw error;
+      continue;
+    }
     let snapshot: LockSnapshot;
     try {
       writeFileSync(descriptor, content, 'utf8');
