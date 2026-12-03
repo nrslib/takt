@@ -9,7 +9,7 @@ it.each(['ja', 'en'] as const)('shows the status line and assignment without sen
   const context = mount(lang);
   await waitFor(() => {
     expect(context.app.lastFrame()).toContain('manager-repository');
-    expect(context.app.lastFrame()!.split('\n').at(-1)).not.toMatch(/実験的|experimental/iu);
+    expect(context.app.lastFrame()!.split('\n').at(-1)).toContain(getLabel('manager.counts', lang, { goals: '0', awaiting: '0', questions: '0' }));
   });
   expect(context.client.submit).not.toHaveBeenCalled();
 });

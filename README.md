@@ -289,8 +289,8 @@ See the [Builtin Catalog](./docs/builtin-catalog.md) for all workflows and perso
 | `takt run` | Execute all pending tasks |
 | `takt watch` | Monitor the task queue and auto-execute pending tasks (resident process) |
 | `takt ui` | Open the experimental Viewer-first Web UI on `http://127.0.0.1:20525` |
-| `takt manager` | Open the experimental goal conversation TUI to discuss, queue, and run tasks with AI. See [Goal Management](./docs/goal-management.md) |
-| `takt director` | Open the experimental conversation TUI for oversight across managers; see [Director](#director-experimental) |
+| `takt manager` | Open the goal conversation TUI to discuss, queue, and run tasks with AI. See [Goal Management](./docs/goal-management.md) |
+| `takt director` | Open the conversation TUI for oversight across managers; see [Director](#director) |
 | `takt list` | Manage task branches (merge, retry, requeue, stop, force-fail, instruct, delete) |
 | `takt #N` | Use a GitHub Issue as the initial input for a task |
 | `takt merge` | Review, fix, and merge pull requests with a workflow |
@@ -325,7 +325,7 @@ Manager accepts pasted images and keeps referenced images with the conversation.
 
 Set `manager.runtime_assignments` in `config.yaml` to list the runtime assignments manager may choose for each task. The names refer to `provider.assignments` in `runtime.yaml`; a task keeps its selected assignment when retried or requeued. `manager.refresh_interval_ms` or `TAKT_MANAGER_REFRESH_INTERVAL_MS` controls the TUI refresh interval. See [Goal Management](./docs/goal-management.md) and the [configuration guide](./docs/configuration.md).
 
-Manager is experimental: behavior, settings, and saved data formats may change without notice. It automatically queues and runs tasks, incurring provider API costs.
+Manager automatically queues and runs tasks, incurring provider API costs.
 
 **Slack conversations:** You can also talk to the same manager conversation from a configured Slack channel. Replies stay in the thread where you sent the message; TUI replies are not forwarded to Slack. See [Slack conversations with manager](./docs/configuration.md#slack-conversations-with-manager) for the Socket Mode App manifest, token environment variables, repository settings, and how to answer inquiries. Completion notices continue to use the separate `TAKT_NOTIFY_WEBHOOK` Incoming Webhook.
 
@@ -373,7 +373,7 @@ Exec starts from the previous exec configuration, or the default configuration o
 
 See [Instant Exec Mode](./docs/cli-reference.md#instant-exec-mode) in the CLI Reference for preset resolution order, `/setup` persistence, image handling limits, and `session_key` behavior.
 
-## Director (experimental)
+## Director
 
 Open the director conversation TUI in an interactive terminal:
 
@@ -382,7 +382,7 @@ takt director
 takt director --help
 ```
 
-The daemon owns the conversation. Close and reopen the TUI to continue it; starting from another assigned repository connects to the same conversation. Previous messages and replies are not redisplayed. Director is experimental: behavior and saved data formats may change without notice. Human and event turns call the provider and incur costs; a clock alone does not trigger a model call.
+The daemon owns the conversation. Close and reopen the TUI to continue it; starting from another assigned repository connects to the same conversation. Previous messages and replies are not redisplayed. Human and event turns call the provider and incur costs; a clock alone does not trigger a model call.
 
 Manager advances goals within its repository or workspace, submits tasks, integrates results, and requests completion. Director selects a manager for your request, prepares a manager at an absolute Git repository path you supply when needed, and presents a goal proposal for one human confirmation. It answers ordinary questions for delegated goals and sends questions requiring human judgment directly to you. Director only relays an explicit human request to merge to the responsible manager and never performs the merge itself.
 

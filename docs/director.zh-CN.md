@@ -1,4 +1,4 @@
-# director 使用指南（实验性）
+# director 使用指南
 
 [English](./director.md) | [日本語](./director.ja.md) | [简体中文](./director.zh-CN.md)
 
@@ -14,7 +14,7 @@ takt director
 
 需要时会启动 daemon，由 daemon 持有对话。关闭并重新打开 TUI 后会继续同一个对话，从另一个负责的仓库启动也一样。之前的发言和回复不会重新显示。
 
-director 是实验性功能，行为、配置和保存的数据格式可能随时更改，恕不另行通知。人工对话和事件处理都会产生 provider 费用。
+人工对话和事件处理都会产生 provider 费用。
 
 ## 选择负责的 manager
 

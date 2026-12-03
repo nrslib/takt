@@ -52,7 +52,7 @@ Configure your service manager with the daemon user, a stable HOME and configura
 takt daemon --resident
 ```
 
-If a daemon is already running, stop it with `takt daemon stop` before starting it. Restart the same way after configuration changes. `--resident` suppresses automatic exit; it does not register an OS startup service. See the [CLI reference](./cli-reference.md#manager-experimental) for stopping, version mismatches, and ordinary startup's exit conditions.
+If a daemon is already running, stop it with `takt daemon stop` before starting it. Restart the same way after configuration changes. `--resident` suppresses automatic exit; it does not register an OS startup service. See the [CLI reference](./cli-reference.md#manager) for stopping, version mismatches, and ordinary startup's exit conditions.
 
 ## Registering and starting workers unattended
 

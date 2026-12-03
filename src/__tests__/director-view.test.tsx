@@ -337,10 +337,13 @@ it.each(['ja', 'en'] as const)('shows a compact idle screen at 80 columns and de
   client.change({ state: { ...client.getSnapshot().state!, queuedMessageCount: 0 } });
   const exit = vi.fn();
   const app = render(createElement(DirectorView, { client, startedAt, lang, onExit: exit }));
-  await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('director.placeholder', lang)));
+  await vi.waitFor(() => {
+    const frame = stripAnsi(app.lastFrame()!);
+    expect(frame).toContain(getLabel('director.placeholder', lang));
+    expect(frame.trimStart()).toMatch(/^╭/u);
+  });
   Object.defineProperty(app.stdout, 'columns', { configurable: true, get: () => 80 });
   app.stdout.emit('resize');
-  expect(app.frames.join('\n').replace(/\s+/gu, ' ')).toContain(getLabel('director.experimentalNotice', lang));
   expect(app.frames.join('\n')).not.toMatch(/provider\s*API/iu);
   await vi.waitFor(() => expect(app.lastFrame()!.split('\n').at(-1)).toBe(getLabel('director.compactInputHint', lang)));
   Object.defineProperty(app.stdout, 'columns', { configurable: true, value: 100 });
