@@ -163,6 +163,7 @@ export class ReportInstructionBuilder {
         step: this.step,
         entrySequence: this.context.machineCheckEntrySequence,
         evidence: this.context.machineCheckEvidence,
+        reviewScope: this.context.reviewScope,
         displayCheckId: this.context.machineCheckDisplayId,
         directiveCheckIds: this.context.reportInputs?.directiveCheckIds
           ?? this.step.policyContents?.flatMap((content) => content.machineCheckIds ?? []) ?? [],

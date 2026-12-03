@@ -285,9 +285,7 @@ describe('machine check reviewer results', () => {
     { lang: 'en', placement: 'after the policy' },
     { lang: 'ja', placement: 'after the policy' },
   ] as const)('$lang: isolates evidence $placement and marks missing results NOT RUN', ({ lang, placement }) => {
-    const policyStart = 'Rule body';
-    const policyEnd = 'End of fixture policy.';
-    writeFacet('policies', `${policyStart}\n{{machine_check:custom/check}}\n${policyEnd}\n`);
+    writeFacet('policies', 'Rule body\n{{machine_check:custom/check}}\nEnd of fixture policy.\n');
     const facet = resolveRefToContentWithSource(
       'review', undefined, projectDir, 'policies', context(lang, vi.fn()),
     )!;
@@ -308,19 +306,15 @@ describe('machine check reviewer results', () => {
       : rendered;
     const withoutEvidence = new InstructionBuilder(step, instructionContext).build();
 
-    const start = withEvidence.indexOf(`\n${policyStart}\n`);
-    const end = withEvidence.indexOf(`\n${policyEnd}\n`, start);
-    expect(start).toBeGreaterThanOrEqual(0);
-    expect(end).toBeGreaterThan(start);
-    const renderedPolicy = withEvidence.slice(start, end);
+    const promptOutsideResults = withEvidence.replace(results.text, '');
     const { inputPath, resultPath, stdoutPath, stderrPath, summaryPath } = evidence;
     for (const [name, path] of Object.entries({ inputPath, resultPath, stdoutPath, stderrPath, summaryPath })) {
       if (path === undefined) throw new Error(`Expected a saved machine check ${name}`);
-      expect(renderedPolicy, name).not.toContain(path);
-      expect(renderedPolicy, name).not.toContain(JSON.stringify(path).slice(1, -1));
+      expect(promptOutsideResults, name).not.toContain(path);
+      expect(promptOutsideResults, name).not.toContain(JSON.stringify(path).slice(1, -1));
     }
-    expect(renderedPolicy).not.toMatch(/"(?:resultPath|findings)"\s*:/i);
-    for (const finding of evidence.findings) expect(renderedPolicy).not.toContain(finding.message);
+    expect(promptOutsideResults).not.toMatch(/"(?:resultPath|findings)"\s*:/i);
+    for (const finding of evidence.findings) expect(promptOutsideResults).not.toContain(finding.message);
     const view = reviewerView(withEvidence);
     expect(view.current_results).toMatchObject([
       {

@@ -140,7 +140,7 @@ function sanitizeEvidence(
   verificationRoot?: string,
 ): MachineCheckEvidence {
   const { uses, displayUses: savedDisplayUses, artifactCheckId, inputPath, resultPath, stdoutPath, stderrPath,
-    summaryPath, ...details } = evidence;
+    summaryPath, sourceFingerprint, ...details } = evidence;
   const displayUses = savedDisplayUses ?? machineCheckDisplayId(uses);
   const alias = isMachineCheckOpaqueId(displayUses) ? displayUses : undefined;
   const secrets = evidenceSecrets(uses, displayUses);
@@ -159,6 +159,9 @@ function sanitizeEvidence(
   return {
     ...identity,
     ...(sanitizeValue(details, secrets) as typeof details),
+    ...(visibility === 'internal' && evidence.status === 'PASS' && sourceFingerprint !== undefined
+      ? { sourceFingerprint }
+      : {}),
     ...Object.fromEntries(Object.entries(references).filter(([key, path]) => path !== undefined || Object.hasOwn(evidence, key))),
   };
 }
@@ -537,6 +540,7 @@ const MachineCheckSummaryAttemptSchema = z.object({
   continued_after_exhaustion: z.boolean(),
   started_at: z.string(),
   completed_at: z.string(),
+  source_fingerprint: z.string().regex(/^[0-9a-f]{64}$/).optional(),
   findings: z.array(z.object({
     message: z.string(),
     path: z.string().optional(),
@@ -581,6 +585,7 @@ function toSummaryAttempt(evidence: MachineCheckEvidence): MachineCheckSummaryAt
     continued_after_exhaustion: attempt.continuedAfterExhaustion,
     started_at: attempt.startedAt,
     completed_at: attempt.completedAt,
+    ...(attempt.sourceFingerprint === undefined ? {} : { source_fingerprint: attempt.sourceFingerprint }),
     findings: attempt.findings.map((finding) => ({ ...finding })),
     ...(attempt.exitCode === undefined ? {} : { exit_code: attempt.exitCode }),
     ...(attempt.reason === undefined ? {} : { error: attempt.reason }),
@@ -642,6 +647,7 @@ function parseMachineCheckEvidenceHistory(snapshot: PrivateFileReadSnapshot, inp
     continuedAfterExhaustion: attempt.continued_after_exhaustion,
     startedAt: attempt.started_at,
     completedAt: attempt.completed_at,
+    ...(attempt.source_fingerprint === undefined ? {} : { sourceFingerprint: attempt.source_fingerprint }),
     findings: attempt.findings.map((finding) => ({ ...finding })),
     ...(attempt.exit_code === undefined ? {} : { exitCode: attempt.exit_code }),
     ...(attempt.error === undefined ? {} : { reason: attempt.error }),

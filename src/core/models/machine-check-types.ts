@@ -89,6 +89,8 @@ export interface MachineCheckEvidence {
   readonly startedAt: string;
   readonly completedAt: string;
   readonly findings: readonly MachineCheckFinding[];
+  /** Internal fingerprint of the sources read for a required builtin PASS. */
+  readonly sourceFingerprint?: string;
   readonly reason?: string;
   readonly exitCode?: number | null;
   readonly resultPath?: string;

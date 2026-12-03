@@ -2607,13 +2607,16 @@ export class StepExecutor {
         ...beforeReportGates.response,
         ...(response.providerUsage === undefined ? {} : { providerUsage: response.providerUsage }),
       };
+      if (failureResponse.status === 'error') {
+        state.stepOutputs.set(step.name, failureResponse);
+        state.lastOutput = failureResponse;
+        return { response: failureResponse, instruction: phase1Instruction, providerInfo };
+      }
       return {
         response: failureResponse,
         instruction: phase1Instruction,
         providerInfo,
-        ...(failureResponse.status === 'error'
-          ? {}
-          : { qualityGateFailure: { response: failureResponse, stepIteration } }),
+        qualityGateFailure: { response: failureResponse, stepIteration },
       };
     }
     const writtenReportNames: string[] = [];

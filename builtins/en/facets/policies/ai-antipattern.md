@@ -100,7 +100,7 @@ Verification approach:
 
 {{machine_check:ai-antipattern/redundant-optional-call}}
 
-The machine check covers only single-call branches that invoke the same function with identical common arguments and one trailing options object tied to the condition. It reports a syntactic policy match, not proof of a semantic bug. AI review remains responsible for unsupported syntax, multiple statements, overloads, `arguments.length`, and other semantic concerns outside this check.
+The machine check covers only single-call branches that invoke the same function with identical common arguments and one trailing options object tied to the condition. It reports a syntactic policy match, not proof of a semantic bug. Apply the coordination procedure to the JavaScript and TypeScript files checked in the task diff. Review newly added or edited source when the result lacks current-source verification. AI review remains responsible for unsupported syntax, multiple statements, overloads, `arguments.length`, and other semantic concerns outside this check.
 
 ## Callback + External Variable Capture Abuse
 

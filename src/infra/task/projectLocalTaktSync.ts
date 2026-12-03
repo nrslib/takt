@@ -225,6 +225,13 @@ function protectSyncedTaktResources(worktreePath: string): void {
   if (/(?:^|\0)120000 [0-9a-f]+ 0\t\.takt\0/.test(indexedTakt)) {
     // Adding any file under the overlay would replace the indexed .takt link.
     replaceSyncedResourceIgnorePatterns(path.join(worktreePath, '.takt', '.gitignore'), ['/*']);
+    const modifiedLink = execFileSync('git', [
+      'diff', '--cached', '--diff-filter=M', '--name-only', '--no-renames', '--', '.takt',
+    ], gitOptions);
+    // Reset a replacement of the HEAD link while preserving an indexed link with no HEAD counterpart.
+    if (modifiedLink.length > 0) {
+      execFileSync('git', ['reset', '--quiet', 'HEAD', '--', '.takt'], gitOptions);
+    }
     execFileSync('git', ['update-index', '--skip-worktree', '--', '.takt'], gitOptions);
     return;
   }

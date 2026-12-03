@@ -1,8 +1,10 @@
 import type { MachineCheckEvidence, WorkflowStep } from '../../models/types.js';
 import { isNormalOrTeamLeaderWorkflowStep } from '../../models/workflow-types.js';
 import { sanitizeSensitiveText } from '../../../shared/utils/sensitiveText.js';
+import type { TaskReviewScope } from '../review-scope.js';
 import { sanitizeMachineCheckEvidence } from './evidence.js';
 import { indexMachineCheckIdsByFullFingerprint, isMachineCheckOpaqueId, machineCheckDisplayId, machineCheckEvidenceId, machineCheckOpaqueId } from './attempts.js';
+import { fingerprintRedundantOptionalCallSources } from './redundant-optional-call-sources.js';
 
 const MAX_PREVIOUS_RESULTS = 20;
 export const MACHINE_CHECK_RESULTS_TAG = 'takt-machine-check-results';
@@ -36,14 +38,34 @@ function publicAttempt(checkId: string, attempt: MachineCheckEvidence): MachineC
   return { ...visibleAttempt, uses: checkId };
 }
 
-function summarizeCheck(checkId: string, attempts: readonly MachineCheckEvidence[]) {
+function checkedSourceFingerprint(attempt: MachineCheckEvidence | undefined): string | undefined {
+  return attempt?.status === 'PASS' && attempt.enforcement === 'required' ? attempt.sourceFingerprint : undefined;
+}
+
+function reviewSourceFingerprint(scope: TaskReviewScope | undefined): string | undefined {
+  if (scope?.kind !== 'collected') return undefined;
+  const { source } = scope;
+  if (source.kind === 'pull_request' ? source.diffRange === undefined : source.baseRange.kind === 'unresolved') {
+    return undefined;
+  }
+  try {
+    return fingerprintRedundantOptionalCallSources(scope.repositoryRoot, scope.paths);
+  } catch {
+    // Files that cannot be read contribute no proof of current coverage.
+    return undefined;
+  }
+}
+
+function summarizeCheck(checkId: string, attempts: readonly MachineCheckEvidence[], currentFingerprint: string | undefined) {
   const visibleAttempts = attempts.map((attempt) => publicAttempt(checkId, attempt));
   const latest = visibleAttempts.at(-1);
+  const sourceMatches = currentFingerprint !== undefined && currentFingerprint === checkedSourceFingerprint(attempts.at(-1));
   return {
     check_id: checkId,
     status: latest?.status ?? 'NOT_RUN',
     attempts: visibleAttempts,
     ...(latest === undefined ? {} : { latest_result: latest }),
+    ...(sourceMatches ? { verified_current_source: true } : {}),
   };
 }
 
@@ -53,6 +75,7 @@ export function renderMachineCheckReviewResults(input: {
   readonly evidence: readonly MachineCheckEvidence[] | undefined;
   readonly directiveCheckIds: readonly string[];
   readonly displayCheckId?: (uses: string) => string;
+  readonly reviewScope?: TaskReviewScope;
 }): string {
   if (!isNormalOrTeamLeaderWorkflowStep(input.step)) return '';
   const promptContext = input.step.internalPromptContext;
@@ -98,12 +121,18 @@ export function renderMachineCheckReviewResults(input: {
     }
   }
 
-  const displayCheckId = input.displayCheckId ?? machineCheckDisplayResolver(input.evidence);
-  const upstreamResults = [...upstreamEntries].map(([checkId, sourceEntry]) => summarizeCheck(
-    displayCheckId(checkId),
+  const upstreamAttempts = [...upstreamEntries].map(([checkId, sourceEntry]) => [
+    checkId,
     previousAttempts
       .filter(({ checkId: previousCheckId, attempt }) => previousCheckId === checkId && attempt.entrySequence === sourceEntry)
       .map(({ attempt }) => attempt),
+  ] as const);
+  const hasCheckedSource = [...currentAttempts.values(), ...upstreamAttempts.map(([, attempts]) => attempts)]
+    .some((attempts) => checkedSourceFingerprint(attempts.at(-1)) !== undefined);
+  const currentFingerprint = hasCheckedSource ? reviewSourceFingerprint(input.reviewScope) : undefined;
+  const displayCheckId = input.displayCheckId ?? machineCheckDisplayResolver(input.evidence);
+  const upstreamResults = upstreamAttempts.map(([checkId, attempts]) => summarizeCheck(
+    displayCheckId(checkId), attempts, currentFingerprint,
   ));
   const json = JSON.stringify({
     current_step: currentStep,
@@ -111,6 +140,7 @@ export function renderMachineCheckReviewResults(input: {
     current_results: [...checkIds].map((checkId) => summarizeCheck(
       displayCheckId(checkId),
       currentAttempts.get(checkId) ?? [],
+      currentFingerprint,
     )),
     ...(upstreamResults.length === 0 ? {} : { upstream_results: upstreamResults }),
     previous_results: previousAttempts

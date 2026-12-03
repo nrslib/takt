@@ -1348,13 +1348,17 @@ export class TeamLeaderRunner {
 
     let terminalOperation: StepRunResult['terminalOperation'];
     if (beforeReportGateResult?.ok === false) {
+      const failureResponse: AgentResponse = beforeReportGateResult.response;
+      if (failureResponse.status === 'error') {
+        state.stepOutputs.set(step.name, failureResponse);
+        state.lastOutput = failureResponse;
+        return { response: failureResponse, instruction, providerInfo: leaderProviderInfo };
+      }
       return {
-        response: beforeReportGateResult.response,
+        response: failureResponse,
         instruction,
         providerInfo: leaderProviderInfo,
-        ...(beforeReportGateResult.response.status === 'error'
-          ? {}
-          : { qualityGateFailure: { response: beforeReportGateResult.response, stepIteration } }),
+        qualityGateFailure: { response: failureResponse, stepIteration },
       };
     }
     const writtenReportNames: string[] = [];

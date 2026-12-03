@@ -1,19 +1,6 @@
-import { readFileSync, realpathSync, statSync } from 'node:fs';
-import { extname, resolve } from 'node:path';
 import ts from 'typescript';
 import type { MachineCheckFinding } from '../../models/machine-check-types.js';
-import { isRealPathInside } from '../../../shared/utils/index.js';
-
-const SUPPORTED_SCRIPT_KINDS: Readonly<Record<string, ts.ScriptKind>> = {
-  '.js': ts.ScriptKind.JS,
-  '.jsx': ts.ScriptKind.JSX,
-  '.mjs': ts.ScriptKind.JS,
-  '.cjs': ts.ScriptKind.JS,
-  '.ts': ts.ScriptKind.TS,
-  '.tsx': ts.ScriptKind.TSX,
-  '.mts': ts.ScriptKind.TS,
-  '.cts': ts.ScriptKind.TS,
-};
+import { fingerprintRedundantOptionalCallSources } from './redundant-optional-call-sources.js';
 
 interface BranchCall {
   readonly call: ts.CallExpression;
@@ -124,7 +111,7 @@ function inspectSource(sourceFile: ts.SourceFile): MachineCheckFinding[] {
   const parseDiagnostics = (sourceFile as ts.SourceFile & {
     readonly parseDiagnostics?: readonly ts.Diagnostic[];
   }).parseDiagnostics;
-  if (parseDiagnostics !== undefined && parseDiagnostics.length > 0) {
+  if (parseDiagnostics === undefined || parseDiagnostics.length > 0) {
     throw new Error(`Could not parse ${sourceFile.fileName}`);
   }
   const printer = ts.createPrinter();
@@ -154,27 +141,11 @@ export function findRedundantOptionalCalls(
 export function runRedundantOptionalCallCheck(input: {
   readonly repositoryRoot: string;
   readonly changedFiles: readonly string[];
-}): MachineCheckFinding[] {
+}): { readonly findings: MachineCheckFinding[]; readonly sourceFingerprint: string | undefined } {
   const findings: MachineCheckFinding[] = [];
-  for (const changedFile of input.changedFiles) {
-    const scriptKind = SUPPORTED_SCRIPT_KINDS[extname(changedFile)];
-    if (scriptKind === undefined) continue;
-    const absolutePath = resolve(input.repositoryRoot, changedFile);
-    let canonicalPath: string;
-    try {
-      canonicalPath = realpathSync(absolutePath);
-      const stat = isRealPathInside(input.repositoryRoot, canonicalPath) ? statSync(canonicalPath) : undefined;
-      if (stat?.isDirectory()) continue;
-      if (!stat?.isFile()) {
-        throw new Error(`Machine check source must be a file inside the repository: ${changedFile}`);
-      }
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT' || (error as NodeJS.ErrnoException).code === 'ENOTDIR') continue;
-      throw error;
-    }
-    const sourceText = readFileSync(canonicalPath, 'utf8');
-    const sourceFile = ts.createSourceFile(changedFile, sourceText, ts.ScriptTarget.Latest, true, scriptKind);
+  const sourceFingerprint = fingerprintRedundantOptionalCallSources(input.repositoryRoot, input.changedFiles, (path, contents, kind) => {
+    const sourceFile = ts.createSourceFile(path, contents.toString('utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind[kind]);
     findings.push(...inspectSource(sourceFile));
-  }
-  return findings;
+  });
+  return { findings, sourceFingerprint };
 }

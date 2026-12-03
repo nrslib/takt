@@ -191,6 +191,7 @@ async function runPassingCheckWithSaveFailure(
   };
   const evidenceHistory: MachineCheckEvidence[] = [];
   const attempts = new MachineCheckAttemptTracker();
+  const checkedSources = { findings: [], sourceFingerprint: undefined };
   const checkExecutor = vi.spyOn(redundantOptionalCall, 'runRedundantOptionalCallCheck').mockImplementationOnce(() => {
     const attemptDirectory = reservedAttemptDirectory(runRoot, stepName, check.uses, 1);
     if (failure === 'paths') {
@@ -206,7 +207,7 @@ async function runPassingCheckWithSaveFailure(
     } else {
       mkdirSync(join(runRoot, 'machine-checks', 'summary.json'));
     }
-    return [];
+    return checkedSources;
   });
   try {
     const result = await runMachineChecks({
@@ -224,7 +225,7 @@ async function runPassingCheckWithSaveFailure(
       evidenceHistory,
     });
     expect(checkExecutor).toHaveBeenCalledTimes(1);
-    expect(checkExecutor).toHaveReturnedWith([]);
+    expect(checkExecutor).toHaveReturnedWith(checkedSources);
     return { result, evidenceHistory };
   } finally {
     checkExecutor.mockRestore();
@@ -442,6 +443,10 @@ describe('machine check evidence persistence', () => {
       assertKnown: (uses) => expect(collidingCheckIds).toContain(uses),
     });
     const history: MachineCheckEvidence[] = [];
+    const expectedFindings = new Map([
+      [collidingCheckIds[0]!, [{ message: 'not ready' }]],
+      [collidingCheckIds[1]!, []],
+    ]);
     for (const [index, uses] of collidingCheckIds.entries()) {
       const allocated = tracker.nextAttempt(entry, uses);
       const attempt = {
@@ -449,6 +454,7 @@ describe('machine check evidence persistence', () => {
         ...allocated,
         uses,
         displayUses: tracker.displayCheckId(uses),
+        findings: expectedFindings.get(uses)!.map((finding) => ({ ...finding })),
       };
       const { resultPath } = reserveMachineCheckAttempt({ ...paths, ...attempt });
       history.push(writeMachineCheckEvidence({
@@ -468,9 +474,9 @@ describe('machine check evidence persistence', () => {
     expect.soft(new Set(aliases).size).toBe(2);
     expect(aliases).toEqual(reversedAliases.reverse());
     expect.soft(history.map(({ artifactSequence }) => artifactSequence)).toEqual([1, 1]);
-    for (const [index, { resultPath, status, findings }] of history.entries()) {
+    for (const [index, { resultPath, status }] of history.entries()) {
       expect(JSON.parse(readFileSync(join(projectRoot, resultPath!), 'utf8'))).toMatchObject({
-        check_id: aliases[index], status, findings,
+        check_id: aliases[index], status, findings: expectedFindings.get(collidingCheckIds[index]!),
       });
     }
 
@@ -482,8 +488,10 @@ describe('machine check evidence persistence', () => {
       makeInstructionContext({ machineCheckEntrySequence: entry.entrySequence, machineCheckEvidence: restored }),
     ).build();
     expect(parseMachineCheckReviewResults(instruction)).toMatchObject({
-      current_results: history.map(({ displayUses, status, findings, resultPath }) => ({
-        check_id: displayUses, status, latest_result: { uses: displayUses, status, findings, resultPath },
+      current_results: history.map(({ displayUses, status, resultPath }, index) => ({
+        check_id: displayUses,
+        status,
+        latest_result: { uses: displayUses, status, findings: expectedFindings.get(collidingCheckIds[index]!), resultPath },
       })),
     });
     const resultsBlock = findMachineCheckReviewResultsBlock(instruction)!;

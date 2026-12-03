@@ -333,6 +333,7 @@ export class InstructionBuilder {
         step: this.step,
         entrySequence: this.context.machineCheckEntrySequence,
         evidence: this.context.machineCheckEvidence,
+        reviewScope: this.context.reviewScope,
         displayCheckId,
         directiveCheckIds: directiveCheckIds ?? [],
       }),

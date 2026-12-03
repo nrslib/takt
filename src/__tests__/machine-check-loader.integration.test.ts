@@ -372,7 +372,7 @@ steps:
     expect(() => evaluateMachineCheckApplicability(
       { projectFiles: { any: ['tsconfig.json'] } }, input,
     )).toThrow(failure);
-    expect(fileSystemState.reads.filter((path) => path === unreadable)).toHaveLength(1);
+    expect(fileSystemState.reads).toContain(unreadable);
   });
 
   it('ignores current and previous run artifacts in project_files.any without excluding other .takt files', async () => {

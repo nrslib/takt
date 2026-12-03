@@ -255,6 +255,7 @@ interface MachineCheckSummary {
     entry_sequence: number;
     artifact_sequence: number;
     branch_ancestry?: unknown;
+    source_fingerprint?: string;
     status: string;
     attempt: number;
     exhausted: boolean;
@@ -328,6 +329,7 @@ function instructionReviewView(instruction: string) {
       status: string;
       attempts: MachineCheckEvidence[];
       latest_result: MachineCheckEvidence;
+      verified_current_source?: true;
     }>;
     previous_results: MachineCheckEvidence[];
   };
@@ -468,6 +470,10 @@ describe('WorkflowEngine machine checks', () => {
     const state = await engine!.run();
 
     expect(state.status, lastAbortReason).toBe('aborted');
+    expect(state.lastOutput).toMatchObject({
+      status: 'error', machineCheckAbort: true, error: lastAbortReason,
+    });
+    expect(state.stepOutputs.get('edit')).toEqual(state.lastOutput);
     expect(readFileSync(join(cwd, '.takt', 'check-count'), 'utf8')).toBe('1');
     expect(vi.mocked(runAgent)).toHaveBeenCalledOnce();
     expect(runReportPhase).not.toHaveBeenCalled();
@@ -2043,6 +2049,61 @@ steps:
     expect(view.previous_results).toEqual([]);
   });
 
+  it.each(['input.ts', 'added.ts'])('keeps upstream PASS as history after adding a matching branch to %s', async (file) => {
+    const check = makeBuiltinCheck();
+    const checked = makeStep('edit', {
+      edit: true, machineChecks: [check], rules: [makeRule('done', 'review-before')],
+    });
+    const policy = expandMachineCheckDirectives({
+      content: `{{machine_check:${check.uses}}}`,
+      sourceLabel: 'review policy',
+      language: 'en',
+      assertKnown: (uses) => expect(uses).toBe(check.uses),
+    });
+    const reviewBefore = makeStep('review-before', {
+      policyContents: [policy], rules: [makeRule('done', 'revise')],
+    });
+    const revise = makeStep('revise', { edit: true, rules: [makeRule('done', 'review-after')] });
+    const reviewAfter = makeStep('review-after', {
+      policyContents: [policy], rules: [makeRule('done', 'COMPLETE')],
+    });
+    engine = new WorkflowEngine({
+      name: 'check-source-matching',
+      maxSteps: 10,
+      initialStep: checked.name,
+      steps: [checked, reviewBefore, revise, reviewAfter],
+    }, cwd, 'Implement and review', {
+      projectCwd: cwd,
+      provider: 'mock',
+      reportDirName: 'machine-checks',
+    });
+    const runAgentNormally = vi.mocked(runAgent).getMockImplementation()!;
+    vi.mocked(runAgent).mockImplementation(async (persona, instruction, options) => {
+      if (persona === revise.persona) {
+        writeFileSync(join(cwd, file), '\nif (format) run({ format }); else run();\n', { flag: 'a' });
+      }
+      return runAgentNormally(persona, instruction, options);
+    });
+    mockRuleEvaluation.mockReturnValue({ index: 0, method: 'auto_select' });
+
+    expect((await engine.run()).status).toBe('completed');
+    const [, before, , after] = vi.mocked(runAgent).mock.calls.map(([, prompt]) => prompt);
+    const initialResult = instructionReviewView(before!).upstream_results?.[0];
+    expect(initialResult).toMatchObject({
+      check_id: check.uses, status: 'PASS', verified_current_source: true,
+      attempts: [expect.objectContaining({ stepName: checked.name, status: 'PASS' })],
+    });
+    expect(initialResult?.latest_result).not.toHaveProperty('sourceFingerprint');
+    const { verified_current_source: _verified, ...historicalResult } = initialResult!;
+    expect(instructionReviewView(after!).upstream_results).toEqual([historicalResult]);
+    const { attempts } = readSummary();
+    expect(attempts).toHaveLength(1);
+    const fingerprint = attempts[0]?.source_fingerprint;
+    expect(fingerprint).toEqual(expect.any(String));
+    expect(before).not.toContain(fingerprint);
+    expect(after).not.toContain(fingerprint);
+  });
+
   it.each(['agent', 'workflow_call'] as const)(
     'keeps a %s reviewer in a parallel branch from using sibling evidence before the join',
     async (kind) => {
@@ -2087,6 +2148,7 @@ steps:
       expect(afterJoin.upstream_results).toMatchObject([{
         check_id: check.uses, status: 'PASS', latest_result: { stepName: checkStep.name, status: 'PASS' },
       }]);
+      expect(afterJoin.upstream_results?.[0]).not.toHaveProperty('verified_current_source');
     },
   );
 
@@ -2307,6 +2369,10 @@ steps:
       expect(attempts).toHaveLength(1);
       expect(abort).toHaveBeenCalledOnce();
       expect(abort.mock.calls[0]?.[2]).toBe('machine_check');
+      expect(state.lastOutput).toMatchObject({
+        status: 'error', machineCheckAbort: true, error: abort.mock.calls[0]?.[1],
+      });
+      expect(state.stepOutputs.get(config.initialStep)).toEqual(state.lastOutput);
       expect(abort.mock.calls[0]?.[3]).toMatchObject({
         machineCheckEvidence: { status, attempt: 1, exhausted: status === 'FAIL', resultPath: attempts[0]!.result },
       });
@@ -2381,6 +2447,7 @@ steps:
     const savedChildAttempt = expect.objectContaining({ resultPath: childEvidence!.result });
     expect(view.upstream_results).toEqual([{
       check_id: check.uses, status: 'PASS', attempts: [savedChildAttempt], latest_result: savedChildAttempt,
+      verified_current_source: true,
     }]);
     expect(view.previous_results).toEqual([expect.objectContaining({ resultPath: parentEvidence!.result })]);
   });
@@ -2704,7 +2771,7 @@ export function run(input: string, format?: string): void {
     const check = makeBuiltinCheck();
     const builtinSpy = vi.spyOn(redundantOptionalCall, 'runRedundantOptionalCallCheck').mockImplementationOnce(() => {
       controller.abort(new Error('cancelled'));
-      return [];
+      return { findings: [], sourceFingerprint: undefined };
     });
     createEngine(check, controller.signal);
     const abort = vi.fn();
@@ -3552,7 +3619,7 @@ process.exit(7);
       throw new Error('Mixed parallel abort did not retain machine check evidence');
     }
     const evidence = finalFailure.machineCheckEvidence;
-    for (const reference of [evidence.resultPath, evidence.stdoutPath, evidence.stderrPath, evidence.summaryPath]) {
+    for (const reference of [evidence.inputPath, evidence.resultPath, evidence.stdoutPath, evidence.stderrPath, evidence.summaryPath]) {
       expect(reference).toEqual(expect.any(String));
       if (reference === undefined) throw new Error('Machine check artifact reference is missing');
       expect(existsSync(join(cwd, reference)), reference).toBe(true);
@@ -3567,6 +3634,7 @@ process.exit(7);
       exhausted: failure === 'exhausted',
     });
     const savedReferences = {
+      inputPath: savedAttempt.input,
       resultPath: savedAttempt.result,
       stdoutPath: savedAttempt.stdout,
       stderrPath: savedAttempt.stderr,

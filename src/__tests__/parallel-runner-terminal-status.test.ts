@@ -486,7 +486,7 @@ describe('ParallelRunner terminal sub-step statuses', () => {
     }
   });
 
-  it('cancels the running sibling provider when a required machine check exhausts its attempts', async ({ onTestFinished }) => {
+  it('cancels the running sibling and never starts the queued sibling after check exhaustion', async ({ onTestFinished }) => {
     const projectDir = mkdtempSync(join(tmpdir(), 'takt-parallel-machine-check-'));
     const cleanup = new AbortController();
     let execution: ReturnType<ParallelRunner['runParallelStep']> | undefined;
@@ -505,7 +505,8 @@ describe('ParallelRunner terminal sub-step statuses', () => {
     const checked = makeReviewStep('checked');
     checked.machineChecks = [check];
     const sibling = makeReviewStep('sibling');
-    const step = makeStep({ name: 'reviewers', parallel: [checked, sibling] });
+    const queued = makeReviewStep('queued');
+    const step = makeStep({ name: 'reviewers', concurrency: 2, parallel: [checked, sibling, queued] });
     const state = makeState();
     const workflow = new AbortController();
     const subStepDeadline = new AbortController();
@@ -570,7 +571,7 @@ describe('ParallelRunner terminal sub-step statuses', () => {
     );
     const [result] = await Promise.all([execution, siblingStarted]);
 
-    expect(executeAgent).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(executeAgent).mock.calls.map(([persona]) => persona).sort()).toEqual([checked.persona, sibling.persona].sort());
     expect(onSiblingAbort).toHaveBeenCalledExactlyOnceWith(expect.arrayContaining([
       expect.objectContaining({ stepName: checked.name, status: 'FAIL', exhausted: true }),
     ]));
@@ -588,6 +589,54 @@ describe('ParallelRunner terminal sub-step statuses', () => {
         maxAttempts: 1,
         exhausted: true,
       },
+    });
+  });
+
+  it('records an error for the sibling waiting for the only slot after required check exhaustion', async ({ onTestFinished }) => {
+    const projectDir = mkdtempSync(join(tmpdir(), 'takt-parallel-machine-check-'));
+    onTestFinished(() => rmSync(projectDir, { recursive: true, force: true }));
+
+    const changedFile = 'changed.ts';
+    writeFileSync(join(projectDir, changedFile), 'if (format) run({ format }); else run();\n');
+    const checked = makeReviewStep('checked');
+    checked.machineChecks = [makeRequiredMachineCheck()];
+    const sibling = makeReviewStep('sibling');
+    const step = makeStep({ name: 'reviewers', concurrency: 1, parallel: [checked, sibling] });
+    const state = makeState();
+    const machineCheckAttempts = new MachineCheckAttemptTracker();
+    const runPaths = buildRunPaths(projectDir, 'run-1');
+    const { deps } = makeRunner({ projectDir });
+    const runner = new ParallelRunner({
+      ...deps,
+      getRunPaths: () => runPaths,
+      getCurrentWorkflowStack: () => [{
+        workflow: 'test', workflow_ref: 'test', step: step.name, kind: 'parallel', occurrence: 1,
+      }],
+      getReviewScope: () => ({
+        kind: 'collected',
+        repositoryRoot: projectDir,
+        paths: [changedFile],
+        source: { kind: 'working_tree', baseRange: { kind: 'base_branch_head' } },
+      }),
+      machineCheckAttempts,
+      machineCheckEvidence: [],
+    });
+    mockResponsesByPersona({
+      [checked.name]: makeAgentResponse({ persona: checked.name }),
+      [sibling.name]: makeAgentResponse({ persona: sibling.name }),
+    });
+
+    const result = await runner.runParallelStep(
+      step, state, 'task', 5, vi.fn(), undefined, undefined, undefined,
+      machineCheckAttempts.beginStep(step.name, step.name),
+    );
+
+    expect(vi.mocked(executeAgent).mock.calls.map(([persona]) => persona)).toEqual([checked.name]);
+    expect(state.stepOutputs.get(sibling.name)?.status).toBe('error');
+    expect(result.response).toMatchObject({
+      status: 'error',
+      machineCheckAbort: true,
+      machineCheckEvidence: { stepName: checked.name, status: 'FAIL', exhausted: true },
     });
   });
 

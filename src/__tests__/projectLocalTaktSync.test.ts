@@ -474,9 +474,10 @@ describe('syncProjectLocalTaktForRetry', () => {
     expect(readFileSync(copiedDefinition, 'utf-8')).toBe(content);
   });
 
-  it.skipIf(process.platform === 'win32').each([true, false])(
-    'should sync a linked project .takt without staging its replacement (tracked link: %s)',
-    (trackedLink) => {
+  it.skipIf(process.platform === 'win32').each(['tracked', 'untracked', 'staged replacement'] as const)(
+    'should sync a linked project .takt without staging its replacement (%s)',
+    (linkState) => {
+      const trackedLink = linkState !== 'untracked';
       const projectDir = createTempDir('takt-sync-git-project-');
       const worktreePath = join(createTempDir('takt-sync-git-clone-'), 'clone');
       const sourceTaktDir = createTempDir('takt-sync-linked-config-');
@@ -495,8 +496,20 @@ describe('syncProjectLocalTaktForRetry', () => {
         symlinkSync(sourceTaktDir, join(projectDir, '.takt'), 'dir');
         symlinkSync(sourceTaktDir, join(worktreePath, '.takt'), 'dir');
       }
+      if (linkState === 'staged replacement') {
+        const replacement = createTempDir('takt-sync-replacement-config-');
+        rmSync(join(worktreePath, '.takt'));
+        symlinkSync(replacement, join(worktreePath, '.takt'), 'dir');
+        writeFileSync(join(worktreePath, 'README.md'), 'staged task edit\n');
+        git(worktreePath, ['add', '--', '.takt', 'README.md']);
+        expect(git(worktreePath, ['diff', '--cached', '--name-status'])).toBe('M\t.takt\nM\tREADME.md\n');
+      }
 
       syncProjectLocalTaktForRetry(projectDir, worktreePath);
+      if (linkState === 'staged replacement') {
+        expect(git(worktreePath, ['diff', '--cached', '--name-status'])).toBe('M\tREADME.md\n');
+        expect(git(worktreePath, ['show', ':README.md'])).toBe('staged task edit\n');
+      }
       syncProjectLocalTaktForRetry(projectDir, worktreePath);
 
       expect(lstatSync(join(projectDir, '.takt')).isSymbolicLink()).toBe(true);
@@ -508,7 +521,7 @@ describe('syncProjectLocalTaktForRetry', () => {
       git(worktreePath, ['add', '-A']);
       const staged = git(worktreePath, ['diff', '--cached', '--name-status']);
       expect({ status, staged }).toEqual({
-        status: '',
+        status: linkState === 'staged replacement' ? 'M  README.md\n' : '',
         staged: trackedLink ? 'M\tREADME.md\n' : 'A\t.takt/checks/custom/task.yaml\nM\tREADME.md\n',
       });
     },

@@ -25,6 +25,8 @@ export type MachineCheckRunResult =
   | { readonly ok: true; readonly evidence?: readonly MachineCheckEvidence[] }
   | { readonly ok: false; readonly response: AgentResponse };
 
+type MachineCheckExecution = MachineCheckExecutionResult & { readonly sourceFingerprint?: string };
+
 interface RunMachineChecksOptions {
   readonly machineChecks: readonly ResolvedMachineCheck[];
   readonly projectRoot: string;
@@ -78,7 +80,7 @@ async function executeMachineCheck(
   inputPath: string,
   applicability: MachineCheckApplicabilityResult,
   options: RunMachineChecksOptions,
-): Promise<MachineCheckExecutionResult> {
+): Promise<MachineCheckExecution> {
   try {
     if (applicability.status !== 'APPLICABLE') {
       return {
@@ -100,11 +102,13 @@ async function executeMachineCheck(
     }
     const { runRedundantOptionalCallCheck } = await import('./redundant-optional-call.js');
     options.signal?.throwIfAborted();
-    const findings = runRedundantOptionalCallCheck({ repositoryRoot, changedFiles });
+    const { findings, sourceFingerprint } = runRedundantOptionalCallCheck({ repositoryRoot, changedFiles });
+    const status = findings.length > 0 ? 'FAIL' : 'PASS';
     return {
-      status: findings.length > 0 ? 'FAIL' : 'PASS',
+      status,
       findings,
       cwd: repositoryRoot,
+      ...(status === 'PASS' && check.enforcement === 'required' ? { sourceFingerprint } : {}),
     };
   } catch (error) {
     options.signal?.throwIfAborted();
@@ -140,7 +144,7 @@ export async function runMachineChecks(options: RunMachineChecksOptions): Promis
     const { attempt, entrySequence } = allocatedAttempt;
     let artifactSequence = allocatedAttempt.artifactSequence;
     const startedAt = new Date().toISOString();
-    let execution: MachineCheckExecutionResult;
+    let execution: MachineCheckExecution;
     let references: MachineCheckArtifactReferences | undefined;
     let inputPath: string | undefined;
     try {
@@ -247,6 +251,7 @@ export async function runMachineChecks(options: RunMachineChecksOptions): Promis
       ...(execution.reason === undefined ? {} : { reason: execution.reason }),
       ...(execution.exitCode === undefined ? {} : { exitCode: execution.exitCode }),
       ...(inputPath === undefined ? {} : { inputPath }),
+      ...(execution.sourceFingerprint === undefined ? {} : { sourceFingerprint: execution.sourceFingerprint }),
     });
     try {
       options.signal?.throwIfAborted();

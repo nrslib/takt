@@ -1,5 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import ts from 'typescript';
 import { findRedundantOptionalCalls } from '../core/workflow/machine-checks/redundant-optional-call.js';
+
+vi.mock('typescript', async (importOriginal) => {
+  const { default: actual } = await importOriginal<{ default: typeof ts }>();
+  return { default: { ...actual, createSourceFile: vi.fn(actual.createSourceFile) } };
+});
 
 describe('redundant optional call machine check', () => {
   it('detects matching awaited branches with a condition-linked options argument', () => {
@@ -86,6 +92,18 @@ describe('redundant optional call machine check', () => {
   });
 
   it('fails instead of passing malformed source', () => {
-    expect(() => findRedundantOptionalCalls('if ( { processFile(input); }')).toThrow('Could not parse');
+    expect(() => findRedundantOptionalCalls('if (format) run({ format }); else run();\nconst broken = ;')).toThrow('Could not parse');
+  });
+
+  it('fails when the parser does not expose diagnostics', () => {
+    const createSourceFile = vi.mocked(ts.createSourceFile);
+    const parse = createSourceFile.getMockImplementation()!;
+    createSourceFile.mockImplementationOnce((...args) => {
+      const sourceFile = parse(...args);
+      Object.defineProperty(sourceFile, 'parseDiagnostics', { value: undefined });
+      return sourceFile;
+    });
+
+    expect(() => findRedundantOptionalCalls('if (format) run({ format }); else run();')).toThrow('Could not parse');
   });
 });
