@@ -130,6 +130,7 @@ describe('syncProjectLocalTaktForRetry', () => {
 
     const exclude = readFileSync(join(worktreePath, '.git', 'info', 'exclude'), 'utf-8');
     expect(exclude.split('\n').filter((line) => line.startsWith('/.takt'))).toEqual([
+      '/.takt/quality-gates/logs/',
       '/.takt/workflows/local\\[1\\].yaml',
     ]);
     expect(git(worktreePath, ['status', '--porcelain', '--untracked-files=all'])).toBe('');
@@ -180,7 +181,7 @@ describe('syncProjectLocalTaktForRetry', () => {
     const block = keepCopiedFile
       ? `# BEGIN TAKT synced resources\n${copiedPattern}# END TAKT synced resources\n`
       : '';
-    expect(exclude).toBe(`${userExclude}${excludeSuffix}${block}`);
+    expect(exclude).toBe(`${userExclude}/.takt/quality-gates/logs/\n${excludeSuffix}${block}`);
     expect(gitignore).toBe(`${projectGitignore}${gitignoreSuffix}${block.replace('/.takt/', '/')}`);
     expect(readFileSync(excludePath, 'utf-8')).toBe(exclude);
     expect(readFileSync(gitignorePath, 'utf-8')).toBe(gitignore);
@@ -207,7 +208,7 @@ describe('syncProjectLocalTaktForRetry', () => {
     );
   });
 
-  it.each(['\n', '\r\n'])('should restore ignore files without a trailing newline after removing synced exclusions (line ending: %j)', (lineEnding) => {
+  it.each(['\n', '\r\n'])('should restore user ignore content after removing synced exclusions (line ending: %j)', (lineEnding) => {
     const projectGitignore = `# user rules${lineEnding}/user-only.yaml`;
     const { projectDir, worktreePath } = createCloneFixture(projectGitignore);
     const gitignorePath = join(worktreePath, '.takt', '.gitignore');
@@ -233,7 +234,10 @@ describe('syncProjectLocalTaktForRetry', () => {
     syncProjectLocalTaktForRetry(projectDir, worktreePath);
 
     expect(readFileSync(gitignorePath)).toEqual(originalGitignore);
-    expect(readFileSync(excludePath)).toEqual(originalExclude);
+    expect(readFileSync(excludePath)).toEqual(Buffer.concat([
+      originalExclude,
+      Buffer.from('\n/.takt/quality-gates/logs/\n'),
+    ]));
     expect(git(worktreePath, ['ls-files', '-t', '--', '.takt/.gitignore'])).toBe('H .takt/.gitignore\n');
     expect(git(worktreePath, ['status', '--porcelain', '--untracked-files=all'])).toBe('');
     expect(git(worktreePath, ['diff'])).toBe('');
@@ -614,11 +618,31 @@ describe('syncProjectLocalTaktForRetry', () => {
     );
     const excludePath = join(worktreePath, '.git', 'info', 'exclude');
     const excludeContent = existsSync(excludePath) ? readFileSync(excludePath, 'utf-8') : '';
-    expect(excludeContent).not.toContain('quality-gates/logs');
+    expect(excludeContent).toContain('/.takt/quality-gates/logs/\n');
     expect(excludeContent).not.toContain('# BEGIN TAKT synced resources');
     expect(readFileSync(join(worktreePath, '.takt', '.gitignore'), 'utf-8')).toBe(readBuiltinProjectDotgitignore());
     expect(git(worktreePath, ['ls-files', '-t', '--', '.takt/.gitignore'])).toBe('H .takt/.gitignore\n');
     expect(git(worktreePath, ['status', '--porcelain', '--untracked-files=all'])).toBe('');
+  });
+
+  it('should keep retry logs ignored with a custom .takt/.gitignore and auto-commit task changes', async () => {
+    const customIgnore = '# user rules\n/user-only.txt';
+    const { projectDir, worktreePath } = createCloneFixture(customIgnore);
+    const logDir = join(worktreePath, '.takt', 'quality-gates', 'logs');
+    const logPath = join(logDir, 'gate.log');
+    mkdirSync(logDir, { recursive: true });
+    writeFileSync(logPath, 'gate output\n');
+
+    syncProjectLocalTaktForRetry(projectDir, worktreePath);
+    syncProjectLocalTaktForRetry(projectDir, worktreePath);
+    writeFileSync(join(worktreePath, 'README.md'), 'task change\n');
+
+    const result = await autoCommitAndPush(worktreePath, 'retry with logs', projectDir, 'task-sync');
+    expect(result.success).toBe(true);
+    expect(git(worktreePath, ['diff-tree', '--no-commit-id', '--name-only', '-r', 'HEAD'])).toBe('README.md\n');
+    expect(git(worktreePath, ['status', '--porcelain', '--untracked-files=all'])).toBe('');
+    expect(readFileSync(logPath, 'utf-8')).toBe('gate output\n');
+    expect(readFileSync(join(worktreePath, '.takt', '.gitignore'), 'utf-8')).toBe(customIgnore);
   });
 });
 

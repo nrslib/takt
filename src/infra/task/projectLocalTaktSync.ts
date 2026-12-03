@@ -5,12 +5,14 @@ import { getProjectResourcesDir } from '../resources/index.js';
 import { createLogger, isRealPathInside } from '../../shared/utils/index.js';
 import { buildSafeGitEnvironment } from './git-environment.js';
 import { isGitRepository, resolveGitRepositoryDirectory } from './repositoryDirectory.js';
+import { QUALITY_GATE_LOGS_TAKT_PATH } from './runtime-paths.js';
 
 const log = createLogger('project-local-takt-sync');
 
 const SYNCED_TAKT_RESOURCES = ['config.yaml', 'workflows', 'facets', 'steps', 'quality-gates'] as const;
-const PRESERVED_WORKTREE_TAKT_PATHS: readonly string[] = ['quality-gates/logs'];
+const PRESERVED_WORKTREE_TAKT_PATHS: readonly string[] = [QUALITY_GATE_LOGS_TAKT_PATH];
 const TAKT_RUNS_GIT_EXCLUDE_PATTERN = '/.takt/runs/';
+const QUALITY_GATE_LOGS_GIT_EXCLUDE_PATTERN = `/.takt/${QUALITY_GATE_LOGS_TAKT_PATH}/`;
 const SYNCED_RESOURCES_IGNORE_START = '# BEGIN TAKT synced resources';
 const SYNCED_RESOURCES_IGNORE_START_WITH_SEPARATOR = `${SYNCED_RESOURCES_IGNORE_START} with separator`;
 const SYNCED_RESOURCES_IGNORE_END = '# END TAKT synced resources';
@@ -295,6 +297,7 @@ function protectSyncedTaktResources(worktreePath: string): void {
   if (excludePath === undefined) {
     return;
   }
+  appendGitignorePatterns(excludePath, [QUALITY_GATE_LOGS_GIT_EXCLUDE_PATTERN]);
   replaceSyncedResourceIgnorePatterns(excludePath, excludePatterns);
   // Local negations take precedence over info/exclude, so repeat exact file rules here.
   replaceSyncedResourceIgnorePatterns(
@@ -340,16 +343,20 @@ export function ensureWorktreeTaktGitignore(worktreePath: string): void {
 
 export function ensureWorktreeTaktRuntimeProtection(worktreePath: string): void {
   ensureWorktreeTaktGitignore(worktreePath);
-  ensureWorktreeTaktRunsIgnored(worktreePath);
+  appendWorktreeGitExcludes(worktreePath, [TAKT_RUNS_GIT_EXCLUDE_PATTERN, QUALITY_GATE_LOGS_GIT_EXCLUDE_PATTERN]);
 }
 
 export function ensureWorktreeTaktRunsIgnored(worktreePath: string): void {
+  appendWorktreeGitExcludes(worktreePath, [TAKT_RUNS_GIT_EXCLUDE_PATTERN]);
+}
+
+function appendWorktreeGitExcludes(worktreePath: string, patterns: readonly string[]): void {
   if (getPathKind(path.join(worktreePath, '.git')) === 'missing') {
     return;
   }
   const excludePath = resolveGitExcludePath(worktreePath);
   if (excludePath !== undefined) {
-    appendGitignorePatterns(excludePath, [TAKT_RUNS_GIT_EXCLUDE_PATTERN]);
+    appendGitignorePatterns(excludePath, patterns);
   }
 }
 
