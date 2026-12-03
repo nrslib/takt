@@ -89,7 +89,7 @@ takt update codex     # 仅更新指定提供者
 
 `takt install deepseek-harness` 将固定版本的官方 SDK/runtime 安装到 TAKT 管理目录。安装需要连接 npm 注册表，并沿用现有的 npm 注册表和代理设置。优先使用运行 TAKT 的 Node 随附的 npm；如果没有，则使用 `PATH` 中的 npm。通过完整性检查且与当前固定版本一致的安装在重复运行时保持不变；完整的旧版本会更新到固定版本，检测到的损坏可修复。如果检查通过但 provider 仍运行异常，可用 `takt install deepseek-harness --force` 重新安装。单独运行 `takt install` 仍将 `install` 作为任务处理。旧命令 `takt deepseek-harness install` 已移除。`provider: deepseek-harness` 和认证来源请参阅[配置指南](./configuration.zh-CN.md#deepseek-harness-deepseek-harness)。
 
-## manager（实验性）
+## manager
 
 在 manager TUI 中，`Ctrl+R` 打开询问，`Ctrl+G` 打开进行中的目标。manager 处理过程中也可使用这两个键。输入 `/make-goal` 并按 `Enter`，可根据当前对话生成目标提案。已有提案时只会重新生成，不会注册目标。用 `↑↓` 选择注册目标或不注册并返回对话，再按 `Enter` 确定。默认返回对话并撤回提案；需要注册时请明确选择注册。信息不足时会提示，可继续对话。输入 `/` 可显示 `/make-goal` 补全候选，按 `Tab` 接受。
 
@@ -97,7 +97,7 @@ takt update codex     # 仅更新指定提供者
 
 打开 manager 时会按需启动 daemon，并等待准备就绪。TUI 向 daemon 发送对话请求并显示结果。已接受的轮次在 TUI 关闭后仍继续执行。重新打开同一仓库或 workspace，或为同一负责对象打开第二个 TUI，都会连接到同一对话，重新显示待批准的摘要。会话日志也会按每轮的发言、已完成工具记录、回复的顺序恢复显示，不包括 Thinking 和工具调用之间的中间正文。消息接受与等待、保存内容及 daemon 重启后的中断处理参阅[目标管理指南](./goal-management.md)。
 
-`takt manager` 在交互终端中打开目标咨询 TUI。这是实验性功能，行为、配置和保存的数据格式可能随时更改。自动投入和执行任务会产生 provider API 费用。
+`takt manager` 在交互终端中打开目标咨询 TUI。自动投入和执行任务会产生 provider API 费用。
 
 ## daemon 的常驻启动与自动退出
 
@@ -138,7 +138,7 @@ daemon 会等待项目检查完成，再次确认上述条件。无法读取目�
 
 删除注册会使连接令牌失效，但不会撤销已分发的 Git 令牌。必要时还需在 GitHub 上撤销。内置上限和分发的认证信息见 [daemon 配置](./configuration.zh-CN.md#daemon-worker-pool)。
 
-## director（实验性）
+## director
 
 ### 开始对话
 
@@ -151,7 +151,7 @@ takt director --help
 
 `takt director` 打开与 director 对话的 TUI。对话由 daemon 持有并执行；关闭并重新打开 TUI 后，会继续同一个对话。从任何负责的仓库启动，都会连接到该 daemon 共享的同一个对话。重新打开时不会重新显示之前的发言和回复，对话历史由 provider 的会话管理。
 
-director 是实验性功能，行为和保存的数据格式可能随时更改，恕不另行通知。对话会产生 provider 费用；事件处理也会调用 provider 并产生费用。
+对话会产生 provider 费用；事件处理也会调用 provider 并产生费用。
 
 manager 选择与准备、一次确认注册、Slack 按钮、问题接收方、提升与交回、fire 和 Slack 限制，参阅 [director 使用指南](./director.zh-CN.md)。
 

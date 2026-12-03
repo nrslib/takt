@@ -758,7 +758,7 @@ Slack の受信が動いている間と `takt daemon --resident` で起動した
 - 対象プロジェクトの未完了のゴール（`status` が `completed` ではなく、`executionStatus` が `aborted` でもないもの）
 - inbox の JSON イベント、`pending`・`running` のタスク、未配送の問い合わせ回答
 
-プロジェクトの確認処理が終わってから条件を再確認します。ゴールを読み取れず終了を確認できない場合も動き続けます。Slack の設定やトークンがなくても、daemon の起動中は TUI と監視を利用できます。常駐起動の使い方は [CLI リファレンス](./cli-reference.ja.md#manager実験的)を参照してください。
+プロジェクトの確認処理が終わってから条件を再確認します。ゴールを読み取れず終了を確認できない場合も動き続けます。Slack の設定やトークンがなくても、daemon の起動中は TUI と監視を利用できます。常駐起動の使い方は [CLI リファレンス](./cli-reference.ja.md#manager)を参照してください。
 
 同じチャンネルを2つのリポジトリが設定すると、両方の Slack を無効にします。起動・停止・診断は `~/.takt/daemon-logs/*.json` に非同期で保存します。
 

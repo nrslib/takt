@@ -4,6 +4,7 @@ import { opendir, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { truncateUtf8 } from '../../shared/utils/utf8.js';
+import { currentIpcTiming } from '../../shared/utils/ipc-request-timing.js';
 import type { TurnIdentity, TurnResult } from '../../core/daemon/messages.js';
 import { isDirectorDelegation, type ManagerDelegationRef } from '../../core/daemon/managerResult.js';
 import type { AcceptedEvent } from '../../core/daemon/events.js';
@@ -142,8 +143,12 @@ export class FileEventStore implements EventStore, ConversationTurns {
   }
 
   readTurns(conversationId: string): ReturnType<ConversationTurns['readTurns']> {
+    const timing = currentIpcTiming();
+    timing?.mark('eventStoreLockRequested');
     return this.exclusive(async () => {
+      timing?.mark('eventStoreLockAcquired');
       await this.refresh();
+      timing?.mark('eventStoreIndexUpdated');
       const turns: Awaited<ReturnType<ConversationTurns['readTurns']>>[number][] = [];
       // Completed turns and background-turn order must survive missed live
       // delivery. Read the durable events of this conversation through the
