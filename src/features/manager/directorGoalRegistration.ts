@@ -6,13 +6,11 @@ import { FileEventStore } from '../../infra/daemon/eventStore.js';
 import { registerReservedGoal } from '../../infra/goals/service.js';
 import { validateGoalBranchReferences } from '../../infra/goals/git.js';
 import { createEpic, addEpicMember } from '../../infra/epics/service.js';
-import { StandaloneInquiryStore } from '../../infra/goals/standalone-inquiries.js';
 import { conversationId } from '../../infra/conversations/identity.js';
 import { withManagerLifecycleLocks } from '../../infra/conversations/managerLifecycleLock.js';
 import { DirectorManagerStateStore } from '../../infra/director/managerState.js';
 import { resolveAssignedProjectRoot, resolveCurrentManagerAssignment, type ManagerAssignmentIdentity } from './assignment.js';
 import type { ManagerAssignment } from './startupResolution.js';
-import { sendSavedStandaloneQuestionNotification } from './notifications.js';
 import { getErrorMessage } from '../../shared/utils/error.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitiveText.js';
 
@@ -65,14 +63,8 @@ export async function registerDirectorGoal(configDirectory: string, owner: Manag
         const assignment = await resolveCurrentManagerAssignment(owner, configDirectory);
         validateDirectorRegistrationDecision(proposal, assignment, decision);
         if (decision.kind === 'question') {
-          progress.operation = 'question';
+          progress = { ...progress, state: 'returned' };
           await events.saveDirectorRegistration(context.operationId, progress);
-          const question = await new StandaloneInquiryStore(configDirectory, owner).create({
-            recipient: 'human', questionType: 'agreement', body: decision.body,
-          });
-          progress = { ...progress, state: 'question', questionId: question.id };
-          await events.saveDirectorRegistration(context.operationId, progress);
-          await sendSavedStandaloneQuestionNotification(proposal.repositoryDirectory, question);
           return progress;
         }
         const members = decision.kind === 'goal'

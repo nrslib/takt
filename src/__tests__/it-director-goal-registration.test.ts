@@ -20,12 +20,15 @@ import { EpicStore } from '../infra/epics/store.js';
 import { StandaloneInquiryStore } from '../infra/goals/standalone-inquiries.js';
 import * as goalService from '../infra/goals/service.js';
 import * as epicService from '../infra/epics/service.js';
+import * as notifications from '../features/manager/notifications.js';
+import * as autoRun from '../features/manager/autoRun.js';
 import { conversationId } from '../infra/conversations/identity.js';
 import { conversationRecord } from './helpers/conversation-fixtures.js';
 import { firstTextContent } from './helpers/mcp-content.js';
 import type { AcceptedEvent } from '../core/daemon/events.js';
 import type { DirectorRegistrationContext, DirectorRegistrationDecision } from '../core/daemon/goalRegistration.js';
 import type { PortOutput } from '../features/manager/conversationPort.js';
+import { deferred } from './helpers/controlledDaemon.js';
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -79,7 +82,13 @@ async function fixture() {
   let connection = await connect();
   cleanups.push(async () => { await scope.end(); await connection.client.close(); await connection.server.close(); });
   const outputs: PortOutput[] = [];
-  return { directory, repositories, workspace, owner, context, events, event,
+  async function toolTurn<T>(action: (client: Client) => Promise<T>, approved = true): Promise<T> {
+    active = approved ? context : undefined;
+    scope.begin(new AbortController().signal, approved ? context.operationId : randomUUID());
+    try { return await action(connection.client); }
+    finally { await scope.end(); active = undefined; }
+  }
+  return { directory, repositories, workspace, owner, context, events, event, toolTurn,
     async restartManager() {
       await scope.end();
       await connection.client.close();
@@ -87,10 +96,7 @@ async function fixture() {
       connection = await connect();
     },
     async register(decision: DirectorRegistrationDecision, approved = true) {
-      active = approved ? context : undefined;
-      scope.begin(new AbortController().signal, context.operationId);
-      try { return await connection.client.callTool({ name: DIRECTOR_REGISTRATION_TOOL, arguments: { decision } }); }
-      finally { await scope.end(); active = undefined; }
+      return toolTurn((client) => client.callTool({ name: DIRECTOR_REGISTRATION_TOOL, arguments: { decision } }), approved);
     },
     async settle() {
       const result = { ...turn, event, outcome: { kind: 'completed' as const, result: { kind: 'notice' as const, message: '' } } };
@@ -147,13 +153,198 @@ it('manager registers an Epic and repository goals covering every approved crite
   }
 });
 
-it('asks the human without creating artifacts when the approved agreement cannot be preserved', async () => {
+it('returns the approved proposal without creating inquiries or registration artifacts', async () => {
   const f = await fixture();
-  const body = '受け入れ条件を変えずに登録するには担当リポジトリの追加が必要です。追加しますか';
-  expect((await f.register({ kind: 'question', body })).isError).not.toBe(true);
+  const body = '受け入れ条件を変えずに登録するには担当リポジトリの追加が必要です';
+  const response = await f.register({ kind: 'question', body });
+  expect(response.isError, firstTextContent(response.content)).not.toBe(true);
   const progress = (await f.progress())!;
-  expect(progress).toMatchObject({ state: 'question', decision: { kind: 'question', body } });
-  expect(await new StandaloneInquiryStore(f.directory, f.owner).get(progress.questionId!)).toMatchObject({ recipient: 'human', body, status: 'pending' });
+  expect(progress).toMatchObject({ state: 'returned', decision: { kind: 'question', body }, goals: [], createdGoalIds: [] });
+  expect(JSON.parse(firstTextContent(response.content))).toEqual(progress);
+  await f.settle();
+  const saved = await f.events.readDirectorDelegationEvent(f.context.operationId, new AbortController().signal);
+  expect(saved).toEqual(f.event);
+  const history = await f.events.readDirectorDelegation(f.context.operationId, new AbortController().signal);
+  expect(JSON.parse(history!.reply!)).toEqual({ state: 'returned', proposal: f.context.proposal, reason: body });
+  expect(await new StandaloneInquiryStore(f.directory, f.owner).list()).toEqual([]);
+  for (const repository of f.repositories) expect((await new GoalStore(repository).list()).goals).toEqual([]);
+  expect((await new EpicStore(f.directory, f.workspace.id).list()).epics).toEqual([]);
+});
+
+it('rejects inquiry, Epic and workspace operations after returning within the same turn and permits the next ordinary turn', async () => {
+  const f = await fixture();
+  const notify = vi.spyOn(notifications, 'sendSavedStandaloneQuestionNotification');
+  const launch = vi.spyOn(autoRun, 'ensureManagerRun');
+  const decision = { kind: 'question' as const, body: '担当リポジトリの追加が必要です' };
+  const question = { name: 'takt_ask_standalone_question', arguments: { cwd: f.repositories[0]!, body: '担当リポジトリを追加しますか' } };
+  const epic = { name: 'takt_create_epic', arguments: { cwd: f.repositories[0]!, objective: '記事配信',
+    acceptanceCriteria: [{ id: 'A1', description: '記事一覧を表示できる' }],
+    verificationProcedure: { version: 1, steps: ['一覧を確認'] }, reason: '作業を分割する' } };
+  const rename = { name: 'takt_rename_workspace', arguments: { name: '記事配信担当' } };
+  await f.toolTurn(async (client) => {
+    expect((await client.callTool({ name: DIRECTOR_REGISTRATION_TOOL, arguments: { decision } })).isError).not.toBe(true);
+    for (const request of [question, epic, rename, { name: 'takt_list_goals', arguments: { cwd: f.repositories[0]! } }]) {
+      expect((await client.callTool(request)).isError).toBe(true);
+    }
+    const repeated = await client.callTool({ name: DIRECTOR_REGISTRATION_TOOL, arguments: { decision: { kind: 'goal' } } });
+    expect(repeated.isError).not.toBe(true);
+    expect(JSON.parse(firstTextContent(repeated.content))).toMatchObject({ state: 'returned', decision });
+  });
+  expect(await new StandaloneInquiryStore(f.directory, f.owner).list()).toEqual([]);
+  expect((await new EpicStore(f.directory, f.workspace.id).list()).epics).toEqual([]);
+  for (const repository of f.repositories) expect((await new GoalStore(repository).list()).goals).toEqual([]);
+  expect(notify).not.toHaveBeenCalled();
+  expect(launch).not.toHaveBeenCalled();
+  expect((await f.settle()).filter((output) => output.kind === 'notice' || output.kind === 'inquiry')).toEqual([]);
+  expect(JSON.parse((await f.events.readDirectorDelegation(f.context.operationId, new AbortController().signal))!.reply!))
+    .toEqual({ state: 'returned', proposal: f.context.proposal, reason: decision.body });
+  await f.toolTurn(async (client) => {
+    for (const request of [question, epic, rename]) expect((await client.callTool(request)).isError).not.toBe(true);
+  }, false);
+  expect(await new StandaloneInquiryStore(f.directory, f.owner).list()).toHaveLength(1);
+  expect((await new EpicStore(f.directory, f.workspace.id).list()).epics).toHaveLength(1);
+  expect(notify).toHaveBeenCalledOnce();
+});
+
+it.each((['takt_ask_standalone_question', 'takt_create_epic'] as const).flatMap((name) =>
+  (['creation-first', 'registration-first'] as const).flatMap((order) => [1, 2].map((attempt) => ({ name, order, attempt })))))(
+  'rejects $name before registration with $order (attempt $attempt)', async ({ name, order }) => {
+    const f = await fixture();
+    const acquired = deferred<void>();
+    const secondRequested = deferred<void>();
+    const release = deferred<void>();
+    const observations: string[] = [];
+    const originalLock = FileEventStore.prototype.withDirectorRegistrationLock;
+    const lock = vi.spyOn(FileEventStore.prototype, 'withDirectorRegistrationLock').mockImplementation(function (this: FileEventStore, operationId, signal, action) {
+      observations.push('lock requested');
+      const first = observations.length === 1;
+      if (!first) secondRequested.resolve();
+      return originalLock.call(this, operationId, signal, async () => {
+        observations.push('lock acquired');
+        if (first) { acquired.resolve(); await release.promise; }
+        return action();
+      });
+    });
+    const notify = vi.spyOn(notifications, 'sendSavedStandaloneQuestionNotification');
+    const launch = vi.spyOn(autoRun, 'ensureManagerRun');
+    const request = { name, arguments: name === 'takt_ask_standalone_question'
+      ? { cwd: f.repositories[0]!, body: '担当リポジトリを追加しますか' }
+      : { cwd: f.repositories[0]!, objective: '記事配信', acceptanceCriteria: [{ id: 'A1', description: '記事一覧を表示できる' }],
+        verificationProcedure: { version: 1, steps: ['一覧を確認'] }, reason: '作業を分割する' } };
+    const decision = { kind: 'question' as const, body: '担当外の変更が必要です' };
+    await f.toolTurn(async (client) => {
+      const registration = { name: DIRECTOR_REGISTRATION_TOOL, arguments: { decision } };
+      const first = client.callTool(order === 'creation-first' ? request : registration);
+      let second: ReturnType<Client['callTool']> | undefined;
+      try {
+        const firstReached = await Promise.race([acquired.promise.then(() => 'locked'), first.then(() => 'completed')]);
+        expect(await f.progress()).toBeUndefined();
+        second = client.callTool(order === 'creation-first' ? registration : request);
+        if (firstReached === 'locked') await Promise.race([secondRequested.promise, second]);
+        release.resolve();
+        const [firstResult, secondResult] = await Promise.all([first, second]);
+        const creation = order === 'creation-first' ? firstResult : secondResult;
+        const registered = order === 'creation-first' ? secondResult : firstResult;
+        const inquiries = await new StandaloneInquiryStore(f.directory, f.owner).list();
+        const epics = (await new EpicStore(f.directory, f.workspace.id).list()).epics;
+        console.info(JSON.stringify({ name, order, firstReached, observations, creationRejected: creation.isError === true,
+          inquiries: inquiries.length, epics: epics.length, notifications: notify.mock.calls.length }));
+        expect.soft(creation.isError).toBe(true);
+        expect(registered.isError).not.toBe(true);
+        expect(await f.progress()).toMatchObject({ state: 'returned', decision, goals: [], createdGoalIds: [] });
+        expect.soft(inquiries).toEqual([]);
+        expect.soft(epics).toEqual([]);
+        for (const repository of f.repositories) expect((await new GoalStore(repository).list()).goals).toEqual([]);
+        expect.soft(notify).not.toHaveBeenCalled();
+        expect(launch).not.toHaveBeenCalled();
+      } finally {
+        release.resolve();
+        await Promise.allSettled([first, ...(second === undefined ? [] : [second])]);
+      }
+    });
+    expect((await f.settle()).filter((output) => output.kind === 'notice' || output.kind === 'inquiry')).toEqual([]);
+    expect(JSON.parse((await f.events.readDirectorDelegation(f.context.operationId, new AbortController().signal))!.reply!))
+      .toEqual({ state: 'returned', proposal: f.context.proposal, reason: decision.body });
+    const previousInquiries = (await new StandaloneInquiryStore(f.directory, f.owner).list()).length;
+    const previousEpics = (await new EpicStore(f.directory, f.workspace.id).list()).epics.length;
+    const previousNotifications = notify.mock.calls.length;
+    await f.toolTurn(async (client) => { expect((await client.callTool(request)).isError).not.toBe(true); }, false);
+    expect(await new StandaloneInquiryStore(f.directory, f.owner).list()).toHaveLength(previousInquiries + (name === 'takt_ask_standalone_question' ? 1 : 0));
+    expect((await new EpicStore(f.directory, f.workspace.id).list()).epics).toHaveLength(previousEpics + (name === 'takt_create_epic' ? 1 : 0));
+    expect(notify).toHaveBeenCalledTimes(previousNotifications + (name === 'takt_ask_standalone_question' ? 1 : 0));
+    lock.mockRestore(); notify.mockRestore(); launch.mockRestore();
+});
+
+it('permits workspace and Epic reads before registration without creating artifacts', async () => {
+  const f = await fixture();
+  await f.toolTurn(async (client) => {
+    const workspace = await client.callTool({ name: 'takt_list_tasks', arguments: { cwd: f.repositories[0]!, view: 'workspace' } });
+    expect(workspace.isError, firstTextContent(workspace.content)).not.toBe(true);
+    const epics = await client.callTool({ name: 'takt_list_epics', arguments: { cwd: f.repositories[0]! } });
+    expect(epics.isError, firstTextContent(epics.content)).not.toBe(true);
+    expect(JSON.parse(firstTextContent(epics.content))).toMatchObject({ epics: [] });
+    expect(await f.progress()).toBeUndefined();
+  });
+});
+
+it('rejects a read queued before a return is saved after the registration lock is released', async () => {
+  const f = await fixture();
+  const enteringSave = deferred<void>();
+  const allowSave = deferred<void>();
+  const saved = deferred<void>();
+  const release = deferred<void>();
+  const save = FileEventStore.prototype.saveDirectorRegistration;
+  vi.spyOn(FileEventStore.prototype, 'saveDirectorRegistration').mockImplementation(async function (this: FileEventStore, operationId, progress) {
+    if (progress.state !== 'returned') return save.call(this, operationId, progress);
+    enteringSave.resolve();
+    await allowSave.promise;
+    await save.call(this, operationId, progress);
+    saved.resolve();
+    await release.promise;
+  });
+  const lock = vi.spyOn(FileEventStore.prototype, 'withDirectorRegistrationLock');
+  const notify = vi.spyOn(notifications, 'sendSavedStandaloneQuestionNotification');
+  await f.toolTurn(async (client) => {
+    const registering = client.callTool({ name: DIRECTOR_REGISTRATION_TOOL,
+      arguments: { decision: { kind: 'question', body: '担当外の変更が必要です' } } });
+    let following: ReturnType<Client['callTool']> | undefined;
+    try {
+      await enteringSave.promise;
+      let finished = false;
+      following = client.callTool({ name: 'takt_list_goals',
+        arguments: { cwd: f.repositories[0]! } }).then((result) => { finished = true; return result; });
+      await vi.waitFor(() => expect(lock.mock.calls.length > 1 || finished).toBe(true));
+      expect(finished).toBe(false);
+      expect(await new StandaloneInquiryStore(f.directory, f.owner).list()).toEqual([]);
+      allowSave.resolve();
+      await saved.promise;
+      release.resolve();
+      expect((await registering).isError).not.toBe(true);
+      expect((await following).isError).toBe(true);
+      expect(await new StandaloneInquiryStore(f.directory, f.owner).list()).toEqual([]);
+      expect(notify).not.toHaveBeenCalled();
+    } finally {
+      allowSave.resolve(); release.resolve();
+      await Promise.allSettled([registering, ...(following === undefined ? [] : [following])]);
+    }
+  });
+  expect(await f.progress()).toMatchObject({ state: 'returned', goals: [], createdGoalIds: [] });
+});
+
+it('does not resume a returned registration through another decision or a new manager connection', async () => {
+  const f = await fixture();
+  const decision = { kind: 'question' as const, body: '担当外のリポジトリが必要です' };
+  expect((await f.register(decision)).isError).not.toBe(true);
+  const returned = await f.progress();
+  await f.settle();
+  for (const nextDecision of [{ kind: 'goal' as const }, f.epicDecision, decision]) {
+    await f.restartManager();
+    const response = await f.register(nextDecision);
+    expect(response.isError).not.toBe(true);
+    expect(JSON.parse(firstTextContent(response.content))).toEqual(returned);
+  }
+  expect(await f.progress()).toMatchObject({ state: 'returned', decision });
+  expect(await new StandaloneInquiryStore(f.directory, f.owner).list()).toEqual([]);
   for (const repository of f.repositories) expect((await new GoalStore(repository).list()).goals).toEqual([]);
   expect((await new EpicStore(f.directory, f.workspace.id).list()).epics).toEqual([]);
 });

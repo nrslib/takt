@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { ApprovedDirectorGoalSchema, DirectorRegistrationDecisionSchema, type DirectorRegistrationDecision } from '../core/daemon/goalRegistration.js';
+import { ApprovedDirectorGoalSchema, DirectorRegistrationDecisionSchema, DirectorRegistrationProgressSchema, type DirectorRegistrationDecision } from '../core/daemon/goalRegistration.js';
 import { validateDirectorRegistrationDecision, registerDirectorGoal } from '../features/manager/directorGoalRegistration.js';
 import { recoverDirectorRegistration, epicReason, goalContent } from '../features/manager/directorGoalRegistrationRecovery.js';
 import { handoffDirectorGoal } from '../features/director/goalRegistration.js';
@@ -121,10 +121,11 @@ it('recovers an unconfirmed manager turn as a saved failure without creating art
   expect(save).toHaveBeenCalledExactlyOnceWith(context.operationId, result);
 });
 
-it.each(['completed', 'failed', 'question'] as const)('preserves a terminal %s registration result during recovery', async (state) => {
+it.each(['completed', 'failed', 'returned'] as const)('preserves a terminal %s registration result during recovery', async (state) => {
   vi.spyOn(FileEventStore.prototype, 'withDirectorRegistrationLock').mockImplementation(async (_id, _signal, action) => action());
   vi.spyOn(FileEventStore.prototype, 'readDirectorDelegationEvent').mockResolvedValue(approvedEvent());
-  const previous: DirectorRegistrationProgress = { state, goals: [], createdGoalIds: [] };
+  const previous = DirectorRegistrationProgressSchema.parse({ state, goals: [], createdGoalIds: [],
+    ...(state === 'returned' ? { decision: { kind: 'question', body: '担当外のリポジトリが必要です' } } : {}) });
   vi.spyOn(FileEventStore.prototype, 'readDirectorRegistration').mockResolvedValue(previous);
   const save = vi.spyOn(FileEventStore.prototype, 'saveDirectorRegistration').mockResolvedValue(undefined);
   expect(await recoverDirectorRegistration('/unused', { operationId: 'approved-operation', proposal }, 'restart', new AbortController().signal)).toEqual(previous);
@@ -158,10 +159,14 @@ it('rejects registration without an approved turn context', async () => {
 
 it('does not accept replacement agreement content in a single-goal decision', () => {
   expect(DirectorRegistrationDecisionSchema.safeParse({ kind: 'goal', objective: 'changed' }).success).toBe(false);
-  expect(DirectorRegistrationDecisionSchema.safeParse({ kind: 'question', body: '範囲を変更できますか' }).success).toBe(true);
+  expect(DirectorRegistrationDecisionSchema.safeParse({ kind: 'question', body: '範囲の変更が必要です' }).success).toBe(true);
 });
 
-it.each<DirectorRegistrationDecision>([{ kind: 'goal' }, { kind: 'question', body: '範囲を変更できますか' }])(
+it.each([undefined, '', ' \n\t '])('rejects an empty return reason: %j', (body) => {
+  expect(DirectorRegistrationDecisionSchema.safeParse({ kind: 'question', body }).success).toBe(false);
+});
+
+it.each<DirectorRegistrationDecision>([{ kind: 'goal' }, { kind: 'question', body: '範囲の変更が必要です' }])(
   'validates a manager decision without changing the agreed proposal: %j', (decision) => {
     const original = structuredClone(proposal);
     validateDirectorRegistrationDecision(proposal, assignment, decision);

@@ -174,18 +174,18 @@ export class DaemonConversations implements ConversationOwner {
     if (registration !== undefined && result.outcome.kind !== 'deferred') {
       const outcome = result.outcome;
       const reason = outcome.kind === 'failed' ? outcome.message : outcome.kind === 'interrupted' ? 'Registration interrupted'
-        : outcome.result.kind === 'error' ? outcome.result.message : 'Manager finished without registering or asking a question';
+        : outcome.result.kind === 'error' ? outcome.result.message : 'Manager finished without registering or returning the proposal';
       const progress = await recoverDirectorRegistration(this.routing.directory,
         { operationId: result.operationId, proposal: registration }, reason, new AbortController().signal);
-      const ids = [...progress.createdGoalIds, ...(progress.epicId === undefined ? [] : [progress.epicId]),
-        ...(progress.questionId === undefined ? [] : [progress.questionId])].join(', ');
-      const language = (await globalDaemonConfiguration(this.routing.directory)).language ?? 'en';
-      const message = progress.state === 'failed'
-        ? getLabel('director.registrationFailed', language, { reason: progress.error ?? reason, ids })
-        : getLabel('director.registrationCompleted', language, { kind: progress.decision?.kind === 'epic' ? 'Epic'
-          : progress.state === 'question' ? 'Question' : 'Goal', ids });
-      await this.notification(registration.directorConversationId,
-        { id: `director-registration-${result.operationId}`, message }, new AbortController().signal);
+      if (progress.state !== 'returned') {
+        const ids = [...progress.createdGoalIds, ...(progress.epicId === undefined ? [] : [progress.epicId])].join(', ');
+        const language = (await globalDaemonConfiguration(this.routing.directory)).language ?? 'en';
+        const message = progress.state === 'failed'
+          ? getLabel('director.registrationFailed', language, { reason: progress.error ?? reason, ids })
+          : getLabel('director.registrationCompleted', language, { kind: progress.decision?.kind === 'epic' ? 'Epic' : 'Goal', ids });
+        await this.notification(registration.directorConversationId,
+          { id: `director-registration-${result.operationId}`, message }, new AbortController().signal);
+      }
     }
     if (result.outcome.kind !== 'deferred' && result.event.event.kind === 'director_message' && !isDirectorDelegation(result.event)) {
       await this.notifyResult(result);
