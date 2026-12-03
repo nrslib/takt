@@ -317,8 +317,7 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
     : [getLabel('director.inputHint', lang), getLabel('director.compactInputHint', lang), `Enter·${navigationKeys}`, `↵·${abbreviatedKeys}`];
   const promptHint = hints.find((hint) => measureWidth(hint) <= columns) ?? hints.at(-1)!;
   return <Box flexDirection="column" width={columns}>
-    <TranscriptView entries={entries} userMessageColors={FALLBACK_USER_MESSAGE_COLORS}
-      startupNotice={getLabel('director.experimentalNotice', lang)} />
+    <TranscriptView entries={entries} userMessageColors={FALLBACK_USER_MESSAGE_COLORS} />
     {summary !== '' && !modal && <Text>{summary}</Text>}
     {deletion.confirmation === null
       ? <DirectorInventoryDialog inventory={inventory} lang={lang} canDeleteGoal={deletion.canConfirm

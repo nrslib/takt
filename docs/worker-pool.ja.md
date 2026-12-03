@@ -52,7 +52,7 @@ daemon:
 takt daemon --resident
 ```
 
-すでに daemon が動いている場合は `takt daemon stop` で停止してから起動します。設定変更後も同じ手順で再起動してください。`--resident` は自動終了を抑える指定であり、OSの再起動後に自動起動する指定ではありません。停止・版違い・通常起動の終了条件は [CLI リファレンス](./cli-reference.ja.md#manager実験的)を参照してください。
+すでに daemon が動いている場合は `takt daemon stop` で停止してから起動します。設定変更後も同じ手順で再起動してください。`--resident` は自動終了を抑える指定であり、OSの再起動後に自動起動する指定ではありません。停止・版違い・通常起動の終了条件は [CLI リファレンス](./cli-reference.ja.md#manager)を参照してください。
 
 ## worker の登録と無人起動
 

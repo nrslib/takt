@@ -1,4 +1,4 @@
-# Using director (experimental)
+# Using director
 
 [English](./director.md) | [日本語](./director.ja.md) | [简体中文](./director.zh-CN.md)
 
@@ -14,7 +14,7 @@ takt director
 
 The daemon starts if needed and owns the conversation. Closing and reopening the TUI continues it, even when launched from another assigned repository. Previous messages and replies are not redisplayed.
 
-Director is experimental. Behavior, settings, and saved data formats may change without notice. Human and event turns incur provider costs.
+Human and event turns incur provider costs.
 
 ## Choose a manager
 
