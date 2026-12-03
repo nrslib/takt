@@ -215,49 +215,6 @@ export function createConversationTurnService(configDirectory: string, runtime: 
                 managerId: existing.managerId, operationId: existing.operationId,
                 message: getLabel('director.goalHandedOff', language, { id: existing.operationId }) } };
             }
-            if (existing?.state === 'reserved' && existing.revision === command.revision) {
-              const managerId = existing.managerId;
-              if (managerId === undefined || priorPending === null || priorPending.revision !== command.revision
-                || state.current.revision !== command.revision || priorPending.managerId !== managerId
-                || priorPending.repositoryDirectory !== existing.repositoryDirectory) throw new ConversationError('stale_summary');
-              const approvedManager = await resolveDirectorManager(configDirectory, managerId);
-              await resolveAssignedProjectRoot(existing.repositoryDirectory, approvedManager);
-              validateManagerSummary(priorPending.summary);
-              const next = nextRevision(state.current.revision);
-              try {
-                if (new GoalStore(existing.repositoryDirectory).find(existing.goalId) === undefined) {
-                  validateGoalBranchReferences(existing.repositoryDirectory, priorPending.summary.startBranch, priorPending.summary.integrationBranch);
-                }
-                io.signal.throwIfAborted();
-                const repositoryDirectory = await realpath(existing.repositoryDirectory);
-                const repositoryManagerId = conversationId({ kind: 'repository', repositoryDirectory });
-                const goal = await withManagerLifecycleLock(configDirectory, repositoryManagerId, io.signal,
-                  () => registerReservedGoal({ ...priorPending.summary,
-                    creationOrigin: 'director' as const,
-                    directorProposal: { conversationId: input.turn.conversationId, revision: existing.revision },
-                    cwd: repositoryDirectory, id: existing.goalId }, io.signal));
-                return { kind: 'completed', result: { kind: 'goal_registered', goal }, change: state.change({
-                  approval: { ...existing, state: 'registered' }, proposal: { revision: next, pending: null },
-                }) };
-              } catch (error) {
-                try {
-                  if (!await hasGoalRegistrationArtifacts(existing.repositoryDirectory, existing.goalId)) {
-                    await state.save({ approval: null });
-                  }
-                } catch (reconciliationError) {
-                  throw new Error(`Goal registration failed: ${String(error)}; reservation reconciliation failed: ${String(reconciliationError)}`, { cause: error });
-                }
-                throw error;
-              }
-            }
-            if (existing?.state === 'registered' && existing.revision === command.revision) {
-              if (command.requirePending) throw new ConversationError('stale_summary');
-              if (existing.managerId === undefined) throw new ConversationError('stale_summary');
-              const approvedManager = await resolveDirectorManager(configDirectory, existing.managerId);
-              await resolveAssignedProjectRoot(existing.repositoryDirectory, approvedManager);
-              return { kind: 'completed', result: { kind: 'goal_registered',
-                goal: await new GoalStore(existing.repositoryDirectory).get(existing.goalId) } };
-            }
             if (priorPending === null || priorPending.revision !== command.revision || state.current.revision !== command.revision) {
               throw new ConversationError('stale_summary');
             }
