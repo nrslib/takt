@@ -62,9 +62,12 @@ let cwd: string;
 let engine: WorkflowEngine | undefined;
 let lastAbortReason: string | undefined;
 const externalRoots: string[] = [];
+const gitRepositoryEnvKeys = ['GIT_INDEX_FILE', 'GIT_DIR', 'GIT_WORK_TREE'] as const;
 
-function git(...args: string[]): void {
-  execFileSync('git', args, { cwd, stdio: 'ignore' });
+function git(...args: string[]): string {
+  const env = { ...process.env };
+  for (const key of gitRepositoryEnvKeys) delete env[key];
+  return execFileSync('git', args, { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 }
 
 function scriptFilePath(): string {
@@ -337,7 +340,10 @@ function instructionReviewView(instruction: string) {
   return view;
 }
 
-beforeEach(() => {
+beforeEach(({ onTestFinished }) => {
+  onTestFinished(() => { vi.unstubAllEnvs(); });
+  for (const key of gitRepositoryEnvKeys) vi.stubEnv(key, undefined);
+
   vi.resetAllMocks();
   applyDefaultMocks();
   lastAbortReason = undefined;
@@ -901,13 +907,13 @@ process.exit(count % 2 === 1 ? 7 : 0);
     const abort = vi.fn();
     engine.on('workflow:abort', abort);
     engine.on('workflow:abort', (_state, reason) => { lastAbortReason = String(reason); });
-    const providers: Array<string | undefined> = [];
+    const providerCalls: Array<Pick<StepProviderInfo, 'provider' | 'model'>> = [];
     const instructions: string[] = [];
     vi.mocked(runAgent).mockImplementation(async (_persona, instruction, options) => {
       options.onPromptResolved?.({ systemPrompt: '', userInstruction: instruction });
-      providers.push(options.resolvedProvider);
+      providerCalls.push({ provider: options.resolvedProvider, model: options.resolvedModel });
       instructions.push(instruction);
-      if (providers.length === 2) {
+      if (providerCalls.length === 2) {
         return makeResponse({
           persona: 'edit',
           status: 'rate_limited',
@@ -933,7 +939,11 @@ process.exit(count % 2 === 1 ? 7 : 0);
       expect(engine.getState().status).toBe('aborted');
     }
 
-    expect(providers).toEqual(['codex', 'codex', 'opencode']);
+    expect(providerCalls).toEqual([
+      { provider: 'codex', model: 'primary-model' },
+      { provider: 'codex', model: 'primary-model' },
+      { provider: 'opencode', model: 'fallback-model' },
+    ]);
     expect(readFileSync(join(cwd, '.takt', 'check-count'), 'utf8')).toBe('2');
     expect(runReportPhase).not.toHaveBeenCalled();
     expect(mockRuleEvaluation).not.toHaveBeenCalled();
@@ -1744,7 +1754,7 @@ writeFileSync(${JSON.stringify(receivedPath)}, JSON.stringify({
 
     expect(evidence).toMatchObject({ status: 'PASS', exitCode: 0 });
     const inputPath = join(cwd, evidence.inputPath!);
-    const repositoryRoot = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd, encoding: 'utf8' }).trimEnd();
+    const repositoryRoot = git('rev-parse', '--show-toplevel').trimEnd();
     const expectedInput = { scope: 'task_diff', repository_root: repositoryRoot, changed_files: [changedFile] };
     expect(JSON.parse(readFileSync(inputPath, 'utf8'))).toEqual(expectedInput);
     expect(JSON.parse(readFileSync(join(cwd, receivedPath), 'utf8'))).toEqual({
@@ -2506,6 +2516,7 @@ steps:
       expect(summary.attempts.map(({ step }) => step)).toEqual([
         setup.name, ...completedRoundSteps, sibling.name, own.name,
       ]);
+      const preResumeResultPaths = summary.attempts.map(({ result }) => result);
       const completedResults = summary.attempts.slice(0, -2);
       const [originalSibling, ownResult] = summary.attempts.slice(-2);
       if (savedFormat === 'legacy sibling evidence') {
@@ -2538,10 +2549,13 @@ steps:
         ...(joined.upstream_results ?? []).flatMap(({ attempts }) => attempts),
         ...joined.previous_results,
       ];
+      const joinedResultPaths = joinedAttempts.map(({ resultPath }) => resultPath);
+      for (const resultPath of preResumeResultPaths) {
+        expect(joinedResultPaths.filter((joinedPath) => joinedPath === resultPath)).toEqual([resultPath]);
+      }
       // A sibling runs again on resume and saves another attempt before the join.
       const savedResultPaths = readSummary().attempts.map(({ result }) => result);
-      expect(joinedAttempts.map(({ resultPath }) => resultPath).sort())
-        .toEqual(savedResultPaths.sort());
+      expect(joinedResultPaths.sort()).toEqual(savedResultPaths.sort());
       expect(new Set(savedResultPaths).size).toBe(savedResultPaths.length);
     },
   );
@@ -2596,7 +2610,7 @@ export function run(input: string, format?: string): void {
   });
 
   it('passes the required builtin AST check with a source-suffixed gitlink directory', async () => {
-    const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd, encoding: 'utf8' }).trim();
+    const head = git('rev-parse', 'HEAD').trim();
     const submodulePath = 'vendor.ts';
     mkdirSync(join(cwd, submodulePath));
     git('update-index', '--add', '--cacheinfo', `160000,${head},${submodulePath}`);
