@@ -1,9 +1,13 @@
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createHash, type BinaryToTextEncoding } from 'node:crypto';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { MachineCheckEvidence, ResolvedMachineCheck } from '../core/models/index.js';
-import { MachineCheckAttemptTracker } from '../core/workflow/machine-checks/attempts.js';
+import { MachineCheckAttemptTracker, machineCheckFingerprint, machineCheckOpaqueId } from '../core/workflow/machine-checks/attempts.js';
+import { InstructionBuilder } from '../core/workflow/instruction/InstructionBuilder.js';
+import { ReportInstructionBuilder } from '../core/workflow/instruction/ReportInstructionBuilder.js';
+import { expandMachineCheckDirectives } from '../core/workflow/machine-checks/directives.js';
 import {
   MachineCheckAttemptReservationConflictError,
   readMachineCheckAttemptAllocations,
@@ -15,8 +19,10 @@ import {
 } from '../core/workflow/machine-checks/evidence.js';
 import { runMachineChecks } from '../core/workflow/machine-checks/runner.js';
 import { renderMachineCheckReviewResults } from '../core/workflow/machine-checks/review-results.js';
+import { getExecutionSecrets, setExecutionSecrets } from '../shared/utils/execution-secrets.js';
 import * as redundantOptionalCall from '../core/workflow/machine-checks/redundant-optional-call.js';
 import { makeStep } from './engine-test-helpers.js';
+import { makeInstructionContext } from './test-helpers.js';
 import { makeMachineCheckEvidence } from './helpers/machine-check-evidence.js';
 import { parseMachineCheckReviewResults } from './helpers/machine-check-review-results.js';
 
@@ -24,6 +30,33 @@ vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>();
   return { ...actual, lstatSync: vi.fn(actual.lstatSync) };
 });
+
+vi.mock('node:crypto', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:crypto')>();
+  return { ...actual, createHash: vi.fn(actual.createHash) };
+});
+
+const collidingCheckIds = ['custom/fixture-collision-first', 'custom/fixture-collision-second'];
+
+async function mockCheckFingerprintCollision(onFinished: typeof onTestFinished): Promise<void> {
+  const { createHash: actualCreateHash } = await vi.importActual<typeof import('node:crypto')>('node:crypto');
+  onFinished(() => { vi.mocked(createHash).mockImplementation(actualCreateHash); });
+  vi.mocked(createHash).mockImplementation((algorithm, options) => {
+    const hash = actualCreateHash(algorithm, options);
+    const update = vi.spyOn(hash, 'update');
+    const digest = hash.digest.bind(hash);
+    hash.digest = ((encoding?: BinaryToTextEncoding) => {
+      const bytes = digest();
+      const value = update.mock.calls[0]?.[0];
+      if (algorithm === 'sha256' && typeof value === 'string' && collidingCheckIds.includes(value)) {
+        // Keep the actual suffix while forcing both fixture IDs into the same 128-bit prefix.
+        bytes.fill(0x5a, 0, 16);
+      }
+      return encoding === undefined ? bytes : bytes.toString(encoding);
+    }) as typeof hash.digest;
+    return hash;
+  });
+}
 
 const roots: string[] = [];
 
@@ -252,6 +285,432 @@ describe('machine check evidence persistence', () => {
       changed_files: ['src/input.ts', changedFile],
     });
     if (process.platform !== 'win32') expect(statSync(inputPath).mode & 0o777).toBe(0o600);
+  });
+
+  it('publishes distinct, readable artifact references for two masked checks across resume', async ({ onTestFinished }) => {
+    const projectRoot = project();
+    const runRoot = join(projectRoot, '.takt', 'runs', 'run');
+    const secretValues = ['fixture-check-value', 'fixture-other-value'];
+    const originalSecrets = getExecutionSecrets();
+    onTestFinished(() => setExecutionSecrets(originalSecrets));
+    setExecutionSecrets([...originalSecrets, ...secretValues]);
+    const checkIds = secretValues.map((value) => `custom/${value}`);
+    const checks: ResolvedMachineCheck[] = checkIds.map((uses) => ({
+      uses,
+      enforcement: 'required',
+      maxAttempts: 1,
+      onExhausted: 'abort',
+      definition: {
+        name: uses,
+        source: 'project',
+        sourcePath: join(projectRoot, '.takt', 'checks', `${uses}.yaml`),
+        executor: { type: 'builtin', check: 'redundant_optional_call' },
+        applicability: {},
+        defaults: { scope: 'task_diff', enforcement: 'required', maxAttempts: 1, onExhausted: 'abort' },
+      },
+    }));
+    const run = async (attempts: MachineCheckAttemptTracker, evidenceHistory: MachineCheckEvidence[]) => {
+      const result = await runMachineChecks({
+        machineChecks: checks,
+        projectRoot,
+        runRoot,
+        entry: attempts.beginStep('edit', 'edit'),
+        getReviewScope: () => ({
+          kind: 'collected',
+          repositoryRoot: projectRoot,
+          paths: [],
+          source: { kind: 'working_tree', baseRange: { kind: 'base_branch_head' } },
+        }),
+        attempts,
+        evidenceHistory,
+      });
+      if (!result.ok || result.evidence === undefined) throw new Error('The checks did not complete');
+      return result.evidence;
+    };
+
+    const first = await run(new MachineCheckAttemptTracker(), []);
+    const publicIds = first.map(({ displayUses }) => displayUses);
+    for (const { resultPath, stdoutPath, stderrPath } of first) {
+      for (const path of [resultPath!, stdoutPath!, stderrPath!]) {
+        expect.soft(existsSync(join(projectRoot, path)), 'Reference resolves to a saved artifact').toBe(true);
+      }
+    }
+    expect(new Set(publicIds).size).toBe(checkIds.length);
+
+    setExecutionSecrets(originalSecrets);
+    const restored = readMachineCheckEvidenceHistory({ runRoot, projectRoot });
+    expect(restored).toEqual(first);
+    const resumedTracker = new MachineCheckAttemptTracker();
+    resumedTracker.restoreArtifactSequences(restored, readMachineCheckAttemptAllocations(runRoot));
+    const second = await run(resumedTracker, [...restored]);
+    expect(second.map(({ displayUses }) => displayUses)).toEqual(publicIds);
+    const report = new ReportInstructionBuilder(makeStep('edit', {
+      machineChecks: checks,
+      outputContracts: [{ name: 'report.md', format: 'Check findings' }],
+    }), {
+      ...makeInstructionContext({ machineCheckEntrySequence: 2, machineCheckEvidence: [...restored, ...second] }),
+      reportDir: projectRoot,
+    }).build();
+    expect(parseMachineCheckReviewResults(report)).toMatchObject({
+      current_results: second.map(({ displayUses, resultPath, stdoutPath, stderrPath }) => ({
+        check_id: displayUses, status: 'PASS', latest_result: { uses: displayUses, resultPath, stdoutPath, stderrPath },
+      })),
+    });
+    for (const secretValue of secretValues) expect(report).not.toContain(secretValue);
+
+    for (const [index, uses] of checkIds.entries()) {
+      for (const [offset, attempts] of [restored, second].entries()) {
+        const sequence = offset + 1;
+        const attempt = attempts[index]!;
+        expect(attempt).toMatchObject({ uses, status: 'PASS', artifactSequence: sequence });
+        const attemptDir = reservedAttemptDirectory(runRoot, 'edit', uses, sequence);
+        expect(join(projectRoot, attempt.resultPath!)).toBe(join(attemptDir, 'result.json'));
+        expect(join(projectRoot, attempt.stdoutPath!)).toBe(join(attemptDir, 'stdout.log'));
+        expect(join(projectRoot, attempt.stderrPath!)).toBe(join(attemptDir, 'stderr.log'));
+        for (const path of [attempt.inputPath!, attempt.resultPath!, attempt.stdoutPath!, attempt.stderrPath!]) {
+          expect(statSync(join(projectRoot, path)).isFile()).toBe(true);
+          for (const secretValue of secretValues) expect(path).not.toContain(secretValue);
+        }
+        expect(JSON.parse(readFileSync(join(projectRoot, attempt.resultPath!), 'utf8'))).toMatchObject({
+          check_id: publicIds[index], status: 'PASS', artifact_sequence: sequence,
+        });
+      }
+    }
+
+    const summary = readFileSync(join(runRoot, 'machine-checks', 'summary.json'), 'utf8');
+    for (const secretValue of secretValues) expect(summary).not.toContain(secretValue);
+    expect(JSON.parse(summary)).toMatchObject({
+      attempts: [...publicIds, ...publicIds].map((check_id) => ({ check_id, status: 'PASS' })),
+    });
+  });
+
+  it('publishes only references to existing regular files of the expected kind after resume', () => {
+    const projectRoot = project();
+    const runRoot = join(projectRoot, 'run');
+    const saved = writeAttempt({
+      projectRoot, runRoot, stepName: 'edit', artifactSequence: 1, status: 'PASS', history: [],
+    });
+    const summaryPath = join(projectRoot, saved.summaryPath!);
+    const summary = JSON.parse(readFileSync(summaryPath, 'utf8'));
+    summary.attempts[0].result = saved.stderrPath;
+    const modifiedSummary = JSON.stringify(summary);
+    writeFileSync(summaryPath, modifiedSummary);
+    rmSync(join(projectRoot, saved.inputPath!));
+    const stdoutPath = join(projectRoot, saved.stdoutPath!);
+    rmSync(stdoutPath);
+    mkdirSync(stdoutPath);
+    const resultPath = join(projectRoot, saved.resultPath!);
+    const originalResult = readFileSync(resultPath, 'utf8');
+
+    const review = renderMachineCheckReviewResults({
+      step: makeStep('edit'),
+      entrySequence: 1,
+      evidence: readMachineCheckEvidenceHistory({ runRoot, projectRoot }),
+      directiveCheckIds: [saved.uses],
+    });
+    const expectedAttempt = {
+      ...saved, resultPath: undefined, inputPath: undefined, stdoutPath: undefined,
+    };
+    expect(parseMachineCheckReviewResults(review)).toEqual({
+      current_step: 'edit',
+      current_entry_sequence: 1,
+      current_results: [{
+        check_id: saved.uses, status: 'PASS', attempts: [expectedAttempt], latest_result: expectedAttempt,
+      }],
+      previous_results: [],
+    });
+    expect(readFileSync(summaryPath, 'utf8')).toBe(modifiedSummary);
+    expect(readFileSync(resultPath, 'utf8')).toBe(originalResult);
+  });
+
+  it.each([true, false])('keeps colliding masked checks and findings distinct with allocations present=%s', async (keepAllocations) => {
+    await mockCheckFingerprintCollision(onTestFinished);
+    const projectRoot = project();
+    const runRoot = join(projectRoot, 'run');
+    const paths = { projectRoot, runRoot };
+    const tracker = new MachineCheckAttemptTracker();
+    const originalSecrets = getExecutionSecrets();
+    const fixtureSecrets = collidingCheckIds.map((uses) => uses.split('/')[1]!);
+    onTestFinished(() => setExecutionSecrets(originalSecrets));
+    setExecutionSecrets([...originalSecrets, ...fixtureSecrets]);
+
+    const entry = tracker.beginStep('review', 'review');
+    const policy = expandMachineCheckDirectives({
+      content: collidingCheckIds.map((uses) => `{{machine_check:${uses}}}`).join('\n'),
+      language: 'en',
+      sourceLabel: 'review policy',
+      assertKnown: (uses) => expect(collidingCheckIds).toContain(uses),
+    });
+    const history: MachineCheckEvidence[] = [];
+    for (const [index, uses] of collidingCheckIds.entries()) {
+      const allocated = tracker.nextAttempt(entry, uses);
+      const attempt = {
+        ...evidence(entry.stepName, allocated.artifactSequence, index === 0 ? 'FAIL' : 'PASS'),
+        ...allocated,
+        uses,
+        displayUses: tracker.displayCheckId(uses),
+      };
+      const { resultPath } = reserveMachineCheckAttempt({ ...paths, ...attempt });
+      history.push(writeMachineCheckEvidence({
+        ...paths,
+        reservedStepName: entry.stepName,
+        evidence: attempt,
+        executor: { type: 'builtin', check: 'redundant_optional_call' },
+        cwd: projectRoot,
+        history,
+      }));
+      if (!keepAllocations) rmSync(join(projectRoot, dirname(resultPath), 'allocation.json'));
+    }
+
+    const reversedTracker = new MachineCheckAttemptTracker();
+    const reversedAliases = [...collidingCheckIds].reverse().map((uses) => reversedTracker.displayCheckId(uses));
+    const aliases = history.map(({ displayUses }) => displayUses);
+    expect.soft(new Set(aliases).size).toBe(2);
+    expect(aliases).toEqual(reversedAliases.reverse());
+    expect.soft(history.map(({ artifactSequence }) => artifactSequence)).toEqual([1, 1]);
+    for (const [index, { resultPath, status, findings }] of history.entries()) {
+      expect(JSON.parse(readFileSync(join(projectRoot, resultPath!), 'utf8'))).toMatchObject({
+        check_id: aliases[index], status, findings,
+      });
+    }
+
+    setExecutionSecrets(originalSecrets);
+    const restored = readMachineCheckEvidenceHistory(paths);
+    expect.soft(restored.map(({ uses }) => uses)).toEqual(keepAllocations ? collidingCheckIds : aliases);
+    const instruction = new InstructionBuilder(
+      makeStep('review', { policyContents: [policy] }),
+      makeInstructionContext({ machineCheckEntrySequence: entry.entrySequence, machineCheckEvidence: restored }),
+    ).build();
+    expect(parseMachineCheckReviewResults(instruction)).toMatchObject({
+      current_results: history.map(({ displayUses, status, findings, resultPath }) => ({
+        check_id: displayUses, status, latest_result: { uses: displayUses, status, findings, resultPath },
+      })),
+    });
+    const headings = instruction.split('\n').filter((line) => line.startsWith('### Machine check coordination: '));
+    expect(headings).toEqual(aliases.map((alias) => `### Machine check coordination: ${alias}`));
+    for (const secret of fixtureSecrets) expect(instruction).not.toContain(secret);
+
+    const summaryPath = join(runRoot, 'machine-checks', 'summary.json');
+    const legacySummary = JSON.parse(readFileSync(summaryPath, 'utf8'));
+    const shortFingerprint = machineCheckFingerprint(collidingCheckIds[0]!);
+    expect(machineCheckFingerprint(collidingCheckIds[1]!)).toEqual(shortFingerprint);
+    for (const attempt of legacySummary.attempts) {
+      attempt.artifact_check_id = shortFingerprint;
+      attempt.check_id = machineCheckOpaqueId(shortFingerprint);
+    }
+    writeFileSync(summaryPath, JSON.stringify(legacySummary));
+
+    // The reviewer must ignore short fingerprints even if the current configuration has only one candidate.
+    const requestedIds = keepAllocations ? collidingCheckIds.slice(0, 1) : collidingCheckIds;
+    const legacyResults = renderMachineCheckReviewResults({
+      step: makeStep(entry.stepName),
+      entrySequence: entry.entrySequence,
+      evidence: readMachineCheckEvidenceHistory(paths),
+      directiveCheckIds: requestedIds,
+    });
+    expect(parseMachineCheckReviewResults(legacyResults)).toMatchObject({
+      current_results: aliases.slice(0, requestedIds.length).map((check_id) => ({ check_id, status: 'NOT_RUN', attempts: [] })),
+    });
+
+    if (keepAllocations) {
+      // Leave only the FAILing check's allocation while the summary contains the other check's PASS.
+      legacySummary.attempts = [legacySummary.attempts[1]];
+      writeFileSync(summaryPath, JSON.stringify(legacySummary));
+      rmSync(join(projectRoot, dirname(history[1]!.resultPath!), 'allocation.json'));
+      const restoredLegacy = readMachineCheckEvidenceHistory(paths);
+      expect(restoredLegacy.map(({ uses, status }) => ({ uses, status }))).toEqual([
+        { uses: machineCheckOpaqueId(shortFingerprint), status: 'PASS' },
+      ]);
+    }
+
+    const resumed = new MachineCheckAttemptTracker();
+    resumed.restoreArtifactSequences(readMachineCheckEvidenceHistory(paths), readMachineCheckAttemptAllocations(runRoot));
+    const resumedEntry = resumed.beginStep(entry.stepName, entry.stepIdentity);
+    expect(collidingCheckIds.map((uses) => resumed.nextAttempt(resumedEntry, uses).artifactSequence))
+      .toEqual(keepAllocations ? [2, 1] : [1, 1]);
+  });
+
+  it.each(['opaque', 'short opaque', 'legacy'] as const)('preserves the attempt when a %s summary has no private allocation', (format) => {
+    const projectRoot = project();
+    const runRoot = join(projectRoot, 'run');
+    const paths = { projectRoot, runRoot };
+    const secretValue = 'fixture-no-allocation';
+    const uses = `custom/${secretValue}`;
+    const originalSecrets = getExecutionSecrets();
+    onTestFinished(() => setExecutionSecrets(originalSecrets));
+    setExecutionSecrets([...originalSecrets, secretValue]);
+    const reservation = { ...paths, stepName: 'edit', uses, artifactSequence: 1, entrySequence: 1 };
+    const { resultPath, summaryPath } = reserveMachineCheckAttempt(reservation);
+    const saved = writeMachineCheckEvidence({
+      ...paths,
+      reservedStepName: 'edit',
+      evidence: { ...evidence('edit', 1, 'PASS'), uses },
+      executor: { type: 'builtin', check: 'redundant_optional_call' },
+      cwd: projectRoot,
+      history: [],
+    });
+    const alias = saved.displayUses!;
+    const fingerprint = machineCheckFingerprint(uses);
+    const storedAlias = format === 'opaque' ? alias : machineCheckOpaqueId(fingerprint);
+    const storedResultPath = resultPath.replace(alias, storedAlias);
+    rmSync(join(projectRoot, dirname(resultPath), 'allocation.json'));
+    if (format !== 'opaque') {
+      const aliasDirectory = dirname(dirname(dirname(resultPath)));
+      renameSync(join(projectRoot, aliasDirectory), join(projectRoot, aliasDirectory.replace(alias, storedAlias)));
+      const absoluteSummaryPath = join(projectRoot, summaryPath);
+      const storedId = format === 'legacy' ? 'custom/[REDACTED]' : storedAlias;
+      const summary = JSON.parse(readFileSync(absoluteSummaryPath, 'utf8').replaceAll(alias, storedId));
+      summary.attempts[0].artifact_check_id = fingerprint;
+      writeFileSync(absoluteSummaryPath, JSON.stringify(summary));
+    }
+    const absoluteResultPath = join(projectRoot, storedResultPath);
+    const originalResult = readFileSync(absoluteResultPath, 'utf8');
+
+    setExecutionSecrets(originalSecrets);
+    const restored = readMachineCheckEvidenceHistory(paths);
+    expect(restored).toHaveLength(1);
+    expect(restored[0]!.uses).toBe(storedAlias);
+    expect(restored[0]!.resultPath).toBe(format === 'legacy' ? undefined : storedResultPath);
+    const reviewerResults = renderMachineCheckReviewResults({
+      step: makeStep('edit'),
+      entrySequence: 1,
+      evidence: restored,
+      directiveCheckIds: [uses],
+    });
+    expect(parseMachineCheckReviewResults(reviewerResults)).toMatchObject({
+      current_results: [format === 'opaque' ? {
+        check_id: alias,
+        status: 'PASS',
+        latest_result: { uses: alias, resultPath: storedResultPath },
+      } : { check_id: alias, status: 'NOT_RUN', attempts: [] }],
+    });
+    const tracker = new MachineCheckAttemptTracker();
+    tracker.restoreArtifactSequences(restored, readMachineCheckAttemptAllocations(runRoot));
+    const entry = tracker.beginStep('edit', 'edit');
+    const next = tracker.nextAttempt(entry, uses);
+    expect(next.artifactSequence).toBe(format === 'opaque' ? 2 : 1);
+    const displayUses = tracker.displayCheckId(uses);
+    expect(displayUses).toBe(saved.displayUses);
+    const reserved = reserveMachineCheckAttempt({ ...reservation, ...next, displayUses });
+    expect(reserved.resultPath).not.toBe(storedResultPath);
+    expect(dirname(dirname(reserved.resultPath))).toBe(dirname(dirname(resultPath)));
+    expect(readFileSync(absoluteResultPath, 'utf8')).toBe(originalResult);
+  });
+
+  it('shows current, upstream, and previous results after resuming without private allocations', ({ onTestFinished }) => {
+    const projectRoot = project();
+    const runRoot = join(projectRoot, 'run');
+    const paths = { projectRoot, runRoot };
+    const secretValue = 'fixture-resumed-check';
+    const otherSecretValue = 'fixture-unrelated-check';
+    const uses = `custom/${secretValue}`;
+    const otherCheck = `custom/${otherSecretValue}`;
+    const originalSecrets = getExecutionSecrets();
+    onTestFinished(() => setExecutionSecrets(originalSecrets));
+    setExecutionSecrets([...originalSecrets, secretValue, otherSecretValue]);
+
+    const attempts = [
+      { ...evidence('review', 1, 'FAIL', 1), uses, findings: [{ message: 'previous finding' }] },
+      { ...evidence('review', 2, 'FAIL', 2), uses, findings: [{ message: 'upstream finding' }] },
+      { ...evidence('review', 3, 'FAIL', 3), uses, findings: [{ message: 'current finding' }] },
+      { ...evidence('review', 4, 'PASS', 3), uses, attempt: 2 },
+      { ...evidence('review', 1, 'FAIL', 3), uses: otherCheck, findings: [{ message: 'unrelated finding' }] },
+    ];
+    const history: MachineCheckEvidence[] = [];
+    for (const attempt of attempts) {
+      const { resultPath } = reserveMachineCheckAttempt({ ...paths, ...attempt });
+      history.push(writeMachineCheckEvidence({
+        ...paths,
+        reservedStepName: attempt.stepName,
+        evidence: attempt,
+        executor: { type: 'builtin', check: 'redundant_optional_call' },
+        cwd: projectRoot,
+        history,
+      }));
+      rmSync(join(projectRoot, dirname(resultPath), 'allocation.json'));
+    }
+
+    setExecutionSecrets(originalSecrets);
+    expect(readMachineCheckAttemptAllocations(runRoot)).toEqual([]);
+    const restored: MachineCheckEvidence[] = [];
+    restoreMachineCheckEvidenceHistory({ ...paths, isChildWorkflow: false }, restored);
+    const policy = expandMachineCheckDirectives({
+      content: `{{machine_check:${uses}}}`,
+      language: 'en',
+      sourceLabel: 'review policy',
+      assertKnown: (checkId) => expect(checkId).toBe(uses),
+    });
+    const instruction = new InstructionBuilder(
+      makeStep('review', { policyContents: [policy] }),
+      makeInstructionContext({ machineCheckEntrySequence: 3, machineCheckEvidence: restored }),
+    ).build();
+
+    const alias = history[0]!.displayUses;
+    expect(alias).toMatch(/^~[A-F0-9]{64}$/);
+    expect(restored.map((attempt) => attempt.uses)).toEqual([
+      alias, alias, alias, alias, history[4]!.displayUses,
+    ]);
+    const publicResult = ({ entrySequence, status, enforcement, findings }: MachineCheckEvidence) => (
+      expect.objectContaining({ uses: alias, entrySequence, status, enforcement, findings })
+    );
+    const previous = publicResult(attempts[0]!);
+    const upstream = publicResult(attempts[1]!);
+    const currentFailure = publicResult(attempts[2]!);
+    const currentPass = publicResult(attempts[3]!);
+    expect(parseMachineCheckReviewResults(instruction)).toMatchObject({
+      current_results: [{
+        check_id: alias, status: 'PASS', attempts: [currentFailure, currentPass], latest_result: currentPass,
+      }],
+      upstream_results: [{
+        check_id: alias, status: 'FAIL', attempts: [upstream], latest_result: upstream,
+      }],
+      previous_results: [previous],
+    });
+    expect(instruction).not.toContain(secretValue);
+    expect(instruction).not.toContain(otherSecretValue);
+  });
+
+  it('uses the restored display ID in a policy expanded after removing the secret', ({ onTestFinished }) => {
+    const projectRoot = project();
+    const runRoot = join(projectRoot, 'run');
+    const secretValue = 'fixture-policy-value';
+    const uses = `custom/${secretValue}`;
+    const originalSecrets = getExecutionSecrets();
+    onTestFinished(() => setExecutionSecrets(originalSecrets));
+    setExecutionSecrets([...originalSecrets, secretValue]);
+    reserveMachineCheckAttempt({ runRoot, projectRoot, stepName: 'edit', uses, artifactSequence: 1, entrySequence: 1 });
+    writeMachineCheckEvidence({
+      runRoot,
+      projectRoot,
+      reservedStepName: 'edit',
+      evidence: { ...evidence('edit', 1, 'PASS'), uses },
+      executor: { type: 'builtin', check: 'redundant_optional_call' },
+      cwd: projectRoot,
+      history: [],
+    });
+
+    setExecutionSecrets(originalSecrets);
+    const restored = readMachineCheckEvidenceHistory({ runRoot, projectRoot });
+    const policy = expandMachineCheckDirectives({
+      content: `{{machine_check:${uses}}}`,
+      language: 'en',
+      sourceLabel: 'review policy',
+      assertKnown: (checkId) => expect(checkId).toBe(uses),
+    });
+    expect(policy.machineCheckIds).toEqual([uses]);
+    const instruction = new InstructionBuilder(
+      makeStep('review', { policyContents: [policy] }),
+      makeInstructionContext({ machineCheckEntrySequence: 2, machineCheckEvidence: restored }),
+    ).build();
+
+    const heading = instruction.split('\n').find((line) => line.startsWith('### Machine check coordination: '));
+    const displayId = restored[0]!.displayUses!;
+    expect(heading).toBe(`### Machine check coordination: ${displayId}`);
+    expect(instruction).not.toContain(secretValue);
+    expect(parseMachineCheckReviewResults(instruction)).toMatchObject({
+      current_results: [{ check_id: displayId, status: 'NOT_RUN' }],
+      upstream_results: [{ check_id: displayId, status: 'PASS', latest_result: { uses: displayId } }],
+    });
   });
 
   it('restores sequences when the latest allocation is newer than the summary', () => {

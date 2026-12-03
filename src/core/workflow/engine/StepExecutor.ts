@@ -1,4 +1,6 @@
 import { reportInputEntries } from '../../models/workflow-report-input.js';
+import { renderMachineCheckPolicy } from '../machine-checks/directives.js';
+import { machineCheckDisplayResolver } from '../machine-checks/review-results.js';
 /**
  * Executes a single workflow step through the 3-phase model.
  *
@@ -943,8 +945,14 @@ export class StepExecutor {
         `Configuration error: step "${step.name}" references unknown facet pool "${dynamicFacetStep.dynamicFacets.pool}"`,
       );
     }
+    const displayCheckId = this.resolveMachineCheckDisplayId();
     const result = await this.deps.dynamicFacetSelectorCoordinator.resolveDynamicFacets(
-      dynamicFacetStep,
+      {
+        ...dynamicFacetStep,
+        policyContents: dynamicFacetStep.policyContents?.map((policy) => (
+          renderMachineCheckPolicy(policy, displayCheckId)
+        )),
+      },
       state,
       task,
       pool,
@@ -1555,6 +1563,11 @@ export class StepExecutor {
     }
   }
 
+  private resolveMachineCheckDisplayId(): (uses: string) => string {
+    const tracker = this.deps.machineCheckAttempts;
+    return tracker?.displayCheckId.bind(tracker) ?? machineCheckDisplayResolver(this.deps.machineCheckEvidence);
+  }
+
   prepareInstruction(
     step: WorkflowStep,
     stepIteration: number,
@@ -1576,11 +1589,16 @@ export class StepExecutor {
     const parallelGateFailure = parallelRetry?.gateFailure;
     const usePreviousOutput = parallelGateFailure === undefined
       && (parallelRetry === undefined || previousOutput?.beforeReportGateFailed !== true);
+    const displayCheckId = this.resolveMachineCheckDisplayId();
+    const policyMachineCheckIds = step.policyContents?.flatMap((policy) => policy.machineCheckIds ?? []);
     const policySnapshot = this.writeFacetSnapshot(
       'policy',
       step.name,
       stepIteration,
-      step.policyContents,
+      // Dynamic selection combines the IDs on the first policy, regardless of where the headings appear.
+      step.policyContents?.map((policy) => (
+        renderMachineCheckPolicy({ ...policy, machineCheckIds: policyMachineCheckIds }, displayCheckId)
+      )),
       transaction,
     );
     const knowledgeSnapshot = this.writeFacetSnapshot(
@@ -1627,7 +1645,6 @@ export class StepExecutor {
       this.deps.getCurrentWorkflowStack?.() ?? [],
     );
     const reviewScope = this.deps.getReviewScope();
-    const policyMachineCheckIds = step.policyContents?.flatMap((policy) => policy.machineCheckIds ?? []);
     const instruction = new InstructionBuilder(step, {
       task,
       goalSpecificationPaths: this.deps.goalSpecificationPaths,
@@ -1656,6 +1673,7 @@ export class StepExecutor {
         machineCheckEntry, this.deps.machineCheckEvidence,
       ) ?? this.deps.machineCheckEvidence,
       machineCheckEntrySequence: machineCheckEntry?.entrySequence,
+      machineCheckDisplayId: displayCheckId,
       policyContents: policySnapshot
         ? policySnapshot.content.map((content) => ({
           content,
@@ -1790,6 +1808,7 @@ export class StepExecutor {
               machineCheckEntry, machineCheckEvidence,
             ) ?? machineCheckEvidence,
             machineCheckEntrySequence: machineCheckEntry?.entrySequence,
+            machineCheckDisplayId: this.resolveMachineCheckDisplayId(),
           },
           (reportName) => {
             writtenReports.add(reportName);

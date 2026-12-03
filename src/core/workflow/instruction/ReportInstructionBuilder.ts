@@ -38,6 +38,7 @@ export interface ReportInstructionContext {
   /** Step iteration (for {step_iteration} replacement) */
   stepIteration: number;
   machineCheckEntrySequence?: number;
+  machineCheckDisplayId?: (uses: string) => string;
   /** Language */
   language?: Language;
   /** Target report file name (when generating a single report) */
@@ -162,6 +163,7 @@ export class ReportInstructionBuilder {
         step: this.step,
         entrySequence: this.context.machineCheckEntrySequence,
         evidence: this.context.machineCheckEvidence,
+        displayCheckId: this.context.machineCheckDisplayId,
         directiveCheckIds: this.step.policyContents?.flatMap((content) => content.machineCheckIds ?? []) ?? [],
       }),
     });

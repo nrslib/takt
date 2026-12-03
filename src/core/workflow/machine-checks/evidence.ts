@@ -1,6 +1,6 @@
 import { chmodSync, mkdirSync, readdirSync } from 'node:fs';
 
-import { basename, dirname, join, relative, resolve } from 'node:path';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { z } from 'zod/v4';
 import {
   MACHINE_CHECK_STATUSES,
@@ -8,12 +8,19 @@ import {
   type MachineCheckExecutor,
 } from '../../models/machine-check-types.js';
 import {
+  indexMachineCheckIdsByFullFingerprint,
+  isMachineCheckOpaqueId,
+  legacyMachineCheckOpaqueId,
   machineCheckArtifactStepHash,
+  machineCheckDisplayId,
   machineCheckFingerprint,
+  machineCheckIdFingerprint,
+  machineCheckOpaqueId,
   type MachineCheckAttemptAllocation,
 } from './attempts.js';
-import { MachineCheckFingerprintSchema, MachineCheckBranchAncestrySchema } from './evidence-schema.js';
+import { MachineCheckBranchAncestrySchema, MachineCheckFingerprintSchema, MachineCheckIdFingerprintSchema } from './evidence-schema.js';
 import { assertPathSegmentsAreSafe } from '../../../shared/utils/index.js';
+import { getExecutionSecrets } from '../../../shared/utils/execution-secrets.js';
 import { lstatOrUndefined, UnsafePrivateArtifactPathError } from '../../../shared/utils/private-path-identity.js';
 import {
   capturePrivateDirectoryReadSnapshot,
@@ -27,6 +34,8 @@ import {
 import { sanitizeSensitiveText } from '../quality-gates/commandGateMessage.js';
 
 const MACHINE_CHECK_ARTIFACTS_DIR = 'machine-checks';
+const MACHINE_CHECK_STEPS_DIR = 'steps';
+const MACHINE_CHECK_ATTEMPTS_DIR = 'attempts';
 const MACHINE_CHECK_ALLOCATION_FILENAME = 'allocation.json';
 const MACHINE_CHECK_INPUT_FILENAME = 'input.json';
 const MACHINE_CHECK_STDOUT_FILENAME = 'stdout.log';
@@ -44,6 +53,7 @@ function machineCheckSummaryPath(runRoot: string): string {
 }
 
 interface MachineCheckAttemptPaths {
+  readonly displayUses: string;
   readonly attemptDirectory: string;
   readonly allocationPath: string;
   readonly inputPath: string;
@@ -69,17 +79,88 @@ export class MachineCheckAttemptReservationConflictError extends Error {
   }
 }
 
-function sanitizeValue(value: unknown): unknown {
-  if (typeof value === 'string') return sanitizeSensitiveText(value);
-  if (Array.isArray(value)) return value.map(sanitizeValue);
+function sanitizeValue(value: unknown, secrets: readonly string[]): unknown {
+  if (typeof value === 'string') return sanitizeSensitiveText(value, secrets);
+  if (Array.isArray(value)) return value.map((entry) => sanitizeValue(entry, secrets));
   if (value !== null && typeof value === 'object') {
-    return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, sanitizeValue(entry)]));
+    return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, sanitizeValue(entry, secrets)]));
   }
   return value;
 }
 
+function evidenceSecrets(uses: string, displayUses: string): readonly string[] {
+  const secrets = getExecutionSecrets();
+  return displayUses === uses ? secrets : [...secrets, uses];
+}
+
 export function sanitizeMachineCheckEvidence(evidence: MachineCheckEvidence): MachineCheckEvidence {
-  return sanitizeValue(evidence) as MachineCheckEvidence;
+  return sanitizeEvidence(evidence, 'public');
+}
+
+function isRegularArtifactFile(projectRoot: string, path: string): boolean {
+  try {
+    return lstatOrUndefined(resolve(projectRoot, path))?.isFile() === true;
+  } catch {
+    // An unverifiable reference must not prevent the rest of the evidence from being restored.
+    return false;
+  }
+}
+
+function publicArtifactReference(
+  path: string | undefined,
+  expectedFilename: string,
+  secrets: readonly string[],
+  verificationRoot: string | undefined,
+  alias?: string,
+): string | undefined {
+  if (path === undefined || path.includes('[REDACTED]')) return undefined;
+  const segments = path.split(sep);
+  if (segments.at(-1) !== expectedFilename) return undefined;
+  let variablePath = path;
+  if (alias !== undefined) {
+    if (segments.at(-4) !== alias || segments.at(-3) !== MACHINE_CHECK_ATTEMPTS_DIR
+      || segments.at(-6) !== MACHINE_CHECK_STEPS_DIR || segments.at(-7) !== MACHINE_CHECK_ARTIFACTS_DIR) return undefined;
+    // Fixed artifact components and the generated alias carry no source text.
+    variablePath = [...segments.slice(0, -7), segments.at(-5)].join(sep);
+  } else if (expectedFilename === MACHINE_CHECK_SUMMARY_FILENAME && segments.at(-2) === MACHINE_CHECK_ARTIFACTS_DIR) {
+    variablePath = segments.slice(0, -2).join(sep);
+  }
+  if (sanitizeSensitiveText(variablePath, secrets) !== variablePath) return undefined;
+  if (verificationRoot !== undefined && !isRegularArtifactFile(verificationRoot, path)) return undefined;
+  return path;
+}
+
+export function sanitizeMachineCheckEvidenceDetails(evidence: MachineCheckEvidence): MachineCheckEvidence {
+  return sanitizeEvidence(evidence, 'internal');
+}
+
+function sanitizeEvidence(
+  evidence: MachineCheckEvidence,
+  visibility: 'internal' | 'public',
+  verificationRoot?: string,
+): MachineCheckEvidence {
+  const { uses, displayUses: savedDisplayUses, artifactCheckId, inputPath, resultPath, stdoutPath, stderrPath,
+    summaryPath, ...details } = evidence;
+  const displayUses = savedDisplayUses ?? machineCheckDisplayId(uses);
+  const alias = isMachineCheckOpaqueId(displayUses) ? displayUses : undefined;
+  const secrets = evidenceSecrets(uses, displayUses);
+  const references = {
+    inputPath: publicArtifactReference(inputPath, MACHINE_CHECK_INPUT_FILENAME, secrets, verificationRoot, alias),
+    resultPath: publicArtifactReference(resultPath, MACHINE_CHECK_RESULT_FILENAME, secrets, verificationRoot, alias),
+    stdoutPath: publicArtifactReference(stdoutPath, MACHINE_CHECK_STDOUT_FILENAME, secrets, verificationRoot, alias),
+    stderrPath: publicArtifactReference(stderrPath, MACHINE_CHECK_STDERR_FILENAME, secrets, verificationRoot, alias),
+    summaryPath: publicArtifactReference(summaryPath, MACHINE_CHECK_SUMMARY_FILENAME, secrets, verificationRoot),
+  };
+  const identity = visibility === 'public' ? { uses: displayUses } : {
+    uses,
+    ...(artifactCheckId === undefined ? {} : { artifactCheckId }),
+    ...(displayUses === uses ? {} : { displayUses }),
+  };
+  return {
+    ...identity,
+    ...(sanitizeValue(details, secrets) as typeof details),
+    ...Object.fromEntries(Object.entries(references).filter(([key, path]) => path !== undefined || Object.hasOwn(evidence, key))),
+  };
 }
 
 function artifactSegment(stepName: string): string {
@@ -105,18 +186,23 @@ function resolveAttemptPaths(input: {
   readonly projectRoot: string;
   readonly stepName: string;
   readonly uses: string;
+  readonly displayUses?: string;
   readonly artifactSequence: number;
 }): MachineCheckAttemptPaths {
   const machineChecksRoot = join(input.runRoot, MACHINE_CHECK_ARTIFACTS_DIR);
+  const originalSegments = checkPathSegments(input.uses);
+  const displayUses = input.displayUses === undefined
+    ? machineCheckDisplayId(input.uses)
+    : machineCheckOpaqueId(machineCheckIdFingerprint(input.uses));
   const checkRoot = join(
     machineChecksRoot,
-    'steps',
+    MACHINE_CHECK_STEPS_DIR,
     artifactSegment(input.stepName),
-    ...checkPathSegments(input.uses),
+    ...(displayUses === input.uses ? originalSegments : [displayUses]),
   );
   const attemptDirectory = join(
     checkRoot,
-    'attempts',
+    MACHINE_CHECK_ATTEMPTS_DIR,
     String(input.artifactSequence).padStart(3, '0'),
   );
   assertPathSegmentsAreSafe(input.runRoot, attemptDirectory, (_violation, segmentPath) => (
@@ -125,6 +211,7 @@ function resolveAttemptPaths(input: {
       : new UnsafePrivateArtifactPathError('Unsafe machine check evidence directory')
   ));
   return {
+    displayUses,
     attemptDirectory,
     allocationPath: join(attemptDirectory, MACHINE_CHECK_ALLOCATION_FILENAME),
     inputPath: join(attemptDirectory, MACHINE_CHECK_INPUT_FILENAME),
@@ -151,6 +238,7 @@ interface MachineCheckAttemptReservationInput {
   readonly projectRoot: string;
   readonly stepName: string;
   readonly uses: string;
+  readonly displayUses?: string;
   readonly artifactSequence: number;
   readonly entrySequence: number;
 }
@@ -209,6 +297,7 @@ export function reserveMachineCheckAttempt(input: MachineCheckAttemptReservation
       artifact_step_id: machineCheckFingerprint(input.stepName),
       entry_sequence: input.entrySequence,
       check_id: input.uses,
+      ...(paths.displayUses === input.uses ? {} : { redacted_check_id: true }),
       artifact_sequence: input.artifactSequence,
     }, null, 2)}\n`, 0o600);
     return references;
@@ -257,12 +346,14 @@ interface EvidenceWriteInput {
 }
 
 function serializeResult(input: EvidenceWriteInput, evidence: MachineCheckEvidence): string {
-  return `${JSON.stringify(sanitizeValue({
-    run_id: basename(input.runRoot),
+  const checkId = evidence.displayUses ?? evidence.uses;
+  const secrets = evidenceSecrets(evidence.uses, checkId);
+  return `${JSON.stringify({
+    run_id: sanitizeSensitiveText(basename(input.runRoot), secrets),
     step: evidence.stepName,
     entry_sequence: evidence.entrySequence,
     branch_ancestry: evidence.branchAncestry,
-    check_id: evidence.uses,
+    check_id: checkId,
     status: evidence.status,
     enforcement: evidence.enforcement,
     on_exhausted: evidence.onExhausted,
@@ -274,8 +365,8 @@ function serializeResult(input: EvidenceWriteInput, evidence: MachineCheckEviden
     started_at: evidence.startedAt,
     completed_at: evidence.completedAt,
     findings: evidence.findings,
-    executor: serializeExecutor(input.executor),
-    cwd: input.cwd,
+    executor: sanitizeValue(serializeExecutor(input.executor), secrets),
+    cwd: sanitizeSensitiveText(input.cwd, secrets),
     exit_code: evidence.exitCode ?? null,
     error: evidence.reason === undefined ? null : { message: evidence.reason },
     artifacts: {
@@ -283,14 +374,14 @@ function serializeResult(input: EvidenceWriteInput, evidence: MachineCheckEviden
       ...(evidence.stdoutPath === undefined ? {} : { stdout: MACHINE_CHECK_STDOUT_FILENAME }),
       ...(evidence.stderrPath === undefined ? {} : { stderr: MACHINE_CHECK_STDERR_FILENAME }),
     },
-  }), null, 2)}\n`;
+  }, null, 2)}\n`;
 }
 
 function serializeSummary(history: readonly MachineCheckEvidence[], evidence: MachineCheckEvidence): string {
-  return `${JSON.stringify(sanitizeValue({
+  return `${JSON.stringify({
     version: 1,
     attempts: [...history, evidence].map(toSummaryAttempt),
-  }), null, 2)}\n`;
+  }, null, 2)}\n`;
 }
 
 function saveFailureReason(error: unknown): string {
@@ -308,21 +399,24 @@ export function writeMachineCheckEvidence(input: EvidenceWriteInput): MachineChe
     projectRoot: input.projectRoot,
     stepName: input.reservedStepName,
     uses: input.evidence.uses,
+    displayUses: input.evidence.displayUses,
     artifactSequence: input.evidence.artifactSequence,
   });
   const references = toReferences(input.projectRoot, paths);
   advisorySummarySaveFailures.get(input.history)?.delete(paths.summaryPath);
-  let evidence = sanitizeMachineCheckEvidence({
+  let evidence = sanitizeMachineCheckEvidenceDetails({
     ...input.evidence,
     artifactStepId: machineCheckFingerprint(input.reservedStepName),
+    ...(paths.displayUses === input.evidence.uses ? {} : { displayUses: paths.displayUses }),
     ...(input.evidence.inputPath === undefined ? {} : { inputPath: references.inputPath }),
   });
   let resultWritten = false;
   try {
     capturePrivateDirectoryReadSnapshot(paths.attemptDirectory);
-    writeNewPrivateFileWithMode(paths.stdoutPath, sanitizeSensitiveText(input.stdout ?? ''), 0o600);
+    const secrets = evidenceSecrets(evidence.uses, paths.displayUses);
+    writeNewPrivateFileWithMode(paths.stdoutPath, sanitizeSensitiveText(input.stdout ?? '', secrets), 0o600);
     evidence = { ...evidence, stdoutPath: references.stdoutPath };
-    writeNewPrivateFileWithMode(paths.stderrPath, sanitizeSensitiveText(input.stderr ?? ''), 0o600);
+    writeNewPrivateFileWithMode(paths.stderrPath, sanitizeSensitiveText(input.stderr ?? '', secrets), 0o600);
     evidence = { ...evidence, stderrPath: references.stderrPath };
     const resultEvidence = { ...evidence, resultPath: references.resultPath };
     writeNewPrivateFileWithMode(paths.resultPath, serializeResult(input, resultEvidence), 0o600);
@@ -332,7 +426,7 @@ export function writeMachineCheckEvidence(input: EvidenceWriteInput): MachineChe
     writePrivateFile(paths.summaryPath, serializeSummary(input.history, summaryEvidence));
     evidence = summaryEvidence;
   } catch (error) {
-    evidence = sanitizeMachineCheckEvidence({
+    evidence = sanitizeMachineCheckEvidenceDetails({
       ...evidence,
       status: 'ERROR',
       exhausted: false,
@@ -369,7 +463,7 @@ export function writeMachineCheckEvidence(input: EvidenceWriteInput): MachineChe
       };
     }
   }
-  return sanitizeMachineCheckEvidence(evidence);
+  return sanitizeMachineCheckEvidenceDetails(evidence);
 }
 
 const MachineCheckAttemptAllocationSchema = z.object({
@@ -378,6 +472,7 @@ const MachineCheckAttemptAllocationSchema = z.object({
   artifact_step_id: MachineCheckFingerprintSchema.optional(),
   entry_sequence: z.number().int().positive(),
   check_id: z.string(),
+  redacted_check_id: z.literal(true).optional(),
   artifact_sequence: z.number().int().positive(),
 }).strict();
 
@@ -402,6 +497,9 @@ function readMachineCheckAttemptAllocationDirectory(directory: string): MachineC
         stepName: parsed.data.step,
         artifactStepId: parsed.data.artifact_step_id ?? machineCheckFingerprint(parsed.data.step),
         uses: parsed.data.check_id,
+        ...(parsed.data.redacted_check_id === undefined ? {} : {
+          displayUses: machineCheckOpaqueId(machineCheckIdFingerprint(parsed.data.check_id)),
+        }),
         entrySequence: parsed.data.entry_sequence,
         artifactSequence: parsed.data.artifact_sequence,
       });
@@ -413,7 +511,7 @@ function readMachineCheckAttemptAllocationDirectory(directory: string): MachineC
 }
 
 export function readMachineCheckAttemptAllocations(runRoot: string): MachineCheckAttemptAllocation[] {
-  const stepsRoot = join(runRoot, MACHINE_CHECK_ARTIFACTS_DIR, 'steps');
+  const stepsRoot = join(runRoot, MACHINE_CHECK_ARTIFACTS_DIR, MACHINE_CHECK_STEPS_DIR);
   const stat = lstatOrUndefined(stepsRoot);
   if (stat === undefined) return [];
   if (!stat.isDirectory() || stat.isSymbolicLink()) {
@@ -428,6 +526,7 @@ const MachineCheckSummaryAttemptSchema = z.object({
   entry_sequence: z.number().int().positive(),
   branch_ancestry: MachineCheckBranchAncestrySchema,
   check_id: z.string(),
+  artifact_check_id: MachineCheckIdFingerprintSchema.optional(),
   status: z.enum(MACHINE_CHECK_STATUSES),
   enforcement: z.enum(['required', 'advisory']),
   on_exhausted: z.enum(['abort', 'continue']),
@@ -458,7 +557,11 @@ const MachineCheckSummarySchema = z.object({
 
 type MachineCheckSummaryAttempt = z.output<typeof MachineCheckSummaryAttemptSchema>;
 
-function toSummaryAttempt(attempt: MachineCheckEvidence): MachineCheckSummaryAttempt {
+function toSummaryAttempt(evidence: MachineCheckEvidence): MachineCheckSummaryAttempt {
+  const attempt = sanitizeMachineCheckEvidenceDetails(evidence);
+  const checkId = attempt.displayUses ?? attempt.uses;
+  const artifactCheckId = attempt.artifactCheckId
+    ?? (attempt.displayUses === undefined ? undefined : machineCheckIdFingerprint(attempt.uses));
   return {
     step: attempt.stepName,
     ...(attempt.artifactStepId === undefined ? {} : { artifact_step_id: [...attempt.artifactStepId] }),
@@ -466,7 +569,8 @@ function toSummaryAttempt(attempt: MachineCheckEvidence): MachineCheckSummaryAtt
     ...(attempt.branchAncestry === undefined ? {} : { branch_ancestry: attempt.branchAncestry.map(({ parallel, occurrence, branch }) => ({
       parallel: [...parallel], occurrence, branch: [...branch],
     })) }),
-    check_id: attempt.uses,
+    check_id: checkId,
+    ...(artifactCheckId === undefined ? {} : { artifact_check_id: [...artifactCheckId] }),
     status: attempt.status,
     enforcement: attempt.enforcement,
     on_exhausted: attempt.onExhausted,
@@ -487,22 +591,43 @@ function toSummaryAttempt(attempt: MachineCheckEvidence): MachineCheckSummaryAtt
   };
 }
 
+function restoreSummaryCheckId(
+  attempt: MachineCheckSummaryAttempt,
+  allocatedCheckIds: ReadonlyMap<string, string | null> | undefined,
+): Pick<MachineCheckEvidence, 'uses' | 'displayUses' | 'artifactCheckId'> {
+  if (attempt.artifact_check_id === undefined) return { uses: attempt.check_id };
+  const alias = machineCheckOpaqueId(attempt.artifact_check_id);
+  const displayUses = attempt.check_id === legacyMachineCheckOpaqueId(attempt.artifact_check_id) ? attempt.check_id : alias;
+  const uses = allocatedCheckIds?.get(alias);
+  // An ambiguous fingerprint must not be resolved again against a smaller set of IDs.
+  if (uses === null) return { uses: displayUses };
+  return uses === undefined
+    ? { uses: displayUses, artifactCheckId: attempt.artifact_check_id }
+    : { uses, displayUses };
+}
+
 export function readMachineCheckEvidenceHistory(input: {
   readonly runRoot: string;
   readonly projectRoot: string;
 }): MachineCheckEvidence[] {
-  return parseMachineCheckEvidenceHistory(readPrivateFileState(machineCheckSummaryPath(input.runRoot)), input.projectRoot);
+  return parseMachineCheckEvidenceHistory(readPrivateFileState(machineCheckSummaryPath(input.runRoot)), input);
 }
 
-function parseMachineCheckEvidenceHistory(snapshot: PrivateFileReadSnapshot, projectRoot: string): MachineCheckEvidence[] {
+function parseMachineCheckEvidenceHistory(snapshot: PrivateFileReadSnapshot, input: {
+  readonly runRoot: string;
+  readonly projectRoot: string;
+}): MachineCheckEvidence[] {
   if (!('content' in snapshot)) return [];
   const summaryPath = snapshot.state.path;
   const parsed = MachineCheckSummarySchema.safeParse(JSON.parse(snapshot.content.toString('utf8')));
   if (!parsed.success) {
     throw new Error(`Invalid machine check summary ${summaryPath}: ${parsed.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`).join('; ')}`);
   }
-  return parsed.data.attempts.map((attempt): MachineCheckEvidence => ({
-    uses: attempt.check_id,
+  const allocatedCheckIds = parsed.data.attempts.some((attempt) => attempt.artifact_check_id?.length === 8)
+    ? indexMachineCheckIdsByFullFingerprint(new Set(readMachineCheckAttemptAllocations(input.runRoot).map(({ uses }) => uses)))
+    : undefined;
+  return parsed.data.attempts.map((attempt) => sanitizeEvidence({
+    ...restoreSummaryCheckId(attempt, allocatedCheckIds),
     stepName: attempt.step,
     ...(attempt.artifact_step_id === undefined ? {} : { artifactStepId: attempt.artifact_step_id }),
     entrySequence: attempt.entry_sequence,
@@ -524,15 +649,15 @@ function parseMachineCheckEvidenceHistory(snapshot: PrivateFileReadSnapshot, pro
     ...(attempt.input === undefined ? {} : { inputPath: attempt.input }),
     ...(attempt.stdout === undefined ? {} : { stdoutPath: attempt.stdout }),
     ...(attempt.stderr === undefined ? {} : { stderrPath: attempt.stderr }),
-    summaryPath: projectRelative(projectRoot, summaryPath),
-  }));
+    summaryPath: projectRelative(input.projectRoot, summaryPath),
+  }, 'internal', input.projectRoot));
 }
 
 function machineCheckEvidenceKey(attempt: MachineCheckEvidence): string {
   // The same attempt can be read from more than one summary.
   return JSON.stringify([
     attempt.artifactStepId ?? attempt.stepName,
-    attempt.uses,
+    attempt.displayUses ?? attempt.uses,
     attempt.entrySequence,
     attempt.artifactSequence,
     attempt.resultPath,
@@ -557,7 +682,7 @@ export function restoreMachineCheckEvidenceHistory(input: {
     }
     throw error;
   }
-  const saved = parseMachineCheckEvidenceHistory(snapshot, input.projectRoot);
+  const saved = parseMachineCheckEvidenceHistory(snapshot, input);
   saveFailures?.delete(summaryPath);
   if (saved.length === 0) return;
 

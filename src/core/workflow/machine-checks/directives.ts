@@ -1,12 +1,15 @@
 import type { Language } from '../../models/types.js';
+import type { ResolvedFacetContent } from '../../models/workflow-types.js';
+import { machineCheckDisplayId } from './attempts.js';
 
 const MACHINE_CHECK_DIRECTIVE = /^[ \t]*\{\{machine_check:([a-z0-9][a-z0-9-]*(?:\/[a-z0-9][a-z0-9-]*)+)\}\}[ \t]*$/gm;
 const MACHINE_CHECK_DIRECTIVE_PREFIX = '{{machine_check:';
+const REVIEW_HEADING = { en: '### Machine check coordination: ', ja: '### 機械検査連携: ' };
 
 function reviewProcedure(uses: string, language: Language): string {
   if (language === 'ja') {
     return [
-      `### 機械検査連携: ${uses}`,
+      REVIEW_HEADING.ja + uses,
       '- 実結果はレビューアー instruction の Machine check results セクションで確認する。この step に設定された check は current_results の latest_result を使う。先行 step の成果をレビューする場合は、upstream_results の対象 check について latest_result.stepName と検査範囲を確認し、レビュー対象に対応する latest_result を使う。NOT_RUN や結果の欠落は未実行として扱う。',
       '- previous_results は履歴として参照する。該当する latest_result が required PASS の場合だけ、機械検査が対象とした同一構文の重複指摘を避ける。対象外構文は通常どおりレビューする。',
       '- 未実行、NOT_APPLICABLE、UNKNOWN、advisory FAIL/ERROR、および exhausted 後の continue で未解消の FAIL は通常どおりレビューする。',
@@ -14,7 +17,7 @@ function reviewProcedure(uses: string, language: Language): string {
     ].join('\n');
   }
   return [
-    `### Machine check coordination: ${uses}`,
+    REVIEW_HEADING.en + uses,
     '- In the reviewer instruction Machine check results section, use current_results and latest_result for a check bound to this step. When reviewing earlier work, find this check in upstream_results and verify that latest_result.stepName and the check scope correspond to the work under review before using latest_result. Treat NOT_RUN or missing evidence as NOT RUN.',
     '- Use previous_results only as history. Avoid duplicate findings for the exact syntax covered by the check only when the applicable latest_result is required PASS. Review unsupported syntax normally.',
     '- Review NOT RUN, NOT_APPLICABLE, UNKNOWN, advisory FAIL/ERROR, and unresolved FAIL continued after exhaustion normally.',
@@ -36,7 +39,27 @@ export function expandMachineCheckDirectives(input: {
   }
   for (const match of matches) input.assertKnown(match[1]!);
   return {
-    content: input.content.replace(MACHINE_CHECK_DIRECTIVE, (_directive, uses: string) => reviewProcedure(uses, input.language)),
+    content: input.content.replace(MACHINE_CHECK_DIRECTIVE, (_directive, uses: string) => (
+      reviewProcedure(machineCheckDisplayId(uses), input.language)
+    )),
     machineCheckIds: matches.map((match) => match[1]!),
   };
+}
+
+export function renderMachineCheckPolicy(
+  policy: ResolvedFacetContent,
+  displayCheckId: (uses: string) => string,
+): ResolvedFacetContent {
+  if (policy.machineCheckIds === undefined) return policy;
+  const headings = new Map<string, string>();
+  for (const uses of policy.machineCheckIds) {
+    const displayUses = displayCheckId(uses);
+    if (displayUses === uses) continue;
+    for (const prefix of Object.values(REVIEW_HEADING)) {
+      headings.set(prefix + uses, prefix + displayUses);
+    }
+  }
+  if (headings.size === 0) return policy;
+  const content = policy.content.replace(/^[^\r\n]+/gm, (line) => headings.get(line) ?? line);
+  return { ...policy, content };
 }

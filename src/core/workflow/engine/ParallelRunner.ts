@@ -1,3 +1,4 @@
+import { machineCheckDisplayResolver } from '../machine-checks/review-results.js';
 /**
  * Executes parallel workflow steps concurrently and aggregates results.
  *
@@ -1310,6 +1311,8 @@ export class ParallelRunner {
                   machineCheckEntry, this.deps.machineCheckEvidence,
                 ) ?? this.deps.machineCheckEvidence,
                 machineCheckEntrySequence: machineCheckEntry?.entrySequence,
+                machineCheckDisplayId: this.deps.machineCheckAttempts?.displayCheckId.bind(this.deps.machineCheckAttempts)
+                  ?? machineCheckDisplayResolver(this.deps.machineCheckEvidence),
                 phase1ExecutionLog: phase1ExecutionLog === undefined
                   ? undefined
                   : await this.deps.stepExecutor.savePhase1ExecutionLog(

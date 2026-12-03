@@ -180,6 +180,7 @@ async function executeReportPhase(
       beforeReportGateEvidence: ctx.beforeReportGateEvidence,
       machineCheckEvidence: ctx.machineCheckEvidence,
       machineCheckEntrySequence: ctx.machineCheckEntrySequence,
+      machineCheckDisplayId: ctx.machineCheckDisplayId,
       injectedReports: ctx.injectedReports,
       completionRetryDiagnostic: ctx.completionRetryDiagnostic,
     }).build();
@@ -254,6 +255,7 @@ async function executeReportPhase(
       beforeReportGateEvidence: ctx.beforeReportGateEvidence,
       machineCheckEvidence: ctx.machineCheckEvidence,
       machineCheckEntrySequence: ctx.machineCheckEntrySequence,
+      machineCheckDisplayId: ctx.machineCheckDisplayId,
       injectedReports: ctx.injectedReports,
       completionRetryDiagnostic: ctx.completionRetryDiagnostic,
     }).build();

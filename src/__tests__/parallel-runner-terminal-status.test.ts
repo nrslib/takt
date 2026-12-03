@@ -397,26 +397,28 @@ describe('ParallelRunner terminal sub-step statuses', () => {
     }
   });
 
-  it('expires only the corresponding provider deadline in a parallel with a machine check', async () => {
+  it.each(['distinct', 'shared'] as const)('expires only the checked step deadline with %s providers', async (providers) => {
     const { deps } = makeRunner();
-    configureDistinctProviderInfo(deps);
+    if (providers === 'distinct') configureDistinctProviderInfo(deps);
     const checked = makeReviewStep('ai-antipattern-review-2nd');
     checked.machineChecks = [makeRequiredMachineCheck()];
     const sibling = makeReviewStep('security-review');
     const step = makeStep({ name: 'reviewers', parallel: [checked, sibling] });
     const state = makeState();
     const workflow = new AbortController();
-    const checkedDeadline = new AbortController();
-    const siblingDeadline = new AbortController();
+    const checkedTimeoutMs = 60_000;
     const signalContext = createWorkflowStepAbortSignalContext(workflow.signal);
     const activeDeadlines = new Map<string, ReturnType<typeof createWorkflowStepDeadline>>();
+    const begin = vi.fn<WorkflowStepExecutionDeadlineContext['begin']>((key, { provider, providerOptions }) => {
+      const options = key === `parallel:${checked.name}`
+        ? { claude: { guards: { callTimeoutMs: checkedTimeoutMs } } }
+        : providerOptions;
+      const deadline = createWorkflowStepDeadline(provider, options, workflow.signal);
+      activeDeadlines.set(key, deadline);
+      return deadline;
+    });
     const deadlineContext: WorkflowStepExecutionDeadlineContext = {
-      begin: (key, { provider, providerOptions }) => {
-        const source = provider === AI_PROVIDER_INFO.provider ? checkedDeadline : siblingDeadline;
-        const deadline = createWorkflowStepDeadline(provider, providerOptions, source.signal);
-        activeDeadlines.set(key, deadline);
-        return deadline;
-      },
+      begin,
       finish: (key) => {
         activeDeadlines.get(key)?.dispose();
         activeDeadlines.delete(key);
@@ -453,14 +455,22 @@ describe('ParallelRunner terminal sub-step statuses', () => {
     try {
       await vi.advanceTimersByTimeAsync(0);
       expect(executeAgent).toHaveBeenCalledTimes(2);
+      expect(begin).toHaveBeenCalledWith(`parallel:${checked.name}`, expect.objectContaining({ provider: 'claude' }));
+      expect(begin).toHaveBeenCalledWith(`parallel:${sibling.name}`, expect.objectContaining({
+        provider: providers === 'shared' ? 'claude' : SECURITY_PROVIDER_INFO.provider,
+      }));
+      const calls = vi.mocked(executeAgent).mock.calls;
+      const checkedSignal = calls.find(([persona]) => persona === checked.persona)?.[2].abortSignal;
+      const siblingSignal = calls.find(([persona]) => persona === sibling.persona)?.[2].abortSignal;
+      expect(checkedSignal?.aborted).toBe(false);
+      expect(siblingSignal?.aborted).toBe(false);
       expect(providerAborted).not.toHaveBeenCalled();
 
-      const reason = new Error('Provider deadline expired');
-      checkedDeadline.abort(reason);
-      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(checkedTimeoutMs);
 
-      expect(providerAborted).toHaveBeenCalledExactlyOnceWith(checked.persona, reason);
-      expect(siblingDeadline.signal.aborted).toBe(false);
+      expect(checkedSignal?.aborted).toBe(true);
+      expect(providerAborted).toHaveBeenCalledExactlyOnceWith(checked.persona, checkedSignal?.reason);
+      expect(siblingSignal?.aborted).toBe(false);
       expect(workflow.signal.aborted).toBe(false);
       siblingEvents.emit('finish');
       await execution;

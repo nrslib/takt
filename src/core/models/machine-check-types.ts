@@ -59,6 +59,8 @@ export interface MachineCheckFinding {
 }
 
 export type MachineCheckFingerprint = readonly [number, number, number, number];
+export type MachineCheckIdFingerprint = MachineCheckFingerprint
+  | readonly [...MachineCheckFingerprint, ...MachineCheckFingerprint];
 
 export interface MachineCheckBranch {
   readonly parallel: MachineCheckFingerprint;
@@ -68,6 +70,10 @@ export interface MachineCheckBranch {
 
 export interface MachineCheckEvidence {
   readonly uses: string;
+  /** Public alias when the original check ID is sensitive. */
+  readonly displayUses?: string;
+  /** Identity of a saved attempt whose private check ID could not be recovered. */
+  readonly artifactCheckId?: MachineCheckIdFingerprint;
   readonly stepName: string;
   readonly artifactStepId?: MachineCheckFingerprint;
   readonly entrySequence: number;

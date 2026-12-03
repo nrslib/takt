@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import type { StructuredCaller } from '../agents/structured-caller.js';
 import type { MachineCheckEnforcement, MachineCheckEvidence, MachineCheckOnExhausted, ResolvedMachineCheck, WorkflowConfig, WorkflowResumePoint, WorkflowStep } from '../core/models/index.js';
 import type { StepProviderInfo } from '../core/workflow/types.js';
+import { machineCheckIdFingerprint, machineCheckOpaqueId } from '../core/workflow/machine-checks/attempts.js';
+import { expandMachineCheckDirectives } from '../core/workflow/machine-checks/directives.js';
 import { renderMachineCheckReviewResults } from '../core/workflow/machine-checks/review-results.js';
 import { findMachineCheckExecutable, resolveMachineCheckExecutable } from '../core/workflow/machine-checks/executable.js';
 import { reserveMachineCheckAttempt, writeMachineCheckInput } from '../core/workflow/machine-checks/evidence.js';
@@ -19,6 +21,7 @@ import { loadWorkflowFromFile } from '../infra/config/loaders/workflowFileLoader
 import { getBuiltinWorkflowsDir } from '../infra/config/paths.js';
 import { LiveInterventionFileStore } from '../infra/workflow/live-intervention-store.js';
 import { MAX_COMMAND_OUTPUT_BYTES } from '../shared/utils/bounded-command-runner.js';
+import { getExecutionSecrets, setExecutionSecrets } from '../shared/utils/execution-secrets.js';
 import { RunMetaManager } from '../features/tasks/execute/runMeta.js';
 import { buildRunPaths } from '../core/workflow/run/run-paths.js';
 
@@ -2749,6 +2752,76 @@ export function run(input: string, format?: string): void {
     ]);
   });
 
+  it('uses the public check ID in the snapshot of fixed and selected dynamic policies', async () => {
+    const secret = 'fixture-selected-policy-secret';
+    const uses = `project/${secret}`;
+    const alias = machineCheckOpaqueId(machineCheckIdFingerprint(uses));
+    const fixedPolicy = 'Review the source.\n'.repeat(120);
+    const policy = expandMachineCheckDirectives({
+      content: `{{machine_check:${uses}}}`,
+      sourceLabel: 'selected review policy',
+      language: 'en',
+      assertKnown: (id) => expect(id).toBe(uses),
+    });
+    const runPaths = buildRunPaths(cwd, 'machine-checks');
+    const originalSecrets = getExecutionSecrets();
+    onTestFinished(() => setExecutionSecrets(originalSecrets));
+    setExecutionSecrets([...originalSecrets, secret]);
+    reserveMachineCheckAttempt({
+      runRoot: runPaths.runRootAbs, projectRoot: cwd, stepName: 'edit', uses, artifactSequence: 1, entrySequence: 1,
+    });
+    setExecutionSecrets(originalSecrets);
+
+    const review = makeStep('review', {
+      policyContents: [{ content: fixedPolicy }],
+      dynamicFacets: { pool: 'review-checks' },
+      rules: [makeRule('done', 'COMPLETE')],
+    });
+    engine = new WorkflowEngine({
+      name: 'dynamic-machine-check-policy-snapshot',
+      maxSteps: 3,
+      initialStep: review.name,
+      steps: [review],
+      facetPools: {
+        'review-checks': {
+          name: 'review-checks',
+          source: 'inline',
+          candidates: [{
+            id: 'selected', description: 'Selected review policy', policyRefs: [], knowledgeRefs: [],
+            resolvedPolicyContents: [policy], resolvedKnowledgeContents: [],
+          }],
+        },
+      },
+    }, cwd, 'Review dynamic checks', {
+      projectCwd: cwd,
+      provider: 'mock',
+      reportDirName: 'machine-checks',
+      selectorProvider: { provider: 'mock', model: undefined },
+      selectorGitCommandRunner: new GitSelectorCommandRunner(),
+    });
+    engine.on('workflow:abort', (_state, reason) => { lastAbortReason = String(reason); });
+    mockRuleEvaluation.mockReturnValue({ index: 0, method: 'auto_select' });
+
+    const state = await engine.run();
+
+    expect(state.status, lastAbortReason).toBe('completed');
+    const phase1Call = vi.mocked(runAgent).mock.calls.find(
+      ([persona, , options]) => persona === review.persona && options?.executionPhase === 1,
+    );
+    const [snapshotName, ...otherSnapshots] = readdirSync(runPaths.contextPolicyAbs);
+    expect(snapshotName).toBeDefined();
+    expect(otherSnapshots).toEqual([]);
+    expect(phase1Call?.[1]).toContain(join(runPaths.contextPolicyRel, snapshotName!));
+    expect(instructionReviewView(phase1Call![1]).current_results).toContainEqual({
+      check_id: alias, status: 'NOT_RUN', attempts: [],
+    });
+    const snapshot = readFileSync(join(runPaths.contextPolicyAbs, snapshotName!), 'utf8');
+    expect(snapshot).toContain(fixedPolicy);
+    expect(snapshot.split('\n').filter((line) => line.startsWith('### Machine check coordination: ')))
+      .toEqual([`### Machine check coordination: ${alias}`]);
+    expect(snapshot).not.toContain(secret);
+  });
+
   it.each(['direct', 'parallel'] as const)('passes selected dynamic directive IDs to Phase 1 and Phase 2 in %s execution', async (execution) => {
     const selectedStep = makeStep('edit', {
       edit: true,
@@ -3460,7 +3533,8 @@ process.exit(7);
       if (reference === undefined) throw new Error('Machine check artifact reference is missing');
       expect(existsSync(join(cwd, reference)), reference).toBe(true);
     }
-    const summary = readSummary();
+    const summaryPath = join(runPaths.runRootAbs, 'machine-checks', 'summary.json');
+    const summary = JSON.parse(readFileSync(summaryPath, 'utf8')) as MachineCheckSummary;
     expect(summary.attempts).toHaveLength(expectedAttempt);
     const savedAttempt = summary.attempts.at(-1)!;
     expect(savedAttempt).toMatchObject({
@@ -3472,6 +3546,7 @@ process.exit(7);
       resultPath: savedAttempt.result,
       stdoutPath: savedAttempt.stdout,
       stderrPath: savedAttempt.stderr,
+      summaryPath: relative(cwd, summaryPath),
     };
     expect(evidence).toMatchObject(savedReferences);
     runMetaManager.projectTerminal({

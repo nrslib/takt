@@ -14,7 +14,7 @@ import {
 } from '../core/workflow/machine-checks/evidence.js';
 import { resolveRefToContent, resolveRefToContentWithSource, type FacetResolutionContext } from '../infra/config/loaders/resource-resolver.js';
 import { normalizeWorkflowConfig } from '../infra/config/loaders/workflowParser.js';
-import { parseMachineCheckReviewResults } from './helpers/machine-check-review-results.js';
+import { findMachineCheckReviewResultsBlock, parseMachineCheckReviewResults } from './helpers/machine-check-review-results.js';
 import { makeInstructionContext, makeStep } from './test-helpers.js';
 
 const roots: string[] = [];
@@ -300,9 +300,10 @@ describe('machine check reviewer results', () => {
       ...instructionContext,
       machineCheckEvidence: [evidence],
     }).build();
-    const results = resultsBlock(JSON.stringify(reviewerView(rendered), null, 2));
+    const results = findMachineCheckReviewResultsBlock(rendered);
+    if (results === undefined) throw new Error('Expected the rendered results block');
     const withEvidence = placement === 'after the policy'
-      ? `${rendered.replace(results, '').trimEnd()}\n\n${results}`
+      ? `${rendered.replace(results.text, '').trimEnd()}\n\n${results.text}`
       : rendered;
     const withoutEvidence = new InstructionBuilder(step, instructionContext).build();
 
@@ -422,8 +423,10 @@ describe('machine check reviewer results', () => {
     };
     const upstream = reviewerEvidence();
     const unrelatedFinding = 'Unrelated setup check found a stale cache';
+    const unrelatedReason = 'Unrelated setup check skipped the warmup directory';
     const unrelated = reviewerEvidence({
       uses: 'custom/unrelated', findings: [{ message: unrelatedFinding }],
+      reason: unrelatedReason,
     });
     const instructionContext = makeInstructionContext({
       language: lang, machineCheckEntrySequence: 2, machineCheckEvidence: [upstream, unrelated], reportDir: projectDir,
@@ -457,18 +460,24 @@ describe('machine check reviewer results', () => {
     for (const prompt of [report, ordinaryReport]) expect(prompt).toContain(reportFormat);
     const unrelatedReferences = [
       unrelated.uses, unrelated.inputPath!, unrelated.resultPath!, unrelated.stdoutPath!, unrelated.stderrPath!,
-      unrelatedFinding,
+      unrelatedFinding, unrelatedReason,
     ];
     for (const [output, prompt] of Object.entries({ work, report, ordinaryWork, ordinaryReport })) {
-      // Decode JSON strings throughout the prompt, including JSON in supplemental sections.
-      const jsonStrings = Array.from(
-        prompt.matchAll(/"(?:[^"\\\p{Cc}]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"/gu),
-        ([literal]) => JSON.parse(literal) as string,
-      );
-      for (const reference of unrelatedReferences) {
-        expect(prompt, output).not.toContain(reference);
-        expect(prompt, output).not.toContain(JSON.stringify(reference).slice(1, -1));
-        expect(jsonStrings.find((value) => value.includes(reference)), output).toBeUndefined();
+      const results = findMachineCheckReviewResultsBlock(prompt);
+      const sections = results === undefined
+        ? { supplemental: prompt }
+        : { results: results.text, supplemental: prompt.replace(results.text, '') };
+      for (const [section, text] of Object.entries(sections)) {
+        const location = `${output} ${section}`;
+        const jsonStrings = Array.from(
+          text.matchAll(/"(?:[^"\\\p{Cc}]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"/gu),
+          ([literal]) => JSON.parse(literal) as string,
+        );
+        for (const reference of unrelatedReferences) {
+          expect(text, location).not.toContain(reference);
+          expect(text, location).not.toContain(JSON.stringify(reference).slice(1, -1));
+          expect(jsonStrings.find((value) => value.includes(reference)), location).toBeUndefined();
+        }
       }
     }
     for (const prompt of [ordinaryWork, ordinaryReport]) {

@@ -9,6 +9,10 @@ const positiveInteger = z.number().int().positive();
 const artifactPath = nonEmptyString.optional();
 const uint32 = z.number().int().min(0).max(0xffff_ffff);
 export const MachineCheckFingerprintSchema = z.tuple([uint32, uint32, uint32, uint32]);
+export const MachineCheckIdFingerprintSchema = z.union([
+  MachineCheckFingerprintSchema,
+  z.tuple([uint32, uint32, uint32, uint32, uint32, uint32, uint32, uint32]),
+]);
 
 export const MachineCheckBranchAncestrySchema = z.array(z.object({
   parallel: MachineCheckFingerprintSchema,

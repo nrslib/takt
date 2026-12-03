@@ -114,6 +114,7 @@ export interface ReportPhaseRunnerContext extends BasePhaseRunnerContext {
   beforeReportGateEvidence?: readonly CommandQualityGateEvidence[];
   machineCheckEvidence?: readonly import('../models/machine-check-types.js').MachineCheckEvidence[];
   machineCheckEntrySequence?: number;
+  machineCheckDisplayId?: (uses: string) => string;
   injectedReports?: readonly InjectedReport[];
   reportInputs?: Phase1ReportInputs;
   userInputs?: readonly string[];

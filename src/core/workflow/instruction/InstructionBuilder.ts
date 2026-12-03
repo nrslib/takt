@@ -25,7 +25,8 @@ import { isNormalOrTeamLeaderWorkflowStep } from '../../models/workflow-types.js
 import { getCompanionInstructionCopy } from '../companion/evidence.js';
 import { renderWorkflowWideRules } from './workflow-wide-rules.js';
 import { formatCommandGateCwd, sanitizeCommandGatePromptText } from '../quality-gates/commandGateMessage.js';
-import { escapeMachineCheckResultTags, renderMachineCheckReviewResults } from '../machine-checks/review-results.js';
+import { renderMachineCheckPolicy } from '../machine-checks/directives.js';
+import { escapeMachineCheckResultTags, machineCheckDisplayResolver, renderMachineCheckReviewResults } from '../machine-checks/review-results.js';
 
 const CONTEXT_MAX_CHARS = 2000;
 
@@ -257,7 +258,8 @@ export class InstructionBuilder {
 
     // Policy facet content
     const policyContents = this.context.policyContents ?? this.step.policyContents;
-    const policyStrings = policyContents?.map((c) => c.content);
+    const displayCheckId = this.context.machineCheckDisplayId ?? machineCheckDisplayResolver(this.context.machineCheckEvidence);
+    const policyStrings = policyContents?.map((policy) => renderMachineCheckPolicy(policy, displayCheckId).content);
     const hasPolicy = !!(policyStrings && policyStrings.length > 0);
     const policyJoined = hasPolicy && policyStrings ? policyStrings.join('\n\n---\n\n') : '';
     const policyContent = hasPolicy
@@ -330,6 +332,7 @@ export class InstructionBuilder {
         step: this.step,
         entrySequence: this.context.machineCheckEntrySequence,
         evidence: this.context.machineCheckEvidence,
+        displayCheckId,
         directiveCheckIds: policyContents?.flatMap((content) => content.machineCheckIds ?? []) ?? [],
       }),
     });

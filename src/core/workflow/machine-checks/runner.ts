@@ -15,6 +15,7 @@ import {
   appendEvidenceSaveFailureReason,
   reserveMachineCheckAttempt,
   sanitizeMachineCheckEvidence,
+  sanitizeMachineCheckEvidenceDetails,
   writeMachineCheckEvidence,
   writeMachineCheckInput,
   type MachineCheckArtifactReferences,
@@ -53,7 +54,8 @@ function formatFailure(evidence: MachineCheckEvidence): string {
   ].join('\n');
 }
 
-function failureResponse(stepName: string, evidence: MachineCheckEvidence, terminal: boolean): AgentResponse {
+function failureResponse(stepName: string, attempt: MachineCheckEvidence, terminal: boolean): AgentResponse {
+  const evidence = sanitizeMachineCheckEvidence(attempt);
   const content = terminal && evidence.status === 'FAIL'
     ? `Machine check "${evidence.uses}" exhausted max_attempts ${evidence.maxAttempts} after ${evidence.attempt} attempts.\n${formatFailure(evidence)}`
     : formatFailure(evidence);
@@ -132,6 +134,8 @@ export async function runMachineChecks(options: RunMachineChecksOptions): Promis
       evidenceItems.push(retainedEvidence);
       continue;
     }
+    const publicId = options.attempts.displayCheckId(check.uses);
+    const displayUses = publicId === check.uses ? undefined : publicId;
     const allocatedAttempt = options.attempts.nextAttempt(options.entry, check.uses);
     const { attempt, entrySequence } = allocatedAttempt;
     let artifactSequence = allocatedAttempt.artifactSequence;
@@ -147,6 +151,7 @@ export async function runMachineChecks(options: RunMachineChecksOptions): Promis
             projectRoot: options.projectRoot,
             stepName: options.entry.stepName,
             uses: check.uses,
+            displayUses,
             artifactSequence,
             entrySequence,
           });
@@ -189,6 +194,7 @@ export async function runMachineChecks(options: RunMachineChecksOptions): Promis
             projectRoot: options.projectRoot,
             stepName: options.entry.stepName,
             uses: check.uses,
+            displayUses,
             artifactSequence,
             entrySequence,
             repositoryRoot: scope.repositoryRoot,
@@ -220,8 +226,9 @@ export async function runMachineChecks(options: RunMachineChecksOptions): Promis
     const exhausted = check.enforcement === 'required'
       && execution.status === 'FAIL'
       && options.attempts.recordFailure(options.entry, check.uses) >= check.maxAttempts;
-    let evidence = sanitizeMachineCheckEvidence({
+    let evidence = sanitizeMachineCheckEvidenceDetails({
       uses: check.uses,
+      displayUses,
       stepName: options.entry.stepName,
       artifactStepId: machineCheckFingerprint(options.entry.stepName),
       entrySequence,
@@ -256,7 +263,7 @@ export async function runMachineChecks(options: RunMachineChecksOptions): Promis
       });
     } catch (error) {
       options.signal?.throwIfAborted();
-      evidence = sanitizeMachineCheckEvidence({
+      evidence = sanitizeMachineCheckEvidenceDetails({
         ...evidence,
         status: 'ERROR',
         exhausted: false,

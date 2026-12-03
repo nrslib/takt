@@ -3,8 +3,12 @@ import type {
   MachineCheckBranch,
   MachineCheckEvidence,
   MachineCheckFingerprint,
+  MachineCheckIdFingerprint,
 } from '../../models/machine-check-types.js';
 import type { WorkflowResumePointEntry } from '../../models/workflow-types.js';
+import { sanitizeSensitiveText } from '../../../shared/utils/sensitiveText.js';
+
+const LEGACY_OPAQUE_CHECK_ID_LENGTH = 33;
 
 interface ParallelScope {
   readonly parallel: MachineCheckFingerprint;
@@ -29,6 +33,7 @@ export interface MachineCheckAttemptAllocation {
   readonly stepName: string;
   readonly artifactStepId: MachineCheckFingerprint;
   readonly uses: string;
+  readonly displayUses?: string;
   readonly artifactSequence: number;
   readonly entrySequence: number;
 }
@@ -45,10 +50,57 @@ function parallelInvocationKey(stack: readonly WorkflowResumePointEntry[]): stri
   return JSON.stringify(stack.map(frameIdentity));
 }
 
-export function machineCheckFingerprint(value: string): MachineCheckFingerprint {
+function fingerprintWords(digest: Buffer, offset: number): MachineCheckFingerprint {
   // Store numeric digests so text redaction cannot change identities.
-  const digest = createHash('sha256').update(value).digest();
-  return [digest.readUInt32BE(0), digest.readUInt32BE(4), digest.readUInt32BE(8), digest.readUInt32BE(12)];
+  return [digest.readUInt32BE(offset), digest.readUInt32BE(offset + 4),
+    digest.readUInt32BE(offset + 8), digest.readUInt32BE(offset + 12)];
+}
+
+export function machineCheckFingerprint(value: string): MachineCheckFingerprint {
+  return fingerprintWords(createHash('sha256').update(value).digest(), 0);
+}
+
+export function machineCheckIdFingerprint(uses: string): MachineCheckIdFingerprint {
+  const digest = createHash('sha256').update(uses).digest();
+  return [...fingerprintWords(digest, 0), ...fingerprintWords(digest, 16)];
+}
+
+export function machineCheckOpaqueId(fingerprint: MachineCheckIdFingerprint): string {
+  // The prefix is outside the namespace of configured check IDs.
+  return `~${fingerprint.map((part) => part.toString(16).padStart(8, '0')).join('').toUpperCase()}`;
+}
+
+export function legacyMachineCheckOpaqueId([a, b, c, d]: MachineCheckIdFingerprint): string {
+  return machineCheckOpaqueId([a, b, c, d]);
+}
+
+export function isMachineCheckOpaqueId(id: string): boolean {
+  return /^~(?:[A-F0-9]{32}|[A-F0-9]{64})$/.test(id);
+}
+
+function machineCheckIdAliases(uses: string): readonly [full: string, legacy: string] {
+  const fingerprint = machineCheckIdFingerprint(uses);
+  return [machineCheckOpaqueId(fingerprint), legacyMachineCheckOpaqueId(fingerprint)];
+}
+
+export function indexMachineCheckIdsByFullFingerprint(usesValues: ReadonlySet<string>): ReadonlyMap<string, string | null> {
+  const idsByAlias = new Map<string, string | null>();
+  for (const uses of usesValues) {
+    const alias = machineCheckOpaqueId(machineCheckIdFingerprint(uses));
+    idsByAlias.set(alias, idsByAlias.has(alias) ? null : uses);
+  }
+  return idsByAlias;
+}
+
+export function machineCheckEvidenceId({ uses, artifactCheckId }: Pick<MachineCheckEvidence, 'uses' | 'artifactCheckId'>): string {
+  if (artifactCheckId !== undefined) return machineCheckOpaqueId(artifactCheckId);
+  return isMachineCheckOpaqueId(uses) ? uses : machineCheckOpaqueId(machineCheckIdFingerprint(uses));
+}
+
+export function machineCheckDisplayId(uses: string, maskedCheckIds?: ReadonlySet<string>): string {
+  const [alias, legacyAlias] = machineCheckIdAliases(uses);
+  return maskedCheckIds?.has(alias) === true || maskedCheckIds?.has(legacyAlias) === true
+    || sanitizeSensitiveText(uses) !== uses ? alias : uses;
 }
 
 function sameFingerprint(left: MachineCheckFingerprint, right: MachineCheckFingerprint): boolean {
@@ -86,6 +138,7 @@ export class MachineCheckAttemptTracker {
   private readonly attemptCounts = new Map<string, { attempts: number; failures: number }>();
   private readonly artifactSequences = new Map<string, number>();
   private readonly legacyArtifactSequences = new Map<string, number>();
+  private readonly maskedCheckIds = new Set<string>();
   private readonly parallelEntries = new Map<string, MachineCheckEntry>();
   private readonly parallelParentSequences = new Map<number, number>();
   private readonly parallelScopesByEntry = new Map<number, ParallelScope>();
@@ -190,7 +243,8 @@ export class MachineCheckAttemptTracker {
 
   nextArtifactSequence(entry: MachineCheckEntry, uses: string): number {
     const stepId = machineCheckFingerprint(entry.stepName);
-    const artifactKey = `${stepId.join(',')}\0${uses}`;
+    const checkId = machineCheckOpaqueId(machineCheckIdFingerprint(uses));
+    const artifactKey = `${stepId.join(',')}\0${checkId}`;
     const legacyKey = `${artifactHashPrefix(stepId)}\0${uses}`;
     const artifactSequence = Math.max(
       this.artifactSequences.get(artifactKey) ?? 0,
@@ -200,12 +254,24 @@ export class MachineCheckAttemptTracker {
     return artifactSequence;
   }
 
+  displayCheckId(uses: string): string {
+    const id = machineCheckDisplayId(uses, this.maskedCheckIds);
+    if (id !== uses) this.maskedCheckIds.add(id);
+    return id;
+  }
+
   restoreArtifactSequences(
     evidence: readonly MachineCheckEvidence[],
     allocations: readonly MachineCheckAttemptAllocation[],
   ): void {
     for (const attempt of [...evidence, ...allocations]) {
       this.entrySequence = Math.max(this.entrySequence, attempt.entrySequence);
+      const checkId = machineCheckEvidenceId(attempt);
+      if (attempt.displayUses !== undefined || 'artifactCheckId' in attempt || isMachineCheckOpaqueId(attempt.uses)) {
+        this.maskedCheckIds.add(checkId);
+      }
+      // A short alias alone cannot identify which check owns the attempt sequence.
+      if (checkId.length === LEGACY_OPAQUE_CHECK_ID_LENGTH) continue;
       if ('status' in attempt && attempt.artifactStepId === undefined) {
         const prefix = legacyArtifactHashPrefix(attempt);
         if (prefix !== undefined) {
@@ -215,7 +281,7 @@ export class MachineCheckAttemptTracker {
         }
       }
       const stepId = attempt.artifactStepId ?? machineCheckFingerprint(attempt.stepName);
-      const key = `${stepId.join(',')}\0${attempt.uses}`;
+      const key = `${stepId.join(',')}\0${checkId}`;
       this.artifactSequences.set(key, Math.max(this.artifactSequences.get(key) ?? 0, attempt.artifactSequence));
     }
   }
