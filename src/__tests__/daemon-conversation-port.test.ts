@@ -375,6 +375,29 @@ it('admits director messages through the bus and waits for durable admission wit
   expect(await pending).toMatchObject({ kind: 'accepted', operationId: 'admitted', acceptedSequence: 4, managerId: 'manager' });
 });
 
+it('forwards selected director image IDs to durable admission', async () => {
+  const request = vi.fn(async (): Promise<DaemonStateReply> => ({ kind: 'event_accepted',
+    admission: { kind: 'accepted', eventId: 'event', operationId: 'operation', acceptedSequence: 1 } }));
+  const turn = { conversationId: 'director', operationId: 'turn', generation: 1 };
+  const signal = new AbortController().signal;
+  const imageAttachmentIds = ['11111111-1111-4111-8111-111111111111'];
+  expect(await tellDirectorManager({ bus: { request }, turn }, 'manager', 'Inspect', 'director', signal, '/repo', imageAttachmentIds))
+    .toMatchObject({ kind: 'accepted', managerId: 'manager' });
+  expect(request).toHaveBeenCalledExactlyOnceWith(turn, expect.objectContaining({ kind: 'accept_director_message',
+    conversationId: 'manager', text: 'Inspect', origin: 'director', repositoryDirectory: '/repo', imageAttachmentIds }), signal);
+});
+
+it('reports image admission errors while preserving text-only daemon refusals', async () => {
+  const refusal: DaemonStateReply = { kind: 'error', code: 'forbidden', message: 'Image unavailable' };
+  const request = vi.fn(async (): Promise<DaemonStateReply> => refusal);
+  const context = { bus: { request }, turn: { conversationId: 'director', operationId: 'turn', generation: 1 } };
+  const signal = new AbortController().signal;
+
+  await expect(tellDirectorManager(context, 'manager', 'Inspect', 'director', signal, undefined,
+    ['11111111-1111-4111-8111-111111111111'])).rejects.toThrow();
+  expect(await tellDirectorManager(context, 'manager', 'Text only', 'director', signal)).toEqual(refusal);
+});
+
 it('keeps closed and director inquiries off the human live wire while allowing pending human questions', async () => {
   const f = await fixture();
   const question = { id: '11111111-1111-4111-8111-111111111111', body: 'Question', status: 'pending' as const, recipient: 'human' as const };

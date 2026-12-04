@@ -24,7 +24,9 @@ takt director
 
 画像を直接受け取れる Claude 系 provider には画像そのものを渡します。それ以外の provider には画像のパスを本文に追加します。現在の OpenCode の director は専用 MCP の道具だけを使うため、パスを受け取っても画像ファイルの内容を読めません。画像対応による読取・書込・シェル権限の追加はありません。
 
-この画像入力は director 自身との相談に使います。`takt_tell_manager` による画像の転送と Slack の画像入力は未対応です。
+manager に画像を渡すかどうかは director の AI が判断します。`takt_tell_manager` の省略可能な `imageAttachmentIds` に、会話の画像情報に含まれる ID を指定できます。指定できるのは、その director の会話ですでに受け取った画像だけです。未送信の画像や別の会話の画像は指定できません。不明な ID、片付け済みの画像、利用できない画像が1つでも含まれると伝言全体を拒否します。画像 ID を省略すれば、director に画像があってもテキストだけを送ります。
+
+指定した画像は対象 manager の画像保存先へ複製され、`director_message` のターンで manager の AI に渡ります。manager の既存画像は保持されます。director の元画像を片付けても複製は使え、未処理の伝言から参照されている間は manager 側の片付けでも消えません。参照がなくなった複製は manager の既存の release / cleanup の対象になります。Slack の画像入力は未対応です。
 
 ## 担当を選ぶ
 

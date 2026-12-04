@@ -16,6 +16,18 @@ The daemon starts if needed and owns the conversation. Closing and reopening the
 
 Human and event turns incur provider costs.
 
+## Discuss pasted images
+
+Paste a clipboard image with `Ctrl+V` in the conversation input, or paste an image directly in a compatible terminal. The message contains a reference such as `[Image #1]`. Press `Enter` to send the text and image; if preparation is still running, submission waits for it to finish. Images also work when discussing a human inquiry with director.
+
+Images are stored under `~/.takt/director` by default. Closing the TUI releases unsent images. Sent images remain while referenced by an unprocessed message, an interrupted message, or a continuing session. Images without references, for example after `/clear`, become eligible for daemon cleanup. An interrupted message uses the same images when carried into the next turn.
+
+Claude providers with native image input receive the images directly. Other providers receive image paths in the prompt. The current OpenCode director can use only its dedicated MCP tools, so receiving a path does not let it read the image file. Image support adds no permissions to read or write files or run shell commands.
+
+Director decides whether a manager needs an image. It can supply the optional `imageAttachmentIds` field to `takt_tell_manager`, choosing IDs from the image information in its conversation. Only images already received in that Director conversation are eligible; unsent drafts and other conversations' images are excluded. An unknown, cleaned-up, or otherwise unavailable image rejects the entire message. Omitting the field sends text only, even when Director has images.
+
+Selected images are copied into the target manager's image store and passed to its AI during the `director_message` turn. Existing manager images are preserved. The copies remain usable after Director's originals are cleaned up; unprocessed messages protect their copies from cleanup. Copies become eligible for the manager's existing release and cleanup once their references end. Slack image input remains unsupported.
+
 ## Choose a manager
 
 Ask for work, for example, “Add an article listing page to the blog.” Director uses `takt_list_managers` and the request to select the responsible manager. You do not need to supply a manager ID first. If it cannot choose, for example because two managers match, it presents the candidates and asks for clarification without creating a goal.

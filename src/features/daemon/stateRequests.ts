@@ -17,6 +17,8 @@ import { DirectorManagerStateStore } from '../../infra/director/managerState.js'
 import { addDirectorManager, fireDirectorManager } from '../director/managerLifecycle.js';
 import { getErrorMessage } from '../../shared/utils/error.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitiveText.js';
+import { ManagerImageAttachments, managerImageDirectory } from '../manager/imageAttachments.js';
+import { FileEventStore } from '../../infra/daemon/eventStore.js';
 
 export function createDaemonStateRequests(options: {
   conversations: DaemonConversations;
@@ -128,10 +130,17 @@ export function createDaemonStateRequests(options: {
         if (!assignment.repositoryDirectories.includes(request.repositoryDirectory)) return forbidden();
       }
       signal.throwIfAborted();
-      const admission = await options.ingress.accept({ eventId: request.eventId, requestId: request.requestId, conversationId: request.conversationId,
-        occurredAt: request.occurredAt, source: 'director', event: { kind: 'director_message', directorConversationId: turn.conversationId, text: request.text, origin: request.origin,
+      const accept = (text: string, imageAttachmentIds?: string[]) => options.ingress.accept({ eventId: request.eventId, requestId: request.requestId, conversationId: request.conversationId,
+        occurredAt: request.occurredAt, source: 'director', event: { kind: 'director_message', directorConversationId: turn.conversationId, text, origin: request.origin,
+          ...(imageAttachmentIds === undefined ? {} : { imageAttachmentIds }),
           ...(context?.kind === 'human_instruction' ? { humanInstructionAt: context.occurredAt } : {}),
           ...(request.repositoryDirectory === undefined ? {} : { repositoryDirectory: request.repositoryDirectory }) } });
+      const ids = request.imageAttachmentIds;
+      const admission = ids === undefined || ids.length === 0 ? await accept(request.text)
+        : await new ManagerImageAttachments(new FileEventStore(conversations.routing.directory)).acceptTransfer(
+          { cwd: await managerImageDirectory({ kind: 'daemon' }, conversations.routing.directory), conversationId: turn.conversationId },
+          { cwd: await managerImageDirectory(target.state.assignment, conversations.routing.directory), conversationId: request.conversationId },
+          request.text, ids, signal, accept);
       return { kind: 'event_accepted', admission };
     });
   } };
