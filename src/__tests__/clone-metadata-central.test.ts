@@ -161,6 +161,35 @@ describe('central clone metadata cleanup', () => {
     expect(existsSync(metadata)).toBe(false);
   });
 
+  it.each(['EACCES', 'EPERM'])('retains metadata when a clone under an aliased base is inaccessible with %s', async (code) => {
+    const root = await createTemporaryDirectory('takt-clone-central-denied-');
+    const projectDirectory = join(root, 'project');
+    const realBase = join(root, 'worktrees');
+    const worktreeBaseDirectory = join(root, 'alias');
+    const metadataDirectory = join(root, 'metadata');
+    const branch = 'takt/denied';
+    const clonePath = join(worktreeBaseDirectory, 'clone');
+    const realClone = join(realBase, 'clone');
+    const failure = Object.assign(new Error('permission denied'), { code });
+    await mkdir(realClone, { recursive: true });
+    await symlink(realBase, worktreeBaseDirectory, 'junction');
+    saveCloneMeta(projectDirectory, branch, clonePath, metadataDirectory);
+
+    const originalExists = fs.existsSync;
+    vi.spyOn(fs.realpathSync, 'native')
+      .mockImplementationOnce(() => realBase)
+      .mockImplementationOnce(() => { throw failure; });
+    vi.spyOn(fs, 'existsSync').mockImplementation((target) => target !== clonePath && originalExists(target));
+    const stat = vi.spyOn(fs, 'statSync').mockImplementationOnce(() => { throw failure; });
+
+    expect(() => cleanupOrphanedClone(projectDirectory, branch, {
+      worktreeBaseDirectory, metadataDirectory, throwOnError: true,
+    })).toThrow('Refusing to remove clone outside of clone base directory');
+    expect(stat).toHaveBeenCalledWith(clonePath);
+    expect(existsSync(realClone)).toBe(true);
+    expect(existsSync(getCloneMetaPath(projectDirectory, branch, metadataDirectory))).toBe(true);
+  });
+
   describe.each(['directory link', 'drive-letter case'])('canonical alias via %s', (alias) => {
     it.skipIf(alias === 'drive-letter case' && process.platform !== 'win32')('refuses to remove the worktree root', async () => {
       const root = await createTemporaryDirectory('takt-clone-central-alias-');

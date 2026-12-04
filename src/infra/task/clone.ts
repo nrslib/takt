@@ -65,6 +65,16 @@ function normalizeCloneCleanupOptions(
   };
 }
 
+function isMissingOrCyclicClonePath(clonePath: string): boolean {
+  try {
+    fs.statSync(clonePath);
+    return false;
+  } catch (error) {
+    if (typeof error !== 'object' || error === null || !('code' in error)) return false;
+    return error.code === 'ENOENT' || error.code === 'ENOTDIR' || error.code === 'ELOOP';
+  }
+}
+
 export {
   branchExists,
   createBaseBranchIfMissing,
@@ -468,8 +478,7 @@ export class CloneManager {
     if (boundary === 'unresolved'
       && isPathInside(cloneBaseDir, resolvedClonePath)
       && !isSameCanonicalPath(cloneBaseDir, resolvedClonePath)
-      && !fs.existsSync(resolvedClonePath)) {
-      // Preserve stale metadata cleanup when the clone is not visible to existsSync.
+      && isMissingOrCyclicClonePath(resolvedClonePath)) {
       this.removeCloneMeta(projectDir, branch, options.metadataDirectory);
       return;
     }
