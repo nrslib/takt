@@ -41,6 +41,12 @@ import { execFile, execFileSync } from 'node:child_process';
 const mockExecFile = vi.mocked(execFile);
 const mockExecFileSync = vi.mocked(execFileSync);
 
+const stageTaskChanges = [
+  'add', '-A', '--',
+  ':(top,exclude,glob)[.]takt/quality-gates/logs',
+  ':(top,exclude,glob)[.]takt/quality-gates/logs/**',
+];
+
 function includesCommand(args: readonly string[], command: string): boolean {
   return args.includes(command);
 }
@@ -90,7 +96,7 @@ describe('autoCommitAndPush', () => {
     );
     expect(addCall).toBeDefined();
     expect(addCall![0]).toBe('git');
-    expect(addCall![1]).toEqual(['add', '-A']);
+    expect(addCall![1]).toEqual(stageTaskChanges);
     expect(addCall![2]).toEqual(expect.objectContaining({
       cwd: '/tmp/clone',
       env: expect.objectContaining({
@@ -148,7 +154,7 @@ describe('autoCommitAndPush', () => {
 
     expect(mockExecFileSync).toHaveBeenCalledWith(
       'git',
-      ['add', '-A'],
+      stageTaskChanges,
       expect.objectContaining({
         cwd: '/tmp/clone',
         env: expect.objectContaining({
@@ -314,10 +320,10 @@ describe('autoCommitAndPush', () => {
 
     expect(mockExecFileSync).toHaveBeenCalledWith(
       'git',
-      ['add', '-A'],
+      stageTaskChanges,
       expect.objectContaining({
         cwd: '/tmp/clone',
-        env: expect.objectContaining({ GIT_LITERAL_PATHSPECS: '1' }),
+        env: expect.objectContaining({ GIT_LITERAL_PATHSPECS: '0' }),
       })
     );
     const addEnvironment = mockExecFileSync.mock.calls.find(
