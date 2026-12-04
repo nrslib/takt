@@ -11,6 +11,7 @@ import { createEditorState, applyEditorKey, commitEditorInput, rememberEditorTex
 import { prepareSkillSubmission } from '../tui/skillSubmission.js';
 import { SKILL_PREFIX } from '../tui/skillInput.js';
 import { useConversationSkillCompletion } from '../tui/useConversationSkillCompletion.js';
+import { resolveSlashCompletions } from '../tui/slashCompletion.js';
 import { resolveEditorKey } from '../tui/editorKeys.js';
 import { toDisplayText, toSingleLineText } from '../tui/displayText.js';
 import { getLabel } from '../../shared/i18n/index.js';
@@ -27,11 +28,15 @@ import { useConversationToolHistory } from '../manager/useConversationToolHistor
 import { conversationActivityLabel } from '../tui/statusText.js';
 import { measureWidth } from '../../shared/utils/grapheme.js';
 import type { PortOutput } from '../manager/conversationPort.js';
+import { MAKE_GOAL_COMMAND } from '../manager/conversationCommands.js';
+import { makeGoalRequest } from '../manager/goalProposalRequest.js';
 import { DirectorInventoryDialog, useDirectorInventory } from './DirectorInventoryDialog.js';
 import { DirectorGoalDeletionDialog } from './DirectorGoalDeletionDialog.js';
 import { useDirectorGoalDeletion } from './useDirectorGoalDeletion.js';
 import { isGoalFinished } from '../../infra/goals/activity.js';
 import type { DirectorNoticeAttribution } from './notificationDisplay.js';
+
+const DIRECTOR_COMMANDS = [{ command: MAKE_GOAL_COMMAND, labelKey: 'manager.makeGoalDescription' }];
 
 export function DirectorView({ client, lang, onExit, startedAt }: {
   client: Pick<ConversationIpcClient, 'getSnapshot' | 'subscribe' | 'onOutput' | 'submit' | 'refresh' | 'close'>;
@@ -191,7 +196,8 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
   const questionInput = answerTarget !== null || discussion !== null;
   const visibleEditor = discussion !== null ? discussionEditor : answerTarget !== null ? answerEditor : editor;
   const completion = useConversationSkillCompletion(visibleEditor.text,
-    answerTarget === null && selection.selection === null && inventory.navigation === null, []);
+    answerTarget === null && selection.selection === null && inventory.navigation === null,
+    discussion === null ? resolveSlashCompletions(editor.text, lang, { formalSpec: false }, DIRECTOR_COMMANDS) : []);
   const modal = selection.selection !== null || questionInput || inventory.navigation !== null;
   const promptRows = Math.min(MAX_VISIBLE_ROWS, layoutPromptRows(visibleEditor.text, visibleEditor.cursor, width).rows.length);
   const summaryRows = summary === '' ? 0 : 6 + summary.split('\n').reduce((total, line) =>
@@ -218,9 +224,10 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
       if (!mounted.current || exiting.current) return;
       if (prepared.kind === 'error') { append(prepared.message); return; }
       append(trimmed, 'user');
-      const result = await client.submit({ kind: 'message',
+      const command = target === null && trimmed === MAKE_GOAL_COMMAND ? makeGoalRequest(lang) : { kind: 'message' as const,
         text: target === null ? prepared.text : questionDiscussionMessage(target, prepared.text, lang),
-      }, (id) => { displayedMessages.current.add(id); });
+      };
+      const result = await client.submit(command, (id) => { displayedMessages.current.add(id); });
       if (result.kind === 'error') append(result.message);
       else if (result.queuedMessageCount !== undefined) append(getLabel('manager.conversation.queued', lang, { count: String(result.queuedMessageCount) }));
     });

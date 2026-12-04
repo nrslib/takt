@@ -8,9 +8,7 @@ import type { ManagerGoalConfirmationTarget, useManagerAbortConfirmation } from 
 import type { SaveManagerAnswer, useManagerQuestionAnswer } from './useManagerQuestionAnswer.js';
 import type { useManagerSummaryApproval } from './useManagerSummaryApproval.js';
 import type { ManagerSelectedTarget, ManagerSelectionCommand, useManagerSelection } from './useManagerSelection.js';
-import { CLEAR_COMMAND } from './conversationCommands.js';
-
-export const MAKE_GOAL_COMMAND = '/make-goal';
+import { CLEAR_COMMAND, MAKE_GOAL_COMMAND } from './conversationCommands.js';
 
 export function useManagerInput({
   exiting, active, registering, savingAnswer, editorRef, edit, submit, onExit, contentWidth, canApprove, abortTurn,

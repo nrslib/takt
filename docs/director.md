@@ -34,7 +34,7 @@ Names such as `takt_add_manager` are tools used by director. As a user, make the
 
 ## Confirm the proposal once
 
-Once the manager is selected, director presents a proposal containing the manager, repository, objective, out-of-scope items, acceptance criteria, Gherkin, and constraints. Review it. If changes are needed, describe them in the conversation and review the revised proposal.
+When the assignment and work are settled, director prompts you to request a proposal. Enter `/make-goal` on its own in the TUI, or send `make-goal` as a standalone message in a Slack conversation thread. Review the proposal's manager, repository, objective, out-of-scope items, acceptance criteria, Gherkin, and constraints. To make changes, discuss them and repeat the same action when you're ready to review the revised proposal.
 
 In the TUI, leave the input field empty, use `↑↓` to select “Register goal,” and press `Enter`. The default selection is “Dismiss proposal.” Select it or press `Esc` to dismiss the proposal. Discussing other requests keeps the proposal pending. Use `/clear` to reset the conversation session while keeping the proposal.
 

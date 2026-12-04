@@ -4,6 +4,7 @@ import { ConversationIdSchema, ManagerConversationAssignmentSchema } from '../..
 import { GoalSummarySchema } from '../../infra/goals/schema.js';
 
 export const CLEAR_COMMAND = '/clear';
+export const MAKE_GOAL_COMMAND = '/make-goal';
 
 const id = z.uuid();
 const revision = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);

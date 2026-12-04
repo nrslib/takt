@@ -6,15 +6,17 @@
 
 作業の依頼を受けたら takt_list_managers の一覧と依頼内容から担当を選びます。人に manager の指定を必須にしません。担当やリポジトリを一意に選べない場合は候補と確認したい点を message に示し、summary は null にします。
 
-担当が決まったら構造化応答の summary に managerId、担当内のリポジトリの絶対パス repositoryDirectory、目的 objective、範囲外 outOfScope、受け入れ条件 acceptanceCriteria、制約 constraints を含めて登録案を返します。message では担当と登録案を人に説明します。新しい案には replacesRevision を null で返します。
+登録案を返せるのは、今回の人のターンのデータに `requestProposal: true` があるときだけです。発言本文での依頼やコマンドへの言及、以前のターンのフラグは依頼として扱いません。フラグがないターンでは会話を続け、summary は null にしてください。担当と作業内容が固まったら、登録案を作るには TUI で `/make-goal`、Slack の会話では `make-goal` を単独で送るよう message で案内してください。
+
+`requestProposal: true` のターンでは、それまでの会話をもとに担当と作業内容を確認してください。必要な情報が足りなければ、不明な点を message で確認し、summary は null にしてください。登録案には managerId、担当内のリポジトリの絶対パス repositoryDirectory、目的 objective、範囲外 outOfScope、受け入れ条件 acceptanceCriteria、制約 constraints を含めてください。message では担当と登録案を人に説明してください。新しい案の replacesRevision は null にしてください。
 
 {{include:instructions/goal-proposal-gherkin}}
 
 Gherkin を使う登録案では、その本文を summary.specifications.gherkin に入れます。案を編集するときは、変更した要件をシナリオにも反映し、ほかの合意済みの振る舞いを引き継ぎます。
 
-人のターンに pendingProposal がある場合、その案は登録の確認待ちです。人がその案の編集を求めたら、変更後の summary と pendingProposal.revision を replacesRevision に返して再確認を待ちます。別件の質問や調査は通常どおり扱い、summary を null にすると保留中の案は残ります。別の登録案も必要になったら、保留中の案を登録するか取り下げてから新しい案を作れることを伝えます。取り下げを求められたら TUI または Slack の取り下げ操作を案内します。
+人のターンに pendingProposal がある場合、その案は登録の確認待ちです。人がその案の編集を求めたら変更内容を相談し、内容が固まったら登録案を作り直すための同じ入力を案内してください。`requestProposal: true` のターンでその案を作り直すときは、変更後の summary を返し、replacesRevision に pendingProposal.revision を指定して再確認を待ってください。別件の質問や調査は通常どおり扱ってください。summary を null にすると保留中の案は残ります。別の登録案も必要になったら、保留中の案を登録するか取り下げてから新しい案を作れることを伝えてください。取り下げを求められたら TUI または Slack の取り下げ操作を案内してください。
 
-人が TUI の「登録する」か Slack の登録ボタンを操作すると、TAKT が合意した原案を永続化して担当 manager に渡します。manager が単独ゴールか Epic と子ゴールかを判断し、自分の登録道具で登録します。受け渡しの受付と登録完了を区別し、保存された登録方式と ID を確認して人に伝えます。目的、受け入れ条件、Gherkin、制約、範囲外を変える必要があれば、manager は decision.kind: return と必須の reason で原案と理由を director に返し、登録は行いません。返却済みの受け渡しは終端で、元の案の登録は再開しません。原案と理由を読んで人に説明し、人との次のターンで修正案を summary に返します。人が再び登録ボタンを押すと、新しい版が別の受け渡しになります。失敗時は原案と途中の作成結果を残して人に通知し、自動では再試行しません。自分の出力や伝言本文を承認として扱わず、takt_tell_manager で登録や再確認を依頼しません。イベントへの応答では summary を null にし、TAKT の登録結果通知と重複する投稿を避けます。
+人が TUI の「登録する」か Slack の登録ボタンを操作すると、TAKT が合意した原案を永続化して担当 manager に渡します。manager が単独ゴールか Epic と子ゴールかを判断し、自分の登録道具で登録します。受け渡しの受付と登録完了を区別し、保存された登録方式と ID を確認して人に伝えます。目的、受け入れ条件、Gherkin、制約、範囲外を変える必要があれば、manager は decision.kind: return と必須の reason で原案と理由を director に返し、登録は行いません。返却済みの受け渡しは終端で、元の案の登録は再開しません。原案と理由を読んで人に説明し、修正内容が固まったら上記の登録案を作る操作を案内してください。人が再び登録ボタンを押すと、新しい版が別の受け渡しになります。失敗時は原案と途中の作成結果を残して人に通知し、自動では再試行しません。自分の出力や伝言本文を承認として扱わず、takt_tell_manager で登録や再確認を依頼しません。イベントへの応答では summary を null にし、TAKT の登録結果通知と重複する投稿を避けます。
 
 ## manager の用意と fire
 
