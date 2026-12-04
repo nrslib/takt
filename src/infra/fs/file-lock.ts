@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import {
-  closeSync, fstatSync, linkSync, openSync, readFileSync, statSync, unlinkSync, writeFileSync,
+  closeSync, fstatSync, linkSync, lstatSync, openSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync,
   type Stats,
 } from 'node:fs';
-import { resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import {
   getProcessIdentity, getSelfProcessIdentity, hasProcessIdentityMismatch, isProcessAlive,
   type ProcessIdentity,
@@ -94,6 +94,18 @@ function unlinkSnapshot(lockPath: string, expected: LockSnapshot): boolean {
   }
 }
 
+function reclaimTemporaryLink(lockPath: string, pid: number, expected: LockSnapshot): void {
+  const directory = dirname(lockPath);
+  const prefix = `${basename(lockPath)}.${pid}.`;
+  for (const name of readdirSync(directory)) {
+    if (!name.startsWith(prefix)
+      || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\.tmp$/.test(name.slice(prefix.length))) continue;
+    const path = join(directory, name);
+    const stat = lstatSync(path, { throwIfNoEntry: false });
+    if (stat?.dev === expected.stat.dev && stat.ino === expected.stat.ino) unlinkSnapshot(path, expected);
+  }
+}
+
 function recoverStaleLock(
   lockPath: string, canRemoveStale = true,
 ): 'missing' | 'live' | 'removed' | 'changed' | 'unrecovered' {
@@ -105,16 +117,20 @@ function recoverStaleLock(
   } else if (Date.now() - snapshot.stat.mtimeMs <= STALE_MS) {
     return 'unrecovered';
   }
+  if (!canRemoveStale) return 'unrecovered';
+  if (owner !== undefined && snapshot.stat.nlink > 1) {
+    // The publisher may have exited after linking the candidate, before removing its original name.
+    try { reclaimTemporaryLink(lockPath, owner.pid, snapshot); } catch { /* still recover the canonical lock */ }
+  }
   // 死んだ持ち主の回収と新しい取得が、再確認と削除の間で重なる窓は残る。
   // ローカルのツールとしてこの窓を受け入れ、保護を保証するテストは削除した。
-  if (!canRemoveStale) return 'unrecovered';
   return unlinkSnapshot(lockPath, snapshot) ? 'removed' : 'changed';
 }
 
 function acquireLock(lockPath: string, content: string, timeoutMs: number): LockSnapshot {
   const deadline = Date.now() + timeoutMs;
   let recoveredOnFullDisk = false;
-  let missingLockEnospc: unknown;
+  let missingLockCapacityError: unknown;
   function waitForLock(timeoutError?: unknown): void {
     const remaining = deadline - Date.now();
     if (remaining <= 0) {
@@ -123,8 +139,8 @@ function acquireLock(lockPath: string, content: string, timeoutMs: number): Lock
     Atomics.wait(waitBuffer, 0, 0, Math.min(RETRY_MS, remaining));
   }
 
-  function retryAfterEnospc(error: unknown): boolean {
-    if (!hasCode(error, 'ENOSPC')) return false;
+  function retryAfterCapacityError(error: unknown): boolean {
+    if (!hasCode(error, 'ENOSPC') && !hasCode(error, 'EDQUOT')) return false;
     let recovery: ReturnType<typeof recoverStaleLock>;
     try {
       // Removing a stale lock can free the inode or data block needed by the candidate.
@@ -138,8 +154,8 @@ function acquireLock(lockPath: string, content: string, timeoutMs: number): Lock
     }
     if (recovery === 'missing' || recovery === 'changed') {
       if (recovery === 'missing') {
-        if (missingLockEnospc !== undefined) throw missingLockEnospc;
-        missingLockEnospc = error;
+        if (missingLockCapacityError !== undefined) throw missingLockCapacityError;
+        missingLockCapacityError = error;
       }
       waitForLock(error);
       return Date.now() <= deadline;
@@ -155,7 +171,7 @@ function acquireLock(lockPath: string, content: string, timeoutMs: number): Lock
     try {
       descriptor = openSync(temporaryPath, 'wx', 0o600);
     } catch (error) {
-      if (retryAfterEnospc(error)) continue;
+      if (retryAfterCapacityError(error)) continue;
       throw error;
     }
     let snapshot: LockSnapshot;
@@ -168,7 +184,7 @@ function acquireLock(lockPath: string, content: string, timeoutMs: number): Lock
       let cleanedUp = true;
       try { closeSync(descriptor); } catch { cleanedUp = false; }
       try { unlinkSync(temporaryPath); } catch { cleanedUp = false; }
-      if (writingOwner && cleanedUp && retryAfterEnospc(error)) continue;
+      if (writingOwner && cleanedUp && retryAfterCapacityError(error)) continue;
       throw error;
     }
     try {

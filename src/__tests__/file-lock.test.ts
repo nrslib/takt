@@ -1,10 +1,11 @@
 import * as fs from 'node:fs';
-import { resolve } from 'node:path';
+import { basename, dirname, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('node:fs', () => ({
   openSync: vi.fn(), closeSync: vi.fn(), fstatSync: vi.fn(), linkSync: vi.fn(),
-  readFileSync: vi.fn(), statSync: vi.fn(), unlinkSync: vi.fn(), writeFileSync: vi.fn(),
+  lstatSync: vi.fn(), readFileSync: vi.fn(), readdirSync: vi.fn(), statSync: vi.fn(),
+  unlinkSync: vi.fn(), writeFileSync: vi.fn(),
 }));
 vi.mock('../infra/task/process.js', async (importOriginal) => ({
   ...await importOriginal<typeof import('../infra/task/process.js')>(),
@@ -192,19 +193,53 @@ describe('withFileLock', () => {
     expect(vi.mocked(fs.unlinkSync).mock.calls.filter(([path]) => path === lockPath)).toHaveLength(2);
   });
 
-  it('recovers a dead owner when its lock uses the last inode', () => {
+  it.each(['ENOSPC', 'EDQUOT'])('recovers a dead owner when candidate creation fails with %s', (code) => {
     content = otherContent;
     vi.mocked(isProcessAlive).mockReturnValue(false);
     const open = vi.mocked(fs.openSync).getMockImplementation()!;
     vi.mocked(fs.openSync).mockImplementation((path, flags, mode) => {
       if (flags === 'wx' && content !== undefined) {
-        throw Object.assign(new Error('no free inode'), { code: 'ENOSPC' });
+        throw Object.assign(new Error('no free inode'), { code });
       }
       return open(path, flags, mode);
     });
 
     expect(withFileLock(lockPath, () => content)).toBe(selfContent);
     expect(content).toBeUndefined();
+  });
+
+  it('reclaims the dead publisher’s temporary hard link without removing a different inode', async () => {
+    const actual = await vi.importActual<typeof import('node:fs')>('node:fs');
+    const { tmpdir } = await import('node:os');
+    const directory = actual.mkdtempSync(resolve(tmpdir(), 'takt-lock-link-'));
+    const canonical = resolve(directory, 'task.lock');
+    const temporary = `${canonical}.4101.a2f79998-9f09-4e0e-8f9e-3ee1491fcb88.tmp`;
+    const unrelated = `${canonical}.4101.9a21cabb-0014-46d5-b22f-a7603c083820.tmp`;
+    try {
+      actual.writeFileSync(temporary, otherContent);
+      actual.linkSync(temporary, canonical);
+      actual.writeFileSync(unrelated, otherContent);
+      vi.mocked(isProcessAlive).mockReturnValue(false);
+      vi.mocked(fs.openSync).mockImplementation((path, flags, mode) => {
+        if (flags === 'wx' && (actual.existsSync(canonical) || actual.existsSync(temporary))) {
+          throw Object.assign(new Error('no free inode'), { code: 'ENOSPC' });
+        }
+        return actual.openSync(path, flags, mode);
+      });
+      vi.mocked(fs.closeSync).mockImplementation(actual.closeSync);
+      vi.mocked(fs.fstatSync).mockImplementation(actual.fstatSync);
+      vi.mocked(fs.linkSync).mockImplementation(actual.linkSync);
+      vi.mocked(fs.lstatSync).mockImplementation(actual.lstatSync);
+      vi.mocked(fs.readFileSync).mockImplementation(actual.readFileSync);
+      vi.mocked(fs.readdirSync).mockImplementation(actual.readdirSync);
+      vi.mocked(fs.unlinkSync).mockImplementation(actual.unlinkSync);
+      vi.mocked(fs.writeFileSync).mockImplementation(actual.writeFileSync);
+
+      expect(withFileLock(canonical, () => actual.readFileSync(canonical, 'utf8'))).toBe(selfContent);
+      expect(actual.readdirSync(dirname(canonical))).toEqual([basename(unrelated)]);
+    } finally {
+      actual.rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   it.each(['open', 'write'] as const)('waits for a live owner to free capacity at %s', (stage) => {
@@ -295,8 +330,8 @@ describe('withFileLock', () => {
     expect(action).not.toHaveBeenCalled();
   });
 
-  it('closes and removes the failed write candidate before recovering a dead owner', () => {
-    const failure = Object.assign(new Error('no free blocks'), { code: 'ENOSPC' });
+  it.each(['ENOSPC', 'EDQUOT'])('cleans up a write candidate that failed with %s before recovering a dead owner', (code) => {
+    const failure = Object.assign(new Error('no free blocks'), { code });
     content = otherContent;
     const write = vi.mocked(fs.writeFileSync).getMockImplementation()!;
     vi.mocked(fs.writeFileSync).mockImplementation((fd, value, ...rest) => {
