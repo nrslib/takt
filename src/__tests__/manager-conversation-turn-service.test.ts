@@ -38,7 +38,8 @@ vi.mock('../features/interactive/formalSpecVerification.js', () => ({
 vi.mock('../features/interactive/taskInstructionFormat.js', () => ({ resolveFormalSpecConfigurationWithoutPrompt: doubles.formalSpec }));
 
 const doubles = vi.hoisted(() => ({ directorManager: vi.fn(), directorManagers: vi.fn(), epics: vi.fn(), readTasks: vi.fn(), assignment: vi.fn(), formalSpec: vi.fn(), register: vi.fn(), artifacts: vi.fn(),
-  validateBranches: vi.fn(), autoRun: vi.fn(), notify: vi.fn(), reconcile: vi.fn(), findGoal: vi.fn(), getGoal: vi.fn(), mergePr: vi.fn(), updateGoal: vi.fn(), setStatus: vi.fn(), invalidate: vi.fn() }));
+  validateBranches: vi.fn(), autoRun: vi.fn(), notify: vi.fn(), reconcile: vi.fn(), findGoal: vi.fn(), getGoal: vi.fn(), mergePr: vi.fn(), updateGoal: vi.fn(), setStatus: vi.fn(), invalidate: vi.fn(),
+  imageDirectory: vi.fn(), resolveImages: vi.fn() }));
 vi.mock('../infra/daemon/epicFiles.js', () => ({ DaemonEpicFiles: class { async *list(workspaceId: string) { yield* await doubles.epics(workspaceId); } } }));
 vi.mock('../features/director/managers.js', () => ({ resolveDirectorManager: doubles.directorManager, listDirectorManagers: doubles.directorManagers }));
 vi.mock('../features/daemon/watchers/state.js', () => ({ readWatchTasks: doubles.readTasks }));
@@ -64,6 +65,11 @@ vi.mock('../infra/goals/git.js', async (original) => ({ ...await original<typeof
   validateGoalBranchReferences: doubles.validateBranches }));
 vi.mock('../features/manager/autoRun.js', () => ({ ensureManagerRun: doubles.autoRun }));
 vi.mock('../features/manager/turnFailureNotification.js', () => ({ notifyManagerTurnFailure: doubles.notify }));
+vi.mock('../features/manager/imageAttachments.js', async (original) => ({
+  ...await original<typeof import('../features/manager/imageAttachments.js')>(),
+  managerImageDirectory: doubles.imageDirectory,
+  resolveManagerImages: doubles.resolveImages,
+}));
 vi.mock('../features/daemonTurn/turnContext.js', () => ({ buildTurnBusinessContext: async () => 'saved-goal-memory' }));
 vi.mock('../infra/config/resolveConfigValue.js', () => ({ resolveConfigValue: () => 'en' }));
 vi.mock('../infra/conversations/managerLifecycleLock.js', () => ({
@@ -174,6 +180,8 @@ beforeEach(() => {
   doubles.findGoal.mockImplementation((id: string) => id === goalRecord().id ? goalRecord() : undefined);
   doubles.getGoal.mockResolvedValue(goalRecord()); doubles.updateGoal.mockResolvedValue(goalRecord());
   doubles.validateBranches.mockImplementation(() => {});
+  doubles.imageDirectory.mockResolvedValue('/manager-images');
+  doubles.resolveImages.mockResolvedValue([]);
   const blog = { kind: 'repository' as const, repositoryDirectory: '/blog', repositoryDirectories: ['/blog'] };
   doubles.directorManagers.mockResolvedValue({ managers: [
     { kind: 'repository', repositoryDirectory: '/app', repositoryDirectories: ['/app'] }, blog,
@@ -795,6 +803,22 @@ it.each([false, true])('clears interrupted input references on /clear without in
   expect(f.request).not.toHaveBeenCalled();
   expect(f.resolve).not.toHaveBeenCalled();
   expect(f.execute).not.toHaveBeenCalled();
+});
+
+it('does not resolve interrupted images for manager result turns', async () => {
+  const f = conversationFixture('daemon');
+  f.input.state.interruptedMessage = 'interrupted request';
+  f.input.state.interruptedImageAttachmentIds = [randomUUID()];
+  const event = { kind: 'manager_result', managerId: conversationId({ kind: 'repository', repositoryDirectory: '/blog' }),
+    operationId: randomUUID(), outcome: 'completed' } as const;
+
+  const outcome = await f.run(event);
+
+  expect(outcome).toMatchObject({ kind: 'completed', result: { kind: 'notice', message: '' } });
+  expect(doubles.resolveImages).not.toHaveBeenCalled();
+  expect(doubles.imageDirectory).not.toHaveBeenCalled();
+  expect(f.execute).toHaveBeenCalledTimes(1);
+  expect(f.execute.mock.calls[0]![0]).not.toHaveProperty('imageAttachments');
 });
 
 it('keeps the saved director proposal and revision while clearing the conversation session', async () => {

@@ -18,7 +18,7 @@ Human and event turns incur provider costs.
 
 ## Discuss pasted images
 
-Paste a clipboard image with `Ctrl+V` in the conversation input, or paste an image directly in a compatible terminal. The message contains a reference such as `[Image #1]`. Press `Enter` to send the text and image; if preparation is still running, submission waits for it to finish. Images also work when discussing a human inquiry with director.
+Clipboard image paste with `Ctrl+V` in the conversation input is supported on macOS only. You can also paste an image directly in a compatible terminal. The message contains a reference such as `[Image #1]`. Press `Enter` to send the text and image; if preparation is still running, submission waits for it to finish. Images also work when discussing a human inquiry with director.
 
 Images are stored under `~/.takt/director` by default. Closing the TUI releases unsent images. Sent images remain while referenced by an unprocessed message, an interrupted message, or a continuing session. Images without references, for example after `/clear`, become eligible for daemon cleanup. An interrupted message uses the same images when carried into the next turn.
 

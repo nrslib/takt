@@ -303,7 +303,7 @@ export function createConversationTurnService(configDirectory: string, runtime: 
             const imageIds = [...new Set([
               ...(human && command.kind === 'message' ? command.imageAttachmentIds ?? [] : []),
               ...(directorMessage ? event.imageAttachmentIds ?? [] : []),
-              ...(patrol || verify ? [] : state.current.interruptedImageAttachmentIds ?? []),
+              ...(patrol || verify || managerResult ? [] : state.current.interruptedImageAttachmentIds ?? []),
             ])];
             const imageAttachments = imageIds.length === 0 ? [] : await resolveManagerImages(
               await managerImageDirectory(identity, configDirectory), input.turn.conversationId, imageIds);
