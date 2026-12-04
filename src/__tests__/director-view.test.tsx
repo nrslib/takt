@@ -3,6 +3,7 @@ import { cleanup, render } from 'ink-testing-library';
 import { afterEach, expect, it, vi } from 'vitest';
 import { DirectorView } from '../features/director/DirectorView.js';
 import { DOWN, ManagerClientDouble } from './helpers/manager-tui-fixtures.js';
+import { deferred } from './helpers/daemon-turn.js';
 import { getLabel } from '../shared/i18n/index.js';
 import { measureWidth } from '../shared/utils/grapheme.js';
 import { stripAnsi } from '../shared/utils/text.js';
@@ -335,6 +336,66 @@ it('keeps a CR-only bracketed paste as an unsent multi-line draft until Enter', 
   await vi.waitFor(() => expect(client.commands()).toEqual([{ kind: 'message', text: 'first\nsecond' }]));
 });
 
+it.each(['ja', 'en'] as const)('requests a Director proposal only for a standalone /make-goal message (%s)', async (lang) => {
+  const client = new ManagerClientDouble();
+  const app = render(createElement(DirectorView, { client, startedAt, lang, onExit: vi.fn() }));
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('director.placeholder', lang)));
+
+  for (const text of ['`/make-goal`', '/make-goal please', '/make', '  /make-goal  ']) {
+    app.stdin.write(`\x1b[200~${text}\x1b[201~`);
+    await vi.waitFor(() => expect(app.lastFrame()).toContain(text.trim()));
+    app.stdin.write('\r');
+    await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('director.placeholder', lang)));
+  }
+
+  await vi.waitFor(() => expect(client.commands()).toEqual([
+    { kind: 'message', text: '`/make-goal`' },
+    { kind: 'message', text: '/make-goal please' },
+    { kind: 'message', text: '/make' },
+    { kind: 'message', text: getLabel('manager.goSummaryRequest', lang), display: false, requestProposal: true },
+  ]));
+});
+
+it('completes /make-goal with Tab and waits for Enter to request a Director proposal', async () => {
+  const client = new ManagerClientDouble();
+  const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit: vi.fn() }));
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('director.placeholder', 'en')));
+
+  app.stdin.write('/make');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('manager.makeGoalDescription', 'en')));
+  app.stdin.write('\t');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('❯ /make-goal'));
+  expect(client.commands()).toEqual([]);
+  app.stdin.write('\r');
+
+  await vi.waitFor(() => expect(client.commands()).toEqual([
+    { kind: 'message', text: getLabel('manager.goSummaryRequest', 'en'), display: false, requestProposal: true },
+  ]));
+});
+
+it('keeps /make-goal as discussion text while discussing a Director question', async () => {
+  const item = humanInquiry();
+  const client = new ManagerClientDouble({ items: [item] });
+  const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit: vi.fn() }));
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('Pending questions: 1'));
+  app.stdin.write('\x12');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('manager.selectionTitles.answer', 'en')));
+  app.stdin.write('\r');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('Discuss this question'));
+  app.stdin.write('\t');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('› Discuss this question'));
+  app.stdin.write('\r');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('Discussing question'));
+
+  app.stdin.write('/make-goal');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('/make-goal'));
+  app.stdin.write('\r');
+
+  await vi.waitFor(() => expect(client.commands()).toEqual([{
+    kind: 'message', text: expect.stringMatching(new RegExp(`${item.inquiry.question.id}[\\s\\S]*/make-goal$`, 'u')),
+  }]));
+});
+
 it.each(['ja', 'en'] as const)('shows queue capacity rejection in the submitting director TUI (%s)', async (lang) => {
   const client = new ManagerClientDouble();
   const message = getLabel('manager.conversation.queue_full', lang);
@@ -635,6 +696,76 @@ it('attributes model replies without labeling framework notices as Director spee
     for (const message of [dismissal, clear]) expect(lines.filter((line) => line.includes(message))).toEqual([`● ${message}`]);
     expect(lines).toContain('● Director｜I checked the pending work.');
   });
+});
+
+it.each([false, true])('reports one slow snapshot failure and resumes polling (connection error: %s)', async (connectionError) => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const client = new ManagerClientDouble();
+  const request = deferred<void>();
+  const failure = new Error('Snapshot poll failed');
+  const started = deferred<void>();
+  client.refresh.mockImplementation(() => { started.resolve(); return request.promise; });
+  const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit: vi.fn() }));
+  try {
+    await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('director.placeholder', 'en')));
+    await vi.advanceTimersByTimeAsync(2_000);
+    await started.promise;
+    if (connectionError) client.change({ connection: 'disconnected', readStatus: 'incomplete', error: failure.message });
+    request.reject(failure);
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.waitFor(() => expect(app.lastFrame()).toContain(failure.message));
+    const lines = stripAnsi(app.lastFrame()!).split('\n');
+    expect(lines.filter((line) => line.includes(failure.message))).toHaveLength(1);
+    expect(client.refresh).toHaveBeenCalledOnce();
+
+    if (connectionError) client.change({ connection: 'connected', readStatus: 'complete', error: null });
+    client.refresh.mockClear().mockResolvedValue();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(client.refresh).toHaveBeenCalledOnce();
+    app.unmount();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(client.refresh).toHaveBeenCalledOnce();
+  } finally {
+    app.unmount();
+    vi.useRealTimers();
+  }
+});
+
+it.each([false, true])('shares a failed snapshot between the poll and an accepted inquiry answer (connection error: %s)', async (connectionError) => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const item = humanInquiry();
+  const client = new ManagerClientDouble({ items: [item] });
+  const request = deferred<void>();
+  const failure = new Error('Snapshot after answer failed');
+  client.refresh.mockImplementation(() => request.promise);
+  const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit: vi.fn() }));
+  try {
+    await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('director.pendingQuestions', 'en', { count: '1' })));
+    app.stdin.write('\x12');
+    await vi.waitFor(() => expect(app.lastFrame()).toContain(item.inquiry.objective));
+    app.stdin.write('\r');
+    await vi.waitFor(() => expect(app.lastFrame()).toContain(item.inquiry.question.body));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(client.refresh).toHaveBeenCalledOnce();
+
+    app.stdin.write('\r');
+    await vi.waitFor(() => {
+      expect(client.commands()).toEqual([{
+        kind: 'answer_question', target: item.inquiry.target, questionId: item.inquiry.question.id, answer: { text: 'CSV' },
+      }]);
+      expect(app.lastFrame()).not.toContain(item.inquiry.question.body);
+    });
+    if (connectionError) client.change({ connection: 'disconnected', readStatus: 'incomplete', error: failure.message });
+    request.reject(failure);
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.waitFor(() => expect(app.lastFrame()).toContain(failure.message));
+    const lines = stripAnsi(app.lastFrame()!).split('\n');
+    expect(lines.filter((line) => line.includes(failure.message))).toHaveLength(1);
+    expect(client.refresh).toHaveBeenCalledOnce();
+  } finally {
+    app.unmount();
+    vi.useRealTimers();
+  }
 });
 
 it('keeps the acceptance visible and appends a later manager result once in the same director screen', async () => {

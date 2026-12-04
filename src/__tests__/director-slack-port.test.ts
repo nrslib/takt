@@ -380,7 +380,7 @@ it('updates an existing Slack question through promotion and return and rejects 
   } finally { await port.close(); }
 });
 
-it('delivers a human inquiry to director Slack and saves a thread reply as an answer without asking the AI', async () => {
+it.each(['CSV', 'make-goal', '/make-goal'])('delivers a human inquiry to Director Slack and saves %s as an answer', async (text) => {
   const { port, input, client, read } = fixture();
   const notice: Extract<PortOutput, { kind: 'inquiry' }> = { kind: 'inquiry',
     target: { goalId: '550e8400-e29b-41d4-a716-446655440000', repositoryDirectory: '/assigned' },
@@ -393,9 +393,9 @@ it('delivers a human inquiry to director Slack and saves a thread reply as an an
 
     expect(client.postMessage).toHaveBeenCalledExactlyOnceWith('C0DIR', expect.stringContaining(notice.question.body), expect.any(Array));
     expect(input.submit).not.toHaveBeenCalled();
-    await port.receive({ ...endpoint, parentTs: 'posted' }, 'CSV');
+    await port.receive({ ...endpoint, parentTs: 'posted' }, text);
     expect(input.submit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ command: {
-      kind: 'answer_question', target: notice.target, questionId: notice.question.id, answer: { text: 'CSV' }, source: 'slack',
+      kind: 'answer_question', target: notice.target, questionId: notice.question.id, answer: { text }, source: 'slack',
     } }));
   } finally { await port.close(); }
 });
@@ -457,6 +457,21 @@ it('binds Slack speech to the daemon conversation and preserves the original mes
   expect(read.cancel).toHaveBeenCalledOnce();
   await port.close();
   expect(input.detach).toHaveBeenCalledExactlyOnceWith('attachment');
+});
+
+it.each(['ja', 'en'] as const)('requests a Director proposal only for a standalone make-goal message in Slack (%s)', async (lang) => {
+  const { port, input } = fixture(lang);
+  try {
+    for (const text of ['`make-goal`', '> make-goal', 'make-goal please', '  make-goal  ', '/make-goal']) await port.receive(endpoint, text);
+
+    expect(input.submit.mock.calls.map(([submission]) => submission.command)).toEqual([
+      { kind: 'message', text: '`make-goal`' },
+      { kind: 'message', text: '> make-goal' },
+      { kind: 'message', text: 'make-goal please' },
+      { kind: 'message', text: getLabel('manager.goSummaryRequest', lang), display: false, requestProposal: true },
+      { kind: 'message', text: getLabel('manager.goSummaryRequest', lang), display: false, requestProposal: true },
+    ]);
+  } finally { await port.close(); }
 });
 
 it('delivers an immediate result once to its own thread and detaches after failed delivery', async () => {
@@ -595,18 +610,18 @@ it('bounds each notification payload after escaping mentions and keeps a TUI lin
   } finally { await port.close(); }
 });
 
-it('keeps discussion in the bound question thread without saving an answer', async () => {
+it.each(['What can go wrong?', 'make-goal', '/make-goal'])('keeps %s as discussion in the bound question thread without saving an answer', async (text) => {
   const { port, input, client, read } = fixture();
   const target = { goalId: '550e8400-e29b-41d4-a716-446655440000', repositoryDirectory: '/assigned' };
   const question = createInquiry({ kind: 'operation_request', body: 'Check the output.' });
   read.items = (async function* () { yield { kind: 'inquiry' as const, inquiry: { target, question, objective: 'Prepare report' } }; })();
   try {
     await port.delivery.deliver(id, { kind: 'inquiry', target, question }, version);
-    await port.receive({ ...endpoint, parentTs: 'posted' }, '相談: What can go wrong?');
+    await port.receive({ ...endpoint, parentTs: 'posted' }, `相談: ${text}`);
     const [submission] = input.submit.mock.calls[0]!;
-    expect(submission.command).toMatchObject({ kind: 'message', text: expect.stringContaining(question.id) });
+    expect(submission.command).toEqual({ kind: 'message', text: expect.stringContaining(question.id) });
     expect(submission.command).toMatchObject({ text: expect.stringContaining(target.repositoryDirectory) });
-    expect(submission.command).toMatchObject({ text: expect.stringContaining('What can go wrong?') });
+    expect(submission.command).toMatchObject({ text: expect.stringContaining(text) });
     expect(client.postThreadMessage.mock.calls[0]?.[0].parentTs).toBe('posted');
   } finally { await port.close(); }
 });

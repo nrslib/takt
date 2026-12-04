@@ -6,7 +6,7 @@ import { useManagerAbortConfirmation, type ManagerGoalConfirmationTarget } from 
 import { useManagerQuestionAnswer, type SaveManagerAnswer } from './useManagerQuestionAnswer.js';
 import { includesPendingQuestion, isPendingHumanQuestion, questionDiscussionMessage, questionProject, type PendingQuestion } from './inquiryAnswer.js';
 import { useManagerSummaryApproval } from './useManagerSummaryApproval.js';
-import { MAKE_GOAL_COMMAND, useManagerInput } from './useManagerInput.js';
+import { useManagerInput } from './useManagerInput.js';
 import { ManagerAnswerDialog } from './ManagerAnswerDialog.js';
 import { ManagerAbortDialog } from './ManagerAbortDialog.js';
 import { ManagerSummaryDialog } from './ManagerSummaryDialog.js';
@@ -20,7 +20,8 @@ import { formatGoalName } from './goalDisplay.js';
 import type { ManagerExecutionContext } from './startupResolution.js';
 import type { ConversationIpcClient } from './conversationIpcClient.js';
 import type { ConversationCommand, OperationResult } from './conversationPort.js';
-import { CLEAR_COMMAND } from './conversationCommands.js';
+import { CLEAR_COMMAND, MAKE_GOAL_COMMAND } from './conversationCommands.js';
+import { makeGoalRequest } from './goalProposalRequest.js';
 import type { ConversationActivity } from '../../shared/types/conversation-activity.js';
 import { MAX_VISIBLE_ROWS, PromptInput } from '../tui/PromptInput.js';
 import { layoutPromptRows } from '../tui/promptLayout.js';
@@ -360,10 +361,9 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
       const prepared = await prepareSkillSubmission(resolved.text, lang);
       if (!mounted.current || exiting.current) return;
       if (prepared.kind === 'error') { append(prepared.message); return; }
-      void send({ kind: 'message', ...(resolved.ids.length === 0 ? {} : { imageAttachmentIds: resolved.ids }),
-        text: summaryRequest ? getLabel('manager.goSummaryRequest', lang)
-          : discussing === null ? prepared.text : questionDiscussionMessage(discussing, prepared.text, lang),
-        ...(summaryRequest ? { display: false, requestProposal: true } : {}) },
+      const command = summaryRequest ? makeGoalRequest(lang) : { kind: 'message' as const,
+        text: discussing === null ? prepared.text : questionDiscussionMessage(discussing, prepared.text, lang) };
+      void send({ ...command, ...(resolved.ids.length === 0 ? {} : { imageAttachmentIds: resolved.ids }) },
       (accepted) => {
         if (summaryRequest) summaryOperation.current = accepted;
         if (discussing === null && text.trim() === CLEAR_COMMAND) clearOperation.current = accepted;

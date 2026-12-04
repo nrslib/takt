@@ -34,18 +34,13 @@ function matchesConfirmation(snapshot: ConversationClientSnapshot, item: GoalIte
     && candidate.goal.status === item.goal.status && candidate.goal.executionStatus === item.goal.executionStatus);
 }
 
-export function useDirectorGoalDeletion(client: Pick<ConversationIpcClient, 'getSnapshot' | 'submit' | 'refresh'>,
-  snapshot: ConversationClientSnapshot, lang: 'ja' | 'en', report: (message: string) => void) {
+export function useDirectorGoalDeletion(client: Pick<ConversationIpcClient, 'getSnapshot' | 'submit'>,
+  snapshot: ConversationClientSnapshot, lang: 'ja' | 'en', report: (message: string) => void, refresh: () => void) {
   const [deletion, setDeletion] = useState<Deletion | null>(null);
   const latest = useRef<Deletion | null>(null);
   const reported = useRef(new Set<string>());
   const update = (next: Deletion | null): void => { latest.current = next; setDeletion(next); };
   const unconfirmed = getLabel('director.inventory.deleteUnconfirmed', lang);
-  const refresh = (): void => {
-    if (client.getSnapshot().connection === 'connected') {
-      void client.refresh().catch((error: unknown) => report(getErrorMessage(error)));
-    }
-  };
   const observeResult = (operationId: string, result: OperationResult): boolean => {
     if (reported.current.has(operationId)) return true;
     const active = latest.current;

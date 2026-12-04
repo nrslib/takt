@@ -362,7 +362,7 @@ export function createConversationTurnService(configDirectory: string, runtime: 
             }
             let pending: PendingSummary | null = null;
             if (output.summary !== null && !human) throw new Error('Event turns cannot propose a registration');
-            if (output.summary !== null && human && assignment.kind === 'daemon') {
+            if (output.summary !== null && human && command.requestProposal === true && assignment.kind === 'daemon') {
               const { managerId, repositoryDirectory: requested, replacesRevision, ...content } = output.summary;
               if (replacesRevision === undefined && priorPending !== null) throw new ConversationError('proposal_pending');
               if (replacesRevision !== undefined && replacesRevision !== priorPending?.revision) throw new ConversationError('stale_summary');

@@ -312,6 +312,65 @@ describe('durable daemon event storage', () => {
     expect((await restarted.readTurns(first.conversationId)).filter((turn) => turn.message !== undefined)).toEqual(settled);
   });
 
+  it('reuses settled Director turns from the durable index without reopening their files on snapshots', async () => {
+    const directory = await root();
+    const directorId = conversationId({ kind: 'daemon' });
+    const writer = new FileEventStore(directory);
+    const first = { ...event('first', 1), conversationId: directorId };
+    const second = { ...event('second', 2), conversationId: directorId };
+    const outcome = { kind: 'completed', result: { kind: 'reply', message: 'saved reply' } } as const;
+    await writer.accept(first);
+    await writer.accept(second);
+    await settle(writer, first, outcome);
+    await settle(writer, second, outcome);
+
+    const reader = new FileEventStore(directory);
+    await reader.restore();
+    const reads = vi.spyOn(privateFiles, 'readEntirePrivateFile');
+    const expected = [first, second].map(({ operationId, eventId, acceptedSequence }) => ({
+      operationId, message: eventId, acceptedSequence, pending: false, outcome,
+    }));
+    const firstRead = await reader.readTurns(directorId);
+    expect(firstRead).toEqual(expected);
+    const returned = firstRead[0]?.outcome;
+    if (returned?.kind !== 'completed' || returned.result.kind !== 'reply') throw new Error('Expected a saved reply');
+    returned.result.message = 'changed by reader';
+    expect(await reader.readTurns(directorId)).toEqual(expected);
+    expect(reads).not.toHaveBeenCalled();
+  });
+
+  it('observes another store settling an active Director turn and forgetting a removed settled turn', async () => {
+    const directory = await root();
+    const directorId = conversationId({ kind: 'daemon' });
+    const writer = new FileEventStore(directory);
+    const input = { ...event('active', 1), conversationId: directorId };
+    const output = result(input);
+    await writer.accept(input);
+    const reader = new FileEventStore(directory);
+    const turn = { operationId: input.operationId, message: 'active', acceptedSequence: 1 };
+
+    expect(await reader.readTurns(directorId)).toEqual([{ ...turn, pending: true }]);
+    await writer.markStarted(input.eventId, output);
+    expect(await reader.readTurns(directorId)).toEqual([{ ...turn, pending: false }]);
+    await writer.saveResult(input.eventId, output);
+    expect(await reader.readTurns(directorId)).toEqual([{ ...turn, pending: false }]);
+    await writer.markSettled(input.eventId, output);
+    expect(await reader.readTurns(directorId)).toEqual([{ ...turn, pending: false, outcome: output.outcome }]);
+
+    const reads = vi.spyOn(privateFiles, 'readEntirePrivateFile');
+    expect(await reader.readTurns(directorId)).toEqual([{ ...turn, pending: false, outcome: output.outcome }]);
+    const path = join(directory, 'daemon-events', `${createHash('sha256').update(input.eventId).digest('hex')}.json`);
+    await rm(path);
+    expect(await reader.readTurns(directorId)).toEqual([]);
+    expect(reads).not.toHaveBeenCalled();
+
+    const replacement = { ...input, operationId: 'replacement', acceptedSequence: 2 };
+    expect(await writer.accept(replacement)).toEqual({ kind: 'stored' });
+    expect(await reader.readTurns(directorId)).toEqual([{
+      ...turn, operationId: replacement.operationId, acceptedSequence: replacement.acceptedSequence, pending: true,
+    }]);
+  });
+
   it('readTurns does not read event files of other conversations', async () => {
     const directory = await root();
     const store = new FileEventStore(directory);
