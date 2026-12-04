@@ -20,6 +20,18 @@ import { DaemonPersistedFiles } from './persistedFiles.js';
 const fileKey = (id: string): string => createHash('sha256').update(id).digest('hex');
 const requestKey = (event: AcceptedEvent): string => JSON.stringify([event.conversationId, event.requestId]);
 const directorId = idForAssignment({ kind: 'daemon' });
+type ConversationTurn = Awaited<ReturnType<ConversationTurns['readTurns']>>[number];
+
+function toConversationTurn(record: EventRecord): ConversationTurn {
+  const { event } = record;
+  const message = event.event.kind === 'human_command' && event.event.command.kind === 'message'
+    && event.event.command.display !== false ? event.event.command.text : undefined;
+  return { operationId: event.operationId, ...(message === undefined ? {} : { message }),
+    acceptedSequence: event.acceptedSequence, pending: record.state === 'queued',
+    ...(event.event.kind === 'human_command' && event.event.command.kind === 'delete_director_goal'
+      ? { directorGoalDeletion: true } : {}),
+    ...(record.state === 'settled' ? { outcome: record.result.outcome } : {}) };
+}
 
 function toDirectorDelegation(record: EventRecord) {
   const { event, state } = record;
@@ -54,6 +66,7 @@ export class FileEventStore implements EventStore, ConversationTurns {
   private readonly directorDelegations = new Map<string, { path: string; sequence: number; managerId: string }>();
   private readonly directorObservations = new Map<string, string>();
   private readonly knownFiles = new Set<string>();
+  private readonly settledDirectorTurns = new Map<string, ConversationTurn>();
   private readonly lock = new FileAsyncLock();
   private readonly conversations: ConversationStateStore;
   private readonly files: DaemonPersistedFiles;
@@ -140,39 +153,43 @@ export class FileEventStore implements EventStore, ConversationTurns {
     }
     this.lastSequence = Math.max(this.lastSequence, event.acceptedSequence);
     this.knownFiles.add(path);
+    this.cacheSettledDirectorTurn(path, record);
   }
 
-  readTurns(conversationId: string): ReturnType<ConversationTurns['readTurns']> {
+  private cacheSettledDirectorTurn(path: string, record: EventRecord): ConversationTurn | undefined {
+    // 他のストアが更新する登録進捗は履歴に含まれず、settled の結果は確定後に変わらない。
+    if (record.event.conversationId !== directorId || record.state !== 'settled') return undefined;
+    const turn = toConversationTurn(record);
+    this.settledDirectorTurns.set(path, turn);
+    return turn;
+  }
+
+  async readTurns(conversationId: string): ReturnType<ConversationTurns['readTurns']> {
     const timing = currentIpcTiming();
     timing?.mark('eventStoreLockRequested');
-    return this.exclusive(async () => {
+    const turns = await this.exclusive(async () => {
       timing?.mark('eventStoreLockAcquired');
       await this.refresh();
       timing?.mark('eventStoreIndexUpdated');
-      const turns: Awaited<ReturnType<ConversationTurns['readTurns']>>[number][] = [];
-      // Completed turns and background-turn order must survive missed live
-      // delivery. Read the durable events of this conversation through the
-      // index that refresh() and accept() maintain, instead of reading every
-      // event file in the shared directory on every call.
+      const history: ConversationTurn[] = [];
       const paths = this.byConversation.get(conversationId);
-      if (paths === undefined) return turns;
+      if (paths === undefined) return history;
       for (const path of [...paths.values()]) {
+        const settled = this.settledDirectorTurns.get(path);
+        if (settled !== undefined) {
+          history.push(settled);
+          continue;
+        }
         const record = await this.readStored(path);
         if (record === undefined) {
           this.forget(path);
           continue;
         }
-        const { event } = record;
-        const message = event.event.kind === 'human_command' && event.event.command.kind === 'message'
-          && event.event.command.display !== false ? event.event.command.text : undefined;
-        turns.push({ operationId: event.operationId, ...(message === undefined ? {} : { message }),
-          acceptedSequence: event.acceptedSequence, pending: record.state === 'queued',
-          ...(event.event.kind === 'human_command' && event.event.command.kind === 'delete_director_goal'
-            ? { directorGoalDeletion: true } : {}),
-          ...(record.state === 'settled' ? { outcome: record.result.outcome } : {}) });
+        history.push(this.cacheSettledDirectorTurn(path, record) ?? toConversationTurn(record));
       }
-      return turns.sort((left, right) => left.acceptedSequence - right.acceptedSequence);
+      return history.sort((left, right) => left.acceptedSequence - right.acceptedSequence);
     });
+    return conversationId === directorId ? structuredClone(turns) : turns;
   }
 
   readDirectorDelegations(offset: number, limit: number, managerId: string | undefined, signal: AbortSignal, order?: 'newest_first') {
@@ -305,6 +322,7 @@ export class FileEventStore implements EventStore, ConversationTurns {
 
   private forget(path: string): void {
     this.knownFiles.delete(path);
+    this.settledDirectorTurns.delete(path);
     const removedIds = new Set<string>();
     for (const [eventId, candidate] of this.ids) {
       if (candidate === path) {

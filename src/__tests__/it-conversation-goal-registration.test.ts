@@ -12,6 +12,7 @@ import { GoalStore } from '../infra/goals/store.js';
 import { conversationId } from '../infra/conversations/identity.js';
 import { registerProject } from '../infra/config/global/projectRegistry.js';
 import { conversationDaemon } from './helpers/conversation-daemon.js';
+import { makeGoalRequest } from '../features/manager/goalProposalRequest.js';
 import { createTuiConversationPort } from '../features/manager/tuiConversationPort.js';
 import { FileEventStore } from '../infra/daemon/eventStore.js';
 import { DaemonNotifications } from '../infra/daemon/notifications.js';
@@ -232,7 +233,7 @@ async function directorRegistrationFixture(registrationContext?: 'forward' | 'om
     },
     close: () => daemon.close(),
     async propose() {
-      expect(await submit({ kind: 'message', text: 'ブログに記事一覧を足して' })).toMatchObject({ kind: 'accepted' });
+      expect(await submit(makeGoalRequest('ja'))).toMatchObject({ kind: 'accepted' });
       await daemon.settled();
       const proposed = await daemon.store.read(selected.conversationId);
       expect(proposed?.state.pending).toMatchObject({ managerId, repositoryDirectory: repository });
@@ -332,7 +333,7 @@ it('starts a new handoff only after approval of the revised proposal and ignores
       summary: { ...f.summary, objective: '記事一覧のみ', acceptanceCriteria: ['公開記事を一覧できる'],
         outOfScope: [...f.summary.outOfScope, '取得 API'] },
       sessionId: undefined, assignment: undefined });
-    await f.submit({ kind: 'message', text: 'Director と相談して取得 API を範囲外にし、記事一覧だけに直す' });
+    await f.submit(makeGoalRequest('ja'));
     await f.daemon().settled();
     const revised = (await f.daemon().store.read(directorId))?.state.pending;
     expect(revised).toMatchObject({ summary: { objective: '記事一覧のみ', acceptanceCriteria: ['公開記事を一覧できる'] } });

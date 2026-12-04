@@ -363,6 +363,7 @@
     "src/__tests__/helpers/director-evaluation-exchange.ts",
     "src/__tests__/helpers/director-fire-evaluation.ts",
     "src/__tests__/helpers/director-selection-evaluation.ts",
+    "src/__tests__/helpers/director-spec-question-evaluation.ts",
     "src/__tests__/helpers/engine-workflow-call-shared.ts",
     "src/__tests__/helpers/filesystem-root-alias.ts",
     "src/__tests__/helpers/goal-fixtures.ts",
