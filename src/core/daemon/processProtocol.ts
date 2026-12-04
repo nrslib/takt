@@ -12,6 +12,11 @@ import type { AcceptedEvent, WatchObservation, HumanCommand, TurnEvent } from '.
 import type { ConversationChange, ConversationTurnState, TurnIdentity, TurnOutcome, TurnStart } from './messages.js';
 
 export const TURN_PROTOCOL_VERSION = 1;
+/**
+ * shutdown を頼んでから、ターン用プロセスの終了を待つ時間。
+ * 親はこの時間の後にプロセスグループごと SIGKILL する。子も同じ時間で自分から終わるので、親が先に落ちていても子は残らない。
+ */
+export const TURN_SHUTDOWN_GRACE_MS = 5_000;
 export { MAX_PROCESS_PROGRESS_BYTES };
 
 const id = z.string().min(1).max(128);
@@ -60,7 +65,7 @@ const event = z.discriminatedUnion('kind', [
     agentOverrides: ConversationAgentOverridesSchema.optional() }).strict(),
   z.object({ kind: z.literal('inquiry_answer'), command: answerCommand }).strict(),
   z.object({ kind: z.enum(['task_completed', 'task_failed']), task, result: GoalTaskResultSchema }).strict(),
-  z.object({ kind: z.literal('director_message'), directorConversationId: id, text, origin: DirectorMessageOriginSchema.optional(), humanInstructionAt: z.iso.datetime().optional(), repositoryDirectory: text.optional(), registration: ApprovedDirectorGoalSchema.optional(), inquiryAnswer: z.object({ questionId: id, question: text.optional(), answer: GoalAnswerSchema }).strict().optional() }).strict(),
+  z.object({ kind: z.literal('director_message'), directorConversationId: id, text, origin: DirectorMessageOriginSchema.optional(), humanInstructionAt: z.iso.datetime().optional(), repositoryDirectory: text.optional(), imageAttachmentIds: z.array(z.uuid()).optional(), registration: ApprovedDirectorGoalSchema.optional(), inquiryAnswer: z.object({ questionId: id, question: text.optional(), answer: GoalAnswerSchema }).strict().optional() }).strict(),
   z.object({ kind: z.literal('goal_pr_failed'), ...repositoryGoal, expectedSha: z.string(), reason: z.string() }).strict(),
   z.object({ kind: z.literal('goal_registered'), ...repositoryGoal }).strict(),
   z.object({ kind: z.literal('goal_resumed'), ...repositoryGoal, origin: GoalExecutionOriginSchema.optional() }).strict(),
@@ -96,7 +101,7 @@ const stateRequest = z.discriminatedUnion('kind', [
   WaitCommandInputSchema.extend({ kind: z.literal('wait_command') }).strict(),
   z.object({ kind: z.literal('publish_workspace_inquiry_answer'), questionId: z.uuid() }).strict(),
   z.object({ kind: z.literal('save_conversation'), change }).strict(),
-  z.object({ kind: z.literal('accept_director_message'), eventId: id, requestId: id, conversationId: id, occurredAt: z.iso.datetime(), text, origin: DirectorMessageOriginSchema, repositoryDirectory: text.optional() }).strict(),
+  z.object({ kind: z.literal('accept_director_message'), eventId: id, requestId: id, conversationId: id, occurredAt: z.iso.datetime(), text, origin: DirectorMessageOriginSchema, repositoryDirectory: text.optional(), imageAttachmentIds: z.array(z.uuid()).optional() }).strict(),
   z.object({ kind: z.literal('notify_director'), notificationId: id, message: text,
     subject: DirectorNotificationSubjectSchema.extend({ key: id }).optional() }).strict(),
   z.object({ kind: z.literal('get_delivery'), conversationId: id }).strict(),

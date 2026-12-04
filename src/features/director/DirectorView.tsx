@@ -1,4 +1,4 @@
-import { Box, Text, useInput, usePaste, useStdout } from 'ink';
+import { Box, Text, useInput, usePaste, useStdout, type Key } from 'ink';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { ConversationIpcClient } from '../manager/conversationIpcClient.js';
 import { MAX_VISIBLE_ROWS, PromptInput } from '../tui/PromptInput.js';
@@ -35,11 +35,12 @@ import { DirectorGoalDeletionDialog } from './DirectorGoalDeletionDialog.js';
 import { useDirectorGoalDeletion } from './useDirectorGoalDeletion.js';
 import { isGoalFinished } from '../../infra/goals/activity.js';
 import type { DirectorNoticeAttribution } from './notificationDisplay.js';
+import { useManagerImages } from '../manager/useManagerImages.js';
 
 const DIRECTOR_COMMANDS = [{ command: MAKE_GOAL_COMMAND, labelKey: 'manager.makeGoalDescription' }];
 
 export function DirectorView({ client, lang, onExit, startedAt }: {
-  client: Pick<ConversationIpcClient, 'getSnapshot' | 'subscribe' | 'onOutput' | 'submit' | 'refresh' | 'close'>;
+  client: Pick<ConversationIpcClient, 'getSnapshot' | 'subscribe' | 'onOutput' | 'submit' | 'refresh' | 'close' | 'getImageDirectory' | 'prepareImage'>;
   lang: 'ja' | 'en'; onExit(): void; startedAt: number;
 }) {
   const snapshot = useSyncExternalStore(client.subscribe, client.getSnapshot);
@@ -51,6 +52,7 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
   const [discussionEditor, setDiscussionEditor] = useState(() => createEditorState(''));
   const discussionEditorRef = useRef(discussionEditor);
   const messageQueue = useRef(Promise.resolve());
+  const currentHandlers = useRef<{ pasteText(text: string): void; handleInput(input: string, key: Key): void } | null>(null);
   const exiting = useRef(false);
   const displayed = useRef(new Set<string>());
   const displayedMessages = useRef(new Set<string>());
@@ -201,27 +203,42 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
   const completion = useConversationSkillCompletion(visibleEditor.text,
     answerTarget === null && selection.selection === null && inventory.navigation === null,
     discussion === null ? resolveSlashCompletions(editor.text, lang, { formalSpec: false }, DIRECTOR_COMMANDS) : []);
+  const [imageNotice, setImageNotice] = useState<string | null>(null);
+  const images = useManagerImages({ lang, client, connection: snapshot.connection,
+    enabled: answerTarget === null && selection.selection === null && inventory.navigation === null
+      && deletion.confirmation === null && !savingAnswer.current && !exiting.current,
+    insert: (text) => {
+      if (discussion === null) edit(applyEditorKey(editorRef.current, { kind: 'insert', text }));
+      else editDiscussion(applyEditorKey(discussionEditorRef.current, { kind: 'insert', text }));
+    },
+    notice: setImageNotice,
+  });
   const modal = selection.selection !== null || questionInput || inventory.navigation !== null;
   const promptRows = Math.min(MAX_VISIBLE_ROWS, layoutPromptRows(visibleEditor.text, visibleEditor.cursor, width).rows.length);
   const summaryRows = summary === '' ? 0 : 6 + summary.split('\n').reduce((total, line) =>
     total + Math.max(1, Math.ceil(measureWidth(line) / Math.max(1, columns))), 0);
   const toolHeight = tools.height(modal ? 0 : Math.max(1, rows - promptRows - summaryRows - 3
-    - Number(snapshot.error !== null) - Number(snapshot.connection !== 'connected') - Number(snapshot.readStatus !== 'complete')
+    - Number(snapshot.error !== null) - Number(imageNotice !== null) - Number(snapshot.connection !== 'connected') - Number(snapshot.readStatus !== 'complete')
     - Number(snapshot.state?.interrupted === true) - Number(queued > 0) - Number(pendingQuestionCount > 0)
     - Number(deletion.waiting) - (active ? 2 : 0) - Math.min(3, completion.completions.length)));
-  usePaste((text) => {
-    if (selection.isOpen() || inventory.isOpen() || savingAnswer.current) return;
+  const pasteText = (text: string): void => {
+    if (exiting.current) return;
+    if (images.hasPending()) { images.defer(() => currentHandlers.current?.pasteText(text)); return; }
+    images.paste.flushPending();
+    if (selection.isOpen() || inventory.isOpen() || deletion.confirmation !== null || savingAnswer.current) return;
     if (answerTarget !== null) questionAnswer.switchToFreeText();
     if (answerTarget?.stage === 'report') return;
     if (discussion !== null) editDiscussion(applyEditorKey(discussionEditorRef.current, { kind: 'paste', text }));
     else if (answerTarget !== null) editAnswer(applyEditorKey(answerEditorRef.current, { kind: 'paste', text }));
     else edit(applyEditorKey(editorRef.current, { kind: 'paste', text }));
-  });
+  };
+  usePaste(pasteText);
   const sendMessage = (text: string, target: PendingQuestion | null): void => {
     const sending = messageQueue.current.then(async () => {
       if (!mounted.current || exiting.current) return;
-      const trimmed = text.trim();
-      const prepared = text.startsWith(SKILL_PREFIX)
+      const resolved = await images.resolve(text);
+      const trimmed = resolved.text.trim();
+      const prepared = resolved.text.startsWith(SKILL_PREFIX)
         ? await prepareSkillSubmission(trimmed, lang)
         : { kind: 'message' as const, text: trimmed };
       if (!mounted.current || exiting.current) return;
@@ -230,14 +247,18 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
       const command = target === null && trimmed === MAKE_GOAL_COMMAND ? makeGoalRequest(lang) : { kind: 'message' as const,
         text: target === null ? prepared.text : questionDiscussionMessage(target, prepared.text, lang),
       };
-      const result = await client.submit(command, (id) => { displayedMessages.current.add(id); });
+      const result = await client.submit({ ...command,
+        ...(resolved.ids.length === 0 ? {} : { imageAttachmentIds: resolved.ids }),
+      }, (id) => { displayedMessages.current.add(id); });
       if (result.kind === 'error') append(result.message);
       else if (result.queuedMessageCount !== undefined) append(getLabel('manager.conversation.queued', lang, { count: String(result.queuedMessageCount) }));
     });
     messageQueue.current = sending.catch((error: unknown) => append(getErrorMessage(error)));
   };
-  useInput((input, key) => {
-    if (key.ctrl && (input === 'c' || input === 'd')) { exiting.current = true; onExit(); return; }
+  const handleInput = (input: string, key: Key): void => {
+    if (exiting.current) return;
+    if (key.ctrl && (input === 'c' || input === 'd')) { exiting.current = true; void images.stop(); onExit(); return; }
+    if (images.hasPending()) { images.defer(() => currentHandlers.current?.handleInput(input, key)); return; }
     if (savingAnswer.current || deletion.handleInput(input, key, inventory.readSelectedGoal()) || inventory.handleInput(key)) return;
     if (selection.isOpen()) {
       selection.handleInput(key, (selected) => {
@@ -265,6 +286,8 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
       }
       return;
     }
+    if (images.paste.routeInput(input, key)) return;
+    if (key.ctrl && input === 'v') { images.paste.captureClipboard(); return; }
     if (discussion !== null) {
       if (key.escape) { editDiscussion(createEditorState('')); finishDiscussion(true); return; }
       if (completion.handleInput(key, (text) => editDiscussion(replaceEditorText(discussionEditorRef.current, text)))) return;
@@ -336,7 +359,9 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
     }
     const editing = resolveEditorKey(input, key, width);
     if (editing !== null) edit(applyEditorKey(editorRef.current, editing));
-  });
+  };
+  currentHandlers.current = { pasteText, handleInput };
+  useInput(handleInput);
   const choosingProposal = !modal && shownProposal != null && editor.text.length === 0;
   const canDecideProposal = snapshot.connection === 'connected' && snapshot.readStatus === 'complete' && !active;
   const navigationKeys = 'Ctrl+R·Ctrl+G·Ctrl+L·Ctrl+O·Ctrl+C';
@@ -366,6 +391,7 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
       id: discussion.pending.question.id.slice(0, 8), project: toDisplayText(questionProject(discussion.pending)),
     })}</Text>}
     {snapshot.error !== null && <Text>{toDisplayText(snapshot.error)}</Text>}
+    {imageNotice !== null && <Text color="yellow">{imageNotice}</Text>}
     {snapshot.connection !== 'connected' && <Text>{getLabel('manager.conversation.disconnected', lang)}</Text>}
     {snapshot.readStatus !== 'complete' && <Text>{getLabel(`manager.conversation.${snapshot.readStatus === 'reading' ? 'reading' : 'incomplete'}`, lang)}</Text>}
     {snapshot.state?.interrupted && <Text>{getLabel('manager.conversation.interrupted', lang)}</Text>}

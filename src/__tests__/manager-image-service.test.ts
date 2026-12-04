@@ -1,10 +1,12 @@
-import { join, resolve } from 'node:path';
+import { join, relative, resolve, sep } from 'node:path';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { conversationId } from '../infra/conversations/identity.js';
 import { ManagerImageAttachments, managerImageDirectory, resolveManagerImages } from '../features/manager/imageAttachments.js';
+import type { ConversationImageMetadata } from '../infra/conversations/imageAttachments.js';
 
 const state = vi.hoisted(() => ({
-  metadata: { images: [] as { id: string; owner: string; placeholder: string; fileName: string }[], lastIndex: 0 },
+  metadata: { images: [], lastIndex: 0 } as ConversationImageMetadata,
+  otherMetadata: new Map<string, ConversationImageMetadata>(),
   read: vi.fn(), save: vi.fn(), write: vi.fn(), ignore: vi.fn(async () => undefined), unlink: vi.fn(), lstat: vi.fn(), ensure: vi.fn(),
 }));
 vi.mock('node:fs/promises', () => ({ lstat: state.lstat, unlink: state.unlink }));
@@ -17,11 +19,18 @@ vi.mock('../infra/conversations/imageAttachments.js', async () => {
   return { ensureImageDirectory: state.ensure, ConversationImageStore: class {
     readonly root: string;
     readonly directory: string;
-    constructor(cwd: string, id: string) { this.root = join(cwd, '.takt', 'manager-images'); this.directory = join(this.root, id); }
-    read() { return Promise.resolve(structuredClone(state.metadata)); }
-    async save(value: typeof state.metadata) { await state.save(value); state.metadata = structuredClone(value); }
+    constructor(readonly cwd: string, readonly conversationId: string) {
+      this.root = join(cwd, '.takt', 'manager-images'); this.directory = join(this.root, conversationId);
+    }
+    read() { return Promise.resolve(structuredClone(state.otherMetadata.get(this.conversationId) ?? state.metadata)); }
+    async save(value: ConversationImageMetadata) {
+      await state.save(value);
+      if (state.otherMetadata.has(this.conversationId)) state.otherMetadata.set(this.conversationId, structuredClone(value));
+      else state.metadata = structuredClone(value);
+    }
     path(name: string) { return join(this.directory, 'attachments', name); }
     exclusive<T>(action: () => Promise<T>) { return action(); }
+    exclusiveWithAcquisitionTimeout<T>(action: () => Promise<T>) { return action(); }
   } };
 });
 const cwd = resolve('/managed/repository');
@@ -33,17 +42,23 @@ const stored = () => ({ id: imageId, owner, placeholder: '[Image #1]', fileName:
 const path = (name = 'image-1.png') => join(cwd, '.takt', 'manager-images', cid, 'attachments', name);
 beforeEach(() => {
   vi.clearAllMocks(); state.metadata = { images: [], lastIndex: 0 };
+  state.otherMetadata.clear();
   state.read.mockReset().mockResolvedValue(png); state.write.mockReset().mockResolvedValue(undefined);
   state.save.mockReset().mockResolvedValue(undefined); state.unlink.mockReset().mockResolvedValue(undefined);
   state.ensure.mockReset().mockImplementation(async (root: string, components: string[]) => join(root, ...components));
   state.lstat.mockReset().mockResolvedValue({ isDirectory: () => true, isSymbolicLink: () => false });
 });
 
-it('resolves repository and workspace image directories without allowing a director image assignment', async () => {
+it('preserves repository and workspace image directories', async () => {
   expect(await managerImageDirectory({ kind: 'repository', repositoryDirectory: cwd }, '/config')).toBe(cwd);
   expect(await managerImageDirectory({ kind: 'workspace', workspaceId: owner }, '/config')).toBe(join('/config', 'workspaces', owner));
   expect(state.ensure).toHaveBeenCalledWith('/config', ['workspaces', owner]);
-  await expect(managerImageDirectory({ kind: 'daemon' }, '/config')).rejects.toMatchObject({ code: 'invalid_input' });
+});
+
+it('resolves a director image directory under the global configuration', async () => {
+  const directory = await managerImageDirectory({ kind: 'daemon' }, '/config');
+  expect(directory).not.toBe('/config');
+  expect(relative('/config', directory).split(sep)).not.toContain('..');
 });
 
 it('publishes a new image reference only after its bytes and metadata are saved', async () => {
@@ -181,4 +196,85 @@ it('rejects unavailable image bytes when resolving an existing ID and returns no
   state.metadata = { images: [stored()], lastIndex: 1 }; state.read.mockResolvedValue(undefined);
   await expect(resolveManagerImages(cwd, cid, [imageId])).rejects.toMatchObject({ code: 'unavailable_attachment' });
   expect(await resolveManagerImages(cwd, cid, [])).toEqual([]);
+});
+
+it.each([1, 3])('validates %i images one at a time and returns every reference in input order', async (count) => {
+  const images = Array.from({ length: count }, (_, index) => ({ ...stored(), id: `00000000-0000-4000-8000-00000000000${index + 1}`,
+    placeholder: `[Image #${index + 1}]`, fileName: `image-${index + 1}.png` }));
+  state.metadata = { images, lastIndex: count };
+  const selected = [...images].reverse();
+  let active = 0;
+  let maximum = 0;
+  state.read.mockImplementation(async () => {
+    active++;
+    maximum = Math.max(maximum, active);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    active--;
+    return png;
+  });
+
+  const references = await resolveManagerImages(cwd, cid, selected.map((image) => image.id));
+
+  expect(references).toEqual(selected.map((image) => ({ id: image.id, placeholder: image.placeholder, path: path(image.fileName) })));
+  expect(state.read.mock.calls.map(([file]) => file)).toEqual(selected.map((image) => path(image.fileName)));
+  expect(maximum).toBe(1);
+  expect(active).toBe(0);
+});
+
+it('copies received images with new references while retaining a durably admitted copy', async () => {
+  const source = { cwd: resolve('/managed/director'), conversationId: conversationId({ kind: 'daemon' }) };
+  const target = { cwd, conversationId: cid };
+  state.otherMetadata.set(source.conversationId, { images: [stored()], lastIndex: 1 });
+  state.metadata = { images: [stored()], lastIndex: 1 };
+  const admitted = new Set<string>();
+  const references = { hasImageReference: vi.fn(async (conversation: string, id: string) =>
+    conversation === source.conversationId ? id === imageId : admitted.has(id)) };
+  const accept = vi.fn(async (text: string, ids: string[]) => {
+    expect(text).toBe('Inspect [Image #2]');
+    expect(ids).toHaveLength(1);
+    for (const id of ids) admitted.add(id);
+    return { kind: 'accepted' as const, eventId: 'event', operationId: 'operation', acceptedSequence: 1 };
+  });
+
+  const result = await new ManagerImageAttachments(references).acceptTransfer(source, target,
+    'Inspect [Image #1]', [imageId], new AbortController().signal, accept);
+
+  expect(result).toMatchObject({ kind: 'accepted' });
+  expect(accept).toHaveBeenCalledOnce();
+  expect(state.metadata.images).toHaveLength(2);
+  expect(state.metadata.images[0]).toEqual(stored());
+  expect(state.metadata.images[1]).toMatchObject({ id: [...admitted][0], placeholder: '[Image #2]', fileName: 'image-2.png' });
+  expect(state.write).toHaveBeenCalledExactlyOnceWith(path('image-2.png'), png);
+  expect(state.unlink).not.toHaveBeenCalled();
+  expect(state.otherMetadata.get(source.conversationId)).toEqual({ images: [stored()], lastIndex: 1 });
+});
+
+it('rejects an unreceived source image without creating a target copy or calling admission', async () => {
+  const source = { cwd: resolve('/managed/director'), conversationId: conversationId({ kind: 'daemon' }) };
+  state.otherMetadata.set(source.conversationId, { images: [stored()], lastIndex: 1 });
+  const accept = vi.fn();
+
+  await expect(new ManagerImageAttachments({ hasImageReference: async () => false }).acceptTransfer(source,
+    { cwd, conversationId: cid }, 'Inspect', [imageId], new AbortController().signal, accept))
+    .rejects.toMatchObject({ code: 'unavailable_attachment' });
+
+  expect(accept).not.toHaveBeenCalled();
+  expect(state.write).not.toHaveBeenCalled();
+  expect(state.metadata.images).toEqual([]);
+});
+
+it('discards an unreferenced transfer after rejection while preserving existing images and reserved numbering', async () => {
+  const source = { cwd: resolve('/managed/director'), conversationId: conversationId({ kind: 'daemon' }) };
+  state.otherMetadata.set(source.conversationId, { images: [stored()], lastIndex: 1 });
+  state.metadata = { images: [stored()], lastIndex: 1 };
+  const images = new ManagerImageAttachments({ hasImageReference: async (conversation) => conversation === source.conversationId });
+  const accept = vi.fn(async () => ({ kind: 'rejected' as const, reason: 'storage' as const }));
+
+  expect(await images.acceptTransfer(source, { cwd, conversationId: cid }, 'Inspect', [imageId], new AbortController().signal, accept))
+    .toEqual({ kind: 'rejected', reason: 'storage' });
+
+  expect(accept).toHaveBeenCalledOnce();
+  expect(state.metadata).toEqual({ images: [stored()], lastIndex: 2 });
+  expect(state.unlink).toHaveBeenCalledExactlyOnceWith(path('image-2.png'));
+  expect(state.otherMetadata.get(source.conversationId)).toEqual({ images: [stored()], lastIndex: 1 });
 });

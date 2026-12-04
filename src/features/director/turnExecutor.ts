@@ -10,6 +10,7 @@ import { withoutDiagnosticLogging } from '../../shared/utils/diagnostic-context.
 import { withProgressNotesGuidance } from '../../shared/prompts/progress-notes.js';
 import { getDirectorOutputSchema, parseDirectorResponse } from './turnResponse.js';
 import { createToolEventIdentifier, createTurnActivityReporter, reportTurnStream } from '../manager/turnActivity.js';
+import { expandImageAttachmentPlaceholders } from '../../infra/providers/imageAttachmentPrompt.js';
 
 export function createDirectorTurnExecutor(plan: DirectorConversationPlan, config: McpHttpServerConfig) {
   const agent = plan.ctx.provider.setup({ name: 'director', systemPrompt: withProgressNotesGuidance(plan.systemPrompt, plan.ctx.lang) });
@@ -20,6 +21,8 @@ export function createDirectorTurnExecutor(plan: DirectorConversationPlan, confi
     adapter.validate(resolved);
     const prepared = await adapter.prepare(resolved, { cwd: plan.cwd, permissionMode: 'readonly', abortSignal: input.abortSignal });
     try {
+      const native = plan.ctx.provider.supportsNativeImageInput;
+      const prompt = native ? input.prompt : expandImageAttachmentPlaceholders(input.prompt, input.imageAttachments);
       let sessionId = input.sessionId;
       let usedTools = false;
       const call = async () => {
@@ -27,11 +30,12 @@ export function createDirectorTurnExecutor(plan: DirectorConversationPlan, confi
         const identify = createToolEventIdentifier();
         const reporter = createTurnActivityReporter((activity) => input.onActivity?.(activity), (message) => input.onText?.(message),
           plan.ctx.provider.nativeStructuredOutputToolName);
-        const response = await agent.call(input.prompt, {
+        const response = await agent.call(prompt, {
           cwd: plan.cwd, model: plan.ctx.model, language: plan.ctx.lang, sessionId,
           outputSchema: getDirectorOutputSchema(plan.ctx.providerType, input.eventTurn),
           permissionMode: 'readonly', strictToolAllowlist: DIRECTOR_TOOL_ALLOWLIST,
           providerOptions: plan.ctx.providerOptions, abortSignal: input.abortSignal,
+          ...(native && input.imageAttachments?.length ? { imageAttachments: input.imageAttachments } : {}),
           callerManagedSession: true, callerManagedMcp: true, mcpServers: servers, preparedMcp: prepared,
           onStream: (event) => {
             if (event.type === 'tool_use' || event.type === 'tool_result' || event.type === 'tool_output') usedTools = true;

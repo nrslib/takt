@@ -45,14 +45,14 @@ export async function createTurnBusiness(configDirectory: string, assignment: Co
       if (reply.kind !== 'director_manager_fired' || reply.managerId !== managerId) throw new Error('Manager was not fired');
       return { managerId: reply.managerId };
     },
-    async tellManager(managerId, text, origin, cwd) {
+    async tellManager(managerId, text, origin, cwd, imageAttachmentIds) {
       const turn = current;
       if (turn === undefined || turn.input.state.assignment.kind !== 'daemon') throw new Error('Director turn required');
       const reply = await turn.io.request({ kind: 'get_delivery', conversationId: managerId });
       if (reply.kind !== 'delivery' || reply.conversationId !== managerId || reply.assignment.kind === 'daemon'
         || conversationId(reply.assignment) !== managerId) throw new Error('Unknown manager delivery');
       return tellDirectorManager({ turn: turn.input.turn,
-        bus: { request: (_turn, request, _signal) => turn.io.request(request) } }, managerId, text, origin, turn.io.signal, cwd);
+        bus: { request: (_turn, request, _signal) => turn.io.request(request) } }, managerId, text, origin, turn.io.signal, cwd, imageAttachmentIds);
     },
     async withdrawManagerInquiry(input, signal, failIfAssignmentLocked) {
       const turn = current;
