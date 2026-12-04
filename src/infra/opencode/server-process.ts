@@ -1,4 +1,5 @@
 import type { ChildProcess } from 'node:child_process';
+import { StringDecoder } from 'node:string_decoder';
 import { randomBytes } from 'node:crypto';
 import { getErrorMessage } from '../../shared/utils/error.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitiveText.js';
@@ -146,8 +147,26 @@ export async function startOpenCodeServer(
 
   let output = '';
   const OUTPUT_TAIL_MAX_CHARS = 2000;
+  const stdoutDecoder = new StringDecoder('utf8');
+  const stderrDecoder = new StringDecoder('utf8');
+  let stdoutDecoderEnded = false;
+  let stderrDecoderEnded = false;
   const appendOutput = (text: string): void => {
     output = (output + text).slice(-OUTPUT_TAIL_MAX_CHARS);
+  };
+  const finishStdoutOutput = (): void => {
+    if (stdoutDecoderEnded) return;
+    stdoutDecoderEnded = true;
+    appendOutput(stdoutDecoder.end());
+  };
+  const finishStderrOutput = (): void => {
+    if (stderrDecoderEnded) return;
+    stderrDecoderEnded = true;
+    appendOutput(stderrDecoder.end());
+  };
+  const finishOutput = (): void => {
+    finishStdoutOutput();
+    finishStderrOutput();
   };
   let started = false;
   let closing = false;
@@ -172,7 +191,7 @@ export async function startOpenCodeServer(
       settled = true;
       if (timeoutId !== undefined) clearTimeout(timeoutId);
       closing = true;
-      removeProcessListeners();
+      removeProcessEventHandlers();
       void stopChild(child).then(
         () => reject(error),
         (stopError: unknown) => reject(new AggregateError(
@@ -211,7 +230,8 @@ export async function startOpenCodeServer(
     };
 
     const onOutput = (stream: 'stdout' | 'stderr') => (chunk: Buffer | string): void => {
-      const text = chunk.toString();
+      const decoder = stream === 'stdout' ? stdoutDecoder : stderrDecoder;
+      const text = typeof chunk === 'string' ? chunk : decoder.write(chunk);
       appendOutput(text);
       if (started || settled) return;
       const buffered = stream === 'stdout' ? stdoutLineBuffer + text : stderrLineBuffer + text;
@@ -227,6 +247,8 @@ export async function startOpenCodeServer(
 
     const onStdoutData = onOutput('stdout');
     const onStderrData = onOutput('stderr');
+    const onStdoutEnd = (): void => finishStdoutOutput();
+    const onStderrEnd = (): void => finishStderrOutput();
     const onChildError = (error: unknown): void => {
       if (started) {
         notifyRuntimeError(formatStreamError('process', error));
@@ -242,23 +264,35 @@ export async function startOpenCodeServer(
           notifyRuntimeError(formatServerExitError(output, code, signal));
           closing = true;
         }
-        removeProcessListeners();
+        // `exit` is not stdio EOF; keep the data/end listeners so bytes that
+        // arrive afterwards are still decoded, and finalize on `close`.
+        removeProcessEventHandlers();
         return;
       }
       fail(formatServerExitError(output, code, signal));
+    };
+    const onChildClose = (): void => {
+      finishOutput();
+      removeProcessListeners();
     };
 
     removeStartupDataListeners = (): void => {
       child.stdout?.removeListener('data', onStdoutData);
       child.stderr?.removeListener('data', onStderrData);
+      child.stdout?.removeListener('end', onStdoutEnd);
+      child.stderr?.removeListener('end', onStderrEnd);
     };
-    removeProcessListeners = (): void => {
-      removeStartupDataListeners();
+    const removeProcessEventHandlers = (): void => {
       child.stdin?.removeListener('error', onStdinError);
       child.stdout?.removeListener('error', onStdoutError);
       child.stderr?.removeListener('error', onStderrError);
       child.removeListener('error', onChildError);
       child.removeListener('exit', onChildExit);
+    };
+    removeProcessListeners = (): void => {
+      removeProcessEventHandlers();
+      removeStartupDataListeners();
+      child.removeListener('close', onChildClose);
     };
 
     const timeoutId = setTimeout(() => {
@@ -270,8 +304,11 @@ export async function startOpenCodeServer(
     child.stderr?.on('error', onStderrError);
     child.on('error', onChildError);
     child.on('exit', onChildExit);
+    child.once('close', onChildClose);
     child.stdout?.on('data', onStdoutData);
     child.stderr?.on('data', onStderrData);
+    child.stdout?.once('end', onStdoutEnd);
+    child.stderr?.once('end', onStderrEnd);
   });
 
   try {

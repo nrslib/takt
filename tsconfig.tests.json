@@ -379,6 +379,7 @@
     "src/__tests__/image-attachment-logic.test.ts",
     "src/__tests__/image-attachment-store-seal.test.ts",
     "src/__tests__/imageAttachments.test.ts",
+    "src/__tests__/immediateSigintExit.test.ts",
     "src/__tests__/initialization.test.ts",
     "src/__tests__/inlineUtterance.test.ts",
     "src/__tests__/inquiry-lock.test.ts",

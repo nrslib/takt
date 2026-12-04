@@ -1,3 +1,4 @@
+import { StringDecoder } from 'node:string_decoder';
 import { crossSpawn, guardChildProcessStreams } from '../../shared/utils/index.js';
 import { pickNestedObservabilityEnv } from '../../shared/telemetry/index.js';
 import type { KiroCallOptions } from './types.js';
@@ -117,6 +118,9 @@ export function execKiro(
     let stderr = '';
     let stdoutBytes = 0;
     let stderrBytes = 0;
+    const stdoutDecoder = new StringDecoder('utf8');
+    const stderrDecoder = new StringDecoder('utf8');
+    let outputFinished = false;
     let settled = false;
     let terminationTimer: ReturnType<typeof setTimeout> | undefined;
     let childClosed = false;
@@ -164,7 +168,7 @@ export function execKiro(
       if (settled) return;
       settled = true;
       cleanup();
-      reject(error);
+      reject(finalizeError(error));
     };
 
     const rejectAfterTermination = (error: KiroExecError): void => {
@@ -172,19 +176,36 @@ export function execKiro(
       settled = true;
       terminateChild();
       cleanup();
-      reject(error);
+      reject(finalizeError(error));
     };
 
-    const resolveOnce = (result: KiroExecResult): void => {
+    const finishOutput = (): void => {
+      if (outputFinished) return;
+      outputFinished = true;
+      stdout += stdoutDecoder.end();
+      stderr += stderrDecoder.end();
+    };
+
+    const finalizeError = (error: KiroExecError): KiroExecError => {
+      finishOutput();
+      error.stdout = stdout;
+      error.stderr = stderr;
+      return error;
+    };
+
+    const resolveOnce = (): void => {
       if (settled) return;
+      finishOutput();
       settled = true;
       cleanup();
-      resolve(result);
+      resolve({ stdout, stderr });
     };
 
     const appendChunk = (target: 'stdout' | 'stderr', chunk: Buffer | string): void => {
-      const text = typeof chunk === 'string' ? chunk : chunk.toString('utf-8');
-      const byteLength = Buffer.byteLength(text);
+      const byteLength = typeof chunk === 'string' ? Buffer.byteLength(chunk) : chunk.length;
+      const text = typeof chunk === 'string'
+        ? chunk
+        : target === 'stdout' ? stdoutDecoder.write(chunk) : stderrDecoder.write(chunk);
 
       if (target === 'stdout') {
         stdoutBytes += byteLength;
@@ -246,7 +267,7 @@ export function execKiro(
       }
 
       if (code === 0) {
-        resolveOnce({ stdout, stderr });
+        resolveOnce();
         return;
       }
 

@@ -6,6 +6,7 @@ class FakeStdin extends EventEmitter {
   isTTY = true;
   isRaw = false;
   paused = false;
+  setEncoding = vi.fn();
 
   setRawMode(mode: boolean): void {
     this.isRaw = mode;
@@ -92,6 +93,21 @@ describe('installImmediateSigintExit', () => {
     runtime.stdin.emit('data', Buffer.from('\u0003', 'utf-8'));
 
     expect(sigintListener).toHaveBeenCalledTimes(2);
+  });
+
+  it('境界で分けた複数バイト文字の後の Ctrl+C を 1 回だけ SIGINT に流し encoding を変えない', () => {
+    const runtime = new FakeProcess();
+    const sigintListener = vi.fn();
+    runtime.on('SIGINT', sigintListener);
+
+    install('run', runtime);
+    const character = Buffer.from('書', 'utf8');
+    runtime.stdin.emit('data', character.subarray(0, 1));
+    runtime.stdin.emit('data', character.subarray(1));
+    runtime.stdin.emit('data', Buffer.from('\u0003', 'utf-8'));
+
+    expect(sigintListener).toHaveBeenCalledTimes(1);
+    expect(runtime.stdin.setEncoding).not.toHaveBeenCalled();
   });
 
   it('run/watch 以外では何もしない', () => {
