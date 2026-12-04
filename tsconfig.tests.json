@@ -221,6 +221,8 @@
     "src/__tests__/director-goal-questions.test.ts",
     "src/__tests__/director-goal-registration-storage.integration.test.ts",
     "src/__tests__/director-goal-registration.test.ts",
+    "src/__tests__/director-image-conversation.integration.test.ts",
+    "src/__tests__/director-image-input.integration.test.tsx",
     "src/__tests__/director-inquiry-projection.test.ts",
     "src/__tests__/director-manager-authorization.test.ts",
     "src/__tests__/director-manager-goals.integration.test.ts",
