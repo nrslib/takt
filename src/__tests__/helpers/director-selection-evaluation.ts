@@ -25,7 +25,7 @@ import { GoalStore } from '../../infra/goals/store.js';
 import { readManagerEvents } from '../../infra/goals/events.js';
 import { listDirectorManagers } from '../../features/director/managers.js';
 import { parseDirectorResponse } from '../../features/director/turnResponse.js';
-import { makeGoalRequest } from '../../features/manager/conversationCommands.js';
+import { makeGoalRequest } from '../../features/manager/goalProposalRequest.js';
 import type { ConversationCommand } from '../../features/manager/conversationPort.js';
 import { invalidateGlobalConfigCache } from '../../infra/config/global/globalConfig.js';
 import { invalidateAllResolvedConfigCache } from '../../infra/config/resolveConfigValue.js';
@@ -57,7 +57,7 @@ const sourceFiles = ['src/__tests__/helpers/director-selection-evaluation.ts',
   'src/infra/config/global/workspaceRegistry.ts',
   'src/features/director/conversationRuntime.ts', 'src/features/director/turnExecutor.ts',
   'src/features/director/turnResponse.ts', 'src/features/manager/conversationService.ts',
-  'src/features/manager/conversationCommands.ts'];
+  'src/features/manager/conversationCommands.ts', 'src/features/manager/goalProposalRequest.ts'];
 const sources = Object.fromEntries(await Promise.all(sourceFiles.map(async (path) => [path,
   createHash('sha256').update(await readFile(join(project, path))).digest('hex')])));
 const results: Array<{ passed: boolean; trace: unknown }> = [];

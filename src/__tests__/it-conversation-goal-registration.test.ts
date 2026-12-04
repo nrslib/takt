@@ -12,7 +12,7 @@ import { GoalStore } from '../infra/goals/store.js';
 import { conversationId } from '../infra/conversations/identity.js';
 import { registerProject } from '../infra/config/global/projectRegistry.js';
 import { conversationDaemon } from './helpers/conversation-daemon.js';
-import { makeGoalRequest } from '../features/manager/conversationCommands.js';
+import { makeGoalRequest } from '../features/manager/goalProposalRequest.js';
 import { createTuiConversationPort } from '../features/manager/tuiConversationPort.js';
 import { FileEventStore } from '../infra/daemon/eventStore.js';
 import { DaemonNotifications } from '../infra/daemon/notifications.js';

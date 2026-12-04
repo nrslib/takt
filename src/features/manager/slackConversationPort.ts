@@ -18,7 +18,8 @@ import { createSlackInquiryDelivery } from './slackInquiryDelivery.js';
 import { formatGoalName } from './goalDisplay.js';
 import { buildSlackGoalProposal, parseSlackGoalProposal, SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS } from './slackGoalProposal.js';
 import type { MarkdownBlock } from '@slack/types';
-import { MAKE_GOAL_COMMAND, makeGoalRequest } from './conversationCommands.js';
+import { MAKE_GOAL_COMMAND } from './conversationCommands.js';
+import { makeGoalRequest } from './goalProposalRequest.js';
 
 export { SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS } from './slackGoalProposal.js';
 

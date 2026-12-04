@@ -28,7 +28,8 @@ import { useConversationToolHistory } from '../manager/useConversationToolHistor
 import { conversationActivityLabel } from '../tui/statusText.js';
 import { measureWidth } from '../../shared/utils/grapheme.js';
 import type { PortOutput } from '../manager/conversationPort.js';
-import { MAKE_GOAL_COMMAND, makeGoalRequest } from '../manager/conversationCommands.js';
+import { MAKE_GOAL_COMMAND } from '../manager/conversationCommands.js';
+import { makeGoalRequest } from '../manager/goalProposalRequest.js';
 import { DirectorInventoryDialog, useDirectorInventory } from './DirectorInventoryDialog.js';
 import { DirectorGoalDeletionDialog } from './DirectorGoalDeletionDialog.js';
 import { useDirectorGoalDeletion } from './useDirectorGoalDeletion.js';

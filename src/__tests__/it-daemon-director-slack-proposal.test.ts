@@ -10,7 +10,7 @@ import { startDaemon } from '../features/daemon/runDaemon.js';
 import { createConversationTurnService } from '../features/manager/conversationService.js';
 import type { PreparedConversationRuntime } from '../features/manager/conversationRuntime.js';
 import type { ConversationCommand, PortOutput } from '../features/manager/conversationPort.js';
-import { makeGoalRequest } from '../features/manager/conversationCommands.js';
+import { makeGoalRequest } from '../features/manager/goalProposalRequest.js';
 import { createTuiConversationPort } from '../features/manager/tuiConversationPort.js';
 import { SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS } from '../features/manager/slackGoalProposal.js';
 import { getGlobalConfigDir } from '../infra/config/paths.js';
