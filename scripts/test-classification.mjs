@@ -411,6 +411,7 @@ export const lightContractIntegrationTestFiles = Object.freeze([
 // precedence over the broad filename globs so these stay in the normal light
 // IT gate instead of being promoted solely because of their names.
 export const lightNamedIntegrationTestFiles = Object.freeze([
+  'src/__tests__/claude-turn-text-recording.integration.test.ts',
   'src/__tests__/daemon-configuration.integration.test.ts',
   'src/__tests__/daemon-conversation-events.integration.test.ts',
   'src/__tests__/daemon-conversation-ipc.integration.test.ts',
@@ -474,6 +475,7 @@ export const lightNamedIntegrationTestFiles = Object.freeze([
   'src/__tests__/opencode-mcp-pool-identity.test.ts',
   'src/__tests__/pi-builtin-override.integration.test.ts',
   'src/__tests__/pi-sdk-compat.integration.test.ts',
+  'src/__tests__/provider-turn-text-reporting.integration.test.ts',
   'src/__tests__/repertoire/add-integration.test.ts',
   'src/__tests__/repertoire/remove-integration.test.ts',
   'src/__tests__/runtime-assignment.integration.test.ts',

@@ -5,6 +5,7 @@ import { resolveClaudeDenyRules } from '../claude/read-deny.js';
 import { assertClaudeSdkRuntime } from '../claude/sdk-runtime.js';
 import { resolveAnthropicApiKey, resolveClaudeCliPath } from '../config/index.js';
 import type { AgentResponse } from '../../core/models/index.js';
+import { PROVIDER_NATIVE_STRUCTURED_OUTPUT_TOOL_NAME } from '../../shared/types/provider.js';
 import { keepsAllowedToolWithoutEdit as keepsClaudeAllowedToolWithoutEdit } from './allowed-tool-edit-policy.js';
 import {
   assertOutputSchema,
@@ -68,6 +69,7 @@ function toClaudeLaunchOptions(options: ProviderCallOptions): ClaudeCallOptions 
 }
 
 export class ClaudeProvider implements Provider {
+  readonly nativeStructuredOutputToolName = PROVIDER_NATIVE_STRUCTURED_OUTPUT_TOOL_NAME;
   readonly supportsMcpOnlySideEffects = true;
   readonly supportsStrictToolAllowlist = true;
   readonly supportsStructuredOutput = true;
