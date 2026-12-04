@@ -302,6 +302,7 @@ export function createConversationTurnService(configDirectory: string, runtime: 
               ? eventGoal?.goal.questions?.find(({ id }) => id === event.questionId)?.body : undefined;
             const imageIds = [...new Set([
               ...(human && command.kind === 'message' ? command.imageAttachmentIds ?? [] : []),
+              ...(directorMessage ? event.imageAttachmentIds ?? [] : []),
               ...(patrol || verify ? [] : state.current.interruptedImageAttachmentIds ?? []),
             ])];
             const imageAttachments = imageIds.length === 0 ? [] : await resolveManagerImages(
