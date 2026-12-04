@@ -25,7 +25,8 @@ export function createDirectorTurnExecutor(plan: DirectorConversationPlan, confi
       const call = async () => {
         input.abortSignal.throwIfAborted();
         const identify = createToolEventIdentifier();
-        const reporter = createTurnActivityReporter((activity) => input.onActivity?.(activity), (message) => input.onText?.(message));
+        const reporter = createTurnActivityReporter((activity) => input.onActivity?.(activity), (message) => input.onText?.(message),
+          plan.ctx.provider.nativeStructuredOutputToolName);
         const response = await agent.call(input.prompt, {
           cwd: plan.cwd, model: plan.ctx.model, language: plan.ctx.lang, sessionId,
           outputSchema: getDirectorOutputSchema(plan.ctx.providerType, input.eventTurn),

@@ -28,6 +28,56 @@ function proposalClient() {
   return { client, pending };
 }
 
+it('keeps masking user messages, replies, notices and progress outside turn_text', async () => {
+  const client = new ManagerClientDouble();
+  const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit: vi.fn() }));
+  const operationId = randomUUID();
+  client.output({ kind: 'user_message', operationId, message: 'user sk-abcdefghijk' });
+  client.output({ kind: 'reply', operationId, message: 'reply sk-abcdefghijk' });
+  client.output({ kind: 'progress', operationId, message: 'progress sk-abcdefghijk' });
+  client.output({ kind: 'notice', id: randomUUID(), message: 'notice sk-abcdefghijk' });
+  client.output({ kind: 'result', operationId, result: { kind: 'reply', message: 'result sk-abcdefghijk' } });
+  await vi.waitFor(() => {
+    const frame = stripAnsi(app.lastFrame()!);
+    for (const label of ['user', 'reply', 'progress', 'notice', 'result']) expect(frame).toContain(`${label} [REDACTED]`);
+    expect(frame).not.toContain('sk-abcdefghijk');
+  });
+});
+
+it.each(['ja', 'en'] as const)('distinguishes complete director progress from the single final reply (%s)', async (lang) => {
+  const client = new ManagerClientDouble();
+  const operationId = randomUUID();
+  client.change({ state: { ...client.getSnapshot().state!, running: { operationId, generation: 1, kind: 'turn' } } });
+  const app = render(createElement(DirectorView, { client, startedAt, lang, onExit: vi.fn() }));
+  const lines = ['調査開始', '本文'.repeat(180), '調査終了'];
+  const author = getLabel('director.author', lang);
+  client.output({ kind: 'turn_text', operationId, generation: 1, message: lines.join('\n') });
+  await vi.waitFor(() => {
+    const frame = stripAnsi(app.lastFrame()!).replace(/\s/gu, '');
+    expect(frame).toContain(`◇${author}｜${lines[0]}`);
+    for (const line of lines) expect(frame).toContain(line);
+  });
+  client.output({ kind: 'result', operationId, result: { kind: 'reply', message: '確定した返答' } });
+  await vi.waitFor(() => {
+    const frame = stripAnsi(app.lastFrame()!).replace(/\s/gu, '');
+    expect(frame).toContain(`●${author}｜確定した返答`);
+    expect(frame.match(/確定した返答/gu)).toHaveLength(1);
+    expect(frame).toContain(`◇${author}｜${lines[0]}`);
+    for (const line of lines) expect(frame).toContain(line);
+  });
+});
+
+it('shows one director result when no progress was delivered', async () => {
+  const client = new ManagerClientDouble();
+  const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit: vi.fn() }));
+  client.output({ kind: 'result', operationId: randomUUID(), result: { kind: 'reply', message: 'Final reply only' } });
+  await vi.waitFor(() => {
+    const frame = stripAnsi(app.lastFrame()!);
+    expect(frame).toContain('● Director｜Final reply only');
+    expect(frame.match(/Final reply only/gu)).toHaveLength(1);
+  });
+});
+
 it('shows the director proposal contents and selected manager and submits one explicit approval', async () => {
   const { client, pending } = proposalClient();
   const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit: vi.fn() }));

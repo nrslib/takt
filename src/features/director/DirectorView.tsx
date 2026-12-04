@@ -85,8 +85,11 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
     return [{ ...target, question, objective }];
   });
   const pendingQuestionCount = questions.length;
+  const appendDisplayText = (message: string, role: TranscriptEntry['role']): void => {
+    if (mounted.current) setEntries((prior) => [...prior, { role, content: toDisplayText(message) }]);
+  };
   const append = (message: string, role: TranscriptEntry['role'] = 'assistant'): void => {
-    if (mounted.current) setEntries((prior) => [...prior, { role, content: toDisplayText(sanitizeSensitiveText(message)) }]);
+    appendDisplayText(sanitizeSensitiveText(message), role);
   };
   const deletion = useDirectorGoalDeletion(client, snapshot, lang, append);
   const inventory = useDirectorInventory(deletion.items, rows, width, lang);
@@ -143,7 +146,7 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
         const turn = current.state?.running;
         if (current.connection === 'connected' && turn?.operationId === output.operationId && turn.generation === output.generation) {
           if (output.kind === 'activity') setActivity(output);
-          else appendNotice(output.message);
+          else appendDisplayText(`${getLabel('director.author', lang)}｜${output.message}`, 'thinking');
         }
       } else if (output.kind === 'notice') {
         if (!displayed.current.has(output.id)) { displayed.current.add(output.id); appendNotice(output.message, output.directorNotice); }
