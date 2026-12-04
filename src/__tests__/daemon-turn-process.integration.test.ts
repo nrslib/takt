@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -6,6 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { expect, it, vi } from 'vitest';
 import * as spawnModule from '../shared/utils/spawn.js';
+import { resolveSystem32ExecutablePath } from '../shared/utils/executable-path.js';
 import { createTurnProcessHost } from '../features/daemon/turnProcessHost.js';
 import { parseTurnProcessMessage, type DaemonProcessMessage, type TurnProcessMessage } from '../core/daemon/processProtocol.js';
 import { conversationId } from '../infra/conversations/identity.js';
@@ -287,20 +288,26 @@ it.skipIf(windows).each([
   }
 }, 30_000);
 
-it.runIf(windows)('the real Windows host acknowledges shutdown and reaps the turn, child and grandchild', async () => {
+it('the real host stops the turn and its descendants on shutdown', async () => {
   const configDirectory = await mkdtemp(join(tmpdir(), 'takt-turn-host-'));
-  const started = deferred<number[]>();
+  const started = deferred<void>();
   const exited = deferred<spawnModule.ManagedProcessExit>();
   const errors: unknown[] = [];
   let managed: ReturnType<typeof spawnModule.spawnManagedProcess> | undefined;
   let acknowledged = false;
   let stoppedByHost = false;
+  let treeStopped = false;
   let stderr = '';
+  let descendants: number[] = [];
+  let descendantsAtExit: number[] = [];
   const spawnManagedProcessOriginal = spawnModule.spawnManagedProcess;
   const spy = vi.spyOn(spawnModule, 'spawnManagedProcess').mockImplementation((command, args, options, signal, lifecycle) => {
     const child = spawnManagedProcessOriginal(command, args, { ...options, stdio: ['ignore', 'ignore', 'pipe', 'ipc'] }, signal, lifecycle);
     managed = child;
-    child.child.once('exit', (code, signal) => { exited.resolve({ code, signal }); });
+    child.child.once('exit', (code, signal) => {
+      if (!windows) descendantsAtExit = descendants.filter(isProcessRunning);
+      exited.resolve({ code, signal });
+    });
     child.child.stderr?.on('data', (chunk: Buffer) => { if (stderr.length < 4096) stderr += chunk.toString(); });
     child.child.on('message', (message) => {
       if (typeof message === 'object' && message !== null && 'kind' in message && message.kind === 'shutdown_complete') acknowledged = true;
@@ -316,22 +323,24 @@ it.runIf(windows)('the real Windows host acknowledges shutdown and reaps the tur
     request: async () => { throw new Error('Fixture requested external work'); },
     post: async (message) => {
       if (message.kind === 'turn_progress' && typeof message.message === 'string' && message.message.startsWith('descendants:')) {
-        started.resolve(message.message.slice('descendants:'.length).split(',').map(Number));
+        descendants = message.message.slice('descendants:'.length).split(',').map(Number);
+        started.resolve();
       }
     },
   } });
-  let descendants: number[] = [];
   const originalNodeOptions = process.env.NODE_OPTIONS;
   const originalAbort = process.env.TAKT_TEST_TURN_ABORT;
   const originalGrandchild = process.env.TAKT_TEST_TURN_SPAWNS_GRANDCHILD;
+  const originalDelayedChildShutdown = process.env.TAKT_TEST_TURN_DELAYED_CHILD_SHUTDOWN;
   try {
     process.env.NODE_OPTIONS = `--import=${tsxLoader} --import=${replaceWithDescendantSpawningBusiness}`;
     process.env.TAKT_TEST_TURN_ABORT = 'honor';
-    process.env.TAKT_TEST_TURN_SPAWNS_GRANDCHILD = '1';
+    process.env.TAKT_TEST_TURN_SPAWNS_GRANDCHILD = windows ? '1' : '0';
+    process.env.TAKT_TEST_TURN_DELAYED_CHILD_SHUTDOWN = windows ? '0' : '1';
     host.start(turnStart(), new AbortController().signal);
     const timer = new AbortController();
     try {
-      descendants = await Promise.race([
+      await Promise.race([
         started.promise,
         managed?.waitForExit().then(() => {
           throw new Error(`Host stopped before the fixture tree started: ${stderr}`);
@@ -339,34 +348,59 @@ it.runIf(windows)('the real Windows host acknowledges shutdown and reaps the tur
         delay(startupTimeout, undefined, { signal: timer.signal }).then(() => { throw new Error(`Host did not start the fixture tree: ${stderr}`); }),
       ]);
     } finally { timer.abort(); }
-    expect(descendants).toHaveLength(2);
+    expect(descendants).toHaveLength(windows ? 2 : 1);
     expect(descendants.every(isProcessRunning)).toBe(true);
     const pid = managed?.child.pid;
     if (pid === undefined) throw new Error('Turn process PID was not recorded');
-    await host.close();
+    const closeTimer = new AbortController();
+    try {
+      await Promise.race([
+        host.close(),
+        delay(exitTimeout, undefined, { signal: closeTimer.signal }).then(() => { throw new Error(`Host shutdown timed out: ${stderr}`); }),
+      ]);
+    } finally { closeTimer.abort(); }
     expect(errors).toEqual([]);
-    expect(stoppedByHost).toBe(true);
+    if (windows) expect(stoppedByHost).toBe(true);
     const exitTimer = new AbortController();
     const result = await Promise.race([
       exited.promise,
       delay(exitTimeout, 'still running' as const, { signal: exitTimer.signal }),
     ]).finally(() => { exitTimer.abort(); });
     expect(result).not.toBe('still running');
-    expect(result).not.toEqual({ code: 0, signal: null });
+    if (windows) expect(result).not.toEqual({ code: 0, signal: null });
+    else {
+      expect(result).toEqual({ code: 0, signal: null });
+      expect(descendantsAtExit).toEqual([]);
+    }
     expect([pid, ...descendants].some(isProcessRunning)).toBe(false);
-    console.info('Windows host stopped the live turn and both descendants', result);
+    treeStopped = true;
+    if (windows) console.info('Windows host stopped the live turn and both descendants', result);
   } finally {
     for (const [key, value] of [
       ['NODE_OPTIONS', originalNodeOptions], ['TAKT_TEST_TURN_ABORT', originalAbort],
       ['TAKT_TEST_TURN_SPAWNS_GRANDCHILD', originalGrandchild],
+      ['TAKT_TEST_TURN_DELAYED_CHILD_SHUTDOWN', originalDelayedChildShutdown],
     ]) {
       if (value === undefined) delete process.env[key!];
       else process.env[key!] = value;
     }
-    try { await host.close(); }
+    spy.mockRestore();
+    try {
+      if (!treeStopped) {
+        const root = managed?.child;
+        if (root?.pid !== undefined && root.exitCode === null && root.signalCode === null) {
+          try {
+            if (windows) {
+              spawnSync(resolveSystem32ExecutablePath('taskkill.exe'), ['/pid', String(root.pid), '/T', '/F'], {
+                stdio: 'ignore', windowsHide: true, timeout: exitTimeout,
+              });
+            } else killQuietly(-root.pid);
+          } finally { killQuietly(root.pid); }
+        }
+      }
+    }
     finally {
-      spy.mockRestore();
-      for (const descendant of descendants.reverse()) killQuietly(descendant);
+      if (!treeStopped) for (const descendant of descendants.reverse()) killQuietly(descendant);
       await rm(configDirectory, { recursive: true, force: true });
     }
   }

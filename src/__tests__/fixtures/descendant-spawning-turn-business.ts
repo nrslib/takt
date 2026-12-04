@@ -10,24 +10,30 @@ import type { TurnBusiness } from '../../features/daemonTurn/processRuntime.js';
  * - TAKT_TEST_TURN_ABORT=ignore（既定）: execute は決して終わらない。子のハンドルがイベントループを生かし続ける。
  * - TAKT_TEST_TURN_ABORT=honor: 中断で `interrupted` を返すが、子は残す。
  * - TAKT_TEST_TURN_DROPS_SIGTERM_LISTENERS=1: SDK が SIGTERM のリスナーを外した状況を作る。
+ * - TAKT_TEST_TURN_DELAYED_CHILD_SHUTDOWN=1: 直接の子が SIGTERM を受け取ってから時間をおいて終了する。
  */
 export function createTurnBusiness(): TurnBusiness {
   return {
     execute: async (_input, io) => {
       const sleeper = 'setInterval(() => {}, 1000)';
       const withGrandchild = process.env.TAKT_TEST_TURN_SPAWNS_GRANDCHILD === '1';
+      const delayedChildShutdown = process.env.TAKT_TEST_TURN_DELAYED_CHILD_SHUTDOWN === '1';
       const script = withGrandchild
         ? `const child = require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(sleeper)}], { stdio: 'ignore' });
            console.log(child.pid);
            ${sleeper}`
-        : sleeper;
-      const descendant = spawn(process.execPath, ['-e', script], { stdio: ['ignore', withGrandchild ? 'pipe' : 'ignore', 'ignore'] });
+        : delayedChildShutdown
+          ? `process.on('SIGTERM', () => setTimeout(() => process.exit(), 100)); console.log('ready'); ${sleeper}`
+          : sleeper;
+      const descendant = spawn(process.execPath, ['-e', script], {
+        stdio: ['ignore', withGrandchild || delayedChildShutdown ? 'pipe' : 'ignore', 'ignore'],
+      });
       const pids = [descendant.pid];
       if (descendant.stdout !== null) {
         const lines = createInterface({ input: descendant.stdout });
         try {
           const [pid] = await once(lines, 'line');
-          pids.push(Number(pid));
+          if (withGrandchild) pids.push(Number(pid));
         } finally { lines.close(); }
       }
       if (process.env.TAKT_TEST_TURN_DROPS_SIGTERM_LISTENERS === '1') process.removeAllListeners('SIGTERM');
