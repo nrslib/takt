@@ -1,0 +1,214 @@
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { createElement } from 'react';
+import { cleanup, render } from 'ink-testing-library';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { DirectorView } from '../features/director/DirectorView.js';
+import { readClipboardImage } from '../features/interactive/clipboardImage.js';
+import { conversationId } from '../infra/conversations/identity.js';
+import { getGlobalConfigDir } from '../infra/config/paths.js';
+import { getLabel } from '../shared/i18n/index.js';
+import type { ManagerImageAttachmentReference } from '../shared/types/image-attachments.js';
+import { deferred } from './helpers/daemon-turn.js';
+import { ENTER, ESC, ManagerClientDouble, waitFor } from './helpers/manager-tui-fixtures.js';
+
+vi.mock('../features/interactive/clipboardImage.js', () => ({ readClipboardImage: vi.fn() }));
+
+const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const image = { id: '11111111-1111-4111-8111-111111111111', placeholder: '[Image #1]', path: '/private/director/image-1.png' };
+
+beforeEach(() => vi.mocked(readClipboardImage).mockReset().mockResolvedValue({ mimeType: 'image/png', data: png }));
+afterEach(cleanup);
+
+function mount() {
+  const root = join(getGlobalConfigDir(), 'director');
+  mkdirSync(root, { recursive: true });
+  const client = new ManagerClientDouble({ state: { conversationId: conversationId({ kind: 'daemon' }),
+    assignment: { kind: 'daemon' }, revision: 0, pending: null, approval: null, running: null, interrupted: false },
+  items: [{ kind: 'assignment', assignment: { kind: 'daemon', repositoryDirectories: [] } }] });
+  client.getImageDirectory.mockResolvedValue(root);
+  client.prepareImage.mockResolvedValue(image);
+  const onExit = vi.fn();
+  const app = render(createElement(DirectorView, { client, lang: 'en', startedAt: 0, onExit }));
+  const prompt = () => app.lastFrame()!.slice(app.lastFrame()!.lastIndexOf('╭'));
+  return { app, client, onExit, root, prompt };
+}
+
+function payload(): string {
+  return `1337;File=inline=1;size=${png.length}:${png.toString('base64')}`;
+}
+
+async function draft(context: ReturnType<typeof mount>, text: string): Promise<void> {
+  context.app.stdin.write('\x1b[200~' + text + '\x1b[201~');
+  await waitFor(() => expect(context.prompt()).toContain(text.split('\n').at(-1)!));
+}
+
+it('prepares clipboard bytes and waits for preparation before sending the image draft once', async () => {
+  const c = mount();
+  const preparing = deferred<ManagerImageAttachmentReference>();
+  c.client.prepareImage.mockReturnValueOnce(preparing.promise);
+  await draft(c, '前\n後');
+  c.app.stdin.write('\x01');
+  try {
+    c.app.stdin.write('\x16');
+    await waitFor(() => expect(c.client.prepareImage).toHaveBeenCalledOnce());
+    expect(readFileSync(c.client.prepareImage.mock.calls[0]![0])).toEqual(png);
+    c.app.stdin.write(ENTER);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(c.client.submit).not.toHaveBeenCalled();
+    preparing.resolve(image);
+    await waitFor(() => expect(c.client.commands()).toEqual([
+      { kind: 'message', text: '前\n[Image #1]後', imageAttachmentIds: [image.id] },
+    ]));
+    expect(readClipboardImage).toHaveBeenCalledOnce();
+  } finally { preparing.resolve(image); }
+});
+
+it.each(['\x07', '\x1b\\'])('sends a split OSC image ending in %j with its trailing text', async (terminator) => {
+  const c = mount();
+  await draft(c, '前\n後');
+  c.app.stdin.write('\x01');
+  const encoded = payload();
+  c.app.stdin.write('\x1b]');
+  c.app.stdin.write(encoded.slice(0, 20));
+  c.app.stdin.write(encoded.slice(20));
+  if (terminator.startsWith('\x1b')) c.app.stdin.write('\x1b');
+  c.app.stdin.write(terminator.slice(-1) + '末尾');
+  await waitFor(() => expect(c.prompt()).toContain('[Image #1]末尾後'));
+  c.app.stdin.write(ENTER);
+  await waitFor(() => expect(c.client.commands()).toEqual([
+    { kind: 'message', text: '前\n[Image #1]末尾後', imageAttachmentIds: [image.id] },
+  ]));
+  expect(readClipboardImage).not.toHaveBeenCalled();
+});
+
+it.each([
+  ']1337;File=inline=1;size=8:iVBORw0KGgo=\\末尾',
+  '> ]1337;File=inline=1:AAAA',
+  '`]1337;File=inline=1:AAAA`',
+  '```\n]1337;File=inline=1:AAAA\n```',
+  '```\n]1337;File=inline=1:AAAA',
+  '~~~\n]1337;File=inline=1:AAAA\n~~~',
+  '~~~\n]1337;File=inline=1:AAAA',
+  '> ~~~\n> `]1337;File=inline=1:AAAA`\n> ~~~',
+  '~~~\n```\n]1337;File=inline=1:AAAA\n```\n~~~',
+])('keeps OSC-like ordinary pasted text literal without preparing an image: %j', async (text) => {
+  const c = mount();
+  await draft(c, text);
+  c.app.stdin.write(ENTER);
+  await waitFor(() => expect(c.client.commands()).toEqual([{ kind: 'message', text }]));
+  expect(c.client.prepareImage).not.toHaveBeenCalled();
+  expect(c.client.getImageDirectory).not.toHaveBeenCalled();
+});
+
+it('keeps consecutive image numbers and sends only the image referenced by each message', async () => {
+  const c = mount();
+  const second = { id: randomUUID(), placeholder: '[Image #2]', path: '/private/director/image-2.png' };
+  c.client.prepareImage.mockResolvedValueOnce(image).mockResolvedValueOnce(second);
+  for (const [index, attachment] of [image, second].entries()) {
+    c.app.stdin.write('\x16');
+    await waitFor(() => expect(c.prompt()).toContain(attachment.placeholder));
+    c.app.stdin.write(ENTER);
+    await waitFor(() => expect(c.client.submit).toHaveBeenCalledTimes(index + 1));
+  }
+  expect(c.client.commands()).toEqual([
+    { kind: 'message', text: image.placeholder, imageAttachmentIds: [image.id] },
+    { kind: 'message', text: second.placeholder, imageAttachmentIds: [second.id] },
+  ]);
+});
+
+it('keeps a text-only director message independent of image storage', async () => {
+  const c = mount();
+  await draft(c, 'Discuss this goal');
+  c.app.stdin.write(ENTER);
+  await waitFor(() => expect(c.client.commands()).toEqual([{ kind: 'message', text: 'Discuss this goal' }]));
+  expect(c.client.getImageDirectory).not.toHaveBeenCalled();
+  expect(c.client.prepareImage).not.toHaveBeenCalled();
+});
+
+it('reports an image preparation failure while preserving the text draft', async () => {
+  const c = mount();
+  c.client.prepareImage.mockRejectedValueOnce(new Error('Image preparation unavailable'));
+  await draft(c, 'Existing draft');
+  c.app.stdin.write('\x16');
+  await waitFor(() => expect(c.app.lastFrame()).toContain(getLabel('tui.errors.imagePasteFailed', 'en')));
+  c.app.stdin.write(ENTER);
+  await waitFor(() => expect(c.client.commands()).toEqual([{ kind: 'message', text: 'Existing draft' }]));
+});
+
+it('attaches images to a question discussion while keeping direct answers and selection image-free', async () => {
+  const c = mount();
+  const question = { id: randomUUID(), kind: 'question' as const, recipient: 'human' as const, status: 'pending' as const,
+    body: 'Which output format?', options: ['CSV', 'JSON'] };
+  c.client.change({ items: [{ kind: 'inquiry', inquiry: {
+    target: { goalId: randomUUID(), repositoryDirectory: '/assigned' }, objective: 'Export goal', question,
+  } }] });
+  await waitFor(() => expect(c.app.lastFrame()).toContain('Pending questions: 1'));
+  c.app.stdin.write('\x12');
+  await waitFor(() => expect(c.app.lastFrame()).toContain('Export goal'));
+  c.app.stdin.write('\x16');
+  c.app.stdin.write(ENTER);
+  await waitFor(() => expect(c.app.lastFrame()).toContain(question.body));
+  c.app.stdin.write('\x16');
+  c.app.stdin.write('\t');
+  await waitFor(() => expect(c.app.lastFrame()).toContain('› Discuss this question'));
+  expect(c.client.prepareImage).not.toHaveBeenCalled();
+  expect(readClipboardImage).not.toHaveBeenCalled();
+  c.app.stdin.write(ENTER);
+  await waitFor(() => expect(c.app.lastFrame()).toContain('Discussing question'));
+  c.app.stdin.write('\x16');
+  await waitFor(() => expect(c.prompt()).toContain(image.placeholder));
+  c.app.stdin.write(ENTER);
+  await waitFor(() => expect(c.client.commands()).toEqual([{
+    kind: 'message', text: expect.stringContaining(question.id), imageAttachmentIds: [image.id],
+  }]));
+  expect(c.client.commands()[0]).toMatchObject({ text: expect.stringContaining(image.placeholder) });
+});
+
+it('routes deferred navigation and Enter to the latest director screen', async () => {
+  const c = mount();
+  const preparing = deferred<ManagerImageAttachmentReference>();
+  c.client.prepareImage.mockReturnValueOnce(preparing.promise);
+  await draft(c, 'Unsent draft');
+  try {
+    c.app.stdin.write('\x16');
+    await waitFor(() => expect(c.client.prepareImage).toHaveBeenCalledOnce());
+    c.app.stdin.write('\x07');
+    c.app.stdin.write(ENTER);
+    preparing.resolve(image);
+    await waitFor(() => expect(c.app.lastFrame()).toContain(getLabel('director.inventory.goals', 'en')));
+    expect(c.client.submit).not.toHaveBeenCalled();
+    c.app.stdin.write(ESC);
+    await waitFor(() => expect(c.prompt()).toContain('Unsent draft[Image #1]'));
+  } finally { preparing.resolve(image); }
+});
+
+it.each(['\x03', '\x04', 'unmount'])('stops image preparation on %j and removes temporary bytes after late completion', async (exit) => {
+  const c = mount();
+  const preparing = deferred<ManagerImageAttachmentReference>();
+  c.client.prepareImage.mockReturnValueOnce(preparing.promise);
+  await draft(c, 'Unsent draft');
+  try {
+    c.app.stdin.write('\x16');
+    await waitFor(() => expect(c.client.prepareImage).toHaveBeenCalledOnce());
+    const source = c.client.prepareImage.mock.calls[0]![0];
+    expect(existsSync(source)).toBe(true);
+    if (exit === 'unmount') c.app.unmount();
+    else {
+      c.app.stdin.write(exit);
+      await waitFor(() => expect(c.onExit).toHaveBeenCalledOnce());
+      c.app.unmount();
+    }
+    preparing.resolve(image);
+    await waitFor(() => expect(existsSync(source)).toBe(false));
+    expect(c.client.submit).not.toHaveBeenCalled();
+    expect(c.client.close).toHaveBeenCalledOnce();
+    const temporary = join(c.root, '.takt', 'tmp', 'images');
+    expect(readdirSync(temporary)).toEqual([]);
+  } finally {
+    preparing.resolve(image);
+    c.app.unmount();
+    rmSync(c.root, { recursive: true, force: true });
+  }
+});

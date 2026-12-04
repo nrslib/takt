@@ -381,6 +381,8 @@ takt director --help
 
 manager 推进其负责的仓库或 workspace 的目标，提交任务、整合成果并申请完成。director 为请求选择 manager，需要时根据提供的 Git 仓库绝对路径准备 manager。在 TUI 中输入 `/make-goal`，或在 Slack 对话串中发送 `make-goal`，即可生成注册方案。人工确认后，director 把方案交给负责的 manager，由它注册为单个目标或带有子目标的 Epic。director 回答受托目标的普通问题，需要人工判断的问题直接交给人。director 只将人明确提出的合并指令转发给负责的 manager，由 manager 执行合并。
 
+可以在 director 的 TUI 中粘贴图片并随消息发送。director 可以选择对话中已收到的图片并转交给负责的 manager。有关图片输入方式和 provider 限制，请参阅 [director 使用指南](./director.zh-CN.md)。
+
 manager 选择、注册、Slack 按钮、问题接收方、提升与交回、移除 manager（fire）和 Slack 限制，参阅 [director 使用指南](./director.zh-CN.md)。
 
 通过 `takt_tell_manager` 发送的消息，即使 manager 正忙也会保存。工具在保存后立即返回操作 ID 和 manager，无需等待回复；消息按保存顺序处理。回复、失败和中断结果会保存，稍后在 director 界面中以同一操作 ID 通知。manager 列表和状态确认会说明无法读取的 project 及其原因，并继续处理其余 manager。

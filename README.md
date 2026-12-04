@@ -388,6 +388,8 @@ The daemon owns the conversation. Close and reopen the TUI to continue it; start
 
 Manager advances goals within its repository or workspace, submits tasks, integrates results, and requests completion. Director selects a manager for your request and can set up a manager for the absolute repository paths you supply. Enter `/make-goal` in the TUI or send `make-goal` in the Slack conversation thread to prepare a proposal. After you approve it, Director sends it to the assigned manager to register as a goal or an Epic with child goals. Director answers ordinary questions for delegated goals and sends questions requiring human judgment directly to you. Director only relays an explicit human request to merge to the responsible manager and never performs the merge itself.
 
+Paste images into the Director TUI to include them in a conversation. Director can attach selected images it has received when it sends a message to the assigned manager. See [Discuss pasted images](./docs/director.md#discuss-pasted-images).
+
 See [Using director](./docs/director.md) for manager selection, registration, Slack buttons, question routing, promotion and return, removing a manager (fire), and Slack limitations.
 
 Messages sent through `takt_tell_manager` are saved even while manager is busy. The tool returns an operation ID and manager as soon as the message is saved, without waiting for a reply; messages are processed in saved order. Replies, failures, and interruptions are saved and shown later in the director TUI with the same operation ID. Manager listing reports unreadable projects with reasons and continues with readable managers.

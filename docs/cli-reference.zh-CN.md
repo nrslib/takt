@@ -153,6 +153,8 @@ takt director --help
 
 对话会产生 provider 费用；事件处理也会调用 provider 并产生费用。
 
+TUI 支持使用 `Ctrl+V` 或在兼容终端中直接粘贴图片，正文包含 `[Image #n]` 引用。图片默认保存在 `~/.takt/director` 下。director 可在 `takt_tell_manager` 的可选字段 `imageAttachmentIds` 中选择当前对话已经收到的图片，不能指定未发送的草稿或其他对话的图片。未知或不可用的图片会导致整条消息被拒绝，省略该字段时只发送文本。图片会复制到 manager 并交给其 AI，未处理消息引用的副本不会被清理。保存期限和 provider 限制参阅[粘贴图片进行讨论](./director.zh-CN.md#粘贴图片进行讨论)。Slack 图片输入仍不支持。
+
 manager 选择与准备、一次确认注册、Slack 按钮、问题接收方、提升与交回、fire 和 Slack 限制，参阅 [director 使用指南](./director.zh-CN.md)。
 
 ### 与 manager 的分工和人工决定

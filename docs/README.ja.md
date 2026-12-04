@@ -385,6 +385,8 @@ takt director --help
 
 manager は担当するリポジトリまたは workspace のゴールを進め、タスクの投入、成果の取り込み、完成の申請を行います。director は依頼から担当 manager を選び、必要なら指定されたリポジトリを担当する manager を用意します。登録案を作るときは TUI で `/make-goal` を入力するか、Slack の会話スレッドに `make-goal` と送ります。承認した案は担当 manager に届き、ゴールまたは Epic と子ゴールとして登録されます。director は任されたゴールの通常質問に答え、人の判断が必要な質問を直接人に届けます。マージの明示指示は担当 manager に転送し、マージは担当 manager が実行します。
 
+director の TUI には画像を貼り付けて送れます。director は会話で受け取った画像から必要なものを選び、担当 manager に渡せます。詳しくは [画像を貼って相談する](./director.ja.md#画像を貼って相談する)を参照してください。
+
 担当選択、登録、Slack のボタン、質問の宛先、昇格と戻し、manager の解除（fire）、Slack の制限は[director の使い方](./director.ja.md)を参照してください。
 
 `takt_tell_manager` で送った伝言は、manager が処理中でも保存されます。ツールは保存後すぐに操作 ID と宛先の manager を返し、manager の返事を待ちません。伝言は保存順に処理され、返事・失敗・中断の結果が同じ操作 ID とともに director の画面へ通知されます。manager 一覧を取得するときは、読み取れない project とその理由を表示し、ほかの manager の処理を続けます。

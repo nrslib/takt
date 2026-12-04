@@ -17,6 +17,17 @@ const change = { operationId: 'save-1', expectedVersion: 0, session: turnState()
 const request: TurnProcessMessage = { ...common, kind: 'daemon_request', turn, requestId: 'rpc-1', request: { kind: 'save_conversation', change } };
 
 describe('daemon turn process protocol', () => {
+  it('roundtrips optional director image IDs in the admission request', () => {
+    const admission = { kind: 'accept_director_message', eventId: 'image-event', requestId: 'image-request',
+      conversationId: 'manager', occurredAt: '2026-12-04T00:00:00Z', text: 'Inspect', origin: 'director',
+      imageAttachmentIds: ['11111111-1111-4111-8111-111111111111'] };
+    const frame = { ...request, request: admission };
+    expect(parseTurnProcessMessage(JSON.parse(JSON.stringify(frame)), common.launchId)).toEqual(frame);
+    for (const imageAttachmentIds of [['unknown'], '../image.png', [null]]) {
+      expect(() => parseTurnProcessMessage({ ...frame, request: { ...admission, imageAttachmentIds } }, common.launchId)).toThrow();
+    }
+  });
+
   it('roundtrips request cancellation using the existing launch, turn and request identity', () => {
     const cancellation = { ...common, kind: 'cancel_daemon_request', turn, requestId: 'rpc-1' };
     expect(parseTurnProcessMessage(JSON.parse(JSON.stringify(cancellation)), common.launchId)).toEqual(cancellation);

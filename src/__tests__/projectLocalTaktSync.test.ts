@@ -130,6 +130,7 @@ describe('syncProjectLocalTaktForRetry', () => {
 
     const exclude = readFileSync(join(worktreePath, '.git', 'info', 'exclude'), 'utf-8');
     expect(exclude.split('\n').filter((line) => line.startsWith('/.takt'))).toEqual([
+      '/.takt/quality-gates/logs/',
       '/.takt/workflows/local\\[1\\].yaml',
     ]);
     expect(git(worktreePath, ['status', '--porcelain', '--untracked-files=all'])).toBe('');
@@ -180,7 +181,7 @@ describe('syncProjectLocalTaktForRetry', () => {
     const block = keepCopiedFile
       ? `# BEGIN TAKT synced resources\n${copiedPattern}# END TAKT synced resources\n`
       : '';
-    expect(exclude).toBe(`${userExclude}${excludeSuffix}${block}`);
+    expect(exclude).toBe(`${userExclude}/.takt/quality-gates/logs/\n${excludeSuffix}${block}`);
     expect(gitignore).toBe(`${projectGitignore}${gitignoreSuffix}${block.replace('/.takt/', '/')}`);
     expect(readFileSync(excludePath, 'utf-8')).toBe(exclude);
     expect(readFileSync(gitignorePath, 'utf-8')).toBe(gitignore);
@@ -207,7 +208,7 @@ describe('syncProjectLocalTaktForRetry', () => {
     );
   });
 
-  it.each(['\n', '\r\n'])('should restore ignore files without a trailing newline after removing synced exclusions (line ending: %j)', (lineEnding) => {
+  it.each(['\n', '\r\n'])('should restore user ignore content after removing synced exclusions (line ending: %j)', (lineEnding) => {
     const projectGitignore = `# user rules${lineEnding}/user-only.yaml`;
     const { projectDir, worktreePath } = createCloneFixture(projectGitignore);
     const gitignorePath = join(worktreePath, '.takt', '.gitignore');
@@ -233,7 +234,10 @@ describe('syncProjectLocalTaktForRetry', () => {
     syncProjectLocalTaktForRetry(projectDir, worktreePath);
 
     expect(readFileSync(gitignorePath)).toEqual(originalGitignore);
-    expect(readFileSync(excludePath)).toEqual(originalExclude);
+    expect(readFileSync(excludePath)).toEqual(Buffer.concat([
+      originalExclude,
+      Buffer.from('\n/.takt/quality-gates/logs/\n'),
+    ]));
     expect(git(worktreePath, ['ls-files', '-t', '--', '.takt/.gitignore'])).toBe('H .takt/.gitignore\n');
     expect(git(worktreePath, ['status', '--porcelain', '--untracked-files=all'])).toBe('');
     expect(git(worktreePath, ['diff'])).toBe('');
@@ -445,21 +449,200 @@ describe('syncProjectLocalTaktForRetry', () => {
     expect(existsSync(join(worktreePath, '.takt', 'steps', 'removed.yaml'))).toBe(false);
   });
 
-  it('should not sync generated quality gate logs into retry worktrees', () => {
+  it('should not sync generated quality gate logs from project while preserving worktree quality gate logs', () => {
     const projectDir = createTempDir('takt-sync-project-');
     const worktreePath = createTempDir('takt-sync-worktree-');
     mkdirSync(join(projectDir, '.takt', 'quality-gates', 'logs'), { recursive: true });
     mkdirSync(join(worktreePath, '.takt', 'quality-gates', 'logs'), { recursive: true });
     writeFileSync(join(projectDir, '.takt', 'quality-gates', 'check.sh'), '#!/usr/bin/env bash\nexit 0\n', 'utf-8');
     writeFileSync(join(projectDir, '.takt', 'quality-gates', 'logs', 'source.log'), 'source output\n', 'utf-8');
-    writeFileSync(join(worktreePath, '.takt', 'quality-gates', 'logs', 'stale.log'), 'stale output\n', 'utf-8');
+    writeFileSync(join(worktreePath, '.takt', 'quality-gates', 'logs', 'worktree.log'), 'worktree output\n', 'utf-8');
 
     syncProjectLocalTaktForRetry(projectDir, worktreePath);
 
     expect(readFileSync(join(worktreePath, '.takt', 'quality-gates', 'check.sh'), 'utf-8')).toBe(
       '#!/usr/bin/env bash\nexit 0\n',
     );
-    expect(existsSync(join(worktreePath, '.takt', 'quality-gates', 'logs'))).toBe(false);
+    expect(existsSync(join(worktreePath, '.takt', 'quality-gates', 'logs', 'source.log'))).toBe(false);
+    expect(readFileSync(join(worktreePath, '.takt', 'quality-gates', 'logs', 'worktree.log'), 'utf-8')).toBe(
+      'worktree output\n',
+    );
+  });
+
+  it('should preserve worktree quality gate logs and remove stale files when the project has no quality-gates directory', () => {
+    const projectDir = createTempDir('takt-sync-project-');
+    const worktreePath = createTempDir('takt-sync-worktree-');
+    mkdirSync(join(projectDir, '.takt'), { recursive: true });
+    mkdirSync(join(worktreePath, '.takt', 'quality-gates', 'logs'), { recursive: true });
+    writeFileSync(join(worktreePath, '.takt', 'quality-gates', 'stale.sh'), 'exit 1\n', 'utf-8');
+    writeFileSync(join(worktreePath, '.takt', 'quality-gates', 'logs', 'run1.log'), 'gate output\n', 'utf-8');
+
+    syncProjectLocalTaktForRetry(projectDir, worktreePath);
+
+    expect(existsSync(join(worktreePath, '.takt', 'quality-gates', 'stale.sh'))).toBe(false);
+    expect(readFileSync(join(worktreePath, '.takt', 'quality-gates', 'logs', 'run1.log'), 'utf-8')).toBe(
+      'gate output\n',
+    );
+  });
+
+  it('should preserve worktree quality gate logs when the project has quality-gates without logs', () => {
+    const projectDir = createTempDir('takt-sync-project-');
+    const worktreePath = createTempDir('takt-sync-worktree-');
+    mkdirSync(join(projectDir, '.takt', 'quality-gates'), { recursive: true });
+    mkdirSync(join(worktreePath, '.takt', 'quality-gates', 'logs'), { recursive: true });
+    writeFileSync(join(projectDir, '.takt', 'quality-gates', 'check.sh'), '#!/usr/bin/env bash\nexit 0\n', 'utf-8');
+    writeFileSync(join(worktreePath, '.takt', 'quality-gates', 'stale.sh'), 'exit 1\n', 'utf-8');
+    writeFileSync(join(worktreePath, '.takt', 'quality-gates', 'logs', 'run1.log'), 'gate output\n', 'utf-8');
+
+    syncProjectLocalTaktForRetry(projectDir, worktreePath);
+
+    expect(readFileSync(join(worktreePath, '.takt', 'quality-gates', 'check.sh'), 'utf-8')).toBe(
+      '#!/usr/bin/env bash\nexit 0\n',
+    );
+    expect(existsSync(join(worktreePath, '.takt', 'quality-gates', 'stale.sh'))).toBe(false);
+    expect(readFileSync(join(worktreePath, '.takt', 'quality-gates', 'logs', 'run1.log'), 'utf-8')).toBe(
+      'gate output\n',
+    );
+  });
+
+  it('should preserve nested quality gate log files while syncing normal resources and pruning stale files', () => {
+    const projectDir = createTempDir('takt-sync-project-');
+    const worktreePath = createTempDir('takt-sync-worktree-');
+    mkdirSync(join(projectDir, '.takt', 'quality-gates'), { recursive: true });
+    mkdirSync(join(worktreePath, '.takt', 'quality-gates', 'logs', '2026-12', 'step-1'), { recursive: true });
+    writeFileSync(join(projectDir, '.takt', 'config.yaml'), 'provider: claude\n', 'utf-8');
+    writeFileSync(join(projectDir, '.takt', 'quality-gates', 'check.sh'), '#!/usr/bin/env bash\nexit 0\n', 'utf-8');
+    writeFileSync(join(worktreePath, '.takt', 'quality-gates', 'stale.sh'), 'exit 1\n', 'utf-8');
+    writeFileSync(
+      join(worktreePath, '.takt', 'quality-gates', 'logs', '2026-12', 'step-1', 'gate.log'),
+      'nested gate output\n',
+      'utf-8',
+    );
+
+    syncProjectLocalTaktForRetry(projectDir, worktreePath);
+
+    expect(readFileSync(join(worktreePath, '.takt', 'config.yaml'), 'utf-8')).toBe('provider: claude\n');
+    expect(readFileSync(join(worktreePath, '.takt', 'quality-gates', 'check.sh'), 'utf-8')).toBe(
+      '#!/usr/bin/env bash\nexit 0\n',
+    );
+    expect(existsSync(join(worktreePath, '.takt', 'quality-gates', 'stale.sh'))).toBe(false);
+    expect(
+      readFileSync(join(worktreePath, '.takt', 'quality-gates', 'logs', '2026-12', 'step-1', 'gate.log'), 'utf-8'),
+    ).toBe('nested gate output\n');
+  });
+
+  it('should preserve an empty worktree quality gate logs directory when the project has no quality-gates directory', () => {
+    const projectDir = createTempDir('takt-sync-project-');
+    const worktreePath = createTempDir('takt-sync-worktree-');
+    mkdirSync(join(projectDir, '.takt'), { recursive: true });
+    mkdirSync(join(worktreePath, '.takt', 'quality-gates', 'logs'), { recursive: true });
+    writeFileSync(join(worktreePath, '.takt', 'quality-gates', 'stale.sh'), 'exit 1\n', 'utf-8');
+
+    syncProjectLocalTaktForRetry(projectDir, worktreePath);
+
+    expect(existsSync(join(worktreePath, '.takt', 'quality-gates', 'stale.sh'))).toBe(false);
+    expect(lstatSync(join(worktreePath, '.takt', 'quality-gates', 'logs')).isDirectory()).toBe(true);
+  });
+
+  it('should sync and prune nested quality-gates/logs directories outside .takt/quality-gates/logs', () => {
+    const projectDir = createTempDir('takt-sync-project-');
+    const worktreePath = createTempDir('takt-sync-worktree-');
+    mkdirSync(join(projectDir, '.takt', 'workflows', 'quality-gates', 'logs'), { recursive: true });
+    mkdirSync(join(projectDir, '.takt', 'quality-gates', 'nested', 'quality-gates', 'logs'), { recursive: true });
+    mkdirSync(join(worktreePath, '.takt', 'workflows', 'quality-gates', 'logs'), { recursive: true });
+    mkdirSync(join(worktreePath, '.takt', 'quality-gates', 'nested', 'quality-gates', 'logs'), { recursive: true });
+    writeFileSync(
+      join(projectDir, '.takt', 'workflows', 'quality-gates', 'logs', 'workflow.yaml'),
+      'name: workflow\n',
+      'utf-8',
+    );
+    writeFileSync(
+      join(projectDir, '.takt', 'quality-gates', 'nested', 'quality-gates', 'logs', 'nested.txt'),
+      'nested\n',
+      'utf-8',
+    );
+    writeFileSync(
+      join(worktreePath, '.takt', 'workflows', 'quality-gates', 'logs', 'stale-workflow.yaml'),
+      'name: stale\n',
+      'utf-8',
+    );
+    writeFileSync(
+      join(worktreePath, '.takt', 'quality-gates', 'nested', 'quality-gates', 'logs', 'stale-nested.txt'),
+      'stale\n',
+      'utf-8',
+    );
+
+    syncProjectLocalTaktForRetry(projectDir, worktreePath);
+
+    expect(
+      readFileSync(join(worktreePath, '.takt', 'workflows', 'quality-gates', 'logs', 'workflow.yaml'), 'utf-8'),
+    ).toBe('name: workflow\n');
+    expect(
+      existsSync(join(worktreePath, '.takt', 'workflows', 'quality-gates', 'logs', 'stale-workflow.yaml')),
+    ).toBe(false);
+    expect(
+      readFileSync(join(worktreePath, '.takt', 'quality-gates', 'nested', 'quality-gates', 'logs', 'nested.txt'), 'utf-8'),
+    ).toBe('nested\n');
+    expect(
+      existsSync(join(worktreePath, '.takt', 'quality-gates', 'nested', 'quality-gates', 'logs', 'stale-nested.txt')),
+    ).toBe(false);
+  });
+
+  it('should remove a symlinked quality-gates directory without deleting files outside the worktree', () => {
+    const projectDir = createTempDir('takt-sync-project-');
+    const worktreePath = createTempDir('takt-sync-worktree-');
+    const outsideDir = createTempDir('takt-sync-outside-');
+    mkdirSync(join(projectDir, '.takt'), { recursive: true });
+    mkdirSync(join(worktreePath, '.takt'), { recursive: true });
+    mkdirSync(join(outsideDir, 'logs'), { recursive: true });
+    writeFileSync(join(outsideDir, 'logs', 'external.log'), 'external log\n', 'utf-8');
+    writeFileSync(join(outsideDir, 'keep.txt'), 'keep\n', 'utf-8');
+    symlinkSync(outsideDir, join(worktreePath, '.takt', 'quality-gates'));
+
+    syncProjectLocalTaktForRetry(projectDir, worktreePath);
+
+    expect(existsSync(join(worktreePath, '.takt', 'quality-gates'))).toBe(false);
+    expect(readFileSync(join(outsideDir, 'logs', 'external.log'), 'utf-8')).toBe('external log\n');
+    expect(readFileSync(join(outsideDir, 'keep.txt'), 'utf-8')).toBe('keep\n');
+  });
+
+  it('should not record preserved worktree quality gate logs in git synced-resource exclusions', () => {
+    const { projectDir, worktreePath } = createCloneFixture();
+    mkdirSync(join(worktreePath, '.takt', 'quality-gates', 'logs'), { recursive: true });
+    writeFileSync(join(worktreePath, '.takt', 'quality-gates', 'logs', 'run1.log'), 'gate output\n', 'utf-8');
+
+    syncProjectLocalTaktForRetry(projectDir, worktreePath);
+
+    expect(readFileSync(join(worktreePath, '.takt', 'quality-gates', 'logs', 'run1.log'), 'utf-8')).toBe(
+      'gate output\n',
+    );
+    const excludePath = join(worktreePath, '.git', 'info', 'exclude');
+    const excludeContent = existsSync(excludePath) ? readFileSync(excludePath, 'utf-8') : '';
+    expect(excludeContent).toContain('/.takt/quality-gates/logs/\n');
+    expect(excludeContent).not.toContain('# BEGIN TAKT synced resources');
+    expect(readFileSync(join(worktreePath, '.takt', '.gitignore'), 'utf-8')).toBe(readBuiltinProjectDotgitignore());
+    expect(git(worktreePath, ['ls-files', '-t', '--', '.takt/.gitignore'])).toBe('H .takt/.gitignore\n');
+    expect(git(worktreePath, ['status', '--porcelain', '--untracked-files=all'])).toBe('');
+  });
+
+  it('should keep retry logs ignored with a custom .takt/.gitignore and auto-commit task changes', async () => {
+    const customIgnore = '# user rules\n/user-only.txt';
+    const { projectDir, worktreePath } = createCloneFixture(customIgnore);
+    const logDir = join(worktreePath, '.takt', 'quality-gates', 'logs');
+    const logPath = join(logDir, 'gate.log');
+    mkdirSync(logDir, { recursive: true });
+    writeFileSync(logPath, 'gate output\n');
+
+    syncProjectLocalTaktForRetry(projectDir, worktreePath);
+    syncProjectLocalTaktForRetry(projectDir, worktreePath);
+    writeFileSync(join(worktreePath, 'README.md'), 'task change\n');
+
+    const result = await autoCommitAndPush(worktreePath, 'retry with logs', projectDir, 'task-sync');
+    expect(result.success).toBe(true);
+    expect(git(worktreePath, ['diff-tree', '--no-commit-id', '--name-only', '-r', 'HEAD'])).toBe('README.md\n');
+    expect(git(worktreePath, ['status', '--porcelain', '--untracked-files=all'])).toBe('');
+    expect(readFileSync(logPath, 'utf-8')).toBe('gate output\n');
+    expect(readFileSync(join(worktreePath, '.takt', '.gitignore'), 'utf-8')).toBe(customIgnore);
   });
 });
 

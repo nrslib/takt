@@ -8,13 +8,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-## [0.79.0] - 2026-12-04
+## [0.79.0] - 2026-12-05
 
 ### Added
 
 - Load a Claude, Codex, or OpenCode skill from its user directory with `/skill:<tool>:<skill-name>` in the interactive, Manager, and Director TUIs. Tab completes tool and skill names (#2144, #2170).
 - Director can assign multiple repositories to one workspace manager and look up goals and questions for a specific repository in that workspace (#2133).
 - In Director, open the goal list with `Ctrl+G` and press `D` on a completed or canceled goal to delete it (#2168).
+- Paste images into the Director TUI and send them with a message. Claude providers that accept images receive the image directly (#2186). See [Discuss pasted images](docs/director.md#discuss-pasted-images).
+- Director can select images it has received in the current conversation and pass them to the assigned manager with `takt_tell_manager` (#2186).
 
 ### Changed
 
@@ -32,6 +34,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Built-in workflows stop when repeated planning or transitions make no progress. Run records explain failures when a dynamic selector returns an unknown ID or a `workflow_call` cannot be resolved (#2156, #2157, #2164).
 - PR preparation picks up reviews received while waiting for CI, reuses prepared changes in the final merge, and accepts empty logs for jobs canceled by fail-fast (#2135, #2137, #2163).
 - The Web UI keeps the displayed run report after its task is deleted or merged (#2138).
+- Retrying a failed task preserves `.takt/quality-gates/logs` in the task's isolated clone (#2162).
+- The daemon force-stops a turn that exceeds its shutdown grace period and cleans up its descendant processes (#2166).
 - The Claude SDK skips CLI startup when a request has already been aborted (#2148).
 - Fixed terminal rendering of agent messages and tool output. Child-process output from Kiro CLI, Git, OpenCode, Devin, and workers preserves multibyte characters split across chunks (#2152, #2154, #2171).
 

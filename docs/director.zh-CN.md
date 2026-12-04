@@ -16,6 +16,18 @@ takt director
 
 人工对话和事件处理都会产生 provider 费用。
 
+## 粘贴图片进行讨论
+
+对话输入框中的剪贴板图片 `Ctrl+V` 粘贴仅支持 macOS。在支持的终端中也可以直接粘贴图片。正文会包含 `[Image #1]` 等引用。按 `Enter` 发送正文和图片；如果图片仍在准备中，会等待准备完成。与 director 讨论面向人的询问时也可使用图片。
+
+图片默认保存在 `~/.takt/director` 下。关闭 TUI 后会回收未发送的图片。已发送的图片在未处理消息、中断消息或持续会话仍引用它时保留。执行 `/clear` 等操作后，没有引用的图片可由 daemon 清理。中断的消息在下一轮继续时使用相同图片。
+
+支持原生图片输入的 Claude provider 直接接收图片，其他 provider 在 prompt 中接收图片路径。目前 OpenCode director 只能使用专用 MCP 工具，因此即使收到路径也无法读取图片文件。图片支持不会增加文件、写入或 shell 权限。
+
+是否将图片交给 manager 由 director 的 AI 判断。它可以在 `takt_tell_manager` 的可选字段 `imageAttachmentIds` 中指定对话图片信息里的 ID。只能指定当前 Director 对话已经收到的图片，不能使用未发送的草稿或其他对话的图片。只要有一个 ID 未知、图片已清理或无法使用，整条消息就会被拒绝。省略该字段时只发送文本，不会自动附加已有图片。
+
+选中的图片会复制到目标 manager 的图片存储，并在 `director_message` 轮次交给 manager 的 AI。现有 manager 图片保持不变。Director 原图清理后，副本仍可使用；未处理消息引用的副本不会被提前清理。引用结束后，副本进入 manager 现有的 release / cleanup 流程。Slack 图片输入仍不支持。
+
 ## 选择负责的 manager
 
 可以直接说“给博客添加文章列表页”。director 根据 `takt_list_managers` 的列表和请求内容选择 manager，无需先由人指定 manager ID。如果有多个候选等原因导致无法确定，会列出候选和需要确认的事项，不会创建目标。
