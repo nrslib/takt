@@ -3,6 +3,7 @@ import { isRuntimePreparePreset } from '../../../core/models/workflow-types.js';
 import type {
   WorkflowArpeggioConfig,
   WorkflowCommandGatesConfig,
+  WorkflowMachineChecksConfig,
   WorkflowSystemCommandsConfig,
   WorkflowMcpServersConfig,
   WorkflowRuntimePrepareConfig,
@@ -34,6 +35,14 @@ export function resolveWorkflowCommandGatesPolicy(
   if (globalPolicy?.customScripts !== undefined) policy.customScripts = globalPolicy.customScripts;
   if (projectPolicy?.customScripts !== undefined) policy.customScripts = projectPolicy.customScripts;
   return Object.keys(policy).length > 0 ? policy : undefined;
+}
+
+export function resolveWorkflowMachineChecksPolicy(
+  globalPolicy: WorkflowMachineChecksConfig | undefined,
+  projectPolicy: WorkflowMachineChecksConfig | undefined,
+): WorkflowMachineChecksConfig | undefined {
+  const customScripts = projectPolicy?.customScripts ?? globalPolicy?.customScripts;
+  return customScripts === undefined ? undefined : { customScripts };
 }
 
 export function validateWorkflowRuntimePrepare(

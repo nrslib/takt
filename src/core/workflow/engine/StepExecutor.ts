@@ -1,4 +1,6 @@
 import { reportInputEntries } from '../../models/workflow-report-input.js';
+import { renderMachineCheckPolicy } from '../machine-checks/directives.js';
+import { machineCheckDisplayResolver } from '../machine-checks/review-results.js';
 /**
  * Executes a single workflow step through the 3-phase model.
  *
@@ -155,7 +157,7 @@ import {
   type Phase1ExecutionLogReference,
 } from '../phase1-execution-log.js';
 import { runQualityGates } from '../quality-gates/qualityGateRunner.js';
-import type { CommandQualityGateEvidence, RunQualityGatesOptions } from '../quality-gates/types.js';
+import type { CommandQualityGateEvidence, QualityGateRunResult, RunQualityGatesOptions } from '../quality-gates/types.js';
 
 const log = createLogger('step-executor');
 
@@ -232,6 +234,8 @@ export interface StepExecutorDeps {
   readonly getPrContext?: () => PullRequestContext | undefined;
   /** Changed file set for this task. Recomputed per instruction build (the working tree moves). */
   readonly getReviewScope: () => TaskReviewScope;
+  readonly machineCheckAttempts?: import('../machine-checks/attempts.js').MachineCheckAttemptTracker;
+  readonly machineCheckEvidence?: import('../../models/machine-check-types.js').MachineCheckEvidence[];
   readonly getObservabilityRunId?: () => string | undefined;
   readonly observabilityEnabled?: () => boolean;
   readonly sanitizeObservabilityText?: (text: string) => string;
@@ -355,6 +359,7 @@ export class StepExecutor {
     readonly originalInstruction: string;
     readonly getReviewRequirementsInstruction: () => string;
     readonly initialResponse: AgentResponse;
+    readonly signal: AbortSignal | undefined;
     readonly executeRetry: (
       instruction: string,
       sessionId: string | undefined,
@@ -466,7 +471,7 @@ export class StepExecutor {
                 language: this.deps.getLanguage(),
                 workflowMeta,
                 executionPhase: 3,
-                abortSignal: this.resolveAbortSignal(),
+                abortSignal: input.signal,
                 childProcessEnv: judgeOptions.childProcessEnv,
                 failureDir: judgeOptions.failureDir,
                 ...(judgeOptions.openCodeExternalDirectories === undefined
@@ -528,7 +533,7 @@ export class StepExecutor {
           throw error;
         }
       },
-      isAbort: (error) => isAbortError(error) || this.resolveAbortSignal()?.aborted === true,
+      isAbort: (error) => isAbortError(error) || input.signal?.aborted === true,
     });
     return {
       response: result.response,
@@ -940,8 +945,14 @@ export class StepExecutor {
         `Configuration error: step "${step.name}" references unknown facet pool "${dynamicFacetStep.dynamicFacets.pool}"`,
       );
     }
+    const displayCheckId = this.resolveMachineCheckDisplayId();
     const result = await this.deps.dynamicFacetSelectorCoordinator.resolveDynamicFacets(
-      dynamicFacetStep,
+      {
+        ...dynamicFacetStep,
+        policyContents: dynamicFacetStep.policyContents?.map((policy) => (
+          renderMachineCheckPolicy(policy, displayCheckId)
+        )),
+      },
       state,
       task,
       pool,
@@ -949,7 +960,10 @@ export class StepExecutor {
     );
     return {
       ...step,
-      policyContents: result.effectivePolicyContents.map((content) => ({ content })),
+      policyContents: result.effectivePolicyContents.map((content, index) => ({
+        content,
+        ...(index === 0 && result.machineCheckIds.length > 0 ? { machineCheckIds: result.machineCheckIds } : {}),
+      })),
       knowledgeContents: result.effectiveKnowledgeContents.map((content) => ({ content })),
     } as AgentWorkflowStep;
   }
@@ -1208,6 +1222,7 @@ export class StepExecutor {
     maxSteps: number | 'infinite',
     stepIteration: number,
     runtime?: RuntimeStepResolution,
+    machineCheckEntry?: import('../machine-checks/attempts.js').MachineCheckEntry,
   ): Promise<PreparedNormalStepExecution> {
     const executableStep = await this.prepareDynamicFacetStep(
       step as AgentWorkflowStep,
@@ -1225,6 +1240,9 @@ export class StepExecutor {
         runtime,
         reviewerOperationOrigin(step.name),
       ),
+      undefined,
+      undefined,
+      machineCheckEntry,
     );
 
     const liveInterventionDelivery = await this.prepareLiveInterventionDelivery({
@@ -1545,6 +1563,11 @@ export class StepExecutor {
     }
   }
 
+  private resolveMachineCheckDisplayId(): (uses: string) => string {
+    const tracker = this.deps.machineCheckAttempts;
+    return tracker?.displayCheckId.bind(tracker) ?? machineCheckDisplayResolver(this.deps.machineCheckEvidence);
+  }
+
   prepareInstruction(
     step: WorkflowStep,
     stepIteration: number,
@@ -1554,6 +1577,7 @@ export class StepExecutor {
     fallbackContext?: FallbackContext,
     transaction?: InstructionBuildTransaction,
     parallelRetry?: { readonly gateFailure?: AgentResponse },
+    machineCheckEntry?: import('../machine-checks/attempts.js').MachineCheckEntry,
   ): PreparedStepInstruction {
     const suppressPreviousResponse = state.pendingFallback !== undefined
       && (state.lastOutput?.status === 'error' || state.lastOutput?.status === 'rate_limited');
@@ -1565,11 +1589,16 @@ export class StepExecutor {
     const parallelGateFailure = parallelRetry?.gateFailure;
     const usePreviousOutput = parallelGateFailure === undefined
       && (parallelRetry === undefined || previousOutput?.beforeReportGateFailed !== true);
+    const displayCheckId = this.resolveMachineCheckDisplayId();
+    const policyMachineCheckIds = step.policyContents?.flatMap((policy) => policy.machineCheckIds ?? []);
     const policySnapshot = this.writeFacetSnapshot(
       'policy',
       step.name,
       stepIteration,
-      step.policyContents,
+      // Dynamic selection combines the IDs on the first policy, regardless of where the headings appear.
+      step.policyContents?.map((policy) => (
+        renderMachineCheckPolicy({ ...policy, machineCheckIds: policyMachineCheckIds }, displayCheckId)
+      )),
       transaction,
     );
     const knowledgeSnapshot = this.writeFacetSnapshot(
@@ -1640,8 +1669,19 @@ export class StepExecutor {
       retryNote: this.deps.getRetryNote(),
       prContext: this.deps.getPrContext?.(),
       reviewScope,
+      machineCheckEvidence: this.deps.machineCheckAttempts?.promptEvidence(
+        machineCheckEntry, this.deps.machineCheckEvidence,
+      ) ?? this.deps.machineCheckEvidence,
+      machineCheckEntrySequence: machineCheckEntry?.entrySequence,
+      machineCheckDisplayId: displayCheckId,
       policyContents: policySnapshot
-        ? policySnapshot.content.map((content) => ({ content, sourcePath: policySnapshot.sourcePath }))
+        ? policySnapshot.content.map((content) => ({
+          content,
+          sourcePath: policySnapshot.sourcePath,
+          ...(policyMachineCheckIds === undefined || policyMachineCheckIds.length === 0
+            ? {}
+            : { machineCheckIds: policyMachineCheckIds }),
+        }))
         : step.policyContents,
       policySourcePath: policySnapshot?.sourcePath,
       knowledgeContents: knowledgeSnapshot
@@ -1714,6 +1754,8 @@ export class StepExecutor {
     onReportWritten?: (reportName: string) => void,
     phase1ExecutionLog?: Phase1ExecutionLogReference,
     beforeReportGateEvidence?: readonly CommandQualityGateEvidence[],
+    machineCheckEvidence?: readonly import('../../models/machine-check-types.js').MachineCheckEvidence[],
+    machineCheckEntry?: import('../machine-checks/attempts.js').MachineCheckEntry,
   ): Promise<AgentResponse> {
     let nextResponse = response;
 
@@ -1762,6 +1804,11 @@ export class StepExecutor {
             reportInputs,
             phase1ExecutionLog,
             beforeReportGateEvidence,
+            machineCheckEvidence: this.deps.machineCheckAttempts?.promptEvidence(
+              machineCheckEntry, machineCheckEvidence,
+            ) ?? machineCheckEvidence,
+            machineCheckEntrySequence: machineCheckEntry?.entrySequence,
+            machineCheckDisplayId: this.resolveMachineCheckDisplayId(),
           },
           (reportName) => {
             writtenReports.add(reportName);
@@ -1894,6 +1941,7 @@ export class StepExecutor {
     prebuiltInstruction?: PreparedStepInstruction,
     runtime?: RuntimeStepResolution,
     preparedExecution?: PreparedNormalStepExecution,
+    machineCheckEntry?: import('../machine-checks/attempts.js').MachineCheckEntry,
   ): Promise<StepRunResult> {
     await waitForStepDelay(step);
     const stepIteration = preparedExecution?.stepIteration ?? (prebuiltInstruction
@@ -1910,6 +1958,10 @@ export class StepExecutor {
         state,
         task,
         maxSteps,
+        undefined,
+        undefined,
+        undefined,
+        machineCheckEntry,
       )
       : {
         text: preparedExecution.phase1Instruction,
@@ -2377,6 +2429,7 @@ export class StepExecutor {
           instructionWithoutLiveIntervention, undefined,
         ),
         initialResponse: response,
+        signal: this.resolveAbortSignal(),
         executeRetry: async (retryInstruction, retrySessionId) => {
           phase1RecoveryInstruction = composeRecoveryInstruction(phase1RecoveryInstruction, retryInstruction);
           const retryRecoveryInstruction = this.appendLiveInterventionInstruction(phase1RecoveryInstruction, undefined);
@@ -2513,20 +2566,29 @@ export class StepExecutor {
     }
 
     let terminalOperation: StepRunResult['terminalOperation'];
-    const runBeforeReportGates = () => runQualityGates({
-      qualityGates: response.status === 'done' ? step.qualityGates : undefined,
-      runAt: 'before_report',
-      projectRoot: this.deps.getCwd(),
-      step,
-      childProcessEnv: baseAgentOptions.childProcessEnv,
-      signal: this.resolveAbortSignal(),
-      runWithoutInactivityTimeout: this.deps.runWithoutInactivityTimeout,
-      observabilityEnabled: this.deps.observabilityEnabled?.() === true,
-      runId: this.deps.getObservabilityRunId?.(),
-      workflowName: this.deps.getWorkflowName(),
-    });
+    const runBeforeReportGates = async (): Promise<QualityGateRunResult> => {
+      if (response.status !== 'done') return { ok: true };
+      return runQualityGates({
+        qualityGates: step.qualityGates,
+        runAt: 'before_report',
+        projectRoot: this.deps.getCwd(),
+        step,
+        childProcessEnv: baseAgentOptions.childProcessEnv,
+        signal: this.resolveAbortSignal(),
+        runWithoutInactivityTimeout: this.deps.runWithoutInactivityTimeout,
+        observabilityEnabled: this.deps.observabilityEnabled?.() === true,
+        runId: this.deps.getObservabilityRunId?.(),
+        workflowName: this.deps.getWorkflowName(),
+        getReviewScope: this.deps.getReviewScope,
+        machineCheckAttempts: this.deps.machineCheckAttempts,
+        machineCheckEntry,
+        machineCheckRunRoot: this.deps.getRunPaths().runRootAbs,
+        machineCheckEvidenceHistory: this.deps.machineCheckEvidence,
+      });
+    };
     let beforeReportGates = await runBeforeReportGates();
-    while (beforeReportGates.ok && beforeReportGates.evidence !== undefined) {
+    while (beforeReportGates.ok
+      && (beforeReportGates.evidence !== undefined || beforeReportGates.machineCheckEvidence !== undefined)) {
       const followUp = await drainLiveIntervention(response);
       if (followUp.kind !== 'live_intervention') break;
       response = followUp.response;
@@ -2545,6 +2607,11 @@ export class StepExecutor {
         ...beforeReportGates.response,
         ...(response.providerUsage === undefined ? {} : { providerUsage: response.providerUsage }),
       };
+      if (failureResponse.status === 'error') {
+        state.stepOutputs.set(step.name, failureResponse);
+        state.lastOutput = failureResponse;
+        return { response: failureResponse, instruction: phase1Instruction, providerInfo };
+      }
       return {
         response: failureResponse,
         instruction: phase1Instruction,
@@ -2555,7 +2622,7 @@ export class StepExecutor {
     const writtenReportNames: string[] = [];
     try {
       response = await this.applyPostExecutionPhases(
-        step,
+        executableStep,
         state,
         stepIteration,
         response,
@@ -2573,6 +2640,8 @@ export class StepExecutor {
           ? undefined
           : await this.savePhase1ExecutionLog(phase1ExecutionLog, step.name, stepIteration),
         beforeReportGates.evidence,
+        this.deps.machineCheckEvidence,
+        machineCheckEntry,
       );
     } catch (error) {
       if (error instanceof RuleDetectionExhaustedError) {

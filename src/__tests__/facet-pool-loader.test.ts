@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -7,6 +7,21 @@ import { getGlobalFacetPoolsDir, getProjectFacetPoolsDir, getBuiltinLanguageFace
 import { loadWorkflowFromFile } from '../infra/config/loaders/workflowFileLoader.js';
 import { inspectWorkflowFile } from '../infra/config/loaders/workflowDoctor.js';
 import { getWorkflowDescription } from '../infra/config/loaders/workflowPreview.js';
+import type { AgentWorkflowStep, MachineCheckEvidence, WorkflowState } from '../core/models/types.js';
+import { isNormalAgentWorkflowStep } from '../core/models/workflow-types.js';
+import { DynamicFacetSelectorCoordinator } from '../core/workflow/dynamic-facets/dynamicFacetSelectorCoordinator.js';
+import { DynamicFacetSelectionStore } from '../core/workflow/dynamic-facets/dynamicFacetSelectionStore.js';
+import type { WorkflowEngineOptions } from '../core/workflow/types.js';
+import { InstructionBuilder } from '../core/workflow/instruction/InstructionBuilder.js';
+import { ReportInstructionBuilder } from '../core/workflow/instruction/ReportInstructionBuilder.js';
+import { executeStructuredAgent } from '../agents/structured-caller/transport.js';
+import { parseMachineCheckReviewResults } from './helpers/machine-check-review-results.js';
+import { makeInstructionContext } from './test-helpers.js';
+
+vi.mock('../agents/structured-caller/transport.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../agents/structured-caller/transport.js')>();
+  return { ...actual, executeStructuredAgent: vi.fn() };
+});
 
 const COMPLETE_CALLER_RULES = `
     rules:
@@ -503,7 +518,11 @@ steps:
       if (!parent || !('parallel' in parent) || parent.parallel === undefined || !Array.isArray(parent.parallel)) {
         throw new Error('Expected a static parallel workflow step');
       }
-      expect(parent.parallel[0]?.dynamicFacets).toEqual({ pool: 'fix', maxSelected: 1 });
+      const child = parent.parallel[0];
+      if (child === undefined || !isNormalAgentWorkflowStep(child)) {
+        throw new Error('Expected a normal static parallel child');
+      }
+      expect(child.dynamicFacets).toEqual({ pool: 'fix', maxSelected: 1 });
     });
 
     it('should retain dynamic facets on dynamic parallel fixed and pool children during normalization (DFP-002)', () => {
@@ -905,6 +924,195 @@ steps:
 `;
       const workflowPath = writeWorkflow(projectDir, 'max-selected-exceeds', workflow, 'fix');
       expect(() => loadWorkflowFromFile(workflowPath, projectDir)).toThrow(/exceeds candidate count/);
+    });
+  });
+
+  describe('machine check directives in facet pools', () => {
+    const checkId = 'ai-antipattern/redundant-optional-call';
+
+    function writeDirectivePoolWorkflow(kind: 'inline' | 'external', uses = checkId): string {
+      const policy = `Rule body\n{{machine_check:${uses}}}\n`;
+      if (kind === 'inline') {
+        writeFacet(projectDir, 'facets/policies/review.md', policy);
+      } else {
+        writeFacet(projectDir, '.takt/facet-pools/facets/policies/review.md', policy);
+        writeProjectPool(projectDir, 'review-pool', `policies:
+  review: ./facets/policies/review.md
+candidates:
+  - id: review
+    description: Review with machine checks
+    policy: review
+`);
+      }
+      const pool = kind === 'inline'
+        ? `review:
+    policies:
+      review: ../../facets/policies/review.md
+    candidates:
+      - id: review
+        description: Review with machine checks
+        policy: review`
+        : 'review:\n    uses: review-pool';
+      return writeWorkflow(projectDir, `machine-check-${kind}-pool`, `facet_pools:
+  ${pool}
+steps:
+  - name: edit
+    instruction: Review the source
+    dynamic_facets:
+      pool: review
+      max_selected: 1
+    edit: true${COMPLETE_CALLER_RULES}
+`, 'edit');
+    }
+
+    function selectionState(): WorkflowState {
+      return {
+        workflowName: 'machine-check-pool',
+        currentStep: 'edit',
+        iteration: 1,
+        stepOutputs: new Map(),
+        structuredOutputs: new Map(),
+        systemContexts: new Map(),
+        effectResults: new Map(),
+        userInputs: [],
+        personaSessions: new Map(),
+        stepIterations: new Map([['edit', 1]]),
+        restoredStepIterationNames: new Set(),
+        dynamicParallelSelections: new Map(),
+        dynamicFacetSelections: new Map(),
+        status: 'running',
+      };
+    }
+
+    async function selectDirectiveStep(workflowPath: string): Promise<AgentWorkflowStep> {
+      const workflow = loadWorkflowFromFile(workflowPath, projectDir);
+      const step = workflow.steps[0];
+      const pool = workflow.facetPools?.review;
+      if (step === undefined || pool === undefined || !('dynamicFacets' in step)) {
+        throw new Error('Expected a dynamic facet step and compiled pool');
+      }
+      vi.mocked(executeStructuredAgent).mockResolvedValueOnce({
+        persona: 'selector',
+        status: 'done',
+        content: '',
+        timestamp: new Date(),
+        structuredOutput: { selected_ids: ['review'], rationale: 'Review is relevant' },
+      });
+      const coordinator = new DynamicFacetSelectorCoordinator({
+        engineOptions: {
+          projectCwd: projectDir,
+          selectorProvider: {
+            provider: 'mock',
+            providerSource: 'step',
+            model: 'mock',
+            modelSource: 'step',
+            providerOptions: {},
+          },
+        } as unknown as WorkflowEngineOptions,
+        failureDir: join(projectDir, '.takt', 'runs', 'run', 'failures'),
+        selectionStore: new DynamicFacetSelectionStore(new Map()),
+        getWorkflowReference: () => 'machine-check-pool',
+        workflowCallPath: [],
+        commitSelection: vi.fn().mockResolvedValue(undefined),
+        getReportDirectory: () => '.takt/reports',
+        getReportsRootDirectory: () => '.takt/reports',
+        getReportNames: () => [],
+        getCwd: () => projectDir,
+        inputReader: {
+          readInputs: vi.fn().mockResolvedValue({
+            reportDirectory: '.takt/reports',
+            reportNames: [],
+            changedPaths: ['src/input.ts'],
+          }),
+        } as unknown as ConstructorParameters<typeof DynamicFacetSelectorCoordinator>[0]['inputReader'],
+      });
+      const result = await coordinator.resolveDynamicFacets(step, selectionState(), 'Review', pool);
+      expect(result.machineCheckIds).toEqual([checkId]);
+      return {
+        ...step,
+        outputContracts: [{ name: 'report.md', format: 'Review findings' }],
+        policyContents: result.effectivePolicyContents.map((content, index) => ({
+          content,
+          ...(index === 0 ? { machineCheckIds: result.machineCheckIds } : {}),
+        })),
+        knowledgeContents: result.effectiveKnowledgeContents.map((content) => ({ content })),
+      } as AgentWorkflowStep;
+    }
+
+    type ReviewView = {
+      current_results: Array<{ check_id: string; status: string; attempts: MachineCheckEvidence[] }>;
+      upstream_results?: Array<{
+        check_id: string;
+        status: string;
+        attempts: MachineCheckEvidence[];
+        latest_result: MachineCheckEvidence;
+      }>;
+      previous_results: MachineCheckEvidence[];
+    };
+
+    function reviewView(instruction: string): ReviewView {
+      return parseMachineCheckReviewResults(instruction) as ReviewView;
+    }
+
+    it.each(['inline', 'external'] as const)('keeps the selected %s pool directive identity through Phase 1, Phase 2, and re-entry', async (kind) => {
+      const step = await selectDirectiveStep(writeDirectivePoolWorkflow(kind));
+      const previous: MachineCheckEvidence = {
+        uses: checkId,
+        stepName: 'edit',
+        entrySequence: 1,
+        enforcement: 'required',
+        onExhausted: 'abort',
+        status: 'PASS',
+        attempt: 1,
+        artifactSequence: 1,
+        maxAttempts: 3,
+        exhausted: false,
+        continuedAfterExhaustion: false,
+        startedAt: '2026-01-01T00:00:00.000Z',
+        completedAt: '2026-01-01T00:00:01.000Z',
+        findings: [],
+      };
+      const initialContext = makeInstructionContext({ stepIteration: 1, machineCheckEntrySequence: 1 });
+      const reentryContext = makeInstructionContext({
+        stepIteration: 2,
+        machineCheckEntrySequence: 2,
+        machineCheckEvidence: [previous],
+      });
+
+      for (const context of [initialContext, reentryContext]) {
+        const work = reviewView(new InstructionBuilder(step, context).build());
+        const report = reviewView(new ReportInstructionBuilder(step, {
+          ...context,
+          reportDir: '.takt/reports',
+        }).build());
+        for (const view of [work, report]) {
+          expect(view.current_results).toEqual([
+            expect.objectContaining({ check_id: checkId, status: 'NOT_RUN', attempts: [] }),
+          ]);
+          if (context === initialContext) {
+            expect(view.upstream_results).toBeUndefined();
+          } else {
+            expect(view.upstream_results).toEqual([{
+              check_id: checkId, status: 'PASS', attempts: [previous], latest_result: previous,
+            }]);
+          }
+          expect(view.previous_results).toEqual([]);
+        }
+      }
+    });
+
+    it.each(['inline', 'external'] as const)('accepts a valid %s pool directive through inspectWorkflowFile', (kind) => {
+      const report = inspectWorkflowFile(writeDirectivePoolWorkflow(kind), projectDir);
+
+      expect(report.diagnostics).toEqual([]);
+    });
+
+    it('reports an unknown pool directive through inspectWorkflowFile', () => {
+      const report = inspectWorkflowFile(writeDirectivePoolWorkflow('inline', 'missing/check'), projectDir);
+
+      expect(report.diagnostics).toEqual([
+        expect.objectContaining({ level: 'error', message: expect.stringContaining('Unknown machine check') }),
+      ]);
     });
   });
 });

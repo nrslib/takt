@@ -1739,6 +1739,17 @@ unexpected_overrides:
 
       expect(reloaded.workflowCommandGates).toEqual({ customScripts: true });
     });
+
+    it('should round-trip workflow_machine_checks policy block', () => {
+      const config: ProjectLocalConfig = {
+        workflowMachineChecks: { customScripts: true },
+      };
+
+      saveProjectConfig(testDir, config);
+      const reloaded = loadProjectConfig(testDir);
+
+      expect(reloaded.workflowMachineChecks).toEqual({ customScripts: true });
+    });
   });
 
   describe('workflow_arpeggio policy round-trip', () => {

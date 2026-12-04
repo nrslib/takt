@@ -162,6 +162,7 @@ interface ExecuteWorkflowCallRequest {
   providerLadders: WorkflowEngineOptions['providerLadders'];
   /** Undefined preserves direct workflow_call inheritance; null explicitly disables it for an isolated child. */
   liveIntervention?: LiveInterventionChannel | null;
+  abortSignal?: AbortSignal;
 }
 
 interface ExecuteWorkflowCallOptions {
@@ -675,7 +676,7 @@ export class WorkflowCallExecutor {
             reportDir: this.deps.runPaths.reportsAbs,
             resumeStackPrefix: reportInputScope,
           }),
-      abortSignal: this.deps.getAbortSignal?.() ?? options.abortSignal,
+      abortSignal: request.abortSignal ?? this.deps.getAbortSignal?.() ?? options.abortSignal,
       maxStepsOverride: this.deps.sharedRuntime.maxSteps ?? this.deps.getMaxSteps(),
       initialSessions: Object.fromEntries(this.deps.state.personaSessions),
       initialUserInputs: [...this.deps.state.userInputs],

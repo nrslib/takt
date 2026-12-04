@@ -51,6 +51,8 @@ steps:
       - coding
       - coding-leader
     uses: development-core-implement
+    machine_checks:
+      - uses: ai-antipattern/redundant-optional-call
     instruction:
       - development-team-with-reports
       - development-implementation-completion
@@ -96,6 +98,8 @@ steps:
       - coding
       - coding-leader
     uses: development-core-implement
+    machine_checks:
+      - uses: ai-antipattern/redundant-optional-call
     instruction:
       - team-leader-implement
       - $param: reimplementation_instruction

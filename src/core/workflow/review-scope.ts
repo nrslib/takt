@@ -93,10 +93,46 @@ export type TaskReviewScope =
   | { readonly kind: 'not_a_git_repository' }
   | {
     readonly kind: 'collected';
+    readonly repositoryRoot: string;
     /** 重複排除・ソート済みのリポジトリ相対パス。 */
     readonly paths: readonly string[];
     readonly source: ReviewScopeSource;
+    /** Alternate index resolved relative to the original caller, if set. */
+    readonly gitIndexFile?: string;
   };
+
+/** A missing source can be skipped only when Git reports a deletion in this scope. */
+export function readTaskReviewScopeDeletedPaths(scope: Extract<TaskReviewScope, { kind: 'collected' }>): Set<string> {
+  const { repositoryRoot, source } = scope;
+  const env = buildReviewGitEnvironment(repositoryRoot);
+  if (scope.gitIndexFile !== undefined) env.GIT_INDEX_FILE = scope.gitIndexFile;
+  const readDeleted = (...range: string[]): string[] => parseNulPaths(
+    runGit(repositoryRoot, [
+      'diff', '--no-ext-diff', '--no-textconv', '--ignore-submodules=dirty', '--no-renames',
+      '--diff-filter=D', '--name-only', '-z', ...range, '--',
+    ], env),
+    'git diff --diff-filter=D',
+  );
+  const deleted = new Set([...readDeleted(), ...readDeleted('--cached')]);
+  if (source.kind === 'working_tree' && source.baseRange.kind === 'branch_base') {
+    for (const path of readDeleted('--cached', source.baseRange.baseCommit)) deleted.add(path);
+  }
+  if (source.kind === 'pull_request' && source.diffRange !== undefined) {
+    const { baseDiffRef, headDiffRef } = source.diffRange;
+    const rangeDeletions = readDeleted(`${baseDiffRef}...${headDiffRef}`);
+    if (rangeDeletions.length > 0) {
+      // A PR deletion can still be tracked in a different local checkout.
+      const indexed = new Set(parseNulPaths(
+        runGit(repositoryRoot, ['ls-files', '--cached', '-z'], env),
+        'git ls-files --cached',
+      ));
+      for (const path of rangeDeletions) {
+        if (!indexed.has(path)) deleted.add(path);
+      }
+    }
+  }
+  return deleted;
+}
 
 export interface TaskReviewScopeInput {
   readonly cwd: string;
@@ -414,6 +450,7 @@ function collectPullRequestScope(
 
   return {
     kind: 'collected',
+    repositoryRoot: cwd,
     paths: sortedUnique([...pullRequestPaths, ...workingTreePaths]),
     source: {
       kind: 'pull_request',
@@ -432,17 +469,20 @@ export function collectTaskReviewScope(input: TaskReviewScopeInput): TaskReviewS
   }
   const env = buildReviewGitEnvironment(input.cwd);
   const repositoryRoot = runGit(input.cwd, ['rev-parse', '--show-toplevel'], env).toString('utf8').replace(/\n$/, '');
+  const index = env.GIT_INDEX_FILE === undefined ? {} : { gitIndexFile: env.GIT_INDEX_FILE };
   const excludeOutputs = (paths: readonly string[]): string[] => input.reportDir === undefined
     ? [...paths] : excludeProgressNotesPaths(paths, repositoryRoot, input.reportDir);
   const untracked = excludeOutputs(input.untracked ?? readUntrackedPaths(repositoryRoot, env));
   if (input.prContext !== undefined) {
     const workingTreePaths = excludeOutputs(collectUncommittedPaths(repositoryRoot, untracked, env));
     const scope = collectPullRequestScope(repositoryRoot, input.prContext, input.baseRange, workingTreePaths, env);
-    return scope.kind === 'collected' ? { ...scope, paths: excludeOutputs(scope.paths) } : scope;
+    return scope.kind === 'collected' ? { ...scope, ...index, paths: excludeOutputs(scope.paths) } : scope;
   }
   const workingTreePaths = excludeOutputs(collectWorkingTreePaths(repositoryRoot, input.baseRange, untracked, env));
   return {
     kind: 'collected',
+    repositoryRoot,
+    ...index,
     paths: workingTreePaths,
     source: { kind: 'working_tree', baseRange: input.baseRange },
   };

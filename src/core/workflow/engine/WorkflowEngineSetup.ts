@@ -48,6 +48,7 @@ import { getWorkflowReference, workflowEntriesMatch } from '../workflow-referenc
 import type { WorkflowCallChildEngine } from '../types.js';
 import type { StructuredOutputNormalizerRegistry } from './structured-output-normalizer.js';
 import { runQualityGates } from '../quality-gates/qualityGateRunner.js';
+import { MachineCheckAttemptTracker } from '../machine-checks/attempts.js';
 import { createTaskReviewScopeResolver } from '../review-scope.js';
 import { matchesResumeStackPrefix, requireWorkflowResumeStackSnapshot } from '../run/resume-point.js';
 import {
@@ -159,6 +160,8 @@ export function createSharedRuntime(
   return {
     startedAtMs: resumePoint ? now - resumePoint.elapsed_ms : now,
     maxSteps,
+    machineCheckAttempts: new MachineCheckAttemptTracker(),
+    machineCheckEvidence: [],
     dynamicParallelSelectionStore: new DynamicParallelSelectionStore(new Map()),
     dynamicFacetSelectionStore: new DynamicFacetSelectionStore(new Map()),
     workflowCallInvocationEvidence: restoreWorkflowCallInvocationEvidence(resumePoint),
@@ -411,6 +414,8 @@ export function createWorkflowEngineServices(params: WorkflowEngineSetupParams):
     getRetryNote: () => params.options.retryNote,
     getPrContext: () => params.options.prContext,
     getReviewScope,
+    machineCheckAttempts: params.sharedRuntime.machineCheckAttempts,
+    machineCheckEvidence: params.sharedRuntime.machineCheckEvidence ??= [],
     getObservabilityRunId: () => params.options.observabilityRunId,
     observabilityEnabled: () => params.options.observability?.enabled === true,
     sanitizeObservabilityText: params.options.sanitizeObservabilityText,
@@ -506,6 +511,10 @@ export function createWorkflowEngineServices(params: WorkflowEngineSetupParams):
     getAbortSignal: stepAbortSignalContext.getAbortSignal,
     runWithoutInactivityTimeout: stepAbortSignalContext.runWithoutInactivityTimeout,
     getCwd: params.getCwd,
+    getReviewScope,
+    machineCheckAttempts: params.sharedRuntime.machineCheckAttempts,
+    machineCheckEvidence: params.sharedRuntime.machineCheckEvidence ??= [],
+    getRunPaths: params.getRunPaths,
     dynamicParallelSelector,
     getWorkflowName: () => params.config.name,
     getTask: () => params.task,
@@ -578,6 +587,9 @@ export function createWorkflowEngineServices(params: WorkflowEngineSetupParams):
     companionFixPolicy,
     getAbortSignal: stepAbortSignalContext.getAbortSignal,
     getCwd: params.getCwd,
+    getReviewScope,
+    machineCheckAttempts: params.sharedRuntime.machineCheckAttempts,
+    machineCheckEvidence: params.sharedRuntime.machineCheckEvidence ??= [],
     getTask: () => params.task,
     getState: () => params.state,
     getWorkflowName: () => params.config.name,

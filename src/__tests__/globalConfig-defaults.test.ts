@@ -1423,6 +1423,21 @@ describe('loadGlobalConfig', () => {
       const reloaded = loadGlobalConfig();
       expect(reloaded.workflowCommandGates).toEqual({ customScripts: true });
     });
+
+    it('should save and reload workflow_machine_checks', () => {
+      const taktDir = join(testHomeDir, '.takt');
+      mkdirSync(taktDir, { recursive: true });
+      writeFileSync(getGlobalConfigPath(), 'language: en\n', 'utf-8');
+
+      const config = loadGlobalConfig();
+      const updated = { ...config, workflowMachineChecks: { customScripts: true } };
+      expect(loadGlobalConfig().workflowMachineChecks).toBeUndefined();
+      saveGlobalConfig(updated);
+      invalidateGlobalConfigCache();
+
+      const reloaded = loadGlobalConfig();
+      expect(reloaded.workflowMachineChecks).toEqual({ customScripts: true });
+    });
   });
 
   describe('workflow_arpeggio global config', () => {

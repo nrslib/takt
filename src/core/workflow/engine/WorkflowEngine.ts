@@ -65,6 +65,11 @@ import {
   type WorkflowEngineServices,
 } from './WorkflowEngineSetup.js';
 import {
+  readMachineCheckAttemptAllocations,
+  restoreMachineCheckEvidenceHistory,
+} from '../machine-checks/evidence.js';
+import { MachineCheckAttemptTracker, type MachineCheckEntry } from '../machine-checks/attempts.js';
+import {
   createStructuredOutputNormalizerRegistry,
   type StructuredOutputNormalizerRegistry,
 } from './structured-output-normalizer.js';
@@ -143,6 +148,7 @@ export class WorkflowEngine extends EventEmitter {
   private activeResumePoint: WorkflowResumePoint | undefined;
   private readonly resumeContinuation: WorkflowResumeContinuation;
   private reservedNextWorkflowCall: { step: string; occurrence: number } | undefined;
+  private machineCheckRetryEntry: MachineCheckEntry | undefined;
 
   private readonly optionsBuilder: WorkflowEngineServices['optionsBuilder'];
   private readonly stepExecutor: WorkflowEngineServices['stepExecutor'];
@@ -274,6 +280,17 @@ export class WorkflowEngine extends EventEmitter {
     this.sharedRuntime = this.options.sharedRuntime ?? createSharedRuntime(
       this.options.resumePoint,
       initialMaxSteps,
+    );
+    this.sharedRuntime.machineCheckAttempts ??= new MachineCheckAttemptTracker();
+    const machineCheckEvidence = this.sharedRuntime.machineCheckEvidence ??= [];
+    restoreMachineCheckEvidenceHistory({
+      runRoot: runPaths.runRootAbs,
+      projectRoot: cwd,
+      isChildWorkflow: (this.options.resumeStackPrefix?.length ?? 0) > 0,
+    }, machineCheckEvidence);
+    this.sharedRuntime.machineCheckAttempts.restoreArtifactSequences(
+      machineCheckEvidence,
+      readMachineCheckAttemptAllocations(runPaths.runRootAbs),
     );
     if (restartPoint !== undefined) {
       const sourceRunSlug = this.options.resumeSource?.sourceRunSlug;
@@ -507,6 +524,9 @@ export class WorkflowEngine extends EventEmitter {
           getTask: () => this.task,
           getCurrentWorkflowStack: () => this.activeResumePoint?.stack,
           getCwd: () => this.cwd,
+          machineCheckAttempts: this.sharedRuntime.machineCheckAttempts,
+          getMachineCheckRetryEntry: () => this.machineCheckRetryEntry,
+          setMachineCheckRetryEntry: (entry) => { this.machineCheckRetryEntry = entry; },
           getMaxSteps: () => this.maxSteps,
           getReportDir: () => this.runPaths.reportsAbs,
           abortRequested: () => this.abortRequested,
@@ -1095,6 +1115,9 @@ export class WorkflowEngine extends EventEmitter {
           getTask: () => this.task,
           getCurrentWorkflowStack: () => this.activeResumePoint?.stack,
           getCwd: () => this.cwd,
+          machineCheckAttempts: this.sharedRuntime.machineCheckAttempts,
+          getMachineCheckRetryEntry: () => this.machineCheckRetryEntry,
+          setMachineCheckRetryEntry: (entry) => { this.machineCheckRetryEntry = entry; },
           getMaxSteps: () => this.maxSteps,
           getReportDir: () => this.runPaths.reportsAbs,
           abortRequested: () => this.abortRequested,

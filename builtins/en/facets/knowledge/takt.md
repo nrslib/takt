@@ -8,7 +8,7 @@ TAKT does not defend in code against AI agents following instructions that the c
 
 ## Synchronizing Project Configuration into Worktrees
 
-Some TAKT worktree creation paths synchronize project-local settings and runtime assets from `.takt/`; reuse also synchronizes them under certain conditions. The synchronized resources are `config.yaml`, `workflows`, `facets`, `steps`, and `quality-gates`, excluding generated `quality-gates/logs`. If synchronized content differs from the checked-out branch, it can appear as a worktree diff before the task makes any edits.
+Some TAKT worktree creation paths synchronize project-local settings and runtime assets from `.takt/`; reuse also synchronizes them under certain conditions. The synchronized resources are `config.yaml`, `workflows`, `facets`, `steps`, `quality-gates`, and `checks`, excluding generated `quality-gates/logs`. If synchronized content differs from the checked-out branch, it can appear as a worktree diff before the task makes any edits.
 
 ## Core Structure
 
@@ -36,6 +36,10 @@ Normal steps execute in up to 3 phases. Sessions persist across phases.
 | Phase 1 | Main work | Step's allowed_tools | Always |
 | Phase 2 | Report output | Read-only tools | When output_contracts defined |
 | Phase 3 | Status judgment | None (judgment only) | When tag-based rules exist |
+
+Legacy `run_at: before_report` command gates and external `machine_checks` run after Phase 1 and before Phases 2/3. A required machine check FAIL retries the same step up to the binding's `max_attempts`. The default `on_exhausted: abort` stops on exhaustion, and required ERROR stops immediately, both without AI judgment. With `on_exhausted: continue`, the unresolved FAIL remains available as evidence after exhaustion. Advisory checks continue without retry and pass distinct evidence for every status.
+
+In Phase 2 and reviewer prompts, `current_results` retains all attempts for the current step entry. For each check referenced by a directive, `upstream_results` retains all attempts from the latest visible earlier entry in the same run. `previous_results` contains at most the 20 most recent remaining earlier attempts for the checks in scope. Attempt artifacts and the summary of all attempts are stored under `.takt/runs/<run>/machine-checks/`. A missing reviewer result is `NOT_RUN`.
 
 ## Rule Evaluation
 
