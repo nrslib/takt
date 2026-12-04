@@ -6,6 +6,7 @@ import { basename, dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanupOrphanedClone, saveCloneMeta } from '../infra/task/clone.js';
 import { getCloneMetaPath, saveGeneratedCloneMeta } from '../infra/task/clone-meta.js';
+import { assertCentralWorktreeOwnership } from '../infra/task/centralWorktreeOwnership.js';
 
 vi.mock('node:fs', async (importOriginal) => {
   const original = await importOriginal<typeof import('node:fs')>();
@@ -78,6 +79,51 @@ describe('generated clone metadata publication', () => {
 });
 
 describe('central clone metadata cleanup', () => {
+  describe.each(['directory link', 'drive-letter case'])('project identity via %s', (alias) => {
+    it.skipIf(alias === 'drive-letter case' && process.platform !== 'win32')('refuses ownership of the project as a central worktree', async () => {
+      const root = await createTemporaryDirectory('takt-central-project-identity-');
+      const project = join(root, 'project');
+      const config = join(root, 'config');
+      const stateId = 'project-state';
+      const branch = 'takt/task';
+      const metadataDirectory = join(config, 'state', 'projects', stateId, 'worktree-metadata');
+      await mkdir(project);
+
+      let projectDirectory = project;
+      let worktreePath = project;
+      if (alias === 'directory link') {
+        projectDirectory = join(root, 'project-alias');
+        await symlink(project, projectDirectory, 'junction');
+      } else {
+        expect(project).toMatch(/^[A-Za-z]:/u);
+        const drive = project.charAt(0);
+        const alternate = drive === drive.toUpperCase() ? drive.toLowerCase() : drive.toUpperCase();
+        worktreePath = `${alternate}${project.slice(1)}`;
+      }
+      saveCloneMeta(projectDirectory, branch, worktreePath, metadataDirectory);
+
+      expect(() => assertCentralWorktreeOwnership(projectDirectory, config, stateId, {
+        branch, worktree: projectDirectory, worktreePath,
+      })).toThrow('Refusing to use the project directory as a task worktree');
+    });
+  });
+
+  it('accepts a separate central worktree inside the configured project root', async () => {
+    const root = await createTemporaryDirectory('takt-central-distinct-worktree-');
+    const project = join(root, 'project');
+    const worktreePath = join(project, 'task');
+    const config = join(root, 'config');
+    const stateId = 'project-state';
+    const branch = 'takt/task';
+    const metadataDirectory = join(config, 'state', 'projects', stateId, 'worktree-metadata');
+    await mkdir(worktreePath, { recursive: true });
+    saveCloneMeta(project, branch, worktreePath, metadataDirectory);
+
+    expect(assertCentralWorktreeOwnership(project, config, stateId, {
+      branch, worktree: project, worktreePath,
+    })).toEqual({ branch, worktreePath, metadataDirectory });
+  });
+
   it('removes the clone and metadata from their central state roots', async () => {
     const root = await createTemporaryDirectory('takt-clone-central-');
     const projectDirectory = join(root, 'project');

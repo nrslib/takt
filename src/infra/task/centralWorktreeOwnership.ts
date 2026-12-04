@@ -1,8 +1,8 @@
-import { existsSync, lstatSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { CentralTaskRecord } from './centralStateRepository.js';
 import { loadCloneMeta } from './clone-meta.js';
-import { isRealPathInside } from '../../shared/utils/pathBoundary.js';
+import { isRealPathInside, isSameCanonicalPath, realpathNative } from '../../shared/utils/pathBoundary.js';
 
 /** The central ledger and worker use the same ownership boundary. */
 export interface CentralWorktreeOwnership {
@@ -38,8 +38,9 @@ export function assertCentralWorktreeOwnership(
     throw new CentralWorktreeOwnershipError('This task has no owned central worktree');
   }
   const branch = requireBranch(task);
+  const projectPath = resolve(projectDirectory);
   const worktreePath = resolve(task.worktreePath);
-  if (worktreePath === resolve(projectDirectory)) {
+  if (isSameCanonicalPath(worktreePath, projectPath)) {
     throw new CentralWorktreeOwnershipError('Refusing to use the project directory as a task worktree');
   }
   const metadataDirectory = join(
@@ -62,7 +63,10 @@ export function assertCentralWorktreeOwnership(
     if (stats.isSymbolicLink() || !stats.isDirectory()) {
       throw new CentralWorktreeOwnershipError('Central worktree is not a regular directory');
     }
-    worktreeRealPath = realpathSync(worktreePath);
+    worktreeRealPath = realpathNative(worktreePath);
+    if (isSameCanonicalPath(worktreeRealPath, realpathNative(projectPath))) {
+      throw new CentralWorktreeOwnershipError('Refusing to use the project directory as a task worktree');
+    }
   } catch (error) {
     if (error instanceof CentralWorktreeOwnershipError) throw error;
     throw new CentralWorktreeOwnershipError('Central worktree cannot be inspected');
