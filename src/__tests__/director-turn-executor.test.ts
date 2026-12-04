@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { createDirectorTurnExecutor } from '../features/director/turnExecutor.js';
 import { DIRECTOR_TOOL_ALLOWLIST, DIRECTOR_MCP_SERVER_NAME } from '../features/director/mcp.js';
-import type { ProviderAgent } from '../infra/providers/types.js';
+import type { ProviderAgent, ProviderType } from '../infra/providers/types.js';
 import type { ManagerTurnInput } from '../features/manager/turnExecutor.js';
 import { makeProvider } from './test-helpers.js';
 import * as adapters from '../infra/providers/mcp/index.js';
@@ -11,14 +11,14 @@ import { validateStructuredOutputAgainstSchema } from '../core/workflow/engine/s
 
 afterEach(() => vi.restoreAllMocks());
 const success = { persona: 'director', status: 'done' as const, content: 'reply', timestamp: new Date(), sessionId: 'next-session' };
-function fixture() {
+function fixture(providerType: ProviderType = 'mock', supportsNativeImageInput = false) {
   const call = vi.fn<ProviderAgent['call']>().mockResolvedValue(success);
   const dispose = vi.fn(async () => {});
   const prepare = vi.fn(async () => ({ dispose }));
   vi.spyOn(adapters, 'createMcpAdapter').mockReturnValue({ validate: vi.fn(), prepare, classifyFailure: () => ({ category: 'provider_error' }) });
   const setup = vi.fn(() => ({ call }));
   const executor = createDirectorTurnExecutor({ cwd: '/config', systemPrompt: 'director prompt',
-    ctx: { provider: makeProvider({ setup }), providerType: 'mock', model: 'model', lang: 'ja' } },
+    ctx: { provider: makeProvider({ setup, supportsNativeImageInput }), providerType, model: 'model', lang: 'ja' } },
   { type: 'http', url: 'http://127.0.0.1:12345/', headers: { authorization: 'test-only' } });
   const invalidateSession = vi.fn(async () => {});
   const input: ManagerTurnInput = { prompt: 'message', sessionId: 'prior-session',
@@ -26,6 +26,59 @@ function fixture() {
     recovery: { context: '', invalidateSession } };
   return { call, dispose, prepare, setup, executor, input, invalidateSession };
 }
+
+const image = { placeholder: '[Image #1]', path: '/private/director/attachments/image-1.png' };
+
+it.each(['claude', 'claude-sdk', 'mock'] as const)('passes native images unchanged to %s without expanding the prompt', async (provider) => {
+  const f = fixture(provider, true);
+  await f.executor.execute({ ...f.input, prompt: 'Inspect [Image #1]', imageAttachments: [image] });
+
+  expect(f.call).toHaveBeenCalledOnce();
+  expect(f.call.mock.calls[0]![0]).toBe('Inspect [Image #1]');
+  expect(f.call.mock.calls[0]![1]).toMatchObject({ imageAttachments: [image], permissionMode: 'readonly',
+    strictToolAllowlist: DIRECTOR_TOOL_ALLOWLIST });
+});
+
+it.each(['opencode', 'mock'] as const)('expands image references into paths for non-native %s', async (provider) => {
+  const f = fixture(provider, false);
+  await f.executor.execute({ ...f.input, prompt: 'Inspect [Image #1]', imageAttachments: [image] });
+
+  const [prompt, options] = f.call.mock.calls[0]!;
+  expect(prompt).toContain(image.path);
+  expect(options.imageAttachments).toBeUndefined();
+  expect(options.permissionMode).toBe('readonly');
+  expect(options.strictToolAllowlist).toEqual(DIRECTOR_TOOL_ALLOWLIST);
+  expect(options.allowReadonlyFileRead).toBeUndefined();
+});
+
+it.each([false, true])('keeps a text-only prompt and omits image options (native: %s)', async (native) => {
+  const f = fixture('mock', native);
+  await f.executor.execute(f.input);
+  expect(f.call.mock.calls[0]![0]).toBe(f.input.prompt);
+  expect(f.call.mock.calls[0]![1].imageAttachments).toBeUndefined();
+});
+
+it.each([false, true].flatMap((native) => ['overflow', 'rejected resume'].map((failure) => ({ native, failure }))))(
+  'preserves images and readonly restrictions on $failure retry (native: $native)', async ({ native, failure }) => {
+    const f = fixture('mock', native);
+    if (failure === 'overflow') f.call.mockRejectedValueOnce(new Error('prompt is too long'));
+    else f.call.mockResolvedValueOnce({ ...success, status: 'error', failureCategory: 'session_continuation_unsupported' });
+
+    await f.executor.execute({ ...f.input, prompt: 'Inspect [Image #1]', imageAttachments: [image] });
+
+    expect(f.call).toHaveBeenCalledTimes(2);
+    for (const [prompt, options] of f.call.mock.calls) {
+      expect(prompt).toContain(native ? '[Image #1]' : image.path);
+      expect(options.imageAttachments).toEqual(native ? [image] : undefined);
+      expect(options.permissionMode).toBe('readonly');
+      expect(options.strictToolAllowlist).toEqual(DIRECTOR_TOOL_ALLOWLIST);
+      expect(options.allowedTools).toBeUndefined();
+      expect(options.allowReadonlyFileRead).toBeUndefined();
+    }
+    expect(f.call.mock.calls[1]![1].sessionId).toBeUndefined();
+    expect(f.invalidateSession).toHaveBeenCalledOnce();
+  },
+);
 
 it.each(['structuredOutput', 'content'] as const)('returns the selected manager and complete proposal from %s', async (source) => {
   const f = fixture();

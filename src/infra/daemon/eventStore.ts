@@ -455,8 +455,9 @@ export class FileEventStore implements EventStore, ConversationTurns {
         if (record === undefined) continue;
         const event = record.event.event;
         if ((!activeOnly || legacySession || record.state !== 'settled')
-          && record.event.conversationId === conversationId && event.kind === 'human_command'
-          && event.command.kind === 'message' && event.command.imageAttachmentIds?.includes(imageId)) return true;
+          && record.event.conversationId === conversationId
+          && (event.kind === 'director_message' && event.imageAttachmentIds?.includes(imageId)
+            || event.kind === 'human_command' && event.command.kind === 'message' && event.command.imageAttachmentIds?.includes(imageId))) return true;
       }
       return false;
     }));

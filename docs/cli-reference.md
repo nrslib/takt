@@ -150,6 +150,8 @@ takt director --help
 
 Human and event turns incur provider costs. Manager advances goals and executes tasks. Director selects a manager, presents a goal proposal for one human confirmation, answers ordinary questions for delegated goals, and sends human questions to you. It relays explicit human merge instructions to the responsible manager and does not merge PRs itself. See [Using director](./director.md) for registration, question routing, promotion and return, fire, and Slack setup and limitations.
 
+In the TUI, use `Ctrl+V` or direct paste in a compatible terminal to attach an image with a `[Image #n]` reference. Images are stored under `~/.takt/director` by default. Director may explicitly forward received images using the optional `imageAttachmentIds` field of `takt_tell_manager`; omitting it sends text only. Any unknown or unavailable image rejects the entire message. Selected images are copied to manager and passed to its AI, with pending messages protecting the copies from cleanup. See [Discuss pasted images](./director.md#discuss-pasted-images) for lifecycle and provider limitations. Slack image input remains unsupported.
+
 Messages sent through `takt_tell_manager` are saved even while manager is busy. The tool returns an operation ID and manager as soon as the message is saved, without waiting for a reply; messages are processed in saved order. Replies, failures, and interruptions are saved and shown later in the director TUI with the same operation ID. Manager listing (`takt_list_managers`) reports unreadable projects with reasons and continues with readable managers.
 
 ## Web UI startup and execution records

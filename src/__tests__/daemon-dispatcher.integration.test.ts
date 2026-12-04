@@ -150,6 +150,29 @@ describe('event driven daemon dispatcher', () => {
       expect(h.failures).not.toHaveBeenCalled();
     } finally { await dispatcher.control({ kind: 'stop' }); }
   });
+  it('preserves director image references when an interrupted child returns no conversation change', async () => {
+    const h = await harness();
+    const directory = getGlobalConfigDir();
+    const { dispatcher, runner } = await storedDispatcher(h, new FileEventStore(directory));
+    const directorId = conversationId({ kind: 'daemon' });
+    const imageId = '11111111-1111-4111-8111-111111111111';
+    const command = { kind: 'message' as const, text: 'Inspect [Image #1]', imageAttachmentIds: [imageId] };
+    try {
+      await dispatcher.accept({ ...input('director-image', directorId), event: {
+        kind: 'human_command', command, speaker: { namespace: 'local', id: 'operator' },
+      } });
+      const active = await runner.started(1);
+      expect(await dispatcher.control(interrupt(active.turn))).toEqual({ kind: 'interrupted' });
+      await runner.finish(active, { kind: 'interrupted' });
+      expect(await new FileEventStore(directory).readTurns(directorId)).toEqual([
+        expect.objectContaining({ outcome: { kind: 'interrupted', change: {
+          operationId: active.turn.operationId, expectedVersion: 0,
+          interruptedMessage: command.text, interruptedImageAttachmentIds: [imageId],
+        } } }),
+      ]);
+      expect(h.failures).not.toHaveBeenCalled();
+    } finally { await dispatcher.control({ kind: 'stop' }); }
+  });
   it('delivers a pending progress backlog in FIFO order', async () => {
     const h = await harness(); await h.dispatcher.accept(input('fifo-progress'));
     const active = await h.runner.started(1);

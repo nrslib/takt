@@ -101,7 +101,7 @@ export function createDaemonConversationInput(options: {
     },
     async prepareImage(request) {
       const attachment = attached(request.attachmentId);
-      if (!accepting || attachment.input.binding.port !== 'tui' || attachment.input.assignment.kind === 'daemon') throw new ConversationError('invalid_input');
+      if (!accepting || attachment.input.binding.port !== 'tui') throw new ConversationError('invalid_input');
       attachment.hasImages = true;
       const previous = attachment.validation;
       let finish!: () => void;
@@ -173,7 +173,7 @@ export function createDaemonConversationInput(options: {
         const ids = command.kind === 'message' ? command.imageAttachmentIds ?? [] : [];
         let admission;
         if (ids.length > 0 && command.kind === 'message') {
-          if (attachment.input.binding.port !== 'tui' || attachment.input.assignment.kind === 'daemon') throw new ConversationError('invalid_input');
+          if (attachment.input.binding.port !== 'tui') throw new ConversationError('invalid_input');
           const cwd = await managerImageDirectory(attachment.input.assignment, options.configDirectory);
           admission = await options.images.accept(cwd, id, request.attachmentId, command.text, ids, accept);
         } else {
