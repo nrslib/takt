@@ -372,6 +372,9 @@ describe('terminatePosixProcessTree on a group whose members are unreaped zombie
     for (const { holder, pgid } of holders.splice(0)) {
       if (pgid !== undefined) {
         try { process.kill(-pgid, 'SIGKILL'); } catch { /* already gone */ }
+      } else {
+        // PGID の通知前でも、子は stdin の EOF で終了する。
+        holder.stdin?.destroy();
       }
       holder.kill('SIGKILL');
     }
@@ -389,7 +392,7 @@ describe('terminatePosixProcessTree on a group whose members are unreaped zombie
   /**
    * perl の親は子を回収しない（SIGCHLD の既定の動作）。子は自分のグループを作って率いる。
    * `exit`: 子はすぐ終わり、グループには未回収ゾンビだけが残る。
-   * `wait-for-term`: 子は SIGTERM の既定の動作で終わるまで待ち、終わると未回収ゾンビになる。
+   * `wait-for-term`: 子は SIGTERM の既定の動作で終わるまで、または stdin が閉じるまで待つ。
    * 親は SIGUSR1 を受けると子を回収して `reaped` を出す。
    */
   async function startUnreapedGroupLeader(behavior: 'exit' | 'wait-for-term'): Promise<{ pgid: number; requestReap(): void; reaped: Promise<void> }> {
@@ -397,12 +400,12 @@ describe('terminatePosixProcessTree on a group whose members are unreaped zombie
       '$| = 1;',
       'my $pid = fork();',
       'die "fork failed" unless defined $pid;',
-      'if ($pid == 0) { setpgrp(0, 0); exit 0 if $ARGV[0] eq "exit"; sleep 1 while 1; }',
+      'if ($pid == 0) { setpgrp(0, 0); exit 0 if $ARGV[0] eq "exit"; sysread(STDIN, my $byte, 1); exit 0; }',
       '$SIG{USR1} = sub { waitpid($pid, 0); print "reaped\\n"; };',
       'print "$pid\\n";',
       'sleep 1 while 1;',
     ].join('\n');
-    const holder = spawn('perl', ['-e', script, behavior], { stdio: ['ignore', 'pipe', 'inherit'] });
+    const holder = spawn('perl', ['-e', script, behavior], { stdio: ['pipe', 'pipe', 'inherit'] });
     const entry: { holder: ChildProcess; pgid?: number } = { holder };
     holders.push(entry);
     let output = '';
@@ -545,12 +548,11 @@ describe('terminatePosixProcessTree EPERM handling by platform', () => {
     expect(calls.filter((signal) => signal === 0).length).toBeGreaterThan(1);
   }, 10_000);
 
-  it.runIf(process.platform !== 'win32')('on Linux, rethrows EPERM without waiting for the settle timeout', async () => {
-    simulateGroup('linux', () => 'EPERM');
-    const startedAt = Date.now();
+  it.runIf(process.platform !== 'win32')('on Linux, rethrows EPERM without retrying the settle probe', async () => {
+    const calls = simulateGroup('linux', () => 'EPERM');
 
     await expect(terminatePosixProcessTree(fakeGroup)).rejects.toMatchObject({ code: 'EPERM' });
 
-    expect(Date.now() - startedAt).toBeLessThan(1_500);
+    expect(calls.filter((signal) => signal === 0)).toHaveLength(1);
   }, 10_000);
 });

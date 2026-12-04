@@ -1,9 +1,11 @@
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { createInterface } from 'node:readline';
 import type { TurnBusiness } from '../../features/daemonTurn/processRuntime.js';
 
 /**
  * プロバイダーの SDK が `spawnManagedProcess` を通らずに起こした子（`detached` なし）の代わり。
- * 子はターン用プロセスのグループに入り、SIGTERM の既定の動作で終わる。PID は `descendant:<pid>` の進捗で知らせる。
+ * 子孫の PID は `descendants:<pid>,...` の進捗で知らせる。
  *
  * - TAKT_TEST_TURN_ABORT=ignore（既定）: execute は決して終わらない。子のハンドルがイベントループを生かし続ける。
  * - TAKT_TEST_TURN_ABORT=honor: 中断で `interrupted` を返すが、子は残す。
@@ -12,9 +14,24 @@ import type { TurnBusiness } from '../../features/daemonTurn/processRuntime.js';
 export function createTurnBusiness(): TurnBusiness {
   return {
     execute: async (_input, io) => {
-      const descendant = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+      const sleeper = 'setInterval(() => {}, 1000)';
+      const withGrandchild = process.env.TAKT_TEST_TURN_SPAWNS_GRANDCHILD === '1';
+      const script = withGrandchild
+        ? `const child = require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(sleeper)}], { stdio: 'ignore' });
+           console.log(child.pid);
+           ${sleeper}`
+        : sleeper;
+      const descendant = spawn(process.execPath, ['-e', script], { stdio: ['ignore', withGrandchild ? 'pipe' : 'ignore', 'ignore'] });
+      const pids = [descendant.pid];
+      if (descendant.stdout !== null) {
+        const lines = createInterface({ input: descendant.stdout });
+        try {
+          const [pid] = await once(lines, 'line');
+          pids.push(Number(pid));
+        } finally { lines.close(); }
+      }
       if (process.env.TAKT_TEST_TURN_DROPS_SIGTERM_LISTENERS === '1') process.removeAllListeners('SIGTERM');
-      await io.progress(`descendant:${descendant.pid}`);
+      await io.progress(`descendants:${pids.join(',')}`);
       if (process.env.TAKT_TEST_TURN_ABORT !== 'honor') return new Promise<never>(() => {});
       await new Promise<void>((resolve) => {
         if (io.signal.aborted) resolve();

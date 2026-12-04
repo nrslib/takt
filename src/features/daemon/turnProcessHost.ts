@@ -127,6 +127,7 @@ export function createTurnProcessHost(input: {
     }
     if (message.kind === 'shutdown_complete') {
       if (!entry.stopping) throw new Error('Unexpected shutdown completion');
+      if (process.platform === 'win32') await entry.process.terminate();
       return;
     }
     const active = entry.active;
