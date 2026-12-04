@@ -25,6 +25,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Updated `cross-spawn` to 7.1.2 in TAKT and the affected managed SDKs. Updated Quint's `tar` dependency to 8.1.2 and kept its Apalache download and extraction working.
 - Director receives manager results through saved events. The TUI displays registration and work results and withdraws questions resolved by an instruction. Goal, question, and notification displays were also improved (#2134, #2136, #2140, #2141, #2167, #2177).
 - Director can ask the assigned manager to verify current behavior. Managers running on OpenCode can read logs and reports from isolated clones belonging to their assigned project (#2149, #2176).
 - Tasks continue to be assigned when a worker fails to shut down. Built-in workers use the project's Git provider configuration, and retries that resume an existing run stay with built-in workers that can access it (#2139, #2146, #2147).
