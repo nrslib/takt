@@ -94,32 +94,47 @@ function unlinkSnapshot(lockPath: string, expected: LockSnapshot): boolean {
   }
 }
 
-function recoverStaleLock(lockPath: string): boolean {
+function recoverStaleLock(lockPath: string, canRemoveStale = true): 'live' | 'removed' | 'unrecovered' {
   const snapshot = readSnapshot(lockPath);
-  if (snapshot === undefined) return false;
+  if (snapshot === undefined) return 'unrecovered';
   const owner = parseOwner(snapshot.content);
   if (owner !== undefined) {
-    if (isRecordedProcessAlive(owner.pid, owner.processIdentity)) return false;
+    if (isRecordedProcessAlive(owner.pid, owner.processIdentity)) return 'live';
   } else if (Date.now() - snapshot.stat.mtimeMs <= STALE_MS) {
-    return false;
+    return 'unrecovered';
   }
   // 死んだ持ち主の回収と新しい取得が、再確認と削除の間で重なる窓は残る。
   // ローカルのツールとしてこの窓を受け入れ、保護を保証するテストは削除した。
-  return unlinkSnapshot(lockPath, snapshot);
+  return canRemoveStale && unlinkSnapshot(lockPath, snapshot) ? 'removed' : 'unrecovered';
 }
 
 function acquireLock(lockPath: string, content: string, timeoutMs: number): LockSnapshot {
   const deadline = Date.now() + timeoutMs;
-  let attemptedFullDiskRecovery = false;
+  let recoveredOnFullDisk = false;
+  function waitForLock(): void {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      throw new Error(`File lock: timed out waiting for lock: ${lockPath}`);
+    }
+    Atomics.wait(waitBuffer, 0, 0, Math.min(RETRY_MS, remaining));
+  }
+
   function retryAfterEnospc(error: unknown): boolean {
-    if (!hasCode(error, 'ENOSPC') || attemptedFullDiskRecovery) return false;
-    attemptedFullDiskRecovery = true;
+    if (!hasCode(error, 'ENOSPC')) return false;
+    let recovery: ReturnType<typeof recoverStaleLock>;
     try {
       // Removing a stale lock can free the inode or data block needed by the candidate.
-      return recoverStaleLock(lockPath) && Date.now() < deadline;
+      recovery = recoverStaleLock(lockPath, !recoveredOnFullDisk);
     } catch {
       return false;
     }
+    if (recovery === 'live') {
+      waitForLock();
+      return true;
+    }
+    if (recovery === 'unrecovered') return false;
+    recoveredOnFullDisk = true;
+    return Date.now() < deadline;
   }
 
   while (true) {
@@ -158,10 +173,7 @@ function acquireLock(lockPath: string, content: string, timeoutMs: number): Lock
       try { unlinkSync(temporaryPath); } catch { /* the publish error is the one to report */ }
       if (!hasCode(error, 'EEXIST')) throw error;
       recoverStaleLock(lockPath);
-      if (Date.now() >= deadline) {
-        throw new Error(`File lock: timed out waiting for lock: ${lockPath}`);
-      }
-      Atomics.wait(waitBuffer, 0, 0, Math.min(RETRY_MS, deadline - Date.now()));
+      waitForLock();
       continue;
     }
     try { unlinkSync(temporaryPath); } catch { /* the lock is already published */ }

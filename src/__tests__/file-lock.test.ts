@@ -194,6 +194,31 @@ describe('withFileLock', () => {
     expect(content).toBeUndefined();
   });
 
+  it.each(['open', 'write'] as const)('waits for a live owner to free capacity at %s', (stage) => {
+    const failure = Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+    content = otherContent;
+    const open = vi.mocked(fs.openSync).getMockImplementation()!;
+    const write = vi.mocked(fs.writeFileSync).getMockImplementation()!;
+    vi.mocked(fs.openSync).mockImplementation((path, flags, mode) => {
+      if (stage === 'open' && flags === 'wx' && content === otherContent) throw failure;
+      return open(path, flags, mode);
+    });
+    vi.mocked(fs.writeFileSync).mockImplementation((fd, value, ...rest) => {
+      if (stage === 'write' && content === otherContent) throw failure;
+      return write(fd, value, ...rest);
+    });
+    const releaseAt = Date.now() + 100;
+    vi.mocked(Atomics.wait).mockImplementation((_array, _index, _value, timeout) => {
+      vi.advanceTimersByTime(timeout!);
+      if (Date.now() >= releaseAt) content = undefined;
+      return 'timed-out';
+    });
+
+    expect(withFileLock(lockPath, () => content, { timeoutMs: 5_000 })).toBe(selfContent);
+    expect(Date.now()).toBe(releaseAt);
+    expect(content).toBeUndefined();
+  });
+
   it('closes and removes the failed write candidate before recovering a dead owner', () => {
     const failure = Object.assign(new Error('no free blocks'), { code: 'ENOSPC' });
     content = otherContent;
@@ -217,7 +242,7 @@ describe('withFileLock', () => {
     expect(temporaryContent).toBeUndefined();
   });
 
-  it.each(['live owner', 'fresh invalid record', 'failed removal', 'failed cleanup', 'still full at write', 'still full at open'] as const)(
+  it.each(['fresh invalid record', 'failed removal', 'failed cleanup', 'still full at write', 'still full at open'] as const)(
     'preserves write acquisition ENOSPC with %s', (condition) => {
       const failure = Object.assign(new Error('no free blocks'), { code: 'ENOSPC' });
       const retryFailure = Object.assign(new Error('still no capacity'), { code: 'ENOSPC' });
@@ -225,7 +250,7 @@ describe('withFileLock', () => {
       const owner = condition === 'fresh invalid record' ? '{' : otherContent;
       const replacement = JSON.stringify({ pid: 4102, processIdentity: identity });
       content = owner;
-      vi.mocked(isProcessAlive).mockReturnValue(condition === 'live owner');
+      vi.mocked(isProcessAlive).mockReturnValue(false);
       vi.mocked(fs.writeFileSync).mockImplementationOnce(() => { throw failure; });
       if (condition === 'still full at write') {
         vi.mocked(fs.writeFileSync).mockImplementationOnce(() => { throw retryFailure; });
@@ -276,12 +301,12 @@ describe('withFileLock', () => {
     expect(action).not.toHaveBeenCalled();
   });
 
-  it.each(['live owner', 'failed inspection', 'still full'] as const)(
+  it.each(['failed inspection', 'still full'] as const)(
     'preserves acquisition ENOSPC with %s', (condition) => {
       const failure = Object.assign(new Error('no free inode'), { code: 'ENOSPC' });
       content = otherContent;
       stat = { ...stat, mtimeMs: 0 } as fs.Stats;
-      vi.mocked(isProcessAlive).mockReturnValue(condition === 'live owner');
+      vi.mocked(isProcessAlive).mockReturnValue(false);
       const open = vi.mocked(fs.openSync).getMockImplementation()!;
       vi.mocked(fs.openSync).mockImplementation((path, flags, mode) => {
         if (flags === 'wx') throw failure;
@@ -299,9 +324,17 @@ describe('withFileLock', () => {
     },
   );
 
-  it('times out after five seconds without deleting even an old live owner', () => {
+  it.each(['contended', 'disk full'] as const)('times out without deleting an old live owner when %s', (condition) => {
     content = otherContent;
     stat = { ...stat, mtimeMs: 0 } as fs.Stats;
+    if (condition === 'disk full') {
+      const failure = Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+      const open = vi.mocked(fs.openSync).getMockImplementation()!;
+      vi.mocked(fs.openSync).mockImplementation((path, flags, mode) => {
+        if (flags === 'wx') throw failure;
+        return open(path, flags, mode);
+      });
+    }
     const action = vi.fn();
     expect(() => withFileLock(lockPath, action)).toThrow(/timed out waiting for lock/);
     expect(Date.now()).toBe(105_000);
