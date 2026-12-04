@@ -94,9 +94,11 @@ function unlinkSnapshot(lockPath: string, expected: LockSnapshot): boolean {
   }
 }
 
-function recoverStaleLock(lockPath: string, canRemoveStale = true): 'live' | 'removed' | 'unrecovered' {
+function recoverStaleLock(
+  lockPath: string, canRemoveStale = true,
+): 'missing' | 'live' | 'removed' | 'changed' | 'unrecovered' {
   const snapshot = readSnapshot(lockPath);
-  if (snapshot === undefined) return 'unrecovered';
+  if (snapshot === undefined) return 'missing';
   const owner = parseOwner(snapshot.content);
   if (owner !== undefined) {
     if (isRecordedProcessAlive(owner.pid, owner.processIdentity)) return 'live';
@@ -105,16 +107,18 @@ function recoverStaleLock(lockPath: string, canRemoveStale = true): 'live' | 're
   }
   // 死んだ持ち主の回収と新しい取得が、再確認と削除の間で重なる窓は残る。
   // ローカルのツールとしてこの窓を受け入れ、保護を保証するテストは削除した。
-  return canRemoveStale && unlinkSnapshot(lockPath, snapshot) ? 'removed' : 'unrecovered';
+  if (!canRemoveStale) return 'unrecovered';
+  return unlinkSnapshot(lockPath, snapshot) ? 'removed' : 'changed';
 }
 
 function acquireLock(lockPath: string, content: string, timeoutMs: number): LockSnapshot {
   const deadline = Date.now() + timeoutMs;
   let recoveredOnFullDisk = false;
-  function waitForLock(): void {
+  let missingLockEnospc: unknown;
+  function waitForLock(timeoutError?: unknown): void {
     const remaining = deadline - Date.now();
     if (remaining <= 0) {
-      throw new Error(`File lock: timed out waiting for lock: ${lockPath}`);
+      throw timeoutError ?? new Error(`File lock: timed out waiting for lock: ${lockPath}`);
     }
     Atomics.wait(waitBuffer, 0, 0, Math.min(RETRY_MS, remaining));
   }
@@ -131,6 +135,14 @@ function acquireLock(lockPath: string, content: string, timeoutMs: number): Lock
     if (recovery === 'live') {
       waitForLock();
       return true;
+    }
+    if (recovery === 'missing' || recovery === 'changed') {
+      if (recovery === 'missing') {
+        if (missingLockEnospc !== undefined) throw missingLockEnospc;
+        missingLockEnospc = error;
+      }
+      waitForLock(error);
+      return Date.now() <= deadline;
     }
     if (recovery === 'unrecovered') return false;
     recoveredOnFullDisk = true;

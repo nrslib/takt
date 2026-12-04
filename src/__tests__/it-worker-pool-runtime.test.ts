@@ -351,7 +351,7 @@ it.each([
     expect(signal?.aborted).toBe(false);
     expect(closes).not.toHaveBeenCalled();
     if (armed) {
-      expect(failures).toHaveLength(1);
+      expect(failures).toHaveLength(2);
       expect(responses).toContainEqual({ operation: operation.endsWith('read') && operation !== 'start read' ? 'inspect'
         : operation === 'waiting' ? 'waiting' : 'start', result: { kind: 'claim_retry', retryAt: expect.any(Number) } });
       expect(pool.activeTaskCount).toBe(1);
@@ -360,7 +360,7 @@ it.each([
       expect(failures).toHaveLength(firstFailureCount);
       const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 5_001);
       await pool.dispatch();
-      expect(failures).toHaveLength(firstFailureCount + 1);
+      expect(failures).toHaveLength(firstFailureCount * 2);
       expect(signal?.aborted).toBe(false);
       expect(pool.activeTaskCount).toBe(1);
       expect(closes).not.toHaveBeenCalled();

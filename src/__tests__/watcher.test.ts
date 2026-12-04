@@ -146,41 +146,36 @@ describe('watch の共有 worker pool と tasks.yaml', () => {
       && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(uuid ?? '');
   }
 
-  async function injectClaimFailure(stage: 'create' | 'metadata' | 'persistence', failures: number) {
+  async function injectClaimFailure(stage: 'create' | 'metadata' | 'persistence', failingClaims: number) {
     const nativeFs = await vi.importActual<typeof import('node:fs')>('node:fs');
     const failure = Object.assign(new Error('disk full'), { code: 'ENOSPC' });
     const claimNextTasks = TaskRunner.prototype.claimNextTasks;
-    let claiming = false;
+    let failingClaim = false;
     let lockDescriptor: number | undefined;
     const claim = vi.spyOn(TaskRunner.prototype, 'claimNextTasks').mockImplementation(function (this: TaskRunner, count) {
-      claiming = true;
+      failingClaim = failingClaims > 0;
+      if (failingClaim) failingClaims--;
       try {
         return claimNextTasks.call(this, count);
       } finally {
-        claiming = false;
+        failingClaim = false;
         lockDescriptor = undefined;
       }
     });
-    const fail = () => {
-      if (failures > 0) {
-        failures--;
-        throw failure;
-      }
-    };
     vi.mocked(fs.openSync).mockImplementation((path, flags, mode) => {
-      const claimLock = claiming && isLockOpenTarget(path, `${runner.getTasksFilePath()}.lock`) && flags === 'wx';
-      if (claimLock && stage === 'create') fail();
+      const claimLock = failingClaim && isLockOpenTarget(path, `${runner.getTasksFilePath()}.lock`) && flags === 'wx';
+      if (claimLock && stage === 'create') throw failure;
       const descriptor = nativeFs.openSync(path, flags, mode);
       if (claimLock) lockDescriptor = descriptor;
       return descriptor;
     });
     vi.mocked(fs.writeFileSync).mockImplementation((file, data, options) => {
-      if (claiming && stage === 'metadata' && file === lockDescriptor) fail();
+      if (failingClaim && stage === 'metadata' && file === lockDescriptor) throw failure;
       return nativeFs.writeFileSync(file, data, options);
     });
     const write = privateFiles.writePrivateFileWithMode;
     vi.spyOn(privateFiles, 'writePrivateFileWithMode').mockImplementation((file, data, mode) => {
-      if (claiming && stage === 'persistence' && file === runner.getTasksFilePath()) fail();
+      if (failingClaim && stage === 'persistence' && file === runner.getTasksFilePath()) throw failure;
       return write(file, data, mode);
     });
     return { claim, failure };
