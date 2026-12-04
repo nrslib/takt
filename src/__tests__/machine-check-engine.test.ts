@@ -63,7 +63,14 @@ let cwd: string;
 let engine: WorkflowEngine | undefined;
 let lastAbortReason: string | undefined;
 const externalRoots: string[] = [];
-const gitRepositoryEnvKeys = ['GIT_INDEX_FILE', 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_OBJECT_DIRECTORY', 'GIT_COMMON_DIR'] as const;
+const gitRepositoryEnvKeys = [
+  'GIT_INDEX_FILE',
+  'GIT_DIR',
+  'GIT_WORK_TREE',
+  'GIT_OBJECT_DIRECTORY',
+  'GIT_COMMON_DIR',
+  'GIT_CONFIG_PARAMETERS',
+] as const;
 
 function git(...args: string[]): string {
   const env = { ...process.env };

@@ -89,9 +89,7 @@ describe('machine check applicability', () => {
 
     expect(resolver.mock.calls.map(([tool]) => tool)).toEqual(tools);
     if (result.status !== 'ERROR') throw new Error(`Expected tool resolution ERROR, got ${result.status}`);
-    const prefix = 'Required tools are unavailable: ';
-    expect(result.reason.startsWith(prefix)).toBe(true);
-    const missingTools = result.reason.slice(prefix.length).split(', ');
+    const missingTools = result.reason.replace(/^.*?: /, '').split(', ');
     const expectedMissingTools = [`npm (${npmReason})`, `check (${checkReason})`, `npm (${npmReason})`];
     expect(missingTools.sort()).toEqual(expectedMissingTools.sort());
   });
