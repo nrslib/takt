@@ -149,6 +149,8 @@ takt director
 takt director --help
 ```
 
+TUI では `Ctrl+V` と対応端末の直接貼り付けで画像を添付できます。本文中の `[Image #n]` を含む発言として送信します。保存先と provider ごとの制限は[画像を貼って相談する](./director.ja.md#画像を貼って相談する)を参照してください。
+
 人の発言とイベントによるターンには provider の費用がかかります。manager がゴールを進めてタスクを実行します。director は担当を選び、人が1回確認する登録案を出し、任されたゴールの通常質問に答え、人宛ての質問を届けます。人の明示的なマージ指示は担当 manager に転送し、director 自身は PR をマージしません。登録、質問の宛先、昇格と戻し、fire、Slack の設定と制限は[director の使い方](./director.ja.md)を参照してください。
 
 `takt_tell_manager` の伝言は、manager が処理中でも保存されます。保存した時点で操作 ID と manager が返り、返事を待たずに保存順に処理されます。返事・失敗・中断は保存され、あとで同じ操作 ID 付きで director の画面に知らされます。manager 一覧（`takt_list_managers`）は、読めない project を理由付きで示し、読める manager の処理を続けます。

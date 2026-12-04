@@ -149,7 +149,6 @@ export async function startDaemon(options: {
   } });
   const cleanupImages = async (): Promise<void> => {
     for await (const record of store.iterate()) {
-      if (record.assignment.kind === 'daemon') continue;
       const root = await managerImageDirectory(record.assignment, directory);
       await images.cleanup(root, record.id, () => input.connectedImageOwners(record.id));
     }

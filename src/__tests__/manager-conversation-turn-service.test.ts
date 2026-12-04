@@ -760,7 +760,7 @@ it.each([false, true])('clears interrupted input references on /clear without in
 
   expect(outcome).toMatchObject({ kind: 'completed', result: { kind: 'notice', message: getLabel('manager.conversation.cleared', 'en') } });
   expect(outcome.change).toEqual({ operationId: expect.any(String), expectedVersion: f.input.state.version,
-    session: { ...f.input.state.session, sessionId: null, imageAttachmentIds: daemon ? [imageId] : [] }, interruptedMessage: null,
+    session: { ...f.input.state.session, sessionId: null, imageAttachmentIds: [] }, interruptedMessage: null,
     interruptedImageAttachmentIds: [] });
   expect(f.request).not.toHaveBeenCalled();
   expect(f.resolve).not.toHaveBeenCalled();

@@ -20,6 +20,12 @@ import { join } from 'node:path';
 import { registerProject } from '../infra/config/global/projectRegistry.js';
 import { FileDaemonWatchSource } from '../features/daemon/watchSource.js';
 import { readWatchTasks } from '../features/daemon/watchers/state.js';
+import { createSessionImageAttachmentStore } from '../features/interactive/imageAttachments.js';
+import { ManagerImageAttachments } from '../features/manager/imageAttachments.js';
+import { FileEventStore } from '../infra/daemon/eventStore.js';
+import { ConversationStateStore } from '../infra/daemon/conversationStateStore.js';
+import { directorConversationRecord } from './helpers/conversation-fixtures.js';
+import { randomUUID } from 'node:crypto';
 
 const doubles = vi.hoisted(() => ({ spawn: vi.fn() }));
 vi.mock('node:net', async (original) => ({ ...await original<typeof import('node:net')>() }));
@@ -43,7 +49,12 @@ async function fixture(existing = true) {
   vi.spyOn(daemonProcess, 'readProcessOwner').mockImplementation(async (pid) => ({ pid, startTime: 'fixture' }));
   vi.spyOn(owners, 'isDaemonOwnerRunning').mockResolvedValue(true);
   let checkIdle!: () => Promise<void>;
+  let checkImages: (() => Promise<void>) | undefined;
   vi.spyOn(watchLoop, 'startWatchLoop').mockImplementation((interval, check, onError) => {
+    if (interval === 5000 && checkImages === undefined) {
+      checkImages = () => check(new AbortController().signal);
+      return { wake() {}, async drain() {}, async close() {} };
+    }
     if (interval !== 500) return startLoop(interval, check, onError);
     checkIdle = () => check(new AbortController().signal);
     return { wake() {}, async drain() {}, async close() {} };
@@ -69,6 +80,10 @@ async function fixture(existing = true) {
   if (existing) starting = start();
   if (starting !== undefined) await starting;
   return { directory, owner, runner,
+    async cleanupImages() {
+      if (checkImages === undefined) throw new Error('Image cleanup loop was not started');
+      await checkImages();
+    },
     async daemon() { return starting!; },
     async idleAfter(ms: number) { now += ms; await checkIdle(); },
     async stopWhenIdle() {
@@ -81,6 +96,30 @@ async function fixture(existing = true) {
     },
   };
 }
+
+it.each(['startup', 'periodic', 'shutdown'] as const)('cleans unused director images on daemon %s while retaining session references', async (phase) => {
+  const directory = getGlobalConfigDir();
+  const root = join(directory, 'director');
+  await mkdir(root, { recursive: true, mode: 0o700 });
+  const record = directorConversationRecord();
+  const temporary = createSessionImageAttachmentStore(root);
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
+  const source = await temporary.saveImage(png, 'image/png');
+  const images = new ManagerImageAttachments(new FileEventStore(directory));
+  const retained = await images.prepare(root, record.id, randomUUID(), source.tempPath);
+  await new ConversationStateStore(directory).create({ ...record, sessionId: 'director-session', sessionImageAttachmentIds: [retained.id] });
+  let unused: typeof retained;
+  if (phase === 'startup') unused = await images.prepare(root, record.id, randomUUID(), source.tempPath);
+  const f = await fixture();
+  if (phase !== 'startup') {
+    unused = await images.prepare(root, record.id, randomUUID(), source.tempPath);
+    if (phase === 'periodic') await f.cleanupImages();
+    else await (await f.daemon()).close();
+  }
+  await expect(readFile(unused!.path)).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(await readFile(retained.path)).toEqual(png);
+  temporary.cleanup();
+});
 
 it.each(['disabled', 'enabled', 'unavailable'] as const)('serves the first open with IPC timing output %s', async (mode) => {
   vi.stubEnv('TAKT_LOGGING', undefined);

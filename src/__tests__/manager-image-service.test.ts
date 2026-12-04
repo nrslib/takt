@@ -1,4 +1,4 @@
-import { join, resolve } from 'node:path';
+import { join, relative, resolve, sep } from 'node:path';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { conversationId } from '../infra/conversations/identity.js';
 import { ManagerImageAttachments, managerImageDirectory, resolveManagerImages } from '../features/manager/imageAttachments.js';
@@ -39,11 +39,16 @@ beforeEach(() => {
   state.lstat.mockReset().mockResolvedValue({ isDirectory: () => true, isSymbolicLink: () => false });
 });
 
-it('resolves repository and workspace image directories without allowing a director image assignment', async () => {
+it('preserves repository and workspace image directories', async () => {
   expect(await managerImageDirectory({ kind: 'repository', repositoryDirectory: cwd }, '/config')).toBe(cwd);
   expect(await managerImageDirectory({ kind: 'workspace', workspaceId: owner }, '/config')).toBe(join('/config', 'workspaces', owner));
   expect(state.ensure).toHaveBeenCalledWith('/config', ['workspaces', owner]);
-  await expect(managerImageDirectory({ kind: 'daemon' }, '/config')).rejects.toMatchObject({ code: 'invalid_input' });
+});
+
+it('resolves a director image directory under the global configuration', async () => {
+  const directory = await managerImageDirectory({ kind: 'daemon' }, '/config');
+  expect(directory).not.toBe('/config');
+  expect(relative('/config', directory).split(sep)).not.toContain('..');
 });
 
 it('publishes a new image reference only after its bytes and metadata are saved', async () => {
