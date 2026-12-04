@@ -806,13 +806,19 @@ it.each([false, true])('clears interrupted input references on /clear without in
 });
 
 it('does not resolve interrupted images for manager result turns', async () => {
-  const f = conversationFixture('daemon');
+  const f = fixture();
+  const daemonId = conversationId({ kind: 'daemon' });
+  f.input.state.assignment = { kind: 'daemon' };
+  f.input.turn.conversationId = daemonId;
+  f.input.event.conversationId = daemonId;
   f.input.state.interruptedMessage = 'interrupted request';
   f.input.state.interruptedImageAttachmentIds = [randomUUID()];
   const event = { kind: 'manager_result', managerId: conversationId({ kind: 'repository', repositoryDirectory: '/blog' }),
     operationId: randomUUID(), outcome: 'completed' } as const;
+  f.input.event.event = event;
+  f.input.event.lane = 'other';
 
-  const outcome = await f.run(event);
+  const outcome = await f.service.execute(f.input, f.io);
 
   expect(outcome).toMatchObject({ kind: 'completed', result: { kind: 'notice', message: '' } });
   expect(doubles.resolveImages).not.toHaveBeenCalled();
