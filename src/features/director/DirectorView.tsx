@@ -51,6 +51,7 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
   const displayedMessages = useRef(new Set<string>());
   const [activity, setActivity] = useState<Extract<PortOutput, { kind: 'activity' }> | null>(null);
   const mounted = useRef(true);
+  const snapshotRefresh = useRef<{ client: typeof client; pending: Promise<void> | undefined }>(undefined);
   const { stdout } = useStdout();
   const [columns, setColumns] = useState(stdout.columns ?? 80);
   const [rows, setRows] = useState(stdout.rows ?? 24);
@@ -88,7 +89,23 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
   const append = (message: string, role: TranscriptEntry['role'] = 'assistant'): void => {
     if (mounted.current) setEntries((prior) => [...prior, { role, content: toDisplayText(sanitizeSensitiveText(message)) }]);
   };
-  const deletion = useDirectorGoalDeletion(client, snapshot, lang, append);
+  const refreshSnapshot = (): Promise<void> | undefined => {
+    const activeRefresh = snapshotRefresh.current;
+    if (activeRefresh?.client !== client) return undefined;
+    if (activeRefresh.pending !== undefined) return activeRefresh.pending;
+    if (client.getSnapshot().connection !== 'connected') return undefined;
+    const request = async (): Promise<void> => {
+      try {
+        await client.refresh();
+      } catch (error) {
+        const message = getErrorMessage(error);
+        if (snapshotRefresh.current === activeRefresh && client.getSnapshot().error !== message) append(message);
+      }
+    };
+    activeRefresh.pending = request().finally(() => { activeRefresh.pending = undefined; });
+    return activeRefresh.pending;
+  };
+  const deletion = useDirectorGoalDeletion(client, snapshot, lang, append, () => { void refreshSnapshot(); });
   const inventory = useDirectorInventory(deletion.items, rows, width, lang);
   const appendNotice = (message: string, attribution?: DirectorNoticeAttribution): void => {
     if (attribution?.author === 'system') { append(message); return; }
@@ -125,6 +142,7 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
   }, [stdout]);
   useEffect(() => {
     mounted.current = true;
+    snapshotRefresh.current = { client, pending: undefined };
     const unsubscribe = client.onOutput((output) => {
       if (output.kind === 'user_message' && !displayedMessages.current.has(output.operationId)) {
         displayedMessages.current.add(output.operationId);
@@ -150,10 +168,14 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
       } else if (output.kind === 'reply') appendNotice(output.message);
       else if (output.kind === 'progress') append(output.message);
     });
-    const timer = setInterval(() => {
-      if (client.getSnapshot().connection === 'connected') void client.refresh().catch((error: unknown) => append(getErrorMessage(error)));
-    }, 500);
-    return () => { mounted.current = false; clearInterval(timer); unsubscribe(); client.close(); };
+    const timer = setInterval(() => { void refreshSnapshot(); }, 500);
+    return () => {
+      snapshotRefresh.current = undefined;
+      mounted.current = false;
+      clearInterval(timer);
+      unsubscribe();
+      client.close();
+    };
   }, [client]);
   useEffect(() => {
     for (const item of snapshot.items) {
@@ -222,7 +244,7 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
           const result = await client.submit({ kind: 'answer_question', target: { goalId: target.goalId, repositoryDirectory: target.repositoryDirectory },
             questionId: target.question.id, answer });
           if (result.kind === 'error') append(result.message);
-          else { questionAnswer.clearAnswer(); editAnswer(createEditorState('')); await client.refresh(); }
+          else { questionAnswer.clearAnswer(); editAnswer(createEditorState('')); await refreshSnapshot(); }
         } catch (error) { append(getErrorMessage(error)); }
         finally { savingAnswer.current = false; }
       })) return;

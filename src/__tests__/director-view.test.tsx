@@ -3,6 +3,7 @@ import { cleanup, render } from 'ink-testing-library';
 import { afterEach, expect, it, vi } from 'vitest';
 import { DirectorView } from '../features/director/DirectorView.js';
 import { DOWN, ManagerClientDouble } from './helpers/manager-tui-fixtures.js';
+import { deferred } from './helpers/daemon-turn.js';
 import { getLabel } from '../shared/i18n/index.js';
 import { measureWidth } from '../shared/utils/grapheme.js';
 import { stripAnsi } from '../shared/utils/text.js';
@@ -585,6 +586,76 @@ it('attributes model replies without labeling framework notices as Director spee
     for (const message of [dismissal, clear]) expect(lines.filter((line) => line.includes(message))).toEqual([`● ${message}`]);
     expect(lines).toContain('● Director｜I checked the pending work.');
   });
+});
+
+it.each([false, true])('reports one slow snapshot failure and resumes polling (connection error: %s)', async (connectionError) => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const client = new ManagerClientDouble();
+  const request = deferred<void>();
+  const failure = new Error('Snapshot poll failed');
+  const started = deferred<void>();
+  client.refresh.mockImplementation(() => { started.resolve(); return request.promise; });
+  const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit: vi.fn() }));
+  try {
+    await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('director.placeholder', 'en')));
+    await vi.advanceTimersByTimeAsync(2_000);
+    await started.promise;
+    if (connectionError) client.change({ connection: 'disconnected', readStatus: 'incomplete', error: failure.message });
+    request.reject(failure);
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.waitFor(() => expect(app.lastFrame()).toContain(failure.message));
+    const lines = stripAnsi(app.lastFrame()!).split('\n');
+    expect(lines.filter((line) => line.includes(failure.message))).toHaveLength(1);
+    expect(client.refresh).toHaveBeenCalledOnce();
+
+    if (connectionError) client.change({ connection: 'connected', readStatus: 'complete', error: null });
+    client.refresh.mockClear().mockResolvedValue();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(client.refresh).toHaveBeenCalledOnce();
+    app.unmount();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(client.refresh).toHaveBeenCalledOnce();
+  } finally {
+    app.unmount();
+    vi.useRealTimers();
+  }
+});
+
+it.each([false, true])('shares a failed snapshot between the poll and an accepted inquiry answer (connection error: %s)', async (connectionError) => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const item = humanInquiry();
+  const client = new ManagerClientDouble({ items: [item] });
+  const request = deferred<void>();
+  const failure = new Error('Snapshot after answer failed');
+  client.refresh.mockImplementation(() => request.promise);
+  const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit: vi.fn() }));
+  try {
+    await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('director.pendingQuestions', 'en', { count: '1' })));
+    app.stdin.write('\x12');
+    await vi.waitFor(() => expect(app.lastFrame()).toContain(item.inquiry.objective));
+    app.stdin.write('\r');
+    await vi.waitFor(() => expect(app.lastFrame()).toContain(item.inquiry.question.body));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(client.refresh).toHaveBeenCalledOnce();
+
+    app.stdin.write('\r');
+    await vi.waitFor(() => {
+      expect(client.commands()).toEqual([{
+        kind: 'answer_question', target: item.inquiry.target, questionId: item.inquiry.question.id, answer: { text: 'CSV' },
+      }]);
+      expect(app.lastFrame()).not.toContain(item.inquiry.question.body);
+    });
+    if (connectionError) client.change({ connection: 'disconnected', readStatus: 'incomplete', error: failure.message });
+    request.reject(failure);
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.waitFor(() => expect(app.lastFrame()).toContain(failure.message));
+    const lines = stripAnsi(app.lastFrame()!).split('\n');
+    expect(lines.filter((line) => line.includes(failure.message))).toHaveLength(1);
+    expect(client.refresh).toHaveBeenCalledOnce();
+  } finally {
+    app.unmount();
+    vi.useRealTimers();
+  }
 });
 
 it('keeps the acceptance visible and appends a later manager result once in the same director screen', async () => {
