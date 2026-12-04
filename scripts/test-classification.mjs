@@ -418,6 +418,8 @@ export const lightNamedIntegrationTestFiles = Object.freeze([
   'src/__tests__/deepseek-runtime-mode-input.integration.test.ts',
   'src/__tests__/director-evaluation-exchange.integration.test.ts',
   'src/__tests__/director-foundation.integration.test.ts',
+  'src/__tests__/director-image-conversation.integration.test.ts',
+  'src/__tests__/director-image-input.integration.test.tsx',
   'src/__tests__/director-manager-goals.integration.test.ts',
   'src/__tests__/epic-storage.integration.test.ts',
   'src/__tests__/exec-workflowRunner.integration.test.ts',

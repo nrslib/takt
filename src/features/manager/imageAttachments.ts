@@ -13,7 +13,7 @@ import { hasTaskDirectory } from '../../infra/task/taskStateReader.js';
 import { removePrivateImageCopy } from '../../infra/conversations/imageFiles.js';
 
 export async function managerImageDirectory(assignment: ConversationAssignment, configDirectory: string): Promise<string> {
-  if (assignment.kind === 'daemon') throw new ConversationError('invalid_input');
+  if (assignment.kind === 'daemon') return ensureImageDirectory(configDirectory, ['director']);
   if (assignment.kind === 'repository') return assignment.repositoryDirectory;
   return ensureImageDirectory(configDirectory, ['workspaces', assignment.workspaceId]);
 }
