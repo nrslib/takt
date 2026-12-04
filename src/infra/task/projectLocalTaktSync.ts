@@ -5,12 +5,14 @@ import { getProjectResourcesDir } from '../resources/index.js';
 import { createLogger, isRealPathInside } from '../../shared/utils/index.js';
 import { buildSafeGitEnvironment } from './git-environment.js';
 import { isGitRepository, resolveGitRepositoryDirectory } from './repositoryDirectory.js';
+import { QUALITY_GATE_LOGS_TAKT_PATH } from './runtime-paths.js';
 
 const log = createLogger('project-local-takt-sync');
 
 const SYNCED_TAKT_RESOURCES = ['config.yaml', 'workflows', 'facets', 'steps', 'quality-gates'] as const;
-const QUALITY_GATES_GENERATED_DIRS = new Set(['logs']);
+const PRESERVED_WORKTREE_TAKT_PATHS: readonly string[] = [QUALITY_GATE_LOGS_TAKT_PATH];
 const TAKT_RUNS_GIT_EXCLUDE_PATTERN = '/.takt/runs/';
+const QUALITY_GATE_LOGS_GIT_EXCLUDE_PATTERN = `/.takt/${QUALITY_GATE_LOGS_TAKT_PATH}/`;
 const SYNCED_RESOURCES_IGNORE_START = '# BEGIN TAKT synced resources';
 const SYNCED_RESOURCES_IGNORE_START_WITH_SEPARATOR = `${SYNCED_RESOURCES_IGNORE_START} with separator`;
 const SYNCED_RESOURCES_IGNORE_END = '# END TAKT synced resources';
@@ -95,7 +97,59 @@ function syncFile(sourcePath: string, targetPath: string, targetRoot: string): v
   assertTargetPathInside(targetRoot, targetPath);
 }
 
-function syncDirectory(sourceDir: string, targetDir: string, targetRoot: string): void {
+function isPreservedWorktreeTaktPath(relativePath: string): boolean {
+  return PRESERVED_WORKTREE_TAKT_PATHS.some(
+    (preserved) => relativePath === preserved || relativePath.startsWith(`${preserved}/`),
+  );
+}
+
+function hasPreservedWorktreeDescendant(relativePath: string): boolean {
+  const prefix = `${relativePath}/`;
+  return PRESERVED_WORKTREE_TAKT_PATHS.some((preserved) => preserved.startsWith(prefix));
+}
+
+function removePathPreservingProtected(
+  targetPath: string,
+  targetRoot: string,
+  relativePath: string,
+): boolean {
+  if (isPreservedWorktreeTaktPath(relativePath)) {
+    return getPathKind(targetPath) !== 'missing';
+  }
+
+  const targetKind = getPathKind(targetPath);
+  if (targetKind === 'missing') {
+    return false;
+  }
+
+  if (targetKind !== 'directory' || !hasPreservedWorktreeDescendant(relativePath)) {
+    removePath(targetPath);
+    return false;
+  }
+
+  assertTargetPathInside(targetRoot, targetPath);
+
+  let preservedAny = false;
+  for (const entry of fs.readdirSync(targetPath)) {
+    const childPath = path.join(targetPath, entry);
+    const childRelativePath = `${relativePath}/${entry}`;
+    if (removePathPreservingProtected(childPath, targetRoot, childRelativePath)) {
+      preservedAny = true;
+    }
+  }
+
+  if (!preservedAny) {
+    removePath(targetPath);
+  }
+  return preservedAny;
+}
+
+function syncDirectory(
+  sourceDir: string,
+  targetDir: string,
+  targetRoot: string,
+  relativeDir: string,
+): void {
   const sourceKind = ensureSourcePathKind(sourceDir);
   if (sourceKind !== 'directory') {
     throw new Error(`Expected directory while syncing project-local .takt: ${sourceDir}`);
@@ -108,10 +162,12 @@ function syncDirectory(sourceDir: string, targetDir: string, targetRoot: string)
   fs.mkdirSync(targetDir, { recursive: true });
   assertTargetPathInside(targetRoot, targetDir);
 
-  const sourceEntries = new Set(fs.readdirSync(sourceDir).filter((entry) => !shouldSkipTaktSyncEntry(sourceDir, entry)));
+  const sourceEntries = new Set(
+    fs.readdirSync(sourceDir).filter((entry) => !isPreservedWorktreeTaktPath(`${relativeDir}/${entry}`)),
+  );
   for (const entry of fs.readdirSync(targetDir)) {
     if (!sourceEntries.has(entry)) {
-      removePath(path.join(targetDir, entry));
+      removePathPreservingProtected(path.join(targetDir, entry), targetRoot, `${relativeDir}/${entry}`);
     }
   }
 
@@ -120,7 +176,7 @@ function syncDirectory(sourceDir: string, targetDir: string, targetRoot: string)
     const targetPath = path.join(targetDir, entry);
     const sourceEntryKind = ensureSourcePathKind(sourcePath);
     if (sourceEntryKind === 'directory') {
-      syncDirectory(sourcePath, targetPath, targetRoot);
+      syncDirectory(sourcePath, targetPath, targetRoot, `${relativeDir}/${entry}`);
       continue;
     }
     if (sourceEntryKind !== 'file') {
@@ -128,10 +184,6 @@ function syncDirectory(sourceDir: string, targetDir: string, targetRoot: string)
     }
     syncFile(sourcePath, targetPath, targetRoot);
   }
-}
-
-function shouldSkipTaktSyncEntry(sourceDir: string, entry: string): boolean {
-  return path.basename(sourceDir) === 'quality-gates' && QUALITY_GATES_GENERATED_DIRS.has(entry);
 }
 
 function ensureWorktreeTaktGitignoreFile(targetTaktDir: string): void {
@@ -232,14 +284,20 @@ function protectSyncedTaktResources(worktreePath: string): void {
   }
   // Retry must discard staged configuration overlays as well as unstaged ones.
   execFileSync('git', ['reset', '--quiet', 'HEAD', '--', ...resourcePaths], gitOptions);
+  // `git ls-files --others` without `--exclude-standard` also lists ignored worktree-generated logs;
+  // exclude preserved runtime paths so they are never written into synced-resource ignore blocks.
   const untrackedPaths = execFileSync('git', [
     'ls-files', '--others', '-z', '--', ...resourcePaths, '.takt/.gitignore',
-  ], gitOptions).split('\0').filter((filePath) => filePath.length > 0);
+  ], gitOptions)
+    .split('\0')
+    .filter((filePath) => filePath.length > 0
+      && !(filePath.startsWith('.takt/') && isPreservedWorktreeTaktPath(filePath.slice('.takt/'.length))));
   const excludePatterns = untrackedPaths.map((filePath) => `/${filePath.replace(/[\\*?[\]]/g, '\\$&')}`);
   const excludePath = resolveGitExcludePath(worktreePath);
   if (excludePath === undefined) {
     return;
   }
+  appendGitignorePatterns(excludePath, [QUALITY_GATE_LOGS_GIT_EXCLUDE_PATTERN]);
   replaceSyncedResourceIgnorePatterns(excludePath, excludePatterns);
   // Local negations take precedence over info/exclude, so repeat exact file rules here.
   replaceSyncedResourceIgnorePatterns(
@@ -285,16 +343,20 @@ export function ensureWorktreeTaktGitignore(worktreePath: string): void {
 
 export function ensureWorktreeTaktRuntimeProtection(worktreePath: string): void {
   ensureWorktreeTaktGitignore(worktreePath);
-  ensureWorktreeTaktRunsIgnored(worktreePath);
+  appendWorktreeGitExcludes(worktreePath, [TAKT_RUNS_GIT_EXCLUDE_PATTERN, QUALITY_GATE_LOGS_GIT_EXCLUDE_PATTERN]);
 }
 
 export function ensureWorktreeTaktRunsIgnored(worktreePath: string): void {
+  appendWorktreeGitExcludes(worktreePath, [TAKT_RUNS_GIT_EXCLUDE_PATTERN]);
+}
+
+function appendWorktreeGitExcludes(worktreePath: string, patterns: readonly string[]): void {
   if (getPathKind(path.join(worktreePath, '.git')) === 'missing') {
     return;
   }
   const excludePath = resolveGitExcludePath(worktreePath);
   if (excludePath !== undefined) {
-    appendGitignorePatterns(excludePath, [TAKT_RUNS_GIT_EXCLUDE_PATTERN]);
+    appendGitignorePatterns(excludePath, patterns);
   }
 }
 
@@ -348,17 +410,18 @@ export function syncProjectLocalTaktForRetry(projectDir: string, worktreePath: s
     const targetPath = path.join(targetTaktDir, resource);
     const sourceKind = ensureSourcePathKind(sourcePath);
     if (sourceKind === 'missing') {
-      removePath(targetPath);
+      removePathPreservingProtected(targetPath, targetTaktDir, resource);
       continue;
     }
 
     if (sourceKind === 'directory') {
-      syncDirectory(sourcePath, targetPath, targetTaktDir);
+      syncDirectory(sourcePath, targetPath, targetTaktDir, resource);
       continue;
     }
     if (sourceKind !== 'file') {
       throw new Error(`Expected file while syncing project-local .takt: ${sourcePath}`);
     }
+    // If a synced resource is a file in the project, it cannot coexist with a preserved child directory in the worktree.
     syncFile(sourcePath, targetPath, targetTaktDir);
   }
   protectSyncedTaktResources(worktreePath);
