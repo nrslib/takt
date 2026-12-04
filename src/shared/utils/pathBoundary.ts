@@ -224,19 +224,34 @@ export function lstatIfExists(targetPath: string): Stats | null {
   }
 }
 
+export function checkRealPathBoundary(
+  basePath: string,
+  candidatePath: string,
+  options?: { readonly rejectSamePath?: boolean },
+): 'inside' | 'outside' | 'unresolved' {
+  const resolvedBase = path.resolve(basePath);
+  const resolvedCandidate = path.resolve(candidatePath);
+  let normalizedBase: string | null;
+  let normalizedCandidate: string | null;
+  try {
+    normalizedBase = canonicalizePathWithExistingAncestor(resolvedBase);
+    normalizedCandidate = canonicalizePathWithExistingAncestor(resolvedCandidate);
+  } catch {
+    return 'unresolved';
+  }
+  if (normalizedBase === null || normalizedCandidate === null) return 'outside';
+  if (options?.rejectSamePath === true && isSameCanonicalPath(normalizedCandidate, normalizedBase)) {
+    return 'outside';
+  }
+  return isCanonicalPathInside(normalizedCandidate, normalizedBase) ? 'inside' : 'outside';
+}
+
 export function isRealPathInside(
   basePath: string,
   candidatePath: string,
   options?: { readonly rejectSamePath?: boolean },
 ): boolean {
-  const resolvedBase = path.resolve(basePath);
-  const resolvedCandidate = path.resolve(candidatePath);
-  const normalizedBase = canonicalizePathWithExistingAncestor(resolvedBase);
-  const normalizedCandidate = canonicalizePathWithExistingAncestor(resolvedCandidate);
-  if (normalizedBase === null || normalizedCandidate === null) return false;
-
-  return isCanonicalPathInside(normalizedCandidate, normalizedBase)
-    && !(options?.rejectSamePath === true && isSameCanonicalPath(normalizedCandidate, normalizedBase));
+  return checkRealPathBoundary(basePath, candidatePath, options) === 'inside';
 }
 
 export type BoundaryViolation = 'outside' | 'symlink' | 'not_directory';

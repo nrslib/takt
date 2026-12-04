@@ -172,6 +172,26 @@ describe('isPathInside and isRealPathInside boundary contracts', () => {
     }
   });
 
+  it.runIf(process.platform !== 'win32')('returns false for a symbolic link cycle', () => {
+    const cycle = join(tmpDir, 'cycle');
+    symlinkSync(cycle, cycle);
+
+    expect(() => realpathSync.native(cycle)).toThrow(expect.objectContaining({ code: 'ELOOP' }));
+    expect(isRealPathInside(tmpDir, cycle)).toBe(false);
+  });
+
+  it.each(['ELOOP', 'EACCES', 'EPERM'])('returns false when the candidate realpath fails with %s', (code) => {
+    const failure = Object.assign(new Error('realpath failed'), { code });
+    const realpath = vi.spyOn(realpathSync, 'native')
+      .mockImplementationOnce(() => tmpDir)
+      .mockImplementationOnce(() => { throw failure; });
+    try {
+      expect(isRealPathInside(tmpDir, join(tmpDir, 'clone'))).toBe(false);
+    } finally {
+      realpath.mockRestore();
+    }
+  });
+
   it('rejects a non-existent path whose existing ancestor is a symlink escaping root', () => {
     const rootDir = join(tmpDir, 'root');
     const outsideDir = join(tmpDir, 'outside');

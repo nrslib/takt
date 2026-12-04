@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createTimestampedTaktBranchName } from '../../shared/utils/takt-branch-name.js';
-import { createLogger, isRealPathInside } from '../../shared/utils/index.js';
+import { checkRealPathBoundary, createLogger, isPathInside, isSameCanonicalPath } from '../../shared/utils/index.js';
 import { resolveConfigValue } from '../config/index.js';
 import type { WorktreeOptions, WorktreeResult } from './types.js';
 import {
@@ -464,7 +464,16 @@ export class CloneManager {
       options.worktreeBaseDirectory ?? CloneManager.resolveCloneBaseDir(projectDir),
     );
     const resolvedClonePath = path.resolve(meta.clonePath);
-    if (!isRealPathInside(cloneBaseDir, resolvedClonePath, { rejectSamePath: true })) {
+    const boundary = checkRealPathBoundary(cloneBaseDir, resolvedClonePath, { rejectSamePath: true });
+    if (boundary === 'unresolved'
+      && isPathInside(cloneBaseDir, resolvedClonePath)
+      && !isSameCanonicalPath(cloneBaseDir, resolvedClonePath)
+      && !fs.existsSync(resolvedClonePath)) {
+      // Preserve stale metadata cleanup when the clone is not visible to existsSync.
+      this.removeCloneMeta(projectDir, branch, options.metadataDirectory);
+      return;
+    }
+    if (boundary !== 'inside') {
       log.error('Refusing to remove clone outside of clone base directory', {
         branch,
         clonePath: meta.clonePath,

@@ -1,6 +1,6 @@
 import * as fs from 'node:fs';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, realpath, rm, symlink } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, rmdir, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -111,6 +111,54 @@ describe('central clone metadata cleanup', () => {
 
     expect(existsSync(worktreeBaseDirectory)).toBe(true);
     expect(existsSync(join(metadataDirectory, 'takt--root.json'))).toBe(true);
+  });
+
+  it.runIf(process.platform !== 'win32')('clears stale metadata for a symlink cycle under the worktree root', async () => {
+    const root = await createTemporaryDirectory('takt-clone-central-cycle-');
+    const projectDirectory = join(root, 'project');
+    const worktreeBaseDirectory = join(root, 'worktrees');
+    const metadataDirectory = join(root, 'metadata');
+    const clonePath = join(worktreeBaseDirectory, 'cycle');
+    const branch = 'takt/cycle';
+    await mkdir(worktreeBaseDirectory);
+    await symlink(clonePath, clonePath);
+    saveCloneMeta(projectDirectory, branch, clonePath, metadataDirectory);
+
+    expect(() => cleanupOrphanedClone(projectDirectory, branch, {
+      worktreeBaseDirectory, metadataDirectory, throwOnError: true,
+    })).not.toThrow();
+    expect(existsSync(getCloneMetaPath(projectDirectory, branch, metadataDirectory))).toBe(false);
+    expect(fs.lstatSync(clonePath).isSymbolicLink()).toBe(true);
+  });
+
+  it.each(['ELOOP', 'EACCES', 'EPERM'])('clears only stale metadata when clone realpath fails with %s', async (code) => {
+    const root = await createTemporaryDirectory('takt-clone-central-inaccessible-');
+    const projectDirectory = join(root, 'project');
+    const worktreeBaseDirectory = join(root, 'worktrees');
+    const metadataDirectory = join(root, 'metadata');
+    const branch = 'takt/inaccessible';
+    const clonePath = join(worktreeBaseDirectory, 'clone');
+    const options = { worktreeBaseDirectory, metadataDirectory, throwOnError: true };
+    const metadata = getCloneMetaPath(projectDirectory, branch, metadataDirectory);
+    const failure = Object.assign(new Error('realpath failed'), { code });
+    await mkdir(clonePath, { recursive: true });
+    saveCloneMeta(projectDirectory, branch, clonePath, metadataDirectory);
+
+    const realpath = vi.spyOn(fs.realpathSync, 'native');
+    const failCloneLookup = () => realpath
+      .mockImplementationOnce(() => worktreeBaseDirectory)
+      .mockImplementationOnce(() => { throw failure; });
+
+    failCloneLookup();
+    expect(() => cleanupOrphanedClone(projectDirectory, branch, options))
+      .toThrow('Refusing to remove clone outside of clone base directory');
+    expect(existsSync(clonePath)).toBe(true);
+    expect(existsSync(metadata)).toBe(true);
+
+    await rmdir(clonePath);
+    failCloneLookup();
+    expect(() => cleanupOrphanedClone(projectDirectory, branch, options)).not.toThrow();
+    expect(existsSync(metadata)).toBe(false);
   });
 
   describe.each(['directory link', 'drive-letter case'])('canonical alias via %s', (alias) => {
