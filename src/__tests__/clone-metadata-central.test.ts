@@ -1,6 +1,6 @@
 import * as fs from 'node:fs';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -111,5 +111,34 @@ describe('central clone metadata cleanup', () => {
 
     expect(existsSync(worktreeBaseDirectory)).toBe(true);
     expect(existsSync(join(metadataDirectory, 'takt--root.json'))).toBe(true);
+  });
+
+  describe.each(['directory link', 'drive-letter case'])('canonical alias via %s', (alias) => {
+    it.skipIf(alias === 'drive-letter case' && process.platform !== 'win32')('refuses to remove the worktree root', async () => {
+      const root = await createTemporaryDirectory('takt-clone-central-alias-');
+      const projectDirectory = join(root, 'project');
+      const worktreeBaseDirectory = join(root, 'worktrees');
+      const metadataDirectory = join(root, 'state', 'worktree-metadata');
+      await mkdir(worktreeBaseDirectory, { recursive: true });
+
+      let clonePath = join(root, 'alias');
+      if (alias === 'directory link') {
+        await symlink(worktreeBaseDirectory, clonePath, 'junction');
+      } else {
+        expect(worktreeBaseDirectory).toMatch(/^[A-Za-z]:/u);
+        const drive = worktreeBaseDirectory.charAt(0);
+        const alternate = drive === drive.toUpperCase() ? drive.toLowerCase() : drive.toUpperCase();
+        clonePath = `${alternate}${worktreeBaseDirectory.slice(1)}`;
+      }
+
+      saveCloneMeta(projectDirectory, 'takt/alias', clonePath, metadataDirectory);
+      expect(() => cleanupOrphanedClone(projectDirectory, 'takt/alias', {
+        worktreeBaseDirectory,
+        metadataDirectory,
+        throwOnError: true,
+      })).toThrow('Refusing to remove clone outside of clone base directory');
+      expect(existsSync(clonePath)).toBe(true);
+      expect(existsSync(join(metadataDirectory, 'takt--alias.json'))).toBe(true);
+    });
   });
 });

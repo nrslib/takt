@@ -1,4 +1,7 @@
+import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import { isPathAllowedByMcpRoot } from '../features/mcp/operations.js';
+import * as pathBoundary from '../shared/utils/pathBoundary.js';
 import {
   McpPathScopeError,
   createMcpPathScope,
@@ -12,6 +15,64 @@ function createEnoentError(targetPath: string): NodeJS.ErrnoException {
 }
 
 describe('MCP single-gate path scope', () => {
+  it.each(['lexical path', 'native path'])('rejects cwd when its %s resolves outside the root', (outside) => {
+    const root = '/mock/project';
+    const cwd = `${root}/alias/../..`;
+    const scope = createMcpPathScope(root, {
+      platform: 'posix',
+      realpathNative: (targetPath) => {
+        if (targetPath === root) return root;
+        const native = targetPath === cwd;
+        return native === (outside === 'native path') ? '/mock' : root;
+      },
+    });
+
+    expect(() => scope.assertCwdAllowed(cwd)).toThrow(McpPathScopeError);
+  });
+
+  it('returns false for a missing target', () => {
+    const root = '/mock/project';
+    const scope = createMcpPathScope(root, {
+      platform: 'posix',
+      realpathNative: (targetPath) => {
+        if (targetPath === root) return root;
+        throw createEnoentError(targetPath);
+      },
+    });
+
+    expect(scope.isPathInside(`${root}/missing`)).toBe(false);
+  });
+
+  it.each(['EACCES', 'EIO'])('propagates %s when resolving a target', (code) => {
+    const root = '/mock/project';
+    const failure = Object.assign(new Error('realpath failed'), { code });
+    const scope = createMcpPathScope(root, {
+      platform: 'posix',
+      realpathNative: (targetPath) => {
+        if (targetPath === root) return root;
+        throw failure;
+      },
+    });
+
+    expect(() => scope.isPathInside(`${root}/target`)).toThrow(failure);
+  });
+
+  it.each(['root', 'target'])('propagates a %s realpath error through the operation boundary', (location) => {
+    const root = resolve('mock-project');
+    const target = resolve(root, 'target');
+    const failure = Object.assign(new Error('realpath failed'), { code: 'EACCES' });
+    const realpath = vi.spyOn(pathBoundary, 'realpathNative').mockImplementation((targetPath) => {
+      if (location === 'target' && targetPath === root) return root;
+      throw failure;
+    });
+
+    try {
+      expect(() => isPathAllowedByMcpRoot(target, root)).toThrow(failure);
+    } finally {
+      realpath.mockRestore();
+    }
+  });
+
   it('allows normal Windows case-insensitive paths whose realpathNative converges to the allowed root', () => {
     const realpathNative = vi.fn((targetPath: string): string => {
       if (targetPath === 'C:\\Work\\Repo') return 'C:\\Work\\Repo';

@@ -1,5 +1,5 @@
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
-import { createMcpPathScope } from './scope/pathScope.js';
+import { McpPathScopeError, createMcpPathScope } from './scope/pathScope.js';
 import { GoalStore } from '../../infra/goals/store.js';
 import { isGoalFinished } from '../../infra/goals/activity.js';
 import { readRunMetaBySlug } from '../../core/workflow/run/run-meta.js';
@@ -265,8 +265,9 @@ export function isPathAllowedByMcpRoot(target: string, allowedProjectRoot: strin
 
   try {
     return createMcpPathScope(allowedProjectRoot).isPathInside(target);
-  } catch {
-    return false;
+  } catch (error) {
+    if (error instanceof McpPathScopeError) return false;
+    throw error;
   }
 }
 

@@ -1,8 +1,10 @@
+import { posix, win32 } from 'node:path';
 import {
   canonicalizePathWithExistingAncestor,
   defaultPathPlatform,
   hasInvalidPathCharacter,
   isCanonicalPathInside,
+  isMissingLikePathError,
   isSameCanonicalPath,
   parseCanonicalPath,
   realpathNative,
@@ -53,7 +55,7 @@ const WIN32_EXTENDED_DRIVE = /^\\\\\?\\[A-Za-z]:\\/u;
 const WIN32_EXTENDED_UNC = /^\\\\\?\\UNC\\/iu;
 
 function isEnoent(error: unknown): boolean {
-  return (error as NodeJS.ErrnoException).code === 'ENOENT';
+  return typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT';
 }
 
 /**
@@ -126,8 +128,9 @@ export function createMcpPathScope(
     try {
       const resolved = resolveRealPath(targetPath);
       return isCanonicalAbsolutePath(resolved, platform) ? resolved : null;
-    } catch {
-      return null;
+    } catch (error) {
+      if (isMissingLikePathError(error)) return null;
+      throw error;
     }
   };
 
@@ -154,15 +157,22 @@ export function createMcpPathScope(
     },
     assertCwdAllowed(cwd: string): string {
       if (hasInvalidInputForm(cwd, platform)) throw errorForInvalidPath(cwd);
-      let resolved: string;
-      try {
-        resolved = resolveRealPath(cwd);
-      } catch (error) {
-        if (isEnoent(error)) throw errorForMissingPath(cwd);
-        throw error;
-      }
-      if (!isCanonicalAbsolutePath(resolved, platform)) throw errorForInvalidPath(cwd);
-      if (!isCanonicalPathInside(resolved, canonicalRoot, platform)) throw outsideRootError(cwd);
+      const assertInside = (targetPath: string): string => {
+        let resolved: string;
+        try {
+          resolved = resolveRealPath(targetPath);
+        } catch (error) {
+          if (isEnoent(error)) throw errorForMissingPath(cwd);
+          throw error;
+        }
+        if (!isCanonicalAbsolutePath(resolved, platform)) throw errorForInvalidPath(cwd);
+        if (!isCanonicalPathInside(resolved, canonicalRoot, platform)) throw outsideRootError(cwd);
+        return resolved;
+      };
+      const normalized = (platform === 'win32' ? win32 : posix).normalize(cwd);
+      const resolved = assertInside(normalized);
+      // Callers use cwd both directly and in paths built with path.join.
+      if (cwd !== normalized) assertInside(cwd);
       return resolved;
     },
     isPathWithExistingAncestorInside(targetPath: string): boolean {

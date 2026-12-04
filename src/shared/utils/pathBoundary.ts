@@ -127,8 +127,9 @@ function isSafeMissingSegment(segment: string, platform: PathPlatform): boolean 
   return true;
 }
 
-function isMissingLikeError(error: unknown): boolean {
-  const code = (error as NodeJS.ErrnoException).code;
+export function isMissingLikePathError(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null || !('code' in error)) return false;
+  const code = error.code;
   return code === 'ENOENT' || code === 'ENOTDIR' || code === 'EINVAL' || code === 'ENAMETOOLONG';
 }
 
@@ -193,7 +194,7 @@ export function canonicalizePathWithExistingAncestor(
     try {
       resolved = realpath(candidate);
     } catch (error) {
-      if (isMissingLikeError(error)) continue;
+      if (isMissingLikePathError(error)) continue;
       throw error;
     }
     const resolvedShape = parseAbsolutePathShape(resolved, platform);
@@ -223,14 +224,19 @@ export function lstatIfExists(targetPath: string): Stats | null {
   }
 }
 
-export function isRealPathInside(basePath: string, candidatePath: string): boolean {
+export function isRealPathInside(
+  basePath: string,
+  candidatePath: string,
+  options?: { readonly rejectSamePath?: boolean },
+): boolean {
   const resolvedBase = path.resolve(basePath);
   const resolvedCandidate = path.resolve(candidatePath);
   const normalizedBase = canonicalizePathWithExistingAncestor(resolvedBase);
   const normalizedCandidate = canonicalizePathWithExistingAncestor(resolvedCandidate);
   if (normalizedBase === null || normalizedCandidate === null) return false;
 
-  return isCanonicalPathInside(normalizedCandidate, normalizedBase);
+  return isCanonicalPathInside(normalizedCandidate, normalizedBase)
+    && !(options?.rejectSamePath === true && isSameCanonicalPath(normalizedCandidate, normalizedBase));
 }
 
 export type BoundaryViolation = 'outside' | 'symlink' | 'not_directory';

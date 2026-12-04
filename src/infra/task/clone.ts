@@ -464,7 +464,7 @@ export class CloneManager {
       options.worktreeBaseDirectory ?? CloneManager.resolveCloneBaseDir(projectDir),
     );
     const resolvedClonePath = path.resolve(meta.clonePath);
-    if (resolvedClonePath === cloneBaseDir || !isRealPathInside(cloneBaseDir, resolvedClonePath)) {
+    if (!isRealPathInside(cloneBaseDir, resolvedClonePath, { rejectSamePath: true })) {
       log.error('Refusing to remove clone outside of clone base directory', {
         branch,
         clonePath: meta.clonePath,
