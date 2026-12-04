@@ -2,8 +2,15 @@ import { isAbsolute } from 'node:path';
 import { z } from 'zod/v4';
 import { ConversationIdSchema, ManagerConversationAssignmentSchema } from '../../infra/conversations/schema.js';
 import { GoalSummarySchema } from '../../infra/goals/schema.js';
+import { getLabel } from '../../shared/i18n/index.js';
+import type { ConversationCommand } from './conversationPort.js';
 
 export const CLEAR_COMMAND = '/clear';
+export const MAKE_GOAL_COMMAND = '/make-goal';
+
+export function makeGoalRequest(language: 'ja' | 'en'): Extract<ConversationCommand, { kind: 'message' }> {
+  return { kind: 'message', text: getLabel('manager.goSummaryRequest', language), display: false, requestProposal: true };
+}
 
 const id = z.uuid();
 const revision = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);

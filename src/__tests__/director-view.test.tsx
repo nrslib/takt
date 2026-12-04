@@ -285,6 +285,66 @@ it('keeps a CR-only bracketed paste as an unsent multi-line draft until Enter', 
   await vi.waitFor(() => expect(client.commands()).toEqual([{ kind: 'message', text: 'first\nsecond' }]));
 });
 
+it.each(['ja', 'en'] as const)('requests a Director proposal only for a standalone /make-goal message (%s)', async (lang) => {
+  const client = new ManagerClientDouble();
+  const app = render(createElement(DirectorView, { client, startedAt, lang, onExit: vi.fn() }));
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('director.placeholder', lang)));
+
+  for (const text of ['`/make-goal`', '/make-goal please', '/make', '  /make-goal  ']) {
+    app.stdin.write(`\x1b[200~${text}\x1b[201~`);
+    await vi.waitFor(() => expect(app.lastFrame()).toContain(text.trim()));
+    app.stdin.write('\r');
+    await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('director.placeholder', lang)));
+  }
+
+  await vi.waitFor(() => expect(client.commands()).toEqual([
+    { kind: 'message', text: '`/make-goal`' },
+    { kind: 'message', text: '/make-goal please' },
+    { kind: 'message', text: '/make' },
+    { kind: 'message', text: getLabel('manager.goSummaryRequest', lang), display: false, requestProposal: true },
+  ]));
+});
+
+it('completes /make-goal with Tab and waits for Enter to request a Director proposal', async () => {
+  const client = new ManagerClientDouble();
+  const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit: vi.fn() }));
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('director.placeholder', 'en')));
+
+  app.stdin.write('/make');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('manager.makeGoalDescription', 'en')));
+  app.stdin.write('\t');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('❯ /make-goal'));
+  expect(client.commands()).toEqual([]);
+  app.stdin.write('\r');
+
+  await vi.waitFor(() => expect(client.commands()).toEqual([
+    { kind: 'message', text: getLabel('manager.goSummaryRequest', 'en'), display: false, requestProposal: true },
+  ]));
+});
+
+it('keeps /make-goal as discussion text while discussing a Director question', async () => {
+  const item = humanInquiry();
+  const client = new ManagerClientDouble({ items: [item] });
+  const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit: vi.fn() }));
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('Pending questions: 1'));
+  app.stdin.write('\x12');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('manager.selectionTitles.answer', 'en')));
+  app.stdin.write('\r');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('Discuss this question'));
+  app.stdin.write('\t');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('› Discuss this question'));
+  app.stdin.write('\r');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('Discussing question'));
+
+  app.stdin.write('/make-goal');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('/make-goal'));
+  app.stdin.write('\r');
+
+  await vi.waitFor(() => expect(client.commands()).toEqual([{
+    kind: 'message', text: expect.stringMatching(new RegExp(`${item.inquiry.question.id}[\\s\\S]*/make-goal$`, 'u')),
+  }]));
+});
+
 it.each(['ja', 'en'] as const)('shows queue capacity rejection in the submitting director TUI (%s)', async (lang) => {
   const client = new ManagerClientDouble();
   const message = getLabel('manager.conversation.queue_full', lang);

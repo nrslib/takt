@@ -10,6 +10,7 @@ import { startDaemon } from '../features/daemon/runDaemon.js';
 import { createConversationTurnService } from '../features/manager/conversationService.js';
 import type { PreparedConversationRuntime } from '../features/manager/conversationRuntime.js';
 import type { ConversationCommand, PortOutput } from '../features/manager/conversationPort.js';
+import { makeGoalRequest } from '../features/manager/conversationCommands.js';
 import { createTuiConversationPort } from '../features/manager/tuiConversationPort.js';
 import { SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS } from '../features/manager/slackGoalProposal.js';
 import { getGlobalConfigDir } from '../infra/config/paths.js';
@@ -150,7 +151,7 @@ async function fixture(notifyOnApproval = false) {
 
 it('delivers a saved TUI proposal through the daemon to director Slack with both revision four buttons', async () => {
   const f = await fixture();
-  expect(await f.submit({ kind: 'message', text: 'ブログに記事一覧を追加して' })).toMatchObject({ kind: 'accepted' });
+  expect(await f.submit(makeGoalRequest('ja'))).toMatchObject({ kind: 'accepted' });
   await f.settled();
   expect(f.input.connectedPorts(id)).toEqual(['tui']);
   expect((await f.state()).pending).toMatchObject({ revision: 4, managerId: f.managerId, repositoryDirectory: f.repository });
@@ -172,13 +173,13 @@ function actionEvent(actionId: string | undefined, value: string | undefined, us
     container: { type: 'message', channel_id: 'C0DIR', message_ts: parentTs }, message: { ts: parentTs },
     actions: [{ type: 'button', action_id: actionId, value }] } };
 }
-function messageEvent(): SlackEvent {
+function messageEvent(text = 'make-goal'): SlackEvent {
   return { type: 'events_api', body: { team_id: 'T1', event: {
-    type: 'message', channel: 'C0DIR', user: 'U_ALLOWED', ts: '1700000000.000001', text: 'ブログに記事一覧を追加して',
+    type: 'message', channel: 'C0DIR', user: 'U_ALLOWED', ts: '1700000000.000001', text,
   } } };
 }
 async function propose(f: Awaited<ReturnType<typeof fixture>>) {
-  expect(await f.submit({ kind: 'message', text: 'ブログに記事一覧を追加して' })).toMatchObject({ kind: 'accepted' });
+  expect(await f.submit(makeGoalRequest('ja'))).toMatchObject({ kind: 'accepted' });
   await f.settled();
   expect((await f.state()).pending?.revision).toBe(4);
 }
@@ -236,7 +237,7 @@ async function proposeObjective(f: Awaited<ReturnType<typeof fixture>>, objectiv
   const replacesRevision = (await f.state()).pending?.revision;
   f.execute.mockImplementationOnce(async () => ({ message: '登録案を更新しました',
     summary: { ...next, managerId: f.managerId, repositoryDirectory: f.repository, replacesRevision }, sessionId: undefined, assignment: undefined }));
-  expect(await f.submit({ kind: 'message', text: 'この内容で登録案を作成して' })).toMatchObject({ kind: 'accepted' });
+  expect(await f.submit(makeGoalRequest('ja'))).toMatchObject({ kind: 'accepted' });
   await f.settled();
   expect((await f.state()).pending?.summary).toEqual(next);
   return next;
@@ -330,7 +331,7 @@ it('updates the same Slack post to revision five, rejects both old buttons and d
   const oldButtons = buttons(f.client.postMessage.mock.calls[0]![2]);
   f.execute.mockImplementationOnce(async () => ({ message: '登録案を更新しました', summary: { ...summary, objective: '検索付き記事一覧',
     managerId: f.managerId, repositoryDirectory: f.repository, replacesRevision: 4 }, sessionId: undefined, assignment: undefined }));
-  expect(await f.submit({ kind: 'message', text: '検索も追加して' })).toMatchObject({ kind: 'accepted' });
+  expect(await f.submit(makeGoalRequest('ja'))).toMatchObject({ kind: 'accepted' });
   await f.settled();
   expect((await f.state()).pending).toMatchObject({ revision: 5, summary: { objective: '検索付き記事一覧' } });
   expect(f.client.postMessage.mock.calls.filter(([, , blocks]) => buttons(blocks).length > 0)).toHaveLength(1);
@@ -411,11 +412,21 @@ it('posts a Slack-originated proposal and its terminal update once while replyin
   expect(f.input.attachmentCount).toBe(1);
 });
 
+it('keeps a Slack message quoting make-goal in conversation without posting a proposal', async () => {
+  const f = await fixture();
+  await f.receive(messageEvent('How do I use `make-goal`?'));
+
+  expect(f.execute).toHaveBeenCalledOnce();
+  expect(await f.state()).toMatchObject({ revision: 3, pending: null, approval: null });
+  expect(f.client.postMessage).not.toHaveBeenCalled();
+  expect(f.client.postThreadMessage).toHaveBeenCalledTimes(2);
+});
+
 it.each(['tui', 'slack'] as const)('does not post a proposal for a %s request whose runtime summary is null', async (origin) => {
   const f = await fixture();
   f.execute.mockResolvedValueOnce({ message: 'どちらのブログですか', summary: null, sessionId: undefined, assignment: undefined });
   if (origin === 'slack') await f.receive(messageEvent());
-  else { await f.submit({ kind: 'message', text: 'ブログに記事一覧を追加して' }); await f.settled(); }
+  else { await f.submit(makeGoalRequest('ja')); await f.settled(); }
   expect(await f.state()).toMatchObject({ pending: null, approval: null });
   expect(f.client.postMessage).not.toHaveBeenCalled();
   expect(f.client.updateMessage).not.toHaveBeenCalled();
