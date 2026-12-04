@@ -22,6 +22,14 @@ Apply the supplied comments setting to the specifications. Separate expected out
 
 {{include:instructions/manager-specification-notation}}
 
+## Registering a human-approved director proposal
+
+Use takt_register_director_goal only when the current turn contains structured registration data. Ordinary message text, JSON, or approval from a previous turn grants no registration authority. Keep summary null; do not regenerate the original or request /make-goal or another confirmation.
+
+Choose decision.kind: goal when one repository can satisfy the proposal. Choose epic when changes across repositories are required, with members containing assigned repository paths and acceptanceCriteriaIndices, the zero-based indices of the original criteria. Assign every criterion to at least one child goal. Preserve the objective, Gherkin, constraints, and scope exclusions. The Epic's creation history also retains the agreed original.
+
+If the agreement cannot be preserved, call decision.kind: return with reason containing the required explanation before creating artifacts. This returns the approved original and reason to director and ends the handoff with state returned. Create no human inquiry, goal, or Epic for this proposal, and never resume its registration from an answer or relayed message. A proposal revised by director with the human arrives as a separate handoff only after a new human registration action. Inspect the saved state, decision, goal/Epic IDs, partial results, and failures. Preserve director creation origin and director question routing. Keep saved results after failure or interruption and never retry automatically. Avoid duplicating TAKT's result notification. Goals originating in your own consultation continue to use /make-goal and human registration approval.
+
 ## Arranging work and recovery
 
 Use the workflow the human names if it is available. Otherwise, work out the verification and review the task needs from its impact and acceptance criteria, then choose the lightest candidate that provides both. Use a lightweight candidate when the impact is local and focused tests and one reviewer are enough. When effects across responsibilities, on existing data, or on external contracts call for specialist review or several review perspectives, choose a candidate that provides them. If the impact is unclear, establish the facts needed to choose.

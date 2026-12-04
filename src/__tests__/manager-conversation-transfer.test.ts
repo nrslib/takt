@@ -30,7 +30,7 @@ function fixture(assignment?: ConversationAssignment) {
   return { receiver, observer, state, metadata, event, frames };
 }
 
-it('restores a director proposal and its approval through snapshots and live state transfers', async () => {
+it('restores a director proposal and its handoff receipt through snapshots and live state transfers', async () => {
   const f = fixture({ kind: 'daemon' });
   const managerId = conversationId({ kind: 'repository', repositoryDirectory: '/blog' });
   const pending = { revision: 4, repositoryDirectory: '/blog', managerId,
@@ -41,11 +41,16 @@ it('restores a director proposal and its approval through snapshots and live sta
     { kind: 'assignment', assignment: { kind: 'daemon', repositoryDirectories: [] } }])) f.receiver.receive(frame);
   expect(f.observer.state).toHaveBeenLastCalledWith(state, read);
 
+  const handoffId = `director-goal-${'a'.repeat(64)}`;
   const approved = { ...state, revision: 5, pending: null, approval: { revision: 4, repositoryDirectory: '/blog', managerId,
-    state: 'registered', goalId: '11111111-1111-4111-8111-111111111111' } };
+    state: 'handed_off', operationId: handoffId } };
   const update = f.metadata(5, 2);
   for (const frame of await f.frames(update, [{ kind: 'pending', state: approved }], 'output')) f.receiver.receive(frame);
   expect(f.observer.state).toHaveBeenLastCalledWith(approved, expect.objectContaining({ revision: 5, stateSequence: 2 }));
+  const result = { kind: 'result', operationId: randomUUID(), result: { kind: 'goal_handed_off', revision: 4,
+    managerId, operationId: handoffId, message: 'The approved proposal was handed to the manager' } };
+  for (const frame of await f.frames(f.metadata(5, 3, result.operationId), [result], 'output')) f.receiver.receive(frame);
+  expect(f.observer.output).toHaveBeenLastCalledWith(result, expect.objectContaining({ revision: 5, stateSequence: 3 }));
 });
 
 it('transfers Director notice attribution with live and saved messages and accepts older notices without it', async () => {

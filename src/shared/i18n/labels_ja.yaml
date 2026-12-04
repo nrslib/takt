@@ -450,11 +450,13 @@ tui:
     exceededStart: "保存済みの停止位置: {start}（iteration {iteration}）"
 
 director:
+  goalHandedOff: "承認済みの案を manager へ渡しました。登録結果は別途通知します。操作 ID: {id}"
+  registrationCompleted: "manager の登録結果（{kind}）: {ids}"
+  registrationFailed: "manager の登録に失敗しました。自動再試行は行いません。{reason}\n保存済み ID: {ids}"
   dismissProposal: "登録案を取り下げる"
   proposalInputHint: "↑↓ 選択·↵ 決定·Esc 取消·^R 問合·Ctrl+G ゴール·Ctrl+L Manager·Ctrl+O 履歴·^C 終了"
   compactProposalInputHint: "↑↓·↵決定·Esc ×·^R?·^Gゴール·^L Mgr·^O履歴·^C終了"
   proposalHint: "別件を送っても登録案は残ります。案を変える場合は修正内容を送ってください。"
-  slackGoalRegistered: "ゴール登録完了: {id}"
   slackStatuses:
     accepted: "Director｜指示受付"
     result: "Director｜返答"

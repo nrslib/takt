@@ -10,6 +10,7 @@ export const parallelIntegrationTestGlobs = Object.freeze([
 // membership here for tests that run complete workflow engines, team leaders,
 // real child processes, or real Git boundaries.
 const legacyParallelIntegrationTestFiles = Object.freeze([
+  'src/__tests__/it-director-goal-registration.test.ts',
   'src/__tests__/it-daemon-process.test.ts',
   'src/__tests__/daemon-storage.integration.test.ts',
   'src/__tests__/daemon-watch-goals.integration.test.ts',
@@ -250,6 +251,7 @@ export const fileSystemIntegrationTestFiles = Object.freeze([
   'src/__tests__/codex-skill-config.test.ts',
   'src/__tests__/config-path-collision.test.ts',
   'src/__tests__/context-window.test.ts',
+  'src/__tests__/conversation-plan.test.ts',
   'src/__tests__/conversation-session-failure.test.ts',
   'src/__tests__/conversationLoop-resume.test.ts',
   'src/__tests__/conversationSession.test.ts',
@@ -398,6 +400,7 @@ export const lightContractIntegrationTestFiles = Object.freeze([
   'src/__tests__/daemon-manager-patrol.integration.test.ts',
   'src/__tests__/daemon-reachability.integration.test.ts',
   'src/__tests__/daemon-slack-ports.test.ts',
+  'src/__tests__/director-goal-registration-storage.integration.test.ts',
   'src/__tests__/manager-conversation-transfer.test.ts',
   'src/__tests__/manager-image-attachments.integration.test.ts',
   'src/__tests__/sigint-interrupt.test.ts',

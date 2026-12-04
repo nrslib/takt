@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { DirectorRegistrationProgressSchema, type DirectorRegistrationProgress } from '../../core/daemon/goalRegistration.js';
 import { opendir, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -25,10 +26,17 @@ function toDirectorDelegation(record: EventRecord) {
   if (!isDirectorDelegation(event)) throw new Error('Stored director delegation identity mismatch');
   const outcome = state === 'settled' || state === 'settling' ? record.result.outcome : undefined;
   const result = outcome?.kind === 'completed' ? outcome.result : outcome;
+  let reply = result !== undefined && 'message' in result ? result.message ?? null : null;
+  if (record.registration?.state === 'returned') {
+    if (event.event.registration === undefined || record.registration.decision?.kind !== 'return') {
+      throw new Error('Returned director registration requires the approved proposal and return reason');
+    }
+    reply = JSON.stringify({ state: 'returned', proposal: event.event.registration, reason: record.registration.decision.reason });
+  }
   return {
     operationId: event.operationId, managerId: event.conversationId, requestedAt: event.occurredAt, origin: event.event.origin ?? null,
     request: event.event.text, state, outcome: result?.kind ?? null,
-    reply: result !== undefined && 'message' in result ? result.message ?? null : null,
+    reply,
   };
 }
 function summarizeDirectorDelegation(record: EventRecord) {
@@ -221,6 +229,33 @@ export class FileEventStore implements EventStore, ConversationTurns {
     return record.event;
   }
 
+  async readDirectorRegistration(operationId: string, signal: AbortSignal): Promise<DirectorRegistrationProgress | undefined> {
+    const record = await this.readDirectorDelegationRecord(operationId, signal);
+    if (record === undefined || record.event.event.kind !== 'director_message' || record.event.event.registration === undefined) {
+      throw new Error('Approved director proposal required');
+    }
+    return record.registration;
+  }
+
+  async saveDirectorRegistration(operationId: string, progress: DirectorRegistrationProgress): Promise<void> {
+    const value = DirectorRegistrationProgressSchema.parse(progress);
+    await this.exclusive(async () => {
+      await this.refresh();
+      const entry = this.directorDelegations.get(operationId);
+      if (entry === undefined) throw new Error('Missing director registration event');
+      const record = await this.read(entry.path);
+      if (record.event.event.kind !== 'director_message' || record.event.event.registration === undefined) {
+        throw new Error('Approved director proposal required');
+      }
+      await this.write({ ...record, registration: value });
+    });
+  }
+
+  withDirectorRegistrationLock<T>(operationId: string, signal: AbortSignal, action: () => Promise<T>): Promise<T> {
+    return this.lock.exclusiveWithAcquisitionTimeout(join(this.directory, `registration-${fileKey(operationId)}.lock`), action,
+      { signal, timeoutMs: 5000 });
+  }
+
   private readDirectorDelegationRecord(operationId: string, signal: AbortSignal) {
     return this.exclusive(async () => {
       signal.throwIfAborted();
@@ -307,6 +342,8 @@ export class FileEventStore implements EventStore, ConversationTurns {
         const path = this.ids.get(event.eventId) ?? this.requests.get(requestKey(event));
         if (path !== undefined) {
           const stored = await this.read(path);
+          if (event.event.kind === 'director_message' && event.event.registration !== undefined
+            && !isDeepStrictEqual(stored.event.event, event.event)) throw new Error('Conflicting approved director proposal');
           // 廃止した待機・実行中イベントを duplicate 経由で再びキューへ戻さない。
           const state = isRetiredWatchEvent(stored.event) && stored.state !== 'settling' ? 'settled' : stored.state;
           return { kind: 'duplicate', event: stored.event, state };
@@ -348,7 +385,8 @@ export class FileEventStore implements EventStore, ConversationTurns {
         if (stored.generation !== turn.generation) throw new Error('Conflicting started turn');
         return;
       }
-      await this.write({ state: 'running', event: record.event, turn: { conversationId: turn.conversationId, operationId: turn.operationId, generation: turn.generation } });
+      await this.write({ state: 'running', event: record.event, turn: { conversationId: turn.conversationId, operationId: turn.operationId, generation: turn.generation },
+        ...(record.registration === undefined ? {} : { registration: record.registration }) });
     });
   }
 
@@ -362,7 +400,8 @@ export class FileEventStore implements EventStore, ConversationTurns {
         return;
       }
       if (record.state !== 'running' || record.turn.generation !== result.generation) throw new Error('Result has no matching running turn');
-      await this.write({ state: 'settling', event: record.event, result });
+      await this.write({ state: 'settling', event: record.event, result,
+        ...(record.registration === undefined ? {} : { registration: record.registration }) });
     });
   }
 
@@ -373,7 +412,7 @@ export class FileEventStore implements EventStore, ConversationTurns {
       if (result.outcome.kind === 'deferred' && record.state === 'queued' && isDeepStrictEqual(record.event, result.event)) return;
       if (record.state !== 'settling' && record.state !== 'settled' || !isDeepStrictEqual(record.result, result)) throw new Error('Result was not saved before settlement');
       if (record.state === 'settling') await this.write(result.outcome.kind === 'deferred'
-        ? { state: 'queued', event: record.event } : { ...record, state: 'settled' });
+        ? { state: 'queued', event: record.event, ...(record.registration === undefined ? {} : { registration: record.registration }) } : { ...record, state: 'settled' });
     });
   }
 

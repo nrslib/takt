@@ -35,6 +35,40 @@ const interruptedEvents: TurnEvent[] = [
 ];
 
 describe('event driven daemon dispatcher', () => {
+  it.each(['queued', 'running'] as const)('restores an approved proposal saved as %s without replaying started registration', async (state) => {
+    const h = await harness();
+    const directory = getGlobalConfigDir();
+    const store = new FileEventStore(directory);
+    const managerId = conversationId({ kind: 'repository', repositoryDirectory: '/project' });
+    const event: AcceptedEvent = { ...input('approved', managerId, 'other'), operationId: 'approved-operation', acceptedSequence: 1,
+      lane: 'other', source: 'director', event: {
+      kind: 'director_message', directorConversationId: conversationId({ kind: 'daemon' }), origin: 'human', text: 'Register approved proposal',
+      registration: { directorConversationId: conversationId({ kind: 'daemon' }), managerId, revision: 4,
+        repositoryDirectory: '/project', summary: { objective: 'Approved', acceptanceCriteria: ['Original criterion'], outOfScope: [], constraints: [] } },
+    } };
+    await store.accept(event);
+    if (state === 'running') await store.markStarted(event.eventId, { conversationId: managerId, operationId: event.operationId, generation: 1 });
+    const restarted = await storedDispatcher(h, new FileEventStore(directory));
+    try {
+      if (state === 'queued') {
+        const running = await restarted.runner.started(1);
+        expect(running.input.event).toEqual(event);
+        await restarted.runner.finish(running);
+      }
+      await restarted.dispatcher.drain();
+      expect(restarted.runner.calls.filter((call) => call.input.event.event.kind === 'director_message')).toHaveLength(state === 'queued' ? 1 : 0);
+      for (const followup of restarted.runner.calls.filter((call) => call.input.event.event.kind === 'manager_result')) {
+        await restarted.runner.finish(followup);
+      }
+    } finally { await restarted.dispatcher.control({ kind: 'stop' }); }
+    const restoredAgain = await storedDispatcher(h, new FileEventStore(directory));
+    try {
+      expect(await restoredAgain.dispatcher.accept(event)).toMatchObject({ kind: 'accepted', operationId: event.operationId });
+      await restoredAgain.dispatcher.drain();
+      expect(restoredAgain.runner.calls.filter((call) => call.input.event.event.kind === 'director_message')).toHaveLength(0);
+      expect(h.failures).not.toHaveBeenCalled();
+    } finally { await restoredAgain.dispatcher.control({ kind: 'stop' }); }
+  });
   it.each([
     { kind: 'fire_director_manager' as const, managerId: `manager-${'a'.repeat(64)}` },
     { kind: 'add_director_manager' as const, repositoryDirectories: ['/work/blog', '/work/infra'] },
