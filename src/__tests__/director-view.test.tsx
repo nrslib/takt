@@ -648,6 +648,53 @@ it('attributes model replies without labeling framework notices as Director spee
   });
 });
 
+it('adds a separator only at the boundary between consecutive Director and Manager messages', async () => {
+  const client = new ManagerClientDouble();
+  const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit: vi.fn() }));
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('director.placeholder', 'en')));
+  const operationId = randomUUID();
+  const generation = 1;
+  const state = { ...client.getSnapshot().state!, running: { kind: 'turn' as const, operationId, generation } };
+  client.output({ kind: 'running', state });
+  client.output({ kind: 'turn_text', operationId, generation, message: 'I will check.\n\nThis is the same message.' });
+  client.output({ kind: 'pending', state: { ...state, running: null } });
+  client.output({ kind: 'result', operationId, result: { kind: 'reply', message: 'The check is complete.' } });
+  const notice = { id: 'manager-result', message: 'The report is ready.' };
+  const directorNotice = { author: 'manager' as const };
+  client.output({ kind: 'notice', ...notice, directorNotice });
+  client.change({ connection: 'disconnected', readStatus: 'incomplete' });
+  const missedNotice = { id: 'missed-notice', message: 'The summary is ready too.' };
+  client.change({ connection: 'connected', readStatus: 'complete', items: [
+    { kind: 'display_event', event: notice, directorNotice, directorNotificationRecordedAt: newNoticeTime },
+    { kind: 'display_event', event: missedNotice, directorNotice, directorNotificationRecordedAt: newNoticeTime },
+  ] });
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(missedNotice.message));
+  client.output({ kind: 'user_message', operationId: randomUUID(), message: 'Show the report.' });
+  client.output({ kind: 'result', operationId: randomUUID(), result: { kind: 'reply', message: 'Here it is.' } });
+  client.output({ kind: 'progress', operationId: randomUUID(), message: 'Framework progress' });
+  client.output({ kind: 'result', operationId: randomUUID(), result: { kind: 'reply', message: 'The report is open.' } });
+
+  await vi.waitFor(() => {
+    const lines = stripAnsi(app.lastFrame()!).split('\n');
+    const end = lines.findIndex((line) => line.includes('The report is open.'));
+    expect(end).toBeGreaterThan(0);
+    expect(lines.slice(0, end + 1).map((line) => line.trim()).filter(Boolean)).toEqual([
+      '● Director｜I will check.',
+      'This is the same message.',
+      expect.stringMatching(/^─+$/u),
+      '● Director｜The check is complete.',
+      expect.stringMatching(/^─+$/u),
+      '● Manager｜The report is ready.',
+      expect.stringMatching(/^─+$/u),
+      '● Manager｜The summary is ready too.',
+      '❯ Show the report.',
+      '● Director｜Here it is.',
+      '● Framework progress',
+      '● Director｜The report is open.',
+    ]);
+  });
+});
+
 it.each([false, true])('reports one slow snapshot failure and resumes polling (connection error: %s)', async (connectionError) => {
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
   const client = new ManagerClientDouble();

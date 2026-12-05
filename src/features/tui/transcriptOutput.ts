@@ -9,9 +9,14 @@ export const THINKING_MARKER = '◇ ';
 export const TOOL_MARKER = '◆ ';
 export const MARKER_WIDTH = 2;
 export const MARKER_INDENT = ' '.repeat(MARKER_WIDTH);
+export const TRANSCRIPT_SEPARATOR = '─'.repeat(12);
 
 const INDENT = MARKER_INDENT;
 const CLEAR_TO_LINE_END = '\x1b[K';
+
+export function formatTranscriptSeparatorOutput(columns: number): string {
+  return `${chalk.gray(TRANSCRIPT_SEPARATOR.slice(0, columns))}\n`;
+}
 
 /**
  * Commit paragraphs without width-dependent newlines or space padding. Native
