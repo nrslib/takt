@@ -539,6 +539,45 @@ describe('runReportPhase retry with new session', () => {
     expect(vi.mocked(runAgent)).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    ['a rate-limited response', { status: 'rate_limited', errorKind: 'rate_limit' }],
+    ['a rate limit reported with status error', { status: 'error', errorKind: 'rate_limit' }],
+    ['a provider stream parse error', { status: 'error', failureCategory: 'provider_stream_parse_error' }],
+    ['a changed credential binding', { status: 'error', failureCategory: 'credential_binding_changed' }],
+    ['an unsupported session continuation', { status: 'error', failureCategory: 'session_continuation_unsupported' }],
+  ] as const)('keeps credentials and response content out of the event and span for %s', async (_name, fields) => {
+    const reportDir = join(tmpRoot, '.takt', 'runs', 'sample-run', 'reports');
+    const step = createStep('02-coder.md');
+    const ctx = createContext(reportDir, 'Implemented feature X');
+    const phaseComplete = vi.fn();
+    ctx.onPhaseComplete = phaseComplete;
+    const rawError = 'upstream refused api_key=LEAKED1 Authorization: Bearer LEAKED2TOKEN99';
+    queueRunAgentResponses([{
+      persona: 'coder',
+      content: 'BODY_MARKER',
+      error: rawError,
+      timestamp: new Date('2026-11-25T00:00:00Z'),
+      ...fields,
+    }]);
+
+    // The caller still receives the provider's own error text.
+    if ('errorKind' in fields) {
+      const result = await runReportPhase(step, 1, ctx);
+      expect(result).toMatchObject({ rateLimited: true, response: { error: rawError } });
+    } else {
+      await expect(generateReportPhase(step, 1, ctx)).rejects.toThrow(rawError);
+    }
+
+    expect(phaseComplete).toHaveBeenCalledOnce();
+    expect(phaseComplete.mock.calls[0]?.[3]).toBe('');
+    expect(phaseComplete.mock.calls[0]?.[5]).toContain('upstream refused api_key=[REDACTED] Authorization: Bearer [REDACTED]');
+    expect(capturedOutcomes.at(-1)).toMatchObject({ content: '' });
+    const observed = JSON.stringify([phaseComplete.mock.calls, capturedOutcomes.at(-1)]);
+    for (const secret of ['LEAKED1', 'LEAKED2TOKEN99', 'BODY_MARKER']) {
+      expect(observed).not.toContain(secret);
+    }
+  });
+
   it.each(['session_continuation_unsupported', 'credential_binding_changed'] as const)('does not retry %s or replace the saved session', async (failureCategory) => {
     const reportDir = join(tmpRoot, '.takt', 'runs', 'sample-run', 'reports');
     const step = createStep('02-coder.md');
@@ -1279,7 +1318,165 @@ describe('runReportPhase retry with new session', () => {
     expect(secondFileOptions.sessionId).toBe('session-resume-1');
   });
 
-  it('should log only classified retry failure reasons when fallback succeeds', async () => {
+  it('should report the redacted provider error on phase complete and in the retry log', async () => {
+    // Given
+    const reportDir = join(tmpRoot, '.takt', 'runs', 'sample-run', 'reports');
+    const step = createStep('03-provider-error-summary.md');
+    const ctx = createContext(reportDir, 'Implemented feature X', 'session-resume-1');
+    const phaseComplete = vi.fn();
+    ctx.onPhaseComplete = phaseComplete;
+    queueRunAgentResponses([
+      {
+        persona: 'coder',
+        status: 'error',
+        content: 'RESPONSE_BODY_MARKER partial report text',
+        timestamp: new Date('2026-11-25T00:00:00Z'),
+        error: [
+          'connect ECONNREFUSED 10.0.0.5:8000',
+          'Authorization: Bearer header-credential-1',
+          'api_key=key-credential-2 sk-abcdefgh12345678',
+        ].join('\n'),
+        failureCategory: 'provider_error',
+      },
+      {
+        persona: 'coder',
+        status: 'done',
+        content: '# Report\nRecovered on retry',
+        timestamp: new Date('2026-11-25T00:00:01Z'),
+      },
+    ]);
+
+    // When
+    await runReportPhase(step, 1, ctx);
+
+    // Then
+    const eventError = phaseComplete.mock.calls[0]?.[5] as string;
+    expect(eventError).toBe(
+      'Report phase provider returned status "error" (provider_error): '
+      + 'connect ECONNREFUSED 10.0.0.5:8000 Authorization: Bearer [REDACTED] api_key=[REDACTED] [REDACTED]',
+    );
+    expect(phaseComplete.mock.calls[0]?.[3]).toBe('');
+    expect(phaseComplete.mock.calls[0]?.[4]).toBe('error');
+    expect(infoSpy).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ reason: 'provider_error', detail: eventError }),
+    );
+    const observed = JSON.stringify([phaseComplete.mock.calls, infoSpy.mock.calls]);
+    for (const secret of ['header-credential-1', 'key-credential-2', 'sk-abcdefgh12345678', 'RESPONSE_BODY_MARKER']) {
+      expect(observed).not.toContain(secret);
+    }
+  });
+
+  it.each([
+    ['an Authorization header credential', 'upstream rejected Authorization: Bearer HEADERSECRET99', 'HEADERSECRET99'],
+    ['a known API token', 'upstream rejected sk-abcdefgh12345678', 'sk-abcdefgh12345678'],
+    ['a long token-like string', 'denied for wJalrXUtnFEMI0K7MDENGbPxRfiCYEXAMPLEKEY99 today', 'wJalrXUtnFEMI0K7MDENGbPxRfiCYEXAMPLEKEY99'],
+    ['a macOS home directory user name', 'ENOENT: open /Users/alice/.takt/config.yaml', 'alice'],
+    ['a Linux home directory user name', 'ENOENT: open /home/bob/.takt/config.yaml', 'bob'],
+    ['a Windows home directory user name', 'ENOENT: open C:\\Users\\carol\\.takt\\config.yaml', 'carol'],
+  ])('should keep %s out of the provider error summary', async (_name, error, secret) => {
+    const reportDir = join(tmpRoot, '.takt', 'runs', 'sample-run', 'reports');
+    const step = createStep('03-provider-error-secret.md');
+    const ctx = createContext(reportDir, 'Implemented feature X', 'session-resume-1');
+    const phaseComplete = vi.fn();
+    ctx.onPhaseComplete = phaseComplete;
+    queueRunAgentResponses([
+      { persona: 'coder', status: 'error', content: '', timestamp: new Date('2026-11-25T00:00:00Z'), error },
+      { persona: 'coder', status: 'done', content: '# Report\nRecovered on retry', timestamp: new Date('2026-11-25T00:00:01Z') },
+    ]);
+
+    await runReportPhase(step, 1, ctx);
+
+    const observed = JSON.stringify([phaseComplete.mock.calls, infoSpy.mock.calls]);
+    expect(observed).toContain('Report phase provider returned status');
+    expect(observed).not.toContain(secret);
+  });
+
+  it('should keep the path after a home directory user name and UUIDs in the provider error summary', async () => {
+    const reportDir = join(tmpRoot, '.takt', 'runs', 'sample-run', 'reports');
+    const step = createStep('03-provider-error-path.md');
+    const ctx = createContext(reportDir, 'Implemented feature X', 'session-resume-1');
+    const phaseComplete = vi.fn();
+    ctx.onPhaseComplete = phaseComplete;
+    queueRunAgentResponses([
+      {
+        persona: 'coder', status: 'error', content: '', timestamp: new Date('2026-11-25T00:00:00Z'),
+        error: 'ENOENT: open /Users/alice/.takt/config.yaml at commit 7868714bb04d20e71c498fb5653a45e523880935'
+          + ' request 0f8fad5b-d9cb-469f-a165-70867728950e',
+      },
+      { persona: 'coder', status: 'done', content: '# Report\nRecovered on retry', timestamp: new Date('2026-11-25T00:00:01Z') },
+    ]);
+
+    await runReportPhase(step, 1, ctx);
+
+    expect(phaseComplete.mock.calls[0]?.[5]).toBe(
+      'Report phase provider returned status "error": ENOENT: open /Users/<user>/.takt/config.yaml at commit [REDACTED]'
+      + ' request 0f8fad5b-d9cb-469f-a165-70867728950e',
+    );
+  });
+
+  it('should bound a long provider error on phase complete', async () => {
+    const reportDir = join(tmpRoot, '.takt', 'runs', 'sample-run', 'reports');
+    const step = createStep('03-provider-error-bounded.md');
+    const ctx = createContext(reportDir, 'Implemented feature X', 'session-resume-1');
+    const phaseComplete = vi.fn();
+    ctx.onPhaseComplete = phaseComplete;
+    queueRunAgentResponses([
+      {
+        persona: 'coder',
+        status: 'error',
+        content: '',
+        timestamp: new Date('2026-11-25T00:00:00Z'),
+        error: `upstream timeout ${'x'.repeat(5000)}`,
+      },
+      {
+        persona: 'coder',
+        status: 'done',
+        content: '# Report\nRecovered on retry',
+        timestamp: new Date('2026-11-25T00:00:01Z'),
+      },
+    ]);
+
+    await runReportPhase(step, 1, ctx);
+
+    const eventError = phaseComplete.mock.calls[0]?.[5] as string;
+    expect(eventError.startsWith('Report phase provider returned status "error": upstream timeout xxx')).toBe(true);
+    expect(eventError.endsWith('…')).toBe(true);
+    expect(eventError.length).toBeLessThan(400);
+  });
+
+  it.each([
+    ['undefined', undefined],
+    ['empty', ''],
+    ['whitespace-only', '  \n\t  '],
+  ])('should keep the status-only message when the provider error text is %s', async (_label, error) => {
+    const reportDir = join(tmpRoot, '.takt', 'runs', 'sample-run', 'reports');
+    const step = createStep('03-provider-error-no-text.md');
+    const ctx = createContext(reportDir, 'Implemented feature X', 'session-resume-1');
+    const phaseComplete = vi.fn();
+    ctx.onPhaseComplete = phaseComplete;
+    queueRunAgentResponses([
+      {
+        persona: 'coder',
+        status: 'error',
+        content: 'RESPONSE_BODY_MARKER only content',
+        ...(error === undefined ? {} : { error }),
+        timestamp: new Date('2026-11-25T00:00:00Z'),
+      },
+      {
+        persona: 'coder',
+        status: 'done',
+        content: '# Report\nRecovered on retry',
+        timestamp: new Date('2026-11-25T00:00:01Z'),
+      },
+    ]);
+
+    await runReportPhase(step, 1, ctx);
+
+    expect(phaseComplete.mock.calls[0]?.[5]).toBe('Report phase provider returned status "error"');
+  });
+
+  it('should keep credentials and response content out of retry logs when fallback succeeds', async () => {
     // Given
     const reportDir = join(tmpRoot, '.takt', 'runs', 'sample-run', 'reports');
     const step = createStep('03-redacted-fallback-log.md');
@@ -1313,9 +1510,11 @@ describe('runReportPhase retry with new session', () => {
 
     // Then
     const infoPayload = JSON.stringify(infoSpy.mock.calls);
-    expect(infoPayload).not.toContain('SECRET_TOKEN');
+    expect(infoPayload).not.toContain('abc123');
+    expect(infoPayload).not.toContain('retry content');
     const phaseCompletePayload = JSON.stringify(phaseComplete.mock.calls);
-    expect(phaseCompletePayload).not.toContain('SECRET_TOKEN');
+    expect(phaseCompletePayload).not.toContain('abc123');
+    expect(phaseCompletePayload).not.toContain('retry content');
     expect(phaseComplete).toHaveBeenNthCalledWith(
       2,
       step,
@@ -1323,7 +1522,7 @@ describe('runReportPhase retry with new session', () => {
       'report',
       '',
       'error',
-      'Report phase provider returned status "error"',
+      'Report phase provider returned status "error": SECRET_TOKEN=[REDACTED] from retry error',
       undefined,
       undefined,
     );
@@ -2467,7 +2666,7 @@ describe('runReportPhase provider info', () => {
     });
   });
 
-  it('does not attach raw retry failure content to observability outcomes before fallback succeeds', async () => {
+  it('attaches only the redacted provider error to observability outcomes before fallback succeeds', async () => {
     const reportDir = join(tmpRoot, '.takt', 'runs', 'sample-run', 'reports');
     const step = createProviderInfoStep('fallback-redacted.md');
     const ctx = createProviderInfoContext(reportDir);
@@ -2497,11 +2696,12 @@ describe('runReportPhase provider info', () => {
 
     expect(readFileSync(join(reportDir, 'fallback-redacted.md'), 'utf-8'))
       .toContain('Fallback OK');
-    expect(JSON.stringify(capturedOutcomes)).not.toContain('SECRET_TOKEN');
+    expect(JSON.stringify(capturedOutcomes)).not.toContain('retry-content');
+    expect(JSON.stringify(capturedOutcomes)).not.toContain('retry-error');
     expect(capturedOutcomes[1]).toMatchObject({
       status: 'error',
       content: '',
-      error: 'Report phase provider returned status "error"',
+      error: 'Report phase provider returned status "error": SECRET_TOKEN=[REDACTED]',
     });
   });
 
