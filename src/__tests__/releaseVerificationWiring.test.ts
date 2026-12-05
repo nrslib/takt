@@ -15,6 +15,7 @@ import { basename, dirname, join, relative } from 'node:path';
 import { Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
+import ts from 'typescript';
 import { loadProjectConfig } from '../infra/config/project/projectConfig.js';
 import { describe, expect, it, vi } from 'vitest';
 import type { JsonTestResults } from 'vitest/reporters';
@@ -974,6 +975,16 @@ describe('release verification wiring', () => {
     ) as { scripts: Record<string, string> };
     expect(packageJson.scripts['test:types']).toContain('tsconfig.tests.json');
     expect(packageJson.scripts.test).toContain('test:types');
+  });
+
+  it.each([
+    ['path boundary', ['canonical-path-boundary.test.ts', 'pathBoundary.test.ts']],
+    ['MCP path scope', ['mcp-path-scope.test.ts']],
+  ])('includes the %s regression suites in the test type check', (_area, files) => {
+    const configPath = fileURLToPath(new URL('../../tsconfig.tests.json', import.meta.url));
+    const { error, config } = ts.readConfigFile(configPath, ts.sys.readFile);
+    expect(error).toBeUndefined();
+    expect(config.include).toEqual(expect.arrayContaining(files.map((file) => `src/__tests__/${file}`)));
   });
 
   it.each(['new engine.WorkflowEngine(config)', 'engine.runAllTasks(tasks)'])(
