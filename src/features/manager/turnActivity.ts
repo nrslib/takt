@@ -5,7 +5,7 @@ import type { ToolActivityEvent } from '../../shared/tool-activity/types.js';
 import type { ManagerTurnInput } from './turnExecutor.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitiveText.js';
 import { REDACTED_VALUE } from '../../shared/utils/sensitive-text.js';
-import { toSingleLineText } from '../tui/displayText.js';
+import { toDisplayText, toSingleLineText } from '../tui/displayText.js';
 
 const redactedBytes = Buffer.from(REDACTED_VALUE, 'utf8');
 
@@ -39,7 +39,7 @@ export function createTurnActivityReporter(report: (activity: ConversationActivi
     const message = text;
     discard();
     if (message.trim() === '') return;
-    const bytes = Buffer.from(sanitizeSensitiveText(message), 'utf8');
+    const bytes = Buffer.from(toDisplayText(sanitizeSensitiveText(message)), 'utf8');
     let start = 0;
     while (start < bytes.length) {
       let end = Math.min(start + MAX_CONVERSATION_TEXT_BYTES, bytes.length);

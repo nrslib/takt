@@ -9,6 +9,8 @@ import { MAX_PROCESS_PROGRESS_BYTES } from '../core/daemon/processProtocol.js';
 import type { Provider } from '../infra/providers/types.js';
 import { withProgressNotesGuidance } from '../shared/prompts/progress-notes.js';
 import { expandImageAttachmentPlaceholders } from '../infra/providers/imageAttachmentPrompt.js';
+import { toDisplayText } from '../features/tui/displayText.js';
+import { MAX_CONVERSATION_TEXT_BYTES } from '../shared/types/conversation-activity.js';
 
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 
@@ -333,6 +335,22 @@ it('keeps normal-tool progress equal to the reply and suppresses the final-outpu
   expect(await executor.execute({ ...input, onText, onToolEvent })).toMatchObject({ message: '確認しました' });
   expect(onText).toHaveBeenCalledExactlyOnceWith('確認しました');
   expect(onToolEvent.mock.calls.map(([event]) => event.type)).toEqual(['tool_use', 'tool_result', 'tool_use']);
+});
+
+it('removes terminal control sequences before splitting progress text into chunks', async () => {
+  const { call, executor, input } = fixture();
+  const displayedChunks: string[] = [];
+  const text = 'a'.repeat(MAX_CONVERSATION_TEXT_BYTES - 4) + '\u001b[31mZ\u001b[0m';
+  call.mockImplementationOnce(async (_prompt, options) => {
+    options.onStream!({ type: 'text', data: { text } });
+    options.onStream!({ type: 'tool_use', data: { id: 'tool', tool: 'Bash', input: {} } });
+    return success;
+  });
+
+  await executor.execute({ ...input, onText: (chunk) => displayedChunks.push(toDisplayText(chunk)) });
+
+  expect(displayedChunks.join('')).toBe('a'.repeat(MAX_CONVERSATION_TEXT_BYTES - 4) + 'Z');
+  for (const chunk of displayedChunks) expect(Buffer.byteLength(chunk)).toBeLessThanOrEqual(MAX_CONVERSATION_TEXT_BYTES);
 });
 
 it.each(['final tool only', 'plain text only'] as const)('returns one manager reply without progress for %s', async (mode) => {
