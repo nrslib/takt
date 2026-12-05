@@ -3,13 +3,13 @@
   "version": "1.0.0",
   "private": true,
   "dependencies": {
-    "@earendil-works/pi-ai": "1.7.0",
-    "@earendil-works/pi-coding-agent": "1.7.0"
+    "@earendil-works/pi-ai": "1.8.0",
+    "@earendil-works/pi-coding-agent": "1.8.0"
   },
   "overrides": {
     "cross-spawn": "7.1.2",
     "@earendil-works/pi-coding-agent": {
-      "minimatch": "11.0.4",
+      "minimatch": "11.0.9",
       "undici": "8.12.4"
     }
   }
