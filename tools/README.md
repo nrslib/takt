@@ -38,15 +38,3 @@ CSV 出力には `persona` と `tags` の列が含まれます。`tags` は `|` 
 ```
 
 依存: `node`, `jq`
-
-## debug-log-viewer.html
-
-デバッグログ（`.takt/runs/*/logs/*.log`）をブラウザで閲覧できます。
-
-## jsonl-viewer.html
-
-JSONL ファイル（セッションログ、イベントログなど）をブラウザで閲覧できます。
-
-## prompt-log-viewer.html
-
-プロンプトログ（`*-prompts.jsonl`）をブラウザで閲覧できます。
