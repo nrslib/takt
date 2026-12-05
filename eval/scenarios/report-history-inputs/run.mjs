@@ -7,7 +7,7 @@ const repository = fileURLToPath(new URL('../../../', import.meta.url));
 const model = process.argv[2] ?? 'gpt-6.1-sol';
 const roles = process.argv[3] === undefined ? ['fix-plan', 'loop-monitor'] : [process.argv[3]];
 assert(roles.every(role => ['fix-plan', 'loop-monitor'].includes(role)));
-const directory = resolve(repository, 'eval/results/report-history-inputs', new Date().toISOString().replaceAll(':', '-'));
+const directory = resolve(repository, 'eval/.results/report-history-inputs', new Date().toISOString().replaceAll(':', '-'));
 const controller = new AbortController();
 const abort = () => controller.abort();
 process.once('SIGINT', abort);

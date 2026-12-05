@@ -990,7 +990,6 @@
     "src/core/daemon/messages.ts",
     "src/core/daemon/ports.ts",
     "src/core/daemon/processProtocol.ts",
-    "vitest.config.inline-utterance-eval.ts",
     "vitest.config.tell-eval.ts"
   ],
   "exclude": []

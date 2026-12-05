@@ -10,6 +10,8 @@ worker pool 将 daemon 自动执行的 manager 目标任务分配给 daemon 所�
 
 daemon 确定任务的原始 SHA 并将其 push 到 origin。worker 从 origin 获取该 SHA 的代码，从 daemon 接收任务指示、附件、workflow、facet 和解析后的配置。无需在各 worker 上手动放置仓库专用的 TAKT 配置或 workflow。
 
+每次任务执行时，daemon 发送的输入文件总大小上限为 64 MiB。文件和目录各最多 256 个，相对路径最长为 4,096 个字符。
+
 worker 将成果 push 到 origin，并把 run 日志和报告发送给 daemon。daemon 接收记录、fetch 成果并核对 SHA 后才保存完成状态。连接成功本身不代表任务成功。
 
 ## 准备 daemon 机器
@@ -84,7 +86,13 @@ exec takt worker --url "$WORKER_DAEMON_URL"
 
 在 worker 启动输出中确认 `Worker cloud-1 connected`。随后在 daemon 机器的 manager 中提交目标任务，检查任务列表中的 worker 名称、执行结果，以及汇集到 daemon 的 run 日志和报告。任务也可能由 `builtin` 执行。如果为了单独验证远程执行而临时将内置上限设为0，验证后应恢复并重启 daemon。在此期间，PR 合并任务和没有 origin 的任务无法推进。
 
-断开连接的执行可在60秒 lease 期限内在同一 worker 上继续。过期任务被记录为失败，已接收的记录保留。失败任务会在原 worker 上预留一个槽位。requeue/retry 时，如果原 worker 的工作目录仍在，可以恢复执行。注册被删除或重试时持续断连60秒，则使用其他 worker 的空闲容量，从保存的原始 SHA 重新开始。工作目录丢失时，也会在新目录中从原始 SHA 开始。不会把执行中途的状态转移到其他 worker。
+如果在 60 秒的重连宽限期内恢复连接，任务可在同一 worker 上继续执行。daemon 重启后仍使用原截止时间，停机时间也计入宽限期。过期任务被记录为失败，已接收的记录保留。只要项目中还有正在运行且分配仍然有效的远程任务，`takt run` 和 `takt watch` 就会拒绝在该项目中启动。
+
+如果目标尚未中止，远程任务失败时会在原 worker 上预留一个并发名额。该预留只计入 worker 的并发上限。requeue/retry 时，如果原 worker 的工作目录仍在，可以使用预留名额恢复执行。一旦该重试可以执行，就优先于同一项目中的普通待处理任务。注册被删除或重试时持续断连60秒，则使用其他 worker 的空闲容量，从保存的原始 SHA 重新开始。工作目录丢失时，也会在新目录中从原始 SHA 开始。不会把执行中途的状态转移到其他 worker。
+
+删除任务会释放预留名额。任务删除会等待 worker 确认工作目录已删除。如果在 60 秒内未收到确认，任务删除会失败，预留名额仍会保留。
+
+如果 daemon 无法确认内置 worker 在某个项目中启动的进程已经退出，就会暂停向该项目分配新任务，直到当前 daemon 实例停止。
 
 在 daemon 机器上运行以下命令可删除注册。正在连接的 worker 会被断开，此后不再接受该分配的成果。
 

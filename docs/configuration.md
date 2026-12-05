@@ -315,6 +315,8 @@ Credential values accept only `${ENV_NAME}` references, not plaintext secrets. R
 
 Delivered values overlay each task subprocess's environment and apply to the corresponding TAKT provider credential settings. Explicitly delivered values take precedence over existing worker credentials; undistributed entries use existing worker authentication. The worker process and other concurrent tasks' environments are unchanged. The connection token is separate from task authentication and is not passed to task subprocesses. Git tokens are not embedded in origin URLs or saved Git configuration; the helper uses them for requests matching the assigned origin's protocol and host.
 
+For MCP servers used by remote tasks, specify authentication values as environment variable references such as `${MCP_TOKEN}` and set the referenced variables on the worker. HTTP and SSE authentication headers also accept `${env:MCP_TOKEN}`. The daemon rejects hard-coded MCP authentication values before saving the remote task input.
+
 Daemon settings are read at startup. After changing them, stop with `takt daemon stop` and start again. For source environment variable changes, update the service environment and restart as well. Removing a registration does not revoke distributed Git tokens; revoke them on GitHub when necessary.
 
 ## Caccia Review Loop

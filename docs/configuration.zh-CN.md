@@ -308,6 +308,8 @@ daemon:
 
 分发值覆盖每个任务子进程的环境，并应用于对应的 TAKT provider 认证配置。明确分发的值优先于 worker 的既有认证，未分发的项目使用 worker 的既有认证。不修改 worker 本身或其他并发任务的环境。连接令牌与任务认证分离，不会传给任务子进程。Git 令牌不会嵌入 origin URL 或保存的 Git 配置；helper 仅用于与分配的 origin 的 protocol 和 host 匹配的请求。
 
+远程任务使用的 MCP 服务器应通过 `${MCP_TOKEN}` 等环境变量引用指定认证值，并在 worker 上设置所引用的变量。HTTP 和 SSE 认证请求头也支持 `${env:MCP_TOKEN}`。如果直接填写 MCP 认证值，daemon 会在保存远程任务的输入前拒绝该配置。
+
 daemon 配置在启动时读取。修改后通过 `takt daemon stop` 停止，再重新启动。修改引用的环境变量时，也要更新服务环境并重启。删除注册不会撤销已分发的 Git 令牌；必要时还需在 GitHub 上撤销。
 
 ## Caccia Review Loop
