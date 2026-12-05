@@ -7,6 +7,8 @@ import type { RunAgentOptions } from '../agents/runner.js';
 import type { AgentResponse, WorkflowConfig } from '../core/models/index.js';
 import { WorkflowEngine } from '../core/workflow/index.js';
 import { reportPhaseEventTools } from '../core/workflow/report-phase-tools.js';
+import { buildSessionKey } from '../core/workflow/session-key.js';
+import { AGENT_FAILURE_CATEGORIES } from '../shared/types/agent-failure.js';
 import type { StreamEvent } from '../shared/types/provider.js';
 import { normalizeRule } from '../infra/config/loaders/workflowRuleNormalizer.js';
 import { LiveInterventionFileStore } from '../infra/workflow/live-intervention-store.js';
@@ -374,6 +376,45 @@ describe('WorkflowEngine report fallback integration', () => {
       expect(structuredCaller.judgeStatus).not.toHaveBeenCalled();
     },
   );
+
+  it.each([1, 2])('keeps the saved Kiro session and aborts after a verification failure in Phase %i', async (phase) => {
+    const config = workflowConfig();
+    const sessionId = 'persisted-kiro-session';
+    const sessionKey = buildSessionKey(config.steps[0]!, { provider: 'kiro' });
+    const diagnostic = 'Kiro session lookup failed.';
+    const failureCategory = AGENT_FAILURE_CATEGORIES.SESSION_VERIFICATION_FAILED;
+    if (phase === 2) {
+      queueAttempt(response({ content: 'Implementation complete', sessionId }));
+    }
+    queueAttempt(response({ status: 'error', content: diagnostic, error: diagnostic, failureCategory, sessionId }));
+    const structuredCaller: StructuredCaller = {
+      judgeStatus: vi.fn(), evaluateCondition: vi.fn(), decomposeTask: vi.fn(), requestMoreParts: vi.fn(),
+    };
+    const onSessionUpdate = vi.fn();
+    const engine = new WorkflowEngine(config, tmpRoot, 'Task', {
+      projectCwd: tmpRoot,
+      provider: 'kiro',
+      initialSessions: { [sessionKey]: sessionId },
+      onSessionUpdate,
+      structuredCaller,
+      reportFallbackProvider: { provider: 'codex', model: 'fallback' },
+    });
+    const onAbort = vi.fn();
+    engine.on('workflow:abort', onAbort);
+
+    const state = await engine.run();
+
+    expect(state.status).toBe('aborted');
+    expect(runAgent).toHaveBeenCalledTimes(phase);
+    expect(vi.mocked(runAgent).mock.calls[phase - 1]?.[2]).toMatchObject({
+      resolvedProvider: 'kiro',
+      sessionId,
+    });
+    expect(structuredCaller.judgeStatus).not.toHaveBeenCalled();
+    expect(onAbort.mock.calls[0]?.[3]).toMatchObject({ kind: 'step_error', failureCategory, error: diagnostic });
+    expect(state.personaSessions.get(sessionKey)).toBe(sessionId);
+    expect(onSessionUpdate).not.toHaveBeenCalled();
+  });
 
   it('should pass configured fallback provider to the final report runAgent call and write the report', async () => {
     queueAttempt(response({

@@ -20,7 +20,7 @@ vi.mock('node:fs', async (importOriginal) => {
 
 vi.mock('../infra/kiro/sessionList.js', async (importOriginal) => ({
   ...await importOriginal<typeof import('../infra/kiro/sessionList.js')>(),
-  requireKiroSessionInWorkspace: vi.fn(async () => {}),
+  requireKiroSessionInWorkspace: vi.fn(async (options: { cwd: string }) => options.cwd),
 }));
 
 vi.mock('../shared/utils/index.js', async (importOriginal) => ({

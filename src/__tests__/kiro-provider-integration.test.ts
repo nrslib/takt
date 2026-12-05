@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { chmodSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -16,6 +16,7 @@ vi.mock('node:child_process', () => ({
 import { invalidateGlobalConfigCache } from '../infra/config/global/globalConfig.js';
 import { listKiroSessions } from '../infra/kiro/sessionList.js';
 import { KiroProvider } from '../infra/providers/kiro.js';
+import { AGENT_FAILURE_CATEGORIES } from '../shared/types/agent-failure.js';
 
 type MockChildProcess = EventEmitter & {
   stdin: EventEmitter & {
@@ -82,6 +83,7 @@ describe('KiroProvider integration', () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllEnvs();
     if (originalConfigDir !== undefined) {
       process.env.TAKT_CONFIG_DIR = originalConfigDir;
@@ -168,10 +170,119 @@ describe('KiroProvider integration', () => {
 
     const result = await agent.call('inspect the workspace', { cwd: testDir, sessionId });
 
-    expect(result.status).toBe('error');
-    expect(result.error).toContain('could not be verified in the current workspace');
+    expect(result).toMatchObject({
+      status: 'error',
+      error: expect.stringContaining('could not be verified in the current workspace. Start a new session.'),
+      failureCategory: AGENT_FAILURE_CATEGORIES.SESSION_VERIFICATION_FAILED,
+      sessionId,
+    });
     expect(mockSpawn).toHaveBeenCalledExactlyOnceWith('kiro-cli', ['chat', '--list-sessions', '--format', 'json'],
       expect.objectContaining({ cwd: testDir }));
+  });
+
+  it.each(['invalid JSON', '{}', '[{"sessions":[{}]}]'])('keeps the session ID after malformed session list output %s', async (stdout) => {
+    const agent = new KiroProvider().setup({ name: 'planner' });
+    const sessionId = 'sess_existing';
+    mockSpawnSuccess(stdout);
+
+    const result = await agent.call('continue the conversation', { cwd: testDir, sessionId });
+
+    expect(result).toMatchObject({
+      status: 'error',
+      error: expect.stringContaining('Kiro session lookup failed. Retry the turn.'),
+      failureCategory: AGENT_FAILURE_CATEGORIES.SESSION_VERIFICATION_FAILED,
+      sessionId,
+    });
+    expect(mockSpawn).toHaveBeenCalledExactlyOnceWith('kiro-cli', ['chat', '--list-sessions', '--format', 'json'],
+      expect.objectContaining({ cwd: testDir }));
+  });
+
+  it('reports a session lookup timeout and can resume the same session on the next attempt', async () => {
+    vi.useFakeTimers();
+    const sessionId = 'sess_existing';
+    const child = createMockChildProcess();
+    child.kill.mockImplementation((signal) => {
+      queueMicrotask(() => child.emit('close', null, signal));
+      return true;
+    });
+    mockSpawn.mockReturnValueOnce(child).mockImplementationOnce(successfulSpawn(JSON.stringify([
+      { cwd: testDir, sessions: [{ sessionId, source: 'v3' }] },
+    ])));
+    mockSpawnSuccess('continued');
+    const agent = new KiroProvider().setup({ name: 'planner' });
+
+    const pending = agent.call('continue the conversation', { cwd: testDir, sessionId });
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    expect(await pending).toMatchObject({
+      status: 'error',
+      error: expect.stringMatching(/Retry the turn.*timed out/),
+      failureCategory: AGENT_FAILURE_CATEGORIES.SESSION_VERIFICATION_FAILED,
+      sessionId,
+    });
+    expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGTERM');
+    expect(mockSpawn).toHaveBeenCalledTimes(1);
+
+    expect(await agent.call('try again', { cwd: testDir, sessionId })).toMatchObject({
+      status: 'done', content: 'continued', sessionId,
+    });
+    expect(mockSpawn).toHaveBeenNthCalledWith(2, 'kiro-cli', ['chat', '--list-sessions', '--format', 'json'],
+      expect.objectContaining({ cwd: testDir }));
+    expect(mockSpawn).toHaveBeenNthCalledWith(3, 'kiro-cli', expect.arrayContaining(['--resume-id', sessionId]),
+      expect.objectContaining({ cwd: testDir }));
+  });
+
+  it('starts the resumed turn in the verified workspace if the original link changes', async () => {
+    const alias = join(testDir, 'alias');
+    const workspace = join(testDir, 'workspace');
+    const other = join(testDir, 'other');
+    mkdirSync(workspace);
+    mkdirSync(other);
+    symlinkSync(workspace, alias, 'junction');
+    vi.stubEnv('TAKT_KIRO_TRUSTED_WORKSPACES', JSON.stringify([workspace, other]));
+    const sessionId = 'sess_existing';
+    mockSpawn.mockImplementationOnce(() => {
+      rmSync(alias);
+      symlinkSync(other, alias, 'junction');
+      return successfulSpawn(JSON.stringify([{ cwd: workspace, sessions: [{ sessionId, source: 'v3' }] }]))();
+    });
+    mockSpawnSuccess('continued');
+
+    const agent = new KiroProvider().setup({ name: 'planner' });
+    const result = await agent.call('continue the conversation', { cwd: alias, sessionId });
+
+    expect(result).toMatchObject({ status: 'done', content: 'continued', sessionId });
+    expect(mockSpawn).toHaveBeenCalledTimes(2);
+    expect(mockSpawn).toHaveBeenNthCalledWith(1, 'kiro-cli', ['chat', '--list-sessions', '--format', 'json'],
+      expect.objectContaining({ cwd: workspace }));
+    expect(mockSpawn).toHaveBeenNthCalledWith(2, 'kiro-cli', expect.arrayContaining(['--resume-id', sessionId]),
+      expect.objectContaining({ cwd: workspace }));
+  });
+
+  it('refuses to resume when the verified path itself now points to another workspace', async () => {
+    const workspace = join(testDir, 'workspace');
+    const other = join(testDir, 'other');
+    mkdirSync(workspace);
+    mkdirSync(other);
+    vi.stubEnv('TAKT_KIRO_TRUSTED_WORKSPACES', JSON.stringify([workspace, other]));
+    const sessionId = 'sess_existing';
+    mockSpawn.mockImplementationOnce(() => {
+      renameSync(workspace, join(testDir, 'moved'));
+      symlinkSync(other, workspace, 'junction');
+      return successfulSpawn(JSON.stringify([{ cwd: workspace, sessions: [{ sessionId, source: 'v3' }] }]))();
+    });
+
+    const agent = new KiroProvider().setup({ name: 'planner' });
+    const result = await agent.call('continue the conversation', { cwd: workspace, sessionId });
+
+    expect(result).toMatchObject({
+      status: 'error',
+      error: 'The verified Kiro workspace has changed. Retry the turn.',
+      failureCategory: AGENT_FAILURE_CATEGORIES.SESSION_VERIFICATION_FAILED,
+      sessionId,
+    });
+    expect(mockSpawn).toHaveBeenCalledExactlyOnceWith('kiro-cli', ['chat', '--list-sessions', '--format', 'json'],
+      expect.objectContaining({ cwd: workspace }));
   });
 
   it('Given Kiro global config, When provider agent calls real client, Then resolved key and path reach spawn', async () => {

@@ -9,7 +9,7 @@ import type {
 } from '../types.js';
 import { runWithPhaseSpan } from '../observability/workflowSpans.js';
 import { buildPhaseExecutionId } from '../../../shared/utils/phaseExecutionId.js';
-import { AGENT_FAILURE_CATEGORIES } from '../../../shared/types/agent-failure.js';
+import { AGENT_FAILURE_CATEGORIES, isSessionResumeFailureCategory } from '../../../shared/types/agent-failure.js';
 import { getErrorMessage } from '../../../shared/utils/index.js';
 import type { RunAgentOptions } from '../../../agents/types.js';
 import { renderPhaseContext } from '../../../shared/prompts/phase-context.js';
@@ -241,13 +241,12 @@ function isEmptyPhase1Response(response: AgentResponse): boolean {
     && response.content.trim().length === 0;
 }
 
-/** Allow a fresh retry only for provider errors that are not rate limits, aborts, credential changes or unsupported continuation. */
+/** Allow a fresh retry only for provider errors that are not rate limits, aborts or session resume failures. */
 function isProviderErrorEligibleForFreshRetry(response: AgentResponse): boolean {
   return response.status === 'error'
     && response.errorKind !== 'rate_limit'
     && response.failureCategory !== AGENT_FAILURE_CATEGORIES.EXTERNAL_ABORT
-    && response.failureCategory !== AGENT_FAILURE_CATEGORIES.CREDENTIAL_BINDING_CHANGED
-    && response.failureCategory !== AGENT_FAILURE_CATEGORIES.SESSION_CONTINUATION_UNSUPPORTED;
+    && !isSessionResumeFailureCategory(response.failureCategory);
 }
 
 function withEffectiveSession(

@@ -89,6 +89,7 @@ import {
   AGENT_FAILURE_CATEGORIES,
   createAgentFailureError,
   createProviderStreamParseError,
+  isSessionResumeFailureCategory,
 } from '../../../shared/types/agent-failure.js';
 import { buildStructuredJsonSchemaInstruction } from '../../../shared/prompts/index.js';
 import type {
@@ -1792,8 +1793,7 @@ export class StepExecutor {
           if (reportError.failureCategory === AGENT_FAILURE_CATEGORIES.PROVIDER_STREAM_PARSE_ERROR) {
             throw createProviderStreamParseError(reportError.failureMessage ?? getErrorMessage(reportError));
           }
-          if (reportError.failureCategory === AGENT_FAILURE_CATEGORIES.SESSION_CONTINUATION_UNSUPPORTED
-            || reportError.failureCategory === AGENT_FAILURE_CATEGORIES.CREDENTIAL_BINDING_CHANGED) {
+          if (isSessionResumeFailureCategory(reportError.failureCategory)) {
             throw createAgentFailureError(
               reportError.failureCategory,
               reportError.failureMessage ?? getErrorMessage(reportError),

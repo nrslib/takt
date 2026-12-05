@@ -106,7 +106,7 @@ function buildCloseErrorMessage(code: number | null, signal: NodeJS.Signals | nu
   return 'kiro-cli closed without exit code or signal';
 }
 
-function trustedWorkspacePath(cwd: string): string {
+function trustedWorkspacePath(cwd: string, verifiedWorkspace: string | undefined): string {
   const invalidConfiguration = () => createExecError(
     `${KIRO_TRUSTED_WORKSPACES_ENV} must be a JSON array of absolute workspace paths.`,
     { code: 'KIRO_WORKSPACE_TRUST' },
@@ -124,10 +124,15 @@ function trustedWorkspacePath(cwd: string): string {
   }
 
   let workspace: string;
+  const requestedPath = verifiedWorkspace ?? cwd;
   try {
-    workspace = realpathSync.native(cwd);
+    workspace = realpathSync.native(requestedPath);
   } catch {
-    throw createExecError(`Cannot resolve Kiro workspace ${JSON.stringify(cwd)}.`, { code: 'KIRO_WORKSPACE_TRUST' });
+    throw createExecError(`Cannot resolve Kiro workspace ${JSON.stringify(requestedPath)}.`, { code: 'KIRO_WORKSPACE_TRUST' });
+  }
+  // A resume cannot move to another workspace, even when both paths were approved.
+  if (verifiedWorkspace !== undefined && workspace !== verifiedWorkspace) {
+    throw createExecError('The verified Kiro workspace has changed. Retry the turn.', { code: 'KIRO_WORKSPACE_TRUST' });
   }
   // Compare against literal approved paths so a retargeted symlink in the
   // allowlist cannot grant trust to a different workspace.
@@ -142,16 +147,21 @@ function trustedWorkspacePath(cwd: string): string {
 
 export function execKiro(
   args: string[],
-  options: KiroCallOptions,
+  options: KiroCallOptions & { verifiedWorkspace?: string },
   stdinInput?: string,
 ): Promise<KiroExecResult> {
   return new Promise<KiroExecResult>((resolve, reject) => {
+    if (options.abortSignal?.aborted) {
+      reject(createExecError('Kiro execution aborted', { name: 'AbortError' }));
+      return;
+    }
     // Headless Kiro can run workspace hooks and MCP servers before applying
     // tool permissions. Session listing uses the same launch boundary.
-    const cwd = trustedWorkspacePath(options.cwd);
+    const env = buildEnv(options.kiroApiKey, options.childProcessEnv);
+    const cwd = trustedWorkspacePath(options.cwd, options.verifiedWorkspace);
     const child = crossSpawn(options.kiroCliPath ?? KIRO_COMMAND, args, {
       cwd,
-      env: buildEnv(options.kiroApiKey, options.childProcessEnv),
+      env,
       stdio: ['pipe', 'pipe', 'pipe'],
     });
 

@@ -138,6 +138,7 @@
     "src/__tests__/companion-step-executor.integration.test.ts",
     "src/__tests__/companion-structured-call.test.ts",
     "src/__tests__/completion-retry-workflow-schema.test.ts",
+    "src/__tests__/completion-retry.test.ts",
     "src/__tests__/config-env-overrides.test.ts",
     "src/__tests__/config-normalizers-provider-options.test.ts",
     "src/__tests__/config-path-collision.test.ts",

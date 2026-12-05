@@ -249,7 +249,7 @@ describe('ParallelRunner terminal sub-step statuses', () => {
     });
   });
 
-  it.each(['credential_binding_changed', 'session_continuation_unsupported'] as const)(
+  it.each(['credential_binding_changed', 'session_continuation_unsupported', 'session_verification_failed'] as const)(
     'preserves terminal report failure %s in the parent without retry or judgment', async (failureCategory) => {
       const { runner } = makeRunner();
       const step = makeErrorAwareParallelStep();
