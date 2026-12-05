@@ -135,8 +135,11 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
   }, [running?.operationId, running?.generation, snapshot.connection]);
   active.current = busy;
   const canApprove = snapshot.connection === 'connected' && snapshot.readStatus === 'complete';
+  const appendDisplayText = (content: string, role: TranscriptEntry['role']): void => {
+    if (mounted.current) setEntries((previous) => [...previous, { role, content: toDisplayText(content) }]);
+  };
   const append = (content: string, role: TranscriptEntry['role'] = 'system'): void => {
-    if (mounted.current) setEntries((previous) => [...previous, { role, content: toDisplayText(sanitizeSensitiveText(content)) }]);
+    appendDisplayText(sanitizeSensitiveText(content), role);
   };
   const appendUserMessage = (message: { operationId: string; message: string }): void => {
     if (displayedMessages.current.has(message.operationId)) return;
@@ -325,7 +328,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
         if (current.connection === 'connected'
           && !(interrupted?.operationId === output.operationId && interrupted.generation === output.generation)
           && (running == null || running.operationId === output.operationId && running.generation === output.generation)) {
-          append(output.message, 'assistant');
+          appendDisplayText(output.message, 'thinking');
         }
       } else if (output.kind === 'progress' || output.kind === 'reply' || output.kind === 'notice') {
         append(output.message, output.kind === 'reply' ? 'assistant' : 'system');
