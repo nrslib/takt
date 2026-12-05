@@ -131,7 +131,7 @@ TAKT 需要 Node.js `>=22.22.0` 和 Git `>=2.38`（目标完成判定使用 `git
 - `claude-terminal` — 在交互式终端会话中驱动 [Claude Code](https://claude.ai/code)，还需要 [`tmux`](https://github.com/tmux/tmux)
 - `copilot` — [GitHub Copilot CLI](https://docs.github.com/en/copilot/github-copilot-in-the-cli)
 - `cursor` — [Cursor Agent](https://docs.cursor.com/)
-- `kiro` — [Kiro CLI](https://kiro.dev/docs/cli/headless/)
+- `kiro` — 需要 [Kiro CLI](https://kiro.dev/docs/cli/headless/) 3.5.0 或更高版本。TAKT 使用 V3 引擎，打开 V2 保存的对话时会开始新会话。
 - `devin` — [Devin CLI](https://devin.ai/)
 
 可选工具：
@@ -192,6 +192,8 @@ What would you like to do?
 `Create Issue` 会在创建前询问 `Save as a task too? [Y/n]`。Y 或 Enter 会创建 Issue，并继续原有的任务保存和 worktree 设置流程。n 只创建 Issue。Esc 不创建任何内容，并返回同一个菜单。`--pr` 会话不显示 Issue 选项。
 
 在普通 assistant 对话中，可以使用 `/issue 123` 或 `/issue 12 34` 替换当前引用的 Issue，并继续同一个对话。之后的消息和 `/go` 会使用获取到的 Issue 内容。
+
+在普通交互 TUI、manager 和 director 中，可以使用 `/skill:<工具>:<技能名>` 加载 Claude、Codex 或 OpenCode 的技能。按 Tab 可补全工具名和技能名。参阅 [TUI 中的技能展开](./cli-reference.zh-CN.md#tui-中的技能展开)。
 
 ```bash
 # 执行排队任务
@@ -377,7 +379,9 @@ takt director --help
 
 对话由 daemon 持有，关闭并重新打开 TUI 后会继续同一个对话。从另一个负责的仓库启动，也会连接到同一个对话。之前的发言和回复不会重新显示。对话和事件处理都会调用 provider 并产生费用。
 
-manager 推进其负责的仓库或 workspace 的目标，提交任务、整合成果并申请完成。director 为请求选择 manager，需要时按人提供的 Git 仓库绝对路径准备 manager，并提出只需人工确认一次的注册方案。它回答受托目标的普通问题，需要人工判断的问题直接交给人。director 只将人明确提出的合并指令转发给负责的 manager，自己不执行合并。
+manager 推进其负责的仓库或 workspace 的目标，提交任务、整合成果并申请完成。director 为请求选择 manager，需要时根据提供的 Git 仓库绝对路径准备 manager。在 TUI 中输入 `/make-goal`，或在 Slack 对话串中发送 `make-goal`，即可生成注册方案。人工确认后，director 把方案交给负责的 manager，由它注册为单个目标或带有子目标的 Epic。director 回答受托目标的普通问题，需要人工判断的问题直接交给人。director 只将人明确提出的合并指令转发给负责的 manager，由 manager 执行合并。
+
+可以在 director 的 TUI 中粘贴图片并随消息发送。director 可以选择对话中已收到的图片并转交给负责的 manager。有关图片输入方式和 provider 限制，请参阅 [director 使用指南](./director.zh-CN.md)。
 
 manager 选择、注册、Slack 按钮、问题接收方、提升与交回、移除 manager（fire）和 Slack 限制，参阅 [director 使用指南](./director.zh-CN.md)。
 

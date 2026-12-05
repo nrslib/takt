@@ -3,6 +3,7 @@ export const AGENT_FAILURE_CATEGORIES = {
   PART_TIMEOUT: 'part_timeout',
   PROVIDER_ERROR: 'provider_error',
   SESSION_CONTINUATION_UNSUPPORTED: 'session_continuation_unsupported',
+  SESSION_VERIFICATION_FAILED: 'session_verification_failed',
   CREDENTIAL_BINDING_CHANGED: 'credential_binding_changed',
   PROVIDER_STREAM_PARSE_ERROR: 'provider_stream_parse_error',
   STREAM_IDLE_TIMEOUT: 'stream_idle_timeout',
@@ -12,6 +13,18 @@ export const MAX_AGENT_FAILURE_MESSAGE_BYTES = 8 * 1024;
 
 export type AgentFailureCategory =
   typeof AGENT_FAILURE_CATEGORIES[keyof typeof AGENT_FAILURE_CATEGORIES];
+
+const SESSION_RESUME_FAILURE_CATEGORIES = [
+  AGENT_FAILURE_CATEGORIES.SESSION_CONTINUATION_UNSUPPORTED,
+  AGENT_FAILURE_CATEGORIES.SESSION_VERIFICATION_FAILED,
+  AGENT_FAILURE_CATEGORIES.CREDENTIAL_BINDING_CHANGED,
+] as const;
+
+export function isSessionResumeFailureCategory(
+  category: AgentFailureCategory | undefined,
+): category is typeof SESSION_RESUME_FAILURE_CATEGORIES[number] {
+  return SESSION_RESUME_FAILURE_CATEGORIES.some((resumeFailure) => category === resumeFailure);
+}
 
 export interface AgentFailureResponseLike {
   readonly status: string;
@@ -38,6 +51,7 @@ const FAILURE_CATEGORY_PREFIX: Record<AgentFailureCategory, string> = {
   [AGENT_FAILURE_CATEGORIES.PART_TIMEOUT]: 'part timeout',
   [AGENT_FAILURE_CATEGORIES.PROVIDER_ERROR]: 'provider error',
   [AGENT_FAILURE_CATEGORIES.SESSION_CONTINUATION_UNSUPPORTED]: 'session continuation unsupported',
+  [AGENT_FAILURE_CATEGORIES.SESSION_VERIFICATION_FAILED]: 'session verification failed',
   [AGENT_FAILURE_CATEGORIES.CREDENTIAL_BINDING_CHANGED]: 'credential binding changed',
   [AGENT_FAILURE_CATEGORIES.PROVIDER_STREAM_PARSE_ERROR]: 'provider stream parse error',
   [AGENT_FAILURE_CATEGORIES.STREAM_IDLE_TIMEOUT]: 'stream idle timeout',
