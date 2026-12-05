@@ -204,6 +204,42 @@ it.each(['reply', 'notice'] as const)('preserves the %s result kind when receivi
   expect(observer.output).toHaveBeenCalledExactlyOnceWith(output, expect.objectContaining({ operationId }));
 });
 
+it.each(['output', 'snapshot'] as const)('preserves a created goal proposal through a daemon %s transfer', async (purpose) => {
+  const f = fixture();
+  const operationId = randomUUID();
+  const result = { kind: 'proposal_created', proposal: { revision: 7, repositoryDirectory: '/repository' },
+    message: 'ゴール案を作成しました' };
+  const read = f.metadata(7, 2, operationId);
+  const item = purpose === 'output' ? { kind: 'result', operationId, result }
+    : { kind: 'turn_result', operationId, acceptedSequence: 1, result };
+  const items = purpose === 'output' ? [item] : [{ kind: 'state', state: { ...f.state, revision: 7, pending: null } }, item];
+
+  for (const frame of await f.frames(read, items, purpose)) f.receiver.receive(frame);
+
+  if (purpose === 'output') expect(f.observer.output).toHaveBeenCalledExactlyOnceWith(item, expect.objectContaining({ operationId }));
+  else expect(f.observer.item).toHaveBeenCalledExactlyOnceWith(item, read.transferId, read);
+});
+
+it.each([
+  { proposal: { revision: 0, repositoryDirectory: '/repository' } },
+  { proposal: { revision: -1, repositoryDirectory: '/repository' } },
+  { proposal: { revision: 7 } },
+  { proposal: { revision: 7, repositoryDirectory: '' } },
+  { proposal: { revision: 7, repositoryDirectory: 'relative/repository' } },
+  { proposal: { revision: 7, repositoryDirectory: '/repository', extra: true } },
+  { message: null },
+  { extra: true },
+])('rejects malformed created goal proposals without delivering a result: %#', async (invalid) => {
+  const f = fixture();
+  const operationId = randomUUID();
+  const result = { kind: 'proposal_created', proposal: { revision: 7, repositoryDirectory: '/repository' },
+    message: 'ゴール案を作成しました', ...invalid };
+  const values = await f.frames(f.metadata(7, 2, operationId), [{ kind: 'result', operationId, result }], 'output');
+
+  expect(() => { for (const frame of values) f.receiver.receive(frame); }).toThrow();
+  expect(f.observer.output).not.toHaveBeenCalled();
+});
+
 it('rejects a user message belonging to a different operation', async () => {
   const { receiver, observer, metadata, frames } = fixture();
   const read = metadata(5, 2, randomUUID());
