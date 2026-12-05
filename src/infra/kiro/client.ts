@@ -2,7 +2,7 @@ import type { AgentResponse } from '../../core/models/index.js';
 import type { StreamEvent } from '../../shared/types/provider.js';
 import { createLogger, getErrorMessage, stripAnsi } from '../../shared/utils/index.js';
 import { execKiro, type KiroExecError } from './process.js';
-import { isKiroV2SessionId, isKiroV3SessionId } from './sessionList.js';
+import { isKiroV2SessionId, isKiroV3SessionId, requireKiroSessionInWorkspace } from './sessionList.js';
 import type { KiroCallOptions } from './types.js';
 import {
   extractStructuredText,
@@ -298,6 +298,10 @@ function classifyExecutionError(error: KiroExecError, options: KiroCallOptions):
 
   if (error.code === 'ENOENT') {
     return 'kiro-cli binary not found. Install Kiro CLI and ensure `kiro-cli` is in PATH, or set TAKT_KIRO_CLI_PATH/kiro_cli_path.';
+  }
+
+  if (error.code === 'KIRO_WORKSPACE_TRUST') {
+    return redactDetail(error.message, options.kiroApiKey);
   }
 
   if (isAuthenticationError(error)) {
@@ -611,6 +615,9 @@ export class KiroClient {
 
     try {
       const args = buildArgs(effectiveOptions);
+      if (effectiveOptions.sessionId) {
+        await requireKiroSessionInWorkspace(effectiveOptions, effectiveOptions.sessionId);
+      }
       effectiveOptions.onActivity?.({ kind: 'attempt_started' });
       const { stdout } = await execKiro(args, effectiveOptions, promptText);
       const parsed = parseKiroOutput(stdout);

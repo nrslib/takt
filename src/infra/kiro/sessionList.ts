@@ -1,4 +1,4 @@
-import { resolve } from 'node:path';
+import { isAbsolute, resolve } from 'node:path';
 import { createLogger, getErrorMessage } from '../../shared/utils/index.js';
 import { toRecord } from '../structured-cli-output.js';
 import { execKiro } from './process.js';
@@ -69,31 +69,20 @@ export function parseKiroSessionList(output: string): KiroListedSession[] {
   return sessions;
 }
 
-/**
- * Sessions attributable to `cwd`. An envelope without a cwd cannot be
- * attributed to another workspace, so its sessions are kept.
- */
-export function filterKiroSessionsByCwd(
+/** Sessions that Kiro explicitly attributes to the current workspace. */
+function filterKiroSessionsByCwd(
   sessions: KiroListedSession[],
   cwd: string,
 ): KiroListedSession[] {
   const target = resolve(cwd);
   return sessions.filter(
-    (session) => session.cwd === undefined || resolve(session.cwd) === target,
+    (session) => session.cwd !== undefined && isAbsolute(session.cwd) && resolve(session.cwd) === target,
   );
 }
 
-/**
- * Runs `kiro-cli chat --list-sessions --format json`. Returns undefined when the
- * listing cannot be established (non-zero exit, abort, missing binary, or
- * unparseable output) — callers treat that as "session state unknown", not as
- * an empty list.
- */
-export async function listKiroSessions(
-  options: KiroCallOptions,
-): Promise<KiroListedSession[] | undefined> {
+async function readKiroSessions(options: KiroCallOptions): Promise<KiroListedSession[]> {
   if (options.abortSignal?.aborted) {
-    return undefined;
+    throw new Error('Kiro session lookup aborted');
   }
 
   const controller = new AbortController();
@@ -104,18 +93,33 @@ export async function listKiroSessions(
   options.abortSignal?.addEventListener('abort', parentAbortHandler, { once: true });
 
   try {
-    const { stdout } = await execKiro(['chat', '--list-sessions', '--format', 'json'], {
+    const { cwd, stdout } = await execKiro(['chat', '--list-sessions', '--format', 'json'], {
       ...options,
       abortSignal: controller.signal,
     });
     // Only this workspace's sessions may be resumed; a foreign `sess_*` would
     // restart in a different project under --resume-id.
-    return filterKiroSessionsByCwd(parseKiroSessionList(stdout), options.cwd);
-  } catch (rawError) {
-    log.debug('kiro-cli --list-sessions failed', { error: getErrorMessage(rawError) });
-    return undefined;
+    return filterKiroSessionsByCwd(parseKiroSessionList(stdout), cwd);
   } finally {
     clearTimeout(timer);
     options.abortSignal?.removeEventListener('abort', parentAbortHandler);
+  }
+}
+
+/** Returns undefined if the session listing failed, leaving existence unknown. */
+export async function listKiroSessions(options: KiroCallOptions): Promise<KiroListedSession[] | undefined> {
+  try {
+    return await readKiroSessions(options);
+  } catch (rawError) {
+    log.debug('kiro-cli --list-sessions failed', { error: getErrorMessage(rawError) });
+    return undefined;
+  }
+}
+
+export async function requireKiroSessionInWorkspace(options: KiroCallOptions, sessionId: string): Promise<void> {
+  const sessions = await readKiroSessions(options);
+  // --resume-id can select a session from another workspace.
+  if (!sessions.some((session) => session.sessionId === sessionId && session.source === 'v3')) {
+    throw new Error('Cannot resume this Kiro session because it could not be verified in the current workspace. Start a new session.');
   }
 }

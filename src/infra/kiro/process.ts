@@ -1,9 +1,12 @@
+import { realpathSync } from 'node:fs';
+import { isAbsolute } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { crossSpawn, guardChildProcessStreams } from '../../shared/utils/index.js';
 import { pickNestedObservabilityEnv } from '../../shared/telemetry/index.js';
 import type { KiroCallOptions } from './types.js';
 
 const KIRO_COMMAND = 'kiro-cli';
+const KIRO_TRUSTED_WORKSPACES_ENV = 'TAKT_KIRO_TRUSTED_WORKSPACES';
 const KIRO_MAX_BUFFER_BYTES = 10 * 1024 * 1024;
 const KIRO_FORCE_KILL_DELAY_MS_DEFAULT = 1_000;
 const KIRO_ENV_ALLOWLIST = [
@@ -39,6 +42,7 @@ const KIRO_ENV_ALLOWLIST = [
 ];
 
 export type KiroExecResult = {
+  cwd: string;
   stdout: string;
   stderr: string;
 };
@@ -102,14 +106,51 @@ function buildCloseErrorMessage(code: number | null, signal: NodeJS.Signals | nu
   return 'kiro-cli closed without exit code or signal';
 }
 
+function trustedWorkspacePath(cwd: string): string {
+  const invalidConfiguration = () => createExecError(
+    `${KIRO_TRUSTED_WORKSPACES_ENV} must be a JSON array of absolute workspace paths.`,
+    { code: 'KIRO_WORKSPACE_TRUST' },
+  );
+  let allowedPaths: unknown;
+  try {
+    allowedPaths = JSON.parse(process.env[KIRO_TRUSTED_WORKSPACES_ENV] ?? '[]');
+  } catch {
+    throw invalidConfiguration();
+  }
+  if (!Array.isArray(allowedPaths) || !allowedPaths.every(
+    (path: unknown) => typeof path === 'string' && isAbsolute(path),
+  )) {
+    throw invalidConfiguration();
+  }
+
+  let workspace: string;
+  try {
+    workspace = realpathSync.native(cwd);
+  } catch {
+    throw createExecError(`Cannot resolve Kiro workspace ${JSON.stringify(cwd)}.`, { code: 'KIRO_WORKSPACE_TRUST' });
+  }
+  // Compare against literal approved paths so a retargeted symlink in the
+  // allowlist cannot grant trust to a different workspace.
+  if (!allowedPaths.includes(workspace)) {
+    throw createExecError(
+      `Kiro workspace ${JSON.stringify(workspace)} is not approved. Add this path to ${KIRO_TRUSTED_WORKSPACES_ENV} after reviewing its .kiro configuration.`,
+      { code: 'KIRO_WORKSPACE_TRUST' },
+    );
+  }
+  return workspace;
+}
+
 export function execKiro(
   args: string[],
   options: KiroCallOptions,
   stdinInput?: string,
 ): Promise<KiroExecResult> {
   return new Promise<KiroExecResult>((resolve, reject) => {
+    // Headless Kiro can run workspace hooks and MCP servers before applying
+    // tool permissions. Session listing uses the same launch boundary.
+    const cwd = trustedWorkspacePath(options.cwd);
     const child = crossSpawn(options.kiroCliPath ?? KIRO_COMMAND, args, {
-      cwd: options.cwd,
+      cwd,
       env: buildEnv(options.kiroApiKey, options.childProcessEnv),
       stdio: ['pipe', 'pipe', 'pipe'],
     });
@@ -198,7 +239,7 @@ export function execKiro(
       finishOutput();
       settled = true;
       cleanup();
-      resolve({ stdout, stderr });
+      resolve({ cwd, stdout, stderr });
     };
 
     const appendChunk = (target: 'stdout' | 'stderr', chunk: Buffer | string): void => {
