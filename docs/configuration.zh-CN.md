@@ -778,7 +778,7 @@ director:
 
 使用与 manager 相同的 Slack App 和环境变量 `TAKT_SLACK_APP_TOKEN` / `TAKT_SLACK_BOT_TOKEN`。按照[创建 Slack App](#创建-slack-app)的说明，将机器人邀请到 director 频道，并在启动 `takt daemon` 的 shell 中设置这两个变量。令牌只通过环境变量传递，不写入配置文件。修改 Slack 配置后，请重新启动 daemon。
 
-获准用户在 director 频道中的发言会进入 director 对话，不会进入 manager 对话。director 在原消息的消息列中回复。不在 `director.slack.allowed_user_ids` 中的用户发言会被忽略。即使 manager 使用同一频道，普通发言仍交给 director；manager 的询问按钮和对话框操作则使用 `manager.slack.allowed_user_ids`。
+获准用户在 director 频道中的发言会进入 director 对话，不会进入 manager 对话。director 在原消息的线程中发送受理通知，将回复正文作为新消息发布到配置的频道，不附加原发言的链接或对发言者的提及。在已有线程中发言时也一样。面向人的询问仍在对应线程中交互。不在 `director.slack.allowed_user_ids` 中的用户发言会被忽略。即使 manager 使用同一频道，普通发言仍交给 director；manager 的询问按钮和对话框操作则使用 `manager.slack.allowed_user_ids`。
 
 director 的注册和询问按钮也使用 `director.slack.allowed_user_ids`。不在列表中的人点击“Register goal”也不会注册。一次确认注册、问题接收方和本次不支持的 Slack 功能，参阅 [director 使用指南](./director.zh-CN.md)。
 

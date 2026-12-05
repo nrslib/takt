@@ -73,7 +73,7 @@ director:
 
 `director.slack.allowed_user_ids` 适用于发言、director 的注册按钮和询问按钮。不在列表中的人点击注册按钮也不会注册目标。配置 Slack 时此项必填，空数组表示不接受任何人的发言或操作。manager 的询问操作使用独立的 `manager.slack.allowed_user_ids`。
 
-对获准用户的回复发送到原消息列，新通知按轮次汇总。接受操作与处理完成是两回事，请确认注册结果。未配置 `director.slack` 时，director 不通过 Slack 收发消息。
+对于获准用户的发言，director 在原线程中发送受理通知。回复正文作为新消息发布到配置的频道，不附加原发言的链接或对发言者的提及。在已有线程中发言时也一样。面向人的询问仍在对应线程中交互。新通知仍按轮次汇总并发布到频道。接受操作与处理完成是两回事，请确认注册结果。未配置 `director.slack` 时，director 不通过 Slack 收发消息。
 
 ## 谁来回答问题
 
