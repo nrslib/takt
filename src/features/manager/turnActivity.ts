@@ -39,7 +39,8 @@ export function createTurnActivityReporter(report: (activity: ConversationActivi
     const message = text;
     discard();
     if (message.trim() === '') return;
-    const bytes = Buffer.from(toDisplayText(sanitizeSensitiveText(message)), 'utf8');
+    const displayed = toDisplayText(sanitizeSensitiveText(message));
+    const bytes = Buffer.from(sanitizeSensitiveText(displayed), 'utf8');
     let start = 0;
     while (start < bytes.length) {
       let end = Math.min(start + MAX_CONVERSATION_TEXT_BYTES, bytes.length);

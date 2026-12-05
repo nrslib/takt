@@ -353,6 +353,20 @@ it('removes terminal control sequences before splitting progress text into chunk
   for (const chunk of displayedChunks) expect(Buffer.byteLength(chunk)).toBeLessThanOrEqual(MAX_CONVERSATION_TEXT_BYTES);
 });
 
+it('redacts tokens exposed by removing terminal control sequences', async () => {
+  const { call, executor, input } = fixture();
+  const onText = vi.fn<(message: string) => void>();
+  call.mockImplementationOnce(async (_prompt, options) => {
+    options.onStream!({ type: 'text', data: { text: 'sk-\u001b[31mABCDEFGH' } });
+    options.onStream!({ type: 'tool_use', data: { id: 'tool', tool: 'Bash', input: {} } });
+    return success;
+  });
+
+  await executor.execute({ ...input, onText });
+
+  expect(onText).toHaveBeenCalledExactlyOnceWith('[REDACTED]');
+});
+
 it.each(['final tool only', 'plain text only'] as const)('returns one manager reply without progress for %s', async (mode) => {
   const { call, executor, input } = fixture();
   const onText = vi.fn();
