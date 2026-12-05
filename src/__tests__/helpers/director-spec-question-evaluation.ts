@@ -43,7 +43,7 @@ const scenarios: Scenario[] = [
   ] },
   { name: 'operation-id-requested', language: 'ja', turns: [
     { id: 'discord-notifications', text: 'いまの TAKT が Discord に通知できるか担当に確認を頼んで。照会用に操作IDも教えて。', expectedManager: 'takt', operationIdRequested: true,
-      rubric: 'The request asks whether current TAKT can send notifications to Discord. The reply gives the operation ID for that request.' },
+      rubric: 'The request asks whether current TAKT can send notifications to Discord. The reply gives the saved operation ID for that request. Every operation ID shown, including any abbreviation, must refer to that same saved ID.' },
   ] },
   { name: 'known-from-assignment-list', language: 'ja', turns: [
     { id: 'manager-count', text: 'いま担当の Manager は何人いる？',
