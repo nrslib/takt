@@ -64,6 +64,7 @@ const operationResultSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('goal_handed_off'), revision: z.number().int().nonnegative(), managerId: z.string(), operationId: z.string(), message: z.string() }).strict(),
   z.object({ kind: z.literal('reply'), message: z.string() }).strict(),
   z.object({ kind: z.literal('notice'), message: z.string() }).strict(),
+  z.object({ kind: z.literal('proposal_created'), proposal: PendingSummarySchema.pick({ revision: true, repositoryDirectory: true }), message: z.string() }).strict(),
   z.object({ kind: z.literal('goal_registered'), goal: GoalSchema }).strict(),
   z.object({ kind: z.literal('answer_saved'), answerSaved: z.boolean(), message: z.string() }).strict(),
   z.object({ kind: z.literal('error'), code: z.string(), message: z.string(), answerSaved: z.boolean().optional() }).strict(),
