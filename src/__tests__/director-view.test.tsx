@@ -372,7 +372,8 @@ it('accepts speech during a running director turn and shows its waiting count', 
   await vi.waitFor(() => expect(app.lastFrame()).toContain('new request'));
   app.stdin.write('\r');
   await vi.waitFor(() => expect(client.commands()).toEqual([{ kind: 'message', text: 'new request' }]));
-  await vi.waitFor(() => expect(app.lastFrame()!.replace(/\s+/gu, ' ')).toContain(getLabel('manager.conversation.queued', 'en', { count: '2' })));
+  const receipt = getLabel('manager.conversation.queued', 'en', { count: '2' });
+  await vi.waitFor(() => expect(stripAnsi(app.lastFrame()!).replace(/\s+/gu, ' ')).toContain(`· ${receipt}`));
   expect(app.lastFrame()).not.toContain(getLabel('manager.conversation.busy', 'en'));
 });
 it('shows a remote message once and avoids repeating its own accepted message', async () => {

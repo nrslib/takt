@@ -89,6 +89,7 @@ import {
   AGENT_FAILURE_CATEGORIES,
   createAgentFailureError,
   createProviderStreamParseError,
+  isSessionResumeFailureCategory,
 } from '../../../shared/types/agent-failure.js';
 import { buildStructuredJsonSchemaInstruction } from '../../../shared/prompts/index.js';
 import type {
@@ -1475,14 +1476,12 @@ export class StepExecutor {
     );
   }
 
-  finalizeReportGeneration(
+  recordMissingReportGenerations(
     step: WorkflowStep,
-    state: WorkflowState,
     reportDir: string,
     writtenReports: ReadonlySet<string>,
-    reportGenerationError?: ReportPhaseGenerationError,
     injectedReports?: readonly InjectedReport[],
-  ): void {
+  ): string[] {
     const missingReports = getReportFiles(step.outputContracts)
       .filter((name) => !writtenReports.has(name));
     for (const reportName of missingReports) {
@@ -1495,6 +1494,18 @@ export class StepExecutor {
         ? stack : undefined;
       this.recordReportGeneration(reportDir, reportName, false, recovery);
     }
+    return missingReports;
+  }
+
+  finalizeReportGeneration(
+    step: WorkflowStep,
+    state: WorkflowState,
+    reportDir: string,
+    writtenReports: ReadonlySet<string>,
+    reportGenerationError?: ReportPhaseGenerationError,
+    injectedReports?: readonly InjectedReport[],
+  ): void {
+    const missingReports = this.recordMissingReportGenerations(step, reportDir, writtenReports, injectedReports);
     const consumers = missingReports.length === 0 ? [] : this.deps.getWorkflowSteps().flatMap((workflowStep) => [
       workflowStep,
       ...(workflowStep.parallel === undefined ? [] : getAllParallelSubSteps(workflowStep.parallel)),
@@ -1792,8 +1803,10 @@ export class StepExecutor {
           if (reportError.failureCategory === AGENT_FAILURE_CATEGORIES.PROVIDER_STREAM_PARSE_ERROR) {
             throw createProviderStreamParseError(reportError.failureMessage ?? getErrorMessage(reportError));
           }
-          if (reportError.failureCategory === AGENT_FAILURE_CATEGORIES.SESSION_CONTINUATION_UNSUPPORTED
-            || reportError.failureCategory === AGENT_FAILURE_CATEGORIES.CREDENTIAL_BINDING_CHANGED) {
+          if (isSessionResumeFailureCategory(reportError.failureCategory)) {
+            if (reportError.failureCategory === AGENT_FAILURE_CATEGORIES.SESSION_VERIFICATION_FAILED) {
+              this.recordMissingReportGenerations(step, phaseCtx.reportDir, writtenReports, injectedReports);
+            }
             throw createAgentFailureError(
               reportError.failureCategory,
               reportError.failureMessage ?? getErrorMessage(reportError),

@@ -963,7 +963,13 @@ workflow の `promotion` entry は `runtime.yaml` で選択された target ladd
 
 **GitHub Copilot CLI** は `model` を `copilot --model <model>` にそのまま渡します。省略時は Copilot CLI のデフォルトが使用されます。
 
-**Kiro CLI** は `model` を `kiro-cli chat --model <model>` にそのまま渡します。省略時は Kiro CLI のデフォルトが使用されます。Kiro provider には Kiro CLI 3.5.0 以降が必要です。TAKT は常に V3 エンジンで起動します（`kiro-cli chat --no-interactive --agent-engine v3`）。セッション ID は `sess_<uuid>` 形式です。`provider_options.kiro.mode` で V3 のモード（`default` または `spec`）を選択できます。`provider_options.kiro.agent` の明示指定が優先され、新規セッションでは Kiro 側の `chat.defaultAgent` 設定も `--mode` より優先されます。非対話実行では、Kiro はワークスペースの信頼状態に関係なく、作業フォルダーの `.kiro` 配下の hook・agent・MCP サーバー設定を読み込みます。`readonly` でも hook と MCP サーバーのコマンドは実行され、`permissions.yaml` では止められません。hook や MCP サーバーの起動に対応する capability がないためです（[Kiro の Workspace trust ドキュメント](https://kiro.dev/docs/permissions.md#workspace-trust)）。そのため、`.kiro` の中身を信頼できるリポジトリでだけ、TAKT で Kiro を使ってください。
+**Kiro CLI** は `model` を `kiro-cli chat --model <model>` にそのまま渡します。省略時は Kiro CLI のデフォルトが使用されます。Kiro provider には Kiro CLI 3.5.0 以降が必要です。TAKT は常に V3 エンジンで起動します（`kiro-cli chat --no-interactive --agent-engine v3`）。セッション ID は `sess_<uuid>` 形式です。`provider_options.kiro.mode` で V3 のモード（`default` または `spec`）を選択できます。`provider_options.kiro.agent` の明示指定が優先され、新規セッションでは Kiro 側の `chat.defaultAgent` 設定も `--mode` より優先されます。
+
+**Kiro のワークスペース承認。** 作業ディレクトリを承認する前に、そこにある `.kiro` の hook、agent、MCP サーバーの設定を確認してください。Kiro は非対話実行の起動時に `readonly` でも hook や MCP サーバーのコマンドを実行することがあります。TAKT は起動元の環境変数 `TAKT_KIRO_TRUSTED_WORKSPACES` に登録したディレクトリでだけ Kiro を起動します。絶対パスを JSON 配列で指定します。シンボリックリンクを解決した実パスが必要です。会話とセッションの照会の両方に適用されます。再開できるのは、Kiro が現在の作業ディレクトリの V3 セッションとして返した会話だけです。デーモン経由で使う場合はデーモンを起動する前に設定してください。クローンや worktree は作業先ごとに登録してください。次のコマンドは承認するディレクトリで実行します。[Kiro のワークスペース信頼設定](https://kiro.dev/docs/cli/chat/permissions/#workspace-trust)
+
+```bash
+export TAKT_KIRO_TRUSTED_WORKSPACES="$(node -p "JSON.stringify([require('node:fs').realpathSync.native(process.cwd())])")"
+```
 
 **Kiro CLI の権限。** TAKT は、解決した権限モードを `--trust-tools` に対応させます。`readonly` では読み取りと検索のツールだけを信頼します。`edit` ではファイルの書き込みとシェルのツールも信頼し、`full` では `--trust-all-tools` を渡します。プロバイダーのプロファイルの既定は、すべてのステップで `edit` です。`plan` のように `edit: false` のステップも `edit` で動きます。これらを読み取り専用で動かすには、`provider_profiles.kiro.step_permission_overrides` を設定します(例: `plan: readonly`)。動的な並列、`dynamic_facets`、Companion のプールの選択(selector)の呼び出しには、ステップや persona の `provider_options` が引き継がれません。そのため `provider_options.kiro.agent` は使われず、Kiro の既定の agent とモデルが `readonly` で動きます。指定した agent で動かすには、`takt_providers.selector.provider_options.kiro.agent` を設定します。TAKT は Kiro をヘッドレスで動かすので、ワークスペースの hook が `ask` を返しても承認する人がいません。`readonly` と `edit` ではそのツールの呼び出しは実行されず、モデルには確認に応答がなかったと伝わります。`full` では `--trust-all-tools` によって自動で承認されます。TAKT で使う hook は、最終的な `allow` か `deny` を返すようにしてください。
 

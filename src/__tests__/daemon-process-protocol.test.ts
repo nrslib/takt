@@ -232,6 +232,39 @@ describe('daemon turn process protocol', () => {
     expect(StoredResultSchema.parse(JSON.parse(JSON.stringify(stored)))).toEqual(stored);
   });
 
+  it('preserves a created goal proposal through IPC send and receive validation and storage', () => {
+    const outcome = { kind: 'completed', result: { kind: 'proposal_created',
+      proposal: { revision: 7, repositoryDirectory: '/repository' }, message: 'ゴール案を作成しました' } };
+    const message = { ...common, kind: 'turn_finished', turn, outcome };
+    const sent = parseTurnProcessMessage(message, common.launchId);
+    expect(parseTurnProcessMessage(JSON.parse(JSON.stringify(sent)), common.launchId)).toEqual(message);
+    const stored = { ...turn, event: acceptedEvent, outcome };
+    expect(StoredResultSchema.parse(JSON.parse(JSON.stringify(stored)))).toEqual(stored);
+  });
+
+  it.each([
+    { proposal: null },
+    { proposal: { revision: 0, repositoryDirectory: '/repository' } },
+    { proposal: { revision: -1, repositoryDirectory: '/repository' } },
+    { proposal: { revision: 1.5, repositoryDirectory: '/repository' } },
+    { proposal: { revision: Number.MAX_SAFE_INTEGER + 1, repositoryDirectory: '/repository' } },
+    { proposal: { repositoryDirectory: '/repository' } },
+    { proposal: { revision: 7 } },
+    { proposal: { revision: 7, repositoryDirectory: 42 } },
+    { proposal: { revision: 7, repositoryDirectory: '' } },
+    { proposal: { revision: 7, repositoryDirectory: 'relative/repository' } },
+    { proposal: { revision: 7, repositoryDirectory: '/repository', extra: true } },
+    { message: null },
+    { extra: true },
+  ])('rejects malformed created goal proposal results at the IPC and storage boundaries: %#', (invalid) => {
+    const result = { kind: 'proposal_created', proposal: { revision: 7, repositoryDirectory: '/repository' },
+      message: 'ゴール案を作成しました', ...invalid };
+    expect(() => parseTurnProcessMessage({ ...common, kind: 'turn_finished', turn,
+      outcome: { kind: 'completed', result } }, common.launchId)).toThrow();
+    expect(() => StoredResultSchema.parse({ ...turn, event: acceptedEvent,
+      outcome: { kind: 'completed', result } })).toThrow();
+  });
+
   it.each<DaemonProcessMessage>([
     { ...common, kind: 'initialize', conversationId: turn.conversationId, assignment: turnState().assignment, configDirectory: '/config' },
     { ...common, kind: 'start_turn', input: { event: acceptedEvent, turn, state: turnState() } },

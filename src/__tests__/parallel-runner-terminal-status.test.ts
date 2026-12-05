@@ -154,13 +154,14 @@ function makeRunner(options: {
   observabilityEnabled?: boolean;
   observabilityRunId?: string;
   runQualityGates?: ParallelRunnerDeps['runQualityGates'];
-} = {}): { runner: ParallelRunner; deps: ParallelRunnerDeps } {
+} = {}): { runner: ParallelRunner; deps: ParallelRunnerDeps; reportDir: string } {
   const projectDir = options.projectDir ?? '/tmp/project';
+  const reportDir = join(projectDir, '.takt', 'runs', 'test', 'reports');
   const deps: ParallelRunnerDeps = {
     optionsBuilder: {
       buildProgressNotesRequest: vi.fn(),
       buildAgentOptions: vi.fn().mockReturnValue({}),
-      buildPhaseRunnerContext: vi.fn().mockReturnValue({}),
+      buildPhaseRunnerContext: vi.fn().mockReturnValue({ reportDir }),
       buildProviderStream: vi.fn((_step: WorkflowStep, _provider: unknown, _model: unknown, onStream: StreamCallback) => onStream),
       resolveStepProviderModelBeforeAutoRouting: vi.fn().mockReturnValue({ provider: 'claude', model: 'claude-sonnet' }),
       resolveStepProviderModel: vi.fn().mockReturnValue({ provider: 'claude', model: 'claude-sonnet' }),
@@ -169,6 +170,7 @@ function makeRunner(options: {
       prepareDynamicFacetStep: vi.fn(async (step: AgentWorkflowStep) => step),
       prepareInstruction: vi.fn((step: WorkflowStep) => ({ text: `instruction:${step.name}`, injectedReports: [] })),
       emitStepReports: vi.fn(),
+      recordMissingReportGenerations: vi.fn<ParallelRunnerDeps['stepExecutor']['recordMissingReportGenerations']>(),
       savePhase1ExecutionLog: vi.fn(async (_executionLog, stepName: string, stepIteration: number) => ({
         path: `${projectDir}/.takt/runs/test/logs/phase1-execution/security-review.json`,
         byteSize: 2,
@@ -200,7 +202,7 @@ function makeRunner(options: {
     updateMaxSteps: vi.fn(),
     setActiveResumePoint: vi.fn(),
   };
-  return { runner: new ParallelRunner(deps), deps };
+  return { runner: new ParallelRunner(deps), deps, reportDir };
 }
 
 function queueAgentResponse(response: AgentResponse): void {
@@ -249,13 +251,22 @@ describe('ParallelRunner terminal sub-step statuses', () => {
     });
   });
 
-  it.each(['credential_binding_changed', 'session_continuation_unsupported'] as const)(
-    'preserves terminal report failure %s in the parent without retry or judgment', async (failureCategory) => {
-      const { runner } = makeRunner();
+  it.each([
+    { failureCategory: 'credential_binding_changed', recordsMissingReports: false },
+    { failureCategory: 'session_continuation_unsupported', recordsMissingReports: false },
+    { failureCategory: 'session_verification_failed', recordsMissingReports: true },
+  ] as const)(
+    'preserves terminal report failure $failureCategory in the parent without retry or judgment', async ({
+      failureCategory, recordsMissingReports,
+    }) => {
+      const { runner, deps, reportDir } = makeRunner();
       const step = makeErrorAwareParallelStep();
       const reportChild = makeReviewStep('ai-antipattern-review-2nd');
-      reportChild.outputContracts = [{ name: 'review.md', format: 'markdown' }];
+      const reportName = 'review.md';
+      reportChild.outputContracts = [{ name: reportName, format: 'markdown' }];
       step.parallel = [reportChild, makeReviewStep('security-review')];
+      const recordMissingReports = vi.mocked(deps.stepExecutor.recordMissingReportGenerations);
+      recordMissingReports.mockReturnValue([reportName]);
       queueAgentResponse(makeAgentResponse({ sessionId: 'first-session' }));
       queueAgentResponse(makeAgentResponse({ sessionId: 'second-session' }));
       vi.mocked(runReportPhase).mockRejectedValueOnce(new ReportPhaseGenerationError(
@@ -265,6 +276,9 @@ describe('ParallelRunner terminal sub-step statuses', () => {
       const result = await runner.runParallelStep(step, makeState(), 'task', 5, vi.fn());
       expect(result.response).toMatchObject({ status: 'error', failureCategory });
       expect(result.workflowCallFailure).toMatchObject({ failureCategory });
+      expect(recordMissingReports.mock.calls).toStrictEqual(
+        recordsMissingReports ? [[reportChild, reportDir, new Set()]] : [],
+      );
       expect(executeAgent).toHaveBeenCalledTimes(2);
       // The report-failing child must not reach Phase 3; the other child may.
       expect(vi.mocked(runStatusJudgmentPhase).mock.calls.every(([child]) => child.name !== reportChild.name)).toBe(true);

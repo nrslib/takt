@@ -5,7 +5,7 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { getGlobalConfigDir } from '../infra/config/paths.js';
 
 const picker = vi.hoisted(() => vi.fn());
-const kiroExec = vi.hoisted(() => vi.fn());
+const kiroExec = vi.hoisted(() => vi.fn<typeof import('../infra/kiro/process.js').execKiro>());
 const openCodeAcquire = vi.hoisted(() => vi.fn());
 vi.mock('../infra/kiro/process.js', () => ({ execKiro: kiroExec }));
 vi.mock('../shared/prompt/index.js', () => ({ selectOption: picker }));
@@ -94,15 +94,13 @@ it('retains and lists sessions whose provider cannot be checked', async () => {
   expect((await options('pi')).map((item) => item.value)).toEqual(['__new__', 'pi-session']);
 });
 
-it('retains Kiro records found in the list or present only in an unrecognized diagnostic', async () => {
+it('retains Kiro records when the CLI returns only an unrecognized diagnostic', async () => {
   const store = recordsStore;
-  const present = 'sess_123e4567-e89b-12d3-a456-426614174000';
   const unknown = 'sess_123e4567-e89b-12d3-a456-426614174001';
-  await turn(store, 'kiro', present, 'present');
   await turn(store, 'kiro', unknown, 'unknown');
-  kiroExec.mockResolvedValue({ stdout: '', stderr: `${present}  updated just now\ndiagnostic ${unknown}` });
+  kiroExec.mockResolvedValue({ cwd, stdout: '', stderr: `diagnostic ${unknown}` });
   await store.cleanRecords(cwd, (provider, sessionId) => interactiveSessionExists(cwd, provider, sessionId));
-  expect((await store.listRecords(cwd, 'kiro')).map((entry) => entry.sessionId)).toEqual([unknown, present]);
+  expect((await store.listRecords(cwd, 'kiro')).map((entry) => entry.sessionId)).toEqual([unknown]);
 });
 
 it('drops Kiro records whose session ID belongs to the V2 store', async () => {
@@ -112,6 +110,7 @@ it('drops Kiro records whose session ID belongs to the V2 store', async () => {
   await turn(store, 'kiro', v2, 'v2 input');
   await turn(store, 'kiro', v3, 'v3 input');
   kiroExec.mockResolvedValue({
+    cwd,
     stdout: JSON.stringify([
       { cwd, sessions: [{ sessionId: v3, source: 'v3' }], complete: true },
     ]),
@@ -120,6 +119,7 @@ it('drops Kiro records whose session ID belongs to the V2 store', async () => {
   await store.cleanRecords(cwd, (provider, sessionId) => interactiveSessionExists(cwd, provider, sessionId));
   expect((await store.listRecords(cwd, 'kiro')).map((entry) => entry.sessionId)).toEqual([v3]);
   expect(kiroExec).toHaveBeenCalledTimes(1);
+  expect(await interactiveSessionExists(cwd, 'kiro', v3)).toBe(true);
 });
 
 it('keeps the newest ten independently for each provider', async () => {

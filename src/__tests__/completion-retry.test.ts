@@ -3,8 +3,10 @@ import type { AgentResponse } from '../core/models/types.js';
 import {
   buildCompletionRetryJudgePrompt,
   runCompletionRetryEpisode,
+  type CompletionRetryAttemptInput,
 } from '../core/workflow/completion-retry.js';
 import { StructuredOutputFinalizationError } from '../core/workflow/structured-output-finalization-error.js';
+import { AGENT_FAILURE_CATEGORIES } from '../shared/types/agent-failure.js';
 
 function response(content: string, sessionId = 'review-session'): AgentResponse {
   return {
@@ -38,7 +40,7 @@ describe('completion retry episode', () => {
   });
 
   it('keeps the reviewer session and original scope for retries', async () => {
-    const executeRetry = vi.fn(async ({ sessionId }: { sessionId: string | undefined }) => (
+    const executeRetry = vi.fn(async ({ sessionId }: CompletionRetryAttemptInput) => (
       response('retry', sessionId)
     ));
     const judge = vi.fn()
@@ -338,6 +340,32 @@ describe('completion retry episode', () => {
     expect(result.response).toBe(latest);
     expect(result.reviewerSessionId).toBe('stable-session');
     expect(result.diagnostic?.kind).toBe('reviewer_retry_failed');
+  });
+
+  it('returns a Kiro session verification failure instead of publishing the previous review', async () => {
+    const reviewerSessionId = 'stable-session';
+    const failure: AgentResponse = {
+      ...response('Kiro session lookup failed.', reviewerSessionId),
+      status: 'error',
+      error: 'Kiro session lookup failed.',
+      failureCategory: AGENT_FAILURE_CATEGORIES.SESSION_VERIFICATION_FAILED,
+    };
+    const executeRetry = vi.fn().mockResolvedValue(failure);
+    const judge = vi.fn().mockResolvedValue({ complete: false, reason: 'gap', missingObligations: [] });
+
+    const result = await runCompletionRetryEpisode({
+      config: { minRetry: 0, maxRetry: 2, retryInstruction: 'retry' },
+      originalInstruction: 'review',
+      initialResponse: response('initial', reviewerSessionId),
+      initialSessionId: reviewerSessionId,
+      executeRetry,
+      judge,
+      isAbort: () => false,
+    });
+
+    expect(executeRetry).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionId: reviewerSessionId }));
+    expect(judge).toHaveBeenCalledOnce();
+    expect(result).toMatchObject({ response: failure, reviewerSessionId });
   });
 
   it('propagates structured output finalization errors from a reviewer retry', async () => {
