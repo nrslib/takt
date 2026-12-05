@@ -343,7 +343,7 @@ director の設定はグローバルの `~/.takt/config.yaml` にのみ記述し
 
 manager と同じ Slack App と環境変数 `TAKT_SLACK_APP_TOKEN` / `TAKT_SLACK_BOT_TOKEN` を使います。ボットを director のチャンネルへ招待し、`takt daemon` を起動するシェルで両変数を設定してください。Slack 設定を変更したら daemon を起動し直します。トークンは設定ファイルに書かず、環境変数で渡します。
 
-許可された人の発言は同じ director の会話につながり、返事は元の投稿のスレッドに届きます。1回のターンで出た新しい知らせは、チャンネルへの1件の投稿にまとまります。`director.slack` を設定しなければ Slack で送受信しません。App の作成と接続の詳細は、[Slack で director と会話する](./configuration.ja.md#slack-で-director-と会話する)を参照してください。
+許可された人の発言は同じ director の会話につながります。受付の知らせは元の投稿のスレッドに届き、通常会話の結果は設定したチャンネルに新しい投稿として届きます。問い合わせへの回答や議論は元のスレッドに残ります。1回のターンで出た新しい知らせは、チャンネルへの1件の投稿にまとまります。`director.slack` を設定しなければ Slack で送受信しません。App の作成と接続の詳細は、[Slack で director と会話する](./configuration.ja.md#slack-で-director-と会話する)を参照してください。
 
 ## 今後の構想
 

@@ -139,6 +139,11 @@ it.each(['manager', 'director'] as const)('keeps Slack credentials out of %s pro
           appendFileSync(${JSON.stringify(posted)}, JSON.stringify({ thread, text }) + '\\n');
           process.stdout.write('reply-sent\\n');
           return { kind: 'delivered' };
+        },
+        async postMessage(channelId, text) {
+          appendFileSync(${JSON.stringify(posted)}, JSON.stringify({ channelId, text }) + '\\n');
+          process.stdout.write('reply-sent\\n');
+          return { kind: 'delivered', parentTs: 'posted' };
         }, async updateMessage() { throw new Error('Unexpected inquiry update'); }, stopAccepting() {}, async close() {}
       };
     }`;
@@ -172,14 +177,19 @@ it.each(['manager', 'director'] as const)('keeps Slack credentials out of %s pro
     child.kill('SIGTERM');
     await vi.waitFor(() => expect(child.exitCode, stderr).toBe(0), { timeout: 15_000 });
     const posts = readFileSync(posted, 'utf8').trim().split('\n').map((line) => JSON.parse(line) as {
-      thread: { channelId: string; parentTs: string }; text: string;
+      thread?: { channelId: string; parentTs: string }; channelId?: string; text: string;
     });
     expect(posts).toHaveLength(2);
+    expect(posts[0]!.thread).toMatchObject({ channelId: 'C0123', parentTs: '1700000000.000001' });
     if (agent === 'director') {
       expect(posts[0]!.text.split('\n')[0]).toBe(getLabel('director.slackStatuses.accepted', 'ja'));
       expect(posts[1]!.text.startsWith(heading)).toBe(true);
-    } else expect(posts[0]!.text).toBe('受け付けて保存しました。');
-    expect(posts[1]!.thread).toMatchObject({ channelId: 'C0123', parentTs: '1700000000.000001' });
+      expect(posts[1]!.channelId).toBe('C0123');
+      expect(posts[1]!.thread).toBeUndefined();
+    } else {
+      expect(posts[0]!.text).toBe('受け付けて保存しました。');
+      expect(posts[1]!.thread).toMatchObject({ channelId: 'C0123', parentTs: '1700000000.000001' });
+    }
     expect(JSON.parse(replyBody(posts[1]!.text))).toEqual({
       credentials: ['TAKT_SLACK_APP_TOKEN', 'TAKT_SLACK_BOT_TOKEN'].map((key) => ({ key, present: false, encoded: null })), canary: 'kept',
     });
