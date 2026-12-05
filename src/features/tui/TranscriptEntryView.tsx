@@ -1,11 +1,11 @@
 import { Box, Static, Text, useStdout } from 'ink';
 import { Fragment, memo, type ReactElement } from 'react';
 import type { UserMessageColors } from './terminalColors.js';
-import { ASSISTANT_MARKER, THINKING_MARKER, TOOL_MARKER, USER_MARKER, MARKER_WIDTH, TRANSCRIPT_SEPARATOR,
+import { ASSISTANT_MARKER, QUEUE_RECEIPT_MARKER, THINKING_MARKER, TOOL_MARKER, USER_MARKER, MARKER_WIDTH, TRANSCRIPT_SEPARATOR,
   formatTranscriptEntryOutput, formatTranscriptSeparatorOutput } from './transcriptOutput.js';
 
 /** `thinking` and `tool` are the finished work of a turn, committed once ahead of its reply. */
-type TranscriptRole = 'system' | 'user' | 'assistant' | 'thinking' | 'tool';
+type TranscriptRole = 'system' | 'user' | 'assistant' | 'thinking' | 'tool' | 'queue_receipt';
 
 export interface TranscriptEntry {
   readonly role: TranscriptRole;
@@ -61,10 +61,11 @@ export function TranscriptEntryView({ entry, userMessageColors }: TranscriptEntr
     );
   }
 
+  const isQueueReceipt = entry.role === 'queue_receipt';
   return (
     <Box marginBottom={1}>
-      <Text color="white">{ASSISTANT_MARKER}</Text>
-      <Text>{entry.content}</Text>
+      <Text color={isQueueReceipt ? 'gray' : 'white'}>{isQueueReceipt ? QUEUE_RECEIPT_MARKER : ASSISTANT_MARKER}</Text>
+      <Text color={isQueueReceipt ? 'gray' : undefined}>{entry.content}</Text>
     </Box>
   );
 }
