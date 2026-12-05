@@ -273,8 +273,8 @@
     "@anthropic-ai/claude-agent-sdk": "0.3.300",
     "@openai/codex-sdk": "0.172.0",
     "@opencode/client": "2.2.5",
-    "@earendil-works/pi-ai": "1.7.0",
-    "@earendil-works/pi-coding-agent": "1.7.0",
+    "@earendil-works/pi-ai": "1.8.0",
+    "@earendil-works/pi-coding-agent": "1.8.0",
     "marked": "18.0.11"
   },
   "bundleDependencies": [
@@ -285,11 +285,11 @@
     "wrap-ansi"
   ],
   "overrides": {
-    "@earendil-works/pi-agent-core": "1.7.0",
-    "@earendil-works/pi-codemode": "1.7.0",
-    "@earendil-works/pi-mcp": "1.7.0",
-    "@earendil-works/pi-telemetry": "1.7.0",
-    "@earendil-works/pi-tui": "1.7.0",
+    "@earendil-works/pi-agent-core": "1.8.0",
+    "@earendil-works/pi-codemode": "1.8.0",
+    "@earendil-works/pi-mcp": "1.8.0",
+    "@earendil-works/pi-telemetry": "1.8.0",
+    "@earendil-works/pi-tui": "1.8.0",
     "@earendil-works/pi-coding-agent": {
       "undici": "8.12.4"
     },
@@ -300,7 +300,7 @@
     "vite": "6.4.5",
     "esbuild": "0.28.1",
     "adm-zip": "^0.6.1",
-    "minimatch": "11.0.4",
+    "minimatch": "11.0.9",
     "glob": "14.0.3",
     "zod": "4.6.7",
     "get-uri": {
