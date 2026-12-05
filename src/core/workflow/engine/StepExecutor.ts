@@ -1476,14 +1476,12 @@ export class StepExecutor {
     );
   }
 
-  finalizeReportGeneration(
+  recordMissingReportGenerations(
     step: WorkflowStep,
-    state: WorkflowState,
     reportDir: string,
     writtenReports: ReadonlySet<string>,
-    reportGenerationError?: ReportPhaseGenerationError,
     injectedReports?: readonly InjectedReport[],
-  ): void {
+  ): string[] {
     const missingReports = getReportFiles(step.outputContracts)
       .filter((name) => !writtenReports.has(name));
     for (const reportName of missingReports) {
@@ -1496,6 +1494,18 @@ export class StepExecutor {
         ? stack : undefined;
       this.recordReportGeneration(reportDir, reportName, false, recovery);
     }
+    return missingReports;
+  }
+
+  finalizeReportGeneration(
+    step: WorkflowStep,
+    state: WorkflowState,
+    reportDir: string,
+    writtenReports: ReadonlySet<string>,
+    reportGenerationError?: ReportPhaseGenerationError,
+    injectedReports?: readonly InjectedReport[],
+  ): void {
+    const missingReports = this.recordMissingReportGenerations(step, reportDir, writtenReports, injectedReports);
     const consumers = missingReports.length === 0 ? [] : this.deps.getWorkflowSteps().flatMap((workflowStep) => [
       workflowStep,
       ...(workflowStep.parallel === undefined ? [] : getAllParallelSubSteps(workflowStep.parallel)),
@@ -1794,6 +1804,9 @@ export class StepExecutor {
             throw createProviderStreamParseError(reportError.failureMessage ?? getErrorMessage(reportError));
           }
           if (isSessionResumeFailureCategory(reportError.failureCategory)) {
+            if (reportError.failureCategory === AGENT_FAILURE_CATEGORIES.SESSION_VERIFICATION_FAILED) {
+              this.recordMissingReportGenerations(step, phaseCtx.reportDir, writtenReports, injectedReports);
+            }
             throw createAgentFailureError(
               reportError.failureCategory,
               reportError.failureMessage ?? getErrorMessage(reportError),

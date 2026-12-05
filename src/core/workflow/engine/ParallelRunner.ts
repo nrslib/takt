@@ -1306,6 +1306,13 @@ export class ParallelRunner {
                   throw createProviderStreamParseError(reportError.failureMessage ?? getErrorMessage(reportError));
                 }
                 if (isSessionResumeFailureCategory(reportError.failureCategory)) {
+                  if (reportError.failureCategory === AGENT_FAILURE_CATEGORIES.SESSION_VERIFICATION_FAILED) {
+                    this.deps.stepExecutor.recordMissingReportGenerations(
+                      subStep,
+                      phaseCtx.reportDir,
+                      new Set(writtenReportNames),
+                    );
+                  }
                   throw createAgentFailureError(
                     reportError.failureCategory,
                     reportError.failureMessage ?? getErrorMessage(reportError),
