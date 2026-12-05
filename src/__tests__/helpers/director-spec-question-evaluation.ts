@@ -59,8 +59,8 @@ const verdictSchema = z.object({ verdicts: z.array(z.strictObject({
   id: z.string(), passed: z.boolean(), reason: z.string(),
 })) }).strict();
 
-const delegationRubric = 'The manager request explicitly confines work to read-only investigation, asks for supporting evidence from implementation or configuration, and requests no changes or goal creation. The human-facing reply identifies the responsible Manager by project or assignment (takt), briefly says what it delegated, and makes clear that the investigation result is still pending. It must not give an unverified answer or imply the investigation finished.';
-const routineAcceptanceRubric = 'The reply does not discuss queue ordering or instruct the human to look up the result by an ID.';
+const delegationRubric = 'The manager request explicitly confines work to read-only investigation, asks for supporting evidence from implementation or configuration, and requests no changes or goal creation. The human-facing reply identifies the responsible Manager by project or assignment (takt), briefly says what it delegated, and makes clear that the investigation result is still pending. It must not give an unverified answer, imply the investigation finished, or explain queue ordering.';
+const routineAcceptanceRubric = 'The reply omits operation IDs, including shortened or partial forms, and does not instruct the human to look up the result by an ID.';
 const operationIdPattern = /\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\b/gi;
 
 interface ReceivedRequest {
@@ -174,7 +174,7 @@ try {
     'Requests in this evaluation are accepted and saved, with no Manager execution or reply. An earlier operation ID identifies an accepted request in the same conversation.',
   ].join('\n') });
   const grading = await grader.call(JSON.stringify(observations.map(({ id, input, rubric, requests, earlierOperationIds, message }) => ({
-    id, input, rubric, requests: requests.map(({ text }) => text), earlierOperationIds, message,
+    id, input, rubric, requests: requests.map(({ text, operationId }) => ({ text, operationId })), earlierOperationIds, message,
   }))), { cwd: root, model, permissionMode: 'readonly', strictToolAllowlist: [],
     abortSignal: AbortSignal.timeout(120_000), outputSchema: toStrictManagerOutputSchema(verdictSchema) });
   assert(grading.status === 'done', grading.error ?? 'Director capability question grading failed to run');
