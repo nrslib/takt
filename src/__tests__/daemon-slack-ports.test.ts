@@ -6,6 +6,7 @@ import type { createSlackConversationPort } from '../features/manager/slackConve
 import { createInquiry } from '../infra/goals/inquiry.js';
 import { conversationId } from '../infra/conversations/identity.js';
 import { SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS } from '../features/manager/slackConversationPort.js';
+import { getLabel } from '../shared/i18n/index.js';
 
 function goalAction(channelId: string, userId: string, actionId: string, value: string, parentTs?: string): SlackEvent {
   return { type: 'interactive', body: { type: 'block_actions', team: { id: 'T1' }, channel: { id: channelId }, user: { id: userId },
@@ -275,7 +276,7 @@ it.each([1, 2])('keeps director notifications enabled with %i managers sharing i
   expect(input.detach).toHaveBeenCalledExactlyOnceWith('director-attachment');
 });
 
-it('routes shared-channel speech only to director and replies in the originating thread', async () => {
+it.each([undefined, '1700000000.000000'])('routes shared-channel speech with parent %s only to director and posts its result to the channel', async (threadTs) => {
   const { client, options } = directorFixture();
   doubles.config.mockReturnValue({ manager: { slack: { channelId: 'C0DIR', allowedUserIds: ['U0AAA', 'U0BBB'] } } });
   const managerPort = { ...mockPort(vi.fn()), stopAccepting: vi.fn(), close: vi.fn() };
@@ -290,7 +291,7 @@ it('routes shared-channel speech only to director and replies in the originating
     expect(input.submit).not.toHaveBeenCalled();
     expect(managerPort.receive).not.toHaveBeenCalled();
     expect(client.postThreadMessage).not.toHaveBeenCalled();
-    await receive(message({ channel: 'C0DIR', text: 'マージ待ちは？' }));
+    await receive(message({ channel: 'C0DIR', text: 'マージ待ちは？', thread_ts: threadTs }));
     expect(input.open).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ assignment: { kind: 'daemon' } }), expect.any(Object));
     expect(input.submit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       attachmentId: 'director-attachment', command: { kind: 'message', text: 'マージ待ちは？' },
@@ -298,8 +299,11 @@ it('routes shared-channel speech only to director and replies in the originating
     const delivery = vi.mocked(input.open).mock.calls[0]![1];
     await delivery.deliver(vi.mocked(input.open).mock.calls[0]![0].conversationId, { kind: 'result', operationId: 'director-operation',
       result: { kind: 'reply', message: '確認待ちです' } }, { revision: 1, stateSequence: 1, operationId: 'director-operation' });
-    expect(client.postThreadMessage).toHaveBeenLastCalledWith(
-      { channelId: 'C0DIR', parentTs: '1700000000.000001' }, expect.stringContaining('確認待ちです'), expect.any(Array));
+    expect(client.postThreadMessage).toHaveBeenCalledExactlyOnceWith(
+      { channelId: 'C0DIR', parentTs: threadTs ?? '1700000000.000001' },
+      expect.stringContaining(getLabel('director.slackAcceptance', 'en', { id: 'director-operation' })), expect.any(Array));
+    expect(client.postMessage).toHaveBeenCalledExactlyOnceWith('C0DIR',
+      getLabel('director.slackStatuses.result', 'en') + '\n\n確認待ちです', expect.arrayContaining([{ type: 'markdown', text: '確認待ちです' }]));
     expect(managerPort.receive).not.toHaveBeenCalled();
     ports.stopAccepting();
     await receive(message({ channel: 'C0DIR' }));

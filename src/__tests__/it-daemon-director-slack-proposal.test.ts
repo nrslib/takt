@@ -197,13 +197,13 @@ async function handedOffProposal(f: Awaited<ReturnType<typeof fixture>>, revisio
   expect(f.execute.mock.calls.filter(([input]) => input.eventTurn !== true)).toHaveLength(expectedTurns);
   return receipt;
 }
-async function expectHandedOff(f: Awaited<ReturnType<typeof fixture>>, revision: number) {
+async function expectHandedOff(f: Awaited<ReturnType<typeof fixture>>, revision: number, proposalTs = 'posted') {
   const receipt = await handedOffProposal(f, revision);
   const [thread, text, blocks] = f.client.updateMessage.mock.calls.at(-1)!;
-  expect(thread).toEqual({ channelId: 'C0DIR', parentTs: 'posted' });
+  expect(thread).toEqual({ channelId: 'C0DIR', parentTs: proposalTs });
   expect(text).toBe(getLabel('director.goalHandedOff', 'ja', { id: receipt.operationId }));
   expect(buttons(blocks)).toEqual([]);
-  expect(f.posts.get('posted')).toEqual({ text, blocks });
+  expect(f.posts.get(proposalTs)).toEqual({ text, blocks });
   return receipt;
 }
 
@@ -394,21 +394,33 @@ it('Slack approval hands the current proposal to its manager and reports handoff
   expect(f.events()).toEqual([]);
 });
 
-it('posts a Slack-originated proposal and its terminal update once while replying and releasing its own attachments', async () => {
+it('posts a Slack-originated reply to the channel and updates only its proposal after approval', async () => {
   const f = await fixture();
   await f.receive(messageEvent());
   expect(f.client.postMessage.mock.calls.filter(([, , blocks]) => buttons(blocks).length > 0)).toHaveLength(1);
   expect(f.client.updateMessage).not.toHaveBeenCalled();
-  expect(f.client.postThreadMessage).toHaveBeenCalledTimes(2);
+  expect(f.client.postThreadMessage).toHaveBeenCalledOnce();
   for (const [thread] of f.client.postThreadMessage.mock.calls) expect(thread).toEqual({ channelId: 'C0DIR', parentTs: '1700000000.000001' });
-  expect(f.client.postThreadMessage.mock.calls[1]!.slice(1)).toEqual(directorMessage('result', '登録案を確認してください'));
+  const reply = directorMessage('result', '登録案を確認してください');
+  expect(f.client.postMessage).toHaveBeenCalledTimes(2);
+  expect(f.client.postMessage).toHaveBeenCalledWith('C0DIR', ...reply);
+  const replyPost = [...f.posts.entries()].find(([, post]) => post.text === reply[0])!;
+  expect(replyPost).toBeDefined();
+  const originalReply = structuredClone(replyPost[1]);
   expect(f.input.attachmentCount).toBe(1);
-  const approve = buttons(f.client.postMessage.mock.calls[0]![2]).find((button) => button.action_id === SLACK_GOAL_APPROVE)!;
-  await f.receive(actionEvent(approve.action_id, approve.value!, 'U_ALLOWED'));
-  await expectHandedOff(f, 4);
+  const proposal = f.client.postMessage.mock.calls.find(([, , blocks]) => buttons(blocks).length > 0)!;
+  const proposalTs = [...f.posts.entries()].find(([, post]) => buttons(post.blocks).length > 0)![0];
+  const approve = buttons(proposal[2]).find((button) => button.action_id === SLACK_GOAL_APPROVE)!;
+  await f.receive(actionEvent(approve.action_id, approve.value!, 'U_ALLOWED', proposalTs));
+  await expectHandedOff(f, 4, proposalTs);
   expect(f.client.postMessage.mock.calls.filter(([, , blocks]) => buttons(blocks).length > 0)).toHaveLength(1);
+  const replyPosts = f.client.postMessage.mock.calls.filter(([, , blocks]) => blocks.some((block) =>
+    block.type === 'header' && block.text.text === getLabel('director.slackStatuses.result', 'ja')));
+  expect(replyPosts).toEqual([['C0DIR', ...reply]]);
   expect(f.client.updateMessage).toHaveBeenCalledTimes(2);
-  expect(f.client.postThreadMessage).toHaveBeenCalledTimes(3);
+  expect(f.client.postThreadMessage).toHaveBeenCalledTimes(2);
+  expect(f.posts.get(replyPost[0])).toEqual(originalReply);
+  for (const [thread] of f.client.updateMessage.mock.calls) expect(thread.parentTs).toBe(proposalTs);
   expect(f.input.attachmentCount).toBe(1);
 });
 
@@ -418,8 +430,8 @@ it('keeps a Slack message quoting make-goal in conversation without posting a pr
 
   expect(f.execute).toHaveBeenCalledOnce();
   expect(await f.state()).toMatchObject({ revision: 3, pending: null, approval: null });
-  expect(f.client.postMessage).not.toHaveBeenCalled();
-  expect(f.client.postThreadMessage).toHaveBeenCalledTimes(2);
+  expect(f.client.postMessage).toHaveBeenCalledExactlyOnceWith('C0DIR', ...directorMessage('result', '登録案を確認してください'));
+  expect(f.client.postThreadMessage).toHaveBeenCalledOnce();
 });
 
 it.each(['tui', 'slack'] as const)('does not post a proposal for a %s request whose runtime summary is null', async (origin) => {
@@ -428,13 +440,13 @@ it.each(['tui', 'slack'] as const)('does not post a proposal for a %s request wh
   if (origin === 'slack') await f.receive(messageEvent());
   else { await f.submit(makeGoalRequest('ja')); await f.settled(); }
   expect(await f.state()).toMatchObject({ pending: null, approval: null });
-  expect(f.client.postMessage).not.toHaveBeenCalled();
+  if (origin === 'tui') expect(f.client.postMessage).not.toHaveBeenCalled();
   expect(f.client.updateMessage).not.toHaveBeenCalled();
   expect(await f.goals()).toEqual({ goals: [], errors: [] });
   expect(f.events()).toEqual([]);
   if (origin === 'slack') {
-    expect(f.client.postThreadMessage).toHaveBeenCalledTimes(2);
-    expect(f.client.postThreadMessage).toHaveBeenLastCalledWith({ channelId: 'C0DIR', parentTs: '1700000000.000001' }, ...directorMessage('result', 'どちらのブログですか'));
+    expect(f.client.postThreadMessage).toHaveBeenCalledOnce();
+    expect(f.client.postMessage).toHaveBeenCalledExactlyOnceWith('C0DIR', ...directorMessage('result', 'どちらのブログですか'));
   }
   expect(f.input.attachmentCount).toBe(1);
 });
