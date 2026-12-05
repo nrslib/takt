@@ -1,5 +1,4 @@
 import { EventEmitter } from 'node:events';
-import { realpathSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { mockSpawn, debugSpy } = vi.hoisted(() => ({
@@ -10,6 +9,14 @@ const { mockSpawn, debugSpy } = vi.hoisted(() => ({
 vi.mock('node:child_process', () => ({
   spawn: mockSpawn,
 }));
+
+vi.mock('node:fs', async (importOriginal) => {
+  const fs = await importOriginal<typeof import('node:fs')>();
+  return {
+    ...fs,
+    realpathSync: Object.assign(vi.fn(fs.realpathSync), { native: (cwd: string) => cwd }),
+  };
+});
 
 vi.mock('../infra/kiro/sessionList.js', async (importOriginal) => ({
   ...await importOriginal<typeof import('../infra/kiro/sessionList.js')>(),
@@ -33,9 +40,8 @@ import { callKiro } from '../infra/kiro/client.js';
 import { execKiro } from '../infra/kiro/process.js';
 import { formatTaskStateReferenceMarker } from '../shared/task-state-reference.js';
 
-const workspace = realpathSync.native(process.cwd());
 beforeEach(() => {
-  vi.stubEnv('TAKT_KIRO_TRUSTED_WORKSPACES', JSON.stringify([workspace]));
+  vi.stubEnv('TAKT_KIRO_TRUSTED_WORKSPACES', JSON.stringify(['/repo']));
 });
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -203,7 +209,7 @@ describe('callKiro', () => {
     });
 
     const result = await callKiro('coder', 'implement feature', {
-      cwd: workspace,
+      cwd: '/repo',
       sessionId: 'sess_prev',
       permissionMode: 'full',
       kiroApiKey: 'kiro-secret',
@@ -237,7 +243,7 @@ describe('callKiro', () => {
     ]);
     expect(child.stdin.write).toHaveBeenCalledWith('implement feature');
     expect(child.stdin.end).toHaveBeenCalledWith();
-    expect(options.cwd).toBe(workspace);
+    expect(options.cwd).toBe('/repo');
     expect(options.env?.KIRO_API_KEY).toBe('kiro-secret');
     expect(options.stdio).toEqual(['pipe', 'pipe', 'pipe']);
     expect(options.shell).toBeUndefined();
@@ -250,7 +256,7 @@ describe('callKiro', () => {
     });
 
     await callKiro('coder', 'implement feature', {
-      cwd: workspace,
+      cwd: '/repo',
       permissionMode: 'edit',
     });
 
@@ -266,7 +272,7 @@ describe('callKiro', () => {
     });
 
     await callKiro('coder', 'inspect', {
-      cwd: workspace,
+      cwd: '/repo',
       permissionMode: 'readonly',
     });
 
@@ -281,7 +287,7 @@ describe('callKiro', () => {
       code: 0,
     });
 
-    await callKiro('coder', 'inspect', { cwd: workspace });
+    await callKiro('coder', 'inspect', { cwd: '/repo' });
 
     const [, args] = mockSpawn.mock.calls[0] as [string, string[]];
     expect(args).not.toContain('--trust-all-tools');
@@ -297,7 +303,7 @@ describe('callKiro', () => {
     const systemPrompt = 'custom system prompt';
     const userPrompt = 'custom user prompt';
     await callKiro('reviewer', userPrompt, {
-      cwd: workspace,
+      cwd: '/repo',
       systemPrompt,
     });
 
@@ -325,7 +331,7 @@ describe('callKiro', () => {
     });
 
     const result = await callKiro('coder', 'implement feature', {
-      cwd: workspace,
+      cwd: '/repo',
       childProcessEnv: {
         TAKT_OBSERVABILITY: '{"enabled":true,"monitor":true,"session_log_exporter":true,"usage_events_phase":true}',
         OTEL_EXPORTER_OTLP_ENDPOINT: 'https://snapshot-otel.example:4318',
@@ -368,7 +374,7 @@ describe('callKiro', () => {
       code: 0,
     });
 
-    await callKiro('coder', 'implement feature', { cwd: workspace });
+    await callKiro('coder', 'implement feature', { cwd: '/repo' });
 
     const [, , options] = mockSpawn.mock.calls[0] as [string, string[], { env?: NodeJS.ProcessEnv }];
     for (const [key] of kiroObservabilityEnvCases) {
@@ -383,7 +389,7 @@ describe('callKiro', () => {
       code: 0,
     });
 
-    await callKiro('coder', 'implement feature', { cwd: workspace });
+    await callKiro('coder', 'implement feature', { cwd: '/repo' });
 
     const [, , options] = mockSpawn.mock.calls[0] as [string, string[], { env?: NodeJS.ProcessEnv }];
     expect(options.env?.KIRO_API_KEY).toBe('parent-kiro-secret');
@@ -397,7 +403,7 @@ describe('callKiro', () => {
     });
 
     await callKiro('coder', 'implement feature', {
-      cwd: workspace,
+      cwd: '/repo',
       kiroApiKey: 'explicit-kiro-secret',
     });
 
@@ -413,7 +419,7 @@ describe('callKiro', () => {
     });
 
     await callKiro('coder', 'implement feature', {
-      cwd: workspace,
+      cwd: '/repo',
       kiroApiKey: 'inherited-kiro-secret',
     });
 
@@ -429,7 +435,7 @@ describe('callKiro', () => {
     });
 
     await callKiro('coder', 'implement', {
-      cwd: workspace,
+      cwd: '/repo',
       kiroCliPath: '/custom/bin/kiro-cli',
     });
 
@@ -444,7 +450,7 @@ describe('callKiro', () => {
     });
 
     await callKiro('coder', 'implement', {
-      cwd: workspace,
+      cwd: '/repo',
       permissionMode: 'full',
     });
 
@@ -459,7 +465,7 @@ describe('callKiro', () => {
     });
 
     await callKiro('coder', 'implement', {
-      cwd: workspace,
+      cwd: '/repo',
       model: 'some-model',
     });
 
@@ -476,7 +482,7 @@ describe('callKiro', () => {
     });
 
     await callKiro('coder', 'implement', {
-      cwd: workspace,
+      cwd: '/repo',
       permissionMode: 'full',
     });
 
@@ -491,7 +497,7 @@ describe('callKiro', () => {
     });
 
     await callKiro('coder', 'implement', {
-      cwd: workspace,
+      cwd: '/repo',
       effort: 'medium',
     });
 
@@ -508,7 +514,7 @@ describe('callKiro', () => {
     });
 
     await callKiro('coder', 'implement', {
-      cwd: workspace,
+      cwd: '/repo',
       permissionMode: 'full',
     });
 
@@ -523,7 +529,7 @@ describe('callKiro', () => {
     });
 
     const result = await callKiro('coder', '- fix the Kiro provider', {
-      cwd: workspace,
+      cwd: '/repo',
       permissionMode: 'readonly',
     });
 
@@ -549,7 +555,7 @@ describe('callKiro', () => {
     });
 
     const result = await callKiro('coder', '--help is part of the task text', {
-      cwd: workspace,
+      cwd: '/repo',
     });
 
     expect(result.status).toBe('done');
@@ -573,7 +579,7 @@ describe('callKiro', () => {
     });
 
     const result = await callKiro('coder', 'Explain --engine v1 in the task text', {
-      cwd: workspace,
+      cwd: '/repo',
     });
 
     expect(result.status).toBe('done');
@@ -597,7 +603,7 @@ describe('callKiro', () => {
     });
 
     await callKiro('coder', 'inspect & whoami | cat', {
-      cwd: workspace,
+      cwd: '/repo',
       permissionMode: 'readonly',
     });
 
@@ -629,7 +635,7 @@ describe('callKiro', () => {
     // MAX_ARG_STRLEN on Linux is 128KiB per argv element; Windows caps the
     // whole command line near 32KiB. A prompt this size must not be an arg.
     const largePrompt = 'x'.repeat(150 * 1024);
-    await callKiro('coder', largePrompt, { cwd: workspace });
+    await callKiro('coder', largePrompt, { cwd: '/repo' });
 
     const [, args] = mockSpawn.mock.calls[0] as [string, string[]];
     const child = mockSpawn.mock.results[0]?.value as MockChildProcess;
@@ -640,7 +646,7 @@ describe('callKiro', () => {
 
   it('Given session ID contains shell metacharacters, When called, Then rejects it before spawn', async () => {
     const result = await callKiro('coder', 'inspect', {
-      cwd: workspace,
+      cwd: '/repo',
       sessionId: 'sess & whoami | cat',
       permissionMode: 'readonly',
     });
@@ -665,7 +671,7 @@ describe('callKiro', () => {
 
     const onStream = vi.fn();
     const result = await callKiro('coder', 'inspect', {
-      cwd: workspace,
+      cwd: '/repo',
       sessionId: v2SessionId,
       onStream,
     });
@@ -696,7 +702,7 @@ describe('callKiro', () => {
 
     const onStream = vi.fn();
     const result = await callKiro('coder', 'inspect', {
-      cwd: workspace,
+      cwd: '/repo',
       sessionId: v2SessionId,
       onStream,
     });
@@ -717,7 +723,7 @@ describe('callKiro', () => {
     mockSpawnWithScenario({ stdout: 'done', code: 0 });
 
     const result = await callKiro('coder', 'inspect', {
-      cwd: workspace,
+      cwd: '/repo',
       sessionId: v2SessionId,
     });
 
@@ -736,7 +742,7 @@ describe('callKiro', () => {
     });
 
     const result = await callKiro('planner', 'plan the feature', {
-      cwd: workspace,
+      cwd: '/repo',
       permissionMode: 'readonly',
       agent: 'planner-agent',
     });
@@ -757,7 +763,7 @@ describe('callKiro', () => {
     });
 
     await callKiro('coder', 'implement feature', {
-      cwd: workspace,
+      cwd: '/repo',
       sessionId: 'sess_prev',
       permissionMode: 'full',
       agent: 'coder-agent',
@@ -779,7 +785,7 @@ describe('callKiro', () => {
     });
 
     const result = await callKiro('coder', 'plan the spec', {
-      cwd: workspace,
+      cwd: '/repo',
       mode: 'spec',
     });
 
@@ -796,7 +802,7 @@ describe('callKiro', () => {
       code: 0,
     });
 
-    await callKiro('coder', 'implement', { cwd: workspace });
+    await callKiro('coder', 'implement', { cwd: '/repo' });
 
     const [, args] = mockSpawn.mock.calls[0] as [string, string[]];
     expect(args).not.toContain('--mode');
@@ -811,7 +817,7 @@ describe('callKiro', () => {
       });
 
       await callKiro('coder', 'implement', {
-        cwd: workspace,
+        cwd: '/repo',
         ...(permissionMode === undefined ? {} : { permissionMode }),
       });
 
@@ -827,7 +833,7 @@ describe('callKiro', () => {
     });
 
     await callKiro('coder', 'implement feature', {
-      cwd: workspace,
+      cwd: '/repo',
       permissionMode: 'full',
     });
 
@@ -842,7 +848,7 @@ describe('callKiro', () => {
     });
 
     const result = await callKiro('coder', 'implement', {
-      cwd: workspace,
+      cwd: '/repo',
       agent: 'my.team_agent-v2',
     });
 
@@ -854,7 +860,7 @@ describe('callKiro', () => {
 
   it('Given agent name contains shell metacharacters, When called, Then rejects it before spawn', async () => {
     const result = await callKiro('coder', 'inspect', {
-      cwd: workspace,
+      cwd: '/repo',
       agent: 'agent & whoami | cat',
       permissionMode: 'readonly',
     });
@@ -867,7 +873,7 @@ describe('callKiro', () => {
 
   it('Given agent name with a space, When called, Then rejects it before spawn', async () => {
     const result = await callKiro('coder', 'inspect', {
-      cwd: workspace,
+      cwd: '/repo',
       agent: 'my agent',
     });
 
@@ -883,7 +889,7 @@ describe('callKiro', () => {
       code: 0,
     });
 
-    const result = await callKiro('coder', 'implement feature', { cwd: workspace });
+    const result = await callKiro('coder', 'implement feature', { cwd: '/repo' });
 
     expect(result.status).toBe('done');
     expect(result.content).toBe(output);
@@ -898,7 +904,7 @@ describe('callKiro', () => {
 
     const onStream = vi.fn();
     const result = await callKiro('planner', 'write the report', {
-      cwd: workspace,
+      cwd: '/repo',
       onStream,
       sessionId: 'sess_123e4567-e89b-12d3-a456-426614174000',
     });
@@ -966,7 +972,7 @@ describe('callKiro', () => {
 
     const onStream = vi.fn();
     const result = await callKiro('planner', 'write the report', {
-      cwd: workspace,
+      cwd: '/repo',
       onStream,
       sessionId,
     });
@@ -1005,7 +1011,7 @@ describe('callKiro', () => {
 
     const onStream = vi.fn();
     await callKiro('coder', 'implement', {
-      cwd: workspace,
+      cwd: '/repo',
       onStream,
     });
 
@@ -1028,7 +1034,7 @@ describe('callKiro', () => {
       error: { code: 'ENOENT', message: 'spawn kiro-cli ENOENT' },
     });
 
-    const result = await callKiro('coder', 'implement feature', { cwd: workspace });
+    const result = await callKiro('coder', 'implement feature', { cwd: '/repo' });
 
     expect(result.status).toBe('error');
     expect(result.content).toContain('kiro-cli binary not found');
@@ -1041,7 +1047,7 @@ describe('callKiro', () => {
       stdinError: { message: 'stdin pipe closed' },
     });
 
-    const result = await callKiro('coder', 'implement feature', { cwd: workspace });
+    const result = await callKiro('coder', 'implement feature', { cwd: '/repo' });
 
     expect(result.status).toBe('error');
     expect(result.content).toContain('kiro-cli stdin stream error: stdin pipe closed');
@@ -1054,7 +1060,7 @@ describe('callKiro', () => {
     });
 
     const result = await callKiro('coder', 'implement feature', {
-      cwd: workspace,
+      cwd: '/repo',
       kiroApiKey: 'kiro-secret',
     });
 
@@ -1073,7 +1079,7 @@ describe('callKiro', () => {
     });
 
     const result = await callKiro('coder', 'implement feature', {
-      cwd: workspace,
+      cwd: '/repo',
       kiroApiKey: 'kiro-secret',
     });
 
@@ -1090,7 +1096,7 @@ describe('callKiro', () => {
     });
 
     const result = await callKiro('coder', 'implement feature', {
-      cwd: workspace,
+      cwd: '/repo',
       kiroApiKey: 'inherited-kiro-secret',
     });
 
@@ -1108,7 +1114,7 @@ describe('callKiro', () => {
     });
 
     const result = await callKiro('coder', 'implement feature', {
-      cwd: workspace,
+      cwd: '/repo',
     });
 
     expect(result.status).toBe('error');
@@ -1126,7 +1132,7 @@ describe('callKiro', () => {
     });
 
     const result = await callKiro('coder', 'implement feature', {
-      cwd: workspace,
+      cwd: '/repo',
       kiroApiKey,
     });
 
@@ -1143,7 +1149,7 @@ describe('callKiro', () => {
 
     const onStream = vi.fn();
     const result = await callKiro('coder', 'implement feature', {
-      cwd: workspace,
+      cwd: '/repo',
       onStream,
     });
 
@@ -1175,7 +1181,7 @@ describe('callKiro', () => {
     });
 
     const result = await callKiro('coder', 'implement', {
-      cwd: workspace,
+      cwd: '/repo',
       abortSignal: controller.signal,
     });
 
@@ -1196,7 +1202,7 @@ describe('callKiro', () => {
       return child;
     });
 
-    const result = await callKiro('coder', 'implement', { cwd: workspace });
+    const result = await callKiro('coder', 'implement', { cwd: '/repo' });
 
     expect(result.status).toBe('error');
     expect(result.content).toContain('Kiro CLI output exceeded buffer limit');
@@ -1218,7 +1224,7 @@ describe('callKiro', () => {
       return child;
     });
 
-    const result = await callKiro('coder', 'implement', { cwd: workspace });
+    const result = await callKiro('coder', 'implement', { cwd: '/repo' });
 
     expect(result.status).toBe('error');
     expect(result.content).toContain('Kiro CLI output exceeded buffer limit');
@@ -1236,7 +1242,7 @@ describe('callKiro', () => {
       return child;
     });
 
-    const result = await callKiro('coder', 'implement', { cwd: workspace });
+    const result = await callKiro('coder', 'implement', { cwd: '/repo' });
 
     expect(result.status).toBe('error');
     expect(result.content).toContain('kiro-cli closed without exit code or signal');
@@ -1256,7 +1262,7 @@ describe('callKiro', () => {
       return child;
     });
 
-    const result = await callKiro('coder', 'implement', { cwd: workspace });
+    const result = await callKiro('coder', 'implement', { cwd: '/repo' });
 
     expect(result.status).toBe('error');
     expect(result.content).toContain('Kiro CLI output exceeded buffer limit');
@@ -1278,7 +1284,7 @@ describe('callKiro', () => {
       return child;
     });
 
-    const result = await callKiro('coder', 'implement', { cwd: workspace });
+    const result = await callKiro('coder', 'implement', { cwd: '/repo' });
 
     expect(result.status).toBe('error');
     expect(result.content).toContain('Kiro CLI output exceeded buffer limit');
@@ -1300,7 +1306,7 @@ describe('execKiro UTF-8 decoding', () => {
   it('Given a multibyte stdout character split across chunks, When executing, Then preserves the original JSON line', async () => {
     const child = createMockChildProcess();
     mockSpawn.mockReturnValue(child);
-    const pending = execKiro(['chat'], { cwd: workspace });
+    const pending = execKiro(['chat'], { cwd: '/repo' });
     const stdout = '{"tool":"ファイルを書く"}\n';
     const [first, second] = splitAtFirstByteOfUtf8Character(stdout, '書');
 
@@ -1308,13 +1314,13 @@ describe('execKiro UTF-8 decoding', () => {
     child.stdout.emit('data', second);
     child.emit('close', 0, null);
 
-    await expect(pending).resolves.toEqual({ cwd: workspace, stdout, stderr: '' });
+    await expect(pending).resolves.toEqual({ cwd: '/repo', stdout, stderr: '' });
   });
 
   it('Given a multibyte stderr character split across chunks, When executing, Then preserves the original text', async () => {
     const child = createMockChildProcess();
     mockSpawn.mockReturnValue(child);
-    const pending = execKiro(['chat'], { cwd: workspace });
+    const pending = execKiro(['chat'], { cwd: '/repo' });
     const stderr = 'error: ファイルを書く\n';
     const [first, second] = splitAtFirstByteOfUtf8Character(stderr, '書');
 
@@ -1322,13 +1328,13 @@ describe('execKiro UTF-8 decoding', () => {
     child.stderr.emit('data', second);
     child.emit('close', 0, null);
 
-    await expect(pending).resolves.toEqual({ cwd: workspace, stdout: '', stderr });
+    await expect(pending).resolves.toEqual({ cwd: '/repo', stdout: '', stderr });
   });
 
   it('Given output exactly at the byte limit across a UTF-8 boundary, When executing, Then accepts the output', async () => {
     const child = createMockChildProcess();
     mockSpawn.mockReturnValue(child);
-    const pending = execKiro(['chat'], { cwd: workspace });
+    const pending = execKiro(['chat'], { cwd: '/repo' });
     const maxBytes = 10 * 1024 * 1024;
     const character = Buffer.from('書', 'utf8');
     const first = Buffer.concat([Buffer.alloc(maxBytes - character.length, 'a'), character.subarray(0, 1)]);
@@ -1346,7 +1352,7 @@ describe('execKiro UTF-8 decoding', () => {
   it('Given output over the byte limit across a UTF-8 boundary, When executing, Then rejects with the buffer limit error', async () => {
     const child = createMockChildProcess();
     mockSpawn.mockReturnValue(child);
-    const pending = execKiro(['chat'], { cwd: workspace });
+    const pending = execKiro(['chat'], { cwd: '/repo' });
     const maxBytes = 10 * 1024 * 1024;
     const character = Buffer.from('書', 'utf8');
     const first = Buffer.concat([Buffer.alloc(maxBytes - character.length + 1, 'a'), character.subarray(0, 1)]);
@@ -1391,7 +1397,7 @@ describe('callKiro session ID resolution (issue #781)', () => {
     });
 
     const onStream = vi.fn();
-    const result = await callKiro('coder', 'implement feature', { cwd: workspace, onStream });
+    const result = await callKiro('coder', 'implement feature', { cwd: '/repo', onStream });
 
     expect(result.status).toBe('done');
     expect(result.sessionId).toBe(sessionId);
@@ -1410,7 +1416,7 @@ describe('callKiro session ID resolution (issue #781)', () => {
     mockSpawnWithScenario({ stdout: 'Implementation complete.', code: 0 });
 
     const onStream = vi.fn();
-    const result = await callKiro('coder', 'implement feature', { cwd: workspace, onStream });
+    const result = await callKiro('coder', 'implement feature', { cwd: '/repo', onStream });
 
     expect(result.status).toBe('done');
     expect(result.content).toBe('Implementation complete.');
@@ -1432,7 +1438,7 @@ describe('callKiro session ID resolution (issue #781)', () => {
       code: 0,
     });
 
-    const result = await callKiro('coder', 'implement feature', { cwd: workspace });
+    const result = await callKiro('coder', 'implement feature', { cwd: '/repo' });
 
     expect(result.status).toBe('done');
     expect(result.sessionId).toBeUndefined();
@@ -1443,7 +1449,7 @@ describe('callKiro session ID resolution (issue #781)', () => {
     mockSpawnWithScenario({ stdout: 'done', code: 0 });
 
     const result = await callKiro('coder', 'continue', {
-      cwd: workspace,
+      cwd: '/repo',
       sessionId: 'sess_prev',
     });
 
@@ -1458,7 +1464,7 @@ describe('callKiro session ID resolution (issue #781)', () => {
       code: 0,
     });
 
-    const result = await callKiro('coder', 'implement feature', { cwd: workspace });
+    const result = await callKiro('coder', 'implement feature', { cwd: '/repo' });
 
     expect(result.status).toBe('error');
     expect(result.content).toBe('kiro-cli returned empty output');
@@ -1471,7 +1477,7 @@ describe('callKiro session ID resolution (issue #781)', () => {
       error: { code: 'ENOENT', message: 'spawn kiro-cli ENOENT' },
     });
 
-    const result = await callKiro('coder', 'implement feature', { cwd: workspace });
+    const result = await callKiro('coder', 'implement feature', { cwd: '/repo' });
 
     expect(result.status).toBe('error');
     expect(result.content).toContain('kiro-cli binary not found');
@@ -1498,7 +1504,7 @@ describe('callKiro output cleanup (issue #781)', () => {
     });
 
     const result = await callKiro('coder', 'continue', {
-      cwd: workspace,
+      cwd: '/repo',
       sessionId: 'sess_prev',
     });
 
@@ -1514,7 +1520,7 @@ describe('callKiro output cleanup (issue #781)', () => {
     });
 
     const result = await callKiro('coder', 'continue', {
-      cwd: workspace,
+      cwd: '/repo',
       sessionId: 'sess_prev',
     });
 
@@ -1529,7 +1535,7 @@ describe('callKiro output cleanup (issue #781)', () => {
     });
 
     const result = await callKiro('coder', 'continue', {
-      cwd: workspace,
+      cwd: '/repo',
       sessionId: 'sess_prev',
     });
 
@@ -1550,7 +1556,7 @@ describe('callKiro output cleanup (issue #781)', () => {
       },
     }) });
 
-    const result = await callKiro('coder', 'inspect task', { cwd: workspace });
+    const result = await callKiro('coder', 'inspect task', { cwd: '/repo' });
 
     expect(result).toMatchObject({ status: 'done', content: 'answer' });
   });
@@ -1567,7 +1573,7 @@ describe('callKiro output cleanup (issue #781)', () => {
     });
 
     const onStream = vi.fn();
-    const result = await callKiro('coder', 'inspect task', { cwd: workspace, onStream });
+    const result = await callKiro('coder', 'inspect task', { cwd: '/repo', onStream });
 
     expect(result).toMatchObject({ status: 'done', content: 'Final answer' });
     // The note before the tool use still reaches progress notes and the live display, once and in order.
@@ -1587,7 +1593,7 @@ describe('callKiro output cleanup (issue #781)', () => {
     });
 
     const onStream = vi.fn();
-    const result = await callKiro('coder', 'edit retry.ts', { cwd: workspace, sessionId: 'sess_kiro-session', onStream });
+    const result = await callKiro('coder', 'edit retry.ts', { cwd: '/repo', sessionId: 'sess_kiro-session', onStream });
 
     // An empty answer continues the same session; a provider error would repeat the edit in a fresh session.
     expect(result).toMatchObject({ status: 'done', content: '', sessionId: 'sess_kiro-session' });
@@ -1606,7 +1612,7 @@ describe('callKiro output cleanup (issue #781)', () => {
       message: { kind: 'AssistantMessage', content: [{ kind: 'text', text: 'answer' }] },
     }) });
 
-    const result = await callKiro('coder', 'inspect task', { cwd: workspace });
+    const result = await callKiro('coder', 'inspect task', { cwd: '/repo' });
 
     expect(result).toMatchObject({ status: 'done', content: 'answer' });
   });
@@ -1644,7 +1650,7 @@ describe('callKiro output cleanup (issue #781)', () => {
       code: 0,
     });
 
-    const result = await callKiro('coder', 'inspect task', { cwd: workspace, onStream });
+    const result = await callKiro('coder', 'inspect task', { cwd: '/repo', onStream });
 
     const [, args] = mockSpawn.mock.calls[0] as [string, string[]];
     const child = mockSpawn.mock.results[0]?.value as MockChildProcess;
@@ -1743,7 +1749,7 @@ describe('callKiro with real kiro-cli ACP stream-json payload', () => {
   it('Given the ACP payload, When called, Then the streamed chunks are the body and the session ID is extracted', async () => {
     mockSpawnWithScenario({ stdout: acpStdout, code: 0 });
 
-    const result = await callKiro('coder', 'say hello', { cwd: workspace });
+    const result = await callKiro('coder', 'say hello', { cwd: '/repo' });
 
     expect(result.status).toBe('done');
     expect(result.content).toBe('HELLO');
@@ -1756,7 +1762,7 @@ describe('callKiro with real kiro-cli ACP stream-json payload', () => {
     mockSpawnWithScenario({ stdout: withoutChunks, code: 0 });
 
     const onStream = vi.fn();
-    const result = await callKiro('coder', 'say hello', { cwd: workspace, onStream });
+    const result = await callKiro('coder', 'say hello', { cwd: '/repo', onStream });
 
     expect(result).toMatchObject({ status: 'done', content: 'FINAL', sessionId });
     expect(textEventsOf(onStream)).toEqual(['FINAL']);
@@ -1770,7 +1776,7 @@ describe('callKiro with real kiro-cli ACP stream-json payload', () => {
     mockSpawnWithScenario({ stdout: withTool, code: 0 });
 
     const onStream = vi.fn();
-    const result = await callKiro('coder', 'say hello', { cwd: workspace, onStream });
+    const result = await callKiro('coder', 'say hello', { cwd: '/repo', onStream });
 
     expect(result).toMatchObject({ status: 'done', content: 'HELLO', sessionId });
     expect(textEventsOf(onStream)).toEqual(['Progress note: checked input.ts. ', 'HEL', 'LO']);
@@ -1784,7 +1790,7 @@ describe('callKiro with real kiro-cli ACP stream-json payload', () => {
     mockSpawnWithScenario({ stdout: endsWithTool, code: 0 });
 
     const onStream = vi.fn();
-    const result = await callKiro('coder', 'edit retry.ts', { cwd: workspace, onStream });
+    const result = await callKiro('coder', 'edit retry.ts', { cwd: '/repo', onStream });
 
     // An empty answer continues the same session; a provider error would repeat the edit in a fresh session.
     expect(result).toMatchObject({ status: 'done', content: '', sessionId });
@@ -1799,7 +1805,7 @@ describe('callKiro with real kiro-cli ACP stream-json payload', () => {
     mockSpawnWithScenario({ stdout: toolOnly, code: 0 });
 
     const onStream = vi.fn();
-    const result = await callKiro('coder', 'run the tool', { cwd: workspace, onStream });
+    const result = await callKiro('coder', 'run the tool', { cwd: '/repo', onStream });
 
     expect(result).toMatchObject({ status: 'done', content: '', sessionId });
     expect(result.error).toBeUndefined();
@@ -1813,7 +1819,7 @@ describe('callKiro with real kiro-cli ACP stream-json payload', () => {
     );
     mockSpawnWithScenario({ stdout: truncated, code: 0 });
 
-    const result = await callKiro('coder', 'say hello', { cwd: workspace });
+    const result = await callKiro('coder', 'say hello', { cwd: '/repo' });
 
     expect(result.status).toBe('done');
     expect(result.content).toBe('HELLO');
@@ -1822,7 +1828,7 @@ describe('callKiro with real kiro-cli ACP stream-json payload', () => {
   it('Given no prior session, When called, Then resolves the session ID without spawning --list-sessions', async () => {
     mockSpawnWithScenario({ stdout: acpStdout, code: 0 });
 
-    const result = await callKiro('coder', 'say hello', { cwd: workspace });
+    const result = await callKiro('coder', 'say hello', { cwd: '/repo' });
 
     expect(result.sessionId).toBe(sessionId);
     // 並列実行時に他ジョブのセッションを拾う経路なので、発火してはいけない。
@@ -1845,7 +1851,7 @@ describe('callKiro with real kiro-cli ACP stream-json payload', () => {
       code: 0,
     });
 
-    const result = await callKiro('coder', 'say hello', { cwd: workspace });
+    const result = await callKiro('coder', 'say hello', { cwd: '/repo' });
 
     expect(result.status).toBe('error');
     expect(result.error).toBe('Model does not exist');
@@ -1861,7 +1867,7 @@ describe('callKiro with real kiro-cli ACP stream-json payload', () => {
       code: 0,
     });
 
-    const result = await callKiro('coder', 'say hello', { cwd: workspace });
+    const result = await callKiro('coder', 'say hello', { cwd: '/repo' });
 
     expect(result.status).toBe('error');
     expect(result.error).toContain('cancelled');
@@ -1880,7 +1886,7 @@ describe('callKiro with real kiro-cli ACP stream-json payload', () => {
     mockSpawnWithScenario({ stdout: toolEvents, code: 0 });
 
     const onStream = vi.fn();
-    const result = await callKiro('coder', 'read a.ts', { cwd: workspace, onStream });
+    const result = await callKiro('coder', 'read a.ts', { cwd: '/repo', onStream });
 
     expect(result).toMatchObject({ status: 'done', sessionId });
     const toolUses = onStream.mock.calls.filter(([event]) => event.type === 'tool_use');
@@ -1906,7 +1912,7 @@ describe('callKiro with real kiro-cli ACP stream-json payload', () => {
     });
 
     const onStream = vi.fn();
-    const result = await callKiro('coder', 'read a.ts', { cwd: workspace, onStream });
+    const result = await callKiro('coder', 'read a.ts', { cwd: '/repo', onStream });
 
     expect(result.status).toBe('done');
     expect(onStream).toHaveBeenCalledWith({
@@ -1933,7 +1939,7 @@ describe('callKiro with real kiro-cli ACP stream-json payload', () => {
     });
 
     const onStream = vi.fn();
-    const result = await callKiro('coder', 'read a.ts', { cwd: workspace, onStream });
+    const result = await callKiro('coder', 'read a.ts', { cwd: '/repo', onStream });
 
     expect(result.status).toBe('error');
     const emitted = onStream.mock.calls.map(([event]) => event.type);
@@ -1958,7 +1964,7 @@ describe('callKiro with real kiro-cli ACP stream-json payload', () => {
     });
 
     const onStream = vi.fn();
-    const result = await callKiro('coder', 'read a.ts', { cwd: workspace, onStream });
+    const result = await callKiro('coder', 'read a.ts', { cwd: '/repo', onStream });
 
     expect(result.status).toBe('error');
     expect(result.error).toBe('Model does not exist');
@@ -1979,7 +1985,7 @@ describe('callKiro with real kiro-cli ACP stream-json payload', () => {
     });
 
     const onStream = vi.fn();
-    const result = await callKiro('coder', 'say hi', { cwd: workspace, onStream });
+    const result = await callKiro('coder', 'say hi', { cwd: '/repo', onStream });
 
     expect(result.status).toBe('error');
     expect(result.error).toContain('code 1');
@@ -2000,7 +2006,7 @@ describe('callKiro with real kiro-cli ACP stream-json payload', () => {
     });
 
     const onStream = vi.fn();
-    const result = await callKiro('coder', 'say hi', { cwd: workspace, onStream });
+    const result = await callKiro('coder', 'say hi', { cwd: '/repo', onStream });
 
     expect(result.status).toBe('error');
     expect(result.error).toContain('code 1');
@@ -2021,7 +2027,7 @@ describe('callKiro with real kiro-cli ACP stream-json payload', () => {
     });
 
     const onStream = vi.fn();
-    const result = await callKiro('coder', 'say hi', { cwd: workspace, onStream });
+    const result = await callKiro('coder', 'say hi', { cwd: '/repo', onStream });
 
     expect(result.status).toBe('error');
     expect(result.error).toBe('Kiro CLI exited with code 1: model process failed');
@@ -2052,7 +2058,7 @@ describe('callKiro with real kiro-cli ACP stream-json payload', () => {
 
     const onStream = vi.fn();
     const result = await callKiro('coder', 'read a.ts', {
-      cwd: workspace,
+      cwd: '/repo',
       onStream,
       abortSignal: controller.signal,
     });
@@ -2079,7 +2085,7 @@ describe('callKiro with real kiro-cli ACP stream-json payload', () => {
     });
 
     const onStream = vi.fn();
-    const result = await callKiro('coder', 'say hi', { cwd: workspace, onStream });
+    const result = await callKiro('coder', 'say hi', { cwd: '/repo', onStream });
 
     expect(result.status).toBe('error');
     expect(result.error).toContain('Kiro authentication failed');
@@ -2111,7 +2117,7 @@ describe('callKiro with real kiro-cli ACP stream-json payload', () => {
     });
 
     const onStream = vi.fn();
-    const result = await callKiro('coder', 'say hi', { cwd: workspace, onStream });
+    const result = await callKiro('coder', 'say hi', { cwd: '/repo', onStream });
 
     expect(result.status).toBe('error');
     expect(result.error).toContain('exceeded buffer limit');
@@ -2135,7 +2141,7 @@ describe('callKiro with real kiro-cli ACP stream-json payload', () => {
     });
 
     const onStream = vi.fn();
-    const result = await callKiro('coder', 'say hi', { cwd: workspace, onStream, kiroApiKey: 'kiro-secret-123' });
+    const result = await callKiro('coder', 'say hi', { cwd: '/repo', onStream, kiroApiKey: 'kiro-secret-123' });
 
     expect(result.status).toBe('error');
     const emitted = onStream.mock.calls.map(([event]) => event.type);
@@ -2160,7 +2166,7 @@ describe('callKiro with real kiro-cli ACP stream-json payload', () => {
     });
 
     const onStream = vi.fn();
-    const result = await callKiro('coder', 'say hi', { cwd: workspace, onStream, kiroApiKey: 'kiro-secret-123' });
+    const result = await callKiro('coder', 'say hi', { cwd: '/repo', onStream, kiroApiKey: 'kiro-secret-123' });
 
     expect(result.status).toBe('error');
     expect(JSON.stringify(onStream.mock.calls)).not.toContain('kiro-secret-123');
@@ -2180,7 +2186,7 @@ describe('callKiro with real kiro-cli ACP stream-json payload', () => {
     });
 
     const onStream = vi.fn();
-    const result = await callKiro('coder', 'say hi', { cwd: workspace, onStream, kiroApiKey: 'kiro-secret-123', sessionId });
+    const result = await callKiro('coder', 'say hi', { cwd: '/repo', onStream, kiroApiKey: 'kiro-secret-123', sessionId });
 
     expect(result.status).toBe('done');
     expect(JSON.stringify(onStream.mock.calls)).not.toContain('kiro-secret-123');
@@ -2200,7 +2206,7 @@ describe('callKiro with real kiro-cli ACP stream-json payload', () => {
     });
 
     const onStream = vi.fn();
-    const result = await callKiro('coder', 'say hi', { cwd: workspace, onStream, kiroApiKey: secret, sessionId });
+    const result = await callKiro('coder', 'say hi', { cwd: '/repo', onStream, kiroApiKey: secret, sessionId });
 
     expect(result.status).toBe('done');
     const toolUse = onStream.mock.calls.map(([event]) => event)
@@ -2224,7 +2230,7 @@ describe('callKiro with real kiro-cli ACP stream-json payload', () => {
     });
 
     const onStream = vi.fn();
-    const result = await callKiro('coder', 'say hi', { cwd: workspace, onStream, kiroApiKey: 'kiro-secret-123', sessionId });
+    const result = await callKiro('coder', 'say hi', { cwd: '/repo', onStream, kiroApiKey: 'kiro-secret-123', sessionId });
 
     expect(result.status).toBe('done');
     expect(result.content).toBe('the key is [REDACTED] ok');
@@ -2252,7 +2258,7 @@ describe('callKiro with real kiro-cli ACP stream-json payload', () => {
     });
 
     const onStream = vi.fn();
-    const result = await callKiro('coder', 'say hi', { cwd: workspace, onStream, kiroApiKey: 'kiro-secret-123', sessionId });
+    const result = await callKiro('coder', 'say hi', { cwd: '/repo', onStream, kiroApiKey: 'kiro-secret-123', sessionId });
 
     expect(result.status).toBe('done');
     expect(result.content).toBe('prefix [REDACTED] suffix');
@@ -2280,7 +2286,7 @@ describe('callKiro with real kiro-cli ACP stream-json payload', () => {
     });
 
     const onStream = vi.fn();
-    const result = await callKiro('coder', 'say hi', { cwd: workspace, onStream, kiroApiKey: 'kiro-secret-123', sessionId });
+    const result = await callKiro('coder', 'say hi', { cwd: '/repo', onStream, kiroApiKey: 'kiro-secret-123', sessionId });
 
     expect(result.status).toBe('done');
     // content は最後のツール呼び出し以降の本文のみだが、ストリームと同じ位置で
@@ -2314,7 +2320,7 @@ describe('callKiro with real kiro-cli ACP stream-json payload', () => {
     });
 
     const onStream = vi.fn();
-    const result = await callKiro('coder', 'say hi', { cwd: workspace, onStream, kiroApiKey: 'kiro-secret-123', sessionId });
+    const result = await callKiro('coder', 'say hi', { cwd: '/repo', onStream, kiroApiKey: 'kiro-secret-123', sessionId });
 
     expect(result.status).toBe('done');
     expect(result.content).toBe(' suffix');
@@ -2342,7 +2348,7 @@ describe('callKiro with real kiro-cli ACP stream-json payload', () => {
     });
 
     const onStream = vi.fn();
-    const result = await callKiro('coder', 'say hi', { cwd: workspace, onStream, kiroApiKey: 'kiro-secret-123', sessionId });
+    const result = await callKiro('coder', 'say hi', { cwd: '/repo', onStream, kiroApiKey: 'kiro-secret-123', sessionId });
 
     expect(result.status).toBe('done');
     const emitted = onStream.mock.calls.map(([event]) =>
@@ -2366,7 +2372,7 @@ describe('callKiro with real kiro-cli ACP stream-json payload', () => {
     });
 
     const onStream = vi.fn();
-    const result = await callKiro('coder', 'say hi', { cwd: workspace, onStream, kiroApiKey: 'kiro-secret-123' });
+    const result = await callKiro('coder', 'say hi', { cwd: '/repo', onStream, kiroApiKey: 'kiro-secret-123' });
 
     expect(result.status).toBe('error');
     expect(result.error).toContain('code 1');
@@ -2393,7 +2399,7 @@ describe('callKiro with real kiro-cli ACP stream-json payload', () => {
     });
 
     const onStream = vi.fn();
-    const result = await callKiro('coder', 'say hi', { cwd: workspace, onStream, kiroApiKey: 'kiro-secret-123' });
+    const result = await callKiro('coder', 'say hi', { cwd: '/repo', onStream, kiroApiKey: 'kiro-secret-123' });
 
     expect(result.status).toBe('error');
     expect(result.error).not.toContain('kiro-secret-123');
@@ -2413,7 +2419,7 @@ describe('callKiro with real kiro-cli ACP stream-json payload', () => {
     mockSpawnWithScenario({ stdout: failedTool, code: 0 });
 
     const onStream = vi.fn();
-    await callKiro('coder', 'write a.ts', { cwd: workspace, onStream });
+    await callKiro('coder', 'write a.ts', { cwd: '/repo', onStream });
 
     expect(onStream).toHaveBeenCalledWith({
       type: 'tool_result',
