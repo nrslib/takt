@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { createManagerTurnExecutor, type ManagerTurnInput } from '../features/manager/turnExecutor.js';
 import type { ProviderAgent } from '../infra/providers/types.js';
-import type { StreamEvent } from '../shared/types/provider.js';
+import { PROVIDER_NATIVE_STRUCTURED_OUTPUT_TOOL_NAME, type StreamEvent } from '../shared/types/provider.js';
 import { makeProvider } from './test-helpers.js';
 import { diagnosticLoggingSuppressed, withoutDiagnosticLogging } from '../shared/utils/diagnostic-context.js';
 import * as mcpAdapters from '../infra/providers/mcp/index.js';
@@ -9,13 +9,15 @@ import { MAX_PROCESS_PROGRESS_BYTES } from '../core/daemon/processProtocol.js';
 import type { Provider } from '../infra/providers/types.js';
 import { withProgressNotesGuidance } from '../shared/prompts/progress-notes.js';
 import { expandImageAttachmentPlaceholders } from '../infra/providers/imageAttachmentPrompt.js';
+import { toDisplayText } from '../features/tui/displayText.js';
+import { MAX_CONVERSATION_TEXT_BYTES } from '../shared/types/conversation-activity.js';
 
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 
 function fixture() {
   const call = vi.fn<ProviderAgent['call']>();
   const executor = createManagerTurnExecutor('/repository', { ctx: { providerType: 'mock', lang: 'en', model: undefined,
-    provider: makeProvider({ setup: () => ({ call }) }) }, strategy: { systemPrompt: 'manager' } });
+    provider: makeProvider({ setup: () => ({ call }), nativeStructuredOutputToolName: PROVIDER_NATIVE_STRUCTURED_OUTPUT_TOOL_NAME }) }, strategy: { systemPrompt: 'manager' } });
   const invalidateSession = vi.fn(async () => {});
   const input: ManagerTurnInput = { prompt: 'user text', sessionId: 'prior-session',
     abortSignal: new AbortController().signal, assignment: { kind: 'repository', repositoryDirectory: '/repository' }, recovery: { context: '{"pending":{"revision":4}}', invalidateSession } };
@@ -298,14 +300,14 @@ it('does not split a surrogate pair when bounding a Bash description', async () 
   expect(onActivity).toHaveBeenCalledExactlyOnceWith({ kind: 'tool', tool: 'Bash', description: 'a'.repeat(255) });
 });
 
-it.each(['Bash', 'StructuredOutput'])('publishes text closed by %s and discards the final block', async (tool) => {
+it('publishes text closed by a normal tool and discards the final block', async () => {
   const { call, executor, input } = fixture();
   const onText = vi.fn<(message: string) => void>();
   call.mockImplementationOnce(async (_prompt, options) => {
     options.onStream!({ type: 'text', data: { text: 'コードを' } });
     options.onStream!({ type: 'text', data: { text: '読みます。' } });
     expect(onText).not.toHaveBeenCalled();
-    options.onStream!({ type: 'tool_use', data: { id: 'tool', tool, input: {} } });
+    options.onStream!({ type: 'tool_use', data: { id: 'tool', tool: 'Bash', input: {} } });
     expect(onText).toHaveBeenCalledExactlyOnceWith('コードを読みます。');
     options.onStream!({ type: 'tool_result', data: { id: 'tool', content: '', isError: false } });
     options.onStream!({ type: 'text', data: { text: '調べがつきました。' } });
@@ -315,6 +317,69 @@ it.each(['Bash', 'StructuredOutput'])('publishes text closed by %s and discards 
   expect(await executor.execute({ ...input, onText })).toMatchObject({ message: 'reply', summary: null,
     sessionId: success.sessionId, assignment: input.assignment });
   expect(onText).toHaveBeenCalledExactlyOnceWith('コードを読みます。');
+});
+
+it('keeps normal-tool progress equal to the reply and suppresses the final-output draft', async () => {
+  const { call, executor, input } = fixture();
+  const onText = vi.fn<(message: string) => void>();
+  const onToolEvent = vi.fn();
+  call.mockImplementationOnce(async (_prompt, options) => {
+    options.onStream!({ type: 'text', data: { text: '確認しました' } });
+    options.onStream!({ type: 'tool_use', data: { id: 'read', tool: 'Read', input: {} } });
+    options.onStream!({ type: 'tool_result', data: { id: 'read', content: '', isError: false } });
+    options.onStream!({ type: 'text', data: { text: '返答案B' } });
+    options.onStream!({ type: 'tool_use', data: { id: 'final', tool: 'StructuredOutput', input: {} } });
+    return { ...success, structuredOutput: { message: '確認しました', summary: null } };
+  });
+
+  expect(await executor.execute({ ...input, onText, onToolEvent })).toMatchObject({ message: '確認しました' });
+  expect(onText).toHaveBeenCalledExactlyOnceWith('確認しました');
+  expect(onToolEvent.mock.calls.map(([event]) => event.type)).toEqual(['tool_use', 'tool_result', 'tool_use']);
+});
+
+it('removes terminal control sequences before splitting progress text into chunks', async () => {
+  const { call, executor, input } = fixture();
+  const displayedChunks: string[] = [];
+  const text = 'a'.repeat(MAX_CONVERSATION_TEXT_BYTES - 4) + '\u001b[31mZ\u001b[0m';
+  call.mockImplementationOnce(async (_prompt, options) => {
+    options.onStream!({ type: 'text', data: { text } });
+    options.onStream!({ type: 'tool_use', data: { id: 'tool', tool: 'Bash', input: {} } });
+    return success;
+  });
+
+  await executor.execute({ ...input, onText: (chunk) => displayedChunks.push(toDisplayText(chunk)) });
+
+  expect(displayedChunks.join('')).toBe('a'.repeat(MAX_CONVERSATION_TEXT_BYTES - 4) + 'Z');
+  for (const chunk of displayedChunks) expect(Buffer.byteLength(chunk)).toBeLessThanOrEqual(MAX_CONVERSATION_TEXT_BYTES);
+});
+
+it('redacts tokens exposed by removing terminal control sequences', async () => {
+  const { call, executor, input } = fixture();
+  const onText = vi.fn<(message: string) => void>();
+  call.mockImplementationOnce(async (_prompt, options) => {
+    options.onStream!({ type: 'text', data: { text: 'sk-\u001b[31mABCDEFGH' } });
+    options.onStream!({ type: 'tool_use', data: { id: 'tool', tool: 'Bash', input: {} } });
+    return success;
+  });
+
+  await executor.execute({ ...input, onText });
+
+  expect(onText).toHaveBeenCalledExactlyOnceWith('[REDACTED]');
+});
+
+it.each(['final tool only', 'plain text only'] as const)('returns one manager reply without progress for %s', async (mode) => {
+  const { call, executor, input } = fixture();
+  const onText = vi.fn();
+  call.mockImplementationOnce(async (_prompt, options) => {
+    if (mode === 'final tool only') options.onStream!({ type: 'tool_use', data: { id: 'final', tool: 'StructuredOutput', input: {} } });
+    else options.onStream!({ type: 'text', data: { text: '本文だけの返答' } });
+    return { ...success, content: '本文だけの返答', structuredOutput: mode === 'final tool only'
+      ? { message: '本文だけの返答', summary: null } : undefined };
+  });
+
+  expect(await executor.execute({ ...input, onText })).toMatchObject({ message: '本文だけの返答' });
+  expect(onText).not.toHaveBeenCalled();
+  expect(call).toHaveBeenCalledOnce();
 });
 
 it('discards all streamed text when no tool closes a block', async () => {
@@ -343,18 +408,34 @@ it('does not publish whitespace-only text blocks', async () => {
   expect(onText).not.toHaveBeenCalled();
 });
 
-it('truncates a text block at the progress byte limit without breaking UTF-8', async () => {
+it.each([
+  ...[16383, 16384, 16385].flatMap((bytes) => [false, true].map((split) => ({
+    name: `ASCII ${bytes} bytes, split=${split}`,
+    chunks: split ? ['a'.repeat(bytes - 1), 'b'] : ['a'.repeat(bytes - 1) + 'b'],
+  }))),
+  { name: 'Japanese text', chunks: ['あ'.repeat(6000), '後続'] },
+  { name: 'surrogate pair across stream events', chunks: ['a'.repeat(16383) + '\ud83d', '\ude00末尾'] },
+  { name: 'whitespace-only delivery chunk', chunks: ['a'.repeat(16384), ' '.repeat(16384), 'b'] },
+])('delivers the complete text before the tool within each message limit: $name', async ({ chunks }) => {
   const { call, executor, input } = fixture();
   const onText = vi.fn<(message: string) => void>();
+  const text = chunks.join('');
+  const delivered = () => onText.mock.calls.map(([message]) => message);
   call.mockImplementationOnce(async (_prompt, options) => {
-    options.onStream!({ type: 'text', data: { text: 'あ'.repeat(6000) } });
-    options.onStream!({ type: 'text', data: { text: '後続' } });
+    for (const text of chunks) options.onStream!({ type: 'text', data: { text } });
+    expect(onText).not.toHaveBeenCalled();
     options.onStream!({ type: 'tool_use', data: { id: 'bounded', tool: 'Read', input: {} } });
     return success;
   });
-  const turnInput = { ...input, onText };
-  await executor.execute(turnInput);
-  expect(onText).toHaveBeenCalledExactlyOnceWith('あ'.repeat(Math.floor(MAX_PROCESS_PROGRESS_BYTES / 3)));
+  await executor.execute({ ...input, onText, onToolEvent: () => {
+    expect(delivered().join('')).toHaveLength(text.length);
+    expect(delivered().join('')).toBe(text);
+  } });
+  expect(delivered().join('')).toBe(text);
+  for (const message of delivered()) {
+    expect(Buffer.byteLength(message, 'utf8')).toBeLessThanOrEqual(MAX_PROCESS_PROGRESS_BYTES);
+    expect(message).toBe(Buffer.from(message, 'utf8').toString('utf8'));
+  }
 });
 
 it('discards unflushed and late text after the same turn is cancelled', async () => {
@@ -490,6 +571,17 @@ it('invalidates a rejected resume before one fresh call and preserves its busine
   });
   expect(await executor.execute(input)).toMatchObject({ message: 'reply', sessionId: 'fresh-session' });
   expect(call).toHaveBeenCalledTimes(2);
+});
+
+it('does not retry an approved registration turn after a session continuation failure', async () => {
+  const { call, executor, input, invalidateSession } = fixture();
+  call.mockResolvedValueOnce({ ...success, status: 'error', failureCategory: 'session_continuation_unsupported', error: 'cannot resume' });
+  await expect(executor.execute({ ...input, directorRegistration: { operationId: 'registration', proposal: {
+    directorConversationId: 'director-' + 'a'.repeat(64), revision: 4, managerId: 'manager-' + 'b'.repeat(64),
+    repositoryDirectory: '/repository', summary: { objective: 'Approved', acceptanceCriteria: ['Works'], constraints: [], outOfScope: [] },
+  } } })).rejects.toMatchObject({ failureCategory: 'session_continuation_unsupported' });
+  expect(call).toHaveBeenCalledOnce();
+  expect(invalidateSession).not.toHaveBeenCalled();
 });
 
 it('returns a successful reply containing the failure category name without invalidating or replaying its session', async () => {

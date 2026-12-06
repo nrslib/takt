@@ -2152,6 +2152,44 @@ describe('TranscriptView', () => {
     expect(bandRows.slice(1, -1).map((row) => stripAnsi(row).trim().replace(/^❯\s*/, ''))).toEqual(expectedLines);
     expect(rows.slice(bandRows.length).every((row) => !row.includes(background))).toBe(true);
   });
+
+  it('commits one gray separator when a second speech entry is appended to a narrow terminal', async () => {
+    const columns = 8;
+    const stdout = new ResizableOutput(columns);
+    const terminal = new Terminal({ cols: columns, rows: stdout.rows, convertEol: true, allowProposedApi: true });
+    const entry: TranscriptEntry = { role: 'assistant', content: 'first', isSpeech: true };
+    const next: TranscriptEntry = { role: 'assistant', content: 'second', isSpeech: true };
+    const transcript = (entries: TranscriptEntry[]) => <TranscriptView entries={entries} userMessageColors={FALLBACK_USER_MESSAGE_COLORS} />;
+    const originalChalkLevel = chalk.level;
+    let app: ReturnType<typeof renderInk> | undefined;
+    try {
+      chalk.level = 3;
+      app = renderInk(transcript([entry]), {
+        stdout: stdout as unknown as NodeJS.WriteStream,
+        stderr: new PassThrough() as unknown as NodeJS.WriteStream,
+        stdin: createTestInput(),
+        exitOnCtrlC: false,
+        interactive: true,
+        patchConsole: false,
+      });
+      await waitForOutput(stdout, (captured) => captured.includes(entry.content), entry.content);
+      app.rerender(transcript([entry, next]));
+      await waitForOutput(stdout, (captured) => captured.includes(next.content), next.content);
+      app.rerender(transcript([entry, next]));
+      await flushFrames();
+      await writeTerminalFrames(terminal, stdout.frames);
+
+      const rows = getTerminalText(terminal).split('\n').filter(Boolean);
+      expect(rows).toEqual(['● first', '─'.repeat(columns), '● second']);
+      expect(terminal.buffer.active.getLine(2)?.getCell(0)?.getFgColor()).toBe(8);
+      const fallback = renderWithColors(transcript([entry, next]), columns);
+      expect(fallback.split('\n').find((line) => line.includes('─'))).toBe(`\x1b[90m${rows[1]}\x1b[39m`);
+    } finally {
+      app?.unmount();
+      terminal.dispose();
+      chalk.level = originalChalkLevel;
+    }
+  });
 });
 
 describe('ConversationView activity status', () => {

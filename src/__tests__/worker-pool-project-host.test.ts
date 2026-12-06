@@ -12,6 +12,7 @@ beforeEach(() => { vi.resetAllMocks(); });
 function fixture() {
   const exited = deferred<{ code: number; signal: null }>();
   const child = Object.assign(new EventEmitter(), { pid: 42, connected: true,
+    stderr: new EventEmitter(),
     send: vi.fn((request: { kind: string; id: string }, callback: (error: Error | null) => void) => {
       callback(null);
       if (request.kind === 'shutdown') exited.resolve({ code: 0, signal: null });
@@ -62,6 +63,61 @@ it('transfers the candidate origin from the project reply to the dispatcher snap
     f.child.emit('message', { ...reply, id: request.id });
     await expect(inspected).resolves.toEqual(work);
   } finally { await f.host.close(); }
+});
+
+it('preserves a multibyte stderr character split across chunk boundaries', async () => {
+  const f = fixture();
+  try {
+    const inspected = f.host.inspect();
+    const rejection = expect(inspected).rejects.toThrow('ファイルを書く');
+    const output = 'worker failed: ファイルを書く\n';
+    const bytes = Buffer.from(output, 'utf8');
+    const index = bytes.indexOf(Buffer.from('書', 'utf8'));
+
+    f.child.stderr.emit('data', bytes.subarray(0, index + 1));
+    f.child.stderr.emit('data', bytes.subarray(index + 1));
+    f.exited.resolve({ code: 1, signal: null });
+
+    await rejection;
+  } finally { await f.host.close(); }
+});
+
+it('does not finalize a split multibyte stderr character when the process exits', async () => {
+  const diagnostics = vi.fn(async (_message: string) => {});
+  const restore = installDaemonErrorLog(diagnostics);
+  const terminated = deferred<void>();
+  try {
+    const f = fixture();
+    f.terminate.mockImplementation(() => terminated.promise);
+    const inspected = f.host.inspect().catch((error: unknown) => error);
+    const output = 'worker failed: ファイルを書く\n';
+    const bytes = Buffer.from(output, 'utf8');
+    const index = bytes.indexOf(Buffer.from('書', 'utf8'));
+
+    f.child.stderr.emit('data', bytes.subarray(0, index + 1));
+    f.exited.resolve({ code: 1, signal: null });
+    await vi.waitFor(() => expect(f.terminate).toHaveBeenCalled());
+
+    const exitDiagnostic = diagnostics.mock.calls
+      .map(([message]) => message)
+      .find((message) => message.includes('exited (code=1'));
+    expect(exitDiagnostic).toBeDefined();
+    expect(exitDiagnostic).not.toContain('\uFFFD');
+
+    f.child.stderr.emit('data', bytes.subarray(index + 1));
+    f.child.stderr.emit('end');
+    f.child.emit('close', 1, null);
+    terminated.resolve();
+
+    const error = await inspected;
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).not.toContain('\uFFFD');
+    const finalDiagnostic = diagnostics.mock.calls
+      .map(([message]) => message)
+      .find((message) => message.includes('ファイルを書く'));
+    expect(finalDiagnostic).toBeDefined();
+    expect(finalDiagnostic).not.toContain('\uFFFD');
+  } finally { restore(); }
 });
 
 it('retains occupied slots until the exited process tree has terminated', async () => {

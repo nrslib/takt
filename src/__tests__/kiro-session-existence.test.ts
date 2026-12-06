@@ -20,7 +20,7 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 it('recognizes the first and subsequent session entries using the configured CLI and project', async () => {
-  mocks.exec.mockResolvedValue({ stdout: sessionListJson([first, second]), stderr: '' });
+  mocks.exec.mockResolvedValue({ cwd: '/project', stdout: sessionListJson([first, second]), stderr: '' });
   expect(await kiroSessionExists('/project', first)).toBe(true);
   expect(await kiroSessionExists('/project', second)).toBe(true);
   expect(mocks.exec).toHaveBeenCalledWith(['chat', '--list-sessions', '--format', 'json'], expect.objectContaining({ cwd: '/project', kiroCliPath: '/custom/kiro', kiroApiKey: 'key', abortSignal: expect.any(AbortSignal) }));
@@ -28,12 +28,13 @@ it('recognizes the first and subsequent session entries using the configured CLI
 });
 
 it('matches session IDs case-insensitively', async () => {
-  mocks.exec.mockResolvedValue({ stdout: sessionListJson([first.toUpperCase()]), stderr: '' });
+  mocks.exec.mockResolvedValue({ cwd: '/project', stdout: sessionListJson([first.toUpperCase()]), stderr: '' });
   expect(await kiroSessionExists('/project', first)).toBe(true);
 });
 
 it('does not match sessions listed under another workspace cwd', async () => {
   mocks.exec.mockResolvedValue({
+    cwd: '/project',
     stdout: JSON.stringify([
       { cwd: '/other', sessions: [{ sessionId: first, source: 'v3' }], complete: true },
       { cwd: '/project', sessions: [{ sessionId: second, source: 'v3' }], complete: true },
@@ -44,6 +45,15 @@ it('does not match sessions listed under another workspace cwd', async () => {
   expect(await kiroSessionExists('/project', second)).toBe(true);
 });
 
+it('keeps session existence unknown when Kiro omits the workspace path', async () => {
+  mocks.exec.mockResolvedValue({
+    cwd: '/project',
+    stdout: JSON.stringify([{ sessions: [{ sessionId: first, source: 'v3' }] }]),
+    stderr: '',
+  });
+  expect(await kiroSessionExists('/project', first)).toBeUndefined();
+});
+
 it('rejects a V2-store (non-sess_) session ID without listing sessions', async () => {
   expect(await kiroSessionExists('/project', '123e4567-e89b-12d3-a456-426614174000')).toBe(false);
   expect(mocks.exec).not.toHaveBeenCalled();
@@ -51,7 +61,7 @@ it('rejects a V2-store (non-sess_) session ID without listing sessions', async (
 
 it('rejects a sess_ ID that is listed only under a non-v3 source', async () => {
   mocks.exec.mockResolvedValue({
-    stdout: sessionListJson([first]).replace('"v3"', '"v2"'),
+    cwd: '/project', stdout: sessionListJson([first]).replace('"v3"', '"v2"'),
     stderr: '',
   });
   expect(await kiroSessionExists('/project', first)).toBe(false);
@@ -59,6 +69,7 @@ it('rejects a sess_ ID that is listed only under a non-v3 source', async () => {
 
 it('treats a listed sess_ ID without a source marker as unknown', async () => {
   mocks.exec.mockResolvedValue({
+    cwd: '/project',
     stdout: JSON.stringify([
       { cwd: '/project', sessions: [{ sessionId: first }], complete: true },
     ]),
@@ -68,7 +79,7 @@ it('treats a listed sess_ ID without a source marker as unknown', async () => {
 });
 
 it('does not treat stderr text or a failed command as a session', async () => {
-  mocks.exec.mockResolvedValueOnce({ stdout: '', stderr: `diagnostic ${first}` }).mockRejectedValueOnce(new Error('failed'));
+  mocks.exec.mockResolvedValueOnce({ cwd: '/project', stdout: '', stderr: `diagnostic ${first}` }).mockRejectedValueOnce(new Error('failed'));
   expect(await kiroSessionExists('/project', first)).toBeUndefined();
   expect(await kiroSessionExists('/project', first)).toBeUndefined();
 });

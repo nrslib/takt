@@ -15,6 +15,20 @@ function message() {
 }
 
 describe('manager image message references', () => {
+  it('preserves copied image IDs in a director message through storage and turn restoration', () => {
+    const input = turnStart();
+    const event = { ...input.event, source: 'director', lane: 'other', event: {
+      kind: 'director_message', directorConversationId: 'director', text: 'Inspect [Image #2]', origin: 'director',
+      imageAttachmentIds: [otherImageId],
+    } };
+    const queued = EventRecordWriteSchema.parse({ state: 'queued', event });
+    const restored = EventRecordSchema.parse(JSON.parse(JSON.stringify(queued)));
+    const frame = { protocolVersion: 1, launchId: 'director-image-launch', kind: 'start_turn', input: { ...input, event: restored.event } };
+
+    expect(parseDaemonProcessMessage(JSON.parse(JSON.stringify(frame)), frame.launchId)).toEqual(frame);
+    expect(restored.event).toEqual(event);
+  });
+
   it('makes the stable image location and attachment ID available in the manager turn prompt', () => {
     const path = '/repository/.takt/manager-images/conversation/screen shot.png';
     const input = { lang: 'en' as const, event: { kind: 'human_command' as const,

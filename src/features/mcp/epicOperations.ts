@@ -21,7 +21,7 @@ const actions = {
 export function registerEpicTools(server: McpServer, options: {
   globalConfigDirectory: string;
   currentAssignment(): Promise<ManagerAssignment>;
-  withTurn(action: () => Promise<CallToolResult>): Promise<CallToolResult>;
+  withTurn(action: () => Promise<CallToolResult>, toolName: EpicToolName): Promise<CallToolResult>;
   turnSignal(signal: AbortSignal): AbortSignal;
   changed?(workspaceId: string, epicId: string, reason: string): Promise<void>;
 }): void {
@@ -73,7 +73,7 @@ export function registerEpicTools(server: McpServer, options: {
             || !('id' in value) || typeof value.id !== 'string') throw error;
           return epicResult({ epicId: value.id, requestedPath: path, responseSelectionError: error.message }, {}, operation);
         }
-      });
+      }, name);
     } catch (error) { return errorResult('Epic operation failed', error); }
   });
 }

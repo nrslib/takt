@@ -10,7 +10,8 @@ import { resolveOpenCodeGuardPolicy } from '../infra/opencode/guards/policy.js';
 import { resolveOpenCodeStreamLimits } from '../infra/opencode/OpenCodeStreamHandler.js';
 
 const launches = vi.hoisted(() => ({ codex: vi.fn(), claude: vi.fn(), headless: vi.fn(), terminal: vi.fn(),
-  cursor: vi.fn(), copilot: vi.fn(), kiro: vi.fn(), devin: vi.fn(), session: vi.fn() }));
+  cursor: vi.fn(), copilot: vi.fn(), kiro: vi.fn(), devin: vi.fn(),
+  session: vi.fn<typeof import('../infra/kiro/process.js').execKiro>() }));
 vi.mock('../infra/codex/index.js', async (original) => ({ ...await original<typeof import('../infra/codex/index.js')>(), callCodexCustom: launches.codex }));
 vi.mock('../infra/claude/client.js', async (original) => ({ ...await original<typeof import('../infra/claude/client.js')>(), callClaude: launches.claude }));
 vi.mock('../infra/claude-headless/client.js', async (original) => ({ ...await original<typeof import('../infra/claude-headless/client.js')>(), callClaudeHeadless: launches.headless }));
@@ -147,7 +148,7 @@ it.each(['/daemon-cli-A', '/daemon-cli-C'])('passes the daemon CLI paths to ever
   const configuration = input();
   Object.assign(configuration.global, { codexCliPath: path, claudeCliPath: path, cursorCliPath: path,
     copilotCliPath: path, kiroCliPath: path, devinCliPath: path });
-  const providers: [Provider, keyof typeof launches, string][] = [
+  const providers: [Provider, Exclude<keyof typeof launches, 'session'>, string][] = [
     [new (await import('../infra/providers/codex.js')).CodexProvider(), 'codex', 'codexPathOverride'],
     [new (await import('../infra/providers/claude.js')).ClaudeProvider(), 'claude', 'pathToClaudeCodeExecutable'],
     [new (await import('../infra/providers/claude-headless.js')).ClaudeHeadlessProvider(), 'headless', 'claudeCliPath'],
@@ -169,8 +170,14 @@ it.each(['/daemon-cli-A', '/daemon-cli-C'])('passes the daemon CLI paths to ever
         });
       } else expect(launches[launch]).toHaveBeenCalledWith('agent', 'work', expect.objectContaining({ [option]: path }));
     }
-    launches.session.mockResolvedValue({ stdout: '', stderr: '', exitCode: 0 });
-    await (await import('../infra/kiro/sessionExistence.js')).kiroSessionExists('/worker/clone', 'sess_12345678-1234-1234-1234-123456789abc');
+    const cwd = '/worker/clone';
+    const sessionId = 'sess_12345678-1234-1234-1234-123456789abc';
+    launches.session.mockResolvedValue({
+      cwd,
+      stdout: JSON.stringify([{ cwd, sessions: [{ sessionId, source: 'v3' }] }]),
+      stderr: '',
+    });
+    expect(await (await import('../infra/kiro/sessionExistence.js')).kiroSessionExists(cwd, sessionId)).toBe(true);
     expect(launches.session).toHaveBeenCalledWith(['chat', '--list-sessions', '--format', 'json'], expect.objectContaining({ kiroCliPath: path }));
   });
 });

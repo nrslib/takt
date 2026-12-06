@@ -24,6 +24,48 @@ vi.mock('../features/tui/TranscriptEntryView.js', async (original) => {
 const entries = () => vi.mocked(TranscriptView).mock.calls.at(-1)![0].entries;
 
 describe.each(['ja', 'en'] as const)('manager view (%s)', (lang) => {
+  it('keeps masking user messages, replies, notices and progress outside turn_text', async () => {
+    const { client } = mount(lang);
+    const operationId = randomUUID();
+    client.output({ kind: 'user_message', operationId, message: 'user sk-abcdefghijk' });
+    client.output({ kind: 'reply', operationId, message: 'reply sk-abcdefghijk' });
+    client.output({ kind: 'progress', operationId, message: 'progress sk-abcdefghijk' });
+    client.output({ kind: 'notice', id: randomUUID(), message: 'notice sk-abcdefghijk' });
+    client.output({ kind: 'result', operationId, result: { kind: 'reply', message: 'result sk-abcdefghijk' } });
+    await waitFor(() => expect(entries().map((entry) => entry.content)).toEqual([
+      'user [REDACTED]', 'reply [REDACTED]', 'progress [REDACTED]', 'notice [REDACTED]', 'result [REDACTED]',
+    ]));
+  });
+
+  it('distinguishes complete progress from the final reply even when their text matches', async () => {
+    const { app, client } = mount(lang);
+    const operationId = randomUUID();
+    const message = ['調査開始', '本文'.repeat(180), '調査終了'].join('\n');
+    client.output({ kind: 'running', state: { ...client.getSnapshot().state!, running: { operationId, generation: 1, kind: 'turn' } } });
+    client.output({ kind: 'turn_text', operationId, generation: 1, message });
+    await waitFor(() => {
+      expect(entries()).toEqual([{ role: 'thinking', content: message }]);
+      expect(stripAnsi(app.lastFrame()!).replace(/\s/gu, '')).toContain('◇調査開始');
+    });
+    client.output({ kind: 'result', operationId, result: { kind: 'reply', message } });
+    await waitFor(() => {
+      expect(entries()).toEqual([{ role: 'thinking', content: message }, { role: 'assistant', content: message }]);
+      const frame = stripAnsi(app.lastFrame()!).replace(/\s/gu, '');
+      expect(frame).toContain('◇調査開始');
+      expect(frame).toContain('●調査開始');
+      for (const line of message.split('\n')) expect(frame.split(line)).toHaveLength(3);
+    });
+  });
+
+  it('shows one manager result when no progress was delivered', async () => {
+    const { app, client } = mount(lang);
+    client.output({ kind: 'result', operationId: randomUUID(), result: { kind: 'reply', message: 'Final reply only' } });
+    await waitFor(() => {
+      expect(entries()).toEqual([{ role: 'assistant', content: 'Final reply only' }]);
+      expect(stripAnsi(app.lastFrame()!)).toContain('● Final reply only');
+    });
+  });
+
   it.each([
     { localAbort: false, reuseOperation: false }, { localAbort: true, reuseOperation: false },
     { localAbort: false, reuseOperation: true }, { localAbort: true, reuseOperation: true },
@@ -44,14 +86,14 @@ describe.each(['ja', 'en'] as const)('manager view (%s)', (lang) => {
     const message = '次のターンを調べています。';
     client.output({ kind: 'turn_text', ...first, message });
     client.output({ kind: 'turn_text', ...next, message });
-    await waitFor(() => expect(entries()).toEqual([{ role: 'assistant', content: message }]));
+    await waitFor(() => expect(entries()).toEqual([{ role: 'thinking', content: message }]));
     client.change({ state: { ...state, running: { ...next, kind: 'turn' }, interrupted: false } });
     client.output({ kind: 'turn_text', ...first, message });
     client.change({ state: { ...state, running: null, interrupted: false } });
     client.output({ kind: 'turn_text', ...first, message });
     client.output({ kind: 'result', operationId: next.operationId, result: { kind: 'reply', message: '最終返答' } });
     await waitFor(() => expect(entries()).toEqual([
-      { role: 'assistant', content: message }, { role: 'assistant', content: '最終返答' },
+      { role: 'thinking', content: message }, { role: 'assistant', content: '最終返答' },
     ]));
   });
 
@@ -77,15 +119,15 @@ describe.each(['ja', 'en'] as const)('manager view (%s)', (lang) => {
     const state = { ...client.getSnapshot().state!, running: { operationId, kind: 'turn', generation: 1 } };
     client.output({ kind: 'running', state });
     client.output({ kind: 'turn_text', operationId, generation: 1, message: '表示済みの文' });
-    await waitFor(() => expect(entries()).toEqual([{ role: 'assistant', content: '表示済みの文' }]));
+    await waitFor(() => expect(entries()).toEqual([{ role: 'thinking', content: '表示済みの文' }]));
     client.output({ kind: 'pending', state: { ...state, running: null, interrupted } });
     client.output({ kind: 'turn_text', operationId, generation: 1, message: '終了直前の文' });
     client.output({ kind: 'result', operationId, result: interrupted
       ? { kind: 'error', code: 'interrupted', message: 'Turn interrupted' } : { kind: 'reply', message: '最終返答' } });
     await waitFor(() => expect(app.lastFrame()).toContain(interrupted ? 'Turn interrupted' : '最終返答'));
-    expect(entries().filter((entry) => entry.role === 'assistant')).toEqual(interrupted
-      ? [{ role: 'assistant', content: '表示済みの文' }]
-      : [{ role: 'assistant', content: '表示済みの文' }, { role: 'assistant', content: '終了直前の文' }, { role: 'assistant', content: '最終返答' }]);
+    expect(entries().filter((entry) => entry.role === 'thinking' || entry.role === 'assistant')).toEqual(interrupted
+      ? [{ role: 'thinking', content: '表示済みの文' }]
+      : [{ role: 'thinking', content: '表示済みの文' }, { role: 'thinking', content: '終了直前の文' }, { role: 'assistant', content: '最終返答' }]);
   });
 
   it.each([
@@ -294,7 +336,7 @@ describe.each(['ja', 'en'] as const)('manager view (%s)', (lang) => {
     client.output({ kind: 'tool_completed', entry: { key: 'read', toolId: 'read', tool: 'Read', input: { file_path: 'a.ts' }, output: '',
       context, status: 'success', association: 'matched', result: 'file body', startedAt: 1000, completedAt: 1074 } });
     client.output({ kind: 'result', operationId, result: { kind: 'reply', message: 'Done.' } });
-    await waitFor(() => expect(entries().map((entry) => entry.role)).toEqual(['user', 'assistant', 'tool', 'assistant']));
+    await waitFor(() => expect(entries().map((entry) => entry.role)).toEqual(['user', 'thinking', 'tool', 'assistant']));
     expect(entries()[2]!.content.split('\n')[0]).toBe('Read a.ts ✓ 74 ms');
     expect(entries().filter((entry) => entry.content.includes('file body'))).toHaveLength(1);
     expect(app.lastFrame()).toContain('◆ Read a.ts ✓ 74 ms');
@@ -388,40 +430,20 @@ describe.each(['ja', 'en'] as const)('manager view (%s)', (lang) => {
     expect(app.lastFrame()).not.toContain('●');
   });
 
-  it('shows the full startup notice once before conversation output without adding it to messages or commands', async () => {
+  it('opens at the input without sending a command and displays conversation replies', async () => {
     const { app, client } = mount(lang);
-    const notice = getLabel('manager.experimentalNotice', lang).replace(/\s+/gu, '');
-    const checkNotice = (): void => {
-      const text = app.lastFrame()!.replace(/\s+/gu, '');
-      expect(text.startsWith(notice)).toBe(true);
-      expect(text.split(notice)).toHaveLength(2);
-      expect(app.lastFrame()!.split('\n').at(-1)).not.toMatch(/実験的|experimental/iu);
-    };
-    await waitFor(checkNotice);
+    await waitFor(() => {
+      const frame = stripAnsi(app.lastFrame()!);
+      expect(frame).toContain(getLabel('manager.inputHint', lang));
+      expect(frame.trimStart()).toMatch(/^╭/u);
+    });
     expect(entries()).toEqual([]);
     expect(client.submit).not.toHaveBeenCalled();
     client.output({ kind: 'reply', operationId: randomUUID(), message: 'Conversation reply' });
     await waitFor(() => expect(app.lastFrame()).toContain('Conversation reply'));
-    checkNotice();
     expect(entries()).toEqual([{ role: 'assistant', content: 'Conversation reply' }]);
     app.stdin.write('Hello\r');
     await waitFor(() => expect(client.commands()).toEqual([{ kind: 'message', text: 'Hello' }]));
-    checkNotice();
-  });
-
-  it.each([24, 40, 80])('wraps the full yellow startup notice within %i columns', (columns) => {
-    const level = chalk.level;
-    try {
-      chalk.level = 3;
-      const output = renderToString(createElement(TranscriptView, {
-        entries: [], startupNotice: getLabel('manager.experimentalNotice', lang),
-        userMessageColors: FALLBACK_USER_MESSAGE_COLORS,
-      }), { columns });
-      expect(output).toContain('\x1b[33m');
-      const text = stripAnsi(output);
-      expect(text.replace(/\s+/gu, '')).toBe(getLabel('manager.experimentalNotice', lang).replace(/\s+/gu, ''));
-      for (const row of text.split('\n')) expect(measureWidth(row)).toBeLessThanOrEqual(columns);
-    } finally { chalk.level = level; }
   });
 
   it('shows assignment and counts on one bottom row after the key hints', async () => {
@@ -442,7 +464,6 @@ describe.each(['ja', 'en'] as const)('manager view (%s)', (lang) => {
       expect(rows.slice(-2)).toEqual([getLabel('manager.inputHint', lang), status]);
       expect(rows.filter((row) => row.includes(heading) || row.includes(counts))).toEqual([status]);
       expect(rows.join('\n')).not.toContain('/make-goal');
-      expect(rows.join('').replace(/\s+/gu, '')).toContain(getLabel('manager.experimentalNotice', lang).replace(/\s+/gu, ''));
     });
     expect(client.submit).not.toHaveBeenCalled();
     context.app.stdin.write('/');

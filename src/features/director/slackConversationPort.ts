@@ -5,6 +5,8 @@ import type { Language } from '../../core/models/types.js';
 import { getLabel } from '../../shared/i18n/index.js';
 import { reportDaemonError } from '../../infra/daemon/diagnostics.js';
 import { ConversationError } from '../manager/conversationErrors.js';
+import { MAKE_GOAL_COMMAND } from '../manager/conversationCommands.js';
+import { makeGoalRequest } from '../manager/goalProposalRequest.js';
 import type { ConversationDelivery, ConversationInput, ConversationPort } from '../manager/conversationPort.js';
 import type { DirectorNotificationDelivery } from './notificationDelivery.js';
 import { SlackInquiryBindings, slackInquiryKey } from '../../infra/slack/inquiryBindings.js';
@@ -20,6 +22,7 @@ import { sanitizeSensitiveText } from '../../shared/utils/sensitiveText.js';
 import type { SlackDeliveryResult } from '../../infra/slack/client.js';
 
 interface DirectorSlackEndpoint extends SlackThread { teamId: string; userId: string }
+type ReplyTarget = 'channel' | SlackThread;
 
 function safeSlackText(text: string, language: Language): string {
   return containsSlackPrBodyCommand(text) ? getLabel('manager.slack.failureDetailOmitted', language)
@@ -39,7 +42,7 @@ export function createDirectorSlackConversationPort(options: {
   const id = conversationId(assignment);
   const bindings = new SlackInquiryBindings(options.configDirectory, id);
   const inquiryDelivery = createSlackInquiryDelivery({ ...options, bindings, source: 'Director' });
-  const targets = new Map<string, { endpoint: DirectorSlackEndpoint; attachmentId: string }>();
+  const targets = new Map<string, { replyTarget: ReplyTarget; attachmentId: string }>();
   const attachments = new Set<string>();
   const admissions = new Set<Promise<void>>();
   const postings = new Set<Promise<unknown>>();
@@ -54,8 +57,8 @@ export function createDirectorSlackConversationPort(options: {
       if (terminal === undefined && pending?.revision === proposalState?.revision && proposalState?.delivered) return { kind: 'delivered' };
       if (pending === null) {
         if (terminal === undefined && proposalState === null) return { kind: 'delivered' };
-        const text = terminal ?? (approval?.state === 'registered' && approval.revision === proposalState?.revision
-          ? getLabel('director.slackGoalRegistered', options.language, { id: approval.goalId })
+        const text = terminal ?? (approval?.state === 'handed_off' && approval.revision === proposalState?.revision
+          ? getLabel('director.goalHandedOff', options.language, { id: approval.operationId })
           : getLabel('manager.slackGoalDismiss', options.language));
         for (const thread of proposalPosts) {
           const result = await options.client.updateMessage(thread, text, []);
@@ -88,12 +91,14 @@ export function createDirectorSlackConversationPort(options: {
   const detach = (attachmentId: string): void => {
     if (attachments.delete(attachmentId)) options.input.detach(attachmentId);
   };
-  const postReply = async ({ channelId, parentTs }: SlackThread, status: string, message: string) => {
+  const postReply = async (target: ReplyTarget, status: string, message: string) => {
     const heading = getLabel(`director.slackStatuses.${status}`, options.language);
     const text = escapeSlackMentions(safeSlackText(message, options.language));
     if (text === '') return { kind: 'delivered' as const };
     const blocks = text.length <= SLACK_MARKDOWN_LIMIT ? [statusBlock(heading), markdownBlock(text)] : undefined;
-    const sending = options.client.postThreadMessage({ channelId, parentTs }, `${heading}\n\n${text}`, blocks);
+    const sending = target === 'channel'
+      ? options.client.postMessage(options.channelId, `${heading}\n\n${text}`, blocks ?? [])
+      : options.client.postThreadMessage({ channelId: target.channelId, parentTs: target.parentTs }, `${heading}\n\n${text}`, blocks);
     postings.add(sending);
     try { return await sending; }
     finally { postings.delete(sending); }
@@ -115,14 +120,12 @@ export function createDirectorSlackConversationPort(options: {
           return inquiryDelivery.deliver(output.target, output.question, () => accepting);
         }
         if (currentId !== id || output.kind !== 'result' || version.operationId !== output.operationId
-          || output.result.kind !== 'goal_registered') return { kind: 'delivered' };
-        const goal = output.result.goal;
-        return updateProposal(null, null, getLabel('manager.goalRegistered', options.language,
-          { name: goal.objective, id: goal.id, branch: goal.branch }));
+          || output.result.kind !== 'goal_handed_off') return { kind: 'delivered' };
+        return updateProposal(null, null, output.result.message);
       },
     },
   };
-  const receiveMessage = async (endpoint: DirectorSlackEndpoint, command: ConversationCommand, requestId: string): Promise<void> => {
+  const receiveMessage = async (endpoint: DirectorSlackEndpoint, command: ConversationCommand, requestId: string, replyTarget: ReplyTarget): Promise<void> => {
     let attachmentId: string | undefined;
     let operationId: string | undefined;
     let admitted!: () => void;
@@ -138,8 +141,8 @@ export function createDirectorSlackConversationPort(options: {
       if (target === undefined) return { kind: 'delivered' };
       targets.delete(output.operationId);
       try {
-        return output.result.kind === 'goal_registered' ? { kind: 'delivered' }
-          : await postReply(target.endpoint, output.result.kind === 'error' ? 'error' : 'result', output.result.message);
+        return output.result.kind === 'goal_registered' || output.result.kind === 'goal_handed_off' ? { kind: 'delivered' }
+          : await postReply(target.replyTarget, output.result.kind === 'error' ? 'error' : 'result', output.result.message);
       } finally { detach(target.attachmentId); }
     } };
     try {
@@ -155,7 +158,7 @@ export function createDirectorSlackConversationPort(options: {
       if (submission.kind === 'accepted') {
         if (targets.has(submission.operationId)) return;
         operationId = submission.operationId;
-        targets.set(operationId, { endpoint, attachmentId });
+        targets.set(operationId, { replyTarget, attachmentId });
         attachmentId = undefined;
         await postReply(endpoint, 'accepted', getLabel('director.slackAcceptance', options.language, { id: submission.operationId }));
       } else {
@@ -186,17 +189,22 @@ export function createDirectorSlackConversationPort(options: {
   };
   const receive = async (endpoint: DirectorSlackEndpoint, text: string, requestId: string) => {
     const binding = await bindings.find(endpoint.channelId, endpoint.parentTs);
-    if (binding === undefined) return receiveMessage(endpoint, { kind: 'message', text }, requestId);
+    if (binding === undefined) {
+      const trimmed = text.trim();
+      const command: ConversationCommand = trimmed === 'make-goal' || trimmed === MAKE_GOAL_COMMAND
+        ? makeGoalRequest(options.language) : { kind: 'message', text };
+      return receiveMessage(endpoint, command, requestId, 'channel');
+    }
     const current = await loadInquiry(endpoint, binding.target, binding.questionId);
     if (current === undefined || current.question.kind === 'approval') return;
     const reply = parseSlackInquiryReply(text);
     if (reply.kind === 'discussion') {
       if (reply.text === '') return;
-      return receiveMessage(endpoint, { kind: 'message', text: questionDiscussionMessage(current, reply.text, options.language) }, requestId);
+      return receiveMessage(endpoint, { kind: 'message', text: questionDiscussionMessage(current, reply.text, options.language) }, requestId, endpoint);
     }
     if (current.question.kind === 'question') {
       return receiveMessage(endpoint, { kind: 'answer_question', target: binding.target, questionId: binding.questionId,
-        answer: { text: reply.text }, source: 'slack' }, requestId);
+        answer: { text: reply.text }, source: 'slack' }, requestId, endpoint);
     }
   };
   const receiveAction = async (endpoint: DirectorSlackEndpoint, actionId: string, value: string, requestId: string) => {
@@ -206,7 +214,7 @@ export function createDirectorSlackConversationPort(options: {
       if (proposal?.conversationId !== id) return;
       return receiveMessage(endpoint, actionId === SLACK_GOAL_APPROVE
         ? { kind: 'approve_summary', revision: proposal.revision, conversationId: proposal.conversationId, requirePending: true }
-        : { kind: 'dismiss_summary', revision: proposal.revision, conversationId: proposal.conversationId }, requestId);
+        : { kind: 'dismiss_summary', revision: proposal.revision, conversationId: proposal.conversationId }, requestId, 'channel');
     }
     const binding = await bindings.find(endpoint.channelId, endpoint.parentTs);
     if (binding === undefined || actionId !== `${SLACK_INQUIRY_ACTION}_${value}`) return;
@@ -214,7 +222,7 @@ export function createDirectorSlackConversationPort(options: {
     if (current === undefined) return;
     const action = buildSlackInquiry(current, options.language, slackInquiryKey(binding.target, binding.questionId), 'Director').actions.get(value);
     if (action === undefined) return;
-    return receiveMessage(endpoint, { kind: 'answer_question', target: binding.target, questionId: binding.questionId, answer: action.answer, source: 'slack' }, requestId);
+    return receiveMessage(endpoint, { kind: 'answer_question', target: binding.target, questionId: binding.questionId, answer: action.answer, source: 'slack' }, requestId, endpoint);
   };
   const notifications: DirectorNotificationDelivery = {
     async deliver(batch) {

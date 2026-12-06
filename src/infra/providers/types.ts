@@ -133,6 +133,8 @@ export interface ProviderAgent {
 
 export interface Provider {
   supportsStructuredOutput: boolean;
+  /** Prevents ordinary tool names from being treated as native final output. */
+  readonly nativeStructuredOutputToolName?: string;
   /** Exact Read + explicitly named local MCP tools, without shell/edit/web access. */
   supportsStrictToolAllowlist?: boolean;
   /** Enforces mcpOnlySideEffects via tool restrictions or a readonly, offline sandbox. */

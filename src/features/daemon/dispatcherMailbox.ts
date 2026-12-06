@@ -2,6 +2,7 @@ import type { AcceptedEvent, Admission, ControlEvent, ControlReceipt, EventInput
 import type { ConversationSnapshot, ConversationTurnState, RuntimeMessage, TurnIdentity } from '../../core/daemon/messages.js';
 import type { EventStore, StoredEvent } from '../../core/daemon/ports.js';
 import type { DaemonStateReply, DaemonStateRequest } from '../../core/daemon/processProtocol.js';
+import type { IpcRequestTiming } from '../../shared/utils/ipc-request-timing.js';
 
 export interface Reply<T> {
   promise: Promise<T>;
@@ -32,7 +33,8 @@ export type DispatcherNotice =
   | { kind: 'request'; turn: TurnIdentity; request: DaemonStateRequest; signal: AbortSignal; reply: Reply<DaemonStateReply> }
   | { kind: 'request_completed'; turn: TurnIdentity; id: number; result: Completion<DaemonStateReply> }
   | { kind: 'result_saved' | 'result_applied' | 'result_settled' | 'result_committed'; turn: TurnIdentity; attempt: number; result: Completion<void> }
-  | { kind: 'snapshot'; capture?: (snapshot: ConversationSnapshot) => void; conversationId: string; toolHistory: boolean; reply: Reply<ConversationSnapshot> }
+  | { kind: 'snapshot'; capture?: (snapshot: ConversationSnapshot) => void; conversationId: string; toolHistory: boolean; reply: Reply<ConversationSnapshot>;
+    timing?: IpcRequestTiming }
   | { kind: 'snapshot_read'; id: number; conversationId: string; reply: Reply<ConversationSnapshot>; result: Completion<ConversationSnapshot> }
   | { kind: 'control'; event: ControlEvent; response: { reply: Reply<ControlReceipt> } }
   | { kind: 'runner_closed' | 'resources_closed'; result: Completion<void> }

@@ -6,7 +6,7 @@ import { useManagerAbortConfirmation, type ManagerGoalConfirmationTarget } from 
 import { useManagerQuestionAnswer, type SaveManagerAnswer } from './useManagerQuestionAnswer.js';
 import { includesPendingQuestion, isPendingHumanQuestion, questionDiscussionMessage, questionProject, type PendingQuestion } from './inquiryAnswer.js';
 import { useManagerSummaryApproval } from './useManagerSummaryApproval.js';
-import { MAKE_GOAL_COMMAND, useManagerInput } from './useManagerInput.js';
+import { useManagerInput } from './useManagerInput.js';
 import { ManagerAnswerDialog } from './ManagerAnswerDialog.js';
 import { ManagerAbortDialog } from './ManagerAbortDialog.js';
 import { ManagerSummaryDialog } from './ManagerSummaryDialog.js';
@@ -20,12 +20,14 @@ import { formatGoalName } from './goalDisplay.js';
 import type { ManagerExecutionContext } from './startupResolution.js';
 import type { ConversationIpcClient } from './conversationIpcClient.js';
 import type { ConversationCommand, OperationResult } from './conversationPort.js';
-import { CLEAR_COMMAND } from './conversationCommands.js';
+import { CLEAR_COMMAND, MAKE_GOAL_COMMAND } from './conversationCommands.js';
+import { makeGoalRequest } from './goalProposalRequest.js';
 import type { ConversationActivity } from '../../shared/types/conversation-activity.js';
 import { MAX_VISIBLE_ROWS, PromptInput } from '../tui/PromptInput.js';
 import { layoutPromptRows } from '../tui/promptLayout.js';
 import { resolveSlashCompletions } from '../tui/slashCompletion.js';
-import { useSlashCompletion } from '../tui/useSlashCompletion.js';
+import { useConversationSkillCompletion } from '../tui/useConversationSkillCompletion.js';
+import { prepareSkillSubmission } from '../tui/skillSubmission.js';
 import { TranscriptView, type TranscriptEntry } from '../tui/TranscriptEntryView.js';
 import { StatusLine } from '../tui/StatusLine.js';
 import { applyEditorKey, createEditorState, rememberEditorText, type EditorState } from '../tui/editorState.js';
@@ -111,7 +113,6 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
   const questionAnswer = useManagerQuestionAnswer(bodyWidth, lang);
   const { answerTarget, clearAnswer, beginAnswer, discussion, finishDiscussion } = questionAnswer;
   const selection = useManagerSelection();
-  const slashCompletion = useSlashCompletion(resolveSlashCompletions(editor.text, lang, { formalSpec: true }, MANAGER_COMMANDS));
   const state = snapshot.state;
   const busy = sending || state?.running != null || (state?.queuedMessageCount ?? 0) > 0;
   const running = state?.running;
@@ -134,8 +135,11 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
   }, [running?.operationId, running?.generation, snapshot.connection]);
   active.current = busy;
   const canApprove = snapshot.connection === 'connected' && snapshot.readStatus === 'complete';
+  const appendDisplayText = (content: string, role: TranscriptEntry['role']): void => {
+    if (mounted.current) setEntries((previous) => [...previous, { role, content: toDisplayText(content) }]);
+  };
   const append = (content: string, role: TranscriptEntry['role'] = 'system'): void => {
-    if (mounted.current) setEntries((previous) => [...previous, { role, content: toDisplayText(sanitizeSensitiveText(content)) }]);
+    appendDisplayText(sanitizeSensitiveText(content), role);
   };
   const appendUserMessage = (message: { operationId: string; message: string }): void => {
     if (displayedMessages.current.has(message.operationId)) return;
@@ -324,7 +328,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
         if (current.connection === 'connected'
           && !(interrupted?.operationId === output.operationId && interrupted.generation === output.generation)
           && (running == null || running.operationId === output.operationId && running.generation === output.generation)) {
-          append(output.message, 'assistant');
+          appendDisplayText(output.message, 'thinking');
         }
       } else if (output.kind === 'progress' || output.kind === 'reply' || output.kind === 'notice') {
         append(output.message, output.kind === 'reply' ? 'assistant' : 'system');
@@ -352,11 +356,14 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     if (summaryRequest) setSummarizing(true);
     resetChoice();
     const sending = messageQueue.current.then(async () => {
+      if (!mounted.current || exiting.current) return;
       const resolved = await images.resolve(text);
-      void send({ kind: 'message', ...(resolved.ids.length === 0 ? {} : { imageAttachmentIds: resolved.ids }),
-        text: summaryRequest ? getLabel('manager.goSummaryRequest', lang)
-          : discussing === null ? resolved.text : questionDiscussionMessage(discussing, resolved.text, lang),
-        ...(summaryRequest ? { display: false, requestProposal: true } : {}) },
+      const prepared = await prepareSkillSubmission(resolved.text, lang);
+      if (!mounted.current || exiting.current) return;
+      if (prepared.kind === 'error') { append(prepared.message); return; }
+      const command = summaryRequest ? makeGoalRequest(lang) : { kind: 'message' as const,
+        text: discussing === null ? prepared.text : questionDiscussionMessage(discussing, prepared.text, lang) };
+      void send({ ...command, ...(resolved.ids.length === 0 ? {} : { imageAttachmentIds: resolved.ids }) },
       (accepted) => {
         if (summaryRequest) summaryOperation.current = accepted;
         if (discussing === null && text.trim() === CLEAR_COMMAND) clearOperation.current = accepted;
@@ -421,6 +428,10 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
   const questionInput = answerTarget !== null || discussion !== null;
   const visibleEditor = discussion !== null ? discussionEditor : answerTarget !== null ? answerEditor : editor;
   const conversationInput = !epicsOpen && answerTarget === null && selection.selection === null && abortTarget === null;
+  const slashCompletion = useConversationSkillCompletion(visibleEditor.text, conversationInput,
+    discussion === null ? resolveSlashCompletions(editor.text, lang, { formalSpec: true }, MANAGER_COMMANDS) : []);
+  const resetCompletion = slashCompletion.reset;
+  useEffect(() => { resetCompletion(); }, [discussion, resetCompletion]);
   const [imageNotice, setImageNotice] = useState<string | null>(null);
   const images = useManagerImages({ lang, client, connection: snapshot.connection, enabled: conversationInput && !exiting.current,
     insert: (text) => {
@@ -539,8 +550,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
   const statusLabel = elapsed === undefined ? displayedActivity
     : displayedActivity === '' ? elapsed : `${displayedActivity} ${elapsed}`;
   return <Box flexDirection="column">
-    <TranscriptView key={transcriptGeneration} entries={entries} userMessageColors={FALLBACK_USER_MESSAGE_COLORS}
-      startupNotice={getLabel('manager.experimentalNotice', lang)} />
+    <TranscriptView key={transcriptGeneration} entries={entries} userMessageColors={FALLBACK_USER_MESSAGE_COLORS} />
     {epicsOpen ? epicNoticeLines.length > 0 && <Text wrap="truncate-end">{epicNoticeLines.join('\n')}</Text>
       : noticeMessages.map((text) => <Text key={text}>{text}</Text>)}
     {epics.navigation !== null && <ManagerEpicDialog navigation={epics.navigation} epics={epicItems} index={epics.index}
@@ -563,7 +573,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
         : answerTarget === null ? (ja ? 'ゴールを相談してください' : 'Discuss your goal') : getLabel('manager.answerPrompt', lang)}
       hint={inputHint} showHint={false}
       maxVisibleRows={epicsOpen ? epicPromptRows : undefined}
-      completions={conversationInput && discussion === null ? slashCompletion.completions : []}
+      completions={conversationInput ? slashCompletion.completions : []}
       completionIndex={slashCompletion.completionIndex}
       maxVisibleCompletions={3}
       disabled={epicsOpen || selection.selection !== null || abortTarget !== null || selectingSummary} />

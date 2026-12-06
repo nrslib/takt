@@ -95,6 +95,7 @@ import {
   createProviderStreamParseError,
   isAgentFailureError,
   isProviderStreamParseError,
+  isSessionResumeFailureCategory,
 } from '../../../shared/types/agent-failure.js';
 
 const log = createLogger('parallel-runner');
@@ -1373,8 +1374,14 @@ export class ParallelRunner {
                 if (reportError.failureCategory === AGENT_FAILURE_CATEGORIES.PROVIDER_STREAM_PARSE_ERROR) {
                   throw createProviderStreamParseError(reportError.failureMessage ?? getErrorMessage(reportError));
                 }
-                if (reportError.failureCategory === AGENT_FAILURE_CATEGORIES.SESSION_CONTINUATION_UNSUPPORTED
-                  || reportError.failureCategory === AGENT_FAILURE_CATEGORIES.CREDENTIAL_BINDING_CHANGED) {
+                if (isSessionResumeFailureCategory(reportError.failureCategory)) {
+                  if (reportError.failureCategory === AGENT_FAILURE_CATEGORIES.SESSION_VERIFICATION_FAILED) {
+                    this.deps.stepExecutor.recordMissingReportGenerations(
+                      subStep,
+                      phaseCtx.reportDir,
+                      new Set(writtenReportNames),
+                    );
+                  }
                   throw createAgentFailureError(
                     reportError.failureCategory,
                     reportError.failureMessage ?? getErrorMessage(reportError),
@@ -1636,9 +1643,7 @@ export class ParallelRunner {
         === AGENT_FAILURE_CATEGORIES.PROVIDER_STREAM_PARSE_ERROR,
     );
     const continuationFailureResult = terminalResults.find(
-      (result) => result.response.failureCategory
-        === AGENT_FAILURE_CATEGORIES.SESSION_CONTINUATION_UNSUPPORTED
-        || result.response.failureCategory === AGENT_FAILURE_CATEGORIES.CREDENTIAL_BINDING_CHANGED,
+      (result) => isSessionResumeFailureCategory(result.response.failureCategory),
     );
     const rateLimitedResult = terminalResults.find((r) => r.response.status === 'rate_limited');
     if (

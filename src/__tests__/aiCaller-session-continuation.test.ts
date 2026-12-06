@@ -157,6 +157,32 @@ describe('interactive session continuation refusal', () => {
     expect(result.result).toMatchObject({ success: true, content: 'fresh answer' });
   });
 
+  it('keeps the Kiro session ID when verification fails before the turn starts', async () => {
+    const sessionId = 'sess_existing';
+    const message = 'Kiro session lookup failed. Retry the turn.';
+    const providerCall = vi.fn<ProviderAgent['call']>().mockResolvedValue({
+      persona: 'interactive',
+      status: 'error',
+      content: message,
+      error: message,
+      failureCategory: AGENT_FAILURE_CATEGORIES.SESSION_VERIFICATION_FAILED,
+      sessionId,
+      timestamp: new Date(),
+    });
+    const provider = makeProvider({ setup: () => ({ call: providerCall }) });
+    const onSessionResumeFailure = vi.fn();
+
+    const result = await callAIWithRetry(
+      'continue the conversation', 'system prompt', [], '/workspace',
+      makeSessionContext({ provider, providerType: 'kiro', sessionId }),
+      { outputMode: 'silent', persistSession: false, onSessionResumeFailure },
+    );
+
+    expect(providerCall).toHaveBeenCalledExactlyOnceWith('continue the conversation', expect.objectContaining({ sessionId }));
+    expect(onSessionResumeFailure).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ sessionId, result: { success: false, content: message, sessionId } });
+  });
+
   it('reports an empty successful provider answer without retrying the original prompt fresh', async () => {
     const providerCall = vi.fn<ProviderAgent['call']>().mockImplementation(async (_prompt, callOptions) => {
       callOptions.onStream?.({ type: 'tool_use', data: { id: 'tool-1', tool: 'Bash', input: {} } });

@@ -241,6 +241,39 @@ describe('Phase 1 empty response recovery', () => {
     expect(result.finalAttempt.reason).toBe('initial');
   });
 
+  it.each(['initial', 'empty_continuation'] as const)(
+    'preserves the session and returns a verification failure from the %s attempt',
+    async (reason) => {
+      const sessionId = 'persisted-session';
+      const verificationFailure = response({
+        status: 'error',
+        content: 'Kiro session lookup failed.',
+        error: 'Kiro session lookup failed.',
+        failureCategory: AGENT_FAILURE_CATEGORIES.SESSION_VERIFICATION_FAILED,
+        sessionId,
+      });
+      const execute = vi.fn().mockResolvedValue(verificationFailure);
+      if (reason === 'empty_continuation') {
+        execute.mockResolvedValueOnce(response({ content: '', sessionId }));
+      }
+      const discardSession = vi.fn();
+
+      const result = await runPhase1WithEmptyRecovery({
+        instruction: 'original instruction',
+        initialSessionId: sessionId,
+        execute,
+        discardSession,
+      });
+
+      expect(execute.mock.calls.map(([attempt]) => [attempt.reason, attempt.sessionId])).toEqual(
+        reason === 'initial' ? [['initial', sessionId]] : [['initial', sessionId], [reason, sessionId]],
+      );
+      expect(discardSession).not.toHaveBeenCalled();
+      expect(result.response).toEqual(verificationFailure);
+      expect(result.finalAttempt.reason).toBe(reason);
+    },
+  );
+
   it('retries a provider stream parse error once in a fresh session', async () => {
     const discardSession = vi.fn();
     const execute = vi.fn()

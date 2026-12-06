@@ -21,6 +21,15 @@ class FakeChildProcess extends EventEmitter {
   readonly kill = vi.fn(() => true);
 }
 
+function splitAtFirstByteOfUtf8Character(text: string, character: string): [Buffer, Buffer] {
+  const bytes = Buffer.from(text, 'utf8');
+  const index = bytes.indexOf(Buffer.from(character, 'utf8'));
+  if (index < 0) {
+    throw new Error(`test fixture does not contain ${character}`);
+  }
+  return [bytes.subarray(0, index + 1), bytes.subarray(index + 1)];
+}
+
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllEnvs();
@@ -65,6 +74,38 @@ it('preserves the exit status of a failed Git command', async () => {
   const pending = runGitCommandAbortable('/project', ['merge-base', '--is-ancestor', 'a', 'b']);
   child.emit('close', 1);
   await expect(pending).rejects.toMatchObject({ status: 1 });
+});
+
+it('preserves multibyte stdout and stderr characters split across chunk boundaries', async () => {
+  const child = new FakeChildProcess();
+  vi.mocked(spawn).mockReturnValue(child as unknown as ReturnType<typeof spawn>);
+  const pending = runGitCommandAbortable('/project', ['status']);
+  const stdout = 'stdout: ファイルを書く\n';
+  const stderr = 'stderr: 出力を書く\n';
+  const [stdoutFirst, stdoutSecond] = splitAtFirstByteOfUtf8Character(stdout, '書');
+  const [stderrFirst, stderrSecond] = splitAtFirstByteOfUtf8Character(stderr, '書');
+
+  child.stdout.emit('data', stdoutFirst);
+  child.stderr.emit('data', stderrFirst);
+  child.stdout.emit('data', stdoutSecond);
+  child.stderr.emit('data', stderrSecond);
+  child.emit('close', 0);
+
+  await expect(pending).resolves.toEqual({ stdout, stderr });
+});
+
+it('includes multibyte stderr characters split across chunk boundaries in the failure message', async () => {
+  const child = new FakeChildProcess();
+  vi.mocked(spawn).mockReturnValue(child as unknown as ReturnType<typeof spawn>);
+  const pending = runGitCommandAbortable('/project', ['status']);
+  const stderr = 'fatal: 出力を書く\n';
+  const [stderrFirst, stderrSecond] = splitAtFirstByteOfUtf8Character(stderr, '書');
+
+  child.stderr.emit('data', stderrFirst);
+  child.stderr.emit('data', stderrSecond);
+  child.emit('close', 1);
+
+  await expect(pending).rejects.toThrow(/^fatal: 出力を書く$/);
 });
 
 it.each([

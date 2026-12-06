@@ -318,6 +318,8 @@ daemon:
 
 配布値はタスクごとの子プロセス環境へ重ね、provider の対応する TAKT 認証設定にも適用します。明示した配布値を worker の既存認証より優先し、配布しない項目は worker の既存認証を使います。worker 自体や同時実行中の別タスクの環境は変更しません。接続トークンはタスク用認証と別で、子プロセスへ渡しません。Git トークンは origin URL や保存 Git config に埋め込まず、割り当ての origin と protocol・host が一致する要求に使います。
 
+リモートタスクで使う MCP サーバーの認証値は `${MCP_TOKEN}` などの環境変数参照で指定し、参照先の変数は worker 側で設定します。HTTP・SSE の認証ヘッダーでは `${env:MCP_TOKEN}` も使えます。認証値を直接書くと、daemon はリモートタスクの入力を保存する前に拒否します。
+
 daemon 設定は起動時に読むため、変更後は `takt daemon stop` で停止してから起動し直します。配布元の環境変数を変更した場合も、起動サービスへ反映して再起動してください。登録削除では配布済み Git トークンは失効せず、必要な失効は GitHub 側で行います。
 
 ## Caccia レビューループ
@@ -794,7 +796,7 @@ Slack の受信が動いている間と `takt daemon --resident` で起動した
 - 対象プロジェクトの未完了のゴール（`status` が `completed` ではなく、`executionStatus` が `aborted` でもないもの）
 - inbox の JSON イベント、`pending`・`running` のタスク、未配送の問い合わせ回答
 
-プロジェクトの確認処理が終わってから条件を再確認します。ゴールを読み取れず終了を確認できない場合も動き続けます。Slack の設定やトークンがなくても、daemon の起動中は TUI と監視を利用できます。常駐起動の使い方は [CLI リファレンス](./cli-reference.ja.md#manager実験的)を参照してください。
+プロジェクトの確認処理が終わってから条件を再確認します。ゴールを読み取れず終了を確認できない場合も動き続けます。Slack の設定やトークンがなくても、daemon の起動中は TUI と監視を利用できます。常駐起動の使い方は [CLI リファレンス](./cli-reference.ja.md#manager)を参照してください。
 
 同じチャンネルを2つのリポジトリが設定すると、両方の Slack を無効にします。起動・停止・診断は `~/.takt/daemon-logs/*.json` に非同期で保存します。
 
@@ -826,7 +828,7 @@ director:
 
 manager と同じ Slack App と環境変数 `TAKT_SLACK_APP_TOKEN` / `TAKT_SLACK_BOT_TOKEN` を使います。[Slack App を作る](#slack-app-を作る)に従ってボットを director のチャンネルへ招待し、`takt daemon` を起動するシェルで両変数を設定してください。トークンは設定ファイルに書かず、環境変数で渡します。Slack 設定を変更したら daemon を起動し直してください。
 
-director のチャンネルに許可された人が書いた発言は、manager ではなく director の会話に渡ります。director の返事は元の投稿のスレッドに届きます。`director.slack.allowed_user_ids` にない人の発言は無視します。manager と同じチャンネルを使う場合も、通常の発言は director に渡り、manager の問い合わせボタンの操作には `manager.slack.allowed_user_ids` が適用されます。
+director のチャンネルに許可された人が書いた発言は、manager ではなく director の会話に渡ります。元の投稿のスレッドには受付を知らせ、返事の本文は設定したチャンネルへ新しく投稿します。元の発言へのリンクやメンションは付けません。既存のスレッド内で話しかけた場合も同じです。人宛ての問い合わせは引き続きそのスレッドでやり取りします。`director.slack.allowed_user_ids` にない人の発言は無視します。manager と同じチャンネルを使う場合も、通常の発言は director に渡り、manager の問い合わせボタンの操作には `manager.slack.allowed_user_ids` が適用されます。
 
 director の登録・問い合わせボタンにも `director.slack.allowed_user_ids` が適用されます。リストにない人が「登録する」を押しても登録されません。1回の確認による登録、質問の宛先、今回対応しない Slack の機能は[director の使い方](./director.ja.md)を参照してください。
 
@@ -999,7 +1001,13 @@ workflow の `promotion` entry は `runtime.yaml` で選択された target ladd
 
 **GitHub Copilot CLI** は `model` を `copilot --model <model>` にそのまま渡します。省略時は Copilot CLI のデフォルトが使用されます。
 
-**Kiro CLI** は `model` を `kiro-cli chat --model <model>` にそのまま渡します。省略時は Kiro CLI のデフォルトが使用されます。Kiro provider には Kiro CLI 3.5.0 以降が必要です。TAKT は常に V3 エンジンで起動します（`kiro-cli chat --no-interactive --agent-engine v3`）。セッション ID は `sess_<uuid>` 形式です。`provider_options.kiro.mode` で V3 のモード（`default` または `spec`）を選択できます。`provider_options.kiro.agent` の明示指定が優先され、新規セッションでは Kiro 側の `chat.defaultAgent` 設定も `--mode` より優先されます。非対話実行では、Kiro はワークスペースの信頼状態に関係なく、作業フォルダーの `.kiro` 配下の hook・agent・MCP サーバー設定を読み込みます。`readonly` でも hook と MCP サーバーのコマンドは実行され、`permissions.yaml` では止められません。hook や MCP サーバーの起動に対応する capability がないためです（[Kiro の Workspace trust ドキュメント](https://kiro.dev/docs/permissions.md#workspace-trust)）。そのため、`.kiro` の中身を信頼できるリポジトリでだけ、TAKT で Kiro を使ってください。
+**Kiro CLI** は `model` を `kiro-cli chat --model <model>` にそのまま渡します。省略時は Kiro CLI のデフォルトが使用されます。Kiro provider には Kiro CLI 3.5.0 以降が必要です。TAKT は常に V3 エンジンで起動します（`kiro-cli chat --no-interactive --agent-engine v3`）。セッション ID は `sess_<uuid>` 形式です。`provider_options.kiro.mode` で V3 のモード（`default` または `spec`）を選択できます。`provider_options.kiro.agent` の明示指定が優先され、新規セッションでは Kiro 側の `chat.defaultAgent` 設定も `--mode` より優先されます。
+
+**Kiro のワークスペース承認。** 作業ディレクトリを承認する前に、そこにある `.kiro` の hook、agent、MCP サーバーの設定を確認してください。Kiro は非対話実行の起動時に `readonly` でも hook や MCP サーバーのコマンドを実行することがあります。TAKT は起動元の環境変数 `TAKT_KIRO_TRUSTED_WORKSPACES` に登録したディレクトリでだけ Kiro を起動します。絶対パスを JSON 配列で指定します。シンボリックリンクを解決した実パスが必要です。会話とセッションの照会の両方に適用されます。再開できるのは、Kiro が現在の作業ディレクトリの V3 セッションとして返した会話だけです。デーモン経由で使う場合はデーモンを起動する前に設定してください。クローンや worktree は作業先ごとに登録してください。次のコマンドは承認するディレクトリで実行します。[Kiro のワークスペース信頼設定](https://kiro.dev/docs/cli/chat/permissions/#workspace-trust)
+
+```bash
+export TAKT_KIRO_TRUSTED_WORKSPACES="$(node -p "JSON.stringify([require('node:fs').realpathSync.native(process.cwd())])")"
+```
 
 **Kiro CLI の権限。** TAKT は、解決した権限モードを `--trust-tools` に対応させます。`readonly` では読み取りと検索のツールだけを信頼します。`edit` ではファイルの書き込みとシェルのツールも信頼し、`full` では `--trust-all-tools` を渡します。プロバイダーのプロファイルの既定は、すべてのステップで `edit` です。`plan` のように `edit: false` のステップも `edit` で動きます。これらを読み取り専用で動かすには、`provider_profiles.kiro.step_permission_overrides` を設定します(例: `plan: readonly`)。動的な並列、`dynamic_facets`、Companion のプールの選択(selector)の呼び出しには、ステップや persona の `provider_options` が引き継がれません。そのため `provider_options.kiro.agent` は使われず、Kiro の既定の agent とモデルが `readonly` で動きます。指定した agent で動かすには、`takt_providers.selector.provider_options.kiro.agent` を設定します。TAKT は Kiro をヘッドレスで動かすので、ワークスペースの hook が `ask` を返しても承認する人がいません。`readonly` と `edit` ではそのツールの呼び出しは実行されず、モデルには確認に応答がなかったと伝わります。`full` では `--trust-all-tools` によって自動で承認されます。TAKT で使う hook は、最終的な `allow` か `deny` を返すようにしてください。
 
@@ -1018,6 +1026,14 @@ model: opus     # すべての step のデフォルトモデル（上書きさ�
 OpenCode プロバイダーは `opencode serve` で専用サーバーを起動し、SDK で接続します。OpenCode v2 CLI を導入し、`takt install opencode` で SDK を入れてください。CLI 2.0.18 と client/plugin 2.2.5 の組み合わせでサーバーの起動、プロンプトの送信、基本的なツール呼び出しを確認しています。サーバーの起動前に CLI のメジャーバージョンを検査します。実行ファイルは `TAKT_OPENCODE_PATH` で指定できます。既定は `PATH` 上の `opencode` です。実行ファイルを切り替えたら TAKT を起動し直してください。
 
 v2 のツール権限は同梱 plugin で適用します。plugin を利用できない場合は実行前にエラーになります。TAKT が指定したツール一覧と MCP の許可設定が実行に使われます。構造化出力は応答を schema で検証します。
+
+#### manager の担当クローン
+
+OpenCode の manager は担当リポジトリの `.takt/tasks.yaml` に保存された `goal_id`・`branch`・`worktree_path` を、同じリポジトリの保存済みゴールと `.takt/clone-meta/` の branch・clonePath に照合して隔離クローンを読み取り専用で参照します。クローン内の `.takt/runs/<run>` のログやレポートも対象です。完了・失敗したタスクも参照でき、会話中のクローン追加や対応削除は権限判定のたびに反映します。担当を確認できない外部クローンや関係のない外部ディレクトリは許可しません。パスの名前や会話中の手動許可だけでは対象にならず、追加設定も不要です。
+
+ファイルツールによる担当クローンへの編集・新規ファイル作成は拒否します。workspace 内のクローンにもこの制限が優先されます。task 記録を削除した後に残るクローンも対象です。通常の manager 呼び出しでは bash を利用できます。readonly directory を設定した呼び出しでは従来どおり shell ツールを無効にします。通常の workspace ファイルの編集と `/verify` の読み取り専用動作は維持します。`.takt/clone-meta/` の inventory が不明な clone path (`hasUnknownPath`) を報告した場合は fail-closed となり、workspace 直下以外のファイル編集も拒否します。この場合も workspace 直下の通常ファイルは編集できます。クローンで動く run から外部 context を参照する既存の権限も維持します。
+
+この担当判定は OpenCode のファイル・検索ツールと `external_directory` 要求に適用されます。Bash が利用可能な呼び出しでは、shell コマンドによる未担当クローンなどへのアクセスを OS レベルで制限していません。
 
 #### 読み取り専用の外部ディレクトリ
 
@@ -2174,7 +2190,7 @@ others_category_name: "Other Workflows"  # 未分類カテゴリの名前
 - カテゴリ名の下にさらにカテゴリを置けます。
 - `workflows:` に `- 名前: 説明` と書くと選択画面に workflow の説明を表示できます。同じワークフローを複数カテゴリに置く場合は説明を揃えてください。
 - いずれのカテゴリにも列挙されていない workflow は「その他」カテゴリに自動収集されます。`show_others_category: false` で無効化できます。
-- `enable_builtin_workflows: false` ですべてのビルトイン workflow を無効化できます。`disabled_builtins: [name1, name2]` では名前を指定して無効化できます。
+- `enable_builtin_workflows: false` ですべてのビルトイン workflow を無効化できます。`disabled_builtins: [name1, name2]` では名前を指定して無効化できます。`workflow_call` にも効くため、外したビルトインを呼ぶ（例: `call: development-core`）と失敗します。`takt workflow doctor` と実行時のエラーは、呼び出し名・探したパス・ビルトインを外した理由を示します。対象 workflow（`enable_builtin_workflows: false` の場合は、それが呼び出す依存ビルトイン workflow も依存関係に沿って再帰的に）を `.takt/workflows/` へコピーするか、ビルトインを有効に戻してください。
 
 ### カテゴリのリセット
 

@@ -22,7 +22,7 @@ function fixture() {
     summaryApproval: { pending: null, setPending: vi.fn(), dismiss: vi.fn(), handleInput: vi.fn(() => true) },
     selection: { selection: null, open: vi.fn(() => true), close: vi.fn(), refresh: vi.fn(), handleInput: vi.fn(), isOpen: vi.fn(() => false) },
     selectTarget: vi.fn(), confirmGoalOperation: vi.fn(async () => {}), saveAnswer: vi.fn(async () => {}), register: vi.fn(async () => {}),
-    onInputUnavailable: vi.fn(), openMenu: vi.fn(), slashCompletion: { completions: [], completionIndex: 0, reset: vi.fn(), handleInput: vi.fn(() => false) },
+    onInputUnavailable: vi.fn(), openMenu: vi.fn(), slashCompletion: { active: false, completions: [], completionIndex: 0, reset: vi.fn(), handleInput: vi.fn(() => false) },
     isEpicsOpen: vi.fn(() => false), openEpics: vi.fn(), handleEpicInput: vi.fn(),
   };
   return { options, bind() {

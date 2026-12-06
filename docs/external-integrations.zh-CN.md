@@ -22,6 +22,12 @@
 |------|------|
 | [ScopeBlind/examples/takt-workflow-receipts](https://github.com/ScopeBlind/examples/tree/main/takt-workflow-receipts) | 通过 step 的 `mcp_servers` 声明 MCP server，增加 Ed25519 签名 receipt 和 Cedar policy enforcement（必须先在 `workflow_mcp_servers` 配置策略中允许对应 transport）。Receipt 与 TAKT 的 NDJSON 日志并列保存，并可离线验证；不需要修改 TAKT 核心。 |
 
+## Run 监控
+
+| 集成 | 说明 |
+|------|------|
+| [kanae-chaika/takt-dashboard](https://github.com/kanae-chaika/takt-dashboard) | 只读的本地 Web 仪表盘，用于跨仓库和 worktree 查看从 CLI 启动的 run。显示时间线、judge 结果、provider 切换和报告。无依赖。使用 `npm install -g takt-dashboard` 安装。 |
+
 ## Runtime MCP 与旧版 workflow `mcp_servers`
 
 TAKT 支持两种 MCP 配置模式。

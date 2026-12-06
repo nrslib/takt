@@ -14,6 +14,19 @@ import { collectSensitiveStringValues } from '../shared/utils/sensitive-value.js
 import { maskSensitiveRanges, sensitiveTextRanges, substringSensitiveRanges } from '../shared/utils/sensitive-text.js';
 
 describe('sensitiveText', () => {
+  it('can inspect property names using the same assignment rules as string values', () => {
+    const sample = 'demo-setting';
+    const config = { profiles: { [`password=${sample}`]: { enabled: true }, standard: { enabled: true } } };
+
+    const collected = collectSensitiveStringValues(config, MAX_INSPECTED_BYTES_PER_SOURCE, {
+      inspectPropertyNames: true,
+    });
+
+    expect(collected.values.has(sample)).toBe(true);
+    expect(collected.values.has('standard')).toBe(false);
+    expect(collectSensitiveStringValues(config).values.has(sample)).toBe(false);
+  });
+
   describe.each([
     ['a plain scheme', 'https://', 'https://'],
     ['a scheme with a plus', 'git+https://', 'git+https://'],

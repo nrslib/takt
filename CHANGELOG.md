@@ -8,9 +8,43 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.79.0] - 2026-12-05
+
+### Added
+
+- Load a Claude, Codex, or OpenCode skill from its user directory with `/skill:<tool>:<skill-name>` in the interactive, Manager, and Director TUIs. Tab completes tool and skill names (#2144, #2170).
+- Director can assign multiple repositories to one workspace manager and look up goals and questions for a specific repository in that workspace (#2133).
+- In Director, open the goal list with `Ctrl+G` and press `D` on a completed or canceled goal to delete it (#2168).
+- Paste images into the Director TUI and send them with a message. Claude providers that accept images receive the image directly (#2186). See [Discuss pasted images](docs/director.md#discuss-pasted-images).
+- Director can select images it has received in the current conversation and pass them to the assigned manager with `takt_tell_manager` (#2186).
+
 ### Changed
 
-- Migrated the Kiro provider to the V3 agent engine (`--agent-engine v3`), which requires Kiro CLI 3.5.0 or later. Turns emit ACP `stream-json`, tool calls and updates stream as structured events, and sessions resume with `--resume-id` and V3 `sess_` IDs. Saved pre-migration V2 session IDs are not resumed; that turn starts a new session instead. The session ID is taken from the run's own stream-json output. On an initial invocation — when no session ID is passed in — if the output carries no ID the next turn starts a fresh session instead of guessing one from `--list-sessions`; on a resumed invocation, TAKT keeps using the ID passed to the invocation even if the output carries no ID. Non-interactive V3 runs load workspace `.kiro` hooks, agents, and MCP configuration regardless of workspace trust.
+- Director prepares a goal proposal on `/make-goal` in the TUI or `make-goal` in a Slack conversation thread. Once you approve it, the assigned manager registers a single-repository goal or an Epic with child goals. The manager returns the proposal to Director with a reason if it cannot register the agreed scope (#2172, #2175).
+- **BREAKING:** Kiro now runs the V3 engine and requires Kiro CLI 3.5.0 or later. Existing V2 sessions start fresh. V3 streams structured tool events and resumes with the `sess_` ID emitted by the invocation. When the initial invocation returns no ID, the next turn starts a fresh session. A resumed invocation keeps using its supplied ID when no ID is emitted. Headless Kiro can run workspace hooks and MCP servers at startup (#2143). TAKT now starts Kiro only in workspaces explicitly approved via `TAKT_KIRO_TRUSTED_WORKSPACES`. See the [Kiro configuration guide](docs/configuration.md#provider-specific-model-notes).
+- Updated the managed Pi SDK to 1.7.0. Run `takt install pi` to update an existing installation (#2151).
+- Removed the experimental label from Manager and Director in CLI descriptions and documentation (#2173).
+
+### Fixed
+
+- Updated `cross-spawn` to 7.1.2 in TAKT and the affected managed SDKs. Updated Quint's `tar` dependency to 8.1.2 and kept its Apalache download and extraction working.
+- Director receives manager results through saved events. The TUI displays registration and work results and withdraws questions resolved by an instruction. Goal, question, and notification displays were also improved (#2134, #2136, #2140, #2141, #2167, #2177).
+- Director's goal deletion dialog separates the target, warning, and choices, and reduces spacing in short terminals. The draft reappears when the confirmation closes (#2189).
+- A divider separates consecutive Director and Manager replies so their boundaries are easier to see (#2189).
+- Director can ask the assigned manager to verify current behavior. Managers running on OpenCode can read logs and reports from isolated clones belonging to their assigned project (#2149, #2176).
+- Tasks continue to be assigned when a worker fails to shut down. Built-in workers use the project's Git provider configuration, and retries that resume an existing run stay with built-in workers that can access it (#2139, #2146, #2147).
+- Built-in workflows stop when repeated planning or transitions make no progress. Run records explain failures when a dynamic selector returns an unknown ID or a `workflow_call` cannot be resolved (#2156, #2157, #2164).
+- PR preparation picks up reviews received while waiting for CI, reuses prepared changes in the final merge, and accepts empty logs for jobs canceled by fail-fast (#2135, #2137, #2163).
+- The Web UI keeps the displayed run report after its task is deleted or merged (#2138).
+- Retrying a failed task preserves `.takt/quality-gates/logs` in the task's isolated clone (#2162).
+- The daemon force-stops a turn that exceeds its shutdown grace period and cleans up its descendant processes (#2166).
+- The Claude SDK skips CLI startup when a request has already been aborted (#2148).
+- Fixed terminal rendering of agent messages and tool output. Child-process output from Kiro CLI, Git, OpenCode, Devin, and workers preserves multibyte characters split across chunks (#2152, #2154, #2171).
+
+### Internal
+
+- Added debug timing for daemon IPC requests (#2174).
+- Listed `takt-dashboard` as an external integration and documented the responsibilities of CQRS event stores and projections (#2159, #2179).
 
 ## [0.78.0] - 2026-11-30
 

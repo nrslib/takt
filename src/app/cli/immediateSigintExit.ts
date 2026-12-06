@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import { StringDecoder } from 'node:string_decoder';
 
 type StdinLike = EventEmitter & {
   isTTY?: boolean;
@@ -60,6 +61,7 @@ export function installImmediateSigintExit(
   let enabledRawMode = false;
   let cleanedUp = false;
   let pendingKeySequence = '';
+  const keyDecoder = new StringDecoder('utf8');
 
   if (!stdin.isTTY) {
     return () => {};
@@ -71,7 +73,7 @@ export function installImmediateSigintExit(
   }
 
   const onData = (chunk: Buffer | string): void => {
-    const text = typeof chunk === 'string' ? chunk : chunk.toString('utf-8');
+    const text = typeof chunk === 'string' ? chunk : keyDecoder.write(chunk);
 
     for (const character of text) {
       if (character === '\u0003') {

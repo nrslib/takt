@@ -681,6 +681,28 @@ describe('QueryExecutor — structuredOutput 抽出', () => {
     expect(result.structuredOutput).toEqual({ step: 1, reason: 'approved' });
   });
 
+  it('最終出力ツール直前の本文を fullContent とストリームイベントに保持する', async () => {
+    const draft = '表示しない返答案B';
+    const structuredOutput = { message: '確定した返答C', summary: null };
+    queryMock.mockReturnValue(createMockQuery([
+      { type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: draft } } },
+      { type: 'assistant', message: { content: [
+        { type: 'text', text: draft },
+        { type: 'tool_use', id: 'final', name: 'StructuredOutput', input: structuredOutput },
+      ] } },
+      { type: 'result', subtype: 'success', result: structuredOutput.message, structured_output: structuredOutput },
+    ]));
+    const onStream = vi.fn();
+
+    const result = await new QueryExecutor().execute('test', { cwd: '/tmp', onStream });
+
+    expect(result).toMatchObject({ success: true, fullContent: draft, content: structuredOutput.message, structuredOutput });
+    expect(onStream.mock.calls.map(([event]) => event).filter((event) => event.type === 'text' || event.type === 'tool_use')).toEqual([
+      { type: 'text', data: { text: draft } },
+      { type: 'tool_use', data: { id: 'final', tool: 'StructuredOutput', input: structuredOutput } },
+    ]);
+  });
+
   it('成功 result が空なら、進捗メモを含む前の assistant message ではなく最後の message を content にする', async () => {
     queryMock.mockReturnValue(createMockQuery([
       { type: 'assistant', message: { content: [{ type: 'text', text: 'Checked input.ts. Remaining: answer.' }] } },

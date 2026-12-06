@@ -35,7 +35,7 @@ import { startWatchLoop, type WatchLoop } from './watchers/loop.js';
 import { FileDaemonWatchSource } from './watchSource.js';
 import { receiveInboxChange, restoreLegacyConversations, retireLegacyPatrols } from './inbox.js';
 import { isPreparedGoalPrNotice, PreparedGoalPrNotices } from './preparedGoalPrNotice.js';
-import { globalDaemonConfiguration, readDaemonConfiguration } from './configuration.js';
+import { globalDaemonConfiguration, isDaemonDebugLoggingEnabled, readDaemonConfiguration } from './configuration.js';
 import { startManagerPatrols } from './patrols.js';
 import { inquiryAnswerEvent } from './inquiryAnswerEvent.js';
 import { TaskDispatcher } from './taskDispatcher.js';
@@ -87,7 +87,7 @@ export async function startDaemon(options: {
     const director = id === conversationId({ kind: 'daemon' });
     try {
       if (output.kind === 'inquiry' || director && (output.kind === 'pending'
-        || output.kind === 'result' && output.result.kind === 'goal_registered')) {
+        || output.kind === 'result' && output.result.kind === 'goal_handed_off')) {
         const result = await (await slackReady)?.delivery.deliver(id, output, version);
         if (result?.kind === 'unavailable') throw new Error(result.reason);
       }
@@ -149,7 +149,6 @@ export async function startDaemon(options: {
   } });
   const cleanupImages = async (): Promise<void> => {
     for await (const record of store.iterate()) {
-      if (record.assignment.kind === 'daemon') continue;
       const root = await managerImageDirectory(record.assignment, directory);
       await images.cleanup(root, record.id, () => input.connectedImageOwners(record.id));
     }
@@ -235,7 +234,7 @@ export async function startDaemon(options: {
       }, channelId: config.manager.slack.channel_id,
         allowedUserIds: config.manager.slack.allowed_user_ids, language: config.language ?? global.language ?? 'en' });
     }
-    ipc = await createConversationIpcServer(directory, options.owner, input);
+    ipc = await createConversationIpcServer(directory, options.owner, input, isDaemonDebugLoggingEnabled(global.logging));
     epicWatcher = startEpicWatcher(conversations, dispatcher, reportDaemonError);
     options.signal.throwIfAborted();
     const files = new DaemonPersistedFiles(directory);

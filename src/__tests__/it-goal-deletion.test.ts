@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createWorkspace, removeWorkspaceRepository } from '../infra/config/global/workspaceRegistry.js';
 import { abortEpic, addEpicMember, createEpic } from '../infra/epics/index.js';
@@ -12,6 +13,13 @@ import { GoalStore } from '../infra/goals/store.js';
 import type { Goal } from '../infra/goals/schema.js';
 import { TaskRunner } from '../infra/task/runner.js';
 import { TaskStore } from '../infra/task/store.js';
+import { conversationId } from '../infra/conversations/identity.js';
+import { createTuiConversationPort } from '../features/manager/tuiConversationPort.js';
+import type { ConversationCommand } from '../features/manager/conversationPort.js';
+import { CLEAR_COMMAND } from '../features/manager/conversationCommands.js';
+import type { ConversationRuntime } from '../features/manager/conversationRuntime.js';
+import { removeManagerRepository } from '../features/manager/workspaceOperations.js';
+import { conversationDaemon } from './helpers/conversation-daemon.js';
 import { epicDefinition } from './helpers/epic-fixtures.js';
 import { goalId, goalRecord } from './helpers/goal-fixtures.js';
 
@@ -82,6 +90,98 @@ describe('deleteFinishedGoal', () => {
   function taskNames(): string[] {
     return new TaskStore(cwd).read().tasks.map((task) => task.name);
   }
+
+  describe('Director goal deletion', () => {
+    let directory: string;
+    let workspaceId: string;
+    let otherRepository: string;
+    let target: Extract<ConversationCommand, { kind: 'delete_director_goal' }>['target'];
+
+    beforeEach(async () => {
+      directory = join(cwd, 'director-config');
+      otherRepository = join(cwd, 'other-repository');
+      mkdirSync(otherRepository);
+      git(otherRepository, 'init', '--initial-branch=main');
+      const workspace = await createWorkspace({ globalConfigDirectory: directory, name: 'Director deletion',
+        repositoryDirectories: [cwd, otherRepository] });
+      workspaceId = workspace.id;
+      target = { managerId: conversationId({ kind: 'workspace', workspaceId }), repositoryDirectory: cwd, goalId };
+      await new GoalStore(cwd).create({ ...goalRecord(), status: 'completed', completion });
+    });
+
+    async function submitDeletion({ clearConversation = false }: { clearConversation?: boolean } = {}) {
+      const resolve = vi.fn<ConversationRuntime['resolve']>(async () => { throw new Error('Deletion must not call a provider'); });
+      const daemon = await conversationDaemon(directory, { resolve, async close() {} });
+      const delivery = { async deliver() { return { kind: 'delivered' as const }; } };
+      try {
+        const selected = await createTuiConversationPort(directory, delivery).resolve({ kind: 'daemon' });
+        const { attachmentId, read } = await daemon.input.open(selected, delivery);
+        read.cancel();
+        const receipt = await daemon.input.submit({ attachmentId, requestId: randomUUID(), speaker: selected.speaker,
+          command: { kind: 'delete_director_goal', target } });
+        if (receipt.kind !== 'accepted') throw new Error(receipt.message);
+        await daemon.settled();
+        let currentAttachment = attachmentId;
+        let clearOperationId: string | undefined;
+        if (clearConversation) {
+          daemon.input.detach(currentAttachment);
+          const reopened = await daemon.input.open(selected, delivery);
+          currentAttachment = reopened.attachmentId;
+          reopened.read.cancel();
+          const clear = await daemon.input.submit({ attachmentId: currentAttachment, requestId: randomUUID(), speaker: selected.speaker,
+            command: { kind: 'message', text: CLEAR_COMMAND } });
+          if (clear.kind !== 'accepted') throw new Error(clear.message);
+          clearOperationId = clear.operationId;
+          await daemon.settled();
+        }
+        const snapshot = await daemon.input.snapshot(currentAttachment);
+        const items = [];
+        for await (const item of snapshot.items) items.push(item);
+        snapshot.complete();
+        expect(resolve).not.toHaveBeenCalled();
+        if (clearOperationId !== undefined) expect(items).toContainEqual(expect.objectContaining({
+          kind: 'turn_result', operationId: clearOperationId, result: expect.objectContaining({ kind: 'notice' }),
+        }));
+        return items.find((item) => item.kind === 'turn_result' && item.operationId === receipt.operationId);
+      } finally { await daemon.close(); }
+    }
+
+    it('deletes only the selected repository when two workspace goals share an ID', async () => {
+      const other = { ...goalRecord(), executionStatus: 'aborted' as const };
+      await new GoalStore(otherRepository).create(other);
+
+      expect(await submitDeletion()).toMatchObject({ kind: 'turn_result', result: { kind: 'notice' } });
+
+      expect(new GoalStore(cwd).find(goalId)).toBeUndefined();
+      expect(await new GoalStore(otherRepository).get(goalId)).toEqual(other);
+    });
+
+    it('restores the saved deletion result after the Director clears the conversation', async () => {
+      expect(await submitDeletion({ clearConversation: true }))
+        .toMatchObject({ kind: 'turn_result', result: { kind: 'notice' } });
+    });
+
+    it('rejects a Director deletion if the repository changes workspace before the Epic lock is acquired', async () => {
+      lockWait.before = async () => {
+        await removeManagerRepository({ kind: 'workspace', workspaceId, name: 'Director deletion',
+          repositoryDirectories: [cwd, otherRepository] }, cwd, directory);
+        await createWorkspace({ globalConfigDirectory: directory, name: 'New assignment', repositoryDirectories: [cwd] });
+      };
+
+      expect(await submitDeletion()).toMatchObject({ kind: 'turn_result', result: { kind: 'error', code: 'invalid_assignment' } });
+      expect(await new GoalStore(cwd).get(goalId)).toMatchObject({ id: goalId, status: 'completed' });
+    });
+
+    it('reports the referencing Epic and preserves the selected goal', async () => {
+      const owner = { globalConfigDirectory: directory, workspaceId };
+      const epicId = (await createEpic({ ...owner, ...epicDefinition(), reason: 'Verify the workspace release' })).id;
+      await addEpicMember({ ...owner, epicId, member: { repositoryDirectory: cwd, goalId }, reason: 'Part of the release' });
+
+      expect(await submitDeletion()).toMatchObject({ kind: 'turn_result',
+        result: { kind: 'error', message: expect.stringContaining(epicId) } });
+      expect(await new GoalStore(cwd).get(goalId)).toMatchObject({ id: goalId, status: 'completed' });
+    });
+  });
 
   it.each<{ name: string; goal: Goal }>([
     { name: 'completed', goal: { ...goalRecord(), status: 'completed', integrationBranch: 'integration/goal', completion } },

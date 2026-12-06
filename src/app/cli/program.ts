@@ -103,7 +103,6 @@ program.hook('preSubcommand', async (_command, subcommand) => {
       return [
         getLabel(`${name}.description`, lang),
         '',
-        getLabel(`${name}.experimentalNotice`, lang),
         getLabel(`${name}.costNotice`, lang),
       ].join('\n');
     },

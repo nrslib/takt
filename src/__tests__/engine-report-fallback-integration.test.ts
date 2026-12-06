@@ -1,12 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import type { StructuredCaller } from '../agents/structured-caller.js';
 import type { RunAgentOptions } from '../agents/runner.js';
 import type { AgentResponse, WorkflowConfig } from '../core/models/index.js';
 import { WorkflowEngine } from '../core/workflow/index.js';
+import { formatMissingReportReference } from '../core/workflow/instruction/report-reference.js';
 import { reportPhaseEventTools } from '../core/workflow/report-phase-tools.js';
+import { buildSessionKey } from '../core/workflow/session-key.js';
+import { AGENT_FAILURE_CATEGORIES } from '../shared/types/agent-failure.js';
 import type { StreamEvent } from '../shared/types/provider.js';
 import { normalizeRule } from '../infra/config/loaders/workflowRuleNormalizer.js';
 import { LiveInterventionFileStore } from '../infra/workflow/live-intervention-store.js';
@@ -374,6 +377,120 @@ describe('WorkflowEngine report fallback integration', () => {
       expect(structuredCaller.judgeStatus).not.toHaveBeenCalled();
     },
   );
+
+  it('keeps the saved Kiro session and aborts after a verification failure in Phase 1', async () => {
+    const config = workflowConfig();
+    const sessionId = 'persisted-kiro-session';
+    const sessionKey = buildSessionKey(config.steps[0]!, { provider: 'kiro' });
+    const diagnostic = 'Kiro session lookup failed.';
+    const failureCategory = AGENT_FAILURE_CATEGORIES.SESSION_VERIFICATION_FAILED;
+    queueAttempt(response({ status: 'error', content: diagnostic, error: diagnostic, failureCategory, sessionId }));
+    const structuredCaller: StructuredCaller = {
+      judgeStatus: vi.fn(), evaluateCondition: vi.fn(), decomposeTask: vi.fn(), requestMoreParts: vi.fn(),
+    };
+    const onSessionUpdate = vi.fn();
+    const engine = new WorkflowEngine(config, tmpRoot, 'Task', {
+      projectCwd: tmpRoot,
+      provider: 'kiro',
+      initialSessions: { [sessionKey]: sessionId },
+      onSessionUpdate,
+      structuredCaller,
+      reportFallbackProvider: { provider: 'codex', model: 'fallback' },
+    });
+    const onAbort = vi.fn();
+    engine.on('workflow:abort', onAbort);
+
+    const state = await engine.run();
+
+    expect(state.status).toBe('aborted');
+    expect(runAgent).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(runAgent).mock.calls[0]?.[2]).toMatchObject({
+      resolvedProvider: 'kiro',
+      sessionId,
+    });
+    expect(structuredCaller.judgeStatus).not.toHaveBeenCalled();
+    expect(onAbort.mock.calls[0]?.[3]).toMatchObject({ kind: 'step_error', failureCategory, error: diagnostic });
+    expect(state.personaSessions.get(sessionKey)).toBe(sessionId);
+    expect(onSessionUpdate).not.toHaveBeenCalled();
+  });
+
+  it.each(['step', 'parallel'] as const)('checkpoints only unwritten reports after Kiro verification fails in a %s', async (mode) => {
+    const reportDirName = 'kiro-verification-failure';
+    const reportDir = join(tmpRoot, '.takt', 'runs', reportDirName, 'reports');
+    const staleBody = '# Previous review';
+    const currentBody = '# Current summary';
+    mkdirSync(reportDir, { recursive: true });
+    writeFileSync(join(reportDir, 'review.md'), staleBody);
+    const config = workflowConfig();
+    const producer = config.steps[0]!;
+    if (producer.kind === 'workflow_call') throw new Error('Expected an agent step');
+    producer.outputContracts = [{ name: 'summary.md', format: '' }, { name: 'review.md', format: '' }];
+    producer.rules = [normalizeRule({ condition: 'approved', next: mode === 'parallel' ? 'COMPLETE' : 'consume' })];
+    if (mode === 'parallel') {
+      config.initialStep = 'parallel';
+      config.steps = [{
+        name: 'parallel', personaDisplayName: 'Parallel', instruction: '',
+        parallel: [producer],
+        rules: [normalizeRule({ condition: 'all("approved")', next: 'consume' })],
+      }];
+    }
+    config.steps.push({
+      name: 'consume', persona: 'reader', personaDisplayName: 'Reader', passPreviousResponse: false,
+      instruction: 'Summary: {report:summary.md}\nReview: {report:review.md}',
+      rules: [normalizeRule({ condition: 'done', next: 'COMPLETE' })],
+    });
+    const sessionId = 'persisted-kiro-session';
+    const sessionKey = buildSessionKey(producer, { provider: 'kiro' });
+    const diagnostic = 'Kiro session lookup failed.';
+    const failureCategory = AGENT_FAILURE_CATEGORIES.SESSION_VERIFICATION_FAILED;
+    queueAttempt(response({ content: 'Implementation complete', sessionId }));
+    queueAttempt(response({ content: currentBody, sessionId }));
+    queueAttempt(response({ status: 'error', content: diagnostic, error: diagnostic, failureCategory, sessionId }));
+    const structuredCaller: StructuredCaller = {
+      judgeStatus: vi.fn(), evaluateCondition: vi.fn(), decomposeTask: vi.fn(), requestMoreParts: vi.fn(),
+    };
+    const onSessionUpdate = vi.fn();
+    const options = { projectCwd: tmpRoot, provider: 'kiro', reportDirName, structuredCaller } as const;
+    const engine = new WorkflowEngine(config, tmpRoot, 'Task', {
+      ...options,
+      initialSessions: { [sessionKey]: sessionId },
+      onSessionUpdate,
+      reportFallbackProvider: { provider: 'codex', model: 'fallback' },
+    });
+    const onAbort = vi.fn(() => engine.getResumePoint());
+    engine.on('workflow:abort', onAbort);
+
+    const state = await engine.run();
+
+    expect(state.status).toBe('aborted');
+    expect(runAgent).toHaveBeenCalledTimes(3);
+    expect(vi.mocked(runAgent).mock.calls[2]?.[2]).toMatchObject({
+      executionPhase: 2, resolvedProvider: 'kiro', sessionId,
+    });
+    expect(structuredCaller.judgeStatus).not.toHaveBeenCalled();
+    expect(onAbort).toHaveBeenCalledWith(
+      expect.anything(), expect.any(String), 'step_error', expect.objectContaining({ failureCategory, error: diagnostic }),
+    );
+    expect(state.personaSessions.get(sessionKey)).toBe(sessionId);
+    expect(onSessionUpdate).not.toHaveBeenCalled();
+    expect(readFileSync(join(reportDir, 'review.md'), 'utf-8')).toBe(staleBody);
+    const [abort] = onAbort.mock.results;
+    const checkpoint = abort?.type === 'return' ? abort.value : undefined;
+    expect(checkpoint?.missing_report_generations).toEqual({ '': ['review.md'] });
+
+    vi.mocked(runAgent).mockClear();
+    queueAttempt(response({ persona: 'reader', content: 'Reports read' }));
+    const resumed = new WorkflowEngine(config, tmpRoot, 'Task', {
+      ...options, startStep: 'consume', resumePoint: checkpoint,
+    });
+
+    expect((await resumed.run()).status).toBe('completed');
+    expect(runAgent).toHaveBeenCalledTimes(1);
+    const resumedPrompt = vi.mocked(runAgent).mock.calls[0]?.[1];
+    expect(resumedPrompt).toContain(`Summary: ${currentBody}`);
+    expect(resumedPrompt).toContain(`Review: ${formatMissingReportReference('review.md')}`);
+    expect(resumedPrompt).not.toContain(staleBody);
+  });
 
   it('should pass configured fallback provider to the final report runAgent call and write the report', async () => {
     queueAttempt(response({

@@ -133,7 +133,7 @@ TAKT の実行には Node.js `>=22.22.0` と Git `>=2.38` が必要です。ゴ�
 - `claude-terminal`: [Claude Code](https://claude.ai/code) を対話型ターミナルセッションで動かします。[`tmux`](https://github.com/tmux/tmux) も必要です。
 - `copilot`: [GitHub Copilot CLI](https://docs.github.com/en/copilot/github-copilot-in-the-cli)
 - `cursor`: [Cursor Agent](https://docs.cursor.com/)
-- `kiro`: [Kiro CLI](https://kiro.dev/docs/cli/headless/)
+- `kiro` は [Kiro CLI](https://kiro.dev/docs/cli/headless/) 3.5.0 以降が必要です。V3 エンジンで動作し、V2 で保存した会話を開くと新しいセッションが始まります。
 - `devin`: [Devin CLI](https://devin.ai/)
 
 次のツールは、使う機能に応じてインストールしてください。
@@ -196,6 +196,8 @@ Select workflow:
 「Issueを建てる」を選ぶと、作成前に「タスクにつみますか？ [Y/n]」と確認されます。Y または Enter で Issue を作成し、タスクの保存と worktree の設定に進みます。n では Issue だけを作成し、Esc では何も作らず同じメニューへ戻ります。`--pr` のセッションには Issue の項目は表示されません。
 
 通常の assistant 会話では `/issue 123` または `/issue 12 34` で参照する Issue を置き換え、同じ会話を続けられます。次の発言と `/go` には取得した Issue の内容が使われます。
+
+通常の対話 TUI、manager、director では `/skill:<ツール>:<スキル名>` で Claude、Codex、OpenCode のスキルを読み込めます。Tab キーでツール名とスキル名を補完できます。詳しくは [TUI でのスキル展開](./cli-reference.ja.md#tuiでのスキル展開)を参照してください。
 
 ```bash
 # 積んだタスクを実行
@@ -293,8 +295,8 @@ workflow ファイルの正式ディレクトリ名は `workflows/` です。
 | `takt run` | 積まれたタスクをまとめて実行します |
 | `takt watch` | タスクキューを監視し、pending タスクを自動実行します（常駐プロセス） |
 | `takt ui` | 実験的な Viewer 中心の Web UI を `http://127.0.0.1:20525` で起動します |
-| `takt manager` | 実験的なゴール相談 TUI を起動し、AI と会話しながらタスクを投入・実行します。[ゴール管理](./goal-management.ja.md)を参照してください |
-| `takt director` | 全 manager を見渡す実験的な会話 TUI を開きます。[director](#director実験的)を参照してください |
+| `takt manager` | ゴール相談 TUI を起動し、AI と会話しながらタスクを投入・実行します。[ゴール管理](./goal-management.ja.md)を参照してください |
+| `takt director` | 全 manager を見渡す会話 TUI を開きます。[director](#director)を参照してください |
 | `takt list` | タスクブランチを管理します（マージ、リトライ、リキュー、停止依頼、強制失敗、追加指示、削除） |
 | `takt #N` | GitHub Issue を初期入力としてタスク化します |
 | `takt merge` | workflow で PR のレビュー・修正・マージを行います |
@@ -329,7 +331,7 @@ manager に画像を貼り付けると、参照した画像は会話とともに
 
 `config.yaml` の `manager.runtime_assignments` で、manager がタスクごとに選べる runtime assignment の候補を指定できます。名前は `runtime.yaml` の `provider.assignments` を参照し、リトライ・リキューでも選択を引き継ぎます。TUI の更新間隔は `manager.refresh_interval_ms` または `TAKT_MANAGER_REFRESH_INTERVAL_MS` で変更できます。詳しくは[ゴール管理](./goal-management.ja.md)と[設定ガイド](./configuration.ja.md)を参照してください。
 
-manager は実験的機能で、動作・設定・保存データの形式は予告なく変わることがあります。タスクを自動で投入・実行するため、provider の API 費用がかかります。
+manager はタスクを自動で投入・実行するため、provider の API 費用がかかります。
 
 **Slack での会話:** 設定した Slack チャンネルからも、同じ manager の会話につながります。返事は発言したスレッドにだけ届き、TUI の返事は Slack に転送しません。Socket Mode の App マニフェスト、トークン用環境変数、リポジトリ設定、問い合わせへの回答方法は、[Slack で manager と会話する](./configuration.ja.md#slack-で-manager-と会話する)を参照してください。完成などの通知は、別の経路である `TAKT_NOTIFY_WEBHOOK` の Incoming Webhook を引き続き使います。
 
@@ -370,7 +372,7 @@ exec は前回の設定から開始するか、初回実行時はデフォルト
 
 プリセットの解決順序、`/setup` の保存先、画像の制限、`session_key` の挙動は [CLI Reference](./cli-reference.ja.md) の Instant Exec モードを参照してください。
 
-## director（実験的）
+## director
 
 対話端末で director と会話する TUI を開きます。
 
@@ -379,9 +381,11 @@ takt director
 takt director --help
 ```
 
-会話は daemon に保存されるため、TUI を閉じても、開き直せば続けられます。別の担当リポジトリから起動しても同じ会話につながりますが、前の画面の発言や返事は再表示されません。director は実験的機能で、動作や保存するデータの形式は予告なく変わることがあります。人の発言やイベントの処理では provider を呼び出すため費用がかかります。時刻だけをきっかけにモデルを呼び出すことはありません。
+会話は daemon に保存されるため、TUI を閉じても、開き直せば続けられます。別の担当リポジトリから起動しても同じ会話につながりますが、前の画面の発言や返事は再表示されません。人の発言やイベントの処理では provider を呼び出すため費用がかかります。時刻だけをきっかけにモデルを呼び出すことはありません。
 
-manager は担当するリポジトリまたは workspace のゴールを進め、タスクの投入、成果の取り込み、完成の申請を行います。director は manager のゴールと未回答の問い合わせを確認して人に知らせ、依頼から担当 manager を選びます。必要なら人が伝えた Git リポジトリの絶対パスに manager を用意し、人が1回確認する登録案を出します。任されたゴールの通常質問には答え、人の判断が必要な質問は直接人に届けます。マージの明示指示は担当 manager に転送し、マージは担当 manager が実行します。
+manager は担当するリポジトリまたは workspace のゴールを進め、タスクの投入、成果の取り込み、完成の申請を行います。director は依頼から担当 manager を選び、必要なら指定されたリポジトリを担当する manager を用意します。登録案を作るときは TUI で `/make-goal` を入力するか、Slack の会話スレッドに `make-goal` と送ります。承認した案は担当 manager に届き、ゴールまたは Epic と子ゴールとして登録されます。director は任されたゴールの通常質問に答え、人の判断が必要な質問を直接人に届けます。マージの明示指示は担当 manager に転送し、マージは担当 manager が実行します。
+
+director の TUI には画像を貼り付けて送れます。director は会話で受け取った画像から必要なものを選び、担当 manager に渡せます。詳しくは [画像を貼って相談する](./director.ja.md#画像を貼って相談する)を参照してください。
 
 担当選択、登録、Slack のボタン、質問の宛先、昇格と戻し、manager の解除（fire）、Slack の制限は[director の使い方](./director.ja.md)を参照してください。
 
@@ -389,7 +393,7 @@ manager は担当するリポジトリまたは workspace のゴールを進め�
 
 グローバルの `~/.takt/config.yaml` に `director.slack.channel_id` と `director.slack.allowed_user_ids` を設定します。詳しくは[グローバル設定フィールドリファレンス](./configuration.ja.md#グローバル設定フィールドリファレンス)を参照してください。
 
-**director の Slack:** manager と同じ Slack App と `TAKT_SLACK_APP_TOKEN` / `TAKT_SLACK_BOT_TOKEN` を使い、ボットを director のチャンネルへ招待します。Slack 設定を変更したら daemon を起動し直してください。`director.slack` を設定すると、まとめた通知が届き、許可された人が会話できます。返事は元のスレッドに届きます。接続手順は[Slack で director と会話する](./configuration.ja.md#slack-で-director-と会話する)、詳しい役割と制限は[director の役割](./goal-management.ja.md#director-の役割)を参照してください。
+**director の Slack:** manager と同じ Slack App と `TAKT_SLACK_APP_TOKEN` / `TAKT_SLACK_BOT_TOKEN` を使い、ボットを director のチャンネルへ招待します。Slack 設定を変更したら daemon を起動し直してください。`director.slack` を設定すると、まとめた通知が届き、許可された人が会話できます。受付の知らせは元の発言のスレッドに届き、通常会話の結果は設定したチャンネルに新しい投稿として届きます。問い合わせへの回答や議論は元のスレッドに残ります。接続手順は[Slack で director と会話する](./configuration.ja.md#slack-で-director-と会話する)、詳しい役割と制限は[director の役割](./goal-management.ja.md#director-の役割)を参照してください。
 
 ## 設定
 

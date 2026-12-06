@@ -59,11 +59,11 @@ async function createHangingExecutable(directory: string, command: string): Prom
   await writeFile(path.join(directory, command), [
     '#!/usr/bin/env node',
     "import { writeFileSync } from 'node:fs';",
-    "writeFileSync(process.env.TAKT_GIT_PLUGIN_CHILD_STARTED, 'started');",
     'process.on(\'SIGTERM\', () => {',
     "  writeFileSync(process.env.TAKT_GIT_PLUGIN_CHILD_STOPPED, 'stopped');",
     '  process.exit(0);',
     '});',
+    "writeFileSync(process.env.TAKT_GIT_PLUGIN_CHILD_STARTED, 'started');",
     'setInterval(() => {}, 1_000);',
   ].join('\n'), { mode: 0o755 });
 }
@@ -76,11 +76,11 @@ async function createCheckoutBlockingGit(directory: string, realGit: string): Pr
     "import { spawnSync } from 'node:child_process';",
     'const args = process.argv.slice(2);',
     "if (args.includes('checkout')) {",
-    "  writeFileSync(process.env.TAKT_GIT_PLUGIN_CHILD_STARTED, 'started');",
     '  process.on(\'SIGTERM\', () => {',
     "    writeFileSync(process.env.TAKT_GIT_PLUGIN_CHILD_STOPPED, 'stopped');",
     '    process.exit(0);',
     '  });',
+    "  writeFileSync(process.env.TAKT_GIT_PLUGIN_CHILD_STARTED, 'started');",
     '  setInterval(() => {}, 1_000);',
     '} else {',
     `  const result = spawnSync(${JSON.stringify(realGit)}, args, { stdio: 'inherit' });`,

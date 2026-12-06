@@ -1,19 +1,54 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import plugin from '../infra/opencode/plugins/v2-session/index.js';
-import { isOpenCodeExternalDirectoryRequestAllowed } from '../infra/opencode/external-directories.js';
+import { isOpenCodePathWithinDirectories } from '../infra/opencode/external-directories.js';
+import {
+  isOpenCodeManagerExternalDirectoryRequestAllowed,
+  isOpenCodeManagerReadAllowed,
+  isOpenCodeManagerSearchAllowed,
+  resolveOpenCodeManagerAccess,
+} from '../infra/opencode/manager-access.js';
 
-vi.mock('../infra/opencode/external-directories.js', () => ({ isOpenCodeExternalDirectoryRequestAllowed: vi.fn() }));
-beforeEach(() => { vi.mocked(isOpenCodeExternalDirectoryRequestAllowed).mockReset(); });
+vi.mock('../infra/opencode/external-directories.js', () => ({
+  isOpenCodePathWithinDirectories: vi.fn(() => false),
+}));
+vi.mock('../infra/opencode/manager-access.js', async (original) => ({
+  ...await original<typeof import('../infra/opencode/manager-access.js')>(),
+  isOpenCodeManagerExternalDirectoryRequestAllowed: vi.fn(), isOpenCodeManagerReadAllowed: vi.fn(() => true),
+  isOpenCodeManagerSearchAllowed: vi.fn(() => true),
+  resolveOpenCodeManagerAccess: vi.fn(),
+}));
+beforeEach(() => {
+  vi.mocked(isOpenCodePathWithinDirectories).mockReset().mockReturnValue(false);
+  vi.mocked(isOpenCodeManagerExternalDirectoryRequestAllowed).mockReset();
+  vi.mocked(isOpenCodeManagerReadAllowed).mockReset().mockReturnValue(true);
+  vi.mocked(isOpenCodeManagerSearchAllowed).mockReset().mockReturnValue(true);
+  vi.mocked(resolveOpenCodeManagerAccess).mockReset().mockResolvedValue({ cloneDirectories: [], ownedCloneDirectories: [] });
+});
 
 describe('OpenCode v2 session policy plugin', () => {
+  it.each(['grep', 'glob'])('checks %s input paths before execution and leaves pattern permissions unchanged', async (tool) => {
+    const { hooks } = await setup({ manager: { takt: { workspaceDirectories: ['/work'], contextDirectories: [] } }, run: {} });
+    const args = { path: 'src', pattern: '/work/clone', limit: '10' };
+    const request = { sessionID: 'manager', tool, input: args };
+    vi.mocked(isOpenCodeManagerSearchAllowed).mockReturnValueOnce(false);
+    await expect(hooks.get('execute.before')!(request)).rejects.toThrow();
+    expect(isOpenCodeManagerSearchAllowed).toHaveBeenCalledWith('/work/src', { cloneDirectories: [], ownedCloneDirectories: [] });
+    await hooks.get('execute.before')!({ ...request, sessionID: 'run' });
+    expect(args.limit).toBe(10);
+    expect(isOpenCodeManagerSearchAllowed).toHaveBeenCalledOnce();
+    const permission = { sessionID: 'manager', action: tool, resources: ['/work/clone'], effect: 'deny' };
+    await hooks.get('evaluate')!(permission);
+    expect(permission.effect).toBe('deny');
+  });
+
   it('evaluates the current session workspace policy even after a saved allow and preserves other actions', async () => {
     const policy = { takt: { workspaceDirectories: ['/api*'], contextDirectories: ['/context'] } };
     const { hooks } = await setup({ a: policy, other: {} });
     const request = { sessionID: 'a', action: 'external_directory', resources: ['/api*/*'], effect: 'allow' };
-    vi.mocked(isOpenCodeExternalDirectoryRequestAllowed).mockReturnValueOnce(true).mockReturnValueOnce(false).mockReturnValueOnce(false);
+    vi.mocked(isOpenCodeManagerExternalDirectoryRequestAllowed).mockReturnValueOnce(true).mockReturnValueOnce(false).mockReturnValueOnce(false);
     await hooks.get('evaluate')!(request);
     expect(request.effect).toBe('allow');
-    expect(isOpenCodeExternalDirectoryRequestAllowed).toHaveBeenLastCalledWith(['/api*/*'], ['/api*', '/context']);
+    expect(isOpenCodeManagerExternalDirectoryRequestAllowed).toHaveBeenLastCalledWith(['/api*/*'], ['/api*', '/context'], { cloneDirectories: [], ownedCloneDirectories: [] });
     request.resources = ['/api?/*'];
     await hooks.get('evaluate')!(request);
     expect(request.effect).toBe('deny');
@@ -21,14 +56,32 @@ describe('OpenCode v2 session policy plugin', () => {
     request.resources = ['/api*/*']; request.effect = 'allow';
     await hooks.get('evaluate')!(request);
     expect(request.effect).toBe('deny');
-    expect(isOpenCodeExternalDirectoryRequestAllowed).toHaveBeenLastCalledWith(['/api*/*'], ['/context']);
+    expect(isOpenCodeManagerExternalDirectoryRequestAllowed).toHaveBeenLastCalledWith(['/api*/*'], ['/context'], { cloneDirectories: [], ownedCloneDirectories: [] });
     const edit = { ...request, action: 'edit', effect: 'deny' };
     await hooks.get('evaluate')!(edit);
     expect(edit.effect).toBe('deny');
     const other = { ...request, sessionID: 'other', effect: 'ask' };
     await hooks.get('evaluate')!(other);
     expect(other.effect).toBe('ask');
-    expect(isOpenCodeExternalDirectoryRequestAllowed).toHaveBeenCalledTimes(3);
+
+    const previouslyDenied = { ...request, resources: ['/api*/*'], effect: 'deny' };
+    vi.mocked(isOpenCodeManagerExternalDirectoryRequestAllowed).mockReturnValueOnce(true);
+    await hooks.get('evaluate')!(previouslyDenied);
+    expect(previouslyDenied.effect).toBe('deny');
+    expect(isOpenCodeManagerExternalDirectoryRequestAllowed).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(['/context/file.md', '/readonly/file.md'])('denies edits inside context and readonly directories (%s)', async (path) => {
+    const { hooks } = await setup({ manager: { takt: {
+      workspaceDirectories: ['/work'], contextDirectories: ['/context'], readonlyDirectories: ['/readonly'],
+    } } });
+    vi.mocked(isOpenCodePathWithinDirectories).mockReturnValue(true);
+    const request = { sessionID: 'manager', action: 'edit', resources: [path], effect: 'allow' };
+
+    await hooks.get('evaluate')!(request);
+
+    expect(request.effect).toBe('deny');
+    expect(isOpenCodePathWithinDirectories).toHaveBeenCalledWith(path, ['/context', '/readonly']);
   });
 
   async function setup(policies: Record<string, unknown>) {
@@ -38,10 +91,41 @@ describe('OpenCode v2 session policy plugin', () => {
       hooks.set(name, callback);
       return { dispose };
     });
-    const context = { permission: { hook }, session: { hook, get: vi.fn(async ({ sessionID }: { sessionID: string }) => ({ metadata: policies[sessionID] })) }, tool: { hook }, rpc: { register: vi.fn(async () => ({ dispose })) } };
+    const context = { permission: { hook }, session: { hook, get: vi.fn(async ({ sessionID }: { sessionID: string }) => ({ metadata: policies[sessionID], location: { directory: '/work' } })) }, tool: { hook }, rpc: { register: vi.fn(async () => ({ dispose })) } };
     const cleanup = await plugin.setup(context as unknown as Parameters<typeof plugin.setup>[0]);
     return { hooks, cleanup, dispose };
   }
+
+  it('checks native read paths relative to the session directory while retaining an existing deny', async () => {
+    const { hooks } = await setup({ a: { takt: { workspaceDirectories: ['/work'], contextDirectories: [] } } });
+    vi.mocked(isOpenCodeManagerReadAllowed).mockReturnValue(false);
+    const request = { sessionID: 'a', action: 'read', resources: ['custom-clone/report.md'], effect: 'allow' };
+    await hooks.get('evaluate')!(request);
+    expect(request.effect).toBe('deny');
+    expect(isOpenCodeManagerReadAllowed).toHaveBeenCalledWith('/work/custom-clone/report.md', { cloneDirectories: [], ownedCloneDirectories: [] });
+    vi.mocked(isOpenCodeManagerReadAllowed).mockReturnValue(true);
+    await hooks.get('evaluate')!(request);
+    expect(request.effect).toBe('deny');
+    expect(isOpenCodeManagerReadAllowed).toHaveBeenCalledOnce();
+  });
+
+  it.each(['/external/clone', '/work/custom-clone', '/work/.takt/worktrees/opaque-directory'])(
+    'allows native reads throughout an owned clone without limiting them to run artifacts (%s)', async (clone) => {
+      const { hooks } = await setup({ manager: { takt: { workspaceDirectories: ['/work'], contextDirectories: [] } } });
+      const access = { cloneDirectories: [clone], ownedCloneDirectories: [clone] };
+      vi.mocked(resolveOpenCodeManagerAccess).mockResolvedValue(access);
+
+      for (const path of [clone, `${clone}/src`, `${clone}/src/main.ts`]) {
+        const request = { sessionID: 'manager', action: 'read', resources: [path], effect: 'allow' };
+        await hooks.get('evaluate')!(request);
+        expect(request.effect).toBe('allow');
+        expect(isOpenCodeManagerReadAllowed).toHaveBeenCalledWith(path, access);
+      }
+      const denied = { sessionID: 'manager', action: 'read', resources: [`${clone}/src/main.ts`], effect: 'deny' };
+      await hooks.get('evaluate')!(denied);
+      expect(denied.effect).toBe('deny');
+    },
+  );
 
   it('keeps parallel session instructions and tool visibility isolated', async () => {
     const { hooks } = await setup({ a: { takt: { system: 'persona A', tools: { read: true } } }, b: { takt: { system: 'persona B', tools: { write: true } } } });

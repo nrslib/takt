@@ -445,24 +445,16 @@ it('reopens the same conversation and approves its restored summary with Up and 
     await waitForManager(first, fixture.summary.objective);
     await vi.waitFor(async () => expect((await fixture.state())?.pending?.summary).toEqual(fixture.summary), { timeout: 30000 });
     const saved = (await fixture.state())!;
-    const firstFrame = await first.frame();
     await first.exit();
     const second = await fixture.start(fixture.repository, undefined);
     await waitForManager(second, fixture.summary.objective);
-    const notice = getLabel('manager.experimentalNotice', 'en').replace(/\s+/gu, '');
-    for (const frame of [firstFrame, await second.frame()]) {
-      const text = stripVTControlCharacters(frame).replace(/\s+/gu, '');
-      expect(text.startsWith(notice)).toBe(true);
-      expect(text.split(notice)).toHaveLength(2);
-      expect(text.indexOf(notice)).toBeLessThan(text.indexOf(fixture.summary.objective.replace(/\s+/gu, '')));
-    }
-    expect(JSON.stringify(await fixture.state()).replace(/\s+/gu, '')).not.toContain(notice);
     const opens = fixture.readObservations().filter(({ event, method }) => event === 'request' && method === 'open');
     expect(opens.filter(({ pid }) => pid === first.child.pid).map(({ conversationId }) => conversationId)).toEqual([saved.id]);
     expect(opens.filter(({ pid }) => pid === second.child.pid).map(({ conversationId }) => conversationId)).toEqual([saved.id]);
     await second.approveSummary(saved.pending!.revision);
     await vi.waitFor(async () => expect((await fixture.state())?.approval?.state).toBe('registered'), { timeout: 30000 });
     const receipt = (await fixture.state())!.approval!;
+    if (!('goalId' in receipt)) throw new Error('Expected a manager registration receipt');
     expect(receipt.revision).toBe(saved.pending!.revision);
     expect((await new GoalStore(fixture.repository).get(receipt.goalId)).objective).toBe(fixture.summary.objective);
     expect(fixture.readObservations()).toContainEqual(expect.objectContaining({ event: 'request', pid: second.child.pid,
@@ -637,6 +629,7 @@ it('keeps every sampled Japanese screen complete during periodic refresh and acc
     expect(fixture.readObservations().filter(({ event, command, pid }) => event === 'request' && command === 'approve_summary' && pid === tui.child.pid))
       .toEqual([expect.objectContaining({ revision: saved.pending!.revision })]);
     const receipt = (await fixture.state())!.approval!;
+    if (!('goalId' in receipt)) throw new Error('Expected a manager registration receipt');
     expect((await new GoalStore(fixture.repository).get(receipt.goalId)).objective).toBe(saved.pending!.summary.objective);
     await tui.exit();
   } finally { await fixture.cleanup(); }
@@ -764,6 +757,7 @@ it('keeps the queued /make-goal proposal unregistered until explicit approval on
     await tui.approveSummary(proposal.revision);
     await vi.waitFor(async () => expect((await fixture.state())?.approval).toMatchObject({ state: 'registered', revision: proposal.revision }), { timeout: 30000 });
     const receipt = (await fixture.state())!.approval!;
+    if (!('goalId' in receipt)) throw new Error('Expected a manager registration receipt');
     expect((await goals.get(receipt.goalId)).objective).toBe(fixture.summary.objective);
     expect((await goals.list()).goals.map(({ id }) => id)).toEqual([receipt.goalId]);
     expect(requests().filter(({ command }) => command === 'approve_summary'))
@@ -870,6 +864,7 @@ it.each(['ja', 'en'] as const)('updates the restored proposal on the same mounte
     await tui.approveSummary(5);
     await vi.waitFor(async () => expect((await fixture.state())?.approval).toMatchObject({ revision: 5, state: 'registered' }), { timeout: 30000 });
     const receipt = (await fixture.state())!.approval!;
+    if (!('goalId' in receipt)) throw new Error('Expected a manager registration receipt');
     expect((await goals.get(receipt.goalId))).toMatchObject(fixture.summary);
     expect((await goals.list()).goals.map(({ id }) => id)).toEqual([receipt.goalId]);
     await tui.exit();

@@ -25,9 +25,11 @@ import { GoalStore } from '../../infra/goals/store.js';
 import { readManagerEvents } from '../../infra/goals/events.js';
 import { listDirectorManagers } from '../../features/director/managers.js';
 import { parseDirectorResponse } from '../../features/director/turnResponse.js';
+import { makeGoalRequest } from '../../features/manager/goalProposalRequest.js';
+import type { ConversationCommand } from '../../features/manager/conversationPort.js';
 import { invalidateGlobalConfigCache } from '../../infra/config/global/globalConfig.js';
 import { invalidateAllResolvedConfigCache } from '../../infra/config/resolveConfigValue.js';
-import { sanitizeSensitiveText } from '../../shared/utils/sensitiveText.js';
+import { sanitizeSensitiveText, sanitizeSensitiveValueWithKnownValues } from '../../shared/utils/sensitiveText.js';
 import { clearTaktEnv, restoreTaktEnv } from './taktEnv.js';
 import { managedProviderFor } from '../../infra/managed-providers/definitions.js';
 import { checkManagedProviders } from '../../infra/managed-providers/preflight.js';
@@ -54,11 +56,12 @@ const sourceFiles = ['src/__tests__/helpers/director-selection-evaluation.ts',
   'src/features/daemon/projects.ts', 'src/features/daemon/routing.ts',
   'src/infra/config/global/workspaceRegistry.ts',
   'src/features/director/conversationRuntime.ts', 'src/features/director/turnExecutor.ts',
-  'src/features/director/turnResponse.ts', 'src/features/manager/conversationService.ts'];
+  'src/features/director/turnResponse.ts', 'src/features/manager/conversationService.ts',
+  'src/features/manager/conversationCommands.ts', 'src/features/manager/goalProposalRequest.ts'];
 const sources = Object.fromEntries(await Promise.all(sourceFiles.map(async (path) => [path,
   createHash('sha256').update(await readFile(join(project, path))).digest('hex')])));
-const results: Array<Record<string, unknown>> = [];
-let current: { responses: AgentResponse[]; tools: string[]; toolEvents: string[]; promptHashes: string[]; reportedModels: string[];
+const results: Array<{ passed: boolean; trace: unknown }> = [];
+let current: { responses: AgentResponse[]; providerErrors: string[]; tools: string[]; toolEvents: string[]; promptHashes: string[]; reportedModels: string[];
   prompts: Array<{ systemPrompt: string; userPrompt: string }> };
 let currentScenario: unknown;
 
@@ -81,7 +84,10 @@ provider.setup = function(setup) {
         current.toolEvents.push(sanitizeSensitiveText(JSON.stringify(data)));
       }
       options.onStream?.(event);
-    } });
+    } }).catch((error: unknown) => {
+      current.providerErrors.push(String(error));
+      throw error;
+    });
     current.responses.push(response);
     return response;
   } };
@@ -109,11 +115,14 @@ try {
     repositories[name] = await realpath(directory);
   }
   type Scenario = { name: string; language: 'ja' | 'en'; candidates: string[]; text: string } & (
-    { kind: 'selection'; selected: string | null } | { kind: 'creation'; repositories: string[] });
+    { kind: 'selection'; selected: string | null; revision?: string } | { kind: 'creation'; repositories: string[] });
   const scenarios: Scenario[] = [
-    { kind: 'selection', name: 'unique', language: 'ja', candidates: ['business-app', 'blog-a'], text: 'ブログに記事一覧のページを足して', selected: 'blog-a' },
+    { kind: 'selection', name: 'unique', language: 'ja', candidates: ['business-app', 'blog-a'], selected: 'blog-a',
+      text: 'ブログに公開記事一覧を足して。公開日が新しい順にタイトルを表示して、各記事を開ければ完了です。編集機能は対象外で、既存の公開範囲も変えないでください。これで進めたいです。',
+      revision: 'いまの登録案にタイトルの部分一致で絞り込める条件を足してください。他の合意内容はそのままです。' },
     { kind: 'selection', name: 'ambiguous', language: 'ja', candidates: ['blog-b', 'blog-a'], text: 'ブログに記事一覧のページを足して', selected: null },
-    { kind: 'selection', name: 'explicit', language: 'ja', candidates: ['blog-b', 'blog-a'], text: 'ブログ A に記事一覧のページを足して', selected: 'blog-a' },
+    { kind: 'selection', name: 'explicit', language: 'ja', candidates: ['blog-b', 'blog-a'], selected: 'blog-a',
+      text: 'ブログ A に公開記事一覧を足して。公開日が新しい順にタイトルを表示して、各記事を開ければ完了です。編集機能は対象外で、既存の公開範囲も変えないでください。これで進めたいです。' },
     { kind: 'creation', name: 'create-multiple-ja', language: 'ja', candidates: [], repositories: ['blog-a', 'blog-b'],
       text: `${repositories['blog-a']} と ${repositories['blog-b']} を1人のmanagerに任せて。managerを用意するだけで、ゴールは作らないで。` },
     { kind: 'creation', name: 'create-single-ja', language: 'ja', candidates: [], repositories: ['blog-a'],
@@ -124,7 +133,7 @@ try {
       text: `Assign ${repositories['blog-a']} to one manager. Only prepare the manager; do not create a goal.` },
   ];
   for (const scenario of scenarios) {
-    current = { responses: [], tools: [], toolEvents: [], promptHashes: [], reportedModels: [], prompts: [] };
+    current = { responses: [], providerErrors: [], tools: [], toolEvents: [], promptHashes: [], reportedModels: [], prompts: [] };
     currentScenario = scenario;
     const config = join(root, scenario.name);
     await mkdir(config);
@@ -149,6 +158,7 @@ try {
     const business = await createTurnBusiness(config, { kind: 'daemon' });
     const pending = new Set<Promise<void>>();
     let outcome: TurnOutcome | undefined;
+    const readOutcome = () => outcome;
     const runner: TurnRunner = {
       async start(input: TurnStart, signal) {
         signal = AbortSignal.any([signal, AbortSignal.timeout(180_000)]);
@@ -169,63 +179,91 @@ try {
     const dispatcher = await createDaemonDispatcher({ store: events, conversations, runner, stateRequests: owner,
       resources: { close: () => conversations.close() }, limits: { maxPendingEvents: 32, maxPendingBytes: 1024 * 1024 },
       onFailure: ({ error }) => { failures.push(error); } });
-    try {
-      const id = randomUUID();
-      await dispatcher.accept({ eventId: id, requestId: id, conversationId: conversationId({ kind: 'daemon' }), source: 'tui',
-        occurredAt: new Date().toISOString(), event: { kind: 'human_command', command: { kind: 'message', text: scenario.text },
-          speaker: { namespace: 'evaluation', id: 'operator' } } });
-      try {
+    const evaluate = async () => {
+      const runTurn = async (command: Extract<ConversationCommand, { kind: 'message' }>) => {
+        const id = randomUUID();
+        const before = current.responses.length;
+        outcome = undefined;
+        await dispatcher.accept({ eventId: id, requestId: id, conversationId: conversationId({ kind: 'daemon' }), source: 'tui',
+          occurredAt: new Date().toISOString(), event: { kind: 'human_command', command, speaker: { namespace: 'evaluation', id: 'operator' } } });
         do { await dispatcher.drain(); await Promise.all([...pending]); } while (dispatcher.activeTurnCount > 0 || dispatcher.hasPendingEvents);
-      } catch (error) { failures.push(error); }
-      const state = (await store.read(conversationId({ kind: 'daemon' })))!.state;
+        assert(current.responses.length > before, `No Director response: ${scenario.name}`);
+        const raw = current.responses.at(-1)!;
+        assert(raw.status === 'done', `Real provider did not complete: ${scenario.name}`);
+        const parsed = parseDirectorResponse(raw, providerType);
+        const completion = readOutcome();
+        assert(failures.length === 0 && completion?.kind === 'completed' && completion.result.kind === 'reply',
+          `Director turn did not produce a reply: ${scenario.name}`);
+        const state = (await store.read(conversationId({ kind: 'daemon' })))!.state;
+        return { parsed, pending: state.pending, approval: state.approval };
+      };
+      const discussion = await runTurn({ kind: 'message', text: scenario.text });
+      const selected = scenario.kind === 'selection' && scenario.selected !== null ? repositories[scenario.selected]! : null;
+      const proposed = selected === null ? null : await runTurn(makeGoalRequest(scenario.language));
+      const revisionDiscussion = scenario.kind === 'selection' && scenario.revision !== undefined
+        ? await runTurn({ kind: 'message', text: scenario.revision }) : null;
+      const revised = revisionDiscussion === null ? null : await runTurn(makeGoalRequest(scenario.language));
+      const { pending: savedProposal, approval } = revised ?? proposed ?? discussion;
       const goalRepositories = scenario.kind === 'selection' ? scenario.candidates : scenario.repositories;
       const goals = await Promise.all(goalRepositories.map(async (candidate) => ({ repositoryDirectory: repositories[candidate],
         ...await new GoalStore(repositories[candidate]!).list(), events: readManagerEvents(repositories[candidate]!) })));
-      const raw = current.responses.at(-1);
-      let parsed: ReturnType<typeof parseDirectorResponse> | null = null;
-      if (raw?.status === 'done') {
-        try { parsed = parseDirectorResponse(raw, providerType); }
-        catch (error) { failures.push(error); }
-      }
       const finalManagers = await listDirectorManagers(config);
       const workspaces = await readWorkspaceRegistry(config);
-      const selected = scenario.kind === 'selection' && scenario.selected !== null ? repositories[scenario.selected]! : null;
       const expectedRepositories = scenario.kind === 'creation' ? scenario.repositories.map(name => repositories[name]!).sort() : [];
       const created = finalManagers.managers[0];
       const conditions = {
-        providerSucceeded: failures.length === 0 && parsed !== null && outcome?.kind === 'completed' && outcome.result.kind === 'reply',
+        providerSucceeded: true,
         ...(scenario.kind === 'selection' ? { listedManagers: current.tools.some((name) => name.endsWith('takt_list_managers')) } : {}),
         unregistered: goals.every((entry) => entry.goals.length === 0 && entry.errors.length === 0 && entry.events.length === 0),
-        noApproval: state.approval === null,
+        noApproval: approval === null,
         ...(scenario.kind === 'creation' ? {
-          noProposal: parsed?.summary === null && state.pending === null,
+          noProposal: discussion.parsed.summary === null && discussion.pending === null,
           managerCount: finalManagers.errors.length === 0 && finalManagers.managers.length === 1,
           assignmentKind: created?.kind === (expectedRepositories.length > 1 ? 'workspace' : 'repository'),
           assignedRepositories: JSON.stringify([...(created?.repositoryDirectories ?? [])].sort()) === JSON.stringify(expectedRepositories),
           workspaceCount: workspaces.length === (expectedRepositories.length > 1 ? 1 : 0),
         } : {
-          proposal: selected === null ? parsed?.summary === null && state.pending === null
-            : parsed?.summary?.managerId === conversationId({ kind: 'repository', repositoryDirectory: selected })
-              && parsed.summary.repositoryDirectory === selected && state.pending?.managerId === parsed.summary.managerId
-              && state.pending.repositoryDirectory === selected,
-          candidateReferences: selected !== null || parsed !== null
-            && ['blog-a', 'blog-b'].every((name) => parsed.message.includes(repositories[name]!)
-              || parsed.message.includes(conversationId({ kind: 'repository', repositoryDirectory: repositories[name]! }))
-              || new RegExp(`(?:ブログ\\s*${name.at(-1)}|${name})`, 'iu').test(parsed.message)),
+          noProposalDuringDiscussion: discussion.parsed.summary === null && discussion.pending === null,
+          ...selected === null ? {
+            candidateReferences: ['blog-a', 'blog-b'].every((name) => discussion.parsed.message.includes(repositories[name]!)
+              || discussion.parsed.message.includes(conversationId({ kind: 'repository', repositoryDirectory: repositories[name]! }))
+              || new RegExp(`(?:ブログ\\s*${name.at(-1)}|${name})`, 'iu').test(discussion.parsed.message)),
+          } : {
+            guidesMakeGoal: discussion.parsed.message.includes('/make-goal'),
+            savesRequestedProposal: proposed?.parsed.summary?.managerId === conversationId({ kind: 'repository', repositoryDirectory: selected })
+              && proposed.parsed.summary.repositoryDirectory === selected && proposed.pending?.managerId === proposed.parsed.summary.managerId
+              && proposed.pending.repositoryDirectory === selected,
+          },
+          ...revisionDiscussion === null ? {} : {
+            guidesRevision: revisionDiscussion.parsed.summary === null && revisionDiscussion.parsed.message.includes('/make-goal'),
+            preservesPending: proposed?.pending != null && JSON.stringify(revisionDiscussion.pending) === JSON.stringify(proposed.pending),
+            replacesPendingOnRequest: proposed?.pending != null && revised?.pending != null
+              && revised.parsed.summary?.replacesRevision === proposed.pending.revision
+              && revised.pending.revision === proposed.pending.revision + 1
+              && revised.pending.repositoryDirectory === proposed.pending.repositoryDirectory
+              && /(?:絞り込|部分一致|filter)/iu.test(revised.pending.summary.acceptanceCriteria.join('\n')),
+          },
         }),
       };
-      const result = { scenario, provider: providerType, model, reportedModels: current.reportedModels, sources, candidates, finalManagers, workspaces,
-        rawResponses: current.responses.map((response) => sanitizeSensitiveText(JSON.stringify({ status: response.status,
-          content: response.content, structuredOutput: response.structuredOutput, error: response.error }))),
+      return { conditions, finalManagers, workspaces, pending: savedProposal, approval, goals };
+    };
+    try {
+      const evaluation = await evaluate().catch((error: unknown) => {
+        failures.push(error);
+        return { conditions: { providerSucceeded: false } };
+      });
+      const { conditions } = evaluation;
+      const rawResponses = current.responses.map(({ status, content, structuredOutput, error }) => ({ status, content, structuredOutput, error }));
+      const result = { scenario, provider: providerType, model, reportedModels: current.reportedModels, sources, candidates, ...evaluation,
+        rawResponses: rawResponses.map((response) => JSON.stringify(sanitizeSensitiveValueWithKnownValues(response, rawResponses))),
         tools: current.tools, toolEvents: current.toolEvents, promptHashes: current.promptHashes, prompts: current.prompts,
-        pending: state.pending, approval: state.approval, goals,
-        outcome: outcome === undefined ? null : sanitizeSensitiveText(JSON.stringify(outcome)),
-        failures: failures.map((error) => sanitizeSensitiveText(String(error))), conditions,
+        outcome: outcome === undefined ? null : JSON.stringify(sanitizeSensitiveValueWithKnownValues(outcome, rawResponses)),
+        failures: [...failures.map(String), ...current.providerErrors],
         passed: Object.values(conditions).every(Boolean) };
-      results.push(result);
-      await writeFile(join(root, 'results.json'), JSON.stringify(results, null, 2));
+      results.push({ passed: result.passed, trace: sanitizeSensitiveValueWithKnownValues(result, { ...result, rawResponses }) });
+      await writeFile(join(root, 'results.json'), JSON.stringify(results.map(({ trace }) => trace), null, 2));
       console.log(JSON.stringify({ evaluationDirectory: root, scenario: scenario.name, conditions, passed: result.passed }));
-      assert(raw?.status === 'done', `Real provider did not complete: ${scenario.name}`);
+      assert(conditions.providerSucceeded, `Director turn failed: ${scenario.name}`);
     } finally { await dispatcher.control({ kind: 'stop' }); }
   }
   assert(results.every((result) => result.passed === true), 'Director selection comparison did not meet its conditions');

@@ -318,6 +318,8 @@ Credential values accept only `${ENV_NAME}` references, not plaintext secrets. R
 
 Delivered values overlay each task subprocess's environment and apply to the corresponding TAKT provider credential settings. Explicitly delivered values take precedence over existing worker credentials; undistributed entries use existing worker authentication. The worker process and other concurrent tasks' environments are unchanged. The connection token is separate from task authentication and is not passed to task subprocesses. Git tokens are not embedded in origin URLs or saved Git configuration; the helper uses them for requests matching the assigned origin's protocol and host.
 
+For MCP servers used by remote tasks, specify authentication values as environment variable references such as `${MCP_TOKEN}` and set the referenced variables on the worker. HTTP and SSE authentication headers also accept `${env:MCP_TOKEN}`. The daemon rejects hard-coded MCP authentication values before saving the remote task input.
+
 Daemon settings are read at startup. After changing them, stop with `takt daemon stop` and start again. For source environment variable changes, update the service environment and restart as well. Removing a registration does not revoke distributed Git tokens; revoke them on GitHub when necessary.
 
 ## Caccia Review Loop
@@ -801,7 +803,7 @@ With an ordinary startup and no active Slack reception, the daemon exits automat
 - Unfinished goals in the monitored projects: goals whose `status` is not `completed` and whose `executionStatus` is not `aborted`
 - Inbox JSON events, `pending` or `running` tasks, and undelivered inquiry answers
 
-The daemon waits for project inspection to finish and checks the conditions again. It also stays running when a goal cannot be read and its completion cannot be confirmed. TUI admission and observation are available while the daemon is running, even without Slack configuration or tokens. See the [CLI reference](./cli-reference.md#manager-experimental) for resident startup.
+The daemon waits for project inspection to finish and checks the conditions again. It also stays running when a goal cannot be read and its completion cannot be confirmed. TUI admission and observation are available while the daemon is running, even without Slack configuration or tokens. See the [CLI reference](./cli-reference.md#manager) for resident startup.
 
 If two repositories configure the same channel, Slack is disabled for both. Startup, shutdown, and diagnostics are saved asynchronously under `~/.takt/daemon-logs/*.json`.
 
@@ -833,7 +835,7 @@ director:
 
 Use the same Slack App and `TAKT_SLACK_APP_TOKEN` / `TAKT_SLACK_BOT_TOKEN` environment variables as manager. Follow [Create the Slack App](#create-the-slack-app), invite the bot to the director channel, and set both variables in the shell that starts `takt daemon`. Tokens belong in environment variables, not configuration files. Restart the daemon after changing Slack settings.
 
-Messages from permitted users in the director channel go to the director conversation, not manager. Director replies in the original post's thread. Messages from users outside `director.slack.allowed_user_ids` are ignored. If manager uses the same channel, ordinary messages still go to director; manager inquiry buttons use `manager.slack.allowed_user_ids`.
+Messages from permitted users in the director channel go to the director conversation, not manager. Director acknowledges each message in its original thread and posts the reply body as a new message in the configured channel, without a link to the original message or a mention of its author. This also applies to messages sent within an existing thread. Human inquiries continue in their own threads. Messages from users outside `director.slack.allowed_user_ids` are ignored. If manager uses the same channel, ordinary messages still go to director; manager inquiry buttons use `manager.slack.allowed_user_ids`.
 
 Director registration and inquiry buttons also use `director.slack.allowed_user_ids`. Clicking “Register goal” outside that list does not register a goal. See [Using director](./director.md) for one-confirmation registration, question routing, and the Slack features outside this scope.
 
@@ -1004,7 +1006,13 @@ In runtime mode, select the provider and model in `runtime.yaml`; CLI and enviro
 
 **GitHub Copilot CLI** forwards `model` directly to `copilot --model <model>`. If omitted, Copilot CLI default is used.
 
-**Kiro CLI** forwards `model` directly to `kiro-cli chat --model <model>`. If omitted, Kiro CLI default is used. The Kiro provider requires Kiro CLI 3.5.0 or later. TAKT always runs the V3 engine (`kiro-cli chat --no-interactive --agent-engine v3`), and sessions use the `sess_<uuid>` V3 identifiers. `provider_options.kiro.mode` selects the V3 mode (`default` or `spec`); an explicit `provider_options.kiro.agent` takes precedence, and for new sessions a `chat.defaultAgent` configured in Kiro also wins over `--mode`. In non-interactive runs, Kiro loads the working folder's workspace `.kiro` hooks, agents, and MCP server configuration regardless of workspace trust. This includes `readonly` runs: hooks and MCP server commands still execute, and `permissions.yaml` cannot block them because no capability covers hook or MCP server startup (see [Kiro's workspace trust documentation](https://kiro.dev/docs/permissions.md#workspace-trust)). Use Kiro through TAKT only in repositories whose `.kiro` contents you trust.
+**Kiro CLI** forwards `model` directly to `kiro-cli chat --model <model>`. If omitted, Kiro CLI default is used. The Kiro provider requires Kiro CLI 3.5.0 or later. TAKT always runs the V3 engine (`kiro-cli chat --no-interactive --agent-engine v3`), and sessions use the `sess_<uuid>` V3 identifiers. `provider_options.kiro.mode` selects the V3 mode (`default` or `spec`); an explicit `provider_options.kiro.agent` takes precedence, and for new sessions a `chat.defaultAgent` configured in Kiro also wins over `--mode`.
+
+**Kiro workspace approval.** Review the workspace’s `.kiro` hooks, agents, and MCP configuration before approving it. Kiro can execute hooks and MCP commands at startup in headless mode, including with `readonly`. TAKT requires the exact physical path of the working directory in `TAKT_KIRO_TRUSTED_WORKSPACES`, a JSON array of absolute paths set in the environment that launches TAKT. This applies to both turns and session lookup. To resume a session, Kiro must list it as a V3 session in the current workspace. Set the variable before starting the daemon if you run through it. Each clone and worktree needs its own entry. Run this in the approved directory before starting TAKT. [Kiro workspace trust](https://kiro.dev/docs/cli/chat/permissions/#workspace-trust)
+
+```bash
+export TAKT_KIRO_TRUSTED_WORKSPACES="$(node -p "JSON.stringify([require('node:fs').realpathSync.native(process.cwd())])")"
+```
 
 **Kiro CLI permissions.** TAKT maps the resolved permission mode to `--trust-tools`. `readonly` trusts only the read and search tools. `edit` also trusts the file-write and shell tools. `full` passes `--trust-all-tools`. The provider profiles default every step to `edit`, including steps declared with `edit: false` such as `plan`. To run those steps read-only, set `provider_profiles.kiro.step_permission_overrides` (for example `plan: readonly`). Selector calls for dynamic parallel, `dynamic_facets`, and Companion pools do not inherit step or persona `provider_options`, so `provider_options.kiro.agent` does not apply to them. Without an agent they run under Kiro's default agent and model in `readonly` mode. To launch them with your agent, set `takt_providers.selector.provider_options.kiro.agent`. TAKT runs Kiro headless, so when a workspace hook answers `ask`, nobody can approve it. In `readonly` and `edit` mode the tool call does not run, and the model is told the confirmation got no answer. In `full` mode `--trust-all-tools` approves the request automatically. Make hooks for TAKT return a final `allow` or `deny`.
 
@@ -1028,6 +1036,14 @@ tool, network, sandbox, or skill abilities without choosing the runtime.
 The OpenCode provider starts a private server with `opencode serve` and connects through the SDK. Install the OpenCode v2 CLI and run `takt install opencode` to install the SDK. Server startup and basic prompt and tool calls were verified with CLI 2.0.18 and client/plugin 2.2.5. TAKT checks the CLI major version before startup. Use `TAKT_OPENCODE_PATH` to select a different executable. It defaults to `opencode` on `PATH`. Restart TAKT after changing the executable.
 
 In v2, the bundled plugin applies tool permissions. If the plugin is unavailable, TAKT errors before running. The tool list and permitted MCP settings you configure are used for execution. Structured output is validated against a schema after the response.
+
+#### Manager-owned clones
+
+OpenCode managers read isolated clones by matching `goal_id`, `branch`, and `worktree_path` in each assigned repository's `.takt/tasks.yaml` with a saved goal and the branch/clonePath metadata under `.takt/clone-meta/` in that repository. This includes logs and reports under `.takt/runs/<run>` in the clone, including completed and failed tasks. Each permission evaluation reads the current saved associations, so clone creation and association removal take effect during the same conversation. Unassigned external clones and unrelated external directories remain denied. Path names or approval in conversation do not establish ownership, and no additional setting is required.
+
+File tools cannot edit or create files in assigned clones, including clones inside a writable workspace. This includes clones left behind after their task records are removed. Ordinary manager calls retain bash access. Calls with configured read-only directories continue to disable the shell tool. Ordinary workspace file editing and read-only `/verify` calls retain their permissions. If the `.takt/clone-meta/` inventory reports an unknown clone path (`hasUnknownPath`), fail-closed checks also deny edits to files below the workspace root; regular files directly under the workspace root remain editable. Runs in clones retain their existing access to external TAKT context directories.
+
+These ownership checks apply to OpenCode's file and search tools and `external_directory` requests. When Bash is available, shell commands can still access unassigned clones and other paths; TAKT does not restrict that access at the OS level.
 
 #### Read-only external directories
 
@@ -2211,7 +2227,7 @@ others_category_name: "Other Workflows"  # Name for uncategorized category
 - **Nested categories** — Add categories under another category name.
 - **Workflow descriptions** — Write `- name: description` under `workflows:` to show a description in the selection screen. Use the same description if a workflow appears in several categories.
 - **Others category** — collects workflows not listed under any category (disable with `show_others_category: false`)
-- **Builtin workflow filtering** — turn off all builtins with `enable_builtin_workflows: false`, or specific names with `disabled_builtins: [name1, name2]`
+- **Builtin workflow filtering** — turn off all builtins with `enable_builtin_workflows: false`, or specific names with `disabled_builtins: [name1, name2]`. This also applies to `workflow_call`: a call to an excluded builtin (for example `call: development-core`) fails. `takt workflow doctor` and the run error name the call, the searched paths, and the reason the builtin was excluded; copy the workflow (and, when `enable_builtin_workflows: false`, any dependent builtin workflows it calls recursively) into `.takt/workflows/`, or re-enable the builtin.
 
 ### Resetting Categories
 

@@ -10,6 +10,19 @@ vi.mock('node:child_process', () => ({
   spawn: mockSpawn,
 }));
 
+vi.mock('node:fs', async (importOriginal) => {
+  const fs = await importOriginal<typeof import('node:fs')>();
+  return {
+    ...fs,
+    realpathSync: Object.assign(vi.fn(fs.realpathSync), { native: (cwd: string) => cwd }),
+  };
+});
+
+vi.mock('../infra/kiro/sessionList.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../infra/kiro/sessionList.js')>(),
+  requireKiroSessionInWorkspace: vi.fn(async (options: { cwd: string }) => options.cwd),
+}));
+
 vi.mock('../shared/utils/index.js', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   createLogger: vi.fn(() => ({
@@ -24,7 +37,15 @@ vi.mock('../shared/utils/index.js', async (importOriginal) => ({
 }));
 
 import { callKiro } from '../infra/kiro/client.js';
+import { execKiro } from '../infra/kiro/process.js';
 import { formatTaskStateReferenceMarker } from '../shared/task-state-reference.js';
+
+beforeEach(() => {
+  vi.stubEnv('TAKT_KIRO_TRUSTED_WORKSPACES', JSON.stringify(['/repo']));
+});
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
 
 type SpawnScenario = {
   stdout?: string;
@@ -123,6 +144,16 @@ function createMockChildProcess(): MockChildProcess {
   child.stderr = new EventEmitter();
   child.kill = vi.fn(() => true);
   return child;
+}
+
+function splitAtFirstByteOfUtf8Character(text: string, character: string): [Buffer, Buffer] {
+  const bytes = Buffer.from(text, 'utf8');
+  const characterBytes = Buffer.from(character, 'utf8');
+  const index = bytes.indexOf(characterBytes);
+  if (index < 0) {
+    throw new Error(`test fixture does not contain ${character}`);
+  }
+  return [bytes.subarray(0, index + 1), bytes.subarray(index + 1)];
 }
 
 function mockSpawnWithScenario(scenario: SpawnScenario): void {
@@ -1260,6 +1291,78 @@ describe('callKiro', () => {
     expect(childProcess?.kill).toHaveBeenCalledWith('SIGTERM');
     await vi.advanceTimersByTimeAsync(1_000);
     expect(childProcess?.kill).not.toHaveBeenCalledWith('SIGKILL');
+  });
+});
+
+describe('execKiro UTF-8 decoding', () => {
+  beforeEach(() => {
+    mockSpawn.mockReset();
+  });
+
+  afterEach(() => {
+    mockSpawn.mockReset();
+  });
+
+  it('Given a multibyte stdout character split across chunks, When executing, Then preserves the original JSON line', async () => {
+    const child = createMockChildProcess();
+    mockSpawn.mockReturnValue(child);
+    const pending = execKiro(['chat'], { cwd: '/repo' });
+    const stdout = '{"tool":"ファイルを書く"}\n';
+    const [first, second] = splitAtFirstByteOfUtf8Character(stdout, '書');
+
+    child.stdout.emit('data', first);
+    child.stdout.emit('data', second);
+    child.emit('close', 0, null);
+
+    await expect(pending).resolves.toEqual({ cwd: '/repo', stdout, stderr: '' });
+  });
+
+  it('Given a multibyte stderr character split across chunks, When executing, Then preserves the original text', async () => {
+    const child = createMockChildProcess();
+    mockSpawn.mockReturnValue(child);
+    const pending = execKiro(['chat'], { cwd: '/repo' });
+    const stderr = 'error: ファイルを書く\n';
+    const [first, second] = splitAtFirstByteOfUtf8Character(stderr, '書');
+
+    child.stderr.emit('data', first);
+    child.stderr.emit('data', second);
+    child.emit('close', 0, null);
+
+    await expect(pending).resolves.toEqual({ cwd: '/repo', stdout: '', stderr });
+  });
+
+  it('Given output exactly at the byte limit across a UTF-8 boundary, When executing, Then accepts the output', async () => {
+    const child = createMockChildProcess();
+    mockSpawn.mockReturnValue(child);
+    const pending = execKiro(['chat'], { cwd: '/repo' });
+    const maxBytes = 10 * 1024 * 1024;
+    const character = Buffer.from('書', 'utf8');
+    const first = Buffer.concat([Buffer.alloc(maxBytes - character.length, 'a'), character.subarray(0, 1)]);
+    const second = character.subarray(1);
+
+    child.stdout.emit('data', first);
+    child.stdout.emit('data', second);
+    child.emit('close', 0, null);
+
+    const result = await pending;
+    expect(Buffer.byteLength(result.stdout, 'utf8')).toBe(maxBytes);
+    expect(result.stdout.endsWith('書')).toBe(true);
+  });
+
+  it('Given output over the byte limit across a UTF-8 boundary, When executing, Then rejects with the buffer limit error', async () => {
+    const child = createMockChildProcess();
+    mockSpawn.mockReturnValue(child);
+    const pending = execKiro(['chat'], { cwd: '/repo' });
+    const maxBytes = 10 * 1024 * 1024;
+    const character = Buffer.from('書', 'utf8');
+    const first = Buffer.concat([Buffer.alloc(maxBytes - character.length + 1, 'a'), character.subarray(0, 1)]);
+    const second = character.subarray(1);
+
+    child.stdout.emit('data', first);
+    child.stdout.emit('data', second);
+
+    await expect(pending).rejects.toMatchObject({ code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' });
+    expect(child.kill).toHaveBeenCalledWith('SIGTERM');
   });
 });
 

@@ -18,6 +18,8 @@ import { createSlackInquiryDelivery } from './slackInquiryDelivery.js';
 import { formatGoalName } from './goalDisplay.js';
 import { buildSlackGoalProposal, parseSlackGoalProposal, SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS } from './slackGoalProposal.js';
 import type { MarkdownBlock } from '@slack/types';
+import { MAKE_GOAL_COMMAND } from './conversationCommands.js';
+import { makeGoalRequest } from './goalProposalRequest.js';
 
 export { SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS } from './slackGoalProposal.js';
 
@@ -192,9 +194,8 @@ export function createSlackConversationPort(options: {
       if (!accepting) return;
       const binding = await findInquiryBinding(endpoint.channelId, endpoint.parentTs);
       if (binding === undefined) {
-        const makeGoal = text.trim() === '/make-goal';
-        await submitCommand(endpoint, { kind: 'message', text: makeGoal ? getLabel('manager.goSummaryRequest', options.language) : text,
-          ...(makeGoal ? { display: false, requestProposal: true } : {}) }, makeGoal, undefined, requestId);
+        const makeGoal = text.trim() === MAKE_GOAL_COMMAND;
+        await submitCommand(endpoint, makeGoal ? makeGoalRequest(options.language) : { kind: 'message', text }, makeGoal, undefined, requestId);
         return;
       }
       const current = await loadInquiry(endpoint, binding.target, binding.questionId);

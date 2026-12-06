@@ -11,12 +11,14 @@ import {
   type WorkflowStep,
 } from '../../models/types.js';
 import type { WorkflowEngineOptions } from '../types.js';
-import { createLogger, getErrorMessage } from '../../../shared/utils/index.js';
+import { createLogger } from '../../../shared/utils/index.js';
 import { recordAgentUsageEvent } from '../engine/agent-usage-event.js';
 import { buildDynamicParallelSelectionIdentityFromPath } from './identity.js';
 import { createDynamicParallelSelectionSnapshot, resolveDynamicParallelSelection } from './snapshot.js';
 import {
   createSelectorContract,
+  createSelectorRedactor,
+  describeSelectorError,
   SELECTOR_READ_ONLY_TOOLS,
   validateSelectorResponse,
 } from '../selector-contract.js';
@@ -27,10 +29,7 @@ import {
 import { SelectorInputReader } from './selector-input-reader.js';
 import type { DynamicParallelSelectionStore } from './selection-store.js';
 import { truncateUtf8 } from '../../../shared/utils/utf8.js';
-import {
-  createBoundedSensitiveValues,
-  sanitizeSensitiveTextWithKnownValues,
-} from '../../../shared/utils/sensitiveText.js';
+import { createBoundedSensitiveValues } from '../../../shared/utils/sensitiveText.js';
 import type {
   ProviderActivityCallback,
   StreamCallback,
@@ -42,6 +41,7 @@ import { renderPhaseContext } from '../../../shared/prompts/phase-context.js';
 
 const log = createLogger('dynamic-parallel-selector');
 const SELECTOR_RATIONALE_LOG_MAX_BYTES = 1024;
+const SELECTOR_LABEL = { label: 'Dynamic parallel' } as const;
 
 export interface DynamicParallelSelectorCoordinatorDeps {
   readonly engineOptions: WorkflowEngineOptions;
@@ -162,8 +162,7 @@ export class DynamicParallelSelectorCoordinator {
         selectionHint,
       })),
     });
-    const redact = (text: string): string =>
-      sanitizeSensitiveTextWithKnownValues(text, sensitiveValues);
+    const redact = createSelectorRedactor(sensitiveValues.values);
     let response: AgentResponse | undefined;
     let selectorResult: ReturnType<typeof validateSelectorResponse>;
     let selected: Set<string>;
@@ -211,10 +210,10 @@ export class DynamicParallelSelectorCoordinator {
       signal?.throwIfAborted();
       selectorResult = validateSelectorResponse(
         response,
-        selectorContract.validationSchema,
+        selectorContract,
         step.name,
         redact,
-        { label: 'Dynamic parallel' },
+        SELECTOR_LABEL,
       );
       signal?.throwIfAborted();
       const selectedIds = selectorResult.selectedIds;
@@ -243,7 +242,7 @@ export class DynamicParallelSelectorCoordinator {
         response?.providerUsage,
       );
       signal?.throwIfAborted();
-      throw new Error(redact(getErrorMessage(error)));
+      throw new Error(describeSelectorError(error, selectorContract, step.name, redact, SELECTOR_LABEL));
     }
     recordAgentUsageEvent(
       this.deps.engineOptions,
