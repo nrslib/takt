@@ -6,6 +6,7 @@ import type { AgentResponse, Language, WorkflowConfig, WorkflowStep } from '../c
 import { WorkflowEngine } from '../core/workflow/index.js';
 import { ProviderNeutralStructuredCaller } from '../agents/structured-caller.js';
 import { MockProvider } from '../infra/providers/mock.js';
+import type { ProviderCallOptions } from '../infra/providers/types.js';
 import { invalidateAllResolvedConfigCache, invalidateGlobalConfigCache } from '../infra/config/index.js';
 import { executeWorkflow } from '../features/tasks/execute/workflowExecution.js';
 import { loadWorkflowFromFile } from '../infra/config/loaders/workflowFileLoader.js';
@@ -18,7 +19,7 @@ import { LiveInterventionFileStore } from '../infra/workflow/live-intervention-s
 // These are independent expectations for the approved phase text, not rendered templates.
 const phaseBodies = {
   ja: {
-    1: 'このフェーズでは、ステップの作業をします。前のレポートフェーズや判定フェーズの「ファイルを読まない」「ツールを使わない」「ソースファイルを変更しない」という制限は、このフェーズにはありません。このステップの指示と権限の範囲で、必要なファイルを読み、コマンドを実行して確かめてください。',
+    1: 'このフェーズではステップの作業をします。レポートフェーズと判定フェーズに固有の制限は持ち越しません。このステップの指示と権限の範囲で、必要なファイルを読み、コマンドを実行して確かめてください。',
     2: `このフェーズでは、今回の作業フェーズの結果を、「出力内容」の節で指定した形式のレポートとして回答します。
 - 今回の作業フェーズの結果は、まず「作業結果」から確認し、必要な場合だけ「今回の Phase 1 実行記録の参照」を使ってください。会話に残っている前の回の回答を、今回の結果として使わないでください。判定だけの構造化出力から実施した作業を推測せず、作業結果と記録にない確認を実施済みと書かないでください。今回の結果を確認できない場合は、その範囲と理由を明示してください。
 - 「元の要求」と「追加のユーザー入力」の節は、レポートが答えるべき要求として使ってください。
@@ -28,7 +29,7 @@ const phaseBodies = {
 このフェーズでは、ファイルを読まず、ツールも使いません。会話の中に前の回のレポートや判定が残っていても、この指示に含まれる入力だけで判定してください。この制限はこのフェーズの中だけのものです。`,
   },
   en: {
-    1: "In this phase, perform the step's work. Restrictions from previous report or judgment phases against reading files, using tools, or modifying source files do not apply to this phase. Within this step's instructions and permissions, read the necessary files and run commands to verify facts.",
+    1: "In this phase, perform the step's work. Restrictions specific to a previous report or judgment phase do not carry over. Within this step's instructions and permissions, read the necessary files and run commands to verify facts.",
     2: `In this phase, respond with a report of the current work phase's results in the format specified in the "Output" section.
 - Use "Work Results" first and, only when necessary, the "Current Phase 1 Execution Record Reference" to establish what happened in this work phase. Do not treat responses left in the conversation from earlier executions as current results. A judgment-only structured response does not establish which work was performed. Do not claim checks absent from the work result and record evidence. If current results cannot be verified, state the affected scope and reason.
 - Use the "Original Request" and "Additional User Inputs" sections as the requirements the report must address.
@@ -360,11 +361,11 @@ describe('phase awareness review regressions', () => {
   });
 
   it.each(['ja', 'en'] as const)('checks complete phase text exactly once through all three judgment stages (%s)', async (language) => {
-    const calls: Array<{ system: string; instruction: string }> = [];
+    const calls: Array<{ system: string; instruction: string; options: ProviderCallOptions }> = [];
     vi.spyOn(MockProvider.prototype, 'setup').mockImplementation((setup) => ({
       call: async (instruction, options) => {
         recordCall(setup.systemPrompt ?? '', instruction);
-        calls.push({ system: setup.systemPrompt ?? '', instruction });
+        calls.push({ system: setup.systemPrompt ?? '', instruction, options });
         if (Object.hasOwn(options.outputSchema?.properties ?? {}, 'matched_index')) return done('', { matched_index: 1, reason: 'approved' });
         if (Object.hasOwn(options.outputSchema?.properties ?? {}, 'step')) return done('no judgment');
         if (Object.hasOwn(options.outputSchema?.properties ?? {}, 'content')) return done('', { content: 'no tag' });
@@ -388,6 +389,15 @@ describe('phase awareness review regressions', () => {
       const phase = index === 0 ? 1 : index === 1 ? 2 : 3;
       expectPhase(call.instruction, language, 'review', phase, 1);
       expect(section(call.system, language === 'ja' ? '担当' : 'Assignment')).toContain(`Phase ${phase}`);
+    }
+    const report = calls[1]!;
+    const overview = section(report.system, language === 'ja' ? 'TAKT の仕組み' : 'How TAKT works');
+    expect(overview).toMatch(language === 'ja' ? /レポートフェーズ.*読み取り専用/ : /Report phase.*read-only/);
+    expect(overview).toMatch(language === 'ja' ? /判定フェーズ.*ツールも使いません/ : /Judgment phase.*Do not read files or use tools/);
+    expect(report.options.permissionMode).toBe('readonly');
+    expect(report.options.allowedTools).toEqual(['Read', 'Glob', 'Grep']);
+    for (const call of calls.slice(2)) {
+      expect(call.options.allowedTools).toEqual([]);
     }
     const aiJudge = calls[4]!.instruction;
     expect(section(aiJudge, language === 'ja' ? 'エージェント出力' : 'Agent Output')).toBe('```\n# review.md\n\napproved work result\n```');
