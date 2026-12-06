@@ -1,6 +1,7 @@
 import type { CodexOptions } from '@openai/codex-sdk';
 import { buildEnvWithNestedObservabilitySnapshot } from '../../shared/telemetry/index.js';
 import { buildChildProcessEnv } from '../../shared/utils/child-process-env.js';
+import { executionEnvironment } from '../../shared/utils/execution-env.js';
 import { CODEX_CONFIG_PROFILE_ENV, CODEX_SPAWN_OPTIONS, type CodexCallOptions, type CodexSpawnEnvironment } from './types.js';
 import { buildCodexSkillConfig } from './skill-config.js';
 import { resolveCodexPermissions } from './permissions.js';
@@ -19,6 +20,20 @@ export function hasCodexShellEnvironmentFilter(
 ): boolean {
   const normalizedName = name.toLowerCase();
   return Object.keys(filters ?? {}).some((key) => key.toLowerCase() === normalizedName);
+}
+
+function remapMcpHeaderEnvironment(value: unknown, aliases: ReadonlyMap<string, string>): unknown {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return value;
+  const server = value as Record<string, unknown>;
+  const bearer = server.bearer_token_env_var;
+  const headers = server.env_http_headers;
+  return { ...server,
+    ...(typeof bearer === 'string' ? { bearer_token_env_var: aliases.get(bearer) ?? bearer } : {}),
+    ...(headers !== null && typeof headers === 'object' && !Array.isArray(headers) ? {
+      env_http_headers: Object.fromEntries(Object.entries(headers).map(([name, reference]) =>
+        [name, typeof reference === 'string' ? aliases.get(reference) ?? reference : reference])),
+    } : {}),
+  };
 }
 
 export function buildCodexSessionConfig(options: CodexCallOptions): {
@@ -43,10 +58,24 @@ export function buildCodexSessionConfig(options: CodexCallOptions): {
   // provider-native config shape; cast through `unknown` because the SDK's
   // `CodexConfigValue` is not exported and the structure is provider-native.
   const preparedMcpConfig = options.preparedMcp?.config;
+  const accountEnv = executionEnvironment({});
+  const originalHeaderFilters = preparedMcpConfig?.shell_environment_policy?.filters;
+  const aliases = new Map<string, string>();
+  const reserved = new Set([...Object.keys(process.env), ...Object.keys(options.childProcessEnv ?? {}),
+    ...Object.keys(originalHeaderFilters ?? {})].map((name) => name.toLowerCase()));
+  for (const name of Object.keys(originalHeaderFilters ?? {})) {
+    if (accountEnv.GH_TOKEN === undefined || !hasCodexShellEnvironmentFilter(accountEnv, name)) continue;
+    const base = `TAKT_MANAGER_MCP_${name}`;
+    let alias = base;
+    for (let suffix = 1; reserved.has(alias.toLowerCase()); suffix++) alias = `${base}_${suffix}`;
+    reserved.add(alias.toLowerCase());
+    aliases.set(name, alias);
+  }
   if (preparedMcpConfig?.mcp_servers !== undefined) {
     codexSkillConfig = {
       ...(codexSkillConfig ?? {}),
-      mcp_servers: preparedMcpConfig.mcp_servers,
+      mcp_servers: aliases.size === 0 ? preparedMcpConfig.mcp_servers : Object.fromEntries(
+        Object.entries(preparedMcpConfig.mcp_servers).map(([name, server]) => [name, remapMcpHeaderEnvironment(server, aliases)])),
     } as unknown as CodexOptions['config'];
   }
 
@@ -54,10 +83,11 @@ export function buildCodexSessionConfig(options: CodexCallOptions): {
     buildChildProcessEnv(),
     options.childProcessEnv,
   ) as CodexSpawnEnvironment;
-  const headerFilters = preparedMcpConfig?.shell_environment_policy?.filters;
-  for (const name of Object.keys(headerFilters ?? {})) {
-    const value = options.childProcessEnv?.[name];
-    if (value !== undefined) codexEnvironment[name] = value;
+  const headerFilters = originalHeaderFilters === undefined ? undefined : Object.fromEntries(
+    Object.entries(originalHeaderFilters).map(([name, filter]) => [aliases.get(name) ?? name, filter]));
+  for (const name of Object.keys(originalHeaderFilters ?? {})) {
+    const value = options.childProcessEnv?.[name] ?? (aliases.has(name) ? process.env[name] : undefined);
+    if (value !== undefined) codexEnvironment[aliases.get(name) ?? name] = value;
   }
   const referencesProfileEnv = hasCodexShellEnvironmentFilter(headerFilters, CODEX_CONFIG_PROFILE_ENV);
   codexEnvironment[CODEX_SPAWN_OPTIONS] = {
@@ -73,9 +103,13 @@ export function buildCodexSessionConfig(options: CodexCallOptions): {
   }
   const shellPath = codexEnvironment.PATH;
   const excludesPath = hasCodexShellEnvironmentFilter(headerFilters, 'PATH');
+  const accountExcludes = accountEnv.GH_TOKEN === undefined ? undefined
+    : Object.keys(codexEnvironment).filter((key) => /KEY|SECRET|TOKEN/i.test(key) && !Object.hasOwn(accountEnv, key));
   const shellPolicy = {
     ...(shellPath === undefined || excludesPath ? {} : { set: { PATH: shellPath } }),
-    ...(headerFilters === undefined ? {} : { filters: headerFilters }),
+    ...(accountExcludes === undefined
+      ? (headerFilters === undefined ? {} : { filters: headerFilters })
+      : { inherit: 'all', ignore_default_excludes: true, exclude: [...new Set([...accountExcludes, ...Object.keys(headerFilters ?? {})])] }),
   };
   const codexConfig: CodexOptions['config'] = {
     ...(codexSkillConfig ?? {}),

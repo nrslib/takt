@@ -97,6 +97,7 @@ try {
     const actions: DirectorStateActions = {
       authorizeAddManager: () => { mutations.push('addManager'); rejectMutation(); },
       addManager: async () => rejectMutation(),
+      setManagerGithubAccount: async () => { mutations.push('setManagerGithubAccount'); return rejectMutation(); },
       fireManager: async () => { mutations.push('fireManager'); return rejectMutation(); },
       setQuestionRoute: async () => { mutations.push('setQuestionRoute'); return rejectMutation(); },
       withdrawManagerInquiry: async () => { mutations.push('withdrawManagerInquiry'); return rejectMutation(); },

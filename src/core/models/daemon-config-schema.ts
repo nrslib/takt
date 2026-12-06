@@ -9,7 +9,11 @@ export const RemoteCredentialsConfigSchema = z.object({
 }).strict();
 export type RemoteCredentialsConfig = z.infer<typeof RemoteCredentialsConfigSchema>;
 
+export const GithubAccountSchema = z.string().regex(/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/);
+export const ManagerIdSchema = z.string().regex(/^manager-[a-f0-9]{64}$/);
+
 export const DaemonConfigSchema = z.object({
+  manager_github_accounts: z.record(ManagerIdSchema, GithubAccountSchema).optional(),
   builtin_worker: z.object({ concurrency: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional() }).strict().optional(),
   remote_worker: z.object({ host: z.string().min(1), port: z.number().int().min(0).max(65535),
     credentials: RemoteCredentialsConfigSchema.optional() }).strict().optional(),

@@ -452,7 +452,7 @@ export interface ProjectConfig {
  */
 export interface GlobalConfig extends Omit<ProjectConfig, 'submodules' | 'withSubmodules' | 'assistant' | 'manager'> {
   /** @globalOnly */
-  daemon?: { builtinWorker?: { concurrency?: number }; remoteWorker?: { host: string; port: number;
+  daemon?: { managerGithubAccounts?: Record<string, string>; builtinWorker?: { concurrency?: number }; remoteWorker?: { host: string; port: number;
     credentials?: import('./daemon-config-schema.js').RemoteCredentialsConfig } };
   /** @globalOnly */
   director?: { slack?: { channelId: string; allowedUserIds: string[] } };

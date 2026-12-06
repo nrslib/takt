@@ -18,6 +18,7 @@ import { createTurnActivityReporter, reportTurnStream } from './turnActivity.js'
 import { callWithManagerSessionRecovery } from './sessionRecovery.js';
 import { withToolActivityCall } from '../../shared/tool-activity/stream.js';
 import type { ToolActivityEvent } from '../../shared/tool-activity/types.js';
+import { redactExecutionValue } from '../../shared/utils/execution-secrets.js';
 
 function assertSuccess(response: AgentResponse): void {
   if (response.status === 'done') return;
@@ -51,8 +52,8 @@ export async function verifyManagerConversation(
   const prompt = buildFormalSpecGenerationPrompt(ctx.lang, input.recovery?.context);
   let generated: AgentResponse;
   try {
-    generated = await callWithManagerSessionRecovery(generator, { resume: prompt, fresh: prompt }, options,
-      input.recovery?.invalidateSession, reporter.discard);
+    generated = redactExecutionValue(await callWithManagerSessionRecovery(generator, { resume: prompt, fresh: prompt }, options,
+      input.recovery?.invalidateSession, reporter.discard));
   } finally {
     if (!input.abortSignal.aborted) reporter.flush();
   }
@@ -84,7 +85,7 @@ export async function verifyManagerConversation(
     }
     assertSuccess(interpreted);
     input.abortSignal.throwIfAborted();
-    const output = parseManagerResponse(interpreted, ctx.providerType);
+    const output = parseManagerResponse(redactExecutionValue(interpreted), ctx.providerType);
     return { ...unchanged, sessionId: interpreted.sessionId ?? generated.sessionId,
       message: [output.message, retained].filter(Boolean).join('\n\n') };
   } catch (error) {

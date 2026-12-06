@@ -7,6 +7,7 @@ import { ensurePrivateDirectory, writePrivateFile } from '../../../shared/utils/
 import { buildCommandEnv, MAX_COMMAND_OUTPUT_BYTES, runBoundedCommand } from '../../../shared/utils/bounded-command-runner.js';
 import { redactExecutionSecrets, redactExecutionValue } from '../../../shared/utils/execution-secrets.js';
 import { pickRepositoryIdentityEnv } from '../../../shared/utils/repository-identity-env.js';
+import { executionEnvironment } from '../../../shared/utils/execution-env.js';
 
 export async function resolveCommandInput(
   input: Extract<WorkflowSystemInput, { type: 'command' }>,
@@ -23,7 +24,7 @@ export async function resolveCommandInput(
   const responsePath = join(directory, 'response.txt');
   writePrivateFile(responsePath, redactExecutionSecrets(previous?.content ?? ''));
   const env: NodeJS.ProcessEnv = {
-    ...buildCommandEnv(process.env),
+    ...executionEnvironment(buildCommandEnv(process.env)),
     ...pickRepositoryIdentityEnv(options.childProcessEnv),
   };
   env.TAKT_PREVIOUS_RESPONSE_FILE = responsePath;
@@ -57,5 +58,5 @@ export async function resolveCommandInput(
   if (input.output === 'json' && result.exitCode === 0 && !result.timedOut) {
     resolved.json = JSON.parse(result.stdout) as unknown;
   }
-  return resolved;
+  return redactExecutionValue(resolved);
 }

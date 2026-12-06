@@ -13,6 +13,8 @@ import type { AssistantCliOverrides } from '../../core/config/provider-resolutio
 import type { ConversationDisplayAssignment } from './conversationPort.js';
 import { CODEX_SESSION_CONTRACT } from '../../shared/codex-session-contract.js';
 import { closeOpenCodeWorkspaceServers } from '../../infra/opencode/server-pool.js';
+import { withManagerGithubAccount } from './githubAccount.js';
+import { registerExecutionSecrets } from '../../shared/utils/execution-env.js';
 
 type ManagerTurnOutput = Awaited<ReturnType<ReturnType<typeof createManagerTurnExecutor>['execute']>>;
 type ConversationTurnOutput = Omit<ManagerTurnOutput, 'summary'> & {
@@ -72,18 +74,24 @@ export function createConversationRuntime(configDirectory: string): Conversation
           : { patrol: activeTurn.patrol, ...(activeTurn.directorRegistration === undefined ? {} : { directorRegistration: activeTurn.directorRegistration }) },
       });
       try {
-        await plan.ctx.provider.preflight?.({
+        await withManagerGithubAccount(configDirectory, id, async () => plan.ctx.provider.preflight?.({
           cwd, abortSignal: signal, model: plan.ctx.model, providerOptions: plan.ctx.providerOptions,
           permissionMode: 'full', mcpServers: mcp.servers, outputSchema: getManagerOutputSchema(plan.ctx.providerType),
           aiReviewPermissions: plan.ctx.aiReviewPermissions,
-        });
+        }));
         const executor = createManagerTurnExecutor(cwd, { ...plan, ctx: { ...plan.ctx, mcpServers: mcp.servers } });
         const entry = { provider: plan.ctx.providerType, model: plan.ctx.model ?? null, language: plan.ctx.lang,
           contextKey, executor: { async execute(turn: Parameters<typeof executor.execute>[0]) {
             turnScope.begin(turn.abortSignal, turn.operationId);
             activeTurn = { patrol: turn.patrol === true, signal: turn.abortSignal, requestDaemon: turn.requestDaemon,
               ...(turn.directorRegistration === undefined ? {} : { directorRegistration: turn.directorRegistration }) };
-            try { return await executor.execute(turn); }
+            try {
+              turn.abortSignal.throwIfAborted();
+              return await withManagerGithubAccount(configDirectory, id, () => {
+                registerExecutionSecrets([process.env.GH_TOKEN, process.env.GITHUB_TOKEN]);
+                return executor.execute(turn);
+              });
+            }
             finally { await turnScope.end(); activeTurn = undefined; }
           } }, async dispose() {
             const results = await Promise.allSettled([

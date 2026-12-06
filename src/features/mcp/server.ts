@@ -1,3 +1,4 @@
+import { withManagerGithubAccount } from '../manager/githubAccount.js';
 import { WaitCommandInputSchema } from '../../core/daemon/waitCommand.js';
 import { DIRECTOR_REGISTRATION_TOOL, registerDirectorGoalTool } from './directorGoalRegistration.js';
 import type { DirectorRegistrationContext } from '../../core/daemon/goalRegistration.js';
@@ -227,7 +228,9 @@ export function createTaktMcpServer(
           }
         }
       };
-      return useConfigSnapshot ? withWorkflowConfig(projectCwd, execute) : execute();
+      const configured = () => useConfigSnapshot ? withWorkflowConfig(projectCwd, execute) : execute();
+      return assignment === undefined ? configured()
+        : withManagerGithubAccount(globalConfigDirectory, conversationId(assignment), configured);
     }, toolName); } catch (error) { return errorResult(errorContext, error); }
   };
   const server = new McpServer({

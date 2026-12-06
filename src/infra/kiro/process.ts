@@ -1,3 +1,4 @@
+import { executionEnvironment } from '../../shared/utils/execution-env.js';
 import { StringDecoder } from 'node:string_decoder';
 import { crossSpawn, guardChildProcessStreams } from '../../shared/utils/index.js';
 import { pickNestedObservabilityEnv } from '../../shared/telemetry/index.js';
@@ -68,7 +69,7 @@ function buildEnv(
     env.KIRO_API_KEY = resolvedKiroApiKey;
   }
 
-  return env;
+  return executionEnvironment(env);
 }
 
 function createExecError(

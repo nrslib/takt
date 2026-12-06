@@ -3,7 +3,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdirSync, rmSync, writeFileSync, existsSync, readFileSync } from 'node:fs';
+import { mkdirSync, rmSync, writeFileSync, existsSync, readFileSync, symlinkSync, lstatSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { tmpdir, homedir } from 'node:os';
 import { randomUUID } from 'node:crypto';
@@ -49,6 +49,62 @@ let isolatedGlobalConfigDir: string;
 let originalTaktConfigDirForFile: string | undefined;
 
 describe('daemon builtin worker configuration', () => {
+  it('reads a missing account configuration as unassigned and creates it on assignment', async () => {
+    const { saveManagerGithubAccount, readManagerGithubAccounts } = await import('../infra/config/global/managerGithubAccounts.js');
+    const { readManagerGithubAccountsSync } = await import('../infra/config/global/managerGithubAccountsSync.js');
+    rmSync(join(isolatedGlobalConfigDir, 'config.yaml'));
+    expect(await readManagerGithubAccounts(isolatedGlobalConfigDir)).toEqual({});
+    expect(readManagerGithubAccountsSync(isolatedGlobalConfigDir)).toEqual({});
+    const id = `manager-${'a'.repeat(64)}`;
+    await saveManagerGithubAccount(isolatedGlobalConfigDir, id, 'account-a', new AbortController().signal);
+    expect(await readManagerGithubAccounts(isolatedGlobalConfigDir)).toEqual({ [id]: 'account-a' });
+    expect(readManagerGithubAccountsSync(isolatedGlobalConfigDir)).toEqual({ [id]: 'account-a' });
+  });
+
+  it('serializes account updates and removal while preserving a symlink and unrelated configuration', async () => {
+    const { saveManagerGithubAccount, readManagerGithubAccounts } = await import('../infra/config/global/managerGithubAccounts.js');
+    const { readManagerGithubAccountsSync } = await import('../infra/config/global/managerGithubAccountsSync.js');
+    const configPath = join(isolatedGlobalConfigDir, 'config.yaml');
+    const target = join(isolatedGlobalConfigDir, 'actual.yaml');
+    writeFileSync(target, '# keep comment\nlanguage: ja\ndaemon:\n  builtin_worker:\n    concurrency: 2\n');
+    rmSync(configPath);
+    symlinkSync(target, configPath);
+    const a = `manager-${'a'.repeat(64)}`; const b = `manager-${'b'.repeat(64)}`;
+    const signal = new AbortController().signal;
+    await Promise.all([saveManagerGithubAccount(isolatedGlobalConfigDir, a, 'account-a', signal),
+      saveManagerGithubAccount(isolatedGlobalConfigDir, b, 'account-b', signal)]);
+    expect(await readManagerGithubAccounts(isolatedGlobalConfigDir)).toEqual({ [a]: 'account-a', [b]: 'account-b' });
+    expect(readManagerGithubAccountsSync(isolatedGlobalConfigDir)).toEqual({ [a]: 'account-a', [b]: 'account-b' });
+    await saveManagerGithubAccount(isolatedGlobalConfigDir, a, null, signal);
+    expect(await readManagerGithubAccounts(isolatedGlobalConfigDir)).toEqual({ [b]: 'account-b' });
+    expect(lstatSync(configPath).isSymbolicLink()).toBe(true);
+    expect(readFileSync(target, 'utf8')).toContain('# keep comment');
+    expect(readFileSync(target, 'utf8')).toContain('concurrency: 2');
+    const previous = readFileSync(target, 'utf8');
+    await expect(saveManagerGithubAccount(isolatedGlobalConfigDir, a, 'account-a', AbortSignal.abort())).rejects.toThrow();
+    expect(readFileSync(target, 'utf8')).toBe(previous);
+    writeFileSync(target, 'daemon: [invalid]\n');
+    await expect(readManagerGithubAccounts(isolatedGlobalConfigDir)).rejects.toThrow();
+    expect(() => readManagerGithubAccountsSync(isolatedGlobalConfigDir)).toThrow();
+  });
+
+  it('round-trips manager GitHub usernames while preserving unrelated daemon settings', async () => {
+    const { loadGlobalConfig, saveGlobalConfig } = await import('../infra/config/global/globalConfig.js');
+    const { readDaemonConfiguration } = await import('../features/daemon/configuration.js');
+    const accounts = { [`manager-${'a'.repeat(64)}`]: 'masanobu-naruse', [`manager-${'b'.repeat(64)}`]: 'nrslib' };
+    const configPath = join(isolatedGlobalConfigDir, 'config.yaml');
+    writeFileSync(configPath, `language: ja\ndaemon:\n  builtin_worker:\n    concurrency: 2\n  manager_github_accounts:\n${Object.entries(accounts).map(([id, account]) => `    ${id}: ${account}\n`).join('')}`);
+    invalidateGlobalConfigCache();
+    const loaded = loadGlobalConfig();
+    expect(loaded).toMatchObject({ daemon: { managerGithubAccounts: accounts, builtinWorker: { concurrency: 2 } } });
+
+    saveGlobalConfig(loaded);
+    expect(await readDaemonConfiguration(configPath)).toMatchObject({ language: 'ja',
+      daemon: { manager_github_accounts: accounts, builtin_worker: { concurrency: 2 } } });
+    invalidateGlobalConfigCache();
+    expect(loadGlobalConfig()).toMatchObject({ daemon: { managerGithubAccounts: accounts } });
+  });
+
   it.each([0, 3])('loads, saves and reloads builtin concurrency %s through both configuration readers', async (concurrency) => {
     const { loadGlobalConfig, saveGlobalConfig } = await import('../infra/config/global/globalConfig.js');
     const { readDaemonConfiguration } = await import('../features/daemon/configuration.js');

@@ -19,6 +19,7 @@ import { expandImageAttachmentPlaceholders } from '../../infra/providers/imageAt
 import { withProgressNotesGuidance } from '../../shared/prompts/progress-notes.js';
 import { getLabel } from '../../shared/i18n/index.js';
 import type { DirectorRegistrationContext } from '../../core/daemon/goalRegistration.js';
+import { redactExecutionValue } from '../../shared/utils/execution-secrets.js';
 
 const managerToolNames = [
   ...TAKT_MCP_MANAGER_TOOL_NAMES, 'takt_pause_goal', 'takt_resume_goal', 'takt_abort_goal',
@@ -120,7 +121,7 @@ export function createManagerTurnExecutor(cwd: string, plan: ManagerConversation
             },
           }, input.patrol ? undefined : input.recovery?.invalidateSession, reporter.discard, input.directorRegistration === undefined);
           signal.throwIfAborted();
-          return { ...parseManagerResponse(response, plan.ctx.providerType),
+          return { ...parseManagerResponse(redactExecutionValue(response), plan.ctx.providerType),
             sessionId: response.sessionId, assignment };
         } finally {
           reporter.discard();

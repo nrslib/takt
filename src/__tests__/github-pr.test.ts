@@ -1102,7 +1102,7 @@ describe('GitHub PR command boundary', () => {
     });
     expect(execFile).toHaveBeenLastCalledWith(
       'gh', ['api', 'repos/org/repo/commits/head-7/status?per_page=100&page=1'],
-      { cwd: '/project', encoding: 'utf-8' }, expect.any(Function),
+      expect.objectContaining({ cwd: '/project', encoding: 'utf-8', env: expect.any(Object) }), expect.any(Function),
     );
   });
 

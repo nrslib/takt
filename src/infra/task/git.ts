@@ -1,3 +1,4 @@
+import { buildChildProcessEnv } from '../../shared/utils/child-process-env.js';
 /**
  * Shared git operations for task execution
  */
@@ -84,9 +85,10 @@ export function checkoutBranch(cwd: string, branch: string): void {
     '--force',
     'origin',
     `${toLocalBranchRef(branch)}:${toRemoteTrackingBranchRef(branch)}`,
-  ], { cwd, stdio: 'pipe' });
+  ], { cwd, env: buildChildProcessEnv(), stdio: 'pipe' });
   execFileSync('git', ['checkout', '-B', branch, toRemoteTrackingBranchRef(branch)], {
     cwd,
+    env: buildChildProcessEnv(),
     stdio: 'pipe',
   });
 }
@@ -103,7 +105,7 @@ export function materializePullRequestBase(
     '--force',
     'origin',
     `${toLocalBranchRef(baseBranch)}:${remoteTrackingRef}`,
-  ], { cwd: projectCwd, stdio: 'pipe' });
+  ], { cwd: projectCwd, env: buildChildProcessEnv(), stdio: 'pipe' });
 
   if (projectCwd === targetCwd) {
     execFileSync('git', ['update-ref', baseRef, remoteTrackingRef], {
@@ -148,7 +150,7 @@ function pushBranchToRemote(cwd: string, remote: string, branch: string): void {
       cwd,
       stdio: 'pipe',
       env: {
-        ...process.env,
+        ...buildChildProcessEnv(),
         GIT_TERMINAL_PROMPT: '0',
         // An empty value also prevents fallback to core.askPass or SSH_ASKPASS.
         GIT_ASKPASS: '',

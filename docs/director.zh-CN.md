@@ -44,6 +44,8 @@ takt director
 
 `takt_add_manager` 等名称是 director 使用的工具。用户通过对话提出请求即可。
 
+需要指定 GitHub 账号时，可告诉 Director“这个 manager 使用 gh 用户 nrslib”。Director 可在 `takt_add_manager` 中传入 `githubAccount`。已有 manager 使用 `takt_set_manager_github_account` 的 `managerId` 和 `githubAccount` 修改，传入 `null` 解除。编辑配置文件也使用同一存储：`TAKT_CONFIG_DIR`（默认 `~/.takt`）下 `config.yaml` 的 `daemon.manager_github_accounts`。workspace 共用一个账号。修改从后续操作开始生效；未指定时保持 daemon 原有认证。获取令牌失败会停止操作，并返回用户名及 gh 登录步骤。详见[配置指南](./configuration.zh-CN.md#manager-的-github-账号)。
+
 ## 确认方案并交给 manager
 
 确定负责人和工作内容后，director 会提示如何创建注册方案。在 TUI 对话中单独输入 `/make-goal`，或在 Slack 对话线程中将 `make-goal` 作为一条独立消息发送。注册方案包含 manager、仓库、目的、范围外事项、验收条件、Gherkin 和约束。如需更改，请先在对话中讨论，确定修改内容后重复上述操作并检查修改后的方案。
