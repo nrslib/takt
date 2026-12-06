@@ -217,6 +217,7 @@ function validateFileCondition(
   const record = value as Record<string, unknown>;
   const filename = record.filename;
   const state = record.state;
+  const parentDirectory = record.parent_directory;
   if (
     typeof filename !== 'string'
     || filename.length === 0
@@ -226,20 +227,30 @@ function validateFileCondition(
   ) {
     throw new Error(`Scenario entry [${entryIndex}] "file_condition" is invalid`);
   }
+  if (parentDirectory !== undefined && (
+    typeof parentDirectory !== 'string'
+    || parentDirectory.length === 0
+    || /[\\/]/.test(parentDirectory)
+    || parentDirectory === '.'
+    || parentDirectory === '..'
+  )) {
+    throw new Error(`Scenario entry [${entryIndex}] "file_condition.parent_directory" must be a directory name`);
+  }
+  const location = { filename, ...(parentDirectory === undefined ? {} : { parentDirectory }) };
   if (state === 'readable') {
     if (typeof record.includes !== 'string' || record.includes.length === 0) {
       throw new Error(
         `Scenario entry [${entryIndex}] readable "file_condition" requires a non-empty "includes" string`,
       );
     }
-    return { filename, state, includes: record.includes };
+    return { ...location, state, includes: record.includes };
   }
   if (record.includes !== undefined) {
     throw new Error(
       `Scenario entry [${entryIndex}] ${state} "file_condition" must not define "includes"`,
     );
   }
-  return { filename, state };
+  return { ...location, state };
 }
 
 function validateStreamEvents(

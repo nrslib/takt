@@ -65,8 +65,9 @@ export interface ScenarioEntry {
    */
   textChunks?: Array<{ text: string; delayMs?: number }>;
   fileWrites?: Array<{ path: string; content: string }>;
-  fileCondition?:
+  fileCondition?: { parentDirectory?: string } & (
     | { filename: string; state: 'missing' }
     | { filename: string; state: 'unreadable' }
-    | { filename: string; state: 'readable'; includes: string };
+    | { filename: string; state: 'readable'; includes: string }
+  );
 }

@@ -34,6 +34,9 @@ import {
 } from './resource-resolver.js';
 import { buildResolvedFacetPoolDependencies, compileFacetPool, type FacetPoolCompilationInput } from './facetPoolCompiler.js';
 import type { WorkflowConfig } from '../../../core/models/types.js';
+import { loadGlobalConfig } from '../global/globalConfig.js';
+import { loadProjectConfig } from '../project/projectConfig.js';
+import { createWorkflowMachineCheckResolver } from './workflowMachineCheckResolver.js';
 
 export type { WorkflowDiagnostic, WorkflowDoctorReport } from './workflowDoctorTypes.js';
 
@@ -174,11 +177,17 @@ export function resolveWorkflowDoctorTargets(targets: string[], projectDir: stri
 }
 
 function buildContext(projectDir: string, filePath: string): FacetResolutionContext {
+  const { machineCheckRegistry } = createWorkflowMachineCheckResolver({
+    projectDir,
+    globalConfig: loadGlobalConfig(),
+    projectConfig: loadProjectConfig(projectDir),
+  });
   return {
     lang: resolveWorkflowConfigValue(projectDir, 'language'),
     workflowDir: dirname(filePath),
     projectDir,
     repertoireDir: getRepertoireDir(),
+    assertMachineCheckExists: (uses) => machineCheckRegistry.assertDirectiveAllowed(uses),
   };
 }
 

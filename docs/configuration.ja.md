@@ -163,8 +163,10 @@ dynamic parallel と `dynamic_facets` の selector は読み取り専用で、`R
 #   custom_merge_files: false            # 外部マージファイルを許可（デフォルト: false）
 # workflow_runtime_prepare:              # ランタイム prepare ポリシー
 #   custom_scripts: false                # カスタムスクリプトを許可（デフォルト: false、ビルトインプリセットは常に許可）
-# workflow_command_gates:                # workflow YAML command quality gate ポリシー
+# workflow_command_gates:                # legacy command quality gate ポリシー
 #   custom_scripts: false                # workflow YAML の command gate を許可（デフォルト: false）
+# workflow_machine_checks:               # custom command 機械検査ポリシー
+#   custom_scripts: false                # global/project の command executor を許可（デフォルト: false）
 # workflow_system_commands:             # workflow の system command input を許可するポリシー
 #   custom_scripts: false
 # sync_conflict_resolver:                # sync conflict resolver ポリシー
@@ -259,9 +261,10 @@ dynamic parallel と `dynamic_facets` の selector は読み取り専用で、`R
 | `workflow_mcp_servers` | object | すべて `false` | MCP サーバートランスポートポリシー（`stdio`, `sse`, `http` トグル） |
 | `workflow_arpeggio` | object | すべて `false` | Arpeggio カスタムコードポリシー（`custom_data_source_modules`, `custom_merge_inline_js`, `custom_merge_files`） |
 | `workflow_runtime_prepare` | object | `{ custom_scripts: false }` | ランタイム prepare ポリシー（ビルトインプリセットは常に許可） |
-| `workflow_command_gates` | object | `{ custom_scripts: false }` | workflow YAML command quality gate ポリシー |
+| `workflow_command_gates` | object | `{ custom_scripts: false }` | legacy workflow YAML command quality gate ポリシー |
+| `workflow_machine_checks` | object | `{ custom_scripts: false }` | global/project custom command 機械検査のポリシー。legacy command gate とは独立 |
 | `workflow_system_commands` | object | `{ custom_scripts: false }` | workflow の system command input を許可するポリシー |
-| `workflow_overrides` | object | - | workflow レベルの上書き。トップレベル / step 単位 / persona 単位の `quality_gates`（AI ディレクティブまたは `type: command` ゲート）と `quality_gates_edit_only` |
+| `workflow_overrides` | object | - | トップレベル / step / persona 単位の legacy `quality_gates`、トップレベル / step 単位の `machine_checks`、`quality_gates_edit_only`、`machine_checks_edit_only` |
 | `sync_conflict_resolver` | object | `{ auto_approve_tools: false }` | sync conflict resolver ポリシー |
 | `observability` | object | 無効 | OpenTelemetry foundation の opt-in 設定。`enabled` で SDK を初期化し、`monitor` は workflow metric を `.takt/runs/<run>/monitor.json` に出力し、`session_log_exporter` は span 由来の shadow session log を出力します。`usage_events_phase` は phase 粒度の usage events を `.takt/runs/<run>/logs/<session>-usage-events.phase.jsonl` に出力します。`enabled: true` と `OTEL_EXPORTER_OTLP_ENDPOINT` が揃うと、TAKT は標準の `OTEL_EXPORTER_OTLP_*` 環境変数で span と metric も OTLP 送信します。TAKT 独自の OTLP config キーはありません。 |
 
@@ -479,7 +482,8 @@ OpenCode の `event_limit` は既定で 500,000、`text_byte_limit` は 1 MiB、
 | `workflow_mcp_servers` | object | - | MCP サーバートランスポートポリシー（グローバルを上書き） |
 | `workflow_arpeggio` | object | - | Arpeggio カスタムコードポリシー（グローバルを上書き） |
 | `workflow_runtime_prepare` | object | - | ランタイム prepare ポリシー（グローバルを上書き） |
-| `workflow_command_gates` | object | - | workflow YAML command quality gate ポリシー（グローバルを上書き） |
+| `workflow_command_gates` | object | - | legacy workflow YAML command quality gate ポリシー（グローバルを上書き） |
+| `workflow_machine_checks` | object | - | global/project custom command 機械検査ポリシー（project の明示値が global を上書き） |
 | `workflow_system_commands` | object | - | workflow の system command input を許可するポリシー |
 | `sync_conflict_resolver` | object | - | sync conflict resolver ポリシー（グローバルを上書き） |
 | `observability` | object | - | プロジェクトレベルの OpenTelemetry opt-in 上書き。`enabled` で SDK を初期化し、`monitor` は workflow metric を `.takt/runs/<run>/monitor.json` に出力し、`session_log_exporter` は span 由来の shadow session log を出力します。`usage_events_phase` は phase 粒度の usage events を `.takt/runs/<run>/logs/<session>-usage-events.phase.jsonl` に出力します。`enabled: true` と `OTEL_EXPORTER_OTLP_ENDPOINT` が揃うと、TAKT は標準の `OTEL_EXPORTER_OTLP_*` 環境変数で span と metric も OTLP 送信します。TAKT 独自の OTLP config キーはありません。 |
@@ -525,6 +529,38 @@ TAKT_ALLOY_CONCURRENCY=1 TAKT_ALLOY_HEAP=2g TAKT_ALLOY_STACK=128m takt
 検証の失敗・エラー・時間切れでは`.takt/runs/verify-*/`の仕様とログを保持し、保存先を結果メッセージに表示します。保持したディレクトリは自動掃除の対象外です。不要になったら手動で削除してください。成功時は結果の解釈が終わってから削除します。
 
 保持マーカーの書き込みに失敗した場合は所有権マーカーを保持マーカーへ移動し、保存先と書き込みエラーを通知します。移動にも失敗した場合は所有権マーカーを残し、保持を確定できない旨と保存先、両方のエラーを通知します。残った所有権マーカーは所有するNodeプロセスの終了後もディレクトリを自動掃除から保護します。必要な成果物を手動で退避してください。
+
+## 機械検査のポリシーと override
+
+global `~/.takt/checks/` または project `.takt/checks/` で定義した custom command executor は既定で無効です。legacy command gate とは独立に、global または project config で許可します。
+
+```yaml
+workflow_machine_checks:
+  custom_scripts: true
+```
+
+project の明示値（`false` を含む）は global より優先されます。`TAKT_WORKFLOW_MACHINE_CHECKS_CUSTOM_SCRIPTS=true|false` はファイル値より優先され、root object は `TAKT_WORKFLOW_MACHINE_CHECKS={"custom_scripts":true}` でも指定できます。許可なしの global / project custom command 参照は、step fragment や config override 由来でも workflow 読み込み時に失敗します。builtin check にはこの許可は不要です。相対指定の実行ファイルパスと `cwd` は実行時の ProjectRoot を基準に解決するため、global 定義でも各 project の `./scripts/...` を利用できます。実行ファイルと `cwd` は ProjectRoot 外も指定できます。
+
+`~/.takt/config.yaml` と project `.takt/config.yaml` の両方で、共通および step 固有の検査を指定できます。この例では `.takt/checks/project/` に `project/lint` と `project/existing-script` を定義し、カスタムスクリプトを有効にしておきます。
+
+```yaml
+workflow_overrides:
+  machine_checks:
+    - uses: project/lint
+      enforcement: required
+      max_attempts: 3
+      on_exhausted: abort
+  machine_checks_edit_only: true
+  steps:
+    implement:
+      machine_checks:
+        - uses: project/existing-script
+          enforcement: advisory
+```
+
+merge は additive で、global 共通 → global step → project 共通 → project step → step fragment → workflow step の順です。同じ `uses` ID を複数層で使うと、黙った重複排除ではなく読み込み時の重複エラーになります。共通一覧は parallel の子を含む対応する agent step だけが継承し、parallel 親と arpeggio 親は継承しません。これらの非対応の親に workflow で直接宣言する場合と step 固有で明示する場合は、従来どおりエラーです。system と workflow_call step でも global / project の step 固有指定を拒否し、共通一覧は継承しません。`machine_checks_edit_only` は、その層の共通一覧だけを `edit: true` step に限定し、step 固有の指定は除外しません。legacy の `quality_gates_edit_only` とは独立です。binding の `enforcement`、`max_attempts`、`on_exhausted` は外部定義の default を上書きします。`on_exhausted` の既定は `abort` で、`continue` は未解消の FAIL 証跡を保持したまま上限到達後に継続します。advisory binding に `max_attempts` と `on_exhausted` は指定できません。persona 単位の `machine_checks` はありません。実行・証跡・外部定義 schema は[ワークフロー](workflows.ja.md#外部定義の機械検査machine_checks)を参照してください。
+
+legacy `quality_gates` の文字列は AI への完了指示のままです。`type: command` と `workflow_command_gates.custom_scripts` は後方互換のために維持しますが、新しい機械検査には `machine_checks` を使ってください。
 
 ## workflow の system command input を許可するポリシー
 

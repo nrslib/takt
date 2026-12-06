@@ -74,6 +74,9 @@ export interface InstructionContext {
    * boundary and rendered by the `{review_scope}` placeholder.
    */
   reviewScope?: TaskReviewScope;
+  machineCheckEvidence?: readonly import('../../models/machine-check-types.js').MachineCheckEvidence[];
+  machineCheckEntrySequence?: number;
+  machineCheckDisplayId?: (uses: string) => string;
   /** Resolved policy content strings for injection into instruction */
   policyContents?: readonly ResolvedFacetContent[];
   /** Source path for policy snapshot */

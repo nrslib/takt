@@ -8,7 +8,7 @@ TAKT は、PR やリポジトリなどの内容を作成した人が埋め込ん
 
 ## 作業ツリーへのプロジェクト設定の同期
 
-TAKT は一部の作業ツリー作成経路と、条件を満たす既存作業ツリーの再利用時に、プロジェクトローカルの `.takt/` から設定と実行資産を同期する。同期対象は `config.yaml`、`workflows`、`facets`、`steps`、`quality-gates` で、生成された `quality-gates/logs` は除く。同期内容がチェックアウトしたブランチの内容と異なる場合、タスク内の編集前から作業ツリーの差分として現れる。
+TAKT は一部の作業ツリー作成経路と、条件を満たす既存作業ツリーの再利用時に、プロジェクトローカルの `.takt/` から設定と実行資産を同期する。同期対象は `config.yaml`、`workflows`、`facets`、`steps`、`quality-gates`、`checks` で、生成された `quality-gates/logs` は除く。同期内容がチェックアウトしたブランチの内容と異なる場合、タスク内の編集前から作業ツリーの差分として現れる。
 
 ## コア構造
 
@@ -36,6 +36,10 @@ CLI → WorkflowEngine → Runner（4種） → RuleEvaluator → 次の step
 | Phase 1 | メイン作業 | step の allowed_tools | 常に |
 | Phase 2 | レポート出力 | 読み取り専用のツール | output_contracts 定義時 |
 | Phase 3 | ステータス判定 | なし（判定のみ） | タグベースルール時 |
+
+`run_at: before_report` の legacy command gate と外部定義 `machine_checks` は Phase 1 完了後、Phase 2/3 の前に実行される。required machine check の FAIL は binding ごとの `max_attempts` まで同じ step を再実行する。既定の `on_exhausted: abort` は試行上限に達した時点で、required の ERROR はその時点で、AI 判定を挟まず ABORT する。`on_exhausted: continue` では試行上限に達した後も未解消の FAIL が証跡に残る。advisory は再試行せず、全 status を区別した証跡を渡して継続する。
+
+Phase 2 と reviewer のプロンプトでは、`current_results` が現在の step 入場の全試行を保持する。directive が参照する check ごとに、`upstream_results` は同じ run 内で参照できる最新の先行入場の全試行を保持する。`previous_results` には、対象 check の残りの先行試行が直近20件まで入る。試行成果物と全試行の summary は `.takt/runs/<run>/machine-checks/` に保存する。reviewer に結果がない場合は `NOT_RUN` とする。
 
 ## ルール評価
 

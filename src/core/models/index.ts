@@ -106,6 +106,16 @@ export type {
   DynamicFacetsConfig,
   SelectorGuidance,
   DynamicFacetSelectionSnapshot,
+  MachineCheckStatus,
+  MachineCheckEnforcement,
+  MachineCheckOnExhausted,
+  MachineCheckReference,
+  MachineCheckExecutor,
+  MachineCheckApplicability,
+  MachineCheckDefinition,
+  ResolvedMachineCheck,
+  MachineCheckFinding,
+  MachineCheckEvidence,
 } from './types.js';
 
 export {
@@ -115,6 +125,9 @@ export {
   isDynamicParallelSubSteps,
   isNormalAgentWorkflowStep,
   isNormalOrTeamLeaderWorkflowStep,
+  MACHINE_CHECK_STATUSES,
+  DEFAULT_MACHINE_CHECK_MAX_ATTEMPTS,
+  DEFAULT_MACHINE_CHECK_ON_EXHAUSTED,
 } from './types.js';
 
 // Re-export from agent.ts

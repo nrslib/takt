@@ -18,6 +18,8 @@ import {
   ObservabilityConfigSchema,
   StepProviderOptionsSchema,
   StepQualityGatesOverrideSchema,
+  StepWorkflowOverrideSchema,
+  MachineChecksSchema,
   PersonaProviderReferenceSchema,
   PipelineConfigSchema,
   ProviderPermissionProfilesSchema,
@@ -33,7 +35,9 @@ import {
 export const WorkflowOverridesSchema = z.object({
   quality_gates: QualityGatesSchema,
   quality_gates_edit_only: z.boolean().optional(),
-  steps: z.record(z.string(), StepQualityGatesOverrideSchema).optional(),
+  machine_checks: MachineChecksSchema,
+  machine_checks_edit_only: z.boolean().optional(),
+  steps: z.record(z.string(), StepWorkflowOverrideSchema).optional(),
   personas: z.record(z.string(), StepQualityGatesOverrideSchema).optional(),
 }).optional();
 
@@ -42,6 +46,10 @@ export const WorkflowRuntimePrepareConfigSchema = z.object({
 }).strict();
 
 export const WorkflowCommandGatesConfigSchema = z.object({
+  custom_scripts: z.boolean().optional(),
+}).strict();
+
+export const WorkflowMachineChecksConfigSchema = z.object({
   custom_scripts: z.boolean().optional(),
 }).strict();
 
@@ -219,6 +227,7 @@ const ProjectConfigObjectBaseSchema = z.object({
   runtime: RuntimeConfigSchema,
   workflow_runtime_prepare: WorkflowRuntimePrepareConfigSchema.optional(),
   workflow_command_gates: WorkflowCommandGatesConfigSchema.optional(),
+  workflow_machine_checks: WorkflowMachineChecksConfigSchema.optional(),
   workflow_system_commands: WorkflowSystemCommandsConfigSchema.optional(),
   workflow_arpeggio: WorkflowArpeggioConfigSchema.optional(),
   sync_conflict_resolver: SyncConflictResolverConfigSchema.optional(),

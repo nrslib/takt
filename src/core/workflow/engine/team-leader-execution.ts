@@ -543,7 +543,10 @@ export async function runTeamLeaderExecution(
           beforeReportGateResult = await options.runBeforeReportGates(structuredClone(partResults));
           options.abortSignal?.throwIfAborted();
           terminalGate.assertRunning('before_report');
-          if (beforeReportGateResult?.ok !== false && resumeForLiveIntervention()) continue;
+          if (beforeReportGateResult?.ok === false) {
+            return { plannedParts, partResults, beforeReportGateResult };
+          }
+          if (resumeForLiveIntervention()) continue;
         }
         break;
       }

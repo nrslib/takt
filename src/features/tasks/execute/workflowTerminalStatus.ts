@@ -23,6 +23,7 @@ export function resolveWorkflowRunTerminalStatus(input: {
     case 'loop_detected':
     case 'blocked':
     case 'step_error':
+    case 'machine_check':
     case 'rate_limited':
     case 'user_input_required':
     case 'step_transition':

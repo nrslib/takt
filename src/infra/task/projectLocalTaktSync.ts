@@ -9,7 +9,7 @@ import { QUALITY_GATE_LOGS_TAKT_PATH } from './runtime-paths.js';
 
 const log = createLogger('project-local-takt-sync');
 
-const SYNCED_TAKT_RESOURCES = ['config.yaml', 'workflows', 'facets', 'steps', 'quality-gates'] as const;
+const SYNCED_TAKT_RESOURCES = ['config.yaml', 'workflows', 'facets', 'steps', 'quality-gates', 'checks'] as const;
 const PRESERVED_WORKTREE_TAKT_PATHS: readonly string[] = [QUALITY_GATE_LOGS_TAKT_PATH];
 const TAKT_RUNS_GIT_EXCLUDE_PATTERN = '/.takt/runs/';
 const QUALITY_GATE_LOGS_GIT_EXCLUDE_PATTERN = `/.takt/${QUALITY_GATE_LOGS_TAKT_PATH}/`;
@@ -273,8 +273,25 @@ function protectSyncedTaktResources(worktreePath: string): void {
   if (getPathKind(path.join(worktreePath, '.git')) === 'missing') {
     return;
   }
-  const resourcePaths: string[] = SYNCED_TAKT_RESOURCES.map((resource) => `.takt/${resource}`);
   const gitOptions = { cwd: worktreePath, encoding: 'utf-8' as const, stdio: 'pipe' as const };
+  const indexedTakt = execFileSync('git', ['ls-files', '--stage', '-z', '--', '.takt'], gitOptions);
+  if (/(?:^|\0)120000 [0-9a-f]+ 0\t\.takt\0/.test(indexedTakt)) {
+    const replacedPaths = execFileSync('git', [
+      'diff', '--cached', '--diff-filter=DM', '--name-only', '--no-renames', '-z', '--', '.takt',
+    ], gitOptions).split('\0').filter(Boolean);
+    if (replacedPaths.length > 0) {
+      execFileSync('git', ['reset', '--quiet', 'HEAD', '--', '.takt'], gitOptions);
+    }
+    // Deleted descendants mean the index just replaced a tracked directory with the link.
+    if (!replacedPaths.some((filePath) => filePath.startsWith('.takt/'))) {
+      // Adding any file under the overlay would replace the indexed .takt link.
+      replaceSyncedResourceIgnorePatterns(path.join(worktreePath, '.takt', '.gitignore'), ['/*']);
+      execFileSync('git', ['update-index', '--skip-worktree', '--', '.takt'], gitOptions);
+      return;
+    }
+  }
+
+  const resourcePaths: string[] = SYNCED_TAKT_RESOURCES.map((resource) => `.takt/${resource}`);
   const trackedPaths = execFileSync('git', ['ls-files', '-z', '--', ...resourcePaths], gitOptions);
   if (trackedPaths.length > 0) {
     execFileSync('git', ['update-index', '--no-skip-worktree', '-z', '--stdin'], {
@@ -396,8 +413,11 @@ export function syncProjectLocalTaktForRetry(projectDir: string, worktreePath: s
   }
 
   const sourceTaktDir = path.join(projectDir, '.takt');
-  const sourceTaktKind = ensureSourcePathKind(sourceTaktDir);
-  if (sourceTaktKind !== 'missing' && sourceTaktKind !== 'directory') {
+  const sourceTaktKind = getPathKind(sourceTaktDir);
+  const sourceTaktIsDirectory = sourceTaktKind === 'symlink'
+    ? fs.statSync(sourceTaktDir).isDirectory()
+    : sourceTaktKind === 'directory';
+  if (sourceTaktKind !== 'missing' && !sourceTaktIsDirectory) {
     throw new Error(`Project-local .takt must be a directory: ${sourceTaktDir}`);
   }
 
@@ -417,6 +437,9 @@ export function syncProjectLocalTaktForRetry(projectDir: string, worktreePath: s
     if (sourceKind === 'directory') {
       syncDirectory(sourcePath, targetPath, targetTaktDir, resource);
       continue;
+    }
+    if (resource === 'checks') {
+      throw new Error(`Machine check directory must be a real directory: ${sourcePath}`);
     }
     if (sourceKind !== 'file') {
       throw new Error(`Expected file while syncing project-local .takt: ${sourcePath}`);

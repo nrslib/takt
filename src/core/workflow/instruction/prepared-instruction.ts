@@ -76,4 +76,5 @@ export interface PreparedStepInstruction extends PreparedInstruction {
 export interface Phase1ReportInputs {
   readonly userInputs: readonly string[];
   readonly previousResponse?: string;
+  readonly directiveCheckIds?: readonly string[];
 }

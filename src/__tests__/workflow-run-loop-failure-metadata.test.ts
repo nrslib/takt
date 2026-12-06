@@ -1,4 +1,4 @@
-import type { PreparedInstruction } from '../core/workflow/instruction/prepared-instruction.js';
+import type { PreparedStepInstruction } from '../core/workflow/instruction/prepared-instruction.js';
 import { describe, expect, it, vi } from 'vitest';
 import type { AgentResponse, WorkflowConfig, WorkflowState, WorkflowStep } from '../core/models/index.js';
 import { createInitialState } from '../core/workflow/engine/state-manager.js';
@@ -11,6 +11,8 @@ import {
   createProviderStreamParseError,
   MAX_AGENT_FAILURE_MESSAGE_BYTES,
 } from '../shared/types/agent-failure.js';
+
+type LoopDeps = Parameters<typeof runWorkflowToCompletion>[0];
 
 function makeConfig(step: WorkflowStep): WorkflowConfig {
   return {
@@ -39,9 +41,11 @@ function makeDeps(
   const config = makeConfig(step);
   return {
     state,
-    options: {},
+    options: { projectCwd: '/worktree' },
     getWorkflowName: () => 'failure-metadata-workflow',
     getCwd: () => '/worktree',
+    getMachineCheckRetryEntry: () => undefined,
+    setMachineCheckRetryEntry: vi.fn(),
     getMaxSteps: () => 5,
     getReportDir: () => '/worktree/.takt/runs/test/reports',
     abortRequested: () => false,
@@ -51,15 +55,16 @@ function makeDeps(
     cycleDetectorRecordAndCheck: () => ({ triggered: false, cycleCount: 0 }),
     resolveDoneTransition: vi.fn(() => ({ nextStep: 'COMPLETE', commandGates: 'required' as const })),
     runLoopMonitorJudge: vi.fn(),
-    runStep: vi.fn(async (_step: WorkflowStep, { text: instruction }: PreparedInstruction = { text: '', injectedReports: [] }) => ({ response, instruction })),
+    runStep: vi.fn<LoopDeps['runStep']>(async (_step: WorkflowStep, { text: instruction }: PreparedStepInstruction = { text: '', injectedReports: [], reviewScope: { kind: 'not_a_git_repository' } }) => ({ response, instruction })),
     runQualityGates: vi.fn(async () => ({ ok: true as const })),
-    prepareInstruction: vi.fn((_step: WorkflowStep, stepIteration: number) => ({ text: `instruction ${stepIteration}`, injectedReports: [] })),
+    prepareInstruction: vi.fn<LoopDeps['prepareInstruction']>((_step: WorkflowStep, stepIteration: number) => ({ text: `instruction ${stepIteration}`, injectedReports: [], reviewScope: { kind: 'not_a_git_repository' } })),
     buildPhase1Instruction: vi.fn((_step: WorkflowStep, instruction: string) => instruction),
     prepareNormalStepExecution: vi.fn(async () => undefined),
     resolveStepProviderModel: vi.fn(() => ({
       provider: undefined,
       model: undefined,
     })),
+    resolveStepProviderModelBeforeAutoRouting: vi.fn<LoopDeps['resolveStepProviderModelBeforeAutoRouting']>(() => ({ provider: undefined, model: undefined })),
     resolveRuntimeForStep: vi.fn(),
     addUserInput: vi.fn(),
     emit: vi.fn(),
@@ -76,12 +81,13 @@ describe('WorkflowRunLoop failure metadata', () => {
     const step = makeStep('implement', { rules: [makeRule('done', 'COMPLETE')] });
     const state = createInitialState(makeConfig(step), { projectCwd: '/worktree' });
     const deps = makeDeps(state, step, makeResponse({ content: 'done' }));
-    const prepared: PreparedInstruction = {
+    const prepared: PreparedStepInstruction = {
       text: 'instruction with REQ-A',
       injectedReports: [{ reference: 'requirements.md', scope: 'parent-run-readonly', content: 'REQ-A' }],
+      reviewScope: { kind: 'not_a_git_repository' },
     };
     const prepareInstruction = vi.fn(() => prepared);
-    const runStep = vi.fn(async (_step: WorkflowStep, input?: PreparedInstruction) => {
+    const runStep = vi.fn(async (_step: WorkflowStep, input?: PreparedStepInstruction) => {
       expect(input).toEqual(prepared);
       return { response: makeResponse({ content: 'done' }), instruction: input!.text };
     });
