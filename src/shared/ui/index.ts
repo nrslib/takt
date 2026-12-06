@@ -7,6 +7,9 @@
  * - StreamDisplay.ts: Real-time stream display for Claude/Codex output
  */
 
+import { error as logError } from './LogManager.js';
+import { withTaktVersion } from '../utils/taktVersionNote.js';
+
 export {
   LogManager,
   type LogLevel,
@@ -15,7 +18,6 @@ export {
   debug,
   info,
   warn,
-  error,
   success,
   header,
   section,
@@ -25,6 +27,15 @@ export {
   divider,
   truncate,
 } from './LogManager.js';
+
+/**
+ * Prints a user-facing error that names the running takt. It lives here, not in
+ * LogManager, because daemon code imports LogManager and may not load the
+ * package metadata synchronously.
+ */
+export function error(message: string): void {
+  logError(withTaktVersion(message));
+}
 
 export { Spinner } from './Spinner.js';
 

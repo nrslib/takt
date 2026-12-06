@@ -9,6 +9,7 @@
  * - npm exec takt
  */
 
+import { readFileSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { dirname, join } from 'node:path';
 
@@ -24,5 +25,6 @@ try {
 } catch (err) {
   console.error('Failed to load TAKT CLI. Have you run "npm run build"?');
   console.error(err.message);
+  console.error(`[takt ${JSON.parse(readFileSync(join(__dirname, '..', 'package.json'), 'utf8')).version}]`);
   process.exit(1);
 }
