@@ -979,12 +979,21 @@ export function bindWorkflowExecutionEvents(
     if (terminalIntent === undefined) {
       const cacciaReason = kind === 'step_transition' ? deps.getCacciaFailureReason?.() : undefined;
       const abortReason = cacciaReason ?? reason;
+      const machineCheckEvidence = failure.kind === 'machine_check'
+        ? failure.machineCheckEvidence
+        : undefined;
+      if (failure.kind === 'machine_check' && machineCheckEvidence === undefined) {
+        throw new Error('Machine check abort is missing final evidence');
+      }
       const runFailure: RunFailure = {
         step: failure.step,
         error: cacciaReason ?? failure.error,
         ...(failure.failureCategory === undefined
           ? {}
           : { failureCategory: failure.failureCategory }),
+        ...(machineCheckEvidence === undefined
+          ? {}
+          : { kind: 'machine_check', machineCheckEvidence }),
       };
       state.abortReason = abortReason;
       state.abortKind = kind;

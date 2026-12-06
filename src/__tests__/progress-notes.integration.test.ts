@@ -83,7 +83,7 @@ describe('progress notes across provider attempts', () => {
     writeFileSync(join(cwd, 'input.ts'), 'export const valid = (n: number) => n > 0;\n');
     execFileSync('git', ['add', '.'], { cwd });
     execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'core.hooksPath=/dev/null', 'commit', '-qm', 'fixture'], { cwd });
-    context = { reportDir: join(root, 'run', 'reports'), task: 'validate and retry', stepName: 'coding-review', definition: 'readonly reviewer', scope: { kind: 'collected', paths: ['input.ts'], source: { kind: 'working_tree', baseRange: { kind: 'base_branch_head' } } }, bindsSourceRevision: true };
+    context = { reportDir: join(root, 'run', 'reports'), task: 'validate and retry', stepName: 'coding-review', definition: 'readonly reviewer', scope: { kind: 'collected', repositoryRoot: cwd, paths: ['input.ts'], source: { kind: 'working_tree', baseRange: { kind: 'base_branch_head' } } }, bindsSourceRevision: true };
     options = { cwd, executionPhase: 1, edit: false, permissionMode: 'readonly', resolvedProvider: 'codex', resolvedModel: 'test', progressNotes: context };
     providerMock.mockReset();
     clientMock.mockReset();

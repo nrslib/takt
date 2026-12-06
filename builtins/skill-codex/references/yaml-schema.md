@@ -52,7 +52,7 @@ step 定義内では**キー名**で参照する（パスを直接書かない�
 
 ## Step 定義（`steps` の各要素）
 
-`uses: <name>` で `steps/<name>.yaml` または `steps/<name>.yml` の単一 step fragment を参照できる。top-level agent / `workflow_call` step、parallel parent、parallel sub-step で利用できる。fragment は root と parallel sub-step のどちらにも `rules` を定義できず、concrete workflow の各 `uses` 呼び出し側が空でない rule 定義を持つ。非 parallel fragment の呼び出し側は `rules` 配列を使う。parallel fragment の呼び出し側は `{ self: Rule[], parallel: Record<finalChildName, Rule[]> }` を使い、`self` と全 final child の配列を空にできず、child 名を過不足なく列挙する。child rule tree は無効である。bare name は project、global、選択言語の builtin の順に検索し、repertoire workflow は package-local を最優先にする。`@owner/repo/name` は指定した repertoire package の fragment を参照する。候補層ごとに `.yaml` を `.yml` より先に採用し、nested bare 参照は親 fragment の解決元以降の候補層だけを検索する。展開は64段、参照は512個までで、fragment は1 MiB以下の読み取り可能な通常ファイルでなければならない。呼び出し側の object field は deep merge で上書きし、配列 field は呼び出し側の値で全置換する。ただし、parallel caller の rule tree は resolver 専用の overlay であり、fragment の `parallel` 配列を置換しない。名前は呼び出し側、fragment、`uses` の順で決定する。不明な参照、読み取り不能、循環、上限超過、object 以外の定義、解決後の `system`、絶対 path、traversal、ネストしたpath、symlink の root、root 外 symlink は設定エラーになる。project trust の workflow は、project 外の fragment から `workflow_call` または `allow_git_commit: true` を受け取れない。fragment 由来の `allow_git_commit` は呼び出し側で明示的に `false` を指定して上書きできる。
+`uses: <name>` で `steps/<name>.yaml` または `steps/<name>.yml` の単一 step fragment を参照できる。top-level agent / `workflow_call` step、parallel parent、parallel sub-step で利用できる。fragment は root と parallel sub-step のどちらにも `rules` を定義できず、concrete workflow の各 `uses` 呼び出し側が空でない rule 定義を持つ。非 parallel fragment の呼び出し側は `rules` 配列を使う。parallel fragment の呼び出し側は `{ self: Rule[], parallel: Record<finalChildName, Rule[]> }` を使い、`self` と全 final child の配列を空にできず、child 名を過不足なく列挙する。child rule tree は無効である。bare name は project、global、選択言語の builtin の順に検索し、repertoire workflow は package-local を最優先にする。`@owner/repo/name` は指定した repertoire package の fragment を参照する。候補層ごとに `.yaml` を `.yml` より先に採用し、nested bare 参照は親 fragment の解決元以降の候補層だけを検索する。展開は64段、参照は512個までで、fragment は1 MiB以下の読み取り可能な通常ファイルでなければならない。呼び出し側の object field は deep merge で上書きし、配列 field は原則として呼び出し側の値で全置換する。例外の `machine_checks` は fragment → 呼び出し側の順で連結し、同じ ID が現れた場合は重複エラーになる。parallel caller の rule tree は resolver 専用の overlay であり、fragment の `parallel` 配列を置換しない。名前は呼び出し側、fragment、`uses` の順で決定する。不明な参照、読み取り不能、循環、上限超過、object 以外の定義、解決後の `system`、絶対 path、traversal、ネストしたpath、symlink の root、root 外 symlink は設定エラーになる。project trust の workflow は、project 外の fragment から `workflow_call` または `allow_git_commit: true` を受け取れない。fragment 由来の `allow_git_commit` は呼び出し側で明示的に `false` を指定して上書きできる。
 
 fragment root の `params` は必須の型付き parameter を宣言し、`uses` caller の `with` が全値を束縛する。facet parameter は `type: facet_ref` / `facet_ref[]` と、`policy` / `knowledge` / `instruction` / `persona` / `report_format` のいずれかの `facet_kind` を指定する。workflow の呼び出し先を表す parameter は `type: workflow_ref` とし、`facet_kind` は指定しない。fragment params では `default`・`optional`・`alias` を利用できない。この制約は fragment params 固有であり、`subworkflow.params` では `default` を指定でき、`facet_ref[]` の arg / default は空配列も許可される。
 
@@ -77,7 +77,8 @@ fragment root の `params` は必須の型付き parameter を宣言し、`uses`
     # fallback_from_step: initial-reviewers # 主生成元が未実行の場合だけ選択
     reports: [fix-plan.md, fix-report.md] # または all
     # previous_only: true       # 自己 step の前回完了版を選択。reports は名前を列挙する
-  quality_gates: [...]         # agent step 用の品質 gate（文字列指示 / command gate、任意）
+  quality_gates: [...]         # AI 指示 / legacy command gate（任意）
+  machine_checks: [...]        # 外部定義の機械検査（任意）
   rules: [...]                 # 遷移ルール（必須）
 ```
 
@@ -258,6 +259,28 @@ quality_gates:
 `run_at: before_report` を指定すると、作業が終わってから報告と判定の前に TAKT がコマンドを実行する。任意の `covers` には、ゲートが内部で実行するコマンドを空白以外の文字を含む文字列の配列で指定する。AI は `command` または `covers` のコマンドと `cwd` の両方が一致する完了確認を TAKT に任せ、ほかの必須の検証を実施する。`cwd` はワークツリーのルートからの相対パスで表示し、省略時は `.`（ルート）となる。ラッパーが別のディレクトリを検証する場合は、`npm --prefix packages/api test` のようにゲートの `cwd` から対象を特定できるコマンドを `covers` に指定する。任意の `guidance` は空白以外の文字を含む補足で、作業開始時と該当ゲートが失敗したときに AI に渡る。補足に書いたコマンドは `covers` に加わらない。波括弧は文字として扱う。同じゲートが重複した場合、`covers` と `guidance` はそれぞれグローバル設定、プロジェクト設定、workflow YAML の順で最初に指定された値を使う。
 
 配列内で文字列 gate と command gate を混在できる。command gate が失敗した場合、後続 gate は実行されない。`quality_gates` は agent step 専用で、`system` / `workflow_call` step では指定できない。
+
+## Machine Checks 定義
+
+`machine_checks` は外部定義を参照する機械検査で、通常 agent step、Team Leader step、parallel agent sub-step で指定できる。parallel 親、arpeggio、system、workflow_call では拒否される。`quality_gates` の文字列は AI 指示、`type: command` は後方互換用の legacy 機械検査なので、新規には `machine_checks` を使う。
+
+```yaml
+machine_checks:
+  - uses: ai-antipattern/redundant-optional-call
+    enforcement: required  # required | advisory。省略時は外部定義の defaults.enforcement
+    max_attempts: 3        # 停止を判定する FAIL 回数。省略時は defaults.max_attempts
+    on_exhausted: abort    # abort | continue。省略時は defaults.on_exhausted（既定 abort）
+```
+
+定義は同梱 `builtins/checks/`、global `~/.takt/checks/`、project `.takt/checks/` から再帰的に読み、ID と `<namespace>/<name>.yaml` path を一致させる。各 YAML は `name`、`executor`、`applicability`、`defaults` を必須とする strict object である。`executor` は `{type: builtin, check: redundant_optional_call}` または `{type: command, command, cwd?, timeout_ms?}`。`defaults.scope` は `task_diff` 固定で、`enforcement`、`max_attempts`、`on_exhausted` の default を持てる。`applicability` は `changed_files.any`、`project_files.any`、`tools.all` を受け付け、無条件なら `{}` とする。ファイル条件の glob はリポジトリ相対で、大文字と小文字を区別する。波括弧を展開した各候補も含め、絶対パス（UNC パスを含む）、Windows のドライブ相対パス、`..` セグメントは拒否する。command は実行ファイルと quote 可能な引数であり、shell 演算子・expansion は解釈しない。裸の実行ファイル名は PATH、相対 PATH 要素は command の cwd を基準に解決し、検証した絶対パスを起動に使う。相対指定の実行ファイルパスと cwd は実行時の ProjectRoot を基準に解決する。実行ファイルと cwd は、相対パス・絶対パス・symlink を使って ProjectRoot 外も指定できる。許可された command は TAKT と同じ OS 権限で動く。Windows では shell なしで起動できない .cmd / .bat shim を選択しない。実行対象は実行可能な通常ファイル、cwd は実在するディレクトリとする。
+
+同梱の `ai-antipattern/redundant-optional-call` は既定で `advisory`。上の例は binding で `required` を指定する方法を示す。
+
+required の FAIL は同じ step へ差し戻す。`max_attempts` は同じ step 入場内で検査ごとに数える FAIL 回数の停止しきい値である。後続の検査が FAIL して step を再実行すると、先に PASS した検査も再実行されるため、`attempt` は `max_attempts` を超えることがある。既定の `on_exhausted: abort` では `max_attempts` 回目の FAIL 後に ABORT する。`continue` は未解消の FAIL と全試行を保持して Phase 2 / reviewer へ進み、PASS にはしない。required の ERROR は即 ABORT する。advisory は再試行せず、PASS / FAIL / NOT_APPLICABLE / ERROR を証跡として報告へ渡し、advisory に再試行設定は書けない。各試行は private な `input.json` / `stdout.log` / `stderr.log` / `result.json` を `.takt/runs/<run>/machine-checks/steps/.../attempts/<NNN>/` に保存し、全試行を `summary.json` から辿れる。policy ファイルの独立行には `{{machine_check:<id>}}` を書ける。結果は facet ではなく instruction の `Machine check results` に渡し、未実行は PASS と区別する。
+
+global / project config の `workflow_overrides.machine_checks` と `workflow_overrides.steps.<name>.machine_checks`、step fragment、workflow step を additive に連結する。順序は global 共通 → global step → project 共通 → project step → fragment → workflow step。重複 ID はエラー。`machine_checks_edit_only` は共通一覧を `edit: true` に限定し、step 固有指定には影響しない。system / workflow_call は step 固有の global / project override も拒否し、共通一覧は継承しない。persona 単位の指定はない。
+
+global / project の command executor は `workflow_machine_checks.custom_scripts: true` を別途必要とする。legacy の `workflow_command_gates.custom_scripts` では許可されない。command は既存 script をそのまま使え、終了コード 0 を PASS、通常の非 0 を FAIL、起動失敗 / timeout / signal 終了 / 出力上限超過を ERROR とする。`timeout_ms` は 1..2147483647。利用者中断は、実行中の子プロセスがあればその停止処理が完了してから run の interrupt として伝播する。検査結果の FAIL / ERROR へ変換せず、中断試行の完了 result / summary 項目は合成しない。`TAKT_MACHINE_CHECK_INPUT` が task_diff の JSON 入力を指す。
 
 ## テンプレート変数
 

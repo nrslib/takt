@@ -33,6 +33,24 @@ export type {
   TeamLeaderConfig,
 } from './part.js';
 
+export type {
+  MachineCheckStatus,
+  MachineCheckEnforcement,
+  MachineCheckOnExhausted,
+  MachineCheckReference,
+  MachineCheckExecutor,
+  MachineCheckApplicability,
+  MachineCheckDefinition,
+  ResolvedMachineCheck,
+  MachineCheckFinding,
+  MachineCheckEvidence,
+} from './machine-check-types.js';
+export {
+  MACHINE_CHECK_STATUSES,
+  DEFAULT_MACHINE_CHECK_MAX_ATTEMPTS,
+  DEFAULT_MACHINE_CHECK_ON_EXHAUSTED,
+} from './machine-check-types.js';
+
 // Workflow configuration and runtime state
 export type {
   WorkflowRule,

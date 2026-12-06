@@ -46,6 +46,7 @@ import { resolvePreviousOrder } from './conversationPlan.js';
 import { prependInitialPromptContext, type InlineUtteranceSource } from './promptSections.js';
 import { UndeliveredMessages } from './undeliveredMessages.js';
 import type { PermissionMode } from '../../core/models/index.js';
+import { AGENT_FAILURE_CATEGORIES } from '../../shared/types/agent-failure.js';
 import type { InternalAgentIsolation } from '../../shared/types/provider.js';
 import { runTellCommand } from './tellCommand.js';
 import { resolveIssueCommand } from './issueCommand.js';
@@ -567,6 +568,13 @@ export async function runConversationLoop(
           },
         );
         if (delivery.interrupted) {
+          continue;
+        }
+        if (result?.failureCategory === AGENT_FAILURE_CATEGORIES.SESSION_VERIFICATION_FAILED) {
+          delivery.fail();
+          error(result.content);
+          blankLine();
+          history.pop();
           continue;
         }
         sessionId = newSessionId;

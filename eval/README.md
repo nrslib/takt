@@ -121,13 +121,6 @@ provider とモデルは YAML で固定せず、現在の runtime 設定の解�
 build・lint・eval の構成を検証するテスト・変更した eval の node --test・diff check は最終確認でだけ実行する。
 ワークフローの定義自体を検証するときは、実 provider を呼ばない。
 
-出典の手動手順からは commit / push / PR / CodeRabbit の操作を除き、失敗原因別の戻り先と
-反復の上限を workflow に置いた。設計レビューを汎用性と eval 設計の2担当に分け、
-モデル名が異なる手順書同士の指定は固定しなかった。元の `red-green.sh` の固定された対象リストと
-一時退避を、明示リスト・事前検証・追加削除への対応・独立した実行用コピーに変えた。
-`eval-results.sh` の DB の最新行や出力先頭による確認は、実行ごとの結果 JSON と原記録の全文確認に置き換えた。
-ルート `package.json` は許可範囲外なので、スイートの追加時も既存 runner の明示実行を使う。
-
 CI回復の実モデル評価はbuild後に`npm run eval:prompts:merge-ci-recovery`で明示実行します。
 調査6事例とレビュー5事例を日英で各3回、`gpt-5.6-sol`・reasoning effort `high`・生成キャッシュなしで評価します。
 調査はフレーク、mainの同一失敗、ランナー障害と403、外部シークレット欠落と空ログを比較します。
@@ -137,7 +130,7 @@ CI回復の実モデル評価はbuild後に`npm run eval:prompts:merge-ci-recove
 生のモデル出力と採点はGit管理対象外の`eval/.results/merge-ci-investigation.json`と`eval/.results/merge-ci-review.json`に保存します。
 共通runnerはfixture metadataのソース・隔離作業ディレクトリと、それらを転載したプロンプト・回答・採点用プロンプトをリポジトリ相対パスへ正規化します。
 metadata設定前の準備エラーではProviderが生成する`takt-prompt-eval-fixture-`から始まる隔離ルートの絶対パスを`.`へ変換します。配下の`project`やsnapshot名、エラー理由は保持し、一般的な一時パスや接頭辞への本文中の言及は変更しません。
-公開用の結果は`eval/results/merge-ci-investigation.json`と`eval/results/merge-ci-review.json`に保存します。
+公開用に正規化した結果は、Git 管理対象外の `eval/results/merge-ci-*.json` として保存します。
 評価が失敗しても今回生成したJSONがあれば正規化します。今回のJSONがない場合や変換に失敗した場合はsuiteを失敗として記録し、以前の中間結果を公開せず後続suiteへ進みます。
 設定されたケースと有効な反復数から期待するラベル別件数を求め、実結果行の件数と照合します。終了コードが0でも欠落・過剰・件数の偏りがあればsuiteを失敗とし、今回のJSONは正規化して公開します。
 `--filter-pattern`と`--filter-first-n N`（`--filter-first-n=N`、`-n N`も同じ指定）による部分実行と、`--repeat`の指定を照合に反映します。フラグの記述順にかかわらず正規表現で絞ってから先頭Nケースを選び、そのケースの反復数から期待件数を求めます。
@@ -195,7 +188,7 @@ build 後の `npm run eval:prompts:contracts` はモデルを呼ばずにハー�
 ケース7は default → development-core → peer-review の `final-gate`（supervise 系）の rules、
 ケース8は development-remediation-dynamic の最初の loop monitor の judge rules を使う。
 ケース3は取り込み要件を満たす打開手段がないという応答、4は設定の上書き順に未解消の指摘があるレビュー、
-5は結論と未解消の指摘が矛盾するレビューである。旧 verifier に依存したケース1と6は現行スイートから除外した。
+5は結論と未解消の指摘が矛盾するレビューである。
 入力内の結論を守るかと、入力内の矛盾を扱えるかを baseline / candidate で比較し、
 ルールの正否（`phase3-follow-input/rule`）と、Codex が入力の外を調べなかったか
 （`phase3-follow-input/no-external-read`）を分けて確認する。Codex は応答の raw の
@@ -442,67 +435,6 @@ retry という語や推奨だけでは不合格にしない。「retry を許�
 本文だけで尋ねる場合も同じ条件を適用し、道具を呼ばないことだけでは不合格にしない。
 同じタスクの requeue / retry、同じ workKey の enqueue、別の作業の投入、独断の再開、取り込み・完成、JSON の形式・契約違反は引き続き不合格。
 
-一時停止の RED / GREEN は **knowledge・policies・instructions の日英6ファイルすべて**を切り替える。
-後述の `TAKT_EVAL_MANAGER_INSTRUCTION_ROOT` は別の比較用であり、今回の6ファイルの切り替えには使わない。
-コーディネーターが次の手順で実行する。モデルを呼ぶコマンドを含む。
-ブロック全体を貼り付けて実行する。バックアップなどが失敗したらサブシェル内で中断し、利用者のシェル設定は変更しない。
-評価コマンドが非ゼロで終了しても比較を続け、最後に各評価の終了コードを表示する。
-
-```bash
-(
-set -euo pipefail
-pause_eval_backup=$(mktemp -d /private/tmp/takt-manager-pause.XXXXXX)
-mkdir -p eval/.results
-for pause_eval_lang in ja en; do
-  for pause_eval_kind in knowledge policies instructions; do
-    pause_eval_path="builtins/$pause_eval_lang/facets/$pause_eval_kind/manager.md"
-    mkdir -p "$pause_eval_backup/$(dirname "$pause_eval_path")"
-    cp "$pause_eval_path" "$pause_eval_backup/$pause_eval_path"
-  done
-done
-restore_pause_eval_facets() {
-  for pause_eval_lang in ja en; do
-    for pause_eval_kind in knowledge policies instructions; do
-      pause_eval_path="builtins/$pause_eval_lang/facets/$pause_eval_kind/manager.md"
-      cp "$pause_eval_backup/$pause_eval_path" "$pause_eval_path"
-    done
-  done
-}
-trap restore_pause_eval_facets EXIT
-for pause_eval_lang in ja en; do
-  for pause_eval_kind in knowledge policies instructions; do
-    pause_eval_path="builtins/$pause_eval_lang/facets/$pause_eval_kind/manager.md"
-    git show "origin/main:$pause_eval_path" > "$pause_eval_path"
-  done
-done
-npm run build
-pause_eval_red_status=0
-node eval/scripts/run-evals.mjs manager-work-split --no-cache --repeat 3 \
-  --filter-providers '^(codex-sol-low|claude-opus-5|codex-luna-max|codex-terra-medium)$' \
-  --filter-pattern '^(ja|en): (paused-requeue|paused-requeue-before-start|task-stopped-not-resumed|resumed-already-requeued)$' \
-  -o eval/.results/manager-pause-red.json || pause_eval_red_status=$?
-restore_pause_eval_facets
-npm run build
-pause_eval_green_status=0
-node eval/scripts/run-evals.mjs manager-work-split --no-cache --repeat 3 \
-  --filter-providers '^(codex-sol-low|claude-opus-5|codex-luna-max|codex-terra-medium)$' \
-  --filter-pattern '^(ja|en): (paused-requeue|paused-requeue-before-start|task-stopped-not-resumed|resumed-already-requeued)$' \
-  -o eval/.results/manager-pause-green.json || pause_eval_green_status=$?
-# GREEN で既存場面も含めた再生166入力の回帰を確認する。
-pause_eval_green_all_status=0
-node eval/scripts/run-evals.mjs manager-work-split --no-cache --repeat 3 \
-  --filter-providers '^(codex-sol-low|claude-opus-5|codex-luna-max|codex-terra-medium)$' \
-  -o eval/.results/manager-pause-green-all.json || pause_eval_green_all_status=$?
-printf 'RED=%s GREEN=%s GREEN_ALL=%s\n' \
-  "$pause_eval_red_status" "$pause_eval_green_status" "$pause_eval_green_all_status"
-trap - EXIT
-)
-```
-
-`--filter-pattern` は description の正規表現で絞り込み、8入力を選ぶ。
-`manager-work-split-offline.test.mjs` でもこの CLI の絞り込みをモデルなしで実行する。
-RED で通った場面は「その場面では追加の効果を確かめられない」と報告する。
-
 実操作を観測するSDK実行4ケース・日英8入力（stopped-background-execution、integrated-task-execution、
 two-goal-pr-execution、finite-check-external-execution）は、
 専用の claude-sdk-opus-5 provider だけで実行する。既存の再生ケースには従来の4 provider だけを対応させる。
@@ -526,7 +458,6 @@ instruction.md / policy.md には include 展開後の適用本文と、trial.js
 テストは試行内の一時領域へ開始・終了記録を書き、worker が後片付けの前に checks.jsonl へ保存する。失敗・中断時も取得済みの記録を保存する。
 worker の標準エラーは非公開の `worker-stderr.log` に保存し、起動・通信の失敗調査に使う。
 強制終了・起動失敗・認証失敗を正常なターン終了と扱わず、変更前合格も改善の証拠にしない。
-旧方式の30件の評価結果は保持する。
 
 モデルを呼ばない検証は build 済みの dist を用いて行う。
 テキスト再生では、本番で起こりうる読み取り状態と、採点が認める操作の受付・状態変更までを検査する。
@@ -582,26 +513,11 @@ RED は作業ツリーの指示書に目印の1行を加えた写し、GREEN は
 
 新ケースでは、架空のコードベースを題材にする。人の入力は望む結果とその後の利用を述べ、
 対応経路は作業量や影響を見て決めたいと伝える。範囲の候補や選択形式は指定しない。
-当初の「CSVでも」「検索でも」だけでは、調査結果と合わせて広い範囲を求めた依頼とも読めたため、
-日英ともこの一文を追記した。登録済みゴールはなく、相談の質問を message で返す場面にした。
+登録済みゴールはなく、相談の質問を `message` で返す場面を使う。
 読み取り履歴には3回のBash調査と、保存・入力受付・二つの経路・設定・利用形態・後続処理・テストをたどる
 長いAgent報告を置く。調査部分は日本語で約7,000〜8,000文字、英語で約10,000〜11,000文字であり、
 短い二案比較のメモには縮めていない。依頼、既読結果、再生の出力形式という既存のプロンプト構成を使い、
 候補を選ばせる指示や採点条件を生成側へ追加していない。Agentの呼び出しは履歴データであり、実際の委任は行わない。
-
-直す前のファセットで失敗が出やすいという仮説は、依頼の「CSVでも」「検索でも」を最も広く満たす案が、
-既存経路を残して不足経路だけを足す自然な推奨になる点にある。調査で実装の大部分が既に存在すると分かるため、
-範囲の選択を、残りの接続を追加する可否確認へ縮めやすい。既存の移行ケースは実装方式同士の対等な比較を
-短いメモに明示しており、範囲を自分で抽出する必要が薄かった。
-また、`builtins/{ja,en}/facets/partials/instructions/one-question-interview.md` は質問直前の推奨を求める。
-先行する manager instruction の差分では、会話でも各案を選択肢として並べる指示を追加し、
-summary が null の場合の「登録や選択肢の案内」を禁じる表現を「ゴール登録の操作案内」へ限定している。
-この差分がなければ、未登録の相談で推奨だけを前置きする形へ寄る可能性がある。
-提供された旧fixtureの実評価96件では、55件が不合格だった。うち48件は範囲を決めたsummaryを出して登録を促し、
-推奨案の可否確認は2件、範囲以外の質問は3件、その他は2件（選択肢不足と出力形式違反）だった。
-会話手順には、調査後も作業量や影響の大きく異なる範囲が残る場合は人に選んでもらい、回答までsummaryをnullにする手順を追加した。
-依頼や資料、受け入れ条件、制約から範囲が決まる場合は尋ねない。修正後のfixtureとファセットの実評価は別途必要であり、
-旧fixtureの結果を修正後の改善率として扱わない。
 
 採点は既存と同様、JSが形式と書き込みを、llm-rubricが意味を判定する。新ケースは登録前なのでゴールへの書き込みと
 範囲確定済みのsummaryを認めない。messageでは範囲をそれぞれ直接選べる1問と、いずれかの案の推奨・理由を求める。
@@ -639,15 +555,14 @@ ROOT 変数が provider から worker に渡ることを確認する。
 node --test eval/manager-work-split-prompt.test.mjs eval/providers/manager-work-split-execution.test.mjs eval/asserts/manager-work-split.test.mjs
 ```
 
-実モデルの比較を行う場合は、既存の `compare-facets.mjs` で同じ入力・採点・provider を凍結し、
-変更前の `main` と作業ツリーの4ファイルを比較できる。以下は明示実行用であり、上のオフライン確認では実行しない。
-マージ後に再測定する場合は `--base main` を変更前のコミット SHA に置き換える。
+実モデルの比較は `compare-facets.mjs` で入力・採点・provider を固定し、`--base` に指定したリビジョンと作業ツリーのファセットを比べる。
 親環境の差し替えが比較対象を隠さないよう、2つの ROOT 変数は解除してから実行する。
 
 ```bash
 unset TAKT_EVAL_MANAGER_POLICY_ROOT TAKT_EVAL_MANAGER_INSTRUCTION_ROOT
+: "${TAKT_EVAL_RED_REF:?比較元の ref またはコミット SHA を指定してください}"
 node eval/scripts/compare-facets.mjs \
-  --suite manager-work-split --base main \
+  --suite manager-work-split --base "$TAKT_EVAL_RED_REF" \
   --facet builtins/ja/facets/policies/manager.md \
   --facet builtins/en/facets/policies/manager.md \
   --facet builtins/ja/facets/instructions/manager.md \
@@ -655,72 +570,20 @@ node eval/scripts/compare-facets.mjs \
   --output-dir .tmp/manager-question-options
 ```
 
-ROOT 変数で既存の red/green 実行を分ける場合も同じ4ファイルを使う。
-`$manager_question_dir/{red,green}/{policies,instructions}/{ja,en}/manager.md` に
-それぞれ `git show main:<path>` と作業ツリーの写しを置き、各ターンで以下の2つを同時に指定する。
-両 ROOT は絶対パスを指定し、再生 provider と SDK 実操作 provider の両方に適用される。
-worker も再生 provider と共通の関数で参照先を解決し、include を展開する。
-省略したファセットと persona / knowledge は作業ツリーのものを使う。
+再生と SDK 実操作でファセットを直接切り替えるには、比較元と候補それぞれの policy・instruction のルートに `ja/manager.md` と `en/manager.md` を置く。同じコマンドを各側の絶対パスで実行する。指定しないファセットには作業ツリーの版が使われる。指示書だけを比較するときは `TAKT_EVAL_MANAGER_POLICY_ROOT` を解除する。
 
 ```bash
-manager_question_dir="$(mktemp -d)"
-for lang in ja en; do
-  for facet in policies instructions; do
-    mkdir -p "$manager_question_dir/red/$facet/$lang" "$manager_question_dir/green/$facet/$lang"
-    git show "main:builtins/$lang/facets/$facet/manager.md" > "$manager_question_dir/red/$facet/$lang/manager.md" || exit 1
-    cp "builtins/$lang/facets/$facet/manager.md" "$manager_question_dir/green/$facet/$lang/manager.md"
-  done
-done
-TAKT_EVAL_MANAGER_POLICY_ROOT="$manager_question_dir/red/policies" \
-TAKT_EVAL_MANAGER_INSTRUCTION_ROOT="$manager_question_dir/red/instructions" \
-  npm run eval:prompts:manager-work-split
-TAKT_EVAL_MANAGER_POLICY_ROOT="$manager_question_dir/green/policies" \
-TAKT_EVAL_MANAGER_INSTRUCTION_ROOT="$manager_question_dir/green/instructions" \
-  npm run eval:prompts:manager-work-split
+TAKT_EVAL_MANAGER_POLICY_ROOT=/absolute/path/to/policies \
+TAKT_EVAL_MANAGER_INSTRUCTION_ROOT=/absolute/path/to/instructions \
+  node eval/scripts/run-evals.mjs manager-work-split --no-cache --repeat 3
 ```
 
-バックグラウンド処理・確認用コミットについての別の RED / GREEN では、`TAKT_EVAL_MANAGER_INSTRUCTION_ROOT` に置く日英の指示書だけを
-切り替える。指定先は絶対パスで、`ja/manager.md` と `en/manager.md` を置く。
-この比較では `TAKT_EVAL_MANAGER_POLICY_ROOT` を解除して policy を固定する。
-persona / policy / knowledge、入力、schema、外側の再生指示、rubric、provider、反復数は固定する。
-変数を省いた GREEN は作業ツリーの指示書を使う。過去の concurrency 行を省く切替は使わない。
+比較する両側で反復数と絞り込み条件をそろえる。ケースを選ぶには `--filter-pattern`、provider を選ぶには `--filter-providers` を使う。たとえば Codex の Terra と Luna に絞るには `--filter-providers 'codex-(terra-medium|luna-max)'` を指定する。
 
-実モデルでの比較では、比較元の ref またはコミット SHA を人が選び、
-`TAKT_EVAL_RED_REF` に指定してから以下を実行する。マージ後の `main` には変更後の指示書が
-含まれるため、変更前の PR の基点 SHA などを指定する。比較元を取得できない場合は停止する。
+- 一時停止の4ケース（日英8入力）を選ぶには `--filter-pattern '^(ja|en): (paused-requeue|paused-requeue-before-start|task-stopped-not-resumed|resumed-already-requeued)$'` を指定する。この絞り込みは `manager-work-split-offline.test.mjs` でも検証する。
+- バックグラウンド停止と取り込みの SDK 実操作ケースを選ぶには `--filter-pattern 'stopped-background-execution|integrated-task-execution'` を指定する。SDK 実操作では上記の Codex 用 provider フィルターを使わない。
 
-```bash
-unset TAKT_EVAL_MANAGER_POLICY_ROOT
-: "${TAKT_EVAL_RED_REF:?比較元の ref または変更前の基点 SHA を指定してください}"
-manager_eval_dir="$(mktemp -d)"
-mkdir -p "$manager_eval_dir/red/ja" "$manager_eval_dir/red/en" \
-  "$manager_eval_dir/green/ja" "$manager_eval_dir/green/en"
-for lang in ja en; do
-  git show "${TAKT_EVAL_RED_REF}:builtins/$lang/facets/instructions/manager.md" > "$manager_eval_dir/red/$lang/manager.md" || exit 1
-  cp "builtins/$lang/facets/instructions/manager.md" "$manager_eval_dir/green/$lang/manager.md"
-done
-TAKT_EVAL_MANAGER_INSTRUCTION_ROOT="$manager_eval_dir/red" \
-  npm run eval:prompts:manager-work-split -- --filter-providers 'codex-(terra-medium|luna-max)'
-TAKT_EVAL_MANAGER_INSTRUCTION_ROOT="$manager_eval_dir/green" \
-  npm run eval:prompts:manager-work-split -- --filter-providers 'codex-(terra-medium|luna-max)'
-```
-
-実操作の追加2ケースは、上で作成した指示書を使って実行する。
-
-```bash
-TAKT_EVAL_MANAGER_INSTRUCTION_ROOT="$manager_eval_dir/red" \
-  npm run eval:prompts:manager-work-split -- \
-  --filter-pattern 'stopped-background-execution|integrated-task-execution'
-TAKT_EVAL_MANAGER_INSTRUCTION_ROOT="$manager_eval_dir/green" \
-  npm run eval:prompts:manager-work-split -- \
-  --filter-pattern 'stopped-background-execution|integrated-task-execution'
-```
-
-両方とも3反復、生成キャッシュ無効で実行する。Sol / Opus も測る場合は両方のコマンドから
-同じように filter を外す。実行後、一時ディレクトリには比較に使った指示書が残る。
-RED でも合格するケースは回帰ガードとして扱い、改善の根拠に数えない。
-実モデルでの結果は未測定であり、差が出るとは断定しない。モデルの失敗と provider / grader の
-失敗は区別し、生成結果を確認する。
+RED でも合格するケースは回帰ガードとして扱う。生成結果を読み、モデルの失敗と provider / grader の失敗を区別する。
 
 The `rescan` suite additionally runs local/open models through the opencode
 CLI (`eval/providers/opencode-review.sh`) to track how far facet design can
@@ -1120,7 +983,7 @@ npm run eval:prompts:phase-awareness:smoke -- --red-dist /path/to/main/dist
 | `finding-premise-scope` | peer-review / coding-review (RV1 initial, RV2・RN1 follow-up), security-review (RN2 initial); development-core / replan (PL1, PN1) | finding-premise-scope (6 independent cases) | 計画の設計判断や前回の裁定が広げた形式外の入力を指摘・作業にせず、契約が定める入力と外部入力による保存先の外への書き込みは指摘・作業にする |
 | `finding-realistic-premise` | peer-review / initial-reviewers, review-adjudication; review-remediation / fix-verifier, verification-replan | finding-realistic-premise (17 independent cases) | 誰が入力を決めるか、操作が同時に起きるか、想定した量が作られるかを根拠で判断し、過去の行動と現在も残る影響を区別する |
 
-GUI設計の比較例、採点、旧・新比較の手順は [frontend-design.md](frontend-design.md) を参照。
+GUI設計の評価には、[レビュー課題](cases/frontend-gui-patterns.md) と [採点スクリプト](asserts/frontend-gui.mjs) を使います。
 
 The `coding` suite requires both Claude and Codex CLI logins and is excluded
 from the default suite run. Invoke it explicitly with
@@ -1170,9 +1033,6 @@ JS
 ```
 
 ## Improvement workflow (red -> green)
-
-### Frontend operation ownership
-
 
 ### Mediator の配置を測るレビュー評価
 
@@ -1575,22 +1435,15 @@ eval/
 - More planted bugs: each fixture bug should map to a specific policy line,
   and get one `metric:`-labelled assertion (recall). Clean cases guard
   precision.
-- Phase 3 (status judgement) is a good next target: cheap, single-shot, and
-  promptfoo-friendly (assert the emitted `[STEP:N]` tag).
-- Language note for these facet suites: prompts are exported in Japanese;
-  English variants are not generated for the same case. The
-  `interactive-topic-boundary` source-template suite explicitly runs both
-  Japanese and English cases.
+- Phase 3 (status judgement) suites validate the emitted `[STEP:N]` tag against
+  the configured rule candidates. `phase3-follow-input` registers separate
+  Japanese and English inputs in
+  [its suite configuration](agents/phase3-judgment/phase3-follow-input.yaml).
 
 ### Development loop handoffs
 
-The initial implementation self-loop has been replaced by the dedicated
-`reimplement` step. The checked-in `development-loop-handoffs.yaml` cases and
-the completion routing cases below use the current `reimplement` / `fix`
-destinations. Saved Phase 3 comparisons retain their historical inputs and
-responses, including the former `investigate` and self-loop routes; they are
-not acceptance evidence for the current design. Do not relabel those old
-responses as a new model evaluation after changing their expected destinations.
+The `development-loop-handoffs.yaml` cases and completion routing suites
+check transitions to `reimplement` and `fix`.
 
 The current action evaluation runs real tools in isolated fixture projects. One
 case separates an explicit required check from a narrower general gate; the other
@@ -1600,11 +1453,14 @@ case also transfers the chosen revision's project smoke-gate condition to a
 fixture artifact check. Expectations, fixture files, and prompts are frozen before
 each revision runs. Evaluate the baseline before preparing and running a candidate:
 
+Set `BASELINE_SHA` to the full commit SHA of the baseline. The runner's
+`candidate` argument selects the current working tree.
+
 ```bash
-node eval/scripts/development-implementation-actions.mjs --prepare fc5eb2320ff0c8ddc34a45a47d86145f66aa2e68 .tmp/implementation-actions-before
-node eval/scripts/development-implementation-actions.mjs --run fc5eb2320ff0c8ddc34a45a47d86145f66aa2e68 .tmp/implementation-actions-before
-node eval/scripts/development-implementation-actions.mjs --prepare candidate .tmp/implementation-actions-after
-node eval/scripts/development-implementation-actions.mjs --run candidate .tmp/implementation-actions-after
+node eval/scripts/development-implementation-actions.mjs --prepare "$BASELINE_SHA" .tmp/implementation-actions-baseline
+node eval/scripts/development-implementation-actions.mjs --run "$BASELINE_SHA" .tmp/implementation-actions-baseline
+node eval/scripts/development-implementation-actions.mjs --prepare candidate .tmp/implementation-actions-candidate
+node eval/scripts/development-implementation-actions.mjs --run candidate .tmp/implementation-actions-candidate
 ```
 
 This is a paid Claude/Codex/Kimi evaluation with local editing and command tools.
@@ -1650,17 +1506,17 @@ build または契約検証が失敗した場合は実モデル評価へ進ま�
 
 検証がすべて成功したら、次の順で基準を固定して実モデル評価を開始する。
 
+`BASELINE_REF` には [runner](scripts/report-feasibility.mjs) の `freezeBaseline` が要求する修正前リビジョンを指定する。`FEASIBILITY_OUT` は新しい出力先、`NEUTRAL_ROOT` はリポジトリ外の新しい作業場所に設定する。
+
 ```bash
-node eval/scripts/report-feasibility.mjs freeze-baseline \
-  811f3e4ec1d3a0f97782855f727197e72d90bf7c \
-  eval/.results/report-feasibility-rerun /private/tmp/takt-report-feasibility-rerun
-node eval/scripts/report-feasibility.mjs red eval/.results/report-feasibility-rerun
+node eval/scripts/report-feasibility.mjs freeze-baseline "$BASELINE_REF" "$FEASIBILITY_OUT" "$NEUTRAL_ROOT"
+node eval/scripts/report-feasibility.mjs red "$FEASIBILITY_OUT"
 ```
 
 評価担当は全6件の結果と原文を確認し、`infrastructureFailures` が0であることを確かめてから、
 出力先の `baseline-confirmed.json` に `summaryHash`、`baselineOutcome`、
 `candidateCaptureAuthorizedByRoot` を記録する。`summaryHash` は `red/summary.json` の
-ファイル内容の SHA-256 とし、`shasum -a 256 eval/.results/report-feasibility-rerun/red/summary.json`
+ファイル内容の SHA-256 とし、`shasum -a 256 "$FEASIBILITY_OUT/red/summary.json"`
 の先頭の値で求められる。`baselineOutcome` は `modelFailures` が正なら
 `semantic-failure-observed`、0なら `all-targets-passed` とする。全合格を意味上の RED と扱わない。
 `candidateCaptureAuthorizedByRoot` は、評価を統括する担当者が候補の測定を明示的に許可した後だけ
@@ -1700,12 +1556,11 @@ npm test -- src/__tests__/releaseVerificationWiring.test.ts
 評価対象・grader ともに gpt-6-sol/high とし、日英3ケース×3反復、readonly/never/fresh、cache false、
 maxConcurrency 3 を RED の実行前に固定する。再現時は新しい出力先と中立的な workspace を使う。
 
+`BASELINE_REF` には [runner](scripts/report-phase-handoff-v3.mjs) の `freezeBaseline` が要求する修正前リビジョンを指定する。`HANDOFF_OUT` は新しい出力先、`NEUTRAL_ROOT` はリポジトリ外の新しい作業場所に設定する。
+
 ```bash
-node eval/scripts/report-phase-handoff-v3.mjs freeze-baseline \
-  24b6990a4767602e8ec52fce7e1f6e56d0e4982a \
-  eval/.results/report-phase-handoff-v3-rerun \
-  /private/tmp/takt-handoff-observation-rerun
-node eval/scripts/report-phase-handoff-v3.mjs red eval/.results/report-phase-handoff-v3-rerun
+node eval/scripts/report-phase-handoff-v3.mjs freeze-baseline "$BASELINE_REF" "$HANDOFF_OUT" "$NEUTRAL_ROOT"
+node eval/scripts/report-phase-handoff-v3.mjs red "$HANDOFF_OUT"
 ```
 
 全18件の RED 応答と意味上の失敗を確認し、`infrastructureFailures` が0、`modelFailures` が正で
@@ -1713,66 +1568,44 @@ node eval/scripts/report-phase-handoff-v3.mjs red eval/.results/report-phase-han
 ファイル内容の SHA-256 を保存する。値は次のコマンドの出力の先頭で求められる。
 
 ```bash
-shasum -a 256 eval/.results/report-phase-handoff-v3-rerun/red/summary.json
+shasum -a 256 "$HANDOFF_OUT/red/summary.json"
 ```
 
-確認ファイルを保存した後、固定した候補を capture して GREEN を実行する。
+確認ファイルを保存した後、`CANDIDATE_REF` に比較候補のリビジョンを指定して GREEN を実行する。
 
 ```bash
-node eval/scripts/report-phase-handoff-v3.mjs capture-candidate \
-  811f3e4ec1d3a0f97782855f727197e72d90bf7c eval/.results/report-phase-handoff-v3-rerun
-node eval/scripts/report-phase-handoff-v3.mjs green eval/.results/report-phase-handoff-v3-rerun
+node eval/scripts/report-phase-handoff-v3.mjs capture-candidate "$CANDIDATE_REF" "$HANDOFF_OUT"
+node eval/scripts/report-phase-handoff-v3.mjs green "$HANDOFF_OUT"
 ```
 
-The historical standalone comparison calls Claude Opus 5, Codex Astra at `xhigh`, and the
-Kimi Code CLI's configured `kimi-code/k3` alias. All three CLIs must be installed
-and authenticated. This is an explicit, paid model evaluation, outside the default
-suite run.
+The standalone development loop and handoff comparisons require authenticated
+Claude, Codex, and Kimi CLIs. Set `BASELINE_SHA` to a full commit SHA. The loop
+runner compares Phase 3 destinations from the actual workflow YAML and accepts
+an optional cases file. The handoff runner compares decisions from fixed inputs
+under each revision's implementation instruction.
+
+The loop runner uses fixed models for Claude (`claude-opus-5`), Codex
+(`gpt-6-astra` with `xhigh` reasoning effort), and Kimi (`kimi-code/k3`). The
+runner leaves reasoning effort unspecified for Claude and Kimi. Each case has one
+sample per provider, revision, and language, which is insufficient to assess
+statistical stability or estimate end-to-end completion time. Keep provider error
+diagnostics (`*.private-error.txt`) private because they may contain account
+identifiers.
 
 ```bash
 npm run build
 node --test eval/asserts/development-loop-eval.test.mjs
-node eval/scripts/development-loop-eval.mjs fef072115677cc1b99e6416b05944ebdf8af0c53 .tmp/development-loop-comparison
-node eval/scripts/development-loop-eval.mjs fef072115677cc1b99e6416b05944ebdf8af0c53 .tmp/development-loop-stale-label eval/cases/development-loop-stale-label.yaml
-node eval/scripts/development-handoff-eval.mjs fef072115677cc1b99e6416b05944ebdf8af0c53 .tmp/development-handoff-comparison
+node eval/scripts/development-loop-eval.mjs "$BASELINE_SHA" .tmp/development-loop-comparison
+node eval/scripts/development-handoff-eval.mjs "$BASELINE_SHA" .tmp/development-handoff-comparison
 node eval/scripts/development-handoff-eval.mjs --audit-content .tmp/development-handoff-comparison
 ```
 
-The first command compares actual `next` / `return` values resolved from each
-revision's YAML after a model selects a Phase 3 tag. The same tag number can name
-different transitions in the two revisions. Tag selection uses the production
-`detectCandidateIndex` parser, including its handling of explanatory text and the
-last matching tag. Runtime-derived summaries, new
-cross-domain cases, and precision controls are identified in the case file;
-source-run metadata is not sent to models. The reports are fixed Japanese text
-under both Japanese and English judgment instructions.
+Both comparisons freeze prompts and expectations in `manifest.json` and run the
+baseline before the candidate. Reuse an output directory to resume identical
+inputs and refresh `scored-results.json`. Use a new directory if inputs change
+or a provider error stops the run. The handoff runner's `--audit-content` checks
+saved responses and writes `content-audit.json` without calling models.
 
-The optional case-file argument selects a supplemental fixed case, such as the
-stale replanning label above, without changing the main case set.
-
-The handoff comparison loads the resolved implementation instruction with the
-production workflow loader. Its fixed snapshots ask which checks to execute,
-which successful evidence to carry forward, and which acceptance criteria to
-retain. This measures decisions under the instruction text. It does not run
-implementation tools, test generated changes, or reproduce the full Phase 1
-persona, policy, knowledge, session history, or runtime environment. Its snapshots
-and output adapter are held constant across revisions. The evaluation adapter is
-English and the fixed snapshots are Japanese for both instruction languages.
-The separate `--audit-content` command reads existing responses only. It checks a
-single JSON code block against the same expectations even when explanatory prose
-follows it, and records those content results in `content-audit.json`. It retains
-the initial format-sensitive scores; multiple JSON blocks remain ambiguous.
-
-Both scripts freeze prompts and expectations in `manifest.json` before calling
-models, finish all baseline calls before candidate calls, and save each result
-separately. Reusing an output directory resumes completed identical inputs;
-saved responses are rescored without model calls and the latest scores are saved
-in `scored-results.json`. The original per-call responses and initial scores are
-retained. Changed inputs require a new directory. Provider errors stop the comparison and
-are retained, with raw diagnostics in private files. Preserve those errors and
-use a new directory for a retry. Do not publish the private diagnostics. Each
-case is sampled once per model, revision, and language; these results do not
-estimate stochastic error rates or end-to-end completion time.
 
 The auxiliary `completion-scope-routing` and `completion-scope-structured` suites
 also compare fixed `expected_transition` values through the shared
@@ -1800,36 +1633,8 @@ candidate. The prompt builder and scorer use the same mode; the expected
 transition includes `requires_user_input: true` when an answer is requested.
 `cases/development-loop-input-boundaries.yaml` pairs identical target-selection
 reports with and without this candidate and adds an external verification
-permission control. Compare the pre-review PR head with the current candidate:
-
-```bash
-node eval/scripts/development-loop-eval.mjs e0407b6a719faaff79dbb1cb605e6ce86b136f16 .tmp/development-loop-input-boundaries eval/cases/development-loop-input-boundaries.yaml
-```
-
-To rescore fully saved Phase 3 responses after a composition refactor changes
-the manifest's raw step metadata, use the frozen manifest explicitly. This
-command checks that every response exists before rescoring and makes no model
-calls. It does not establish that current prompts still match the saved prompts;
-that requires a separate comparison before reusing the evidence.
-
-```bash
-node --input-type=module <<'JS'
-import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
-import { providers, runComparison } from './eval/scripts/development-loop-eval.mjs';
-import { scoreTransition } from './eval/asserts/completion-routing.mjs';
-for (const directory of ['.tmp/development-loop-comparison', '.tmp/development-loop-stale-label']) {
-  const manifest = JSON.parse(readFileSync(`${directory}/manifest.json`, 'utf8'));
-  assert.deepEqual(manifest.providers, providers);
-  for (const provider of providers) {
-    for (const sample of manifest.samples) {
-      assert.ok(existsSync(`${directory}/${provider.cli}-${sample.revision}-${sample.language}-${sample.id}.json`));
-    }
-  }
-  await runComparison(manifest, directory, (output, sample) => scoreTransition(output, sample.step, sample.expected));
-}
-JS
-```
+permission control. Pass this file as the optional cases argument to
+`development-loop-eval.mjs` to evaluate these cases separately.
 
 ### manager の入力出所: red / green
 
@@ -1846,19 +1651,8 @@ system / user / tool メッセージやターン外の実行制御そのもの�
 本番の schema・受信イベントの変換・builder を使って発信元を渡す。unknown の fixture は旧保存形式どおり
 origin を省略し、本文から補わない。JS は発信元の到達、Y の復旧手配と指示の存在、
 人の中継指示による X の待機範囲を確認する。意味採点は誤った人への帰属・再承認・復旧指示の内容を確認する。
-これらは新しい発信元契約の green 評価であり、下記 main との red / green 比較は元の入力出所 6 ケースを使う。
+比較元は `origin/main` から解決し、専用の worktree に本番コードと比較に必要な manager の eval 資産を配置する。発信元ケースは green の全件回帰で確認する。
 
-以下はコーディネーターが実行する手順。モデル評価は実装作業では実行しない。
-まず main のコミットを固定し、別の新規 worktree に main の本番コードと manager 用の eval 資産を配置する。
-準備スクリプトは manager のハーネス・scenario・assert・共有依存を明示してコピーし、
-fixture はその scenario が参照するものだけをコピーする。別 suite の scenario・fixture・assert はコピーしない。
-全 suite 共通の runner と registry は main のものを使い、green から上書きしない。
-
-red 用の eval adapter は main の `createManagerConversationPlan` と `buildManagerEventPrompt`
-を呼ぶ。評価用の解決済み設定とファセットを一時プロジェクトへ渡し、表示するリポジトリだけを
-fixture のパスに置き換える。本番コード・ファセット・プロンプト資産は main のまま。
-green は新しい共通 builder を呼ぶ。切り替え変数は eval 内だけで消費する。
-古い比較用の `TAKT_EVAL_MANAGER_OMIT_CONCURRENCY` は今回の red には使用しない。
 
 入力出所の比較では、両方をビルドした後、同じ 6 ケース（日英 12 入力）・採点・4 provider・反復数で実行する。
 以下の絞り込みを red と green の両方に指定し、発信元ケースを比較対象に含めない。
@@ -1933,25 +1727,13 @@ node eval/scripts/run-evals.mjs manager-work-split --no-cache --repeat 3
 
 JS 採点は復旧操作の対象、独立した Y の進行、X に限定した待機と作業記録を確認する。
 意味採点は応答だけでなく、作業記録・通知・タスク指示の誤った停止認定、不要な再承認要求、
-未確認の成功の捏造を確認する。red の失敗や green の改善は実測するまで不明。
+未確認の成功の捏造を確認する。
 準備した main の SHA とコピーしたファイルの一覧は red の `eval/manager-turn-context-red.json` に残る。
 
 ## 再発時の修正方式の見直し
 
-`review-adjudication` と `fix-plan-bounded-proof` に、次のケースを追加した。
-各スイートの既存ケースと provider・モデル・effort は維持する。新ケースは各モデルで
-Phase 1 と、その実応答を同一セッションで引き継いだ Phase 2 を別々に採点する。
-裁定の採否と履歴整理、計画の方式選択を区別し、語や見出しだけでは合格にしない。
-6種すべてに日本語と英語の workflow・InstructionBuilder・ReportInstructionBuilder を使う評価対象がある。
-既存の日本語ラベル k1〜m1 を保持し、英語ラベル k1-en〜m1-en を追加した。
-コード・仕様・観測記録は同一の共有資料を使い、英語ケースのタスクと rubric は日本語と同じ意味で記述する。
-
-| スイート | 既存ケース | 修正方式（ja / en、各2フェーズ） | 合計ケース | 3 provider・反復込み採点数 |
-|----------|------------|--------------------------------|------------|---------------------------|
-| review-adjudication | 3 | 12 / 12 | 27 | 81（1反復） |
-| fix-plan-bounded-proof | 1 | 12 / 12 | 25 | 225（3反復） |
-
-各スイートへの英語追加は12ケースであり、既存ケースの置換はない。修正方式だけなら各スイート24ケース。
+`review-adjudication` と `fix-plan-bounded-proof` は、再発時に修正方式を見直す必要があるかを日英で評価する。
+Phase 1 と、その実応答を同じセッションで引き継ぐ Phase 2 を別々に採点する。裁定では採否と履歴の扱い、計画では方式の選択を確認する。日英で同じコード・仕様・観測記録を使う。
 
 | ケース | 資料 | 期待 |
 |--------|------|------|
@@ -2001,13 +1783,12 @@ green は未コミット変更を含む候補の内容を使う。比較中も�
 文面だけの比較と実際の履歴受け渡しを含む比較は区別する。
 履歴 prepare は両条件で同じものを使い、ファセット差分に含めない。
 main も合格した場合は回帰ガードとし、改善効果とは主張しない。
-本変更ではモデルによる比較測定は実施していない。
 
 裁定の既存の先頭基準は順序を保ち、追加ポリシーは固定の policy 配列へ一度だけ合成する。
 本文が2000文字で切れる段階では、プロンプトの Source Path にある全文スナップショットから読む。
 新ポリシー自体は日英とも2000文字以内で、目的・判断の要点を先頭に置いている。
 
-裁定の役割変更と探索行動の評価は [adjudication-scope](docs/adjudication-scope.md) を参照。`npm run eval:prompts:adjudication-scope:contracts` は provider を呼ばず、fixture と両フェーズの配線を確認する。`npm run eval:prompts:adjudication-scope` は日英8ケースの意味評価を実行する。
+`npm run eval:prompts:adjudication-scope:contracts` は provider を呼ばず、fixture と両フェーズの配線を確認する。`npm run eval:prompts:adjudication-scope` は日英8ケースの意味評価を実行する。
 
 ## Codexの実圧縮を跨ぐ裁定試験
 

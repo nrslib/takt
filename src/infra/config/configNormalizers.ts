@@ -8,9 +8,11 @@ import type { z } from 'zod';
 import {
   NormalizedTaktSelectorProviderEntrySchema,
   type QualityGatesSchema,
+  type MachineChecksSchema,
 } from '../../core/models/schema-base.js';
 import { ConfiguredModelSchema } from '../../core/models/model-schema.js';
 import type { WorkflowOverridesSchema } from '../../core/models/config-schemas.js';
+import type { MachineCheckReference } from '../../core/models/machine-check-types.js';
 import type { PermissionMode } from '../../core/models/status.js';
 import type { ProviderPermissionProfiles } from '../../core/models/provider-profiles.js';
 import type {
@@ -49,8 +51,10 @@ type RawProviderRoutingEntry = string | {
 };
 
 type RawQualityGate = NonNullable<z.output<typeof QualityGatesSchema>>[number];
+type RawMachineCheck = NonNullable<z.output<typeof MachineChecksSchema>>[number];
 type RawWorkflowOverrides = z.output<typeof WorkflowOverridesSchema>;
 type SerializedQualityGateOverride = { quality_gates?: RawQualityGate[] };
+type SerializedStepWorkflowOverride = SerializedQualityGateOverride & { machine_checks?: RawMachineCheck[] };
 
 export function denormalizeCacciaConfig(config: CacciaConfig | undefined): Record<string, unknown> | undefined {
   if (config === undefined) {
@@ -145,6 +149,24 @@ function denormalizeQualityGate(gate: QualityGate): RawQualityGate {
 
 function denormalizeQualityGates(gates: QualityGate[] | undefined): RawQualityGate[] | undefined {
   return gates?.map(denormalizeQualityGate);
+}
+
+export function normalizeMachineChecks(checks: RawMachineCheck[] | undefined): MachineCheckReference[] | undefined {
+  return checks?.map((check) => ({
+    uses: check.uses,
+    ...(check.enforcement === undefined ? {} : { enforcement: check.enforcement }),
+    ...(check.max_attempts === undefined ? {} : { maxAttempts: check.max_attempts }),
+    ...(check.on_exhausted === undefined ? {} : { onExhausted: check.on_exhausted }),
+  }));
+}
+
+function denormalizeMachineChecks(checks: MachineCheckReference[] | undefined): RawMachineCheck[] | undefined {
+  return checks?.map((check) => ({
+    uses: check.uses,
+    ...(check.enforcement === undefined ? {} : { enforcement: check.enforcement }),
+    ...(check.maxAttempts === undefined ? {} : { max_attempts: check.maxAttempts }),
+    ...(check.onExhausted === undefined ? {} : { on_exhausted: check.onExhausted }),
+  }));
 }
 
 function assertNormalizedProviderOptions(
@@ -345,11 +367,16 @@ export function normalizeWorkflowOverrides(
   return {
     qualityGates: normalizeQualityGates(raw.quality_gates),
     qualityGatesEditOnly: raw.quality_gates_edit_only,
+    machineChecks: normalizeMachineChecks(raw.machine_checks),
+    machineChecksEditOnly: raw.machine_checks_edit_only,
     steps: raw.steps
       ? Object.fromEntries(
         Object.entries(raw.steps).map(([name, override]) => [
           name,
-          { qualityGates: normalizeQualityGates(override?.quality_gates) },
+          {
+            qualityGates: normalizeQualityGates(override?.quality_gates),
+            machineChecks: normalizeMachineChecks(override?.machine_checks),
+          },
         ])
       )
       : undefined,
@@ -369,14 +396,18 @@ export function denormalizeWorkflowOverrides(
 ): {
   quality_gates?: RawQualityGate[];
   quality_gates_edit_only?: boolean;
-  steps?: Record<string, SerializedQualityGateOverride>;
+  machine_checks?: RawMachineCheck[];
+  machine_checks_edit_only?: boolean;
+  steps?: Record<string, SerializedStepWorkflowOverride>;
   personas?: Record<string, SerializedQualityGateOverride>;
 } | undefined {
   if (!overrides) return undefined;
   const result: {
     quality_gates?: RawQualityGate[];
     quality_gates_edit_only?: boolean;
-    steps?: Record<string, SerializedQualityGateOverride>;
+    machine_checks?: RawMachineCheck[];
+    machine_checks_edit_only?: boolean;
+    steps?: Record<string, SerializedStepWorkflowOverride>;
     personas?: Record<string, SerializedQualityGateOverride>;
   } = {};
   if (overrides.qualityGates !== undefined) {
@@ -385,12 +416,21 @@ export function denormalizeWorkflowOverrides(
   if (overrides.qualityGatesEditOnly !== undefined) {
     result.quality_gates_edit_only = overrides.qualityGatesEditOnly;
   }
+  if (overrides.machineChecks !== undefined) {
+    result.machine_checks = denormalizeMachineChecks(overrides.machineChecks);
+  }
+  if (overrides.machineChecksEditOnly !== undefined) {
+    result.machine_checks_edit_only = overrides.machineChecksEditOnly;
+  }
   if (overrides.steps) {
     result.steps = Object.fromEntries(
       Object.entries(overrides.steps).map(([name, override]) => {
-        const stepOverride: SerializedQualityGateOverride = {};
+        const stepOverride: SerializedStepWorkflowOverride = {};
         if (override.qualityGates !== undefined) {
           stepOverride.quality_gates = denormalizeQualityGates(override.qualityGates);
+        }
+        if (override.machineChecks !== undefined) {
+          stepOverride.machine_checks = denormalizeMachineChecks(override.machineChecks);
         }
         return [name, stepOverride];
       })

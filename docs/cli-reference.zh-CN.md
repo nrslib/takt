@@ -190,7 +190,7 @@ manager 列表（`takt_list_managers`）会列出无法读取的 project 及原�
 
 使用与 manager 相同的 Slack App 和环境变量 `TAKT_SLACK_APP_TOKEN` / `TAKT_SLACK_BOT_TOKEN`。将机器人邀请到 director 频道，在启动 `takt daemon` 的 shell 中设置这两个变量，并在修改 Slack 配置后重新启动 daemon。令牌通过环境变量传递，不写入配置文件。
 
-获准用户的发言进入同一个 director 对话，回复发送到原消息列。一次对话或状态确认中新产生的通知会汇总为频道中的一条消息。未配置 `director.slack` 时，director 不会通过 Slack 发送或接收消息。App 的创建和连接步骤参阅[通过 Slack 与 director 对话](./configuration.zh-CN.md#通过-slack-与-director-对话)。
+获准用户的发言进入同一个 director 对话。受理通知发送到原消息的线程，普通对话的结果作为新消息发布到已配置的频道；对询问的回答和讨论保留在原线程。一次对话或状态确认中新产生的通知会汇总为频道中的一条消息。未配置 `director.slack` 时，director 不会通过 Slack 发送或接收消息。App 的创建和连接步骤参阅[通过 Slack 与 director 对话](./configuration.zh-CN.md#通过-slack-与-director-对话)。
 
 ## Web UI 启动与执行记录
 

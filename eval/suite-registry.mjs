@@ -171,6 +171,7 @@ const CLASSIFICATIONS = [
       'completion-scope-routing',
       'completion-scope-structured',
       'implement-scope-actions',
+      'implementation-value-boundary',
     ],
   },
   {
@@ -396,6 +397,12 @@ const EXECUTION_OVERRIDES = {
     credentials: ['codex'],
     cost: 'high',
     reason: '隔離した書き込み可能なプロジェクトで実装・検証の行動を実モデル評価する',
+  },
+  'implementation-value-boundary': {
+    defaultEligible: false,
+    credentials: ['codex'],
+    cost: 'high',
+    reason: '隔離したプロジェクトで実装し、各操作の実際の呼び出しで値の適用範囲と更新時点を測る',
   },
   'completion-scope-structured': {
     defaultEligible: false,
@@ -734,6 +741,8 @@ const EXECUTION_OVERRIDES = {
 };
 
 const PREPARE_TARGET_OVERRIDES = {
+  'implementation-value-boundary': ['publishing', 'packing', 'display', 'labels']
+    .map((caseId) => `implementation-value-boundary-${caseId}`),
   'review-proportionality': ['ordinary', 'reconsider', 'open-normal', 'explicit-current'].flatMap((caseId) =>
     ['ja', 'en'].map((language) => `review-proportionality-${caseId}-${language}`)),
   'review-carry-forward': ['carry', 'update'].flatMap((caseId) =>

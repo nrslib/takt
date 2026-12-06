@@ -449,6 +449,155 @@ describe('syncProjectLocalTaktForRetry', () => {
     expect(existsSync(join(worktreePath, '.takt', 'steps', 'removed.yaml'))).toBe(false);
   });
 
+  it('should synchronize recursive machine check definitions for retry worktrees', () => {
+    const projectDir = createTempDir('takt-sync-project-');
+    const worktreePath = createTempDir('takt-sync-worktree-');
+    const definitionDir = join(projectDir, '.takt', 'checks', 'custom');
+    mkdirSync(definitionDir, { recursive: true });
+    writeFileSync(join(definitionDir, 'check.yaml'), 'name: custom/check\n', 'utf-8');
+
+    syncProjectLocalTaktForRetry(projectDir, worktreePath);
+
+    expect(readFileSync(join(worktreePath, '.takt', 'checks', 'custom', 'check.yaml'), 'utf-8')).toBe('name: custom/check\n');
+  });
+
+  it.skipIf(process.platform === 'win32')('should sync machine checks through a linked project .takt', () => {
+    const projectDir = createTempDir('takt-sync-project-');
+    const worktreePath = createTempDir('takt-sync-worktree-');
+    const sourceTaktDir = createTempDir('takt-sync-linked-config-');
+    const definition = join('checks', 'custom', 'check.yaml');
+    const content = 'name: custom/check\n';
+    mkdirSync(join(sourceTaktDir, 'checks', 'custom'), { recursive: true });
+    writeFileSync(join(sourceTaktDir, definition), content);
+    symlinkSync(sourceTaktDir, join(projectDir, '.takt'), 'dir');
+
+    syncProjectLocalTaktForRetry(projectDir, worktreePath);
+
+    const copiedDefinition = join(worktreePath, '.takt', definition);
+    expect(lstatSync(copiedDefinition).isFile()).toBe(true);
+    expect(readFileSync(copiedDefinition, 'utf-8')).toBe(content);
+  });
+
+  it.skipIf(process.platform === 'win32')('should discard a staged symlink replacing a tracked .takt directory', () => {
+    const { projectDir, worktreePath } = createCloneFixture();
+    const worktreeTakt = join(worktreePath, '.takt');
+    rmSync(worktreeTakt, { recursive: true });
+    symlinkSync(join(projectDir, '.takt'), worktreeTakt, 'dir');
+    writeFileSync(join(worktreePath, 'README.md'), 'staged task edit\n');
+    git(worktreePath, ['add', '-A']);
+    expect(git(worktreePath, ['diff', '--cached', '--name-status'])).toContain('A\t.takt\n');
+    writeFileSync(join(projectDir, '.takt', 'config.yaml'), 'provider: mock\nlanguage: ja\n');
+
+    syncProjectLocalTaktForRetry(projectDir, worktreePath);
+
+    expect(lstatSync(worktreeTakt).isDirectory()).toBe(true);
+    expect(readFileSync(join(worktreeTakt, 'config.yaml'), 'utf-8')).toBe('provider: mock\nlanguage: ja\n');
+    expect(git(worktreePath, ['diff', '--cached', '--name-status'])).toBe('M\tREADME.md\n');
+    expect(git(worktreePath, ['show', ':README.md'])).toBe('staged task edit\n');
+    expect(git(worktreePath, ['show', ':.takt/config.yaml'])).toBe('provider: mock\n');
+  });
+
+  it.skipIf(process.platform === 'win32').each(['tracked', 'untracked', 'staged replacement'] as const)(
+    'should sync a linked project .takt without staging its replacement (%s)',
+    (linkState) => {
+      const trackedLink = linkState !== 'untracked';
+      const projectDir = createTempDir('takt-sync-git-project-');
+      const worktreePath = join(createTempDir('takt-sync-git-clone-'), 'clone');
+      const sourceTaktDir = createTempDir('takt-sync-linked-config-');
+      const definition = join('checks', 'custom', 'check.yaml');
+      const content = 'name: custom/check\n';
+      mkdirSync(join(sourceTaktDir, 'checks', 'custom'), { recursive: true });
+      writeFileSync(join(sourceTaktDir, definition), content);
+      git(projectDir, ['init', '--quiet']);
+      writeFileSync(join(projectDir, 'README.md'), 'base\n');
+      writeFileSync(join(projectDir, '.gitignore'), '!.takt/\n');
+      if (trackedLink) symlinkSync(sourceTaktDir, join(projectDir, '.takt'), 'dir');
+      git(projectDir, ['add', '-A']);
+      git(projectDir, ['-c', 'user.name=TAKT Test', '-c', 'user.email=takt@example.com', 'commit', '--quiet', '-m', 'base']);
+      git(projectDir, ['clone', '--quiet', projectDir, worktreePath]);
+      if (!trackedLink) {
+        symlinkSync(sourceTaktDir, join(projectDir, '.takt'), 'dir');
+        symlinkSync(sourceTaktDir, join(worktreePath, '.takt'), 'dir');
+      }
+      if (linkState === 'staged replacement') {
+        const replacement = createTempDir('takt-sync-replacement-config-');
+        rmSync(join(worktreePath, '.takt'));
+        symlinkSync(replacement, join(worktreePath, '.takt'), 'dir');
+        writeFileSync(join(worktreePath, 'README.md'), 'staged task edit\n');
+        git(worktreePath, ['add', '--', '.takt', 'README.md']);
+        expect(git(worktreePath, ['diff', '--cached', '--name-status'])).toBe('M\t.takt\nM\tREADME.md\n');
+      }
+
+      syncProjectLocalTaktForRetry(projectDir, worktreePath);
+      if (linkState === 'staged replacement') {
+        expect(git(worktreePath, ['diff', '--cached', '--name-status'])).toBe('M\tREADME.md\n');
+        expect(git(worktreePath, ['show', ':README.md'])).toBe('staged task edit\n');
+      }
+      syncProjectLocalTaktForRetry(projectDir, worktreePath);
+
+      expect(lstatSync(join(projectDir, '.takt')).isSymbolicLink()).toBe(true);
+      expect(lstatSync(join(worktreePath, '.takt')).isDirectory()).toBe(true);
+      expect(readFileSync(join(worktreePath, '.takt', definition), 'utf-8')).toBe(content);
+      const status = git(worktreePath, ['status', '--porcelain', '--untracked-files=all']);
+      writeFileSync(join(worktreePath, 'README.md'), 'task edit\n');
+      writeFileSync(join(worktreePath, '.takt', 'checks', 'custom', 'task.yaml'), 'name: custom/task\n');
+      git(worktreePath, ['add', '-A']);
+      const staged = git(worktreePath, ['diff', '--cached', '--name-status']);
+      expect({ status, staged }).toEqual({
+        status: linkState === 'staged replacement' ? 'M  README.md\n' : '',
+        staged: trackedLink ? 'M\tREADME.md\n' : 'A\t.takt/checks/custom/task.yaml\nM\tREADME.md\n',
+      });
+    },
+  );
+
+  it.skipIf(process.platform === 'win32').each(['directory', 'definition'] as const)(
+    'should reject a symlinked checks %s under a linked project .takt',
+    (kind) => {
+      const projectDir = createTempDir('takt-sync-project-');
+      const worktreePath = createTempDir('takt-sync-worktree-');
+      const sourceTaktDir = createTempDir('takt-sync-linked-config-');
+      const checks = join(sourceTaktDir, 'checks');
+      const definitions = join(sourceTaktDir, 'definitions');
+      const definition = join('custom', 'check.yaml');
+      mkdirSync(join(definitions, 'custom'), { recursive: true });
+      writeFileSync(join(definitions, definition), 'name: custom/check\n');
+      const relativeEntry = kind === 'directory' ? 'checks' : join('checks', definition);
+      if (kind === 'definition') mkdirSync(join(checks, 'custom'), { recursive: true });
+      symlinkSync(kind === 'directory' ? definitions : join(definitions, definition), join(sourceTaktDir, relativeEntry));
+      symlinkSync(sourceTaktDir, join(projectDir, '.takt'), 'dir');
+
+      expect(() => syncProjectLocalTaktForRetry(projectDir, worktreePath)).toThrow(`/${relativeEntry}`);
+      expect(existsSync(join(worktreePath, '.takt', relativeEntry))).toBe(false);
+    },
+  );
+
+  it('should reject a checks path that is a regular file', () => {
+    const projectDir = createTempDir('takt-sync-project-');
+    const worktreePath = createTempDir('takt-sync-worktree-');
+    mkdirSync(join(projectDir, '.takt'));
+    writeFileSync(join(projectDir, '.takt', 'checks'), 'not a directory\n');
+
+    expect(() => syncProjectLocalTaktForRetry(projectDir, worktreePath)).toThrow();
+    expect(existsSync(join(worktreePath, '.takt', 'checks'))).toBe(false);
+  });
+
+  it.each([
+    { pathSegments: ['checks', 'quality-gates', 'logs'] },
+    { pathSegments: ['checks', 'nested', '.takt', 'quality-gates', 'logs'] },
+  ])('should sync machine check assets below nested quality-gates/logs path $pathSegments', ({ pathSegments }) => {
+    const projectDir = createTempDir('takt-sync-project-');
+    const worktreePath = createTempDir('takt-sync-worktree-');
+    const scriptDir = join(projectDir, '.takt', ...pathSegments);
+    mkdirSync(scriptDir, { recursive: true });
+    writeFileSync(join(scriptDir, 'check.sh'), '#!/usr/bin/env bash\nexit 0\n', 'utf-8');
+
+    syncProjectLocalTaktForRetry(projectDir, worktreePath);
+
+    expect(readFileSync(join(worktreePath, '.takt', ...pathSegments, 'check.sh'), 'utf-8')).toBe(
+      '#!/usr/bin/env bash\nexit 0\n',
+    );
+  });
+
   it('should not sync generated quality gate logs from project while preserving worktree quality gate logs', () => {
     const projectDir = createTempDir('takt-sync-project-');
     const worktreePath = createTempDir('takt-sync-worktree-');

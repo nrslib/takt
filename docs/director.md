@@ -75,7 +75,7 @@ Proposals also appear in the configured channel. Click “Register goal” to ha
 
 `director.slack.allowed_user_ids` applies to messages and director registration and inquiry buttons. A registration click from a user outside the list does not register a goal. The key is required when Slack is configured; an empty list accepts no users' messages or actions. Manager inquiry operations use the separate `manager.slack.allowed_user_ids` list.
 
-Replies to permitted users stay in the original thread, and new notifications are grouped by turn. Acceptance and completion are separate: check the registration result. Without `director.slack`, director neither sends nor receives Slack messages.
+Director acknowledges permitted users' messages in the original thread. Reply bodies are new posts in the configured channel, without a link to the original message or a mention of its author. This also applies to messages sent within an existing thread. Human inquiries continue in their own threads. New notifications are grouped by turn and posted to the channel. Acceptance and completion are separate: check the registration result. Without `director.slack`, director neither sends nor receives Slack messages.
 
 ## Decide who answers questions
 

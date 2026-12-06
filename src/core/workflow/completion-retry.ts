@@ -1,4 +1,5 @@
 import type { AgentResponse, Language, CompletionRetryConfig } from '../models/types.js';
+import { AGENT_FAILURE_CATEGORIES } from '../../shared/types/agent-failure.js';
 import type { CompletionRetryEvidence } from './completion-retry-evidence.js';
 import {
   isLiveInterventionStructuredOutputFinalizationError,
@@ -197,6 +198,9 @@ export async function runCompletionRetryEpisode(input: {
           }),
           sessionId: reviewerSessionId,
         });
+        if (retryResponse.failureCategory === AGENT_FAILURE_CATEGORIES.SESSION_VERIFICATION_FAILED) {
+          return { response: retryResponse, reviewerSessionId, attempts: attemptIndex + 1 };
+        }
         if (retryResponse.status === 'done') {
           response = retryResponse;
           reviewerSessionId = retryResponse.sessionId;

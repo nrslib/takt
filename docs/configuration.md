@@ -163,8 +163,10 @@ Dynamic parallel and `dynamic_facets` selectors use read-only mode with only `Re
 #   custom_merge_files: false            # Allow external merge files (default: false)
 # workflow_runtime_prepare:              # Runtime prepare policy
 #   custom_scripts: false                # Allow custom scripts (default: false; builtin presets always allowed)
-# workflow_command_gates:                # Workflow YAML command quality gate policy
+# workflow_command_gates:                # Legacy command quality gate policy
 #   custom_scripts: false                # Allow command gates from workflow YAML (default: false)
+# workflow_machine_checks:               # Custom command machine check policy
+#   custom_scripts: false                # Allow global/project command executors (default: false)
 # workflow_system_commands:             # Workflow system command input policy
 #   custom_scripts: false
 # sync_conflict_resolver:                # Sync conflict resolver policy
@@ -259,9 +261,10 @@ Dynamic parallel and `dynamic_facets` selectors use read-only mode with only `Re
 | `workflow_mcp_servers` | object | all `false` | MCP server transport policy (`stdio`, `sse`, `http` toggles) |
 | `workflow_arpeggio` | object | all `false` | Arpeggio custom code policy (`custom_data_source_modules`, `custom_merge_inline_js`, `custom_merge_files`) |
 | `workflow_runtime_prepare` | object | `{ custom_scripts: false }` | Runtime prepare policy (builtin presets always allowed) |
-| `workflow_command_gates` | object | `{ custom_scripts: false }` | Workflow YAML command quality gate policy |
+| `workflow_command_gates` | object | `{ custom_scripts: false }` | Legacy workflow YAML command quality gate policy |
+| `workflow_machine_checks` | object | `{ custom_scripts: false }` | Global/project custom command machine check policy; independent of legacy command gates |
 | `workflow_system_commands` | object | `{ custom_scripts: false }` | Workflow system command input policy |
-| `workflow_overrides` | object | - | Workflow-level overrides: top-level / per-step / per-persona `quality_gates` (AI directives or `type: command` gates) and `quality_gates_edit_only` |
+| `workflow_overrides` | object | - | Top-level / per-step / per-persona legacy `quality_gates`, plus top-level / per-step `machine_checks`, `quality_gates_edit_only`, and `machine_checks_edit_only` |
 | `sync_conflict_resolver` | object | `{ auto_approve_tools: false }` | Sync conflict resolver policy |
 | `observability` | object | disabled | Opt-in OpenTelemetry foundation. `enabled` initializes the SDK, `monitor` writes workflow metrics to `.takt/runs/<run>/monitor.json`, `session_log_exporter` writes a shadow session log from spans, and `usage_events_phase` writes phase-level usage events to `.takt/runs/<run>/logs/<session>-usage-events.phase.jsonl`. With `enabled: true` and `OTEL_EXPORTER_OTLP_ENDPOINT`, TAKT also sends spans and metrics through OTLP using standard `OTEL_EXPORTER_OTLP_*` environment variables; TAKT does not add an OTLP config key. |
 
@@ -336,6 +339,8 @@ Credential values accept only `${ENV_NAME}` references, not plaintext secrets. R
 | `cursor` | `CURSOR_API_KEY` |
 
 Delivered values overlay each task subprocess's environment and apply to the corresponding TAKT provider credential settings. Explicitly delivered values take precedence over existing worker credentials; undistributed entries use existing worker authentication. The worker process and other concurrent tasks' environments are unchanged. The connection token is separate from task authentication and is not passed to task subprocesses. Git tokens are not embedded in origin URLs or saved Git configuration; the helper uses them for requests matching the assigned origin's protocol and host.
+
+For MCP servers used by remote tasks, specify authentication values as environment variable references such as `${MCP_TOKEN}` and set the referenced variables on the worker. HTTP and SSE authentication headers also accept `${env:MCP_TOKEN}`. The daemon rejects hard-coded MCP authentication values before saving the remote task input.
 
 Daemon settings are read at startup. After changing them, stop with `takt daemon stop` and start again. For source environment variable changes, update the service environment and restart as well. Removing a registration does not revoke distributed Git tokens; revoke them on GitHub when necessary.
 
@@ -503,7 +508,8 @@ The project's `.takt/config.yaml` can override many global settings, including `
 | `workflow_mcp_servers` | object | - | MCP server transport policy (overrides global) |
 | `workflow_arpeggio` | object | - | Arpeggio custom code policy (overrides global) |
 | `workflow_runtime_prepare` | object | - | Runtime prepare policy (overrides global) |
-| `workflow_command_gates` | object | - | Workflow YAML command quality gate policy (overrides global) |
+| `workflow_command_gates` | object | - | Legacy workflow YAML command quality gate policy (overrides global) |
+| `workflow_machine_checks` | object | - | Global/project custom command machine check policy (an explicit project value overrides global) |
 | `workflow_system_commands` | object | - | Workflow system command input policy |
 | `sync_conflict_resolver` | object | - | Sync conflict resolver policy (overrides global) |
 | `observability` | object | - | Project-level OpenTelemetry opt-in override. `enabled` initializes the SDK, `monitor` writes workflow metrics to `.takt/runs/<run>/monitor.json`, `session_log_exporter` writes a shadow session log from spans, and `usage_events_phase` writes phase-level usage events to `.takt/runs/<run>/logs/<session>-usage-events.phase.jsonl`. With `enabled: true` and `OTEL_EXPORTER_OTLP_ENDPOINT`, TAKT also sends spans and metrics through OTLP using standard `OTEL_EXPORTER_OTLP_*` environment variables; TAKT does not add an OTLP config key. |
@@ -549,6 +555,38 @@ If memory is limited, lower the heap limit or set concurrency to 1. Use these TA
 Failed, errored, or timed-out verification retains specifications and logs under `.takt/runs/verify-*/` and reports the directory in the result message. Retained directories are excluded from automatic cleanup; remove them manually when no longer needed. Successful verification artifacts are deleted after result interpretation.
 
 If writing the retention marker fails, TAKT moves the ownership marker to the retention marker and reports the directory and write error. If the move also fails, TAKT leaves the ownership marker in place and reports that retention could not be confirmed, together with the directory and both errors. The remaining ownership marker protects the directory from automatic cleanup even after the owner Node process exits. Copy any needed artifacts manually.
+
+## Machine check policy and overrides
+
+Custom command executors defined under global `~/.takt/checks/` or project `.takt/checks/` are disabled by default. Enable them independently of legacy command gates in either global or project config:
+
+```yaml
+workflow_machine_checks:
+  custom_scripts: true
+```
+
+An explicit project value, including `false`, overrides global. `TAKT_WORKFLOW_MACHINE_CHECKS_CUSTOM_SCRIPTS=true|false` overrides file values; the root object also accepts `TAKT_WORKFLOW_MACHINE_CHECKS={"custom_scripts":true}`. Referencing a global or project custom command without permission fails during workflow loading, including when the reference came from a step fragment or config override. Builtin checks do not need this permission. Relative executable paths and relative `cwd` resolve from the runtime ProjectRoot, so a global definition can reuse `./scripts/...` independently in each project. Executable paths and `cwd` can also point outside ProjectRoot.
+
+Both `~/.takt/config.yaml` and project `.takt/config.yaml` accept shared and step-specific checks. This example assumes you have defined `project/lint` and `project/existing-script` under `.takt/checks/project/` and enabled custom scripts.
+
+```yaml
+workflow_overrides:
+  machine_checks:
+    - uses: project/lint
+      enforcement: required
+      max_attempts: 3
+      on_exhausted: abort
+  machine_checks_edit_only: true
+  steps:
+    implement:
+      machine_checks:
+        - uses: project/existing-script
+          enforcement: advisory
+```
+
+The merge is additive in this order: global shared, global step, project shared, project step, step fragment, workflow step. Reusing the same `uses` ID at any two layers is a load-time duplicate error rather than a silent deduplication. Shared lists are inherited only by supported agent steps, including parallel children; parallel and arpeggio parents do not inherit them. Direct workflow declarations and step-specific entries on those unsupported parents remain errors. System and workflow-call steps likewise reject global or project step-specific entries and never inherit shared lists. `machine_checks_edit_only` filters only that layer's shared list to `edit: true` steps and does not disable step-specific entries. It is independent of legacy `quality_gates_edit_only`. A binding's `enforcement`, `max_attempts`, and `on_exhausted` override the external definition defaults. `on_exhausted` defaults to `abort`; `continue` preserves unresolved FAIL evidence and proceeds after the attempt limit. Advisory bindings reject `max_attempts` and `on_exhausted`. There is no persona-level `machine_checks` axis. See [Workflows](workflows.md#external-machine-checks-machine_checks) for execution, evidence, and external definition schemas.
+
+Legacy `quality_gates` string entries remain AI completion directives. Their `type: command` entries and `workflow_command_gates.custom_scripts` are retained for backward compatibility; use `machine_checks` for new machine verification.
 
 ## Workflow system command input policy
 
@@ -819,7 +857,7 @@ director:
 
 Use the same Slack App and `TAKT_SLACK_APP_TOKEN` / `TAKT_SLACK_BOT_TOKEN` environment variables as manager. Follow [Create the Slack App](#create-the-slack-app), invite the bot to the director channel, and set both variables in the shell that starts `takt daemon`. Tokens belong in environment variables, not configuration files. Restart the daemon after changing Slack settings.
 
-Messages from permitted users in the director channel go to the director conversation, not manager. Director replies in the original post's thread. Messages from users outside `director.slack.allowed_user_ids` are ignored. If manager uses the same channel, ordinary messages still go to director; manager inquiry buttons use `manager.slack.allowed_user_ids`.
+Messages from permitted users in the director channel go to the director conversation, not manager. Director acknowledges each message in its original thread and posts the reply body as a new message in the configured channel, without a link to the original message or a mention of its author. This also applies to messages sent within an existing thread. Human inquiries continue in their own threads. Messages from users outside `director.slack.allowed_user_ids` are ignored. If manager uses the same channel, ordinary messages still go to director; manager inquiry buttons use `manager.slack.allowed_user_ids`.
 
 Director registration and inquiry buttons also use `director.slack.allowed_user_ids`. Clicking “Register goal” outside that list does not register a goal. See [Using director](./director.md) for one-confirmation registration, question routing, and the Slack features outside this scope.
 
@@ -990,7 +1028,13 @@ In runtime mode, select the provider and model in `runtime.yaml`; CLI and enviro
 
 **GitHub Copilot CLI** forwards `model` directly to `copilot --model <model>`. If omitted, Copilot CLI default is used.
 
-**Kiro CLI** forwards `model` directly to `kiro-cli chat --model <model>`. If omitted, Kiro CLI default is used. The Kiro provider requires Kiro CLI 3.5.0 or later. TAKT always runs the V3 engine (`kiro-cli chat --no-interactive --agent-engine v3`), and sessions use the `sess_<uuid>` V3 identifiers. `provider_options.kiro.mode` selects the V3 mode (`default` or `spec`); an explicit `provider_options.kiro.agent` takes precedence, and for new sessions a `chat.defaultAgent` configured in Kiro also wins over `--mode`. In non-interactive runs, Kiro loads the working folder's workspace `.kiro` hooks, agents, and MCP server configuration regardless of workspace trust. This includes `readonly` runs: hooks and MCP server commands still execute, and `permissions.yaml` cannot block them because no capability covers hook or MCP server startup (see [Kiro's workspace trust documentation](https://kiro.dev/docs/permissions.md#workspace-trust)). Use Kiro through TAKT only in repositories whose `.kiro` contents you trust.
+**Kiro CLI** forwards `model` directly to `kiro-cli chat --model <model>`. If omitted, Kiro CLI default is used. The Kiro provider requires Kiro CLI 3.5.0 or later. TAKT always runs the V3 engine (`kiro-cli chat --no-interactive --agent-engine v3`), and sessions use the `sess_<uuid>` V3 identifiers. `provider_options.kiro.mode` selects the V3 mode (`default` or `spec`); an explicit `provider_options.kiro.agent` takes precedence, and for new sessions a `chat.defaultAgent` configured in Kiro also wins over `--mode`.
+
+**Kiro workspace approval.** Review the workspace’s `.kiro` hooks, agents, and MCP configuration before approving it. Kiro can execute hooks and MCP commands at startup in headless mode, including with `readonly`. TAKT requires the exact physical path of the working directory in `TAKT_KIRO_TRUSTED_WORKSPACES`, a JSON array of absolute paths set in the environment that launches TAKT. This applies to both turns and session lookup. To resume a session, Kiro must list it as a V3 session in the current workspace. Set the variable before starting the daemon if you run through it. Each clone and worktree needs its own entry. Run this in the approved directory before starting TAKT. [Kiro workspace trust](https://kiro.dev/docs/cli/chat/permissions/#workspace-trust)
+
+```bash
+export TAKT_KIRO_TRUSTED_WORKSPACES="$(node -p "JSON.stringify([require('node:fs').realpathSync.native(process.cwd())])")"
+```
 
 **Kiro CLI permissions.** TAKT maps the resolved permission mode to `--trust-tools`. `readonly` trusts only the read and search tools. `edit` also trusts the file-write and shell tools. `full` passes `--trust-all-tools`. The provider profiles default every step to `edit`, including steps declared with `edit: false` such as `plan`. To run those steps read-only, set `provider_profiles.kiro.step_permission_overrides` (for example `plan: readonly`). Selector calls for dynamic parallel, `dynamic_facets`, and Companion pools do not inherit step or persona `provider_options`, so `provider_options.kiro.agent` does not apply to them. Without an agent they run under Kiro's default agent and model in `readonly` mode. To launch them with your agent, set `takt_providers.selector.provider_options.kiro.agent`. TAKT runs Kiro headless, so when a workspace hook answers `ask`, nobody can approve it. In `readonly` and `edit` mode the tool call does not run, and the model is told the confirmation got no answer. In `full` mode `--trust-all-tools` approves the request automatically. Make hooks for TAKT return a final `allow` or `deny`.
 

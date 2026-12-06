@@ -575,9 +575,45 @@ const QualityGateRawSchema = z.unknown().superRefine((gate, ctx) => {
 /** Quality gates schema - AI directives and command gates for step completion */
 export const QualityGatesSchema = z.array(QualityGateRawSchema).optional();
 
+export const MachineChecksSchema = z.array(z.object({
+  uses: z.string().regex(
+    /^[a-z0-9][a-z0-9-]*(?:\/[a-z0-9][a-z0-9-]*)+$/,
+    'machine check uses must be a namespaced lowercase identifier',
+  ),
+  enforcement: z.enum(['required', 'advisory']).optional(),
+  max_attempts: z.number().int().positive().safe().optional(),
+  on_exhausted: z.enum(['abort', 'continue']).optional(),
+}).strict()).optional().superRefine((checks, ctx) => {
+  const seen = new Set<string>();
+  checks?.forEach((check, index) => {
+    if (check.enforcement === 'advisory'
+      && (check.max_attempts !== undefined || check.on_exhausted !== undefined)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: [index],
+        message: 'advisory machine checks do not accept max_attempts or on_exhausted',
+      });
+    }
+    if (seen.has(check.uses)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: [index, 'uses'],
+        message: `Duplicate machine check "${check.uses}"`,
+      });
+    }
+    seen.add(check.uses);
+  });
+});
+
 /** Step-specific quality gates override schema */
 export const StepQualityGatesOverrideSchema = z.object({
   quality_gates: QualityGatesSchema,
+  machine_checks: z.never().optional(),
+}).optional();
+
+export const StepWorkflowOverrideSchema = z.object({
+  quality_gates: QualityGatesSchema,
+  machine_checks: MachineChecksSchema,
 }).optional();
 
 export function hasProviderOptionsLeaf(

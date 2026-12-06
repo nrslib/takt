@@ -10,6 +10,19 @@ vi.mock('node:child_process', () => ({
   spawn: mockSpawn,
 }));
 
+vi.mock('node:fs', async (importOriginal) => {
+  const fs = await importOriginal<typeof import('node:fs')>();
+  return {
+    ...fs,
+    realpathSync: Object.assign(vi.fn(fs.realpathSync), { native: (cwd: string) => cwd }),
+  };
+});
+
+vi.mock('../infra/kiro/sessionList.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../infra/kiro/sessionList.js')>(),
+  requireKiroSessionInWorkspace: vi.fn(async (options: { cwd: string }) => options.cwd),
+}));
+
 vi.mock('../shared/utils/index.js', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   createLogger: vi.fn(() => ({
@@ -27,6 +40,13 @@ import { callKiro } from '../infra/kiro/client.js';
 import { execKiro } from '../infra/kiro/process.js';
 import { formatTaskStateReferenceMarker } from '../shared/task-state-reference.js';
 import { withExecutionEnvironment } from '../shared/utils/execution-env.js';
+
+beforeEach(() => {
+  vi.stubEnv('TAKT_KIRO_TRUSTED_WORKSPACES', JSON.stringify(['/repo']));
+});
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
 
 type SpawnScenario = {
   stdout?: string;
@@ -1312,7 +1332,7 @@ describe('execKiro UTF-8 decoding', () => {
     child.stdout.emit('data', second);
     child.emit('close', 0, null);
 
-    await expect(pending).resolves.toEqual({ stdout, stderr: '' });
+    await expect(pending).resolves.toEqual({ cwd: '/repo', stdout, stderr: '' });
   });
 
   it('Given a multibyte stderr character split across chunks, When executing, Then preserves the original text', async () => {
@@ -1326,7 +1346,7 @@ describe('execKiro UTF-8 decoding', () => {
     child.stderr.emit('data', second);
     child.emit('close', 0, null);
 
-    await expect(pending).resolves.toEqual({ stdout: '', stderr });
+    await expect(pending).resolves.toEqual({ cwd: '/repo', stdout: '', stderr });
   });
 
   it('Given output exactly at the byte limit across a UTF-8 boundary, When executing, Then accepts the output', async () => {

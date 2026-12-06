@@ -13,7 +13,7 @@ import type { ReportPhaseRunnerContext } from './phase-runner.js';
 import { runWithPhaseSpan } from './observability/workflowSpans.js';
 import { writeReportFile } from './report-writer.js';
 import { reportPhaseEventTools, reportPhaseToolsMatchByKindOnly } from './report-phase-tools.js';
-import { AGENT_FAILURE_CATEGORIES } from '../../shared/types/agent-failure.js';
+import { AGENT_FAILURE_CATEGORIES, isSessionResumeFailureCategory } from '../../shared/types/agent-failure.js';
 
 const log = createLogger('phase-runner');
 const REPORT_PHASE_MAX_TURNS = 3;
@@ -178,6 +178,9 @@ async function executeReportPhase(
       lastResponse,
       phase1ExecutionLog: ctx.phase1ExecutionLog,
       beforeReportGateEvidence: ctx.beforeReportGateEvidence,
+      machineCheckEvidence: ctx.machineCheckEvidence,
+      machineCheckEntrySequence: ctx.machineCheckEntrySequence,
+      machineCheckDisplayId: ctx.machineCheckDisplayId,
       injectedReports: ctx.injectedReports,
       completionRetryDiagnostic: ctx.completionRetryDiagnostic,
     }).build();
@@ -250,6 +253,9 @@ async function executeReportPhase(
       lastResponse,
       phase1ExecutionLog: ctx.phase1ExecutionLog,
       beforeReportGateEvidence: ctx.beforeReportGateEvidence,
+      machineCheckEvidence: ctx.machineCheckEvidence,
+      machineCheckEntrySequence: ctx.machineCheckEntrySequence,
+      machineCheckDisplayId: ctx.machineCheckDisplayId,
       injectedReports: ctx.injectedReports,
       completionRetryDiagnostic: ctx.completionRetryDiagnostic,
     }).build();
@@ -643,14 +649,7 @@ async function runSingleReportAttempt(
     };
   }
 
-  if (
-    response.status !== 'done'
-    && (
-      response.failureCategory === AGENT_FAILURE_CATEGORIES.PROVIDER_STREAM_PARSE_ERROR
-      || response.failureCategory === AGENT_FAILURE_CATEGORIES.CREDENTIAL_BINDING_CHANGED
-      || response.failureCategory === AGENT_FAILURE_CATEGORIES.SESSION_CONTINUATION_UNSUPPORTED
-    )
-  ) {
+  if (response.status !== 'done' && isNonRetryableReportFailure(response.failureCategory)) {
     const errorMessage = resolveAgentErrorMessage(response.errorKind, response.error || response.content);
     ctx.onPhaseComplete?.(step, 2, 'report', '', response.status, errorMessage, phaseExecutionId, ctx.iteration);
     return {
@@ -741,6 +740,11 @@ function buildReportAttemptSpanOutcome(
   };
 }
 
+function isNonRetryableReportFailure(category: AgentResponse['failureCategory']): boolean {
+  return category === AGENT_FAILURE_CATEGORIES.PROVIDER_STREAM_PARSE_ERROR
+    || isSessionResumeFailureCategory(category);
+}
+
 /** Classify report failures for retry without treating blocked, rate-limited or terminal session/auth responses as retryable. */
 function classifyRetryableFailure(
   step: WorkflowStep,
@@ -751,11 +755,7 @@ function classifyRetryableFailure(
     return undefined;
   }
   if (response.status !== 'done') {
-    if (
-      response.failureCategory === AGENT_FAILURE_CATEGORIES.PROVIDER_STREAM_PARSE_ERROR
-      || response.failureCategory === AGENT_FAILURE_CATEGORIES.CREDENTIAL_BINDING_CHANGED
-      || response.failureCategory === AGENT_FAILURE_CATEGORIES.SESSION_CONTINUATION_UNSUPPORTED
-    ) {
+    if (isNonRetryableReportFailure(response.failureCategory)) {
       return undefined;
     }
     return {

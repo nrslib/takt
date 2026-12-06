@@ -3,6 +3,7 @@ import { formatCommandGateFailure, sanitizeCommandGatePromptText, sanitizeSensit
 import { runCommandQualityGate } from './commandGateRunner.js';
 import type { CommandQualityGateEvidence, QualityGateRunResult, RunQualityGatesOptions } from './types.js';
 import { recordQualityGateResultMetric } from '../observability/workflowMetrics.js';
+import { runMachineChecks } from '../machine-checks/runner.js';
 
 const UNNAMED_COMMAND_GATE_METRIC_NAME = '(unnamed)';
 
@@ -20,10 +21,39 @@ function createFailureResponse(content: string, persona: string, beforeReport: b
 export async function runQualityGates(options: RunQualityGatesOptions): Promise<QualityGateRunResult> {
   const gates = options.qualityGates?.filter(
     (gate): gate is CommandQualityGate => typeof gate !== 'string' && gate.runAt === options.runAt,
-  );
-  if (gates === undefined || gates.length === 0) return { ok: true };
+  ) ?? [];
+  const machineChecks = options.runAt === 'before_report' ? options.step.machineChecks ?? [] : [];
+  if (gates.length === 0 && machineChecks.length === 0) return { ok: true };
 
-  const execute = () => runCommandGates(gates, options);
+  const execute = async (): Promise<QualityGateRunResult> => {
+    const commandResult = await runCommandGates(gates, options);
+    if (!commandResult.ok) return commandResult;
+    if (machineChecks.length === 0) return commandResult;
+    if (options.getReviewScope === undefined
+      || options.machineCheckAttempts === undefined
+      || options.machineCheckEntry === undefined
+      || options.machineCheckRunRoot === undefined
+      || options.machineCheckEvidenceHistory === undefined) {
+      throw new Error(`Step "${options.step.name}" has machine checks without execution scope, entry identity, run storage, or attempt tracking`);
+    }
+    const machineResult = await runMachineChecks({
+      machineChecks,
+      projectRoot: options.projectRoot,
+      runRoot: options.machineCheckRunRoot,
+      entry: options.machineCheckEntry,
+      getReviewScope: options.getReviewScope,
+      attempts: options.machineCheckAttempts,
+      evidenceHistory: options.machineCheckEvidenceHistory,
+      childProcessEnv: options.childProcessEnv,
+      signal: options.signal,
+    });
+    if (!machineResult.ok) return machineResult;
+    return {
+      ok: true,
+      ...(commandResult.evidence === undefined ? {} : { evidence: commandResult.evidence }),
+      ...(machineResult.evidence === undefined ? {} : { machineCheckEvidence: machineResult.evidence }),
+    };
+  };
   return options.runWithoutInactivityTimeout === undefined ? execute() : options.runWithoutInactivityTimeout(execute);
 }
 

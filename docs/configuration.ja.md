@@ -163,8 +163,10 @@ dynamic parallel と `dynamic_facets` の selector は読み取り専用で、`R
 #   custom_merge_files: false            # 外部マージファイルを許可（デフォルト: false）
 # workflow_runtime_prepare:              # ランタイム prepare ポリシー
 #   custom_scripts: false                # カスタムスクリプトを許可（デフォルト: false、ビルトインプリセットは常に許可）
-# workflow_command_gates:                # workflow YAML command quality gate ポリシー
+# workflow_command_gates:                # legacy command quality gate ポリシー
 #   custom_scripts: false                # workflow YAML の command gate を許可（デフォルト: false）
+# workflow_machine_checks:               # custom command 機械検査ポリシー
+#   custom_scripts: false                # global/project の command executor を許可（デフォルト: false）
 # workflow_system_commands:             # workflow の system command input を許可するポリシー
 #   custom_scripts: false
 # sync_conflict_resolver:                # sync conflict resolver ポリシー
@@ -259,9 +261,10 @@ dynamic parallel と `dynamic_facets` の selector は読み取り専用で、`R
 | `workflow_mcp_servers` | object | すべて `false` | MCP サーバートランスポートポリシー（`stdio`, `sse`, `http` トグル） |
 | `workflow_arpeggio` | object | すべて `false` | Arpeggio カスタムコードポリシー（`custom_data_source_modules`, `custom_merge_inline_js`, `custom_merge_files`） |
 | `workflow_runtime_prepare` | object | `{ custom_scripts: false }` | ランタイム prepare ポリシー（ビルトインプリセットは常に許可） |
-| `workflow_command_gates` | object | `{ custom_scripts: false }` | workflow YAML command quality gate ポリシー |
+| `workflow_command_gates` | object | `{ custom_scripts: false }` | legacy workflow YAML command quality gate ポリシー |
+| `workflow_machine_checks` | object | `{ custom_scripts: false }` | global/project custom command 機械検査のポリシー。legacy command gate とは独立 |
 | `workflow_system_commands` | object | `{ custom_scripts: false }` | workflow の system command input を許可するポリシー |
-| `workflow_overrides` | object | - | workflow レベルの上書き。トップレベル / step 単位 / persona 単位の `quality_gates`（AI ディレクティブまたは `type: command` ゲート）と `quality_gates_edit_only` |
+| `workflow_overrides` | object | - | トップレベル / step / persona 単位の legacy `quality_gates`、トップレベル / step 単位の `machine_checks`、`quality_gates_edit_only`、`machine_checks_edit_only` |
 | `sync_conflict_resolver` | object | `{ auto_approve_tools: false }` | sync conflict resolver ポリシー |
 | `observability` | object | 無効 | OpenTelemetry foundation の opt-in 設定。`enabled` で SDK を初期化し、`monitor` は workflow metric を `.takt/runs/<run>/monitor.json` に出力し、`session_log_exporter` は span 由来の shadow session log を出力します。`usage_events_phase` は phase 粒度の usage events を `.takt/runs/<run>/logs/<session>-usage-events.phase.jsonl` に出力します。`enabled: true` と `OTEL_EXPORTER_OTLP_ENDPOINT` が揃うと、TAKT は標準の `OTEL_EXPORTER_OTLP_*` 環境変数で span と metric も OTLP 送信します。TAKT 独自の OTLP config キーはありません。 |
 
@@ -336,6 +339,8 @@ daemon:
 | `cursor` | `CURSOR_API_KEY` |
 
 配布値はタスクごとの子プロセス環境へ重ね、provider の対応する TAKT 認証設定にも適用します。明示した配布値を worker の既存認証より優先し、配布しない項目は worker の既存認証を使います。worker 自体や同時実行中の別タスクの環境は変更しません。接続トークンはタスク用認証と別で、子プロセスへ渡しません。Git トークンは origin URL や保存 Git config に埋め込まず、割り当ての origin と protocol・host が一致する要求に使います。
+
+リモートタスクで使う MCP サーバーの認証値は `${MCP_TOKEN}` などの環境変数参照で指定し、参照先の変数は worker 側で設定します。HTTP・SSE の認証ヘッダーでは `${env:MCP_TOKEN}` も使えます。認証値を直接書くと、daemon はリモートタスクの入力を保存する前に拒否します。
 
 daemon 設定は起動時に読むため、変更後は `takt daemon stop` で停止してから起動し直します。配布元の環境変数を変更した場合も、起動サービスへ反映して再起動してください。登録削除では配布済み Git トークンは失効せず、必要な失効は GitHub 側で行います。
 
@@ -499,7 +504,8 @@ OpenCode の `event_limit` は既定で 500,000、`text_byte_limit` は 1 MiB、
 | `workflow_mcp_servers` | object | - | MCP サーバートランスポートポリシー（グローバルを上書き） |
 | `workflow_arpeggio` | object | - | Arpeggio カスタムコードポリシー（グローバルを上書き） |
 | `workflow_runtime_prepare` | object | - | ランタイム prepare ポリシー（グローバルを上書き） |
-| `workflow_command_gates` | object | - | workflow YAML command quality gate ポリシー（グローバルを上書き） |
+| `workflow_command_gates` | object | - | legacy workflow YAML command quality gate ポリシー（グローバルを上書き） |
+| `workflow_machine_checks` | object | - | global/project custom command 機械検査ポリシー（project の明示値が global を上書き） |
 | `workflow_system_commands` | object | - | workflow の system command input を許可するポリシー |
 | `sync_conflict_resolver` | object | - | sync conflict resolver ポリシー（グローバルを上書き） |
 | `observability` | object | - | プロジェクトレベルの OpenTelemetry opt-in 上書き。`enabled` で SDK を初期化し、`monitor` は workflow metric を `.takt/runs/<run>/monitor.json` に出力し、`session_log_exporter` は span 由来の shadow session log を出力します。`usage_events_phase` は phase 粒度の usage events を `.takt/runs/<run>/logs/<session>-usage-events.phase.jsonl` に出力します。`enabled: true` と `OTEL_EXPORTER_OTLP_ENDPOINT` が揃うと、TAKT は標準の `OTEL_EXPORTER_OTLP_*` 環境変数で span と metric も OTLP 送信します。TAKT 独自の OTLP config キーはありません。 |
@@ -545,6 +551,38 @@ TAKT_ALLOY_CONCURRENCY=1 TAKT_ALLOY_HEAP=2g TAKT_ALLOY_STACK=128m takt
 検証の失敗・エラー・時間切れでは`.takt/runs/verify-*/`の仕様とログを保持し、保存先を結果メッセージに表示します。保持したディレクトリは自動掃除の対象外です。不要になったら手動で削除してください。成功時は結果の解釈が終わってから削除します。
 
 保持マーカーの書き込みに失敗した場合は所有権マーカーを保持マーカーへ移動し、保存先と書き込みエラーを通知します。移動にも失敗した場合は所有権マーカーを残し、保持を確定できない旨と保存先、両方のエラーを通知します。残った所有権マーカーは所有するNodeプロセスの終了後もディレクトリを自動掃除から保護します。必要な成果物を手動で退避してください。
+
+## 機械検査のポリシーと override
+
+global `~/.takt/checks/` または project `.takt/checks/` で定義した custom command executor は既定で無効です。legacy command gate とは独立に、global または project config で許可します。
+
+```yaml
+workflow_machine_checks:
+  custom_scripts: true
+```
+
+project の明示値（`false` を含む）は global より優先されます。`TAKT_WORKFLOW_MACHINE_CHECKS_CUSTOM_SCRIPTS=true|false` はファイル値より優先され、root object は `TAKT_WORKFLOW_MACHINE_CHECKS={"custom_scripts":true}` でも指定できます。許可なしの global / project custom command 参照は、step fragment や config override 由来でも workflow 読み込み時に失敗します。builtin check にはこの許可は不要です。相対指定の実行ファイルパスと `cwd` は実行時の ProjectRoot を基準に解決するため、global 定義でも各 project の `./scripts/...` を利用できます。実行ファイルと `cwd` は ProjectRoot 外も指定できます。
+
+`~/.takt/config.yaml` と project `.takt/config.yaml` の両方で、共通および step 固有の検査を指定できます。この例では `.takt/checks/project/` に `project/lint` と `project/existing-script` を定義し、カスタムスクリプトを有効にしておきます。
+
+```yaml
+workflow_overrides:
+  machine_checks:
+    - uses: project/lint
+      enforcement: required
+      max_attempts: 3
+      on_exhausted: abort
+  machine_checks_edit_only: true
+  steps:
+    implement:
+      machine_checks:
+        - uses: project/existing-script
+          enforcement: advisory
+```
+
+merge は additive で、global 共通 → global step → project 共通 → project step → step fragment → workflow step の順です。同じ `uses` ID を複数層で使うと、黙った重複排除ではなく読み込み時の重複エラーになります。共通一覧は parallel の子を含む対応する agent step だけが継承し、parallel 親と arpeggio 親は継承しません。これらの非対応の親に workflow で直接宣言する場合と step 固有で明示する場合は、従来どおりエラーです。system と workflow_call step でも global / project の step 固有指定を拒否し、共通一覧は継承しません。`machine_checks_edit_only` は、その層の共通一覧だけを `edit: true` step に限定し、step 固有の指定は除外しません。legacy の `quality_gates_edit_only` とは独立です。binding の `enforcement`、`max_attempts`、`on_exhausted` は外部定義の default を上書きします。`on_exhausted` の既定は `abort` で、`continue` は未解消の FAIL 証跡を保持したまま上限到達後に継続します。advisory binding に `max_attempts` と `on_exhausted` は指定できません。persona 単位の `machine_checks` はありません。実行・証跡・外部定義 schema は[ワークフロー](workflows.ja.md#外部定義の機械検査machine_checks)を参照してください。
+
+legacy `quality_gates` の文字列は AI への完了指示のままです。`type: command` と `workflow_command_gates.custom_scripts` は後方互換のために維持しますが、新しい機械検査には `machine_checks` を使ってください。
 
 ## workflow の system command input を許可するポリシー
 
@@ -812,7 +850,7 @@ director:
 
 manager と同じ Slack App と環境変数 `TAKT_SLACK_APP_TOKEN` / `TAKT_SLACK_BOT_TOKEN` を使います。[Slack App を作る](#slack-app-を作る)に従ってボットを director のチャンネルへ招待し、`takt daemon` を起動するシェルで両変数を設定してください。トークンは設定ファイルに書かず、環境変数で渡します。Slack 設定を変更したら daemon を起動し直してください。
 
-director のチャンネルに許可された人が書いた発言は、manager ではなく director の会話に渡ります。director の返事は元の投稿のスレッドに届きます。`director.slack.allowed_user_ids` にない人の発言は無視します。manager と同じチャンネルを使う場合も、通常の発言は director に渡り、manager の問い合わせボタンの操作には `manager.slack.allowed_user_ids` が適用されます。
+director のチャンネルに許可された人が書いた発言は、manager ではなく director の会話に渡ります。元の投稿のスレッドには受付を知らせ、返事の本文は設定したチャンネルへ新しく投稿します。元の発言へのリンクやメンションは付けません。既存のスレッド内で話しかけた場合も同じです。人宛ての問い合わせは引き続きそのスレッドでやり取りします。`director.slack.allowed_user_ids` にない人の発言は無視します。manager と同じチャンネルを使う場合も、通常の発言は director に渡り、manager の問い合わせボタンの操作には `manager.slack.allowed_user_ids` が適用されます。
 
 director の登録・問い合わせボタンにも `director.slack.allowed_user_ids` が適用されます。リストにない人が「登録する」を押しても登録されません。1回の確認による登録、質問の宛先、今回対応しない Slack の機能は[director の使い方](./director.ja.md)を参照してください。
 
@@ -985,7 +1023,13 @@ workflow の `promotion` entry は `runtime.yaml` で選択された target ladd
 
 **GitHub Copilot CLI** は `model` を `copilot --model <model>` にそのまま渡します。省略時は Copilot CLI のデフォルトが使用されます。
 
-**Kiro CLI** は `model` を `kiro-cli chat --model <model>` にそのまま渡します。省略時は Kiro CLI のデフォルトが使用されます。Kiro provider には Kiro CLI 3.5.0 以降が必要です。TAKT は常に V3 エンジンで起動します（`kiro-cli chat --no-interactive --agent-engine v3`）。セッション ID は `sess_<uuid>` 形式です。`provider_options.kiro.mode` で V3 のモード（`default` または `spec`）を選択できます。`provider_options.kiro.agent` の明示指定が優先され、新規セッションでは Kiro 側の `chat.defaultAgent` 設定も `--mode` より優先されます。非対話実行では、Kiro はワークスペースの信頼状態に関係なく、作業フォルダーの `.kiro` 配下の hook・agent・MCP サーバー設定を読み込みます。`readonly` でも hook と MCP サーバーのコマンドは実行され、`permissions.yaml` では止められません。hook や MCP サーバーの起動に対応する capability がないためです（[Kiro の Workspace trust ドキュメント](https://kiro.dev/docs/permissions.md#workspace-trust)）。そのため、`.kiro` の中身を信頼できるリポジトリでだけ、TAKT で Kiro を使ってください。
+**Kiro CLI** は `model` を `kiro-cli chat --model <model>` にそのまま渡します。省略時は Kiro CLI のデフォルトが使用されます。Kiro provider には Kiro CLI 3.5.0 以降が必要です。TAKT は常に V3 エンジンで起動します（`kiro-cli chat --no-interactive --agent-engine v3`）。セッション ID は `sess_<uuid>` 形式です。`provider_options.kiro.mode` で V3 のモード（`default` または `spec`）を選択できます。`provider_options.kiro.agent` の明示指定が優先され、新規セッションでは Kiro 側の `chat.defaultAgent` 設定も `--mode` より優先されます。
+
+**Kiro のワークスペース承認。** 作業ディレクトリを承認する前に、そこにある `.kiro` の hook、agent、MCP サーバーの設定を確認してください。Kiro は非対話実行の起動時に `readonly` でも hook や MCP サーバーのコマンドを実行することがあります。TAKT は起動元の環境変数 `TAKT_KIRO_TRUSTED_WORKSPACES` に登録したディレクトリでだけ Kiro を起動します。絶対パスを JSON 配列で指定します。シンボリックリンクを解決した実パスが必要です。会話とセッションの照会の両方に適用されます。再開できるのは、Kiro が現在の作業ディレクトリの V3 セッションとして返した会話だけです。デーモン経由で使う場合はデーモンを起動する前に設定してください。クローンや worktree は作業先ごとに登録してください。次のコマンドは承認するディレクトリで実行します。[Kiro のワークスペース信頼設定](https://kiro.dev/docs/cli/chat/permissions/#workspace-trust)
+
+```bash
+export TAKT_KIRO_TRUSTED_WORKSPACES="$(node -p "JSON.stringify([require('node:fs').realpathSync.native(process.cwd())])")"
+```
 
 **Kiro CLI の権限。** TAKT は、解決した権限モードを `--trust-tools` に対応させます。`readonly` では読み取りと検索のツールだけを信頼します。`edit` ではファイルの書き込みとシェルのツールも信頼し、`full` では `--trust-all-tools` を渡します。プロバイダーのプロファイルの既定は、すべてのステップで `edit` です。`plan` のように `edit: false` のステップも `edit` で動きます。これらを読み取り専用で動かすには、`provider_profiles.kiro.step_permission_overrides` を設定します(例: `plan: readonly`)。動的な並列、`dynamic_facets`、Companion のプールの選択(selector)の呼び出しには、ステップや persona の `provider_options` が引き継がれません。そのため `provider_options.kiro.agent` は使われず、Kiro の既定の agent とモデルが `readonly` で動きます。指定した agent で動かすには、`takt_providers.selector.provider_options.kiro.agent` を設定します。TAKT は Kiro をヘッドレスで動かすので、ワークスペースの hook が `ask` を返しても承認する人がいません。`readonly` と `edit` ではそのツールの呼び出しは実行されず、モデルには確認に応答がなかったと伝わります。`full` では `--trust-all-tools` によって自動で承認されます。TAKT で使う hook は、最終的な `allow` か `deny` を返すようにしてください。
 

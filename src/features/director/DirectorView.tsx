@@ -38,7 +38,7 @@ import type { DirectorNoticeAttribution } from './notificationDisplay.js';
 import { useManagerImages } from '../manager/useManagerImages.js';
 
 const DIRECTOR_COMMANDS = [{ command: MAKE_GOAL_COMMAND, labelKey: 'manager.makeGoalDescription' }];
-type DirectorTranscriptKind = 'status' | 'speech' | 'user';
+type DirectorTranscriptKind = 'status' | 'speech' | 'user' | 'queue_receipt';
 
 export function DirectorView({ client, lang, onExit, startedAt }: {
   client: Pick<ConversationIpcClient, 'getSnapshot' | 'subscribe' | 'onOutput' | 'submit' | 'refresh' | 'close' | 'getImageDirectory' | 'prepareImage'>;
@@ -94,9 +94,12 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
     return [{ ...target, question, objective }];
   });
   const pendingQuestionCount = questions.length;
+  const appendDisplayText = (message: string, role: TranscriptEntry['role']): void => {
+    if (mounted.current) setEntries((prior) => [...prior, { role, content: toDisplayText(message) }]);
+  };
   const append = (message: string, kind: DirectorTranscriptKind = 'status'): void => {
     if (mounted.current) setEntries((prior) => [...prior, {
-      role: kind === 'user' ? 'user' : 'assistant',
+      role: kind === 'status' || kind === 'speech' ? 'assistant' : kind,
       content: toDisplayText(sanitizeSensitiveText(message)),
       isSpeech: kind === 'speech',
     }]);
@@ -173,7 +176,7 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
         const turn = current.state?.running;
         if (current.connection === 'connected' && turn?.operationId === output.operationId && turn.generation === output.generation) {
           if (output.kind === 'activity') setActivity(output);
-          else appendNotice(output.message);
+          else appendDisplayText(`${getLabel('director.author', lang)}｜${output.message}`, 'thinking');
         }
       } else if (output.kind === 'notice') {
         if (!displayed.current.has(output.id)) { displayed.current.add(output.id); appendNotice(output.message, output.directorNotice); }
@@ -255,7 +258,9 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
         ...(resolved.ids.length === 0 ? {} : { imageAttachmentIds: resolved.ids }),
       }, (id) => { displayedMessages.current.add(id); });
       if (result.kind === 'error') append(result.message);
-      else if (result.queuedMessageCount !== undefined) append(getLabel('manager.conversation.queued', lang, { count: String(result.queuedMessageCount) }));
+      else if (result.queuedMessageCount !== undefined) {
+        append(getLabel('manager.conversation.queued', lang, { count: String(result.queuedMessageCount) }), 'queue_receipt');
+      }
     });
     messageQueue.current = sending.catch((error: unknown) => append(getErrorMessage(error)));
   };

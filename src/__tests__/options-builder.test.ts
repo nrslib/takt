@@ -89,7 +89,7 @@ function createBuilder(
 }
 
 describe('automatic progress notes requests', () => {
-  const scope: TaskReviewScope = { kind: 'collected', paths: ['src/input.ts'], source: { kind: 'working_tree', baseRange: { kind: 'base_branch_head' } } };
+  const scope: TaskReviewScope = { kind: 'collected', repositoryRoot: '/project', paths: ['src/input.ts'], source: { kind: 'working_tree', baseRange: { kind: 'base_branch_head' } } };
 
   it.each([
     { label: 'non-editing step', step: createStep({ name: 'plan', edit: false }), revisionBound: true },
@@ -1470,6 +1470,49 @@ describe('OptionsBuilder.buildFallbackReportOptions', () => {
       maxTurns: 3,
       sessionId: undefined,
     });
+  });
+
+  it('propagates a phase abort override through report retry and fallback options', () => {
+    const step = createStep({ provider: 'opencode', model: 'opencode/report-model' });
+    const workflowSignal = new AbortController().signal;
+    const phaseSignal = new AbortController().signal;
+    const builder = createBuilder(step, {
+      abortSignal: workflowSignal,
+      reportFallbackProvider: { provider: 'codex', model: 'gpt-5.1-mini' },
+      structuredCaller: {
+        judgeStatus: vi.fn(),
+        evaluateCondition: vi.fn(),
+        decomposeTask: vi.fn(),
+        requestMoreParts: vi.fn(),
+      },
+    });
+    const state = createInitialState({
+      name: 'report-abort-context', maxSteps: 1, initialStep: step.name, steps: [step],
+    }, { projectCwd: '/project' });
+
+    const ctx = builder.buildPhaseRunnerContext(
+      step,
+      state,
+      'Phase 1 response',
+      vi.fn(),
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      phaseSignal,
+    );
+    const primaryOptions = ctx.buildResumeOptions(step, 'session', {});
+    const retryOptions = ctx.buildNewSessionReportOptions(step, {});
+    const fallbackOptions = ctx.buildFallbackReportOptions(step, {
+      cwd: '/project', resolvedProvider: 'opencode',
+    }, {});
+
+    expect(ctx.abortSignal).toBe(phaseSignal);
+    expect(primaryOptions.abortSignal).toBe(phaseSignal);
+    expect(retryOptions.abortSignal).toBe(phaseSignal);
+    expect(fallbackOptions?.abortSignal).toBe(phaseSignal);
   });
 
   it('should expose report resolution coordinates through status judgment context', () => {

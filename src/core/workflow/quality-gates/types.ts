@@ -1,4 +1,6 @@
-import type { AgentResponse, CommandQualityGate, QualityGate, WorkflowStep } from '../../models/types.js';
+import type { AgentResponse, CommandQualityGate, MachineCheckEvidence, QualityGate, WorkflowStep } from '../../models/types.js';
+import type { TaskReviewScope } from '../review-scope.js';
+import type { MachineCheckAttemptTracker, MachineCheckEntry } from '../machine-checks/attempts.js';
 
 interface CommandQualityGateFailureBase {
   gateName: string;
@@ -55,6 +57,7 @@ export interface CommandQualityGateEvidence {
 export type QualityGateRunResult = {
   ok: true;
   evidence?: readonly CommandQualityGateEvidence[];
+  machineCheckEvidence?: readonly MachineCheckEvidence[];
 } | {
   ok: false;
   response: AgentResponse;
@@ -71,4 +74,9 @@ export interface RunQualityGatesOptions {
   observabilityEnabled: boolean;
   runId?: string;
   workflowName?: string;
+  getReviewScope?: () => TaskReviewScope;
+  machineCheckAttempts?: MachineCheckAttemptTracker;
+  machineCheckEntry?: MachineCheckEntry;
+  machineCheckRunRoot?: string;
+  machineCheckEvidenceHistory?: MachineCheckEvidence[];
 }

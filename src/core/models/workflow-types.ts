@@ -16,6 +16,7 @@ import type {
   WorkflowSystemInput,
 } from './workflow-system-input-types.js';
 import type { WorkflowRuleCondition } from './workflow-rule-condition.js';
+import type { ResolvedMachineCheck } from './machine-check-types.js';
 import type {
   CompanionSelection,
   CompanionWorkflowState,
@@ -243,6 +244,7 @@ export interface ResolvedFacetContent {
   readonly sourcePath?: string;
   readonly refName?: string;
   readonly literalContent?: true;
+  readonly machineCheckIds?: readonly string[];
 }
 
 export interface ResolvedFacetPoolCandidate {
@@ -322,7 +324,12 @@ interface WorkflowStepBase {
   engineSynthesized?: true;
   /** Definition owner and runtime role of a step that has no tree row of its own. */
   internalPromptContext?:
-    | { readonly kind: 'team_part'; readonly ownerStepName: string; readonly partName: string }
+    | {
+        readonly kind: 'team_part';
+        readonly ownerStepName: string;
+        readonly partName: string;
+        readonly parentMachineCheckIds?: readonly string[];
+      }
     | { readonly kind: 'loop_monitor'; readonly ownerStepName: string };
   /** Engine-owned provider identity. Workflow YAML cannot set these fields. */
   provider?: ProviderType;
@@ -355,6 +362,7 @@ interface AgentWorkflowStepBase extends WorkflowStepBase {
   capabilityProviderOptions?: StepProviderOptions;
   edit?: boolean;
   qualityGates?: QualityGate[];
+  machineChecks?: ResolvedMachineCheck[];
   structuredOutput?: WorkflowStructuredOutput;
   systemInputs?: never;
   effects?: never;
@@ -385,6 +393,7 @@ export interface ParallelWorkflowStep extends AgentWorkflowStepBase {
   arpeggio?: never;
   teamLeader?: never;
   dynamicFacets?: never;
+  machineChecks?: never;
 }
 
 export type DynamicParallelSelectionMode = 'replace' | 'cumulative';
@@ -428,6 +437,7 @@ export interface ArpeggioWorkflowStep extends AgentWorkflowStepBase {
   arpeggio: ArpeggioStepConfig;
   teamLeader?: never;
   dynamicFacets?: never;
+  machineChecks?: never;
 }
 
 export interface TeamLeaderWorkflowStep extends AgentWorkflowStepBase {
@@ -475,6 +485,7 @@ export interface SystemWorkflowStep extends WorkflowStepBase {
   providerOptions?: never;
   edit?: never;
   qualityGates?: never;
+  machineChecks?: never;
   structuredOutput?: never;
   systemInputs?: WorkflowSystemInput[];
   effects?: WorkflowEffect[];
@@ -510,6 +521,7 @@ export interface WorkflowCallStep extends WorkflowStepBase {
   providerOptions?: never;
   edit?: never;
   qualityGates?: never;
+  machineChecks?: never;
   structuredOutput?: never;
   systemInputs?: never;
   effects?: never;

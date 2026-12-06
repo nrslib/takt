@@ -330,6 +330,8 @@ daemon:
 
 分发值覆盖每个任务子进程的环境，并应用于对应的 TAKT provider 认证配置。明确分发的值优先于 worker 的既有认证，未分发的项目使用 worker 的既有认证。不修改 worker 本身或其他并发任务的环境。连接令牌与任务认证分离，不会传给任务子进程。Git 令牌不会嵌入 origin URL 或保存的 Git 配置；helper 仅用于与分配的 origin 的 protocol 和 host 匹配的请求。
 
+远程任务使用的 MCP 服务器应通过 `${MCP_TOKEN}` 等环境变量引用指定认证值，并在 worker 上设置所引用的变量。HTTP 和 SSE 认证请求头也支持 `${env:MCP_TOKEN}`。如果直接填写 MCP 认证值，daemon 会在保存远程任务的输入前拒绝该配置。
+
 daemon 配置在启动时读取。修改后通过 `takt daemon stop` 停止，再重新启动。修改引用的环境变量时，也要更新服务环境并重启。删除注册不会撤销已分发的 Git 令牌；必要时还需在 GitHub 上撤销。
 
 ## Caccia Review Loop
@@ -798,7 +800,7 @@ director:
 
 使用与 manager 相同的 Slack App 和环境变量 `TAKT_SLACK_APP_TOKEN` / `TAKT_SLACK_BOT_TOKEN`。按照[创建 Slack App](#创建-slack-app)的说明，将机器人邀请到 director 频道，并在启动 `takt daemon` 的 shell 中设置这两个变量。令牌只通过环境变量传递，不写入配置文件。修改 Slack 配置后，请重新启动 daemon。
 
-获准用户在 director 频道中的发言会进入 director 对话，不会进入 manager 对话。director 在原消息的消息列中回复。不在 `director.slack.allowed_user_ids` 中的用户发言会被忽略。即使 manager 使用同一频道，普通发言仍交给 director；manager 的询问按钮和对话框操作则使用 `manager.slack.allowed_user_ids`。
+获准用户在 director 频道中的发言会进入 director 对话，不会进入 manager 对话。director 在原消息的线程中发送受理通知，将回复正文作为新消息发布到配置的频道，不附加原发言的链接或对发言者的提及。在已有线程中发言时也一样。面向人的询问仍在对应线程中交互。不在 `director.slack.allowed_user_ids` 中的用户发言会被忽略。即使 manager 使用同一频道，普通发言仍交给 director；manager 的询问按钮和对话框操作则使用 `manager.slack.allowed_user_ids`。
 
 director 的注册和询问按钮也使用 `director.slack.allowed_user_ids`。不在列表中的人点击“Register goal”也不会注册。一次确认注册、问题接收方和本次不支持的 Slack 功能，参阅 [director 使用指南](./director.zh-CN.md)。
 
@@ -942,7 +944,13 @@ devin_cli_path: /usr/local/bin/devin
 - **Pi** 接受 `provider/model` 引用或能唯一匹配 Pi model 的裸 ID。reference 只按 `/` 分割，因此 `provider/model:high` 中的 `model:high` 是字面 model ID。thinking level 通过 `provider_options.pi.thinking_level` 或 `TAKT_PROVIDER_OPTIONS_PI_THINKING_LEVEL` 设置；省略时使用 Pi SDK 默认值 `medium`。显式设置的 level 会应用于每个 Pi turn。省略 model 时，TAKT 保留 Pi session 当前的 model。
 - **Cursor Agent** 将 model 原样传给 `cursor-agent --model <model>`。
 - **GitHub Copilot CLI** 将 model 原样传给 `copilot --model <model>`。
-- **Kiro CLI** 将 model 原样传给 `kiro-cli chat --model <model>`。Kiro provider 需要 Kiro CLI 3.5.0 或更高版本。TAKT 始终使用 V3 引擎运行（`kiro-cli chat --no-interactive --agent-engine v3`），会话 ID 使用 `sess_<uuid>` 格式。`provider_options.kiro.mode` 用于选择 V3 模式（`default` 或 `spec`）；显式指定 `provider_options.kiro.agent` 时优先于 mode，新会话中 Kiro 的 `chat.defaultAgent` 配置也优先于 `--mode`。在非交互运行中，无论工作区是否受信任，Kiro 都会加载工作文件夹 `.kiro` 下的 hook、agent 和 MCP 服务器配置。即使在 `readonly` 下，hook 和 MCP 服务器命令也会执行，并且 `permissions.yaml` 无法阻止，因为没有对应 hook 或 MCP 服务器启动的 capability（见 [Kiro 的 Workspace trust 文档](https://kiro.dev/docs/permissions.md#workspace-trust)）。因此，只应在 `.kiro` 内容可信的仓库中通过 TAKT 使用 Kiro。
+- **Kiro CLI** 将 model 原样传给 `kiro-cli chat --model <model>`。Kiro provider 需要 Kiro CLI 3.5.0 或更高版本。TAKT 始终使用 V3 引擎运行（`kiro-cli chat --no-interactive --agent-engine v3`），会话 ID 使用 `sess_<uuid>` 格式。`provider_options.kiro.mode` 用于选择 V3 模式（`default` 或 `spec`）；显式指定 `provider_options.kiro.agent` 时优先于 mode，新会话中 Kiro 的 `chat.defaultAgent` 配置也优先于 `--mode`。
+- **Kiro 工作区审批。** 批准工作目录前，请检查 `.kiro` 中的 hook、agent 和 MCP 配置。即使使用 `readonly`，无头模式下 Kiro 也可能在启动时运行 hook 和 MCP 服务器命令。TAKT 只在 `TAKT_KIRO_TRUSTED_WORKSPACES` 中列出的实际目录中启动 Kiro，包括发送对话和查询会话。只有 Kiro 将会话列为当前工作目录的 V3 会话时，TAKT 才会恢复它。请在启动 TAKT 的环境中将该变量设为绝对路径的 JSON 数组，使用解析符号链接后的路径。通过 daemon 运行时，请在启动 daemon 前设置。每个克隆和 worktree 都需要单独列出。请在已审核的目录中执行以下命令。[Kiro 工作区信任](https://kiro.dev/docs/cli/chat/permissions/#workspace-trust)
+
+  ```bash
+  export TAKT_KIRO_TRUSTED_WORKSPACES="$(node -p "JSON.stringify([require('node:fs').realpathSync.native(process.cwd())])")"
+  ```
+
 - **Kiro CLI 权限。** TAKT 将解析后的权限模式映射为 `--trust-tools`：`readonly` 只信任读取与搜索工具，`edit` 还信任文件写入与 shell 工具，`full` 传入 `--trust-all-tools`。provider profile 的默认权限对所有步骤均为 `edit`，包括 `plan` 等声明了 `edit: false` 的步骤。要以只读方式运行这些步骤，请设置 `provider_profiles.kiro.step_permission_overrides`（例如 `plan: readonly`）。动态并行、`dynamic_facets` 和 Companion 池的 selector 调用不会继承步骤或 persona 的 `provider_options`，因此 `provider_options.kiro.agent` 对其不生效，它们以 `readonly` 模式使用 Kiro 的默认 agent 和模型运行。要使用指定的 agent，请设置 `takt_providers.selector.provider_options.kiro.agent`。TAKT 以无头方式运行 Kiro，因此工作区 hook 返回 `ask` 时无人可以批准：在 `readonly` 和 `edit` 模式下该工具调用不会执行，模型会收到确认未获应答的通知；在 `full` 模式下 `--trust-all-tools` 会自动批准该请求。供 TAKT 使用的 hook 应返回最终的 `allow` 或 `deny`。
 - **Devin CLI** 将 model 传给 `devin acp --model <model>`（例如 `swe-2-max`、`swe-2-high`、`swe-2-medium`）；ACP session 会把该名称解析为 `model` 与 `thought_level` 配置项，无法解析或应用的名称会立即报错，而不是静默回退到默认值。该校验仅适用于新建 session；恢复的 session 保留创建时使用的 model，不会重新解析所指定的名称。省略时使用用户 Devin config 中配置的默认 model。
 

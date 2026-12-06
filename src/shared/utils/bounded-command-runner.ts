@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import { forceTerminateWindowsProcess } from './spawn.js';
 import { truncateUtf8 } from './utf8.js';
 
@@ -24,11 +24,14 @@ export interface BoundedCommandResult {
   timedOut: boolean;
   aborted: boolean;
   outputLimitExceeded: boolean;
+  signal?: NodeJS.Signals;
   error?: Error;
 }
 
 export function runBoundedCommand(options: {
   command: string;
+  args?: string[];
+  argv0?: string;
   cwd: string;
   timeoutMs: number;
   env: NodeJS.ProcessEnv;
@@ -43,13 +46,17 @@ export function runBoundedCommand(options: {
       resolve(result);
       return;
     }
-    const child = spawn(options.command, {
+    const spawnOptions: SpawnOptions = {
       cwd: options.cwd,
-      shell: true,
+      shell: options.args === undefined,
+      ...(options.argv0 === undefined ? {} : { argv0: options.argv0 }),
       detached: process.platform !== 'win32',
       stdio: ['ignore', 'pipe', 'pipe'],
       env: options.env,
-    });
+    };
+    const child: ChildProcess = options.args === undefined
+      ? spawn(options.command, spawnOptions)
+      : spawn(options.command, options.args, spawnOptions);
     let outputBytes = 0;
     let settled = false;
     let terminating = false;
@@ -151,9 +158,10 @@ export function runBoundedCommand(options: {
       result.stderr ||= error.message;
       settle();
     });
-    child.once('close', (code: number | null) => {
+    child.once('close', (code: number | null, signal: NodeJS.Signals | null) => {
       if (settled) return;
       result.exitCode = code;
+      if (signal != null) result.signal = signal;
       // A process-group leader can close on TERM while descendants still need KILL.
       if (terminating && !forceKillSent) return;
       settle();

@@ -1,8 +1,14 @@
 import type { AgentResponse } from '../../core/models/index.js';
+import { AGENT_FAILURE_CATEGORIES } from '../../shared/types/agent-failure.js';
 import type { StreamEvent } from '../../shared/types/provider.js';
 import { createLogger, getErrorMessage, stripAnsi } from '../../shared/utils/index.js';
 import { execKiro, type KiroExecError } from './process.js';
-import { isKiroV2SessionId, isKiroV3SessionId } from './sessionList.js';
+import {
+  isKiroV2SessionId,
+  isKiroV3SessionId,
+  KiroSessionVerificationError,
+  requireKiroSessionInWorkspace,
+} from './sessionList.js';
 import type { KiroCallOptions } from './types.js';
 import {
   extractStructuredText,
@@ -300,6 +306,10 @@ function classifyExecutionError(error: KiroExecError, options: KiroCallOptions):
     return 'kiro-cli binary not found. Install Kiro CLI and ensure `kiro-cli` is in PATH, or set TAKT_KIRO_CLI_PATH/kiro_cli_path.';
   }
 
+  if (error.code === 'KIRO_WORKSPACE_TRUST') {
+    return redactDetail(error.message, options.kiroApiKey);
+  }
+
   if (isAuthenticationError(error)) {
     return 'Kiro authentication failed. Set TAKT_KIRO_API_KEY, kiro_api_key, or KIRO_API_KEY.';
   }
@@ -310,6 +320,21 @@ function classifyExecutionError(error: KiroExecError, options: KiroCallOptions):
   }
 
   return redactDetail(getErrorMessage(error), options.kiroApiKey);
+}
+
+function classifySessionVerificationError(error: KiroSessionVerificationError, options: KiroCallOptions): string {
+  if (options.abortSignal?.aborted) {
+    return KIRO_ABORTED_MESSAGE;
+  }
+  if (!(error.cause instanceof Error)) {
+    return error.message;
+  }
+  const cause = error.cause as KiroExecError;
+  // A failed lookup can leave part of a session list on stdout.
+  const diagnostic = typeof cause.code === 'number' && !isAuthenticationError(cause)
+    ? `kiro-cli exited with code ${cause.code}.`
+    : classifyExecutionError(cause, options);
+  return `${error.message} ${diagnostic}`;
 }
 
 // Shared cleanup used for `AgentResponse.content` (DRY: single place that
@@ -611,8 +636,11 @@ export class KiroClient {
 
     try {
       const args = buildArgs(effectiveOptions);
+      const verifiedWorkspace = effectiveOptions.sessionId
+        ? await requireKiroSessionInWorkspace(effectiveOptions, effectiveOptions.sessionId)
+        : undefined;
       effectiveOptions.onActivity?.({ kind: 'attempt_started' });
-      const { stdout } = await execKiro(args, effectiveOptions, promptText);
+      const { stdout } = await execKiro(args, { ...effectiveOptions, verifiedWorkspace }, promptText);
       const parsed = parseKiroOutput(stdout);
       if ('error' in parsed) {
         // Structured failure diagnostics go through the same API-key masking
@@ -673,7 +701,12 @@ export class KiroClient {
       };
     } catch (rawError) {
       const error = rawError as KiroExecError;
-      let message = classifyExecutionError(error, effectiveOptions);
+      const isVerificationError = rawError instanceof KiroSessionVerificationError;
+      const verificationFailed = isVerificationError
+        || (error.code === 'KIRO_WORKSPACE_TRUST' && effectiveOptions.sessionId !== undefined);
+      let message = isVerificationError
+        ? classifySessionVerificationError(rawError, effectiveOptions)
+        : classifyExecutionError(error, effectiveOptions);
       // A non-zero exit can still carry the ACP stream on stdout — a
       // structured runError followed by exit 1. Deliver the events it
       // collected before the failure result, and prefer the run's own
@@ -717,6 +750,7 @@ export class KiroClient {
         error: message,
         timestamp: new Date(),
         sessionId: effectiveOptions.sessionId,
+        ...(verificationFailed ? { failureCategory: AGENT_FAILURE_CATEGORIES.SESSION_VERIFICATION_FAILED } : {}),
       };
     } finally {
       try {

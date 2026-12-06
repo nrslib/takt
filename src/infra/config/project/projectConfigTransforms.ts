@@ -1,4 +1,4 @@
-import type { AnalyticsConfig, WorkflowArpeggioConfig, WorkflowCommandGatesConfig, WorkflowSystemCommandsConfig, WorkflowMcpServersConfig, WorkflowRuntimePrepareConfig, SubmoduleSelection, SyncConflictResolverConfig } from '../../../core/models/config-types.js';
+import type { AnalyticsConfig, WorkflowArpeggioConfig, WorkflowCommandGatesConfig, WorkflowMachineChecksConfig, WorkflowSystemCommandsConfig, WorkflowMcpServersConfig, WorkflowRuntimePrepareConfig, SubmoduleSelection, SyncConflictResolverConfig } from '../../../core/models/config-types.js';
 
 const SUBMODULES_ALL = 'all';
 
@@ -90,6 +90,19 @@ export function normalizeWorkflowCommandGatesPolicy(
 
 export function denormalizeWorkflowCommandGatesPolicy(
   config: WorkflowCommandGatesConfig | undefined,
+): Record<string, unknown> | undefined {
+  if (!config) return undefined;
+  return { custom_scripts: config.customScripts };
+}
+
+export function normalizeWorkflowMachineChecksPolicy(
+  raw: { custom_scripts?: boolean } | undefined,
+): WorkflowMachineChecksConfig | undefined {
+  return raw ? { customScripts: raw.custom_scripts } : undefined;
+}
+
+export function denormalizeWorkflowMachineChecksPolicy(
+  config: WorkflowMachineChecksConfig | undefined,
 ): Record<string, unknown> | undefined {
   if (!config) return undefined;
   return { custom_scripts: config.customScripts };

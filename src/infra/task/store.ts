@@ -1,3 +1,4 @@
+import { realpathSync } from 'node:fs';
 import * as path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
@@ -5,6 +6,7 @@ import { isRecordedProcessAlive, withFileLock, type FileLockAcquisitionErrorHand
 import { TasksFileSchema, serializeTasksFileData, type TasksFileData } from './schema.js';
 import { normalizePersistedTasksFile } from './taskConfigSerialization.js';
 import { createLogger } from '../../shared/utils/index.js';
+import { lstatIfExists } from '../../shared/utils/pathBoundary.js';
 import {
   ensurePrivateDirectory,
   readPrivateFileState,
@@ -12,17 +14,16 @@ import {
 } from '../../shared/utils/private-file.js';
 
 const log = createLogger('task-store');
+const TASKS_FILE_NAME = 'tasks.yaml';
 
 export class TaskStore {
   private readonly tasksFile: string;
-  private readonly lockFile: string;
   private readonly taktDir: string;
   private locked = false;
 
   constructor(private readonly projectDir: string, private readonly onAcquisitionError?: FileLockAcquisitionErrorHandler) {
     this.taktDir = path.join(projectDir, '.takt');
-    this.tasksFile = path.join(this.taktDir, 'tasks.yaml');
-    this.lockFile = `${this.tasksFile}.lock`;
+    this.tasksFile = path.join(this.taktDir, TASKS_FILE_NAME);
   }
 
   getTasksFilePath(): string {
@@ -30,24 +31,24 @@ export class TaskStore {
   }
 
   ensureDirs(): void {
-    ensurePrivateDirectory(this.taktDir);
+    this.ensureTaskDirectory();
   }
 
   read(): TasksFileData {
-    return this.withLock(() => this.readUnsafe());
+    return this.withLock((tasksFile) => this.readUnsafe(tasksFile));
   }
 
   update(
     mutator: (current: TasksFileData) => TasksFileData | undefined,
     options?: { deletionId?: string; onAcquisitionError?: FileLockAcquisitionErrorHandler },
   ): TasksFileData {
-    return this.withLock(() => {
-      const current = this.clearStaleDeletions(this.readUnsafe());
+    return this.withLock((tasksFile) => {
+      const current = this.clearStaleDeletions(this.readUnsafe(tasksFile));
       const mutation = mutator(current);
       if (mutation === undefined) return current;
       const updated = TasksFileSchema.parse(mutation);
       this.assertDeletionsUnchanged(current, updated, options?.deletionId);
-      this.writeUnsafe(updated);
+      this.writeUnsafe(tasksFile, updated);
       return updated;
     }, options?.onAcquisitionError);
   }
@@ -89,10 +90,16 @@ export class TaskStore {
     }
   }
 
-  private readUnsafe(): TasksFileData {
-    this.ensureDirs();
+  private ensureTaskDirectory(): string {
+    const directory = lstatIfExists(this.taktDir)?.isSymbolicLink()
+      ? realpathSync(this.taktDir)
+      : this.taktDir;
+    ensurePrivateDirectory(directory);
+    return directory;
+  }
 
-    const snapshot = readPrivateFileState(this.tasksFile);
+  private readUnsafe(tasksFile: string): TasksFileData {
+    const snapshot = readPrivateFileState(tasksFile);
     if (!snapshot.state.exists || !('content' in snapshot)) {
       return { tasks: [] };
     }
@@ -111,20 +118,21 @@ export class TaskStore {
     }
   }
 
-  private writeUnsafe(state: TasksFileData): void {
-    this.ensureDirs();
+  private writeUnsafe(tasksFile: string, state: TasksFileData): void {
     const yaml = stringifyYaml(serializeTasksFileData(state));
-    writePrivateFileWithMode(this.tasksFile, yaml, 0o600);
+    writePrivateFileWithMode(tasksFile, yaml, 0o600);
   }
 
-  private withLock<T>(fn: () => T, onAcquisitionError?: FileLockAcquisitionErrorHandler): T {
+  private withLock<T>(fn: (tasksFile: string) => T, onAcquisitionError?: FileLockAcquisitionErrorHandler): T {
     if (this.locked) {
       throw new Error('TaskStore: reentrant lock detected');
     }
     this.locked = true;
     try {
-      this.ensureDirs();
-      return withFileLock(this.lockFile, fn, { onAcquisitionError: onAcquisitionError ?? this.onAcquisitionError });
+      const tasksFile = path.join(this.ensureTaskDirectory(), TASKS_FILE_NAME);
+      return withFileLock(`${tasksFile}.lock`, () => fn(tasksFile), {
+        onAcquisitionError: onAcquisitionError ?? this.onAcquisitionError,
+      });
     } finally {
       this.locked = false;
     }
