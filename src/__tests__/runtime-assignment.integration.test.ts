@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Command } from 'commander';
@@ -744,6 +744,39 @@ describe('runtime assignment invocation', () => {
     expect(getProvider).toHaveBeenCalledWith('mock');
     expect(call).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ model: 'directory-model' }));
     expect(parseYaml(readFileSync(created.tasksFile, 'utf8')).tasks[0]).not.toHaveProperty('runtime_assignment');
+  });
+
+  it.skipIf(process.platform === 'win32')('saves a task whose workflow reads a project policy through a linked .takt', async ({ onTestFinished }) => {
+    await observeTaskSaveProviders();
+    const workflow = 'linked-project-policy';
+    const workflows = join(projectDir, 'workflows');
+    const policies = join(projectDir, 'facets', 'policies');
+    mkdirSync(workflows, { recursive: true });
+    mkdirSync(policies, { recursive: true });
+    writeFileSync(join(policies, 'local-review.md'), 'Review locally.\n\n{{machine_check:ai-antipattern/redundant-optional-call}}\n');
+    writeFileSync(join(workflows, `${workflow}.yaml`), stringifyYaml({
+      name: workflow,
+      steps: [{
+        name: 'review',
+        instruction: 'Review the source.',
+        policy: 'local-review',
+        rules: [{ condition: 'when(true)', next: 'COMPLETE' }],
+      }],
+    }));
+    const external = mkdtempSync(join(tmpdir(), 'takt-task-linked-config-'));
+    onTestFinished(() => rmSync(external, { recursive: true, force: true }));
+    const target = join(external, '.takt');
+    renameSync(projectDir, target);
+    symlinkSync(target, projectDir, 'dir');
+    const { saveEnqueuedTaskFile } = await import('../infra/task/enqueuedTaskFile.js');
+
+    const created = await saveEnqueuedTaskFile(projectCwd, 'Review the source', { workflow });
+
+    expect(created.tasksFile).toBe(join(projectDir, 'tasks.yaml'));
+    expect(parseYaml(readFileSync(join(target, 'tasks.yaml'), 'utf8')).tasks[0]).toMatchObject({
+      name: created.taskName,
+      workflow,
+    });
   });
 
   it('checks workflow and naming providers in the saved task runtime assignment', async () => {

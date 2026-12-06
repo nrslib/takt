@@ -1,5 +1,6 @@
-import { join, resolve, sep } from 'node:path';
+import { join, resolve } from 'node:path';
 import { REPORT_INTERNAL_NAMESPACE } from '../models/reserved-report-names.js';
+import { isPathInside } from '../../shared/utils/pathBoundary.js';
 import { artifactBoundary } from '../../shared/utils/private-path-identity.js';
 import type { TaskReviewScope } from './review-scope.js';
 
@@ -11,11 +12,8 @@ export function progressNotesDirectory(reportDir: string): string {
 
 /** Paths are repository-root relative, matching TaskReviewScope. */
 export function excludeProgressNotesPaths(paths: readonly string[], repositoryRoot: string, reportDir: string): string[] {
-  const directory = resolve(progressNotesDirectory(reportDir));
-  return paths.filter((path) => {
-    const absolute = resolve(repositoryRoot, path);
-    return absolute !== directory && !absolute.startsWith(`${directory}${sep}`);
-  });
+  const directory = progressNotesDirectory(reportDir);
+  return paths.filter((path) => !isPathInside(directory, resolve(repositoryRoot, path)));
 }
 
 export function excludeProgressNotesScope(scope: TaskReviewScope, repositoryRoot: string, reportDir: string): TaskReviewScope {

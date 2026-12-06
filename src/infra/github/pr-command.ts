@@ -9,11 +9,11 @@ export async function runPrCommand(
   signal?.throwIfAborted();
   return new Promise<string>((resolve, reject) => {
     let terminationError: unknown;
-    const child = execFile('gh', args, { cwd, encoding: 'utf-8', maxBuffer }, (error, stdout) => {
+    const child = execFile('gh', args, { cwd, encoding: 'utf-8', maxBuffer }, (error, stdout, stderr) => {
       clearTimeout(timer);
       signal?.removeEventListener('abort', abort);
       if (terminationError !== undefined) reject(terminationError);
-      else if (error !== null) reject(error);
+      else if (error !== null) reject(Object.assign(error, { stderr }));
       else resolve(stdout);
     });
     // Wait for exit through the callback, including on cancellation.

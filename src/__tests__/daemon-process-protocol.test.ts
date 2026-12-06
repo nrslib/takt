@@ -17,6 +17,17 @@ const change = { operationId: 'save-1', expectedVersion: 0, session: turnState()
 const request: TurnProcessMessage = { ...common, kind: 'daemon_request', turn, requestId: 'rpc-1', request: { kind: 'save_conversation', change } };
 
 describe('daemon turn process protocol', () => {
+  it('roundtrips optional director image IDs in the admission request', () => {
+    const admission = { kind: 'accept_director_message', eventId: 'image-event', requestId: 'image-request',
+      conversationId: 'manager', occurredAt: '2026-12-04T00:00:00Z', text: 'Inspect', origin: 'director',
+      imageAttachmentIds: ['11111111-1111-4111-8111-111111111111'] };
+    const frame = { ...request, request: admission };
+    expect(parseTurnProcessMessage(JSON.parse(JSON.stringify(frame)), common.launchId)).toEqual(frame);
+    for (const imageAttachmentIds of [['unknown'], '../image.png', [null]]) {
+      expect(() => parseTurnProcessMessage({ ...frame, request: { ...admission, imageAttachmentIds } }, common.launchId)).toThrow();
+    }
+  });
+
   it('roundtrips request cancellation using the existing launch, turn and request identity', () => {
     const cancellation = { ...common, kind: 'cancel_daemon_request', turn, requestId: 'rpc-1' };
     expect(parseTurnProcessMessage(JSON.parse(JSON.stringify(cancellation)), common.launchId)).toEqual(cancellation);
@@ -221,6 +232,39 @@ describe('daemon turn process protocol', () => {
     expect(StoredResultSchema.parse(JSON.parse(JSON.stringify(stored)))).toEqual(stored);
   });
 
+  it('preserves a created goal proposal through IPC send and receive validation and storage', () => {
+    const outcome = { kind: 'completed', result: { kind: 'proposal_created',
+      proposal: { revision: 7, repositoryDirectory: '/repository' }, message: 'ゴール案を作成しました' } };
+    const message = { ...common, kind: 'turn_finished', turn, outcome };
+    const sent = parseTurnProcessMessage(message, common.launchId);
+    expect(parseTurnProcessMessage(JSON.parse(JSON.stringify(sent)), common.launchId)).toEqual(message);
+    const stored = { ...turn, event: acceptedEvent, outcome };
+    expect(StoredResultSchema.parse(JSON.parse(JSON.stringify(stored)))).toEqual(stored);
+  });
+
+  it.each([
+    { proposal: null },
+    { proposal: { revision: 0, repositoryDirectory: '/repository' } },
+    { proposal: { revision: -1, repositoryDirectory: '/repository' } },
+    { proposal: { revision: 1.5, repositoryDirectory: '/repository' } },
+    { proposal: { revision: Number.MAX_SAFE_INTEGER + 1, repositoryDirectory: '/repository' } },
+    { proposal: { repositoryDirectory: '/repository' } },
+    { proposal: { revision: 7 } },
+    { proposal: { revision: 7, repositoryDirectory: 42 } },
+    { proposal: { revision: 7, repositoryDirectory: '' } },
+    { proposal: { revision: 7, repositoryDirectory: 'relative/repository' } },
+    { proposal: { revision: 7, repositoryDirectory: '/repository', extra: true } },
+    { message: null },
+    { extra: true },
+  ])('rejects malformed created goal proposal results at the IPC and storage boundaries: %#', (invalid) => {
+    const result = { kind: 'proposal_created', proposal: { revision: 7, repositoryDirectory: '/repository' },
+      message: 'ゴール案を作成しました', ...invalid };
+    expect(() => parseTurnProcessMessage({ ...common, kind: 'turn_finished', turn,
+      outcome: { kind: 'completed', result } }, common.launchId)).toThrow();
+    expect(() => StoredResultSchema.parse({ ...turn, event: acceptedEvent,
+      outcome: { kind: 'completed', result } })).toThrow();
+  });
+
   it.each<DaemonProcessMessage>([
     { ...common, kind: 'initialize', conversationId: turn.conversationId, assignment: turnState().assignment, configDirectory: '/config' },
     { ...common, kind: 'start_turn', input: { event: acceptedEvent, turn, state: turnState() } },
@@ -267,7 +311,7 @@ describe('daemon turn process protocol', () => {
 
   it.each([
     { ...common, kind: 'daemon_reply', turn, requestId: 'rpc', reply: { kind: 'event_accepted', admission: { kind: 'accepted', eventId: 'event', operationId: 'operation', acceptedSequence: 1 } } },
-    { ...common, kind: 'daemon_reply', turn, requestId: 'rpc', reply: { kind: 'notification_saved', notificationId: 'notice' } },
+    { ...common, kind: 'daemon_reply', turn, requestId: 'rpc', reply: { kind: 'notification_saved', notificationId: 'notice', saved: true } },
     { ...common, kind: 'daemon_reply', turn, requestId: 'rpc', reply: { kind: 'delivery', conversationId: 'conversation', assignment: turnState().assignment, connectedPorts: ['tui'] } },
     { ...common, kind: 'daemon_reply', turn, requestId: 'rpc', reply: { kind: 'error', code: 'version_conflict', message: 'conflict' } },
   ])('validates reply $reply.kind', (value) => {

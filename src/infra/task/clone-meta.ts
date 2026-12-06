@@ -17,6 +17,48 @@ export function getCloneMetaPath(projectDir: string, branch: string, metadataDir
     : path.join(metadataDirectory, `${encodeBranchName(branch)}.json`);
 }
 
+export function readCloneMetadata(filePath: string): { branch: string | undefined; clonePath: string } | undefined {
+  let content: string;
+  try {
+    content = fs.readFileSync(filePath, 'utf8');
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return undefined;
+    throw error;
+  }
+  let value: unknown;
+  try {
+    value = JSON.parse(content);
+  } catch (error) {
+    if (error instanceof SyntaxError) return undefined;
+    throw error;
+  }
+  if (typeof value !== 'object' || value === null || !('clonePath' in value)
+    || typeof value.clonePath !== 'string' || !path.isAbsolute(value.clonePath) || value.clonePath.includes('\0')) {
+    return undefined;
+  }
+  return { branch: 'branch' in value && typeof value.branch === 'string' ? value.branch : undefined, clonePath: value.clonePath };
+}
+
+export function readClonePathInventory(projectDir: string): { paths: string[]; hasUnknownPath: boolean } {
+  const directory = path.join(projectDir, '.takt', CLONE_META_DIR);
+  let files: string[];
+  try {
+    files = fs.readdirSync(directory);
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return { paths: [], hasUnknownPath: false };
+    throw error;
+  }
+  const paths: string[] = [];
+  let hasUnknownPath = false;
+  for (const file of files) {
+    if (!file.endsWith('.json')) continue;
+    const metadata = readCloneMetadata(path.join(directory, file));
+    if (metadata !== undefined) paths.push(metadata.clonePath);
+    else hasUnknownPath = true;
+  }
+  return { paths, hasUnknownPath };
+}
+
 export function saveCloneMeta(projectDir: string, branch: string, clonePath: string, metadataDirectory?: string): void {
   writeCloneMeta(projectDir, branch, clonePath, metadataDirectory, true);
 }

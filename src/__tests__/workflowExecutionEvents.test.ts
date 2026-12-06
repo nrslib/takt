@@ -25,6 +25,8 @@ import type { ReportReferenceDiagnostic } from '../core/workflow/instruction/rep
 import type { ReportReferenceConsumer } from '../core/workflow/instruction/prepared-instruction.js';
 import { TaskPrefixWriter } from '../shared/ui/TaskPrefixWriter.js';
 import { isQueryActive, registerQuery, unregisterQuery } from '../infra/claude/query-manager.js';
+import { makeMachineCheckEvidence } from './helpers/machine-check-evidence.js';
+import { machineCheckFingerprint } from '../core/workflow/machine-checks/attempts.js';
 
 class TestEngine extends EventEmitter {
   public abort = vi.fn();
@@ -1072,6 +1074,44 @@ describe('bindWorkflowExecutionEvents', () => {
       type: 'workflow_abort',
       failureCategory,
     });
+  });
+
+  it('preserves machine check kind and evidence in execution state and the validated terminal payload', () => {
+    const { bridge, engine } = createBridgeHarness();
+    const machineCheckEvidence = makeMachineCheckEvidence();
+    const identities = {
+      artifactStepId: machineCheckFingerprint('edit'),
+      branchAncestry: [{
+        parallel: machineCheckFingerprint('reviewers'),
+        occurrence: 1,
+        branch: machineCheckFingerprint('edit'),
+      }],
+    };
+    expect(machineCheckEvidence).toMatchObject(identities);
+
+    engine.emit(
+      'workflow:abort',
+      { iteration: 2 },
+      'machine check exhausted',
+      'machine_check',
+      {
+        kind: 'machine_check',
+        step: 'edit',
+        reason: 'machine check exhausted',
+        error: 'machine check exhausted',
+        machineCheckEvidence,
+      },
+    );
+    const payload = bridge.prepareTerminalPublicationPayload();
+
+    const expectedFailure = {
+      step: 'edit',
+      error: 'machine check exhausted',
+      kind: 'machine_check',
+      machineCheckEvidence: { ...machineCheckEvidence, ...identities },
+    };
+    expect(bridge.state.failure).toEqual(expectedFailure);
+    expect(payload.failure).toEqual(expectedFailure);
   });
 
   it('workflow complete event が TraceQL discovery を完了出力へ渡す', () => {

@@ -36,11 +36,15 @@ import {
 import { layoutPromptRows, resolvePromptContentWidth } from './promptLayout.js';
 import { resolveSlashCompletions } from './slashCompletion.js';
 import { useSlashCompletion } from './useSlashCompletion.js';
+import { useSkillCompletion } from './useSkillCompletion.js';
+import { composeSkillMessage, parseSkillInput, SKILL_PREFIX, SKILL_TOOLS } from './skillInput.js';
+import { loadSkill, SkillReadError } from './skillFiles.js';
 import type {
   InteractiveResultSource,
   TuiConversation,
   TuiHandoffId,
   TuiLocalCommand,
+  TuiSubmission,
 } from './tuiConversation.js';
 import { drainPendingWork, useImagePaste, type PendingWork } from './useImagePaste.js';
 
@@ -96,6 +100,7 @@ export interface ConversationCarryOver {
 }
 
 export interface ConversationViewProps {
+  readonly enableSkillExpansion?: boolean;
   readonly ui: ConversationUiText;
   readonly lang: 'en' | 'ja';
   readonly conversation: TuiConversation;
@@ -154,6 +159,7 @@ function transcriptEntry(role: TranscriptEntry['role'], content: string): Transc
 
 /** Owns the editable conversation frame, queued turns and terminal handoffs. */
 export function ConversationView({
+  enableSkillExpansion,
   ui,
   lang,
   conversation,
@@ -272,9 +278,12 @@ export function ConversationView({
   // Resolved once per render: the keys and the box must agree on the row width.
   // The IME caret must fit the reported width, even below the legacy minimum.
   const contentWidth = resolvePromptContentWidth(columns, 1);
+  const skillCompletion = useSkillCompletion(editor.text, enableSkillExpansion === true);
+  const skillTabReadyRef = useRef(false);
   const allCompletions = useMemo(
-    () => resolveSlashCompletions(editor.text, lang, conversation.commandAvailability),
-    [conversation.commandAvailability, editor.text, lang],
+    () => skillCompletion.active ? skillCompletion.candidates
+      : resolveSlashCompletions(editor.text, lang, conversation.commandAvailability),
+    [conversation.commandAvailability, editor.text, lang, skillCompletion.active, skillCompletion.candidates],
   );
   const slashCompletion = useSlashCompletion(allCompletions);
   const { completions, completionIndex, reset: resetCompletion } = slashCompletion;
@@ -460,6 +469,7 @@ export function ConversationView({
 
   const updateEditor = useCallback((next: EditorState) => {
     writeEditor(next);
+    skillTabReadyRef.current = false;
     resetCompletion();
   }, [writeEditor, resetCompletion]);
 
@@ -505,8 +515,24 @@ export function ConversationView({
       && !cancellingRef.current
       && inFlightRef.current?.id === submissionId;
     try {
+      let submissionText = text;
+      let skillError: string | undefined;
+      const request = enableSkillExpansion === true ? parseSkillInput(text) : null;
+      if (request?.kind === 'error') {
+        skillError = getLabel(`tui.skills.${request.code}`, lang, { tools: SKILL_TOOLS.join(', ') });
+      } else if (request?.kind === 'skill') {
+        try {
+          submissionText = composeSkillMessage(request, await loadSkill(request.tool, request.name));
+        } catch (error) {
+          if (!(error instanceof SkillReadError)) throw error;
+          skillError = getLabel('tui.skills.readFailed', lang, {
+            reference: `${request.tool}:${request.name}`, paths: error.paths.join('\n'),
+          });
+        }
+        if (!isCurrent()) return;
+      }
       const submitInput = {
-        text,
+        text: submissionText,
         abortSignal: controller.signal,
         onAssistantChunk: (chunk: string) => {
           if (!isCurrent()) {
@@ -549,7 +575,9 @@ export function ConversationView({
           }
         },
       };
-      const outcome = submitMode === 'summarize'
+      const outcome: TuiSubmission = skillError !== undefined
+        ? { kind: 'error', message: skillError }
+        : submitMode === 'summarize'
         ? await conversation.createInstruction(submitInput)
         : await conversation.submit(submitInput);
       if (!isCurrent()) {
@@ -598,7 +626,7 @@ export function ConversationView({
       inFlightRef.current = null;
       exit({ kind: 'failed', error });
     }
-  }, [appendTranscript, commitThinking, columns, conversation, exit, submitMode, lang]);
+  }, [appendTranscript, commitThinking, columns, conversation, exit, submitMode, lang, enableSkillExpansion]);
 
   /**
    * Opens a turn for `text`, leaving the prompt alone.
@@ -793,11 +821,13 @@ export function ConversationView({
       return;
     }
     const queued = queueRef.current;
+    const isBoundary = (line: string): boolean => conversation.isCommandLine(line)
+      || (enableSkillExpansion === true && line.startsWith(SKILL_PREFIX));
     const [head] = queued;
     if (head === undefined) {
       return;
     }
-    if (conversation.isCommandLine(head)) {
+    if (isBoundary(head)) {
       writeQueue(queued.slice(1));
       submitLine(head);
       return;
@@ -805,14 +835,14 @@ export function ConversationView({
     let end = 0;
     while (end < queued.length) {
       const line = queued[end];
-      if (line === undefined || conversation.isCommandLine(line)) {
+      if (line === undefined || isBoundary(line)) {
         break;
       }
       end += 1;
     }
     writeQueue(queued.slice(end));
     submitLine(queued.slice(0, end).join('\n'));
-  }, [conversation, submitLine, writeQueue]);
+  }, [conversation, submitLine, writeQueue, enableSkillExpansion]);
   // Assigned in an effect rather than during render: React may throw a render
   // away, and the ref must hold the function of the render that was committed.
   useEffect(() => {
@@ -878,6 +908,18 @@ export function ConversationView({
       return;
     }
 
+    if (skillCompletion.active && key.tab) {
+      if (completions.length === 1 || skillTabReadyRef.current) {
+        const selected = completions[completionIndex];
+        if (selected !== undefined) updateEditor(replaceEditorText(editorRef.current, selected.command));
+      } else if (completions.length > 1) {
+        skillTabReadyRef.current = true;
+      }
+      return;
+    }
+    if (skillCompletion.active && completions.length > 0 && (key.upArrow || key.downArrow)) {
+      skillTabReadyRef.current = true;
+    }
     if (slashCompletion.handleInput(key, (text) => {
       updateEditor(replaceEditorText(editorRef.current, text));
     })) return;

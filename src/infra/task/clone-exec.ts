@@ -1,6 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
+import { StringDecoder } from 'node:string_decoder';
 import { createLogger, getErrorMessage, guardChildProcessStreams } from '../../shared/utils/index.js';
 import {
   toCloneBaseRef,
@@ -405,6 +406,9 @@ export function runGitCommandAbortable(
 
     let stdout = '';
     let stderr = '';
+    const stdoutDecoder = new StringDecoder('utf8');
+    const stderrDecoder = new StringDecoder('utf8');
+    let outputFinished = false;
     let settled = false;
     let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
     let timeoutKillTimer: ReturnType<typeof setTimeout> | undefined;
@@ -419,10 +423,20 @@ export function runGitCommandAbortable(
       guardTeardown();
     };
 
+    const finishOutput = (): void => {
+      if (outputFinished) {
+        return;
+      }
+      outputFinished = true;
+      stdout += stdoutDecoder.end();
+      stderr += stderrDecoder.end();
+    };
+
     const resolveOnce = (): void => {
       if (settled) {
         return;
       }
+      finishOutput();
       settled = true;
       cleanup();
       resolve({ stdout, stderr });
@@ -432,6 +446,7 @@ export function runGitCommandAbortable(
       if (settled) {
         return;
       }
+      finishOutput();
       settled = true;
       if (terminateChild) {
         terminateProcessGroup(child, 'SIGTERM');
@@ -460,11 +475,11 @@ export function runGitCommandAbortable(
     };
 
     abortSignal?.addEventListener('abort', onAbort, { once: true });
-    child.stdout?.on('data', (chunk) => {
-      stdout += chunk.toString('utf-8');
+    child.stdout?.on('data', (chunk: Buffer | string) => {
+      stdout += typeof chunk === 'string' ? chunk : stdoutDecoder.write(chunk);
     });
-    child.stderr?.on('data', (chunk) => {
-      stderr += chunk.toString('utf-8');
+    child.stderr?.on('data', (chunk: Buffer | string) => {
+      stderr += typeof chunk === 'string' ? chunk : stderrDecoder.write(chunk);
     });
     const guardTeardown = guardChildProcessStreams(child, (error, source) => {
       rejectOnce(
@@ -475,6 +490,7 @@ export function runGitCommandAbortable(
       );
     });
     child.on('close', (code) => {
+      finishOutput();
       if (timeoutKillTimer) {
         clearTimeout(timeoutKillTimer);
       }

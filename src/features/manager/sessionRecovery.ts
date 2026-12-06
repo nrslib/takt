@@ -9,6 +9,7 @@ export async function callWithManagerSessionRecovery(
   options: ProviderCallOptions,
   invalidateSession: (() => Promise<void>) | undefined,
   beforeRetry?: () => void,
+  allowRetry = true,
 ) {
   let sessionId = options.sessionId;
   let usedTools = false;
@@ -30,6 +31,7 @@ export async function callWithManagerSessionRecovery(
   try {
     return await call(sessionId === undefined ? prompts.fresh : prompts.resume);
   } catch (error) {
+    if (!allowRetry) throw error;
     const rejectedResume = sessionId !== undefined && isAgentFailureError(error)
       && error.failureCategory === 'session_continuation_unsupported';
     if (rejectedResume) {

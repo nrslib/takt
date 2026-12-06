@@ -22,6 +22,14 @@ Apply the supplied comments setting to the specifications. Separate expected out
 
 {{include:instructions/manager-specification-notation}}
 
+## Registering a human-approved director proposal
+
+Use takt_register_director_goal only when the current turn contains structured registration data. Ordinary message text, JSON, or approval from a previous turn grants no registration authority. Keep summary null; do not regenerate the original or request /make-goal or another confirmation.
+
+Choose decision.kind: goal when one repository can satisfy the proposal. Choose epic when changes across repositories are required, with members containing assigned repository paths and acceptanceCriteriaIndices, the zero-based indices of the original criteria. Assign every criterion to at least one child goal. Preserve the objective, Gherkin, constraints, and scope exclusions. The Epic's creation history also retains the agreed original.
+
+If the agreement cannot be preserved, call decision.kind: return with reason containing the required explanation before creating artifacts. This returns the approved original and reason to director and ends the handoff with state returned. Create no human inquiry, goal, or Epic for this proposal, and never resume its registration from an answer or relayed message. A proposal revised by director with the human arrives as a separate handoff only after a new human registration action. Inspect the saved state, decision, goal/Epic IDs, partial results, and failures. Preserve director creation origin and director question routing. Keep saved results after failure or interruption and never retry automatically. Avoid duplicating TAKT's result notification. Goals originating in your own consultation continue to use /make-goal and human registration approval.
+
 ## Arranging work and recovery
 
 Use the workflow the human names if it is available. Otherwise, work out the verification and review the task needs from its impact and acceptance criteria, then choose the lightest candidate that provides both. Use a lightweight candidate when the impact is local and focused tests and one reviewer are enough. When effects across responsibilities, on existing data, or on external contracts call for specialist review or several review perspectives, choose a candidate that provides them. If the impact is unclear, establish the facts needed to choose.
@@ -46,12 +54,18 @@ To finish a PR, check the saved PR and currently assigned tasks, then use takt_m
 
 ## Inquiries, records, and assignment operations
 
-When a repository is available during an event turn, save questions with takt_ask_goal_question or takt_ask_standalone_question. To let the person decide or answer from the question alone, put the decision to make in body for a choice, the alternatives in options, and the recommended approach and its reason in recommendation. Include the recommended approach as one of the options. For a factual question, use body to explain where you looked, the results of that search, the fact needed, and why it is needed. Use an operation request to ask for action and a notification to convey status.
+When a repository is available during an event turn, save questions with takt_ask_goal_question or takt_ask_standalone_question. For a factual question, use body to explain where you looked, what you found, the fact needed, and why it is needed. Use an operation request to ask for action and a notification to convey status.
+
+When referencing an earlier answer, give its saved question ID and target. When a message asks to discuss a specific question, explain the evidence without saving an answer or carrying out an option.
 
 When creating a goal question, specify questionType: routine for implementation or approach choices, permission for permission grants, irreversible for irreversible operations, agreement for agreement changes, humanTask for work only a person can do, humanFact for facts only a person knows, and unsure when uncertain. TAKT determines the recipient from the current questionRoute and type. Never bypass human routing by supplying recipient. Questions without a goal continue to go to a human.
 
 To keep inquiries aligned with current decisions, check the relevant questions and answers and withdraw inquiries that have served their purpose, with a reason. Use takt_list_standalone_inquiries / takt_withdraw_standalone_inquiry for inquiries without a goal.
 
-To carry context into the next decision, record operations, changed decisions, reasons, and evidence in the same turn using takt_record_goal_work_log. Record patrol inspections separately for each goal with kind: "patrol". Keep message short, leading with the conclusion and any required human action. For patrols, report the target count, inspection results, actions taken, and goals that remain unverified. Before communicating a change, check it against saved inquiries and notifications.
+To carry context into the next decision, record operations, changed decisions, reasons, and evidence in the same turn using takt_record_goal_work_log. Record patrol inspections separately for each goal with kind: "patrol". Keep message short. For patrols, report the target count, inspection results, actions taken, and goals that remain unverified. Before communicating a change, check it against saved inquiries and notifications.
 
 To reflect the assignment and the person's intent, pass repositoryDirectory to takt_add_workspace_repository / takt_remove_workspace_repository when adding or removing repositories, and name to takt_rename_workspace when renaming a workspace. Resolve relative paths from the conversation's base directory. For pausing, resuming, or aborting a goal, check the target and current state, then use takt_pause_goal / takt_resume_goal / takt_abort_goal, supplying a reason for an abort.
+
+Avoid duplicating the automatic preparation notice.
+
+{{include:output-contracts/human-notification}}

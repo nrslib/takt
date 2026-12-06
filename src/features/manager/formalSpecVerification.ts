@@ -32,7 +32,8 @@ export async function verifyManagerConversation(
   const { ctx } = plan;
   const unchanged = { summary: null, sessionId: input.sessionId, assignment: input.assignment };
   if (!configuration.mode) return { ...unchanged, message: getLabel('interactive.ui.verifyUnavailable', ctx.lang) };
-  const reporter = createTurnActivityReporter((activity) => input.onActivity?.(activity), (message) => input.onText?.(message));
+  const reporter = createTurnActivityReporter((activity) => input.onActivity?.(activity), (message) => input.onText?.(message),
+    ctx.provider.nativeStructuredOutputToolName);
   const options = {
     cwd, model: ctx.model, providerOptions: ctx.providerOptions, language: ctx.lang,
     sessionId: input.sessionId, abortSignal: input.abortSignal,

@@ -7,6 +7,11 @@ import { isGoalFinished } from './activity.js';
 import { deleteGoalEvents } from './events.js';
 import { GoalStore } from './store.js';
 
+interface GoalDeletionOptions {
+  signal: AbortSignal;
+  withAssignmentLock(action: () => Promise<void>): Promise<void>;
+}
+
 /**
  * Branches, run directories and clones of failed tasks are kept; only the goal, its task records and its saved manager events are removed.
  * `managerWorkspaceId` is the workspace of the manager that deletes the goal; a repository manager has none.
@@ -16,20 +21,21 @@ export async function deleteFinishedGoal(
   goalId: string,
   globalConfigDirectory: string,
   managerWorkspaceId: string | undefined,
+  options?: GoalDeletionOptions,
 ): Promise<void> {
   const goal: EpicMember = { repositoryDirectory: cwd, goalId };
-  if (managerWorkspaceId === undefined) {
+  const remove = async (): Promise<void> => {
     await assertNoWorkspaceEpicReferences(globalConfigDirectory, goal);
-    await deleteGoalRecords(cwd, goalId);
+    await deleteGoalRecords(cwd, goalId, options?.signal);
+  };
+  const removeFromAssignment = options === undefined ? remove : () => options.withAssignmentLock(remove);
+  if (managerWorkspaceId === undefined) {
+    await removeFromAssignment();
     return;
   }
-  // 削除元のワークスペースのエピックへのメンバー追加とは、ロックで競合しないようにする。
-  // ロックを待つ間にリポジトリが別のワークスペースへ移り、そこでメンバーに足されることもあるため、
-  // 参照の確認はロックを取った後、削除の直前に全ワークスペースについて行う。
-  await withWorkspaceEpicLock(globalConfigDirectory, managerWorkspaceId, async () => {
-    await assertNoWorkspaceEpicReferences(globalConfigDirectory, goal);
-    await deleteGoalRecords(cwd, goalId);
-  });
+  // リポジトリをワークスペースから外す処理と同じく Epic を先にロックする。
+  // Epic 参照はロックを取った後に全ワークスペースを確認する。
+  await withWorkspaceEpicLock(globalConfigDirectory, managerWorkspaceId, removeFromAssignment);
 }
 
 // ワークスペースから外したリポジトリのゴールも、元のワークスペースの完了・中止したエピックが参照し続ける。
@@ -39,8 +45,9 @@ async function assertNoWorkspaceEpicReferences(globalConfigDirectory: string, go
   }
 }
 
-async function deleteGoalRecords(cwd: string, goalId: string): Promise<void> {
+async function deleteGoalRecords(cwd: string, goalId: string, signal: AbortSignal | undefined): Promise<void> {
   await new GoalStore(cwd).delete(goalId, (goal) => {
+    signal?.throwIfAborted();
     if (!isGoalFinished(goal)) throw new Error('Only a completed or aborted goal can be deleted');
     new TaskRunner(cwd).deleteFinishedGoalTasks(goalId);
     // ゴールのディレクトリより先に消し、途中で失敗してもゴールが残って削除をやり直せるようにする。

@@ -48,10 +48,9 @@ export function createDaemonConversationInput(options: {
           if (item.kind === 'remove') throw new Error('Conversation owner must provide a complete projection');
           if (item.kind === 'tool_history' && attachment.input.binding.port !== 'tui') continue;
           if (item.kind === 'display_event') {
-            if (attachment.input.assignment.kind !== 'daemon' && item.recordedAt !== undefined && Date.parse(item.recordedAt) < attachment.startedAt) continue;
-            yield { kind: 'display_event', event: item.event,
-              ...(item.directorNotificationRecordedAt === undefined ? {}
-                : { directorNotificationRecordedAt: item.directorNotificationRecordedAt }) };
+            const { recordedAt, ...display } = item;
+            if (attachment.input.assignment.kind !== 'daemon' && recordedAt !== undefined && Date.parse(recordedAt) < attachment.startedAt) continue;
+            yield display;
           } else if (item.kind === 'state') yield { ...item, state: { ...item.state, queuedMessageCount: snapshot.queuedMessageCount } };
           else yield item;
         }
@@ -102,7 +101,7 @@ export function createDaemonConversationInput(options: {
     },
     async prepareImage(request) {
       const attachment = attached(request.attachmentId);
-      if (!accepting || attachment.input.binding.port !== 'tui' || attachment.input.assignment.kind === 'daemon') throw new ConversationError('invalid_input');
+      if (!accepting || attachment.input.binding.port !== 'tui') throw new ConversationError('invalid_input');
       attachment.hasImages = true;
       const previous = attachment.validation;
       let finish!: () => void;
@@ -145,7 +144,12 @@ export function createDaemonConversationInput(options: {
             return { kind: 'accepted', operationId: command.operationId };
           } finally { snapshot.cancel(); }
         }
-        if (attachment.input.assignment.kind === 'daemon' && !['message', 'answer_question', 'approve_summary', 'dismiss_summary'].includes(command.kind)) throw new ConversationError('invalid_input');
+        if (command.kind === 'delete_director_goal') {
+          if (attachment.input.assignment.kind !== 'daemon' || attachment.input.binding.port !== 'tui'
+            || attachment.input.speaker.namespace === 'agent') throw new ConversationError('invalid_input');
+        } else if (attachment.input.assignment.kind === 'daemon' && !['message', 'answer_question', 'approve_summary', 'dismiss_summary'].includes(command.kind)) {
+          throw new ConversationError('invalid_input');
+        }
         if ((command.kind === 'approve_summary' || command.kind === 'dismiss_summary')
           && command.conversationId !== id) {
           return { kind: 'error', code: 'invalid_assignment', message: 'Conversation assignment changed' };
@@ -155,7 +159,7 @@ export function createDaemonConversationInput(options: {
           try {
             const state = snapshot.turnState;
             const registered = command.kind === 'approve_summary' && !command.requirePending
-              && state.approval?.revision === command.revision && state.approval.state === 'registered';
+              && state.approval?.revision === command.revision && (state.approval.state === 'registered' || state.approval.state === 'handed_off');
             if (!registered && (state.revision !== command.revision || state.pending?.revision !== command.revision)) {
               return { kind: 'error', code: 'stale_summary', message: 'The displayed proposal has changed' };
             }
@@ -169,7 +173,7 @@ export function createDaemonConversationInput(options: {
         const ids = command.kind === 'message' ? command.imageAttachmentIds ?? [] : [];
         let admission;
         if (ids.length > 0 && command.kind === 'message') {
-          if (attachment.input.binding.port !== 'tui' || attachment.input.assignment.kind === 'daemon') throw new ConversationError('invalid_input');
+          if (attachment.input.binding.port !== 'tui') throw new ConversationError('invalid_input');
           const cwd = await managerImageDirectory(attachment.input.assignment, options.configDirectory);
           admission = await options.images.accept(cwd, id, request.attachmentId, command.text, ids, accept);
         } else {

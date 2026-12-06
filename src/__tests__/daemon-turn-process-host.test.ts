@@ -156,6 +156,25 @@ it('does not release an interrupted turn until forced termination is confirmed',
   expect(f.post).toHaveBeenCalledExactlyOnceWith({ kind: 'turn_finished', turn: input.turn, outcome: { kind: 'interrupted' } });
   await f.host.close();
 });
+it('starts Windows tree termination on shutdown acknowledgement while IPC is connected', async () => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+  try {
+    const child = childFixture(); const f = fixture();
+    f.host.start(turnStart(), new AbortController().signal); child.receive({ kind: 'ready' });
+    const closing = f.host.close();
+    expect(child.terminate).not.toHaveBeenCalled();
+    child.receive({ kind: 'shutdown_complete' });
+    expect(child.child.connected).toBe(true);
+    expect(child.terminate).toHaveBeenCalledOnce();
+    expect(f.post).not.toHaveBeenCalled();
+    child.exit.resolve({ code: 1, signal: null });
+    await closing;
+    expect(f.post).toHaveBeenCalledOnce();
+  } finally {
+    Object.defineProperty(process, 'platform', platform);
+  }
+});
 it('treats disconnect as failure only after process exit and ignores stale launch notifications', async () => {
   const child = childFixture(); const f = fixture(); const input = turnStart();
   f.host.start(input, new AbortController().signal); child.receive({ kind: 'ready' });

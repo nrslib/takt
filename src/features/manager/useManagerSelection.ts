@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import type { Key } from 'ink';
 import type { ManagerDisplayGoal } from './savedEvents.js';
-import type { PendingQuestion } from './inquiryAnswer.js';
+import { isPendingHumanQuestion, type PendingQuestion } from './inquiryAnswer.js';
 import { isGoalFinished } from '../../infra/goals/activity.js';
 
 export type GoalOperation = 'pause' | 'resume' | 'abort' | 'delete';
@@ -41,7 +41,7 @@ export function useManagerSelection() {
   const open = (kind: ManagerSelectionCommand, snapshot: {
     questions: readonly PendingQuestion[]; goals: readonly ManagerDisplayGoal[];
   }): boolean => {
-    snapshot = { ...snapshot, questions: snapshot.questions.filter(({ question }) => question.kind !== 'approval') };
+    snapshot = { ...snapshot, questions: snapshot.questions.filter(({ question }) => isPendingHumanQuestion(question)) };
     latest.current = snapshot;
     if (kind === 'answer') {
       if (snapshot.questions.length === 0) { update(null); return false; }
@@ -54,7 +54,7 @@ export function useManagerSelection() {
     return true;
   };
   const refresh = (snapshot: Parameters<typeof open>[1]): void => {
-    snapshot = { ...snapshot, questions: snapshot.questions.filter(({ question }) => question.kind !== 'approval') };
+    snapshot = { ...snapshot, questions: snapshot.questions.filter(({ question }) => isPendingHumanQuestion(question)) };
     latest.current = snapshot;
     const target = current.current;
     if (target === null) return;

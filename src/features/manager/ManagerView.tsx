@@ -4,9 +4,9 @@ import { Box, Text, useStdout } from 'ink';
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactElement } from 'react';
 import { useManagerAbortConfirmation, type ManagerGoalConfirmationTarget } from './useManagerAbortConfirmation.js';
 import { useManagerQuestionAnswer, type SaveManagerAnswer } from './useManagerQuestionAnswer.js';
-import type { PendingQuestion } from './inquiryAnswer.js';
+import { includesPendingQuestion, isPendingHumanQuestion, questionDiscussionMessage, questionProject, type PendingQuestion } from './inquiryAnswer.js';
 import { useManagerSummaryApproval } from './useManagerSummaryApproval.js';
-import { MAKE_GOAL_COMMAND, useManagerInput } from './useManagerInput.js';
+import { useManagerInput } from './useManagerInput.js';
 import { ManagerAnswerDialog } from './ManagerAnswerDialog.js';
 import { ManagerAbortDialog } from './ManagerAbortDialog.js';
 import { ManagerSummaryDialog } from './ManagerSummaryDialog.js';
@@ -20,15 +20,17 @@ import { formatGoalName } from './goalDisplay.js';
 import type { ManagerExecutionContext } from './startupResolution.js';
 import type { ConversationIpcClient } from './conversationIpcClient.js';
 import type { ConversationCommand, OperationResult } from './conversationPort.js';
-import { CLEAR_COMMAND } from './conversationCommands.js';
+import { CLEAR_COMMAND, MAKE_GOAL_COMMAND } from './conversationCommands.js';
+import { makeGoalRequest } from './goalProposalRequest.js';
 import type { ConversationActivity } from '../../shared/types/conversation-activity.js';
 import { MAX_VISIBLE_ROWS, PromptInput } from '../tui/PromptInput.js';
 import { layoutPromptRows } from '../tui/promptLayout.js';
 import { resolveSlashCompletions } from '../tui/slashCompletion.js';
-import { useSlashCompletion } from '../tui/useSlashCompletion.js';
+import { useConversationSkillCompletion } from '../tui/useConversationSkillCompletion.js';
+import { prepareSkillSubmission } from '../tui/skillSubmission.js';
 import { TranscriptView, type TranscriptEntry } from '../tui/TranscriptEntryView.js';
 import { StatusLine } from '../tui/StatusLine.js';
-import { applyEditorKey, createEditorState, type EditorState } from '../tui/editorState.js';
+import { applyEditorKey, createEditorState, rememberEditorText, type EditorState } from '../tui/editorState.js';
 import { FALLBACK_USER_MESSAGE_COLORS } from '../tui/terminalColors.js';
 import { toDisplayText, toSingleLineText } from '../tui/displayText.js';
 import { getErrorMessage } from '../../shared/utils/index.js';
@@ -65,6 +67,8 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
   const [editor, setEditor] = useState(editorRef.current);
   const answerEditorRef = useRef(createEditorState(''));
   const [answerEditor, setAnswerEditor] = useState(answerEditorRef.current);
+  const discussionEditorRef = useRef(createEditorState(''));
+  const [discussionEditor, setDiscussionEditor] = useState(discussionEditorRef.current);
   const [entries, setEntries] = useState<TranscriptEntry[]>(() => initialDiagnostics.map((content) => ({ role: 'system', content: toDisplayText(content) })));
   const [transcriptGeneration, setTranscriptGeneration] = useState(0);
   const [approve, setApprove] = useState(false);
@@ -101,15 +105,14 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     return () => { stdout.off('resize', handleResize); };
   }, [stdout]);
   const contentWidth = Math.max(1, (columns ?? 80) - 6);
-  const bodyWidth = Math.max(1, (columns ?? 80) - 2);
+  const bodyWidth = Math.max(1, (columns ?? 80) - 4);
   const ja = lang === 'ja';
   const resetChoice = (): void => { selected.current = false; setApprove(false); };
   const abortConfirmation = useManagerAbortConfirmation({ selected, setApprove, resetChoice });
   const { abortTarget, setAbortTarget } = abortConfirmation;
-  const questionAnswer = useManagerQuestionAnswer(bodyWidth);
-  const { answerTarget, clearAnswer, beginAnswer } = questionAnswer;
+  const questionAnswer = useManagerQuestionAnswer(bodyWidth, lang);
+  const { answerTarget, clearAnswer, beginAnswer, discussion, finishDiscussion } = questionAnswer;
   const selection = useManagerSelection();
-  const slashCompletion = useSlashCompletion(resolveSlashCompletions(editor.text, lang, { formalSpec: true }, MANAGER_COMMANDS));
   const state = snapshot.state;
   const busy = sending || state?.running != null || (state?.queuedMessageCount ?? 0) > 0;
   const running = state?.running;
@@ -132,8 +135,11 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
   }, [running?.operationId, running?.generation, snapshot.connection]);
   active.current = busy;
   const canApprove = snapshot.connection === 'connected' && snapshot.readStatus === 'complete';
+  const appendDisplayText = (content: string, role: TranscriptEntry['role']): void => {
+    if (mounted.current) setEntries((previous) => [...previous, { role, content: toDisplayText(content) }]);
+  };
   const append = (content: string, role: TranscriptEntry['role'] = 'system'): void => {
-    if (mounted.current) setEntries((previous) => [...previous, { role, content: toDisplayText(sanitizeSensitiveText(content)) }]);
+    appendDisplayText(sanitizeSensitiveText(content), role);
   };
   const appendUserMessage = (message: { operationId: string; message: string }): void => {
     if (displayedMessages.current.has(message.operationId)) return;
@@ -174,6 +180,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
   const { pending, setPending } = summaryApproval;
   const edit = (next: EditorState): void => { editorRef.current = next; setEditor(next); };
   const editAnswer = (next: EditorState): void => { answerEditorRef.current = next; setAnswerEditor(next); };
+  const editDiscussion = (next: EditorState): void => { discussionEditorRef.current = next; setDiscussionEditor(next); };
   const currentAssignment = snapshot.items.find((item) => item.kind === 'assignment')?.assignment ?? assignment;
   if (currentAssignment.kind === 'daemon') throw new Error('Manager view received a director assignment');
   const epicItems = snapshot.items.flatMap((item) => item.kind === 'epic' ? [item] : []);
@@ -183,7 +190,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     ? [] : formatManagerEpicDetail(epics.selected, lang, bodyWidth);
   const goals = snapshot.items.flatMap((item) => item.kind === 'goal' ? [item.goal] : []);
   const questions: PendingQuestion[] = snapshot.items.flatMap((item): PendingQuestion[] => {
-    if (item.kind !== 'inquiry') return [];
+    if (item.kind !== 'inquiry' || !isPendingHumanQuestion(item.inquiry.question)) return [];
     const { target, question, objective } = item.inquiry;
     if (target.goalId === null) return [{ ...target, question }];
     if (objective === undefined) throw new Error('Missing inquiry objective');
@@ -194,12 +201,21 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     if (snapshot.connection !== 'connected' || snapshot.readStatus === 'complete') savingAnswer.current = null;
   }, [snapshot.connection, snapshot.readStatus]);
   useEffect(() => {
-    if (snapshot.connection !== 'connected' || snapshot.readStatus !== 'complete' || answerTarget === null) return;
-    if (!questions.some(({ question }) => question.id === answerTarget.pending.question.id)) {
+    if (snapshot.connection !== 'connected' || snapshot.readStatus !== 'complete') return;
+    if (answerTarget !== null && !includesPendingQuestion(questions, answerTarget.pending)) {
       clearAnswer(answerTarget.pending.question.id);
       editAnswer(createEditorState(''));
     }
-  }, [snapshot.connection, snapshot.readStatus, snapshot.items]);
+    if (discussion !== null && !includesPendingQuestion(questions, discussion.pending)) {
+      const draft = discussionEditorRef.current.text;
+      finishDiscussion();
+      editDiscussion(createEditorState(''));
+      if (draft.trim() !== '') {
+        edit(rememberEditorText(editorRef.current, draft));
+        append(getLabel('manager.discussionDraftSaved', lang));
+      } else append(getLabel('manager.discussionClosed', lang));
+    }
+  }, [snapshot.connection, snapshot.readStatus, snapshot.items, discussion]);
   useEffect(() => {
     setPending(state?.pending ?? null);
     resetChoice();
@@ -312,7 +328,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
         if (current.connection === 'connected'
           && !(interrupted?.operationId === output.operationId && interrupted.generation === output.generation)
           && (running == null || running.operationId === output.operationId && running.generation === output.generation)) {
-          append(output.message, 'assistant');
+          appendDisplayText(output.message, 'thinking');
         }
       } else if (output.kind === 'progress' || output.kind === 'reply' || output.kind === 'notice') {
         append(output.message, output.kind === 'reply' ? 'assistant' : 'system');
@@ -335,17 +351,22 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     if (await send({ kind: 'approve_summary', revision, conversationId }) === null) registering.current = false;
   };
   const submit = (text: string): void => {
-    const summaryRequest = text.trim() === MAKE_GOAL_COMMAND;
+    const discussing = finishDiscussion();
+    const summaryRequest = discussing === null && text.trim() === MAKE_GOAL_COMMAND;
     if (summaryRequest) setSummarizing(true);
     resetChoice();
     const sending = messageQueue.current.then(async () => {
+      if (!mounted.current || exiting.current) return;
       const resolved = await images.resolve(text);
-      void send({ kind: 'message', ...(resolved.ids.length === 0 ? {} : { imageAttachmentIds: resolved.ids }),
-        text: summaryRequest ? getLabel('manager.goSummaryRequest', lang) : resolved.text,
-        ...(summaryRequest ? { display: false, requestProposal: true } : {}) },
+      const prepared = await prepareSkillSubmission(resolved.text, lang);
+      if (!mounted.current || exiting.current) return;
+      if (prepared.kind === 'error') { append(prepared.message); return; }
+      const command = summaryRequest ? makeGoalRequest(lang) : { kind: 'message' as const,
+        text: discussing === null ? prepared.text : questionDiscussionMessage(discussing, prepared.text, lang) };
+      void send({ ...command, ...(resolved.ids.length === 0 ? {} : { imageAttachmentIds: resolved.ids }) },
       (accepted) => {
         if (summaryRequest) summaryOperation.current = accepted;
-        if (text.trim() === CLEAR_COMMAND) clearOperation.current = accepted;
+        if (discussing === null && text.trim() === CLEAR_COMMAND) clearOperation.current = accepted;
       }).then((id) => { if (id === null && summaryRequest) setSummarizing(false); });
     });
     messageQueue.current = sending.catch((error: unknown) => {
@@ -404,14 +425,23 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     resetChoice(); selection.close(); epics.open();
     void client.refresh().catch((error: unknown) => append(getErrorMessage(error)));
   };
-  const visibleEditor = answerTarget === null ? editor : answerEditor;
+  const questionInput = answerTarget !== null || discussion !== null;
+  const visibleEditor = discussion !== null ? discussionEditor : answerTarget !== null ? answerEditor : editor;
   const conversationInput = !epicsOpen && answerTarget === null && selection.selection === null && abortTarget === null;
+  const slashCompletion = useConversationSkillCompletion(visibleEditor.text, conversationInput,
+    discussion === null ? resolveSlashCompletions(editor.text, lang, { formalSpec: true }, MANAGER_COMMANDS) : []);
+  const resetCompletion = slashCompletion.reset;
+  useEffect(() => { resetCompletion(); }, [discussion, resetCompletion]);
   const [imageNotice, setImageNotice] = useState<string | null>(null);
   const images = useManagerImages({ lang, client, connection: snapshot.connection, enabled: conversationInput && !exiting.current,
-    insert: (text) => { edit(applyEditorKey(editorRef.current, { kind: 'insert', text })); slashCompletion.reset(); },
+    insert: (text) => {
+      if (discussion === null) edit(applyEditorKey(editorRef.current, { kind: 'insert', text }));
+      else editDiscussion(applyEditorKey(discussionEditorRef.current, { kind: 'insert', text }));
+      slashCompletion.reset();
+    },
     notice: setImageNotice,
   });
-  const summaryVisible = !epicsOpen && !registering.current && pending !== null && selection.selection === null && answerTarget === null && abortTarget === null;
+  const summaryVisible = !epicsOpen && !registering.current && pending !== null && selection.selection === null && !questionInput && abortTarget === null;
   const selectingSummary = summaryVisible && editor.text === '';
   const repositoryDirectories = currentAssignment.repositoryDirectories;
   const startupRepositoryDirectory = assignment.startupRepositoryDirectory ?? cwd;
@@ -487,12 +517,12 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
   }
   const toolContentHeight = epicsOpen || selection.selection !== null || answerTarget !== null || abortTarget !== null ? 0
     : Math.max(0, (rows ?? 24) - promptRows - 2 - completionRows - 1 - hintRows - queueRows
-      - (splitStatus ? 2 : 1) - (summaryVisible ? 6 : 0)
+      - (splitStatus ? 2 : 1) - (summaryVisible ? 6 : 0) - Number(discussion !== null)
       - Number(snapshot.connection !== 'connected') - Number(snapshot.readStatus !== 'complete') - Number(state?.interrupted === true));
   const toolHeight = tools.height(toolContentHeight);
   useManagerInput({
-    exiting, active, registering, savingAnswer, editorRef: answerTarget === null ? editorRef : answerEditorRef,
-    edit: answerTarget === null ? edit : editAnswer, submit, images, currentHandlers: currentInputHandlers,
+    exiting, active, registering, savingAnswer, editorRef: discussion !== null ? discussionEditorRef : answerTarget !== null ? answerEditorRef : editorRef,
+    edit: discussion !== null ? editDiscussion : answerTarget !== null ? editAnswer : edit, submit, images, currentHandlers: currentInputHandlers,
     onExit: () => { void images.stop().then(onExit); }, contentWidth, canApprove,
     abortTurn: () => {
       const running = latest.current.state?.running;
@@ -520,15 +550,14 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
   const statusLabel = elapsed === undefined ? displayedActivity
     : displayedActivity === '' ? elapsed : `${displayedActivity} ${elapsed}`;
   return <Box flexDirection="column">
-    <TranscriptView key={transcriptGeneration} entries={entries} userMessageColors={FALLBACK_USER_MESSAGE_COLORS}
-      startupNotice={getLabel('manager.experimentalNotice', lang)} />
+    <TranscriptView key={transcriptGeneration} entries={entries} userMessageColors={FALLBACK_USER_MESSAGE_COLORS} />
     {epicsOpen ? epicNoticeLines.length > 0 && <Text wrap="truncate-end">{epicNoticeLines.join('\n')}</Text>
       : noticeMessages.map((text) => <Text key={text}>{text}</Text>)}
     {epics.navigation !== null && <ManagerEpicDialog navigation={epics.navigation} epics={epicItems} index={epics.index}
       detailLines={epicDetailLines} pageRows={epicPageRows} titleLines={epicTitleLines} hintLines={epicHintLines}
       lang={lang} workspace={currentAssignment.kind === 'workspace'} />}
     {selection.selection !== null && <ManagerSelectionDialog selection={selection.selection} lang={lang} />}
-    {answerTarget !== null && selection.selection === null && <ManagerAnswerDialog answerTarget={answerTarget} bodyText={questionAnswer.bodyText} lang={lang} />}
+    {answerTarget !== null && selection.selection === null && <ManagerAnswerDialog answerTarget={answerTarget} bodyText={questionAnswer.bodyText} bodyRange={questionAnswer.bodyRange} lang={lang} />}
     {!epicsOpen && abortTarget !== null && selection.selection === null && <ManagerAbortDialog abortTarget={abortTarget} approve={approve} lang={lang} />}
     {summaryVisible && <ManagerSummaryDialog approve={approve} lang={lang} />}
     {!epicsOpen && toolHeight > 0 && <ToolActivityView page={tools.page(toolHeight)} state={tools.state} labels={tools.labels} height={toolHeight} />}
@@ -536,15 +565,21 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     <StatusLine busy={busy} label={statusLabel} streamed="" />
     {queueRows > 0 && <QueueView heading={queueHeading}
       lines={queuedMessages.slice(0, queueRows - 1).map((message) => sanitizeSensitiveText(message))} />}
+    {discussion !== null && <Text bold wrap="truncate-end">{getLabel('manager.discussionHeading', lang, {
+      id: discussion.pending.question.id.slice(0, 8), project: toDisplayText(questionProject(discussion.pending)),
+    })}</Text>}
     <PromptInput text={visibleEditor.text} cursor={visibleEditor.cursor} contentWidth={contentWidth}
-      placeholder={answerTarget === null ? (ja ? 'ゴールを相談してください' : 'Discuss your goal') : (ja ? '回答を入力してください' : 'Enter your answer')}
+      placeholder={discussion !== null ? getLabel('manager.discussionPlaceholder', lang)
+        : answerTarget === null ? (ja ? 'ゴールを相談してください' : 'Discuss your goal') : getLabel('manager.answerPrompt', lang)}
       hint={inputHint} showHint={false}
       maxVisibleRows={epicsOpen ? epicPromptRows : undefined}
       completions={conversationInput ? slashCompletion.completions : []}
       completionIndex={slashCompletion.completionIndex}
       maxVisibleCompletions={3}
       disabled={epicsOpen || selection.selection !== null || abortTarget !== null || selectingSummary} />
-    {epicsOpen ? <Text dimColor wrap="truncate-end">{epicFooterLines.join('\n')}</Text> : <Box flexWrap="wrap">{hintItems.map((item) =>
+    {discussion !== null ? <Text dimColor>{getLabel('manager.discussionHint', lang)}</Text>
+      : questionInput || selection.selection?.kind === 'answer' ? null
+      : epicsOpen ? <Text dimColor wrap="truncate-end">{epicFooterLines.join('\n')}</Text> : <Box flexWrap="wrap">{hintItems.map((item) =>
       <Box key={item} width={measureWidth(item)} flexShrink={0}><Text dimColor>{item}</Text></Box>,
     )}</Box>}
     <Box flexDirection={splitStatus ? 'column' : 'row'} width={statusWidth}>

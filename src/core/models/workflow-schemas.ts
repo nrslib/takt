@@ -11,6 +11,7 @@ import {
   PermissionModeSchema,
   ReportRelativePathSchema,
   QualityGatesSchema,
+  MachineChecksSchema,
   RuntimeConfigSchema,
 } from './schema-base.js';
 import {
@@ -543,6 +544,7 @@ const AgentParallelSubStepRawObjectSchema = z.object({
   rules: WorkflowRulesSchema.optional(),
   output_contracts: OutputContractsFieldSchema,
   quality_gates: QualityGatesSchema,
+  machine_checks: MachineChecksSchema,
   pass_previous_response: z.boolean().optional(),
   parallel: z.never().optional(),
   concurrency: z.never().optional(),
@@ -614,6 +616,7 @@ const WorkflowCallParallelSubStepRawSchema = z.object({
   rules: WorkflowRulesSchema.optional(),
   output_contracts: z.never().optional(),
   quality_gates: z.never().optional(),
+  machine_checks: z.never().optional(),
   pass_previous_response: z.never().optional(),
   parallel: z.never().optional(),
   concurrency: z.never().optional(),
@@ -743,6 +746,7 @@ function createWorkflowStepRawSchema(options?: { relaxWorkflowCallConditions?: b
     rules: WorkflowRulesSchema.optional(),
     output_contracts: OutputContractsFieldSchema,
     quality_gates: QualityGatesSchema,
+    machine_checks: MachineChecksSchema,
     pass_previous_response: z.boolean().optional(),
     parallel: z.union([z.array(ParallelSubStepRawSchema), DynamicParallelRawSchema]).optional(),
     concurrency: z.number().int().min(1).optional(),
@@ -778,6 +782,20 @@ function createWorkflowStepRawSchema(options?: { relaxWorkflowCallConditions?: b
         code: z.ZodIssueCode.custom,
         path: ['completion_retry'],
         message: 'completion_retry is only supported on agent steps',
+      });
+    }
+    if (data.machine_checks !== undefined && stepKind !== 'agent') {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['machine_checks'],
+        message: 'machine_checks is only supported on agent steps and parallel agent sub-steps',
+      });
+    }
+    if (data.machine_checks !== undefined && (data.parallel !== undefined || data.arpeggio !== undefined)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['machine_checks'],
+        message: 'machine_checks is not supported on parallel parent or arpeggio steps',
       });
     }
     if (stepKind !== 'workflow_call') {
@@ -963,6 +981,7 @@ function createWorkflowStepRawSchema(options?: { relaxWorkflowCallConditions?: b
         'team_leader',
         'output_contracts',
         'quality_gates',
+        'machine_checks',
         'pass_previous_response',
         'dynamic_facets',
       ] as const) {

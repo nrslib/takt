@@ -66,6 +66,7 @@ export interface WorkflowStepFragmentResolverOptions {
 interface InternalWorkflowStepFragmentResolverOptions extends WorkflowStepFragmentResolverOptions {
   outerParams: ReadonlyMap<string, FragmentParamDeclaration>;
   rulePathMappings: WorkflowStepFragmentRulePathMapping[];
+  machineCheckOffsets: WeakMap<RawRecord, number>;
 }
 
 interface ExpandedStep {
@@ -108,6 +109,7 @@ const MAX_STEP_FRAGMENT_DEPTH = 64;
 const MAX_STEP_FRAGMENT_REFERENCES = 512;
 const COMPLETION_RETRY_KEY = 'completion_retry';
 const DEPRECATED_COMPLETION_RETRY_KEY = 'review_completion';
+const MACHINE_CHECKS_KEY = 'machine_checks';
 
 function normalizeCompletionRetryAlias(
   step: RawRecord,
@@ -559,12 +561,6 @@ function expandStep(
   const fragmentUses = getOwnValue(fragment, 'uses');
   const fragmentValue = expandedBase.value;
   const boundPaths = boundFragment.boundPaths.map((path) => [...stepPath, ...path]);
-  const fragmentProvenance = [
-    ...(fragmentUses === undefined
-      ? expandedBase.provenance
-      : withoutOverriddenProvenance(expandedBase.provenance, expandedBase.value, fragmentInline, stepPath)),
-    ...collectFragmentProvenance(fragmentInline, uses, resolved.path, stepPath),
-  ].filter((entry) => !boundPaths.some((path) => isPathWithin(entry.stepPath, path)));
   const callerRuleSpec = getOwnValue(step, 'rules');
   const inlineStep = removeUses(step);
   try {
@@ -579,6 +575,14 @@ function expandStep(
   delete inlineStep.rules;
   delete inlineStep.with;
   const merged = mergeStepValues(fragmentValue, inlineStep);
+  const fragmentChecks = getOwnValue(fragmentValue, MACHINE_CHECKS_KEY);
+  const inlineChecks = getOwnValue(inlineStep, MACHINE_CHECKS_KEY);
+  const appendMachineChecks = Array.isArray(fragmentChecks) && Array.isArray(inlineChecks);
+  if (appendMachineChecks) {
+    // Enclosing fragments collect provenance from the original caller objects, including parallel children.
+    options.machineCheckOffsets.set(value, fragmentChecks.length);
+    merged[MACHINE_CHECKS_KEY] = [...fragmentChecks, ...inlineChecks];
+  }
   const fragmentParallelContext = getOwnValue(fragmentInline, 'parallel') === undefined
     ? expandedBase.parallelContext
     : { scope: fragmentScope, stack: fragmentStack };
@@ -596,8 +600,23 @@ function expandStep(
       stepPath,
     );
   if (!isRecord(expanded.value)) throw workflowError(options.workflowPath, `step using fragment "${uses}" must be an object`);
+  const fragmentProvenance = [
+    ...(fragmentUses === undefined
+      ? expandedBase.provenance
+      : withoutOverriddenProvenance(
+        expandedBase.provenance, fragmentValue, fragmentInline, stepPath,
+        options.machineCheckOffsets.has(fragment) ? MACHINE_CHECKS_KEY : undefined,
+      )),
+    ...collectFragmentProvenance(fragment, uses, resolved.path, stepPath, (owner, key) =>
+      key === MACHINE_CHECKS_KEY && getBoundStepFragmentSource(owner) !== undefined
+        ? (options.machineCheckOffsets.get(owner) ?? 0)
+        : undefined),
+  ].filter((entry) => !boundPaths.some((path) => isPathWithin(entry.stepPath, path)));
   const provenance = [
-    ...withoutOverriddenProvenance(fragmentProvenance, fragmentValue, inlineStep, stepPath),
+    ...withoutOverriddenProvenance(
+      fragmentProvenance, fragmentValue, inlineStep, stepPath,
+      appendMachineChecks ? MACHINE_CHECKS_KEY : undefined,
+    ),
     ...expanded.provenance,
   ];
   const dependencies = [
@@ -668,6 +687,7 @@ export function resolveWorkflowStepFragments(raw: unknown, options: WorkflowStep
     ...options,
     outerParams: getWorkflowParamDeclarations(raw),
     rulePathMappings,
+    machineCheckOffsets: new WeakMap(),
   };
   const steps: unknown[] = [];
   for (const [index, step] of rawSteps.entries()) {

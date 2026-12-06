@@ -3,6 +3,7 @@ import type { ClaudeHeadlessCallOptions } from '../claude-headless/types.js';
 import { resolveClaudeDenyRules } from '../claude/read-deny.js';
 import { resolveAnthropicApiKey, resolveClaudeCliPath } from '../config/index.js';
 import type { AgentResponse } from '../../core/models/index.js';
+import { PROVIDER_NATIVE_STRUCTURED_OUTPUT_TOOL_NAME } from '../../shared/types/provider.js';
 import { keepsAllowedToolWithoutEdit as keepsClaudeAllowedToolWithoutEdit } from './allowed-tool-edit-policy.js';
 import {
   assertOutputSchema,
@@ -49,6 +50,7 @@ function toHeadlessOptions(options: ProviderCallOptions): ClaudeHeadlessCallOpti
 }
 
 export class ClaudeHeadlessProvider implements Provider {
+  readonly nativeStructuredOutputToolName = PROVIDER_NATIVE_STRUCTURED_OUTPUT_TOOL_NAME;
   readonly supportsStructuredOutput = true;
   readonly supportsIsolatedStructuredExecution = true;
   readonly supportsNativeImageInput = false;

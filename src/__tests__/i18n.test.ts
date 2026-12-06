@@ -7,6 +7,21 @@ import { getLabel, getLabelObject } from '../shared/i18n/index.js';
 
 
 describe('getLabel', () => {
+  it.each(['syntax', 'tool', 'name', 'readFailed'])('resolves distinct Japanese and English skill error labels for %s', (code) => {
+    const vars: Record<string, string> = code === 'tool'
+      ? { tools: 'claude, codex, opencode' }
+      : code === 'readFailed'
+      ? { reference: 'codex:missing', paths: '/home/test/.agents/skills/missing/SKILL.md\n/home/test/.codex/skills/missing/SKILL.md' }
+      : {};
+    const labels = (['ja', 'en'] as const).map((lang) => getLabel(`tui.skills.${code}`, lang, vars));
+    for (const label of labels) {
+      expect(label.trim().length).toBeGreaterThan(0);
+      for (const value of Object.values(vars)) expect(label).toContain(value);
+      expect(label).not.toMatch(/\{(?:tools|reference|paths)\}/u);
+    }
+    expect(labels[0]).not.toBe(labels[1]);
+  });
+
   it.each(['ja', 'en'] as const)('expands the manager, operation and result in every director result notice for %s', (lang) => {
     const values = { managerId: `manager-${'a'.repeat(64)}`, operationId: '11111111-1111-4111-8111-111111111111', message: 'saved result' };
     for (const key of ['director.managerReply', 'director.managerError', 'director.managerInterrupted']) {

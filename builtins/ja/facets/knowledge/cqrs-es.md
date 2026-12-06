@@ -361,6 +361,16 @@ Aggregate に入れてよい検証は「イベント再生だけで再現でき�
 
 例: アップロード完了コマンドでは、Aggregate は「このセッションのownerと実行者が一致するか」「現在状態で完了可能か」を判断する。保存先object keyの文字列形式や、そのkeyが現在user/tenantの領域かどうかは、コマンド送信前にUseCase層で検証する。
 
+### 前処理で使う事実の取得
+
+コマンドやイベントの前処理を見直すときは、保護したい操作と、確認が必要な呼び出し経路を特定する。たとえば所属 ID の確認で作成イベントを毎回読むと、直後の Aggregate 復元が同じ事実を読み直す。イベントの ID で1件引けることは、追加参照が必要だという根拠にはならない。
+
+| 必要な事実 | 取得元と整合性 |
+|------|------|
+| 送信前に分かる所属 ID や、イベントに付随する業務上の事実 | 検証済みの入力や配送済みのイベント。コマンドの所属は対象の状態と照合できる |
+| 今回のコマンドが対象とする Aggregate の状態 | 正規の Aggregate 復元で得られる状態。外部状態の確認とロックはそれを担う境界で扱う |
+| 外部 callback が ID しか持たない経路で必要な属性 | 用途に合う Read Model。遅延や欠落が許されない安全条件には、必要な整合性を保証する参照元を使う |
+
 ### Command 意図と事前 Query
 
 Command は「現在の状態を見て何の command を送るか」ではなく、「利用者や外部処理が何をしたいか」を表す。現在状態に基づく Add / Update / Delete / Noop の判断は、同じ Aggregate の Read Model ではなく、復元済み Aggregate に寄せる。
@@ -510,7 +520,7 @@ class InventoryReleaseHandler(private val commandGateway: CommandGateway) {
 
 ## Query側の設計
 
-Query側はイベント駆動のPubSubモデルで動作する。Projection が EventHandler でRead Modelを更新し、Query側はRead Modelを参照する。
+Projection はイベントから Query の用途に合った Read Model を作る。たとえば業務画面に変更履歴が必要なら、公開できる項目を履歴用の Read Model に投影する。イベントストアは Aggregate の復元や Projection の再構築に使われる。
 
 イベント配信はPubSub（メッセージブローカー経由）で全インスタンスに配信する。同一インスタンスへの配信を前提とする仕組みは、配送保証が確認できない限り使わない。
 
@@ -578,13 +588,27 @@ Aggregate → Event Bus → Projection(@EventHandler) → Repository(Read Model)
 
 ## 結果整合性
 
-コマンド発行後の Projection 待機は、同一 API レスポンスで更新後 Read Model を返す明示的な同期契約がある場合に限る。画面側が入力値やIDを保持できる場合、サーバーは待機せず、Read Model の収束を通常の参照 API で扱う。
+非同期の Projection では、コマンドの受付、書き込みの確定、対象 Read Model への反映を別々に観測する。同じ操作の書き込みが確定していても、直後の Query は空や更新前の値を返すことがある。
+
+| 観測できた事実 | 判断できる範囲 |
+|------|------|
+| コマンドの受付応答 | その API が保証する受付段階 |
+| 対象操作の書き込みが確定 | 書き込み済み。Query 側で見えるかは別途確認 |
+| 関連する更新を含む証拠がない Read Model で、空または古い値を観測 | その読み取りで最新の状態は未確認 |
+| 対象操作の状態を Read Model で観測 | その操作について投影済みの状態を確認 |
+| 投影を待つ期限に到達 | 期限内に反映を確認できなかった。書き込み結果は元の応答や操作状態から判定 |
+
+たとえば作成成功の応答の直後に詳細が空なら、確認済みなのは作成の成功までである。同じ ID で反映を確認でき、新しい ID で作成し直すと二重登録になり得る。書き込みの応答自体がなければ結果は不明であり、元の操作の状態や冪等性キーで追跡する。
+
+投影の処理位置を根拠にする場合は、その位置が対象の投影・ストリームまたはパーティションで比較でき、該当する更新が読み取ったデータに適用済みであるという保証が必要になる。古い値を読んだ後に別の API で進捗を確認しても、すでに取得した値の鮮度は変わらない。対象範囲まで反映済みのスナップショットであれば、その時点の不在も確認できる。
+
+後続処理の前提として対象を漏れなく列挙する必要がある場合は、確定した対象範囲と、その範囲までの投影を確認する。たとえば削除対象を列挙する処理では、最大の処理位置だけで途中の欠番やコミット前の書き込みを除外できない。到達確認に必要な処理位置は配送済みのメタデータや基盤 API から取り、そこで判定できない欠番が残る設計では、必要な範囲だけを専用の処理で読む余地がある。
 
 ### リアクティブポーリング
 
 コマンド発行 → Projection更新完了を非ブロッキングなポーリングで待機するパターン。リアクティブポーリングはリクエストスレッドを占有しない待機であり、`while` ループと `Thread.sleep` で同期的に待つ実装ではない。
 
-ポーリングの判定はイベント通知ではなく、Read Model を再取得して期待する状態になったかを predicate で確認する。条件を満たすまで一定間隔で再取得し、timeout または maxAttempts に達したら待機を打ち切る。
+待機条件は、Read Model の再取得結果に今回の操作の必要な状態が現れたこと。通知は再取得のきっかけにできる。たとえば同じ対象で処理をやり直せる場合、前回の COMPLETE は今回の完了を示さない。操作 ID や対象の更新位置で今回の反映を識別し、タイムアウトや試行上限に達したら確認を打ち切る。
 
 ```kotlin
 // UseCase: コマンド送信 → ポーリングで完了待機
@@ -605,7 +629,7 @@ fun execute(input: PlaceOrderInput): Mono<PlaceOrderOutput> {
 private fun pollForCompletion(orderId: String): Mono<Void> {
     return ReactivePolling.waitFor(
         supplier = { orderRepository.findById(orderId).orElse(null) },
-        condition = { it.sagaCompleted || it.status == OrderStatus.CONFIRMED },
+        condition = { it?.status == OrderStatus.CONFIRMED },
         timeout = Duration.ofSeconds(60),
         maxAttempts = 300
     )
@@ -626,15 +650,7 @@ while (Instant.now().isBefore(deadline)) {
 return pollForCompletion(orderId).thenReturn(PlaceOrderOutput(orderId))
 ```
 
-ポーリングが適切なケース:
-- Saga が完了するまでレスポンスを返したくない場合
-- コマンド発行後に作成されたリソースのIDを返す場合
-
-ポーリングが不要なケース:
-- コマンド発行だけで完了する単純な操作（結果を待たない）
-- UIがリアルタイム更新を必要としない場合
-
-サーバー側で待たない場合は、コマンド受付後に `202 Accepted` と追跡IDを返し、フロントエンドが読み取りAPIをロングポーリングまたは通常ポーリングする。ユーザー体験上の即時性が必要なら SSE や WebSocket も選択肢に含める。
+同じレスポンスで更新後の Read Model を返す契約がある場合は、既存の非ブロッキングな待機を使う。生成 ID や受付結果で契約を満たせる場合は、その時点で返せる。たとえば受付用の API なら `202 Accepted` と追跡 ID を返し、呼び出し元が既存の Query API や通知で反映を確認する。
 
 ## Saga vs EventHandler
 

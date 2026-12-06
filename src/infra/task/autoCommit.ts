@@ -2,7 +2,7 @@
  * Auto-commit and push for clone tasks
  *
  * After a successful workflow completion in a shared clone,
- * automatically stages all changes, creates a commit, and
+ * automatically stages task changes, creates a commit, and
  * pushes to origin so the branch is reflected in the main repo.
  * No co-author trailer is added.
  */
@@ -68,10 +68,10 @@ export function resolveAutoCommitOptions(projectDir: string): StageAndCommitOpti
  */
 export class AutoCommitter {
   /**
-   * Auto-commit all changes and push to the main project.
+   * Auto-commit task changes and push to the main project.
    *
    * Steps:
-   * 1. Stage all changes (git add -A)
+   * 1. Stage changes, excluding quality gate logs
    * 2. Check if there are staged changes
    * 3. If changes exist, create a commit with "takt: {taskName}"
    * 4. Push to the main project directory

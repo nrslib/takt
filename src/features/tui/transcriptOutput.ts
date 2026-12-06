@@ -5,13 +5,19 @@ import type { UserMessageColors } from './terminalColors.js';
 
 export const USER_MARKER = '❯ ';
 export const ASSISTANT_MARKER = '● ';
+export const QUEUE_RECEIPT_MARKER = '· ';
 export const THINKING_MARKER = '◇ ';
 export const TOOL_MARKER = '◆ ';
 export const MARKER_WIDTH = 2;
 export const MARKER_INDENT = ' '.repeat(MARKER_WIDTH);
+export const TRANSCRIPT_SEPARATOR = '─'.repeat(12);
 
 const INDENT = MARKER_INDENT;
 const CLEAR_TO_LINE_END = '\x1b[K';
+
+export function formatTranscriptSeparatorOutput(columns: number): string {
+  return `${chalk.gray(TRANSCRIPT_SEPARATOR.slice(0, columns))}\n`;
+}
 
 /**
  * Commit paragraphs without width-dependent newlines or space padding. Native
@@ -21,8 +27,11 @@ const CLEAR_TO_LINE_END = '\x1b[K';
  */
 export function formatTranscriptEntryOutput(entry: TranscriptEntry, colors: UserMessageColors): string {
   const lines = toDisplayText(entry.content).split('\n');
-  if (entry.role === 'system') {
-    return `${chalk.dim(lines.map((line) => `${INDENT}${line}`).join('\n'))}\n\n`;
+  if (entry.role === 'system' || entry.role === 'queue_receipt') {
+    const isQueueReceipt = entry.role === 'queue_receipt';
+    const marker = isQueueReceipt ? QUEUE_RECEIPT_MARKER : INDENT;
+    const style = isQueueReceipt ? chalk.gray : chalk.dim;
+    return `${style(lines.map((line, index) => `${index === 0 ? marker : INDENT}${line}`).join('\n'))}\n\n`;
   }
   if (entry.role === 'assistant') {
     const first = `${chalk.white(ASSISTANT_MARKER)}${lines[0] ?? ''}`;

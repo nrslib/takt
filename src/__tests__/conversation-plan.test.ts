@@ -42,6 +42,26 @@ import {
 import { DEFAULT_INTERACTIVE_TOOLS } from '../features/interactive/interactiveApplication.js';
 import { getLabel } from '../shared/i18n/index.js';
 import { makeSessionContext } from './test-helpers.js';
+import { getGlobalConfigDir } from '../infra/config/paths.js';
+import { resolveFacetByName, resolveFacetByNameWithSource, resolveRefToContent } from '../infra/config/loaders/resource-resolver.js';
+
+it.each(['ja', 'en'] as const)('loads the delegated registration instructions for director and manager in %s', (lang) => {
+  const projectDir = getGlobalConfigDir();
+  const context = { projectDir, lang };
+  for (const agent of ['director', 'manager']) {
+    const source = resolveFacetByNameWithSource(agent, 'instructions', context);
+    expect(source).toBeDefined();
+    const instruction = resolveRefToContent(agent, { [agent]: source! }, projectDir, 'instructions', context);
+    const knowledge = resolveFacetByName(agent, 'knowledge', context);
+    expect(instruction).toContain('Epic');
+    expect(knowledge).toContain('Epic');
+    if (agent === 'manager') {
+      expect(instruction).toContain('takt_register_director_goal');
+      expect(instruction).toContain('acceptanceCriteriaIndices');
+      expect(knowledge).toContain('takt_register_director_goal');
+    }
+  }
+});
 
 function templateVarsFor(name: string, occurrence = 0): Record<string, unknown> {
   const call = mockLoadTemplate.mock.calls.filter((args) => args[0] === name)[occurrence];

@@ -63,6 +63,33 @@ it('admits a director TUI question answer as an inquiry answer', async () => {
   f.port.close();
 });
 
+it('admits structured Director goal deletion only from the Director TUI', async () => {
+  const command = { kind: 'delete_director_goal' as const, target: {
+    managerId: conversationId({ kind: 'repository', repositoryDirectory: '/repo' }),
+    repositoryDirectory: '/repo', goalId: '550e8400-e29b-41d4-a716-446655440000',
+  } };
+  const director = await fixture('daemon');
+  const manager = await fixture('repository');
+  const slack = await director.port.open({ ...director.selected, binding: { ...director.selected.binding, port: 'slack' } }, director.delivery);
+  try {
+    await expect(director.port.submit({ attachmentId: slack.attachmentId, requestId: 'slack-delete',
+      speaker: director.selected.speaker, command })).rejects.toMatchObject({ code: 'invalid_input' });
+    await expect(manager.port.submit({ attachmentId: manager.opened.attachmentId, requestId: 'manager-delete',
+      speaker: manager.selected.speaker, command })).rejects.toMatchObject({ code: 'invalid_input' });
+    expect(director.ingress.accept).not.toHaveBeenCalled();
+    expect(manager.ingress.accept).not.toHaveBeenCalled();
+
+    await expect(director.port.submit({ attachmentId: director.opened.attachmentId, requestId: 'director-delete',
+      speaker: director.selected.speaker, command })).resolves.toMatchObject({ kind: 'accepted' });
+    expect(director.ingress.accept).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      source: 'tui', conversationId: director.selected.conversationId, event: expect.objectContaining({ kind: 'human_command', command }),
+    }));
+  } finally {
+    await director.port.close();
+    await manager.port.close();
+  }
+});
+
 it.each(['approve_summary', 'dismiss_summary'] as const)('admits director %s only for the currently saved proposal', async (kind) => {
   const f = await fixture('daemon');
   const snapshot = await f.ingress.snapshot(f.selected.conversationId);
@@ -346,6 +373,29 @@ it('admits director messages through the bus and waits for durable admission wit
     conversationId: 'manager', text: 'inspect goal', origin: 'human', eventId: expect.any(String), requestId: expect.any(String) }), signal);
   saved.resolve({ kind: 'event_accepted', admission: { kind: 'accepted', eventId: 'event', operationId: 'admitted', acceptedSequence: 4 } });
   expect(await pending).toMatchObject({ kind: 'accepted', operationId: 'admitted', acceptedSequence: 4, managerId: 'manager' });
+});
+
+it('forwards selected director image IDs to durable admission', async () => {
+  const request = vi.fn(async (): Promise<DaemonStateReply> => ({ kind: 'event_accepted',
+    admission: { kind: 'accepted', eventId: 'event', operationId: 'operation', acceptedSequence: 1 } }));
+  const turn = { conversationId: 'director', operationId: 'turn', generation: 1 };
+  const signal = new AbortController().signal;
+  const imageAttachmentIds = ['11111111-1111-4111-8111-111111111111'];
+  expect(await tellDirectorManager({ bus: { request }, turn }, 'manager', 'Inspect', 'director', signal, '/repo', imageAttachmentIds))
+    .toMatchObject({ kind: 'accepted', managerId: 'manager' });
+  expect(request).toHaveBeenCalledExactlyOnceWith(turn, expect.objectContaining({ kind: 'accept_director_message',
+    conversationId: 'manager', text: 'Inspect', origin: 'director', repositoryDirectory: '/repo', imageAttachmentIds }), signal);
+});
+
+it('reports image admission errors while preserving text-only daemon refusals', async () => {
+  const refusal: DaemonStateReply = { kind: 'error', code: 'forbidden', message: 'Image unavailable' };
+  const request = vi.fn(async (): Promise<DaemonStateReply> => refusal);
+  const context = { bus: { request }, turn: { conversationId: 'director', operationId: 'turn', generation: 1 } };
+  const signal = new AbortController().signal;
+
+  await expect(tellDirectorManager(context, 'manager', 'Inspect', 'director', signal, undefined,
+    ['11111111-1111-4111-8111-111111111111'])).rejects.toThrow();
+  expect(await tellDirectorManager(context, 'manager', 'Text only', 'director', signal)).toEqual(refusal);
 });
 
 it('keeps closed and director inquiries off the human live wire while allowing pending human questions', async () => {

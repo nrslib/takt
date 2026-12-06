@@ -1,6 +1,6 @@
 {
   "name": "takt",
-  "version": "0.78.0",
+  "version": "0.79.0",
   "description": "Workflow control for AI coding agents",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -96,6 +96,7 @@
     "eval:tell": "vitest run --config vitest.config.tell-eval.ts",
     "eval:director:fire": "node --import tsx src/__tests__/helpers/director-fire-evaluation.ts",
     "eval:director:selection": "node --import tsx src/__tests__/helpers/director-selection-evaluation.ts",
+    "eval:director:spec-question": "node --import tsx src/__tests__/helpers/director-spec-question-evaluation.ts",
     "test": "npm run test:type-contracts && npm run test:deepseek-harness:types && npm run test:types && node scripts/run-npm-test.mjs",
     "pretest": "npm run patch:dependencies",
     "test:type-contracts": "tsc --noEmit -p tsconfig.type-contracts.json",
@@ -236,13 +237,15 @@
     "ajv": "^6.12.6",
     "chalk": "^5.3.0",
     "commander": "^12.1.0",
-    "cross-spawn": "^7.0.6",
+    "cross-spawn": "7.1.2",
     "ink": "7.1.1",
+    "minimatch": "11.0.9",
     "react": "19.2.8",
     "semver": "^7.8.5",
     "smol-toml": "1.9.1",
     "string-width": "^8.2.2",
     "traced-config": "^0.3.0",
+    "typescript": "^5.5.0",
     "wanakana": "^5.3.1",
     "wrap-ansi": "10.0.2",
     "yaml": "^2.9.0",
@@ -266,14 +269,13 @@
     "playwright": "1.61.1",
     "promptfoo": "0.126.0",
     "tsx": "4.22.4",
-    "typescript": "^5.5.0",
     "typescript-eslint": "^8.53.1",
     "vitest": "^4.1.12",
     "@anthropic-ai/claude-agent-sdk": "0.3.300",
     "@openai/codex-sdk": "0.172.0",
     "@opencode/client": "2.2.5",
-    "@earendil-works/pi-ai": "1.5.2",
-    "@earendil-works/pi-coding-agent": "1.5.2",
+    "@earendil-works/pi-ai": "1.8.0",
+    "@earendil-works/pi-coding-agent": "1.8.0",
     "marked": "18.0.11"
   },
   "bundleDependencies": [
@@ -284,13 +286,16 @@
     "wrap-ansi"
   ],
   "overrides": {
-    "@earendil-works/pi-agent-core": "1.5.2",
-    "@earendil-works/pi-codemode": "1.5.2",
-    "@earendil-works/pi-mcp": "1.5.2",
-    "@earendil-works/pi-telemetry": "1.5.2",
-    "@earendil-works/pi-tui": "1.5.2",
+    "@informalsystems/quint": {
+      "tar": "8.1.2"
+    },
+    "@earendil-works/pi-agent-core": "1.8.0",
+    "@earendil-works/pi-codemode": "1.8.0",
+    "@earendil-works/pi-mcp": "1.8.0",
+    "@earendil-works/pi-telemetry": "1.8.0",
+    "@earendil-works/pi-tui": "1.8.0",
     "@earendil-works/pi-coding-agent": {
-      "undici": "8.12.3"
+      "undici": "8.12.4"
     },
     "@modelcontextprotocol/client": "2.3.0",
     "@azure/identity": "4.14.1",
@@ -299,7 +304,7 @@
     "vite": "6.4.5",
     "esbuild": "0.28.1",
     "adm-zip": "^0.6.1",
-    "minimatch": "11.0.4",
+    "minimatch": "11.0.9",
     "glob": "14.0.3",
     "zod": "4.6.7",
     "get-uri": {

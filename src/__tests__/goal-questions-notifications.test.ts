@@ -20,7 +20,7 @@ function expectAnswerSelectionGuidance(text: string, questionId: string): void {
   const guidance = text.split('\n').filter((line) => answerMenuKey.test(line));
   expect(guidance).toHaveLength(1);
   expect(guidance[0]).toMatch(answerMenuKey);
-  expect(guidance[0]).not.toContain(questionId);
+  expect(text).toContain(questionId);
 }
 
 describe('saved goal questions', () => {
@@ -78,12 +78,12 @@ describe.each(['ja', 'en'] as const)('human-readable goal notifications in %s', 
   it.each(MANAGER_NOTIFICATION_KINDS)('shows a localized %s heading with project and a complete first objective sentence', (kind) => {
     const text = formatGoalNotification(goal, { kind, body: 'Result' }, language, 'customer-export');
     const lines = text.split('\n');
-    expect(lines[0]).toMatch(/^\[customer-export\] /u);
-    expect(lines[kind === 'awaiting_merge' ? 1 : 0]).toContain(firstSentence);
+    expect(lines[0]).toMatch(/^\*Manager｜.+ · customer-export · /u);
+    expect(lines[0]).toContain(firstSentence);
     expect(text).not.toContain(objective);
     expect(text).not.toContain(goal.id.slice(0, 8));
     expect(text).not.toContain('{');
-    expect(lines[0]).toContain(getLabel(`manager.notificationHumanHeadings.${kind}`, language, { project: 'customer-export', context: '' }));
+    expect(lines[0]).toContain(getLabel(kind === 'awaiting_merge' ? 'manager.slack.prPending' : `manager.slack.goalStatuses.${kind}`, language));
   });
 
   it.each(['1.', '1)', '-', '*', '+', '•', '・'])('extracts the first objective sentence after removing list markers (%s)', (marker) => {
@@ -93,7 +93,7 @@ describe.each(['ja', 'en'] as const)('human-readable goal notifications in %s', 
     const before = structuredClone(current);
     for (const kind of ['custom', 'awaiting_merge'] as const) {
       const lines = formatGoalNotification(current, { kind, body: 'Result' }, language, 'takt').split('\n');
-      const goalLine = lines[kind === 'awaiting_merge' ? 1 : 0]!;
+      const goalLine = lines[0]!.split(' · ')[2]!.slice(0, -1);
       expect(goalLine).toContain(firstSentence);
       expect(goalLine).not.toContain(marker);
       expect(goalLine).not.toContain(secondSentence);
@@ -105,11 +105,7 @@ describe.each(['ja', 'en'] as const)('human-readable goal notifications in %s', 
     const current = { ...goal, objective: ` \t${marker} \t ` };
     for (const kind of ['custom', 'awaiting_merge'] as const) {
       const lines = formatGoalNotification(current, { kind, body: 'Result' }, language, 'takt').split('\n');
-      if (kind === 'awaiting_merge') {
-        expect(lines[1]).toBe(getLabel('manager.notificationHumanGoal', language, { objective: marker }));
-      } else {
-        expect(lines[0]).toContain(getLabel('manager.notificationGoalContext', language, { objective: marker }));
-      }
+      expect(lines[0]).toContain(` · ${marker}*`);
     }
   });
 
@@ -117,7 +113,7 @@ describe.each(['ja', 'en'] as const)('human-readable goal notifications in %s', 
     const summary = ` \t${marker} \t `;
     for (const current of [goal, { ...goal, completion: { ...completion, summary } }]) {
       const text = formatGoalNotification(current, { kind: 'awaiting_merge', body: summary }, language, 'takt');
-      expect(text.split('\n').at(-1)).toBe(getLabel('manager.notificationChanges', language, { summary: marker }));
+      expect(text.split('\n').at(-1)).toBe(marker);
     }
   });
 
@@ -130,14 +126,10 @@ describe.each(['ja', 'en'] as const)('human-readable goal notifications in %s', 
     const lines = text.split('\n');
     expect(lines[0]!.includes('PR #1987')).toBe(hasPr);
     expect(lines.includes('https://github.com/nrslib/takt/pull/1987')).toBe(hasPr);
-    expect(lines[1]).toContain(firstSentence);
-    expect(lines[2]).toBe(language === 'ja'
-      ? '仕上げ（release の取り込み、レビュー、CI の通過）が終わってから、PR を確認して release にマージしてください。'
-      : 'Once preparation is complete (incorporating release, code review, and passing CI), review the PR and merge it into release.');
-    expect(lines.at(-2)).toBe('');
-    expect(lines.at(-1)).toBe(getLabel('manager.notificationChanges', language, {
-      summary: completion.summary.split('\n\n')[0]!.replace('\n', ' '),
-    }));
+    expect(lines[0]).toContain(getLabel(hasPr ? 'manager.slack.prPublished' : 'manager.slack.prPending', language));
+    if (hasPr) expect(lines).toContain(getLabel('manager.slack.prFinishingPending', language));
+    else expect(lines[0]).toContain(firstSentence);
+    expect(lines).toContain(completion.summary.split('\n\n')[0]!.replace('\n', ' '));
     expect(text).not.toContain('10');
     expect(text).not.toContain('takt_complete_goal');
     expect(text).not.toContain('takt_merge_goal_pr');
@@ -146,9 +138,8 @@ describe.each(['ja', 'en'] as const)('human-readable goal notifications in %s', 
 
   it.each(['main', 'develop'])('requires preparation with %s without a completion record or a PR', (branch) => {
     const text = formatGoalNotification({ ...goal, integrationBranch: branch }, { kind: 'awaiting_merge', body: 'Ready.\n\nDetailed results.' }, language, 'takt');
-    expect(text.split('\n')[2]).toBe(language === 'ja'
-      ? `仕上げ（${branch} の取り込み、レビュー、CI の通過）が終わってから、PR を確認して ${branch} にマージしてください。`
-      : `Once preparation is complete (incorporating ${branch}, code review, and passing CI), review the PR and merge it into ${branch}.`);
+    expect(text.split('\n')[0]).toContain(getLabel('manager.slack.prPending', language));
+    expect(text).not.toContain(getLabel('manager.slack.mergeAction', language, { branch }));
     expect(text).not.toContain('PR #');
     expect(text).not.toContain('Detailed results.');
     expect(text).toContain('Ready.');
@@ -158,7 +149,7 @@ describe.each(['ja', 'en'] as const)('human-readable goal notifications in %s', 
     const sentence = language === 'ja' ? '変更を確認しました。' : 'Verified the change. ';
     const summary = sentence.repeat(100) + '\r\n \r\nTEST RESULTS';
     const text = formatGoalNotification({ ...goal, completion: { ...completion, summary } }, { kind: 'awaiting_merge', body: 'unused' }, language, 'takt');
-    const digest = text.split('\n').at(-1)!.replace(language === 'ja' ? /^変更: /u : /^Changes: /u, '');
+    const digest = text.split('\n').at(-1)!;
     expect(digest.length).toBeLessThanOrEqual(600);
     expect(digest).toBe(sentence.repeat(Math.floor(600 / sentence.length)).trim());
     expect(text).not.toContain('TEST RESULTS');
@@ -176,20 +167,20 @@ describe.each(['ja', 'en'] as const)('human-readable goal notifications in %s', 
 
     const lines = formatGoalNotification(current, { kind: 'awaiting_merge', body: 'unused' }, language, 'takt').split('\n');
 
-    expect(lines[1]).toBe(getLabel('manager.notificationHumanGoal', language, { objective: sentence }));
-    expect(lines.at(-1)).toBe(getLabel('manager.notificationChanges', language, { summary: sentence }));
+    expect(lines[0]).toContain(sentence.slice(0, 55));
+    expect(lines.at(-1)).toContain(sentence.slice(0, 590));
+    expect(lines.at(-1)).toMatch(/…$/u);
     expect(lines.join('\n')).not.toContain(remainder);
     expect(lines.join('\n')).not.toContain('TEST RESULTS');
     expect(current).toEqual(before);
   });
 
-  it.each([60, 61, 700])('keeps a single %s-grapheme objective and summary sentence complete', (length) => {
+  it.each([60, 61, 700])('shortens the Slack title and digest on grapheme boundaries (%s graphemes)', (length) => {
     const sentence = 'e\u0301'.repeat(length) + '。';
     const text = formatGoalNotification({ ...goal, objective: sentence, completion: { ...completion, summary: sentence + '\n\nDetails' } },
       { kind: 'awaiting_merge', body: 'unused' }, language, 'takt');
-    expect(text.split('\n')[1]).toContain(sentence);
-    expect(text.split('\n').at(-1)).toContain(sentence);
-    expect(text).not.toContain('…');
+    expect(text.split('\n')[0]).toContain('e\u0301'.repeat(59) + '…');
+    expect(text.split('\n').at(-1)).toBe(length < 600 ? sentence : 'e\u0301'.repeat(599) + '…');
     expect(text).not.toContain('Details');
   });
 
@@ -226,7 +217,7 @@ describe.each(['ja', 'en'] as const)('human-readable goal notifications in %s', 
       const current = appendGoalNotification(goal, { kind, body }, policy);
       const before = structuredClone(current);
       const text = formatGoalNotification(current, current.notifications![0]!, language, 'takt');
-      expect(text.split('\n')[1]).toBe(length > 600 ? 'e\u0301'.repeat(599) + '…' : body);
+      expect(text.split('\n')[2]).toBe(length > 600 ? 'e\u0301'.repeat(599) + '…' : body);
       expect(current).toEqual(before);
       const hint = getLabel('manager.notificationFullMessage', language, { project: 'takt' });
       expect(text.includes(hint)).toBe(kind === 'custom' && length > 600);
@@ -238,7 +229,7 @@ describe.each(['ja', 'en'] as const)('human-readable goal notifications in %s', 
 
   it('removes trailing whitespace only from a shortened body prefix', () => {
     const prefix = 'e\u0301'.repeat(597) + '  ';
-    expect(formatGoalNotification(goal, { kind: 'custom', body: prefix + 'XY' }, language, 'takt').split('\n')[1]).toBe('e\u0301'.repeat(597) + '…');
+    expect(formatGoalNotification(goal, { kind: 'custom', body: prefix + 'XY' }, language, 'takt').split('\n')[2]).toBe('e\u0301'.repeat(597) + '…');
   });
 
   it.each([119, 120, 121])('preserves the full integrated purpose at %s graphemes', (length) => {
@@ -258,17 +249,17 @@ describe.each(['ja', 'en'] as const)('human-readable goal notifications in %s', 
   it('numbers options on separate lines and keeps a recommendation with its reason unchanged', () => {
     const before = structuredClone(question);
     const lines = questionText(question).split('\n');
-    expect(lines[1]).toBe(question.body);
-    expect(lines[2]).toBe('1. 表示中の一覧だけ');
-    expect(lines[3]).toBe('2. 条件に合う全件');
-    expect(lines[4]).toBe(getLabel('manager.notificationRecommendation', language, { recommendation: question.recommendation! }));
+    expect(lines).toContain(question.body);
+    expect(lines).toContain('1. 表示中の一覧だけ');
+    expect(lines).toContain('2. 条件に合う全件');
+    expect(lines.indexOf(question.recommendation!)).toBeLessThan(lines.indexOf('1. 表示中の一覧だけ'));
     expectAnswerSelectionGuidance(lines.join('\n'), question.id);
     expect(question).toEqual(before);
   });
 
   it('retains a separate recommendation when it does not match an option', () => {
     const recommendation = 'Discuss the output format first';
-    expect(questionText({ ...question, recommendation })).toContain(getLabel('manager.notificationRecommendation', language, { recommendation }));
+    expect(questionText({ ...question, recommendation }).split('\n')).toContain(recommendation);
   });
 
   it.each([
@@ -284,11 +275,9 @@ describe.each(['ja', 'en'] as const)('human-readable goal notifications in %s', 
     const before = structuredClone(saved);
     const lines = questionText(saved).split('\n');
     const suffix = getLabel('manager.notificationRecommended', language);
-    expect(lines.slice(2, 2 + options.length)).toEqual(options.map((option, optionIndex) =>
+    expect(lines.filter((line) => /^\d+\. /u.test(line))).toEqual(options.map((option, optionIndex) =>
       `${optionIndex + 1}. ${option}${optionIndex === index ? suffix : ''}`));
-    const recommendationLines = lines.filter((line) => /^(推奨:|Recommendation:)/u.test(line));
-    expect(recommendationLines).toEqual(index === null
-      ? [getLabel('manager.notificationRecommendation', language, { recommendation })] : []);
+    expect(lines).toContain(recommendation);
     expect(saved).toEqual(before);
   });
 
@@ -297,8 +286,8 @@ describe.each(['ja', 'en'] as const)('human-readable goal notifications in %s', 
     const recommendation = 'JSON Lines';
     const lines = questionText({ ...question, options, recommendation }).split('\n');
     const suffix = getLabel('manager.notificationRecommended', language);
-    expect(lines.slice(2, 5)).toEqual(['1. JSON', `2. JSON Lines${suffix}`, `3. JSON Lines${suffix}`]);
-    expect(lines).not.toContain(getLabel('manager.notificationRecommendation', language, { recommendation }));
+    expect(lines.filter((line) => /^\d+\. /u.test(line))).toEqual(['1. JSON', `2. JSON Lines${suffix}`, `3. JSON Lines${suffix}`]);
+    expect(lines).toContain(recommendation);
   });
 
   it.each(['pending', 'answered', 'withdrawn'] as const)('shows answer guidance only for a %s question and keeps all TUI options', (status) => {
@@ -311,7 +300,7 @@ describe.each(['ja', 'en'] as const)('human-readable goal notifications in %s', 
     expect(slack).toContain('5. YAML');
     expect(slack).not.toContain('6. Parquet');
     expect(slack).toContain(getLabel('manager.notificationMoreOptions', language, { count: '2' }));
-    expect(slack).toContain(getLabel('manager.notificationRecommendation', language, { recommendation: 'Avro' }));
+    expect(slack.split('\n')).toContain('Avro');
     expect(tui).toContain(options.join(', '));
     for (const text of [slack, tui]) {
       expect(text.split('\n').filter((line) => answerMenuKey.test(line))).toHaveLength(status === 'pending' ? 1 : 0);
@@ -327,11 +316,12 @@ describe.each(['ja', 'en'] as const)('human-readable goal notifications in %s', 
     };
     const text = questionText(saved);
     const lines = text.split('\n');
-    expect(lines[1]).toBe(exceeds ? 'e\u0301'.repeat(299) + '…' : saved.body);
-    expect(lines[2]).toBe('1. ' + (exceeds ? 'e\u0301'.repeat(59) + '…' : saved.options[0]));
-    expect(text).toContain(getLabel('manager.notificationRecommendation', language, { recommendation: saved.recommendation }));
+    const body = exceeds ? 'e\u0301'.repeat(299) + '…' : saved.body;
+    expect(lines).toContain(body);
+    expect(lines).toContain('1. ' + (exceeds ? 'e\u0301'.repeat(59) + '…' : saved.options[0]));
+    expect(lines).toContain(exceeds ? 'e\u0301'.repeat(199) + '…' : saved.recommendation);
     const tui = questionText(saved, 'tui').split('\n');
-    expect(tui[2]).toBe(lines[1]);
+    expect(tui[2]).toBe(body);
     expect(tui[3]).toBe(getLabel('manager.notificationOptions', language, { options: saved.options.join(', ') }));
     expect(tui[4]).toBe(getLabel('manager.notificationRecommendation', language, { recommendation: exceeds ? 'e\u0301'.repeat(199) + '…' : saved.recommendation }));
   });

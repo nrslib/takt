@@ -10,6 +10,8 @@ Single-machine usage is unchanged. Without registered remote workers, the builti
 
 The daemon fixes the task's original SHA and pushes it to origin. The worker retrieves that SHA from origin and receives the task specification, attachments, workflows, facets, and resolved configuration from the daemon. You do not need to place repository-specific TAKT configuration or workflows on each worker manually.
 
+The input files sent by the daemon can total up to 64 MiB per task execution. The transfer can include up to 256 files and 256 directories, with relative paths up to 4,096 characters long.
+
 The worker pushes its result to origin and sends run logs and reports to the daemon. The daemon saves completion after receiving the records, fetching the result, and verifying its SHA. A successful connection alone does not mean a task succeeded.
 
 ## Preparing the daemon machine
@@ -52,7 +54,7 @@ Configure your service manager with the daemon user, a stable HOME and configura
 takt daemon --resident
 ```
 
-If a daemon is already running, stop it with `takt daemon stop` before starting it. Restart the same way after configuration changes. `--resident` suppresses automatic exit; it does not register an OS startup service. See the [CLI reference](./cli-reference.md#manager-experimental) for stopping, version mismatches, and ordinary startup's exit conditions.
+If a daemon is already running, stop it with `takt daemon stop` before starting it. Restart the same way after configuration changes. `--resident` suppresses automatic exit; it does not register an OS startup service. See the [CLI reference](./cli-reference.md#manager) for stopping, version mismatches, and ordinary startup's exit conditions.
 
 ## Registering and starting workers unattended
 
@@ -84,7 +86,13 @@ For example, set the URL to `https://daemon.example.test` and inject the issued 
 
 Check the worker's startup output for `Worker cloud-1 connected`. Then submit a goal task through manager on the daemon machine and inspect the worker name in the task list, the execution result, and the run logs and reports collected on the daemon. A task may also run on `builtin`. If you temporarily set the builtin limit to 0 to verify remote execution alone, restore it afterward and restart the daemon. PR merge tasks and tasks without origin cannot progress while it is 0.
 
-A disconnected execution can continue on the same worker within the 60-second lease deadline. Expired tasks are recorded as failed, and received records remain available. A failed task reserves one slot on its original worker. Requeue/retry can resume on that worker if its workspace remains. If the registration is removed or a disconnection persists for 60 seconds during retry, execution starts again from the saved original SHA using another worker's capacity. A lost workspace also causes execution to start from the original SHA in a new workspace. In-progress state is not transferred between workers.
+A disconnected execution can continue on the same worker if it reconnects within the 60-second reconnection window. A daemon restart keeps the original deadline, and time spent with the daemon stopped counts toward the window. Expired tasks are recorded as failed, and received records remain available. While a project has a running remote task with a valid assignment, `takt run` and `takt watch` refuse to start in that project.
+
+A failed remote task reserves one slot on its original worker unless its goal has been aborted. That reservation counts only toward the worker's concurrency limit. Requeue/retry can use the reserved slot if the worker still has the workspace. Once that retry can run, it takes priority over ordinary pending tasks in the same project. If the registration is removed or a disconnection persists for 60 seconds during retry, execution starts again from the saved original SHA using another worker's capacity. A lost workspace also causes execution to start from the original SHA in a new workspace. In-progress state is not transferred between workers.
+
+Deleting the task releases its reserved slot. Task deletion waits for the worker to confirm that the workspace has been removed. If confirmation does not arrive within 60 seconds, deletion fails and the slot remains reserved.
+
+If the daemon fails to confirm that the builtin worker's processes for a project have exited, it puts new assignments for that project on hold until that daemon instance stops.
 
 To remove a registration, run the following on the daemon machine. A connected worker is disconnected, and further results from that assignment are rejected.
 

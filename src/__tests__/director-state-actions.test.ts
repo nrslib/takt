@@ -45,8 +45,40 @@ function fixture() {
 it.each(['human', 'director'] as const)('sends %s messages through the state action and returns durable acceptance', async (origin) => {
   const f = fixture();
   const result = await doubles.handlers.get('takt_tell_manager')!({ managerId: 'manager', text: 'message', origin });
-  expect(f.actions.tellManager).toHaveBeenCalledExactlyOnceWith('manager', 'message', origin, undefined);
+  expect(f.actions.tellManager).toHaveBeenCalledExactlyOnceWith('manager', 'message', origin, undefined, undefined);
   expect(result.isError).toBeUndefined();
+});
+
+it('delegates only the explicitly selected image IDs with the message and repository', async () => {
+  const f = fixture();
+  doubles.resolveManager.mockResolvedValue({ repositoryDirectories: ['/work/blog'] });
+  const imageAttachmentIds = ['11111111-1111-4111-8111-111111111111'];
+  const result = await doubles.handlers.get('takt_tell_manager')!({ managerId: 'manager', text: 'Inspect the image',
+    origin: 'director', cwd: '/work/blog', imageAttachmentIds });
+
+  expect(result.isError).toBeUndefined();
+  expect(f.actions.tellManager).toHaveBeenCalledExactlyOnceWith('manager', 'Inspect the image', 'director', '/work/blog', imageAttachmentIds);
+});
+
+it('accepts optional image IDs in the tell-manager schema without dropping them', () => {
+  fixture();
+  const schema = doubles.schemas.get('takt_tell_manager')!;
+  const message = { managerId: `manager-${'a'.repeat(64)}`, text: 'Inspect', origin: 'director' };
+  expect(schema.parse(message)).toEqual(message);
+  const withImages = { ...message, imageAttachmentIds: ['11111111-1111-4111-8111-111111111111'] };
+  expect(schema.parse(withImages)).toEqual(withImages);
+  for (const imageAttachmentIds of ['unknown', ['unknown'], [null], ['../image.png']]) {
+    expect(schema.safeParse({ ...message, imageAttachmentIds }).success).toBe(false);
+  }
+});
+
+it('returns an image admission error to the director without retrying the message', async () => {
+  const f = fixture();
+  f.actions.tellManager.mockRejectedValueOnce(new Error('Image is unavailable'));
+  const result = await doubles.handlers.get('takt_tell_manager')!({ managerId: 'manager', text: 'Inspect', origin: 'director',
+    imageAttachmentIds: ['11111111-1111-4111-8111-111111111111'] });
+  expect(result.isError).toBe(true);
+  expect(f.actions.tellManager).toHaveBeenCalledOnce();
 });
 
 it('exposes manager lifecycle tools through the director allowlist', () => {
@@ -217,7 +249,7 @@ it.each(['human', 'director'] as const)('passes the selected repository and %s o
   doubles.resolveManager.mockResolvedValue({ kind: 'workspace', repositoryDirectories: ['/work/blog', '/work/infra'] });
   const result = await doubles.handlers.get('takt_tell_manager')!({ managerId: 'manager', text: 'merge the saved PR', origin, cwd: '/work/infra' });
   expect(result.isError).toBeUndefined();
-  expect(f.actions.tellManager).toHaveBeenCalledExactlyOnceWith('manager', 'merge the saved PR', origin, '/work/infra');
+  expect(f.actions.tellManager).toHaveBeenCalledExactlyOnceWith('manager', 'merge the saved PR', origin, '/work/infra', undefined);
 });
 
 it('rejects a message outside the selected workspace before delegation', async () => {

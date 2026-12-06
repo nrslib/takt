@@ -94,7 +94,7 @@ Pi's exception handler does not add update advice. If you are using an older SDK
 
 `takt install deepseek-harness` installs the required official SDK. It needs access to the npm registry. If the provider still malfunctions after installation, run `takt install deepseek-harness --force`. See the [configuration guide](./configuration.md#deepseek-harness-deepseek-harness) for credentials and `provider: deepseek-harness`.
 
-## Manager (experimental)
+## Manager
 
 In the manager TUI, `Ctrl+R` opens inquiries and `Ctrl+G` opens ongoing goals. Both keys work while manager is processing. Type `/make-goal` in the input box and press `Enter` to create a goal proposal from the current conversation. Even when a proposal is already displayed, this only regenerates it; it does not register the goal. Use `↑↓` to choose **Register goal** or **Return to conversation without registering**, then press `Enter`. The default returns to the conversation and dismisses the proposal. Select **Register goal** to register it. Insufficient material is reported so you can continue the conversation. Typing `/` in the input box shows `/make-goal` as a completion candidate; press `Tab` to accept it. Send `/clear` to start the conversation over: manager's AI begins a new session and earlier messages are no longer shown, while goals and proposals stay as they are. Input starting with `/` other than `/make-goal`, `/verify`, and `/clear` is sent to manager as a regular message. See [Managing goals](./goal-management.md) for menu operations.
 
@@ -120,7 +120,7 @@ The daemon waits for project inspection to finish and checks the conditions agai
 
 If `takt manager` has a different version or CLI path from a resident daemon, it leaves the daemon running, displays the mismatch and update instructions, and exits. To update, run `takt daemon stop`, restart with `takt daemon --resident` from the new version you intend to use, then open manager. A manager with the same version and CLI path reuses the running daemon.
 
-`takt manager` opens a goal conversation TUI in an interactive terminal. manager is experimental: behavior, settings, and saved data formats may change without notice. It automatically queues and runs tasks, which incurs provider API costs.
+`takt manager` opens a goal conversation TUI in an interactive terminal. It automatically queues and runs tasks, which incurs provider API costs.
 
 ## worker
 
@@ -139,7 +139,7 @@ The startup URL must use HTTPS outside localhost and cannot contain credentials,
 
 Removing a registration invalidates its connection token but does not revoke a Git token already distributed. Revoke it on GitHub as well when necessary. See [daemon configuration](./configuration.md#daemon-worker-pool) for builtin capacity and distributed credentials.
 
-## Director (experimental)
+## Director
 
 `takt director` opens a conversation TUI in an interactive terminal. The daemon owns the conversation: closing and reopening the TUI continues the same conversation, including when launched from another assigned repository. Previous messages and replies are not redisplayed; history is managed by the provider's session.
 
@@ -148,7 +148,9 @@ takt director
 takt director --help
 ```
 
-Director is experimental; behavior and saved data formats may change without notice. Human and event turns incur provider costs. Manager advances goals and executes tasks. Director selects a manager, presents a goal proposal for one human confirmation, answers ordinary questions for delegated goals, and sends human questions to you. It relays explicit human merge instructions to the responsible manager and does not merge PRs itself. See [Using director](./director.md) for registration, question routing, promotion and return, fire, and Slack setup and limitations.
+Human and event turns incur provider costs. Manager advances goals and executes tasks. Director selects a manager, presents a goal proposal for one human confirmation, answers ordinary questions for delegated goals, and sends human questions to you. It relays explicit human merge instructions to the responsible manager and does not merge PRs itself. See [Using director](./director.md) for registration, question routing, promotion and return, fire, and Slack setup and limitations.
+
+In the TUI, use `Ctrl+V` or direct paste in a compatible terminal to attach an image with a `[Image #n]` reference. Images are stored under `~/.takt/director` by default. Director may explicitly forward received images using the optional `imageAttachmentIds` field of `takt_tell_manager`; omitting it sends text only. Any unknown or unavailable image rejects the entire message. Selected images are copied to manager and passed to its AI, with pending messages protecting the copies from cleanup. See [Discuss pasted images](./director.md#discuss-pasted-images) for lifecycle and provider limitations. Slack image input remains unsupported.
 
 Messages sent through `takt_tell_manager` are saved even while manager is busy. The tool returns an operation ID and manager as soon as the message is saved, without waiting for a reply; messages are processed in saved order. Replies, failures, and interruptions are saved and shown later in the director TUI with the same operation ID. Manager listing (`takt_list_managers`) reports unreadable projects with reasons and continues with readable managers.
 
@@ -226,6 +228,30 @@ Use `/requeue` and `/retry` in CLI/TUI `assistant` and `grill-me` conversations.
 Selections are temporary and are not persisted. Workflow, mode, provider, and model changes create a new AI session on the next ordinary message or `/go`; the prior transcript is included once as reference context. An effort-only change applies to the next call in the current session. Changing provider clears temporary model and effort overrides. If multiple settings commands are run before the next input, only the most recently selected value for each setting is applied. These conversation overrides do not affect workflow execution.
 
 The results of saving, creating an Issue, or executing after /go, and of /tell, /retry, and /requeue, are recorded in the conversation with the same facts as the screen notice. Subsequent messages and /go can refer to the saved task name, Issue number, cancellation, and failure reason. Saving or Issue creation failures return to the same conversation after displaying the reason. Cancelling the save settings also returns to the conversation without reopening the selector. If saving fails after an Issue was created, the notice distinguishes the existing Issue from the unsaved task. Notices for /issue and conversation settings changes are excluded from these operation records.
+
+### Skill Expansion in the TUI
+
+Start a message in the ordinary conversation TUI, the manager TUI, or the director TUI with `/skill:<tool>:<skill-name>`:
+
+```text
+/skill:claude:review-helper Review this diff
+```
+
+The referenced tool is independent of the conversation provider. Skills are read from these fixed locations:
+
+| Tool | SKILL.md location |
+|------|-------------------|
+| `claude` | `~/.claude/skills/<skill-name>/SKILL.md` |
+| `codex` | First `~/.agents/skills/<skill-name>/SKILL.md`, then `~/.codex/skills/<skill-name>/SKILL.md` |
+| `opencode` | `~/.config/opencode/skills/<skill-name>/SKILL.md` |
+
+For duplicate Codex names, the first location wins. The second is used only when the first candidate is absent; a read failure does not trigger fallback. Environment variables such as `CODEX_HOME` and `XDG_CONFIG_HOME`, configuration overrides, and project-local skills do not change this lookup.
+
+The outgoing message includes the SKILL.md contents, the skill directory, and your following instructions. Auxiliary files such as scripts and references are not embedded. Skill files are never modified. Names containing path separators or `..` are rejected, as are paths that escape the fixed location through symlinks.
+
+TAB completes tool and skill names. For example, `/skill:cl` becomes `/skill:claude:`. Multiple matches are displayed; use the arrow keys and TAB to select one. Codex candidates combine both locations without duplicates. A missing location produces no candidates and leaves the input unchanged.
+
+If a skill cannot be read, the TUI displays an error with the attempted path and sends nothing to the AI. Codex errors show both paths. Expansion does not apply to `/skill:` inside ordinary text, existing slash commands, or input in exec or Slack.
 
 ### Formal Specification Verification
 

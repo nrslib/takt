@@ -38,7 +38,7 @@
     "@deepseek-ai/libreoffice-kit": "0.1.5"
   },
   "overrides": {
-    "@earendil-works/pi-ai": "1.5.2",
+    "@earendil-works/pi-ai": "1.8.0",
     "@deepseek-ai/dsh-http-proxy": {
       "undici": "8.12.3"
     },
@@ -46,6 +46,7 @@
       "undici": "8.12.3"
     },
     "@modelcontextprotocol/client": "2.3.0",
+    "cross-spawn": "7.1.2",
     "fast-uri": "3.1.9",
     "fflate": "0.8.3",
     "zod": "4.6.7"

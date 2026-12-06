@@ -14,7 +14,10 @@ import {
 } from '../agents/team-leader-decomposition-regeneration.js';
 import { requestMoreParts } from '../agents/decompose-task-usecase.js';
 import { OptionsBuilder } from '../core/workflow/engine/OptionsBuilder.js';
+import type { StepExecutor } from '../core/workflow/engine/StepExecutor.js';
 import { TeamLeaderRunner } from '../core/workflow/engine/TeamLeaderRunner.js';
+import { InstructionBuildTransaction } from '../core/workflow/engine/instruction-build-transaction.js';
+import { MachineCheckAttemptTracker } from '../core/workflow/machine-checks/attempts.js';
 import * as capabilityModule from '../infra/providers/provider-capabilities.js';
 import {
   buildPartScopedSessionKey,
@@ -220,7 +223,11 @@ describe('TeamLeaderRunner with structuredCaller', () => {
       deadlineContext.recordActivity,
     );
     let leaderProviderStream: ReturnType<OptionsBuilder['buildProviderStream']> = undefined;
-    const buildInstruction = vi.fn(buildLeaderOrMemberInstruction);
+    const prepareInstruction = vi.fn<StepExecutor['prepareInstruction']>((candidate) => ({
+      text: buildLeaderOrMemberInstruction(candidate),
+      injectedReports: [],
+      reviewScope: { kind: 'not_a_git_repository' },
+    }));
 
     const runner = new TeamLeaderRunner({
       optionsBuilder: {
@@ -248,10 +255,7 @@ describe('TeamLeaderRunner with structuredCaller', () => {
         resolveStepProviderModel,
       },
       stepExecutor: {
-        buildInstruction,
-        prepareInstruction: vi.fn((...args: Parameters<typeof buildInstruction>) => ({
-          text: buildInstruction(...args), injectedReports: [],
-        })),
+        prepareInstruction,
         applyPostExecutionPhases: vi.fn(async (_step, _state, _iteration, response) => response),
         persistPreviousResponseSnapshot: vi.fn(),
         emitStepReports: vi.fn(),
@@ -324,6 +328,7 @@ describe('TeamLeaderRunner with structuredCaller', () => {
       status: 'running',
     };
 
+    const machineCheckEntry = new MachineCheckAttemptTracker().beginStep(step.name, 'workflow/implement');
     const result = await runner.runTeamLeaderStep(
       step,
       state,
@@ -333,6 +338,7 @@ describe('TeamLeaderRunner with structuredCaller', () => {
       undefined,
       undefined,
       executionDeadlineContext,
+      machineCheckEntry,
     );
 
     expect(result.response.status).toBe('done');
@@ -400,7 +406,7 @@ describe('TeamLeaderRunner with structuredCaller', () => {
       }),
       undefined,
     );
-    expect(buildInstruction).toHaveBeenCalledWith(
+    expect(prepareInstruction).toHaveBeenCalledWith(
       expect.objectContaining({
         name: 'implement.part-1',
         instruction: 'Implement API',
@@ -415,7 +421,9 @@ describe('TeamLeaderRunner with structuredCaller', () => {
       'implement feature',
       5,
       undefined,
-      expect.any(Object),
+      expect.any(InstructionBuildTransaction),
+      undefined,
+      machineCheckEntry,
     );
     expect(mockRunWithPhaseSpan).toHaveBeenCalledWith(
       expect.objectContaining({

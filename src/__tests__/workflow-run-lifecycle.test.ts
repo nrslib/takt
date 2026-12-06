@@ -20,6 +20,10 @@ describe('workflow run lifecycle composition', () => {
     })).toBe('failed');
     expect(resolveWorkflowRunTerminalStatus({
       success: false,
+      abortKind: 'machine_check',
+    })).toBe('failed');
+    expect(resolveWorkflowRunTerminalStatus({
+      success: false,
       abortKind: 'blocked',
     })).toBe('failed');
     expect(resolveWorkflowRunTerminalStatus({

@@ -18,6 +18,8 @@ import {
 } from '../../../shared/types/agent-failure.js';
 import { buildRunPaths, buildRunPathsFromRunsDirectory } from './run-paths.js';
 import { RunStepExecutionsSchema, type RunStepExecution } from './step-executions.js';
+import type { MachineCheckEvidence } from '../../models/machine-check-types.js';
+import { MachineCheckEvidenceSchema } from '../machine-checks/evidence-schema.js';
 import {
   decodePullRequestContext,
   type PullRequestContext,
@@ -35,11 +37,22 @@ export interface RunResumeSource {
   readonly resumeMode: RunResumeMode;
 }
 
-export interface RunFailure {
+interface RunFailureBase {
   readonly step: string;
   readonly error: string;
   readonly failureCategory?: AgentFailureCategory;
 }
+
+export type RunFailure = RunFailureBase & (
+  | {
+    readonly kind?: undefined;
+    readonly machineCheckEvidence?: undefined;
+  }
+  | {
+    readonly kind: 'machine_check';
+    readonly machineCheckEvidence: MachineCheckEvidence;
+  }
+);
 
 export interface RunMeta {
   task: string;
@@ -317,18 +330,40 @@ function requiredResumeMode(value: unknown): RunResumeMode {
 
 function parseRunFailure(value: unknown): RunFailure {
   const failure = requireRecord(value, 'failure');
-  const unsupportedKey = Object.keys(failure).find(
-    (key) => key !== 'step' && key !== 'error' && key !== 'failureCategory',
-  );
+  const supportedKeys = new Set([
+    'step',
+    'error',
+    'failureCategory',
+    'kind',
+    'machineCheckEvidence',
+  ]);
+  const unsupportedKey = Object.keys(failure).find((key) => !supportedKeys.has(key));
   if (unsupportedKey !== undefined) {
     throw new Error(`Run metadata failure.${unsupportedKey} is not supported`);
   }
+  const step = requiredString(failure.step, 'failure.step');
+  const error = requiredString(failure.error, 'failure.error');
+  const failureCategory = failure.failureCategory === undefined
+    ? {}
+    : { failureCategory: requiredAgentFailureCategory(failure.failureCategory) };
+  if (failure.kind === undefined) {
+    if (failure.machineCheckEvidence !== undefined) {
+      throw new Error('Run metadata failure.machineCheckEvidence requires machine_check kind');
+    }
+    return { step, error, ...failureCategory };
+  }
+  if (failure.kind !== 'machine_check') {
+    throw new Error('Run metadata failure.kind is invalid');
+  }
+  if (failure.machineCheckEvidence === undefined) {
+    throw new Error('Run metadata failure.machineCheckEvidence is required for machine_check kind');
+  }
   return {
-    step: requiredString(failure.step, 'failure.step'),
-    error: requiredString(failure.error, 'failure.error'),
-    ...(failure.failureCategory === undefined
-      ? {}
-      : { failureCategory: requiredAgentFailureCategory(failure.failureCategory) }),
+    step,
+    error,
+    ...failureCategory,
+    kind: 'machine_check',
+    machineCheckEvidence: MachineCheckEvidenceSchema.parse(failure.machineCheckEvidence),
   };
 }
 

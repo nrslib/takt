@@ -151,6 +151,7 @@ export async function harness() {
   };
   const stateRequests = { handle: vi.fn<DaemonStateOwner['handle']>(async (_turn, request) => {
     switch (request.kind) {
+      case 'handoff_director_goal': return { kind: 'error', code: 'forbidden', message: 'No director registration owner in this double' };
       case 'add_director_manager':
       case 'fire_director_manager': return { kind: 'error', code: 'forbidden', message: 'No manager lifecycle owner in this double' };
       case 'publish_epic_events': return { kind: 'error', code: 'forbidden', message: 'No workspace Epic store in this double' };

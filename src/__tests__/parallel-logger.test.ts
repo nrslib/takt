@@ -342,6 +342,25 @@ describe('ParallelLogger', () => {
   });
 
   describe('flush', () => {
+    it('flushes only the selected substep and keeps the other partial line buffered', () => {
+      const logger = new ParallelLogger({ subStepNames: ['step-a', 'step-b'], writeFn });
+      logger.createStreamHandler('step-a', 0)({ type: 'text', data: { text: 'partial-a' } });
+      const handlerB = logger.createStreamHandler('step-b', 1);
+      handlerB({ type: 'text', data: { text: 'partial-b' } });
+
+      logger.flushSubStep('step-a');
+      logger.flushSubStep('step-a');
+      expect(output).toHaveLength(1);
+      expect(output[0]).toContain('[step-a]');
+      expect(output[0]).toContain('partial-a\n');
+
+      handlerB({ type: 'text', data: { text: '-continued\n' } });
+      expect(output).toHaveLength(2);
+      expect(output[1]).toContain('[step-b]');
+      expect(output[1]).toContain('partial-b-continued\n');
+      logger.flush();
+    });
+
     it('should output remaining buffered content', () => {
       const logger = new ParallelLogger({
         subStepNames: ['step-a', 'step-b'],

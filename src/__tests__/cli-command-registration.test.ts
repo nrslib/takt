@@ -13,12 +13,13 @@ describe('CLI command registration', () => {
     expect(daemon?.helpInformation()).toMatch(/--resident\s+\S/u);
   });
 
-  it('registers manager as an experimental conversation command without a one-shot argument', () => {
-    const manager = program.commands.find((command) => command.name() === 'manager');
+  it.each(['director', 'manager'])('lists %s in root help as a conversation command without a one-shot argument', (name) => {
+    const command = program.commands.find((candidate) => candidate.name() === name);
+    const helpLine = program.helpInformation().split('\n').find((line) => line.trimStart().startsWith(`${name} `));
 
-    expect(manager).toBeDefined();
-    expect(manager?.description()).toMatch(/experimental|実験的/iu);
-    expect(manager?.registeredArguments).toEqual([]);
+    expect(helpLine).toMatch(/conversation TUI/iu);
+    expect(helpLine).not.toMatch(/experimental|実験的/iu);
+    expect(command?.registeredArguments).toEqual([]);
   });
 
   it('should register the optional task argument on the root command', () => {

@@ -453,7 +453,7 @@ describe('StepExecutor', () => {
 });
 
 describe('StepExecutor dynamic facet integration', () => {
-  it('prepareNormalStepExecution reflects dynamic facet policyContents/knowledgeContents and throws when pool is missing', async () => {
+  it('includes selected dynamic facet checks in Phase 1 and rejects a missing pool', async () => {
     const cwd = mkdtempSync(join(tmpdir(), 'takt-df-'));
     const runPaths = buildRunPaths(cwd, 'test-run');
     mkdirSync(join(cwd, runPaths.contextPolicyRel), { recursive: true });
@@ -483,6 +483,7 @@ describe('StepExecutor dynamic facet integration', () => {
           selectedIds: ['backend'],
           effectivePolicyContents: ['policy-content'],
           effectiveKnowledgeContents: ['knowledge-content'],
+          machineCheckIds: ['project/selected-check'],
           snapshot: {
             identity: 'id',
             step_name: 'fix',
@@ -540,8 +541,13 @@ describe('StepExecutor dynamic facet integration', () => {
         pool,
         { stepIteration: 1 },
       );
-      expect(prepared.executableStep.policyContents).toEqual([{ content: 'policy-content' }]);
+      expect(prepared.executableStep.policyContents?.map(({ content }) => content)).toEqual(['policy-content']);
       expect(prepared.executableStep.knowledgeContents).toEqual([{ content: 'knowledge-content' }]);
+      const results = prepared.phase1Instruction.match(/^\{\n(?=  "current_step":)[\s\S]*?^\}$/m);
+      expect(results?.[0]).toBeDefined();
+      expect(JSON.parse(results![0]!)).toMatchObject({
+        current_results: [{ check_id: 'project/selected-check', status: 'NOT_RUN', attempts: [] }],
+      });
 
       getFacetPool.mockReturnValueOnce(undefined);
       await expect(

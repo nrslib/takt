@@ -1,6 +1,6 @@
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import { getProjectFacetDir, getRepertoireFacetDir, type FacetType } from '../paths.js';
+import { getProjectConfigDir, getProjectFacetDir, getRepertoireFacetDir, type FacetType } from '../paths.js';
 import { assertPathSegmentsAreSafe } from '../../../shared/utils/pathBoundary.js';
 import {
   resolveFacetPath as resolveFacetPathGeneric,
@@ -15,6 +15,7 @@ import {
   assertAllowedPersonaPath,
 } from './workflowPersonaPathPolicy.js';
 import { expandFacetIncludes } from '#faceted-prompting/cli/facet-includes';
+import { expandMachineCheckDirectives } from '../../../core/workflow/machine-checks/directives.js';
 import {
   buildCandidateDirsWithPackage,
   buildFacetsRoots,
@@ -45,12 +46,15 @@ export {
 
 export type { FacetResolutionContext } from './workflowPackageScope.js';
 
+export type MachineCheckDirectiveContext = Pick<FacetResolutionContext, 'lang' | 'assertMachineCheckExists'>;
+
 export interface ResolvedFacetContent {
   content: string;
   sourcePath?: string;
   facetType?: FacetType;
   refName?: string;
   literalContent?: true;
+  machineCheckIds?: readonly string[];
 }
 
 export type ResolvedSectionMap = Record<string, ResolvedFacetContent>;
@@ -348,8 +352,10 @@ function assertProjectFacetFileIsSafe(
     return;
   }
 
+  // The project config directory may be linked. Its children must be real paths.
+  const projectConfigDir = getProjectConfigDir(projectDir);
   assertPathSegmentsAreSafe(
-    projectDir,
+    projectConfigDir,
     filePath,
     (_violation, segmentPath) => new Error(`Project facet file must stay inside the project and must not use symlinks: ${segmentPath}`),
   );
@@ -359,10 +365,10 @@ function assertProjectFacetFileIsSafe(
     throw new Error(`Project facet file must be a regular file and must not be a symlink: ${filePath}`);
   }
 
-  const resolvedProjectDir = realpathSync(projectDir);
+  const resolvedProjectConfigDir = realpathSync(projectConfigDir);
   const facetDir = realpathSync(getProjectFacetDir(projectDir, facetType));
   const realFilePath = realpathSync(filePath);
-  if (!isPathInsideOrSame(resolvedProjectDir, facetDir) || !isPathInside(facetDir, realFilePath)) {
+  if (!isPathInsideOrSame(resolvedProjectConfigDir, facetDir) || !isPathInside(facetDir, realFilePath)) {
     throw new Error(`Project facet file must stay inside the project and must not use symlinks: ${filePath}`);
   }
 }
@@ -632,21 +638,41 @@ export function resolveRefToContent(
   return resolveRefToContentWithSource(ref, resolvedMap, workflowDir, facetType, context)?.content;
 }
 
-function applyFacetIncludes(
-  resolved: ResolvedFacetContent | undefined,
-  context?: FacetResolutionContext,
-): ResolvedFacetContent | undefined {
-  if (!resolved || !context || !resolved.sourcePath) return resolved;
-  const facetsRoots = buildFacetsRoots(context);
-  const sourceLayerIndex = findSourceLayerIndex(resolved.sourcePath, facetsRoots);
-  const includeRoots = facetsRoots.slice(sourceLayerIndex ?? 0);
-  const { body } = expandFacetIncludes({
-    body: resolved.content,
-    facetsRoots: includeRoots,
-    repertoireDirs: [],
-    allowedRoots: includeRoots,
+function applyFacetDirectives(
+  resolved: ResolvedFacetContent,
+  context: FacetResolutionContext | undefined,
+  machineCheckContext: MachineCheckDirectiveContext | undefined,
+): ResolvedFacetContent {
+  if (!resolved.sourcePath) return resolved;
+  let body = resolved.content;
+  if (context !== undefined) {
+    const facetsRoots = buildFacetsRoots(context);
+    const sourceLayerIndex = findSourceLayerIndex(resolved.sourcePath, facetsRoots);
+    const includeRoots = facetsRoots.slice(sourceLayerIndex ?? 0);
+    body = expandFacetIncludes({
+      body,
+      facetsRoots: includeRoots,
+      repertoireDirs: [],
+      allowedRoots: includeRoots,
+    }).body;
+  }
+  if (machineCheckContext === undefined || resolved.facetType !== 'policies' || !body.includes('{{machine_check:')) {
+    return body !== resolved.content ? { ...resolved, content: body } : resolved;
+  }
+  if (machineCheckContext.assertMachineCheckExists === undefined) {
+    throw new Error(`Machine check directives require a definition registry: ${resolved.sourcePath}`);
+  }
+  const expanded = expandMachineCheckDirectives({
+    content: body,
+    sourceLabel: resolved.sourcePath,
+    language: machineCheckContext.lang,
+    assertKnown: machineCheckContext.assertMachineCheckExists,
   });
-  return body !== resolved.content ? { ...resolved, content: body } : resolved;
+  return {
+    ...resolved,
+    content: expanded.content,
+    machineCheckIds: expanded.machineCheckIds,
+  };
 }
 
 export interface ResolveRefToContentWithSourceOptions {
@@ -675,6 +701,8 @@ export interface ResolveRefToContentWithSourceOptions {
   readonly requireFile?: boolean;
   /** selector instruction の path-like resource を許可 facet root に限定する。 */
   readonly selectorInstruction?: boolean;
+  /** Validates policy directives independently of how the facet file was located. */
+  readonly machineCheckContext?: MachineCheckDirectiveContext;
 }
 
 export function resolveSelectorInstruction(
@@ -705,6 +733,11 @@ export function resolveRefToContentWithSource(
   context?: FacetResolutionContext,
   options?: ResolveRefToContentWithSourceOptions,
 ): ResolvedFacetContent | undefined {
+  const expand = (resolved: ResolvedFacetContent): ResolvedFacetContent => applyFacetDirectives(
+    expandFacetInheritance(resolved, facetType, context, [], options?.selectorInstruction === true),
+    context,
+    options?.machineCheckContext ?? context,
+  );
   const mapped = resolvedMap?.[ref];
   if (mapped !== undefined) {
     const resolved = toResolvedContent(mapped, facetType, ref);
@@ -729,13 +762,9 @@ export function resolveRefToContentWithSource(
         true,
         options.selectorInstruction === true,
       );
-      if (resource === undefined) return undefined;
-      return applyFacetIncludes(
-        expandFacetInheritance(resource, facetType, context, [], options.selectorInstruction === true),
-        context,
-      );
+      return resource === undefined ? undefined : expand(resource);
     }
-    return applyFacetIncludes(expandFacetInheritance(resolved, facetType, context, [], options?.selectorInstruction === true), context);
+    return expand(resolved);
   }
 
   if (facetType && context && isScopeRef(ref) && context.resourceRoot === undefined && context.repertoireDir) {
@@ -745,12 +774,12 @@ export function resolveRefToContentWithSource(
       assertSelectorInstructionFileIsSafe(filePath, context, true);
     }
     return existsSync(filePath)
-      ? applyFacetIncludes(expandFacetInheritance({
+      ? expand({
           content: readScopedFacetFile(filePath, context),
           sourcePath: filePath,
           facetType,
           refName: ref,
-        }, facetType, context, [], options?.selectorInstruction === true), context)
+        })
       : undefined;
   }
 
@@ -776,9 +805,7 @@ export function resolveRefToContentWithSource(
       options?.requireFile,
       options?.selectorInstruction === true,
     );
-    return resource
-      ? applyFacetIncludes(expandFacetInheritance(resource, facetType, context, [], options?.selectorInstruction === true), context)
-      : undefined;
+    return resource ? expand(resource) : undefined;
   }
 
   const candidateDirs = facetType && context
@@ -795,10 +822,7 @@ export function resolveRefToContentWithSource(
       options?.selectorInstruction === true,
     );
     if (facetContent !== undefined) {
-      return applyFacetIncludes(
-        expandFacetInheritance(facetContent, facetType, context, [], options?.selectorInstruction === true),
-        context,
-      );
+      return expand(facetContent);
     }
   }
 
@@ -828,18 +852,7 @@ export function resolveRefToContentWithSource(
     undefined,
     options?.selectorInstruction === true,
   );
-  return resource
-    ? applyFacetIncludes(
-      expandFacetInheritance(
-        { ...resource, literalContent: true },
-        facetType,
-        context,
-        [],
-        options?.selectorInstruction === true,
-      ),
-      context,
-    )
-    : undefined;
+  return resource ? expand({ ...resource, literalContent: true }) : undefined;
 }
 
 export function resolveRefList(
@@ -860,13 +873,14 @@ export function resolveRefListWithSource(
   workflowDir: string,
   facetType?: FacetType,
   context?: FacetResolutionContext,
+  options?: ResolveRefToContentWithSourceOptions,
 ): ResolvedFacetContent[] | undefined {
   if (refs == null) return undefined;
   const list = Array.isArray(refs) ? refs : [refs];
   const contents: ResolvedFacetContent[] = [];
   const seen = new Set<string>();
   for (const ref of list) {
-    const resolved = resolveRefToContentWithSource(ref, resolvedMap, workflowDir, facetType, context);
+    const resolved = resolveRefToContentWithSource(ref, resolvedMap, workflowDir, facetType, context, options);
     if (!resolved) continue;
     if (facetType === 'policies' || facetType === 'knowledge') {
       if (seen.has(resolved.content)) continue;

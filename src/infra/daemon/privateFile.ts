@@ -37,11 +37,13 @@ async function readRegularFile(path: string, read: (file: FileHandle, size: numb
   }
 }
 
+export class PrivateFileCapacityError extends Error {}
+
 /** サイズ確認後に同じ記述子から読む。増大中のファイルも上限を越えて保持しない。 */
 export async function readPrivateFile(path: string, maxBytes: number): Promise<Buffer | undefined> {
   if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) throw new Error('Invalid file capacity');
   return readRegularFile(path, async (file, initialSize) => {
-    if (initialSize > maxBytes) throw new Error(`Invalid or oversized private file: ${path}`);
+    if (initialSize > maxBytes) throw new PrivateFileCapacityError(`Invalid or oversized private file: ${path}`);
     const chunks: Buffer[] = [];
     let size = 0;
     while (true) {
@@ -49,7 +51,7 @@ export async function readPrivateFile(path: string, maxBytes: number): Promise<B
       const { bytesRead } = await file.read(buffer);
       if (bytesRead === 0) return Buffer.concat(chunks, size);
       size += bytesRead;
-      if (size > maxBytes) throw new Error(`Private file exceeds capacity: ${path}`);
+      if (size > maxBytes) throw new PrivateFileCapacityError(`Private file exceeds capacity: ${path}`);
       chunks.push(buffer.subarray(0, bytesRead));
     }
   });

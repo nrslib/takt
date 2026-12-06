@@ -1,16 +1,19 @@
 import chalk from 'chalk';
+import { Terminal } from '@xterm/headless';
+import { renderToString } from 'ink';
+import { createElement } from 'react';
 import { describe, expect, it } from 'vitest';
-import type { TranscriptEntry } from '../features/tui/TranscriptEntryView.js';
+import { TranscriptEntryView, type TranscriptEntry } from '../features/tui/TranscriptEntryView.js';
 import { formatTranscriptEntryOutput } from '../features/tui/transcriptOutput.js';
 import { toDisplayText } from '../features/tui/displayText.js';
 import { FALLBACK_USER_MESSAGE_COLORS } from '../features/tui/terminalColors.js';
 
 /** Forces true-color output for an assertion and restores Chalk even on failure. */
-function withColors(test: () => void): void {
+function withColors<T>(test: () => T): T {
   const level = chalk.level;
   chalk.level = 3;
   try {
-    test();
+    return test();
   } finally {
     chalk.level = level;
   }
@@ -74,5 +77,29 @@ describe('formatTranscriptEntryOutput', () => {
       expect(output).toContain('\x1b[48;2;215;215;215m');
       expect(output).not.toMatch(/\x1b\[(?:38;|39m)/);
     });
+  });
+});
+
+describe('queued receipt rendering', () => {
+  it.each(['native TTY', 'Ink fallback'] as const)('uses gray text and aligned continuation rows in %s', async (renderer) => {
+    const columns = 8;
+    const entry: TranscriptEntry = { role: 'queue_receipt', content: 'queued\nsecond' };
+    const output = withColors(() => renderer === 'native TTY'
+      ? formatTranscriptEntryOutput(entry, FALLBACK_USER_MESSAGE_COLORS)
+      : renderToString(createElement(TranscriptEntryView, { entry, userMessageColors: FALLBACK_USER_MESSAGE_COLORS }), { columns }));
+    const terminal = new Terminal({ cols: columns, rows: 8, convertEol: true, allowProposedApi: true });
+    try {
+      await new Promise<void>((resolve) => terminal.write(output, resolve));
+
+      const first = terminal.buffer.active.getLine(0);
+      const continuation = terminal.buffer.active.getLine(1);
+      expect(first?.translateToString(true)).toBe('· queued');
+      expect(continuation?.translateToString(true)).toBe('  second');
+      expect(first?.getCell(0)?.getFgColor()).toBe(8);
+      expect(first?.getCell(2)?.getFgColor()).toBe(8);
+      expect(continuation?.getCell(7)?.getFgColor()).toBe(8);
+    } finally {
+      terminal.dispose();
+    }
   });
 });

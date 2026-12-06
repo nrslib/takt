@@ -19,6 +19,7 @@ export interface FacetResolutionContext {
   workflowDir?: string;
   repertoireDir?: string;
   resourceRoot?: string;
+  assertMachineCheckExists?: (uses: string) => void;
 }
 
 export function getIsolatedWorkflowResourceDir(

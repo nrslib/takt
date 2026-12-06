@@ -51,14 +51,14 @@ export function parseWorkflowRaw(raw: unknown, options: WorkflowRawParserOptions
       throw error;
     }
     const remappedIssues = error.issues.map((issue) => remapZodIssue(issue, resolved.rulePathMappings));
-    if (resolved.provenance.length === 0) {
-      throw new ZodError(remappedIssues);
-    }
     throw new ZodError(remappedIssues.map((issue) => {
       const provenance = isCallerRulePath(issue.path, resolved.rulePathMappings)
         ? undefined
         : findFragmentErrorProvenance(issue, resolved.provenance, resolved.raw);
       if (!provenance) {
+        if (issue.code === 'custom' && issue.path.at(-1) === 'machine_checks') {
+          return { ...issue, message: `${issue.message} (workflow: ${options.workflowPath})` };
+        }
         return issue;
       }
       return {

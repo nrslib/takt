@@ -20,6 +20,7 @@ import { answerDirectorGoalQuestion, assertDirectorGoalTarget, escalateDirectorG
 import { jsonResult, pagedResult } from '../mcp/response.js';
 import { listDirectorManagers, resolveDirectorManager } from './managers.js';
 import { resolveDirectorNotificationSubject } from './notificationTarget.js';
+import { directorNotificationTargetPrefix } from './notificationDisplay.js';
 import { githubLookupInput, readUnassignedGitHubItem } from './githubLookup.js';
 import { DirectorHistory, getDirectorHistorySchema, listDirectorHistorySchema } from './history.js';
 import { DirectorMessageOriginSchema, type DirectorMessageOrigin } from '../../infra/conversations/schema.js';
@@ -40,9 +41,9 @@ export interface DirectorStateActions {
   authorizeAddManager(): void;
   addManager(canonicalRepositoryDirectories: readonly string[], signal: AbortSignal): Promise<{ managerId: string }>;
   fireManager(managerId: string, signal: AbortSignal): Promise<{ managerId: string }>;
-  tellManager(managerId: string, text: string, origin: DirectorMessageOrigin, cwd?: string): Promise<Record<string, unknown>>;
+  tellManager(managerId: string, text: string, origin: DirectorMessageOrigin, cwd?: string, imageAttachmentIds?: readonly string[]): Promise<Record<string, unknown>>;
   withdrawManagerInquiry(input: DirectorInquiryWithdrawal, signal: AbortSignal, failIfAssignmentLocked: boolean): Promise<{ status: 'answered' | 'withdrawn' }>;
-  notifyHuman(message: string, subject?: DirectorNotificationSubject): Promise<{ id: string; message: string }>;
+  notifyHuman(message: string, subject?: DirectorNotificationSubject): Promise<{ id: string; message: string; saved?: boolean }>;
 }
 
 export function createDirectorMcpServer(configDirectory: string, actions: DirectorStateActions, signal: AbortSignal,
@@ -148,12 +149,13 @@ export function createDirectorMcpServer(configDirectory: string, actions: Direct
     return pagedResult('inquiries', result.inquiries.slice(offset, offset + (value.limit ?? 50)), result.inquiries.length, offset,
       result.errors.length > 0, { errors: result.errors.map(({ repositoryDirectory, goalId }) => ({ repositoryDirectory, goalId })) });
   }));
-  server.registerTool('takt_tell_manager', { description: 'Save a message for a manager through daemon IPC and return accepted with operationId and managerId immediately. Saved messages are processed in order. Replies, failures, and interruptions are saved and delivered to the director as events with the same operationId and managerId. The director decides what to notify the human. Acceptance does not mean a requested merge succeeded. Never automatically resend an accepted message.',
-    inputSchema: z.object({ managerId, cwd: z.string().min(1).optional().describe('Assigned repository cwd. Specify it for repository-specific requests, including merge instructions.'), text: z.string().min(1), origin: DirectorMessageOriginSchema.describe('Use director for your own request. Use human only to relay an instruction received from a person; put that instruction in text and keep your own requests separate.') }).strict() }, guarded(async (value: { managerId: string; cwd?: string; text: string; origin: DirectorMessageOrigin }) => {
+  server.registerTool('takt_tell_manager', { description: 'Save a message for a manager through daemon IPC and return accepted with operationId and managerId immediately. Saved messages are processed in order. Replies, failures, and interruptions are saved and delivered to the director as events with the same operationId and managerId. The director decides what to notify the human. Acceptance does not mean a requested merge succeeded. Never automatically resend an accepted message. Optional imageAttachmentIds forwards only selected images received in this Director conversation, using IDs from its image attachment information. Drafts and images from other conversations are not eligible. Any unavailable image rejects the entire message.',
+    inputSchema: z.object({ managerId, cwd: z.string().min(1).optional().describe('Assigned repository cwd. Specify it for repository-specific requests, including merge instructions.'), text: z.string().min(1), origin: DirectorMessageOriginSchema.describe('Use director for your own request. Use human only to relay an instruction received from a person; put that instruction in text and keep your own requests separate.'),
+      imageAttachmentIds: z.array(z.uuid()).optional().describe('Optional image IDs received in this Director conversation, available in its image attachment information. Choose only images the manager needs. The whole message is rejected if any image is unavailable; saved drafts and other conversations are not eligible.') }).strict() }, guarded(async (value: { managerId: string; cwd?: string; text: string; origin: DirectorMessageOrigin; imageAttachmentIds?: string[] }) => {
     const assignment = await resolveDirectorManager(configDirectory, value.managerId);
     if (value.cwd !== undefined && !assignment.repositoryDirectories.includes(value.cwd)) throw new Error('Repository is outside manager assignment');
     signal.throwIfAborted();
-    return jsonResult(await actions.tellManager(value.managerId, value.text, value.origin, value.cwd));
+    return jsonResult(await actions.tellManager(value.managerId, value.text, value.origin, value.cwd, value.imageAttachmentIds));
   }));
   server.registerTool(WITHDRAW_INQUIRY_TOOL, {
     description: 'Withdraw one human inquiry when a human explicitly instructed the same manager about the same pending decision and takt_tell_manager already accepted the instruction. Use only in a human message turn. Supply the accepted operationId and exact target. Keep separate inquiries pending. The saved status is withdrawn or answered if a human already answered. Withdrawal grants no approval and sends no message to the manager.',
@@ -179,14 +181,13 @@ export function createDirectorMcpServer(configDirectory: string, actions: Direct
     description: 'Read details for one GitHub.com Issue or pull request, or review and CI status for one pull request. If the repository has an assigned manager, returns assigned and its manager IDs. Use takt_tell_manager for an assigned repository. This tool performs no GitHub writes and does not create a manager.',
     inputSchema: githubLookupInput,
   }, guarded(async (input: z.infer<typeof githubLookupInput>, active) => jsonResult(await readUnassignedGitHubItem(configDirectory, input, active))));
-  server.registerTool('takt_notify_human', { description: 'Save a director notification and show it in the director conversation. New notifications from this turn are grouped into one post when director Slack is configured.',
-    inputSchema: z.object({ message: z.string().min(1), target: DirectorNotificationTargetSchema.optional() }).strict() },
+  server.registerTool('takt_notify_human', { description: 'Save a director notification and show it in the director conversation. The saved flag reports whether a new notification was recorded. New notifications from this turn are grouped into one post when director Slack is configured.',
+    inputSchema: z.object({ message: z.string().min(1).describe('Notification body. The application displays the speaker.'),
+      target: DirectorNotificationTargetSchema.optional() }).strict() },
   guarded(async (value: { message: string; target?: z.infer<typeof DirectorNotificationTargetSchema> }) => {
     const subject = value.target === undefined ? undefined : await resolveDirectorNotificationSubject(configDirectory, value.target);
     signal.throwIfAborted();
-    const message = value.target === undefined ? value.message : 'goalId' in value.target
-      ? `${value.target.cwd} (${value.target.goalId}): ${value.message}`
-      : `${value.target.managerId} (${value.target.inquiryId}): ${value.message}`;
+    const message = value.target === undefined ? value.message : directorNotificationTargetPrefix(value.target) + value.message;
     const notification = await actions.notifyHuman(message, subject);
     return jsonResult(notification);
   }));

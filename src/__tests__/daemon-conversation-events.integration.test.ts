@@ -10,6 +10,9 @@ import type { ConversationChange, InquiryNotice, RuntimeMessage, TurnResult, Tur
 import { mkdir, readFile, readdir, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
+import { PreparedGoalPrNotices } from '../features/daemon/preparedGoalPrNotice.js';
+import * as prStatusModule from '../infra/github/pr-status.js';
+import type { DirectorNotificationDelivery } from '../features/director/notificationDelivery.js';
 import * as slackPorts from '../features/daemon/slackPorts.js';
 import * as watcherModule from '../features/daemon/watchers/index.js';
 import * as patrolModule from '../features/daemon/patrols.js';
@@ -30,6 +33,7 @@ import { FileEventStore } from '../infra/daemon/eventStore.js';
 import { DaemonNotifications } from '../infra/daemon/notifications.js';
 import { DaemonPersistedFiles } from '../infra/daemon/persistedFiles.js';
 import * as daemonPrivateFiles from '../infra/daemon/privateFile.js';
+import { FileDaemonWatchSource } from '../features/daemon/watchSource.js';
 import { createWatchSource } from './helpers/daemon-watch-source.js';
 import { receiveInboxChange, restoreLegacyConversations } from '../features/daemon/inbox.js';
 import type { TurnOutcome } from '../core/daemon/messages.js';
@@ -56,6 +60,7 @@ import { createTurnBusiness } from '../features/daemonTurn/turnBusiness.js';
 import * as providers from '../infra/providers/index.js';
 import type { ProviderAgent } from '../infra/providers/types.js';
 import { makeProvider } from './test-helpers.js';
+import { firstTextContent } from './helpers/mcp-content.js';
 
 const turnData = (prompt: string) => JSON.parse(prompt.slice(prompt.lastIndexOf('\n\n') + 2));
 const ipc = vi.hoisted(() => ({ initializingCount: 0 }));
@@ -1674,6 +1679,141 @@ it('processes a director message and records the error when result candidates ca
   } finally { await unlink(malformed); }
 });
 
+it.each(['saved', 'no-notification', 'no-update', 'previous-subject', 'save-failure', 'partial-failure', 'partial-duplicate', 'human', 'turn-failure'] as const)(
+  'preserves the Director output alongside notices according to what the turn reports (%s)', async (scenario) => {
+    const delivered = vi.fn<DirectorNotificationDelivery['deliver']>(async () => {});
+    vi.spyOn(slackPorts, 'createDaemonSlackPorts').mockResolvedValue({ listening: false, notifications: { deliver: delivered },
+      delivery: { async deliver() { return { kind: 'delivered' }; } }, stopAccepting() {}, async close() {} });
+    const f = await fixture();
+    const assignment = { kind: 'daemon' as const };
+    const director = conversationId(assignment);
+    const outputs: PortOutput[] = [];
+    const opened = await f.input.open({ conversationId: director, assignment, speaker: { namespace: 'local', id: 'operator' },
+      binding: { port: 'tui', key: 'director', counterpart: { namespace: 'local', id: 'operator' } } }, {
+      async deliver(_id, output) { outputs.push(output); return { kind: 'delivered' }; },
+    });
+    opened.read.cancel();
+    const target = { managerId: f.id, cwd: f.repository, goalId: randomUUID() };
+    const subject = { key: 'goal-scope', state: 'completed', target };
+    const human = scenario === 'human';
+    const observation = { kind: 'watch_failed' as const, reason: 'Could not observe progress', targetId: 'goal', generation: 'v1',
+      observedAt: '2026-11-03T00:00:00Z' };
+    const command = input(`director-notice-${scenario}`, director);
+    const admitted = await f.dispatcher.accept(human ? command : { ...command, source: 'watcher', event: { kind: 'watch_observation', observation } });
+    accepted(admitted);
+    const turn = await f.runner.started(1);
+    if (scenario === 'previous-subject') {
+      await f.conversations.notifications.save({ id: randomUUID(), message: 'Earlier report', turnOperationId: randomUUID(), subject }, turn.signal);
+    }
+    if (scenario === 'save-failure') vi.spyOn(f.conversations.notifications, 'save').mockRejectedValueOnce(new Error('Cannot save report'));
+    const notificationId = randomUUID();
+    const text = 'The work is complete.';
+    const unsent = 'A second result still needs attention.';
+    const missingNotice = scenario === 'no-notification' || scenario === 'no-update';
+    const partial = scenario === 'partial-failure' || scenario === 'partial-duplicate';
+    const reply = scenario === 'saved' || scenario === 'no-update' ? '' : partial ? unsent : text;
+    const prefix = `${target.cwd} (${target.goalId}): `;
+    const message = prefix + text;
+    const service = goalAnswerService(f.directory, async (request) => {
+      request.onText?.('Model text preceding the tool');
+      request.onActivity?.({ kind: 'thinking' });
+      if (!missingNotice) {
+        const receipt = request.requestDaemon!({ kind: 'notify_director', notificationId, message, subject });
+        if (scenario === 'save-failure') await expect(receipt).rejects.toThrow('Cannot save report');
+        else await receipt;
+      }
+      if (partial) {
+        if (scenario === 'partial-failure') vi.spyOn(f.conversations.notifications, 'save').mockRejectedValueOnce(new Error('Cannot save second report'));
+        const receipt = request.requestDaemon!({ kind: 'notify_director', notificationId: randomUUID(), message: prefix + unsent, subject });
+        if (scenario === 'partial-failure') await expect(receipt).rejects.toThrow('Cannot save second report');
+        else expect(await receipt).toMatchObject({ kind: 'notification_saved', saved: false });
+      }
+      if (scenario === 'turn-failure') throw new Error('Provider failed after saving a notice');
+      return { message: reply, summary: null, sessionId: 'director-session', assignment: undefined };
+    });
+    const outcome = await service.execute(turn.input, { signal: turn.signal,
+      progress: (message) => f.dispatcher.post({ kind: 'turn_progress', turn: turn.turn, message }),
+      request: (request, signal) => f.dispatcher.request(turn.turn, request, signal ?? turn.signal) });
+    await f.runner.finish(turn, outcome);
+    const result = scenario === 'saved' ? { kind: 'notice', message: '' }
+      : scenario === 'turn-failure' ? expect.objectContaining({ kind: 'error', code: 'operation_failed', message: expect.stringContaining('Provider failed') })
+      : { kind: 'reply', message: reply };
+    const saved = scenario === 'saved' || human || partial || scenario === 'turn-failure';
+    await vi.waitFor(() => {
+      expect(outputs.filter((output) => output.kind === 'result')).toEqual([{ kind: 'result', operationId: turn.turn.operationId, result }]);
+      expect(outputs.filter((output) => output.kind === 'turn_text').map((output) => output.message))
+        .toEqual(human ? ['Model text preceding the tool'] : []);
+      expect(outputs).toContainEqual(expect.objectContaining({ kind: 'activity', activity: { kind: 'thinking' } }));
+      expect(delivered.mock.calls.flatMap(([batch]) => batch).map(({ id, message }) => ({ id, message })))
+        .toEqual(saved ? [{ id: notificationId, message }] : []);
+    });
+    if (saved) {
+      const attribution = { author: 'director', context: 'repository', prefixLength: prefix.length };
+      expect(outputs.filter((output) => output.kind === 'notice')).toEqual([{ kind: 'notice', id: notificationId, message, directorNotice: attribution }]);
+      const snapshot = await f.input.snapshot(opened.attachmentId);
+      try {
+        const displays = [];
+        for await (const item of snapshot.items) if (item.kind === 'display_event') displays.push(item);
+        expect(displays).toContainEqual(expect.objectContaining({ kind: 'display_event', event: { id: notificationId, message }, directorNotice: attribution }));
+      } finally { snapshot.cancel(); }
+    }
+  });
+
+it.each(['notice-only', 'second-target-rejected'] as const)('finishes a Director event through the provider and MCP (%s)', async (scenario) => {
+  const f = await fixture(async (directory) => { await writeFile(join(directory, 'config.yaml'), 'provider: mock\nlanguage: en\n'); });
+  const assignment = { kind: 'daemon' as const };
+  const director = conversationId(assignment);
+  const acceptedNotice = 'The first PR merged.';
+  const unsent = 'The second PR still needs human review.';
+  const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+  const { StreamableHTTPClientTransport } = await import('@modelcontextprotocol/sdk/client/streamableHttp.js');
+  const call = vi.fn<ProviderAgent['call']>(async (_prompt, options) => {
+    const connection = options?.mcpServers?.takt_director;
+    if (connection?.type !== 'http' || options?.abortSignal === undefined) throw new Error('No Director MCP connection');
+    const client = new Client({ name: 'director-notice-test', version: 'test' });
+    try {
+      await client.connect(new StreamableHTTPClientTransport(new URL(connection.url), { requestInit: { headers: connection.headers } }));
+      const notify = (message: string, target?: { cwd: string; managerId: string; goalId: string }) => client.callTool({ name: 'takt_notify_human',
+        arguments: { message, ...(target === undefined ? {} : { target }) } }, undefined, { signal: options.abortSignal });
+      const first = await notify(acceptedNotice);
+      expect(first.isError).not.toBe(true);
+      expect(JSON.parse(firstTextContent(first.content))).toMatchObject({ message: acceptedNotice, saved: true });
+      if (scenario === 'second-target-rejected') {
+        const rejected = await notify(unsent, { cwd: f.repository, managerId: `manager-${'a'.repeat(64)}`, goalId: randomUUID() });
+        expect(rejected.isError).toBe(true);
+        expect(firstTextContent(rejected.content)).toContain('Manager is outside the daemon assignment');
+      }
+      return { persona: 'director', status: 'done', timestamp: new Date(), content: '', structuredOutput: {
+        message: scenario === 'notice-only' ? '' : unsent, summary: null,
+      } };
+    } finally { await client.close(); }
+  });
+  vi.spyOn(providers, 'getProvider').mockReturnValue(makeProvider({ supportsStrictToolAllowlist: true,
+    supportedMcpTransports: new Set(['http']), setup: () => ({ call }) }));
+  accepted(await f.dispatcher.accept({ ...input(`director-${scenario}`, director), source: 'watcher', event: {
+    kind: 'watch_observation', observation: { kind: 'watch_failed', reason: 'Could not observe progress', targetId: 'goal', generation: 'v1',
+      observedAt: '2026-11-03T00:00:00Z' },
+  } }));
+  const turn = await f.runner.started(1);
+  const request = vi.spyOn(f.dispatcher, 'request');
+  const business = await createTurnBusiness(f.directory, assignment);
+  try {
+    const outcome = await business.execute(turn.input, { signal: turn.signal,
+      progress: (message) => f.dispatcher.post({ kind: 'turn_progress', turn: turn.turn, message }),
+      request: (payload, signal) => f.dispatcher.request(turn.turn, payload, signal ?? turn.signal) });
+    const finished = parseTurnProcessMessage({ protocolVersion: 1, launchId: 'director-notice', kind: 'turn_finished', turn: turn.turn, outcome }, 'director-notice');
+    if (finished.kind !== 'turn_finished') throw new Error('Expected director turn completion');
+    await f.runner.finish(turn, finished.outcome);
+  } finally { await business.close(); }
+  expect(request.mock.calls.filter(([, payload]) => payload.kind === 'notify_director')).toHaveLength(1);
+  const notices = [];
+  for await (const notice of f.conversations.notifications.iterate()) if (notice.turnOperationId === turn.turn.operationId) notices.push(notice.message);
+  expect(notices).toEqual([acceptedNotice]);
+  const saves = await new FileEventStore(f.directory).readTurns(director);
+  const result = scenario === 'notice-only' ? { kind: 'notice', message: '' } : { kind: 'reply', message: unsent };
+  expect(saves).toContainEqual(expect.objectContaining({ operationId: turn.turn.operationId, outcome: expect.objectContaining({ kind: 'completed', result }) }));
+});
+
 it('posts one Slack batch for a saved result notice after restart and a settlement retry', async () => {
   const deliver = vi.fn(async (_batch: readonly { id: string; message: string }[]) => {});
   vi.spyOn(slackPorts, 'createDaemonSlackPorts').mockResolvedValue({ listening: false, notifications: { deliver },
@@ -1696,7 +1836,7 @@ it('posts one Slack batch for a saved result notice after restart and a settleme
   expect(result.input.event.event).toEqual({ kind: 'manager_result', managerId: f.id, operationId, outcome: 'completed' });
   const id = `result-${operationId}`;
   const request = { kind: 'notify_director' as const, notificationId: randomUUID(), message: 'The check completed' };
-  expect(await f.dispatcher.request(result.turn, request, result.signal)).toEqual({ kind: 'notification_saved', notificationId: id });
+  expect(await f.dispatcher.request(result.turn, request, result.signal)).toEqual({ kind: 'notification_saved', notificationId: id, saved: true });
   await f.close();
   expect(deliver.mock.calls.flatMap(([batch]) => batch)).toEqual([]);
 
@@ -1704,7 +1844,7 @@ it('posts one Slack batch for a saved result notice after restart and a settleme
   const retry = await resumed.runner.started(1);
   expect(retry.turn.operationId).toBe(result.turn.operationId);
   expect(await resumed.dispatcher.request(retry.turn, { ...request, notificationId: randomUUID() }, retry.signal))
-    .toEqual({ kind: 'notification_saved', notificationId: id });
+    .toEqual({ kind: 'notification_saved', notificationId: id, saved: false });
   expect(await resumed.dispatcher.request(retry.turn, { ...request, notificationId: randomUUID(), message: 'Replacement notice' }, retry.signal))
     .toMatchObject({ kind: 'error', code: 'forbidden' });
   const markSettled = FileEventStore.prototype.markSettled;
@@ -2207,7 +2347,7 @@ it.each([
   expect(delivery.input.event.event).toEqual({ kind: 'manager_result', managerId: f.id, operationId, outcome: status });
   if (priorNotice !== undefined) {
     expect(await f.dispatcher.request(delivery.turn, { kind: 'notify_director', notificationId: randomUUID(),
-      message: priorNotice.message }, delivery.signal)).toEqual({ kind: 'notification_saved', notificationId: priorNotice.id });
+      message: priorNotice.message }, delivery.signal)).toEqual({ kind: 'notification_saved', notificationId: priorNotice.id, saved: false });
     expect(await f.dispatcher.request(delivery.turn, { kind: 'notify_director', notificationId: randomUUID(),
       message: 'Another summary of the same result' }, delivery.signal)).toMatchObject({ kind: 'error', code: 'forbidden' });
   }
@@ -2436,3 +2576,231 @@ it('delivers a saved PR publication failure through inbox admission to the manag
   expect(await readdir(inbox)).toEqual([]);
   await f.runner.finish(turn);
 });
+
+
+it.each(['verified', 'offline', 'stale-head', 'closed', 'disabled', 'superseded', 'retry-storage', 'no-slack', 'configured-offline', 'post-in-flight', 'same-head-new-run', 'retry', 'retry-closed'] as const)(
+  'routes the saved preparation result to Director independently of the manager turn (%s)', async (condition) => {
+    vi.spyOn(FileDaemonWatchSource.prototype, 'pullRequests').mockResolvedValue([]);
+    vi.spyOn(autoRun, 'ensureManagerRun').mockResolvedValue(undefined);
+    const ordinary = vi.fn<DirectorNotificationDelivery['deliver']>().mockResolvedValue(undefined);
+    const post = vi.fn<(message: string) => Promise<{ kind: 'delivered' } | { kind: 'unavailable'; reason: string }>>().mockResolvedValue({ kind: 'delivered' });
+    const sender = { channelId: 'C-DIRECTOR', deliver: post };
+    vi.spyOn(slackPorts, 'createDaemonSlackPorts').mockResolvedValue({ listening: false, notifications: { deliver: ordinary },
+      delivery: { async deliver() { return { kind: 'delivered' }; } }, stopAccepting() {}, async close() {},
+      preparedNoticeSender: sender });
+    let now = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const errors = vi.fn();
+    const posting = deferred<void>();
+    const posted = deferred<{ kind: 'delivered' }>();
+    if (condition === 'post-in-flight') post.mockImplementationOnce(async () => {
+      posting.resolve();
+      return posted.promise;
+    });
+    const signal = new AbortController().signal;
+    const base = goalRecord();
+    const preparedHead = 'c'.repeat(40);
+    const result = { success: true, interrupted: false, workflowResult: 'completed' as const,
+      mergeOutcome: 'prepared' as const, preparedPrHeadSha: preparedHead };
+    const pullRequest = { number: 313, url: 'https://github.com/example/repository/pull/313' };
+    const goal: Goal = { ...base, status: 'awaiting_merge', objective: 'Ship the configuration change', pullRequest, completion: {
+      goalBranch: base.branch, goalSha: preparedHead, targetBranch: base.integrationBranch, summary: 'Update the timeout',
+      changeSummary: { filesChanged: 0, additions: 0, deletions: 0, files: [], truncated: false, totalsTruncated: false }, instructions: [],
+    } };
+    const observed = { kind: 'observed' as const, state: condition === 'closed' ? 'CLOSED' as const : 'OPEN' as const,
+      head: condition === 'stale-head' ? 'e'.repeat(40) : preparedHead, branch: goal.branch, baseBranch: goal.integrationBranch,
+      status: { number: pullRequest.number, headSha: preparedHead,
+        merged: false, mergeable: 'MERGEABLE', mergeStateStatus: 'BLOCKED', reviewDecision: 'REVIEW_REQUIRED',
+        ci: { finished: false, passed: false, checks: [{ kind: 'CheckRun' as const, name: 'build', url: null, passed: false, finished: false }] } } };
+    const observation = vi.spyOn(prStatusModule, 'fetchPreparedPrObservation').mockResolvedValue(observed);
+    const finishObservation = deferred<typeof observed>();
+    const observationEntered = deferred<void>();
+    if (condition === 'offline') observation.mockRejectedValue(new Error('GitHub unavailable'));
+    if (condition === 'superseded') observation.mockImplementation(async () => {
+      observationEntered.resolve();
+      return finishObservation.promise;
+    });
+    const retrying = condition === 'retry' || condition === 'retry-closed' || condition === 'configured-offline';
+    if (condition === 'retry' || condition === 'retry-closed') post.mockResolvedValueOnce({ kind: 'unavailable', reason: 'Slack offline' });
+    const initialPosts = condition === 'configured-offline' || condition === 'no-slack' ? 0 : 1;
+    const f = await fixture(async (directory) => {
+      if (condition !== 'no-slack') await writeFile(join(directory, 'config.yaml'),
+        'director:\n  slack:\n    channel_id: C-DIRECTOR\n    allowed_user_ids: [U-OPERATOR]\n');
+    });
+    const directory = join(f.repository, '.takt', 'goals', goal.id);
+    await mkdir(directory, { recursive: true });
+    await writeFile(join(directory, 'goal.json'), JSON.stringify(goal));
+    const taskName = 'prepare-313';
+    const runSlug = 'prepare-313-run';
+    const taskFile = join(f.repository, '.takt', 'tasks.yaml');
+    const task = {
+      name: taskName, run_slug: runSlug, goal_id: goal.id, branch: goal.branch, base_branch: goal.integrationBranch,
+      merge_task: true, merge_until: 'prepare', pr_url: pullRequest.url, pr_number: pullRequest.number, completion: result,
+      content: 'Prepare PR #313', source: 'pr_review', worktree: true, worktree_path: join(f.repository, 'clone'),
+      merge_method: 'squash', merge_head_repository_url: 'git@github.com:example/repository.git',
+      merge_head_repository_push_urls: ['git@github.com:example/repository.git'], merge_initial_head_sha: preparedHead,
+      merge_threat_check_max_diff_bytes: 1000, merge_clone_prepared: true,
+      status: 'completed', created_at: '2026-11-30T00:00:00Z', started_at: '2026-11-30T00:00:01Z', completed_at: '2026-11-30T00:00:10Z',
+    };
+    await writeFile(taskFile, JSON.stringify({ tasks: [task] }));
+    if (condition === 'disabled') {
+      await writeFile(join(f.repository, '.takt', 'config.yaml'), 'manager:\n  notifications:\n    awaiting_merge: false\n');
+    }
+    const files = new DaemonPersistedFiles(f.directory);
+    const inbox = await files.inboxDirectory(f.repository);
+    const target = { targetId: f.repository, generation: 'inbox', conversationId: f.id, kind: 'inbox' as const, directory: inbox };
+    const directorAssignment = { kind: 'daemon' as const };
+    const director = conversationId(directorAssignment);
+    const output: PortOutput[] = [];
+    const opened = await f.input.open({ conversationId: director, assignment: directorAssignment, speaker: { namespace: 'local', id: 'operator' },
+      binding: { port: 'tui', key: 'director-notice', counterpart: { namespace: 'local', id: 'operator' } } },
+    { async deliver(_id, value) { output.push(value); return { kind: 'delivered' }; } });
+    opened.read.cancel();
+
+    const prepared = new PreparedGoalPrNotices(files, f.conversations, errors, () => now);
+    const enqueue = async (daemon = f, notices = prepared, name = taskName, run = runSlug) => {
+      saveManagerEvent(f.repository, { kind: 'completion', goalId: goal.id, taskName: name, runSlug: run, result });
+      const path = join(inbox, (await readdir(inbox))[0]!);
+      await receiveInboxChange({ target, path, removed: false, generation: 'task-completed', value: {} }, files, daemon.conversations, daemon.dispatcher,
+        signal, { notices, wake() {} });
+      expect(await readdir(inbox)).toEqual([]);
+    };
+    await enqueue();
+    await enqueue();
+    expect(observation).not.toHaveBeenCalled();
+    if (condition === 'retry-storage') {
+      await writeFile(taskFile, '{bad');
+      await prepared.check(sender, signal);
+      expect(errors).toHaveBeenCalledOnce();
+      expect(await prepared.hasUnprocessedNotice()).toBe(false);
+      expect(observation).not.toHaveBeenCalled();
+      await writeFile(taskFile, JSON.stringify({ tasks: [task] }));
+      await prepared.check(sender, signal);
+      expect(errors).toHaveBeenCalledOnce();
+      expect(post).not.toHaveBeenCalled();
+      expect(observation).not.toHaveBeenCalled();
+      now += 5_000;
+      expect(await prepared.hasUnprocessedNotice()).toBe(true);
+      errors.mockClear();
+    }
+    const checking = prepared.check(condition === 'configured-offline' ? undefined : sender, signal);
+    if (condition === 'superseded') {
+      await observationEntered.promise;
+      await writeFile(taskFile, JSON.stringify({ tasks: [task, { ...task, name: 'prepare-again', run_slug: 'new-run',
+        created_at: '2026-11-30T00:01:00Z', started_at: '2026-11-30T00:01:01Z', completed_at: '2026-11-30T00:01:02Z' }] }));
+      finishObservation.resolve(observed);
+    }
+    if (condition === 'post-in-flight') {
+      await posting.promise;
+      await enqueue();
+      await f.conversations.notification(director, { id: 'ordinary-while-posting', message: 'Ordinary Director notice',
+        conversationId: director }, signal);
+      await vi.waitFor(() => expect(ordinary).toHaveBeenCalledExactlyOnceWith([
+        { id: 'ordinary-while-posting', message: 'Ordinary Director notice' },
+      ]));
+      posted.resolve({ kind: 'delivered' });
+    }
+    await checking;
+    expect(errors).not.toHaveBeenCalled();
+    expect(await prepared.hasUnprocessedNotice()).toBe(false);
+
+    const notices = [];
+    for await (const notice of new DaemonNotifications(f.directory).iterate()) {
+      if (notice.conversationId === director && notice.id.startsWith('prepared-pr-')) notices.push(notice);
+    }
+    if (condition !== 'verified' && condition !== 'offline' && condition !== 'no-slack' && condition !== 'post-in-flight' && condition !== 'retry-storage' && condition !== 'same-head-new-run' && !retrying) {
+      expect(notices).toEqual([]);
+      expect(post).not.toHaveBeenCalled();
+      expect(ordinary.mock.calls.flatMap(([batch]) => batch)).toEqual([]);
+      return;
+    }
+    expect(notices).toHaveLength(1);
+    const notice = notices[0]!;
+    expect(notice.message).toContain('PR #313');
+    expect(notice.message).toContain(preparedHead);
+    expect(notice.message).toContain(pullRequest.url);
+    expect(notice.message).toContain(condition === 'offline' ? 'could not be verified' : 'checks are pending');
+    expect(notice.message).not.toMatch(/ready for merge|Caccia/iu);
+    await vi.waitFor(() => {
+      if (condition !== 'post-in-flight') expect(ordinary.mock.calls.flatMap(([batch]) => batch)).toEqual([]);
+      expect(output.filter((value) => value.kind === 'notice' && value.id === notice.id))
+        .toEqual([{ kind: 'notice', id: notice.id, message: notice.message, directorNotice: { author: 'system' } }]);
+    });
+    expect(post.mock.calls).toEqual(initialPosts === 1 ? [[notice.message]] : []);
+    expect(observation).toHaveBeenCalledOnce();
+    if (!retrying) {
+      await enqueue();
+      await prepared.check(sender, signal);
+      expect(post).toHaveBeenCalledTimes(initialPosts);
+      expect(await readdir(join(f.directory, 'director-prepared-pr', 'pending'))).toEqual([]);
+      if (condition === 'same-head-new-run') {
+        observation.mockResolvedValue({ ...observed, state: 'CLOSED', status: undefined });
+        await f.close();
+        const restarted = await fixture();
+        const afterRestart = new PreparedGoalPrNotices(files, restarted.conversations, errors, () => now);
+        await enqueue(restarted, afterRestart);
+        await afterRestart.check(sender, signal);
+        expect(post).toHaveBeenCalledOnce();
+
+        observation.mockResolvedValue(observed);
+        const newTask = { ...task, name: 'prepare-after-reopening', run_slug: 'reopened-run', created_at: '2026-11-30T00:01:00Z' };
+        await writeFile(taskFile, JSON.stringify({ tasks: [task, newTask] }));
+        await enqueue(restarted, afterRestart, newTask.name, newTask.run_slug);
+        await afterRestart.check(sender, signal);
+        await enqueue(restarted, afterRestart, newTask.name, newTask.run_slug);
+        await afterRestart.check(sender, signal);
+        expect(post).toHaveBeenCalledTimes(2);
+        const preparedIds = [];
+        for await (const item of restarted.conversations.notifications.iterate()) {
+          if (item.id.startsWith('prepared-pr-')) preparedIds.push(item.id);
+        }
+        expect(preparedIds).toHaveLength(2);
+        expect(new Set(preparedIds).size).toBe(2);
+      }
+      return;
+    }
+
+    // Startup uses the persisted queue and respects the backoff written by the previous daemon.
+    await prepared.check(sender, signal);
+    expect(post).toHaveBeenCalledTimes(initialPosts);
+    if (condition === 'retry-closed') observation.mockResolvedValue({ ...observed, state: 'CLOSED', status: undefined });
+    await f.close();
+    now += 5_000;
+    const restarted = await fixture();
+    await vi.waitFor(() => {
+      expect(observation).toHaveBeenCalledTimes(2);
+      expect(post).toHaveBeenCalledTimes(initialPosts + (condition === 'retry-closed' ? 0 : 1));
+    });
+    const afterRestart = new PreparedGoalPrNotices(files, restarted.conversations, errors, () => now);
+    await vi.waitFor(async () => expect(await readdir(join(f.directory, 'director-prepared-pr', 'pending'))).toEqual([]));
+    await enqueue(restarted, afterRestart);
+    await afterRestart.check(sender, signal);
+    expect(post).toHaveBeenCalledTimes(initialPosts + (condition === 'retry-closed' ? 0 : 1));
+    expect(await restarted.conversations.notifications.read(notice.id)).toMatchObject({ message: notice.message });
+    const snapshotGoals = async () => {
+      const reopened = await restarted.input.open({ conversationId: director, assignment: directorAssignment,
+        speaker: { namespace: 'local', id: 'operator' }, binding: { port: 'tui', key: 'late-director', counterpart: { namespace: 'local', id: 'operator' } } },
+        { async deliver() { return { kind: 'delivered' }; } });
+      const entries = [];
+      for await (const item of reopened.read.items) if (item.kind === 'director_goal') entries.push(item);
+      reopened.read.complete();
+      restarted.input.detach(reopened.attachmentId);
+      expect(entries).toHaveLength(1);
+      return entries[0]?.preparedPr;
+    };
+    const currentPreparation = { ...pullRequest, head: preparedHead };
+    expect(await snapshotGoals()).toEqual(condition === 'retry-closed' ? undefined : currentPreparation);
+    if (condition === 'retry-closed') {
+      observation.mockResolvedValue(observed);
+      const newTask = { ...task, name: 'prepare-again', run_slug: 'new-run', created_at: '2026-11-30T00:01:00Z' };
+      await writeFile(taskFile, JSON.stringify({ tasks: [task, newTask] }));
+      await enqueue(restarted, afterRestart, newTask.name, newTask.run_slug);
+      await afterRestart.check(sender, signal);
+      expect(post).toHaveBeenCalledTimes(2);
+      expect(await snapshotGoals()).toEqual(currentPreparation);
+      await enqueue(restarted, afterRestart, newTask.name, newTask.run_slug);
+      await afterRestart.check(sender, signal);
+      expect(post).toHaveBeenCalledTimes(2);
+    }
+    expect(errors).not.toHaveBeenCalled();
+  });

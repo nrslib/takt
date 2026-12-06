@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { ZodError } from 'zod';
+import { isDynamicParallelSubSteps, type WorkflowStep } from '../core/models/types.js';
 import { invalidateAllResolvedConfigCache, invalidateGlobalConfigCache } from '../infra/config/index.js';
 import { getBuiltinLanguageStepsDir, getBuiltinSharedStepsDir, getGlobalStepsDir } from '../infra/config/paths.js';
 import { buildStepFragmentLookupDirs } from '../infra/config/loaders/stepFragmentLookupDirectories.js';
@@ -73,6 +74,14 @@ function errorMessage(action: () => unknown): string {
     return error instanceof Error ? error.message : String(error);
   }
   throw new Error('Expected action to throw');
+}
+
+function requireStaticParallelSteps(step: WorkflowStep | undefined): readonly WorkflowStep[] {
+  const parallel = step?.parallel;
+  if (parallel === undefined || isDynamicParallelSubSteps(parallel)) {
+    throw new Error('Expected a static parallel step');
+  }
+  return parallel;
 }
 
 describe('workflow step fragments', () => {
@@ -710,9 +719,42 @@ args:
 
     const workflow = loadWorkflowFromFile(workflowPath, projectDir);
 
-    expect(workflow.steps[0]?.parallel?.[0]).toMatchObject({
+    expect(requireStaticParallelSteps(workflow.steps[0])[0]).toMatchObject({
       kind: 'workflow_call',
       args: { constructor: 'fragment-value', prototype: 'caller-value' },
+    });
+  });
+
+  it('overrides a callable argument named machine_checks when expanding a step fragment', () => {
+    writeFile(projectDir, '.takt/workflows/called.yaml', `name: called
+subworkflow:
+  callable: true
+  params:
+    machine_checks:
+      type: companion_ref[]
+  returns: [done]
+initial_step: child
+steps:
+  - name: child
+    instruction: child
+    companion:
+      $param: machine_checks
+    rules:
+      - condition: done
+        return: done
+`);
+    writeProjectFragment(projectDir, 'delegate-with-check-args', `kind: workflow_call
+call: called
+args:
+  machine_checks: [reviewer-a]
+`);
+    const workflowPath = writeWorkflow(projectDir, 'call-check-args', `  - uses: delegate-with-check-args
+    args:
+      machine_checks: [reviewer-b]${COMPLETE_CALLER_RULES}`, 'delegate-with-check-args');
+
+    expect(loadWorkflowFromFile(workflowPath, projectDir).steps[0]).toMatchObject({
+      kind: 'workflow_call',
+      args: { machine_checks: ['reviewer-b'] },
     });
   });
 
@@ -1351,7 +1393,7 @@ model: gpt-5
 
     const loaded = loadWorkflowFromFile(workflowPath, projectDir);
 
-    expect(loaded.steps[0]?.parallel?.[0]).toMatchObject({
+    expect(requireStaticParallelSteps(loaded.steps[0])[0]).toMatchObject({
       name: 'global-reviewer',
       instruction: 'global review',
     });
@@ -1405,7 +1447,7 @@ model: gpt-5
 
     const loaded = loadWorkflowFromFile(workflowPath, projectDir);
 
-    expect(loaded.steps[0]?.parallel?.[0]).toMatchObject({
+    expect(requireStaticParallelSteps(loaded.steps[0])[0]).toMatchObject({
       name: 'project-reviewer',
       instruction: 'project review',
     });
@@ -1441,13 +1483,14 @@ model: gpt-5
     );
 
     const loaded = loadWorkflowFromFile(workflowPath, projectDir);
+    const parallel = requireStaticParallelSteps(loaded.steps[0]);
 
-    expect(loaded.steps[0]?.parallel).toHaveLength(1);
-    expect(loaded.steps[0]?.parallel?.[0]).toMatchObject({
+    expect(parallel).toHaveLength(1);
+    expect(parallel[0]).toMatchObject({
       name: 'inline-reviewer',
       instruction: 'review',
     });
-    expect(loaded.steps[0]?.parallel).not.toEqual(
+    expect(parallel).not.toEqual(
       expect.arrayContaining([expect.objectContaining({ name: 'missing-reviewer' })]),
     );
   });
@@ -1754,14 +1797,15 @@ parallel:
           - condition: architecture-needs-fix`, 'entry');
 
     const loaded = loadWorkflowFromFile(workflowPath, projectDir);
+    const parallel = requireStaticParallelSteps(loaded.steps[0]);
 
     expect(loaded.steps[0]?.concurrency).toBe(2);
-    expect(loaded.steps[0]?.parallel?.map((step) => step.name)).toEqual(['architecture', 'security']);
-    expect(loaded.steps[0]?.parallel?.find((step) => step.name === 'architecture')?.rules).toMatchObject([
+    expect(parallel.map((step) => step.name)).toEqual(['architecture', 'security']);
+    expect(parallel.find((step) => step.name === 'architecture')?.rules).toMatchObject([
       { condition: { kind: 'semantic', label: 'architecture-approved' } },
       { condition: { kind: 'semantic', label: 'architecture-needs-fix' } },
     ]);
-    expect(loaded.steps[0]?.parallel?.find((step) => step.name === 'security')?.rules).toMatchObject([
+    expect(parallel.find((step) => step.name === 'security')?.rules).toMatchObject([
       { condition: { kind: 'semantic', label: 'security-approved' } },
       { condition: { kind: 'semantic', label: 'security-needs-fix' } },
     ]);
@@ -1788,12 +1832,13 @@ parallel:
           - condition: needs_fix`, 'entry');
 
     const loaded = loadWorkflowFromFile(workflowPath, projectDir);
+    const parallel = requireStaticParallelSteps(loaded.steps[0]);
 
-    expect(loaded.steps[0]?.parallel?.[0]).toMatchObject({
+    expect(parallel[0]).toMatchObject({
       name: 'leaf-review',
       instruction: 'leaf review',
     });
-    expect(loaded.steps[0]?.parallel?.[0]?.rules).toHaveLength(2);
+    expect(parallel[0]?.rules).toHaveLength(2);
   });
 
   it.each([
