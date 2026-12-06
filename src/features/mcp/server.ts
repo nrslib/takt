@@ -4,10 +4,10 @@ import type { DirectorRegistrationContext } from '../../core/daemon/goalRegistra
 import type { DaemonStateReply, DaemonStateRequest } from '../../core/daemon/processProtocol.js';
 import { jsonResult } from './response.js';
 import { EPIC_TOOL_NAMES, registerEpicTools } from './epicOperations.js';
-import * as fs from 'node:fs';
 import * as process from 'node:process';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { packageVersion } from '../../shared/package-info.js';
+import { realpathNative } from '../../shared/utils/pathBoundary.js';
 import {
   listGoalsInputSchema,
   getWorkflowInputSchema,
@@ -79,7 +79,8 @@ import { recordTaktGoalWorkLog, listTaktGoalRecords } from './goalWorkLogOperati
 import { pauseTaktGoal, resumeTaktGoal, abortTaktGoal } from './goalExecutionOperations.js';
 import { mergeTaktGoalTask, mergeTaktGoalPr, completeTaktGoal, checkTaktGoalCompletion, reopenTaktGoal, updateTaktGoalBranches } from './goalIntegrationOperations.js';
 import { getTaktGoalDiff, getTaktGoalHistory, getTaktGoalRelation } from './goalReadOperations.js';
-import { assertCwdAllowedByMcpRoot, errorResult } from './operations.js';
+import { errorResult } from './operations.js';
+import { createMcpPathScope } from './scope/pathScope.js';
 import { workspaceResult } from './workspaceResponse.js';
 import type { Workspace } from '../../infra/config/global/workspaceRegistry.js';
 import type { ListTasksInput } from './schemas.js';
@@ -150,7 +151,7 @@ function buildMcpOperationDependencies(
 ): McpOperationDependencies {
   return {
     ...deps,
-    allowedProjectRoot: fs.realpathSync(options.allowedProjectRoot ?? process.cwd()),
+    allowedProjectRoot: realpathNative(options.allowedProjectRoot ?? process.cwd()),
     includeReferenceMarkers: options.includeReferenceMarkers,
     readOnly: options.toolSet === 'read-only',
   };
@@ -199,7 +200,7 @@ export function createTaktMcpServer(
       const currentDeps = assignment !== undefined
         ? { ...scopedDeps, allowedProjectRoot: await resolveAssignedProjectRoot(cwd, assignment) }
         : scopedDeps;
-      assertCwdAllowedByMcpRoot(cwd, currentDeps.allowedProjectRoot);
+      createMcpPathScope(currentDeps.allowedProjectRoot!).assertCwdAllowed(cwd);
       const projectCwd = projectInput({ cwd }, currentDeps).cwd;
       const useWorkflowConfig = configScopes.includes('workflow') && options.toolSet === 'manager';
       const useRuntimeAssignmentConfig = configScopes.includes('runtimeAssignments');
