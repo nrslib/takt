@@ -207,8 +207,8 @@ it.each([[], ['private'], null, 'private', [42]])('ignores deprecated sensitive_
   expect(resolveManagerConfig('/project')).not.toHaveProperty('sensitivePaths');
 });
 
-it.each([{ allowedUserIds: ['U0AAA', 'U0BBB'] }, { allowedUserIds: [] }])('accepts repository Slack channel and allowed user IDs $allowedUserIds', ({ allowedUserIds }) => {
-  const slack = { channel_id: 'C0123', allowed_user_ids: allowedUserIds };
+it('accepts a repository Slack channel without an allowlist', () => {
+  const slack = { channel_id: 'C0123' };
 
   expect(ProjectConfigSchema.parse({ manager: { slack } })).toMatchObject({ manager: { slack } });
 });
@@ -217,22 +217,42 @@ it.each([
   { channel_id: 123, allowed_user_ids: ['U0AAA'] },
   { channel_id: 'C0123', allowed_user_ids: 'U0AAA' },
   { channel_id: 'C0123', allowed_user_ids: [123] },
-  { channel_id: 'C0123' },
+  { channel_id: ' ' },
   { allowed_user_ids: ['U0AAA'] },
-])('rejects Slack settings without a string channel and a string user list: %j', (slack) => {
+])('rejects invalid repository Slack settings: %j', (slack) => {
   expect(ProjectConfigSchema.safeParse({ manager: { slack } }).success).toBe(false);
 });
 
 it.each(['app_token', 'bot_token'])('rejects %s in repository Slack settings', (key) => {
-  const slack = { channel_id: 'C0123', allowed_user_ids: ['U0AAA'], [key]: 'environment-only' };
+  const slack = { channel_id: 'C0123', [key]: 'environment-only' };
 
   expect(ProjectConfigSchema.safeParse({ manager: { slack } }).success).toBe(false);
 });
 
-it('keeps Slack channel authorization specific to repository configuration', () => {
+it('keeps the Manager Slack channel specific to repository configuration', () => {
   const slack = { channel_id: 'C0123', allowed_user_ids: ['U0AAA'] };
 
   expect(GlobalConfigSchema.safeParse({ manager: { slack } }).success).toBe(false);
+});
+
+it.each([{ allowed_user_ids: ['U_ALLOWED'] }, { allowed_user_ids: [] }])('rejects a repository allowlist %j with the global migration destination', ({ allowed_user_ids }) => {
+  const parsed = ProjectConfigSchema.safeParse({ manager: { slack: { channel_id: 'C_REPO', allowed_user_ids } } });
+  expect(parsed.success).toBe(false);
+  if (parsed.success) throw new Error('Expected a repository configuration error');
+  expect(parsed.error.message).toContain('~/.takt/config.yaml');
+  expect(parsed.error.message).toContain('manager.slack.allowed_user_ids');
+});
+
+it.each([{ allowed_user_ids: ['U_ALLOWED'] }, { allowed_user_ids: [] }, {}])('accepts global Manager Slack authorization %j', (slack) => {
+  expect(GlobalConfigSchema.parse({ manager: { slack } })).toMatchObject({ manager: { slack } });
+});
+
+it.each([{ allowed_user_ids: null }, { allowed_user_ids: 'U_ALLOWED' }, { allowed_user_ids: [123] }, { allowed_user_ids: [' '] }])('rejects an invalid global Manager allowlist %j', ({ allowed_user_ids }) => {
+  expect(GlobalConfigSchema.safeParse({ manager: { slack: { allowed_user_ids } } }).success).toBe(false);
+});
+
+it.each(['channel_id', 'app_token', 'bot_token', 'unknown'])('rejects %s in global Manager Slack settings', (key) => {
+  expect(GlobalConfigSchema.safeParse({ manager: { slack: { allowed_user_ids: ['U_ALLOWED'], [key]: 'value' } } }).success).toBe(false);
 });
 
 it.each([{ allowedUserIds: ['U0AAA', 'U0BBB'] }, { allowedUserIds: [] }])('accepts director Slack settings in global configuration with users $allowedUserIds', ({ allowedUserIds }) => {

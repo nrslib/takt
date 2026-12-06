@@ -232,7 +232,7 @@ export async function startDaemon(options: {
         if (display.kind === 'daemon') throw new Error('Manager assignment required');
         return display;
       }, channelId: config.manager.slack.channel_id,
-        allowedUserIds: config.manager.slack.allowed_user_ids, language: config.language ?? global.language ?? 'en' });
+        language: config.language ?? global.language ?? 'en' });
     }
     ipc = await createConversationIpcServer(directory, options.owner, input, isDaemonDebugLoggingEnabled(global.logging));
     epicWatcher = startEpicWatcher(conversations, dispatcher, reportDaemonError);
@@ -270,6 +270,7 @@ export async function startDaemon(options: {
       pending: (id) => dispatcher.hasPendingPatrol(id),
       records: new FilePatrolRecords(directory), ingress: dispatcher, now: Date.now, onError: reportDaemonError });
     slack = await createDaemonSlackPorts({ repositories, configDirectory: directory, input, tokens: options.tokens, signal: options.signal,
+      managerAllowedUserIds: global.manager?.slack?.allowed_user_ids ?? [],
       director: { language: global.language ?? 'en', slack: global.director?.slack === undefined ? undefined
         : { channelId: global.director.slack.channel_id, allowedUserIds: global.director.slack.allowed_user_ids } } });
     resolveSlack(slack);

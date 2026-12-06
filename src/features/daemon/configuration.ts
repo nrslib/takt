@@ -7,10 +7,10 @@ import { envVarNameFromPath, GLOBAL_ENV_SPECS, parseEnvValue, setNestedConfigVal
 import { isDebugLoggingConfigured } from '../../infra/config/debugLogging.js';
 import { DaemonConfigSchema } from '../../core/models/daemon-config-schema.js';
 import { LoggingConfigSchema } from '../../core/models/schema-base.js';
+import { DirectorSlackConfigSchema, GlobalManagerSlackConfigSchema, ProjectManagerSlackConfigSchema } from '../../core/models/config-schemas.js';
 import { getErrorMessage } from '../../shared/utils/error.js';
 
 const maxConfigBytes = 256 * 1024;
-const slack = z.object({ channel_id: z.string().trim().min(1), allowed_user_ids: z.array(z.string().trim().min(1)) }).strict();
 // Invalid debug settings must not prevent daemon startup or snapshot reads.
 const logging = LoggingConfigSchema.pick({ debug: true, trace: true, level: true }).optional().catch(undefined);
 const debugEnvSpecs = GLOBAL_ENV_SPECS.filter(({ path }) =>
@@ -19,9 +19,11 @@ const config = z.object({
   daemon: DaemonConfigSchema.optional(),
   language: z.enum(['ja', 'en']).optional(),
   logging,
-  manager: z.object({ auto_run: z.boolean().optional(), slack: slack.optional(), notifications: z.partialRecord(z.enum(['question', 'awaiting_merge', 'completed', 'progress', 'blocked', 'custom']), z.boolean()).optional(), patrol_interval: z.number().int().positive().optional() }).passthrough().optional(),
-  director: z.object({ slack: slack.optional(), patrol_interval: z.unknown().optional() }).strict().optional(),
+  manager: z.object({ auto_run: z.boolean().optional(), notifications: z.partialRecord(z.enum(['question', 'awaiting_merge', 'completed', 'progress', 'blocked', 'custom']), z.boolean()).optional(), patrol_interval: z.number().int().positive().optional() }).passthrough().optional(),
+  director: z.object({ slack: DirectorSlackConfigSchema.optional(), patrol_interval: z.unknown().optional() }).strict().optional(),
 });
+const projectConfig = config.extend({ manager: config.shape.manager.unwrap().extend({ slack: ProjectManagerSlackConfigSchema.optional() }).optional() });
+const globalConfig = config.extend({ manager: config.shape.manager.unwrap().extend({ slack: GlobalManagerSlackConfigSchema.optional() }).optional() });
 
 async function throwIfBrokenDaemonConfigurationSymlink(path: string, wasSymlink: boolean, cause?: unknown): Promise<void> {
   if (!wasSymlink) return;
@@ -37,12 +39,12 @@ async function throwIfBrokenDaemonConfigurationSymlink(path: string, wasSymlink:
 }
 
 /** 通信・観測に使う列だけを読む。実行用の設定解決はターン子が所有する。 */
-export async function readDaemonConfiguration(path: string) {
+async function readConfiguration<S extends z.ZodType>(path: string, schema: S): Promise<z.output<S>> {
   const entry = await lstat(path).catch((error: unknown) => {
     if (hasCode(error, 'ENOENT')) return undefined;
     throw error;
   });
-  if (entry === undefined) return config.parse({});
+  if (entry === undefined) return schema.parse({});
   const resolvedPath = await realpath(path).catch(async (error: unknown) => {
     if (hasCode(error, 'ENOENT')) {
       await throwIfBrokenDaemonConfigurationSymlink(path, entry.isSymbolicLink(), error);
@@ -50,7 +52,7 @@ export async function readDaemonConfiguration(path: string) {
     }
     throw error;
   });
-  if (resolvedPath === undefined) return config.parse({});
+  if (resolvedPath === undefined) return schema.parse({});
   let bytes: Buffer | undefined;
   try {
     if (entry.isSymbolicLink() && !(await stat(resolvedPath)).isFile()) {
@@ -60,7 +62,7 @@ export async function readDaemonConfiguration(path: string) {
   } catch (error) {
     if (hasCode(error, 'ENOENT')) {
       await throwIfBrokenDaemonConfigurationSymlink(path, entry.isSymbolicLink(), error);
-      return config.parse({});
+      return schema.parse({});
     }
     if (!entry.isSymbolicLink()) throw error;
     throw new Error(
@@ -70,15 +72,19 @@ export async function readDaemonConfiguration(path: string) {
   }
   if (bytes === undefined) {
     await throwIfBrokenDaemonConfigurationSymlink(path, entry.isSymbolicLink());
-    return config.parse({});
+    return schema.parse({});
   }
   const document = parseDocument(bytes.toString('utf8'));
   if (document.errors.length > 0) throw document.errors[0];
-  return config.parse(document.toJS() as unknown);
+  return schema.parse(document.toJS() as unknown);
+}
+
+export function readDaemonConfiguration(path: string) {
+  return readConfiguration(path, projectConfig);
 }
 
 export function globalDaemonConfiguration(directory: string) {
-  return readDaemonConfiguration(join(directory, 'config.yaml'));
+  return readConfiguration(join(directory, 'config.yaml'), globalConfig);
 }
 
 function parseDebugEnvValue(key: string, value: string, type: EnvValueType): unknown {

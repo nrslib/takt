@@ -124,6 +124,46 @@ describe.each(['global', 'project'] as const)('%s daemon configuration', (scope)
     expect(await read()).toEqual(configuration);
   });
 
+  it('reads Manager Slack settings according to the entry point rather than the file path', async () => {
+    const slack = scope === 'global' ? { allowed_user_ids: ['U_ALLOWED'] } : { channel_id: 'C_REPO' };
+    await writeFile(configPath, JSON.stringify({ manager: { slack } }));
+    expect(await read()).toMatchObject({ manager: { slack } });
+    const otherScope = scope === 'global' ? readDaemonConfiguration(configPath) : globalDaemonConfiguration(configDirectory);
+    await expect(otherScope).rejects.toThrow();
+  });
+
+  it.runIf(scope === 'project').each([
+    'manager:\n  slack:\n    channel_id: C_REPO\n    allowed_user_ids: [U_REPO]\n',
+    'manager: { slack: { channel_id: C_REPO, allowed_user_ids: [U_REPO] } }',
+    '"manager": { "slack": { "channel_id": C_REPO, "allowed_user_ids": [] } }',
+  ])('rejects an actual legacy repository allowlist with migration guidance: %s', async (content) => {
+    await writeFile(configPath, content);
+    await expect(read()).rejects.toThrow(/~\/\.takt\/config\.yaml/);
+    await expect(read()).rejects.toThrow(/manager\.slack\.allowed_user_ids/);
+  });
+
+  it.runIf(scope === 'project')('ignores allowlist text in comments and string values', async () => {
+    await writeFile(configPath, [
+      'manager: { slack: { channel_id: C_REPO } } # manager.slack.allowed_user_ids: [U_REPO]',
+      "pipeline: { commit_message_template: 'manager.slack.allowed_user_ids' }",
+    ].join('\n'));
+    expect(await read()).toMatchObject({ manager: { slack: { channel_id: 'C_REPO' } } });
+  });
+
+  it.runIf(scope === 'global').each([{}, { manager: {} }, { manager: { slack: {} } }, { manager: { slack: { allowed_user_ids: [] } } }])(
+    'allows an omitted or empty global Manager allowlist %j', async (content) => {
+      await writeFile(configPath, JSON.stringify(content));
+      expect(await read()).toMatchObject(content);
+    },
+  );
+
+  it.runIf(scope === 'global')('preserves Director Slack settings independently of Manager settings', async () => {
+    const content = { manager: { slack: { allowed_user_ids: ['U_MANAGER'] } },
+      director: { slack: { channel_id: 'C_DIRECTOR', allowed_user_ids: ['U_DIRECTOR'] } } };
+    await writeFile(configPath, JSON.stringify(content));
+    expect(await read()).toMatchObject(content);
+  });
+
   it('keeps serving when the logging values are invalid', async () => {
     await writeFile(configPath, `${yaml}logging:\n  debug: invalid\n`);
 
