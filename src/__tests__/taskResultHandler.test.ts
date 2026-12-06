@@ -17,6 +17,8 @@ import { TaskRunner } from '../infra/task/runner.js';
 import { resolveTaskExecution } from '../features/tasks/execute/resolveTask.js';
 import { executeTaskAndCompleteWithDetails } from '../features/tasks/execute/taskExecution.js';
 
+const RUNNING_VERSION_NOTE = `[takt ${(JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version: string }).version}]`;
+
 const taskNames = [
   { name: 'alpha', displayName: 'alpha' },
   { name: '\x1b[2Jalpha\r\nforged\x07\x9b0m', displayName: 'alpha\\r\\nforged\\x07\\x9b0m' },
@@ -100,7 +102,7 @@ describe('persistExceededTaskResult', () => {
           break;
         case 'failed':
           persistTaskResult(runner, result, options);
-          expectedLog = chalk.red(`[ERROR] Task "${displayName}" failed`);
+          expectedLog = chalk.red(`[ERROR] Task "${displayName}" failed ${RUNNING_VERSION_NOTE}`);
           break;
         case 'pr_failed':
           persistPrFailedTaskResult(runner, result, 'PR failed', options);
@@ -144,7 +146,7 @@ describe('persistExceededTaskResult', () => {
       });
       if (emitStatusLog) {
         const renderedMessage = message.replace(name, displayName);
-        expect(console.log).toHaveBeenCalledExactlyOnceWith(chalk.red(`[ERROR] Task "${displayName}" error: ${renderedMessage}`));
+        expect(console.log).toHaveBeenCalledExactlyOnceWith(chalk.red(`[ERROR] Task "${displayName}" error: ${renderedMessage}${renderedMessage.includes('\n') ? '\n' : ' '}${RUNNING_VERSION_NOTE}`));
       } else {
         expect(console.log).not.toHaveBeenCalled();
       }
