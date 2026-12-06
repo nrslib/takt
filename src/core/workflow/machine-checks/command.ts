@@ -4,6 +4,8 @@ import { DEFAULT_COMMAND_GATE_TIMEOUT_MS } from '../../models/quality-gate-defau
 import { pickCommandGateNestedObservabilityEnv } from '../../../shared/telemetry/index.js';
 import { buildCommandEnv, runBoundedCommand } from '../../../shared/utils/bounded-command-runner.js';
 import { truncateUtf8 } from '../../../shared/utils/utf8.js';
+import { executionEnvironment } from '../../../shared/utils/execution-env.js';
+import { getExecutionSecrets, redactExecutionSecrets } from '../../../shared/utils/execution-secrets.js';
 import { resolveGateCwd } from '../quality-gates/commandGateCwd.js';
 import { resolveMachineCheckExecutable } from './executable.js';
 
@@ -112,12 +114,14 @@ export async function runCommandMachineCheck(input: {
 }): Promise<MachineCheckExecutionResult> {
   input.signal?.throwIfAborted();
   const cwd = resolveGateCwd(input.projectRoot, input.executor.cwd);
-  const env = {
+  const env = executionEnvironment({
     ...buildCommandEnv(process.env),
     ...pickCommandGateNestedObservabilityEnv(input.childProcessEnv),
     TAKT_MACHINE_CHECK_INPUT: input.inputPath,
     TAKT_MACHINE_CHECK_REPOSITORY_ROOT: input.repositoryRoot,
-  };
+  });
+  const secrets = getExecutionSecrets();
+  const redact = (text: string): string => redactExecutionSecrets(text, secrets);
   let command: ParsedCommand;
   let executablePath: string;
   try {
@@ -128,7 +132,7 @@ export async function runCommandMachineCheck(input: {
     return {
       status: 'ERROR',
       findings: [],
-      reason: `Machine check command cannot start: ${error instanceof Error ? error.message : String(error)}`,
+      reason: redact(`Machine check command cannot start: ${error instanceof Error ? error.message : String(error)}`),
       cwd,
     };
   }
@@ -145,19 +149,19 @@ export async function runCommandMachineCheck(input: {
   input.signal?.throwIfAborted();
   const output = {
     cwd,
-    stdout: result.stdout,
-    stderr: result.stderr,
+    stdout: redact(result.stdout),
+    stderr: redact(result.stderr),
   };
   if (result.error !== undefined || result.timedOut || result.outputLimitExceeded || result.aborted) {
     return {
       status: 'ERROR',
       findings: [],
-      reason: result.error?.message
+      reason: redact(result.error?.message
         ?? (result.timedOut
           ? `Command timed out after ${timeoutMs}ms`
           : result.outputLimitExceeded
             ? 'Command exceeded the bounded output limit'
-            : 'Command was aborted'),
+            : 'Command was aborted')),
       exitCode: result.exitCode,
       ...output,
     };
@@ -183,7 +187,7 @@ export async function runCommandMachineCheck(input: {
   if (result.exitCode === 0) return { status: 'PASS', findings: [], exitCode: 0, ...output };
   return {
     status: 'FAIL',
-    findings: [commandFailureFinding(result.exitCode, result.stdout, result.stderr)],
+    findings: [commandFailureFinding(result.exitCode, output.stdout, output.stderr)],
     exitCode: result.exitCode,
     ...output,
   };

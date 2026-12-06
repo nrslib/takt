@@ -553,6 +553,7 @@
     "src/__tests__/loopAnalysisJob.test.ts",
     "src/__tests__/loopAnalysisWorker.test.ts",
     "src/__tests__/machine-check-applicability.test.ts",
+    "src/__tests__/machine-check-command.test.ts",
     "src/__tests__/machine-check-config.test.ts",
     "src/__tests__/machine-check-directives.integration.test.ts",
     "src/__tests__/machine-check-engine.test.ts",

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { buildCommandEnv, runBoundedCommand } from '../shared/utils/bounded-command-runner.js';
+import { withExecutionEnvironment } from '../shared/utils/execution-env.js';
 import { removeDirectoryWhenReleased } from './helpers/remove-directory-when-released.js';
 
 const doubles = vi.hoisted(() => ({
@@ -85,6 +86,53 @@ describe('bounded command runner', () => {
       stdout: 'x'.repeat(65535) + '\n[OUTPUT TRUNCATED: exceeded 65536 bytes]',
       outputLimitExceeded: true,
     });
+  });
+
+  it.each([
+    { stream: 'stdout', token: 'gho_' + 'A1b2C3d4'.repeat(5), split: false },
+    { stream: 'stdout', token: 'gho_' + 'A1b2C3d4'.repeat(5), split: true },
+    { stream: 'stderr', token: 'github_pat_' + 'E5f6G7h8'.repeat(10), split: false },
+    { stream: 'stderr', token: 'github_pat_' + 'E5f6G7h8'.repeat(10), split: true },
+  ] as const)('redacts a registered token cut on $stream (split chunks: $split)', async ({ stream, token, split }) => {
+    const running = withExecutionEnvironment({ GH_TOKEN: token }, () => runBoundedCommand(options));
+    child[stream].write('x'.repeat(65520 - token.length) + token);
+    if (split) {
+      child[stream].write(token.slice(0, 8));
+      child[stream].write(token.slice(8));
+    } else {
+      child[stream].write(token);
+    }
+    child[stream].write('must not be captured');
+    child.emit('close', 7);
+    const result = await running;
+    expect(result).toMatchObject({ exitCode: 7, outputLimitExceeded: true, timedOut: false });
+    expect(result[stream]).toBe('x'.repeat(65520 - token.length)
+      + '[REDACTED][REDACTED]\n[OUTPUT TRUNCATED: exceeded 65536 bytes]');
+    expect(result[stream]).not.toContain(token.slice(0, 16));
+  });
+
+  it.each(['stdout', 'stderr'] as const)('redacts both stream tails when %s exhausts the shared byte budget', async (overflow) => {
+    const other = overflow === 'stdout' ? 'stderr' : 'stdout';
+    const token = 'gho_' + 'A1b2C3d4'.repeat(5);
+    const running = withExecutionEnvironment({ GH_TOKEN: token }, () => runBoundedCommand(options));
+    child[other].write('x'.repeat(32752) + token.slice(0, 16));
+    child[overflow].write('y'.repeat(32752));
+    child[overflow].write(token);
+    child.emit('close', 0);
+    const result = await running;
+    expect(result.outputLimitExceeded).toBe(true);
+    expect(result.exitCode).toBe(0);
+    expect(result[other]).toBe('x'.repeat(32752) + '[REDACTED]');
+    expect(result[overflow]).toBe('y'.repeat(32752) + '[REDACTED]\n[OUTPUT TRUNCATED: exceeded 65536 bytes]');
+  });
+
+  it('keeps registered values and JSON unchanged below the byte limit for callers to interpret', async () => {
+    const token = 'gho_' + 'A1b2C3d4'.repeat(5);
+    const running = withExecutionEnvironment({ GH_TOKEN: token }, () => runBoundedCommand(options));
+    const json = JSON.stringify({ token, ready: true });
+    child.stdout.write(json);
+    child.emit('close', 0);
+    expect(await running).toMatchObject({ stdout: json, outputLimitExceeded: false, exitCode: 0 });
   });
 
   it.each(['throw', 'event'])('reports a spawn %s and clears timers and the abort listener', async (failure) => {

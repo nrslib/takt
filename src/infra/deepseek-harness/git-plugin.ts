@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { devNull, tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { executionEnvironment } from '../../shared/utils/execution-env.js';
 import type { DeepSeekHarnessGitPluginOption } from '../../core/models/workflow-provider-options.js';
 import type {
   DeepSeekHarnessPluginResolution,
@@ -199,7 +200,7 @@ export async function resolveDeepSeekHarnessGitPlugins(
         const templateDirectory = path.join(temporaryDirectory, 'git-template');
         directory = path.join(temporaryDirectory, 'repository');
         await mkdir(templateDirectory);
-        await runGit(['clone', `--template=${templateDirectory}`, '--no-checkout', '--', source.remote, directory], signal, process.env);
+        await runGit(['clone', `--template=${templateDirectory}`, '--no-checkout', '--', source.remote, directory], signal, executionEnvironment(process.env));
       } catch {
         signal?.throwIfAborted();
         throw new DeepSeekHarnessPluginResolutionError('clone');
