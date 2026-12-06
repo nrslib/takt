@@ -9,6 +9,7 @@ import { goalId, goalRecord } from './helpers/goal-fixtures.js';
 import type { ExecuteTaskOptions, WorkflowExecutionResult } from '../features/tasks/execute/types.js';
 import type { Goal } from '../infra/goals/schema.js';
 import { resolveTaskSpecForExecution } from '../features/tasks/execute/taskSpecContext.js';
+import { GithubAccountUnavailableError } from '../infra/github/account-context.js';
 
 vi.mock('../features/tasks/execute/taskSpecContext.js', () => ({
   resolveTaskSpecForExecution: vi.fn(),
@@ -267,6 +268,43 @@ describe('executeAndCompleteTask', () => {
       orderContent: 'Do work',
       stagedOrderContent: 'Do work',
     }));
+  });
+
+  it.each([false, true])('stops before post execution and displays safe account recovery guidance when issue authentication fails (unavailable: %s)', async (unavailable) => {
+    const task = createTask('issue-authentication');
+    const resolved = await mockResolveTaskExecution();
+    mockResolveTaskExecution.mockResolvedValue({ ...resolved, execCwd: '/clone', isWorktree: true,
+      worktreePath: '/clone', branch: 'feature/issue', issueNumber: 42 });
+    const issue = { number: 42, title: 'Issue', body: 'Body', labels: [], comments: [] };
+    const failure = new GithubAccountUnavailableError('account-missing');
+    if (unavailable) {
+      mockResolveTaskIssue.mockImplementationOnce(() => { throw failure; });
+      const handler = await vi.importActual<typeof import('../features/tasks/execute/taskResultHandler.js')>(
+        '../features/tasks/execute/taskResultHandler.js');
+      mockPersistTaskError.mockImplementationOnce(handler.persistTaskError);
+    } else mockResolveTaskIssue.mockReturnValueOnce([issue]);
+    const runner = { ...createTaskRunnerMock(), failTask: vi.fn() };
+    const executor = vi.fn(async (_options: ExecuteTaskOptions) => ({ success: true }));
+    const result = await executeTaskAndCompleteWithDetails(task, runner as never, '/project', executor);
+    expect(executor).toHaveBeenCalledOnce();
+    expect(mockResolveTaskIssue).toHaveBeenCalledWith(42, '/project');
+    if (unavailable) {
+      expect(result).toMatchObject({ success: false, failureReason: expect.stringContaining('account-missing') });
+      expect(result.failureReason).toContain('gh auth login');
+      expect(mockPostExecutionFlow).not.toHaveBeenCalled();
+      expect(mockPersistTaskResult).not.toHaveBeenCalled();
+      expect(runner.failTask).toHaveBeenCalledWith(expect.objectContaining({ success: false,
+        response: expect.stringContaining('account-missing') }));
+      expect(mockError).toHaveBeenCalledWith(expect.stringContaining('gh auth login'));
+      expect(mockError).toHaveBeenCalledWith(expect.stringContaining('account-missing'));
+      for (const record of [result, runner.failTask.mock.calls, mockError.mock.calls]) {
+        expect(JSON.stringify(record)).not.toContain('fixture-resolve-raw-secret');
+      }
+    } else {
+      expect(result.success).toBe(true);
+      expect(mockPostExecutionFlow).toHaveBeenCalledWith(expect.objectContaining({ issues: [issue] }));
+      expect(runner.failTask).not.toHaveBeenCalled();
+    }
   });
 
   it('passes a newly prepared clone spec to workflow, post execution and result persistence', async () => {

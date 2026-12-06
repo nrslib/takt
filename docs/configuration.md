@@ -269,6 +269,28 @@ Codex, Claude SDK, claude-headless, and Copilot retry transient HTTP 429 failure
 
 ## daemon worker pool
 
+### Manager GitHub accounts
+
+`daemon.manager_github_accounts` maps Manager IDs to gh usernames. Use `takt_list_managers` to read each ID and its current `githubAccount`.
+
+```yaml
+daemon:
+  manager_github_accounts:
+    manager-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa: nrslib
+```
+
+Replace the key with the actual Manager ID.
+
+The `githubAccount: "nrslib"` option on `takt_add_manager`, direct configuration edits, and Director's `takt_set_manager_github_account` tool (`managerId`, `githubAccount`) share this storage. Set `githubAccount: null` in the tool or remove the ID from the mapping to clear it. A workspace Manager uses one account across all its repositories.
+
+Changes and removals apply to subsequent operations in the same daemon. An unassigned Manager retains the daemon's `GH_TOKEN`, or gh's selected keyring account when no token is present. For an assigned Manager, TAKT runs `gh auth token --hostname github.com --user <name>` and passes the token only through the operation's child environment. Retrieval failure stops the operation without falling back to another account and reports the username with `gh auth login --hostname github.com` recovery guidance. TAKT does not log in for you.
+
+Assigned operations also translate github.com SSH URLs to HTTPS in their execution environment and authenticate through gh's credential helper. Saved remote URLs remain unchanged.
+
+Only usernames are saved. Tokens are excluded from configuration, repository `.takt`, logs, notifications, and `.takt/.runtime/env.sh`. This setting covers local execution on github.com; remote worker `credentials.gh` remains separate.
+
+### Worker configuration
+
 `daemon` is available only in global `~/.takt/config.yaml`, or `config.yaml` under `TAKT_CONFIG_DIR` when set. Do not place it in project configuration. See the [worker pool guide](./worker-pool.md) for deployment steps.
 
 ```yaml

@@ -1,3 +1,4 @@
+import { executionEnvironment } from '../../shared/utils/execution-env.js';
 import { createHash, randomBytes } from 'node:crypto';
 import { withUpdateAdvice } from '../managed-providers/messages.js';
 import { realpathSync, unwatchFile, watchFile } from 'node:fs';
@@ -461,7 +462,7 @@ function resolveProcessEnvironment(
   }
   env.DSH_HOME = dshHomeDir;
   return {
-    env,
+    env: executionEnvironment(env),
     knownSecrets: resolveKnownSecrets(providerOptions, childProcessEnv, credentialReference),
     nestedObservabilityFingerprint: getProcessNestedObservabilityFingerprint(childProcessEnv),
   };

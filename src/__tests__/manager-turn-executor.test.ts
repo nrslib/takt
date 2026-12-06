@@ -9,6 +9,7 @@ import { MAX_PROCESS_PROGRESS_BYTES } from '../core/daemon/processProtocol.js';
 import type { Provider } from '../infra/providers/types.js';
 import { withProgressNotesGuidance } from '../shared/prompts/progress-notes.js';
 import { expandImageAttachmentPlaceholders } from '../infra/providers/imageAttachmentPrompt.js';
+import { withExecutionEnvironment } from '../shared/utils/execution-env.js';
 
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 
@@ -23,6 +24,41 @@ function fixture() {
 }
 const success = { persona: 'manager', status: 'done' as const, content: '', timestamp: new Date(),
   structuredOutput: { message: 'reply', summary: null }, sessionId: 'fresh-session' };
+
+it('redacts scoped credentials before delivering tool events and the manager response', async () => {
+  const f = fixture();
+  const onToolEvent = vi.fn(); const onActivity = vi.fn();
+  f.call.mockImplementation(async (_prompt, options) => {
+    options.onStream!({ type: 'tool_use', data: { id: 'one', tool: 'Bash', input: { command: 'fixture-credential-value' } } });
+    options.onStream!({ type: 'tool_result', data: { id: 'one', content: 'fixture-credential-value', isError: false } });
+    return { ...success, structuredOutput: { message: 'reply fixture-credential-value', summary: null } };
+  });
+  const response = await withExecutionEnvironment({ GH_TOKEN: 'fixture-credential-value' },
+    () => f.executor.execute({ ...f.input, onToolEvent, onActivity }));
+  expect(response.message).toBe('reply [REDACTED]');
+  expect(onToolEvent).toHaveBeenCalledTimes(2);
+  expect(JSON.stringify([onToolEvent.mock.calls, onActivity.mock.calls, response])).not.toContain('fixture-credential-value');
+  expect(onToolEvent.mock.calls[1]![0].data.content).toBe('[REDACTED]');
+});
+
+it('redacts a credential split across text and tool output chunks before daemon delivery', async () => {
+  const f = fixture(); const onToolEvent = vi.fn(); const onText = vi.fn();
+  f.call.mockImplementation(async (_prompt, options) => {
+    options.onStream!({ type: 'text', data: { text: 'fixture-split-' } });
+    options.onStream!({ type: 'text', data: { text: 'credential-value' } });
+    options.onStream!({ type: 'tool_use', data: { id: 'one', tool: 'Bash', input: { command: 'inspect environment' } } });
+    options.onStream!({ type: 'tool_output', data: { id: 'one', tool: 'Bash', output: 'fixture-split-' } });
+    options.onStream!({ type: 'tool_output', data: { id: 'one', tool: 'Bash', output: 'credential-value' } });
+    options.onStream!({ type: 'tool_result', data: { id: 'one', content: 'done', isError: false } });
+    return success;
+  });
+  await withExecutionEnvironment({ GH_TOKEN: 'fixture-split-credential-value' },
+    () => f.executor.execute({ ...f.input, onToolEvent, onText }));
+  expect(onText).toHaveBeenCalledWith('[REDACTED]');
+  const output = onToolEvent.mock.calls.map(([event]) => event).filter(event => event.type === 'tool_output')
+    .map(event => event.data.output).join('');
+  expect(output).toBe('[REDACTED]');
+});
 
 it.each(['opencode', 'mock'] as const)('forwards resolved workspace access only to OpenCode (provider=%s)', async (providerType) => {
   const call = vi.fn<ProviderAgent['call']>().mockResolvedValue(success);

@@ -19,6 +19,9 @@ import { getErrorMessage } from '../../shared/utils/error.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitiveText.js';
 import { ManagerImageAttachments, managerImageDirectory } from '../manager/imageAttachments.js';
 import { FileEventStore } from '../../infra/daemon/eventStore.js';
+import { saveManagerGithubAccount } from '../../infra/config/global/managerGithubAccounts.js';
+import { withManagerLifecycleLock } from '../../infra/conversations/managerLifecycleLock.js';
+import { withManagerGithubAccount } from './githubAccount.js';
 
 export function createDaemonStateRequests(options: {
   conversations: DaemonConversations;
@@ -69,7 +72,8 @@ export function createDaemonStateRequests(options: {
       }
       if (repositoryDirectory === undefined) return forbidden();
       if (!(await stat(cwd)).isDirectory()) throw new Error('cwd must be a directory');
-      const id = await options.waitCommands.register(turn.conversationId, repositoryDirectory, { ...input, cwd }, signal);
+      const id = await withManagerGithubAccount(conversations.routing.directory, turn.conversationId,
+        () => options.waitCommands!.register(turn.conversationId, repositoryDirectory, { ...input, cwd }, signal), signal);
       return { kind: 'wait_command_registered', id };
     }
     if (request.kind === 'publish_workspace_inquiry_answer') {
@@ -107,11 +111,19 @@ export function createDaemonStateRequests(options: {
     }
     return ordered(async (): Promise<DaemonStateReply> => {
       signal.throwIfAborted();
-      if (request.kind === 'add_director_manager' || request.kind === 'fire_director_manager') {
+      if (request.kind === 'add_director_manager' || request.kind === 'fire_director_manager' || request.kind === 'set_manager_github_account') {
         try {
           if (request.kind === 'add_director_manager') {
-            return { kind: 'director_manager_added', ...await addDirectorManager(conversations, request.repositoryDirectories, signal) };
+            return { kind: 'director_manager_added', ...await addDirectorManager(conversations, request.repositoryDirectories, signal,
+              ...(request.githubAccount === undefined ? [] : [request.githubAccount])) };
           }
+          if (request.kind === 'set_manager_github_account') return withManagerLifecycleLock(conversations.routing.directory, request.managerId, signal, async () => {
+            const assignment = (await conversations.routing.assignments()).find((item) => conversationId(item) === request.managerId);
+            if (assignment === undefined || assignment.kind === 'daemon'
+              || await new DirectorManagerStateStore(conversations.routing.directory).isFired(request.managerId)) return forbidden();
+            await saveManagerGithubAccount(conversations.routing.directory, request.managerId, request.githubAccount, signal);
+            return { kind: 'manager_github_account_set', managerId: request.managerId, githubAccount: request.githubAccount };
+          });
           return { kind: 'director_manager_fired', ...await fireDirectorManager(conversations.routing, request.managerId, signal) };
         } catch (error) {
           signal.throwIfAborted();

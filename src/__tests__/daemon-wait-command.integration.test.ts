@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import * as childProcesses from 'node:child_process';
 import { mkdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -37,6 +38,12 @@ import { DaemonLogger } from '../infra/daemon/logger.js';
 import { readDaemonOwner } from '../infra/daemon/owner.js';
 import * as turnProcessHost from '../features/daemon/turnProcessHost.js';
 import * as daemonWatchers from '../features/daemon/watchers/index.js';
+import { withExecutionEnvironment } from '../shared/utils/execution-env.js';
+import { saveManagerGithubAccount } from '../infra/config/global/managerGithubAccounts.js';
+
+vi.mock('node:child_process', async (original) => ({
+  ...await original<typeof import('node:child_process')>(),
+}));
 
 vi.mock('../features/manager/autoRun.js', () => ({ ensureManagerRun: vi.fn(async () => {}) }));
 vi.mock('../features/daemon/slackPorts.js', () => ({ createDaemonSlackPorts: async () => undefined }));
@@ -61,6 +68,16 @@ const node = (script: string): string => process.platform === 'win32'
   : `${quote(process.execPath)} -e ${quote(script)}`;
 const noop = node('');
 const processTimeoutSeconds = process.platform === 'win32' ? 10 : 1;
+
+function boundaryWaitOutput(key: 'GH_TOKEN' | 'GITHUB_TOKEN', extra: number) {
+  const token = key === 'GH_TOKEN' ? 'fixture-wait-parent' : 'fixture-wait-parent-alias';
+  const suffixLength = MAX_WAIT_COMMAND_OUTPUT_BYTES - Buffer.byteLength(token) + extra;
+  const suffix = 'x'.repeat(suffixLength);
+  return { token, suffix, expected: `[REDACTED]${suffix}`,
+    script: "const fs=require('node:fs');"
+      + "if(process.env.GH_TOKEN!=='fixture-wait-parent' || process.env.GITHUB_TOKEN!=='fixture-wait-parent-alias') process.exitCode=9;"
+      + `fs.writeSync(${key === 'GH_TOKEN' ? 1 : 2}, process.env.${key} + 'x'.repeat(${suffixLength}));` };
+}
 
 async function daemonFixture(options?: { workspaceAlias: boolean }) {
   const directory = getGlobalConfigDir();
@@ -89,12 +106,14 @@ async function daemonFixture(options?: { workspaceAlias: boolean }) {
   const id = conversationId(assignment);
   await daemon.dispatcher.accept(input('wait', id));
   const active = await runner.started(1);
+  let requestTurn = active;
   const envelope = { protocolVersion: TURN_PROTOCOL_VERSION, launchId: 'wait-test' };
   const requestDaemon: NonNullable<import('../features/mcp/server.js').TaktMcpServerOptions['requestDaemon']> = async (request) => {
-    const message = parseTurnProcessMessage({ ...envelope, kind: 'daemon_request', turn: active.turn, requestId: 'request', request }, envelope.launchId);
+    const message = parseTurnProcessMessage({ ...envelope, kind: 'daemon_request', turn: requestTurn.turn, requestId: 'request', request }, envelope.launchId);
     if (message.kind !== 'daemon_request') throw new Error('Expected a request');
-    const reply = await daemon.dispatcher.request(active.turn, message.request, active.signal);
-    const response = parseDaemonProcessMessage({ ...envelope, kind: 'daemon_reply', turn: active.turn, requestId: 'request', reply }, envelope.launchId);
+    // IPC does not inherit the MCP process's asynchronous authentication scope.
+    const reply = await withExecutionEnvironment({}, () => daemon.dispatcher.request(requestTurn.turn, message.request, requestTurn.signal));
+    const response = parseDaemonProcessMessage({ ...envelope, kind: 'daemon_reply', turn: requestTurn.turn, requestId: 'request', reply }, envelope.launchId);
     if (response.kind !== 'daemon_reply') throw new Error('Expected a reply');
     return response.reply;
   };
@@ -107,8 +126,119 @@ async function daemonFixture(options?: { workspaceAlias: boolean }) {
   const call = (args: Record<string, unknown>) => client.callTool({ name: 'takt_wait_command', arguments: {
     cwd: repository, command: noop, description: 'CI result', ...args,
   } });
-  return { ...daemon, directory, repository, repositoryDirectory, runner, id, active, requestDaemon, call, client };
+  return { ...daemon, directory, repository, repositoryDirectory, runner, id, active, requestDaemon, call, client,
+    setRequestTurn(turn: typeof active) { requestTurn = turn; } };
 }
+
+it('resolves manager authentication through MCP and daemon IPC for delayed waits and uses ambient authentication after removal', async () => {
+  vi.stubEnv('GH_TOKEN', 'fixture-wait-parent');
+  vi.stubEnv('GITHUB_TOKEN', 'fixture-wait-parent-alias');
+  cleanups.push(async () => { vi.unstubAllEnvs(); });
+  const f = await daemonFixture();
+  const original = childProcesses.execFile;
+  const originalSync = childProcesses.execFileSync;
+  const lookups: Array<{ args: readonly string[]; env: NodeJS.ProcessEnv }> = [];
+  vi.spyOn(childProcesses, 'execFileSync').mockImplementation(((...call: unknown[]) => {
+    const [executable, args, options] = call as [string, string[], childProcesses.ExecFileSyncOptions];
+    if (executable !== 'gh' || args[0] !== 'auth' || args[1] !== 'token') return Reflect.apply(originalSync, childProcesses, call);
+    lookups.push({ args: [...args], env: { ...options.env } });
+    return 'fixture-wait-assigned-value\n';
+  }) as typeof childProcesses.execFileSync);
+  const lookup = vi.spyOn(childProcesses, 'execFile').mockImplementation(((...call: unknown[]) => {
+    const [executable, args, options, callback] = call as [string, string[], childProcesses.ExecFileOptionsWithStringEncoding,
+      (error: childProcesses.ExecFileException | null, stdout: string, stderr: string) => void];
+    if (executable !== 'gh' || args[0] !== 'auth' || args[1] !== 'token') return Reflect.apply(original, childProcesses, call);
+    lookups.push({ args: [...args], env: { ...options.env } });
+    queueMicrotask(() => callback(null, 'fixture-wait-assigned-value\n', ''));
+    return new childProcesses.ChildProcess();
+  }) as typeof childProcesses.execFile);
+  const promiseInterface = Object.getOwnPropertyDescriptor(original, promisify.custom);
+  if (promiseInterface !== undefined) Object.defineProperty(lookup, promisify.custom, promiseInterface);
+  const execute = vi.fn<PreparedConversationRuntime['executor']['execute']>().mockResolvedValue({
+    message: 'received', summary: null, assignment: undefined, sessionId: undefined,
+  });
+  const service = createConversationTurnService(f.directory, { async resolve() {
+    return { provider: 'mock', model: null, language: 'en', contextKey: 'wait-authentication', executor: { execute } };
+  }, async close() {} });
+  let turn = f.active;
+  for (const account of ['account-a', null]) {
+    const lookupsBefore = lookups.length;
+    await saveManagerGithubAccount(f.directory, f.id, account, signal);
+    f.setRequestTurn(turn);
+    const release = join(f.directory, `wait-release-${account ?? 'ambient'}`);
+    const expected = account === null ? 'fixture-wait-parent' : 'fixture-wait-assigned-value';
+    const expectedAlias = account === null ? 'fixture-wait-parent-alias' : expected;
+    const script = "const fs=require('node:fs'); const timer=setInterval(() => {"
+      + `if(!fs.existsSync(${JSON.stringify(release)})) return; clearInterval(timer);`
+      + `if(process.env.GH_TOKEN!==${JSON.stringify(expected)} || process.env.GITHUB_TOKEN!==${JSON.stringify(expectedAlias)}) process.exitCode=9;`
+      + "fs.writeSync(1, 'ordinary\\n' + process.env.GH_TOKEN + '\\n'); fs.writeSync(2, process.env.GITHUB_TOKEN + '\\n'); },10);";
+    const response = await f.call({ command: node(script), timeoutSeconds: 10 });
+    expect(response.isError, firstTextContent(response.content)).not.toBe(true);
+    const { id } = JSON.parse(firstTextContent(response.content)) as { id: string };
+    await f.runner.finish(turn);
+    await writeFile(release, 'released');
+    const next = await f.runner.started(account === null ? 3 : 2);
+    const event = next.input.event.event;
+    expect(event).toMatchObject({ kind: 'wait_command_completed', id, status: 'succeeded', exitCode: 0 });
+    if (event.kind !== 'wait_command_completed') throw new Error('Missing completion');
+    expect(event.outputTail.trim().split(/\r?\n/).sort()).toEqual(['[REDACTED]', '[REDACTED]', 'ordinary']);
+    const outcome = await service.execute(next.input, { signal: next.signal, progress() {},
+      request: (request) => f.dispatcher.request(next.turn, request, next.signal) });
+    expect(outcome).toMatchObject({ kind: 'completed', result: { kind: 'reply' } });
+    const prompt = execute.mock.calls.at(-1)![0].prompt;
+    const body = JSON.parse(prompt.slice(prompt.lastIndexOf('\n\n') + 2)) as { event: unknown };
+    expect(body.event).toEqual(event);
+    for (const token of ['fixture-wait-parent', 'fixture-wait-parent-alias', 'fixture-wait-assigned-value']) {
+      expect(JSON.stringify(event)).not.toContain(token);
+      expect(prompt).not.toContain(token);
+    }
+    expect(process.env.GH_TOKEN).toBe('fixture-wait-parent');
+    expect(process.env.GITHUB_TOKEN).toBe('fixture-wait-parent-alias');
+    if (account === null) expect(lookups).toHaveLength(lookupsBefore);
+    turn = next;
+  }
+  expect(lookups.length).toBeGreaterThan(0);
+  for (const lookup of lookups) {
+    expect(lookup.args).toEqual(['auth', 'token', '--hostname', 'github.com', '--user', 'account-a']);
+    expect(lookup.env.GH_TOKEN).toBeUndefined();
+    expect(lookup.env.GITHUB_TOKEN).toBeUndefined();
+  }
+  await f.runner.finish(turn);
+});
+
+it.each((['GH_TOKEN', 'GITHUB_TOKEN'] as const).flatMap((key) => [0, 1].map((extra) => ({ key, extra }))))(
+  'redacts $key at the output retention boundary through MCP and the next manager prompt (extra: $extra)', async ({ key, extra }) => {
+    vi.stubEnv('GH_TOKEN', 'fixture-wait-parent');
+    vi.stubEnv('GITHUB_TOKEN', 'fixture-wait-parent-alias');
+    cleanups.push(async () => { vi.unstubAllEnvs(); });
+    const f = await daemonFixture();
+    const output = boundaryWaitOutput(key, extra);
+    const response = await f.call({ command: node(output.script) });
+    expect(response.isError, firstTextContent(response.content)).not.toBe(true);
+    await f.runner.finish(f.active);
+    const next = await f.runner.started(2);
+    const event = next.input.event.event;
+    expect(event).toMatchObject({ kind: 'wait_command_completed', exitCode: 0, status: 'succeeded', outputTail: output.expected });
+    if (event.kind !== 'wait_command_completed') throw new Error('Missing completion');
+    expect(Buffer.byteLength(event.outputTail)).toBeLessThanOrEqual(MAX_WAIT_COMMAND_OUTPUT_BYTES);
+    const execute = vi.fn<PreparedConversationRuntime['executor']['execute']>().mockResolvedValue({
+      message: 'received', summary: null, assignment: undefined, sessionId: undefined,
+    });
+    const service = createConversationTurnService(f.directory, { async resolve() {
+      return { provider: 'mock', model: null, language: 'en', contextKey: 'wait-boundary', executor: { execute } };
+    }, async close() {} });
+    const outcome = await service.execute(next.input, { signal: next.signal, progress() {},
+      request: (request) => f.dispatcher.request(next.turn, request, next.signal) });
+    expect(outcome).toMatchObject({ kind: 'completed', result: { kind: 'reply' } });
+    const prompt = execute.mock.calls[0]![0].prompt;
+    const body = JSON.parse(prompt.slice(prompt.lastIndexOf('\n\n') + 2)) as { event: unknown };
+    expect(body.event).toEqual(event);
+    expect(prompt).not.toContain(output.token.slice(1));
+    expect(process.env.GH_TOKEN).toBe('fixture-wait-parent');
+    expect(process.env.GITHUB_TOKEN).toBe('fixture-wait-parent-alias');
+    await f.runner.finish(next, outcome);
+  },
+);
 
 it('registers through manager MCP and daemon IPC, preserves cwd, and delivers the result to the next manager turn once', async () => {
   const f = await daemonFixture();
@@ -235,6 +365,71 @@ async function registryFixture(maxRegistrations = 32) {
   return { registry, register, directory, events, errors, goals, ingress };
 }
 
+it('retains assigned authentication after registration returns and redacts the completion event', async () => {
+  const f = await registryFixture();
+  const before = process.env.GH_TOKEN;
+  await withExecutionEnvironment({ GH_TOKEN: 'fixture-wait-value', GITHUB_TOKEN: 'fixture-wait-value' },
+    () => f.register(node("if(process.env.GH_TOKEN !== 'fixture-wait-value') process.exitCode=1; process.stdout.write(process.env.GH_TOKEN ?? 'missing')")));
+  await expect.poll(() => f.events.length).toBe(1);
+  expect(f.events[0]!.event).toMatchObject({ kind: 'wait_command_completed', exitCode: 0,
+    status: 'succeeded', outputTail: '[REDACTED]' });
+  expect(JSON.stringify(f.events)).not.toContain('fixture-wait-value');
+  expect(process.env.GH_TOKEN).toBe(before); expect(f.errors).not.toHaveBeenCalled();
+});
+
+it.each((['GH_TOKEN', 'GITHUB_TOKEN'] as const).flatMap((key) => [0, 7].map((exitCode) => ({ key, exitCode }))))(
+  'redacts inherited $key across the retention boundary while preserving exit $exitCode', async ({ key, exitCode }) => {
+  vi.stubEnv('GH_TOKEN', 'fixture-wait-parent');
+  vi.stubEnv('GITHUB_TOKEN', 'fixture-wait-parent-alias');
+  cleanups.push(async () => { vi.unstubAllEnvs(); });
+  const f = await registryFixture();
+  const output = boundaryWaitOutput(key, 1);
+  await f.register(node(`${output.script} process.exitCode=${exitCode}`));
+  await expect.poll(() => f.events.length).toBe(1);
+  const event = f.events[0]!.event;
+  expect(event).toMatchObject({ kind: 'wait_command_completed', exitCode, status: exitCode === 0 ? 'succeeded' : 'failed' });
+  if (event.kind !== 'wait_command_completed') throw new Error('Missing completion');
+  expect(event.outputTail).toBe(output.expected);
+  expect(f.errors).not.toHaveBeenCalled();
+});
+
+it.each(['GH_TOKEN', 'GITHUB_TOKEN'] as const)('redacts split %s across every token chunk boundary in a long line', async (key) => {
+  vi.stubEnv('GH_TOKEN', 'fixture-wait-parent');
+  vi.stubEnv('GITHUB_TOKEN', 'fixture-wait-parent-alias');
+  cleanups.push(async () => { vi.unstubAllEnvs(); });
+  const f = await registryFixture();
+  const output = boundaryWaitOutput(key, 1);
+  const bytes = Buffer.from(output.token + output.suffix);
+  const start = vi.spyOn(waitCommandProcesses, 'startWaitCommand');
+  for (let split = 0; split < Buffer.byteLength(output.token); split++) {
+    const chunks = split === 0 ? [bytes] : [bytes.subarray(0, split), bytes.subarray(split)];
+    start.mockImplementation((_command, _cwd, env, collect) => {
+      expect(env.GH_TOKEN).toBe('fixture-wait-parent');
+      expect(env.GITHUB_TOKEN).toBe('fixture-wait-parent-alias');
+      return { async stop() {}, async wait() {
+        for (const chunk of chunks) collect(chunk);
+        return { code: 0, signal: null };
+      } };
+    });
+    await f.register(noop);
+    await expect.poll(() => f.events.length).toBe(split + 1);
+    expect(f.events[split]!.event).toMatchObject({ outputTail: output.expected, exitCode: 0, status: 'succeeded' });
+  }
+  expect(f.errors).not.toHaveBeenCalled();
+});
+
+it.each([undefined, ''])('preserves ordinary output when inherited tokens are %s', async (value) => {
+  vi.stubEnv('GH_TOKEN', value);
+  vi.stubEnv('GITHUB_TOKEN', value);
+  cleanups.push(async () => { vi.unstubAllEnvs(); });
+  const f = await registryFixture();
+  await f.register(node("process.stdout.write('ordinary')"));
+  await expect.poll(() => f.events.length).toBe(1);
+  expect(f.events[0]!.event).toMatchObject({ kind: 'wait_command_completed', exitCode: 0,
+    status: 'succeeded', outputTail: 'ordinary' });
+  expect(f.errors).not.toHaveBeenCalled();
+});
+
 it('limits running and pending registrations together and recovers capacity only after completion delivery', async () => {
   const f = await registryFixture();
   const accept = f.ingress.accept.getMockImplementation()!;
@@ -273,12 +468,20 @@ it('limits running and pending registrations together and recovers capacity only
 });
 
 it('retries a rejected completion with the same event id and stops retrying after admission', async () => {
+  vi.stubEnv('GH_TOKEN', 'fixture-wait-parent');
+  vi.stubEnv('GITHUB_TOKEN', 'fixture-wait-parent-alias');
+  cleanups.push(async () => { vi.unstubAllEnvs(); });
   const f = await registryFixture();
   f.ingress.accept.mockResolvedValueOnce({ kind: 'rejected', reason: 'capacity' });
-  await f.register(noop);
+  const output = boundaryWaitOutput('GITHUB_TOKEN', 1);
+  await f.register(node(output.script));
   await expect.poll(() => f.ingress.accept.mock.calls.length).toBe(1);
+  const pending = f.ingress.accept.mock.calls[0]![0].event;
+  if (pending.kind !== 'wait_command_completed') throw new Error('Missing completion');
+  expect(pending.outputTail).toBe(output.expected);
   await f.registry.check();
   expect(f.events).toHaveLength(1);
+  expect(f.events[0]!.event).toEqual(pending);
   expect(f.ingress.accept.mock.calls[0]![0]).toEqual(f.ingress.accept.mock.calls[1]![0]);
   await f.registry.check();
   expect(f.ingress.accept).toHaveBeenCalledTimes(2);
@@ -441,13 +644,11 @@ it.each([0, 7])('preserves natural exit %i when goal cancellation races completi
 
 function rejectGroupStop(leader: number) {
   const error = Object.assign(new Error('Injected process group stop failure'), { code: 'EPERM' });
-  const kill = process.kill;
-  const spy = vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
-    if (pid === -leader && (signal === 'SIGTERM' || signal === 'SIGKILL')) throw error;
-    return kill(pid, signal);
-  });
+  const terminate = spawnUtils.terminatePosixProcessTree;
+  const spy = vi.spyOn(spawnUtils, 'terminatePosixProcessTree').mockImplementation((pid) =>
+    pid === leader ? Promise.reject(error) : terminate(pid));
   cleanups.push(async () => { spy.mockRestore(); });
-  return { error, kill: spy, restore: () => spy.mockRestore() };
+  return { error, stop: spy, restore: () => spy.mockRestore() };
 }
 
 function interceptWindowsInput(transform: (input: string) => string): spawnUtils.ManagedProcess[] {
@@ -468,6 +669,53 @@ function interceptWindowsInput(transform: (input: string) => string): spawnUtils
   });
   return supervisors;
 }
+
+it.each([
+  { assigned: false, key: undefined, extra: 0 },
+  { assigned: true, key: undefined, extra: 0 },
+  ...(['GH_TOKEN', 'GITHUB_TOKEN'] as const).flatMap((key) => [0, 1].map((extra) => ({ assigned: false, key, extra }))),
+])('passes Windows authentication and redacts output (assigned: $assigned, key: $key, extra: $extra)', async ({ assigned, key, extra }) => {
+  vi.stubEnv('GH_TOKEN', 'fixture-wait-parent');
+  vi.stubEnv('GITHUB_TOKEN', 'fixture-wait-parent-alias');
+  cleanups.push(async () => { vi.unstubAllEnvs(); });
+  const f = await registryFixture();
+  vi.spyOn(executablePaths, 'resolveWindowsPowerShellExecutablePathAsync').mockResolvedValue(process.execPath);
+  vi.spyOn(executablePaths, 'resolveSystem32ExecutablePathAsync').mockResolvedValue('cmd.exe');
+  vi.spyOn(waitCommandProcesses, 'startWaitCommand').mockImplementation(startWindowsWaitCommand);
+  const expected = assigned ? 'fixture-wait-assigned-value' : 'fixture-wait-parent';
+  const expectedAlias = assigned ? expected : 'fixture-wait-parent-alias';
+  const output = key === undefined ? undefined : boundaryWaitOutput(key, extra);
+  const spawn = spawnUtils.spawnManagedProcess;
+  vi.spyOn(spawnUtils, 'spawnManagedProcess').mockImplementation((_command, _args, options, abort, lifecycle) => {
+    // C# と Win32 の代わりに、同じ環境と報告プロトコルを使う子プロセスを起動する。
+    return spawn(process.execPath, ['-e', `
+      const fs = require('node:fs');
+      const input = require('node:readline').createInterface({ input: process.stdin });
+      let lines = 0;
+      input.on('line', () => {
+        if (++lines !== 3) return;
+        const code = process.env.GH_TOKEN === ${JSON.stringify(expected)}
+          && process.env.GITHUB_TOKEN === ${JSON.stringify(expectedAlias)} ? 0 : 9;
+        fs.writeSync(2, ${key === undefined
+          ? "'ordinary\\n' + process.env.GH_TOKEN + '\\n' + process.env.GITHUB_TOKEN + '\\n'"
+          : `process.env.${key} + 'x'.repeat(${output!.suffix.length})`});
+        console.log(JSON.stringify({ code, stopped: null }));
+        input.close();
+        process.stdin.destroy();
+      });
+    `], options, abort, lifecycle);
+  });
+  await withExecutionEnvironment(assigned ? { GH_TOKEN: expected, GITHUB_TOKEN: expectedAlias } : {}, () => f.register(noop));
+  await expect.poll(() => f.events.length).toBe(1);
+  const event = f.events[0]!.event;
+  expect(event).toMatchObject({ kind: 'wait_command_completed', status: 'succeeded', exitCode: 0 });
+  if (event.kind !== 'wait_command_completed') throw new Error('Missing completion');
+  if (output === undefined) expect(event.outputTail.trim().split(/\r?\n/).sort()).toEqual(['[REDACTED]', '[REDACTED]', 'ordinary']);
+  else expect(event.outputTail).toBe(output.expected);
+  expect(process.env.GH_TOKEN).toBe('fixture-wait-parent');
+  expect(process.env.GITHUB_TOKEN).toBe('fixture-wait-parent-alias');
+  expect(f.errors).not.toHaveBeenCalled();
+});
 
 it('retains registrations and pending delivery across unconfirmed Windows supervisor reports and stop retries', async () => {
   const f = await registryFixture(2);
@@ -1303,7 +1551,7 @@ it.skipIf(process.platform === 'win32')('serializes daemon shutdown and overlapp
 
   await expect.poll(() => errors.mock.calls.some(([error]) => error === failure.error), { timeout: 5000 }).toBe(true);
   // close を呼び直さずに再試行する間も、daemon は子孫を所有している。
-  await expect.poll(() => failure.kill.mock.calls.filter(([pid, signal]) => pid === -pids[0]! && signal === 'SIGTERM').length)
+  await expect.poll(() => failure.stop.mock.calls.filter(([pid]) => pid === pids[0]!).length)
     .toBeGreaterThanOrEqual(2);
   process.kill(pids[1]!, 0);
   expect(settled).not.toHaveBeenCalled();

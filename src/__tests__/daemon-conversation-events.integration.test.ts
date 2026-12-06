@@ -12,6 +12,7 @@ import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { PreparedGoalPrNotices } from '../features/daemon/preparedGoalPrNotice.js';
 import * as prStatusModule from '../infra/github/pr-status.js';
+import { GithubAccountUnavailableError } from '../infra/github/account-context.js';
 import type { DirectorNotificationDelivery } from '../features/director/notificationDelivery.js';
 import * as slackPorts from '../features/daemon/slackPorts.js';
 import * as watcherModule from '../features/daemon/watchers/index.js';
@@ -2578,7 +2579,7 @@ it('delivers a saved PR publication failure through inbox admission to the manag
 });
 
 
-it.each(['verified', 'offline', 'stale-head', 'closed', 'disabled', 'superseded', 'retry-storage', 'no-slack', 'configured-offline', 'post-in-flight', 'same-head-new-run', 'retry', 'retry-closed'] as const)(
+it.each(['verified', 'offline', 'missing-account', 'stale-head', 'closed', 'disabled', 'superseded', 'retry-storage', 'no-slack', 'configured-offline', 'post-in-flight', 'same-head-new-run', 'retry', 'retry-closed'] as const)(
   'routes the saved preparation result to Director independently of the manager turn (%s)', async (condition) => {
     vi.spyOn(FileDaemonWatchSource.prototype, 'pullRequests').mockResolvedValue([]);
     vi.spyOn(autoRun, 'ensureManagerRun').mockResolvedValue(undefined);
@@ -2616,6 +2617,7 @@ it.each(['verified', 'offline', 'stale-head', 'closed', 'disabled', 'superseded'
     const finishObservation = deferred<typeof observed>();
     const observationEntered = deferred<void>();
     if (condition === 'offline') observation.mockRejectedValue(new Error('GitHub unavailable'));
+    if (condition === 'missing-account') observation.mockRejectedValue(new GithubAccountUnavailableError('account-missing'));
     if (condition === 'superseded') observation.mockImplementation(async () => {
       observationEntered.resolve();
       return finishObservation.promise;
@@ -2701,6 +2703,20 @@ it.each(['verified', 'offline', 'stale-head', 'closed', 'disabled', 'superseded'
       posted.resolve({ kind: 'delivered' });
     }
     await checking;
+    if (condition === 'missing-account') {
+      expect(errors).toHaveBeenCalledWith(expect.any(GithubAccountUnavailableError));
+      const notices = [];
+      for await (const notice of new DaemonNotifications(f.directory).iterate()) {
+        if (notice.id.startsWith('github-account-')) notices.push(notice);
+      }
+      expect(notices).toHaveLength(1);
+      const notice = notices[0]!;
+      expect(notice.conversationId).toBe(director);
+      expect(notice.message).toContain('account-missing'); expect(notice.message).toContain('gh auth login');
+      await vi.waitFor(() => expect(output).toContainEqual(expect.objectContaining({ kind: 'notice', id: notice.id, message: notice.message })));
+      expect(post).not.toHaveBeenCalled();
+      return;
+    }
     expect(errors).not.toHaveBeenCalled();
     expect(await prepared.hasUnprocessedNotice()).toBe(false);
 

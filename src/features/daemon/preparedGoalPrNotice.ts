@@ -1,3 +1,4 @@
+import { withManagerGithubAccount } from './githubAccount.js';
 import { createHash } from 'node:crypto';
 import { unlink } from 'node:fs/promises';
 import { basename, isAbsolute, join } from 'node:path';
@@ -9,6 +10,7 @@ import { hasCode, readPrivateFile, writePrivateFile } from '../../infra/daemon/p
 import type { Goal } from '../../infra/goals/schema.js';
 import { parseGitHubPullRequestTarget } from '../../infra/github/pull-request-target.js';
 import { fetchPreparedPrObservation, type PreparedPrObservation } from '../../infra/github/pr-status.js';
+import { GithubAccountUnavailableError } from '../../infra/github/account-context.js';
 import { DirectorManagerStateStore } from '../../infra/director/managerState.js';
 import type { SlackDeliveryResult } from '../../infra/slack/client.js';
 import { getLabel } from '../../shared/i18n/index.js';
@@ -176,7 +178,7 @@ export class PreparedGoalPrNotices {
     if (goal === undefined) return undefined;
     const prepared = currentPreparedGoalPr(goal, await readWatchTasks(repositoryDirectory));
     if (prepared?.taskName !== taskName || prepared.runSlug !== runSlug || prepared.head !== head) return undefined;
-    return { prepared, goal };
+    return { prepared, goal, managerId };
   }
 
   private async process(candidate: Candidate, sender: SlackNoticeSender | undefined,
@@ -200,7 +202,18 @@ export class PreparedGoalPrNotices {
     const saved = await this.conversations.notifications.read(id);
     if (saved !== undefined && !canPost) return channelId === undefined;
     const options = { signal: AbortSignal.any([signal, AbortSignal.timeout(5_000)]) };
-    const observation = await fetchPreparedPrObservation(prepared.pr, repositoryDirectory, options, prepared).catch(() => undefined);
+    const observation = await withManagerGithubAccount(configDirectory, evidence.managerId,
+      () => fetchPreparedPrObservation(prepared.pr, repositoryDirectory, options, prepared).catch((error: unknown) => {
+        if (error instanceof GithubAccountUnavailableError) throw error;
+        return undefined;
+      }), options.signal).catch(async (error: unknown) => {
+      if (error instanceof GithubAccountUnavailableError) {
+        const id = `github-account-${createHash('sha256').update(error.message).digest('hex')}`;
+        const director = conversationId({ kind: 'daemon' });
+        await this.conversations.notification(director, { id, conversationId: director, message: error.message }, signal);
+      }
+      throw error;
+    });
     signal.throwIfAborted();
     if (!matchesLivePr(observation, prepared)) {
       await writePrivateFile(obsolete, JSON.stringify('obsolete'));

@@ -1,6 +1,7 @@
 import { mkdir, readFile, readdir, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
+import * as childProcesses from 'node:child_process';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { conversationDaemon } from './helpers/conversation-daemon.js';
@@ -31,6 +32,16 @@ import type { ToolActivityEntry } from '../shared/tool-activity/types.js';
 import { createSessionImageAttachmentStore } from '../features/interactive/imageAttachments.js';
 import { ManagerImageAttachments, resolveManagerImages } from '../features/manager/imageAttachments.js';
 import { FileEventStore } from '../infra/daemon/eventStore.js';
+import { buildChildProcessEnv } from '../shared/utils/child-process-env.js';
+import { getExecutionSecrets } from '../shared/utils/execution-secrets.js';
+
+vi.mock('node:child_process', async (original) => {
+  const actual = await original<typeof import('node:child_process')>();
+  return { ...actual, execFileSync: vi.fn((...args: Parameters<typeof actual.execFileSync>) => {
+    if (args[0] === 'gh') throw new Error('Credential lookup must not run');
+    return actual.execFileSync(...args);
+  }) };
+});
 
 vi.mock('../features/interactive/formalSpecVerification.js', () => ({
   runFormalSpecVerification: vi.fn(), cleanupFormalSpecVerificationArtifacts: vi.fn(),
@@ -426,6 +437,79 @@ it.each([1, 2])('replaces persisted history after the daemon restarts its genera
   expect((await fixture.store.read(id))!.state.session.sessionId).toBe('restored-session');
   expect(call).toHaveBeenCalledTimes(previousTurns + 1);
 });
+
+it.each((['GH_TOKEN', 'GITHUB_TOKEN'] as const).flatMap((key) =>
+  (['output', 'split', 'result'] as const).map((mode) => ({ key, mode }))))(
+  'redacts inherited $key from unassigned Manager $mode events, TUI output and saved history', async ({ key, mode }) => {
+    const tokens = { GH_TOKEN: 'fixture-parent-gh-credential-value', GITHUB_TOKEN: 'fixture-parent-github-credential-value' };
+    vi.stubEnv('GH_TOKEN', tokens.GH_TOKEN);
+    vi.stubEnv('GITHUB_TOKEN', tokens.GITHUB_TOKEN);
+    const credentials = vi.mocked(childProcesses.execFileSync).mockClear();
+    let value = 'ordinary';
+    const failed = mode === 'result' && key === 'GH_TOKEN';
+    const call = vi.fn<ProviderAgent['call']>(async (_prompt, options) => {
+      const env = buildChildProcessEnv();
+      expect(env.GH_TOKEN).toBe(tokens.GH_TOKEN);
+      expect(env.GITHUB_TOKEN).toBe(tokens.GITHUB_TOKEN);
+      options.onStream!({ type: 'tool_use', data: { id: 'credential-tool', tool: 'Bash', input: { command: 'inspect environment' } } });
+      if (mode !== 'result') {
+        const output = `ordinary ${value}\n`;
+        const chunks = mode === 'split' ? [output.slice(0, 8 + Math.floor(value.length / 2)), output.slice(8 + Math.floor(value.length / 2))] : [output];
+        for (const chunk of chunks) options.onStream!({ type: 'tool_output', data: { id: 'credential-tool', tool: 'Bash', output: chunk } });
+      }
+      options.onStream!({ type: 'tool_result', data: { id: 'credential-tool', content: mode === 'result' ? `ordinary ${value}\n` : '', isError: failed } });
+      return { persona: 'manager', status: 'done', content: '', timestamp: new Date(), sessionId: 'credential-session',
+        structuredOutput: { message: 'done', summary: null } };
+    });
+    const plan: ManagerConversationPlan = { ctx: { provider: makeProvider({ setup: () => ({ call }) }),
+      providerType: 'mock', model: undefined, lang: 'en' }, strategy: { systemPrompt: 'manager' } };
+    vi.spyOn(conversationPlan, 'createManagerConversationPlan').mockReturnValue(plan);
+    vi.spyOn(managerMcp, 'connectManagerMcp').mockResolvedValue({
+      client: new Client({ name: 'fixture', version: 'test' }), servers: {}, async dispose() {},
+    });
+    const runtime = createConversationRuntime(getGlobalConfigDir());
+    resolveRuntime.mockImplementation((...args: Parameters<typeof runtime.resolve>) => runtime.resolve(...args));
+    const progress = vi.spyOn(fixture.conversations, 'progress');
+    try {
+      const port = await open();
+      for (value of ['ordinary', tokens[key]]) {
+        const firstOutput = port.outputs.length;
+        const firstProgress = progress.mock.calls.length;
+        expect(await port.submit('Inspect environment')).toMatchObject({ kind: 'accepted' });
+        await fixture.settled();
+        const expected = `ordinary ${value === 'ordinary' ? value : '[REDACTED]'}\n`;
+        const events = progress.mock.calls.slice(firstProgress).flatMap(([, message]) =>
+          typeof message !== 'string' && message.kind === 'tool_event' ? [message.event] : []);
+        expect(events[0]).toMatchObject({ type: 'tool_use', data: { id: 'credential-tool' } });
+        expect(events.at(-1)).toMatchObject({ type: 'tool_result', data: { id: 'credential-tool', isError: failed } });
+        if (mode === 'result') expect(events.at(-1)).toMatchObject({ data: { content: expected } });
+        else expect(events.flatMap((event) => event.type === 'tool_output' ? [event.data.output] : []).join('')).toBe(expected);
+        const outputs = port.outputs.slice(firstOutput);
+        expect(outputs.find((output) => output.kind === 'tool_completed')).toMatchObject({ entry: {
+          toolId: 'credential-tool', status: failed ? 'failure' : 'success',
+          ...(mode === 'result' ? { result: expected } : { output: expected }),
+        } });
+        expect(outputs.find((output) => output.kind === 'result')).toMatchObject({ result: { kind: 'reply', message: 'done' } });
+        const history = (await fixture.store.readToolHistories(id)).at(-1)!;
+        expect(history).toMatchObject({ finished: true, history: { entries: [{ toolId: 'credential-tool',
+          status: failed ? 'failure' : 'success', ...(mode === 'result' ? { result: expected } : { output: expected }) }] } });
+        const saved = await readFile(join(getGlobalConfigDir(), 'conversation-tool-history', `${id}.jsonl`), 'utf8');
+        for (const token of Object.values(tokens)) {
+          const halves = [token.slice(0, Math.floor(token.length / 2)), token.slice(Math.floor(token.length / 2))];
+          for (const fragment of [token, ...halves]) {
+            expect(JSON.stringify(events)).not.toContain(fragment);
+            expect(JSON.stringify(outputs)).not.toContain(fragment);
+            expect(saved).not.toContain(fragment);
+          }
+          expect(getExecutionSecrets()).not.toContain(token);
+        }
+        expect(process.env.GH_TOKEN).toBe(tokens.GH_TOKEN);
+        expect(process.env.GITHUB_TOKEN).toBe(tokens.GITHUB_TOKEN);
+      }
+      expect(credentials.mock.calls.filter(([command]) => command === 'gh')).toEqual([]);
+      expect(call).toHaveBeenCalledTimes(2);
+    } finally { await runtime.close(); vi.unstubAllEnvs(); }
+  });
 
 it.each([false, true])('compares the saved system prompt fingerprint on the first turn after restart (changed: %s)', async (changed) => {
   const directory = getGlobalConfigDir();

@@ -29,6 +29,12 @@ import { sanitizeTerminalText } from '../../shared/utils/text.js';
 import { initGitProvider } from '../../infra/git/index.js';
 import type { RemoteProjectRequest, RemoteProjectReply } from '../../core/worker-pool/remoteProtocol.js';
 import { prepareRemoteExecutionInput } from './remoteExecutionInput.js';
+import { resolveCurrentManagerAssignment } from '../manager/assignment.js';
+import { withManagerGithubAccount } from '../manager/githubAccount.js';
+import { conversationId } from '../../infra/conversations/identity.js';
+import { getGlobalConfigDir } from '../../infra/config/paths.js';
+import { GithubAccountUnavailableError } from '../../infra/github/account-context.js';
+import { executionEnvironmentSecrets } from '../../shared/utils/execution-env.js';
 
 const log = createLogger('builtin-worker');
 
@@ -182,8 +188,9 @@ export class BuiltinProjectRuntime implements WorkerProject {
   }
 
   private preparationFailed(error: unknown): ProjectStartResult {
-    this.preparationFailure = error;
-    return { kind: 'preparation_failed', message: sanitizeSensitiveText(getErrorMessage(error)) };
+    const message = sanitizeSensitiveText(getErrorMessage(error));
+    this.preparationFailure = executionEnvironmentSecrets().length === 0 ? error : new Error(message);
+    return { kind: 'preparation_failed', message };
   }
 
   private saveCompletion(task: TaskState | undefined): void {
@@ -220,49 +227,63 @@ export class BuiltinProjectRuntime implements WorkerProject {
         this.saveCompletion(failed);
         return { kind: 'declined' };
       }
-      try { await checkQueuedTaskProviders(this.cwd, pending, {}, undefined, this.controller.signal); }
-      catch (error) {
-        if (this.controller.signal.aborted) return { kind: 'declined' };
+      const directory = getGlobalConfigDir();
+      const assignment = await resolveCurrentManagerAssignment({ kind: 'repository', repositoryDirectory: this.cwd }, directory);
+      try {
+        return await withManagerGithubAccount(directory, conversationId(assignment), () => this.startAssignedTask(taskName, workerName, pending, record.goal_id!));
+      } catch (error) {
+        if (!(error instanceof GithubAccountUnavailableError)) throw error;
+        saveManagerEvent(this.cwd, { kind: 'completion', goalId: record.goal_id, taskName,
+          result: { success: false, interrupted: false, failureReason: getErrorMessage(error) } });
         return this.preparationFailed(error);
       }
-      if (this.controller.signal.aborted) return { kind: 'declined' };
-      let claim: TaskClaimResult;
-      try { claim = this.runner.claimTask(taskName, workerName); this.claimRetryAt = undefined; }
-      catch (error) {
-        if (this.isAcquisitionFailure(error)) return this.acquisitionFailed(error);
-        return this.preparationFailed(error);
-      }
-      if (claim.kind !== 'claimed') {
-        if (claim.kind === 'failed') this.saveCompletion(claim.task);
-        return { kind: 'declined' };
-      }
-      const task = claim.task;
-      let settled = false;
-      const execution = executeRunTaskAndCompleteWithDetails(task, this.runner, this.cwd, undefined,
-        { abortSignal: this.controller.signal, outputMode: 'silent' },
-        this.config.ignoreExceed ? { ignoreIterationLimit: true } : undefined)
-        .then((result) => {
-          if (result.completion === undefined || result.runSlug === undefined) throw new Error('Goal task result was not saved');
-          void publishGoalTaskCompletion(this.cwd, this.runner, task, record.goal_id!, result.runSlug, result.completion, this.controller.signal);
-          settled = true;
-        })
-        .finally(() => {
-          if (!settled) this.controller.abort();
-          this.active.delete(execution);
-          this.releaseIdleLock();
-          if (settled) this.finished(taskName);
-        })
-        .catch((error: unknown) => {
-          log.error('Builtin task execution failed', { taskName, error: sanitizeSensitiveText(getErrorMessage(error)) });
-          this.controller.abort(error);
-          this.failed(error);
-          throw error;
-        });
-      this.active.add(execution);
-      // The child entry handles fatal errors; retain the rejection for shutdown without an unhandled rejection.
-      void execution.catch(() => {});
-      return { kind: 'started' };
     } finally { this.releaseIdleLock(); }
+  }
+
+  private async startAssignedTask(taskName: string, workerName: string, pending: TaskInfo, goalId: string): Promise<ProjectStartResult> {
+    try { await checkQueuedTaskProviders(this.cwd, pending, {}, undefined, this.controller.signal); }
+    catch (error) {
+      if (this.controller.signal.aborted) return { kind: 'declined' };
+      return this.preparationFailed(error);
+    }
+    if (this.controller.signal.aborted) return { kind: 'declined' };
+    let claim: TaskClaimResult;
+    try { claim = this.runner.claimTask(taskName, workerName); this.claimRetryAt = undefined; }
+    catch (error) {
+      if (this.isAcquisitionFailure(error)) return this.acquisitionFailed(error);
+      return this.preparationFailed(error);
+    }
+    if (claim.kind !== 'claimed') {
+      if (claim.kind === 'failed') this.saveCompletion(claim.task);
+      return { kind: 'declined' };
+    }
+    const task = claim.task;
+    let settled = false;
+    const execution = executeRunTaskAndCompleteWithDetails(task, this.runner, this.cwd, undefined,
+      { abortSignal: this.controller.signal, outputMode: 'silent' },
+      this.config!.ignoreExceed ? { ignoreIterationLimit: true } : undefined)
+      .then((result) => {
+        if (result.completion === undefined || result.runSlug === undefined) throw new Error('Goal task result was not saved');
+        void publishGoalTaskCompletion(this.cwd, this.runner, task, goalId, result.runSlug, result.completion, this.controller.signal);
+        settled = true;
+      })
+      .finally(() => {
+        if (!settled) this.controller.abort();
+        this.active.delete(execution);
+        this.releaseIdleLock();
+        if (settled) this.finished(taskName);
+      })
+      .catch((error: unknown) => {
+        const safe = executionEnvironmentSecrets().length === 0 ? error : new Error(sanitizeSensitiveText(getErrorMessage(error)));
+        log.error('Builtin task execution failed', { taskName, error: sanitizeSensitiveText(getErrorMessage(safe)) });
+        this.controller.abort(safe);
+        this.failed(safe);
+        throw safe;
+      });
+    this.active.add(execution);
+    // The child entry handles fatal errors; retain the rejection for shutdown without an unhandled rejection.
+    void execution.catch(() => {});
+    return { kind: 'started' };
   }
 
   private releaseIdleLock(): void {

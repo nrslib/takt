@@ -20,10 +20,10 @@ function isProcessGroupRunning(pid: number): boolean {
   }
 }
 
-export function startWaitCommand(command: string, cwd: string, collect: (chunk: Buffer) => void): WaitCommandProcess {
-  if (process.platform === 'win32') return startWindowsWaitCommand(command, cwd, collect);
+export function startWaitCommand(command: string, cwd: string, env: NodeJS.ProcessEnv, collect: (chunk: Buffer) => void): WaitCommandProcess {
+  if (process.platform === 'win32') return startWindowsWaitCommand(command, cwd, env, collect);
   const managed = spawnManagedProcess(command, [], {
-    cwd, shell: true, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
+    cwd, env, shell: true, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
   }, undefined);
   managed.child.stdout!.on('data', collect);
   managed.child.stderr!.on('data', collect);

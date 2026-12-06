@@ -5,6 +5,7 @@ import type { Provider, ProviderAgent } from '../infra/providers/types.js';
 import type { FormalSpecVerificationResult } from '../features/interactive/formalSpecVerification.js';
 import { runFormalSpecVerification, cleanupFormalSpecVerificationArtifacts } from '../features/interactive/formalSpecVerification.js';
 import { loadTemplate } from '../shared/prompts/index.js';
+import { withExecutionEnvironment } from '../shared/utils/execution-env.js';
 
 vi.mock('../features/interactive/formalSpecVerification.js', () => ({
   runFormalSpecVerification: vi.fn(), cleanupFormalSpecVerificationArtifacts: vi.fn(),
@@ -25,6 +26,20 @@ function fixture(mode = true) {
 }
 beforeEach(() => { vi.clearAllMocks(); vi.mocked(runFormalSpecVerification).mockResolvedValue(verification); });
 afterEach(() => { vi.restoreAllMocks(); });
+it('redacts assigned credentials before verification artifacts, streamed tools and the returned message', async () => {
+  const f = fixture(); const onToolEvent = vi.fn();
+  f.call.mockImplementation(async (_prompt, options) => {
+    options.onStream!({ type: 'tool_result', data: { content: 'fixture-verification-value', isError: false } });
+    return { ...success, content: 'generated fixture-verification-value',
+      structuredOutput: { message: 'verified fixture-verification-value', summary: null } };
+  });
+  const result = await withExecutionEnvironment({ GH_TOKEN: 'fixture-verification-value' },
+    () => f.executor.execute({ ...f.input, onToolEvent }));
+  expect(runFormalSpecVerification).toHaveBeenCalledWith('generated [REDACTED]', '/repo', expect.any(Object));
+  expect(result.message).toBe('verified [REDACTED]');
+  expect(onToolEvent).toHaveBeenCalledTimes(2);
+  expect(JSON.stringify(onToolEvent.mock.calls)).not.toContain('fixture-verification-value');
+});
 it('carries workspace access through both OpenCode verification calls while retaining read-only tools', async () => {
   const call = vi.fn<ProviderAgent['call']>()
     .mockResolvedValueOnce({ ...success, content: 'generated specification', sessionId: 'generated' })

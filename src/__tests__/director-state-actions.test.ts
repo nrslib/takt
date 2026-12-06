@@ -30,6 +30,7 @@ beforeEach(() => { vi.resetAllMocks(); doubles.handlers.clear(); doubles.schemas
 function fixture() {
   const actions = { setQuestionRoute: vi.fn(async () => ({})), authorizeAddManager: vi.fn<() => void>(), tellManager: vi.fn(async () => ({ kind: 'accepted', operationId: 'operation', managerId: 'manager' })),
     addManager: vi.fn(async (_repositoryDirectories: readonly string[]) => ({ managerId: `manager-${'a'.repeat(64)}` })),
+    setManagerGithubAccount: vi.fn(async (managerId: string, githubAccount: string | null) => ({ managerId, githubAccount })),
     fireManager: vi.fn(async (managerId: string) => ({ managerId })),
     withdrawManagerInquiry: vi.fn(async () => ({ status: 'withdrawn' as const })), notifyHuman: vi.fn(async (message: string) => ({ id: 'notice', message })) };
   const controller = new AbortController();
@@ -110,6 +111,45 @@ it('delegates fire for the selected manager identity', async () => {
   const result = await handler!({ managerId });
   expect(f.actions.fireManager).toHaveBeenCalledExactlyOnceWith(managerId, f.controller.signal);
   expect(result.isError).toBeUndefined();
+});
+
+it('accepts a GitHub username when adding a manager without dropping it from the input', () => {
+  fixture();
+  const input = { repositoryDirectory: '/work/blog', githubAccount: 'masanobu-naruse' };
+  expect(doubles.schemas.get('takt_add_manager')!.parse(input)).toEqual(input);
+});
+
+it('forwards the selected GitHub account with the canonical repositories to the daemon', async () => {
+  const f = fixture();
+  doubles.git.mockResolvedValueOnce('/canonical/blog');
+  const result = await doubles.handlers.get('takt_add_manager')!({ repositoryDirectory: '/work/blog', githubAccount: 'masanobu-naruse' });
+  expect(result.isError).toBeUndefined();
+  expect(f.actions.addManager).toHaveBeenCalledExactlyOnceWith(['/canonical/blog'], f.controller.signal, 'masanobu-naruse');
+});
+
+it.each(['masanobu-naruse', 'nrslib', null])('exposes account assignment, replacement and removal to the director (%s)', async (githubAccount) => {
+  const f = fixture();
+  const name = 'takt_set_manager_github_account';
+  const managerId = `manager-${'a'.repeat(64)}`;
+  const input = { managerId, githubAccount };
+  expect(DIRECTOR_TOOL_ALLOWLIST).toContain(`mcp__takt_director__${name}`);
+  expect(doubles.schemas.get(name)).toBeDefined();
+  expect(doubles.schemas.get(name)!.parse(input)).toEqual(input);
+  const handler = doubles.handlers.get(name);
+  expect(handler).toBeTypeOf('function');
+  const result = await handler!(input);
+  expect(result.isError).toBeUndefined();
+  expect(f.actions.setManagerGithubAccount).toHaveBeenCalledExactlyOnceWith(managerId, githubAccount, f.controller.signal);
+  expect(JSON.parse(firstTextContent(result.content))).toMatchObject(input);
+});
+
+it('does not change an account assignment after the director turn is interrupted', async () => {
+  const f = fixture();
+  f.controller.abort();
+  const handler = doubles.handlers.get('takt_set_manager_github_account');
+  expect(handler).toBeTypeOf('function');
+  expect((await handler!({ managerId: `manager-${'a'.repeat(64)}`, githubAccount: null })).isError).toBe(true);
+  expect(f.actions.setManagerGithubAccount).not.toHaveBeenCalled();
 });
 
 it('rejects a disallowed add before Git resolution', async () => {

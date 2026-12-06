@@ -1,3 +1,4 @@
+import { executionEnvironmentIdentity } from '../../shared/utils/execution-env.js';
 import { readFile } from 'node:fs/promises';
 import { realpathSync } from 'node:fs';
 import * as path from 'node:path';
@@ -1198,6 +1199,7 @@ function createPiClient(modules: PiModules['modules']): PiClient {
       internalAgentIsolation: options.internalAgentIsolation,
       providerOptions: stableJsonValue(fingerprintProviderOptions),
       childProcessEnv: stableEnvironment(options.childProcessEnv),
+      executionEnvironment: executionEnvironmentIdentity(),
     });
   }
 

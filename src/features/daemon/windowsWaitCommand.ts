@@ -417,14 +417,14 @@ const ResultSchema = z.object({ code: z.number().int(), stopped: z.enum(['timed_
 const ReportSchema = z.union([ResultSchema, z.object({ stopError: z.union([z.number().int(), z.literal('unconfirmed_exit')]) }).strict()]);
 const encode = (value: string): string => Buffer.from(value, 'utf8').toString('base64');
 
-export function startWindowsWaitCommand(command: string, cwd: string, collect: (chunk: Buffer) => void): WaitCommandProcess {
+export function startWindowsWaitCommand(command: string, cwd: string, env: NodeJS.ProcessEnv, collect: (chunk: Buffer) => void): WaitCommandProcess {
   const starting = (async () => {
     const [powershell, shell] = await Promise.all([
       resolveWindowsPowerShellExecutablePathAsync(), resolveSystem32ExecutablePathAsync('cmd.exe'),
     ]);
     const managed = spawnManagedProcess(powershell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand',
       Buffer.from(bootstrap, 'utf16le').toString('base64')], {
-      cwd, windowsHide: true, shell: false, stdio: ['pipe', 'pipe', 'pipe'],
+      cwd, env, windowsHide: true, shell: false, stdio: ['pipe', 'pipe', 'pipe'],
     }, undefined);
     let report = Buffer.alloc(0);
     let result: z.infer<typeof ResultSchema> | undefined;

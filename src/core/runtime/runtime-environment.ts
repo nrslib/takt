@@ -7,6 +7,8 @@ import { spawnSync } from 'node:child_process';
 import { isRuntimePreparePreset, type WorkflowRuntimeConfig, type RuntimePrepareEntry, type RuntimePreparePreset } from '../models/workflow-types.js';
 import { ensurePrivateDirectory } from '../../shared/utils/private-file.js';
 import { buildChildProcessEnv } from '../../shared/utils/child-process-env.js';
+import { getExecutionSecrets, redactExecutionSecrets } from '../../shared/utils/execution-secrets.js';
+import { sanitizeSensitiveText } from '../../shared/utils/sensitiveText.js';
 import { resolveHelperSpawnCwd } from '../../shared/utils/spawnCwd.js';
 
 export interface RuntimeEnvironmentResult {
@@ -182,7 +184,7 @@ function appendJavaTmpdirOption(base: string | undefined, tmpDir: string): strin
   ].join(' ');
 }
 
-function parseScriptOutput(stdout: string): Record<string, string> {
+function parseScriptOutput(stdout: string, secrets: readonly string[]): Record<string, string> {
   const env: Record<string, string> = Object.create(null);
   const lines = stdout.split('\n');
   for (const line of lines) {
@@ -196,7 +198,7 @@ function parseScriptOutput(stdout: string): Record<string, string> {
     const key = normalized.slice(0, eq).trim();
     const value = normalized.slice(eq + 1).trim();
     if (!ENVIRONMENT_VARIABLE_NAME_PATTERN.test(key)) {
-      throw new Error(`Runtime prepare script produced an invalid environment variable name: ${key}`);
+      throw new Error(sanitizeSensitiveText(`Runtime prepare script produced an invalid environment variable name: ${key}`, secrets));
     }
     env[key] = value.replace(/^['"]|['"]$/g, '');
   }
@@ -220,31 +222,36 @@ function runPrepareScript(
   runtimeRoot: string,
   runtimeTmp: string,
   env: Record<string, string>,
+  secrets: Set<string>,
 ): Record<string, string> {
   if (!existsSync(scriptPath)) {
     throw new Error(`Runtime prepare script not found: ${scriptPath}`);
   }
 
+  const childEnv: NodeJS.ProcessEnv = {
+    ...buildChildProcessEnv(),
+    ...env,
+    TAKT_RUNTIME_ROOT: runtimeRoot,
+    TAKT_RUNTIME_TMP: runtimeTmp,
+    TAKT_RUNTIME_CACHE: join(runtimeRoot, 'cache'),
+    TAKT_RUNTIME_CONFIG: join(runtimeRoot, 'config'),
+    TAKT_RUNTIME_STATE: join(runtimeRoot, 'state'),
+  };
+  for (const value of [childEnv.GH_TOKEN, childEnv.GITHUB_TOKEN]) {
+    if (value !== undefined && value.length > 0) secrets.add(value);
+  }
   const result = spawnSync('bash', [scriptPath], {
     cwd: resolveHelperSpawnCwd(cwd),
-    env: {
-      ...buildChildProcessEnv(),
-      ...env,
-      TAKT_RUNTIME_ROOT: runtimeRoot,
-      TAKT_RUNTIME_TMP: runtimeTmp,
-      TAKT_RUNTIME_CACHE: join(runtimeRoot, 'cache'),
-      TAKT_RUNTIME_CONFIG: join(runtimeRoot, 'config'),
-      TAKT_RUNTIME_STATE: join(runtimeRoot, 'state'),
-    },
+    env: childEnv,
     encoding: 'utf-8',
   });
 
   if (result.status !== 0) {
     const stderr = (result.stderr ?? '').trim();
-    throw new Error(`Runtime prepare script failed: ${scriptPath}${stderr ? ` (${stderr})` : ''}`);
+    throw new Error(sanitizeSensitiveText(`Runtime prepare script failed: ${scriptPath}${stderr ? ` (${stderr})` : ''}`, [...secrets]));
   }
 
-  return parseScriptOutput(result.stdout ?? '');
+  return parseScriptOutput(result.stdout ?? '', [...secrets]);
 }
 
 function buildInjectedEnvironment(
@@ -252,6 +259,7 @@ function buildInjectedEnvironment(
   runtimeRoot: string,
   runtimeTmp: string,
   prepareEntries: RuntimePrepareEntry[],
+  secrets: Set<string>,
 ): Record<string, string> {
   const env: Record<string, string> = Object.assign(
     Object.create(null) as Record<string, string>,
@@ -260,7 +268,7 @@ function buildInjectedEnvironment(
 
   for (const entry of prepareEntries) {
     const scriptPath = resolvePrepareScript(cwd, entry);
-    const scriptEnv = runPrepareScript(cwd, scriptPath, runtimeRoot, runtimeTmp, env);
+    const scriptEnv = runPrepareScript(cwd, scriptPath, runtimeRoot, runtimeTmp, env, secrets);
     for (const [key, value] of Object.entries(scriptEnv)) {
       if (!isProtectedRuntimeEnvironmentKey(key)) {
         env[key] = value;
@@ -321,17 +329,22 @@ function resolveRuntimeTemporaryDirectory(runtimeRoot: string): string {
   return worktreeDirectory;
 }
 
-function writeRuntimeEnvFile(envFile: string, env: Record<string, string>): void {
+function buildRuntimeEnvFileContent(env: Record<string, string>, secrets: readonly string[]): string {
   const lines = [
     '#!/usr/bin/env bash',
     'set -euo pipefail',
     '',
   ];
   for (const [key, value] of Object.entries(env)) {
+    if (key === 'GH_TOKEN' || key === 'GITHUB_TOKEN' || redactExecutionSecrets(value, secrets) !== value) {
+      throw new Error('Runtime preparation must not persist execution credentials');
+    }
     lines.push(`export ${key}=${shellQuote(value)}`);
   }
   lines.push('');
-  writeFileSync(envFile, lines.join('\n'), 'utf-8');
+  const content = lines.join('\n');
+  if (redactExecutionSecrets(content, secrets) !== content) throw new Error('Runtime preparation must not persist execution credentials');
+  return content;
 }
 
 function dedupePrepare(entries: RuntimePrepareEntry[]): RuntimePrepareEntry[] {
@@ -364,10 +377,12 @@ export function prepareRuntimeEnvironment(
   const runtimeRoot = join(cwd, '.takt', '.runtime');
   const envFile = join(runtimeRoot, 'env.sh');
   const runtimeTmp = resolveRuntimeTemporaryDirectory(runtimeRoot);
-  const injectedEnv = buildInjectedEnvironment(cwd, runtimeRoot, runtimeTmp, deduped);
+  const secrets = new Set(getExecutionSecrets());
+  const injectedEnv = buildInjectedEnvironment(cwd, runtimeRoot, runtimeTmp, deduped, secrets);
+  const content = buildRuntimeEnvFileContent(injectedEnv, [...secrets]);
 
   ensureRuntimeDirectories(runtimeRoot, injectedEnv);
-  writeRuntimeEnvFile(envFile, injectedEnv);
+  writeFileSync(envFile, content, 'utf-8');
 
   for (const [key, value] of Object.entries(injectedEnv)) {
     process.env[key] = value;

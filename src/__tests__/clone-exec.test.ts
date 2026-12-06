@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { afterEach, expect, it, vi } from 'vitest';
 import { spawn } from 'node:child_process';
+import { withExecutionEnvironment } from '../shared/utils/execution-env.js';
 import {
   fetchBaseBranchIntoIsolatedCloneAbortable,
   isShallowReferenceError,
@@ -34,6 +35,23 @@ afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
+});
+
+it.each([false, true])('passes scoped credentials to Git without losing isolated settings (isolated: %s)', async (isolated) => {
+  const child = new FakeChildProcess();
+  vi.mocked(spawn).mockReturnValue(child as unknown as ReturnType<typeof spawn>);
+  await withExecutionEnvironment({ GH_TOKEN: 'fixture-selected-value', GITHUB_TOKEN: 'fixture-selected-value' }, async () => {
+    const pending = isolated ? fetchBaseBranchIntoIsolatedCloneAbortable('/project', '/clone', 'main')
+      : runGitCommandAbortable('/project', ['fetch', 'origin']);
+    child.emit('close', 0);
+    await pending;
+    const env = vi.mocked(spawn).mock.lastCall?.[2]?.env;
+    expect(env).toMatchObject({ GH_TOKEN: 'fixture-selected-value', GITHUB_TOKEN: 'fixture-selected-value' });
+    if (isolated) expect(env).toMatchObject({ LC_ALL: 'C', GIT_CONFIG_COUNT: '6',
+      GIT_CONFIG_KEY_0: 'core.logAllRefUpdates', GIT_CONFIG_VALUE_0: 'false',
+      GIT_CONFIG_KEY_1: 'credential.https://github.com.helper', GIT_CONFIG_VALUE_1: '',
+      GIT_CONFIG_KEY_2: 'credential.https://github.com.helper', GIT_CONFIG_VALUE_2: '!gh auth git-credential' });
+  });
 });
 
 it('runs isolated Git commands with the C locale so that stderr stays in English', async () => {

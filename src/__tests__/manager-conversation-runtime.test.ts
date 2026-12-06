@@ -7,6 +7,8 @@ import { createHash } from 'node:crypto';
 import { conversationId } from '../infra/conversations/identity.js';
 import type { DirectorRegistrationContext } from '../core/daemon/goalRegistration.js';
 
+vi.mock('../infra/config/global/managerGithubAccountsSync.js', () => ({ readManagerGithubAccountsSync: vi.fn(() => ({})) }));
+
 const doubles = vi.hoisted(() => ({ plan: vi.fn(), connect: vi.fn(), preflight: vi.fn(), dispose: vi.fn(), execute: vi.fn(), closeWorkspace: vi.fn() }));
 vi.mock('../infra/opencode/server-pool.js', () => ({ closeOpenCodeWorkspaceServers: doubles.closeWorkspace }));
 vi.mock('../features/manager/conversationPlan.js', () => ({ createManagerConversationPlan: doubles.plan }));

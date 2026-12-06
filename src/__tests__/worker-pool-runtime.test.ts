@@ -6,6 +6,9 @@ import { deferred } from './helpers/controlledDaemon.js';
 import { goalRecord } from './helpers/goal-fixtures.js';
 import { PrivateFileLockAcquisitionError } from '../shared/utils/private-file-lock.js';
 import { ProjectExecutionAlreadyRunningError } from '../infra/task/project-execution-lock.js';
+import { withManagerGithubAccount } from '../features/manager/githubAccount.js';
+import { GithubAccountUnavailableError } from '../infra/github/account-context.js';
+import { withExecutionEnvironment } from '../shared/utils/execution-env.js';
 
 const doubles = vi.hoisted(() => ({
   records: vi.fn(), claim: vi.fn(), recheck: vi.fn(), waiting: vi.fn(), goal: vi.fn(), config: vi.fn(),
@@ -26,6 +29,11 @@ vi.mock('../infra/task/store.js', () => ({ TaskStore: class { read() { return { 
 vi.mock('../infra/goals/store.js', () => ({ GoalStore: class { getSync = doubles.goal; } }));
 vi.mock('../infra/config/index.js', () => ({ invalidateGlobalConfigCache: vi.fn(), resolveWorkflowConfigValues: () => ({ concurrency: 3, ignoreExceed: false }) }));
 vi.mock('../infra/config/managerConfig.js', () => ({ resolveManagerConfig: doubles.config }));
+vi.mock('../features/manager/githubAccount.js', () => ({ withManagerGithubAccount: vi.fn() }));
+vi.mock('../infra/config/global/workspaceRegistry.js', async (original) => ({
+  ...await original<typeof import('../infra/config/global/workspaceRegistry.js')>(),
+  findWorkspaceForRepository: async () => undefined,
+}));
 vi.mock('../infra/task/project-execution-lock.js', () => ({ acquireProjectExecutionLock: doubles.acquire,
   getProjectExecutionOwner: doubles.owner, ProjectExecutionAlreadyRunningError: class extends Error {},
 }));
@@ -42,6 +50,7 @@ vi.mock('../infra/opencode/server-pool.js', async (original) => ({
 
 beforeEach(() => {
   vi.resetAllMocks();
+  vi.mocked(withManagerGithubAccount).mockImplementation(async (_directory, _managerId, action) => action());
   doubles.preflight.mockResolvedValue(undefined);
   doubles.terminate.mockResolvedValue(undefined);
   doubles.cleanup.mockResolvedValue(undefined);
@@ -120,6 +129,41 @@ it('rechecks unreadable remote input after the claim and publishes the saved ter
     doubles.recheck.mockClear(); doubles.remoteRequest.mockRejectedValueOnce(new Error('Git or storage failed'));
     await expect(runtime.remote(claim)).rejects.toThrow('Git or storage failed');
     expect(doubles.recheck).not.toHaveBeenCalled();
+  } finally { await runtime.close(); }
+});
+
+it('stops the runtime and reports a safe completion when the assigned account is unavailable', async () => {
+  const failure = new GithubAccountUnavailableError('missing-account');
+  vi.mocked(withManagerGithubAccount).mockRejectedValueOnce(failure);
+  const failed = vi.fn();
+  const runtime = new BuiltinProjectRuntime('/project', vi.fn(), failed);
+  try {
+    expect(await runtime.start('a', 'builtin')).toMatchObject({ kind: 'preparation_failed', message: expect.stringContaining('missing-account') });
+    expect(doubles.execute).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(failed).toHaveBeenCalledExactlyOnceWith(failure));
+    expect(await runtime.inspect()).toMatchObject({ available: false });
+    expect(doubles.event).toHaveBeenCalledWith('/project', expect.objectContaining({ kind: 'completion',
+      result: { success: false, interrupted: false, failureReason: expect.stringContaining('gh auth login') } }));
+  } finally { await runtime.close(); }
+});
+
+it('redacts provider preparation errors before the failure callback leaves the account scope', async () => {
+  const token = 'fixture-preparation-private-value';
+  const failure = Object.assign(new Error(`Preparation failed: ${token}`), { stdout: token, cause: new Error(token) });
+  doubles.preflight.mockRejectedValue(failure);
+  vi.mocked(withManagerGithubAccount).mockImplementation(async (_directory, _managerId, action) =>
+    withExecutionEnvironment({ GH_TOKEN: token }, action));
+  const failed = vi.fn<(error: unknown) => void>();
+  const runtime = new BuiltinProjectRuntime('/project', vi.fn(), failed);
+  try {
+    expect(await runtime.start('a', 'builtin')).toEqual({ kind: 'preparation_failed', message: 'Preparation failed: [REDACTED]' });
+    await vi.waitFor(() => expect(failed).toHaveBeenCalledOnce());
+    const reported = failed.mock.calls[0]![0] as Error;
+    expect(reported).toBeInstanceOf(Error);
+    expect(reported.message).toBe('Preparation failed: [REDACTED]');
+    expect(reported).not.toHaveProperty('cause'); expect(reported).not.toHaveProperty('stdout');
+    expect(reported.stack).not.toContain(token);
+    expect(doubles.execute).not.toHaveBeenCalled();
   } finally { await runtime.close(); }
 });
 

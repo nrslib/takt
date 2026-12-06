@@ -190,6 +190,7 @@ async function directorRegistrationFixture(registrationContext?: 'forward' | 'om
     constraints: ['既存の公開 API を維持する'], specifications: { gherkin: 'Feature: 記事一覧\n  Scenario: 公開記事だけを表示する\n    Then 非公開記事は表示されない' },
     managerId, repositoryDirectory: repository, startBranch: 'main', integrationBranch: 'main' };
   const actions: DirectorStateActions = { setQuestionRoute: vi.fn(), authorizeAddManager: vi.fn(), addManager: vi.fn(),
+    setManagerGithubAccount: vi.fn(),
     fireManager: vi.fn(), tellManager: vi.fn(), withdrawManagerInquiry: vi.fn(), notifyHuman: vi.fn() };
   const directorExecute = vi.fn<PreparedConversationRuntime['executor']['execute']>(async (input) => {
     if (input.eventTurn && options.readHistory) {
