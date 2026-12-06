@@ -532,8 +532,8 @@ describe('manager conversation configuration and provider boundary', () => {
     invalidateGlobalConfigCache();
     const loaded = scope === 'project' ? loadProjectConfig(cwd) : loadGlobalConfig();
     expect(loaded.manager).toMatchObject({ permission: 'full', providerPermissions: { claude: 'auto', codex: 'full' } });
-    if (scope === 'project') saveProjectConfig(cwd, loaded);
-    else saveGlobalConfig({ ...loadGlobalConfig(), manager: loaded.manager });
+    if (scope === 'project') saveProjectConfig(cwd, loadProjectConfig(cwd));
+    else saveGlobalConfig(loadGlobalConfig());
     invalidateGlobalConfigCache();
     expect(parse(readFileSync(path, 'utf8'))).toMatchObject({ manager: { permission: 'full', provider_permissions: { claude: 'auto', codex: 'full' } } });
     expect(createManagerConversationPlan(cwd, { provider: 'claude-sdk' }).ctx.aiReviewPermissions).toBe(true);
