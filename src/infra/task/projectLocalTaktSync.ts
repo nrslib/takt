@@ -276,17 +276,19 @@ function protectSyncedTaktResources(worktreePath: string): void {
   const gitOptions = { cwd: worktreePath, encoding: 'utf-8' as const, stdio: 'pipe' as const };
   const indexedTakt = execFileSync('git', ['ls-files', '--stage', '-z', '--', '.takt'], gitOptions);
   if (/(?:^|\0)120000 [0-9a-f]+ 0\t\.takt\0/.test(indexedTakt)) {
-    // Adding any file under the overlay would replace the indexed .takt link.
-    replaceSyncedResourceIgnorePatterns(path.join(worktreePath, '.takt', '.gitignore'), ['/*']);
-    const modifiedLink = execFileSync('git', [
-      'diff', '--cached', '--diff-filter=M', '--name-only', '--no-renames', '--', '.takt',
-    ], gitOptions);
-    // Reset a replacement of the HEAD link while preserving an indexed link with no HEAD counterpart.
-    if (modifiedLink.length > 0) {
+    const replacedPaths = execFileSync('git', [
+      'diff', '--cached', '--diff-filter=DM', '--name-only', '--no-renames', '-z', '--', '.takt',
+    ], gitOptions).split('\0').filter(Boolean);
+    if (replacedPaths.length > 0) {
       execFileSync('git', ['reset', '--quiet', 'HEAD', '--', '.takt'], gitOptions);
     }
-    execFileSync('git', ['update-index', '--skip-worktree', '--', '.takt'], gitOptions);
-    return;
+    // Deleted descendants mean the index just replaced a tracked directory with the link.
+    if (!replacedPaths.some((filePath) => filePath.startsWith('.takt/'))) {
+      // Adding any file under the overlay would replace the indexed .takt link.
+      replaceSyncedResourceIgnorePatterns(path.join(worktreePath, '.takt', '.gitignore'), ['/*']);
+      execFileSync('git', ['update-index', '--skip-worktree', '--', '.takt'], gitOptions);
+      return;
+    }
   }
 
   const resourcePaths: string[] = SYNCED_TAKT_RESOURCES.map((resource) => `.takt/${resource}`);

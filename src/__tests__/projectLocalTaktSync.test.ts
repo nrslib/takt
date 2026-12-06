@@ -478,6 +478,25 @@ describe('syncProjectLocalTaktForRetry', () => {
     expect(readFileSync(copiedDefinition, 'utf-8')).toBe(content);
   });
 
+  it.skipIf(process.platform === 'win32')('should discard a staged symlink replacing a tracked .takt directory', () => {
+    const { projectDir, worktreePath } = createCloneFixture();
+    const worktreeTakt = join(worktreePath, '.takt');
+    rmSync(worktreeTakt, { recursive: true });
+    symlinkSync(join(projectDir, '.takt'), worktreeTakt, 'dir');
+    writeFileSync(join(worktreePath, 'README.md'), 'staged task edit\n');
+    git(worktreePath, ['add', '-A']);
+    expect(git(worktreePath, ['diff', '--cached', '--name-status'])).toContain('A\t.takt\n');
+    writeFileSync(join(projectDir, '.takt', 'config.yaml'), 'provider: mock\nlanguage: ja\n');
+
+    syncProjectLocalTaktForRetry(projectDir, worktreePath);
+
+    expect(lstatSync(worktreeTakt).isDirectory()).toBe(true);
+    expect(readFileSync(join(worktreeTakt, 'config.yaml'), 'utf-8')).toBe('provider: mock\nlanguage: ja\n');
+    expect(git(worktreePath, ['diff', '--cached', '--name-status'])).toBe('M\tREADME.md\n');
+    expect(git(worktreePath, ['show', ':README.md'])).toBe('staged task edit\n');
+    expect(git(worktreePath, ['show', ':.takt/config.yaml'])).toBe('provider: mock\n');
+  });
+
   it.skipIf(process.platform === 'win32').each(['tracked', 'untracked', 'staged replacement'] as const)(
     'should sync a linked project .takt without staging its replacement (%s)',
     (linkState) => {

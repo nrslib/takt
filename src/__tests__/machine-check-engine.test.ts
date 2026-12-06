@@ -2832,19 +2832,36 @@ export function run(input: string, format?: string): void {
     expect(readResult(attempt!.input).changed_files).toEqual(expect.arrayContaining([deletedSource, 'input.ts']));
   });
 
-  it.each([
+  describe.each([
     { encoding: 'UTF-16LE', bom: [0xff, 0xfe] },
     { encoding: 'UTF-16BE', bom: [0xfe, 0xff] },
-  ])('parses $encoding source with a BOM in a required builtin check', async ({ encoding, bom }) => {
-    const source = Buffer.from('export const label = "日本語";\n', 'utf16le');
-    writeFileSync(join(cwd, 'input.ts'), Buffer.concat([Buffer.from(bom), encoding === 'UTF-16BE' ? source.swap16() : source]));
-    createEngine(makeBuiltinCheck());
-    mockRuleEvaluation.mockReturnValue({ index: 0, method: 'auto_select' });
+  ])('required builtin check with $encoding source', ({ encoding, bom }) => {
+    it.each([
+      { status: 'PASS', sourceText: 'export const label = "日本語";\n' },
+      { status: 'FAIL', sourceText: 'export const label = "日本語";\nif (opt) f(a, {opt}); else f(a);\n' },
+    ] as const)('records $status after decoding the source', async ({ status, sourceText }) => {
+      const source = Buffer.from(sourceText, 'utf16le');
+      writeFileSync(join(cwd, 'input.ts'), Buffer.concat([Buffer.from(bom), encoding === 'UTF-16BE' ? source.swap16() : source]));
+      createEngine(makeBuiltinCheck());
+      mockRuleEvaluation.mockReturnValue({ index: 0, method: 'auto_select' });
 
-    const state = await engine!.run();
+      const state = await engine!.run();
 
-    expect(state.status, lastAbortReason).toBe('completed');
-    expect(readSummary().attempts).toEqual([expect.objectContaining({ status: 'PASS', source_fingerprint: expect.any(String) })]);
+      const { attempts } = readSummary();
+      expect(attempts).toHaveLength(1);
+      const [attempt] = attempts;
+      if (status === 'PASS') {
+        expect(state.status, lastAbortReason).toBe('completed');
+        expect(attempt).toMatchObject({ status, source_fingerprint: expect.any(String) });
+      } else {
+        expect(state.status).toBe('aborted');
+        expect(attempt).toMatchObject({ status, exhausted: true });
+        expect(readResult(attempt!.result)).toMatchObject({
+          status,
+          findings: [expect.objectContaining({ path: 'input.ts', line: 2 })],
+        });
+      }
+    });
   });
 
   it.skipIf(process.platform === 'win32')('rejects a source path resolving to a directory outside the repository', async () => {
@@ -3193,6 +3210,47 @@ export function run(input: string, format?: string): void {
     expect(summary.attempts.map((attempt) => attempt.entry_sequence)).toEqual([2, 2]);
     expect(new Set(summary.attempts.map((attempt) => attempt.result)).size).toBe(2);
     expect(lastAbortReason).toContain('2 attempts');
+  });
+
+  it('rechecks a parallel step after a live intervention replaces its exhausted run', async () => {
+    const check = { ...makeBuiltinCheck(), maxAttempts: 2, onExhausted: 'continue' } as const;
+    const source = join(cwd, 'input.ts');
+    writeFileSync(source, 'if (opt) f(a, {opt}); else f(a);\n');
+    const liveInstruction = 'Fix the optional call';
+    const store = new LiveInterventionFileStore(cwd, 'machine-checks');
+    engine = new WorkflowEngine(makeContinuationConfig('parallel', check), cwd, 'Check parallel edits', {
+      projectCwd: cwd,
+      provider: 'mock',
+      reportDirName: 'machine-checks',
+      liveIntervention: store,
+    });
+    vi.mocked(runAgent).mockImplementation(async (persona, instruction, options) => {
+      options.onPromptResolved?.({ systemPrompt: '', userInstruction: instruction });
+      options.onDispatch?.(undefined);
+      if (instruction.includes(liveInstruction)) writeFileSync(source, 'f(a, {opt});\n');
+      return makeResponse({ persona, content: 'done' });
+    });
+    vi.mocked(runReportPhase).mockImplementationOnce(async () => {
+      await store.issue(liveInstruction);
+      return undefined;
+    });
+    mockRuleEvaluation.mockReturnValue({ index: 0, method: 'auto_select' });
+
+    const state = await engine.run();
+
+    expect(state.status).toBe('completed');
+    expect(store.read().deliveredNextStep).toBe(1);
+    expect(readFileSync(source, 'utf8')).toBe('f(a, {opt});\n');
+    const { attempts } = readSummary();
+    expect(attempts).toMatchObject([
+      { status: 'FAIL', attempt: 1, exhausted: false },
+      { status: 'FAIL', attempt: 2, exhausted: true, continued_after_exhaustion: true },
+      { status: 'PASS', attempt: 1 },
+    ]);
+    expect(attempts[1]!.entry_sequence).toBe(attempts[0]!.entry_sequence);
+    expect(attempts[2]!.entry_sequence).not.toBe(attempts[1]!.entry_sequence);
+    expect(readResult(attempts[1]!.result)).toMatchObject({ status: 'FAIL', continued_after_exhaustion: true });
+    expect(vi.mocked(runReportPhase).mock.calls.at(-1)?.[2].machineCheckEntrySequence).toBe(attempts[2]!.entry_sequence);
   });
 
   it('prioritizes a terminal machine check over a pending parallel live restart', async () => {
@@ -3656,7 +3714,9 @@ process.exit(7);
     expect(abort.mock.calls[0]?.[2]).toBe('step_error');
     expect(abort.mock.calls[0]?.[3]).toMatchObject({ kind: 'step_error', step: 'broken' });
     expect(readFileSync(join(cwd, '.takt', 'check-count'), 'utf8')).toBe('1');
-    expect(readSummary().attempts.map((attempt) => attempt.attempt)).toEqual([1]);
+    const { attempts } = readSummary();
+    expect(attempts).toMatchObject([{ attempt: 1, status: 'FAIL', exhausted: false }]);
+    expect(readResult(attempts[0]!.result)).toMatchObject({ status: 'FAIL', exit_code: 7 });
     const calledPersonas = vi.mocked(runAgent).mock.calls.map(([persona]) => persona);
     expect(calledPersonas.filter((persona) => persona === 'edit')).toHaveLength(1);
     expect(runReportPhase).not.toHaveBeenCalled();

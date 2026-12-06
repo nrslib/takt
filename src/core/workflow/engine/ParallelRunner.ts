@@ -821,12 +821,14 @@ export class ParallelRunner {
           }
           const { executableSubStep, subIteration } = preparedSubStep;
           const gateFailure = pendingGateFailures.get(subStep.name);
+          const continueMachineChecks = liveDelivery?.context.target !== 'parallel_restart'
+            && (gateFailure !== undefined || machineCheckParentEntry?.continued === true);
           const machineCheckEntry = machineCheckParentEntry === undefined
             ? undefined
             : this.deps.machineCheckAttempts?.beginParallelSubStep(
                 machineCheckParentEntry,
                 subStep.name,
-                gateFailure !== undefined || machineCheckParentEntry.continued,
+                continueMachineChecks,
               );
           const subInstruction = this.deps.stepExecutor.prepareInstruction(
             step.inputReports === undefined || executableSubStep.inputReports !== undefined
