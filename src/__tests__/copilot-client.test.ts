@@ -8,8 +8,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { mockSpawn, mockMkdtemp, mockReadFile, mockRm } = vi.hoisted(() => ({
+const { mockSpawn, mockCrossSpawn, mockMkdtemp, mockReadFile, mockRm } = vi.hoisted(() => ({
   mockSpawn: vi.fn(),
+  mockCrossSpawn: vi.fn(),
   mockMkdtemp: vi.fn(),
   mockReadFile: vi.fn(),
   mockRm: vi.fn(),
@@ -17,6 +18,10 @@ const { mockSpawn, mockMkdtemp, mockReadFile, mockRm } = vi.hoisted(() => ({
 
 vi.mock('node:child_process', () => ({
   spawn: mockSpawn,
+}));
+
+vi.mock('cross-spawn', () => ({
+  default: mockCrossSpawn,
 }));
 
 vi.mock('node:fs/promises', () => ({
@@ -37,25 +42,38 @@ type SpawnScenario = {
 };
 
 type MockChildProcess = EventEmitter & {
+  stdin: EventEmitter & { end: ReturnType<typeof vi.fn>; written: string[] };
   stdout: EventEmitter;
   stderr: EventEmitter;
   kill: ReturnType<typeof vi.fn>;
 };
 
+let spawnedChildren: MockChildProcess[] = [];
+
 function createMockChildProcess(): MockChildProcess {
   const child = new EventEmitter() as MockChildProcess;
+  const stdin = new EventEmitter() as MockChildProcess['stdin'];
+  stdin.written = [];
+  stdin.end = vi.fn((chunk?: string | Buffer) => {
+    if (chunk !== undefined) {
+      stdin.written.push(typeof chunk === 'string' ? chunk : chunk.toString('utf8'));
+    }
+    return stdin;
+  });
+  child.stdin = stdin;
   child.stdout = new EventEmitter();
   child.stderr = new EventEmitter();
   child.kill = vi.fn(() => true);
   return child;
 }
 
-function mockSpawnWithScenario(scenarios: SpawnScenario | SpawnScenario[]): void {
+function mockSpawnWithScenario(scenarios: SpawnScenario | SpawnScenario[], targetMock = mockSpawn): void {
   let attempt = 0;
-  mockSpawn.mockImplementation((_cmd: string, _args: string[], _options: object) => {
+  targetMock.mockImplementation((_cmd: string, _args: string[], _options: object) => {
     const scenario = Array.isArray(scenarios) ? scenarios[attempt++] : scenarios;
     if (scenario === undefined) throw new Error('Missing Copilot spawn scenario');
     const child = createMockChildProcess();
+    spawnedChildren.push(child);
 
     queueMicrotask(() => {
       if (scenario.stdout) {
@@ -86,6 +104,7 @@ function mockSpawnWithScenario(scenarios: SpawnScenario | SpawnScenario[]): void
 describe('callCopilot', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    spawnedChildren = [];
     delete process.env.COPILOT_GITHUB_TOKEN;
     delete process.env.COPILOT_ALLOW_ALL;
     delete process.env.COPILOT_MCP_CONFIG;
@@ -129,7 +148,7 @@ describe('callCopilot', () => {
     const [command, args, options] = mockSpawn.mock.calls[0] as [string, string[], { env?: NodeJS.ProcessEnv; stdio?: unknown }];
 
     expect(command).toBe('copilot');
-    expect(args).toContain('-p');
+    expect(args).not.toContain('-p');
     expect(args).toContain('--silent');
     expect(args).toContain('--no-color');
     expect(args).toContain('--no-auto-update');
@@ -139,7 +158,8 @@ describe('callCopilot', () => {
     expect(args).toContain('--yolo');
     expect(args).toContain('--share');
     expect(options.env?.COPILOT_GITHUB_TOKEN).toBe('gh-token');
-    expect(options.stdio).toEqual(['ignore', 'pipe', 'pipe']);
+    expect(options.stdio).toEqual(['pipe', 'pipe', 'pipe']);
+    expect(spawnedChildren[0]?.stdin.written.join('')).toBe('implement feature');
   });
 
   it('does not pass a --model flag to Copilot CLI when the model is unspecified', async () => {
@@ -231,7 +251,8 @@ describe('callCopilot', () => {
     } else {
       expect(args).not.toContain('--resume');
     }
-    expect(args[1]).toBe(custom
+    expect(args).not.toContain('-p');
+    expect(spawnedChildren[0]?.stdin.written.join('')).toBe(custom
       ? 'Interpret verification artifacts.\n\nread verification.txt'
       : 'read verification.txt');
     expect(args).not.toContain('--yolo');
@@ -384,9 +405,8 @@ describe('callCopilot', () => {
     });
 
     const [, args] = mockSpawn.mock.calls[0] as [string, string[]];
-    const promptIndex = args.indexOf('-p');
-    expect(promptIndex).toBeGreaterThan(-1);
-    expect(args[promptIndex + 1]).toBe(`${systemPrompt}\n\n${userPrompt}`);
+    expect(args).not.toContain('-p');
+    expect(spawnedChildren[0]?.stdin.written.join('')).toBe(`${systemPrompt}\n\n${userPrompt}`);
   });
 
   it('should return structured error when copilot binary is not found', async () => {
@@ -490,13 +510,15 @@ describe('callCopilot', () => {
       expect(result).toMatchObject({ status: 'done', content: 'final answer' });
       expect(result.errorKind).toBeUndefined();
       expect(mockSpawn).toHaveBeenCalledTimes(3);
-      for (const [, args] of mockSpawn.mock.calls) {
+      for (const [index, [, args]] of mockSpawn.mock.calls.entries()) {
+        expect(args).not.toContain('-p');
         expect(args).toEqual(expect.arrayContaining([
-          '-p', 'original prompt', '--model', 'claude-sonnet-4.6', '--resume', 'original-session',
+          '--model', 'claude-sonnet-4.6', '--resume', 'original-session',
           '--allow-tool=read', '--deny-tool=write', '--deny-tool=shell', '--additional-mcp-config=@/tmp/mcp.json',
         ]));
         expect(args).not.toContain('--yolo');
         expect(args).not.toContain('--allow-all-tools');
+        expect(spawnedChildren[index]?.stdin.written.join('')).toBe('original prompt');
       }
       const results = onStream.mock.calls.filter(([event]) => event.type === 'result');
       expect(results).toHaveLength(1);
@@ -1382,6 +1404,102 @@ describe('callCopilot', () => {
         isError: false,
       },
     });
+  });
+
+  it('delivers multiline prompts via stdin with newlines preserved and no newline args on Windows', async () => {
+    const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform');
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+    try {
+      mockSpawnWithScenario({ stdout: 'ok\n', code: 0 }, mockCrossSpawn);
+      const multilinePrompt = 'first line\nsecond line\r\nthird line';
+
+      const result = await callCopilot('coder', multilinePrompt, {
+        cwd: 'C:\\repo',
+        systemPrompt: 'system line 1\nsystem line 2',
+      });
+
+      expect(result.status).toBe('done');
+      expect(mockCrossSpawn).toHaveBeenCalledTimes(1);
+      const [, args, options] = mockCrossSpawn.mock.calls[0] as [string, string[], { stdio?: unknown }];
+      expect(args).not.toContain('-p');
+      expect(args.every((arg) => !/[\r\n]/.test(arg))).toBe(true);
+      expect(options.stdio).toEqual(['pipe', 'pipe', 'pipe']);
+      expect(spawnedChildren[0]?.stdin.written.join('')).toBe(
+        `system line 1\nsystem line 2\n\n${multilinePrompt}`,
+      );
+    } finally {
+      if (platformDescriptor) {
+        Object.defineProperty(process, 'platform', platformDescriptor);
+      }
+    }
+  });
+
+  it.each([
+    {
+      name: 'quotes, backslashes, and cmd metacharacters',
+      prompt: 'say "hello \\"world\\"" & echo %PATH% | dir C:\\Users\\foo\\',
+    },
+    {
+      name: 'empty prompt',
+      prompt: '',
+    },
+    {
+      name: 'very long multiline prompt exceeding Windows command-line limit',
+      prompt: `${'a'.repeat(50_000)}\n${'b'.repeat(50_000)}`,
+    },
+  ])('delivers $name via stdin without placing it in argv on Windows', async ({ prompt }) => {
+    const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform');
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+    try {
+      mockSpawnWithScenario({ stdout: 'ok\n', code: 0 }, mockCrossSpawn);
+
+      const result = await callCopilot('coder', prompt, { cwd: 'C:\\repo' });
+
+      expect(result.status).toBe('done');
+      expect(mockCrossSpawn).toHaveBeenCalledTimes(1);
+      const [, args, options] = mockCrossSpawn.mock.calls[0] as [string, string[], { stdio?: unknown }];
+      expect(args).not.toContain('-p');
+      expect(args.every((arg) => !/[\r\n]/.test(arg))).toBe(true);
+      expect(options.stdio).toEqual(['pipe', 'pipe', 'pipe']);
+      expect(spawnedChildren[0]?.stdin.written.join('')).toBe(prompt);
+    } finally {
+      if (platformDescriptor) {
+        Object.defineProperty(process, 'platform', platformDescriptor);
+      }
+    }
+  });
+
+  it('delivers multiline user prompts without systemPrompt via stdin with newlines preserved', async () => {
+    mockSpawnWithScenario({ stdout: 'ok\n', code: 0 });
+    const multilinePrompt = 'line 1\nline 2\nline 3';
+
+    const result = await callCopilot('coder', multilinePrompt, { cwd: '/repo' });
+
+    expect(result.status).toBe('done');
+    const [, args] = mockSpawn.mock.calls[0] as [string, string[]];
+    expect(args).not.toContain('-p');
+    expect(args.every((arg) => !/[\r\n]/.test(arg))).toBe(true);
+    expect(spawnedChildren[0]?.stdin.written.join('')).toBe(multilinePrompt);
+  });
+
+  it('ignores stdin EPIPE errors when copilot exits before consuming stdin', async () => {
+    mockSpawn.mockImplementation(() => {
+      const child = createMockChildProcess();
+      child.stdin.end = vi.fn(() => {
+        child.stdin.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
+        return child.stdin;
+      });
+      queueMicrotask(() => {
+        child.stderr.emit('data', Buffer.from('Authentication required. Not logged in.', 'utf8'));
+        child.emit('close', 1, null);
+      });
+      return child;
+    });
+
+    const result = await callCopilot('coder', 'line 1\nline 2', { cwd: '/repo' });
+
+    expect(result.status).toBe('error');
+    expect(result.content).toContain('Copilot authentication failed');
   });
 });
 
