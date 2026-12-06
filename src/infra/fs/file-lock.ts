@@ -1,5 +1,9 @@
-import { closeSync, fstatSync, openSync, readFileSync, statSync, unlinkSync, writeFileSync, type Stats } from 'node:fs';
-import { resolve } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import {
+  closeSync, fstatSync, linkSync, lstatSync, openSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync,
+  type Stats,
+} from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
 import {
   getProcessIdentity, getSelfProcessIdentity, hasProcessIdentityMismatch, isProcessAlive,
   type ProcessIdentity,
@@ -77,63 +81,131 @@ function readSnapshot(lockPath: string): LockSnapshot | undefined {
   }
 }
 
-function unlinkSnapshot(lockPath: string, expected: LockSnapshot): void {
+function unlinkSnapshot(lockPath: string, expected: LockSnapshot): boolean {
   const current = readSnapshot(lockPath);
   if (current === undefined || current.stat.dev !== expected.stat.dev
-    || current.stat.ino !== expected.stat.ino || current.content !== expected.content) return;
+    || current.stat.ino !== expected.stat.ino || current.content !== expected.content) return false;
   try {
     unlinkSync(lockPath);
+    return true;
   } catch (error) {
     if (!hasCode(error, 'ENOENT')) throw error;
+    return false;
   }
 }
 
-function recoverStaleLock(lockPath: string): void {
+function reclaimTemporaryLink(lockPath: string, pid: number, expected: LockSnapshot): void {
+  const directory = dirname(lockPath);
+  const prefix = `${basename(lockPath)}.${pid}.`;
+  for (const name of readdirSync(directory)) {
+    if (!name.startsWith(prefix)
+      || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\.tmp$/.test(name.slice(prefix.length))) continue;
+    const path = join(directory, name);
+    const stat = lstatSync(path, { throwIfNoEntry: false });
+    if (stat?.dev === expected.stat.dev && stat.ino === expected.stat.ino) unlinkSnapshot(path, expected);
+  }
+}
+
+function recoverStaleLock(
+  lockPath: string, canRemoveStale = true,
+): 'missing' | 'live' | 'removed' | 'changed' | 'unrecovered' {
   const snapshot = readSnapshot(lockPath);
-  if (snapshot === undefined) return;
+  if (snapshot === undefined) return 'missing';
   const owner = parseOwner(snapshot.content);
   if (owner !== undefined) {
-    if (isRecordedProcessAlive(owner.pid, owner.processIdentity)) return;
+    if (isRecordedProcessAlive(owner.pid, owner.processIdentity)) return 'live';
   } else if (Date.now() - snapshot.stat.mtimeMs <= STALE_MS) {
-    return;
+    return 'unrecovered';
+  }
+  if (!canRemoveStale) return 'unrecovered';
+  if (owner !== undefined && snapshot.stat.nlink > 1) {
+    // The publisher may have exited after linking the candidate, before removing its original name.
+    try { reclaimTemporaryLink(lockPath, owner.pid, snapshot); } catch { /* still recover the canonical lock */ }
   }
   // 死んだ持ち主の回収と新しい取得が、再確認と削除の間で重なる窓は残る。
   // ローカルのツールとしてこの窓を受け入れ、保護を保証するテストは削除した。
-  unlinkSnapshot(lockPath, snapshot);
+  return unlinkSnapshot(lockPath, snapshot) ? 'removed' : 'changed';
 }
 
 function acquireLock(lockPath: string, content: string, timeoutMs: number): LockSnapshot {
   const deadline = Date.now() + timeoutMs;
+  let recoveredOnFullDisk = false;
+  let missingLockCapacityError: unknown;
+  function waitForLock(timeoutError?: unknown): void {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      throw timeoutError ?? new Error(`File lock: timed out waiting for lock: ${lockPath}`);
+    }
+    Atomics.wait(waitBuffer, 0, 0, Math.min(RETRY_MS, remaining));
+  }
+
+  function retryAfterCapacityError(error: unknown): boolean {
+    if (!hasCode(error, 'ENOSPC') && !hasCode(error, 'EDQUOT')) return false;
+    let recovery: ReturnType<typeof recoverStaleLock>;
+    try {
+      // Removing a stale lock can free the inode or data block needed by the candidate.
+      recovery = recoverStaleLock(lockPath, !recoveredOnFullDisk);
+    } catch {
+      return false;
+    }
+    if (recovery === 'live') {
+      waitForLock();
+      return true;
+    }
+    if (recovery === 'missing' || recovery === 'changed') {
+      if (recovery === 'missing') {
+        if (missingLockCapacityError !== undefined) throw missingLockCapacityError;
+        missingLockCapacityError = error;
+      }
+      waitForLock(error);
+      return Date.now() <= deadline;
+    }
+    if (recovery === 'unrecovered') return false;
+    recoveredOnFullDisk = true;
+    return Date.now() < deadline;
+  }
+
   while (true) {
+    const temporaryPath = `${lockPath}.${process.pid}.${randomUUID()}.tmp`;
     let descriptor: number;
     try {
-      descriptor = openSync(lockPath, 'wx', 0o600);
+      descriptor = openSync(temporaryPath, 'wx', 0o600);
     } catch (error) {
-      if (!hasCode(error, 'EEXIST')) throw error;
-      recoverStaleLock(lockPath);
-      if (Date.now() >= deadline) {
-        throw new Error(`File lock: timed out waiting for lock: ${lockPath}`);
-      }
-      Atomics.wait(waitBuffer, 0, 0, Math.min(RETRY_MS, deadline - Date.now()));
-      continue;
+      if (retryAfterCapacityError(error)) continue;
+      throw error;
     }
+    let snapshot: LockSnapshot;
+    let writingOwner = true;
     try {
       writeFileSync(descriptor, content, 'utf8');
-      return { stat: fstatSync(descriptor), content };
+      writingOwner = false;
+      snapshot = { stat: fstatSync(descriptor), content };
     } catch (error) {
-      try {
-        const stat = fstatSync(descriptor);
-        const partial = readSnapshot(lockPath);
-        if (partial !== undefined && partial.stat.dev === stat.dev && partial.stat.ino === stat.ino) {
-          unlinkSnapshot(lockPath, partial);
-        }
-      } catch {
-        // Cleanup failures must not hide the original acquisition error.
-      }
+      let cleanedUp = true;
+      try { closeSync(descriptor); } catch { cleanedUp = false; }
+      try { unlinkSync(temporaryPath); } catch { cleanedUp = false; }
+      if (writingOwner && cleanedUp && retryAfterCapacityError(error)) continue;
       throw error;
-    } finally {
-      closeSync(descriptor);
     }
+    try {
+      closeSync(descriptor);
+    } catch (error) {
+      try { unlinkSync(temporaryPath); } catch { /* the close error is the one to report */ }
+      throw error;
+    }
+    try {
+      // A killed writer must never publish a lock without its owner record.
+      // link is exclusive like 'wx'; rename would replace an existing holder.
+      linkSync(temporaryPath, lockPath);
+    } catch (error) {
+      try { unlinkSync(temporaryPath); } catch { /* the publish error is the one to report */ }
+      if (!hasCode(error, 'EEXIST')) throw error;
+      recoverStaleLock(lockPath);
+      waitForLock();
+      continue;
+    }
+    try { unlinkSync(temporaryPath); } catch { /* the lock is already published */ }
+    return snapshot;
   }
 }
 
