@@ -198,7 +198,7 @@ export function loadProjectConfig(projectDir: string): ProjectConfig {
     merge,
     assistant: normalizeAssistantConfig(assistant),
     manager: manager === undefined ? undefined : { permission: manager.permission, providerPermissions: manager.provider_permissions, patrolInterval: manager.patrol_interval, refreshIntervalMs: manager.refresh_interval_ms, autoRun: manager.auto_run, preserveGoalWorktree: manager.preserve_goal_worktree, workflows: manager.workflows, runtimeAssignments: manager.runtime_assignments, mainMerge: manager.main_merge, notifications: manager.notifications,
-      slack: manager.slack === undefined ? undefined : { channelId: manager.slack.channel_id, allowedUserIds: manager.slack.allowed_user_ids } },
+      slack: manager.slack === undefined ? undefined : { channelId: manager.slack.channel_id } },
     taktProviders: normalizedTaktProviders,
     personaProviders: normalizedPersonaProviders,
     providerRouting: normalizedProviderRouting,
@@ -335,7 +335,7 @@ export function saveProjectConfig(projectDir: string, config: ProjectConfig): vo
   delete savePayload.manager;
   if (config.manager !== undefined) {
     savePayload.manager = { permission: config.manager.permission, provider_permissions: config.manager.providerPermissions, patrol_interval: config.manager.patrolInterval, refresh_interval_ms: config.manager.refreshIntervalMs, auto_run: config.manager.autoRun, preserve_goal_worktree: config.manager.preserveGoalWorktree, workflows: config.manager.workflows, runtime_assignments: config.manager.runtimeAssignments, main_merge: config.manager.mainMerge, notifications: config.manager.notifications,
-      slack: config.manager.slack === undefined ? undefined : { channel_id: config.manager.slack.channelId, allowed_user_ids: config.manager.slack.allowedUserIds } };
+      slack: config.manager.slack === undefined ? undefined : { channel_id: config.manager.slack.channelId } };
   }
   delete savePayload.merge;
   const rawMerge = denormalizeMergeConfig(config.merge);

@@ -87,7 +87,8 @@ beforeEach(async () => {
   };
   input = createDaemonConversationInput({ configDirectory: process.env.TAKT_CONFIG_DIR!, images: new ManagerImageAttachments({ hasImageReference: async () => false }), onImageCleanupError: (error: unknown) => { throw error; }, ingress, resolveAssignment: async (selected) => selected });
   slack = await createDaemonSlackPorts({ configDirectory: process.env.TAKT_CONFIG_DIR!, input,
-    repositories: [{ repositoryDirectory, resolveAssignment: async () => assignment, channelId: 'C1', allowedUserIds: ['U1', 'U2'], language: 'en' }],
+    managerAllowedUserIds: ['U1', 'U2'],
+    repositories: [{ repositoryDirectory, resolveAssignment: async () => assignment, channelId: 'C1', language: 'en' }],
     tokens: { appToken: 'fake-app', botToken: 'fake-bot' }, clientFactory: createSlackClient });
 });
 afterEach(async () => { await slack.close(); await input.close(); });
