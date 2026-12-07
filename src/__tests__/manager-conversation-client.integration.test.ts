@@ -2467,7 +2467,7 @@ it('[SCN-SNAP-DELTA-P1] hides appended work logs while displaying the changed go
     { kind: 'goal', goal: { id: goal!.id, objective: goal!.objective, status: goal!.status,
       executionStatus: 'paused', awaitingHumanMerge: false, repositoryDirectory: repository } },
     { kind: 'display_event', event: { id: JSON.stringify([repository, goal!.id, 'notification', notification.id]),
-      message: formatGoalNotification(goal!, notification, 'en', 'repository', 'tui') } },
+      message: formatGoalNotification(goal!, notification, 'en', 'repository', 'tui') }, directorNotificationRecordedAt: notification.recordedAt },
   ]);
   await vi.waitFor(() => expect(app.lastFrame()!.split(notification.body)).toHaveLength(2));
   expect(await client.submit({ kind: 'message', text: 'Reply after recording internal work' })).toMatchObject({ kind: 'accepted' });
@@ -2697,7 +2697,7 @@ it.each(['transfer_data', 'transfer_end'] as const)('releases the read and retri
   expect(received.items).toContainEqual({ kind: 'goal', goal: { id: goal!.id, objective: goal!.objective, status: goal!.status,
     executionStatus: 'paused', awaitingHumanMerge: false, repositoryDirectory: repository } });
   expect(received.items).toContainEqual({ kind: 'display_event', event: { id: JSON.stringify([repository, goal!.id, 'notification', notification.id]),
-    message: formatGoalNotification(goal!, notification, 'en', 'repository', 'tui') } });
+    message: formatGoalNotification(goal!, notification, 'en', 'repository', 'tui') }, directorNotificationRecordedAt: notification.recordedAt });
   expect(displayedInquiries(client)).toEqual([previousInquiries[1]]);
   expect(displayedGoals(client)).toHaveLength(2);
   expect(released).toHaveBeenCalledTimes(2);

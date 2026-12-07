@@ -219,6 +219,7 @@
     "bin/",
     "builtins/",
     "docs/assets/takt-logo-dark.svg",
+    "docs/assets/takt-logo.svg",
     "web-ui/",
     "vendor/faceted-prompting/"
   ],

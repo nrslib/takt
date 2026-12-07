@@ -67,6 +67,39 @@ async function requestMutation(path, body) {
   return readJsonResponse(await fetchMutation(path, body));
 }
 
+async function directorQuery(path, signal) {
+  const options = () => ({ signal, headers: { 'X-TAKT-Web-Token': requireSessionToken() } });
+  try {
+    return await requestJson(path, options());
+  } catch (error) {
+    if (error.status !== 403 || error.message !== 'Session token is invalid') throw error;
+    await refreshSession();
+    return requestJson(path, options());
+  }
+}
+
+export function getDirectorState(target, before, signal) {
+  const params = new URLSearchParams();
+  if (target !== null) params.set('target', target);
+  if (before !== null) {
+    params.set('beforeSequence', String(before.sequence));
+    params.set('beforeRole', before.reply ? 'assistant' : 'user');
+  }
+  return directorQuery(`/api/director/state?${params}`, signal);
+}
+
+export function getDirectorWorkers(signal) {
+  return directorQuery('/api/director/workers', signal);
+}
+
+export function getDirectorLog(subject, signal) {
+  return directorQuery(`/api/director/log?${new URLSearchParams(subject)}`, signal);
+}
+
+export function sendDirectorCommand(command) {
+  return requestMutation('/api/director/commands', command);
+}
+
 export function getSession() {
   return refreshSession();
 }

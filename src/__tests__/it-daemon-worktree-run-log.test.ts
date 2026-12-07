@@ -9,6 +9,9 @@ import { stringify } from 'yaml';
 import { DaemonConversations } from '../features/daemon/conversationState.js';
 import { DaemonRouting } from '../features/daemon/routing.js';
 import { createWatchSource } from './helpers/daemon-watch-source.js';
+import { displayWorkers, workerLog } from '../features/web-ui/director-workers.js';
+import type { WorkerPoolInspection } from '../core/worker-pool/inspection.js';
+import type { ManagerAssignment } from '../features/manager/startupResolution.js';
 import type { RunWatchTarget } from '../features/daemon/watchers/checks.js';
 import { executeTaskAndCompleteWithDetails, executeTaskWithResult } from '../features/tasks/execute/taskExecution.js';
 import { runWithWorkerPool } from '../features/tasks/execute/parallelExecution.js';
@@ -205,8 +208,15 @@ describe('実際の run ログと daemon のプロセス観測', () => {
       new DaemonNotifications(globalDirectory), async () => {}, errors, { readTurns: async () => [] });
     const source = createWatchSource(conversations, async () => {}, errors);
     const runner = new TaskRunner(project);
-    runner.addTask('Write a run log', { goal_id: goalId, worktree, workflow: 'watch-log', slug: 'watch-log' });
-    const task = runner.claimNextTasks(1)[0]!;
+    const queued = runner.addTask('Write a run log', { goal_id: goalId, worktree, workflow: 'watch-log', slug: 'watch-log' });
+    const claim = runner.claimTask(queued.name, 'builtin');
+    if (claim.kind !== 'claimed') throw new Error('Fixture task was not claimed by builtin worker');
+    const task = claim.task;
+    const inspection: WorkerPoolInspection = {
+      workers: [{ name: 'builtin', kind: 'builtin', status: 'ready' }],
+      assignments: [{ projectId: project, taskName: task.name, workerName: 'builtin' }],
+    };
+    const managers: ManagerAssignment[] = [{ kind: 'repository', repositoryDirectory: project, repositoryDirectories: [project] }];
     const observations: Array<readonly RunWatchTarget[]> = [];
     const executor = vi.fn(async (options: Parameters<typeof executeTaskWithResult>[0]) => {
       const result = await executeTaskWithResult(options);
@@ -220,6 +230,11 @@ describe('実際の run ログと daemon のプロセス観測', () => {
       }
       try {
         observations.push(await source.runs());
+        const workers = await displayWorkers(inspection, managers);
+        const selected = workers[0]?.tasks[0];
+        expect(selected).toMatchObject({ name: task.name, status: 'running' });
+        const log = await workerLog(inspection, managers, selected!.id);
+        expect(log).toMatchObject({ status: 'available', events: expect.arrayContaining([expect.objectContaining({ type: 'step_start' })]) });
       } finally {
         if (relativePath) {
           new TaskStore(project).update((current) => ({

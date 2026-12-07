@@ -276,7 +276,7 @@ export function createConversationTurnService(configDirectory: string, runtime: 
             }
           }
         } else if (command.kind === 'message') {
-          const agentOverrides = human ? event.agentOverrides : state.current.session.agentOverrides;
+          const agentOverrides = human && command.inheritAgentOverrides !== true ? event.agentOverrides : state.current.session.agentOverrides;
           const resolved = await runtime.resolve(assignment, io.signal, agentOverrides);
           try {
             if (!patrol) {

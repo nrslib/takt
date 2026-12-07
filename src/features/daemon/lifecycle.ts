@@ -32,7 +32,10 @@ async function isCurrentInstallation(owner: DaemonOwner, cliPath: string): Promi
 }
 
 export async function stopDaemon(): Promise<void> {
-  const directory = resolve(getGlobalConfigDir());
+  return stopDaemonInDirectory(resolve(getGlobalConfigDir()));
+}
+
+async function stopDaemonInDirectory(directory: string): Promise<void> {
   const owner = await readDaemonOwner(directory);
   if (owner === undefined) return;
   if (await isDaemonOwnerRunning(owner, io())) {
@@ -50,14 +53,14 @@ export async function stopDaemon(): Promise<void> {
   log.info('Daemon exit confirmed', { pid: owner.pid });
 }
 
-export function ensureDaemon(options: { retainConnection: true }): Promise<Socket>;
+export function ensureDaemon(options: { retainConnection: true; configDirectory?: string }): Promise<Socket>;
 export function ensureDaemon(): Promise<void>;
-export async function ensureDaemon(options?: { retainConnection: true }): Promise<Socket | void> {
+export async function ensureDaemon(options?: { retainConnection: true; configDirectory?: string }): Promise<Socket | void> {
   const handoff = (socket: Socket): Socket | void => {
     if (options?.retainConnection) return socket;
     socket.destroy();
   };
-  const directory = await resolveDaemonConfigDirectory(getGlobalConfigDir());
+  const directory = await resolveDaemonConfigDirectory(options?.configDirectory ?? getGlobalConfigDir());
   const cliPath = daemonEntryPath();
   const args = [cliPath];
   const owner = await readDaemonOwner(directory);
@@ -78,7 +81,7 @@ export async function ensureDaemon(options?: { retainConnection: true }): Promis
       if (owner.resident === true) {
         throw new Error(`Resident daemon version/CLI path mismatch (daemon: ${owner.version} at ${owner.cliPath}; manager: ${packageVersion} at ${cliPath}). Run "takt daemon stop", then restart it with the new version using "takt daemon --resident".`);
       }
-      await stopDaemon();
+      await stopDaemonInDirectory(directory);
     }
   }
   const logs = join(directory, 'logs');

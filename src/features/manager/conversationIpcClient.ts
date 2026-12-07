@@ -14,6 +14,7 @@ import type { ConversationCommand, ConversationOpen, ConversationPort, Conversat
 import { snapshotItemKey, orderSnapshotItems, type SnapshotDisplayItem } from './snapshotChanges.js';
 import { ConversationReadMetadataSchema, ConversationTransferReceiver } from './conversationTransferReceiver.js';
 import type { AssistantCliOverrides } from '../../core/config/provider-resolution.js';
+import { WorkerPoolInspectionSchema, type WorkerPoolInspection } from '../../core/worker-pool/inspection.js';
 
 const responseSchema = z.object({ protocolVersion: z.literal(1), type: z.literal('response'), requestId: z.string(),
   result: z.unknown().optional(), error: z.object({ kind: z.literal('error'), code: z.string(), message: z.string() }).strict().optional() }).strict()
@@ -54,7 +55,7 @@ export class ConversationIpcClient {
   private view: ConversationClientSnapshot = { connection: 'connecting', readStatus: 'reading', state: null, items: [], error: null };
 
   constructor(private readonly assignment: ConversationAssignment, private readonly agentOverrides?: AssistantCliOverrides,
-    private readonly options?: { port: ConversationPort<ConversationAssignment>; reconnect: boolean }) {}
+    private readonly options?: { port?: ConversationPort<ConversationAssignment>; reconnect: boolean; globalConfigDirectory?: string }) {}
 
   getSnapshot = (): ConversationClientSnapshot => this.view;
   subscribe = (listener: () => void): (() => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
@@ -109,6 +110,11 @@ export class ConversationIpcClient {
     return result;
   }
 
+  async inspectWorkers(): Promise<WorkerPoolInspection> {
+    if (this.view.connection !== 'connected' || this.attachmentId === undefined) throw new Error('Conversation is disconnected');
+    return this.request('worker_status', { attachmentId: this.attachmentId }, (value) => WorkerPoolInspectionSchema.parse(value));
+  }
+
   refresh(): Promise<void> {
     if (this.read !== undefined) return this.read.response ?? Promise.resolve();
     if (this.attachmentId === undefined || this.view.connection !== 'connected') return Promise.reject(new Error('Conversation is disconnected'));
@@ -145,7 +151,7 @@ export class ConversationIpcClient {
 
   private async open(): Promise<void> {
     this.update({ connection: 'connecting', readStatus: 'reading' });
-    const configDirectory = await resolveDaemonConfigDirectory(getGlobalConfigDir());
+    const configDirectory = await resolveDaemonConfigDirectory(this.options?.globalConfigDirectory ?? getGlobalConfigDir());
     const port = this.options?.port ?? createTuiConversationPort(configDirectory, { deliver: async () => ({ kind: 'unavailable', reason: 'IPC delivery only' }) });
     const selected = this.options?.port !== undefined || this.assignment.kind === 'daemon' ? this.assignment
       : await resolveCurrentManagerAssignment(this.assignment.kind === 'repository'
@@ -202,7 +208,10 @@ export class ConversationIpcClient {
     }
     this.resolved = resolved;
     this.configDirectory = configDirectory;
-    const socket = await ensureDaemon({ retainConnection: true });
+    const socket = await ensureDaemon({
+      retainConnection: true,
+      ...(this.options?.globalConfigDirectory === undefined ? {} : { configDirectory }),
+    });
     if (this.closed) { socket.destroy(); return; }
     this.socket = socket;
     if (socket.destroyed) throw new Error('Daemon disconnected before opening conversation');
@@ -237,6 +246,8 @@ export class ConversationIpcClient {
       this.attachmentId = result.attachmentId;
       this.receiver!.expectRead(result.read);
     });
+    if (this.closed) return;
+    if (this.socket !== socket || socket.destroyed) throw new Error(this.view.error ?? 'Daemon disconnected while opening conversation');
     this.update({ connection: 'connected', error: null });
   }
 

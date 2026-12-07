@@ -8,6 +8,23 @@ import { assertReusableWorktreePath } from './execute/reusedWorktree.js';
 
 type TaskStateWorktree = Pick<TaskState, 'branch' | 'worktreePath'>;
 
+export function resolveTaskRunDirectory(
+  projectCwd: string,
+  task: TaskStateWorktree & Pick<TaskState, 'worktree' | 'mergeTask' | 'remoteAssignment'>,
+): string {
+  if (task.remoteAssignment !== undefined || task.worktree === false) return projectCwd;
+  if (task.worktreePath === undefined) {
+    if (task.worktree !== undefined) throw new Error('Task worktree path is missing');
+    return projectCwd;
+  }
+  if (task.mergeTask === true) {
+    assertReusableWorktreePath(projectCwd, task.worktreePath);
+    return projectCwd;
+  }
+  assertTaskStateWorktreeOwnership(projectCwd, task);
+  return task.worktreePath;
+}
+
 function ownershipError(message: string, cause?: unknown): Error {
   return new Error(`Task worktree ownership validation failed: ${message}`, {
     ...(cause === undefined ? {} : { cause }),

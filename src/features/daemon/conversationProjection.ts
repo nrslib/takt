@@ -31,6 +31,13 @@ function displayGoal(goal: Goal, directory: string, tasks: readonly WatchTask[])
     repositoryDirectory: directory, awaitingHumanMerge: isGoalAwaitingHumanMerge(goal, tasks) };
 }
 
+function hasFailedWork(goal: Goal, tasks: readonly WatchTask[]): boolean {
+  const related = tasks.filter((task) => task.goal_id === goal.id);
+  if (related.some((task) => task.status === 'pending' || task.status === 'running')) return false;
+  const status = related.at(-1)?.status;
+  return status === 'failed' || status === 'exceeded' || status === 'pr_failed';
+}
+
 function* goalInquiries(goal: Goal, directory: string): Generator<SnapshotItem> {
   for (const question of goal.questions ?? []) {
     if (question.status === 'pending' && question.recipient === 'human') {
@@ -91,19 +98,25 @@ export async function* conversationProjection(routing: DaemonRouting, files: Dae
         }
       }
     }
-    const root = identity.kind === 'workspace' ? join(routing.directory, 'workspaces', identity.workspaceId, 'inquiries')
-      : join(routing.directory, 'projects', projectKey(identity.repositoryDirectory), 'inquiries');
-    reading = root;
-    for (const entry of await listWatchEntries(root)) {
-      if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
-      reading = join(root, entry.name);
-      const question = StandaloneInquirySchema.parse(await readDisplayFile(reading));
-      if (`${question.id}.json` !== entry.name) throw new Error('Display inquiry identity mismatch');
-      if (question.status === 'pending') yield { kind: 'inquiry', inquiry: { target: { goalId: null, owner: identity }, question } };
-    }
+    reading = standaloneInquiryDirectory(routing, identity);
+    yield* standaloneInquiries(reading, identity);
   } catch (error) {
     yield readDiagnostic(reading, error);
     throw error;
+  }
+}
+
+function standaloneInquiryDirectory(routing: DaemonRouting, owner: Exclude<ConversationAssignment, { kind: 'daemon' }>) {
+  return owner.kind === 'workspace' ? join(routing.directory, 'workspaces', owner.workspaceId, 'inquiries')
+    : join(routing.directory, 'projects', projectKey(owner.repositoryDirectory), 'inquiries');
+}
+
+async function* standaloneInquiries(root: string, owner: Exclude<ConversationAssignment, { kind: 'daemon' }>): AsyncGenerator<SnapshotItem> {
+  for (const entry of await listWatchEntries(root)) {
+    if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+    const question = StandaloneInquirySchema.parse(await readDisplayFile(join(root, entry.name)));
+    if (`${question.id}.json` !== entry.name) throw new Error('Display inquiry identity mismatch');
+    if (question.status === 'pending') yield { kind: 'inquiry', inquiry: { target: { goalId: null, owner }, question } };
   }
 }
 
@@ -163,7 +176,11 @@ export async function* directorProjection(routing: DaemonRouting, files: DaemonD
               preparedPr = { number: prepared.pr.number, url: prepared.pr.url, head: prepared.head };
             }
           } catch (error) { yield readDiagnostic(path + ' (PR preparation)', error); }
-          yield { kind: 'director_goal', goal: displayGoal(goal, directory, tasks), managerId, ...(preparedPr === undefined ? {} : { preparedPr }) };
+          yield {
+            kind: 'director_goal', goal: displayGoal(goal, directory, tasks), managerId,
+            ...(hasFailedWork(goal, tasks) ? { needsAttention: true } : {}),
+            ...(preparedPr === undefined ? {} : { preparedPr }),
+          };
           yield* goalInquiries(goal, directory);
         } catch (error) {
           if (isMissing(error)) continue;
@@ -174,6 +191,15 @@ export async function* directorProjection(routing: DaemonRouting, files: DaemonD
     } catch (error) {
       errors.push(error);
       yield readDiagnostic(directory, error);
+    }
+  }
+  for (const owner of assignments) {
+    if (owner.kind === 'daemon' || !active.has(conversationId(owner))) continue;
+    const root = standaloneInquiryDirectory(routing, owner);
+    try { yield* standaloneInquiries(root, owner); }
+    catch (error) {
+      errors.push(error);
+      yield readDiagnostic(root, error);
     }
   }
   if (errors.length > 0) throw new AggregateError(errors, 'Cannot read the complete director inventory');

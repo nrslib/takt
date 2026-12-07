@@ -3,6 +3,8 @@ import { existsSync, watch, type FSWatcher } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { isAbsolute } from 'node:path';
+import { DirectorDashboard, DirectorDashboardError } from './director-dashboard.js';
+import { sanitizeSensitiveText } from '../../shared/utils/sensitive-text.js';
 import {
   readProjectRegistry,
   registerProject,
@@ -284,6 +286,11 @@ function requireLoopbackOrigin(request: IncomingMessage): void {
 async function loadAssets() {
   const definitions = [
     ['/', '../../../web-ui/public/index.html', 'text/html; charset=utf-8'],
+    ['/director', '../../../web-ui/public/director.html', 'text/html; charset=utf-8'],
+    ['/director/logo-light.svg', '../../../docs/assets/takt-logo.svg', 'image/svg+xml'],
+    ['/director.css', '../../../web-ui/public/director.css', 'text/css; charset=utf-8'],
+    ['/director.js', '../../../web-ui/public/director.js', 'text/javascript; charset=utf-8'],
+    ['/director-view.js', '../../../web-ui/public/director-view.js', 'text/javascript; charset=utf-8'],
     ['/app.js', '../../../web-ui/public/app.js', 'text/javascript; charset=utf-8'],
     ['/i18n.js', '../../../web-ui/public/i18n.js', 'text/javascript; charset=utf-8'],
     ['/api.js', '../../../web-ui/public/api.js', 'text/javascript; charset=utf-8'],
@@ -769,6 +776,7 @@ export async function createWebUiServer(options: {
   const chat = options.chat ?? createWebChatService();
   const pickNativeDirectory = options.pickNativeDirectory ?? pickNativeDirectoryOnHost;
   const actionInFlight = new Map<string, Promise<unknown>>();
+  const director = new DirectorDashboard(options.globalConfigDirectory);
 
   const server = createServer(async (request, response) => {
     try {
@@ -793,6 +801,27 @@ export async function createWebUiServer(options: {
           token: sessionToken,
           capabilities: { nativeDirectoryPicker: process.platform === 'darwin' },
         });
+        return;
+      }
+      if (url.pathname.startsWith('/api/director/')) {
+        requireSessionToken(request, sessionToken);
+        try {
+          if (method === 'GET' && url.pathname === '/api/director/state') {
+            sendJson(response, 200, await director.read(url.searchParams));
+          } else if (method === 'GET' && url.pathname === '/api/director/workers') {
+            sendJson(response, 200, await director.workers());
+          } else if (method === 'GET' && url.pathname === '/api/director/log') {
+            sendJson(response, 200, await director.log(url.searchParams));
+          } else if (method === 'POST' && url.pathname === '/api/director/commands') {
+            sendJson(response, 202, await director.send(await readJsonBody(request)));
+          } else {
+            sendJson(response, 404, { error: 'Not found' });
+          }
+        } catch (error) {
+          if (error instanceof HttpError) throw error;
+          const status = error instanceof DirectorDashboardError ? error.status : 503;
+          sendJson(response, status, { error: sanitizeSensitiveText(errorMessage(error)) });
+        }
         return;
       }
       if (method === 'GET' && url.pathname === '/api/projects') {
@@ -1158,6 +1187,7 @@ export async function createWebUiServer(options: {
       sendJson(response, httpError.status, { error: httpError.message });
     }
   });
+  server.once('close', () => director.close());
   return server;
 }
 

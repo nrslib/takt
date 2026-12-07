@@ -6,6 +6,7 @@ import type { ConversationDelivery, ConversationInput, SnapshotRead } from '../m
 import { conversationErrorResult, ConversationError } from '../manager/conversationErrors.js';
 import { createTuiConversationPort } from '../manager/tuiConversationPort.js';
 import { ConversationRequestSchema } from './conversationRequests.js';
+import type { WorkerPoolInspection } from '../../core/worker-pool/inspection.js';
 import { ConversationFrameDecoder, conversationTransferFrames, snapshotMetadata, writeConversationFrame } from './conversationFrames.js';
 
 const INPUT_BATCH_BYTES = 16 * 1024;
@@ -13,9 +14,9 @@ const INPUT_BATCH_BYTES = 16 * 1024;
 const OUTPUT_QUEUE_CAPACITY = 16;
 
 export function attachConversationConnection(socket: Socket, service: ConversationInput, configDirectory: string, capability: string, owner: DaemonOwner,
-  onInitializingChange: (difference: number) => void, timingOutput: IpcTimingOutput | undefined) {
+  onInitializingChange: (difference: number) => void, timingOutput: IpcTimingOutput | undefined, inspectWorkers?: () => Promise<WorkerPoolInspection>) {
   const decoder = new ConversationFrameDecoder();
-  const owned = new Set<string>();
+  const owned = new Map<string, 'daemon' | 'repository' | 'workspace'>();
   let authenticated = false;
   let awaitingOpen = false;
   const finishInitializing = (): void => {
@@ -37,7 +38,7 @@ export function attachConversationConnection(socket: Socket, service: Conversati
     if (requestTimings !== undefined) {
       for (const timing of requestTimings) timing.finish('request_disconnected');
     }
-    for (const id of owned) service.detach(id);
+    for (const id of owned.keys()) service.detach(id);
     owned.clear();
     socket.destroy();
   };
@@ -155,7 +156,7 @@ export function attachConversationConnection(socket: Socket, service: Conversati
             || JSON.stringify(request.params.speaker) !== JSON.stringify(resolved.speaker)) throw new ConversationError('invalid_input');
           // 応答は、それが知らせる read より先に届ける。
           const opened = await service.open(request.params, port.delivery, (read, attachmentId) => {
-            owned.add(attachmentId);
+            owned.set(attachmentId, resolved.assignment.kind);
             finishInitializing();
             response({ attachmentId, read: snapshotMetadata(read) }, read);
           });
@@ -179,6 +180,11 @@ export function attachConversationConnection(socket: Socket, service: Conversati
             } });
             break;
           }
+          case 'worker_status':
+            if (owned.get(request.params.attachmentId) !== 'daemon') throw new ConversationError('invalid_assignment');
+            if (inspectWorkers === undefined) throw new ConversationError('operation_failed');
+            response(await inspectWorkers());
+            break;
           case 'detach':
             service.detach(request.params.attachmentId); owned.delete(request.params.attachmentId); cancelRead();
             response({ detached: true });

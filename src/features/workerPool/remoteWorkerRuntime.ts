@@ -1,3 +1,4 @@
+import type { InspectedWorker } from '../../core/worker-pool/inspection.js';
 import { join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod/v4';
@@ -56,6 +57,18 @@ export class RemoteWorkerRuntime {
   get connectionCount(): number { return this.connections.size; }
 
   check(): Promise<void> { return this.serialize(() => this.refresh()); }
+
+  async inspectWorkers(): Promise<InspectedWorker[]> {
+    const registered = await this.registry.list();
+    return registered.map(({ name, registrationGeneration }) => {
+      const connection = this.connections.get(name);
+      const connected = connection?.registration.registrationGeneration === registrationGeneration;
+      return {
+        name, kind: 'remote', registrationGeneration,
+        status: !connected ? 'disconnected' : connection.canExecute ? 'ready' : 'connected',
+      };
+    });
+  }
 
   private async project(projectId: string, request: RemoteProjectRequest): Promise<RemoteProjectReply> {
     const project = this.input.dispatcher.project(projectId);

@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>TAKT Director</title>
+  <link rel="stylesheet" href="/director.css">
+  <script type="module" src="/director.js"></script>
+</head>
+<body>
+  <div class="dashboard">
+    <header class="toolbar">
+      <button class="home" type="button" data-surface="conversation" aria-label="Directorとの会話" aria-current="page">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="/takt-logo.svg">
+          <img src="/director/logo-light.svg" alt="TAKT">
+        </picture>
+      </button>
+      <nav aria-label="画面の切り替え">
+        <button type="button" data-surface="board">進行ボード</button>
+        <button type="button" data-surface="agents">エージェント</button>
+      </nav>
+      <button class="inbox-button" type="button" data-surface="inbox">問い合わせ <span id="inquiry-count" hidden></span></button>
+    </header>
+
+    <main id="surface" data-view="conversation">
+      <div class="feedback" id="connection-feedback" hidden>
+        <p role="status" id="connection-status"></p>
+        <button type="button" id="refresh" hidden>再試行</button>
+      </div>
+
+      <section id="board" class="board" aria-labelledby="board-title" hidden>
+        <header class="heading"><h1 id="board-title" tabindex="-1">進行ボード</h1></header>
+        <div class="board-content">
+          <div class="scope">
+            <div class="board-filter">
+              <label for="manager-filter">担当</label>
+              <select id="manager-filter"><option value="">すべて</option></select>
+            </div>
+            <div class="board-filter" id="repository-filter-group" hidden>
+              <label for="repository-filter">リポジトリ</label>
+              <select id="repository-filter"><option value="">すべて</option></select>
+            </div>
+          </div>
+          <div id="board-rows" aria-label="ゴールの進行状況"></div>
+        </div>
+      </section>
+
+      <section id="conversation" class="conversation" aria-labelledby="conversation-title">
+        <header class="heading actions">
+          <h1 id="conversation-title" tabindex="-1">Directorとの会話</h1>
+          <button type="button" id="close-goal" aria-label="パネルを閉じる" hidden>×</button>
+        </header>
+        <div id="goal-chat-tools" class="chat-tools" hidden>
+          <div class="scope" role="group" aria-label="相談相手">
+            <button type="button" id="goal-manager" aria-pressed="true">担当Manager</button>
+            <button type="button" id="goal-director" aria-pressed="false">Director</button>
+          </div>
+          <details id="goal-details"><summary>ゴールの詳細</summary><div id="goal-description"></div></details>
+        </div>
+        <div class="conversation-content">
+          <div class="history-controls">
+            <button type="button" id="latest-messages" hidden>最新の発言</button>
+            <button type="button" id="older-messages" hidden>前の10件</button>
+          </div>
+          <div id="messages" class="messages" role="log" aria-label="会話ログ" tabindex="0"></div>
+          <p id="turn-status" class="small" role="status"></p>
+          <div id="proposal"></div>
+          <form id="composer" class="composer">
+            <label for="message" class="sr-only">メッセージ</label>
+            <textarea id="message" placeholder="メッセージを入力" rows="2" required></textarea>
+            <div class="actions">
+              <span id="goal-reference" class="reference" hidden></span>
+              <button class="primary" id="send" disabled>送信</button>
+            </div>
+          </form>
+          <p id="send-status" class="small" role="status"></p>
+        </div>
+      </section>
+
+      <aside id="goals" class="context" aria-labelledby="goals-title" hidden>
+        <h2 id="goals-title">ゴール</h2>
+        <div id="goal-list"></div>
+      </aside>
+
+      <section id="inbox" aria-labelledby="inbox-title" hidden>
+        <header class="heading"><h1 id="inbox-title" tabindex="-1">問い合わせ</h1></header>
+        <div class="inbox" id="inquiry-list"></div>
+      </section>
+
+      <section id="agents" aria-labelledby="agents-title" hidden>
+        <header class="heading"><h1 id="agents-title" tabindex="-1">エージェント</h1></header>
+        <div class="agent-layout">
+          <div id="agent-tree" class="agent-tree" aria-label="エージェントの関係"></div>
+          <section class="agent-inspector" aria-labelledby="agent-name">
+            <div class="actions">
+              <h2 id="agent-name"></h2>
+              <button type="button" id="agent-chat" hidden>会話を開く</button>
+            </div>
+            <p class="small" id="agent-meta"></p>
+            <div id="agent-tasks"></div>
+            <ol id="agent-log" aria-label="実行ログ" class="agent-log" tabindex="0" hidden></ol>
+            <p id="agent-status" class="small" role="status"></p>
+          </section>
+        </div>
+      </section>
+    </main>
+  </div>
+  <footer><a href="/">Viewer に戻る</a></footer>
+</body>
+</html>

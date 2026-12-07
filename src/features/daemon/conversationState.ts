@@ -350,8 +350,8 @@ export class DaemonConversations implements ConversationOwner {
     for await (const notice of this.notifications.iterateHistory()) {
       if ((notice.conversationId ?? conversationId({ kind: 'daemon' })) === id) {
         items.push({ kind: 'display_event', event: { id: notice.id, message: notice.message },
-          ...(current.state.assignment.kind === 'daemon'
-            ? { directorNotificationRecordedAt: notice.recordedAt, directorNotice: directorNoticeAttribution(notice) } : {}) });
+          directorNotificationRecordedAt: notice.recordedAt,
+          ...(current.state.assignment.kind === 'daemon' ? { directorNotice: directorNoticeAttribution(notice) } : {}) });
       }
     }
     timing?.mark('notificationHistoryRead');

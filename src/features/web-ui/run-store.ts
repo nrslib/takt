@@ -366,7 +366,7 @@ async function loadRunMeta(
   return parseRunMeta(raw, slug);
 }
 
-type RunStoreLocation = StatePaths;
+type RunStoreLocation = Pick<StatePaths, 'stateDirectory' | 'runsDirectory'>;
 
 /**
  * Extract the state and runs directories used by the run store.
@@ -1115,6 +1115,14 @@ export interface RunOccurrenceArtifacts {
   readonly promptsTruncated: boolean;
   readonly omittedPromptCount: number;
   readonly outcome?: RunOccurrenceOutcome;
+}
+
+export async function readLocalRunLogs(projectDirectory: string, slug: string): Promise<RunLogArtifacts> {
+  assertRunSlug(slug);
+  const location = { stateDirectory: projectDirectory, runsDirectory: resolve(projectDirectory, '.takt', 'runs') };
+  const snapshot = await captureRunsRoot(await resolveRunsRootDirectory(location));
+  const meta = await loadRunMeta(location, snapshot, slug);
+  return loadLogArtifacts(location, snapshot, meta);
 }
 
 export async function readRunDetail(location: RunStoreLocation, slug: string) {

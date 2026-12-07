@@ -1,6 +1,7 @@
 import { scheduleWorkerPool, workerPoolAvailability } from '../../core/worker-pool/scheduler.js';
 import type { PoolAssignment, PoolWorker, PoolWorkerAdapter, ProjectStartResult, ProjectWork, WorkerProject, WorkerPullPort } from '../../core/worker-pool/types.js';
 import type { RemoteTaskRecord } from '../../core/worker-pool/remoteProtocol.js';
+import type { WorkerPoolInspection } from '../../core/worker-pool/inspection.js';
 
 interface WorkerProjectFactory {
   create(cwd: string, finished: (taskName?: string) => void): WorkerProject;
@@ -42,6 +43,17 @@ export class TaskDispatcher implements WorkerPullPort {
   }
 
   setRemoteWorkers(workers: readonly PoolWorker[]): void { this.remoteWorkers = workers.map((worker) => ({ ...worker })); }
+
+  inspectWorkers(remote: readonly WorkerPoolInspection['workers'][number][]): WorkerPoolInspection {
+    return {
+      workers: [
+        ...this.input.workers.map(({ worker }) => ({ name: worker.name, kind: worker.kind, status: 'ready' as const })),
+        ...remote,
+      ],
+      assignments: [...this.active.values()].filter((entry) => !entry.retryReservation)
+        .map(({ projectId, taskName, workerName, registrationGeneration }) => ({ projectId, taskName, workerName, registrationGeneration })),
+    };
+  }
 
   remoteSnapshots(): RemoteProjectSnapshot[] {
     return this.projectsToInspect.map((projectId) => {

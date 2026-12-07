@@ -13,7 +13,7 @@ import type { DirectorNoticeAttribution } from '../director/notificationDisplay.
 export type ConversationDisplayAssignment = ManagerAssignment | { readonly kind: 'daemon'; readonly repositoryDirectories: readonly string[] };
 
 export type ConversationCommand =
-  | { kind: 'message'; text: string; display?: boolean; requestProposal?: boolean; imageAttachmentIds?: string[] }
+  | { kind: 'message'; text: string; display?: boolean; requestProposal?: boolean; inheritAgentOverrides?: true; imageAttachmentIds?: string[] }
   | { kind: 'approve_summary'; revision: number; conversationId: string; requirePending?: boolean }
   | { kind: 'dismiss_summary'; revision: number; conversationId: string }
   | { kind: 'propose_summary'; conversationId: string; repositoryDirectory?: string; summary: ManagerGoalSummary }
@@ -47,7 +47,7 @@ export type SnapshotValue =
   | { kind: 'assignment'; assignment: ConversationDisplayAssignment }
   | { kind: 'goal'; goal: ConversationDisplayGoal }
   | { kind: 'director_manager'; manager: ManagerAssignment }
-  | { kind: 'director_goal'; goal: ConversationDisplayGoal; managerId: string; preparedPr?: { number: number; url: string; head: string } }
+  | { kind: 'director_goal'; goal: ConversationDisplayGoal; managerId: string; needsAttention?: boolean; preparedPr?: { number: number; url: string; head: string } }
   | { kind: 'inquiry'; inquiry: { target: QuestionTarget; question: GoalQuestion; objective?: string } }
   | { kind: 'display_event'; event: ManagerDisplayEvent; directorNotificationRecordedAt?: string; directorNotice?: DirectorNoticeAttribution };
 export type SnapshotItem = SnapshotValue | { kind: 'remove'; key: string };

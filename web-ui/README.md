@@ -16,8 +16,14 @@ takt ui restart --port 4180
 
 失敗したタスクと実行上限に達したタスクは、Run 詳細の `Requeue` から同じワークフローと実行設定で再投入できます。
 
+## Director
+
+`takt ui` を起動し、Viewer の上部にある「Director」を開きます。`http://127.0.0.1:20525/director` から直接開くこともできます。ポートを変更した場合は起動時に表示される URL の末尾に `/director` を付けます。
+
+Director を開くと同じ `TAKT_CONFIG_DIR` の daemon に接続し、未起動なら起動します。会話と問い合わせは daemon を経由して `takt director` や `takt manager` と共有します。「進行ボード」のゴールを選ぶと担当 Manager との会話が開き、ゴールを参照したまま Director に切り替えられます。「エージェント」では Director と Manager の活動履歴に加え、Worker の現在の割り当てと実行ログを確認できます。
+
 ## 保存先と実行上の制約
 
-Web UI の実行記録は `TAKT_CONFIG_DIR/state/projects/<stateId>/` 以下に保存されます。同じプロジェクトを CLI と Web UI から同時に操作することはサポートしていません。異なる `TAKT_CONFIG_DIR` は別の管理領域です。
+Viewer から開始するタスクの実行記録は `TAKT_CONFIG_DIR/state/projects/<stateId>/` 以下に保存されます。Viewer と CLI のタスクを並行して実行する場合は、別々のプロジェクトを使います。異なる `TAKT_CONFIG_DIR` は別の管理領域です。
 
 Web UI で MCP サーバーの認証情報を指定する場合は、値を `${ENV_VAR}` 形式の環境変数参照にしてください。認証情報を URL に直接書いた設定は使えません。

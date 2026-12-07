@@ -1,6 +1,6 @@
 import { Box, Text, useInput, usePaste, useStdout, type Key } from 'ink';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import type { ConversationIpcClient } from '../manager/conversationIpcClient.js';
+import type { ConversationClientSnapshot, ConversationIpcClient } from '../manager/conversationIpcClient.js';
 import { MAX_VISIBLE_ROWS, PromptInput } from '../tui/PromptInput.js';
 import { layoutPromptRows } from '../tui/promptLayout.js';
 import { StatusLine } from '../tui/StatusLine.js';
@@ -27,7 +27,7 @@ import { formatPendingSummary } from '../manager/summaryDisplay.js';
 import { useConversationToolHistory } from '../manager/useConversationToolHistory.js';
 import { conversationActivityLabel } from '../tui/statusText.js';
 import { measureWidth } from '../../shared/utils/grapheme.js';
-import type { PortOutput } from '../manager/conversationPort.js';
+import type { OperationResult, PortOutput } from '../manager/conversationPort.js';
 import { MAKE_GOAL_COMMAND } from '../manager/conversationCommands.js';
 import { makeGoalRequest } from '../manager/goalProposalRequest.js';
 import { DirectorInventoryDialog, useDirectorInventory } from './DirectorInventoryDialog.js';
@@ -57,6 +57,7 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
   const exiting = useRef(false);
   const displayed = useRef(new Set<string>());
   const displayedMessages = useRef(new Set<string>());
+  const displayedResults = useRef(new Set<string>());
   const [activity, setActivity] = useState<Extract<PortOutput, { kind: 'activity' }> | null>(null);
   const mounted = useRef(true);
   const snapshotRefresh = useRef<{ client: typeof client; pending: Promise<void> | undefined }>(undefined);
@@ -129,6 +130,22 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
       ? `${toSingleLineText(attribution.context)} · ${message.slice(attribution.prefixLength)}` : message;
     append(`${author}｜${content}`, 'speech');
   };
+  const appendUserMessage = ({ operationId, message }: { operationId: string; message: string }): void => {
+    if (displayedMessages.current.has(operationId)) return;
+    displayedMessages.current.add(operationId);
+    append(message, 'user');
+  };
+  const appendResult = (operationId: string, result: OperationResult): void => {
+    if (displayedResults.current.has(operationId)) return;
+    displayedResults.current.add(operationId);
+    if (deletion.observeResult(operationId, result)) return;
+    const message = result.kind === 'goal_registered'
+      ? getLabel('manager.goalRegistered', lang, { name: result.goal.objective, id: result.goal.id, branch: result.goal.branch })
+      : result.message;
+    if (message === '') return;
+    if (result.kind === 'reply') appendNotice(message);
+    else append(message);
+  };
   const edit = (next: typeof editor): void => { editorRef.current = next; setEditor(next); completion.reset(); };
   const editAnswer = (next: typeof editor): void => { answerEditorRef.current = next; setAnswerEditor(next); completion.reset(); };
   const editDiscussion = (next: typeof editor): void => { discussionEditorRef.current = next; setDiscussionEditor(next); completion.reset(); };
@@ -158,19 +175,24 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
   useEffect(() => {
     mounted.current = true;
     snapshotRefresh.current = { client, pending: undefined };
+    let restoredItems: ConversationClientSnapshot['items'] | undefined;
+    const restoreTranscript = (): void => {
+      const current = client.getSnapshot();
+      if (current.readStatus !== 'complete' || current.connection === 'disconnected' || current.items === restoredItems) return;
+      restoredItems = current.items;
+      for (const item of restoredItems) {
+        if (item.kind === 'user_message' && (!item.pending || current.state?.running?.operationId === item.operationId)) {
+          appendUserMessage(item);
+        } else if (item.kind === 'turn_result') appendResult(item.operationId, item.result);
+      }
+    };
+    const unsubscribeSnapshot = client.subscribe(restoreTranscript);
+    restoreTranscript();
     const unsubscribe = client.onOutput((output) => {
-      if (output.kind === 'user_message' && !displayedMessages.current.has(output.operationId)) {
-        displayedMessages.current.add(output.operationId);
-        append(output.message, 'user');
+      if (output.kind === 'user_message') {
+        appendUserMessage(output);
       } else if (output.kind === 'result') {
-        if (deletion.observeResult(output.operationId, output.result)) return;
-        const message = output.result.kind === 'goal_registered'
-          ? getLabel('manager.goalRegistered', lang, { name: output.result.goal.objective, id: output.result.goal.id, branch: output.result.goal.branch })
-          : output.result.message;
-        if (message !== '') {
-          if (output.result.kind === 'reply') appendNotice(message);
-          else append(message);
-        }
+        appendResult(output.operationId, output.result);
       } else if (output.kind === 'activity' || output.kind === 'turn_text') {
         const current = client.getSnapshot();
         const turn = current.state?.running;
@@ -189,6 +211,7 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
       mounted.current = false;
       clearInterval(timer);
       unsubscribe();
+      unsubscribeSnapshot();
       client.close();
     };
   }, [client]);

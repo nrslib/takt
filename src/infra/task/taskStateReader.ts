@@ -11,7 +11,8 @@ export const TASKS_FILE_NAME = 'tasks.yaml';
 const WatchTaskSchema = z.object({
   name: z.string().min(1), status: z.enum(['pending', 'running', 'completed', 'failed', 'exceeded', 'pr_failed']),
   goal_id: z.uuid().optional(), run_slug: z.string().min(1).optional(), execution_id: z.string().min(1).optional(),
-  worktree_path: z.string().optional(), task_dir: z.string().optional(),
+  worktree: z.union([z.boolean(), z.string()]).optional(), worktree_path: z.string().optional(),
+  task_dir: z.string().optional(), worker_name: z.string().optional(),
   merge_task: z.boolean().optional(), merge_until: z.enum(['prepare', 'merge']).optional(),
   pr_number: z.number().int().positive().optional(), pr_url: z.string().optional(),
   branch: z.string().optional(), base_branch: z.string().optional(),

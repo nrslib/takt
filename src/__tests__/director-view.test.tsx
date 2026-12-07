@@ -563,9 +563,11 @@ it('opens tools from multiple past turns only in the expanded history after conn
     { kind: 'tool_history', history: { ...noticeTurn, finished: true, history: { entries: notificationTools } } },
     { kind: 'turn_result', operationId: noticeTurn.operationId, acceptedSequence: 2, result: { kind: 'reply', message: 'Previous reply' } },
   ] });
-  await vi.waitFor(() => expect(app.lastFrame()).toContain('Ctrl+O'));
+  await vi.waitFor(() => {
+    expect(app.lastFrame()).toContain('Ctrl+O');
+    expect(app.lastFrame()).toContain('Director｜Previous reply');
+  });
   const transcript = app.frames.join('\n');
-  expect(transcript).not.toContain('Previous reply');
   for (const entry of [ordinary, ...notificationTools]) {
     expect(transcript).not.toContain(entry.tool);
     expect(transcript).not.toContain(entry.result);

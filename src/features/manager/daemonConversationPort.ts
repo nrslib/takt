@@ -50,7 +50,7 @@ export function createDaemonConversationInput(options: {
           if (item.kind === 'display_event') {
             const { recordedAt, ...display } = item;
             if (attachment.input.assignment.kind !== 'daemon' && recordedAt !== undefined && Date.parse(recordedAt) < attachment.startedAt) continue;
-            yield display;
+            yield recordedAt === undefined ? display : { ...display, directorNotificationRecordedAt: recordedAt };
           } else if (item.kind === 'state') yield { ...item, state: { ...item.state, queuedMessageCount: snapshot.queuedMessageCount } };
           else yield item;
         }
