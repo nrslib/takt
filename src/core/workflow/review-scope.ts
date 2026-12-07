@@ -247,7 +247,8 @@ function pickNarrowerBase(cwd: string, reflogBase: string, mergeBase: string, en
  * merge-base の相手となる ref を選ぶ。TAKT がクローンへ materialize した base ref を
  * 優先し、無ければ検出した default branch を使う。origin remote を削除したクローンでは
  * ローカルに base ブランチが残らないため、この候補列が必要になる。
- * 既存ブランチをそのまま clone する resume 経路では3候補とも存在しないことがあり、
+ * 新規タスクの保存済み基点は、この候補探索より先に直接使用する。
+ * 既存ブランチをそのまま clone する resume 経路では候補が存在しないことがあり、
  * その場合は reflog へ、それも無ければ unresolved になる（docs に制約として記載）。
  */
 function resolveBaseRefCandidate(
@@ -256,7 +257,7 @@ function resolveBaseRefCandidate(
   defaultBranch: string,
   env: NodeJS.ProcessEnv,
 ): string | undefined {
-  const candidates = [toPullRequestBaseRef(branch), toCloneBaseRef(branch), defaultBranch];
+  const candidates = [toPullRequestBaseRef(branch), defaultBranch];
   return candidates.find((ref) => refExists(cwd, ref, env));
 }
 
@@ -311,6 +312,12 @@ export function resolveReviewScopeBaseRange(cwd: string): ReviewScopeBaseRange {
     return { kind: 'unresolved', reason: 'HEAD is detached' };
   }
 
+  const cloneBaseRef = toCloneBaseRef(branch);
+  if (refExists(cwd, cloneBaseRef, env)) {
+    const baseCommit = runGit(cwd, ['rev-parse', `${cloneBaseRef}^{commit}`], env).toString('utf8').trim();
+    return { kind: 'branch_base', baseCommit };
+  }
+
   const defaultBranch = detectDefaultBranch(cwd, env);
   if (branch === defaultBranch) {
     return { kind: 'base_branch_head' };
@@ -326,6 +333,22 @@ export function resolveReviewScopeBaseRange(cwd: string): ReviewScopeBaseRange {
   }
   if (reflogBase !== undefined) {
     return { kind: 'branch_base', baseCommit: reflogBase };
+  }
+  // 作成記録を確認できる場合だけ、コミット前の既存cloneを扱う。
+  try {
+    const entries = runGit(cwd, ['reflog', 'show', '--format=%H%x00%gs', toLocalBranchRef(branch)], env)
+      .toString('utf8').trimEnd().split('\n');
+    const creation = entries.at(-1)!;
+    const separator = creation.indexOf('\0');
+    if (separator !== -1 && creation.slice(separator + 1).startsWith('branch: Created from ')) {
+      const creationCommit = creation.slice(0, separator);
+      const headCommit = runGit(cwd, ['rev-parse', 'HEAD'], env).toString('utf8').trim();
+      if (creationCommit === headCommit) {
+        return { kind: 'branch_base', baseCommit: creationCommit };
+      }
+    }
+  } catch (cause) {
+    if (typeof (cause as { status?: unknown }).status !== 'number') throw cause;
   }
   return {
     kind: 'unresolved',
