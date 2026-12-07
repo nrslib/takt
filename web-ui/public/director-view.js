@@ -156,8 +156,23 @@ export function showProposal(proposal, onProposal, pending = false, recheck) {
 }
 
 const submittingInquiries = new Map();
+let visibleInquiryIds = new Set();
+let lastInquiryResult;
 
-function inquiryForm(inquiry, onAnswer, onRecheck) {
+function showInquiryResults() {
+  const region = byId('inquiry-results');
+  const entries = [...submittingInquiries].flatMap(([id, submission]) =>
+    !visibleInquiryIds.has(id) && submission.result !== undefined ? [submission.result] : []);
+  if (lastInquiryResult !== undefined && !visibleInquiryIds.has(lastInquiryResult.id)) entries.push(lastInquiryResult.notice);
+  if (region.childNodes.length !== entries.length || entries.some((entry, index) => region.childNodes[index] !== entry)) {
+    const active = document.activeElement;
+    region.replaceChildren(...entries);
+    if (region.contains(active)) active.focus({ preventScroll: true });
+  }
+  region.hidden = entries.length === 0;
+}
+
+function inquiryForm(inquiry, details, onAnswer, onRecheck) {
   const form = element('form');
   const replyLabel = element('label', inquiry.kind === 'operation' ? '補足' : '回答');
   const answer = element('textarea');
@@ -192,28 +207,54 @@ function inquiryForm(inquiry, onAnswer, onRecheck) {
   const status = element('p', '', 'small');
   status.setAttribute('role', 'status');
   let receipt;
-  const recheck = button('結果を確認', () => {
-    if (receipt === undefined || recheck.hidden) return;
+  let checking = false;
+  const submission = { details, result: undefined, retryReady: false };
+  const recheckAnswer = () => {
+    if (receipt === undefined || checking) return;
     void settle((showStatus) => onRecheck(receipt, showStatus));
-  });
+  };
+  const recheck = button('結果を確認', recheckAnswer);
   recheck.hidden = true;
+  const detached = element('div', undefined, 'actions');
+  const detachedStatus = element('p', '', 'small');
+  detachedStatus.setAttribute('role', 'status');
+  const detachedRecheck = button('結果を確認', recheckAnswer);
+  detached.append(detachedStatus, detachedRecheck);
   form.append(replyLabel, submit, recheck, status);
 
   async function settle(run) {
+    checking = true;
     submit.disabled = true;
     recheck.hidden = true;
+    detachedRecheck.disabled = true;
+    detachedStatus.textContent = '回答の結果を確認しています。';
     const showStatus = (message) => { status.textContent = message; };
     try {
       const result = await run(showStatus);
       receipt = result.status === 'unconfirmed' ? result.receipt : undefined;
-      submit.disabled = result.status !== 'failed';
+      submission.retryReady = result.status === 'failed';
+      submit.disabled = !submission.retryReady;
       showStatus(result.message || (result.status === 'failed' ? '処理に失敗しました。' : '完了しました。'));
+      if (receipt === undefined) {
+        const notice = element('p', result.status === 'failed' ? '回答は保存されませんでした。' : '回答が保存されました。', 'small');
+        notice.setAttribute('role', 'status');
+        lastInquiryResult = { id: inquiry.id, notice };
+      }
     } catch (error) {
       showStatus(error.message);
       submit.disabled = receipt !== undefined;
     } finally {
+      checking = false;
       recheck.hidden = receipt === undefined;
-      if (receipt === undefined) submittingInquiries.delete(inquiry.id);
+      if (receipt === undefined) {
+        submission.result = undefined;
+        if (!submission.retryReady || visibleInquiryIds.has(inquiry.id)) submittingInquiries.delete(inquiry.id);
+      } else {
+        detachedStatus.textContent = '回答の結果を確認できませんでした。';
+        detachedRecheck.disabled = false;
+        submission.result = detached;
+      }
+      showInquiryResults();
     }
   }
 
@@ -222,7 +263,11 @@ function inquiryForm(inquiry, onAnswer, onRecheck) {
     if (submit.disabled || submittingInquiries.has(inquiry.id)) return;
     const text = answer.value.trim();
     if (inquiry.kind === 'question' && text === '') { answer.focus(); return; }
-    submittingInquiries.set(inquiry.id, form.closest('[data-inquiry]'));
+    submission.result = undefined;
+    submission.retryReady = false;
+    lastInquiryResult = undefined;
+    submittingInquiries.set(inquiry.id, submission);
+    showInquiryResults();
     status.textContent = '送信中';
     void settle((showStatus) => onAnswer(inquiry.id, text || undefined, report?.value, showStatus));
   });
@@ -230,6 +275,8 @@ function inquiryForm(inquiry, onAnswer, onRecheck) {
 }
 
 export function showInquiries(inquiries, onAnswer, onRecheck) {
+  visibleInquiryIds = new Set(inquiries.map(({ id }) => id));
+  showInquiryResults();
   const container = byId('inquiry-list');
   const focus = focusedKey(container);
   const active = document.activeElement;
@@ -247,7 +294,9 @@ export function showInquiries(inquiries, onAnswer, onRecheck) {
     const section = element('section', undefined, 'inquiry-section');
     section.append(element('h2', title));
     for (const inquiry of members) {
-      const pending = submittingInquiries.get(inquiry.id);
+      const submission = submittingInquiries.get(inquiry.id);
+      const pending = submission?.details;
+      if (submission?.retryReady) submittingInquiries.delete(inquiry.id);
       const prior = pending ?? existing.get(inquiry.id);
       const fingerprint = JSON.stringify(inquiry);
       if (pending != null || prior?.dataset.fingerprint === fingerprint) {
@@ -263,7 +312,7 @@ export function showInquiries(inquiries, onAnswer, onRecheck) {
       if (inquiry.operation !== undefined) {
         details.append(element('p', inquiry.operation.toolName), element('pre', inquiry.operation.args));
       }
-      details.append(inquiryForm(inquiry, onAnswer, onRecheck));
+      details.append(inquiryForm(inquiry, details, onAnswer, onRecheck));
       section.append(details);
     }
     entries.push(section);

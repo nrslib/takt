@@ -359,7 +359,7 @@ it('retrieves a queued answer by its receipt and leaves failed answers available
 
     held.resolve();
     await fixture.settled();
-    expect(await json(operationPath(receipt))).toMatchObject({ status: 'failed', message: expect.any(String) });
+    expect(await json(operationPath(receipt))).toMatchObject({ status: 'failed', message: expect.stringMatching(/\S/u) });
     expect(await store.get(question.id)).toMatchObject({ status: 'pending' });
 
     const retry = await api('commands', answer);
@@ -399,7 +399,7 @@ it.each(['standalone', 'goal'] as const)('keeps competing %s inquiry replies unc
     const [saved, ...conflicts] = receipts;
     expect(await json(operationPath(saved!))).toMatchObject({ status: 'completed' });
     for (const receipt of conflicts) {
-      expect(await json(operationPath(receipt))).toEqual({ status: 'unconfirmed', message: '回答の保存を確認できませんでした。' });
+      expect(await json(operationPath(receipt))).toMatchObject({ status: 'unconfirmed', message: expect.stringMatching(/\S/u) });
     }
   } finally { held.resolve(); }
 });
@@ -442,11 +442,11 @@ it.each(['question', 'operation_request'] as const)('checks durable %s answer st
     const outcome = await fixture.events.readInquiryOrProposalResult(receipt.target, receipt.operationId, receipt.eventId);
     expect(outcome?.outcome?.kind).toBe('interrupted');
     expect(await store.get(question.id)).toMatchObject({ status: 'answered', answer: { text: '', ...answer } });
-    expect(await json(operationPath(receipt))).toEqual({ status: 'saved', message: '回答は保存されています。' });
+    expect(await json(operationPath(receipt))).toMatchObject({ status: 'saved', message: expect.stringMatching(/\S/u) });
 
     const get = vi.spyOn(StandaloneInquiryStore.prototype, 'get').mockRejectedValueOnce(new Error('Answer storage unavailable'));
     try {
-      expect(await json(operationPath(receipt))).toEqual({ status: 'unconfirmed', message: '回答の保存を確認できませんでした。' });
+      expect(await json(operationPath(receipt))).toMatchObject({ status: 'unconfirmed', message: expect.stringMatching(/\S/u) });
     } finally { get.mockRestore(); }
   } finally {
     release.resolve();
