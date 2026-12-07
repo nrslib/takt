@@ -5,7 +5,14 @@ import { GoalStore } from '../../infra/goals/store.js';
 import { StandaloneInquiryStore } from '../../infra/goals/standalone-inquiries.js';
 import { isGoalFinished } from '../../infra/goals/activity.js';
 import { DaemonRouting } from '../daemon/routing.js';
+import { standaloneInquiries } from '../daemon/conversationProjection.js';
+import type { ConversationClientSnapshot } from '../manager/conversationIpcClient.js';
+import type { QuestionTarget } from '../manager/conversationPort.js';
+import type { ManagerAssignment } from '../manager/startupResolution.js';
 import { DirectorManagerStateStore } from '../../infra/director/managerState.js';
+import { ConversationStateStore } from '../../infra/daemon/conversationStateStore.js';
+import { FileEventStore } from '../../infra/daemon/eventStore.js';
+import { operationResultOf } from '../daemon/conversationState.js';
 import { resolveDaemonConfigDirectory } from '../../infra/daemon/ipcEndpoint.js';
 import { isPendingHumanQuestion } from '../manager/inquiryAnswer.js';
 import { snapshotItemKey } from '../manager/snapshotChanges.js';
@@ -20,6 +27,7 @@ const destination = z.union([z.literal(DIRECTOR_ID), z.string().regex(/^manager-
 const revision = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const cursor = z.object({ sequence: revision, reply: z.boolean() });
 const query = z.object({ target: destination.optional(), before: cursor.optional() });
+const operationQuery = z.object({ target: destination, id: z.uuid(), eventId: z.uuid() });
 const text = z.string().trim().min(1).max(120 * 1024);
 
 const command = z.discriminatedUnion('kind', [
@@ -36,6 +44,11 @@ function parse<T>(schema: z.ZodType<T>, value: unknown): T {
   const parsed = schema.safeParse(value);
   if (!parsed.success) throw new DirectorDashboardError(400, '入力を確認してください。');
   return parsed.data;
+}
+
+function managerIdentity(manager: ManagerAssignment) {
+  return manager.kind === 'workspace' ? { kind: 'workspace' as const, workspaceId: manager.workspaceId }
+    : { kind: 'repository' as const, repositoryDirectory: manager.repositoryDirectory };
 }
 
 export class DirectorDashboard {
@@ -61,12 +74,12 @@ export class DirectorDashboard {
       throw new DirectorDashboardError(400, '会話を指定してください。');
     }
     const snapshot = await this.conversations.read(director);
-    if (parsed.target === undefined) return { inventory: displayInventory(snapshot) };
-    const inventory = directorInventory(snapshot);
+    const inventory = await this.inventoryWithStandalone(snapshot);
+    if (parsed.target === undefined) return { inventory: displayInventory(inventory) };
     const assignment = parsed.target === DIRECTOR_ID ? director : this.assignment(inventory, parsed.target);
     await this.verifyAssignment(assignment);
     const conversation = assignment === director ? snapshot : await this.conversations.read(assignment);
-    return { inventory: displayInventory(snapshot), conversation: conversationPage(conversation, parsed.before) };
+    return { inventory: displayInventory(inventory), conversation: conversationPage(conversation, parsed.before) };
   }
 
   async send(value: unknown) {
@@ -75,7 +88,7 @@ export class DirectorDashboard {
       return this.accept(director, { kind: 'message', text: input.text });
     }
     const snapshot = await this.conversations.read(director);
-    const inventory = directorInventory(snapshot);
+    const inventory = input.kind === 'inquiry' ? await this.inventoryWithStandalone(snapshot) : directorInventory(snapshot);
     const assignment = 'target' in input && input.target !== DIRECTOR_ID ? this.assignment(inventory, input.target) : director;
     await this.verifyAssignment(assignment);
     if (input.kind === 'message') {
@@ -117,6 +130,53 @@ export class DirectorDashboard {
     });
   }
 
+  async operation(params: URLSearchParams) {
+    const { target, id, eventId } = parse(operationQuery, { target: params.get('target'), id: params.get('id'), eventId: params.get('eventId') });
+    const directory = await resolveDaemonConfigDirectory(this.configDirectory);
+    const owner = target === DIRECTOR_ID ? director : (await new ConversationStateStore(directory).read(target))?.state.assignment;
+    if (owner === undefined || (target !== DIRECTOR_ID && (owner.kind === 'daemon' || conversationId(owner) !== target))) {
+      throw new DirectorDashboardError(404, '処理結果を確認できません。');
+    }
+    const routing = await this.verifyAssignment(owner);
+    const operation = await new FileEventStore(routing.directory).readInquiryOrProposalResult(conversationId(owner), id, eventId);
+    if (operation === undefined) throw new DirectorDashboardError(404, '処理結果を確認できません。');
+    if (operation.outcome === undefined || operation.outcome.kind === 'deferred') return { status: 'pending' };
+    const result = operationResultOf(operation.outcome);
+    if (operation.inquiry !== undefined && !('answerSaved' in result && result.answerSaved === true)) {
+      const state = await this.inquiryAnswerState(routing, owner, operation.inquiry);
+      if (state === 'saved') return { status: 'saved', message: '回答は保存されています。' };
+      if (state === 'unconfirmed') return { status: 'unconfirmed', message: '回答の保存を確認できませんでした。' };
+      return { status: 'failed', message: result.kind === 'error' ? sanitizeSensitiveText(result.message) : '回答を保存できませんでした。' };
+    }
+    const failed = result.kind === 'error' && result.answerSaved !== true || result.kind === 'answer_saved' && !result.answerSaved;
+    return { status: failed ? 'failed' : 'completed',
+      message: result.kind === 'goal_registered' ? undefined : sanitizeSensitiveText(result.message),
+    };
+  }
+
+  private async inquiryAnswerState(routing: DaemonRouting, owner: ConversationAssignment,
+    { target, questionId }: { target: QuestionTarget; questionId: string }): Promise<'saved' | 'pending' | 'unconfirmed'> {
+    try {
+      if (target.goalId === null) {
+        if (conversationId(target.owner) !== conversationId(owner)) return 'unconfirmed';
+        const question = await new StandaloneInquiryStore(routing.directory, target.owner).get(questionId);
+        if (question.answer !== undefined) return 'saved';
+        return isPendingHumanQuestion(question) ? 'pending' : 'unconfirmed';
+      }
+      const manager = await routing.resolve({ kind: 'repository', repositoryDirectory: target.repositoryDirectory });
+      const managerId = conversationId(manager);
+      if (manager.kind === 'daemon' || owner.kind !== 'daemon' && managerId !== conversationId(owner)
+        || await new DirectorManagerStateStore(routing.directory).isFired(managerId)) return 'unconfirmed';
+      const goal = new GoalStore(target.repositoryDirectory).find(target.goalId);
+      const question = goal?.questions?.find(({ id }) => id === questionId);
+      if (question?.answer !== undefined) return 'saved';
+      if (goal !== undefined && !isGoalFinished(goal) && question !== undefined && isPendingHumanQuestion(question)) return 'pending';
+    } catch {
+      // A missing or unreadable record does not establish that the answer was unsaved.
+    }
+    return 'unconfirmed';
+  }
+
   async workers() {
     const inventory = directorInventory(await this.conversations.read(director));
     return { workers: await displayWorkers(await this.conversations.workers(), inventory.managers) };
@@ -137,22 +197,36 @@ export class DirectorDashboard {
     return workerLog(await this.conversations.workers(), inventory.managers, parse(opaqueId, task));
   }
 
+  private async inventoryWithStandalone(snapshot: ConversationClientSnapshot) {
+    const inventory = directorInventory(snapshot);
+    // An incomplete IPC snapshot can retain managers from the previous read.
+    if (snapshot.readStatus !== 'complete' || inventory.managers.length === 0) return inventory;
+    const directory = await resolveDaemonConfigDirectory(this.configDirectory);
+    for (const manager of inventory.managers) {
+      try {
+        for await (const item of standaloneInquiries(directory, managerIdentity(manager))) {
+          if (isPendingHumanQuestion(item.inquiry.question)) inventory.inquiries.push(item);
+        }
+      } catch { inventory.incomplete = true; }
+    }
+    return inventory;
+  }
+
   private async accept(assignment: ConversationAssignment, request: Parameters<DirectorConversations['submit']>[1]) {
     const command = request.kind === 'message' ? { ...request, inheritAgentOverrides: true as const } : request;
-    const { submission, result } = await this.conversations.submit(assignment, command);
+    const submission = await this.conversations.submit(assignment, command);
     if (submission.kind === 'error') throw new DirectorDashboardError(409, sanitizeSensitiveText(submission.message));
-    if (result?.kind === 'error' && result.answerSaved !== true) throw new DirectorDashboardError(409, sanitizeSensitiveText(result.message));
-    return {
-      operationId: submission.operationId,
-      message: result === undefined || result.kind === 'goal_registered' ? undefined : sanitizeSensitiveText(result.message),
+    if (command.kind === 'message') return { operationId: submission.operationId };
+    if (submission.eventId === undefined) throw new DirectorDashboardError(503, '処理の受付を確認できません。');
+    return { operationId: submission.operationId, eventId: submission.eventId, status: 'pending',
+      target: assignment.kind === 'daemon' ? DIRECTOR_ID : conversationId(assignment),
     };
   }
 
   private assignment(inventory: ReturnType<typeof directorInventory>, id: string) {
     const manager = inventory.managers.find((candidate) => conversationId(candidate) === id);
     if (manager === undefined) throw new DirectorDashboardError(404, '担当 Manager を確認できません。');
-    return manager.kind === 'workspace' ? { kind: 'workspace' as const, workspaceId: manager.workspaceId }
-      : { kind: 'repository' as const, repositoryDirectory: manager.repositoryDirectory };
+    return managerIdentity(manager);
   }
 
   private async verifyAssignment(assignment: ConversationAssignment): Promise<DaemonRouting> {

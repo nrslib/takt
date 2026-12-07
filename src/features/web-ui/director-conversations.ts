@@ -1,12 +1,11 @@
 import type { ConversationAssignment } from '../../infra/conversations/schema.js';
 import { conversationId } from '../../infra/conversations/identity.js';
 import { ConversationIpcClient, type ConversationClientSnapshot } from '../manager/conversationIpcClient.js';
-import type { ConversationCommand, OperationResult } from '../manager/conversationPort.js';
+import type { ConversationCommand } from '../manager/conversationPort.js';
 
 const IDLE_MS = 60_000;
 const READ_TIMEOUT_MS = 10_000;
 const MAX_CLIENTS = 8;
-const RESULT_WAIT_MS = 15_000;
 
 type ClientEntry = { client: ConversationIpcClient; users: number; timeout?: NodeJS.Timeout; read?: Promise<ConversationClientSnapshot> };
 
@@ -29,31 +28,8 @@ export class DirectorConversations {
     return this.use(assignment, async ({ client }) => {
       const snapshot = await this.waitForRead(client, client.getSnapshot(), false);
       if (snapshot.state?.conversationId !== conversationId(assignment)) throw new Error('Conversation assignment changed');
-      if (command.kind === 'message') return { submission: await client.submit(command), result: undefined };
-      return this.submitWithResult(client, command);
+      return client.submit(command);
     });
-  }
-
-  private async submitWithResult(client: ConversationIpcClient, command: ConversationCommand) {
-    let operationId: string | undefined;
-    let finish: (result: OperationResult | undefined) => void = () => {};
-    const completed = new Promise<OperationResult | undefined>((resolve) => { finish = resolve; });
-    const unsubscribeOutput = client.onOutput((output) => {
-      if (output.kind === 'result' && output.operationId === operationId) finish(output.result);
-    });
-    const unsubscribeConnection = client.subscribe(() => {
-      if (client.getSnapshot().connection === 'disconnected') finish(undefined);
-    });
-    const timer = setTimeout(() => finish(undefined), RESULT_WAIT_MS);
-    try {
-      const submission = await client.submit(command, (id) => { operationId = id; });
-      const result = submission.kind === 'accepted' ? await completed : undefined;
-      return { submission, result };
-    } finally {
-      clearTimeout(timer);
-      unsubscribeOutput();
-      unsubscribeConnection();
-    }
   }
 
   workers() {

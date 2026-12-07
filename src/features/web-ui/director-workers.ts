@@ -4,12 +4,17 @@ import { conversationId } from '../../infra/conversations/identity.js';
 import { readWatchTasks, type WatchTask } from '../../infra/task/taskStateReader.js';
 import type { ManagerAssignment } from '../manager/startupResolution.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitive-text.js';
+import { createLogger } from '../../shared/utils/debug.js';
+import { getErrorMessage } from '../../shared/utils/error.js';
 import { hasCode } from '../../infra/daemon/privateFile.js';
 import { dashboardId } from './director-view-data.js';
 import { readLocalRunLogs } from './run-store.js';
 import { resolveTaskRunDirectory } from '../tasks/taskStateWorktreeOwnership.js';
 
 type Assignment = WorkerPoolInspection['assignments'][number];
+type TaskObservation = { kind: 'observed'; tasks: readonly WatchTask[] } | { kind: 'incomplete' };
+
+const log = createLogger('web-ui:director');
 
 function taskKey(assignment: Assignment, task: WatchTask | undefined): string {
   return dashboardId(JSON.stringify([
@@ -45,15 +50,18 @@ async function assignedTasks(inventory: WorkerPoolInspection, managers: readonly
   const owner = new Map(managers.flatMap((manager) =>
     manager.repositoryDirectories.map((directory) => [directory, conversationId(manager)] as const)));
   const projects = [...new Set(inventory.assignments.map(({ projectId }) => projectId))];
-  const tasks = new Map<string, readonly WatchTask[] | undefined>(await Promise.all(
-    projects.filter((id) => owner.has(id)).map(async (id) => {
-      try { return [id, await readWatchTasks(id)] as const; }
-      catch { return [id, undefined] as const; }
+  const tasks = new Map(await Promise.all(
+    projects.filter((id) => owner.has(id)).map(async (id): Promise<[string, TaskObservation]> => {
+      try { return [id, { kind: 'observed', tasks: await readWatchTasks(id) }]; }
+      catch (error) {
+        log.warn('Cannot read Worker task state', { project: id, reason: getErrorMessage(error) });
+        return [id, { kind: 'incomplete' }];
+      }
     }),
   ));
   return inventory.assignments.map((assignment) => {
     const project = tasks.get(assignment.projectId);
-    const running = project === undefined ? undefined : runningTask(project, assignment);
+    const running = project?.kind === 'observed' ? runningTask(project.tasks, assignment) : undefined;
     return {
       assignment,
       running,
@@ -62,7 +70,7 @@ async function assignedTasks(inventory: WorkerPoolInspection, managers: readonly
         name: assignment.taskName,
         managerId: owner.get(assignment.projectId),
         repository: basename(assignment.projectId),
-        status: running !== undefined ? 'running' : project !== undefined ? 'reserved' : 'unobserved',
+        status: running !== undefined ? 'running' : project?.kind === 'observed' ? 'reserved' : project?.kind ?? 'unobserved',
       },
     };
   });
@@ -81,10 +89,12 @@ export async function displayWorkers(inventory: WorkerPoolInspection, managers: 
 
 export async function workerLog(inventory: WorkerPoolInspection, managers: readonly ManagerAssignment[], id: string) {
   const selected = (await assignedTasks(inventory, managers)).find(({ task }) => task.id === id);
-  if (selected === undefined || !hasLiveRun(selected.running)) return { status: 'unavailable' };
-  const { assignment, running } = selected;
+  if (selected === undefined) return { status: 'unavailable' };
+  const { assignment, running, task } = selected;
   if (!inventory.workers.some((worker) => worker.name === assignment.workerName
     && worker.registrationGeneration === assignment.registrationGeneration)) return { status: 'unavailable' };
+  if (task.status === 'incomplete') return { status: 'incomplete' };
+  if (!hasLiveRun(running)) return { status: 'unavailable' };
   try {
     const directory = runDirectory(assignment.projectId, running);
     const logs = await readLocalRunLogs(directory, running.run_slug);
@@ -102,6 +112,7 @@ export async function workerLog(inventory: WorkerPoolInspection, managers: reado
     return { status: logs.warnings.length > 0 ? 'incomplete' : 'available', events };
   } catch (error) {
     if (hasCode(error, 'ENOENT')) return { status: 'unavailable' };
+    log.warn('Cannot read Worker run log', { project: assignment.projectId, reason: getErrorMessage(error) });
     return { status: 'incomplete' };
   }
 }

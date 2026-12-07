@@ -14,6 +14,7 @@ const WORKER_STATUS = {
 export function workerStatus(worker) {
   if (worker.status !== 'ready') return WORKER_STATUS[worker.status];
   if (worker.tasks.some(({ status }) => status === 'running')) return '作業中';
+  if (worker.tasks.some(({ status }) => status === 'incomplete')) return '実行状況を取得できません';
   if (worker.tasks.some(({ status }) => status === 'unobserved')) return '実行状況不明';
   return worker.tasks.length > 0 ? 'タスク割り当て中' : WORKER_STATUS.ready;
 }
@@ -106,19 +107,6 @@ export function showBoard(inventory, filters, selected, onGoal) {
   restoreFocus(view, focus);
 }
 
-export function showGoalList(inventory, onGoal) {
-  const list = byId('goal-list');
-  const focus = focusedKey(list);
-  const goals = inventory.goals.filter(({ lane }) => lane !== 'done');
-  list.replaceChildren(...goals.map((goal) => {
-    const node = button(goal.objective, () => onGoal(goal));
-    node.dataset.focusKey = goal.id;
-    return node;
-  }));
-  if (goals.length === 0) list.append(element('p', '進行中のゴールはありません。', 'small'));
-  restoreFocus(list, focus);
-}
-
 export function showChat(page, name, olderPage) {
   const log = byId('messages');
   const followsLatest = log.scrollHeight - log.scrollTop - log.clientHeight < 12;
@@ -139,7 +127,7 @@ export function showChat(page, name, olderPage) {
   byId('latest-messages').hidden = !olderPage;
 }
 
-export function showProposal(proposal, onProposal) {
+export function showProposal(proposal, onProposal, pending = false) {
   const root = byId('proposal');
   if (proposal === null) {
     root.replaceChildren();
@@ -157,21 +145,29 @@ export function showProposal(proposal, onProposal) {
     if (entries.length > 0) details.append(element('dt', name), element('dd', entries.join('\n')));
   }
   const actions = element('div', undefined, 'scope');
-  actions.append(button('承認', () => onProposal(proposal, true), 'primary'), button('見送る', () => onProposal(proposal, false)));
+  const approve = button('承認', () => onProposal(proposal, true), 'primary');
+  const dismiss = button('見送る', () => onProposal(proposal, false));
+  approve.disabled = pending;
+  dismiss.disabled = pending;
+  actions.append(approve, dismiss);
   region.append(element('h2', '登録案'), element('p', proposal.objective), details, actions);
   root.replaceChildren(region);
 }
+
+const submittingInquiries = new Map();
 
 function inquiryForm(inquiry, onAnswer) {
   const form = element('form');
   const replyLabel = element('label', inquiry.kind === 'operation' ? '補足' : '回答');
   const answer = element('textarea');
+  answer.dataset.focusKey = `inquiry-answer:${inquiry.id}`;
   answer.rows = 2;
   answer.required = inquiry.kind === 'question';
   replyLabel.append(answer);
   let report;
   if (inquiry.kind === 'operation') {
     report = element('select');
+    report.dataset.focusKey = `inquiry-report:${inquiry.id}`;
     report.required = true;
     for (const [value, text] of [['', '選択してください'], ['completed', '完了'], ['unable', '実施できない']]) {
       const option = element('option', text);
@@ -197,16 +193,22 @@ function inquiryForm(inquiry, onAnswer) {
   form.append(replyLabel, submit, status);
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
-    if (submit.disabled) return;
+    if (submit.disabled || submittingInquiries.has(inquiry.id)) return;
     const text = answer.value.trim();
     if (inquiry.kind === 'question' && text === '') { answer.focus(); return; }
+    submittingInquiries.set(inquiry.id, form.closest('[data-inquiry]'));
     submit.disabled = true;
     status.textContent = '送信中';
+    let unconfirmed = false;
     try {
-      status.textContent = await onAnswer(inquiry.id, text || undefined, report?.value);
+      const result = await onAnswer(inquiry.id, text || undefined, report?.value, (message) => { status.textContent = message; });
+      unconfirmed = result.status === 'unconfirmed';
+      status.textContent = result.message ?? '完了しました。';
     } catch (error) {
       status.textContent = error.message;
       submit.disabled = false;
+    } finally {
+      if (!unconfirmed) submittingInquiries.delete(inquiry.id);
     }
   });
   return form;
@@ -214,6 +216,10 @@ function inquiryForm(inquiry, onAnswer) {
 
 export function showInquiries(inquiries, onAnswer) {
   const container = byId('inquiry-list');
+  const focus = focusedKey(container);
+  const active = document.activeElement;
+  const selection = focus !== undefined && active instanceof HTMLTextAreaElement
+    ? [active.selectionStart, active.selectionEnd, active.selectionDirection] : null;
   if (inquiries.length === 0) {
     container.replaceChildren(element('p', '回答待ちの問い合わせはありません。', 'small'));
     return;
@@ -226,9 +232,10 @@ export function showInquiries(inquiries, onAnswer) {
     const section = element('section', undefined, 'inquiry-section');
     section.append(element('h2', title));
     for (const inquiry of members) {
-      const prior = existing.get(inquiry.id);
+      const pending = submittingInquiries.get(inquiry.id);
+      const prior = pending ?? existing.get(inquiry.id);
       const fingerprint = JSON.stringify(inquiry);
-      if (prior?.dataset.fingerprint === fingerprint) {
+      if (pending != null || prior?.dataset.fingerprint === fingerprint) {
         section.append(prior);
         continue;
       }
@@ -247,6 +254,8 @@ export function showInquiries(inquiries, onAnswer) {
     entries.push(section);
   }
   container.replaceChildren(...entries);
+  restoreFocus(container, focus);
+  if (selection !== null && document.activeElement === active) active.setSelectionRange(...selection);
 }
 
 function agentButton(id, title, status, selected, onSelect) {

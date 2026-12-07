@@ -26,7 +26,7 @@ import { currentIpcTiming, type IpcRequestTiming } from '../../shared/utils/ipc-
 import { directorNoticeAttribution } from '../director/notificationDisplay.js';
 
 /** 配送する結果と読取で戻す結果を同じ形にし、再表示がライブ表示と食い違わないようにする。 */
-function operationResultOf(outcome: Exclude<TurnOutcome, { kind: 'deferred' }>): OperationResult {
+export function operationResultOf(outcome: Exclude<TurnOutcome, { kind: 'deferred' }>): OperationResult {
   return outcome.kind === 'completed' ? outcome.result : { kind: 'error', code: outcome.kind, message: outcome.message ?? 'Turn interrupted' };
 }
 

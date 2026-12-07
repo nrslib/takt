@@ -251,9 +251,7 @@ export class ConversationTransferReceiver {
             if (conversationId(identity) !== this.conversationId) throw new Error('Display assignment mismatch');
             transfer.assignment = parsed.assignment;
           } else if (parsed.kind === 'inquiry' && parsed.inquiry.target.goalId === null) {
-            const owner = conversationId(parsed.inquiry.target.owner);
-            const isDirectorInventory = transfer.assignment?.kind === 'daemon' && transfer.managers.has(directorManagerItemKey(owner));
-            if (owner !== this.conversationId && !isDirectorInventory) throw new Error('Inquiry owner mismatch');
+            if (conversationId(parsed.inquiry.target.owner) !== this.conversationId) throw new Error('Inquiry owner mismatch');
           }
           if (parsed.kind === 'director_manager' || parsed.kind === 'director_goal') {
             if (transfer.assignment?.kind !== 'daemon') throw new Error('Manager inventory outside director assignment');

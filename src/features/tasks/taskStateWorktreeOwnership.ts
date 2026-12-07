@@ -21,8 +21,7 @@ export function resolveTaskRunDirectory(
     assertReusableWorktreePath(projectCwd, task.worktreePath);
     return projectCwd;
   }
-  assertTaskStateWorktreeOwnership(projectCwd, task);
-  return task.worktreePath;
+  return ownedWorktreePath(projectCwd, task.worktreePath, task.branch);
 }
 
 function ownershipError(message: string, cause?: unknown): Error {
@@ -86,27 +85,26 @@ export function assertTaskStateWorktreeOwnership(
   projectCwd: string,
   task: TaskStateWorktree,
 ): void {
-  const worktreePath = task.worktreePath;
-  if (worktreePath === undefined) {
-    return;
-  }
+  if (task.worktreePath !== undefined) ownedWorktreePath(projectCwd, task.worktreePath, task.branch);
+}
 
-  assertReusableWorktreePath(projectCwd, worktreePath);
+function ownedWorktreePath(projectCwd: string, worktreePath: string, branch: string | undefined): string {
+  const canonical = assertReusableWorktreePath(projectCwd, worktreePath);
   if (isPathInside(projectCwd, path.resolve(worktreePath))) {
-    return;
+    return canonical;
   }
 
-  if (typeof task.branch !== 'string' || task.branch.length === 0) {
+  if (typeof branch !== 'string' || branch.length === 0) {
     throw ownershipError('an external worktree requires a branch');
   }
   try {
-    assertValidLocalBranchName(task.branch);
+    assertValidLocalBranchName(branch);
   } catch (error) {
     throw ownershipError('the task branch is invalid', error);
   }
-  readOwnershipMetadata(projectCwd, task.branch, worktreePath);
+  readOwnershipMetadata(projectCwd, branch, worktreePath);
 
   // Recheck the path boundary after reading metadata so a replacement during
   // metadata inspection cannot turn the next read into an unvalidated clone.
-  assertReusableWorktreePath(projectCwd, worktreePath);
+  return assertReusableWorktreePath(projectCwd, worktreePath);
 }

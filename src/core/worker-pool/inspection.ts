@@ -21,3 +21,4 @@ export const WorkerPoolInspectionSchema = z.object({
 
 export type WorkerPoolInspection = z.infer<typeof WorkerPoolInspectionSchema>;
 export type InspectedWorker = z.infer<typeof worker>;
+export type WorkerPoolInspector = () => Promise<WorkerPoolInspection>;

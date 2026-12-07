@@ -6,7 +6,7 @@ import { conversationIpcEndpoint, readDaemonIpcState, writeDaemonIpcState } from
 import { isDaemonOwnerRunning, type DaemonOwner } from '../../infra/daemon/owner.js';
 import { openIpcTimingLog } from '../../infra/daemon/ipcTimingLog.js';
 import type { ConversationInput } from '../manager/conversationPort.js';
-import type { WorkerPoolInspection } from '../../core/worker-pool/inspection.js';
+import type { WorkerPoolInspector } from '../../core/worker-pool/inspection.js';
 import { attachConversationConnection } from './conversationConnection.js';
 import { announceIpcTiming } from '../../shared/utils/ipc-request-timing.js';
 
@@ -43,7 +43,7 @@ async function prepareEndpoint(configDirectory: string, endpoint: string, owner:
   await unlink(endpoint);
 }
 
-export async function createConversationIpcServer(configDirectory: string, owner: DaemonOwner, service: ConversationInput, enableTiming = false, inspectWorkers?: () => Promise<WorkerPoolInspection>) {
+export async function createConversationIpcServer(configDirectory: string, owner: DaemonOwner, service: ConversationInput, enableTiming = false, inspectWorkers?: WorkerPoolInspector) {
   const endpoint = conversationIpcEndpoint(configDirectory, process.platform, process.getuid?.() ?? 0);
   await prepareEndpoint(configDirectory, endpoint, owner);
   const capability = randomBytes(32).toString('hex');

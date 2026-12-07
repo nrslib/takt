@@ -5,6 +5,7 @@ import type { EpicSnapshot } from '../../infra/epics/projection.js';
 import type { ConversationDisplayGoal, SnapshotItem } from '../manager/conversationPort.js';
 import type { ConversationAssignment } from '../../infra/conversations/schema.js';
 import { GoalIdSchema, StandaloneInquirySchema, type Goal } from '../../infra/goals/schema.js';
+import type { InquiryOwner } from '../../infra/goals/standalone-inquiries.js';
 import { DaemonDisplayFiles, readDisplayFile } from '../../infra/daemon/displayFiles.js';
 import { getErrorMessage } from '../../shared/utils/error.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitive-text.js';
@@ -34,8 +35,7 @@ function displayGoal(goal: Goal, directory: string, tasks: readonly WatchTask[])
 function hasFailedWork(goal: Goal, tasks: readonly WatchTask[]): boolean {
   const related = tasks.filter((task) => task.goal_id === goal.id);
   if (related.some((task) => task.status === 'pending' || task.status === 'running')) return false;
-  const status = related.at(-1)?.status;
-  return status === 'failed' || status === 'exceeded' || status === 'pr_failed';
+  return related.some(({ status }) => status === 'failed' || status === 'exceeded' || status === 'pr_failed');
 }
 
 function* goalInquiries(goal: Goal, directory: string): Generator<SnapshotItem> {
@@ -98,20 +98,23 @@ export async function* conversationProjection(routing: DaemonRouting, files: Dae
         }
       }
     }
-    reading = standaloneInquiryDirectory(routing, identity);
-    yield* standaloneInquiries(reading, identity);
+    reading = standaloneInquiryDirectory(routing.directory, identity);
+    yield* standaloneInquiries(routing.directory, identity);
   } catch (error) {
     yield readDiagnostic(reading, error);
     throw error;
   }
 }
 
-function standaloneInquiryDirectory(routing: DaemonRouting, owner: Exclude<ConversationAssignment, { kind: 'daemon' }>) {
-  return owner.kind === 'workspace' ? join(routing.directory, 'workspaces', owner.workspaceId, 'inquiries')
-    : join(routing.directory, 'projects', projectKey(owner.repositoryDirectory), 'inquiries');
+function standaloneInquiryDirectory(configDirectory: string, owner: InquiryOwner) {
+  return owner.kind === 'workspace' ? join(configDirectory, 'workspaces', owner.workspaceId, 'inquiries')
+    : join(configDirectory, 'projects', projectKey(owner.repositoryDirectory), 'inquiries');
 }
 
-async function* standaloneInquiries(root: string, owner: Exclude<ConversationAssignment, { kind: 'daemon' }>): AsyncGenerator<SnapshotItem> {
+export async function* standaloneInquiries(
+  configDirectory: string, owner: InquiryOwner,
+): AsyncGenerator<Extract<SnapshotItem, { kind: 'inquiry' }>> {
+  const root = standaloneInquiryDirectory(configDirectory, owner);
   for (const entry of await listWatchEntries(root)) {
     if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
     const question = StandaloneInquirySchema.parse(await readDisplayFile(join(root, entry.name)));
@@ -191,15 +194,6 @@ export async function* directorProjection(routing: DaemonRouting, files: DaemonD
     } catch (error) {
       errors.push(error);
       yield readDiagnostic(directory, error);
-    }
-  }
-  for (const owner of assignments) {
-    if (owner.kind === 'daemon' || !active.has(conversationId(owner))) continue;
-    const root = standaloneInquiryDirectory(routing, owner);
-    try { yield* standaloneInquiries(root, owner); }
-    catch (error) {
-      errors.push(error);
-      yield readDiagnostic(root, error);
     }
   }
   if (errors.length > 0) throw new AggregateError(errors, 'Cannot read the complete director inventory');

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { basename } from 'node:path';
 import { conversationId } from '../../infra/conversations/identity.js';
 import { isGoalFinished } from '../../infra/goals/activity.js';
+import { compareInquiries } from '../../infra/goals/inquiry-order.js';
 import type { ConversationClientSnapshot } from '../manager/conversationIpcClient.js';
 import { isPendingHumanQuestion } from '../manager/inquiryAnswer.js';
 import { snapshotItemKey, type SnapshotDisplayItem } from '../manager/snapshotChanges.js';
@@ -22,7 +23,7 @@ export function directorInventory(snapshot: ConversationClientSnapshot) {
   const goals = snapshot.items.filter((item): item is DirectorGoal => item.kind === 'director_goal');
   const inquiries = snapshot.items.filter((item): item is DirectorInquiry =>
     item.kind === 'inquiry' && isPendingHumanQuestion(item.inquiry.question));
-  return { managers, goals, inquiries };
+  return { managers, goals, inquiries, running: snapshot.state?.running != null, incomplete: snapshot.readStatus === 'incomplete' };
 }
 
 function sameGoal(inquiry: DirectorInquiry['inquiry']['target'], goal: DirectorGoal['goal']): boolean {
@@ -42,11 +43,10 @@ export function goalMessage(item: DirectorGoal, text: string): string {
   return `ゴールに関する相談です。対象のゴールを参照して回答してください。\n${JSON.stringify(reference)}\n\n${text}`;
 }
 
-export function displayInventory(snapshot: ConversationClientSnapshot) {
-  const { managers, goals, inquiries } = directorInventory(snapshot);
+export function displayInventory({ managers, goals, inquiries, running, incomplete }: ReturnType<typeof directorInventory>) {
   return {
-    running: snapshot.state?.running != null,
-    incomplete: snapshot.readStatus === 'incomplete',
+    running,
+    incomplete,
     managers: managers.map((manager) => ({
       id: conversationId(manager),
       name: manager.kind === 'workspace' ? manager.name : basename(manager.repositoryDirectory),
@@ -63,7 +63,9 @@ export function displayInventory(snapshot: ConversationClientSnapshot) {
       executionStatus: item.goal.executionStatus,
       preparedPrNumber: item.preparedPr?.number,
     })),
-    inquiries: inquiries.map((item) => {
+    inquiries: [...inquiries].sort(({ inquiry: left }, { inquiry: right }) =>
+      compareInquiries({ ...left.target, question: left.question }, { ...right.target, question: right.question }),
+    ).map((item) => {
       const { question, objective } = item.inquiry;
       return {
         id: dashboardId(snapshotItemKey(item)),

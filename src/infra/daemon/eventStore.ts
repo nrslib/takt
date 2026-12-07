@@ -192,6 +192,17 @@ export class FileEventStore implements EventStore, ConversationTurns {
     return conversationId === directorId ? structuredClone(turns) : turns;
   }
 
+  async readInquiryOrProposalResult(conversationId: string, operationId: string, eventId: string) {
+    // The admission receipt identifies one atomically persisted record.
+    const record = await this.readStored(this.path(eventId));
+    if (record === undefined || record.event.conversationId !== conversationId || record.event.operationId !== operationId) return undefined;
+    const { event } = record.event;
+    if (event.kind !== 'inquiry_answer' && !(event.kind === 'human_command'
+      && (event.command.kind === 'approve_summary' || event.command.kind === 'dismiss_summary'))) return undefined;
+    const inquiry = event.kind === 'inquiry_answer' ? { target: event.command.target, questionId: event.command.questionId } : undefined;
+    return { inquiry, outcome: record.state === 'settled' ? record.result.outcome : undefined };
+  }
+
   readDirectorDelegations(offset: number, limit: number, managerId: string | undefined, signal: AbortSignal, order?: 'newest_first') {
     return this.exclusive(async () => {
       signal.throwIfAborted();

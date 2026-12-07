@@ -6,7 +6,7 @@ import type { ConversationDelivery, ConversationInput, SnapshotRead } from '../m
 import { conversationErrorResult, ConversationError } from '../manager/conversationErrors.js';
 import { createTuiConversationPort } from '../manager/tuiConversationPort.js';
 import { ConversationRequestSchema } from './conversationRequests.js';
-import type { WorkerPoolInspection } from '../../core/worker-pool/inspection.js';
+import type { WorkerPoolInspector } from '../../core/worker-pool/inspection.js';
 import { ConversationFrameDecoder, conversationTransferFrames, snapshotMetadata, writeConversationFrame } from './conversationFrames.js';
 
 const INPUT_BATCH_BYTES = 16 * 1024;
@@ -14,7 +14,7 @@ const INPUT_BATCH_BYTES = 16 * 1024;
 const OUTPUT_QUEUE_CAPACITY = 16;
 
 export function attachConversationConnection(socket: Socket, service: ConversationInput, configDirectory: string, capability: string, owner: DaemonOwner,
-  onInitializingChange: (difference: number) => void, timingOutput: IpcTimingOutput | undefined, inspectWorkers?: () => Promise<WorkerPoolInspection>) {
+  onInitializingChange: (difference: number) => void, timingOutput: IpcTimingOutput | undefined, inspectWorkers?: WorkerPoolInspector) {
   const decoder = new ConversationFrameDecoder();
   const owned = new Map<string, 'daemon' | 'repository' | 'workspace'>();
   let authenticated = false;

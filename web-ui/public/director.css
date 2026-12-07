@@ -67,7 +67,6 @@ footer a { color: var(--quiet); }
 #inquiry-count { color: var(--notice-text); background: var(--notice); border-radius: 99px; padding: 1px 5px; }
 
 #surface { min-height: 480px; }
-#surface[data-view="conversation"] { display: grid; grid-template-columns: minmax(0, 1fr) minmax(220px, 29%); }
 .feedback { grid-column: 1 / -1; align-self: start; color: var(--notice-text); background: var(--notice); padding: 8px var(--space); display: flex; align-items: center; gap: 10px; }
 .heading { padding: 22px var(--space) 16px; border-bottom: 1px solid var(--rule); }
 .actions { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
@@ -89,7 +88,7 @@ footer a { color: var(--quiet); }
   display: flex;
   flex-direction: column;
   min-width: 0;
-  border-radius: 0 0 0 12px;
+  border-radius: 0 0 12px 12px;
 }
 .conversation h1 { font-size: 20px; }
 .conversation-content { width: 100%; max-width: 760px; margin-inline: auto; padding: 16px var(--space) 22px; display: flex; flex: 1; flex-direction: column; gap: 10px; }
@@ -109,11 +108,6 @@ footer a { color: var(--quiet); }
 .chat-tools summary { font-size: 13px; }
 #goal-description { padding-block: 6px; }
 .reference { width: fit-content; background: var(--selection); color: var(--accent); border-radius: 7px; padding: 3px 8px; font-size: 12px; overflow-wrap: anywhere; }
-.context { background: var(--sidebar); border-left: 1px solid var(--rule); padding: 20px var(--space); border-radius: 0 0 12px; min-width: 0; }
-.context h2 { margin-bottom: 8px; font-size: 14px; }
-#goal-list { display: grid; gap: 6px; }
-#goal-list button { text-align: left; overflow-wrap: anywhere; }
-
 .board, #agents { background: var(--sidebar); border-radius: 0 0 12px 12px; min-width: 0; }
 .board { container-type: inline-size; }
 .board .heading { border-bottom: 0; padding-bottom: 0; }
@@ -184,8 +178,7 @@ footer a { color: var(--quiet); }
 @media (max-width: 680px) {
   body { padding: 0; }
   .dashboard, .toolbar { border-radius: 0; }
-  #surface[data-view="conversation"], .agent-layout { grid-template-columns: minmax(0, 1fr); }
-  .context { border-left: 0; border-top: 1px solid var(--rule); }
+  .agent-layout { grid-template-columns: minmax(0, 1fr); }
   #surface[data-view="board"] .conversation { position: static; width: auto; border: 0; border-radius: 0; box-shadow: none; }
   #surface[data-view="board"]:has(.conversation:not([hidden])) .board { display: none; }
 }

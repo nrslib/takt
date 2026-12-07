@@ -1,5 +1,5 @@
-import { getDirectorState, getDirectorLog, getDirectorWorkers, getSession, sendDirectorCommand } from './api.js';
-import { byId, showAgentDetail, showAgentTree, showBoard, showChat, showGoalList, showInquiries, showProposal, showAgentLog, workerStatus } from './director-view.js';
+import { getDirectorOperation, getDirectorState, getDirectorLog, getDirectorWorkers, getSession, sendDirectorCommand } from './api.js';
+import { byId, showAgentDetail, showAgentTree, showBoard, showChat, showInquiries, showProposal, showAgentLog, workerStatus } from './director-view.js';
 
 const DIRECTOR = 'director';
 const UPDATE_MS = 4_000;
@@ -26,13 +26,14 @@ let agentLogKey = null;
 const filters = { manager: '', repository: '' };
 const drafts = new Map();
 const sends = new Set();
-const proposalSends = new Set();
+const proposalSends = new Map();
 
 const control = byId('message');
 const sendButton = byId('send');
 const conversationTitle = byId('conversation-title');
 const navButtons = Array.from(document.querySelectorAll('[data-surface]'));
 const draftKey = () => JSON.stringify([target, goal?.id]);
+const proposalRequestKey = (destination, revision) => JSON.stringify([destination, revision]);
 const chatOpen = () => surface === 'conversation' || surface === 'board' && goal !== null;
 const conversationName = () => target === DIRECTOR ? 'Director' : inventory.managers.find(({ id }) => id === target)?.name ?? 'Manager';
 
@@ -65,7 +66,6 @@ function render() {
   byId('surface').dataset.view = surface;
   for (const name of ['board', 'agents', 'inbox']) byId(name).hidden = surface !== name;
   byId('conversation').hidden = !chatOpen();
-  byId('goals').hidden = surface !== 'conversation' || target !== DIRECTOR;
   for (const item of navButtons) {
     if (item.dataset.surface === surface && (surface !== 'conversation' || target === DIRECTOR)) item.setAttribute('aria-current', 'page');
     else item.removeAttribute('aria-current');
@@ -121,7 +121,6 @@ function paintInventory(next) {
   if (inventoryKey !== key) {
     inventoryKey = key;
     if (surface === 'board') showBoard(next, filters, goal?.id, openGoal);
-    if (surface === 'conversation' && target === DIRECTOR) showGoalList(next, openGoal);
   }
   if (surface === 'inbox') {
     const key = JSON.stringify(next.inquiries);
@@ -140,12 +139,19 @@ function paintHistory(next) {
     showChat(page, conversationName(), before !== null);
   }
   byId('turn-status').textContent = page.running ? '応答中' : '';
-  const plan = JSON.stringify([target, page.proposal]);
+  paintProposal();
+  updateComposer();
+}
+
+function paintProposal() {
+  const proposal = page?.proposal ?? null;
+  const submission = proposal === null ? undefined : proposalSends.get(proposalRequestKey(target, proposal.revision));
+  const plan = JSON.stringify([target, proposal, submission !== undefined]);
   if (proposalKey !== plan) {
     proposalKey = plan;
-    showProposal(page.proposal, submitProposal);
+    showProposal(proposal, submitProposal, submission !== undefined);
+    if (submission !== undefined) byId('send-status').textContent = submission;
   }
-  updateComposer();
 }
 
 function currentAgent() {
@@ -269,28 +275,56 @@ async function sendMessage(event) {
   }
 }
 
-async function submitProposal(proposal, approve) {
-  const key = draftKey();
-  if (!chatOpen() || page?.proposal?.revision !== proposal.revision || proposalSends.has(key)) return;
-  proposalSends.add(key);
-  const status = byId('send-status');
-  status.textContent = '送信中';
-  try {
-    const result = await sendDirectorCommand({ kind: 'proposal', target, revision: proposal.revision, approve });
-    if (key === draftKey() && chatOpen()) status.textContent = result.message ?? '受け付けました。';
-    refresh();
-  } catch (error) {
-    if (key === draftKey() && chatOpen()) status.textContent = error.message;
-  } finally {
-    proposalSends.delete(key);
+async function submitAndCheck(command, report) {
+  const receipt = await sendDirectorCommand(command);
+  report('処理結果を確認しています。');
+  for (;;) {
+    await new Promise((resolve) => setTimeout(resolve, UPDATE_MS));
+    let result;
+    try { result = await getDirectorOperation(receipt); }
+    catch (error) {
+      if (error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429) {
+        return { status: 'unconfirmed', message: `処理結果を確認できませんでした。 ${error.message}` };
+      }
+      report('処理結果を取得できません。確認を続けています。');
+      continue;
+    }
+    if (result.status === 'failed') throw new Error(result.message || '処理に失敗しました。');
+    if (result.status === 'unconfirmed' || result.status === 'saved' || result.status === 'completed') return result;
+    report('処理結果を確認しています。');
   }
 }
 
-async function answerInquiry(inquiry, text, report) {
+async function submitProposal(proposal, approve) {
+  const destination = target;
+  const key = proposalRequestKey(destination, proposal.revision);
+  if (!chatOpen() || page?.proposal?.revision !== proposal.revision || proposalSends.has(key)) return;
+  proposalSends.set(key, '送信中');
+  paintProposal();
+  const showStatus = (message) => {
+    proposalSends.set(key, message);
+    if (target === destination && chatOpen()) byId('send-status').textContent = message;
+  };
+  let unconfirmed = false;
+  try {
+    const result = await submitAndCheck({ kind: 'proposal', target: destination, revision: proposal.revision, approve }, showStatus);
+    unconfirmed = result.status === 'unconfirmed';
+    showStatus(result.message ?? '完了しました。');
+    if (!unconfirmed && target === destination && page?.proposal?.revision === proposal.revision) page = { ...page, proposal: null };
+    refresh();
+  } catch (error) {
+    showStatus(error.message);
+  } finally {
+    if (!unconfirmed) proposalSends.delete(key);
+    if (chatOpen()) paintProposal();
+  }
+}
+
+async function answerInquiry(inquiry, text, report, showStatus) {
   if (surface !== 'inbox' || !inventory.inquiries.some(({ id }) => id === inquiry)) throw new Error('問い合わせを確認できません。');
-  const result = await sendDirectorCommand({ kind: 'inquiry', inquiry, text, report });
+  const result = await submitAndCheck({ kind: 'inquiry', inquiry, text, report }, showStatus);
   refresh();
-  return result.message ?? '受け付けました。';
+  return result;
 }
 
 for (const item of navButtons) item.addEventListener('click', () => navigate(item.dataset.surface));

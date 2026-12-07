@@ -116,3 +116,16 @@ it('lists current managers including empty workspaces and omits fired managers a
     expect.objectContaining({ managerId: conversationId(second), goal: expect.objectContaining({ repositoryDirectory: '/second' }) }),
   ]);
 });
+
+it.each(['completed', 'pending', 'running'] as const)('uses all related stopped tasks to decide whether a goal needs attention (%s)', async (latest) => {
+  const { routing, files } = fixture('human');
+  const task = { goal_id: '550e8400-e29b-41d4-a716-446655440000', created_at: '', started_at: null, completed_at: null };
+  io.tasks.mockResolvedValueOnce([
+    { ...task, name: 'failed-first', status: 'failed' },
+    { ...task, name: 'later', status: latest },
+  ]);
+  const items: SnapshotItem[] = [];
+  for await (const item of directorProjection(routing, files)) items.push(item);
+  const goal = items.find((item) => item.kind === 'director_goal' && item.goal.id === task.goal_id);
+  expect(goal?.kind === 'director_goal' && goal.needsAttention).toBe(latest === 'completed' ? true : undefined);
+});

@@ -18,7 +18,7 @@ describe('worker pool scheduling', () => {
     expect(scheduleWorkerPool({ workers: [{ name: 'w1', kind: 'remote', concurrency: 1, registrationGeneration: 'new' }],
       projects: [{ projectId: 'R1', concurrency: 1 }], pendingTasks: pendingTasks('R1', 1),
       activeAssignments: [{ projectId: 'R1', taskName: 'failed', workerName: 'w1', retryReservation: true, registrationGeneration: 'old' }],
-    })).toEqual([{ projectId: 'R1', taskName: 'R1-0', workerName: 'w1' }]);
+    })).toEqual([{ projectId: 'R1', taskName: 'R1-0', workerName: 'w1', registrationGeneration: 'new' }]);
   });
   it('keeps the project slot for a connected remote retry even when builtin pulls first', () => {
     const retry = { projectId: 'R1', taskName: 'retry', mergeTask: false, origin: 'https://example.test/repo',

@@ -96,6 +96,10 @@ export function getDirectorLog(subject, signal) {
   return directorQuery(`/api/director/log?${new URLSearchParams(subject)}`, signal);
 }
 
+export function getDirectorOperation({ operationId, eventId, target }) {
+  return directorQuery(`/api/director/operation?${new URLSearchParams({ id: operationId, eventId, target })}`);
+}
+
 export function sendDirectorCommand(command) {
   return requestMutation('/api/director/commands', command);
 }
