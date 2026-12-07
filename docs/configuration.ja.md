@@ -198,6 +198,7 @@ dynamic parallel と `dynamic_facets` の selector は読み取り専用で、`R
 | `language` | `"en"` \| `"ja"` | `"en"` | UI 言語 |
 | `director.slack.channel_id` | string | - | director の Slack チャンネル。グローバル設定のみ。[Slack で director と会話する](#slack-で-director-と会話する)を参照。 |
 | `director.slack.allowed_user_ids` | string[] | - | Slack から director への発言と、director の登録・問い合わせボタンの操作を許可するユーザー。`director.slack` を設定するときは必須。空配列では誰の発言や操作も受け付けない。 |
+| `manager.slack.allowed_user_ids` | string[] | - | 全 manager 共通の Slack 許可リスト。グローバル設定のみ。未指定・空配列では誰の発言やボタン操作も受け付けない。`channel_id` はリポジトリ設定に残す。 |
 | `logging.level` | `"debug"` \| `"info"` \| `"warn"` \| `"error"` | `"info"` | ログレベル |
 | `logging.trace` | boolean | `false` | trace レベルのログを有効化（高頻度のデバッグノイズを抑制） |
 | `logging.debug` | boolean | `false` | デバッグログを有効化（`debug.log` + `prompts.jsonl`） |
@@ -783,18 +784,26 @@ Slack の Socket Mode を使うと、公開 URL を用意せずに manager と�
 
 ### 設定して起動する
 
-リポジトリの `.takt/config.yaml` に、会話する1つのチャンネルと、発言・ボタン操作を受け付ける Slack ユーザーを指定します。
+リポジトリの `.takt/config.yaml` に会話と通知に使う1つのチャンネルを指定します。
 
 ```yaml
 manager:
   slack:
     channel_id: C0123ABCD
+```
+
+発言・ボタン操作を受け付ける Slack ユーザーは手元のグローバル設定 `~/.takt/config.yaml` に指定します。
+
+```yaml
+# ~/.takt/config.yaml
+manager:
+  slack:
     allowed_user_ids: [U0AAAAAA]
 ```
 
-`manager.slack` はリポジトリ専用で、グローバルの `~/.takt/config.yaml` には書けません。トークンを `manager.slack` に書くと設定の検証で拒否されます。
+この許可リストは全 manager 共通です。チャンネルの発言、スレッドの返信、`thread_broadcast`、問い合わせボタンのすべてに適用されます。未指定または空配列の場合は誰の発言やボタン操作も受け付けません。`director.slack.allowed_user_ids` とは独立しており、リポジトリ設定から許可ユーザーを増やすことはできません。
 
-リポジトリの `.takt/config.yaml` はバージョン管理して共有する場合があります。`manager.slack.allowed_user_ids` を変更すると、Slack から manager に入力できるユーザーが変わります。daemon を起動する前にリポジトリ設定の変更を確認し、信頼できる設定を使ってください。
+旧設定から移行する場合はリポジトリの `manager.slack.allowed_user_ids` を削除し、同じ値をグローバルの `~/.takt/config.yaml` の `manager.slack.allowed_user_ids` へ移してください。リポジトリに旧キーが残っていると、空配列でも設定エラーになります。`manager.slack.channel_id` はリポジトリ設定に残します。グローバルの `manager.slack` に指定できるのは `allowed_user_ids` だけです。トークンを設定に書くと検証で拒否されます。
 
 Slack 設定と登録済みリポジトリの一覧は daemon の起動時に読み込まれます。許可ユーザーの削除を含む変更を反映するには、`takt daemon stop` を実行してから daemon を起動し直してください。
 

@@ -73,12 +73,12 @@ export interface SlackRepositoryConfig {
   repositoryDirectory: string;
   resolveAssignment(): Promise<ManagerAssignment>;
   channelId: string;
-  allowedUserIds: readonly string[];
   language: Language;
 }
 
 export async function createDaemonSlackPorts(options: {
   repositories: readonly SlackRepositoryConfig[]; configDirectory: string; input: ConversationInput;
+  managerAllowedUserIds: readonly string[];
   tokens: { appToken: string; botToken: string } | undefined;
   clientFactory?: typeof createSlackClient;
   signal?: AbortSignal;
@@ -128,7 +128,7 @@ export async function createDaemonSlackPorts(options: {
       }
       const config = group[0]!;
       client ??= (options.clientFactory ?? createSlackClient)(options.tokens);
-      ports.set(channelId, { allowedUserIds: config.allowedUserIds,
+      ports.set(channelId, { allowedUserIds: options.managerAllowedUserIds,
         port: createSlackConversationPort({ ...config, configDirectory: options.configDirectory, input: options.input, client }) });
     }
     const configuredDirector = options.director?.slack;
