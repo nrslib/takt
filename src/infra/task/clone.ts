@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createTimestampedTaktBranchName } from '../../shared/utils/takt-branch-name.js';
-import { createLogger, isRealPathInside } from '../../shared/utils/index.js';
+import { checkRealPathBoundary, createLogger, isPathInside, isSameCanonicalPath } from '../../shared/utils/index.js';
 import { resolveConfigValue } from '../config/index.js';
 import type { WorktreeOptions, WorktreeResult } from './types.js';
 import {
@@ -64,6 +64,16 @@ function normalizeCloneCleanupOptions(
     ...(worktreeBaseDirectoryOrOptions ?? {}),
     ...(metadataDirectory === undefined ? {} : { metadataDirectory }),
   };
+}
+
+function isMissingOrCyclicClonePath(clonePath: string): boolean {
+  try {
+    fs.statSync(clonePath);
+    return false;
+  } catch (error) {
+    if (typeof error !== 'object' || error === null || !('code' in error)) return false;
+    return error.code === 'ENOENT' || error.code === 'ENOTDIR' || error.code === 'ELOOP';
+  }
 }
 
 export {
@@ -494,7 +504,15 @@ export class CloneManager {
       options.worktreeBaseDirectory ?? CloneManager.resolveCloneBaseDir(projectDir),
     );
     const resolvedClonePath = path.resolve(meta.clonePath);
-    if (resolvedClonePath === cloneBaseDir || !isRealPathInside(cloneBaseDir, resolvedClonePath)) {
+    const boundary = checkRealPathBoundary(cloneBaseDir, resolvedClonePath, { rejectSamePath: true });
+    if (boundary === 'unresolved'
+      && isPathInside(cloneBaseDir, resolvedClonePath)
+      && !isSameCanonicalPath(cloneBaseDir, resolvedClonePath)
+      && isMissingOrCyclicClonePath(resolvedClonePath)) {
+      this.removeCloneMeta(projectDir, branch, options.metadataDirectory);
+      return;
+    }
+    if (boundary !== 'inside') {
       log.error('Refusing to remove clone outside of clone base directory', {
         branch,
         clonePath: meta.clonePath,
