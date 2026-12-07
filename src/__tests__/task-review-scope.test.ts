@@ -244,6 +244,21 @@ describe('collectTaskReviewScope', () => {
     expect(collectedPaths(repo)).toEqual(['implemented.ts']);
   });
 
+  it('keeps the saved clone creation base when the reflog entry point is newer', () => {
+    const baseCommit = git(repo, 'rev-parse', 'HEAD');
+    const branch = 'takt/task-with-rotated-reflog';
+    git(repo, 'checkout', '--quiet', '-b', branch);
+    git(repo, 'update-ref', `refs/takt/base/${branch}`, baseCommit);
+    writeFileSync(join(repo, 'first.ts'), 'export const first = 1;\n');
+    commitAll(repo, 'first task change');
+    git(repo, 'reflog', 'delete', `${branch}@{1}`);
+    writeFileSync(join(repo, 'second.ts'), 'export const second = 1;\n');
+    commitAll(repo, 'second task change');
+
+    expect(resolveReviewScopeBaseRange(repo)).toEqual({ kind: 'branch_base', baseCommit });
+    expect(collectedPaths(repo)).toEqual(['first.ts', 'second.ts']);
+  });
+
   it('prefers the reflog branch point when it postdates the merge base', () => {
     const firstCommit = git(repo, 'rev-parse', 'HEAD');
     writeFileSync(join(repo, 'mid.ts'), 'export const mid = 1;\n');
