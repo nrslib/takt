@@ -15,7 +15,7 @@ import { buildSlackInquiry, parseSlackInquiryReply, SLACK_INQUIRY_ACTION } from 
 import { questionDiscussionMessage } from '../manager/inquiryAnswer.js';
 import type { ConversationCommand, QuestionTarget } from '../manager/conversationPort.js';
 import { buildSlackGoalProposal, parseSlackGoalProposal, SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS } from '../manager/slackGoalProposal.js';
-import type { ConversationRecord, PendingSummary } from '../../infra/conversations/schema.js';
+import { ProposalDeliveries } from '../../infra/daemon/proposalDeliveries.js';
 import type { KnownBlock } from '@slack/types';
 import { containsSlackPrBodyCommand, escapeSlackMentions, fitSlackMarkdown, SLACK_MARKDOWN_LIMIT } from '../../shared/utils/slackText.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitiveText.js';
@@ -48,46 +48,7 @@ export function createDirectorSlackConversationPort(options: {
   const postings = new Set<Promise<unknown>>();
   let accepting = true;
   let closed = false;
-  const proposalPosts: SlackThread[] = [];
-  let proposalState: { revision: number; delivered: boolean } | null = null;
-  let proposalDelivery = Promise.resolve<SlackDeliveryResult>({ kind: 'delivered' });
-  const updateProposal = (pending: PendingSummary | null, approval: ConversationRecord['approval'], terminal?: string): Promise<SlackDeliveryResult> => {
-    const sending = proposalDelivery.then(async (): Promise<SlackDeliveryResult> => {
-      if (closed) return { kind: 'unavailable', reason: 'Slack port closed' };
-      if (terminal === undefined && pending?.revision === proposalState?.revision && proposalState?.delivered) return { kind: 'delivered' };
-      if (pending === null) {
-        if (terminal === undefined && proposalState === null) return { kind: 'delivered' };
-        const text = terminal ?? (approval?.state === 'handed_off' && approval.revision === proposalState?.revision
-          ? getLabel('director.goalHandedOff', options.language, { id: approval.operationId })
-          : getLabel('manager.slackGoalDismiss', options.language));
-        for (const thread of proposalPosts) {
-          const result = await options.client.updateMessage(thread, text, []);
-          if (result.kind === 'unavailable') return result;
-        }
-        proposalState = null;
-        return { kind: 'delivered' };
-      }
-      proposalState = { revision: pending.revision, delivered: false };
-      const messages = buildSlackGoalProposal(id, pending, options.language, getLabel('director.dismissProposal', options.language));
-      for (let index = 0; index < Math.max(messages.length, proposalPosts.length); index++) {
-        const message = messages[index];
-        const thread = proposalPosts[index];
-        if (thread !== undefined) {
-          const result = await options.client.updateMessage(thread, message?.text ?? getLabel('manager.summary.title', options.language), message?.blocks ?? []);
-          if (result.kind === 'unavailable') return result;
-        } else if (message !== undefined) {
-          const result = await options.client.postMessage(options.channelId, message.text, message.blocks);
-          if (result.kind === 'unavailable') return result;
-          proposalPosts.push({ channelId: options.channelId, parentTs: result.parentTs });
-        }
-      }
-      proposalState = { revision: pending.revision, delivered: true };
-      return { kind: 'delivered' };
-    });
-    proposalDelivery = sending.catch(() => ({ kind: 'unavailable', reason: 'Slack proposal unavailable' }));
-    postings.add(sending);
-    return sending.finally(() => { postings.delete(sending); });
-  };
+  const proposalDeliveries = new ProposalDeliveries(options.configDirectory);
   const detach = (attachmentId: string): void => {
     if (attachments.delete(attachmentId)) options.input.detach(attachmentId);
   };
@@ -112,16 +73,13 @@ export function createDirectorSlackConversationPort(options: {
       };
     },
     delivery: {
-      async deliver(currentId, output, version) {
+      async deliver(currentId, output) {
         if (output.kind === 'snapshot') output.read.cancel();
-        if (currentId === id && output.kind === 'pending') return updateProposal(output.state.pending, output.state.approval);
         if (currentId === id && output.kind === 'inquiry' && output.target.goalId !== null) {
           if (!accepting) return { kind: 'unavailable', reason: 'Slack port closed' };
           return inquiryDelivery.deliver(output.target, output.question, () => accepting);
         }
-        if (currentId !== id || output.kind !== 'result' || version.operationId !== output.operationId
-          || output.result.kind !== 'goal_handed_off') return { kind: 'delivered' };
-        return updateProposal(null, null, output.result.message);
+        return { kind: 'delivered' };
       },
     },
   };
@@ -213,8 +171,8 @@ export function createDirectorSlackConversationPort(options: {
       const proposal = parseSlackGoalProposal(value);
       if (proposal?.conversationId !== id) return;
       return receiveMessage(endpoint, actionId === SLACK_GOAL_APPROVE
-        ? { kind: 'approve_summary', revision: proposal.revision, conversationId: proposal.conversationId, requirePending: true }
-        : { kind: 'dismiss_summary', revision: proposal.revision, conversationId: proposal.conversationId }, requestId, 'channel');
+        ? { kind: 'approve_summary', proposalId: proposal.proposalId, revision: proposal.revision, conversationId: proposal.conversationId, requirePending: true }
+        : { kind: 'dismiss_summary', proposalId: proposal.proposalId, revision: proposal.revision, conversationId: proposal.conversationId }, requestId, 'channel');
     }
     const binding = await bindings.find(endpoint.channelId, endpoint.parentTs);
     if (binding === undefined || actionId !== `${SLACK_INQUIRY_ACTION}_${value}`) return;
@@ -240,6 +198,36 @@ export function createDirectorSlackConversationPort(options: {
           chars = 0;
         };
         for (const notice of batch) {
+          if (notice.proposalEvent !== undefined) {
+            await post();
+            const proposalMessages = notice.proposalEvent.proposals.length === 0
+              ? [[{ text: escapeSlackMentions(safeSlackText(notice.message, options.language)), blocks: [] as KnownBlock[] }]]
+              : notice.proposalEvent.proposals.map((proposal) =>
+                buildSlackGoalProposal(id, proposal, options.language, getLabel('director.dismissProposal', options.language)));
+            let fragmentOffset = 0;
+            for (const messages of proposalMessages) {
+              for (const [fragmentIndex, message] of messages.entries()) {
+                const index = fragmentOffset + fragmentIndex;
+                const key = JSON.stringify([notice.id, options.channelId, index]);
+                const status = await proposalDeliveries.begin(key, JSON.stringify(message));
+                if (status === 'completed') continue;
+                if (status === 'deferred') break;
+                if (status === 'uncertain') {
+                  reportDaemonError(`Unconfirmed Slack proposal delivery: ${notice.id} fragment ${index}`);
+                  break;
+                }
+                const delivered = await options.client.postMessage(options.channelId, message.text, message.blocks);
+                if (delivered.kind === 'unavailable') {
+                  if (delivered.rejection !== undefined) await proposalDeliveries.reject(key, delivered.rejection);
+                  reportDaemonError(`Unconfirmed Slack proposal delivery: ${notice.id} fragment ${index}: ${delivered.reason}`);
+                  break;
+                }
+                await proposalDeliveries.complete(key, delivered.parentTs);
+              }
+              fragmentOffset += messages.length;
+            }
+            continue;
+          }
           const message = safeSlackText(notice.message, options.language);
           const display = notice.id.startsWith('prepared-pr-') ? message.replace(/^[^\n]+/u, '**$&**') : message;
           const { text: visible } = fitSlackMarkdown(display, SLACK_MARKDOWN_LIMIT,

@@ -7,11 +7,12 @@ import { resolveEditorKey } from '../tui/editorKeys.js';
 import type { ManagerGoalConfirmationTarget, useManagerAbortConfirmation } from './useManagerAbortConfirmation.js';
 import type { SaveManagerAnswer, useManagerQuestionAnswer } from './useManagerQuestionAnswer.js';
 import type { useManagerSummaryApproval } from './useManagerSummaryApproval.js';
+import type { PendingSummary } from '../../infra/conversations/schema.js';
 import type { ManagerSelectedTarget, ManagerSelectionCommand, useManagerSelection } from './useManagerSelection.js';
 import { CLEAR_COMMAND, MAKE_GOAL_COMMAND } from './conversationCommands.js';
 
 export function useManagerInput({
-  exiting, active, registering, savingAnswer, editorRef, edit, submit, onExit, contentWidth, canApprove, abortTurn,
+  exiting, active, submittingProposal, savingAnswer, editorRef, edit, submit, onExit, contentWidth, canApprove, abortTurn,
   abortConfirmation, questionAnswer, summaryApproval, selection, selectTarget, confirmGoalOperation, saveAnswer, register, onInputUnavailable,
   openMenu, slashCompletion, isEpicsOpen, openEpics, handleEpicInput, browseTools, images, currentHandlers,
 }: {
@@ -19,7 +20,7 @@ export function useManagerInput({
   currentHandlers: RefObject<{ pasteText(text: string): void; handleInput(input: string, key: Key): void } | null>;
   exiting: RefObject<boolean>;
   active: RefObject<boolean>;
-  registering: RefObject<boolean>;
+  submittingProposal: RefObject<boolean>;
   savingAnswer: RefObject<{ operationId: string | null } | null>;
   editorRef: RefObject<EditorState>;
   edit: (next: EditorState) => void;
@@ -35,7 +36,7 @@ export function useManagerInput({
   selectTarget: (target: ManagerSelectedTarget) => void;
   confirmGoalOperation: (target: ManagerGoalConfirmationTarget) => Promise<void>;
   saveAnswer: SaveManagerAnswer;
-  register: (revision: number) => Promise<void>;
+  register: (proposal: PendingSummary) => Promise<void>;
   onInputUnavailable: (confirming: ManagerGoalConfirmationTarget['kind']) => void;
   openMenu: (kind: ManagerSelectionCommand) => void;
   isEpicsOpen: () => boolean;
@@ -48,7 +49,7 @@ export function useManagerInput({
   const { answerTarget, discussion, finishDiscussion } = questionAnswer;
   const { pending, setPending } = summaryApproval;
   const editDraft = (next: EditorState): void => {
-    if (!registering.current && pending !== null
+    if (!submittingProposal.current && pending !== null
       && answerTarget === null && discussion === null && !selection.isOpen() && abortTarget === null
       && next.text !== editorRef.current.text
       && !(next.text.trim() !== '' && [MAKE_GOAL_COMMAND, '/verify', CLEAR_COMMAND].some((command) => command.startsWith(next.text.trim())))) {
@@ -117,7 +118,7 @@ export function useManagerInput({
       setPending(null);
       return;
     }
-    if (registering.current && key.escape) {
+    if (submittingProposal.current && key.escape) {
       return;
     }
     if (abortTarget !== null) {
@@ -138,7 +139,7 @@ export function useManagerInput({
     if (answerTarget !== null) {
       if (questionAnswer.handleInput(key, submitInput, editorRef, saveAnswer)) return;
     }
-    if (!registering.current && canApprove && answerTarget === null && discussion === null && pending !== null
+    if (!submittingProposal.current && canApprove && answerTarget === null && discussion === null && pending !== null
       && (key.escape || (editorRef.current.text === ''
         && (key.upArrow || key.downArrow || (editKey === null && !key.return)
           || (key.return && !key.shift && !key.meta))))) {

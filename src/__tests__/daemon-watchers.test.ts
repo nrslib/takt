@@ -42,7 +42,7 @@ function harness() {
       event: { ...input, operationId: input.eventId, acceptedSequence: 1, lane: 'other' },
       turn: { conversationId: input.conversationId, operationId: input.eventId, generation: 1 },
       state: { version: 0, assignment: { kind: 'repository', repositoryDirectory: '/repo' },
-        session: { provider: 'mock', model: null, sessionId: null }, revision: 0, pending: null, approval: null },
+        session: { provider: 'mock', model: null, sessionId: null }, revision: 0, proposals: [], approvals: [] },
     } }, 'launch-1');
     const previous = accepted.get(input.eventId);
     if (previous !== undefined) expect(input).toEqual(previous);

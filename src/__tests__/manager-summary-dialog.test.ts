@@ -65,7 +65,7 @@ describe.each(['ja', 'en'] as const)('goal proposal confirmation in %s', (lang) 
     context.app.stdin.write(ENTER);
     try {
       await waitFor(() => {
-        expect(context.client.commands()).toEqual([{ kind, revision: 4, conversationId: managerConversationId }]);
+        expect(context.client.commands()).toEqual([{ kind, proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, conversationId: managerConversationId }]);
         expect(context.app.lastFrame()).not.toContain(getLabel('manager.summary.confirmation', lang));
         expect(context.app.lastFrame()).toContain(lang === 'ja' ? '処理中' : 'Working');
       });
@@ -81,7 +81,7 @@ describe.each(['ja', 'en'] as const)('goal proposal confirmation in %s', (lang) 
     await context.client.operation();
     const state = context.client.getSnapshot().state!;
     context.client.change({ state: { ...state,
-      pending: kind === 'approve_summary' ? structuredClone(state.pending) : state.pending,
+      proposals: structuredClone(state.proposals),
       running: { operationId: kind, kind } } });
     context.client.output({ kind: 'progress', operationId: kind, message: 'Operation pending' });
     await waitFor(() => {
@@ -100,7 +100,7 @@ describe.each(['ja', 'en'] as const)('goal proposal confirmation in %s', (lang) 
     context.app.stdin.write(ENTER);
     try {
       await waitFor(() => {
-        expect(context.client.commands()).toEqual([{ kind: 'approve_summary', revision: 4, conversationId: managerConversationId }]);
+        expect(context.client.commands()).toEqual([{ kind: 'approve_summary', proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, conversationId: managerConversationId }]);
         expect(context.app.lastFrame()).not.toContain(getLabel('manager.summary.confirmation', lang));
       });
     } finally {
@@ -112,7 +112,7 @@ describe.each(['ja', 'en'] as const)('goal proposal confirmation in %s', (lang) 
     });
     context.app.stdin.write(ENTER);
     await waitFor(() => expect(context.client.commands()).toEqual([
-      { kind: 'approve_summary', revision: 4, conversationId: managerConversationId }, { kind: 'dismiss_summary', revision: 4, conversationId: managerConversationId },
+      { kind: 'approve_summary', proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, conversationId: managerConversationId }, { kind: 'dismiss_summary', proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, conversationId: managerConversationId },
     ]));
   });
 
@@ -126,7 +126,7 @@ describe.each(['ja', 'en'] as const)('goal proposal confirmation in %s', (lang) 
     }
     context.app.stdin.write(UP);
     context.app.stdin.write(ENTER);
-    await waitFor(() => expect(context.client.commands()).toEqual([{ kind: 'approve_summary', revision: 4, conversationId: managerConversationId }]));
+    await waitFor(() => expect(context.client.commands()).toEqual([{ kind: 'approve_summary', proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, conversationId: managerConversationId }]));
     if (failure === 'result') {
       const operationId = await context.client.operation();
       await waitFor(() => expect(context.app.lastFrame()).not.toContain(getLabel('manager.summary.confirmation', lang)));
@@ -139,7 +139,7 @@ describe.each(['ja', 'en'] as const)('goal proposal confirmation in %s', (lang) 
     });
     context.app.stdin.write(ENTER);
     await waitFor(() => expect(context.client.commands()).toEqual([
-      { kind: 'approve_summary', revision: 4, conversationId: managerConversationId }, { kind: 'dismiss_summary', revision: 4, conversationId: managerConversationId },
+      { kind: 'approve_summary', proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, conversationId: managerConversationId }, { kind: 'dismiss_summary', proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, conversationId: managerConversationId },
     ]));
   });
 
@@ -148,6 +148,6 @@ describe.each(['ja', 'en'] as const)('goal proposal confirmation in %s', (lang) 
     await showProposal(context);
     if (input === DOWN + ENTER) context.app.stdin.write(DOWN);
     context.app.stdin.write(input === DOWN + ENTER ? ENTER : input);
-    await waitFor(() => expect(context.client.commands()).toEqual([{ kind: 'dismiss_summary', revision: 4, conversationId: managerConversationId }]));
+    await waitFor(() => expect(context.client.commands()).toEqual([{ kind: 'dismiss_summary', proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, conversationId: managerConversationId }]));
   });
 });

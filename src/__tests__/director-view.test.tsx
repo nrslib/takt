@@ -21,10 +21,10 @@ const newNoticeTime = new Date(startedAt + 1000).toISOString();
 
 function proposalClient() {
   const managerId = conversationId({ kind: 'repository', repositoryDirectory: '/blog' });
-  const pending = { revision: 4, managerId, repositoryDirectory: '/blog',
+  const pending = { proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, managerId, repositoryDirectory: '/blog',
     summary: { objective: '記事一覧', outOfScope: ['記事編集'], acceptanceCriteria: ['公開記事を一覧できる'], constraints: [] } };
   const client = new ManagerClientDouble({ state: { conversationId: conversationId({ kind: 'daemon' }), assignment: { kind: 'daemon' },
-    revision: 4, pending, approval: null, running: null, interrupted: false },
+    revision: 4, proposals: [pending], approvals: [], running: null, interrupted: false },
   items: [{ kind: 'assignment', assignment: { kind: 'daemon', repositoryDirectories: [] } }] });
   return { client, pending };
 }
@@ -93,7 +93,7 @@ it('shows the director proposal contents and selected manager and submits one ex
   expect(client.commands()).toEqual([]);
   app.stdin.write('\x1b[A');
   app.stdin.write('\r');
-  await vi.waitFor(() => expect(client.commands()).toEqual([{ kind: 'approve_summary', revision: 4, conversationId: client.getSnapshot().state!.conversationId }]));
+  await vi.waitFor(() => expect(client.commands()).toEqual([{ kind: 'approve_summary', proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, conversationId: client.getSnapshot().state!.conversationId }]));
 });
 
 it.each(['ja', 'en'] as const)('switches the director prompt hint between conversation, proposal controls and draft (%s)', async (lang) => {
@@ -101,7 +101,7 @@ it.each(['ja', 'en'] as const)('switches the director prompt hint between conver
   const state = client.getSnapshot().state!;
   const messageHint = getLabel('director.inputHint', lang);
   const proposalHint = getLabel('director.proposalInputHint', lang);
-  client.change({ state: { ...state, pending: null } });
+  client.change({ state: { ...state, proposals: [] } });
   const app = render(createElement(DirectorView, { client, startedAt, lang, onExit: vi.fn() }));
   await vi.waitFor(() => expect(app.lastFrame()).toContain(messageHint));
 
@@ -164,7 +164,7 @@ it.each([
   client.change({ state });
   await vi.waitFor(() => expect(footerKeys(55)).toEqual(compact));
   app.stdin.write('\x1b[27u');
-  await vi.waitFor(() => expect(client.commands()).toEqual([{ kind: 'dismiss_summary', revision: state.revision, conversationId: state.conversationId }]));
+  await vi.waitFor(() => expect(client.commands()).toEqual([{ kind: 'dismiss_summary', proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: state.revision, conversationId: state.conversationId }]));
 });
 
 it('updates the proposal and resets the selected approval on the same director screen', async () => {
@@ -173,10 +173,54 @@ it('updates the proposal and resets the selected approval on the same director s
   await vi.waitFor(() => expect(app.lastFrame()).toContain(pending.summary.objective));
   app.stdin.write('\x1b[A');
   const changed = { ...pending, revision: 5, summary: { ...pending.summary, objective: '検索付き記事一覧' } };
-  client.change({ state: { ...client.getSnapshot().state!, revision: 5, pending: changed } });
+  client.change({ state: { ...client.getSnapshot().state!, revision: 5, proposals: [changed] } });
   await vi.waitFor(() => expect(app.lastFrame()).toContain(changed.summary.objective));
   app.stdin.write('\r');
-  await vi.waitFor(() => expect(client.commands()).toEqual([{ kind: 'dismiss_summary', revision: 5, conversationId: client.getSnapshot().state!.conversationId }]));
+  await vi.waitFor(() => expect(client.commands()).toEqual([{ kind: 'dismiss_summary', proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 5, conversationId: client.getSnapshot().state!.conversationId }]));
+});
+
+it.each(['approve_summary', 'dismiss_summary'] as const)('continues to the next proposal on the same director screen after %s', async (kind) => {
+  const { client, pending } = proposalClient();
+  const a = { ...pending, proposalId: '11111111-1111-4111-8111-111111111111', revision: 1 };
+  const b = { ...pending, proposalId: '22222222-2222-4222-8222-222222222222', revision: 1,
+    summary: { ...pending.summary, objective: '別の登録案' } };
+  const initial = { ...client.getSnapshot().state!, proposals: [a, b] };
+  client.change({ state: initial });
+  const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit: vi.fn() }));
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(a.summary.objective));
+  if (kind === 'approve_summary') app.stdin.write('\x1b[A');
+  app.stdin.write('\r');
+  await vi.waitFor(() => expect(client.commands()).toEqual([
+    { kind, proposalId: a.proposalId, revision: 1, conversationId: initial.conversationId },
+  ]));
+
+  const changed = { ...initial, revision: initial.revision + 1, proposals: [b] };
+  client.change({ state: changed });
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(b.summary.objective));
+  app.stdin.write('\r');
+  await vi.waitFor(() => expect(client.commands()).toEqual([
+    { kind, proposalId: a.proposalId, revision: 1, conversationId: initial.conversationId },
+    { kind: 'dismiss_summary', proposalId: b.proposalId, revision: 1, conversationId: initial.conversationId },
+  ]));
+});
+
+it('resets approval selection when Slack removes the selected proposal and another proposal has the same revision', async () => {
+  const { client, pending } = proposalClient();
+  const a = { ...pending, proposalId: '11111111-1111-4111-8111-111111111111', revision: 1 };
+  const b = { ...pending, proposalId: '22222222-2222-4222-8222-222222222222', revision: 1,
+    summary: { ...pending.summary, objective: 'Slack 操作後に残る案' } };
+  const initial = { ...client.getSnapshot().state!, proposals: [a, b] };
+  client.change({ state: initial });
+  const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit: vi.fn() }));
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(a.summary.objective));
+  app.stdin.write('\x1b[A');
+  const changed = { ...initial, revision: initial.revision + 1, proposals: [b] };
+  client.change({ state: changed });
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(b.summary.objective));
+  app.stdin.write('\r');
+  await vi.waitFor(() => expect(client.commands()).toEqual([
+    { kind: 'dismiss_summary', proposalId: b.proposalId, revision: 1, conversationId: initial.conversationId },
+  ]));
 });
 
 it.each(['disconnected', 'reading'].flatMap((status) => [true, false].map((approve) => ({ status, approve }))))(
@@ -900,14 +944,14 @@ it.each([false, true])('closes an externally removed Director question and retai
     expect(client.commands()).toEqual([]);
 
     const expectedCommands = proposal === undefined ? [] : [
-      { kind: 'approve_summary', revision: proposal.pending.revision, conversationId: state!.conversationId },
+      { kind: 'approve_summary', proposalId: proposal.pending.proposalId, revision: proposal.pending.revision, conversationId: state!.conversationId },
     ];
     if (proposal !== undefined) {
       expect(app.lastFrame()).toContain(getLabel('director.proposalInputHint', 'en'));
       app.stdin.write('\x1b[A');
       app.stdin.write('\r');
       await vi.waitFor(() => expect(client.commands()).toEqual(expectedCommands));
-      client.change({ state: { ...state!, pending: null } });
+      client.change({ state: { ...state!, proposals: [] } });
       await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('director.inputHint', 'en')));
     } else {
       expect(app.lastFrame()).toContain('Original draft');

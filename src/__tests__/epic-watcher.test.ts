@@ -45,7 +45,7 @@ describe('Epic persisted state watcher', () => {
     const event = epicEvents(epic).at(-1)!;
     const id = conversationId({ kind: 'workspace', workspaceId: epic.workspaceId });
     const store = { apply: vi.fn(),
-      read: vi.fn(async () => ({ state: { assignment: { kind: 'workspace', workspaceId: epic.workspaceId }, revision: 0, pending: null, approval: null } })) };
+      read: vi.fn(async () => ({ state: { assignment: { kind: 'workspace', workspaceId: epic.workspaceId }, revision: 0, proposals: [], approvals: [] } })) };
     const routing = { directory: '/config', permits: vi.fn(async () => true) };
     const save = vi.fn(async () => true);
     const outputs: PortOutput[] = [];

@@ -55,8 +55,8 @@ async function respond(request: Request, socket: FakeSocket) {
   if (request.method === 'submit') { submit(request, socket); return; }
   const read = { conversationId: record.id, transferId: randomUUID(), mode: 'initial' as const, revision: 4, stateSequence: 1, operationId: null };
   socket.response(request, { ...(request.method === 'open' ? { attachmentId: randomUUID() } : {}), read });
-  const state = { conversationId: record.id, assignment: record.assignment, revision: 4, pending: record.pending,
-    approval: null, running: null, interrupted: false };
+  const state = { conversationId: record.id, assignment: record.assignment, revision: 4, proposals: [record.proposals[0]!],
+    approvals: [], running: null, interrupted: false };
   for await (const { frame } of conversationTransferFrames(record.id, read, 'snapshot', (async function* () { yield { kind: 'state', state }; })())) {
     socket.emit('data', encodeConversationFrame(frame));
   }
@@ -94,9 +94,9 @@ function controlReads(method: 'open' | 'snapshot') {
 
 async function snapshotWire(revision: number, stateSequence: number) {
   const read = { conversationId: record.id, transferId: randomUUID(), mode: 'initial' as const, revision, stateSequence, operationId: null };
-  const pending = { ...record.pending!, revision };
-  const state = { conversationId: record.id, assignment: record.assignment, revision, pending,
-    approval: null, running: null, interrupted: false };
+  const pending = { ...(record.proposals[0] ?? null)!, revision };
+  const state = { conversationId: record.id, assignment: record.assignment, revision, proposals: [pending],
+    approvals: [], running: null, interrupted: false };
   const item = { kind: 'display_event', event: { id: `revision-${revision}`, message: `Proposal ${revision}` } };
   const wire: Buffer[] = [];
   for await (const { frame } of conversationTransferFrames(record.id, read, 'snapshot', (async function* () {
@@ -290,7 +290,7 @@ it('authenticates the current owner and opens the resolved identity with CLI ove
   await value.connect();
   expect(doubles.ensure).toHaveBeenCalledExactlyOnceWith({ retainConnection: true });
   await vi.waitFor(() => expect(value.getSnapshot().readStatus).toBe('complete'));
-  expect(value.getSnapshot()).toMatchObject({ connection: 'connected', state: { conversationId: record.id, pending: record.pending } });
+  expect(value.getSnapshot()).toMatchObject({ connection: 'connected', state: { conversationId: record.id, proposals: record.proposals } });
   expect(sockets[0]!.requests.map(({ method }) => method)).toEqual(['hello', 'open']);
   expect(sockets[0]!.requests[1]!.params).toEqual({ ...selected, agentOverrides: { provider: 'mock', model: 'chosen' } });
   expect(listener).toHaveBeenCalled(); unsubscribe();
@@ -302,8 +302,8 @@ it('authenticates the current owner and opens the resolved identity with CLI ove
 it('receives the waiting count in a state update and clears it when the queue drains', async () => {
   const value = client(); await value.connect();
   for (const [index, queuedMessageCount] of [2, undefined].entries()) {
-    const state = { conversationId: record.id, assignment: record.assignment, revision: 4, pending: record.pending,
-      approval: null, running: null, interrupted: false, ...(queuedMessageCount === undefined ? {} : { queuedMessageCount }) };
+    const state = { conversationId: record.id, assignment: record.assignment, revision: 4, proposals: [record.proposals[0]!],
+      approvals: [], running: null, interrupted: false, ...(queuedMessageCount === undefined ? {} : { queuedMessageCount }) };
     const metadata = { transferId: randomUUID(), revision: 4, stateSequence: index + 2, operationId: null };
     for await (const { frame } of conversationTransferFrames(record.id, metadata, 'output', (async function* () {
       yield { kind: 'pending', state };
@@ -354,8 +354,8 @@ it.each([
   await vi.waitFor(() => expect(pending).toBeDefined());
   const { request, socket } = pending!;
   const read = { conversationId: record.id, transferId: randomUUID(), mode: 'initial' as const, revision: 4, stateSequence: 2, operationId: null };
-  const state = { conversationId: record.id, assignment: record.assignment, revision: 4, pending: record.pending,
-    approval: null, running: null, interrupted: false };
+  const state = { conversationId: record.id, assignment: record.assignment, revision: 4, proposals: [record.proposals[0]!],
+    approvals: [], running: null, interrupted: false };
   const items = [
     { kind: 'assignment', assignment: { ...record.assignment, repositoryDirectories: ['/repository'] } },
     { kind: 'display_event', event: { id: 'after-response', message: 'Current conversation information' } },

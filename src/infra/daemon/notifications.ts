@@ -6,6 +6,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod/v4';
 import { FileAsyncLock } from './lock.js';
 import { ensurePrivateDirectory, hasCode, readEntirePrivateFile, writePrivateFile } from './privateFile.js';
+import { ProposalsSchema } from '../conversations/schema.js';
 
 const managerId = z.string().regex(/^manager-[a-f0-9]{64}$/);
 export const DirectorNotificationTargetSchema = z.union([
@@ -18,9 +19,10 @@ export const DirectorNotificationSubjectSchema = z.object({
 
 const notification = z.object({ id: z.string().min(1).max(128), message: z.string().min(1), turnOperationId: z.string().min(1).optional(),
   conversationId: z.string().min(1).optional(),
+  proposalEvent: z.object({ proposals: ProposalsSchema }).strict().optional(),
   subject: DirectorNotificationSubjectSchema.optional() }).strict();
 const storedNotification = notification.extend({ clearOperationId: z.string().min(1).nullable().optional() });
-export type DirectorNotification = Pick<z.infer<typeof notification>, 'id' | 'message'>;
+export type DirectorNotification = Pick<z.infer<typeof notification>, 'id' | 'message' | 'proposalEvent'>;
 export type DirectorNotificationSubject = NonNullable<z.infer<typeof notification>['subject']>;
 type Notification = z.infer<typeof notification>;
 interface StoredNotice {

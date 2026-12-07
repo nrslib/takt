@@ -879,6 +879,7 @@ it('accepts another registration when the live result of an approval arrives aft
   // 実際のクライアントは読取を終えると新しいスナップショットを通知する。
   client.refresh.mockImplementation(async () => { client.change({}); });
   await showProposal(context);
+  const proposalId = client.getSnapshot().state!.proposals[0]!.proposalId;
   approveSummary(context);
   await waitFor(() => expect(app.lastFrame()).not.toContain(getLabel('manager.summary.confirmation', 'en')));
   const operationId = await client.operation();
@@ -889,8 +890,8 @@ it('accepts another registration when the live result of an approval arrives aft
   await waitFor(() => expect(app.lastFrame()).toContain(getLabel('manager.summary.confirmation', 'en')));
   approveSummary(context);
   await waitFor(() => expect(client.commands()).toEqual([
-    { kind: 'approve_summary', revision: 4, conversationId: managerConversationId },
-    { kind: 'approve_summary', revision: 4, conversationId: managerConversationId },
+    { kind: 'approve_summary', proposalId, revision: 4, conversationId: managerConversationId },
+    { kind: 'approve_summary', proposalId, revision: 4, conversationId: managerConversationId },
   ]));
 });
 

@@ -121,11 +121,10 @@ it.each([SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS])('routes the emitted director %
     repositories: [{ ...options.repositories[0]!, channelId: 'C0DIR', allowedUserIds: ['U0BBB'] }] });
   try {
     const id = conversationId({ kind: 'daemon' });
-    const pending = { revision: 4, repositoryDirectory: '/blog',
+    const pending = { proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, repositoryDirectory: '/blog',
       managerId: conversationId({ kind: 'repository', repositoryDirectory: '/blog' }),
       summary: { objective: '記事一覧', outOfScope: [], acceptanceCriteria: ['一覧できる'], constraints: [] } };
-    await ports.delivery.deliver(id, { kind: 'pending', state: { conversationId: id, assignment: { kind: 'daemon' },
-      revision: 4, pending, approval: null, running: null, interrupted: false } }, { revision: 4, stateSequence: 1, operationId: null });
+    await ports.notifications.deliver([{ id: `proposal-${actionId}`, message: '記事一覧', proposalEvent: { proposals: [pending] } }]);
     expect(client.postMessage).toHaveBeenCalledOnce();
     const blocks = client.postMessage.mock.calls[0]![2];
     const button = blocks.flatMap((block) => block.type === 'actions' ? block.elements : [])
@@ -140,7 +139,7 @@ it.each([SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS])('routes the emitted director %
     await receive(goalAction('C0DIR', 'U0AAA', actionId, button.value));
     expect(input.open).toHaveBeenCalledWith(expect.objectContaining({ conversationId: id, assignment: { kind: 'daemon' } }), expect.any(Object));
     expect(input.submit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ command:
-      actionId === SLACK_GOAL_APPROVE ? { kind: 'approve_summary', revision: 4, conversationId: id, requirePending: true } : { kind: 'dismiss_summary', revision: 4, conversationId: id } }));
+      actionId === SLACK_GOAL_APPROVE ? { kind: 'approve_summary', proposalId: pending.proposalId, revision: 4, conversationId: id, requirePending: true } : { kind: 'dismiss_summary', proposalId: pending.proposalId, revision: 4, conversationId: id } }));
     expect(managerPort.receiveAction).not.toHaveBeenCalled();
     expect(managerPort.receive).not.toHaveBeenCalled();
   } finally { await ports.close(); }
@@ -150,10 +149,10 @@ it('routes a director proposal button in its thread even without an inquiry bind
   const { client, options } = directorFixture();
   const ports = await createDaemonSlackPorts({ ...options, repositories: [] });
   try {
-    const value = JSON.stringify({ conversationId: conversationId({ kind: 'daemon' }), revision: 4 });
+    const value = JSON.stringify({ conversationId: conversationId({ kind: 'daemon' }), proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4 });
     await client.start.mock.calls[0]![0](goalAction('C0DIR', 'U0AAA', SLACK_GOAL_APPROVE, value, 'parent'));
     expect(input.submit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      command: { kind: 'approve_summary', revision: 4, conversationId: conversationId({ kind: 'daemon' }), requirePending: true } }));
+      command: { kind: 'approve_summary', proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, conversationId: conversationId({ kind: 'daemon' }), requirePending: true } }));
   } finally { await ports.close(); }
 });
 

@@ -31,7 +31,7 @@ export class ManagerClientDouble {
     const record = conversationRecord(cwd);
     this.view = { connection: 'connected', readStatus: 'complete', error: null,
       state: { conversationId: record.id, assignment: record.assignment, revision: 4,
-        pending: null, approval: null, running: null, interrupted: false },
+        proposals: [], approvals: [], running: null, interrupted: false },
       items: [{ kind: 'assignment', assignment: { kind: 'repository', repositoryDirectory: cwd, repositoryDirectories: [cwd] } }],
       ...change };
   }
@@ -62,7 +62,7 @@ export class ManagerClientDouble {
   }
   proposal(summary: ManagerGoalSummary, revision = 4): void {
     this.change({ state: { ...this.view.state!, revision, running: null,
-      pending: { revision, repositoryDirectory: cwd, summary } } });
+      proposals: [{ proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',  revision, repositoryDirectory: cwd, summary }] } });
   }
   commands(): ConversationCommand[] { return this.submit.mock.calls.map(([command]) => command); }
   async operation(): Promise<string> {

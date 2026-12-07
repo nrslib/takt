@@ -43,7 +43,7 @@ describe('event driven daemon dispatcher', () => {
     const event: AcceptedEvent = { ...input('approved', managerId, 'other'), operationId: 'approved-operation', acceptedSequence: 1,
       lane: 'other', source: 'director', event: {
       kind: 'director_message', directorConversationId: conversationId({ kind: 'daemon' }), origin: 'human', text: 'Register approved proposal',
-      registration: { directorConversationId: conversationId({ kind: 'daemon' }), managerId, revision: 4,
+      registration: { proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', directorConversationId: conversationId({ kind: 'daemon' }), managerId, revision: 4,
         repositoryDirectory: '/project', summary: { objective: 'Approved', acceptanceCriteria: ['Original criterion'], outOfScope: [], constraints: [] } },
     } };
     await store.accept(event);
@@ -75,7 +75,7 @@ describe('event driven daemon dispatcher', () => {
   ])('rejects $kind from a human command that is not a message without blocking other state requests', async (request) => {
     const h = await harness();
     await h.dispatcher.accept({ ...input('summary'), event: { kind: 'human_command',
-      command: { kind: 'dismiss_summary', revision: 1, conversationId: input('summary').conversationId }, speaker: { namespace: 'test', id: 'operator' } } });
+      command: { proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', kind: 'dismiss_summary', revision: 1, conversationId: input('summary').conversationId }, speaker: { namespace: 'test', id: 'operator' } } });
     const active = await h.runner.started(1);
     try {
       expect(await h.dispatcher.request(active.turn, request, active.signal))
@@ -487,7 +487,7 @@ describe('event driven daemon dispatcher', () => {
     await h.dispatcher.control(interrupt(t1.turn));
     const change = {
       operationId: 'interrupt-cleanup', expectedVersion: 0,
-      session: { ...turnState().session, sessionId: 'resumable-session' }, approval: null,
+      session: { ...turnState().session, sessionId: 'resumable-session' }, approvals: [],
     };
     await h.dispatcher.post({ kind: 'turn_finished', turn: { ...t1.turn, generation: t1.turn.generation + 1 }, outcome: { kind: 'interrupted', change } });
     expect(h.owner.apply).not.toHaveBeenCalled();

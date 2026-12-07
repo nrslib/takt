@@ -14,7 +14,7 @@ function fixture() {
     images: { paste: { routeInput: vi.fn(() => false), flushPending: vi.fn(), captureClipboard: vi.fn() },
       hasPending: () => false, defer: (action) => action(), resolve: async (text) => ({ text, ids: [] }), stop: async () => {} },
     currentHandlers: { current: null },
-    exiting: { current: false }, active: { current: true }, registering: { current: false }, savingAnswer: { current: null }, editorRef: { current: createEditorState('answer') },
+    exiting: { current: false }, active: { current: true }, submittingProposal: { current: false }, savingAnswer: { current: null }, editorRef: { current: createEditorState('answer') },
     edit: vi.fn(), submit: vi.fn(), abortTurn: vi.fn(), onExit: vi.fn(), browseTools: vi.fn(), contentWidth: 80, canApprove: true,
     abortConfirmation: { abortTarget: null, setAbortTarget: vi.fn(), handleInput: vi.fn() },
     questionAnswer: { answerTarget: null, bodyText: '', bodyRange: undefined, discussion: null, finishDiscussion: vi.fn(() => null), clearAnswer: vi.fn(() => true), beginAnswer: vi.fn(), switchToFreeText: vi.fn(),
@@ -110,7 +110,7 @@ it('replays deferred keys against the latest screen state', () => {
 it('submits /verify from the TUI without dismissing the pending proposal while typing', () => {
   const f = fixture();
   f.options.editorRef.current = createEditorState('/verif');
-  f.options.summaryApproval.pending = { revision: 1, repositoryDirectory: '/repo', summary: {
+  f.options.summaryApproval.pending = { proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 1, repositoryDirectory: '/repo', summary: {
     objective: 'Export', outOfScope: [], acceptanceCriteria: ['Check specifications'], constraints: [],
     specifications: { gherkin: 'Feature: Export' },
   } };

@@ -20,19 +20,19 @@ const mode = z.enum(['initial', 'delta']);
 export const ConversationReadMetadataSchema = z.object({ ...version, transferId: z.uuid(), conversationId: ConversationIdSchema, mode }).strict();
 export type ConversationReadMetadata = z.infer<typeof ConversationReadMetadataSchema>;
 const stateSchema = z.object({ conversationId: ConversationIdSchema, assignment: ConversationAssignmentSchema,
-  revision: sequence, pending: PendingSummarySchema.nullable(), approval: ApprovalSchema.nullable(),
+  revision: sequence, proposals: z.array(PendingSummarySchema), approvals: z.array(ApprovalSchema),
   running: RunningOperationSchema.omit({ owner: true }).extend({ kind: z.string().min(1), generation: sequence.optional(), startedAt: sequence.optional() }).nullable(), interrupted: z.boolean(),
   queuedMessageCount: sequence.optional() }).strict()
   .superRefine((state, ctx) => {
-    if (state.assignment.kind === 'daemon' && [state.pending, state.approval].some((value) => value !== null && value.managerId === undefined)) {
+    if (state.assignment.kind === 'daemon' && [...state.proposals, ...state.approvals].some((value) => value.managerId === undefined)) {
       ctx.addIssue({ code: 'custom', message: 'Director proposal requires its manager' });
     }
-    if (conversationId(state.assignment) !== state.conversationId || state.pending !== null && state.pending.revision !== state.revision) {
+    if (conversationId(state.assignment) !== state.conversationId || state.assignment.kind !== 'daemon' && (state.proposals.length > 1 || state.proposals.some((value) => value.revision !== state.revision))) {
       ctx.addIssue({ code: 'custom', message: 'Inconsistent conversation state' });
     }
     const assignment = state.assignment;
-    if (assignment.kind === 'repository' && [state.pending, state.approval].some((value) =>
-      value !== null && value.repositoryDirectory !== assignment.repositoryDirectory)) {
+    if (assignment.kind === 'repository' && [...state.proposals, ...state.approvals].some((value) =>
+      value.repositoryDirectory !== assignment.repositoryDirectory)) {
       ctx.addIssue({ code: 'custom', message: 'Inconsistent repository state' });
     }
   });

@@ -1396,7 +1396,7 @@ it('settles interruption after a save commits before its reply reaches the child
     createBusiness: () => ({ async close() {}, async execute(input, io) {
       const state = new TurnConversationState(input.state, io);
       try {
-        await state.save({ proposal: { revision: state.current.revision + 1, pending: null } });
+        await state.save({ proposal: { revision: state.current.revision + 1, proposals: [] } });
         throw new Error('Expected shutdown before reply');
       } catch (error) {
         if (!io.signal.aborted) throw error;
@@ -1454,8 +1454,8 @@ it('recovers the reserved goal ID after its registration event leaves the inbox 
   const path = join(f.repository, '.takt', 'goals', goal.id, 'goal.json');
   await mkdir(join(path, '..'), { recursive: true }); await writeFile(path, JSON.stringify(goal));
   expect(await f.conversations.store.save({ conversationId: f.id, operationId: 'reserve', generation: 1 }, {
-    operationId: 'reserved-goal', expectedVersion: 0, proposal: { revision: 1, pending: { revision: 1, repositoryDirectory: f.repository, summary } },
-    approval: { state: 'reserved', revision: 1, goalId: goal.id, repositoryDirectory: f.repository },
+    operationId: 'reserved-goal', expectedVersion: 0, proposal: { revision: 1, proposals: [{ proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',  revision: 1, repositoryDirectory: f.repository, summary }] },
+    approvals: [{ proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', state: 'reserved', revision: 1, goalId: goal.id, repositoryDirectory: f.repository }],
   }, new AbortController().signal)).toMatchObject({ kind: 'state_saved' });
   const files = new DaemonPersistedFiles(f.directory);
   const inbox = await files.inboxDirectory(f.repository); await mkdir(inbox, { recursive: true });
@@ -1466,10 +1466,10 @@ it('recovers the reserved goal ID after its registration event leaves the inbox 
   await receiveInboxChange({ target, path: eventPath, removed: false, generation: 'registration', value: {} }, files, f.conversations, f.dispatcher);
   const registration = await f.runner.started(1);
   expect(await readdir(inbox)).toEqual([]);
-  expect((await f.conversations.store.read(f.id))?.state.approval?.state).toBe('reserved');
+  expect(((await f.conversations.store.read(f.id))?.state.approvals[0] ?? null)?.state).toBe('reserved');
   await f.runner.finish(registration, { kind: 'interrupted' });
   accepted(await f.dispatcher.accept({ ...input('reapprove', f.id), event: { kind: 'human_command',
-    speaker: { namespace: 'local', id: 'operator' }, command: { kind: 'approve_summary', revision: 1, conversationId: f.id } } }));
+    speaker: { namespace: 'local', id: 'operator' }, command: { proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', kind: 'approve_summary', revision: 1, conversationId: f.id } } }));
   const retry = await f.runner.started(2);
   const resolve = vi.fn();
   const service = createConversationTurnService(f.directory, { resolve, async close() {} });
@@ -1477,7 +1477,7 @@ it('recovers the reserved goal ID after its registration event leaves the inbox 
     request: (request) => f.dispatcher.request(retry.turn, request, retry.signal) });
   expect(outcome).toMatchObject({ kind: 'completed', result: { kind: 'goal_registered', goal: { id: goal.id } } });
   await f.runner.finish(retry, outcome);
-  expect((await f.conversations.store.read(f.id))?.state.approval).toMatchObject({ state: 'registered', goalId: goal.id });
+  expect(((await f.conversations.store.read(f.id))?.state.approvals[0] ?? null)).toMatchObject({ state: 'registered', goalId: goal.id });
   expect(await readdir(join(f.repository, '.takt', 'goals'))).toEqual([goal.id]);
   expect(resolve).not.toHaveBeenCalled();
 });
@@ -1615,7 +1615,7 @@ it.each([false, true])('reads the complete saved result before its event turn (i
     const call = await f.runner.started(3);
     const outcome = await executeDirector(call);
     expect(outcome).toMatchObject({ kind: 'completed', result: { kind: 'reply', message: reply } });
-    expect(turnData(callProvider.mock.calls[0]![0])).toEqual({ text: followUp, speaker: { namespace: 'test', id: 'person' },
+    expect(turnData(callProvider.mock.calls[0]![0])).toEqual({ text: followUp, proposals: [], speaker: { namespace: 'test', id: 'person' },
       availableManagerResults: [{ operationId, managerId: f.id }] });
     await f.runner.finish(call, outcome);
   } finally {
@@ -1662,7 +1662,7 @@ it('processes a director message and records the error when result candidates ca
   accepted(await f.dispatcher.accept(input(text, director)));
   const call = await f.runner.started(1);
   const service = goalAnswerService(f.directory, async ({ prompt }) => {
-    expect(turnData(prompt)).toEqual({ text, speaker: { namespace: 'test', id: 'person' }, managerResultLookupFailed: true });
+    expect(turnData(prompt)).toEqual({ text, proposals: [], speaker: { namespace: 'test', id: 'person' }, managerResultLookupFailed: true });
     return { message: 'I could not verify the result', summary: null, sessionId: 'director-session', assignment: undefined };
   });
   const malformed = join(f.directory, 'daemon-events', 'invalid-event.json');
@@ -1784,7 +1784,7 @@ it.each(['notice-only', 'second-target-rejected'] as const)('finishes a Director
         expect(firstTextContent(rejected.content)).toContain('Manager is outside the daemon assignment');
       }
       return { persona: 'director', status: 'done', timestamp: new Date(), content: '', structuredOutput: {
-        message: scenario === 'notice-only' ? '' : unsent, summary: null,
+        message: scenario === 'notice-only' ? '' : unsent, summary: null, proposalAction: null,
       } };
     } finally { await client.close(); }
   });
@@ -1965,7 +1965,7 @@ it('reads legacy proposal, session and accepted human/director queues while pres
   await writeFile(join(f.repository, '.takt', 'goals', goal.id, 'goal.json'), JSON.stringify(goal));
   const call = await f.runner.started(1);
   expect(call.input.event.event).toMatchObject({ kind: 'human_command', command: { text: 'kept human input' } });
-  expect(call.input.state).toMatchObject({ revision: 4, session: { sessionId: 'provider-session' }, pending: record.pending });
+  expect(call.input.state).toMatchObject({ revision: 4, session: { sessionId: 'provider-session' }, proposals: [record.proposals[0]!] });
   const read = await f.dispatcher.snapshot(f.id); const items = [];
   for await (const item of read.items) items.push(item);
   read.complete();
