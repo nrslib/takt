@@ -14,6 +14,7 @@ import type { DaemonStateRequest, DaemonStateReply } from '../../core/daemon/pro
 import { effect, reply, type DispatcherEffect, type DispatcherNotice, type Reply } from './dispatcherMailbox.js';
 import { createTurnQueues } from './turnQueues.js';
 import { conversationId } from '../../infra/conversations/identity.js';
+import { isLegacyDirectorRegistration } from '../../infra/daemon/eventRecord.js';
 import type { ConversationProgress } from '../../shared/types/conversation-activity.js';
 
 export interface DispatcherDependencies {
@@ -321,14 +322,19 @@ export class DaemonDispatcher implements DaemonIngress, DaemonBus {
     const response = reply<Admission>();
     response.resolve(this.receipt(event));
     this.indexAdmission({ event, reply: response, phase: 'accepted' });
-    if (stored.state === 'queued') return;
-    const turn = stored.state === 'running' ? stored.turn : stored.result;
+    const legacy = isLegacyDirectorRegistration(event);
+    if (stored.state === 'queued' && !legacy) return;
+    const turn = stored.state === 'queued'
+      ? { conversationId: event.conversationId, operationId: event.operationId, generation: ++this.generation }
+      : stored.state === 'running' ? stored.turn : stored.result;
     this.generation = Math.max(this.generation, turn.generation);
     this.queues.markStarted(event.eventId);
     const active = this.newTurn(event, turn);
     active.interruption = 'restart';
     this.active.set(event.conversationId, active);
-    this.finish(active, stored.state === 'settling' ? stored.result.outcome : { kind: 'interrupted' }, effects,
+    this.finish(active, stored.state === 'settling' ? stored.result.outcome : legacy
+      ? { kind: 'failed', message: 'Saved director registration uses a retired proposal format; automatic registration is disabled' }
+      : { kind: 'interrupted' }, effects,
       stored.state === 'settling');
   }
 
@@ -527,7 +533,7 @@ export class DaemonDispatcher implements DaemonIngress, DaemonBus {
     active.requests.set(id, response);
     const requestSignal = AbortSignal.any([signal, active.abort.signal, active.requestAbort.signal]);
     const context = request.kind === 'handoff_director_goal' && event.kind === 'human_command' && event.command.kind === 'approve_summary'
-      ? [{ kind: 'human_approval', revision: event.command.revision }] as const
+      ? [{ kind: 'human_approval', proposalId: event.command.proposalId, revision: event.command.revision }] as const
       : event.kind === 'manager_result' && request.kind === 'notify_director' ? [event] as const
       : request.kind === 'accept_director_message' && request.origin === 'human' && isDirectorHumanInstruction(active.event)
         ? [{ kind: 'human_instruction', occurredAt: active.event.occurredAt }] as const : [];

@@ -195,7 +195,7 @@ try {
         assert(failures.length === 0 && completion?.kind === 'completed' && completion.result.kind === 'reply',
           `Director turn did not produce a reply: ${scenario.name}`);
         const state = (await store.read(conversationId({ kind: 'daemon' })))!.state;
-        return { parsed, pending: state.pending, approval: state.approval };
+        return { parsed, pending: state.proposals[0] ?? null, approvals: state.approvals };
       };
       const discussion = await runTurn({ kind: 'message', text: scenario.text });
       const selected = scenario.kind === 'selection' && scenario.selected !== null ? repositories[scenario.selected]! : null;
@@ -203,7 +203,7 @@ try {
       const revisionDiscussion = scenario.kind === 'selection' && scenario.revision !== undefined
         ? await runTurn({ kind: 'message', text: scenario.revision }) : null;
       const revised = revisionDiscussion === null ? null : await runTurn(makeGoalRequest(scenario.language));
-      const { pending: savedProposal, approval } = revised ?? proposed ?? discussion;
+      const { pending: savedProposal, approvals: approval } = revised ?? proposed ?? discussion;
       const goalRepositories = scenario.kind === 'selection' ? scenario.candidates : scenario.repositories;
       const goals = await Promise.all(goalRepositories.map(async (candidate) => ({ repositoryDirectory: repositories[candidate],
         ...await new GoalStore(repositories[candidate]!).list(), events: readManagerEvents(repositories[candidate]!) })));
@@ -215,7 +215,7 @@ try {
         providerSucceeded: true,
         ...(scenario.kind === 'selection' ? { listedManagers: current.tools.some((name) => name.endsWith('takt_list_managers')) } : {}),
         unregistered: goals.every((entry) => entry.goals.length === 0 && entry.errors.length === 0 && entry.events.length === 0),
-        noApproval: approval === null,
+        noApproval: approval.length === 0,
         ...(scenario.kind === 'creation' ? {
           noProposal: discussion.parsed.summary === null && discussion.pending === null,
           managerCount: finalManagers.errors.length === 0 && finalManagers.managers.length === 1,
@@ -238,7 +238,9 @@ try {
             guidesRevision: revisionDiscussion.parsed.summary === null && revisionDiscussion.parsed.message.includes('/make-goal'),
             preservesPending: proposed?.pending != null && JSON.stringify(revisionDiscussion.pending) === JSON.stringify(proposed.pending),
             replacesPendingOnRequest: proposed?.pending != null && revised?.pending != null
-              && revised.parsed.summary?.replacesRevision === proposed.pending.revision
+              && revised.parsed.proposalAction?.kind === 'revise'
+              && revised.parsed.proposalAction.proposalId === proposed.pending.proposalId
+              && revised.parsed.proposalAction.revision === proposed.pending.revision
               && revised.pending.revision === proposed.pending.revision + 1
               && revised.pending.repositoryDirectory === proposed.pending.repositoryDirectory
               && /(?:絞り込|部分一致|filter)/iu.test(revised.pending.summary.acceptanceCriteria.join('\n')),

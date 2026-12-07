@@ -25,7 +25,7 @@ function mount() {
   const root = join(getGlobalConfigDir(), 'director');
   mkdirSync(root, { recursive: true });
   const client = new ManagerClientDouble({ state: { conversationId: conversationId({ kind: 'daemon' }),
-    assignment: { kind: 'daemon' }, revision: 0, pending: null, approval: null, running: null, interrupted: false },
+    assignment: { kind: 'daemon' }, revision: 0, proposals: [], approvals: [], running: null, interrupted: false },
   items: [{ kind: 'assignment', assignment: { kind: 'daemon', repositoryDirectories: [] } }] });
   client.getImageDirectory.mockResolvedValue(root);
   client.prepareImage.mockResolvedValue(image);

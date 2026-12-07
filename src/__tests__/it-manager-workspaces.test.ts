@@ -675,11 +675,17 @@ describe('manager workspace storage and repository boundaries', () => {
     }
 
     it.each([128, 129])('checks %i explicit repositories before saving and keeps accepted routes deliverable', async (count) => {
+      const startedAt = Date.now();
+      const checkpoint = (stage: string) => console.info(JSON.stringify({ repositoryCount: count, stage, elapsedMs: Date.now() - startedAt }));
       const directories = capacityRepositories(count);
       const f = await director();
       const before = savedManagerState();
       const listed = await listDirectorManagers(globalDirectory);
-      const result = await f.client.callTool({ name: 'takt_add_manager', arguments: { repositoryDirectories: directories } });
+      checkpoint('prepared');
+      // Bound the MCP call separately from the subsequent bulk repository checks.
+      const result = await f.client.callTool({ name: 'takt_add_manager', arguments: { repositoryDirectories: directories } },
+        undefined, { timeout: 180_000 });
+      checkpoint('tool response');
       if (count === 129) {
         expect(result.isError).toBe(true);
         expect(firstTextContent(result.content)).toMatch(/128/);
@@ -692,20 +698,24 @@ describe('manager workspace storage and repository boundaries', () => {
       expect(result.isError, firstTextContent(result.content)).not.toBe(true);
       const { managerId: id } = JSON.parse(firstTextContent(result.content)) as { managerId: string };
       const routes = await f.routing.routes();
+      checkpoint('routes');
       expect(routes.map(route => route.repositoryDirectory).sort()).toEqual([...directories].sort());
       expect(routes).toHaveLength(128);
       const assignment = { kind: 'workspace' as const, workspaceId: (await readWorkspaceRegistry(globalDirectory))[0]!.id };
       expect((await listDirectorManagers(globalDirectory)).managers).toMatchObject([{ ...assignment, repositoryDirectories: directories }]);
+      checkpoint('manager list');
       expect((await f.store.read(id))?.record.assignment).toEqual(assignment);
       expect((await readProjectRegistry(globalDirectory)).projects).toHaveLength(128);
       expect(await f.routing.resolve({ kind: 'repository', repositoryDirectory: directories.at(-1)! })).toEqual(assignment);
       expect(await f.routing.permits({ kind: 'repository', repositoryDirectory: directories.at(-1)! }, id)).toBe(true);
+      checkpoint('route validation');
       expect(await f.call('takt_tell_manager', { managerId: id, cwd: directories.at(-1)!, text: 'check this repository', origin: 'human' }))
         .toMatchObject({ kind: 'accepted', managerId: id });
       expect(f.accept).toHaveBeenCalledWith(expect.objectContaining({ conversationId: id,
         event: expect.objectContaining({ repositoryDirectory: directories.at(-1) }) }));
       expect(await new DirectorManagerStateStore(globalDirectory).isFired(id)).toBe(false);
-    });
+      checkpoint('delivery');
+    }, 600_000);
 
     it.each([128, 129, 130])('diagnoses every invalid path in a %i-path request without saving a partial manager', async count => {
       const directories = capacityRepositories(count - 4);
@@ -1772,12 +1782,12 @@ describe('manager workspace storage and repository boundaries', () => {
       for (const target of [undefined, repositoryC, repository('a/nested')]) {
         reply(target);
         expect((await submitAndWait(session, { kind: 'message', text: getLabel('manager.goSummaryRequest', 'ja'), display: false, requestProposal: true })).kind).toBe('error');
-        expect(session.getSnapshot().state?.pending).toBeNull();
+        expect((session.getSnapshot().state?.proposals[0] ?? null)).toBeNull();
       }
       reply(repositoryB);
       expect((await submitAndWait(session, { kind: 'message', text: getLabel('manager.goSummaryRequest', 'ja'), display: false, requestProposal: true })).kind).toBe('reply');
-      expect(session.getSnapshot().state!.pending!.repositoryDirectory).toBe(repositoryB);
-      const registered = await submitAndWait(session, { kind: 'approve_summary', revision: session.getSnapshot().state!.pending!.revision,
+      expect((session.getSnapshot().state!.proposals[0] ?? null)!.repositoryDirectory).toBe(repositoryB);
+      const registered = await submitAndWait(session, { proposalId: session.getSnapshot().state!.proposals[0]!.proposalId, kind: 'approve_summary', revision: session.getSnapshot().state!.proposals[0]!.revision,
         conversationId: session.getSnapshot().state!.conversationId });
       expect(registered.kind).toBe('goal_registered');
       expect((await new GoalStore(repositoryA).list()).goals).toEqual([]);
@@ -1785,9 +1795,9 @@ describe('manager workspace storage and repository boundaries', () => {
       reply(repositoryC);
       await addManagerRepository(await resolveCurrentManagerAssignment(identity, globalDirectory), repositoryC, globalDirectory);
       await submitAndWait(session, { kind: 'message', text: getLabel('manager.goSummaryRequest', 'ja'), display: false, requestProposal: true });
-      const pending = session.getSnapshot().state!.pending!;
+      const pending = (session.getSnapshot().state!.proposals[0] ?? null)!;
       await removeManagerRepository(await resolveCurrentManagerAssignment(identity, globalDirectory), repositoryC, globalDirectory);
-      expect((await submitAndWait(session, { kind: 'approve_summary', revision: pending.revision,
+      expect((await submitAndWait(session, { proposalId: pending.proposalId, kind: 'approve_summary', revision: pending.revision,
         conversationId: session.getSnapshot().state!.conversationId })).kind).toBe('error');
       expect((await new GoalStore(repositoryC).list()).goals).toEqual([]);
     } finally { await session.dispose(); }

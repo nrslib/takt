@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createSlackClient, type SlackEvent } from '../infra/slack/client.js';
 import type { MarkdownBlock } from '@slack/types';
+import { WebAPIPlatformError, WebAPIRateLimitedError } from '@slack/web-api';
 
 const sdk = vi.hoisted(() => ({ start: vi.fn(), disconnect: vi.fn(), post: vi.fn(), update: vi.fn(), on: vi.fn(), socket: vi.fn(), web: vi.fn(), error: vi.fn() }));
 vi.mock('@slack/socket-mode', () => ({ LogLevel: { ERROR: 'error' }, SocketModeClient: class {
@@ -9,7 +10,7 @@ vi.mock('@slack/socket-mode', () => ({ LogLevel: { ERROR: 'error' }, SocketModeC
   start = sdk.start;
   disconnect = sdk.disconnect;
 } }));
-vi.mock('@slack/web-api', () => ({ WebClient: class {
+vi.mock('@slack/web-api', async (importOriginal) => ({ ...await importOriginal<typeof import('@slack/web-api')>(), WebClient: class {
   constructor(token: string, options: unknown) { sdk.web(token, options); }
   chat = { postMessage: sdk.post, update: sdk.update };
 } }));
@@ -40,7 +41,7 @@ it.each(['rejected', 'failed'] as const)('contains update diagnostics when an ex
 
 it('posts a channel parent with blocks and preserves the returned timestamp as a string', async () => {
   const client = createSlackClient({ appToken: 'app', botToken: 'bot' });
-  sdk.post.mockResolvedValueOnce({ ok: true, ts: '1700000000.000001' });
+  sdk.post.mockResolvedValueOnce({ ok: true, ts: '1700000000.000001', response_metadata: { warnings: ['message_truncated'] } });
   const blocks = [{ type: 'section' as const, text: { type: 'plain_text' as const, text: 'Question' } }];
   expect(await client.postMessage('C0123', 'Question', blocks)).toEqual({ kind: 'delivered', parentTs: '1700000000.000001' });
   expect(sdk.post).toHaveBeenCalledExactlyOnceWith({ channel: 'C0123', text: 'Question', blocks, unfurl_links: false, unfurl_media: false });
@@ -62,7 +63,7 @@ it('passes the original Markdown block and fallback text to chat.postMessage in 
 it.each([{ ok: true }, { ok: false }, { ok: true, ts: 123 }])('does not claim a parent binding for an invalid post response %j', async (response) => {
   const client = createSlackClient({ appToken: 'app', botToken: 'bot' });
   sdk.post.mockResolvedValueOnce(response);
-  expect((await client.postMessage('C0123', 'Question', [])).kind).toBe('unavailable');
+  expect(await client.postMessage('C0123', 'Question', [])).toEqual({ kind: 'unavailable', reason: 'Slack inquiry unavailable' });
   expect(sdk.post).toHaveBeenCalledOnce();
   await client.close();
 });
@@ -77,6 +78,131 @@ it('contains credentials in a failed post without retrying', async () => {
     expect(JSON.stringify(value)).not.toContain('xapp-test-1');
     expect(JSON.stringify(value)).not.toContain('xoxb-test-2');
   }
+  await client.close();
+});
+
+it.each([
+  'access_denied',
+  'accesslimited',
+  'account_inactive',
+  'agent_prompt_display_not_allowed',
+  'app_access_restricted',
+  'as_user_not_supported',
+  'attachment_payload_limit_exceeded',
+  'cannot_reply_to_message',
+  'channel_not_found',
+  'deprecated_endpoint',
+  'draft_already_deleted',
+  'draft_has_conflict',
+  'draft_not_found',
+  'duplicate_channel_not_found',
+  'duplicate_message_not_found',
+  'ekm_access_denied',
+  'enterprise_is_restricted',
+  'invalid_arg_name',
+  'invalid_arguments',
+  'invalid_array_arg',
+  'invalid_auth',
+  'invalid_blocks',
+  'invalid_blocks_format',
+  'invalid_charset',
+  'invalid_form_data',
+  'invalid_metadata_format',
+  'invalid_metadata_schema',
+  'invalid_post_type',
+  'is_archived',
+  'markdown_text_conflict',
+  'message_limit_exceeded',
+  'messages_tab_disabled',
+  'metadata_must_be_sent_from_app',
+  'metadata_too_large',
+  'method_deprecated',
+  'missing_argument',
+  'missing_file_data',
+  'missing_post_type',
+  'missing_scope',
+  'msg_blocks_too_long',
+  'no_permission',
+  'no_text',
+  'not_allowed_token_type',
+  'not_authed',
+  'not_in_channel',
+  'org_login_required',
+  'posting_to_channel_denied',
+  'rate_limited',
+  'ratelimited',
+  'request_timeout',
+  'restricted_action',
+  'restricted_action_non_threadable_channel',
+  'restricted_action_read_only_channel',
+  'restricted_action_thread_locked',
+  'restricted_action_thread_only_channel',
+  'send_on_behalf_not_allowed',
+  'slack_connect_canvas_sharing_blocked',
+  'slack_connect_file_link_sharing_blocked',
+  'slack_connect_lists_sharing_blocked',
+  'team_access_not_granted',
+  'team_not_found',
+  'token_expired',
+  'token_revoked',
+  'too_many_attachments',
+  'too_many_contact_cards',
+  'two_factor_setup_required',
+])('classifies the structured %s rejection without exposing SDK data', async (error) => {
+  const client = createSlackClient({ appToken: 'xapp-private', botToken: 'xoxb-private' });
+  sdk.post.mockRejectedValueOnce(new WebAPIPlatformError({ ok: false, error, response_metadata: { warnings: ['xoxb-private'] } }));
+  expect(await client.postMessage('C0123', 'Question', [])).toEqual({
+    kind: 'unavailable', reason: 'Slack inquiry unavailable', rejection: {},
+  });
+  expect(sdk.post).toHaveBeenCalledOnce();
+  await client.close();
+});
+
+it.each([new WebAPIPlatformError({ ok: false, error: 'internal_error' }),
+  new WebAPIPlatformError({ ok: false, error: 'fatal_error' }),
+  new WebAPIPlatformError({ ok: false, error: 'draft_already_sent' }),
+  new WebAPIPlatformError({ ok: false, error: 'service_unavailable' }),
+  new WebAPIPlatformError({ ok: false, error: 'team_added_to_org' }),
+  new WebAPIPlatformError({ ok: false, error: 'unknown_error' }),
+  new Error('not_in_channel xoxb-private'), new Error('ekm_access_denied')])('keeps an uncertain post failure uncertain: %j', async (error) => {
+  const client = createSlackClient({ appToken: 'app', botToken: 'bot' });
+  sdk.post.mockRejectedValueOnce(error);
+  expect(await client.postMessage('C0123', 'Question', [])).toEqual({ kind: 'unavailable', reason: 'Slack inquiry unavailable' });
+  expect(sdk.post).toHaveBeenCalledOnce();
+  await client.close();
+});
+
+it('preserves the SDK rate limit deadline without automatically retrying', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1_700_000_000_000);
+  const client = createSlackClient({ appToken: 'app', botToken: 'bot' });
+  sdk.post.mockRejectedValueOnce(new WebAPIRateLimitedError(30));
+  expect(await client.postMessage('C0123', 'Question', [])).toEqual({
+    kind: 'unavailable', reason: 'Slack inquiry unavailable', rejection: { retryAt: 1_700_000_030_000 },
+  });
+  expect(sdk.post).toHaveBeenCalledOnce();
+  await client.close();
+});
+
+it.each(['rate_limited', 'ratelimited'])('preserves Retry-After metadata on a structured %s response', async (error) => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1_700_000_000_000);
+  const client = createSlackClient({ appToken: 'app', botToken: 'bot' });
+  sdk.post.mockRejectedValueOnce(new WebAPIPlatformError({ ok: false, error, response_metadata: { retryAfter: 30 } }));
+  expect(await client.postMessage('C0123', 'Question', [])).toEqual({ kind: 'unavailable', reason: 'Slack inquiry unavailable',
+    rejection: { retryAt: 1_700_000_030_000 } });
+  expect(sdk.post).toHaveBeenCalledOnce();
+  await client.close();
+});
+
+it('does not classify a timed-out parent post as a definite rejection', async () => {
+  vi.useFakeTimers();
+  const client = createSlackClient({ appToken: 'app', botToken: 'bot' });
+  sdk.post.mockImplementationOnce(() => new Promise(() => {}));
+  const posting = client.postMessage('C0123', 'Question', []);
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(await posting).toEqual({ kind: 'unavailable', reason: 'Slack inquiry unavailable' });
+  expect(sdk.post).toHaveBeenCalledOnce();
   await client.close();
 });
 

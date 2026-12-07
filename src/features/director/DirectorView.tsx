@@ -69,7 +69,7 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
   const selection = useManagerSelection();
   const savingAnswer = useRef(false);
   const submittingProposal = useRef(false);
-  const pending = snapshot.state?.pending;
+  const pending = snapshot.state?.proposals[0];
   const running = snapshot.connection === 'connected' ? snapshot.state?.running : null;
   const active = running != null;
   const tools = useConversationToolHistory(client, running, lang, columns, snapshot.items);
@@ -82,9 +82,9 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
     setActivity((current) => active && current?.operationId === running?.operationId && current?.generation === running?.generation
       ? current : null);
   }, [active, running?.operationId, running?.generation]);
-  const [proposalChoice, setProposalChoice] = useState<{ revision: number; approve: boolean } | null>(null);
+  const [proposalChoice, setProposalChoice] = useState<{ proposalId: string; revision: number; approve: boolean } | null>(null);
   const proposalChoiceRef = useRef(proposalChoice);
-  const approve = proposalChoice?.revision === pending?.revision && proposalChoice?.approve === true;
+  const approve = proposalChoice?.proposalId === pending?.proposalId && proposalChoice?.revision === pending?.revision && proposalChoice?.approve === true;
   const currentSnapshot = snapshot.connection === 'connected' && snapshot.readStatus === 'complete';
   const questions: PendingQuestion[] = snapshot.items.flatMap((item): PendingQuestion[] => {
     if (item.kind !== 'inquiry' || !isPendingHumanQuestion(item.inquiry.question)) return [];
@@ -334,18 +334,18 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
     if (completion.handleInput(key, (text) => edit(replaceEditorText(editorRef.current, text)))) return;
     if (shownProposal != null && editorRef.current.text.length === 0 && (key.upArrow || key.downArrow || key.return || key.escape)) {
       if (key.upArrow || key.downArrow) {
-        proposalChoiceRef.current = { revision: shownProposal.revision, approve: key.upArrow };
+        proposalChoiceRef.current = { proposalId: shownProposal.proposalId, revision: shownProposal.revision, approve: key.upArrow };
         setProposalChoice(proposalChoiceRef.current);
         return;
       }
       const current = client.getSnapshot();
       if (submittingProposal.current || current.connection !== 'connected' || current.readStatus !== 'complete'
-        || current.state?.running != null || current.state?.pending?.revision !== shownProposal.revision) return;
+        || current.state?.running != null || current.state?.proposals[0]?.proposalId !== shownProposal.proposalId || current.state.proposals[0]?.revision !== shownProposal.revision) return;
       submittingProposal.current = true;
       const chosen = proposalChoiceRef.current;
-      void client.submit(chosen?.revision === shownProposal.revision && chosen.approve && !key.escape
-        ? { kind: 'approve_summary', revision: shownProposal.revision, conversationId: current.state.conversationId }
-        : { kind: 'dismiss_summary', revision: shownProposal.revision, conversationId: current.state.conversationId }).then((result) => {
+      void client.submit(chosen?.proposalId === shownProposal.proposalId && chosen.revision === shownProposal.revision && chosen.approve && !key.escape
+        ? { kind: 'approve_summary', proposalId: shownProposal.proposalId, revision: shownProposal.revision, conversationId: current.state.conversationId }
+        : { kind: 'dismiss_summary', proposalId: shownProposal.proposalId, revision: shownProposal.revision, conversationId: current.state.conversationId }).then((result) => {
         if (result.kind === 'error') append(result.message);
       }).catch((error: unknown) => append(getErrorMessage(error))).finally(() => { submittingProposal.current = false; });
       return;

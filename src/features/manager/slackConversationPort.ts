@@ -103,11 +103,11 @@ export function createSlackConversationPort(options: {
             return accepting && currentConversationId === conversationId(current);
           });
         }
-        if (output.kind === 'pending' && output.state.pending !== null && version.operationId !== null) {
+        if (output.kind === 'pending' && output.state.proposals[0] !== undefined && version.operationId !== null) {
           const target = targets.get(version.operationId);
           if (target === undefined || !target.makeGoal || target.conversationId !== currentConversationId
             || output.state.conversationId !== currentConversationId) return { kind: 'delivered' };
-          for (const message of buildSlackGoalProposal(currentConversationId, output.state.pending, options.language)) {
+          for (const message of buildSlackGoalProposal(currentConversationId, output.state.proposals[0], options.language)) {
             const result = await options.client.postThreadMessage(target.endpoint, message.text, message.blocks);
             if (result.kind !== 'delivered') {
               targets.delete(version.operationId);
@@ -217,8 +217,8 @@ export function createSlackConversationPort(options: {
         if (fields === undefined) return;
         const revision = fields.revision;
         const command: ConversationCommand = actionId === SLACK_GOAL_APPROVE
-          ? { kind: 'approve_summary', revision, conversationId: fields.conversationId, requirePending: true }
-          : { kind: 'dismiss_summary', revision, conversationId: fields.conversationId };
+          ? { kind: 'approve_summary', proposalId: fields.proposalId, revision, conversationId: fields.conversationId, requirePending: true }
+          : { kind: 'dismiss_summary', proposalId: fields.proposalId, revision, conversationId: fields.conversationId };
         await submitCommand(endpoint, command, false, fields.conversationId, requestId);
         return;
       }

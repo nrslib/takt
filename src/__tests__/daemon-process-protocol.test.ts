@@ -17,6 +17,16 @@ const change = { operationId: 'save-1', expectedVersion: 0, session: turnState()
 const request: TurnProcessMessage = { ...common, kind: 'daemon_request', turn, requestId: 'rpc-1', request: { kind: 'save_conversation', change } };
 
 describe('daemon turn process protocol', () => {
+  it('roundtrips internal registration recovery and its explicit clearing without relaxing new approvals', () => {
+    const registrationRecovery = { goalId: '11111111-1111-4111-8111-111111111111', revision: 4, repositoryDirectory: '/repo',
+      summary: { objective: 'Reserved', outOfScope: [], acceptanceCriteria: ['Ready'], constraints: [] } };
+    const start = { ...common, kind: 'start_turn', input: { event: acceptedEvent, turn, state: { ...turnState(), registrationRecovery } } };
+    expect(parseDaemonProcessMessage(JSON.parse(JSON.stringify(start)), common.launchId)).toEqual(start);
+    for (const value of [registrationRecovery, null]) {
+      const save = { ...request, request: { kind: 'save_conversation', change: { operationId: 'recovery', expectedVersion: 0, registrationRecovery: value } } };
+      expect(parseTurnProcessMessage(JSON.parse(JSON.stringify(save)), common.launchId)).toEqual(save);
+    }
+  });
   it('roundtrips optional director image IDs in the admission request', () => {
     const admission = { kind: 'accept_director_message', eventId: 'image-event', requestId: 'image-request',
       conversationId: 'manager', occurredAt: '2026-12-04T00:00:00Z', text: 'Inspect', origin: 'director',

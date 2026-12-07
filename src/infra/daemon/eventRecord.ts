@@ -3,7 +3,7 @@ import { ApprovedDirectorGoalSchema, DirectorRegistrationProgressSchema } from '
 import { WaitCommandCompletedSchema } from '../../core/daemon/waitCommand.js';
 import { EpicEventSchema, PatrolEventSchema } from '../../core/daemon/epicEvent.js';
 import { z } from 'zod/v4';
-import { ApprovalSchema, DirectorMessageOriginSchema, ConversationActorSchema, ConversationAgentOverridesSchema, PendingSummarySchema } from '../conversations/schema.js';
+import { ApprovalSchema, RegistrationRecoverySchema, DirectorMessageOriginSchema, ConversationActorSchema, ConversationAgentOverridesSchema, PendingSummarySchema } from '../conversations/schema.js';
 import { GoalAnswerSchema, GoalExecutionOriginSchema, GoalSchema, GoalTaskResultSchema } from '../goals/schema.js';
 import { ConversationCommandSchema } from '../../features/manager/conversationCommands.js';
 import type { AcceptedEvent, EventInput } from '../../core/daemon/events.js';
@@ -75,7 +75,26 @@ const legacyStandaloneAnswer = z.object({
     inquiryAnswer: { questionId: saved.questionId, answer: saved.answer } },
 }));
 // 旧イベントは不透明な保存値として扱い、索引と結果の確定にだけ渡す。新規受付・ターン実行には使わない。
-const storedAcceptedEvent = z.union([AcceptedEventSchema, legacyStandaloneAnswer, retiredAcceptedEvent]) as z.ZodType<AcceptedEvent>;
+const retiredProposalEvent = EventInputSchema.omit({ event: true }).extend({
+  operationId: id, acceptedSequence: sequence, lane: z.enum(['human', 'other']),
+  event: z.union([
+    z.object({ kind: z.literal('human_command'), speaker: ConversationActorSchema,
+      agentOverrides: ConversationAgentOverridesSchema.optional(), command: z.object({
+        kind: z.enum(['approve_summary', 'dismiss_summary']), revision: z.number().int().nonnegative(),
+        conversationId: id.optional(), requirePending: z.boolean().optional(),
+      }).strict() }).strict(),
+    z.object({ kind: z.literal('director_message'), directorConversationId: id, text: z.string(),
+      origin: DirectorMessageOriginSchema.optional(), repositoryDirectory: z.string().optional(),
+      registration: ApprovedDirectorGoalSchema.omit({ proposalId: true }),
+    }).strict(),
+  ]),
+}).strict();
+export function isRetiredProposalEvent(input: unknown): boolean { return retiredProposalEvent.safeParse(input).success; }
+export function isLegacyDirectorRegistration(input: unknown): boolean {
+  const parsed = retiredProposalEvent.safeParse(input);
+  return parsed.success && parsed.data.event.kind === 'director_message';
+}
+const storedAcceptedEvent = z.union([AcceptedEventSchema, legacyStandaloneAnswer, retiredAcceptedEvent, retiredProposalEvent]) as z.ZodType<AcceptedEvent>;
 // 保存済みの許可回答だけを正規化し、新しいコマンドの受付スキーマには許可文を戻さない。
 const storedAnswer = z.object({
   kind: z.literal('inquiry_answer'),
@@ -110,35 +129,30 @@ function normalizeStoredWorkspaceAnswer(saved: AcceptedEvent): AcceptedEvent {
     || saved.occurredAt !== answer.answer.answeredAt) return saved;
   return { ...saved, event: { ...event, inquiryAnswer: answer } };
 }
-// conversationId が必須になる前に保存された承認・却下は、保存イベント自身の会話を宛先として補う。
-const storedSummaryCommand = z.object({
-  conversationId: id,
-  event: z.object({
-    kind: z.literal('human_command'),
-    command: z.object({ kind: z.enum(['approve_summary', 'dismiss_summary']), conversationId: z.undefined().optional() }).passthrough(),
-  }).passthrough(),
-}).passthrough().transform((saved) => ({
-  ...saved, event: { ...saved.event, command: { ...saved.event.command, conversationId: saved.conversationId } },
-}));
 const storedEvent = z.preprocess((input) => {
   if (typeof input !== 'object' || input === null || !('event' in input)) return input;
   const answer = storedAnswer.safeParse(input.event);
   if (answer.success) return { ...input, event: answer.data };
-  const summary = storedSummaryCommand.safeParse(input);
-  return summary.success ? summary.data : input;
+  return input;
 }, storedAcceptedEvent).transform(normalizeStoredWorkspaceAnswer);
 export const StoredTurnSchema = z.object({ conversationId: id, operationId: id, generation: sequence }).strict() satisfies z.ZodType<TurnIdentity>;
 const version = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const text = z.string();
-export const ConversationChangeSchema = z.object({
+function hasConversationChange(value: Record<string, unknown>): boolean {
+  return value.session !== undefined || value.proposal !== undefined || value.approvals !== undefined
+    || value.registrationRecovery !== undefined
+    || value.interruptedMessage !== undefined;
+}
+const conversationChange = z.object({
   operationId: id, expectedVersion: version,
   session: z.object({ provider: id, model: text.nullable(), sessionId: text.nullable(), contextKey: id.optional(), imageAttachmentIds: z.array(z.uuid()).optional(), agentOverrides: ConversationAgentOverridesSchema.optional() }).strict().optional(),
-  proposal: z.object({ revision: version, pending: PendingSummarySchema.nullable() }).strict().optional(),
-  approval: ApprovalSchema.nullable().optional(),
+  proposal: z.object({ revision: version, proposals: z.array(PendingSummarySchema) }).strict().optional(),
+  approvals: z.array(ApprovalSchema).optional(),
+  registrationRecovery: RegistrationRecoverySchema.nullable().optional(),
   interruptedMessage: text.nullable().optional(),
   interruptedImageAttachmentIds: z.array(z.uuid()).optional(),
-}).strict().refine((value) => value.session !== undefined || value.proposal !== undefined || value.approval !== undefined
-  || value.interruptedMessage !== undefined) satisfies z.ZodType<ConversationChange>;
+}).strict();
+export const ConversationChangeSchema = conversationChange.refine(hasConversationChange) satisfies z.ZodType<ConversationChange>;
 const operationResult = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('goal_handed_off'), revision: version, managerId: id, operationId: id, message: text }).strict(),
   z.object({ kind: z.literal('reply'), message: text }).strict(),
@@ -151,15 +165,36 @@ const operationResult = z.discriminatedUnion('kind', [
 ]);
 const outcome = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('deferred') }).strict(),
-  z.object({ kind: z.literal('completed'), result: operationResult, change: ConversationChangeSchema.optional() }).strict(),
+  z.object({ kind: z.literal('completed'), result: operationResult, change: ConversationChangeSchema.optional(),
+    proposalEvent: z.object({ proposals: z.array(PendingSummarySchema), message: text.min(1) }).strict().optional() }).strict(),
   z.object({ kind: z.literal('failed'), message: text, change: ConversationChangeSchema.optional() }).strict(),
   z.object({ kind: z.literal('interrupted'), message: text.optional(), change: ConversationChangeSchema.optional() }).strict(),
 ]);
 // 廃止イベントの確定は許すが、書込検証では旧回答の移行を行わない。
-const writableEvent = z.union([AcceptedEventSchema, retiredAcceptedEvent]) as z.ZodType<AcceptedEvent>;
+const writableEvent = z.union([AcceptedEventSchema, retiredAcceptedEvent, retiredProposalEvent]) as z.ZodType<AcceptedEvent>;
 const turnResult = z.object({ ...StoredTurnSchema.shape, event: writableEvent, outcome }).strict();
 export const TurnResultSchema: z.ZodType<TurnResult> = turnResult;
-export const StoredResultSchema: z.ZodType<TurnResult> = turnResult.extend({ event: storedEvent });
+const legacyConversationChange = z.object({
+  proposal: z.object({ pending: z.unknown() }).passthrough().optional(), approval: z.unknown().optional(),
+}).passthrough();
+export function normalizeStoredConversationChange(input: unknown): unknown {
+  const legacy = legacyConversationChange.safeParse(input);
+  if (!legacy.success || !(legacy.data.proposal !== undefined || 'approval' in legacy.data)) return input;
+  // 旧案に依存する項目だけを除き、同じターンの session・中断本文は復元する。
+  const savedChange: Record<string, unknown> = { ...legacy.data };
+  delete savedChange.proposal;
+  delete savedChange.approval;
+  return !hasConversationChange(savedChange) && conversationChange.safeParse(savedChange).success ? undefined : savedChange;
+}
+const legacyResultChange = z.object({ outcome: z.object({ change: legacyConversationChange }).passthrough() }).passthrough();
+export const StoredResultSchema: z.ZodType<TurnResult> = z.preprocess((input) => {
+  const legacy = legacyResultChange.safeParse(input);
+  if (!legacy.success) return input;
+  const change = normalizeStoredConversationChange(legacy.data.outcome.change);
+  const savedOutcome: Record<string, unknown> = { ...legacy.data.outcome, change };
+  if (change === undefined) delete savedOutcome.change;
+  return { ...legacy.data, outcome: savedOutcome };
+}, turnResult.extend({ event: storedEvent }));
 const registration = DirectorRegistrationProgressSchema.optional();
 const queuedRecord = z.object({ state: z.literal('queued'), event: writableEvent, registration }).strict();
 const runningRecord = z.object({ state: z.literal('running'), event: writableEvent, turn: StoredTurnSchema, registration }).strict();

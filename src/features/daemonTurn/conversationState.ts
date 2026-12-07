@@ -14,8 +14,9 @@ export class TurnConversationState {
     if (reply.kind !== 'state_saved') throw new Error('Unexpected conversation save reply');
     this.state = { ...this.state, version: reply.version,
       ...(fields.session === undefined ? {} : { session: fields.session }),
-      ...(fields.proposal === undefined ? {} : { revision: fields.proposal.revision, pending: fields.proposal.pending }),
-      ...(fields.approval === undefined ? {} : { approval: fields.approval }),
+      ...(fields.proposal === undefined ? {} : { revision: fields.proposal.revision, proposals: fields.proposal.proposals }),
+      ...(fields.approvals === undefined ? {} : { approvals: fields.approvals }),
+      ...(fields.registrationRecovery === undefined ? {} : { registrationRecovery: fields.registrationRecovery ?? undefined }),
       ...(fields.interruptedMessage === undefined ? {} : { interruptedMessage: fields.interruptedMessage }),
       ...(fields.interruptedImageAttachmentIds === undefined ? {} : { interruptedImageAttachmentIds: fields.interruptedImageAttachmentIds }),
     };

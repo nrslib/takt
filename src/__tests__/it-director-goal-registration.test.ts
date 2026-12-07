@@ -51,8 +51,8 @@ async function fixture() {
   const owner = { kind: 'workspace' as const, workspaceId: workspace.id };
   const managerId = conversationId(owner);
   const store = new ConversationStateStore(directory);
-  await store.create({ ...conversationRecord(repositories[0]!), id: managerId, assignment: owner, revision: 0, pending: null });
-  const context: DirectorRegistrationContext = { operationId: randomUUID(), proposal: {
+  await store.create({ ...conversationRecord(repositories[0]!), id: managerId, assignment: owner, revision: 0, proposals: [] });
+  const context: DirectorRegistrationContext = { operationId: randomUUID(), proposal: { proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
     directorConversationId: conversationId({ kind: 'daemon' }), revision: 4, managerId, repositoryDirectory: repositories[0]!,
     summary: { objective: '記事一覧と取得 API', acceptanceCriteria: ['記事一覧を表示できる', 'API から記事を取得できる'],
       constraints: ['既存 API を維持する'], outOfScope: ['記事編集'],

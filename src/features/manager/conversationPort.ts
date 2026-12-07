@@ -14,8 +14,8 @@ export type ConversationDisplayAssignment = ManagerAssignment | { readonly kind:
 
 export type ConversationCommand =
   | { kind: 'message'; text: string; display?: boolean; requestProposal?: boolean; imageAttachmentIds?: string[] }
-  | { kind: 'approve_summary'; revision: number; conversationId: string; requirePending?: boolean }
-  | { kind: 'dismiss_summary'; revision: number; conversationId: string }
+  | { kind: 'approve_summary'; proposalId: string; revision: number; conversationId: string; requirePending?: boolean }
+  | { kind: 'dismiss_summary'; proposalId: string; revision: number; conversationId: string }
   | { kind: 'propose_summary'; conversationId: string; repositoryDirectory?: string; summary: ManagerGoalSummary }
   | { kind: 'answer_question'; target: QuestionTarget; questionId: string; answer: GoalAnswerInput;
       source?: 'tui' | 'slack' }
@@ -27,8 +27,8 @@ export interface ConversationState {
   conversationId: string;
   assignment: ConversationAssignment;
   revision: number;
-  pending: ConversationRecord['pending'];
-  approval: ConversationRecord['approval'];
+  proposals: ConversationRecord['proposals'];
+  approvals: ConversationRecord['approvals'];
   running: { operationId: string; kind: string; generation?: number; startedAt?: number } | null;
   interrupted: boolean;
   queuedMessageCount?: number;

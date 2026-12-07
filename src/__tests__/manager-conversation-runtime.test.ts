@@ -30,7 +30,7 @@ it('exposes the approved proposal only during its own turn on a reused runtime',
   const { conversationTurn } = doubles.connect.mock.calls[0]![3] as {
     conversationTurn(): { patrol: boolean; directorRegistration?: DirectorRegistrationContext } | undefined;
   };
-  const context: DirectorRegistrationContext = { operationId: 'registration', proposal: {
+  const context: DirectorRegistrationContext = { operationId: 'registration', proposal: { proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
     directorConversationId: conversationId({ kind: 'daemon' }), revision: 4, managerId: conversationId(assignment),
     repositoryDirectory: '/repository', summary: { objective: 'Approved', acceptanceCriteria: ['Works'], outOfScope: [], constraints: [] },
   } };

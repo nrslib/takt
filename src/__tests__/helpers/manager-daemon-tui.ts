@@ -25,7 +25,7 @@ interface Observation {
   conversationId?: string;
   revision?: number;
   running?: boolean;
-  approvalState?: 'reserved' | 'registered' | null;
+  approvalState?: 'reserved' | 'registered' | 'dismissed' | null;
   agent?: string;
   images?: { id: string; path: string; digest: string }[];
   model?: string;
@@ -163,7 +163,7 @@ export async function mountInk(buildTree) {
     }
     if (message.kind === 'approve_summary' || message.kind === 'continue_summary') {
       const snapshot = client.getSnapshot();
-      const pending = snapshot.state?.pending;
+      const pending = snapshot.state?.proposals[0];
       const normalize = (text) => stripVTControlCharacters(text).replace(/\\s+/gu, '');
       const frame = normalize(app.lastFrame() ?? '');
       const label = (key) => normalize(getLabel(key, ${JSON.stringify(language)}));
@@ -202,7 +202,7 @@ ConversationStateStore.prototype.write = async function(stored, signal) {
   const result = await save.call(this, stored, signal);
   const value = stored.record;
   record({ event: 'write', conversationId: value.id, revision: value.revision, running: value.running !== null,
-    approvalState: value.approval?.state ?? null });
+    approvalState: value.approvals.at(-1)?.state ?? null });
   return result;
 };
 const setup = MockProvider.prototype.setup;
