@@ -59,6 +59,7 @@ GitHub Actions の CI（`ci.yml`）が実行する E2E は `test:e2e:mock` の�
 
 ## シナリオ一覧
 - Machine checks（`e2e/specs/machine-checks.e2e.ts`）
+  - ゴールのタスク: linked worktree のゴールブランチを作成元に pending タスクを `takt run` で実行する。実行先 clone が goal/task の2ブランチだけであることと、clone 内の `summary.json`・`result.json` に冗長な呼び出しの FAIL または問題のない変更の PASS が記録されることを確認する。作成元コミットに対応するタスク名の基点 ref も確認する。
   - 目的: ProjectRoot 内に生成した `scripts/takt/check.mjs` を `node ./scripts/takt/check.mjs` で実行し、構造化証跡を使う実 workflow の状態遷移を確認。再試行シナリオで生成ファイルと、証跡に記録された command・初回終了コードも確認する。
   - LLM: 呼び出さない（mock provider と隔離した scenario を使用）。
   - workflow 実行時は、親プロセスの `TAKT_WORKFLOW_MACHINE_CHECKS` と `TAKT_WORKFLOW_MACHINE_CHECKS_CUSTOM_SCRIPTS` を子 CLI の環境から除外し、fixture の設定とケース固有の `extraEnv` を使う。
