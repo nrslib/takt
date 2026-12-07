@@ -97,6 +97,8 @@ interface HttpHeaderValue {
 export interface SensitiveRange {
   readonly start: number;
   readonly end: number;
+  readonly contextStart?: number;
+  readonly tokenKind?: 'github' | 'openai' | 'slack';
 }
 
 type ShellHeaderQuote = "'" | '"' | '\\"';
@@ -323,7 +325,8 @@ export function sensitiveTextRanges(text: string, values: ReadonlySet<string>): 
   const ranges: SensitiveRange[] = [];
   for (const match of text.matchAll(SENSITIVE_ASSIGNMENT_QUOTED_VALUE_REGEX)) {
     const quoteWidth = match[2]!.startsWith('\\"') ? 2 : 1;
-    ranges.push({ start: match.index + match[1]!.length + quoteWidth, end: match.index + match[0].length - quoteWidth });
+    ranges.push({ start: match.index + match[1]!.length + quoteWidth, end: match.index + match[0].length - quoteWidth,
+      contextStart: match.index });
   }
   const valueMatches = [
     bareAssignments(text),
@@ -335,7 +338,7 @@ export function sensitiveTextRanges(text: string, values: ReadonlySet<string>): 
   for (const matches of valueMatches) {
     for (const match of matches) {
       const start = match.index + match[1]!.length;
-      ranges.push({ start, end: start + match[2]!.length });
+      ranges.push({ start, end: start + match[2]!.length, contextStart: match.index });
     }
   }
   for (const { credentialStart, end } of httpHeaderValues(text)) ranges.push({ start: credentialStart, end });
@@ -348,9 +351,12 @@ export function sensitiveTextRanges(text: string, values: ReadonlySet<string>): 
   for (const match of text.matchAll(CURL_SHORT_USER_COMPACT_REGEX)) {
     ranges.push({ start: match.index + match[1]!.length + match[2]!.length, end: match.index + match[0].length });
   }
-  for (const pattern of [KNOWN_TOKEN_REGEX, PEM_PRIVATE_KEY_REGEX]) {
-    for (const match of text.matchAll(pattern)) ranges.push({ start: match.index, end: match.index + match[0].length });
+  for (const match of text.matchAll(KNOWN_TOKEN_REGEX)) {
+    const tokenKind = match[0].startsWith('ghp_') ? 'github'
+      : match[0].startsWith('sk-') ? 'openai' : 'slack';
+    ranges.push({ start: match.index, end: match.index + match[0].length, tokenKind });
   }
+  for (const match of text.matchAll(PEM_PRIVATE_KEY_REGEX)) ranges.push({ start: match.index, end: match.index + match[0].length });
   for (const range of knownValueRanges(text, values)) ranges.push(range);
   return ranges;
 }

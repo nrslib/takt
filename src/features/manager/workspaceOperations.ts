@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { addWorkspaceRepository, createWorkspace, generateWorkspaceName, readWorkspace, removeWorkspaceRepository, renameWorkspace, type Workspace } from '../../infra/config/global/workspaceRegistry.js';
+import { addWorkspaceRepository, createWorkspace, createWorkspaceWithAssignmentLocksHeld, generateWorkspaceName, readWorkspace, removeWorkspaceRepository, renameWorkspace, type Workspace } from '../../infra/config/global/workspaceRegistry.js';
 import { conversationId } from '../../infra/conversations/identity.js';
+import { withRepositoryAssignmentLocks } from '../../infra/conversations/assignmentLock.js';
 import { withManagerGithubAccountMove } from '../../infra/config/global/managerGithubAccounts.js';
 import { resolveGitRepositoryDirectory } from '../../infra/task/repositoryDirectory.js';
 import { GoalStore } from '../../infra/goals/store.js';
@@ -14,11 +15,14 @@ export async function addManagerRepository(assignment: ManagerAssignment, reposi
   if (assignment.kind === 'repository' && repository === assignment.repositoryDirectory) return undefined;
   if (assignment.kind === 'workspace') return addWorkspaceRepository(globalConfigDirectory, assignment.workspaceId, repository);
   const workspaceId = randomUUID();
-  return withManagerGithubAccountMove(globalConfigDirectory,
-    conversationId({ kind: 'repository', repositoryDirectory: assignment.repositoryDirectory }),
-    conversationId({ kind: 'workspace', workspaceId }), new AbortController().signal,
-    () => createWorkspace({ globalConfigDirectory, id: workspaceId,
-      name: generateWorkspaceName([assignment.repositoryDirectory, repository]), repositoryDirectories: [assignment.repositoryDirectory, repository] }));
+  const signal = new AbortController().signal;
+  return withRepositoryAssignmentLocks(globalConfigDirectory, [assignment.repositoryDirectory, repository], signal, () =>
+    withManagerGithubAccountMove(globalConfigDirectory,
+      conversationId({ kind: 'repository', repositoryDirectory: assignment.repositoryDirectory }),
+      conversationId({ kind: 'workspace', workspaceId }), signal,
+      () => createWorkspaceWithAssignmentLocksHeld({ globalConfigDirectory, id: workspaceId,
+        name: generateWorkspaceName([assignment.repositoryDirectory, repository]), repositoryDirectories: [assignment.repositoryDirectory, repository], signal }),
+      async () => await readWorkspace(globalConfigDirectory, workspaceId) !== undefined));
 }
 
 export async function removeManagerRepository(assignment: ManagerAssignment, repositoryDirectory: string, globalConfigDirectory: string): Promise<Workspace> {

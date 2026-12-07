@@ -50,8 +50,8 @@ export async function addDirectorManager(conversations: Pick<DaemonConversations
   for (const directory of directories) {
     await registerProject({ globalConfigDirectory: configDirectory, projectDirectory: directory, command: 'director', managerUsed: true, signal });
   }
-  await states.setFired(managerId, false, signal);
   if (githubAccount !== undefined) await saveManagerGithubAccount(configDirectory, managerId, githubAccount, signal);
+  await states.setFired(managerId, false, signal);
   return { managerId };
 }
 

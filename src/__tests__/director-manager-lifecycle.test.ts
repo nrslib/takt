@@ -4,8 +4,9 @@ import { DaemonRouting } from '../features/daemon/routing.js';
 import { conversationId } from '../infra/conversations/identity.js';
 import { goalRecord } from './helpers/goal-fixtures.js';
 
-const doubles = vi.hoisted(() => ({ git: vi.fn(), register: vi.fn(), goals: vi.fn(), setFired: vi.fn(), isFired: vi.fn(), realpath: vi.fn(), workspace: vi.fn() }));
+const doubles = vi.hoisted(() => ({ git: vi.fn(), register: vi.fn(), goals: vi.fn(), setFired: vi.fn(), isFired: vi.fn(), realpath: vi.fn(), workspace: vi.fn(), saveAccount: vi.fn() }));
 vi.mock('../infra/config/global/workspaceRegistry.js', () => ({ getOrCreateWorkspaceForRepositories: doubles.workspace }));
+vi.mock('../infra/config/global/managerGithubAccounts.js', () => ({ saveManagerGithubAccount: doubles.saveAccount }));
 vi.mock('../infra/task/gitRepositoryDirectory.js', () => ({ resolveGitRepositoryDirectory: doubles.git }));
 vi.mock('../infra/conversations/managerLifecycleLock.js', () => ({
   withManagerLifecycleLock: async (_directory: string, _id: string, signal: AbortSignal, action: () => Promise<unknown>) => {
@@ -33,6 +34,7 @@ beforeEach(() => {
   doubles.isFired.mockResolvedValue(false);
   doubles.goals.mockResolvedValue([]);
   doubles.workspace.mockResolvedValue({ id: '550e8400-e29b-41d4-a716-446655440000' });
+  doubles.saveAccount.mockResolvedValue(undefined);
 });
 afterEach(() => vi.restoreAllMocks());
 
@@ -54,6 +56,17 @@ it('prepares the resolved conversation and returns its existing identity', async
   expect(owner.ensure).toHaveBeenCalledWith(identity, abortSignal);
   expect(owner.ensure.mock.invocationCallOrder[0]).toBeLessThan(doubles.register.mock.invocationCallOrder[0]!);
   expect(doubles.setFired).toHaveBeenCalledWith(id, false, abortSignal);
+});
+
+it('does not restore a fired manager when its GitHub account cannot be saved', async () => {
+  const owner = conversations();
+  const abortSignal = signal();
+  doubles.saveAccount.mockRejectedValueOnce(new Error('configuration write failed'));
+
+  await expect(addDirectorManager(owner, ['/repo'], abortSignal, 'account-a')).rejects.toThrow('configuration write failed');
+
+  expect(doubles.saveAccount).toHaveBeenCalledExactlyOnceWith('/config', id, 'account-a', abortSignal);
+  expect(doubles.setFired).not.toHaveBeenCalled();
 });
 
 it('reuses a resolved workspace identity when preparing a member repository', async () => {

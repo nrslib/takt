@@ -61,6 +61,20 @@ it('uses a separately redacted preview when committed output is still buffered',
   expect(output).toMatchObject([{ kind: 'tool_started' }, { kind: 'tool_output', text: '', tail: 'Compiling 50%' }]);
 });
 
+it('masks tool-input secrets in the upstream preview while keeping progress text', () => {
+  const f = fixture();
+  f.apply({ type: 'tool_use', data: { id: 'tool', tool: 'Bash', input: { password: 'ab' } } });
+  const output = f.apply({ type: 'tool_output', data: { id: 'tool', tool: 'Bash', output: '', preview: 'Compiling zabz' } });
+  expect(output).toMatchObject([{ kind: 'tool_output', text: '', tail: 'Compiling z[REDACTED]z' }]);
+});
+
+it('masks a split tool-input secret prefix in the preview without hiding progress', () => {
+  const f = fixture();
+  f.apply({ type: 'tool_use', data: { id: 'tool', tool: 'Bash', input: { password: 'credential-secret-value' } } });
+  const output = f.apply({ type: 'tool_output', data: { id: 'tool', tool: 'Bash', output: '', preview: 'Compiling credential-secret-' } });
+  expect(output).toMatchObject([{ kind: 'tool_output', text: '', tail: 'Compiling [REDACTED]' }]);
+});
+
 it('limits live output per key while continuing aggregation and other tools', () => {
   const f = fixture();
   f.apply({ type: 'tool_use', data: { id: 'a', tool: 'Bash', input: {} } });

@@ -82,6 +82,22 @@ it('publishes a safe preview while assigned-token output is buffered', async () 
   expect(JSON.stringify(outputs)).not.toContain(secret);
 });
 
+it('masks short assigned secrets inside provisional previews', async () => {
+  const f = fixture(); const onToolEvent = vi.fn();
+  f.call.mockImplementation(async (_prompt, options) => {
+    options.onStream!({ type: 'tool_use', data: { id: 'one', tool: 'Bash', input: { command: 'build' } } });
+    options.onStream!({ type: 'tool_output', data: { id: 'one', tool: 'Bash', output: 'za' } });
+    options.onStream!({ type: 'tool_output', data: { id: 'one', tool: 'Bash', output: 'bz' } });
+    return success;
+  });
+
+  await withExecutionEnvironment({ GH_TOKEN: 'ab' }, () => f.executor.execute({ ...f.input, onToolEvent }));
+
+  const outputs = onToolEvent.mock.calls.map(([event]) => event).filter((event) => event.type === 'tool_output');
+  expect(outputs[1]).toMatchObject({ data: { output: '', preview: 'z[REDACTED]z' } });
+  expect(JSON.stringify(outputs)).not.toContain('ab');
+});
+
 it('redacts a token revealed by parsing a Unicode-escaped JSON response', async () => {
   const f = fixture();
   const secret = 'github_pat_abcdefg';

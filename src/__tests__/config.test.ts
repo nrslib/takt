@@ -101,6 +101,22 @@ describe('daemon builtin worker configuration', () => {
     expect(() => readManagerGithubAccountsSync(isolatedGlobalConfigDir)).toThrow();
   });
 
+  it('recovers an abandoned account lock through both synchronous and asynchronous paths', async () => {
+    const { withManagerGithubAccountsLockSync } = await import('../infra/config/global/managerGithubAccountsSync.js');
+    const { saveManagerGithubAccount } = await import('../infra/config/global/managerGithubAccounts.js');
+    const { managerGithubConfigLockFilename } = await import('../infra/config/global/managerGithubAccountConfig.js');
+    const lockPath = join(isolatedGlobalConfigDir, managerGithubConfigLockFilename);
+    const staleLock = JSON.stringify({ pid: 2_147_483_647, token: 'dead-owner' });
+
+    writeFileSync(lockPath, staleLock);
+    expect(withManagerGithubAccountsLockSync(isolatedGlobalConfigDir, () => 'sync-recovered')).toBe('sync-recovered');
+    expect(existsSync(lockPath)).toBe(false);
+
+    writeFileSync(lockPath, staleLock);
+    await saveManagerGithubAccount(isolatedGlobalConfigDir, `manager-${'a'.repeat(64)}`, 'account-a', new AbortController().signal);
+    expect(existsSync(lockPath)).toBe(false);
+  });
+
   it('round-trips manager GitHub usernames while preserving unrelated daemon settings', async () => {
     const { loadGlobalConfig, saveGlobalConfig } = await import('../infra/config/global/globalConfig.js');
     const { readDaemonConfiguration } = await import('../features/daemon/configuration.js');
@@ -149,6 +165,40 @@ describe('daemon builtin worker configuration', () => {
       .rejects.toThrow('conflicts with the target Manager');
     expect(action).not.toHaveBeenCalled();
     expect(await readManagerGithubAccounts(isolatedGlobalConfigDir)).toEqual({ [source]: 'account-a', [target]: 'account-b' });
+  });
+
+  it('keeps the workspace account when publication succeeded before the action failed', async () => {
+    const { readManagerGithubAccounts, saveManagerGithubAccount, withManagerGithubAccountMove } =
+      await import('../infra/config/global/managerGithubAccounts.js');
+    const source = `manager-${'1'.repeat(64)}`;
+    const target = `manager-${'2'.repeat(64)}`;
+    const signal = new AbortController().signal;
+    await saveManagerGithubAccount(isolatedGlobalConfigDir, source, 'account-a', signal);
+    const actionError = new Error('directory sync failed after publication');
+
+    await expect(withManagerGithubAccountMove(isolatedGlobalConfigDir, source, target, signal,
+      async () => { throw actionError; }, async () => true)).rejects.toBe(actionError);
+
+    expect(await readManagerGithubAccounts(isolatedGlobalConfigDir)).toEqual({ [target]: 'account-a' });
+  });
+
+  it('serializes concurrent asynchronous lock-recovery sections', async () => {
+    const { withManagerGithubAccountRecoveryGuard } = await import('../infra/config/global/managerGithubAccountsRecovery.js');
+    let active = 0;
+    let maximumActive = 0;
+    const recover = async () => {
+      active++;
+      maximumActive = Math.max(maximumActive, active);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      active--;
+    };
+
+    await Promise.all([
+      withManagerGithubAccountRecoveryGuard(isolatedGlobalConfigDir, new AbortController().signal, recover),
+      withManagerGithubAccountRecoveryGuard(isolatedGlobalConfigDir, new AbortController().signal, recover),
+    ]);
+
+    expect(maximumActive).toBe(1);
   });
 
   it('rejects account updates that would exceed the config capacity without changing the file', async () => {
@@ -203,6 +253,21 @@ describe('daemon builtin worker configuration', () => {
 });
 
 describe('daemon remote worker configuration', () => {
+  it('atomically saves through a symlink without replacing it', async () => {
+    const { loadGlobalConfig, saveGlobalConfig } = await import('../infra/config/global/globalConfig.js');
+    const configPath = join(isolatedGlobalConfigDir, 'config.yaml');
+    const target = join(isolatedGlobalConfigDir, 'linked-config.yaml');
+    writeFileSync(target, 'language: en\n');
+    rmSync(configPath);
+    symlinkSync(target, configPath);
+    invalidateGlobalConfigCache();
+
+    saveGlobalConfig(loadGlobalConfig());
+
+    expect(lstatSync(configPath).isSymbolicLink()).toBe(true);
+    expect(readFileSync(target, 'utf8')).toContain('language: en');
+  });
+
   it('preserves the remote listener and builtin capacity through both configuration readers and a save', async () => {
     const { loadGlobalConfig, saveGlobalConfig } = await import('../infra/config/global/globalConfig.js');
     const { readDaemonConfiguration } = await import('../features/daemon/configuration.js');

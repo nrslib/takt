@@ -91,6 +91,17 @@ export async function createWorkspace(options: {
     () => publishWorkspace(options.globalConfigDirectory, options.name, repositoryDirectories, signal, options.id));
 }
 
+/** Publishes a workspace when the caller already holds its repository assignment locks. */
+export async function createWorkspaceWithAssignmentLocksHeld(options: {
+  readonly globalConfigDirectory: string;
+  readonly name: string;
+  readonly repositoryDirectories: readonly string[];
+  readonly id: string;
+  readonly signal: AbortSignal;
+}): Promise<Workspace> {
+  return publishWorkspace(options.globalConfigDirectory, options.name, options.repositoryDirectories, options.signal, options.id);
+}
+
 async function publishWorkspace(globalConfigDirectory: string, name: string, repositoryDirectories: readonly string[], signal: AbortSignal,
   id: string = randomUUID()): Promise<Workspace> {
   signal.throwIfAborted();

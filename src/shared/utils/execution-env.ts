@@ -4,15 +4,29 @@ import { createHash } from 'node:crypto';
 interface ExecutionEnvironment {
   resolve(): NodeJS.ProcessEnv;
   readonly secrets: Set<string>;
+  assignedGithubAccount: boolean;
 }
 const environment = new AsyncLocalStorage<ExecutionEnvironment>();
 
 export function withExecutionEnvironment<T>(env: NodeJS.ProcessEnv | (() => NodeJS.ProcessEnv), action: () => T): T {
   const source = typeof env === 'function' ? env : () => ({ ...env });
-  return environment.run({ resolve: source, secrets: new Set() }, () => {
+  const context: ExecutionEnvironment = {
+    resolve: () => {
+      const resolved = source();
+      context.assignedGithubAccount = Object.hasOwn(resolved, 'GH_TOKEN') || Object.hasOwn(resolved, 'GITHUB_TOKEN');
+      return resolved;
+    },
+    secrets: new Set(),
+    assignedGithubAccount: false,
+  };
+  return environment.run(context, () => {
     executionEnvironment({});
     return action();
   });
+}
+
+export function hasAssignedGithubAccount(): boolean {
+  return environment.getStore()?.assignedGithubAccount ?? false;
 }
 
 export function executionEnvironment(source: NodeJS.ProcessEnv): NodeJS.ProcessEnv {

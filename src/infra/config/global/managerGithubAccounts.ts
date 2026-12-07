@@ -6,6 +6,7 @@ import { hasCode, PrivateFileCapacityError, readPrivateFile, writePrivateFile } 
 import { invalidateGlobalConfigCache } from './globalConfigCore.js';
 
 import { managerGithubConfigFilename, managerGithubConfigLockFilename, maxManagerGithubConfigBytes, parseManagerGithubConfig } from './managerGithubAccountConfig.js';
+import { withManagerGithubAccountRecoveryGuard } from './managerGithubAccountsRecovery.js';
 
 async function accountDocument(directory: string) {
   const path = join(directory, managerGithubConfigFilename);
@@ -33,11 +34,11 @@ export async function saveManagerGithubAccount(directory: string, managerId: str
     if (account === null) delete accounts[managerId];
     else accounts[managerId] = account;
     await writeAccounts(target, document, accounts, signal);
-  });
+  }, { recoveryGuard: (recover) => withManagerGithubAccountRecoveryGuard(directory, signal, recover) });
 }
 
 export async function withManagerGithubAccountMove<T>(directory: string, sourceManagerId: string, targetManagerId: string,
-  signal: AbortSignal, action: () => Promise<T>): Promise<T> {
+  signal: AbortSignal, action: () => Promise<T>, isTargetPublished?: () => Promise<boolean>): Promise<T> {
   ManagerIdSchema.parse(sourceManagerId);
   ManagerIdSchema.parse(targetManagerId);
   return withFileLocks([join(directory, managerGithubConfigLockFilename)], signal, async () => {
@@ -56,6 +57,18 @@ export async function withManagerGithubAccountMove<T>(directory: string, sourceM
     let result: T;
     try { result = await action(); }
     catch (error) {
+      let targetPublished = false;
+      if (targetAccount === undefined && isTargetPublished !== undefined) {
+        try { targetPublished = await isTargetPublished(); }
+        catch { targetPublished = true; }
+      }
+      if (targetPublished) {
+        delete accounts[sourceManagerId];
+        await writeAccounts(target, document, accounts, signal).catch((moveError: unknown) => {
+          throw new AggregateError([error, moveError], 'Workspace was published but its GitHub account move failed');
+        });
+        throw error;
+      }
       if (targetAccount === undefined) {
         delete accounts[targetManagerId];
         await writeAccounts(target, document, accounts, signal).catch((cleanupError: unknown) => {
@@ -67,7 +80,7 @@ export async function withManagerGithubAccountMove<T>(directory: string, sourceM
     delete accounts[sourceManagerId];
     await writeAccounts(target, document, accounts, signal);
     return result;
-  });
+  }, { recoveryGuard: (recover) => withManagerGithubAccountRecoveryGuard(directory, signal, recover) });
 }
 
 async function writeAccounts(target: string, document: ReturnType<typeof parseManagerGithubConfig>['document'],

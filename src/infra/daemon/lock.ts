@@ -99,6 +99,7 @@ async function recover(path: string, selfStartTime: string | undefined, options:
 
 export interface FileLockContentionOptions {
   failIfLocked?: true;
+  recoveryGuard?: (action: () => Promise<void>) => Promise<void>;
 }
 
 export class FileLockBusyError extends Error {
@@ -170,7 +171,8 @@ export class FileAsyncLock implements AsyncLock {
         }
         if (options.failIfLocked === true) throw new FileLockBusyError();
         if (Date.now() >= nextRecovery) {
-          await recover(absolute, owner?.startTime, { signal: scope.signal, timeoutMs: options.timeoutMs });
+          const runRecovery = () => recover(absolute, owner?.startTime, { signal: scope.signal, timeoutMs: options.timeoutMs });
+          await (options.recoveryGuard === undefined ? runRecovery() : options.recoveryGuard(runRecovery));
           nextRecovery = Date.now() + RECOVERY_INTERVAL_MS;
         }
         try { await delay(RETRY_MS, undefined, { signal: scope.signal }); } catch (error) {

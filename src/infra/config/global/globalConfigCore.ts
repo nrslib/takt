@@ -1,5 +1,5 @@
-import { writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { lstatSync, readlinkSync, realpathSync, statSync } from 'node:fs';
+import { dirname, isAbsolute, resolve } from 'node:path';
 import { stringify as stringifyYaml } from 'yaml';
 import { GlobalConfigSchema } from '../../../core/models/index.js';
 import type { GlobalConfig, TaktProviderConfigEntry } from '../../../core/models/config-types.js';
@@ -39,6 +39,7 @@ import {
   warnDeprecatedAssistantGherkin,
 } from '../deprecatedAssistantConfig.js';
 import { readManagerGithubAccountsSync, withManagerGithubAccountsLockSync } from './managerGithubAccountsSync.js';
+import { writeFileAtomic } from '../../../shared/utils/atomic-file.js';
 export { validateCliPath } from './cliPathValidator.js';
 
 function getRecord(value: unknown): Record<string, unknown> | undefined {
@@ -46,6 +47,29 @@ function getRecord(value: unknown): Record<string, unknown> | undefined {
     return undefined;
   }
   return value as Record<string, unknown>;
+}
+
+function configWriteTarget(configPath: string): string {
+  let entry;
+  try { entry = lstatSync(configPath); }
+  catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return configPath;
+    throw error;
+  }
+  if (!entry.isSymbolicLink()) return configPath;
+  try { return realpathSync(configPath); }
+  catch (error) {
+    if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
+    const target = readlinkSync(configPath);
+    return isAbsolute(target) ? target : resolve(dirname(configPath), target);
+  }
+}
+
+function writeGlobalConfigAtomically(configPath: string, content: string): void {
+  const target = configWriteTarget(configPath);
+  const existing = statSync(target, { throwIfNoEntry: false });
+  const mode = existing === undefined ? 0o600 : existing.mode & 0o777;
+  writeFileAtomic(target, content, mode);
 }
 
 function assertNoUnknownGlobalConfigKeys(rawConfig: Record<string, unknown>): void {
@@ -321,7 +345,7 @@ export class GlobalConfigManager {
 
       const rawTaktProviders = buildRawTaktProvidersOrThrow(config.taktProviders);
       if (rawTaktProviders) raw.takt_providers = rawTaktProviders;
-      writeFileSync(configPath, stringifyYaml(raw), 'utf-8');
+      writeGlobalConfigAtomically(configPath, stringifyYaml(raw));
       this.invalidateCache();
       invalidateAllResolvedConfigCache();
     });

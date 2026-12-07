@@ -7,6 +7,7 @@ import { executionEnvironmentIdentity, withExecutionEnvironment } from '../share
 import { getExecutionSecrets, redactExecutionValue } from '../shared/utils/execution-secrets.js';
 import { sanitizeSensitiveText } from '../shared/utils/sensitiveText.js';
 import { withManagerGithubAccountAsync } from '../features/manager/githubAccount.js';
+import { configureSafeGitEnvironment, createGitEnvironment } from '../infra/task/git-environment-settings.js';
 import { buildCodexSessionConfig } from '../infra/codex/session-config.js';
 import { withGithubAccountAsync } from '../infra/github/account-async.js';
 import { withManagerGithubAccount as withDaemonManagerGithubAccount } from '../features/daemon/githubAccount.js';
@@ -62,6 +63,25 @@ it('does not inherit an enclosing manager scope for an unassigned manager', asyn
     expect(buildChildProcessEnv().GH_TOKEN).toBe('other-manager-value');
   });
   expect(execFileSync).not.toHaveBeenCalled();
+});
+
+it('adds GitHub URL rewrites only for an explicitly assigned account', async () => {
+  vi.stubEnv('GH_TOKEN', 'ambient-value');
+  vi.mocked(execFileSync).mockReturnValue('selected-value');
+
+  const unassigned = await withGithubAccount(undefined, async () => configureSafeGitEnvironment(createGitEnvironment(false), {
+    allowGitHooks: true, filterNames: [], review: false,
+  }));
+  const assigned = await withGithubAccount('account-a', async () => configureSafeGitEnvironment(createGitEnvironment(false), {
+    allowGitHooks: true, filterNames: [], review: false,
+  }));
+
+  expect(unassigned.GH_TOKEN).toBe('ambient-value');
+  expect(unassigned.GIT_CONFIG_COUNT).toBeUndefined();
+  expect(assigned.GH_TOKEN).toBe('selected-value');
+  expect(assigned.GIT_CONFIG_COUNT).toBe('9');
+  expect(assigned.GIT_CONFIG_KEY_2).toBe('url.https://github.com/.insteadOf');
+  expect(assigned.GIT_CONFIG_VALUE_2).toBe('git@github.com:');
 });
 
 it('preserves the original failure for an unassigned manager', async () => {

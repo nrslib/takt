@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { hasCode } from '../../daemon/privateFile.js';
 import { managerGithubConfigFilename, managerGithubConfigLockFilename, maxManagerGithubConfigBytes, parseManagerGithubConfig } from './managerGithubAccountConfig.js';
+import { withManagerGithubAccountRecoveryGuardSync } from './managerGithubAccountsRecovery.js';
 
 const LOCK_STALE_MS = 30_000;
 const LOCK_WAIT_MS = 5_000;
@@ -60,14 +61,18 @@ export function withManagerGithubAccountsLockSync<T>(directory: string, action: 
           try { process.kill(pid as number, 0); }
           catch (processError) {
             if (!hasCode(processError, 'ESRCH')) throw processError;
-            try { if (readFileSync(lockPath).equals(existing)) unlinkSync(lockPath); }
-            catch (removeError) { if (!hasCode(removeError, 'ENOENT')) throw removeError; }
+            removeUnchangedLock(directory, lockPath, existing, () => {
+              try { process.kill(pid as number, 0); return false; }
+              catch (ownerError) { return hasCode(ownerError, 'ESRCH'); }
+            });
           }
         } else {
           const metadata = statSync(lockPath, { throwIfNoEntry: false });
           if (metadata !== undefined && Date.now() - metadata.mtimeMs > LOCK_STALE_MS) {
-            try { if (readFileSync(lockPath).equals(existing)) unlinkSync(lockPath); }
-            catch (removeError) { if (!hasCode(removeError, 'ENOENT')) throw removeError; }
+            removeUnchangedLock(directory, lockPath, existing, () => {
+              const current = statSync(lockPath, { throwIfNoEntry: false });
+              return current !== undefined && Date.now() - current.mtimeMs > LOCK_STALE_MS;
+            });
           }
         }
       }
@@ -86,4 +91,13 @@ export function withManagerGithubAccountsLockSync<T>(directory: string, action: 
       if (!hasCode(error, 'ENOENT')) throw error;
     }
   }
+}
+
+function removeUnchangedLock(directory: string, lockPath: string, expected: Buffer, stillStale: () => boolean): void {
+  withManagerGithubAccountRecoveryGuardSync(directory, () => {
+    let current: Buffer | undefined;
+    try { current = readFileSync(lockPath); }
+    catch (error) { if (!hasCode(error, 'ENOENT')) throw error; }
+    if (current?.equals(expected) && stillStale()) unlinkSync(lockPath);
+  });
 }

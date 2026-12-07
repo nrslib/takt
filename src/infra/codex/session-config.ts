@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { CodexOptions } from '@openai/codex-sdk';
+import { minimatch } from 'minimatch';
 import { parse } from 'smol-toml';
 import { buildEnvWithNestedObservabilitySnapshot } from '../../shared/telemetry/index.js';
 import { buildChildProcessEnv } from '../../shared/utils/child-process-env.js';
@@ -48,6 +49,15 @@ function readCodexProfileEnvironmentExclusions(profile: string | undefined, envi
     throw new Error('Invalid Codex shell environment exclusions in profile');
   }
   return excludes;
+}
+
+function assertProfileKeepsAssignedGithubTokens(excludes: readonly string[]): void {
+  for (const name of ['GH_TOKEN', 'GITHUB_TOKEN']) {
+    const exclusion = excludes.find((pattern) => minimatch(name, pattern, { nocase: true }));
+    if (exclusion !== undefined) {
+      throw new Error(`Codex profile exclusion ${exclusion} removes the assigned GitHub account token ${name}`);
+    }
+  }
 }
 
 function remapMcpHeaderEnvironment(value: unknown, aliases: ReadonlyMap<string, string>): unknown {
@@ -133,6 +143,7 @@ export function buildCodexSessionConfig(options: CodexCallOptions): {
   const excludesPath = hasCodexShellEnvironmentFilter(headerFilters, 'PATH');
   const profileExcludes = accountEnv.GH_TOKEN === undefined ? []
     : readCodexProfileEnvironmentExclusions(options.configProfile, codexEnvironment);
+  assertProfileKeepsAssignedGithubTokens(profileExcludes);
   const accountExcludes = accountEnv.GH_TOKEN === undefined ? undefined
     : Object.keys(codexEnvironment).filter((key) => /KEY|SECRET|TOKEN/i.test(key) && !Object.hasOwn(accountEnv, key));
   const shellPolicy = {

@@ -1,14 +1,17 @@
 import { devNull } from 'node:os';
 import { buildChildProcessEnv } from '../../shared/utils/child-process-env.js';
 import { GITHUB_ACCOUNT_GIT_CONFIG } from '../../shared/utils/github-account-git.js';
+import { hasAssignedGithubAccount } from '../../shared/utils/execution-env.js';
 
 export const FILTER_CONFIG_ARGS = ['config', '--name-only', '--get-regexp', '^filter\\..*\\.(clean|smudge|process|required)$'];
+const assignedGithubAccountEnvironments = new WeakSet<NodeJS.ProcessEnv>();
 
 export function createGitEnvironment(preserveIndex: boolean): NodeJS.ProcessEnv {
   const environment: NodeJS.ProcessEnv = {
     ...buildChildProcessEnv(),
     GIT_LITERAL_PATHSPECS: '1',
   };
+  if (hasAssignedGithubAccount()) assignedGithubAccountEnvironments.add(environment);
   for (const key of Object.keys(environment)) {
     const normalizedKey = key.toUpperCase();
     if (normalizedKey === 'GIT_CONFIG'
@@ -43,7 +46,7 @@ export function configureSafeGitEnvironment(
   if (!options.allowGitHooks) entries.push(['core.hooksPath', devNull]);
   if (options.review) entries.push(['core.fsmonitor', 'false'], ['submodule.recurse', 'false'], ['diff.ignoreSubmodules', 'dirty']);
   entries.push(...options.filterNames.map(name => [name, name.toLowerCase().endsWith('.required') ? 'false' : ''] as const));
-  if (environment.GH_TOKEN !== undefined) entries.push(...GITHUB_ACCOUNT_GIT_CONFIG);
+  if (assignedGithubAccountEnvironments.has(environment)) entries.push(...GITHUB_ACCOUNT_GIT_CONFIG);
   if (entries.length === 0) return environment;
   environment.GIT_CONFIG_COUNT = String(entries.length);
   entries.forEach(([key, value], index) => {

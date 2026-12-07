@@ -3,6 +3,7 @@ import { DaemonConfigSchema } from '../../../core/models/daemon-config-schema.js
 
 export const managerGithubConfigFilename = 'config.yaml';
 export const managerGithubConfigLockFilename = 'manager-github-accounts.lock';
+export const managerGithubConfigRecoveryLockFilename = 'manager-github-accounts.recovery.lock';
 export const maxManagerGithubConfigBytes = 256 * 1024;
 
 export function parseManagerGithubConfig(content: string) {

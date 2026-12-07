@@ -6,6 +6,7 @@ import type { PortOutput } from '../manager/conversationPort.js';
 import {
   createBoundedSensitiveValues, createSensitiveTextStreamRedactor, sanitizeSensitiveValueWithKnownValues, type SensitiveTextStreamRedactor,
 } from '../../shared/utils/sensitiveText.js';
+import { sanitizeSensitiveTextStreamPreview } from '../../shared/utils/sensitive-stream.js';
 import { sanitizeNormalizedToolResultText, toolResultSensitiveValues } from '../../shared/tool-activity/sanitize.js';
 import { TerminalTextStream } from '../../shared/utils/terminal-text-stream.js';
 import { LIVE_TOOL_OUTPUT_LIMIT, RETAINED_TOOL_OUTPUT_BYTES, limitToolOutput } from '../../shared/tool-activity/outputLimit.js';
@@ -40,7 +41,7 @@ export class ToolTurn {
     const publishOutput = (tool: ActiveTool, text: string, safePreview?: string): void => {
       if (tool.outputCount++ >= LIVE_TOOL_OUTPUT_LIMIT) return;
       outputs.push({ kind: 'tool_output', key: tool.entry.key, text,
-        tail: tool.outputCount < LIVE_TOOL_OUTPUT_LIMIT ? safePreview ?? tool.redactor.preview(normalized) : '' });
+        tail: tool.outputCount < LIVE_TOOL_OUTPUT_LIMIT ? safePreview ?? tool.redactor.preview(normalized, [...normalized.values]) : '' });
     };
     for (const id of ids) {
       const identity = JSON.stringify([event.toolActivity.callId, id]);
@@ -60,9 +61,12 @@ export class ToolTurn {
           input: sanitizeSensitiveValueWithKnownValues(event.data.input, normalized) as Record<string, unknown>, association: 'matched' };
         outputs.push({ kind: 'tool_started', entry: { ...tool.entry } });
       } else if (event.type === 'tool_output') {
-        const text = tool.redactor.write(tool.terminal.write(event.data.output), normalized);
+        const knownValues = [...normalized.values];
+        const text = tool.redactor.write(tool.terminal.write(event.data.output), normalized, knownValues);
         tool.entry = { ...tool.entry, output: limitToolOutput(tool.entry.output + text, RETAINED_TOOL_OUTPUT_BYTES) };
-        publishOutput(tool, text, event.data.preview);
+        const preview = event.data.preview === undefined ? undefined
+          : sanitizeSensitiveTextStreamPreview(event.data.preview, normalized, knownValues);
+        publishOutput(tool, text, preview);
       } else if (event.type === 'tool_result') {
         const output = tool.entry.output + tool.redactor.flush(normalized);
         const values = toolResultSensitiveValues(event.data.content);

@@ -91,7 +91,7 @@ export async function verifyManagerConversation(
     }
     assertSuccess(interpreted);
     input.abortSignal.throwIfAborted();
-    const output = parseManagerResponse(redactExecutionValue(interpreted), ctx.providerType);
+    const output = redactExecutionValue(parseManagerResponse(interpreted, ctx.providerType));
     return { ...unchanged, sessionId: interpreted.sessionId ?? generated.sessionId,
       message: [output.message, retained].filter(Boolean).join('\n\n') };
   } catch (error) {

@@ -51,7 +51,17 @@ describe('Codex CLI effective MCP configuration without API calls', () => {
       expect(policy.exclude).toContain('DATABASE_PASSWORD');
       expect(policy.exclude).toContain('OPENAI_API_KEY');
       expect(policy.exclude).not.toContain('GH_TOKEN');
-      expect(JSON.stringify(result.config)).not.toContain('github-fixture-value');
+      expect(policy.exclude.every((name) => /^[A-Z0-9_]+$/u.test(name))).toBe(true);
+      expect(JSON.stringify(result.config)).not.toContain('github-fixture-');
+    });
+  });
+
+  it('rejects profile exclusions that would hide the assigned GitHub token from Codex shells', () => {
+    writeFileSync(join(cwd, 'review.config.toml'),
+      '[shell_environment_policy]\nexclude = ["*TOKEN*"]\n');
+    withExecutionEnvironment({ GH_TOKEN: 'github-fixture-value', GITHUB_TOKEN: 'github-fixture-value' }, () => {
+      expect(() => buildCodexSessionConfig({ cwd, permissionMode: 'full', configProfile: 'review' }))
+        .toThrow(/removes the assigned GitHub account token GH_TOKEN/u);
     });
   });
 

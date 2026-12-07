@@ -58,6 +58,18 @@ it('does not verify a generated specification after secret redaction changes its
   expect(result.message).toContain('[REDACTED]');
   expect(result.message).not.toContain(secret);
 });
+it('redacts secrets that appear after parsing an escaped interpretation response', async () => {
+  const f = fixture();
+  const secret = 'fixture-verification-secret';
+  f.call.mockResolvedValueOnce({ ...success, content: '```quint\nmodule csv {}\n```', sessionId: 'generated' });
+  f.call.mockResolvedValueOnce({ ...success, structuredOutput: undefined,
+    content: '{"message":"fixture\\u002dverification\\u002dsecret","summary":null}', sessionId: 'interpreted' });
+
+  const result = await withExecutionEnvironment({ GH_TOKEN: secret }, () => f.executor.execute(f.input));
+
+  expect(result.message).toContain('[REDACTED]');
+  expect(result.message).not.toContain(secret);
+});
 it('carries workspace access through both OpenCode verification calls while retaining read-only tools', async () => {
   const call = vi.fn<ProviderAgent['call']>()
     .mockResolvedValueOnce({ ...success, content: 'generated specification', sessionId: 'generated' })

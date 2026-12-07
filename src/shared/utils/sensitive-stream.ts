@@ -22,7 +22,7 @@ export interface SensitiveTextStreamRedactor {
   write(text: string, source: unknown, substringValues?: readonly string[]): string;
   flush(source: unknown, substringValues?: readonly string[]): string;
   /** まだ確定していない末尾を、マスクして返す。 */
-  preview(source: unknown): string;
+  preview(source: unknown, substringValues?: readonly string[]): string;
 }
 
 export interface SensitiveTextCommit {
@@ -72,12 +72,21 @@ export class SensitiveTextStreamBuffer {
   readonly sensitiveValues = createBoundedSensitiveValues();
   private pending = '';
   private pemLabel: string | undefined;
+  private tokenContinuation: 'github' | 'openai' | 'slack' | undefined;
 
   write(text: string, source: unknown, substringValues: readonly string[] = []): SensitiveTextCommit {
     this.sensitiveValues.collect(source);
-    this.pending += text;
     let committed = '';
     const ranges: SensitiveRange[] = [];
+    if (this.tokenContinuation !== undefined) {
+      const kind = this.tokenContinuation;
+      let offset = 0;
+      while (offset < text.length && isTokenContinuationCharacter(kind, text[offset]!)) offset++;
+      if (offset === text.length) return { text: '', ranges: [] };
+      this.tokenContinuation = undefined;
+      text = text.slice(offset);
+    }
+    this.pending += text;
     const take = (end: number): void => {
       const unit = this.take(end, substringValues);
       for (const range of unit.ranges) ranges.push({ start: committed.length + range.start, end: committed.length + range.end });
@@ -103,19 +112,32 @@ export class SensitiveTextStreamBuffer {
       }
       if (newline >= 0) { take(newline + 1); continue; }
       if (this.pending.length > MAX_PENDING_SENSITIVE_LINE_LENGTH) {
-        const longestKnownValue = Math.max(0, ...[...this.sensitiveValues.values].map((value) => value.length));
+        const longestKnownValue = Math.max(0, ...[...this.sensitiveValues.values, ...substringValues].map((value) => value.length));
         let commitEnd = this.pending.length - Math.max(0, longestKnownValue - 1);
+        const sensitiveRanges = sensitiveTextRanges(this.pending, this.sensitiveValues.values);
+        const substringRanges = substringSensitiveRanges(this.pending, substringValues);
         let changed = true;
         while (changed && commitEnd > 0) {
           changed = false;
-          for (const range of sensitiveTextRanges(this.pending, this.sensitiveValues.values)) {
+          for (const range of [...sensitiveRanges, ...substringRanges]) {
             if (range.start < commitEnd && range.end > commitEnd) {
-              commitEnd = range.start;
+              commitEnd = range.contextStart ?? range.start;
               changed = true;
             }
           }
         }
-        if (commitEnd > 0) take(commitEnd);
+        if (commitEnd > 0) {
+          take(commitEnd);
+          if (this.pending !== '') continue;
+        } else {
+          const openToken = sensitiveRanges.find((range) => range.tokenKind !== undefined && range.end === this.pending.length);
+          if (openToken?.tokenKind !== undefined) {
+            const unit = this.take(this.pending.length, substringValues);
+            for (const range of unit.ranges) ranges.push({ start: committed.length + range.start, end: committed.length + range.end });
+            committed += unit.text;
+            this.tokenContinuation = openToken.tokenKind;
+          }
+        }
       }
       break;
     }
@@ -124,10 +146,12 @@ export class SensitiveTextStreamBuffer {
 
   flush(source: unknown, substringValues: readonly string[] = []): SensitiveTextCommit {
     this.sensitiveValues.collect(source);
+    this.tokenContinuation = undefined;
     return this.take(this.pending.length, substringValues);
   }
 
-  preview(source: unknown): string {
+  preview(source: unknown, substringValues: readonly string[] = []): string {
+    if (this.tokenContinuation !== undefined) return '';
     if (this.pending === '') return '';
     this.sensitiveValues.collect(source);
     if (this.pemLabel !== undefined && this.pending.length > MAX_PENDING_SENSITIVE_LINE_LENGTH) return REDACTED_VALUE;
@@ -138,6 +162,7 @@ export class SensitiveTextStreamBuffer {
     values.collect(this.sensitiveValues);
     const ranges = [
       ...maskingRanges(text, values),
+      ...substringSensitiveRanges(text, substringValues),
       ...pendingSensitiveValueRanges(text),
       ...knownValuePrefixSuffixRanges(text, values.values),
     ];
@@ -157,6 +182,18 @@ export class SensitiveTextStreamBuffer {
       ],
     };
   }
+}
+
+function isTokenContinuationCharacter(kind: 'github' | 'openai' | 'slack', character: string): boolean {
+  if (kind === 'github') return /[A-Za-z0-9_]/u.test(character);
+  if (kind === 'openai') return /[A-Za-z0-9_-]/u.test(character);
+  return /[A-Za-z0-9-]/u.test(character);
+}
+
+export function sanitizeSensitiveTextStreamPreview(text: string, source: unknown, substringValues: readonly string[] = []): string {
+  const buffer = new SensitiveTextStreamBuffer();
+  const commit = buffer.write(text, source, substringValues);
+  return maskSensitiveRanges(commit.text, commit.ranges) + buffer.preview(source, substringValues);
 }
 
 /** Preserve text/thinking ownership without moving text across provider channels. */
@@ -196,6 +233,6 @@ export function createSensitiveTextStreamRedactor(): SensitiveTextStreamRedactor
     sensitiveValues: buffer.sensitiveValues,
     write: (text, source, substringValues) => mask(buffer.write(text, source, substringValues)),
     flush: (source, substringValues) => mask(buffer.flush(source, substringValues)),
-    preview: (source) => buffer.preview(source),
+    preview: (source, substringValues) => buffer.preview(source, substringValues),
   };
 }

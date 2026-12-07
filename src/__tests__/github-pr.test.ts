@@ -2035,14 +2035,17 @@ describe('GitHub PR command boundary', () => {
 
   it('does not start gh when assigned-token lookup consumes the review deadline', async () => {
     let now = 1_000;
+    let account: string | undefined;
     const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
     execFileSync.mockImplementation((_command: string, _args: string[]) => {
       now = 2_000;
       return 'assigned-token';
     });
     try {
-      await expect(withGithubAccount('account-a', () => requestCodeRabbitReview(7, '/project', 1_500)))
-        .resolves.toBe(false);
+      await expect(withGithubAccount(() => account, async () => {
+        account = 'account-a';
+        return requestCodeRabbitReview(7, '/project', 1_500);
+      })).resolves.toBe(false);
       expect(execFileSync).toHaveBeenCalledWith('gh', ['auth', 'token', '--hostname', 'github.com', '--user', 'account-a'],
         expect.any(Object));
       expect(execFile).not.toHaveBeenCalled();
