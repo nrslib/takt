@@ -67,7 +67,7 @@ export function redactTruncatedExecutionSecrets(text: string, values: readonly s
   const combined: Array<{ start: number; end: number }> = [];
   for (const range of merged) {
     const prior = combined.at(-1);
-    if (prior !== undefined && range.start <= prior.end) prior.end = Math.max(prior.end, range.end);
+    if (prior !== undefined && range.start < prior.end) prior.end = Math.max(prior.end, range.end);
     else combined.push({ ...range });
   }
   let result = '';
@@ -83,15 +83,7 @@ export function redactTruncatedExecutionSecrets(text: string, values: readonly s
 /** Preserve JSON structure while redacting values before serialization. */
 export function redactExecutionValue<T>(value: T): T {
   if (getExecutionSecrets().length === 0) return value;
-  const serialized = JSON.stringify(value);
-  if (serialized === undefined) return value;
-  const parsed: unknown = JSON.parse(serialized);
-  const redact = (entry: unknown): unknown => {
-    if (typeof entry === 'string') return redactExecutionSecrets(entry);
-    if (Array.isArray(entry)) return entry.map(redact);
-    if (entry === null || typeof entry !== 'object') return entry;
-    return Object.fromEntries(Object.entries(entry as Record<string, unknown>)
-      .map(([key, child]) => [redactExecutionSecrets(key), redact(child)]));
-  };
-  return redact(parsed) as T;
+  const serialized = JSON.stringify(value, (_key, entry: unknown) =>
+    typeof entry === 'string' ? redactExecutionSecrets(entry) : entry);
+  return serialized === undefined ? value : JSON.parse(serialized) as T;
 }

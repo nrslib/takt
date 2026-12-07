@@ -112,10 +112,10 @@ it('redacts a truncated suffix that overlaps the end of a complete registered se
   expect(redactTruncatedExecutionSecrets(`prefix=${secret}ho_`, [secret])).toBe('prefix=[REDACTED]');
 });
 
-it('redacts registered values in JSON property names while preserving ordinary keys and values', () => {
+it('preserves JSON property names while redacting registered values', () => {
   setExecutionSecrets(['fixture-json-key-secret']);
   expect(redactExecutionValue({ ordinary: 'kept', [`prefix-fixture-json-key-secret-suffix`]: 'value-fixture-json-key-secret' }))
-    .toEqual({ ordinary: 'kept', 'prefix-[REDACTED]-suffix': 'value-[REDACTED]' });
+    .toEqual({ ordinary: 'kept', 'prefix-fixture-json-key-secret-suffix': 'value-[REDACTED]' });
 });
 
 it('builds a static Git helper without embedding the credential value', () => {

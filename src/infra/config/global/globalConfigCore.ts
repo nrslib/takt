@@ -39,8 +39,10 @@ import {
   warnDeprecatedAssistantGherkin,
 } from '../deprecatedAssistantConfig.js';
 import { readManagerGithubAccountsSync, withManagerGithubAccountsLockSync } from './managerGithubAccountsSync.js';
+import { registerGlobalConfigCacheInvalidator } from './globalConfigCache.js';
 import { writeFileAtomic } from '../../../shared/utils/atomic-file.js';
 export { validateCliPath } from './cliPathValidator.js';
+export { invalidateGlobalConfigCache } from './globalConfigCache.js';
 
 function getRecord(value: unknown): Record<string, unknown> | undefined {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
@@ -352,10 +354,10 @@ export class GlobalConfigManager {
   }
 }
 
-export function invalidateGlobalConfigCache(): void {
+registerGlobalConfigCacheInvalidator(() => {
   GlobalConfigManager.getInstance().invalidateCache();
   invalidateAllResolvedConfigCache();
-}
+});
 
 export function loadGlobalConfig(): GlobalConfig {
   const snapshot = getConfigSnapshot();

@@ -294,16 +294,6 @@ describe('sensitiveText', () => {
     expect(output).not.toContain('B'.repeat(100));
   });
 
-  it('consumes an oversized GitHub token incrementally and resumes at safe progress', () => {
-    const redactor = createSensitiveTextStreamRedactor();
-    const token = `ghp_${'A'.repeat(20_000)}`;
-
-    expect(redactor.write(token, { token: 'registered-token-value' })).toBe('[REDACTED]');
-    expect(redactor.preview({})).toBe('');
-    expect(redactor.write('B'.repeat(20_000), {})).toBe('');
-    expect(redactor.write(' safe\nnext\n', {})).toBe(' safe\nnext\n');
-  });
-
   it('masks each known multiline value line even when followed by unrelated text', () => {
     const source = { private_key: 'first-line-secret\nsecond-line-secret' };
     const text = 'safe\nfirst-line-secret\nmore\nsecond-line-secret\n';

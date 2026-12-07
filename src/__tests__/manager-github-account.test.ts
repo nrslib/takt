@@ -6,7 +6,7 @@ import { buildChildProcessEnv } from '../shared/utils/child-process-env.js';
 import { executionEnvironmentIdentity, withExecutionEnvironment } from '../shared/utils/execution-env.js';
 import { getExecutionSecrets, redactExecutionValue } from '../shared/utils/execution-secrets.js';
 import { sanitizeSensitiveText } from '../shared/utils/sensitiveText.js';
-import { withManagerGithubAccountAsync } from '../features/manager/githubAccount.js';
+import { withManagerGithubAccount, withManagerGithubAccountAsync } from '../features/manager/githubAccount.js';
 import { configureSafeGitEnvironment, createGitEnvironment } from '../infra/task/git-environment-settings.js';
 import { buildCodexSessionConfig } from '../infra/codex/session-config.js';
 import { withGithubAccountAsync } from '../infra/github/account-async.js';
@@ -122,6 +122,17 @@ it('resolves the manager assignment for each operation and propagates unreadable
   vi.mocked(readManagerGithubAccounts).mockRejectedValue(new Error('unreadable'));
   await expect(withManagerGithubAccountAsync('/config', id, action, new AbortController().signal)).rejects.toThrow('unreadable');
   expect(action).not.toHaveBeenCalled();
+});
+
+it('reads manager assignment before running a GitHub scope', async () => {
+  const id = `manager-${'c'.repeat(64)}`;
+  vi.mocked(execFileSync).mockReturnValue('account-a-token\n');
+  vi.mocked(readManagerGithubAccounts).mockResolvedValue({ [id]: 'account-a' });
+
+  const token = await withManagerGithubAccount('/config', id, async () => buildChildProcessEnv().GH_TOKEN);
+
+  expect(readManagerGithubAccounts).toHaveBeenCalledWith('/config');
+  expect(token).toBe('account-a-token');
 });
 
 it('passes the manager turn signal to assigned token retrieval', async () => {

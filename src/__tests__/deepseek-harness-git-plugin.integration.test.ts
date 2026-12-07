@@ -15,6 +15,7 @@ import { WorkflowConfigRawSchema } from '../core/models/workflow-schemas.js';
 import { normalizeProviderOptions } from '../infra/config/providerOptions.js';
 import type { DeepSeekHarnessGitPluginOption } from '../core/models/workflow-provider-options.js';
 import { withManagerGithubAccount } from '../features/manager/githubAccount.js';
+import { GITHUB_ACCOUNT_GIT_CONFIG } from '../shared/utils/github-account-git.js';
 
 let root: string;
 let temporaryRoot: string;
@@ -213,7 +214,7 @@ describe('DeepSeek Harness Git plugin resolution', () => {
       expect(await readFile(new URL(result.plugins[0]!.name), 'utf8')).toContain('export default class Plugin');
       const observed = JSON.parse((await readFile(fixture.marker, 'utf8')).trim()) as { account: string; configCount: number };
       expect(observed.account).toBe(account ?? 'ambient');
-      expect(observed.configCount).toBe(account === undefined ? 1 : 6);
+      expect(observed.configCount).toBe(account === undefined ? 1 : 1 + GITHUB_ACCOUNT_GIT_CONFIG.length);
       expect(process.env).toEqual(parent);
     },
   );

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { addWorkspaceRepository, createWorkspace, createWorkspaceWithAssignmentLocksHeld, generateWorkspaceName, readWorkspace, removeWorkspaceRepository, renameWorkspace, type Workspace } from '../../infra/config/global/workspaceRegistry.js';
+import { addWorkspaceRepository, createWorkspaceWithAssignmentLocksHeld, generateWorkspaceName, readWorkspace, removeWorkspaceRepository, renameWorkspace, type Workspace } from '../../infra/config/global/workspaceRegistry.js';
 import { conversationId } from '../../infra/conversations/identity.js';
 import { withRepositoryAssignmentLocks } from '../../infra/conversations/assignmentLock.js';
 import { withManagerGithubAccountMove } from '../../infra/config/global/managerGithubAccounts.js';

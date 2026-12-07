@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { GithubAccountSchema, ManagerIdSchema } from '../../../core/models/daemon-config-schema.js';
 import { withFileLocks } from '../../daemon/fileLocks.js';
 import { hasCode, PrivateFileCapacityError, readPrivateFile, writePrivateFile } from '../../daemon/privateFile.js';
-import { invalidateGlobalConfigCache } from './globalConfigCore.js';
+import { invalidateGlobalConfigCache } from './globalConfigCache.js';
 
 import { managerGithubConfigFilename, managerGithubConfigLockFilename, maxManagerGithubConfigBytes, parseManagerGithubConfig } from './managerGithubAccountConfig.js';
 import { withManagerGithubAccountRecoveryGuard } from './managerGithubAccountsRecovery.js';

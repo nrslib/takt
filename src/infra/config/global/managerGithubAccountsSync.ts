@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { hasCode } from '../../daemon/privateFile.js';
 import { managerGithubConfigFilename, managerGithubConfigLockFilename, maxManagerGithubConfigBytes, parseManagerGithubConfig } from './managerGithubAccountConfig.js';
-import { withManagerGithubAccountRecoveryGuardSync } from './managerGithubAccountsRecovery.js';
+import { withManagerGithubAccountRecoveryGuardSync } from './managerGithubAccountsRecoverySync.js';
 
 const LOCK_STALE_MS = 30_000;
 const LOCK_WAIT_MS = 5_000;
@@ -81,16 +81,23 @@ export function withManagerGithubAccountsLockSync<T>(directory: string, action: 
     }
   }
   closeSync(descriptor);
+  let result: T | undefined;
+  let actionFailed = false;
+  let actionError: unknown;
+  try { result = action(); }
+  catch (error) { actionFailed = true; actionError = error; }
+  let releaseFailed = false;
+  let releaseError: unknown;
   try {
-    return action();
-  } finally {
-    try {
-      if (readFileSync(lockPath, 'utf8') !== lockContent) throw new Error(`Global config lock ownership changed: ${lockPath}`);
-      unlinkSync(lockPath);
-    } catch (error) {
-      if (!hasCode(error, 'ENOENT')) throw error;
-    }
+    if (readFileSync(lockPath, 'utf8') !== lockContent) throw new Error(`Global config lock ownership changed: ${lockPath}`);
+    unlinkSync(lockPath);
+  } catch (error) {
+    if (!hasCode(error, 'ENOENT')) { releaseFailed = true; releaseError = error; }
   }
+  if (actionFailed && releaseFailed) throw new AggregateError([actionError, releaseError], 'Global config action and lock release failed');
+  if (releaseFailed) throw releaseError;
+  if (actionFailed) throw actionError;
+  return result as T;
 }
 
 function removeUnchangedLock(directory: string, lockPath: string, expected: Buffer, stillStale: () => boolean): void {

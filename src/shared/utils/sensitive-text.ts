@@ -98,7 +98,6 @@ export interface SensitiveRange {
   readonly start: number;
   readonly end: number;
   readonly contextStart?: number;
-  readonly tokenKind?: 'github' | 'openai' | 'slack';
 }
 
 type ShellHeaderQuote = "'" | '"' | '\\"';
@@ -351,11 +350,7 @@ export function sensitiveTextRanges(text: string, values: ReadonlySet<string>): 
   for (const match of text.matchAll(CURL_SHORT_USER_COMPACT_REGEX)) {
     ranges.push({ start: match.index + match[1]!.length + match[2]!.length, end: match.index + match[0].length });
   }
-  for (const match of text.matchAll(KNOWN_TOKEN_REGEX)) {
-    const tokenKind = match[0].startsWith('ghp_') ? 'github'
-      : match[0].startsWith('sk-') ? 'openai' : 'slack';
-    ranges.push({ start: match.index, end: match.index + match[0].length, tokenKind });
-  }
+  for (const match of text.matchAll(KNOWN_TOKEN_REGEX)) ranges.push({ start: match.index, end: match.index + match[0].length });
   for (const match of text.matchAll(PEM_PRIVATE_KEY_REGEX)) ranges.push({ start: match.index, end: match.index + match[0].length });
   for (const range of knownValueRanges(text, values)) ranges.push(range);
   return ranges;

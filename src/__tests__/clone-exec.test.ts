@@ -3,6 +3,7 @@ import { PassThrough } from 'node:stream';
 import { afterEach, expect, it, vi } from 'vitest';
 import { spawn } from 'node:child_process';
 import { withExecutionEnvironment } from '../shared/utils/execution-env.js';
+import { GITHUB_ACCOUNT_GIT_CONFIG } from '../shared/utils/github-account-git.js';
 import {
   fetchBaseBranchIntoIsolatedCloneAbortable,
   isShallowReferenceError,
@@ -47,7 +48,7 @@ it.each([false, true])('passes scoped credentials to Git without losing isolated
     await pending;
     const env = vi.mocked(spawn).mock.lastCall?.[2]?.env;
     expect(env).toMatchObject({ GH_TOKEN: 'fixture-selected-value', GITHUB_TOKEN: 'fixture-selected-value' });
-    if (isolated) expect(env).toMatchObject({ LC_ALL: 'C', GIT_CONFIG_COUNT: '6',
+    if (isolated) expect(env).toMatchObject({ LC_ALL: 'C', GIT_CONFIG_COUNT: String(1 + GITHUB_ACCOUNT_GIT_CONFIG.length),
       GIT_CONFIG_KEY_0: 'core.logAllRefUpdates', GIT_CONFIG_VALUE_0: 'false',
       GIT_CONFIG_KEY_1: 'credential.https://github.com.helper', GIT_CONFIG_VALUE_1: '',
       GIT_CONFIG_KEY_2: 'credential.https://github.com.helper', GIT_CONFIG_VALUE_2: '!gh auth git-credential' });

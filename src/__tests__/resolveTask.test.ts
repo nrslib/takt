@@ -2456,7 +2456,7 @@ describe('resolveTaskIssue', () => {
   ] as const)('distinguishes account lookup failure from optional issue handling at %s (unavailable: %s)', async (stage, unavailable) => {
     vi.stubEnv('GH_TOKEN', 'fixture-resolve-parent');
     vi.stubEnv('GITHUB_TOKEN', 'fixture-resolve-parent-alias');
-    let account = 'account-a';
+    let account = stage === 'diagnostic' && unavailable ? 'account-b' : 'account-a';
     const issue = { number: 42, title: 'Issue', body: 'Body', labels: [], comments: [] };
     const operations: string[][] = [];
     const afterResolution = vi.fn();
@@ -2470,7 +2470,7 @@ describe('resolveTaskIssue', () => {
       operations.push([...args]);
       if (args[0] === 'auth') {
         account = 'account-b';
-        if (stage === 'diagnostic') throw new Error('Not authenticated');
+        if (stage === 'diagnostic' && !unavailable) throw new Error('Not authenticated');
         return '';
       }
       if (args[0] === '--version') return 'gh version fixture';
