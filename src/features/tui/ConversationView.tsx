@@ -608,7 +608,7 @@ export function ConversationView({
         case 'error':
           // Into the transcript, not the one-line notice: the next send clears
           // that row, and the queue may start the next send immediately.
-          appendTranscript(transcriptEntry('system', outcome.message));
+          appendTranscript({ ...transcriptEntry('system', outcome.message), isError: true });
           drainQueueRef.current();
           return;
         case 'task_instruction':

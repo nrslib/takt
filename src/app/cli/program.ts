@@ -10,6 +10,7 @@ import { packageVersion } from '../../shared/package-info.js';
 import { PROVIDER_TYPES, type ProviderType } from '../../shared/types/provider.js';
 import { runUpdateCheck } from './updateCheck.js';
 import { UPDATE_NOTIFIER_DISABLED_ARG } from '../../shared/utils/updateNotifierProcess.js';
+import { withTaktVersion } from '../../shared/utils/taktVersionNote.js';
 
 const cliVersion = packageVersion;
 
@@ -17,6 +18,10 @@ export { cliVersion };
 
 export const program = new Command();
 program.exitOverride();
+// Before any subcommand exists: subcommands share this output configuration.
+program.configureOutput({
+  outputError: (message, write) => write(`${withTaktVersion(message.trimEnd())}\n`),
+});
 
 let updateCheckStarted = false;
 

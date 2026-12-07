@@ -38,6 +38,8 @@ import { goalId,goalRecord } from './helpers/goal-fixtures.js';
 import { firstTextContent } from './helpers/mcp-content.js';
 import { MCP_RESPONSE_MAX_BYTES } from '../features/mcp/response.js';
 
+const RUNNING_VERSION_NOTE = `[takt ${(JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version: string }).version}]`;
+
 const stdioTransport = vi.hoisted(() => vi.fn());
 vi.mock('@modelcontextprotocol/sdk/server/stdio.js', () => ({ StdioServerTransport: stdioTransport }));
 
@@ -904,7 +906,7 @@ describe('manager questions, answers and notifications through production bounda
     expect(question.status).toBe('pending');
     expect(requests).toHaveLength(1);
     expect(stderr).toHaveBeenCalledWith(failure === 'HTTP error'
-      ? 'Slack webhook failed: HTTP 503\n' : 'Slack webhook connection failed\n');
+      ? `Slack webhook failed: HTTP 503 ${RUNNING_VERSION_NOTE}\n` : `Slack webhook connection failed ${RUNNING_VERSION_NOTE}\n`);
     expect(stderr.mock.calls.flat().join('')).not.toContain(webhook);
     expect((await readManagerTestDisplay(cwd)).questions).toEqual([expect.objectContaining({ goalId: null, question: expect.objectContaining({ id: question.id }) })]);
   });
@@ -1065,7 +1067,7 @@ describe('manager questions, answers and notifications through production bounda
     expect(requests).toHaveLength(1);
     expectAnswerSelectionGuidance(requests[0]!.text, question.id);
     expect(stderr).toHaveBeenCalledWith(failure === 'HTTP error'
-      ? 'Slack webhook failed: HTTP 503\n' : 'Slack webhook connection failed\n');
+      ? `Slack webhook failed: HTTP 503 ${RUNNING_VERSION_NOTE}\n` : `Slack webhook connection failed ${RUNNING_VERSION_NOTE}\n`);
     expect(stderr.mock.calls.flat().join('')).not.toContain(webhook);
     const display = await readManagerTestDisplay(cwd);
     expect(display.questions).toEqual([expect.objectContaining({ goalId, question: expect.objectContaining(question) })]);

@@ -11,6 +11,7 @@ import { isDeletableTaskStatus, type DeletableTaskStatus } from '../../features/
 import { getLabel } from '../../shared/i18n/index.js';
 import { sanitizeTerminalText } from '../../shared/utils/text.js';
 import { getErrorMessage } from '../../shared/utils/error.js';
+import { withTaktVersion } from '../../shared/utils/taktVersionNote.js';
 import { program } from './program.js';
 import { resolveAgentOverrides, resolveWorkflowCliOption } from './helpers.js';
 
@@ -70,7 +71,7 @@ const workerCommand = program.command('worker')
     try {
       resolved = resolveWorkerToken({ token: options.token, tokenFile: options.tokenFile }, process.env);
     } catch (error) {
-      process.stderr.write(`${sanitizeTerminalText(getErrorMessage(error))}\n`);
+      process.stderr.write(`${withTaktVersion(sanitizeTerminalText(getErrorMessage(error)))}\n`);
       process.exitCode = 1;
       return;
     }
@@ -489,7 +490,7 @@ program
       const facetType = parseFacetType(typeOrName);
       if (!facetType) {
         const { sanitizeTerminalText } = await import('../../shared/utils/text.js');
-        console.error(`Invalid facet type: ${sanitizeTerminalText(typeOrName)}. Valid types: ${VALID_FACET_TYPES.join(', ')}`);
+        console.error(withTaktVersion(`Invalid facet type: ${sanitizeTerminalText(typeOrName)}. Valid types: ${VALID_FACET_TYPES.join(', ')}`));
         process.exitCode = 1;
         return;
       }
