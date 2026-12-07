@@ -189,6 +189,7 @@ assistant:
 | `language` | `"en"` \| `"ja"` | `"en"` | UI 语言 |
 | `director.slack.channel_id` | string | - | director 的 Slack 频道。仅限全局配置，参阅[通过 Slack 与 director 对话](#通过-slack-与-director-对话)。 |
 | `director.slack.allowed_user_ids` | string[] | - | 允许从 Slack 向 director 发言及操作其注册、询问按钮的用户。配置 `director.slack` 时必填；空数组表示不接受任何用户的发言或操作。 |
+| `manager.slack.allowed_user_ids` | string[] | - | 所有 manager 共用的全局 Slack 允许列表。未设置或为空时拒绝所有消息和按钮操作。`channel_id` 保留在仓库配置中。 |
 | `logging.level` | `"debug"` \| `"info"` \| `"warn"` \| `"error"` | `"info"` | 日志级别 |
 | `logging.trace` | boolean | `false` | 启用 trace 级日志 |
 | `logging.debug` | boolean | `false` | 启用 debug 日志（`debug.log` + `prompts.jsonl`） |
@@ -715,18 +716,26 @@ AI 拒绝的操作作为工具结果返回 manager。TAKT 不会自动将拒绝�
 
 ### 配置和启动
 
-在仓库的 `.takt/config.yaml` 中指定一个对话频道，以及允许发送消息和操作按钮的 Slack 用户：
+在仓库的 `.takt/config.yaml` 中指定一个用于对话和通知的频道：
 
 ```yaml
 manager:
   slack:
     channel_id: C0123ABCD
+```
+
+在本机的全局配置 `~/.takt/config.yaml` 中指定允许发送消息和操作按钮的 Slack 用户：
+
+```yaml
+# ~/.takt/config.yaml
+manager:
+  slack:
     allowed_user_ids: [U0AAAAAA]
 ```
 
-`manager.slack` 仅支持仓库配置，不能写入全局 `~/.takt/config.yaml`。不要在 `manager.slack` 中填写令牌；配置验证会拒绝令牌字段。
+所有 manager 共用一个允许列表，频道消息、线程回复、`thread_broadcast` 和询问按钮都使用该列表。未设置或为空数组时，拒绝所有用户的消息和按钮操作。该列表与 `director.slack.allowed_user_ids` 独立，仓库配置不能增加获准用户。
 
-仓库的 `.takt/config.yaml` 可能纳入版本控制并与他人共享。修改 `manager.slack.allowed_user_ids` 会改变哪些 Slack 用户可以向 manager 发送输入。启动 daemon 前，请检查仓库配置的变更，并仅使用你信任的配置。
+迁移旧配置时，请从仓库配置中删除 `manager.slack.allowed_user_ids`，并将相同的值移到全局 `~/.takt/config.yaml` 的 `manager.slack.allowed_user_ids`。仓库中保留旧键会导致配置错误，即使其值为空数组也一样。`manager.slack.channel_id` 仍保留在仓库配置中。全局 `manager.slack` 只接受 `allowed_user_ids`，配置验证会拒绝令牌字段。
 
 Slack 配置和已注册的仓库列表在 daemon 启动时读取。更改后，请运行 `takt daemon stop` 并重新启动 daemon，以应用包括移除允许用户在内的更改。
 

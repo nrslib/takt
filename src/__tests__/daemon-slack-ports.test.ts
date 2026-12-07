@@ -15,7 +15,7 @@ function goalAction(channelId: string, userId: string, actionId: string, value: 
     actions: [{ type: 'button', action_id: actionId, value }] } };
 }
 
-const doubles = vi.hoisted(() => ({ config: vi.fn(), error: vi.fn(), port: vi.fn() }));
+const doubles = vi.hoisted(() => ({ error: vi.fn(), port: vi.fn() }));
 vi.mock('../shared/utils/debug.js', () => ({ createLogger: () => ({ error: doubles.error }) }));
 vi.mock('../features/manager/slackConversationPort.js', () => ({ createSlackConversationPort: doubles.port,
   SLACK_GOAL_APPROVE: 'takt_goal_approve', SLACK_GOAL_DISMISS: 'takt_goal_dismiss' }));
@@ -106,11 +106,70 @@ function directorFixture() {
   vi.mocked(input.open).mockResolvedValue({ attachmentId: 'director-attachment', read });
   vi.mocked(input.submit).mockResolvedValue({ kind: 'accepted', operationId: 'director-operation' });
   const factory = vi.fn(() => client);
-  const options = { repositories: [{ repositoryDirectory: '/repo', resolveAssignment: async () => ({ kind: 'repository' as const, repositoryDirectory: '/repo', repositoryDirectories: ['/repo'] }), channelId: 'C0123', allowedUserIds: ['U0BBB'], language: 'en' as const }], configDirectory: process.env.TAKT_CONFIG_DIR!, input,
-    tokens: { appToken: 'app', botToken: 'bot' }, clientFactory: factory,
+  const options = { repositories: [{ repositoryDirectory: '/repo', resolveAssignment: async () => ({ kind: 'repository' as const, repositoryDirectory: '/repo', repositoryDirectories: ['/repo'] }), channelId: 'C0123', language: 'en' as const }], configDirectory: process.env.TAKT_CONFIG_DIR!, input,
+    tokens: { appToken: 'app', botToken: 'bot' }, clientFactory: factory, managerAllowedUserIds: ['U0BBB'],
     director: { slack: { channelId: 'C0DIR', allowedUserIds: ['U0AAA'] }, language: 'en' as const } };
   return { client, factory, options };
 }
+
+it.each(['channel', 'thread', 'broadcast', 'button'] as const)(
+  'applies one exact Manager allowlist to two repositories for %s input', async (route) => {
+    const { client, options } = directorFixture();
+    const managerPorts = ['C_REPO', 'C_SECOND'].map(() => ({ ...mockPort(vi.fn()), stopAccepting: vi.fn(), close: vi.fn() }));
+    for (const port of managerPorts) doubles.port.mockReturnValueOnce(port);
+    const repositories = ['C_REPO', 'C_SECOND'].map((channelId, index) => ({
+      ...options.repositories[0]!, channelId, repositoryDirectory: `/repo-${index}`,
+    }));
+    const ports = await createDaemonSlackPorts({ ...options, repositories, managerAllowedUserIds: ['U_ALLOWED'] });
+    try {
+      const receive = client.start.mock.calls[0]![0];
+      for (const channel of ['C_REPO', 'C_SECOND']) {
+        for (const user of ['U_OTHER', 'U_ALLOWED_suffix', 'u_allowed', ' U_ALLOWED', 'U_ALLOWED']) {
+          await receive(route === 'button' ? goalAction(channel, user, 'takt_inquiry_answer_option_0', 'option_0')
+            : message({ channel, user, ...(route === 'channel' ? {} : { thread_ts: 'parent' }),
+              ...(route === 'broadcast' ? { subtype: 'thread_broadcast' } : {}) }));
+        }
+      }
+      await receive(message({ channel: 'C_OTHER', user: 'U_ALLOWED' }));
+      for (const [index, port] of managerPorts.entries()) {
+        const channelId = repositories[index]!.channelId;
+        if (route === 'button') {
+          expect(port.receiveAction).toHaveBeenCalledExactlyOnceWith(
+            { teamId: 'T1', channelId, userId: 'U_ALLOWED', parentTs: 'posted' },
+            'takt_inquiry_answer_option_0', 'option_0', expect.any(String));
+          expect(port.receive).not.toHaveBeenCalled();
+        } else {
+          expect(port.receive).toHaveBeenCalledExactlyOnceWith(
+            { teamId: 'T1', channelId, userId: 'U_ALLOWED', parentTs: route === 'channel' ? '1700000000.000001' : 'parent' },
+            '状況は？', expect.any(String));
+          expect(port.receiveAction).not.toHaveBeenCalled();
+        }
+      }
+    } finally { await ports.close(); }
+  },
+);
+
+it('rejects every Manager route with an empty allowlist while keeping its notification port', async () => {
+  const { client, options } = directorFixture();
+  const managerPort = { ...mockPort(vi.fn()), stopAccepting: vi.fn(), close: vi.fn(),
+    delivery: { deliver: vi.fn(async () => ({ kind: 'delivered' as const })) } };
+  doubles.port.mockReturnValue(managerPort);
+  const ports = await createDaemonSlackPorts({ ...options, managerAllowedUserIds: [], director: undefined });
+  try {
+    const receive = client.start.mock.calls[0]![0];
+    for (const overrides of [{}, { thread_ts: 'parent' }, { thread_ts: 'parent', subtype: 'thread_broadcast' }]) {
+      await receive(message(overrides));
+    }
+    await receive(goalAction('C0123', 'U0AAA', 'takt_inquiry_answer_option_0', 'option_0'));
+    expect(managerPort.receive).not.toHaveBeenCalled();
+    expect(managerPort.receiveAction).not.toHaveBeenCalled();
+    expect(doubles.port).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ channelId: 'C0123' }));
+    const output = { kind: 'notice' as const, id: 'notice', message: '通知' };
+    const version = { revision: 0, stateSequence: 0, operationId: null };
+    await ports.delivery.deliver('manager', output, version);
+    expect(managerPort.delivery.deliver).toHaveBeenCalledExactlyOnceWith('manager', output, version);
+  } finally { await ports.close(); }
+});
 
 it.each([SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS])('routes the emitted director %s button from a parent post using only the director allowlist', async (actionId) => {
   const { client, options } = directorFixture();
@@ -118,7 +177,7 @@ it.each([SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS])('routes the emitted director %
     stopAccepting: vi.fn(), close: vi.fn() };
   doubles.port.mockReturnValue(managerPort);
   const ports = await createDaemonSlackPorts({ ...options,
-    repositories: [{ ...options.repositories[0]!, channelId: 'C0DIR', allowedUserIds: ['U0BBB'] }] });
+    repositories: [{ ...options.repositories[0]!, channelId: 'C0DIR' }] });
   try {
     const id = conversationId({ kind: 'daemon' });
     const pending = { revision: 4, repositoryDirectory: '/blog',
@@ -162,7 +221,7 @@ it('keeps manager proposal buttons on the manager route when it shares the direc
   const managerPort = { ...mockPort(vi.fn()), stopAccepting: vi.fn(), close: vi.fn() };
   doubles.port.mockReturnValue(managerPort);
   const ports = await createDaemonSlackPorts({ ...options,
-    repositories: [{ ...options.repositories[0]!, channelId: 'C0DIR', allowedUserIds: ['U0BBB'] }] });
+    repositories: [{ ...options.repositories[0]!, channelId: 'C0DIR' }] });
   try {
     const value = JSON.stringify({ conversationId: conversationId({ kind: 'repository', repositoryDirectory: '/repo' }), revision: 4 });
     const receive = client.start.mock.calls[0]![0];
@@ -214,12 +273,12 @@ it('routes a director inquiry button only for the configured director user', asy
 
 it('shares the connection while routing director and manager messages through their own authorization', async () => {
   const { client, factory, options } = directorFixture();
-  doubles.config.mockReturnValue({ manager: { slack: { channelId: 'C0123', allowedUserIds: ['U0BBB'] } } });
+  const managerChannelId = 'C0123';
+  const managerAllowedUserIds = ['U0BBB'];
   const managerPort = { ...mockPort(vi.fn()), stopAccepting: vi.fn(), close: vi.fn() };
   doubles.port.mockReturnValue(managerPort);
-  const config = doubles.config();
-  const repositories = config.manager?.slack === undefined ? [] : options.repositories.map((repository) => ({ ...repository, ...config.manager.slack }));
-  const ports = await createDaemonSlackPorts({ ...options, repositories });
+  const repositories = options.repositories.map((repository) => ({ ...repository, channelId: managerChannelId }));
+  const ports = await createDaemonSlackPorts({ ...options, repositories, managerAllowedUserIds });
   try {
     expect(ports.listening).toBe(true);
     const receive = client.start.mock.calls[0]![0];
@@ -227,6 +286,8 @@ it('shares the connection while routing director and manager messages through th
     expect(input.open).not.toHaveBeenCalled();
     await receive(message({ channel: 'C0DIR' }));
     expect(input.open).toHaveBeenCalledWith(expect.objectContaining({ assignment: { kind: 'daemon' } }), expect.any(Object));
+    expect(managerPort.receive).not.toHaveBeenCalled();
+    await receive(message({ channel: 'C0123', user: 'U0AAA' }));
     expect(managerPort.receive).not.toHaveBeenCalled();
     await receive(message({ channel: 'C0123', user: 'U0BBB' }));
     expect(managerPort.receive).toHaveBeenCalledOnce();
@@ -243,10 +304,7 @@ it('shares the connection while routing director and manager messages through th
 
 it('connects and posts director notifications without registering a manager or scanning its inquiries', async () => {
   const { client, options } = directorFixture();
-  doubles.config.mockReturnValue({});
-  const config = doubles.config();
-  const repositories = config.manager?.slack === undefined ? [] : options.repositories.map((repository) => ({ ...repository, ...config.manager.slack }));
-  const ports = await createDaemonSlackPorts({ ...options, repositories });
+  const ports = await createDaemonSlackPorts({ ...options, repositories: [] });
   try {
     await ports.notifications.deliver([{ id: 'notice', message: 'Decision required' }]);
     expect(client.postMessage).toHaveBeenCalledWith('C0DIR', expect.stringContaining('Decision required'), expect.any(Array));
@@ -256,7 +314,6 @@ it('connects and posts director notifications without registering a manager or s
 
 it.each([1, 2])('keeps director notifications enabled with %i managers sharing its channel', async (count) => {
   const { client, factory, options } = directorFixture();
-  doubles.config.mockReturnValue({ manager: { slack: { channelId: 'C0DIR', allowedUserIds: ['U0BBB'] } } });
   const managerPort = { ...mockPort(vi.fn()), stopAccepting: vi.fn(), close: vi.fn() };
   doubles.port.mockReturnValue(managerPort);
   const ports = await createDaemonSlackPorts({ ...options, repositories: ['/repo', '/other'].slice(0, count).map((repositoryDirectory) => ({ ...options.repositories[0]!, repositoryDirectory, channelId: 'C0DIR' })) });
@@ -278,12 +335,12 @@ it.each([1, 2])('keeps director notifications enabled with %i managers sharing i
 
 it.each([undefined, '1700000000.000000'])('routes shared-channel speech with parent %s only to director and posts its result to the channel', async (threadTs) => {
   const { client, options } = directorFixture();
-  doubles.config.mockReturnValue({ manager: { slack: { channelId: 'C0DIR', allowedUserIds: ['U0AAA', 'U0BBB'] } } });
+  const managerChannelId = 'C0DIR';
+  const managerAllowedUserIds = ['U0AAA', 'U0BBB'];
   const managerPort = { ...mockPort(vi.fn()), stopAccepting: vi.fn(), close: vi.fn() };
   doubles.port.mockReturnValue(managerPort);
-  const config = doubles.config();
-  const repositories = config.manager?.slack === undefined ? [] : options.repositories.map((repository) => ({ ...repository, ...config.manager.slack }));
-  const ports = await createDaemonSlackPorts({ ...options, repositories });
+  const repositories = options.repositories.map((repository) => ({ ...repository, channelId: managerChannelId }));
+  const ports = await createDaemonSlackPorts({ ...options, repositories, managerAllowedUserIds });
   try {
     const receive = client.start.mock.calls[0]![0];
     await receive(message({ channel: 'C0DIR', user: 'U0BBB', text: 'G をマージして' }));
@@ -314,13 +371,13 @@ it.each([undefined, '1700000000.000000'])('routes shared-channel speech with par
 
 it.each(['1700000000.000001', '1700000000.000002'])('routes identical shared-channel text according to the binding of parent %s', async (parentTs) => {
   const { client, options } = directorFixture();
-  doubles.config.mockReturnValue({ manager: { slack: { channelId: 'C0DIR', allowedUserIds: ['U0AAA'] } } });
+  const managerChannelId = 'C0DIR';
+  const managerAllowedUserIds = ['U0AAA'];
   const managerPort = { ...mockPort(vi.fn()), stopAccepting: vi.fn(), close: vi.fn() };
   managerPort.isInquiryThread.mockImplementation(async (channel: string, parent: string) => channel === 'C0DIR' && parent === '1700000000.000001');
   doubles.port.mockReturnValue(managerPort);
-  const config = doubles.config();
-  const repositories = config.manager?.slack === undefined ? [] : options.repositories.map((repository) => ({ ...repository, ...config.manager.slack }));
-  const ports = await createDaemonSlackPorts({ ...options, repositories });
+  const repositories = options.repositories.map((repository) => ({ ...repository, channelId: managerChannelId }));
+  const ports = await createDaemonSlackPorts({ ...options, repositories, managerAllowedUserIds });
   try {
     await client.start.mock.calls[0]![0](message({ channel: 'C0DIR', thread_ts: parentTs, ts: '1700000000.000100', text: '幅 80 で問題なし' }));
     expect(managerPort.isInquiryThread).toHaveBeenCalledExactlyOnceWith('C0DIR', parentTs);
@@ -338,13 +395,13 @@ it.each(['1700000000.000001', '1700000000.000002'])('routes identical shared-cha
 
 it.each(['U0AAA', 'U0BBB'])('applies only manager authorization to a bound shared-channel reply from %s', async (user) => {
   const { client, options } = directorFixture();
-  doubles.config.mockReturnValue({ manager: { slack: { channelId: 'C0DIR', allowedUserIds: ['U0BBB'] } } });
+  const managerChannelId = 'C0DIR';
+  const managerAllowedUserIds = ['U0BBB'];
   const managerPort = { ...mockPort(vi.fn()), stopAccepting: vi.fn(), close: vi.fn() };
   managerPort.isInquiryThread.mockResolvedValue(true);
   doubles.port.mockReturnValue(managerPort);
-  const config = doubles.config();
-  const repositories = config.manager?.slack === undefined ? [] : options.repositories.map((repository) => ({ ...repository, ...config.manager.slack }));
-  const ports = await createDaemonSlackPorts({ ...options, repositories });
+  const repositories = options.repositories.map((repository) => ({ ...repository, channelId: managerChannelId }));
+  const ports = await createDaemonSlackPorts({ ...options, repositories, managerAllowedUserIds });
   try {
     await client.start.mock.calls[0]![0](message({ channel: 'C0DIR', user, thread_ts: '1700000000.000001', text: '幅 80 で問題なし' }));
     expect(managerPort.receive).toHaveBeenCalledTimes(user === 'U0BBB' ? 1 : 0);
@@ -356,12 +413,12 @@ it.each(['U0AAA', 'U0BBB'])('applies only manager authorization to a bound share
 
 it.each(['U0AAA', 'U0BBB'])('uses the manager allowlist for shared-channel buttons allowing %s', async (allowedUser) => {
   const { client, options } = directorFixture();
-  doubles.config.mockReturnValue({ manager: { slack: { channelId: 'C0DIR', allowedUserIds: [allowedUser] } } });
+  const managerChannelId = 'C0DIR';
+  const managerAllowedUserIds = [allowedUser];
   const managerPort = { ...mockPort(vi.fn()), stopAccepting: vi.fn(), close: vi.fn() };
   doubles.port.mockReturnValue(managerPort);
-  const config = doubles.config();
-  const repositories = config.manager?.slack === undefined ? [] : options.repositories.map((repository) => ({ ...repository, ...config.manager.slack }));
-  const ports = await createDaemonSlackPorts({ ...options, repositories });
+  const repositories = options.repositories.map((repository) => ({ ...repository, channelId: managerChannelId }));
+  const ports = await createDaemonSlackPorts({ ...options, repositories, managerAllowedUserIds });
   try {
     for (const userId of ['U0AAA', 'U0BBB']) await client.start.mock.calls[0]![0]({ type: 'interactive', body: {
       type: 'block_actions', team: { id: 'T1' }, channel: { id: 'C0DIR' }, user: { id: userId }, trigger_id: 'trigger',
@@ -378,7 +435,6 @@ it.each(['U0AAA', 'U0BBB'])('uses the manager allowlist for shared-channel butto
 
 it('does not deliver director notifications or receive director speech without director configuration', async () => {
   const { client, options } = directorFixture();
-  doubles.config.mockReturnValue({ manager: { slack: { channelId: 'C0123', allowedUserIds: ['U0AAA'] } } });
   const managerPort = { ...mockPort(vi.fn()), stopAccepting: vi.fn(), close: vi.fn() };
   doubles.port.mockReturnValue(managerPort);
   const ports = await createDaemonSlackPorts({ ...options, director: undefined });
@@ -393,7 +449,6 @@ it('does not deliver director notifications or receive director speech without d
 
 it.each(['missing tokens', 'connection failure'] as const)('does not enable director Slack after %s', async (failure) => {
   const { client, factory, options } = directorFixture();
-  doubles.config.mockReturnValue({});
   if (failure === 'connection failure') client.start.mockRejectedValueOnce(new Error('xapp-secret xoxb-secret'));
   const ports = await createDaemonSlackPorts({ ...options, repositories: [], tokens: failure === 'missing tokens' ? undefined : options.tokens });
   try {
