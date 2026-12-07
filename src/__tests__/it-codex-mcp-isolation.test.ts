@@ -51,7 +51,6 @@ describe('Codex CLI effective MCP configuration without API calls', () => {
       expect(policy.exclude).toContain('DATABASE_PASSWORD');
       expect(policy.exclude).toContain('OPENAI_API_KEY');
       expect(policy.exclude).not.toContain('GH_TOKEN');
-      expect(policy.exclude.every((name) => /^[A-Z0-9_]+$/u.test(name))).toBe(true);
       expect(JSON.stringify(result.config)).not.toContain('github-fixture-');
     });
   });
@@ -62,6 +61,22 @@ describe('Codex CLI effective MCP configuration without API calls', () => {
     withExecutionEnvironment({ GH_TOKEN: 'github-fixture-value', GITHUB_TOKEN: 'github-fixture-value' }, () => {
       expect(() => buildCodexSessionConfig({ cwd, permissionMode: 'full', configProfile: 'review' }))
         .toThrow(/removes the assigned GitHub account token GH_TOKEN/u);
+    });
+  });
+
+  it.each([
+    ['!PRIVATE_TOKEN', false],
+    ['GH_{TOKEN,X}', false],
+    ['[G]H_TOKEN', false],
+    ['gh_token', true],
+    ['GH?TOKEN', true],
+  ])('matches profile exclusion %s with Codex wildcard rules', (pattern, matches) => {
+    writeFileSync(join(cwd, 'review.config.toml'),
+      `[shell_environment_policy]\nexclude = [${JSON.stringify(pattern)}]\n`);
+    withExecutionEnvironment({ GH_TOKEN: 'github-fixture-value' }, () => {
+      const build = () => buildCodexSessionConfig({ cwd, permissionMode: 'full', configProfile: 'review' });
+      if (matches) expect(build).toThrow(/removes the assigned GitHub account token GH_TOKEN/u);
+      else expect(build).not.toThrow();
     });
   });
 

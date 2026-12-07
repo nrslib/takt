@@ -1,7 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { CodexOptions } from '@openai/codex-sdk';
-import { minimatch } from 'minimatch';
 import { parse } from 'smol-toml';
 import { buildEnvWithNestedObservabilitySnapshot } from '../../shared/telemetry/index.js';
 import { buildChildProcessEnv } from '../../shared/utils/child-process-env.js';
@@ -53,11 +52,20 @@ function readCodexProfileEnvironmentExclusions(profile: string | undefined, envi
 
 function assertProfileKeepsAssignedGithubTokens(excludes: readonly string[]): void {
   for (const name of ['GH_TOKEN', 'GITHUB_TOKEN']) {
-    const exclusion = excludes.find((pattern) => minimatch(name, pattern, { nocase: true }));
+    const exclusion = excludes.find((pattern) => matchesCodexExclusion(name, pattern));
     if (exclusion !== undefined) {
       throw new Error(`Codex profile exclusion ${exclusion} removes the assigned GitHub account token ${name}`);
     }
   }
+}
+
+function matchesCodexExclusion(name: string, pattern: string): boolean {
+  const escaped = [...pattern].map((character) => {
+    if (character === '*') return '[\\s\\S]*';
+    if (character === '?') return '[\\s\\S]';
+    return character.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+  }).join('');
+  return new RegExp(`^(?:${escaped})(?![\\s\\S])`, 'iu').test(name);
 }
 
 function remapMcpHeaderEnvironment(value: unknown, aliases: ReadonlyMap<string, string>): unknown {

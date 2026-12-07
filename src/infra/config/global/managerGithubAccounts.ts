@@ -57,19 +57,16 @@ export async function withManagerGithubAccountMove<T>(directory: string, sourceM
     let result: T;
     try { result = await action(); }
     catch (error) {
-      let targetPublished = false;
-      if (targetAccount === undefined && isTargetPublished !== undefined) {
-        try { targetPublished = await isTargetPublished(); }
-        catch { targetPublished = true; }
-      }
-      if (targetPublished) {
-        delete accounts[sourceManagerId];
-        await writeAccounts(target, document, accounts, signal).catch((moveError: unknown) => {
-          throw new AggregateError([error, moveError], 'Workspace was published but its GitHub account move failed');
-        });
-        throw error;
-      }
       if (targetAccount === undefined) {
+        if (isTargetPublished === undefined) {
+          throw new AggregateError([error], 'Workspace publication could not be verified; GitHub account assignments were preserved');
+        }
+        let targetPublished: boolean;
+        try { targetPublished = await isTargetPublished(); }
+        catch (verificationError) {
+          throw new AggregateError([error, verificationError], 'Workspace publication could not be verified; GitHub account assignments were preserved');
+        }
+        if (targetPublished) throw error;
         delete accounts[targetManagerId];
         await writeAccounts(target, document, accounts, signal).catch((cleanupError: unknown) => {
           throw new AggregateError([error, cleanupError], 'Workspace creation and account rollback failed');

@@ -67,7 +67,7 @@ it('redacts secrets that appear after parsing an escaped interpretation response
 
   const result = await withExecutionEnvironment({ GH_TOKEN: secret }, () => f.executor.execute(f.input));
 
-  expect(result.message).toContain('[REDACTED]');
+  expect(result.message).toBe('[REDACTED]');
   expect(result.message).not.toContain(secret);
 });
 it('carries workspace access through both OpenCode verification calls while retaining read-only tools', async () => {

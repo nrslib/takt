@@ -1,9 +1,10 @@
-import { open, readFile, unlink } from 'node:fs/promises';
+import { open, readFile, stat, unlink } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { hasCode } from '../../daemon/privateFile.js';
 import { managerGithubConfigRecoveryLockFilename } from './managerGithubAccountConfig.js';
+import { managerGithubAccountRecoveryGuardIsStale } from './managerGithubAccountsRecoveryOwner.js';
 
 const LOCK_WAIT_MS = 5_000;
 const RETRY_MS = 25;
@@ -21,6 +22,7 @@ export async function withManagerGithubAccountRecoveryGuard<T>(directory: string
       throw error;
     });
     if (descriptor !== undefined) break;
+    await recoverStaleGuard(path);
     if (Date.now() >= deadline) throw new Error(`Timed out waiting for global config recovery guard: ${path}`);
     await delay(RETRY_MS, undefined, { signal });
   }
@@ -37,6 +39,28 @@ export async function withManagerGithubAccountRecoveryGuard<T>(directory: string
   await descriptor.close();
   try { return await action(); }
   finally { await releaseAsync(path, content); }
+}
+
+async function recoverStaleGuard(path: string): Promise<void> {
+  const snapshot = await readGuardSnapshot(path);
+  if (snapshot === undefined || !managerGithubAccountRecoveryGuardIsStale(snapshot.content, snapshot.mtimeMs)) return;
+  const current = await readGuardSnapshot(path);
+  if (current === undefined || !current.content.equals(snapshot.content)
+    || !managerGithubAccountRecoveryGuardIsStale(current.content, current.mtimeMs)) return;
+  await unlink(path).catch((error: unknown) => { if (!hasCode(error, 'ENOENT')) throw error; });
+}
+
+async function readGuardSnapshot(path: string): Promise<{ content: Buffer; mtimeMs: number } | undefined> {
+  const content = await readFile(path).catch((error: unknown) => {
+    if (hasCode(error, 'ENOENT')) return undefined;
+    throw error;
+  });
+  if (content === undefined) return undefined;
+  const metadata = await stat(path).catch((error: unknown) => {
+    if (hasCode(error, 'ENOENT')) return undefined;
+    throw error;
+  });
+  return metadata === undefined ? undefined : { content, mtimeMs: metadata.mtimeMs };
 }
 
 async function releaseAsync(path: string, content: Buffer): Promise<void> {

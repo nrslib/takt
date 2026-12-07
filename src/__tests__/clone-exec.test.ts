@@ -3,7 +3,6 @@ import { PassThrough } from 'node:stream';
 import { afterEach, expect, it, vi } from 'vitest';
 import { spawn } from 'node:child_process';
 import { withExecutionEnvironment } from '../shared/utils/execution-env.js';
-import { GITHUB_ACCOUNT_GIT_CONFIG } from '../shared/utils/github-account-git.js';
 import {
   fetchBaseBranchIntoIsolatedCloneAbortable,
   isShallowReferenceError,
@@ -48,10 +47,17 @@ it.each([false, true])('passes scoped credentials to Git without losing isolated
     await pending;
     const env = vi.mocked(spawn).mock.lastCall?.[2]?.env;
     expect(env).toMatchObject({ GH_TOKEN: 'fixture-selected-value', GITHUB_TOKEN: 'fixture-selected-value' });
-    if (isolated) expect(env).toMatchObject({ LC_ALL: 'C', GIT_CONFIG_COUNT: String(1 + GITHUB_ACCOUNT_GIT_CONFIG.length),
+    if (isolated) expect(env).toMatchObject({ LC_ALL: 'C', GIT_CONFIG_COUNT: '10',
       GIT_CONFIG_KEY_0: 'core.logAllRefUpdates', GIT_CONFIG_VALUE_0: 'false',
       GIT_CONFIG_KEY_1: 'credential.https://github.com.helper', GIT_CONFIG_VALUE_1: '',
-      GIT_CONFIG_KEY_2: 'credential.https://github.com.helper', GIT_CONFIG_VALUE_2: '!gh auth git-credential' });
+      GIT_CONFIG_KEY_2: 'credential.https://github.com.helper', GIT_CONFIG_VALUE_2: '!gh auth git-credential',
+      GIT_CONFIG_KEY_3: 'url.https://github.com/.insteadOf', GIT_CONFIG_VALUE_3: 'git@github.com:',
+      GIT_CONFIG_KEY_4: 'url.https://github.com/.insteadOf', GIT_CONFIG_VALUE_4: 'ssh://git@github.com/',
+      GIT_CONFIG_KEY_5: 'url.https://github.com/.insteadOf', GIT_CONFIG_VALUE_5: 'ssh://git@github.com:22/',
+      GIT_CONFIG_KEY_6: 'url.https://github.com/.insteadOf', GIT_CONFIG_VALUE_6: 'ssh://git@github.com:443/',
+      GIT_CONFIG_KEY_7: 'url.https://github.com/.insteadOf', GIT_CONFIG_VALUE_7: 'ssh://git@ssh.github.com:443/',
+      GIT_CONFIG_KEY_8: 'url.https://github.com/.insteadOf', GIT_CONFIG_VALUE_8: 'git+ssh://git@github.com/',
+      GIT_CONFIG_KEY_9: 'url.https://github.com/.insteadOf', GIT_CONFIG_VALUE_9: 'ssh+git://git@github.com/' });
   });
 });
 

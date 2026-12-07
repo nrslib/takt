@@ -12,9 +12,11 @@ import { buildCodexSessionConfig } from '../infra/codex/session-config.js';
 import { withGithubAccountAsync } from '../infra/github/account-async.js';
 import { withManagerGithubAccount as withDaemonManagerGithubAccount } from '../features/daemon/githubAccount.js';
 import { readManagerGithubAccounts } from '../infra/config/global/managerGithubAccounts.js';
+import { readManagerGithubAccountsSync } from '../infra/config/global/managerGithubAccountsSync.js';
 
 vi.mock('node:child_process', () => ({ execFileSync: vi.fn(), execFile: vi.fn() }));
 vi.mock('../infra/config/global/managerGithubAccounts.js', () => ({ readManagerGithubAccounts: vi.fn() }));
+vi.mock('../infra/config/global/managerGithubAccountsSync.js', () => ({ readManagerGithubAccountsSync: vi.fn() }));
 afterEach(() => { vi.resetAllMocks(); vi.unstubAllEnvs(); });
 
 it('retrieves the explicit keyring account without inherited tokens and keeps the parent unchanged', () => {
@@ -127,12 +129,31 @@ it('resolves the manager assignment for each operation and propagates unreadable
 it('reads manager assignment before running a GitHub scope', async () => {
   const id = `manager-${'c'.repeat(64)}`;
   vi.mocked(execFileSync).mockReturnValue('account-a-token\n');
-  vi.mocked(readManagerGithubAccounts).mockResolvedValue({ [id]: 'account-a' });
+  vi.mocked(readManagerGithubAccountsSync).mockReturnValue({ [id]: 'account-a' });
 
   const token = await withManagerGithubAccount('/config', id, async () => buildChildProcessEnv().GH_TOKEN);
 
-  expect(readManagerGithubAccounts).toHaveBeenCalledWith('/config');
+  expect(readManagerGithubAccountsSync).toHaveBeenCalledWith('/config');
   expect(token).toBe('account-a-token');
+});
+
+it('rereads manager assignment changes within the same scope', async () => {
+  vi.stubEnv('GH_TOKEN', 'ambient-token');
+  const id = `manager-${'d'.repeat(64)}`;
+  const accounts: Record<string, string> = { [id]: 'account-a' };
+  vi.mocked(readManagerGithubAccountsSync).mockImplementation(() => ({ ...accounts }));
+  vi.mocked(execFileSync).mockImplementation((_file, args) => `${args?.at(-1)}-token\n`);
+
+  const tokens = await withManagerGithubAccount('/config', id, async () => {
+    const initial = buildChildProcessEnv().GH_TOKEN;
+    accounts[id] = 'account-b';
+    const changed = buildChildProcessEnv().GH_TOKEN;
+    delete accounts[id];
+    const removed = buildChildProcessEnv().GH_TOKEN;
+    return [initial, changed, removed];
+  });
+
+  expect(tokens).toEqual(['account-a-token', 'account-b-token', 'ambient-token']);
 });
 
 it('passes the manager turn signal to assigned token retrieval', async () => {

@@ -2456,7 +2456,7 @@ describe('resolveTaskIssue', () => {
   ] as const)('distinguishes account lookup failure from optional issue handling at %s (unavailable: %s)', async (stage, unavailable) => {
     vi.stubEnv('GH_TOKEN', 'fixture-resolve-parent');
     vi.stubEnv('GITHUB_TOKEN', 'fixture-resolve-parent-alias');
-    let account = stage === 'diagnostic' && unavailable ? 'account-b' : 'account-a';
+    let account = 'account-a';
     const issue = { number: 42, title: 'Issue', body: 'Body', labels: [], comments: [] };
     const operations: string[][] = [];
     const afterResolution = vi.fn();
@@ -2477,7 +2477,7 @@ describe('resolveTaskIssue', () => {
       return JSON.stringify(issue);
     }) as typeof childProcesses.execFileSync);
     const operation = withGithubAccount(() => account, async () => {
-      if (stage === 'check') account = 'account-b';
+      if (stage === 'check' || (stage === 'diagnostic' && unavailable)) account = 'account-b';
       const resolve = () => {
         const result = resolveTaskIssue(42, '/project', new GitHubProvider());
         afterResolution(result);

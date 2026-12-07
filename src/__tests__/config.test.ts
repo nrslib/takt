@@ -167,7 +167,7 @@ describe('daemon builtin worker configuration', () => {
     expect(await readManagerGithubAccounts(isolatedGlobalConfigDir)).toEqual({ [source]: 'account-a', [target]: 'account-b' });
   });
 
-  it('keeps the workspace account when publication succeeded before the action failed', async () => {
+  it('preserves both Manager assignments when publication succeeded before the action failed', async () => {
     const { readManagerGithubAccounts, saveManagerGithubAccount, withManagerGithubAccountMove } =
       await import('../infra/config/global/managerGithubAccounts.js');
     const source = `manager-${'1'.repeat(64)}`;
@@ -179,7 +179,24 @@ describe('daemon builtin worker configuration', () => {
     await expect(withManagerGithubAccountMove(isolatedGlobalConfigDir, source, target, signal,
       async () => { throw actionError; }, async () => true)).rejects.toBe(actionError);
 
-    expect(await readManagerGithubAccounts(isolatedGlobalConfigDir)).toEqual({ [target]: 'account-a' });
+    expect(await readManagerGithubAccounts(isolatedGlobalConfigDir)).toEqual({ [source]: 'account-a', [target]: 'account-a' });
+  });
+
+  it('preserves both Manager assignments when workspace publication cannot be verified', async () => {
+    const { readManagerGithubAccounts, saveManagerGithubAccount, withManagerGithubAccountMove } =
+      await import('../infra/config/global/managerGithubAccounts.js');
+    const source = `manager-${'3'.repeat(64)}`;
+    const target = `manager-${'4'.repeat(64)}`;
+    const signal = new AbortController().signal;
+    await saveManagerGithubAccount(isolatedGlobalConfigDir, source, 'account-a', signal);
+    const actionError = new Error('workspace creation failed');
+    const verificationError = Object.assign(new Error('permission denied'), { code: 'EACCES' });
+
+    await expect(withManagerGithubAccountMove(isolatedGlobalConfigDir, source, target, signal,
+      async () => { throw actionError; }, async () => { throw verificationError; }))
+      .rejects.toMatchObject({ errors: [actionError, verificationError] });
+
+    expect(await readManagerGithubAccounts(isolatedGlobalConfigDir)).toEqual({ [source]: 'account-a', [target]: 'account-a' });
   });
 
   it('serializes concurrent asynchronous lock-recovery sections', async () => {
@@ -199,6 +216,24 @@ describe('daemon builtin worker configuration', () => {
     ]);
 
     expect(maximumActive).toBe(1);
+  });
+
+  it.each(['sync', 'async'] as const)('recovers a recovery guard left by a dead process (%s)', async (mode) => {
+    const { managerGithubConfigRecoveryLockFilename } = await import('../infra/config/global/managerGithubAccountConfig.js');
+    const guardPath = join(isolatedGlobalConfigDir, managerGithubConfigRecoveryLockFilename);
+    const stalePid = 999_999;
+    expect(() => process.kill(stalePid, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }));
+    writeFileSync(guardPath, JSON.stringify({ pid: stalePid, token: 'abandoned-guard' }));
+
+    const result = mode === 'sync'
+      ? (await import('../infra/config/global/managerGithubAccountsRecoverySync.js'))
+        .withManagerGithubAccountRecoveryGuardSync(isolatedGlobalConfigDir, () => 'sync-recovered')
+      : await (await import('../infra/config/global/managerGithubAccountsRecovery.js'))
+        .withManagerGithubAccountRecoveryGuard(isolatedGlobalConfigDir, new AbortController().signal,
+          async () => 'async-recovered');
+
+    expect(result).toBe(`${mode}-recovered`);
+    expect(existsSync(guardPath)).toBe(false);
   });
 
   it('rejects account updates that would exceed the config capacity without changing the file', async () => {
