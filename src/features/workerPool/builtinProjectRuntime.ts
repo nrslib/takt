@@ -230,11 +230,10 @@ export class BuiltinProjectRuntime implements WorkerProject {
       const directory = getGlobalConfigDir();
       const assignment = await resolveCurrentManagerAssignment({ kind: 'repository', repositoryDirectory: this.cwd }, directory);
       try {
-        return await withManagerGithubAccount(directory, conversationId(assignment), () => this.startAssignedTask(taskName, workerName, pending, record.goal_id!));
+        return await withManagerGithubAccount(directory, conversationId(assignment),
+          () => this.startAssignedTask(taskName, workerName, pending, record.goal_id!));
       } catch (error) {
         if (!(error instanceof GithubAccountUnavailableError)) throw error;
-        saveManagerEvent(this.cwd, { kind: 'completion', goalId: record.goal_id, taskName,
-          result: { success: false, interrupted: false, failureReason: getErrorMessage(error) } });
         return this.preparationFailed(error);
       }
     } finally { this.releaseIdleLock(); }

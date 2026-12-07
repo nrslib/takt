@@ -56,10 +56,42 @@ it('redacts a credential split across text and tool output chunks before daemon 
   });
   await withExecutionEnvironment({ GH_TOKEN: 'fixture-split-credential-value' },
     () => f.executor.execute({ ...f.input, onToolEvent, onText }));
-  expect(onText).toHaveBeenCalledWith('[REDACTED]');
+  expect(onText.mock.calls).toEqual([['[REDACTED]']]);
   const output = onToolEvent.mock.calls.map(([event]) => event).filter(event => event.type === 'tool_output')
     .map(event => event.data.output).join('');
   expect(output).toBe('[REDACTED]');
+});
+
+it('publishes a safe preview while assigned-token output is buffered', async () => {
+  const f = fixture(); const onToolEvent = vi.fn();
+  const secret = 'gho_' + 'A'.repeat(36);
+  f.call.mockImplementation(async (_prompt, options) => {
+    options.onStream!({ type: 'tool_use', data: { id: 'one', tool: 'Bash', input: { command: 'build' } } });
+    options.onStream!({ type: 'tool_output', data: { id: 'one', tool: 'Bash', output: 'Compiling 50% ' } });
+    options.onStream!({ type: 'tool_output', data: { id: 'one', tool: 'Bash', output: secret.slice(0, 4) } });
+    options.onStream!({ type: 'tool_output', data: { id: 'one', tool: 'Bash', output: secret.slice(4) + '\n' } });
+    return success;
+  });
+
+  await withExecutionEnvironment({ GH_TOKEN: secret }, () => f.executor.execute({ ...f.input, onToolEvent }));
+
+  const outputs = onToolEvent.mock.calls.map(([event]) => event).filter((event) => event.type === 'tool_output');
+  expect(outputs[0]).toMatchObject({ data: { output: '', preview: 'Compiling 50% ' } });
+  expect(outputs[1]).toMatchObject({ data: { output: '', preview: 'Compiling 50% [REDACTED]' } });
+  expect(outputs[2]).toMatchObject({ data: { output: 'Compiling 50% [REDACTED]\n', preview: '' } });
+  expect(JSON.stringify(outputs)).not.toContain(secret);
+});
+
+it('redacts a token revealed by parsing a Unicode-escaped JSON response', async () => {
+  const f = fixture();
+  const secret = 'github_pat_abcdefg';
+  f.call.mockResolvedValue({ ...success, structuredOutput: undefined,
+    content: `{"message":"github_pat_abcdef\\u0067","summary":null}` });
+
+  const result = await withExecutionEnvironment({ GH_TOKEN: secret }, () => f.executor.execute(f.input));
+
+  expect(result.message).toBe('[REDACTED]');
+  expect(JSON.stringify(result)).not.toContain(secret);
 });
 
 it.each(['opencode', 'mock'] as const)('forwards resolved workspace access only to OpenCode (provider=%s)', async (providerType) => {

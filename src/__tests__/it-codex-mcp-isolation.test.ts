@@ -10,6 +10,7 @@ import { TAKT_MANAGER_MCP_SERVER_NAME } from '../features/manager/managerMcp.js'
 import { interpolateMcpEnv } from '../infra/config/runtime-provider/mcp-schema.js';
 import { createCodexMcpAdapter } from '../infra/providers/mcp/codex.js';
 import { buildCodexSessionConfig } from '../infra/codex/session-config.js';
+import { withExecutionEnvironment } from '../shared/utils/execution-env.js';
 import { probeMcpHeaders } from './helpers/mcp-env-probe.js';
 
 const beforeArtifactRead = vi.hoisted(() => vi.fn<(path: unknown) => void>());
@@ -38,6 +39,21 @@ describe('Codex CLI effective MCP configuration without API calls', () => {
   });
 
   afterEach(() => { beforeArtifactRead.mockReset(); vi.unstubAllEnvs(); rmSync(cwd, { recursive: true, force: true }); });
+
+  it('preserves selected profile exclusions when assigned GitHub credentials reach Codex shells', () => {
+    vi.stubEnv('OPENAI_API_KEY', 'provider-fixture-value');
+    writeFileSync(join(cwd, 'review.config.toml'),
+      '[shell_environment_policy]\nexclude = ["DATABASE_PASSWORD"]\n');
+    withExecutionEnvironment({ GH_TOKEN: 'github-fixture-value', GITHUB_TOKEN: 'github-fixture-value' }, () => {
+      const result = buildCodexSessionConfig({ cwd, permissionMode: 'full', configProfile: 'review' });
+      const policy = result.config.shell_environment_policy as { exclude: string[] };
+
+      expect(policy.exclude).toContain('DATABASE_PASSWORD');
+      expect(policy.exclude).toContain('OPENAI_API_KEY');
+      expect(policy.exclude).not.toContain('GH_TOKEN');
+      expect(JSON.stringify(result.config)).not.toContain('github-fixture-value');
+    });
+  });
 
   it('scans remaining artifacts for secrets when a listed temporary file disappears before reading', async () => {
     const readArtifacts: string[] = [];

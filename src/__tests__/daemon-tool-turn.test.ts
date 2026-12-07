@@ -55,6 +55,12 @@ it('replaces masked tails and snapshots running tool identity and input without 
     .toMatchObject([{ kind: 'tool_completed', entry: { output: 'ready [REDACTED]\nnext' } }]);
 });
 
+it('uses a separately redacted preview when committed output is still buffered', () => {
+  const f = fixture();
+  const output = f.apply({ type: 'tool_output', data: { id: 'tool', tool: 'Bash', output: '', preview: 'Compiling 50%' } });
+  expect(output).toMatchObject([{ kind: 'tool_started' }, { kind: 'tool_output', text: '', tail: 'Compiling 50%' }]);
+});
+
 it('limits live output per key while continuing aggregation and other tools', () => {
   const f = fixture();
   f.apply({ type: 'tool_use', data: { id: 'a', tool: 'Bash', input: {} } });

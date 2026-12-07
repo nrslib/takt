@@ -46,6 +46,7 @@ else if (args[0] === 'pr' && args[1] === 'create') {
   vi.stubEnv('PATH', `${bin}:${process.env.PATH}`);
   vi.stubEnv('GH_CONFIG_DIR', join(root, 'gh'));
   vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1'); vi.stubEnv('GIT_CONFIG_GLOBAL', join(root, 'empty-gitconfig'));
+  vi.stubEnv('GIT_DIR', undefined); vi.stubEnv('GIT_WORK_TREE', undefined);
   vi.stubEnv('GH_TOKEN', 'ambient-fixture-value'); vi.stubEnv('GITHUB_TOKEN', 'other-ambient-fixture');
   execFileSync('git', ['init', '--quiet', '-b', 'main', root]);
 });
@@ -59,7 +60,10 @@ it('uses the selected token through real Git credential resolution for direct an
       expect(credential).toContain(`password=fixture-${account}-value`);
       const configArgs = Object.entries(env).filter(([key]) => key.startsWith('GIT_CONFIG_VALUE_')).map(([, value]) => value);
       expect(configArgs.join('\n')).not.toContain(`fixture-${account}-value`);
-      for (const remote of ['git@github.com:owner/repo.git', 'ssh://git@github.com/owner/repo.git', 'ssh://git@github.com:22/owner/repo.git']) {
+      for (const remote of ['git@github.com:owner/repo.git', 'ssh://git@github.com/owner/repo.git',
+        'ssh://git@github.com:22/owner/repo.git', 'ssh://git@github.com:443/owner/repo.git',
+        'ssh://git@ssh.github.com:443/owner/repo.git', 'git+ssh://git@github.com/owner/repo.git',
+        'ssh+git://git@github.com/owner/repo.git']) {
         let message = '';
         try { execFileSync('git', ['-c', 'protocol.allow=never', 'ls-remote', remote], { cwd: root, env, stdio: 'pipe' }); }
         catch (error) { message = String(error); }

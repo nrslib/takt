@@ -149,6 +149,20 @@ describe('永続的な発行記録', () => {
     await h.observations.abnormal(base, { ...h.observations.evidence(base), kind: 'watch_failed', reason: 'failed' });
     expect(h.accepted.size).toBe(4);
   });
+
+  it('同じ watch_failed 理由は重複抑制し、理由が変われば新しい episode を通知する', async () => {
+    const h = harness();
+    const first = { ...h.observations.evidence(base), kind: 'watch_failed' as const, reason: 'generic failure' };
+    await h.observations.abnormal(base, first);
+    await h.observations.abnormal(base, first);
+    await h.observations.abnormal(base, { ...first, reason: 'assigned account unavailable' });
+
+    const events = [...h.accepted.values()];
+    expect(events).toHaveLength(2);
+    expect(events.map((event) => event.eventId)).toHaveLength(2);
+    expect(events.map((event) => event.event.kind === 'watch_observation' && event.event.observation.kind === 'watch_failed'
+      ? event.event.observation.reason : undefined)).toEqual(['generic failure', 'assigned account unavailable']);
+  });
 });
 
 describe('run の生死', () => {

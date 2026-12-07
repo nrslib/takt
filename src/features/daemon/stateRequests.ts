@@ -117,7 +117,7 @@ export function createDaemonStateRequests(options: {
             return { kind: 'director_manager_added', ...await addDirectorManager(conversations, request.repositoryDirectories, signal,
               ...(request.githubAccount === undefined ? [] : [request.githubAccount])) };
           }
-          if (request.kind === 'set_manager_github_account') return withManagerLifecycleLock(conversations.routing.directory, request.managerId, signal, async () => {
+          if (request.kind === 'set_manager_github_account') return await withManagerLifecycleLock(conversations.routing.directory, request.managerId, signal, async () => {
             const assignment = (await conversations.routing.assignments()).find((item) => conversationId(item) === request.managerId);
             if (assignment === undefined || assignment.kind === 'daemon'
               || await new DirectorManagerStateStore(conversations.routing.directory).isFired(request.managerId)) return forbidden();

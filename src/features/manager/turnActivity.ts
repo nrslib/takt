@@ -106,7 +106,8 @@ export function createTurnActivityReporter(report: (activity: ConversationActivi
       output = { event, redactor: createSensitiveTextStreamRedactor() };
       outputs.set(key, output);
     }
-    return { ...event, data: { ...event.data, output: output.redactor.write(event.data.output, { token: secrets }, secrets) } };
+    const safeOutput = output.redactor.write(event.data.output, { token: secrets }, secrets);
+    return { ...event, data: { ...event.data, output: safeOutput, preview: output.redactor.preview({ token: secrets }) } };
   };
   const finishOutputs = (event: Extract<ToolActivityEvent, { type: 'tool_result' }>) => {
     const ids = new Set([...(event.data.completedToolIds ?? []), ...(event.data.id === undefined ? [] : [event.data.id])]);

@@ -83,16 +83,19 @@ export async function createWorkspace(options: {
   readonly globalConfigDirectory: string;
   readonly name: string;
   readonly repositoryDirectories: readonly string[];
+  readonly id?: string;
 }): Promise<Workspace> {
   const repositoryDirectories = [...new Set(await Promise.all(options.repositoryDirectories.map(resolveGitRepositoryDirectory)))];
   const signal = new AbortController().signal;
   return withRepositoryAssignmentLocks(options.globalConfigDirectory, repositoryDirectories, signal,
-    () => publishWorkspace(options.globalConfigDirectory, options.name, repositoryDirectories, signal));
+    () => publishWorkspace(options.globalConfigDirectory, options.name, repositoryDirectories, signal, options.id));
 }
 
-async function publishWorkspace(globalConfigDirectory: string, name: string, repositoryDirectories: readonly string[], signal: AbortSignal): Promise<Workspace> {
+async function publishWorkspace(globalConfigDirectory: string, name: string, repositoryDirectories: readonly string[], signal: AbortSignal,
+  id: string = randomUUID()): Promise<Workspace> {
   signal.throwIfAborted();
-  const workspace = WorkspaceSchema.parse({ id: randomUUID(), name, repositoryDirectories });
+  const workspace = WorkspaceSchema.parse({ id, name, repositoryDirectories });
+  if (await readWorkspace(globalConfigDirectory, id) !== undefined) throw new Error(`Workspace already exists: ${id}`);
   for (const directory of repositoryDirectories) await assertUnassigned(globalConfigDirectory, directory, workspace.id);
   signal.throwIfAborted();
   return writeWorkspace(globalConfigDirectory, workspace, signal);

@@ -520,6 +520,7 @@ director:
   managerInterrupted: "Manager {managerId} message was interrupted (operation ID: {operationId}): {message}"
 manager:
   verifyRepositoryRequired: "Which repository should be verified? Specify the repository, create a proposal with /make-goal, and run /verify again."
+  verifySensitiveSpecRejected: "Verification was not started because the generated specification contained a secret. Generate the specification without secret values."
   verifyInterpretationFailed: "Could not interpret the verification result. The checker result is shown below. Cause: {error}"
   workspaceAddedNextTurn: "Added to the workspace: {repositories}. Read and write access is available from the next turn."
   workspaceMissing: "Registered directories do not exist and were excluded from access for this turn: {repositories}. Their registrations are retained and will be checked again next turn."

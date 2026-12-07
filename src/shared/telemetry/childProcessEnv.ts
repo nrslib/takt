@@ -172,8 +172,9 @@ export function pickNestedOtelExporterOptionEnv(env: NodeJS.ProcessEnv): NodeJS.
 export function buildEnvWithNestedObservabilitySnapshot(
   source: NodeJS.ProcessEnv,
   childProcessEnv: Readonly<Record<string, string>> | undefined,
+  executionEnvironmentSnapshot?: NodeJS.ProcessEnv,
 ): NodeJS.ProcessEnv {
-  const safeSource = buildChildProcessEnv(source);
+  const safeSource = buildChildProcessEnv(source, { ...(executionEnvironmentSnapshot === undefined ? {} : { executionEnvironmentSnapshot }) });
   if (!childProcessEnv) {
     return safeSource;
   }
@@ -193,10 +194,11 @@ export function buildEnvWithNestedObservabilitySnapshot(
 
 export function getNestedObservabilityEnvFingerprint(
   childProcessEnv: Readonly<Record<string, string>> | undefined,
+  executionEnvironmentSnapshot?: NodeJS.ProcessEnv,
 ): string {
   const env = pickNestedObservabilityEnv(childProcessEnv);
   const normalized = JSON.stringify([...NESTED_OBSERVABILITY_ENV_KEYS, ...REPOSITORY_IDENTITY_ENV_KEYS]
     .map((key) => [key, env[key]])
     .filter(([, value]) => value !== undefined));
-  return createHash('sha256').update(normalized).update(executionEnvironmentIdentity()).digest('hex');
+  return createHash('sha256').update(normalized).update(executionEnvironmentIdentity(executionEnvironmentSnapshot)).digest('hex');
 }

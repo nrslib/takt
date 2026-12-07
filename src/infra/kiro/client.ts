@@ -2,6 +2,7 @@ import type { AgentResponse } from '../../core/models/index.js';
 import { AGENT_FAILURE_CATEGORIES } from '../../shared/types/agent-failure.js';
 import type { StreamEvent } from '../../shared/types/provider.js';
 import { createLogger, getErrorMessage, stripAnsi } from '../../shared/utils/index.js';
+import { redactExecutionSecrets } from '../../shared/utils/execution-secrets.js';
 import { execKiro, type KiroExecError } from './process.js';
 import {
   isKiroV2SessionId,
@@ -136,10 +137,7 @@ function trimDetail(value: string | undefined): string {
 }
 
 function redactDetail(value: string, kiroApiKey: string | undefined): string {
-  if (!kiroApiKey) {
-    return value;
-  }
-  return value.split(kiroApiKey).join('[REDACTED]');
+  return redactExecutionSecrets(kiroApiKey ? value.split(kiroApiKey).join('[REDACTED]') : value);
 }
 
 // Failure-path re-delivery: collected ACP events may carry the configured API

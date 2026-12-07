@@ -37,10 +37,10 @@ export class ToolTurn {
     if (event.type === 'tool_use') this.values.collect(event.data.input);
     const normalized = toolResultSensitiveValues(this.values);
     const outputs: PortOutput[] = [];
-    const publishOutput = (tool: ActiveTool, text: string): void => {
+    const publishOutput = (tool: ActiveTool, text: string, safePreview?: string): void => {
       if (tool.outputCount++ >= LIVE_TOOL_OUTPUT_LIMIT) return;
       outputs.push({ kind: 'tool_output', key: tool.entry.key, text,
-        tail: tool.outputCount < LIVE_TOOL_OUTPUT_LIMIT ? tool.redactor.preview(normalized) : '' });
+        tail: tool.outputCount < LIVE_TOOL_OUTPUT_LIMIT ? safePreview ?? tool.redactor.preview(normalized) : '' });
     };
     for (const id of ids) {
       const identity = JSON.stringify([event.toolActivity.callId, id]);
@@ -62,7 +62,7 @@ export class ToolTurn {
       } else if (event.type === 'tool_output') {
         const text = tool.redactor.write(tool.terminal.write(event.data.output), normalized);
         tool.entry = { ...tool.entry, output: limitToolOutput(tool.entry.output + text, RETAINED_TOOL_OUTPUT_BYTES) };
-        publishOutput(tool, text);
+        publishOutput(tool, text, event.data.preview);
       } else if (event.type === 'tool_result') {
         const output = tool.entry.output + tool.redactor.flush(normalized);
         const values = toolResultSensitiveValues(event.data.content);

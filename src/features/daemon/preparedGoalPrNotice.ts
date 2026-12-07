@@ -193,13 +193,13 @@ export class PreparedGoalPrNotices {
       readDaemonConfiguration(join(repositoryDirectory, '.takt', 'config.yaml')),
     ]);
     if ((project.manager?.notifications?.awaiting_merge ?? global.manager?.notifications?.awaiting_merge) === false) return true;
-    const id = noticeId(repositoryDirectory, goalId, prepared);
-    const receipt = receiptPath(configDirectory, id);
+    const preparedNoticeId = noticeId(repositoryDirectory, goalId, prepared);
+    const receipt = receiptPath(configDirectory, preparedNoticeId);
     const obsolete = obsoletePath(configDirectory, candidate);
     if (await readPrivateFile(receipt, 128) !== undefined || await readPrivateFile(obsolete, 128) !== undefined) return true;
     const channelId = global.director?.slack?.channel_id;
     const canPost = sender !== undefined && sender.channelId === channelId;
-    const saved = await this.conversations.notifications.read(id);
+    const saved = await this.conversations.notifications.read(preparedNoticeId);
     if (saved !== undefined && !canPost) return channelId === undefined;
     const options = { signal: AbortSignal.any([signal, AbortSignal.timeout(5_000)]) };
     const observation = await withManagerGithubAccount(configDirectory, evidence.managerId,
@@ -208,7 +208,7 @@ export class PreparedGoalPrNotices {
         return undefined;
       }), options.signal).catch(async (error: unknown) => {
       if (error instanceof GithubAccountUnavailableError) {
-        const id = `github-account-${createHash('sha256').update(error.message).digest('hex')}`;
+        const id = `github-account-${hash([preparedNoticeId, error.message])}`;
         const director = conversationId({ kind: 'daemon' });
         await this.conversations.notification(director, { id, conversationId: director, message: error.message }, signal);
       }
@@ -225,7 +225,7 @@ export class PreparedGoalPrNotices {
     const message = preparedPrMessage(candidate, current.goal, prepared, observation, global.language ?? 'en');
     if (saved === undefined) {
       const director = conversationId({ kind: 'daemon' });
-      await this.conversations.notification(director, { id, conversationId: director, message }, signal);
+      await this.conversations.notification(director, { id: preparedNoticeId, conversationId: director, message }, signal);
     }
     if (channelId === undefined) return true;
     if (!canPost) return false;

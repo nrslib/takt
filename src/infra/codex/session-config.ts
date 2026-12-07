@@ -1,10 +1,14 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type { CodexOptions } from '@openai/codex-sdk';
+import { parse } from 'smol-toml';
 import { buildEnvWithNestedObservabilitySnapshot } from '../../shared/telemetry/index.js';
 import { buildChildProcessEnv } from '../../shared/utils/child-process-env.js';
 import { executionEnvironment } from '../../shared/utils/execution-env.js';
 import { CODEX_CONFIG_PROFILE_ENV, CODEX_SPAWN_OPTIONS, type CodexCallOptions, type CodexSpawnEnvironment } from './types.js';
 import { buildCodexSkillConfig } from './skill-config.js';
 import { resolveCodexPermissions } from './permissions.js';
+import { resolveCodexHomeDirectory } from './home.js';
 
 function removeCodexConfigProfileMarker(environment: Record<string, string>): void {
   for (const key of Object.keys(environment)) {
@@ -20,6 +24,30 @@ export function hasCodexShellEnvironmentFilter(
 ): boolean {
   const normalizedName = name.toLowerCase();
   return Object.keys(filters ?? {}).some((key) => key.toLowerCase() === normalizedName);
+}
+
+function readCodexProfileEnvironmentExclusions(profile: string | undefined, environment: NodeJS.ProcessEnv): string[] {
+  if (profile === undefined) return [];
+  if (!/^[A-Za-z0-9_-]+$/.test(profile)) throw new Error('Codex config profile must be a profile name');
+  let content: string;
+  try {
+    content = readFileSync(join(resolveCodexHomeDirectory(environment), `${profile}.config.toml`), 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  }
+  const configuration = parse(content, { unsafeKeyBehaviour: 'throw' });
+  const policy: unknown = configuration.shell_environment_policy;
+  if (policy === undefined) return [];
+  if (policy === null || typeof policy !== 'object' || Array.isArray(policy)) {
+    throw new Error('Invalid Codex shell environment policy in profile');
+  }
+  const excludes: unknown = (policy as Record<string, unknown>).exclude;
+  if (excludes === undefined) return [];
+  if (!Array.isArray(excludes) || excludes.some((value) => typeof value !== 'string')) {
+    throw new Error('Invalid Codex shell environment exclusions in profile');
+  }
+  return excludes;
 }
 
 function remapMcpHeaderEnvironment(value: unknown, aliases: ReadonlyMap<string, string>): unknown {
@@ -103,13 +131,16 @@ export function buildCodexSessionConfig(options: CodexCallOptions): {
   }
   const shellPath = codexEnvironment.PATH;
   const excludesPath = hasCodexShellEnvironmentFilter(headerFilters, 'PATH');
+  const profileExcludes = accountEnv.GH_TOKEN === undefined ? []
+    : readCodexProfileEnvironmentExclusions(options.configProfile, codexEnvironment);
   const accountExcludes = accountEnv.GH_TOKEN === undefined ? undefined
     : Object.keys(codexEnvironment).filter((key) => /KEY|SECRET|TOKEN/i.test(key) && !Object.hasOwn(accountEnv, key));
   const shellPolicy = {
     ...(shellPath === undefined || excludesPath ? {} : { set: { PATH: shellPath } }),
     ...(accountExcludes === undefined
       ? (headerFilters === undefined ? {} : { filters: headerFilters })
-      : { inherit: 'all', ignore_default_excludes: true, exclude: [...new Set([...accountExcludes, ...Object.keys(headerFilters ?? {})])] }),
+      : { inherit: 'all', ignore_default_excludes: true,
+        exclude: [...new Set([...profileExcludes, ...accountExcludes, ...Object.keys(headerFilters ?? {})])] }),
   };
   const codexConfig: CodexOptions['config'] = {
     ...(codexSkillConfig ?? {}),

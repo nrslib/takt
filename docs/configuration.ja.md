@@ -286,7 +286,7 @@ daemon:
 
 `takt_add_manager` の `githubAccount: "nrslib"`、設定ファイルの編集、Director の `takt_set_manager_github_account`（`managerId` と `githubAccount`）は同じ保存先を使います。ツールで `githubAccount: null` を指定するか対応表から ID を削除すると解除できます。workspace Manager は全リポジトリで1つのアカウントを使います。
 
-変更・解除は同じ daemon の後続操作に反映されます。指定がなければ従来どおり daemon の `GH_TOKEN`、なければ gh の keyring で選択中のアカウントを使います。指定時は `gh auth token --hostname github.com --user <name>` で取得したトークンを担当操作の子環境だけに渡します。取得できない場合は別アカウントへ切り替えず操作を止め、ユーザー名と `gh auth login --hostname github.com` による対処方法を返します。TAKT がログインを代行することはありません。
+変更・解除は同じ daemon の後続操作に反映されます。指定がなければ daemon の `GH_TOKEN`、`GITHUB_TOKEN` の順に使い、どちらもなければ gh の keyring で選択中のアカウントを使います。指定時は `gh auth token --hostname github.com --user <name>` で取得したトークンを担当操作の子環境だけに渡します。取得できない場合は別アカウントへ切り替えず操作を止め、ユーザー名と `gh auth login --hostname github.com` による対処方法を返します。TAKT がログインを代行することはありません。
 
 割り当て時は github.com の SSH URL も操作の環境内で HTTPS に変換し、gh の credential helper で認証します。保存済みの remote URL は変更しません。
 

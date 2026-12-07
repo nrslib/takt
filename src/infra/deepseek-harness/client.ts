@@ -422,12 +422,13 @@ function getAmbientEnvironment(): Record<string, string> {
 /** Include nested-observability settings in runtime reuse compatibility. */
 function getProcessNestedObservabilityFingerprint(
   childProcessEnv: Readonly<Record<string, string>> | undefined,
+  executionEnvironmentSnapshot: NodeJS.ProcessEnv,
 ): string {
   const environment = observabilitySnapshotOf(childProcessEnv) ?? getAmbientEnvironment();
   return getNestedObservabilityEnvFingerprint({
     ...environment,
     ...pickRepositoryIdentityEnv(childProcessEnv),
-  });
+  }, executionEnvironmentSnapshot);
 }
 
 /** Separate credential source from runtime home and disable unsafe SDK logs. */
@@ -461,10 +462,11 @@ function resolveProcessEnvironment(
     env[credentialReference] = referenceValue;
   }
   env.DSH_HOME = dshHomeDir;
+  const executionEnvironmentSnapshot = executionEnvironment(env);
   return {
-    env: executionEnvironment(env),
+    env: executionEnvironmentSnapshot,
     knownSecrets: resolveKnownSecrets(providerOptions, childProcessEnv, credentialReference),
-    nestedObservabilityFingerprint: getProcessNestedObservabilityFingerprint(childProcessEnv),
+    nestedObservabilityFingerprint: getProcessNestedObservabilityFingerprint(childProcessEnv, executionEnvironmentSnapshot),
   };
 }
 

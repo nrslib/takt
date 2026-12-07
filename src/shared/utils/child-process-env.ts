@@ -24,9 +24,10 @@ export function isCentralExecution(): boolean {
 
 export function buildChildProcessEnv(
   source: NodeJS.ProcessEnv = process.env,
-  options: { readonly centralExecution?: boolean } = {},
+  options: { readonly centralExecution?: boolean; readonly executionEnvironmentSnapshot?: NodeJS.ProcessEnv } = {},
 ): NodeJS.ProcessEnv {
-  const env = executionEnvironment(source);
+  const env = options.executionEnvironmentSnapshot === undefined
+    ? executionEnvironment(source) : { ...source, ...options.executionEnvironmentSnapshot };
   if (options.centralExecution === true || isCentralExecution()) {
     for (const key of Object.keys(env)) {
       const normalizedKey = normalizedEnvironmentKey(key);

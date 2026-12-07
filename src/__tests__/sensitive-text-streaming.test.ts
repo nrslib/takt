@@ -142,6 +142,16 @@ describe('sensitiveText', () => {
     expect(redactor.write('remaining-part\n', {})).toBe('remaining-part\n');
   });
 
+  it('preserves a known secret match across the oversized-line boundary', () => {
+    const redactor = createSensitiveTextStreamRedactor();
+    const secret = 'ghp_' + 'A'.repeat(35) + 'g';
+    const first = redactor.write('x'.repeat(10_001) + 'ghp_', { token: secret });
+    const rest = redactor.write(secret.slice(4) + '\n', { token: secret });
+
+    expect(first + rest).toBe('x'.repeat(10_001) + '[REDACTED]\n');
+    expect(first + rest).not.toContain(secret.slice(0, -1));
+  });
+
   it.each(['PRIVATE KEY', 'RSA PRIVATE KEY', 'OPENSSH PRIVATE KEY'])('holds a complete %s block until its closing marker', (label) => {
     const redactor = createSensitiveTextStreamRedactor();
     expect(redactor.write(`before\n-----BEGIN ${label}-----\n`, {})).toBe('before\n');

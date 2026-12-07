@@ -132,7 +132,7 @@ it('rechecks unreadable remote input after the claim and publishes the saved ter
   } finally { await runtime.close(); }
 });
 
-it('stops the runtime and reports a safe completion when the assigned account is unavailable', async () => {
+it('leaves the task retryable and reports a preparation failure when the assigned account is unavailable', async () => {
   const failure = new GithubAccountUnavailableError('missing-account');
   vi.mocked(withManagerGithubAccount).mockRejectedValueOnce(failure);
   const failed = vi.fn();
@@ -142,8 +142,7 @@ it('stops the runtime and reports a safe completion when the assigned account is
     expect(doubles.execute).not.toHaveBeenCalled();
     await vi.waitFor(() => expect(failed).toHaveBeenCalledExactlyOnceWith(failure));
     expect(await runtime.inspect()).toMatchObject({ available: false });
-    expect(doubles.event).toHaveBeenCalledWith('/project', expect.objectContaining({ kind: 'completion',
-      result: { success: false, interrupted: false, failureReason: expect.stringContaining('gh auth login') } }));
+    expect(doubles.event).not.toHaveBeenCalled();
   } finally { await runtime.close(); }
 });
 

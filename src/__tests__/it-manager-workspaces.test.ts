@@ -62,6 +62,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { HttpResponseResources } from '../features/mcp/responseResources.js';
 import { FileAsyncLock } from '../infra/daemon/lock.js';
 import * as gitRepositories from '../infra/task/gitRepositoryDirectory.js';
+import * as projectRegistryModule from '../infra/config/global/projectRegistry.js';
 import * as asyncFiles from 'node:fs/promises';
 import { makeProvider } from './test-helpers.js';
 import type { ProviderAgent, ProviderCallOptions } from '../infra/providers/types.js';
@@ -773,6 +774,21 @@ describe('manager workspace storage and repository boundaries', () => {
       expect(process.env.GH_TOKEN).toBe('fixture-daemon-value');
     });
 
+    it('pauses a goal without resolving an assigned GitHub account', async () => {
+      const commands = githubCommands();
+      commands.failures.set('masanobu-naruse', 'error');
+      const managerId = conversationId({ kind: 'repository', repositoryDirectory: repositoryB });
+      writeGithubAccounts({ [managerId]: 'masanobu-naruse' });
+      const goal = await new GoalStore(repositoryB).create(goalRecord());
+      const connection = await connectTestManagerMcp(repositoryB, { kind: 'repository', repositoryDirectory: repositoryB });
+      try {
+        const result = await connection.client.callTool({ name: 'takt_pause_goal', arguments: { cwd: repositoryB, goalId: goal.id } });
+        expect(result.isError).not.toBe(true);
+        expect((await new GoalStore(repositoryB).get(goal.id)).executionStatus).toBe('paused');
+        expect(commands.lookups).toEqual([]);
+      } finally { await connection.dispose(); }
+    });
+
     it('uses the workspace manager account for operations in both member repositories', async () => {
       const f = await director();
       const added = await f.call('takt_add_manager', { repositoryDirectories: [repositoryB, repositoryC] });
@@ -919,6 +935,21 @@ describe('manager workspace storage and repository boundaries', () => {
         await f.call('takt_set_manager_github_account', { managerId: id, githubAccount });
         expect(savedGithubAccounts()).toEqual(githubAccount === null ? {} : { [id]: githubAccount });
       }
+    });
+
+    it('preserves the prior account assignment when manager re-preparation fails', async () => {
+      const f = await director(humanMessage('manager を用意して'));
+      const id = String((await f.add(repositoryB)).managerId);
+      await f.call('takt_set_manager_github_account', { managerId: id, githubAccount: 'account-a' });
+      const before = savedGithubAccounts();
+      vi.spyOn(projectRegistryModule, 'registerProject').mockRejectedValueOnce(new Error('registration failed'));
+
+      const result = await f.client.callTool({ name: 'takt_add_manager', arguments: {
+        repositoryDirectory: repositoryB, githubAccount: 'nrslib',
+      } });
+
+      expect(result.isError).toBe(true);
+      expect(savedGithubAccounts()).toEqual(before);
     });
 
     it('does not save an account assignment for an unknown or fired manager', async () => {
@@ -2004,6 +2035,17 @@ describe('manager workspace storage and repository boundaries', () => {
     expect(existsSync(join(globalDirectory, 'managers'))).toBe(false);
     expect(existsSync(join(globalDirectory, 'workspaces', 'registry.lock'))).toBe(false);
     expect(await resolveCurrentManagerAssignment(single(), globalDirectory)).toEqual(expected.assignment);
+  });
+
+  it('moves a standalone repository account assignment to the new workspace identity', async () => {
+    const { readManagerGithubAccounts, saveManagerGithubAccount } = await import('../infra/config/global/managerGithubAccounts.js');
+    const sourceId = conversationId({ kind: 'repository', repositoryDirectory: repositoryA });
+    await saveManagerGithubAccount(globalDirectory, sourceId, 'masanobu-naruse', new AbortController().signal);
+
+    const workspace = await addManagerRepository(single(), repositoryB, globalDirectory);
+    const workspaceId = conversationId({ kind: 'workspace', workspaceId: workspace!.id });
+
+    expect(await readManagerGithubAccounts(globalDirectory)).toEqual({ [workspaceId]: 'masanobu-naruse' });
   });
 
   it('keeps unassigned repositories in single mode and offers workspaces outside repositories', async () => {

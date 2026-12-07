@@ -122,7 +122,7 @@ export function createManagerTurnExecutor(cwd: string, plan: ManagerConversation
             },
           }, input.patrol ? undefined : input.recovery?.invalidateSession, reporter.discard, input.directorRegistration === undefined);
           signal.throwIfAborted();
-          return { ...parseManagerResponse(redactExecutionValue(response), plan.ctx.providerType),
+          return { ...redactExecutionValue(parseManagerResponse(redactExecutionValue(response), plan.ctx.providerType)),
             sessionId: response.sessionId, assignment };
         } finally {
           reporter.discard();

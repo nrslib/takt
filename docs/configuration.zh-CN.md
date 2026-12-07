@@ -276,7 +276,7 @@ daemon:
 
 `takt_add_manager` 的 `githubAccount: "nrslib"`、直接编辑配置文件，以及 Director 的 `takt_set_manager_github_account` 工具（`managerId`、`githubAccount`）使用同一存储。工具传入 `githubAccount: null` 或从映射中删除 ID 即可解除。workspace Manager 的所有仓库共用一个账号。
 
-修改和解除会作用于同一 daemon 后续执行的操作。未指定账号时保持原有行为：优先使用 daemon 的 `GH_TOKEN`，否则使用 gh keyring 当前选中的账号。指定后，TAKT 运行 `gh auth token --hostname github.com --user <name>`，只通过该操作的子进程环境传递令牌。获取失败会停止操作，不会切换到其他账号，并返回用户名及使用 `gh auth login --hostname github.com` 的处理方法。TAKT 不会代用户登录。
+修改和解除会作用于同一 daemon 后续执行的操作。未指定账号时，依次使用 daemon 的 `GH_TOKEN`、`GITHUB_TOKEN`；两者都未设置时，使用 gh keyring 当前选中的账号。指定后，TAKT 运行 `gh auth token --hostname github.com --user <name>`，只通过该操作的子进程环境传递令牌。获取失败会停止操作，不会切换到其他账号，并返回用户名及使用 `gh auth login --hostname github.com` 的处理方法。TAKT 不会代用户登录。
 
 指定账号后，执行环境还会将 github.com 的 SSH URL 转为 HTTPS，并通过 gh 的 credential helper 认证。已保存的 remote URL 保持不变。
 

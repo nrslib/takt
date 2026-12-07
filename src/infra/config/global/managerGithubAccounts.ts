@@ -2,9 +2,10 @@ import { lstat, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { GithubAccountSchema, ManagerIdSchema } from '../../../core/models/daemon-config-schema.js';
 import { withFileLocks } from '../../daemon/fileLocks.js';
-import { hasCode, readPrivateFile, writePrivateFile } from '../../daemon/privateFile.js';
+import { hasCode, PrivateFileCapacityError, readPrivateFile, writePrivateFile } from '../../daemon/privateFile.js';
+import { invalidateGlobalConfigCache } from './globalConfigCore.js';
 
-import { managerGithubConfigFilename, maxManagerGithubConfigBytes, parseManagerGithubConfig } from './managerGithubAccountConfig.js';
+import { managerGithubConfigFilename, managerGithubConfigLockFilename, maxManagerGithubConfigBytes, parseManagerGithubConfig } from './managerGithubAccountConfig.js';
 
 async function accountDocument(directory: string) {
   const path = join(directory, managerGithubConfigFilename);
@@ -26,13 +27,57 @@ export async function saveManagerGithubAccount(directory: string, managerId: str
   signal: AbortSignal): Promise<void> {
   const account = githubAccount === null ? null : GithubAccountSchema.parse(githubAccount);
   ManagerIdSchema.parse(managerId);
-  await withFileLocks([join(directory, 'manager-github-accounts.lock')], signal, async () => {
+  await withFileLocks([join(directory, managerGithubConfigLockFilename)], signal, async () => {
     const { target, document, daemon } = await accountDocument(directory);
     const accounts = { ...daemon.manager_github_accounts };
     if (account === null) delete accounts[managerId];
     else accounts[managerId] = account;
-    if (Object.keys(accounts).length === 0) document.deleteIn(['daemon', 'manager_github_accounts']);
-    else document.setIn(['daemon', 'manager_github_accounts'], accounts);
-    await writePrivateFile(target, document.toString(), signal);
+    await writeAccounts(target, document, accounts, signal);
   });
+}
+
+export async function withManagerGithubAccountMove<T>(directory: string, sourceManagerId: string, targetManagerId: string,
+  signal: AbortSignal, action: () => Promise<T>): Promise<T> {
+  ManagerIdSchema.parse(sourceManagerId);
+  ManagerIdSchema.parse(targetManagerId);
+  return withFileLocks([join(directory, managerGithubConfigLockFilename)], signal, async () => {
+    const { target, document, daemon } = await accountDocument(directory);
+    const accounts = { ...daemon.manager_github_accounts };
+    const sourceAccount = accounts[sourceManagerId];
+    const targetAccount = accounts[targetManagerId];
+    if (targetAccount !== undefined && targetAccount !== sourceAccount) {
+      throw new Error('GitHub account assignment conflicts with the target Manager');
+    }
+    if (sourceAccount === undefined) return action();
+    if (targetAccount === undefined) {
+      accounts[targetManagerId] = sourceAccount;
+      await writeAccounts(target, document, accounts, signal);
+    }
+    let result: T;
+    try { result = await action(); }
+    catch (error) {
+      if (targetAccount === undefined) {
+        delete accounts[targetManagerId];
+        await writeAccounts(target, document, accounts, signal).catch((cleanupError: unknown) => {
+          throw new AggregateError([error, cleanupError], 'Workspace creation and account rollback failed');
+        });
+      }
+      throw error;
+    }
+    delete accounts[sourceManagerId];
+    await writeAccounts(target, document, accounts, signal);
+    return result;
+  });
+}
+
+async function writeAccounts(target: string, document: ReturnType<typeof parseManagerGithubConfig>['document'],
+  accounts: Record<string, string>, signal: AbortSignal): Promise<void> {
+  if (Object.keys(accounts).length === 0) document.deleteIn(['daemon', 'manager_github_accounts']);
+  else document.setIn(['daemon', 'manager_github_accounts'], accounts);
+  const content = document.toString();
+  if (Buffer.byteLength(content, 'utf8') > maxManagerGithubConfigBytes) {
+    throw new PrivateFileCapacityError(`Daemon configuration exceeds capacity: ${target}`);
+  }
+  await writePrivateFile(target, content, signal);
+  invalidateGlobalConfigCache();
 }

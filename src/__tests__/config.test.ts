@@ -2,7 +2,7 @@
  * Tests for config functions
  */
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdirSync, rmSync, writeFileSync, existsSync, readFileSync, symlinkSync, lstatSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { tmpdir, homedir } from 'node:os';
@@ -49,6 +49,19 @@ let isolatedGlobalConfigDir: string;
 let originalTaktConfigDirForFile: string | undefined;
 
 describe('daemon builtin worker configuration', () => {
+  it('treats empty and comment-only account config as unassigned and rejects other non-object values', async () => {
+    const { readManagerGithubAccounts } = await import('../infra/config/global/managerGithubAccounts.js');
+    const configPath = join(isolatedGlobalConfigDir, 'config.yaml');
+    for (const content of ['', '# only a comment\n']) {
+      writeFileSync(configPath, content);
+      expect(await readManagerGithubAccounts(isolatedGlobalConfigDir)).toEqual({});
+    }
+    for (const content of ['scalar\n', '- item\n']) {
+      writeFileSync(configPath, content);
+      await expect(readManagerGithubAccounts(isolatedGlobalConfigDir)).rejects.toThrow('Invalid daemon configuration');
+    }
+  });
+
   it('reads a missing account configuration as unassigned and creates it on assignment', async () => {
     const { saveManagerGithubAccount, readManagerGithubAccounts } = await import('../infra/config/global/managerGithubAccounts.js');
     const { readManagerGithubAccountsSync } = await import('../infra/config/global/managerGithubAccountsSync.js');
@@ -103,6 +116,53 @@ describe('daemon builtin worker configuration', () => {
       daemon: { manager_github_accounts: accounts, builtin_worker: { concurrency: 2 } } });
     invalidateGlobalConfigCache();
     expect(loadGlobalConfig()).toMatchObject({ daemon: { managerGithubAccounts: accounts } });
+  });
+
+  it('preserves account updates when saving a stale global config snapshot', async () => {
+    const { loadGlobalConfig, saveGlobalConfig } = await import('../infra/config/global/globalConfig.js');
+    const { readManagerGithubAccounts, saveManagerGithubAccount } = await import('../infra/config/global/managerGithubAccounts.js');
+    const configPath = join(isolatedGlobalConfigDir, 'config.yaml');
+    writeFileSync(configPath, 'language: en\n');
+    invalidateGlobalConfigCache();
+    const stale = loadGlobalConfig();
+    const id = `manager-${'c'.repeat(64)}`;
+    await saveManagerGithubAccount(isolatedGlobalConfigDir, id, 'account-c', new AbortController().signal);
+
+    expect(loadGlobalConfig().daemon?.managerGithubAccounts).toEqual({ [id]: 'account-c' });
+    saveGlobalConfig(stale);
+
+    expect(await readManagerGithubAccounts(isolatedGlobalConfigDir)).toEqual({ [id]: 'account-c' });
+    expect(readFileSync(configPath, 'utf8')).toContain('language: en');
+  });
+
+  it('rejects a conflicting manager account move without running the assignment change', async () => {
+    const { readManagerGithubAccounts, saveManagerGithubAccount, withManagerGithubAccountMove } =
+      await import('../infra/config/global/managerGithubAccounts.js');
+    const source = `manager-${'e'.repeat(64)}`;
+    const target = `manager-${'f'.repeat(64)}`;
+    const signal = new AbortController().signal;
+    await saveManagerGithubAccount(isolatedGlobalConfigDir, source, 'account-a', signal);
+    await saveManagerGithubAccount(isolatedGlobalConfigDir, target, 'account-b', signal);
+    const action = vi.fn(async () => 'workspace-created');
+
+    await expect(withManagerGithubAccountMove(isolatedGlobalConfigDir, source, target, signal, action))
+      .rejects.toThrow('conflicts with the target Manager');
+    expect(action).not.toHaveBeenCalled();
+    expect(await readManagerGithubAccounts(isolatedGlobalConfigDir)).toEqual({ [source]: 'account-a', [target]: 'account-b' });
+  });
+
+  it('rejects account updates that would exceed the config capacity without changing the file', async () => {
+    const { saveManagerGithubAccount } = await import('../infra/config/global/managerGithubAccounts.js');
+    const { maxManagerGithubConfigBytes } = await import('../infra/config/global/managerGithubAccountConfig.js');
+    const configPath = join(isolatedGlobalConfigDir, 'config.yaml');
+    const prefix = 'language: en\n#';
+    const content = prefix + 'x'.repeat(maxManagerGithubConfigBytes - Buffer.byteLength(prefix, 'utf8') - 1) + '\n';
+    writeFileSync(configPath, content);
+    const id = `manager-${'d'.repeat(64)}`;
+
+    await expect(saveManagerGithubAccount(isolatedGlobalConfigDir, id, 'account-d', new AbortController().signal))
+      .rejects.toThrow('Daemon configuration exceeds capacity');
+    expect(readFileSync(configPath, 'utf8')).toBe(content);
   });
 
   it.each([0, 3])('loads, saves and reloads builtin concurrency %s through both configuration readers', async (concurrency) => {

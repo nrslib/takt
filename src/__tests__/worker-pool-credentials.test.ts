@@ -1,7 +1,7 @@
 import { afterEach, expect, it } from 'vitest';
 import { RemoteCredentialsConfigSchema, DaemonConfigSchema } from '../core/models/daemon-config-schema.js';
 import { resolveRemoteCredentials, remoteCredentialConfigOverrides } from '../features/workerPool/remoteCredentials.js';
-import { setExecutionSecrets, redactExecutionSecrets, getExecutionSecrets, redactExecutionValue } from '../shared/utils/execution-secrets.js';
+import { setExecutionSecrets, redactExecutionSecrets, getExecutionSecrets, redactExecutionValue, redactTruncatedExecutionSecrets } from '../shared/utils/execution-secrets.js';
 import { sanitizeSensitiveText, createSensitiveTextStreamRedactor } from '../shared/utils/sensitiveText.js';
 import { sanitizeTextForStorage, sanitizeTraceParamsForMode } from '../features/tasks/execute/traceReportRedaction.js';
 import { remoteGitCredentialHelper } from '../infra/task/git-credential-helper.js';
@@ -102,8 +102,20 @@ it('redacts JSON values without replacing serialization syntax that happens to m
   setExecutionSecrets(['"status"', '{}']);
   const result = redactExecutionValue({ status: 'failed', empty: {}, reason: 'credential "status" with {}' });
   expect(JSON.parse(JSON.stringify(result))).toEqual({ status: 'failed', empty: {}, reason: 'credential [REDACTED] with [REDACTED]' });
-  setExecutionSecrets(['a']);
-  expect(redactExecutionValue({ reason: 'a9', count: 1 })).toEqual({ reason: '[REDACTED]9', count: 1 });
+  setExecutionSecrets(['fixture-secret-value']);
+  expect(redactExecutionValue({ reason: 'fixture-secret-value9', count: 1 }))
+    .toEqual({ reason: '[REDACTED]9', count: 1 });
+});
+
+it('redacts a truncated suffix that overlaps the end of a complete registered secret', () => {
+  const secret = 'gho_' + 'A'.repeat(35) + 'g';
+  expect(redactTruncatedExecutionSecrets(`prefix=${secret}ho_`, [secret])).toBe('prefix=[REDACTED]');
+});
+
+it('redacts registered values in JSON property names while preserving ordinary keys and values', () => {
+  setExecutionSecrets(['fixture-json-key-secret']);
+  expect(redactExecutionValue({ ordinary: 'kept', [`prefix-fixture-json-key-secret-suffix`]: 'value-fixture-json-key-secret' }))
+    .toEqual({ ordinary: 'kept', 'prefix-[REDACTED]-suffix': 'value-[REDACTED]' });
 });
 
 it('builds a static Git helper without embedding the credential value', () => {

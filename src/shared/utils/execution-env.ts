@@ -33,6 +33,6 @@ export function executionEnvironmentSecrets(): readonly string[] {
   return [...(environment.getStore()?.secrets ?? [])];
 }
 
-export function executionEnvironmentIdentity(): string {
-  return createHash('sha256').update(JSON.stringify(executionEnvironment({}))).digest('hex');
+export function executionEnvironmentIdentity(snapshot?: NodeJS.ProcessEnv): string {
+  return createHash('sha256').update(JSON.stringify(snapshot ?? executionEnvironment({}))).digest('hex');
 }

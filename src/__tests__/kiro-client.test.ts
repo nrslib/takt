@@ -1159,6 +1159,19 @@ describe('callKiro', () => {
     expect(result.content).not.toContain('kiro-secret');
   });
 
+  it('Given an assigned GitHub token crosses the detail trim boundary, When command fails, Then redacts before trimming', async () => {
+    const token = 'gho_' + 'A'.repeat(36);
+    mockSpawnWithScenario({ code: 7, stderr: 'x'.repeat(361) + token });
+
+    const result = await withExecutionEnvironment({ GH_TOKEN: token, GITHUB_TOKEN: token },
+      () => callKiro('coder', 'implement feature', { cwd: '/repo' }));
+
+    expect(result.status).toBe('error');
+    expect(result.content).toContain('[REDACTED]');
+    expect(result.content).not.toContain(token);
+    expect(result.content).not.toContain(token.slice(0, -1));
+  });
+
   it('Given empty stdout on success, When command closes, Then returns an error result event', async () => {
     mockSpawnWithScenario({
       stdout: '',

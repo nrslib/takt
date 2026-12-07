@@ -69,6 +69,7 @@ export interface StreamToolOutputEventData {
   id?: string;
   tool: string;
   output: string;
+  preview?: string;
 }
 
 export interface StreamPermissionAskedEventData {

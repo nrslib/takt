@@ -923,12 +923,18 @@ function runGhCommand(
     return Promise.reject(new ReviewStatusDeadlineExceededError());
   }
 
+  const env = buildChildProcessEnv();
+  const remainingTimeout = deadlineAt === undefined ? undefined : deadlineAt - Date.now();
+  if (remainingTimeout !== undefined && remainingTimeout <= 0) {
+    return Promise.reject(new ReviewStatusDeadlineExceededError());
+  }
+
   const options = {
     cwd,
-    env: buildChildProcessEnv(),
+    env,
     encoding: 'utf-8' as const,
     ...(maxBuffer !== undefined ? { maxBuffer } : {}),
-    ...(timeout !== undefined ? { timeout, killSignal: 'SIGKILL' as const } : {}),
+    ...(remainingTimeout !== undefined ? { timeout: remainingTimeout, killSignal: 'SIGKILL' as const } : {}),
     ...(signal !== undefined ? { signal } : {}),
   };
   return new Promise((resolve, reject) => {

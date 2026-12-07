@@ -36,13 +36,14 @@ interface GhIssueListResponseItem {
  * Check if `gh` CLI is available and authenticated.
  */
 export function checkGhCli(cwd: string): CliStatus {
+  const env = buildChildProcessEnv();
   try {
-    execFileSync('gh', ['auth', 'status'], { cwd, env: buildChildProcessEnv(), stdio: 'pipe' });
+    execFileSync('gh', ['auth', 'status'], { cwd, env, stdio: 'pipe' });
     return { available: true };
   } catch (error) {
     if (error instanceof GithubAccountUnavailableError) throw error;
     try {
-      execFileSync('gh', ['--version'], { cwd, env: buildChildProcessEnv(), stdio: 'pipe' });
+      execFileSync('gh', ['--version'], { cwd, env, stdio: 'pipe' });
       return {
         available: false,
         error: 'gh CLI is installed but not authenticated. Run `gh auth login` first.',

@@ -6,15 +6,13 @@ import { buildChildProcessEnv } from '../shared/utils/child-process-env.js';
 import { executionEnvironmentIdentity, withExecutionEnvironment } from '../shared/utils/execution-env.js';
 import { getExecutionSecrets, redactExecutionValue } from '../shared/utils/execution-secrets.js';
 import { sanitizeSensitiveText } from '../shared/utils/sensitiveText.js';
-import { withManagerGithubAccount } from '../features/manager/githubAccount.js';
-import { readManagerGithubAccountsSync } from '../infra/config/global/managerGithubAccountsSync.js';
+import { withManagerGithubAccountAsync } from '../features/manager/githubAccount.js';
 import { buildCodexSessionConfig } from '../infra/codex/session-config.js';
 import { withGithubAccountAsync } from '../infra/github/account-async.js';
 import { withManagerGithubAccount as withDaemonManagerGithubAccount } from '../features/daemon/githubAccount.js';
 import { readManagerGithubAccounts } from '../infra/config/global/managerGithubAccounts.js';
 
 vi.mock('node:child_process', () => ({ execFileSync: vi.fn(), execFile: vi.fn() }));
-vi.mock('../infra/config/global/managerGithubAccountsSync.js', () => ({ readManagerGithubAccountsSync: vi.fn() }));
 vi.mock('../infra/config/global/managerGithubAccounts.js', () => ({ readManagerGithubAccounts: vi.fn() }));
 afterEach(() => { vi.resetAllMocks(); vi.unstubAllEnvs(); });
 
@@ -87,24 +85,42 @@ it('passes assigned credentials to Codex shells without putting token values in 
   });
 });
 
-it('rereads the same manager assignment for later operations and propagates unreadable configuration', async () => {
+it('resolves the manager assignment for each operation and propagates unreadable configuration', async () => {
   const id = `manager-${'a'.repeat(64)}`;
-  vi.mocked(readManagerGithubAccountsSync).mockReturnValue({ [id]: 'account-a' });
-  vi.mocked(execFileSync).mockImplementation((_file, args) => `${args?.at(-1)}-value`);
+  vi.mocked(execFile).mockImplementation(((_file: string, args: string[], _options: unknown,
+    callback: (error: ExecFileException | null, stdout: string, stderr: string) => void) => {
+    callback(null, `${args.at(-1)}-value`, ''); return {} as ChildProcess;
+  }) as typeof execFile);
   const values: Array<string | undefined> = [];
-  await withManagerGithubAccount('/config', id, async () => {
-    values.push(buildChildProcessEnv().GH_TOKEN);
-    vi.mocked(readManagerGithubAccountsSync).mockReturnValue({ [id]: 'account-b' });
-    values.push(buildChildProcessEnv().GH_TOKEN);
-    vi.mocked(readManagerGithubAccountsSync).mockReturnValue({});
-    values.push(buildChildProcessEnv().GH_TOKEN);
-  });
-  expect(values.slice(0, 2)).toEqual(['account-a-value', 'account-b-value']);
-  expect(execFileSync).toHaveBeenCalledTimes(2);
-  vi.mocked(readManagerGithubAccountsSync).mockImplementation(() => { throw new Error('unreadable'); });
+  for (const account of ['account-a', 'account-b', undefined]) {
+    vi.mocked(readManagerGithubAccounts).mockResolvedValue(account === undefined ? {} : { [id]: account });
+    values.push(await withManagerGithubAccountAsync('/config', id, async () => buildChildProcessEnv().GH_TOKEN, new AbortController().signal));
+  }
+  expect(values).toEqual(['account-a-value', 'account-b-value', process.env.GH_TOKEN]);
+  expect(execFile).toHaveBeenCalledTimes(2);
   const action = vi.fn(async () => {});
-  await expect(withManagerGithubAccount('/config', id, action)).rejects.toThrow('unreadable');
+  vi.mocked(readManagerGithubAccounts).mockRejectedValue(new Error('unreadable'));
+  await expect(withManagerGithubAccountAsync('/config', id, action, new AbortController().signal)).rejects.toThrow('unreadable');
   expect(action).not.toHaveBeenCalled();
+});
+
+it('passes the manager turn signal to assigned token retrieval', async () => {
+  const id = `manager-${'b'.repeat(64)}`;
+  const controller = new AbortController();
+  const abortReason = new Error('turn cancelled');
+  vi.mocked(readManagerGithubAccounts).mockResolvedValue({ [id]: 'account-a' });
+  vi.mocked(execFile).mockImplementation(((_file: string, _args: string[], options: { signal?: AbortSignal },
+    callback: (error: ExecFileException | null, stdout: string, stderr: string) => void) => {
+    expect(options.signal).toBe(controller.signal);
+    controller.abort(abortReason);
+    callback(new Error('untrusted-private-value'), '', 'untrusted-private-value');
+    return {} as ChildProcess;
+  }) as typeof execFile);
+  const action = vi.fn(async () => {});
+
+  await expect(withManagerGithubAccountAsync('/config', id, action, controller.signal)).rejects.toBe(abortReason);
+  expect(action).not.toHaveBeenCalled();
+  expect(execFileSync).not.toHaveBeenCalled();
 });
 
 it('keeps Codex MCP header credentials excluded while assigned GitHub credentials reach shells', () => {

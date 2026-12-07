@@ -2579,7 +2579,7 @@ it('delivers a saved PR publication failure through inbox admission to the manag
 });
 
 
-it.each(['verified', 'offline', 'missing-account', 'stale-head', 'closed', 'disabled', 'superseded', 'retry-storage', 'no-slack', 'configured-offline', 'post-in-flight', 'same-head-new-run', 'retry', 'retry-closed'] as const)(
+it.each(['verified', 'offline', 'missing-account', 'missing-account-new-run', 'stale-head', 'closed', 'disabled', 'superseded', 'retry-storage', 'no-slack', 'configured-offline', 'post-in-flight', 'same-head-new-run', 'retry', 'retry-closed'] as const)(
   'routes the saved preparation result to Director independently of the manager turn (%s)', async (condition) => {
     vi.spyOn(FileDaemonWatchSource.prototype, 'pullRequests').mockResolvedValue([]);
     vi.spyOn(autoRun, 'ensureManagerRun').mockResolvedValue(undefined);
@@ -2617,7 +2617,9 @@ it.each(['verified', 'offline', 'missing-account', 'stale-head', 'closed', 'disa
     const finishObservation = deferred<typeof observed>();
     const observationEntered = deferred<void>();
     if (condition === 'offline') observation.mockRejectedValue(new Error('GitHub unavailable'));
-    if (condition === 'missing-account') observation.mockRejectedValue(new GithubAccountUnavailableError('account-missing'));
+    if (condition === 'missing-account' || condition === 'missing-account-new-run') {
+      observation.mockRejectedValue(new GithubAccountUnavailableError('account-missing'));
+    }
     if (condition === 'superseded') observation.mockImplementation(async () => {
       observationEntered.resolve();
       return finishObservation.promise;
@@ -2703,7 +2705,7 @@ it.each(['verified', 'offline', 'missing-account', 'stale-head', 'closed', 'disa
       posted.resolve({ kind: 'delivered' });
     }
     await checking;
-    if (condition === 'missing-account') {
+    if (condition === 'missing-account' || condition === 'missing-account-new-run') {
       expect(errors).toHaveBeenCalledWith(expect.any(GithubAccountUnavailableError));
       const notices = [];
       for await (const notice of new DaemonNotifications(f.directory).iterate()) {
@@ -2713,7 +2715,29 @@ it.each(['verified', 'offline', 'missing-account', 'stale-head', 'closed', 'disa
       const notice = notices[0]!;
       expect(notice.conversationId).toBe(director);
       expect(notice.message).toContain('account-missing'); expect(notice.message).toContain('gh auth login');
-      await vi.waitFor(() => expect(output).toContainEqual(expect.objectContaining({ kind: 'notice', id: notice.id, message: notice.message })));
+      if (condition === 'missing-account-new-run') {
+        const newTask = { ...task, name: 'prepare-again', run_slug: 'new-run', created_at: '2026-11-30T00:01:00Z' };
+        await writeFile(taskFile, JSON.stringify({ tasks: [task, newTask] }));
+        await enqueue(f, prepared, newTask.name, newTask.run_slug);
+        await prepared.check(sender, signal);
+
+        const repeatedNotices: Array<{ id: string; message: string }> = [];
+        for await (const saved of new DaemonNotifications(f.directory).iterate()) {
+          if (saved.id.startsWith('github-account-')) repeatedNotices.push(saved);
+        }
+        expect(repeatedNotices).toHaveLength(2);
+        expect(new Set(repeatedNotices.map((saved) => saved.id)).size).toBe(2);
+        expect(repeatedNotices.map((saved) => saved.message)).toEqual([notice.message, notice.message]);
+        expect(observation).toHaveBeenCalledTimes(2);
+        expect(errors).toHaveBeenCalledTimes(2);
+        await vi.waitFor(() => {
+          const deliveredIds = output.flatMap((value) => value.kind === 'notice' && value.id.startsWith('github-account-')
+            ? [value.id] : []);
+          expect(new Set(deliveredIds)).toEqual(new Set(repeatedNotices.map((saved) => saved.id)));
+        });
+      } else {
+        await vi.waitFor(() => expect(output).toContainEqual(expect.objectContaining({ kind: 'notice', id: notice.id, message: notice.message })));
+      }
       expect(post).not.toHaveBeenCalled();
       return;
     }

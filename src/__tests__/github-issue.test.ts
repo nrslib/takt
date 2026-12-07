@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { commentOnIssue, fetchIssue, listOpenIssues } from '../infra/github/issue.js';
+import { checkGhCli, commentOnIssue, fetchIssue, listOpenIssues } from '../infra/github/issue.js';
 import { withGithubAccount } from '../infra/github/account.js';
+import { withManagerGithubAccount } from '../features/manager/githubAccount.js';
 
 const execFileSync = vi.hoisted(() => vi.fn());
 const mockLogError = vi.hoisted(() => vi.fn());
+const accountReads = vi.hoisted(() => ({ read: vi.fn() }));
 
 vi.mock('node:child_process', () => ({
   execFileSync: (...args: unknown[]) => execFileSync(...args),
@@ -12,6 +14,9 @@ vi.mock('../shared/utils/index.js', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   createLogger: () => ({ info: vi.fn(), debug: vi.fn(), error: mockLogError }),
   getErrorMessage: (error: unknown) => String(error),
+}));
+vi.mock('../infra/config/global/managerGithubAccountsSync.js', () => ({
+  readManagerGithubAccountsSync: (...args: unknown[]) => accountReads.read(...args),
 }));
 
 afterEach(() => { vi.unstubAllEnvs(); });
@@ -42,6 +47,21 @@ it('fetches the same issue with each current assigned account instead of the par
   ]);
   expect(process.env.GH_TOKEN).toBe('fixture-issue-parent');
   expect(process.env.GITHUB_TOKEN).toBe('fixture-issue-parent-alias');
+});
+
+it('propagates manager configuration errors instead of reporting gh as unavailable', async () => {
+  const managerId = `manager-${'a'.repeat(64)}`;
+  const configurationError = new Error('manager configuration became unreadable');
+  accountReads.read.mockReset()
+    .mockReturnValueOnce({ [managerId]: 'account-a' })
+    .mockImplementationOnce(() => { throw configurationError; });
+  execFileSync.mockReset();
+  execFileSync.mockReturnValue('assigned-token');
+  await withManagerGithubAccount('/config', managerId, async () => {
+    expect(() => checkGhCli('/project')).toThrow(configurationError.message);
+  });
+  expect(accountReads.read).toHaveBeenCalledTimes(2);
+  expect(execFileSync).toHaveBeenCalledOnce();
 });
 
 function apiResponse(body: unknown, next?: string): string {

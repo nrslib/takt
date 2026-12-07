@@ -193,7 +193,7 @@ export function createTaktMcpServer(
       return action();
     });
   });
-  const operation = async (cwd: string, errorContext: string, action: (deps: McpOperationDependencies, assignment: ManagerAssignment | undefined) => CallToolResult | Promise<CallToolResult>, launchAfterOperation = true, configScopes: readonly ('workflow' | 'runtimeAssignments')[] = [], toolName?: string): Promise<CallToolResult> => {
+  const operation = async (cwd: string, errorContext: string, action: (deps: McpOperationDependencies, assignment: ManagerAssignment | undefined) => CallToolResult | Promise<CallToolResult>, launchAfterOperation = true, configScopes: readonly ('workflow' | 'runtimeAssignments')[] = [], toolName?: string, requiresGithubAccount = true): Promise<CallToolResult> => {
     try { return await withBusinessTurn(async () => {
       const assignment = options.toolSet === 'manager' ? await currentAssignment() : undefined;
       const scopedDeps = { ...operationDeps, turnOperationId: options.turnScope?.operationId };
@@ -229,7 +229,7 @@ export function createTaktMcpServer(
         }
       };
       const configured = () => useConfigSnapshot ? withWorkflowConfig(projectCwd, execute) : execute();
-      return assignment === undefined ? configured()
+      return assignment === undefined || !requiresGithubAccount ? configured()
         : withManagerGithubAccount(globalConfigDirectory, conversationId(assignment), configured);
     }, toolName); } catch (error) { return errorResult(errorContext, error); }
   };
@@ -269,26 +269,26 @@ export function createTaktMcpServer(
       } });
     const connection = options.goalExecutionConnection;
     if (connection !== undefined) {
-      const goalOperation = (cwd: string, errorContext: string, action: (deps: McpOperationDependencies) => Promise<CallToolResult>) =>
+      const goalOperation = (cwd: string, errorContext: string, action: (deps: McpOperationDependencies) => Promise<CallToolResult>, requiresGithubAccount = true) =>
         operation(cwd, errorContext, async (deps) => {
           await connection.assertConnected();
           return action(deps);
-        }, false);
+        }, false, [], undefined, requiresGithubAccount);
       server.registerTool('takt_pause_goal', {
         title: 'Pause goal execution',
         description: 'Pause the selected goal. Running work is interrupted and pending work waits. Use takt_list_goals to identify the target and ask the human if it is ambiguous.',
         inputSchema: goalWriteInputSchema,
-      }, (input, extra) => goalOperation(input.cwd, 'Goal pause failed', (deps) => pauseTaktGoal(projectInput(input, deps), deps, turnSignal(extra.signal))));
+      }, (input, extra) => goalOperation(input.cwd, 'Goal pause failed', (deps) => pauseTaktGoal(projectInput(input, deps), deps, turnSignal(extra.signal)), false));
       server.registerTool('takt_resume_goal', {
         title: 'Resume goal execution',
         description: 'Resume the selected paused goal. Aborted goals cannot resume. Use takt_list_goals to identify the target and ask the human if it is ambiguous.',
         inputSchema: goalWriteInputSchema,
-      }, (input, extra) => goalOperation(input.cwd, 'Goal resume failed', (deps) => resumeTaktGoal(projectInput(input, deps), deps, turnSignal(extra.signal))));
+      }, (input, extra) => goalOperation(input.cwd, 'Goal resume failed', (deps) => resumeTaktGoal(projectInput(input, deps), deps, turnSignal(extra.signal)), false));
       server.registerTool('takt_abort_goal', {
         title: 'Abort goal execution',
         description: 'Abort the selected goal with a required reason. Abort cannot be undone; goal records and branches remain. Pending work is invalidated and running work is interrupted. Use takt_list_goals to identify the target and ask the human if it is ambiguous.',
         inputSchema: abortGoalInputSchema,
-      }, (input, extra) => goalOperation(input.cwd, 'Goal abort failed', (deps) => abortTaktGoal(projectInput(input, deps), deps, turnSignal(extra.signal))));
+      }, (input, extra) => goalOperation(input.cwd, 'Goal abort failed', (deps) => abortTaktGoal(projectInput(input, deps), deps, turnSignal(extra.signal)), false));
     }
     server.registerTool('takt_tell_run', {
       title: 'Send an instruction to running goal work',

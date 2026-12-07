@@ -102,8 +102,21 @@ export class SensitiveTextStreamBuffer {
         continue;
       }
       if (newline >= 0) { take(newline + 1); continue; }
-      // This is a deliberate best-effort boundary, not a continuing credential context.
-      if (this.pending.length > MAX_PENDING_SENSITIVE_LINE_LENGTH) take(this.pending.length);
+      if (this.pending.length > MAX_PENDING_SENSITIVE_LINE_LENGTH) {
+        const longestKnownValue = Math.max(0, ...[...this.sensitiveValues.values].map((value) => value.length));
+        let commitEnd = this.pending.length - Math.max(0, longestKnownValue - 1);
+        let changed = true;
+        while (changed && commitEnd > 0) {
+          changed = false;
+          for (const range of sensitiveTextRanges(this.pending, this.sensitiveValues.values)) {
+            if (range.start < commitEnd && range.end > commitEnd) {
+              commitEnd = range.start;
+              changed = true;
+            }
+          }
+        }
+        if (commitEnd > 0) take(commitEnd);
+      }
       break;
     }
     return { text: committed, ranges };

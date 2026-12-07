@@ -286,7 +286,7 @@ Replace the key with the actual Manager ID.
 
 The `githubAccount: "nrslib"` option on `takt_add_manager`, direct configuration edits, and Director's `takt_set_manager_github_account` tool (`managerId`, `githubAccount`) share this storage. Set `githubAccount: null` in the tool or remove the ID from the mapping to clear it. A workspace Manager uses one account across all its repositories.
 
-Changes and removals apply to subsequent operations in the same daemon. An unassigned Manager retains the daemon's `GH_TOKEN`, or gh's selected keyring account when no token is present. For an assigned Manager, TAKT runs `gh auth token --hostname github.com --user <name>` and passes the token only through the operation's child environment. Retrieval failure stops the operation without falling back to another account and reports the username with `gh auth login --hostname github.com` recovery guidance. TAKT does not log in for you.
+Changes and removals apply to subsequent operations in the same daemon. An unassigned Manager uses the daemon's `GH_TOKEN`, then `GITHUB_TOKEN`, and then gh's selected keyring account. For an assigned Manager, TAKT runs `gh auth token --hostname github.com --user <name>` and passes the token only through the operation's child environment. Retrieval failure stops the operation without falling back to another account and reports the username with `gh auth login --hostname github.com` recovery guidance. TAKT does not log in for you.
 
 Assigned operations also translate github.com SSH URLs to HTTPS in their execution environment and authenticate through gh's credential helper. Saved remote URLs remain unchanged.
 

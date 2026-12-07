@@ -52,13 +52,18 @@ export async function verifyManagerConversation(
   ].join('\n\n'), ctx.lang) });
   const prompt = buildFormalSpecGenerationPrompt(ctx.lang, input.recovery?.context);
   let generated: AgentResponse;
+  let secretRedacted = false;
   try {
-    generated = redactExecutionValue(await callWithManagerSessionRecovery(generator, { resume: prompt, fresh: prompt }, options,
-      input.recovery?.invalidateSession, reporter.discard));
+    const rawGenerated = await callWithManagerSessionRecovery(generator, { resume: prompt, fresh: prompt }, options,
+      input.recovery?.invalidateSession, reporter.discard);
+    generated = redactExecutionValue(rawGenerated);
+    secretRedacted = generated.content !== rawGenerated.content;
   } finally {
     if (!input.abortSignal.aborted) reporter.flush();
   }
   input.abortSignal.throwIfAborted();
+  if (secretRedacted) return { ...unchanged, sessionId: generated.sessionId,
+    message: [getLabel('manager.verifySensitiveSpecRejected', ctx.lang), generated.content].filter(Boolean).join('\n\n') };
   const verification = await runFormalSpecVerification(generated.content, configuration.repositoryDirectory, {
     abortSignal: input.abortSignal, modelCheckTimeoutSeconds: configuration.modelCheckTimeoutSeconds,
   });

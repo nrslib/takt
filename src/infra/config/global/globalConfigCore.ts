@@ -1,4 +1,5 @@
 import { writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
 import { stringify as stringifyYaml } from 'yaml';
 import { GlobalConfigSchema } from '../../../core/models/index.js';
 import type { GlobalConfig, TaktProviderConfigEntry } from '../../../core/models/config-types.js';
@@ -37,6 +38,7 @@ import {
   omitDeprecatedAssistantGherkin,
   warnDeprecatedAssistantGherkin,
 } from '../deprecatedAssistantConfig.js';
+import { readManagerGithubAccountsSync, withManagerGithubAccountsLockSync } from './managerGithubAccountsSync.js';
 export { validateCliPath } from './cliPathValidator.js';
 
 function getRecord(value: unknown): Record<string, unknown> | undefined {
@@ -308,15 +310,20 @@ export class GlobalConfigManager {
 
   save(config: GlobalConfig): void {
     const configPath = getGlobalConfigPath();
-    const raw = serializeGlobalConfig(config);
+    withManagerGithubAccountsLockSync(dirname(configPath), () => {
+      const raw = serializeGlobalConfig(config);
+      const accounts = readManagerGithubAccountsSync(dirname(configPath));
+      const daemon = getRecord(raw.daemon) ?? {};
+      if (Object.keys(accounts).length === 0) delete daemon.manager_github_accounts;
+      else daemon.manager_github_accounts = accounts;
+      if (raw.daemon !== undefined || Object.keys(daemon).length > 0) raw.daemon = daemon;
 
-    const rawTaktProviders = buildRawTaktProvidersOrThrow(config.taktProviders);
-    if (rawTaktProviders) {
-      raw.takt_providers = rawTaktProviders;
-    }
-    writeFileSync(configPath, stringifyYaml(raw), 'utf-8');
-    this.invalidateCache();
-    invalidateAllResolvedConfigCache();
+      const rawTaktProviders = buildRawTaktProvidersOrThrow(config.taktProviders);
+      if (rawTaktProviders) raw.takt_providers = rawTaktProviders;
+      writeFileSync(configPath, stringifyYaml(raw), 'utf-8');
+      this.invalidateCache();
+      invalidateAllResolvedConfigCache();
+    });
   }
 }
 
