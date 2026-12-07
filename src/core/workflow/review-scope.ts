@@ -233,11 +233,9 @@ function checkAncestry(cwd: string, ancestor: string, descendant: string, env: N
 }
 
 /**
- * reflog の分岐点と merge-base の両方が取れたときは子孫側（新しい方）を採る。
- * rebase や base ブランチ取り込みの後は reflog の最古エントリが実際の分岐点より
- * 古くなり、無関係な差分までスコープが膨張するため。
- * 祖先関係が無い場合と判定不能な場合は、HEAD との共通祖先であることが
- * 保証されている merge-base を採る。
+ * 両方が取れたときは、merge-base が reflog の分岐点の祖先と確認できる場合だけ
+ * reflog の分岐点を採る。それ以外は、HEAD との共通祖先であることが保証されている
+ * merge-base を採る。コミット日時の前後ではなく、祖先関係で選択する。
  */
 function pickNarrowerBase(cwd: string, reflogBase: string, mergeBase: string, env: NodeJS.ProcessEnv): string {
   return checkAncestry(cwd, mergeBase, reflogBase, env) === 'ancestor' ? reflogBase : mergeBase;
