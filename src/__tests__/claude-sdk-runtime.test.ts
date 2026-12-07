@@ -39,7 +39,9 @@ describe('Claude SDK runtime preflight', () => {
     await assertClaudeSdkRuntime({ cwd: '/repo', tools: ['Read'], strictMcpConfig: true });
 
     expect(doubles.inspect).toHaveBeenCalledExactlyOnceWith('claude-sdk');
-    expect(doubles.execFile).toHaveBeenCalledExactlyOnceWith('/managed/sdk-real/claude', ['--help'], expect.objectContaining({ cwd: '/repo' }), expect.any(Function));
+    expect(doubles.execFile).toHaveBeenCalledExactlyOnceWith(
+      '/managed/sdk-real/claude', ['--help'], expect.objectContaining({ cwd: '/repo', timeout: 15_000 }), expect.any(Function),
+    );
     expect(doubles.inspect.mock.invocationCallOrder[0]).toBeLessThan(doubles.execFile.mock.invocationCallOrder[0]!);
     expect(doubles.origins).toEqual([]);
     expect(doubles.resolve).not.toHaveBeenCalled();
