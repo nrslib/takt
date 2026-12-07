@@ -3,6 +3,7 @@ import { byId, showAgentDetail, showAgentTree, showBoard, showChat, showInquirie
 
 const DIRECTOR = 'director';
 const UPDATE_MS = 4_000;
+const OPERATION_CONFIRMATION_MS = 60_000;
 const initialInventory = { managers: [], goals: [], inquiries: [], running: false, incomplete: false };
 
 let surface = 'conversation';
@@ -126,7 +127,7 @@ function paintInventory(next) {
     const key = JSON.stringify(next.inquiries);
     if (inquiryKey !== key) {
       inquiryKey = key;
-      showInquiries(next.inquiries, answerInquiry);
+      showInquiries(next.inquiries, answerInquiry, recheckInquiry);
     }
   }
 }
@@ -144,13 +145,15 @@ function paintHistory(next) {
 }
 
 function paintProposal() {
+  const destination = target;
   const proposal = page?.proposal ?? null;
-  const submission = proposal === null ? undefined : proposalSends.get(proposalRequestKey(target, proposal.revision));
-  const plan = JSON.stringify([target, proposal, submission !== undefined]);
+  const submission = proposal === null ? undefined : proposalSends.get(proposalRequestKey(destination, proposal.revision));
+  const recheck = submission?.receipt === undefined ? undefined : () => recheckProposal(destination, proposal);
+  const plan = JSON.stringify([destination, proposal, submission !== undefined, recheck !== undefined]);
   if (proposalKey !== plan) {
     proposalKey = plan;
-    showProposal(proposal, submitProposal, submission !== undefined);
-    if (submission !== undefined) byId('send-status').textContent = submission;
+    showProposal(proposal, submitProposal, submission !== undefined, recheck);
+    if (submission !== undefined) byId('send-status').textContent = submission.message;
   }
 }
 
@@ -275,47 +278,88 @@ async function sendMessage(event) {
   }
 }
 
+function waitForOperationCheck(signal) {
+  return new Promise((resolve) => {
+    const finish = () => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, UPDATE_MS);
+    signal.addEventListener('abort', finish, { once: true });
+  });
+}
+
 async function submitAndCheck(command, report) {
-  const receipt = await sendDirectorCommand(command);
+  return checkOperation(await sendDirectorCommand(command), report);
+}
+
+async function checkOperation(receipt, report, immediately = false) {
   report('処理結果を確認しています。');
-  for (;;) {
-    await new Promise((resolve) => setTimeout(resolve, UPDATE_MS));
-    let result;
-    try { result = await getDirectorOperation(receipt); }
-    catch (error) {
-      if (error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429) {
-        return { status: 'unconfirmed', message: `処理結果を確認できませんでした。 ${error.message}` };
+  const confirmation = new AbortController();
+  const { signal } = confirmation;
+  const timeout = setTimeout(() => confirmation.abort(), OPERATION_CONFIRMATION_MS);
+  try {
+    while (!signal.aborted) {
+      if (!immediately) await waitForOperationCheck(signal);
+      immediately = false;
+      if (signal.aborted) break;
+      let result;
+      try { result = await getDirectorOperation(receipt, signal); }
+      catch (error) {
+        if (signal.aborted) break;
+        if (error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429) {
+          return { status: 'unconfirmed', message: `処理結果を確認できませんでした。 ${error.message}`, receipt };
+        }
+        report('処理結果を取得できません。確認を続けています。');
+        continue;
       }
-      report('処理結果を取得できません。確認を続けています。');
-      continue;
+      if (signal.aborted) break;
+      if (result.status === 'unconfirmed') return { ...result, receipt };
+      if (result.status === 'failed' || result.status === 'saved' || result.status === 'completed') return result;
+      report('処理結果を確認しています。');
     }
-    if (result.status === 'failed') throw new Error(result.message || '処理に失敗しました。');
-    if (result.status === 'unconfirmed' || result.status === 'saved' || result.status === 'completed') return result;
-    report('処理結果を確認しています。');
+    return { status: 'unconfirmed', message: '制限時間内に処理結果を確認できませんでした。', receipt };
+  } finally {
+    clearTimeout(timeout);
   }
 }
 
 async function submitProposal(proposal, approve) {
   const destination = target;
-  const key = proposalRequestKey(destination, proposal.revision);
-  if (!chatOpen() || page?.proposal?.revision !== proposal.revision || proposalSends.has(key)) return;
-  proposalSends.set(key, '送信中');
+  if (!chatOpen() || page?.proposal?.revision !== proposal.revision || proposalSends.has(proposalRequestKey(destination, proposal.revision))) return;
+  const command = { kind: 'proposal', target: destination, revision: proposal.revision, approve };
+  await settleProposal(destination, proposal.revision, (report) => submitAndCheck(command, report));
+}
+
+async function recheckProposal(destination, proposal) {
+  const receipt = proposalSends.get(proposalRequestKey(destination, proposal.revision))?.receipt;
+  if (receipt === undefined) return;
+  await settleProposal(destination, proposal.revision, (report) => checkOperation(receipt, report, true), receipt);
+}
+
+async function settleProposal(destination, revision, run, previousReceipt) {
+  const key = proposalRequestKey(destination, revision);
+  const submission = { message: previousReceipt === undefined ? '送信中' : '処理結果を確認しています。', receipt: undefined };
+  proposalSends.set(key, submission);
   paintProposal();
   const showStatus = (message) => {
-    proposalSends.set(key, message);
+    submission.message = message;
     if (target === destination && chatOpen()) byId('send-status').textContent = message;
   };
-  let unconfirmed = false;
   try {
-    const result = await submitAndCheck({ kind: 'proposal', target: destination, revision: proposal.revision, approve }, showStatus);
-    unconfirmed = result.status === 'unconfirmed';
-    showStatus(result.message ?? '完了しました。');
-    if (!unconfirmed && target === destination && page?.proposal?.revision === proposal.revision) page = { ...page, proposal: null };
+    const result = await run(showStatus);
+    if (result.status === 'unconfirmed') submission.receipt = result.receipt;
+    showStatus(result.message || (result.status === 'failed' ? '処理に失敗しました。' : '完了しました。'));
+    if ((result.status === 'completed' || result.status === 'saved') && target === destination && page?.proposal?.revision === revision) {
+      page = { ...page, proposal: null };
+    }
     refresh();
   } catch (error) {
+    submission.receipt = previousReceipt;
     showStatus(error.message);
   } finally {
-    if (!unconfirmed) proposalSends.delete(key);
+    if (submission.receipt === undefined) proposalSends.delete(key);
     if (chatOpen()) paintProposal();
   }
 }
@@ -323,6 +367,12 @@ async function submitProposal(proposal, approve) {
 async function answerInquiry(inquiry, text, report, showStatus) {
   if (surface !== 'inbox' || !inventory.inquiries.some(({ id }) => id === inquiry)) throw new Error('問い合わせを確認できません。');
   const result = await submitAndCheck({ kind: 'inquiry', inquiry, text, report }, showStatus);
+  refresh();
+  return result;
+}
+
+async function recheckInquiry(receipt, showStatus) {
+  const result = await checkOperation(receipt, showStatus, true);
   refresh();
   return result;
 }

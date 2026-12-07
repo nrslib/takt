@@ -127,7 +127,7 @@ export function showChat(page, name, olderPage) {
   byId('latest-messages').hidden = !olderPage;
 }
 
-export function showProposal(proposal, onProposal, pending = false) {
+export function showProposal(proposal, onProposal, pending = false, recheck) {
   const root = byId('proposal');
   if (proposal === null) {
     root.replaceChildren();
@@ -150,13 +150,14 @@ export function showProposal(proposal, onProposal, pending = false) {
   approve.disabled = pending;
   dismiss.disabled = pending;
   actions.append(approve, dismiss);
+  if (recheck !== undefined) actions.append(button('結果を確認', recheck));
   region.append(element('h2', '登録案'), element('p', proposal.objective), details, actions);
   root.replaceChildren(region);
 }
 
 const submittingInquiries = new Map();
 
-function inquiryForm(inquiry, onAnswer) {
+function inquiryForm(inquiry, onAnswer, onRecheck) {
   const form = element('form');
   const replyLabel = element('label', inquiry.kind === 'operation' ? '補足' : '回答');
   const answer = element('textarea');
@@ -190,31 +191,45 @@ function inquiryForm(inquiry, onAnswer) {
   const submit = element('button', '回答を送信', 'primary');
   const status = element('p', '', 'small');
   status.setAttribute('role', 'status');
-  form.append(replyLabel, submit, status);
-  form.addEventListener('submit', async (event) => {
+  let receipt;
+  const recheck = button('結果を確認', () => {
+    if (receipt === undefined || recheck.hidden) return;
+    void settle((showStatus) => onRecheck(receipt, showStatus));
+  });
+  recheck.hidden = true;
+  form.append(replyLabel, submit, recheck, status);
+
+  async function settle(run) {
+    submit.disabled = true;
+    recheck.hidden = true;
+    const showStatus = (message) => { status.textContent = message; };
+    try {
+      const result = await run(showStatus);
+      receipt = result.status === 'unconfirmed' ? result.receipt : undefined;
+      submit.disabled = result.status !== 'failed';
+      showStatus(result.message || (result.status === 'failed' ? '処理に失敗しました。' : '完了しました。'));
+    } catch (error) {
+      showStatus(error.message);
+      submit.disabled = receipt !== undefined;
+    } finally {
+      recheck.hidden = receipt === undefined;
+      if (receipt === undefined) submittingInquiries.delete(inquiry.id);
+    }
+  }
+
+  form.addEventListener('submit', (event) => {
     event.preventDefault();
     if (submit.disabled || submittingInquiries.has(inquiry.id)) return;
     const text = answer.value.trim();
     if (inquiry.kind === 'question' && text === '') { answer.focus(); return; }
     submittingInquiries.set(inquiry.id, form.closest('[data-inquiry]'));
-    submit.disabled = true;
     status.textContent = '送信中';
-    let unconfirmed = false;
-    try {
-      const result = await onAnswer(inquiry.id, text || undefined, report?.value, (message) => { status.textContent = message; });
-      unconfirmed = result.status === 'unconfirmed';
-      status.textContent = result.message ?? '完了しました。';
-    } catch (error) {
-      status.textContent = error.message;
-      submit.disabled = false;
-    } finally {
-      if (!unconfirmed) submittingInquiries.delete(inquiry.id);
-    }
+    void settle((showStatus) => onAnswer(inquiry.id, text || undefined, report?.value, showStatus));
   });
   return form;
 }
 
-export function showInquiries(inquiries, onAnswer) {
+export function showInquiries(inquiries, onAnswer, onRecheck) {
   const container = byId('inquiry-list');
   const focus = focusedKey(container);
   const active = document.activeElement;
@@ -248,7 +263,7 @@ export function showInquiries(inquiries, onAnswer) {
       if (inquiry.operation !== undefined) {
         details.append(element('p', inquiry.operation.toolName), element('pre', inquiry.operation.args));
       }
-      details.append(inquiryForm(inquiry, onAnswer));
+      details.append(inquiryForm(inquiry, onAnswer, onRecheck));
       section.append(details);
     }
     entries.push(section);

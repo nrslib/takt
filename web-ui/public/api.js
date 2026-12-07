@@ -41,8 +41,8 @@ function requireSessionToken() {
   return sessionToken;
 }
 
-async function refreshSession() {
-  const session = await requestJson('/api/session');
+async function refreshSession(signal) {
+  const session = await requestJson('/api/session', signal === undefined ? undefined : { signal });
   if (typeof session?.token !== 'string' || session.token === '') {
     throw new Error('Web session token is missing');
   }
@@ -73,7 +73,7 @@ async function directorQuery(path, signal) {
     return await requestJson(path, options());
   } catch (error) {
     if (error.status !== 403 || error.message !== 'Session token is invalid') throw error;
-    await refreshSession();
+    await refreshSession(signal);
     return requestJson(path, options());
   }
 }
@@ -96,8 +96,8 @@ export function getDirectorLog(subject, signal) {
   return directorQuery(`/api/director/log?${new URLSearchParams(subject)}`, signal);
 }
 
-export function getDirectorOperation({ operationId, eventId, target }) {
-  return directorQuery(`/api/director/operation?${new URLSearchParams({ id: operationId, eventId, target })}`);
+export function getDirectorOperation({ operationId, eventId, target }, signal) {
+  return directorQuery(`/api/director/operation?${new URLSearchParams({ id: operationId, eventId, target })}`, signal);
 }
 
 export function sendDirectorCommand(command) {

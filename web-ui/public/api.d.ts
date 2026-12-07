@@ -1,4 +1,8 @@
 export function getSession(): Promise<unknown>;
+export function getDirectorOperation(
+  receipt: { operationId: string; eventId: string; target: string },
+  signal?: AbortSignal,
+): Promise<unknown>;
 export function getTasks(): Promise<unknown>;
 export function getProjects(): Promise<unknown>;
 export function getWorkflows(projectId: string): Promise<unknown>;

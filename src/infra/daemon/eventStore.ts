@@ -199,7 +199,8 @@ export class FileEventStore implements EventStore, ConversationTurns {
     const { event } = record.event;
     if (event.kind !== 'inquiry_answer' && !(event.kind === 'human_command'
       && (event.command.kind === 'approve_summary' || event.command.kind === 'dismiss_summary'))) return undefined;
-    const inquiry = event.kind === 'inquiry_answer' ? { target: event.command.target, questionId: event.command.questionId } : undefined;
+    const inquiry = event.kind === 'inquiry_answer'
+      ? { target: event.command.target, questionId: event.command.questionId, answer: event.command.answer } : undefined;
     return { inquiry, outcome: record.state === 'settled' ? record.result.outcome : undefined };
   }
 

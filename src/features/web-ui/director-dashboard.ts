@@ -4,6 +4,7 @@ import type { ConversationAssignment } from '../../infra/conversations/schema.js
 import { GoalStore } from '../../infra/goals/store.js';
 import { StandaloneInquiryStore } from '../../infra/goals/standalone-inquiries.js';
 import { isGoalFinished } from '../../infra/goals/activity.js';
+import { GoalAnswerInputSchema, type GoalAnswerInput, type GoalQuestion } from '../../infra/goals/schema.js';
 import { DaemonRouting } from '../daemon/routing.js';
 import { standaloneInquiries } from '../daemon/conversationProjection.js';
 import type { ConversationClientSnapshot } from '../manager/conversationIpcClient.js';
@@ -155,22 +156,27 @@ export class DirectorDashboard {
   }
 
   private async inquiryAnswerState(routing: DaemonRouting, owner: ConversationAssignment,
-    { target, questionId }: { target: QuestionTarget; questionId: string }): Promise<'saved' | 'pending' | 'unconfirmed'> {
+    { target, questionId, answer }: { target: QuestionTarget; questionId: string; answer: GoalAnswerInput }): Promise<'saved' | 'pending' | 'unconfirmed'> {
     try {
+      let question: GoalQuestion | undefined;
+      let canRetry = true;
       if (target.goalId === null) {
         if (conversationId(target.owner) !== conversationId(owner)) return 'unconfirmed';
-        const question = await new StandaloneInquiryStore(routing.directory, target.owner).get(questionId);
-        if (question.answer !== undefined) return 'saved';
-        return isPendingHumanQuestion(question) ? 'pending' : 'unconfirmed';
+        question = await new StandaloneInquiryStore(routing.directory, target.owner).get(questionId);
+      } else {
+        const manager = await routing.resolve({ kind: 'repository', repositoryDirectory: target.repositoryDirectory });
+        const managerId = conversationId(manager);
+        if (manager.kind === 'daemon' || owner.kind !== 'daemon' && managerId !== conversationId(owner)
+          || await new DirectorManagerStateStore(routing.directory).isFired(managerId)) return 'unconfirmed';
+        const goal = new GoalStore(target.repositoryDirectory).find(target.goalId);
+        question = goal?.questions?.find(({ id }) => id === questionId);
+        canRetry = goal !== undefined && !isGoalFinished(goal);
       }
-      const manager = await routing.resolve({ kind: 'repository', repositoryDirectory: target.repositoryDirectory });
-      const managerId = conversationId(manager);
-      if (manager.kind === 'daemon' || owner.kind !== 'daemon' && managerId !== conversationId(owner)
-        || await new DirectorManagerStateStore(routing.directory).isFired(managerId)) return 'unconfirmed';
-      const goal = new GoalStore(target.repositoryDirectory).find(target.goalId);
-      const question = goal?.questions?.find(({ id }) => id === questionId);
-      if (question?.answer !== undefined) return 'saved';
-      if (goal !== undefined && !isGoalFinished(goal) && question !== undefined && isPendingHumanQuestion(question)) return 'pending';
+      if (question?.answer !== undefined) {
+        const expected = GoalAnswerInputSchema.parse(answer);
+        return question.answer.text === expected.text && question.answer.report === expected.report ? 'saved' : 'unconfirmed';
+      }
+      if (canRetry && question !== undefined && isPendingHumanQuestion(question)) return 'pending';
     } catch {
       // A missing or unreadable record does not establish that the answer was unsaved.
     }

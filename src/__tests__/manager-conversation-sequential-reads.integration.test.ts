@@ -2,6 +2,7 @@ import * as privateFiles from '../shared/utils/private-file.js';
 import { mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
+import { ZodError } from 'zod/v4';
 import { getGlobalConfigDir } from '../infra/config/paths.js';
 import { GoalStore } from '../infra/goals/store.js';
 import { StandaloneInquiryStore } from '../infra/goals/standalone-inquiries.js';
@@ -13,7 +14,7 @@ import type { Goal } from '../infra/goals/schema.js';
 import { basename } from 'node:path';
 import { formatGoalNotification } from '../infra/goals/notifications.js';
 import { conversationProjection } from '../features/daemon/conversationProjection.js';
-import { DaemonRouting } from '../features/daemon/routing.js';
+import { DaemonRouting, projectKey } from '../features/daemon/routing.js';
 import { DaemonDisplayFiles } from '../infra/daemon/displayFiles.js';
 import { DaemonEpicFiles } from '../infra/daemon/epicFiles.js';
 import { EpicStore } from '../infra/epics/store.js';
@@ -157,6 +158,24 @@ it('reports corrupt tasks while projecting goals and inquiries with awaiting-mer
   expect(items.filter((item) => item.kind === 'display_event')).toEqual([{ kind: 'display_event', event: {
     id: JSON.stringify(['diagnostic', tasksPath]), message: expect.stringContaining(tasksPath),
   } }]);
+});
+
+it.each(['json', 'schema', 'id'] as const)('reports the exact standalone inquiry file and stops on a %s failure', async (failure) => {
+  const root = join(directory, 'projects', projectKey(repository), 'inquiries');
+  mkdirSync(root, { recursive: true });
+  const question = { ...createInquiry({ body: 'Readable inquiry' }), id: '10000000-0000-4000-8000-000000000001' };
+  writeFileSync(join(root, `${question.id}.json`), JSON.stringify(question));
+  const path = join(root, '10000000-0000-4000-8000-000000000002.json');
+  writeFileSync(path, failure === 'json' ? '{' : failure === 'schema' ? '{}' : JSON.stringify(question));
+
+  const projection = conversationProjection(new DaemonRouting(directory), new DaemonDisplayFiles(), assignment());
+  expect((await projection.next()).value).toMatchObject({ kind: 'assignment' });
+  expect((await projection.next()).value).toMatchObject({ kind: 'inquiry', inquiry: { question: { id: question.id } } });
+  expect((await projection.next()).value).toMatchObject({ kind: 'display_event', event: {
+    id: JSON.stringify(['diagnostic', path]), message: expect.stringContaining(path),
+  } });
+  await expect(projection.next()).rejects.toThrow(failure === 'json' ? SyntaxError
+    : failure === 'schema' ? ZodError : 'Display inquiry identity mismatch');
 });
 
 it.each(['the goal directory', 'goal.json'] as const)('skips a goal whose %s disappears after listing without a diagnostic', async (target) => {

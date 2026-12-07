@@ -373,10 +373,45 @@ it('retrieves a queued answer by its receipt and leaves failed answers available
   }
 });
 
-it('checks durable answer storage when an accepted turn is interrupted after saving', async () => {
+it.each(['standalone', 'goal'] as const)('keeps competing %s inquiry replies unconfirmed when the saved answer differs', async (scope) => {
+  const assignment = manager(repository);
+  const input = { kind: 'operation_request' as const, body: '同時に届いた回答を確認する', questionType: 'humanTask' as const,
+    operation: { toolName: 'fixture', args: '{}', cwd: repository } };
+  if (scope === 'standalone') await new StandaloneInquiryStore(directory, assignment).create(input);
+  else await new GoalStore(repository).create({ ...goalRecord(), questions: [createInquiry(input)] });
+  const { inventory } = await json('state');
+  const inquiry = inventory.inquiries[0]!.id;
+  const held = deferred<void>();
+  executionGate = held.promise;
+  try {
+    const client = await openTui(scope === 'standalone' ? assignment : director);
+    expect(await client.submit({ kind: 'message', text: '前の作業を実行中' })).toMatchObject({ kind: 'accepted' });
+    const receipts = [];
+    for (const answer of [{ report: 'completed', text: '保存した報告' },
+      { report: 'unable', text: '保存した報告' }, { report: 'completed', text: '競合した報告' }]) {
+      const response = await api('commands', { kind: 'inquiry', inquiry, ...answer });
+      expect(response.status, await response.clone().text()).toBe(202);
+      receipts.push(receiptSchema.parse(await response.json()));
+    }
+    held.resolve();
+    await fixture.settled();
+
+    const [saved, ...conflicts] = receipts;
+    expect(await json(operationPath(saved!))).toMatchObject({ status: 'completed' });
+    for (const receipt of conflicts) {
+      expect(await json(operationPath(receipt))).toEqual({ status: 'unconfirmed', message: '回答の保存を確認できませんでした。' });
+    }
+  } finally { held.resolve(); }
+});
+
+it.each(['question', 'operation_request'] as const)('checks durable %s answer storage when a turn is interrupted after saving', async (kind) => {
   const assignment = manager(repository);
   const store = new StandaloneInquiryStore(directory, assignment);
-  const question = await store.create({ body: '中断した回答の保存を確認する' });
+  const question = await store.create({
+    kind, body: '中断した回答の保存を確認する',
+    ...(kind === 'operation_request' ? { operation: { toolName: 'fixture', args: '{}', cwd: repository } } : {}),
+  });
+  const answer = kind === 'question' ? { text: '保存済みの回答' } : { report: 'completed' };
   const { inventory } = await json('state');
   const client = await openTui(assignment);
   const saved = deferred<void>();
@@ -391,7 +426,7 @@ it('checks durable answer storage when an accepted turn is interrupted after sav
     return record;
   });
   try {
-    const posted = await api('commands', { kind: 'inquiry', inquiry: inventory.inquiries[0]!.id, text: '保存済みの回答' });
+    const posted = await api('commands', { kind: 'inquiry', inquiry: inventory.inquiries[0]!.id, ...answer });
     expect(posted.status, await posted.clone().text()).toBe(202);
     const receipt = receiptSchema.parse(await posted.json());
     await saved.promise;
@@ -406,7 +441,7 @@ it('checks durable answer storage when an accepted turn is interrupted after sav
 
     const outcome = await fixture.events.readInquiryOrProposalResult(receipt.target, receipt.operationId, receipt.eventId);
     expect(outcome?.outcome?.kind).toBe('interrupted');
-    expect(await store.get(question.id)).toMatchObject({ status: 'answered', answer: { text: '保存済みの回答' } });
+    expect(await store.get(question.id)).toMatchObject({ status: 'answered', answer: { text: '', ...answer } });
     expect(await json(operationPath(receipt))).toEqual({ status: 'saved', message: '回答は保存されています。' });
 
     const get = vi.spyOn(StandaloneInquiryStore.prototype, 'get').mockRejectedValueOnce(new Error('Answer storage unavailable'));

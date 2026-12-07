@@ -98,8 +98,7 @@ export async function* conversationProjection(routing: DaemonRouting, files: Dae
         }
       }
     }
-    reading = standaloneInquiryDirectory(routing.directory, identity);
-    yield* standaloneInquiries(routing.directory, identity);
+    yield* standaloneInquiries(routing.directory, identity, (path) => { reading = path; });
   } catch (error) {
     yield readDiagnostic(reading, error);
     throw error;
@@ -112,12 +111,15 @@ function standaloneInquiryDirectory(configDirectory: string, owner: InquiryOwner
 }
 
 export async function* standaloneInquiries(
-  configDirectory: string, owner: InquiryOwner,
+  configDirectory: string, owner: InquiryOwner, onRead?: (path: string) => void,
 ): AsyncGenerator<Extract<SnapshotItem, { kind: 'inquiry' }>> {
   const root = standaloneInquiryDirectory(configDirectory, owner);
+  onRead?.(root);
   for (const entry of await listWatchEntries(root)) {
     if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
-    const question = StandaloneInquirySchema.parse(await readDisplayFile(join(root, entry.name)));
+    const path = join(root, entry.name);
+    onRead?.(path);
+    const question = StandaloneInquirySchema.parse(await readDisplayFile(path));
     if (`${question.id}.json` !== entry.name) throw new Error('Display inquiry identity mismatch');
     if (question.status === 'pending') yield { kind: 'inquiry', inquiry: { target: { goalId: null, owner }, question } };
   }
