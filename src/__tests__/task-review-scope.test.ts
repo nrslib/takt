@@ -228,8 +228,8 @@ describe('collectTaskReviewScope', () => {
     expect(collectedPaths(repo)).toEqual(['implemented.ts']);
   });
 
-  it('prefers the newer branch point when the reflog entry predates the merge base', () => {
-    // base ブランチを進めてから取り込むと、reflog の最古エントリは実際の分岐点より古くなる。
+  it('uses the merge base when the reflog branch point is an ancestor of the merge base', () => {
+    // base ブランチを取り込むと、reflog の分岐点より後に merge-base が進む。
     git(repo, 'checkout', '--quiet', '-b', 'takt/20260807-feature');
     writeFileSync(join(repo, 'implemented.ts'), 'export const implemented = 1;\n');
     commitAll(repo, 'takt: implement');
@@ -244,7 +244,22 @@ describe('collectTaskReviewScope', () => {
     expect(collectedPaths(repo)).toEqual(['implemented.ts']);
   });
 
-  it('prefers the reflog branch point when it postdates the merge base', () => {
+  it('keeps the saved clone creation base when the reflog entry point is newer', () => {
+    const baseCommit = git(repo, 'rev-parse', 'HEAD');
+    const branch = 'takt/task-with-rotated-reflog';
+    git(repo, 'checkout', '--quiet', '-b', branch);
+    git(repo, 'update-ref', `refs/takt/base/${branch}`, baseCommit);
+    writeFileSync(join(repo, 'first.ts'), 'export const first = 1;\n');
+    commitAll(repo, 'first task change');
+    git(repo, 'reflog', 'delete', `${branch}@{1}`);
+    writeFileSync(join(repo, 'second.ts'), 'export const second = 1;\n');
+    commitAll(repo, 'second task change');
+
+    expect(resolveReviewScopeBaseRange(repo)).toEqual({ kind: 'branch_base', baseCommit });
+    expect(collectedPaths(repo)).toEqual(['first.ts', 'second.ts']);
+  });
+
+  it('uses the reflog branch point when the merge base is its ancestor', () => {
     const firstCommit = git(repo, 'rev-parse', 'HEAD');
     writeFileSync(join(repo, 'mid.ts'), 'export const mid = 1;\n');
     commitAll(repo, 'mid');
@@ -254,7 +269,7 @@ describe('collectTaskReviewScope', () => {
 
     git(repo, 'checkout', '--quiet', '-b', 'takt/20260807-feature');
     // ブランチ履歴を巻き戻すと merge-base は最初のコミットまで後退するが、
-    // 実際に枝を切った地点は reflog 側の新しい方である。
+    // そのコミットは reflog の分岐点の祖先なので reflog の分岐点を採る。
     git(repo, 'reset', '--hard', '--quiet', firstCommit);
     writeFileSync(join(repo, 'implemented.ts'), 'export const implemented = 1;\n');
     commitAll(repo, 'takt: implement');
@@ -264,6 +279,32 @@ describe('collectTaskReviewScope', () => {
       kind: 'branch_base',
       baseCommit: branchPoint,
     });
+  });
+
+  it('uses the merge base when the reflog branch point is unrelated, even with a later commit date', () => {
+    const commonBase = git(repo, 'rev-parse', 'HEAD');
+    writeFileSync(join(repo, 'main-only.ts'), 'export const mainOnly = 1;\n');
+    commitAll(repo, 'main advances');
+    const mergeBase = git(repo, 'rev-parse', 'HEAD');
+
+    git(repo, 'checkout', '--quiet', '-b', 'takt/reflog-source', commonBase);
+    vi.stubEnv('GIT_COMMITTER_DATE', '2030-01-01T00:00:00+00:00');
+    try {
+      writeFileSync(join(repo, 'reflog-only.ts'), 'export const reflogOnly = 1;\n');
+      commitAll(repo, 'reflog branch point');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    const reflogBase = git(repo, 'rev-parse', 'HEAD');
+    git(repo, 'checkout', '--quiet', '-b', 'takt/20260807-feature', 'takt/reflog-source');
+    git(repo, 'reset', '--hard', '--quiet', mergeBase);
+    writeFileSync(join(repo, 'implemented.ts'), 'export const implemented = 1;\n');
+    commitAll(repo, 'takt: implement');
+
+    expect(Date.parse(git(repo, 'show', '-s', '--format=%cI', reflogBase)))
+      .toBeGreaterThan(Date.parse(git(repo, 'show', '-s', '--format=%cI', mergeBase)));
+    expect(git(repo, 'merge-base', 'main', 'takt/20260807-feature')).toBe(mergeBase);
+    expect(resolveReviewScopeBaseRange(repo)).toEqual({ kind: 'branch_base', baseCommit: mergeBase });
   });
 });
 

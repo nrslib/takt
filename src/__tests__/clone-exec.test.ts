@@ -3,8 +3,10 @@ import { PassThrough } from 'node:stream';
 import { afterEach, expect, it, vi } from 'vitest';
 import { spawn } from 'node:child_process';
 import { withExecutionEnvironment } from '../shared/utils/execution-env.js';
+import * as childProcess from 'node:child_process';
 import {
-  fetchBaseBranchIntoIsolatedCloneAbortable,
+  fetchCommitIntoIsolatedClone,
+  fetchCommitIntoIsolatedCloneAbortable,
   isShallowReferenceError,
   runGitCommandAbortable,
 } from '../infra/task/clone-exec.js';
@@ -41,7 +43,7 @@ it.each([false, true])('passes scoped credentials to Git without losing isolated
   const child = new FakeChildProcess();
   vi.mocked(spawn).mockReturnValue(child as unknown as ReturnType<typeof spawn>);
   await withExecutionEnvironment({ GH_TOKEN: 'fixture-selected-value', GITHUB_TOKEN: 'fixture-selected-value' }, async () => {
-    const pending = isolated ? fetchBaseBranchIntoIsolatedCloneAbortable('/project', '/clone', 'main')
+    const pending = isolated ? fetchCommitIntoIsolatedCloneAbortable('/project', '/clone', 'abc123')
       : runGitCommandAbortable('/project', ['fetch', 'origin']);
     child.emit('close', 0);
     await pending;
@@ -65,7 +67,7 @@ it('runs isolated Git commands with the C locale so that stderr stays in English
   vi.stubEnv('LC_ALL', 'de_DE.UTF-8');
   const child = new FakeChildProcess();
   vi.mocked(spawn).mockReturnValue(child as unknown as ReturnType<typeof spawn>);
-  const pending = fetchBaseBranchIntoIsolatedCloneAbortable('/project', '/clone', 'main');
+  const pending = fetchCommitIntoIsolatedCloneAbortable('/project', '/clone', 'abc123');
   child.emit('close', 0);
   await pending;
   expect(spawn).toHaveBeenCalledWith(
@@ -73,6 +75,47 @@ it('runs isolated Git commands with the C locale so that stderr stays in English
     expect.any(Array),
     expect.objectContaining({ env: expect.objectContaining({ LC_ALL: 'C' }) }),
   );
+});
+
+it('imports the selected commit without writing a source-branch base ref', () => {
+  const execute = vi.spyOn(childProcess, 'execFileSync');
+  execute.mockReturnValue(Buffer.from(''));
+  fetchCommitIntoIsolatedClone('/project', '/clone', 'abc123');
+  expect(execute).toHaveBeenCalledWith('git', ['fetch', '--no-write-fetch-head', '/project', 'abc123'], expect.objectContaining({ cwd: '/clone' }));
+});
+
+it('propagates a failed synchronous commit import', () => {
+  vi.spyOn(childProcess, 'execFileSync').mockImplementation(() => { throw new Error('fetch failed'); });
+  expect(() => fetchCommitIntoIsolatedClone('/project', '/clone', 'abc123')).toThrow();
+});
+
+it('imports the selected commit asynchronously without changing a base ref', async () => {
+  const child = new FakeChildProcess();
+  vi.mocked(spawn).mockReturnValue(child as unknown as ReturnType<typeof spawn>);
+  const pending = fetchCommitIntoIsolatedCloneAbortable('/project', '/clone', 'abc123');
+  child.emit('close', 0);
+  await pending;
+  expect(spawn).toHaveBeenCalledWith('git', ['fetch', '--no-write-fetch-head', '/project', 'abc123'], expect.objectContaining({ cwd: '/clone' }));
+});
+
+it('propagates a failed asynchronous commit import', async () => {
+  const child = new FakeChildProcess();
+  vi.mocked(spawn).mockReturnValue(child as unknown as ReturnType<typeof spawn>);
+  const pending = fetchCommitIntoIsolatedCloneAbortable('/project', '/clone', 'abc123');
+  child.emit('close', 1);
+  await expect(pending).rejects.toThrow();
+});
+
+it('preserves cancellation during a commit import', async () => {
+  const child = new FakeChildProcess();
+  vi.mocked(spawn).mockReturnValue(child as unknown as ReturnType<typeof spawn>);
+  vi.spyOn(process, 'kill').mockReturnValue(true);
+  const controller = new AbortController();
+  const pending = fetchCommitIntoIsolatedCloneAbortable('/project', '/clone', 'abc123', controller.signal);
+  const rejection = expect(pending).rejects.toThrow('Task execution aborted');
+  controller.abort();
+  child.emit('close', null, 'SIGTERM');
+  await rejection;
 });
 
 it('terminates a Git process group when its command timeout expires', async () => {
