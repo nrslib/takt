@@ -66,6 +66,9 @@ vi.mock('node:os', async (importOriginal) => ({
 }));
 
 const PNG_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const RUNNING_VERSION_NOTE = `[takt ${(JSON.parse(
+  skillFs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8'),
+) as { version: string }).version}]`;
 
 describe('TUI skill input', () => {
   let home: string;
@@ -5140,6 +5143,69 @@ describe('ConversationView', () => {
     expect(app.lastFrame() ?? '').toContain('opencode: model is not available');
 
     app.unmount();
+  });
+
+  it('should show the running takt version on its own line under a provider failure only', async () => {
+    const conversation = createScriptedConversation(NO_LOCAL_COMMANDS, NO_ORDER_COMMANDS);
+    const app = renderConversation(conversation, 'chat', vi.fn());
+    await flushFrames();
+
+    for (const [text, outcome] of [
+      ['first', { kind: 'assistant_response', content: 'a reply' }],
+      ['second', { kind: 'error', message: 'opencode: model is not available' }],
+    ] as const) {
+      app.stdin.write(text);
+      await flushFrames();
+      app.stdin.write(ENTER);
+      await flushFrames();
+      conversation.resolveWith(outcome);
+      await flushFrames();
+    }
+
+    const lines = stripAnsi(app.lastFrame() ?? '').split('\n').map((line) => line.trim());
+    const failure = lines.indexOf('opencode: model is not available');
+    expect(failure).toBeGreaterThan(-1);
+    expect(lines[failure + 1]).toBe(RUNNING_VERSION_NOTE);
+    expect(countOccurrences(lines.join('\n'), '[takt ')).toBe(1);
+
+    app.unmount();
+  });
+
+  it('should keep the system entries that manager and director share free of the version', () => {
+    const entry: TranscriptEntry = { role: 'system', content: 'Manager notice' };
+    const rendered = stripAnsi(renderToString(
+      <TranscriptView entries={[entry]} userMessageColors={FALLBACK_USER_MESSAGE_COLORS} />,
+    ));
+
+    expect(rendered).toContain('Manager notice');
+    expect(rendered).not.toContain('[takt ');
+    expect(stripAnsi(formatTranscriptEntryOutput(entry, FALLBACK_USER_MESSAGE_COLORS))).not.toContain('[takt ');
+  });
+
+  it('should show the running takt version under a provider failure on a TTY', async () => {
+    const conversation = createScriptedConversation(NO_LOCAL_COMMANDS, NO_ORDER_COMMANDS);
+    const stdout = new ResizableOutput(100, 30);
+    const input = createTestInput();
+    const app = renderInk(<ConversationView
+      ui={UI} lang="en" conversation={conversation} userMessageColors={FALLBACK_USER_MESSAGE_COLORS}
+      initialEntries={[{ role: 'system', content: 'resumed failure from an older run' }]}
+      submitMode="chat" autoSubmit={false} initialHistory={[]} initialDraft={{ text: 'question', cursor: 8 }}
+      initialQueue={[]} residentSession={false} modelLabel={() => MODEL_LABEL} onExit={() => undefined}
+    />, {
+      stdout: stdout as unknown as NodeJS.WriteStream, stderr: new PassThrough() as unknown as NodeJS.WriteStream,
+      stdin: input, exitOnCtrlC: false, interactive: true, patchConsole: false,
+    });
+    try {
+      await app.waitUntilRenderFlush();
+      input.write(ENTER);
+      await waitForOutput(stdout, (value) => value.includes('Thinking'), 'busy reply');
+      conversation.resolveWith({ kind: 'error', message: 'opencode: model is not available' });
+      const output = stripAnsi(await waitForOutput(stdout, (value) => value.includes('model is not available'), 'failure'));
+      expect(output).toContain(`opencode: model is not available\n  ${RUNNING_VERSION_NOTE}`);
+      expect(countOccurrences(output, '[takt ')).toBe(1);
+    } finally {
+      app.unmount();
+    }
   });
 
   it('should carry lines a hand-off cut short into the next mount', async () => {

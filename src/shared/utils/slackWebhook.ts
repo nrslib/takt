@@ -5,6 +5,8 @@
  * Activated only when TAKT_NOTIFY_WEBHOOK environment variable is set.
  */
 
+import { withTaktVersion } from './taktVersionNote.js';
+
 export const WEBHOOK_ENV_KEY = 'TAKT_NOTIFY_WEBHOOK';
 const TIMEOUT_MS = 10_000;
 
@@ -30,12 +32,12 @@ export async function sendSlackNotificationWithStatus(webhookUrl: string, messag
 
     if (!response.ok) {
       process.stderr.write(
-        `Slack webhook failed: HTTP ${String(response.status)}\n`,
+        `${withTaktVersion(`Slack webhook failed: HTTP ${String(response.status)}`)}\n`,
       );
     }
     return response.ok;
   } catch {
-    if (!signal?.aborted) process.stderr.write('Slack webhook connection failed\n');
+    if (!signal?.aborted) process.stderr.write(`${withTaktVersion('Slack webhook connection failed')}\n`);
     return false;
   }
 }

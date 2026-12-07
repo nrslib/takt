@@ -3,6 +3,7 @@ import { basename, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { PhaseUsageEventLogRecord } from '../core/logging/phaseUsageEvent.js';
 import { PHASE_USAGE_EVENTS_LOG_FILE_SUFFIX } from '../core/logging/contracts.js';
+import { withTaktVersion } from '../shared/utils/taktVersionNote.js';
 
 export type UsageAnalysisFormat = 'markdown' | 'csv';
 
@@ -368,7 +369,7 @@ async function main(): Promise<void> {
       return;
     }
     const message = error instanceof Error ? error.message : String(error);
-    process.stderr.write(`${message}\n\n${usageText()}\n`);
+    process.stderr.write(`${withTaktVersion(message)}\n\n${usageText()}\n`);
     process.exitCode = 1;
   }
 }

@@ -24,6 +24,7 @@ import {
 } from '../../../shared/utils/text.js';
 import { isDebugEnabled, isVerboseConsole } from '../../../shared/utils/debug.js';
 import { createLogger, notifyWarning, playWarningSound } from '../../../shared/utils/index.js';
+import { TAKT_VERSION_SUFFIX_BYTES } from '../../../shared/utils/taktVersionNote.js';
 import { safeExternalErrorMessage } from '../../../shared/utils/safeExternalErrorMessage.js';
 import type { ExceededInfo, WorkflowExecutionEvent, WorkflowExecutionOptions } from './types.js';
 import type { AnalyticsStepContext } from './analyticsEmitter.js';
@@ -713,7 +714,7 @@ export function bindWorkflowExecutionEvents(
         ? response.rateLimitInfo
         : undefined;
       const prefix = 'Error: ';
-      const displayBudgetBytes = MAX_TERMINAL_OUTPUT_BYTES - Buffer.byteLength(prefix, 'utf8');
+      const displayBudgetBytes = MAX_TERMINAL_OUTPUT_BYTES - Buffer.byteLength(prefix, 'utf8') - TAKT_VERSION_SUFFIX_BYTES;
       const rateLimitSummary = rateLimitInfo === undefined
         ? undefined
         : formatRateLimitSummary(rateLimitInfo);

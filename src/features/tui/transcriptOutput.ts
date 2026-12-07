@@ -2,6 +2,7 @@ import chalk from 'chalk';
 import type { TranscriptEntry } from './TranscriptEntryView.js';
 import { toDisplayText } from './displayText.js';
 import type { UserMessageColors } from './terminalColors.js';
+import { taktVersionNote } from '../../shared/utils/taktVersionNote.js';
 
 export const USER_MARKER = '❯ ';
 export const ASSISTANT_MARKER = '● ';
@@ -19,6 +20,10 @@ export function formatTranscriptSeparatorOutput(columns: number): string {
   return `${chalk.gray(TRANSCRIPT_SEPARATOR.slice(0, columns))}\n`;
 }
 
+export function transcriptEntryText(entry: TranscriptEntry): string {
+  return entry.isError === true ? `${entry.content}\n${taktVersionNote()}` : entry.content;
+}
+
 /**
  * Commit paragraphs without width-dependent newlines or space padding. Native
  * soft wraps can then expand again without clearing/replaying terminal history.
@@ -26,7 +31,7 @@ export function formatTranscriptSeparatorOutput(columns: number): string {
  * the terminal's left edge; explicit continuation lines keep the marker indent.
  */
 export function formatTranscriptEntryOutput(entry: TranscriptEntry, colors: UserMessageColors): string {
-  const lines = toDisplayText(entry.content).split('\n');
+  const lines = toDisplayText(transcriptEntryText(entry)).split('\n');
   if (entry.role === 'system' || entry.role === 'queue_receipt') {
     const isQueueReceipt = entry.role === 'queue_receipt';
     const marker = isQueueReceipt ? QUEUE_RECEIPT_MARKER : INDENT;
