@@ -106,8 +106,10 @@ footer a { display: inline-flex; align-items: center; min-height: 24px; color: v
 .composer textarea { display: block; border: 0; background: transparent; }
 .composer textarea::placeholder { color: var(--quiet); }
 @media (forced-colors: none) {
-  .composer:has(textarea:focus) { border-color: var(--accent); }
-  .composer textarea:focus-visible { outline: none; }
+  @supports selector(.composer:has(textarea:focus)) {
+    .composer:has(textarea:focus) { border-color: var(--accent); }
+    .composer textarea:focus-visible { outline: none; }
+  }
 }
 .composer .primary { margin-inline-start: auto; }
 .chat-tools { display: grid; gap: 8px; padding: 0 var(--space) 10px; border-bottom: 1px solid var(--rule); }
