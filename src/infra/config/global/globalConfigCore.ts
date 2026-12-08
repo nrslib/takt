@@ -42,6 +42,8 @@ import {
 import { readManagerGithubAccountsSync, withManagerGithubAccountsLockSync } from './managerGithubAccountsSync.js';
 import { registerGlobalConfigCacheInvalidator } from './globalConfigCache.js';
 import { writeFileAtomic } from '../../../shared/utils/atomic-file.js';
+import { PrivateFileCapacityError } from '../../daemon/privateFile.js';
+import { maxManagerGithubConfigBytes } from './managerGithubAccountConfig.js';
 export { validateCliPath } from './cliPathValidator.js';
 export { invalidateGlobalConfigCache } from './globalConfigCache.js';
 
@@ -70,6 +72,9 @@ function configWriteTarget(configPath: string): string {
 
 function writeGlobalConfigAtomically(configPath: string, content: string): void {
   const target = configWriteTarget(configPath);
+  if (Buffer.byteLength(content, 'utf8') > maxManagerGithubConfigBytes) {
+    throw new PrivateFileCapacityError(`Daemon configuration exceeds capacity: ${target}`);
+  }
   const existing = statSync(target, { throwIfNoEntry: false });
   const mode = existing === undefined ? 0o600 : existing.mode & 0o777;
   writeFileAtomic(target, content, mode);

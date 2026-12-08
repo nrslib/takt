@@ -257,6 +257,21 @@ describe('daemon builtin worker configuration', () => {
     expect(readFileSync(configPath, 'utf8')).toBe(content);
   });
 
+  it('rejects global config saves whose serialized contents exceed capacity without changing the file', async () => {
+    const { loadGlobalConfig, saveGlobalConfig } = await import('../infra/config/global/globalConfig.js');
+    const { maxManagerGithubConfigBytes } = await import('../infra/config/global/managerGithubAccountConfig.js');
+    const configPath = join(isolatedGlobalConfigDir, 'config.yaml');
+    const prefix = 'language: en\nmodel: ';
+    const content = prefix + 'a'.repeat(maxManagerGithubConfigBytes - Buffer.byteLength(`${prefix}\n`, 'utf8') - 8) + '\n';
+    writeFileSync(configPath, content);
+    invalidateGlobalConfigCache();
+    const loaded = loadGlobalConfig();
+
+    expect(() => saveGlobalConfig({ ...loaded, telemetry: { routingDecisions: true } }))
+      .toThrow('Daemon configuration exceeds capacity');
+    expect(readFileSync(configPath, 'utf8')).toBe(content);
+  });
+
   it.each([0, 3])('loads, saves and reloads builtin concurrency %s through both configuration readers', async (concurrency) => {
     const { loadGlobalConfig, saveGlobalConfig } = await import('../infra/config/global/globalConfig.js');
     const { readDaemonConfiguration } = await import('../features/daemon/configuration.js');

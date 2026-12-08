@@ -52,11 +52,11 @@ export async function resolveCommandInput(
   const resolved: Record<string, unknown> = {
     exit_code: result.exitCode,
     timed_out: result.timedOut,
-    stdout: result.stdout,
-    stderr: result.stderr,
+    stdout: redactExecutionSecrets(result.stdout),
+    stderr: redactExecutionSecrets(result.stderr),
   };
   if (input.output === 'json' && result.exitCode === 0 && !result.timedOut) {
-    resolved.json = JSON.parse(result.stdout) as unknown;
+    resolved.json = redactExecutionValue(JSON.parse(result.stdout) as unknown);
   }
-  return redactExecutionValue(resolved);
+  return resolved;
 }

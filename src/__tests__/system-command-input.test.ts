@@ -114,6 +114,21 @@ describe('command system input adapter', () => {
     else expect(resolved).not.toHaveProperty('json');
   });
 
+  it('preserves command protocol keys while redacting matching keys in JSON output', async () => {
+    setExecutionSecrets(['code']);
+    doubles.run.mockResolvedValue({ ...result, stdout: '{"code":"safe"}' });
+
+    const resolved = await resolveCommandInput({ ...input, output: 'json' }, options, state());
+
+    expect(resolved).toEqual({
+      exit_code: 0,
+      timed_out: false,
+      stdout: '{"[REDACTED]":"safe"}',
+      stderr: '',
+      json: { '[REDACTED]': 'safe' },
+    });
+  });
+
   it.each([
     { outputLimitExceeded: true, exitCode: 0 },
     { outputLimitExceeded: true, timedOut: true },
