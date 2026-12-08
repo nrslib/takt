@@ -40,10 +40,11 @@ describe('command system input adapter', () => {
     setExecutionSecrets(['fake-command-credential']);
     const current = state();
     current.lastOutput = { persona: 'worker', status: 'done', content: 'fake-command-credential',
-      structuredOutput: { note: 'fake-command-credential' }, timestamp: new Date() };
+      structuredOutput: { note: 'fake-command-credential', nested: [{ 'prefix-fake-command-credential': 1 }] }, timestamp: new Date() };
     await resolveCommandInput(input, options, current);
     expect(doubles.file).toHaveBeenCalledWith(expect.stringContaining('response.txt'), '[REDACTED]');
-    expect(doubles.file).toHaveBeenCalledWith(expect.stringContaining('structured-output.json'), '{"note":"[REDACTED]"}');
+    const saved = doubles.file.mock.calls.find(([path]) => path.endsWith('structured-output.json'))![1];
+    expect(JSON.parse(saved)).toEqual({ note: '[REDACTED]', nested: [{ 'prefix-[REDACTED]': 1 }] });
   });
 
   it('requires the run-owned directory before writing or executing', async () => {
@@ -52,10 +53,22 @@ describe('command system input adapter', () => {
     expect(doubles.run).not.toHaveBeenCalled();
   });
 
+  it.each(['ordinary', '[REDACTED]'])('preserves previous-output values beside the key %s', async (secondKey) => {
+    setExecutionSecrets(['fixture-key-token']);
+    const current = state();
+    current.lastOutput = { persona: 'worker', status: 'done', content: '',
+      structuredOutput: { 'fixture-key-token': 1, [secondKey]: 2 }, timestamp: new Date() };
+    await resolveCommandInput(input, options, current);
+    const saved = doubles.file.mock.calls.find(([path]) => path.endsWith('structured-output.json'))![1];
+    const redactedKey = secondKey === '[REDACTED]' ? '[REDACTED]#1' : '[REDACTED]';
+    expect(JSON.parse(saved)).toEqual({ [redactedKey]: 1, [secondKey]: 2 });
+    expect(saved).not.toContain('fixture-key-token');
+  });
+
   it.each([
-    ['FAKE_VALUE', 'a9 [REDACTED]'],
-    ['a', '[REDACTED]9 FAKE_VALUE'],
-  ])('preserves JSON structure while redacting %s in the same previous response', async (secret, expected) => {
+    ['FAKE_VALUE', 'a9 [REDACTED]', 'reason'],
+    ['a', '[REDACTED]9 FAKE_VALUE', 're[REDACTED]son'],
+  ])('preserves JSON structure while redacting %s in the same previous response', async (secret, expected, reasonKey) => {
     setExecutionSecrets([secret]);
     const current = state();
     current.lastOutput = { persona: 'worker', status: 'done', content: 'a9 FAKE_VALUE',
@@ -63,7 +76,7 @@ describe('command system input adapter', () => {
     await resolveCommandInput(input, options, current);
     expect(doubles.file).toHaveBeenCalledWith(expect.stringContaining('response.txt'), expected);
     const saved = doubles.file.mock.calls.find(([path]) => path.endsWith('structured-output.json'))![1];
-    expect(JSON.parse(saved)).toEqual({ reason: expected, count: 1, items: [{}] });
+    expect(JSON.parse(saved)).toEqual({ [reasonKey]: expected, count: 1, items: [{}] });
     expect(current.lastOutput.status).toBe('done');
   });
 

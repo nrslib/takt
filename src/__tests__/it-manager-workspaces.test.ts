@@ -1044,12 +1044,17 @@ describe('manager workspace storage and repository boundaries', () => {
       return files;
     }
 
+    // 上限件数でGitの実プロセス起動が累積するため、要求と後続検証を含むケース全体に個別の期限を設ける。
+    const capacityRequestTimeout = 240_000;
+    const capacityTestTimeout = 480_000;
+
     it.each([128, 129])('checks %i explicit repositories before saving and keeps accepted routes deliverable', async (count) => {
       const directories = capacityRepositories(count);
       const f = await director();
       const before = savedManagerState();
       const listed = await listDirectorManagers(globalDirectory);
-      const result = await f.client.callTool({ name: 'takt_add_manager', arguments: { repositoryDirectories: directories } });
+      const result = await f.client.callTool({ name: 'takt_add_manager', arguments: { repositoryDirectories: directories } }, undefined,
+        { timeout: capacityRequestTimeout });
       if (count === 129) {
         expect(result.isError).toBe(true);
         expect(firstTextContent(result.content)).toMatch(/128/);
@@ -1075,7 +1080,7 @@ describe('manager workspace storage and repository boundaries', () => {
       expect(f.accept).toHaveBeenCalledWith(expect.objectContaining({ conversationId: id,
         event: expect.objectContaining({ repositoryDirectory: directories.at(-1) }) }));
       expect(await new DirectorManagerStateStore(globalDirectory).isFired(id)).toBe(false);
-    });
+    }, capacityTestTimeout);
 
     it.each([128, 129, 130])('diagnoses every invalid path in a %i-path request without saving a partial manager', async count => {
       const directories = capacityRepositories(count - 4);
@@ -1086,7 +1091,8 @@ describe('manager workspace storage and repository boundaries', () => {
       const f = await director();
       const before = savedManagerState();
       const listed = await listDirectorManagers(globalDirectory);
-      const result = await f.client.callTool({ name: 'takt_add_manager', arguments: { repositoryDirectories } });
+      const result = await f.client.callTool({ name: 'takt_add_manager', arguments: { repositoryDirectories } }, undefined,
+        { timeout: capacityRequestTimeout });
       expect(result.isError).toBe(true);
       expect(JSON.parse(firstTextContent(result.content))).toEqual({ errors: [
         { repositoryDirectory: 'relative-repo', reason: expect.stringMatching(/absolute/i) },
@@ -1104,7 +1110,7 @@ describe('manager workspace storage and repository boundaries', () => {
       expect(await listDirectorManagers(globalDirectory)).toEqual(listed);
       expect(await f.routing.routes()).toEqual([]);
       expect(f.accept).not.toHaveBeenCalled();
-    });
+    }, capacityTestTimeout);
 
     it.each([126, 127])('checks two new paths against %i existing workspace routes without partial saves', async (count) => {
       const existing = await createWorkspace({ globalConfigDirectory: globalDirectory, name: 'existing', repositoryDirectories: capacityRepositories(count) });

@@ -80,10 +80,21 @@ export function redactTruncatedExecutionSecrets(text: string, values: readonly s
   return result;
 }
 
-/** Preserve JSON structure while redacting values before serialization. */
+/** Redact JSON keys and string values without replacing serialization syntax. */
 export function redactExecutionValue<T>(value: T): T {
   if (getExecutionSecrets().length === 0) return value;
   const serialized = JSON.stringify(value, (_key, entry: unknown) =>
     typeof entry === 'string' ? redactExecutionSecrets(entry) : entry);
-  return serialized === undefined ? value : JSON.parse(serialized) as T;
+  return serialized === undefined ? value : JSON.parse(serialized, (_key, entry: unknown) => {
+    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) return entry;
+    const entries = Object.entries(entry).map(([key, value]) => ({ key, redactedKey: redactExecutionSecrets(key), value }));
+    const usedKeys = new Set(entries.filter(({ key, redactedKey }) => key === redactedKey).map(({ key }) => key));
+    return Object.fromEntries(entries.map(({ key, redactedKey, value }) => {
+      if (key === redactedKey) return [key, value];
+      let uniqueKey = redactedKey;
+      for (let suffix = 1; usedKeys.has(uniqueKey); suffix++) uniqueKey = `${redactedKey}#${suffix}`;
+      usedKeys.add(uniqueKey);
+      return [uniqueKey, value];
+    }));
+  }) as T;
 }

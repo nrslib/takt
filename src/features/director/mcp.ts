@@ -151,7 +151,8 @@ export function createDirectorMcpServer(configDirectory: string, actions: Direct
     inputSchema: getGoalInputSchema.extend({ managerId }).strict() }, guarded(async (value: z.infer<typeof getGoalInputSchema> & { managerId: string }) => {
     const assignment = await resolveDirectorManager(configDirectory, value.managerId);
     if (!assignment.repositoryDirectories.includes(value.cwd)) throw new Error('Repository is outside manager assignment');
-    return withManagerGithubAccount(configDirectory, value.managerId, () => getTaktGoal(value, { readOnly: true, allowedProjectRoot: value.cwd }, signal));
+    const read = () => getTaktGoal(value, { readOnly: true, allowedProjectRoot: value.cwd }, signal);
+    return value.path !== undefined ? read() : withManagerGithubAccount(configDirectory, value.managerId, read);
   }));
   server.registerTool('takt_list_manager_inquiries', { description: 'Read pending human inquiries of an assigned manager.',
     inputSchema: z.object({ managerId, ...page }).strict() }, guarded(async (value: { managerId: string; offset?: number; limit?: number }) => {

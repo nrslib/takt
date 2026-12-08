@@ -112,10 +112,40 @@ it('redacts a truncated suffix that overlaps the end of a complete registered se
   expect(redactTruncatedExecutionSecrets(`prefix=${secret}ho_`, [secret])).toBe('prefix=[REDACTED]');
 });
 
-it('preserves JSON property names while redacting registered values', () => {
+it('redacts registered secrets in nested JSON keys and values while preserving other data', () => {
+  const source = { ordinary: 'kept', outer: [{ 'prefix-fixture-json-key-secret-suffix': 'value-fixture-json-key-secret' }],
+    count: 1, enabled: true, empty: null };
+  const original = JSON.stringify(source);
+  expect(redactExecutionValue(source)).toEqual(source);
   setExecutionSecrets(['fixture-json-key-secret']);
-  expect(redactExecutionValue({ ordinary: 'kept', [`prefix-fixture-json-key-secret-suffix`]: 'value-fixture-json-key-secret' }))
-    .toEqual({ ordinary: 'kept', 'prefix-fixture-json-key-secret-suffix': 'value-[REDACTED]' });
+  expect(redactExecutionValue(source)).toEqual({ ordinary: 'kept', outer: [{ 'prefix-[REDACTED]-suffix': 'value-[REDACTED]' }],
+    count: 1, enabled: true, empty: null });
+  expect(JSON.stringify(source)).toBe(original);
+});
+
+it.each([
+  { name: 'ordinary key', source: { 'fixture-key-token': 1, ordinary: 2 },
+    expected: { '[REDACTED]': 1, ordinary: 2 } },
+  { name: 'existing marker after the secret key', source: { 'fixture-key-token': 1, '[REDACTED]': 2 },
+    expected: { '[REDACTED]#1': 1, '[REDACTED]': 2 } },
+  { name: 'existing marker before the secret key', source: { '[REDACTED]': 2, 'fixture-key-token': 1 },
+    expected: { '[REDACTED]': 2, '[REDACTED]#1': 1 } },
+  { name: 'two secret keys', source: { 'fixture-key-token': 1, 'fixture-other-token': 2 },
+    expected: { '[REDACTED]': 1, '[REDACTED]#1': 2 } },
+  { name: 'existing marker and suffix', source: { 'fixture-key-token': 1, '[REDACTED]': 2, '[REDACTED]#1': 3 },
+    expected: { '[REDACTED]#2': 1, '[REDACTED]': 2, '[REDACTED]#1': 3 } },
+  { name: 'independent nested objects',
+    source: { outer: [{ 'fixture-key-token': 1, '[REDACTED]': 2 }, { 'fixture-key-token': 3 }] },
+    expected: { outer: [{ '[REDACTED]#1': 1, '[REDACTED]': 2 }, { '[REDACTED]': 3 }] } },
+])('preserves every value when redacting JSON keys: $name', ({ source, expected }) => {
+  const original = JSON.stringify(source);
+  setExecutionSecrets(['fixture-key-token', 'fixture-other-token']);
+  const redacted = redactExecutionValue(source);
+  expect(redacted).toEqual(expected);
+  expect(redactExecutionValue(redacted)).toEqual(redacted);
+  expect(JSON.stringify(redacted)).not.toContain('fixture-key-token');
+  expect(JSON.stringify(redacted)).not.toContain('fixture-other-token');
+  expect(JSON.stringify(source)).toBe(original);
 });
 
 it('builds a static Git helper without embedding the credential value', () => {

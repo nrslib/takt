@@ -222,18 +222,25 @@ describe('daemon builtin worker configuration', () => {
     const { managerGithubConfigRecoveryLockFilename } = await import('../infra/config/global/managerGithubAccountConfig.js');
     const guardPath = join(isolatedGlobalConfigDir, managerGithubConfigRecoveryLockFilename);
     const stalePid = 999_999;
-    expect(() => process.kill(stalePid, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }));
-    writeFileSync(guardPath, JSON.stringify({ pid: stalePid, token: 'abandoned-guard' }));
+    const kill = process.kill.bind(process);
+    const ownerCheck = vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+      if (pid === stalePid && signal === 0) throw Object.assign(new Error('Dead fixture process'), { code: 'ESRCH' });
+      return kill(pid, signal);
+    });
+    try {
+      writeFileSync(guardPath, JSON.stringify({ pid: stalePid, token: 'abandoned-guard' }));
 
-    const result = mode === 'sync'
-      ? (await import('../infra/config/global/managerGithubAccountsRecoverySync.js'))
-        .withManagerGithubAccountRecoveryGuardSync(isolatedGlobalConfigDir, () => 'sync-recovered')
-      : await (await import('../infra/config/global/managerGithubAccountsRecovery.js'))
-        .withManagerGithubAccountRecoveryGuard(isolatedGlobalConfigDir, new AbortController().signal,
-          async () => 'async-recovered');
+      const result = mode === 'sync'
+        ? (await import('../infra/config/global/managerGithubAccountsRecoverySync.js'))
+          .withManagerGithubAccountRecoveryGuardSync(isolatedGlobalConfigDir, () => 'sync-recovered')
+        : await (await import('../infra/config/global/managerGithubAccountsRecovery.js'))
+          .withManagerGithubAccountRecoveryGuard(isolatedGlobalConfigDir, new AbortController().signal,
+            async () => 'async-recovered');
 
-    expect(result).toBe(`${mode}-recovered`);
-    expect(existsSync(guardPath)).toBe(false);
+      expect(result).toBe(`${mode}-recovered`);
+      expect(existsSync(guardPath)).toBe(false);
+      expect(ownerCheck).toHaveBeenCalledWith(stalePid, 0);
+    } finally { ownerCheck.mockRestore(); }
   });
 
   it('rejects account updates that would exceed the config capacity without changing the file', async () => {
