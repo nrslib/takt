@@ -15,6 +15,8 @@ const STALE_MS = 30_000;
 const waitBuffer = new Int32Array(new SharedArrayBuffer(4));
 const heldLocks = new Set<string>();
 
+const TEMPORARY_SUFFIX_PATTERN = /^(\d+)\.[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\.tmp$/;
+
 interface LockOwner {
   readonly pid: number;
   readonly processIdentity: ProcessIdentity | undefined;
@@ -23,6 +25,11 @@ interface LockOwner {
 interface LockSnapshot {
   readonly stat: Stats;
   readonly content: string | undefined;
+}
+
+interface AcquiredLock {
+  readonly snapshot: LockSnapshot;
+  readonly leftoverTemporaryPath: string | undefined;
 }
 
 export type FileLockAcquisitionErrorHandler = (error: unknown) => never;
@@ -94,40 +101,77 @@ function unlinkSnapshot(lockPath: string, expected: LockSnapshot): boolean {
   }
 }
 
-function reclaimTemporaryLink(lockPath: string, pid: number, expected: LockSnapshot): void {
+function isStaleTemporaryCandidate(filenamePid: number, snapshot: LockSnapshot): boolean {
+  const owner = parseOwner(snapshot.content);
+  if (owner !== undefined) return !isRecordedProcessAlive(owner.pid, owner.processIdentity);
+  return !isProcessAlive(filenamePid) || Date.now() - snapshot.stat.mtimeMs > STALE_MS;
+}
+
+function reclaimStaleTemporaryFiles(lockPath: string, expectedCanonical?: LockSnapshot): boolean {
   const directory = dirname(lockPath);
-  const prefix = `${basename(lockPath)}.${pid}.`;
-  for (const name of readdirSync(directory)) {
-    if (!name.startsWith(prefix)
-      || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\.tmp$/.test(name.slice(prefix.length))) continue;
-    const path = join(directory, name);
-    const stat = lstatSync(path, { throwIfNoEntry: false });
-    if (stat?.dev === expected.stat.dev && stat.ino === expected.stat.ino) unlinkSnapshot(path, expected);
+  const prefix = `${basename(lockPath)}.`;
+  let entries: string[];
+  try {
+    const raw = readdirSync(directory);
+    if (!Array.isArray(raw)) return false;
+    entries = raw;
+  } catch {
+    return false;
   }
+  let removed = false;
+  for (const name of entries) {
+    if (!name.startsWith(prefix)) continue;
+    const match = TEMPORARY_SUFFIX_PATTERN.exec(name.slice(prefix.length));
+    if (match === null) continue;
+    const filenamePid = Number(match[1]);
+    if (!Number.isSafeInteger(filenamePid) || filenamePid <= 0) continue;
+    const path = join(directory, name);
+    try {
+      const stat = lstatSync(path, { throwIfNoEntry: false });
+      if (stat === undefined || !stat.isFile()) continue;
+      if (expectedCanonical !== undefined && stat.dev === expectedCanonical.stat.dev && stat.ino === expectedCanonical.stat.ino) {
+        if (unlinkSnapshot(path, expectedCanonical)) removed = true;
+        continue;
+      }
+      const candidateSnapshot = readSnapshot(path);
+      if (candidateSnapshot === undefined
+        || candidateSnapshot.stat.dev !== stat.dev || candidateSnapshot.stat.ino !== stat.ino) continue;
+      if (isStaleTemporaryCandidate(filenamePid, candidateSnapshot) && unlinkSnapshot(path, candidateSnapshot)) {
+        removed = true;
+      }
+    } catch {
+      /* continue reclaiming remaining stale candidates */
+    }
+  }
+  return removed;
 }
 
 function recoverStaleLock(
   lockPath: string, canRemoveStale = true,
 ): 'missing' | 'live' | 'removed' | 'changed' | 'unrecovered' {
   const snapshot = readSnapshot(lockPath);
-  if (snapshot === undefined) return 'missing';
+  if (snapshot === undefined) {
+    if (canRemoveStale && reclaimStaleTemporaryFiles(lockPath)) return 'removed';
+    return 'missing';
+  }
   const owner = parseOwner(snapshot.content);
   if (owner !== undefined) {
-    if (isRecordedProcessAlive(owner.pid, owner.processIdentity)) return 'live';
+    if (isRecordedProcessAlive(owner.pid, owner.processIdentity)) {
+      if (canRemoveStale) reclaimStaleTemporaryFiles(lockPath);
+      return 'live';
+    }
   } else if (Date.now() - snapshot.stat.mtimeMs <= STALE_MS) {
+    if (canRemoveStale) reclaimStaleTemporaryFiles(lockPath);
     return 'unrecovered';
   }
   if (!canRemoveStale) return 'unrecovered';
-  if (owner !== undefined && snapshot.stat.nlink > 1) {
-    // The publisher may have exited after linking the candidate, before removing its original name.
-    try { reclaimTemporaryLink(lockPath, owner.pid, snapshot); } catch { /* still recover the canonical lock */ }
-  }
+  reclaimStaleTemporaryFiles(lockPath, snapshot);
   // 死んだ持ち主の回収と新しい取得が、再確認と削除の間で重なる窓は残る。
   // ローカルのツールとしてこの窓を受け入れ、保護を保証するテストは削除した。
   return unlinkSnapshot(lockPath, snapshot) ? 'removed' : 'changed';
 }
 
-function acquireLock(lockPath: string, content: string, timeoutMs: number): LockSnapshot {
+function acquireLock(lockPath: string, content: string, timeoutMs: number): AcquiredLock {
   const deadline = Date.now() + timeoutMs;
   let recoveredOnFullDisk = false;
   let missingLockCapacityError: unknown;
@@ -204,8 +248,14 @@ function acquireLock(lockPath: string, content: string, timeoutMs: number): Lock
       waitForLock();
       continue;
     }
-    try { unlinkSync(temporaryPath); } catch { /* the lock is already published */ }
-    return snapshot;
+    let leftoverTemporaryPath: string | undefined;
+    try {
+      unlinkSync(temporaryPath);
+    } catch {
+      // The lock is already published; retry removing the temporary name on release.
+      leftoverTemporaryPath = temporaryPath;
+    }
+    return { snapshot, leftoverTemporaryPath };
   }
 }
 
@@ -223,7 +273,7 @@ export function withFileLock<T>(
   heldLocks.add(resolvedPath);
   try {
     const content = JSON.stringify({ pid: process.pid, processIdentity: getSelfProcessIdentity() });
-    let acquired: LockSnapshot;
+    let acquired: AcquiredLock;
     try {
       acquired = acquireLock(resolvedPath, content, options?.timeoutMs ?? TIMEOUT_MS);
     } catch (error) {
@@ -233,7 +283,14 @@ export function withFileLock<T>(
     try {
       return action();
     } finally {
-      unlinkSnapshot(resolvedPath, acquired);
+      if (acquired.leftoverTemporaryPath !== undefined) {
+        try {
+          unlinkSnapshot(acquired.leftoverTemporaryPath, acquired.snapshot);
+        } catch {
+          // Do not mask an action error or prevent canonical lock release.
+        }
+      }
+      unlinkSnapshot(resolvedPath, acquired.snapshot);
     }
   } finally {
     heldLocks.delete(resolvedPath);

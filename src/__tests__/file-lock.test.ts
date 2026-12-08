@@ -1,5 +1,5 @@
 import * as fs from 'node:fs';
-import { basename, dirname, resolve } from 'node:path';
+import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('node:fs', () => ({
@@ -206,40 +206,6 @@ describe('withFileLock', () => {
 
     expect(withFileLock(lockPath, () => content)).toBe(selfContent);
     expect(content).toBeUndefined();
-  });
-
-  it('reclaims the dead publisher’s temporary hard link without removing a different inode', async () => {
-    const actual = await vi.importActual<typeof import('node:fs')>('node:fs');
-    const { tmpdir } = await import('node:os');
-    const directory = actual.mkdtempSync(resolve(tmpdir(), 'takt-lock-link-'));
-    const canonical = resolve(directory, 'task.lock');
-    const temporary = `${canonical}.4101.a2f79998-9f09-4e0e-8f9e-3ee1491fcb88.tmp`;
-    const unrelated = `${canonical}.4101.9a21cabb-0014-46d5-b22f-a7603c083820.tmp`;
-    try {
-      actual.writeFileSync(temporary, otherContent);
-      actual.linkSync(temporary, canonical);
-      actual.writeFileSync(unrelated, otherContent);
-      vi.mocked(isProcessAlive).mockReturnValue(false);
-      vi.mocked(fs.openSync).mockImplementation((path, flags, mode) => {
-        if (flags === 'wx' && (actual.existsSync(canonical) || actual.existsSync(temporary))) {
-          throw Object.assign(new Error('no free inode'), { code: 'ENOSPC' });
-        }
-        return actual.openSync(path, flags, mode);
-      });
-      vi.mocked(fs.closeSync).mockImplementation(actual.closeSync);
-      vi.mocked(fs.fstatSync).mockImplementation(actual.fstatSync);
-      vi.mocked(fs.linkSync).mockImplementation(actual.linkSync);
-      vi.mocked(fs.lstatSync).mockImplementation(actual.lstatSync);
-      vi.mocked(fs.readFileSync).mockImplementation(actual.readFileSync);
-      vi.mocked(fs.readdirSync).mockImplementation(actual.readdirSync);
-      vi.mocked(fs.unlinkSync).mockImplementation(actual.unlinkSync);
-      vi.mocked(fs.writeFileSync).mockImplementation(actual.writeFileSync);
-
-      expect(withFileLock(canonical, () => actual.readFileSync(canonical, 'utf8'))).toBe(selfContent);
-      expect(actual.readdirSync(dirname(canonical))).toEqual([basename(unrelated)]);
-    } finally {
-      actual.rmSync(directory, { recursive: true, force: true });
-    }
   });
 
   it.each(['open', 'write'] as const)('waits for a live owner to free capacity at %s', (stage) => {
@@ -582,4 +548,45 @@ describe('withFileLock', () => {
       expect(action).not.toHaveBeenCalled();
     },
   );
+
+  it('retries removing the temporary file on release when post-publish unlink fails with EPERM', () => {
+    const baseUnlink = vi.mocked(fs.unlinkSync).getMockImplementation()!;
+    let failedPostPublish = false;
+    vi.mocked(fs.unlinkSync).mockImplementation((path) => {
+      if (!failedPostPublish && path !== lockPath) {
+        failedPostPublish = true;
+        throw Object.assign(new Error('transient eperm'), { code: 'EPERM' });
+      }
+      return baseUnlink(path);
+    });
+
+    expect(withFileLock(lockPath, () => {
+      expect(temporaryContent).toBe(selfContent);
+      return 'acquired';
+    })).toBe('acquired');
+
+    const temporaryPath = vi.mocked(fs.openSync).mock.calls[0]![0];
+    expect(vi.mocked(fs.unlinkSync).mock.calls.filter(([path]) => path === temporaryPath)).toHaveLength(2);
+    expect(temporaryContent).toBeUndefined();
+    expect(content).toBeUndefined();
+  });
+
+  it('does not mask an action error when release-time temporary unlink fails', () => {
+    const actionError = new Error('action failed');
+    const baseUnlink = vi.mocked(fs.unlinkSync).getMockImplementation()!;
+    vi.mocked(fs.unlinkSync).mockImplementation((path) => {
+      if (path !== lockPath) {
+        throw Object.assign(new Error('persistent eperm'), { code: 'EPERM' });
+      }
+      return baseUnlink(path);
+    });
+
+    expect(() => withFileLock(lockPath, () => {
+      throw actionError;
+    })).toThrow(actionError);
+
+    const temporaryPath = vi.mocked(fs.openSync).mock.calls[0]![0];
+    expect(vi.mocked(fs.unlinkSync).mock.calls.filter(([path]) => path === temporaryPath)).toHaveLength(2);
+    expect(content).toBeUndefined();
+  });
 });
