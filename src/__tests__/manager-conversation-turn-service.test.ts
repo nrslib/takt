@@ -280,6 +280,23 @@ describe('director pending proposal actions', () => {
     return { kind: 'human_command', speaker: { namespace: 'human', id: 'test' }, command };
   }
 
+  it.each(['create', 'revise'] as const)('identifies a %s notification with the saved proposal ID and revision', async (kind) => {
+    const f = conversationFixture('daemon');
+    if (kind === 'revise') await create(f, 'Original article list');
+    const previous = proposals(f)[0];
+    const action = kind === 'create' ? { kind } : { kind, proposalId: previous!.proposalId, revision: previous!.revision };
+    f.execute.mockResolvedValueOnce(output(action, directorSummary('Article list with search')));
+    const outcome = await f.run(humanMessage('/make-goal', true));
+    expect(outcome.kind).toBe('completed');
+    if (outcome.kind !== 'completed') throw new Error('Expected a completed proposal turn');
+    const saved = proposals(f)[0]!;
+    expect(outcome.proposalEvent?.proposals).toEqual([saved]);
+    expect(outcome.proposalEvent?.message).toContain(saved.proposalId);
+    expect(outcome.proposalEvent?.message).toContain(`v${saved.revision}`);
+    expect(outcome.proposalEvent?.message).toContain(saved.summary.objective);
+    expect(outcome.proposalEvent?.message).toMatch(kind === 'create' ? /created/iu : /updated/iu);
+  });
+
   it.each([true, false])('adds a new proposal while another is pending and revises only the selected proposal (requestProposal=%s)', async (requestProposal) => {
     const { f, a, b } = await pair();
     f.execute.mockResolvedValueOnce(output({ kind: 'revise', proposalId: a.proposalId, revision: 1 }, directorSummary('案 A 改訂')));
