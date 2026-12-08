@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { mkdir, realpath, writeFile, readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { KnownBlock } from '@slack/types';
 import { WebClient, WebAPIPlatformError } from '@slack/web-api';
@@ -198,8 +198,8 @@ it.each(['uncertain', 'deferred'] as const)(
     await new DaemonNotifications(f.directory).save(notice, new AbortController().signal);
     const deliveries = new ProposalDeliveries(f.directory);
     const firstKey = JSON.stringify([notice.id, 'C0DIR', 0]);
-    const secondKey = JSON.stringify([notice.id, 'C0DIR', first.length]);
-    expect(await deliveries.begin(firstKey, JSON.stringify(first[0]))).toBe('started');
+    const secondKey = JSON.stringify([notice.id, first.length]);
+    expect((await deliveries.begin(firstKey, JSON.stringify(first[0]), 'C0DIR')).state).toBe('started');
     const retryAt = Date.now() + 3_600_000;
     if (state === 'deferred') await deliveries.reject(firstKey, { retryAt });
     const original = structuredClone(f.posts);
@@ -213,8 +213,8 @@ it.each(['uncertain', 'deferred'] as const)(
     expect(f.client.postMessage.mock.calls.slice(attempts)).toEqual(second.map((message) => ['C0DIR', message.text, message.blocks]));
     expect(buttons(posted[0]![1].blocks).map((button) => JSON.parse(button.value!)))
       .toEqual([SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS].map(() => ({ conversationId: id, proposalId: b.proposalId, revision: b.revision })));
-    expect(await new ProposalDeliveries(f.directory).begin(firstKey, JSON.stringify(first[0]))).toBe(state);
-    expect(await new ProposalDeliveries(f.directory).begin(secondKey, JSON.stringify(second[0]))).toBe('completed');
+    expect((await new ProposalDeliveries(f.directory).begin(firstKey, JSON.stringify(first[0]), 'C0DIR')).state).toBe(state);
+    expect((await new ProposalDeliveries(f.directory).begin(secondKey, JSON.stringify(second[0]), 'C0DIR')).state).toBe('completed');
     const records = await Promise.all((await readdir(join(f.directory, 'proposal-deliveries')))
       .filter((name) => name.endsWith('.json')).map(async (name) =>
         JSON.parse(await readFile(join(f.directory, 'proposal-deliveries', name), 'utf8')) as { key: string; state: string; retryAt?: number }));
@@ -254,12 +254,15 @@ it('retries a structured ekm_access_denied SDK response after restart and never 
   const pending = await proposals(f);
   expect(f.posts.size).toBe(0);
   expect(api).toHaveBeenCalledOnce();
+  const originalPost = buildSlackGoalProposal(id, pending[0]!, 'ja', getLabel('director.dismissProposal', 'ja'))[0]!;
   const savedDeliveries = await readdir(join(f.directory, 'proposal-deliveries'));
   const deliveryPath = join(f.directory, 'proposal-deliveries', savedDeliveries.find((name) => name.endsWith('.json'))!);
   const rejected = JSON.parse(await readFile(deliveryPath, 'utf8'));
   expect(rejected.state).toBe('rejected');
+  await writeFile(join(f.directory, 'config.yaml'), 'provider: mock\nlanguage: en\nmanager:\n  auto_run: false\ndirector:\n  slack:\n    channel_id: C1\n    allowed_user_ids: [U_ALLOWED]\n');
   await f.restart();
   expect(api).toHaveBeenCalledTimes(2);
+  expect(api.mock.calls[1]![1]).toMatchObject({ channel: 'C0DIR', text: originalPost.text, blocks: originalPost.blocks });
   expect(f.posts.size).toBe(1);
   const post = [...f.posts.values()][0]!;
   expect(post.text).toContain(pending[0]!.summary.objective);
@@ -272,6 +275,53 @@ it('retries a structured ekm_access_denied SDK response after restart and never 
   expect(f.posts).toEqual(accepted);
   expect(await proposals(f)).toEqual(pending);
   expect((await f.notices()).filter((notice) => notice.proposalEvent !== undefined)).toHaveLength(1);
+});
+
+it('does not replay a completed proposal event to a new channel after the proposal is withdrawn', async () => {
+  const f = await fixture();
+  const pending = await propose(f, 'Withdrawn before channel change');
+  await f.submit({ kind: 'dismiss_summary', proposalId: pending.proposalId, revision: pending.revision, conversationId: id });
+  await f.settled();
+  const callsBeforeRestart = f.client.postMessage.mock.calls.length;
+  expect(callsBeforeRestart).toBeGreaterThan(0);
+  await writeFile(join(f.directory, 'config.yaml'), 'provider: mock\nlanguage: en\nmanager:\n  auto_run: false\ndirector:\n  slack:\n    channel_id: C1\n    allowed_user_ids: [U_ALLOWED]\n');
+
+  await f.restart();
+
+  expect(f.client.postMessage).toHaveBeenCalledTimes(callsBeforeRestart);
+  expect(f.client.postMessage.mock.calls.slice(callsBeforeRestart)).toEqual([]);
+  expect(await proposals(f)).toEqual([]);
+});
+
+it('recognizes completed legacy channel-scoped records when the configured channel changes', async () => {
+  const f = await fixture();
+  const pending = await propose(f, 'Proposal with a legacy delivery key');
+  const notice = { id: `legacy-${randomUUID()}`, conversationId: id, message: 'Saved proposal', proposalEvent: { proposals: [pending] } };
+  await new DaemonNotifications(f.directory).save(notice, new AbortController().signal);
+  const message = buildSlackGoalProposal(id, pending, 'ja', getLabel('director.dismissProposal', 'ja'))[0]!;
+  const deliveries = new ProposalDeliveries(f.directory);
+  const legacyKey = JSON.stringify([notice.id, 'C0DIR', 0]);
+  const attempt = await deliveries.begin(legacyKey, JSON.stringify(message), 'C0DIR');
+  expect(attempt.state).toBe('started');
+  if (attempt.state !== 'started') throw new Error('Expected a new legacy delivery');
+  await deliveries.complete(attempt.key, 'posted-legacy');
+  const callsBeforeRestart = f.client.postMessage.mock.calls.length;
+  await writeFile(join(f.directory, 'config.yaml'), 'provider: mock\nlanguage: en\nmanager:\n  auto_run: false\ndirector:\n  slack:\n    channel_id: C1\n    allowed_user_ids: [U_ALLOWED]\n');
+
+  await f.restart();
+
+  expect(f.client.postMessage).toHaveBeenCalledTimes(callsBeforeRestart);
+});
+
+it('continues daemon startup when one saved proposal delivery cannot be read', async () => {
+  const f = await fixture();
+  await propose(f, 'Proposal with corrupt delivery record');
+  const notice = (await f.notices()).find((value) => value.proposalEvent !== undefined)!;
+  const key = JSON.stringify([notice.id, 0]);
+  const file = join(f.directory, 'proposal-deliveries', `${createHash('sha256').update(key).digest('hex')}.json`);
+  await writeFile(file, '{invalid');
+
+  await expect(f.restart()).resolves.toBeUndefined();
 });
 
 it.each([true, false])('replays only definitely rejected proposal posts after restart (rejected=%s)', async (rejected) => {

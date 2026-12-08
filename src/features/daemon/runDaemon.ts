@@ -275,14 +275,18 @@ export async function startDaemon(options: {
     resolveSlack(slack);
     if (slack !== undefined) {
       for await (const notice of notifications.iterate()) {
-        if (notice.proposalEvent !== undefined) await slack.notifications.deliver([notice]);
+        if (notice.proposalEvent !== undefined) {
+          try { await slack.notifications.deliver([notice]); }
+          catch (error) { reportDaemonError(`Cannot replay Slack proposal notification: ${String(error)}`); }
+        }
       }
     }
     options.signal.throwIfAborted();
     const loop = startWatchLoop(5_000, (signal) => preparedNotices.check(slack?.preparedNoticeSender, signal), reportDaemonError);
     preparedLoop = { ...loop, async close() { await loop.close(); await preparedNotices.close(); } };
     waitCommandCheck = startWatchLoop(5000, () => waitCommands.check(), reportDaemonError);
-    const idle = (): boolean => !stopping && options.owner.resident !== true && !slack?.listening && input.attachmentCount === 0 && tasks?.activeTaskCount === 0
+    const idle = (): boolean => !stopping && options.owner.resident !== true && !slack?.listening && !slack?.hasPendingProposalRetries
+      && input.attachmentCount === 0 && tasks?.activeTaskCount === 0
       && (remoteWorkers?.connectionCount ?? 0) === 0
       && ipc?.initializingCount === 0 && !dispatcher.hasPendingEvents && !waitCommands.hasWork;
     // 起動元が接続する猶予は旧 daemon と同じ500msにする。

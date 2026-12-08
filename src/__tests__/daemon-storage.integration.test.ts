@@ -750,12 +750,12 @@ describe('conditional conversation state persistence', () => {
   it('retains completed and unconfirmed proposal deliveries across store recreation', async () => {
     const directory = await root();
     const store = new ProposalDeliveries(directory);
-    expect(await store.begin('event-A/channel/0', 'A1')).toBe('started');
-    expect(await new ProposalDeliveries(directory).begin('event-A/channel/0', 'A1')).toBe('uncertain');
+    expect((await store.begin('event-A/channel/0', 'A1', 'C0DIR')).state).toBe('started');
+    expect((await new ProposalDeliveries(directory).begin('event-A/channel/0', 'A1', 'C0DIR')).state).toBe('uncertain');
     await store.complete('event-A/channel/0', 'posted-A');
-    expect(await new ProposalDeliveries(directory).begin('event-A/channel/0', 'A1')).toBe('completed');
-    expect(await store.begin('event-B/channel/0', 'B1')).toBe('started');
-    await expect(store.begin('event-A/channel/0', 'changed')).rejects.toThrow();
+    expect((await new ProposalDeliveries(directory).begin('event-A/channel/0', 'A1', 'C0DIR')).state).toBe('completed');
+    expect((await store.begin('event-B/channel/0', 'B1', 'C0DIR')).state).toBe('started');
+    expect((await store.begin('event-A/channel/0', 'changed', 'C1')).state).toBe('completed');
     await expect(store.complete('missing', 'timestamp')).rejects.toThrow();
   });
 

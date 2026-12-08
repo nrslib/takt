@@ -64,6 +64,10 @@ export function useDirectorProposals(
     if (id !== undefined) {
       const saved = snapshot.items.find((item) => item.kind === 'turn_result' && item.operationId === id);
       if (saved?.kind === 'turn_result') observeResult(id, saved.result);
+      else if (current && snapshot.state !== null && snapshot.state.running === null && (snapshot.state.queuedMessageCount ?? 0) === 0
+        && !snapshot.items.some((item) => item.kind === 'user_message' && item.pending && item.operationId === id)) {
+        finishOperation();
+      }
     }
   }, [snapshot]);
 

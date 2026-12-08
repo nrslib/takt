@@ -316,6 +316,34 @@ it('suppresses repeated decisions while submission and its accepted operation ar
   expect(context.client.commands()).toHaveLength(1);
 });
 
+it('releases a decision when a complete reconnect snapshot has neither its result nor active work', async () => {
+  const context = fixture();
+  let submissions = 0;
+  context.client.submit.mockImplementation((_command, onAccepted) => {
+    const operationId = `proposal-operation-${++submissions}`;
+    onAccepted?.(operationId);
+    return Promise.resolve({ kind: 'accepted', operationId });
+  });
+  await inspectSecond(context);
+  context.app.stdin.write(UP);
+  context.app.stdin.write(ENTER);
+  await vi.waitFor(() => {
+    expect(context.client.commands()).toHaveLength(1);
+    expect(context.frame()).toContain(getLabel('director.proposals.waiting', 'en'));
+  });
+
+  context.client.change({ connection: 'disconnected', readStatus: 'incomplete' });
+  await vi.waitFor(() => expect(context.frame()).toContain(getLabel('director.proposals.waiting', 'en')));
+  context.client.change({ connection: 'connected', readStatus: 'incomplete' });
+  await vi.waitFor(() => expect(context.frame()).toContain(getLabel('director.proposals.waiting', 'en')));
+  context.client.change({ readStatus: 'complete',
+    state: { ...context.state, running: null, queuedMessageCount: 0 } });
+  await vi.waitFor(() => expect(context.frame()).not.toContain(getLabel('director.proposals.waiting', 'en')));
+  context.app.stdin.write(DOWN);
+  context.app.stdin.write(ENTER);
+  await vi.waitFor(() => expect(context.client.commands()).toHaveLength(2));
+});
+
 it('returns from detail and list without dismissing a proposal and preserves the conversation draft', async () => {
   const context = fixture();
   await vi.waitFor(() => expect(context.frame()).toContain(getLabel('director.placeholder', 'en')));
@@ -361,7 +389,17 @@ it.each(['stale', 'handed_off', 'dismissed'] as const)('shows the common %s reje
   context.client.submit.mockResolvedValue({ kind: 'error', code: 'stale_summary', message });
   await submitSecond(context, 'approve_summary');
   await vi.waitFor(() => expect(context.frame()).toContain(message));
-  expect(context.client.getSnapshot().state!.proposals).toEqual([context.a, context.b]);
+  context.app.stdin.write(ESC);
+  await vi.waitFor(() => expect(context.frame()).toContain(context.a.proposalId));
+  context.app.stdin.write(ESC);
+  await vi.waitFor(() => expect(context.frame()).toContain(getLabel('director.placeholder', 'en')));
+  context.app.stdin.write(PROPOSAL_MENU);
+  await vi.waitFor(() => {
+    for (const proposal of [context.a, context.b]) {
+      expect(context.frame()).toContain(proposal.proposalId);
+      expect(context.frame()).toContain(`v${proposal.revision}`);
+    }
+  });
 });
 
 it.each(['approve_summary', 'dismiss_summary'] as const)('shows an execution-time stale rejection once for %s', async (kind) => {

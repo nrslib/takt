@@ -493,7 +493,9 @@ it('rejects director approval before handoff when the proposal revision cannot a
   await f.run(humanMessage('/make-goal', true));
   expect(f.state().revision).toBe(Number.MAX_SAFE_INTEGER);
   const pending = (f.state().proposals[0] ?? null);
-  expect(await f.run(directorApproval(Number.MAX_SAFE_INTEGER))).toMatchObject({ result: { kind: 'error' } });
+  expect(pending).not.toBeNull();
+  expect(await f.run(directorApproval(pending!.revision, pending!.proposalId)))
+    .toMatchObject({ result: { kind: 'error', code: 'operation_failed' } });
   expect(f.request.mock.calls.some(([request]) => request.kind === 'handoff_director_goal')).toBe(false);
   expect((f.state().proposals[0] ?? null)).toEqual(pending);
   expect(doubles.register).not.toHaveBeenCalled();

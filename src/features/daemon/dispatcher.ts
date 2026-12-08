@@ -33,6 +33,12 @@ interface PendingAdmission {
   phase: 'saving' | 'accepted';
 }
 
+interface RestoredTurn {
+  turn: TurnIdentity;
+  outcome: TurnOutcome;
+  preserveOutcome: boolean;
+}
+
 interface ActiveTurn {
   event: AcceptedEvent;
   turn: TurnIdentity;
@@ -72,6 +78,8 @@ export class DaemonDispatcher implements DaemonIngress, DaemonBus {
   }
   private readonly queues = createTurnQueues();
   private readonly active = new Map<string, ActiveTurn>();
+  private readonly restoredTurns = new Map<string, RestoredTurn>();
+  private readonly restoringConversations = new Set<string>();
   private readonly admissions = new Map<string, PendingAdmission>();
   private readonly eventAdmissions = new Map<string, PendingAdmission>();
   private readonly idleReplies: Reply<void>[] = [];
@@ -174,7 +182,7 @@ export class DaemonDispatcher implements DaemonIngress, DaemonBus {
     const effects: DispatcherEffect[] = [];
     switch (notice.kind) {
       case 'restore_sequence': this.sequence = notice.sequence; break;
-      case 'restore_event': this.restoreEvent(notice.stored, effects); break;
+      case 'restore_event': this.restoreEvent(notice.stored); break;
       case 'restore_complete': this.restoring = false; notice.reply.resolve(); break;
       case 'accept': this.admit(notice, effects); break;
       case 'admission_saved': this.admissionSaved(notice, effects); break;
@@ -315,7 +323,7 @@ export class DaemonDispatcher implements DaemonIngress, DaemonBus {
     this.eventAdmissions.delete(event.eventId);
   }
 
-  private restoreEvent(stored: StoredEvent, effects: DispatcherEffect[]): void {
+  private restoreEvent(stored: StoredEvent): void {
     const { event } = stored;
     this.queues.add(event);
     this.queues.confirm(event.eventId);
@@ -328,14 +336,14 @@ export class DaemonDispatcher implements DaemonIngress, DaemonBus {
       ? { conversationId: event.conversationId, operationId: event.operationId, generation: ++this.generation }
       : stored.state === 'running' ? stored.turn : stored.result;
     this.generation = Math.max(this.generation, turn.generation);
-    this.queues.markStarted(event.eventId);
-    const active = this.newTurn(event, turn);
-    active.interruption = 'restart';
-    this.active.set(event.conversationId, active);
-    this.finish(active, stored.state === 'settling' ? stored.result.outcome : legacy
-      ? { kind: 'failed', message: 'Saved director registration uses a retired proposal format; automatic registration is disabled' }
-      : { kind: 'interrupted' }, effects,
-      stored.state === 'settling');
+    this.restoredTurns.set(event.eventId, {
+      turn,
+      outcome: stored.state === 'settling' ? stored.result.outcome : legacy
+        ? { kind: 'failed', message: 'Saved director registration uses a retired proposal format; automatic registration is disabled' }
+        : { kind: 'interrupted' },
+      preserveOutcome: stored.state === 'settling',
+    });
+    this.restoringConversations.add(event.conversationId);
   }
 
   private admit(notice: Extract<DispatcherNotice, { kind: 'accept' }>, effects: DispatcherEffect[]): void {
@@ -418,13 +426,38 @@ export class DaemonDispatcher implements DaemonIngress, DaemonBus {
   private schedule(effects: DispatcherEffect[]): void {
     if (this.shutdown !== undefined || this.restoring) return;
     while (true) {
-      const event = this.queues.peekNext((id) => !this.active.has(id));
+      const event = this.nextRestoredEvent() ?? this.queues.peekNext((id) => !this.active.has(id));
       if (event === undefined) return;
+      const restored = this.restoredTurns.get(event.eventId);
+      if (restored !== undefined) {
+        this.restoredTurns.delete(event.eventId);
+        this.queues.markStarted(event.eventId);
+        const active = this.newTurn(event, restored.turn);
+        active.interruption = 'restart';
+        this.active.set(event.conversationId, active);
+        this.finish(active, restored.outcome, effects, restored.preserveOutcome);
+        continue;
+      }
       const turn = { conversationId: event.conversationId, operationId: event.operationId, generation: ++this.generation };
       this.active.set(event.conversationId, this.newTurn(event, turn));
       this.queues.markStarted(event.eventId);
       effects.push(effect(async () => { await this.dependencies.conversations.begin(turn); await this.dependencies.store.markStarted(event.eventId, turn); }, (result) => ({ kind: 'start_saved', turn, result })));
     }
+  }
+
+  private nextRestoredEvent(): AcceptedEvent | undefined {
+    const candidates: AcceptedEvent[] = [];
+    for (const conversationId of this.restoringConversations) {
+      if (this.active.has(conversationId)) continue;
+      const pending = [...this.queues.pending(conversationId)].sort((left, right) => left.acceptedSequence - right.acceptedSequence);
+      const next = pending.find((event) => this.restoredTurns.has(event.eventId));
+      if (next === undefined) {
+        this.restoringConversations.delete(conversationId);
+        continue;
+      }
+      candidates.push(next);
+    }
+    return candidates.sort((left, right) => left.acceptedSequence - right.acceptedSequence)[0];
   }
 
   private startCompleted(notice: Extract<DispatcherNotice, { kind: 'start_saved' | 'turn_state_read' | 'process_started' }>, effects: DispatcherEffect[]): void {

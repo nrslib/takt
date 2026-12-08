@@ -26,7 +26,7 @@ import * as workflowCore from '../core/workflow/index.js';
 import { formatTaskHistorySummary } from '../features/interactive/interactive-summary.js';
 import { ManagerView } from '../features/manager/ManagerView.js';
 import { buildManagerTurnPrompt } from '../features/manager/conversationPrompt.js';
-import { ManagerServiceClient, spyConversationCommand } from './helpers/manager-service-client.js';
+import { ManagerServiceClient, spyConversationCommand, submitAndWait } from './helpers/manager-service-client.js';
 import { createTaktMcpServer } from '../features/mcp/server.js';
 import { executeTaskAndCompleteWithDetails,executeTaskWithResult } from '../features/tasks/execute/taskExecution.js';
 import { listTasksNonInteractive } from '../features/tasks/list/listNonInteractive.js';
@@ -451,7 +451,9 @@ it.each(['enter', 'escape'] as const)('blocks inquiry entry during registration 
   const approval = spyConversationCommand(session!, 'approve_summary').mockImplementation(async (command) => {
     await registration;
     if (command.kind !== 'approve_summary') throw new Error('Expected approval');
-    await session!.submit({ proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', kind: 'dismiss_summary', revision: command.revision, conversationId: command.conversationId });
+    const dismissal = await submitAndWait(session!, { proposalId: command.proposalId, kind: 'dismiss_summary',
+      revision: command.revision, conversationId: command.conversationId });
+    expect(dismissal).toMatchObject({ kind: 'notice' });
     return { kind: 'notice', message: 'Registration finished' };
   });
   const answer = spyConversationCommand(session!, 'answer_question');

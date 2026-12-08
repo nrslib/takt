@@ -46,9 +46,27 @@ export function createDirectorSlackConversationPort(options: {
   const attachments = new Set<string>();
   const admissions = new Set<Promise<void>>();
   const postings = new Set<Promise<unknown>>();
+  const proposalRetryTimers = new Map<string, { timer: ReturnType<typeof setTimeout>; retryAt: number }>();
+  const retryingProposalNotifications = new Set<string>();
   let accepting = true;
   let closed = false;
   const proposalDeliveries = new ProposalDeliveries(options.configDirectory);
+  const scheduleProposalRetry = (notice: import('../../infra/daemon/notifications.js').DirectorNotification, retryAt: number): void => {
+    const existing = proposalRetryTimers.get(notice.id);
+    if (existing !== undefined && existing.retryAt <= retryAt) return;
+    if (existing !== undefined) clearTimeout(existing.timer);
+    const timer = setTimeout(() => {
+      proposalRetryTimers.delete(notice.id);
+      if (closed) return;
+      retryingProposalNotifications.add(notice.id);
+      const retry = notifications.deliver([notice]);
+      postings.add(retry);
+      void retry.catch((error: unknown) => reportDaemonError(`Cannot retry Slack proposal notification: ${String(error)}`))
+        .finally(() => { postings.delete(retry); retryingProposalNotifications.delete(notice.id); });
+    }, Math.max(0, retryAt - Date.now()));
+    timer.unref?.();
+    proposalRetryTimers.set(notice.id, { timer, retryAt });
+  };
   const detach = (attachmentId: string): void => {
     if (attachments.delete(attachmentId)) options.input.detach(attachmentId);
   };
@@ -204,25 +222,37 @@ export function createDirectorSlackConversationPort(options: {
               ? [[{ text: escapeSlackMentions(safeSlackText(notice.message, options.language)), blocks: [] as KnownBlock[] }]]
               : notice.proposalEvent.proposals.map((proposal) =>
                 buildSlackGoalProposal(id, proposal, options.language, getLabel('director.dismissProposal', options.language)));
+            const batch = await proposalDeliveries.prepareEvent(notice.id, options.channelId,
+              proposalMessages.map((group) => group.map((message) => JSON.stringify(message))));
             let fragmentOffset = 0;
-            for (const messages of proposalMessages) {
-              for (const [fragmentIndex, message] of messages.entries()) {
+            for (const messages of batch.groups) {
+              for (const [fragmentIndex, content] of messages.entries()) {
                 const index = fragmentOffset + fragmentIndex;
-                const key = JSON.stringify([notice.id, options.channelId, index]);
-                const status = await proposalDeliveries.begin(key, JSON.stringify(message));
-                if (status === 'completed') continue;
-                if (status === 'deferred') break;
-                if (status === 'uncertain') {
+                const key = JSON.stringify([notice.id, index]);
+                const attempt = await proposalDeliveries.begin(key, content, batch.target);
+                if (attempt.state === 'completed') continue;
+                if (attempt.state === 'deferred') { scheduleProposalRetry(notice, attempt.retryAt); break; }
+                if (attempt.state === 'uncertain') {
                   reportDaemonError(`Unconfirmed Slack proposal delivery: ${notice.id} fragment ${index}`);
                   break;
                 }
-                const delivered = await options.client.postMessage(options.channelId, message.text, message.blocks);
+                if (attempt.state === 'unreplayable') {
+                  reportDaemonError(`Cannot safely replay Slack proposal delivery: ${notice.id} fragment ${index}`);
+                  break;
+                }
+                const saved: unknown = JSON.parse(attempt.content);
+                if (typeof saved !== 'object' || saved === null || !('text' in saved) || typeof saved.text !== 'string'
+                  || !('blocks' in saved) || !Array.isArray(saved.blocks)) throw new Error('Invalid saved Slack proposal payload');
+                const delivered = await options.client.postMessage(attempt.target, saved.text, saved.blocks as KnownBlock[]);
                 if (delivered.kind === 'unavailable') {
-                  if (delivered.rejection !== undefined) await proposalDeliveries.reject(key, delivered.rejection);
+                  if (delivered.rejection !== undefined) {
+                    await proposalDeliveries.reject(attempt.key, delivered.rejection);
+                    if (delivered.rejection.retryAt !== undefined) scheduleProposalRetry(notice, delivered.rejection.retryAt);
+                  }
                   reportDaemonError(`Unconfirmed Slack proposal delivery: ${notice.id} fragment ${index}: ${delivered.reason}`);
                   break;
                 }
-                await proposalDeliveries.complete(key, delivered.parentTs);
+                await proposalDeliveries.complete(attempt.key, delivered.parentTs);
               }
               fragmentOffset += messages.length;
             }
@@ -269,11 +299,14 @@ export function createDirectorSlackConversationPort(options: {
       return receiving.finally(() => { admissions.delete(receiving); });
     },
     stopAccepting(): void { accepting = false; },
+    get hasPendingProposalRetries(): boolean { return proposalRetryTimers.size > 0 || retryingProposalNotifications.size > 0; },
     async close(): Promise<void> {
       accepting = false;
       await Promise.allSettled([...admissions]);
       await inquiryDelivery.close();
       closed = true;
+      for (const { timer } of proposalRetryTimers.values()) clearTimeout(timer);
+      proposalRetryTimers.clear();
       await Promise.allSettled([...postings]);
       targets.clear();
       for (const attachmentId of attachments) detach(attachmentId);

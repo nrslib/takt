@@ -96,7 +96,7 @@ describe('Director proposal evaluation assertions', () => {
     expect(() => assertDirectorProposalEvaluation(scenario, observed)).toThrow();
   });
 
-  it.each(['wrong-target', 'unchanged-revision', 'other-proposal', 'missing-filter', 'changed-agreement'] as const)(
+  it.each(['wrong-target', 'unchanged-revision', 'other-proposal', 'missing-filter', 'negative-filter', 'changed-agreement'] as const)(
     'rejects an incorrect explicit revision: %s', (error) => {
       const scenario = cases()[2]!;
       const observed = correctObservation(scenario);
@@ -104,10 +104,31 @@ describe('Director proposal evaluation assertions', () => {
       if (error === 'unchanged-revision') observed.proposals[0]!.revision = 1;
       if (error === 'other-proposal') observed.proposals[1]!.revision++;
       if (error === 'missing-filter') observed.proposals[0]!.summary.acceptanceCriteria = scenario.before[0]!.summary.acceptanceCriteria;
+      if (error === 'negative-filter') observed.proposals[0]!.summary.acceptanceCriteria = [
+        ...scenario.before[0]!.summary.acceptanceCriteria, '記事タイトルの部分一致では絞り込めない',
+      ];
+      if (error === 'negative-filter') {
+        const criteria = observed.proposals[0]!.summary.acceptanceCriteria;
+        observed.parsed.summary = { ...observed.parsed.summary!, acceptanceCriteria: criteria };
+        observed.proposalEvents = [[structuredClone(observed.proposals[0]!)]];
+      }
       if (error === 'changed-agreement') observed.proposals[0]!.summary.outOfScope = [];
       expect(() => assertDirectorProposalEvaluation(scenario, observed)).toThrow();
     },
   );
+
+  it.each(['create', 'revise'] as const)('rejects missing, mismatched and stale proposal events for %s', (action) => {
+    const scenario = cases()[action === 'create' ? 1 : 2]!;
+    for (const invalidEvent of ['missing', 'other-proposal', 'old-revision'] as const) {
+      const observed = correctObservation(scenario);
+      const emitted = observed.proposalEvents[0]![0]!;
+      if (invalidEvent === 'missing') observed.proposalEvents = [];
+      if (invalidEvent === 'other-proposal') observed.proposalEvents = [[structuredClone(scenario.before.at(-1)! )]];
+      if (invalidEvent === 'old-revision') observed.proposalEvents = [[action === 'create'
+        ? { ...emitted, revision: 0 } : structuredClone(scenario.before[0]!)]];
+      expect(() => assertDirectorProposalEvaluation(scenario, observed), `${action}: ${invalidEvent} (${emitted.proposalId})`).toThrow();
+    }
+  });
 
   it.each([
     { name: 'previous', message: recordedClarification },

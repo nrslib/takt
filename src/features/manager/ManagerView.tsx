@@ -82,6 +82,8 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
   const clearOperation = useRef<string | null>(null);
   const active = useRef(false);
   const submittingProposal = useRef(false);
+  const proposalSubmission = useRef<'dismiss' | 'approve' | null>(null);
+  const dismissProposalOperation = useRef<string | null>(null);
   const selected = useRef(false);
   const mounted = useRef(true);
   const exiting = useRef(false);
@@ -175,7 +177,13 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
       const conversationId = client.getSnapshot().state?.conversationId;
       if (conversationId === undefined || submittingProposal.current) return;
       submittingProposal.current = true;
-      if (await send({ kind: 'dismiss_summary', proposalId: proposal.proposalId, revision: proposal.revision, conversationId }) === null) {
+      proposalSubmission.current = 'dismiss';
+      dismissProposalOperation.current = null;
+      const operationId = await send({ kind: 'dismiss_summary', proposalId: proposal.proposalId, revision: proposal.revision, conversationId },
+        (id) => { dismissProposalOperation.current = id; });
+      if (operationId !== null && dismissProposalOperation.current === null && submittingProposal.current) dismissProposalOperation.current = operationId;
+      if (operationId === null && dismissProposalOperation.current === null) {
+        proposalSubmission.current = null;
         submittingProposal.current = false;
         setPending(client.getSnapshot().state?.proposals[0] ?? null);
       }
@@ -285,8 +293,17 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
       if (clearAnswer(answer.questionId)) editAnswer(createEditorState(''));
       setEntries((previous) => [...previous, { role: 'user', content: toDisplayText(answer.text) }]);
     }
-    submittingProposal.current = false;
+    finishProposalOperation(operationId);
     void client.refresh().catch((error: unknown) => append(getErrorMessage(error)));
+  };
+  const finishProposalOperation = (operationId: string): void => {
+    if (proposalSubmission.current === 'dismiss' && dismissProposalOperation.current !== operationId) return;
+    if (proposalSubmission.current === null) return;
+    const dismissed = proposalSubmission.current === 'dismiss';
+    dismissProposalOperation.current = null;
+    proposalSubmission.current = null;
+    submittingProposal.current = false;
+    if (dismissed) setPending(client.getSnapshot().state?.proposals[0] ?? null);
   };
   useEffect(() => {
     mounted.current = true;
@@ -299,7 +316,12 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
             if (!item.pending || current.state?.running?.operationId === item.operationId) appendUserMessage(item);
           } else if (item.kind === 'tool_history') {
             for (const entry of item.history.history.entries) appendTool(entry);
-          } else if (item.kind === 'turn_result') appendResult(item.result, item.operationId);
+          } else if (item.kind === 'turn_result') {
+            appendResult(item.result, item.operationId);
+            if (proposalSubmission.current === 'dismiss' && dismissProposalOperation.current === item.operationId) {
+              finishProposalOperation(item.operationId);
+            }
+          }
         }
       }
       const state = current.state;
@@ -351,8 +373,13 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
       || current.state.proposals[0]?.revision !== proposal.revision) return;
     const conversationId = current.state.conversationId;
     submittingProposal.current = true;
+    proposalSubmission.current = 'approve';
+    dismissProposalOperation.current = null;
     resetChoice();
-    if (await send({ kind: 'approve_summary', proposalId: proposal.proposalId, revision: proposal.revision, conversationId }) === null) submittingProposal.current = false;
+    if (await send({ kind: 'approve_summary', proposalId: proposal.proposalId, revision: proposal.revision, conversationId }) === null) {
+      proposalSubmission.current = null;
+      submittingProposal.current = false;
+    }
   };
   const submit = (text: string): void => {
     const discussing = finishDiscussion();

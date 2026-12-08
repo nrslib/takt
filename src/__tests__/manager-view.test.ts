@@ -13,7 +13,7 @@ import { measureWidth } from '../shared/utils/grapheme.js';
 import { FALLBACK_USER_MESSAGE_COLORS } from '../features/tui/terminalColors.js';
 import { stripAnsi } from '../shared/utils/text.js';
 import { goalRecord } from './helpers/goal-fixtures.js';
-import { approveSummary, cwd, DOWN, ENTER, ESC, ManagerClientDouble, managerConversationId, mount, promptFrame, QUESTION_MENU, showProposal, typeAndSubmit, UP, waitFor } from './helpers/manager-tui-fixtures.js';
+import { approveSummary, cwd, DOWN, ENTER, ESC, ManagerClientDouble, managerConversationId, mount, promptFrame, QUESTION_MENU, showProposal, summaryA, typeAndSubmit, UP, waitFor } from './helpers/manager-tui-fixtures.js';
 
 vi.mock('../features/tui/TranscriptEntryView.js', async (original) => {
   const actual = await original<typeof import('../features/tui/TranscriptEntryView.js')>();
@@ -893,6 +893,31 @@ it('accepts another registration when the live result of an approval arrives aft
     { kind: 'approve_summary', proposalId, revision: 4, conversationId: managerConversationId },
     { kind: 'approve_summary', proposalId, revision: 4, conversationId: managerConversationId },
   ]));
+});
+
+it('releases a dismissed proposal operation when its saved result arrives after reconnect', async () => {
+  const context = mount('en');
+  const { app, client } = context;
+  await showProposal(context);
+  const proposalId = client.getSnapshot().state!.proposals[0]!.proposalId;
+  app.stdin.write(DOWN);
+  app.stdin.write(ENTER);
+  await waitFor(() => expect(app.lastFrame()).not.toContain(getLabel('manager.summary.confirmation', 'en')));
+  const operationId = await client.operation();
+  const revision = client.getSnapshot().state!.revision;
+  client.change({ connection: 'disconnected', readStatus: 'incomplete' });
+  client.change({ connection: 'connected', readStatus: 'complete',
+    state: { ...client.getSnapshot().state!, proposals: [] },
+    items: [...client.getSnapshot().items, savedResult(operationId, 1, { kind: 'notice', message: 'Proposal dismissed' })] });
+  await waitFor(() => expect(entries().map((entry) => entry.content)).toContain('Proposal dismissed'));
+
+  client.proposal({ ...summaryA, objective: 'Next proposal' }, revision + 1);
+  await waitFor(() => expect(app.lastFrame()).toContain('Next proposal'));
+  approveSummary(context);
+  await waitFor(() => expect(client.commands()).toHaveLength(2));
+  expect(client.commands()[0]).toMatchObject({ kind: 'dismiss_summary', proposalId });
+  expect(client.commands()[0]).toMatchObject({ revision: 4 });
+  expect(client.commands()[1]).toMatchObject({ kind: 'approve_summary' });
 });
 
 it('opens a separate discussion draft for an identified question and preserves the conversation draft on cancel', async () => {

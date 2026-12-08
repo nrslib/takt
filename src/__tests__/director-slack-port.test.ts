@@ -14,20 +14,29 @@ import type { KnownBlock } from '@slack/types';
 import { goalRecord } from './helpers/goal-fixtures.js';
 import { buildSlackGoalProposal } from '../features/manager/slackGoalProposal.js';
 
-const deliveryStates = vi.hoisted(() => new Map<string, { content: string; completed: boolean; rejected?: boolean; retryAt?: number }>());
+const deliveryStates = vi.hoisted(() => new Map<string, { content: string; target: string; completed: boolean; rejected?: boolean; retryAt?: number }>());
+const proposalBatches = vi.hoisted(() => new Map<string, { target: string; groups: string[][] }>());
 const completeDelivery = vi.hoisted(() => vi.fn<() => Promise<void>>());
 vi.mock('../infra/daemon/proposalDeliveries.js', () => ({
   ProposalDeliveries: class {
-    async begin(key: string, content: string) {
+    async prepareEvent(eventId: string, target: string, groups: string[][]) {
+      const saved = proposalBatches.get(eventId);
+      if (saved !== undefined) return saved;
+      const batch = { target, groups };
+      proposalBatches.set(eventId, batch);
+      return batch;
+    }
+    async begin(key: string, content: string, target: string) {
       const existing = deliveryStates.get(key);
       if (existing !== undefined) {
-        if (existing.content !== content) throw new Error('Proposal delivery identity reused');
-        if (existing.completed) return 'completed';
-        if (!existing.rejected) return 'uncertain';
-        if (existing.retryAt !== undefined && Date.now() < existing.retryAt) return 'deferred';
+        if (existing.completed) return { state: 'completed' as const };
+        if (!existing.rejected) return { state: 'uncertain' as const };
+        if (existing.retryAt !== undefined && Date.now() < existing.retryAt) return { state: 'deferred' as const, retryAt: existing.retryAt };
+        deliveryStates.set(key, { ...existing, rejected: false });
+        return { state: 'started' as const, key, target: existing.target, content: existing.content };
       }
-      deliveryStates.set(key, { content, completed: false });
-      return 'started';
+      deliveryStates.set(key, { content, target, completed: false });
+      return { state: 'started' as const, key, target, content };
     }
     async complete(key: string) {
       await completeDelivery();
@@ -56,7 +65,7 @@ vi.mock('../infra/slack/inquiryBindings.js', async (original) => ({
 }));
 
 vi.mock('../shared/utils/debug.js', () => ({ createLogger: () => ({ error: vi.fn() }) }));
-beforeEach(() => { vi.clearAllMocks(); completeDelivery.mockResolvedValue(undefined); inquiryBindings.clear(); deliveryStates.clear(); });
+beforeEach(() => { vi.clearAllMocks(); completeDelivery.mockResolvedValue(undefined); inquiryBindings.clear(); deliveryStates.clear(); proposalBatches.clear(); });
 const id = conversationId({ kind: 'daemon' });
 const endpoint = { teamId: 'T1', channelId: 'C0DIR', userId: 'U0AAA', parentTs: '1700000000.000001' };
 function fixture(language: 'ja' | 'en' = 'en') {
@@ -141,8 +150,8 @@ it.each([[-1, false], [0, false], [1, false], [0, true], [1, true]] as const)(
       const approve = proposalButtons([...posts.values()].at(-1)!.blocks).find((button) => button.action_id === SLACK_GOAL_APPROVE)!;
       expect(JSON.parse(approve.value!)).toEqual({ conversationId: id,
         proposalId: notice.proposalEvent.proposals[1]!.proposalId, revision: 4 });
-      const secondKey = JSON.stringify([notice.id, endpoint.channelId, first!.length]);
-      expect(deliveryStates.get(secondKey)).toEqual({ content: JSON.stringify(second![0]), completed: true });
+      const secondKey = JSON.stringify([notice.id, first!.length]);
+      expect(deliveryStates.get(secondKey)).toEqual({ content: JSON.stringify(second![0]), target: endpoint.channelId, completed: true });
       const attempts = client.postMessage.mock.calls.length;
       await port.notifications.deliver([notice]);
       expect(client.postMessage).toHaveBeenCalledTimes(attempts + (rejected ? first!.length - failureIndex : 0));
@@ -159,8 +168,8 @@ it.each(['uncertain', 'deferred', 'completed'] as const)(
     const notice = redisplayNotice('saved-multiple-proposals');
     const [first, second] = notice.proposalEvent.proposals.map((pending) =>
       buildSlackGoalProposal(id, pending, 'en', getLabel('director.dismissProposal', 'en')));
-    const firstKey = JSON.stringify([notice.id, endpoint.channelId, 0]);
-    const saved = { content: JSON.stringify(first![0]), completed: state === 'completed',
+    const firstKey = JSON.stringify([notice.id, 0]);
+    const saved = { content: JSON.stringify(first![0]), target: endpoint.channelId, completed: state === 'completed',
       ...(state === 'deferred' ? { rejected: true, retryAt } : {}) };
     deliveryStates.set(firstKey, saved);
     try {
@@ -168,8 +177,8 @@ it.each(['uncertain', 'deferred', 'completed'] as const)(
       const expected = [...(state === 'completed' ? first!.slice(1) : []), ...second!];
       expect([...posts.values()]).toEqual(expected);
       expect(deliveryStates.get(firstKey)).toEqual(saved);
-      expect(deliveryStates.get(JSON.stringify([notice.id, endpoint.channelId, first!.length])))
-        .toEqual({ content: JSON.stringify(second![0]), completed: true });
+      expect(deliveryStates.get(JSON.stringify([notice.id, first!.length])))
+        .toEqual({ content: JSON.stringify(second![0]), target: endpoint.channelId, completed: true });
       await port.notifications.deliver([notice]);
       expect(client.postMessage).toHaveBeenCalledTimes(expected.length);
       expect([...posts.values()]).toEqual(expected);
@@ -200,6 +209,26 @@ it('posts every saved proposal event with its own buttons and preserves earlier 
     expect(client.postMessage).toHaveBeenCalledTimes(3);
     expect(input.submit).not.toHaveBeenCalled();
   } finally { await port.close(); }
+});
+
+it.each([true, false])('retries a rate-limited proposal after its deadline only when rejection is confirmed (%s)', async (rejected) => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1_700_000_000_000);
+  const { port, client, posts, postResults } = fixture();
+  const retryAt = Date.now() + 100;
+  postResults.push({ kind: 'unavailable', reason: 'rate limited',
+    ...(rejected ? { rejection: { retryAt } } : {}) });
+  try {
+    await port.notifications.deliver([proposalNotice('rate-limited')]);
+    expect(client.postMessage).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(100);
+    await port.close();
+    expect(client.postMessage).toHaveBeenCalledTimes(rejected ? 2 : 1);
+    expect(posts.size).toBe(rejected ? 1 : 0);
+  } finally {
+    await port.close();
+    vi.useRealTimers();
+  }
 });
 
 it('keeps completed fragments and does not blindly resend an unconfirmed fragment', async () => {

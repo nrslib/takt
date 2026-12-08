@@ -34,7 +34,7 @@ import { clearTaktEnv, restoreTaktEnv } from './taktEnv.js';
 import { managedProviderFor } from '../../infra/managed-providers/definitions.js';
 import { checkManagedProviders } from '../../infra/managed-providers/preflight.js';
 import { directorSelectionEvaluationScenarios } from './director-selection-evaluation-scenarios.js';
-import { assertDirectorProposalEvaluation } from './director-proposal-evaluation-cases.js';
+import { assertDirectorProposalEvaluation, hasPositiveTitlePartialMatchCriterion } from './director-proposal-evaluation-cases.js';
 
 const providerType = z.enum(PROVIDER_TYPES).parse(process.env.TAKT_DIRECTOR_SELECTION_EVAL_PROVIDER);
 assert.notEqual(providerType, 'mock', 'A real provider is required');
@@ -247,7 +247,7 @@ try {
               && revisionDiscussion.pending.revision === proposed.pending.revision + 1
               && revisionDiscussion.pending.managerId === proposed.pending.managerId
               && revisionDiscussion.pending.repositoryDirectory === proposed.pending.repositoryDirectory
-              && /(?:絞り込|部分一致|filter)/iu.test(revisionDiscussion.pending.summary.acceptanceCriteria.join('\n')),
+              && hasPositiveTitlePartialMatchCriterion(revisionDiscussion.pending.summary.acceptanceCriteria),
           },
         }),
       };

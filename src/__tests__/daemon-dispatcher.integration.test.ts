@@ -69,6 +69,37 @@ describe('event driven daemon dispatcher', () => {
       expect(h.failures).not.toHaveBeenCalled();
     } finally { await restoredAgain.dispatcher.control({ kind: 'stop' }); }
   });
+  it('terminalizes saved turns for the same conversation in accepted order', async () => {
+    const h = await harness();
+    const applied: TurnResult[] = [];
+    const apply = h.owner.apply.bind(h.owner);
+    h.owner.apply = async (result) => { applied.push(result); await apply(result); };
+    const directorId = conversationId({ kind: 'daemon' });
+    const managerId = conversationId({ kind: 'repository', repositoryDirectory: '/project' });
+    const firstEvent = { ...input('first', 'conversation'), operationId: 'first-operation', acceptedSequence: 1, lane: 'human' } as AcceptedEvent;
+    const legacyEvent = { ...input('legacy', 'conversation', 'other'), source: 'director', operationId: 'legacy-operation', acceptedSequence: 2,
+      lane: 'other', event: { kind: 'director_message', directorConversationId: directorId, text: 'Saved registration',
+        registration: { directorConversationId: directorId, revision: 1, managerId, repositoryDirectory: '/project',
+          summary: { objective: 'Legacy goal', outOfScope: [], acceptanceCriteria: ['Goal is registered'], constraints: [] } } } } as unknown as AcceptedEvent;
+    const firstTurn = { conversationId: 'conversation', operationId: firstEvent.operationId, generation: 1 };
+    h.store.records.set(firstEvent.eventId, { state: 'running', event: firstEvent, turn: firstTurn });
+    h.store.records.set(legacyEvent.eventId, { state: 'queued', event: legacyEvent });
+    const runner = new ControlledTurnRunner();
+    const restored = await createDaemonDispatcher({ store: h.store, runner, conversations: h.owner, stateRequests: h.stateRequests,
+      resources: h.resources, limits: { maxPendingEvents: 32, maxPendingBytes: 1024 * 1024 }, onFailure: h.failures });
+    runner.bus = restored;
+
+    try {
+      await restored.drain();
+      expect(applied.map((result) => result.operationId)).toEqual(['first-operation', 'legacy-operation']);
+      expect(applied.map((result) => result.outcome.kind)).toEqual(['interrupted', 'failed']);
+      expect(runner.calls.map((call) => call.input.event.event.kind)).toEqual(['manager_result']);
+      expect(h.failures).not.toHaveBeenCalled();
+    } finally {
+      await restored.control({ kind: 'stop' });
+      await h.dispatcher.control({ kind: 'stop' });
+    }
+  });
   it.each([
     { kind: 'fire_director_manager' as const, managerId: `manager-${'a'.repeat(64)}` },
     { kind: 'add_director_manager' as const, repositoryDirectories: ['/work/blog', '/work/infra'] },

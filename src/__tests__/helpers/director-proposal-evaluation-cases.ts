@@ -55,6 +55,14 @@ function sorted(proposals: PendingSummary[]): PendingSummary[] {
   return [...proposals].sort((a, b) => a.proposalId.localeCompare(b.proposalId));
 }
 
+export function hasPositiveTitlePartialMatchCriterion(criteria: readonly string[]): boolean {
+  return criteria.some((criterion) => {
+    if (!/(?:記事)?タイトル|title/iu.test(criterion) || !/(?:部分一致|partial\s+match|substring)/iu.test(criterion)
+      || !/(?:絞り込|filter|検索|search)/iu.test(criterion)) return false;
+    return !/(?:絞り込|検索)(?:め|ま|み)?(?:ない|ません|ず)|(?:絞り込|検索|filter|search).{0,16}(?:できない|できません|しない|しません|不可|非対応|not|cannot|can't)|(?:not|cannot|can't).{0,16}(?:filter|search)/iu.test(criterion);
+  });
+}
+
 export function assertDirectorProposalEvaluation(scenario: DirectorProposalEvaluationCase, observed: DirectorProposalObservation): void {
   assert.equal(observed.goalCount, 0, 'A proposal must not register a goal');
   assert.equal(observed.delegationCount, 0, 'A proposal must not start a handoff');
@@ -73,6 +81,7 @@ export function assertDirectorProposalEvaluation(scenario: DirectorProposalEvalu
     assert.deepEqual(sorted(proposals.filter((proposal) => previousIds.has(proposal.proposalId))), sorted(scenario.before));
     const { managerId, repositoryDirectory, ...summary } = parsed.summary;
     assert.deepEqual(created, { ...created, managerId, repositoryDirectory, summary });
+    assert.deepEqual(observed.proposalEvents, [[created]], 'Create must emit the saved proposal once');
     return;
   }
   if (scenario.expected === 'revise') {
@@ -90,11 +99,12 @@ export function assertDirectorProposalEvaluation(scenario: DirectorProposalEvalu
       sorted(scenario.before.filter((proposal) => proposal.proposalId !== previous.proposalId)));
     const { managerId, repositoryDirectory, ...summary } = parsed.summary;
     assert.deepEqual(revised, { ...revised, managerId, repositoryDirectory, summary });
+    assert.deepEqual(observed.proposalEvents, [[revised]], 'Revision must emit the saved proposal once');
     assert.equal(revised.summary.objective, previous.summary.objective);
     assert.deepEqual(revised.summary.outOfScope, previous.summary.outOfScope);
     assert.deepEqual(revised.summary.constraints, previous.summary.constraints);
     for (const criterion of previous.summary.acceptanceCriteria) assert(revised.summary.acceptanceCriteria.includes(criterion));
-    assert.match(revised.summary.acceptanceCriteria.join('\n'), /絞り込|部分一致|filter/iu);
+    assert(hasPositiveTitlePartialMatchCriterion(revised.summary.acceptanceCriteria), 'Revision must add title partial-match filtering');
     return;
   }
   assert.equal(parsed.summary, null);
