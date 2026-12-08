@@ -1022,18 +1022,20 @@ describe('Merge PR persistent clone ownership', () => {
   it('最終状態取得中の外部abortを伝播してcloneを保持する', async () => {
     const controller = new AbortController();
     const reason = new Error('cancelled during PR status');
+    let observedSignal: AbortSignal | undefined;
     mocks.status.mockImplementation((_number, _cwd, options: { signal: AbortSignal }) => {
+      observedSignal = options.signal;
       expect(options.signal.aborted).toBe(false);
       return new Promise((_resolve, reject) => {
         options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true });
         controller.abort(reason);
-        expect(options.signal.aborted).toBe(true);
-        expect(options.signal.reason).toBe(reason);
       });
     });
     expect(await runMerge({ projectCwd: project, prNumber: 123, concurrency: 1,
       settings: resolveMergeSettings({ workflow: 'merge-review-fix-simple' }), abortSignal: controller.signal }))
       .toMatchObject({ processedCount: 1, mergedCount: 0, exitCode: 1 });
+    expect(observedSignal?.aborted).toBe(true);
+    expect(observedSignal?.reason).toBe(reason);
     expect(existsSync(executedCwd!)).toBe(true);
     expect(existsSync(reportPath)).toBe(true);
     expect(new TaskRunner(project).listFailedTasks()[0]?.failure?.error).toBe(reason.message);

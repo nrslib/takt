@@ -485,6 +485,7 @@ export async function createWorkflowExecutionBootstrap(
       out.error(sanitizeTerminalText(inheritanceError.message));
       throw inheritanceError;
     }
+    options.assertExecutionCurrent?.();
   }
   if (resumeArtifactsManifest) {
     const skippedCount = resumeArtifactsManifest.skippedEntries?.length ?? 0;

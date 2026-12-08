@@ -11,6 +11,7 @@ const fsControl = vi.hoisted(() => ({
   failRenameToPredicate: undefined as ((dest: string) => boolean) | undefined,
   emptyReaddirOncePath: undefined as string | undefined,
   failRmForPrefix: undefined as string | undefined,
+  failedRmPaths: [] as string[],
   failLstatForPath: undefined as string | undefined,
   beforeOpenPath: undefined as string | undefined,
   beforeOpen: undefined as (() => void) | undefined,
@@ -47,6 +48,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     }) as typeof actual.rename,
     rm: (async (path: Parameters<typeof actual.rm>[0], options?: Parameters<typeof actual.rm>[1]) => {
       if (fsControl.failRmForPrefix !== undefined && String(path).startsWith(fsControl.failRmForPrefix)) {
+        fsControl.failedRmPaths.push(String(path));
         throw new Error(`injected rm failure: ${String(path)}`);
       }
       return actual.rm(path, options);
@@ -106,6 +108,7 @@ describe('inheritResumeReportSnapshot', () => {
     fsControl.failRenameToPredicate = undefined;
     fsControl.emptyReaddirOncePath = undefined;
     fsControl.failRmForPrefix = undefined;
+    fsControl.failedRmPaths.length = 0;
     fsControl.failLstatForPath = undefined;
     fsControl.beforeOpenPath = undefined;
     fsControl.beforeOpen = undefined;
@@ -119,6 +122,7 @@ describe('inheritResumeReportSnapshot', () => {
     fsControl.failRenameToPredicate = undefined;
     fsControl.emptyReaddirOncePath = undefined;
     fsControl.failRmForPrefix = undefined;
+    fsControl.failedRmPaths.length = 0;
     fsControl.failLstatForPath = undefined;
     fsControl.beforeOpenPath = undefined;
     fsControl.beforeOpen = undefined;
@@ -937,7 +941,7 @@ describe('inheritResumeReportSnapshot', () => {
       const targetPaths = buildRunPaths(cwd, 'target-run');
 
       // B: pre-check を空で通過（競合）→ 公開 rename が失敗 → さらに掃除
-      // （rmSync）も失敗する最悪ケース。公開済みの A の組には一切触れない。
+      // （rm）も失敗する最悪ケース。公開済みの A の組には一切触れない。
       fsControl.emptyReaddirOncePath = targetPaths.reportsAbs;
       fsControl.failRmForPrefix = join(targetPaths.runRootAbs, '.reports-inherit-tmp-');
 
@@ -947,6 +951,10 @@ describe('inheritResumeReportSnapshot', () => {
         targetRunSlug: 'target-run',
       })).rejects.toThrow();
 
+      expect(fsControl.failedRmPaths).toHaveLength(1);
+      const failedStagingPath = fsControl.failedRmPaths[0]!;
+      expect(failedStagingPath.startsWith(join(targetPaths.runRootAbs, '.reports-inherit-tmp-'))).toBe(true);
+      expect(existsSync(failedStagingPath)).toBe(true);
       expect(readFileSync(join(targetPaths.reportsAbs, 'plan.md'), 'utf-8')).toBe('plan from A');
       expect(readResumeReportSnapshotManifest(cwd, 'target-run')).toEqual(manifestA);
     });

@@ -284,6 +284,10 @@ async function executeTaskAndCompleteWithDetailsInScope(
         },
       };
     }
+    const executionId = executionTask.executionId;
+    const assertExecutionCurrent = executionId === undefined
+      ? undefined
+      : () => taskRunner.assertCurrentTaskExecution(task.name, executionId);
     let taskSpec = resolvedTaskSpec;
     if (taskSpec === undefined && isWorktree) {
       if (executionTask.taskDir === undefined) {
@@ -313,6 +317,7 @@ async function executeTaskAndCompleteWithDetailsInScope(
       sourceResumePoint,
       reportDirName,
       ...(resumeReportCleanup === undefined ? {} : { resumeReportCleanup }),
+      ...(assertExecutionCurrent === undefined ? {} : { assertExecutionCurrent }),
       abortSignal: taskAbortSignal,
       handleSigint: externalAbortSignal === undefined,
       taskPrefix: parallelOptions?.taskPrefix,

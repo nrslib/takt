@@ -151,6 +151,10 @@ export class TaskRunner {
     this.lifecycle.completeReportCleanup(taskName, executionId, runSlugs);
   }
 
+  assertCurrentTaskExecution(taskName: string, executionId: string): void {
+    this.lifecycle.assertCurrentTaskExecution(taskName, executionId);
+  }
+
   updateRunningTaskExecution(
     taskName: string,
     execution: {

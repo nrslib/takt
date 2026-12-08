@@ -21,6 +21,12 @@ function stat(kind: 'file' | 'directory', ino = 1): Stats {
 }
 const missing = () => Object.assign(new Error('missing'), { code: 'ENOENT' });
 
+function deferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  const promise = new Promise<T>((resolvePromise) => { resolve = resolvePromise; });
+  return { promise, resolve };
+}
+
 describe('asynchronous private file operations', () => {
   beforeEach(() => {
     vi.resetAllMocks();
@@ -74,15 +80,38 @@ describe('asynchronous private file operations', () => {
 
   it('syncs and closes a private file before publishing its verified temporary file', async () => {
     io.lstat.mockRejectedValueOnce(missing()).mockRejectedValueOnce(missing()).mockResolvedValueOnce(stat('file'));
-    await writePrivateFileWithModeAsync('/report', 'body', 0o400);
-    expect(io.handle.chmod).toHaveBeenCalledWith(0o400);
-    expect(io.handle.writeFile).toHaveBeenCalledWith('body');
-    expect(io.handle.sync).toHaveBeenCalledOnce();
-    expect(io.handle.close).toHaveBeenCalledOnce();
-    expect(io.rename).toHaveBeenCalledOnce();
-    expect(io.handle.sync.mock.invocationCallOrder[0]).toBeLessThan(io.rename.mock.invocationCallOrder[0]!);
-    expect(io.handle.close.mock.invocationCallOrder[0]).toBeLessThan(io.rename.mock.invocationCallOrder[0]!);
-    expect(io.unlink).toHaveBeenCalledOnce();
+    const syncStarted = deferred<void>();
+    const releaseSync = deferred<void>();
+    const closeStarted = deferred<void>();
+    const releaseClose = deferred<void>();
+    io.handle.sync.mockImplementation(async () => {
+      syncStarted.resolve();
+      await releaseSync.promise;
+    });
+    io.handle.close.mockImplementation(async () => {
+      closeStarted.resolve();
+      await releaseClose.promise;
+    });
+    const writing = writePrivateFileWithModeAsync('/report', 'body', 0o400);
+    try {
+      await syncStarted.promise;
+      expect(io.rename).not.toHaveBeenCalled();
+      releaseSync.resolve();
+      await closeStarted.promise;
+      expect(io.rename).not.toHaveBeenCalled();
+      releaseClose.resolve();
+      await writing;
+      expect(io.handle.chmod).toHaveBeenCalledWith(0o400);
+      expect(io.handle.writeFile).toHaveBeenCalledWith('body');
+      expect(io.handle.sync).toHaveBeenCalledOnce();
+      expect(io.handle.close).toHaveBeenCalledOnce();
+      expect(io.rename).toHaveBeenCalledOnce();
+      expect(io.unlink).toHaveBeenCalledOnce();
+    } finally {
+      releaseSync.resolve();
+      releaseClose.resolve();
+      await writing.catch(() => {});
+    }
   });
 
   it('preserves disk-full classification and cleans a failed private write without publication', async () => {

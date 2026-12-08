@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, watch, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
@@ -32,6 +32,30 @@ import { firstTextContent } from './helpers/mcp-content.js';
 
 const inspectBuiltinProject = BuiltinProjectHost.prototype.inspect;
 const startBuiltinProject = BuiltinProjectHost.prototype.start;
+
+function waitForDirectoryEvent(directory: string, name: string, requireExists = false): Promise<void> {
+  return new Promise((resolve, reject) => {
+    let watcher: ReturnType<typeof watch> | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let settled = false;
+    const target = join(directory, name);
+    const finish = (error?: unknown): void => {
+      if (settled) return;
+      settled = true;
+      if (timer !== undefined) clearTimeout(timer);
+      watcher?.close();
+      if (error === undefined) resolve();
+      else reject(error);
+    };
+    watcher = watch(directory, (_event, filename) => {
+      if (filename?.toString() !== name || (requireExists && !existsSync(target))) return;
+      finish();
+    });
+    watcher.once('error', finish);
+    timer = setTimeout(() => finish(new Error(`Timed out waiting for ${name}`)), 30_000);
+    if (requireExists && existsSync(target)) finish();
+  });
+}
 
 it.each([false, true])('preserves copying and sibling execution after force-fail and retry (copy released first=%s)', async (releaseFirst) => {
   const directory = getGlobalConfigDir();
@@ -166,8 +190,13 @@ MockProvider.prototype.setup = config => ({ call: async prompt => {
       expect(current?.status, JSON.stringify({ current, errors, finished })).toBe('completed');
       expect(finished).toContain(resumed.name);
     }, { timeout: 30_000 });
-    await vi.waitFor(() => expect(readFileSync(join(project, 'terminal-attempts'), 'utf8'))
-      .toContain(old.executionId!), { timeout: 30_000 });
+    const terminalAttempts = join(project, 'terminal-attempts');
+    if (releaseFirst) {
+      await vi.waitFor(() => expect(readFileSync(terminalAttempts, 'utf8')).toContain(old.executionId!), { timeout: 30_000 });
+    } else {
+      await vi.waitFor(() => expect(existsSync(oldPaths.reportsAbs)).toBe(true), { timeout: 30_000 });
+      expect(readFileSync(terminalAttempts, 'utf8')).not.toContain(old.executionId!);
+    }
     expect(preserved).toBe(true);
     expect(readFileSync(join(oldPaths.reportsAbs, 'first.md'), 'utf8')).toBe('pause this report copy');
     expect(readFileSync(join(oldPaths.reportsAbs, 'second.md'), 'utf8')).toBe('second report');
@@ -178,6 +207,13 @@ MockProvider.prototype.setup = config => ({ call: async prompt => {
     expect(current).toMatchObject({ executionId: retried.executionId, runSlug: retried.runSlug });
     expect(readResumeReportSnapshotManifest(project, current.runSlug!)?.files).toHaveLength(2);
     expect(readFileSync(join(buildRunPaths(project, current.runSlug!).reportsAbs, 'second.md'), 'utf8')).toBe('second report');
+    expect(readFileSync(join(project, 'resumed-provider'), 'utf8').trim().split('\n'))
+      .toHaveLength(releaseFirst ? 2 : 1);
+    if (!releaseFirst) {
+      const oldRunMeta = JSON.parse(readFileSync(oldPaths.metaAbs, 'utf8')) as { status?: string; reason?: string };
+      expect(oldRunMeta.status).toBe('failed');
+      expect(oldRunMeta.reason).toContain(old.executionId!);
+    }
     writeFileSync(join(project, 'release-sibling'), 'release');
     await vi.waitFor(() => expect(runner.listTaskStateItems().find((task) => task.name === sibling.name)?.status).toBe('completed'), { timeout: 30_000 });
     expect(errors).toEqual([]);
@@ -254,10 +290,24 @@ it('keeps IPC responsive and another task progressing while resuming twenty thou
     const hook = join(project, 'resume-provider-hook.mjs');
     writeFileSync(hook, `
 import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import fsPromises from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { MockProvider } from ${JSON.stringify(pathToFileURL(join(process.cwd(), 'src/infra/providers/mock.ts')).href)};
 const root = ${JSON.stringify(project)};
+const cleanupPrefix = ${JSON.stringify(join(source.runRootAbs, '.reports-inherit-tmp-'))};
+const wait = async name => { while (!existsSync(join(root, name))) await new Promise(resolve => setTimeout(resolve, 10)); };
+const originalRm = fsPromises.rm.bind(fsPromises);
+fsPromises.rm = async (path, options) => {
+  if (String(path).startsWith(cleanupPrefix)) {
+    writeFileSync(join(root, 'cleanup-entered'), String(path));
+    await wait('release-cleanup');
+  }
+  await originalRm(path, options);
+  if (String(path).startsWith(cleanupPrefix)) writeFileSync(join(root, 'cleanup-removed'), String(path));
+};
+syncBuiltinESMExports();
 MockProvider.prototype.setup = config => ({ call: async prompt => {
   if (prompt.includes('keep sibling progressing')) {
     while (!existsSync(join(root, 'release-sibling'))) {
@@ -296,37 +346,28 @@ MockProvider.prototype.setup = config => ({ call: async prompt => {
     const before = progress().length;
     const startTime = performance.now();
     phase = 'cleaning prior run';
+    const cleanupStarted = waitForDirectoryEvent(project, 'cleanup-entered', true);
     starting = host.start(resumed.name, 'builtin').then((result) => {
       expect(performance.now() - startTime).toBeLessThan(30_000);
       return result;
     });
     void starting.catch(() => {});
-    const cleaning = () => {
-      try {
-        const count = readdirSync(abandoned).length;
-        return count > 0 && count < cleanupFileCount;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
-        throw error;
-      }
-    };
-    await vi.waitFor(() => expect(cleaning()).toBe(true), { timeout: 30_000, interval: 1 });
+    await cleanupStarted;
+    const cleanupPath = readFileSync(join(project, 'cleanup-entered'), 'utf8');
+    expect(cleanupPath.startsWith(join(source.runRootAbs, '.reports-inherit-tmp-'))).toBe(true);
+    expect(existsSync(join(abandoned, 'partial-0'))).toBe(true);
     const progressAtCleanupStart = progress().length;
-    let cleanupRequests = 0;
-    let progressDuringCleanup = false;
-    while (cleaning()) {
-      const sentAt = performance.now();
-      expect(await host.inspect()).toMatchObject({ available: true });
-      expect(performance.now() - sentAt).toBeLessThan(30_000);
-      if (cleaning()) {
-        cleanupRequests++;
-        if (progress().length > progressAtCleanupStart) progressDuringCleanup = true;
-        expect(getProjectExecutionOwner(project)?.pid).toBe(pid);
-      }
-    }
-    expect(cleanupRequests).toBeGreaterThan(0);
-    expect(progressDuringCleanup).toBe(true);
-    await vi.waitFor(() => expect(existsSync(abandoned)).toBe(false));
+    const siblingProgressed = waitForDirectoryEvent(project, 'sibling-progress');
+    const sentAt = performance.now();
+    expect(await host.inspect()).toMatchObject({ available: true });
+    expect(performance.now() - sentAt).toBeLessThan(30_000);
+    await siblingProgressed;
+    expect(progress().length).toBeGreaterThan(progressAtCleanupStart);
+    expect(getProjectExecutionOwner(project)?.pid).toBe(pid);
+    const cleanupRemoved = waitForDirectoryEvent(project, 'cleanup-removed', true);
+    writeFileSync(join(project, 'release-cleanup'), 'release');
+    await cleanupRemoved;
+    expect(existsSync(abandoned)).toBe(false);
     phase = 'copying reports';
     let staging = '';
     let targetSlug = '';
@@ -346,6 +387,7 @@ MockProvider.prototype.setup = config => ({ call: async prompt => {
     const copying = () => existsSync(staging) && !existsSync(join(target.reportsAbs, 'resume-artifacts.json'));
     const progressAtCopyStart = progress().length;
     let progressDuringCopy = false;
+    let startedDuringCopy = 0;
     const deadline = startTime + copyBudgetMs;
     let nextProgressSample = performance.now();
     while (copying() && performance.now() < deadline) {
@@ -363,12 +405,15 @@ MockProvider.prototype.setup = config => ({ call: async prompt => {
         const during = copying();
         const ticks = progress().length;
         const sentAt = performance.now();
+        let startAccepted = false;
         if (kind === 'inspect') {
           expect(await host.inspect()).toMatchObject({ available: true });
         } else if (kind === 'waiting') {
           expect(await host.setWaitingReasons([])).toEqual({ kind: 'updated' });
         } else {
-          expect(await host.start(observer.name, 'builtin')).toHaveProperty('kind', expect.stringMatching(/^(started|declined)$/));
+          const response = await host.start(observer.name, 'builtin');
+          startAccepted = response.kind === 'started';
+          expect(response.kind).toMatch(/^(started|declined)$/);
         }
         const elapsedMs = performance.now() - sentAt;
         expect(elapsedMs).toBeLessThan(30_000);
@@ -377,6 +422,7 @@ MockProvider.prototype.setup = config => ({ call: async prompt => {
           maxResponseMs[kind] = Math.max(maxResponseMs[kind], elapsedMs);
           if (progress().length > ticks || progress().length > progressAtCopyStart) progressDuringCopy = true;
           expect(getProjectExecutionOwner(project)?.pid).toBe(pid);
+          if (kind === 'start' && startAccepted) startedDuringCopy++;
         }
       }
       await new Promise<void>((resolve) => setTimeout(resolve, 20));
@@ -385,6 +431,7 @@ MockProvider.prototype.setup = config => ({ call: async prompt => {
     expect(copying()).toBe(false);
     expect(performance.now() - startTime).toBeLessThan(copyBudgetMs);
     for (const count of Object.values(overlapping)) expect(count).toBeGreaterThanOrEqual(2);
+    expect(startedDuringCopy).toBeGreaterThan(0);
     expect(progressDuringCopy).toBe(true);
     expect(progress().length).toBeGreaterThan(before);
     const manifest = readResumeReportSnapshotManifest(project, targetSlug);
@@ -418,7 +465,6 @@ MockProvider.prototype.setup = config => ({ call: async prompt => {
     console.info('Resume report inheritance verified', JSON.stringify({
       files: fileCount, pid, copyingRequests: overlapping, maxResponseMs,
       elapsedMs: Math.round(performance.now() - startTime), progressDuringCopy,
-      cleanupRequests, progressDuringCleanup,
       copyBudgetMs, copyProgress,
     }));
   } catch (error) {
@@ -427,6 +473,7 @@ MockProvider.prototype.setup = config => ({ call: async prompt => {
     throw error;
   } finally {
     try {
+      writeFileSync(join(project, 'release-cleanup'), 'cleanup');
       writeFileSync(join(project, 'release-sibling'), 'cleanup');
       await host?.close();
       await Promise.allSettled(starting === undefined ? [] : [starting]);

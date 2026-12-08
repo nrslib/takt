@@ -626,6 +626,12 @@ export class TaskLifecycleService {
     });
   }
 
+  assertCurrentTaskExecution(taskName: string, executionId: string): void {
+    const task = this.store.read().tasks.find((candidate) => candidate.name === taskName);
+    assertTaskExecutionCurrent(task, executionId);
+    if (task?.remote_assignment !== undefined) throw new TaskExecutionSupersededError(executionId);
+  }
+
   updateRunningTaskExecution(
     taskName: string,
     execution: {

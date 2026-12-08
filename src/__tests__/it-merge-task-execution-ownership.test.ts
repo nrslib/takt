@@ -417,7 +417,16 @@ it.each([
       if (claim.kind !== 'claimed') throw new Error('Retry claim failed');
       pendingNew = taskExecution.executeTaskAndCompleteWithDetails(claim.task, runner, project,
         async () => { throw new Error('Merge must use its persisted execution path'); });
-      await newReady.promise;
+      const newOutcome = pendingNew.then(
+        () => ({ kind: 'settled' as const }),
+        (error: unknown) => ({ kind: 'rejected' as const, error }),
+      );
+      const startup = await Promise.race([
+        newReady.promise.then(() => ({ kind: 'ready' as const })),
+        newOutcome,
+      ]);
+      if (startup.kind === 'rejected') throw startup.error;
+      if (startup.kind === 'settled') throw new Error('New merge execution settled before fetching PR details');
     }
     const current = readTask();
     releaseOld.resolve();

@@ -328,6 +328,8 @@ export interface WorkflowExecutionOptions extends PrMergeOptions {
   /** Absolute state-owned runs directory for central Web UI execution. */
   runPathsDirectory?: string;
   resumeReportCleanup?: ResumeReportCleanup;
+  /** Rechecks task ownership after asynchronous resume report inheritance. */
+  assertExecutionCurrent?: () => void;
   /** Absolute state-owned session directory for central Web UI execution. */
   sessionStorageDirectory?: string;
   skipWorktreeRuntimeProtection?: boolean;
@@ -438,6 +440,8 @@ export interface ExecuteTaskOptions extends PrMergeOptions {
   /** Absolute state-owned runs directory for central Web UI execution. */
   runPathsDirectory?: string;
   resumeReportCleanup?: ResumeReportCleanup;
+  /** Rechecks task ownership after asynchronous resume report inheritance. */
+  assertExecutionCurrent?: () => void;
   /** Absolute state-owned session directory for central Web UI execution. */
   sessionStorageDirectory?: string;
   skipWorktreeRuntimeProtection?: boolean;

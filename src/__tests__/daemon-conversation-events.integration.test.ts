@@ -2777,8 +2777,8 @@ it.each(['verified', 'offline', 'stale-head', 'closed', 'disabled', 'superseded'
     cleanups.push(async () => {
       finishObservation.resolve(observed);
       posted.resolve({ kind: 'delivered' });
-      try { await checking; }
-      finally { await prepared.close(); }
+      await Promise.allSettled([checking]);
+      await prepared.close();
     });
     const enqueue = async (daemon = f, notices = prepared, name = taskName, run = runSlug) => {
       saveManagerEvent(f.repository, { kind: 'completion', goalId: goal.id, taskName: name, runSlug: run, result });
