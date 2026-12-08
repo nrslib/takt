@@ -210,9 +210,11 @@ MockProvider.prototype.setup = config => ({ call: async prompt => {
     expect(readFileSync(join(project, 'resumed-provider'), 'utf8').trim().split('\n'))
       .toHaveLength(releaseFirst ? 2 : 1);
     if (!releaseFirst) {
-      const oldRunMeta = JSON.parse(readFileSync(oldPaths.metaAbs, 'utf8')) as { status?: string; reason?: string };
-      expect(oldRunMeta.status).toBe('failed');
-      expect(oldRunMeta.reason).toContain(old.executionId!);
+      await vi.waitFor(() => {
+        const oldRunMeta = JSON.parse(readFileSync(oldPaths.metaAbs, 'utf8')) as { status?: string; reason?: string };
+        expect(oldRunMeta.status).toBe('failed');
+        expect(oldRunMeta.reason).toContain(old.executionId!);
+      }, { timeout: 30_000 });
     }
     writeFileSync(join(project, 'release-sibling'), 'release');
     await vi.waitFor(() => expect(runner.listTaskStateItems().find((task) => task.name === sibling.name)?.status).toBe('completed'), { timeout: 30_000 });
@@ -353,8 +355,11 @@ MockProvider.prototype.setup = config => ({ call: async prompt => {
     });
     void starting.catch(() => {});
     await cleanupStarted;
-    const cleanupPath = readFileSync(join(project, 'cleanup-entered'), 'utf8');
-    expect(cleanupPath.startsWith(join(source.runRootAbs, '.reports-inherit-tmp-'))).toBe(true);
+    await vi.waitFor(() => {
+      const cleanupPath = readFileSync(join(project, 'cleanup-entered'), 'utf8');
+      expect(cleanupPath.startsWith(join(source.runRootAbs, '.reports-inherit-tmp-'))).toBe(true);
+      expect(existsSync(cleanupPath)).toBe(true);
+    }, { timeout: 30_000 });
     expect(existsSync(join(abandoned, 'partial-0'))).toBe(true);
     const progressAtCleanupStart = progress().length;
     const siblingProgressed = waitForDirectoryEvent(project, 'sibling-progress');

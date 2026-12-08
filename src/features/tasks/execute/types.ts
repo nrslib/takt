@@ -37,6 +37,7 @@ import type { RunFinalizationIssue } from './workflowRunExecution.js';
 import type { ResolvedTaskSpec } from './taskSpecContext.js';
 import type { SelectorProviderOverrides } from '../../../infra/config/selectorProviderResolution.js';
 import type { LoopAnalysisPublicationCoordinator } from './loopAnalysisPublication.js';
+import type { TaskExecutionOwnershipAssertion } from '../../../infra/task/taskExecutionOwnership.js';
 
 export type LoopAnalysisScheduler = (sourceRunDirectory: string) => void;
 
@@ -329,7 +330,7 @@ export interface WorkflowExecutionOptions extends PrMergeOptions {
   runPathsDirectory?: string;
   resumeReportCleanup?: ResumeReportCleanup;
   /** Rechecks task ownership after asynchronous resume report inheritance. */
-  assertExecutionCurrent?: () => void;
+  assertExecutionCurrent?: TaskExecutionOwnershipAssertion;
   /** Absolute state-owned session directory for central Web UI execution. */
   sessionStorageDirectory?: string;
   skipWorktreeRuntimeProtection?: boolean;
@@ -441,7 +442,7 @@ export interface ExecuteTaskOptions extends PrMergeOptions {
   runPathsDirectory?: string;
   resumeReportCleanup?: ResumeReportCleanup;
   /** Rechecks task ownership after asynchronous resume report inheritance. */
-  assertExecutionCurrent?: () => void;
+  assertExecutionCurrent?: TaskExecutionOwnershipAssertion;
   /** Absolute state-owned session directory for central Web UI execution. */
   sessionStorageDirectory?: string;
   skipWorktreeRuntimeProtection?: boolean;

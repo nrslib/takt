@@ -1,5 +1,8 @@
 import type { TaskRecord } from './schema.js';
 
+/** Rechecks task ownership and throws TaskExecutionSupersededError when ownership has changed. */
+export type TaskExecutionOwnershipAssertion = () => void;
+
 export class TaskExecutionSupersededError extends Error {
   constructor(executionId: string) {
     super(`Task execution ${executionId} no longer owns the running task`);
