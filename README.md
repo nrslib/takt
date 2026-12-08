@@ -348,8 +348,8 @@ takt list --non-interactive --action delete --status failed pr_failed --yes
 takt list --non-interactive --action delete --status failed pr_failed --format json
 ```
 
-The Web UI defaults to Japanese. Use the language control in the header to switch
-between Japanese and English; the selection is saved in the browser for the next
+The legacy Viewer (`/viewer`) defaults to Japanese. Use its header to switch
+between Japanese and English. The browser remembers your choice for the next
 visit. Viewer focuses on execution status, the observed execution path, live logs,
 and reports. Create a task opens the dedicated conversation surface for `/setup`
 and `/go`.
