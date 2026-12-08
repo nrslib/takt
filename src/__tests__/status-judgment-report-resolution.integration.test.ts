@@ -17,7 +17,7 @@ describe('status judgment report resolution', () => {
       mkdirSync(join(sourceReports, 'subworkflows', 'old-final-gate'), { recursive: true });
       writeFileSync(join(sourceReports, 'review-resolution.md'), 'WRONG ROOT REPORT');
       writeFileSync(join(sourceReports, ...exactPath.split('/')), 'EXACT SNAPSHOT REPORT');
-      inheritResumeReportSnapshot({
+      await inheritResumeReportSnapshot({
         cwd: root,
         sourceRunSlug: 'source-run',
         targetRunSlug: 'target-run',

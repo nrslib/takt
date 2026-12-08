@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../infra/managed-providers/loader.js', async (importOriginal) => ({
@@ -10,6 +11,8 @@ vi.mock('../infra/managed-providers/loader.js', async (importOriginal) => ({
 import { registerProject } from '../infra/config/global/projectRegistry.js';
 import { CentralTaskRepository } from '../infra/task/centralStateRepository.js';
 import { runCentralTask } from '../features/web-ui/central-worker.js';
+import { WorkflowEngine } from '../core/workflow/engine/WorkflowEngine.js';
+import * as resumeSnapshots from '../core/workflow/run/resume-report-snapshot.js';
 
 const roots: string[] = [];
 
@@ -89,6 +92,74 @@ afterEach(async () => {
 });
 
 describe('central worker and workflow lifecycle', () => {
+  it('retains cleanup after a failed cleanup and completes it on the next retry', async () => {
+    const { globalConfigDirectory, project, repository, workflowPath } = await createFixture();
+    const first = await repository.enqueueAndClaim({ task: 'cleanup recovery', workflow: workflowPath, worktree: false });
+    const run = (handle: { task: { taskId: string; generation: number }; executionId?: string; ownerToken?: string }) => runCentralTask({
+      globalConfigDirectory, stateId: project.stateId, taskId: handle.task.taskId,
+      generation: handle.task.generation, executionId: handle.executionId!, ownerToken: handle.ownerToken!,
+    });
+    await run(first);
+    const source = join(repository.paths.runsDirectory, first.runId);
+    await mkdir(join(source, 'reports'), { recursive: true });
+    await writeFile(join(source, 'reports/plan.md'), 'parent');
+    const staging = join(source, '.reports-inherit-tmp-123-copy');
+    await mkdir(staging);
+    await writeFile(join(staging, 'partial.md'), 'partial');
+    const second = await repository.requeueTask(first.task.taskId);
+    const failure = new Error('cleanup deletion failed');
+    const cleanup = vi.spyOn(resumeSnapshots, 'cleanupResumeReportSnapshots').mockRejectedValueOnce(failure);
+    try { await expect(run(second)).rejects.toThrow(failure.message); }
+    finally { cleanup.mockRestore(); }
+    expect(existsSync(staging)).toBe(true);
+    await expect(repository.readTask(first.task.taskId)).resolves.toMatchObject({
+      status: 'failed', reportCleanupRunSlugs: [first.runId],
+    });
+    const third = await repository.requeueTask(first.task.taskId, {
+      executionRequest: { resumeMode: 'retry', sourceRunSlug: first.runId },
+    });
+    await run(third);
+    expect(existsSync(staging)).toBe(false);
+    expect(readFileSync(join(repository.paths.runsDirectory, third.runId!, 'reports/plan.md'), 'utf8')).toBe('parent');
+    await expect(repository.readTask(first.task.taskId)).resolves.toMatchObject({ status: 'completed' });
+    expect(await repository.readTask(first.task.taskId)).not.toHaveProperty('reportCleanupRunSlugs');
+  });
+
+  it.each([true, false])('cleans only state-owned resume staging before the first step (state=%s)', async (stateOwned) => {
+    const { globalConfigDirectory, projectDirectory, project, repository, workflowPath } = await createFixture();
+    const first = await repository.enqueueAndClaim({ task: 'resume cleanup', workflow: workflowPath, worktree: false });
+    const run = (handle: { task: { taskId: string; generation: number }; executionId?: string; ownerToken?: string }) => runCentralTask({
+      globalConfigDirectory, stateId: project.stateId, taskId: handle.task.taskId,
+      generation: handle.task.generation, executionId: handle.executionId!, ownerToken: handle.ownerToken!,
+    });
+    await run(first);
+    const source = join(repository.paths.runsDirectory, first.runId);
+    await mkdir(join(source, 'reports'), { recursive: true });
+    await writeFile(join(source, 'reports/plan.md'), 'parent');
+    const staging = join(stateOwned ? source : join(projectDirectory, '.takt/runs', first.runId),
+      '.reports-inherit-tmp-123-copy');
+    await mkdir(staging, { recursive: true });
+    await writeFile(join(staging, 'partial.md'), 'partial');
+    const retry = await repository.requeueTask(first.task.taskId);
+    expect(retry.kind).toBe('started');
+    const firstStep = vi.fn(() => {
+      expect(existsSync(staging)).toBe(!stateOwned);
+      expect(readFileSync(join(repository.paths.runsDirectory, retry.runId!, 'reports/plan.md'), 'utf8')).toBe('parent');
+    });
+    const actualRun = WorkflowEngine.prototype.run;
+    const execution = vi.spyOn(WorkflowEngine.prototype, 'run').mockImplementation(function (this: WorkflowEngine) {
+      this.once('step:start', firstStep);
+      return actualRun.call(this);
+    });
+    try {
+      await run(retry);
+      expect(firstStep).toHaveBeenCalledOnce();
+      await expect(repository.readTask(first.task.taskId)).resolves.toMatchObject({ status: 'completed' });
+      expect(existsSync(staging)).toBe(!stateOwned);
+      await expect(stat(join(repository.paths.runsDirectory, retry.runId!, 'reports/resume-artifacts.json'))).resolves.toBeDefined();
+    } finally { execution.mockRestore(); }
+  });
+
   it('lets the real workflow lifecycle publish central run metadata', async () => {
     const { globalConfigDirectory, projectDirectory, project, repository, workflowPath } = await createFixture();
     const reserved = await repository.enqueueAndClaim({

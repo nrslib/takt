@@ -519,13 +519,21 @@ describe('report current versions and execution history in complete prompts', ()
     rounds(2);
     const original = start(workflow);
     let resumePoint: ReturnType<WorkflowEngine['getResumePoint']>;
+    let inheritance: ReturnType<typeof inheritResumeReportSnapshot> | undefined;
+    const agent = vi.mocked(runAgent).getMockImplementation()!;
+    vi.mocked(runAgent).mockImplementation(async (...args) => {
+      await inheritance;
+      return agent(...args);
+    });
     let consumers = 0;
     original.on('step:start', (step) => {
       if (step.name !== 'consume' || ++consumers !== 2) return;
       resumePoint = structuredClone(original.getResumePoint());
-      inheritResumeReportSnapshot({ cwd: tmpDir, sourceRunSlug: 'test-report-dir', targetRunSlug: 'resumed-run' });
+      inheritance = inheritResumeReportSnapshot({ cwd: tmpDir, sourceRunSlug: 'test-report-dir', targetRunSlug: 'resumed-run' });
+      void inheritance.catch(() => {});
     });
     expect((await original.run()).status).toBe('completed');
+    await inheritance;
     const before = prompts.filter(({ persona }) => persona === 'consumer').at(-1)!.prompt;
     expect(resumePoint).toBeDefined();
     expect(resumePoint?.stack[0]?.step).toBe('consume');
