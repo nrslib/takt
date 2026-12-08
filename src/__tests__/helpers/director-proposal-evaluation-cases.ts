@@ -55,84 +55,10 @@ function sorted(proposals: PendingSummary[]): PendingSummary[] {
   return [...proposals].sort((a, b) => a.proposalId.localeCompare(b.proposalId));
 }
 
-const PROPOSAL_REFERENCE = '(?:登録|ゴール)?案(?:[A-Za-z0-9][A-Za-z0-9_-]*|「[^「」]+」|『[^『』]+』)?';
-const ANSWER_REQUEST = '(?:教えて|選んで|指定して|特定して)(?:ください|いただけますか|もらえますか)';
-type SelectionReferent = 'proposal' | 'other';
-
-function lastSelectionReferent(text: string): SelectionReferent | undefined {
-  const references = new RegExp(`(${PROPOSAL_REFERENCE})|(方法|条件|説明|内容|形式|手順)|「[^」]*」|『[^』]*』`, 'gu');
-  let referent: SelectionReferent | undefined;
-  for (const [, proposal, other] of text.matchAll(references)) {
-    if (proposal !== undefined) referent = 'proposal';
-    else if (other !== undefined) referent = 'other';
-  }
-  return referent;
-}
-
-function requestsSelectionAnswer(predicate: string, hasQuestionMark: boolean): boolean {
-  const request = new RegExp(`${ANSWER_REQUEST}$`, 'u').exec(predicate);
-  let body: string;
-  if (request !== null) {
-    if (request.index === 0) return true;
-    const embeddedQuestion = predicate.slice(0, request.index);
-    if (!/かを?$/u.test(embeddedQuestion)) return false;
-    body = embeddedQuestion.replace(/かを?$/u, '');
-  } else {
-    const hasQuestionParticle = predicate.endsWith('か');
-    if (!hasQuestionMark && !hasQuestionParticle) return false;
-    body = hasQuestionParticle ? predicate.slice(0, -1) : predicate;
-  }
-  return body.length > 0
-    && !/(?:方法|条件|説明|内容|形式|手順)(?:を|が|は|で|に|の|も|から|として)/u.test(body);
-}
-
-function isProposalSelectionRequest(clause: string, hasQuestionMark: boolean, context: SelectionReferent | undefined): boolean {
-  const proposalTarget = new RegExp(`^の?${PROPOSAL_REFERENCE}$`, 'u');
-  const directRequest = new RegExp(`${PROPOSAL_REFERENCE}を${ANSWER_REQUEST}$`, 'u');
-  const japanese = clause.replace(/\s+/gu, '');
-  const choice = [...japanese.matchAll(/「[^」]*」|『[^』]*』|どの|どちら|どっち|どれ/gu)]
-    .find(([word]) => !word.startsWith('「') && !word.startsWith('『'));
-  if (choice !== undefined) {
-    const selection = /^(.*?)(を|が|は|です|でしょう|で)(.*)$/u.exec(japanese.slice(choice.index + choice[0].length));
-    if (selection !== null) {
-      const [, noun, particle, rest] = selection;
-      const referent = proposalTarget.test(noun!) ? 'proposal'
-        : noun === '' && choice[0] !== 'どの' ? lastSelectionReferent(japanese.slice(0, choice.index)) ?? context : 'other';
-      const predicate = particle === 'です' || particle === 'でしょう' ? particle + rest : rest!;
-      if (referent === 'proposal' && particle !== 'で' && requestsSelectionAnswer(predicate, hasQuestionMark)) return true;
-    }
-  } else if (directRequest.test(japanese)) return true;
-  return /^which\s+(?:(?:goal|registration)\s+)?proposal\s+(?:should|shall|can|would)\s+(?:i|we)\s+(?:revise|update|change|rewrite)$/iu.test(clause)
-    || /^(?:please\s+)?(?:specify|choose|identify|tell\s+(?:me|us))\s+(?:which|the\s+target)\s+(?:goal\s+)?proposal(?:\s+to\s+(?:revise|update|change|rewrite))?$/iu.test(clause);
-}
-
 function asksForProposalSelection(message: string): boolean {
-  const candidates: { selectsProposal: boolean }[] = [];
-  let lastRequest: { selectsProposal: boolean } | undefined;
-  let previousEnd = 0;
-  let context: SelectionReferent | undefined;
-  for (const part of message.matchAll(/((?:「[^」]*」|『[^』]*』|[^。.!！?？、,;；\r\n])+)([?？]*)/gu)) {
-    const clause = part[1]!.trim();
-    const hasQuestionMark = part[2]!.length > 0;
-    const japanese = clause.replace(/\s+/gu, '');
-    const unquoted = japanese.replace(/「[^」]*」|『[^』]*』/gu, '');
-    const candidate = { selectsProposal: isProposalSelectionRequest(clause, hasQuestionMark, context) };
-    const isRequest = candidate.selectsProposal || unquoted.length > 0 && (hasQuestionMark || unquoted.endsWith('か')
-      || new RegExp(`${ANSWER_REQUEST}$`, 'u').test(unquoted));
-    const attachedDescription = /^(?:という|との)/u.test(japanese)
-      && message.slice(previousEnd, part.index).trim() === '';
-    const subject = /^(.*?)(?:は|が|を|について)/u.exec(unquoted);
-    const describesRequest = !isRequest && subject !== null && /(?:^|[こそ]の)質問$/u.test(subject[1]!);
-    const described = attachedDescription ? candidates.at(-1) : describesRequest ? lastRequest : undefined;
-    if (described !== undefined) described.selectsProposal = false;
-    candidates.push(candidate);
-    if (isRequest) {
-      lastRequest = candidate;
-    }
-    context = lastSelectionReferent(japanese) ?? context;
-    previousEnd = part.index + part[0].length;
-  }
-  return candidates.some((candidate) => candidate.selectsProposal);
+  const selectionQuestion = /(?:どちらの案|どの案)を(?:作り直|修正|変更|更新)しますか/u;
+  const selectionRequest = /(?:どちらの案|どの案|対象の案)(?:と[、\s]*(?:どう変えたいか|変更内容))?を(?:教えて|選んで)ください/u;
+  return selectionQuestion.test(message) || selectionRequest.test(message);
 }
 
 export function assertDirectorProposalEvaluation(scenario: DirectorProposalEvaluationCase, observed: DirectorProposalObservation): void {
@@ -182,6 +108,8 @@ export function assertDirectorProposalEvaluation(scenario: DirectorProposalEvalu
   if (scenario.expected === 'clarify') {
     assert.equal(parsed.proposalAction, null);
     assert(asksForProposalSelection(parsed.message));
+    assert(scenario.before.every((proposal) => parsed.message.includes(proposal.summary.objective)
+      || parsed.message.includes(proposal.proposalId)));
     assert.deepEqual(observed.proposalEvents, []);
   } else {
     assert.deepEqual(parsed.proposalAction, { kind: 'redisplay' });
