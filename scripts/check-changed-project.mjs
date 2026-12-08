@@ -16,7 +16,7 @@ if (check !== 'build' && check !== 'lint') {
 
 const commonInputs = [
   'tsconfig.json',
-  'web-ui/director/tsconfig.json',
+  'web-ui/tsconfig.json',
   'package-lock.json',
   'npm-shrinkwrap.json',
   '.npmrc',
@@ -52,8 +52,8 @@ const sourceInputs = [
   ':(glob)src/**/*.[cm]ts',
   ':(glob)src/**/*.ts',
   ':(glob)src/**/*.tsx',
-  ':(glob)web-ui/director/**/*.ts',
-  ':(glob)web-ui/director/**/*.tsx',
+  ':(glob)web-ui/src/**/*.ts',
+  ':(glob)web-ui/src/**/*.tsx',
   ':(exclude)src/__tests__',
 ];
 const packageFields = [

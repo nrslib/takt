@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { build, context, stop } from 'esbuild';
 
 const options = {
-  entryPoints: ['web-ui/director/main.tsx'],
+  entryPoints: ['web-ui/src/app/main.tsx'],
   bundle: true,
   minify: true,
   platform: 'browser',
@@ -17,7 +17,7 @@ const options = {
 async function watch(serverCompilerArgs) {
   const bundle = await context(options);
   const tsc = fileURLToPath(import.meta.resolve('typescript/lib/tsc.js'));
-  const compilers = [serverCompilerArgs, ['-p', 'web-ui/director/tsconfig.json']].map((args) =>
+  const compilers = [serverCompilerArgs, ['-p', 'web-ui/tsconfig.json']].map((args) =>
     spawn(process.execPath, [tsc, '--watch', '--preserveWatchOutput', ...args], { stdio: 'inherit' }));
   let stopping = false;
 

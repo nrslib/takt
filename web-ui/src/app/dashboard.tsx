@@ -1,12 +1,15 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import { agentLogSubject, Agents, describeAgent, DIRECTOR } from './agents.js';
-import type { Goal } from '../../src/features/web-ui/director-api.js';
-import { ProgressBoard } from './board.js';
-import { useComposer } from './composer.js';
-import { Conversation } from './conversation.js';
-import { useAgentLog, useDashboardData, type GoalChat, type ScopedCursor } from './dashboard-data.js';
-import { Inquiries } from './inquiries.js';
-import { focusListItem } from './list-focus.js';
+import type { Goal } from '../../../src/features/web-ui/director-api.js';
+import { agentLogSubject, describeAgent } from '../features/agents/agent-model.js';
+import { Agents } from '../features/agents/agents.js';
+import { useAgentLog } from '../features/agents/use-agent-log.js';
+import { Conversation } from '../features/conversation/conversation.js';
+import { useComposer } from '../features/conversation/use-composer.js';
+import { Inquiries } from '../features/inquiries/inquiries.js';
+import { ProgressBoard } from '../features/progress-board/progress-board.js';
+import { DIRECTOR } from '../shared/director-target.js';
+import { focusListItem } from '../shared/list-focus.js';
+import { useDashboardData, type GoalChat, type ScopedCursor } from './use-dashboard-data.js';
 
 type View = { surface: 'conversation'; target: string }
   | { surface: 'board'; chat: GoalChat | null }
@@ -25,13 +28,13 @@ export function DirectorDashboard() {
   const { surface } = view;
   const conversation = view.surface === 'conversation' ? view : view.surface === 'board' ? view.chat : null;
   const observingAgents = surface === 'agents';
-  const { inventory, goal, target, scope, before, page, nextHistory, workers, feedback, refresh, refreshVersion }
+  const { inventory, goal, target, scope, before, hasSnapshot, page, nextHistory, workers, feedback, refresh, refreshVersion }
     = useDashboardData(conversation, history, observingAgents);
   const conversationVisible = target !== null;
   const agent = describeAgent(inventory, workers.workers, selection.agent);
   const task = agent.kind === 'worker' ? agent.tasks.find(({ id }) => id === selection.task)?.id ?? agent.tasks[0]?.id ?? null : null;
   if (observingAgents && (selection.agent !== agent.id || selection.task !== task)) setSelection({ agent: agent.id, task });
-  const activity = useAgentLog(agentLogSubject(agent, task), observingAgents, workers, refreshVersion);
+  const activity = useAgentLog(agentLogSubject(agent, task), observingAgents && hasSnapshot, workers.availability, refreshVersion);
   const composer = useComposer(scope, target, goal?.id,
     page !== null && !page.incomplete && !feedback.retry,
     (sentScope) => {
@@ -68,8 +71,10 @@ export function DirectorDashboard() {
 
   const conversationName = target === null || target === DIRECTOR ? 'Director'
     : inventory.managers.find(({ id }) => id === target)?.name ?? 'Manager';
+  const workerUnavailable = observingAgents && workers.availability === 'unavailable' && !feedback.retry;
   const connection = observingAgents && activity.error !== undefined
-    ? { message: activity.error, retry: true } : feedback;
+    ? { message: activity.error, retry: true }
+    : workerUnavailable ? { message: 'Worker の状態を取得できません。', retry: true } : feedback;
 
   return (
     <>

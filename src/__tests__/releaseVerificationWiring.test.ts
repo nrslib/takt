@@ -680,8 +680,8 @@ describe('release verification wiring', () => {
     { check: 'lint', input: 'scripts/daemon-lint-rules.mjs', withBaseline: true },
     { check: 'build', input: 'src/shared/prompts/ja/perform_phase1_message.md', withBaseline: true },
     { check: 'lint', input: 'package-lock.json', withBaseline: false },
-    { check: 'build', input: 'web-ui/director/dashboard.tsx', withBaseline: true },
-    { check: 'lint', input: 'web-ui/director/dashboard.tsx', withBaseline: false },
+    { check: 'build', input: 'web-ui/src/features/conversation/conversation.tsx', withBaseline: true },
+    { check: 'lint', input: 'web-ui/src/features/conversation/conversation.tsx', withBaseline: false },
   ])('runs $check for the changed input $input', ({ check, input, withBaseline }) => {
     withChangedInputFixture({
       'docs/README.md': 'Baseline',

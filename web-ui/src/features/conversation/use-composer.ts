@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { sendDirectorCommand } from '../public/api.js';
+import { sendDirectorCommand } from '../../../public/api.js';
 
 type Delivery = { phase: 'sending' } | { phase: 'failed'; message: string };
 

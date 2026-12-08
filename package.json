@@ -20,7 +20,7 @@
   },
   "scripts": {
     "build": "node scripts/clean-build-output.mjs && tsc && tsc -p tsconfig.opencode-probe.json && node scripts/copy-build-assets.mjs && npm run build:director",
-    "build:director": "tsc -p web-ui/director/tsconfig.json && node scripts/bundle-director.mjs",
+    "build:director": "tsc -p web-ui/tsconfig.json && node scripts/bundle-director.mjs",
     "prebuild": "npm run patch:dependencies",
     "watch": "node scripts/bundle-director.mjs --watch",
     "prewatch": "npm run patch:dependencies",
@@ -143,7 +143,7 @@
     "test:e2e:codex": "npm run test:e2e:provider:codex",
     "test:e2e:opencode": "npm run test:e2e:provider:opencode",
     "test:e2e:cursor": "npm run test:e2e:provider:cursor",
-    "lint": "eslint src/ web-ui/director/",
+    "lint": "eslint src/ web-ui/src/",
     "check:release": "node scripts/run-release-check.mjs",
     "prepublishOnly": "npm run lint && npm run build",
     "patch:dependencies": "patch-package",

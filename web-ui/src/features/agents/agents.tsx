@@ -1,23 +1,10 @@
 import { useRef, type ReactNode, type RefObject } from 'react';
-import type { AgentLog, Inventory, LogSubject, Worker } from '../../src/features/web-ui/director-api.js';
-import { useFocusItem, useListFocus } from './list-focus.js';
+import type { Inventory, Worker } from '../../../../src/features/web-ui/director-api.js';
+import { DIRECTOR } from '../../shared/director-target.js';
+import { useFocusItem, useListFocus } from '../../shared/list-focus.js';
+import { managerWorking, workerId, workerStatus, type Agent } from './agent-model.js';
+import type { DisplayLog } from './use-agent-log.js';
 
-export const DIRECTOR: typeof import('../../src/features/web-ui/director-api.js').DIRECTOR_ID = 'director';
-
-type AgentTask = Worker['tasks'][number];
-export type Agent = {
-  id: string;
-  name: string;
-  description: string;
-} & ({ kind: 'conversation' } | { kind: 'worker'; tasks: readonly AgentTask[] });
-
-export type DisplayLog = AgentLog | { status: 'loading' | 'unassigned'; events?: undefined };
-
-const WORKER_STATUS = {
-  ready: '待機中',
-  connected: '接続中',
-  disconnected: '未接続',
-} satisfies Record<Worker['status'], string>;
 const LOG_STATUS = {
   available: '',
   unavailable: '実行ログを取得できません。',
@@ -27,40 +14,6 @@ const LOG_STATUS = {
   unassigned: '実行中のタスクはありません。',
 } satisfies Record<DisplayLog['status'], string>;
 const TIME = new Intl.DateTimeFormat('ja-JP', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-
-function workerId(worker: Worker): string { return `worker:${worker.name}`; }
-
-function workerStatus(worker: Worker): string {
-  if (worker.status !== 'ready') return WORKER_STATUS[worker.status];
-  if (worker.tasks.some(({ status }) => status === 'running')) return '作業中';
-  if (worker.tasks.some(({ status }) => status === 'incomplete')) return '実行状況を取得できません';
-  if (worker.tasks.some(({ status }) => status === 'unobserved')) return '実行状況不明';
-  return worker.tasks.length > 0 ? 'タスク割り当て中' : WORKER_STATUS.ready;
-}
-
-function managerWorking(workers: readonly Worker[], id: string): boolean {
-  return workers.some(({ tasks }) => tasks.some((task) => task.managerId === id && task.status === 'running'));
-}
-
-export function describeAgent(inventory: Inventory, workers: readonly Worker[], id: string): Agent {
-  const worker = workers.find((candidate) => workerId(candidate) === id);
-  if (worker !== undefined) {
-    const location = worker.kind === 'builtin' ? 'ローカル（builtin）' : 'リモート';
-    return { id, kind: 'worker', name: worker.name, description: `${location} · Worker · ${workerStatus(worker)}`, tasks: worker.tasks };
-  }
-  const manager = inventory.managers.find((candidate) => candidate.id === id);
-  if (manager !== undefined) {
-    const status = managerWorking(workers, id) ? ['担当タスクを実行中'] : [];
-    const description = ['Manager', ...status, ...manager.repositories.map(({ name }) => name)].join(' · ');
-    return { id, kind: 'conversation', name: manager.name, description };
-  }
-  return { id: DIRECTOR, kind: 'conversation', name: 'Director', description: `Director · ${inventory.running ? '応答中' : '待機中'}` };
-}
-
-export function agentLogSubject(agent: Agent, task: string | null): LogSubject | null {
-  if (agent.kind === 'conversation') return { agent: agent.id };
-  return task === null ? null : { task };
-}
 
 export function Agents({ inventory, workers, agent, task, log, headingRef, onAgent, onTask, onChat }: {
   inventory: Inventory;

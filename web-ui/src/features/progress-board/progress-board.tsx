@@ -1,6 +1,6 @@
 import { useState, type RefObject } from 'react';
-import type { Goal, Inventory } from '../../src/features/web-ui/director-api.js';
-import { useFocusItem, useListFocus } from './list-focus.js';
+import type { Goal, Inventory } from '../../../../src/features/web-ui/director-api.js';
+import { useFocusItem, useListFocus } from '../../shared/list-focus.js';
 
 const LANES = [
   ['attention', '要対応'],

@@ -8,11 +8,12 @@ import type { Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { stringify } from 'yaml';
 import { z } from 'zod/v4';
 import { createConversationIpcServer } from '../features/daemon/conversationIpcServer.js';
 import { connectConversationIpc } from '../features/daemon/conversationReadiness.js';
+import { ConversationRequestSchema } from '../features/daemon/conversationRequests.js';
 import { TaskDispatcher } from '../features/daemon/taskDispatcher.js';
 import { ConversationIpcClient } from '../features/manager/conversationIpcClient.js';
 import { createWebUiServer, listenWebUiServer } from '../features/web-ui/server.js';
@@ -23,7 +24,8 @@ import { conversationId } from '../infra/conversations/identity.js';
 import { createInquiry } from '../infra/goals/inquiry.js';
 import { StandaloneInquiryStore } from '../infra/goals/standalone-inquiries.js';
 import { GoalStore } from '../infra/goals/store.js';
-import { writeDaemonOwner } from '../infra/daemon/owner.js';
+import { readDaemonOwner, writeDaemonOwner, type DaemonOwner } from '../infra/daemon/owner.js';
+import { readProcessOwner } from '../infra/daemon/process.js';
 import { DaemonNotifications } from '../infra/daemon/notifications.js';
 import { DirectorManagerStateStore } from '../infra/director/managerState.js';
 import { conversationDaemon } from './helpers/conversation-daemon.js';
@@ -32,13 +34,15 @@ import { saveCloneMeta } from '../infra/task/clone-meta.js';
 import { goalRecord } from './helpers/goal-fixtures.js';
 
 const doubles = vi.hoisted(() => ({ ensure: vi.fn() }));
-vi.mock('../features/daemon/lifecycle.js', () => ({ ensureDaemon: doubles.ensure }));
+vi.mock('../features/daemon/lifecycle.js', async (original) => ({
+  ...await original<typeof import('../features/daemon/lifecycle.js')>(), ensureDaemon: doubles.ensure,
+}));
 vi.mock('../infra/task/repositoryDirectory.js', async (original) => ({
   ...await original<typeof import('../infra/task/repositoryDirectory.js')>(),
   resolveGitRepositoryDirectory: (directory: string) => realpath(directory),
 }));
 
-const owner = { pid: process.pid, identity: { startTime: 'director-web-test' }, version: 'test', cliPath: '/test/cli.js' };
+let owner: DaemonOwner;
 const director = { kind: 'daemon' } as const;
 const receiptSchema = z.object({ target: z.string(), operationId: z.uuid(), eventId: z.uuid(), status: z.literal('pending') });
 type State = Awaited<ReturnType<DirectorDashboard['read']>>;
@@ -57,6 +61,12 @@ let clients: ConversationIpcClient[];
 let dispatcher: TaskDispatcher;
 let executionGate: Promise<void> | undefined;
 const executed = vi.fn<(model: string | undefined, sessionId: string | undefined) => void>();
+
+beforeAll(async () => {
+  const processOwner = await readProcessOwner(process.pid, { signal: new AbortController().signal, timeoutMs: 5_000 });
+  if (processOwner === undefined) throw new Error('The fixture process identity is unavailable');
+  owner = { pid: processOwner.pid, identity: { startTime: processOwner.startTime }, version: 'test', cliPath: '/test/cli.js' };
+});
 
 beforeEach(async () => {
   directory = await realpath(await mkdtemp(join(tmpdir(), 'takt-director-web-')));
@@ -180,6 +190,19 @@ it('opens Director by default, links to Viewer and protects Director APIs with t
   })).status).toBe(403);
 });
 
+it('keeps a running owner with unavailable IPC and attaches when that owner becomes ready again', async () => {
+  await json('state');
+  await ipc.close();
+
+  const unavailable = await api('state');
+  expect(unavailable.status).toBe(503);
+  expect(await unavailable.json()).toEqual({ error: expect.stringContaining('再試行') });
+  expect(await readDaemonOwner(directory)).toEqual(owner);
+
+  ipc = await createConversationIpcServer(directory, owner, fixture.input);
+  expect((await json('state')).inventory.incomplete).toBe(false);
+});
+
 it('sends a goal reference through the same Manager and Director conversations and rejects a mismatched Manager', async () => {
   const record = await new GoalStore(repository).create(goalRecord());
   const { inventory } = await json('state');
@@ -281,6 +304,39 @@ it('shows the selected Director or Manager conversation logs without mixing the 
     { type: 'あなた', message: '実装の相談' },
     { type: '応答', message: '応答 実装の相談' },
   ]);
+});
+
+it('keeps role logs readable when the daemon disconnects on worker inspection', async () => {
+  const managerId = conversationId(manager(repository));
+  for (const [target, text] of [['director', 'Directorの活動'], [managerId, 'Managerの活動']] as const) {
+    expect((await api('commands', { kind: 'message', target, text })).status).toBe(202);
+    await fixture.settled();
+  }
+  // Simulate the legacy parser rejecting worker_status before it can return an IPC response.
+  const openDirector = vi.fn();
+  const parseRequest = ConversationRequestSchema.parse.bind(ConversationRequestSchema);
+  const parser = vi.spyOn(ConversationRequestSchema, 'parse').mockImplementation((input, options) => {
+    const request = parseRequest(input, options);
+    if (request.method === 'worker_status') throw new Error('Unsupported worker inspection');
+    if (request.method === 'open' && request.params.assignment.kind === 'daemon') openDirector();
+    return request;
+  });
+  try {
+    const unavailable = await api('workers');
+    expect(unavailable.status).toBe(503);
+    const openedBeforeRead = openDirector.mock.calls.length;
+
+    const current = await json('log?agent=director');
+    expect(current.events).toContainEqual({ type: 'あなた', message: 'Directorの活動' });
+    expect(openDirector).toHaveBeenCalledTimes(openedBeforeRead);
+
+    const [retry, directorLog, managerLog] = await Promise.all([
+      api('workers'), json('log?agent=director'), json(`log?agent=${managerId}`),
+    ]);
+    expect(retry.status).toBe(503);
+    expect(directorLog.events).toContainEqual({ type: 'あなた', message: 'Directorの活動' });
+    expect(managerLog.events).toContainEqual({ type: 'あなた', message: 'Managerの活動' });
+  } finally { parser.mockRestore(); }
 });
 
 it('paginates the saved user and assistant messages together in groups of ten', async () => {

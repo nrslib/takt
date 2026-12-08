@@ -1,6 +1,6 @@
 import { useId, useRef, useState, type Ref } from 'react';
-import type { Inquiry } from '../../src/features/web-ui/director-api.js';
-import { canSubmit, useDirectorOperations, type Submission } from './operations.js';
+import type { Inquiry } from '../../../../src/features/web-ui/director-api.js';
+import { canSubmit, useDirectorOperations, type Submission } from '../../shared/operations.js';
 
 type Report = '' | 'completed' | 'unable';
 type Answer = { text: string; report: Report };

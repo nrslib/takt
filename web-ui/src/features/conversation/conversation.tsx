@@ -1,6 +1,6 @@
 import { Component, Fragment, createRef, useLayoutEffect, useRef, useState, type ReactNode, type Ref, type RefObject } from 'react';
-import type { ConversationPage, Goal, HistoryCursor, Proposal } from '../../src/features/web-ui/director-api.js';
-import { canSubmit, useDirectorOperations, type Submission } from './operations.js';
+import type { ConversationPage, Goal, HistoryCursor, Proposal } from '../../../../src/features/web-ui/director-api.js';
+import { canSubmit, useDirectorOperations, type Submission } from '../../shared/operations.js';
 
 type Composer = {
   draft: string;

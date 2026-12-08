@@ -33,6 +33,12 @@ export interface ConversationClientSnapshot {
 type Output = Exclude<PortOutput, { kind: 'snapshot' }>;
 type Request = { resolve(value: unknown): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout> };
 type ActiveRead = { transferId?: string; response?: Promise<void> };
+type ConversationIpcClientOptions = {
+  port?: ConversationPort<ConversationAssignment>;
+  reconnect: boolean;
+  globalConfigDirectory?: string;
+  connectDaemon?: (configDirectory: string) => Promise<Socket>;
+};
 
 export class ConversationIpcClient {
   private socket: Socket | undefined;
@@ -55,7 +61,7 @@ export class ConversationIpcClient {
   private view: ConversationClientSnapshot = { connection: 'connecting', readStatus: 'reading', state: null, items: [], error: null };
 
   constructor(private readonly assignment: ConversationAssignment, private readonly agentOverrides?: AssistantCliOverrides,
-    private readonly options?: { port?: ConversationPort<ConversationAssignment>; reconnect: boolean; globalConfigDirectory?: string }) {}
+    private readonly options?: ConversationIpcClientOptions) {}
 
   getSnapshot = (): ConversationClientSnapshot => this.view;
   subscribe = (listener: () => void): (() => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
@@ -208,10 +214,10 @@ export class ConversationIpcClient {
     }
     this.resolved = resolved;
     this.configDirectory = configDirectory;
-    const socket = await ensureDaemon({
-      retainConnection: true,
-      ...(this.options?.globalConfigDirectory === undefined ? {} : { configDirectory }),
-    });
+    const connectDaemon = this.options?.connectDaemon;
+    const socket = connectDaemon === undefined
+      ? await ensureDaemon({ retainConnection: true, ...(this.options?.globalConfigDirectory === undefined ? {} : { configDirectory }) })
+      : await connectDaemon(configDirectory);
     if (this.closed) { socket.destroy(); return; }
     this.socket = socket;
     if (socket.destroyed) throw new Error('Daemon disconnected before opening conversation');

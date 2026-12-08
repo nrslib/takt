@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { getDirectorOperation, sendDirectorCommand } from '../public/api.js';
-import type { DirectorCommand, OperationReceipt } from '../../src/features/web-ui/director-api.js';
+import { getDirectorOperation, sendDirectorCommand } from '../../public/api.js';
+import type { DirectorCommand, OperationReceipt } from '../../../src/features/web-ui/director-api.js';
+import { REFRESH_INTERVAL_MS } from './poll-while-visible.js';
 
 type OperationCommand = Exclude<DirectorCommand, { kind: 'message' }>;
 type Result = { phase: 'failed' | 'completed' | 'rejected'; message: string }
@@ -9,7 +10,6 @@ export type Submission = { phase: 'sending'; message: string }
   | { phase: 'checking'; message: string; receipt: OperationReceipt } | Result;
 type Request = { command: OperationCommand } | { receipt: OperationReceipt };
 
-export const REFRESH_INTERVAL_MS = 4_000;
 const CONFIRMATION_TIMEOUT_MS = 60_000;
 const CHECKING = '処理結果を確認しています。';
 
