@@ -59,7 +59,9 @@ export function hasPositiveTitlePartialMatchCriterion(criteria: readonly string[
   return criteria.some((criterion) => {
     if (!/(?:記事)?タイトル|title/iu.test(criterion) || !/(?:部分一致|partial\s+match|substring)/iu.test(criterion)
       || !/(?:絞り込|filter|検索|search)/iu.test(criterion)) return false;
-    return !/(?:絞り込|検索)(?:め|ま|み)?(?:ない|ません|ず)|(?:絞り込|検索|filter|search).{0,16}(?:できない|できません|しない|しません|不可|非対応|not|cannot|can't)|(?:not|cannot|can't).{0,16}(?:filter|search)/iu.test(criterion);
+    const hasNegativeFilter = criterion.split(/[、，,。.!?！？;；\n]/u).some((clause) =>
+      /(?:絞り込|検索)(?:め|ま|み)?(?:ない|ません|ず)|(?:絞り込|検索|filter|search).{0,16}(?:できない|できません|しない|しません|不可|非対応|not|cannot|can't)|(?:not|cannot|can't).{0,16}(?:filter|search)/iu.test(clause));
+    return !hasNegativeFilter;
   });
 }
 

@@ -378,6 +378,7 @@ it.each([
 it('identifies an accepted operation before its result arrives in the same chunk', async () => {
   const value = client(); await value.connect();
   let accepted: string | undefined;
+  let acceptedSequence: number | undefined;
   const results: string[] = [];
   value.onOutput((output) => {
     if (output.kind === 'result') {
@@ -389,7 +390,7 @@ it('identifies an accepted operation before its result arrives in the same chunk
     const operationId = randomUUID();
     void (async () => {
       const frames = [encodeConversationFrame({ protocolVersion: 1, type: 'response', requestId: request.requestId,
-        result: { kind: 'accepted', operationId } })];
+        result: { kind: 'accepted', operationId, acceptedSequence: 7 } })];
       const version = { transferId: randomUUID(), revision: 5, stateSequence: 3, operationId };
       for await (const { frame } of conversationTransferFrames(record.id, version, 'output', (async function* () {
         yield { kind: 'result', operationId, result: { kind: 'answer_saved', answerSaved: true, message: 'Saved' } };
@@ -397,8 +398,12 @@ it('identifies an accepted operation before its result arrives in the same chunk
       socket.emit('data', Buffer.concat(frames));
     })();
   };
-  const response = await value.submit({ kind: 'message', text: 'once' }, (id) => { accepted = id; });
-  expect(response).toEqual({ kind: 'accepted', operationId: accepted });
+  const response = await value.submit({ kind: 'message', text: 'once' }, (id, sequence) => {
+    accepted = id;
+    acceptedSequence = sequence;
+  });
+  expect(response).toEqual({ kind: 'accepted', operationId: accepted, acceptedSequence: 7 });
+  expect(acceptedSequence).toBe(7);
   expect(results).toEqual([accepted]);
 });
 

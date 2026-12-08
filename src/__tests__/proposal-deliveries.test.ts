@@ -1,10 +1,16 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { Dir, Dirent } from 'node:fs';
+import { opendir } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { ProposalDeliveries } from '../infra/daemon/proposalDeliveries.js';
 import { readEntirePrivateFile, writePrivateFile } from '../infra/daemon/privateFile.js';
 
 vi.mock('../infra/daemon/privateFile.js', () => ({
-  readEntirePrivateFile: vi.fn(), writePrivateFile: vi.fn(),
+  ensurePrivateDirectory: vi.fn(), readEntirePrivateFile: vi.fn(), writePrivateFile: vi.fn(),
+}));
+vi.mock('node:fs/promises', async (importOriginal) => ({
+  ...await importOriginal<typeof import('node:fs/promises')>(),
+  opendir: vi.fn(),
 }));
 vi.mock('../infra/daemon/lock.js', () => ({
   FileAsyncLock: class {
@@ -14,6 +20,12 @@ vi.mock('../infra/daemon/lock.js', () => ({
 
 beforeEach(() => { vi.resetAllMocks(); });
 afterEach(() => vi.useRealTimers());
+
+function directory(...names: string[]): Dir {
+  return { async *[Symbol.asyncIterator](): AsyncGenerator<Dirent> {
+    for (const name of names) yield { name } as Dirent;
+  } } as Dir;
+}
 
 it.each([undefined, 1_700_000_030_000])('retries only a rejected fragment after its deadline: %s', async (retryAt) => {
   vi.useFakeTimers();
@@ -94,4 +106,38 @@ it('does not confirm a fragment without its sending record', async () => {
   await expect(new ProposalDeliveries('/isolated-config').complete('missing', '1700000000.1'))
     .rejects.toThrow('Proposal delivery was not started');
   expect(writePrivateFile).not.toHaveBeenCalled();
+});
+
+it('ignores a corrupt legacy delivery while preserving completed duplicate suppression', async () => {
+  const files = new Map<string, Buffer>([
+    ['/isolated-config/proposal-deliveries/corrupt.json', Buffer.from('{invalid')],
+    ['/isolated-config/proposal-deliveries/completed.json', Buffer.from(JSON.stringify({
+      key: JSON.stringify(['event-A', 'C0DIR', 0]), digest: 'a'.repeat(64), state: 'completed', target: 'C0DIR', content: 'original',
+    }))],
+  ]);
+  vi.mocked(readEntirePrivateFile).mockImplementation(async (path) => files.get(path));
+  vi.mocked(writePrivateFile).mockImplementation(async (path, raw) => { files.set(path, Buffer.from(raw)); });
+  vi.mocked(opendir).mockResolvedValue(directory('corrupt.json', 'completed.json'));
+  const store = new ProposalDeliveries('/isolated-config');
+
+  expect((await store.begin(JSON.stringify(['event-B', 0]), 'new content', 'C0DIR')).state).toBe('started');
+  expect((await store.begin(JSON.stringify(['event-A', 0]), 'changed content', 'C1')).state).toBe('completed');
+});
+
+it('retries a failed legacy index read on the next delivery attempt', async () => {
+  const files = new Map<string, Buffer>([
+    ['/isolated-config/proposal-deliveries/completed.json', Buffer.from(JSON.stringify({
+      key: JSON.stringify(['event-A', 'C0DIR', 0]), digest: 'a'.repeat(64), state: 'completed', target: 'C0DIR', content: 'original',
+    }))],
+  ]);
+  vi.mocked(readEntirePrivateFile).mockImplementation(async (path) => files.get(path));
+  vi.mocked(writePrivateFile).mockImplementation(async (path, raw) => { files.set(path, Buffer.from(raw)); });
+  vi.mocked(opendir).mockRejectedValueOnce(new Error('temporary index read failure'))
+    .mockResolvedValue(directory('completed.json'));
+  const store = new ProposalDeliveries('/isolated-config');
+  const key = JSON.stringify(['event-A', 0]);
+
+  await expect(store.begin(key, 'changed content', 'C1')).rejects.toThrow('temporary index read failure');
+  expect((await store.begin(key, 'changed content', 'C1')).state).toBe('completed');
+  expect(opendir).toHaveBeenCalledTimes(2);
 });

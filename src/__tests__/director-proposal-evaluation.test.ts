@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { conversationId } from '../infra/conversations/identity.js';
 import { directorSelectionEvaluationScenarios } from './helpers/director-selection-evaluation-scenarios.js';
 import {
-  assertDirectorProposalEvaluation, directorProposalEvaluationCases,
+  assertDirectorProposalEvaluation, directorProposalEvaluationCases, hasPositiveTitlePartialMatchCriterion,
   type DirectorProposalEvaluationCase, type DirectorProposalObservation,
 } from './helpers/director-proposal-evaluation-cases.js';
 
@@ -64,6 +64,13 @@ describe('Director proposal evaluation assertions', () => {
     first[1]!.before[0]!.summary.objective = 'Changed fixture';
     expect(first[2]!.before[0]!.summary.objective).toBe('公開記事一覧');
     expect(cases()[2]!.before[0]!.summary.objective).toBe('公開記事一覧');
+  });
+
+  it.each([
+    ['accepts a positive search criterion before an unrelated negative clause', '記事タイトルの部分一致で検索できる。通知設定は変更しない。', true],
+    ['rejects a criterion that explicitly negates title search', '記事タイトルの部分一致では検索できない', false],
+  ])('%s', (_name, criterion, expected) => {
+    expect(hasPositiveTitlePartialMatchCriterion([criterion])).toBe(expected);
   });
 
   it.each(cases())('accepts correct response and saved state for $name', (scenario) => {

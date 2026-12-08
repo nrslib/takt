@@ -26,6 +26,7 @@ export function useDirectorProposals(
   const latest = useRef<Navigation | null>(null);
   const [waiting, setWaiting] = useState(false);
   const operation = useRef<Operation | null>(null);
+  const pendingResults = useRef(new Set<string>());
   const reported = useRef(new Set<string>());
   const update = (next: Navigation | null): void => { latest.current = next; setNavigation(next); };
   const readStatus = snapshot.connection === 'connected' ? snapshot.readStatus : 'incomplete';
@@ -43,9 +44,9 @@ export function useDirectorProposals(
   const finishOperation = (): void => { operation.current = null; setWaiting(false); };
   const observeResult = (operationId: string, result: OperationResult): boolean => {
     if (reported.current.has(operationId)) return true;
-    if (operation.current?.operationId !== operationId) return false;
+    if (!pendingResults.current.delete(operationId)) return false;
     reported.current.add(operationId);
-    finishOperation();
+    if (operation.current?.operationId === operationId) finishOperation();
     reportResult(result);
     refresh();
     return true;
@@ -60,15 +61,14 @@ export function useDirectorProposals(
         update({ ...view, detail: { revision: proposal.revision, offset: 0, choice: null } });
       }
     }
-    const id = operation.current?.operationId;
-    if (id !== undefined) {
+    for (const id of [...pendingResults.current]) {
       const saved = snapshot.items.find((item) => item.kind === 'turn_result' && item.operationId === id);
       if (saved?.kind === 'turn_result') observeResult(id, saved.result);
-      else if (current && snapshot.state !== null && snapshot.state.running === null && (snapshot.state.queuedMessageCount ?? 0) === 0
-        && !snapshot.items.some((item) => item.kind === 'user_message' && item.pending && item.operationId === id)) {
-        finishOperation();
-      }
     }
+    const id = operation.current?.operationId;
+    if (id !== undefined && pendingResults.current.has(id) && current && snapshot.state !== null && snapshot.state.running === null
+      && (snapshot.state.queuedMessageCount ?? 0) === 0
+      && !snapshot.items.some((item) => item.kind === 'user_message' && item.pending && item.operationId === id)) finishOperation();
   }, [snapshot]);
 
   const submit = (view: Navigation, choice: Choice): void => {
@@ -81,10 +81,16 @@ export function useDirectorProposals(
     setWaiting(true);
     update({ ...view, detail: { ...view.detail, choice: null } });
     void client.submit({ kind: choice, conversationId: source.state.conversationId,
-      proposalId: proposal.proposalId, revision: view.detail.revision }, (id) => { pending.operationId = id; }).then((receipt) => {
+      proposalId: proposal.proposalId, revision: view.detail.revision }, (id) => {
+      pending.operationId = id;
+      pendingResults.current.add(id);
+    }).then((receipt) => {
       if (operation.current !== pending) return;
       if (receipt.kind === 'error') { finishOperation(); report(receipt.message); }
-      else pending.operationId = receipt.operationId;
+      else {
+        pending.operationId = receipt.operationId;
+        pendingResults.current.add(receipt.operationId);
+      }
     }).catch((error: unknown) => {
       if (operation.current !== pending) return;
       finishOperation();

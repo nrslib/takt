@@ -316,7 +316,7 @@ it('suppresses repeated decisions while submission and its accepted operation ar
   expect(context.client.commands()).toHaveLength(1);
 });
 
-it('releases a decision when a complete reconnect snapshot has neither its result nor active work', async () => {
+it('retains a late proposal result after releasing the decision from an idle reconnect snapshot', async () => {
   const context = fixture();
   let submissions = 0;
   context.client.submit.mockImplementation((_command, onAccepted) => {
@@ -331,6 +331,7 @@ it('releases a decision when a complete reconnect snapshot has neither its resul
     expect(context.client.commands()).toHaveLength(1);
     expect(context.frame()).toContain(getLabel('director.proposals.waiting', 'en'));
   });
+  const operationId = await context.client.operation();
 
   context.client.change({ connection: 'disconnected', readStatus: 'incomplete' });
   await vi.waitFor(() => expect(context.frame()).toContain(getLabel('director.proposals.waiting', 'en')));
@@ -339,6 +340,9 @@ it('releases a decision when a complete reconnect snapshot has neither its resul
   context.client.change({ readStatus: 'complete',
     state: { ...context.state, running: null, queuedMessageCount: 0 } });
   await vi.waitFor(() => expect(context.frame()).not.toContain(getLabel('director.proposals.waiting', 'en')));
+  context.client.change({ items: [...context.client.getSnapshot().items, { kind: 'turn_result', operationId, acceptedSequence: 1,
+    result: { kind: 'error', code: 'registration_failed', message: 'Registration failed' } }] });
+  await vi.waitFor(() => expect(context.frame()).toContain('Registration failed'));
   context.app.stdin.write(DOWN);
   context.app.stdin.write(ENTER);
   await vi.waitFor(() => expect(context.client.commands()).toHaveLength(2));

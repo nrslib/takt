@@ -7,6 +7,7 @@ import { TranscriptEntryView, TranscriptView } from '../features/tui/TranscriptE
 import { formatTranscriptEntryOutput } from '../features/tui/transcriptOutput.js';
 import type { OperationResult, PortOutput } from '../features/manager/conversationPort.js';
 import type { SnapshotDisplayItem } from '../features/manager/snapshotChanges.js';
+import { CLEAR_COMMAND } from '../features/manager/conversationCommands.js';
 import { createInquiry } from '../infra/goals/inquiry.js';
 import { getLabel } from '../shared/i18n/index.js';
 import { measureWidth } from '../shared/utils/grapheme.js';
@@ -917,6 +918,40 @@ it('releases a dismissed proposal operation when its saved result arrives after 
   await waitFor(() => expect(client.commands()).toHaveLength(2));
   expect(client.commands()[0]).toMatchObject({ kind: 'dismiss_summary', proposalId });
   expect(client.commands()[0]).toMatchObject({ revision: 4 });
+  expect(client.commands()[1]).toMatchObject({ kind: 'approve_summary' });
+});
+
+it('releases a dismissed proposal after a later completed clear but ignores unrelated results', async () => {
+  const context = mount('en');
+  const { app, client } = context;
+  await showProposal(context);
+  client.submit.mockImplementationOnce(async (_command, onAccepted) => {
+    const operationId = 'dismissed-proposal-operation';
+    onAccepted?.(operationId, 1);
+    return { kind: 'accepted', operationId, acceptedSequence: 1 };
+  });
+  app.stdin.write(DOWN);
+  app.stdin.write(ENTER);
+  await waitFor(() => expect(client.commands()).toHaveLength(1));
+
+  const assignment = client.getSnapshot().items[0]!;
+  const state = client.getSnapshot().state!;
+  const laterOperationId = randomUUID();
+  client.change({ connection: 'disconnected', readStatus: 'incomplete' });
+  client.change({ connection: 'connected', readStatus: 'complete', state: { ...state, proposals: [] }, items: [assignment,
+    savedMessage(laterOperationId, 'An unrelated later message', 2),
+    savedResult(laterOperationId, 2, { kind: 'reply', message: 'An unrelated later result' })] });
+  client.proposal({ ...summaryA, objective: 'Next proposal' }, 5);
+  approveSummary(context);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(client.commands()).toHaveLength(1);
+
+  const clearOperationId = randomUUID();
+  const clearResult = { kind: 'notice', message: getLabel('manager.conversation.cleared', 'en') } as const;
+  client.change({ items: [assignment, savedMessage(clearOperationId, CLEAR_COMMAND, 3), savedResult(clearOperationId, 3, clearResult)] });
+  await waitFor(() => expect(app.lastFrame()).toContain(getLabel('manager.summary.confirmation', 'en')));
+  approveSummary(context);
+  await waitFor(() => expect(client.commands()).toHaveLength(2));
   expect(client.commands()[1]).toMatchObject({ kind: 'approve_summary' });
 });
 

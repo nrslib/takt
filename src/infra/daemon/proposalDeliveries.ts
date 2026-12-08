@@ -77,8 +77,12 @@ export class ProposalDeliveries {
     let identity: unknown;
     try { identity = JSON.parse(key) as unknown; } catch { return undefined; }
     if (!Array.isArray(identity) || identity.length !== 2 || typeof identity[0] !== 'string' || !Number.isSafeInteger(identity[1])) return undefined;
-    this.legacyIndex ??= this.readLegacyIndex();
-    const index = await this.legacyIndex;
+    const indexPromise = this.legacyIndex ?? (this.legacyIndex = this.readLegacyIndex());
+    let index: Map<string, LegacyDeliveryReference[]>;
+    try { index = await indexPromise; } catch (error) {
+      if (this.legacyIndex === indexPromise) this.legacyIndex = undefined;
+      throw error;
+    }
     const references = index.get(JSON.stringify(identity)) ?? [];
     const candidates: Array<{ saved: SavedDelivery; path: string; target: string }> = [];
     for (const reference of references) {
@@ -100,7 +104,8 @@ export class ProposalDeliveries {
       const path = join(this.directory, entry.name);
       const raw = await readEntirePrivateFile(path);
       if (raw === undefined) continue;
-      const saved = delivery.parse(JSON.parse(raw.toString('utf8')) as unknown);
+      let saved: SavedDelivery;
+      try { saved = delivery.parse(JSON.parse(raw.toString('utf8')) as unknown); } catch { continue; }
       let identity: unknown;
       try { identity = JSON.parse(saved.key) as unknown; } catch { continue; }
       if (!Array.isArray(identity) || identity.length !== 3 || typeof identity[0] !== 'string'

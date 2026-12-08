@@ -84,6 +84,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
   const submittingProposal = useRef(false);
   const proposalSubmission = useRef<'dismiss' | 'approve' | null>(null);
   const dismissProposalOperation = useRef<string | null>(null);
+  const dismissProposalAcceptedSequence = useRef<number | null>(null);
   const selected = useRef(false);
   const mounted = useRef(true);
   const exiting = useRef(false);
@@ -153,7 +154,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     const content = tools.transcript(entry);
     if (mounted.current && content !== undefined) setEntries((previous) => [...previous, { role: 'tool', content: toDisplayText(content) }]);
   };
-  const send = async (command: ConversationCommand, onAccepted?: (id: string) => void): Promise<string | null> => {
+  const send = async (command: ConversationCommand, onAccepted?: (id: string, acceptedSequence?: number) => void): Promise<string | null> => {
     submitting.current++;
     setSending(true);
     try {
@@ -179,8 +180,12 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
       submittingProposal.current = true;
       proposalSubmission.current = 'dismiss';
       dismissProposalOperation.current = null;
+      dismissProposalAcceptedSequence.current = null;
       const operationId = await send({ kind: 'dismiss_summary', proposalId: proposal.proposalId, revision: proposal.revision, conversationId },
-        (id) => { dismissProposalOperation.current = id; });
+        (id, acceptedSequence) => {
+          dismissProposalOperation.current = id;
+          dismissProposalAcceptedSequence.current = acceptedSequence ?? null;
+        });
       if (operationId !== null && dismissProposalOperation.current === null && submittingProposal.current) dismissProposalOperation.current = operationId;
       if (operationId === null && dismissProposalOperation.current === null) {
         proposalSubmission.current = null;
@@ -301,6 +306,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     if (proposalSubmission.current === null) return;
     const dismissed = proposalSubmission.current === 'dismiss';
     dismissProposalOperation.current = null;
+    dismissProposalAcceptedSequence.current = null;
     proposalSubmission.current = null;
     submittingProposal.current = false;
     if (dismissed) setPending(client.getSnapshot().state?.proposals[0] ?? null);
@@ -322,6 +328,14 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
               finishProposalOperation(item.operationId);
             }
           }
+        }
+        const dismissedSequence = dismissProposalAcceptedSequence.current;
+        if (proposalSubmission.current === 'dismiss' && dismissProposalOperation.current !== null && dismissedSequence !== null
+          && current.items.some((item) => item.kind === 'user_message' && item.message.trim() === CLEAR_COMMAND
+            && item.acceptedSequence > dismissedSequence && current.items.some((result) => result.kind === 'turn_result'
+              && result.operationId === item.operationId && result.acceptedSequence === item.acceptedSequence
+              && result.result.kind === 'notice'))) {
+          finishProposalOperation(dismissProposalOperation.current);
         }
       }
       const state = current.state;
@@ -375,6 +389,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     submittingProposal.current = true;
     proposalSubmission.current = 'approve';
     dismissProposalOperation.current = null;
+    dismissProposalAcceptedSequence.current = null;
     resetChoice();
     if (await send({ kind: 'approve_summary', proposalId: proposal.proposalId, revision: proposal.revision, conversationId }) === null) {
       proposalSubmission.current = null;
