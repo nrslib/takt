@@ -8,7 +8,7 @@ import { stripAnsi } from '../shared/utils/text.js';
 import { managerConversationId, mount, showProposal, waitFor, typeAndSubmit, ESC, ENTER, UP, DOWN } from './helpers/manager-tui-fixtures.js';
 
 describe.each(['ja', 'en'] as const)('goal proposal confirmation in %s', (lang) => {
-  it.each([false, true])('shows the question, registration choices and dismissal explanation with approve=%s', (approve) => {
+  it.each([false, true])('keeps the Manager registration and return-to-conversation choices with approve=%s', (approve) => {
     const text = stripAnsi(renderToString(createElement(ManagerSummaryDialog, { approve, lang }), { columns: 120 }));
     const rows = text.split('\n').slice(1, -1).map((row) => row.replace(/^│\s*|\s*│$/gu, ''));
     expect(rows).toEqual(lang === 'ja' ? [

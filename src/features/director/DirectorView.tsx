@@ -22,12 +22,10 @@ import { useManagerSelection } from '../manager/useManagerSelection.js';
 import { ManagerAnswerDialog } from '../manager/ManagerAnswerDialog.js';
 import { ManagerSelectionDialog } from '../manager/ManagerSelectionDialog.js';
 import { includesPendingQuestion, isPendingHumanQuestion, questionDiscussionMessage, questionProject, type PendingQuestion } from '../manager/inquiryAnswer.js';
-import { ManagerSummaryDialog } from '../manager/ManagerSummaryDialog.js';
-import { formatPendingSummary } from '../manager/summaryDisplay.js';
 import { useConversationToolHistory } from '../manager/useConversationToolHistory.js';
 import { conversationActivityLabel } from '../tui/statusText.js';
 import { measureWidth } from '../../shared/utils/grapheme.js';
-import type { PortOutput } from '../manager/conversationPort.js';
+import type { OperationResult, PortOutput } from '../manager/conversationPort.js';
 import { MAKE_GOAL_COMMAND } from '../manager/conversationCommands.js';
 import { makeGoalRequest } from '../manager/goalProposalRequest.js';
 import { DirectorInventoryDialog, useDirectorInventory } from './DirectorInventoryDialog.js';
@@ -36,6 +34,8 @@ import { useDirectorGoalDeletion } from './useDirectorGoalDeletion.js';
 import { isGoalFinished } from '../../infra/goals/activity.js';
 import type { DirectorNoticeAttribution } from './notificationDisplay.js';
 import { useManagerImages } from '../manager/useManagerImages.js';
+import { DirectorProposalDialog } from './DirectorProposalDialog.js';
+import { useDirectorProposals } from './useDirectorProposals.js';
 
 const DIRECTOR_COMMANDS = [{ command: MAKE_GOAL_COMMAND, labelKey: 'manager.makeGoalDescription' }];
 type DirectorTranscriptKind = 'status' | 'speech' | 'user' | 'queue_receipt';
@@ -68,12 +68,9 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
   const { answerTarget, discussion, finishDiscussion } = questionAnswer;
   const selection = useManagerSelection();
   const savingAnswer = useRef(false);
-  const submittingProposal = useRef(false);
-  const pending = snapshot.state?.proposals[0];
   const running = snapshot.connection === 'connected' ? snapshot.state?.running : null;
   const active = running != null;
   const tools = useConversationToolHistory(client, running, lang, columns, snapshot.items);
-  const shownProposal = tools.state.expanded ? null : pending;
   const queued = snapshot.connection === 'connected' ? snapshot.state?.queuedMessageCount ?? 0 : 0;
   const statusLabel = conversationActivityLabel(
     running?.operationId === activity?.operationId && running?.generation === activity?.generation ? activity?.activity : undefined, lang,
@@ -82,9 +79,6 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
     setActivity((current) => active && current?.operationId === running?.operationId && current?.generation === running?.generation
       ? current : null);
   }, [active, running?.operationId, running?.generation]);
-  const [proposalChoice, setProposalChoice] = useState<{ proposalId: string; revision: number; approve: boolean } | null>(null);
-  const proposalChoiceRef = useRef(proposalChoice);
-  const approve = proposalChoice?.proposalId === pending?.proposalId && proposalChoice?.revision === pending?.revision && proposalChoice?.approve === true;
   const currentSnapshot = snapshot.connection === 'connected' && snapshot.readStatus === 'complete';
   const questions: PendingQuestion[] = snapshot.items.flatMap((item): PendingQuestion[] => {
     if (item.kind !== 'inquiry' || !isPendingHumanQuestion(item.inquiry.question)) return [];
@@ -129,6 +123,17 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
       ? `${toSingleLineText(attribution.context)} · ${message.slice(attribution.prefixLength)}` : message;
     append(`${author}｜${content}`, 'speech');
   };
+  const appendResult = (result: OperationResult): void => {
+    const message = result.kind === 'goal_registered'
+      ? getLabel('manager.goalRegistered', lang, { name: result.goal.objective, id: result.goal.id, branch: result.goal.branch })
+      : result.message;
+    if (message !== '') {
+      if (result.kind === 'reply') appendNotice(message);
+      else append(message);
+    }
+  };
+  const proposals = useDirectorProposals(client, snapshot, rows, width, lang, append, appendResult,
+    () => { void refreshSnapshot(); });
   const edit = (next: typeof editor): void => { editorRef.current = next; setEditor(next); completion.reset(); };
   const editAnswer = (next: typeof editor): void => { answerEditorRef.current = next; setAnswerEditor(next); completion.reset(); };
   const editDiscussion = (next: typeof editor): void => { discussionEditorRef.current = next; setDiscussionEditor(next); completion.reset(); };
@@ -163,14 +168,8 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
         displayedMessages.current.add(output.operationId);
         append(output.message, 'user');
       } else if (output.kind === 'result') {
-        if (deletion.observeResult(output.operationId, output.result)) return;
-        const message = output.result.kind === 'goal_registered'
-          ? getLabel('manager.goalRegistered', lang, { name: output.result.goal.objective, id: output.result.goal.id, branch: output.result.goal.branch })
-          : output.result.message;
-        if (message !== '') {
-          if (output.result.kind === 'reply') appendNotice(message);
-          else append(message);
-        }
+        if (deletion.observeResult(output.operationId, output.result) || proposals.observeResult(output.operationId, output.result)) return;
+        appendResult(output.result);
       } else if (output.kind === 'activity' || output.kind === 'turn_text') {
         const current = client.getSnapshot();
         const turn = current.state?.running;
@@ -202,15 +201,14 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
     }
   }, [snapshot.items, startedAt]);
 
-  const summary = shownProposal == null ? '' : formatPendingSummary(shownProposal, lang);
   const questionInput = answerTarget !== null || discussion !== null;
   const visibleEditor = discussion !== null ? discussionEditor : answerTarget !== null ? answerEditor : editor;
   const completion = useConversationSkillCompletion(visibleEditor.text,
-    answerTarget === null && selection.selection === null && inventory.navigation === null,
+    answerTarget === null && selection.selection === null && inventory.navigation === null && proposals.navigation === null,
     discussion === null ? resolveSlashCompletions(editor.text, lang, { formalSpec: false }, DIRECTOR_COMMANDS) : []);
   const [imageNotice, setImageNotice] = useState<string | null>(null);
   const images = useManagerImages({ lang, client, connection: snapshot.connection,
-    enabled: answerTarget === null && selection.selection === null && inventory.navigation === null
+    enabled: answerTarget === null && selection.selection === null && inventory.navigation === null && proposals.navigation === null
       && deletion.confirmation === null && !savingAnswer.current && !exiting.current,
     insert: (text) => {
       if (discussion === null) edit(applyEditorKey(editorRef.current, { kind: 'insert', text }));
@@ -218,21 +216,19 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
     },
     notice: setImageNotice,
   });
-  const modal = selection.selection !== null || questionInput || inventory.navigation !== null;
+  const modal = selection.selection !== null || questionInput || inventory.navigation !== null || proposals.navigation !== null;
   const promptRows = Math.min(MAX_VISIBLE_ROWS, layoutPromptRows(visibleEditor.text, visibleEditor.cursor, width).rows.length);
-  const summaryRows = summary === '' ? 0 : 6 + summary.split('\n').reduce((total, line) =>
-    total + Math.max(1, Math.ceil(measureWidth(line) / Math.max(1, columns))), 0);
   const statusRows = Number(queued > 0) + Number(pendingQuestionCount > 0) + (active ? 2 : 0);
   const snapshotError = snapshot.error === null ? null : toDisplayText(snapshot.error);
   const interruptionNotice = snapshot.state?.interrupted ? getLabel('manager.conversation.interrupted', lang) : null;
-  const toolHeight = tools.height(modal ? 0 : Math.max(1, rows - promptRows - summaryRows - 3
+  const toolHeight = tools.height(modal ? 0 : Math.max(1, rows - promptRows - 3
     - Number(snapshot.error !== null) - Number(imageNotice !== null) - Number(snapshot.connection !== 'connected') - Number(snapshot.readStatus !== 'complete')
     - Number(snapshot.state?.interrupted === true) - Number(deletion.waiting) - statusRows - Math.min(3, completion.completions.length)));
   const pasteText = (text: string): void => {
     if (exiting.current) return;
     if (images.hasPending()) { images.defer(() => currentHandlers.current?.pasteText(text)); return; }
     images.paste.flushPending();
-    if (selection.isOpen() || inventory.isOpen() || deletion.confirmation !== null || savingAnswer.current) return;
+    if (proposals.isOpen() || selection.isOpen() || inventory.isOpen() || deletion.confirmation !== null || savingAnswer.current) return;
     if (answerTarget !== null) questionAnswer.switchToFreeText();
     if (answerTarget?.stage === 'report') return;
     if (discussion !== null) editDiscussion(applyEditorKey(discussionEditorRef.current, { kind: 'paste', text }));
@@ -268,6 +264,7 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
     if (exiting.current) return;
     if (key.ctrl && (input === 'c' || input === 'd')) { exiting.current = true; void images.stop(); onExit(); return; }
     if (images.hasPending()) { images.defer(() => currentHandlers.current?.handleInput(input, key)); return; }
+    if (proposals.handleInput(key)) return;
     if (savingAnswer.current || deletion.handleInput(input, key, inventory.readSelectedGoal()) || inventory.handleInput(key)) return;
     if (selection.isOpen()) {
       selection.handleInput(key, (selected) => {
@@ -315,6 +312,7 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
       }
       return;
     }
+    if (key.ctrl && input === 'p') { proposals.open(); return; }
     if (key.ctrl && (input === 'g' || input === 'l')) {
       inventory.open(input === 'g' ? 'director_goal' : 'director_manager');
       return;
@@ -332,24 +330,6 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
       return;
     }
     if (completion.handleInput(key, (text) => edit(replaceEditorText(editorRef.current, text)))) return;
-    if (shownProposal != null && editorRef.current.text.length === 0 && (key.upArrow || key.downArrow || key.return || key.escape)) {
-      if (key.upArrow || key.downArrow) {
-        proposalChoiceRef.current = { proposalId: shownProposal.proposalId, revision: shownProposal.revision, approve: key.upArrow };
-        setProposalChoice(proposalChoiceRef.current);
-        return;
-      }
-      const current = client.getSnapshot();
-      if (submittingProposal.current || current.connection !== 'connected' || current.readStatus !== 'complete'
-        || current.state?.running != null || current.state?.proposals[0]?.proposalId !== shownProposal.proposalId || current.state.proposals[0]?.revision !== shownProposal.revision) return;
-      submittingProposal.current = true;
-      const chosen = proposalChoiceRef.current;
-      void client.submit(chosen?.proposalId === shownProposal.proposalId && chosen.revision === shownProposal.revision && chosen.approve && !key.escape
-        ? { kind: 'approve_summary', proposalId: shownProposal.proposalId, revision: shownProposal.revision, conversationId: current.state.conversationId }
-        : { kind: 'dismiss_summary', proposalId: shownProposal.proposalId, revision: shownProposal.revision, conversationId: current.state.conversationId }).then((result) => {
-        if (result.kind === 'error') append(result.message);
-      }).catch((error: unknown) => append(getErrorMessage(error))).finally(() => { submittingProposal.current = false; });
-      return;
-    }
     if (key.escape) {
       const running = snapshot.state?.running;
       if (running !== undefined && running !== null) void client.submit({ kind: 'abort_turn', operationId: running.operationId, generation: running.generation })
@@ -371,20 +351,14 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
   };
   currentHandlers.current = { pasteText, handleInput };
   useInput(handleInput);
-  const choosingProposal = !modal && shownProposal != null && editor.text.length === 0;
-  const canDecideProposal = snapshot.connection === 'connected' && snapshot.readStatus === 'complete' && !active;
-  const navigationKeys = 'Ctrl+R·Ctrl+G·Ctrl+L·Ctrl+O·Ctrl+C';
-  const abbreviatedKeys = '^R·^G·^L·^O·^C';
-  const hints = choosingProposal
-    ? canDecideProposal
-      ? [getLabel('director.proposalInputHint', lang), getLabel('director.compactProposalInputHint', lang),
-        `↑↓·Enter·Esc·${navigationKeys}`, `↑↓·↵·Esc·${abbreviatedKeys}`]
-      : [getLabel('director.navigationInputHint', lang), getLabel('director.compactNavigationInputHint', lang), navigationKeys, abbreviatedKeys]
-    : [getLabel('director.inputHint', lang), getLabel('director.compactInputHint', lang), `Enter·${navigationKeys}`, `↵·${abbreviatedKeys}`];
+  const navigationKeys = 'Ctrl+P·Ctrl+R·Ctrl+G·Ctrl+L·Ctrl+O·Ctrl+C';
+  const abbreviatedKeys = '^P·^R·^G·^L·^O·^C';
+  const hints = [getLabel('director.inputHint', lang), getLabel('director.compactInputHint', lang),
+    `Enter·${navigationKeys}`, `↵·${abbreviatedKeys}`];
   const promptHint = hints.find((hint) => measureWidth(hint) <= columns) ?? hints.at(-1)!;
   return <Box flexDirection="column" width={columns}>
     <TranscriptView entries={entries} userMessageColors={FALLBACK_USER_MESSAGE_COLORS} />
-    {summary !== '' && !modal && <Text>{summary}</Text>}
+    <DirectorProposalDialog proposals={proposals} lang={lang} />
     {deletion.confirmation === null
       ? <DirectorInventoryDialog inventory={inventory} lang={lang} canDeleteGoal={deletion.canConfirm
         && inventory.selectedGoal !== undefined && isGoalFinished(inventory.selectedGoal.goal)}
@@ -394,8 +368,6 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
           - (snapshotError === null ? 0 : countWrappedTextRows(snapshotError, columns))
           - (interruptionNotice === null ? 0 : countWrappedTextRows(interruptionNotice, columns))} />}
     {deletion.waiting && <Text dimColor>{getLabel('director.inventory.deleteWaiting', lang)}</Text>}
-    {shownProposal != null && !modal && <ManagerSummaryDialog approve={approve} lang={lang}
-      dismissal={{ label: getLabel('director.dismissProposal', lang), hint: getLabel('director.proposalHint', lang) }} />}
     {selection.selection !== null && <ManagerSelectionDialog selection={selection.selection} lang={lang} />}
     {answerTarget !== null && selection.selection === null && <ManagerAnswerDialog answerTarget={answerTarget}
       bodyText={questionAnswer.bodyText} bodyRange={questionAnswer.bodyRange} lang={lang} />}
@@ -421,6 +393,6 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
       placeholder={getLabel(discussion !== null ? 'manager.discussionPlaceholder'
         : answerTarget !== null ? 'manager.answerPrompt' : 'director.placeholder', lang)}
       completions={completion.completions} completionIndex={completion.completionIndex} maxVisibleCompletions={3}
-      disabled={selection.selection !== null || inventory.navigation !== null || answerTarget?.stage === 'report'} />}
+      disabled={selection.selection !== null || inventory.navigation !== null || proposals.navigation !== null || answerTarget?.stage === 'report'} />}
   </Box>;
 }

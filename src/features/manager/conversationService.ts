@@ -407,7 +407,9 @@ export function createConversationTurnService(configDirectory: string, runtime: 
                 pending = { proposalId: selected === undefined ? randomUUID() : selected.proposalId,
                   revision: selected === undefined ? 1 : nextRevision(selected.revision), repositoryDirectory, managerId, summary: content };
                 proposals = replaceProposal(state.current, pending, action.kind === 'create');
-                proposalEvent = { proposals: [pending], message: `${pending.proposalId} (v${pending.revision}): ${content.objective}` };
+                proposalEvent = { proposals: [pending], message: getLabel(
+                  selected === undefined ? 'director.proposalCreated' : 'director.proposalUpdated', language,
+                  { id: pending.proposalId, revision: String(pending.revision), objective: content.objective }) };
               }
             }
             if (output.summary !== null && human && command.requestProposal === true && !verify && assignment.kind !== 'daemon') {
