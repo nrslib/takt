@@ -129,6 +129,18 @@ describe('command system input adapter', () => {
     });
   });
 
+  it('does not expose command output or the parse error when JSON output is invalid', async () => {
+    const token = 'ghp_ABCDEF0123456789';
+    doubles.run.mockResolvedValue({ ...result, stdout: token });
+
+    const error = await resolveCommandInput({ ...input, output: 'json' }, options, state()).catch((reason: unknown) => reason);
+
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toBe('Command system input returned invalid JSON');
+    expect(error).not.toHaveProperty('cause');
+    expect((error as Error).message).not.toContain(token);
+  });
+
   it.each([
     { outputLimitExceeded: true, exitCode: 0 },
     { outputLimitExceeded: true, timedOut: true },

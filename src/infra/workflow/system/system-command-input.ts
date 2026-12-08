@@ -56,7 +56,13 @@ export async function resolveCommandInput(
     stderr: redactExecutionSecrets(result.stderr),
   };
   if (input.output === 'json' && result.exitCode === 0 && !result.timedOut) {
-    resolved.json = redactExecutionValue(JSON.parse(result.stdout) as unknown);
+    let parsedJson: unknown;
+    try {
+      parsedJson = JSON.parse(result.stdout) as unknown;
+    } catch {
+      throw new Error('Command system input returned invalid JSON');
+    }
+    resolved.json = redactExecutionValue(parsedJson);
   }
   return resolved;
 }
