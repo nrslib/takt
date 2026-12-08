@@ -27,6 +27,7 @@ import type { MergeMethod } from '../../core/models/config-types.js';
 import type { PrExecutionContext } from '../../core/workflow/system/pr-execution-context.js';
 import { getSelfTaskProcessIdentity, getTaskProcessIdentity } from './taskProcessIdentity.js';
 import { assertTaskStopHandled } from './taskStop.js';
+import { assertTaskExecutionCurrent, TaskExecutionSupersededError } from './taskExecutionOwnership.js';
 
 export interface PrMergeTaskInput {
   prNumber: number; headBranch: string; baseBranch: string; headSha: string;
@@ -107,6 +108,7 @@ export class TaskLifecycleService {
         status, created_at: nowIso(), started_at: status === 'running' ? nowIso() : null, completed_at: null,
         owner_pid: status === 'running' ? process.pid : null,
         owner_start_time: status === 'running' ? ownerStartTime : null,
+        ...(status === 'running' ? { execution_id: randomUUID() } : {}),
         ...(input.goalId === undefined ? {} : { goal_id: input.goalId }),
         worktree: true, worktree_path: input.worktreePath,
         source: 'pr_review', pr_number: input.prNumber, branch: input.headBranch,
@@ -138,10 +140,11 @@ export class TaskLifecycleService {
     }));
   }
 
-  recordPrMergeClonePrepared(taskName: string): void {
+  recordPrMergeClonePrepared(taskName: string, executionId?: string): void {
     this.store.update((current) => {
       const index = current.tasks.findIndex((task) => task.name === taskName);
       const task = current.tasks[index];
+      assertTaskExecutionCurrent(task, executionId);
       if (task?.status !== 'running' || task.merge_task !== true) {
         throw new Error(`Running PR merge task not found: ${taskName}`);
       }
@@ -151,10 +154,11 @@ export class TaskLifecycleService {
     });
   }
 
-  recordPrMergeKnownRemoteHead(taskName: string, headSha: string): void {
+  recordPrMergeKnownRemoteHead(taskName: string, headSha: string, executionId?: string): void {
     this.store.update((current) => {
       const index = current.tasks.findIndex((task) => task.name === taskName);
       const task = current.tasks[index];
+      assertTaskExecutionCurrent(task, executionId);
       if (task?.status !== 'running' || task.merge_task !== true) {
         throw new Error(`Running PR merge task not found: ${taskName}`);
       }
@@ -167,10 +171,12 @@ export class TaskLifecycleService {
   recordPrMergePushedHead(
     taskName: string, headSha: string, previousRemoteHeadSha: string,
     source: NonNullable<TaskFileData['merge_push_source']>,
+    executionId?: string,
   ): void {
     this.store.update((current) => {
       const index = current.tasks.findIndex((task) => task.name === taskName);
       const task = current.tasks[index];
+      assertTaskExecutionCurrent(task, executionId);
       if ((task?.status !== 'running' && task?.status !== 'failed') || task.merge_task !== true) {
         throw new Error(`Active or failed PR merge task not found: ${taskName}`);
       }
@@ -523,7 +529,7 @@ export class TaskLifecycleService {
     }
 
     this.store.update((current) => {
-      const index = this.findActiveTaskIndex(current.tasks, result.task.name);
+      const index = this.findActiveTaskIndex(current.tasks, result.task.name, result.task.executionId);
       if (index === -1) {
         throw new Error(`Task not found: ${result.task.name}`);
       }
@@ -557,7 +563,7 @@ export class TaskLifecycleService {
     };
 
     this.store.update((current) => {
-      const index = this.findActiveTaskIndex(current.tasks, result.task.name);
+      const index = this.findActiveTaskIndex(current.tasks, result.task.name, result.task.executionId);
       if (index === -1) {
         throw new Error(`Task not found: ${result.task.name}`);
       }
@@ -604,9 +610,26 @@ export class TaskLifecycleService {
     return this.tasksFile;
   }
 
+  completeReportCleanup(taskName: string, executionId: string, runSlugs: readonly string[]): void {
+    this.store.update((current) => {
+      const index = current.tasks.findIndex((task) => task.name === taskName
+        && task.status === 'running' && task.execution_id === executionId
+        && task.remote_assignment === undefined);
+      if (index === -1) throw new TaskExecutionSupersededError(executionId);
+      if (runSlugs.length === 0) return undefined;
+      const task = current.tasks[index]!;
+      const cleaned = new Set(runSlugs);
+      const remaining = task.report_cleanup_run_slugs?.filter((slug) => !cleaned.has(slug));
+      const tasks = [...current.tasks];
+      tasks[index] = { ...task, report_cleanup_run_slugs: remaining?.length ? remaining : undefined };
+      return { tasks };
+    });
+  }
+
   updateRunningTaskExecution(
     taskName: string,
     execution: {
+      executionId?: string;
       runSlug: string;
       worktreePath?: string;
       branch?: string;
@@ -617,6 +640,7 @@ export class TaskLifecycleService {
     try {
       this.store.update((current) => {
         const index = current.tasks.findIndex((task) => task.name === taskName && task.status === 'running');
+        assertTaskExecutionCurrent(current.tasks[index], execution.executionId);
         if (index === -1) {
           throw new Error(`Running task not found for execution update: ${taskName}`);
         }
@@ -661,7 +685,7 @@ export class TaskLifecycleService {
     };
 
     this.store.update((current) => {
-      const index = this.findActiveTaskIndex(current.tasks, result.task.name);
+      const index = this.findActiveTaskIndex(current.tasks, result.task.name, result.task.executionId);
       if (index === -1) {
         throw new Error(`Task not found: ${result.task.name}`);
       }
@@ -704,8 +728,10 @@ export class TaskLifecycleService {
     });
   }
 
-  private findActiveTaskIndex(tasks: TaskRecord[], name: string): number {
-    return tasks.findIndex((task) => task.name === name && (task.status === 'running' || task.status === 'pending'));
+  private findActiveTaskIndex(tasks: TaskRecord[], name: string, executionId: string | undefined): number {
+    const index = tasks.findIndex((task) => task.name === name && (task.status === 'running' || task.status === 'pending'));
+    assertTaskExecutionCurrent(tasks[index], executionId);
+    return index;
   }
 
   private isRunningTaskStale(task: TaskRecord): boolean {

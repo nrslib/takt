@@ -26,7 +26,7 @@ describe('resume snapshot for declared report references', () => {
     { changed: false, callInstance: 2 },
     { changed: true, callInstance: 1 },
     { changed: true, callInstance: 2 },
-  ])('transfers the saved mapping only for the same call instance (hash changed=$changed, call=$callInstance)', ({ changed, callInstance }) => {
+  ])('transfers the saved mapping only for the same call instance (hash changed=$changed, call=$callInstance)', async ({ changed, callInstance }) => {
     const cwd = mkdtempSync(join(tmpdir(), 'takt-resume-consumer-key-'));
     directories.push(cwd);
     const oldChild = attachWorkflowOpaqueRef<WorkflowConfig>({
@@ -55,7 +55,7 @@ describe('resume snapshot for declared report references', () => {
     writeFileSync(join(origin, otherDirectory, 'sibling.md'), 'OTHER');
     const oldKey = buildResumeReportConsumerKeyFromStack(stack)!;
     const otherStack = [buildWorkflowResumePointEntry(parent, 'delegate-b', 'workflow_call', 1, undefined, 1), stack[1]!];
-    inheritResumeReportSnapshot({
+    await inheritResumeReportSnapshot({
       cwd, sourceRunSlug: 'origin-run', targetRunSlug: 'source-run',
       resumeReportConsumers: [
         { consumerKey: oldKey, reportDirectories: [selectedDirectory, siblingDirectory],
@@ -83,7 +83,7 @@ describe('resume snapshot for declared report references', () => {
     expect(entry.consumerKey).toBe(buildResumeReportConsumerKeyFromStack([
       currentCall, buildWorkflowResumePointEntry(child, 'consume', 'agent', 1),
     ]));
-    const manifest = inheritResumeReportSnapshot({
+    const manifest = await inheritResumeReportSnapshot({
       cwd, sourceRunSlug: 'source-run', targetRunSlug: 'resumed-run', resumeReportConsumers: [entry],
     });
     const reports = buildRunPaths(cwd, 'resumed-run').reportsRootAbs;
@@ -111,7 +111,7 @@ describe('resume snapshot for declared report references', () => {
     });
   });
 
-  it('resolves a saved body only when every ancestor call instance matches', () => {
+  it('resolves a saved body only when every ancestor call instance matches', async () => {
     const cwd = mkdtempSync(join(tmpdir(), 'takt-resume-ancestor-calls-'));
     directories.push(cwd);
     const outer = makeWorkflowResumePointEntry({ workflow: 'parent', workflow_ref: 'parent', step: 'delegate', kind: 'workflow_call', occurrence: 2, call_instance: 1 });
@@ -121,7 +121,7 @@ describe('resume snapshot for declared report references', () => {
     const savedDirectory = 'subworkflows/saved-peer';
     mkdirSync(join(sourceReports, savedDirectory), { recursive: true });
     writeFileSync(join(sourceReports, savedDirectory, 'sibling.md'), 'SAVED');
-    inheritResumeReportSnapshot({
+    await inheritResumeReportSnapshot({
       cwd, sourceRunSlug: 'source-run', targetRunSlug: 'resumed-run',
       resumeReportConsumers: [{
         consumerKey: buildResumeReportConsumerKeyFromStack([outer, inner, active])!,

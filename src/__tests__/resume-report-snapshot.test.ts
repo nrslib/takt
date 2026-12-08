@@ -3,7 +3,7 @@
  * 実ファイルを使う統合テスト。
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { createHash } from 'node:crypto';
+import { createHash, webcrypto } from 'node:crypto';
 
 // 公開・manifest 保存境界への障害注入と、並行 resume の競合シミュレーション用の
 // フック。既定は実 fs へのパススルー。
@@ -14,48 +14,54 @@ const fsControl = vi.hoisted(() => ({
   failLstatForPath: undefined as string | undefined,
   beforeOpenPath: undefined as string | undefined,
   beforeOpen: undefined as (() => void) | undefined,
+  beforeReaddirPath: undefined as string | undefined,
+  beforeReaddir: undefined as (() => void) | undefined,
 }));
 
-vi.mock('node:fs', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('node:fs')>();
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
   return {
     ...actual,
-    openSync: ((path: Parameters<typeof actual.openSync>[0], ...args: unknown[]) => {
+    open: (async (path: Parameters<typeof actual.open>[0], ...args: unknown[]) => {
       if (fsControl.beforeOpenPath === String(path)) {
         fsControl.beforeOpenPath = undefined;
         const beforeOpen = fsControl.beforeOpen;
         fsControl.beforeOpen = undefined;
         beforeOpen?.();
       }
-      return Reflect.apply(actual.openSync, actual, [path, ...args]) as number;
-    }) as typeof actual.openSync,
-    lstatSync: ((path: Parameters<typeof actual.lstatSync>[0], options?: Parameters<typeof actual.lstatSync>[1]) => {
+      return Reflect.apply(actual.open, actual, [path, ...args]) as ReturnType<typeof actual.open>;
+    }) as typeof actual.open,
+    lstat: (async (path: Parameters<typeof actual.lstat>[0], options?: Parameters<typeof actual.lstat>[1]) => {
       if (fsControl.failLstatForPath === String(path)) {
         const error = new Error(`permission denied: ${String(path)}`) as NodeJS.ErrnoException;
         error.code = 'EACCES';
         throw error;
       }
-      return actual.lstatSync(path, options as never);
-    }) as typeof actual.lstatSync,
-    renameSync: ((src: Parameters<typeof actual.renameSync>[0], dest: Parameters<typeof actual.renameSync>[1]) => {
+      return actual.lstat(path, options as never);
+    }) as typeof actual.lstat,
+    rename: (async (src: Parameters<typeof actual.rename>[0], dest: Parameters<typeof actual.rename>[1]) => {
       if (fsControl.failRenameToPredicate?.(String(dest))) {
         throw new Error(`injected rename failure: ${String(dest)}`);
       }
-      return actual.renameSync(src, dest);
-    }) as typeof actual.renameSync,
-    rmSync: ((path: Parameters<typeof actual.rmSync>[0], options?: Parameters<typeof actual.rmSync>[1]) => {
+      return actual.rename(src, dest);
+    }) as typeof actual.rename,
+    rm: (async (path: Parameters<typeof actual.rm>[0], options?: Parameters<typeof actual.rm>[1]) => {
       if (fsControl.failRmForPrefix !== undefined && String(path).startsWith(fsControl.failRmForPrefix)) {
         throw new Error(`injected rm failure: ${String(path)}`);
       }
-      return actual.rmSync(path, options);
-    }) as typeof actual.rmSync,
-    readdirSync: ((path: Parameters<typeof actual.readdirSync>[0], options?: unknown) => {
+      return actual.rm(path, options);
+    }) as typeof actual.rm,
+    readdir: (async (path: Parameters<typeof actual.readdir>[0], options?: unknown) => {
+      if (fsControl.beforeReaddirPath === String(path)) {
+        fsControl.beforeReaddirPath = undefined;
+        fsControl.beforeReaddir?.();
+      }
       if (fsControl.emptyReaddirOncePath !== undefined && String(path) === fsControl.emptyReaddirOncePath) {
         fsControl.emptyReaddirOncePath = undefined;
         return [];
       }
-      return (actual.readdirSync as (p: unknown, o?: unknown) => unknown)(path, options);
-    }) as typeof actual.readdirSync,
+      return (actual.readdir as (p: unknown, o?: unknown) => unknown)(path, options);
+    }) as typeof actual.readdir,
   };
 });
 
@@ -78,6 +84,7 @@ import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
+  cleanupResumeReportSnapshots,
   inheritResumeReportSnapshot,
   readResumeReportSnapshotManifest,
   RESUME_ARTIFACTS_FILE_NAME,
@@ -102,16 +109,21 @@ describe('inheritResumeReportSnapshot', () => {
     fsControl.failLstatForPath = undefined;
     fsControl.beforeOpenPath = undefined;
     fsControl.beforeOpen = undefined;
+    fsControl.beforeReaddirPath = undefined;
+    fsControl.beforeReaddir = undefined;
     cwd = mkdtempSync(join(TEST_TMPDIR, 'takt-resume-snapshot-'));
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     fsControl.failRenameToPredicate = undefined;
     fsControl.emptyReaddirOncePath = undefined;
     fsControl.failRmForPrefix = undefined;
     fsControl.failLstatForPath = undefined;
     fsControl.beforeOpenPath = undefined;
     fsControl.beforeOpen = undefined;
+    fsControl.beforeReaddirPath = undefined;
+    fsControl.beforeReaddir = undefined;
     rmSync(cwd, { recursive: true, force: true });
   });
 
@@ -125,9 +137,9 @@ describe('inheritResumeReportSnapshot', () => {
     expect(leftovers).toEqual([]);
   }
 
-  function captureError(operation: () => void): Error {
+  async function captureError(operation: () => Promise<unknown>): Promise<Error> {
     try {
-      operation();
+      await operation();
     } catch (error) {
       expect(error).toBeInstanceOf(Error);
       return error as Error;
@@ -146,7 +158,251 @@ describe('inheritResumeReportSnapshot', () => {
     }
   }
 
-  it('copies every file (nested dirs and versioned history included) with matching hashes', () => {
+  function pauseNextDigest() {
+    let release!: () => void;
+    const paused = new Promise<void>((resolve) => { release = resolve; });
+    let entered = false;
+    const digest = webcrypto.subtle.digest.bind(webcrypto.subtle);
+    vi.spyOn(webcrypto.subtle, 'digest').mockImplementationOnce(async (...args) => {
+      entered = true;
+      await paused;
+      return digest(...args);
+    });
+    return { release, wait: () => vi.waitFor(() => expect(entered).toBe(true), { timeout: 1_000 }) };
+  }
+
+  it('inherits public work files and execution index and versions without filtering their contents', async () => {
+    const files = {
+      'plan.md': 'plan',
+      'public/.takt-report-internal/review.md': 'public review',
+      'agent-work/scratch.txt': 'agent work',
+      '.takt-report-internal/executions/index.json': '{"version":1}',
+      '.takt-report-internal/executions/versions/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/review.md': 'fixed review',
+    };
+    seedSourceRun('source-run', files);
+
+    await inheritResumeReportSnapshot({ cwd, sourceRunSlug: 'source-run', targetRunSlug: 'target-run' });
+
+    const reports = buildRunPaths(cwd, 'target-run').reportsAbs;
+    for (const [path, content] of Object.entries(files)) {
+      expect(readFileSync(join(reports, path), 'utf8')).toBe(content);
+    }
+  });
+
+  it('keeps reports unpublished while asynchronous hashing is pending and publishes a complete snapshot afterwards', async () => {
+    seedSourceRun('source-run', { 'plan.md': 'plan', 'nested/review.md': 'review' });
+    const target = buildRunPaths(cwd, 'target-run');
+    const paused = pauseNextDigest();
+    const copying = Promise.resolve().then(() => inheritResumeReportSnapshot({
+      cwd, sourceRunSlug: 'source-run', targetRunSlug: 'target-run',
+    }));
+    void copying.catch(() => {});
+    try {
+      await paused.wait();
+      expect(readdirSync(target.runRootAbs).some((name) => name.startsWith('.reports-inherit-tmp-'))).toBe(true);
+      expect(existsSync(target.reportsAbs)).toBe(false);
+      expect(readResumeReportSnapshotManifest(cwd, 'target-run')).toBeUndefined();
+      paused.release();
+      const manifest = await copying;
+      expect(readResumeReportSnapshotManifest(cwd, 'target-run')).toEqual(manifest);
+      for (const entry of manifest.files) {
+        const content = readFileSync(join(target.reportsAbs, entry.path));
+        expect(entry.sha256).toBe(sha256(content));
+        expect(entry.size).toBe(content.length);
+      }
+      expect(manifest.files.map((entry) => entry.path)).toEqual(['nested/review.md', 'plan.md']);
+      expectNoLeftovers('target-run');
+    } finally {
+      paused.release();
+      await Promise.allSettled([copying]);
+    }
+  });
+
+  it.each([false, true])('retains active staging during cleanup and reclaims leftovers only after the copy ends (dedicated=%s)', async (dedicated) => {
+    seedSourceRun('source-run', { 'plan.md': 'plan', 'nested/review.md': 'review' });
+    const runsDirectory = dedicated ? join(cwd, 'state/runs') : undefined;
+    if (runsDirectory !== undefined) {
+      mkdirSync(join(cwd, 'state'));
+      renameSync(join(cwd, '.takt/runs'), runsDirectory);
+    }
+    const target = runsDirectory === undefined ? buildRunPaths(cwd, 'target-run')
+      : buildRunPathsFromRunsDirectory(runsDirectory, 'target-run');
+    const paused = pauseNextDigest();
+    const copying = inheritResumeReportSnapshot({ cwd, runsDirectory, sourceRunSlug: 'source-run', targetRunSlug: 'target-run' });
+    void copying.catch(() => {});
+    try {
+      await paused.wait();
+      const staging = join(target.runRootAbs, readdirSync(target.runRootAbs).find((name) => name.startsWith('.reports-inherit-tmp-'))!);
+      const identity = statSync(staging);
+      expect(await cleanupResumeReportSnapshots({ cwd, ...(runsDirectory === undefined ? {} : { runsDirectory }), runSlugs: ['target-run'] })).toEqual([]);
+      expect(statSync(staging)).toMatchObject({ ino: identity.ino, dev: identity.dev });
+      paused.release();
+      await copying;
+      expect(readFileSync(join(target.reportsAbs, 'plan.md'), 'utf8')).toBe('plan');
+      const abandoned = join(target.runRootAbs, '.reports-inherit-tmp-finished');
+      mkdirSync(abandoned);
+      writeFileSync(join(abandoned, 'partial.md'), 'partial');
+      expect(await cleanupResumeReportSnapshots({ cwd, ...(runsDirectory === undefined ? {} : { runsDirectory }), runSlugs: ['target-run'] })).toEqual(['target-run']);
+      expect(existsSync(abandoned)).toBe(false);
+      expect(readFileSync(join(target.reportsAbs, 'plan.md'), 'utf8')).toBe('plan');
+    } finally { paused.release(); await Promise.allSettled([copying]); }
+  });
+
+  it('publishes complete snapshots for independent simultaneous inheritances', async () => {
+    seedSourceRun('source-run', { 'plan.md': 'plan' });
+    const paused = pauseNextDigest();
+    const first = Promise.resolve().then(() => inheritResumeReportSnapshot({
+      cwd, sourceRunSlug: 'source-run', targetRunSlug: 'target-a',
+    }));
+    void first.catch(() => {});
+    try {
+      await paused.wait();
+      await inheritResumeReportSnapshot({ cwd, sourceRunSlug: 'source-run', targetRunSlug: 'target-b' });
+      paused.release();
+      await first;
+      for (const slug of ['target-a', 'target-b']) {
+        expect(readFileSync(join(buildRunPaths(cwd, slug).reportsAbs, 'plan.md'), 'utf8')).toBe('plan');
+        expect(readResumeReportSnapshotManifest(cwd, slug)?.targetRunSlug).toBe(slug);
+        expectNoLeftovers(slug);
+      }
+    } finally {
+      paused.release();
+      await Promise.allSettled([first]);
+    }
+  });
+
+  it('preserves an active staging directory when another inheritance publishes the same target', async () => {
+    seedSourceRun('source-a', { 'plan.md': 'plan from A' });
+    seedSourceRun('source-b', { 'plan.md': 'plan from B' });
+    const target = buildRunPaths(cwd, 'target-run');
+    const paused = pauseNextDigest();
+    const first = Promise.resolve().then(() => inheritResumeReportSnapshot({
+      cwd, sourceRunSlug: 'source-a', targetRunSlug: 'target-run',
+    }));
+    void first.catch(() => {});
+    try {
+      await paused.wait();
+      const name = readdirSync(target.runRootAbs).find((entry) => entry.startsWith('.reports-inherit-tmp-'));
+      expect(name).toBeDefined();
+      const staging = join(target.runRootAbs, name!);
+      const identity = statSync(staging);
+      const winner = await inheritResumeReportSnapshot({ cwd, sourceRunSlug: 'source-b', targetRunSlug: 'target-run' });
+      expect(await cleanupResumeReportSnapshots({ cwd, runSlugs: ['target-run'] })).toEqual([]);
+      expect(statSync(staging).ino).toBe(identity.ino);
+      expect(statSync(staging).dev).toBe(identity.dev);
+      paused.release();
+      await expect(first).rejects.toThrow();
+      expect(readFileSync(join(target.reportsAbs, 'plan.md'), 'utf8')).toBe('plan from B');
+      expect(readResumeReportSnapshotManifest(cwd, 'target-run')).toEqual(winner);
+      expectNoLeftovers('target-run');
+    } finally {
+      paused.release();
+      await Promise.allSettled([first]);
+    }
+  });
+
+  it('removes abandoned inheritance directories from source and target before completing resume', async () => {
+    seedSourceRun('source-run', { 'plan.md': 'plan' });
+    const roots = ['source-run', 'target-run'].map((slug) => buildRunPaths(cwd, slug).runRootAbs);
+    const leftovers = roots.map((root) => join(root, '.reports-inherit-tmp-2147483647-abandoned'));
+    for (const path of leftovers) {
+      mkdirSync(join(path, 'nested'), { recursive: true });
+      writeFileSync(join(path, 'nested', 'partial.md'), 'interrupted copy');
+    }
+
+    await cleanupResumeReportSnapshots({ cwd, runSlugs: ['source-run', 'target-run'] });
+    await inheritResumeReportSnapshot({ cwd, sourceRunSlug: 'source-run', targetRunSlug: 'target-run' });
+
+    for (const path of leftovers) expect(existsSync(path)).toBe(false);
+    expect(readFileSync(join(buildRunPaths(cwd, 'target-run').reportsAbs, 'plan.md'), 'utf8')).toBe('plan');
+    expect(readFileSync(join(buildRunPaths(cwd, 'source-run').reportsAbs, 'plan.md'), 'utf8')).toBe('plan');
+    expectNoLeftovers('target-run');
+  });
+
+  it('does not follow a leftover inheritance symlink when cleaning abandoned copies', async () => {
+    seedSourceRun('source-run', { 'plan.md': 'plan' });
+    const outside = join(cwd, 'outside-staging');
+    mkdirSync(outside);
+    writeFileSync(join(outside, 'keep.md'), 'outside content');
+    const link = join(buildRunPaths(cwd, 'source-run').runRootAbs, '.reports-inherit-tmp-2147483647-link');
+    symlinkSync(outside, link, 'dir');
+
+    await cleanupResumeReportSnapshots({ cwd, runSlugs: ['source-run'] });
+    await inheritResumeReportSnapshot({ cwd, sourceRunSlug: 'source-run', targetRunSlug: 'target-run' });
+
+    expect(existsSync(link)).toBe(false);
+    expect(readFileSync(join(outside, 'keep.md'), 'utf8')).toBe('outside content');
+    expect(readFileSync(join(buildRunPaths(cwd, 'target-run').reportsAbs, 'plan.md'), 'utf8')).toBe('plan');
+  });
+
+  it('cleans the retired run despite a live PID in its name and leaves an unrelated run untouched', async () => {
+    seedSourceRun('source-run', { 'plan.md': 'plan' });
+    const sourceRoot = buildRunPaths(cwd, 'source-run').runRootAbs;
+    const live = join(buildRunPaths(cwd, 'another-task').runRootAbs, `.reports-inherit-tmp-${process.ppid}-live`);
+    const abandoned = join(sourceRoot, `.reports-inherit-tmp-${process.ppid}-old`);
+    for (const path of [live, abandoned]) {
+      mkdirSync(path, { recursive: true });
+      writeFileSync(join(path, 'partial.md'), 'partial');
+    }
+
+    await cleanupResumeReportSnapshots({ cwd, runSlugs: ['source-run', 'missing-run'] });
+    await inheritResumeReportSnapshot({ cwd, sourceRunSlug: 'source-run', targetRunSlug: 'target-run' });
+
+    expect(readFileSync(join(live, 'partial.md'), 'utf8')).toBe('partial');
+    expect(existsSync(abandoned)).toBe(false);
+    expect(readFileSync(join(buildRunPaths(cwd, 'target-run').reportsAbs, 'plan.md'), 'utf8')).toBe('plan');
+  });
+
+  it('propagates abandoned staging cleanup failure without publishing reports', async () => {
+    seedSourceRun('source-run', { 'plan.md': 'plan' });
+    const abandoned = join(buildRunPaths(cwd, 'source-run').runRootAbs, '.reports-inherit-tmp-2147483647-old');
+    mkdirSync(abandoned);
+    writeFileSync(join(abandoned, 'partial.md'), 'partial');
+    fsControl.failRmForPrefix = abandoned;
+
+    await expect(cleanupResumeReportSnapshots({ cwd, runSlugs: ['source-run'] }))
+      .rejects.toThrow();
+
+    expect(existsSync(buildRunPaths(cwd, 'target-run').reportsAbs)).toBe(false);
+    expect(readFileSync(join(buildRunPaths(cwd, 'source-run').reportsAbs, 'plan.md'), 'utf8')).toBe('plan');
+  });
+
+  it('rejects a run root replaced during cleanup without deleting outside staging', async () => {
+    seedSourceRun('source-run', { 'plan.md': 'plan' });
+    const root = buildRunPaths(cwd, 'source-run').runRootAbs;
+    const outside = join(cwd, 'outside');
+    const staging = join(outside, '.reports-inherit-tmp-2147483647-old');
+    mkdirSync(staging, { recursive: true });
+    writeFileSync(join(staging, 'keep.md'), 'outside');
+    fsControl.beforeReaddirPath = root;
+    fsControl.beforeReaddir = () => {
+      renameSync(root, `${root}-saved`);
+      symlinkSync(outside, root, 'dir');
+    };
+
+    await expect(cleanupResumeReportSnapshots({ cwd, runSlugs: ['source-run'] }))
+      .rejects.toThrow();
+
+    expect(readFileSync(join(staging, 'keep.md'), 'utf8')).toBe('outside');
+    expect(existsSync(buildRunPaths(cwd, 'target-run').reportsAbs)).toBe(false);
+  });
+
+  it('cleans staging after an asynchronous hash failure and permits another attempt', async () => {
+    seedSourceRun('source-run', { 'plan.md': 'plan' });
+    const failure = new Error('asynchronous hash failure');
+    vi.spyOn(webcrypto.subtle, 'digest').mockRejectedValueOnce(failure);
+    const options = { cwd, sourceRunSlug: 'source-run', targetRunSlug: 'target-run' };
+
+    await expect(Promise.resolve().then(() => inheritResumeReportSnapshot(options))).rejects.toThrow(failure.message);
+
+    expect(existsSync(buildRunPaths(cwd, 'target-run').reportsAbs)).toBe(false);
+    expectNoLeftovers('target-run');
+    await inheritResumeReportSnapshot(options);
+    expect(readFileSync(join(buildRunPaths(cwd, 'target-run').reportsAbs, 'plan.md'), 'utf8')).toBe('plan');
+    expect(readResumeReportSnapshotManifest(cwd, 'target-run')?.files).toHaveLength(1);
+  });
+
+  it('copies every file (nested dirs and versioned history included) with matching hashes', async () => {
     seedSourceRun('source-run', {
       'plan.md': 'the plan',
       'ai-antipattern-review-1st.md': 'first review',
@@ -154,7 +410,7 @@ describe('inheritResumeReportSnapshot', () => {
       'nested/sub-report.md': 'nested report',
     });
 
-    const manifest = inheritResumeReportSnapshot({
+    const manifest = await inheritResumeReportSnapshot({
       cwd,
       sourceRunSlug: 'source-run',
       targetRunSlug: 'target-run',
@@ -186,13 +442,13 @@ describe('inheritResumeReportSnapshot', () => {
     expect(persisted).toEqual(manifest);
   });
 
-  it('uses the supplied central runs directory for resume snapshots', () => {
+  it('uses the supplied central runs directory for resume snapshots', async () => {
     const centralRunsDirectory = join(cwd, 'central-state', 'runs');
     const sourcePaths = buildRunPathsFromRunsDirectory(centralRunsDirectory, 'source-run');
     mkdirSync(sourcePaths.reportsAbs, { recursive: true });
     writeFileSync(join(sourcePaths.reportsAbs, 'plan.md'), 'central plan');
 
-    const manifest = inheritResumeReportSnapshot({
+    const manifest = await inheritResumeReportSnapshot({
       cwd,
       runsDirectory: centralRunsDirectory,
       sourceRunSlug: 'source-run',
@@ -205,7 +461,7 @@ describe('inheritResumeReportSnapshot', () => {
     expect(readResumeReportSnapshotManifest(cwd, 'target-run', centralRunsDirectory)).toEqual(manifest);
   });
 
-  it('does not inherit internal or reserved report paths', () => {
+  it('does not inherit internal or reserved report paths', async () => {
     seedSourceRun('source-run', {
       'plan.md': 'the plan',
       '.takt-report-internal/history/private.json': 'internal history',
@@ -215,7 +471,7 @@ describe('inheritResumeReportSnapshot', () => {
       'nested/Resume-Artifacts.JSON': 'nested internal manifest',
     });
 
-    const manifest = inheritResumeReportSnapshot({
+    const manifest = await inheritResumeReportSnapshot({
       cwd,
       sourceRunSlug: 'source-run',
       targetRunSlug: 'target-run',
@@ -229,28 +485,28 @@ describe('inheritResumeReportSnapshot', () => {
     expect(readResumeReportSnapshotManifest(cwd, 'target-run')).toEqual(manifest);
   });
 
-  it('inherits a same-name internal directory nested under a public directory', () => {
+  it('inherits a same-name internal directory nested under a public directory', async () => {
     const path = 'public/.takt-report-internal/review.md';
     seedSourceRun('source-run', { [path]: 'public review' });
 
-    const manifest = inheritResumeReportSnapshot({ cwd, sourceRunSlug: 'source-run', targetRunSlug: 'target-run' });
+    const manifest = await inheritResumeReportSnapshot({ cwd, sourceRunSlug: 'source-run', targetRunSlug: 'target-run' });
 
     expect(readFileSync(join(buildRunPaths(cwd, 'target-run').reportsAbs, path), 'utf-8')).toBe('public review');
     expect(manifest.files.map((entry) => entry.path)).toEqual([path]);
   });
 
-  it('leaves the source run untouched', () => {
+  it('leaves the source run untouched', async () => {
     seedSourceRun('source-run', { 'plan.md': 'the plan' });
     const sourceReports = buildRunPaths(cwd, 'source-run').reportsAbs;
     const before = readdirSync(sourceReports).sort();
 
-    inheritResumeReportSnapshot({ cwd, sourceRunSlug: 'source-run', targetRunSlug: 'target-run' });
+    await inheritResumeReportSnapshot({ cwd, sourceRunSlug: 'source-run', targetRunSlug: 'target-run' });
 
     expect(readdirSync(sourceReports).sort()).toEqual(before);
     expect(readFileSync(join(sourceReports, 'plan.md'), 'utf-8')).toBe('the plan');
   });
 
-  it('keeps inherited reports private without widening a read-only source file', () => {
+  it('keeps inherited reports private without widening a read-only source file', async () => {
     seedSourceRun('source-run', { 'private-review.md': 'sensitive review' });
     const sourceReport = join(
       buildRunPaths(cwd, 'source-run').reportsAbs,
@@ -258,7 +514,7 @@ describe('inheritResumeReportSnapshot', () => {
     );
     chmodSync(sourceReport, 0o400);
 
-    inheritResumeReportSnapshot({ cwd, sourceRunSlug: 'source-run', targetRunSlug: 'target-run' });
+    await inheritResumeReportSnapshot({ cwd, sourceRunSlug: 'source-run', targetRunSlug: 'target-run' });
 
     const targetReports = buildRunPaths(cwd, 'target-run').reportsAbs;
     expect(readFileSync(join(targetReports, 'private-review.md'), 'utf-8')).toBe('sensitive review');
@@ -271,13 +527,13 @@ describe('inheritResumeReportSnapshot', () => {
     }
   });
 
-  it('fails fast when the target reports directory is already non-empty', () => {
+  it('fails fast when the target reports directory is already non-empty', async () => {
     seedSourceRun('source-run', { 'plan.md': 'the plan' });
     const targetPaths = buildRunPaths(cwd, 'target-run');
     mkdirSync(targetPaths.reportsAbs, { recursive: true });
     writeFileSync(join(targetPaths.reportsAbs, 'existing.md'), 'do not clobber');
 
-    const error = captureError(() => inheritResumeReportSnapshot({
+    const error = await captureError(() => inheritResumeReportSnapshot({
       cwd,
       sourceRunSlug: 'source-run',
       targetRunSlug: 'target-run',
@@ -287,7 +543,7 @@ describe('inheritResumeReportSnapshot', () => {
     expect(readFileSync(join(targetPaths.reportsAbs, 'existing.md'), 'utf-8')).toBe('do not clobber');
   });
 
-  it('copies every regular report while recording file, directory and broken symlinks', () => {
+  it('copies every regular report while recording file, directory and broken symlinks', async () => {
     seedSourceRun('source-run', { 'plan.md': 'the plan', 'nested/review.md': 'review', 'z-last.md': 'last' });
     const outside = join(cwd, 'outside-secret.md');
     writeFileSync(outside, 'secret');
@@ -299,7 +555,7 @@ describe('inheritResumeReportSnapshot', () => {
     symlinkSync(outsideDir, join(sourceReports, 'nested', 'directory-link'), 'dir');
     symlinkSync(join(cwd, 'missing'), join(sourceReports, 'nested', 'broken-link'));
 
-    const manifest = inheritResumeReportSnapshot({
+    const manifest = await inheritResumeReportSnapshot({
       cwd,
       sourceRunSlug: 'source-run',
       targetRunSlug: 'target-run',
@@ -322,21 +578,21 @@ describe('inheritResumeReportSnapshot', () => {
     expectNoLeftovers('target-run');
   });
 
-  it('rejects path-traversal style run slugs', () => {
+  it('rejects path-traversal style run slugs', async () => {
     seedSourceRun('source-run', { 'plan.md': 'the plan' });
-    expect(() => inheritResumeReportSnapshot({
+    await expect(inheritResumeReportSnapshot({
       cwd,
       sourceRunSlug: '../escape',
       targetRunSlug: 'target-run',
-    })).toThrow(/invalid source run slug/);
-    expect(() => inheritResumeReportSnapshot({
+    })).rejects.toThrow(/invalid source run slug/);
+    await expect(inheritResumeReportSnapshot({
       cwd,
       sourceRunSlug: 'source-run',
       targetRunSlug: '../escape',
-    })).toThrow(/invalid target run slug/);
+    })).rejects.toThrow(/invalid target run slug/);
   });
 
-  it('does not publish a partial reports directory when a regular file read fails midway', () => {
+  it('does not publish a partial reports directory when a regular file read fails midway', async () => {
     seedSourceRun('source-run', {
       'a-first.md': 'copied before the failure',
       'z-last.md': 'copied after the failure',
@@ -347,11 +603,11 @@ describe('inheritResumeReportSnapshot', () => {
       throw Object.assign(new Error('EACCES reading z-last.md'), { code: 'EACCES' });
     };
 
-    expect(() => inheritResumeReportSnapshot({
+    await expect(inheritResumeReportSnapshot({
       cwd,
       sourceRunSlug: 'source-run',
       targetRunSlug: 'target-run',
-    })).toThrow(/EACCES reading z-last.md/);
+    })).rejects.toThrow(/EACCES reading z-last.md/);
 
     const targetPaths = buildRunPaths(cwd, 'target-run');
     expect(existsSync(targetPaths.reportsAbs)).toBe(false);
@@ -362,11 +618,11 @@ describe('inheritResumeReportSnapshot', () => {
     expect(leftovers).toEqual([]);
   });
 
-  it.skipIf(process.platform === 'win32')('skips a FIFO and records it while copying the surrounding regular reports', () => {
+  it.skipIf(process.platform === 'win32')('skips a FIFO and records it while copying the surrounding regular reports', async () => {
     seedSourceRun('source-run', { 'a-first.md': 'first', 'z-last.md': 'last' });
     execFileSync('mkfifo', [join(buildRunPaths(cwd, 'source-run').reportsAbs, 'm-pipe')]);
 
-    const manifest = inheritResumeReportSnapshot({ cwd, sourceRunSlug: 'source-run', targetRunSlug: 'target-run' });
+    const manifest = await inheritResumeReportSnapshot({ cwd, sourceRunSlug: 'source-run', targetRunSlug: 'target-run' });
 
     const reports = buildRunPaths(cwd, 'target-run').reportsAbs;
     expect(readFileSync(join(reports, 'a-first.md'), 'utf-8')).toBe('first');
@@ -378,20 +634,20 @@ describe('inheritResumeReportSnapshot', () => {
     ]);
   });
 
-  it('rejects a source run with no reports directory without publishing a snapshot', () => {
+  it('rejects a source run with no reports directory without publishing a snapshot', async () => {
     const sourcePaths = buildRunPaths(cwd, 'source-run');
     mkdirSync(sourcePaths.runRootAbs, { recursive: true });
     writeFileSync(join(sourcePaths.runRootAbs, 'meta.json'), '{}');
 
-    expect(() => inheritResumeReportSnapshot({ cwd, sourceRunSlug: 'source-run', targetRunSlug: 'target-run' })).toThrow();
+    await expect(inheritResumeReportSnapshot({ cwd, sourceRunSlug: 'source-run', targetRunSlug: 'target-run' })).rejects.toThrow();
     expect(existsSync(buildRunPaths(cwd, 'target-run').reportsAbs)).toBe(false);
     expectNoLeftovers('target-run');
   });
 
-  it('produces an empty snapshot with a manifest when the source reports directory exists and is empty', () => {
+  it('produces an empty snapshot with a manifest when the source reports directory exists and is empty', async () => {
     seedSourceRun('source-run', {});
 
-    const manifest = inheritResumeReportSnapshot({
+    const manifest = await inheritResumeReportSnapshot({
       cwd,
       sourceRunSlug: 'source-run',
       targetRunSlug: 'target-run',
@@ -406,8 +662,8 @@ describe('inheritResumeReportSnapshot', () => {
     expect(readResumeReportSnapshotManifest(cwd, 'target-run')?.files).toEqual([]);
   });
 
-  it('fails when the source run does not exist (no ancestor fallback)', () => {
-    const error = captureError(() => inheritResumeReportSnapshot({
+  it('fails when the source run does not exist (no ancestor fallback)', async () => {
+    const error = await captureError(() => inheritResumeReportSnapshot({
       cwd,
       sourceRunSlug: 'missing-run',
       targetRunSlug: 'target-run',
@@ -416,12 +672,12 @@ describe('inheritResumeReportSnapshot', () => {
     expect(error.message).toMatch(/source run "missing-run" does not exist/);
   });
 
-  it('propagates source reports access failures without publishing an empty snapshot', () => {
+  it('propagates source reports access failures without publishing an empty snapshot', async () => {
     seedSourceRun('source-run', { 'plan.md': 'the plan' });
     const sourceReports = buildRunPaths(cwd, 'source-run').reportsAbs;
     fsControl.failLstatForPath = sourceReports;
 
-    const error = captureError(() => inheritResumeReportSnapshot({
+    const error = await captureError(() => inheritResumeReportSnapshot({
       cwd,
       sourceRunSlug: 'source-run',
       targetRunSlug: 'target-run',
@@ -484,16 +740,16 @@ describe('inheritResumeReportSnapshot', () => {
     expect(() => readResumeReportSnapshotManifest(cwd, 'target-run')).toThrow(/Resume report snapshot: manifest/);
   });
 
-  it('keeps chained resumes A -> B -> C inheriting only from the direct parent', () => {
+  it('keeps chained resumes A -> B -> C inheriting only from the direct parent', async () => {
     seedSourceRun('run-a', { 'plan.md': 'plan from A' });
-    inheritResumeReportSnapshot({ cwd, sourceRunSlug: 'run-a', targetRunSlug: 'run-b' });
+    await inheritResumeReportSnapshot({ cwd, sourceRunSlug: 'run-a', targetRunSlug: 'run-b' });
 
     // B が自分の実行でレポートを更新する。
     const runBReports = buildRunPaths(cwd, 'run-b').reportsAbs;
     writeReportFile(runBReports, 'plan.md', 'plan updated by B');
     writeReportFile(runBReports, 'review.md', 'review from B');
 
-    const manifest = inheritResumeReportSnapshot({ cwd, sourceRunSlug: 'run-b', targetRunSlug: 'run-c' });
+    const manifest = await inheritResumeReportSnapshot({ cwd, sourceRunSlug: 'run-b', targetRunSlug: 'run-c' });
 
     const runCReports = buildRunPaths(cwd, 'run-c').reportsAbs;
     // C は B の更新を継承する（A の内容ではない）。
@@ -512,11 +768,11 @@ describe('inheritResumeReportSnapshot', () => {
     expect(readResumeReportSnapshotManifest(cwd, 'run-c')?.sourceRunSlug).toBe('run-b');
   });
 
-  it('keeps parallel resumes from the same source independent', () => {
+  it('keeps parallel resumes from the same source independent', async () => {
     seedSourceRun('source-run', { 'plan.md': 'shared plan' });
 
-    const manifestB = inheritResumeReportSnapshot({ cwd, sourceRunSlug: 'source-run', targetRunSlug: 'target-b' });
-    const manifestC = inheritResumeReportSnapshot({ cwd, sourceRunSlug: 'source-run', targetRunSlug: 'target-c' });
+    const manifestB = await inheritResumeReportSnapshot({ cwd, sourceRunSlug: 'source-run', targetRunSlug: 'target-b' });
+    const manifestC = await inheritResumeReportSnapshot({ cwd, sourceRunSlug: 'source-run', targetRunSlug: 'target-c' });
 
     const reportsB = buildRunPaths(cwd, 'target-b').reportsAbs;
     const reportsC = buildRunPaths(cwd, 'target-c').reportsAbs;
@@ -526,14 +782,15 @@ describe('inheritResumeReportSnapshot', () => {
     expect(manifestB.files).toEqual(manifestC.files);
   });
 
-  it('versions inherited files into history when the new run regenerates them', () => {
+  it('versions inherited files into history when the new run regenerates them', async () => {
     seedSourceRun('source-run', { 'plan.md': 'inherited plan' });
-    inheritResumeReportSnapshot({ cwd, sourceRunSlug: 'source-run', targetRunSlug: 'target-run' });
+    await inheritResumeReportSnapshot({ cwd, sourceRunSlug: 'source-run', targetRunSlug: 'target-run' });
 
     const targetReports = buildRunPaths(cwd, 'target-run').reportsAbs;
     writeReportFile(targetReports, 'plan.md', 'regenerated plan');
 
     expect(readFileSync(join(targetReports, 'plan.md'), 'utf-8')).toBe('regenerated plan');
+    expect(readFileSync(join(buildRunPaths(cwd, 'source-run').reportsAbs, 'plan.md'), 'utf8')).toBe('inherited plan');
     const planStreamId = sha256([
       'filesystem-report',
       join(targetReports, 'plan.md'),
@@ -600,7 +857,7 @@ describe('inheritResumeReportSnapshot', () => {
 
   // codex ブロッカー2: source の reports/ パス自体が symlink の場合、
   // 外部ディレクトリを丸ごとコピーしてしまう。
-  it('rejects a source reports path that is itself a symlink', () => {
+  it('rejects a source reports path that is itself a symlink', async () => {
     const sourcePaths = buildRunPaths(cwd, 'source-run');
     mkdirSync(sourcePaths.runRootAbs, { recursive: true });
     writeFileSync(join(sourcePaths.runRootAbs, 'meta.json'), '{}');
@@ -609,43 +866,43 @@ describe('inheritResumeReportSnapshot', () => {
     writeFileSync(join(outsideDir, 'secret.md'), 'outside secret');
     symlinkSync(outsideDir, sourcePaths.reportsAbs);
 
-    expect(() => inheritResumeReportSnapshot({
+    await expect(inheritResumeReportSnapshot({
       cwd,
       sourceRunSlug: 'source-run',
       targetRunSlug: 'target-run',
-    })).toThrow(/reports path is a symlink/);
+    })).rejects.toThrow(/reports path is a symlink/);
 
     expect(existsSync(buildRunPaths(cwd, 'target-run').reportsAbs)).toBe(false);
     expectNoLeftovers('target-run');
   });
 
-  it('rejects a target run root symlink without writing outside the workspace', () => {
+  it('rejects a target run root symlink without writing outside the workspace', async () => {
     seedSourceRun('source-run', { 'review.md': 'review' });
     const outsideTarget = join(cwd, 'outside-target');
     mkdirSync(outsideTarget);
     symlinkSync(outsideTarget, buildRunPaths(cwd, 'target-run').runRootAbs);
 
-    expect(() => inheritResumeReportSnapshot({
+    await expect(inheritResumeReportSnapshot({
       cwd,
       sourceRunSlug: 'source-run',
       targetRunSlug: 'target-run',
-    })).toThrow(/target run path contains a symlink/);
+    })).rejects.toThrow(/target run path contains a symlink/);
 
     expect(readdirSync(outsideTarget)).toEqual([]);
   });
 
-  it('rejects a target ancestor symlink without creating the target outside the workspace', () => {
+  it('rejects a target ancestor symlink without creating the target outside the workspace', async () => {
     const taktDir = join(cwd, '.takt');
     const outsideRuns = join(cwd, 'outside-runs');
     mkdirSync(taktDir);
     mkdirSync(outsideRuns);
     symlinkSync(outsideRuns, join(taktDir, 'runs'));
 
-    expect(() => inheritResumeReportSnapshot({
+    await expect(inheritResumeReportSnapshot({
       cwd,
       sourceRunSlug: 'source-run',
       targetRunSlug: 'target-run',
-    })).toThrow(/target run path contains a symlink/);
+    })).rejects.toThrow(/target run path contains a symlink/);
 
     expect(readdirSync(outsideRuns)).toEqual([]);
   });
@@ -654,16 +911,16 @@ describe('inheritResumeReportSnapshot', () => {
   // 内側の予約名）。失敗経路は staging の掃除のみで、公開済み状態に触る操作が
   // 存在しない。
   describe('single-rename publish boundary', () => {
-    it('publishes nothing when the reports rename fails', () => {
+    it('publishes nothing when the reports rename fails', async () => {
       seedSourceRun('source-run', { 'plan.md': 'the plan' });
       const targetReports = buildRunPaths(cwd, 'target-run').reportsAbs;
       fsControl.failRenameToPredicate = (dest) => dest === targetReports;
 
-      expect(() => inheritResumeReportSnapshot({
+      await expect(inheritResumeReportSnapshot({
         cwd,
         sourceRunSlug: 'source-run',
         targetRunSlug: 'target-run',
-      })).toThrow(/injected rename failure/);
+      })).rejects.toThrow(/injected rename failure/);
 
       const targetPaths = buildRunPaths(cwd, 'target-run');
       expect(existsSync(targetPaths.reportsAbs)).toBe(false);
@@ -673,10 +930,10 @@ describe('inheritResumeReportSnapshot', () => {
       expect(readFileSync(join(buildRunPaths(cwd, 'source-run').reportsAbs, 'plan.md'), 'utf-8')).toBe('the plan');
     });
 
-    it('does not touch the published pair even when the staging cleanup itself fails', () => {
+    it('does not touch the published pair even when the staging cleanup itself fails', async () => {
       seedSourceRun('source-a', { 'plan.md': 'plan from A' });
       seedSourceRun('source-b', { 'plan.md': 'plan from B' });
-      const manifestA = inheritResumeReportSnapshot({ cwd, sourceRunSlug: 'source-a', targetRunSlug: 'target-run' });
+      const manifestA = await inheritResumeReportSnapshot({ cwd, sourceRunSlug: 'source-a', targetRunSlug: 'target-run' });
       const targetPaths = buildRunPaths(cwd, 'target-run');
 
       // B: pre-check を空で通過（競合）→ 公開 rename が失敗 → さらに掃除
@@ -684,11 +941,11 @@ describe('inheritResumeReportSnapshot', () => {
       fsControl.emptyReaddirOncePath = targetPaths.reportsAbs;
       fsControl.failRmForPrefix = join(targetPaths.runRootAbs, '.reports-inherit-tmp-');
 
-      expect(() => inheritResumeReportSnapshot({
+      await expect(inheritResumeReportSnapshot({
         cwd,
         sourceRunSlug: 'source-b',
         targetRunSlug: 'target-run',
-      })).toThrow();
+      })).rejects.toThrow();
 
       expect(readFileSync(join(targetPaths.reportsAbs, 'plan.md'), 'utf-8')).toBe('plan from A');
       expect(readResumeReportSnapshotManifest(cwd, 'target-run')).toEqual(manifestA);
@@ -699,25 +956,25 @@ describe('inheritResumeReportSnapshot', () => {
   // target を競い、どの失敗を注入しても「公開済みの reports+manifest は常に
   // 一方の完全な組」であること。空 source でも staged reports は manifest を
   // 含むため、空ディレクトリ経由で勝者を破壊できる窓が存在しない。
-  it('keeps the published pair complete when an empty-source winner races a non-empty-source loser (codex scenario)', () => {
+  it('keeps the published pair complete when an empty-source winner races a non-empty-source loser (codex scenario)', async () => {
     const sourceAPaths = buildRunPaths(cwd, 'source-empty');
     mkdirSync(sourceAPaths.reportsAbs, { recursive: true });
     writeFileSync(join(sourceAPaths.runRootAbs, 'meta.json'), '{}');
     seedSourceRun('source-full', { 'plan.md': 'plan from B' });
 
     // A（空 source）が公開: reports は manifest のみの完全な組。
-    const manifestA = inheritResumeReportSnapshot({ cwd, sourceRunSlug: 'source-empty', targetRunSlug: 'target-run' });
+    const manifestA = await inheritResumeReportSnapshot({ cwd, sourceRunSlug: 'source-empty', targetRunSlug: 'target-run' });
     const targetPaths = buildRunPaths(cwd, 'target-run');
     expect(readdirSync(targetPaths.reportsAbs)).toEqual([RESUME_ARTIFACTS_FILE_NAME]);
 
     // B（非空 source）が pre-check を空で通過した競合状況: A の reports は
     // manifest を含む非空ディレクトリなので、rmdir/rename で確実に敗退する。
     fsControl.emptyReaddirOncePath = targetPaths.reportsAbs;
-    expect(() => inheritResumeReportSnapshot({
+    await expect(inheritResumeReportSnapshot({
       cwd,
       sourceRunSlug: 'source-full',
       targetRunSlug: 'target-run',
-    })).toThrow();
+    })).rejects.toThrow();
 
     // 公開済みの組は A の完全な組のまま。
     expect(readdirSync(targetPaths.reportsAbs)).toEqual([RESUME_ARTIFACTS_FILE_NAME]);
@@ -728,22 +985,22 @@ describe('inheritResumeReportSnapshot', () => {
   // codex ブロッカー4: 同一 target への並行 resume の競合。pre-check（target 非空
   // fail-fast）を通過してしまった敗者側でも、公開段階（rmdir/rename）で確実に
   // 失敗し、勝者の成果物と manifest を壊さない。
-  it('loses cleanly when a concurrent resume already published the same target after the pre-check', () => {
+  it('loses cleanly when a concurrent resume already published the same target after the pre-check', async () => {
     seedSourceRun('source-a', { 'plan.md': 'plan from A' });
     seedSourceRun('source-b', { 'plan.md': 'plan from B' });
 
     // 勝者 A が公開を完了する。
-    const manifestA = inheritResumeReportSnapshot({ cwd, sourceRunSlug: 'source-a', targetRunSlug: 'target-run' });
+    const manifestA = await inheritResumeReportSnapshot({ cwd, sourceRunSlug: 'source-a', targetRunSlug: 'target-run' });
     const targetPaths = buildRunPaths(cwd, 'target-run');
 
     // 敗者 B: pre-check 時点では target が空だった（= A の公開前に検査を通過した）
     // 状況を再現する。isEmptyDir の readdirSync を1回だけ空に見せる。
     fsControl.emptyReaddirOncePath = targetPaths.reportsAbs;
-    expect(() => inheritResumeReportSnapshot({
+    await expect(inheritResumeReportSnapshot({
       cwd,
       sourceRunSlug: 'source-b',
       targetRunSlug: 'target-run',
-    })).toThrow();
+    })).rejects.toThrow();
 
     // 勝者 A の reports と manifest は無傷（B に上書き・削除されない）。
     expect(readFileSync(join(targetPaths.reportsAbs, 'plan.md'), 'utf-8')).toBe('plan from A');

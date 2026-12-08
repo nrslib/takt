@@ -23,6 +23,7 @@ import {
 import type { WorkflowOperationJournalContext } from '../../../core/workflow/types.js';
 import {
   inheritResumeReportSnapshot,
+  cleanupResumeReportSnapshots,
   RESUME_ARTIFACTS_FILE_NAME,
 } from '../../../core/workflow/run/resume-report-snapshot.js';
 import { buildResumeReportSnapshotConsumerEntry } from '../../../core/workflow/run/resume-report-reference-snapshot.js';
@@ -424,7 +425,7 @@ export async function createWorkflowExecutionBootstrap(
   // resume（requeue / retry / instruct、attachment 有無を問わず）は source と
   // 異なる run slug を使う。旧 run の reports/ を継承しないと {report:X}
   // 参照が壊れるため、bootstrap を一元境界にして配線漏れを防ぐ。順序: run slug
-  // 決定 → target 安全検証 → source 検証 → snapshot 作成 → manifest 保存
+  // 決定 → 清掃・完了記録 → target 安全検証 → source 検証 → snapshot 作成 → manifest 保存
   // → RunMetaManager 作成 → logs/engine 初期化。継承不能なら最初の step の
   // 開始前に失敗させ、既存の run・task 終端処理へ例外を渡す。
   const {
@@ -445,7 +446,15 @@ export async function createWorkflowExecutionBootstrap(
       ? {}
       : { sourceClaimTokens: sourceOperationClaimTokens }),
   };
-  let resumeArtifactsManifest: ReturnType<typeof inheritResumeReportSnapshot> | undefined;
+  let resumeArtifactsManifest: Awaited<ReturnType<typeof inheritResumeReportSnapshot>> | undefined;
+  if (options.resumeReportCleanup !== undefined) {
+    const cleaned = await cleanupResumeReportSnapshots({
+      cwd,
+      ...(options.runPathsDirectory === undefined ? {} : { runsDirectory: options.runPathsDirectory }),
+      runSlugs: options.resumeReportCleanup.runSlugs,
+    });
+    await options.resumeReportCleanup.complete(cleaned);
+  }
   if (sourceRunSlug && sourceRunSlug !== runSlug) {
     try {
       const resumeReportConsumer = options.resumePoint === undefined
@@ -459,7 +468,7 @@ export async function createWorkflowExecutionBootstrap(
           resumePoint: options.resumePoint,
           workflowCallResolver: options.workflowCallResolver,
         });
-      resumeArtifactsManifest = inheritResumeReportSnapshot({
+      resumeArtifactsManifest = await inheritResumeReportSnapshot({
         cwd,
         ...(options.runPathsDirectory === undefined ? {} : { runsDirectory: options.runPathsDirectory }),
         sourceRunSlug,

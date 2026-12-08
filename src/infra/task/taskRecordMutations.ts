@@ -56,6 +56,7 @@ export function buildClaimedTaskRecord(task: TaskRecord): TaskRecord {
     owner_pid: process.pid,
     owner_start_time: getSelfTaskProcessIdentity()?.startTime ?? null,
     run_slug: undefined,
+    report_cleanup_run_slugs: collectReportCleanupRunSlugs(task),
     completion: undefined,
   };
 }
@@ -153,6 +154,7 @@ export function buildRetryTaskRecord(
     owner_pid: status === 'running' ? process.pid : null,
     owner_start_time: status === 'running' ? getSelfTaskProcessIdentity()?.startTime ?? null : null,
     run_slug: undefined,
+    report_cleanup_run_slugs: collectReportCleanupRunSlugs(task),
     completion: undefined,
     ...(options.resumeSource?.sourceRunSlug
       ? { source_run_slug: options.resumeSource.sourceRunSlug }
@@ -167,6 +169,12 @@ export function buildRetryTaskRecord(
       ? {}
       : { [TASK_RESTART_POINT_KEY]: options.restartPoint }),
   };
+}
+
+function collectReportCleanupRunSlugs(task: TaskRecord): string[] | undefined {
+  const runs = new Set(task.report_cleanup_run_slugs);
+  if (task.remote_assignment === undefined && task.run_slug !== undefined) runs.add(task.run_slug);
+  return runs.size === 0 ? undefined : [...runs];
 }
 
 export function normalizeTaskRef(taskRef: string): string {
