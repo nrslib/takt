@@ -214,6 +214,52 @@ describe('manager summary transcript and terminal height', () => {
     } finally { context.dispose(); }
   });
 
+  it.each(['live', 'snapshot'] as const)('restores only the active proposal in the new transcript when /clear arrives through %s first', async (first) => {
+    const previous = makeSummary(4);
+    const current = makeSummary(5);
+    const context = mountTerminal('en', previous);
+    const notice = getLabel('manager.conversation.cleared', 'en');
+    try {
+      await waitFor(async () => expect(await context.text()).toContain(previous.acceptanceCriteria[0]));
+      context.client.output({ kind: 'user_message', operationId: randomUUID(), message: 'Earlier consultation' });
+      context.client.proposal(current, 5);
+      await waitFor(async () => {
+        const text = await context.text();
+        expect(text).toContain('Earlier consultation');
+        expect(text).toContain(current.acceptanceCriteria[0]);
+      });
+      context.stdin.write('\x1b[200~/clear\x1b[201~');
+      await waitFor(() => expect(prompt().text).toBe('/clear'));
+      context.stdin.write(ENTER);
+      await waitFor(() => expect(context.client.commands()).toEqual([{ kind: 'message', text: '/clear' }]));
+      const operationId = await context.client.operation();
+      const result = { kind: 'notice', message: notice } as const;
+      const live = () => context.client.output({ kind: 'result', operationId, result });
+      const snapshot = context.client.getSnapshot();
+      const refresh = () => context.client.change({ state: structuredClone(snapshot.state), items: [
+        ...snapshot.items, { kind: 'turn_result', operationId, acceptedSequence: 1, result },
+      ] });
+      if (first === 'live') live(); else refresh();
+
+      const assertCleared = async () => {
+        const { history, dialog } = proposalDisplay(await context.text(), 'en');
+        expect(history.split(notice)).toHaveLength(2);
+        for (const value of summaryValues(current)) expect(history.split(value)).toHaveLength(2);
+        expect(history).not.toContain(previous.objective);
+        expect(history).not.toContain(previous.acceptanceCriteria[0]);
+        expect(history).not.toContain('Earlier consultation');
+        expect(dialog).toContain(current.objective);
+      };
+      await waitFor(assertCleared);
+      if (first === 'live') refresh(); else live();
+      context.client.output({ kind: 'user_message', operationId: randomUUID(), message: 'Later consultation' });
+      await waitFor(async () => expect(await context.text()).toContain('Later consultation'));
+      await assertCleared();
+      context.stdin.write(UP); context.stdin.write(ENTER);
+      await waitFor(() => expect(context.client.commands().at(-1)).toEqual({ kind: 'approve_summary', revision: 5, conversationId: managerConversationId }));
+    } finally { context.dispose(); }
+  });
+
   it.each(['ja', 'en'] as const)('renders each proposal hint separator once before and during work in %s', async (lang) => {
     const context = mountTerminal(lang, makeSummary(4), 200);
     try {

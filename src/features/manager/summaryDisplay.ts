@@ -2,6 +2,7 @@ import { formatCodeBlock } from '../../shared/utils/markdown.js';
 import type { GoalSpecifications } from '../../infra/goals/schema.js';
 import type { PendingSummary } from '../../infra/conversations/schema.js';
 import { getLabel } from '../../shared/i18n/index.js';
+import { sanitizeSensitiveText } from '../../shared/utils/sensitiveText.js';
 import { toDisplayText } from '../tui/displayText.js';
 
 function toDisplayBullet(item: string): string {
@@ -18,7 +19,7 @@ export function formatGoalSpecifications(specifications: GoalSpecifications | un
 }
 
 export function goalObjectiveHeading(objective: string): string {
-  return toDisplayText(objective).trim().split('\n', 1)[0] ?? '';
+  return sanitizeSensitiveText(toDisplayText(objective)).trim().split('\n', 1)[0] ?? '';
 }
 
 export function formatPendingSummary(pending: PendingSummary, lang: 'ja' | 'en'): string {

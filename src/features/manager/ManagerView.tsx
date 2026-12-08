@@ -19,7 +19,7 @@ import { isGoalSelectionCandidate, useManagerSelection, type GoalOperation, type
 import { formatGoalName } from './goalDisplay.js';
 import type { ManagerExecutionContext } from './startupResolution.js';
 import type { ConversationIpcClient } from './conversationIpcClient.js';
-import type { ConversationCommand, OperationResult } from './conversationPort.js';
+import type { ConversationCommand, ConversationState, OperationResult } from './conversationPort.js';
 import { CLEAR_COMMAND, MAKE_GOAL_COMMAND } from './conversationCommands.js';
 import { makeGoalRequest } from './goalProposalRequest.js';
 import type { ConversationActivity } from '../../shared/types/conversation-activity.js';
@@ -141,6 +141,13 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
   const append = (content: string, role: TranscriptEntry['role'] = 'system'): void => {
     appendDisplayText(sanitizeSensitiveText(content), role);
   };
+  const appendSummary = (current: ConversationState | null, afterClear = false): void => {
+    if (current?.pending == null) return;
+    const key = `${current.conversationId}:${current.pending.revision}`;
+    if (!afterClear && displayedSummaries.current.has(key)) return;
+    displayedSummaries.current.add(key);
+    append(formatPendingSummary(current.pending, lang), 'assistant');
+  };
   const appendUserMessage = (message: { operationId: string; message: string }): void => {
     if (displayedMessages.current.has(message.operationId)) return;
     displayedMessages.current.add(message.operationId);
@@ -221,12 +228,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     resetChoice();
   }, [state?.revision, state?.pending]);
   useEffect(() => {
-    if (state?.pending == null) return;
-    const key = `${state.conversationId}:${state.pending.revision}`;
-    if (displayedSummaries.current.has(key)) return;
-    const content = formatPendingSummary(state.pending, lang);
-    displayedSummaries.current.add(key);
-    append(content, 'assistant');
+    appendSummary(state);
   }, [state?.conversationId, state?.pending, lang]);
   useEffect(() => {
     if (snapshot.error !== null && snapshot.error !== lastError.current) append(snapshot.error);
@@ -243,7 +245,8 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     if (displayedResults.current.has(operationId)) return;
     displayedResults.current.add(operationId);
     // 保存済みの結果がライブより先に届いても消すように、表示の入口で判定する。
-    if (clearOperation.current === operationId && result.kind === 'notice' && mounted.current) {
+    const cleared = clearOperation.current === operationId && result.kind === 'notice' && mounted.current;
+    if (cleared) {
       // Static は書き出した行を端末に残し、何件目まで書いたかも覚えている。配列を空にするだけでは
       // 前の会話が画面に残り、続く通知も書かれないため、端末を消してから Static を作り直す。
       // 消去は新しい Static が書き出す前に済ませる必要があるので、描画後の Effect ではなくここで行う。
@@ -259,6 +262,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
         ? formatGoalName(goal.objective) + '\n' + result.message : result.message;
       append(message, result.kind === 'reply' ? 'assistant' : 'system');
     }
+    if (cleared) appendSummary(client.getSnapshot().state, true);
     if (result.kind === 'error' && result.answerSaved) append(getLabel('manager.conversation.answer_saved', lang));
   };
   const showResult = (result: OperationResult, operationId: string): void => {

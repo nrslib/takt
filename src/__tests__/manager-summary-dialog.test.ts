@@ -9,6 +9,22 @@ import { cwd, managerConversationId, mount, showProposal, summaryA, waitFor, typ
 
 const pending = { revision: 4, repositoryDirectory: cwd, summary: summaryA };
 
+it.each([
+  { style: 'plain', objective: 'sk-headingfixture', repository: 'ghp_repositoryfixture' },
+  { style: 'with terminal styling', objective: 's\x1b[31mk-headingfixture\x1b[0m', repository: 'gh\x1b[31mp_repositoryfixture\x1b[0m' },
+])('masks $style sensitive values in the proposal heading and repository basename', ({ objective, repository }) => {
+  const proposal = { ...pending, repositoryDirectory: `/test/${repository}`, summary: {
+    ...summaryA, objective: `Export ${objective}\nKeep the details in the transcript`,
+  } };
+  const frame = stripAnsi(renderToString(createElement(ManagerSummaryDialog, {
+    pending: proposal, approve: false, lang: 'en',
+  }), { columns: 120 }));
+  expect(frame).toContain('Export [REDACTED]');
+  expect(frame).toContain('Repository: [REDACTED]');
+  expect(frame).not.toContain('sk-headingfixture');
+  expect(frame).not.toContain('ghp_repositoryfixture');
+});
+
 describe.each(['ja', 'en'] as const)('goal proposal confirmation in %s', (lang) => {
   it.each([false, true])('shows the question, registration choices and dismissal explanation with approve=%s', (approve) => {
     const text = stripAnsi(renderToString(createElement(ManagerSummaryDialog, { pending, approve, lang }), { columns: 120 }));

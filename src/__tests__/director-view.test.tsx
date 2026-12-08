@@ -96,6 +96,22 @@ it('shows the director proposal contents and selected manager and submits one ex
   await vi.waitFor(() => expect(client.commands()).toEqual([{ kind: 'approve_summary', revision: 4, conversationId: client.getSnapshot().state!.conversationId }]));
 });
 
+it.each([
+  { style: 'plain', value: 'sk-directorproposalfixture' },
+  { style: 'with terminal styling', value: 's\x1b[31mk-directorproposalfixture\x1b[0m' },
+])('masks $style sensitive details before displaying the Director proposal in the transcript', async ({ value }) => {
+  const { client, pending } = proposalClient();
+  client.change({ state: { ...client.getSnapshot().state!, pending: {
+    ...pending, summary: { ...pending.summary, constraints: [`Fixture token ${value}`] },
+  } } });
+  const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit: vi.fn() }));
+  await vi.waitFor(() => {
+    const frame = stripAnsi(app.lastFrame()!);
+    expect(frame).toContain('Fixture token [REDACTED]');
+    expect(frame).not.toContain('sk-directorproposalfixture');
+  });
+});
+
 it('keeps the complete multiline proposal in the conversation log while presenting one compact choice', async () => {
   const { client, pending } = proposalClient();
   const objective = 'CSVを出力する\n保存形式を保つ\n既存の列を残す';
@@ -977,7 +993,8 @@ it('opens read-only goal and manager lists, retains the draft, and follows snaps
   const workspaceId = '650e8400-e29b-41d4-a716-446655440023';
   const manager = { kind: 'workspace' as const, workspaceId, name: 'Delivery workspace', repositoryDirectories: ['/org/export', '/org/import'] };
   const goal: SnapshotValue = { kind: 'director_goal', managerId: conversationId(manager), goal: {
-    id: '550e8400-e29b-41d4-a716-446655440010', repositoryDirectory: '/org/export', objective: 'Export monthly data',
+    id: '550e8400-e29b-41d4-a716-446655440010', repositoryDirectory: '/org/export',
+    objective: 'Export monthly data s\x1b[31mk-inventoryfixture\x1b[0m\rKeep the previous data',
     status: 'created', executionStatus: 'paused', awaitingHumanMerge: false,
   } };
   const directorManager: SnapshotValue = { kind: 'director_manager', manager };
@@ -987,12 +1004,21 @@ it('opens read-only goal and manager lists, retains the draft, and follows snaps
   app.stdin.write('Prior conversation draft');
   app.stdin.write('\x07');
   await vi.waitFor(() => {
-    expect(app.lastFrame()).toContain('Export monthly data');
+    expect(app.lastFrame()).toContain('Export monthly data [REDACTED]');
+    expect(app.lastFrame()).not.toContain('sk-inventoryfixture');
     expect(app.lastFrame()).toContain(getLabel('manager.goalStates.paused', 'en'));
     expect(app.lastFrame()).toContain(manager.name);
   });
   app.stdin.write('\r');
-  await vi.waitFor(() => expect(app.lastFrame()).toContain(goal.goal.id));
+  await vi.waitFor(() => {
+    const frame = stripAnsi(app.lastFrame()!);
+    expect(frame).toContain(goal.goal.id);
+    const lines = frame.split('\n').map((line) => line.replace(/^│\s*|\s*│$/gu, ''));
+    const firstLine = lines.indexOf('Export monthly data [REDACTED]');
+    expect(firstLine).toBeGreaterThanOrEqual(0);
+    expect(lines[firstLine + 1]).toBe('Keep the previous data');
+    expect(frame).not.toContain('sk-inventoryfixture');
+  });
   app.stdin.write('\x1b[27u');
   app.stdin.write('\x1b[27u');
   await vi.waitFor(() => expect(app.lastFrame()).toContain('Prior conversation draft'));

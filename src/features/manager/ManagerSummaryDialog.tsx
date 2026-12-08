@@ -3,7 +3,8 @@ import { Box, Text } from 'ink';
 import type { ReactElement } from 'react';
 import type { PendingSummary } from '../../infra/conversations/schema.js';
 import { getLabel } from '../../shared/i18n/index.js';
-import { countWrappedTextRows, toSingleLineText } from '../tui/displayText.js';
+import { sanitizeSensitiveText } from '../../shared/utils/sensitiveText.js';
+import { countWrappedTextRows, toDisplayText, toSingleLineText } from '../tui/displayText.js';
 import { goalObjectiveHeading } from './summaryDisplay.js';
 
 type Language = 'ja' | 'en';
@@ -30,10 +31,12 @@ export function ManagerSummaryDialog({ pending, approve, lang, dismissal }: {
   pending: PendingSummary; approve: boolean; lang: Language; dismissal?: Dismissal;
 }): ReactElement {
   const copy = summaryDialogCopy(lang, dismissal);
+  const objective = goalObjectiveHeading(pending.summary.objective);
+  const repository = toSingleLineText(sanitizeSensitiveText(toDisplayText(basename(pending.repositoryDirectory))));
   return (
     <Box borderStyle="round" flexDirection="column">
-      <Text bold wrap="truncate-end">{goalObjectiveHeading(pending.summary.objective)}</Text>
-      <Text dimColor wrap="truncate-end">{getLabel('manager.summary.repository', lang)}: {toSingleLineText(basename(pending.repositoryDirectory))}</Text>
+      <Text bold wrap="truncate-end">{objective}</Text>
+      <Text dimColor wrap="truncate-end">{getLabel('manager.summary.repository', lang)}: {repository}</Text>
       <Text dimColor>{copy.details}</Text>
       <Text bold>{copy.confirmation}</Text>
       <Text inverse={approve}>{copy.approve}</Text>

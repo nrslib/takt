@@ -229,7 +229,7 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
   useEffect(() => {
     if (pending == null || displayedProposal.current === pending.revision) return;
     displayedProposal.current = pending.revision;
-    appendDisplayText(formatPendingSummary(pending, lang), 'assistant');
+    append(formatPendingSummary(pending, lang));
   }, [pending, lang]);
 
   const questionInput = answerTarget !== null || discussion !== null;
