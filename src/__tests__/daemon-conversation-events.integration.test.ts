@@ -14,6 +14,7 @@ import { PreparedGoalPrNotices } from '../features/daemon/preparedGoalPrNotice.j
 import * as prStatusModule from '../infra/github/pr-status.js';
 import type { DirectorNotificationDelivery } from '../features/director/notificationDelivery.js';
 import * as slackPorts from '../features/daemon/slackPorts.js';
+import * as slackClient from '../infra/slack/client.js';
 import * as watcherModule from '../features/daemon/watchers/index.js';
 import * as patrolModule from '../features/daemon/patrols.js';
 import { WatchGoalReader, type WatchGoal } from '../features/daemon/watchers/goalReader.js';
@@ -1369,7 +1370,7 @@ it('saves state requests independently of the pending model turn and rejects sta
 it('supplies Slack with the current workspace assignment after daemon startup', async () => {
   const ports = vi.spyOn(slackPorts, 'createDaemonSlackPorts');
   const f = await fixture(async (_directory, repository) => {
-    await writeFile(join(repository, '.takt', 'config.yaml'), 'manager:\n  slack:\n    channel_id: C0123\n    allowed_user_ids: [U0123]\n');
+    await writeFile(join(repository, '.takt', 'config.yaml'), 'manager:\n  slack:\n    channel_id: C0123\n');
   });
   const repository = ports.mock.calls[0]![0].repositories[0]!;
   expect(await repository.resolveAssignment()).toMatchObject({ kind: 'repository', repositoryDirectory: f.repository });
@@ -1381,6 +1382,99 @@ it('supplies Slack with the current workspace assignment after daemon startup', 
     name: workspace.name, repositoryDirectories: workspace.repositoryDirectories });
   expect(await f.conversations.store.read(conversationId({ kind: 'workspace', workspaceId: workspace.id }))).toBeDefined();
 });
+
+async function slackAuthorizationDaemon(global: Record<string, unknown>) {
+  const directory = getGlobalConfigDir();
+  await writeFile(join(directory, 'config.yaml'), JSON.stringify(global));
+  const repositories = [join(directory, 'repository'), join(directory, 'second')];
+  for (const [index, repository] of repositories.entries()) {
+    await mkdir(join(repository, '.takt'), { recursive: true });
+    await writeFile(join(repository, '.takt', 'config.yaml'), JSON.stringify({ manager: { slack: { channel_id: `C_REPO_${index}` } } }));
+    await registerProject({ globalConfigDirectory: directory, projectDirectory: repository, command: 'manager', managerUsed: true });
+  }
+  const client = {
+    start: vi.fn<slackClient.SlackClient['start']>().mockResolvedValue(undefined),
+    postMessage: vi.fn<slackClient.SlackClient['postMessage']>().mockResolvedValue({ kind: 'delivered', parentTs: 'posted' }),
+    postThreadMessage: vi.fn<slackClient.SlackClient['postThreadMessage']>().mockResolvedValue({ kind: 'delivered' }),
+    updateMessage: vi.fn<slackClient.SlackClient['updateMessage']>().mockResolvedValue({ kind: 'delivered' }),
+    stopAccepting: vi.fn(), close: vi.fn<slackClient.SlackClient['close']>().mockResolvedValue(undefined),
+  };
+  vi.spyOn(slackClient, 'createSlackClient').mockReturnValue(client);
+  const runner = new ControlledTurnRunner();
+  const daemon = await startDaemon({ configDirectory: directory,
+    owner: { pid: process.pid, identity: { startTime: 'slack-authorization' }, version: 'test', cliPath: '/daemon.js', resident: true },
+    tokens: { appToken: 'test-app', botToken: 'test-bot' }, signal: new AbortController().signal,
+    runnerFactory(bus) { runner.bus = bus; return runner; } });
+  cleanups.push(daemon.close);
+  await daemon.watchers.drain();
+  await daemon.watchers.close();
+  return { ...daemon, repositories, runner, client, receive: client.start.mock.calls[0]![0] };
+}
+
+function authorizationMessage(channel: string, user: string): slackClient.SlackEvent {
+  return { type: 'events_api', body: { team_id: 'T1', event: {
+    type: 'message', channel, user, ts: '1700000000.000001', text: '状況は？',
+  } } };
+}
+
+it('rejects a repository allowlist before opening the Slack connection', async () => {
+  const directory = getGlobalConfigDir();
+  const repository = join(directory, 'repository');
+  await mkdir(join(repository, '.takt'), { recursive: true });
+  await registerProject({ globalConfigDirectory: directory, projectDirectory: repository, command: 'manager', managerUsed: true });
+  await writeFile(join(directory, 'config.yaml'), JSON.stringify({ manager: { slack: { allowed_user_ids: ['U_ALLOWED'] } } }));
+  await writeFile(join(repository, '.takt', 'config.yaml'), JSON.stringify({
+    manager: { slack: { channel_id: 'C_REPO', allowed_user_ids: ['U_REPO'] } },
+  }));
+  const connect = vi.spyOn(slackClient, 'createSlackClient').mockImplementation(() => { throw new Error('Unexpected Slack connection'); });
+  const runner = new ControlledTurnRunner();
+  const starting = startDaemon({ configDirectory: directory,
+    owner: { pid: process.pid, identity: { startTime: 'legacy-slack' }, version: 'test', cliPath: '/daemon.js' },
+    tokens: { appToken: 'test-app', botToken: 'test-bot' }, signal: new AbortController().signal,
+    runnerFactory(bus) { runner.bus = bus; return runner; },
+  });
+  await expect(starting).rejects.toThrow(/manager\.slack\.allowed_user_ids/);
+  await expect(starting).rejects.toThrow(/~\/\.takt\/config\.yaml/);
+  expect(connect).not.toHaveBeenCalled();
+  expect(runner.calls).toEqual([]);
+});
+
+it('delivers the global allowed user as human input to both configured Managers', async () => {
+  const f = await slackAuthorizationDaemon({ manager: { slack: { allowed_user_ids: ['U_ALLOWED'] } } });
+  for (const [index, repository] of f.repositories.entries()) {
+    await f.receive(authorizationMessage(`C_REPO_${index}`, 'U_OTHER'));
+    expect(f.runner.calls).toHaveLength(index);
+    await f.receive(authorizationMessage(`C_REPO_${index}`, 'U_ALLOWED'));
+    await vi.waitFor(() => expect(f.runner.calls).toHaveLength(index + 1));
+    const call = f.runner.calls[index]!;
+    expect(call.input.event).toMatchObject({ source: 'slack', conversationId: conversationId({ kind: 'repository', repositoryDirectory: repository }),
+      event: { kind: 'human_command', command: { kind: 'message', text: '状況は？' },
+        speaker: { namespace: 'slack-user', id: JSON.stringify(['T1', 'U_ALLOWED']) } } });
+    await f.runner.finish(call);
+  }
+  await f.receive(authorizationMessage('C_OTHER', 'U_ALLOWED'));
+  expect(f.runner.calls).toHaveLength(2);
+});
+
+it.each([{}, { manager: {} }, { manager: { slack: {} } }, { manager: { slack: { allowed_user_ids: [] } } }])(
+  'rejects Manager messages and buttons without a global allowlist: %j', async (global) => {
+    const f = await slackAuthorizationDaemon({ ...global,
+      director: { slack: { channel_id: 'C_DIRECTOR', allowed_user_ids: ['U_ANY'] } } });
+    const submit = vi.spyOn(f.input, 'submit');
+    await f.receive(authorizationMessage('C_REPO_0', 'U_ANY'));
+    await f.receive({ type: 'interactive', body: { type: 'block_actions', team: { id: 'T1' }, channel: { id: 'C_REPO_0' }, user: { id: 'U_ANY' },
+      container: { type: 'message', channel_id: 'C_REPO_0', message_ts: 'posted' }, message: { ts: 'posted' },
+      actions: [{ type: 'button', action_id: 'takt_goal_approve', value: JSON.stringify({
+        conversationId: conversationId({ kind: 'repository', repositoryDirectory: f.repositories[0]! }), revision: 1 }) }] } });
+    expect(submit).not.toHaveBeenCalled();
+    expect(f.runner.calls).toEqual([]);
+    await f.receive(authorizationMessage('C_DIRECTOR', 'U_ANY'));
+    expect(submit).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(f.runner.calls).toHaveLength(1));
+    expect(f.runner.calls[0]!.input.event.conversationId).toBe(conversationId({ kind: 'daemon' }));
+    await f.runner.finish(f.runner.calls[0]!);
+  },
+);
 
 it('settles interruption after a save commits before its reply reaches the child and resumes queued input after restart', async () => {
   const f = await fixture();

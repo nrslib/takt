@@ -25,8 +25,32 @@ vi.mock('node:child_process', () => ({
   spawn: vi.fn(),
 }));
 
-vi.mock('node:fs', () => ({
-  default: {
+vi.mock('node:fs', () => {
+  const createRealpathSyncMock = () => {
+    const mockFn = vi.fn((value: string) => value);
+    return Object.assign(mockFn, {
+      native: (value: string) => mockFn(value),
+    });
+  };
+  return {
+    default: {
+      mkdirSync: vi.fn(),
+      mkdtempSync: vi.fn(),
+      writeFileSync: vi.fn(),
+      chmodSync: vi.fn(),
+      renameSync: vi.fn(),
+      linkSync: vi.fn(),
+      lstatSync: vi.fn(),
+      readFileSync: vi.fn(),
+      statSync: vi.fn(() => ({ isFile: () => false })),
+      realpathSync: createRealpathSyncMock(),
+      existsSync: vi.fn(),
+      rmSync: vi.fn(),
+      readdirSync: vi.fn(),
+      unlinkSync: vi.fn(),
+      accessSync: vi.fn(),
+      constants: { W_OK: 2 },
+    },
     mkdirSync: vi.fn(),
     mkdtempSync: vi.fn(),
     writeFileSync: vi.fn(),
@@ -36,31 +60,15 @@ vi.mock('node:fs', () => ({
     lstatSync: vi.fn(),
     readFileSync: vi.fn(),
     statSync: vi.fn(() => ({ isFile: () => false })),
-    realpathSync: vi.fn((value: string) => value),
+    realpathSync: createRealpathSyncMock(),
     existsSync: vi.fn(),
     rmSync: vi.fn(),
     readdirSync: vi.fn(),
     unlinkSync: vi.fn(),
     accessSync: vi.fn(),
     constants: { W_OK: 2 },
-  },
-  mkdirSync: vi.fn(),
-  mkdtempSync: vi.fn(),
-  writeFileSync: vi.fn(),
-  chmodSync: vi.fn(),
-  renameSync: vi.fn(),
-  linkSync: vi.fn(),
-  lstatSync: vi.fn(),
-  readFileSync: vi.fn(),
-  statSync: vi.fn(() => ({ isFile: () => false })),
-  realpathSync: vi.fn((value: string) => value),
-  existsSync: vi.fn(),
-  rmSync: vi.fn(),
-  readdirSync: vi.fn(),
-  unlinkSync: vi.fn(),
-  accessSync: vi.fn(),
-  constants: { W_OK: 2 },
-}));
+  };
+});
 
 vi.mock('../shared/utils/index.js', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
@@ -131,6 +139,9 @@ beforeEach(() => {
     }
     if (argsArr[0] === 'symbolic-ref') {
       return Buffer.from('refs/remotes/origin/main\n');
+    }
+    if (argsArr[0] === 'rev-parse' && argsArr[1] === 'HEAD') {
+      return '0123456789012345678901234567890123456789\n';
     }
     return Buffer.from('');
   });
@@ -2202,10 +2213,9 @@ describe('autoFetch: true — fetch, rev-parse origin/<branch>, reset --hard', (
     expect(fetchCalls[1]).toEqual(['fetch', 'origin']);
     expect(fetchCalls[2]).toEqual([
       'fetch',
-      '--force',
       '--no-write-fetch-head',
       '/project-autofetch-test',
-      'refs/remotes/origin/main:refs/takt/base/main',
+      'abc123def456',
     ]);
 
     expect(revParseOriginCalls).toHaveLength(1);

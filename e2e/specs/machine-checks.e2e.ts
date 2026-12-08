@@ -1,6 +1,8 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { execFileSync } from 'node:child_process';
+import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createIsolatedEnv, type IsolatedEnv } from '../helpers/isolated-env.js';
 import { createLocalRepo, type LocalRepo } from '../helpers/test-repo.js';
@@ -267,6 +269,69 @@ steps:
 
 // E2E更新時は docs/testing/e2e.md も更新すること
 describe('E2E: machine checks (mock)', () => {
+  it.each([
+    { source: 'if (format) run({ format }); else run();\n', status: 'FAIL' },
+    { source: 'run({ format });\n', status: 'PASS' },
+  ])('records $status after implement in a task cloned from a goal worktree', ({ source, status }) => {
+    const git = (cwd: string, ...args: string[]): string => execFileSync('git', args, {
+      cwd, env: isolatedEnv.env, encoding: 'utf8', stdio: 'pipe',
+    }).trim();
+    git(repo.path, 'branch', '-M', 'main');
+    const goalPath = join(repo.path, 'goal-worktree');
+    git(repo.path, 'worktree', 'add', '--quiet', '-b', 'goal/demo', goalPath);
+    const baseCommit = git(goalPath, 'rev-parse', 'HEAD');
+    const workflowPath = join(goalPath, '.takt', 'workflows', 'goal-check.yaml');
+    mkdirSync(join(goalPath, '.takt', 'workflows'), { recursive: true });
+    writeFileSync(workflowPath, `
+name: goal-check
+steps:
+  - name: implement
+    edit: true
+    instruction: Implement the task change.
+    machine_checks:
+      - uses: ai-antipattern/redundant-optional-call
+    rules: [{condition: when(true), next: COMPLETE}]
+`);
+    const taskBranch = 'takt/task-a';
+    const tasksPath = join(goalPath, '.takt', 'tasks.yaml');
+    writeFileSync(tasksPath, stringifyYaml({ tasks: [{
+      name: 'goal-task', content: 'Implement the goal task', workflow: workflowPath,
+      status: 'pending', branch: taskBranch, base_branch: 'goal/demo', worktree: true,
+      auto_pr: false, created_at: new Date().toISOString(), started_at: null, completed_at: null,
+    }] }));
+    const scenarioPath = join(isolatedEnv.taktDir, 'goal-task-scenario.json');
+    writeFileSync(scenarioPath, JSON.stringify([{
+      content: 'Implemented the goal task.',
+      file_writes: [{ path: 'changed.ts', content: source }],
+    }]));
+    const env: NodeJS.ProcessEnv = { ...isolatedEnv.env, TAKT_MOCK_SCENARIO: scenarioPath };
+    delete env.TAKT_WORKFLOW_MACHINE_CHECKS;
+    delete env.TAKT_WORKFLOW_MACHINE_CHECKS_CUSTOM_SCRIPTS;
+    const result = runTakt({ args: ['run', '--provider', 'mock'], cwd: goalPath, env, timeout: 240_000 });
+
+    expect(result.exitCode, formatTaktRunResult(result)).toBe(0);
+    const saved = parseYaml(readFileSync(tasksPath, 'utf8')) as { tasks: Array<{ worktree_path: string }> };
+    expect(saved.tasks).toHaveLength(1);
+    const clonePath = saved.tasks[0]!.worktree_path;
+    expect(clonePath).toEqual(expect.any(String));
+    expect(clonePath).not.toBe(goalPath);
+    expect(git(clonePath, 'for-each-ref', '--format=%(refname:short)', 'refs/heads')).toBe(
+      ['goal/demo', taskBranch].sort().join('\n'),
+    );
+    const runsRoot = join(clonePath, '.takt', 'runs');
+    const runs = readdirSync(runsRoot);
+    expect(runs).toHaveLength(1);
+    const summary = JSON.parse(readFileSync(join(runsRoot, runs[0]!, 'machine-checks', 'summary.json'), 'utf8')) as Summary;
+    expect(summary.attempts).toHaveLength(1);
+    expect(summary.attempts[0]).toMatchObject({ check_id: 'ai-antipattern/redundant-optional-call', status });
+    const checkResult = JSON.parse(readFileSync(join(clonePath, summary.attempts[0]!.result), 'utf8')) as {
+      status: string; findings: Array<{ path: string }>;
+    };
+    expect(checkResult.status).toBe(status);
+    expect(checkResult.findings.map(({ path }) => path)).toEqual(status === 'FAIL' ? ['changed.ts'] : []);
+    expect(git(clonePath, 'rev-parse', `refs/takt/base/${taskBranch}`)).toBe(baseCommit);
+  }, 240_000);
+
   it('previews an ordinary workflow without loading the TypeScript compiler', () => {
     const workflowPath = writePlainWorkflow();
     const probe = installCompilerLoadProbe();

@@ -8,6 +8,7 @@ import { resolveManagerConfig } from '../../infra/config/managerConfig.js';
 import { getErrorMessage } from '../../shared/utils/error.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitiveText.js';
 import { createLogger } from '../../shared/utils/debug.js';
+import { withTaktVersion } from '../../shared/utils/taktVersionNote.js';
 import { getGlobalConfigDir } from '../../infra/config/paths.js';
 import { registerProject } from '../../infra/config/global/projectRegistry.js';
 import { ensureDaemon } from '../daemon/lifecycle.js';
@@ -42,6 +43,6 @@ export async function ensureManagerRun(cwd: string, options?: { notifyOnFailure:
     log.error('Cannot start manager run', { error: sanitizeSensitiveText(getErrorMessage(error)) });
     if (options?.notifyOnFailure === false) throw error;
     const notification = await notifyManagerTurnFailure(cwd, undefined, error);
-    if (notification !== undefined) process.stderr.write(`${notification}\n`);
+    if (notification !== undefined) process.stderr.write(`${withTaktVersion(notification)}\n`);
   }
 }

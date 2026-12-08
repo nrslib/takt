@@ -82,8 +82,9 @@ async function inquiryDaemon(options: { slack: boolean; failPost?: string }) {
   await registerProject({ globalConfigDirectory: globalDirectory, projectDirectory: directory, command: 'manager', managerUsed: true });
   if (options.slack) {
     await mkdir(join(directory, '.takt'), { recursive: true });
-    await writeFile(join(directory, '.takt', 'config.yaml'), JSON.stringify({ manager: { slack: { channel_id: 'manager', allowed_user_ids: ['user'] } } }));
-    await writeFile(join(globalDirectory, 'config.yaml'), JSON.stringify({ director: { slack: { channel_id: 'director', allowed_user_ids: ['user'] } } }));
+    await writeFile(join(directory, '.takt', 'config.yaml'), JSON.stringify({ manager: { slack: { channel_id: 'manager' } } }));
+    await writeFile(join(globalDirectory, 'config.yaml'), JSON.stringify({ manager: { slack: { allowed_user_ids: ['user'] } },
+      director: { slack: { channel_id: 'director', allowed_user_ids: ['user'] } } }));
   }
   const posts: Array<{ channelId: string; parentTs: string; text: string; blocks: KnownBlock[] }> = [];
   const messages = new Map<string, { parentTs: string; text: string; blocks: KnownBlock[] }>();

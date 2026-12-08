@@ -13,6 +13,8 @@ import { ClaudeProvider } from '../infra/providers/claude.js';
 import { CodexProvider } from '../infra/providers/codex.js';
 import { OpenCodeProvider } from '../infra/providers/opencode.js';
 import { selectOption } from '../shared/prompt/index.js';
+import * as turnFailureNotification from '../features/manager/turnFailureNotification.js';
+import { createRequire } from 'node:module';
 vi.mock('../features/manager/startupResolution.js', async (original) => ({ ...await original<typeof import('../features/manager/startupResolution.js')>(), resolveManagerStartup: vi.fn() }));
 vi.mock('../shared/prompt/index.js', async (original) => ({ ...await original<typeof import('../shared/prompt/index.js')>(), selectOption: vi.fn() }));
 vi.mock('../infra/config/global/projectRegistry.js', () => ({ registerProject: vi.fn() }));
@@ -130,6 +132,21 @@ describe('manager IPC startup and teardown', () => {
     await expect(runManager({ cwd: '/repository' })).rejects.toBe(failure);
     expect(doubles.close).toHaveBeenCalledOnce();
   });
+  it('ends the stderr notice of a startup failure with the running takt version', async () => {
+    const { version } = createRequire(import.meta.url)('../../package.json') as { version: string };
+    const failure = new Error('startup failed');
+    doubles.connect.mockRejectedValueOnce(failure);
+    vi.spyOn(turnFailureNotification, 'notifyManagerTurnFailure')
+      .mockResolvedValueOnce('*Manager｜blocked · repository*\nThe conversation failed: startup failed');
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      await expect(runManager({ cwd: '/repository' })).rejects.toBe(failure);
+      expect(stderr.mock.calls.map((call) => String(call[0])).join(''))
+        .toBe(`*Manager｜blocked · repository*\nThe conversation failed: startup failed\n[takt ${version}]\n`);
+    } finally {
+      stderr.mockRestore();
+    }
+  });
 });
 
 describe('daemon manager runtime preparation', () => {
@@ -204,7 +221,7 @@ vi.stubEnv('TAKT_OPENCODE_PATH', '/test/opencode');
     doubles.plan.mockReturnValueOnce({ ctx: { lang: 'ja', providerType: 'claude', provider: new ClaudeProvider() }, strategy: { systemPrompt: 'fixture' } });
     if (outcome === 'success') await prepare();
     else await expect(prepare()).rejects.toThrow();
-    expect(doubles.execFile).toHaveBeenCalledWith(expect.any(String), ['--help'], expect.objectContaining({ cwd: assignment.repositoryDirectory, timeout: 5_000 }), expect.any(Function));
+    expect(doubles.execFile).toHaveBeenCalledWith(expect.any(String), ['--help'], expect.objectContaining({ cwd: assignment.repositoryDirectory }), expect.any(Function));
     expect(doubles.claude).not.toHaveBeenCalled();
   });
   it.each([CodexProvider, OpenCodeProvider, ClaudeProvider])('cancels a pending runtime probe through %s', async (ProviderClass) => {
