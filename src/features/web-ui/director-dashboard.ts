@@ -19,23 +19,14 @@ import { isPendingHumanQuestion } from '../manager/inquiryAnswer.js';
 import { snapshotItemKey } from '../manager/snapshotChanges.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitive-text.js';
 import { DirectorConversations } from './director-conversations.js';
-import { conversationLog, conversationPage, dashboardId, directorInventory, DIRECTOR_ID, displayInventory, goalMessage } from './director-view-data.js';
+import { destination, directorCommand, DIRECTOR_ID, opaqueId, revision, type CommandReceipt, type DashboardState, type DirectorOperationResult } from './director-api.js';
+import { conversationLog, conversationPage, dashboardId, directorInventory, displayInventory, goalMessage } from './director-view-data.js';
 import { displayWorkers, workerLog } from './director-workers.js';
 
 const director = { kind: 'daemon' } as const;
-const opaqueId = z.string().regex(/^[a-f0-9]{64}$/u);
-const destination = z.union([z.literal(DIRECTOR_ID), z.string().regex(/^manager-[a-f0-9]{64}$/u)]);
-const revision = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const cursor = z.object({ sequence: revision, reply: z.boolean() });
 const query = z.object({ target: destination.optional(), before: cursor.optional() });
 const operationQuery = z.object({ target: destination, id: z.uuid(), eventId: z.uuid() });
-const text = z.string().trim().min(1).max(120 * 1024);
-
-const command = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('message'), target: destination, goal: opaqueId.optional(), text }).strict(),
-  z.object({ kind: z.literal('inquiry'), inquiry: opaqueId, text: text.optional(), report: z.enum(['completed', 'unable']).optional() }).strict(),
-  z.object({ kind: z.literal('proposal'), target: destination, revision, approve: z.boolean() }).strict(),
-]);
 
 export class DirectorDashboardError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
@@ -61,7 +52,7 @@ export class DirectorDashboard {
 
   close(): void { this.conversations.close(); }
 
-  async read(params: URLSearchParams) {
+  async read(params: URLSearchParams): Promise<DashboardState> {
     const sequence = params.get('beforeSequence');
     const role = params.get('beforeRole');
     const parsed = parse(query, {
@@ -84,7 +75,7 @@ export class DirectorDashboard {
   }
 
   async send(value: unknown) {
-    const input = parse(command, value);
+    const input = parse(directorCommand, value);
     if (input.kind === 'message' && input.target === DIRECTOR_ID && input.goal === undefined) {
       return this.accept(director, { kind: 'message', text: input.text });
     }
@@ -131,7 +122,7 @@ export class DirectorDashboard {
     });
   }
 
-  async operation(params: URLSearchParams) {
+  async operation(params: URLSearchParams): Promise<DirectorOperationResult> {
     const { target, id, eventId } = parse(operationQuery, { target: params.get('target'), id: params.get('id'), eventId: params.get('eventId') });
     const directory = await resolveDaemonConfigDirectory(this.configDirectory);
     const owner = target === DIRECTOR_ID ? director : (await new ConversationStateStore(directory).read(target))?.state.assignment;
@@ -218,7 +209,7 @@ export class DirectorDashboard {
     return inventory;
   }
 
-  private async accept(assignment: ConversationAssignment, request: Parameters<DirectorConversations['submit']>[1]) {
+  private async accept(assignment: ConversationAssignment, request: Parameters<DirectorConversations['submit']>[1]): Promise<CommandReceipt> {
     const command = request.kind === 'message' ? { ...request, inheritAgentOverrides: true as const } : request;
     const submission = await this.conversations.submit(assignment, command);
     if (submission.kind === 'error') throw new DirectorDashboardError(409, sanitizeSensitiveText(submission.message));

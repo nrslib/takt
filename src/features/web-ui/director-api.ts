@@ -1,0 +1,84 @@
+import { z } from 'zod/v4';
+import type { InspectedWorker } from '../../core/worker-pool/inspection.js';
+
+export const DIRECTOR_ID = 'director';
+
+export const opaqueId = z.string().regex(/^[a-f0-9]{64}$/u);
+export const destination = z.union([z.literal(DIRECTOR_ID), z.string().regex(/^manager-[a-f0-9]{64}$/u)]);
+export const revision = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
+const text = z.string().trim().min(1).max(120 * 1024);
+
+export const directorCommand = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('message'), target: destination, goal: opaqueId.optional(), text }).strict(),
+  z.object({ kind: z.literal('inquiry'), inquiry: opaqueId, text: text.optional(), report: z.enum(['completed', 'unable']).optional() }).strict(),
+  z.object({ kind: z.literal('proposal'), target: destination, revision, approve: z.boolean() }).strict(),
+]);
+
+export type DirectorCommand = z.input<typeof directorCommand>;
+export type OperationReceipt = { operationId: string; eventId: string; status: 'pending'; target: string };
+export type CommandReceipt = { operationId: string; status?: never } | OperationReceipt;
+export type DirectorOperationResult = {
+  status: 'pending' | 'saved' | 'failed' | 'completed' | 'unconfirmed';
+  message?: string;
+};
+
+type NamedItem = { id: string; name: string };
+export type Goal = {
+  id: string;
+  goalId: string;
+  managerId: string;
+  repository: string;
+  repositoryId: string;
+  objective: string;
+  lane: 'attention' | 'work' | 'merge' | 'done';
+  executionStatus: 'active' | 'paused' | 'aborted';
+  preparedPrNumber?: number;
+};
+export type Inquiry = {
+  id: string;
+  kind: 'question' | 'operation';
+  body: string;
+  objective?: string;
+  options?: readonly string[];
+  recommendation?: string;
+  operation?: { toolName: string; args: string };
+};
+export type Inventory = {
+  managers: readonly (NamedItem & { repositories: readonly NamedItem[] })[];
+  goals: readonly Goal[];
+  inquiries: readonly Inquiry[];
+  running: boolean;
+  incomplete: boolean;
+};
+
+export type HistoryEntry = { id: string; sequence: number; role: 'user' | 'assistant'; text: string };
+export type HistoryCursor = { sequence: number; reply: boolean };
+export type Proposal = {
+  revision: number;
+  repository: string;
+  objective: string;
+  acceptanceCriteria: readonly string[];
+  constraints: readonly string[];
+  outOfScope: readonly string[];
+};
+export type ConversationPage = {
+  messages: readonly HistoryEntry[];
+  next: HistoryCursor | null;
+  running: boolean;
+  incomplete: boolean;
+  proposal: Proposal | null;
+};
+export type DashboardState = { inventory: Inventory; conversation?: ConversationPage };
+
+type WorkerTask = NamedItem & {
+  managerId?: string;
+  repository: string;
+  status: 'running' | 'reserved' | 'incomplete' | 'unobserved';
+};
+export type Worker = Pick<InspectedWorker, 'kind' | 'status' | 'name'> & { tasks: readonly WorkerTask[] };
+export type LogSubject = { agent: string } | { task: string };
+export type AgentLogEvent = { type: string; message: string; timestamp?: string; status?: string; step?: string };
+export type AgentLog = {
+  status: 'available' | 'empty' | 'incomplete' | 'unavailable';
+  events?: readonly AgentLogEvent[];
+};

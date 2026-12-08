@@ -7,6 +7,7 @@ import { sanitizeSensitiveText } from '../../shared/utils/sensitive-text.js';
 import { createLogger } from '../../shared/utils/debug.js';
 import { getErrorMessage } from '../../shared/utils/error.js';
 import { hasCode } from '../../infra/daemon/privateFile.js';
+import type { AgentLog, Worker } from './director-api.js';
 import { dashboardId } from './director-view-data.js';
 import { readLocalRunLogs } from './run-store.js';
 import { resolveTaskRunDirectory } from '../tasks/taskStateWorktreeOwnership.js';
@@ -71,12 +72,12 @@ async function assignedTasks(inventory: WorkerPoolInspection, managers: readonly
         managerId: owner.get(assignment.projectId),
         repository: basename(assignment.projectId),
         status: running !== undefined ? 'running' : project?.kind === 'observed' ? 'reserved' : project?.kind ?? 'unobserved',
-      },
+      } satisfies Worker['tasks'][number],
     };
   });
 }
 
-export async function displayWorkers(inventory: WorkerPoolInspection, managers: readonly ManagerAssignment[]) {
+export async function displayWorkers(inventory: WorkerPoolInspection, managers: readonly ManagerAssignment[]): Promise<readonly Worker[]> {
   const assigned = await assignedTasks(inventory, managers);
   return inventory.workers.map(({ name, kind, status, registrationGeneration }) => ({
     name,
@@ -87,7 +88,7 @@ export async function displayWorkers(inventory: WorkerPoolInspection, managers: 
   }));
 }
 
-export async function workerLog(inventory: WorkerPoolInspection, managers: readonly ManagerAssignment[], id: string) {
+export async function workerLog(inventory: WorkerPoolInspection, managers: readonly ManagerAssignment[], id: string): Promise<AgentLog> {
   const selected = (await assignedTasks(inventory, managers)).find(({ task }) => task.id === id);
   if (selected === undefined) return { status: 'unavailable' };
   const { assignment, running, task } = selected;

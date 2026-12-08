@@ -7,12 +7,11 @@ import type { ConversationClientSnapshot } from '../manager/conversationIpcClien
 import { isPendingHumanQuestion } from '../manager/inquiryAnswer.js';
 import { snapshotItemKey, type SnapshotDisplayItem } from '../manager/snapshotChanges.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitive-text.js';
+import type { AgentLog, AgentLogEvent, ConversationPage, Goal, HistoryCursor, HistoryEntry, Inventory } from './director-api.js';
 
-export const DIRECTOR_ID = 'director';
 export const HISTORY_PAGE_SIZE = 10;
 export type DirectorGoal = Extract<SnapshotDisplayItem, { kind: 'director_goal' }>;
 export type DirectorInquiry = Extract<SnapshotDisplayItem, { kind: 'inquiry' }>;
-type Lane = 'attention' | 'work' | 'merge' | 'done';
 
 export function dashboardId(key: string): string {
   return createHash('sha256').update(key).digest('hex');
@@ -30,7 +29,7 @@ function sameGoal(inquiry: DirectorInquiry['inquiry']['target'], goal: DirectorG
   return inquiry.goalId === goal.id && inquiry.repositoryDirectory === goal.repositoryDirectory;
 }
 
-function goalLane(goal: DirectorGoal['goal'], requiresAnswer: boolean): Lane {
+function goalLane(goal: DirectorGoal['goal'], requiresAnswer: boolean): Goal['lane'] {
   if (isGoalFinished(goal)) return 'done';
   if (requiresAnswer || goal.executionStatus === 'paused') return 'attention';
   if (goal.awaitingHumanMerge) return 'merge';
@@ -43,7 +42,7 @@ export function goalMessage(item: DirectorGoal, text: string): string {
   return `ゴールに関する相談です。対象のゴールを参照して回答してください。\n${JSON.stringify(reference)}\n\n${text}`;
 }
 
-export function displayInventory({ managers, goals, inquiries, running, incomplete }: ReturnType<typeof directorInventory>) {
+export function displayInventory({ managers, goals, inquiries, running, incomplete }: ReturnType<typeof directorInventory>): Inventory {
   return {
     running,
     incomplete,
@@ -87,7 +86,6 @@ function resultText(item: Extract<SnapshotDisplayItem, { kind: 'turn_result' }>)
   return item.result.kind === 'goal_registered' ? item.result.goal.objective : item.result.message;
 }
 
-type AgentLogEvent = { type: string; message: string; timestamp?: string; status?: string };
 const AGENT_LOG_LIMIT = 100;
 const AGENT_LOG_NOTICE_RESERVE = 20;
 
@@ -98,7 +96,7 @@ function noticeOrder(left: AgentLogEvent, right: AgentLogEvent): number {
   return Date.parse(left.timestamp) - Date.parse(right.timestamp);
 }
 
-export function conversationLog(snapshot: ConversationClientSnapshot) {
+export function conversationLog(snapshot: ConversationClientSnapshot): AgentLog & { events: AgentLogEvent[] } {
   const activities: AgentLogEvent[] = [];
   const notices: AgentLogEvent[] = [];
   const addMessage = (type: string, message: string): void => {
@@ -133,9 +131,7 @@ export function conversationLog(snapshot: ConversationClientSnapshot) {
   };
 }
 
-type HistoryEntry = { id: string; sequence: number; role: 'user' | 'assistant'; text: string };
-
-export function conversationPage(snapshot: ConversationClientSnapshot, before: { sequence: number; reply: boolean } | undefined) {
+export function conversationPage(snapshot: ConversationClientSnapshot, before: HistoryCursor | undefined): ConversationPage {
   const entries = snapshot.items.flatMap((item): HistoryEntry[] => {
     if (item.kind === 'user_message') {
       return [{ id: item.operationId, sequence: item.acceptedSequence, role: 'user', text: sanitizeSensitiveText(item.message) }];

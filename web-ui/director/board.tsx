@@ -1,0 +1,113 @@
+import { useState, type Ref, type RefObject } from 'react';
+import type { Goal, Inventory } from '../../src/features/web-ui/director-api.js';
+import { useFocusItem, useListFocus } from './list-focus.js';
+
+const LANES = [
+  ['attention', '要対応'],
+  ['work', '作業中'],
+  ['merge', '取り込み待ち'],
+  ['done', '終了'],
+] as const satisfies readonly (readonly [Goal['lane'], string])[];
+
+type GoalSelection = (goal: Goal) => void;
+
+export function ProgressBoard({ inventory, selectedGoal, onGoal, visible, headingRef, rowsRef }: {
+  inventory: Inventory;
+  selectedGoal: string | undefined;
+  onGoal: GoalSelection;
+  visible: boolean;
+  headingRef: Ref<HTMLHeadingElement>;
+  rowsRef: RefObject<HTMLDivElement | null>;
+}) {
+  const [managerFilter, setManagerFilter] = useState('');
+  const [repositoryFilter, setRepositoryFilter] = useState('');
+  const onFocusedRemoval = useListFocus(rowsRef);
+  const manager = inventory.managers.find(({ id }) => id === managerFilter);
+  const repository = manager?.repositories.find(({ id }) => id === repositoryFilter);
+  if (managerFilter !== '' && manager === undefined) {
+    setManagerFilter('');
+    setRepositoryFilter('');
+  } else if (repositoryFilter !== '' && repository === undefined) {
+    setRepositoryFilter('');
+  }
+  const managers = manager === undefined ? inventory.managers : [manager];
+  const goals = inventory.goals.filter((goal) => (manager === undefined || manager.id === goal.managerId)
+    && (repository === undefined || repository.id === goal.repositoryId));
+
+  return (
+    <section id="board" className="board" aria-labelledby="board-title" hidden={!visible}>
+      <header className="heading"><h1 id="board-title" tabIndex={-1} ref={headingRef}>進行ボード</h1></header>
+      <div className="board-content">
+        <div className="scope">
+          <div className="board-filter">
+            <label htmlFor="manager-filter">担当</label>
+            <select id="manager-filter" value={manager?.id ?? ''} onChange={(event) => {
+              setManagerFilter(event.currentTarget.value);
+              setRepositoryFilter('');
+            }}>
+              <option value="">すべて</option>
+              {inventory.managers.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+            </select>
+          </div>
+          <div className="board-filter" hidden={manager === undefined || manager.repositories.length < 2}>
+            <label htmlFor="repository-filter">リポジトリ</label>
+            <select id="repository-filter" value={repository?.id ?? ''} onChange={(event) => setRepositoryFilter(event.currentTarget.value)}>
+              <option value="">すべて</option>
+              {manager?.repositories.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+            </select>
+          </div>
+        </div>
+        <div id="board-rows" aria-label="ゴールの進行状況" ref={rowsRef}>
+          <BoardLanes goals={goals} selected={selectedGoal} onGoal={onGoal} onFocusedRemoval={onFocusedRemoval} overview />
+          {managers.map(({ id, name }) => (
+            <section className="board-row" key={id}>
+              <h2>{name}</h2>
+              <BoardLanes goals={goals.filter((goal) => goal.managerId === id)} selected={selectedGoal}
+                onGoal={onGoal} onFocusedRemoval={onFocusedRemoval} />
+            </section>
+          ))}
+          {goals.length === 0 && <p className="small">表示するゴールはありません。</p>}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function BoardLanes({ goals, selected, onGoal, onFocusedRemoval, overview = false }: {
+  goals: readonly Goal[];
+  selected: string | undefined;
+  onGoal: GoalSelection;
+  onFocusedRemoval: (key: string) => void;
+  overview?: boolean;
+}) {
+  return (
+    <div className={overview ? 'lanes lane-overview' : 'lanes'}>
+      {LANES.map(([lane, title]) => {
+        const members = goals.filter((goal) => goal.lane === lane);
+        return (
+          <section key={lane} data-lane={lane} aria-label={overview ? undefined : title}>
+            <h3 className="lane-heading">{title}<span className="small">{members.length}</span></h3>
+            {!overview && members.map((goal) => (
+              <GoalCard key={goal.id} goal={goal} selected={goal.id === selected} onSelect={onGoal} onFocusedRemoval={onFocusedRemoval} />
+            ))}
+          </section>
+        );
+      })}
+    </div>
+  );
+}
+
+function GoalCard({ goal, selected, onSelect, onFocusedRemoval }: {
+  goal: Goal;
+  selected: boolean;
+  onSelect: GoalSelection;
+  onFocusedRemoval: (key: string) => void;
+}) {
+  const ref = useFocusItem(goal.id, onFocusedRemoval);
+  return (
+    <button ref={ref} className="goal-card" type="button" data-focus-key={goal.id} aria-pressed={selected} onClick={() => onSelect(goal)}>
+      <strong>{goal.objective}</strong>
+      <span className="small">{goal.repository}{goal.preparedPrNumber === undefined ? '' : ` · PR #${goal.preparedPrNumber}`}</span>
+    </button>
+  );
+}

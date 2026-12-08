@@ -16,6 +16,7 @@ if (check !== 'build' && check !== 'lint') {
 
 const commonInputs = [
   'tsconfig.json',
+  'web-ui/director/tsconfig.json',
   'package-lock.json',
   'npm-shrinkwrap.json',
   '.npmrc',
@@ -36,6 +37,9 @@ const buildInputs = [
   ':(glob)src/shared/i18n/labels_*.yaml',
   ':(glob)src/core/runtime/presets/*.sh',
   ':(glob)src/infra/deepseek-harness/*.mjs',
+  'web-ui/public/api.js',
+  'web-ui/public/api.d.ts',
+  'web-ui/public/task-action-ui.js',
 ];
 const lintInputs = [
   ':(glob)eslint.config.*',
@@ -47,6 +51,8 @@ const sourceInputs = [
   ':(glob)src/**/*.[cm]ts',
   ':(glob)src/**/*.ts',
   ':(glob)src/**/*.tsx',
+  ':(glob)web-ui/director/**/*.ts',
+  ':(glob)web-ui/director/**/*.tsx',
   ':(exclude)src/__tests__',
 ];
 const packageFields = [
@@ -57,6 +63,7 @@ const packageFields = [
 const scriptNames = new Set([
   check, `pre${check}`, `post${check}`, 'postinstall', 'patch:dependencies',
   'prepatch:dependencies', 'postpatch:dependencies',
+  ...(check === 'build' ? ['build:director', 'prebuild:director', 'postbuild:director'] : []),
 ]);
 
 const head = git('rev-parse', 'HEAD').trim();

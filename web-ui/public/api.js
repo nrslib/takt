@@ -104,8 +104,8 @@ export function sendDirectorCommand(command) {
   return requestMutation('/api/director/commands', command);
 }
 
-export function getSession() {
-  return refreshSession();
+export function getSession(signal) {
+  return refreshSession(signal);
 }
 
 export function getTasks() {

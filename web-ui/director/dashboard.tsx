@@ -1,0 +1,114 @@
+import { useLayoutEffect, useRef, useState } from 'react';
+import { agentLogSubject, Agents, describeAgent, DIRECTOR } from './agents.js';
+import type { Goal, HistoryCursor } from '../../src/features/web-ui/director-api.js';
+import { ProgressBoard } from './board.js';
+import { useComposer } from './composer.js';
+import { Conversation } from './conversation.js';
+import { useAgentLog, useDashboardData } from './dashboard-data.js';
+import { Inquiries } from './inquiries.js';
+import { focusListItem } from './list-focus.js';
+
+type View = { surface: 'conversation'; target: string }
+  | { surface: 'board'; chat: { goal: Goal; target: string } | null }
+  | { surface: 'agents' }
+  | { surface: 'inbox' };
+
+export function DirectorDashboard() {
+  const [view, setView] = useState<View>({ surface: 'conversation', target: DIRECTOR });
+  const [history, setHistory] = useState<{ scope: string; cursor: HistoryCursor } | null>(null);
+  const [selection, setSelection] = useState<{ agent: string; task: string | null }>({ agent: DIRECTOR, task: null });
+  const heading = useRef<HTMLHeadingElement>(null);
+  const boardRows = useRef<HTMLDivElement>(null);
+  const nextFocus = useRef<'heading' | { goalId: string } | null>(null);
+  const { surface } = view;
+  const goal = view.surface === 'board' ? view.chat?.goal ?? null : null;
+  const target = view.surface === 'conversation' ? view.target : view.surface === 'board' ? view.chat?.target ?? null : null;
+  const scope = target === null ? null : JSON.stringify([target, goal?.id]);
+  const before = history !== null && history.scope === scope ? history.cursor : null;
+  const observingAgents = surface === 'agents';
+  const { inventory, page, nextHistory, workers, feedback, refresh, refreshVersion } = useDashboardData(target, scope, before, observingAgents);
+  const agent = describeAgent(inventory, workers.workers, selection.agent);
+  const task = agent.kind === 'worker' ? agent.tasks.find(({ id }) => id === selection.task)?.id ?? agent.tasks[0]?.id ?? null : null;
+  if (observingAgents && (selection.agent !== agent.id || selection.task !== task)) setSelection({ agent: agent.id, task });
+  const activity = useAgentLog(agentLogSubject(agent, task), observingAgents, workers, refreshVersion);
+  const composer = useComposer(scope, target, goal?.id,
+    page !== null && !page.incomplete && !feedback.retry && (goal === null || inventory.goals.some(({ id }) => id === goal.id)),
+    (sentScope) => {
+      setHistory((current) => current?.scope === sentScope ? null : current);
+      refresh();
+    });
+
+  useLayoutEffect(() => {
+    const focus = nextFocus.current;
+    if (focus === null) return;
+    if (focus === 'heading' || !focusListItem(boardRows.current, focus.goalId, false)) heading.current?.focus({ preventScroll: true });
+    nextFocus.current = null;
+  }, [view]);
+
+  function navigate(next: View, focus: 'heading' | { goalId: string } = 'heading') {
+    nextFocus.current = focus;
+    setHistory(null);
+    setView(next);
+    refresh();
+  }
+
+  function openGoal(selectedGoal: Goal) {
+    if (surface !== 'board' || !inventory.goals.some(({ id }) => id === selectedGoal.id)) return;
+    navigate({ surface: 'board', chat: { goal: selectedGoal, target: selectedGoal.managerId } });
+  }
+
+  function changeGoalTarget(destination: string) {
+    if (view.surface !== 'board' || view.chat === null || view.chat.target === destination) return;
+    navigate({ surface: 'board', chat: { goal: view.chat.goal, target: destination } });
+  }
+
+  const conversationName = target === null || target === DIRECTOR ? 'Director'
+    : inventory.managers.find(({ id }) => id === target)?.name ?? 'Manager';
+  const connection = observingAgents && activity.error !== undefined
+    ? { message: activity.error, retry: true } : feedback;
+
+  return (
+    <>
+      <header className="toolbar">
+        <button className="home" type="button" aria-label="Directorとの会話"
+          aria-current={surface === 'conversation' && target === DIRECTOR ? 'page' : undefined}
+          onClick={() => navigate({ surface: 'conversation', target: DIRECTOR })}>
+          <picture>
+            <source media="(prefers-color-scheme: dark)" srcSet="/takt-logo.svg" />
+            <img src="/director/logo-light.svg" alt="TAKT" />
+          </picture>
+        </button>
+        <nav aria-label="画面の切り替え">
+          <button type="button" aria-current={surface === 'board' ? 'page' : undefined}
+            onClick={() => navigate({ surface: 'board', chat: null })}>進行ボード</button>
+          <button type="button" aria-current={surface === 'agents' ? 'page' : undefined}
+            onClick={() => navigate({ surface: 'agents' })}>エージェント</button>
+        </nav>
+        <button className="inbox-button" type="button" aria-current={surface === 'inbox' ? 'page' : undefined}
+          onClick={() => navigate({ surface: 'inbox' })}>
+          問い合わせ <span id="inquiry-count" hidden={inventory.inquiries.length === 0}>{inventory.inquiries.length}</span>
+        </button>
+      </header>
+
+      <main id="surface" data-view={surface}>
+        <div className="feedback" hidden={connection.message === ''}>
+          <p role="status">{connection.message}</p>
+          {connection.retry && <button type="button" onClick={refresh}>再試行</button>}
+        </div>
+        <ProgressBoard inventory={inventory} visible={surface === 'board'} selectedGoal={goal?.id} onGoal={openGoal} rowsRef={boardRows}
+          headingRef={surface === 'board' && target === null ? heading : null} />
+        <Conversation name={conversationName} target={target ?? DIRECTOR} scope={scope} goal={goal} isDirector={target === DIRECTOR}
+          visible={target !== null} headingRef={target !== null ? heading : null} page={page} before={before} nextHistory={nextHistory} composer={composer}
+          onManager={() => { if (goal !== null) changeGoalTarget(goal.managerId); }} onDirector={() => changeGoalTarget(DIRECTOR)}
+          onClose={() => { if (goal !== null) navigate({ surface: 'board', chat: null }, { goalId: goal.id }); }} onHistory={(cursor) => {
+            if (scope !== null) setHistory(cursor === null ? null : { scope, cursor });
+          }} refresh={refresh} />
+        <Inquiries inquiries={inventory.inquiries} visible={surface === 'inbox'} headingRef={surface === 'inbox' ? heading : null} refresh={refresh} />
+        {observingAgents && <Agents inventory={inventory} workers={workers.workers} agent={agent} task={task} log={activity.log}
+          headingRef={heading} onAgent={(agent) => setSelection({ agent, task: null })}
+          onTask={(task) => setSelection({ agent: agent.id, task })}
+          onChat={(target) => navigate({ surface: 'conversation', target })} />}
+      </main>
+    </>
+  );
+}
