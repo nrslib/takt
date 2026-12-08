@@ -1,4 +1,4 @@
-import { useState, type Ref, type RefObject } from 'react';
+import { useState, type RefObject } from 'react';
 import type { Goal, Inventory } from '../../src/features/web-ui/director-api.js';
 import { useFocusItem, useListFocus } from './list-focus.js';
 
@@ -11,17 +11,18 @@ const LANES = [
 
 type GoalSelection = (goal: Goal) => void;
 
-export function ProgressBoard({ inventory, selectedGoal, onGoal, visible, headingRef, rowsRef }: {
+export function ProgressBoard({ inventory, selectedGoal, onGoal, visible, boardRef, headingRef, rowsRef }: {
   inventory: Inventory;
   selectedGoal: string | undefined;
   onGoal: GoalSelection;
   visible: boolean;
-  headingRef: Ref<HTMLHeadingElement>;
+  boardRef: RefObject<HTMLElement | null>;
+  headingRef: RefObject<HTMLHeadingElement | null>;
   rowsRef: RefObject<HTMLDivElement | null>;
 }) {
   const [managerFilter, setManagerFilter] = useState('');
   const [repositoryFilter, setRepositoryFilter] = useState('');
-  const onFocusedRemoval = useListFocus(rowsRef);
+  const onFocusedRemoval = useListFocus(rowsRef, headingRef);
   const manager = inventory.managers.find(({ id }) => id === managerFilter);
   const repository = manager?.repositories.find(({ id }) => id === repositoryFilter);
   if (managerFilter !== '' && manager === undefined) {
@@ -35,7 +36,7 @@ export function ProgressBoard({ inventory, selectedGoal, onGoal, visible, headin
     && (repository === undefined || repository.id === goal.repositoryId));
 
   return (
-    <section id="board" className="board" aria-labelledby="board-title" hidden={!visible}>
+    <section id="board" className="board" aria-labelledby="board-title" hidden={!visible} ref={boardRef}>
       <header className="heading"><h1 id="board-title" tabIndex={-1} ref={headingRef}>進行ボード</h1></header>
       <div className="board-content">
         <div className="scope">

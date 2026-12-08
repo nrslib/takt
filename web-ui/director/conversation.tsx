@@ -1,4 +1,4 @@
-import { Fragment, useLayoutEffect, useRef, useState, type Ref } from 'react';
+import { Component, Fragment, createRef, useLayoutEffect, useRef, useState, type ReactNode, type Ref, type RefObject } from 'react';
 import type { ConversationPage, Goal, HistoryCursor, Proposal } from '../../src/features/web-ui/director-api.js';
 import { canSubmit, useDirectorOperations, type Submission } from './operations.js';
 
@@ -10,8 +10,8 @@ type Composer = {
   onSend: () => void;
 };
 
-export function Conversation({ name, target, scope, goal, isDirector, page, before, nextHistory, composer, visible, headingRef,
-  onManager, onDirector, onClose, onHistory, refresh }: {
+export function Conversation({ name, target, scope, goal, isDirector, page, before, nextHistory, composer, visible, headingRef, boardRef,
+  onFocusedShow, onFocusedHide, onManager, onDirector, onClose, onHistory, refresh }: {
   name: string;
   target: string;
   scope: string | null;
@@ -23,6 +23,9 @@ export function Conversation({ name, target, scope, goal, isDirector, page, befo
   composer: Composer;
   visible: boolean;
   headingRef: Ref<HTMLHeadingElement>;
+  boardRef: RefObject<HTMLElement | null> | null;
+  onFocusedShow: () => void;
+  onFocusedHide: () => void;
   onManager: () => void;
   onDirector: () => void;
   onClose: () => void;
@@ -37,7 +40,7 @@ export function Conversation({ name, target, scope, goal, isDirector, page, befo
   const lastStatus = lastDecision?.scope === scope ? submissions.get(lastDecision.key)?.message : undefined;
 
   return (
-    <section id="conversation" className="conversation" aria-labelledby="conversation-title" hidden={!visible}>
+    <ConversationPanel visible={visible} boardRef={boardRef} onFocusedShow={onFocusedShow} onFocusedHide={onFocusedHide}>
       <header className="heading actions">
         <h1 id="conversation-title" tabIndex={-1} ref={headingRef}>{name}との会話</h1>
         {goal !== null && <button type="button" aria-label="パネルを閉じる" onClick={onClose}>×</button>}
@@ -87,8 +90,46 @@ export function Conversation({ name, target, scope, goal, isDirector, page, befo
         </form>
         <p id="send-status" className="small" role="status">{composer.status}</p>
       </div>
-    </section>
+    </ConversationPanel>
   );
+}
+
+type PanelProps = {
+  visible: boolean;
+  children: ReactNode;
+  boardRef: RefObject<HTMLElement | null> | null;
+  onFocusedShow: () => void;
+  onFocusedHide: () => void;
+};
+type FocusSnapshot = 'conversation' | Element;
+
+class ConversationPanel extends Component<PanelProps, object, FocusSnapshot> {
+  private readonly section = createRef<HTMLElement>();
+
+  getSnapshotBeforeUpdate({ visible }: PanelProps): FocusSnapshot | null {
+    const section = this.section.current;
+    if (section === null || visible === this.props.visible) return null;
+    const active = section.ownerDocument.activeElement;
+    if (active === null) return null;
+    if (visible) return section.contains(active) ? 'conversation' : null;
+    return this.props.boardRef?.current?.contains(active) ? active : null;
+  }
+
+  componentDidUpdate(_previousProps: PanelProps, _previousState: object, focus?: FocusSnapshot) {
+    if (focus === 'conversation') this.props.onFocusedHide();
+    else if (focus != null && this.props.boardRef?.current?.getClientRects().length === 0) {
+      const { activeElement, body } = focus.ownerDocument;
+      if (activeElement === focus || activeElement === body) this.props.onFocusedShow();
+    }
+  }
+
+  render() {
+    return (
+      <section ref={this.section} id="conversation" className="conversation" aria-labelledby="conversation-title" hidden={!this.props.visible}>
+        {this.props.children}
+      </section>
+    );
+  }
 }
 
 function ConversationLog({ page, name, older }: { page: ConversationPage | null; name: string; older: boolean }) {
@@ -101,12 +142,16 @@ function ConversationLog({ page, name, older }: { page: ConversationPage | null;
   useLayoutEffect(() => {
     const node = log.current;
     if (node === null) return;
-    if (older) node.scrollTop = 0;
-    else if (followsLatest.current) node.scrollTop = node.scrollHeight;
+    if (older) {
+      followsLatest.current = true;
+      node.scrollTop = 0;
+    } else if (followsLatest.current) node.scrollTop = node.scrollHeight;
   }, [range, older]);
   return (
     <div id="messages" className="messages" role="log" aria-label="会話ログ" tabIndex={0} ref={log}
-      onScroll={({ currentTarget: node }) => { followsLatest.current = node.scrollHeight - node.scrollTop - node.clientHeight < 12; }}>
+      onScroll={({ currentTarget: node }) => {
+        if (!older) followsLatest.current = node.scrollHeight - node.scrollTop - node.clientHeight < 12;
+      }}>
       {messages?.length === 0 && <p className="small">発言はありません。</p>}
       {messages?.map(({ id, role, text }) => (
         <article key={`${id}:${role}`} className="message" data-user={role === 'user' ? '' : undefined}>

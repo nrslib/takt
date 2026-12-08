@@ -27,6 +27,7 @@ const commonInputs = [
 ];
 const buildInputs = [
   'tsconfig.opencode-probe.json',
+  'scripts/bundle-director.mjs',
   'scripts/clean-build-output.mjs',
   'scripts/copy-build-assets.mjs',
   ':(glob)tools/opencode-probe/**/*.d.mts',

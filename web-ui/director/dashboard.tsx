@@ -1,38 +1,39 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { agentLogSubject, Agents, describeAgent, DIRECTOR } from './agents.js';
-import type { Goal, HistoryCursor } from '../../src/features/web-ui/director-api.js';
+import type { Goal } from '../../src/features/web-ui/director-api.js';
 import { ProgressBoard } from './board.js';
 import { useComposer } from './composer.js';
 import { Conversation } from './conversation.js';
-import { useAgentLog, useDashboardData } from './dashboard-data.js';
+import { useAgentLog, useDashboardData, type GoalChat, type ScopedCursor } from './dashboard-data.js';
 import { Inquiries } from './inquiries.js';
 import { focusListItem } from './list-focus.js';
 
 type View = { surface: 'conversation'; target: string }
-  | { surface: 'board'; chat: { goal: Goal; target: string } | null }
+  | { surface: 'board'; chat: GoalChat | null }
   | { surface: 'agents' }
   | { surface: 'inbox' };
 
 export function DirectorDashboard() {
   const [view, setView] = useState<View>({ surface: 'conversation', target: DIRECTOR });
-  const [history, setHistory] = useState<{ scope: string; cursor: HistoryCursor } | null>(null);
+  const [history, setHistory] = useState<ScopedCursor | null>(null);
   const [selection, setSelection] = useState<{ agent: string; task: string | null }>({ agent: DIRECTOR, task: null });
   const heading = useRef<HTMLHeadingElement>(null);
+  const boardRegion = useRef<HTMLElement>(null);
+  const boardHeading = useRef<HTMLHeadingElement>(null);
   const boardRows = useRef<HTMLDivElement>(null);
   const nextFocus = useRef<'heading' | { goalId: string } | null>(null);
   const { surface } = view;
-  const goal = view.surface === 'board' ? view.chat?.goal ?? null : null;
-  const target = view.surface === 'conversation' ? view.target : view.surface === 'board' ? view.chat?.target ?? null : null;
-  const scope = target === null ? null : JSON.stringify([target, goal?.id]);
-  const before = history !== null && history.scope === scope ? history.cursor : null;
+  const conversation = view.surface === 'conversation' ? view : view.surface === 'board' ? view.chat : null;
   const observingAgents = surface === 'agents';
-  const { inventory, page, nextHistory, workers, feedback, refresh, refreshVersion } = useDashboardData(target, scope, before, observingAgents);
+  const { inventory, goal, target, scope, before, page, nextHistory, workers, feedback, refresh, refreshVersion }
+    = useDashboardData(conversation, history, observingAgents);
+  const conversationVisible = target !== null;
   const agent = describeAgent(inventory, workers.workers, selection.agent);
   const task = agent.kind === 'worker' ? agent.tasks.find(({ id }) => id === selection.task)?.id ?? agent.tasks[0]?.id ?? null : null;
   if (observingAgents && (selection.agent !== agent.id || selection.task !== task)) setSelection({ agent: agent.id, task });
   const activity = useAgentLog(agentLogSubject(agent, task), observingAgents, workers, refreshVersion);
   const composer = useComposer(scope, target, goal?.id,
-    page !== null && !page.incomplete && !feedback.retry && (goal === null || inventory.goals.some(({ id }) => id === goal.id)),
+    page !== null && !page.incomplete && !feedback.retry,
     (sentScope) => {
       setHistory((current) => current?.scope === sentScope ? null : current);
       refresh();
@@ -41,9 +42,12 @@ export function DirectorDashboard() {
   useLayoutEffect(() => {
     const focus = nextFocus.current;
     if (focus === null) return;
-    if (focus === 'heading' || !focusListItem(boardRows.current, focus.goalId, false)) heading.current?.focus({ preventScroll: true });
+    if (focus === 'heading' || !focusListItem(boardRows.current, focus.goalId, false)) {
+      const destination = surface === 'board' && target === null ? boardHeading.current : heading.current;
+      destination?.focus({ preventScroll: true });
+    }
     nextFocus.current = null;
-  }, [view]);
+  }, [view, surface, target]);
 
   function navigate(next: View, focus: 'heading' | { goalId: string } = 'heading') {
     nextFocus.current = focus;
@@ -54,12 +58,12 @@ export function DirectorDashboard() {
 
   function openGoal(selectedGoal: Goal) {
     if (surface !== 'board' || !inventory.goals.some(({ id }) => id === selectedGoal.id)) return;
-    navigate({ surface: 'board', chat: { goal: selectedGoal, target: selectedGoal.managerId } });
+    navigate({ surface: 'board', chat: { goalId: selectedGoal.id, recipient: 'manager' } });
   }
 
-  function changeGoalTarget(destination: string) {
-    if (view.surface !== 'board' || view.chat === null || view.chat.target === destination) return;
-    navigate({ surface: 'board', chat: { goal: view.chat.goal, target: destination } });
+  function changeGoalTarget(recipient: GoalChat['recipient']) {
+    if (view.surface !== 'board' || view.chat === null || view.chat.recipient === recipient) return;
+    navigate({ surface: 'board', chat: { goalId: view.chat.goalId, recipient } });
   }
 
   const conversationName = target === null || target === DIRECTOR ? 'Director'
@@ -95,11 +99,16 @@ export function DirectorDashboard() {
           <p role="status">{connection.message}</p>
           {connection.retry && <button type="button" onClick={refresh}>再試行</button>}
         </div>
-        <ProgressBoard inventory={inventory} visible={surface === 'board'} selectedGoal={goal?.id} onGoal={openGoal} rowsRef={boardRows}
-          headingRef={surface === 'board' && target === null ? heading : null} />
+        <ProgressBoard inventory={inventory} visible={surface === 'board'} selectedGoal={goal?.id} onGoal={openGoal}
+          boardRef={boardRegion} rowsRef={boardRows} headingRef={boardHeading} />
         <Conversation name={conversationName} target={target ?? DIRECTOR} scope={scope} goal={goal} isDirector={target === DIRECTOR}
-          visible={target !== null} headingRef={target !== null ? heading : null} page={page} before={before} nextHistory={nextHistory} composer={composer}
-          onManager={() => { if (goal !== null) changeGoalTarget(goal.managerId); }} onDirector={() => changeGoalTarget(DIRECTOR)}
+          visible={conversationVisible} headingRef={conversationVisible ? heading : null} page={page} before={before}
+          nextHistory={nextHistory} composer={composer} boardRef={surface === 'board' ? boardRegion : null}
+          onFocusedShow={() => { if (nextFocus.current === null) heading.current?.focus({ preventScroll: true }); }}
+          onFocusedHide={() => {
+            if (view.surface === 'board' && view.chat !== null) boardHeading.current?.focus({ preventScroll: true });
+          }}
+          onManager={() => changeGoalTarget('manager')} onDirector={() => changeGoalTarget('director')}
           onClose={() => { if (goal !== null) navigate({ surface: 'board', chat: null }, { goalId: goal.id }); }} onHistory={(cursor) => {
             if (scope !== null) setHistory(cursor === null ? null : { scope, cursor });
           }} refresh={refresh} />

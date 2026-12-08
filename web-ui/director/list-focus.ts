@@ -8,11 +8,11 @@ export function focusListItem(list: HTMLElement | null, key: string, preventScro
   return true;
 }
 
-export function useListFocus(list: RefObject<HTMLElement | null>) {
+export function useListFocus(list: RefObject<HTMLElement | null>, heading: RefObject<HTMLHeadingElement | null>) {
   const removedKey = useRef<string | null>(null);
   useLayoutEffect(() => {
     if (removedKey.current === null) return;
-    focusListItem(list.current, removedKey.current);
+    if (!focusListItem(list.current, removedKey.current)) heading.current?.focus({ preventScroll: true });
     removedKey.current = null;
   });
   return useCallback((key: string) => { removedKey.current = key; }, []);

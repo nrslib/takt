@@ -1,4 +1,4 @@
-import { useRef, type ReactNode, type Ref } from 'react';
+import { useRef, type ReactNode, type RefObject } from 'react';
 import type { AgentLog, Inventory, LogSubject, Worker } from '../../src/features/web-ui/director-api.js';
 import { useFocusItem, useListFocus } from './list-focus.js';
 
@@ -68,7 +68,7 @@ export function Agents({ inventory, workers, agent, task, log, headingRef, onAge
   agent: Agent;
   task: string | null;
   log: DisplayLog;
-  headingRef: Ref<HTMLHeadingElement>;
+  headingRef: RefObject<HTMLHeadingElement | null>;
   onAgent: (id: string) => void;
   onTask: (id: string) => void;
   onChat: (id: string) => void;
@@ -77,7 +77,7 @@ export function Agents({ inventory, workers, agent, task, log, headingRef, onAge
     <section id="agents" aria-labelledby="agents-title">
       <header className="heading"><h1 id="agents-title" tabIndex={-1} ref={headingRef}>エージェント</h1></header>
       <div className="agent-layout">
-        <AgentTree inventory={inventory} workers={workers} selected={agent.id} onSelect={onAgent} />
+        <AgentTree inventory={inventory} workers={workers} selected={agent.id} onSelect={onAgent} headingRef={headingRef} />
         <section className="agent-inspector" aria-labelledby="agent-name">
           <div className="actions">
             <h2 id="agent-name">{agent.name}</h2>
@@ -96,14 +96,15 @@ export function Agents({ inventory, workers, agent, task, log, headingRef, onAge
   );
 }
 
-function AgentTree({ inventory, workers, selected, onSelect }: {
+function AgentTree({ inventory, workers, selected, onSelect, headingRef }: {
   inventory: Inventory;
   workers: readonly Worker[];
   selected: string;
   onSelect: (id: string) => void;
+  headingRef: RefObject<HTMLHeadingElement | null>;
 }) {
   const tree = useRef<HTMLDivElement>(null);
-  const onFocusedRemoval = useListFocus(tree);
+  const onFocusedRemoval = useListFocus(tree, headingRef);
   const managerIds = new Set(inventory.managers.map(({ id }) => id));
   const freeWorkers = workers.filter((worker) => worker.tasks.every(({ managerId }) => managerId === undefined || !managerIds.has(managerId)));
   const workerNode = (worker: Worker) => {

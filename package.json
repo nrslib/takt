@@ -20,10 +20,10 @@
   },
   "scripts": {
     "build": "node scripts/clean-build-output.mjs && tsc && tsc -p tsconfig.opencode-probe.json && node scripts/copy-build-assets.mjs && npm run build:director",
-    "build:director": "tsc -p web-ui/director/tsconfig.json && esbuild web-ui/director/main.tsx --bundle --minify --platform=browser --format=esm --target=es2022 --outfile=dist/web-ui/director.js",
+    "build:director": "tsc -p web-ui/director/tsconfig.json && node scripts/bundle-director.mjs",
     "prebuild": "npm run patch:dependencies",
-    "watch": "tsc --watch",
-    "prewatch": "npm run patch:dependencies && npm run build:director",
+    "watch": "node scripts/bundle-director.mjs --watch",
+    "prewatch": "npm run patch:dependencies",
     "sync:nix-deps": "node scripts/sync-nix-deps.mjs",
     "analyze:usage": "node dist/commands/analyze-usage.js",
     "eval:prompts:setup": "npm install --prefix eval --no-save --package-lock=false @openai/codex-sdk@0.164.0",
