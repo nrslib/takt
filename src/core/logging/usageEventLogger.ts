@@ -7,6 +7,7 @@ import {
   buildUsageEventRecord,
   type StepType,
 } from './usageEvent.js';
+import { withTaktVersion } from '../../shared/utils/taktVersionNote.js';
 
 export interface UsageEventLoggerConfig {
   readonly logsDir: string;
@@ -72,7 +73,7 @@ export function createUsageEventLogger(config: UsageEventLoggerConfig): UsageEve
       }
       hasReportedWriteFailure = true;
       const message = error instanceof Error ? error.message : String(error);
-      process.stderr.write(`[takt] Failed to write usage event log: ${message}\n`);
+      process.stderr.write(`${withTaktVersion(`[takt] Failed to write usage event log: ${message}`)}\n`);
     }
   };
 

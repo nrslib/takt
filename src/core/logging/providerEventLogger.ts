@@ -5,6 +5,7 @@ import { PROVIDER_EVENTS_LOG_FILE_SUFFIX } from './contracts.js';
 import { normalizeProviderEvent, type ProviderEventLogRecord } from './providerEvent.js';
 import { getExecutionSecrets } from '../../shared/utils/execution-secrets.js';
 import { createSensitiveTextStreamRedactor, type SensitiveTextStreamRedactor } from '../../shared/utils/sensitiveText.js';
+import { withTaktVersion } from '../../shared/utils/taktVersionNote.js';
 
 export interface ProviderEventLoggerConfig {
   logsDir: string;
@@ -47,7 +48,7 @@ export function createProviderEventLogger(config: ProviderEventLoggerConfig): Pr
     if (hasReportedWriteFailure) return;
     hasReportedWriteFailure = true;
     const message = error instanceof Error ? error.message : String(error);
-    process.stderr.write(`[takt] Failed to write provider event log: ${message}\n`);
+    process.stderr.write(`${withTaktVersion(`[takt] Failed to write provider event log: ${message}`)}\n`);
   };
   const persist = (record: ProviderEventLogRecord): void => {
     try { appendFileSync(filepath, JSON.stringify(record) + '\n', 'utf-8'); }

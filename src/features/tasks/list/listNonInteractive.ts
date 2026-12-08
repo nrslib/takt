@@ -14,6 +14,7 @@ import { info } from '../../../shared/ui/index.js';
 import { getLabel } from '../../../shared/i18n/index.js';
 import { resolveConfigValue } from '../../../infra/config/index.js';
 import { getErrorMessage, sanitizeTerminalText } from '../../../shared/utils/index.js';
+import { withTaktVersion } from '../../../shared/utils/taktVersionNote.js';
 import { selectTasksForDeletion, type DeletableTaskStatus } from './taskDeleteSelection.js';
 import { executeTaskDeletion } from './taskDeleteExecution.js';
 import {
@@ -64,7 +65,7 @@ function deleteFilteredTasks(tasks: TaskListItem[], options: ListNonInteractiveO
       branch: options.branch,
     });
   } catch {
-    info(getLabel('taskDeletion.filtersRequired', language));
+    info(withTaktVersion(getLabel('taskDeletion.filtersRequired', language)));
     process.exit(1);
   }
 
@@ -103,7 +104,7 @@ function deleteFilteredTasks(tasks: TaskListItem[], options: ListNonInteractiveO
         name, error: sanitizeTerminalText(getErrorMessage(result.error)),
       }));
     } else {
-      info(getLabel('taskDeletion.failed', language, { name }));
+      info(withTaktVersion(getLabel('taskDeletion.failed', language, { name })));
     }
   }
   if (results.some((result) => !result.success)) process.exit(1);
@@ -140,18 +141,18 @@ export async function listTasksNonInteractive(
 
   // Completed-task branch-targeted action (--branch)
   if (!nonInteractive.branch) {
-    info('Missing --branch for non-interactive action.');
+    info(withTaktVersion('Missing --branch for non-interactive action.'));
     process.exit(1);
   }
 
   if (!isValidAction(nonInteractive.action)) {
-    info('Invalid --action. Use one of: diff, sync, try, merge, delete.');
+    info(withTaktVersion('Invalid --action. Use one of: diff, sync, try, merge, delete.'));
     process.exit(1);
   }
 
   const task = tasks.find((entry) => entry.kind === 'completed' && entry.branch === nonInteractive.branch);
   if (!task) {
-    info(`Branch not found: ${nonInteractive.branch}`);
+    info(withTaktVersion(`Branch not found: ${nonInteractive.branch}`));
     process.exit(1);
   }
 

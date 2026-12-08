@@ -19,6 +19,7 @@ import {
 } from '../../../shared/ui/index.js';
 import { TaskPrefixWriter } from '../../../shared/ui/TaskPrefixWriter.js';
 import { StreamStatus } from '../../../shared/ui/StreamStatus.js';
+import { withTaktVersion } from '../../../shared/utils/taktVersionNote.js';
 
 export interface OutputFns {
   header: (title: string) => void;
@@ -68,7 +69,7 @@ export function createOutputFns(
     header: (title: string) => prefixWriter.writeLine(`=== ${title} ===`),
     info: (message: string) => prefixWriter.writeLine(`[INFO] ${message}`),
     warn: (message: string) => prefixWriter.writeLine(`[WARN] ${message}`),
-    error: (message: string) => prefixWriter.writeLine(`[ERROR] ${message}`),
+    error: (message: string) => prefixWriter.writeLine(`[ERROR] ${withTaktVersion(message)}`),
     success: (message: string) => prefixWriter.writeLine(message),
     status: (label: string, value: string) => prefixWriter.writeLine(`${label}: ${value}`),
     blankLine: () => prefixWriter.writeLine(''),

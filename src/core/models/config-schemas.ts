@@ -252,15 +252,27 @@ const ProjectConfigObjectBaseSchema = z.object({
   with_submodules: z.boolean().optional(),
 }).strict();
 
-const SlackConfigSchema = z.object({
+export const DirectorSlackConfigSchema = z.object({
   channel_id: z.string().trim().min(1),
   allowed_user_ids: z.array(z.string().trim().min(1)),
+}).strict();
+
+export const ProjectManagerSlackConfigSchema = z.strictObject({
+  channel_id: z.string().trim().min(1),
+}, {
+  error: (issue) => issue.code === 'unrecognized_keys' && issue.keys.includes('allowed_user_ids')
+    ? 'Move manager.slack.allowed_user_ids from the repository configuration to ~/.takt/config.yaml.'
+    : undefined,
+});
+
+export const GlobalManagerSlackConfigSchema = z.object({
+  allowed_user_ids: z.array(z.string().trim().min(1)).optional(),
 }).strict();
 
 const ProjectConfigObjectSchema = ProjectConfigObjectBaseSchema.extend({
   manager: ProjectConfigObjectBaseSchema.shape.manager.unwrap().extend({
     main_merge: z.enum(['auto', 'approve']).optional(),
-    slack: SlackConfigSchema.optional(),
+    slack: ProjectManagerSlackConfigSchema.optional(),
   }).optional(),
 });
 
@@ -268,7 +280,7 @@ export const ProjectConfigSchema = ProjectConfigObjectSchema;
 
 const GlobalOnlyConfigSchema = z.object({
   daemon: DaemonConfigSchema.optional(),
-  director: z.object({ slack: SlackConfigSchema.optional(), patrol_interval: z.unknown().optional() }).strict().optional(),
+  director: z.object({ slack: DirectorSlackConfigSchema.optional(), patrol_interval: z.unknown().optional() }).strict().optional(),
   language: LanguageSchema.optional().default(DEFAULT_LANGUAGE),
   logging: LoggingConfigSchema.optional(),
   worktree_dir: z.string().optional(),
@@ -309,6 +321,9 @@ export const GlobalConfigSchema = ProjectConfigObjectBaseSchema
   .omit({ submodules: true, with_submodules: true, assistant: true })
   .merge(GlobalOnlyConfigSchema)
   .extend({
+    manager: ProjectConfigObjectBaseSchema.shape.manager.unwrap().extend({
+      slack: GlobalManagerSlackConfigSchema.optional(),
+    }).optional(),
     assistant: GlobalAssistantConfigSchema.optional(),
     provider: ProviderReferenceSchema.optional().default('claude-sdk'),
   })

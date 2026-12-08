@@ -20,7 +20,7 @@ export async function assertClaudeSdkRuntime(options: Options, abortSignal?: Abo
       cwd: options.cwd,
       env: options.env,
       signal: abortSignal,
-      timeout: 5_000,
+      timeout: 15_000,
       maxBuffer: 1024 * 1024,
     }, (error, stdout, stderr) => {
       if (error) reject(new Error('Cannot inspect Claude SDK CLI before startup', { cause: error }));

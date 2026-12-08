@@ -12,6 +12,7 @@ import { saveEnqueuedTaskFile } from '../../infra/task/enqueuedTaskFile.js';
 import { resolveGitRepositoryDirectory } from '../../infra/task/repositoryDirectory.js';
 import { listWorkflows, loadWorkflowByIdentifier } from '../../infra/config/index.js';
 import { assertCwdAllowedByMcpRoot, errorResult, jsonResult, type McpOperationDependencies } from './operations.js';
+import { isSameCanonicalPath } from '../../shared/utils/pathBoundary.js';
 import type { EnqueueGoalTaskInput, ListGoalsInput } from './schemas.js';
 import { TaskRunner } from '../../infra/task/runner.js';
 import { join } from 'node:path';
@@ -101,7 +102,7 @@ export async function createTaktGoal(input: GoalCreateInput, deps: McpOperationD
     assertCwdAllowedByMcpRoot(input.cwd, deps.allowedProjectRoot);
     signal.throwIfAborted();
     const root = await resolveGitRepositoryDirectory(input.cwd);
-    if (await realpath(input.cwd) !== root) {
+    if (!isSameCanonicalPath(await realpath(input.cwd), root)) {
       throw new Error(`cwd must be the Git repository root: ${root}`);
     }
     const configDirectory = getGlobalConfigDir();

@@ -10,6 +10,7 @@ import { ConversationIpcClient } from './conversationIpcClient.js';
 import { ManagerView } from './ManagerView.js';
 import { notifyManagerTurnFailure } from './turnFailureNotification.js';
 import { registerProject } from '../../infra/config/global/projectRegistry.js';
+import { withTaktVersion } from '../../shared/utils/taktVersionNote.js';
 
 export async function runManager(input: { cwd: string; agentOverrides?: AssistantCliOverrides }): Promise<void> {
   if (!process.stdin.isTTY || !process.stdout.isTTY) {
@@ -52,7 +53,7 @@ export async function runManager(input: { cwd: string; agentOverrides?: Assistan
     ), 'Manager TUI exited before completing its session');
   } catch (error) {
     const notification = await notifyManagerTurnFailure(cwd, undefined, error);
-    if (notification !== undefined) process.stderr.write(notification + '\n');
+    if (notification !== undefined) process.stderr.write(`${withTaktVersion(notification)}\n`);
     throw error;
   } finally {
     client.close();

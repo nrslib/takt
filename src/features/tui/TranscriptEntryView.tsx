@@ -2,7 +2,7 @@ import { Box, Static, Text, useStdout } from 'ink';
 import { Fragment, memo, type ReactElement } from 'react';
 import type { UserMessageColors } from './terminalColors.js';
 import { ASSISTANT_MARKER, QUEUE_RECEIPT_MARKER, THINKING_MARKER, TOOL_MARKER, USER_MARKER, MARKER_WIDTH, TRANSCRIPT_SEPARATOR,
-  formatTranscriptEntryOutput, formatTranscriptSeparatorOutput } from './transcriptOutput.js';
+  formatTranscriptEntryOutput, formatTranscriptSeparatorOutput, transcriptEntryText } from './transcriptOutput.js';
 
 /** `thinking` and `tool` are the finished work of a turn, committed once ahead of its reply. */
 type TranscriptRole = 'system' | 'user' | 'assistant' | 'thinking' | 'tool' | 'queue_receipt';
@@ -11,6 +11,8 @@ export interface TranscriptEntry {
   readonly role: TranscriptRole;
   readonly content: string;
   readonly isSpeech?: boolean;
+  /** A failure of this run: drawn with the running takt version under it, never stored with it. */
+  readonly isError?: true;
 }
 
 export interface TranscriptEntryViewProps {
@@ -33,7 +35,7 @@ export function TranscriptEntryView({ entry, userMessageColors }: TranscriptEntr
   if (entry.role === 'system') {
     return (
       <Box marginBottom={1} paddingLeft={MARKER_WIDTH}>
-        <Text dimColor>{entry.content}</Text>
+        <Text dimColor>{transcriptEntryText(entry)}</Text>
       </Box>
     );
   }

@@ -1,3 +1,4 @@
+import { createRequire } from 'node:module';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { mockExecFile, mockPlatform } = vi.hoisted(() => ({
@@ -13,7 +14,9 @@ vi.mock('node:os', () => ({
   platform: mockPlatform,
 }));
 
-import { sendNotification } from '../shared/utils/notification.js';
+import { notifyError, notifySuccess, sendNotification } from '../shared/utils/notification.js';
+
+const { version } = createRequire(import.meta.url)('../../package.json') as { version: string };
 
 describe('sendNotification', () => {
   beforeEach(() => {
@@ -53,6 +56,31 @@ describe('sendNotification', () => {
       'notify-send',
       ['-u', 'critical', "title'; rm -rf /", 'body $(whoami)'],
       expect.any(Function),
+    );
+  });
+});
+
+describe('failure notifications', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockPlatform.mockReturnValue('linux');
+  });
+
+  it('put the running takt version on its own last line of an error notification', () => {
+    notifyError('TAKT', 'Workflow failed: review rejected');
+
+    expect(mockExecFile).toHaveBeenCalledWith(
+      'notify-send',
+      ['-u', 'critical', 'TAKT', `Workflow failed: review rejected\n[takt ${version}]`],
+      expect.any(Function),
+    );
+  });
+
+  it('leave a success notification without the version', () => {
+    notifySuccess('TAKT', 'Workflow completed');
+
+    expect(mockExecFile).toHaveBeenCalledWith(
+      'notify-send', ['-u', 'low', 'TAKT', 'Workflow completed'], expect.any(Function),
     );
   });
 });
