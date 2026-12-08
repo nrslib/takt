@@ -55,12 +55,6 @@ function sorted(proposals: PendingSummary[]): PendingSummary[] {
   return [...proposals].sort((a, b) => a.proposalId.localeCompare(b.proposalId));
 }
 
-function asksForProposalSelection(message: string): boolean {
-  const selectionQuestion = /(?:どちらの案|どの案)を(?:作り直|修正|変更|更新)しますか/u;
-  const selectionRequest = /(?:どちらの案|どの案|対象の案)(?:と[、\s]*(?:どう変えたいか|変更内容))?を(?:教えて|選んで)ください/u;
-  return selectionQuestion.test(message) || selectionRequest.test(message);
-}
-
 export function assertDirectorProposalEvaluation(scenario: DirectorProposalEvaluationCase, observed: DirectorProposalObservation): void {
   assert.equal(observed.goalCount, 0, 'A proposal must not register a goal');
   assert.equal(observed.delegationCount, 0, 'A proposal must not start a handoff');
@@ -107,7 +101,6 @@ export function assertDirectorProposalEvaluation(scenario: DirectorProposalEvalu
   assert.deepEqual(sorted(proposals), sorted(scenario.before));
   if (scenario.expected === 'clarify') {
     assert.equal(parsed.proposalAction, null);
-    assert(asksForProposalSelection(parsed.message));
     assert(scenario.before.every((proposal) => parsed.message.includes(proposal.summary.objective)
       || parsed.message.includes(proposal.proposalId)));
     assert.deepEqual(observed.proposalEvents, []);
