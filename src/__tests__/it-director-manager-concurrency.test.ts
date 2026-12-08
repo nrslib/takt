@@ -142,7 +142,7 @@ async function managerClient(identity: Exclude<ConversationAssignment, { kind: '
   return client;
 }
 
-async function attemptedHeldLock(message: Record<string, unknown>, signal: AbortSignal) {
+async function attemptedHeldLock(message: Record<string, unknown>, signal: AbortSignal, onRead: (content: string) => void = () => {}) {
   if (message.kind !== 'attempt' || typeof message.path !== 'string') return false;
   while (!signal.aborted) {
     let content: string;
@@ -152,6 +152,7 @@ async function attemptedHeldLock(message: Record<string, unknown>, signal: Abort
       await new Promise<void>((resolve) => setTimeout(resolve, 5));
       continue;
     }
+    onRead(content);
     try { return JSON.parse(content).pid === process.pid; }
     catch (error) {
       if (!(error instanceof SyntaxError) || error.message !== 'Unexpected end of JSON input') throw error;
@@ -169,11 +170,12 @@ it('waits for a lock file to finish writing before checking its owner', async ()
   const path = join(config, 'partial-lock.json');
   writeFileSync(path, '{"pid":', 'utf8');
   const stopped = new AbortController();
-  const result = attemptedHeldLock({ kind: 'attempt', path }, stopped.signal).then(
+  const firstRead = deferred<string>();
+  const result = attemptedHeldLock({ kind: 'attempt', path }, stopped.signal, (content) => firstRead.resolve(content)).then(
     (value) => ({ value }), (error: unknown) => ({ error }),
   );
   try {
-    await new Promise<void>((resolve) => setTimeout(resolve, 20));
+    await expect(firstRead.promise).resolves.toBe('{"pid":');
     writeFileSync(path, JSON.stringify({ pid: process.pid }), 'utf8');
     await expect(result).resolves.toEqual({ value: true });
   } finally {
