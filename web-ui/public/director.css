@@ -1,20 +1,40 @@
 :root {
   color-scheme: light dark;
-  --paper: light-dark(#fff, #24272a);
-  --sidebar: light-dark(#f7f8f9, #1e2124);
-  --ink: light-dark(#25282b, #edf0f2);
-  --quiet: light-dark(#575f66, #b3bac0);
-  --rule: light-dark(#d6dade, #444a50);
-  --accent: light-dark(#3e6079, #9cb9cf);
-  --selection: light-dark(#e7edf2, #323d46);
-  --bubble: light-dark(#edf0f2, #33383c);
-  --notice: light-dark(#f6efde, #423723);
-  --notice-text: light-dark(#70551e, #e3c78e);
-  --positive: light-dark(#38644e, #9bc8ac);
+  --background: #eff1f3;
+  --paper: #fff;
+  --sidebar: #f7f8f9;
+  --ink: #25282b;
+  --quiet: #575f66;
+  --rule: #d6dade;
+  --accent: #3e6079;
+  --on-accent: #fff;
+  --selection: #e7edf2;
+  --bubble: #edf0f2;
+  --notice: #f6efde;
+  --notice-text: #70551e;
+  --positive: #38644e;
   --space: clamp(16px, 2.2vw, 32px);
-  background: light-dark(#eff1f3, #17191b);
+  background: var(--background);
   color: var(--ink);
   font: 14px/1.6 system-ui, 'Hiragino Sans', sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: #17191b;
+    --paper: #24272a;
+    --sidebar: #1e2124;
+    --ink: #edf0f2;
+    --quiet: #b3bac0;
+    --rule: #444a50;
+    --accent: #9cb9cf;
+    --on-accent: #17232c;
+    --selection: #323d46;
+    --bubble: #33383c;
+    --notice: #423723;
+    --notice-text: #e3c78e;
+    --positive: #9bc8ac;
+  }
 }
 
 * { box-sizing: border-box; }
@@ -73,7 +93,7 @@ footer a { display: inline-flex; align-items: center; min-height: 24px; color: v
 .actions { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
 .scope { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .small { color: var(--quiet); font-size: 12px; }
-.primary { color: light-dark(#fff, #17232c); background: var(--accent); border-color: var(--accent); font-weight: 650; }
+.primary { color: var(--on-accent); background: var(--accent); border-color: var(--accent); font-weight: 650; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 .markdown-view { min-width: 0; overflow-wrap: anywhere; }
