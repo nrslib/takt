@@ -112,9 +112,14 @@ it.each([
   });
 });
 
-it('keeps the complete multiline proposal in the conversation log while presenting one compact choice', async () => {
+it.each([
+  { newline: 'LF', separator: '\n' },
+  { newline: 'CRLF', separator: '\r\n' },
+  { newline: 'CR', separator: '\r' },
+])('keeps the complete $newline proposal in the conversation log while presenting one compact choice', async ({ separator }) => {
   const { client, pending } = proposalClient();
-  const objective = 'CSVを出力する\n保存形式を保つ\n既存の列を残す';
+  const objectiveLines = ['CSVを出力する', '保存形式を保つ', '既存の列を残す'];
+  const objective = objectiveLines.join(separator);
   const state = client.getSnapshot().state!;
   client.change({ state: { ...state, pending: { ...pending, summary: { ...pending.summary, objective } } } });
   const app = render(createElement(DirectorView, { client, startedAt, lang: 'ja', onExit: vi.fn() }));
@@ -125,7 +130,12 @@ it('keeps the complete multiline proposal in the conversation log while presenti
   await vi.waitFor(() => {
     const frame = stripAnsi(app.lastFrame()!);
     expect(frame).toMatch(/│\s*CSVを出力する\s*│[\s\S]*│\s*リポジトリ: blog\s*│/u);
-    for (const detail of ['保存形式を保つ', '既存の列を残す', ...pending.summary.acceptanceCriteria]) expect(frame).toContain(detail);
+    const rows = frame.split('\n').map((row) => row.trim());
+    const objectiveRow = `${getLabel('manager.summary.objective', 'ja')}: ${objectiveLines[0]}`;
+    const firstLine = rows.indexOf(objectiveRow);
+    expect(firstLine).toBeGreaterThanOrEqual(0);
+    expect(rows.slice(firstLine + 1, firstLine + objectiveLines.length)).toEqual(objectiveLines.slice(1));
+    for (const criterion of pending.summary.acceptanceCriteria) expect(frame).toContain(criterion);
     expect(frame.replace(/[│\s]/gu, '')).toContain(getLabel('manager.summary.detailsInTranscript', 'ja'));
     expect(frame.split('\n').slice(-18).join('\n')).toContain(getLabel('manager.summary.approve', 'ja'));
   });
@@ -1004,10 +1014,11 @@ it('opens read-only goal and manager lists, retains the draft, and follows snaps
   app.stdin.write('Prior conversation draft');
   app.stdin.write('\x07');
   await vi.waitFor(() => {
-    expect(app.lastFrame()).toContain('Export monthly data [REDACTED]');
-    expect(app.lastFrame()).not.toContain('sk-inventoryfixture');
-    expect(app.lastFrame()).toContain(getLabel('manager.goalStates.paused', 'en'));
-    expect(app.lastFrame()).toContain(manager.name);
+    const frame = stripAnsi(app.lastFrame()!);
+    expect(frame).toMatch(/│\s*Export monthly data \[REDACTED\]\s*│/u);
+    expect(frame).not.toContain('sk-inventoryfixture');
+    expect(frame).toContain(getLabel('manager.goalStates.paused', 'en'));
+    expect(frame).toContain(manager.name);
   });
   app.stdin.write('\r');
   await vi.waitFor(() => {

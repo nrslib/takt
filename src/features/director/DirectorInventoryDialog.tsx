@@ -6,7 +6,7 @@ import { conversationId } from '../../infra/conversations/identity.js';
 import { getLabel } from '../../shared/i18n/index.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitiveText.js';
 import { snapshotItemKey, type SnapshotDisplayItem } from '../manager/snapshotChanges.js';
-import { goalObjectiveHeading } from '../manager/summaryDisplay.js';
+import { goalObjectiveHeading, normalizeGoalObjectiveForDisplay } from '../manager/summaryDisplay.js';
 import { layoutQuestionBody } from '../manager/questionBodyLayout.js';
 import { toDisplayText, toSingleLineText } from '../tui/displayText.js';
 
@@ -65,13 +65,12 @@ export function useDirectorInventory(items: readonly SnapshotDisplayItem[], rows
           : manager.repositoryDirectories.map(displayText)),
       ].flatMap((line) => layoutQuestionBody(line, width));
     }
-    const objective = selected.goal.objective.replace(/\r\n?/gu, '\n');
     return [`${goalStatus(selected, lang)} · ${selected.goal.id}`, displayText(selected.goal.repositoryDirectory),
       managerLabel(selected.managerId),
       ...(selected.preparedPr === undefined ? [] : [displayText(selected.preparedPr.url),
         getLabel('director.inventory.preparedHead', lang, { head: selected.preparedPr.head }),
         getLabel('director.inventory.verifyPreparedPr', lang)]),
-      '', sanitizeSensitiveText(toDisplayText(objective))].flatMap((line) => layoutQuestionBody(line, width));
+      '', sanitizeSensitiveText(normalizeGoalObjectiveForDisplay(selected.goal.objective))].flatMap((line) => layoutQuestionBody(line, width));
   }
   const open = (kind: InventoryKind): void => {
     const first = items.find((item) => item.kind === kind);

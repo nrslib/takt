@@ -18,8 +18,12 @@ export function formatGoalSpecifications(specifications: GoalSpecifications | un
     `${notation === 'gherkin' ? 'Gherkin' : notation === 'quint' ? 'Quint' : 'Alloy'}:\n${formatCodeBlock(toDisplayText(text), notation)}`);
 }
 
+export function normalizeGoalObjectiveForDisplay(objective: string): string {
+  return toDisplayText(objective.replace(/\r\n?/gu, '\n'));
+}
+
 export function goalObjectiveHeading(objective: string): string {
-  return sanitizeSensitiveText(toDisplayText(objective)).trim().split('\n', 1)[0] ?? '';
+  return sanitizeSensitiveText(normalizeGoalObjectiveForDisplay(objective)).trim().split('\n', 1)[0] ?? '';
 }
 
 export function formatPendingSummary(pending: PendingSummary, lang: 'ja' | 'en'): string {
@@ -28,7 +32,7 @@ export function formatPendingSummary(pending: PendingSummary, lang: 'ja' | 'en')
     getLabel('manager.summary.title', lang),
     ...(pending.managerId === undefined ? [] : [`${getLabel('manager.summary.manager', lang)}: ${toDisplayText(pending.managerId)}`]),
     `${getLabel('manager.summary.repository', lang)}: ${toDisplayText(pending.repositoryDirectory)}`,
-    `${getLabel('manager.summary.objective', lang)}: ${toDisplayText(summary.objective).replace(/\n/g, '\n  ')}`,
+    `${getLabel('manager.summary.objective', lang)}: ${normalizeGoalObjectiveForDisplay(summary.objective).replace(/\n/g, '\n  ')}`,
     `${getLabel('manager.summary.outOfScope', lang)}:`,
     formatSummaryList(summary.outOfScope, lang),
     `${getLabel('manager.summary.acceptanceCriteria', lang)}:`,
