@@ -104,7 +104,11 @@ export async function showProposal(context: Tui, summary = summaryA, revision = 
 }
 export async function finish(context: Tui, message = 'Completed'): Promise<void> {
   const operationId = await context.client.operation();
-  context.client.change({ state: { ...context.client.getSnapshot().state!, running: null } });
+  const state = context.client.getSnapshot().state!;
+  const command = context.client.commands().at(-1);
+  context.client.change({ state: { ...state, running: null,
+    ...(command?.kind === 'dismiss_summary' ? { proposals: state.proposals.filter((proposal) =>
+      proposal.proposalId !== command.proposalId || proposal.revision !== command.revision) } : {}) } });
   context.client.output({ kind: 'result', operationId, result: { kind: 'reply', message } });
   await waitFor(() => expect(context.app.lastFrame()).toContain(message));
 }
