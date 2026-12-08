@@ -290,7 +290,7 @@ See the [Builtin Catalog](./docs/builtin-catalog.md) for all workflows and perso
 | `takt add` | Refine a task through AI conversation and queue it (also from GitHub Issues) |
 | `takt run` | Execute all pending tasks |
 | `takt watch` | Monitor the task queue and auto-execute pending tasks (resident process) |
-| `takt ui` | Open the experimental Viewer-first Web UI on `http://127.0.0.1:20525` |
+| `takt ui` | Start the experimental Web UI with the Director conversation at `http://127.0.0.1:20525` |
 | `takt manager` | Open the goal conversation TUI to discuss, queue, and run tasks with AI. See [Goal Management](./docs/goal-management.md) |
 | `takt director` | Open the conversation TUI for oversight across managers; see [Director](#director) |
 | `takt list` | Manage task branches (merge, retry, requeue, stop, force-fail, instruct, delete) |

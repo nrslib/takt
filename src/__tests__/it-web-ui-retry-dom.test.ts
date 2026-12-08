@@ -888,7 +888,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
         const pageErrors: string[] = [];
         page.on('pageerror', (error) => pageErrors.push(error.message));
 
-        await page.goto(origin, { waitUntil: 'domcontentloaded' });
+        await page.goto(`${origin}/viewer`, { waitUntil: 'domcontentloaded' });
         await page.selectOption('#project', project.id);
         await page.locator('#workflow option[value="default"]').waitFor({ state: 'attached', timeout: 5000 });
         await page.waitForFunction(

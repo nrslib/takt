@@ -284,9 +284,11 @@ function requireLoopbackOrigin(request: IncomingMessage): void {
 }
 
 async function loadAssets() {
+  const directorPage = '../../../web-ui/public/director.html';
   const definitions = [
-    ['/', '../../../web-ui/public/index.html', 'text/html; charset=utf-8'],
-    ['/director', '../../../web-ui/public/director.html', 'text/html; charset=utf-8'],
+    ['/', directorPage, 'text/html; charset=utf-8'],
+    ['/director', directorPage, 'text/html; charset=utf-8'],
+    ['/viewer', '../../../web-ui/public/index.html', 'text/html; charset=utf-8'],
     ['/director/logo-light.svg', '../../../docs/assets/takt-logo.svg', 'image/svg+xml'],
     ['/director.css', '../../../web-ui/public/director.css', 'text/css; charset=utf-8'],
     ['/director.js', '../../../web-ui/public/director.js', 'text/javascript; charset=utf-8'],

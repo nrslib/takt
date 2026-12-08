@@ -152,16 +152,26 @@ async function openTui(assignment: Parameters<typeof conversationId>[0], overrid
   return tui;
 }
 
-it('opens Director from Viewer and protects its state and mutation APIs with the Web session', async () => {
-  const viewer = await fetch(origin);
-  expect(viewer.status).toBe(200);
-  const link = (await viewer.text()).match(/<a[^>]*href="(\/director)"/u)?.[1];
-  expect(link).toBeDefined();
-  const app = await fetch(origin + link);
+it('opens Director by default, links to Viewer and protects Director APIs with the Web session', async () => {
+  const app = await fetch(origin);
   expect(app.status).toBe(200);
-  const script = (await app.text()).match(/<script[^>]*src="(\/director.js)"/u)?.[1];
+  const html = await app.text();
+  const script = html.match(/<script[^>]*src="(\/director\.js)"/u)?.[1];
   expect(script).toBeDefined();
   expect((await fetch(origin + script)).status).toBe(200);
+
+  const viewerLink = html.match(/<a[^>]*href="(\/viewer)"/u)?.[1];
+  expect(viewerLink).toBe('/viewer');
+  const viewer = await fetch(origin + viewerLink);
+  expect(viewer.status).toBe(200);
+  const viewerHtml = await viewer.text();
+  expect(viewerHtml).toContain('id="viewer-screen"');
+  expect(viewerHtml).toMatch(/<a[^>]*href="\/"[^>]*>Director<\/a>/u);
+
+  const directLink = await fetch(`${origin}/director`);
+  expect(directLink.status).toBe(200);
+  expect(await directLink.text()).toContain('src="/director.js"');
+
   expect((await fetch(`${origin}/api/director/state`)).status).toBe(403);
   expect((await fetch(`${origin}/api/director/commands`, {
     method: 'POST',

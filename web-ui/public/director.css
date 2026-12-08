@@ -18,7 +18,7 @@
 
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
-body { margin: 0 auto; max-width: 1600px; padding: clamp(14px, 2.2vw, 32px); }
+body { margin: 0 auto; max-width: 1600px; min-height: 100dvh; padding: clamp(14px, 2.2vw, 32px); display: flex; flex-direction: column; }
 h1, h2, h3, p { margin: 0; overflow-wrap: anywhere; }
 h1 { font-size: clamp(22px, 2.2vw, 30px); line-height: 1.3; font-weight: 710; letter-spacing: -.025em; }
 h2 { font-size: 17px; }
@@ -38,8 +38,8 @@ button:disabled { opacity: .55; cursor: default; }
 [aria-pressed="true"] { color: var(--accent); border-color: var(--accent); background: var(--selection); }
 textarea { min-height: 52px; width: 100%; padding: 7px; resize: vertical; border: 1px solid var(--rule); border-radius: 6px; background: var(--paper); }
 summary { color: var(--accent); cursor: pointer; width: fit-content; }
-footer { padding: 12px var(--space); text-align: end; font-size: 12px; }
-footer a { color: var(--quiet); }
+footer { margin-block-start: auto; padding: 12px var(--space); text-align: end; font-size: 12px; }
+footer a { display: inline-flex; align-items: center; min-height: 24px; color: var(--quiet); }
 
 .dashboard { background: var(--paper); border: 1px solid var(--rule); border-radius: 12px; min-height: 540px; }
 .toolbar {
@@ -188,4 +188,4 @@ footer a { color: var(--quiet); }
   .home img { width: 52px; }
   .toolbar .inbox-button { padding-inline: 6px; }
 }
-@media (pointer: coarse) { :is(button, select, summary) { min-height: 44px; } }
+@media (pointer: coarse) { :is(button, select, summary, footer a) { min-height: 44px; } }

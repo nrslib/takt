@@ -288,7 +288,7 @@ steps:
 | `takt add` | 通过 AI 对话完善任务并加入队列，也可从 GitHub Issue 创建 |
 | `takt run` | 执行所有待处理任务 |
 | `takt watch` | 监视任务队列并自动执行待处理任务 |
-| `takt ui` | 在 `http://127.0.0.1:20525` 启动实验性的 Viewer 优先 Web UI |
+| `takt ui` | 启动实验性 Web UI，在 `http://127.0.0.1:20525` 打开与 Director 的会话 |
 | `takt manager` | 启动目标对话 TUI，与 AI 讨论、加入队列并执行任务。参阅[目标管理（英文）](./goal-management.md) |
 | `takt director` | 打开统览所有 manager 的对话 TUI；参阅 [director](#director) |
 | `takt list` | 管理任务分支：合并、重试、重新排队、请求停止、强制失败、指导或删除 |
