@@ -69,7 +69,7 @@ export function useDashboardData(conversation: { target: string } | GoalChat | n
     if (!observingAgents) return;
     try {
       const result = await getDirectorWorkers(signal);
-      if (!signal.aborted) setWorkers({ workers: result.workers, availability: 'available' });
+      if (!signal.aborted) setWorkers({ workers: result.workers, availability: result.availability ?? 'available' });
     } catch {
       if (signal.aborted) return;
       setWorkers((current) => ({ workers: current.workers, availability: 'unavailable' }));

@@ -24,7 +24,7 @@ Director との会話は起動時に表示される URL の末尾に `/director`
 
 Director は同じ `TAKT_CONFIG_DIR` で稼働中の daemon に接続します。daemon がなければ、最初の接続で常駐 daemon を自動で起動します。`takt ui stop` と `takt ui restart` は Web UI のプロセスを操作します。daemon を停止するときは `takt daemon stop` を使います。
 
-会話と問い合わせは daemon を経由して `takt director` や `takt manager` と共有します。「進行ボード」のゴールを選ぶと担当 Manager との会話が開き、ゴールを参照したまま Director に切り替えられます。「エージェント」では Director と Manager の活動履歴に加え、Worker の現在の割り当てと実行ログを確認できます。
+会話と問い合わせは daemon を経由して `takt director` や `takt manager` と共有します。「Board」のゴールを選ぶと担当 Manager との会話が開き、ゴールを参照したまま Director に切り替えられます。「Agents」では Director と Manager の活動履歴に加え、Worker の現在の割り当てと実行ログを確認できます。「Inbox」では問い合わせと操作依頼を開いて回答できます。
 
 ## 保存先と実行上の制約
 

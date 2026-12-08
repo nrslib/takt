@@ -1,5 +1,6 @@
-import { useId, useRef, useState, type Ref } from 'react';
+import { useId, useMemo, useRef, useState, type Ref } from 'react';
 import type { Inquiry } from '../../../../src/features/web-ui/director-api.js';
+import { MarkdownView, markdownPreview } from '../../shared/markdown-view.js';
 import { canSubmit, useDirectorOperations, type Submission } from '../../shared/operations.js';
 
 type Report = '' | 'completed' | 'unable';
@@ -71,7 +72,7 @@ export function Inquiries({ inquiries, visible, headingRef, refresh }: {
 
   return (
     <section id="inbox" aria-labelledby="inbox-title" hidden={!visible}>
-      <header className="heading"><h1 id="inbox-title" tabIndex={-1} ref={headingRef}>問い合わせ</h1></header>
+      <header className="heading"><h1 id="inbox-title" tabIndex={-1} ref={headingRef}>Inbox</h1></header>
       <section className="inbox" id="inquiry-results" aria-label="送信した回答" hidden={offList.length === 0 && notice === ''}>
         {offList.map(([id, submission]) => (
           <div key={id} className="actions">
@@ -116,12 +117,16 @@ function InquiryCard({ inquiry, open, answer, submission, onToggle, onChange, on
   const answerId = useId();
   const reportId = useId();
   const operation = inquiry.kind === 'operation';
+  const title = useMemo(() => markdownPreview(inquiry.body), [inquiry.body]);
   return (
     <details className="inquiry" data-inquiry={inquiry.id} open={open} onToggle={(event) => onToggle(event.currentTarget.open)}>
-      <summary>{inquiry.body}</summary>
-      {inquiry.objective !== undefined && <p className="small">{inquiry.objective}</p>}
-      {inquiry.recommendation !== undefined && <p className="small">{inquiry.recommendation}</p>}
-      {inquiry.operation !== undefined && <><p>{inquiry.operation.toolName}</p><pre>{inquiry.operation.args}</pre></>}
+      <summary><span>{title || (operation ? '操作依頼' : '質問')}</span></summary>
+      {open && <div className="inquiry-body">
+        <MarkdownView text={inquiry.body} />
+        {inquiry.objective !== undefined && <section><h3>対象ゴール</h3><MarkdownView text={inquiry.objective} /></section>}
+        {inquiry.recommendation !== undefined && <section><h3>推奨回答</h3><MarkdownView text={inquiry.recommendation} /></section>}
+        {inquiry.operation !== undefined && <section><h3>{inquiry.operation.toolName}</h3><pre>{inquiry.operation.args}</pre></section>}
+      </div>}
       <form onSubmit={(event) => {
         event.preventDefault();
         if (!operation && answer.text.trim() === '') reply.current?.focus();

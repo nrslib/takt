@@ -19,7 +19,7 @@ import { isPendingHumanQuestion } from '../manager/inquiryAnswer.js';
 import { snapshotItemKey } from '../manager/snapshotChanges.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitive-text.js';
 import { DirectorConversations } from './director-conversations.js';
-import { destination, directorCommand, DIRECTOR_ID, opaqueId, revision, type CommandReceipt, type DashboardState, type DirectorOperationResult } from './director-api.js';
+import { destination, directorCommand, DIRECTOR_ID, opaqueId, revision, type CommandReceipt, type DashboardState, type DirectorOperationResult, type WorkerListing } from './director-api.js';
 import { conversationLog, conversationPage, dashboardId, directorInventory, displayInventory, goalMessage } from './director-view-data.js';
 import { displayWorkers, workerLog } from './director-workers.js';
 
@@ -174,9 +174,11 @@ export class DirectorDashboard {
     return 'unconfirmed';
   }
 
-  async workers() {
+  async workers(): Promise<WorkerListing> {
     const inventory = directorInventory(await this.conversations.read(director));
-    return { workers: await displayWorkers(await this.conversations.workers(), inventory.managers) };
+    const inspection = await this.conversations.workers();
+    return inspection === undefined ? { workers: [], availability: 'unsupported' }
+      : { workers: await displayWorkers(inspection, inventory.managers) };
   }
 
   async log(params: URLSearchParams) {
@@ -191,7 +193,9 @@ export class DirectorDashboard {
       await this.verifyAssignment(assignment);
       return conversationLog(await this.conversations.read(assignment));
     }
-    return workerLog(await this.conversations.workers(), inventory.managers, parse(opaqueId, task));
+    const taskId = parse(opaqueId, task);
+    const inspection = await this.conversations.workers();
+    return inspection === undefined ? { status: 'unavailable' as const } : workerLog(inspection, inventory.managers, taskId);
   }
 
   private async inventoryWithStandalone(snapshot: ConversationClientSnapshot) {
@@ -210,10 +214,9 @@ export class DirectorDashboard {
   }
 
   private async accept(assignment: ConversationAssignment, request: Parameters<DirectorConversations['submit']>[1]): Promise<CommandReceipt> {
-    const command = request.kind === 'message' ? { ...request, inheritAgentOverrides: true as const } : request;
-    const submission = await this.conversations.submit(assignment, command);
+    const submission = await this.conversations.submit(assignment, request);
     if (submission.kind === 'error') throw new DirectorDashboardError(409, sanitizeSensitiveText(submission.message));
-    if (command.kind === 'message') return { operationId: submission.operationId };
+    if (request.kind === 'message') return { operationId: submission.operationId };
     if (submission.eventId === undefined) throw new DirectorDashboardError(503, '処理の受付を確認できません。');
     return { operationId: submission.operationId, eventId: submission.eventId, status: 'pending',
       target: assignment.kind === 'daemon' ? DIRECTOR_ID : conversationId(assignment),

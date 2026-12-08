@@ -682,6 +682,9 @@ describe('release verification wiring', () => {
     { check: 'lint', input: 'package-lock.json', withBaseline: false },
     { check: 'build', input: 'web-ui/src/features/conversation/conversation.tsx', withBaseline: true },
     { check: 'lint', input: 'web-ui/src/features/conversation/conversation.tsx', withBaseline: false },
+    { check: 'build', input: 'web-ui/public/markdown-view.js', withBaseline: true },
+    { check: 'lint', input: 'web-ui/public/markdown-view.js', withBaseline: true },
+    { check: 'build', input: 'web-ui/public/markdown-view.d.ts', withBaseline: true },
   ])('runs $check for the changed input $input', ({ check, input, withBaseline }) => {
     withChangedInputFixture({
       'docs/README.md': 'Baseline',

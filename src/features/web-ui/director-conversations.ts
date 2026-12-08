@@ -1,14 +1,22 @@
 import type { Socket } from 'node:net';
+import type { AssistantCliOverrides } from '../../core/config/provider-resolution.js';
 import type { ConversationAssignment } from '../../infra/conversations/schema.js';
 import { conversationId } from '../../infra/conversations/identity.js';
+import { ConversationStateStore } from '../../infra/daemon/conversationStateStore.js';
+import { resolveDaemonConfigDirectory } from '../../infra/daemon/ipcEndpoint.js';
 import { connectOrStartIndependentDaemon } from '../daemon/lifecycle.js';
 import { ConversationIpcClient, type ConversationClientSnapshot } from '../manager/conversationIpcClient.js';
-import type { ConversationCommand } from '../manager/conversationPort.js';
+import type { ConversationCommand, ConversationState, Submission } from '../manager/conversationPort.js';
 
 const IDLE_MS = 60_000;
 const READ_TIMEOUT_MS = 10_000;
 const MAX_CLIENTS = 8;
 const CONNECTION_FAILED = 'daemon に接続できません。daemon の稼働状況と Web UI との互換性を確認してから再試行してください。';
+const LEGACY_BUSY = { kind: 'error', code: 'conversation_busy', message: '応答が終わってから送信してください。' } satisfies Submission;
+
+function hasPendingTurn(state: ConversationState): boolean {
+  return state.running !== null || (state.queuedMessageCount ?? 0) > 0;
+}
 
 class DirectorDaemonConnectionError extends Error {}
 
@@ -27,24 +35,41 @@ export class DirectorConversations {
 
   read(assignment: ConversationAssignment): Promise<ConversationClientSnapshot> {
     return this.use(assignment, async (entry) => {
-      entry.read ??= this.readLatest(entry.client).finally(() => { entry.read = undefined; });
-      const snapshot = await entry.read;
-      if (snapshot.state?.conversationId !== conversationId(assignment)) throw new Error('Conversation assignment changed');
+      const snapshot = await this.readEntry(entry);
+      this.confirmAssignment(snapshot, conversationId(assignment));
       return snapshot;
     });
   }
 
   submit(assignment: ConversationAssignment, command: ConversationCommand) {
-    return this.use(assignment, async ({ client }) => {
-      const snapshot = await this.waitForRead(client, client.getSnapshot(), false);
-      if (snapshot.state?.conversationId !== conversationId(assignment)) throw new Error('Conversation assignment changed');
-      return client.submit(command);
+    const id = conversationId(assignment);
+    const send = (client: ConversationIpcClient) => client.submit(command.kind === 'message' && client.features?.inheritAgentOverrides === true
+      ? { ...command, inheritAgentOverrides: true } : command);
+    return this.use(assignment, async (entry) => {
+      const { client } = entry;
+      if (command.kind !== 'message' || client.features?.inheritAgentOverrides === true) {
+        this.confirmAssignment(await this.waitForRead(client, client.getSnapshot(), false), id);
+        return send(client);
+      }
+
+      // Older daemons only receive provider/model overrides through the open request.
+      const snapshot = await this.readAfterPending(entry);
+      if (snapshot.readStatus !== 'complete') throw new Error('送信前に会話の状態を取得できませんでした。');
+      if (hasPendingTurn(this.confirmAssignment(snapshot, id))) return LEGACY_BUSY;
+      const directory = await resolveDaemonConfigDirectory(this.configDirectory);
+      const overrides = (await new ConversationStateStore(directory).read(id))?.state.session.agentOverrides;
+      if (overrides === undefined) return send(client);
+      return this.use(assignment, async ({ client: legacyClient }) => {
+        const state = this.confirmAssignment(await this.waitForRead(legacyClient, legacyClient.getSnapshot(), false), id);
+        if (legacyClient.features?.inheritAgentOverrides !== true && hasPendingTurn(state)) return LEGACY_BUSY;
+        return send(legacyClient);
+      }, JSON.stringify(['legacy-message', id, overrides]), overrides);
     });
   }
 
   workers() {
-    // Older daemons close the connection on an unrecognized worker_status request.
-    return this.use({ kind: 'daemon' }, ({ client }) => client.inspectWorkers(), 'worker-inspection');
+    return this.use({ kind: 'daemon' }, async ({ client }) =>
+      client.features?.workerStatus === true ? client.inspectWorkers() : undefined, 'worker-inspection');
   }
 
   close(): void {
@@ -52,8 +77,9 @@ export class DirectorConversations {
     for (const [id, entry] of this.clients) this.remove(id, entry);
   }
 
-  private async use<T>(assignment: ConversationAssignment, run: (entry: ClientEntry) => Promise<T>, id = conversationId(assignment)): Promise<T> {
-    const entry = this.acquire(assignment, id);
+  private async use<T>(assignment: ConversationAssignment, run: (entry: ClientEntry) => Promise<T>, id = conversationId(assignment),
+    overrides?: AssistantCliOverrides): Promise<T> {
+    const entry = this.acquire(assignment, id, overrides);
     try {
       await entry.client.connect();
       return await run(entry);
@@ -69,7 +95,7 @@ export class DirectorConversations {
     }
   }
 
-  private acquire(assignment: ConversationAssignment, id: string): ClientEntry {
+  private acquire(assignment: ConversationAssignment, id: string, overrides?: AssistantCliOverrides): ClientEntry {
     if (this.closed) throw new Error('Director dashboard is closed');
     const cached = this.clients.get(id);
     if (cached !== undefined) {
@@ -83,7 +109,7 @@ export class DirectorConversations {
       this.remove(...idle);
     }
     const entry = {
-      client: new ConversationIpcClient(assignment, undefined, {
+      client: new ConversationIpcClient(assignment, overrides, {
         globalConfigDirectory: this.configDirectory,
         reconnect: false,
         connectDaemon: connectDirectorDaemon,
@@ -100,10 +126,36 @@ export class DirectorConversations {
     entry.client.close();
   }
 
+  private readEntry(entry: ClientEntry): Promise<ConversationClientSnapshot> {
+    entry.read ??= this.readLatest(entry.client).finally(() => { entry.read = undefined; });
+    return entry.read;
+  }
+
+  private async readAfterPending(entry: ClientEntry): Promise<ConversationClientSnapshot> {
+    const { client } = entry;
+    const deadline = Date.now() + READ_TIMEOUT_MS;
+    // A display request or the initial attachment may have captured an idle state before this send.
+    while (entry.read !== undefined || client.snapshotInProgress) {
+      if (Date.now() >= deadline) throw new Error('Director dashboard read timed out');
+      if (entry.read !== undefined) await entry.read;
+      else {
+        const previous = client.getSnapshot();
+        await client.refresh();
+        if (client.snapshotInProgress) await this.waitForRead(client, previous, true);
+      }
+    }
+    return this.readEntry(entry);
+  }
+
   private async readLatest(client: ConversationIpcClient): Promise<ConversationClientSnapshot> {
     const previous = client.getSnapshot();
     if (previous.readStatus !== 'reading') await client.refresh();
     return this.waitForRead(client, previous, previous.readStatus !== 'reading');
+  }
+
+  private confirmAssignment(snapshot: ConversationClientSnapshot, id: string): ConversationState {
+    if (snapshot.state?.conversationId !== id) throw new Error('Conversation assignment changed');
+    return snapshot.state;
   }
 
   private waitForRead(client: ConversationIpcClient, previous: ConversationClientSnapshot, refreshed: boolean): Promise<ConversationClientSnapshot> {

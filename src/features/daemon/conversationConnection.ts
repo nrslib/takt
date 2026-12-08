@@ -6,6 +6,7 @@ import type { ConversationDelivery, ConversationInput, SnapshotRead } from '../m
 import { conversationErrorResult, ConversationError } from '../manager/conversationErrors.js';
 import { createTuiConversationPort } from '../manager/tuiConversationPort.js';
 import { ConversationRequestSchema } from './conversationRequests.js';
+import { DIRECTOR_HELLO_ID } from './conversationReadiness.js';
 import type { WorkerPoolInspector } from '../../core/worker-pool/inspection.js';
 import { ConversationFrameDecoder, conversationTransferFrames, snapshotMetadata, writeConversationFrame } from './conversationFrames.js';
 
@@ -205,7 +206,9 @@ export function attachConversationConnection(socket: Socket, service: Conversati
       awaitingOpen = true;
       onInitializingChange(1);
       const timing = startTiming(request, dispatchStartedAt);
-      respond({ protocolVersion: 1, type: 'response', requestId: request.requestId, result: { owner } }, timing, false);
+      const result = request.requestId === DIRECTOR_HELLO_ID
+        ? { owner, features: { inheritAgentOverrides: true, workerStatus: inspectWorkers !== undefined } } : { owner };
+      respond({ protocolVersion: 1, type: 'response', requestId: request.requestId, result }, timing, false);
       return;
     }
     if (!authenticated) { fail(); return; }

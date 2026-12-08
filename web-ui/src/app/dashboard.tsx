@@ -71,10 +71,6 @@ export function DirectorDashboard() {
 
   const conversationName = target === null || target === DIRECTOR ? 'Director'
     : inventory.managers.find(({ id }) => id === target)?.name ?? 'Manager';
-  const workerUnavailable = observingAgents && workers.availability === 'unavailable' && !feedback.retry;
-  const connection = observingAgents && activity.error !== undefined
-    ? { message: activity.error, retry: true }
-    : workerUnavailable ? { message: 'Worker の状態を取得できません。', retry: true } : feedback;
 
   return (
     <>
@@ -89,20 +85,20 @@ export function DirectorDashboard() {
         </button>
         <nav aria-label="画面の切り替え">
           <button type="button" aria-current={surface === 'board' ? 'page' : undefined}
-            onClick={() => navigate({ surface: 'board', chat: null })}>進行ボード</button>
+            onClick={() => navigate({ surface: 'board', chat: null })}>Board</button>
           <button type="button" aria-current={surface === 'agents' ? 'page' : undefined}
-            onClick={() => navigate({ surface: 'agents' })}>エージェント</button>
+            onClick={() => navigate({ surface: 'agents' })}>Agents</button>
         </nav>
         <button className="inbox-button" type="button" aria-current={surface === 'inbox' ? 'page' : undefined}
           onClick={() => navigate({ surface: 'inbox' })}>
-          問い合わせ <span id="inquiry-count" hidden={inventory.inquiries.length === 0}>{inventory.inquiries.length}</span>
+          Inbox <span id="inquiry-count" hidden={inventory.inquiries.length === 0}>{inventory.inquiries.length}</span>
         </button>
       </header>
 
       <main id="surface" data-view={surface}>
-        <div className="feedback" hidden={connection.message === ''}>
-          <p role="status">{connection.message}</p>
-          {connection.retry && <button type="button" onClick={refresh}>再試行</button>}
+        <div className="feedback" hidden={feedback.message === ''}>
+          <p role="status">{feedback.message}</p>
+          {feedback.retry && <button type="button" onClick={refresh}>再試行</button>}
         </div>
         <ProgressBoard inventory={inventory} visible={surface === 'board'} selectedGoal={goal?.id} onGoal={openGoal}
           boardRef={boardRegion} rowsRef={boardRows} headingRef={boardHeading} />
@@ -119,6 +115,7 @@ export function DirectorDashboard() {
           }} refresh={refresh} />
         <Inquiries inquiries={inventory.inquiries} visible={surface === 'inbox'} headingRef={surface === 'inbox' ? heading : null} refresh={refresh} />
         {observingAgents && <Agents inventory={inventory} workers={workers.workers} agent={agent} task={task} log={activity.log}
+          workerAvailability={feedback.retry ? 'loading' : workers.availability} logError={activity.error} onRefresh={refresh}
           headingRef={heading} onAgent={(agent) => setSelection({ agent, task: null })}
           onTask={(task) => setSelection({ agent: agent.id, task })}
           onChat={(target) => navigate({ surface: 'conversation', target })} />}

@@ -143,7 +143,7 @@
     "test:e2e:codex": "npm run test:e2e:provider:codex",
     "test:e2e:opencode": "npm run test:e2e:provider:opencode",
     "test:e2e:cursor": "npm run test:e2e:provider:cursor",
-    "lint": "eslint src/ web-ui/src/",
+    "lint": "eslint src/ web-ui/src/ web-ui/public/markdown-view.js",
     "check:release": "node scripts/run-release-check.mjs",
     "prepublishOnly": "npm run lint && npm run build",
     "patch:dependencies": "patch-package",

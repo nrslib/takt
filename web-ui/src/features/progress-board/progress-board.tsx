@@ -1,12 +1,13 @@
-import { useState, type RefObject } from 'react';
+import { useMemo, useState, type RefObject } from 'react';
 import type { Goal, Inventory } from '../../../../src/features/web-ui/director-api.js';
 import { useFocusItem, useListFocus } from '../../shared/list-focus.js';
+import { markdownPreview } from '../../shared/markdown-view.js';
 
 const LANES = [
-  ['attention', '要対応'],
-  ['work', '作業中'],
-  ['merge', '取り込み待ち'],
-  ['done', '終了'],
+  ['attention', 'Attention'],
+  ['work', 'In progress'],
+  ['merge', 'Awaiting merge'],
+  ['done', 'Done'],
 ] as const satisfies readonly (readonly [Goal['lane'], string])[];
 
 type GoalSelection = (goal: Goal) => void;
@@ -37,28 +38,28 @@ export function ProgressBoard({ inventory, selectedGoal, onGoal, visible, boardR
 
   return (
     <section id="board" className="board" aria-labelledby="board-title" hidden={!visible} ref={boardRef}>
-      <header className="heading"><h1 id="board-title" tabIndex={-1} ref={headingRef}>進行ボード</h1></header>
+      <header className="heading"><h1 id="board-title" tabIndex={-1} ref={headingRef}>Board</h1></header>
       <div className="board-content">
         <div className="scope">
           <div className="board-filter">
-            <label htmlFor="manager-filter">担当</label>
+            <label htmlFor="manager-filter">Manager</label>
             <select id="manager-filter" value={manager?.id ?? ''} onChange={(event) => {
               setManagerFilter(event.currentTarget.value);
               setRepositoryFilter('');
             }}>
-              <option value="">すべて</option>
+              <option value="">All managers</option>
               {inventory.managers.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
             </select>
           </div>
           <div className="board-filter" hidden={manager === undefined || manager.repositories.length < 2}>
-            <label htmlFor="repository-filter">リポジトリ</label>
+            <label htmlFor="repository-filter">Repository</label>
             <select id="repository-filter" value={repository?.id ?? ''} onChange={(event) => setRepositoryFilter(event.currentTarget.value)}>
-              <option value="">すべて</option>
+              <option value="">All repositories</option>
               {manager?.repositories.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
             </select>
           </div>
         </div>
-        <div id="board-rows" aria-label="ゴールの進行状況" ref={rowsRef}>
+        <div id="board-rows" aria-label="Goal progress" ref={rowsRef}>
           <BoardLanes goals={goals} selected={selectedGoal} onGoal={onGoal} onFocusedRemoval={onFocusedRemoval} overview />
           {managers.map(({ id, name }) => (
             <section className="board-row" key={id}>
@@ -67,7 +68,7 @@ export function ProgressBoard({ inventory, selectedGoal, onGoal, visible, boardR
                 onGoal={onGoal} onFocusedRemoval={onFocusedRemoval} />
             </section>
           ))}
-          {goals.length === 0 && <p className="small">表示するゴールはありません。</p>}
+          {goals.length === 0 && <p className="small">No goals to display.</p>}
         </div>
       </div>
     </section>
@@ -105,9 +106,10 @@ function GoalCard({ goal, selected, onSelect, onFocusedRemoval }: {
   onFocusedRemoval: (key: string) => void;
 }) {
   const ref = useFocusItem(goal.id, onFocusedRemoval);
+  const preview = useMemo(() => markdownPreview(goal.objective), [goal.objective]);
   return (
     <button ref={ref} className="goal-card" type="button" data-focus-key={goal.id} aria-pressed={selected} onClick={() => onSelect(goal)}>
-      <strong>{goal.objective}</strong>
+      <strong>{preview || goal.goalId}</strong>
       <span className="small">{goal.repository}{goal.preparedPrNumber === undefined ? '' : ` · PR #${goal.preparedPrNumber}`}</span>
     </button>
   );

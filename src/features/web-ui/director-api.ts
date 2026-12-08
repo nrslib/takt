@@ -76,6 +76,7 @@ type WorkerTask = NamedItem & {
   status: 'running' | 'reserved' | 'incomplete' | 'unobserved';
 };
 export type Worker = Pick<InspectedWorker, 'kind' | 'status' | 'name'> & { tasks: readonly WorkerTask[] };
+export type WorkerListing = { workers: readonly Worker[]; availability?: 'unsupported' };
 export type LogSubject = { agent: string } | { task: string };
 export type AgentLogEvent = { type: string; message: string; timestamp?: string; status?: string; step?: string };
 export type AgentLog = {

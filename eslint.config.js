@@ -90,6 +90,13 @@ export default tseslint.config(
       '@typescript-eslint/no-explicit-any': 'off',
     },
   },
+  {
+    files: ['web-ui/public/markdown-view.js'],
+    languageOptions: {
+      globals: { document: 'readonly' },
+      parserOptions: { projectService: false },
+    },
+  },
   ...daemonOverrides,
   {
     files: ['src/**/*.{ts,tsx}'],

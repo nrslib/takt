@@ -2,8 +2,9 @@ import { useRef, type ReactNode, type RefObject } from 'react';
 import type { Inventory, Worker } from '../../../../src/features/web-ui/director-api.js';
 import { DIRECTOR } from '../../shared/director-target.js';
 import { useFocusItem, useListFocus } from '../../shared/list-focus.js';
+import { MarkdownView } from '../../shared/markdown-view.js';
 import { managerWorking, workerId, workerStatus, type Agent } from './agent-model.js';
-import type { DisplayLog } from './use-agent-log.js';
+import type { DisplayLog, WorkerAvailability } from './use-agent-log.js';
 
 const LOG_STATUS = {
   available: '',
@@ -15,22 +16,32 @@ const LOG_STATUS = {
 } satisfies Record<DisplayLog['status'], string>;
 const TIME = new Intl.DateTimeFormat('ja-JP', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 
-export function Agents({ inventory, workers, agent, task, log, headingRef, onAgent, onTask, onChat }: {
+export function Agents({ inventory, workers, agent, task, log, workerAvailability, logError, headingRef, onAgent, onTask, onChat, onRefresh }: {
   inventory: Inventory;
   workers: readonly Worker[];
   agent: Agent;
   task: string | null;
   log: DisplayLog;
+  workerAvailability: WorkerAvailability;
+  logError: string | undefined;
   headingRef: RefObject<HTMLHeadingElement | null>;
   onAgent: (id: string) => void;
   onTask: (id: string) => void;
   onChat: (id: string) => void;
+  onRefresh: () => void;
 }) {
   return (
     <section id="agents" aria-labelledby="agents-title">
-      <header className="heading"><h1 id="agents-title" tabIndex={-1} ref={headingRef}>エージェント</h1></header>
+      <header className="heading"><h1 id="agents-title" tabIndex={-1} ref={headingRef}>Agents</h1></header>
       <div className="agent-layout">
-        <AgentTree inventory={inventory} workers={workers} selected={agent.id} onSelect={onAgent} headingRef={headingRef} />
+        <div>
+          <AgentTree inventory={inventory} workers={workers} selected={agent.id} onSelect={onAgent} headingRef={headingRef} />
+          {(workerAvailability === 'unavailable' || workerAvailability === 'unsupported') && <div className="worker-feedback actions">
+            <p className="small" role="status">{workerAvailability === 'unsupported'
+              ? '接続中の daemon は Worker の状態取得に対応していません。' : 'Worker の状態を取得できません。'}</p>
+            {workerAvailability === 'unavailable' && <button type="button" aria-label="Worker の状態を再取得" onClick={onRefresh}>再試行</button>}
+          </div>}
+        </div>
         <section className="agent-inspector" aria-labelledby="agent-name">
           <div className="actions">
             <h2 id="agent-name">{agent.name}</h2>
@@ -42,7 +53,7 @@ export function Agents({ inventory, workers, agent, task, log, headingRef, onAge
               <button key={id} type="button" aria-pressed={id === task} onClick={() => onTask(id)}>{name} · {repository}</button>
             ))}
           </div>
-          <ActivityLog log={log} />
+          <ActivityLog log={log} richText={agent.kind === 'conversation'} error={logError} onRetry={onRefresh} />
         </section>
       </div>
     </section>
@@ -107,7 +118,12 @@ function AgentNode({ id, name, status, selected, onSelect, onFocusedRemoval, chi
   );
 }
 
-function ActivityLog({ log }: { log: DisplayLog }) {
+function ActivityLog({ log, richText, error, onRetry }: {
+  log: DisplayLog;
+  richText: boolean;
+  error: string | undefined;
+  onRetry: () => void;
+}) {
   return (
     <>
       <ol id="agent-log" className="agent-log" aria-label="実行ログ" tabIndex={0} hidden={!log.events?.length}>
@@ -117,12 +133,18 @@ function ActivityLog({ log }: { log: DisplayLog }) {
           return (
             <li key={`${index}:${timestamp}:${type}`}>
               <time dateTime={valid ? timestamp : undefined}>{valid ? TIME.format(date) : ''}</time>
-              <div><strong>{[step, type, status].filter(Boolean).join(' · ')}</strong>{message !== '' && <p>{message}</p>}</div>
+              <div>
+                <strong>{[step, type, status].filter(Boolean).join(' · ')}</strong>
+                {message !== '' && (richText && type !== 'ツール' ? <MarkdownView text={message} /> : <p className="raw-log">{message}</p>)}
+              </div>
             </li>
           );
         })}
       </ol>
-      <p id="agent-status" className="small" role="status">{LOG_STATUS[log.status]}</p>
+      <div className="actions">
+        <p id="agent-status" className="small" role="status">{error ?? LOG_STATUS[log.status]}</p>
+        {error !== undefined && <button type="button" aria-label="実行ログを再取得" onClick={onRetry}>再試行</button>}
+      </div>
     </>
   );
 }

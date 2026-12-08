@@ -12,12 +12,13 @@ import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { stringify } from 'yaml';
 import { z } from 'zod/v4';
 import { createConversationIpcServer } from '../features/daemon/conversationIpcServer.js';
-import { connectConversationIpc } from '../features/daemon/conversationReadiness.js';
+import { connectConversationIpc, DIRECTOR_HELLO_ID } from '../features/daemon/conversationReadiness.js';
+import * as conversationFrames from '../features/daemon/conversationFrames.js';
 import { ConversationRequestSchema } from '../features/daemon/conversationRequests.js';
 import { TaskDispatcher } from '../features/daemon/taskDispatcher.js';
 import { ConversationIpcClient } from '../features/manager/conversationIpcClient.js';
 import { createWebUiServer, listenWebUiServer } from '../features/web-ui/server.js';
-import type { DirectorDashboard } from '../features/web-ui/director-dashboard.js';
+import { DirectorDashboard } from '../features/web-ui/director-dashboard.js';
 import { registerProject } from '../infra/config/global/projectRegistry.js';
 import { saveGlobalConfig } from '../infra/config/global/globalConfig.js';
 import { conversationId } from '../infra/conversations/identity.js';
@@ -238,16 +239,21 @@ it('sends a goal reference through the same Manager and Director conversations a
   }
 });
 
-it('keeps the model and session from the previous TUI turn when sending from Web', async () => {
-  const tui = await openTui(director, { provider: 'mock', model: 'selected-in-tui' });
-  expect(await tui.submit({ kind: 'message', text: 'TUIで開始' })).toMatchObject({ kind: 'accepted' });
-  await fixture.settled();
-  expect(executed).toHaveBeenLastCalledWith('selected-in-tui', undefined);
+it('queues a Web message on a current daemon and inherits the preceding TUI turn model and session', async () => {
+  const tuiA = await openTui(director, { provider: 'mock', model: 'first-tui-model' });
+  const tuiB = await openTui(director, { provider: 'mock', model: 'selected-in-tui' });
+  const held = deferred<void>();
+  executionGate = held.promise;
+  try {
+    expect(await tuiA.submit({ kind: 'message', text: 'TUIで開始' })).toMatchObject({ kind: 'accepted' });
+    await vi.waitFor(() => expect(executed).toHaveBeenCalledExactlyOnceWith('first-tui-model', undefined));
+    expect(await tuiB.submit({ kind: 'message', text: 'TUIでモデルを変更' })).toMatchObject({ kind: 'accepted', queuedMessageCount: 1 });
 
-  const response = await api('commands', { kind: 'message', target: 'director', text: 'Webで継続' });
-  expect(response.status, await response.clone().text()).toBe(202);
+    const response = await api('commands', { kind: 'message', target: 'director', text: 'Webで継続' });
+    expect(response.status, await response.clone().text()).toBe(202);
+  } finally { held.resolve(); }
   await fixture.settled();
-  expect(executed).toHaveBeenLastCalledWith('selected-in-tui', 'test');
+  expect(executed.mock.calls).toEqual([['first-tui-model', undefined], ['selected-in-tui', undefined], ['selected-in-tui', 'test']]);
   expect((await fixture.store.read(conversationId(director)))?.state.session).toMatchObject({
     sessionId: 'test', agentOverrides: { provider: 'mock', model: 'selected-in-tui' },
   });
@@ -256,6 +262,129 @@ it('keeps the model and session from the previous TUI turn when sending from Web
   expect(await freshTui.submit({ kind: 'message', text: '既定のTUIで開始' })).toMatchObject({ kind: 'accepted' });
   await fixture.settled();
   expect(executed).toHaveBeenLastCalledWith(undefined, undefined);
+});
+
+function useLegacyHello() {
+  const hello = z.object({ protocolVersion: z.literal(1), type: z.literal('response'), requestId: z.literal(DIRECTOR_HELLO_ID),
+    result: z.object({ owner: z.unknown() }) });
+  const writeFrame = conversationFrames.writeConversationFrame;
+  return vi.spyOn(conversationFrames, 'writeConversationFrame').mockImplementation((socket, value) => {
+    const response = hello.safeParse(value);
+    return writeFrame(socket, response.success ? response.data : value);
+  });
+}
+
+it('waits for legacy queued turns before sending once with saved overrides and skips unsupported Worker requests', async () => {
+  const frame = useLegacyHello();
+  const inspection = vi.fn();
+  const submitted = vi.fn<(text: string) => void>();
+  const parseRequest = ConversationRequestSchema.parse.bind(ConversationRequestSchema);
+  const parser = vi.spyOn(ConversationRequestSchema, 'parse').mockImplementation((input, options) => {
+    const request = parseRequest(input, options);
+    if (request.method === 'worker_status') {
+      inspection();
+      throw new Error('Unsupported legacy request');
+    }
+    if (request.method === 'submit' && request.params.command.kind === 'message') {
+      submitted(request.params.command.text);
+      if ('inheritAgentOverrides' in request.params.command) throw new Error('Unsupported legacy message field');
+    }
+    return request;
+  });
+  const held = deferred<void>();
+  try {
+    await json('state?target=director');
+    const tuiA = await openTui(director, { provider: 'mock', model: 'legacy-model-a' });
+    const tuiB = await openTui(director, { provider: 'mock', model: 'legacy-model-b' });
+    executionGate = held.promise;
+    expect(await tuiA.submit({ kind: 'message', text: 'モデルAの発言' })).toMatchObject({ kind: 'accepted' });
+    await vi.waitFor(() => expect(executed).toHaveBeenCalledExactlyOnceWith('legacy-model-a', undefined));
+    const send = () => api('commands', { kind: 'message', target: 'director', text: 'Webで一度だけ送信' });
+    const running = await send();
+    expect(running.status, await running.clone().text()).toBe(409);
+    expect(await running.json()).toMatchObject({ error: expect.stringMatching(/\S/u) });
+    expect(submitted.mock.calls).toEqual([['モデルAの発言']]);
+
+    expect(await tuiB.submit({ kind: 'message', text: 'モデルBの発言' })).toMatchObject({ kind: 'accepted', queuedMessageCount: 1 });
+    const queued = await send();
+    expect(queued.status, await queued.clone().text()).toBe(409);
+    expect(submitted.mock.calls).toEqual([['モデルAの発言'], ['モデルBの発言']]);
+
+    held.resolve();
+    await fixture.settled();
+    expect(executed).toHaveBeenLastCalledWith('legacy-model-b', undefined);
+
+    const response = await send();
+    expect(response.status, await response.clone().text()).toBe(202);
+    await fixture.settled();
+    expect(submitted.mock.calls).toEqual([['モデルAの発言'], ['モデルBの発言'], ['Webで一度だけ送信']]);
+    expect(executed.mock.calls).toEqual([['legacy-model-a', undefined], ['legacy-model-b', undefined], ['legacy-model-b', 'test']]);
+    const [workers, log] = await Promise.all([json('workers'), json('log?agent=director')]);
+    expect(workers).toEqual({ workers: [], availability: 'unsupported' });
+    expect(inspection).not.toHaveBeenCalled();
+    expect(log.events).toContainEqual({ type: '応答', message: '応答 Webで一度だけ送信' });
+    expect(await readDaemonOwner(directory)).toEqual(owner);
+  } finally {
+    held.resolve();
+    parser.mockRestore();
+    frame.mockRestore();
+  }
+});
+
+it('requests a new legacy snapshot after a preceding Web display read before submitting once', async () => {
+  const frame = useLegacyHello();
+  const captured = deferred<void>();
+  const release = deferred<void>();
+  const enteredSubmit = deferred<void>();
+  const trace: string[] = [];
+  let display: Promise<Response> | undefined;
+  let submission: Promise<Response> | undefined;
+  const parseRequest = ConversationRequestSchema.parse.bind(ConversationRequestSchema);
+  const wire = vi.spyOn(ConversationRequestSchema, 'parse').mockImplementation((input, options) => {
+    const request = parseRequest(input, options);
+    if (request.method === 'snapshot' || request.method === 'submit') trace.push(request.method);
+    return request;
+  });
+  const originalSnapshot = fixture.input.snapshot.bind(fixture.input);
+  const snapshot = vi.spyOn(fixture.input, 'snapshot');
+  const send = DirectorDashboard.prototype.send;
+  const entered = vi.spyOn(DirectorDashboard.prototype, 'send').mockImplementation(function (this: DirectorDashboard, input) {
+    const result = send.call(this, input);
+    enteredSubmit.resolve();
+    return result;
+  });
+  try {
+    await json('state?target=director');
+    trace.length = 0;
+    snapshot.mockImplementationOnce((id, request) => originalSnapshot(id, {
+      enqueueSnapshot(read) {
+        captured.resolve();
+        request?.enqueueSnapshot?.({ ...read, items: (async function* () {
+          await release.promise;
+          yield* read.items;
+        })() });
+      },
+    }));
+    display = api('state?target=director');
+    await captured.promise;
+    submission = api('commands', { kind: 'message', target: 'director', text: '表示取得中の相談' });
+    await enteredSubmit.promise;
+    expect(trace).toEqual(['snapshot']);
+    release.resolve();
+    expect((await display).status).toBe(200);
+    const response = await submission;
+    expect(response.status, await response.clone().text()).toBe(202);
+    expect(trace).toEqual(['snapshot', 'snapshot', 'submit']);
+    await fixture.settled();
+    expect(executed).toHaveBeenCalledOnce();
+  } finally {
+    release.resolve();
+    await Promise.allSettled([display, submission]);
+    entered.mockRestore();
+    snapshot.mockRestore();
+    wire.mockRestore();
+    frame.mockRestore();
+  }
 });
 
 it('renders saved Web turns in a reopened Director TUI and appends later turns once', async () => {

@@ -8,6 +8,7 @@ import { z } from 'zod/v4';
 import { resolveDaemonConfigDirectory } from '../../infra/daemon/ipcEndpoint.js';
 import type { ConversationAssignment } from '../../infra/conversations/schema.js';
 import { ConversationFrameDecoder, encodeConversationFrame, MAX_CONVERSATION_FRAME_BYTES } from '../daemon/conversationFrames.js';
+import { conversationFeatures } from '../daemon/conversationReadiness.js';
 import { ensureDaemon } from '../daemon/lifecycle.js';
 import { createTuiConversationPort } from './tuiConversationPort.js';
 import type { ConversationCommand, ConversationOpen, ConversationPort, ConversationState, PortOutput, Submission } from './conversationPort.js';
@@ -64,6 +65,8 @@ export class ConversationIpcClient {
     private readonly options?: ConversationIpcClientOptions) {}
 
   getSnapshot = (): ConversationClientSnapshot => this.view;
+  get features() { return this.socket === undefined ? undefined : conversationFeatures(this.socket); }
+  get snapshotInProgress(): boolean { return this.read !== undefined; }
   subscribe = (listener: () => void): (() => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   onOutput(listener: (output: Output) => void): () => void {
     this.outputs.add(listener);

@@ -4,7 +4,7 @@ import type { AgentLog, LogSubject } from '../../../../src/features/web-ui/direc
 import { pollWhileVisible } from '../../shared/poll-while-visible.js';
 
 export type DisplayLog = AgentLog | { status: 'loading' | 'unassigned'; events?: undefined };
-export type WorkerAvailability = 'loading' | 'available' | 'unavailable';
+export type WorkerAvailability = 'loading' | 'available' | 'unavailable' | 'unsupported';
 
 export function useAgentLog(subject: LogSubject | null, observing: boolean, availability: WorkerAvailability, refreshVersion: number): {
   log: DisplayLog;
@@ -33,7 +33,7 @@ export function useAgentLog(subject: LogSubject | null, observing: boolean, avai
     });
   }, [agent, task, key, observing, ready, refreshVersion]);
 
-  if (agent === undefined && availability === 'unavailable') return { log: { status: 'unavailable' } };
+  if (agent === undefined && (availability === 'unavailable' || availability === 'unsupported')) return { log: { status: 'unavailable' } };
   if (subject === null) return { log: { status: 'unassigned' } };
   return loaded?.key === key ? loaded : { log: { status: 'loading' } };
 }

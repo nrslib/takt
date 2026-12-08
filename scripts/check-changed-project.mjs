@@ -25,6 +25,7 @@ const commonInputs = [
   'scripts/changed-project-inputs.mjs',
   'scripts/npm-invocation.mjs',
 ];
+const markdownView = 'web-ui/public/markdown-view.js';
 const buildInputs = [
   'tsconfig.opencode-probe.json',
   'scripts/bundle-director.mjs',
@@ -41,8 +42,11 @@ const buildInputs = [
   'web-ui/public/api.js',
   'web-ui/public/api.d.ts',
   'web-ui/public/task-action-ui.js',
+  markdownView,
+  'web-ui/public/markdown-view.d.ts',
 ];
 const lintInputs = [
+  markdownView,
   ':(glob)eslint.config.*',
   'scripts/daemon-reachability.mjs',
   'scripts/daemon-lint-rules.mjs',

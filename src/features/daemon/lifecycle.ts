@@ -31,11 +31,16 @@ async function isCurrentInstallation(owner: DaemonOwner, cliPath: string): Promi
   return owner.cliPath === cliPath || owner.cliPath === await realpath(cliPath);
 }
 
-async function waitForDaemonConnection(directory: string, owner: DaemonOwner): Promise<Socket | 'exited' | 'not-ready'> {
+function connectDirectorIpc(directory: string, owner: DaemonOwner): Promise<Socket | undefined> {
+  return connectConversationIpc(directory, owner, 'director');
+}
+
+async function waitForDaemonConnection(directory: string, owner: DaemonOwner,
+  connect = connectConversationIpc): Promise<Socket | 'exited' | 'not-ready'> {
   const deadline = Date.now() + PROCESS_WAIT_MS;
   while (Date.now() < deadline) {
     if (!await isDaemonOwnerRunning(owner, io())) return 'exited';
-    const socket = await connectConversationIpc(directory, owner);
+    const socket = await connect(directory, owner);
     if (socket !== undefined) return socket;
     await delay(PROCESS_POLL_MS);
   }
@@ -113,13 +118,14 @@ async function connectOrLaunchIndependentDaemon(directory: string): Promise<Conn
 }
 
 async function attachToDaemon(directory: string, owner: DaemonOwner): Promise<Socket> {
-  const ready = await waitForDaemonConnection(directory, owner);
+  const ready = await waitForDaemonConnection(directory, owner, connectDirectorIpc);
   if (typeof ready === 'string') throw new Error('Daemon IPC readiness was not confirmed');
   return ready;
 }
 
 async function startDaemon(directory: string, cliPath: string, mode: 'managed' | 'independent'): Promise<ConnectedDaemon> {
   const args = mode === 'independent' ? [cliPath, '--resident'] : [cliPath];
+  const connect = mode === 'independent' ? connectDirectorIpc : connectConversationIpc;
   const logs = join(directory, 'logs');
   await ensurePrivateDirectory(logs);
   const descriptor = await open(join(logs, `daemon-start-${randomUUID()}.log`), 'wx', 0o600);
@@ -143,7 +149,7 @@ async function startDaemon(directory: string, cliPath: string, mode: 'managed' |
     // A concurrent owner can win registration even if this child has already exited.
     if (started !== undefined && await isDaemonOwnerRunning(started, io())
       && (mode === 'independent' || started.pid === child.pid || await isCurrentInstallation(started, cliPath))) {
-      const socket = await connectConversationIpc(directory, started);
+      const socket = await connect(directory, started);
       if (socket !== undefined) {
         log.info('Daemon startup confirmed', { pid: started.pid });
         return { owner: started, socket };

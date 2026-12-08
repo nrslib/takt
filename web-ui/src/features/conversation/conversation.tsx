@@ -1,5 +1,6 @@
 import { Component, Fragment, createRef, useLayoutEffect, useRef, useState, type ReactNode, type Ref, type RefObject } from 'react';
 import type { ConversationPage, Goal, HistoryCursor, Proposal } from '../../../../src/features/web-ui/director-api.js';
+import { MarkdownView } from '../../shared/markdown-view.js';
 import { canSubmit, useDirectorOperations, type Submission } from '../../shared/operations.js';
 
 type Composer = {
@@ -33,6 +34,7 @@ export function Conversation({ name, target, scope, goal, isDirector, page, befo
   refresh: () => void;
 }) {
   const { submissions, submit, recheck } = useDirectorOperations(refresh);
+  const composing = useRef(false);
   const [lastDecision, setLastDecision] = useState<{ scope: string | null; key: string } | null>(null);
   const proposal = page?.proposal ?? null;
   const proposalKey = proposal === null ? null : JSON.stringify([target, proposal.revision]);
@@ -52,7 +54,10 @@ export function Conversation({ name, target, scope, goal, isDirector, page, befo
             <button type="button" aria-pressed={isDirector} onClick={onDirector}>Director</button>
           </div>
           <details id="goal-details" key={goal.id}><summary>ゴールの詳細</summary>
-            <div id="goal-description">{[goal.objective, goal.repository, goal.goalId].join(' · ')}</div>
+            <div id="goal-description">
+              <MarkdownView text={goal.objective} />
+              <p className="small">{goal.repository} · {goal.goalId}</p>
+            </div>
           </details>
         </div>
       )}
@@ -82,6 +87,13 @@ export function Conversation({ name, target, scope, goal, isDirector, page, befo
         <form id="composer" className="composer" onSubmit={(event) => { event.preventDefault(); composer.onSend(); }}>
           <label htmlFor="message" className="sr-only">メッセージ</label>
           <textarea id="message" placeholder="メッセージを入力" rows={2} required value={composer.draft}
+            onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }}
+            onBlur={() => { composing.current = false; }}
+            onKeyDown={(event) => {
+              if (event.key !== 'Enter' || event.shiftKey || composing.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+              event.preventDefault();
+              if (!event.repeat && composer.canSend) event.currentTarget.form?.requestSubmit();
+            }}
             onChange={(event) => composer.onDraft(event.currentTarget.value)} />
           <div className="actions">
             {goal !== null && <span id="goal-reference" className="reference">{goal.objective}</span>}
@@ -155,7 +167,7 @@ function ConversationLog({ page, name, older }: { page: ConversationPage | null;
       {messages?.length === 0 && <p className="small">発言はありません。</p>}
       {messages?.map(({ id, role, text }) => (
         <article key={`${id}:${role}`} className="message" data-user={role === 'user' ? '' : undefined}>
-          <header>{role === 'user' ? 'あなた' : name}</header><p>{text}</p>
+          <header>{role === 'user' ? 'あなた' : name}</header><MarkdownView text={text} />
         </article>
       ))}
     </div>
@@ -169,15 +181,19 @@ function ProposalCard({ proposal, decision, onDecide, onRecheck }: {
   onRecheck: () => void;
 }) {
   const fields = [
-    ['リポジトリ', [proposal.repository]],
     ['受け入れ条件', proposal.acceptanceCriteria],
     ['制約', proposal.constraints],
     ['対象外', proposal.outOfScope],
   ] as const;
   return (
     <section className="proposal">
-      <h2>登録案</h2><p>{proposal.objective}</p>
-      <dl>{fields.map(([name, entries]) => entries.length > 0 && <Fragment key={name}><dt>{name}</dt><dd>{entries.join('\n')}</dd></Fragment>)}</dl>
+      <h2>登録案</h2><MarkdownView text={proposal.objective} />
+      <dl>
+        <dt>リポジトリ</dt><dd>{proposal.repository}</dd>
+        {fields.map(([name, entries]) => entries.length > 0 && <Fragment key={name}><dt>{name}</dt><dd>
+          <ul>{entries.map((entry, index) => <li key={index}><MarkdownView text={entry} /></li>)}</ul>
+        </dd></Fragment>)}
+      </dl>
       <div className="scope">
         <button type="button" className="primary" disabled={!canSubmit(decision)} onClick={() => onDecide(true)}>承認</button>
         <button type="button" disabled={!canSubmit(decision)} onClick={() => onDecide(false)}>見送る</button>
