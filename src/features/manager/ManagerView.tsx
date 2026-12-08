@@ -9,7 +9,7 @@ import { useManagerSummaryApproval } from './useManagerSummaryApproval.js';
 import { useManagerInput } from './useManagerInput.js';
 import { ManagerAnswerDialog } from './ManagerAnswerDialog.js';
 import { ManagerAbortDialog } from './ManagerAbortDialog.js';
-import { ManagerSummaryDialog } from './ManagerSummaryDialog.js';
+import { ManagerSummaryDialog, summaryDialogRows } from './ManagerSummaryDialog.js';
 import { formatPendingSummary } from './summaryDisplay.js';
 import { ManagerSelectionDialog } from './ManagerSelectionDialog.js';
 import { ManagerEpicDialog, formatManagerEpicDetail } from './ManagerEpicDialog.js';
@@ -517,7 +517,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
   }
   const toolContentHeight = epicsOpen || selection.selection !== null || answerTarget !== null || abortTarget !== null ? 0
     : Math.max(0, (rows ?? 24) - promptRows - 2 - completionRows - 1 - hintRows - queueRows
-      - (splitStatus ? 2 : 1) - (summaryVisible ? 6 : 0) - Number(discussion !== null)
+      - (splitStatus ? 2 : 1) - (summaryVisible ? summaryDialogRows(statusWidth, lang) : 0) - Number(discussion !== null)
       - Number(snapshot.connection !== 'connected') - Number(snapshot.readStatus !== 'complete') - Number(state?.interrupted === true));
   const toolHeight = tools.height(toolContentHeight);
   useManagerInput({
@@ -559,7 +559,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     {selection.selection !== null && <ManagerSelectionDialog selection={selection.selection} lang={lang} />}
     {answerTarget !== null && selection.selection === null && <ManagerAnswerDialog answerTarget={answerTarget} bodyText={questionAnswer.bodyText} bodyRange={questionAnswer.bodyRange} lang={lang} />}
     {!epicsOpen && abortTarget !== null && selection.selection === null && <ManagerAbortDialog abortTarget={abortTarget} approve={approve} lang={lang} />}
-    {summaryVisible && <ManagerSummaryDialog approve={approve} lang={lang} />}
+    {summaryVisible && <ManagerSummaryDialog pending={pending} approve={approve} lang={lang} />}
     {!epicsOpen && toolHeight > 0 && <ToolActivityView page={tools.page(toolHeight)} state={tools.state} labels={tools.labels} height={toolHeight} />}
     {imageNotice !== null && <Text color="red">{imageNotice}</Text>}
     <StatusLine busy={busy} label={statusLabel} streamed="" />

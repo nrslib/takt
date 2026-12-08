@@ -89,6 +89,14 @@ describe('manager summary transcript and terminal height', () => {
     ...summary.constraints, summary.startBranch!, summary.integrationBranch!,
   ];
 
+  function proposalDisplay(text: string, lang: 'ja' | 'en') {
+    const confirmation = getLabel('manager.summary.confirmation', lang).replace(/\s/gu, '');
+    const dialogs = boxes(text).filter((box) => contentRows(box).join('').replace(/\s/gu, '').includes(confirmation));
+    expect(dialogs).toHaveLength(1);
+    const start = text.indexOf(dialogs[0]!);
+    return { history: text.slice(0, start), live: text.slice(start), dialog: dialogs[0]! };
+  }
+
   function mountTerminal(lang: 'ja' | 'en', summary: ManagerGoalSummary | null = makeSummary(4), columns = 80,
     client = new ManagerClientDouble()) {
     if (summary !== null) client.proposal(summary, 4);
@@ -380,7 +388,7 @@ describe('manager summary transcript and terminal height', () => {
       try {
         await waitFor(() => expect(proposalEntries(summary)).toHaveLength(1));
         const text = await context.text();
-        const normalized = text.replace(/\s+/gu, '');
+        const normalized = proposalDisplay(text, lang).history.replace(/\s+/gu, '');
         expect(normalized.split(summary.objective.replace(/\s+/gu, ''))).toHaveLength(2);
         for (const row of text.split('\n')) expect(stringWidth(row)).toBeLessThanOrEqual(columns);
       } finally { context.dispose(); }
@@ -438,12 +446,10 @@ describe('manager summary transcript and terminal height', () => {
           getLabel('manager.counts', lang, { goals: String(index), awaiting: '0', questions: '0' })));
       }
       const text = await context.text();
-      for (const value of summaryValues(summary)) expect(text.split(value)).toHaveLength(2);
+      const { history } = proposalDisplay(text, lang);
+      for (const value of summaryValues(summary)) expect(history.split(value)).toHaveLength(2);
       const rows = text.split('\n');
       expect(rows.filter((row) => row.startsWith(getLabel('manager.assignmentHeading', lang, { name: basename(summaryRepository) }) + ' | '))).toHaveLength(1);
-      const approve = lang === 'ja' ? '登録する' : 'Register goal';
-      const dialogs = boxes(text).filter((box) => box.includes(approve));
-      expect(dialogs).toHaveLength(1);
       expect(proposalEntries(summary)).toHaveLength(1);
     } finally { context.dispose(); }
   });
@@ -452,24 +458,26 @@ describe('manager summary transcript and terminal height', () => {
     const context = mountTerminal(lang);
     try {
       await waitFor(() => expect(prompt().disabled).toBe(true));
-      const rows = (await context.text()).split('\n');
+      const { live, dialog } = proposalDisplay(await context.text(), lang);
+      const liveRows = live.split('\n');
       const heading = getLabel('manager.assignmentHeading', lang, { name: basename(summaryRepository) });
-      expect(rows.at(-1)).toContain(heading + ' | ');
-      const confirmation = getLabel('manager.summary.confirmation', lang);
-      const confirmationRow = rows.map((row) => row.includes(confirmation)).lastIndexOf(true);
-      expect(confirmationRow).toBeGreaterThan(0);
-      const start = rows.slice(0, confirmationRow).map((row) => row.startsWith('╭')).lastIndexOf(true);
-      expect(start).toBeGreaterThanOrEqual(0);
-      const liveRows = rows.slice(start);
+      expect(liveRows.at(-1)).toContain(heading + ' | ');
       expect(liveRows.length).toBeLessThanOrEqual(24);
-      const approve = lang === 'ja' ? '登録する' : 'Register goal';
+      const confirmation = getLabel('manager.summary.confirmation', lang);
+      const approve = getLabel('manager.summary.approve', lang);
       const resume = getLabel('manager.summary.continue', lang);
-      const dialog = boxes(liveRows.join('\n')).find((box) => box.includes(approve));
       const contents = contentRows(dialog);
-      expect(contents.length).toBeGreaterThanOrEqual(4);
-      expect(contents[0]!.length).toBeGreaterThan(0);
-      expect(contents.slice(1, 3)).toEqual([approve, resume]);
-      expect(contents.slice(3).join('').replace(/\s/gu, '')).toBe(getLabel('manager.summary.dismissHint', lang).replace(/\s/gu, ''));
+      const confirmationRow = contents.indexOf(confirmation);
+      expect(confirmationRow).toBeGreaterThan(0);
+      const preview = contents.slice(0, confirmationRow);
+      expect(preview).toEqual([
+        makeSummary(4).objective,
+        `${getLabel('manager.summary.repository', lang)}: ${basename(summaryRepository)}`,
+        getLabel('manager.summary.detailsInTranscript', lang),
+      ]);
+      const [approveRow, resumeRow, ...dismissHelp] = contents.slice(confirmationRow + 1);
+      expect([approveRow, resumeRow]).toEqual([approve, resume]);
+      expect(dismissHelp.join('').replace(/\s/gu, '')).toBe(getLabel('manager.summary.dismissHint', lang).replace(/\s/gu, ''));
       if (lang === 'en') expect(contents.join('\n')).not.toMatch(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u);
     } finally { context.dispose(); }
   });
@@ -485,8 +493,8 @@ describe('manager summary transcript and terminal height', () => {
       for (const value of summaryValues(summary)) expect(content.split(value)).toHaveLength(2);
       const sections = lang === 'ja' ? ['範囲外', '受け入れ条件', '作業の制約'] : ['Out of scope', 'Acceptance criteria', 'Work constraints'];
       for (const section of sections) expect(content).toContain(section);
-      const text = await context.text();
-      for (const value of summaryValues(summary)) expect(text.split(value)).toHaveLength(2);
+      const { history } = proposalDisplay(await context.text(), lang);
+      for (const value of summaryValues(summary)) expect(history.split(value)).toHaveLength(2);
       expect(context.client.getSnapshot().state?.pending?.summary).toEqual(summary);
     } finally { context.dispose(); }
   });
@@ -507,12 +515,12 @@ describe('manager summary transcript and terminal height', () => {
       context.client.proposal(next, 5);
       await waitFor(() => expect(prompt().disabled).toBe(true));
       context.client.proposal(structuredClone(next), 5);
-      const text = await context.text();
+      const { history } = proposalDisplay(await context.text(), lang);
       for (const summary of [previous, next]) {
         expect(proposalEntries(summary)).toHaveLength(1);
-        for (const value of summaryValues(summary).slice(1)) expect(text.split(value)).toHaveLength(2);
+        for (const value of summaryValues(summary).slice(1)) expect(history.split(value)).toHaveLength(2);
       }
-      expect(text.indexOf(previous.objective)).toBeLessThan(text.indexOf(next.objective));
+      expect(history.indexOf(previous.objective)).toBeLessThan(history.indexOf(next.objective));
       context.stdin.write(UP); context.stdin.write(ENTER);
       await waitFor(() => expect(context.client.commands().at(-1)).toEqual({ kind: 'approve_summary', revision: 5, conversationId: managerConversationId }));
     } finally { context.dispose(); }
@@ -529,9 +537,9 @@ describe('manager summary transcript and terminal height', () => {
       await context.text();
       context.client.proposal(structuredClone(summary), 4);
       await waitFor(() => expect(prompt().disabled).toBe(true));
-      const text = await context.text();
+      const { history } = proposalDisplay(await context.text(), 'en');
       expect(proposalEntries(summary)).toHaveLength(1);
-      for (const value of summaryValues(summary)) expect(text.split(value)).toHaveLength(2);
+      for (const value of summaryValues(summary)) expect(history.split(value)).toHaveLength(2);
     } finally { context.dispose(); }
   });
 
@@ -551,12 +559,14 @@ describe('manager summary transcript and terminal height', () => {
           kind: 'repository', repositoryDirectory: repository, repositoryDirectories: [repository],
         } }],
       });
-      await waitFor(async () => expect(await context.text()).toContain(next.objective));
-      expect(proposalEntries(previous)).toHaveLength(1);
-      expect(proposalEntries(next)).toHaveLength(1);
-      const text = await context.text();
-      expect(text.split(previous.objective)).toHaveLength(2);
-      expect(text.split(next.objective)).toHaveLength(2);
+      await waitFor(async () => {
+        const { history, dialog } = proposalDisplay(await context.text(), 'en');
+        expect(proposalEntries(previous)).toHaveLength(1);
+        expect(proposalEntries(next)).toHaveLength(1);
+        expect(history.split(previous.objective)).toHaveLength(2);
+        expect(history.split(next.objective)).toHaveLength(2);
+        expect(dialog).toContain(next.objective);
+      });
     } finally { context.dispose(); }
   });
 });

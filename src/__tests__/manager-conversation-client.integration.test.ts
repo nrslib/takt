@@ -1886,9 +1886,11 @@ it('regenerates with /make-goal on the same screen and registers the new proposa
   await waitFor(() => expect(outputs).toContainEqual(expect.objectContaining({ kind: 'result', result: { kind: 'reply', message: 'Replacement ready' } })));
   await waitFor(() => {
     expect(client.getSnapshot().state).toMatchObject({ pending: { revision: 5, summary }, approval: null, running: null });
-    expect(app.lastFrame()!.split(summary.objective)).toHaveLength(2);
-    expect(app.lastFrame()!.split('CSV出力')).toHaveLength(2);
-    expect(client.getSnapshot().state).toMatchObject({ pending: { revision: 5, summary }, approval: null, running: null });
+    const frame = stripAnsi(app.lastFrame()!);
+    const objectiveLabel = getLabel('manager.summary.objective', 'en');
+    expect(frame.split(`${objectiveLabel}: ${summary.objective}`)).toHaveLength(2);
+    expect(frame.split(`${objectiveLabel}: CSV出力`)).toHaveLength(2);
+    expect(frame.split('\n').find((row) => row.startsWith('│') && row.includes(summary.objective))).toBeDefined();
   });
   const record = conversationRecord(repository);
   expect((await new ConversationStateStore(directory).read(record.id))?.record).toMatchObject({

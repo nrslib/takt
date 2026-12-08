@@ -1,16 +1,44 @@
+import { basename } from 'node:path';
 import { Box, Text } from 'ink';
 import type { ReactElement } from 'react';
+import type { PendingSummary } from '../../infra/conversations/schema.js';
 import { getLabel } from '../../shared/i18n/index.js';
+import { countWrappedTextRows, toSingleLineText } from '../tui/displayText.js';
+import { goalObjectiveHeading } from './summaryDisplay.js';
 
-export function ManagerSummaryDialog({ approve, lang, dismissal }: {
-  approve: boolean; lang: 'ja' | 'en'; dismissal?: { label: string; hint: string };
+type Language = 'ja' | 'en';
+type Dismissal = { label: string; hint: string };
+
+function summaryDialogCopy(lang: Language, dismissal: Dismissal | undefined) {
+  return {
+    details: getLabel('manager.summary.detailsInTranscript', lang),
+    confirmation: getLabel('manager.summary.confirmation', lang),
+    approve: getLabel('manager.summary.approve', lang),
+    dismiss: dismissal?.label ?? getLabel('manager.summary.continue', lang),
+    hint: dismissal?.hint ?? getLabel('manager.summary.dismissHint', lang),
+  };
+}
+
+export function summaryDialogRows(columns: number, lang: Language, dismissal?: Dismissal): number {
+  const borderAndPreviewRows = 4;
+  return Object.values(summaryDialogCopy(lang, dismissal)).reduce(
+    (rows, line) => rows + countWrappedTextRows(line, columns - 2), borderAndPreviewRows,
+  );
+}
+
+export function ManagerSummaryDialog({ pending, approve, lang, dismissal }: {
+  pending: PendingSummary; approve: boolean; lang: Language; dismissal?: Dismissal;
 }): ReactElement {
+  const copy = summaryDialogCopy(lang, dismissal);
   return (
     <Box borderStyle="round" flexDirection="column">
-      <Text bold>{getLabel('manager.summary.confirmation', lang)}</Text>
-      <Text inverse={approve}>{getLabel('manager.summary.approve', lang)}</Text>
-      <Text inverse={!approve}>{dismissal?.label ?? getLabel('manager.summary.continue', lang)}</Text>
-      <Text dimColor>{dismissal?.hint ?? getLabel('manager.summary.dismissHint', lang)}</Text>
+      <Text bold wrap="truncate-end">{goalObjectiveHeading(pending.summary.objective)}</Text>
+      <Text dimColor wrap="truncate-end">{getLabel('manager.summary.repository', lang)}: {toSingleLineText(basename(pending.repositoryDirectory))}</Text>
+      <Text dimColor>{copy.details}</Text>
+      <Text bold>{copy.confirmation}</Text>
+      <Text inverse={approve}>{copy.approve}</Text>
+      <Text inverse={!approve}>{copy.dismiss}</Text>
+      <Text dimColor>{copy.hint}</Text>
     </Box>
   );
 }

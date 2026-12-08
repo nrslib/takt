@@ -1,23 +1,39 @@
 import { createElement } from 'react';
 import { renderToString } from 'ink';
 import { describe, expect, it } from 'vitest';
-import { ManagerSummaryDialog } from '../features/manager/ManagerSummaryDialog.js';
+import { ManagerSummaryDialog, summaryDialogRows } from '../features/manager/ManagerSummaryDialog.js';
 import type { Submission } from '../features/manager/conversationPort.js';
 import { getLabel } from '../shared/i18n/index.js';
 import { stripAnsi } from '../shared/utils/text.js';
-import { managerConversationId, mount, showProposal, waitFor, typeAndSubmit, ESC, ENTER, UP, DOWN } from './helpers/manager-tui-fixtures.js';
+import { cwd, managerConversationId, mount, showProposal, summaryA, waitFor, typeAndSubmit, ESC, ENTER, UP, DOWN } from './helpers/manager-tui-fixtures.js';
+
+const pending = { revision: 4, repositoryDirectory: cwd, summary: summaryA };
 
 describe.each(['ja', 'en'] as const)('goal proposal confirmation in %s', (lang) => {
   it.each([false, true])('shows the question, registration choices and dismissal explanation with approve=%s', (approve) => {
-    const text = stripAnsi(renderToString(createElement(ManagerSummaryDialog, { approve, lang }), { columns: 120 }));
+    const text = stripAnsi(renderToString(createElement(ManagerSummaryDialog, { pending, approve, lang }), { columns: 120 }));
     const rows = text.split('\n').slice(1, -1).map((row) => row.replace(/^│\s*|\s*│$/gu, ''));
-    expect(rows).toEqual(lang === 'ja' ? [
+    expect(rows.slice(0, 3)).toEqual([summaryA.objective, `${getLabel('manager.summary.repository', lang)}: manager-repository`,
+      getLabel('manager.summary.detailsInTranscript', lang)]);
+    expect(rows.slice(3)).toEqual(lang === 'ja' ? [
       'この内容でゴールを登録しますか？', '登録する', '登録せずに会話に戻る',
       '会話に戻るか、修正内容を入力すると、この登録案は取り下げられます。',
     ] : [
       'Register this goal?', 'Register goal', 'Return to conversation without registering',
       'Returning to the conversation or typing changes dismisses this proposal.',
     ]);
+  });
+
+  it('keeps the first line, repository and registration controls visible in a narrow proposal', () => {
+    const summary = { ...summaryA, objective: `${'CSVの出力を改善する'.repeat(12)}\n後続の詳しい説明` };
+    const text = stripAnsi(renderToString(createElement(ManagerSummaryDialog, { pending: { ...pending, summary }, approve: false, lang }), { columns: 38 }));
+    const [, heading, repository] = text.split('\n');
+    expect(heading).toContain('CSVの出力を改善する');
+    expect(heading).toContain('…');
+    expect(repository).toContain('manager-repository');
+    expect(text).not.toContain('後続の詳しい説明');
+    expect(text).toContain(getLabel('manager.summary.approve', lang));
+    expect(text.split('\n')).toHaveLength(summaryDialogRows(38, lang));
   });
 
   it.each(['running', 'queued', 'sending'] as const)('switches Escape guidance between idle and %s processing', async (phase) => {

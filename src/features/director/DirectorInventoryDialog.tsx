@@ -6,6 +6,7 @@ import { conversationId } from '../../infra/conversations/identity.js';
 import { getLabel } from '../../shared/i18n/index.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitiveText.js';
 import { snapshotItemKey, type SnapshotDisplayItem } from '../manager/snapshotChanges.js';
+import { goalObjectiveHeading } from '../manager/summaryDisplay.js';
 import { layoutQuestionBody } from '../manager/questionBodyLayout.js';
 import { toSingleLineText } from '../tui/displayText.js';
 
@@ -104,8 +105,8 @@ export function useDirectorInventory(items: readonly SnapshotDisplayItem[], rows
         : displayText(assignment.repositoryDirectory);
       return { key, selected, title, description };
     }
-    const title = `${goalStatus(item, lang)} · ${item.goal.id.slice(0, 8)} · ${displayText(item.goal.objective)}`;
-    const description = `${displayText(basename(item.goal.repositoryDirectory))} · ${managerLabel(item.managerId)}`;
+    const title = goalObjectiveHeading(sanitizeSensitiveText(item.goal.objective));
+    const description = `${displayText(basename(item.goal.repositoryDirectory))} · ${goalStatus(item, lang)} · ${item.goal.id.slice(0, 8)} · ${managerLabel(item.managerId)}`;
     return { key, selected, title, description };
   });
   const offset = Math.min(navigation?.detailOffset ?? 0, lastOffset);

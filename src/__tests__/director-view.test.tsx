@@ -96,6 +96,28 @@ it('shows the director proposal contents and selected manager and submits one ex
   await vi.waitFor(() => expect(client.commands()).toEqual([{ kind: 'approve_summary', revision: 4, conversationId: client.getSnapshot().state!.conversationId }]));
 });
 
+it('keeps the complete multiline proposal in the conversation log while presenting one compact choice', async () => {
+  const { client, pending } = proposalClient();
+  const objective = 'CSVを出力する\n保存形式を保つ\n既存の列を残す';
+  const state = client.getSnapshot().state!;
+  client.change({ state: { ...state, pending: { ...pending, summary: { ...pending.summary, objective } } } });
+  const app = render(createElement(DirectorView, { client, startedAt, lang: 'ja', onExit: vi.fn() }));
+  Object.defineProperty(app.stdout, 'columns', { configurable: true, value: 36 });
+  Object.defineProperty(app.stdout, 'rows', { configurable: true, value: 18 });
+  app.stdout.emit('resize');
+
+  await vi.waitFor(() => {
+    const frame = stripAnsi(app.lastFrame()!);
+    expect(frame).toMatch(/│\s*CSVを出力する\s*│[\s\S]*│\s*リポジトリ: blog\s*│/u);
+    for (const detail of ['保存形式を保つ', '既存の列を残す', ...pending.summary.acceptanceCriteria]) expect(frame).toContain(detail);
+    expect(frame.replace(/[│\s]/gu, '')).toContain(getLabel('manager.summary.detailsInTranscript', 'ja'));
+    expect(frame.split('\n').slice(-18).join('\n')).toContain(getLabel('manager.summary.approve', 'ja'));
+  });
+  expect(client.commands()).toEqual([]);
+  app.stdin.write('\x1b[27u');
+  await vi.waitFor(() => expect(client.commands()).toEqual([{ kind: 'dismiss_summary', revision: 4, conversationId: state.conversationId }]));
+});
+
 it.each(['ja', 'en'] as const)('switches the director prompt hint between conversation, proposal controls and draft (%s)', async (lang) => {
   const { client } = proposalClient();
   const state = client.getSnapshot().state!;
@@ -611,7 +633,7 @@ it.each(['StructuredOutput', 'mcp__takt_director__takt_notify_human'])('shows th
   });
 });
 
-it('lets the operator page through tool details when a proposal fills the screen', async () => {
+it('lets the operator page through tool details while a proposal is pending', async () => {
   const { client, pending } = proposalClient();
   const operationId = randomUUID();
   const turn = { operationId, generation: 1 };
@@ -622,14 +644,17 @@ it('lets the operator page through tool details when a proposal fills the screen
   const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit: vi.fn() }));
   Object.defineProperties(app.stdout, { columns: { configurable: true, value: 80 }, rows: { configurable: true, value: 24 } });
   app.stdout.emit('resize');
+  const confirmation = getLabel('manager.summary.confirmation', 'en');
   await vi.waitFor(() => {
     expect(app.lastFrame()).toContain(pending.summary.objective);
+    expect(app.lastFrame()).toContain(confirmation);
     expect(app.lastFrame()).toContain('Ctrl+O');
     expect(app.lastFrame()).not.toContain('PageUp/PageDown');
   });
   app.stdin.write('\x0f');
   await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('tui.ui.toolHistoryExpanded', 'en')));
-  expect(app.lastFrame()).not.toContain(pending.summary.objective);
+  expect(app.lastFrame()).toContain(pending.summary.objective);
+  expect(app.lastFrame()).not.toContain(confirmation);
   app.stdin.write('\r');
   app.stdin.write('\x1b[6~');
   await vi.waitFor(() => expect(app.lastFrame()).toContain(resultLines.at(-1)));
@@ -637,7 +662,7 @@ it('lets the operator page through tool details when a proposal fills the screen
   await vi.waitFor(() => expect(app.lastFrame()).not.toContain(resultLines.at(-1)));
   expect(app.lastFrame()).toContain(getLabel('tui.ui.toolHistoryExpanded', 'en'));
   app.stdin.write('\x0f');
-  await vi.waitFor(() => expect(app.lastFrame()).toContain(pending.summary.objective));
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(confirmation));
   expect(client.commands()).toEqual([]);
 });
 

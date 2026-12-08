@@ -17,6 +17,10 @@ export function formatGoalSpecifications(specifications: GoalSpecifications | un
     `${notation === 'gherkin' ? 'Gherkin' : notation === 'quint' ? 'Quint' : 'Alloy'}:\n${formatCodeBlock(toDisplayText(text), notation)}`);
 }
 
+export function goalObjectiveHeading(objective: string): string {
+  return toDisplayText(objective).trim().split('\n', 1)[0] ?? '';
+}
+
 export function formatPendingSummary(pending: PendingSummary, lang: 'ja' | 'en'): string {
   const { summary } = pending;
   const lines = [

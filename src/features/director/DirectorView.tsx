@@ -22,7 +22,7 @@ import { useManagerSelection } from '../manager/useManagerSelection.js';
 import { ManagerAnswerDialog } from '../manager/ManagerAnswerDialog.js';
 import { ManagerSelectionDialog } from '../manager/ManagerSelectionDialog.js';
 import { includesPendingQuestion, isPendingHumanQuestion, questionDiscussionMessage, questionProject, type PendingQuestion } from '../manager/inquiryAnswer.js';
-import { ManagerSummaryDialog } from '../manager/ManagerSummaryDialog.js';
+import { ManagerSummaryDialog, summaryDialogRows } from '../manager/ManagerSummaryDialog.js';
 import { formatPendingSummary } from '../manager/summaryDisplay.js';
 import { useConversationToolHistory } from '../manager/useConversationToolHistory.js';
 import { conversationActivityLabel } from '../tui/statusText.js';
@@ -58,6 +58,7 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
   const displayed = useRef(new Set<string>());
   const displayedMessages = useRef(new Set<string>());
   const displayedResults = useRef(new Set<string>());
+  const displayedProposal = useRef<number | null>(null);
   const [activity, setActivity] = useState<Extract<PortOutput, { kind: 'activity' }> | null>(null);
   const mounted = useRef(true);
   const snapshotRefresh = useRef<{ client: typeof client; pending: Promise<void> | undefined }>(undefined);
@@ -225,7 +226,12 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
     }
   }, [snapshot.items, startedAt]);
 
-  const summary = shownProposal == null ? '' : formatPendingSummary(shownProposal, lang);
+  useEffect(() => {
+    if (pending == null || displayedProposal.current === pending.revision) return;
+    displayedProposal.current = pending.revision;
+    appendDisplayText(formatPendingSummary(pending, lang), 'assistant');
+  }, [pending, lang]);
+
   const questionInput = answerTarget !== null || discussion !== null;
   const visibleEditor = discussion !== null ? discussionEditor : answerTarget !== null ? answerEditor : editor;
   const completion = useConversationSkillCompletion(visibleEditor.text,
@@ -243,8 +249,8 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
   });
   const modal = selection.selection !== null || questionInput || inventory.navigation !== null;
   const promptRows = Math.min(MAX_VISIBLE_ROWS, layoutPromptRows(visibleEditor.text, visibleEditor.cursor, width).rows.length);
-  const summaryRows = summary === '' ? 0 : 6 + summary.split('\n').reduce((total, line) =>
-    total + Math.max(1, Math.ceil(measureWidth(line) / Math.max(1, columns))), 0);
+  const proposalDismissal = { label: getLabel('director.dismissProposal', lang), hint: getLabel('director.proposalHint', lang) };
+  const summaryRows = shownProposal == null ? 0 : summaryDialogRows(columns, lang, proposalDismissal);
   const statusRows = Number(queued > 0) + Number(pendingQuestionCount > 0) + (active ? 2 : 0);
   const snapshotError = snapshot.error === null ? null : toDisplayText(snapshot.error);
   const interruptionNotice = snapshot.state?.interrupted ? getLabel('manager.conversation.interrupted', lang) : null;
@@ -407,7 +413,6 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
   const promptHint = hints.find((hint) => measureWidth(hint) <= columns) ?? hints.at(-1)!;
   return <Box flexDirection="column" width={columns}>
     <TranscriptView entries={entries} userMessageColors={FALLBACK_USER_MESSAGE_COLORS} />
-    {summary !== '' && !modal && <Text>{summary}</Text>}
     {deletion.confirmation === null
       ? <DirectorInventoryDialog inventory={inventory} lang={lang} canDeleteGoal={deletion.canConfirm
         && inventory.selectedGoal !== undefined && isGoalFinished(inventory.selectedGoal.goal)}
@@ -417,8 +422,7 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
           - (snapshotError === null ? 0 : countWrappedTextRows(snapshotError, columns))
           - (interruptionNotice === null ? 0 : countWrappedTextRows(interruptionNotice, columns))} />}
     {deletion.waiting && <Text dimColor>{getLabel('director.inventory.deleteWaiting', lang)}</Text>}
-    {shownProposal != null && !modal && <ManagerSummaryDialog approve={approve} lang={lang}
-      dismissal={{ label: getLabel('director.dismissProposal', lang), hint: getLabel('director.proposalHint', lang) }} />}
+    {shownProposal != null && !modal && <ManagerSummaryDialog pending={shownProposal} approve={approve} lang={lang} dismissal={proposalDismissal} />}
     {selection.selection !== null && <ManagerSelectionDialog selection={selection.selection} lang={lang} />}
     {answerTarget !== null && selection.selection === null && <ManagerAnswerDialog answerTarget={answerTarget}
       bodyText={questionAnswer.bodyText} bodyRange={questionAnswer.bodyRange} lang={lang} />}
