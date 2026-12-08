@@ -1,6 +1,6 @@
-import { Component, Fragment, createRef, useLayoutEffect, useRef, useState, type ReactNode, type Ref, type RefObject } from 'react';
+import { Component, Fragment, createRef, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref, type RefObject } from 'react';
 import type { ConversationPage, Goal, HistoryCursor, Proposal } from '../../../../src/features/web-ui/director-api.js';
-import { MarkdownView } from '../../shared/markdown-view.js';
+import { MarkdownView, markdownPreview } from '../../shared/markdown-view.js';
 import { canSubmit, useDirectorOperations, type Submission } from '../../shared/operations.js';
 
 type Composer = {
@@ -13,7 +13,7 @@ type Composer = {
 
 export function Conversation({ name, target, scope, goal, isDirector, page, before, nextHistory, composer, visible, headingRef, boardRef,
   onFocusedShow, onFocusedHide, onManager, onDirector, onClose, onHistory, refresh }: {
-  name: string;
+  name: string | undefined;
   target: string;
   scope: string | null;
   goal: Goal | null;
@@ -40,34 +40,42 @@ export function Conversation({ name, target, scope, goal, isDirector, page, befo
   const proposalKey = proposal === null ? null : JSON.stringify([target, proposal.revision]);
   const decision = proposalKey === null ? undefined : submissions.get(proposalKey);
   const lastStatus = lastDecision?.scope === scope ? submissions.get(lastDecision.key)?.message : undefined;
+  const heading = isDirector ? 'Director' : name === undefined ? 'Manager' : `Manager · ${name}`;
+  const objective = goal?.objective;
+  const goalTitle = useMemo(() => objective === undefined ? '' : markdownPreview(objective), [objective]);
 
   return (
     <ConversationPanel visible={visible} boardRef={boardRef} onFocusedShow={onFocusedShow} onFocusedHide={onFocusedHide}>
-      <header className="heading actions">
-        <h1 id="conversation-title" tabIndex={-1} ref={headingRef}>{name}との会話</h1>
-        {goal !== null && <button type="button" aria-label="パネルを閉じる" onClick={onClose}>×</button>}
-      </header>
-      {goal !== null && (
-        <div className="chat-tools">
-          <div className="scope" role="group" aria-label="相談相手">
-            <button type="button" aria-pressed={!isDirector} onClick={onManager}>担当Manager</button>
-            <button type="button" aria-pressed={isDirector} onClick={onDirector}>Director</button>
-          </div>
-          <details id="goal-details" key={goal.id}><summary>ゴールの詳細</summary>
-            <div id="goal-description">
-              <MarkdownView text={goal.objective} />
-              <p className="small">{goal.repository} · {goal.goalId}</p>
-            </div>
-          </details>
+      <header className="conversation-header">
+        <div className="heading actions">
+          <h1 id="conversation-title" tabIndex={-1} ref={headingRef}>{heading}</h1>
+          {goal !== null && <button type="button" aria-label="パネルを閉じる" onClick={onClose}>×</button>}
         </div>
-      )}
+        {goal !== null && (
+          <div className="chat-tools">
+            <div className="scope" role="group" aria-label="相談相手">
+              <button type="button" aria-pressed={!isDirector} onClick={onManager}>担当Manager</button>
+              <button type="button" aria-pressed={isDirector} onClick={onDirector}>Director</button>
+            </div>
+            <details id="goal-details" key={goal.id}>
+              <summary><span className="goal-context">
+                <span>{goalTitle || goal.goalId}</span><span className="small">ゴールの詳細</span>
+              </span></summary>
+              <div id="goal-description" tabIndex={0}>
+                <MarkdownView text={goal.objective} />
+                <p className="small">{goal.repository} · {goal.goalId}</p>
+              </div>
+            </details>
+          </div>
+        )}
+      </header>
       <div className="conversation-content">
         <div className="history-controls">
           {before !== null && <button type="button" onClick={() => onHistory(null)}>最新の発言</button>}
           {nextHistory !== null && <button type="button" aria-disabled={page === null}
             onClick={() => { if (page !== null) onHistory(nextHistory); }}>前の10件</button>}
         </div>
-        <ConversationLog key={scope} name={name} page={page} older={before !== null} />
+        <ConversationLog key={scope} name={name ?? 'Manager'} page={page} older={before !== null} />
         <p id="turn-status" className="small" role="status">{page?.running === true ? '応答中' : ''}</p>
         <div id="proposal">
           {proposal !== null && proposalKey !== null && decision?.phase !== 'completed' && (
@@ -96,7 +104,6 @@ export function Conversation({ name, target, scope, goal, isDirector, page, befo
             }}
             onChange={(event) => composer.onDraft(event.currentTarget.value)} />
           <div className="actions">
-            {goal !== null && <span id="goal-reference" className="reference">{goal.objective}</span>}
             <button type="submit" className="primary" id="send" disabled={!composer.canSend}>送信</button>
           </div>
         </form>

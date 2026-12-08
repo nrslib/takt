@@ -70,7 +70,7 @@ export function DirectorDashboard() {
   }
 
   const conversationName = target === null || target === DIRECTOR ? 'Director'
-    : inventory.managers.find(({ id }) => id === target)?.name ?? 'Manager';
+    : inventory.managers.find(({ id }) => id === target)?.name;
 
   return (
     <>

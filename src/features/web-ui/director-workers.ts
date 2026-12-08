@@ -4,11 +4,13 @@ import { conversationId } from '../../infra/conversations/identity.js';
 import { readWatchTasks, type WatchTask } from '../../infra/task/taskStateReader.js';
 import type { ManagerAssignment } from '../manager/startupResolution.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitive-text.js';
+import { stripAnsi } from '../../shared/utils/text.js';
 import { createLogger } from '../../shared/utils/debug.js';
 import { getErrorMessage } from '../../shared/utils/error.js';
 import { hasCode } from '../../infra/daemon/privateFile.js';
-import type { AgentLog, Worker } from './director-api.js';
+import type { AgentLog, AgentLogEvent, Worker } from './director-api.js';
 import { dashboardId } from './director-view-data.js';
+import type { RunLogEvent } from './run-log-cache.js';
 import { readLocalRunLogs } from './run-store.js';
 import { resolveTaskRunDirectory } from '../tasks/taskStateWorktreeOwnership.js';
 
@@ -16,6 +18,41 @@ type Assignment = WorkerPoolInspection['assignments'][number];
 type TaskObservation = { kind: 'observed'; tasks: readonly WatchTask[] } | { kind: 'incomplete' };
 
 const log = createLogger('web-ui:director');
+
+function displayText(value: string): string {
+  return sanitizeSensitiveText(stripAnsi(value));
+}
+
+function displayEvent(event: RunLogEvent): AgentLogEvent | undefined {
+  const { type, timestamp, step, status, content, preview, error, reason, phase } = event;
+  let message: string | undefined;
+  switch (type) {
+    case 'workflow_start':
+    case 'step_start':
+    case 'phase_start':
+    case 'workflow_call_start':
+    case 'workflow_complete':
+      break;
+    case 'phase_complete':
+      message = error || (phase === 1 || phase === 2 ? content || preview : undefined);
+      break;
+    case 'step_complete':
+      message = error || content || preview;
+      break;
+    case 'workflow_abort':
+    case 'workflow_call_complete':
+      message = error || reason;
+      break;
+    default:
+      return undefined;
+  }
+  return {
+    type, timestamp, phase,
+    step: step === undefined ? undefined : displayText(step),
+    status: status === undefined ? undefined : displayText(status),
+    message: displayText(message ?? ''),
+  };
+}
 
 function taskKey(assignment: Assignment, task: WatchTask | undefined): string {
   return dashboardId(JSON.stringify([
@@ -98,19 +135,20 @@ export async function workerLog(inventory: WorkerPoolInspection, managers: reado
   if (!hasLiveRun(running)) return { status: 'unavailable' };
   try {
     const directory = runDirectory(assignment.projectId, running);
-    const logs = await readLocalRunLogs(directory, running.run_slug);
+    const { meta, logs } = await readLocalRunLogs(directory, running.run_slug);
     const current = runningTask(await readWatchTasks(assignment.projectId), assignment);
     if (!hasLiveRun(current) || taskKey(assignment, current) !== id
       || runDirectory(assignment.projectId, current) !== directory) return { status: 'unavailable' };
-    const events = logs.events.map(({ type, timestamp, step, status, content, preview, error }) => ({
-      type,
-      timestamp,
-      step,
-      status,
-      message: sanitizeSensitiveText([content, preview, error].find((value) => value !== undefined && value !== '') ?? ''),
-    }));
-    if (events.length === 0) return { status: logs.warnings.length > 0 ? 'incomplete' : 'empty', events };
-    return { status: logs.warnings.length > 0 ? 'incomplete' : 'available', events };
+    const events = logs.events.map(displayEvent).filter((event) => event !== undefined);
+    return {
+      status: logs.warnings.length > 0 ? 'incomplete' : events.length > 0 ? 'available' : 'empty',
+      events,
+      run: {
+        workflow: displayText(meta.workflow),
+        currentStep: meta.currentStep === undefined ? undefined : displayText(meta.currentStep),
+        phase: meta.phase,
+      },
+    };
   } catch (error) {
     if (hasCode(error, 'ENOENT')) return { status: 'unavailable' };
     log.warn('Cannot read Worker run log', { project: assignment.projectId, reason: getErrorMessage(error) });

@@ -3,7 +3,7 @@ import type { Inventory, Worker } from '../../../../src/features/web-ui/director
 import { DIRECTOR } from '../../shared/director-target.js';
 import { useFocusItem, useListFocus } from '../../shared/list-focus.js';
 import { MarkdownView } from '../../shared/markdown-view.js';
-import { managerWorking, workerId, workerStatus, type Agent } from './agent-model.js';
+import { managerWorking, workerDescription, workerId, workerName, type Agent } from './agent-model.js';
 import type { DisplayLog, WorkerAvailability } from './use-agent-log.js';
 
 const LOG_STATUS = {
@@ -15,6 +15,24 @@ const LOG_STATUS = {
   unassigned: '実行中のタスクはありません。',
 } satisfies Record<DisplayLog['status'], string>;
 const TIME = new Intl.DateTimeFormat('ja-JP', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+const TASK_STATUS = {
+  running: '実行中',
+  reserved: '割り当て済み',
+  incomplete: '取得できません',
+  unobserved: '未確認',
+} satisfies Record<Worker['tasks'][number]['status'], string>;
+const PHASE_LABELS = new Map([[1, '実行'], [2, 'レポート'], [3, '判定']]);
+const WORKER_EVENT_LABELS = new Map([
+  ['workflow_start', 'ワークフロー開始'],
+  ['workflow_complete', 'ワークフロー完了'],
+  ['workflow_abort', 'ワークフロー中止'],
+  ['workflow_call_start', '子ワークフロー開始'],
+  ['workflow_call_complete', '子ワークフロー終了'],
+  ['step_start', 'ステップ開始'],
+  ['step_complete', 'ステップ終了'],
+  ['phase_start', 'フェーズ開始'],
+  ['phase_complete', 'フェーズ終了'],
+]);
 
 export function Agents({ inventory, workers, agent, task, log, workerAvailability, logError, headingRef, onAgent, onTask, onChat, onRefresh }: {
   inventory: Inventory;
@@ -30,6 +48,10 @@ export function Agents({ inventory, workers, agent, task, log, workerAvailabilit
   onChat: (id: string) => void;
   onRefresh: () => void;
 }) {
+  const taskSwitches = useRef<HTMLDivElement>(null);
+  const inspectorHeading = useRef<HTMLHeadingElement>(null);
+  const onFocusedTaskRemoval = useListFocus(taskSwitches, inspectorHeading);
+  const selectedTask = agent.kind === 'worker' ? agent.tasks.find(({ id }) => id === task) : undefined;
   return (
     <section id="agents" aria-labelledby="agents-title">
       <header className="heading"><h1 id="agents-title" tabIndex={-1} ref={headingRef}>Agents</h1></header>
@@ -44,19 +66,48 @@ export function Agents({ inventory, workers, agent, task, log, workerAvailabilit
         </div>
         <section className="agent-inspector" aria-labelledby="agent-name">
           <div className="actions">
-            <h2 id="agent-name">{agent.name}</h2>
+            <h2 id="agent-name" tabIndex={-1} ref={inspectorHeading}>{agent.name}</h2>
             {agent.kind === 'conversation' && <button type="button" onClick={() => onChat(agent.id)}>会話を開く</button>}
           </div>
           <p className="small" id="agent-meta">{agent.description}</p>
-          <div id="agent-tasks">
-            {agent.kind === 'worker' && agent.tasks.map(({ id, name, repository }) => (
-              <button key={id} type="button" aria-pressed={id === task} onClick={() => onTask(id)}>{name} · {repository}</button>
-            ))}
-          </div>
+          {agent.kind === 'worker' && workerAvailability === 'available' && selectedTask !== undefined && (
+            <section id="agent-tasks" aria-label="現在のタスク">
+              {agent.tasks.length > 1 && <div ref={taskSwitches} className="scope" role="group" aria-label="タスクを切り替え">
+                {agent.tasks.map((candidate) => (
+                  <TaskSwitch key={candidate.id} task={candidate} selected={candidate.id === task}
+                    onSelect={onTask} onFocusedRemoval={onFocusedTaskRemoval} />
+                ))}
+              </div>}
+              <h3>{selectedTask.name}</h3>
+              <dl>
+                <dt>リポジトリ</dt><dd>{selectedTask.repository}</dd>
+                <dt>状態</dt><dd>{TASK_STATUS[selectedTask.status]}</dd>
+                {log.run !== undefined && <><dt>ワークフロー</dt><dd>{log.run.workflow}</dd></>}
+                {log.run?.currentStep !== undefined && <><dt>ステップ</dt><dd>{log.run.currentStep}</dd></>}
+                {log.run?.phase !== undefined && <><dt>フェーズ</dt><dd>{PHASE_LABELS.get(log.run.phase) ?? log.run.phase}</dd></>}
+              </dl>
+            </section>
+          )}
+          {selectedTask !== undefined && workerAvailability === 'available' && <h3>実行ログ</h3>}
           <ActivityLog log={log} richText={agent.kind === 'conversation'} error={logError} onRetry={onRefresh} />
         </section>
       </div>
     </section>
+  );
+}
+
+function TaskSwitch({ task, selected, onSelect, onFocusedRemoval }: {
+  task: Worker['tasks'][number];
+  selected: boolean;
+  onSelect: (id: string) => void;
+  onFocusedRemoval: (key: string) => void;
+}) {
+  const { id, name, repository } = task;
+  const ref = useFocusItem(id, onFocusedRemoval);
+  return (
+    <button ref={ref} type="button" data-focus-key={id} aria-pressed={selected} onClick={() => onSelect(id)}>
+      {name} · {repository}
+    </button>
   );
 }
 
@@ -72,9 +123,8 @@ function AgentTree({ inventory, workers, selected, onSelect, headingRef }: {
   const managerIds = new Set(inventory.managers.map(({ id }) => id));
   const freeWorkers = workers.filter((worker) => worker.tasks.every(({ managerId }) => managerId === undefined || !managerIds.has(managerId)));
   const workerNode = (worker: Worker) => {
-    const location = worker.kind === 'builtin' ? 'ローカル' : 'リモート';
     const id = workerId(worker);
-    return <AgentNode key={id} id={id} name={worker.name} status={`${location} · ${workerStatus(worker)}`} selected={selected}
+    return <AgentNode key={id} id={id} name={workerName(worker)} status={workerDescription(worker)} selected={selected}
       onSelect={onSelect} onFocusedRemoval={onFocusedRemoval} />;
   };
 
@@ -124,17 +174,21 @@ function ActivityLog({ log, richText, error, onRetry }: {
   error: string | undefined;
   onRetry: () => void;
 }) {
+  const statusMessage = !richText && log.status === 'available' && !log.events?.some(({ message }) => message.trim() !== '')
+    ? '本文はまだ記録されていません。' : LOG_STATUS[log.status];
   return (
     <>
       <ol id="agent-log" className="agent-log" aria-label="実行ログ" tabIndex={0} hidden={!log.events?.length}>
-        {log.events?.map(({ timestamp, step, type, status, message }, index) => {
+        {log.events?.map(({ timestamp, step, type, phase, status, message }, index) => {
           const date = timestamp === undefined ? Number.NaN : Date.parse(timestamp);
           const valid = Number.isFinite(date);
+          const label = richText ? type : WORKER_EVENT_LABELS.get(type) ?? type;
+          const phaseLabel = phase === undefined ? undefined : PHASE_LABELS.get(phase);
           return (
             <li key={`${index}:${timestamp}:${type}`}>
               <time dateTime={valid ? timestamp : undefined}>{valid ? TIME.format(date) : ''}</time>
               <div>
-                <strong>{[step, type, status].filter(Boolean).join(' · ')}</strong>
+                <strong>{[step, label, phaseLabel, status].filter(Boolean).join(' · ')}</strong>
                 {message !== '' && (richText && type !== 'ツール' ? <MarkdownView text={message} /> : <p className="raw-log">{message}</p>)}
               </div>
             </li>
@@ -142,7 +196,7 @@ function ActivityLog({ log, richText, error, onRetry }: {
         })}
       </ol>
       <div className="actions">
-        <p id="agent-status" className="small" role="status">{error ?? LOG_STATUS[log.status]}</p>
+        <p id="agent-status" className="small" role="status">{error ?? statusMessage}</p>
         {error !== undefined && <button type="button" aria-label="実行ログを再取得" onClick={onRetry}>再試行</button>}
       </div>
     </>

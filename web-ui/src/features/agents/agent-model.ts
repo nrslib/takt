@@ -16,7 +16,13 @@ const WORKER_STATUS = {
 
 export function workerId(worker: Worker): string { return `worker:${worker.name}`; }
 
-export function workerStatus(worker: Worker): string {
+export function workerName(worker: Worker): string { return worker.kind === 'builtin' ? 'Local Worker' : worker.name; }
+
+export function workerDescription(worker: Worker): string {
+  return worker.kind === 'builtin' ? workerStatus(worker) : `Remote · ${workerStatus(worker)}`;
+}
+
+function workerStatus(worker: Worker): string {
   if (worker.status !== 'ready') return WORKER_STATUS[worker.status];
   if (worker.tasks.some(({ status }) => status === 'running')) return '作業中';
   if (worker.tasks.some(({ status }) => status === 'incomplete')) return '実行状況を取得できません';
@@ -31,8 +37,7 @@ export function managerWorking(workers: readonly Worker[], id: string): boolean 
 export function describeAgent(inventory: Inventory, workers: readonly Worker[], id: string): Agent {
   const worker = workers.find((candidate) => workerId(candidate) === id);
   if (worker !== undefined) {
-    const location = worker.kind === 'builtin' ? 'ローカル（builtin）' : 'リモート';
-    return { id, kind: 'worker', name: worker.name, description: `${location} · Worker · ${workerStatus(worker)}`, tasks: worker.tasks };
+    return { id, kind: 'worker', name: workerName(worker), description: workerDescription(worker), tasks: worker.tasks };
   }
   const manager = inventory.managers.find((candidate) => candidate.id === id);
   if (manager !== undefined) {

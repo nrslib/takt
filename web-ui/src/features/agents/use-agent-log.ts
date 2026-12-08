@@ -3,7 +3,7 @@ import { getDirectorLog } from '../../../public/api.js';
 import type { AgentLog, LogSubject } from '../../../../src/features/web-ui/director-api.js';
 import { pollWhileVisible } from '../../shared/poll-while-visible.js';
 
-export type DisplayLog = AgentLog | { status: 'loading' | 'unassigned'; events?: undefined };
+export type DisplayLog = AgentLog | { status: 'loading' | 'unassigned'; events?: undefined; run?: undefined };
 export type WorkerAvailability = 'loading' | 'available' | 'unavailable' | 'unsupported';
 
 export function useAgentLog(subject: LogSubject | null, observing: boolean, availability: WorkerAvailability, refreshVersion: number): {

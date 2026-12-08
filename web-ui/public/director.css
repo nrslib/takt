@@ -113,10 +113,12 @@ footer a { display: inline-flex; align-items: center; min-height: 24px; color: v
 .composer textarea { display: block; border: 0; outline: none; background: transparent; }
 .composer textarea::placeholder { color: var(--quiet); }
 .composer .primary { margin-inline-start: auto; }
-.chat-tools { display: grid; gap: 8px; padding: 14px var(--space) 0; }
-.chat-tools summary { font-size: 13px; }
-#goal-description { padding-block: 6px; display: grid; gap: 6px; }
-.reference { width: fit-content; background: var(--selection); color: var(--accent); border-radius: 7px; padding: 3px 8px; font-size: 12px; overflow-wrap: anywhere; }
+.chat-tools { display: grid; gap: 8px; padding: 0 var(--space) 10px; border-bottom: 1px solid var(--rule); }
+.chat-tools summary { width: 100%; font-size: 13px; }
+.goal-context { display: inline-flex; align-items: baseline; vertical-align: top; gap: 8px; width: calc(100% - 1.15em); }
+.goal-context > :first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.goal-context > .small { flex: none; }
+#goal-description { max-height: 30vh; overflow: auto; padding-block: 6px; display: grid; gap: 6px; }
 .board, #agents { background: var(--sidebar); border-radius: 0 0 12px 12px; min-width: 0; }
 .board { container-type: inline-size; }
 .board .heading { border-bottom: 0; padding-bottom: 0; }
@@ -150,7 +152,8 @@ footer a { display: inline-flex; align-items: center; min-height: 24px; color: v
   border-radius: 12px;
   box-shadow: 0 16px 48px #16131a38;
 }
-#surface[data-view="board"] .conversation .heading { position: sticky; top: 0; z-index: 1; background: var(--paper); }
+#surface[data-view="board"] .conversation-header { position: sticky; top: 0; z-index: 1; background: var(--paper); }
+#surface[data-view="board"] .conversation .heading { border-bottom: 0; padding-bottom: 8px; }
 
 .inbox { display: grid; gap: 20px; padding: 20px var(--space); max-width: 800px; }
 .inquiry-section, .inquiry { display: grid; gap: 10px; }
@@ -177,8 +180,11 @@ footer a { display: inline-flex; align-items: center; min-height: 24px; color: v
 .agent-inspector { min-width: 0; padding: clamp(14px, 1.7vw, 24px); border: 1px solid var(--rule); border-radius: 9px; background: var(--paper); }
 .agent-inspector h2 { font-size: 19px; }
 #agent-meta { margin: 6px 0 14px; }
-#agent-tasks { display: grid; gap: 7px; margin-bottom: 10px; }
+#agent-tasks { display: grid; gap: 7px; margin-bottom: 12px; overflow-wrap: anywhere; }
 #agent-tasks button { text-align: left; overflow-wrap: anywhere; }
+#agent-tasks dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 12px; margin: 0; }
+#agent-tasks dt { color: var(--quiet); }
+#agent-tasks dd { margin: 0; }
 .agent-log { max-height: 360px; overflow: auto; margin: 0; padding: 0; list-style: none; }
 .agent-log > li { display: grid; grid-template-columns: 6em minmax(0, 1fr); gap: 12px; padding: 9px 0; border-top: 1px solid var(--rule); overflow-wrap: anywhere; }
 .raw-log { white-space: pre-wrap; }
@@ -193,7 +199,8 @@ footer a { display: inline-flex; align-items: center; min-height: 24px; color: v
   body { padding: 0; }
   .dashboard, .toolbar { border-radius: 0; }
   .agent-layout { grid-template-columns: minmax(0, 1fr); }
-  #surface[data-view="board"] .conversation { position: static; width: auto; border: 0; border-radius: 0; box-shadow: none; }
+  #surface[data-view="board"] .conversation { position: static; width: auto; overflow: visible; border: 0; border-radius: 0; box-shadow: none; }
+  #surface[data-view="board"] .conversation-header { top: 58px; }
   #surface[data-view="board"]:has(.conversation:not([hidden])) .board { display: none; }
 }
 @media (max-width: 380px) {

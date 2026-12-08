@@ -3,7 +3,7 @@ import { render } from 'ink-testing-library';
 import { DirectorView } from '../features/director/DirectorView.js';
 import type { AssistantCliOverrides } from '../core/config/provider-resolution.js';
 import { stripAnsi } from '../shared/utils/text.js';
-import { mkdtemp, mkdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { appendFile, mkdtemp, mkdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import type { Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -694,12 +694,14 @@ it('shows the Worker assignment and its validated live log, then releases the re
   const taskFile = join(repository, '.takt', 'tasks.yaml');
   await writeFile(taskFile, stringify({ tasks: [taskRecord] }));
   await writeFile(join(runDirectory, 'meta.json'), JSON.stringify({
-    runSlug, task: 'read file', workflow: 'test-workflow', status: 'running',
+    runSlug, task: 'internal-task-instruction', workflow: 'test-workflow', currentStep: 'build', phase: 1, status: 'running',
     startTime: '2026-11-02T10:00:00Z', reportDirectory: `.takt/runs/${runSlug}/reports`, logsDirectory: `.takt/runs/${runSlug}/logs`,
   }));
-  await writeFile(join(runDirectory, 'logs', 'session.jsonl'), JSON.stringify({
-    type: 'step_start', step: 'build', timestamp: '2026-11-02T10:00:00Z',
-  }) + '\n');
+  const session = join(runDirectory, 'logs', 'session.jsonl');
+  await writeFile(session, [
+    { type: 'step_start', step: 'build', timestamp: '2026-11-02T10:00:00Z' },
+    { type: 'phase_start', step: 'build', phase: 1, timestamp: '2026-11-02T10:00:01Z', instruction: 'internal-phase-instruction' },
+  ].map((event) => JSON.stringify(event) + '\n').join(''));
 
   const { workers } = await json('workers');
   expect(workers).toEqual([
@@ -709,9 +711,34 @@ it('shows the Worker assignment and its validated live log, then releases the re
     { name: 'remote', kind: 'remote', status: 'disconnected', tasks: [] },
   ]);
   const selected = workers[0]!.tasks[0]!.id;
-  expect(await json(`log?task=${selected}`)).toMatchObject({
-    status: 'available', events: [{ type: 'step_start', step: 'build' }],
+  expect(await json(`log?task=${selected}`)).toEqual({
+    status: 'available', run: { workflow: 'test-workflow', currentStep: 'build', phase: 1 },
+    events: [
+      { type: 'phase_start', step: 'build', phase: 1, timestamp: '2026-11-02T10:00:01Z', message: '' },
+      { type: 'step_start', step: 'build', timestamp: '2026-11-02T10:00:00Z', message: '' },
+    ],
   });
+
+  await appendFile(session, [
+    { type: 'phase_complete', step: 'build', phase: 1, status: 'done', content: '検証が完了しました。\nsk-\u001b[31mfixture-secret-key\u001b[0m' },
+    { type: 'phase_complete', step: 'build', phase: 3, content: 'internal-judgment' },
+    { type: 'phase_judge_stage', step: 'build', response: 'internal-judge-response' },
+    { type: 'step_complete', step: 'build', status: 'error', content: 'Superseded output', error: 'コンパイルに失敗しました。' },
+    { type: 'workflow_abort', reason: '実行が中止されました。' },
+  ].map((event) => JSON.stringify(event) + '\n').join(''));
+  await writeFile(join(runDirectory, 'logs', 'session-provider-events.jsonl'), JSON.stringify({
+    type: 'step_complete', content: 'internal-provider-event',
+  }) + '\n');
+  const activity = await json(`log?task=${selected}`);
+  expect(activity.events?.map(({ type, message }) => [type, message])).toEqual([
+    ['workflow_abort', '実行が中止されました。'],
+    ['step_complete', 'コンパイルに失敗しました。'],
+    ['phase_complete', ''],
+    ['phase_complete', '検証が完了しました。\n[REDACTED]'],
+    ['phase_start', ''],
+    ['step_start', ''],
+  ]);
+  expect(JSON.stringify(activity)).not.toMatch(/internal-|fixture-secret-key/u);
 
   const logs = join(runDirectory, 'logs');
   const realLogs = join(runDirectory, 'real-logs');
