@@ -430,6 +430,7 @@ export const lightNamedIntegrationTestFiles = Object.freeze([
   'src/__tests__/facet-content-deduplication.test.ts',
   'src/__tests__/facet-deduplication.test.ts',
   'src/__tests__/facet-includes-integration.test.ts',
+  'src/__tests__/file-lock.integration.test.ts',
   'src/__tests__/interactive-resume-records.integration.test.ts',
   'src/__tests__/it-acp-workflow-bridge.test.ts',
   'src/__tests__/it-assistant-mcp-cli-args.test.ts',
