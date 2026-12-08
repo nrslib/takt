@@ -110,8 +110,8 @@ it('does not confirm a fragment without its sending record', async () => {
 
 it('ignores a corrupt legacy delivery while preserving completed duplicate suppression', async () => {
   const files = new Map<string, Buffer>([
-    ['/isolated-config/proposal-deliveries/corrupt.json', Buffer.from('{invalid')],
-    ['/isolated-config/proposal-deliveries/completed.json', Buffer.from(JSON.stringify({
+    [join('/isolated-config', 'proposal-deliveries', 'corrupt.json'), Buffer.from('{invalid')],
+    [join('/isolated-config', 'proposal-deliveries', 'completed.json'), Buffer.from(JSON.stringify({
       key: JSON.stringify(['event-A', 'C0DIR', 0]), digest: 'a'.repeat(64), state: 'completed', target: 'C0DIR', content: 'original',
     }))],
   ]);
@@ -126,7 +126,7 @@ it('ignores a corrupt legacy delivery while preserving completed duplicate suppr
 
 it('retries a failed legacy index read on the next delivery attempt', async () => {
   const files = new Map<string, Buffer>([
-    ['/isolated-config/proposal-deliveries/completed.json', Buffer.from(JSON.stringify({
+    [join('/isolated-config', 'proposal-deliveries', 'completed.json'), Buffer.from(JSON.stringify({
       key: JSON.stringify(['event-A', 'C0DIR', 0]), digest: 'a'.repeat(64), state: 'completed', target: 'C0DIR', content: 'original',
     }))],
   ]);
