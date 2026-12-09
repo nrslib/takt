@@ -32,7 +32,7 @@ export function DirectorDashboard() {
   const { surface } = view;
   const conversation = view.surface === 'conversation' ? view : view.surface === 'board' ? view.chat : null;
   const observingAgents = surface === 'agents';
-  const { inventory, goal, target, scope, before, hasSnapshot, boardReadStatus, page, nextHistory, workers, feedback, refresh, refreshVersion }
+  const { inventory, goal, target, scope, before, hasSnapshot, boardReadStatus, page, nextHistory, workers, feedback, inboxError, refresh, refreshVersion }
     = useDashboardData(conversation, history, observingAgents, surface === 'board');
   const conversationVisible = target !== null;
   const objective = goal?.objective;
@@ -152,6 +152,7 @@ export function DirectorDashboard() {
           <h2 id="inbox-title">Inbox</h2>
           <button type="button" aria-label="Inboxを閉じる" onClick={() => inbox.current?.close()}>×</button>
         </header>
+        <p className="feedback" role="status" hidden={inboxError === undefined}>{inboxError}</p>
         <Inquiries inquiries={inventory.inquiries} visible={inboxOpen} refresh={refresh} />
       </dialog>
     </>

@@ -6,6 +6,7 @@ import { DIRECTOR } from '../shared/director-target.js';
 import { pollWhileVisible } from '../shared/poll-while-visible.js';
 
 type Feedback = { message: string; retry: boolean; conversationUnavailable?: true };
+type DashboardFeedback = { version: number; feedback: Feedback; inboxFailure?: { key: string; version: number; message: string } };
 type WorkerSnapshot = { workers: readonly Worker[]; availability: WorkerAvailability };
 export type GoalChat = { goalId: string; recipient: 'manager' | 'director' };
 export type ScopedCursor = { scope: string; cursor: HistoryCursor };
@@ -16,7 +17,7 @@ const LOADING: Feedback = { message: '読み込み中', retry: false };
 
 async function readDashboard(target: string | null, before: HistoryCursor | null, managerGoal: string | undefined,
   signal: AbortSignal, board: boolean, onConversationUnavailable: (feedback: Feedback) => void
-): Promise<{ data?: DashboardState; feedback: Feedback }> {
+): Promise<{ data: DashboardState; feedback: Feedback }> {
   let data: DashboardState;
   try {
     data = await getDirectorState(target, before, signal, board);
@@ -26,13 +27,8 @@ async function readDashboard(target: string | null, before: HistoryCursor | null
     const directManager = managerGoal === undefined;
     const feedback: Feedback = { message: error.message, retry: true, conversationUnavailable: directManager ? true : undefined };
     if (directManager) onConversationUnavailable(feedback);
-    try {
-      // An outdated Manager target can fail before the state includes the new assignment and inquiries.
-      data = await getDirectorState(null, null, signal, board);
-    } catch (inventoryError) {
-      if (directManager) return { feedback };
-      throw inventoryError;
-    }
+    // An outdated Manager target can fail before the state includes the new assignment and inquiries.
+    data = await getDirectorState(null, null, signal, board);
     if (directManager || data.inventory.goals.some(({ id, managerId }) => id === managerGoal && managerId === target)) {
       return { data, feedback };
     }
@@ -45,7 +41,7 @@ async function readDashboard(target: string | null, before: HistoryCursor | null
 export function useDashboardData(conversation: { target: string } | GoalChat | null, history: ScopedCursor | null,
   observingAgents: boolean, observingBoard: boolean) {
   const [snapshot, setSnapshot] = useState<{ key: string; scope: string | null; data: DashboardState } | null>(null);
-  const [responseFeedback, setFeedback] = useState<{ version: number; feedback: Feedback }>({ version: -1, feedback: LOADING });
+  const [responseFeedback, setFeedback] = useState<DashboardFeedback>({ version: -1, feedback: LOADING });
   const feedback = responseFeedback.feedback;
   const [workers, setWorkers] = useState<WorkerSnapshot>(EMPTY_WORKERS);
   const [version, refresh] = useReducer((current: number) => current + 1, 0);
@@ -59,26 +55,35 @@ export function useDashboardData(conversation: { target: string } | GoalChat | n
   const before = history?.scope === scope ? history.cursor : null;
   const managerGoal = goalChat?.recipient === 'manager' ? goal?.id : undefined;
   const requestKey = JSON.stringify([scope, before]);
+  const { inboxFailure } = responseFeedback;
+  const inboxError = inboxFailure?.key === requestKey && inboxFailure.version === version ? inboxFailure.message : undefined;
 
   useEffect(() => pollWhileVisible(async (signal) => {
+    let conversationError: string | undefined;
     try {
       if (!initialized.current) {
         await getSession(signal);
         if (signal.aborted) return;
         initialized.current = true;
       }
-      const { data, feedback } = await readDashboard(target, before, managerGoal, signal, observingBoard,
-        (error) => setFeedback({ version, feedback: error }));
+      const { data, feedback } = await readDashboard(target, before, managerGoal, signal, observingBoard, (failure) => {
+        conversationError = failure.message;
+        setFeedback((current) => ({ ...current, version, feedback: failure }));
+      });
       if (signal.aborted) return;
-      if (data !== undefined) {
-        setSnapshot((current) => feedback.conversationUnavailable && current?.scope === scope
-          ? { ...current, data: { ...current.data, inventory: data.inventory } }
-          : { key: requestKey, scope, data });
-      }
+      setSnapshot((current) => feedback.conversationUnavailable && current?.scope === scope
+        ? { ...current, data: { ...current.data, inventory: data.inventory } }
+        : { key: requestKey, scope, data });
       setFeedback({ version, feedback });
     } catch (error) {
       if (!signal.aborted) {
-        setFeedback({ version, feedback: { message: error instanceof Error ? error.message : String(error), retry: true } });
+        const reason = error instanceof Error ? error.message : String(error);
+        setFeedback((current) => ({
+          version,
+          feedback: { message: conversationError ?? reason, retry: true },
+          inboxFailure: conversationError === undefined ? current.inboxFailure
+            : { key: requestKey, version, message: `Inboxを更新できませんでした（${reason}）。` },
+        }));
         if (observingAgents) setWorkers((current) => ({ workers: current.workers, availability: 'unavailable' }));
       }
       return;
@@ -102,7 +107,8 @@ export function useDashboardData(conversation: { target: string } | GoalChat | n
     page: feedback.retry && page !== null ? { ...page, running: false } : page,
     nextHistory: snapshot?.scope === scope ? snapshot.data.conversation?.next ?? null : null,
     workers,
-    feedback,
+    feedback: inboxError === undefined ? feedback : { ...feedback, message: `${feedback.message} ${inboxError}` },
+    inboxError,
     refresh,
     refreshVersion: version,
   };
