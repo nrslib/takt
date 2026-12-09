@@ -40,6 +40,7 @@ import { getGlobalConfigDir } from '../infra/config/paths.js';
 import { removeDaemonOwner, writeDaemonOwner } from '../infra/daemon/owner.js';
 import { writeLegacyConversation, conversationRecord } from './helpers/conversation-fixtures.js';
 import { conversationId } from '../infra/conversations/identity.js';
+import type { PendingSummary } from '../infra/conversations/schema.js';
 import { goalRecord } from './helpers/goal-fixtures.js';
 import { askTaktGoalQuestion } from '../features/mcp/goalQuestionOperations.js';
 import { GoalStore } from '../infra/goals/store.js';
@@ -150,7 +151,8 @@ it.each((['Manager', 'Director'] as const).flatMap((view) => [
     await finish.promise;
     options.onStream!({ type: 'text', data: { text: draft } });
     options.onStream!({ type: 'tool_use', data: { id: 'final', tool: 'StructuredOutput', input: {} } });
-    return toolReply('確定C');
+    const reply = toolReply('確定C');
+    return view === 'Director' ? { ...reply, structuredOutput: { ...reply.structuredOutput, proposalAction: null } } : reply;
   });
   const ctx = { providerType: 'mock' as const, lang: 'en' as const, model: undefined,
     provider: makeProvider({ setup: () => ({ call }), nativeStructuredOutputToolName: PROVIDER_NATIVE_STRUCTURED_OUTPUT_TOOL_NAME }) };
@@ -219,7 +221,7 @@ it.each(['Manager', 'Director'] as const)('can interrupt Quint verification in %
       execute: async () => ({ message: 'Proposal ready', summary: {
         objective: 'Export CSV', acceptanceCriteria: ['Export a row'], constraints: [], outOfScope: [],
         repositoryDirectory: repository, managerId,
-      }, sessionId: 'director', assignment: undefined }),
+      }, proposalAction: { kind: 'create' }, sessionId: 'director', assignment: undefined }),
     } });
     client = new ConversationIpcClient({ kind: 'daemon' }, { provider: 'mock' });
   }
@@ -232,11 +234,16 @@ it.each(['Manager', 'Director'] as const)('can interrupt Quint verification in %
     ? render(createElement(DirectorView, { client, startedAt: Date.now(), lang: 'en', onExit() {} }))
     : await snapshotView();
   try {
+    if (view === 'Director') {
+      app.stdin.write('\x10');
+      await waitFor(() => expect(app.lastFrame()).toContain(getLabel('director.proposals.listHint', 'en')));
+      app.stdin.write('\r');
+    }
     await waitFor(() => expect(app.lastFrame()).toContain(getLabel('manager.verifyProposalQuintAction', 'en')));
-    const { pending, conversationId: currentId } = client.getSnapshot().state!;
-    expect(pending).not.toBeNull();
+    const { proposals: [pending], conversationId: currentId } = client.getSnapshot().state!;
+    expect(pending).toBeDefined();
     app.stdin.write('\x1b[A');
-    app.stdin.write('\x1b[A');
+    app.stdin.write(view === 'Director' ? '\x1b[B' : '\x1b[A');
     app.stdin.write('\r');
     await waitFor(() => expect(verify).toHaveBeenCalledOnce());
     await waitFor(() => expect(client.getSnapshot().state?.running?.kind).toBe('verify_summary_quint'));
@@ -248,10 +255,10 @@ it.each(['Manager', 'Director'] as const)('can interrupt Quint verification in %
     await waitFor(() => expect(verify.mock.calls[0]![3].aborted).toBe(true));
     await fixture.settled();
     await waitFor(() => {
-      expect(client.getSnapshot().state).toMatchObject({ pending, running: null, interrupted: true });
+      expect(client.getSnapshot().state).toMatchObject({ proposals: [pending], running: null, interrupted: true });
       expect(app.lastFrame()).toContain(getLabel('manager.verifyProposalQuintAction', 'en'));
     });
-    expect((await fixture.store.read(currentId))?.state.pending).toEqual(pending);
+    expect((await fixture.store.read(currentId))?.state.proposals).toEqual([pending]);
   } finally { release.resolve(); await fixture.settled(); }
 });
 
@@ -273,7 +280,7 @@ it('restores the completed Quint proposal and approves its new revision on the s
   await client.connect(); await complete();
   const app = await snapshotView();
   const submissions = vi.spyOn(client, 'submit');
-  const { conversationId: id, pending } = client.getSnapshot().state!;
+  const { conversationId: id, proposals: [pending] } = client.getSnapshot().state!;
   const verifyLabel = getLabel('manager.verifyProposalQuintAction', 'en');
   try {
     await waitFor(() => expect(app.lastFrame()).toContain(verifyLabel));
@@ -291,7 +298,7 @@ it('restores the completed Quint proposal and approves its new revision on the s
     await waitFor(() => {
       expect(connections).toHaveLength(2);
       expect(client.getSnapshot()).toMatchObject({ connection: 'connected', readStatus: 'complete',
-        state: { running: { operationId: accepted.operationId }, pending } });
+        state: { running: { operationId: accepted.operationId }, proposals: [pending] } });
       expect(app.lastFrame()).toContain(getLabel('tui.ui.thinking', 'en'));
     });
     expect(app.lastFrame()).not.toContain(verifyLabel);
@@ -312,7 +319,7 @@ it('restores the completed Quint proposal and approves its new revision on the s
     expect(registration).not.toHaveBeenCalled();
     const revision = pending!.revision + 1;
     expect((await fixture.store.read(id))?.record).toMatchObject({
-      running: null, pending: { revision, summary: { specifications: verified } },
+      running: null, proposals: [{ revision, summary: { specifications: verified } }],
     });
 
     reconnect.resolve();
@@ -326,12 +333,12 @@ it('restores the completed Quint proposal and approves its new revision on the s
     app.stdin.write('\x1b[A');
     app.stdin.write('\r');
     await waitFor(() => expect(submissions).toHaveBeenCalledTimes(2));
-    expect(submissions.mock.calls[1]?.[0]).toEqual({ kind: 'approve_summary', conversationId: id, revision });
+    expect(submissions.mock.calls[1]?.[0]).toEqual({ kind: 'approve_summary', proposalId: pending!.proposalId, conversationId: id, revision });
     expect(await submissions.mock.results[1]?.value).toMatchObject({ kind: 'accepted' });
     await fixture.settled();
     expect(registration).toHaveBeenCalledOnce();
     expect(registration.mock.calls[0]?.[0].specifications).toEqual(verified);
-    expect((await fixture.store.read(id))?.record.approval).toMatchObject({ revision, state: 'registered' });
+    expect((await fixture.store.read(id))?.record.approvals[0]).toMatchObject({ revision, state: 'registered' });
   } finally { finish.resolve(); reconnect.resolve(); await fixture.settled(); }
 });
 
@@ -364,20 +371,20 @@ it('can approve a workspace proposal on the same Manager screen after reconnecti
     assignment = { kind: 'workspace', workspaceId: workspace.id, name: workspace.name, repositoryDirectories: workspace.repositoryDirectories };
     const selected = await createTuiConversationPort(directory, { deliver: async () => ({ kind: 'delivered' }) }).resolve(assignment);
     const record = conversationRecord(repository);
-    const pending = { ...record.pending!, summary: { ...record.pending!.summary, objective: 'Export from the workspace' } };
+    const pending = { ...record.proposals[0]!, summary: { ...record.proposals[0]!.summary, objective: 'Export from the workspace' } };
     writeLegacyConversation(directory, { ...record, id: selected.conversationId, assignment: selected.assignment,
-      bindings: [selected.binding], pending });
+      bindings: [selected.binding], proposals: [pending] });
     doubles.assignment.mockResolvedValue(assignment);
 
     connections[0]!.socket.destroy();
     await waitFor(() => expect(client.getSnapshot()).toMatchObject({ connection: 'connected', readStatus: 'complete',
-      state: { conversationId: selected.conversationId, running: null, pending } }));
+      state: { conversationId: selected.conversationId, running: null, proposals: [pending] } }));
     expect(client.getSnapshot().items).not.toContainEqual(expect.objectContaining({ operationId: accepted.operationId }));
     await waitFor(() => expect(app.lastFrame()).toContain(label));
     app.stdin.write('\x1b[A');
     app.stdin.write('\r');
     await waitFor(() => expect(submissions).toHaveBeenCalledTimes(2));
-    expect(submissions.mock.calls[1]?.[0]).toEqual({ kind: 'approve_summary', conversationId: selected.conversationId, revision: pending.revision });
+    expect(submissions.mock.calls[1]?.[0]).toEqual({ kind: 'approve_summary', proposalId: pending.proposalId, conversationId: selected.conversationId, revision: pending.revision });
     await waitFor(() => expect(register).toHaveBeenCalledOnce());
   } finally { finish.resolve(); await fixture.settled(); }
 });
@@ -411,7 +418,7 @@ it('blocks a duplicate Quint check after reconnecting without its acceptance res
   const app = await snapshotView();
   const submissions = vi.spyOn(client, 'submit');
   const disconnected = disconnectBeforeNextAcceptance();
-  const { conversationId: id, pending } = client.getSnapshot().state!;
+  const { conversationId: id, proposals: [pending] } = client.getSnapshot().state!;
   const verifyLabel = getLabel('manager.verifyProposalQuintAction', 'en');
   const chooseQuint = (): void => {
     app.stdin.write('\x1b[A');
@@ -426,7 +433,7 @@ it('blocks a duplicate Quint check after reconnecting without its acceptance res
     await waitFor(() => {
       expect(connections).toHaveLength(2);
       expect(client.getSnapshot()).toMatchObject({ connection: 'connected', readStatus: 'complete',
-        state: { pending, running: { operationId, kind: 'verify_summary_quint' } } });
+        state: { proposals: [pending], running: { operationId, kind: 'verify_summary_quint' } } });
       expect(app.lastFrame()).toContain(getLabel('tui.ui.thinking', 'en'));
     });
     expect.soft(app.lastFrame()).not.toContain(verifyLabel);
@@ -437,12 +444,12 @@ it('blocks a duplicate Quint check after reconnecting without its acceptance res
 
     finish.resolve(); await fixture.settled();
     await waitFor(() => {
-      expect(client.getSnapshot().state).toMatchObject({ pending, running: null });
+      expect(client.getSnapshot().state).toMatchObject({ proposals: [pending], running: null });
       expect(app.lastFrame()).toContain(verifyLabel);
     });
     chooseQuint();
     await waitFor(() => expect(submissions).toHaveBeenCalledTimes(2));
-    expect(submissions.mock.calls[1]?.[0]).toEqual({ kind: 'verify_summary_quint', conversationId: id, revision: pending!.revision });
+    expect(submissions.mock.calls[1]?.[0]).toEqual({ kind: 'verify_summary_quint', proposalId: pending!.proposalId, conversationId: id, revision: pending!.revision });
     expect(await submissions.mock.results[1]?.value).toMatchObject({ kind: 'accepted' });
     await fixture.settled();
     expect(verify).toHaveBeenCalledTimes(2);
@@ -460,8 +467,8 @@ it('rejects a duplicate queued Quint check after reconnecting without its accept
   const verify = vi.spyOn(proposalVerification, 'verifyQuintProposal').mockResolvedValue({ message: 'Quint did not pass' });
   const connections = observeIpcConnections();
   await client.connect(); await complete();
-  const { conversationId: id, pending } = client.getSnapshot().state!;
-  const command = { kind: 'verify_summary_quint', conversationId: id, revision: pending!.revision } as const;
+  const { conversationId: id, proposals: [pending] } = client.getSnapshot().state!;
+  const command = { kind: 'verify_summary_quint', proposalId: pending!.proposalId, conversationId: id, revision: pending!.revision } as const;
   try {
     const ordinary = await client.submit({ kind: 'message', text: '/verify' });
     if (ordinary.kind !== 'accepted') throw new Error('Expected the ordinary verification to be accepted');
@@ -473,7 +480,7 @@ it('rejects a duplicate queued Quint check after reconnecting without its accept
     await waitFor(() => {
       expect(connections).toHaveLength(2);
       expect(client.getSnapshot()).toMatchObject({ connection: 'connected', readStatus: 'complete', state: {
-        pending, queuedMessageCount: 1, running: { kind: 'turn', operationId: ordinary.operationId },
+        proposals: [pending], queuedMessageCount: 1, running: { kind: 'turn', operationId: ordinary.operationId },
       } });
     });
     await expect(client.submit(command)).rejects.toMatchObject({ cause: 'verification_pending' });
@@ -481,7 +488,7 @@ it('rejects a duplicate queued Quint check after reconnecting without its accept
 
     finish.resolve(); await fixture.settled();
     expect(verify).toHaveBeenCalledOnce();
-    expect((await fixture.store.read(id))?.state.pending).toEqual(pending);
+    expect((await fixture.store.read(id))?.state.proposals).toEqual([pending]);
     const retried = await client.submit(command);
     if (retried.kind !== 'accepted') throw new Error('Expected a new Quint verification after the first completed');
     expect(retried.operationId).not.toBe(operationId);
@@ -492,23 +499,23 @@ it('rejects a duplicate queued Quint check after reconnecting without its accept
 
 it.each(['Manager', 'Director'] as const)('deduplicates Slack Quint delivery for %s during and after settlement', async (role) => {
   const proposal = conversationRecord(repository);
-  const managerPending = proposal.pending!;
+  const managerPending = proposal.proposals[0]!;
   let pending = managerPending;
-  let proposalId = proposal.id;
+  let currentId = proposal.id;
   if (role === 'Director') {
     client.close();
     const director = { kind: 'daemon' as const };
     vi.spyOn(directorManagers, 'resolveDirectorManager').mockResolvedValue(assignment);
     doubles.resolve.mockResolvedValue({ provider: 'mock', model: null, language: 'en', contextKey: 'director', executor: {
       execute: async () => ({ message: 'Proposal ready', summary: { ...managerPending.summary, repositoryDirectory: repository,
-        managerId: proposal.id }, sessionId: 'director', assignment: undefined }),
+        managerId: proposal.id }, proposalAction: { kind: 'create' }, sessionId: 'director', assignment: undefined }),
     } });
     client = new ConversationIpcClient(director, { provider: 'mock' });
     await client.connect(); await complete();
     expect(await client.submit(makeGoalRequest('en'))).toMatchObject({ kind: 'accepted' });
     await fixture.settled();
-    proposalId = conversationId(director);
-    pending = (await fixture.store.read(proposalId))!.state.pending!;
+    currentId = conversationId(director);
+    pending = (await fixture.store.read(currentId))!.state.proposals[0]!;
     client.close();
     await waitFor(() => expect(service.attachmentCount).toBe(0));
   }
@@ -529,7 +536,7 @@ it.each(['Manager', 'Director'] as const)('deduplicates Slack Quint delivery for
     postThreadMessage: postThread, stopAccepting: vi.fn(), close: vi.fn(),
   };
   const endpoint = { teamId: 'T1', channelId: 'C1', userId: 'U1', parentTs: '1700000000.000001' };
-  const value = JSON.stringify({ conversationId: proposalId, revision: pending.revision });
+  const value = JSON.stringify({ conversationId: currentId, proposalId: pending.proposalId, revision: pending.revision });
   const options = { input: service, configDirectory: directory, channelId: endpoint.channelId, language: 'ja' as const, client: slack };
   const manager = createSlackConversationPort({ ...options, repositoryDirectory: repository, resolveAssignment: async () => assignment });
   const director = role === 'Director'
@@ -600,7 +607,7 @@ it('approves a Quint proposal after a later /clear completes during disconnectio
   await client.connect(); await complete();
   const app = await snapshotView();
   const submissions = vi.spyOn(client, 'submit');
-  const { conversationId: id, pending } = client.getSnapshot().state!;
+  const { conversationId: id, proposals: [pending] } = client.getSnapshot().state!;
   const verifyLabel = getLabel('manager.verifyProposalQuintAction', 'en');
   try {
     await waitFor(() => expect(app.lastFrame()).toContain(verifyLabel));
@@ -629,7 +636,7 @@ it('approves a Quint proposal after a later /clear completes during disconnectio
     expect(client.getSnapshot().connection).not.toBe('connected');
     const revision = pending!.revision + 1;
     expect((await fixture.store.read(id))?.record).toMatchObject({
-      running: null, pending: { revision, summary: { specifications: verified } },
+      running: null, proposals: [{ revision, summary: { specifications: verified } }],
     });
 
     reconnect.resolve();
@@ -646,11 +653,11 @@ it('approves a Quint proposal after a later /clear completes during disconnectio
     app.stdin.write('\x1b[A');
     app.stdin.write('\r');
     await waitFor(() => expect(submissions).toHaveBeenCalledTimes(3));
-    expect(submissions.mock.calls[2]?.[0]).toEqual({ kind: 'approve_summary', conversationId: id, revision });
+    expect(submissions.mock.calls[2]?.[0]).toEqual({ kind: 'approve_summary', proposalId: pending!.proposalId, conversationId: id, revision });
     expect(await submissions.mock.results[2]?.value).toMatchObject({ kind: 'accepted' });
     await fixture.settled();
     expect(registration.mock.calls[0]?.[0].specifications).toEqual(verified);
-    expect((await fixture.store.read(id))?.record.approval).toMatchObject({ revision, state: 'registered' });
+    expect((await fixture.store.read(id))?.record.approvals[0]).toMatchObject({ revision, state: 'registered' });
   } finally { finish.resolve(); reconnect.resolve(); await fixture.settled(); }
 });
 
@@ -1072,9 +1079,9 @@ it('retains the received start and completion times once after compact display a
     await finish.promise; return toolReply();
   }));
   await client.connect(); await complete();
-  const pending = client.getSnapshot().state!.pending!;
-  await client.submit({ kind: 'dismiss_summary', revision: pending.revision, conversationId: client.getSnapshot().state!.conversationId }); await fixture.settled();
-  await waitFor(() => expect(client.getSnapshot().state?.pending).toBeNull());
+  const pending = (client.getSnapshot().state!.proposals[0] ?? null)!;
+  await client.submit({ proposalId: pending.proposalId, kind: 'dismiss_summary', revision: pending.revision, conversationId: client.getSnapshot().state!.conversationId }); await fixture.settled();
+  await waitFor(() => expect((client.getSnapshot().state?.proposals[0] ?? null)).toBeNull());
   const app = await snapshotView();
   vi.spyOn(app.stdout, 'columns', 'get').mockReturnValue(32); app.stdout.emit('resize');
   try {
@@ -1114,9 +1121,9 @@ it.each([5, 6])('fits a %s line draft and expanded results while resizing the sa
     await finish.promise; return toolReply();
   }));
   await client.connect(); await complete();
-  const pending = client.getSnapshot().state!.pending!;
-  await client.submit({ kind: 'dismiss_summary', revision: pending.revision, conversationId: client.getSnapshot().state!.conversationId }); await fixture.settled();
-  await waitFor(() => expect(client.getSnapshot().state?.pending).toBeNull());
+  const pending = (client.getSnapshot().state!.proposals[0] ?? null)!;
+  await client.submit({ proposalId: pending.proposalId, kind: 'dismiss_summary', revision: pending.revision, conversationId: client.getSnapshot().state!.conversationId }); await fixture.settled();
+  await waitFor(() => expect((client.getSnapshot().state?.proposals[0] ?? null)).toBeNull());
   const app = await snapshotView(); const submit = vi.spyOn(client, 'submit');
   const lines = Array.from({ length: lineCount }, (_, index) => `下書き${index + 1}を保持`);
   const draft = lines.join('\n');
@@ -1601,9 +1608,9 @@ it.each([32, 40])('reserves wrapped control hints and the draft before filling t
     return toolReply();
   }));
   await client.connect(); await complete();
-  const pending = client.getSnapshot().state!.pending!;
-  await client.submit({ kind: 'dismiss_summary', revision: pending.revision, conversationId: client.getSnapshot().state!.conversationId }); await fixture.settled();
-  await waitFor(() => expect(client.getSnapshot().state?.pending).toBeNull());
+  const pending = (client.getSnapshot().state!.proposals[0] ?? null)!;
+  await client.submit({ proposalId: pending.proposalId, kind: 'dismiss_summary', revision: pending.revision, conversationId: client.getSnapshot().state!.conversationId }); await fixture.settled();
+  await waitFor(() => expect((client.getSnapshot().state?.proposals[0] ?? null)).toBeNull());
   const app = await snapshotView();
   try {
     await client.submit({ kind: 'message', text: 'Fill the current detail page' });
@@ -2282,7 +2289,7 @@ it('connects to the current daemon when the previous daemon stops during assignm
   try {
     await client.connect();
     await complete();
-    expect(client.getSnapshot()).toMatchObject({ connection: 'connected', state: { pending: { revision: 4 } } });
+    expect(client.getSnapshot()).toMatchObject({ connection: 'connected', state: { proposals: [{ revision: 4 }] } });
     expect(execute).not.toHaveBeenCalled();
   } finally {
     if (expired && !restarted) {
@@ -2311,9 +2318,10 @@ it('continues ordinary TUI consultation without saving or displaying an unsolici
 
   await waitFor(() => expect(app.lastFrame()).toContain('Use /make-goal'));
   expect(app.lastFrame()).not.toContain(summary.objective);
-  expect(client.getSnapshot().state).toMatchObject({ pending: null, approval: null, running: null });
+  const dismissed = { proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, state: 'dismissed' };
+  expect(client.getSnapshot().state).toMatchObject({ proposals: [], approvals: [dismissed], running: null });
   const record = conversationRecord(repository);
-  expect((await new ConversationStateStore(directory).read(record.id))?.record).toMatchObject({ pending: null, approval: null });
+  expect((await new ConversationStateStore(directory).read(record.id))?.record).toMatchObject({ proposals: [], approvals: [dismissed] });
   expect((await new GoalStore(repository).list()).goals).toEqual([]);
   expect(registration).not.toHaveBeenCalled();
 });
@@ -2343,15 +2351,18 @@ it('regenerates with /make-goal on the same screen and registers the new proposa
   expect(generate).toHaveBeenCalledOnce();
   await waitFor(() => expect(outputs).toContainEqual(expect.objectContaining({ kind: 'result', result: { kind: 'reply', message: 'Replacement ready' } })));
   await waitFor(() => {
-    expect(client.getSnapshot().state).toMatchObject({ pending: { revision: 5, summary }, approval: null, running: null });
+    expect(client.getSnapshot().state).toMatchObject({ proposals: [{ revision: 5, summary }], approvals: [], running: null });
     expect(app.lastFrame()!.split(summary.objective)).toHaveLength(2);
     expect(app.lastFrame()!.split('CSV出力')).toHaveLength(2);
-    expect(client.getSnapshot().state).toMatchObject({ pending: { revision: 5, summary }, approval: null, running: null });
+    expect(client.getSnapshot().state).toMatchObject({ proposals: [{ revision: 5, summary }], approvals: [], running: null });
   });
   const record = conversationRecord(repository);
   expect((await new ConversationStateStore(directory).read(record.id))?.record).toMatchObject({
-    pending: { revision: 5, summary }, approval: null, running: null,
+    proposals: [{ revision: 5, summary }], approvals: [], running: null,
   });
+  const proposalId = client.getSnapshot().state!.proposals[0]!.proposalId;
+  expect(proposalId).not.toBe(record.proposals[0]!.proposalId);
+  expect((await new ConversationStateStore(directory).read(record.id))!.record.proposals[0]!.proposalId).toBe(proposalId);
   expect(humanTurnText(generate.mock.calls[0]![0].prompt)).toBe(getLabel('manager.goSummaryRequest', 'en'));
   expect(registration).not.toHaveBeenCalled();
   expect((await new GoalStore(repository).list()).goals).toEqual([]);
@@ -2360,9 +2371,9 @@ it('regenerates with /make-goal on the same screen and registers the new proposa
   });
   app.stdin.write('\x1b[A');
   app.stdin.write('\r');
-  await waitFor(async () => expect((await new ConversationStateStore(directory).read(record.id))?.record?.approval)
-    .toMatchObject({ revision: 5, state: 'registered' }));
-  const receipt = (await new ConversationStateStore(directory).read(record.id))?.record!.approval!;
+  await waitFor(async () => expect(((await new ConversationStateStore(directory).read(record.id))?.record?.approvals[0] ?? null))
+    .toMatchObject({ proposalId, revision: 5, state: 'registered' }));
+  const receipt = ((await new ConversationStateStore(directory).read(record.id))?.record!.approvals[0] ?? null)!;
   if (!('goalId' in receipt)) throw new Error('Expected a manager registration receipt');
   const goals = (await new GoalStore(repository).list()).goals;
   expect(goals).toHaveLength(1);
@@ -2400,11 +2411,11 @@ it.each(['response', 'transfer'] as const)('approves the displayed proposal once
     app.stdin.write('\x1b[A');
     app.stdin.write('\r');
     await waitFor(() => expect(submissions.mock.calls.map(([command]) => command)).toEqual([
-      { kind: 'approve_summary', revision: 4, conversationId: conversationRecord(repository).id },
+      { kind: 'approve_summary', proposalId: conversationRecord(repository).proposals[0]!.proposalId, revision: 4, conversationId: conversationRecord(repository).id },
     ]));
     expect(connection.mock.calls.filter(([bytes]) => String(bytes).includes('"kind":"approve_summary"'))).toHaveLength(1);
     const record = conversationRecord(repository);
-    await waitFor(async () => expect((await new ConversationStateStore(directory).read(record.id))?.record?.approval)
+    await waitFor(async () => expect(((await new ConversationStateStore(directory).read(record.id))?.record?.approvals[0] ?? null))
       .toMatchObject({ revision: 4, state: 'registered' }));
     let answered = false;
     const submitted = (submissions.mock.results[0]!.value as Promise<unknown>).then((value) => { answered = true; return value; });
@@ -2449,7 +2460,7 @@ it('does not send approval before the initial transfer ends and enables it on th
     app.stdin.write('\x1b[A');
     app.stdin.write('\r');
     await waitFor(() => expect(submissions).toHaveBeenCalledOnce());
-    expect(submissions.mock.calls[0]![0]).toEqual({ kind: 'approve_summary', revision: 4, conversationId: conversationRecord(repository).id });
+    expect(submissions.mock.calls[0]![0]).toEqual({ kind: 'approve_summary', proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, conversationId: conversationRecord(repository).id });
     expect(await submissions.mock.results[0]!.value).toMatchObject({ kind: 'accepted' });
   } finally { released.release(); app.unmount(); }
 });
@@ -2507,7 +2518,7 @@ it.each(['read failure', 'disconnect'] as const)('blocks approval after a backgr
     app.stdin.write('\x1b[A');
     app.stdin.write('\r');
     await waitFor(() => expect(submissions).toHaveBeenCalledOnce());
-    expect(submissions.mock.calls[0]![0]).toEqual({ kind: 'approve_summary', revision: 4, conversationId: conversationRecord(repository).id });
+    expect(submissions.mock.calls[0]![0]).toEqual({ kind: 'approve_summary', proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, conversationId: conversationRecord(repository).id });
     expect(await submissions.mock.results[0]!.value).toMatchObject({ kind: 'accepted' });
   } finally { released.release(); await refreshing?.catch(() => {}); app.unmount(); }
 });
@@ -2522,7 +2533,7 @@ it.each([
   vi.spyOn(service, 'open').mockImplementation((input, delivery, enqueueSnapshot) => open(input, {
     deliver: async (...args) => { await notifications.promise; return delivery.deliver(...args); },
   }, enqueueSnapshot));
-  const pending = { ...conversationRecord(repository).pending!, revision: 5,
+  let pending: PendingSummary = { ...conversationRecord(repository).proposals[0]!, revision: 5,
     summary: { objective: 'Latest proposal five', outOfScope: [], acceptanceCriteria: ['Latest accepted'], constraints: [] } };
   doubles.resolve.mockResolvedValue({ provider: 'mock', model: null, language: 'en', contextKey: 'test', executor: {
     execute: async () => ({ message: 'updated', summary: pending.summary, sessionId: 'session', assignment }),
@@ -2562,8 +2573,11 @@ it.each([
     await other.read.items[Symbol.asyncIterator]().return?.();
     await service.submit({ attachmentId: other.attachmentId, requestId: randomUUID(), speaker: selected.speaker,
       command: { kind: 'message', text: 'Produce the next proposal', requestProposal: true } });
-    await waitFor(async () => expect((await fixture.store.read(selected.conversationId))?.record).toMatchObject({ pending, running: null }));
-    expect(client.getSnapshot().state?.pending?.revision).toBe(4);
+    await waitFor(async () => expect((await fixture.store.read(selected.conversationId))?.record).toMatchObject({
+      proposals: [{ revision: pending.revision, summary: pending.summary }], running: null }));
+    pending = (await fixture.store.read(selected.conversationId))!.record.proposals[0]!;
+    expect(pending.proposalId).not.toBe(conversationRecord(repository).proposals[0]!.proposalId);
+    expect((client.getSnapshot().state?.proposals[0] ?? null)?.revision).toBe(4);
     vi.spyOn(service, 'snapshot').mockImplementation(async (id, request) => {
       const read = await snapshot(id); const wait = gate(); reads.push({ read, release: wait.release });
       await wait.promise; trace.push({ kind: 'snapshot_resolved', transferId: read.transferId }); request?.enqueueSnapshot?.(read); return read;
@@ -2581,37 +2595,39 @@ it.each([
     expect(stale).toMatchObject({ kind: 'error', code: 'stale_summary' });
     refreshed ??= client.refresh();
     await waitFor(() => expect(reads).toHaveLength(1));
-    expect((await fixture.store.read(selected.conversationId))?.record).toMatchObject({ pending, approval: null, running: null });
+    expect((await fixture.store.read(selected.conversationId))?.record).toMatchObject({ proposals: [pending], approvals: [], running: null });
     expect(registration).not.toHaveBeenCalled();
     reads[0]!.release();
     await refreshed;
     await complete();
     await waitFor(() => expect(app!.lastFrame()).toContain(pending.summary.objective));
-    expect(client.getSnapshot().state?.pending).toEqual(pending);
+    expect((client.getSnapshot().state?.proposals[0] ?? null)).toEqual(pending);
     const transferId = reads[0]!.read.transferId;
     const transfer = trace.filter((entry) => entry.transferId === transferId).map(({ kind }) => kind);
     expect(transfer.indexOf('response')).toBeGreaterThanOrEqual(0);
     expect(transfer.indexOf('response')).toBeLessThan(transfer.indexOf('transfer_start'));
     expect(transfer.indexOf('transfer_start')).toBeLessThan(transfer.indexOf('transfer_end'));
     expect(transfer).not.toContain('cancel');
-    expect(submissions.mock.calls.map(([command]) => command)).toEqual([{ kind, revision: 4, conversationId: selected.conversationId }]);
-    expect((await fixture.store.read(selected.conversationId))?.record?.approval).toBeNull();
+    expect(submissions.mock.calls.map(([command]) => command)).toEqual([{ kind, proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, conversationId: selected.conversationId }]);
+    expect(((await fixture.store.read(selected.conversationId))?.record?.approvals[0] ?? null)).toBeNull();
     expect(registration).not.toHaveBeenCalled();
     expect((await new GoalStore(repository).list()).goals).toEqual([]);
     if (kind === 'approve_summary') { app.stdin.write('\x1b[A'); app.stdin.write('\r'); }
     else app.stdin.write('\x1b[27u');
     await waitFor(() => expect(submissions).toHaveBeenCalledTimes(2));
-    expect(submissions.mock.calls[1]![0]).toEqual({ kind, revision: 5, conversationId: selected.conversationId });
+    expect(submissions.mock.calls[1]![0]).toEqual({ kind, proposalId: pending.proposalId, revision: 5, conversationId: selected.conversationId });
     expect(await submissions.mock.results[1]!.value).toMatchObject({ kind: 'accepted' });
-    await waitFor(async () => expect((await fixture.store.read(selected.conversationId))?.record).toMatchObject({ pending: null, running: null }));
+    await waitFor(async () => expect((await fixture.store.read(selected.conversationId))?.record).toMatchObject({ proposals: [], running: null }));
     if (kind === 'approve_summary') {
-      const receipt = (await fixture.store.read(selected.conversationId))!.record.approval!;
+      const receipt = ((await fixture.store.read(selected.conversationId))!.record.approvals[0] ?? null)!;
       if (!('goalId' in receipt)) throw new Error('Expected a manager registration receipt');
-      expect(receipt).toMatchObject({ revision: 5, state: 'registered' });
+      expect(receipt).toMatchObject({ proposalId: pending.proposalId, revision: 5, state: 'registered' });
       expect((await new GoalStore(repository).get(receipt.goalId)).objective).toBe(pending.summary.objective);
       expect(registration).toHaveBeenCalledOnce();
     } else {
-      expect((await fixture.store.read(selected.conversationId))?.record?.approval).toBeNull();
+      expect((await fixture.store.read(selected.conversationId))?.record.approvals).toEqual([
+        { proposalId: pending.proposalId, revision: pending.revision, repositoryDirectory: pending.repositoryDirectory, state: 'dismissed' },
+      ]);
       expect((await new GoalStore(repository).list()).goals).toEqual([]);
       expect(registration).not.toHaveBeenCalled();
     }
@@ -2667,7 +2683,7 @@ it('retains the corrupt-record diagnostic and incomplete status until a repaired
   await client.connect();
   await waitFor(() => expect(client.getSnapshot().readStatus).toBe('incomplete'));
   expect(client.getSnapshot().connection).toBe('connected');
-  expect(client.getSnapshot().state?.pending?.revision).toBe(4);
+  expect((client.getSnapshot().state?.proposals[0] ?? null)?.revision).toBe(4);
   expect(client.getSnapshot().items).toContainEqual({ kind: 'display_event', event: expect.objectContaining({
     message: expect.stringContaining(file),
   }) });
@@ -2682,18 +2698,18 @@ it('retains the corrupt-record diagnostic and incomplete status until a repaired
 
 it.each([7, 9])('restores every pending constraint for %i large entries through the production receiver', async (count) => {
   const record = conversationRecord(repository);
-  record.pending!.summary.constraints = Array.from({ length: count }, (_, index) => String(index).padEnd(128 * 1024, 'a'));
+  (record.proposals[0] ?? null)!.summary.constraints = Array.from({ length: count }, (_, index) => String(index).padEnd(128 * 1024, 'a'));
   writeLegacyConversation(directory, record);
   await client.connect(); await complete();
-  expect(client.getSnapshot().state).toMatchObject({ conversationId: record.id, revision: 4, pending: record.pending });
+  expect(client.getSnapshot().state).toMatchObject({ conversationId: record.id, revision: 4, proposals: [record.proposals[0]!] });
   const component = vi.mocked(transcriptView.TranscriptView);
   render(createElement(ManagerView, { cwd: repository, lang: 'en', client, assignment, initialDiagnostics: [], onExit() {} }));
   await waitFor(() => {
-    const entries = component.mock.calls.at(-1)![0].entries.filter((entry) => entry.content.includes(record.pending!.summary.objective));
+    const entries = component.mock.calls.at(-1)![0].entries.filter((entry) => entry.content.includes((record.proposals[0] ?? null)!.summary.objective));
     expect(entries).toHaveLength(1);
-    for (const value of record.pending!.summary.constraints) expect(entries[0]!.content).toContain(value);
+    for (const value of (record.proposals[0] ?? null)!.summary.constraints) expect(entries[0]!.content).toContain(value);
   });
-  expect((await new ConversationStateStore(directory).read(record.id))?.record?.pending).toEqual(record.pending);
+  expect(((await new ConversationStateStore(directory).read(record.id))?.record?.proposals[0] ?? null)).toEqual((record.proposals[0] ?? null));
 });
 
 it.each([7, 9])('restores the exact IDs, order and objectives of %i large goals through the production receiver', async (count) => {

@@ -164,6 +164,7 @@ export const GoalSummaryInputSchema = GoalSummarySchema.extend({
 });
 
 const directorProposalSchema = z.object({
+  proposalId: z.uuid().optional(),
   conversationId: z.string().regex(/^director-[a-f0-9]{64}$/),
   revision: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
 }).strict();

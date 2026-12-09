@@ -10,9 +10,9 @@ const id = z.uuid();
 const revision = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 export const ConversationCommandSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('message'), text: z.string().min(1), display: z.boolean().optional(), requestProposal: z.boolean().optional(), imageAttachmentIds: z.array(id).refine((ids) => new Set(ids).size === ids.length).optional() }).strict(),
-  z.object({ kind: z.literal('approve_summary'), revision, conversationId: ConversationIdSchema, requirePending: z.boolean().optional() }).strict(),
-  z.object({ kind: z.literal('verify_summary_quint'), revision, conversationId: ConversationIdSchema }).strict(),
-  z.object({ kind: z.literal('dismiss_summary'), revision, conversationId: ConversationIdSchema }).strict(),
+  z.object({ kind: z.literal('approve_summary'), proposalId: id, revision, conversationId: ConversationIdSchema, requirePending: z.boolean().optional() }).strict(),
+  z.object({ kind: z.literal('verify_summary_quint'), proposalId: id, revision, conversationId: ConversationIdSchema }).strict(),
+  z.object({ kind: z.literal('dismiss_summary'), proposalId: id, revision, conversationId: ConversationIdSchema }).strict(),
   z.object({ kind: z.literal('propose_summary'), conversationId: ConversationIdSchema, repositoryDirectory: z.string().refine(isAbsolute).optional(), summary: GoalSummaryInputSchema }).strict(),
   z.object({ kind: z.literal('answer_question'), questionId: id,
     target: z.union([

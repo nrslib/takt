@@ -30,7 +30,7 @@ export function createSlackConversationPort(options: {
   repositoryDirectory: string; configDirectory: string; resolveAssignment(): Promise<ManagerAssignment>; channelId: string; input: ConversationInput; client: SlackClient; language: 'ja' | 'en';
 }) {
   const targets = new Map<string, { endpoint: SlackEndpoint; attachmentId: string; conversationId: string; makeGoal: boolean;
-    verificationRevision?: number; verifiedProposal?: PendingSummary }>();
+    verification?: { proposalId: string; revision: number }; verifiedProposal?: PendingSummary }>();
   const attachments = new Set<string>();
   const bindings = new SlackInquiryBindings(options.configDirectory, options.repositoryDirectory);
   const inquiryDelivery = createSlackInquiryDelivery({ ...options, bindings, source: 'Manager' });
@@ -111,17 +111,19 @@ export function createSlackConversationPort(options: {
             return accepting && currentConversationId === conversationId(current);
           });
         }
-        if (output.kind === 'pending' && output.state.pending !== null && version.operationId !== null) {
+        if (output.kind === 'pending' && output.state.proposals[0] !== undefined && version.operationId !== null) {
           const target = targets.get(version.operationId);
           if (target === undefined || target.conversationId !== currentConversationId
             || output.state.conversationId !== currentConversationId) return { kind: 'delivered' };
-          if (target.verificationRevision !== undefined) {
-            // The pending state comes before the result, even when a stale submission failed.
-            if (output.state.pending.revision === target.verificationRevision + 1) target.verifiedProposal = output.state.pending;
+          if (target.verification !== undefined) {
+            const proposal = output.state.proposals[0];
+            if (proposal.proposalId === target.verification.proposalId && proposal.revision === target.verification.revision + 1) {
+              target.verifiedProposal = proposal;
+            }
             return { kind: 'delivered' };
           }
           if (!target.makeGoal) return { kind: 'delivered' };
-          const result = await postProposal(target.endpoint, currentConversationId, output.state.pending);
+          const result = await postProposal(target.endpoint, currentConversationId, output.state.proposals[0]);
           if (result.kind !== 'delivered') {
             targets.delete(version.operationId);
             detach(target.attachmentId);
@@ -187,7 +189,7 @@ export function createSlackConversationPort(options: {
         if (submission.terminalReplay === true || targets.has(submission.operationId)) return;
         ownedOperationId = submission.operationId;
         targets.set(submission.operationId, { endpoint, attachmentId, conversationId: resolved.conversationId, makeGoal,
-          ...(command.kind === 'verify_summary_quint' ? { verificationRevision: command.revision } : {}) });
+          ...(command.kind === 'verify_summary_quint' ? { verification: { proposalId: command.proposalId, revision: command.revision } } : {}) });
         attachmentId = undefined;
         await options.client.postThreadMessage(endpoint, options.language === 'ja' ? '受け付けて保存しました。' : 'Accepted and saved.');
       } else {
@@ -233,8 +235,8 @@ export function createSlackConversationPort(options: {
         if (fields === undefined) return;
         const revision = fields.revision;
         const command: ConversationCommand = actionId === SLACK_GOAL_APPROVE
-          ? { kind: 'approve_summary', revision, conversationId: fields.conversationId, requirePending: true }
-          : { kind: actionId === SLACK_GOAL_VERIFY_QUINT ? 'verify_summary_quint' : 'dismiss_summary', revision, conversationId: fields.conversationId };
+          ? { kind: 'approve_summary', proposalId: fields.proposalId, revision, conversationId: fields.conversationId, requirePending: true }
+          : { kind: actionId === SLACK_GOAL_VERIFY_QUINT ? 'verify_summary_quint' : 'dismiss_summary', proposalId: fields.proposalId, revision, conversationId: fields.conversationId };
         await submitCommand(endpoint, command, false, fields.conversationId, requestId);
         return;
       }

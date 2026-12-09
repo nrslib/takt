@@ -110,7 +110,7 @@ it('replays deferred keys against the latest screen state', () => {
 it('submits /verify from the TUI without dismissing the pending proposal while typing', () => {
   const f = fixture();
   f.options.editorRef.current = createEditorState('/verif');
-  f.options.summaryApproval.pending = { revision: 1, repositoryDirectory: '/repo', summary: {
+  f.options.summaryApproval.pending = { proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 1, repositoryDirectory: '/repo', summary: {
     objective: 'Export', outOfScope: [], acceptanceCriteria: ['Check specifications'], constraints: [],
     specifications: { gherkin: 'Feature: Export' },
   } };

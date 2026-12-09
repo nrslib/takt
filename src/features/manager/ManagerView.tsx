@@ -11,6 +11,7 @@ import { ManagerAnswerDialog } from './ManagerAnswerDialog.js';
 import { ManagerAbortDialog } from './ManagerAbortDialog.js';
 import { ManagerSummaryDialog } from './ManagerSummaryDialog.js';
 import { formatPendingSummary } from './summaryDisplay.js';
+import type { PendingSummary } from '../../infra/conversations/schema.js';
 import { ManagerSelectionDialog } from './ManagerSelectionDialog.js';
 import { ManagerEpicDialog, formatManagerEpicDetail } from './ManagerEpicDialog.js';
 import { layoutQuestionBody } from './questionBodyLayout.js';
@@ -51,6 +52,8 @@ const CLEAR_TERMINAL = '\x1b[2J\x1b[3J\x1b[H';
 
 const DEFAULT_MANAGER_REFRESH_INTERVAL_MS = 500;
 
+type ProposalCommand = 'approve_summary' | 'verify_summary_quint' | 'dismiss_summary';
+
 export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, assignment, refreshIntervalMs = DEFAULT_MANAGER_REFRESH_INTERVAL_MS }: {
   assignment: ManagerExecutionContext['assignment'];
   cwd: string; lang: 'en' | 'ja';
@@ -80,7 +83,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
   const summaryOperation = useRef<string | null>(null);
   const clearOperation = useRef<string | null>(null);
   const active = useRef(false);
-  const proposalOperation = useRef<{ conversationId: string; operationId: string | null; acceptedSequence?: number } | null>(null);
+  const proposalOperation = useRef<{ kind: ProposalCommand; conversationId: string; operationId: string | null; acceptedSequence?: number } | null>(null);
   const selected = useRef(false);
   const mounted = useRef(true);
   const exiting = useRef(false);
@@ -175,13 +178,8 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     finally { submitting.current--; if (mounted.current) setSending(submitting.current > 0); }
   };
   const summaryApproval = useManagerSummaryApproval({
-    dismissSummary: async (revision) => {
-      const conversationId = client.getSnapshot().state?.conversationId;
-      if (conversationId === undefined) return;
-      if (await send({ kind: 'dismiss_summary', revision, conversationId }) === null) {
-        setPending(client.getSnapshot().state?.pending ?? null);
-      }
-    } });
+    dismissSummary: (proposal) => submitProposal('dismiss_summary', proposal),
+  });
   const { pending, setPending } = summaryApproval;
   const edit = (next: EditorState): void => { editorRef.current = next; setEditor(next); };
   const editAnswer = (next: EditorState): void => { answerEditorRef.current = next; setAnswerEditor(next); };
@@ -222,18 +220,18 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     }
   }, [snapshot.connection, snapshot.readStatus, snapshot.items, discussion]);
   useEffect(() => {
-    setPending(state?.pending ?? null);
+    setPending(state?.proposals[0] ?? null);
     summaryApproval.reset();
     resetChoice();
-  }, [state?.revision, state?.pending]);
+  }, [state?.revision, state?.proposals[0]]);
   useEffect(() => {
-    if (state?.pending == null) return;
-    const key = `${state.conversationId}:${state.pending.revision}`;
+    if (state?.proposals[0] == null) return;
+    const key = `${state.conversationId}:${state.proposals[0]!.revision}`;
     if (displayedSummaries.current.has(key)) return;
-    const content = formatPendingSummary(state.pending, lang);
+    const content = formatPendingSummary(state.proposals[0]!, lang);
     displayedSummaries.current.add(key);
     append(content, 'assistant');
-  }, [state?.conversationId, state?.pending, lang]);
+  }, [state?.conversationId, state?.proposals[0], lang]);
   useEffect(() => {
     if (snapshot.error !== null && snapshot.error !== lastError.current) append(snapshot.error);
     lastError.current = snapshot.error;
@@ -246,7 +244,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
   }, [snapshot.items, snapshot.readStatus, snapshot.error]);
   /** 結果を会話ログへ一度だけ積む。ライブの配送とスナップショットからの復元で同じ表示にする。 */
   const appendResult = (result: OperationResult, operationId: string, goal?: ManagerGoalConfirmationTarget['goal']): void => {
-    if (proposalOperation.current?.operationId === operationId) proposalOperation.current = null;
+    if (proposalOperation.current?.operationId === operationId) finishProposalOperation();
     if (displayedResults.current.has(operationId)) return;
     displayedResults.current.add(operationId);
     // 保存済みの結果がライブより先に届いても消すように、表示の入口で判定する。
@@ -278,7 +276,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     if (goalOperation?.kind === 'abort') setAbortTarget(result.kind === 'error'
       ? { goal: goalOperation.goal, retry: true, kind: 'abort' } : null);
     if (summaryOperation.current === operationId) {
-      if (result.kind === 'reply' && latest.current.state?.pending == null) append(getLabel('manager.goSummaryUnavailable', lang));
+      if (result.kind === 'reply' && latest.current.state?.proposals[0] == null) append(getLabel('manager.goSummaryUnavailable', lang));
       summaryOperation.current = null;
       setSummarizing(false);
     }
@@ -290,6 +288,11 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
       setEntries((previous) => [...previous, { role: 'user', content: toDisplayText(answer.text) }]);
     }
     void client.refresh().catch((error: unknown) => append(getErrorMessage(error)));
+  };
+  const finishProposalOperation = (): void => {
+    const kind = proposalOperation.current?.kind;
+    proposalOperation.current = null;
+    if (kind === 'dismiss_summary') setPending(client.getSnapshot().state?.proposals[0] ?? null);
   };
   useEffect(() => {
     mounted.current = true;
@@ -311,7 +314,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
               && item.acceptedSequence > proposal.acceptedSequence && item.result.kind === 'notice'
               && current.items.some((message) => message.kind === 'user_message' && message.operationId === item.operationId
                 && message.message.trim() === CLEAR_COMMAND)) {
-              proposalOperation.current = null;
+              finishProposalOperation();
             }
             appendResult(item.result, item.operationId);
           }
@@ -359,18 +362,22 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     }, refreshIntervalMs);
     return () => { mounted.current = false; clearInterval(timer); unsubscribeState(); unsubscribe(); client.close(); };
   }, [client]);
-  const submitProposal = async (kind: 'approve_summary' | 'verify_summary_quint', revision: number): Promise<void> => {
+  const submitProposal = async (kind: ProposalCommand, target: PendingSummary): Promise<void> => {
     const current = client.getSnapshot();
-    if (current.connection !== 'connected' || current.readStatus !== 'complete'
-      || isRegistering(current) || current.state?.pending?.revision !== revision) return;
-    const conversationId = current.state.conversationId;
-    const proposal = { conversationId, operationId: null };
+    const selected = current.state?.proposals[0];
+    if (current.connection !== 'connected' || current.readStatus !== 'complete' || isRegistering(current)
+      || selected?.proposalId !== target.proposalId || selected.revision !== target.revision || current.state === null) {
+      if (kind === 'dismiss_summary') setPending(selected ?? null);
+      return;
+    }
+    const { conversationId } = current.state;
+    const proposal = { kind, conversationId, operationId: null };
     proposalOperation.current = proposal;
     resetChoice();
-    const accepted = await send({ kind, revision, conversationId }, (operationId, acceptedSequence) => {
-      if (proposalOperation.current === proposal) proposalOperation.current = { conversationId, operationId, acceptedSequence };
+    const accepted = await send({ kind, proposalId: target.proposalId, revision: target.revision, conversationId }, (operationId, acceptedSequence) => {
+      if (proposalOperation.current === proposal) proposalOperation.current = { ...proposal, operationId, acceptedSequence };
     });
-    if (accepted === null && proposalOperation.current === proposal) proposalOperation.current = null;
+    if (accepted === null && proposalOperation.current === proposal) finishProposalOperation();
   };
   const submit = (text: string): void => {
     const discussing = finishDiscussion();

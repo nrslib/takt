@@ -46,9 +46,11 @@ takt director
 
 ## 确认方案并交给 manager
 
-确定负责人和工作内容后，director 会提示如何创建注册方案。在 TUI 对话中单独输入 `/make-goal`，或在 Slack 对话线程中将 `make-goal` 作为一条独立消息发送。注册方案包含 manager、仓库、目的、范围外事项、验收条件、Gherkin 和约束。如需更改，请先在对话中讨论，确定修改内容后重复上述操作并检查修改后的方案。
+确定负责人和工作内容后，director 会提示如何创建注册方案。在 TUI 对话中单独输入 `/make-goal`，或在 Slack 对话线程中将 `make-goal` 作为一条独立消息发送。注册方案包含 manager、仓库、目的、范围外事项、验收条件、Gherkin 和约束，对话中会显示方案 ID 和版本。可以同时保留多个待批准的方案，为其他请求创建方案不会覆盖已有方案。修改时请指定方案 ID 和修改内容。更新后 ID 保持不变，版本递增。无法确定目标方案时，director 会询问。
 
-在 TUI 中清空输入框，用 `↑↓` 选择“Register goal”，然后按 `Enter`。默认选项是“Dismiss proposal”。选择该项或按 `Esc` 可撤回方案。讨论其他请求时，待确认的方案会保留。`/clear` 会重置会话并保留方案。日语界面中的这两个选项分别是“登録する”和“登録案を取り下げる”。当前界面不提供中文按钮名。
+在 TUI 中按 `Ctrl+P` 打开“Goal proposals”（日语界面为“ゴール案一覧”）。列表显示所有待批准方案的 ID、版本和目的。用 `↑↓` 或 `PageUp` / `PageDown` 选择方案，按 `Enter` 查看详情。内容较长时可用 `PageUp` / `PageDown` 翻页。在详情中用 `↑↓` 选择“Register goal”“Verify with Quint”或“Dismiss proposal”，然后按 `Enter` 确认。验证进行中按 `Esc` 可中断。其他时候按 `Esc` 可从详情返回列表，或从列表返回对话。编辑消息时也能打开列表。当前界面不提供中文按钮名。
+
+列表以 daemon 保存的待批准方案为准。注册、验证和撤回只影响选中的方案，其他方案继续保留。Quint 验证成功会更新该方案的版本。请先查看已验证的规范，再注册。受理与处理完成是两回事，请检查显示的结果。操作旧版本或已处理的方案时会显示拒绝原因。讨论修改或用 `/clear` 重置会话后，待批准方案仍会保留。
 
 点击注册按钮后，约定的原方案会被持久化并交给选定的 manager。交接完成与注册完成是两回事。manager 判断一个仓库即可完成时注册单个目标；需要修改多个仓库时注册 Epic 和各仓库的子目标。无需在 manager 中再次批准同一方案。
 
@@ -69,7 +71,9 @@ director:
 
 使用与 manager 相同的 Slack App，并将机器人邀请到 director 频道。在启动 daemon 的 shell 中设置 `TAKT_SLACK_APP_TOKEN` 和 `TAKT_SLACK_BOT_TOKEN`，不要把令牌写进配置文件。修改 Slack 配置后重新启动 daemon。详细步骤参阅[配置指南](./configuration.zh-CN.md#通过-slack-与-director-对话)。
 
-注册方案也会显示在配置的频道中。点击“Register goal”将方案交给 manager，或点击“Dismiss proposal”撤回方案。日语显示分别为“登録する”和“登録案を取り下げる”。请确认当前方案，不要使用更改前的旧版本。
+注册方案也会显示在配置的频道中。点击“Register goal”将方案交给 manager，点击“Verify with Quint”验证当前版本，或点击“Dismiss proposal”撤回方案。请确认当前方案，不要使用更改前的旧版本。
+
+在对话中说“登録案出して”等请求，可以重新显示待批准方案。Slack 会为每个方案发送带注册按钮的新消息，不会修改之前的消息。点击过期按钮时会核对方案 ID 和版本并拒绝操作。TUI 中的同一对话也会显示列表摘要。
 
 `director.slack.allowed_user_ids` 适用于发言、director 的注册按钮和询问按钮。不在列表中的人点击注册按钮也不会注册目标。配置 Slack 时此项必填，空数组表示不接受任何人的发言或操作。manager 的询问操作使用独立的 `manager.slack.allowed_user_ids`。
 

@@ -93,7 +93,7 @@ export async function registerDirectorGoal(configDirectory: string, owner: Manag
           await events.saveDirectorRegistration(context.operationId, progress);
           await registerReservedGoal({
             ...goalContent(proposal, goal.acceptanceCriteriaIndices), cwd: goal.repositoryDirectory, id: goal.id,
-            creationOrigin: 'director', directorProposal: { conversationId: proposal.directorConversationId, revision: proposal.revision },
+            creationOrigin: 'director', directorProposal: { conversationId: proposal.directorConversationId, proposalId: proposal.proposalId, revision: proposal.revision },
           }, signal);
           progress = { ...progress, createdGoalIds: [...progress.createdGoalIds, goal.id] };
           await events.saveDirectorRegistration(context.operationId, progress);

@@ -41,7 +41,7 @@ export function proposalForPrompt<T extends { summary: ManagerGoalSummary }>(pro
 export function buildManagerTurnPrompt(input: {
   lang: 'ja' | 'en';
   event: TurnEvent & { unreadableGoalIds?: readonly string[] };
-  directorPendingProposal?: PendingSummary | null;
+  directorProposals?: readonly PendingSummary[];
   availableManagerResults?: readonly ManagerDelegationRef[];
   managerResultLookupFailed?: true;
   question?: string;
@@ -55,7 +55,7 @@ export function buildManagerTurnPrompt(input: {
     case 'human_command':
       if (event.command.kind !== 'message') throw new Error('Only message commands start model turns');
       body = JSON.stringify({ speaker: event.speaker, text: event.command.text,
-        ...(input.directorPendingProposal == null ? {} : { pendingProposal: proposalForPrompt(input.directorPendingProposal) }),
+        ...(input.directorProposals === undefined ? {} : { proposals: input.directorProposals.map(proposalForPrompt) }),
         ...(input.availableManagerResults === undefined || input.availableManagerResults.length === 0 ? {} : { availableManagerResults: input.availableManagerResults }),
         ...(input.managerResultLookupFailed ? { managerResultLookupFailed: true } : {}),
         ...(event.command.requestProposal === true ? { requestProposal: true } : {}),

@@ -9,7 +9,7 @@ export function moveGoalProposalChoice(choice: GoalProposalChoice, up: boolean):
   return choice === 'quint' ? 'approve' : 'dismiss';
 }
 
-export function useManagerSummaryApproval({ dismissSummary }: { dismissSummary: (revision: number) => Promise<void> }) {
+export function useManagerSummaryApproval({ dismissSummary }: { dismissSummary: (proposal: PendingSummary) => Promise<void> }) {
   const selected = useRef<GoalProposalChoice>('dismiss');
   const [choice, setChoice] = useState<GoalProposalChoice>('dismiss');
   const reset = () => {
@@ -19,12 +19,12 @@ export function useManagerSummaryApproval({ dismissSummary }: { dismissSummary: 
   const [pending, setPending] = useState<PendingSummary | null>(null);
 
   const dismiss = (target: PendingSummary): void => {
-    void dismissSummary(target.revision);
     setPending(null);
+    void dismissSummary(target);
     reset();
   };
   const handleInput = (target: PendingSummary, key: Key,
-    submit: (kind: 'approve_summary' | 'verify_summary_quint', revision: number) => Promise<void>): boolean => {
+    submit: (kind: 'approve_summary' | 'verify_summary_quint', target: PendingSummary) => Promise<void>): boolean => {
     if (key.upArrow || key.downArrow) {
       selected.current = moveGoalProposalChoice(selected.current, key.upArrow);
       setChoice(selected.current);
@@ -33,7 +33,7 @@ export function useManagerSummaryApproval({ dismissSummary }: { dismissSummary: 
     if (key.return) {
       if (selected.current === 'dismiss') dismiss(target);
       else {
-        void submit(selected.current === 'approve' ? 'approve_summary' : 'verify_summary_quint', target.revision);
+        void submit(selected.current === 'approve' ? 'approve_summary' : 'verify_summary_quint', target);
         reset();
       }
       return true;

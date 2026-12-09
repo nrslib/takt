@@ -7,12 +7,14 @@ import { ConversationError } from './conversationErrors.js';
 import { ConversationCommandSchema } from './conversationCommands.js';
 import type { ConversationDelivery, ConversationInput, ConversationOpen, OutputVersion, PortOutput, SnapshotRead, SnapshotItem } from './conversationPort.js';
 import { SnapshotChanges } from './snapshotChanges.js';
+import { requireProposal, proposalOperationError } from './conversationProposals.js';
 import { managerImageDirectory, type ManagerImageAttachments } from './imageAttachments.js';
 
 /** 配送先の解決は登録済みの routing 情報で行い、業務 Store を読まない。 */
 export function createDaemonConversationInput(options: {
   ingress: DaemonIngress;
   configDirectory: string;
+  language: 'ja' | 'en';
   images: ManagerImageAttachments;
   onImageCleanupError(error: unknown): void;
   resolveAssignment(selected: ConversationAssignment): Promise<ConversationAssignment>;
@@ -158,10 +160,14 @@ export function createDaemonConversationInput(options: {
           const snapshot = await options.ingress.snapshot(id);
           try {
             const state = snapshot.turnState;
-            const registered = command.kind === 'approve_summary' && !command.requirePending
-              && state.approval?.revision === command.revision && (state.approval.state === 'registered' || state.approval.state === 'handed_off');
-            if (!registered && (state.revision !== command.revision || state.pending?.revision !== command.revision)) {
-              return { kind: 'error', code: 'stale_summary', message: 'The displayed proposal has changed' };
+            const registered = state.assignment.kind !== 'daemon' && command.kind === 'approve_summary' && !command.requirePending
+              && state.approvals.some((value) => value.proposalId === command.proposalId && value.revision === command.revision && value.state === 'registered');
+            if (!registered) {
+              try { requireProposal(state, command.proposalId, command.revision); }
+              catch (error) {
+                if (!(error instanceof ConversationError)) throw error;
+                return { kind: 'error', code: error.code, message: proposalOperationError(state, command.proposalId, command.revision, options.language) };
+              }
             }
           } finally { snapshot.cancel(); }
         }

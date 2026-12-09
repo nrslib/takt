@@ -2,29 +2,44 @@ import { createHash, randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { conversationId, conversationIdentity } from '../infra/conversations/identity.js';
 import { ConversationAssignmentSchema, ConversationRecordSchema, PendingMessagesSchema,
-  MAX_PENDING_MESSAGES, MAX_PENDING_MESSAGES_BYTES } from '../infra/conversations/schema.js';
+  MAX_PENDING_MESSAGES, MAX_PENDING_MESSAGES_BYTES, parseStoredConversation } from '../infra/conversations/schema.js';
 import { conversationRecord, directorConversationRecord } from './helpers/conversation-fixtures.js';
 
 describe('conversation identity and schema', () => {
+  it.each([true, false])('separates only an approved legacy manager reservation from pending proposals (reserved=%s)', (reserved) => {
+    const { proposals, approvals: _approvals, ...record } = conversationRecord('/work/example');
+    const { proposalId: _proposalId, ...pending } = proposals[0]!;
+    const approval = { state: 'reserved', revision: pending.revision, repositoryDirectory: pending.repositoryDirectory,
+      goalId: '11111111-1111-4111-8111-111111111111' };
+    const result = parseStoredConversation({ ...record, schemaVersion: 1, pending, approval: reserved ? approval : null });
+    expect(result.proposals).toEqual([]);
+    expect(result.approvals).toEqual([]);
+    expect(result.registrationRecovery).toEqual(reserved ? { ...pending, goalId: approval.goalId } : undefined);
+    expect(ConversationRecordSchema.parse(JSON.parse(JSON.stringify(result)))).toEqual(result);
+    if (reserved) {
+      expect(() => parseStoredConversation({ ...record, schemaVersion: 1, pending, approval: { ...approval, revision: 3 } })).toThrow();
+      expect(ConversationRecordSchema.safeParse({ ...result, proposals }).success).toBe(false);
+    }
+  });
   it.each(['reserved', 'registered'] as const)('persists a director proposal and its %s approval with the selected manager', (state) => {
     const managerId = conversationId({ kind: 'repository', repositoryDirectory: '/blog' });
-    const pending = { revision: 4, repositoryDirectory: '/blog', managerId,
+    const pending = { proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, repositoryDirectory: '/blog', managerId,
       summary: { objective: '記事一覧', outOfScope: ['編集'], acceptanceCriteria: ['一覧できる'], constraints: [] } };
-    const approval = { revision: 4, repositoryDirectory: '/blog', managerId,
+    const approval = { proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, repositoryDirectory: '/blog', managerId,
       goalId: '11111111-1111-4111-8111-111111111111', state };
     const record = { ...directorConversationRecord(), revision: state === 'reserved' ? 4 : 5,
-      pending: state === 'reserved' ? pending : null, approval };
+      proposals: state === 'reserved' ? [pending] : [], approvals: [approval] };
     expect(ConversationRecordSchema.parse(JSON.parse(JSON.stringify(record)))).toEqual(record);
   });
 
   it('rejects a director reservation for a different manager than the pending proposal', () => {
-    const pending = { revision: 4, repositoryDirectory: '/blog',
+    const pending = { proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, repositoryDirectory: '/blog',
       managerId: conversationId({ kind: 'repository', repositoryDirectory: '/blog' }),
       summary: { objective: '記事一覧', outOfScope: [], acceptanceCriteria: ['一覧できる'], constraints: [] } };
-    const record = { ...directorConversationRecord(), revision: 4, pending,
-      approval: { revision: 4, repositoryDirectory: '/blog',
+    const record = { ...directorConversationRecord(), revision: 4, proposals: [pending],
+      approvals: [{ proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, repositoryDirectory: '/blog',
         managerId: conversationId({ kind: 'workspace', workspaceId: '11111111-1111-4111-8111-111111111111' }),
-        goalId: '11111111-1111-4111-8111-111111111111', state: 'reserved' } };
+        goalId: '11111111-1111-4111-8111-111111111111', state: 'reserved' }] };
     expect(ConversationRecordSchema.safeParse(record).success).toBe(false);
   });
 
@@ -60,16 +75,16 @@ describe('conversation identity and schema', () => {
     expect(ConversationRecordSchema.safeParse({ ...directorConversationRecord(), agent: 'manager' }).success).toBe(false);
   });
 
-  it.each(['lastSpeaker', 'model', 'sessionId', 'pending', 'approval', 'running'] as const)('requires nullable field %s', (field) => {
+  it.each(['lastSpeaker', 'model', 'sessionId', 'proposals', 'approvals', 'running'] as const)('requires nullable field %s', (field) => {
     const value: Record<string, unknown> = { ...conversationRecord('/work/example') };
     delete value[field];
     expect(ConversationRecordSchema.safeParse(value).success).toBe(false);
   });
 
   it.each([
-    { schemaVersion: 2 }, { revision: -1 }, { revision: Number.MAX_SAFE_INTEGER + 1 },
+    { schemaVersion: 3 }, { revision: -1 }, { revision: Number.MAX_SAFE_INTEGER + 1 },
     { id: `manager-${'0'.repeat(64)}` }, { message: 'あいことばキリン' },
-    { pending: { ...conversationRecord('/work/example').pending, revision: 3 } },
+    { proposals: [{ ...(conversationRecord('/work/example').proposals[0] ?? null), revision: 3 }] },
   ])('rejects invalid persisted metadata %j', (invalid) => {
     expect(ConversationRecordSchema.safeParse({ ...conversationRecord('/work/example'), ...invalid }).success).toBe(false);
   });
@@ -82,10 +97,10 @@ describe('conversation identity and schema', () => {
 
   it('requires the original pending input for an unresolved reservation', () => {
     const record = conversationRecord('/work/example');
-    record.approval = { state: 'reserved', revision: 4, repositoryDirectory: '/work/example', goalId: '11111111-1111-4111-8111-111111111111' };
+    record.approvals = [{ proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', state: 'reserved', revision: 4, repositoryDirectory: '/work/example', goalId: '11111111-1111-4111-8111-111111111111' }];
     expect(ConversationRecordSchema.parse(record)).toEqual(record);
-    expect(ConversationRecordSchema.safeParse({ ...record, pending: null }).success).toBe(false);
-    expect(ConversationRecordSchema.safeParse({ ...record, approval: { ...record.approval, revision: 3 } }).success).toBe(false);
+    expect(ConversationRecordSchema.safeParse({ ...record, proposals: [] }).success).toBe(false);
+    expect(ConversationRecordSchema.safeParse({ ...record, approvals: [{ ...record.approvals[0]!, revision: 3 }] }).success).toBe(false);
   });
 
   it('validates the director source and speaker in the shared waiting list', () => {
@@ -144,7 +159,7 @@ describe('conversation identity and schema', () => {
       kind: 'message', owner: { pid: 1234, identity: { startTime: 'owner' } } };
     expect(ConversationRecordSchema.safeParse({ ...record, running }).success).toBe(false);
     expect(ConversationRecordSchema.safeParse({ ...record, lastSpeaker: message.speaker, running, directorMessages: [message] }).success).toBe(false);
-    expect(ConversationRecordSchema.parse({ ...record, lastSpeaker: message.speaker, running, directorMessages: [] }).pending).toEqual(record.pending);
+    expect((ConversationRecordSchema.parse({ ...record, lastSpeaker: message.speaker, running, directorMessages: [] }).proposals[0] ?? null)).toEqual((record.proposals[0] ?? null));
   });
 
   it.each([conversationRecord('/work/example'), directorConversationRecord()])('persists human input and its execution options for $agent', (record) => {
@@ -154,4 +169,49 @@ describe('conversation identity and schema', () => {
     expect(ConversationRecordSchema.safeParse({ ...record, directorMessages: [message, message] }).success).toBe(false);
     expect(ConversationRecordSchema.safeParse({ ...record, directorMessages: [{ ...message, agentOverrides: { provider: 'unknown' } }] }).success).toBe(false);
   });
+});
+
+describe('pending proposal collection', () => {
+  function proposal(proposalId: string, revision = 1) {
+    return { proposalId, revision, repositoryDirectory: '/blog',
+      managerId: conversationId({ kind: 'repository', repositoryDirectory: '/blog' }),
+      summary: { objective: '記事一覧', outOfScope: [], acceptanceCriteria: ['一覧できる'], constraints: [] } };
+  }
+  function record(agent: 'director' | 'manager', proposals: unknown[]) {
+    const base = agent === 'director' ? directorConversationRecord() : conversationRecord('/blog');
+    return { ...base, revision: 9, proposals };
+  }
+  const a = '11111111-1111-4111-8111-111111111111';
+  const b = '22222222-2222-4222-8222-222222222222';
+
+  it('roundtrips director proposals with independent revisions through the shared record schema', () => {
+    const value = record('director', [proposal(a, 2), proposal(b)]);
+    expect(ConversationRecordSchema.parse(JSON.parse(JSON.stringify(value)))).toEqual(value);
+  });
+
+  it('rejects duplicate proposal IDs even when their revisions differ', () => {
+    expect(ConversationRecordSchema.safeParse(record('director', [proposal(a), proposal(a, 2)])).success).toBe(false);
+  });
+
+  it('accepts one manager proposal in the shared format and rejects a second', () => {
+    expect(ConversationRecordSchema.safeParse(record('manager', [proposal(a, 9)])).success).toBe(true);
+    expect(ConversationRecordSchema.safeParse(record('manager', [proposal(a, 9), proposal(b, 9)])).success).toBe(false);
+  });
+
+  it.each([0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1])('rejects an invalid proposal revision %s', (revision) => {
+    expect(ConversationRecordSchema.safeParse(record('director', [proposal(a, revision)])).success).toBe(false);
+  });
+});
+
+it.each([conversationRecord('/blog'), directorConversationRecord()])('drops old proposals without replacing conversation metadata for $agent', (record) => {
+  const { proposals, approvals: _approvals, ...metadata } = record;
+  const { proposalId: _proposalId, ...pending } = proposals[0] ?? { ...conversationRecord('/blog').proposals[0]!,
+    managerId: conversationId({ kind: 'repository', repositoryDirectory: '/blog' }) };
+  expect(parseStoredConversation({ ...metadata, schemaVersion: 1, pending, approval: null }))
+    .toEqual({ ...metadata, schemaVersion: 2, proposals: [], approvals: [] });
+});
+
+it('does not treat a damaged current record as an old record with no proposals', () => {
+  const record = conversationRecord('/blog');
+  expect(() => parseStoredConversation({ ...record, proposals: undefined })).toThrow();
 });

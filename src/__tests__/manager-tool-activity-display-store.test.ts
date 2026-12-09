@@ -31,7 +31,7 @@ it('restores only running snapshot entries for the current operation and generat
   const listeners = new Set<() => void>();
   const snapshot: ConversationClientSnapshot = { connection: 'connected', readStatus: 'complete', error: null,
     state: { conversationId: 'conversation', assignment: { kind: 'repository', repositoryDirectory: '/repo' }, revision: 0,
-      pending: null, approval: null, interrupted: false, running: { operationId: 'current', generation: 2, kind: 'turn' } }, items: [] };
+      proposals: [], approvals: [], interrupted: false, running: { operationId: 'current', generation: 2, kind: 'turn' } }, items: [] };
   snapshot.items = ([['current', 1, 'old-generation'], ['previous', 2, 'old-operation'], ['current', 2, 'active']] as const).map(([operationId, generation, key]) => ({
     kind: 'tool_history' as const, history: { operationId, generation, finished: false,
       history: { entries: [{ key, toolId: key, tool: 'Read', input: { file_path: `${key}.ts` }, output: '', status: 'running' as const,
@@ -51,7 +51,7 @@ it('keeps tools from earlier turns out of the detail display and keeps the lates
   const listeners = new Set<() => void>();
   const outputs = new Set<(event: Exclude<PortOutput, { kind: 'snapshot' }>) => void>();
   const state = { conversationId: 'conversation', assignment: { kind: 'repository' as const, repositoryDirectory: '/repo' }, revision: 0,
-    pending: null, approval: null, interrupted: false, running: null };
+    proposals: [], approvals: [], interrupted: false, running: null };
   const completed = (operationId: string, key: string): ToolActivityEntry => ({ key, toolId: key, tool: 'Read', input: { file_path: `${key}.ts` },
     output: '', status: 'success', association: 'matched', context: { callId: 'call', operationId, generation: 1 } });
   const snapshot: ConversationClientSnapshot = { connection: 'connected', readStatus: 'complete', error: null, state,

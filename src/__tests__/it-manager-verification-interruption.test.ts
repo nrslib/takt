@@ -54,7 +54,7 @@ async function fixture(mode: boolean, verdict?: 'failed' | 'error') {
   await mkdir(join(repository, '.takt'), { recursive: true });
   await writeFile(join(repository, '.takt/config.yaml'), `language: en\nassistant:\n  formal_spec: ${mode}\n`);
   const state = new ConversationStateStore(directory);
-  const record = { ...conversationRecord(repository), provider: 'mock', model: null, pending: null, approval: null,
+  const record = { ...conversationRecord(repository), provider: 'mock', model: null, proposals: [], approvals: [],
     interruptedMessage: 'Previously interrupted requirements' };
   await state.create(record);
   const eventStore = new FileEventStore(directory);

@@ -5,9 +5,9 @@ import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod/v4';
 import type { ConversationChange, ConversationTurnState, TurnIdentity, TurnResult } from '../../core/daemon/messages.js';
 import type { DaemonStateReply } from '../../core/daemon/processProtocol.js';
-import { ConversationChangeSchema, StoredTurnSchema } from './eventRecord.js';
-import { ApprovalSchema, ConversationAgentOverridesSchema, ConversationIdSchema, ConversationRecordSchema,
-  PendingSummarySchema, type ConversationRecord } from '../conversations/schema.js';
+import { ConversationChangeSchema, StoredTurnSchema, normalizeStoredConversationChange } from './eventRecord.js';
+import { ApprovalSchema, RegistrationRecoverySchema, ConversationAgentOverridesSchema, ConversationIdSchema, ConversationRecordSchema,
+  PendingSummarySchema, parseStoredConversation, type ConversationRecord } from '../conversations/schema.js';
 import { FileAsyncLock } from './lock.js';
 import { appendPrivateFile, ensurePrivateDirectory, readEntirePrivateFile, writePrivateFile } from './privateFile.js';
 import { ManagerToolActivityEntrySchema } from '../../shared/tool-activity/schema.js';
@@ -24,11 +24,12 @@ const receiptChange = z.object({
   operationId: id, expectedVersion: version,
   session: z.object({ provider: id, model: text.nullable(), sessionId: text.nullable(), contextKey: id.optional(),
     imageAttachmentIds: z.array(z.uuid()).optional(), agentOverrides: ConversationAgentOverridesSchema.optional() }).strict().optional(),
-  proposal: z.object({ revision: version, pending: PendingSummarySchema.nullable() }).strict().optional(),
-  approval: ApprovalSchema.nullable().optional(),
+  proposal: z.object({ revision: version, proposals: z.array(PendingSummarySchema) }).strict().optional(),
+  approvals: z.array(ApprovalSchema).optional(),
+  registrationRecovery: RegistrationRecoverySchema.nullable().optional(),
   interruptedMessageDigest: messageDigest.nullable().optional(),
   interruptedImageAttachmentIds: z.array(z.uuid()).optional(),
-}).strict().refine((value) => value.session !== undefined || value.proposal !== undefined || value.approval !== undefined
+}).strict().refine((value) => value.session !== undefined || value.proposal !== undefined || value.approvals !== undefined || value.registrationRecovery !== undefined
   || value.interruptedMessageDigest !== undefined);
 const receipt = z.union([
   // 既存 receipt は中断本文をそのまま保持する形式で読み込む。
@@ -87,9 +88,26 @@ export class ConversationStateStore {
     const value: unknown = JSON.parse(content.toString('utf8'));
     if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid stored conversation');
     const { daemonState, ...raw } = value as Record<string, unknown>;
-    const record = ConversationRecordSchema.parse(raw);
+    const record = parseStoredConversation(raw);
     if (record.id !== id) throw new Error('Stored conversation identity mismatch');
-    const state = daemonState === undefined ? { version: 0, receipts: [] } : metadata.parse(daemonState);
+    const legacy = raw.schemaVersion === 1;
+    let state: z.infer<typeof metadata> = { version: 0, receipts: [] };
+    if (daemonState !== undefined) {
+      if (!legacy) state = metadata.parse(daemonState);
+      else {
+        const saved = z.object({ version, receipts: z.array(z.unknown()) }).parse(daemonState);
+        const receipts: z.infer<typeof receipt>[] = [];
+        for (const entry of saved.receipts) {
+          const normalized = typeof entry === 'object' && entry !== null && 'change' in entry
+            ? { ...entry, change: normalizeStoredConversationChange(entry.change) } : entry;
+          const parsed = receipt.safeParse(normalized);
+          if (parsed.success) receipts.push(parsed.data);
+          else receipts.length = 0;
+        }
+        // 旧案に依存する記録より後の互換な記録を残し、保存済み結果の再適用を照合する。
+        state = metadata.parse({ version: saved.version, receipts });
+      }
+    }
     if (state.receipts.some((entry) => entry.turn.conversationId !== id)) throw new Error('Conversation receipt belongs to another conversation');
     return { record, metadata: state };
   }
@@ -101,7 +119,8 @@ export class ConversationStateStore {
         ...(record.sessionImageAttachmentIds === undefined ? {} : { imageAttachmentIds: record.sessionImageAttachmentIds }),
         ...(record.contextKey === undefined ? {} : { contextKey: record.contextKey }),
         ...(record.agentOverrides === undefined ? {} : { agentOverrides: record.agentOverrides }) },
-      revision: record.revision, pending: record.pending, approval: record.approval,
+      revision: record.revision, proposals: record.proposals, approvals: record.approvals,
+      ...(record.registrationRecovery === undefined ? {} : { registrationRecovery: record.registrationRecovery }),
       ...(record.interruptedMessage === undefined ? {} : { interruptedMessage: record.interruptedMessage }),
       ...(record.interruptedImageAttachmentIds === undefined ? {} : { interruptedImageAttachmentIds: record.interruptedImageAttachmentIds }) };
   }
@@ -225,8 +244,9 @@ export class ConversationStateStore {
           ...(change.session === undefined ? {} : { provider: change.session.provider, model: change.session.model, sessionId: change.session.sessionId,
             contextKey: change.session.contextKey, agentOverrides: change.session.agentOverrides,
             sessionImageAttachmentIds: change.session.imageAttachmentIds }),
-          ...(change.proposal === undefined ? {} : { revision: change.proposal.revision, pending: change.proposal.pending }),
-          ...(change.approval === undefined ? {} : { approval: change.approval }),
+          ...(change.proposal === undefined ? {} : { revision: change.proposal.revision, proposals: change.proposal.proposals }),
+          ...(change.approvals === undefined ? {} : { approvals: change.approvals }),
+          ...(change.registrationRecovery === undefined ? {} : { registrationRecovery: change.registrationRecovery ?? undefined }),
           ...(interruptedMessage === undefined ? {} : { interruptedMessage }),
           ...(interruptedImageAttachmentIds === undefined ? {} : { interruptedImageAttachmentIds }),
         });

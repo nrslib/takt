@@ -31,14 +31,14 @@ export class ManagerClientDouble {
     const record = conversationRecord(cwd);
     this.view = { connection: 'connected', readStatus: 'complete', error: null,
       state: { conversationId: record.id, assignment: record.assignment, revision: 4,
-        pending: null, approval: null, running: null, interrupted: false },
+        proposals: [], approvals: [], running: null, interrupted: false },
       items: [{ kind: 'assignment', assignment: { kind: 'repository', repositoryDirectory: cwd, repositoryDirectories: [cwd] } }],
       ...change };
   }
   getSnapshot = (): ConversationClientSnapshot => this.view;
   subscribe = (listener: () => void): (() => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   onOutput = (listener: (output: Output) => void): (() => void) => { this.outputs.add(listener); return () => { this.outputs.delete(listener); }; };
-  submit = vi.fn(async (command: ConversationCommand, onAccepted?: (id: string) => void): Promise<Submission> => {
+  submit = vi.fn(async (command: ConversationCommand, onAccepted?: (id: string, acceptedSequence?: number) => void): Promise<Submission> => {
     const operationId = randomUUID();
     onAccepted?.(operationId);
     if (command.kind === 'message' && command.display !== false && this.view.state?.running == null) {
@@ -62,7 +62,7 @@ export class ManagerClientDouble {
   }
   proposal(summary: ManagerGoalSummary, revision = 4): void {
     this.change({ state: { ...this.view.state!, revision, running: null,
-      pending: { revision, repositoryDirectory: cwd, summary } } });
+      proposals: [{ proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',  revision, repositoryDirectory: cwd, summary }] } });
   }
   commands(): ConversationCommand[] { return this.submit.mock.calls.map(([command]) => command); }
   async operation(): Promise<string> {
@@ -104,7 +104,11 @@ export async function showProposal(context: Tui, summary = summaryA, revision = 
 }
 export async function finish(context: Tui, message = 'Completed'): Promise<void> {
   const operationId = await context.client.operation();
-  context.client.change({ state: { ...context.client.getSnapshot().state!, running: null } });
+  const state = context.client.getSnapshot().state!;
+  const command = context.client.commands().at(-1);
+  context.client.change({ state: { ...state, running: null,
+    ...(command?.kind === 'dismiss_summary' ? { proposals: state.proposals.filter((proposal) =>
+      proposal.proposalId !== command.proposalId || proposal.revision !== command.revision) } : {}) } });
   context.client.output({ kind: 'result', operationId, result: { kind: 'reply', message } });
   await waitFor(() => expect(context.app.lastFrame()).toContain(message));
 }

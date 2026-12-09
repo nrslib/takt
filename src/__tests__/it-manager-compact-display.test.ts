@@ -487,7 +487,7 @@ describe('manager summary transcript and terminal height', () => {
       for (const section of sections) expect(content).toContain(section);
       const text = await context.text();
       for (const value of summaryValues(summary)) expect(text.split(value)).toHaveLength(2);
-      expect(context.client.getSnapshot().state?.pending?.summary).toEqual(summary);
+      expect((context.client.getSnapshot().state?.proposals[0] ?? null)?.summary).toEqual(summary);
     } finally { context.dispose(); }
   });
 
@@ -514,7 +514,7 @@ describe('manager summary transcript and terminal height', () => {
       }
       expect(text.indexOf(previous.objective)).toBeLessThan(text.indexOf(next.objective));
       context.stdin.write(UP); context.stdin.write(ENTER);
-      await waitFor(() => expect(context.client.commands().at(-1)).toEqual({ kind: 'approve_summary', revision: 5, conversationId: managerConversationId }));
+      await waitFor(() => expect(context.client.commands().at(-1)).toEqual({ kind: 'approve_summary', proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 5, conversationId: managerConversationId }));
     } finally { context.dispose(); }
   });
 
@@ -524,7 +524,7 @@ describe('manager summary transcript and terminal height', () => {
     try {
       await waitFor(() => expect(prompt().disabled).toBe(true));
       await context.text();
-      context.client.change({ state: { ...context.client.getSnapshot().state!, pending: null } });
+      context.client.change({ state: { ...context.client.getSnapshot().state!, proposals: [] } });
       await waitFor(() => expect(prompt().disabled).toBe(false));
       await context.text();
       context.client.proposal(structuredClone(summary), 4);
@@ -546,7 +546,7 @@ describe('manager summary transcript and terminal height', () => {
       const record = conversationRecord(repository);
       context.client.change({
         state: { ...context.client.getSnapshot().state!, conversationId: record.id, assignment: record.assignment,
-          pending: { revision: 4, repositoryDirectory: repository, summary: next } },
+          proposals: [{ proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',  revision: 4, repositoryDirectory: repository, summary: next }] },
         items: [{ kind: 'assignment', assignment: {
           kind: 'repository', repositoryDirectory: repository, repositoryDirectories: [repository],
         } }],

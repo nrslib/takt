@@ -7,6 +7,7 @@ import { resolveEditorKey } from '../tui/editorKeys.js';
 import type { ManagerGoalConfirmationTarget, useManagerAbortConfirmation } from './useManagerAbortConfirmation.js';
 import type { SaveManagerAnswer, useManagerQuestionAnswer } from './useManagerQuestionAnswer.js';
 import type { useManagerSummaryApproval } from './useManagerSummaryApproval.js';
+import type { PendingSummary } from '../../infra/conversations/schema.js';
 import type { ManagerSelectedTarget, ManagerSelectionCommand, useManagerSelection } from './useManagerSelection.js';
 import { CLEAR_COMMAND, MAKE_GOAL_COMMAND } from './conversationCommands.js';
 
@@ -35,7 +36,7 @@ export function useManagerInput({
   selectTarget: (target: ManagerSelectedTarget) => void;
   confirmGoalOperation: (target: ManagerGoalConfirmationTarget) => Promise<void>;
   saveAnswer: SaveManagerAnswer;
-  submitProposal: (kind: 'approve_summary' | 'verify_summary_quint', revision: number) => Promise<void>;
+  submitProposal: (kind: 'approve_summary' | 'verify_summary_quint', target: PendingSummary) => Promise<void>;
   onInputUnavailable: (confirming: ManagerGoalConfirmationTarget['kind']) => void;
   openMenu: (kind: ManagerSelectionCommand) => void;
   isEpicsOpen: () => boolean;

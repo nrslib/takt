@@ -27,6 +27,8 @@ import { directorNoticeAttribution } from '../director/notificationDisplay.js';
 
 /** 配送する結果と読取で戻す結果を同じ形にし、再表示がライブ表示と食い違わないようにする。 */
 function operationResultOf(outcome: Exclude<TurnOutcome, { kind: 'deferred' }>): OperationResult {
+  if (outcome.kind === 'completed' && outcome.proposalEvent !== undefined && 'message' in outcome.result
+    && outcome.result.message === outcome.proposalEvent.message) return { ...outcome.result, message: '' };
   return outcome.kind === 'completed' ? outcome.result : { kind: 'error', code: outcome.kind, message: outcome.message ?? 'Turn interrupted' };
 }
 
@@ -58,9 +60,9 @@ export class DaemonConversations implements ConversationOwner {
     signal?.throwIfAborted();
     const id = conversationId(assignment);
     if (await this.store.read(id) !== undefined) return;
-    await this.store.create({ schemaVersion: 1, id, agent: assignment.kind === 'daemon' ? 'director' : 'manager', assignment,
+    await this.store.create({ schemaVersion: 2, id, agent: assignment.kind === 'daemon' ? 'director' : 'manager', assignment,
       counterpart: { namespace: 'local', id: 'operator' }, lastSpeaker: null, provider: 'claude-sdk', model: null, sessionId: null,
-      bindings: [], revision: 0, pending: null, approval: null, running: null }, signal);
+      bindings: [], revision: 0, proposals: [], approvals: [], running: null }, signal);
   }
 
   private version(id: string, revision: number, operationId: string | null): OutputVersion {
@@ -128,7 +130,7 @@ export class DaemonConversations implements ConversationOwner {
           this.version(turn.conversationId, state.revision, turn.operationId));
       }
       void this.send(turn.conversationId, { kind: 'running', state: { conversationId: turn.conversationId, assignment: state.assignment,
-        revision: state.revision, pending: state.pending, approval: state.approval, interrupted: false, running } },
+        revision: state.revision, proposals: state.proposals, approvals: state.approvals, interrupted: false, running } },
         this.version(turn.conversationId, state.revision, turn.operationId));
     });
   }
@@ -154,8 +156,17 @@ export class DaemonConversations implements ConversationOwner {
       if (result.outcome.kind === 'interrupted') this.interrupted.add(result.conversationId);
       else this.interrupted.delete(result.conversationId);
       const outcome = result.outcome;
+      if (current.state.assignment.kind === 'daemon' && outcome.kind === 'completed' && outcome.proposalEvent !== undefined) {
+        const notice = { id: `proposal-${result.operationId}`, conversationId: result.conversationId,
+          turnOperationId: result.operationId, message: outcome.proposalEvent.message,
+          proposalEvent: { proposals: outcome.proposalEvent.proposals } };
+        if (await this.notifications.save(notice, new AbortController().signal)) {
+          void this.send(result.conversationId, { kind: 'notice', id: notice.id, message: notice.message },
+            this.version(result.conversationId, current.state.revision, result.operationId));
+        }
+      }
       void this.send(result.conversationId, { kind: 'pending', state: { conversationId: result.conversationId, assignment: current.state.assignment,
-        revision: current.state.revision, pending: current.state.pending, approval: current.state.approval, running: null,
+        revision: current.state.revision, proposals: current.state.proposals, approvals: current.state.approvals, running: null,
         interrupted: outcome.kind === 'interrupted' } }, this.version(result.conversationId, current.state.revision, result.operationId));
       if (event.kind !== 'manager_result') void this.sendResult(result, current.state.revision);
       return { current };
@@ -315,7 +326,7 @@ export class DaemonConversations implements ConversationOwner {
     const turn = this.running.get(id);
     const running = turn === undefined ? null : { ...turn.state };
     const state: ConversationState = { conversationId: id, assignment: current.state.assignment, revision: current.state.revision,
-      pending: current.state.pending, approval: current.state.approval, running, interrupted: this.interrupted.has(id) };
+      proposals: current.state.proposals, approvals: current.state.approvals, running, interrupted: this.interrupted.has(id) };
     let items: Array<SnapshotItem & { recordedAt?: string }> = [{ kind: 'state', state }];
     if (withTools) {
       const histories = await this.store.readToolHistories(id).catch((error: unknown) => {

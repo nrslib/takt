@@ -576,7 +576,7 @@ it('invalidates a rejected resume before one fresh call and preserves its busine
 it('does not retry an approved registration turn after a session continuation failure', async () => {
   const { call, executor, input, invalidateSession } = fixture();
   call.mockResolvedValueOnce({ ...success, status: 'error', failureCategory: 'session_continuation_unsupported', error: 'cannot resume' });
-  await expect(executor.execute({ ...input, directorRegistration: { operationId: 'registration', proposal: {
+  await expect(executor.execute({ ...input, directorRegistration: { operationId: 'registration', proposal: { proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
     directorConversationId: 'director-' + 'a'.repeat(64), revision: 4, managerId: 'manager-' + 'b'.repeat(64),
     repositoryDirectory: '/repository', summary: { objective: 'Approved', acceptanceCriteria: ['Works'], constraints: [], outOfScope: [] },
   } } })).rejects.toMatchObject({ failureCategory: 'session_continuation_unsupported' });

@@ -15,7 +15,7 @@ import { buildSlackInquiry, parseSlackInquiryReply, SLACK_INQUIRY_ACTION } from 
 import { questionDiscussionMessage } from '../manager/inquiryAnswer.js';
 import type { ConversationCommand, QuestionTarget } from '../manager/conversationPort.js';
 import { buildSlackGoalProposal, parseSlackGoalProposal, SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS, SLACK_GOAL_VERIFY_QUINT } from '../manager/slackGoalProposal.js';
-import type { ConversationRecord, PendingSummary } from '../../infra/conversations/schema.js';
+import { ProposalDeliveries } from '../../infra/daemon/proposalDeliveries.js';
 import type { KnownBlock } from '@slack/types';
 import { containsSlackPrBodyCommand, escapeSlackMentions, fitSlackMarkdown, SLACK_MARKDOWN_LIMIT } from '../../shared/utils/slackText.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitiveText.js';
@@ -46,47 +46,26 @@ export function createDirectorSlackConversationPort(options: {
   const attachments = new Set<string>();
   const admissions = new Set<Promise<void>>();
   const postings = new Set<Promise<unknown>>();
+  const proposalRetryTimers = new Map<string, { timer: ReturnType<typeof setTimeout>; retryAt: number }>();
+  const retryingProposalNotifications = new Set<string>();
   let accepting = true;
   let closed = false;
-  const proposalPosts: SlackThread[] = [];
-  let proposalState: { revision: number; delivered: boolean } | null = null;
-  let proposalDelivery = Promise.resolve<SlackDeliveryResult>({ kind: 'delivered' });
-  const updateProposal = (pending: PendingSummary | null, approval: ConversationRecord['approval'], terminal?: string): Promise<SlackDeliveryResult> => {
-    const sending = proposalDelivery.then(async (): Promise<SlackDeliveryResult> => {
-      if (closed) return { kind: 'unavailable', reason: 'Slack port closed' };
-      if (terminal === undefined && pending?.revision === proposalState?.revision && proposalState?.delivered) return { kind: 'delivered' };
-      if (pending === null) {
-        if (terminal === undefined && proposalState === null) return { kind: 'delivered' };
-        const text = terminal ?? (approval?.state === 'handed_off' && approval.revision === proposalState?.revision
-          ? getLabel('director.goalHandedOff', options.language, { id: approval.operationId })
-          : getLabel('manager.slackGoalDismiss', options.language));
-        for (const thread of proposalPosts) {
-          const result = await options.client.updateMessage(thread, text, []);
-          if (result.kind === 'unavailable') return result;
-        }
-        proposalState = null;
-        return { kind: 'delivered' };
-      }
-      proposalState = { revision: pending.revision, delivered: false };
-      const messages = buildSlackGoalProposal(id, pending, options.language, getLabel('director.dismissProposal', options.language));
-      for (let index = 0; index < Math.max(messages.length, proposalPosts.length); index++) {
-        const message = messages[index];
-        const thread = proposalPosts[index];
-        if (thread !== undefined) {
-          const result = await options.client.updateMessage(thread, message?.text ?? getLabel('manager.summary.title', options.language), message?.blocks ?? []);
-          if (result.kind === 'unavailable') return result;
-        } else if (message !== undefined) {
-          const result = await options.client.postMessage(options.channelId, message.text, message.blocks);
-          if (result.kind === 'unavailable') return result;
-          proposalPosts.push({ channelId: options.channelId, parentTs: result.parentTs });
-        }
-      }
-      proposalState = { revision: pending.revision, delivered: true };
-      return { kind: 'delivered' };
-    });
-    proposalDelivery = sending.catch(() => ({ kind: 'unavailable', reason: 'Slack proposal unavailable' }));
-    postings.add(sending);
-    return sending.finally(() => { postings.delete(sending); });
+  const proposalDeliveries = new ProposalDeliveries(options.configDirectory);
+  const scheduleProposalRetry = (notice: import('../../infra/daemon/notifications.js').DirectorNotification, retryAt: number): void => {
+    const existing = proposalRetryTimers.get(notice.id);
+    if (existing !== undefined && existing.retryAt <= retryAt) return;
+    if (existing !== undefined) clearTimeout(existing.timer);
+    const timer = setTimeout(() => {
+      proposalRetryTimers.delete(notice.id);
+      if (closed) return;
+      retryingProposalNotifications.add(notice.id);
+      const retry = notifications.deliver([notice]);
+      postings.add(retry);
+      void retry.catch((error: unknown) => reportDaemonError(`Cannot retry Slack proposal notification: ${String(error)}`))
+        .finally(() => { postings.delete(retry); retryingProposalNotifications.delete(notice.id); });
+    }, Math.max(0, retryAt - Date.now()));
+    timer.unref?.();
+    proposalRetryTimers.set(notice.id, { timer, retryAt });
   };
   const detach = (attachmentId: string): void => {
     if (attachments.delete(attachmentId)) options.input.detach(attachmentId);
@@ -112,16 +91,13 @@ export function createDirectorSlackConversationPort(options: {
       };
     },
     delivery: {
-      async deliver(currentId, output, version) {
+      async deliver(currentId, output) {
         if (output.kind === 'snapshot') output.read.cancel();
-        if (currentId === id && output.kind === 'pending') return updateProposal(output.state.pending, output.state.approval);
         if (currentId === id && output.kind === 'inquiry' && output.target.goalId !== null) {
           if (!accepting) return { kind: 'unavailable', reason: 'Slack port closed' };
           return inquiryDelivery.deliver(output.target, output.question, () => accepting);
         }
-        if (currentId !== id || output.kind !== 'result' || version.operationId !== output.operationId
-          || output.result.kind !== 'goal_handed_off') return { kind: 'delivered' };
-        return updateProposal(null, null, output.result.message);
+        return { kind: 'delivered' };
       },
     },
   };
@@ -213,8 +189,8 @@ export function createDirectorSlackConversationPort(options: {
       const proposal = parseSlackGoalProposal(value);
       if (proposal?.conversationId !== id) return;
       return receiveMessage(endpoint, actionId === SLACK_GOAL_APPROVE
-        ? { kind: 'approve_summary', revision: proposal.revision, conversationId: proposal.conversationId, requirePending: true }
-        : { kind: actionId === SLACK_GOAL_VERIFY_QUINT ? 'verify_summary_quint' : 'dismiss_summary', revision: proposal.revision, conversationId: proposal.conversationId }, requestId, 'channel');
+        ? { kind: 'approve_summary', proposalId: proposal.proposalId, revision: proposal.revision, conversationId: proposal.conversationId, requirePending: true }
+        : { kind: actionId === SLACK_GOAL_VERIFY_QUINT ? 'verify_summary_quint' : 'dismiss_summary', proposalId: proposal.proposalId, revision: proposal.revision, conversationId: proposal.conversationId }, requestId, 'channel');
     }
     const binding = await bindings.find(endpoint.channelId, endpoint.parentTs);
     if (binding === undefined || actionId !== `${SLACK_INQUIRY_ACTION}_${value}`) return;
@@ -240,6 +216,48 @@ export function createDirectorSlackConversationPort(options: {
           chars = 0;
         };
         for (const notice of batch) {
+          if (notice.proposalEvent !== undefined) {
+            await post();
+            const proposalMessages = notice.proposalEvent.proposals.length === 0
+              ? [[{ text: escapeSlackMentions(safeSlackText(notice.message, options.language)), blocks: [] as KnownBlock[] }]]
+              : notice.proposalEvent.proposals.map((proposal) =>
+                buildSlackGoalProposal(id, proposal, options.language, getLabel('director.dismissProposal', options.language)));
+            const batch = await proposalDeliveries.prepareEvent(notice.id, options.channelId,
+              proposalMessages.map((group) => group.map((message) => JSON.stringify(message))));
+            let fragmentOffset = 0;
+            for (const messages of batch.groups) {
+              for (const [fragmentIndex, content] of messages.entries()) {
+                const index = fragmentOffset + fragmentIndex;
+                const key = JSON.stringify([notice.id, index]);
+                const attempt = await proposalDeliveries.begin(key, content, batch.target);
+                if (attempt.state === 'completed') continue;
+                if (attempt.state === 'deferred') { scheduleProposalRetry(notice, attempt.retryAt); break; }
+                if (attempt.state === 'uncertain') {
+                  reportDaemonError(`Unconfirmed Slack proposal delivery: ${notice.id} fragment ${index}`);
+                  break;
+                }
+                if (attempt.state === 'unreplayable') {
+                  reportDaemonError(`Cannot safely replay Slack proposal delivery: ${notice.id} fragment ${index}`);
+                  break;
+                }
+                const saved: unknown = JSON.parse(attempt.content);
+                if (typeof saved !== 'object' || saved === null || !('text' in saved) || typeof saved.text !== 'string'
+                  || !('blocks' in saved) || !Array.isArray(saved.blocks)) throw new Error('Invalid saved Slack proposal payload');
+                const delivered = await options.client.postMessage(attempt.target, saved.text, saved.blocks as KnownBlock[]);
+                if (delivered.kind === 'unavailable') {
+                  if (delivered.rejection !== undefined) {
+                    await proposalDeliveries.reject(attempt.key, delivered.rejection);
+                    if (delivered.rejection.retryAt !== undefined) scheduleProposalRetry(notice, delivered.rejection.retryAt);
+                  }
+                  reportDaemonError(`Unconfirmed Slack proposal delivery: ${notice.id} fragment ${index}: ${delivered.reason}`);
+                  break;
+                }
+                await proposalDeliveries.complete(attempt.key, delivered.parentTs);
+              }
+              fragmentOffset += messages.length;
+            }
+            continue;
+          }
           const message = safeSlackText(notice.message, options.language);
           const display = notice.id.startsWith('prepared-pr-') ? message.replace(/^[^\n]+/u, '**$&**') : message;
           const { text: visible } = fitSlackMarkdown(display, SLACK_MARKDOWN_LIMIT,
@@ -281,11 +299,14 @@ export function createDirectorSlackConversationPort(options: {
       return receiving.finally(() => { admissions.delete(receiving); });
     },
     stopAccepting(): void { accepting = false; },
+    get hasPendingProposalRetries(): boolean { return proposalRetryTimers.size > 0 || retryingProposalNotifications.size > 0; },
     async close(): Promise<void> {
       accepting = false;
       await Promise.allSettled([...admissions]);
       await inquiryDelivery.close();
       closed = true;
+      for (const { timer } of proposalRetryTimers.values()) clearTimeout(timer);
+      proposalRetryTimers.clear();
       await Promise.allSettled([...postings]);
       targets.clear();
       for (const attachmentId of attachments) detach(attachmentId);
