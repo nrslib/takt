@@ -14,6 +14,7 @@ import { runWithPhaseSpan } from './observability/workflowSpans.js';
 import { writeReportFile } from './report-writer.js';
 import { reportPhaseEventTools, reportPhaseToolsMatchByKindOnly } from './report-phase-tools.js';
 import { AGENT_FAILURE_CATEGORIES, isSessionResumeFailureCategory } from '../../shared/types/agent-failure.js';
+import { REDACTED_VALUE, sanitizeSensitiveText } from '../../shared/utils/sensitive-text.js';
 
 const log = createLogger('phase-runner');
 const REPORT_PHASE_MAX_TURNS = 3;
@@ -277,6 +278,7 @@ async function executeReportPhase(
         step: step.name,
         fileName,
         reason: firstAttempt.failureReason,
+        detail: firstAttempt.diagnostic,
       });
 
       const retryAttempt = await runSingleReportAttempt(
@@ -335,6 +337,7 @@ async function executeReportPhase(
       step: step.name,
       fileName,
       reason: retryFailure.failureReason,
+      detail: retryFailure.diagnostic,
       provider: fallbackOptions.resolvedProvider,
     });
 
@@ -468,6 +471,8 @@ type ReportAttemptResult =
     errorMessage: string;
     failureReason: ReportRetryFailureReason;
     errorKind?: AgentResponse['errorKind'];
+    /** Redacted, bounded provider error for events and logs. `errorMessage` keeps the raw text. */
+    diagnostic?: string;
   };
 
 export type ReportRetryFailureReason =
@@ -525,7 +530,7 @@ async function runSingleReportAttempt(
       && (validateReportContent === undefined || outputFailure !== undefined)) {
       return {
         failureReason: 'context_compacted',
-        errorMessage: buildRetryableFailureEventError('context_compacted', result.status),
+        errorMessage: buildRetryableFailureEventError('context_compacted'),
       };
     }
     return outputFailure;
@@ -636,7 +641,7 @@ async function runSingleReportAttempt(
 
   if (response.status === 'rate_limited' || response.errorKind === 'rate_limit') {
     const errorMessage = resolveAgentErrorMessage(response.errorKind, response.error || response.content);
-    ctx.onPhaseComplete?.(step, 2, 'report', response.content, response.status, errorMessage, phaseExecutionId, ctx.iteration);
+    ctx.onPhaseComplete?.(step, 2, 'report', '', response.status, buildProviderErrorEventMessage(response), phaseExecutionId, ctx.iteration);
     return {
       kind: 'rate_limited',
       providerInfo: attemptProviderInfo,
@@ -651,7 +656,7 @@ async function runSingleReportAttempt(
 
   if (response.status !== 'done' && isNonRetryableReportFailure(response.failureCategory)) {
     const errorMessage = resolveAgentErrorMessage(response.errorKind, response.error || response.content);
-    ctx.onPhaseComplete?.(step, 2, 'report', '', response.status, errorMessage, phaseExecutionId, ctx.iteration);
+    ctx.onPhaseComplete?.(step, 2, 'report', '', response.status, buildProviderErrorEventMessage(response), phaseExecutionId, ctx.iteration);
     return {
       kind: 'non_retryable_failure',
       response,
@@ -663,13 +668,14 @@ async function runSingleReportAttempt(
   if (response.status !== 'done') {
     const fallbackMessage = response.error || response.content || 'Unknown error';
     const errorMessage = resolveAgentErrorMessage(response.errorKind, fallbackMessage);
+    const diagnostic = buildProviderErrorEventMessage(response);
     ctx.onPhaseComplete?.(
       step,
       2,
       'report',
       '',
       response.status,
-      buildRetryableFailureEventError('provider_error', response.status),
+      diagnostic,
       phaseExecutionId,
       ctx.iteration,
     );
@@ -678,6 +684,7 @@ async function runSingleReportAttempt(
       errorMessage,
       failureReason: 'provider_error',
       errorKind: response.errorKind,
+      diagnostic,
     };
   }
 
@@ -732,6 +739,15 @@ function buildReportAttemptSpanOutcome(
     };
   }
 
+  if (result.status === 'error' || result.status === 'rate_limited' || result.errorKind === 'rate_limit') {
+    return {
+      status: result.status,
+      content: '',
+      error: buildProviderErrorEventMessage(result),
+      providerUsage: result.providerUsage,
+    };
+  }
+
   return {
     status: result.status,
     content: result.content,
@@ -760,30 +776,21 @@ function classifyRetryableFailure(
     }
     return {
       failureReason: 'provider_error',
-      errorMessage: buildRetryableFailureEventError(
-        'provider_error',
-        response.status,
-      ),
+      errorMessage: buildProviderErrorEventMessage(response),
     };
   }
   const finalReportContent = response.content.trim();
   if (finalReportContent.length === 0) {
     return {
       failureReason: 'empty_output',
-      errorMessage: buildRetryableFailureEventError(
-        'empty_output',
-        response.status,
-      ),
+      errorMessage: buildRetryableFailureEventError('empty_output'),
     };
   }
   const validation = validateReportContent?.(finalReportContent);
   if (validation !== undefined && !validation.valid) {
     return {
       failureReason: 'invalid_output',
-      errorMessage: buildRetryableFailureEventError(
-        'invalid_output',
-        response.status,
-      ),
+      errorMessage: buildRetryableFailureEventError('invalid_output'),
     };
   }
   return undefined;
@@ -830,8 +837,7 @@ function buildReportAttemptIdentity(
 }
 
 function buildRetryableFailureEventError(
-  failureReason: ReportRetryFailureReason,
-  status: AgentResponse['status'],
+  failureReason: Exclude<ReportRetryFailureReason, 'provider_error'>,
 ): string {
   if (failureReason === 'empty_output') {
     return 'Report output is empty';
@@ -839,13 +845,62 @@ function buildRetryableFailureEventError(
   if (failureReason === 'tool_call') {
     return 'Report phase emitted a tool call';
   }
-  if (failureReason === 'invalid_output') {
-    return 'Report output failed deterministic validation';
-  }
   if (failureReason === 'context_compacted') {
     return 'Report phase context was compacted';
   }
-  return `Report phase provider returned status "${status}"`;
+  return 'Report output failed deterministic validation';
+}
+
+const MAX_PROVIDER_ERROR_MESSAGE_CHARS = 300;
+const HOME_DIRECTORY_USER_REGEX = /((?:(["'])|(?<![\w+./\\-]))(?:(?:file:\/\/)?\/(?:Users|home)\/|(?:[A-Za-z]:)?\\{1,2}Users\\{1,2}))([^/\\\r\n\u2028\u2029"'<>]+)/g;
+const UUID_PATTERN = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+// A UUID distinguishes a colon-separated diagnostic field from ordinary text.
+const DIAGNOSTIC_FIELD_REGEX = new RegExp(
+  String.raw`(?<![ \t])[ \t]+[A-Za-z_][\w.-]*(?:=|:[ \t]+(?=${UUID_PATTERN}(?![\w-])))`, 'i',
+);
+const BARE_AUTH_CREDENTIAL_REGEX = /(\b(Bearer|Basic)[ \t]+)([A-Za-z0-9._~+/-]+=*)/gi;
+// A recognized home path can have a long suffix that resembles Base64.
+const LONG_BASE64_WITH_SLASH_REGEX = /(?<![\w+./\\-]|\/(?:Users|home)\/<user>)(?=[A-Za-z0-9+/]{32})[A-Za-z0-9+]*\/[A-Za-z0-9+/]*={0,2}(?![\w+/\\=-]|\.\w)/g;
+// A long run of letters and digits is treated as a credential here. This is too broad for the
+// shared sanitizer (it would hide commit hashes in every log), but fits a short diagnostic.
+const LONG_TOKEN_LIKE_REGEX = /[A-Za-z0-9_+-]{32,}=*/g;
+// A UUID is a request or session ID that a provider asks for in a support request.
+const UUID_REGEX = new RegExp(`^${UUID_PATTERN}$`, 'i');
+
+function hasLettersAndDigits(value: string): boolean {
+  return /[A-Za-z]/.test(value) && /\d/.test(value);
+}
+
+/**
+ * Event and log message for a provider error: status, failure category, and the provider's
+ * error text with credentials and home directory user names redacted, on one line, bounded.
+ * Never the response content.
+ */
+function buildProviderErrorEventMessage(response: AgentResponse): string {
+  const category = response.failureCategory === undefined ? '' : ` (${response.failureCategory})`;
+  const redacted = (response.error ?? '')
+    .replace(BARE_AUTH_CREDENTIAL_REGEX, (match, prefix: string, scheme: string, value: string) => (
+      scheme.toLowerCase() === 'bearer' || Buffer.from(value, 'base64').includes(':')
+        ? prefix + REDACTED_VALUE
+        : match
+    ))
+    .replace(HOME_DIRECTORY_USER_REGEX, (_match, prefix: string, quote: string | undefined, userSegment: string) => {
+      const field = quote === undefined ? DIAGNOSTIC_FIELD_REGEX.exec(userSegment) : null;
+      const trailingFields = field === null ? '' : userSegment.slice(field.index);
+      return `${prefix}<user>${trailingFields}`;
+    })
+    .replace(LONG_BASE64_WITH_SLASH_REGEX, (run) => hasLettersAndDigits(run) ? REDACTED_VALUE : run);
+  const text = sanitizeSensitiveText(redacted)
+    .replace(LONG_TOKEN_LIKE_REGEX, (run) => (
+      hasLettersAndDigits(run) && !UUID_REGEX.test(run) ? REDACTED_VALUE : run
+    ))
+    .replace(/\s+/g, ' ')
+    .trim();
+  const detail = text.length === 0 ? '' : `: ${text}`;
+  const message = `Report phase provider returned status "${response.status}"${category}${detail}`;
+  return message.length > MAX_PROVIDER_ERROR_MESSAGE_CHARS
+    ? `${message.slice(0, MAX_PROVIDER_ERROR_MESSAGE_CHARS - 1)}…`
+    : message;
 }
 
 function resolveReportAttemptProviderInfo(
