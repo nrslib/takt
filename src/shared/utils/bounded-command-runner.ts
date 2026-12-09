@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import { forceTerminateWindowsProcess } from './spawn.js';
 import { truncateUtf8 } from './utf8.js';
+import { getExecutionSecrets, redactTruncatedExecutionSecrets } from './execution-secrets.js';
 
 export const MAX_COMMAND_OUTPUT_BYTES = 64 * 1024;
 const OUTPUT_LIMIT_MARKER = `[OUTPUT TRUNCATED: exceeded ${MAX_COMMAND_OUTPUT_BYTES} bytes]`;
@@ -37,6 +38,7 @@ export function runBoundedCommand(options: {
   env: NodeJS.ProcessEnv;
   signal?: AbortSignal;
 }): Promise<BoundedCommandResult> {
+  const secrets = getExecutionSecrets();
   return new Promise((resolve) => {
     const result: BoundedCommandResult = {
       exitCode: null, stdout: '', stderr: '', timedOut: false,
@@ -73,8 +75,11 @@ export function runBoundedCommand(options: {
         outputBytes += chunkBytes;
       } else {
         const bounded = truncateUtf8(chunk, remaining);
-        result[stream] += `${bounded.value}\n${OUTPUT_LIMIT_MARKER}`;
+        result[stream] += bounded.value;
         outputBytes += bounded.bytes;
+        result.stdout = redactTruncatedExecutionSecrets(result.stdout, secrets);
+        result.stderr = redactTruncatedExecutionSecrets(result.stderr, secrets);
+        result[stream] += `\n${OUTPUT_LIMIT_MARKER}`;
         // Capture is bounded without changing a verbose command's exit status.
         // Callers decide whether excess output constitutes a failure.
         result.outputLimitExceeded = true;

@@ -13,8 +13,24 @@ vi.mock('../infra/task/repositoryDirectory.js', () => ({ resolveGitRepositoryDir
 vi.mock('../infra/daemon/privateFile.js', () => ({ writePrivateFile: doubles.write }));
 vi.mock('node:fs/promises', () => ({ readFile: doubles.read, readdir: doubles.entries }));
 const id = '550e8400-e29b-41d4-a716-446655440000';
+
+function missingWorkspaceFile(): Error & { code: string } {
+  return Object.assign(new Error('Workspace file does not exist'), { code: 'ENOENT' });
+}
+
+function mockWorkspaceReads(workspaces: readonly { id: string; name: string; repositoryDirectories: string[] }[]): void {
+  const contents = new Map(workspaces.map((workspace) => [workspace.id, JSON.stringify(workspace)]));
+  doubles.read.mockImplementation(async (path: string) => {
+    const workspaceId = path.split(/[\\/]/).at(-2);
+    const content = workspaceId === undefined ? undefined : contents.get(workspaceId);
+    if (content === undefined) throw missingWorkspaceFile();
+    return content;
+  });
+}
+
 beforeEach(() => {
   vi.resetAllMocks();
+  doubles.read.mockRejectedValue(missingWorkspaceFile());
   doubles.entries.mockResolvedValue([]);
   doubles.assignment.mockImplementation(async (_directory: string, _repositories: readonly string[], signal: AbortSignal, action: () => Promise<unknown>) => {
     signal.throwIfAborted(); return action();
@@ -24,7 +40,7 @@ beforeEach(() => {
 it('reuses the saved UUID and repository order for the same set in reverse order', async () => {
   const workspace = { id, name: 'apps', repositoryDirectories: ['/a', '/b'] };
   doubles.entries.mockResolvedValue([{ name: id, isDirectory: () => true }]);
-  doubles.read.mockResolvedValue(JSON.stringify(workspace));
+  mockWorkspaceReads([workspace]);
   expect(await getOrCreateWorkspaceForRepositories('/config', ['/b', '/a'], new AbortController().signal)).toEqual(workspace);
   expect(doubles.write).not.toHaveBeenCalled();
   expect(doubles.assignment).not.toHaveBeenCalled();
@@ -32,7 +48,7 @@ it('reuses the saved UUID and repository order for the same set in reverse order
 
 it('rejects a partially overlapping repository set without publishing a workspace', async () => {
   doubles.entries.mockResolvedValue([{ name: id, isDirectory: () => true }]);
-  doubles.read.mockResolvedValue(JSON.stringify({ id, name: 'apps', repositoryDirectories: ['/a', '/b'] }));
+  mockWorkspaceReads([{ id, name: 'apps', repositoryDirectories: ['/a', '/b'] }]);
   await expect(getOrCreateWorkspaceForRepositories('/config', ['/a', '/c'], new AbortController().signal)).rejects.toThrow(id);
   expect(doubles.write).not.toHaveBeenCalled();
 });

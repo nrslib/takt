@@ -203,7 +203,7 @@ it('does not issue stalled observations for real pending inquiries after weeks o
   const source = new FileDaemonWatchSource(conversations, publish, errors, observations);
   vi.spyOn(source, 'directories').mockResolvedValue([]);
   vi.useFakeTimers({ toFake: ['Date'] });
-  const watchers = startDaemonWatchers({ source, processes: { inspect: vi.fn() }, commands: { run: vi.fn() }, records: watchRecords,
+  const watchers = startDaemonWatchers({ configDirectory: directory, source, processes: { inspect: vi.fn() }, commands: { run: vi.fn() }, records: watchRecords,
     ingress: { accept }, filesChanged: vi.fn(async () => {}), now: Date.now, onError: errors });
   try {
     await watchers.drain();

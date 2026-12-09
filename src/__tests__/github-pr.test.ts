@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { PrHeadObservationMismatchError, PrStatusTimeoutError } from '../core/workflow/system/pr-execution-context.js';
+import { withGithubAccount } from '../infra/github/account.js';
 import { parseGitHubPullRequestTarget } from '../infra/github/pull-request-target.js';
 import {
   closePr,
@@ -552,7 +553,8 @@ describe('GitHub PR command boundary', () => {
 
     it('uses the remaining shared deadline for each presence command', async () => {
       queueAsyncGhResponses(locator, page([], true, 'next-page'), page([]));
-      const now = vi.spyOn(Date, 'now').mockReturnValueOnce(100).mockReturnValueOnce(140).mockReturnValueOnce(180);
+      const now = vi.spyOn(Date, 'now').mockReturnValueOnce(100).mockReturnValueOnce(100)
+        .mockReturnValueOnce(140).mockReturnValueOnce(140).mockReturnValueOnce(180).mockReturnValueOnce(180);
       try {
         await expect(hasCodeRabbitReviewThreads(7, '/source', headSha, undefined, undefined, 200)).resolves.toBe(false);
       } finally {
@@ -1102,7 +1104,7 @@ describe('GitHub PR command boundary', () => {
     });
     expect(execFile).toHaveBeenLastCalledWith(
       'gh', ['api', 'repos/org/repo/commits/head-7/status?per_page=100&page=1'],
-      { cwd: '/project', encoding: 'utf-8' }, expect.any(Function),
+      expect.objectContaining({ cwd: '/project', encoding: 'utf-8', env: expect.any(Object) }), expect.any(Function),
     );
   });
 
@@ -1456,9 +1458,10 @@ describe('GitHub PR command boundary', () => {
       { statuses: [{ context: 'CodeRabbit', state: 'success' }], total_count: totalCount },
     ]);
     let now = 10_000;
+    let clockReads = 0;
     const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => {
       const currentTime = now;
-      now += 100;
+      if (++clockReads % 2 === 0) now += 100;
       return currentTime;
     });
 
@@ -2024,6 +2027,27 @@ describe('GitHub PR command boundary', () => {
     const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(11_000);
     try {
       await expect(fetchCodeRabbitReviewStatus(7, '/project', 11_000)).resolves.toBeUndefined();
+      expect(execFile).not.toHaveBeenCalled();
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('does not start gh when assigned-token lookup consumes the review deadline', async () => {
+    let now = 1_000;
+    let account: string | undefined;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    execFileSync.mockImplementation((_command: string, _args: string[]) => {
+      now = 2_000;
+      return 'assigned-token';
+    });
+    try {
+      await expect(withGithubAccount(() => account, async () => {
+        account = 'account-a';
+        return requestCodeRabbitReview(7, '/project', 1_500);
+      })).resolves.toBe(false);
+      expect(execFileSync).toHaveBeenCalledWith('gh', ['auth', 'token', '--hostname', 'github.com', '--user', 'account-a'],
+        expect.any(Object));
       expect(execFile).not.toHaveBeenCalled();
     } finally {
       nowSpy.mockRestore();

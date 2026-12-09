@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { delimiter, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { StructuredCaller } from '../agents/structured-caller.js';
 import type { MachineCheckEnforcement, MachineCheckEvidence, MachineCheckOnExhausted, ResolvedMachineCheck, WorkflowConfig, WorkflowResumePoint, WorkflowStep } from '../core/models/index.js';
@@ -22,9 +22,11 @@ import { loadWorkflowFromFile } from '../infra/config/loaders/workflowFileLoader
 import { getBuiltinWorkflowsDir } from '../infra/config/paths.js';
 import { LiveInterventionFileStore } from '../infra/workflow/live-intervention-store.js';
 import { MAX_COMMAND_OUTPUT_BYTES } from '../shared/utils/bounded-command-runner.js';
+import * as boundedCommand from '../shared/utils/bounded-command-runner.js';
 import { getExecutionSecrets, setExecutionSecrets } from '../shared/utils/execution-secrets.js';
 import { RunMetaManager } from '../features/tasks/execute/runMeta.js';
 import { buildRunPaths } from '../core/workflow/run/run-paths.js';
+import { withManagerGithubAccount } from '../features/manager/githubAccount.js';
 
 vi.mock('../agents/runner.js', () => ({ runAgent: vi.fn() }));
 
@@ -432,6 +434,243 @@ function createAbortObserver() {
     },
   };
 }
+
+describe.skipIf(process.platform === 'win32')('Manager authentication in before-report machine checks', () => {
+  const managerA = 'manager-' + 'a'.repeat(64);
+  const managerB = 'manager-' + 'b'.repeat(64);
+
+  function writeAssignments(accounts: Record<string, string>): void {
+    const directory = join(cwd, '.takt', 'daemon-config');
+    mkdirSync(directory, { recursive: true });
+    writeFileSync(join(directory, 'config.yaml'), JSON.stringify({ daemon: { manager_github_accounts: accounts } }));
+  }
+
+  beforeEach(() => {
+    const bin = join(cwd, 'gh-bin');
+    mkdirSync(bin);
+    writeFileSync(join(bin, 'gh'), [
+      '#!' + process.execPath,
+      "const { existsSync, writeFileSync } = require('node:fs');",
+      "const { join } = require('node:path');",
+      "const { setTimeout: delay } = require('node:timers/promises');",
+      'const args = process.argv.slice(2);',
+      'async function main() {',
+      "  if (args[0] === 'auth' && args[1] === 'token') {",
+      '    if (process.env.GH_TOKEN || process.env.GITHUB_TOKEN) process.exit(90);',
+      "    if (args.at(-1) === 'missing') { process.stderr.write('untrusted-fixture-diagnostic'); process.exit(1); }",
+      "    if (args.at(-1) === 'account-oauth') { process.stdout.write('gho_' + 'A1b2C3d4'.repeat(5)); return; }",
+      "    if (args.at(-1) === 'account-pat') { process.stdout.write('github_pat_' + 'E5f6G7h8'.repeat(10)); return; }",
+      "    process.stdout.write('fixture-' + args.at(-1) + '-value'); return;",
+      '  }',
+      "  if (args[0] !== 'probe') process.exit(91);",
+      '  if (!existsSync(process.env.TAKT_MACHINE_CHECK_INPUT)) process.exit(98);',
+      '  const token = process.env.GH_TOKEN || process.env.GITHUB_TOKEN;',
+      "  const account = token === undefined ? 'main'",
+      "    : token === 'ambient-fixture-value' ? 'ambient' : token.replace(/^fixture-(account-[ab])-value$/, '$1');",
+      "  if (!['account-a', 'account-b', 'ambient', 'main'].includes(account)) process.exit(92);",
+      '  if (args[2] !== undefined) {',
+      '    const barrier = args[2]; const role = args[3];',
+      "    writeFileSync(join(barrier, role), 'entered');",
+      "    const peer = join(barrier, role === 'a' ? 'b' : 'a');",
+      '    const deadline = Date.now() + 4000;',
+      '    while (!existsSync(peer)) {',
+      "      if (Date.now() >= deadline) throw new Error('Peer did not enter the command');",
+      '      await delay(10);',
+      '    }',
+      '  }',
+      '  process.stdout.write(JSON.stringify({ account, bothStarted: args[2] !== undefined,',
+      '    credentials: Object.fromEntries(Object.entries(process.env).filter(([key]) => /^(GH_TOKEN|GITHUB_TOKEN|GH_CONFIG_DIR|GIT_CONFIG_.*|GIT_TERMINAL_PROMPT)$/.test(key))),',
+      '    gitConfigCount: Number(process.env.GIT_CONFIG_COUNT || 0),',
+      '    unrelatedKey: process.env.OPENAI_API_KEY !== undefined }) + "\\n");',
+      '  process.stdout.write("diagnostic " + (token || "ordinary-main-result") + "\\n");',
+      '  process.stderr.write("detail " + (token || "ordinary-main-result"));',
+      '  process.exitCode = Number(args[1]);',
+      '}',
+      'main().catch(() => process.exit(95));',
+    ].join('\n'), { mode: 0o700 });
+    vi.stubEnv('PATH', [bin, process.env.PATH].join(delimiter));
+    vi.stubEnv('GH_CONFIG_DIR', join(cwd, 'parent-gh-config'));
+    vi.stubEnv('GH_TOKEN', 'ambient-fixture-value');
+    vi.stubEnv('GITHUB_TOKEN', 'other-ambient-fixture-value');
+    vi.stubEnv('OPENAI_API_KEY', 'unrelated-fixture-value');
+    writeAssignments({ [managerA]: 'account-a', [managerB]: 'account-b' });
+    mockRuleEvaluation.mockReturnValue({ index: 0, method: 'auto_select' });
+  });
+
+  async function runAuthenticationCheck(
+    runName: string,
+    exitCode: number,
+    role?: 'a' | 'b',
+  ) {
+    const barrier = join(cwd, '.takt', 'gh-barrier');
+    const command = ['gh', 'probe', String(exitCode),
+      ...(role === undefined ? [] : [JSON.stringify(barrier), role])].join(' ');
+    const instance = new WorkflowEngine(makeConfig(makeCheck(command, 'required', 1)), cwd, 'Check assigned authentication', {
+      projectCwd: cwd, provider: 'mock', reportDirName: runName,
+    });
+    const state = await instance.run().finally(() => cleanupWorkflowEngine(instance));
+    expect(state.status).toBe(exitCode === 0 ? 'completed' : 'aborted');
+    const summary = readSummary(runName);
+    expect(summary.attempts).toHaveLength(1);
+    const attempt = summary.attempts[0]!;
+    expect(attempt.status).toBe(exitCode === 0 ? 'PASS' : 'FAIL');
+    const stdout = readFileSync(join(cwd, attempt.stdout), 'utf8');
+    const stderr = readFileSync(join(cwd, attempt.stderr), 'utf8');
+    const artifacts = [
+      stdout, stderr, readFileSync(join(cwd, attempt.result), 'utf8'),
+      readFileSync(join(cwd, '.takt', 'runs', runName, 'machine-checks', 'summary.json'), 'utf8'),
+      JSON.stringify(state.lastOutput),
+    ];
+    for (const artifact of artifacts) {
+      for (const secret of ['fixture-account-a-value', 'fixture-account-b-value']) {
+        expect(artifact).not.toContain(secret);
+      }
+    }
+    const observed = JSON.parse(stdout.split('\n')[0]!) as {
+      account: string; bothStarted: boolean; gitConfigCount: number; unrelatedKey: boolean;
+      credentials: Record<string, string>;
+    };
+    expect(observed.unrelatedKey).toBe(false);
+    if (observed.account === 'main') expect(observed.credentials).toEqual({});
+    return { observed, state, stdout, stderr };
+  }
+
+  it.each([0, 7])('uses assigned credentials and redacts saved output and workflow responses (exit %s)', async (exitCode) => {
+    const parent = { ...process.env };
+    const result = await withManagerGithubAccount(join(cwd, '.takt', 'daemon-config'), managerA,
+      () => runAuthenticationCheck('assigned-auth', exitCode));
+    expect(result.observed.account).toBe('account-a');
+    expect(result.observed.gitConfigCount).toBeGreaterThan(0);
+    expect(result.stdout).toContain('diagnostic [REDACTED]');
+    expect(result.stderr).toBe('detail [REDACTED]');
+    if (exitCode !== 0) {
+      expect(result.state.lastOutput).toMatchObject({ machineCheckAbort: true });
+      expect(result.state.lastOutput?.content).toContain('diagnostic [REDACTED]');
+    }
+    expect(process.env).toEqual(parent);
+  });
+
+  it('rereads changes and removal in the same Manager context for subsequent checks', async () => {
+    const parent = { ...process.env };
+    const accounts: string[] = [];
+    await withManagerGithubAccount(join(cwd, '.takt', 'daemon-config'), managerA, async () => {
+      accounts.push((await runAuthenticationCheck('initial-auth', 0)).observed.account);
+      accounts.push((await runAuthenticationCheck('unchanged-auth', 0)).observed.account);
+      writeAssignments({ [managerA]: 'account-b' });
+      accounts.push((await runAuthenticationCheck('changed-auth', 0)).observed.account);
+      writeAssignments({});
+      accounts.push((await runAuthenticationCheck('removed-auth', 0)).observed.account);
+    });
+    expect(accounts).toEqual(['account-a', 'account-a', 'account-b', 'main']);
+    expect(process.env).toEqual(parent);
+  });
+
+  it.each([
+    ['stdout', 'account-oauth', 'gho_' + 'A1b2C3d4'.repeat(5)],
+    ['stderr', 'account-pat', 'github_pat_' + 'E5f6G7h8'.repeat(10)],
+  ] as const)('redacts assigned tokens cut at the capture limit from %s and saved evidence', async (stream, account, token) => {
+    writeAssignments({ [managerA]: account });
+    const script = join(cwd, 'capture-boundary.mjs');
+    writeFileSync(script, [
+      "const diagnostic = 'ordinary diagnostic\\n';",
+      "const padding = ('x'.repeat(127) + '\\n').repeat(511);",
+      'const prefix = diagnostic + padding;',
+      `process.${stream}.write(prefix + 'x'.repeat(${MAX_COMMAND_OUTPUT_BYTES} - 16 - prefix.length) + process.env.GH_TOKEN);`,
+    ].join('\n'));
+    await withManagerGithubAccount(join(cwd, '.takt', 'daemon-config'), managerA, async () => {
+      engine = new WorkflowEngine(makeConfig(makeCheck('node ./capture-boundary.mjs', 'required', 1)), cwd, 'Check bounded secret output', {
+        projectCwd: cwd, provider: 'mock', reportDirName: 'capture-boundary',
+      });
+      const state = await engine.run();
+      expect(state.status).toBe('aborted');
+      const summary = readSummary('capture-boundary');
+      const attempt = summary.attempts[0]!;
+      expect(attempt.status).toBe('ERROR');
+      expect(readResult(attempt.result).findings).toEqual([]);
+      const output = readFileSync(join(cwd, attempt[stream]), 'utf8');
+      expect(output).toContain('ordinary diagnostic\n');
+      expect(output).toContain('[REDACTED]\n[OUTPUT TRUNCATED:');
+      for (const artifact of [attempt.stdout, attempt.stderr, attempt.result,
+        join('.takt', 'runs', 'capture-boundary', 'machine-checks', 'summary.json')]) {
+        const content = readFileSync(join(cwd, artifact), 'utf8');
+        expect(content).not.toContain(token);
+        expect(content).not.toContain(token.slice(0, 16));
+      }
+      expect(JSON.stringify(summary)).not.toContain(token.slice(0, 16));
+      expect(state.lastOutput).toMatchObject({ machineCheckAbort: true });
+      expect(JSON.stringify(state.lastOutput)).not.toContain(token.slice(0, 16));
+    });
+  });
+
+  it.each([true, false])('keeps main authentication inputs when unassigned (parent tokens: %s)', async (parentTokens) => {
+    writeAssignments({});
+    if (!parentTokens) {
+      vi.stubEnv('GH_TOKEN', undefined);
+      vi.stubEnv('GITHUB_TOKEN', undefined);
+    }
+    const parent = { ...process.env };
+    await withManagerGithubAccount(join(cwd, '.takt', 'daemon-config'), managerA, async () => {
+      const result = await runAuthenticationCheck('unassigned-auth', 0);
+      expect(result.observed.account).toBe('main');
+      expect(result.observed.credentials).toEqual({});
+    });
+    expect(process.env).toEqual(parent);
+  });
+
+  it('redacts assigned tokens from execution errors, saved reasons and workflow responses', async () => {
+    const runner = vi.spyOn(boundedCommand, 'runBoundedCommand').mockResolvedValueOnce({
+      exitCode: null, stdout: 'diagnostic fixture-account-a-value', stderr: 'ordinary detail',
+      timedOut: false, aborted: false, outputLimitExceeded: false,
+      error: new Error('execution fixture-account-a-value'),
+    });
+    onTestFinished(() => runner.mockRestore());
+    await withManagerGithubAccount(join(cwd, '.takt', 'daemon-config'), managerA, async () => {
+      const instance = new WorkflowEngine(makeConfig(makeCheck('gh probe 0', 'required', 1)), cwd, 'Check assigned error', {
+        projectCwd: cwd, provider: 'mock', reportDirName: 'assigned-error',
+      });
+      const state = await instance.run().finally(() => cleanupWorkflowEngine(instance));
+      expect(state.status).toBe('aborted');
+      const attempt = readSummary('assigned-error').attempts[0]!;
+      expect(attempt.status).toBe('ERROR');
+      const result = readResult(attempt.result);
+      expect(result.error).toEqual({ message: 'execution [REDACTED]' });
+      expect(state.lastOutput?.content).toContain('execution [REDACTED]');
+      const artifacts = [attempt.stdout, attempt.stderr, attempt.result,
+        join('.takt', 'runs', 'assigned-error', 'machine-checks', 'summary.json')];
+      for (const path of artifacts) expect(readFileSync(join(cwd, path), 'utf8')).not.toContain('fixture-account-a-value');
+      expect(JSON.stringify(state.lastOutput)).not.toContain('fixture-account-a-value');
+      expect(readFileSync(join(cwd, attempt.stderr), 'utf8')).toBe('ordinary detail');
+    });
+  });
+
+  it.each(['account-b', 'account-a'])('isolates overlapping checks when Manager B uses %s', async (accountB) => {
+    writeAssignments({ [managerA]: 'account-a', [managerB]: accountB });
+    mkdirSync(join(cwd, '.takt', 'gh-barrier'));
+    const parent = { ...process.env };
+    const [a, b] = await Promise.all([
+      withManagerGithubAccount(join(cwd, '.takt', 'daemon-config'), managerA,
+        () => runAuthenticationCheck('concurrent-a', 0, 'a')),
+      withManagerGithubAccount(join(cwd, '.takt', 'daemon-config'), managerB,
+        () => runAuthenticationCheck('concurrent-b', 0, 'b')),
+    ]);
+    expect([a.observed.account, b.observed.account]).toEqual(['account-a', accountB]);
+    expect(a.observed.bothStarted).toBe(true);
+    expect(b.observed.bothStarted).toBe(true);
+    expect(process.env).toEqual(parent);
+  });
+
+  it('never starts a check when the assigned account cannot be retrieved', async () => {
+    writeAssignments({ [managerA]: 'missing' });
+    const action = vi.fn(() => runAuthenticationCheck('missing-auth', 0));
+    const error = await withManagerGithubAccount(join(cwd, '.takt', 'daemon-config'), managerA, action)
+      .catch((value: unknown) => value);
+    expect(action).not.toHaveBeenCalled();
+    expect(String(error)).toContain('missing');
+    expect(String(error)).toContain('gh auth login');
+    expect(String(error)).not.toContain('untrusted-fixture-diagnostic');
+    expect(existsSync(join(cwd, '.takt', 'runs', 'missing-auth'))).toBe(false);
+  });
+});
 
 describe('WorkflowEngine machine checks', () => {
   it.each(['missing', 'already aborted'] as const)('rejects the abort observer startup when the signal is %s', async (state) => {

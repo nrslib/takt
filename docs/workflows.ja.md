@@ -911,6 +911,8 @@ steps:
 
 結果には `exit_code`（終了コードを取得できない場合は `null`）、`timed_out`、`stdout`、`stderr` が入ります。`json` は `output: json` を指定し、タイムアウトせず終了コード 0 で JSON を解析できた場合だけ入ります。非ゼロ終了とタイムアウトは rules へ渡す結果です。stdout と stderr の合計が 65536 バイトを超えた場合、起動できない場合、成功時の JSON が不正な場合はステップが失敗し、effects と rules は実行されません。
 
+TAKT は結果の公開や前回の構造化出力の書き込み前に、登録済みの実行用の秘密値を JSON の文字列値とオブジェクトのキーから秘匿します。変換不要なキーの名前は保持します。秘匿後のキーが衝突する場合は、変換不要なキーをすべて先に予約し、`#1`、`#2` の順に接尾辞を付けて未使用の名前を選ぶことで各値を保持します。例えば `fixture-key-token` が登録済みなら `{"fixture-key-token":1,"[REDACTED]":2}` は `{"[REDACTED]#1":1,"[REDACTED]":2}` になります。`stdout` と `stderr` はテキストとして秘匿し、`json` から再生成しません。そのためキーが衝突すると、秘匿済みの `stdout` を解析した結果が `json` と異なる場合があります。
+
 現在の command binding は条件評価時に `context.approval...` とも書けます。既存のステップ名付き scope が同名ならそちらを優先します。保存する値と後続 instruction の参照は `context.check.approval...` の形式です。
 
 TAKT は command のテンプレート展開や引数の追加をしません。直前の応答本文は `TAKT_PREVIOUS_RESPONSE_FILE`、同じ応答に構造化出力があれば `TAKT_PREVIOUS_STRUCTURED_OUTPUT_FILE` で非公開ファイルのパスを渡します。本文がなければ空ファイルを渡し、構造化出力がなければその環境変数は設定しません。スクリプト側でファイルを読み、値を検証してください。ファイルは run の context 配下に保存し、run の成果物として保持します。環境変数はコマンドゲートと同じ基本許可リストと、この2つのファイルパスに限定します。

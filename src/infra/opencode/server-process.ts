@@ -19,6 +19,7 @@ export interface OpenCodeServerStartOptions {
   config: Record<string, unknown>;
   mcpServerNames?: readonly string[];
   childProcessEnv?: Readonly<Record<string, string>>;
+  executionEnvironmentSnapshot?: NodeJS.ProcessEnv;
 }
 
 export interface OpenCodeServerProcess {
@@ -138,7 +139,7 @@ export async function startOpenCodeServer(
     ['serve', `--hostname=${OPENCODE_SERVER_HOSTNAME}`, `--port=${options.port}`],
     {
       env: {
-        ...buildEnvWithNestedObservabilitySnapshot(process.env, options.childProcessEnv),
+        ...buildEnvWithNestedObservabilitySnapshot(process.env, options.childProcessEnv, options.executionEnvironmentSnapshot),
         OPENCODE_CONFIG_CONTENT: JSON.stringify(options.config),
         OPENCODE_PASSWORD: password,
       },

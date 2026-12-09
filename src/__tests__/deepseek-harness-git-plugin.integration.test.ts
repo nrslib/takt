@@ -14,6 +14,8 @@ import { GlobalConfigSchema, ProjectConfigSchema } from '../core/models/config-s
 import { WorkflowConfigRawSchema } from '../core/models/workflow-schemas.js';
 import { normalizeProviderOptions } from '../infra/config/providerOptions.js';
 import type { DeepSeekHarnessGitPluginOption } from '../core/models/workflow-provider-options.js';
+import { withManagerGithubAccount } from '../features/manager/githubAccount.js';
+import { GITHUB_ACCOUNT_GIT_CONFIG } from '../shared/utils/github-account-git.js';
 
 let root: string;
 let temporaryRoot: string;
@@ -129,6 +131,114 @@ describe('DeepSeek Harness Git plugin resolution', () => {
   afterAll(async () => {
     await rm(root, { recursive: true, force: true });
   });
+
+  async function createAccountGitFixture() {
+    const bin = path.join(temporaryRoot, 'account-bin');
+    const config = path.join(temporaryRoot, 'config');
+    const marker = path.join(temporaryRoot, 'accounts.jsonl');
+    const barrier = path.join(temporaryRoot, 'barrier');
+    const realGit = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+    const managerA = 'manager-' + 'a'.repeat(64);
+    const managerB = 'manager-' + 'b'.repeat(64);
+    await mkdir(bin);
+    await mkdir(config);
+    await mkdir(barrier);
+    const assign = (accounts: Record<string, string>) => writeFile(path.join(config, 'config.yaml'),
+      JSON.stringify({ daemon: { manager_github_accounts: accounts } }));
+    await writeFile(path.join(bin, 'gh'), [
+      '#!' + process.execPath,
+      "const args = process.argv.slice(2);",
+      "if (args[0] !== 'auth') process.exit(90);",
+      "if (args[1] === 'token') {",
+      '  if (process.env.GH_TOKEN || process.env.GITHUB_TOKEN) process.exit(91);',
+      "  process.stdout.write('fixture-' + args.at(-1) + '-value');",
+      "} else if (args[1] === 'git-credential' && args[2] === 'get') {",
+      "  const token = process.env.GH_TOKEN;",
+      "  const account = token === 'ambient-fixture-value' ? 'ambient' : token.replace(/^fixture-(account-[ab])-value$/, '$1');",
+      "  process.stdout.write('username=' + account + '\\npassword=' + token + '\\n');",
+      '} else process.exit(92);',
+    ].join('\n'), { mode: 0o700 });
+    await writeFile(path.join(bin, 'git'), [
+      '#!' + process.execPath,
+      "const { spawnSync } = require('node:child_process');",
+      "const { appendFileSync, writeFileSync, existsSync } = require('node:fs');",
+      "const { join } = require('node:path');",
+      "const { setTimeout: delay } = require('node:timers/promises');",
+      'const args = process.argv.slice(2);',
+      'async function main() {',
+      "  if (args.includes('clone')) {",
+      "    const remoteIndex = args.indexOf('--') + 1;",
+      "    const [, account, role] = new URL(args[remoteIndex]).pathname.split('/');",
+      "    const token = account === 'ambient' ? 'ambient-fixture-value' : 'fixture-' + account + '-value';",
+      '    if (process.env.GH_TOKEN !== token || process.env.GITHUB_TOKEN !== token) process.exit(93);',
+      `    const credential = spawnSync(${JSON.stringify(realGit)}, ['credential', 'fill'], { input: 'protocol=https\\nhost=github.com\\n\\n', encoding: 'utf8' });`,
+      "    if (credential.status !== 0 || credential.stdout !== 'protocol=https\\nhost=github.com\\nusername=' + account + '\\npassword=' + token + '\\n') process.exit(94);",
+      `    appendFileSync(${JSON.stringify(marker)}, JSON.stringify({ account, role, configCount: Number(process.env.GIT_CONFIG_COUNT) }) + '\\n');`,
+      "    if (role === 'a' || role === 'b') {",
+      `      const barrier = ${JSON.stringify(barrier)};`,
+      "      writeFileSync(join(barrier, role), 'started');",
+      "      const peer = join(barrier, role === 'a' ? 'b' : 'a');",
+      '      const deadline = Date.now() + 5000;',
+      '      while (!existsSync(peer)) {',
+      '        if (Date.now() >= deadline) process.exit(95);',
+      '        await delay(10);',
+      '      }',
+      '    }',
+      `    args[remoteIndex] = ${JSON.stringify(pathToFileURL(repository).href)};`,
+      '  }',
+      `  const result = spawnSync(${JSON.stringify(realGit)}, args, { stdio: 'inherit' });`,
+      '  if (result.error) throw result.error;',
+      '  process.exitCode = result.status ?? 1;',
+      '}',
+      'main().catch(() => process.exit(96));',
+    ].join('\n'), { mode: 0o700 });
+    vi.stubEnv('PATH', `${bin}${path.delimiter}${process.env.PATH}`);
+    vi.stubEnv('GH_TOKEN', 'ambient-fixture-value');
+    vi.stubEnv('GITHUB_TOKEN', 'ambient-fixture-value');
+    vi.stubEnv('GIT_CONFIG_GLOBAL', path.join(temporaryRoot, 'empty-git-config'));
+    vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1');
+    vi.stubEnv('GIT_CONFIG_PARAMETERS', undefined);
+    vi.stubEnv('GIT_CONFIG_COUNT', '1');
+    vi.stubEnv('GIT_CONFIG_KEY_0', 'credential.https://github.com.helper');
+    vi.stubEnv('GIT_CONFIG_VALUE_0', '!gh auth git-credential');
+    return { config, marker, barrier, managerA, managerB, assign };
+  }
+
+  it.skipIf(process.platform === 'win32').each(['account-a', 'account-b', undefined])(
+    'uses Manager assignment %s for clone credentials without changing the parent environment', async (account) => {
+      const fixture = await createAccountGitFixture();
+      await fixture.assign(account === undefined ? {} : { [fixture.managerA]: account });
+      const parent = { ...process.env };
+      const result = await withManagerGithubAccount(fixture.config, fixture.managerA,
+        () => resolve(`https://github.com/${account ?? 'ambient'}/single/plugin.git`, 'main'));
+      expect(await readFile(new URL(result.plugins[0]!.name), 'utf8')).toContain('export default class Plugin');
+      const observed = JSON.parse((await readFile(fixture.marker, 'utf8')).trim()) as { account: string; configCount: number };
+      expect(observed.account).toBe(account ?? 'ambient');
+      expect(observed.configCount).toBe(account === undefined ? 1 : 1 + GITHUB_ACCOUNT_GIT_CONFIG.length);
+      expect(process.env).toEqual(parent);
+    },
+  );
+
+  it.skipIf(process.platform === 'win32').each(['account-b', 'account-a'])(
+    'isolates overlapping plugin clones when Manager B uses %s', async (accountB) => {
+      const fixture = await createAccountGitFixture();
+      await fixture.assign({ [fixture.managerA]: 'account-a', [fixture.managerB]: accountB });
+      const parent = { ...process.env };
+      const results = await Promise.all([
+        withManagerGithubAccount(fixture.config, fixture.managerA,
+          () => resolve('https://github.com/account-a/a/plugin.git', 'main')),
+        withManagerGithubAccount(fixture.config, fixture.managerB,
+          () => resolve(`https://github.com/${accountB}/b/plugin.git`, 'main')),
+      ]);
+      for (const result of results) expect(await readFile(new URL(result.plugins[0]!.name), 'utf8')).toContain('export default class Plugin');
+      const observed = (await readFile(fixture.marker, 'utf8')).trim().split('\n')
+        .map((line) => JSON.parse(line) as { account: string; role: string });
+      expect(observed.find(({ role }) => role === 'a')?.account).toBe('account-a');
+      expect(observed.find(({ role }) => role === 'b')?.account).toBe(accountB);
+      expect((await readdir(fixture.barrier)).sort()).toEqual(['a', 'b']);
+      expect(process.env).toEqual(parent);
+    },
+  );
 
   it.each(['tag', 'branch', 'commit'] as const)(
     'checks out the requested Git %s and resolves the plugin entrypoint',

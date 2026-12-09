@@ -1,7 +1,7 @@
 import { afterEach, expect, it } from 'vitest';
 import { RemoteCredentialsConfigSchema, DaemonConfigSchema } from '../core/models/daemon-config-schema.js';
 import { resolveRemoteCredentials, remoteCredentialConfigOverrides } from '../features/workerPool/remoteCredentials.js';
-import { setExecutionSecrets, redactExecutionSecrets, getExecutionSecrets, redactExecutionValue } from '../shared/utils/execution-secrets.js';
+import { setExecutionSecrets, redactExecutionSecrets, getExecutionSecrets, redactExecutionValue, redactTruncatedExecutionSecrets } from '../shared/utils/execution-secrets.js';
 import { sanitizeSensitiveText, createSensitiveTextStreamRedactor } from '../shared/utils/sensitiveText.js';
 import { sanitizeTextForStorage, sanitizeTraceParamsForMode } from '../features/tasks/execute/traceReportRedaction.js';
 import { remoteGitCredentialHelper } from '../infra/task/git-credential-helper.js';
@@ -102,8 +102,50 @@ it('redacts JSON values without replacing serialization syntax that happens to m
   setExecutionSecrets(['"status"', '{}']);
   const result = redactExecutionValue({ status: 'failed', empty: {}, reason: 'credential "status" with {}' });
   expect(JSON.parse(JSON.stringify(result))).toEqual({ status: 'failed', empty: {}, reason: 'credential [REDACTED] with [REDACTED]' });
-  setExecutionSecrets(['a']);
-  expect(redactExecutionValue({ reason: 'a9', count: 1 })).toEqual({ reason: '[REDACTED]9', count: 1 });
+  setExecutionSecrets(['fixture-secret-value']);
+  expect(redactExecutionValue({ reason: 'fixture-secret-value9', count: 1 }))
+    .toEqual({ reason: '[REDACTED]9', count: 1 });
+});
+
+it('redacts a truncated suffix that overlaps the end of a complete registered secret', () => {
+  const secret = 'gho_' + 'A'.repeat(35) + 'g';
+  expect(redactTruncatedExecutionSecrets(`prefix=${secret}ho_`, [secret])).toBe('prefix=[REDACTED]');
+});
+
+it('redacts registered secrets in nested JSON keys and values while preserving other data', () => {
+  const source = { ordinary: 'kept', outer: [{ 'prefix-fixture-json-key-secret-suffix': 'value-fixture-json-key-secret' }],
+    count: 1, enabled: true, empty: null };
+  const original = JSON.stringify(source);
+  expect(redactExecutionValue(source)).toEqual(source);
+  setExecutionSecrets(['fixture-json-key-secret']);
+  expect(redactExecutionValue(source)).toEqual({ ordinary: 'kept', outer: [{ 'prefix-[REDACTED]-suffix': 'value-[REDACTED]' }],
+    count: 1, enabled: true, empty: null });
+  expect(JSON.stringify(source)).toBe(original);
+});
+
+it.each([
+  { name: 'ordinary key', source: { 'fixture-key-token': 1, ordinary: 2 },
+    expected: { '[REDACTED]': 1, ordinary: 2 } },
+  { name: 'existing marker after the secret key', source: { 'fixture-key-token': 1, '[REDACTED]': 2 },
+    expected: { '[REDACTED]#1': 1, '[REDACTED]': 2 } },
+  { name: 'existing marker before the secret key', source: { '[REDACTED]': 2, 'fixture-key-token': 1 },
+    expected: { '[REDACTED]': 2, '[REDACTED]#1': 1 } },
+  { name: 'two secret keys', source: { 'fixture-key-token': 1, 'fixture-other-token': 2 },
+    expected: { '[REDACTED]': 1, '[REDACTED]#1': 2 } },
+  { name: 'existing marker and suffix', source: { 'fixture-key-token': 1, '[REDACTED]': 2, '[REDACTED]#1': 3 },
+    expected: { '[REDACTED]#2': 1, '[REDACTED]': 2, '[REDACTED]#1': 3 } },
+  { name: 'independent nested objects',
+    source: { outer: [{ 'fixture-key-token': 1, '[REDACTED]': 2 }, { 'fixture-key-token': 3 }] },
+    expected: { outer: [{ '[REDACTED]#1': 1, '[REDACTED]': 2 }, { '[REDACTED]': 3 }] } },
+])('preserves every value when redacting JSON keys: $name', ({ source, expected }) => {
+  const original = JSON.stringify(source);
+  setExecutionSecrets(['fixture-key-token', 'fixture-other-token']);
+  const redacted = redactExecutionValue(source);
+  expect(redacted).toEqual(expected);
+  expect(redactExecutionValue(redacted)).toEqual(redacted);
+  expect(JSON.stringify(redacted)).not.toContain('fixture-key-token');
+  expect(JSON.stringify(redacted)).not.toContain('fixture-other-token');
+  expect(JSON.stringify(source)).toBe(original);
 });
 
 it('builds a static Git helper without embedding the credential value', () => {

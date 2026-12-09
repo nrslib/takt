@@ -22,6 +22,10 @@ const log = createLogger('daemon');
 const io = () => ({ signal: new AbortController().signal, timeoutMs: PROCESS_WAIT_MS });
 export const daemonEntryPath = (): string => fileURLToPath(new URL('../../app/daemon/index.js', import.meta.url));
 
+function daemonEnvironment(): NodeJS.ProcessEnv {
+  return buildChildProcessEnv(process.env, { executionEnvironmentSnapshot: {} });
+}
+
 /**
  * daemon が起動時に記録した実パスと、呼出し側のパスが今指している実体を比べる。
  * 記録側は解決し直さない。起動後にその場所が別の配置へのリンクに置き換わると、古い daemon を新しい配置と取り違えるため。
@@ -86,7 +90,7 @@ export async function ensureDaemon(options?: { retainConnection: true }): Promis
   const descriptor = await open(join(logs, `daemon-start-${randomUUID()}.log`), 'wx', 0o600);
   let child: ReturnType<typeof spawn>;
   try {
-    const env = buildChildProcessEnv();
+    const env = daemonEnvironment();
     env.TAKT_CONFIG_DIR = directory;
     child = spawn(process.execPath, args, {
       cwd: directory, detached: true, shell: false, stdio: ['ignore', descriptor.fd, descriptor.fd], env,
@@ -119,7 +123,7 @@ export async function ensureDaemon(options?: { retainConnection: true }): Promis
 
 /** 手動起動も daemon 専用入口に入り、端末・シグナル・終了状態を引き継ぐ。 */
 export async function runDaemonForeground(resident: boolean): Promise<void> {
-  const child = spawn(process.execPath, [daemonEntryPath(), ...(resident ? ['--resident'] : [])], { stdio: 'inherit', shell: false, env: buildChildProcessEnv() });
+  const child = spawn(process.execPath, [daemonEntryPath(), ...(resident ? ['--resident'] : [])], { stdio: 'inherit', shell: false, env: daemonEnvironment() });
   const forward = (signal: NodeJS.Signals): void => { child.kill(signal); };
   const interrupt = (): void => forward('SIGINT');
   const terminate = (): void => forward('SIGTERM');

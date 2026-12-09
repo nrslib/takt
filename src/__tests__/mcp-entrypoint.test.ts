@@ -22,6 +22,13 @@ import { GoalStore } from '../infra/goals/store.js';
 import type { Goal } from '../infra/goals/schema.js';
 import { TaskRunner, type TaskState } from '../infra/task/index.js';
 import { goalRecord } from './helpers/goal-fixtures.js';
+import * as childProcess from 'node:child_process';
+import * as githubCommands from '../infra/github/pr-command.js';
+import * as repositoryDirectory from '../infra/task/repositoryDirectory.js';
+import { getGlobalConfigDir } from '../infra/config/paths.js';
+import { saveManagerGithubAccount } from '../infra/config/global/managerGithubAccounts.js';
+import { conversationId } from '../infra/conversations/identity.js';
+import { buildChildProcessEnv } from '../shared/utils/child-process-env.js';
 
 const { readFileSyncMock, readRunMetaBySlugMock } = vi.hoisted(() => ({
   readFileSyncMock: vi.fn(),
@@ -30,6 +37,7 @@ const { readFileSyncMock, readRunMetaBySlugMock } = vi.hoisted(() => ({
 
 // Synthetic queue records remain fixed while these tests inspect the MCP contract.
 vi.mock('../features/manager/autoRun.js', () => ({ ensureManagerRun: vi.fn(async () => {}) }));
+vi.mock('node:child_process', async (original) => ({ ...await original<typeof import('node:child_process')>() }));
 
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>();
@@ -175,6 +183,67 @@ describe('goal tell operation', () => {
       expect(ensureManagerRun).not.toHaveBeenCalled();
       expect(liveIntervention.issueTellableRunningTask).not.toHaveBeenCalled();
       expect(GoalStore.prototype.update).not.toHaveBeenCalled();
+    } finally { await client.close(); await server.close(); }
+  });
+});
+
+describe('manager goal read authentication', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it.each([
+    { path: 'objective', tokenAvailable: true },
+    { path: 'objective', tokenAvailable: false },
+    { path: undefined, tokenAvailable: true },
+    { path: undefined, tokenAvailable: false },
+  ])('separates saved goal path $path from GitHub authentication (token available: $tokenAvailable)', async ({ path, tokenAvailable }) => {
+    const cwd = join(getGlobalConfigDir(), 'goal-authentication');
+    mkdirSync(cwd);
+    const assignment = { kind: 'repository' as const, repositoryDirectory: cwd };
+    const goal = { ...goalRecord(), pullRequest: { number: 12, url: 'https://github.com/owner/repo/pull/12' } };
+    await new GoalStore(cwd).create(goal);
+    await saveManagerGithubAccount(getGlobalConfigDir(), conversationId(assignment), 'account-a', new AbortController().signal);
+    vi.spyOn(repositoryDirectory, 'resolveGitRepositoryDirectory').mockImplementation(async (value) => value);
+    const token = vi.spyOn(childProcess, 'execFileSync').mockImplementation(() => {
+      if (!tokenAvailable) throw new Error('fixture token unavailable');
+      return 'fixture-goal-token';
+    });
+    const readPr = vi.spyOn(githubCommands, 'runPrCommand').mockImplementation(async () => {
+      expect(buildChildProcessEnv()).toMatchObject({ GH_TOKEN: 'fixture-goal-token', GITHUB_TOKEN: 'fixture-goal-token' });
+      return JSON.stringify({ number: 12, url: goal.pullRequest.url, headRefName: goal.branch,
+        baseRefName: goal.integrationBranch, state: 'OPEN', baseRefOid: 'a'.repeat(40), mergeCommit: null });
+    });
+    vi.mocked(ensureManagerRun).mockClear();
+    const server = createTaktMcpServer({}, { toolSet: 'manager', allowedProjectRoot: cwd, managerAssignment: assignment });
+    const client = new Client({ name: 'goal-authentication', version: '1' });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    try {
+      await server.connect(serverTransport);
+      await client.connect(clientTransport);
+      const result = await client.callTool({ name: 'takt_get_goal', arguments: { cwd, goalId: goal.id,
+        ...(path === undefined ? {} : { path }) } });
+      if (path !== undefined) {
+        expect(result.isError).toBeUndefined();
+        expect(JSON.parse(firstTextContent(result.content))).toMatchObject({ goalId: goal.id, path, content: goal.objective });
+        expect(token).not.toHaveBeenCalled();
+        expect(readPr).not.toHaveBeenCalled();
+        expect(ensureManagerRun).toHaveBeenCalledExactlyOnceWith(cwd);
+        vi.mocked(ensureManagerRun).mockClear();
+        expect((await client.callTool({ name: 'takt_get_goal', arguments: {
+          cwd: join(getGlobalConfigDir(), 'unassigned'), goalId: goal.id, path,
+        } })).isError).toBe(true);
+        expect(ensureManagerRun).not.toHaveBeenCalled();
+      } else {
+        expect(token).toHaveBeenCalledWith('gh', ['auth', 'token', '--hostname', 'github.com', '--user', 'account-a'], expect.any(Object));
+        if (tokenAvailable) {
+          expect(result.isError).toBeUndefined();
+          expect(JSON.parse(firstTextContent(result.content))).toMatchObject({ goal: { id: goal.id, pullRequest: { state: 'open' } } });
+          expect(readPr).toHaveBeenCalledOnce();
+        } else {
+          expect(result.isError).toBe(true);
+          expect(readPr).not.toHaveBeenCalled();
+          expect(ensureManagerRun).not.toHaveBeenCalled();
+        }
+      }
     } finally { await client.close(); await server.close(); }
   });
 });

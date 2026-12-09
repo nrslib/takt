@@ -27,12 +27,20 @@ import {
 const mockGetGitProvider = vi.hoisted(() => vi.fn());
 let originalTaktConfigDir: string | undefined;
 
+vi.mock('node:child_process', async (original) => ({
+  ...await original<typeof import('node:child_process')>(),
+}));
+
 vi.mock('../infra/git/index.js', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   getGitProvider: mockGetGitProvider,
 }));
 
 import { resolveTaskExecution, resolveTaskIssue } from '../features/tasks/execute/resolveTask.js';
+import * as childProcesses from 'node:child_process';
+import { GitHubProvider } from '../infra/github/GitHubProvider.js';
+import { withGithubAccount } from '../infra/github/account.js';
+import { GithubAccountUnavailableError } from '../infra/github/account-context.js';
 
 const tempRoots = new Set<string>();
 
@@ -50,6 +58,7 @@ afterEach(() => {
   invalidateGlobalConfigCache();
   invalidateAllResolvedConfigCache();
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
 });
 
 beforeEach(() => {
@@ -2440,6 +2449,57 @@ describe('resolveTaskExecution', () => {
 describe('resolveTaskIssue', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it.each([
+    ['check', true], ['check', false], ['diagnostic', true], ['diagnostic', false], ['fetch', true], ['fetch', false],
+  ] as const)('distinguishes account lookup failure from optional issue handling at %s (unavailable: %s)', async (stage, unavailable) => {
+    vi.stubEnv('GH_TOKEN', 'fixture-resolve-parent');
+    vi.stubEnv('GITHUB_TOKEN', 'fixture-resolve-parent-alias');
+    let account = 'account-a';
+    const issue = { number: 42, title: 'Issue', body: 'Body', labels: [], comments: [] };
+    const operations: string[][] = [];
+    const afterResolution = vi.fn();
+    vi.spyOn(childProcesses, 'execFileSync').mockImplementation(((_command: string, args: string[]) => {
+      if (args[0] === 'auth' && args[1] === 'token') {
+        if (args.at(-1) === 'account-b' && unavailable) throw Object.assign(new Error('fixture-resolve-raw-secret'), {
+          stdout: 'fixture-resolve-raw-secret', stderr: 'fixture-resolve-raw-secret', status: 1,
+        });
+        return `fixture-resolve-${args.at(-1)}\n`;
+      }
+      operations.push([...args]);
+      if (args[0] === 'auth') {
+        account = 'account-b';
+        if (stage === 'diagnostic' && !unavailable) throw new Error('Not authenticated');
+        return '';
+      }
+      if (args[0] === '--version') return 'gh version fixture';
+      return JSON.stringify(issue);
+    }) as typeof childProcesses.execFileSync);
+    const operation = withGithubAccount(() => account, async () => {
+      if (stage === 'check' || (stage === 'diagnostic' && unavailable)) account = 'account-b';
+      const resolve = () => {
+        const result = resolveTaskIssue(42, '/project', new GitHubProvider());
+        afterResolution(result);
+        return result;
+      };
+      if (unavailable) {
+        expect(resolve).toThrowError(GithubAccountUnavailableError);
+        expect(afterResolution).not.toHaveBeenCalled();
+        expect(operations.some(args => args[0] === 'issue' || args[0] === '--version')).toBe(false);
+      } else {
+        expect(resolve()).toEqual(stage === 'diagnostic' ? undefined : [issue]);
+        expect(afterResolution).toHaveBeenCalledOnce();
+      }
+    });
+    if (unavailable) {
+      const error = await operation.catch((value: unknown) => value);
+      expect(error).toBeInstanceOf(GithubAccountUnavailableError);
+      expect(String(error)).toContain('account-b'); expect(String(error)).toContain('gh auth login');
+      expect(JSON.stringify(error, Object.getOwnPropertyNames(error))).not.toContain('fixture-resolve-raw-secret');
+    } else await operation;
+    expect(process.env.GH_TOKEN).toBe('fixture-resolve-parent');
+    expect(process.env.GITHUB_TOKEN).toBe('fixture-resolve-parent-alias');
   });
 
   it('issueNumber が undefined の場合は undefined を返す', () => {

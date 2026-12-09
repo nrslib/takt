@@ -46,7 +46,9 @@ export class WatchObservations {
     const previous = record?.input?.event;
     const prChanged = observation.kind === 'pr_changed' && previous?.kind === 'watch_observation'
       && previous.observation.kind === 'pr_changed' && previous.observation.state !== observation.state;
-    if (!record?.active || prChanged) {
+    const failureReasonChanged = observation.kind === 'watch_failed' && previous?.kind === 'watch_observation'
+      && previous.observation.kind === 'watch_failed' && previous.observation.reason !== observation.reason;
+    if (!record?.active || prChanged || failureReasonChanged) {
       const episode = record === undefined ? 1 : record.episode + 1;
       const id = `watch-${key}-${episode}`;
       record = { ...record, episode, active: true, accepted: false, input: {

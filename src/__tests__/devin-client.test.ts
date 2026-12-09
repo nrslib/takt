@@ -34,6 +34,7 @@ vi.mock('../shared/utils/index.js', async (importOriginal) => ({
 import { callDevin } from '../infra/devin/client.js';
 import { spawnDevinAcp } from '../infra/devin/process.js';
 import { runPhase1WithEmptyRecovery } from '../core/workflow/engine/phase1-empty-recovery.js';
+import { withExecutionEnvironment } from '../shared/utils/execution-env.js';
 
 interface WireMessage {
   id?: number;
@@ -446,6 +447,23 @@ describe('callDevin', () => {
     for (const dir of tmpDirs.splice(0)) {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('passes the assigned GitHub account to each ACP child without changing parent authentication', async () => {
+    vi.stubEnv('GH_TOKEN', 'fixture-devin-parent');
+    vi.stubEnv('GITHUB_TOKEN', 'fixture-devin-parent-alias');
+    try {
+      for (const token of ['fixture-devin-account-a', 'fixture-devin-account-b']) {
+        mockAcpServer();
+        const result = await withExecutionEnvironment({ GH_TOKEN: token, GITHUB_TOKEN: token },
+          () => callDevin('manager', 'inspect the repository', { cwd: '/repo' }));
+        expect(result.status).toBe('done');
+        const env = spawnCall(mockSpawn.mock.calls.length - 1)[2].env;
+        expect([env?.GH_TOKEN, env?.GITHUB_TOKEN]).toEqual([token, token]);
+        expect(process.env.GH_TOKEN).toBe('fixture-devin-parent');
+        expect(process.env.GITHUB_TOKEN).toBe('fixture-devin-parent-alias');
+      }
+    } finally { vi.unstubAllEnvs(); }
   });
 
   it('Given a session, When called, Then spawns devin acp with the merged config and loads the session', async () => {

@@ -1,3 +1,4 @@
+import { executionEnvironment } from './execution-env.js';
 /**
  * Process environment boundary for nested tools. Central Web UI workers need
  * the global config in their host process, but provider/quality-gate/MCP
@@ -23,9 +24,10 @@ export function isCentralExecution(): boolean {
 
 export function buildChildProcessEnv(
   source: NodeJS.ProcessEnv = process.env,
-  options: { readonly centralExecution?: boolean } = {},
+  options: { readonly centralExecution?: boolean; readonly executionEnvironmentSnapshot?: NodeJS.ProcessEnv } = {},
 ): NodeJS.ProcessEnv {
-  const env = { ...source };
+  const env = options.executionEnvironmentSnapshot === undefined
+    ? executionEnvironment(source) : { ...source, ...options.executionEnvironmentSnapshot };
   if (options.centralExecution === true || isCentralExecution()) {
     for (const key of Object.keys(env)) {
       const normalizedKey = normalizedEnvironmentKey(key);

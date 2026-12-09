@@ -1,3 +1,4 @@
+import { executionEnvironment } from '../../shared/utils/execution-env.js';
 import { execFileSync, type ChildProcess } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -115,7 +116,7 @@ function buildEnv(
     }
   }
   Object.assign(env, pickNestedObservabilityEnv(childProcessEnv));
-  return env;
+  return executionEnvironment(env);
 }
 
 export function createExecError(

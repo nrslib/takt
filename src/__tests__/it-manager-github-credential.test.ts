@@ -1,0 +1,511 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, existsSync, realpathSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { withGithubAccount } from '../infra/github/account.js';
+import { buildSafeGitEnvironment } from '../infra/task/git-environment.js';
+import { buildChildProcessEnv } from '../shared/utils/child-process-env.js';
+import { prepareRuntimeEnvironment } from '../core/runtime/runtime-environment.js';
+import { connectTestManagerMcp } from './helpers/manager-mcp.js';
+import { registerFixtureGoal } from './helpers/registered-goal.js';
+import { GoalStore } from '../infra/goals/store.js';
+import { getGlobalConfigDir } from '../infra/config/paths.js';
+import { conversationId } from '../infra/conversations/identity.js';
+import { goalId, goalRecord } from './helpers/goal-fixtures.js';
+import { firstTextContent } from './helpers/mcp-content.js';
+import { WorkflowEngine } from '../core/workflow/index.js';
+import { normalizeWorkflowConfig } from '../infra/config/loaders/workflowParser.js';
+import { createDefaultSystemStepServices } from '../infra/workflow/system/DefaultSystemStepServices.js';
+import { initGitProvider } from '../infra/git/index.js';
+import { withManagerGithubAccount } from '../features/manager/githubAccount.js';
+import { runCommandQualityGate } from '../core/workflow/quality-gates/commandGateRunner.js';
+import { BuiltinProjectHost } from '../infra/worker-pool/projectHost.js';
+import { BuiltinProjectRuntime } from '../features/workerPool/builtinProjectRuntime.js';
+import { TaskRunner } from '../infra/task/runner.js';
+import { executionIdentity } from '../core/worker-pool/remoteProtocol.js';
+
+let root: string;
+beforeEach(() => {
+  root = realpathSync(mkdtempSync(join(tmpdir(), 'takt-manager-gh-credential-')));
+  const bin = join(root, 'bin'); mkdirSync(bin);
+  writeFileSync(join(bin, 'gh'), `#!${process.execPath}
+const args = process.argv.slice(2);
+if (args[0] === 'auth' && args[1] === 'token') {
+  if (process.env.GH_TOKEN || process.env.GITHUB_TOKEN) process.exit(90);
+  if (args.at(-1) === 'missing') { process.stderr.write('untrusted-fixture-diagnostic'); process.exit(1); }
+  if (args.at(-1) === 'slow-account') {
+    require('node:fs').writeFileSync(${JSON.stringify(join(root, 'slow-lookup'))}, '');
+    process.on('SIGTERM', () => {});
+    setTimeout(() => process.stdout.write('fixture-slow-account-value'), 16_000);
+    return;
+  }
+  process.stdout.write('fixture-' + args.at(-1) + '-value');
+} else if (args[0] === 'auth' && args[1] === 'git-credential' && args[2] === 'get') {
+  process.stdout.write('username=x-access-token\\npassword=' + process.env.GH_TOKEN + '\\n\\n');
+} else if (args[0] === 'auth' && args[1] === 'status') {
+  if (process.env.GH_TOKEN !== 'fixture-account-a-value') process.exit(92);
+} else if (args[0] === 'pr' && args[1] === 'list') process.stdout.write('[]');
+else if (args[0] === 'pr' && args[1] === 'create') {
+  if (process.env.GH_TOKEN !== 'fixture-account-a-value') process.exit(93);
+  process.stdout.write('https://github.com/owner/repo/pull/9');
+} else if (args[0] === 'pr' && args[1] === 'merge') {
+  if (process.env.GH_TOKEN !== 'fixture-account-a-value') process.exit(94);
+} else process.exit(91);
+`, { mode: 0o700 });
+  vi.stubEnv('PATH', `${bin}:${process.env.PATH}`);
+  vi.stubEnv('GH_CONFIG_DIR', join(root, 'gh'));
+  vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1'); vi.stubEnv('GIT_CONFIG_GLOBAL', join(root, 'empty-gitconfig'));
+  vi.stubEnv('GIT_DIR', undefined); vi.stubEnv('GIT_WORK_TREE', undefined);
+  vi.stubEnv('GH_TOKEN', 'ambient-fixture-value'); vi.stubEnv('GITHUB_TOKEN', 'other-ambient-fixture');
+  execFileSync('git', ['init', '--quiet', '-b', 'main', root]);
+});
+afterEach(() => { vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: true }); });
+
+function assignFixtureAccount(account: string): void {
+  const manager = conversationId({ kind: 'repository', repositoryDirectory: root });
+  writeFileSync(join(getGlobalConfigDir(), 'config.yaml'),
+    JSON.stringify({ provider: 'mock', daemon: { manager_github_accounts: { [manager]: account } } }));
+}
+
+function fixtureGit(...args: string[]): string {
+  return execFileSync('git', args, { cwd: root, stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' }).trim();
+}
+
+async function createFixtureWorkerGoal() {
+  fixtureGit('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '--allow-empty', '-m', 'fixture');
+  const goal = await new GoalStore(root).create(goalRecord());
+  fixtureGit('branch', goal.branch);
+  mkdirSync(join(root, '.takt', 'workflows'), { recursive: true });
+  writeFileSync(join(root, '.takt', 'config.yaml'), 'provider: mock\n');
+  writeFileSync(join(root, '.takt', 'workflows', 'held.yaml'),
+    'name: held\nsteps:\n  - name: hold\n    persona: coder\n    instruction: "{task}"\n    rules:\n      - condition: when(true)\n        next: COMPLETE\n');
+  return goal;
+}
+
+it('answers IPC during a stalled account lookup and lets the running sibling complete after preparation fails', async () => {
+  const goal = await createFixtureWorkerGoal();
+  const hook = join(root, 'hold.mjs');
+  writeFileSync(hook, `
+import { existsSync, writeFileSync } from 'node:fs';
+import { MockProvider } from ${JSON.stringify(new URL('../infra/providers/mock.ts', import.meta.url).href)};
+MockProvider.prototype.setup = (config) => ({ call: async () => {
+  writeFileSync('sibling-started', '');
+  while (!existsSync('release-sibling')) await new Promise(resolve => setTimeout(resolve, 20));
+  return { persona: config.name, status: 'done', content: 'completed', timestamp: new Date() };
+} });
+`);
+  vi.stubEnv('NODE_OPTIONS', `--import ${JSON.stringify(createRequire(import.meta.url).resolve('tsx/esm'))} --import ${JSON.stringify(pathToFileURL(hook).href)}`);
+  const runner = new TaskRunner(root);
+  const sibling = runner.addTask('running sibling', { goal_id: goal.id, workflow: 'held', worktree: false });
+  const next = runner.addTask('awaiting authentication', { goal_id: goal.id, workflow: 'held', worktree: false });
+  assignFixtureAccount('account-a');
+  const finished = vi.fn();
+  const host = new BuiltinProjectHost(root, getGlobalConfigDir(), finished);
+  try {
+    expect(await host.start(sibling.name, 'builtin')).toEqual({ kind: 'started' });
+    await vi.waitFor(() => expect(existsSync(join(root, 'sibling-started'))).toBe(true), { timeout: 15_000 });
+    assignFixtureAccount('slow-account');
+    let settled = false;
+    const preparing = host.start(next.name, 'builtin').finally(() => { settled = true; });
+    void preparing.catch(() => {});
+    await vi.waitFor(() => expect(existsSync(join(root, 'slow-lookup'))).toBe(true), { timeout: 15_000 });
+    expect(await host.inspect()).toMatchObject({ available: true });
+    expect(settled).toBe(false);
+    await expect(preparing).resolves.toMatchObject({ kind: 'preparation_failed', message: expect.stringContaining('slow-account') });
+    expect(runner.listTaskStateItems().find((task) => task.name === next.name)?.status).toBe('pending');
+    expect(runner.listTaskStateItems().find((task) => task.name === sibling.name)?.status).toBe('running');
+    expect(finished).not.toHaveBeenCalled();
+    writeFileSync(join(root, 'release-sibling'), '');
+    await vi.waitFor(() => expect(runner.listTaskStateItems().find((task) => task.name === sibling.name)?.status).toBe('completed'),
+      { timeout: 15_000 });
+  } finally {
+    writeFileSync(join(root, 'release-sibling'), '');
+    await host.close();
+  }
+}, 70_000);
+
+it.each(['success', 'missing-account', 'push-failure', 'push-timeout', 'expired'] as const)(
+  'uses the Manager credential within the initial remote base push deadline (%s)', async (result) => {
+  const goal = await createFixtureWorkerGoal();
+  const origin = join(root, 'origin.git');
+  fixtureGit('init', '--bare', '--quiet', origin);
+  fixtureGit('remote', 'add', 'origin', origin);
+  const git = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+  writeFileSync(join(root, 'bin', 'git'), `#!${process.execPath}
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+if (args.includes('push')) {
+  fs.appendFileSync(${JSON.stringify(join(root, 'pushes'))}, 'push\\n');
+  if (process.env.GH_TOKEN !== 'fixture-account-a-value' || process.env.GITHUB_TOKEN !== 'fixture-account-a-value') {
+    process.stderr.write('unexpected GitHub account'); process.exit(92);
+  }
+  if (${result === 'push-failure'}) {
+    process.stderr.write('fixture rejected push: ' + process.env.GH_TOKEN); process.exit(93);
+  }
+  if (${result === 'push-timeout'}) {
+    fs.writeFileSync(${JSON.stringify(join(root, 'push-pid'))}, String(process.pid));
+    process.on('SIGTERM', () => {});
+    setTimeout(() => process.exit(94), 35_000);
+    return;
+  }
+}
+const result = require('node:child_process').spawnSync(${JSON.stringify(git)}, args, { stdio: 'inherit' });
+process.exit(result.status ?? 1);
+`, { mode: 0o700 });
+  const runner = new TaskRunner(root);
+  const task = runner.addTask('remote work', { goal_id: goal.id, workflow: 'held', worktree: false });
+  assignFixtureAccount(result === 'missing-account' ? 'missing' : 'account-a');
+  const claim = { kind: 'claim' as const, taskName: task.name, workerId: 'remote', registrationGeneration: randomUUID(),
+    requestId: 'first-claim', leaseExpiresAt: Date.now() + 60_000 };
+  if (result === 'expired') {
+    const runtime = new BuiltinProjectRuntime(root, vi.fn(), vi.fn(), true);
+    try {
+      await expect(runtime.remote(claim, Date.now())).rejects.toThrow('Remote claim base push timed out');
+      expect(existsSync(join(root, 'pushes'))).toBe(false);
+      expect(runner.listTaskStateItems().find((record) => record.name === task.name)?.status).toBe('pending');
+    } finally { await runtime.close(); }
+    return;
+  }
+  const host = new BuiltinProjectHost(root, getGlobalConfigDir(), vi.fn(), true);
+  try {
+    if (result !== 'success') {
+      const failure = await host.remote(claim).catch((reason: unknown) => reason);
+      expect(failure).toBeInstanceOf(Error);
+      if (result === 'missing-account') {
+        expect((failure as Error).message).toMatch(/missing.*gh auth login/);
+        expect(existsSync(join(root, 'pushes'))).toBe(false);
+      } else if (result === 'push-failure') {
+        expect((failure as Error).message).toContain('fixture rejected push: [REDACTED]');
+        expect((failure as Error).message).not.toContain('fixture-account-a-value');
+      } else {
+        expect((failure as Error).message).toBe('Remote claim base push timed out');
+        const pid = Number(readFileSync(join(root, 'push-pid'), 'utf8'));
+        expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }));
+        expect(await host.inspect()).toMatchObject({ available: true, tasks: [{ taskName: task.name }] });
+      }
+      expect(runner.listTaskStateItems().find((record) => record.name === task.name)?.status).toBe('pending');
+      return;
+    }
+    const reply = await host.remote(claim);
+    if (reply.kind !== 'claim' || reply.assignment === null) throw new Error('Expected remote assignment');
+    expect(JSON.stringify(reply)).not.toContain('fixture-account-a-value');
+    expect(fixtureGit('--git-dir', origin, 'rev-parse', goal.branch)).toBe(reply.assignment.originalSha);
+
+    assignFixtureAccount('missing');
+    const assignment = executionIdentity(reply.assignment);
+    expect(await host.remote({ kind: 'renew', assignment, now: Date.now(), leaseExpiresAt: Date.now() + 60_000 }))
+      .toMatchObject({ kind: 'updated', record: { status: 'running' } });
+    await host.remote({ kind: 'fail', assignment, reason: 'fixture interruption' });
+    runner.requeueTask(task.name, ['failed']);
+    expect(await host.remote({ ...claim, requestId: 'retry-claim' }))
+      .toMatchObject({ kind: 'claim', assignment: { taskName: task.name } });
+    expect(readFileSync(join(root, 'pushes'), 'utf8')).toBe('push\n');
+  } finally { await host.close(); }
+}, 45_000);
+
+it('uses the selected token through real Git credential resolution for direct and safe Git environments', async () => {
+  for (const account of ['account-a', 'account-b']) await withGithubAccount(account, async () => {
+    for (const env of [buildChildProcessEnv(), await buildSafeGitEnvironment(root, { allowGitHooks: false, allowGitFilters: false })]) {
+      const credential = execFileSync('git', ['credential', 'fill'], { cwd: root, env, encoding: 'utf8',
+        input: 'protocol=https\nhost=github.com\n\n', stdio: ['pipe', 'pipe', 'pipe'] });
+      expect(credential).toContain(`password=fixture-${account}-value`);
+      const configArgs = Object.entries(env).filter(([key]) => key.startsWith('GIT_CONFIG_VALUE_')).map(([, value]) => value);
+      expect(configArgs.join('\n')).not.toContain(`fixture-${account}-value`);
+      for (const remote of ['git@github.com:owner/repo.git', 'ssh://git@github.com/owner/repo.git',
+        'ssh://git@github.com:22/owner/repo.git', 'ssh://git@github.com:443/owner/repo.git',
+        'ssh://git@ssh.github.com:443/owner/repo.git', 'git+ssh://git@github.com/owner/repo.git',
+        'ssh+git://git@github.com/owner/repo.git']) {
+        let message = '';
+        try { execFileSync('git', ['-c', 'protocol.allow=never', 'ls-remote', remote], { cwd: root, env, stdio: 'pipe' }); }
+        catch (error) { message = String(error); }
+        expect(message).toContain("transport 'https' not allowed");
+      }
+    }
+  });
+  expect(process.env.GH_TOKEN).toBe('ambient-fixture-value');
+});
+
+it('does not write the assigned token to runtime preparation files or mutate parent authentication', async () => {
+  const before = { ...process.env };
+  try {
+    await withGithubAccount('account-a', async () => {
+      const prepared = prepareRuntimeEnvironment(root, { prepare: ['node'] });
+      expect(prepared).toBeDefined();
+      const source = readFileSync(prepared!.envFile, 'utf8');
+      expect(source).not.toContain('fixture-account-a-value');
+      expect(source).not.toContain('GH_TOKEN'); expect(prepared!.injectedEnv).not.toHaveProperty('GH_TOKEN');
+    });
+  } finally {
+    for (const key of Object.keys(process.env)) if (!Object.hasOwn(before, key)) delete process.env[key];
+    Object.assign(process.env, before);
+  }
+  expect(process.env.GH_TOKEN).toBe('ambient-fixture-value');
+});
+
+it('does not invoke Git when the named account is unavailable', async () => {
+  const action = vi.fn(async () => execFileSync('git', ['credential', 'fill'], { cwd: root }));
+  await expect(withGithubAccount('missing', action)).rejects.toThrow('gh auth login');
+  expect(action).not.toHaveBeenCalled();
+});
+
+it('rejects preparation output containing an assigned token before creating env.sh', async () => {
+  const script = join(root, 'prepare.sh');
+  writeFileSync(script, 'printf "RESULT=%s\\n" "$GH_TOKEN"\n');
+  await withGithubAccount('account-a', async () => {
+    expect(() => prepareRuntimeEnvironment(root, { prepare: [script] })).toThrow('must not persist execution credentials');
+    expect(existsSync(join(root, '.takt', '.runtime', 'env.sh'))).toBe(false);
+  });
+});
+
+it('creates, saves and injects an ordinary runtime path emitted by a prepare script', async () => {
+  const before = { ...process.env };
+  const script = join(root, 'prepare-path.sh');
+  const ordinary = join(root, '.takt', '.runtime', 'ordinary');
+  writeFileSync(script, 'printf "RESULT=%s/ordinary\\n" "$TAKT_RUNTIME_ROOT"\n');
+  try {
+    await withGithubAccount(undefined, async () => {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const prepared = prepareRuntimeEnvironment(root, { prepare: [script] });
+        expect(existsSync(ordinary)).toBe(true);
+        expect(prepared!.injectedEnv.RESULT).toBe(ordinary);
+        expect(readFileSync(prepared!.envFile, 'utf8')).toContain(`export RESULT='${ordinary}'`);
+        expect(process.env.RESULT).toBe(ordinary);
+        expect(process.env.GH_TOKEN).toBe(before.GH_TOKEN);
+        expect(process.env.GITHUB_TOKEN).toBe(before.GITHUB_TOKEN);
+      }
+    });
+  } finally {
+    for (const key of Object.keys(process.env)) if (!Object.hasOwn(before, key)) delete process.env[key];
+    Object.assign(process.env, before);
+  }
+});
+
+it.each((['GH_TOKEN', 'GITHUB_TOKEN'] as const).flatMap((key) => [false, true].map((existing) => ({ key, existing }))))(
+  'rejects an inherited $key in a runtime directory name before creation (existing: $existing)', async ({ key, existing }) => {
+    const before = { ...process.env };
+    const script = join(root, 'prepare-path.sh');
+    const runtimeRoot = join(root, '.takt', '.runtime');
+    const envFile = join(runtimeRoot, 'env.sh');
+    const ordinary = join(runtimeRoot, 'ordinary');
+    const secretPath = join(runtimeRoot, process.env[key]!);
+    try {
+      await withGithubAccount(undefined, async () => {
+        if (existing) {
+          writeFileSync(script, 'printf "RESULT=%s/ordinary\\n" "$TAKT_RUNTIME_ROOT"\n');
+          prepareRuntimeEnvironment(root, { prepare: [script] });
+          expect(existsSync(ordinary)).toBe(true);
+        } else expect(existsSync(runtimeRoot)).toBe(false);
+        const previousFile = existing ? readFileSync(envFile, 'utf8') : undefined;
+        const previousEnv = { ...process.env };
+        writeFileSync(script, `test "$GH_TOKEN" = 'ambient-fixture-value' && test "$GITHUB_TOKEN" = 'other-ambient-fixture' || exit 9\nprintf 'RESULT=%s/%s\\n' "$TAKT_RUNTIME_ROOT" "$${key}"\n`);
+        let failure: unknown;
+        try { prepareRuntimeEnvironment(root, { prepare: [script] }); }
+        catch (error) { failure = error; }
+        expect(existsSync(secretPath)).toBe(false);
+        expect(failure).toBeInstanceOf(Error);
+        const message = (failure as Error).message;
+        expect(message).toBe('Runtime preparation must not persist execution credentials');
+        expect(message).not.toContain(previousEnv.GH_TOKEN!);
+        expect(message).not.toContain(previousEnv.GITHUB_TOKEN!);
+        expect(process.env).toEqual(previousEnv);
+        if (existing) {
+          expect(existsSync(ordinary)).toBe(true);
+          expect(readFileSync(envFile, 'utf8')).toBe(previousFile);
+        } else {
+          expect(existsSync(runtimeRoot)).toBe(false);
+          expect(existsSync(envFile)).toBe(false);
+        }
+      });
+    } finally {
+      for (const key of Object.keys(process.env)) if (!Object.hasOwn(before, key)) delete process.env[key];
+      Object.assign(process.env, before);
+    }
+  },
+);
+
+it.each(['GH_TOKEN', 'GITHUB_TOKEN'] as const)('rejects inherited %s in preparation output before writing or injecting it', async (key) => {
+  const before = { ...process.env };
+  const script = join(root, 'prepare.sh');
+  const envFile = join(root, '.takt', '.runtime', 'env.sh');
+  try {
+    await withGithubAccount(undefined, async () => {
+      for (const existing of [false, true]) {
+        if (existing) {
+          writeFileSync(script, 'printf "RESULT=ordinary\\n"\n');
+          prepareRuntimeEnvironment(root, { prepare: [script] });
+        }
+        const previousFile = existing ? readFileSync(envFile, 'utf8') : undefined;
+        const previousEnv = { ...process.env };
+        for (const outputKey of ['RESULT', key]) {
+          writeFileSync(script, `test "$GH_TOKEN" = 'ambient-fixture-value' && test "$GITHUB_TOKEN" = 'other-ambient-fixture' || exit 9\nprintf '${outputKey}=%s\\n' "$${key}"\n`);
+          expect(() => prepareRuntimeEnvironment(root, { prepare: [script] })).toThrow('Runtime preparation must not persist execution credentials');
+          expect(process.env).toEqual(previousEnv);
+          if (existing) expect(readFileSync(envFile, 'utf8')).toBe(previousFile);
+          else expect(existsSync(envFile)).toBe(false);
+        }
+      }
+    });
+  } finally {
+    for (const key of Object.keys(process.env)) if (!Object.hasOwn(before, key)) delete process.env[key];
+    Object.assign(process.env, before);
+  }
+});
+
+it.each((['GH_TOKEN', 'GITHUB_TOKEN'] as const).flatMap((key) => ['', 'export '].map((prefix) => ({ key, prefix }))))(
+  'redacts inherited $key in invalid stdout keys while retaining diagnostics (prefix: $prefix)', async ({ key, prefix }) => {
+    const script = join(root, 'prepare-invalid-key.sh');
+    const before = { ...process.env };
+    await withGithubAccount(undefined, async () => {
+      for (const value of ['ordinary', `$${key}`]) {
+        writeFileSync(script, `test "$GH_TOKEN" = 'ambient-fixture-value' && test "$GITHUB_TOKEN" = 'other-ambient-fixture' || exit 9\nprintf '${prefix}BAD KEY %s=value\\n' "${value}"\nexit 0\n`);
+        let failure: unknown;
+        try { prepareRuntimeEnvironment(root, { prepare: [script] }); }
+        catch (error) { failure = error; }
+        expect(failure).toBeInstanceOf(Error);
+        const message = (failure as Error).message;
+        expect(message).toMatch(/invalid environment variable name/i);
+        expect(message).toContain(`BAD KEY ${value === 'ordinary' ? 'ordinary' : '[REDACTED]'}`);
+        const properties = JSON.stringify(Object.getOwnPropertyDescriptors(failure));
+        for (const token of [before.GH_TOKEN!, before.GITHUB_TOKEN!]) {
+          expect(message).not.toContain(token);
+          expect(properties).not.toContain(token);
+        }
+        expect((failure as Error).cause).toBeUndefined();
+        expect(existsSync(join(root, '.takt', '.runtime', 'env.sh'))).toBe(false);
+        expect(process.env).toEqual(before);
+      }
+    });
+  },
+);
+
+it.each(['GH_TOKEN', 'GITHUB_TOKEN'] as const)('redacts inherited %s in a failed prepare while retaining safe diagnostics', async (key) => {
+  const script = join(root, 'prepare-failure.sh');
+  const before = { ...process.env };
+  await withGithubAccount(undefined, async () => {
+    for (const value of ['ordinary', `$${key}`]) {
+      writeFileSync(script, `test "$GH_TOKEN" = 'ambient-fixture-value' && test "$GITHUB_TOKEN" = 'other-ambient-fixture' || exit 9\nprintf 'diagnostic %s\\n' "${value}" >&2\nexit 7\n`);
+      let failure: unknown;
+      try { prepareRuntimeEnvironment(root, { prepare: [script] }); }
+      catch (error) { failure = error; }
+      expect(failure).toBeInstanceOf(Error);
+      const message = (failure as Error).message;
+      expect(message).toContain(script);
+      expect(message).toContain(value === 'ordinary' ? 'diagnostic ordinary' : 'diagnostic [REDACTED]');
+      expect(message).not.toContain('ambient-fixture-value');
+      expect(message).not.toContain('other-ambient-fixture');
+      expect((failure as Error).cause).toBeUndefined();
+      expect(existsSync(join(root, '.takt', '.runtime', 'env.sh'))).toBe(false);
+      expect(process.env).toEqual(before);
+    }
+  });
+});
+
+it.each(['inherited', 'missing', 'empty'] as const)('preserves non-secret multi-script preparation with %s authentication', async (authentication) => {
+  if (authentication !== 'inherited') {
+    vi.stubEnv('GH_TOKEN', authentication === 'empty' ? '' : undefined);
+    vi.stubEnv('GITHUB_TOKEN', authentication === 'empty' ? '' : undefined);
+  }
+  const before = { ...process.env };
+  const first = join(root, 'prepare-first.sh');
+  const second = join(root, 'prepare-second.sh');
+  writeFileSync(first, 'printf "RESULT=ordinary\\n"\n');
+  writeFileSync(second, 'printf "COPIED=%s\\n" "$RESULT"\n');
+  try {
+    const prepared = await withGithubAccount(undefined, async () => prepareRuntimeEnvironment(root, { prepare: [first, second] }));
+    expect(prepared!.injectedEnv).toMatchObject({ RESULT: 'ordinary', COPIED: 'ordinary' });
+    expect(readFileSync(prepared!.envFile, 'utf8')).toContain("export COPIED='ordinary'");
+    expect(process.env.COPIED).toBe('ordinary');
+    expect(process.env.GH_TOKEN).toBe(before.GH_TOKEN);
+    expect(process.env.GITHUB_TOKEN).toBe(before.GITHUB_TOKEN);
+  } finally {
+    for (const key of Object.keys(process.env)) if (!Object.hasOwn(before, key)) delete process.env[key];
+    Object.assign(process.env, before);
+  }
+});
+
+it.each([false, true])('uses the assigned account at the HTTP goal publication boundary (unavailable: %s)', async (unavailable) => {
+  const git = (args: string[], input?: string) => execFileSync('git', args, { cwd: root, input, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }).trim();
+  const tree = git(['mktree'], '');
+  const author = ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test'];
+  const initial = git([...author, 'commit-tree', tree, '-m', 'Initial']);
+  git(['update-ref', 'refs/heads/main', initial]);
+  mkdirSync(join(root, '.takt'));
+  writeFileSync(join(root, '.takt', 'config.yaml'), 'provider: mock\nvcs_provider: github\nbranch_name_strategy: romaji\nmanager:\n  main_merge: approve\n  auto_run: false\n');
+  const remote = join(root, '.takt', 'origin.git'); git(['init', '--bare', '--quiet', remote]);
+  git(['remote', 'add', 'origin', remote]); git(['push', 'origin', 'main']);
+  const goal = await registerFixtureGoal(root);
+  const blob = git(['hash-object', '-w', '--stdin'], 'Result\n');
+  const changedTree = git(['mktree'], `100644 blob ${blob}\tresult.txt\n`);
+  const sha = git([...author, 'commit-tree', changedTree, '-p', initial, '-m', 'Result']);
+  git(['update-ref', `refs/heads/${goal.branch}`, sha]);
+  const config = getGlobalConfigDir();
+  writeFileSync(join(config, 'config.yaml'), `daemon:\n  manager_github_accounts:\n    ${conversationId({ kind: 'repository', repositoryDirectory: root })}: ${unavailable ? 'missing' : 'account-a'}\n`);
+  const connection = await connectTestManagerMcp(root);
+  try {
+    const response = await connection.client.callTool({ name: 'takt_complete_goal', arguments: {
+      cwd: root, goalId, expectedSha: sha, summary: 'Verified result', humanChecks: 'Inspect result.txt',
+    } });
+    const saved = await new GoalStore(root).get(goalId);
+    if (unavailable) {
+      expect(response.isError).toBe(true);
+      expect(firstTextContent(response.content)).toContain('missing');
+      expect(firstTextContent(response.content)).toContain('gh auth login');
+      expect(saved.status).toBe('created'); expect(saved.pullRequest).toBeUndefined();
+      expect(git(['ls-remote', remote, `refs/heads/${goal.branch}`])).toBe('');
+    } else {
+      expect(response.isError, firstTextContent(response.content)).not.toBe(true);
+      expect(saved).toMatchObject({ status: 'awaiting_merge', pullRequest: { number: 9, url: 'https://github.com/owner/repo/pull/9' } });
+      expect(git(['--git-dir', remote, 'rev-parse', goal.branch])).toBe(sha);
+    }
+    for (const record of [response, saved]) expect(JSON.stringify(record)).not.toContain('fixture-account-a-value');
+    expect(process.env.GH_TOKEN).toBe('ambient-fixture-value');
+  } finally { await connection.dispose(); }
+});
+
+it('uses the manager account in a real workflow command, Git helper and merge effect while redacting command output', async () => {
+  mkdirSync(join(root, '.takt'));
+  writeFileSync(join(root, '.takt', 'config.yaml'), 'provider: mock\nvcs_provider: github\nworkflow_system_commands:\n  custom_scripts: true\n');
+  initGitProvider(root);
+  const directory = getGlobalConfigDir();
+  const id = conversationId({ kind: 'repository', repositoryDirectory: root });
+  writeFileSync(join(directory, 'config.yaml'), `daemon:\n  manager_github_accounts:\n    ${id}: account-a\n`);
+  const config = normalizeWorkflowConfig({ name: 'manager-auth', initial_step: 'operate', max_steps: 1, steps: [{
+    name: 'operate', mode: 'system',
+    system_inputs: [{ type: 'command', as: 'operation', timeout_ms: 5000,
+      command: "gh pr create && printf 'protocol=https\\nhost=github.com\\n\\n' | git credential fill" }],
+    effects: [{ type: 'merge_pr', pr: 9 }],
+    rules: [{ condition: 'when(context.operate.operation.exit_code == 0)', next: 'COMPLETE' },
+      { condition: 'when(true)', next: 'ABORT' }],
+  }] }, root, undefined, undefined, undefined, undefined, undefined, undefined,
+  { workflowSystemCommandsPolicy: { customScripts: true } });
+  const engine = new WorkflowEngine(config, root, 'Operate as the manager account', { provider: 'mock', projectCwd: root,
+    runPathsDirectory: join(root, 'runs'), reportDirName: 'manager-auth',
+    systemStepServicesFactory: createDefaultSystemStepServices });
+  const abortReasons: string[] = [];
+  engine.on('workflow:abort', (_step, reason) => { abortReasons.push(reason); });
+  const state = await withManagerGithubAccount(directory, id, () => engine.run());
+  expect(state.status, abortReasons.join('\n')).toBe('completed');
+  expect(state.effectResults.get('operate')).toMatchObject({ merge_pr: { success: true, failed: false } });
+  const serialized = JSON.stringify(state.systemContexts.get('operate'));
+  expect(serialized).toContain('https://github.com/owner/repo/pull/9');
+  expect(serialized).toContain('[REDACTED]');
+  expect(serialized).not.toContain('fixture-account-a-value');
+  expect(process.env.GH_TOKEN).toBe('ambient-fixture-value');
+});
+
+it('uses assigned authentication in a command gate and redacts its returned output and saved log', async () => {
+  const result = await withGithubAccount('account-a', () => runCommandQualityGate({ projectRoot: root,
+    gate: { type: 'command', name: 'assigned-gh', command: 'gh pr create && printf "%s" "$GH_TOKEN"', runAt: 'before_report' },
+  }));
+  expect(result.ok).toBe(true);
+  if (!result.ok) throw new Error('Command gate failed');
+  expect(result.stdout).toContain('https://github.com/owner/repo/pull/9');
+  expect(result.stdout).toContain('[REDACTED]');
+  expect(result.stdout).not.toContain('fixture-account-a-value');
+  expect(result.evidence).toBeDefined();
+  expect(readFileSync(join(root, result.evidence!.outputLogPath), 'utf8')).not.toContain('fixture-account-a-value');
+});

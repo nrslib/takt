@@ -3,8 +3,11 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { EventInput } from '../../core/daemon/events.js';
 import type { DaemonIngress } from '../../core/daemon/ports.js';
 import { MAX_WAIT_COMMAND_OUTPUT_BYTES, type WaitCommandCompleted, type WaitCommandInput } from '../../core/daemon/waitCommand.js';
+import { buildChildProcessEnv } from '../../shared/utils/child-process-env.js';
 import { getErrorMessage } from '../../shared/utils/error.js';
-import { truncateUtf8 } from '../../shared/utils/utf8.js';
+import { getExecutionSecrets } from '../../shared/utils/execution-secrets.js';
+import { sanitizeSensitiveText } from '../../shared/utils/sensitiveText.js';
+import { sliceUtf8 } from '../../shared/utils/utf8.js';
 import { isMissing } from './watchers/files.js';
 import type { WatchGoalReader } from './watchers/goalReader.js';
 import { startWaitCommand, type WaitCommandProcess, type WaitCommandStop } from './waitCommandProcess.js';
@@ -16,6 +19,34 @@ interface RunningCommand {
   stopRequested?: WaitCommandStop;
   termination?: Promise<boolean>;
   completion: Promise<void>;
+}
+
+function redactOutputTail(output: Buffer, patterns: readonly Buffer[]): string {
+  let start = Math.max(0, output.length - MAX_WAIT_COMMAND_OUTPUT_BYTES);
+  while (start < output.length && (output[start]! & 0xc0) === 0x80) start++;
+  const ranges: Array<{ start: number; end: number }> = [];
+  for (const pattern of patterns) {
+    let index = output.indexOf(pattern);
+    while (index !== -1) {
+      const end = index + pattern.length;
+      if (end > start) ranges.push({ start: Math.max(start, index), end });
+      index = output.indexOf(pattern, index + 1);
+    }
+  }
+  ranges.sort((a, b) => a.start - b.start || a.end - b.end);
+  const merged: typeof ranges = [];
+  for (const range of ranges) {
+    const previous = merged.at(-1);
+    if (previous !== undefined && range.start < previous.end) previous.end = Math.max(previous.end, range.end);
+    else merged.push({ ...range });
+  }
+  const parts: Buffer[] = [];
+  for (const range of merged) {
+    parts.push(output.subarray(start, range.start), Buffer.from('[REDACTED]'));
+    start = range.end;
+  }
+  parts.push(output.subarray(start));
+  return Buffer.concat(parts).toString('utf8');
 }
 
 /** 登録と子プロセスの寿命は daemon が所有し、ターン終了から独立させる。 */
@@ -86,8 +117,12 @@ export class DaemonWaitCommands {
   private async execute(id: string, conversationId: string, entry: RunningCommand): Promise<void> {
     const startedAt = Date.now();
     let tail = Buffer.alloc(0);
+    const secrets = [...getExecutionSecrets()];
+    let patterns: Buffer[] = [];
+    let capacity = MAX_WAIT_COMMAND_OUTPUT_BYTES;
     const collect = (chunk: Buffer): void => {
-      tail = Buffer.concat([tail, chunk]).subarray(-MAX_WAIT_COMMAND_OUTPUT_BYTES);
+      tail = chunk.length >= capacity ? Buffer.from(chunk.subarray(-capacity))
+        : Buffer.concat([tail.subarray(-Math.max(0, capacity - chunk.length)), chunk]);
     };
     let timer: ReturnType<typeof setTimeout> | undefined;
     let exitCode: number | null = null;
@@ -96,7 +131,13 @@ export class DaemonWaitCommands {
     try {
       if (this.closed) stopped = 'cancelled';
       else {
-        const managed = entry.managed = startWaitCommand(entry.input.command, entry.input.cwd, collect);
+        const env = buildChildProcessEnv();
+        secrets.push(...[env.GH_TOKEN, env.GITHUB_TOKEN].filter((value): value is string => value !== undefined && value.length > 0));
+        patterns = [...new Set(secrets.filter((value) => value.length > 0).flatMap((value) =>
+          [value, JSON.stringify(value).slice(1, -1), encodeURIComponent(value)]))].map((value) => Buffer.from(value));
+        // 末尾窓の先頭をまたぐ秘密値を照合できる分だけ、前方の文脈を保持する。
+        capacity += patterns.reduce((maximum, pattern) => Math.max(maximum, pattern.length - 1), 0);
+        const managed = entry.managed = startWaitCommand(entry.input.command, entry.input.cwd, env, collect);
         timer = setTimeout(() => this.stop(entry, 'timed_out'), entry.input.timeoutSeconds * 1000);
         const exit = await managed.wait();
         exitCode = exit.code;
@@ -110,15 +151,13 @@ export class DaemonWaitCommands {
       await entry.termination;
       entry.managed = undefined;
     }
-    // バッファ先頭が UTF-8 の途中なら、その文字を除いてバイト上限を保つ。
-    let offset = 0;
-    while (offset < tail.length && (tail[offset]! & 0xc0) === 0x80) offset++;
     const event: WaitCommandCompleted = {
       kind: 'wait_command_completed', id, repositoryDirectory: entry.repositoryDirectory,
       ...(entry.input.goalId === undefined ? {} : { goalId: entry.input.goalId }),
       description: entry.input.description, status: stopped ?? (exitCode === 0 ? 'succeeded' : 'failed'),
       exitCode, signal: exitSignal,
-      outputTail: truncateUtf8(tail.subarray(offset).toString('utf8'), MAX_WAIT_COMMAND_OUTPUT_BYTES).value,
+      outputTail: sliceUtf8(sanitizeSensitiveText(redactOutputTail(tail, patterns), secrets),
+        0, MAX_WAIT_COMMAND_OUTPUT_BYTES, true).content,
       durationMs: Date.now() - startedAt,
     };
     const eventId = `wait-command-${id}`;

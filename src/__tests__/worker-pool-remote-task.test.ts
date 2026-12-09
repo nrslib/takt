@@ -49,7 +49,7 @@ function fixture(previousGeneration = 0) {
     if (result !== undefined) state = TasksFileSchema.parse(result);
     return structuredClone(state);
   });
-  const lifecycle = new RemoteTaskLifecycle('/project', store, vi.fn());
+  const lifecycle = new RemoteTaskLifecycle('/project', store, vi.fn(), (push) => push());
   const claim = { kind: 'claim' as const, taskName: 'T', workerId: 'w1', registrationGeneration: randomUUID(), requestId: 'r1', leaseExpiresAt: 60_000 };
   return { lifecycle, claim, store, state: () => state };
 }
@@ -211,7 +211,7 @@ it.each([false, true])('preserves received PR results and completion replay afte
   expect(doubles.event.mock.calls[0]![1]).toMatchObject({ result: { success: !prFailed, sha: artifacts.sha } });
   if (prFailed) expect(f.state().tasks[0]!.failure?.error).toBe('PR creation failed: Failed to update pull request comment.');
   else expect(f.state().tasks[0]!.pr_url).toBe('https://example.test/pr/17');
-  const restored = new RemoteTaskLifecycle('/project', f.store, () => {});
+  const restored = new RemoteTaskLifecycle('/project', f.store, () => {}, (push) => push());
   expect(restored.records()[0]?.status).toBe(prFailed ? 'pr_failed' : 'completed');
   const reply = await restored.request(request, 1);
   expect(reply).toMatchObject({ kind: 'updated', record: { status: prFailed ? 'pr_failed' : 'completed' } });
@@ -379,7 +379,7 @@ it.each(['fail', 'finish'] as const)('reserves the original worker after a remot
   expect(f.state().tasks[0]).toMatchObject({ status: 'failed', remote_assignment: {
     executionId: identity.executionId, workerName: 'w1', retryReservation: true,
   } });
-  const restored = new RemoteTaskLifecycle('/project', f.store, vi.fn());
+  const restored = new RemoteTaskLifecycle('/project', f.store, vi.fn(), (push) => push());
   expect(restored.records()).toEqual([expect.objectContaining({ status: 'failed', assignment: expect.objectContaining({
     executionId: identity.executionId, retryReservation: true,
   }) })]);

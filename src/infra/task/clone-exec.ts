@@ -11,6 +11,8 @@ import {
 import { loadProjectConfig } from '../config/index.js';
 import { isTaskAbortError, TASK_EXECUTION_ABORTED_MESSAGE } from './clone-errors.js';
 import { buildChildProcessEnv } from '../../shared/utils/child-process-env.js';
+import { executionEnvironment } from '../../shared/utils/execution-env.js';
+import { GITHUB_ACCOUNT_GIT_CONFIG } from '../../shared/utils/github-account-git.js';
 
 const log = createLogger('clone');
 const CLONE_FAILED_MESSAGE = 'Git clone failed';
@@ -107,7 +109,19 @@ function cloneFailedError(error: unknown, attempt: 'reference' | 'direct'): Erro
 }
 
 function isolatedGitEnv(): NodeJS.ProcessEnv {
-  return { ...buildChildProcessEnv(), ...ISOLATED_GIT_ENV };
+  const snapshot = executionEnvironment({});
+  const env: NodeJS.ProcessEnv = {
+    ...buildChildProcessEnv(process.env, { executionEnvironmentSnapshot: snapshot }),
+    ...ISOLATED_GIT_ENV,
+  };
+  if (snapshot.GH_TOKEN !== undefined) {
+    env.GIT_CONFIG_COUNT = String(1 + GITHUB_ACCOUNT_GIT_CONFIG.length);
+    GITHUB_ACCOUNT_GIT_CONFIG.forEach(([key, value], offset) => {
+      env[`GIT_CONFIG_KEY_${offset + 1}`] = key;
+      env[`GIT_CONFIG_VALUE_${offset + 1}`] = value;
+    });
+  }
+  return env;
 }
 
 function runIsolatedGitCommandSync(gitCwd: string, args: string[]): Buffer {
@@ -398,7 +412,7 @@ export function runGitCommandAbortable(
       cwd: gitCwd,
       stdio: 'pipe',
       detached: true,
-      env,
+      env: env ?? buildChildProcessEnv(),
     });
 
     let stdout = '';

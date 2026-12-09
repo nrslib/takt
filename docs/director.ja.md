@@ -44,6 +44,8 @@ workspace 内のゴール一覧・詳細・質問一覧・質問詳細を確認�
 
 本文中の `takt_add_manager` などは director が使う道具の名前です。利用者は会話で依頼します。
 
+GitHub アカウントも指定する場合は「この manager は gh の nrslib を使って」と伝えます。Director は `takt_add_manager` の `githubAccount` で指定できます。既存 manager の変更・解除には `takt_set_manager_github_account` の `managerId` と `githubAccount` を使い、解除は `null` で指定します。設定ファイルの編集も同じ保存先へ反映されます。保存先は `TAKT_CONFIG_DIR`（未指定なら `~/.takt`）の `config.yaml` にある `daemon.manager_github_accounts` です。workspace 内は1つのアカウントを共有します。変更後の操作から反映され、未指定時は従来の daemon 認証を使います。トークン取得に失敗した操作は止まり、対象ユーザー名と gh のログイン手順が返ります。詳細は[設定ガイド](./configuration.ja.md#manager-の-github-アカウント)を参照してください。
+
 ## 登録案を確認する
 
 担当と作業内容が固まると、director が登録案を作る操作を案内します。TUI の会話欄では `/make-goal` を入力してください。Slack の会話スレッドでは `make-goal` だけをメッセージとして送ってください。担当 manager、リポジトリ、目的、範囲外、受け入れ条件、Gherkin、制約を含む登録案が作られ、会話に案の ID と版が表示されます。承認待ちの案は複数持てます。別の依頼の案を作っても既存の案は残ります。作り直すときは対象の ID と変更内容を伝えてください。更新されると同じ ID の版が上がります。どの案か決められない場合は director が聞き返します。

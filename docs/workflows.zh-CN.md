@@ -710,6 +710,8 @@ steps:
 
 结果包含 `exit_code`（无法取得时为 `null`）、`timed_out`、`stdout` 和 `stderr`。仅当指定 `output: json`、退出码为 0、未超时且解析成功时才包含 `json`。非零退出和超时作为结果交给 rules。stdout 与 stderr 合计超过 65536 字节、启动失败、成功退出时的 JSON 无效都会使 step 失败，不执行 effects 或 rules。
 
+TAKT 在公开结果或写入上一响应的结构化输出前，会隐藏 JSON 字符串值和对象键中已注册的执行秘密值。无需转换的键保留原名。如果隐藏后的键发生冲突，TAKT 会先保留所有无需转换的键，再依次添加 `#1`、`#2` 等后缀以选择未使用的键名，保留每个值。例如，注册 `fixture-key-token` 后，`{"fixture-key-token":1,"[REDACTED]":2}` 会变为 `{"[REDACTED]#1":1,"[REDACTED]":2}`。`stdout` 和 `stderr` 按文本进行隐藏，不会从 `json` 重新生成，因此发生键冲突时，解析隐藏后的 `stdout` 可能得到与 `json` 不同的结果。
+
 条件求值时还可用 `context.approval...` 引用当前 command binding；同名的现有 step scope 优先。持久化的 context 和后续 instruction 使用完整的 `context.check.approval...` scope。
 
 TAKT 不展开 command 占位符，也不追加参数。`TAKT_PREVIOUS_RESPONSE_FILE` 提供上一响应正文的私有文件路径，没有正文时文件为空。仅当同一响应有结构化输出时才设置 `TAKT_PREVIOUS_STRUCTURED_OUTPUT_FILE`。脚本负责读取文件并验证内容。文件保留在 run context 中作为运行产物。环境变量仅包含 command gate 的基本允许列表及这两个文件路径。
