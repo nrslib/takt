@@ -23,6 +23,9 @@ export type DirectorOperationResult = {
 };
 
 type NamedItem = { id: string; name: string };
+export type BoardActivity =
+  | { status: 'running' | 'finishing' | 'queued'; task: { name: string; workflow?: string }; taskCount: number }
+  | { status: 'waiting' | 'unavailable' };
 export type Goal = {
   id: string;
   goalId: string;
@@ -33,6 +36,7 @@ export type Goal = {
   lane: 'attention' | 'work' | 'merge' | 'done';
   executionStatus: 'active' | 'paused' | 'aborted';
   preparedPrNumber?: number;
+  activity?: BoardActivity;
 };
 export type Inquiry = {
   id: string;

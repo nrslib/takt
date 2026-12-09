@@ -1,4 +1,4 @@
-import { basename, resolve } from 'node:path';
+import { basename } from 'node:path';
 import type { WorkerPoolInspection } from '../../core/worker-pool/inspection.js';
 import { conversationId } from '../../infra/conversations/identity.js';
 import { readWatchTasks, type WatchTask } from '../../infra/task/taskStateReader.js';
@@ -12,7 +12,7 @@ import type { AgentLog, AgentLogEvent, Worker } from './director-api.js';
 import { dashboardId } from './director-view-data.js';
 import type { RunLogEvent } from './run-log-cache.js';
 import { readLocalRunLogs } from './run-store.js';
-import { resolveTaskRunDirectory } from '../tasks/taskStateWorktreeOwnership.js';
+import { resolveWatchTaskRunDirectory } from '../tasks/taskStateWorktreeOwnership.js';
 
 type Assignment = WorkerPoolInspection['assignments'][number];
 type TaskObservation = { kind: 'observed'; tasks: readonly WatchTask[] } | { kind: 'incomplete' };
@@ -59,15 +59,6 @@ function taskKey(assignment: Assignment, task: WatchTask | undefined): string {
     assignment.projectId, assignment.taskName, assignment.workerName, assignment.registrationGeneration,
     task?.execution_id, task?.run_slug,
   ]));
-}
-
-function runDirectory(project: string, task: WatchTask): string {
-  return resolveTaskRunDirectory(project, {
-    worktree: task.worktree,
-    worktreePath: task.worktree_path === undefined ? undefined : resolve(project, task.worktree_path),
-    branch: task.branch,
-    mergeTask: task.merge_task, remoteAssignment: task.remote_assignment,
-  });
 }
 
 function hasLiveRun(task: WatchTask | undefined): task is WatchTask & { execution_id: string; run_slug: string } {
@@ -134,11 +125,11 @@ export async function workerLog(inventory: WorkerPoolInspection, managers: reado
   if (task.status === 'incomplete') return { status: 'incomplete' };
   if (!hasLiveRun(running)) return { status: 'unavailable' };
   try {
-    const directory = runDirectory(assignment.projectId, running);
+    const directory = resolveWatchTaskRunDirectory(assignment.projectId, running);
     const { meta, logs } = await readLocalRunLogs(directory, running.run_slug);
     const current = runningTask(await readWatchTasks(assignment.projectId), assignment);
     if (!hasLiveRun(current) || taskKey(assignment, current) !== id
-      || runDirectory(assignment.projectId, current) !== directory) return { status: 'unavailable' };
+      || resolveWatchTaskRunDirectory(assignment.projectId, current) !== directory) return { status: 'unavailable' };
     const events = logs.events.map(displayEvent).filter((event) => event !== undefined);
     return {
       status: logs.warnings.length > 0 ? 'incomplete' : events.length > 0 ? 'available' : 'empty',

@@ -28,8 +28,8 @@ export function DirectorDashboard() {
   const { surface } = view;
   const conversation = view.surface === 'conversation' ? view : view.surface === 'board' ? view.chat : null;
   const observingAgents = surface === 'agents';
-  const { inventory, goal, target, scope, before, hasSnapshot, page, nextHistory, workers, feedback, refresh, refreshVersion }
-    = useDashboardData(conversation, history, observingAgents);
+  const { inventory, goal, target, scope, before, hasSnapshot, boardActivityCurrent, page, nextHistory, workers, feedback, refresh, refreshVersion }
+    = useDashboardData(conversation, history, observingAgents, surface === 'board');
   const conversationVisible = target !== null;
   const agent = describeAgent(inventory, workers.workers, selection.agent);
   const task = agent.kind === 'worker' ? agent.tasks.find(({ id }) => id === selection.task)?.id ?? agent.tasks[0]?.id ?? null : null;
@@ -100,7 +100,7 @@ export function DirectorDashboard() {
           <p role="status">{feedback.message}</p>
           {feedback.retry && <button type="button" onClick={refresh}>再試行</button>}
         </div>
-        <ProgressBoard inventory={inventory} visible={surface === 'board'} selectedGoal={goal?.id} onGoal={openGoal}
+        <ProgressBoard inventory={inventory} visible={surface === 'board'} selectedGoal={goal?.id} activityCurrent={boardActivityCurrent} onGoal={openGoal}
           boardRef={boardRegion} rowsRef={boardRows} headingRef={boardHeading} />
         <Conversation name={conversationName} target={target ?? DIRECTOR} scope={scope} goal={goal} isDirector={target === DIRECTOR}
           visible={conversationVisible} headingRef={conversationVisible ? heading : null} page={page} before={before}

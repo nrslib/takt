@@ -78,8 +78,9 @@ async function directorQuery(path, signal) {
   }
 }
 
-export function getDirectorState(target, before, signal) {
+export function getDirectorState(target, before, signal, board = false) {
   const params = new URLSearchParams();
+  if (board) params.set('board', '1');
   if (target !== null) params.set('target', target);
   if (before !== null) {
     params.set('beforeSequence', String(before.sequence));

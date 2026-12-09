@@ -1,17 +1,19 @@
 import { createHash } from 'node:crypto';
 import { basename } from 'node:path';
 import { conversationId } from '../../infra/conversations/identity.js';
-import { isGoalFinished } from '../../infra/goals/activity.js';
+import { hasFailedGoalWork, isGoalAwaitingHumanMerge, isGoalFinished } from '../../infra/goals/activity.js';
 import { compareInquiries } from '../../infra/goals/inquiry-order.js';
+import type { WatchTask } from '../../infra/task/taskStateReader.js';
 import type { ConversationClientSnapshot } from '../manager/conversationIpcClient.js';
 import { isPendingHumanQuestion } from '../manager/inquiryAnswer.js';
 import { snapshotItemKey, type SnapshotDisplayItem } from '../manager/snapshotChanges.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitive-text.js';
-import type { AgentLog, AgentLogEvent, ConversationPage, Goal, HistoryCursor, HistoryEntry, Inventory } from './director-api.js';
+import type { AgentLog, AgentLogEvent, BoardActivity, ConversationPage, Goal, HistoryCursor, HistoryEntry, Inventory } from './director-api.js';
 
 export const HISTORY_PAGE_SIZE = 10;
 export type DirectorGoal = Extract<SnapshotDisplayItem, { kind: 'director_goal' }>;
 export type DirectorInquiry = Extract<SnapshotDisplayItem, { kind: 'inquiry' }>;
+export type BoardGoalObservation = Pick<Goal, 'lane' | 'preparedPrNumber'> & { activity?: BoardActivity };
 
 export function dashboardId(key: string): string {
   return createHash('sha256').update(key).digest('hex');
@@ -29,10 +31,13 @@ function sameGoal(inquiry: DirectorInquiry['inquiry']['target'], goal: DirectorG
   return inquiry.goalId === goal.id && inquiry.repositoryDirectory === goal.repositoryDirectory;
 }
 
-function goalLane(goal: DirectorGoal['goal'], requiresAnswer: boolean): Goal['lane'] {
+export function goalLane(item: DirectorGoal, inquiries: readonly DirectorInquiry[], tasks?: readonly WatchTask[]): Goal['lane'] {
+  const { goal } = item;
   if (isGoalFinished(goal)) return 'done';
-  if (requiresAnswer || goal.executionStatus === 'paused') return 'attention';
-  if (goal.awaitingHumanMerge) return 'merge';
+  const requiresAnswer = inquiries.some(({ inquiry }) => sameGoal(inquiry.target, goal));
+  const failed = tasks === undefined ? item.needsAttention === true : hasFailedGoalWork(goal, tasks);
+  if (requiresAnswer || goal.executionStatus === 'paused' || failed) return 'attention';
+  if (tasks === undefined ? goal.awaitingHumanMerge : isGoalAwaitingHumanMerge(goal, tasks)) return 'merge';
   return 'work';
 }
 
@@ -42,7 +47,8 @@ export function goalMessage(item: DirectorGoal, text: string): string {
   return `ゴールに関する相談です。対象のゴールを参照して回答してください。\n${JSON.stringify(reference)}\n\n${text}`;
 }
 
-export function displayInventory({ managers, goals, inquiries, running, incomplete }: ReturnType<typeof directorInventory>): Inventory {
+export function displayInventory({ managers, goals, inquiries, running, incomplete }: ReturnType<typeof directorInventory>,
+  board?: ReadonlyMap<DirectorGoal, BoardGoalObservation>): Inventory {
   return {
     running,
     incomplete,
@@ -51,17 +57,23 @@ export function displayInventory({ managers, goals, inquiries, running, incomple
       name: manager.kind === 'workspace' ? manager.name : basename(manager.repositoryDirectory),
       repositories: manager.repositoryDirectories.map((directory) => ({ id: dashboardId(directory), name: basename(directory) })),
     })),
-    goals: goals.map((item) => ({
-      id: dashboardId(snapshotItemKey(item)),
-      goalId: item.goal.id,
-      managerId: item.managerId,
-      repository: basename(item.goal.repositoryDirectory),
-      repositoryId: dashboardId(item.goal.repositoryDirectory),
-      objective: item.goal.objective,
-      lane: goalLane(item.goal, item.needsAttention === true || inquiries.some(({ inquiry }) => sameGoal(inquiry.target, item.goal))),
-      executionStatus: item.goal.executionStatus,
-      preparedPrNumber: item.preparedPr?.number,
-    })),
+    goals: goals.map((item) => {
+      const observed = board?.get(item);
+      const lane = observed?.lane ?? goalLane(item, inquiries);
+      const unavailable = board !== undefined && observed === undefined && item.goal.executionStatus === 'active' && lane !== 'done';
+      return {
+        id: dashboardId(snapshotItemKey(item)),
+        goalId: item.goal.id,
+        managerId: item.managerId,
+        repository: basename(item.goal.repositoryDirectory),
+        repositoryId: dashboardId(item.goal.repositoryDirectory),
+        objective: item.goal.objective,
+        lane,
+        executionStatus: item.goal.executionStatus,
+        preparedPrNumber: observed === undefined ? item.preparedPr?.number : observed.preparedPrNumber,
+        activity: unavailable ? { status: 'unavailable' as const } : observed?.activity,
+      };
+    }),
     inquiries: [...inquiries].sort(({ inquiry: left }, { inquiry: right }) =>
       compareInquiries({ ...left.target, question: left.question }, { ...right.target, question: right.question }),
     ).map((item) => {

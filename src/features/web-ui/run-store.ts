@@ -1117,11 +1117,20 @@ export interface RunOccurrenceArtifacts {
   readonly outcome?: RunOccurrenceOutcome;
 }
 
-export async function readLocalRunLogs(projectDirectory: string, slug: string): Promise<{ meta: RunMeta; logs: RunLogArtifacts }> {
+async function openLocalRun(projectDirectory: string, slug: string) {
   assertRunSlug(slug);
   const location = { stateDirectory: projectDirectory, runsDirectory: resolve(projectDirectory, '.takt', 'runs') };
   const snapshot = await captureRunsRoot(await resolveRunsRootDirectory(location));
   const meta = await loadRunMeta(location, snapshot, slug);
+  return { location, snapshot, meta };
+}
+
+export async function readLocalRunWorkflow(projectDirectory: string, slug: string): Promise<string> {
+  return (await openLocalRun(projectDirectory, slug)).meta.workflow;
+}
+
+export async function readLocalRunLogs(projectDirectory: string, slug: string): Promise<{ meta: RunMeta; logs: RunLogArtifacts }> {
+  const { location, snapshot, meta } = await openLocalRun(projectDirectory, slug);
   const logs = await loadLogArtifacts(location, snapshot, meta);
   return { meta, logs };
 }

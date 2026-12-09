@@ -16,7 +16,7 @@ import { DaemonRouting, projectKey, routeAssignment } from './routing.js';
 import { projectManagerDisplayEvents } from '../manager/savedEvents.js';
 import { globalDaemonConfiguration, readDaemonConfiguration } from './configuration.js';
 import { readWatchTasks, TASKS_FILE_NAME, type WatchTask } from './watchers/state.js';
-import { isGoalAwaitingHumanMerge } from '../../infra/goals/activity.js';
+import { hasFailedGoalWork, isGoalAwaitingHumanMerge } from '../../infra/goals/activity.js';
 import { conversationId } from '../../infra/conversations/identity.js';
 import { DirectorManagerStateStore } from '../../infra/director/managerState.js';
 import { watchGoalDirectory } from './watchers/goalPaths.js';
@@ -30,12 +30,6 @@ function readDiagnostic(path: string, error: unknown): SnapshotItem {
 function displayGoal(goal: Goal, directory: string, tasks: readonly WatchTask[]): ConversationDisplayGoal {
   return { id: goal.id, objective: goal.objective, status: goal.status, executionStatus: goal.executionStatus,
     repositoryDirectory: directory, awaitingHumanMerge: isGoalAwaitingHumanMerge(goal, tasks) };
-}
-
-function hasFailedWork(goal: Goal, tasks: readonly WatchTask[]): boolean {
-  const related = tasks.filter((task) => task.goal_id === goal.id);
-  if (related.some((task) => task.status === 'pending' || task.status === 'running')) return false;
-  return related.some(({ status }) => status === 'failed' || status === 'exceeded' || status === 'pr_failed');
 }
 
 function* goalInquiries(goal: Goal, directory: string): Generator<SnapshotItem> {
@@ -183,7 +177,7 @@ export async function* directorProjection(routing: DaemonRouting, files: DaemonD
           } catch (error) { yield readDiagnostic(path + ' (PR preparation)', error); }
           yield {
             kind: 'director_goal', goal: displayGoal(goal, directory, tasks), managerId,
-            ...(hasFailedWork(goal, tasks) ? { needsAttention: true } : {}),
+            ...(hasFailedGoalWork(goal, tasks) ? { needsAttention: true } : {}),
             ...(preparedPr === undefined ? {} : { preparedPr }),
           };
           yield* goalInquiries(goal, directory);

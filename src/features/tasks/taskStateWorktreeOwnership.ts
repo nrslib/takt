@@ -1,12 +1,23 @@
 import * as path from 'node:path';
 import { getCloneMetaPath } from '../../infra/task/clone-meta.js';
 import type { TaskState } from '../../infra/task/index.js';
+import type { WatchTask } from '../../infra/task/taskStateReader.js';
 import { assertValidLocalBranchName } from '../../shared/utils/gitBranchValidation.js';
 import { isPathInside } from '../../shared/utils/pathBoundary.js';
 import { readPrivateFileState } from '../../shared/utils/private-file.js';
 import { assertReusableWorktreePath } from './execute/reusedWorktree.js';
 
 type TaskStateWorktree = Pick<TaskState, 'branch' | 'worktreePath'>;
+
+export function resolveWatchTaskRunDirectory(project: string, task: WatchTask): string {
+  return resolveTaskRunDirectory(project, {
+    worktree: task.worktree,
+    worktreePath: task.worktree_path === undefined ? undefined : path.resolve(project, task.worktree_path),
+    branch: task.branch,
+    mergeTask: task.merge_task,
+    remoteAssignment: task.remote_assignment,
+  });
+}
 
 export function resolveTaskRunDirectory(
   projectCwd: string,

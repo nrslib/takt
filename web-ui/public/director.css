@@ -158,6 +158,9 @@ footer a { display: inline-flex; align-items: center; min-height: 24px; color: v
 .goal-card { display: grid; gap: 5px; text-align: left; padding: 11px 12px; min-width: 0; overflow-wrap: anywhere; }
 .goal-card strong { font-weight: 690; line-height: 1.45; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .goal-card span { color: var(--lane-ink); }
+.goal-activity { display: grid; gap: 2px; }
+.goal-card .goal-activity-status { color: var(--ink); font-weight: 650; }
+.goal-task-name, .goal-workflow { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 #surface[data-view="board"] .conversation {
   position: fixed;
   z-index: 1;

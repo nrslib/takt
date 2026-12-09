@@ -19,7 +19,9 @@ import { TaskDispatcher } from '../features/daemon/taskDispatcher.js';
 import { ConversationIpcClient } from '../features/manager/conversationIpcClient.js';
 import { createWebUiServer, listenWebUiServer } from '../features/web-ui/server.js';
 import { DirectorDashboard } from '../features/web-ui/director-dashboard.js';
+import * as runStore from '../features/web-ui/run-store.js';
 import { registerProject } from '../infra/config/global/projectRegistry.js';
+import { createWorkspace } from '../infra/config/global/workspaceRegistry.js';
 import { saveGlobalConfig } from '../infra/config/global/globalConfig.js';
 import { conversationId } from '../infra/conversations/identity.js';
 import { createInquiry } from '../infra/goals/inquiry.js';
@@ -145,6 +147,7 @@ function api(path: string, command?: object) {
 }
 
 function json(path: 'state'): Promise<State>;
+function json(path: 'state?board=1'): Promise<State>;
 function json(path: `state?${string}`): Promise<State & { conversation: NonNullable<State['conversation']> }>;
 function json(path: 'workers'): Promise<Workers>;
 function json(path: `log?${string}`): Promise<Logs>;
@@ -202,6 +205,217 @@ it('keeps a running owner with unavailable IPC and attaches when that owner beco
 
   ipc = await createConversationIpcServer(directory, owner, fixture.input);
   expect((await json('state')).inventory.incomplete).toBe(false);
+});
+
+async function saveBoardRun(root: string, runSlug: string, workflow: string): Promise<string> {
+  const path = join(root, '.takt', 'runs', runSlug);
+  await mkdir(path, { recursive: true });
+  await writeFile(join(path, 'meta.json'), JSON.stringify({
+    runSlug, task: 'private-task-instructions', workflow, status: 'running', startTime: '2026-11-02T10:00:00Z',
+    reportDirectory: '.takt/runs/' + runSlug + '/reports', logsDirectory: '.takt/runs/' + runSlug + '/logs',
+  }));
+  return path;
+}
+
+function changeAfterDirectorSnapshot(change: () => Promise<unknown>) {
+  const original = fixture.input.snapshot.bind(fixture.input);
+  return vi.spyOn(fixture.input, 'snapshot').mockImplementationOnce((id, request) => original(id, {
+    enqueueSnapshot(read) {
+      request?.enqueueSnapshot?.({ ...read, items: (async function* () {
+        yield* read.items;
+        await change();
+      })() });
+    },
+  }));
+}
+
+it('projects selected Board runs without reading logs or exposing task instructions or workflow paths', async () => {
+  const store = new GoalStore(repository);
+  const base = goalRecord();
+  const completion = {
+    goalBranch: base.branch, goalSha: 'a'.repeat(40), targetBranch: 'main', summary: 'Verified', instructions: [],
+    changeSummary: { filesChanged: 1, additions: 1, deletions: 0, files: [], truncated: false, totalsTruncated: false },
+  };
+  const [running, finishing, queued, waiting, merging] = await Promise.all([
+    store.create(base),
+    store.create({ ...base, id: randomUUID(), status: 'awaiting_merge', completion }),
+    store.create({ ...base, id: randomUUID(), status: 'awaiting_merge', completion }),
+    store.create({ ...base, id: randomUUID() }),
+    store.create({ ...base, id: randomUUID(), status: 'awaiting_merge', completion }),
+  ]);
+  const clone = join(repository, '.takt', 'worktrees', 'fixture');
+  const run = await saveBoardRun(clone, 'running-fixture', '\u001b[35mfrontend\u001b[0m/build');
+  await symlink(alternateRepository, join(run, 'logs'), 'dir');
+  await saveBoardRun(repository, 'finishing-fixture', 'C:\\internal\\finishing-workflow');
+  await new GoalStore(alternateRepository).create({ ...goalRecord(), id: running.id });
+  const task = (name: string, goal_id: string | undefined, status: 'running' | 'pending' | 'completed', details = {}) => ({
+    name, goal_id, status, created_at: '2026-11-02T10:00:00Z', started_at: null, completed_at: null, ...details,
+  });
+  const tasks = [
+    task('second-in-queue', running.id, 'pending'),
+    task('merge-named-task', running.id, 'running', { merge_task: false, workflow: '/private/workflows/simple.yaml',
+      worktree: true, worktree_path: clone, run_slug: 'running-fixture' }),
+    task('ordinary-work', finishing.id, 'running'),
+    task('push-branch', finishing.id, 'running', { merge_task: true, workflow: 'finish.yaml',
+      worktree: true, worktree_path: clone, run_slug: 'finishing-fixture' }),
+    task('queued-task', queued.id, 'pending', { merge_task: true, workflow: 'test-workflow' }),
+    task('previous-task', waiting.id, 'completed'),
+    task('different-goal-task', randomUUID(), 'running'),
+    task('standalone-task', undefined, 'pending'),
+  ];
+  const filename = join(repository, '.takt', 'tasks.yaml');
+  await writeFile(filename, stringify({ tasks }));
+
+  expect((await json('state')).inventory.goals.every(({ activity }) => activity === undefined)).toBe(true);
+  const board = await json('state?board=1');
+  const byGoal = new Map(board.inventory.goals.filter(({ repository }) => repository === 'project').map((goal) => [goal.goalId, goal]));
+  expect(byGoal.get(running.id)).toMatchObject({ lane: 'work', activity: { status: 'running', taskCount: 2,
+    task: { name: 'merge-named-task', workflow: 'frontend/build' } } });
+  expect(byGoal.get(finishing.id)?.lane).toBe('work');
+  expect(byGoal.get(finishing.id)?.activity).toEqual({ status: 'finishing', taskCount: 2, task: { name: 'push-branch' } });
+  expect(byGoal.get(queued.id)?.activity).toEqual({ status: 'queued', taskCount: 1, task: { name: 'queued-task' } });
+  expect(byGoal.get(waiting.id)?.activity).toEqual({ status: 'waiting' });
+  expect(byGoal.get(merging.id)).toMatchObject({ lane: 'merge' });
+  expect(byGoal.get(merging.id)?.activity).toBeUndefined();
+  expect(board.inventory.goals.find(({ repository }) => repository === 'alternate')?.activity).toEqual({ status: 'waiting' });
+  expect(JSON.stringify(board)).not.toMatch(/private-task-instructions|private\/workflows|internal|different-goal-task|standalone-task|previous-task/u);
+
+  for (const [workflow, shown] of [
+    ['backend/build', 'backend/build'],
+    ['project/sk-fixturesecretkey', 'project/[REDACTED]'],
+    ['/private/workflows/absolute.yaml', undefined],
+    ['\\\\server\\share\\unc.yaml', undefined],
+    ['./private/relative.yaml', undefined],
+    ['..\\private\\parent.yaml', undefined],
+    ['C:private\\relative.yaml', undefined],
+    ['~/private/relative.yaml', undefined],
+  ] as const) {
+    await saveBoardRun(clone, 'running-fixture', workflow);
+    const current = await json('state?board=1');
+    const activity = current.inventory.goals.find(({ goalId, repository }) => goalId === running.id && repository === 'project')?.activity;
+    expect(activity && 'task' in activity ? activity.task.workflow : null).toBe(shown);
+  }
+
+  await writeFile(filename, stringify({ tasks: tasks.map((item) => item.goal_id === running.id
+    ? { ...item, worktree: true, worktree_path: alternateRepository } : item) }));
+  const wrongClone = await json('state?board=1');
+  expect(wrongClone.inventory.goals.find(({ goalId, repository }) => goalId === running.id && repository === 'project')?.activity)
+    .toEqual({ status: 'running', taskCount: 2, task: { name: 'merge-named-task' } });
+
+  await writeFile(filename, 'tasks: [invalid');
+  const failed = await json('state?board=1');
+  expect(failed.inventory.goals.find(({ goalId, repository }) => goalId === running.id && repository === 'project')?.activity)
+    .toEqual({ status: 'unavailable' });
+  expect(failed.inventory.goals.find(({ repository }) => repository === 'alternate')?.activity).toEqual({ status: 'waiting' });
+
+  await writeFile(filename, stringify({ tasks }));
+  await writeFile(join(alternateRepository, '.takt', 'goals', running.id, 'goal.json'), 'invalid JSON');
+  const partial = await json('state?board=1');
+  expect(partial.inventory.incomplete).toBe(true);
+  expect(partial.inventory.goals.find(({ goalId, repository }) => goalId === running.id && repository === 'project')?.activity)
+    .toEqual({ status: 'unavailable' });
+});
+
+it.each(['transferred', 'fired'] as const)('withholds a %s Board assignment when it changes after its tasks were read', async (change) => {
+  const affected = await new GoalStore(alternateRepository).create(goalRecord());
+  const unrelated = await new GoalStore(repository).create({ ...goalRecord(), id: randomUUID() });
+  for (const [path, goal] of [[alternateRepository, affected], [repository, unrelated]] as const) {
+    await saveBoardRun(path, 'current-run', 'active-workflow');
+    await writeFile(join(path, '.takt', 'tasks.yaml'), stringify({ tasks: [{
+      name: 'current-task', goal_id: goal.id, status: 'running', run_slug: 'current-run',
+      created_at: '2026-11-02T10:00:00Z', started_at: null, completed_at: null,
+    }] }));
+  }
+  const read = runStore.readLocalRunWorkflow;
+  const resolved: string[] = [];
+  const metadata = vi.spyOn(runStore, 'readLocalRunWorkflow').mockImplementation(async (path, slug) => {
+    const workflow = await read(path, slug);
+    resolved.push(path);
+    if (path === repository) {
+      if (change === 'transferred') {
+        await createWorkspace({ globalConfigDirectory: directory, name: 'New late owner', repositoryDirectories: [alternateRepository] });
+      } else {
+        await new DirectorManagerStateStore(directory).setFired(conversationId(manager(alternateRepository)), true, new AbortController().signal);
+      }
+    }
+    return workflow;
+  });
+  try {
+    const { inventory } = await json('state?board=1');
+    expect(resolved).toEqual([alternateRepository, repository]);
+    expect(inventory.goals.find(({ goalId }) => goalId === affected.id)?.activity).toEqual({ status: 'unavailable' });
+    expect(inventory.goals.find(({ goalId }) => goalId === unrelated.id)?.activity).toMatchObject({ status: 'running' });
+  } finally { metadata.mockRestore(); }
+});
+
+it('updates Board lanes from the same tasks as activity when work changes after the snapshot', async () => {
+  const store = new GoalStore(repository);
+  const base = goalRecord();
+  const completion = {
+    goalBranch: base.branch, goalSha: 'a'.repeat(40), targetBranch: 'main', summary: 'Verified', instructions: [],
+    changeSummary: { filesChanged: 1, additions: 1, deletions: 0, files: [], truncated: false, totalsTruncated: false },
+  };
+  const pullRequest = { number: 7, url: 'https://github.com/example/fixture/pull/7' };
+  const [preparing, prepared, failed, answering] = await Promise.all([
+    store.create({ ...base, status: 'awaiting_merge', completion }),
+    store.create({ ...base, id: randomUUID(), status: 'awaiting_merge', completion, pullRequest }),
+    store.create({ ...base, id: randomUUID() }),
+    store.create({ ...base, id: randomUUID(), questions: [createInquiry({ body: 'Confirm', recipient: 'human' })] }),
+  ]);
+  const baseTask = { created_at: '2026-11-02T10:00:00Z', started_at: null, completed_at: null };
+  const preparingTask = { ...baseTask, name: 'preparing', goal_id: preparing.id, merge_task: true, status: 'running' };
+  const preparedTask = { ...baseTask, name: 'prepared', goal_id: prepared.id, merge_task: true, status: 'completed',
+    run_slug: 'prepared-run', merge_until: 'prepare', pr_number: pullRequest.number, pr_url: pullRequest.url,
+    branch: base.branch, base_branch: base.integrationBranch,
+    completion: { success: true, interrupted: false, mergeOutcome: 'prepared', preparedPrHeadSha: 'a'.repeat(40) } };
+  const failedTask = { ...baseTask, name: 'retry', goal_id: failed.id, status: 'failed' };
+  const answeringTask = { ...baseTask, name: 'answering', goal_id: answering.id, status: 'running' };
+  const file = join(repository, '.takt', 'tasks.yaml');
+  await writeFile(file, stringify({ tasks: [preparingTask, preparedTask, failedTask, answeringTask] }));
+  const before = await json('state?board=1');
+  expect(before.inventory.goals).toEqual(expect.arrayContaining([
+    expect.objectContaining({ goalId: preparing.id, lane: 'work', activity: { status: 'finishing', task: { name: 'preparing' }, taskCount: 1 } }),
+    expect.objectContaining({ goalId: prepared.id, lane: 'merge', preparedPrNumber: 7 }),
+    expect.objectContaining({ goalId: failed.id, lane: 'attention' }),
+  ]));
+  const snapshot = changeAfterDirectorSnapshot(() => writeFile(file, stringify({ tasks: [
+    { ...preparingTask, status: 'completed' },
+    preparedTask,
+    { ...baseTask, name: 'new-finish', goal_id: prepared.id, merge_task: true, status: 'running' },
+    { ...failedTask, status: 'pending' },
+    answeringTask,
+  ] })));
+  try {
+    const { inventory } = await json('state?board=1');
+    const byId = new Map(inventory.goals.map((item) => [item.goalId, item]));
+    expect(byId.get(preparing.id)?.lane).toBe('merge');
+    expect(byId.get(preparing.id)?.activity).toBeUndefined();
+    expect(byId.get(prepared.id)).toMatchObject({ lane: 'work', activity: { status: 'finishing', task: { name: 'new-finish' } } });
+    expect(byId.get(prepared.id)?.preparedPrNumber).toBeUndefined();
+    expect(byId.get(failed.id)).toMatchObject({ lane: 'work', activity: { status: 'queued' } });
+    expect(byId.get(answering.id)?.lane).toBe('attention');
+    expect(byId.get(answering.id)?.activity).toBeUndefined();
+  } finally { snapshot.mockRestore(); }
+});
+
+it('withholds Board task details when a repository changes owner during the snapshot', async () => {
+  const goal = await new GoalStore(repository).create(goalRecord());
+  await writeFile(join(repository, '.takt', 'tasks.yaml'), stringify({ tasks: [{
+    name: 'active-task', goal_id: goal.id, status: 'running', workflow: 'test-workflow',
+    created_at: '2026-11-02T10:00:00Z', started_at: '2026-11-02T10:00:00Z', completed_at: null,
+  }] }));
+  await json('state');
+  const snapshot = changeAfterDirectorSnapshot(() => createWorkspace({ globalConfigDirectory: directory,
+    name: 'New owner', repositoryDirectories: [repository] }));
+  try {
+    const reassigned = await json('state?board=1');
+    expect(reassigned.inventory.goals.find(({ goalId }) => goalId === goal.id)).toMatchObject({
+      managerId: conversationId(manager(repository)), activity: { status: 'unavailable' },
+    });
+    expect(JSON.stringify(reassigned)).not.toContain('active-task');
+    const updated = await json('state?board=1');
+    expect(updated.inventory.goals.find(({ goalId }) => goalId === goal.id)?.activity).toMatchObject({ status: 'running' });
+  } finally { snapshot.mockRestore(); }
 });
 
 it('sends a goal reference through the same Manager and Director conversations and rejects a mismatched Manager', async () => {

@@ -20,12 +20,13 @@ import { snapshotItemKey } from '../manager/snapshotChanges.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitive-text.js';
 import { DirectorConversations } from './director-conversations.js';
 import { destination, directorCommand, DIRECTOR_ID, opaqueId, revision, type CommandReceipt, type DashboardState, type DirectorOperationResult, type WorkerListing } from './director-api.js';
+import { observeBoardGoals } from './director-board-activity.js';
 import { conversationLog, conversationPage, dashboardId, directorInventory, displayInventory, goalMessage } from './director-view-data.js';
 import { displayWorkers, workerLog } from './director-workers.js';
 
 const director = { kind: 'daemon' } as const;
 const cursor = z.object({ sequence: revision, reply: z.boolean() });
-const query = z.object({ target: destination.optional(), before: cursor.optional() });
+const query = z.object({ target: destination.optional(), before: cursor.optional(), board: z.literal('1').optional() });
 const operationQuery = z.object({ target: destination, id: z.uuid(), eventId: z.uuid() });
 
 export class DirectorDashboardError extends Error {
@@ -57,6 +58,7 @@ export class DirectorDashboard {
     const role = params.get('beforeRole');
     const parsed = parse(query, {
       target: params.get('target') ?? undefined,
+      board: params.get('board') ?? undefined,
       before: sequence === null && role === null ? undefined : {
         sequence: sequence !== null && /^\d+$/u.test(sequence) ? Number(sequence) : sequence,
         reply: role === 'assistant' ? true : role === 'user' ? false : role,
@@ -67,11 +69,19 @@ export class DirectorDashboard {
     }
     const snapshot = await this.conversations.read(director);
     const inventory = await this.inventoryWithStandalone(snapshot);
-    if (parsed.target === undefined) return { inventory: displayInventory(inventory) };
-    const assignment = parsed.target === DIRECTOR_ID ? director : this.assignment(inventory, parsed.target);
-    await this.verifyAssignment(assignment);
-    const conversation = assignment === director ? snapshot : await this.conversations.read(assignment);
-    return { inventory: displayInventory(inventory), conversation: conversationPage(conversation, parsed.before) };
+    let conversation: DashboardState['conversation'];
+    if (parsed.target !== undefined) {
+      const assignment = parsed.target === DIRECTOR_ID ? director : this.assignment(inventory, parsed.target);
+      await this.verifyAssignment(assignment);
+      const current = assignment === director ? snapshot : await this.conversations.read(assignment);
+      conversation = conversationPage(current, parsed.before);
+    }
+    const board = parsed.board === undefined ? undefined
+      : await observeBoardGoals(inventory, this.configDirectory, snapshot.readStatus === 'complete');
+    return {
+      inventory: displayInventory(inventory, board),
+      conversation,
+    };
   }
 
   async send(value: unknown) {

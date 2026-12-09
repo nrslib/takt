@@ -14,15 +14,15 @@ const EMPTY_WORKERS: WorkerSnapshot = { workers: [], availability: 'loading' };
 const LOADING: Feedback = { message: '読み込み中', retry: false };
 
 async function readDashboard(target: string | null, before: HistoryCursor | null, managerGoal: string | undefined,
-  signal: AbortSignal): Promise<{ data: DashboardState; feedback: Feedback }> {
+  signal: AbortSignal, board: boolean): Promise<{ data: DashboardState; feedback: Feedback }> {
   let data: DashboardState;
   try {
-    data = await getDirectorState(target, before, signal);
+    data = await getDirectorState(target, before, signal, board);
   } catch (error) {
     if (managerGoal === undefined || signal.aborted || !(error instanceof Error) || !('status' in error)
       || (error.status !== 404 && error.status !== 409)) throw error;
     // An outdated Manager target can fail before the state response includes the new assignment.
-    data = await getDirectorState(null, null, signal);
+    data = await getDirectorState(null, null, signal, board);
     if (data.inventory.goals.some(({ id, managerId }) => id === managerGoal && managerId === target)) {
       return { data, feedback: { message: error.message, retry: true } };
     }
@@ -32,8 +32,9 @@ async function readDashboard(target: string | null, before: HistoryCursor | null
   } };
 }
 
-export function useDashboardData(conversation: { target: string } | GoalChat | null, history: ScopedCursor | null, observingAgents: boolean) {
-  const [snapshot, setSnapshot] = useState<{ key: string; scope: string | null; data: DashboardState } | null>(null);
+export function useDashboardData(conversation: { target: string } | GoalChat | null, history: ScopedCursor | null,
+  observingAgents: boolean, observingBoard: boolean) {
+  const [snapshot, setSnapshot] = useState<{ key: string; scope: string | null; data: DashboardState; version: number } | null>(null);
   const [feedback, setFeedback] = useState<Feedback>(LOADING);
   const [workers, setWorkers] = useState<WorkerSnapshot>(EMPTY_WORKERS);
   const [version, refresh] = useReducer((current: number) => current + 1, 0);
@@ -55,9 +56,9 @@ export function useDashboardData(conversation: { target: string } | GoalChat | n
         if (signal.aborted) return;
         initialized.current = true;
       }
-      const result = await readDashboard(target, before, managerGoal, signal);
+      const result = await readDashboard(target, before, managerGoal, signal, observingBoard);
       if (signal.aborted) return;
-      setSnapshot({ key: requestKey, scope, data: result.data });
+      setSnapshot({ key: requestKey, scope, data: result.data, version });
       setFeedback(result.feedback);
     } catch (error) {
       if (!signal.aborted) {
@@ -74,10 +75,11 @@ export function useDashboardData(conversation: { target: string } | GoalChat | n
       if (signal.aborted) return;
       setWorkers((current) => ({ workers: current.workers, availability: 'unavailable' }));
     }
-  }), [target, scope, before, managerGoal, requestKey, observingAgents, version]);
+  }), [target, scope, before, managerGoal, requestKey, observingAgents, observingBoard, version]);
 
   return {
     inventory, goal, target, scope, before, hasSnapshot: snapshot !== null,
+    boardActivityCurrent: snapshot?.version === version && !feedback.retry,
     page: snapshot?.key === requestKey ? snapshot.data.conversation ?? null : null,
     nextHistory: snapshot?.scope === scope ? snapshot.data.conversation?.next ?? null : null,
     workers,
