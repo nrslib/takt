@@ -851,13 +851,19 @@ function buildRetryableFailureEventError(
   return 'Report output failed deterministic validation';
 }
 
-const MAX_PROVIDER_ERROR_SUMMARY_CHARS = 300;
-const HOME_DIRECTORY_USER_REGEX = /((?:\/Users\/|\/home\/|\\Users\\))[^/\\\s"'<>]+/g;
+const MAX_PROVIDER_ERROR_MESSAGE_CHARS = 300;
+const HOME_DIRECTORY_USER_REGEX = /((?:\/Users\/|\/home\/|\\{1,2}Users\\{1,2}))(?:[^/\\\r\n"'<>]+(?=[/\\'"])|[^/\\\s"'<>]+)/g;
+const BARE_AUTH_CREDENTIAL_REGEX = /(\b(Bearer|Basic)[ \t]+)([A-Za-z0-9._~+/-]+=*)/gi;
+const LONG_BASE64_WITH_SLASH_REGEX = /(?<![\w+./\\-])(?=[A-Za-z0-9+/]{32})[A-Za-z0-9+]*\/[A-Za-z0-9+/]*={0,2}(?![\w+/\\=-]|\.\w)/g;
 // A long run of letters and digits is treated as a credential here. This is too broad for the
 // shared sanitizer (it would hide commit hashes in every log), but fits a short diagnostic.
-const LONG_TOKEN_LIKE_REGEX = /[A-Za-z0-9_+=-]{32,}/g;
+const LONG_TOKEN_LIKE_REGEX = /[A-Za-z0-9_+-]{32,}=*/g;
 // A UUID is a request or session ID that a provider asks for in a support request.
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function hasLettersAndDigits(value: string): boolean {
+  return /[A-Za-z]/.test(value) && /\d/.test(value);
+}
 
 /**
  * Event and log message for a provider error: status, failure category, and the provider's
@@ -866,18 +872,29 @@ const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
  */
 function buildProviderErrorEventMessage(response: AgentResponse): string {
   const category = response.failureCategory === undefined ? '' : ` (${response.failureCategory})`;
-  const text = sanitizeSensitiveText(response.error ?? '')
+  const redacted = (response.error ?? '')
+    .replace(BARE_AUTH_CREDENTIAL_REGEX, (match, prefix: string, scheme: string, value: string) => (
+      scheme.toLowerCase() === 'bearer' || Buffer.from(value, 'base64').includes(':')
+        ? prefix + REDACTED_VALUE
+        : match
+    ))
+    .replace(LONG_BASE64_WITH_SLASH_REGEX, (run) => {
+      // A leading slash without Base64 padding can be an absolute path.
+      const looksLikeAbsolutePath = run.startsWith('/') && !run.endsWith('=');
+      return !looksLikeAbsolutePath && hasLettersAndDigits(run) ? REDACTED_VALUE : run;
+    });
+  const text = sanitizeSensitiveText(redacted)
     .replace(HOME_DIRECTORY_USER_REGEX, '$1<user>')
     .replace(LONG_TOKEN_LIKE_REGEX, (run) => (
-      /\d/.test(run) && /[A-Za-z]/.test(run) && !UUID_REGEX.test(run) ? REDACTED_VALUE : run
+      hasLettersAndDigits(run) && !UUID_REGEX.test(run) ? REDACTED_VALUE : run
     ))
     .replace(/\s+/g, ' ')
     .trim();
-  const summary = text.length > MAX_PROVIDER_ERROR_SUMMARY_CHARS
-    ? `${text.slice(0, MAX_PROVIDER_ERROR_SUMMARY_CHARS)}…`
-    : text;
-  const detail = summary.length === 0 ? '' : `: ${summary}`;
-  return `Report phase provider returned status "${response.status}"${category}${detail}`;
+  const detail = text.length === 0 ? '' : `: ${text}`;
+  const message = `Report phase provider returned status "${response.status}"${category}${detail}`;
+  return message.length > MAX_PROVIDER_ERROR_MESSAGE_CHARS
+    ? `${message.slice(0, MAX_PROVIDER_ERROR_MESSAGE_CHARS - 1)}…`
+    : message;
 }
 
 function resolveReportAttemptProviderInfo(

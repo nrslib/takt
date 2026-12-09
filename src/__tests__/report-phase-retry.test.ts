@@ -1410,8 +1410,15 @@ describe('runReportPhase retry with new session', () => {
 
   it.each([
     ['an Authorization header credential', 'upstream rejected Authorization: Bearer HEADERSECRET99', 'HEADERSECRET99'],
+    ['a bare Bearer credential', 'upstream rejected Bearer example-auth1 while connecting', 'example-auth1'],
+    ['a bare Basic credential', 'upstream rejected Basic dGVzdDpmaXh0dXJl while connecting', 'dGVzdDpmaXh0dXJl'],
     ['a known API token', 'upstream rejected sk-abcdefgh12345678', 'sk-abcdefgh12345678'],
     ['a long token-like string', 'denied for wJalrXUtnFEMI0K7MDENGbPxRfiCYEXAMPLEKEY99 today', 'wJalrXUtnFEMI0K7MDENGbPxRfiCYEXAMPLEKEY99'],
+    [
+      'a long Base64-like string containing a slash',
+      'upstream rejected Ab1Cd2Ef3Gh4Ij5K/Lm6No7Pq8Rs9Tu0Vw1Xy2Za3B4=. Connection failed',
+      /Ab1Cd2Ef3Gh4Ij5K|Lm6No7Pq8Rs9Tu0Vw1Xy2Za3B4/,
+    ],
     ['a macOS home directory user name', 'ENOENT: open /Users/alice/.takt/config.yaml', 'alice'],
     ['a Linux home directory user name', 'ENOENT: open /home/bob/.takt/config.yaml', 'bob'],
     ['a Windows home directory user name', 'ENOENT: open C:\\Users\\carol\\.takt\\config.yaml', 'carol'],
@@ -1428,12 +1435,25 @@ describe('runReportPhase retry with new session', () => {
 
     await runReportPhase(step, 1, ctx);
 
-    const observed = JSON.stringify([phaseComplete.mock.calls, infoSpy.mock.calls]);
-    expect(observed).toContain('Report phase provider returned status');
-    expect(observed).not.toContain(secret);
+    const eventError = phaseComplete.mock.calls[0]?.[5] as string;
+    expect(eventError).toBeTypeOf('string');
+    const detail = infoSpy.mock.calls.find(([, data]) => data?.reason === 'provider_error')?.[1]?.detail;
+    expect(detail).toBe(eventError);
+    for (const observed of [eventError, detail]) {
+      if (typeof secret === 'string') {
+        expect(observed).not.toContain(secret);
+      } else {
+        expect(observed).not.toMatch(secret);
+      }
+    }
   });
 
-  it('should keep the path after a home directory user name and UUIDs in the provider error summary', async () => {
+  it.each([
+    ['/Users/alice/.takt/config.yaml', '/Users/<user>/.takt/config.yaml'],
+    ['/Users/Example Person/.takt/config.yaml', '/Users/<user>/.takt/config.yaml'],
+    ['/home/Example Person/.takt/config.yaml', '/home/<user>/.takt/config.yaml'],
+    ['C:\\\\Users\\\\Example Person\\\\.takt\\\\config.yaml', 'C:\\\\Users\\\\<user>\\\\.takt\\\\config.yaml'],
+  ])('should keep the path after a home directory user name in the provider error summary for %s', async (path, redactedPath) => {
     const reportDir = join(tmpRoot, '.takt', 'runs', 'sample-run', 'reports');
     const step = createStep('03-provider-error-path.md');
     const ctx = createContext(reportDir, 'Implemented feature X', 'session-resume-1');
@@ -1442,8 +1462,7 @@ describe('runReportPhase retry with new session', () => {
     queueRunAgentResponses([
       {
         persona: 'coder', status: 'error', content: '', timestamp: new Date('2026-11-25T00:00:00Z'),
-        error: 'ENOENT: open /Users/alice/.takt/config.yaml at commit 7868714bb04d20e71c498fb5653a45e523880935'
-          + ' request 0f8fad5b-d9cb-469f-a165-70867728950e',
+        error: `ENOENT: open ${path} while reading /var/lib/takt/projects/worker3/config`,
       },
       { persona: 'coder', status: 'done', content: '# Report\nRecovered on retry', timestamp: new Date('2026-11-25T00:00:01Z') },
     ]);
@@ -1451,8 +1470,32 @@ describe('runReportPhase retry with new session', () => {
     await runReportPhase(step, 1, ctx);
 
     expect(phaseComplete.mock.calls[0]?.[5]).toBe(
-      'Report phase provider returned status "error": ENOENT: open /Users/<user>/.takt/config.yaml at commit [REDACTED]'
-      + ' request 0f8fad5b-d9cb-469f-a165-70867728950e',
+      `Report phase provider returned status "error": ENOENT: open ${redactedPath} while reading /var/lib/takt/projects/worker3/config`,
+    );
+  });
+
+  it('should keep diagnostic UUIDs and mask UUIDs assigned to sensitive keys', async () => {
+    const reportDir = join(tmpRoot, '.takt', 'runs', 'sample-run', 'reports');
+    const step = createStep('03-provider-error-identifiers.md');
+    const ctx = createContext(reportDir, 'Implemented feature X', 'session-resume-1');
+    const phaseComplete = vi.fn();
+    ctx.onPhaseComplete = phaseComplete;
+    const requestId = '0f8fad5b-d9cb-469f-a165-70867728950e';
+    const authId = '4ef124bb-8aed-4c97-bccd-910559fabcde';
+    queueRunAgentResponses([
+      {
+        persona: 'coder', status: 'error', content: '', timestamp: new Date('2026-11-25T00:00:00Z'),
+        error: `upstream timeout request ${requestId} request_id=${requestId} api_key=${authId}`
+          + ' at commit 7868714bb04d20e71c498fb5653a45e523880935',
+      },
+      { persona: 'coder', status: 'done', content: '# Report\nRecovered on retry', timestamp: new Date('2026-11-25T00:00:01Z') },
+    ]);
+
+    await runReportPhase(step, 1, ctx);
+
+    expect(phaseComplete.mock.calls[0]?.[5]).toBe(
+      `Report phase provider returned status "error": upstream timeout request ${requestId} request_id=${requestId}`
+      + ' api_key=[REDACTED] at commit [REDACTED]',
     );
   });
 
@@ -1483,7 +1526,7 @@ describe('runReportPhase retry with new session', () => {
     const eventError = phaseComplete.mock.calls[0]?.[5] as string;
     expect(eventError.startsWith('Report phase provider returned status "error": upstream timeout xxx')).toBe(true);
     expect(eventError.endsWith('…')).toBe(true);
-    expect(eventError.length).toBeLessThan(400);
+    expect(eventError).toHaveLength(300);
   });
 
   it.each([
