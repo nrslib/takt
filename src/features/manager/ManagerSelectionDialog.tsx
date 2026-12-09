@@ -2,6 +2,7 @@ import { Box, Text } from 'ink';
 import type { ReactElement } from 'react';
 import { getLabel } from '../../shared/i18n/index.js';
 import { formatGoalName, formatPendingQuestion } from './goalDisplay.js';
+import { goalObjectiveHeading } from './summaryDisplay.js';
 import { MANAGER_SELECTION_PAGE_SIZE, type ManagerSelection } from './useManagerSelection.js';
 
 export function ManagerSelectionDialog({ selection, lang }: {
@@ -19,7 +20,7 @@ export function ManagerSelectionDialog({ selection, lang }: {
         : goal.executionStatus === 'paused' ? 'paused' : goal.status === 'awaiting_merge' ? 'awaiting_merge' : 'active';
       return {
         key: goal.id,
-        text: `${formatGoalName(goal.objective)} — ${getLabel(`manager.goalStates.${state}`, lang)}`,
+        text: `${formatGoalName(goalObjectiveHeading(goal.objective, goal.title))} — ${getLabel(`manager.goalStates.${state}`, lang)}`,
       };
     });
   return (

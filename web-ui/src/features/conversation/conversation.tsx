@@ -1,6 +1,6 @@
-import { Component, Fragment, createRef, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref, type RefObject } from 'react';
-import type { ConversationPage, Goal, HistoryCursor, Proposal } from '../../../../src/features/web-ui/director-api.js';
-import { MarkdownView, markdownPreview } from '../../shared/markdown-view.js';
+import { Component, Fragment, createRef, useLayoutEffect, useRef, useState, type ReactNode, type Ref, type RefObject, type UIEvent } from 'react';
+import type { ConversationPage, Goal, HistoryCursor, PreparedNotice, Proposal } from '../../../../src/features/web-ui/director-api.js';
+import { MarkdownView } from '../../shared/markdown-view.js';
 import { canSubmit, useDirectorOperations, type Submission } from '../../shared/operations.js';
 
 type Composer = {
@@ -11,12 +11,16 @@ type Composer = {
   onSend: () => void;
 };
 
-export function Conversation({ name, target, scope, goal, isDirector, page, before, nextHistory, composer, visible, headingRef, boardRef,
+const EDITOR_MIN_HEIGHT = 52;
+const EDITOR_MAX_HEIGHT = 240;
+
+export function Conversation({ name, target, scope, goal, goalTitle, isDirector, page, before, nextHistory, composer, visible, headingRef, boardRef,
   onFocusedShow, onFocusedHide, onManager, onDirector, onClose, onHistory, refresh }: {
   name: string | undefined;
   target: string;
   scope: string | null;
   goal: Goal | null;
+  goalTitle: string;
   isDirector: boolean;
   page: ConversationPage | null;
   before: HistoryCursor | null;
@@ -35,14 +39,25 @@ export function Conversation({ name, target, scope, goal, isDirector, page, befo
 }) {
   const { submissions, submit, recheck } = useDirectorOperations(refresh);
   const composing = useRef(false);
+  const editor = useRef<HTMLTextAreaElement>(null);
+  const feed = useRef<HTMLDivElement>(null);
+  const drag = useRef<{ y: number; height: number } | null>(null);
+  const [editorSize, setEditorSize] = useState<{ scope: string | null; height: number }>();
+  const editorHeight = editorSize?.scope === scope ? editorSize.height : undefined;
   const [lastDecision, setLastDecision] = useState<{ scope: string | null; key: string } | null>(null);
   const proposal = page?.proposal ?? null;
   const proposalKey = proposal === null ? null : JSON.stringify([target, proposal.revision]);
   const decision = proposalKey === null ? undefined : submissions.get(proposalKey);
   const lastStatus = lastDecision?.scope === scope ? submissions.get(lastDecision.key)?.message : undefined;
   const heading = isDirector ? 'Director' : name === undefined ? 'Manager' : `Manager · ${name}`;
-  const objective = goal?.objective;
-  const goalTitle = useMemo(() => objective === undefined ? '' : markdownPreview(objective), [objective]);
+  const task = goal?.activity !== undefined && 'task' in goal.activity ? goal.activity.task : undefined;
+
+  function resizeEditor(height: number): void {
+    const current = editor.current;
+    if (current === null) return;
+    const limit = current.offsetHeight + Math.max(0, (feed.current?.clientHeight ?? 0) - 24);
+    setEditorSize({ scope, height: Math.max(EDITOR_MIN_HEIGHT, Math.min(EDITOR_MAX_HEIGHT, limit, height)) });
+  }
 
   return (
     <ConversationPanel visible={visible} boardRef={boardRef} onFocusedShow={onFocusedShow} onFocusedHide={onFocusedHide}>
@@ -62,12 +77,17 @@ export function Conversation({ name, target, scope, goal, isDirector, page, befo
                 <span>{goalTitle || goal.goalId}</span><span className="small">ゴールの詳細</span>
               </span></summary>
               <div id="goal-description" tabIndex={0}>
+                {task !== undefined && <div className="small">
+                  <p>タスク · {task.name}</p>
+                  {task.workflow !== undefined && <p>ワークフロー · {task.workflow}</p>}
+                </div>}
                 <MarkdownView text={goal.objective} />
                 <p className="small">{goal.repository} · {goal.goalId}</p>
               </div>
             </details>
           </div>
         )}
+        {goal === null && isDirector && page?.preparedNotices && <PreparedNotices notices={page.preparedNotices} />}
       </header>
       <div className="conversation-content">
         <div className="history-controls">
@@ -75,26 +95,27 @@ export function Conversation({ name, target, scope, goal, isDirector, page, befo
           {nextHistory !== null && <button type="button" aria-disabled={page === null}
             onClick={() => { if (page !== null) onHistory(nextHistory); }}>前の10件</button>}
         </div>
-        <ConversationLog key={scope} name={name ?? 'Manager'} page={page} older={before !== null} />
-        <p id="turn-status" className="small" role="status">{page?.running === true ? '応答中' : ''}</p>
-        <div id="proposal">
-          {proposal !== null && proposalKey !== null && decision?.phase !== 'completed' && (
-            <ProposalCard proposal={proposal} decision={decision}
-              onDecide={(approve) => {
-                if (!visible || !canSubmit(decision)) return;
-                setLastDecision({ scope, key: proposalKey });
-                void submit(proposalKey, { kind: 'proposal', target, revision: proposal.revision, approve });
-              }} onRecheck={() => {
-                if (!visible || decision?.phase !== 'unconfirmed') return;
-                setLastDecision({ scope, key: proposalKey });
-                void recheck(proposalKey);
-              }} />
-          )}
-          <p id="proposal-status" className="small" role="status">{decision?.message ?? lastStatus}</p>
-        </div>
+        <ConversationFeed key={scope} name={name ?? 'Manager'} page={page} older={before !== null} board={goal !== null} feed={feed}>
+          <p id="turn-status" className="small" role="status">{page?.running === true ? '応答中' : ''}</p>
+          <div id="proposal">
+            {proposal !== null && proposalKey !== null && decision?.phase !== 'completed' && (
+              <ProposalCard proposal={proposal} decision={decision}
+                onDecide={(approve) => {
+                  if (!visible || !canSubmit(decision)) return;
+                  setLastDecision({ scope, key: proposalKey });
+                  void submit(proposalKey, { kind: 'proposal', target, revision: proposal.revision, approve });
+                }} onRecheck={() => {
+                  if (!visible || decision?.phase !== 'unconfirmed') return;
+                  setLastDecision({ scope, key: proposalKey });
+                  void recheck(proposalKey);
+                }} />
+            )}
+            <p id="proposal-status" className="small" role="status">{decision?.message ?? lastStatus}</p>
+          </div>
+        </ConversationFeed>
         <form id="composer" className="composer" onSubmit={(event) => { event.preventDefault(); composer.onSend(); }}>
           <label htmlFor="message" className="sr-only">メッセージ</label>
-          <textarea id="message" placeholder="メッセージを入力" rows={2} required value={composer.draft}
+          <textarea id="message" ref={editor} style={{ height: editorHeight }} placeholder="メッセージを入力" rows={2} required value={composer.draft}
             onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }}
             onBlur={() => { composing.current = false; }}
             onKeyDown={(event) => {
@@ -106,10 +127,54 @@ export function Conversation({ name, target, scope, goal, isDirector, page, befo
           <div className="actions">
             <button type="submit" className="primary" id="send" disabled={!composer.canSend}>送信</button>
           </div>
+          <button type="button" className="composer-resize" aria-label="入力欄の高さを調整（上下キー）"
+            onKeyDown={(event) => {
+              const height = editor.current?.offsetHeight;
+              if (height === undefined || event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+              event.preventDefault();
+              resizeEditor(height + (event.key === 'ArrowUp' ? 16 : -16));
+            }}
+            onPointerDown={(event) => {
+              const height = editor.current?.offsetHeight;
+              if (height === undefined || event.button !== 0) return;
+              drag.current = { y: event.clientY, height };
+              event.currentTarget.setPointerCapture(event.pointerId);
+            }}
+            onPointerMove={(event) => {
+              if (drag.current !== null && event.currentTarget.hasPointerCapture(event.pointerId)) {
+                resizeEditor(drag.current.height + drag.current.y - event.clientY);
+              }
+            }}
+            onLostPointerCapture={() => { drag.current = null; }} />
         </form>
         <p id="send-status" className="small" role="status">{composer.status}</p>
       </div>
     </ConversationPanel>
+  );
+}
+
+const NOTICE_TIME = new Intl.DateTimeFormat('ja-JP', { dateStyle: 'short', timeStyle: 'short' });
+
+function PreparedNotices({ notices }: { notices: readonly PreparedNotice[] }) {
+  const [latest, ...older] = notices;
+  if (latest === undefined) return null;
+  function notice({ heading, recordedAt, detail, pullRequest }: PreparedNotice) {
+    return <>
+      <summary><strong>{heading}</strong> <time dateTime={recordedAt}>{NOTICE_TIME.format(new Date(recordedAt))}</time></summary>
+      <div className="prepared-notice-detail" tabIndex={0}>
+        <MarkdownView text={detail} />
+        {pullRequest !== undefined && <a href={pullRequest.url} target="_blank" rel="noreferrer">PR #{pullRequest.number}</a>}
+      </div>
+    </>;
+  }
+  return (
+    <section className="prepared-notices" aria-label="仕上げ完了の通知">
+      <details key={latest.id}>{notice(latest)}</details>
+      {older.length > 0 && <details className="older-notices">
+        <summary>以前の通知 ({older.length})</summary>
+        {older.map((item) => <details key={item.id}>{notice(item)}</details>)}
+      </details>}
+    </section>
   );
 }
 
@@ -134,9 +199,11 @@ class ConversationPanel extends Component<PanelProps, object, FocusSnapshot> {
     return this.props.boardRef?.current?.contains(active) ? active : null;
   }
 
-  componentDidUpdate(_previousProps: PanelProps, _previousState: object, focus?: FocusSnapshot) {
+  componentDidUpdate(previousProps: PanelProps, _previousState: object, focus?: FocusSnapshot) {
+    const boardHidden = this.props.boardRef?.current?.getClientRects().length === 0;
+    if (!previousProps.visible && this.props.visible && boardHidden) this.section.current?.scrollIntoView({ block: 'start' });
     if (focus === 'conversation') this.props.onFocusedHide();
-    else if (focus != null && this.props.boardRef?.current?.getClientRects().length === 0) {
+    else if (focus != null && boardHidden) {
       const { activeElement, body } = focus.ownerDocument;
       if (activeElement === focus || activeElement === body) this.props.onFocusedShow();
     }
@@ -151,32 +218,45 @@ class ConversationPanel extends Component<PanelProps, object, FocusSnapshot> {
   }
 }
 
-function ConversationLog({ page, name, older }: { page: ConversationPage | null; name: string; older: boolean }) {
+function ConversationFeed({ page, name, older, board, feed, children }: {
+  page: ConversationPage | null;
+  name: string;
+  older: boolean;
+  board: boolean;
+  feed: RefObject<HTMLDivElement | null>;
+  children: ReactNode;
+}) {
   const log = useRef<HTMLDivElement>(null);
+  const scrollArea = board ? feed : log;
   const followsLatest = useRef(true);
   const messages = page?.messages;
   const first = messages?.[0];
   const last = messages?.at(-1);
   const range = JSON.stringify([first?.id, first?.role, last?.id, last?.role, messages?.length]);
   useLayoutEffect(() => {
-    const node = log.current;
+    const node = scrollArea.current;
     if (node === null) return;
     if (older) {
       followsLatest.current = true;
       node.scrollTop = 0;
     } else if (followsLatest.current) node.scrollTop = node.scrollHeight;
-  }, [range, older]);
+  }, [range, older, scrollArea]);
+  function rememberScroll({ currentTarget: node }: UIEvent<HTMLDivElement>): void {
+    if (!older) followsLatest.current = node.scrollHeight - node.scrollTop - node.clientHeight < 12;
+  }
   return (
-    <div id="messages" className="messages" role="log" aria-label="会話ログ" tabIndex={0} ref={log}
-      onScroll={({ currentTarget: node }) => {
-        if (!older) followsLatest.current = node.scrollHeight - node.scrollTop - node.clientHeight < 12;
-      }}>
-      {messages?.length === 0 && <p className="small">発言はありません。</p>}
-      {messages?.map(({ id, role, text }) => (
-        <article key={`${id}:${role}`} className="message" data-user={role === 'user' ? '' : undefined}>
-          <header>{role === 'user' ? 'あなた' : name}</header><MarkdownView text={text} />
-        </article>
-      ))}
+    <div className="conversation-feed" ref={feed} onScroll={board ? rememberScroll : undefined}
+      tabIndex={board ? 0 : undefined} role={board ? 'region' : undefined} aria-label={board ? '会話と登録案' : undefined}>
+      <div id="messages" className="messages" role="log" aria-label="会話ログ" tabIndex={board ? undefined : 0}
+        ref={board ? undefined : scrollArea} onScroll={board ? undefined : rememberScroll}>
+        {messages?.length === 0 && <p className="small">発言はありません。</p>}
+        {messages?.map(({ id, role, text }) => (
+          <article key={`${id}:${role}`} className="message" data-user={role === 'user' ? '' : undefined}>
+            <header>{role === 'user' ? 'あなた' : name}</header><MarkdownView text={text} />
+          </article>
+        ))}
+      </div>
+      {children}
     </div>
   );
 }
@@ -194,7 +274,7 @@ function ProposalCard({ proposal, decision, onDecide, onRecheck }: {
   ] as const;
   return (
     <section className="proposal">
-      <h2>登録案</h2><MarkdownView text={proposal.objective} />
+      <h2>{proposal.title ?? '登録案'}</h2><MarkdownView text={proposal.objective} />
       <dl>
         <dt>リポジトリ</dt><dd>{proposal.repository}</dd>
         {fields.map(([name, entries]) => entries.length > 0 && <Fragment key={name}><dt>{name}</dt><dd>

@@ -9,6 +9,7 @@ const summarySchema = GoalSummarySchema.extend({ repositoryDirectory: z.string()
   .refine((summary) => [
     summary.objective, ...summary.outOfScope, ...summary.acceptanceCriteria, ...summary.constraints,
     ...Object.values(summary.specifications ?? {}),
+    ...(summary.title === undefined ? [] : [summary.title]),
     ...(summary.repositoryDirectory === undefined ? [] : [summary.repositoryDirectory]),
     ...(summary.startBranch === undefined ? [] : [summary.startBranch]),
     ...(summary.integrationBranch === undefined ? [] : [summary.integrationBranch]),
@@ -23,6 +24,7 @@ const codexOutputSchema = toStrictManagerOutputSchema(z.object({
   message: z.string(),
   summary: z.object({
     repositoryDirectory: z.string().nullable(),
+    title: z.string().nullable(),
     objective: z.string(),
     outOfScope: z.array(z.string()),
     acceptanceCriteria: z.array(z.string()),
@@ -43,6 +45,7 @@ const codexResponseSchema = responseSchema.extend({
       summary.specifications = Object.fromEntries(Object.entries(summary.specifications).filter(([, text]) => text !== null));
     }
     if (summary.repositoryDirectory === null) delete summary.repositoryDirectory;
+    if (summary.title === null) delete summary.title;
     if (summary.startBranch === null) delete summary.startBranch;
     if (summary.integrationBranch === null) delete summary.integrationBranch;
     return summary;

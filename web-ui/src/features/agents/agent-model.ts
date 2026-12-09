@@ -6,7 +6,7 @@ export type Agent = {
   id: string;
   name: string;
   description: string;
-} & ({ kind: 'conversation' } | { kind: 'worker'; tasks: readonly AgentTask[] });
+} & ({ kind: 'conversation' } | { kind: 'worker'; tasks: readonly AgentTask[]; lastTask?: Worker['lastTask']; historyIncomplete?: true });
 
 const WORKER_STATUS = {
   ready: '待機中',
@@ -23,11 +23,12 @@ export function workerDescription(worker: Worker): string {
 }
 
 function workerStatus(worker: Worker): string {
-  if (worker.status !== 'ready') return WORKER_STATUS[worker.status];
   if (worker.tasks.some(({ status }) => status === 'running')) return '作業中';
   if (worker.tasks.some(({ status }) => status === 'incomplete')) return '実行状況を取得できません';
   if (worker.tasks.some(({ status }) => status === 'unobserved')) return '実行状況不明';
-  return worker.tasks.length > 0 ? 'タスク割り当て中' : WORKER_STATUS.ready;
+  if (worker.tasks.length > 0) return 'タスク割り当て中';
+  if (worker.historyIncomplete) return '実行状況不明';
+  return worker.status === 'disconnected' ? WORKER_STATUS.disconnected : WORKER_STATUS.ready;
 }
 
 export function managerWorking(workers: readonly Worker[], id: string): boolean {
@@ -37,7 +38,7 @@ export function managerWorking(workers: readonly Worker[], id: string): boolean 
 export function describeAgent(inventory: Inventory, workers: readonly Worker[], id: string): Agent {
   const worker = workers.find((candidate) => workerId(candidate) === id);
   if (worker !== undefined) {
-    return { id, kind: 'worker', name: workerName(worker), description: workerDescription(worker), tasks: worker.tasks };
+    return { id, kind: 'worker', name: workerName(worker), description: workerDescription(worker), tasks: worker.tasks, lastTask: worker.lastTask, historyIncomplete: worker.historyIncomplete };
   }
   const manager = inventory.managers.find((candidate) => candidate.id === id);
   if (manager !== undefined) {

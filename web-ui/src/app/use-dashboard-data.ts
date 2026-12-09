@@ -9,6 +9,7 @@ type Feedback = { message: string; retry: boolean };
 type WorkerSnapshot = { workers: readonly Worker[]; availability: WorkerAvailability };
 export type GoalChat = { goalId: string; recipient: 'manager' | 'director' };
 export type ScopedCursor = { scope: string; cursor: HistoryCursor };
+export type BoardReadStatus = 'loading' | 'current' | 'unavailable';
 const EMPTY_INVENTORY: Inventory = { managers: [], goals: [], inquiries: [], running: false, incomplete: false };
 const EMPTY_WORKERS: WorkerSnapshot = { workers: [], availability: 'loading' };
 const LOADING: Feedback = { message: '読み込み中', retry: false };
@@ -34,8 +35,9 @@ async function readDashboard(target: string | null, before: HistoryCursor | null
 
 export function useDashboardData(conversation: { target: string } | GoalChat | null, history: ScopedCursor | null,
   observingAgents: boolean, observingBoard: boolean) {
-  const [snapshot, setSnapshot] = useState<{ key: string; scope: string | null; data: DashboardState; version: number } | null>(null);
-  const [feedback, setFeedback] = useState<Feedback>(LOADING);
+  const [snapshot, setSnapshot] = useState<{ key: string; scope: string | null; data: DashboardState } | null>(null);
+  const [responseFeedback, setFeedback] = useState<{ version: number; feedback: Feedback }>({ version: -1, feedback: LOADING });
+  const feedback = responseFeedback.feedback;
   const [workers, setWorkers] = useState<WorkerSnapshot>(EMPTY_WORKERS);
   const [version, refresh] = useReducer((current: number) => current + 1, 0);
   const initialized = useRef(false);
@@ -58,11 +60,11 @@ export function useDashboardData(conversation: { target: string } | GoalChat | n
       }
       const result = await readDashboard(target, before, managerGoal, signal, observingBoard);
       if (signal.aborted) return;
-      setSnapshot({ key: requestKey, scope, data: result.data, version });
-      setFeedback(result.feedback);
+      setSnapshot({ key: requestKey, scope, data: result.data });
+      setFeedback({ version, feedback: result.feedback });
     } catch (error) {
       if (!signal.aborted) {
-        setFeedback({ message: error instanceof Error ? error.message : String(error), retry: true });
+        setFeedback({ version, feedback: { message: error instanceof Error ? error.message : String(error), retry: true } });
         if (observingAgents) setWorkers((current) => ({ workers: current.workers, availability: 'unavailable' }));
       }
       return;
@@ -77,9 +79,11 @@ export function useDashboardData(conversation: { target: string } | GoalChat | n
     }
   }), [target, scope, before, managerGoal, requestKey, observingAgents, observingBoard, version]);
 
+  const boardReadStatus: BoardReadStatus = responseFeedback.version !== version ? 'loading'
+    : feedback.retry ? 'unavailable' : 'current';
   return {
     inventory, goal, target, scope, before, hasSnapshot: snapshot !== null,
-    boardActivityCurrent: snapshot?.version === version && !feedback.retry,
+    boardReadStatus,
     page: snapshot?.key === requestKey ? snapshot.data.conversation ?? null : null,
     nextHistory: snapshot?.scope === scope ? snapshot.data.conversation?.next ?? null : null,
     workers,

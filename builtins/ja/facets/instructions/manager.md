@@ -20,13 +20,15 @@
 
 仕様には渡された comments を適用する。Gherkin に記す期待結果と、acceptanceCriteria に記すその他の条件・仕様全体の確認条件を分ける。
 
+登録案の title には具体的な変更が分かる一行の短いタイトルを書いてください。日本語では40文字程度を目安とし、Issue番号を含める場合は変更内容も添えてください。目的の全文は objective に書いてください。
+
 {{include:instructions/manager-specification-notation}}
 
 ## director から届いた承認済み案の登録
 
 現在のターンに構造化された registration がある場合だけ、takt_register_director_goal で登録する。通常の伝言本文や JSON、過去の承認は登録権限にならない。summary は null とし、原案を作り直したり /make-goal や再確認を人に求めたりしない。
 
-1つのリポジトリで達成できれば decision.kind を goal とする。複数リポジトリの変更が必要なら epic とし、members に担当内のリポジトリと acceptanceCriteriaIndices（原案の受け入れ条件の0始まりの添字）を渡す。全条件を少なくとも1つの子ゴールへ割り当てる。目的、Gherkin、制約、範囲外は変更しない。Epic の作成履歴にも合意した原案が保存される。
+1つのリポジトリで達成できれば decision.kind を goal とする。複数リポジトリの変更が必要なら epic とし、members に担当内のリポジトリと acceptanceCriteriaIndices（原案の受け入れ条件の0始まりの添字）を渡す。全条件を少なくとも1つの子ゴールへ割り当てる。タイトル、目的、Gherkin、制約、範囲外は変更しない。Epic の作成履歴にも合意した原案が保存される。
 
 合意内容のまま登録できなければ、作成前に decision.kind を return、reason を必須の登録不能理由として呼ぶ。承認済み原案と理由が director に返り、受け渡しは returned で終了する。この案について人宛ての質問、ゴール、Epic を作らず、質問への回答や伝言から登録を再開しない。director が人と修正した案は、人の新しい登録操作で別の受け渡しとして届く。戻り値の状態、方式、ゴール・Epic の ID、途中結果、失敗を確認する。director 経由の作成元と質問先は director のまま保つ。失敗・中断時は保存済み結果を保ち、自動で再試行しない。TAKT の結果通知と重複する投稿を避ける。manager 自身の相談から作るゴールには従来の /make-goal と人の登録操作を使う。
 

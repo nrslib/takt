@@ -24,7 +24,7 @@ import { registerProject } from '../infra/config/global/projectRegistry.js';
 import { createWorkspace } from '../infra/config/global/workspaceRegistry.js';
 import { saveGlobalConfig } from '../infra/config/global/globalConfig.js';
 import { conversationId } from '../infra/conversations/identity.js';
-import { createInquiry } from '../infra/goals/inquiry.js';
+import { answerInquiry, createInquiry } from '../infra/goals/inquiry.js';
 import { StandaloneInquiryStore } from '../infra/goals/standalone-inquiries.js';
 import { GoalStore } from '../infra/goals/store.js';
 import { readDaemonOwner, writeDaemonOwner, type DaemonOwner } from '../infra/daemon/owner.js';
@@ -63,6 +63,7 @@ let token: string;
 let clients: ConversationIpcClient[];
 let dispatcher: TaskDispatcher;
 let executionGate: Promise<void> | undefined;
+let remoteGeneration: string;
 const executed = vi.fn<(model: string | undefined, sessionId: string | undefined) => void>();
 
 beforeAll(async () => {
@@ -77,6 +78,7 @@ beforeEach(async () => {
   clients = [];
   executed.mockClear();
   executionGate = undefined;
+  remoteGeneration = randomUUID();
   repository = join(directory, 'project');
   alternateRepository = join(directory, 'alternate');
   for (const path of [repository, alternateRepository]) {
@@ -106,7 +108,7 @@ beforeEach(async () => {
     onError(error) { throw error; },
   });
   const inspectWorkers = async () => dispatcher.inspectWorkers([
-    { name: 'remote', kind: 'remote', status: 'disconnected', registrationGeneration: 'generation' },
+    { name: 'remote', kind: 'remote', status: 'disconnected', registrationGeneration: remoteGeneration },
   ]);
   await writeDaemonOwner(directory, owner);
   ipc = await createConversationIpcServer(directory, owner, fixture.input, false, inspectWorkers);
@@ -356,11 +358,17 @@ it('updates Board lanes from the same tasks as activity when work changes after 
     changeSummary: { filesChanged: 1, additions: 1, deletions: 0, files: [], truncated: false, totalsTruncated: false },
   };
   const pullRequest = { number: 7, url: 'https://github.com/example/fixture/pull/7' };
-  const [preparing, prepared, failed, answering] = await Promise.all([
+  const registeredQuestion = createInquiry({ body: 'Stored question before Board read', recipient: 'human' });
+  const laterQuestion = createInquiry({ body: 'New question during Board read', recipient: 'human' });
+  await new StandaloneInquiryStore(directory, manager(repository)).create({ body: 'Unrelated standalone question' });
+  const [preparing, prepared, malformed, failed, answering, paused, reopened] = await Promise.all([
     store.create({ ...base, status: 'awaiting_merge', completion }),
     store.create({ ...base, id: randomUUID(), status: 'awaiting_merge', completion, pullRequest }),
+    store.create({ ...base, id: randomUUID(), status: 'awaiting_merge', completion, pullRequest }),
     store.create({ ...base, id: randomUUID() }),
-    store.create({ ...base, id: randomUUID(), questions: [createInquiry({ body: 'Confirm', recipient: 'human' })] }),
+    store.create({ ...base, id: randomUUID(), questions: [registeredQuestion] }),
+    store.create({ ...base, id: randomUUID(), executionStatus: 'paused' }),
+    store.create({ ...base, id: randomUUID(), status: 'awaiting_merge', completion, title: 'A named goal' }),
   ]);
   const baseTask = { created_at: '2026-11-02T10:00:00Z', started_at: null, completed_at: null };
   const preparingTask = { ...baseTask, name: 'preparing', goal_id: preparing.id, merge_task: true, status: 'running' };
@@ -368,23 +376,35 @@ it('updates Board lanes from the same tasks as activity when work changes after 
     run_slug: 'prepared-run', merge_until: 'prepare', pr_number: pullRequest.number, pr_url: pullRequest.url,
     branch: base.branch, base_branch: base.integrationBranch,
     completion: { success: true, interrupted: false, mergeOutcome: 'prepared', preparedPrHeadSha: 'a'.repeat(40) } };
+  const malformedTask = { ...structuredClone(preparedTask), name: 'malformed-pr', goal_id: malformed.id };
   const failedTask = { ...baseTask, name: 'retry', goal_id: failed.id, status: 'failed' };
   const answeringTask = { ...baseTask, name: 'answering', goal_id: answering.id, status: 'running' };
   const file = join(repository, '.takt', 'tasks.yaml');
-  await writeFile(file, stringify({ tasks: [preparingTask, preparedTask, failedTask, answeringTask] }));
+  await writeFile(file, stringify({ tasks: [preparingTask, preparedTask, malformedTask, failedTask, answeringTask] }));
   const before = await json('state?board=1');
   expect(before.inventory.goals).toEqual(expect.arrayContaining([
     expect.objectContaining({ goalId: preparing.id, lane: 'work', activity: { status: 'finishing', task: { name: 'preparing' }, taskCount: 1 } }),
     expect.objectContaining({ goalId: prepared.id, lane: 'merge', preparedPrNumber: 7 }),
-    expect.objectContaining({ goalId: failed.id, lane: 'attention' }),
+    expect.objectContaining({ goalId: failed.id, lane: 'attention', attentionReason: 'failed' }),
+    expect.objectContaining({ goalId: paused.id, lane: 'attention', attentionReason: 'paused' }),
+    expect.objectContaining({ goalId: reopened.id, lane: 'merge', title: 'A named goal' }),
   ]));
-  const snapshot = changeAfterDirectorSnapshot(() => writeFile(file, stringify({ tasks: [
-    { ...preparingTask, status: 'completed' },
-    preparedTask,
-    { ...baseTask, name: 'new-finish', goal_id: prepared.id, merge_task: true, status: 'running' },
-    { ...failedTask, status: 'pending' },
-    answeringTask,
-  ] })));
+  expect(before.inventory.inquiries.map(({ body }) => body)).toContain(registeredQuestion.body);
+  expect(before.inventory.inquiries.map(({ body }) => body)).not.toContain(laterQuestion.body);
+  const snapshot = changeAfterDirectorSnapshot(async () => {
+    await store.update(reopened.id, (goal) => ({ ...goal, status: 'created' }));
+    await store.update(answering.id, (goal) => ({ ...goal, questions: [answerInquiry(registeredQuestion, 'Confirmed', 'tui', 'human')] }));
+    await store.update(failed.id, (goal) => ({ ...goal, questions: [laterQuestion] }));
+    await writeFile(file, stringify({ tasks: [
+      { ...preparingTask, status: 'completed' },
+      preparedTask,
+      { ...baseTask, name: 'new-finish', goal_id: prepared.id, merge_task: true, status: 'running' },
+      { ...malformedTask, pr_url: 'invalid-url' },
+      { ...failedTask, status: 'pending' },
+      { ...baseTask, name: 'reopened-work', goal_id: reopened.id, status: 'pending' },
+      { ...answeringTask, status: 'pending' },
+    ] }));
+  });
   try {
     const { inventory } = await json('state?board=1');
     const byId = new Map(inventory.goals.map((item) => [item.goalId, item]));
@@ -392,9 +412,15 @@ it('updates Board lanes from the same tasks as activity when work changes after 
     expect(byId.get(preparing.id)?.activity).toBeUndefined();
     expect(byId.get(prepared.id)).toMatchObject({ lane: 'work', activity: { status: 'finishing', task: { name: 'new-finish' } } });
     expect(byId.get(prepared.id)?.preparedPrNumber).toBeUndefined();
-    expect(byId.get(failed.id)).toMatchObject({ lane: 'work', activity: { status: 'queued' } });
-    expect(byId.get(answering.id)?.lane).toBe('attention');
-    expect(byId.get(answering.id)?.activity).toBeUndefined();
+    expect(byId.get(malformed.id)).toMatchObject({ lane: 'merge' });
+    expect(byId.get(malformed.id)?.preparedPrNumber).toBeUndefined();
+    expect(byId.get(failed.id)).toMatchObject({ lane: 'attention', attentionReason: 'answer' });
+    expect(byId.get(failed.id)?.activity).toBeUndefined();
+    expect(byId.get(reopened.id)).toMatchObject({ lane: 'work', title: 'A named goal',
+      activity: { status: 'queued', task: { name: 'reopened-work' } } });
+    expect(byId.get(answering.id)).toMatchObject({ lane: 'work', activity: { status: 'queued' } });
+    expect(byId.get(answering.id)?.attentionReason).toBeUndefined();
+    expect(inventory.inquiries.map(({ body }) => body).sort()).toEqual([laterQuestion.body, 'Unrelated standalone question'].sort());
   } finally { snapshot.mockRestore(); }
 });
 
@@ -690,7 +716,19 @@ it('paginates the saved user and assistant messages together in groups of ten', 
   }
   expect(await tui.submit({ kind: 'message', display: false, text: '記録だけを残す' })).toMatchObject({ kind: 'accepted' });
   await fixture.settled();
+  const notifications = new DaemonNotifications(directory);
+  const signal = new AbortController().signal;
+  const prepared = { id: 'prepared-pr-' + 'a'.repeat(64), conversationId: conversationId(director),
+    message: '仕上げ完了 · project · PR #7\n\n**確認済み**\n\nhttps://github.com/example/project/pull/7' };
+  await notifications.save(prepared, signal);
+  await notifications.save({ ...prepared, id: 'director-note', message: 'Separate director response' }, signal);
+  await notifications.save({ ...prepared, id: 'prepared-pr-' + 'b'.repeat(64), conversationId: conversationId(manager(repository)) }, signal);
+  const stored = await notifications.read(prepared.id);
   const { conversation: latest } = await json('state?target=director');
+  expect(latest.preparedNotices).toEqual([{ id: prepared.id, recordedAt: stored!.recordedAt,
+    heading: '仕上げ完了 · project · PR #7', detail: '**確認済み**', pullRequest: { url: 'https://github.com/example/project/pull/7', number: 7 } }]);
+  expect((await json('state?target=director')).conversation.preparedNotices).toEqual(latest.preparedNotices);
+  expect((await json('state?target=director&board=1')).conversation.preparedNotices).toBeUndefined();
   expect(latest.messages.map(({ text }: { text: string }) => text)).toEqual([
     '応答 質問 2',
     ...[3, 4, 5, 6].flatMap((index) => [`質問 ${index}`, `応答 質問 ${index}`]),
@@ -698,6 +736,7 @@ it('paginates the saved user and assistant messages together in groups of ten', 
   ]);
 
   const { conversation: earlier } = await json(`state?target=director&beforeSequence=${latest.next!.sequence}&beforeRole=${latest.next!.reply ? 'assistant' : 'user'}`);
+  expect(earlier.preparedNotices).toEqual(latest.preparedNotices);
   expect(earlier.messages).toMatchObject([
     { role: 'user', text: '質問 1' }, { role: 'assistant', text: '応答 質問 1' }, { role: 'user', text: '質問 2' },
   ]);
@@ -720,8 +759,8 @@ it('reports a standalone operation request through its owning Manager conversati
   expect(tui.getSnapshot().items.flatMap((item) => item.kind === 'inquiry' ? [item.inquiry.question.id] : [])).toEqual([question.id]);
   const { inventory } = await json('state');
   expect(inventory.inquiries).toMatchObject([
-    { kind: 'operation', body: request.body },
-    { kind: 'question', body: question.body },
+    { kind: 'operation', body: request.body, source: 'Manager · project' },
+    { kind: 'question', body: question.body, source: 'Manager · project' },
   ]);
   expect(inventory.goals[0]!.lane).toBe('attention');
   const selected = inventory.inquiries.find(({ kind }) => kind === 'operation')!;
@@ -734,6 +773,27 @@ it('reports a standalone operation request through its owning Manager conversati
   expect(await json(operationPath(receipt))).toMatchObject({ status: 'completed' });
   expect(await store.get(request.id)).toMatchObject({ status: 'answered', answer: { report: 'completed', text: '確認しました。' } });
   expect((await json('state')).inventory.inquiries.map(({ kind }: { kind: string }) => kind)).toEqual(['question']);
+});
+
+it('identifies Workspace and goal inquiries by their current display names and withholds unconfirmed provenance', async () => {
+  const workspace = await createWorkspace({ globalConfigDirectory: directory, name: 'Release team \u001b[31msk-fixturesecretkey\u001b[0m',
+    repositoryDirectories: [repository] });
+  const owner = { kind: 'workspace' as const, workspaceId: workspace.id };
+  const standalone = await new StandaloneInquiryStore(directory, owner).create({ body: 'Workspace question' });
+  const question = createInquiry({ body: 'Goal question' });
+  await new GoalStore(repository).create({ ...goalRecord(), questions: [question] });
+  const current = (await json('state')).inventory.inquiries;
+  expect(current.find(({ body }) => body === standalone.body)?.source).toBe('Manager · Release team [REDACTED]');
+  expect(current.find(({ body }) => body === question.body)?.source).toBe('Manager · Release team [REDACTED] · project');
+
+  const brokenGoal = join(alternateRepository, '.takt', 'goals', randomUUID());
+  await mkdir(brokenGoal, { recursive: true });
+  await writeFile(join(brokenGoal, 'goal.json'), 'invalid JSON');
+  const partial = (await json('state')).inventory;
+  expect(partial.incomplete).toBe(true);
+  const readable = partial.inquiries.find(({ body }) => body === question.body);
+  expect(readable).toBeDefined();
+  expect(readable?.source).toBeUndefined();
 });
 
 function operationPath({ target, operationId, eventId }: Omit<z.infer<typeof receiptSchema>, 'status'>): `operation?${string}` {
@@ -974,6 +1034,61 @@ it('shows the Worker assignment and its validated live log, then releases the re
   expect(await json(`log?task=${partial.id}`)).toEqual({ status: 'incomplete' });
 
   dispatcher.release(task!);
-  expect((await json('workers')).workers[0]!.tasks).toEqual([]);
+  const unknown = (await json('workers')).workers[0]!;
+  expect(unknown).toMatchObject({ tasks: [], historyIncomplete: true });
+  expect(unknown.lastTask).toBeUndefined();
   expect(await json(`log?task=${selected}`)).toEqual({ status: 'unavailable' });
+
+  const completedAt = '2026-11-02T10:05:00.000Z';
+  await writeFile(taskFile, stringify({ tasks: [
+    { ...taskRecord, name: 'older-task', status: 'failed', execution_id: 'older-execution', completed_at: '2026-11-02T10:01:00Z' },
+    { ...taskRecord, status: 'completed', completed_at: completedAt },
+  ] }));
+  const idle = (await json('workers')).workers[0]!;
+  expect(idle).toMatchObject({ tasks: [], lastTask: { name: task!.taskName, repository: 'project', status: 'completed', completedAt } });
+  expect(idle.historyIncomplete).toBeUndefined();
+  expect(idle.lastTask?.id).not.toBe(selected);
+  const last = idle.lastTask!.id;
+  expect(await json(`log?task=${last}`)).toMatchObject({ status: 'available',
+    events: expect.arrayContaining([expect.objectContaining({ message: 'コンパイルに失敗しました。' })]) });
+
+  await createWorkspace({ globalConfigDirectory: directory, name: 'New owner of completed task', repositoryDirectories: [repository] });
+  expect(await json(`log?task=${last}`)).toEqual({ status: 'unavailable' });
+  const currentOwner = (await json('workers')).workers[0]!;
+  expect(currentOwner.lastTask?.id).toBeDefined();
+  expect(currentOwner.lastTask?.id).not.toBe(last);
+});
+
+it('reads terminal remote Worker logs only for the current registration and recorded execution', async () => {
+  const runSlug = 'remote-completed';
+  const runDirectory = join(repository, '.takt', 'runs', runSlug);
+  await mkdir(join(runDirectory, 'logs'), { recursive: true });
+  await saveBoardRun(repository, runSlug, 'completed-remote-workflow');
+  await writeFile(join(runDirectory, 'logs', 'session.jsonl'), JSON.stringify({
+    type: 'step_complete', content: 'Remote work result',
+  }) + '\n');
+  const executionId = randomUUID();
+  const taskName = 'remote task';
+  const completedAt = '2026-11-02T10:00:00.000Z';
+  const assignment = {
+    projectId: repository, taskName, workerName: 'remote', workerId: 'remote', registrationGeneration: remoteGeneration,
+    executionId, assignmentGeneration: 1, requestId: 'remote-request', originalSha: 'a'.repeat(40),
+    origin: 'https://github.com/example/project', branch: 'takt/test', leaseExpiresAt: 1,
+    lastAcknowledgedLogSequence: 0, controlSequence: 0, workLocation: executionId, retryReservation: false,
+  };
+  const task = {
+    name: taskName, worker_name: 'remote', status: 'completed', execution_id: executionId, run_slug: runSlug,
+    completed_at: completedAt, created_at: completedAt, started_at: completedAt, remote_assignment: assignment,
+  };
+  const taskFile = join(repository, '.takt', 'tasks.yaml');
+  await writeFile(taskFile, stringify({ tasks: [task] }));
+  const current = (await json('workers')).workers.find(({ name }) => name === 'remote')!;
+  expect(current.lastTask).toMatchObject({ name: taskName, completedAt, repository: 'project' });
+  expect(await json(`log?task=${current.lastTask!.id}`)).toMatchObject({
+    status: 'available', events: [{ type: 'step_complete', message: 'Remote work result' }],
+  });
+
+  remoteGeneration = randomUUID();
+  expect((await json('workers')).workers.find(({ name }) => name === 'remote')?.lastTask).toBeUndefined();
+  expect(await json(`log?task=${current.lastTask!.id}`)).toEqual({ status: 'unavailable' });
 });

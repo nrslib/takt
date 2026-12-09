@@ -49,7 +49,7 @@ const displayManagerSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('repository'), repositoryDirectory: repository, repositoryDirectories: z.array(repository) }).strict(),
   z.object({ kind: z.literal('workspace'), workspaceId: z.uuid(), name: z.string(), repositoryDirectories: z.array(repository) }).strict(),
 ]);
-const displayGoalSchema = GoalRecordObjectSchema.pick({ id: true, objective: true, status: true, executionStatus: true })
+const displayGoalSchema = GoalRecordObjectSchema.pick({ id: true, title: true, objective: true, status: true, executionStatus: true })
   .extend({ repositoryDirectory: repository, awaitingHumanMerge: z.boolean() }).strict();
 const preparedPrSchema = z.object({ number: z.number().int().safe().positive(), url: z.url(),
   head: z.string().regex(/^[a-f0-9]{40}$/iu) }).strict().refine((pr) => {

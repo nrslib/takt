@@ -105,7 +105,7 @@ export function useDirectorInventory(items: readonly SnapshotDisplayItem[], rows
         : displayText(assignment.repositoryDirectory);
       return { key, selected, title, description };
     }
-    const title = goalObjectiveHeading(item.goal.objective);
+    const title = goalObjectiveHeading(item.goal.objective, item.goal.title);
     const description = `${displayText(basename(item.goal.repositoryDirectory))} · ${goalStatus(item, lang)} · ${item.goal.id.slice(0, 8)} · ${managerLabel(item.managerId)}`;
     return { key, selected, title, description };
   });

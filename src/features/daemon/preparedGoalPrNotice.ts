@@ -39,7 +39,7 @@ interface SlackNoticeSender { channelId: string; deliver(message: string): Promi
 
 export const isPreparedGoalPrNotice = (id: string): boolean => id.startsWith(PREFIX);
 
-export function latestPreparedGoalTask(goalId: string, tasks: readonly WatchTask[]) {
+function latestPreparedGoalTask(goalId: string, tasks: readonly WatchTask[]) {
   const task = tasks.filter((candidate) => candidate.goal_id === goalId && candidate.merge_task === true).at(-1);
   if (task?.run_slug === undefined || task.status !== 'completed' || task.merge_until !== 'prepare'
     || task.completion?.success !== true || task.completion.interrupted || task.completion.mergeOutcome !== 'prepared'

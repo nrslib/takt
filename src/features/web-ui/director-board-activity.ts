@@ -1,22 +1,26 @@
-import { win32 } from 'node:path';
+import { join, win32 } from 'node:path';
 import { conversationId } from '../../infra/conversations/identity.js';
 import { resolveDaemonConfigDirectory } from '../../infra/daemon/ipcEndpoint.js';
 import { hasCode } from '../../infra/daemon/privateFile.js';
+import type { DaemonDisplayFiles } from '../../infra/daemon/displayFiles.js';
 import { DirectorManagerStateStore } from '../../infra/director/managerState.js';
 import { isGoalFinished } from '../../infra/goals/activity.js';
-import { parseGitHubPullRequestTarget } from '../../infra/github/pull-request-target.js';
+import type { Goal } from '../../infra/goals/schema.js';
 import { readWatchTasks, type WatchTask } from '../../infra/task/taskStateReader.js';
 import { createLogger } from '../../shared/utils/debug.js';
 import { getErrorMessage } from '../../shared/utils/error.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitive-text.js';
 import { stripAnsi } from '../../shared/utils/text.js';
-import { latestPreparedGoalTask } from '../daemon/preparedGoalPrNotice.js';
-import { DaemonRouting, routeAssignment } from '../daemon/routing.js';
+import { goalInquiries } from '../daemon/conversationProjection.js';
+import { isPendingHumanQuestion } from '../manager/inquiryAnswer.js';
+import { currentPreparedGoalPr } from '../daemon/preparedGoalPrNotice.js';
+import { DaemonRouting } from '../daemon/routing.js';
 import { watchGoalDirectory } from '../daemon/watchers/goalPaths.js';
 import { resolveWatchTaskRunDirectory } from '../tasks/taskStateWorktreeOwnership.js';
 import type { BoardActivity } from './director-api.js';
-import { goalLane, type BoardGoalObservation, type DirectorGoal, type directorInventory } from './director-view-data.js';
+import { goalBoardState, type BoardGoalObservation, type DirectorGoal, type directorInventory } from './director-view-data.js';
 import { readLocalRunWorkflow } from './run-store.js';
+import { currentRepositoryOwners } from './director-repositories.js';
 
 const log = createLogger('web-ui:director');
 
@@ -48,31 +52,27 @@ async function goalActivity(repository: string, tasks: readonly WatchTask[]): Pr
   };
 }
 
-function retainedPrNumber(item: DirectorGoal, tasks: readonly WatchTask[]): number | undefined {
+function retainedPrNumber(item: DirectorGoal, goal: Goal, tasks: readonly WatchTask[]): number | undefined {
   const previous = item.preparedPr;
   if (previous === undefined) return undefined;
-  const prepared = latestPreparedGoalTask(item.goal.id, tasks);
-  if (prepared === undefined || prepared.head !== previous.head
-    || prepared.task.pr_number !== previous.number || prepared.task.pr_url === undefined) return undefined;
   try {
-    return parseGitHubPullRequestTarget(prepared.task.pr_url).url === previous.url ? previous.number : undefined;
-  } catch { return undefined; }
+    const prepared = currentPreparedGoalPr(goal, tasks);
+    return prepared?.head === previous.head && prepared.pr.url === previous.url && prepared.pr.number === previous.number ? previous.number : undefined;
+  } catch (error) {
+    log.warn('Cannot verify Board prepared PR', { goal: goal.id, reason: getErrorMessage(error) });
+    return undefined;
+  }
 }
 
-async function currentOwners(routing: DaemonRouting): Promise<Map<string, string>> {
-  const routes = await routing.routes((error) => { throw error; });
-  return new Map(routes.map((route) => [route.repositoryDirectory, conversationId(routeAssignment(route))]));
-}
-
-export async function observeBoardGoals({ goals, managers, inquiries }: ReturnType<typeof directorInventory>,
-  configDirectory: string, snapshotComplete: boolean): Promise<Map<DirectorGoal, BoardGoalObservation>> {
+export async function observeBoardGoals({ goals, managers }: ReturnType<typeof directorInventory>,
+  configDirectory: string, snapshotComplete: boolean, files: DaemonDisplayFiles): Promise<Map<DirectorGoal, BoardGoalObservation>> {
   const observed = new Map<DirectorGoal, BoardGoalObservation>();
   if (!snapshotComplete) return observed;
   const ownedRepositories = new Map(managers.map((manager) => [conversationId(manager), new Set(manager.repositoryDirectories)]));
   const groups = new Map<string, DirectorGoal[]>();
   for (const item of goals) {
     const repository = item.goal.repositoryDirectory;
-    if (item.goal.executionStatus !== 'active' || isGoalFinished(item.goal) || !ownedRepositories.get(item.managerId)?.has(repository)) continue;
+    if (isGoalFinished(item.goal) || !ownedRepositories.get(item.managerId)?.has(repository)) continue;
     const grouped = groups.get(repository);
     if (grouped === undefined) groups.set(repository, [item]);
     else grouped.push(item);
@@ -83,7 +83,7 @@ export async function observeBoardGoals({ goals, managers, inquiries }: ReturnTy
     const directory = await resolveDaemonConfigDirectory(configDirectory);
     const states = new DirectorManagerStateStore(directory);
     const routing = new DaemonRouting(directory);
-    const owners = await currentOwners(routing);
+    const owners = await currentRepositoryOwners(routing, (error) => { throw error; });
     const pending = new Map<DirectorGoal, BoardGoalObservation>();
     for (const [repository, candidates] of groups) {
       const owner = owners.get(repository);
@@ -98,16 +98,26 @@ export async function observeBoardGoals({ goals, managers, inquiries }: ReturnTy
           if (task.goal_id !== undefined) tasksByGoal.get(task.goal_id)?.tasks.push(task);
         }
         for (const { item, tasks } of tasksByGoal.values()) {
-          const lane = goalLane(item, inquiries, tasks);
-          pending.set(item, { lane, preparedPrNumber: retainedPrNumber(item, tasks),
-            activity: lane === 'work' ? await goalActivity(repository, tasks) : undefined });
+          try {
+            const folder = await watchGoalDirectory(repository, item.goal.id);
+            const goal = await files.goal(join(folder, 'goal.json'));
+            if (goal.id !== item.goal.id) throw new Error('Board goal identity mismatch');
+            const { title, objective, status, executionStatus } = goal;
+            const current = { ...item, goal: { ...item.goal, title, objective, status, executionStatus } };
+            const inquiries = [...goalInquiries(goal, repository)].filter(({ inquiry }) => isPendingHumanQuestion(inquiry.question));
+            const state = goalBoardState(current, inquiries, tasks);
+            pending.set(item, { ...state, title, objective, executionStatus, inquiries, preparedPrNumber: retainedPrNumber(item, goal, tasks),
+              activity: state.lane === 'work' ? await goalActivity(repository, tasks) : undefined });
+          } catch (error) {
+            log.warn('Cannot read Board goal state', { project: repository, goal: item.goal.id, reason: getErrorMessage(error) });
+          }
         }
       } catch (error) {
         log.warn('Cannot read Board task state', { project: repository, reason: getErrorMessage(error) });
       }
     }
     if (pending.size === 0) return observed;
-    const latestOwners = await currentOwners(routing);
+    const latestOwners = await currentRepositoryOwners(routing, (error) => { throw error; });
     const fired = new Map<string, boolean>();
     for (const [item, facts] of pending) {
       if (latestOwners.get(item.goal.repositoryDirectory) !== item.managerId) continue;

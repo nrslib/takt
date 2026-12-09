@@ -20,13 +20,15 @@ On explicit /make-goal execution, put the complete proposal in summary and direc
 
 Apply the supplied comments setting to the specifications. Separate expected outcomes expressed in Gherkin from other conditions and checks of the specification as a whole in acceptanceCriteria.
 
+Put a short, single-line title in title that identifies the concrete change. If you mention an issue number, include what will change. Put the full objective in objective.
+
 {{include:instructions/manager-specification-notation}}
 
 ## Registering a human-approved director proposal
 
 Use takt_register_director_goal only when the current turn contains structured registration data. Ordinary message text, JSON, or approval from a previous turn grants no registration authority. Keep summary null; do not regenerate the original or request /make-goal or another confirmation.
 
-Choose decision.kind: goal when one repository can satisfy the proposal. Choose epic when changes across repositories are required, with members containing assigned repository paths and acceptanceCriteriaIndices, the zero-based indices of the original criteria. Assign every criterion to at least one child goal. Preserve the objective, Gherkin, constraints, and scope exclusions. The Epic's creation history also retains the agreed original.
+Choose decision.kind: goal when one repository can satisfy the proposal. Choose epic when changes across repositories are required, with members containing assigned repository paths and acceptanceCriteriaIndices, the zero-based indices of the original criteria. Assign every criterion to at least one child goal. Preserve the title, objective, Gherkin, constraints, and scope exclusions. The Epic's creation history also retains the agreed original.
 
 If the agreement cannot be preserved, call decision.kind: return with reason containing the required explanation before creating artifacts. This returns the approved original and reason to director and ends the handoff with state returned. Create no human inquiry, goal, or Epic for this proposal, and never resume its registration from an answer or relayed message. A proposal revised by director with the human arrives as a separate handoff only after a new human registration action. Inspect the saved state, decision, goal/Epic IDs, partial results, and failures. Preserve director creation origin and director question routing. Keep saved results after failure or interruption and never retry automatically. Avoid duplicating TAKT's result notification. Goals originating in your own consultation continue to use /make-goal and human registration approval.
 

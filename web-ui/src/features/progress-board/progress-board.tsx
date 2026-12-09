@@ -1,5 +1,7 @@
 import { useMemo, useState, type RefObject } from 'react';
 import type { BoardActivity, Goal, Inventory } from '../../../../src/features/web-ui/director-api.js';
+import { deriveGoalTitle } from '../../../../src/shared/utils/goal-title.js';
+import type { BoardReadStatus } from '../../app/use-dashboard-data.js';
 import { useFocusItem, useListFocus } from '../../shared/list-focus.js';
 import { markdownPreview } from '../../shared/markdown-view.js';
 
@@ -16,13 +18,14 @@ const ACTIVITY_LABELS = {
   waiting: 'Waiting',
   unavailable: 'Status unavailable',
 } satisfies Record<BoardActivity['status'], string>;
+const ATTENTION_LABELS = { answer: 'Awaiting answer', paused: 'Paused', failed: 'Task failed' } satisfies Record<NonNullable<Goal['attentionReason']>, string>;
 
 type GoalSelection = (goal: Goal) => void;
 
-export function ProgressBoard({ inventory, selectedGoal, activityCurrent, onGoal, visible, boardRef, headingRef, rowsRef }: {
+export function ProgressBoard({ inventory, selectedGoal, readStatus, onGoal, visible, boardRef, headingRef, rowsRef }: {
   inventory: Inventory;
   selectedGoal: string | undefined;
-  activityCurrent: boolean;
+  readStatus: BoardReadStatus;
   onGoal: GoalSelection;
   visible: boolean;
   boardRef: RefObject<HTMLElement | null>;
@@ -68,11 +71,11 @@ export function ProgressBoard({ inventory, selectedGoal, activityCurrent, onGoal
           </div>
         </div>
         <div id="board-rows" aria-label="Goal progress" ref={rowsRef}>
-          <BoardLanes goals={goals} selected={selectedGoal} activityCurrent={activityCurrent} onGoal={onGoal} onFocusedRemoval={onFocusedRemoval} overview />
+          <BoardLanes goals={goals} selected={selectedGoal} readStatus={readStatus} onGoal={onGoal} onFocusedRemoval={onFocusedRemoval} overview />
           {managers.map(({ id, name }) => (
             <section className="board-row" key={id}>
               <h2>{name}</h2>
-              <BoardLanes goals={goals.filter((goal) => goal.managerId === id)} selected={selectedGoal} activityCurrent={activityCurrent}
+              <BoardLanes goals={goals.filter((goal) => goal.managerId === id)} selected={selectedGoal} readStatus={readStatus}
                 onGoal={onGoal} onFocusedRemoval={onFocusedRemoval} />
             </section>
           ))}
@@ -83,10 +86,10 @@ export function ProgressBoard({ inventory, selectedGoal, activityCurrent, onGoal
   );
 }
 
-function BoardLanes({ goals, selected, activityCurrent, onGoal, onFocusedRemoval, overview = false }: {
+function BoardLanes({ goals, selected, readStatus, onGoal, onFocusedRemoval, overview = false }: {
   goals: readonly Goal[];
   selected: string | undefined;
-  activityCurrent: boolean;
+  readStatus: BoardReadStatus;
   onGoal: GoalSelection;
   onFocusedRemoval: (key: string) => void;
   overview?: boolean;
@@ -99,7 +102,7 @@ function BoardLanes({ goals, selected, activityCurrent, onGoal, onFocusedRemoval
           <section key={lane} data-lane={lane} aria-label={overview ? undefined : title}>
             <h3 className="lane-heading">{title}<span className="small">{members.length}</span></h3>
             {!overview && members.map((goal) => (
-              <GoalCard key={goal.id} goal={goal} selected={goal.id === selected} activity={activityCurrent ? goal.activity : undefined}
+              <GoalCard key={goal.id} goal={goal} selected={goal.id === selected} readStatus={readStatus}
                 onSelect={onGoal} onFocusedRemoval={onFocusedRemoval} />
             ))}
           </section>
@@ -109,29 +112,32 @@ function BoardLanes({ goals, selected, activityCurrent, onGoal, onFocusedRemoval
   );
 }
 
-function GoalCard({ goal, selected, activity, onSelect, onFocusedRemoval }: {
+function GoalCard({ goal, selected, readStatus, onSelect, onFocusedRemoval }: {
   goal: Goal;
   selected: boolean;
-  activity: BoardActivity | undefined;
+  readStatus: BoardReadStatus;
   onSelect: GoalSelection;
   onFocusedRemoval: (key: string) => void;
 }) {
   const ref = useFocusItem(goal.id, onFocusedRemoval);
-  const preview = useMemo(() => markdownPreview(goal.objective), [goal.objective]);
+  const preview = useMemo(() => markdownPreview(goal.title ?? deriveGoalTitle(goal.objective)), [goal.title, goal.objective]);
+  const activity = readStatus === 'current' ? goal.activity : undefined;
   return (
     <button ref={ref} className="goal-card" type="button" data-focus-key={goal.id} aria-pressed={selected} onClick={() => onSelect(goal)}>
       <strong>{preview || goal.goalId}</strong>
       <span className="small">{goal.repository}{goal.preparedPrNumber === undefined ? '' : ` · PR #${goal.preparedPrNumber}`}</span>
-      {(activity !== undefined || goal.lane === 'work' && goal.executionStatus === 'active') && <GoalTaskActivity activity={activity} />}
+      {goal.attentionReason !== undefined && <span className="small">{ATTENTION_LABELS[goal.attentionReason]}</span>}
+      {(activity !== undefined || goal.lane === 'work' && goal.executionStatus === 'active')
+        && <GoalTaskActivity activity={activity} loading={readStatus === 'loading'} />}
     </button>
   );
 }
 
-function GoalTaskActivity({ activity }: { activity: BoardActivity | undefined }) {
+function GoalTaskActivity({ activity, loading }: { activity: BoardActivity | undefined; loading: boolean }) {
   const hasTask = activity !== undefined && 'task' in activity;
   return (
     <span className="goal-activity small">
-      <span className="goal-activity-status">{ACTIVITY_LABELS[activity?.status ?? 'unavailable']}
+      <span className="goal-activity-status">{loading ? 'Updating…' : ACTIVITY_LABELS[activity?.status ?? 'unavailable']}
         {hasTask && activity.taskCount > 1 && ` · +${activity.taskCount - 1} more`}
       </span>
       {hasTask && <>

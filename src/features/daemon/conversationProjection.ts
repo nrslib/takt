@@ -28,11 +28,11 @@ function readDiagnostic(path: string, error: unknown): SnapshotItem {
 }
 
 function displayGoal(goal: Goal, directory: string, tasks: readonly WatchTask[]): ConversationDisplayGoal {
-  return { id: goal.id, objective: goal.objective, status: goal.status, executionStatus: goal.executionStatus,
+  return { id: goal.id, title: goal.title, objective: goal.objective, status: goal.status, executionStatus: goal.executionStatus,
     repositoryDirectory: directory, awaitingHumanMerge: isGoalAwaitingHumanMerge(goal, tasks) };
 }
 
-function* goalInquiries(goal: Goal, directory: string): Generator<SnapshotItem> {
+export function* goalInquiries(goal: Goal, directory: string): Generator<Extract<SnapshotItem, { kind: 'inquiry' }>> {
   for (const question of goal.questions ?? []) {
     if (question.status === 'pending' && question.recipient === 'human') {
       yield { kind: 'inquiry', inquiry: { target: { goalId: goal.id, repositoryDirectory: directory }, question, objective: goal.objective } };

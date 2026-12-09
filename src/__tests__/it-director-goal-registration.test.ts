@@ -54,7 +54,7 @@ async function fixture() {
   await store.create({ ...conversationRecord(repositories[0]!), id: managerId, assignment: owner, revision: 0, pending: null });
   const context: DirectorRegistrationContext = { operationId: randomUUID(), proposal: {
     directorConversationId: conversationId({ kind: 'daemon' }), revision: 4, managerId, repositoryDirectory: repositories[0]!,
-    summary: { objective: '記事一覧と取得 API', acceptanceCriteria: ['記事一覧を表示できる', 'API から記事を取得できる'],
+    summary: { title: '記事の一覧と取得', objective: '記事一覧と取得 API', acceptanceCriteria: ['記事一覧を表示できる', 'API から記事を取得できる'],
       constraints: ['既存 API を維持する'], outOfScope: ['記事編集'],
       specifications: { gherkin: 'Feature: 記事一覧\n  Scenario: 一覧を取得する\n    Then 公開記事だけを返す' },
       startBranch: 'main', integrationBranch: 'main' },

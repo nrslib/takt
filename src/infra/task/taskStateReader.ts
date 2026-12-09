@@ -1,4 +1,5 @@
-import { lstat, readFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { lstat, open } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { parseDocument } from 'yaml';
 import { z } from 'zod/v4';
@@ -25,16 +26,32 @@ const TasksSchema = z.object({ tasks: z.array(WatchTaskSchema) });
 export type WatchTask = z.infer<typeof WatchTaskSchema>;
 
 export async function readWatchTasks(cwd: string): Promise<readonly WatchTask[]> {
-  const path = join(cwd, '.takt', TASKS_FILE_NAME);
-  let stat;
-  try { stat = await lstat(path); }
+  const projectState = join(cwd, '.takt');
+  const path = join(projectState, TASKS_FILE_NAME);
+  let ancestor;
+  let expected;
+  try {
+    ancestor = await lstat(projectState);
+    if (!ancestor.isDirectory()) throw new Error('Unsafe task state directory');
+    expected = await lstat(path);
+  }
   catch (error) {
     if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return [];
     throw error;
   }
-  if (!stat.isFile() || stat.isSymbolicLink()) throw new Error('Unsafe tasks.yaml');
-  const text = await readFile(path, 'utf8');
-  const document = parseDocument(text);
+  if (!expected.isFile()) throw new Error('Unsafe tasks.yaml');
+  const file = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+  let content;
+  try {
+    const actual = await file.stat();
+    if (!actual.isFile() || actual.dev !== expected.dev || actual.ino !== expected.ino) throw new Error('Task file changed during observation');
+    content = await file.readFile('utf8');
+  } finally { await file.close(); }
+  const current = await lstat(projectState);
+  if (!current.isDirectory() || current.dev !== ancestor.dev || current.ino !== ancestor.ino) {
+    throw new Error('Task state directory changed during observation');
+  }
+  const document = parseDocument(content);
   if (document.errors.length > 0) throw document.errors[0];
   return TasksSchema.parse(document.toJS({ maxAliasCount: 0 })).tasks;
 }

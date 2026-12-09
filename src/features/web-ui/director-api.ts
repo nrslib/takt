@@ -32,8 +32,10 @@ export type Goal = {
   managerId: string;
   repository: string;
   repositoryId: string;
+  title?: string;
   objective: string;
   lane: 'attention' | 'work' | 'merge' | 'done';
+  attentionReason?: 'answer' | 'paused' | 'failed';
   executionStatus: 'active' | 'paused' | 'aborted';
   preparedPrNumber?: number;
   activity?: BoardActivity;
@@ -42,6 +44,7 @@ export type Inquiry = {
   id: string;
   kind: 'question' | 'operation';
   body: string;
+  source?: string;
   objective?: string;
   options?: readonly string[];
   recommendation?: string;
@@ -60,12 +63,21 @@ export type HistoryCursor = { sequence: number; reply: boolean };
 export type Proposal = {
   revision: number;
   repository: string;
+  title?: string;
   objective: string;
   acceptanceCriteria: readonly string[];
   constraints: readonly string[];
   outOfScope: readonly string[];
 };
+export type PreparedNotice = {
+  id: string;
+  recordedAt: string;
+  heading: string;
+  detail: string;
+  pullRequest?: { url: string; number: number };
+};
 export type ConversationPage = {
+  preparedNotices?: readonly PreparedNotice[];
   messages: readonly HistoryEntry[];
   next: HistoryCursor | null;
   running: boolean;
@@ -79,7 +91,16 @@ type WorkerTask = NamedItem & {
   repository: string;
   status: 'running' | 'reserved' | 'incomplete' | 'unobserved';
 };
-export type Worker = Pick<InspectedWorker, 'kind' | 'status' | 'name'> & { tasks: readonly WorkerTask[] };
+export type WorkerLastTask = NamedItem & {
+  repository: string;
+  status: 'completed' | 'failed' | 'exceeded' | 'pr_failed';
+  completedAt: string;
+};
+export type Worker = Pick<InspectedWorker, 'kind' | 'status' | 'name'> & {
+  tasks: readonly WorkerTask[];
+  historyIncomplete?: true;
+  lastTask?: WorkerLastTask;
+};
 export type WorkerListing = { workers: readonly Worker[]; availability?: 'unsupported' };
 export type LogSubject = { agent: string } | { task: string };
 export type AgentLogEvent = { type: string; message: string; timestamp?: string; status?: string; step?: string; phase?: number };

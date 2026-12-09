@@ -230,10 +230,11 @@ describe('実際の run ログと daemon のプロセス観測', () => {
       }
       try {
         observations.push(await source.runs());
-        const workers = await displayWorkers(inspection, managers);
+        const routing = new DaemonRouting(globalDirectory);
+        const workers = await displayWorkers(inspection, managers, routing, true);
         const selected = workers[0]?.tasks[0];
         expect(selected).toMatchObject({ name: task.name, status: 'running' });
-        const log = await workerLog(inspection, managers, selected!.id);
+        const log = await workerLog(inspection, managers, routing, true, selected!.id);
         expect(log).toMatchObject({ status: 'available', events: expect.arrayContaining([expect.objectContaining({ type: 'step_start' })]) });
       } finally {
         if (relativePath) {

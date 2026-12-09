@@ -12,6 +12,7 @@ import type { QuestionTarget } from '../manager/conversationPort.js';
 import type { ManagerAssignment } from '../manager/startupResolution.js';
 import { DirectorManagerStateStore } from '../../infra/director/managerState.js';
 import { ConversationStateStore } from '../../infra/daemon/conversationStateStore.js';
+import { DaemonDisplayFiles } from '../../infra/daemon/displayFiles.js';
 import { FileEventStore } from '../../infra/daemon/eventStore.js';
 import { operationResultOf } from '../daemon/conversationState.js';
 import { resolveDaemonConfigDirectory } from '../../infra/daemon/ipcEndpoint.js';
@@ -46,6 +47,7 @@ function managerIdentity(manager: ManagerAssignment) {
 
 export class DirectorDashboard {
   private readonly conversations: DirectorConversations;
+  private readonly boardFiles = new DaemonDisplayFiles();
 
   constructor(private readonly configDirectory: string) {
     this.conversations = new DirectorConversations(configDirectory);
@@ -74,10 +76,10 @@ export class DirectorDashboard {
       const assignment = parsed.target === DIRECTOR_ID ? director : this.assignment(inventory, parsed.target);
       await this.verifyAssignment(assignment);
       const current = assignment === director ? snapshot : await this.conversations.read(assignment);
-      conversation = conversationPage(current, parsed.before);
+      conversation = conversationPage(current, parsed.before, assignment === director && parsed.board === undefined);
     }
     const board = parsed.board === undefined ? undefined
-      : await observeBoardGoals(inventory, this.configDirectory, snapshot.readStatus === 'complete');
+      : await observeBoardGoals(inventory, this.configDirectory, snapshot.readStatus === 'complete', this.boardFiles);
     return {
       inventory: displayInventory(inventory, board),
       conversation,
@@ -185,10 +187,11 @@ export class DirectorDashboard {
   }
 
   async workers(): Promise<WorkerListing> {
-    const inventory = directorInventory(await this.conversations.read(director));
+    const snapshot = await this.conversations.read(director);
+    const inventory = directorInventory(snapshot);
     const inspection = await this.conversations.workers();
     return inspection === undefined ? { workers: [], availability: 'unsupported' }
-      : { workers: await displayWorkers(inspection, inventory.managers) };
+      : { workers: await displayWorkers(inspection, inventory.managers, await this.verifyAssignment(director), snapshot.readStatus === 'complete') };
   }
 
   async log(params: URLSearchParams) {
@@ -205,7 +208,8 @@ export class DirectorDashboard {
     }
     const taskId = parse(opaqueId, task);
     const inspection = await this.conversations.workers();
-    return inspection === undefined ? { status: 'unavailable' as const } : workerLog(inspection, inventory.managers, taskId);
+    return inspection === undefined ? { status: 'unavailable' as const }
+      : workerLog(inspection, inventory.managers, await this.verifyAssignment(director), snapshot.readStatus === 'complete', taskId);
   }
 
   private async inventoryWithStandalone(snapshot: ConversationClientSnapshot) {

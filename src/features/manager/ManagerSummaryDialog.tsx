@@ -31,7 +31,7 @@ export function ManagerSummaryDialog({ pending, approve, lang, dismissal }: {
   pending: PendingSummary; approve: boolean; lang: Language; dismissal?: Dismissal;
 }): ReactElement {
   const copy = summaryDialogCopy(lang, dismissal);
-  const objective = goalObjectiveHeading(pending.summary.objective);
+  const objective = goalObjectiveHeading(pending.summary.objective, pending.summary.title);
   const repository = toSingleLineText(sanitizeSensitiveText(toDisplayText(basename(pending.repositoryDirectory))));
   return (
     <Box borderStyle="round" flexDirection="column">

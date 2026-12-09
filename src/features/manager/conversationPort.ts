@@ -33,7 +33,7 @@ export interface ConversationState {
   interrupted: boolean;
   queuedMessageCount?: number;
 }
-export type ConversationDisplayGoal = Pick<Goal, 'id' | 'objective' | 'status' | 'executionStatus'> & {
+export type ConversationDisplayGoal = Pick<Goal, 'id' | 'title' | 'objective' | 'status' | 'executionStatus'> & {
   repositoryDirectory: string;
   awaitingHumanMerge: boolean;
 };

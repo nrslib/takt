@@ -255,11 +255,11 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
       setTranscriptGeneration((generation) => generation + 1);
     }
     if (result.kind === 'goal_registered') append(getLabel('manager.goalRegistered', lang, {
-      name: formatGoalName(result.goal.objective), id: result.goal.id, branch: result.goal.branch,
+      name: formatGoalName(result.goal.objective, result.goal.title), id: result.goal.id, branch: result.goal.branch,
     }));
     else {
       const message = goal !== undefined && result.kind === 'notice'
-        ? formatGoalName(goal.objective) + '\n' + result.message : result.message;
+        ? formatGoalName(goal.objective, goal.title) + '\n' + result.message : result.message;
       append(message, result.kind === 'reply' ? 'assistant' : 'system');
     }
     if (cleared) appendSummary(client.getSnapshot().state, true);

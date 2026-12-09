@@ -1,5 +1,6 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Goal } from '../../../src/features/web-ui/director-api.js';
+import { deriveGoalTitle } from '../../../src/shared/utils/goal-title.js';
 import { agentLogSubject, describeAgent } from '../features/agents/agent-model.js';
 import { Agents } from '../features/agents/agents.js';
 import { useAgentLog } from '../features/agents/use-agent-log.js';
@@ -9,6 +10,7 @@ import { Inquiries } from '../features/inquiries/inquiries.js';
 import { ProgressBoard } from '../features/progress-board/progress-board.js';
 import { DIRECTOR } from '../shared/director-target.js';
 import { focusListItem } from '../shared/list-focus.js';
+import { markdownPreview } from '../shared/markdown-view.js';
 import { useDashboardData, type GoalChat, type ScopedCursor } from './use-dashboard-data.js';
 
 type View = { surface: 'conversation'; target: string }
@@ -28,11 +30,15 @@ export function DirectorDashboard() {
   const { surface } = view;
   const conversation = view.surface === 'conversation' ? view : view.surface === 'board' ? view.chat : null;
   const observingAgents = surface === 'agents';
-  const { inventory, goal, target, scope, before, hasSnapshot, boardActivityCurrent, page, nextHistory, workers, feedback, refresh, refreshVersion }
+  const { inventory, goal, target, scope, before, hasSnapshot, boardReadStatus, page, nextHistory, workers, feedback, refresh, refreshVersion }
     = useDashboardData(conversation, history, observingAgents, surface === 'board');
   const conversationVisible = target !== null;
+  const objective = goal?.objective;
+  const title = goal?.title;
+  const goalTitle = useMemo(() => objective === undefined ? '' : markdownPreview(title ?? deriveGoalTitle(objective)), [title, objective]);
   const agent = describeAgent(inventory, workers.workers, selection.agent);
-  const task = agent.kind === 'worker' ? agent.tasks.find(({ id }) => id === selection.task)?.id ?? agent.tasks[0]?.id ?? null : null;
+  const task = agent.kind !== 'worker' ? null : agent.lastTask?.id === selection.task ? selection.task
+    : agent.tasks.find(({ id }) => id === selection.task)?.id ?? agent.tasks[0]?.id ?? null;
   if (observingAgents && (selection.agent !== agent.id || selection.task !== task)) setSelection({ agent: agent.id, task });
   const activity = useAgentLog(agentLogSubject(agent, task), observingAgents && hasSnapshot, workers.availability, refreshVersion);
   const composer = useComposer(scope, target, goal?.id,
@@ -95,14 +101,14 @@ export function DirectorDashboard() {
         </button>
       </header>
 
-      <main id="surface" data-view={surface}>
+      <main id="surface" data-view={surface} data-board-chat={surface === 'board' && conversationVisible ? '' : undefined}>
         <div className="feedback" hidden={feedback.message === ''}>
           <p role="status">{feedback.message}</p>
           {feedback.retry && <button type="button" onClick={refresh}>再試行</button>}
         </div>
-        <ProgressBoard inventory={inventory} visible={surface === 'board'} selectedGoal={goal?.id} activityCurrent={boardActivityCurrent} onGoal={openGoal}
+        <ProgressBoard inventory={inventory} visible={surface === 'board'} selectedGoal={goal?.id} readStatus={boardReadStatus} onGoal={openGoal}
           boardRef={boardRegion} rowsRef={boardRows} headingRef={boardHeading} />
-        <Conversation name={conversationName} target={target ?? DIRECTOR} scope={scope} goal={goal} isDirector={target === DIRECTOR}
+        <Conversation name={conversationName} target={target ?? DIRECTOR} scope={scope} goal={goal} goalTitle={goalTitle} isDirector={target === DIRECTOR}
           visible={conversationVisible} headingRef={conversationVisible ? heading : null} page={page} before={before}
           nextHistory={nextHistory} composer={composer} boardRef={surface === 'board' ? boardRegion : null}
           onFocusedShow={() => { if (nextFocus.current === null) heading.current?.focus({ preventScroll: true }); }}

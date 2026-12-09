@@ -18,8 +18,8 @@ function formatShortText(raw: string, limit: number): string {
   return text;
 }
 
-export function formatGoalName(objective: string): string {
-  const name = formatShortText(objective, GOAL_NAME_LIMIT);
+export function formatGoalName(objective: string, title?: string): string {
+  const name = formatShortText(title ?? objective, GOAL_NAME_LIMIT);
   return name === '' ? '—' : name;
 }
 

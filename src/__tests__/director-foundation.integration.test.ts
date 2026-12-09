@@ -13,7 +13,7 @@ import { withManagerLifecycleLock } from '../infra/conversations/managerLifecycl
 import { FileAsyncLock } from '../infra/daemon/lock.js';
 import { DirectorManagerStateStore } from '../infra/director/managerState.js';
 import type { EventInput } from '../core/daemon/events.js';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { utimes } from 'node:fs/promises';
@@ -64,7 +64,7 @@ import * as slackWebhook from '../shared/utils/slackWebhook.js';
 import type { ProviderAgent, Provider } from '../infra/providers/types.js';
 import * as timerPromises from 'node:timers/promises';
 import type { TimerOptions } from 'node:timers';
-import { parse as parseYaml } from 'yaml';
+import { parse as parseYaml, stringify } from 'yaml';
 import { runDaemon } from '../features/daemon/runDaemon.js';
 import * as daemonOwners from '../infra/daemon/owner.js';
 import * as processIdentity from '../infra/task/process.js';
@@ -80,6 +80,7 @@ import * as managerPlans from '../features/manager/conversationPlan.js';
 import * as managerMcp from '../features/manager/managerMcp.js';
 import { readManagerEvents } from '../infra/goals/events.js';
 import { TaskStore } from '../infra/task/store.js';
+import * as taskStateReader from '../infra/task/taskStateReader.js';
 import * as localMcp from '../features/mcp/localConnection.js';
 import type { RunMeta } from '../core/workflow/run/run-meta.js';
 import { packageVersion } from '../shared/package-info.js';
@@ -785,6 +786,74 @@ it('lists all repository and workspace managers and reuses the existing paged go
   expect(broken.isError).toBe(true);
   expect(decoded(broken)).toMatchObject({ errors: [expect.objectContaining({ goalId: goalA.id })] });
   expect(run).not.toHaveBeenCalled();
+});
+
+it('reads fresh, scoped task activity through the Director tool with active work first', async () => {
+  const repository = await seedManager('task-activity');
+  const other = await seedManager('other-activity');
+  const workspace = await createWorkspace({ globalConfigDirectory: directory, name: 'Activity', repositoryDirectories: [repository] });
+  const managerId = conversationId({ kind: 'workspace', workspaceId: workspace.id });
+  const goal = saveGoal(repository, 'created', 'active');
+  const emptyGoal = await new GoalStore(repository).create({ ...goalRecord(), id: randomUUID() });
+  const terminal = '2026-01-01T10:00:00.000Z';
+  const task = { goal_id: goal.id, created_at: terminal, started_at: null, completed_at: null };
+  const file = join(repository, '.takt', 'tasks.yaml');
+  writeFileSync(file, stringify({ tasks: [
+    { ...task, name: 'finished', status: 'completed', completed_at: terminal },
+    { ...task, name: 'waiting', status: 'pending' },
+    { ...task, name: 'normal work', status: 'running', started_at: terminal, owner_pid: process.pid },
+    { ...task, name: 'PR preparation', status: 'running', merge_task: true },
+    { ...task, name: 'orphan', status: 'pending', goal_id: randomUUID() },
+    { ...task, name: 'standalone', status: 'running', goal_id: undefined },
+  ] }));
+  const { client } = await connectMcp();
+  const name = 'takt_list_goal_activity';
+  expect(DIRECTOR_TOOL_ALLOWLIST).toContain(`mcp__takt_director__${name}`);
+  const call = (args: Record<string, unknown> = {}) => client.callTool({ name, arguments: { managerId, cwd: repository, ...args } });
+  const before = Date.now();
+  const page = decoded(await call({ limit: 2 }));
+  expect(page).toMatchObject({
+    scope: { managerId, cwd: repository }, processLiveness: 'unverified', nextOffset: 2, totalCount: 4,
+    tasks: [
+      { goalId: goal.id, name: 'PR preparation', activity: 'finishing', completedAt: null },
+      { goalId: goal.id, name: 'normal work', activity: 'running', startedAt: terminal, completedAt: null },
+    ],
+  });
+  expect(Date.parse(String(page.observedAt))).toBeGreaterThanOrEqual(before);
+  expect(Date.parse(String(page.observedAt))).toBeLessThanOrEqual(Date.now());
+  expect(page.tasks).not.toEqual(expect.arrayContaining([expect.objectContaining({ owner_pid: expect.anything() })]));
+  expect(decoded(await call({ goalId: goal.id, offset: 2 }))).toMatchObject({
+    scope: { managerId, cwd: repository, goalId: goal.id }, goalStatus: 'created', totalCount: 4, nextOffset: null,
+    tasks: [{ name: 'waiting', activity: 'queued' }, { name: 'finished', activity: 'completed', completedAt: terminal }],
+  });
+  expect(decoded(await call({ goalId: emptyGoal.id }))).toMatchObject({ goalStatus: 'created', totalCount: 0, tasks: [] });
+  expect((await call({ cwd: other })).isError).toBe(true);
+  expect((await call({ goalId: randomUUID() })).isError).toBe(true);
+  writeFileSync(file, 'tasks: [invalid');
+  expect((await call()).isError).toBe(true);
+
+  rmSync(file);
+  const empty = decoded(await call());
+  expect(empty).toMatchObject({ tasks: [], totalCount: 0, observedAt: expect.any(String) });
+  const displaced = join(directory, 'no-longer-assigned-checkout');
+  const readTasks = taskStateReader.readWatchTasks;
+  const replaceOnRead = vi.spyOn(taskStateReader, 'readWatchTasks').mockImplementationOnce(async (cwd) => {
+    const tasks = await readTasks(cwd);
+    renameSync(repository, displaced);
+    mkdirSync(repository);
+    return tasks;
+  });
+  try {
+    const replaced = await call();
+    expect(replaced.isError).toBe(true);
+    expect(JSON.stringify(replaced.content)).toContain('changed during observation');
+  } finally {
+    replaceOnRead.mockRestore();
+    rmSync(repository, { recursive: true });
+  }
+  const missing = await call();
+  expect(missing.isError).toBe(true);
+  expect(JSON.stringify(missing.content)).not.toContain('observedAt');
 });
 
 it('filters an assigned manager repository goal list by state', async () => {
