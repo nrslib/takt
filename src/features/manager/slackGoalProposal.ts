@@ -4,6 +4,7 @@ import { getLabel } from '../../shared/i18n/index.js';
 import { formatSummaryList, formatGoalSpecifications } from './summaryDisplay.js';
 
 export const SLACK_GOAL_APPROVE = 'takt_goal_approve';
+export const SLACK_GOAL_VERIFY_QUINT = 'takt_goal_verify_quint';
 export const SLACK_GOAL_DISMISS = 'takt_goal_dismiss';
 
 export function parseSlackGoalProposal(value: string): { conversationId: string; proposalId: string; revision: number } | undefined {
@@ -52,6 +53,7 @@ export function buildSlackGoalProposal(conversationId: string, pending: PendingS
   const value = JSON.stringify({ conversationId, proposalId: pending.proposalId, revision: pending.revision });
   final.blocks.push({ type: 'actions', elements: [
     { type: 'button', action_id: SLACK_GOAL_APPROVE, text: { type: 'plain_text', text: getLabel('manager.slackGoalApprove', language) }, value },
+    { type: 'button', action_id: SLACK_GOAL_VERIFY_QUINT, text: { type: 'plain_text', text: getLabel('manager.verifyProposalQuintAction', language) }, value },
     { type: 'button', action_id: SLACK_GOAL_DISMISS, text: { type: 'plain_text', text: dismissLabel ?? getLabel('manager.slackGoalDismiss', language) }, value },
   ] });
   return messages;

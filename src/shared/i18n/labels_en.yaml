@@ -476,7 +476,7 @@ director:
     title: "Goal proposals"
     empty: "There are no pending proposals."
     listHint: "↑↓ Select / PgUp/PgDn Page / Enter Details / Esc Close"
-    detailHint: "↑ Register / ↓ Dismiss / Enter Decide / PgUp/PgDn Scroll / Esc Back to list"
+    detailHint: "↑↓ Select / Enter Decide / PgUp/PgDn Scroll / Esc Back to list"
     readOnlyHint: "PgUp/PgDn Scroll / Esc Back to list"
     waiting: "Waiting for the proposal operation to finish."
   inventory:
@@ -524,6 +524,22 @@ director:
   managerInterrupted: "Manager {managerId} message was interrupted (operation ID: {operationId}): {message}"
 manager:
   verifyRepositoryRequired: "Which repository should be verified? Specify the repository, create a proposal with /make-goal, and run /verify again."
+  verifyProposalRevision: "Verification for proposal revision {revision}"
+  verifyProposalQuintGenerationFailed: "Could not generate a Quint specification for this proposal."
+  verifyProposalQuintOutcome:
+    feedback_error: "Could not interpret the Quint verification result."
+    checker_error: "Could not complete Quint verification."
+    needs_clarification: "Please clarify the requirements of the goal registration proposal."
+    cannot_repair: "Could not identify a repair that preserves the goal proposal requirements."
+    retry_limit: "Quint model repair reached its retry limit."
+    sensitive_source: "Quint verification stopped before checking a model that contained a secret."
+    targets_changed: "The Quint verification targets changed, so the result was not saved."
+  proposalDiscussion:
+    action: "Discuss this goal"
+    attached: "Proposal {id} v{revision} · Esc to detach · {objective}"
+  verifyProposalQuintAdded: "Saved the verified Quint source and replay trace in proposal revision {revision}. Review it before registering the goal."
+  verifyProposalInterruptHint: "Esc Interrupt Quint verification"
+  verifyProposalQuintAction: "Verify with Quint"
   verifySensitiveSpecRejected: "Verification was not started because the generated specification contained a secret. Generate the specification without secret values."
   verifyInterpretationFailed: "Could not interpret the verification result. The checker result is shown below. Cause: {error}"
   workspaceAddedNextTurn: "Added to the workspace: {repositories}. Read and write access is available from the next turn."
@@ -555,6 +571,7 @@ manager:
     dismissed_summary: "This proposal has been dismissed."
     missing_summary: "This proposal is no longer pending."
     proposal_pending: "A goal proposal is already pending. Review the pending goal proposal, or dismiss it before creating another."
+    verification_pending: "Quint verification for this revision has already been accepted."
     invalid_assignment: "The assignment changed or the target is outside it. Reopen the conversation."
     unavailable_attachment: "The conversation is disconnected. Reopen it."
     registration_recovery: "Goal registration needs recovery. Inspect the saved reservation and goal state."
@@ -633,7 +650,7 @@ manager:
     none: "None"
     approve: "Register goal"
     continue: "Return to conversation without registering"
-    dismissHint: "Returning to the conversation or typing changes dismisses this proposal."
+    dismissHint: "Choosing “Return to conversation without registering” or typing changes dismisses the proposal."
   inputUnavailableDuringAbort: "Cannot enter input during abort confirmation. Finish the confirmation before typing."
   inputUnavailableDuringDelete: "Cannot enter input during delete confirmation. Finish the confirmation before typing."
   conversationFailureNotification: |-

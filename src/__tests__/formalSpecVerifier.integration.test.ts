@@ -20,9 +20,12 @@ const { spawnedProcessCalls } = vi.hoisted(() => ({
   spawnedProcessCalls: [] as Array<{ command: string; args: readonly string[] }>,
 }));
 
-const { fakeQuintVerify, fakeQuintRunDiagnostic } = vi.hoisted(() => ({
-  fakeQuintVerify: { mode: 'passthrough' as 'passthrough' | 'passed' | 'failed' },
+const { fakeQuintVerify, fakeQuintRunDiagnostic, fakeQuintRunReport } = vi.hoisted(() => ({
+  fakeQuintVerify: {
+    mode: 'passthrough' as 'passthrough' | 'passed' | 'failed' | 'tlc-violation' | 'tlc-violation-truncated' | 'tlc-setup-error',
+  },
   fakeQuintRunDiagnostic: { enabled: false },
+  fakeQuintRunReport: { enabled: false },
 }));
 
 vi.mock('../shared/utils/spawn.js', async () => {
@@ -46,18 +49,30 @@ vi.mock('../shared/utils/spawn.js', async () => {
           args[4],
         );
       }
+      if (fakeQuintRunReport.enabled && args[1][1] === 'run') {
+        const output = args[1][args[1].indexOf('--out') + 1]!;
+        const report = { stage: 'running', errors: [{ explanation: '[QNT404] Invalid argument expression', locs: [] }] };
+        return actual.spawnManagedProcess(process.execPath,
+          ['-e', 'require("node:fs").writeFileSync(process.argv[1], process.argv[2]); process.exit(1)', output, JSON.stringify(report)],
+          args[2], args[3], args[4]);
+      }
       if (fakeQuintVerify.mode !== 'passthrough' && args[1][1] === 'verify') {
-        const exitCode = fakeQuintVerify.mode === 'failed' ? 1 : 0;
-        const script = exitCode === 0
-          ? 'process.exit(0)'
-          : "process.stderr.write('counterexample'); process.exit(1)";
-        return actual.spawnManagedProcess(
-          process.execPath,
-          ['-e', script],
-          args[2],
-          args[3],
-          args[4],
-        );
+        const mode = fakeQuintVerify.mode;
+        if (mode === 'tlc-violation' || mode === 'tlc-violation-truncated') {
+          const script = [
+            'console.log("Error: Temporal property propSafe is violated.");',
+            'console.log("State 2: count = 2");',
+            ...(mode === 'tlc-violation-truncated' ? [`console.log('x'.repeat(${1024 * 1024 + 64}));`] : []),
+            'console.log("[violation] Found an issue (1ms).");',
+            'console.error("error: found a counterexample");',
+            'process.exitCode = 1;',
+          ].join('\n');
+          return actual.spawnManagedProcess(process.execPath, ['-e', script], args[2], args[3], args[4]);
+        }
+        const script = mode === 'passed' ? 'process.exit(0)'
+          : mode === 'tlc-setup-error' ? 'console.log("[failure] TLC encountered an error"); console.error("error: Failed to spawn TLC: java does not exist"); process.exit(1)'
+            : 'process.stderr.write("counterexample"); process.exit(1)';
+        return actual.spawnManagedProcess(process.execPath, ['-e', script], args[2], args[3], args[4]);
       }
       return actual.spawnManagedProcess(...args);
     },
@@ -69,6 +84,14 @@ import {
   runFormalSpecVerification,
 } from '../features/interactive/formalSpecVerifier.js';
 import { loadFormalSpecVerifierConstraints } from '../features/interactive/formalSpecPrompts.js';
+
+import type { MachineCheckEvidence, ResolvedMachineCheck } from '../core/models/index.js';
+import { MachineCheckAttemptTracker } from '../core/workflow/machine-checks/attempts.js';
+import { runMachineChecks } from '../core/workflow/machine-checks/runner.js';
+import { buildRunPaths } from '../core/workflow/run/run-paths.js';
+import { stageGoalSpecificationsForExecution } from '../features/tasks/execute/goalSpecificationContext.js';
+import { GoalStore } from '../infra/goals/store.js';
+import { goalRecord } from './helpers/goal-fixtures.js';
 
 const require = createRequire(import.meta.url);
 
@@ -424,6 +447,7 @@ beforeEach(() => {
   spawnedProcessCalls.length = 0;
   fakeQuintVerify.mode = 'passthrough';
   fakeQuintRunDiagnostic.enabled = false;
+  fakeQuintRunReport.enabled = false;
   vi.stubEnv('TAKT_ALLOY_CONCURRENCY', undefined);
   vi.stubEnv('TAKT_ALLOY_HEAP', undefined);
   vi.stubEnv('TAKT_ALLOY_STACK', undefined);
@@ -433,6 +457,154 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllEnvs());
 
 describe('bundled Quint CLI verification boundary', () => {
+  it('reports the real Quint counterexample and retains the invariant target after correcting its expression', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'takt-quint-feedback-'));
+    fakeQuintVerify.mode = 'passed';
+    const source = [
+      'module Counter {', '  var count: int', "  action init = count' = 0",
+      "  action step = count' = (if (count < 2) count + 1 else count)", '  val invCapacity = count < 2', '}',
+    ].join('\n');
+    const options = { modelCheckTimeoutSeconds: 2, captureQuintTrace: true, captureQuintFeedback: true };
+    const check = (quint: string) => runFormalSpecVerification({ quint: [quint], alloy: [] }, directory, options);
+    try {
+      const violated = await check(source);
+      expect(violated.quintFeedback?.modelIssue).toMatchObject({ stage: 'run', counterexample: expect.any(String) });
+      const counterexample = JSON.parse(violated.quintFeedback!.modelIssue!.counterexample!);
+      expect(counterexample.at(-1).args.slice(0, 2)).toEqual([
+        expect.objectContaining({ kind: 'str', value: 'count' }), expect.objectContaining({ kind: 'int', value: 2 }),
+      ]);
+
+      const repaired = await check(source.replace('invCapacity = count < 2', 'invCapacity = count <= 2'));
+      expect(repaired.quintTrace).toEqual(expect.any(String));
+      expect(repaired.quintFeedback?.targets).toEqual(violated.quintFeedback?.targets);
+    } finally {
+      fakeQuintVerify.mode = 'passthrough';
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['run-argument', 'tlc-violation', 'tlc-violation-truncated', 'tlc-model-error', 'tlc-setup-error'] as const)(
+    'routes Quint %s diagnostics without confusing a checker failure with a model defect', async (scenario) => {
+      const directory = mkdtempSync(join(tmpdir(), 'takt-quint-feedback-classify-'));
+      if (scenario === 'run-argument') fakeQuintRunReport.enabled = true;
+      if (scenario === 'tlc-violation' || scenario === 'tlc-violation-truncated' || scenario === 'tlc-setup-error') {
+        fakeQuintVerify.mode = scenario;
+      }
+      const source = [
+        'module Counter {', '  var count: int', "  action reset = count' = 0", '  action init = reset',
+        scenario === 'tlc-model-error' ? '  action step = reset' : "  action step = count' = count",
+        '  temporal propSafe = always(count <= 1)', '}',
+      ].join('\n');
+      try {
+        const result = await runFormalSpecVerification({ quint: [source], alloy: [] }, directory,
+          { modelCheckTimeoutSeconds: 10, captureQuintTrace: true, captureQuintFeedback: true });
+        if (scenario === 'run-argument') {
+          expect(result.quintFeedback?.modelIssue).toMatchObject({ stage: 'run', message: expect.stringContaining('Invalid argument expression') });
+          return;
+        }
+        const verifyCall = spawnedProcessCalls.find(({ args }) => args[1] === 'verify');
+        expect(verifyCall?.args).toContain('tlc');
+        expect(verifyCall?.args).not.toContain('--out');
+        if (scenario === 'tlc-violation' || scenario === 'tlc-violation-truncated') {
+          expect(result.quintFeedback?.modelIssue).toMatchObject({ stage: 'verify', counterexample: expect.stringContaining('State 2: count = 2') });
+          if (scenario === 'tlc-violation-truncated') {
+            expect(result.quint.verify?.message).toContain('TLC output was truncated at the capture limit');
+          }
+        } else if (scenario === 'tlc-model-error') {
+          expect(result.quintFeedback?.modelIssue).toMatchObject({ stage: 'verify', message: expect.stringContaining('QNT409') });
+        } else {
+          expect(result.quint.verify?.message).toContain('Failed to spawn TLC');
+          expect(result.quintFeedback?.modelIssue).toBeUndefined();
+        }
+      } finally {
+        rmSync(directory, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it('replays an approved, seed-stable ITF through a project command and rejects mismatches', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'takt-quint-replay-'));
+    fakeQuintVerify.mode = 'passed';
+    const source = [
+      '', 'module counter {', '  var count: int', "  action init = count' = 0",
+      "  action step = { nondet amount = Set(1, 2).oneOf() count' = count + amount }",
+      '}', '',
+    ].join('\n');
+    const blocks = { quint: [source], alloy: [] };
+    const options = { modelCheckTimeoutSeconds: 2, captureQuintTrace: true };
+    try {
+      const result = await runFormalSpecVerification(blocks, directory, options);
+      expect(result.verdict, result.message ?? result.quint.run?.message).toBe('passed');
+      const trace = result.quintTrace!;
+      expect(JSON.parse(trace)).toMatchObject({ '#meta': { format: 'ITF', source: 'quint.qnt', seed: '0x5eed' },
+        states: [expect.objectContaining({ 'mbt::actionTaken': 'init', count: { '#bigint': '0' } }),
+          ...Array.from({ length: 20 }, () => expect.objectContaining({ 'mbt::actionTaken': 'step', count: { '#bigint': expect.any(String) } }))] });
+      expect((await runFormalSpecVerification(blocks, directory, options)).quintTrace).toBe(trace);
+      expect(readFileSync(result.artifacts!.specifications.quint!, 'utf8')).toBe(source);
+
+      const goal = { ...goalRecord(), specifications: { quint: source, quintTrace: trace } };
+      await new GoalStore(directory).create(goal);
+      const runPaths = buildRunPaths(directory, 'goal-replay');
+      const staged = stageGoalSpecificationsForExecution(directory, goal.id, runPaths);
+      expect(readFileSync(staged.quintReplay!.model.path, 'utf8')).toBe(source);
+      const script = join(directory, 'replay.mjs');
+      const app = join(directory, 'counter.mjs');
+      writeFileSync(script, [
+        "import assert from 'node:assert/strict';",
+        "import { readFileSync } from 'node:fs';",
+        "import * as counter from './counter.mjs';",
+        'const { states } = JSON.parse(readFileSync(process.env.TAKT_MACHINE_CHECK_QUINT_TRACE, "utf8"));',
+        'for (const state of states) {',
+        '  const action = state["mbt::actionTaken"];',
+        '  const args = action === "init" ? [] : [BigInt(state["mbt::nondetPicks"].amount.value["#bigint"])];',
+        '  assert.equal(counter[action](...args), BigInt(state.count["#bigint"]), `Replay mismatch at ${state["#meta"].index}`);',
+        '}',
+      ].join('\n'));
+      const check: ResolvedMachineCheck = {
+        uses: 'project/replay', enforcement: 'required', maxAttempts: 2, onExhausted: 'abort',
+        definition: {
+          name: 'project/replay', source: 'project', sourcePath: 'replay.yaml', applicability: {},
+          defaults: { scope: 'task_diff', enforcement: 'required', maxAttempts: 2, onExhausted: 'abort' },
+          executor: { type: 'command', command: JSON.stringify(process.execPath) + ' ' + JSON.stringify(script), quintReplay: true },
+        },
+      };
+      const attempts = new MachineCheckAttemptTracker();
+      const entry = attempts.beginStep('implementation-check', 'fixture/replay');
+      const history: MachineCheckEvidence[] = [];
+      const checkRun = {
+        machineChecks: [check], projectRoot: directory, runRoot: runPaths.runRootAbs,
+        stagedQuintReplay: staged.quintReplay, entry, attempts, evidenceHistory: history,
+        getReviewScope: () => ({ kind: 'collected' as const, repositoryRoot: directory, paths: [],
+          source: { kind: 'working_tree' as const, baseRange: { kind: 'base_branch_head' as const } } }),
+      };
+      writeFileSync(app, 'let value; export const init = () => value = 0n; export const step = n => value += n;');
+      const processCount = spawnedProcessCalls.length;
+      expect(await runMachineChecks(checkRun)).toMatchObject({ ok: true, evidence: [{ status: 'PASS' }] });
+      writeFileSync(app, 'let value; export const init = () => value = 0n; export const step = n => value -= n;');
+      expect(await runMachineChecks(checkRun)).toMatchObject({ ok: false, response: {
+        beforeReportGateFailed: true, machineCheckEvidence: { status: 'FAIL', exhausted: false },
+      } });
+      expect(history.at(-1)?.findings[0]?.message).toContain('Replay mismatch');
+      expect(await runMachineChecks(checkRun)).toMatchObject({ ok: false, response: {
+        machineCheckAbort: true, machineCheckEvidence: { status: 'FAIL', exhausted: true },
+      } });
+      expect(spawnedProcessCalls.slice(processCount).some(({ args }) => args[0]?.endsWith('quint/dist/src/cli.js'))).toBe(false);
+      expect(await runMachineChecks({ ...checkRun, stagedQuintReplay: undefined })).toMatchObject({
+        ok: true, evidence: [{ status: 'NOT_APPLICABLE', reason: 'No approved Quint replay trace for this run.' }],
+      });
+      expect(await runMachineChecks({ ...checkRun, getReviewScope: () => ({ kind: 'not_a_git_repository' }) })).toMatchObject({
+        ok: false, response: { machineCheckEvidence: { status: 'ERROR', reason: expect.stringContaining('review scope is unavailable') } },
+      });
+      writeFileSync(staged.quintReplay!.trace.path, '{}');
+      expect(await runMachineChecks(checkRun)).toMatchObject({ ok: false, response: { machineCheckEvidence: {
+        status: 'ERROR', reason: 'Staged Quint replay artifact changed: quint.itf.json',
+      } } });
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+
   function runDeclarationResponse(expectation: string): string {
     return [
       '```quint',
@@ -791,12 +963,19 @@ describe('bundled Quint CLI verification boundary', () => {
     ].join('\n');
 
     try {
-      const result = await runFormalSpecVerification(response, directory, { modelCheckTimeoutSeconds: 300 });
+      const result = await runFormalSpecVerification(response, directory, {
+        modelCheckTimeoutSeconds: 300,
+        captureQuintFeedback: true,
+      });
 
       expect(result.verdict).toBe('failed');
       expect(result.javaMajorVersion).toBe(probedJavaMajorVersion);
       expect(result.quint.verify?.status).toBe('failed');
       expect(result.quint.verify?.message).toMatch(/non-enumerable/i);
+      expect(result.quintFeedback?.modelIssue).toMatchObject({
+        stage: 'verify',
+        message: expect.stringContaining('TLC encountered a non-enumerable quantifier bound'),
+      });
       expect(result.quint.verify?.message).not.toMatch(/Parsing file|Semantic processing of module|error: TLC error/);
       expect(result.message).toContain(result.quint.verify?.message);
       expect(result.message).toContain(result.artifacts!.runDirectory);

@@ -596,6 +596,89 @@ describe('event driven daemon dispatcher', () => {
     expect(h.store.accept).toHaveBeenCalledTimes(1);
   });
 
+  it('rejects new Quint requests while the same revision is saving, running, or settling', async () => {
+    const h = await harness();
+    const saving = deferred<void>();
+    const settling = deferred<void>();
+    const finishSettlement = deferred<void>();
+    const submit = (requestId: string) => h.dispatcher.accept({ ...input(requestId), source: 'slack', event: {
+      kind: 'human_command', command: { kind: 'verify_summary_quint', proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', conversationId: 'conversation', revision: 4 },
+      speaker: { namespace: 'test', id: 'operator' },
+    } });
+    h.store.beforeAccept = () => saving.promise;
+    h.store.beforeSettle = () => { settling.resolve(); return finishSettlement.promise; };
+    const pending = { kind: 'rejected', reason: 'verification_pending' };
+    try {
+      const first = submit('quint');
+      const replay = submit('quint');
+      expect(await submit('during-save')).toEqual(pending);
+      saving.resolve();
+      const receipt = await first;
+      accepted(receipt);
+      expect(await replay).toEqual(receipt);
+      const active = await h.runner.started(1);
+      expect(await submit('quint')).toEqual(receipt);
+      expect(await submit('during-run')).toEqual(pending);
+
+      const finished = h.runner.finish(active);
+      await settling.promise;
+      expect(await submit('quint')).toEqual({ ...receipt, terminalReplay: true });
+      expect(await submit('during-settlement')).toEqual(pending);
+      finishSettlement.resolve();
+      await finished;
+      expect(h.store.accept).toHaveBeenCalledOnce();
+      expect(h.runner.calls).toHaveLength(1);
+    } finally {
+      saving.resolve();
+      finishSettlement.resolve();
+      await h.dispatcher.control({ kind: 'stop' });
+    }
+  });
+
+  it('accepts a Quint request for a different proposal with the same revision', async () => {
+    const h = await harness();
+    const submit = (requestId: string, proposalId: string) => h.dispatcher.accept({ ...input(requestId), source: 'slack',
+      event: { kind: 'human_command', command: { kind: 'verify_summary_quint', conversationId: 'conversation', proposalId, revision: 1 },
+        speaker: { namespace: 'test', id: 'operator' } } });
+    const firstId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const secondId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    try {
+      accepted(await submit('first', firstId));
+      const first = await h.runner.started(1);
+      accepted(await submit('second', secondId));
+      expect(await submit('duplicate', firstId)).toEqual({ kind: 'rejected', reason: 'verification_pending' });
+      await h.runner.finish(first);
+      const second = await h.runner.started(2);
+      expect(second.input.event.event).toMatchObject({ command: { proposalId: secondId, revision: 1 } });
+      await h.runner.finish(second);
+    } finally { await h.dispatcher.control({ kind: 'stop' }); }
+  });
+
+  it.each(['queued', 'running'] as const)('returns the original Slack Quint receipt after restoring a %s request before delivering its result', async (state) => {
+    const h = await harness();
+    const store = new FileEventStore(getGlobalConfigDir());
+    const id = conversationId({ kind: 'repository', repositoryDirectory: repositoryGoal.repositoryDirectory });
+    const event: AcceptedEvent = { ...input('quint', id), source: 'slack', operationId: 'quint-operation', acceptedSequence: 1,
+      lane: 'human', event: { kind: 'human_command', command: { kind: 'verify_summary_quint', proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', conversationId: id, revision: 4 },
+        speaker: { namespace: 'test', id: 'operator' } } };
+    await store.accept(event);
+    const resume = deferred<void>();
+    if (state === 'running') {
+      await store.markStarted(event.eventId, { conversationId: event.conversationId, operationId: event.operationId, generation: 1 });
+      const saveResult = store.saveResult.bind(store);
+      vi.spyOn(store, 'saveResult').mockImplementationOnce(async (...args) => { await resume.promise; await saveResult(...args); });
+    }
+    const restarted = await storedDispatcher(h, store);
+    try {
+      expect(await restarted.dispatcher.accept({ ...event, eventId: 'replayed-quint' })).toEqual({
+        kind: 'accepted', eventId: event.eventId, operationId: event.operationId, acceptedSequence: event.acceptedSequence,
+      });
+    } finally {
+      resume.resolve();
+      await restarted.dispatcher.control({ kind: 'stop' });
+    }
+  });
+
   it.each(['before-publication', 'after-publication'] as const)('discards a failed admission and releases later messages (%s)', async (phase) => {
     const h = await harness();
     const entered = deferred<void>();

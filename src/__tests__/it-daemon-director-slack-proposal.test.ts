@@ -9,11 +9,12 @@ import type { TurnRunner } from '../core/daemon/ports.js';
 import type { TurnOutcome, TurnResult } from '../core/daemon/messages.js';
 import { startDaemon } from '../features/daemon/runDaemon.js';
 import { createConversationTurnService } from '../features/manager/conversationService.js';
+import * as proposalVerification from '../features/manager/proposalFormalVerification.js';
 import type { PreparedConversationRuntime } from '../features/manager/conversationRuntime.js';
 import type { ConversationCommand, PortOutput } from '../features/manager/conversationPort.js';
 import { makeGoalRequest } from '../features/manager/goalProposalRequest.js';
 import { createTuiConversationPort } from '../features/manager/tuiConversationPort.js';
-import { buildSlackGoalProposal, SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS } from '../features/manager/slackGoalProposal.js';
+import { buildSlackGoalProposal, SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS, SLACK_GOAL_VERIFY_QUINT } from '../features/manager/slackGoalProposal.js';
 import { getLabel } from '../shared/i18n/index.js';
 import { getGlobalConfigDir } from '../infra/config/paths.js';
 import { registerProject } from '../infra/config/global/projectRegistry.js';
@@ -212,7 +213,7 @@ it.each(['uncertain', 'deferred'] as const)(
     expect(posted.map(([, post]) => post)).toEqual(second);
     expect(f.client.postMessage.mock.calls.slice(attempts)).toEqual(second.map((message) => ['C0DIR', message.text, message.blocks]));
     expect(buttons(posted[0]![1].blocks).map((button) => JSON.parse(button.value!)))
-      .toEqual([SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS].map(() => ({ conversationId: id, proposalId: b.proposalId, revision: b.revision })));
+      .toEqual([SLACK_GOAL_APPROVE, SLACK_GOAL_VERIFY_QUINT, SLACK_GOAL_DISMISS].map(() => ({ conversationId: id, proposalId: b.proposalId, revision: b.revision })));
     expect((await new ProposalDeliveries(f.directory).begin(firstKey, JSON.stringify(first[0]), 'C0DIR')).state).toBe(state);
     expect((await new ProposalDeliveries(f.directory).begin(secondKey, JSON.stringify(second[0]), 'C0DIR')).state).toBe('completed');
     const records = await Promise.all((await readdir(join(f.directory, 'proposal-deliveries')))
@@ -377,7 +378,7 @@ function messageEvent(text = 'make-goal'): SlackEvent {
     type: 'message', channel: 'C0DIR', user: 'U_ALLOWED', ts: `1700000000.${process.hrtime.bigint()}`, text,
   } } };
 }
-function command(kind: 'approve_summary' | 'dismiss_summary', proposal: Proposal) {
+function command(kind: 'approve_summary' | 'dismiss_summary' | 'verify_summary_quint', proposal: Proposal) {
   return { kind, conversationId: id, proposalId: proposal.proposalId, revision: proposal.revision };
 }
 async function click(f: Fixture, proposal: Proposal, action = SLACK_GOAL_APPROVE, userId = 'U_ALLOWED') {
@@ -425,7 +426,7 @@ it('posts each new and revised proposal separately without modifying any previou
   expect(await f.goals()).toEqual({ goals: [], errors: [] });
 });
 
-it.each([SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS])('rejects an old Slack %s after revision while another revision-one proposal stays usable', async (action) => {
+it.each([SLACK_GOAL_APPROVE, SLACK_GOAL_VERIFY_QUINT, SLACK_GOAL_DISMISS])('rejects an old Slack %s after revision while another revision-one proposal stays usable', async (action) => {
   const f = await fixture();
   const a = await propose(f, '案 A');
   const b = await propose(f, '案 B');
@@ -437,6 +438,49 @@ it.each([SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS])('rejects an old Slack %s after
   expect(f.client.postThreadMessage.mock.calls.at(-1)![1]).toMatch(/新しい|新版|更新|版/);
   await click(f, b, SLACK_GOAL_DISMISS);
   expect(await proposals(f)).toEqual([expect.objectContaining({ proposalId: a.proposalId, revision: 2 })]);
+});
+
+it.each(['slack', 'tui'] as const)('verifies only the selected same-revision Director proposal via %s and hands off each approved specification', async (port) => {
+  const specifications = { quint: 'module Export { action init = true }', quintTrace: 'verified trace' };
+  const verify = vi.spyOn(proposalVerification, 'verifyQuintProposal').mockResolvedValue({
+    kind: 'passed', message: 'Quint model verified', verified: specifications,
+  });
+  const f = await fixture('goal');
+  const a = await propose(f, '案 A');
+  const b = await propose(f, '案 B');
+  if (port === 'slack') await click(f, b, SLACK_GOAL_VERIFY_QUINT);
+  else {
+    expect(await f.submit(command('verify_summary_quint', b))).toMatchObject({ kind: 'accepted' });
+    await f.settled();
+  }
+  const updated = { ...b, revision: 2, summary: { ...b.summary, specifications } };
+  expect(await proposals(f)).toEqual([a, updated]);
+  expect(verify).toHaveBeenCalledExactlyOnceWith(b, {
+    cwd: f.directory, language: 'ja', signal: expect.any(AbortSignal), repair: port === 'tui', overrides: undefined,
+  });
+  const verification = f.results.find(({ event }) => event.event.kind === 'human_command' && event.event.command.kind === 'verify_summary_quint');
+  expect(verification).toBeDefined();
+  expect((await f.notices()).find(notice => notice.id === `proposal-${verification!.operationId}`)?.proposalEvent?.proposals).toEqual([updated]);
+  const deliveries = proposalPosts(f);
+  expect(deliveries).toHaveLength(3);
+  expect(buttons(deliveries[2]![1].blocks).map(button => [button.action_id, JSON.parse(button.value!)])).toEqual(
+    [SLACK_GOAL_APPROVE, SLACK_GOAL_VERIFY_QUINT, SLACK_GOAL_DISMISS].map(action => [action,
+      { conversationId: id, proposalId: b.proposalId, revision: 2 }]));
+  await f.restart();
+  expect(proposalPosts(f)).toEqual(deliveries);
+
+  await click(f, a);
+  expect(await proposals(f)).toEqual([updated]);
+  const first = (await f.goals()).goals;
+  expect(first).toHaveLength(1);
+  expect(first[0]).toMatchObject({ objective: a.summary.objective });
+  expect(first[0]?.specifications).toBeUndefined();
+
+  await click(f, updated);
+  expect(await proposals(f)).toEqual([]);
+  expect((await f.goals()).goals).toEqual(expect.arrayContaining([
+    expect.objectContaining({ objective: b.summary.objective, specifications }),
+  ]));
 });
 
 it('removes only the TUI-approved proposal and keeps another same-revision Slack button usable', async () => {

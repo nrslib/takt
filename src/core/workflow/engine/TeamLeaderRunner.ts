@@ -983,6 +983,7 @@ export class TeamLeaderRunner {
             machineCheckAttempts: this.deps.machineCheckAttempts,
             machineCheckEntry,
             machineCheckRunRoot: this.deps.getRunPaths().runRootAbs,
+            stagedQuintReplay: this.deps.engineOptions.stagedQuintReplay,
             machineCheckEvidenceHistory: this.deps.machineCheckEvidence,
           });
           beforeReportGateSucceeded = result.ok;

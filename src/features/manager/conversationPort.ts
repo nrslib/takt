@@ -12,9 +12,12 @@ import type { DirectorNoticeAttribution } from '../director/notificationDisplay.
 
 export type ConversationDisplayAssignment = ManagerAssignment | { readonly kind: 'daemon'; readonly repositoryDirectories: readonly string[] };
 
+export type ProposalReference = { proposalId: string; revision: number };
+
 export type ConversationCommand =
-  | { kind: 'message'; text: string; display?: boolean; requestProposal?: boolean; imageAttachmentIds?: string[] }
+  | { kind: 'message'; text: string; display?: boolean; requestProposal?: boolean; imageAttachmentIds?: string[]; proposalReference?: ProposalReference }
   | { kind: 'approve_summary'; proposalId: string; revision: number; conversationId: string; requirePending?: boolean }
+  | { kind: 'verify_summary_quint'; proposalId: string; revision: number; conversationId: string }
   | { kind: 'dismiss_summary'; proposalId: string; revision: number; conversationId: string }
   | { kind: 'propose_summary'; conversationId: string; repositoryDirectory?: string; summary: ManagerGoalSummary }
   | { kind: 'answer_question'; target: QuestionTarget; questionId: string; answer: GoalAnswerInput;
@@ -29,7 +32,8 @@ export interface ConversationState {
   revision: number;
   proposals: ConversationRecord['proposals'];
   approvals: ConversationRecord['approvals'];
-  running: { operationId: string; kind: string; generation?: number; startedAt?: number } | null;
+  running: { operationId: string; kind: string; generation?: number; startedAt?: number;
+    verification?: { proposalId: string; revision: number } } | null;
   interrupted: boolean;
   queuedMessageCount?: number;
 }
@@ -61,7 +65,7 @@ export interface SnapshotRead extends OutputVersion {
   complete(): void;
   cancel(): void;
 }
-export type Submission = { kind: 'accepted'; operationId: string; eventId?: string; acceptedSequence?: number; queuedMessageCount?: number }
+export type Submission = { kind: 'accepted'; operationId: string; eventId?: string; acceptedSequence?: number; queuedMessageCount?: number; terminalReplay?: true }
   | { kind: 'error'; code: string; message: string };
 export type OperationResult =
   | { kind: 'goal_handed_off'; revision: number; managerId: string; operationId: string; message: string }

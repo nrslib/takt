@@ -1,12 +1,8 @@
 ## Current assignment and settings
 
-These are the repository assignment and execution settings resolved by code. Check conversation and event targets against this assignment. For workspaces, formal specification settings are listed per assigned repository in an array.
+These are the repository assignment and execution settings resolved by code. Check conversation and event targets against this assignment.
 
 Repository: {{repository}}
-
-Formal specification configuration: {{specificationConfiguration}}
-
-Formal specification mode determines which specifications to prepare at registration; comments determines how comments are handled within specifications.
 
 Repository manager.main_merge: {{mainMerge}}
 

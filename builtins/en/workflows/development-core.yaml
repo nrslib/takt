@@ -265,14 +265,19 @@ steps:
       plan_report_format:
         $param: plan_report_format
     rules:
-      - condition: Requirements are clear and implementation is feasible
+      - condition: >-
+          The requirements to implement are clear and implementation is feasible.
+          If a formal model (such as Quint or Alloy) was supplied with the task, any confirmed conflict between that model
+          and the approved requirements can be resolved using task evidence.
         next: write_tests
-      - condition: The user is asking a question rather than requesting implementation
-        next: COMPLETE
-      - condition: Requirements are unclear or information is insufficient
+      - condition: >-
+          Requirements are unclear or information needed for planning is missing (a formal model is optional).
+          This also applies if task evidence cannot resolve a confirmed conflict between a formal model supplied with the task
+          and the approved requirements. In that case, specification clarification is required even if other work can proceed.
         next: ABORT
 
   - name: replan
+    pass_previous_response: true
     description: Assess implementation and verification gaps and constraints, and decide whether to continue implementation, proceed to independent review, or stop.
     input_reports:
       from_step: peer-review
@@ -292,7 +297,8 @@ steps:
     knowledge:
       $param: plan_knowledge
     instruction:
-      $param: replan_instruction
+      - $param: replan_instruction
+      - clarify-specification
     output_contracts:
       report:
         - name: plan.md
@@ -300,6 +306,8 @@ steps:
             $param: plan_report_format
     rules:
       - condition: >-
+          If a formal model (such as Quint or Alloy) was supplied with the task, any confirmed conflict between that model
+          and the approved requirements can be resolved using task evidence.
           Without waiting for user input or an external action, an untried, project-executable code change, test change,
           cause investigation, or valid verification method necessary for an unmet requirement or accepted contract of
           this task has been defined together with its execution conditions. This includes mandatory verification that
@@ -308,6 +316,8 @@ steps:
           or bypassed. Unrelated work is excluded.
         next: implement
       - condition: >-
+          If a formal model (such as Quint or Alloy) was supplied with the task, any confirmed conflict between that model
+          and the approved requirements can be resolved using task evidence.
           All of the following apply to this task's requirements and acceptance criteria.
           (1) Concrete implementation and available project-scoped verification evidence support what can be assessed
           within the project.
@@ -321,11 +331,13 @@ steps:
           labels alone do not block review.
         next: peer-review
       - condition: >-
-          Either of the following applies.
-          (1) The latest independent review already judged the same current implementation, evidence, and external
+          Any of the following applies.
+          (1) Task evidence cannot resolve a confirmed conflict between a formal model supplied with the task and the approved requirements.
+          Specification clarification is required even if other work can proceed.
+          (2) The latest independent review already judged the same current implementation, evidence, and external
           constraint BLOCKED, with no subsequent result-affecting change or executable new project-scoped work.
           Retain the unverified mandatory external check and required action or answer as a wait.
-          (2) The conditions for independent review above are not met, and either only an indispensable external action
+          (3) The conditions for independent review above are not met, and either only an indispensable external action
           or answer that project-scoped work cannot resolve remains for a mandatory condition, or confirmed evidence
           shows the requirements are incompatible. An unverified or failed report alone is insufficient.
         next: ABORT

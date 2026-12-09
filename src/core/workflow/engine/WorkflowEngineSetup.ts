@@ -365,6 +365,7 @@ export function createWorkflowEngineServices(params: WorkflowEngineSetupParams):
 
   const stepExecutor = new StepExecutor({
     goalSpecificationPaths: params.options.goalSpecificationPaths,
+    stagedQuintReplay: params.options.stagedQuintReplay,
     reportReferenceObserver: {
       resolved: (step, currentStep, reports) => {
         params.emitEvent('report:resolved', {

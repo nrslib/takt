@@ -70,6 +70,7 @@ function toDefinition(
           type: 'command',
           command: parsed.executor.command,
           ...(parsed.executor.cwd === undefined ? {} : { cwd: parsed.executor.cwd }),
+          ...(parsed.executor.quint_replay === undefined ? {} : { quintReplay: parsed.executor.quint_replay }),
           ...(parsed.executor.timeout_ms === undefined ? {} : { timeoutMs: parsed.executor.timeout_ms }),
         },
     applicability: {

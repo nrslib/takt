@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { WorkflowConfig } from '../core/models/index.js';
@@ -20,6 +20,7 @@ vi.mock('../infra/config/global/globalConfigCore.js', async (importOriginal) => 
 });
 
 import { WorkflowEngine } from '../core/workflow/index.js';
+import { runAgent } from '../agents/runner.js';
 import { CycleDetector } from '../core/workflow/engine/cycle-detector.js';
 import { determineRuleTransition } from '../core/workflow/engine/transitions.js';
 import { formatWorkflowRuleCondition } from '../core/models/workflow-rule-condition.js';
@@ -98,6 +99,16 @@ async function execute(config: WorkflowConfig, stepName: string, ruleIndex: numb
 }
 
 describe('shipped development completion and remediation routes', () => {
+  it.each(['ja', 'en'] as const)('%s gives development planning only a test-writing route and an abort route', async (language) => {
+    const config = load(language, 'development-core');
+    const plan = config.steps.find(step => step.name === 'plan');
+    expect(plan?.rules?.map(rule => rule.next)).toEqual(['write_tests', 'ABORT']);
+
+    start(config, 'plan');
+    expect((await execute(config, 'plan', 1)).nextStep).toBe('ABORT');
+    expect(engine?.getState().status).toBe('aborted');
+  });
+
   it.each(variants(['development-core', 'simple-core', 'simple']))('$language/$name returns blocked test creation to planning before it resumes', async ({ language, name }) => {
     const config = load(language, name);
     for (const [ruleIndex, nextStep] of [[0, 'implement'], [1, 'implement'], [2, 'plan']] as const) {
@@ -184,6 +195,49 @@ describe('shipped development completion and remediation routes', () => {
     expect((await execute(config, 'replan', 1)).nextStep).toBe('peer-review');
     start(config, 'replan');
     expect((await execute(config, 'replan', 2)).nextStep).toBe('ABORT');
+  });
+
+  it.each(['ja', 'en'] as const)('%s preserves evidence of a specification conflict through implementation and abort', async (language) => {
+    const config = load(language, 'development-core');
+    const child = load(language, 'development-implement');
+    const implement = child.steps.find(step => step.name === 'implement');
+    const replan = config.steps.find(step => step.name === 'replan');
+    const handoff = implement?.rules?.find(rule => rule.returnValue === 'need_replan');
+    const stop = replan?.rules?.find(rule => rule.next === 'ABORT');
+    if (handoff?.condition.kind !== 'semantic' || stop?.condition.kind !== 'semantic') {
+      throw new Error('Missing implementation handoff or replan abort');
+    }
+
+    const evidence = 'AC-2 requires two attempts. The approved model permits one. Trace: init → first failure → closed. Which retry limit applies?';
+    let reportPath: string | undefined;
+    vi.mocked(runReportPhase).mockImplementation(async (step, _iteration, context, onReportWritten) => {
+      for (const report of step.outputContracts ?? []) {
+        writePhaseReportFixture(context, report.name, evidence);
+        onReportWritten?.(report.name);
+        if (step.name === 'replan') reportPath = resolve(context.reportDir, report.name);
+      }
+    });
+    mockRunAgentSequence([makeResponse({ content: evidence }), makeResponse({ content: evidence })]);
+    vi.mocked(runStatusJudgmentPhase)
+      .mockResolvedValueOnce({ label: handoff.condition.label, method: 'phase3_tag' })
+      .mockResolvedValueOnce({ label: stop.condition.label, method: 'phase3_tag' });
+    engine = new WorkflowEngine(config, directory, 'Check the approved retry limit', {
+      startStep: 'implement',
+      projectCwd: directory,
+      provider: 'mock',
+      model: 'mock-model',
+      reportDirName: 'reports',
+      workflowCallResolver: resolverFor(config),
+    });
+
+    expect((await engine.runSingleIteration()).nextStep).toBe('replan');
+    expect(engine.getState().lastOutput?.content).toContain(evidence);
+
+    expect((await engine.runSingleIteration()).nextStep).toBe('ABORT');
+    expect(engine.getState().status).toBe('aborted');
+    expect(vi.mocked(runAgent).mock.lastCall?.[1]).toContain(evidence);
+    expect(reportPath).toBeDefined();
+    expect(readFileSync(reportPath!, 'utf8')).toContain(evidence);
   });
 
   it.each(variants(['development-core']))('$language lets the loop judge continue after repeated implementation aborts', async ({ language, name }) => {

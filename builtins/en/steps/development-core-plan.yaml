@@ -24,7 +24,8 @@ policy:
 knowledge:
   $param: plan_knowledge
 instruction:
-  $param: plan_instruction
+  - $param: plan_instruction
+  - clarify-specification
 output_contracts:
   report:
     - name: plan.md

@@ -351,11 +351,11 @@ Docker とローカルから選べる実行環境、リポジトリをまたぐ�
 
 ## manager のゴールと形式仕様
 
-`assistant.formal_spec` は manager のゴール登録案にも適用されます。manager は登録のたびに質問せず、`true` と `"Y/n"` では Quint と Alloy を両方含め、`false` と `"y/N"` では含めません。project が global に優先し、object の各フィールドを独立に解決します。`comments` と `model_check_timeout_seconds` も対話モードと同じ設定を使います。
+Manager と Director の `/make-goal` は、実装ゴールの登録案を Gherkin を中心に作ります。TUI または Slack の登録案で **Quint で検証** を選ぶと、既存の Quint 本文を検査します。Quint がない場合はその案から生成し、検査に成功した同じ本文を新しい版に反映します。登録案を確認し、**登録する** を選ぶと検査した本文が保存され、実行に渡ります。
 
 開発・実装のゴールには、観測可能な振る舞いのうち、解釈を誤ると結果が変わる重要なものを Gherkin で記述します。同じ期待結果を受け入れ条件にも重ねて書きません。Gherkin のキーワードは英語で、説明は日本語にできます。調査・文書・運用など、実装を成果物としないゴールには Gherkin を付けません。
 
-TUI と Slack の manager の会話で `/verify` を入力すると、現在の合意から Quint と Alloy の仕様を生成し、対話モードと同じ検査器で検証します。結果は同じ会話に戻り、manager が診断や反例を解釈します。形式仕様が無効なら利用できない旨を表示します。登録前に自動では検証せず、検証だけではゴールを登録したり、登録案や保存済み仕様を書き換えたりしません。
+Manager の対話で `/verify` を実行すると、`assistant.formal_spec.mode` の既定回答に従って現在の合意から形式仕様を生成し検査します。登録案は変わりません。`comments` と `model_check_timeout_seconds` は対象リポジトリの設定を使用します。
 
 仕様はゴールの任意項目 `specifications: { gherkin?, quint?, alloy? }` にコード本文として保存し、登録案の TUI・Slack 両方に表示します。仕様のない既存ゴールも読み込めます。TAKT は PR の最終レビューを含むゴールの各タスクの run 開始時に、保存仕様を `context/task/specifications/gherkin.feature`、`quint.qnt`、`alloy.als` に記法ごとに配置し、各ステップの実行コンテキストにパスを自動で知らせます。保存されていない記法のファイルは作りません。manager は指示書に仕様の全文を貼らず、そのタスクが担当する要件の識別子（受け入れ条件の ID など）を書きます。仕様を本文に含む既存の指示書もそのまま実行できます。
 

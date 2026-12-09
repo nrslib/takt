@@ -151,14 +151,14 @@ export class ManagerServiceClient {
       throw error;
     }
   }
-  async submit(command: ConversationCommand, onAccepted?: (operationId: string) => void): Promise<Submission> {
+  async submit(command: ConversationCommand, onAccepted?: (operationId: string, acceptedSequence?: number) => void): Promise<Submission> {
     if (this.closed || this.view.connection !== 'connected' || this.attachmentId === undefined) {
       return { kind: 'error', code: 'unavailable_attachment', message: 'Conversation is disconnected' };
     }
     this.admissions++;
     try {
       const result = await this.service.submit({ attachmentId: this.attachmentId, requestId: randomUUID(), speaker: this.actor, command });
-      if (result.kind === 'accepted') onAccepted?.(result.operationId);
+      if (result.kind === 'accepted') onAccepted?.(result.operationId, result.acceptedSequence);
       if (result.kind === 'error' && result.code === 'invalid_assignment') await this.open();
       return result;
     } finally {
