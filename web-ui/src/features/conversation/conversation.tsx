@@ -14,7 +14,7 @@ type Composer = {
 const EDITOR_MIN_HEIGHT = 52;
 const EDITOR_MAX_HEIGHT = 240;
 
-export function Conversation({ name, target, scope, goal, goalTitle, isDirector, page, before, nextHistory, composer, visible, headingRef, boardRef,
+export function Conversation({ name, target, scope, goal, goalTitle, isDirector, page, before, nextHistory, composer, conversationAvailable, visible, headingRef, boardRef,
   onFocusedShow, onFocusedHide, onManager, onDirector, onClose, onHistory, refresh }: {
   name: string | undefined;
   target: string;
@@ -26,6 +26,7 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
   before: HistoryCursor | null;
   nextHistory: HistoryCursor | null;
   composer: Composer;
+  conversationAvailable: boolean;
   visible: boolean;
   headingRef: Ref<HTMLHeadingElement>;
   boardRef: RefObject<HTMLElement | null> | null;
@@ -48,6 +49,7 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
   const proposal = page?.proposal ?? null;
   const proposalKey = proposal === null ? null : JSON.stringify([target, proposal.revision]);
   const decision = proposalKey === null ? undefined : submissions.get(proposalKey);
+  const canDecide = conversationAvailable && canSubmit(decision);
   const lastStatus = lastDecision?.scope === scope ? submissions.get(lastDecision.key)?.message : undefined;
   const heading = isDirector ? 'Director' : name === undefined ? 'Manager' : `Manager · ${name}`;
   const task = goal?.activity !== undefined && 'task' in goal.activity ? goal.activity.task : undefined;
@@ -99,9 +101,9 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
           <p id="turn-status" className="small" role="status">{page?.running === true ? '応答中' : ''}</p>
           <div id="proposal">
             {proposal !== null && proposalKey !== null && decision?.phase !== 'completed' && (
-              <ProposalCard proposal={proposal} decision={decision}
+              <ProposalCard proposal={proposal} decision={decision} canDecide={canDecide}
                 onDecide={(approve) => {
-                  if (!visible || !canSubmit(decision)) return;
+                  if (!visible || !canDecide) return;
                   setLastDecision({ scope, key: proposalKey });
                   void submit(proposalKey, { kind: 'proposal', target, revision: proposal.revision, approve });
                 }} onRecheck={() => {
@@ -261,9 +263,10 @@ function ConversationFeed({ page, name, older, board, feed, children }: {
   );
 }
 
-function ProposalCard({ proposal, decision, onDecide, onRecheck }: {
+function ProposalCard({ proposal, decision, canDecide, onDecide, onRecheck }: {
   proposal: Proposal;
   decision: Submission | undefined;
+  canDecide: boolean;
   onDecide: (approve: boolean) => void;
   onRecheck: () => void;
 }) {
@@ -282,8 +285,8 @@ function ProposalCard({ proposal, decision, onDecide, onRecheck }: {
         </dd></Fragment>)}
       </dl>
       <div className="scope">
-        <button type="button" className="primary" disabled={!canSubmit(decision)} onClick={() => onDecide(true)}>承認</button>
-        <button type="button" disabled={!canSubmit(decision)} onClick={() => onDecide(false)}>見送る</button>
+        <button type="button" className="primary" disabled={!canDecide} onClick={() => onDecide(true)}>承認</button>
+        <button type="button" disabled={!canDecide} onClick={() => onDecide(false)}>見送る</button>
         {decision?.phase === 'unconfirmed' && <button type="button" onClick={onRecheck}>結果を確認</button>}
       </div>
     </section>

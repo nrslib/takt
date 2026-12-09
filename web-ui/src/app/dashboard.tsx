@@ -43,12 +43,11 @@ export function DirectorDashboard() {
     : agent.tasks.find(({ id }) => id === selection.task)?.id ?? agent.tasks[0]?.id ?? null;
   if (observingAgents && (selection.agent !== agent.id || selection.task !== task)) setSelection({ agent: agent.id, task });
   const activity = useAgentLog(agentLogSubject(agent, task), observingAgents && hasSnapshot, workers.availability, refreshVersion);
-  const composer = useComposer(scope, target, goal?.id,
-    page !== null && !page.incomplete && !feedback.retry,
-    (sentScope) => {
-      setHistory((current) => current?.scope === sentScope ? null : current);
-      refresh();
-    });
+  const conversationAvailable = page !== null && !page.incomplete && !feedback.retry;
+  const composer = useComposer(scope, target, goal?.id, conversationAvailable, (sentScope) => {
+    setHistory((current) => current?.scope === sentScope ? null : current);
+    refresh();
+  });
 
   useLayoutEffect(() => {
     const focus = nextFocus.current;
@@ -132,7 +131,7 @@ export function DirectorDashboard() {
           boardRef={boardRegion} rowsRef={boardRows} headingRef={boardHeading} />
         <Conversation name={conversationName} target={target ?? DIRECTOR} scope={scope} goal={goal} goalTitle={goalTitle} isDirector={target === DIRECTOR}
           visible={conversationVisible} headingRef={conversationVisible ? heading : null} page={page} before={before}
-          nextHistory={nextHistory} composer={composer} boardRef={surface === 'board' ? boardRegion : null}
+          nextHistory={nextHistory} composer={composer} conversationAvailable={conversationAvailable} boardRef={surface === 'board' ? boardRegion : null}
           onFocusedShow={() => { if (nextFocus.current === null) heading.current?.focus({ preventScroll: true }); }}
           onFocusedHide={() => {
             if (view.surface === 'board' && view.chat !== null) boardHeading.current?.focus({ preventScroll: true });

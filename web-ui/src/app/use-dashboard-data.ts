@@ -5,7 +5,7 @@ import type { WorkerAvailability } from '../features/agents/use-agent-log.js';
 import { DIRECTOR } from '../shared/director-target.js';
 import { pollWhileVisible } from '../shared/poll-while-visible.js';
 
-type Feedback = { message: string; retry: boolean };
+type Feedback = { message: string; retry: boolean; conversationUnavailable?: true };
 type WorkerSnapshot = { workers: readonly Worker[]; availability: WorkerAvailability };
 export type GoalChat = { goalId: string; recipient: 'manager' | 'director' };
 export type ScopedCursor = { scope: string; cursor: HistoryCursor };
@@ -15,17 +15,26 @@ const EMPTY_WORKERS: WorkerSnapshot = { workers: [], availability: 'loading' };
 const LOADING: Feedback = { message: '読み込み中', retry: false };
 
 async function readDashboard(target: string | null, before: HistoryCursor | null, managerGoal: string | undefined,
-  signal: AbortSignal, board: boolean): Promise<{ data: DashboardState; feedback: Feedback }> {
+  signal: AbortSignal, board: boolean, onConversationUnavailable: (feedback: Feedback) => void
+): Promise<{ data?: DashboardState; feedback: Feedback }> {
   let data: DashboardState;
   try {
     data = await getDirectorState(target, before, signal, board);
   } catch (error) {
-    if (managerGoal === undefined || signal.aborted || !(error instanceof Error) || !('status' in error)
+    if (target === null || target === DIRECTOR || signal.aborted || !(error instanceof Error) || !('status' in error)
       || (error.status !== 404 && error.status !== 409)) throw error;
-    // An outdated Manager target can fail before the state response includes the new assignment.
-    data = await getDirectorState(null, null, signal, board);
-    if (data.inventory.goals.some(({ id, managerId }) => id === managerGoal && managerId === target)) {
-      return { data, feedback: { message: error.message, retry: true } };
+    const directManager = managerGoal === undefined;
+    const feedback: Feedback = { message: error.message, retry: true, conversationUnavailable: directManager ? true : undefined };
+    if (directManager) onConversationUnavailable(feedback);
+    try {
+      // An outdated Manager target can fail before the state includes the new assignment and inquiries.
+      data = await getDirectorState(null, null, signal, board);
+    } catch (inventoryError) {
+      if (directManager) return { feedback };
+      throw inventoryError;
+    }
+    if (directManager || data.inventory.goals.some(({ id, managerId }) => id === managerGoal && managerId === target)) {
+      return { data, feedback };
     }
   }
   return { data, feedback: {
@@ -58,10 +67,15 @@ export function useDashboardData(conversation: { target: string } | GoalChat | n
         if (signal.aborted) return;
         initialized.current = true;
       }
-      const result = await readDashboard(target, before, managerGoal, signal, observingBoard);
+      const { data, feedback } = await readDashboard(target, before, managerGoal, signal, observingBoard,
+        (error) => setFeedback({ version, feedback: error }));
       if (signal.aborted) return;
-      setSnapshot({ key: requestKey, scope, data: result.data });
-      setFeedback({ version, feedback: result.feedback });
+      if (data !== undefined) {
+        setSnapshot((current) => feedback.conversationUnavailable && current?.scope === scope
+          ? { ...current, data: { ...current.data, inventory: data.inventory } }
+          : { key: requestKey, scope, data });
+      }
+      setFeedback({ version, feedback });
     } catch (error) {
       if (!signal.aborted) {
         setFeedback({ version, feedback: { message: error instanceof Error ? error.message : String(error), retry: true } });
@@ -81,10 +95,11 @@ export function useDashboardData(conversation: { target: string } | GoalChat | n
 
   const boardReadStatus: BoardReadStatus = responseFeedback.version !== version ? 'loading'
     : feedback.retry ? 'unavailable' : 'current';
+  const page = snapshot?.key === requestKey ? snapshot.data.conversation ?? null : null;
   return {
     inventory, goal, target, scope, before, hasSnapshot: snapshot !== null,
     boardReadStatus,
-    page: snapshot?.key === requestKey ? snapshot.data.conversation ?? null : null,
+    page: feedback.retry && page !== null ? { ...page, running: false } : page,
     nextHistory: snapshot?.scope === scope ? snapshot.data.conversation?.next ?? null : null,
     workers,
     feedback,
