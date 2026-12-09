@@ -1,7 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { TaskRecordSchema, serializeTaskRecord, type TaskRecord } from '../infra/task/schema.js';
+import { TaskRecordSchema, serializeTaskRecord, type TaskRecord, type TasksFileData } from '../infra/task/schema.js';
 import { randomUUID } from 'node:crypto';
 import { RemoteAssignmentSchema } from '../core/worker-pool/remoteProtocol.js';
+import { toTaskInfo } from '../infra/task/mapper.js';
+import { TaskLifecycleService } from '../infra/task/taskLifecycleService.js';
+import { TaskExecutionSupersededError } from '../infra/task/taskExecutionOwnership.js';
+import type { TaskStore } from '../infra/task/store.js';
+import type { TaskResult } from '../infra/task/types.js';
+import { TaskExceedService } from '../infra/task/taskExceedService.js';
 import {
   buildClaimedTaskRecord, buildExceededTaskRecord, buildRetryTaskRecord, buildTerminalTaskRecord,
 } from '../infra/task/taskRecordMutations.js';
@@ -25,6 +31,90 @@ function running(): TaskRecord {
 }
 
 describe('persisted ordinary task owner metadata', () => {
+  it.each(['complete', 'fail', 'pr fail', 'exceed'] as const)('rejects an old execution at %s without changing the retried task', (operation) => {
+    const current = { ...running(), execution_id: 'new-execution', report_cleanup_run_slugs: ['old-run'] };
+    let saved: TasksFileData = { tasks: [current] };
+    const store = { update(mutator: Parameters<TaskStore['update']>[0]) {
+      const changed = mutator(saved);
+      if (changed !== undefined) saved = { tasks: changed.tasks.map((task) => TaskRecordSchema.parse(task)) };
+      return saved;
+    } } as unknown as TaskStore;
+    const lifecycle = new TaskLifecycleService('/project', '/project/.takt/tasks.yaml', store);
+    const result: TaskResult = {
+      task: toTaskInfo('/project', '/project/.takt/tasks.yaml', { ...current, execution_id: 'old-execution' }),
+      success: operation === 'complete', response: 'old result', executionLog: [],
+      startedAt: '2026-10-05T00:00:00.000Z', completedAt: '2026-10-05T01:00:00.000Z',
+    };
+    const finish = () => {
+      if (operation === 'exceed') return new TaskExceedService(store).exceedTask(current.name, {
+        executionId: 'old-execution', currentStep: 'work', newMaxSteps: 4, currentIteration: 4,
+      });
+      if (operation === 'complete') return lifecycle.completeTask(result);
+      if (operation === 'fail') return lifecycle.failTask(result);
+      return lifecycle.prFailTask(result, 'old PR failure');
+    };
+    expect(finish).toThrow();
+    expect(saved.tasks).toEqual([current]);
+  });
+
+  it.each(['pending', 'running'] as const)('retains cleanup ownership across a %s retry, reload and another claim', (status) => {
+    const first = buildRetryTaskRecord({ ...running(), run_slug: 'target-b', report_cleanup_run_slugs: ['older-run', 'target-b'] }, status, {});
+    const saved = TaskRecordSchema.parse(serializeTaskRecord(first));
+    expect(saved.run_slug).toBeUndefined();
+    expect(saved.report_cleanup_run_slugs).toEqual(['older-run', 'target-b']);
+    const next = buildClaimedTaskRecord({ ...saved, status: 'pending', started_at: null, owner_pid: null, owner_start_time: null });
+    expect(toTaskInfo('/project', '/project/.takt/tasks.yaml', next).reportCleanupRunSlugs).toEqual(['older-run', 'target-b']);
+    const interrupted = buildTerminalTaskRecord({ ...next, run_slug: 'target-c' }, {
+      status: 'failed', completed_at: '2026-10-05T01:00:00.000Z', owner_pid: null, failure: { error: 'interrupted' },
+    });
+    const retry = TaskRecordSchema.parse(serializeTaskRecord(buildRetryTaskRecord(interrupted, 'pending', {})));
+    expect(retry.report_cleanup_run_slugs).toEqual(['older-run', 'target-b', 'target-c']);
+  });
+
+  it('captures an exceeded run when it is claimed without going through retry', () => {
+    const claimed = buildClaimedTaskRecord({ ...pending(), run_slug: 'exceeded-run' });
+    expect(claimed.run_slug).toBeUndefined();
+    expect(TaskRecordSchema.parse(serializeTaskRecord(claimed)).report_cleanup_run_slugs).toEqual(['exceeded-run']);
+  });
+
+  it('applies cleanup completion only to the matching execution and preserves other pending runs', () => {
+    let saved: TasksFileData = { tasks: [{ ...running(), execution_id: 'new-execution', report_cleanup_run_slugs: ['target-b', 'target-c'] }] };
+    const store = { update(mutator: Parameters<TaskStore['update']>[0]) {
+      const changed = mutator(saved);
+      if (changed !== undefined) saved = { tasks: changed.tasks.map((task) => TaskRecordSchema.parse(task)) };
+      return saved;
+    } } as unknown as TaskStore;
+    const lifecycle = new TaskLifecycleService('/project', '/project/.takt/tasks.yaml', store);
+    expect(() => lifecycle.completeReportCleanup('owner-test', 'old-execution', ['target-b']))
+      .toThrow(TaskExecutionSupersededError);
+    expect(saved.tasks[0]!.report_cleanup_run_slugs).toEqual(['target-b', 'target-c']);
+    lifecycle.completeReportCleanup('owner-test', 'new-execution', ['target-b']);
+    expect(saved.tasks[0]!.report_cleanup_run_slugs).toEqual(['target-c']);
+    lifecycle.completeReportCleanup('owner-test', 'new-execution', ['target-c']);
+    expect(saved.tasks[0]!.report_cleanup_run_slugs).toBeUndefined();
+  });
+
+  it.each([{ cleaned: [] }, { cleaned: ['target-b'] }])('rejects stale cleanup without changing the task store (cleaned=$cleaned)', ({ cleaned }) => {
+    const current = { ...running(), execution_id: 'new-execution', report_cleanup_run_slugs: ['target-b', 'target-c'] };
+    let saved: TasksFileData = { tasks: [current] };
+    const store = { update(mutator: Parameters<TaskStore['update']>[0]) {
+      const changed = mutator(saved);
+      if (changed !== undefined) saved = { tasks: changed.tasks.map((task) => TaskRecordSchema.parse(task)) };
+      return saved;
+    } } as unknown as TaskStore;
+    const lifecycle = new TaskLifecycleService('/project', '/project/.takt/tasks.yaml', store);
+    expect(() => lifecycle.completeReportCleanup(current.name, 'old-execution', cleaned))
+      .toThrow(TaskExecutionSupersededError);
+    expect(saved.tasks).toEqual([current]);
+    lifecycle.completeReportCleanup(current.name, 'new-execution', []);
+    expect(saved.tasks).toEqual([current]);
+    lifecycle.forceFailRunningTask(current.name, { error: 'interrupted' });
+    const failed = structuredClone(saved);
+    expect(() => lifecycle.completeReportCleanup(current.name, 'new-execution', cleaned))
+      .toThrow(TaskExecutionSupersededError);
+    expect(saved).toEqual(failed);
+  });
+
   it('round-trips the identity captured at claim through the task schema and serializer', () => {
     const claimed = buildClaimedTaskRecord(pending());
     const stored = TaskRecordSchema.parse(serializeTaskRecord(claimed));
@@ -56,13 +146,14 @@ describe('persisted ordinary task owner metadata', () => {
       retryReady: true, retryWaitUntil: 60_000 });
     const retried = buildRetryTaskRecord({ ...running(), status: 'failed', completed_at: '2026-10-05T01:00:00.000Z',
       failure: { error: 'remote failure' }, owner_pid: null, owner_start_time: null,
-      remote_assignment: assignment, assignment_generation: 3, worker_name: 'w1' }, 'pending', {});
+      run_slug: 'remote-run', remote_assignment: assignment, assignment_generation: 3, worker_name: 'w1' }, 'pending', {});
     const saved = TaskRecordSchema.parse(serializeTaskRecord(retried));
     expect(saved.remote_assignment).toEqual({ ...assignment, retryReady: false, retryWaitUntil: undefined });
     expect(saved.worker_name).toBe('w1');
     expect(saved.assignment_generation).toBe(3);
     expect(saved.owner_pid).toBeNull();
     expect(saved.owner_start_time).toBeNull();
+    expect(saved.report_cleanup_run_slugs).toBeUndefined();
   });
 
   it('keeps the saved runtime assignment on retry unless a replacement is given', () => {

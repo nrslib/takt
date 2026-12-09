@@ -1,6 +1,6 @@
 import {
   appendFileSync, chmodSync, closeSync, constants, fchmodSync, fstatSync, fsyncSync,
-  linkSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync, type Stats,
+  linkSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync, type Stats,
 } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
@@ -202,18 +202,4 @@ export function capturePrivateDirectoryReadSnapshot(path: string): PrivateDirect
 export function assertPrivateDirectoryReadSnapshot(snapshot: PrivateDirectoryReadSnapshot): void {
   const stat = lstatSync(snapshot.path);
   if (!hasMatchingDirectoryIdentity(snapshot.stat, stat)) throw new Error('Private directory changed during traversal');
-}
-export function publishPrivateDirectory(parentPath: string, staging: string, target: string, _parentStat: Stats, stagingStat: Stats, targetStat: Stats | undefined): void {
-  if (dirname(resolve(staging)) !== resolve(parentPath) || dirname(resolve(target)) !== resolve(parentPath)) throw new Error('Private directory must be an immediate child');
-  if (!hasMatchingDirectoryIdentity(stagingStat, lstatSync(staging))) throw new Error('Staging directory changed');
-  const current = lstatOrUndefined(target);
-  if (targetStat === undefined ? current !== undefined : current === undefined || !hasMatchingDirectoryIdentity(targetStat, current)) throw new Error('Publication directory changed');
-  renameSync(staging, target);
-}
-export function removePrivateDirectory(parentPath: string, staging: string, _parentStat: Stats, stagingStat: Stats): void {
-  if (dirname(resolve(staging)) !== resolve(parentPath)) throw new Error('Private directory must be an immediate child');
-  const current = lstatOrUndefined(staging);
-  if (current === undefined) return;
-  if (!hasMatchingDirectoryIdentity(stagingStat, current)) throw new Error('Staging directory changed');
-  rmSync(staging, { recursive: true });
 }

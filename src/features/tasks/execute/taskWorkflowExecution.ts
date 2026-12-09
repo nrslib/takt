@@ -157,6 +157,8 @@ export async function executeTaskWorkflow(
     prGitOperations,
     loopAnalysisPublication,
     runPathsDirectory,
+    resumeReportCleanup,
+    assertExecutionCurrent,
     sessionStorageDirectory,
     skipWorktreeRuntimeProtection,
   } = options;
@@ -269,6 +271,8 @@ export async function executeTaskWorkflow(
       ? {}
       : { loopAnalysisPublication }),
     ...(runPathsDirectory === undefined ? {} : { runPathsDirectory }),
+    ...(resumeReportCleanup === undefined ? {} : { resumeReportCleanup }),
+    ...(assertExecutionCurrent === undefined ? {} : { assertExecutionCurrent }),
     ...(sessionStorageDirectory === undefined ? {} : { sessionStorageDirectory }),
     ...(skipWorktreeRuntimeProtection === undefined ? {} : { skipWorktreeRuntimeProtection }),
   });

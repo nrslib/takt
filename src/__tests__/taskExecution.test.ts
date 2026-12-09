@@ -9,6 +9,11 @@ import { goalId, goalRecord } from './helpers/goal-fixtures.js';
 import type { ExecuteTaskOptions, WorkflowExecutionResult } from '../features/tasks/execute/types.js';
 import type { Goal } from '../infra/goals/schema.js';
 import { resolveTaskSpecForExecution } from '../features/tasks/execute/taskSpecContext.js';
+import { assertTaskExecutionCurrent, TaskExecutionSupersededError } from '../infra/task/taskExecutionOwnership.js';
+import type { TaskRecord } from '../infra/task/schema.js';
+const cleanupDoubles = vi.hoisted(() => ({ complete: vi.fn() }));
+const mergeDoubles = vi.hoisted(() => ({ execute: vi.fn() }));
+vi.mock('../features/merge/index.js', () => ({ executePersistedPrMergeTask: mergeDoubles.execute }));
 
 vi.mock('../features/tasks/execute/taskSpecContext.js', () => ({
   resolveTaskSpecForExecution: vi.fn(),
@@ -132,6 +137,7 @@ const createTask = (name: string): TaskInfo => ({
 function createTaskRunnerMock() {
   return {
     updateRunningTaskExecution: mockUpdateRunningTaskExecution,
+    completeReportCleanup: cleanupDoubles.complete,
   };
 }
 
@@ -178,9 +184,35 @@ const executeRunTaskAndCompleteWithRunOptions = executeRunTaskAndComplete as unk
 const mockError = vi.mocked(error);
 const mockInfo = vi.mocked(info);
 
+describe('merge task execution errors', () => {
+  it('propagates an ownership rejection without reading a newer completion', async () => {
+    const task = { ...createTask('merge'), executionId: 'old', data: { task: 'Merge PR', merge_task: true as const } };
+    mergeDoubles.execute.mockImplementationOnce(async () => {
+      assertTaskExecutionCurrent({ status: 'running', execution_id: 'new' } as TaskRecord, task.executionId);
+    });
+    const listTaskStateItems = vi.fn(() => []);
+
+    await expect(executeTaskAndCompleteWithDetailsWithoutWorkflow(task, { listTaskStateItems }, '/project', vi.fn()))
+      .rejects.toBeInstanceOf(TaskExecutionSupersededError);
+    expect(listTaskStateItems).not.toHaveBeenCalled();
+  });
+
+  it('returns the saved completion and failure reason for an ordinary merge error', async () => {
+    const task = { ...createTask('merge'), data: { task: 'Merge PR', merge_task: true as const } };
+    const failure = new Error('merge failed');
+    const completion = { success: false, interrupted: false, workflowResult: 'error' as const };
+    mergeDoubles.execute.mockRejectedValueOnce(failure);
+    const listTaskStateItems = vi.fn(() => [{ name: task.name, completion, runSlug: 'merge-run' }]);
+
+    expect(await executeTaskAndCompleteWithDetailsWithoutWorkflow(task, { listTaskStateItems }, '/project', vi.fn()))
+      .toEqual({ success: false, failureReason: String(failure), completion, runSlug: 'merge-run' });
+  });
+});
+
 describe('executeAndCompleteTask', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mergeDoubles.execute.mockReset();
     goalDoubles.get.mockReset().mockImplementation(() => structuredClone(goalRecord()));
     goalDoubles.git.mockReset().mockReturnValue('a'.repeat(40));
     goalDoubles.tasks.mockReset().mockReturnValue({ tasks: [] });
@@ -246,19 +278,22 @@ describe('executeAndCompleteTask', () => {
       register: vi.fn(),
       settle: vi.fn(),
     }));
-    mockUpdateRunningTaskExecution.mockImplementation((taskName: string, execution: { runSlug: string; worktreePath?: string; branch?: string }) => ({
-      ...createTask(taskName),
-      status: 'running',
-      executionId: 'execution-a',
-      runSlug: execution.runSlug,
-      worktreePath: execution.worktreePath,
-      ...(execution.worktreePath === undefined ? {} : { taskDir: `.takt/tasks/${taskName}` }),
-      data: {
-        task: `Task: ${taskName}`,
-        workflow: 'default',
-        ...(execution.branch ? { branch: execution.branch } : {}),
-      },
-    }));
+    mockUpdateRunningTaskExecution.mockImplementation((taskName: string, execution: { executionId?: string; runSlug: string; worktreePath?: string; branch?: string }) => {
+      assertTaskExecutionCurrent({ status: 'running', execution_id: 'execution-a' } as TaskRecord, execution.executionId);
+      return {
+        ...createTask(taskName),
+        status: 'running',
+        executionId: 'execution-a',
+        runSlug: execution.runSlug,
+        worktreePath: execution.worktreePath,
+        ...(execution.worktreePath === undefined ? {} : { taskDir: `.takt/tasks/${taskName}` }),
+        data: {
+          task: `Task: ${taskName}`,
+          workflow: 'default',
+          ...(execution.branch ? { branch: execution.branch } : {}),
+        },
+      };
+    });
     vi.mocked(resolveTaskSpecForExecution).mockReset().mockImplementation((projectCwd, _execCwd, taskDir, runSlug) => ({
       runSlug,
       sourceTaskDir: `${projectCwd}/${taskDir}`,
@@ -267,6 +302,62 @@ describe('executeAndCompleteTask', () => {
       orderContent: 'Do work',
       stagedOrderContent: 'Do work',
     }));
+  });
+
+  it.each([1, 2, 3])('stops an old execution at intermediate update %s before workflow or terminal persistence', async (boundary) => {
+    const task = { ...createTask('owned'), executionId: 'execution-old' };
+    task.data = { ...task.data!, goal_id: goalId };
+    const resolved = await mockResolveTaskExecution();
+    mockResolveTaskExecution.mockImplementation(async (_task: TaskInfo, _cwd: string, _signal: unknown,
+      options?: { onCloneCreated?: (clone: { path: string; branch: string }) => void }) => {
+      options?.onCloneCreated?.({ path: '/clone', branch: 'owned-branch' });
+      return resolved;
+    });
+    let calls = 0;
+    mockUpdateRunningTaskExecution.mockImplementation((_name: string, execution: { executionId?: string; runSlug: string }) => {
+      const savedId = ++calls >= boundary ? 'execution-new' : task.executionId;
+      assertTaskExecutionCurrent({ status: 'running', execution_id: savedId } as TaskRecord, execution.executionId);
+      return { ...task, executionId: savedId, runSlug: execution.runSlug };
+    });
+    const executor = vi.fn(async (_options: ExecuteTaskOptions) => ({ success: true }));
+    await expect(executeTaskAndCompleteWithDetails(task, createTaskRunnerMock() as never, '/project', executor))
+      .rejects.toBeInstanceOf(TaskExecutionSupersededError);
+    expect(mockUpdateRunningTaskExecution).toHaveBeenCalledTimes(boundary);
+    for (const [, execution] of mockUpdateRunningTaskExecution.mock.calls) {
+      expect(execution).toMatchObject({ executionId: task.executionId });
+    }
+    expect(executor).not.toHaveBeenCalled();
+    expect(mockPersistTaskError).not.toHaveBeenCalled();
+    expect(mockPersistTaskResult).not.toHaveBeenCalled();
+    expect(mockPersistExceededTaskResult).not.toHaveBeenCalled();
+  });
+
+  it('passes cleanup targets and persists only completed runs under the updated execution ID', async () => {
+    mockUpdateRunningTaskExecution.mockReturnValue({ ...createTask('cleanup'), status: 'running',
+      executionId: 'execution-a', reportCleanupRunSlugs: ['target-b', 'retired-run'] });
+    const executor = vi.fn(async (options: ExecuteTaskOptions) => {
+      expect(options.resumeReportCleanup?.runSlugs).toEqual(['target-b', 'retired-run']);
+      await options.resumeReportCleanup!.complete(['retired-run']);
+      return { success: true };
+    });
+    const result = await executeTaskAndCompleteWithDetails(createTask('cleanup'), createTaskRunnerMock() as never, '/project', executor);
+    expect(result.success).toBe(true);
+    expect(cleanupDoubles.complete).toHaveBeenCalledExactlyOnceWith('cleanup', 'execution-a', ['retired-run']);
+  });
+
+  it('retains cleanup state when the execution is aborted before completion persistence', async () => {
+    mockUpdateRunningTaskExecution.mockReturnValue({ ...createTask('cleanup'), status: 'running',
+      executionId: 'execution-a', reportCleanupRunSlugs: ['target-b'] });
+    const controller = new AbortController();
+    const executor = vi.fn(async (options: ExecuteTaskOptions) => {
+      controller.abort(new Error('aborted during cleanup'));
+      await options.resumeReportCleanup!.complete(['target-b']);
+      return { success: true };
+    });
+    const result = await executeTaskAndCompleteWithDetails(createTask('cleanup'), createTaskRunnerMock() as never,
+      '/project', executor, undefined, { abortSignal: controller.signal });
+    expect(result.success).toBe(false);
+    expect(cleanupDoubles.complete).not.toHaveBeenCalled();
   });
 
   it('passes a newly prepared clone spec to workflow, post execution and result persistence', async () => {

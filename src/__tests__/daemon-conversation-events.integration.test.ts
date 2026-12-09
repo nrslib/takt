@@ -2674,6 +2674,26 @@ it('delivers a saved PR publication failure through inbox admission to the manag
 
 it.each(['verified', 'offline', 'stale-head', 'closed', 'disabled', 'superseded', 'retry-storage', 'no-slack', 'configured-offline', 'post-in-flight', 'same-head-new-run', 'retry', 'retry-closed'] as const)(
   'routes the saved preparation result to Director independently of the manager turn (%s)', async (condition) => {
+    let manualOwner: PreparedGoalPrNotices | undefined;
+    let automaticChecksEnabled = false;
+    const automaticChecks: Promise<void>[] = [];
+    const check = PreparedGoalPrNotices.prototype.check;
+    // 手動で操作するキューへの定期チェックを止め、再起動時の自動処理は実際に通す。
+    vi.spyOn(PreparedGoalPrNotices.prototype, 'check').mockImplementation(function (this: PreparedGoalPrNotices, ...args: Parameters<PreparedGoalPrNotices['check']>) {
+      if (this === manualOwner) return check.apply(this, args);
+      if (!automaticChecksEnabled) return Promise.resolve();
+      const checking = check.apply(this, args);
+      automaticChecks.push(checking);
+      return checking;
+    });
+    const restartFixture = async () => {
+      automaticChecksEnabled = true;
+      try { return await fixture(); }
+      finally {
+        automaticChecksEnabled = false;
+        await Promise.all(automaticChecks.splice(0));
+      }
+    };
     vi.spyOn(FileDaemonWatchSource.prototype, 'pullRequests').mockResolvedValue([]);
     vi.spyOn(autoRun, 'ensureManagerRun').mockResolvedValue(undefined);
     const ordinary = vi.fn<DirectorNotificationDelivery['deliver']>().mockResolvedValue(undefined);
@@ -2752,6 +2772,14 @@ it.each(['verified', 'offline', 'stale-head', 'closed', 'disabled', 'superseded'
     opened.read.cancel();
 
     const prepared = new PreparedGoalPrNotices(files, f.conversations, errors, () => now);
+    manualOwner = prepared;
+    let checking: Promise<void> | undefined;
+    cleanups.push(async () => {
+      finishObservation.resolve(observed);
+      posted.resolve({ kind: 'delivered' });
+      await Promise.allSettled([checking]);
+      await prepared.close();
+    });
     const enqueue = async (daemon = f, notices = prepared, name = taskName, run = runSlug) => {
       saveManagerEvent(f.repository, { kind: 'completion', goalId: goal.id, taskName: name, runSlug: run, result });
       const path = join(inbox, (await readdir(inbox))[0]!);
@@ -2777,7 +2805,8 @@ it.each(['verified', 'offline', 'stale-head', 'closed', 'disabled', 'superseded'
       expect(await prepared.hasUnprocessedNotice()).toBe(true);
       errors.mockClear();
     }
-    const checking = prepared.check(condition === 'configured-offline' ? undefined : sender, signal);
+    checking = prepared.check(condition === 'configured-offline' ? undefined : sender, signal);
+    void checking.catch(() => {});
     if (condition === 'superseded') {
       await observationEntered.promise;
       await writeFile(taskFile, JSON.stringify({ tasks: [task, { ...task, name: 'prepare-again', run_slug: 'new-run',
@@ -2830,8 +2859,9 @@ it.each(['verified', 'offline', 'stale-head', 'closed', 'disabled', 'superseded'
       if (condition === 'same-head-new-run') {
         observation.mockResolvedValue({ ...observed, state: 'CLOSED', status: undefined });
         await f.close();
-        const restarted = await fixture();
+        const restarted = await restartFixture();
         const afterRestart = new PreparedGoalPrNotices(files, restarted.conversations, errors, () => now);
+        manualOwner = afterRestart;
         await enqueue(restarted, afterRestart);
         await afterRestart.check(sender, signal);
         expect(post).toHaveBeenCalledOnce();
@@ -2860,12 +2890,13 @@ it.each(['verified', 'offline', 'stale-head', 'closed', 'disabled', 'superseded'
     if (condition === 'retry-closed') observation.mockResolvedValue({ ...observed, state: 'CLOSED', status: undefined });
     await f.close();
     now += 5_000;
-    const restarted = await fixture();
+    const restarted = await restartFixture();
     await vi.waitFor(() => {
       expect(observation).toHaveBeenCalledTimes(2);
       expect(post).toHaveBeenCalledTimes(initialPosts + (condition === 'retry-closed' ? 0 : 1));
     });
     const afterRestart = new PreparedGoalPrNotices(files, restarted.conversations, errors, () => now);
+    manualOwner = afterRestart;
     await vi.waitFor(async () => expect(await readdir(join(f.directory, 'director-prepared-pr', 'pending'))).toEqual([]));
     await enqueue(restarted, afterRestart);
     await afterRestart.check(sender, signal);

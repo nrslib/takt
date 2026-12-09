@@ -29,6 +29,7 @@ import { sanitizeTerminalText } from '../../shared/utils/text.js';
 import { initGitProvider } from '../../infra/git/index.js';
 import type { RemoteProjectRequest, RemoteProjectReply } from '../../core/worker-pool/remoteProtocol.js';
 import { prepareRemoteExecutionInput } from './remoteExecutionInput.js';
+import { TaskExecutionSupersededError } from '../../infra/task/taskExecutionOwnership.js';
 
 const log = createLogger('builtin-worker');
 
@@ -36,7 +37,7 @@ export class BuiltinProjectRuntime implements WorkerProject {
   private readonly runner: TaskRunner;
   private readonly store: TaskStore;
   private config: { concurrency: number; ignoreExceed: boolean } | undefined;
-  private readonly active = new Set<Promise<void>>();
+  private readonly active = new Map<Promise<void>, string>();
   private readonly starting = new Set<Promise<ProjectStartResult>>();
   private readonly controller = new AbortController();
   private lock: ProjectExecutionLock | undefined;
@@ -246,11 +247,15 @@ export class BuiltinProjectRuntime implements WorkerProject {
           void publishGoalTaskCompletion(this.cwd, this.runner, task, record.goal_id!, result.runSlug, result.completion, this.controller.signal);
           settled = true;
         })
+        .catch((error: unknown) => {
+          if (!(error instanceof TaskExecutionSupersededError)) throw error;
+          settled = true;
+        })
         .finally(() => {
           if (!settled) this.controller.abort();
           this.active.delete(execution);
           this.releaseIdleLock();
-          if (settled) this.finished(taskName);
+          if (settled && ![...this.active.values()].includes(taskName)) this.finished(taskName);
         })
         .catch((error: unknown) => {
           log.error('Builtin task execution failed', { taskName, error: sanitizeSensitiveText(getErrorMessage(error)) });
@@ -258,7 +263,7 @@ export class BuiltinProjectRuntime implements WorkerProject {
           this.failed(error);
           throw error;
         });
-      this.active.add(execution);
+      this.active.set(execution, taskName);
       // The child entry handles fatal errors; retain the rejection for shutdown without an unhandled rejection.
       void execution.catch(() => {});
       return { kind: 'started' };
@@ -289,7 +294,7 @@ export class BuiltinProjectRuntime implements WorkerProject {
       try { this.lock?.updateState('stopping'); } catch (error) { errors.push(error); }
       const cleanup = Promise.allSettled([terminateManagedProcesses(), prepareSharedServerPoolForForcedShutdown()]);
       await Promise.allSettled([...this.starting]);
-      const results = [...await Promise.allSettled([...this.active]), ...await cleanup];
+      const results = [...await Promise.allSettled([...this.active.keys()]), ...await cleanup];
       try { this.releaseLock(); } catch (error) { errors.push(error); }
       errors.push(...results.flatMap((result) => result.status === 'rejected' ? [result.reason as unknown] : []));
       if (errors.length > 0) throw new AggregateError(errors, 'Builtin worker shutdown failed');

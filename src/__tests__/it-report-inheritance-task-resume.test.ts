@@ -5,7 +5,17 @@ import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 
-const injectedRuntimeEnvironmentFailure = vi.hoisted(() => ({ enabled: false }));
+const injectedRuntimeEnvironmentFailure = vi.hoisted(() => ({ enabled: false, cleanupPath: undefined as string | undefined }));
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...actual, rm: (...args: Parameters<typeof actual.rm>) => {
+    if (String(args[0]) === injectedRuntimeEnvironmentFailure.cleanupPath) {
+      return Promise.reject(new Error('injected cleanup failure'));
+    }
+    return actual.rm(...args);
+  } };
+});
 
 vi.mock('../agents/runner.js', () => ({
   runAgent: vi.fn(),
@@ -35,6 +45,7 @@ import {
   resolveWorkflowCallTarget,
 } from '../infra/config/index.js';
 import { TaskRunner, type TaskInfo } from '../infra/task/index.js';
+import { TaskStore } from '../infra/task/store.js';
 import {
   buildWorkflowResumePointEntry,
   getWorkflowReference,
@@ -342,7 +353,7 @@ function writeSourceRunMeta(projectDir: string, resumePoint?: ReturnType<typeof 
   }), 'utf-8');
 }
 
-function seedFinalGateResumeSource(projectDir: string): ReturnType<typeof buildFinalGateResumePoint> {
+async function seedFinalGateResumeSource(projectDir: string): Promise<ReturnType<typeof buildFinalGateResumePoint>> {
   const originRunSlug = '20260717-final-gate-origin';
   const oldNamespace = 'iteration-1--step-review--workflow-review-gate--site-' + 'a'.repeat(64);
   const oldReportPath = `subworkflows/${oldNamespace}/review-resolution.md`;
@@ -358,7 +369,7 @@ function seedFinalGateResumeSource(projectDir: string): ReturnType<typeof buildF
     'CHAINED REVIEW RESOLUTION',
     'utf-8',
   );
-  inheritResumeReportSnapshot({
+  await inheritResumeReportSnapshot({
     cwd: projectDir,
     sourceRunSlug: originRunSlug,
     targetRunSlug: sourceRunSlug,
@@ -473,6 +484,89 @@ function readResumeArtifacts(projectDir: string, runSlug: string) {
     }>;
   };
 }
+
+describe('IT: cleanup ownership through interrupted task retry', () => {
+  let environment: TestEnvironment;
+  let originalConfigDir: string | undefined;
+  beforeEach(() => { originalConfigDir = process.env.TAKT_CONFIG_DIR; });
+  afterEach(() => {
+    injectedRuntimeEnvironmentFailure.cleanupPath = undefined;
+    vi.restoreAllMocks();
+    vi.clearAllMocks();
+    if (originalConfigDir === undefined) delete process.env.TAKT_CONFIG_DIR;
+    else process.env.TAKT_CONFIG_DIR = originalConfigDir;
+    invalidateGlobalConfigCache();
+    invalidateAllResolvedConfigCache();
+    if (environment) rmSync(environment.root, { recursive: true, force: true });
+  });
+
+  it.each([false, true])('cleans the persisted interrupted target and resumes from the selected parent (cleanup failure=%s)', async (failCleanup) => {
+    environment = createEnvironment();
+    process.env.TAKT_CONFIG_DIR = environment.globalDir;
+    invalidateGlobalConfigCache();
+    const source = await writeSourceReports(environment.projectDir);
+    const runner = new TaskRunner(environment.projectDir);
+    const previous = prepareResumedTask(runner, 'requeue', environment.projectDir);
+    const previousTarget = 'interrupted-target';
+    runner.updateRunningTaskExecution(previous.name, { runSlug: previousTarget });
+    const staging = join(environment.projectDir, '.takt/runs', previousTarget, `.reports-inherit-tmp-${process.ppid}-old`);
+    mkdirSync(staging, { recursive: true });
+    writeFileSync(join(staging, 'partial.md'), 'partial');
+    expect(existsSync(join(environment.projectDir, '.takt/runs', previousTarget, 'meta.json'))).toBe(false);
+    runner.forceFailRunningTask(previous.name, { error: 'interrupted copy' });
+
+    runner.addTask('another active task', { workflow: 'parent-fix' });
+    const other = runner.claimNextTasks(1)[0]!;
+    runner.updateRunningTaskExecution(other.name, { runSlug: 'other-active-run' });
+    const otherRoot = join(environment.projectDir, '.takt/runs/other-active-run');
+    const active = join(otherRoot, `.reports-inherit-tmp-${process.ppid}-active`);
+    mkdirSync(active, { recursive: true });
+    mkdirSync(join(otherRoot, 'reports'));
+    writeFileSync(join(active, 'partial.md'), 'active copy');
+    writeFileSync(join(otherRoot, 'reports/keep.md'), 'published');
+
+    const requeue = () => runner.requeueTask(previous.name, ['failed'], {
+      sourceRunSlug,
+      resumePoint: previous.data?.resume_point,
+    });
+    requeue();
+    const store = new TaskStore(environment.projectDir);
+    const pending = store.read().tasks.find((task) => task.name === previous.name)!;
+    expect(pending.run_slug).toBeUndefined();
+    expect(pending.report_cleanup_run_slugs).toContain(previousTarget);
+    let retried = new TaskRunner(environment.projectDir).claimNextTasks(1)[0]!;
+    expect(retried.reportCleanupRunSlugs).toContain(previousTarget);
+
+    vi.mocked(runAgent).mockImplementation(async (persona, instruction, options) => {
+      expect(existsSync(staging)).toBe(false);
+      expect(instruction).toContain(source.sourceReportContent);
+      options?.onPromptResolved?.({ systemPrompt: typeof persona === 'string' ? persona : '', userInstruction: instruction });
+      return { persona: 'fixer', status: 'done', content: '[FIX:1]\nfix complete', timestamp: new Date() };
+    });
+    if (failCleanup) {
+      injectedRuntimeEnvironmentFailure.cleanupPath = staging;
+      expect(await executeAndCompleteTask(retried, runner, environment.projectDir)).toBe(false);
+      expect(runAgent).not.toHaveBeenCalled();
+      expect(existsSync(staging)).toBe(true);
+      expect(store.read().tasks.find((task) => task.name === previous.name)!.report_cleanup_run_slugs).toContain(previousTarget);
+      injectedRuntimeEnvironmentFailure.cleanupPath = undefined;
+      requeue();
+      retried = new TaskRunner(environment.projectDir).claimNextTasks(1)[0]!;
+    }
+    expect(await executeAndCompleteTask(retried, runner, environment.projectDir)).toBe(true);
+    expect(existsSync(staging)).toBe(false);
+    expect(readFileSync(join(source.sourceReportDir, '05-arch-review.md'), 'utf8')).toBe(source.sourceReportContent);
+    expect(readFileSync(join(active, 'partial.md'), 'utf8')).toBe('active copy');
+    expect(readFileSync(join(otherRoot, 'reports/keep.md'), 'utf8')).toBe('published');
+    expect(runner.listTaskStateItems().find((task) => task.name === other.name)!.kind).toBe('running');
+    expect(store.read().tasks.find((task) => task.name === previous.name)!.report_cleanup_run_slugs).toBeUndefined();
+    const current = runner.listTaskStateItems().find((task) => task.name === previous.name)!;
+    expect(current.kind).toBe('completed');
+    expect(current.runSlug).not.toBe(sourceRunSlug);
+    expect(current.runSlug).not.toBe(previousTarget);
+    expect(readResumeArtifacts(environment.projectDir, current.runSlug!).sourceRunSlug).toBe(sourceRunSlug);
+  });
+});
 
 describe.each(resumeModes)('IT: report inheritance through %s task resume', (mode) => {
   let environment: TestEnvironment;
@@ -1349,7 +1443,7 @@ describe('IT: nested final-gate report resolution through TaskRunner requeue', (
     vi.spyOn(resources, 'getLanguageResourcesDir').mockImplementation((lang) => join(builtinRoot, lang));
     invalidateAllResolvedConfigCache();
     const instructions = captureFinalGateInstructions();
-    const { resumePoint } = seedFinalGateResumeSource(environment.projectDir);
+    const { resumePoint } = await seedFinalGateResumeSource(environment.projectDir);
     let legacyKey: string | undefined;
     if (legacy) {
       const manifest = readResumeArtifacts(environment.projectDir, sourceRunSlug);
@@ -1394,7 +1488,7 @@ describe('IT: nested final-gate report resolution through TaskRunner requeue', (
   it('propagates final-gate snapshot mapping through a zero-iteration failed requeue', async () => {
     environment = createEnvironment();
     process.env.TAKT_CONFIG_DIR = environment.globalDir;
-    const { resumePoint } = seedFinalGateResumeSource(environment.projectDir);
+    const { resumePoint } = await seedFinalGateResumeSource(environment.projectDir);
     const runner = new TaskRunner(environment.projectDir);
     const firstRequeue = prepareFinalGateRequeue(runner, resumePoint);
     injectedRuntimeEnvironmentFailure.enabled = true;

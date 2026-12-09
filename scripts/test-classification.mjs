@@ -505,6 +505,8 @@ export const lightIntegrationTestFiles = Object.freeze([
 ]);
 
 export const heavyParallelIntegrationTestFiles = Object.freeze([
+  'src/__tests__/it-merge-task-execution-ownership.test.ts',
+  'src/__tests__/it-task-execution-ownership.test.ts',
   'src/__tests__/it-goal-run-specifications.test.ts',
   'src/__tests__/it-pr-merge-goal-specifications.test.ts',
   'src/__tests__/tool-activity-runner-exit.integration.test.ts',

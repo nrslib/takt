@@ -96,6 +96,7 @@ export function toTaskInfo(projectDir: string, tasksFile: string, task: TaskReco
     name: task.name,
     slug: task.slug,
     runSlug: task.run_slug,
+    reportCleanupRunSlugs: task.remote_assignment === undefined ? task.report_cleanup_run_slugs : undefined,
     executionId: task.execution_id,
     sourceRunSlug: task.source_run_slug,
     resumeMode: task.resume_mode,

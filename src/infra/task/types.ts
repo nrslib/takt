@@ -9,6 +9,7 @@ export interface TaskInfo {
   name: string;
   slug?: string;
   runSlug?: string;
+  reportCleanupRunSlugs?: string[];
   executionId?: string;
   sourceRunSlug?: string;
   resumeMode?: RunResumeMode;

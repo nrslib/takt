@@ -131,6 +131,7 @@ export function persistExceededTaskResult(
   options?: PersistTaskResultOptions,
 ): void {
   taskRunner.exceedTask(task.name, {
+    ...(task.executionId === undefined ? {} : { executionId: task.executionId }),
     currentStep: exceeded.currentStep,
     newMaxSteps: exceeded.newMaxSteps,
     currentIteration: exceeded.currentIteration,

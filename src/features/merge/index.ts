@@ -21,7 +21,7 @@ import { selectPullRequest, type PrSelectionResult } from './selection.js';
 import { toLocalBranchRef, toPullRequestBaseRef } from '../../shared/utils/gitBranchValidation.js';
 import { createLogger, getErrorMessage } from '../../shared/utils/index.js';
 import { runWorkflowExecution } from '../tasks/execute/workflowExecutionApi.js';
-import type { WorkflowExecutionOptions } from '../tasks/execute/types.js';
+import type { ResumeReportCleanup, WorkflowExecutionOptions } from '../tasks/execute/types.js';
 import { TaskRunner, resolveCloneBaseDir } from '../../infra/task/index.js';
 import { createTaskClonePath } from '../../infra/task/clone-path.js';
 import type { TaskInfo } from '../../infra/task/index.js';
@@ -149,7 +149,7 @@ export async function executePersistedPrMergeTask(
   const startedAt = new Date().toISOString();
   const runSlug = generateExecutionReportDir(projectCwd, task.name);
   const runningTask = runner.updateRunningTaskExecution(task.name, {
-    runSlug, worktreePath: task.worktreePath, branch: data.branch,
+    runSlug, worktreePath: task.worktreePath, branch: data.branch, executionId: task.executionId,
   });
   const controller = new AbortController();
   const signal = runningTask.executionId === undefined ? abortSignal
@@ -360,8 +360,8 @@ async function runPrMergeWorkflow(
     })
     : (await git(['rev-parse', 'HEAD'])).stdout.trim();
   if (!isRetry && headSha !== details.headSha) throw new Error('PR head changed since clone preparation');
-  if (!isRetry) runner.recordPrMergeClonePrepared(task.name);
-  else runner.recordPrMergeKnownRemoteHead(task.name, details.headSha);
+  if (!isRetry) runner.recordPrMergeClonePrepared(task.name, task.executionId);
+  else runner.recordPrMergeKnownRemoteHead(task.name, details.headSha, task.executionId);
   if (!details.sameRepository) {
     const check = await checkForkThreats({
       cwd, projectCwd: request.projectCwd, baseRef: prContext.baseDiffRef!,
@@ -389,6 +389,18 @@ async function runPrMergeWorkflow(
       goalId: data.goal_id, prNumber: request.prNumber, prUrl: request.pullRequest.url,
       headBranch: details.headBranch, baseBranch: details.baseBranch, headSha,
     }) && (!isRetry || (await git(['status', '--porcelain=v1', '--untracked-files=all'])).stdout === '');
+  let resumeReportCleanup: ResumeReportCleanup | undefined;
+  if (task.reportCleanupRunSlugs !== undefined && task.reportCleanupRunSlugs.length > 0) {
+    const executionId = task.executionId;
+    if (executionId === undefined) throw new Error('Report cleanup requires a task executionId');
+    resumeReportCleanup = {
+      runSlugs: task.reportCleanupRunSlugs,
+      complete(cleaned) {
+        request.abortSignal?.throwIfAborted();
+        runner.completeReportCleanup(task.name, executionId, cleaned);
+      },
+    };
+  }
   const result = await runWorkflowExecution({
     ...request.display,
     eventSink: (event) => {
@@ -430,10 +442,11 @@ async function runPrMergeWorkflow(
     cacciaExecutionSource: 'merge',
     prMergePushRecorder: {
       record: (pushedHeadSha, previousRemoteHeadSha) =>
-        runner.recordPrMergePushedHead(task.name, pushedHeadSha, previousRemoteHeadSha, 'caccia'),
+        runner.recordPrMergePushedHead(task.name, pushedHeadSha, previousRemoteHeadSha, 'caccia', task.executionId),
     },
     mergeMethod: request.settings.method, abortSignal: request.abortSignal,
     runPathsDirectory: join(request.projectCwd, '.takt', 'runs'),
+    ...(resumeReportCleanup === undefined ? {} : { resumeReportCleanup }),
     skipWorktreeRuntimeProtection: true,
   }, ...(request.pullRequest === undefined ? [] : [{ gitProvider: provider }]));
   if (!result.success) log.error('PR workflow failed', { prNumber: request.prNumber });

@@ -667,8 +667,8 @@ describe('WorkflowEngine inherited resume records', () => {
     return { root, peer, fix, resolver, point, sourceReports, peerDirectory, fixDirectory };
   }
 
-  function inherit(): string {
-    inheritResumeReportSnapshot({ cwd: tmpDir, sourceRunSlug: 'test-report-dir', targetRunSlug: 'resumed-run' });
+  async function inherit(): Promise<string> {
+    await inheritResumeReportSnapshot({ cwd: tmpDir, sourceRunSlug: 'test-report-dir', targetRunSlug: 'resumed-run' });
     vi.mocked(runAgent).mockClear();
     respond();
     return join(tmpDir, '.takt', 'runs', 'resumed-run', 'reports');
@@ -687,7 +687,7 @@ describe('WorkflowEngine inherited resume records', () => {
   it('passes the saved adjudication report after only the peer workflow hash changes', async () => {
     const f = await stoppedFixture();
     f.peer = attachWorkflowOpaqueRef({ ...f.peer }, `builtin:v2:sha256:${'b'.repeat(64)}`);
-    inherit();
+    await inherit();
 
     await expectCompleted(resume(f));
     expect(agentSteps()).toEqual(['fix-verifier', 'reviewers']);
@@ -700,7 +700,7 @@ describe('WorkflowEngine inherited resume records', () => {
     const identity = buildWorkflowCallInvocationIdentity(getWorkflowReference(f.peer), 'remediation', f.point.stack.slice(0, 1));
     f.point.workflow_call_invocations[identity]!.report_namespace_segment =
       f.point.workflow_call_invocations[identity]!.report_namespace_segment.replace('iteration-1--', `iteration-${iteration}--`);
-    inherit();
+    await inherit();
     const warning = vi.spyOn(DebugLogger.getInstance(), 'writeLog');
 
     await expectCompleted(resume(f));
@@ -723,7 +723,7 @@ describe('WorkflowEngine inherited resume records', () => {
     if (recorded) writer.capture(directory, 'fix-plan.md', 'SAVED-PLAN');
     writer.finish(id, true);
     writeFileSync(join(directory, 'fix-plan.md'), 'OLD-PLAN');
-    inherit();
+    await inherit();
     const warning = vi.spyOn(DebugLogger.getInstance(), 'writeLog');
 
     await expectCompleted(resume(f));
@@ -788,7 +788,7 @@ describe('WorkflowEngine inherited resume records', () => {
     expect(point.stack.map(({ step }) => step)).toEqual(['consumer']);
     root.steps[1]!.inputReports = { fromStep: 'aggregate', reports: ['summary.md', 'verification.md'] };
     root.steps[1]!.instruction = 'Summary: {report:summary.md}\nVerification: {report:verification.md}';
-    const reports = inherit();
+    const reports = await inherit();
     writeFileSync(join(reports, 'summary.md'), 'LOCAL-SUMMARY');
     const warning = vi.spyOn(DebugLogger.getInstance(), 'writeLog');
     const resumed = new WorkflowEngine(root, tmpDir, 'Aggregate', {
@@ -871,7 +871,7 @@ describe('WorkflowEngine inherited resume records', () => {
       }
       root.steps[1]!.inputReports = { fromStep: 'source', reports: ['fix-plan.md', 'verification.md'] };
       root.steps[1]!.instruction = 'Plan: {report:fix-plan.md}\nVerification: {report:verification.md}';
-      const inherited = inherit();
+      const inherited = await inherit();
       writeFileSync(join(inherited, 'fix-plan.md'), 'LOCAL-PLAN');
       const warning = vi.spyOn(DebugLogger.getInstance(), 'writeLog');
       const resumed = new WorkflowEngine(root, tmpDir, 'Review', {
@@ -902,7 +902,7 @@ describe('WorkflowEngine inherited resume records', () => {
     const point = parseWorkflowResumePoint({ ...f.point, stack: [f.point.stack[0],
       buildWorkflowResumePointEntry(f.peer, 'review-adjudication', 'agent', 1,
         new Map([['review-adjudication', 1], ['remediation', 1]]))] });
-    inherit();
+    await inherit();
     const writeLog = vi.spyOn(DebugLogger.getInstance(), 'writeLog');
 
     await expectCompleted(resume(f, point));
@@ -922,7 +922,7 @@ describe('WorkflowEngine inherited resume records', () => {
     f.point.workflow_step_participations[buildWorkflowStepParticipationIdentity(
       getWorkflowReference(f.peer), 'removed-adjudication', f.point.stack.slice(0, 1),
     )] = record;
-    inherit();
+    await inherit();
     const writeLog = vi.spyOn(DebugLogger.getInstance(), 'writeLog');
 
     await expectCompleted(resume(f));
@@ -941,7 +941,7 @@ describe('WorkflowEngine inherited resume records', () => {
       else f.point.workflow_call_invocations[identity] = {
         call_instance: 2, report_namespace_segment: buildWorkflowCallNamespaceSegment('delegate-a', f.peer.name, 2),
       };
-      inherit();
+      await inherit();
       const writeLog = vi.spyOn(DebugLogger.getInstance(), 'writeLog');
 
       await expectCompleted(resume(f));
@@ -964,7 +964,7 @@ describe('WorkflowEngine inherited resume records', () => {
     f.peer.steps[1]!.inputReports = { fromStep: 'review-adjudication', reports: ['a.md', 'b.md'] };
     writeFileSync(join(f.sourceReports, f.peerDirectory, 'a.md'), 'CONFLICT-A');
     writeFileSync(join(f.sourceReports, f.peerDirectory, 'b.md'), 'CONFLICT-B');
-    inherit();
+    await inherit();
     const writeLog = vi.spyOn(DebugLogger.getInstance(), 'writeLog');
 
     await expectCompleted(resume(f));
@@ -992,7 +992,7 @@ describe('WorkflowEngine inherited resume records', () => {
     f.point.workflow_call_invocations[buildWorkflowCallInvocationIdentity(
       getWorkflowReference(f.peer), 'remediation', f.point.stack.slice(0, 1),
     )] = inner;
-    inherit();
+    await inherit();
     const writeLog = vi.spyOn(DebugLogger.getInstance(), 'writeLog');
 
     await expectCompleted(resume(f));
@@ -1018,7 +1018,7 @@ describe('WorkflowEngine inherited resume records', () => {
     mkdirSync(directory, { recursive: true });
     writeFileSync(join(directory, 'review-resolution.md'), 'OTHER-RESOLUTION');
     f.peer = attachWorkflowOpaqueRef({ ...f.peer }, `builtin:v2:sha256:${'b'.repeat(64)}`);
-    inherit();
+    await inherit();
 
     await expectCompleted(resume(f));
     expect(agentSteps()).toEqual(['fix-verifier', 'reviewers']);
@@ -1033,7 +1033,7 @@ describe('WorkflowEngine inherited resume records', () => {
     { start: 'selected', body: 'fixed' },
   ] as const)('passes the inherited plan after parent completion with $start start and $body body', async ({ start, body }) => {
     const f = await stoppedFixture();
-    const reports = inherit();
+    const reports = await inherit();
     const runtime = createSharedRuntime(f.point, 20);
     const store = new ReportExecutionStore(reports);
     runtime.reportExecutions = store;
@@ -1065,7 +1065,7 @@ describe('WorkflowEngine inherited resume records', () => {
 
   it('warns and omits a missing inherited body while preserving other declared inputs', async () => {
     const f = await stoppedFixture();
-    const reports = inherit();
+    const reports = await inherit();
     rmSync(join(reports, f.fixDirectory, 'fix-plan.md'));
     const store = new ReportExecutionStore(reports);
     const identity = buildWorkflowStepParticipationIdentity(getWorkflowReference(f.fix), 'fix-plan', f.point.stack.slice(0, 2));
@@ -1090,7 +1090,7 @@ describe('WorkflowEngine inherited resume records', () => {
 
   it('rejects a newly rerun producer missing its report instead of reusing the inherited plan', async () => {
     const f = await stoppedFixture();
-    inherit();
+    await inherit();
     const writeReports = vi.mocked(runReportPhase).getMockImplementation()!;
     vi.mocked(runReportPhase).mockImplementation(async (...args) => {
       if (args[0].name !== 'fix-plan') await writeReports(...args);

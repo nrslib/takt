@@ -44,6 +44,69 @@ async function setup() {
 }
 
 describe('central task CAS repository', () => {
+  async function seedCleanupRetry(repository: CentralTaskRepository, draining: boolean) {
+    const first = await repository.enqueueAndClaim({ task: 'cleanup retry', workflow: 'default', worktree: false });
+    const adopted = await repository.adopt({ taskId: first.task.taskId, generation: first.task.generation,
+      executionId: first.executionId, ownerToken: first.ownerToken });
+    if (draining) await repository.forceFailTask(first.task.taskId);
+    else await repository.terminal({ taskId: first.task.taskId, generation: adopted.generation,
+      executionId: first.executionId, ownerToken: first.ownerToken, status: 'failed' });
+    const tasks = (await repository.readTasks()).map((task) => ({ ...task, reportCleanupRunSlugs: ['older-run'] }));
+    await writeFile(repository.paths.tasksFile, JSON.stringify({ version: 1, tasks }));
+    return { first, adopted };
+  }
+
+  it.each(['reset', 'requeue', 'terminal', 'reconcile'] as const)('retains pending report cleanup through %s and the next claim', async (mode) => {
+    const { repository } = await setup();
+    const { first, adopted } = await seedCleanupRetry(repository, mode === 'terminal' || mode === 'reconcile');
+    if (mode === 'reset') await repository.resetFailedTaskToPending(first.task.taskId);
+    else {
+      await repository.requeueTask(first.task.taskId);
+      if (mode === 'terminal') {
+        await repository.terminal({ taskId: first.task.taskId, generation: adopted.generation,
+          executionId: first.executionId, ownerToken: first.ownerToken, status: 'completed' });
+      } else if (mode === 'reconcile') {
+        const tasks = (await repository.readTasks()).map((task) => ({ ...task, drainingExecution: {
+          ...task.drainingExecution!, pid: 0, processIdentity: undefined, markedAt: '2000-01-01T00:00:00.000Z',
+        } }));
+        await writeFile(repository.paths.tasksFile, JSON.stringify({ version: 1, tasks }));
+        await repository.reconcile();
+      }
+    }
+    const task = (await repository.readTask(first.task.taskId))!;
+    expect(task.reportCleanupRunSlugs).toEqual(['older-run', first.runId]);
+    if (task.status === 'pending') {
+      const claimed = await repository.claimNextPending();
+      expect(claimed?.task.reportCleanupRunSlugs).toEqual(['older-run', first.runId]);
+    }
+  });
+
+  it('persists partial cleanup under the current owner without advancing generation', async () => {
+    const { repository } = await setup();
+    const { first } = await seedCleanupRetry(repository, false);
+    const retry = await repository.requeueTask(first.task.taskId);
+    const adopted = await repository.adopt({ taskId: first.task.taskId, generation: retry.task.generation,
+      executionId: retry.executionId!, ownerToken: retry.ownerToken! });
+    const ownership = { taskId: first.task.taskId, generation: adopted.generation,
+      executionId: retry.executionId!, ownerToken: retry.ownerToken! };
+    await expect(repository.completeReportCleanup({ ...ownership, ownerToken: 'stale-owner', runSlugs: [first.runId] }))
+      .rejects.toBeInstanceOf(CentralTaskCasError);
+    await expect(repository.readTask(first.task.taskId)).resolves.toEqual(adopted);
+    const cleaned = await repository.completeReportCleanup({ ...ownership, runSlugs: [first.runId] });
+    expect(cleaned.generation).toBe(adopted.generation);
+    expect(cleaned.reportCleanupRunSlugs).toEqual(['older-run']);
+    await repository.terminal({ ...ownership, status: 'failed' });
+    const again = await repository.requeueTask(first.task.taskId);
+    expect(again.task.reportCleanupRunSlugs).toEqual(['older-run', retry.runId]);
+  });
+
+  it.each([null, {}, [null], ['../outside'], ['run', 'run']])('rejects malformed report cleanup state: %j', async (reportCleanupRunSlugs) => {
+    const { repository } = await setup();
+    const first = await repository.enqueueAndClaim({ task: 'cleanup shape', workflow: 'default', worktree: false });
+    expect(() => parseCentralTasks({ version: 1, tasks: [{ ...first.task, reportCleanupRunSlugs }] }))
+      .toThrow(CentralTaskCasError);
+  });
+
   it.each([null, {}, [null], [{ runId: 'other-run', message: 'trace failed' }], (runId: string) => [{ runId, message: 1 }]])(
     'rejects malformed persisted run warnings: %j', async (runWarnings) => {
       const { repository } = await setup();

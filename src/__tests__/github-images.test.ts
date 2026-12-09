@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dirname } from 'node:path';
 
-vi.mock('node:fs', () => ({ rmSync: vi.fn() }));
+vi.mock('node:fs', async (importOriginal) => ({
+  constants: (await importOriginal<typeof import('node:fs')>()).constants,
+  rmSync: vi.fn(),
+}));
 vi.mock('../shared/utils/private-file.js', () => ({ ensurePrivateDirectory: vi.fn(), writeNewPrivateFileWithMode: vi.fn() }));
 vi.mock('../shared/ui/index.js', () => ({ warn: vi.fn() }));
 vi.mock('../infra/github/image-download.js', async (importOriginal) => ({

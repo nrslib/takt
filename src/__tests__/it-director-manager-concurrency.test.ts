@@ -1,5 +1,6 @@
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, realpathSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, realpathSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -61,12 +62,17 @@ function childOperation(identity: Exclude<ConversationAssignment, { kind: 'daemo
     config, JSON.stringify(identity), repository, mode], {
     env: { ...process.env, TAKT_CONFIG_DIR: config }, stdio: ['ignore', 'pipe', 'pipe', 'ipc'], timeout: 20_000,
   });
+  const stopped = new AbortController();
   let errors = '';
   child.stderr!.on('data', (data: Buffer) => { errors += data.toString(); });
   child.stdout!.resume();
   const exited = new Promise<void>((resolve, reject) => {
     child.once('error', reject);
-    child.once('close', (code, signal) => code === 0 ? resolve() : reject(new Error(`Child failed: ${code}/${signal}: ${errors}`)));
+    child.once('close', (code, signal) => {
+      stopped.abort();
+      if (code === 0) resolve();
+      else reject(new Error(`Child failed: ${code}/${signal}: ${errors}`));
+    });
   });
   void exited.catch(() => {});
   child.on('message', (message: Record<string, unknown>) => { messages.push(message); for (const update of changed) update(); });
@@ -74,10 +80,13 @@ function childOperation(identity: Exclude<ConversationAssignment, { kind: 'daemo
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
     await exited.catch(() => {});
   });
-  const waitFor = async (matches: (value: Record<string, unknown>) => boolean) => {
+  const waitFor = async (matches: (value: Record<string, unknown>, signal: AbortSignal) => boolean | Promise<boolean>) => {
     while (true) {
-      const message = messages.find(matches);
-      if (message !== undefined) return message;
+      const observedMessages = messages.length;
+      for (const message of messages) {
+        if (await matches(message, stopped.signal)) return message;
+      }
+      if (messages.length !== observedMessages) continue;
       const update = deferred<void>(); const notify = () => update.resolve(); changed.add(notify);
       try {
         await Promise.race([update.promise, exited.then(() => { throw new Error(`Child exited before expected message: ${JSON.stringify(messages)}`); })]);
@@ -133,10 +142,47 @@ async function managerClient(identity: Exclude<ConversationAssignment, { kind: '
   return client;
 }
 
-function attemptedHeldLock(message: Record<string, unknown>) {
-  return message.kind === 'attempt' && typeof message.path === 'string' && existsSync(message.path)
-    && JSON.parse(readFileSync(message.path, 'utf8')).pid === process.pid;
+async function attemptedHeldLock(message: Record<string, unknown>, signal: AbortSignal, onRead: (content: string) => void = () => {}) {
+  if (message.kind !== 'attempt' || typeof message.path !== 'string') return false;
+  while (!signal.aborted) {
+    let content: string;
+    try { content = await readFile(message.path, 'utf8'); }
+    catch (error) {
+      if (!isMissingFileError(error)) throw error;
+      await new Promise<void>((resolve) => setTimeout(resolve, 5));
+      continue;
+    }
+    onRead(content);
+    try { return JSON.parse(content).pid === process.pid; }
+    catch (error) {
+      if (!(error instanceof SyntaxError) || error.message !== 'Unexpected end of JSON input') throw error;
+      await new Promise<void>((resolve) => setTimeout(resolve, 5));
+    }
+  }
+  return false;
 }
+
+function isMissingFileError(error: unknown) {
+  return typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT';
+}
+
+it('waits for a lock file to finish writing before checking its owner', async () => {
+  const path = join(config, 'partial-lock.json');
+  writeFileSync(path, '{"pid":', 'utf8');
+  const stopped = new AbortController();
+  const firstRead = deferred<string>();
+  const result = attemptedHeldLock({ kind: 'attempt', path }, stopped.signal, (content) => firstRead.resolve(content)).then(
+    (value) => ({ value }), (error: unknown) => ({ error }),
+  );
+  try {
+    await expect(firstRead.promise).resolves.toBe('{"pid":');
+    writeFileSync(path, JSON.stringify({ pid: process.pid }), 'utf8');
+    await expect(result).resolves.toEqual({ value: true });
+  } finally {
+    stopped.abort();
+    unlinkSync(path);
+  }
+});
 
 it.each([1, 2, 3].flatMap((run) => ['add', 'create', 'remove'].flatMap((mutation) =>
   [true, false].map((before) => ({ run, mutation, before })))))(
@@ -169,7 +215,7 @@ it.each([1, 2, 3].flatMap((run) => ['add', 'create', 'remove'].flatMap((mutation
     if (identity === undefined) identity = await mutate();
     const id = conversationId(identity);
     const child = childOperation(identity, 'fire');
-    const boundary = await child.waitFor((value) => attemptedHeldLock(value) || value.kind === 'result');
+    const boundary = await child.waitFor(async (value, signal) => value.kind === 'result' || await attemptedHeldLock(value, signal));
     expect((await new GoalStore(repository).list()).goals).toEqual([]);
     release.resolve();
     expect((await creation).isError).toBeUndefined();
@@ -208,7 +254,7 @@ it.each([1, 2, 3].flatMap((run) => [true, false].map((before) => ({ run, before 
     cleanups.push(async () => { release.resolve(); await firing; });
     await scanned.promise;
     const child = childOperation(identity, 'add');
-    const boundary = await child.waitFor((value) => attemptedHeldLock(value) || value.kind === 'result');
+    const boundary = await child.waitFor(async (value, signal) => value.kind === 'result' || await attemptedHeldLock(value, signal));
     const during = (await readWorkspace(config, workspace.id))?.repositoryDirectories;
     release.resolve(); await firing;
     expect(await child.wait('result')).toMatchObject({ failed: false });

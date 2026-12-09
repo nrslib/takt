@@ -262,6 +262,17 @@ async function executeAndCommit(
       eventSink,
       reportDirName: runId,
       runPathsDirectory: repository.paths.runsDirectory,
+      ...(task.reportCleanupRunSlugs === undefined || task.reportCleanupRunSlugs.length === 0 ? {} : {
+        resumeReportCleanup: {
+          runSlugs: task.reportCleanupRunSlugs,
+          async complete(cleaned: readonly string[]) {
+            await repository.completeReportCleanup({
+              taskId: task.taskId, generation: task.generation,
+              executionId: task.activeExecution!.executionId, ownerToken, runSlugs: cleaned,
+            });
+          },
+        },
+      }),
       sessionStorageDirectory: repository.paths.sessionsDirectory,
       skipWorktreeRuntimeProtection: true,
     });
