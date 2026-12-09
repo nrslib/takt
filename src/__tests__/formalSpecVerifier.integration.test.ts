@@ -21,7 +21,9 @@ const { spawnedProcessCalls } = vi.hoisted(() => ({
 }));
 
 const { fakeQuintVerify, fakeQuintRunDiagnostic, fakeQuintRunReport } = vi.hoisted(() => ({
-  fakeQuintVerify: { mode: 'passthrough' as 'passthrough' | 'passed' | 'failed' | 'tlc-violation' | 'tlc-setup-error' },
+  fakeQuintVerify: {
+    mode: 'passthrough' as 'passthrough' | 'passed' | 'failed' | 'tlc-violation' | 'tlc-violation-truncated' | 'tlc-setup-error',
+  },
   fakeQuintRunDiagnostic: { enabled: false },
   fakeQuintRunReport: { enabled: false },
 }));
@@ -56,10 +58,20 @@ vi.mock('../shared/utils/spawn.js', async () => {
       }
       if (fakeQuintVerify.mode !== 'passthrough' && args[1][1] === 'verify') {
         const mode = fakeQuintVerify.mode;
+        if (mode === 'tlc-violation' || mode === 'tlc-violation-truncated') {
+          const script = [
+            'console.log("Error: Temporal property propSafe is violated.");',
+            'console.log("State 2: count = 2");',
+            ...(mode === 'tlc-violation-truncated' ? [`console.log('x'.repeat(${1024 * 1024 + 64}));`] : []),
+            'console.log("[violation] Found an issue (1ms).");',
+            'console.error("error: found a counterexample");',
+            'process.exitCode = 1;',
+          ].join('\n');
+          return actual.spawnManagedProcess(process.execPath, ['-e', script], args[2], args[3], args[4]);
+        }
         const script = mode === 'passed' ? 'process.exit(0)'
-          : mode === 'tlc-violation' ? 'console.log("Error: Temporal property propSafe is violated."); console.log("State 2: count = 2"); console.log("[violation] Found an issue (1ms)."); console.error("error: found a counterexample"); process.exit(1)'
-            : mode === 'tlc-setup-error' ? 'console.log("[failure] TLC encountered an error"); console.error("error: Failed to spawn TLC: java does not exist"); process.exit(1)'
-              : 'process.stderr.write("counterexample"); process.exit(1)';
+          : mode === 'tlc-setup-error' ? 'console.log("[failure] TLC encountered an error"); console.error("error: Failed to spawn TLC: java does not exist"); process.exit(1)'
+            : 'process.stderr.write("counterexample"); process.exit(1)';
         return actual.spawnManagedProcess(process.execPath, ['-e', script], args[2], args[3], args[4]);
       }
       return actual.spawnManagedProcess(...args);
@@ -471,11 +483,13 @@ describe('bundled Quint CLI verification boundary', () => {
     }
   });
 
-  it.each(['run-argument', 'tlc-violation', 'tlc-model-error', 'tlc-setup-error'] as const)(
+  it.each(['run-argument', 'tlc-violation', 'tlc-violation-truncated', 'tlc-model-error', 'tlc-setup-error'] as const)(
     'routes Quint %s diagnostics without confusing a checker failure with a model defect', async (scenario) => {
       const directory = mkdtempSync(join(tmpdir(), 'takt-quint-feedback-classify-'));
       if (scenario === 'run-argument') fakeQuintRunReport.enabled = true;
-      if (scenario === 'tlc-violation' || scenario === 'tlc-setup-error') fakeQuintVerify.mode = scenario;
+      if (scenario === 'tlc-violation' || scenario === 'tlc-violation-truncated' || scenario === 'tlc-setup-error') {
+        fakeQuintVerify.mode = scenario;
+      }
       const source = [
         'module Counter {', '  var count: int', "  action reset = count' = 0", '  action init = reset',
         scenario === 'tlc-model-error' ? '  action step = reset' : "  action step = count' = count",
@@ -491,8 +505,11 @@ describe('bundled Quint CLI verification boundary', () => {
         const verifyCall = spawnedProcessCalls.find(({ args }) => args[1] === 'verify');
         expect(verifyCall?.args).toContain('tlc');
         expect(verifyCall?.args).not.toContain('--out');
-        if (scenario === 'tlc-violation') {
+        if (scenario === 'tlc-violation' || scenario === 'tlc-violation-truncated') {
           expect(result.quintFeedback?.modelIssue).toMatchObject({ stage: 'verify', counterexample: expect.stringContaining('State 2: count = 2') });
+          if (scenario === 'tlc-violation-truncated') {
+            expect(result.quint.verify?.message).toContain('TLC output was truncated at the capture limit');
+          }
         } else if (scenario === 'tlc-model-error') {
           expect(result.quintFeedback?.modelIssue).toMatchObject({ stage: 'verify', message: expect.stringContaining('QNT409') });
         } else {
@@ -946,12 +963,19 @@ describe('bundled Quint CLI verification boundary', () => {
     ].join('\n');
 
     try {
-      const result = await runFormalSpecVerification(response, directory, { modelCheckTimeoutSeconds: 300 });
+      const result = await runFormalSpecVerification(response, directory, {
+        modelCheckTimeoutSeconds: 300,
+        captureQuintFeedback: true,
+      });
 
       expect(result.verdict).toBe('failed');
       expect(result.javaMajorVersion).toBe(probedJavaMajorVersion);
       expect(result.quint.verify?.status).toBe('failed');
       expect(result.quint.verify?.message).toMatch(/non-enumerable/i);
+      expect(result.quintFeedback?.modelIssue).toMatchObject({
+        stage: 'verify',
+        message: expect.stringContaining('TLC encountered a non-enumerable quantifier bound'),
+      });
       expect(result.quint.verify?.message).not.toMatch(/Parsing file|Semantic processing of module|error: TLC error/);
       expect(result.message).toContain(result.quint.verify?.message);
       expect(result.message).toContain(result.artifacts!.runDirectory);

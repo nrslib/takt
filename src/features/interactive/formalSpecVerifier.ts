@@ -661,9 +661,21 @@ function tlcReportedModelIssue(process: ProcessResult): QuintVerificationFeedbac
   if (process.outcome !== 'exit' || process.status !== 1 || process.artifactWriteError !== undefined) return undefined;
   const stdout = stripVTControlCharacters(process.stdout);
   const stderr = stripVTControlCharacters(process.stderr);
-  if (/^\s*\[violation\] Found an issue\b/mu.test(stdout) && /^error: found a counterexample\s*$/mu.test(stderr)) {
-    const counterexample = truncateFailureMessage(extractTlcDiagnostics(stdout) ?? stdout.trim());
-    return { stage: 'verify', message: 'TLC reported a property violation.', counterexample };
+  const diagnostics = extractTlcDiagnostics(stdout);
+  // Quint emits this stderr line only for violations. A large trace can push the stdout summary past the capture limit.
+  if (/^error: found a counterexample\s*$/mu.test(stderr)
+    && (process.stdoutTruncated || /^\s*\[violation\] Found an issue\b/mu.test(stdout))) {
+    const counterexample = diagnostics ?? (process.stdoutTruncated ? undefined : stdout.trim());
+    return {
+      stage: 'verify',
+      message: 'TLC reported a property violation.',
+      ...(counterexample ? { counterexample: truncateFailureMessage(counterexample) } : {}),
+    };
+  }
+  if (diagnostics !== undefined
+    && /^error: TLC error \(see output above\)\s*$/mu.test(stderr)
+    && /^:[ \t]+TLC encountered a non-enumerable quantifier bound[ \t]*$/mu.test(diagnostics)) {
+    return { stage: 'verify', message: truncateFailureMessage(diagnostics) };
   }
   if (/^\s*(?:Error \[QNT409\]:|error: \[QNT409\])/mu.test(stderr)) {
     return { stage: 'verify', message: truncateFailureMessage(stderr.trim()) };
