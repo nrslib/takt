@@ -31,29 +31,45 @@ describe.each(['ja', 'en'] as const)('goal proposal confirmation in %s', (lang) 
     ]));
   });
 
-  it('keeps the attachment after failed input preparation and sends it with only one message', async () => {
-    const context = mount(lang);
-    await showProposal(context);
-    for (let index = 0; index < 3; index++) context.app.stdin.write(UP);
-    context.app.stdin.write(ENTER);
-    await waitFor(() => expect(context.app.lastFrame()).toContain('aaaaaaaa v4'));
-    expect(context.client.commands()).toEqual([]);
-    await typeAndSubmit(context, '/skill:bad:anything');
-    await waitFor(() => expect(context.app.lastFrame()).toContain(getLabel('tui.skills.tool', lang, { tools: 'claude, codex, opencode' })));
-    expect(context.app.lastFrame()).toContain('aaaaaaaa v4');
-    expect(context.client.commands()).toEqual([]);
-    context.app.stdin.write('Discuss constraints');
-    await waitFor(() => expect(promptFrame(context)).toContain('Discuss constraints'));
-    context.app.stdin.write(ENTER);
-    const firstCommand = { kind: 'message', text: 'Discuss constraints',
-      proposalReference: { proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4 } };
-    await waitFor(() => expect(context.client.commands()).toEqual([firstCommand]));
-    await finish(context, 'Discussion received');
-    context.app.stdin.write('Next message');
-    await waitFor(() => expect(promptFrame(context)).toContain('Next message'));
-    context.app.stdin.write(ENTER);
-    await waitFor(() => expect(context.client.commands()).toEqual([firstCommand, { kind: 'message', text: 'Next message' }]));
-  });
+  it.each(['verify_summary_quint', 'approve_summary', 'message'] as const)(
+    'keeps the proposal after an attached discussion and handles %s on the same screen', async (next) => {
+      const context = mount(lang);
+      await showProposal(context);
+      for (let index = 0; index < 3; index++) context.app.stdin.write(UP);
+      context.app.stdin.write(ENTER);
+      await waitFor(() => expect(context.app.lastFrame()).toContain('aaaaaaaa v4'));
+      expect(context.client.commands()).toEqual([]);
+      await typeAndSubmit(context, '/skill:bad:anything');
+      await waitFor(() => expect(context.app.lastFrame()).toContain(getLabel('tui.skills.tool', lang, { tools: 'claude, codex, opencode' })));
+      expect(context.app.lastFrame()).toContain('aaaaaaaa v4');
+      expect(context.client.commands()).toEqual([]);
+      context.app.stdin.write('Discuss constraints');
+      await waitFor(() => expect(promptFrame(context)).toContain('Discuss constraints'));
+      context.app.stdin.write(ENTER);
+      const firstCommand = { kind: 'message', text: 'Discuss constraints',
+        proposalReference: { proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4 } };
+      await waitFor(() => expect(context.client.commands()).toEqual([firstCommand]));
+      const operationId = await context.client.operation();
+      const state = context.client.getSnapshot().state!;
+      context.client.change({ state: { ...state, running: { operationId, generation: 1, kind: 'turn' } } });
+      await finish(context, 'Discussion received');
+      await waitFor(() => expect(context.app.lastFrame()).toContain(getLabel('manager.summary.confirmation', lang)));
+      expect(context.app.lastFrame()).not.toContain('aaaaaaaa v4');
+
+      const proposal = { proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, conversationId: managerConversationId };
+      if (next === 'message') {
+        await typeAndSubmit(context, 'Next message');
+        await waitFor(() => expect(context.client.commands()).toEqual([
+          firstCommand, { kind: 'dismiss_summary', ...proposal }, { kind: 'message', text: 'Next message' },
+        ]));
+      } else {
+        context.app.stdin.write(UP);
+        if (next === 'verify_summary_quint') context.app.stdin.write(UP);
+        context.app.stdin.write(ENTER);
+        await waitFor(() => expect(context.client.commands()).toEqual([firstCommand, { kind: next, ...proposal }]));
+      }
+    },
+  );
 
   it('detaches before interrupting an unrelated turn and restores the proposal actions', async () => {
     const context = mount(lang);

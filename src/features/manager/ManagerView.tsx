@@ -397,10 +397,6 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
       const command = summaryRequest ? makeGoalRequest(lang) : { kind: 'message' as const,
         text: discussing === null ? prepared.text : questionDiscussionMessage(discussing, prepared.text, lang) };
       const proposalReference = proposalDiscussion.take(attachment);
-      if (proposalReference !== undefined) {
-        setPending((current) => current?.proposalId === proposalReference.proposalId
-          && current.revision === proposalReference.revision ? null : current);
-      }
       void send({ ...command, ...(proposalReference === undefined ? {} : { proposalReference }),
         ...(resolved.ids.length === 0 ? {} : { imageAttachmentIds: resolved.ids }) },
       (accepted) => {
