@@ -40,6 +40,8 @@ import { TaskExecutionSupersededError } from '../../infra/task/taskExecutionOwne
 const log = createLogger('builtin-worker');
 const GITHUB_ACCOUNT_LOOKUP_LIMIT_MS = 10_000;
 const PROJECT_REQUEST_REPLY_MARGIN_MS = 5_000;
+// On Windows, taskkill and process settlement can each take up to five seconds.
+const REMOTE_PUSH_REPLY_MARGIN_MS = process.platform === 'win32' ? 12_000 : PROJECT_REQUEST_REPLY_MARGIN_MS;
 
 export class BuiltinProjectRuntime implements WorkerProject {
   private readonly runner: TaskRunner;
@@ -68,7 +70,7 @@ export class BuiltinProjectRuntime implements WorkerProject {
     this.store = new TaskStore(cwd, onAcquisitionError);
     this.remoteTasks = new RemoteTaskLifecycle(cwd, this.store,
       (task, executionId) => prepareRemoteExecutionInput(cwd, task, executionId),
-      (push, deadlineAt) => this.withAssignedGithubAccount(() => push(this.controller.signal), deadlineAt));
+      (push, deadlineAt) => this.pushRemoteClaimBase(push, deadlineAt));
   }
 
   private resolveConfig(): { concurrency: number; ignoreExceed: boolean } {
@@ -214,12 +216,39 @@ export class BuiltinProjectRuntime implements WorkerProject {
     }
   }
 
-  private async withAssignedGithubAccount<T>(action: () => Promise<T>, deadlineAt: number | undefined): Promise<T> {
+  private async withAssignedGithubAccount<T>(action: () => Promise<T>, latestLookupAt: number | undefined): Promise<T> {
     const directory = getGlobalConfigDir();
     const assignment = await resolveCurrentManagerAssignment({ kind: 'repository', repositoryDirectory: this.cwd }, directory);
     const lookupLimit = Date.now() + GITHUB_ACCOUNT_LOOKUP_LIMIT_MS;
-    const lookupDeadline = deadlineAt === undefined ? lookupLimit : Math.min(lookupLimit, deadlineAt - PROJECT_REQUEST_REPLY_MARGIN_MS);
+    const lookupDeadline = latestLookupAt === undefined ? lookupLimit : Math.min(lookupLimit, latestLookupAt);
     return withManagerGithubAccountAsync(directory, conversationId(assignment), action, this.controller.signal, lookupDeadline);
+  }
+
+  private async pushRemoteClaimBase(push: (signal: AbortSignal) => Promise<void>, deadlineAt: number | undefined): Promise<void> {
+    const shutdown = this.controller.signal;
+    if (deadlineAt === undefined) return this.withAssignedGithubAccount(() => push(shutdown), undefined);
+
+    const pushDeadlineAt = deadlineAt - REMOTE_PUSH_REPLY_MARGIN_MS;
+    const remaining = pushDeadlineAt - Date.now();
+    const failure = new Error('Remote claim base push timed out');
+    if (remaining <= 0) throw failure;
+
+    const timeout = new AbortController();
+    const signal = AbortSignal.any([shutdown, timeout.signal]);
+    const checkDeadline = (): void => {
+      if (Date.now() >= pushDeadlineAt) timeout.abort(failure);
+      signal.throwIfAborted();
+    };
+    const timer = setTimeout(() => timeout.abort(failure), remaining).unref();
+    try {
+      await this.withAssignedGithubAccount(async () => {
+        checkDeadline();
+        await push(signal);
+        checkDeadline();
+      }, pushDeadlineAt);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   private async startTask(taskName: string, workerName: string, deadlineAt: number | undefined): Promise<ProjectStartResult> {
@@ -250,8 +279,9 @@ export class BuiltinProjectRuntime implements WorkerProject {
         return { kind: 'declined' };
       }
       const goalId = record.goal_id;
+      const latestLookupAt = deadlineAt === undefined ? undefined : deadlineAt - PROJECT_REQUEST_REPLY_MARGIN_MS;
       try {
-        return await this.withAssignedGithubAccount(() => this.startAssignedTask(taskName, workerName, pending, goalId), deadlineAt);
+        return await this.withAssignedGithubAccount(() => this.startAssignedTask(taskName, workerName, pending, goalId), latestLookupAt);
       } catch (error) {
         if (this.controller.signal.aborted) return { kind: 'declined' };
         if (!(error instanceof GithubAccountUnavailableError)) throw error;

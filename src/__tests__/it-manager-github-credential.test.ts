@@ -24,6 +24,7 @@ import { initGitProvider } from '../infra/git/index.js';
 import { withManagerGithubAccount } from '../features/manager/githubAccount.js';
 import { runCommandQualityGate } from '../core/workflow/quality-gates/commandGateRunner.js';
 import { BuiltinProjectHost } from '../infra/worker-pool/projectHost.js';
+import { BuiltinProjectRuntime } from '../features/workerPool/builtinProjectRuntime.js';
 import { TaskRunner } from '../infra/task/runner.js';
 import { executionIdentity } from '../core/worker-pool/remoteProtocol.js';
 
@@ -127,7 +128,8 @@ MockProvider.prototype.setup = (config) => ({ call: async () => {
   }
 }, 70_000);
 
-it.each(['success', 'missing-account', 'push-failure'] as const)('uses only the Manager credential for the initial remote base push (%s)', async (result) => {
+it.each(['success', 'missing-account', 'push-failure', 'push-timeout', 'expired'] as const)(
+  'uses the Manager credential within the initial remote base push deadline (%s)', async (result) => {
   const goal = await createFixtureWorkerGoal();
   const origin = join(root, 'origin.git');
   fixtureGit('init', '--bare', '--quiet', origin);
@@ -144,6 +146,12 @@ if (args.includes('push')) {
   if (${result === 'push-failure'}) {
     process.stderr.write('fixture rejected push: ' + process.env.GH_TOKEN); process.exit(93);
   }
+  if (${result === 'push-timeout'}) {
+    fs.writeFileSync(${JSON.stringify(join(root, 'push-pid'))}, String(process.pid));
+    process.on('SIGTERM', () => {});
+    setTimeout(() => process.exit(94), 35_000);
+    return;
+  }
 }
 const result = require('node:child_process').spawnSync(${JSON.stringify(git)}, args, { stdio: 'inherit' });
 process.exit(result.status ?? 1);
@@ -151,19 +159,33 @@ process.exit(result.status ?? 1);
   const runner = new TaskRunner(root);
   const task = runner.addTask('remote work', { goal_id: goal.id, workflow: 'held', worktree: false });
   assignFixtureAccount(result === 'missing-account' ? 'missing' : 'account-a');
+  const claim = { kind: 'claim' as const, taskName: task.name, workerId: 'remote', registrationGeneration: randomUUID(),
+    requestId: 'first-claim', leaseExpiresAt: Date.now() + 60_000 };
+  if (result === 'expired') {
+    const runtime = new BuiltinProjectRuntime(root, vi.fn(), vi.fn(), true);
+    try {
+      await expect(runtime.remote(claim, Date.now())).rejects.toThrow('Remote claim base push timed out');
+      expect(existsSync(join(root, 'pushes'))).toBe(false);
+      expect(runner.listTaskStateItems().find((record) => record.name === task.name)?.status).toBe('pending');
+    } finally { await runtime.close(); }
+    return;
+  }
   const host = new BuiltinProjectHost(root, getGlobalConfigDir(), vi.fn(), true);
   try {
-    const claim = { kind: 'claim' as const, taskName: task.name, workerId: 'remote', registrationGeneration: randomUUID(),
-      requestId: 'first-claim', leaseExpiresAt: Date.now() + 60_000 };
     if (result !== 'success') {
       const failure = await host.remote(claim).catch((reason: unknown) => reason);
       expect(failure).toBeInstanceOf(Error);
       if (result === 'missing-account') {
         expect((failure as Error).message).toMatch(/missing.*gh auth login/);
         expect(existsSync(join(root, 'pushes'))).toBe(false);
-      } else {
+      } else if (result === 'push-failure') {
         expect((failure as Error).message).toContain('fixture rejected push: [REDACTED]');
         expect((failure as Error).message).not.toContain('fixture-account-a-value');
+      } else {
+        expect((failure as Error).message).toBe('Remote claim base push timed out');
+        const pid = Number(readFileSync(join(root, 'push-pid'), 'utf8'));
+        expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }));
+        expect(await host.inspect()).toMatchObject({ available: true, tasks: [{ taskName: task.name }] });
       }
       expect(runner.listTaskStateItems().find((record) => record.name === task.name)?.status).toBe('pending');
       return;
