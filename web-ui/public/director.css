@@ -333,23 +333,22 @@ footer a { display: inline-flex; align-items: center; min-height: 24px; color: v
   #surface[data-view="board"] .conversation-content { padding-block: 1px; gap: 2px; }
   #surface[data-view="board"] #goal-description { max-height: 20px; padding-block: 0; }
 }
-@media (max-height: 320px), (max-width: 340px) {
+@media (max-height: 320px), (max-width: 380px) {
   #surface[data-view="board"] .conversation { overflow: hidden auto; overscroll-behavior: contain; }
 }
 @media (max-height: 320px) {
   #surface[data-view="board"] .conversation-content { flex: none; }
   #surface[data-view="board"] .conversation-feed { flex: none; max-height: 100px; }
 }
-@media (max-width: 380px) {
-  :root { --space: 12px; }
-  .toolbar { gap: 6px; }
+@media (max-width: 420px) {
+  .toolbar { gap: 6px; padding-inline: 12px; }
   .toolbar button { font-size: 12px; }
   .home img { width: 52px; }
   .toolbar nav { gap: 4px; }
   .toolbar-action { padding-inline: 6px; }
 }
-@media (max-width: 340px) {
-  :root { --toolbar-height: 89px; }
+@media (max-width: 380px) {
+  :root { --space: 12px; --toolbar-height: 89px; }
   .toolbar {
     display: grid;
     grid-template: "home action" 44px "navigation navigation" 44px / auto minmax(0, 1fr);

@@ -1244,7 +1244,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
     }
   });
 
-  browserRegressionTest.each([240, 321])('keeps a Board send check reachable by touch at 320×%i', async (height) => {
+  browserRegressionTest.each([[320, 240], [320, 321], [360, 321]])('keeps a Board send check reachable by touch at %i×%i', async (width, height) => {
     const executablePath = browserExecutablePath();
     if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
     const directory = mkdtempSync(join(tmpdir(), 'takt-browser-short-board-'));
@@ -1254,7 +1254,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
       const origin = await listenWebUiServer(server, 0);
       browser = await chromium.launch({ executablePath, headless: true });
-      const page = await browser.newPage({ viewport: { width: 320, height }, isMobile: true, hasTouch: true });
+      const page = await browser.newPage({ viewport: { width, height }, isMobile: true, hasTouch: true });
       page.setDefaultTimeout(10_000);
       await pauseBrowserClock(page);
       const manager = { id: `manager-${'a'.repeat(64)}`, name: 'Short Board workspace', repositories: [{ id: 'repo', name: 'Project' }] };
@@ -1801,21 +1801,23 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       const nav = page.getByRole('navigation', { name: '画面の切り替え' });
       const chat = nav.getByRole('button', { name: 'Chat', exact: true });
       expect(await chat.getAttribute('aria-current')).toBe('page');
-      expect(await page.locator('html').evaluate((element) => 'scrollWidth' in element ? element.scrollWidth : null)).toBe(360);
       const toolbar = page.locator('.toolbar');
       const goalsList = toolbar.getByRole('button', { name: 'ゴール一覧', exact: true });
       const inboxNavigation = nav.getByRole('button', { name: /^Inbox/u });
-      const goalsBox = (await goalsList.boundingBox())!;
-      const inboxBox = (await inboxNavigation.boundingBox())!;
-      expect(goalsBox.x).toBeGreaterThanOrEqual(inboxBox.x + inboxBox.width);
-      expect(goalsBox.y + goalsBox.height / 2).toBeCloseTo(inboxBox.y + inboxBox.height / 2, 0);
-      await page.setViewportSize({ width: 320, height: 760 });
-      expect(await page.locator('html').evaluate((element) => 'scrollWidth' in element ? element.scrollWidth : null)).toBe(320);
-      const narrowGoals = (await goalsList.boundingBox())!;
-      const narrowInbox = (await inboxNavigation.boundingBox())!;
-      expect(narrowGoals.x + narrowGoals.width).toBeLessThanOrEqual(320);
-      expect(narrowInbox.x + narrowInbox.width).toBeLessThanOrEqual(320);
-      expect(narrowGoals.y + narrowGoals.height).toBeLessThanOrEqual(narrowInbox.y);
+      await nav.getByRole('button', { name: 'Inbox 1', exact: true }).waitFor();
+      for (const [width, twoRows] of [[360, true], [320, true], [375, true], [381, false], [390, false], [421, false]] as const) {
+        await page.setViewportSize({ width, height: 760 });
+        expect(await page.locator('html').evaluate((element) => 'scrollWidth' in element ? element.scrollWidth : null)).toBe(width);
+        const goalsBox = (await goalsList.boundingBox())!;
+        const inboxBox = (await inboxNavigation.boundingBox())!;
+        expect(goalsBox.x + goalsBox.width).toBeLessThanOrEqual(width);
+        expect(inboxBox.x + inboxBox.width).toBeLessThanOrEqual(width);
+        if (twoRows) {
+          expect(goalsBox.y + goalsBox.height).toBeLessThanOrEqual(inboxBox.y);
+        } else {
+          expect(goalsBox.y + goalsBox.height / 2).toBeCloseTo(inboxBox.y + inboxBox.height / 2, 0);
+        }
+      }
       await page.setViewportSize({ width: 360, height: 760 });
       await nav.getByRole('button', { name: 'Board' }).click();
       expect(await goalsList.count()).toBe(0);
