@@ -50,8 +50,11 @@ function readScannedText(path: string, taskQueueLockPath: string | undefined): s
   try {
     return readFileSync(path, 'utf8');
   } catch (error) {
-    // TaskStore releases this lock by unlinking it; the file only holds process identity.
-    if (path === taskQueueLockPath && privateFile.hasCode(error, 'ENOENT')) return undefined;
+    if (!privateFile.hasCode(error, 'ENOENT') || taskQueueLockPath === undefined) throw error;
+    // The lock and its temporary name hold process identity and can disappear after enumeration.
+    const temporaryPrefix = `${taskQueueLockPath}.`;
+    if (path === taskQueueLockPath || (path.startsWith(temporaryPrefix)
+      && /^[1-9][0-9]*\.[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\.tmp$/u.test(path.slice(temporaryPrefix.length)))) return undefined;
     throw error;
   }
 }
@@ -71,6 +74,31 @@ function filesContaining(directory: string, value: string, taskQueueLockPath?: s
     return entry.isFile() && readScannedText(path, taskQueueLockPath)?.includes(value) ? [path] : [];
   });
 }
+
+it('only tolerates disappearing task queue locks during artifact scans', () => {
+  const directory = mkdtempSync(join(getGlobalConfigDir(), 'worker-lock-scan-'));
+  const tasks = join(directory, 'tasks.yaml');
+  const lock = `${tasks}.lock`;
+  const temporary = `${lock}.${process.pid}.${randomUUID()}.tmp`;
+  try {
+    const marker = 'scan fixture marker';
+    writeFileSync(tasks, marker);
+    writeFileSync(temporary, marker);
+    expect(filesContaining(directory, marker, lock).sort()).toEqual([tasks, temporary]);
+    const listed = readdirSync(directory).map((name) => join(directory, name));
+    expect(listed).toContain(temporary);
+
+    rmSync(temporary);
+    expect(readScannedText(temporary, lock)).toBeUndefined();
+    expect(readScannedText(lock, lock)).toBeUndefined();
+    expect(() => readScannedText(temporary, undefined)).toThrow(/ENOENT/u);
+    expect(() => readScannedText(`${lock}.${process.pid}.other.tmp`, lock)).toThrow(/ENOENT/u);
+    rmSync(tasks);
+    expect(() => readScannedText(tasks, lock)).toThrow(/ENOENT/u);
+    mkdirSync(temporary);
+    expect(() => readScannedText(temporary, lock)).toThrow(/EISDIR/u);
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
 
 it('keeps communication failures retryable while returning a terminal reason for authentication rejection', async () => {
   const token = 'private-test-token';
