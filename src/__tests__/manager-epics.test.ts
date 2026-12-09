@@ -13,7 +13,7 @@ import { getLabel } from '../shared/i18n/index.js';
 import { measureWidth } from '../shared/utils/grapheme.js';
 import { epicRecord, epicWorkspaceId, verificationResultFor, verificationRunId, verificationStartedAt } from './helpers/epic-fixtures.js';
 import { goalRecord } from './helpers/goal-fixtures.js';
-import { cwd, DOWN, ENTER, ESC, GOAL_MENU, ManagerClientDouble, QUESTION_MENU, UP, waitFor } from './helpers/manager-tui-fixtures.js';
+import { cwd, DOWN, ENTER, ESC, GOAL_MENU, ManagerClientDouble, QUESTION_MENU, summaryA, UP, waitFor } from './helpers/manager-tui-fixtures.js';
 
 const EPIC_MENU = '\x14';
 const secondRepository = '/test/second-repository';
@@ -59,6 +59,36 @@ async function openDetail(app: ReturnType<typeof render>, epic: Epic): Promise<v
   app.stdin.write(ENTER);
   await waitFor(() => expect(app.lastFrame()).toContain(epic.targets[0]!.targetSha));
 }
+
+it('opens Epic detail without sending an approval after Quint hides an Issue choice', async () => {
+  const epic = memberEpic();
+  const { app, client } = mountEpics([snapshot(epic, progress(epic))], 'en');
+  client.proposal(summaryA);
+  const confirmation = getLabel('manager.summary.confirmation', 'en');
+  const issueQuestion = getLabel('manager.summary.issueQuestion', 'en');
+  await waitFor(() => expect(app.lastFrame()).toContain(confirmation));
+  app.stdin.write(UP);
+  app.stdin.write(ENTER);
+  await waitFor(() => expect(app.lastFrame()).toContain(issueQuestion));
+  app.stdin.write(UP);
+  const state = client.getSnapshot().state!;
+  const proposal = state.proposals[0]!;
+  client.change({ state: { ...state, running: { kind: 'verify_summary_quint', operationId: randomUUID(), generation: 1,
+    verification: { proposalId: proposal.proposalId, revision: proposal.revision } } } });
+  await waitFor(() => expect(app.lastFrame()).not.toContain(issueQuestion));
+  await openList(app, epic.objective);
+
+  client.change({ state });
+  app.stdin.write(ENTER);
+  await waitFor(() => expect(app.lastFrame()).toContain(epic.targets[0]!.targetSha));
+  expect(client.commands()).toEqual([]);
+  app.stdin.write(ESC);
+  app.stdin.write(ESC);
+  await waitFor(() => {
+    expect(app.lastFrame()).toContain(confirmation);
+    expect(app.lastFrame()).not.toContain(issueQuestion);
+  });
+});
 
 function currentEvidenceRow(app: ReturnType<typeof render>): string {
   const row = app.lastFrame()!.split('\n').find((line) => /current.*evidence|現在.*証拠/iu.test(line));

@@ -13,6 +13,7 @@ import { resolveAssignedProjectRoot, resolveCurrentManagerAssignment, type Manag
 import type { ManagerAssignment } from './startupResolution.js';
 import { getErrorMessage } from '../../shared/utils/error.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitiveText.js';
+import { registerTrackingIssue } from './registrationIssue.js';
 
 export function validateDirectorRegistrationDecision(proposal: ApprovedDirectorGoal, assignment: ManagerAssignment,
   decision: DirectorRegistrationDecision): void {
@@ -76,6 +77,14 @@ export async function registerDirectorGoal(configDirectory: string, owner: Manag
         }
         progress.goals = members.map((member) => ({ ...member, id: randomUUID() }));
         await events.saveDirectorRegistration(context.operationId, progress);
+        const trackingIssue = proposal.createIssue !== true ? undefined : await registerTrackingIssue({
+          configDirectory, owner, repositoryDirectory: proposal.repositoryDirectory,
+          registrationId: `${proposal.proposalId}@${proposal.revision}`, summary: proposal.summary, signal,
+          registrationIssue: { state: 'pending' }, save: async (registrationIssue) => {
+            progress = { ...progress, registrationIssue };
+            await events.saveDirectorRegistration(context.operationId, progress);
+          },
+        });
         if (decision.kind === 'epic') {
           if (assignment.kind !== 'workspace') throw new Error('Workspace required');
           progress = { ...progress, operation: 'epic' };
@@ -84,7 +93,7 @@ export async function registerDirectorGoal(configDirectory: string, owner: Manag
           const epic = await createEpic({ globalConfigDirectory: configDirectory, workspaceId: assignment.workspaceId,
             objective: proposal.summary.objective,
             acceptanceCriteria: proposal.summary.acceptanceCriteria.map((description, index) => ({ id: String(index + 1), description })),
-            verificationProcedure: { version: 1, steps: proposal.summary.acceptanceCriteria }, reason: epicReason(proposal) });
+            verificationProcedure: { version: 1, steps: proposal.summary.acceptanceCriteria }, reason: epicReason(proposal) }, trackingIssue);
           progress = { ...progress, epicId: epic.id };
           await events.saveDirectorRegistration(context.operationId, progress);
         }
@@ -94,6 +103,7 @@ export async function registerDirectorGoal(configDirectory: string, owner: Manag
           await registerReservedGoal({
             ...goalContent(proposal, goal.acceptanceCriteriaIndices), cwd: goal.repositoryDirectory, id: goal.id,
             creationOrigin: 'director', directorProposal: { conversationId: proposal.directorConversationId, proposalId: proposal.proposalId, revision: proposal.revision },
+            ...(decision.kind === 'goal' && trackingIssue !== undefined ? { trackingIssue } : {}),
           }, signal);
           progress = { ...progress, createdGoalIds: [...progress.createdGoalIds, goal.id] };
           await events.saveDirectorRegistration(context.operationId, progress);

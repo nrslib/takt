@@ -23,12 +23,15 @@ import * as epicService from '../infra/epics/service.js';
 import * as notifications from '../features/manager/notifications.js';
 import * as autoRun from '../features/manager/autoRun.js';
 import { conversationId } from '../infra/conversations/identity.js';
+import { withManagerLifecycleLock } from '../infra/conversations/managerLifecycleLock.js';
 import { conversationRecord } from './helpers/conversation-fixtures.js';
 import { firstTextContent } from './helpers/mcp-content.js';
 import type { AcceptedEvent } from '../core/daemon/events.js';
 import type { DirectorRegistrationContext, DirectorRegistrationDecision } from '../core/daemon/goalRegistration.js';
 import type { PortOutput } from '../features/manager/conversationPort.js';
 import { deferred } from './helpers/controlledDaemon.js';
+import { GitHubProvider } from '../infra/github/GitHubProvider.js';
+import * as managerGithubAccount from '../features/manager/githubAccount.js';
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -36,10 +39,12 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-async function fixture() {
+async function fixture({ createIssue = false, distinctEpicRepositories = false }:
+  { createIssue?: boolean; distinctEpicRepositories?: boolean } = {}) {
   const directory = getGlobalConfigDir();
   writeFileSync(join(directory, 'config.yaml'), 'provider: mock\nlanguage: en\nmanager:\n  auto_run: false\n');
-  const repositories = ['app', 'api'].map((name) => {
+  const repositoryNames = distinctEpicRepositories ? ['source', 'app', 'api'] : ['app', 'api'];
+  const repositories = repositoryNames.map((name) => {
     const cwd = join(directory, name);
     mkdirSync(join(cwd, '.takt'), { recursive: true });
     execFileSync('git', ['init', '-b', 'main'], { cwd, stdio: 'pipe' });
@@ -54,6 +59,7 @@ async function fixture() {
   await store.create({ ...conversationRecord(repositories[0]!), id: managerId, assignment: owner, revision: 0, proposals: [] });
   const context: DirectorRegistrationContext = { operationId: randomUUID(), proposal: { proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
     directorConversationId: conversationId({ kind: 'daemon' }), revision: 4, managerId, repositoryDirectory: repositories[0]!,
+    ...(createIssue ? { createIssue: true as const } : {}),
     summary: { title: '記事の一覧と取得', objective: '記事一覧と取得 API', acceptanceCriteria: ['記事一覧を表示できる', 'API から記事を取得できる'],
       constraints: ['既存 API を維持する'], outOfScope: ['記事編集'],
       specifications: { gherkin: 'Feature: 記事一覧\n  Scenario: 一覧を取得する\n    Then 公開記事だけを返す' },
@@ -109,7 +115,7 @@ async function fixture() {
       return outputs;
     },
     progress: () => new FileEventStore(directory).readDirectorRegistration(context.operationId, new AbortController().signal),
-    epicDecision: { kind: 'epic' as const, members: repositories.map((repositoryDirectory, index) => ({
+    epicDecision: { kind: 'epic' as const, members: (distinctEpicRepositories ? repositories.slice(1) : repositories).map((repositoryDirectory, index) => ({
       repositoryDirectory, acceptanceCriteriaIndices: [index],
     })) },
   };
@@ -128,6 +134,59 @@ it('manager registers one goal with the approved content and director provenance
   const outputs = await f.settle();
   expect(outputs).toContainEqual(expect.objectContaining({ kind: 'notice', message: expect.stringContaining(goal.id) }));
   expect(await new FileEventStore(f.directory).readDirectorRegistration(f.context.operationId, new AbortController().signal)).toEqual(progress);
+});
+
+it.each(['goal', 'epic', 'return'] as const)('honors the approved Issue choice for a Director %s decision once', async (kind) => {
+  const f = await fixture({ createIssue: true, distinctEpicRepositories: kind === 'epic' });
+  const cwd = f.context.proposal.repositoryDirectory;
+  execFileSync('git', ['remote', 'add', 'origin', 'git@github.com:owner/director.git'], { cwd, stdio: 'pipe' });
+  const issue = { number: 42, url: 'https://github.com/owner/director/issues/42' };
+  const create = vi.fn().mockResolvedValue(issue);
+  const prepare = vi.spyOn(GitHubProvider.prototype, 'prepareTrackingIssue').mockImplementation(async (_target, _cwd, signal) => {
+    if (kind === 'epic') {
+      const repositoryManagerId = conversationId({ kind: 'repository', repositoryDirectory: cwd });
+      await withManagerLifecycleLock(f.directory, repositoryManagerId, signal, async () => {}, { failIfLocked: true });
+    }
+    return { create };
+  });
+  const account = vi.spyOn(managerGithubAccount, 'withManagerGithubAccountAsync');
+  const decision = kind === 'epic' ? f.epicDecision : kind === 'return' ? { kind, reason: 'Discuss agreement again' } : { kind };
+  const result = await f.register(decision);
+  expect(result.isError, firstTextContent(result.content)).not.toBe(true);
+  await f.restartManager();
+  expect((await f.register(decision)).isError).not.toBe(true);
+  if (kind === 'return') {
+    expect(create).not.toHaveBeenCalled();
+    return;
+  }
+  expect(prepare).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ path: 'owner/director' }), cwd, expect.any(AbortSignal));
+  expect(create).toHaveBeenCalledOnce();
+  expect(account).toHaveBeenCalledExactlyOnceWith(f.directory, f.context.proposal.managerId, expect.any(Function), expect.any(AbortSignal));
+  const progress = (await f.progress())!;
+  if (kind === 'goal') {
+    expect((await new GoalStore(cwd).get(progress.createdGoalIds[0]!)).trackingIssue).toEqual(issue);
+  } else {
+    expect((await new EpicStore(f.directory, f.workspace.id).get(progress.epicId!)).trackingIssue).toEqual(issue);
+    for (const child of progress.goals) expect((await new GoalStore(child.repositoryDirectory).get(child.id)).trackingIssue).toBeUndefined();
+  }
+  expect(await f.settle()).toContainEqual(expect.objectContaining({ kind: 'notice', message: expect.stringContaining(issue.url) }));
+});
+
+it('reports the destination and marker after a Director Issue write loses its response', async () => {
+  const f = await fixture({ createIssue: true });
+  const cwd = f.context.proposal.repositoryDirectory;
+  const targetUrl = 'https://github.com/owner/director';
+  const marker = `takt-goal-registration:${f.context.proposal.proposalId}@${f.context.proposal.revision}`;
+  execFileSync('git', ['remote', 'add', 'origin', `${targetUrl}.git`], { cwd, stdio: 'pipe' });
+  const create = vi.fn().mockRejectedValue(new Error('Response lost'));
+  vi.spyOn(GitHubProvider.prototype, 'prepareTrackingIssue').mockResolvedValue({ create });
+  expect((await f.register({ kind: 'goal' })).isError).toBe(true);
+  await f.restartManager();
+  await f.register({ kind: 'goal' });
+  expect(create).toHaveBeenCalledOnce();
+  expect(await f.progress()).toMatchObject({ state: 'failed', createdGoalIds: [], registrationIssue: { state: 'started', targetUrl, marker } });
+  const notice = (await f.settle()).find((output) => output.kind === 'notice' && output.message.includes(marker));
+  expect(notice).toMatchObject({ kind: 'notice', message: expect.stringContaining(targetUrl) });
 });
 
 it('manager registers an Epic and repository goals covering every approved criterion', async () => {

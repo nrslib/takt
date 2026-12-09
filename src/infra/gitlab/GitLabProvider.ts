@@ -10,6 +10,8 @@ import { checkGlabCli } from './utils.js';
 import { fetchMrDetails, fetchMrStatus, listOpenMrNumbers, fetchMrListItem, fetchMrSelectionData } from './pr-execution.js';
 import type { PrDetails, PrStatus, PrStatusFetchOptions } from '../../core/workflow/system/pr-execution-context.js';
 import { fetchIssue, listOpenIssues, createIssue, closeIssue, commentOnIssue } from './issue.js';
+import { prepareTrackingIssue } from './tracking-issue.js';
+import type { RemoteRepository } from '../git/detect.js';
 import { findExistingMr, commentOnMr, closeMr, createMergeRequest, fetchMrReviewComments, listOpenMrs, mergeMr } from './pr.js';
 import type { GitProvider, CliStatus, Issue, ExistingPr, IssueListItem, PrListItem, PrSelectionData, CreateIssueOptions, CreateIssueResult, CloseIssueResult, CreatePrOptions, CreatePrResult, CommentResult, IssueCommentResult, MergeResult, PrReviewData } from '../git/types.js';
 
@@ -44,6 +46,10 @@ export class GitLabProvider implements GitProvider {
 
   createIssue(options: CreateIssueOptions, cwd?: string): CreateIssueResult {
     return createIssue(options, cwd ?? process.cwd());
+  }
+
+  prepareTrackingIssue(repository: RemoteRepository, cwd: string, signal: AbortSignal) {
+    return prepareTrackingIssue(repository, cwd, signal);
   }
 
   closeIssue(issueNumber: number, comment: string, cwd?: string): CloseIssueResult {

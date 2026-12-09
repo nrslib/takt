@@ -2,6 +2,7 @@ import { createElement } from 'react';
 import { render } from 'ink-testing-library';
 import { DirectorView } from '../features/director/DirectorView.js';
 import type { AssistantCliOverrides } from '../core/config/provider-resolution.js';
+import type { TurnResult } from '../core/daemon/messages.js';
 import { buildRunPaths, buildRunPathsFromRunsDirectory } from '../core/workflow/run/run-paths.js';
 import { stripAnsi } from '../shared/utils/text.js';
 import { appendFile, mkdir, readFile, realpath, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises';
@@ -9,7 +10,7 @@ import type { Server } from 'node:http';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createHash, randomUUID } from 'node:crypto';
-import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { stringify } from 'yaml';
 import { z } from 'zod/v4';
 import { createConversationIpcServer } from '../features/daemon/conversationIpcServer.js';
@@ -1312,7 +1313,8 @@ it.each(['question', 'operation_request'] as const)('checks durable %s answer st
   }
 });
 
-it('uses the same IDs and revisions as the Director TUI to decide independent proposals', async () => {
+it.each([true, false, 'unsupported'] as const)(
+  'carries the selected Issue choice (%s) through the same durable approval used by the Director TUI', async (createIssue) => {
   const client = await openTui(director);
   const summaries = [repository, alternateRepository].map((repositoryDirectory, index) => ({
     title: `Goal ${index + 1}`, objective: `Implement task ${index + 1}`, repositoryDirectory,
@@ -1325,7 +1327,10 @@ it('uses the same IDs and revisions as the Director TUI to decide independent pr
     await fixture.settled();
   }
 
+  const legacy = createIssue === 'unsupported' ? useLegacyHello() : undefined;
+  if (legacy !== undefined) onTestFinished(() => { legacy.mockRestore(); });
   const { conversation } = await json('state?target=director');
+  expect(conversation.proposalIssueChoice).toBe(legacy === undefined ? true : undefined);
   const saved = (await fixture.store.read(conversationId(director)))!.record.proposals;
   expect(conversation.proposals).toEqual(saved.map(({ proposalId, revision, summary }, index) => expect.objectContaining({
     proposalId, revision, title: summary.title, objective: summary.objective, repository: index === 0 ? 'project' : 'alternate',
@@ -1365,10 +1370,30 @@ it('uses the same IDs and revisions as the Director TUI to decide independent pr
     expect(dismissalResult).toMatchObject({ status: 'completed', message: expect.stringMatching(/\S/u) });
     expect((await json('state?target=director')).conversation.proposals).toEqual([second]);
 
-    const approved = await decide(second!.proposalId, second!.revision, true);
+    const reference = { kind: 'proposal', target: 'director', proposalId: second!.proposalId, revision: second!.revision };
+    expect((await api('commands', { ...reference, approve: false, createIssue: true })).status).toBe(400);
+    expect((await api('commands', { ...reference, approve: true, createIssue: 'true' })).status).toBe(400);
+    const clientOperationId = randomUUID();
+    const approve = { ...reference, approve: true,
+      ...(createIssue === 'unsupported' ? {} : { createIssue, clientOperationId }) };
+    if (createIssue === 'unsupported') {
+      const submit = vi.spyOn(fixture.input, 'submit');
+      try {
+        expect((await api('commands', { ...approve, createIssue: true })).status).toBe(409);
+        expect(submit).not.toHaveBeenCalled();
+      } finally { submit.mockRestore(); }
+    }
+    const approved = await api('commands', approve);
     expect(approved.status, await approved.clone().text()).toBe(202);
     const approval = receiptSchema.parse(await approved.json());
     await fixture.settled();
+    if (createIssue !== 'unsupported') {
+      const recheck = await api(`acceptance?id=${clientOperationId}&target=director`);
+      expect(await recheck.json()).toEqual({ status: 'accepted', receipt: approval });
+      const replay = await api('commands', approve);
+      expect(await replay.json()).toEqual(approval);
+      expect((await api('commands', { ...approve, createIssue: !createIssue })).status).toBe(409);
+    }
     const approvalResult = await json(operationPath(approval));
     expect(approvalResult).toMatchObject({ status: 'completed', message: expect.stringMatching(/\S/u) });
     const final = (await json('state?target=director')).conversation;
@@ -1387,10 +1412,20 @@ it('uses the same IDs and revisions as the Director TUI to decide independent pr
   try {
     await vi.waitFor(() => expectTranscript(restored.lastFrame()));
   } finally { restored.unmount(); }
-  expect((await fixture.store.read(conversationId(director)))!.record.approvals).toEqual([
+  const { record } = (await fixture.store.read(conversationId(director)))!;
+  expect(record.approvals).toEqual([
     expect.objectContaining({ proposalId: first!.proposalId, revision: first!.revision, state: 'dismissed' }),
     expect.objectContaining({ proposalId: second!.proposalId, revision: second!.revision, state: 'handed_off' }),
   ]);
+  const handoff = record.approvals.find((entry) => entry.state === 'handed_off');
+  if (handoff?.state !== 'handed_off') throw new Error('No approved proposal was handed off');
+  const delegation = await fixture.events.readDirectorDelegationEvent(handoff.operationId, new AbortController().signal);
+  expect(delegation?.event).toMatchObject({ kind: 'director_message', registration: {
+    proposalId: second!.proposalId, revision: second!.revision, ...(createIssue === true ? { createIssue: true } : {}),
+  } });
+  if (createIssue !== true && delegation?.event.kind === 'director_message') {
+    expect(delegation.event.registration).not.toHaveProperty('createIssue');
+  }
 });
 
 it('verifies only the selected Director proposal revision and exposes its durable result', async () => {
@@ -1484,6 +1519,33 @@ it('shows an existing Board proposal as unassigned after the repository changes 
   const receipt = receiptSchema.parse(await response.json());
   await fixture.settled();
   expect(await json(operationPath(receipt))).toMatchObject({ status: 'failed' });
+});
+
+it.each(['created', 'skipped'] as const)('reports the saved Manager registration Issue result (%s) through its receipt', async (state) => {
+  const assignment = manager(repository);
+  const target = conversationId(assignment);
+  await openTui(assignment);
+  const eventId = randomUUID();
+  const turn = { conversationId: target, operationId: randomUUID(), generation: 1 };
+  const proposalId = randomUUID();
+  const url = 'https://github.com/owner/project/issues/42';
+  const marker = `takt-goal-registration:${proposalId}@1`;
+  const result: TurnResult = { ...turn, event: { eventId, requestId: randomUUID(), conversationId: target,
+    operationId: turn.operationId, acceptedSequence: 1, lane: 'human', source: 'tui', occurredAt: new Date().toISOString(),
+    event: { kind: 'human_command', speaker: { namespace: 'human', id: 'operator' },
+      command: { kind: 'approve_summary', conversationId: target, proposalId, revision: 1, createIssue: state === 'created' } },
+  }, outcome: { kind: 'completed', result: state === 'created'
+    ? { kind: 'goal_registered', goal: { ...goalRecord(), trackingIssue: { number: 42, url } } }
+    : { kind: 'goal_registered', goal: goalRecord(), skippedTrackingIssue: { targetUrl: 'https://github.com/owner/project', marker } },
+  } };
+  await fixture.events.accept(result.event);
+  await fixture.events.markStarted(eventId, turn);
+  await fixture.events.saveResult(eventId, result);
+  await fixture.events.markSettled(eventId, result);
+
+  expect(await json(operationPath({ target, eventId, operationId: turn.operationId }))).toEqual({
+    status: 'completed', message: expect.stringContaining(state === 'created' ? url : marker),
+  });
 });
 
 it('checks a saved proposal result only while its Manager remains assigned', async () => {

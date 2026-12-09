@@ -1511,7 +1511,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
     }
   });
 
-  browserRegressionTest('selects and decides multiple Director proposals without changing the conversation draft or history', async () => {
+  browserRegressionTest.each([true, false])('decides Director proposals with Issue creation %s and preserves draft and history', async (createIssue) => {
     const executablePath = browserExecutablePath();
     if (executablePath === undefined) {
       throw new Error('A Chrome or Playwright browser executable is required for this regression test');
@@ -1551,7 +1551,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
                 id: `latest-${index}`, role: 'assistant' as const, sequence: 30 + index,
                 text: index === 0 ? 'Latest message' : `Latest message ${index}`,
               })),
-            next: older ? null : { sequence: 30, reply: true }, running: false, incomplete: false, proposals,
+            next: older ? null : { sequence: 30, reply: true }, running: false, incomplete: false, proposals, proposalIssueChoice: true,
           },
         };
         return route.fulfill({ json: state });
@@ -1595,7 +1595,26 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await secondChoice.click();
       await proposalPanel.getByText(second.objective, { exact: true }).waitFor();
       expect(await proposalPanel.getByText(first.objective, { exact: true }).count()).toBe(0);
-      await proposalPanel.getByRole('button', { name: '承認', exact: true }).click();
+      const skipIssue = proposalPanel.getByRole('radio', { name: '作らない', exact: true });
+      const createTrackingIssue = proposalPanel.getByRole('radio', { name: '作る', exact: true });
+      expect(await skipIssue.isChecked()).toBe(true);
+      await createTrackingIssue.check();
+      await firstChoice.click();
+      expect(await skipIssue.isChecked()).toBe(true);
+      await secondChoice.click();
+      expect(await skipIssue.isChecked()).toBe(true);
+      await createTrackingIssue.check();
+      const approve = proposalPanel.getByRole('button', { name: '承認', exact: true });
+      const focusedApprove = approve.and(page.locator(':focus'));
+      await approve.focus();
+      expect(await focusedApprove.count()).toBe(1);
+      const revised = { ...second, revision: second.revision + 1 };
+      proposals = [first, revised];
+      await page.locator('html').dispatchEvent('visibilitychange', { bubbles: true });
+      await vi.waitFor(async () => expect(await skipIssue.isChecked()).toBe(true));
+      expect(await focusedApprove.count()).toBe(1);
+      if (createIssue) await createTrackingIssue.check();
+      await approve.click();
       await lookupPending.waitFor();
       await proposalPanel.getByText('登録案 (1)', { exact: true }).waitFor();
       expect(await secondChoice.count()).toBe(0);
@@ -1610,7 +1629,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await recheck.waitFor({ state: 'hidden' });
       expect(lookups).toEqual([...receipts.keys(), [...receipts.keys()][0]]);
       expect(commands).toEqual([
-        { kind: 'proposal', target: 'director', proposalId: second.proposalId, revision: second.revision, approve: true },
+        { kind: 'proposal', target: 'director', proposalId: revised.proposalId, revision: revised.revision, approve: true, createIssue },
         { kind: 'proposal', target: 'director', proposalId: first.proposalId, revision: first.revision, approve: false },
       ]);
       expect(await log.getByText('Older message').isVisible()).toBe(true);

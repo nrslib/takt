@@ -21,6 +21,10 @@ export interface CommandRequest {
   maxOutputBytes: number;
 }
 
+export interface CommandRunRequest extends CommandRequest {
+  input?: string;
+}
+
 /** B が終了確認後に返し、C/E が終了理由と出力省略を区別する。 */
 export interface CommandResult {
   code: number | null;
@@ -32,7 +36,7 @@ export interface CommandResult {
 
 /** B が実装し、C/E が git・gh・ps を実行する。取消・期限は子の終了確認後に reject する。 */
 export interface CommandPort {
-  run(request: CommandRequest, options: IoOptions): Promise<CommandResult>;
+  run(request: CommandRunRequest, options: IoOptions): Promise<CommandResult>;
 }
 
 /** B/C が保存し、E が PID の再利用を識別する。 */

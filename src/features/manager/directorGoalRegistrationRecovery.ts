@@ -31,6 +31,8 @@ export async function requireProposal(events: FileEventStore, context: StoredReg
 export async function reconcileRegistration(configDirectory: string, context: StoredRegistrationContext,
   progress: DirectorRegistrationProgress): Promise<DirectorRegistrationProgress> {
   const createdGoalIds = new Set(progress.createdGoalIds);
+  const trackingIssue = progress.decision?.kind === 'goal' && progress.registrationIssue?.state === 'created'
+    ? progress.registrationIssue.issue : undefined;
   const errors: string[] = [];
   for (const goal of progress.goals) {
     try {
@@ -38,6 +40,7 @@ export async function reconcileRegistration(configDirectory: string, context: St
       const expected = goalContent(context.proposal, goal.acceptanceCriteriaIndices);
       if (saved !== undefined && saved.creationOrigin === 'director' && saved.title === expected.title
         && isDeepStrictEqual(saved.directorProposal, proposalOrigin(context.proposal))
+        && isDeepStrictEqual(saved.trackingIssue, trackingIssue)
         && Object.entries(expected).every(([key, value]) => isDeepStrictEqual(saved[key as keyof typeof saved], value))) createdGoalIds.add(goal.id);
     } catch (error) {
       errors.push(`Cannot inspect reserved goal ${goal.id}: ${getErrorMessage(error)}`);

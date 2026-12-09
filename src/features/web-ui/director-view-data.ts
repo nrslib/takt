@@ -6,6 +6,9 @@ import { compareInquiries } from '../../infra/goals/inquiry-order.js';
 import type { WatchTask } from '../../infra/task/taskStateReader.js';
 import type { ConversationClientSnapshot } from '../manager/conversationIpcClient.js';
 import { CLEAR_COMMAND } from '../manager/conversationCommands.js';
+import type { OperationResult } from '../manager/conversationPort.js';
+import { formatUnconfirmedIssue } from '../manager/registrationIssueOutcome.js';
+import { getLabel } from '../../shared/i18n/index.js';
 import { parseGitHubPullRequestTarget } from '../../infra/github/pull-request-target.js';
 import { isPreparedGoalPrNotice } from '../daemon/preparedGoalPrNotice.js';
 import { isPendingHumanQuestion } from '../manager/inquiryAnswer.js';
@@ -169,8 +172,17 @@ export function displayInventory(inventory: DirectorInventory,
   };
 }
 
+export function registrationIssueMessage(result: Extract<OperationResult, { kind: 'goal_registered' }>): string | undefined {
+  if (result.goal.trackingIssue !== undefined) {
+    return getLabel('manager.trackingIssue', 'ja', { url: result.goal.trackingIssue.url });
+  }
+  return result.skippedTrackingIssue === undefined ? undefined : formatUnconfirmedIssue(result.skippedTrackingIssue, 'ja');
+}
+
 function resultText(item: Extract<SnapshotDisplayItem, { kind: 'turn_result' }>): string {
-  return item.result.kind === 'goal_registered' ? item.result.goal.objective : item.result.message;
+  if (item.result.kind !== 'goal_registered') return item.result.message;
+  const message = registrationIssueMessage(item.result);
+  return message === undefined ? item.result.goal.objective : `${item.result.goal.objective}\n\n${message}`;
 }
 
 const AGENT_LOG_LIMIT = 100;

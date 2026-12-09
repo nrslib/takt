@@ -1,5 +1,6 @@
 import { isAbsolute } from 'node:path';
 import { z } from 'zod';
+import { TrackingIssueSchema } from '../goals/registration-issue-schema.js';
 
 export const EpicIdSchema = z.uuid();
 const text = z.string().trim().min(1);
@@ -91,6 +92,7 @@ export const EpicSchema = EpicDefinitionSchema.extend({
   targets: z.array(EpicTargetSchema),
   verificationRuns: z.array(EpicVerificationRunSchema),
   changes: z.array(EpicChangeSchema).min(1),
+  trackingIssue: TrackingIssueSchema.optional(),
 }).strict().superRefine((epic, ctx) => {
   const memberKeys = epic.members.map((member) => JSON.stringify([member.repositoryDirectory, member.goalId]));
   if (new Set(memberKeys).size !== memberKeys.length) {

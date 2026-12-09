@@ -82,6 +82,10 @@ export interface CreateIssueOptions {
   labels?: string[];
 }
 
+export interface PreparedTrackingIssue {
+  create(options: Pick<CreateIssueOptions, 'title' | 'body'>): Promise<{ number: number; url: string }>;
+}
+
 export type CreateIssueResult =
   | { success: true; issueNumber: number; url?: string }
   | { success: false; issueCreated: true; url?: string; error: string }

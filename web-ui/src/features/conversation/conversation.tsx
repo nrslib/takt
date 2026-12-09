@@ -1,6 +1,6 @@
 import { RELEASE_UNCONFIRMED_LABEL } from '../../shared/acceptance.js';
 import { Component, Fragment, createRef, useLayoutEffect, useRef, useState, type ReactNode, type Ref, type RefObject } from 'react';
-import type { ConversationPage, Goal, Proposal } from '../../../../src/features/web-ui/director-api.js';
+import type { ConversationPage, DirectorCommand, Goal, Proposal } from '../../../../src/features/web-ui/director-api.js';
 import { sendDirectorCommand } from '../../../public/api.js';
 import type { useComposer } from './use-composer.js';
 import type { useConversationHistory } from './use-conversation-history.js';
@@ -81,6 +81,11 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
   const showDecisions = page?.proposalDecisionsUnavailable !== true;
   const canDecide = showDecisions && conversationAvailable && !lockedProposal && canSubmit(decision);
   const showVerification = page?.quintProposalVerification === true;
+  const showIssueChoice = page?.proposalIssueChoice === true;
+  const issueChoiceKey = visible && proposalListOpen && showIssueChoice ? proposalKey : undefined;
+  const [issueChoice, setIssueChoice] = useState<{ key?: string; create: boolean }>({ create: false });
+  if (issueChoice.key !== issueChoiceKey) setIssueChoice({ key: issueChoiceKey, create: false });
+  const createIssue = issueChoice.key === issueChoiceKey && issueChoice.create;
   const canVerify = showVerification && canDecide && canSubmit(verification);
   const priorDecisions = [...proposalOperations].flatMap(([key, entry]) => {
     const result = submissions.get(key);
@@ -105,9 +110,10 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
     submittingProposal.current.add(scopeKey);
     setProposalOperations((current) => new Map(current).set(key, { target, proposalId, title, action }));
     const reference = { target, proposalId, revision };
-    void submit(key, action === 'quint' ? { kind: 'verify-proposal-quint', ...reference }
-      : { kind: 'proposal', ...reference, approve: action === 'approve' })
-      .finally(() => { submittingProposal.current.delete(scopeKey); });
+    const command: DirectorCommand = action === 'quint' ? { kind: 'verify-proposal-quint', ...reference }
+      : action === 'dismiss' ? { kind: 'proposal', ...reference, approve: false }
+        : { kind: 'proposal', ...reference, approve: true, ...(showIssueChoice ? { createIssue } : {}) };
+    void submit(key, command).finally(() => { submittingProposal.current.delete(scopeKey); });
   }
 
   function interruptResponse(): void {
@@ -197,7 +203,9 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
               </div>
               {proposal !== undefined && proposalKey !== undefined && decision?.phase !== 'completed' && (
                 <ProposalCard proposal={proposal} headingRef={proposalHeading} canDecide={canDecide}
-                  showDecisions={showDecisions} showVerification={showVerification} canVerify={canVerify} onAct={actOnProposal}
+                  showDecisions={showDecisions} createIssue={showIssueChoice ? createIssue : undefined}
+                  onIssueChoice={(create) => { if (canDecide && issueChoiceKey !== undefined) setIssueChoice({ key: issueChoiceKey, create }); }}
+                  showVerification={showVerification} canVerify={canVerify} onAct={actOnProposal}
                   onRecheck={currentCheck?.key !== undefined && canRecheck(currentCheck.result)
                     ? () => { if (visible) void recheck(currentCheck.key); } : undefined}
                   onRetry={currentCheck?.key !== undefined && operationIds && canRetry(currentCheck.result)
@@ -312,11 +320,13 @@ class ConversationPanel extends Component<PanelProps, object, FocusSnapshot> {
   }
 }
 
-function ProposalCard({ proposal, headingRef, canDecide, showDecisions, showVerification, canVerify, onAct, onRecheck, onRetry, onRelease }: {
+function ProposalCard({ proposal, headingRef, canDecide, showDecisions, createIssue, onIssueChoice, showVerification, canVerify, onAct, onRecheck, onRetry, onRelease }: {
   proposal: Proposal;
   headingRef: Ref<HTMLHeadingElement>;
   canDecide: boolean;
   showDecisions: boolean;
+  createIssue?: boolean;
+  onIssueChoice: (create: boolean) => void;
   showVerification: boolean;
   canVerify: boolean;
   onAct: (action: ProposalAction) => void;
@@ -340,6 +350,11 @@ function ProposalCard({ proposal, headingRef, canDecide, showDecisions, showVeri
           <ul>{entries.map((entry, index) => <li key={index}><MarkdownView text={entry} /></li>)}</ul>
         </dd></Fragment>)}
       </dl>
+      {showDecisions && createIssue !== undefined && <fieldset className="scope proposal-issue" disabled={!canDecide}>
+        <legend>追跡用 Issue</legend>
+        <label><input type="radio" name="registration-issue" checked={!createIssue} onChange={() => onIssueChoice(false)} /> 作らない</label>
+        <label><input type="radio" name="registration-issue" checked={createIssue} onChange={() => onIssueChoice(true)} /> 作る</label>
+      </fieldset>}
       <div className="scope">
         {showVerification && <button type="button" disabled={!canVerify} onClick={() => onAct('quint')}>Quintで検証</button>}
         {showDecisions ? <>

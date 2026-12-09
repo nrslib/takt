@@ -10,6 +10,7 @@ export const destination = z.union([z.literal(DIRECTOR_ID), managerDestination])
 export const revision = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const text = z.string().trim().min(1).max(DIRECTOR_TEXT_LIMIT);
 const clientOperationId = z.uuid().optional();
+const proposalDecision = z.object({ kind: z.literal('proposal'), target: destination, proposalId: z.uuid(), revision, clientOperationId }).strict();
 
 export const directorCommand = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('message'), target: destination, goal: opaqueId.optional(), text, clientOperationId }).strict(),
@@ -19,7 +20,10 @@ export const directorCommand = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('interrupt-response'), target: managerDestination, operationId: z.uuid(),
     generation: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER) }).strict(),
   z.object({ kind: z.literal('verify-proposal-quint'), target: destination, proposalId: z.uuid(), revision, clientOperationId }).strict(),
-  z.object({ kind: z.literal('proposal'), target: destination, proposalId: z.uuid(), revision, approve: z.boolean(), clientOperationId }).strict(),
+  z.discriminatedUnion('approve', [
+    proposalDecision.extend({ approve: z.literal(true), createIssue: z.boolean().optional() }),
+    proposalDecision.extend({ approve: z.literal(false) }),
+  ]),
 ]);
 
 export type DirectorCommand = z.input<typeof directorCommand>;
@@ -103,6 +107,7 @@ export type ConversationPage = {
   queuedMessages?: number;
   runningResponse?: RunningResponse;
   quintProposalVerification?: true;
+  proposalIssueChoice?: true;
   proposalDecisionsUnavailable?: true;
   verifyingProposal?: { proposalId: string; revision: number };
   proposals: readonly Proposal[];

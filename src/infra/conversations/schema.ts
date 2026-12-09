@@ -1,6 +1,7 @@
 import { isAbsolute } from 'node:path';
 import { z } from 'zod/v4';
 import { GoalSummarySchema } from '../goals/schema.js';
+import { RegistrationIssueSchema } from '../goals/registration-issue-schema.js';
 import { conversationId } from './identity.js';
 import { PROVIDER_TYPES } from '../../shared/types/provider.js';
 
@@ -51,6 +52,7 @@ export const ApprovalSchema = z.union([z.object({
   revision: revision.refine((value) => value > 0), goalId: z.uuid(),
   managerId: z.string().regex(/^manager-[a-f0-9]{64}$/).optional(),
   repositoryDirectory: repository, state: z.enum(['reserved', 'registered']),
+  registrationIssue: RegistrationIssueSchema.optional(),
 }).strict(), z.object({
   proposalId: z.uuid(),
   state: z.literal('handed_off'), revision: revision.refine((value) => value > 0),
@@ -135,6 +137,9 @@ export const ConversationRecordSchema = z.object({
         || approval.managerId !== proposal.managerId || approval.repositoryDirectory !== proposal.repositoryDirectory) issue('approvals', 'Reservation requires its original pending proposal');
     } else {
       if (proposal !== undefined) issue('approvals', 'Terminal proposal cannot be pending');
+      if (approval.state === 'registered' && (approval.registrationIssue?.state === 'pending' || approval.registrationIssue?.state === 'started')) {
+        issue('approvals', 'Registered goals require a result for the approved tracking Issue');
+      }
       if (record.agent === 'manager' && approval.revision >= record.revision) issue('approvals', 'Registered receipt must precede current revision');
     }
   }

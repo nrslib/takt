@@ -264,12 +264,26 @@ it('does not resend a post accepted by Slack when saving its completion fails', 
 });
 
 it.each([SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS, SLACK_GOAL_VERIFY_QUINT])('submits a director %s button as an explicit command with its displayed revision', async (actionId) => {
-  const { port, input, client } = fixture();
+  const { port, input, client, read } = fixture();
   try {
-    await port.receiveAction(endpoint, actionId, JSON.stringify({ conversationId: id, proposalId: proposal().state.proposals[0]!.proposalId, revision: 4 }), 'button-request');
+    const value = JSON.stringify({ conversationId: id, proposalId: proposal().state.proposals[0]!.proposalId, revision: 4 });
+    if (actionId === SLACK_GOAL_APPROVE) {
+      input.open.mockResolvedValueOnce({ attachmentId: 'confirmation', read: { ...read, items: (async function* () {
+        yield { kind: 'state', state: proposal().state } as const;
+      })() } });
+      await port.receiveAction(endpoint, actionId, value, 'issue-confirmation-request');
+      expect(input.submit).not.toHaveBeenCalled();
+      const [thread, question, blocks] = client.postThreadMessage.mock.calls[0]!;
+      expect(thread).toEqual(endpoint);
+      expect(question).toBe('Create an issue for this goal?');
+      const skip = proposalButtons(blocks!).find((button) => button.text.text === 'Do not create an issue')!;
+      input.open.mockClear();
+      client.postThreadMessage.mockClear();
+      await port.receiveAction(endpoint, skip.action_id!, skip.value!, 'button-request');
+    } else await port.receiveAction(endpoint, actionId, value, 'button-request');
     expect(input.open).toHaveBeenCalledWith(expect.objectContaining({ conversationId: id, assignment: { kind: 'daemon' } }), expect.any(Object));
     expect(input.submit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ requestId: 'button-request', command:
-      actionId === SLACK_GOAL_APPROVE ? { kind: 'approve_summary', proposalId: proposal().state.proposals[0]!.proposalId, revision: 4, conversationId: id, requirePending: true } : { kind: actionId === SLACK_GOAL_VERIFY_QUINT ? 'verify_summary_quint' : 'dismiss_summary', proposalId: proposal().state.proposals[0]!.proposalId, revision: 4, conversationId: id } }));
+      actionId === SLACK_GOAL_APPROVE ? { kind: 'approve_summary', proposalId: proposal().state.proposals[0]!.proposalId, revision: 4, conversationId: id, requirePending: true, createIssue: false } : { kind: actionId === SLACK_GOAL_VERIFY_QUINT ? 'verify_summary_quint' : 'dismiss_summary', proposalId: proposal().state.proposals[0]!.proposalId, revision: 4, conversationId: id } }));
     const output = actionId === SLACK_GOAL_APPROVE
       ? { kind: 'error' as const, code: 'failed', message: 'Cannot hand off proposal' }
       : { kind: 'notice' as const, message: getLabel('manager.slackGoalDismiss', 'en') };
@@ -286,6 +300,24 @@ it.each([SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS, SLACK_GOAL_VERIFY_QUINT])('reje
     const foreign = conversationId({ kind: 'repository', repositoryDirectory: '/other' });
     await port.receiveAction(endpoint, actionId, JSON.stringify({ conversationId: foreign, revision: 4 }), 'button-request');
     expect(input.open).not.toHaveBeenCalled();
+    expect(input.submit).not.toHaveBeenCalled();
+  } finally { await port.close(); }
+});
+
+it('closes the Slack Issue confirmation without dismissing or registering the proposal', async () => {
+  const { port, input, client, read } = fixture('ja');
+  const pending = proposal().state.proposals[0]!;
+  const value = JSON.stringify({ conversationId: id, proposalId: pending.proposalId, revision: pending.revision });
+  input.open.mockResolvedValueOnce({ attachmentId: 'confirmation', read: { ...read, items: (async function* () {
+    yield { kind: 'state', state: proposal().state } as const;
+  })() } });
+  try {
+    await port.receiveAction(endpoint, SLACK_GOAL_APPROVE, value);
+    const blocks = client.postThreadMessage.mock.calls[0]![2]!;
+    const cancel = proposalButtons(blocks).find((button) => button.text.text === '登録案に戻る')!;
+    await port.receiveAction({ ...endpoint, messageTs: 'confirmation-message' }, cancel.action_id!, cancel.value!);
+    expect(client.updateMessage).toHaveBeenCalledExactlyOnceWith({ channelId: endpoint.channelId, parentTs: 'confirmation-message' },
+      '登録案から操作を続けられます。', [{ type: 'section', text: { type: 'plain_text', text: '登録案から操作を続けられます。' } }]);
     expect(input.submit).not.toHaveBeenCalled();
   } finally { await port.close(); }
 });
@@ -584,7 +616,7 @@ it('rejects results from another conversation or operation and delivers admitted
 it('releases only the matching registration attachment and leaves proposal updates to the shared delivery', async () => {
   const { port, input, client } = fixture();
   await port.notifications.deliver([proposalNotice('created')]);
-  await port.receiveAction(endpoint, SLACK_GOAL_APPROVE, JSON.stringify({ conversationId: id, proposalId: proposal().state.proposals[0]!.proposalId, revision: 4 }));
+  await port.receiveAction(endpoint, 'takt_goal_issue_skip', JSON.stringify({ conversationId: id, proposalId: proposal().state.proposals[0]!.proposalId, revision: 4 }));
   const delivery = input.open.mock.calls[0]![1];
   const registered = { kind: 'result' as const, operationId: 'operation',
     result: handoffResult() };

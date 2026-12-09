@@ -10,7 +10,7 @@
 
 import { GitHubProvider } from '../github/GitHubProvider.js';
 import { GitLabProvider } from '../gitlab/index.js';
-import { detectVcsProvider } from './detect.js';
+import { detectVcsProvider, detectVcsProviderFromHostname, type RemoteRepository } from './detect.js';
 import { resolveConfigValue } from '../config/resolveConfigValue.js';
 import { formatIssueAsTask, parseIssueNumbers } from './format.js';
 import { getErrorMessage } from '../../shared/utils/index.js';
@@ -31,7 +31,7 @@ export {
 let provider: GitProvider | undefined;
 let currentProviderType: VcsProviderType | undefined;
 
-function createProvider(type: VcsProviderType): GitProvider {
+function createProvider(type: VcsProviderType): GitHubProvider | GitLabProvider {
   switch (type) {
     case 'gitlab':
       return new GitLabProvider();
@@ -82,6 +82,15 @@ export function getGitProvider(): GitProvider {
     currentProviderType = resolved;
   }
   return provider;
+}
+
+export function resolveIssueRepositoryProvider(cwd: string, repository: RemoteRepository) {
+  const detected = detectVcsProviderFromHostname(repository.hostname);
+  const type = resolveConfigValue(cwd, 'vcsProvider') ?? detected;
+  if (type === undefined || (detected !== undefined && detected !== type)) {
+    throw new Error('The VCS provider does not match the goal repository origin');
+  }
+  return { type, provider: createProvider(type) };
 }
 
 export function createPullRequestSafely(

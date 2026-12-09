@@ -271,6 +271,9 @@ footer a { display: inline-flex; align-items: center; min-height: 24px; color: v
 .proposal-choices { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
 .proposal-choices button { display: flex; gap: 8px; align-items: baseline; min-width: 0; max-width: 100%; text-align: start; }
 .proposal-choices button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.proposal-issue { min-width: 0; margin: 0 0 8px; padding: 0; border: 0; }
+.proposal-issue legend { margin-block-end: 4px; }
+.proposal-issue label { display: inline-flex; align-items: center; gap: 4px; }
 .proposal { display: grid; gap: 8px; padding: 12px; border-inline-start: 3px solid var(--accent); background: var(--selection); }
 .proposal dl { display: grid; gap: 4px; margin: 0; }
 .proposal dd { margin: 0 0 4px; color: var(--quiet); overflow-wrap: anywhere; }

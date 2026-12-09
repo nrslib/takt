@@ -861,7 +861,7 @@ manager と同じ Slack App と環境変数 `TAKT_SLACK_APP_TOKEN` / `TAKT_SLACK
 
 director のチャンネルに許可された人が書いた発言は、manager ではなく director の会話に渡ります。元の投稿のスレッドには受付を知らせ、返事の本文は設定したチャンネルへ新しく投稿します。元の発言へのリンクやメンションは付けません。既存のスレッド内で話しかけた場合も同じです。人宛ての問い合わせは引き続きそのスレッドでやり取りします。`director.slack.allowed_user_ids` にない人の発言は無視します。manager と同じチャンネルを使う場合も、通常の発言は director に渡り、manager の問い合わせボタンの操作には `manager.slack.allowed_user_ids` が適用されます。
 
-director の登録・問い合わせボタンにも `director.slack.allowed_user_ids` が適用されます。リストにない人が「登録する」を押しても登録されません。1回の確認による登録、質問の宛先、今回対応しない Slack の機能は[director の使い方](./director.ja.md)を参照してください。
+director の登録・問い合わせボタンにも `director.slack.allowed_user_ids` が適用されます。リストにない人が「登録する」を押しても登録されません。登録の手順、質問の宛先、Slack の対応範囲は[director の使い方](./director.ja.md)を参照してください。
 
 director は1回のターンで出た新しい知らせを、このチャンネルへの1件の投稿にまとめます。終わった仕事と、マージ承認や未回答の問い合わせなど人に決めてほしいことを知らせます。既存の重複抑止で除かれた知らせは再投稿しません。`director.slack` がなければ、director は Slack に投稿せず、発言も受け付けません。接続には両方のトークン環境変数が必要です。既存の `TAKT_NOTIFY_WEBHOOK` による通知経路は変わりません。
 

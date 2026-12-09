@@ -26,7 +26,7 @@ async function connectDirectorDaemon(configDirectory: string): Promise<Socket> {
   catch (error) { throw new DirectorDaemonConnectionError(CONNECTION_FAILED, { cause: error }); }
 }
 
-type DirectorSnapshot = ConversationClientSnapshot & { webOperationIds: boolean; quintProposalVerification: boolean };
+type DirectorSnapshot = ConversationClientSnapshot & { webOperationIds: boolean; quintProposalVerification: boolean; proposalIssueChoice: boolean };
 
 type ClientEntry = { client: ConversationIpcClient; users: number; timeout?: NodeJS.Timeout; read?: Promise<ConversationClientSnapshot> };
 
@@ -42,7 +42,7 @@ export class DirectorConversations {
       this.confirmAssignment(snapshot, conversationId(assignment));
       const { features } = entry.client;
       return { ...snapshot, webOperationIds: features?.webOperationIds === true,
-        quintProposalVerification: features?.quintProposalVerification === true };
+        quintProposalVerification: features?.quintProposalVerification === true, proposalIssueChoice: features?.proposalIssueChoice === true };
     });
   }
 
@@ -59,6 +59,10 @@ export class DirectorConversations {
       if (command.kind === 'verify_summary_quint' && client.features?.quintProposalVerification !== true) {
         return { kind: 'error', code: 'unsupported_proposal_verification',
           message: 'この daemon はゴール案のQuint検証に対応していません。' } satisfies Submission;
+      }
+      if (command.kind === 'approve_summary' && command.createIssue !== undefined && client.features?.proposalIssueChoice !== true) {
+        return { kind: 'error', code: 'unsupported_proposal_issue_choice',
+          message: 'この daemon は追跡用 Issue の作成選択に対応していません。' } satisfies Submission;
       }
       if (command.kind !== 'message' || client.features?.inheritAgentOverrides === true) {
         const state = this.confirmAssignment(await this.waitForRead(client, 'assignment'), id);

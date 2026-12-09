@@ -13,7 +13,7 @@ import { CLEAR_COMMAND, MAKE_GOAL_COMMAND } from './conversationCommands.js';
 
 export function useManagerInput({
   exiting, active, isRegistering, savingAnswer, editorRef, edit, submit, onExit, contentWidth, canApprove, abortTurn,
-  abortConfirmation, questionAnswer, summaryApproval, selection, selectTarget, confirmGoalOperation, saveAnswer, submitProposal, hasProposalAttachment, clearProposalDiscussion, onInputUnavailable,
+  abortConfirmation, questionAnswer, summaryApproval, isSummaryVisible, selection, selectTarget, confirmGoalOperation, saveAnswer, register, verifyProposal, hasProposalAttachment, clearProposalDiscussion, onInputUnavailable,
   openMenu, slashCompletion, isEpicsOpen, openEpics, handleEpicInput, browseTools, images, currentHandlers,
 }: {
   images: ReturnType<typeof useManagerImages>;
@@ -28,15 +28,17 @@ export function useManagerInput({
   abortTurn: () => void;
   onExit: () => void;
   contentWidth: number;
-  canApprove: boolean;
+  canApprove: () => boolean;
   abortConfirmation: ReturnType<typeof useManagerAbortConfirmation>;
   questionAnswer: ReturnType<typeof useManagerQuestionAnswer>;
   summaryApproval: ReturnType<typeof useManagerSummaryApproval>;
+  isSummaryVisible: () => boolean;
   selection: ReturnType<typeof useManagerSelection>;
   selectTarget: (target: ManagerSelectedTarget) => void;
   confirmGoalOperation: (target: ManagerGoalConfirmationTarget) => Promise<void>;
   saveAnswer: SaveManagerAnswer;
-  submitProposal: (kind: 'approve_summary' | 'verify_summary_quint', target: PendingSummary) => Promise<void>;
+  register: (proposal: PendingSummary, createIssue: boolean) => Promise<void>;
+  verifyProposal: (target: PendingSummary) => Promise<void>;
   hasProposalAttachment: boolean;
   clearProposalDiscussion: () => boolean;
   onInputUnavailable: (confirming: ManagerGoalConfirmationTarget['kind']) => void;
@@ -50,6 +52,7 @@ export function useManagerInput({
   const { abortTarget } = abortConfirmation;
   const { answerTarget, discussion, finishDiscussion } = questionAnswer;
   const pending = hasProposalAttachment ? null : summaryApproval.pending;
+  const canShowIssueChoice = (): boolean => editorRef.current.text === '' && isSummaryVisible();
   const editDraft = (next: EditorState): void => {
     if (!isRegistering() && pending !== null
       && answerTarget === null && discussion === null && !selection.isOpen() && abortTarget === null
@@ -62,7 +65,7 @@ export function useManagerInput({
   };
   const insertText = (text: string, kind: 'insert' | 'paste' = 'insert'): void => {
     if (exiting.current || savingAnswer.current) return;
-    if (selection.isOpen() || isEpicsOpen()) return;
+    if (selection.isOpen() || isEpicsOpen() || (canShowIssueChoice() && summaryApproval.isChoosingIssue())) return;
     if (abortTarget !== null) { onInputUnavailable(abortTarget.kind); return; }
     if (answerTarget !== null) questionAnswer.switchToFreeText();
     if (answerTarget?.stage === 'report') return;
@@ -81,6 +84,7 @@ export function useManagerInput({
       onExit();
       return;
     }
+    if (canShowIssueChoice() && summaryApproval.handleIssueInput(pending, key, canApprove(), register)) return;
     if (images.hasPending()) { images.defer(() => currentHandlers.current?.handleInput(input, key)); return; }
     if (savingAnswer.current) return;
     if (answerTarget === null && !selection.isOpen() && abortTarget === null && !isEpicsOpen()) {
@@ -141,11 +145,11 @@ export function useManagerInput({
     if (answerTarget !== null) {
       if (questionAnswer.handleInput(key, submitInput, editorRef, saveAnswer)) return;
     }
-    if (!isRegistering() && canApprove && answerTarget === null && discussion === null && pending !== null
+    if (!isRegistering() && canApprove() && answerTarget === null && discussion === null && pending !== null
       && (key.escape || (editorRef.current.text === ''
         && (key.upArrow || key.downArrow || (editKey === null && !key.return)
           || (key.return && !key.shift && !key.meta))))) {
-      if (summaryApproval.handleInput(pending, key, submitProposal)) return;
+      if (summaryApproval.handleInput(pending, key, verifyProposal)) return;
     }
     if (submitInput) {
       if (key.shift || key.meta) {

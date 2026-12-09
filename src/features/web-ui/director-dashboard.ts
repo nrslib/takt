@@ -26,7 +26,7 @@ import { sanitizeSensitiveText } from '../../shared/utils/sensitive-text.js';
 import { DirectorConversations } from './director-conversations.js';
 import { destination, directorCommand, DIRECTOR_ID, opaqueId, revision, type AcceptanceResult, type CommandReceipt, type DashboardState, type DirectorOperationResult, type WorkerListing } from './director-api.js';
 import { observeBoardGoals } from './director-board-activity.js';
-import { conversationLog, conversationPage, dashboardId, directorInventory, displayBoardProposals, displayInventory, goalMessage, preparedNotices, runningManagerResponse } from './director-view-data.js';
+import { conversationLog, conversationPage, dashboardId, directorInventory, displayBoardProposals, displayInventory, goalMessage, preparedNotices, registrationIssueMessage, runningManagerResponse } from './director-view-data.js';
 import { displayWorkers, workerLog } from './director-workers.js';
 
 const director = { kind: 'daemon' } as const;
@@ -83,7 +83,8 @@ export class DirectorDashboard {
       await this.verifyAssignment(assignment);
       const current = assignment === director ? snapshot : await this.conversations.read(assignment);
       conversation = { ...conversationPage(current, parsed.before, assignment === director && parsed.board === undefined ? notices : undefined),
-        ...(current.quintProposalVerification ? { quintProposalVerification: true } : {}) };
+        ...(current.quintProposalVerification ? { quintProposalVerification: true } : {}),
+        ...(current.proposalIssueChoice ? { proposalIssueChoice: true } : {}) };
     }
     const board = parsed.board === undefined ? undefined
       : await observeBoardGoals(inventory, this.configDirectory, snapshot.readStatus === 'complete', this.boardFiles);
@@ -164,14 +165,11 @@ export class DirectorDashboard {
       return this.accept(assignment, { kind: 'message', text: message }, webOperation);
     }
     if (input.kind === 'proposal' || input.kind === 'verify-proposal-quint') {
-      const kind = input.kind === 'verify-proposal-quint' ? 'verify_summary_quint' : input.approve ? 'approve_summary' : 'dismiss_summary';
-      return this.accept(assignment, {
-        kind,
-        conversationId: conversationId(assignment),
-        proposalId: input.proposalId,
-        revision: input.revision,
-        ...(kind === 'approve_summary' ? { requirePending: true } : {}),
-      }, webOperation);
+      const { proposalId, revision } = input;
+      const reference = { conversationId: conversationId(assignment), proposalId, revision };
+      if (input.kind === 'verify-proposal-quint') return this.accept(assignment, { kind: 'verify_summary_quint', ...reference }, webOperation);
+      if (!input.approve) return this.accept(assignment, { kind: 'dismiss_summary', ...reference }, webOperation);
+      return this.accept(assignment, { kind: 'approve_summary', ...reference, requirePending: true, createIssue: input.createIssue }, webOperation);
     }
     const matchesInquiry = (item: (typeof inventory.inquiries)[number]) => dashboardId(snapshotItemKey(item)) === input.inquiry;
     let inquiryInventory = inventory;
@@ -251,9 +249,8 @@ export class DirectorDashboard {
       return { status: 'failed', message: result.kind === 'error' ? sanitizeSensitiveText(result.message) : '回答を保存できませんでした。' };
     }
     const failed = result.kind === 'error' && result.answerSaved !== true || result.kind === 'answer_saved' && !result.answerSaved;
-    return { status: failed ? 'failed' : 'completed',
-      message: result.kind === 'goal_registered' ? undefined : sanitizeSensitiveText(result.message),
-    };
+    const message = result.kind === 'goal_registered' ? registrationIssueMessage(result) : result.message;
+    return { status: failed ? 'failed' : 'completed', message: message === undefined ? undefined : sanitizeSensitiveText(message) };
   }
 
   private async operationOwner(directory: string, target: string) {

@@ -31,6 +31,7 @@ import * as slackClient from '../infra/slack/client.js';
 import type { SlackClient, SlackEvent } from '../infra/slack/client.js';
 import { directorConversationRecord } from './helpers/conversation-fixtures.js';
 import { registerDirectorGoal } from '../features/manager/directorGoalRegistration.js';
+import { GitHubProvider } from '../infra/github/GitHubProvider.js';
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -381,14 +382,20 @@ function messageEvent(text = 'make-goal'): SlackEvent {
 function command(kind: 'approve_summary' | 'dismiss_summary' | 'verify_summary_quint', proposal: Proposal) {
   return { kind, conversationId: id, proposalId: proposal.proposalId, revision: proposal.revision };
 }
-async function click(f: Fixture, proposal: Proposal, action = SLACK_GOAL_APPROVE, userId = 'U_ALLOWED') {
+async function click(f: Fixture, proposal: Proposal, action = SLACK_GOAL_APPROVE,
+  { userId = 'U_ALLOWED', createIssue = false }: { userId?: string; createIssue?: boolean } = {}) {
   const post = proposalPosts(f).find(([, post]) => buttons(post.blocks).some((button) => {
     const value = JSON.parse(button.value!) as { proposalId: string; revision: number };
     return value.proposalId === proposal.proposalId && value.revision === proposal.revision;
   }));
   expect(post).toBeDefined();
   const button = buttons(post![1].blocks).find((button) => button.action_id === action)!;
+  const priorReplies = f.client.postThreadMessage.mock.calls.length;
   await f.receive(actionEvent(button.action_id, button.value, userId, post![0]));
+  if (action !== SLACK_GOAL_APPROVE) return;
+  const choice = f.client.postThreadMessage.mock.calls.slice(priorReplies).flatMap(([, , blocks]) => buttons(blocks ?? []))
+    .find((candidate) => candidate.text.text === (createIssue ? '作る' : '作らない'));
+  if (choice !== undefined) await f.receive(actionEvent(choice.action_id, choice.value, userId, post![0]));
 }
 async function revise(f: Fixture, proposal: Proposal) {
   f.execute.mockImplementationOnce(async () => ({ message: '登録案を更新しました', proposalAction: {
@@ -446,6 +453,10 @@ it.each(['slack', 'tui'] as const)('verifies only the selected same-revision Dir
     kind: 'passed', message: 'Quint model verified', verified: specifications,
   });
   const f = await fixture('goal');
+  execFileSync('git', ['remote', 'add', 'origin', 'git@github.com:owner/director.git'], { cwd: f.repository, stdio: 'pipe' });
+  const issue = { number: 42, url: 'https://github.com/owner/director/issues/42' };
+  const createIssue = vi.fn().mockResolvedValue(issue);
+  vi.spyOn(GitHubProvider.prototype, 'prepareTrackingIssue').mockResolvedValue({ create: createIssue });
   const a = await propose(f, '案 A');
   const b = await propose(f, '案 B');
   if (port === 'slack') await click(f, b, SLACK_GOAL_VERIFY_QUINT);
@@ -475,12 +486,14 @@ it.each(['slack', 'tui'] as const)('verifies only the selected same-revision Dir
   expect(first).toHaveLength(1);
   expect(first[0]).toMatchObject({ objective: a.summary.objective });
   expect(first[0]?.specifications).toBeUndefined();
+  expect(createIssue).not.toHaveBeenCalled();
 
-  await click(f, updated);
+  await click(f, updated, SLACK_GOAL_APPROVE, { createIssue: true });
   expect(await proposals(f)).toEqual([]);
   expect((await f.goals()).goals).toEqual(expect.arrayContaining([
-    expect.objectContaining({ objective: b.summary.objective, specifications }),
+    expect.objectContaining({ objective: b.summary.objective, specifications, trackingIssue: issue }),
   ]));
+  expect(createIssue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ body: expect.stringContaining(`${b.proposalId}@${updated.revision}`) }));
 });
 
 it('removes only the TUI-approved proposal and keeps another same-revision Slack button usable', async () => {
@@ -640,7 +653,7 @@ it('keeps unauthorized Slack actions from changing the saved proposal or startin
   const f = await fixture();
   const a = await propose(f, '案 A');
   const before = await f.state();
-  await click(f, a, SLACK_GOAL_APPROVE, 'U_STRANGER');
+  await click(f, a, SLACK_GOAL_APPROVE, { userId: 'U_STRANGER' });
   expect(await f.state()).toEqual(before);
   expect((await new FileEventStore(f.directory).readDirectorDelegations(0, 10, f.managerId, new AbortController().signal)).totalCount).toBe(0);
 });

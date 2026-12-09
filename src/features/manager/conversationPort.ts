@@ -16,7 +16,7 @@ export type ProposalReference = { proposalId: string; revision: number };
 
 export type ConversationCommand =
   | { kind: 'message'; text: string; display?: boolean; requestProposal?: boolean; inheritAgentOverrides?: true; imageAttachmentIds?: string[]; proposalReference?: ProposalReference }
-  | { kind: 'approve_summary'; proposalId: string; revision: number; conversationId: string; requirePending?: boolean }
+  | { kind: 'approve_summary'; proposalId: string; revision: number; conversationId: string; requirePending?: boolean; createIssue?: boolean }
   | { kind: 'verify_summary_quint'; proposalId: string; revision: number; conversationId: string; inheritAgentOverrides?: true }
   | { kind: 'dismiss_summary'; proposalId: string; revision: number; conversationId: string }
   | { kind: 'propose_summary'; conversationId: string; repositoryDirectory?: string; summary: ManagerGoalSummary }
@@ -75,7 +75,7 @@ export type OperationResult =
   | { kind: 'reply'; message: string }
   | { kind: 'notice'; message: string }
   | { kind: 'proposal_created'; proposal: { revision: number; repositoryDirectory: string }; message: string }
-  | { kind: 'goal_registered'; goal: Goal }
+  | { kind: 'goal_registered'; goal: Goal; skippedTrackingIssue?: import('../../infra/goals/registration-issue-schema.js').TrackingIssueAttempt }
   | { kind: 'answer_saved'; answerSaved: boolean; message: string }
   | { kind: 'error'; code: string; message: string; answerSaved?: boolean };
 export type PortOutput =

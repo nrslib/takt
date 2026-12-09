@@ -255,8 +255,12 @@ describe('manager summary transcript and terminal height', () => {
       context.client.output({ kind: 'user_message', operationId: randomUUID(), message: 'Later consultation' });
       await waitFor(async () => expect(await context.text()).toContain('Later consultation'));
       await assertCleared();
-      context.stdin.write(UP); context.stdin.write(ENTER);
-      await waitFor(() => expect(context.client.commands().at(-1)).toEqual({ kind: 'approve_summary', proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 5, conversationId: managerConversationId }));
+      context.stdin.write(UP);
+      context.stdin.write(ENTER);
+      await waitFor(async () => expect(await context.viewport()).toContain(getLabel('manager.summary.issueQuestion', 'en')));
+      context.stdin.write(ENTER);
+      await waitFor(() => expect(context.client.commands().at(-1)).toEqual({ kind: 'approve_summary', createIssue: false,
+        proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 5, conversationId: managerConversationId }));
     } finally { context.dispose(); }
   });
 
@@ -569,8 +573,12 @@ describe('manager summary transcript and terminal height', () => {
         for (const value of summaryValues(summary).slice(1)) expect(history.split(value)).toHaveLength(2);
       }
       expect(history.indexOf(previous.objective)).toBeLessThan(history.indexOf(next.objective));
-      context.stdin.write(UP); context.stdin.write(ENTER);
-      await waitFor(() => expect(context.client.commands().at(-1)).toEqual({ kind: 'approve_summary', proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 5, conversationId: managerConversationId }));
+      context.stdin.write(UP);
+      context.stdin.write(ENTER);
+      await waitFor(async () => expect(await context.viewport()).toContain(getLabel('manager.summary.issueQuestion', lang)));
+      context.stdin.write(ENTER);
+      await waitFor(() => expect(context.client.commands().at(-1)).toEqual({ kind: 'approve_summary', createIssue: false,
+        proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 5, conversationId: managerConversationId }));
     } finally { context.dispose(); }
   });
 

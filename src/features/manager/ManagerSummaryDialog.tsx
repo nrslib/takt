@@ -7,6 +7,7 @@ import { getLabel } from '../../shared/i18n/index.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitiveText.js';
 import { countWrappedTextRows, toDisplayText, toSingleLineText } from '../tui/displayText.js';
 import { goalObjectiveHeading } from './summaryDisplay.js';
+import { RegistrationIssueChoice } from './RegistrationIssueChoice.js';
 
 type Language = 'ja' | 'en';
 
@@ -29,8 +30,8 @@ export function summaryDialogRows(columns: number, lang: Language): number {
   );
 }
 
-export function ManagerSummaryDialog({ pending, choice, lang }: {
-  pending: PendingSummary; choice: GoalProposalChoice; lang: Language;
+export function ManagerSummaryDialog({ pending, choice, issueChoice, lang }: {
+  pending: PendingSummary; choice: GoalProposalChoice; issueChoice: boolean | null; lang: Language;
 }): ReactElement {
   const copy = summaryDialogCopy(lang);
   const objective = goalObjectiveHeading(pending.summary.objective, pending.summary.title);
@@ -40,12 +41,14 @@ export function ManagerSummaryDialog({ pending, choice, lang }: {
       <Text bold wrap="truncate-end">{objective}</Text>
       <Text dimColor wrap="truncate-end">{getLabel('manager.summary.repository', lang)}: {repository}</Text>
       <Text dimColor>{copy.details}</Text>
-      <Text bold>{copy.confirmation}</Text>
-      <Text inverse={choice === 'discuss'}>{copy.discuss}</Text>
-      <Text inverse={choice === 'quint'}>{copy.quint}</Text>
-      <Text inverse={choice === 'approve'}>{copy.approve}</Text>
-      <Text inverse={choice === 'dismiss'}>{copy.dismiss}</Text>
-      <Text dimColor>{copy.hint}</Text>
+      {issueChoice === null ? <>
+        <Text bold>{copy.confirmation}</Text>
+        <Text inverse={choice === 'discuss'}>{copy.discuss}</Text>
+        <Text inverse={choice === 'quint'}>{copy.quint}</Text>
+        <Text inverse={choice === 'approve'}>{copy.approve}</Text>
+        <Text inverse={choice === 'dismiss'}>{copy.dismiss}</Text>
+        <Text dimColor>{copy.hint}</Text>
+      </> : <RegistrationIssueChoice createIssue={issueChoice} lang={lang} />}
     </Box>
   );
 }

@@ -13,7 +13,7 @@ import { getErrorMessage } from '../../shared/utils/error.js';
 type Command = 'approve_summary' | 'verify_summary_quint' | 'dismiss_summary';
 type Choice = Command | 'discuss';
 const choices: readonly Choice[] = ['approve_summary', 'verify_summary_quint', 'discuss', 'dismiss_summary'];
-type Navigation = { proposalId: string | null; detail: { revision: number; offset: number; choice: Choice | null } | null };
+type Navigation = { proposalId: string | null; detail: { revision: number; offset: number; choice: Choice | null; createIssue?: boolean } | null };
 type Operation = { operationId?: string };
 
 function verificationForDetail(view: Navigation | null, snapshot: ConversationClientSnapshot) {
@@ -95,9 +95,10 @@ export function useDirectorProposals(
     const pending: Operation = {};
     operation.current = pending;
     setWaiting(true);
-    update({ ...view, detail: { ...view.detail, choice: null } });
-    void client.submit({ kind: choice, conversationId: source.state.conversationId,
-      proposalId: proposal.proposalId, revision: view.detail.revision }, (id) => {
+    update({ ...view, detail: { revision: view.detail.revision, offset: view.detail.offset, choice: null } });
+    const command = { conversationId: source.state.conversationId, proposalId: proposal.proposalId, revision: view.detail.revision };
+    void client.submit({ ...command, kind: choice,
+      ...(choice === 'approve_summary' && view.detail.createIssue === true ? { createIssue: true } : {}) }, (id) => {
       pending.operationId = id;
       pendingResults.current.add(id);
     }).then((receipt) => {
@@ -117,6 +118,12 @@ export function useDirectorProposals(
   const handleInput = (key: Key): boolean => {
     const view = latest.current;
     if (view === null) return false;
+    if (view.detail?.createIssue !== undefined) {
+      if (key.escape) update({ ...view, detail: { revision: view.detail.revision, offset: view.detail.offset, choice: 'approve_summary' } });
+      else if (canDecide && (key.upArrow || key.downArrow)) update({ ...view, detail: { ...view.detail, createIssue: key.upArrow } });
+      else if (key.return && canDecide) submit(view, 'approve_summary');
+      return true;
+    }
     if (key.escape) { update(view.detail === null ? null : { ...view, detail: null }); return true; }
     const available = client.getSnapshot().state?.proposals ?? [];
     const proposal = available.find((candidate) => candidate.proposalId === view.proposalId);
@@ -133,6 +140,8 @@ export function useDirectorProposals(
         if (view.detail.choice === 'discuss') {
           discussProposal(proposal);
           update(null);
+        } else if (view.detail.choice === 'approve_summary') {
+          update({ ...view, detail: { ...view.detail, createIssue: false } });
         } else submit(view, view.detail.choice);
       }
     } else if (key.upArrow || key.downArrow || key.pageUp || key.pageDown || key.return) {

@@ -1,5 +1,6 @@
 import { z } from 'zod/v4';
 import { GoalSummarySchema } from '../../infra/goals/schema.js';
+import { RegistrationIssueSchema } from '../../infra/goals/registration-issue-schema.js';
 
 export const ApprovedDirectorGoalSchema = z.object({
   proposalId: z.uuid(),
@@ -8,6 +9,7 @@ export const ApprovedDirectorGoalSchema = z.object({
   managerId: z.string().regex(/^manager-[a-f0-9]{64}$/),
   repositoryDirectory: z.string().min(1),
   summary: GoalSummarySchema,
+  createIssue: z.literal(true).optional(),
 }).strict();
 export type ApprovedDirectorGoal = z.infer<typeof ApprovedDirectorGoalSchema>;
 
@@ -31,6 +33,7 @@ export const DirectorRegistrationProgressSchema = z.object({
   }).strict()),
   createdGoalIds: z.array(z.uuid()),
   epicId: z.uuid().optional(),
+  registrationIssue: RegistrationIssueSchema.optional(),
   operation: z.enum(['goal', 'epic', 'member']).optional(),
   error: z.string().optional(),
 }).strict();

@@ -2,6 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { checkGhCli, commentOnIssue, fetchIssue, listOpenIssues } from '../infra/github/issue.js';
 import { withGithubAccount } from '../infra/github/account.js';
 import { withManagerGithubAccount } from '../features/manager/githubAccount.js';
+import { parseRemoteRepositoryUrl } from '../infra/git/detect.js';
+import { AsyncCommand } from '../infra/daemon/command.js';
+import { GitHubProvider } from '../infra/github/GitHubProvider.js';
 
 const execFileSync = vi.hoisted(() => vi.fn());
 const mockLogError = vi.hoisted(() => vi.fn());
@@ -19,7 +22,7 @@ vi.mock('../infra/config/global/managerGithubAccountsSync.js', () => ({
   readManagerGithubAccountsSync: (...args: unknown[]) => accountReads.read(...args),
 }));
 
-afterEach(() => { vi.unstubAllEnvs(); });
+afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); });
 
 it('fetches the same issue with each current assigned account instead of the parent authentication', async () => {
   vi.stubEnv('GH_TOKEN', 'fixture-issue-parent');
@@ -62,6 +65,88 @@ it('propagates manager configuration errors instead of reporting gh as unavailab
   });
   expect(accountReads.read).toHaveBeenCalledTimes(2);
   expect(execFileSync).toHaveBeenCalledOnce();
+});
+
+function githubIssueApiResponse(body: object) {
+  return { code: 0, signal: null, stdout: Buffer.from(JSON.stringify(body)), stderr: Buffer.alloc(0), truncated: false };
+}
+
+it.each([
+  { host: undefined, key: 'GH_ENTERPRISE_TOKEN', allowed: false },
+  { host: 'other.example.test', key: 'GITHUB_ENTERPRISE_TOKEN', allowed: false },
+  { host: 'https://GHE.example.test:443', key: 'GH_ENTERPRISE_TOKEN', allowed: true },
+])('checks GH_HOST before using $key for an Issue API request ($host)', async ({ host, key, allowed }) => {
+  vi.stubEnv('GH_HOST', host);
+  vi.stubEnv(key, 'fixture-enterprise-token');
+  const url = 'https://ghe.example.test/owner/target';
+  const run = vi.spyOn(AsyncCommand.prototype, 'run')
+    .mockResolvedValueOnce(githubIssueApiResponse({ data: { repository: { id: 'R_target', nameWithOwner: 'owner/target', url, hasIssuesEnabled: true } } }))
+    .mockResolvedValueOnce(githubIssueApiResponse({ data: { createIssue: { issue: { number: 41, url: `${url}/issues/41`, repository: { id: 'R_target' } } } } }));
+  const repository = parseRemoteRepositoryUrl('https://ghe.example.test:443/owner/target')!;
+  const preparation = new GitHubProvider().prepareTrackingIssue(repository, '/checkout', new AbortController().signal);
+  if (!allowed) {
+    await expect(preparation).rejects.toThrow('tracking Issue host');
+    expect(run).not.toHaveBeenCalled();
+    return;
+  }
+  const issue = await (await preparation).create({ title: 'Approved objective', body: 'Approved criteria' });
+  expect(issue.url).toBe(`${url}/issues/41`);
+  expect(run).toHaveBeenCalledTimes(2);
+  for (const [request] of run.mock.calls) {
+    expect(request.args).toContain('ghe.example.test');
+    expect(request.env?.[key]).toBe('fixture-enterprise-token');
+  }
+});
+
+it.each(['ghe.example.test:8443', '[2001:db8::1]'])('rejects an Issue host unsupported by gh before spawning it (%s)', async (host) => {
+  vi.stubEnv('GH_HOST', host);
+  vi.stubEnv('GH_ENTERPRISE_TOKEN', 'fixture-enterprise-token');
+  const url = `https://${host}/owner/target`;
+  const run = vi.spyOn(AsyncCommand.prototype, 'run').mockResolvedValue(githubIssueApiResponse({ data: { repository: {
+    id: 'R_target', nameWithOwner: 'owner/target', url, hasIssuesEnabled: true,
+  } } }));
+  await expect(new GitHubProvider().prepareTrackingIssue(parseRemoteRepositoryUrl(url)!, '/checkout', new AbortController().signal))
+    .rejects.toThrow('GitHub CLI');
+  expect(run).not.toHaveBeenCalled();
+});
+
+it('pins Issue creation to the exact repository ID under the assigned account', async () => {
+  execFileSync.mockReset();
+  execFileSync.mockReturnValue('fixture-issue-account-a\n');
+  const run = vi.spyOn(AsyncCommand.prototype, 'run')
+    .mockResolvedValueOnce(githubIssueApiResponse({ data: { repository: { id: 'R_target', nameWithOwner: 'owner/target',
+      url: 'https://github.com/owner/target', hasIssuesEnabled: true } } }))
+    .mockResolvedValueOnce(githubIssueApiResponse({ data: { createIssue: { issue: { number: 41,
+      url: 'https://github.com/owner/renamed/issues/41', repository: { id: 'R_target' } } } } }));
+  const signal = new AbortController().signal;
+  await withGithubAccount('account-a', async () => {
+    const remote = parseRemoteRepositoryUrl('ssh://git@ssh.github.com:443/owner/target.git')!;
+    const prepared = await new GitHubProvider().prepareTrackingIssue(remote, '/checkout', signal);
+    expect(await prepared.create({ title: 'Approved objective', body: 'Approved criteria' })).toEqual({
+      number: 41, url: 'https://github.com/owner/renamed/issues/41',
+    });
+  });
+  expect(run).toHaveBeenCalledTimes(2);
+  for (const [command, options] of run.mock.calls) {
+    expect(command).toMatchObject({ executable: 'gh', cwd: '/checkout',
+      args: ['api', 'graphql', '--hostname', 'github.com', '--method', 'POST', '--input', '-'],
+      env: { GH_TOKEN: 'fixture-issue-account-a' } });
+    expect(options).toEqual({ signal, timeoutMs: 30_000 });
+  }
+  expect(JSON.parse(run.mock.calls[0]![0].input!)).toMatchObject({ query: expect.stringContaining('followRenames: false'),
+    variables: { owner: 'owner', name: 'target' } });
+  expect(JSON.parse(run.mock.calls[1]![0].input!)).toMatchObject({ query: expect.stringContaining('createIssue'),
+    variables: { input: { repositoryId: 'R_target', title: 'Approved objective', body: 'Approved criteria' } } });
+  expect(execFileSync.mock.calls.every(([, args]) => args[0] === 'auth' && args[1] === 'token')).toBe(true);
+});
+
+it('refuses a redirected GitHub repository before performing an Issue mutation', async () => {
+  const run = vi.spyOn(AsyncCommand.prototype, 'run')
+    .mockResolvedValueOnce(githubIssueApiResponse({ data: { repository: { id: 'R_target', nameWithOwner: 'owner/renamed',
+      url: 'https://github.com/owner/renamed', hasIssuesEnabled: true } } }));
+  await expect(new GitHubProvider().prepareTrackingIssue(parseRemoteRepositoryUrl('git@github.com:owner/target.git')!,
+    '/checkout', new AbortController().signal)).rejects.toThrow('could not be verified');
+  expect(run).toHaveBeenCalledOnce();
 });
 
 function apiResponse(body: unknown, next?: string): string {

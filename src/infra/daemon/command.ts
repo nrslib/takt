@@ -1,4 +1,5 @@
-import type { CommandPort, CommandRequest, CommandResult, IoOptions } from '../../core/daemon/io.js';
+import { finished } from 'node:stream/promises';
+import type { CommandPort, CommandRequest, CommandResult, CommandRunRequest, IoOptions } from '../../core/daemon/io.js';
 import { spawnManagedProcess } from '../../shared/utils/spawn.js';
 import { ioScope } from './io.js';
 
@@ -7,13 +8,18 @@ export function validateCommand(request: CommandRequest): void {
 }
 
 export class AsyncCommand implements CommandPort {
-  async run(request: CommandRequest, options: IoOptions): Promise<CommandResult> {
+  async run(request: CommandRunRequest, options: IoOptions): Promise<CommandResult> {
     validateCommand(request);
     const scope = ioScope(options);
     try {
       const managed = spawnManagedProcess(request.executable, request.args, {
-        cwd: request.cwd, env: { ...request.env }, shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
+        cwd: request.cwd, env: { ...request.env }, shell: false, windowsHide: true,
+        stdio: [request.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
       }, scope.signal);
+      const stdin = request.input === undefined ? null : managed.child.stdin;
+      const input = stdin === null ? undefined : finished(stdin, { readable: false, cleanup: true })
+        .then(() => ({}), (error: unknown) => ({ error }));
+      stdin?.end(request.input);
       const stdout: Buffer[] = [];
       const stderr: Buffer[] = [];
       let remaining = request.maxOutputBytes;
@@ -42,6 +48,8 @@ export class AsyncCommand implements CommandPort {
       if (failed) throw failure;
       scope.signal.throwIfAborted();
       if (exit === undefined) throw new Error('Command has no exit result');
+      const written = await input;
+      if (exit.code === 0 && written !== undefined && 'error' in written) throw written.error;
       return { ...exit, stdout: Buffer.concat(stdout), stderr: Buffer.concat(stderr), truncated };
     } finally { scope.close(); }
   }
