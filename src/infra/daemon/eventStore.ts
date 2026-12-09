@@ -11,7 +11,7 @@ import type { AcceptedEvent } from '../../core/daemon/events.js';
 import type { ConversationTurns, EventStore, StoredEvent } from '../../core/daemon/ports.js';
 import { conversationId as idForAssignment } from '../conversations/identity.js';
 import type { ConversationAssignment } from '../conversations/schema.js';
-import { AcceptedEventSchema, EventRecordSchema, EventRecordWriteSchema, isRetiredWatchEvent, storedStandaloneInboxAnswer, TurnResultSchema, StoredTurnSchema, type EventRecord } from './eventRecord.js';
+import { AcceptedEventSchema, EventRecordSchema, EventRecordWriteSchema, isRetiredWatchEvent, isRetiredProposalEvent, isLegacyDirectorRegistration, storedStandaloneInboxAnswer, TurnResultSchema, StoredTurnSchema, type EventRecord } from './eventRecord.js';
 import { ensurePrivateDirectory, hasCode, readEntirePrivateFile, writePrivateFile } from './privateFile.js';
 import { FileAsyncLock } from './lock.js';
 import { ConversationStateStore } from './conversationStateStore.js';
@@ -478,7 +478,8 @@ export class FileEventStore implements EventStore, ConversationTurns {
     for await (const entry of await opendir(this.directory)) {
       if (!entry.name.endsWith('.json')) continue;
       const record = await this.read(join(this.directory, entry.name));
-      if (isRetiredWatchEvent(record.event) && record.state !== 'settling') continue;
+      if ((isRetiredWatchEvent(record.event) || isRetiredProposalEvent(record.event) && !isLegacyDirectorRegistration(record.event))
+        && record.state !== 'settling') continue;
       if (record.state === 'settling') yield { ...record, state: 'settling' };
       else if (record.state === 'queued') yield { state: 'queued', event: record.event };
       else if (record.state === 'running') yield { state: 'running', event: record.event, turn: record.turn };

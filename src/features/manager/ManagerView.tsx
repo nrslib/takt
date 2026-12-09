@@ -11,6 +11,7 @@ import { ManagerAnswerDialog } from './ManagerAnswerDialog.js';
 import { ManagerAbortDialog } from './ManagerAbortDialog.js';
 import { ManagerSummaryDialog } from './ManagerSummaryDialog.js';
 import { formatPendingSummary } from './summaryDisplay.js';
+import type { PendingSummary } from '../../infra/conversations/schema.js';
 import { ManagerSelectionDialog } from './ManagerSelectionDialog.js';
 import { ManagerEpicDialog, formatManagerEpicDetail } from './ManagerEpicDialog.js';
 import { layoutQuestionBody } from './questionBodyLayout.js';
@@ -80,7 +81,10 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
   const summaryOperation = useRef<string | null>(null);
   const clearOperation = useRef<string | null>(null);
   const active = useRef(false);
-  const registering = useRef(false);
+  const submittingProposal = useRef(false);
+  const proposalSubmission = useRef<'dismiss' | 'approve' | null>(null);
+  const dismissProposalOperation = useRef<string | null>(null);
+  const dismissProposalAcceptedSequence = useRef<number | null>(null);
   const selected = useRef(false);
   const mounted = useRef(true);
   const exiting = useRef(false);
@@ -150,7 +154,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     const content = tools.transcript(entry);
     if (mounted.current && content !== undefined) setEntries((previous) => [...previous, { role: 'tool', content: toDisplayText(content) }]);
   };
-  const send = async (command: ConversationCommand, onAccepted?: (id: string) => void): Promise<string | null> => {
+  const send = async (command: ConversationCommand, onAccepted?: (id: string, acceptedSequence?: number) => void): Promise<string | null> => {
     submitting.current++;
     setSending(true);
     try {
@@ -170,11 +174,23 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     finally { submitting.current--; if (mounted.current) setSending(submitting.current > 0); }
   };
   const summaryApproval = useManagerSummaryApproval({ selected, setApprove, resetChoice,
-    dismissSummary: async (revision) => {
+    dismissSummary: async (proposal) => {
       const conversationId = client.getSnapshot().state?.conversationId;
-      if (conversationId === undefined) return;
-      if (await send({ kind: 'dismiss_summary', revision, conversationId }) === null) {
-        setPending(client.getSnapshot().state?.pending ?? null);
+      if (conversationId === undefined || submittingProposal.current) return;
+      submittingProposal.current = true;
+      proposalSubmission.current = 'dismiss';
+      dismissProposalOperation.current = null;
+      dismissProposalAcceptedSequence.current = null;
+      const operationId = await send({ kind: 'dismiss_summary', proposalId: proposal.proposalId, revision: proposal.revision, conversationId },
+        (id, acceptedSequence) => {
+          dismissProposalOperation.current = id;
+          dismissProposalAcceptedSequence.current = acceptedSequence ?? null;
+        });
+      if (operationId !== null && dismissProposalOperation.current === null && submittingProposal.current) dismissProposalOperation.current = operationId;
+      if (operationId === null && dismissProposalOperation.current === null) {
+        proposalSubmission.current = null;
+        submittingProposal.current = false;
+        setPending(client.getSnapshot().state?.proposals[0] ?? null);
       }
     } });
   const { pending, setPending } = summaryApproval;
@@ -217,17 +233,17 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     }
   }, [snapshot.connection, snapshot.readStatus, snapshot.items, discussion]);
   useEffect(() => {
-    setPending(state?.pending ?? null);
+    setPending(state?.proposals[0] ?? null);
     resetChoice();
-  }, [state?.revision, state?.pending]);
+  }, [state?.revision, state?.proposals[0]]);
   useEffect(() => {
-    if (state?.pending == null) return;
-    const key = `${state.conversationId}:${state.pending.revision}`;
+    if (state?.proposals[0] == null) return;
+    const key = `${state.conversationId}:${state.proposals[0]!.revision}`;
     if (displayedSummaries.current.has(key)) return;
-    const content = formatPendingSummary(state.pending, lang);
+    const content = formatPendingSummary(state.proposals[0]!, lang);
     displayedSummaries.current.add(key);
     append(content, 'assistant');
-  }, [state?.conversationId, state?.pending, lang]);
+  }, [state?.conversationId, state?.proposals[0], lang]);
   useEffect(() => {
     if (snapshot.error !== null && snapshot.error !== lastError.current) append(snapshot.error);
     lastError.current = snapshot.error;
@@ -271,7 +287,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     if (goalOperation?.kind === 'abort') setAbortTarget(result.kind === 'error'
       ? { goal: goalOperation.goal, retry: true, kind: 'abort' } : null);
     if (summaryOperation.current === operationId) {
-      if (result.kind === 'reply' && latest.current.state?.pending == null) append(getLabel('manager.goSummaryUnavailable', lang));
+      if (result.kind === 'reply' && latest.current.state?.proposals[0] == null) append(getLabel('manager.goSummaryUnavailable', lang));
       summaryOperation.current = null;
       setSummarizing(false);
     }
@@ -282,8 +298,18 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
       if (clearAnswer(answer.questionId)) editAnswer(createEditorState(''));
       setEntries((previous) => [...previous, { role: 'user', content: toDisplayText(answer.text) }]);
     }
-    registering.current = false;
+    finishProposalOperation(operationId);
     void client.refresh().catch((error: unknown) => append(getErrorMessage(error)));
+  };
+  const finishProposalOperation = (operationId: string): void => {
+    if (proposalSubmission.current === 'dismiss' && dismissProposalOperation.current !== operationId) return;
+    if (proposalSubmission.current === null) return;
+    const dismissed = proposalSubmission.current === 'dismiss';
+    dismissProposalOperation.current = null;
+    dismissProposalAcceptedSequence.current = null;
+    proposalSubmission.current = null;
+    submittingProposal.current = false;
+    if (dismissed) setPending(client.getSnapshot().state?.proposals[0] ?? null);
   };
   useEffect(() => {
     mounted.current = true;
@@ -296,7 +322,20 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
             if (!item.pending || current.state?.running?.operationId === item.operationId) appendUserMessage(item);
           } else if (item.kind === 'tool_history') {
             for (const entry of item.history.history.entries) appendTool(entry);
-          } else if (item.kind === 'turn_result') appendResult(item.result, item.operationId);
+          } else if (item.kind === 'turn_result') {
+            appendResult(item.result, item.operationId);
+            if (proposalSubmission.current === 'dismiss' && dismissProposalOperation.current === item.operationId) {
+              finishProposalOperation(item.operationId);
+            }
+          }
+        }
+        const dismissedSequence = dismissProposalAcceptedSequence.current;
+        if (proposalSubmission.current === 'dismiss' && dismissProposalOperation.current !== null && dismissedSequence !== null
+          && current.items.some((item) => item.kind === 'user_message' && item.message.trim() === CLEAR_COMMAND
+            && item.acceptedSequence > dismissedSequence && current.items.some((result) => result.kind === 'turn_result'
+              && result.operationId === item.operationId && result.acceptedSequence === item.acceptedSequence
+              && result.result.kind === 'notice'))) {
+          finishProposalOperation(dismissProposalOperation.current);
         }
       }
       const state = current.state;
@@ -341,14 +380,21 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     }, refreshIntervalMs);
     return () => { mounted.current = false; clearInterval(timer); unsubscribeState(); unsubscribe(); client.close(); };
   }, [client]);
-  const register = async (revision: number): Promise<void> => {
+  const register = async (proposal: PendingSummary): Promise<void> => {
     const current = client.getSnapshot();
     if (current.connection !== 'connected' || current.readStatus !== 'complete'
-      || registering.current || current.state?.pending?.revision !== revision) return;
+      || submittingProposal.current || current.state?.proposals[0]?.proposalId !== proposal.proposalId
+      || current.state.proposals[0]?.revision !== proposal.revision) return;
     const conversationId = current.state.conversationId;
-    registering.current = true;
+    submittingProposal.current = true;
+    proposalSubmission.current = 'approve';
+    dismissProposalOperation.current = null;
+    dismissProposalAcceptedSequence.current = null;
     resetChoice();
-    if (await send({ kind: 'approve_summary', revision, conversationId }) === null) registering.current = false;
+    if (await send({ kind: 'approve_summary', proposalId: proposal.proposalId, revision: proposal.revision, conversationId }) === null) {
+      proposalSubmission.current = null;
+      submittingProposal.current = false;
+    }
   };
   const submit = (text: string): void => {
     const discussing = finishDiscussion();
@@ -413,7 +459,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     if (operationId === null && savingAnswer.current === saving) savingAnswer.current = null;
   };
   const openMenu = (kind: ManagerSelectionCommand): void => {
-    if (kind === 'answer' && registering.current) return;
+    if (kind === 'answer' && submittingProposal.current) return;
     epics.close();
     clearAnswer(); setAbortTarget(null); resetChoice();
     if (!selection.open(kind, display)) append(getLabel('manager.selectionEmpty.' + kind, lang));
@@ -441,7 +487,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     },
     notice: setImageNotice,
   });
-  const summaryVisible = !epicsOpen && !registering.current && pending !== null && selection.selection === null && !questionInput && abortTarget === null;
+  const summaryVisible = !epicsOpen && !submittingProposal.current && pending !== null && selection.selection === null && !questionInput && abortTarget === null;
   const selectingSummary = summaryVisible && editor.text === '';
   const repositoryDirectories = currentAssignment.repositoryDirectories;
   const startupRepositoryDirectory = assignment.startupRepositoryDirectory ?? cwd;
@@ -521,7 +567,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
       - Number(snapshot.connection !== 'connected') - Number(snapshot.readStatus !== 'complete') - Number(state?.interrupted === true));
   const toolHeight = tools.height(toolContentHeight);
   useManagerInput({
-    exiting, active, registering, savingAnswer, editorRef: discussion !== null ? discussionEditorRef : answerTarget !== null ? answerEditorRef : editorRef,
+    exiting, active, submittingProposal, savingAnswer, editorRef: discussion !== null ? discussionEditorRef : answerTarget !== null ? answerEditorRef : editorRef,
     edit: discussion !== null ? editDiscussion : answerTarget !== null ? editAnswer : edit, submit, images, currentHandlers: currentInputHandlers,
     onExit: () => { void images.stop().then(onExit); }, contentWidth, canApprove,
     abortTurn: () => {

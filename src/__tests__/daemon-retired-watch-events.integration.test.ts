@@ -144,7 +144,7 @@ it.each(retiredObservations)('applies and settles the saved $kind result across 
     outcome: { kind: 'completed', result: { kind: 'reply', message: 'saved reply' }, change: {
       operationId: 'saved-change', expectedVersion: 0,
       session: { provider: 'mock', model: null, sessionId: 'saved-session' },
-      proposal: { revision: 5, pending: null },
+      proposal: { revision: 5, proposals: [] },
     } } };
   const path = join(directory, 'daemon-events', `${createHash('sha256').update(input.eventId).digest('hex')}.json`);
   await writePrivateFile(path, JSON.stringify({ state: 'settling', event: input, result }));
@@ -171,7 +171,7 @@ it.each(retiredObservations)('applies and settles the saved $kind result across 
     if (restart < 2) expect(apply).toHaveBeenCalledExactlyOnceWith(result);
     else expect(apply).not.toHaveBeenCalled();
     expect(runner.calls).toEqual([]);
-    expect((await state.read(record.id))?.state).toMatchObject({ version: 1, revision: 5, pending: null,
+    expect((await state.read(record.id))?.state).toMatchObject({ version: 1, revision: 5, proposals: [],
       session: { sessionId: 'saved-session' } });
     expect(JSON.parse(await readFile(path, 'utf8'))).toEqual({ state: restart === 0 ? 'settling' : 'settled', event: input, result });
   }

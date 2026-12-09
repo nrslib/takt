@@ -2,6 +2,7 @@ import { z } from 'zod/v4';
 import { GoalSummarySchema } from '../../infra/goals/schema.js';
 
 export const ApprovedDirectorGoalSchema = z.object({
+  proposalId: z.uuid(),
   directorConversationId: z.string().regex(/^director-[a-f0-9]{64}$/),
   revision: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
   managerId: z.string().regex(/^manager-[a-f0-9]{64}$/),

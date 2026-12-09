@@ -56,6 +56,7 @@ export async function startDaemon(options: {
   runnerFactory?: (bus: DaemonBus) => TurnRunner;
 }) {
   const directory = options.configDirectory;
+  const global = await globalDaemonConfiguration(directory);
   const routing = new DaemonRouting(directory);
   const eventStore = new FileEventStore(directory, routing);
   const store = new ConversationStateStore(directory);
@@ -86,8 +87,7 @@ export async function startDaemon(options: {
     await input.deliver(id, output, version, signal);
     const director = id === conversationId({ kind: 'daemon' });
     try {
-      if (output.kind === 'inquiry' || director && (output.kind === 'pending'
-        || output.kind === 'result' && output.result.kind === 'goal_handed_off')) {
+      if (output.kind === 'inquiry') {
         const result = await (await slackReady)?.delivery.deliver(id, output, version);
         if (result?.kind === 'unavailable') throw new Error(result.reason);
       }
@@ -141,7 +141,7 @@ export async function startDaemon(options: {
     storageRetry.unref();
   } });
   const images = new ManagerImageAttachments(eventStore);
-  const input = createDaemonConversationInput({ ingress: dispatcher, configDirectory: directory,
+  const input = createDaemonConversationInput({ ingress: dispatcher, configDirectory: directory, language: global.language ?? 'en',
     images, onImageCleanupError: reportDaemonError, async resolveAssignment(selected) {
     const assignment = await routing.resolve(selected);
     await conversations.ensure(assignment);
@@ -191,7 +191,6 @@ export async function startDaemon(options: {
     await dispatcher.restore(restored.lastAcceptedSequence, restored.pending);
     await cleanupImages();
     imageCleanup = startWatchLoop(5000, cleanupImages, reportDaemonError);
-    const global = await globalDaemonConfiguration(directory);
     tasks = new TaskDispatcher({ workers: [new BuiltinWorkerAdapter({ name: 'builtin', kind: 'builtin',
       concurrency: global.daemon?.builtin_worker?.concurrency })],
       async projects() {
@@ -274,11 +273,20 @@ export async function startDaemon(options: {
       director: { language: global.language ?? 'en', slack: global.director?.slack === undefined ? undefined
         : { channelId: global.director.slack.channel_id, allowedUserIds: global.director.slack.allowed_user_ids } } });
     resolveSlack(slack);
+    if (slack !== undefined) {
+      for await (const notice of notifications.iterate()) {
+        if (notice.proposalEvent !== undefined) {
+          try { await slack.notifications.deliver([notice]); }
+          catch (error) { reportDaemonError(`Cannot replay Slack proposal notification: ${String(error)}`); }
+        }
+      }
+    }
     options.signal.throwIfAborted();
     const loop = startWatchLoop(5_000, (signal) => preparedNotices.check(slack?.preparedNoticeSender, signal), reportDaemonError);
     preparedLoop = { ...loop, async close() { await loop.close(); await preparedNotices.close(); } };
     waitCommandCheck = startWatchLoop(5000, () => waitCommands.check(), reportDaemonError);
-    const idle = (): boolean => !stopping && options.owner.resident !== true && !slack?.listening && input.attachmentCount === 0 && tasks?.activeTaskCount === 0
+    const idle = (): boolean => !stopping && options.owner.resident !== true && !slack?.listening && !slack?.hasPendingProposalRetries
+      && input.attachmentCount === 0 && tasks?.activeTaskCount === 0
       && (remoteWorkers?.connectionCount ?? 0) === 0
       && ipc?.initializingCount === 0 && !dispatcher.hasPendingEvents && !waitCommands.hasWork;
     // 起動元が接続する猶予は旧 daemon と同じ500msにする。

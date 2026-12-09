@@ -15,10 +15,12 @@ import { CODEX_SESSION_CONTRACT } from '../../shared/codex-session-contract.js';
 import { closeOpenCodeWorkspaceServers } from '../../infra/opencode/server-pool.js';
 import { withManagerGithubAccountAsync } from './githubAccount.js';
 import { registerExecutionSecrets } from '../../shared/utils/execution-env.js';
+import type { DirectorProposalAction } from '../director/turnResponse.js';
 
 type ManagerTurnOutput = Awaited<ReturnType<ReturnType<typeof createManagerTurnExecutor>['execute']>>;
 type ConversationTurnOutput = Omit<ManagerTurnOutput, 'summary'> & {
-  summary: (NonNullable<ManagerTurnOutput['summary']> & { managerId?: string; replacesRevision?: number }) | null;
+  summary: (NonNullable<ManagerTurnOutput['summary']> & { managerId?: string }) | null;
+  proposalAction?: DirectorProposalAction | null;
 };
 
 export interface PreparedConversationRuntime {

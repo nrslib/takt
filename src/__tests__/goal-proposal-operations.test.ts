@@ -50,6 +50,7 @@ vi.mock('../features/manager/conversationIpcClient.js', () => ({ ConversationIpc
 
 const cwd = '/project';
 const revision = 3;
+const proposalId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const operationId = '750e8400-e29b-41d4-a716-446655440077';
 const signal = new AbortController().signal;
 const repositoryAssignment = { kind: 'repository' as const, repositoryDirectory: cwd };
@@ -66,10 +67,10 @@ function recordFixture(
   pending: { revision: number; repositoryDirectory: string; summary: ManagerGoalSummary } | null,
 ) {
   return ConversationRecordSchema.parse({
-    schemaVersion: 1, id: conversationId(assignment), agent: 'manager', assignment,
+    schemaVersion: 2, id: conversationId(assignment), agent: 'manager', assignment,
     counterpart: { namespace: 'local', id: 'operator' }, lastSpeaker: null,
     provider: 'mock', model: null, sessionId: null, bindings: [],
-    revision, pending, approval: null, running: null,
+    revision, proposals: pending === null ? [] : [{ proposalId, ...pending }], approvals: [], running: null,
   });
 }
 
@@ -83,6 +84,7 @@ beforeEach(() => {
   doubles.daemonDir.mockResolvedValue('/daemon-config');
   doubles.repositoryDirectory.mockImplementation(async (directory: string) => directory);
   doubles.assignment.mockResolvedValue({ ...repositoryAssignment, repositoryDirectories: [cwd] });
+  doubles.read.mockResolvedValue({ record: recordFixture(repositoryAssignment, { revision, repositoryDirectory: cwd, summary }) });
   doubles.connect.mockResolvedValue(undefined);
   doubles.output.mockImplementation((listener: (output: PortOutput) => void) => {
     emit = listener;
@@ -198,7 +200,7 @@ it('approves the pending proposal only while that revision is still pending', as
   expect(doubles.constructClient.mock.calls[0]![0]).toEqual(repositoryAssignment);
   expect(doubles.connect).toHaveBeenCalledOnce();
   const command = doubles.submit.mock.calls[0]![0] as ConversationCommand;
-  expect(command).toEqual({ kind: 'approve_summary', revision, conversationId: ownerConversationId, requirePending: true });
+  expect(command).toEqual({ kind: 'approve_summary', proposalId, revision, conversationId: ownerConversationId, requirePending: true });
   expect(JSON.parse(firstTextContent(result.content))).toMatchObject({
     goal: expect.objectContaining({ id: registered.id }),
   });
@@ -216,7 +218,7 @@ it('rejects the pending proposal through a dismissal without a reason field', as
   expect(result.isError, firstTextContent(result.content)).toBeUndefined();
   expect(doubles.constructClient.mock.calls[0]![0]).toEqual(repositoryAssignment);
   const command = doubles.submit.mock.calls[0]![0] as ConversationCommand;
-  expect(command).toEqual({ kind: 'dismiss_summary', revision, conversationId: ownerConversationId });
+  expect(command).toEqual({ kind: 'dismiss_summary', proposalId, revision, conversationId: ownerConversationId });
   expect(command).not.toHaveProperty('reason');
   expect(JSON.parse(firstTextContent(result.content))).toMatchObject({ revision });
   expect(doubles.close).toHaveBeenCalledOnce();
@@ -497,14 +499,16 @@ describe('when the MCP server is limited to a project root', () => {
     expect(doubles.submit).not.toHaveBeenCalled();
   });
 
-  it.each(['approve', 'reject'] as const)('does not read the proposal before a %s when no root is configured', async (operation) => {
+  it.each(['approve', 'reject'] as const)('resolves the saved proposal ID before a %s when no root is configured', async (operation) => {
+    pendingIn(cwd);
     doubles.submit.mockResolvedValue({ kind: 'error', code: 'stale_summary', message: 'The displayed proposal has changed' });
 
     if (operation === 'approve') await approveTaktGoalProposal(workspaceInput, {}, signal);
     else await rejectTaktGoalProposal(workspaceInput, {}, signal);
 
-    expect(doubles.read).not.toHaveBeenCalled();
+    expect(doubles.read).toHaveBeenCalledWith(workspaceConversationId);
     expect(doubles.submit).toHaveBeenCalledOnce();
+    expect(doubles.submit.mock.calls[0]![0]).toMatchObject({ proposalId, revision });
   });
 });
 

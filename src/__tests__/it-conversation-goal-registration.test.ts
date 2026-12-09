@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, writeFileSync, realpathSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -31,6 +32,134 @@ import { prepareDirectorTurn } from '../features/director/conversationRuntime.js
 import { DIRECTOR_MCP_SERVER_NAME, type DirectorStateActions } from '../features/director/mcp.js';
 import { StandaloneInquiryStore } from '../infra/goals/standalone-inquiries.js';
 import { deferred } from './helpers/controlledDaemon.js';
+import { conversationRecord } from './helpers/conversation-fixtures.js';
+import { writePrivateFile } from '../infra/daemon/privateFile.js';
+import { ConversationStateStore } from '../infra/daemon/conversationStateStore.js';
+import type { DirectorRegistrationProgress } from '../core/daemon/goalRegistration.js';
+
+function recoveryRuntime() {
+  const execute = vi.fn<PreparedConversationRuntime['executor']['execute']>().mockResolvedValue({ message: 'Continued', summary: null,
+    proposalAction: null, assignment: undefined, sessionId: undefined });
+  const runtime: ConversationRuntime = { async resolve() { return { provider: 'mock', model: null, language: 'en', contextKey: 'test', executor: { execute } }; }, async close() {} };
+  return { runtime, execute };
+}
+
+it.each([false, true, 'unapproved'] as const)('recovers only an approved legacy manager reservation across daemon restart (existing=%s)', async (existing) => {
+  repository = realpathSync(repository);
+  const directory = getGlobalConfigDir();
+  mkdirSync(join(repository, '.takt'), { recursive: true });
+  writeFileSync(join(directory, 'config.yaml'), 'provider: mock\nmanager:\n  auto_run: false\n');
+  writeFileSync(join(repository, '.takt', 'config.yaml'), 'provider: mock\nmanager:\n  auto_run: false\n');
+  await registerProject({ globalConfigDirectory: directory, projectDirectory: repository, command: 'manager', managerUsed: true });
+  const original = conversationRecord(repository);
+  const { proposals, approvals: _approvals, ...base } = original;
+  const { proposalId: _proposalId, ...pending } = proposals[0]!;
+  pending.summary = { ...goalInput(), startBranch: 'main', integrationBranch: 'main' };
+  const goalId = request().id;
+  if (existing === true) await registerReservedGoal(request());
+  const beforeRefs = git('for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads');
+  const beforeEvents = readManagerEvents(repository);
+  await writePrivateFile(join(directory, 'conversations', `${original.id}.json`), JSON.stringify({ ...base, schemaVersion: 1,
+    pending, approval: existing === 'unapproved' ? null : { state: 'reserved', revision: pending.revision, goalId, repositoryDirectory: repository } }));
+  const { runtime, execute } = recoveryRuntime();
+  let daemon = await conversationDaemon(directory, runtime);
+  try {
+    const before = await daemon.store.read(original.id);
+    expect(before!.state.proposals).toEqual([]);
+    expect(before!.state.registrationRecovery?.goalId).toBe(existing === 'unapproved' ? undefined : goalId);
+    await daemon.close();
+    daemon = await conversationDaemon(directory, runtime);
+    const outputs: unknown[] = [];
+    const delivery = { async deliver(_id: string, output: unknown) { outputs.push(output); return { kind: 'delivered' as const }; } };
+    const selected = await createTuiConversationPort(directory, delivery).resolve(original.assignment);
+    const opened = await daemon.input.open(selected, delivery);
+    opened.read.cancel();
+    await daemon.input.submit({ attachmentId: opened.attachmentId, requestId: randomUUID(), speaker: selected.speaker,
+      command: { kind: 'message', text: 'Continue this conversation' } });
+    await daemon.settled();
+    const after = await daemon.store.read(original.id);
+    expect(after!.state.proposals).toEqual([]);
+    expect(after!.state.registrationRecovery).toBeUndefined();
+    if (existing === 'unapproved') {
+      expect(await new GoalStore(repository).list()).toEqual({ goals: [], errors: [] });
+      expect(execute).toHaveBeenCalledOnce();
+    } else {
+      expect((await new GoalStore(repository).list()).goals.map((goal) => goal.id)).toEqual([goalId]);
+      expect(outputs).toContainEqual(expect.objectContaining({ kind: 'result', result: { kind: 'goal_registered', goal: expect.objectContaining({ id: goalId }) } }));
+      expect(execute).not.toHaveBeenCalled();
+      expect(readManagerEvents(repository).filter(({ event }) => event.kind === 'registered' && event.goalId === goalId)).toHaveLength(1);
+      if (existing) {
+        expect(git('for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads')).toBe(beforeRefs);
+        expect(readManagerEvents(repository)).toEqual(beforeEvents);
+      }
+    }
+    await daemon.close();
+    daemon = await conversationDaemon(directory, runtime);
+    expect((await daemon.store.read(original.id))!.state.registrationRecovery).toBeUndefined();
+    expect((await new GoalStore(repository).list()).goals).toHaveLength(existing === 'unapproved' ? 0 : 1);
+  } finally { await daemon.close(); }
+});
+
+it.each([
+  { state: 'queued', progress: undefined, artifact: false }, { state: 'running', progress: undefined, artifact: false },
+  { state: 'running', progress: 'running', artifact: false }, { state: 'running', progress: 'running', artifact: true },
+  { state: 'queued', progress: 'completed', artifact: true }, { state: 'running', progress: 'returned', artifact: false },
+  { state: 'running', progress: 'failed', artifact: false }, { state: 'settling', progress: 'completed', artifact: true },
+] as const)('settles a legacy director handoff without another registration: %j', async ({ state, progress, artifact }) => {
+  repository = realpathSync(repository);
+  const directory = getGlobalConfigDir();
+  mkdirSync(join(repository, '.takt'), { recursive: true });
+  writeFileSync(join(directory, 'config.yaml'), 'provider: mock\nmanager:\n  auto_run: false\n');
+  writeFileSync(join(repository, '.takt', 'config.yaml'), 'provider: mock\nmanager:\n  auto_run: false\n');
+  await registerProject({ globalConfigDirectory: directory, projectDirectory: repository, command: 'manager', managerUsed: true });
+  const record = { ...conversationRecord(repository), proposals: [] };
+  await new ConversationStateStore(directory).create(record);
+  const directorId = conversationId({ kind: 'daemon' });
+  const proposal = { directorConversationId: directorId, managerId: record.id, revision: 4, repositoryDirectory: repository,
+    summary: { ...goalInput(), startBranch: 'main', integrationBranch: 'main' } };
+  const event = { eventId: 'old-handoff', requestId: 'old-handoff', operationId: 'old-handoff', acceptedSequence: 1,
+    lane: 'other', source: 'director', conversationId: record.id, occurredAt: '2026-12-06T00:00:00Z',
+    event: { kind: 'director_message', directorConversationId: directorId, origin: 'human', text: 'Approved', registration: proposal } };
+  const goals = [{ id: goalRecord().id, repositoryDirectory: repository, acceptanceCriteriaIndices: [0] }];
+  if (artifact) {
+    const path = savedPath(); mkdirSync(join(path, '..'), { recursive: true });
+    writeFileSync(path, JSON.stringify({ ...goalRecord(), creationOrigin: 'director', questionRoute: 'director',
+      directorProposal: { conversationId: directorId, revision: proposal.revision } }));
+  }
+  const registration: DirectorRegistrationProgress | undefined = progress === undefined ? undefined : {
+    state: progress, goals, createdGoalIds: progress === 'completed' ? [goalRecord().id] : [],
+    decision: progress === 'returned' ? { kind: 'return', reason: 'Outside assignment' } : { kind: 'goal' },
+  };
+  const turn = { conversationId: record.id, operationId: event.operationId, generation: 1 };
+  const path = join(directory, 'daemon-events', `${createHash('sha256').update(event.eventId).digest('hex')}.json`);
+  const result = { ...turn, event, outcome: { kind: 'failed', message: 'Saved result' } };
+  await writePrivateFile(path, JSON.stringify({ state, event, registration,
+    ...(state === 'running' ? { turn } : {}), ...(state === 'settling' ? { result } : {}) }));
+  const refs = git('for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads');
+  const { runtime, execute } = recoveryRuntime();
+  let daemon = await conversationDaemon(directory, runtime);
+  try {
+    await daemon.settled();
+    const saved = JSON.parse(readFileSync(path, 'utf8'));
+    expect(saved.state).toBe('settled');
+    expect(saved.event).toEqual(event);
+    expect(saved.result.operationId).toBe(event.operationId);
+    expect(saved.registration.state).toBe(progress === 'completed' || progress === 'returned' || progress === 'failed' ? progress : 'failed');
+    expect(saved.registration.createdGoalIds).toEqual(artifact ? [goalRecord().id] : []);
+    expect(execute.mock.calls.every(([input]) => input.directorRegistration === undefined)).toBe(true);
+    expect((await daemon.store.read(record.id))!.state.proposals).toEqual([]);
+    const notice = await new DaemonNotifications(directory).read(`director-registration-${event.operationId}`);
+    expect(notice === undefined).toBe(progress === 'returned');
+    expect(git('for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads')).toBe(refs);
+    expect(readManagerEvents(repository)).toEqual([]);
+    await daemon.close();
+    daemon = await conversationDaemon(directory, runtime);
+    await daemon.settled();
+    expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual(saved);
+    expect(await new DaemonNotifications(directory).read(`director-registration-${event.operationId}`)).toEqual(notice);
+    expect((await new GoalStore(repository).list()).goals).toHaveLength(artifact ? 1 : 0);
+  } finally { await daemon.close(); }
+});
 
 let repository: string;
 function git(...args: string[]) { return execFileSync('git', args, { cwd: repository, encoding: 'utf8', stdio: 'pipe' }).trim(); }
@@ -92,7 +221,7 @@ it('does not treat a corrupt saved goal as absence or start any new Git side eff
 });
 
 it('persists the approved director proposal reference and director question route in the registered goal', async () => {
-  const directorProposal = { conversationId: conversationId({ kind: 'daemon' }), revision: 4 };
+  const directorProposal = { conversationId: conversationId({ kind: 'daemon' }), proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4 };
   const input = { ...request(), creationOrigin: 'director' as const, directorProposal };
   await registerReservedGoal(input);
 
@@ -108,14 +237,14 @@ it('persists the approved director proposal reference and director question rout
   expect(readManagerEvents(repository)).toEqual(events);
 });
 
-it('rejects a different approved director revision when reusing a reserved goal', async () => {
-  const directorProposal = { conversationId: conversationId({ kind: 'daemon' }), revision: 4 };
+it.each([{ revision: 5 }, { proposalId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' }])('rejects different approved director identity when reusing a reserved goal: %j', async (identity) => {
+  const directorProposal = { conversationId: conversationId({ kind: 'daemon' }), proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4 };
   const input = { ...request(), creationOrigin: 'director' as const, directorProposal };
   await registerReservedGoal(input);
   const before = readFileSync(savedPath());
   const refs = git('for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads');
   const events = readManagerEvents(repository);
-  const changed = { ...input, directorProposal: { ...directorProposal, revision: 5 } };
+  const changed = { ...input, directorProposal: { ...directorProposal, ...identity } };
   await expect(registerReservedGoal(changed)).rejects.toThrow();
   expect(readFileSync(savedPath())).toEqual(before);
   expect(git('for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads')).toBe(refs);
@@ -162,7 +291,7 @@ async function directorRegistrationFixture(registrationContext?: 'forward' | 'om
         } while (offset !== null);
         directorReads.push({ operationId, content, pages });
         await transport.terminateSession();
-        return { persona: 'director', status: 'done', timestamp: new Date(), content: JSON.stringify({ message: '', summary: null }) };
+        return { persona: 'director', status: 'done', timestamp: new Date(), content: JSON.stringify({ message: '', summary: null, proposalAction: null }) };
       }
       if (options.beforeRegistrationTool !== undefined) beforeRegistrationResults.push(await client.callTool(options.beforeRegistrationTool));
       const result = await client.callTool({ name: DIRECTOR_REGISTRATION_TOOL, arguments: { decision } });
@@ -198,6 +327,7 @@ async function directorRegistrationFixture(registrationContext?: 'forward' | 'om
       return prepared.executor.execute(input);
     }
     return { message: input.eventTurn ? '' : '登録案', summary: input.eventTurn ? null : summary,
+      proposalAction: input.eventTurn ? null : { kind: 'create' },
       sessionId: undefined, assignment: undefined };
   });
   const managerExecute = vi.fn<PreparedConversationRuntime['executor']['execute']>(async () => ({ message: '作業を開始します', summary: null, sessionId: undefined, assignment: undefined }));
@@ -237,11 +367,11 @@ async function directorRegistrationFixture(registrationContext?: 'forward' | 'om
       expect(await submit(makeGoalRequest('ja'))).toMatchObject({ kind: 'accepted' });
       await daemon.settled();
       const proposed = await daemon.store.read(selected.conversationId);
-      expect(proposed?.state.pending).toMatchObject({ managerId, repositoryDirectory: repository });
+      expect((proposed?.state.proposals[0] ?? null)).toMatchObject({ managerId, repositoryDirectory: repository });
       expect(await new GoalStore(repository).list()).toEqual({ goals: [], errors: [] });
       expect(managerExecute).not.toHaveBeenCalled();
-      if (proposed?.state.pending == null) throw new Error('Expected a saved director proposal');
-      return proposed.state.pending;
+      if ((proposed?.state.proposals[0] ?? null) == null) throw new Error('Expected a saved director proposal');
+      return proposed!.state.proposals[0]!;
     },
   };
 }
@@ -270,8 +400,8 @@ function expectApprovedContent(event: AcceptedEvent, summary: Awaited<ReturnType
 it('TUI approval durably hands the unchanged proposal to the selected manager without creating a goal', async () => {
   const f = await directorRegistrationFixture();
   try {
-    const { revision } = await f.propose();
-    expect(await f.submit({ kind: 'approve_summary', revision, conversationId: conversationId({ kind: 'daemon' }) })).toMatchObject({ kind: 'accepted' });
+    const { revision, proposalId } = await f.propose();
+    expect(await f.submit({ proposalId, kind: 'approve_summary', revision, conversationId: conversationId({ kind: 'daemon' }) })).toMatchObject({ kind: 'accepted' });
     await f.daemon().settled();
     const { event } = await savedDirectorProposal(f.directory, f.managerId);
     expectApprovedContent(event, f.summary);
@@ -293,7 +423,7 @@ it('delivers the returned proposal and reason to the director through manager re
     beforeRegistrationTool: inquiry, followUpTool: inquiry });
   try {
     const pending = await f.propose();
-    await f.submit({ kind: 'approve_summary', revision: pending.revision, conversationId: conversationId({ kind: 'daemon' }) });
+    await f.submit({ proposalId: pending.proposalId, kind: 'approve_summary', revision: pending.revision, conversationId: conversationId({ kind: 'daemon' }) });
     await f.daemon().settled();
     expect(f.toolResults).toHaveLength(1);
     expect(f.toolResults[0]!.isError, firstTextContent(f.toolResults[0]!.content)).not.toBe(true);
@@ -323,31 +453,32 @@ it('starts a new handoff only after approval of the revised proposal and ignores
   const f = await directorRegistrationFixture('forward', { decision });
   try {
     const original = await f.propose();
-    const approval: ConversationCommand = { kind: 'approve_summary', revision: original.revision, conversationId: directorId };
+    const approval: ConversationCommand = { proposalId: original.proposalId, kind: 'approve_summary', revision: original.revision, conversationId: directorId };
     await f.submit(approval);
     await f.daemon().settled();
     expect(f.toolResults).toHaveLength(1);
     expect(f.toolResults[0]!.isError, firstTextContent(f.toolResults[0]!.content)).not.toBe(true);
     const saved = await savedDirectorProposal(f.directory, f.managerId);
     const returned = await f.daemon().events.readDirectorRegistration(saved.event.operationId, new AbortController().signal);
-    f.directorExecute.mockResolvedValueOnce({ message: '一覧表示に絞った修正案です',
+    f.directorExecute.mockResolvedValueOnce({ message: '一覧表示に絞った修正案です', proposalAction: { kind: 'create' },
       summary: { ...f.summary, objective: '記事一覧のみ', acceptanceCriteria: ['公開記事を一覧できる'],
         outOfScope: [...f.summary.outOfScope, '取得 API'] },
       sessionId: undefined, assignment: undefined });
     await f.submit(makeGoalRequest('ja'));
     await f.daemon().settled();
-    const revised = (await f.daemon().store.read(directorId))?.state.pending;
+    const revised = ((await f.daemon().store.read(directorId))?.state.proposals[0] ?? null);
     expect(revised).toMatchObject({ summary: { objective: '記事一覧のみ', acceptanceCriteria: ['公開記事を一覧できる'] } });
     if (revised == null) throw new Error('Expected a revised director proposal');
-    expect(revised.revision).toBeGreaterThan(original.revision);
+    expect(revised.proposalId).not.toBe(original.proposalId);
+    expect(revised.revision).toBe(1);
     await f.submit(approval);
     await f.daemon().settled();
-    expect((await f.daemon().store.read(directorId))?.state.pending).toEqual(revised);
+    expect(((await f.daemon().store.read(directorId))?.state.proposals[0] ?? null)).toEqual(revised);
     expect((await f.daemon().events.readDirectorDelegations(0, 10, f.managerId, new AbortController().signal)).totalCount).toBe(1);
     expect(f.managerExecute).toHaveBeenCalledOnce();
     expect((await new GoalStore(repository).list()).goals).toEqual([]);
     f.setDecision({ kind: 'goal' });
-    const revisedApproval: ConversationCommand = { kind: 'approve_summary', revision: revised.revision, conversationId: directorId };
+    const revisedApproval: ConversationCommand = { proposalId: revised.proposalId, kind: 'approve_summary', revision: revised.revision, conversationId: directorId };
     await f.submit(revisedApproval);
     await f.daemon().settled();
     await f.submit(revisedApproval);
@@ -384,7 +515,7 @@ it('preserves a saved return across interrupted settlement and daemon restart wi
   });
   try {
     const pending = await f.propose();
-    const approval: ConversationCommand = { kind: 'approve_summary', revision: pending.revision,
+    const approval: ConversationCommand = { proposalId: pending.proposalId, kind: 'approve_summary', revision: pending.revision,
       conversationId: conversationId({ kind: 'daemon' }) };
     await f.submit(approval);
     await stored.promise;
@@ -417,7 +548,7 @@ it.each(['forward', 'omit'] as const)(
     try {
       const pending = await f.propose();
       expect(f.providerCall).not.toHaveBeenCalled();
-      await f.submit({ kind: 'approve_summary', revision: pending.revision, conversationId: conversationId({ kind: 'daemon' }) });
+      await f.submit({ proposalId: pending.proposalId, kind: 'approve_summary', revision: pending.revision, conversationId: conversationId({ kind: 'daemon' }) });
       await f.daemon().settled();
       const { event } = await savedDirectorProposal(f.directory, f.managerId);
       if (event.event.kind !== 'director_message' || event.event.registration === undefined) throw new Error('Expected the approved manager event');
@@ -459,8 +590,8 @@ it.each(['forward', 'omit'] as const)(
 it('retains the same handed-off proposal across duplicate approval and daemon restart without replaying the manager turn', async () => {
   const f = await directorRegistrationFixture();
   try {
-    const { revision } = await f.propose();
-    const command: ConversationCommand = { kind: 'approve_summary', revision, conversationId: conversationId({ kind: 'daemon' }) };
+    const { revision, proposalId } = await f.propose();
+    const command: ConversationCommand = { proposalId, kind: 'approve_summary', revision, conversationId: conversationId({ kind: 'daemon' }) };
     expect(await f.submit(command)).toMatchObject({ kind: 'accepted' });
     await f.daemon().settled();
     const saved = await savedDirectorProposal(f.directory, f.managerId);
@@ -482,8 +613,8 @@ it('retains the approved proposal and notifies a manager turn failure without re
   const f = await directorRegistrationFixture();
   f.managerExecute.mockRejectedValueOnce(new Error('registration unavailable'));
   try {
-    const { revision } = await f.propose();
-    await f.submit({ kind: 'approve_summary', revision, conversationId: conversationId({ kind: 'daemon' }) });
+    const { revision, proposalId } = await f.propose();
+    await f.submit({ proposalId, kind: 'approve_summary', revision, conversationId: conversationId({ kind: 'daemon' }) });
     await f.daemon().settled();
     const saved = await savedDirectorProposal(f.directory, f.managerId);
     expectApprovedContent(saved.event, f.summary);
@@ -508,8 +639,8 @@ it('does not replay a started registration turn after daemon shutdown and restar
     });
   });
   try {
-    const { revision } = await f.propose();
-    await f.submit({ kind: 'approve_summary', revision, conversationId: conversationId({ kind: 'daemon' }) });
+    const { revision, proposalId } = await f.propose();
+    await f.submit({ proposalId, kind: 'approve_summary', revision, conversationId: conversationId({ kind: 'daemon' }) });
     await f.daemon().executing(2);
     expect(f.managerExecute).toHaveBeenCalledOnce();
     const saved = await savedDirectorProposal(f.directory, f.managerId);
@@ -528,13 +659,13 @@ it('keeps an undeliverable proposal and reports failure without retrying when it
   try {
     const pending = await f.propose();
     await new DirectorManagerStateStore(f.directory).setFired(f.managerId, true, new AbortController().signal);
-    await f.submit({ kind: 'approve_summary', revision: pending.revision, conversationId: conversationId({ kind: 'daemon' }) });
+    await f.submit({ proposalId: pending.proposalId, kind: 'approve_summary', revision: pending.revision, conversationId: conversationId({ kind: 'daemon' }) });
     await f.daemon().settled();
-    expect((await f.daemon().store.read(conversationId({ kind: 'daemon' })))?.state.pending).toEqual(pending);
+    expect(((await f.daemon().store.read(conversationId({ kind: 'daemon' })))?.state.proposals[0] ?? null)).toEqual(pending);
     const turns = await f.daemon().events.readTurns(conversationId({ kind: 'daemon' }));
     expect(turns.at(-1)).toMatchObject({ outcome: { kind: 'completed', result: { kind: 'error' } } });
     await f.restart();
-    expect((await f.daemon().store.read(conversationId({ kind: 'daemon' })))?.state.pending).toEqual(pending);
+    expect(((await f.daemon().store.read(conversationId({ kind: 'daemon' })))?.state.proposals[0] ?? null)).toEqual(pending);
     expect(f.managerExecute).not.toHaveBeenCalled();
     expect(await new GoalStore(repository).list()).toEqual({ goals: [], errors: [] });
     expect(readManagerEvents(repository)).toEqual([]);

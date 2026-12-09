@@ -6,7 +6,7 @@ import { EpicEventSchema, PatrolEventSchema } from './epicEvent.js';
 import { z } from 'zod/v4';
 import { ConversationActivitySchema, ConversationToolEventSchema, MAX_CONVERSATION_TEXT_BYTES as MAX_PROCESS_PROGRESS_BYTES } from '../../shared/types/conversation-activity.js';
 import { ConversationCommandSchema } from '../../features/manager/conversationCommands.js';
-import { ApprovalSchema, DirectorMessageOriginSchema, ConversationActorSchema, ConversationAgentOverridesSchema, ConversationAssignmentSchema, PendingSummarySchema } from '../../infra/conversations/schema.js';
+import { ApprovalSchema, RegistrationRecoverySchema, DirectorMessageOriginSchema, ConversationActorSchema, ConversationAgentOverridesSchema, ConversationAssignmentSchema, PendingSummarySchema } from '../../infra/conversations/schema.js';
 import { GoalAnswerSchema, GoalExecutionOriginSchema, GoalSchema, GoalTaskResultSchema } from '../../infra/goals/schema.js';
 import { DirectorNotificationSubjectSchema } from '../../infra/daemon/notifications.js';
 import type { AcceptedEvent, WatchObservation, HumanCommand, TurnEvent } from './events.js';
@@ -26,16 +26,18 @@ const text = z.string();
 const TurnIdentitySchema = z.object({ conversationId: id, operationId: id, generation: version.refine((v) => v > 0) }).strict() satisfies z.ZodType<TurnIdentity>;
 const session = z.object({ provider: id, model: text.nullable(), sessionId: text.nullable(), contextKey: id.optional(), imageAttachmentIds: z.array(z.uuid()).optional(), agentOverrides: ConversationAgentOverridesSchema.optional() }).strict();
 const state = z.object({ version, assignment: ConversationAssignmentSchema, session,
-  revision: version, pending: PendingSummarySchema.nullable(), approval: ApprovalSchema.nullable(),
+  revision: version, proposals: z.array(PendingSummarySchema), approvals: z.array(ApprovalSchema),
+  registrationRecovery: RegistrationRecoverySchema.optional(),
   interruptedMessage: text.nullable().optional(),
   interruptedImageAttachmentIds: z.array(z.uuid()).optional(),
 }).strict() satisfies z.ZodType<ConversationTurnState>;
 const change = z.object({ operationId: id, expectedVersion: version, session: session.optional(),
-  proposal: z.object({ revision: version, pending: PendingSummarySchema.nullable() }).strict().optional(),
-  approval: ApprovalSchema.nullable().optional(),
+  proposal: z.object({ revision: version, proposals: z.array(PendingSummarySchema) }).strict().optional(),
+  approvals: z.array(ApprovalSchema).optional(),
+  registrationRecovery: RegistrationRecoverySchema.nullable().optional(),
   interruptedMessage: text.nullable().optional(),
   interruptedImageAttachmentIds: z.array(z.uuid()).optional(),
-}).strict().refine((value) => value.session !== undefined || value.proposal !== undefined || value.approval !== undefined
+}).strict().refine((value) => value.session !== undefined || value.proposal !== undefined || value.approvals !== undefined || value.registrationRecovery !== undefined
   || value.interruptedMessage !== undefined) satisfies z.ZodType<ConversationChange>;
 const task = z.object({ repositoryDirectory: text, goalId: id, taskName: text, runSlug: id.optional(), executionId: id.optional() }).strict();
 const observed = { targetId: id, generation: id, observedAt: z.iso.datetime() };
@@ -88,7 +90,8 @@ const operationResult = z.discriminatedUnion('kind', [
 ]);
 const outcome = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('deferred') }).strict(),
-  z.object({ kind: z.literal('completed'), result: operationResult, change: change.optional() }).strict(),
+  z.object({ kind: z.literal('completed'), result: operationResult, change: change.optional(),
+    proposalEvent: z.object({ proposals: z.array(PendingSummarySchema), message: text.min(1) }).strict().optional() }).strict(),
   z.object({ kind: z.literal('failed'), message: text, change: change.optional() }).strict(),
   z.object({ kind: z.literal('interrupted'), message: text.optional(), change: change.optional() }).strict(),
 ]) satisfies z.ZodType<TurnOutcome>;
@@ -96,7 +99,7 @@ const start = z.object({ event: acceptedEvent, turn: TurnIdentitySchema, state, 
   value.event.conversationId === value.turn.conversationId && value.event.operationId === value.turn.operationId) satisfies z.ZodType<TurnStart>;
 
 const stateRequest = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('handoff_director_goal'), revision: version.refine((value) => value > 0) }).strict(),
+  z.object({ kind: z.literal('handoff_director_goal'), proposalId: z.uuid(), revision: version.refine((value) => value > 0) }).strict(),
   z.object({ kind: z.literal('add_director_manager'), repositoryDirectories: z.array(z.string().min(1)).min(1), githubAccount: GithubAccountSchema.optional() }).strict(),
   z.object({ kind: z.literal('set_manager_github_account'), managerId: z.string().regex(/^manager-[a-f0-9]{64}$/), githubAccount: GithubAccountSchema.nullable() }).strict(),
   z.object({ kind: z.literal('fire_director_manager'), managerId: z.string().regex(/^manager-[a-f0-9]{64}$/) }).strict(),

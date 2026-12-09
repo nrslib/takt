@@ -126,6 +126,6 @@ it('does not queue a summary instruction rejected by queue capacity or approve a
   approveSummary(context);
   await waitFor(() => expect(context.client.commands()).toEqual([
     { kind: 'message', text: getLabel('manager.goSummaryRequest', 'en'), display: false, requestProposal: true },
-    { kind: 'approve_summary', revision: 5, conversationId: managerConversationId },
+    { kind: 'approve_summary', proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 5, conversationId: managerConversationId },
   ]));
 });

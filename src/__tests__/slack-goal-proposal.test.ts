@@ -1,10 +1,10 @@
 import { expect, it } from 'vitest';
 import { buildSlackGoalProposal, parseSlackGoalProposal, SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS } from '../features/manager/slackGoalProposal.js';
 
-const pending = { revision: 4, managerId: `manager-${'a'.repeat(64)}`, repositoryDirectory: '/blog',
+const pending = { proposalId: '11111111-1111-4111-8111-111111111111', revision: 4, managerId: `manager-${'a'.repeat(64)}`, repositoryDirectory: '/blog',
   summary: { objective: 'Publish articles', outOfScope: ['Editing'], acceptanceCriteria: ['List articles'], constraints: [] } };
 
-it('shows the assignment and required contents with both revision-bound buttons', () => {
+it('shows the assignment and required contents with both proposal-and-revision-bound buttons', () => {
   const messages = buildSlackGoalProposal('director-id', pending, 'en');
   expect(messages).toHaveLength(1);
   for (const text of [pending.managerId, '/blog', 'Publish articles', 'Editing', 'List articles']) expect(messages[0]!.text).toContain(text);
@@ -14,8 +14,30 @@ it('shows the assignment and required contents with both revision-bound buttons'
   expect(actions.elements.map((element) => 'action_id' in element && element.action_id)).toEqual([SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS]);
   for (const element of actions.elements) {
     if (element.type !== 'button') throw new Error('Missing button');
-    expect(parseSlackGoalProposal(element.value!)).toEqual({ conversationId: 'director-id', revision: 4 });
+    expect(parseSlackGoalProposal(element.value!)).toEqual({ conversationId: 'director-id', proposalId: pending.proposalId, revision: 4 });
   }
+});
+
+it('distinguishes two proposals at the same revision in every emitted button', () => {
+  const other = { ...pending, proposalId: '22222222-2222-4222-8222-222222222222' };
+  for (const proposal of [pending, other]) {
+    const messages = buildSlackGoalProposal('director-id', proposal, 'en');
+    const values = messages.flatMap(({ blocks }) => blocks.flatMap((block) => block.type === 'actions'
+      ? block.elements.filter((element) => element.type === 'button').map((button) => button.value!) : []));
+    expect(values).toHaveLength(2);
+    for (const value of values) expect(parseSlackGoalProposal(value)).toEqual({
+      conversationId: 'director-id', proposalId: proposal.proposalId, revision: 4,
+    });
+  }
+});
+
+it.each([
+  { conversationId: 'director-id', revision: 4 },
+  { conversationId: 'director-id', proposalId: '', revision: 4 },
+  { conversationId: 'director-id', proposalId: pending.proposalId, revision: 0 },
+  { conversationId: 'director-id', proposalId: pending.proposalId, revision: Number.MAX_SAFE_INTEGER + 1 },
+])('rejects a button without a usable proposal identity and revision: %j', (value) => {
+  expect(parseSlackGoalProposal(JSON.stringify(value))).toBeUndefined();
 });
 
 it('splits long content without splitting surrogate pairs and places buttons only on the final message', () => {

@@ -180,5 +180,5 @@ export function accepted(value: Admission): asserts value is Extract<Admission, 
 
 export function turnState(): ConversationTurnState {
   return { version: 0, assignment: { kind: 'repository', repositoryDirectory: '/project' },
-    session: { provider: 'mock', model: null, sessionId: null }, revision: 0, pending: null, approval: null };
+    session: { provider: 'mock', model: null, sessionId: null }, revision: 0, proposals: [], approvals: [] };
 }

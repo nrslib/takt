@@ -13,7 +13,7 @@ function proposalEvent(): AcceptedEvent {
   return { eventId: 'director-proposal-4', requestId: 'director-proposal-4', operationId: randomUUID(),
     conversationId: managerId, source: 'director', acceptedSequence: 1, lane: 'other', occurredAt: new Date().toISOString(),
     event: { kind: 'director_message', directorConversationId: directorId, origin: 'human', text: 'Approved proposal',
-      repositoryDirectory: '/repository', registration: {
+      repositoryDirectory: '/repository', registration: { proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
         directorConversationId: directorId, revision: 4, managerId, repositoryDirectory: '/repository', summary: goalInput(),
       } } };
 }

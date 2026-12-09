@@ -96,7 +96,7 @@ function proposalFields(summary: ManagerGoalSummary) {
 // ワークスペースの会話は許可ルート外のリポジトリを含みうるため、cwd とは別に登録先を検証する。
 async function readAllowedPendingProposal(owner: ProposalOwner, allowedProjectRoot: string | undefined) {
   const store = new ConversationStateStore(await resolveDaemonConfigDirectory(getGlobalConfigDir()));
-  const pending = (await store.read(owner.conversationId))?.record.pending ?? null;
+  const pending = (await store.read(owner.conversationId))?.record.proposals[0] ?? null;
   if (pending !== null && !isPathAllowedByMcpRoot(pending.repositoryDirectory, allowedProjectRoot)) {
     throw new Error(`The pending goal proposal targets a repository outside the allowed project root: ${pending.repositoryDirectory}`);
   }
@@ -153,15 +153,12 @@ async function submitProposalCommand(
 async function submitOwnedProposalCommand(
   input: ApproveGoalProposalInput | RejectGoalProposalInput, deps: McpOperationDependencies,
   signal: AbortSignal,
-  buildCommand: (owner: ProposalOwner) => Extract<ConversationCommand, { kind: 'approve_summary' | 'dismiss_summary' }>,
+  buildCommand: (owner: ProposalOwner, proposalId: string) => Extract<ConversationCommand, { kind: 'approve_summary' | 'dismiss_summary' }>,
 ): Promise<OperationResult> {
   const owner = await resolveOwnedProposal(input, deps);
-  if (deps.allowedProjectRoot !== undefined) {
-    // revision ごとに保留中の案は一つなので、検査した案と daemon が扱う案を revision で結び付ける。
-    const pending = await readAllowedPendingProposal(owner, deps.allowedProjectRoot);
-    if (pending?.revision !== input.revision) return { kind: 'error', code: 'stale_summary', message: 'The displayed proposal has changed' };
-  }
-  return submitProposalCommand(buildCommand(owner), owner.identity, signal);
+  const pending = await readAllowedPendingProposal(owner, deps.allowedProjectRoot);
+  if (pending === null || pending.revision !== input.revision) return { kind: 'error', code: 'stale_summary', message: 'The displayed proposal has changed' };
+  return submitProposalCommand(buildCommand(owner, pending.proposalId), owner.identity, signal);
 }
 
 export async function approveTaktGoalProposal(
@@ -169,7 +166,7 @@ export async function approveTaktGoalProposal(
 ): Promise<CallToolResult> {
   try {
     const result = await submitOwnedProposalCommand(input, deps, signal,
-      (owner) => ({ kind: 'approve_summary', revision: input.revision, conversationId: owner.conversationId, requirePending: true }));
+      (owner, proposalId) => ({ kind: 'approve_summary', proposalId, revision: input.revision, conversationId: owner.conversationId, requirePending: true }));
     if (result.kind === 'error') throw new Error(`${result.code}: ${result.message}`);
     if (result.kind !== 'goal_registered') throw new Error(`Unexpected goal registration result: ${result.kind}`);
     return jsonResult({ revision: input.revision, goal: result.goal });
@@ -181,7 +178,7 @@ export async function rejectTaktGoalProposal(
 ): Promise<CallToolResult> {
   try {
     const result = await submitOwnedProposalCommand(input, deps, signal,
-      (owner) => ({ kind: 'dismiss_summary', revision: input.revision, conversationId: owner.conversationId }));
+      (owner, proposalId) => ({ kind: 'dismiss_summary', proposalId, revision: input.revision, conversationId: owner.conversationId }));
     if (result.kind === 'error') throw new Error(`${result.code}: ${result.message}`);
     if (result.kind !== 'notice') throw new Error(`Unexpected goal registration dismissal result: ${result.kind}`);
     return jsonResult({ revision: input.revision, notice: result.message });

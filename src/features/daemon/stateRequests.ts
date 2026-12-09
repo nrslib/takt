@@ -91,8 +91,8 @@ export function createDaemonStateRequests(options: {
     }
     if (source?.state.assignment.kind !== 'daemon' || turn.conversationId !== conversationId({ kind: 'daemon' })) return forbidden();
     if (request.kind === 'handoff_director_goal') {
-      if (context?.kind !== 'human_approval' || context.revision !== request.revision) return forbidden();
-      return { kind: 'event_accepted', admission: await handoffDirectorGoal(conversations, options.ingress, turn, request.revision, signal) };
+      if (context?.kind !== 'human_approval' || context.proposalId !== request.proposalId || context.revision !== request.revision) return forbidden();
+      return { kind: 'event_accepted', admission: await handoffDirectorGoal(conversations, options.ingress, turn, request.proposalId, request.revision, signal) };
     }
     if (request.kind === 'notify_director') {
       const managerResult = context?.kind === 'manager_result' ? context : undefined;

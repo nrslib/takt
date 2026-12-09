@@ -6,14 +6,14 @@ import { formatSummaryList, formatGoalSpecifications } from './summaryDisplay.js
 export const SLACK_GOAL_APPROVE = 'takt_goal_approve';
 export const SLACK_GOAL_DISMISS = 'takt_goal_dismiss';
 
-export function parseSlackGoalProposal(value: string): { conversationId: string; revision: number } | undefined {
+export function parseSlackGoalProposal(value: string): { conversationId: string; proposalId: string; revision: number } | undefined {
   let decoded: unknown;
   try { decoded = JSON.parse(value) as unknown; } catch { return undefined; }
   if (typeof decoded !== 'object' || decoded === null || Array.isArray(decoded)) return undefined;
   const fields = decoded as Record<string, unknown>;
-  if (Object.keys(fields).length !== 2 || typeof fields.conversationId !== 'string' || !Number.isSafeInteger(fields.revision)
-    || (fields.revision as number) < 0) return undefined;
-  return { conversationId: fields.conversationId, revision: fields.revision as number };
+  if (Object.keys(fields).length !== 3 || typeof fields.proposalId !== 'string' || fields.proposalId.length === 0 || typeof fields.conversationId !== 'string' || !Number.isSafeInteger(fields.revision)
+    || (fields.revision as number) < 1) return undefined;
+  return { conversationId: fields.conversationId, proposalId: fields.proposalId, revision: fields.revision as number };
 }
 
 export function buildSlackGoalProposal(conversationId: string, pending: PendingSummary, language: 'ja' | 'en',
@@ -49,7 +49,7 @@ export function buildSlackGoalProposal(conversationId: string, pending: PendingS
   flush();
   const final = messages.at(-1)!;
   if (final.text.length === 0) final.text = getLabel('manager.makeGoalDescription', language);
-  const value = JSON.stringify({ conversationId, revision: pending.revision });
+  const value = JSON.stringify({ conversationId, proposalId: pending.proposalId, revision: pending.revision });
   final.blocks.push({ type: 'actions', elements: [
     { type: 'button', action_id: SLACK_GOAL_APPROVE, text: { type: 'plain_text', text: getLabel('manager.slackGoalApprove', language) }, value },
     { type: 'button', action_id: SLACK_GOAL_DISMISS, text: { type: 'plain_text', text: dismissLabel ?? getLabel('manager.slackGoalDismiss', language) }, value },

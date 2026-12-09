@@ -64,7 +64,7 @@ describe.each(['manager', 'director'] as const)('%s のスキル入力', (screen
     client = new ManagerClientDouble({
       state: { conversationId: conversationId(screen === 'manager'
         ? { kind: 'repository', repositoryDirectory: cwd } : { kind: 'daemon' }),
-      assignment, revision: 1, pending: null, approval: null, running: null, interrupted: false },
+      assignment, revision: 1, proposals: [], approvals: [], running: null, interrupted: false },
       items: [{ kind: 'assignment', assignment }],
     });
   });
