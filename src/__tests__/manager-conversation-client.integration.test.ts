@@ -1528,7 +1528,12 @@ it('commits concurrent tools in completion delivery order and matches a delayed 
     expect(app.lastFrame()).toContain('later-success');
     expect(app.lastFrame()).toContain('Bash Ran background-command ✗');
     expect(app.lastFrame()).toContain('Grep Used Grep later-search ✓');
-    const expanded = await browseToolPage(app, '\x0f');
+    const pages = [await browseToolPage(app, '\x0f')];
+    for (let page = 0; page < 30 && currentToolPage().page.hasMore; page++) {
+      pages.push(await browseToolPage(app, '\x1b[6~'));
+    }
+    expect(currentToolPage().page.hasMore).toBe(false);
+    const expanded = pages.join('\n');
     expect(expanded.split('\n')).toContain('✗ Bash Ran');
     expect(expanded.split('\n')).toContain('✓ Grep Used Grep');
     expect(expanded).toContain('background-command');

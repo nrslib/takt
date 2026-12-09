@@ -235,7 +235,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     setPending(state?.proposals[0] ?? null);
     summaryApproval.reset();
     resetChoice();
-  }, [state?.revision, state?.proposals[0]?.proposalId]);
+  }, [state?.conversationId, state?.revision, state?.proposals[0]?.proposalId]);
   useEffect(() => {
     appendSummary(state);
   }, [state?.conversationId, state?.proposals[0], lang]);
