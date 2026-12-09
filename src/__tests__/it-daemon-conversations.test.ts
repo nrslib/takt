@@ -828,13 +828,14 @@ it.each(['ja', 'en'] as const)('updates the restored proposal on the same mounte
     const summaryDialogs = dialogs!.filter((dialog) => dialog.includes(confirmation));
     expect(summaryDialogs).toHaveLength(1);
     const contents = summaryDialogs[0]!.split('\n').slice(1, -1).map((row) => row.replace(/^│\s*|\s*│$/gu, ''));
-    expect(contents.slice(0, 4)).toEqual([
+    expect(contents.slice(0, 5)).toEqual([
       confirmation,
+      getLabel('manager.proposalDiscussion.action', language),
       getLabel('manager.verifyProposalQuintAction', language),
       getLabel('manager.summary.approve', language),
       getLabel('manager.summary.continue', language),
     ]);
-    expect(normalize(contents.slice(4).join(''))).toBe(normalize(getLabel('manager.summary.dismissHint', language)));
+    expect(normalize(contents.slice(5).join(''))).toBe(normalize(getLabel('manager.summary.dismissHint', language)));
   };
   writeLegacyConversation(fixture.directory, saved);
   fixture.release();

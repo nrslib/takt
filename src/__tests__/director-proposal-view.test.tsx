@@ -295,6 +295,30 @@ it.each(['approve_summary', 'dismiss_summary'] as const)('submits only the inspe
   expect(context.client.commands()).toHaveLength(1);
 });
 
+it.each([false, true])('attaches the displayed proposal to one Director message, with Esc detachment=%s', async (detach) => {
+  const context = fixture();
+  await inspectSecond(context);
+  context.app.stdin.write(DOWN);
+  context.app.stdin.write(UP);
+  context.app.stdin.write(ENTER);
+  const idAndRevision = context.b.proposalId.slice(0, 8) + ' v' + context.b.revision;
+  await vi.waitFor(() => expect(context.frame()).toContain(idAndRevision));
+  expect(context.client.commands()).toEqual([]);
+  if (detach) {
+    context.app.stdin.write(ESC);
+    await vi.waitFor(() => expect(context.frame()).not.toContain(idAndRevision));
+  }
+  for (const text of ['Discuss constraints', 'Next message']) {
+    context.app.stdin.write(text);
+    context.app.stdin.write(ENTER);
+  }
+  await vi.waitFor(() => expect(context.client.commands()).toEqual([
+    { kind: 'message', text: 'Discuss constraints',
+      ...(detach ? {} : { proposalReference: { proposalId: context.b.proposalId, revision: context.b.revision } }) },
+    { kind: 'message', text: 'Next message' },
+  ]));
+});
+
 it('verifies the inspected proposal without approving it and interrupts Quint from its detail', async () => {
   const context = fixture();
   await inspectSecond(context);

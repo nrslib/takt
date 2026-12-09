@@ -5,18 +5,18 @@ import { ManagerSummaryDialog } from '../features/manager/ManagerSummaryDialog.j
 import type { Submission } from '../features/manager/conversationPort.js';
 import { getLabel } from '../shared/i18n/index.js';
 import { stripAnsi } from '../shared/utils/text.js';
-import { managerConversationId, mount, showProposal, waitFor, typeAndSubmit, ESC, ENTER, UP, DOWN } from './helpers/manager-tui-fixtures.js';
+import { managerConversationId, mount, showProposal, waitFor, typeAndSubmit, promptFrame, finish, ESC, ENTER, UP, DOWN } from './helpers/manager-tui-fixtures.js';
 
 describe.each(['ja', 'en'] as const)('goal proposal confirmation in %s', (lang) => {
-  it.each(['dismiss', 'approve', 'quint'] as const)('shows the registration choices with %s selected', (choice) => {
+  it.each(['dismiss', 'approve', 'quint', 'discuss'] as const)('shows the registration choices with %s selected', (choice) => {
     const text = stripAnsi(renderToString(createElement(ManagerSummaryDialog, { choice, lang }), { columns: 120 }));
     const rows = text.split('\n').slice(1, -1).map((row) => row.replace(/^│\s*|\s*│$/gu, ''));
     expect(rows).toEqual(lang === 'ja' ? [
-      'この内容でゴールを登録しますか？', 'Quint で検証', '登録する', '登録せずに会話に戻る',
-      '会話に戻るか、修正内容を入力すると、この登録案は取り下げられます。',
+      'この内容でゴールを登録しますか？', 'このゴールについて話す', 'Quint で検証', '登録する', '登録せずに会話に戻る',
+      '「登録せずに会話に戻る」を選ぶか修正内容を直接入力すると、登録案を取り下げます。',
     ] : [
-      'Register this goal?', 'Verify with Quint', 'Register goal', 'Return to conversation without registering',
-      'Returning to the conversation or typing changes dismisses this proposal.',
+      'Register this goal?', 'Discuss this goal', 'Verify with Quint', 'Register goal', 'Return to conversation without registering',
+      'Choosing “Return to conversation without registering” or typing changes dismisses the proposal.',
     ]);
   });
 
@@ -29,6 +29,48 @@ describe.each(['ja', 'en'] as const)('goal proposal confirmation in %s', (lang) 
     await waitFor(() => expect(context.client.commands()).toEqual([
       { kind: 'verify_summary_quint', proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, conversationId: managerConversationId },
     ]));
+  });
+
+  it.each([false, true])('attaches the selected proposal to one message, with Esc detachment=%s', async (detach) => {
+    const context = mount(lang);
+    await showProposal(context);
+    for (let index = 0; index < 3; index++) context.app.stdin.write(UP);
+    context.app.stdin.write(ENTER);
+    await waitFor(() => expect(context.app.lastFrame()).toContain('aaaaaaaa v4'));
+    expect(context.client.commands()).toEqual([]);
+    if (detach) {
+      context.app.stdin.write(ESC);
+      await waitFor(() => expect(context.app.lastFrame()).not.toContain('aaaaaaaa v4'));
+    }
+    context.app.stdin.write('Discuss constraints');
+    await waitFor(() => expect(promptFrame(context)).toContain('Discuss constraints'));
+    context.app.stdin.write(ENTER);
+    const firstCommand = { kind: 'message', text: 'Discuss constraints',
+      ...(detach ? {} : { proposalReference: { proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4 } }) };
+    await waitFor(() => expect(context.client.commands()).toEqual([firstCommand]));
+    await finish(context, 'Discussion received');
+    context.app.stdin.write('Next message');
+    await waitFor(() => expect(promptFrame(context)).toContain('Next message'));
+    context.app.stdin.write(ENTER);
+    await waitFor(() => expect(context.client.commands()).toEqual([firstCommand, { kind: 'message', text: 'Next message' }]));
+  });
+
+  it('does not dismiss the revised proposal while composing a message attached to the prior revision', async () => {
+    const context = mount(lang);
+    await showProposal(context);
+    for (let index = 0; index < 3; index++) context.app.stdin.write(UP);
+    context.app.stdin.write(ENTER);
+    await waitFor(() => expect(context.app.lastFrame()).toContain('aaaaaaaa v4'));
+    const current = context.client.getSnapshot().state!;
+    context.client.change({ state: { ...current, revision: 5, proposals: current.proposals.map((proposal) => ({ ...proposal, revision: 5 })) } });
+
+    context.app.stdin.write('Discuss the displayed revision');
+    await waitFor(() => expect(promptFrame(context)).toContain('Discuss the displayed revision'));
+    context.app.stdin.write(ENTER);
+
+    await waitFor(() => expect(context.client.commands()).toEqual([{ kind: 'message', text: 'Discuss the displayed revision',
+      proposalReference: { proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4 } }]));
+    expect(context.client.getSnapshot().state?.proposals[0]?.revision).toBe(5);
   });
 
   it.each(['running', 'queued', 'sending'] as const)('switches Escape guidance between idle and %s processing', async (phase) => {

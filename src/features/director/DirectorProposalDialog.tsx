@@ -25,6 +25,7 @@ export function DirectorProposalDialog({ proposals, lang }: {
       {proposals.canDecide && <>
         <Text inverse={view.detail.choice === 'approve_summary'}>{getLabel('manager.summary.approve', lang)}</Text>
         <Text inverse={view.detail.choice === 'verify_summary_quint'}>{getLabel('manager.verifyProposalQuintAction', lang)}</Text>
+        <Text inverse={view.detail.choice === 'discuss'}>{getLabel('manager.proposalDiscussion.action', lang)}</Text>
         <Text inverse={view.detail.choice === 'dismiss_summary'}>{getLabel('director.dismissProposal', lang)}</Text>
       </>}
       <Text dimColor>{proposals.verifying ? getLabel('manager.verifyProposalInterruptHint', lang)

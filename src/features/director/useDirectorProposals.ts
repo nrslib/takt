@@ -1,3 +1,4 @@
+import type { PendingSummary } from '../../infra/conversations/schema.js';
 import type { Key } from 'ink';
 import { useEffect, useRef, useState } from 'react';
 import type { ConversationClientSnapshot, ConversationIpcClient } from '../manager/conversationIpcClient.js';
@@ -8,8 +9,9 @@ import { sanitizeSensitiveText } from '../../shared/utils/sensitiveText.js';
 import { toSingleLineText } from '../tui/displayText.js';
 import { getErrorMessage } from '../../shared/utils/error.js';
 
-type Choice = 'approve_summary' | 'verify_summary_quint' | 'dismiss_summary';
-const choices: readonly Choice[] = ['approve_summary', 'verify_summary_quint', 'dismiss_summary'];
+type Command = 'approve_summary' | 'verify_summary_quint' | 'dismiss_summary';
+type Choice = Command | 'discuss';
+const choices: readonly Choice[] = ['approve_summary', 'verify_summary_quint', 'discuss', 'dismiss_summary'];
 type Navigation = { proposalId: string | null; detail: { revision: number; offset: number; choice: Choice | null } | null };
 type Operation = { operationId?: string };
 
@@ -33,6 +35,7 @@ export function useDirectorProposals(
   report: (message: string) => void,
   reportResult: (result: OperationResult) => void,
   refresh: () => void,
+  discussProposal: (proposal: PendingSummary) => void,
 ) {
   const [navigation, setNavigation] = useState<Navigation | null>(null);
   const latest = useRef<Navigation | null>(null);
@@ -83,7 +86,7 @@ export function useDirectorProposals(
       && !snapshot.items.some((item) => item.kind === 'user_message' && item.pending && item.operationId === id)) finishOperation();
   }, [snapshot]);
 
-  const submit = (view: Navigation, choice: Choice): void => {
+  const submit = (view: Navigation, choice: Command): void => {
     const source = client.getSnapshot();
     const proposal = source.state?.proposals.find((candidate) => candidate.proposalId === view.proposalId);
     if (operation.current !== null || source.state === null || source.connection !== 'connected' || source.readStatus !== 'complete'
@@ -125,7 +128,12 @@ export function useDirectorProposals(
         const index = currentChoice === null ? (key.upArrow ? 0 : choices.length - 1)
           : Math.max(0, Math.min(choices.length - 1, choices.indexOf(currentChoice) + (key.upArrow ? -1 : 1)));
         update({ ...view, detail: { ...view.detail, choice: choices[index]! } });
-      } else if (key.return && view.detail.choice !== null && canDecide) submit(view, view.detail.choice);
+      } else if (key.return && view.detail.choice !== null && canDecide) {
+        if (view.detail.choice === 'discuss') {
+          discussProposal(proposal);
+          update(null);
+        } else submit(view, view.detail.choice);
+      }
     } else if (key.upArrow || key.downArrow || key.pageUp || key.pageDown || key.return) {
       const currentIndex = Math.max(0, available.findIndex((candidate) => candidate.proposalId === view.proposalId));
       const step = key.upArrow ? -1 : key.downArrow ? 1 : key.pageUp ? -pageSize : key.pageDown ? pageSize : 0;

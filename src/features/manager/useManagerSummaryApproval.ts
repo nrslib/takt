@@ -2,14 +2,19 @@ import { useRef, useState } from 'react';
 import type { Key } from 'ink';
 import type { PendingSummary } from '../../infra/conversations/schema.js';
 
-export type GoalProposalChoice = 'quint' | 'approve' | 'dismiss';
+export type GoalProposalChoice = 'quint' | 'approve' | 'dismiss' | 'discuss';
+
+const choices: readonly GoalProposalChoice[] = ['discuss', 'quint', 'approve', 'dismiss'];
 
 export function moveGoalProposalChoice(choice: GoalProposalChoice, up: boolean): GoalProposalChoice {
-  if (up) return choice === 'dismiss' ? 'approve' : 'quint';
-  return choice === 'quint' ? 'approve' : 'dismiss';
+  const index = choices.indexOf(choice) + (up ? -1 : 1);
+  return choices[Math.max(0, Math.min(choices.length - 1, index))]!;
 }
 
-export function useManagerSummaryApproval({ dismissSummary }: { dismissSummary: (proposal: PendingSummary) => Promise<void> }) {
+export function useManagerSummaryApproval({ dismissSummary, discussProposal }: {
+  dismissSummary: (proposal: PendingSummary) => Promise<void>;
+  discussProposal: (proposal: PendingSummary) => void;
+}) {
   const selected = useRef<GoalProposalChoice>('dismiss');
   const [choice, setChoice] = useState<GoalProposalChoice>('dismiss');
   const reset = () => {
@@ -32,7 +37,11 @@ export function useManagerSummaryApproval({ dismissSummary }: { dismissSummary: 
     }
     if (key.return) {
       if (selected.current === 'dismiss') dismiss(target);
-      else {
+      else if (selected.current === 'discuss') {
+        discussProposal(target);
+        setPending(null);
+        reset();
+      } else {
         void submit(selected.current === 'approve' ? 'approve_summary' : 'verify_summary_quint', target);
         reset();
       }

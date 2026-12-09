@@ -13,7 +13,7 @@ import { CLEAR_COMMAND, MAKE_GOAL_COMMAND } from './conversationCommands.js';
 
 export function useManagerInput({
   exiting, active, isRegistering, savingAnswer, editorRef, edit, submit, onExit, contentWidth, canApprove, abortTurn,
-  abortConfirmation, questionAnswer, summaryApproval, selection, selectTarget, confirmGoalOperation, saveAnswer, submitProposal, onInputUnavailable,
+  abortConfirmation, questionAnswer, summaryApproval, selection, selectTarget, confirmGoalOperation, saveAnswer, submitProposal, hasProposalAttachment, clearProposalDiscussion, onInputUnavailable,
   openMenu, slashCompletion, isEpicsOpen, openEpics, handleEpicInput, browseTools, images, currentHandlers,
 }: {
   images: ReturnType<typeof useManagerImages>;
@@ -37,6 +37,8 @@ export function useManagerInput({
   confirmGoalOperation: (target: ManagerGoalConfirmationTarget) => Promise<void>;
   saveAnswer: SaveManagerAnswer;
   submitProposal: (kind: 'approve_summary' | 'verify_summary_quint', target: PendingSummary) => Promise<void>;
+  hasProposalAttachment: boolean;
+  clearProposalDiscussion: () => boolean;
   onInputUnavailable: (confirming: ManagerGoalConfirmationTarget['kind']) => void;
   openMenu: (kind: ManagerSelectionCommand) => void;
   isEpicsOpen: () => boolean;
@@ -47,7 +49,7 @@ export function useManagerInput({
 }): void {
   const { abortTarget } = abortConfirmation;
   const { answerTarget, discussion, finishDiscussion } = questionAnswer;
-  const { pending } = summaryApproval;
+  const pending = hasProposalAttachment ? null : summaryApproval.pending;
   const editDraft = (next: EditorState): void => {
     if (!isRegistering() && pending !== null
       && answerTarget === null && discussion === null && !selection.isOpen() && abortTarget === null
@@ -117,6 +119,7 @@ export function useManagerInput({
       abortTurn();
       return;
     }
+    if (key.escape && clearProposalDiscussion()) return;
     if (isRegistering() && key.escape) {
       return;
     }

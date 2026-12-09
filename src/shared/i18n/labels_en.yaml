@@ -526,6 +526,16 @@ manager:
   verifyRepositoryRequired: "Which repository should be verified? Specify the repository, create a proposal with /make-goal, and run /verify again."
   verifyProposalRevision: "Verification for proposal revision {revision}"
   verifyProposalQuintGenerationFailed: "Could not generate a Quint specification for this proposal."
+  verifyProposalQuintOutcome:
+    feedback_error: "Could not interpret the Quint verification result."
+    checker_error: "Could not complete Quint verification."
+    needs_clarification: "Please clarify the requirements of the goal registration proposal."
+    cannot_repair: "Could not identify a repair that preserves the goal proposal requirements."
+    retry_limit: "Quint model repair reached its retry limit."
+    targets_changed: "The Quint verification targets changed, so the result was not saved."
+  proposalDiscussion:
+    action: "Discuss this goal"
+    attached: "Proposal {id} v{revision} · Esc to detach · {objective}"
   verifyProposalQuintAdded: "Saved the verified Quint source and replay trace in proposal revision {revision}. Review it before registering the goal."
   verifyProposalInterruptHint: "Esc Interrupt Quint verification"
   verifyProposalQuintAction: "Verify with Quint"
@@ -638,7 +648,7 @@ manager:
     none: "None"
     approve: "Register goal"
     continue: "Return to conversation without registering"
-    dismissHint: "Returning to the conversation or typing changes dismisses this proposal."
+    dismissHint: "Choosing “Return to conversation without registering” or typing changes dismisses the proposal."
   inputUnavailableDuringAbort: "Cannot enter input during abort confirmation. Finish the confirmation before typing."
   inputUnavailableDuringDelete: "Cannot enter input during delete confirmation. Finish the confirmation before typing."
   conversationFailureNotification: |-

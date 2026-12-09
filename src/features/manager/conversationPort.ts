@@ -12,8 +12,10 @@ import type { DirectorNoticeAttribution } from '../director/notificationDisplay.
 
 export type ConversationDisplayAssignment = ManagerAssignment | { readonly kind: 'daemon'; readonly repositoryDirectories: readonly string[] };
 
+export type ProposalReference = { proposalId: string; revision: number };
+
 export type ConversationCommand =
-  | { kind: 'message'; text: string; display?: boolean; requestProposal?: boolean; imageAttachmentIds?: string[] }
+  | { kind: 'message'; text: string; display?: boolean; requestProposal?: boolean; imageAttachmentIds?: string[]; proposalReference?: ProposalReference }
   | { kind: 'approve_summary'; proposalId: string; revision: number; conversationId: string; requirePending?: boolean }
   | { kind: 'verify_summary_quint'; proposalId: string; revision: number; conversationId: string }
   | { kind: 'dismiss_summary'; proposalId: string; revision: number; conversationId: string }

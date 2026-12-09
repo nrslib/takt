@@ -1,3 +1,4 @@
+import { useProposalDiscussion } from './useProposalDiscussion.js';
 import { useManagerImages } from './useManagerImages.js';
 import { basename } from 'node:path';
 import { Box, Text, useStdout } from 'ink';
@@ -177,8 +178,10 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     }
     finally { submitting.current--; if (mounted.current) setSending(submitting.current > 0); }
   };
+  const proposalDiscussion = useProposalDiscussion();
   const summaryApproval = useManagerSummaryApproval({
     dismissSummary: (proposal) => submitProposal('dismiss_summary', proposal),
+    discussProposal: proposalDiscussion.select,
   });
   const { pending, setPending } = summaryApproval;
   const edit = (next: EditorState): void => { editorRef.current = next; setEditor(next); };
@@ -223,7 +226,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     setPending(state?.proposals[0] ?? null);
     summaryApproval.reset();
     resetChoice();
-  }, [state?.revision, state?.proposals[0]]);
+  }, [state?.revision, state?.proposals[0]?.proposalId]);
   useEffect(() => {
     if (state?.proposals[0] == null) return;
     const key = `${state.conversationId}:${state.proposals[0]!.revision}`;
@@ -382,6 +385,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
   const submit = (text: string): void => {
     const discussing = finishDiscussion();
     const summaryRequest = discussing === null && text.trim() === MAKE_GOAL_COMMAND;
+    const proposalReference = discussing === null && !['/verify', CLEAR_COMMAND].includes(text.trim()) ? proposalDiscussion.take() : undefined;
     if (summaryRequest) setSummarizing(true);
     resetChoice();
     const sending = messageQueue.current.then(async () => {
@@ -392,7 +396,8 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
       if (prepared.kind === 'error') { append(prepared.message); return; }
       const command = summaryRequest ? makeGoalRequest(lang) : { kind: 'message' as const,
         text: discussing === null ? prepared.text : questionDiscussionMessage(discussing, prepared.text, lang) };
-      void send({ ...command, ...(resolved.ids.length === 0 ? {} : { imageAttachmentIds: resolved.ids }) },
+      void send({ ...command, ...(proposalReference === undefined ? {} : { proposalReference }),
+        ...(resolved.ids.length === 0 ? {} : { imageAttachmentIds: resolved.ids }) },
       (accepted) => {
         if (summaryRequest) summaryOperation.current = accepted;
         if (discussing === null && text.trim() === CLEAR_COMMAND) clearOperation.current = accepted;
@@ -470,7 +475,8 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     },
     notice: setImageNotice,
   });
-  const summaryVisible = !epicsOpen && !isRegistering(snapshot) && pending !== null && selection.selection === null && !questionInput && abortTarget === null;
+  const summaryVisible = proposalDiscussion.target === null && !epicsOpen && !isRegistering(snapshot) && pending !== null && selection.selection === null && !questionInput && abortTarget === null;
+  const proposalAttachment = !questionInput && conversationInput ? proposalDiscussion.target : null;
   const selectingSummary = summaryVisible && editor.text === '';
   const repositoryDirectories = currentAssignment.repositoryDirectories;
   const startupRepositoryDirectory = assignment.startupRepositoryDirectory ?? cwd;
@@ -546,7 +552,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
   }
   const toolContentHeight = epicsOpen || selection.selection !== null || answerTarget !== null || abortTarget !== null ? 0
     : Math.max(0, (rows ?? 24) - promptRows - 2 - completionRows - 1 - hintRows - queueRows
-      - (splitStatus ? 2 : 1) - (summaryVisible ? 7 : 0) - Number(discussion !== null)
+      - (splitStatus ? 2 : 1) - (summaryVisible ? 8 : 0) - Number(discussion !== null) - Number(proposalAttachment !== null)
       - Number(snapshot.connection !== 'connected') - Number(snapshot.readStatus !== 'complete') - Number(state?.interrupted === true));
   const toolHeight = tools.height(toolContentHeight);
   useManagerInput({
@@ -562,6 +568,8 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     },
     abortConfirmation, questionAnswer, summaryApproval, selection, selectTarget,
     confirmGoalOperation: (target) => changeGoal(target.kind, target.goal, true, target.retry), saveAnswer, submitProposal, openMenu,
+    hasProposalAttachment: proposalDiscussion.target !== null,
+    clearProposalDiscussion: () => proposalDiscussion.take() !== undefined,
     isEpicsOpen: epics.isOpen, openEpics,
     handleEpicInput: (key) => epics.handleInput(key, Math.max(0, epicDetailLines.length - epicPageRows), epicPageRows),
     slashCompletion,
@@ -597,6 +605,10 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
       lines={queuedMessages.slice(0, queueRows - 1).map((message) => sanitizeSensitiveText(message))} />}
     {discussion !== null && <Text bold wrap="truncate-end">{getLabel('manager.discussionHeading', lang, {
       id: discussion.pending.question.id.slice(0, 8), project: toDisplayText(questionProject(discussion.pending)),
+    })}</Text>}
+    {proposalAttachment !== null && <Text dimColor wrap="truncate-end">{getLabel('manager.proposalDiscussion.attached', lang, {
+      objective: toDisplayText(sanitizeSensitiveText(proposalAttachment.objective)), id: proposalAttachment.proposalId.slice(0, 8),
+      revision: String(proposalAttachment.revision),
     })}</Text>}
     <PromptInput text={visibleEditor.text} cursor={visibleEditor.cursor} contentWidth={contentWidth}
       placeholder={discussion !== null ? getLabel('manager.discussionPlaceholder', lang)

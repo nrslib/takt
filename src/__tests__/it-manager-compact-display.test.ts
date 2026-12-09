@@ -448,7 +448,7 @@ describe('manager summary transcript and terminal height', () => {
     } finally { context.dispose(); }
   });
 
-  it.each(['ja', 'en'] as const)('keeps the live area within twenty-four rows with three summary choices and a bottom status line in %s', async (lang) => {
+  it.each(['ja', 'en'] as const)('keeps the live area within twenty-four rows with four summary choices and a bottom status line in %s', async (lang) => {
     const context = mountTerminal(lang);
     try {
       await waitFor(() => expect(prompt().disabled).toBe(true));
@@ -468,8 +468,8 @@ describe('manager summary transcript and terminal height', () => {
       const contents = contentRows(dialog);
       expect(contents.length).toBeGreaterThanOrEqual(5);
       expect(contents[0]!.length).toBeGreaterThan(0);
-      expect(contents.slice(1, 4)).toEqual([getLabel('manager.verifyProposalQuintAction', lang), approve, resume]);
-      expect(contents.slice(4).join('').replace(/\s/gu, '')).toBe(getLabel('manager.summary.dismissHint', lang).replace(/\s/gu, ''));
+      expect(contents.slice(1, 5)).toEqual([getLabel('manager.proposalDiscussion.action', lang), getLabel('manager.verifyProposalQuintAction', lang), approve, resume]);
+      expect(contents.slice(5).join('').replace(/\s/gu, '')).toBe(getLabel('manager.summary.dismissHint', lang).replace(/\s/gu, ''));
       if (lang === 'en') expect(contents.join('\n')).not.toMatch(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u);
     } finally { context.dispose(); }
   });

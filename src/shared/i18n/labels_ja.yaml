@@ -526,6 +526,16 @@ manager:
   verifyRepositoryRequired: "どのリポジトリの仕様を検証しますか？対象を伝えて /make-goal で登録案を作成し、もう一度 /verify を実行してください。"
   verifyProposalRevision: "登録案の版 {revision} の検証結果"
   verifyProposalQuintGenerationFailed: "登録案から Quint の仕様を生成できませんでした。"
+  verifyProposalQuintOutcome:
+    feedback_error: "Quint の検査結果を解釈できませんでした。"
+    checker_error: "Quint の検査を完了できませんでした。"
+    needs_clarification: "ゴール登録案の要件を確認してください。"
+    cannot_repair: "ゴール登録案の要件を保つ修正を特定できませんでした。"
+    retry_limit: "Quint モデルの自動修正が上限に達しました。"
+    targets_changed: "Quint の検査対象が変更されたため結果を反映しませんでした。"
+  proposalDiscussion:
+    action: "このゴールについて話す"
+    attached: "登録案 {id} v{revision} · Esc で添付解除 · {objective}"
   verifyProposalQuintAdded: "検証した Quint の本文とトレースを登録案の版 {revision} に反映しました。登録する前に確認してください。"
   verifyProposalInterruptHint: "Esc Quint の検証を中断"
   verifyProposalQuintAction: "Quint で検証"
@@ -638,7 +648,7 @@ manager:
     none: "なし"
     approve: "登録する"
     continue: "登録せずに会話に戻る"
-    dismissHint: "会話に戻るか、修正内容を入力すると、この登録案は取り下げられます。"
+    dismissHint: "「登録せずに会話に戻る」を選ぶか修正内容を直接入力すると、登録案を取り下げます。"
   inputUnavailableDuringAbort: "中止の確認中は文字を入力できません。確認を終えてから入力してください。"
   inputUnavailableDuringDelete: "削除の確認中は文字を入力できません。確認を終えてから入力してください。"
   conversationFailureNotification: |-

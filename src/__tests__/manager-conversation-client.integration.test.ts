@@ -207,11 +207,11 @@ it.each((['Manager', 'Director'] as const).flatMap((view) => [
 
 it.each(['Manager', 'Director'] as const)('routes Esc during Quint verification in %s based on the displayed proposal', async (view) => {
   const release = deferred<void>();
-  const verify = vi.spyOn(proposalVerification, 'verifyQuintProposal').mockImplementation(async (_proposal, _cwd, _lang, signal) => {
+  const verify = vi.spyOn(proposalVerification, 'verifyQuintProposal').mockImplementation(async (_proposal, { signal }) => {
     signal.addEventListener('abort', () => release.resolve(), { once: true });
     await release.promise;
     signal.throwIfAborted();
-    return { message: 'Quint finished' };
+    return { kind: 'reported', message: 'Quint finished' };
   });
   if (view === 'Director') {
     client.close();
@@ -260,7 +260,7 @@ it.each(['Manager', 'Director'] as const)('routes Esc during Quint verification 
     }
     await waitFor(() => expect(verify).toHaveBeenCalledOnce());
     await waitFor(() => expect(client.getSnapshot().state?.running?.kind).toBe('verify_summary_quint'));
-    const signal = verify.mock.calls[0]![3];
+    const { signal } = verify.mock.calls[0]![1];
     await client.refresh(); await complete();
     expect(client.getSnapshot().state?.running?.kind).toBe('verify_summary_quint');
 
@@ -302,7 +302,7 @@ it('restores the completed Quint proposal and approves its new revision on the s
   const verified = { quint: 'module export { action init = true }', quintTrace: 'approved trace' };
   const verify = vi.spyOn(proposalVerification, 'verifyQuintProposal').mockImplementation(async () => {
     await finish.promise;
-    return { message: 'Quint finished while offline', verified };
+    return { kind: 'passed', message: 'Quint finished while offline', verified };
   });
   const registration = vi.spyOn(goalService, 'registerReservedGoal').mockImplementation(async ({ id, specifications }) => {
     const goal = { ...goalRecord(), id, specifications };
@@ -379,7 +379,7 @@ it('can approve a workspace proposal on the same Manager screen after reconnecti
   const finish = deferred<void>();
   const verify = vi.spyOn(proposalVerification, 'verifyQuintProposal').mockImplementation(async () => {
     await finish.promise;
-    return { message: 'Repository verification finished offline' };
+    return { kind: 'reported', message: 'Repository verification finished offline' };
   });
   const register = vi.spyOn(goalService, 'registerReservedGoal').mockImplementation(async ({ id }) => {
     const goal = { ...goalRecord(), id };
@@ -441,10 +441,10 @@ function disconnectBeforeNextAcceptance(): Promise<string> {
 it('blocks a duplicate Quint check after reconnecting without its acceptance response and allows a retry after failure', async () => {
   const finish = deferred<void>();
   const verify = vi.spyOn(proposalVerification, 'verifyQuintProposal')
-    .mockResolvedValue({ message: 'Quint retry finished' })
+    .mockResolvedValue({ kind: 'reported', message: 'Quint retry finished' })
     .mockImplementationOnce(async () => {
       await finish.promise;
-      return { message: 'Quint did not pass' };
+      return { kind: 'reported', message: 'Quint did not pass' };
     });
   const connections = observeIpcConnections();
   await client.connect(); await complete();
@@ -497,7 +497,7 @@ it('rejects a duplicate queued Quint check after reconnecting without its accept
     await finish.promise;
     return { message: 'Ordinary /verify finished', summary: null, sessionId: 'session', assignment: input.assignment };
   });
-  const verify = vi.spyOn(proposalVerification, 'verifyQuintProposal').mockResolvedValue({ message: 'Quint did not pass' });
+  const verify = vi.spyOn(proposalVerification, 'verifyQuintProposal').mockResolvedValue({ kind: 'reported', message: 'Quint did not pass' });
   const connections = observeIpcConnections();
   await client.connect(); await complete();
   const { conversationId: id, proposals: [pending] } = client.getSnapshot().state!;
@@ -561,7 +561,7 @@ it.each(['Manager', 'Director'] as const)('deduplicates Slack Quint delivery for
     await release.promise;
     await markSettled(...args);
   });
-  const verify = vi.spyOn(proposalVerification, 'verifyQuintProposal').mockResolvedValue({ message: 'Quint did not pass' });
+  const verify = vi.spyOn(proposalVerification, 'verifyQuintProposal').mockResolvedValue({ kind: 'reported', message: 'Quint did not pass' });
   const postThread = vi.fn<SlackClient['postThreadMessage']>().mockResolvedValue({ kind: 'delivered' });
   const postChannel = vi.fn<SlackClient['postMessage']>().mockResolvedValue({ kind: 'delivered', parentTs: '1700000000.000001' });
   const slack: SlackClient = {
@@ -629,7 +629,7 @@ it('approves a Quint proposal after a later /clear completes during disconnectio
   const verified = { quint: 'module export { action init = true }', quintTrace: 'approved trace' };
   const verify = vi.spyOn(proposalVerification, 'verifyQuintProposal').mockImplementation(async () => {
     await finish.promise;
-    return { message: 'Quint diagnostics before the clear', verified };
+    return { kind: 'passed', message: 'Quint diagnostics before the clear', verified };
   });
   const registration = vi.spyOn(goalService, 'registerReservedGoal').mockImplementation(async ({ id, specifications }) => {
     const goal = { ...goalRecord(), id, specifications };

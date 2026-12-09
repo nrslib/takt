@@ -21,7 +21,7 @@ import type { ConversationChange } from '../core/daemon/messages.js';
 import { ConversationCommandSchema } from '../features/manager/conversationCommands.js';
 import { getLabel } from '../shared/i18n/index.js';
 import { createManagerTurnExecutor } from '../features/manager/turnExecutor.js';
-import { runFormalSpecVerification, cleanupFormalSpecVerificationArtifacts } from '../features/interactive/formalSpecVerification.js';
+import { runFormalSpecVerification, cleanupFormalSpecVerificationArtifacts, type FormalSpecVerificationResult } from '../features/interactive/formalSpecVerification.js';
 import type { ProviderAgent } from '../infra/providers/types.js';
 import { makeProvider } from './test-helpers.js';
 import * as fsPromises from 'node:fs/promises';
@@ -1801,6 +1801,9 @@ it('rejects a role-generated or externally supplied trace before it can be appro
   expect(f.state().proposals).toEqual([]);
 });
 
+const acceptQuintFeedback = { persona: 'quint-proposal-feedback', status: 'done' as const, content: '',
+  structuredOutput: { decision: 'accept', source: null, message: null }, timestamp: new Date() };
+
 it.each(['repository', 'director'] as const)('adds exactly the verified Quint to the pending %s proposal for subsequent approval', async (kind) => {
   const f = fixture();
   const revision = f.input.state.revision;
@@ -1820,9 +1823,11 @@ it.each(['repository', 'director'] as const)('adds exactly the verified Quint to
     command: { kind: 'verify_summary_quint', proposalId: proposal.proposalId, revision, conversationId: f.input.turn.conversationId } };
   const source = 'module export {\n  action init = true\n}';
   doubles.formalSpec.mockReturnValue({ mode: false, comments: false, modelCheckTimeoutSeconds: 42 });
-  doubles.generateQuint.mockResolvedValue({ persona: 'quint-proposal', status: 'done', content: '```quint\n' + source + '\n```', timestamp: new Date() });
+  doubles.generateQuint.mockResolvedValueOnce({ persona: 'quint-proposal', status: 'done', content: '```quint\n' + source + '\n```', timestamp: new Date() })
+    .mockResolvedValueOnce(acceptQuintFeedback);
   vi.mocked(runFormalSpecVerification).mockResolvedValue({ verdict: 'passed', verificationStarted: true,
-    quint: { status: 'passed' }, alloy: { status: 'skipped' }, quintTrace: 'approved trace' });
+    quint: { status: 'passed', verify: { status: 'passed' } }, alloy: { status: 'skipped' },
+    quintFeedback: { targets: { invariants: [], temporal: [], scenarios: [] } }, quintTrace: 'approved trace' });
   const outcome = await f.service.execute(f.input, f.io);
   const updated = {
     ...proposal, revision: revision + 1, summary: { ...proposal.summary, specifications: {
@@ -1834,11 +1839,12 @@ it.each(['repository', 'director'] as const)('adds exactly the verified Quint to
   } } });
   if (kind === 'director' && outcome.kind === 'completed') expect(outcome.proposalEvent?.proposals).toEqual([updated]);
   expect(runFormalSpecVerification).toHaveBeenCalledExactlyOnceWith({ quint: [source], alloy: [] }, '/repository',
-    { abortSignal: f.io.signal, modelCheckTimeoutSeconds: 42, captureQuintTrace: true });
+    { abortSignal: f.io.signal, modelCheckTimeoutSeconds: 42, captureQuintTrace: true, captureQuintFeedback: true });
   const [prompt, options] = doubles.generateQuint.mock.calls[0]!;
   expect(JSON.parse(prompt)).toMatchObject({ repositoryDirectory: '/repository', objective: 'Export',
     acceptanceCriteria: ['Check specifications'], gherkin: 'Feature: Export' });
   expect(options).toMatchObject({ allowedTools: [], internalAgentIsolation: 'strict-readonly' });
+  expect(JSON.parse(doubles.generateQuint.mock.calls[1]![0])).toMatchObject({ machinePassed: true, source, revision });
   expect(doubles.register).not.toHaveBeenCalled();
   expect(f.request).not.toHaveBeenCalled();
   const saved = updated;
@@ -1855,32 +1861,175 @@ it.each(['repository', 'director'] as const)('adds exactly the verified Quint to
   }
 });
 
-it.each(['existing', 'failed', 'interrupted'] as const)('keeps the proposal unchanged when Quint verification is %s', async (scenario) => {
+it.each(['slack repeat', 'checker error', 'interrupted'] as const)('keeps the proposal unchanged on %s', async (scenario) => {
   const f = fixture();
   const revision = f.input.state.revision;
   const original = '\nmodule original {}\r\n';
   const proposal = { proposalId: randomUUID(), revision, repositoryDirectory: '/repository', summary: {
     objective: 'Export', outOfScope: [], acceptanceCriteria: ['Check specifications'], constraints: [],
-    specifications: scenario === 'existing' ? { quint: original, quintTrace: 'approved trace' } : { gherkin: 'Feature: Export' },
+    specifications: scenario === 'slack repeat' ? { quint: original, quintTrace: 'approved trace' } : { gherkin: 'Feature: Export' },
   } };
   f.input.state.proposals = [proposal];
   f.input.event.event = { kind: 'human_command', speaker: { namespace: 'human', id: 'test' },
     command: { kind: 'verify_summary_quint', proposalId: proposal.proposalId, revision, conversationId: f.input.turn.conversationId } };
   doubles.generateQuint.mockResolvedValue({ persona: 'quint-proposal', status: 'done',
     content: '```quint\nmodule generated {}\n```', timestamp: new Date() });
-  const verdict = scenario === 'failed' ? 'failed' : 'passed';
+  if (scenario === 'slack repeat') f.input.event.source = 'slack';
+  const verdict = scenario === 'checker error' ? 'failed' : 'passed';
   vi.mocked(runFormalSpecVerification).mockImplementation(async () => {
     if (scenario === 'interrupted') f.controller.abort();
     return { verdict, verificationStarted: true, quint: { status: verdict }, alloy: { status: 'skipped' },
-      ...(scenario === 'existing' ? { quintTrace: 'approved trace' } : {}) };
+      ...(scenario === 'slack repeat' ? { quintTrace: 'approved trace' } : {}) };
   });
   const outcome = await f.service.execute(f.input, f.io);
   expect(outcome.kind).toBe(scenario === 'interrupted' ? 'interrupted' : 'completed');
+  if (scenario === 'checker error') expect(outcome).toMatchObject({ result: { kind: 'error', code: 'quint_checker_error' } });
   expect(outcome.change?.proposal).toBeUndefined();
   expect(doubles.register).not.toHaveBeenCalled();
-  expect(doubles.generateQuint).toHaveBeenCalledTimes(scenario === 'existing' ? 0 : 1);
-  if (scenario === 'existing') expect(runFormalSpecVerification).toHaveBeenCalledWith(
+  expect(doubles.generateQuint).toHaveBeenCalledTimes(scenario === 'slack repeat' ? 0 : 1);
+  if (scenario === 'slack repeat') expect(runFormalSpecVerification).toHaveBeenCalledWith(
     { quint: [original], alloy: [] }, '/repository', expect.any(Object));
+});
+
+function existingQuintProposal() {
+  const f = fixture();
+  const { revision } = f.input.state;
+  const model = "module Counter { var count: int action init = count' = 0 action step = count' = count + 1 val invCapacity = count <= 2 }";
+  const proposal = { proposalId: randomUUID(), revision, repositoryDirectory: '/repository', summary: {
+    objective: 'Maintain a capacity of two', outOfScope: [], acceptanceCriteria: ['Never admit more than two.'], constraints: [],
+    specifications: { quint: model, quintTrace: 'previously saved trace' },
+  } };
+  f.input.state.proposals = [proposal];
+  f.input.event.event = { kind: 'human_command', speaker: { namespace: 'human', id: 'test' },
+    command: { kind: 'verify_summary_quint', proposalId: proposal.proposalId, revision, conversationId: f.input.turn.conversationId } };
+  return { ...f, proposal, model };
+}
+
+const quintTargets = { invariants: ['invCapacity'], temporal: [], scenarios: [] };
+const counterexample = '[{"count":0},{"count":1},{"count":2},{"count":3}]';
+const modelFailed: FormalSpecVerificationResult = {
+  verificationStarted: true, verdict: 'failed', quint: { status: 'failed', run: { status: 'failed', message: 'Invariant violated' } },
+  alloy: { status: 'skipped' }, quintFeedback: { targets: quintTargets, modelIssue: { stage: 'run', message: 'Invariant violated', counterexample } },
+};
+const modelPassed: FormalSpecVerificationResult = {
+  verificationStarted: true, verdict: 'passed', quint: { status: 'passed', verify: { status: 'passed' } },
+  alloy: { status: 'skipped' }, quintFeedback: { targets: quintTargets }, quintTrace: 'verified trace',
+};
+
+it('uses the machine result to repair the selected model and only saves the reverified revision', async () => {
+  const f = existingQuintProposal();
+  const repaired = f.model.replace("count' = count + 1", "count' = if (count < 2) count + 1 else count");
+  vi.mocked(runFormalSpecVerification).mockResolvedValueOnce(modelFailed).mockResolvedValueOnce(modelPassed);
+  doubles.generateQuint.mockResolvedValueOnce({ persona: 'quint-proposal-feedback', status: 'done', content: '',
+    structuredOutput: { decision: 'repair', source: repaired, message: null }, timestamp: new Date() })
+    .mockResolvedValueOnce(acceptQuintFeedback);
+
+  const outcome = await f.service.execute(f.input, f.io);
+
+  const [data, options] = doubles.generateQuint.mock.calls[0]!;
+  expect(JSON.parse(data)).toMatchObject({ kind: 'quint_proposal_verification_result', source: f.model, attempt: 1,
+    proposalId: f.proposal.proposalId, revision: f.proposal.revision, requiredTargets: quintTargets,
+    requirements: { acceptanceCriteria: f.proposal.summary.acceptanceCriteria },
+    modelIssue: { stage: 'run', counterexample } });
+  expect(options).toMatchObject({ allowedTools: [], internalAgentIsolation: 'strict-readonly', abortSignal: f.io.signal });
+  expect(vi.mocked(runFormalSpecVerification).mock.calls.map(([input]) => input)).toEqual([
+    { quint: [f.model], alloy: [] }, { quint: [repaired], alloy: [] },
+  ]);
+  expect(outcome).toMatchObject({ kind: 'completed', result: { kind: 'reply' }, change: { proposal: {
+    proposals: [{ ...f.proposal, revision: f.proposal.revision + 1,
+      summary: { ...f.proposal.summary, specifications: { quint: repaired, quintTrace: 'verified trace' } } }],
+  } } });
+  expect(cleanupFormalSpecVerificationArtifacts).toHaveBeenCalledTimes(2);
+});
+
+it('does not let an AI acceptance override a failed Quint result', async () => {
+  const f = existingQuintProposal();
+  vi.mocked(runFormalSpecVerification).mockResolvedValue(modelFailed);
+  doubles.generateQuint.mockResolvedValue(acceptQuintFeedback);
+
+  const outcome = await f.service.execute(f.input, f.io);
+
+  expect(outcome).toMatchObject({ kind: 'completed', result: { kind: 'error', code: 'quint_feedback_error' } });
+  expect(outcome.change?.proposal).toBeUndefined();
+  expect(runFormalSpecVerification).toHaveBeenCalledOnce();
+});
+
+it.each([modelFailed, modelPassed])('reports conflicting requirements when the machine verdict was $verdict', async (verifierResult) => {
+  const f = existingQuintProposal();
+  vi.mocked(runFormalSpecVerification).mockResolvedValue(verifierResult);
+  const question = 'Which capacity rule takes precedence for an already accepted reservation?';
+  doubles.generateQuint.mockResolvedValue({ persona: 'quint-proposal-feedback', status: 'done',
+    content: JSON.stringify({ decision: 'needs_clarification', source: null, message: question }), timestamp: new Date() });
+
+  const outcome = await f.service.execute(f.input, f.io);
+
+  expect(outcome).toMatchObject({ kind: 'completed', result: { kind: 'error', code: 'quint_needs_clarification', message: expect.stringContaining(question) } });
+  expect(outcome.change?.proposal).toBeUndefined();
+  expect(runFormalSpecVerification).toHaveBeenCalledTimes(1);
+});
+
+it.each(['limit', 'changedTargets', 'changedAssertion', 'skipped', 'interrupt'] as const)('does not save an unverified or weakened revision (%s)', async (scenario) => {
+  const f = existingQuintProposal();
+  let repairs = 0;
+  doubles.generateQuint.mockImplementation(async () => {
+    repairs++;
+    if (scenario === 'interrupt') f.controller.abort();
+    return { persona: 'quint-proposal-feedback', status: 'done', content: '',
+      structuredOutput: { decision: 'repair', source: f.model + ' // repair ' + repairs, message: null }, timestamp: new Date() };
+  });
+  const verifier = vi.mocked(runFormalSpecVerification);
+  verifier.mockResolvedValue(modelFailed);
+  if (scenario === 'skipped') verifier.mockResolvedValueOnce({ ...modelPassed, quint: { status: 'passed', verify: { status: 'skipped', message: 'Java unavailable' } } });
+  if (scenario === 'changedTargets') verifier.mockResolvedValueOnce(modelFailed)
+    .mockResolvedValueOnce({ ...modelPassed, quintFeedback: { targets: { ...quintTargets, invariants: [] } } });
+  if (scenario === 'changedAssertion') verifier
+    .mockResolvedValueOnce({ ...modelFailed, quintFeedback: { ...modelFailed.quintFeedback, targets: quintTargets, assertionKeys: { invCapacity: 'original' } } })
+    .mockResolvedValueOnce({ ...modelPassed, quintFeedback: { targets: quintTargets, assertionKeys: { invCapacity: 'replaced' } } });
+
+  const outcome = await f.service.execute(f.input, f.io);
+
+  const expected = {
+    limit: { kind: 'completed', result: { kind: 'error', code: 'quint_retry_limit' } },
+    changedTargets: { kind: 'completed', result: { kind: 'error', code: 'quint_targets_changed' } },
+    changedAssertion: { kind: 'completed', result: { kind: 'error', code: 'quint_targets_changed' } },
+    skipped: { kind: 'completed', result: { kind: 'error', code: 'quint_checker_error' } },
+    interrupt: { kind: 'interrupted' },
+  }[scenario];
+  expect(outcome).toMatchObject(expected);
+  expect(outcome.change?.proposal).toBeUndefined();
+  expect(verifier).toHaveBeenCalledTimes({ limit: 3, changedTargets: 2, changedAssertion: 2, skipped: 1, interrupt: 1 }[scenario]);
+  expect(doubles.generateQuint).toHaveBeenCalledTimes({ limit: 3, changedTargets: 1, changedAssertion: 1, skipped: 0, interrupt: 1 }[scenario]);
+});
+
+it.each(['manager', 'director'] as const)('delivers an attached proposal to the selected %s conversation and preserves its revision', async (role) => {
+  const f = fixture();
+  if (role === 'director') {
+    f.input.state.assignment = { kind: 'daemon' };
+    f.input.turn.conversationId = conversationId(f.input.state.assignment);
+  }
+  const { revision } = f.input.state;
+  const proposalId = randomUUID();
+  const proposal = { proposalId, revision, repositoryDirectory: '/repository',
+    ...(role === 'director' ? { managerId: turnConversationId } : {}),
+    summary: { objective: 'Export', outOfScope: [], acceptanceCriteria: ['Check specifications'], constraints: [],
+      specifications: { quint: 'module Export {}', quintTrace: 'saved trace' } },
+  };
+  f.input.state.proposals = role === 'director' ? [{ ...proposal, proposalId: randomUUID() }, proposal] : [proposal];
+  const text = 'Can we include an empty export?';
+  const command = ConversationCommandSchema.parse({ kind: 'message', text, proposalReference: { proposalId, revision } });
+  if (command.kind !== 'message') throw new Error('Expected a discussion message');
+  f.input.event.event = { kind: 'human_command', speaker: { namespace: 'human', id: 'test' }, command };
+
+  const outcome = await f.service.execute(f.input, f.io);
+
+  expect(outcome).toMatchObject({ kind: 'completed', result: { kind: 'reply' } });
+  const data = turnData(f.execute.mock.calls[0]![0].prompt);
+  expect(data).toMatchObject({ text, attachedProposal: { proposalId, revision, summary: { objective: 'Export' } } });
+  expect(data).not.toHaveProperty('attachedProposal.summary.specifications.quintTrace');
+  if (outcome.change?.proposal !== undefined) expect(outcome.change.proposal.proposals).toEqual(f.input.state.proposals);
+  f.input.state.proposals = f.input.state.proposals.map((value) => ({ ...value, revision: revision + 1 }));
+  expect(await f.service.execute(f.input, f.io)).toMatchObject({ kind: 'completed', result: { kind: 'error', code: 'stale_summary' } });
+  expect(f.execute).toHaveBeenCalledOnce();
 });
 
 it.each([true, false])('uses the sole workspace repository without a proposal when enabled=%s', async (mode) => {

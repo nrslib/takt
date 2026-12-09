@@ -441,6 +441,34 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllEnvs());
 
 describe('bundled Quint CLI verification boundary', () => {
+  it('reports the real Quint counterexample and detects a rewritten assertion across model revisions', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'takt-quint-feedback-'));
+    fakeQuintVerify.mode = 'passed';
+    const source = [
+      'module Counter {', '  var count: int', "  action init = count' = 0",
+      "  action step = count' = count + 1", '  val invCapacity = count <= 2', '}',
+    ].join('\n');
+    const options = { modelCheckTimeoutSeconds: 2, captureQuintTrace: true, captureQuintFeedback: true };
+    const check = (quint: string) => runFormalSpecVerification({ quint: [quint], alloy: [] }, directory, options);
+    try {
+      const violated = await check(source);
+      expect(violated.quintFeedback?.modelIssue).toMatchObject({ stage: 'run', counterexample: expect.any(String) });
+      const counterexample = JSON.parse(violated.quintFeedback!.modelIssue!.counterexample!);
+      expect(counterexample.at(-1).args.slice(0, 2)).toEqual([
+        expect.objectContaining({ kind: 'str', value: 'count' }), expect.objectContaining({ kind: 'int', value: 3 }),
+      ]);
+
+      const repaired = await check(source.replace("count' = count + 1", "count' = (if (count < 2) count + 1 else count)"));
+      const weaker = await check(source.replace('invCapacity = count <= 2', 'invCapacity = true'));
+      expect(repaired.quintTrace).toEqual(expect.any(String));
+      expect(repaired.quintFeedback?.assertionKeys?.invCapacity).toEqual(violated.quintFeedback?.assertionKeys?.invCapacity);
+      expect(weaker.quintFeedback?.assertionKeys?.invCapacity).not.toEqual(violated.quintFeedback?.assertionKeys?.invCapacity);
+    } finally {
+      fakeQuintVerify.mode = 'passthrough';
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it('replays an approved, seed-stable ITF through a project command and rejects mismatches', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'takt-quint-replay-'));
     fakeQuintVerify.mode = 'passed';

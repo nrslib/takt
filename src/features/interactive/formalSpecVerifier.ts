@@ -76,12 +76,20 @@ export interface FormalSpecVerificationResult {
   readonly message?: string;
   readonly javaMajorVersion?: number;
   readonly quint: FormalSpecQuintResult;
+  readonly quintFeedback?: QuintVerificationFeedback;
   readonly alloy: FormalSpecAlloyResult;
   readonly artifacts?: FormalSpecVerificationArtifacts;
   readonly artifactRetention?: {
     readonly status: 'passed' | 'error';
     readonly message?: string;
   };
+}
+
+export interface QuintVerificationFeedback {
+  readonly modelIssue?: { readonly stage: 'parse' | 'typecheck' | 'run' | 'test' | 'verify'; readonly message: string;
+    readonly counterexample?: string };
+  readonly assertionKeys?: Readonly<Record<string, string>>;
+  readonly targets?: { readonly invariants: readonly string[]; readonly temporal: readonly string[]; readonly scenarios: readonly string[] };
 }
 
 export interface FormalSpecVerificationArtifacts {
@@ -99,6 +107,7 @@ export interface FormalSpecVerificationOptions {
   readonly abortSignal?: AbortSignal;
   readonly modelCheckTimeoutSeconds: number;
   readonly captureQuintTrace?: boolean;
+  readonly captureQuintFeedback?: boolean;
 }
 
 export interface FormalSpecBlocks {
@@ -312,6 +321,20 @@ function quintTargetsOutsideMainModule(
 ): QuintVerificationTarget[] {
   return [...targets.invariants, ...targets.temporal, ...targets.runs]
     .filter((target) => target.moduleName !== mainModule);
+}
+
+function quintAssertionKeys(
+  parseResult: unknown, mainModule: string, targets: QuintVerificationTargets,
+): Readonly<Record<string, string>> {
+  if (!isRecord(parseResult) || !Array.isArray(parseResult.modules)) return {};
+  const module = parseResult.modules.find((entry): entry is Record<string, unknown> => isRecord(entry) && entry.name === mainModule);
+  if (!Array.isArray(module?.declarations)) return {};
+  const names = new Set([...targets.invariants, ...targets.temporal, ...targets.runs].map(({ name }) => name));
+  return Object.fromEntries(module.declarations.flatMap((declaration: unknown) => {
+    if (!isRecord(declaration) || typeof declaration.name !== 'string' || !names.has(declaration.name)) return [];
+    const ast = JSON.stringify(declaration.expr, (key, value: unknown) => key === 'id' ? undefined : value);
+    return [[declaration.name, createHash('sha256').update(ast).digest('hex')]];
+  }));
 }
 
 function quintTargetScopeError(
@@ -611,21 +634,41 @@ function formatQuintParseError(entry: unknown): string | undefined {
   return location === undefined ? entry.explanation : `${entry.explanation} (${location})`;
 }
 
-// Returns undefined (caller falls back unchanged) when parse.json is missing, unreadable, or has no errors[].
-function quintParseErrorsMessage(parseJsonPath: string): string | undefined {
-  let parsed: unknown;
+function readQuintReport(path: string): Record<string, unknown> | undefined {
   try {
-    parsed = JSON.parse(readFileSync(parseJsonPath, 'utf8')) as unknown;
+    if (statSync(path).size > MAX_PROCESS_OUTPUT) return undefined;
+    const report: unknown = JSON.parse(readFileSync(path, 'utf8'));
+    return isRecord(report) ? report : undefined;
   } catch {
     return undefined;
   }
-  if (!isRecord(parsed) || !Array.isArray(parsed.errors) || parsed.errors.length === 0) {
-    return undefined;
-  }
-  const messages = parsed.errors
+}
+
+function quintErrorsMessage(report: Record<string, unknown> | undefined): string | undefined {
+  if (!Array.isArray(report?.errors)) return undefined;
+  const messages = report.errors
     .map(formatQuintParseError)
     .filter((message): message is string => message !== undefined);
   return messages.length > 0 ? truncateFailureMessage(messages.join('\n')) : undefined;
+}
+
+function quintReportedModelIssue(
+  stage: NonNullable<QuintVerificationFeedback['modelIssue']>['stage'],
+  process: ProcessResult,
+  report: Record<string, unknown> | undefined,
+): QuintVerificationFeedback['modelIssue'] {
+  if (process.outcome !== 'exit' || process.status !== 1 || process.artifactWriteError !== undefined) return undefined;
+  const errors = quintErrorsMessage(report);
+  const modelIssue = stage === 'parse' || stage === 'typecheck' ? errors !== undefined
+    : stage === 'run' ? report?.status === 'violation' || report?.status === 'error' && errors !== undefined
+      : stage === 'test' ? Array.isArray(report?.failed) && report.failed.length > 0
+        : report?.status === 'violation';
+  if (!modelIssue) return undefined;
+  const counterexample = Array.isArray(report?.trace) && report.trace.length > 0
+    ? truncateFailureMessage(JSON.stringify(report.trace))
+    : stage === 'verify' && report?.status === 'violation' ? truncateFailureMessage(rawProcessOutput(process)) : undefined;
+  const message = errors ?? (report?.status === 'violation' ? 'Quint reported a property violation.' : processFailureMessage(process));
+  return { stage, message, ...(counterexample ? { counterexample } : {}) };
 }
 
 function processFailureMessage(result: ProcessResult): string {
@@ -1221,7 +1264,7 @@ export async function runFormalSpecVerification(
   cwd: string,
   options: FormalSpecVerificationOptions,
 ): Promise<FormalSpecVerificationResult> {
-  const { abortSignal, modelCheckTimeoutSeconds, captureQuintTrace } = options;
+  const { abortSignal, modelCheckTimeoutSeconds, captureQuintTrace, captureQuintFeedback } = options;
   abortSignal?.throwIfAborted();
   cleanupAbandonedVerifyRuns(cwd);
   let blocks: FormalSpecBlocks;
@@ -1280,6 +1323,9 @@ export async function runFormalSpecVerification(
     let mainModule: string | undefined;
     let targetScopeError: string | undefined;
     let quintStageSet: QuintStageSet = {};
+    let modelIssue: QuintVerificationFeedback['modelIssue'];
+    let feedbackTargets: QuintVerificationFeedback['targets'];
+    let assertionKeys: QuintVerificationFeedback['assertionKeys'];
     if (!quintSpecificationPath) {
       quint = skippedQuintResult('No Quint specification block was present.');
       stages.push(quint);
@@ -1287,26 +1333,18 @@ export async function runFormalSpecVerification(
       const quintCli = resolveQuintCli();
       parseJsonPath = join(specsDirectory, 'parse.json');
       writeFileSync(parseJsonPath, '', { encoding: 'utf8', mode: 0o600 });
-      let parse = specificationProcessStage(
-        await runQuintCommand(
-          quintCli,
-          ['parse', quintSpecificationPath, '--out', parseJsonPath],
-          runDirectory,
-          QUINT_TIMEOUT_MS,
-          abortSignal,
-          createProcessLogPaths(logsDirectory, 'quint-parse', processLogs),
-        ),
+      const parseProcess = await runQuintCommand(
+        quintCli,
+        ['parse', quintSpecificationPath, '--out', parseJsonPath],
+        runDirectory,
+        QUINT_TIMEOUT_MS,
+        abortSignal,
+        createProcessLogPaths(logsDirectory, 'quint-parse', processLogs),
       );
+      let parse = specificationProcessStage(parseProcess);
       if (existsSync(parseJsonPath)) {
         chmodSync(parseJsonPath, 0o600);
       }
-      if (parse.status === 'error') {
-        const detailedMessage = quintParseErrorsMessage(parseJsonPath);
-        if (detailedMessage !== undefined) {
-          parse = errorStage(detailedMessage);
-        }
-      }
-
       let parseResult: unknown;
       // Failed parses can still report declarations; unavailable JSON must not replace the original failure.
       try {
@@ -1316,6 +1354,12 @@ export async function runFormalSpecVerification(
           const message = `Quint parse output could not be read: ${error instanceof Error ? error.message : String(error)}`;
           parse = errorStage(message);
         }
+      }
+      if (parse.status === 'error') {
+        const report = isRecord(parseResult) ? parseResult : undefined;
+        const detailedMessage = quintErrorsMessage(report);
+        if (detailedMessage !== undefined) parse = errorStage(detailedMessage);
+        if (captureQuintFeedback) modelIssue = quintReportedModelIssue('parse', parseProcess, report);
       }
       const parsedTargets = selectQuintVerificationTargets(parseResult);
       targets = parse.status === 'passed'
@@ -1329,25 +1373,32 @@ export async function runFormalSpecVerification(
       let typecheck: FormalSpecStageResult = skippedStage('Quint typechecking was skipped because parsing did not pass.');
       let run: FormalSpecStageResult = skippedStage('Quint simulation was skipped because typechecking did not pass.');
       if (parse.status === 'passed') {
-        typecheck = specificationProcessStage(
-          await runQuintCommand(
-            quintCli,
-            ['typecheck', quintSpecificationPath],
-            runDirectory,
-            QUINT_TIMEOUT_MS,
-            abortSignal,
-            createProcessLogPaths(logsDirectory, 'quint-typecheck', processLogs),
-          ),
+        const report = captureQuintFeedback ? join(specsDirectory, 'typecheck.json') : undefined;
+        const typecheckProcess = await runQuintCommand(
+          quintCli,
+          ['typecheck', quintSpecificationPath, ...(report === undefined ? [] : ['--out', report])],
+          runDirectory,
+          QUINT_TIMEOUT_MS,
+          abortSignal,
+          createProcessLogPaths(logsDirectory, 'quint-typecheck', processLogs),
         );
+        typecheck = specificationProcessStage(typecheckProcess);
+        if (report !== undefined) {
+          modelIssue = quintReportedModelIssue('typecheck', typecheckProcess, readQuintReport(report));
+          if (modelIssue !== undefined) typecheck = errorStage(modelIssue.message);
+        }
       }
       if (typecheck.status === 'passed') {
         if (mainModule === undefined) {
           run = errorStage(QUINT_MAIN_REQUIRED_MESSAGE);
+          if (captureQuintFeedback) modelIssue = { stage: 'run', message: QUINT_MAIN_REQUIRED_MESSAGE };
         } else if (targetScopeError) {
           run = errorStage(targetScopeError);
+          if (captureQuintFeedback) modelIssue = { stage: 'run', message: targetScopeError };
         } else {
           const invariantNames = targets.invariants.map(({ name }) => name);
           const tracePath = captureQuintTrace ? join(specsDirectory, QUINT_TRACE_FILE) : undefined;
+          const report = captureQuintFeedback ? join(specsDirectory, 'run.json') : undefined;
           const runArgs = [
             'run',
             quintSpecificationPath,
@@ -1361,6 +1412,7 @@ export async function runFormalSpecVerification(
             '20',
             '--verbosity',
             '2',
+            ...(report === undefined ? [] : ['--out', report]),
             ...(tracePath === undefined ? [] : ['--seed', QUINT_TRACE_SEED, '--n-traces', '1', '--mbt', '--out-itf', tracePath]),
             ...(invariantNames.length > 0 ? ['--invariants', ...invariantNames] : []),
           ];
@@ -1369,6 +1421,10 @@ export async function runFormalSpecVerification(
             createProcessLogPaths(logsDirectory, 'quint-run', processLogs),
           );
           run = verificationProcessStage(runProcess, 'typescript');
+          if (report !== undefined && run.status !== 'passed') {
+            modelIssue = quintReportedModelIssue('run', runProcess, readQuintReport(report));
+            if (modelIssue !== undefined) run = { ...run, message: modelIssue.message };
+          }
           if (tracePath !== undefined && run.status === 'passed') {
             try {
               if (runProcess.stderr.trim() !== '' || /^\s*(?:warning:|\[warn(?:ing)?\])/im.test(runProcess.stdout) || runProcess.stdoutTruncated || runProcess.stderrTruncated) {
@@ -1385,6 +1441,13 @@ export async function runFormalSpecVerification(
       const runNames = targets.runs
         .filter((target) => target.moduleName === mainModule)
         .map(({ name }) => name);
+      if (captureQuintFeedback && parse.status === 'passed') {
+        feedbackTargets = { invariants: targets.invariants.map(({ name }) => name),
+          temporal: targets.temporal.map(({ name }) => name), scenarios: targets.runs.map(({ name }) => name) };
+        if (mainModule !== undefined && targetScopeError === undefined && typecheck.status === 'passed') {
+          assertionKeys = quintAssertionKeys(parseResult, mainModule, targets);
+        }
+      }
       let test: FormalSpecStageResult | undefined;
       if (runNames.length > 0) {
         test = skippedStage('Quint scenario testing was skipped because an earlier Quint stage did not pass.');
@@ -1407,6 +1470,9 @@ export async function runFormalSpecVerification(
             chmodSync(testOutputPath, 0o600);
           }
           test = quintTestStage(testProcess, testOutputPath, runNames);
+          if (captureQuintFeedback && test.status !== 'passed') {
+            modelIssue = quintReportedModelIssue('test', testProcess, readQuintReport(testOutputPath));
+          }
         }
       }
       quintStageSet = { parse, typecheck, run, ...(test === undefined ? {} : { test }) };
@@ -1435,6 +1501,7 @@ export async function runFormalSpecVerification(
     if (canRunQuintVerify && hasJava17 && quintSpecificationPath !== undefined && mainModule !== undefined) {
       const quintCli = resolveQuintCli();
       const verifyBackend: QuintVerificationBackend = targets.temporal.length > 0 ? 'tlc' : 'apalache';
+      const report = captureQuintFeedback ? join(specsDirectory, 'verify.json') : undefined;
       const verifyArgs = [
         'verify',
         quintSpecificationPath,
@@ -1443,7 +1510,8 @@ export async function runFormalSpecVerification(
         ...(verifyBackend === 'tlc' ? ['--backend', verifyBackend] : []),
         '--max-steps',
         '20',
-        ...(verifyBackend === 'tlc' ? [] : ['--verbosity', '0']),
+        ...(verifyBackend === 'tlc' ? [] : ['--verbosity', report === undefined ? '0' : '2']),
+        ...(report === undefined ? [] : ['--out', report]),
         ...(targets.invariants.length > 0
           ? ['--invariant', targets.invariants.map(({ name }) => name).join(',')]
           : []),
@@ -1451,17 +1519,21 @@ export async function runFormalSpecVerification(
           ? ['--temporal', targets.temporal.map(({ name }) => name).join(',')]
           : []),
       ];
-      const verify = verificationProcessStage(
-        await runQuintCommand(
-          quintCli,
-          verifyArgs,
-          runDirectory,
-          modelCheckTimeoutMs,
-          abortSignal,
-          createProcessLogPaths(logsDirectory, 'quint-verify', processLogs),
-        ),
-        verifyBackend,
+      const verifyProcess = await runQuintCommand(
+        quintCli,
+        verifyArgs,
+        runDirectory,
+        modelCheckTimeoutMs,
+        abortSignal,
+        createProcessLogPaths(logsDirectory, 'quint-verify', processLogs),
       );
+      let verify = verificationProcessStage(verifyProcess, verifyBackend);
+      if (report !== undefined && verify.status !== 'passed') {
+        const verificationReport = readQuintReport(report);
+        modelIssue = quintReportedModelIssue('verify', verifyProcess, verificationReport);
+        const detail = modelIssue?.message ?? quintErrorsMessage(verificationReport);
+        if (detail !== undefined) verify = { ...verify, message: detail };
+      }
       if (quintSpecificationPath) {
         quintStageSet = { ...quintStageSet, verify };
         quint = quintResultFromStages(quintStageSet, targets);
@@ -1560,6 +1632,11 @@ export async function runFormalSpecVerification(
       ...(detectedJavaMajorVersion === undefined ? {} : { javaMajorVersion: detectedJavaMajorVersion }),
       quint,
       alloy,
+      ...(captureQuintFeedback ? { quintFeedback: {
+        ...(modelIssue === undefined ? {} : { modelIssue }),
+        ...(feedbackTargets === undefined ? {} : { targets: feedbackTargets }),
+        ...(assertionKeys === undefined ? {} : { assertionKeys }),
+      } } : {}),
       artifacts: createFormalSpecVerificationArtifacts(
         runDirectory,
         quintSpecificationPath,

@@ -42,6 +42,7 @@ export function buildManagerTurnPrompt(input: {
   lang: 'ja' | 'en';
   event: TurnEvent & { unreadableGoalIds?: readonly string[] };
   directorProposals?: readonly PendingSummary[];
+  attachedProposal?: PendingSummary;
   availableManagerResults?: readonly ManagerDelegationRef[];
   managerResultLookupFailed?: true;
   question?: string;
@@ -55,6 +56,7 @@ export function buildManagerTurnPrompt(input: {
     case 'human_command':
       if (event.command.kind !== 'message') throw new Error('Only message commands start model turns');
       body = JSON.stringify({ speaker: event.speaker, text: event.command.text,
+        ...(input.attachedProposal === undefined ? {} : { attachedProposal: proposalForPrompt(input.attachedProposal) }),
         ...(input.directorProposals === undefined ? {} : { proposals: input.directorProposals.map(proposalForPrompt) }),
         ...(input.availableManagerResults === undefined || input.availableManagerResults.length === 0 ? {} : { availableManagerResults: input.availableManagerResults }),
         ...(input.managerResultLookupFailed ? { managerResultLookupFailed: true } : {}),
@@ -89,7 +91,7 @@ export function buildManagerTurnPrompt(input: {
   }
   return [
     ...(input.interruptedMessage == null ? [] : [renderTemplate(loadTemplate('manager_turn_interrupted', lang).trim(), { body: input.interruptedMessage })]),
-    loadTemplate('manager_turn', lang, { [kind]: true, body }).trim(),
+    loadTemplate('manager_turn', lang, { [kind]: true, body, proposalDiscussion: input.attachedProposal !== undefined }).trim(),
     ...(input.imageAttachments?.length ? [`Image attachments: ${JSON.stringify(input.imageAttachments)}`] : []),
   ].join('\n\n');
 }

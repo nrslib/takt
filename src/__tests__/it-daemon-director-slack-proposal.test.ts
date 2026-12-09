@@ -443,7 +443,7 @@ it.each([SLACK_GOAL_APPROVE, SLACK_GOAL_VERIFY_QUINT, SLACK_GOAL_DISMISS])('reje
 it.each(['slack', 'tui'] as const)('verifies only the selected same-revision Director proposal via %s and hands off each approved specification', async (port) => {
   const specifications = { quint: 'module Export { action init = true }', quintTrace: 'verified trace' };
   const verify = vi.spyOn(proposalVerification, 'verifyQuintProposal').mockResolvedValue({
-    message: 'Quint model verified', verified: specifications,
+    kind: 'passed', message: 'Quint model verified', verified: specifications,
   });
   const f = await fixture('goal');
   const a = await propose(f, '案 A');
@@ -455,7 +455,9 @@ it.each(['slack', 'tui'] as const)('verifies only the selected same-revision Dir
   }
   const updated = { ...b, revision: 2, summary: { ...b.summary, specifications } };
   expect(await proposals(f)).toEqual([a, updated]);
-  expect(verify).toHaveBeenCalledExactlyOnceWith(b, f.directory, 'ja', expect.any(AbortSignal), undefined);
+  expect(verify).toHaveBeenCalledExactlyOnceWith(b, {
+    cwd: f.directory, language: 'ja', signal: expect.any(AbortSignal), repair: port === 'tui', overrides: undefined,
+  });
   const verification = f.results.find(({ event }) => event.event.kind === 'human_command' && event.event.command.kind === 'verify_summary_quint');
   expect(verification).toBeDefined();
   expect((await f.notices()).find(notice => notice.id === `proposal-${verification!.operationId}`)?.proposalEvent?.proposals).toEqual([updated]);
