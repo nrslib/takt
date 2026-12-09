@@ -6,6 +6,7 @@ import { GoalSpecificationsSchema } from '../../infra/goals/schema.js';
 import { getProvider } from '../../infra/providers/index.js';
 import { getLabel } from '../../shared/i18n/index.js';
 import { loadTemplate } from '../../shared/prompts/index.js';
+import { redactExecutionSecrets, redactExecutionValue } from '../../shared/utils/execution-secrets.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitive-text.js';
 import { resolveAssistantProviderModel } from '../interactive/assistantConfig.js';
 import { getFormalSpecRetainedArtifactsMessage, loadFormalSpecVerifierConstraints } from '../interactive/formalSpecPrompts.js';
@@ -30,7 +31,7 @@ type VerifiedModel = { quint: string; quintTrace: string };
 type VerificationOutcome =
   | { kind: 'passed'; message: string; verified: VerifiedModel }
   | { kind: 'reported'; message: string }
-  | { kind: 'checker_error' | 'needs_clarification' | 'cannot_repair' | 'retry_limit' | 'targets_changed' | 'feedback_error'; message: string };
+  | { kind: 'checker_error' | 'needs_clarification' | 'cannot_repair' | 'retry_limit' | 'targets_changed' | 'feedback_error' | 'sensitive_source'; message: string };
 
 type VerificationResultEvent = {
   kind: 'quint_proposal_verification_result';
@@ -72,7 +73,7 @@ function createProposalModelAgent(
   const providerOptions = resolved.runtimeManaged ? resolved.providerOptions
     : resolveNonWorkflowProviderOptions(cwd, undefined, undefined, resolved.provider);
   return async (input: unknown, outputSchema?: Record<string, unknown>) => {
-    const response = await agent.call(JSON.stringify(input), {
+    const response = await agent.call(JSON.stringify(redactExecutionValue(input)), {
       cwd, model: resolved.model, language, abortSignal: signal, permissionMode: 'readonly',
       internalAgentIsolation: 'strict-readonly', allowedTools: [], providerOptions,
       ...(outputSchema === undefined ? {} : { outputSchema }),
@@ -137,10 +138,10 @@ function missingTargets(required: Targets | undefined, actual: Targets | undefin
 function resultMessage(
   event: VerificationResultEvent, language: Language,
 ): string {
-  const diagnostics = { ...event.result, quintTrace: undefined, quintFeedback: undefined };
+  const diagnostics = redactExecutionValue({ ...event.result, quintTrace: undefined, quintFeedback: undefined });
   const heading = getLabel('manager.verifyProposalRevision', language, { revision: String(event.revision) });
   const details = '```json\n' + JSON.stringify(diagnostics, null, 2) + '\n```';
-  return [heading, details, getFormalSpecRetainedArtifactsMessage(event.result, language)].filter(Boolean).join('\n\n');
+  return [heading, details, getFormalSpecRetainedArtifactsMessage(diagnostics, language)].filter(Boolean).join('\n\n');
 }
 
 export async function verifyQuintProposal(
@@ -152,6 +153,9 @@ export async function verifyQuintProposal(
   let requiredTargets: Targets | undefined;
   let requiredAssertions: QuintVerificationFeedback['assertionKeys'];
   for (let attempt = 1; ; attempt++) {
+    if (repair && redactExecutionSecrets(source) !== source) {
+      return { kind: 'sensitive_source', message: getLabel('manager.verifyProposalRevision', language, { revision: String(proposal.revision) }) };
+    }
     const result = await runFormalSpecVerification({ quint: [source], alloy: [] }, proposal.repositoryDirectory, {
       abortSignal: signal, modelCheckTimeoutSeconds, captureQuintTrace: true,
       ...(repair ? { captureQuintFeedback: true } : {}),

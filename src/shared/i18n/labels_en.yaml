@@ -532,6 +532,7 @@ manager:
     needs_clarification: "Please clarify the requirements of the goal registration proposal."
     cannot_repair: "Could not identify a repair that preserves the goal proposal requirements."
     retry_limit: "Quint model repair reached its retry limit."
+    sensitive_source: "Quint verification stopped before checking a model that contained a secret."
     targets_changed: "The Quint verification targets changed, so the result was not saved."
   proposalDiscussion:
     action: "Discuss this goal"

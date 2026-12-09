@@ -532,6 +532,7 @@ manager:
     needs_clarification: "ゴール登録案の要件を確認してください。"
     cannot_repair: "ゴール登録案の要件を保つ修正を特定できませんでした。"
     retry_limit: "Quint モデルの自動修正が上限に達しました。"
+    sensitive_source: "Quint モデルに機密値が含まれていたため、検査を行わず終了しました。"
     targets_changed: "Quint の検査対象が変更されたため結果を反映しませんでした。"
   proposalDiscussion:
     action: "このゴールについて話す"

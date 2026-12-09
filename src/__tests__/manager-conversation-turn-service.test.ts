@@ -1,3 +1,4 @@
+import { setExecutionSecrets } from '../shared/utils/execution-secrets.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createConversationTurnService } from '../features/manager/conversationService.js';
 import { buildManagerTurnPrompt } from '../features/manager/conversationPrompt.js';
@@ -1940,6 +1941,30 @@ it('uses the machine result to repair the selected model and only saves the reve
       summary: { ...f.proposal.summary, specifications: { quint: repaired, quintTrace: 'verified trace' } } }],
   } } });
   expect(cleanupFormalSpecVerificationArtifacts).toHaveBeenCalledTimes(2);
+});
+
+it('redacts known secret values in diagnostics and stops before checking a repair that contains one', async () => {
+  const f = existingQuintProposal();
+  const value = 'fixture-sensitive-value';
+  setExecutionSecrets([value]);
+  try {
+    vi.mocked(runFormalSpecVerification).mockResolvedValue({ ...modelFailed,
+      quintFeedback: { targets: quintTargets, modelIssue: { stage: 'run', message: 'diagnostic ' + value, counterexample: value } },
+    });
+    doubles.generateQuint.mockResolvedValue({ persona: 'quint-proposal-feedback', status: 'done', content: '',
+      structuredOutput: { decision: 'repair', source: f.model + ' // ' + value, message: null }, timestamp: new Date() });
+
+    const outcome = await f.service.execute(f.input, f.io);
+
+    expect(outcome).toMatchObject({ kind: 'completed', result: { kind: 'error', code: 'quint_sensitive_source' } });
+    expect(outcome.change?.proposal).toBeUndefined();
+    expect(runFormalSpecVerification).toHaveBeenCalledOnce();
+    expect(JSON.parse(doubles.generateQuint.mock.calls[0]![0])).toMatchObject({
+      modelIssue: { message: 'diagnostic [REDACTED]', counterexample: '[REDACTED]' },
+    });
+  } finally {
+    setExecutionSecrets([]);
+  }
 });
 
 it('does not let an AI acceptance override a failed Quint result', async () => {
