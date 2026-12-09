@@ -156,7 +156,7 @@ export function createDirectorSlackConversationPort(options: {
       const submission = await options.input.submit({ attachmentId, requestId, speaker: resolved.speaker,
         command });
       if (submission.kind === 'accepted') {
-        if (targets.has(submission.operationId)) return;
+        if (submission.terminalReplay === true || targets.has(submission.operationId)) return;
         operationId = submission.operationId;
         targets.set(operationId, { replyTarget, attachmentId });
         attachmentId = undefined;

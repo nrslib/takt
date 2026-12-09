@@ -107,8 +107,11 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
   const contentWidth = Math.max(1, (columns ?? 80) - 6);
   const bodyWidth = Math.max(1, (columns ?? 80) - 4);
   const ja = lang === 'ja';
-  const isRegistering = (current = client.getSnapshot()): boolean =>
-    proposalOperation.current !== null || current.state?.running?.kind === 'verify_summary_quint';
+  const isRegistering = (current = client.getSnapshot()): boolean => {
+    const proposal = proposalOperation.current;
+    return current.state?.running?.kind === 'verify_summary_quint' || proposal !== null &&
+      (current.connection !== 'connected' || current.readStatus !== 'complete' || current.state?.conversationId === proposal.conversationId);
+  };
   const resetChoice = (): void => { selected.current = false; setApprove(false); };
   const abortConfirmation = useManagerAbortConfirmation({ selected, setApprove, resetChoice });
   const { abortTarget, setAbortTarget } = abortConfirmation;
@@ -294,6 +297,8 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     const observeState = (): void => {
       const current = client.getSnapshot();
       if (current.connection === 'connected' && current.readStatus === 'complete') {
+        if (current.state !== null && proposalOperation.current !== null
+          && proposalOperation.current.conversationId !== current.state.conversationId) proposalOperation.current = null;
         for (const item of current.items) {
           if (item.kind === 'user_message') {
             if (!item.pending || current.state?.running?.operationId === item.operationId) appendUserMessage(item);
@@ -359,12 +364,13 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     if (current.connection !== 'connected' || current.readStatus !== 'complete'
       || isRegistering(current) || current.state?.pending?.revision !== revision) return;
     const conversationId = current.state.conversationId;
-    proposalOperation.current = { conversationId, operationId: null };
+    const proposal = { conversationId, operationId: null };
+    proposalOperation.current = proposal;
     resetChoice();
     const accepted = await send({ kind, revision, conversationId }, (operationId, acceptedSequence) => {
-      proposalOperation.current = { conversationId, operationId, acceptedSequence };
+      if (proposalOperation.current === proposal) proposalOperation.current = { conversationId, operationId, acceptedSequence };
     });
-    if (accepted === null) proposalOperation.current = null;
+    if (accepted === null && proposalOperation.current === proposal) proposalOperation.current = null;
   };
   const submit = (text: string): void => {
     const discussing = finishDiscussion();

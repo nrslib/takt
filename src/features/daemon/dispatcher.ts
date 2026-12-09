@@ -46,6 +46,7 @@ interface ActiveTurn {
   result?: TurnResult;
   save: 'waiting' | 'saving' | 'failed';
   saveAttempt: number;
+  resultDeliveryStarted?: true;
   finishReply?: Reply<void>;
 }
 
@@ -297,6 +298,11 @@ export class DaemonDispatcher implements DaemonIngress, DaemonBus {
       ...(count === 0 ? {} : { queuedMessageCount: count }) };
   }
 
+  private terminalQuintReplay(event: AcceptedEvent): Extract<Admission, { kind: 'accepted' }> | undefined {
+    if (event.source !== 'slack' || event.event.kind !== 'human_command' || event.event.command.kind !== 'verify_summary_quint') return;
+    return { ...this.receipt(event), terminalReplay: true };
+  }
+
   private requestKey(input: EventInput): string { return JSON.stringify([input.conversationId, input.requestId]); }
 
   private current(turn: TurnIdentity): ActiveTurn | undefined {
@@ -355,7 +361,11 @@ export class DaemonDispatcher implements DaemonIngress, DaemonBus {
         response.reply.resolve({ kind: 'rejected', reason: 'storage' });
         return;
       }
-      response.reply = duplicate.reply;
+      const active = this.active.get(duplicate.event.conversationId);
+      const replay = active?.event.eventId === duplicate.event.eventId && active.resultDeliveryStarted
+        ? this.terminalQuintReplay(duplicate.event) : undefined;
+      if (replay === undefined) response.reply = duplicate.reply;
+      else response.reply.resolve(replay);
       return;
     }
     if (this.hasPendingQuintVerification(input)) {
@@ -416,7 +426,9 @@ export class DaemonDispatcher implements DaemonIngress, DaemonBus {
     if (observed.kind === 'watch_observation' && observed.observation.kind === 'director_state_changed' && observed.observation.goalId !== null) {
       this.queues.resumeGoal({ repositoryDirectory: observed.observation.repositoryDirectory, goalId: observed.observation.goalId });
     }
-    admission.reply.resolve(this.receipt(accepted));
+    const replay = saved.kind === 'duplicate' && (saved.state === 'settling' || saved.state === 'settled')
+      ? this.terminalQuintReplay(accepted) : undefined;
+    admission.reply.resolve(replay ?? this.receipt(accepted));
   }
 
   private newTurn(event: AcceptedEvent, turn: TurnIdentity): ActiveTurn {
@@ -606,6 +618,7 @@ export class DaemonDispatcher implements DaemonIngress, DaemonBus {
     const { attempt } = notice;
     switch (notice.kind) {
       case 'result_saved':
+        active.resultDeliveryStarted = true;
         effects.push(effect(async () => {
           await this.dependencies.conversations.apply(result);
           await this.publishManagerResult(result);

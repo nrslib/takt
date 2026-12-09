@@ -93,7 +93,7 @@ export interface AcceptedEvent extends EventInput {
 
 /** A が永続化後に作り、F/C/E が業務上の受付確認に使う。 */
 export type Admission =
-  | { kind: 'accepted'; eventId: string; operationId: string; acceptedSequence: number; queuedMessageCount?: number }
+  | { kind: 'accepted'; eventId: string; operationId: string; acceptedSequence: number; queuedMessageCount?: number; terminalReplay?: true }
   | { kind: 'rejected'; reason: 'capacity' | 'storage' | 'stopping' | 'verification_pending' };
 
 /** A が作り、F が中断対象の一致と停止完了を表示する。 */

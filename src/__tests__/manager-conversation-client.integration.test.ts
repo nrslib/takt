@@ -34,6 +34,7 @@ import { dispatchSlackEvent } from '../features/daemon/slackPorts.js';
 import { conversationDaemon } from './helpers/conversation-daemon.js';
 import { createTuiConversationPort } from '../features/manager/tuiConversationPort.js';
 import { createSlackConversationPort, SLACK_GOAL_VERIFY_QUINT } from '../features/manager/slackConversationPort.js';
+import { createDirectorSlackConversationPort } from '../features/director/slackConversationPort.js';
 import type { SlackClient } from '../infra/slack/client.js';
 import { getGlobalConfigDir } from '../infra/config/paths.js';
 import { removeDaemonOwner, writeDaemonOwner } from '../infra/daemon/owner.js';
@@ -334,6 +335,53 @@ it('restores the completed Quint proposal and approves its new revision on the s
   } finally { finish.resolve(); reconnect.resolve(); await fixture.settled(); }
 });
 
+it('can approve a workspace proposal on the same Manager screen after reconnecting from a repository verification', async () => {
+  const finish = deferred<void>();
+  const verify = vi.spyOn(proposalVerification, 'verifyQuintProposal').mockImplementation(async () => {
+    await finish.promise;
+    return { message: 'Repository verification finished offline' };
+  });
+  const register = vi.spyOn(goalService, 'registerReservedGoal').mockImplementation(async ({ id }) => {
+    const goal = { ...goalRecord(), id };
+    saveGoal(goal);
+    return goal;
+  });
+  const connections = observeIpcConnections();
+  await client.connect(); await complete();
+  const app = await snapshotView();
+  const submissions = vi.spyOn(client, 'submit');
+  const label = getLabel('manager.verifyProposalQuintAction', 'en');
+  try {
+    await waitFor(() => expect(app.lastFrame()).toContain(label));
+    app.stdin.write('\x1b[A');
+    app.stdin.write('\x1b[A');
+    app.stdin.write('\r');
+    await waitFor(() => expect(verify).toHaveBeenCalledOnce());
+    const accepted = await submissions.mock.results[0]!.value;
+    if (accepted.kind !== 'accepted') throw new Error('Expected repository verification acceptance');
+
+    const workspace = await createWorkspace({ globalConfigDirectory: directory, name: 'Promoted workspace', repositoryDirectories: [repository] });
+    assignment = { kind: 'workspace', workspaceId: workspace.id, name: workspace.name, repositoryDirectories: workspace.repositoryDirectories };
+    const selected = await createTuiConversationPort(directory, { deliver: async () => ({ kind: 'delivered' }) }).resolve(assignment);
+    const record = conversationRecord(repository);
+    const pending = { ...record.pending!, summary: { ...record.pending!.summary, objective: 'Export from the workspace' } };
+    writeLegacyConversation(directory, { ...record, id: selected.conversationId, assignment: selected.assignment,
+      bindings: [selected.binding], pending });
+    doubles.assignment.mockResolvedValue(assignment);
+
+    connections[0]!.socket.destroy();
+    await waitFor(() => expect(client.getSnapshot()).toMatchObject({ connection: 'connected', readStatus: 'complete',
+      state: { conversationId: selected.conversationId, running: null, pending } }));
+    expect(client.getSnapshot().items).not.toContainEqual(expect.objectContaining({ operationId: accepted.operationId }));
+    await waitFor(() => expect(app.lastFrame()).toContain(label));
+    app.stdin.write('\x1b[A');
+    app.stdin.write('\r');
+    await waitFor(() => expect(submissions).toHaveBeenCalledTimes(2));
+    expect(submissions.mock.calls[1]?.[0]).toEqual({ kind: 'approve_summary', conversationId: selected.conversationId, revision: pending.revision });
+    await waitFor(() => expect(register).toHaveBeenCalledOnce());
+  } finally { finish.resolve(); await fixture.settled(); }
+});
+
 function disconnectBeforeNextAcceptance(): Promise<string> {
   const disconnected = deferred<string>();
   const write = frames.writeConversationFrame;
@@ -442,7 +490,29 @@ it('rejects a duplicate queued Quint check after reconnecting without its accept
   } finally { finish.resolve(); await fixture.settled(); }
 });
 
-it('rejects a second Slack Quint action and detaches it after the first reply was delivered but is still settling', async () => {
+it.each(['Manager', 'Director'] as const)('deduplicates Slack Quint delivery for %s during and after settlement', async (role) => {
+  const proposal = conversationRecord(repository);
+  const managerPending = proposal.pending!;
+  let pending = managerPending;
+  let proposalId = proposal.id;
+  if (role === 'Director') {
+    client.close();
+    const director = { kind: 'daemon' as const };
+    vi.spyOn(directorManagers, 'resolveDirectorManager').mockResolvedValue(assignment);
+    doubles.resolve.mockResolvedValue({ provider: 'mock', model: null, language: 'en', contextKey: 'director', executor: {
+      execute: async () => ({ message: 'Proposal ready', summary: { ...managerPending.summary, repositoryDirectory: repository,
+        managerId: proposal.id }, sessionId: 'director', assignment: undefined }),
+    } });
+    client = new ConversationIpcClient(director, { provider: 'mock' });
+    await client.connect(); await complete();
+    expect(await client.submit(makeGoalRequest('en'))).toMatchObject({ kind: 'accepted' });
+    await fixture.settled();
+    proposalId = conversationId(director);
+    pending = (await fixture.store.read(proposalId))!.state.pending!;
+    client.close();
+    await waitFor(() => expect(service.attachmentCount).toBe(0));
+  }
+
   const settling = deferred<void>();
   const release = deferred<void>();
   const markSettled = fixture.events.markSettled.bind(fixture.events);
@@ -452,42 +522,64 @@ it('rejects a second Slack Quint action and detaches it after the first reply wa
     await markSettled(...args);
   });
   const verify = vi.spyOn(proposalVerification, 'verifyQuintProposal').mockResolvedValue({ message: 'Quint did not pass' });
-  const post = vi.fn<SlackClient['postThreadMessage']>().mockResolvedValue({ kind: 'delivered' });
+  const postThread = vi.fn<SlackClient['postThreadMessage']>().mockResolvedValue({ kind: 'delivered' });
+  const postChannel = vi.fn<SlackClient['postMessage']>().mockResolvedValue({ kind: 'delivered', parentTs: '1700000000.000001' });
   const slack: SlackClient = {
-    start: vi.fn(), postMessage: vi.fn(), updateMessage: vi.fn(),
-    postThreadMessage: post, stopAccepting: vi.fn(), close: vi.fn(),
+    start: vi.fn(), postMessage: postChannel, updateMessage: vi.fn(),
+    postThreadMessage: postThread, stopAccepting: vi.fn(), close: vi.fn(),
   };
   const endpoint = { teamId: 'T1', channelId: 'C1', userId: 'U1', parentTs: '1700000000.000001' };
-  const proposal = conversationRecord(repository);
-  const value = JSON.stringify({ conversationId: proposal.id, revision: proposal.pending!.revision });
-  const port = createSlackConversationPort({ input: service, repositoryDirectory: repository, configDirectory: directory,
-    resolveAssignment: async () => assignment, channelId: endpoint.channelId, language: 'ja', client: slack });
-  const ports = new Map([[endpoint.channelId, { port, allowedUserIds: [endpoint.userId] }]]);
+  const value = JSON.stringify({ conversationId: proposalId, revision: pending.revision });
+  const options = { input: service, configDirectory: directory, channelId: endpoint.channelId, language: 'ja' as const, client: slack };
+  const manager = createSlackConversationPort({ ...options, repositoryDirectory: repository, resolveAssignment: async () => assignment });
+  const director = role === 'Director'
+    ? { channelId: endpoint.channelId, allowedUserIds: [endpoint.userId], port: createDirectorSlackConversationPort(options) }
+    : undefined;
+  const ports = new Map([[endpoint.channelId, { port: manager, allowedUserIds: [endpoint.userId] }]]);
+  const resultPost = role === 'Director' ? postChannel : postThread;
   const click = (actionTs: string): Promise<void> => dispatchSlackEvent({ type: 'interactive', body: {
     type: 'block_actions', team: { id: endpoint.teamId }, channel: { id: endpoint.channelId }, user: { id: endpoint.userId },
     container: { type: 'message', channel_id: endpoint.channelId, message_ts: endpoint.parentTs }, message: { ts: endpoint.parentTs },
     actions: [{ type: 'button', action_id: SLACK_GOAL_VERIFY_QUINT, value, action_ts: actionTs }],
-  } }, ports);
+  } }, ports, director);
+  const originalClick = '1700000000.000002';
   try {
-    await click('1700000000.000002');
+    await click(originalClick);
     await settling.promise;
     await waitFor(() => {
-      expect(post).toHaveBeenCalledWith(endpoint, 'Quint did not pass', [{ type: 'markdown', text: 'Quint did not pass' }]);
+      expect(resultPost).toHaveBeenCalledWith(expect.anything(), expect.stringContaining('Quint did not pass'), expect.any(Array));
       expect(service.attachmentCount).toBe(0);
     });
     expect(fixture.activeOperationCount).toBe(1);
-    post.mockClear();
+    postThread.mockClear();
+    postChannel.mockClear();
+    await click(originalClick);
+    expect.soft(postThread).not.toHaveBeenCalled();
+    expect.soft(postChannel).not.toHaveBeenCalled();
+    expect.soft(service.attachmentCount).toBe(0);
+    expect(verify).toHaveBeenCalledOnce();
+
+    postThread.mockClear();
     await click('1700000000.000003');
-    expect.soft(post).toHaveBeenCalledExactlyOnceWith(endpoint, 'この版の Quint 検証はすでに受け付けています。');
+    expect(postThread).toHaveBeenCalledOnce();
+    expect(postThread.mock.calls[0]?.[1]).toContain(getLabel('manager.conversation.verification_pending', 'ja'));
     expect(service.attachmentCount).toBe(0);
     expect(verify).toHaveBeenCalledOnce();
 
     release.resolve(); await fixture.settled();
+    postThread.mockClear();
+    postChannel.mockClear();
+    await click(originalClick);
+    expect(postThread).not.toHaveBeenCalled();
+    expect(postChannel).not.toHaveBeenCalled();
+    expect(service.attachmentCount).toBe(0);
+    expect(verify).toHaveBeenCalledOnce();
+
     await click('1700000000.000004');
     await fixture.settled();
     await waitFor(() => expect(service.attachmentCount).toBe(0));
     expect(verify).toHaveBeenCalledTimes(2);
-  } finally { release.resolve(); await fixture.settled(); await port.close(); }
+  } finally { release.resolve(); await fixture.settled(); await manager.close(); await director?.port.close(); }
 });
 
 it('approves a Quint proposal after a later /clear completes during disconnection on the same Manager screen', async () => {

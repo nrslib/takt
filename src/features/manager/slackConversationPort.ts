@@ -184,7 +184,7 @@ export function createSlackConversationPort(options: {
       const submission = await options.input.submit({ attachmentId, requestId, speaker: resolved.speaker,
         command });
       if (submission.kind === 'accepted') {
-        if (targets.has(submission.operationId)) return;
+        if (submission.terminalReplay === true || targets.has(submission.operationId)) return;
         ownedOperationId = submission.operationId;
         targets.set(submission.operationId, { endpoint, attachmentId, conversationId: resolved.conversationId, makeGoal,
           ...(command.kind === 'verify_summary_quint' ? { verificationRevision: command.revision } : {}) });

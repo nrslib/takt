@@ -570,7 +570,7 @@ describe('event driven daemon dispatcher', () => {
     const saving = deferred<void>();
     const settling = deferred<void>();
     const finishSettlement = deferred<void>();
-    const submit = (requestId: string) => h.dispatcher.accept({ ...input(requestId), event: {
+    const submit = (requestId: string) => h.dispatcher.accept({ ...input(requestId), source: 'slack', event: {
       kind: 'human_command', command: { kind: 'verify_summary_quint', conversationId: 'conversation', revision: 4 },
       speaker: { namespace: 'test', id: 'operator' },
     } });
@@ -586,10 +586,12 @@ describe('event driven daemon dispatcher', () => {
       accepted(receipt);
       expect(await replay).toEqual(receipt);
       const active = await h.runner.started(1);
+      expect(await submit('quint')).toEqual(receipt);
       expect(await submit('during-run')).toEqual(pending);
 
       const finished = h.runner.finish(active);
       await settling.promise;
+      expect(await submit('quint')).toEqual({ ...receipt, terminalReplay: true });
       expect(await submit('during-settlement')).toEqual(pending);
       finishSettlement.resolve();
       await finished;
@@ -599,6 +601,31 @@ describe('event driven daemon dispatcher', () => {
       saving.resolve();
       finishSettlement.resolve();
       await h.dispatcher.control({ kind: 'stop' });
+    }
+  });
+
+  it.each(['queued', 'running'] as const)('returns the original Slack Quint receipt after restoring a %s request before delivering its result', async (state) => {
+    const h = await harness();
+    const store = new FileEventStore(getGlobalConfigDir());
+    const id = conversationId({ kind: 'repository', repositoryDirectory: repositoryGoal.repositoryDirectory });
+    const event: AcceptedEvent = { ...input('quint', id), source: 'slack', operationId: 'quint-operation', acceptedSequence: 1,
+      lane: 'human', event: { kind: 'human_command', command: { kind: 'verify_summary_quint', conversationId: id, revision: 4 },
+        speaker: { namespace: 'test', id: 'operator' } } };
+    await store.accept(event);
+    const resume = deferred<void>();
+    if (state === 'running') {
+      await store.markStarted(event.eventId, { conversationId: event.conversationId, operationId: event.operationId, generation: 1 });
+      const saveResult = store.saveResult.bind(store);
+      vi.spyOn(store, 'saveResult').mockImplementationOnce(async (...args) => { await resume.promise; await saveResult(...args); });
+    }
+    const restarted = await storedDispatcher(h, store);
+    try {
+      expect(await restarted.dispatcher.accept({ ...event, eventId: 'replayed-quint' })).toEqual({
+        kind: 'accepted', eventId: event.eventId, operationId: event.operationId, acceptedSequence: event.acceptedSequence,
+      });
+    } finally {
+      resume.resolve();
+      await restarted.dispatcher.control({ kind: 'stop' });
     }
   });
 

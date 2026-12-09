@@ -108,7 +108,7 @@ const stateRequest = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('get_delivery'), conversationId: id }).strict(),
 ]);
 const admission = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('accepted'), eventId: id, operationId: id, acceptedSequence: version.refine((v) => v > 0), queuedMessageCount: version.refine((v) => v > 0).optional() }).strict(),
+  z.object({ kind: z.literal('accepted'), eventId: id, operationId: id, acceptedSequence: version.refine((v) => v > 0), queuedMessageCount: version.refine((v) => v > 0).optional(), terminalReplay: z.literal(true).optional() }).strict(),
   z.object({ kind: z.literal('rejected'), reason: z.enum(['capacity', 'storage', 'stopping', 'verification_pending']) }).strict(),
 ]);
 const stateReply = z.discriminatedUnion('kind', [
