@@ -1091,9 +1091,13 @@ describe('manager polling and answer cancellation', () => {
             : (lang === 'ja' ? /実行|一時停止|停止中/u : /active|paused/iu));
         }
         if (columns === 40) {
-          const prefix = command === 'goal' ? objective.slice(0, 6) : lang === 'ja' ? '質問' : 'Question';
+          const prefix = command === 'goal' ? `${saved.id.slice(0, 8)} · ` : lang === 'ja' ? '質問' : 'Question';
           const rows = contentRows(selectedBox).filter((row) => row.startsWith(prefix));
           expect(rows).toHaveLength(1);
+          if (command === 'goal') {
+            expect(rows[0]).toContain(`${prefix}${objective.slice(0, 6)}`);
+            expect(selectedBox).not.toContain(objective);
+          }
           expect(rows[0]).toMatch(/…$/u);
         }
         expect(selectedBox).not.toContain(saved.id);
