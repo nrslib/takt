@@ -13,6 +13,7 @@ export function ManagerAbortDialog({ abortTarget, approve, lang }: {
     <Box borderStyle="round" flexDirection="column">
       <Text bold>{getLabel(`manager.${kind}Confirmation`, lang)}</Text>
       <Text>{formatGoalName(goalObjectiveHeading(goal.objective, goal.title))}</Text>
+      <Text dimColor>{goal.id}</Text>
       <Text>{getLabel(`manager.${kind}Warning`, lang)}</Text>
       {retry && <Text>{getLabel('manager.abortRetryWarning', lang)}</Text>}
       <Text inverse={approve}>{getLabel(retry ? 'manager.retryAbort' : kind === 'abort' ? 'manager.confirmAbort' : 'manager.confirmDelete', lang)}</Text>

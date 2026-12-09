@@ -563,9 +563,9 @@ it.each(['ja', 'en'] as const)('[SCN-GOALLIST-N1] lists saved completed and abor
   const actions = (names: readonly string[]) => names.map((name) => getLabel(`manager.goalActions.${name}`, lang));
   await openMenu('goal');
   await waitFor(() => expect(menuRows()).toEqual([
-    `${open.objective} — ${getLabel('manager.goalStates.active', lang)}`,
-    `${completed.objective} — ${getLabel('manager.goalStates.completed', lang)}`,
-    `${aborted.objective} — ${getLabel('manager.goalStates.aborted', lang)}`,
+    `…${open.id.slice(-8)} · ${open.objective} — ${getLabel('manager.goalStates.active', lang)}`,
+    `…${completed.id.slice(-8)} · ${completed.objective} — ${getLabel('manager.goalStates.completed', lang)}`,
+    `…${aborted.id.slice(-8)} · ${aborted.objective} — ${getLabel('manager.goalStates.aborted', lang)}`,
   ]));
   app!.stdin.write('\r');
   await waitFor(() => expect(menuRows()).toEqual(actions(['pause', 'abort'])));
@@ -613,7 +613,7 @@ it.each(['ja', 'en'] as const)('deletes a finished goal and its task records fro
   await waitFor(() => expect(store.find(finished.id)).toBeUndefined());
   expect(new TaskStore(cwd).read().tasks.map((task) => task.name)).toEqual(['open-goal-work']);
   await openMenu('goal');
-  await waitFor(() => expect(menuRows()).toEqual([`${open.objective} — ${getLabel('manager.goalStates.active', lang)}`]));
+  await waitFor(() => expect(menuRows()).toEqual([`${open.id.slice(0, 8)} · ${open.objective} — ${getLabel('manager.goalStates.active', lang)}`]));
   expect(await store.get(open.id)).toEqual(open);
   expect(call).not.toHaveBeenCalled();
 });
@@ -669,11 +669,11 @@ it.each(['pause', 'resume', 'abort'] as const)('filters mixed saved goal states 
   const saved: Goal = { ...goalRecord(), objective: 'Eligible first', executionStatus };
   const { store, call } = await mountGoalControls('en', saved);
   const other = await store.create({ ...saved, id: '550e8400-e29b-41d4-a716-446655440001', objective: 'Eligible second' });
-  await store.create({ ...saved, id: '550e8400-e29b-41d4-a716-446655440002', objective: 'Completed candidate', status: 'completed',
+  const completed = await store.create({ ...saved, id: '550e8400-e29b-41d4-a716-446655440002', objective: 'Completed candidate', status: 'completed',
     completion: { goalBranch: saved.branch, goalSha: 'a'.repeat(40), targetBranch: 'main', targetSha: 'b'.repeat(40),
       summary: 'Completed', instructions: ['Verified merge'],
       changeSummary: { filesChanged: 0, additions: 0, deletions: 0, files: [], truncated: false, totalsTruncated: false } } });
-  await store.create({ ...saved, id: '550e8400-e29b-41d4-a716-446655440003', objective: 'Aborted candidate', executionStatus: 'aborted' });
+  const aborted = await store.create({ ...saved, id: '550e8400-e29b-41d4-a716-446655440003', objective: 'Aborted candidate', executionStatus: 'aborted' });
   await openMenu('goal');
   await waitFor(() => {
     const lists = app!.lastFrame()?.match(/╭[^\n]*\n[\s\S]*?╰[^\n]*/gu) ?? [];
@@ -683,8 +683,8 @@ it.each(['pause', 'resume', 'abort'] as const)('filters mixed saved goal states 
     expect(list).toContain(other.objective);
     const row = list!.split('\n').find((line) => line.includes(saved.objective));
     expect(row).toContain(`${saved.objective} — ${getLabel(`manager.goalStates.${executionStatus}`, 'en')}`);
-    expect(menuRows().slice(2)).toEqual([`Completed candidate — ${getLabel('manager.goalStates.completed', 'en')}`,
-      `Aborted candidate — ${getLabel('manager.goalStates.aborted', 'en')}`]);
+    expect(menuRows().slice(2)).toEqual([`…${completed.id.slice(-8)} · Completed candidate — ${getLabel('manager.goalStates.completed', 'en')}`,
+      `…${aborted.id.slice(-8)} · Aborted candidate — ${getLabel('manager.goalStates.aborted', 'en')}`]);
   });
   app!.stdin.write('\x1b[B');
   app!.stdin.write('\r');
@@ -760,7 +760,7 @@ it.each([
   await waitFor(expectAbortedGoal);
   expect(call).not.toHaveBeenCalled();
   await openMenu('goal');
-  await waitFor(() => expect(menuRows()).toEqual([`${saved.objective} — ${getLabel('manager.goalStates.aborted', lang)}`]));
+  await waitFor(() => expect(menuRows()).toEqual([`${saved.id.slice(0, 8)} · ${saved.objective} — ${getLabel('manager.goalStates.aborted', lang)}`]));
   app!.stdin.write('\r');
   await waitFor(() => expect(menuRows()).toEqual([getLabel('manager.goalActions.delete', lang)]));
   app!.stdin.write('\x1b[27u');
