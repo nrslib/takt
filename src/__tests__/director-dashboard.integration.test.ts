@@ -3,11 +3,11 @@ import { render } from 'ink-testing-library';
 import { DirectorView } from '../features/director/DirectorView.js';
 import type { AssistantCliOverrides } from '../core/config/provider-resolution.js';
 import { stripAnsi } from '../shared/utils/text.js';
-import { appendFile, mkdtemp, mkdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { appendFile, mkdtemp, mkdir, realpath, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import type { Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { stringify } from 'yaml';
 import { z } from 'zod/v4';
@@ -722,11 +722,25 @@ it('paginates the saved user and assistant messages together in groups of ten', 
     message: '仕上げ完了 · project · PR #7\n\n**確認済み**\n\nhttps://github.com/example/project/pull/7' };
   await notifications.save(prepared, signal);
   await notifications.save({ ...prepared, id: 'director-note', message: 'Separate director response' }, signal);
-  await notifications.save({ ...prepared, id: 'prepared-pr-' + 'b'.repeat(64), conversationId: conversationId(manager(repository)) }, signal);
+  await notifications.save({ ...prepared, id: 'prepared-pr-' + '9'.repeat(64), conversationId: conversationId(manager(repository)) }, signal);
+  const preparedId = (name: string) => 'prepared-pr-' + name.repeat(64);
+  const recordedAt = new Date('2026-12-01T01:00:00.000Z');
+  const setNoticeTime = async (id: string, date: Date) => {
+    const name = createHash('sha256').update(id).digest('hex') + '.json';
+    await utimes(join(directory, 'director-notifications', name), date, date);
+  };
+  for (const [name, delay] of [['f', 1], ['b', 4], ['d', 3], ['c', 4], ['g', 5], ['h', 6]] as const) {
+    const id = preparedId(name);
+    const message = name === 'h' ? '\u001b[31m \u001b[0m\nNo heading' : `Prepared notice ${name}`;
+    await notifications.save({ ...prepared, id, message }, signal);
+    await setNoticeTime(id, new Date(recordedAt.getTime() + delay * 1000));
+  }
+  await setNoticeTime(prepared.id, new Date(recordedAt.getTime() + 7_000));
   const stored = await notifications.read(prepared.id);
   const { conversation: latest } = await json('state?target=director');
-  expect(latest.preparedNotices).toEqual([{ id: prepared.id, recordedAt: stored!.recordedAt,
-    heading: '仕上げ完了 · project · PR #7', detail: '**確認済み**', pullRequest: { url: 'https://github.com/example/project/pull/7', number: 7 } }]);
+  expect(latest.preparedNotices?.map(({ id }) => id)).toEqual(['a', 'g', 'c', 'b', 'd'].map(preparedId));
+  expect(latest.preparedNotices?.[0]).toEqual({ id: prepared.id, recordedAt: stored!.recordedAt,
+    heading: '仕上げ完了 · project · PR #7', detail: '**確認済み**', pullRequest: { url: 'https://github.com/example/project/pull/7', number: 7 } });
   expect((await json('state?target=director')).conversation.preparedNotices).toEqual(latest.preparedNotices);
   expect((await json('state?target=director&board=1')).conversation.preparedNotices).toBeUndefined();
   expect(latest.messages.map(({ text }: { text: string }) => text)).toEqual([

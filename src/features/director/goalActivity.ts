@@ -61,14 +61,17 @@ export async function listDirectorGoalActivity(configDirectory: string, input: A
     throw new Error('Saved task activity is unavailable for this repository');
   });
   const observedAt = new Date().toISOString();
-  const goals = new Map(selected === undefined ? [] : [[selected.id, selected]]);
+  const verifiedGoals = new Set(selected === undefined ? [] : [selected.id]);
   const visible: WatchTask[] = [];
   const missing = new Set<string>();
   for (const task of tasks) {
     const id = task.goal_id;
     if (id === undefined || (input.goalId !== undefined && input.goalId !== id) || missing.has(id)) continue;
-    if (!goals.has(id)) {
-      try { goals.set(id, await readGoal(id)); }
+    if (!verifiedGoals.has(id)) {
+      try {
+        await readGoal(id);
+        verifiedGoals.add(id);
+      }
       catch (error) {
         if (!hasCode(error, 'ENOENT')) throw error;
         missing.add(id);

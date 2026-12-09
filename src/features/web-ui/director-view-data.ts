@@ -188,25 +188,45 @@ export function conversationLog(snapshot: ConversationClientSnapshot): AgentLog 
   };
 }
 
+const PREPARED_NOTICE_LIMIT = 5;
+
+function hasPreparedNoticeHeading(message: string): boolean {
+  const heading = stripAnsi(message.split('\n', 1)[0] ?? '');
+  // An escape sequence can cross the first newline.
+  const normalized = heading.includes('\u001b') ? stripAnsi(message).split('\n', 1)[0] ?? '' : heading;
+  return normalized.trim() !== '';
+}
+
 function preparedNotices(snapshot: ConversationClientSnapshot): PreparedNotice[] {
-  const byId = new Map<string, PreparedNotice>();
-  for (const item of snapshot.items) {
-    if (item.kind !== 'display_event' || item.directorNotificationRecordedAt === undefined || !isPreparedGoalPrNotice(item.event.id)) continue;
-    const [heading = '', ...detail] = sanitizeSensitiveText(stripAnsi(item.event.message)).split(/\r?\n/u);
-    if (heading.trim() === '') continue;
+  const seen = new Set<string>();
+  const recent: Array<{ id: string; recordedAt: string; timestamp: number; message: string }> = [];
+  for (let index = snapshot.items.length - 1; index >= 0; index--) {
+    const item = snapshot.items[index];
+    if (item?.kind !== 'display_event' || item.directorNotificationRecordedAt === undefined) continue;
+    const { id, message } = item.event;
+    if (!isPreparedGoalPrNotice(id) || seen.has(id) || !hasPreparedNoticeHeading(message)) continue;
+    seen.add(id);
+    const recordedAt = item.directorNotificationRecordedAt;
+    const timestamp = Date.parse(recordedAt);
+    const position = recent.findIndex((notice) => timestamp > notice.timestamp
+      || timestamp === notice.timestamp && id.localeCompare(notice.id) > 0);
+    if (position >= 0) recent.splice(position, 0, { id, recordedAt, timestamp, message });
+    else if (recent.length < PREPARED_NOTICE_LIMIT) recent.push({ id, recordedAt, timestamp, message });
+    if (recent.length > PREPARED_NOTICE_LIMIT) recent.pop();
+  }
+  return recent.map(({ id, recordedAt, message }) => {
+    const [heading = '', ...detail] = sanitizeSensitiveText(stripAnsi(message)).split(/\r?\n/u);
     let pullRequest: PreparedNotice['pullRequest'];
-    if (detail.length > 0 && detail.at(-1)?.startsWith('https://')) {
+    const lastLine = detail.at(-1);
+    if (lastLine?.startsWith('https://')) {
       try {
-        const { url, number } = parseGitHubPullRequestTarget(detail.at(-1)!);
+        const { url, number } = parseGitHubPullRequestTarget(lastLine);
         pullRequest = { url, number };
         detail.pop();
       } catch { /* Keep the original text if its last line is not a PR URL. */ }
     }
-    byId.set(item.event.id, { id: item.event.id, recordedAt: item.directorNotificationRecordedAt, heading,
-      detail: detail.join('\n').trim(), ...(pullRequest === undefined ? {} : { pullRequest }) });
-  }
-  return [...byId.values()].sort((left, right) => Date.parse(right.recordedAt) - Date.parse(left.recordedAt)
-    || right.id.localeCompare(left.id)).slice(0, 5);
+    return { id, recordedAt, heading, detail: detail.join('\n').trim(), ...(pullRequest === undefined ? {} : { pullRequest }) };
+  });
 }
 
 export function conversationPage(snapshot: ConversationClientSnapshot, before: HistoryCursor | undefined, includePrepared: boolean): ConversationPage {

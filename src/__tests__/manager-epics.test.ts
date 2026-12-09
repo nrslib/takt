@@ -235,15 +235,21 @@ describe.each(['list', 'detail'] as const)('delayed goal abort results during Ep
   it.each(['notice', 'retry', 'cancel', 'escape'] as const)('keeps browsing and handles the deferred %s result on exit', async (action) => {
     const epic = memberEpic();
     const { app, client } = mountEpics([snapshot(epic, progress(epic))], 'en');
-    const goal = { ...goalRecord(), repositoryDirectory: cwd, awaitingHumanMerge: false };
+    const goal = { ...goalRecord(), title: 'Archive the fixture', repositoryDirectory: cwd, awaitingHumanMerge: false };
     client.change({ items: [...client.getSnapshot().items, { kind: 'goal', goal }] });
     await waitFor(() => expect(app.lastFrame()).toContain(getLabel('manager.inputHint', 'en')));
     app.stdin.write(GOAL_MENU);
-    await waitFor(() => expect(app.lastFrame()).toContain(getLabel('manager.selectionTitles.goal', 'en')));
+    await waitFor(() => {
+      expect(app.lastFrame()).toContain(getLabel('manager.selectionTitles.goal', 'en'));
+      expect(app.lastFrame()).toContain(goal.title);
+    });
     app.stdin.write(ENTER);
     await waitFor(() => expect(app.lastFrame()).toContain(getLabel('manager.goalActions.abort', 'en')));
     app.stdin.write(DOWN); app.stdin.write(ENTER);
-    await waitFor(() => expect(app.lastFrame()).toContain(getLabel('manager.abortConfirmation', 'en')));
+    await waitFor(() => {
+      expect(app.lastFrame()).toContain(getLabel('manager.abortConfirmation', 'en'));
+      expect(app.lastFrame()).toContain(goal.title);
+    });
     app.stdin.write(UP); app.stdin.write(ENTER);
     await waitFor(() => expect(client.commands()).toEqual([{ kind: 'abort_goal', goalId: goal.id }]));
     const operationId = await client.operation();

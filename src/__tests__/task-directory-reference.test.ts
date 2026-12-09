@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-import { resolve } from 'node:path';
+import { basename, resolve } from 'node:path';
 import { stringify } from 'yaml';
 import { hasTaskDirectory } from '../infra/task/taskStateReader.js';
 import { readWatchTasks } from '../features/daemon/watchers/state.js';
@@ -10,7 +10,7 @@ const directory = { isDirectory: () => true, isFile: () => false, dev: 1, ino: 1
 const tasksFile = { isDirectory: () => false, isFile: () => true, dev: 1, ino: 2 };
 beforeEach(() => {
   vi.resetAllMocks();
-  stat.mockImplementation(async (path: string) => path.endsWith('/tasks.yaml') ? tasksFile : directory);
+  stat.mockImplementation(async (path: string) => basename(path) === 'tasks.yaml' ? tasksFile : directory);
   open.mockResolvedValue({ stat: async () => tasksFile, readFile: read, close });
 });
 
@@ -43,7 +43,7 @@ it('uses the same saved task directory for watcher observations and image retent
 
 it('treats an absent tasks file as no task references', async () => {
   stat.mockImplementation(async (path: string) => {
-    if (path.endsWith('/tasks.yaml')) throw Object.assign(new Error('absent'), { code: 'ENOENT' });
+    if (basename(path) === 'tasks.yaml') throw Object.assign(new Error('absent'), { code: 'ENOENT' });
     return directory;
   });
   expect(await hasTaskDirectory('/repository', task.task_dir)).toBe(false);
@@ -52,7 +52,7 @@ it('treats an absent tasks file as no task references', async () => {
 });
 
 it('rejects a broken tasks file symlink before reading task references', async () => {
-  stat.mockImplementation(async (path: string) => path.endsWith('/tasks.yaml') ? { isFile: () => false } : directory);
+  stat.mockImplementation(async (path: string) => basename(path) === 'tasks.yaml' ? { isFile: () => false } : directory);
   read.mockRejectedValue(Object.assign(new Error('broken link'), { code: 'ENOENT' }));
   await expect(hasTaskDirectory('/repository', task.task_dir)).rejects.toThrow();
   expect(read).not.toHaveBeenCalled();
