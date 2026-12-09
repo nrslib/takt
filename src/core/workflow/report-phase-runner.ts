@@ -852,9 +852,10 @@ function buildRetryableFailureEventError(
 }
 
 const MAX_PROVIDER_ERROR_MESSAGE_CHARS = 300;
-const HOME_DIRECTORY_USER_REGEX = /((?:\/Users\/|\/home\/|\\{1,2}Users\\{1,2}))(?:[^/\\\r\n"'<>]+(?=[/\\'"])|[^/\\\s"'<>]+)/g;
+const HOME_DIRECTORY_USER_REGEX = /((?:\/Users\/|\/home\/|\\{1,2}Users\\{1,2}))[^/\\\r\n\u2028\u2029"'<>]+/g;
 const BARE_AUTH_CREDENTIAL_REGEX = /(\b(Bearer|Basic)[ \t]+)([A-Za-z0-9._~+/-]+=*)/gi;
-const LONG_BASE64_WITH_SLASH_REGEX = /(?<![\w+./\\-])(?=[A-Za-z0-9+/]{32})[A-Za-z0-9+]*\/[A-Za-z0-9+/]*={0,2}(?![\w+/\\=-]|\.\w)/g;
+// A recognized home path can have a long suffix that resembles Base64.
+const LONG_BASE64_WITH_SLASH_REGEX = /(?<![\w+./\\-]|\/(?:Users|home)\/<user>)(?=[A-Za-z0-9+/]{32})[A-Za-z0-9+]*\/[A-Za-z0-9+/]*={0,2}(?![\w+/\\=-]|\.\w)/g;
 // A long run of letters and digits is treated as a credential here. This is too broad for the
 // shared sanitizer (it would hide commit hashes in every log), but fits a short diagnostic.
 const LONG_TOKEN_LIKE_REGEX = /[A-Za-z0-9_+-]{32,}=*/g;
@@ -878,13 +879,9 @@ function buildProviderErrorEventMessage(response: AgentResponse): string {
         ? prefix + REDACTED_VALUE
         : match
     ))
-    .replace(LONG_BASE64_WITH_SLASH_REGEX, (run) => {
-      // A leading slash without Base64 padding can be an absolute path.
-      const looksLikeAbsolutePath = run.startsWith('/') && !run.endsWith('=');
-      return !looksLikeAbsolutePath && hasLettersAndDigits(run) ? REDACTED_VALUE : run;
-    });
-  const text = sanitizeSensitiveText(redacted)
     .replace(HOME_DIRECTORY_USER_REGEX, '$1<user>')
+    .replace(LONG_BASE64_WITH_SLASH_REGEX, (run) => hasLettersAndDigits(run) ? REDACTED_VALUE : run);
+  const text = sanitizeSensitiveText(redacted)
     .replace(LONG_TOKEN_LIKE_REGEX, (run) => (
       hasLettersAndDigits(run) && !UUID_REGEX.test(run) ? REDACTED_VALUE : run
     ))

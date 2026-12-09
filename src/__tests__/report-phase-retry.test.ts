@@ -1419,6 +1419,11 @@ describe('runReportPhase retry with new session', () => {
       'upstream rejected Ab1Cd2Ef3Gh4Ij5K/Lm6No7Pq8Rs9Tu0Vw1Xy2Za3B4=. Connection failed',
       /Ab1Cd2Ef3Gh4Ij5K|Lm6No7Pq8Rs9Tu0Vw1Xy2Za3B4/,
     ],
+    [
+      'a long unpadded Base64-like string starting with a slash',
+      'upstream rejected /Aa1Bb2Cc3Dd4Ee5/Ff6Gg7Hh8Ii9Jj0 while connecting',
+      /Aa1Bb2Cc3Dd4Ee5|Ff6Gg7Hh8Ii9Jj0/,
+    ],
     ['a macOS home directory user name', 'ENOENT: open /Users/alice/.takt/config.yaml', 'alice'],
     ['a Linux home directory user name', 'ENOENT: open /home/bob/.takt/config.yaml', 'bob'],
     ['a Windows home directory user name', 'ENOENT: open C:\\Users\\carol\\.takt\\config.yaml', 'carol'],
@@ -1428,6 +1433,8 @@ describe('runReportPhase retry with new session', () => {
     const ctx = createContext(reportDir, 'Implemented feature X', 'session-resume-1');
     const phaseComplete = vi.fn();
     ctx.onPhaseComplete = phaseComplete;
+    ctx.observabilityEnabled = true;
+    const firstSpan = capturedOutcomes.length;
     queueRunAgentResponses([
       { persona: 'coder', status: 'error', content: '', timestamp: new Date('2026-11-25T00:00:00Z'), error },
       { persona: 'coder', status: 'done', content: '# Report\nRecovered on retry', timestamp: new Date('2026-11-25T00:00:01Z') },
@@ -1439,6 +1446,7 @@ describe('runReportPhase retry with new session', () => {
     expect(eventError).toBeTypeOf('string');
     const detail = infoSpy.mock.calls.find(([, data]) => data?.reason === 'provider_error')?.[1]?.detail;
     expect(detail).toBe(eventError);
+    expect(capturedOutcomes[firstSpan]).toMatchObject({ status: 'error', content: '', error: eventError });
     for (const observed of [eventError, detail]) {
       if (typeof secret === 'string') {
         expect(observed).not.toContain(secret);
@@ -1453,25 +1461,36 @@ describe('runReportPhase retry with new session', () => {
     ['/Users/Example Person/.takt/config.yaml', '/Users/<user>/.takt/config.yaml'],
     ['/home/Example Person/.takt/config.yaml', '/home/<user>/.takt/config.yaml'],
     ['C:\\\\Users\\\\Example Person\\\\.takt\\\\config.yaml', 'C:\\\\Users\\\\<user>\\\\.takt\\\\config.yaml'],
-  ])('should keep the path after a home directory user name in the provider error summary for %s', async (path, redactedPath) => {
+    ['/Users/Example Person', '/Users/<user>'],
+    ['/home/Example Person\r\nPermission denied', '/home/<user> Permission denied'],
+    ['C:\\Users\\Example Person', 'C:\\Users\\<user>'],
+    ['"/Users/Example Person" Permission denied', '"/Users/<user>" Permission denied'],
+    [
+      '/Users/Example Person/workspaces/services/reports/worker3/config while reading /var/lib/takt/projects/worker3/config.yaml',
+      '/Users/<user>/workspaces/services/reports/worker3/config while reading /var/lib/takt/projects/worker3/config.yaml',
+    ],
+  ])('should redact a home directory user name and retain the path suffix and next line in %s', async (path, redactedPath) => {
     const reportDir = join(tmpRoot, '.takt', 'runs', 'sample-run', 'reports');
     const step = createStep('03-provider-error-path.md');
     const ctx = createContext(reportDir, 'Implemented feature X', 'session-resume-1');
     const phaseComplete = vi.fn();
     ctx.onPhaseComplete = phaseComplete;
+    ctx.observabilityEnabled = true;
+    const firstSpan = capturedOutcomes.length;
     queueRunAgentResponses([
       {
         persona: 'coder', status: 'error', content: '', timestamp: new Date('2026-11-25T00:00:00Z'),
-        error: `ENOENT: open ${path} while reading /var/lib/takt/projects/worker3/config`,
+        error: `ENOENT: open ${path}`,
       },
       { persona: 'coder', status: 'done', content: '# Report\nRecovered on retry', timestamp: new Date('2026-11-25T00:00:01Z') },
     ]);
 
     await runReportPhase(step, 1, ctx);
 
-    expect(phaseComplete.mock.calls[0]?.[5]).toBe(
-      `Report phase provider returned status "error": ENOENT: open ${redactedPath} while reading /var/lib/takt/projects/worker3/config`,
-    );
+    const eventError = `Report phase provider returned status "error": ENOENT: open ${redactedPath}`;
+    expect(phaseComplete.mock.calls[0]?.[5]).toBe(eventError);
+    expect(infoSpy).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ detail: eventError }));
+    expect(capturedOutcomes[firstSpan]).toMatchObject({ status: 'error', content: '', error: eventError });
   });
 
   it('should keep diagnostic UUIDs and mask UUIDs assigned to sensitive keys', async () => {
