@@ -9,6 +9,7 @@ import { ProjectExecutionAlreadyRunningError } from '../infra/task/project-execu
 import { withManagerGithubAccount } from '../features/manager/githubAccount.js';
 import { GithubAccountUnavailableError } from '../infra/github/account-context.js';
 import { withExecutionEnvironment } from '../shared/utils/execution-env.js';
+import { TaskExecutionSupersededError } from '../infra/task/taskExecutionOwnership.js';
 
 const doubles = vi.hoisted(() => ({
   records: vi.fn(), claim: vi.fn(), recheck: vi.fn(), waiting: vi.fn(), goal: vi.fn(), config: vi.fn(),
@@ -209,6 +210,35 @@ it.each(['recheck', 'claim'] as const)('propagates %s completion notification fa
     expect(doubles.execute).not.toHaveBeenCalled();
     expect(finished).not.toHaveBeenCalled();
   } finally { await runtime.close(); }
+});
+
+it('keeps the worker available when a superseded execution settles beside its retry', async () => {
+  const old = deferred<never>();
+  const current = deferred<{ runSlug: string; completion: { success: boolean; interrupted: boolean } }>();
+  const record = doubles.records()[0];
+  for (const executionId of ['old-execution', 'new-execution']) {
+    doubles.claim.mockReturnValueOnce({ kind: 'claimed', task: toTaskInfo('/project', '/project/.takt/tasks.yaml', {
+      ...record, status: 'running', execution_id: executionId,
+    }) });
+  }
+  doubles.execute.mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise);
+  const finished = vi.fn();
+  const fatal = vi.fn();
+  const runtime = new BuiltinProjectRuntime('/project', finished, fatal);
+  try {
+    expect(await runtime.start('a', 'builtin')).toEqual({ kind: 'started' });
+    expect(await runtime.start('a', 'builtin')).toEqual({ kind: 'started' });
+    old.reject(new TaskExecutionSupersededError('old-execution'));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(fatal).not.toHaveBeenCalled();
+    expect(finished).not.toHaveBeenCalled();
+    expect(await runtime.inspect()).toMatchObject({ available: true });
+    current.resolve({ runSlug: 'new-run', completion: { success: true, interrupted: false } });
+    await vi.waitFor(() => expect(finished).toHaveBeenCalledExactlyOnceWith('a'));
+  } finally {
+    current.resolve({ runSlug: 'new-run', completion: { success: true, interrupted: false } });
+    await runtime.close();
+  }
 });
 
 it('does not execute an assignment removed before starting and releases project ownership', async () => {

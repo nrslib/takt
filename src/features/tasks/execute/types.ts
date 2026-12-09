@@ -37,6 +37,7 @@ import type { RunFinalizationIssue } from './workflowRunExecution.js';
 import type { ResolvedTaskSpec } from './taskSpecContext.js';
 import type { SelectorProviderOverrides } from '../../../infra/config/selectorProviderResolution.js';
 import type { LoopAnalysisPublicationCoordinator } from './loopAnalysisPublication.js';
+import type { TaskExecutionOwnershipAssertion } from '../../../infra/task/taskExecutionOwnership.js';
 
 export type LoopAnalysisScheduler = (sourceRunDirectory: string) => void;
 
@@ -227,6 +228,11 @@ export interface InteractiveMetadata {
   task?: string;
 }
 
+export interface ResumeReportCleanup {
+  readonly runSlugs: readonly string[];
+  complete(cleanedRunSlugs: readonly string[]): void | Promise<void>;
+}
+
 /** Options for workflow execution */
 export interface WorkflowExecutionOptions extends PrMergeOptions {
   /** Verified input supplied by an execution owner instead of live workflow discovery. */
@@ -322,6 +328,9 @@ export interface WorkflowExecutionOptions extends PrMergeOptions {
   loopAnalysisPublication?: LoopAnalysisPublicationCoordinator;
   /** Absolute state-owned runs directory for central Web UI execution. */
   runPathsDirectory?: string;
+  resumeReportCleanup?: ResumeReportCleanup;
+  /** Rechecks task ownership after asynchronous resume report inheritance. */
+  assertExecutionCurrent?: TaskExecutionOwnershipAssertion;
   /** Absolute state-owned session directory for central Web UI execution. */
   sessionStorageDirectory?: string;
   skipWorktreeRuntimeProtection?: boolean;
@@ -431,6 +440,9 @@ export interface ExecuteTaskOptions extends PrMergeOptions {
   loopAnalysisPublication?: LoopAnalysisPublicationCoordinator;
   /** Absolute state-owned runs directory for central Web UI execution. */
   runPathsDirectory?: string;
+  resumeReportCleanup?: ResumeReportCleanup;
+  /** Rechecks task ownership after asynchronous resume report inheritance. */
+  assertExecutionCurrent?: TaskExecutionOwnershipAssertion;
   /** Absolute state-owned session directory for central Web UI execution. */
   sessionStorageDirectory?: string;
   skipWorktreeRuntimeProtection?: boolean;

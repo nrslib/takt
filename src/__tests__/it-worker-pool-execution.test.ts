@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, watch, writeFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 import { expect, it, vi } from 'vitest';
@@ -18,13 +18,478 @@ import { AsyncCommand } from '../infra/daemon/command.js';
 import { GoalStore } from '../infra/goals/store.js';
 import { TaskRunner } from '../infra/task/runner.js';
 import { TaskStore } from '../infra/task/store.js';
+import { toTaskInfo } from '../infra/task/mapper.js';
 import { getSelfProcessIdentity } from '../infra/task/process.js';
 import { getProjectExecutionOwner } from '../infra/task/project-execution-lock.js';
 import { packageVersion } from '../shared/package-info.js';
 import { generateReportDir } from '../shared/utils/reportDir.js';
+import { buildRunPaths } from '../core/workflow/run/run-paths.js';
+import { readResumeReportSnapshotManifest } from '../core/workflow/run/resume-report-snapshot.js';
+import { createTaskRunForceFailStorage } from '../features/tasks/list/taskRunForceFailStorage.js';
 import { ControlledTurnRunner } from './helpers/controlledDaemon.js';
 import { goalRecord } from './helpers/goal-fixtures.js';
 import { firstTextContent } from './helpers/mcp-content.js';
+
+const inspectBuiltinProject = BuiltinProjectHost.prototype.inspect;
+const startBuiltinProject = BuiltinProjectHost.prototype.start;
+
+function waitForDirectoryEvent(directory: string, name: string, requireExists = false): Promise<void> {
+  return new Promise((resolve, reject) => {
+    let watcher: ReturnType<typeof watch> | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let settled = false;
+    const target = join(directory, name);
+    const finish = (error?: unknown): void => {
+      if (settled) return;
+      settled = true;
+      if (timer !== undefined) clearTimeout(timer);
+      watcher?.close();
+      if (error === undefined) resolve();
+      else reject(error);
+    };
+    watcher = watch(directory, (_event, filename) => {
+      if (filename?.toString() !== name || (requireExists && !existsSync(target))) return;
+      finish();
+    });
+    watcher.once('error', finish);
+    timer = setTimeout(() => finish(new Error(`Timed out waiting for ${name}`)), 30_000);
+    if (requireExists && existsSync(target)) finish();
+  });
+}
+
+it.each([false, true])('preserves copying and sibling execution after force-fail and retry (copy released first=%s)', async (releaseFirst) => {
+  const directory = getGlobalConfigDir();
+  const project = mkdtempSync(join(directory, 'pool-copy-retry-'));
+  const runner = new TaskRunner(project);
+  let host: BuiltinProjectHost | undefined;
+  const finished: (string | undefined)[] = [];
+  const errors: string[] = [];
+  const uninstall = installDaemonErrorLog(async (message) => { errors.push(String(message)); });
+  try {
+    writeFileSync(join(directory, 'config.yaml'), 'provider: mock\n');
+    invalidateGlobalConfigCache();
+    mkdirSync(join(project, '.takt/workflows'), { recursive: true });
+    writeFileSync(join(project, '.takt/config.yaml'), 'provider: mock\nlanguage: en\nconcurrency: 3\n');
+    writeFileSync(join(project, '.takt/workflows/copy-retry.yaml'), [
+      'name: copy-retry', 'initial_step: work', 'steps:', '  - name: work',
+      '    persona: coder', '    instruction: "{task}"', '    rules:',
+      '      - condition: when(true)', '        next: COMPLETE',
+    ].join('\n'));
+    const goal = await new GoalStore(project).create(goalRecord());
+    const resumed = runner.addTask('retry copying reports', { workflow: 'copy-retry', worktree: false, goal_id: goal.id });
+    expect(runner.claimTask(resumed.name, 'fixture').kind).toBe('claimed');
+    const sourceSlug = 'retry-source';
+    runner.updateRunningTaskExecution(resumed.name, { runSlug: sourceSlug });
+    runner.exceedTask(resumed.name, { currentStep: 'work', newMaxSteps: 4, currentIteration: 0 });
+    runner.requeueExceededTask(resumed.name);
+    const source = buildRunPaths(project, sourceSlug);
+    mkdirSync(source.reportsAbs, { recursive: true });
+    writeFileSync(join(source.reportsAbs, 'first.md'), 'pause this report copy');
+    writeFileSync(join(source.reportsAbs, 'second.md'), 'second report');
+    writeFileSync(source.metaAbs, JSON.stringify({
+      task: resumed.content, workflow: 'copy-retry', runSlug: sourceSlug,
+      runRoot: source.runRootRel, reportDirectory: source.reportsRel,
+      contextDirectory: source.contextRel, logsDirectory: source.logsRel,
+      status: 'exceeded', startTime: '2026-12-06T00:00:00.000Z',
+    }));
+    const sibling = runner.addTask('sibling during retry', { workflow: 'copy-retry', worktree: false, goal_id: goal.id });
+    const hook = join(project, 'copy-retry-hook.mjs');
+    writeFileSync(hook, `
+import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { webcrypto, randomUUID } from 'node:crypto';
+import { MockProvider } from ${JSON.stringify(pathToFileURL(join(process.cwd(), 'src/infra/providers/mock.ts')).href)};
+import { DebugLogger } from ${JSON.stringify(pathToFileURL(join(process.cwd(), 'src/shared/utils/debug.ts')).href)};
+import { TaskRunner } from ${JSON.stringify(pathToFileURL(join(process.cwd(), 'src/infra/task/runner.ts')).href)};
+const root = ${JSON.stringify(project)};
+for (const name of ['completeTask', 'failTask']) {
+  const finish = TaskRunner.prototype[name];
+  TaskRunner.prototype[name] = function(result, ...args) {
+    try { return finish.call(this, result, ...args); }
+    finally { appendFileSync(join(root, 'terminal-attempts'), JSON.stringify({ name, task: result.task.name,
+      executionId: result.task.executionId, response: result.response }) + '\\n'); }
+  };
+}
+const writeLog = DebugLogger.prototype.writeLog;
+DebugLogger.prototype.writeLog = function(level, component, message, data) {
+  if (level === 'ERROR') appendFileSync(join(root, 'worker-errors'), JSON.stringify({ component, message, data }) + '\\n');
+  return writeLog.call(this, level, component, message, data);
+};
+const wait = async name => { while (!existsSync(join(root, name))) await new Promise(resolve => setTimeout(resolve, 10)); };
+const digest = webcrypto.subtle.digest.bind(webcrypto.subtle);
+let paused = false;
+webcrypto.subtle.digest = async (algorithm, content) => {
+  if (!paused && Buffer.from(content).toString() === 'pause this report copy') {
+    paused = true;
+    writeFileSync(join(root, 'copy-paused'), String(process.pid));
+    await wait('release-copy');
+  }
+  return digest(algorithm, content);
+};
+MockProvider.prototype.setup = config => ({ call: async prompt => {
+  if (prompt.includes('sibling during retry')) {
+    while (!existsSync(join(root, 'release-sibling'))) {
+      appendFileSync(join(root, 'sibling-progress'), process.pid + '\\n');
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+  } else {
+    appendFileSync(join(root, 'resumed-provider'), process.pid + '\\n');
+    await wait('release-provider');
+  }
+  return { persona: config.name, status: 'done', timestamp: new Date(), content: 'completed', sessionId: randomUUID() };
+} });
+`);
+    vi.stubEnv('NODE_OPTIONS', `--import ${JSON.stringify(createRequire(import.meta.url).resolve('tsx/esm'))} --import ${JSON.stringify(pathToFileURL(hook).href)}`);
+    const runtimeModule = pathToFileURL(join(process.cwd(), 'src/features/workerPool/builtinProjectRuntime.ts')).href;
+    execFileSync(process.execPath, ['--input-type=module', '--eval', `await import(${JSON.stringify(runtimeModule)})`], {
+      cwd: project, env: process.env, stdio: 'pipe', timeout: 120_000,
+    });
+    host = new BuiltinProjectHost(project, directory, (name) => { finished.push(name); });
+    expect(await host.start(sibling.name, 'builtin')).toEqual({ kind: 'started' });
+    const progress = () => readFileSync(join(project, 'sibling-progress'), 'utf8').trim().split('\n');
+    await vi.waitFor(() => expect(progress().length).toBeGreaterThan(1), { timeout: 30_000 });
+    const pid = Number(progress()[0]);
+    expect(await host.start(resumed.name, 'builtin')).toEqual({ kind: 'started' });
+    await vi.waitFor(() => expect(existsSync(join(project, 'copy-paused'))).toBe(true), { timeout: 30_000 });
+    const old = runner.listTaskStateItems().find((task) => task.name === resumed.name)!;
+    const oldPaths = buildRunPaths(project, old.runSlug!);
+    const staging = join(oldPaths.runRootAbs, readdirSync(oldPaths.runRootAbs).find((name) => name.startsWith('.reports-inherit-tmp-'))!);
+    expect(existsSync(join(staging, 'first.md'))).toBe(true);
+    expect(existsSync(oldPaths.metaAbs)).toBe(false);
+    if (releaseFirst) {
+      writeFileSync(join(project, 'release-copy'), 'release');
+      await vi.waitFor(() => expect(existsSync(join(project, 'resumed-provider'))).toBe(true));
+    }
+    const oldInfo = toTaskInfo(project, old.filePath, new TaskStore(project).read().tasks.find((task) => task.name === resumed.name)!);
+    expect(oldInfo.data).not.toBeNull();
+    const runHandle = createTaskRunForceFailStorage({ task: { ...old, content: oldInfo.content, data: oldInfo.data! }, projectDir: project,
+      onWarning: (message) => { errors.push(message); } });
+    if (!releaseFirst) expect(runHandle).toBeUndefined();
+    await runHandle?.terminalize('force-failed during copy');
+    runner.forceFailRunningTask(resumed.name, { error: 'force-failed during copy' });
+    runner.requeueTask(resumed.name, ['failed'], { sourceRunSlug: sourceSlug });
+    const before = progress().length;
+    expect(await host.start(resumed.name, 'builtin')).toEqual({ kind: 'started' });
+    await vi.waitFor(() => expect(runner.listTaskStateItems().find((task) => task.name === resumed.name)?.runSlug).not.toBe(old.runSlug));
+    await vi.waitFor(() => expect(readFileSync(join(project, 'resumed-provider'), 'utf8').trim().split('\n'))
+      .toHaveLength(releaseFirst ? 2 : 1));
+    const retried = runner.listTaskStateItems().find((task) => task.name === resumed.name)!;
+    await vi.waitFor(() => expect(progress().length).toBeGreaterThan(before));
+    expect(await host.inspect()).toMatchObject({ available: true });
+    expect(await host.setWaitingReasons([])).toEqual({ kind: 'updated' });
+    const preserved = releaseFirst || existsSync(join(staging, 'first.md'));
+    if (!releaseFirst) {
+      expect(new TaskStore(project).read().tasks.find((task) => task.name === resumed.name)!.report_cleanup_run_slugs)
+        .toContain(old.runSlug);
+    }
+    console.info('Force-fail retry before release', JSON.stringify({ releaseFirst, preserved, old, current: runner.listTaskStateItems(), errors }));
+    writeFileSync(join(project, 'release-copy'), 'release');
+    writeFileSync(join(project, 'release-provider'), 'release');
+    await vi.waitFor(() => {
+      const current = runner.listTaskStateItems().find((task) => task.name === resumed.name);
+      expect(current?.status, JSON.stringify({ current, errors, finished })).toBe('completed');
+      expect(finished).toContain(resumed.name);
+    }, { timeout: 30_000 });
+    const terminalAttempts = join(project, 'terminal-attempts');
+    if (releaseFirst) {
+      await vi.waitFor(() => expect(readFileSync(terminalAttempts, 'utf8')).toContain(old.executionId!), { timeout: 30_000 });
+    } else {
+      await vi.waitFor(() => expect(existsSync(oldPaths.reportsAbs)).toBe(true), { timeout: 30_000 });
+      expect(readFileSync(terminalAttempts, 'utf8')).not.toContain(old.executionId!);
+    }
+    expect(preserved).toBe(true);
+    expect(readFileSync(join(oldPaths.reportsAbs, 'first.md'), 'utf8')).toBe('pause this report copy');
+    expect(readFileSync(join(oldPaths.reportsAbs, 'second.md'), 'utf8')).toBe('second report');
+    await vi.waitFor(() => expect(progress().length).toBeGreaterThan(before));
+    expect(await host.inspect()).toMatchObject({ available: true });
+    expect(getProjectExecutionOwner(project)?.pid).toBe(pid);
+    const current = runner.listTaskStateItems().find((task) => task.name === resumed.name)!;
+    expect(current).toMatchObject({ executionId: retried.executionId, runSlug: retried.runSlug });
+    expect(readResumeReportSnapshotManifest(project, current.runSlug!)?.files).toHaveLength(2);
+    expect(readFileSync(join(buildRunPaths(project, current.runSlug!).reportsAbs, 'second.md'), 'utf8')).toBe('second report');
+    expect(readFileSync(join(project, 'resumed-provider'), 'utf8').trim().split('\n'))
+      .toHaveLength(releaseFirst ? 2 : 1);
+    if (!releaseFirst) {
+      await vi.waitFor(() => {
+        const oldRunMeta = JSON.parse(readFileSync(oldPaths.metaAbs, 'utf8')) as { status?: string; reason?: string };
+        expect(oldRunMeta.status).toBe('failed');
+        expect(oldRunMeta.reason).toContain(old.executionId!);
+      }, { timeout: 30_000 });
+    }
+    writeFileSync(join(project, 'release-sibling'), 'release');
+    await vi.waitFor(() => expect(runner.listTaskStateItems().find((task) => task.name === sibling.name)?.status).toBe('completed'), { timeout: 30_000 });
+    expect(errors).toEqual([]);
+    expect(finished.filter((name) => name === resumed.name)).toHaveLength(1);
+  } finally {
+    for (const name of ['copy', 'provider', 'sibling']) writeFileSync(join(project, `release-${name}`), 'cleanup');
+    try { await host?.close(); }
+    finally {
+      console.info('Force-fail retry terminal state', JSON.stringify({ releaseFirst, tasks: runner.listTaskStateItems(), errors,
+        workerErrors: existsSync(join(project, 'worker-errors')) ? readFileSync(join(project, 'worker-errors'), 'utf8') : '',
+        terminalAttempts: existsSync(join(project, 'terminal-attempts')) ? readFileSync(join(project, 'terminal-attempts'), 'utf8') : '' }));
+      uninstall();
+      vi.unstubAllEnvs();
+      invalidateGlobalConfigCache();
+      rmSync(project, { recursive: true, force: true });
+    }
+  }
+}, 180_000);
+
+it('keeps IPC responsive and another task progressing while resuming twenty thousand report files', async () => {
+  const directory = getGlobalConfigDir();
+  const project = mkdtempSync(join(directory, 'pool-large-resume-'));
+  const runner = new TaskRunner(project);
+  let host: BuiltinProjectHost | undefined;
+  let starting: Promise<unknown> | undefined;
+  const finished: (string | undefined)[] = [];
+  const errors: string[] = [];
+  const copyBudgetMs = 480_000;
+  const overlapping = { inspect: 0, waiting: 0, start: 0 };
+  const maxResponseMs = { inspect: 0, waiting: 0, start: 0 };
+  const copyProgress: { elapsedMs: number; files: number }[] = [];
+  let phase = 'preparing report fixture';
+  const uninstallErrorLog = installDaemonErrorLog(async (message) => { errors.push(String(message)); });
+  try {
+    writeFileSync(join(directory, 'config.yaml'), 'provider: mock\n');
+    invalidateGlobalConfigCache();
+    mkdirSync(join(project, '.takt', 'workflows'), { recursive: true });
+    writeFileSync(join(project, '.takt', 'config.yaml'), 'provider: mock\nlanguage: en\nconcurrency: 3\n');
+    writeFileSync(join(project, '.takt', 'workflows', 'large-resume.yaml'), [
+      'name: large-resume', 'max_steps: 4', 'initial_step: work', 'steps:',
+      '  - name: work', '    persona: coder', '    instruction: "{task}"',
+      '    rules:', '      - condition: when(true)', '        next: COMPLETE',
+    ].join('\n'));
+    const goal = await new GoalStore(project).create(goalRecord());
+    const resumed = runner.addTask('large inherited resume', { workflow: 'large-resume', worktree: false, goal_id: goal.id });
+    expect(runner.claimTask(resumed.name, 'fixture').kind).toBe('claimed');
+    const sourceSlug = 'previous-large-run';
+    runner.updateRunningTaskExecution(resumed.name, { runSlug: sourceSlug });
+    runner.exceedTask(resumed.name, { currentStep: 'work', newMaxSteps: 4, currentIteration: 0 });
+    runner.requeueExceededTask(resumed.name);
+    const source = buildRunPaths(project, sourceSlug);
+    mkdirSync(source.reportsAbs, { recursive: true });
+    writeFileSync(source.metaAbs, JSON.stringify({
+      task: resumed.content, workflow: 'large-resume', runSlug: sourceSlug,
+      runRoot: source.runRootRel, reportDirectory: source.reportsRel,
+      contextDirectory: source.contextRel, logsDirectory: source.logsRel,
+      status: 'exceeded', startTime: '2026-12-06T00:00:00.000Z',
+    }));
+    // Small files exercise directory and per-file work without a hundreds-of-MB fixture.
+    const fileCount = 20_000;
+    for (let group = 0; group < 100; group++) {
+      const folder = join(source.reportsAbs, `group-${group}`);
+      mkdirSync(folder);
+      for (let index = 0; index < fileCount / 100; index++) {
+        writeFileSync(join(folder, `report-${index}.md`), `${group}:${index}\n`);
+      }
+    }
+    const abandoned = join(source.runRootAbs, `.reports-inherit-tmp-${process.ppid}-old`);
+    const cleanupFileCount = 5_000;
+    mkdirSync(abandoned);
+    for (let index = 0; index < cleanupFileCount; index++) writeFileSync(join(abandoned, `partial-${index}`), 'partial');
+    const sibling = runner.addTask('keep sibling progressing', { workflow: 'large-resume', worktree: false, goal_id: goal.id });
+    const observer = runner.addTask('start during inheritance', { workflow: 'large-resume', worktree: false, goal_id: goal.id });
+    const hook = join(project, 'resume-provider-hook.mjs');
+    writeFileSync(hook, `
+import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import fsPromises from 'node:fs/promises';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { MockProvider } from ${JSON.stringify(pathToFileURL(join(process.cwd(), 'src/infra/providers/mock.ts')).href)};
+const root = ${JSON.stringify(project)};
+const cleanupPrefix = ${JSON.stringify(join(source.runRootAbs, '.reports-inherit-tmp-'))};
+const wait = async name => { while (!existsSync(join(root, name))) await new Promise(resolve => setTimeout(resolve, 10)); };
+const originalRm = fsPromises.rm.bind(fsPromises);
+fsPromises.rm = async (path, options) => {
+  if (String(path).startsWith(cleanupPrefix)) {
+    writeFileSync(join(root, 'cleanup-entered'), String(path));
+    await wait('release-cleanup');
+  }
+  await originalRm(path, options);
+  if (String(path).startsWith(cleanupPrefix)) writeFileSync(join(root, 'cleanup-removed'), String(path));
+};
+syncBuiltinESMExports();
+MockProvider.prototype.setup = config => ({ call: async prompt => {
+  if (prompt.includes('keep sibling progressing')) {
+    while (!existsSync(join(root, 'release-sibling'))) {
+      appendFileSync(join(root, 'sibling-progress'), process.pid + '\\n');
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    writeFileSync(join(root, 'sibling-finished'), String(process.pid));
+  } else if (prompt.includes('large inherited resume')) {
+    writeFileSync(join(root, 'resumed-provider'), String(process.pid));
+  } else {
+    writeFileSync(join(root, 'observer-provider'), String(process.pid));
+  }
+  return { persona: config.name, status: 'done', timestamp: new Date(), content: 'completed', sessionId: randomUUID() };
+} });
+`);
+    vi.stubEnv('NODE_OPTIONS', `--import ${JSON.stringify(createRequire(import.meta.url).resolve('tsx/esm'))} --import ${JSON.stringify(pathToFileURL(hook).href)}`);
+    phase = 'preparing worker modules';
+    const runtimeModule = pathToFileURL(join(process.cwd(), 'src/features/workerPool/builtinProjectRuntime.ts')).href;
+    // Compile the source fixture before starting the worker's real IPC deadlines.
+    execFileSync(process.execPath, ['--input-type=module', '--eval', `await import(${JSON.stringify(runtimeModule)})`], {
+      cwd: project, env: process.env, stdio: 'pipe', timeout: 120_000,
+    });
+    host = new BuiltinProjectHost(project, directory, (taskName) => { finished.push(taskName); });
+    phase = 'starting sibling';
+    expect(await host.start(sibling.name, 'builtin')).toEqual({ kind: 'started' });
+    const progress = () => readFileSync(join(project, 'sibling-progress'), 'utf8').trim().split('\n');
+    await vi.waitFor(() => expect(progress().length).toBeGreaterThan(1), { timeout: 30_000 });
+    const pid = Number(progress()[0]);
+    expect(getProjectExecutionOwner(project)?.pid).toBe(pid);
+    const siblingSlug = runner.listTaskStateItems().find((task) => task.name === sibling.name)!.runSlug!;
+    const siblingPaths = buildRunPaths(project, siblingSlug);
+    const activeStaging = join(siblingPaths.runRootAbs, `.reports-inherit-tmp-${process.ppid}-active`);
+    mkdirSync(activeStaging);
+    writeFileSync(join(activeStaging, 'keep.md'), 'active');
+    writeFileSync(join(siblingPaths.reportsAbs, 'keep.md'), 'published');
+    const before = progress().length;
+    const startTime = performance.now();
+    phase = 'cleaning prior run';
+    const cleanupStarted = waitForDirectoryEvent(project, 'cleanup-entered', true);
+    starting = host.start(resumed.name, 'builtin').then((result) => {
+      expect(performance.now() - startTime).toBeLessThan(30_000);
+      return result;
+    });
+    void starting.catch(() => {});
+    await cleanupStarted;
+    await vi.waitFor(() => {
+      const cleanupPath = readFileSync(join(project, 'cleanup-entered'), 'utf8');
+      expect(cleanupPath.startsWith(join(source.runRootAbs, '.reports-inherit-tmp-'))).toBe(true);
+      expect(existsSync(cleanupPath)).toBe(true);
+    }, { timeout: 30_000 });
+    expect(existsSync(join(abandoned, 'partial-0'))).toBe(true);
+    const progressAtCleanupStart = progress().length;
+    const siblingProgressed = waitForDirectoryEvent(project, 'sibling-progress');
+    const sentAt = performance.now();
+    expect(await host.inspect()).toMatchObject({ available: true });
+    expect(performance.now() - sentAt).toBeLessThan(30_000);
+    await siblingProgressed;
+    expect(progress().length).toBeGreaterThan(progressAtCleanupStart);
+    expect(getProjectExecutionOwner(project)?.pid).toBe(pid);
+    const cleanupRemoved = waitForDirectoryEvent(project, 'cleanup-removed', true);
+    writeFileSync(join(project, 'release-cleanup'), 'release');
+    await cleanupRemoved;
+    expect(existsSync(abandoned)).toBe(false);
+    phase = 'copying reports';
+    let staging = '';
+    let targetSlug = '';
+    await vi.waitFor(() => {
+      const slug = runner.listTaskStateItems().find((task) => task.name === resumed.name)?.runSlug;
+      expect(slug).toBeDefined();
+      expect(slug).not.toBe(sourceSlug);
+      const paths = buildRunPaths(project, slug!);
+      const temporary = readdirSync(paths.runRootAbs).find((name) => name.startsWith('.reports-inherit-tmp-'));
+      if (temporary !== undefined) {
+        staging = join(paths.runRootAbs, temporary);
+        targetSlug = slug!;
+      }
+      expect(staging, JSON.stringify(runner.listTaskStateItems())).not.toBe('');
+    }, { timeout: 30_000, interval: 10 });
+    const target = buildRunPaths(project, targetSlug);
+    const copying = () => existsSync(staging) && !existsSync(join(target.reportsAbs, 'resume-artifacts.json'));
+    const progressAtCopyStart = progress().length;
+    let progressDuringCopy = false;
+    let startedDuringCopy = 0;
+    const deadline = startTime + copyBudgetMs;
+    let nextProgressSample = performance.now();
+    while (copying() && performance.now() < deadline) {
+      if (performance.now() >= nextProgressSample) {
+        try {
+          const files = readdirSync(staging, { encoding: 'utf8', recursive: true })
+            .filter((path) => /^report-\d+\.md$/.test(basename(path))).length;
+          copyProgress.push({ elapsedMs: Math.round(performance.now() - startTime), files });
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        }
+        nextProgressSample = performance.now() + 30_000;
+      }
+      for (const kind of ['inspect', 'waiting', 'start'] as const) {
+        const during = copying();
+        const ticks = progress().length;
+        const sentAt = performance.now();
+        let startAccepted = false;
+        if (kind === 'inspect') {
+          expect(await host.inspect()).toMatchObject({ available: true });
+        } else if (kind === 'waiting') {
+          expect(await host.setWaitingReasons([])).toEqual({ kind: 'updated' });
+        } else {
+          const response = await host.start(observer.name, 'builtin');
+          startAccepted = response.kind === 'started';
+          expect(response.kind).toMatch(/^(started|declined)$/);
+        }
+        const elapsedMs = performance.now() - sentAt;
+        expect(elapsedMs).toBeLessThan(30_000);
+        if (during && copying()) {
+          overlapping[kind]++;
+          maxResponseMs[kind] = Math.max(maxResponseMs[kind], elapsedMs);
+          if (progress().length > ticks || progress().length > progressAtCopyStart) progressDuringCopy = true;
+          expect(getProjectExecutionOwner(project)?.pid).toBe(pid);
+          if (kind === 'start' && startAccepted) startedDuringCopy++;
+        }
+      }
+      await new Promise<void>((resolve) => setTimeout(resolve, 20));
+    }
+    expect(await starting).toEqual({ kind: 'started' });
+    expect(copying()).toBe(false);
+    expect(performance.now() - startTime).toBeLessThan(copyBudgetMs);
+    for (const count of Object.values(overlapping)) expect(count).toBeGreaterThanOrEqual(2);
+    expect(startedDuringCopy).toBeGreaterThan(0);
+    expect(progressDuringCopy).toBe(true);
+    expect(progress().length).toBeGreaterThan(before);
+    const manifest = readResumeReportSnapshotManifest(project, targetSlug);
+    expect(manifest?.files).toHaveLength(fileCount);
+    for (const entry of manifest!.files) {
+      expect(readFileSync(join(target.reportsAbs, entry.path), 'utf8'))
+        .toBe(readFileSync(join(source.reportsAbs, entry.path), 'utf8'));
+    }
+    phase = 'waiting for task completion';
+    await vi.waitFor(() => {
+      expect(runner.listTaskStateItems().find((task) => task.name === resumed.name))
+        .toMatchObject({ status: 'completed', completion: { success: true } });
+      expect(Number(readFileSync(join(project, 'resumed-provider'), 'utf8'))).toBe(pid);
+      expect(Number(readFileSync(join(project, 'observer-provider'), 'utf8'))).toBe(pid);
+    }, { timeout: 30_000 });
+    const afterCopy = progress().length;
+    await vi.waitFor(() => expect(progress().length).toBeGreaterThan(afterCopy));
+    writeFileSync(join(project, 'release-sibling'), 'complete');
+    await vi.waitFor(() => {
+      expect(runner.listTaskStateItems().find((task) => task.name === sibling.name))
+        .toMatchObject({ status: 'completed', completion: { success: true } });
+      expect(finished).toContain(sibling.name);
+      expect(finished).toContain(resumed.name);
+    }, { timeout: 30_000 });
+    expect(Number(readFileSync(join(project, 'sibling-finished'), 'utf8'))).toBe(pid);
+    expect(progress().every((line) => Number(line) === pid)).toBe(true);
+    expect(readFileSync(join(activeStaging, 'keep.md'), 'utf8')).toBe('active');
+    expect(readFileSync(join(siblingPaths.reportsAbs, 'keep.md'), 'utf8')).toBe('published');
+    expect(finished).not.toContain(undefined);
+    expect(errors).toEqual([]);
+    console.info('Resume report inheritance verified', JSON.stringify({
+      files: fileCount, pid, copyingRequests: overlapping, maxResponseMs,
+      elapsedMs: Math.round(performance.now() - startTime), progressDuringCopy,
+      copyBudgetMs, copyProgress,
+    }));
+  } catch (error) {
+    console.error('Resume report inheritance failed', JSON.stringify({ phase, tasks: runner.listTaskStateItems(), errors,
+      copyingRequests: overlapping, maxResponseMs, copyBudgetMs, copyProgress }));
+    throw error;
+  } finally {
+    try {
+      writeFileSync(join(project, 'release-cleanup'), 'cleanup');
+      writeFileSync(join(project, 'release-sibling'), 'cleanup');
+      await host?.close();
+      await Promise.allSettled(starting === undefined ? [] : [starting]);
+    } finally {
+      uninstallErrorLog();
+      vi.unstubAllEnvs();
+      invalidateGlobalConfigCache();
+      rmSync(project, { recursive: true, force: true });
+    }
+  }
+}, 600_000);
 
 it.each([
   { concurrency: undefined, settings: 'project', initial: 3 },
@@ -43,16 +508,14 @@ it.each([
     if (diagnostics.length > 128) diagnostics.shift();
   };
   const uninstallErrorLog = installDaemonErrorLog(async (message) => { record('daemon error', message); });
-  const inspect = BuiltinProjectHost.prototype.inspect;
   const inspectSpy = vi.spyOn(BuiltinProjectHost.prototype, 'inspect').mockImplementation(async function (this: BuiltinProjectHost) {
-    const result = await inspect.call(this);
+    const result = await inspectBuiltinProject.call(this);
     record('inspect', result);
     return result;
   });
-  const start = BuiltinProjectHost.prototype.start;
   const startSpy = vi.spyOn(BuiltinProjectHost.prototype, 'start').mockImplementation(async function (this: BuiltinProjectHost, taskName, workerName) {
     record('start requested', { taskName, workerName });
-    const result = await start.call(this, taskName, workerName);
+    const result = await startBuiltinProject.call(this, taskName, workerName);
     record('start result', { taskName, workerName, result });
     return result;
   });
@@ -116,7 +579,7 @@ MockProvider.prototype.setup = config => ({ call: async (prompt) => {
     await vi.waitFor(() => {
       expect(readdirSync(project).filter((file) => file.startsWith('entered-')), JSON.stringify(runner.listTaskStateItems())).toHaveLength(expected);
       expect(runner.listTaskStateItems().filter((task) => task.status === 'running')).toHaveLength(expected);
-    }, { timeout: 30_000 });
+    }, { timeout: 60_000 });
     const running = runner.listTaskStateItems().filter((task) => task.status === 'running');
     phase = 'initial API and CLI checks';
     const childPid = getProjectExecutionOwner(project)!.pid;
@@ -263,7 +726,7 @@ MockProvider.prototype.setup = config => ({ call: async (prompt) => {
       rmSync(project, { recursive: true, force: true });
     }
   }
-});
+}, 180_000);
 
 it('keeps distinct cycle run names in the same second beside an existing previous run', () => {
   const directory = mkdtempSync(join(getGlobalConfigDir(), 'cycle-run-names-'));

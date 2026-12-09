@@ -26,6 +26,18 @@ import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import type { GoalTaskResult } from '../infra/goals/schema.js';
 
+// File lock creates `${lockPath}.${pid}.${uuid}.tmp` and publishes it with linkSync.
+// Match both the published lock and its temporary candidate so injected open/write failures still land.
+function isLockOpenTarget(path: unknown, lockPath: string): boolean {
+  if (typeof path !== 'string') return false;
+  if (path === lockPath) return true;
+  const prefix = `${lockPath}.`;
+  if (!path.startsWith(prefix) || !path.endsWith('.tmp')) return false;
+  const [pid, uuid, ...rest] = path.slice(prefix.length, -'.tmp'.length).split('.');
+  return rest.length === 0 && /^\d+$/.test(pid ?? '')
+    && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(uuid ?? '');
+}
+
 const doubles = vi.hoisted(() => ({ execute: vi.fn(), preflight: vi.fn(), terminate: vi.fn(), cleanup: vi.fn() }));
 vi.mock('../features/tasks/execute/runTaskExecution.js', () => ({ executeRunTaskAndCompleteWithDetails: doubles.execute }));
 vi.mock('../features/tasks/execute/providerPreflight.js', () => ({
@@ -430,7 +442,7 @@ it.each([
   const actualFs = await vi.importActual<typeof import('node:fs')>('node:fs');
   vi.mocked(fs.closeSync).mockImplementation((descriptor) => { descriptors.delete(descriptor); actualFs.closeSync(descriptor); });
   vi.mocked(fs.openSync).mockImplementation((path, flags, mode) => {
-    if (path === lockPath && flags === 'wx') {
+    if (isLockOpenTarget(path, lockPath) && flags === 'wx') {
       readCount++;
       if (armed && (operation === 'recovery read' || operation === 'candidate read') && readCount === (operation === 'candidate read' ? 2 : 1)) full = true;
       if (full && stage === 'create') { failures.push(String(path)); throw Object.assign(new Error('disk full'), { code: 'ENOSPC' }); }
@@ -482,7 +494,7 @@ it.each([
     expect(signal?.aborted).toBe(false);
     expect(closes).not.toHaveBeenCalled();
     if (armed) {
-      expect(failures).toHaveLength(1);
+      expect(failures).toHaveLength(2);
       expect(responses).toContainEqual({ operation: operation.endsWith('read') && operation !== 'start read' ? 'inspect'
         : operation === 'waiting' ? 'waiting' : 'start', result: { kind: 'claim_retry', retryAt: expect.any(Number) } });
       expect(pool.activeTaskCount).toBe(1);
@@ -491,7 +503,7 @@ it.each([
       expect(failures).toHaveLength(firstFailureCount);
       const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 5_001);
       await pool.dispatch();
-      expect(failures).toHaveLength(firstFailureCount + 1);
+      expect(failures).toHaveLength(firstFailureCount * 2);
       expect(signal?.aborted).toBe(false);
       expect(pool.activeTaskCount).toBe(1);
       expect(closes).not.toHaveBeenCalled();
@@ -573,7 +585,7 @@ it.each([
   const goalFailure = operation === 'unreadable' || operation === 'goal claim';
   vi.mocked(fs.closeSync).mockImplementation((descriptor) => { descriptors.delete(descriptor); actual.closeSync(descriptor); });
   vi.mocked(fs.openSync).mockImplementation((path, flags, mode) => {
-    const target = flags === 'wx' && (goalFailure ? String(path).startsWith(join(cwd, '.takt', '.goal-execution.lock.')) : path === taskLock);
+    const target = flags === 'wx' && (goalFailure ? String(path).startsWith(join(cwd, '.takt', '.goal-execution.lock.')) : isLockOpenTarget(path, taskLock));
     if (target && full && stage === 'create') {
       failures.push(String(path)); throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
     }
@@ -663,6 +675,10 @@ it.each([
       expect(signal?.aborted).toBe(false);
     } else await vi.waitFor(() => expect(finished).toHaveBeenCalledWith(b.name));
     expect(doubles.execute.mock.calls.filter(([task]) => task.name === b.name)).toHaveLength(failedB || operation === 'paused claim' ? 0 : 1);
+    if (stage === 'create' && !goalFailure) {
+      expect(failures.length).toBeGreaterThan(0);
+      expect(failures.every((path) => isLockOpenTarget(path, taskLock))).toBe(true);
+    }
     full = false;
     release.resolve();
     await vi.waitFor(() => expect(finished).toHaveBeenCalledWith(a.name));
@@ -697,7 +713,7 @@ it('keeps operation-specific acquisition handlers and native errors for stores w
   const operationHandler = vi.fn((_error: unknown): never => { throw operationFailure; });
   const store = new TaskStore(cwd, handler);
   vi.mocked(fs.openSync).mockImplementation((path, flags, mode) => {
-    if (path === `${runner.getTasksFilePath()}.lock` && flags === 'wx') throw failure;
+    if (isLockOpenTarget(path, `${runner.getTasksFilePath()}.lock`) && flags === 'wx') throw failure;
     return actualFs.openSync(path, flags, mode);
   });
   expect(() => store.read()).toThrow(converted);

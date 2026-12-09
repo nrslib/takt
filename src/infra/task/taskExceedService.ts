@@ -3,8 +3,10 @@ import type { TaskRecord } from './schema.js';
 import { buildExceededTaskRecord } from './taskRecordMutations.js';
 import { TaskStore } from './store.js';
 import { assertTaskStopHandled } from './taskStop.js';
+import { assertTaskExecutionCurrent } from './taskExecutionOwnership.js';
 
 export interface ExceedTaskOptions {
+  executionId?: string;
   completion?: import('../goals/schema.js').GoalTaskResult;
   currentStep: string;
   newMaxSteps: number;
@@ -27,6 +29,7 @@ export class TaskExceedService {
       const index = current.tasks.findIndex(
         (task) => task.name === taskName && task.status === 'running',
       );
+      assertTaskExecutionCurrent(current.tasks[index], options.executionId);
       if (index === -1) {
         throw new Error(`Task not found: ${taskName} (running)`);
       }

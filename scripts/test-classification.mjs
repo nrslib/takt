@@ -430,6 +430,7 @@ export const lightNamedIntegrationTestFiles = Object.freeze([
   'src/__tests__/facet-content-deduplication.test.ts',
   'src/__tests__/facet-deduplication.test.ts',
   'src/__tests__/facet-includes-integration.test.ts',
+  'src/__tests__/file-lock.integration.test.ts',
   'src/__tests__/interactive-resume-records.integration.test.ts',
   'src/__tests__/it-acp-workflow-bridge.test.ts',
   'src/__tests__/it-assistant-mcp-cli-args.test.ts',
@@ -505,6 +506,8 @@ export const lightIntegrationTestFiles = Object.freeze([
 
 export const heavyParallelIntegrationTestFiles = Object.freeze([
   'src/__tests__/it-manager-github-credential.test.ts',
+  'src/__tests__/it-merge-task-execution-ownership.test.ts',
+  'src/__tests__/it-task-execution-ownership.test.ts',
   'src/__tests__/it-goal-run-specifications.test.ts',
   'src/__tests__/it-pr-merge-goal-specifications.test.ts',
   'src/__tests__/tool-activity-runner-exit.integration.test.ts',

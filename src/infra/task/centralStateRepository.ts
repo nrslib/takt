@@ -126,6 +126,7 @@ export interface CentralTaskRecord {
   /** Latest run pointer retained so workers started before run history support can finish safely. */
   readonly runId?: string;
   readonly runIds: readonly string[];
+  readonly reportCleanupRunSlugs?: readonly string[];
   readonly runWarnings?: readonly { readonly runId: string; readonly message: string }[];
   readonly prUrl?: string;
 }
@@ -256,6 +257,10 @@ function resetFailedTaskToPending(
     createdAt: task.createdAt,
     updatedAt: now,
     runIds: task.runIds,
+    reportCleanupRunSlugs: [...new Set([
+      ...(task.reportCleanupRunSlugs ?? []),
+      ...(task.runId === undefined ? [] : [task.runId]),
+    ])],
     ...(task.runWarnings === undefined ? {} : { runWarnings: task.runWarnings }),
     ...(executionRequest === undefined ? {} : { executionRequest }),
   };
@@ -914,6 +919,13 @@ function validateTask(task: CentralTaskRecord): void {
   }
   if (task.runId !== undefined && task.runId !== task.runIds.at(-1)) {
     throw new CentralTaskCasError('Central task latest run does not match its run history');
+  }
+  if (task.reportCleanupRunSlugs !== undefined && (
+    !Array.isArray(task.reportCleanupRunSlugs)
+    || task.reportCleanupRunSlugs.some((slug) => typeof slug !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(slug))
+    || new Set(task.reportCleanupRunSlugs).size !== task.reportCleanupRunSlugs.length
+  )) {
+    throw new CentralTaskCasError('Central task report cleanup runs are invalid');
   }
   if (task.runWarnings !== undefined && (
     !Array.isArray(task.runWarnings)
@@ -1674,6 +1686,36 @@ export class CentralTaskRepository {
         ...task,
         ...(input.worktreePath === undefined ? {} : { worktreePath: input.worktreePath }),
         ...(input.branch === undefined ? {} : { branch: input.branch }),
+        updatedAt: new Date().toISOString(),
+      };
+      tasks[index] = updated;
+      await this.writeTasks(tasks);
+      return updated;
+    });
+  }
+
+  async completeReportCleanup(input: {
+    readonly taskId: string;
+    readonly generation: number;
+    readonly executionId: string;
+    readonly ownerToken: string;
+    readonly runSlugs: readonly string[];
+  }): Promise<CentralTaskRecord> {
+    assertTaskId(input.taskId);
+    return withLock(this.paths, async () => {
+      const tasks = [...await this.readTasks()];
+      const index = tasks.findIndex((task) => task.taskId === input.taskId);
+      const task = index < 0 ? undefined : tasks[index];
+      if (task === undefined || task.status !== 'running' || task.generation !== input.generation
+        || task.activeExecution?.executionId !== input.executionId
+        || task.activeExecution.ownerTokenHash !== hashToken(input.ownerToken)) {
+        throw new CentralTaskCasError('Central report cleanup compare-and-swap failed');
+      }
+      const cleaned = new Set(input.runSlugs);
+      const remaining = task.reportCleanupRunSlugs?.filter((slug) => !cleaned.has(slug));
+      const updated: CentralTaskRecord = {
+        ...task,
+        reportCleanupRunSlugs: remaining?.length ? remaining : undefined,
         updatedAt: new Date().toISOString(),
       };
       tasks[index] = updated;
