@@ -5,9 +5,9 @@ import { stripVTControlCharacters } from 'node:util';
 import chalk from 'chalk';
 import { stringify as stringifyYaml } from 'yaml';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { chromium, type Browser } from 'playwright';
+import { chromium, type Browser, type Page } from 'playwright';
 import type { WebChatService, WebChatSessionDescription } from '../features/web-ui/chat.js';
-import type { DashboardState, Goal } from '../features/web-ui/director-api.js';
+import type { DashboardState, Goal, PreparedNotice } from '../features/web-ui/director-api.js';
 import { registerProject } from '../infra/config/global/projectRegistry.js';
 import { CentralTaskRepository } from '../infra/task/centralStateRepository.js';
 import { createWebUiServer, listenWebUiServer } from '../features/web-ui/server.js';
@@ -421,6 +421,12 @@ function browserExecutablePath(): string | undefined {
   if (hostBrowser !== undefined) return hostBrowser;
   const bundledPath = chromium.executablePath();
   return existsSync(bundledPath) ? bundledPath : undefined;
+}
+
+async function pauseBrowserClock(page: Page): Promise<void> {
+  const start = Date.parse('2026-12-09T00:00:00Z');
+  await page.clock.install({ time: start });
+  await page.clock.pauseAt(start + 60_000);
 }
 
 async function closeBrowserFixture(
@@ -1113,6 +1119,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       browser = await chromium.launch({ executablePath, headless: true });
       const page = await browser.newPage({ viewport: { width: 1600, height: 900 }, reducedMotion: 'reduce' });
       page.setDefaultTimeout(10_000);
+      await pauseBrowserClock(page);
       const manager = { id: `manager-${'a'.repeat(64)}`, name: 'Goal test workspace', repositories: [{ id: 'repo', name: 'Project' }] };
       const goal = (id: string, title: string): Goal => ({
         id: id.repeat(64), goalId: id, managerId: manager.id, repository: 'Project', repositoryId: 'repo',
@@ -1120,23 +1127,25 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       });
       const first = goal('b', 'First goal');
       const second = goal('c', 'Second goal');
-      const managerReads: boolean[] = [];
+      const managerReads: Array<readonly [string | null, string | null]> = [];
       const posts: unknown[] = [];
       let accepted = 0;
 
       await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => {
         const params = new URL(route.request().url()).searchParams;
         const target = params.get('target');
-        const older = params.has('beforeSequence');
-        if (target === manager.id) managerReads.push(older);
-        const messages = Array.from({ length: 5 }, (_, index) => ({
-          id: `${target}-${older}-${index}`, sequence: index + 1, role: 'assistant' as const,
-          text: `${older ? 'Older' : 'Latest'} response ${accepted} message ${index}\n\n` + 'Scrollable conversation fixture. '.repeat(85),
+        const before = params.get('beforeSequence');
+        const older = before !== null;
+        if (target === manager.id) managerReads.push([before, params.get('beforeRole')]);
+        const messages = Array.from({ length: older ? 1 : 10 }, (_, index) => ({
+          id: `${target}-${older}-${index}`, sequence: older ? 1 : index + 2, role: 'assistant' as const,
+          text: `${older ? 'Older' : 'Latest'} response ${accepted} message ${index}\n\n`
+            + 'Scrollable conversation fixture. '.repeat(older ? 110 : 3),
         }));
         const state: DashboardState = {
           inventory: { managers: [manager], goals: [first, second], inquiries: [], running: false, incomplete: false },
           conversation: target === null ? undefined : {
-            messages, next: older ? null : { sequence: 1, reply: true }, proposal: null, running: false, incomplete: false,
+            messages, next: older ? null : { sequence: messages[0]!.sequence, reply: true }, proposal: null, running: false, incomplete: false,
           },
         };
         return route.fulfill({ json: state });
@@ -1168,8 +1177,8 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await context.getByText(second.title!, { exact: true }).waitFor();
       await input.fill('Second goal draft');
       await page.getByRole('button', { name: '前の10件', exact: true }).click();
-      await messages.getByText('Older response 0 message 4').waitFor();
-      expect(managerReads.slice(readCount)).toEqual([true]);
+      await messages.getByText('Older response 0 message 0').waitFor();
+      expect(managerReads.slice(readCount)).toEqual([['2', 'assistant']]);
       const feed = page.locator('.conversation-feed');
       const scroll = await feed.evaluate((node: { scrollTop: number }) => {
         node.scrollTop = 175;
@@ -1178,9 +1187,9 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       expect(scroll).toBeGreaterThan(0);
 
       releaseFirstPost();
-      const refreshed = messages.getByText(/^(?:Older|Latest) response 1 message 4$/u);
+      const refreshed = messages.getByText(/^(?:Older|Latest) response 1 message 0$/u);
       await refreshed.waitFor();
-      expect(await refreshed.textContent()).toBe('Older response 1 message 4');
+      expect(await refreshed.textContent()).toBe('Older response 1 message 0');
       expect(await latest.isVisible()).toBe(true);
       expect(await feed.evaluate((node: { scrollTop: number }) => node.scrollTop)).toBe(scroll);
       expect(await input.inputValue()).toBe('Second goal draft');
@@ -1198,6 +1207,77 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       ]);
     } finally {
       releaseFirstPost();
+      await closeBrowserFixture(browser, server);
+      rmSync(globalConfigDirectory, { recursive: true, force: true });
+    }
+  });
+
+  browserRegressionTest('keeps prepared notices received while Inbox is open unread until reopening', async () => {
+    const executablePath = browserExecutablePath();
+    if (executablePath === undefined) {
+      throw new Error('A Chrome or Playwright browser executable is required for this regression test');
+    }
+    const globalConfigDirectory = mkdtempSync(join(tmpdir(), 'takt-browser-prepared-notices-'));
+    let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+    let browser: Browser | undefined;
+    try {
+      server = await createWebUiServer({
+        globalConfigDirectory,
+        launch: async () => { throw new Error('The prepared notice test does not launch tasks'); },
+      });
+      const origin = await listenWebUiServer(server, 0);
+      browser = await chromium.launch({ executablePath, headless: true });
+      const page = await browser.newPage({ viewport: { width: 390, height: 760 }, isMobile: true, hasTouch: true });
+      page.setDefaultTimeout(10_000);
+      await pauseBrowserClock(page);
+
+      const notice: PreparedNotice = {
+        id: 'prepared-first', heading: '仕上げ完了 · Project · PR #7', recordedAt: '2026-12-09T00:00:00Z',
+        detail: '## チェック完了\n\n**確認済みの変更**',
+        pullRequest: { url: 'https://github.com/example/project/pull/7', number: 7 },
+      };
+      const incoming: PreparedNotice = {
+        id: 'prepared-second', heading: '仕上げ完了 · Project · PR #8', recordedAt: '2026-12-09T00:01:00Z',
+        detail: '次の変更が完了しました。',
+      };
+      let preparedNotices = [notice];
+      await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => {
+        const target = new URL(route.request().url()).searchParams.get('target');
+        const state: DashboardState = {
+          inventory: { managers: [], goals: [], inquiries: [], running: false, incomplete: false },
+          preparedNotices,
+          conversation: target === null ? undefined : {
+            messages: [], next: null, running: false, incomplete: false, proposal: null,
+          },
+        };
+        return route.fulfill({ json: state });
+      });
+
+      await page.goto(origin);
+      const inboxButton = page.getByRole('button', { name: /^Inbox/u });
+      const badge = inboxButton.getByText('新着通知', { exact: true });
+      const inbox = page.getByRole('dialog', { name: 'Inbox' });
+      const notices = inbox.getByRole('region', { name: '仕上げ完了の通知' });
+      await badge.waitFor();
+      await inboxButton.click();
+      const firstNotice = notices.getByText(notice.heading, { exact: true });
+      await firstNotice.waitFor();
+      expect(await badge.count()).toBe(0);
+      await firstNotice.click();
+      expect(await notices.getByText('確認済みの変更', { exact: true }).isVisible()).toBe(true);
+      expect(await notices.getByRole('link', { name: 'PR #7' }).getAttribute('href')).toBe(notice.pullRequest?.url);
+      expect(await notices.locator('time').getAttribute('datetime')).toBe(notice.recordedAt);
+
+      preparedNotices = [incoming, notice];
+      await page.clock.fastForward(5_000);
+      await notices.getByText(incoming.heading, { exact: true }).waitFor();
+      await page.keyboard.press('Escape');
+      await inbox.waitFor({ state: 'hidden' });
+      expect(await badge.isVisible()).toBe(true);
+      await inboxButton.click();
+      await notices.getByText(incoming.heading, { exact: true }).waitFor();
+      expect(await badge.count()).toBe(0);
+    } finally {
       await closeBrowserFixture(browser, server);
       rmSync(globalConfigDirectory, { recursive: true, force: true });
     }
