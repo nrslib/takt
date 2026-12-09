@@ -8,7 +8,7 @@ import { stringify as stringifyYaml } from 'yaml';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { chromium, type Browser, type Page } from 'playwright';
 import type { WebChatService, WebChatSessionDescription } from '../features/web-ui/chat.js';
-import type { BoardProposal, DashboardState, Goal, HistoryEntry, PreparedNotice, Proposal } from '../features/web-ui/director-api.js';
+import type { BoardProposal, DashboardState, Goal, HistoryEntry, PreparedNotice, Proposal, Worker } from '../features/web-ui/director-api.js';
 import { registerProject } from '../infra/config/global/projectRegistry.js';
 import { CentralTaskRepository } from '../infra/task/centralStateRepository.js';
 import { createWebUiServer, listenWebUiServer } from '../features/web-ui/server.js';
@@ -1033,6 +1033,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
         browser = await chromium.launch({ executablePath, headless: true });
         const page = await browser.newPage({ viewport: { width: 390, height: 760 }, isMobile: true, hasTouch: true });
         page.setDefaultTimeout(10_000);
+        await pauseBrowserClock(page);
 
         const manager = { id: `manager-${'a'.repeat(64)}`, name: 'Inbox test workspace', repositories: [] };
         const previousQuestion = { id: 'b'.repeat(64), kind: 'question', body: 'Question before refresh' } as const;
@@ -1042,6 +1043,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
         const previousMessage = 'Previous Manager message';
         const draft = 'Draft saved in the Manager conversation';
         let phase: 'initial' | 'failed' | 'recovered' = 'initial';
+        let partialInventory = false;
         await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => {
           const target = new URL(route.request().url()).searchParams.get('target');
           if (target === manager.id && phase !== 'initial') {
@@ -1053,7 +1055,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
           const state: DashboardState = {
             inventory: {
               managers: [manager], goals: [], inquiries: [phase === 'recovered' ? latestQuestion : previousQuestion],
-              running: false, incomplete: false,
+              running: false, incomplete: partialInventory,
             },
             conversation: target === null ? undefined : {
               messages: [{ id: 'message-1', sequence: 1, role: 'assistant', text: target === manager.id ? previousMessage : 'Director message' }],
@@ -1079,14 +1081,23 @@ describe('Web UI Retry 本番 DOM 経路', () => {
         await inbox.getByText(previousQuestion.body).waitFor();
         expect(await inboxError.count()).toBe(0);
 
+        const refresh = () => page.locator('html').dispatchEvent('visibilitychange', { bubbles: true });
         phase = 'failed';
+        await refresh();
         await inboxError.waitFor();
         expect(await inbox.getByText(previousQuestion.body).isVisible()).toBe(true);
 
         phase = 'recovered';
+        await refresh();
         await inbox.getByText(latestQuestion.body).waitFor();
         expect(await inboxError.count()).toBe(0);
         expect(await inbox.getByText(previousQuestion.body).count()).toBe(0);
+
+        partialInventory = true;
+        await refresh();
+        const partial = inbox.getByRole('status').filter({ hasText: '問い合わせの一部を取得できませんでした。' });
+        await partial.waitFor();
+        expect(await inbox.getByText(latestQuestion.body).isVisible()).toBe(true);
 
         await page.keyboard.press('Escape');
         await inbox.waitFor({ state: 'hidden' });
@@ -1233,6 +1244,54 @@ describe('Web UI Retry 本番 DOM 経路', () => {
     }
   });
 
+  browserRegressionTest('keeps a Board send check reachable by touch in a short viewport', async () => {
+    const executablePath = browserExecutablePath();
+    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
+    const directory = mkdtempSync(join(tmpdir(), 'takt-browser-short-board-'));
+    let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+    let browser: Browser | undefined;
+    try {
+      server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
+      const origin = await listenWebUiServer(server, 0);
+      browser = await chromium.launch({ executablePath, headless: true });
+      const page = await browser.newPage({ viewport: { width: 390, height: 240 }, isMobile: true, hasTouch: true });
+      const manager = { id: `manager-${'a'.repeat(64)}`, name: 'Short Board workspace', repositories: [{ id: 'repo', name: 'Project' }] };
+      const goal: Goal = { id: 'b'.repeat(64), goalId: 'short-board', managerId: manager.id, repository: 'Project',
+        repositoryId: 'repo', title: 'Short Board goal', objective: 'Check the command after sending', lane: 'work', executionStatus: 'active' };
+      const state: DashboardState = {
+        inventory: { managers: [manager], goals: [goal], inquiries: [], running: false, incomplete: false },
+        conversation: { messages: [{ id: 'latest', sequence: 1, role: 'assistant', text: 'Existing conversation' }],
+          next: null, running: false, incomplete: false, proposals: [] },
+        webOperationIds: true,
+      };
+      await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => route.fulfill({ json: state }));
+      await page.route('**/api/director/commands', (route) => route.abort('connectionreset'));
+      await page.route(/\/api\/director\/acceptance\?/u, (route) =>
+        route.fulfill({ json: { status: 'accepted', receipt: { operationId: randomUUID() } } }));
+
+      await page.goto(origin);
+      await page.getByRole('button', { name: 'Board', exact: true }).tap();
+      await page.getByRole('button', { name: /Short Board goal/u }).tap();
+      await page.getByText('Existing conversation', { exact: true }).waitFor();
+      await page.getByRole('textbox', { name: 'メッセージ' }).fill('Check this send');
+      await page.getByRole('button', { name: '送信', exact: true }).tap();
+
+      const check = page.getByRole('button', { name: '送信の受付を確認' });
+      await check.waitFor();
+      const panel = page.locator('#surface .conversation');
+      await panel.evaluate((node: { scrollTop: number }) => { node.scrollTop = 0; });
+      const box = (await panel.boundingBox())!;
+      await page.mouse.move(box.x + box.width / 2, box.y + 12);
+      await page.mouse.wheel(0, 360);
+      await vi.waitFor(async () => expect(await panel.evaluate((node: { scrollTop: number }) => node.scrollTop)).toBeGreaterThan(0));
+      await check.tap();
+      await check.waitFor({ state: 'hidden' });
+    } finally {
+      await closeBrowserFixture(browser, server);
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   browserRegressionTest('fills a short Director log and retries only after an older page fails', async () => {
     const executablePath = browserExecutablePath();
     if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
@@ -1305,12 +1364,15 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       let cleared = false;
       let incomplete = false;
       let rejectedClear = false;
+      let unavailable = false;
+      let afterClearLatest: number | null = null;
       const entries = (first: number, count = 10): HistoryEntry[] => Array.from({ length: count }, (_, index) => {
         const sequence = first + index;
         return { id: `sequence-${sequence}`, role: 'assistant' as const, sequence,
           text: `Message ${sequence}\n\n${'A long enough message to create a scrollable viewport. '.repeat(5)}` };
       });
       await page.route(/\/api\/director\/state(?:\?|$)/u, async (route) => {
+        if (unavailable) return route.fulfill({ status: 503, json: { error: 'Conversation temporarily unavailable' } });
         const before = new URL(route.request().url()).searchParams.get('beforeSequence');
         const cursor = before === null ? null : Number(before);
         if (cursor !== null) requests.push(cursor);
@@ -1324,7 +1386,11 @@ describe('Web UI Retry 本番 DOM 経路', () => {
         }
         const first = cursor === null ? nextLatest : cursor - 10;
         const initialPage = beforeSlidingWindow && cursor === null;
-        const messages = cleared && !incomplete ? entries(60, 2) : entries(first, initialPage ? 9 : 10);
+        const messages: HistoryEntry[] = cleared && !incomplete
+          ? afterClearLatest !== null && cursor === null ? entries(afterClearLatest) : [
+            { id: 'clear', sequence: 60, role: 'user', text: '/clear' },
+            { id: 'clear', sequence: 60, role: 'assistant', text: 'Conversation cleared.' },
+          ] : entries(first, initialPage ? 9 : 10);
         if (initialPage) {
           const earlier = messages[1]!;
           messages[1] = { ...earlier, role: 'user' };
@@ -1334,10 +1400,12 @@ describe('Web UI Retry 本番 DOM 経路', () => {
           messages[messages.length - 1] = { id: 'rejected-clear', sequence: first + 9, role: 'assistant', text: 'Clear rejected' };
         }
         const state: DashboardState = { inventory: { managers: [], goals: [], inquiries: [], running: false, incomplete: false },
-          conversation: { messages, next: cleared || initialPage ? null : { sequence: first, reply: true },
-            ...(cleared && !incomplete ? { clearedThrough: 60 } : {}), running: false, incomplete, proposals: [] } };
+          conversation: { messages, next: cleared ? afterClearLatest !== null && cursor === null && !incomplete ? { sequence: afterClearLatest, reply: true } : null
+            : initialPage ? null : { sequence: first, reply: true },
+            ...(cleared && !incomplete ? { clearedThrough: 60 } : {}), running: !cleared && nextLatest === 40, incomplete, proposals: [] } };
         return route.fulfill({ json: state });
       });
+      await page.route('**/api/director/workers', (route) => route.fulfill({ json: { workers: [] } }));
 
       await page.goto(origin);
       const log = page.getByRole('log', { name: '会話ログ' });
@@ -1361,7 +1429,14 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       expect(await anchorY()).toBeCloseTo(originalPosition, 0);
       expect(await message(11).count()).toBe(0);
 
+      unavailable = true;
+      await refresh();
+      await page.locator('main').getByText('Conversation temporarily unavailable', { exact: true }).waitFor();
       await log.press('Home');
+      await vi.waitFor(async () => expect(await log.evaluate((viewport: { scrollTop: number }) => viewport.scrollTop)).toBe(0));
+      expect(requests).toEqual([]);
+      unavailable = false;
+      await refresh();
       await message(2).waitFor();
       rejectedClear = true;
       await refresh();
@@ -1371,6 +1446,10 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       rejectedClear = false;
       nextLatest = 40;
       await refresh();
+      await page.getByText('応答中', { exact: true }).waitFor();
+      expect(await message(2).count()).toBe(1);
+      expect(await message(49).count()).toBe(0);
+      await page.getByRole('button', { name: '最新の発言' }).click();
       await message(49).waitFor();
       expect(await message(2).count()).toBe(0);
       expect(requests).toEqual([12]);
@@ -1381,7 +1460,8 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await staleRequested;
       cleared = true;
       await refresh();
-      await message(60).waitFor();
+      await log.getByText('Conversation cleared.', { exact: true }).waitFor();
+      expect(await log.getByText('/clear', { exact: true }).count()).toBe(1);
       releaseStale();
       expect(await message(30).count()).toBe(0);
       expect(await message(20).count()).toBe(0);
@@ -1392,6 +1472,29 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await page.getByText('一部のデータを読み込めませんでした。', { exact: true }).waitFor();
       expect(await message(49).count()).toBe(0);
       expect(await message(30).count()).toBe(0);
+
+      incomplete = false;
+      afterClearLatest = 61;
+      await refresh();
+      await message(70).waitFor();
+      const afterClearAnchorY = async () => (await message(63).boundingBox())!.y - (await log.boundingBox())!.y;
+      await log.evaluate((viewport: { scrollTop: number }, delta: number) => { viewport.scrollTop += delta; }, await afterClearAnchorY() - 80);
+      await page.getByRole('button', { name: '最新の発言' }).waitFor();
+      const savedPosition = await afterClearAnchorY();
+      await page.getByRole('button', { name: 'Agents', exact: true }).click();
+      await page.getByRole('button', { name: 'Chat', exact: true }).click();
+      await message(70).waitFor();
+      expect(await afterClearAnchorY()).toBeCloseTo(savedPosition, 0);
+
+      await log.press('Home');
+      await log.getByText('Conversation cleared.', { exact: true }).waitFor();
+      const goToLatest = page.getByRole('button', { name: '最新の発言' });
+      await goToLatest.click();
+      await goToLatest.waitFor({ state: 'hidden' });
+      afterClearLatest = 71;
+      await refresh();
+      await message(80).waitFor();
+      expect(await message(70).count()).toBe(0);
     } finally {
       releaseStale();
       await closeBrowserFixture(browser, server);
@@ -2070,6 +2173,8 @@ describe('Web UI Retry 本番 DOM 経路', () => {
     let browser: Browser | undefined;
     let releaseSend!: () => void;
     const sent = new Promise<void>((resolve) => { releaseSend = resolve; });
+    let releaseWorkers!: () => void;
+    const waitForWorkers = new Promise<void>((resolve) => { releaseWorkers = resolve; });
     try {
       server = await createWebUiServer({ globalConfigDirectory: directory,
         launch: async () => { throw new Error('The Worker browser test does not launch tasks'); } });
@@ -2084,7 +2189,8 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       const firstTask = { id: '1'.repeat(64), name: 'First run', managerId: alpha.id, repository: 'Docs', status: 'running' as const };
       const secondTask = { id: '2'.repeat(64), name: 'Second run', managerId: beta.id, repository: 'API', status: 'running' as const };
       const remoteTask = { id: '3'.repeat(64), name: 'Remote run', managerId: beta.id, repository: 'API', status: 'running' as const };
-      let localTasks = [firstTask, secondTask];
+      let localTasks: Worker['tasks'] = [firstTask, secondTask];
+      let holdWorkers = false;
       let run = { operationId: '11111111-1111-4111-8111-111111111111', generation: 1 };
       const successor = { operationId: '22222222-2222-4222-8222-222222222222', generation: 2 };
       const accepted = '33333333-3333-4333-8333-333333333333';
@@ -2103,10 +2209,13 @@ describe('Web UI Retry 本番 DOM 経路', () => {
         };
         return route.fulfill({ json: state });
       });
-      await page.route('**/api/director/workers', (route) => route.fulfill({ json: { workers: [
-        { kind: 'builtin', name: 'builtin', status: 'ready', tasks: localTasks },
-        { kind: 'remote', name: 'Remote node', status: 'connected', tasks: [remoteTask] },
-      ] } }));
+      await page.route('**/api/director/workers', async (route) => {
+        if (holdWorkers) await waitForWorkers;
+        return route.fulfill({ json: { workers: [
+          { kind: 'builtin', name: 'builtin', status: 'ready', tasks: localTasks },
+          { kind: 'remote', name: 'Remote node', status: 'connected', tasks: [remoteTask] },
+        ] } });
+      });
       await page.route(/\/api\/director\/log\?/u, (route) => {
         const task = new URL(route.request().url()).searchParams.get('task');
         if (task === null) return route.fulfill({ json: { status: 'empty' } });
@@ -2155,6 +2264,17 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       expect(await page.getByText(`Log for ${firstTask.id}`, { exact: true }).count()).toBe(0);
       expect(await page.getByText(`Log for ${secondTask.id}`, { exact: true }).count()).toBe(0);
 
+      await page.getByRole('button', { name: 'Chat', exact: true }).click();
+      holdWorkers = true;
+      localTasks = [];
+      await page.getByRole('button', { name: 'Agents', exact: true }).click();
+      await tree.getByRole('button', { name: 'Alpha 実行状況不明', exact: true }).waitFor();
+      expect(await first.count()).toBe(0);
+      holdWorkers = false;
+      releaseWorkers();
+      await tree.getByRole('button', { name: 'Alpha 待機中', exact: true }).waitFor();
+      localTasks = [firstTask];
+      await refreshSnapshot();
       await alphaNode.click();
       await page.getByRole('button', { name: '会話を開く', exact: true }).click();
       const composer = page.getByRole('textbox', { name: 'メッセージ' });
@@ -2196,6 +2316,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       ]);
     } finally {
       releaseSend();
+      releaseWorkers();
       await closeBrowserFixture(browser, server);
       rmSync(directory, { recursive: true, force: true });
     }

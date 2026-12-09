@@ -332,6 +332,11 @@ footer a { display: inline-flex; align-items: center; min-height: 24px; color: v
   #surface[data-view="board"] .conversation-content { padding-block: 1px; gap: 2px; }
   #surface[data-view="board"] #goal-description { max-height: 20px; padding-block: 0; }
 }
+@media (max-height: 320px) {
+  #surface[data-view="board"] .conversation { overflow-y: auto; overscroll-behavior: contain; }
+  #surface[data-view="board"] .conversation-content { flex: none; }
+  #surface[data-view="board"] .conversation-feed { flex: none; max-height: 100px; }
+}
 @media (max-width: 380px) {
   :root { --space: 12px; }
   .toolbar { gap: 6px; }

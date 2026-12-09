@@ -32,10 +32,10 @@ export function useConversationHistory(target: string | null, latest: Conversati
   const observedMessages = latest?.messages.filter(({ sequence }) => sequence >= clearedThrough) ?? EMPTY_MESSAGES;
   const gap = complete && !cleared && slot?.history !== undefined && slot.history.messages.length > 0
     && !overlaps(slot.history.messages, observedMessages);
-  const reset = cleared || gap;
+  const reset = cleared;
   const previous = reset ? undefined : slot?.history;
   const next = previous === undefined ? latest?.next : previous.next;
-  const latestMessages = currentBoundary < clearedThrough ? EMPTY_MESSAGES
+  const latestMessages = gap || currentBoundary < clearedThrough ? EMPTY_MESSAGES
     : !complete && previous !== undefined ? EMPTY_MESSAGES : observedMessages;
   const messages = previous === undefined ? latestMessages : mergeMessages([previous.messages, latestMessages]);
   const canFetch = available && complete && !reset && next != null;
@@ -62,12 +62,7 @@ export function useConversationHistory(target: string | null, latest: Conversati
   useLayoutEffect(() => {
     if (target === null) return;
     if (reset) {
-      if (request.current?.target === target) {
-        request.current.controller.abort();
-        request.current = undefined;
-      }
-      remember(target, (current) => current !== undefined && current.clearedThrough > clearedThrough ? current : { clearedThrough });
-      setFailedTarget((current) => current === target ? undefined : current);
+      resetHistory(target, clearedThrough);
     } else if (previous !== undefined && messages.length !== previous.messages.length) {
       remember(target, (current) => {
         const history = current?.history ?? previous;
@@ -75,6 +70,15 @@ export function useConversationHistory(target: string | null, latest: Conversati
       });
     }
   }, [target, reset, clearedThrough, previous, latestMessages, messages]);
+
+  function resetHistory(owner: string, boundary: number): void {
+    if (request.current?.target === owner) {
+      request.current.controller.abort();
+      request.current = undefined;
+    }
+    remember(owner, () => ({ clearedThrough: boundary }));
+    setFailedTarget((current) => current === owner ? undefined : current);
+  }
 
   function loadOlder(): void {
     if (target === null || next == null || !canFetch || request.current !== undefined) return;
@@ -108,6 +112,7 @@ export function useConversationHistory(target: string | null, latest: Conversati
   }
 
   return { messages, clearedThrough, reset, loadOlder, canLoadOlder: canFetch && failedTarget !== target,
+    latestDisconnected: gap, onLatest: () => { if (gap && target !== null) resetHistory(target, clearedThrough); },
     loadingOlder: !reset && loading?.target === target && !loading.controller.signal.aborted, olderFailed: !reset && failedTarget === target,
     canRetryOlder: canFetch };
 }

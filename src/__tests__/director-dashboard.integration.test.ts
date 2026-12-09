@@ -7,6 +7,7 @@ import { stripAnsi } from '../shared/utils/text.js';
 import { appendFile, mkdir, readFile, realpath, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import type { Server } from 'node:http';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { stringify } from 'yaml';
@@ -1195,14 +1196,17 @@ it.each(['question', 'operation_request'] as const)('checks durable %s answer st
   const answer = kind === 'question' ? { text: '保存済みの回答' } : { report: 'completed' };
   const { inventory } = await json('state');
   const client = await openTui(assignment);
-  const saved = deferred<void>();
+  const saved = deferred<{ ok: true } | { ok: false; error: unknown }>();
   const release = deferred<void>();
   const saveAnswer = StandaloneInquiryStore.prototype.answerForPublication;
   const save = vi.spyOn(StandaloneInquiryStore.prototype, 'answerForPublication').mockImplementationOnce(async function (
     this: StandaloneInquiryStore, ...args: Parameters<typeof saveAnswer>
   ) {
-    const record = await saveAnswer.apply(this, args);
-    saved.resolve();
+    const record = await saveAnswer.apply(this, args).catch((error: unknown) => {
+      saved.resolve({ ok: false, error });
+      throw error;
+    });
+    saved.resolve({ ok: true });
     await release.promise;
     return record;
   });
@@ -1210,7 +1214,12 @@ it.each(['question', 'operation_request'] as const)('checks durable %s answer st
     const posted = await api('commands', { kind: 'inquiry', inquiry: inventory.inquiries[0]!.id, ...answer });
     expect(posted.status, await posted.clone().text()).toBe(202);
     const receipt = receiptSchema.parse(await posted.json());
-    await saved.promise;
+    const deadline = new AbortController();
+    const saveResult = await Promise.race([
+      saved.promise,
+      delay(5000, undefined, { signal: deadline.signal }).then(() => { throw new Error('Answer save was not observed'); }),
+    ]).finally(() => deadline.abort());
+    if (!saveResult.ok) throw saveResult.error;
     await vi.waitFor(() => expect(client.getSnapshot().state?.running).toMatchObject({
       operationId: receipt.operationId, generation: expect.any(Number),
     }));

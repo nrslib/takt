@@ -76,15 +76,21 @@ it('attaches Director Web to a daemon from another installation without replacin
     await symlink(join(process.cwd(), asset), join(installation, asset), 'junction');
   }
   const cliPath = join(installation, 'dist/app/daemon/index.js');
-  const child = spawn(process.execPath, [cliPath], {
-    cwd: directory, env: { ...process.env, TAKT_CONFIG_DIR: directory, NODE_OPTIONS: '' }, stdio: ['ignore', 'pipe', 'pipe'],
+  // The direct IPC channel can request self-termination even when the OS identity probe fails.
+  const disconnectHandler = 'const stop = () => process.kill(process.pid, "SIGTERM"); if (process.connected) process.once("disconnect", stop); else stop();';
+  const child = spawn(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(disconnectHandler)}`, cliPath], {
+    cwd: directory, env: { ...process.env, TAKT_CONFIG_DIR: directory, NODE_OPTIONS: '' }, stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
   });
   let output = '';
-  for (const stream of [child.stdout, child.stderr]) stream.on('data', (chunk: Buffer) => { output += chunk.toString(); });
-  const closed = new Promise<void>((resolve, reject) => { child.once('error', reject); child.once('close', () => resolve()); });
-  const owned = await captureOwnedChild(child);
+  for (const stream of [child.stdout, child.stderr]) stream?.on('data', (chunk: Buffer) => { output += chunk.toString(); });
+  const closed = new Promise<Error | undefined>((resolve) => {
+    child.once('error', resolve);
+    child.once('close', () => resolve(undefined));
+  });
+  let owned: Awaited<ReturnType<typeof captureOwnedChild>>;
   let attached: Client | undefined;
   try {
+    owned = await captureOwnedChild(child);
     const { owner, socket } = await vi.waitFor(async () => {
       const owner = await readDaemonOwner(directory);
       if (owner === undefined || owner.pid !== child.pid) throw new Error(`Waiting for the alternate daemon: ${output}`);
@@ -117,7 +123,9 @@ it('attaches Director Web to a daemon from another installation without replacin
   } finally {
     attached?.socket.destroy();
     if (owned !== undefined) await terminateOwnedProcess(owned, () => child.exitCode !== null || child.signalCode !== null);
-    await closed;
+    else if (child.connected) child.disconnect();
+    const error = await closed;
+    if (error !== undefined) throw error;
   }
 });
 

@@ -134,8 +134,8 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
         )}
       </header>
       <div className="conversation-content">
-        <ConversationFeed key={positionKey} name={name ?? 'Manager'} loaded={page !== null} board={goal !== null} feed={feed}
-          visible={visible} {...history} jump={latestJump} position={feedPositions.current.get(positionKey)} onPosition={(position) => {
+        {visible && <ConversationFeed key={positionKey} name={name ?? 'Manager'} loaded={page !== null} board={goal !== null} feed={feed}
+          {...history} jump={latestJump} position={feedPositions.current.get(positionKey)} onPosition={(position) => {
             const saved = feedPositions.current;
             saved.delete(positionKey);
             saved.set(positionKey, position);
@@ -189,7 +189,7 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
               </div>
             ))}
           </div>
-        </ConversationFeed>
+        </ConversationFeed>}
         <form id="composer" className="composer" onSubmit={(event) => { event.preventDefault(); composer.onSend(); }}>
           <label htmlFor="message" className="sr-only">メッセージ</label>
           <textarea id="message" ref={editor} style={{ height: editorHeight }} placeholder="メッセージを入力" rows={2} required value={composer.draft}

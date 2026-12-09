@@ -9,13 +9,13 @@ type Feedback = { message: string; retry: boolean; conversationUnavailable?: tru
 type DashboardFeedback = { version: number; feedback: Feedback; inboxFailure?: { key: string; version: number; message: string; route: 'state' | 'inventory-fallback' } };
 type DashboardReadResult = { kind: 'state'; data: DashboardState; feedback: Feedback }
   | { kind: 'inbox-failure'; feedback: Feedback; message: string };
-type WorkerSnapshot = { workers: readonly Worker[]; availability: WorkerAvailability };
+type WorkerSnapshot = { workers: readonly Worker[]; availability: WorkerAvailability; version: number };
 export type GoalChat = { goalId: string; recipient: 'manager' | 'director' };
 export type BoardReadStatus = 'loading' | 'current' | 'unavailable';
 const EMPTY_INVENTORY: Inventory = { managers: [], goals: [], inquiries: [], running: false, incomplete: false };
 const EMPTY_PROPOSALS: readonly BoardProposal[] = [];
 const EMPTY_NOTICES: readonly PreparedNotice[] = [];
-const EMPTY_WORKERS: WorkerSnapshot = { workers: [], availability: 'loading' };
+const EMPTY_WORKERS: WorkerSnapshot = { workers: [], availability: 'loading', version: -1 };
 const LOADING: Feedback = { message: '読み込み中', retry: false };
 
 function errorMessage(error: unknown): string {
@@ -113,17 +113,17 @@ export function useDashboardData(conversation: { target: string } | GoalChat | n
         const message = errorMessage(error);
         setFeedback({ version, feedback: { message, retry: true },
           inboxFailure: { key: requestKey, version, message: `Inboxを更新できませんでした（${message}）。`, route: 'state' } });
-        if (observingAgents) setWorkers((current) => ({ workers: current.workers, availability: 'unavailable' }));
+        if (observingAgents) setWorkers((current) => ({ ...current, version, availability: 'unavailable' }));
       }
       return;
     }
     if (!observingAgents) return;
     try {
       const result = await getDirectorWorkers(signal);
-      if (!signal.aborted) setWorkers({ workers: result.workers, availability: result.availability ?? 'available' });
+      if (!signal.aborted) setWorkers({ workers: result.workers, version, availability: result.availability ?? 'available' });
     } catch {
       if (signal.aborted) return;
-      setWorkers((current) => ({ workers: current.workers, availability: 'unavailable' }));
+      setWorkers((current) => ({ ...current, version, availability: 'unavailable' }));
     }
   }), [target, requestKey, observingAgents, observingBoard, version]);
 
@@ -137,7 +137,7 @@ export function useDashboardData(conversation: { target: string } | GoalChat | n
     preparedNotices: snapshot?.data.preparedNotices ?? EMPTY_NOTICES,
     boardReadStatus,
     page: feedback.retry && page !== null ? { ...page, running: false } : page,
-    workers,
+    workers: workers.version === version ? workers : { ...workers, availability: 'loading' as const },
     feedback: inboxError !== undefined && inboxFailure?.route === 'inventory-fallback'
       ? { ...feedback, message: `${feedback.message} ${inboxError}` } : feedback,
     inboxError,

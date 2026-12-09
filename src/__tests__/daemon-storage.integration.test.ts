@@ -54,7 +54,7 @@ vi.mock('node:fs/promises', async (original) => {
         injection.eventUnlinkFailure = undefined;
         throw Object.assign(new Error('event rollback failed'), { code: 'EIO' });
       }
-      if (injection.lockReleaseFailures > 0 && String(args[0]).endsWith('/.lock')) {
+      if (injection.lockReleaseFailures > 0 && basename(String(args[0])) === '.lock') {
         injection.lockReleaseFailures--;
         throw Object.assign(new Error('lock release failed'), { code: 'EIO' });
       }

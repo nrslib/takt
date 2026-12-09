@@ -54,7 +54,9 @@ export function DirectorDashboard() {
   const agent = describeAgent(inventory, workers.workers, workerAvailability, selection.agent);
   const task = agent.kind === 'worker' && (agent.lastTask?.id === selection.task
     || agent.tasks.some(({ id }) => id === selection.task)) ? selection.task : null;
-  if (observingAgents && (selection.agent !== agent.id || selection.task !== task)) setSelection({ agent: agent.id, task });
+  if (observingAgents && workerAvailability === 'available' && (selection.agent !== agent.id || selection.task !== task)) {
+    setSelection({ agent: agent.id, task });
+  }
   const activity = useAgentLog(agentLogSubject(agent, task), observingAgents && hasSnapshot, workers.availability, refreshVersion);
   const conversationAvailable = page !== null && !page.incomplete && !feedback.retry && !goalMissing;
   const history = useConversationHistory(target, page, conversationAvailable, refresh);
@@ -143,6 +145,7 @@ export function DirectorDashboard() {
 
   const conversationName = target === null || target === DIRECTOR ? 'Director'
     : inventory.managers.find(({ id }) => id === target)?.name;
+  const inboxStatus = inboxError ?? (inventory.incomplete ? '問い合わせの一部を取得できませんでした。' : undefined);
 
   return (
     <div className="dashboard" data-director-conversation={directorConversation ? '' : undefined}>
@@ -210,7 +213,7 @@ export function DirectorDashboard() {
           <h2 id="inbox-title">Inbox</h2>
           <button type="button" aria-label="Inboxを閉じる" onClick={() => inbox.current?.close()}>×</button>
         </header>
-        <p className="feedback" role="status" hidden={inboxError === undefined}>{inboxError}</p>
+        <p className="feedback" role="status" hidden={inboxStatus === undefined}>{inboxStatus}</p>
         <Inquiries inquiries={inventory.inquiries} preparedNotices={preparedNotices} visible={inboxOpen} operationIds={webOperationIds}
           inventoryAvailable={hasSnapshot && inboxError === undefined && !inventory.incomplete} refresh={refresh} />
       </dialog>
