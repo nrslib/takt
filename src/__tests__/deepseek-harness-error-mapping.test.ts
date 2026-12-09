@@ -28,6 +28,7 @@ const runtimeBehavior = vi.hoisted(() => ({
   uniqueSessions: false,
   confirmedExit: false,
   cleanupReceipts: [] as string[],
+  environments: [] as NodeJS.ProcessEnv[],
   runGate: undefined as ((prompt: string) => Promise<void>) | undefined,
   onClose: undefined as (() => Promise<void>) | undefined,
 }));
@@ -80,6 +81,7 @@ const DeepSeekHarness = class {
   private readonly id = runtimeBehavior.uniqueSessions ? `cache-session-${++runtimeBehavior.instanceCount}` : 'error-mapping-session';
   /** Capture the mocked SDK environment so cleanup tests can publish the configured exit receipt. */
   constructor(private readonly options: { env?: NodeJS.ProcessEnv }) {
+    runtimeBehavior.environments.push({ ...options.env });
     const receipt = options.env?.TAKT_DSH_CLEANUP_CONFIRMATION;
     if (receipt !== undefined) runtimeBehavior.cleanupReceipts.push(receipt);
   }
@@ -178,6 +180,7 @@ import * as runtimeStateModule from '../infra/deepseek-harness/runtime-state.js'
 import { runPhase1WithEmptyRecovery } from '../core/workflow/engine/phase1-empty-recovery.js';
 import { AGENT_FAILURE_CATEGORIES } from '../shared/types/agent-failure.js';
 import type { StreamEvent } from '../shared/types/provider.js';
+import { withExecutionEnvironment } from '../shared/utils/execution-env.js';
 
 const environmentKeys = ['TAKT_CONFIG_DIR', 'DSH_HOME', 'DEEPSEEK_API_KEY', 'DEEPSEEK_BASE_URL', 'TMPDIR'] as const;
 const savedEnvironment = new Map<string, string | undefined>();
@@ -286,6 +289,7 @@ describe('DeepSeek Harness SDK error mapping', () => {
     runtimeBehavior.uniqueSessions = false;
     runtimeBehavior.confirmedExit = false;
     runtimeBehavior.cleanupReceipts.length = 0;
+    runtimeBehavior.environments.length = 0;
     runtimeBehavior.runGate = undefined;
     runtimeBehavior.onClose = undefined;
     pluginResolutionBehavior.failureStage = undefined;
@@ -294,6 +298,25 @@ describe('DeepSeek Harness SDK error mapping', () => {
   });
 
   afterEach(cleanupTestResources);
+
+  it('passes assigned GitHub authentication to the SDK environment without changing the parent', async () => {
+    runtimeBehavior.uniqueSessions = true;
+    vi.stubEnv('GH_TOKEN', 'fixture-deepseek-parent');
+    vi.stubEnv('GITHUB_TOKEN', 'fixture-deepseek-parent-alias');
+    try {
+      for (const token of ['fixture-deepseek-account-a', 'fixture-deepseek-account-b']) {
+        const result = await withExecutionEnvironment({ GH_TOKEN: token, GITHUB_TOKEN: token },
+          () => callDeepSeekHarness('manager', 'inspect the repository', { cwd: temporaryRoot }));
+        expect(result.status, JSON.stringify({ error: result.error, content: result.content })).toBe('done');
+        const env = runtimeBehavior.environments.at(-1);
+        expect([env?.GH_TOKEN, env?.GITHUB_TOKEN]).toEqual([token, token]);
+        expect(process.env.GH_TOKEN).toBe('fixture-deepseek-parent');
+        expect(process.env.GITHUB_TOKEN).toBe('fixture-deepseek-parent-alias');
+        await closeDeepSeekHarnessProcesses();
+      }
+      expect(runtimeBehavior.environments).toHaveLength(2);
+    } finally { vi.unstubAllEnvs(); }
+  });
 
   it('shares in-flight receipt reconciliation between the watcher and explicit shutdown', async () => {
     runtimeBehavior.uniqueSessions = true;

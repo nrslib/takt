@@ -25,11 +25,14 @@ import { githubLookupInput, readUnassignedGitHubItem } from './githubLookup.js';
 import { DirectorHistory, getDirectorHistorySchema, listDirectorHistorySchema } from './history.js';
 import { DirectorMessageOriginSchema, type DirectorMessageOrigin } from '../../infra/conversations/schema.js';
 import { MAX_WATCH_ENTRIES } from '../daemon/watchers/files.js';
+import { GithubAccountSchema } from '../../core/models/daemon-config-schema.js';
+import { readManagerGithubAccounts } from '../../infra/config/global/managerGithubAccounts.js';
+import { withManagerGithubAccount } from '../manager/githubAccount.js';
 
 export const DIRECTOR_MCP_SERVER_NAME = 'takt_director';
 const WITHDRAW_INQUIRY_TOOL = 'takt_withdraw_manager_inquiry';
 export const DIRECTOR_TOOL_NAMES = [
-  'takt_add_manager', 'takt_fire_manager',
+  'takt_add_manager', 'takt_fire_manager', 'takt_set_manager_github_account',
   'takt_list_managers', 'takt_list_goals', 'takt_get_goal', 'takt_list_manager_inquiries', 'takt_tell_manager', WITHDRAW_INQUIRY_TOOL, 'takt_notify_human',
   'takt_list_director_history', 'takt_get_director_history', 'takt_get_github_item',
   'takt_list_goal_questions', 'takt_get_goal_question', 'takt_answer_goal_question', 'takt_set_goal_question_route', 'takt_escalate_goal_question',
@@ -39,7 +42,8 @@ export const DIRECTOR_TOOL_ALLOWLIST = DIRECTOR_TOOL_NAMES.map((name) => `mcp__$
 export interface DirectorStateActions {
   setQuestionRoute(target: DirectorGoalTarget, route: 'human' | 'director', origin: DirectorMessageOrigin): Promise<Record<string, unknown>>;
   authorizeAddManager(): void;
-  addManager(canonicalRepositoryDirectories: readonly string[], signal: AbortSignal): Promise<{ managerId: string }>;
+  addManager(canonicalRepositoryDirectories: readonly string[], signal: AbortSignal, githubAccount?: string): Promise<{ managerId: string }>;
+  setManagerGithubAccount(managerId: string, githubAccount: string | null, signal: AbortSignal): Promise<{ managerId: string; githubAccount: string | null }>;
   fireManager(managerId: string, signal: AbortSignal): Promise<{ managerId: string }>;
   tellManager(managerId: string, text: string, origin: DirectorMessageOrigin, cwd?: string, imageAttachmentIds?: readonly string[]): Promise<Record<string, unknown>>;
   withdrawManagerInquiry(input: DirectorInquiryWithdrawal, signal: AbortSignal, failIfAssignmentLocked: boolean): Promise<{ status: 'answered' | 'withdrawn' }>;
@@ -50,7 +54,7 @@ export function createDirectorMcpServer(configDirectory: string, actions: Direct
   responses: McpResponseResources, turnScope?: TurnToolScope): McpServer {
   const server = new McpServer({ name: 'takt-director', version: packageVersion });
   const addInput = z.object({ repositoryDirectory: z.string().min(1).optional(),
-    repositoryDirectories: z.array(z.string().min(1)).min(1).optional() }).strict()
+    repositoryDirectories: z.array(z.string().min(1)).min(1).optional(), githubAccount: GithubAccountSchema.optional() }).strict()
     .refine(input => (input.repositoryDirectory === undefined) !== (input.repositoryDirectories === undefined),
       'Supply exactly one of repositoryDirectory or repositoryDirectories');
   type PreparedTool = { suppliedDirectories: readonly string[]; directories: readonly string[] } | { error: unknown }
@@ -112,12 +116,18 @@ export function createDirectorMcpServer(configDirectory: string, actions: Direct
     if (prepared === undefined || 'failIfAssignmentLocked' in prepared) throw new Error('Manager request was not prepared');
     if ('error' in prepared) throw prepared.error;
     active.throwIfAborted();
-    try { return jsonResult(await actions.addManager(prepared.directories, active)); }
+    try { return jsonResult(await actions.addManager(prepared.directories, active,
+      ...(_value.githubAccount === undefined ? [] : [_value.githubAccount]))); }
     catch (error) {
       // The caller already supplied these paths; keep them separate from sanitized internal error details.
       return jsonResult({ repositoryDirectories: prepared.suppliedDirectories, reason: safeExternalErrorMessage(error) }, true);
     }
   }));
+  server.registerTool('takt_set_manager_github_account', {
+    description: 'Assign or replace the GitHub.com gh username for an existing manager. Set githubAccount to null to remove the assignment. Subsequent operations use the current assignment. This does not log in to gh.',
+    inputSchema: z.object({ managerId, githubAccount: GithubAccountSchema.nullable() }).strict(),
+  }, guarded(async (value: { managerId: string; githubAccount: string | null }, active) =>
+    jsonResult(await actions.setManagerGithubAccount(value.managerId, value.githubAccount, active))));
   server.registerTool('takt_fire_manager', { description: 'Remove a manager from the director list only on a human request. Refuse when any assigned goal is unfinished. Preserve repositories, goals, branches, and conversations.',
     inputSchema: z.object({ managerId }).strict() },
   guarded(async (value: { managerId: string }, active) => jsonResult(await actions.fireManager(value.managerId, active))));
@@ -125,21 +135,24 @@ export function createDirectorMcpServer(configDirectory: string, actions: Direct
     guarded(async (value: { offset?: number; limit?: number }) => {
       const offset = value.offset ?? 0;
       const { managers, errors } = await listDirectorManagers(configDirectory);
+      const accounts = await readManagerGithubAccounts(configDirectory);
       return pagedResult('managers', managers.slice(offset, offset + (value.limit ?? 50)).map((assignment) => ({
         id: conversationId(assignment), assignment,
+        ...(Object.hasOwn(accounts, conversationId(assignment)) ? { githubAccount: accounts[conversationId(assignment)] } : {}),
       })), managers.length, offset, false, { errors });
     }));
   server.registerTool('takt_list_goals', { description: 'Read saved goals and states of an assigned manager repository. Optional state selects open, finished (completed or aborted) or all goals (default all).',
     inputSchema: listGoalsInputSchema.extend({ managerId }).strict() }, guarded(async (value: z.infer<typeof listGoalsInputSchema> & { managerId: string }) => {
     const assignment = await resolveDirectorManager(configDirectory, value.managerId);
     if (!assignment.repositoryDirectories.includes(value.cwd)) throw new Error('Repository is outside manager assignment');
-    return listTaktGoals(value, { readOnly: true, allowedProjectRoot: value.cwd }, signal);
+    return withManagerGithubAccount(configDirectory, value.managerId, () => listTaktGoals(value, { readOnly: true, allowedProjectRoot: value.cwd }, signal));
   }));
   server.registerTool('takt_get_goal', { description: 'Read saved goal detail; never read run internals.',
     inputSchema: getGoalInputSchema.extend({ managerId }).strict() }, guarded(async (value: z.infer<typeof getGoalInputSchema> & { managerId: string }) => {
     const assignment = await resolveDirectorManager(configDirectory, value.managerId);
     if (!assignment.repositoryDirectories.includes(value.cwd)) throw new Error('Repository is outside manager assignment');
-    return getTaktGoal(value, { readOnly: true, allowedProjectRoot: value.cwd }, signal);
+    const read = () => getTaktGoal(value, { readOnly: true, allowedProjectRoot: value.cwd }, signal);
+    return value.path !== undefined ? read() : withManagerGithubAccount(configDirectory, value.managerId, read);
   }));
   server.registerTool('takt_list_manager_inquiries', { description: 'Read pending human inquiries of an assigned manager.',
     inputSchema: z.object({ managerId, ...page }).strict() }, guarded(async (value: { managerId: string; offset?: number; limit?: number }) => {

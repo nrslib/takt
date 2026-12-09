@@ -13,9 +13,10 @@ import type { DaemonConversations } from '../daemon/conversationState.js';
 import { routeAssignment, type DaemonRouting } from '../daemon/routing.js';
 import { resolveManagerRepositories } from './managerRepositories.js';
 import { MAX_WATCH_ENTRIES } from '../daemon/watchers/files.js';
+import { saveManagerGithubAccount } from '../../infra/config/global/managerGithubAccounts.js';
 
 export async function addDirectorManager(conversations: Pick<DaemonConversations, 'routing' | 'ensure'>,
-  lockedDirectories: readonly string[], signal: AbortSignal): Promise<{ managerId: string }> {
+  lockedDirectories: readonly string[], signal: AbortSignal, githubAccount?: string): Promise<{ managerId: string }> {
   const directories = await resolveManagerRepositories(lockedDirectories, signal);
   if (directories.some((directory, index) => directory !== lockedDirectories[index])) {
     throw new Error('Repository path changed after assignment locking');
@@ -44,11 +45,12 @@ export async function addDirectorManager(conversations: Pick<DaemonConversations
     const workspace = await getOrCreateWorkspaceForRepositories(configDirectory, directories, signal);
     assignment = { kind: 'workspace', workspaceId: workspace.id };
   }
+  const managerId = conversationId(assignment);
   await conversations.ensure(assignment, signal);
   for (const directory of directories) {
     await registerProject({ globalConfigDirectory: configDirectory, projectDirectory: directory, command: 'director', managerUsed: true, signal });
   }
-  const managerId = conversationId(assignment);
+  if (githubAccount !== undefined) await saveManagerGithubAccount(configDirectory, managerId, githubAccount, signal);
   await states.setFired(managerId, false, signal);
   return { managerId };
 }

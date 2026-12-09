@@ -263,6 +263,28 @@ Codex、Claude SDK、claude-headless 和 Copilot 对临时 HTTP 429 错误使用
 
 ## daemon worker pool
 
+### Manager 的 GitHub 账号
+
+`daemon.manager_github_accounts` 将 Manager ID 映射到 gh 用户名。通过 `takt_list_managers` 可查看 ID 和当前的 `githubAccount`。
+
+```yaml
+daemon:
+  manager_github_accounts:
+    manager-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa: nrslib
+```
+
+请将键替换为实际的 Manager ID。
+
+`takt_add_manager` 的 `githubAccount: "nrslib"`、直接编辑配置文件，以及 Director 的 `takt_set_manager_github_account` 工具（`managerId`、`githubAccount`）使用同一存储。工具传入 `githubAccount: null` 或从映射中删除 ID 即可解除。workspace Manager 的所有仓库共用一个账号。
+
+修改和解除会作用于同一 daemon 后续执行的操作。未指定账号时，依次使用 daemon 的 `GH_TOKEN`、`GITHUB_TOKEN`；两者都未设置时，使用 gh keyring 当前选中的账号。指定后，TAKT 运行 `gh auth token --hostname github.com --user <name>`，只通过该操作的子进程环境传递令牌。获取失败会停止操作，不会切换到其他账号，并返回用户名及使用 `gh auth login --hostname github.com` 的处理方法。TAKT 不会代用户登录。
+
+指定账号后，执行环境还会将 github.com 的 SSH URL 转为 HTTPS，并通过 gh 的 credential helper 认证。已保存的 remote URL 保持不变。
+
+只保存用户名。令牌不会写入配置、仓库的 `.takt`、日志、通知或 `.takt/.runtime/env.sh`。此设置适用于 github.com 的本地执行；remote worker 的 `credentials.gh` 保持独立。
+
+### Worker 配置
+
 `daemon` 仅用于全局 `~/.takt/config.yaml`。指定 `TAKT_CONFIG_DIR` 时，使用该目录中的 `config.yaml`，不要放入项目配置。部署步骤见 [worker pool 指南](./worker-pool.zh-CN.md)。
 
 ```yaml

@@ -1,3 +1,4 @@
+import { GithubAccountSchema } from '../models/daemon-config-schema.js';
 import { ManagerDelegationRefSchema, ManagerResultEventSchema } from './managerResult.js';
 import { ApprovedDirectorGoalSchema } from './goalRegistration.js';
 import { WaitCommandCompletedSchema, WaitCommandInputSchema } from './waitCommand.js';
@@ -99,7 +100,8 @@ const start = z.object({ event: acceptedEvent, turn: TurnIdentitySchema, state, 
 
 const stateRequest = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('handoff_director_goal'), proposalId: z.uuid(), revision: version.refine((value) => value > 0) }).strict(),
-  z.object({ kind: z.literal('add_director_manager'), repositoryDirectories: z.array(z.string().min(1)).min(1) }).strict(),
+  z.object({ kind: z.literal('add_director_manager'), repositoryDirectories: z.array(z.string().min(1)).min(1), githubAccount: GithubAccountSchema.optional() }).strict(),
+  z.object({ kind: z.literal('set_manager_github_account'), managerId: z.string().regex(/^manager-[a-f0-9]{64}$/), githubAccount: GithubAccountSchema.nullable() }).strict(),
   z.object({ kind: z.literal('fire_director_manager'), managerId: z.string().regex(/^manager-[a-f0-9]{64}$/) }).strict(),
   z.object({ kind: z.literal('publish_epic_events'), workspaceId: z.uuid(), epicId: z.uuid(), reason: z.string().trim().min(1) }).strict(),
   WaitCommandInputSchema.extend({ kind: z.literal('wait_command') }).strict(),
@@ -115,6 +117,7 @@ const admission = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('rejected'), reason: z.enum(['capacity', 'storage', 'stopping', 'verification_pending']) }).strict(),
 ]);
 const stateReply = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('manager_github_account_set'), managerId: z.string().regex(/^manager-[a-f0-9]{64}$/), githubAccount: GithubAccountSchema.nullable() }).strict(),
   z.object({ kind: z.enum(['director_manager_added', 'director_manager_fired']), managerId: z.string().regex(/^manager-[a-f0-9]{64}$/) }).strict(),
   z.object({ kind: z.literal('epic_events_published') }).strict(),
   z.object({ kind: z.literal('wait_command_registered'), id: z.uuid() }).strict(),

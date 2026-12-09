@@ -1,8 +1,11 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { commentOnIssue, listOpenIssues } from '../infra/github/issue.js';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { checkGhCli, commentOnIssue, fetchIssue, listOpenIssues } from '../infra/github/issue.js';
+import { withGithubAccount } from '../infra/github/account.js';
+import { withManagerGithubAccount } from '../features/manager/githubAccount.js';
 
 const execFileSync = vi.hoisted(() => vi.fn());
 const mockLogError = vi.hoisted(() => vi.fn());
+const accountReads = vi.hoisted(() => ({ read: vi.fn() }));
 
 vi.mock('node:child_process', () => ({
   execFileSync: (...args: unknown[]) => execFileSync(...args),
@@ -12,6 +15,54 @@ vi.mock('../shared/utils/index.js', async (importOriginal) => ({
   createLogger: () => ({ info: vi.fn(), debug: vi.fn(), error: mockLogError }),
   getErrorMessage: (error: unknown) => String(error),
 }));
+vi.mock('../infra/config/global/managerGithubAccountsSync.js', () => ({
+  readManagerGithubAccountsSync: (...args: unknown[]) => accountReads.read(...args),
+}));
+
+afterEach(() => { vi.unstubAllEnvs(); });
+
+it('fetches the same issue with each current assigned account instead of the parent authentication', async () => {
+  vi.stubEnv('GH_TOKEN', 'fixture-issue-parent');
+  vi.stubEnv('GITHUB_TOKEN', 'fixture-issue-parent-alias');
+  execFileSync.mockReset();
+  const issue = { number: 42, title: 'Assigned issue', body: 'Body', labels: [], comments: [] };
+  const environments: NodeJS.ProcessEnv[] = [];
+  execFileSync.mockImplementation((_command: string, args: string[], options: { env: NodeJS.ProcessEnv }) => {
+    if (args[0] === 'auth' && args[1] === 'token') {
+      expect(options.env.GH_TOKEN).toBeUndefined(); expect(options.env.GITHUB_TOKEN).toBeUndefined();
+      return `fixture-issue-${args.at(-1)}\n`;
+    }
+    expect(args).toEqual(['issue', 'view', '42', '--json', 'number,title,body,labels,comments']);
+    environments.push(options.env);
+    return JSON.stringify(issue);
+  });
+  let account = 'account-a';
+  await withGithubAccount(() => account, async () => {
+    expect(fetchIssue(42, '/project')).toEqual(issue);
+    account = 'account-b';
+    expect(fetchIssue(42, '/project')).toEqual(issue);
+  });
+  expect(environments.map(env => [env.GH_TOKEN, env.GITHUB_TOKEN])).toEqual([
+    ['fixture-issue-account-a', 'fixture-issue-account-a'], ['fixture-issue-account-b', 'fixture-issue-account-b'],
+  ]);
+  expect(process.env.GH_TOKEN).toBe('fixture-issue-parent');
+  expect(process.env.GITHUB_TOKEN).toBe('fixture-issue-parent-alias');
+});
+
+it('propagates manager configuration errors instead of reporting gh as unavailable', async () => {
+  const managerId = `manager-${'a'.repeat(64)}`;
+  const configurationError = new Error('manager configuration became unreadable');
+  accountReads.read.mockReset()
+    .mockReturnValueOnce({ [managerId]: 'account-a' })
+    .mockImplementationOnce(() => { throw configurationError; });
+  execFileSync.mockReset();
+  execFileSync.mockReturnValue('assigned-token');
+  await withManagerGithubAccount('/config', managerId, async () => {
+    expect(() => checkGhCli('/project')).toThrow(configurationError.message);
+  });
+  expect(accountReads.read).toHaveBeenCalledTimes(2);
+  expect(execFileSync).toHaveBeenCalledOnce();
+});
 
 function apiResponse(body: unknown, next?: string): string {
   const link = next ? `\nlink: <https://api.github.com${next}>; rel="next"` : '';

@@ -539,6 +539,7 @@ manager:
   verifyProposalQuintAdded: "検証した Quint の本文とトレースを登録案の版 {revision} に反映しました。登録する前に確認してください。"
   verifyProposalInterruptHint: "Esc Quint の検証を中断"
   verifyProposalQuintAction: "Quint で検証"
+  verifySensitiveSpecRejected: "生成仕様に機密値が含まれていたため、検証を開始しませんでした。機密値を含めずに仕様を生成してください。"
   verifyInterpretationFailed: "検証結果の説明に失敗しました。検査器の結果を表示します。原因: {error}"
   workspaceAddedNextTurn: "workspace に追加しました: {repositories}。次のターンから読み取りと書き込みができます。"
   workspaceMissing: "登録先が存在しないため、このターンの許可対象から除外しました: {repositories}。登録は保持し、次のターンで再確認します。"

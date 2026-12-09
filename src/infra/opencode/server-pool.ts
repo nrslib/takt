@@ -2,6 +2,7 @@ import { createServer } from 'node:net';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getNestedObservabilityEnvFingerprint } from '../../shared/telemetry/index.js';
+import { executionEnvironment } from '../../shared/utils/execution-env.js';
 import { createLogger, getErrorMessage } from '../../shared/utils/index.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitiveText.js';
 import { cleanupPendingModelSelectionSessions } from './model-selection-session-cleanup.js';
@@ -96,9 +97,10 @@ function buildSharedServerKey(
   contextWindow: number | undefined,
   workspaceAccess: OpenCodeWorkspaceAccess | undefined,
   readonlyDirectories: readonly string[],
+  executionEnvironmentSnapshot: NodeJS.ProcessEnv,
 ): string {
   const runtime = openCodeRuntimeSelection();
-  return JSON.stringify([model, apiKey, getNestedObservabilityEnvFingerprint(childProcessEnv), mcpIdentity ?? '', runtime,
+  return JSON.stringify([model, apiKey, getNestedObservabilityEnvFingerprint(childProcessEnv, executionEnvironmentSnapshot), mcpIdentity ?? '', runtime,
     skillsEnabled, externalDirectoryAllowlist, contextWindow,
     ...(workspaceAccess === undefined ? [] : [workspaceAccess]), readonlyDirectories,
   ]);
@@ -180,6 +182,7 @@ async function createSharedServer(
   externalDirectoryAllowlist: readonly string[],
   contextWindow: number | undefined,
   entry: SharedServerEntry,
+  executionEnvironmentSnapshot: NodeJS.ProcessEnv,
 ): Promise<SharedServer> {
   const runtime = await resolveOpenCodeRuntime();
   const port = await getFreePort();
@@ -189,6 +192,7 @@ async function createSharedServer(
     port,
     timeoutMs: OPENCODE_SERVER_START_TIMEOUT_MS,
     ...(childProcessEnv === undefined ? {} : { childProcessEnv }),
+    executionEnvironmentSnapshot,
     config: buildV2ServerConfig(
       model, apiKey, pluginPath('v2-session'), serverConfig, skillsEnabled, externalDirectoryAllowlist, contextWindow, entry.workspaceAccess,
       entry.readonlyDirectories,
@@ -266,11 +270,13 @@ export async function acquireOpenCodeClient(
   try {
     throwIfAborted(abortSignal);
     throwIfForcedShutdownRequested();
+    const executionEnvironmentSnapshot = executionEnvironment({});
     const key = buildSharedServerKey(
       model, apiKey, childProcessEnv, preparedMcp?.identity, skillsEnabled,
       normalizedExternalDirectories, contextWindow,
       normalizedWorkspace,
       normalizedReadonlyDirectories,
+      executionEnvironmentSnapshot,
     );
     const currentGeneration = normalizedWorkspace === undefined || workspaceGenerations.get(normalizedWorkspace.ownerId) === generation;
     const entry: SharedServerEntry = currentGeneration
@@ -295,7 +301,7 @@ export async function acquireOpenCodeClient(
 
       const initPromise = createSharedServer(
         key, model, apiKey, childProcessEnv, preparedMcp?.serverConfig, skillsEnabled,
-        normalizedExternalDirectories, contextWindow, entry,
+        normalizedExternalDirectories, contextWindow, entry, executionEnvironmentSnapshot,
       )
         .then((server) => {
           entry.server = server;

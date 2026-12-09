@@ -44,6 +44,8 @@ A manager preparation request can specify at most 128 repositories. The daemon c
 
 Names such as `takt_add_manager` are tools used by director. As a user, make the request in the conversation.
 
+To select a GitHub account, ask Director to use a gh username, for example “Use nrslib for this manager.” Director can supply `githubAccount` to `takt_add_manager`. For an existing manager, `takt_set_manager_github_account` takes `managerId` and `githubAccount`; use `null` to clear it. Configuration edits share the same storage: `daemon.manager_github_accounts` in `config.yaml` under `TAKT_CONFIG_DIR` (default `~/.takt`). A workspace shares one account. Updates apply to subsequent operations; unassigned managers retain daemon authentication. Token retrieval failure stops the operation and reports the username and gh login guidance. See the [configuration guide](./configuration.md#manager-github-accounts).
+
 ## Review goal proposals
 
 When the assignment and work are settled, director prompts you to request a proposal. Enter `/make-goal` on its own in the TUI, or send `make-goal` as a standalone message in a Slack conversation thread. A proposal includes its manager, repository, objective, out-of-scope items, acceptance criteria, Gherkin, and constraints. The conversation shows its ID and revision. Several proposals can await approval at once; a proposal for another request leaves the existing ones pending. To revise a proposal, provide its ID and the changes you want. An update keeps the ID and increases its revision. Director asks which proposal you mean if the target is unclear.

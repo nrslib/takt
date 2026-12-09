@@ -39,6 +39,7 @@ vi.mock('../shared/utils/index.js', async (importOriginal) => ({
 import { callKiro } from '../infra/kiro/client.js';
 import { execKiro } from '../infra/kiro/process.js';
 import { formatTaskStateReferenceMarker } from '../shared/task-state-reference.js';
+import { withExecutionEnvironment } from '../shared/utils/execution-env.js';
 
 beforeEach(() => {
   vi.stubEnv('TAKT_KIRO_TRUSTED_WORKSPACES', JSON.stringify(['/repo']));
@@ -199,6 +200,23 @@ describe('callKiro', () => {
   afterEach(() => {
     vi.useRealTimers();
     restoreEnv();
+  });
+
+  it('passes the assigned GitHub account to each child without changing parent authentication', async () => {
+    vi.stubEnv('GH_TOKEN', 'fixture-kiro-parent');
+    vi.stubEnv('GITHUB_TOKEN', 'fixture-kiro-parent-alias');
+    try {
+      for (const token of ['fixture-kiro-account-a', 'fixture-kiro-account-b']) {
+        mockSpawnWithScenario({ stdout: 'done', code: 0 });
+        const result = await withExecutionEnvironment({ GH_TOKEN: token, GITHUB_TOKEN: token },
+          () => callKiro('manager', 'inspect the repository', { cwd: '/repo' }));
+        expect(result.status).toBe('done');
+        const env = mockSpawn.mock.calls.at(-1)![2].env as NodeJS.ProcessEnv;
+        expect([env.GH_TOKEN, env.GITHUB_TOKEN]).toEqual([token, token]);
+        expect(process.env.GH_TOKEN).toBe('fixture-kiro-parent');
+        expect(process.env.GITHUB_TOKEN).toBe('fixture-kiro-parent-alias');
+      }
+    } finally { vi.unstubAllEnvs(); }
   });
 
   it('Given full permission and a session, When called, Then invokes kiro-cli headless with trust-all and resume-id', async () => {
@@ -1139,6 +1157,19 @@ describe('callKiro', () => {
     expect(result.status).toBe('error');
     expect(result.content).toContain('[REDACTED]');
     expect(result.content).not.toContain('kiro-secret');
+  });
+
+  it('Given an assigned GitHub token crosses the detail trim boundary, When command fails, Then redacts before trimming', async () => {
+    const token = 'gho_' + 'A'.repeat(36);
+    mockSpawnWithScenario({ code: 7, stderr: 'x'.repeat(361) + token });
+
+    const result = await withExecutionEnvironment({ GH_TOKEN: token, GITHUB_TOKEN: token },
+      () => callKiro('coder', 'implement feature', { cwd: '/repo' }));
+
+    expect(result.status).toBe('error');
+    expect(result.content).toContain('[REDACTED]');
+    expect(result.content).not.toContain(token);
+    expect(result.content).not.toContain(token.slice(0, -1));
   });
 
   it('Given empty stdout on success, When command closes, Then returns an error result event', async () => {

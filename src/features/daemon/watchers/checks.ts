@@ -2,6 +2,8 @@ import type { TaskRef } from '../../../core/daemon/events.js';
 import type { IoOptions, ProcessOwner, ProcessPort } from '../../../core/daemon/io.js';
 import { RUN_LAUNCH_STALL_MS } from './loop.js';
 import { watchKey, WatchObservations, type WatchTarget } from './observations.js';
+import { GithubAccountUnavailableError } from '../../../infra/github/account-context.js';
+import { getErrorMessage } from '../../../shared/utils/error.js';
 
 export interface RunWatchTarget extends WatchTarget {
   task: TaskRef;
@@ -46,9 +48,10 @@ export class WatchChecks {
       this.onError(target, error);
       const count = (this.failures.get(key) ?? 0) + 1;
       this.failures.set(key, count);
-      if (count >= 3) await this.observations.abnormal(failureTarget, {
+      if (count >= 3 || error instanceof GithubAccountUnavailableError) await this.observations.abnormal(failureTarget, {
         ...this.observations.evidence(failureTarget), kind: 'watch_failed',
-        reason: `${this.scope} observation failed three consecutive times for ${target.targetId}`,
+        reason: error instanceof GithubAccountUnavailableError ? getErrorMessage(error)
+          : `${this.scope} observation failed three consecutive times for ${target.targetId}`,
       });
     }
   }

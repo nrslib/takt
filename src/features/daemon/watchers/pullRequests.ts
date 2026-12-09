@@ -2,6 +2,8 @@ import { z } from 'zod/v4';
 import type { CommandPort, IoOptions } from '../../../core/daemon/io.js';
 import { assertGitHubPullRequestTarget, parseGitHubPullRequestTarget } from '../../../infra/github/pull-request-target.js';
 import { WatchObservations, type WatchTarget } from './observations.js';
+import { withManagerGithubAccount } from '../githubAccount.js';
+import { buildChildProcessEnv } from '../../../shared/utils/child-process-env.js';
 
 export interface PullRequestWatchTarget extends WatchTarget {
   repositoryDirectory: string;
@@ -20,7 +22,7 @@ const ResponseSchema = z.object({
 });
 
 export async function observePullRequest(target: PullRequestWatchTarget, command: CommandPort,
-  observations: WatchObservations, options: IoOptions): Promise<void> {
+  observations: WatchObservations, options: IoOptions, configDirectory: string): Promise<void> {
   options.signal.throwIfAborted();
   if (!target.awaitingMerge) {
     await observations.normal(target, 'pr_changed');
@@ -28,13 +30,19 @@ export async function observePullRequest(target: PullRequestWatchTarget, command
     await observations.normal(target, 'pr_conflicting');
     return;
   }
+  return withManagerGithubAccount(configDirectory, target.conversationId,
+    () => observeAssignedPullRequest(target, command, observations, options), options.signal);
+}
+
+async function observeAssignedPullRequest(target: PullRequestWatchTarget, command: CommandPort,
+  observations: WatchObservations, options: IoOptions): Promise<void> {
   const published = parseGitHubPullRequestTarget(target.url);
   let mismatch: string | undefined;
   if (published.number !== target.number) mismatch = 'Saved PR number differs from its URL';
   else {
     const result = await command.run({ executable: 'gh',
       args: ['pr', 'view', published.url, '--json', 'number,url,state,headRefName,baseRefName,mergeable'],
-      cwd: target.repositoryDirectory, env: process.env, maxOutputBytes: 16 * 1024,
+      cwd: target.repositoryDirectory, env: buildChildProcessEnv(), maxOutputBytes: 16 * 1024,
     }, options);
     options.signal.throwIfAborted();
     if (result.code !== 0 || result.signal !== null || result.truncated) throw new Error('PR observation is unavailable');

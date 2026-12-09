@@ -11,10 +11,13 @@ import { startDaemonWatchers, type DaemonWatchSource } from '../features/daemon/
 import { startWatchLoop, WATCH_INTERVALS, RUN_LAUNCH_STALL_MS } from '../features/daemon/watchers/loop.js';
 import { WatchObservations, type WatchRecord, type WatchRecordStore, type WatchTarget } from '../features/daemon/watchers/observations.js';
 import { observePullRequest, type PullRequestWatchTarget } from '../features/daemon/watchers/pullRequests.js';
+import { GithubAccountUnavailableError } from '../infra/github/account-context.js';
+
+vi.mock('../infra/config/global/managerGithubAccounts.js', () => ({ readManagerGithubAccounts: vi.fn(async () => ({})) }));
 
 const filesystem = vi.hoisted(() => ({ watch: vi.fn(), stat: vi.fn(), list: vi.fn(), json: vi.fn() }));
-vi.mock('node:fs', () => ({ watch: filesystem.watch }));
-vi.mock('node:fs/promises', () => ({ stat: filesystem.stat }));
+vi.mock('node:fs', async (original) => ({ ...await original<typeof import('node:fs')>(), watch: filesystem.watch }));
+vi.mock('node:fs/promises', async (original) => ({ ...await original<typeof import('node:fs/promises')>(), stat: filesystem.stat }));
 vi.mock('../features/daemon/watchers/files.js', () => ({
   MAX_WATCH_ENTRIES: 128,
   isMissing: (error: unknown) => error instanceof Error && 'code' in error && error.code === 'ENOENT',
@@ -146,6 +149,20 @@ describe('永続的な発行記録', () => {
     await h.observations.abnormal(base, { ...h.observations.evidence(base), kind: 'watch_failed', reason: 'failed' });
     expect(h.accepted.size).toBe(4);
   });
+
+  it('同じ watch_failed 理由は重複抑制し、理由が変われば新しい episode を通知する', async () => {
+    const h = harness();
+    const first = { ...h.observations.evidence(base), kind: 'watch_failed' as const, reason: 'generic failure' };
+    await h.observations.abnormal(base, first);
+    await h.observations.abnormal(base, first);
+    await h.observations.abnormal(base, { ...first, reason: 'assigned account unavailable' });
+
+    const events = [...h.accepted.values()];
+    expect(events).toHaveLength(2);
+    expect(events.map((event) => event.eventId)).toHaveLength(2);
+    expect(events.map((event) => event.event.kind === 'watch_observation' && event.event.observation.kind === 'watch_failed'
+      ? event.event.observation.reason : undefined)).toEqual(['generic failure', 'assigned account unavailable']);
+  });
 });
 
 describe('run の生死', () => {
@@ -238,6 +255,17 @@ describe('期限と監視障害', () => {
     expect(observedKinds(h.accepted)).toEqual(['watch_failed', 'watch_failed']);
   });
 
+  it('reports account retrieval failure with recovery guidance on the first failed observation', async () => {
+    const h = harness();
+    await h.checks.check(base, async () => { throw new GithubAccountUnavailableError('missing-account'); });
+    const events = [...h.accepted.values()];
+    expect(events).toHaveLength(1);
+    expect(events[0]?.event).toMatchObject({ kind: 'watch_observation', observation: {
+      kind: 'watch_failed', reason: expect.stringContaining('missing-account'),
+    } });
+    expect(JSON.stringify(events[0]?.event)).toContain('gh auth login');
+  });
+
   it('別の種類の観測成功ではプロセス照会の障害を解除しない', async () => {
     const h = harness();
     const launches = new WatchChecks(h.observations, Date.now, h.onError, 'launch');
@@ -259,10 +287,10 @@ describe('保存済みPRの照会', () => {
   it('衝突を初回に一度だけ通知し、再起動後も同じ衝突を繰り返さない', async () => {
     const h = harness();
     const command = commandWith({ ...prResponse('OPEN'), mergeable: 'CONFLICTING' });
-    await observePullRequest(pr, command, h.observations, options());
-    await observePullRequest(pr, command, h.observations, options());
+    await observePullRequest(pr, command, h.observations, options(), '/config');
+    await observePullRequest(pr, command, h.observations, options(), '/config');
     const restarted = new WatchObservations(h.records, { accept: h.accept }, Date.now);
-    await observePullRequest(pr, command, restarted, options());
+    await observePullRequest(pr, command, restarted, options(), '/config');
     expect(observedKinds(h.accepted)).toEqual(['pr_conflicting']);
     expect([...h.accepted.values()][0]?.event).toEqual({ kind: 'watch_observation', observation: {
       kind: 'pr_conflicting', targetId: pr.targetId, generation: pr.generation, observedAt: expect.any(String),
@@ -277,11 +305,11 @@ describe('保存済みPRの照会', () => {
   it('衝突の解消を記録し、再起動後に再発したら一度だけ通知する', async () => {
     const h = harness();
     for (const mergeable of ['MERGEABLE', 'CONFLICTING', 'MERGEABLE']) {
-      await observePullRequest(pr, commandWith({ ...prResponse('OPEN'), mergeable }), h.observations, options());
+      await observePullRequest(pr, commandWith({ ...prResponse('OPEN'), mergeable }), h.observations, options(), '/config');
     }
     const restarted = new WatchObservations(h.records, { accept: h.accept }, Date.now);
     for (const _attempt of [1, 2]) {
-      await observePullRequest(pr, commandWith({ ...prResponse('OPEN'), mergeable: 'CONFLICTING' }), restarted, options());
+      await observePullRequest(pr, commandWith({ ...prResponse('OPEN'), mergeable: 'CONFLICTING' }), restarted, options(), '/config');
     }
     expect(observedKinds(h.accepted)).toEqual(['pr_conflicting', 'pr_conflicting']);
     expect(h.accept).toHaveBeenCalledTimes(2);
@@ -291,12 +319,12 @@ describe('保存済みPRの照会', () => {
     const h = harness();
     const conflicting = commandWith({ ...prResponse('OPEN'), mergeable: 'CONFLICTING' });
     const closed = commandWith({ ...prResponse('CLOSED'), mergeable: 'UNKNOWN' });
-    await observePullRequest(pr, conflicting, h.observations, options());
-    await observePullRequest(pr, closed, h.observations, options());
-    await observePullRequest(pr, closed, h.observations, options());
+    await observePullRequest(pr, conflicting, h.observations, options(), '/config');
+    await observePullRequest(pr, closed, h.observations, options(), '/config');
+    await observePullRequest(pr, closed, h.observations, options(), '/config');
     const restarted = new WatchObservations(h.records, { accept: h.accept }, Date.now);
-    await observePullRequest(pr, conflicting, restarted, options());
-    await observePullRequest(pr, conflicting, restarted, options());
+    await observePullRequest(pr, conflicting, restarted, options(), '/config');
+    await observePullRequest(pr, conflicting, restarted, options(), '/config');
     expect([...h.accepted.values()].map((input) => input.event)).toMatchObject([
       { kind: 'watch_observation', observation: { kind: 'pr_conflicting' } },
       { kind: 'watch_observation', observation: { kind: 'pr_changed', state: 'CLOSED' } },
@@ -307,13 +335,13 @@ describe('保存済みPRの照会', () => {
 
   it('UNKNOWNを衝突の発生にも解消にも扱わず、再起動後も異常の記録を保持する', async () => {
     const h = harness();
-    await observePullRequest(pr, commandWith({ ...prResponse('OPEN'), mergeable: 'UNKNOWN' }), h.observations, options());
+    await observePullRequest(pr, commandWith({ ...prResponse('OPEN'), mergeable: 'UNKNOWN' }), h.observations, options(), '/config');
     expect(h.accept).not.toHaveBeenCalled();
     for (const mergeable of ['CONFLICTING', 'UNKNOWN']) {
-      await observePullRequest(pr, commandWith({ ...prResponse('OPEN'), mergeable }), h.observations, options());
+      await observePullRequest(pr, commandWith({ ...prResponse('OPEN'), mergeable }), h.observations, options(), '/config');
     }
     const restarted = new WatchObservations(h.records, { accept: h.accept }, Date.now);
-    await observePullRequest(pr, commandWith({ ...prResponse('OPEN'), mergeable: 'CONFLICTING' }), restarted, options());
+    await observePullRequest(pr, commandWith({ ...prResponse('OPEN'), mergeable: 'CONFLICTING' }), restarted, options(), '/config');
     expect(observedKinds(h.accepted)).toEqual(['pr_conflicting']);
     expect(h.accept).toHaveBeenCalledOnce();
   });
@@ -321,20 +349,20 @@ describe('保存済みPRの照会', () => {
   it('照会失敗で衝突の記録を解除しない', async () => {
     const h = harness();
     const response = { ...prResponse('OPEN'), mergeable: 'CONFLICTING' };
-    await observePullRequest(pr, commandWith(response), h.observations, options());
-    await expect(observePullRequest(pr, commandWith(response, { code: 1 }), h.observations, options())).rejects.toThrow();
+    await observePullRequest(pr, commandWith(response), h.observations, options(), '/config');
+    await expect(observePullRequest(pr, commandWith(response, { code: 1 }), h.observations, options(), '/config')).rejects.toThrow();
     const restarted = new WatchObservations(h.records, { accept: h.accept }, Date.now);
-    await observePullRequest(pr, commandWith(response), restarted, options());
+    await observePullRequest(pr, commandWith(response), restarted, options(), '/config');
     expect(observedKinds(h.accepted)).toEqual(['pr_conflicting']);
     expect(h.accept).toHaveBeenCalledOnce();
   });
 
   it('OPENを観測せずCLOSEDからMERGEDになっても、再起動後に別の変化として一度だけ通知する', async () => {
     const h = harness();
-    await observePullRequest(pr, commandWith(prResponse('CLOSED')), h.observations, options());
+    await observePullRequest(pr, commandWith(prResponse('CLOSED')), h.observations, options(), '/config');
     const restarted = new WatchObservations(h.records, { accept: h.accept }, Date.now);
-    await observePullRequest(pr, commandWith(prResponse('MERGED')), restarted, options());
-    await observePullRequest(pr, commandWith(prResponse('MERGED')), restarted, options());
+    await observePullRequest(pr, commandWith(prResponse('MERGED')), restarted, options(), '/config');
+    await observePullRequest(pr, commandWith(prResponse('MERGED')), restarted, options(), '/config');
     expect([...h.accepted.values()].map((input) => input.event)).toMatchObject([
       { kind: 'watch_observation', observation: { kind: 'pr_changed', state: 'CLOSED' } },
       { kind: 'watch_observation', observation: { kind: 'pr_changed', state: 'MERGED' } },
@@ -345,8 +373,8 @@ describe('保存済みPRの照会', () => {
     const h = harness();
     const command = commandWith(prResponse(state));
     const io = options();
-    await observePullRequest(pr, command, h.observations, io);
-    await observePullRequest(pr, command, h.observations, io);
+    await observePullRequest(pr, command, h.observations, io, '/config');
+    await observePullRequest(pr, command, h.observations, io, '/config');
     expect(observedKinds(h.accepted)).toEqual(['pr_changed']);
     expect(command.run).toHaveBeenCalledWith(expect.objectContaining({ executable: 'gh',
       args: ['pr', 'view', pr.url, '--json', 'number,url,state,headRefName,baseRefName,mergeable'],
@@ -356,25 +384,25 @@ describe('保存済みPRの照会', () => {
   it.each([{ number: 8 }, { url: 'https://github.com/other/repo/pull/9' }, { headRefName: 'other' }, { baseRefName: 'other' }])(
     '不一致をマージと扱わない: %j', async (patch) => {
       const h = harness();
-      await observePullRequest(pr, commandWith({ ...prResponse(), ...patch }), h.observations, options());
+      await observePullRequest(pr, commandWith({ ...prResponse(), ...patch }), h.observations, options(), '/config');
       expect(observedKinds(h.accepted)).toEqual(['pr_mismatch']);
     });
 
   it.each([{ code: 1 }, { truncated: true }, { signal: 'SIGTERM' as const }, { stdout: Buffer.from('{}') }])(
     '照会不能をマージと扱わない: %j', async (patch) => {
       const h = harness();
-      await expect(observePullRequest(pr, commandWith(prResponse(), patch), h.observations, options())).rejects.toThrow();
+      await expect(observePullRequest(pr, commandWith(prResponse(), patch), h.observations, options(), '/config')).rejects.toThrow();
       expect(h.accept).not.toHaveBeenCalled();
     });
 
   it('awaiting_merge以外を照会せず、OPENは正常として回復する', async () => {
     const h = harness();
     const command = commandWith(prResponse());
-    await observePullRequest({ ...pr, awaitingMerge: false }, command, h.observations, options());
+    await observePullRequest({ ...pr, awaitingMerge: false }, command, h.observations, options(), '/config');
     expect(command.run).not.toHaveBeenCalled();
-    await observePullRequest(pr, command, h.observations, options());
-    await observePullRequest(pr, commandWith(prResponse('OPEN')), h.observations, options());
-    await observePullRequest(pr, command, h.observations, options());
+    await observePullRequest(pr, command, h.observations, options(), '/config');
+    await observePullRequest(pr, commandWith(prResponse('OPEN')), h.observations, options(), '/config');
+    await observePullRequest(pr, command, h.observations, options(), '/config');
     expect(h.accepted.size).toBe(2);
   });
 
@@ -383,7 +411,7 @@ describe('保存済みPRの照会', () => {
     const controller = new AbortController();
     const command = commandWith(prResponse());
     controller.abort();
-    await expect(observePullRequest(pr, command, h.observations, { signal: controller.signal, timeoutMs: 5_000 })).rejects.toThrow();
+    await expect(observePullRequest(pr, command, h.observations, { signal: controller.signal, timeoutMs: 5_000 }, '/config')).rejects.toThrow();
     expect(command.run).not.toHaveBeenCalled();
     expect(h.accept).not.toHaveBeenCalled();
   });
@@ -514,7 +542,7 @@ it('組立済みの見張りは各周期で観測し、停止後には再開し�
   const h = harness();
   const source: DaemonWatchSource = { runs: vi.fn().mockResolvedValue([]), run: vi.fn(), pullRequests: vi.fn().mockResolvedValue([]),
     inquiries: vi.fn().mockResolvedValue(undefined), launches: vi.fn().mockResolvedValue([]), directories: vi.fn().mockResolvedValue([]) };
-  const watchers = startDaemonWatchers({ source, processes: { inspect: vi.fn() }, commands: { run: vi.fn() }, records: h.records,
+  const watchers = startDaemonWatchers({ configDirectory: '/config', source, processes: { inspect: vi.fn() }, commands: { run: vi.fn() }, records: h.records,
     ingress: { accept: h.accept }, filesChanged: vi.fn(), now: Date.now, onError: vi.fn() });
   await watchers.drain();
   expect(source.runs).toHaveBeenCalledTimes(1);
@@ -539,7 +567,7 @@ it('長く動く run でも時間による異常イベントを発行しない',
   };
   const inspect = vi.fn(async () => ({ kind: 'alive' as const, owner: target.owner! }));
   const errors = vi.fn();
-  const watchers = startDaemonWatchers({ source, processes: { inspect }, commands: { run: vi.fn() }, records: h.records,
+  const watchers = startDaemonWatchers({ configDirectory: '/config', source, processes: { inspect }, commands: { run: vi.fn() }, records: h.records,
     ingress: { accept: h.accept }, filesChanged: vi.fn(), now: Date.now, onError: errors });
   try {
     await watchers.drain();
@@ -561,7 +589,7 @@ it('組立済みのrun監視が保存状態を再確認し、Ingressへ観測だ
     pullRequests: vi.fn().mockResolvedValue([]), inquiries: vi.fn().mockResolvedValue(undefined),
     launches: vi.fn().mockResolvedValue([]), directories: vi.fn().mockResolvedValue([]) };
   const errors = vi.fn();
-  const watchers = startDaemonWatchers({ source, processes: { inspect: vi.fn().mockResolvedValue({ kind: 'dead' }) },
+  const watchers = startDaemonWatchers({ configDirectory: '/config', source, processes: { inspect: vi.fn().mockResolvedValue({ kind: 'dead' }) },
     commands: { run: vi.fn() }, records: h.records, ingress: { accept: h.accept }, filesChanged: vi.fn(), now: Date.now, onError: errors });
   await watchers.drain();
   expect(source.run).toHaveBeenCalledWith(run.targetId);

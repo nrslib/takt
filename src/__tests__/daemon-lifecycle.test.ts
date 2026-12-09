@@ -5,6 +5,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { daemonEntryPath, ensureDaemon, runDaemonForeground, stopDaemon } from '../features/daemon/lifecycle.js';
 import type { DaemonOwner } from '../infra/daemon/owner.js';
 import { packageVersion } from '../shared/package-info.js';
+import { withExecutionEnvironment } from '../shared/utils/execution-env.js';
+import { enterCentralExecution } from '../shared/utils/child-process-env.js';
 
 const doubles = vi.hoisted(() => ({
   read: vi.fn(), running: vi.fn(), remove: vi.fn(), spawn: vi.fn(),
@@ -29,7 +31,7 @@ vi.mock('../shared/utils/cli-invocation.js', () => ({ resolveCliInvocation: () =
 const owner: DaemonOwner = {
   pid: 4321, identity: { startTime: 'darwin-start-v2:12345' }, version: packageVersion, cliPath: daemonEntryPath(),
 };
-afterEach(() => { vi.restoreAllMocks(); });
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 let socket: { destroy: ReturnType<typeof vi.fn> };
 let child: EventEmitter & { pid: number; exitCode: number | null; signalCode: string | null; unref: ReturnType<typeof vi.fn> };
 
@@ -55,6 +57,28 @@ it('reuses the running daemon with the current version and CLI path', async () =
   await ensureDaemon();
   expect(doubles.spawn).not.toHaveBeenCalled();
   expect(doubles.ready).toHaveBeenCalledExactlyOnceWith(process.env.TAKT_CONFIG_DIR, owner);
+});
+
+it.each(['automatic', 'foreground'] as const)('uses ambient authentication for %s startup inside a manager scope', async (mode) => {
+  vi.stubEnv('GH_TOKEN', 'fixture-base-value');
+  vi.stubEnv('GITHUB_TOKEN', undefined);
+  vi.stubEnv('TAKT_CENTRAL_TEST', 'central-owner');
+  const exitCode = process.exitCode;
+  const leaveCentral = enterCentralExecution();
+  if (mode === 'foreground') doubles.spawn.mockImplementation(() => {
+    queueMicrotask(() => child.emit('close', 0, null));
+    return child;
+  });
+  try {
+    await withExecutionEnvironment({ GH_TOKEN: 'fixture-account-a-value', GITHUB_TOKEN: 'fixture-account-a-value' },
+      () => mode === 'automatic' ? ensureDaemon() : runDaemonForeground(true));
+    const env = doubles.spawn.mock.lastCall![2].env as NodeJS.ProcessEnv;
+    expect(env.GH_TOKEN).toBe('fixture-base-value');
+    expect(env.GITHUB_TOKEN).toBeUndefined();
+    expect(env.TAKT_CENTRAL_TEST).toBeUndefined();
+    if (mode === 'automatic') expect(env.TAKT_CONFIG_DIR).toBe(process.env.TAKT_CONFIG_DIR);
+    else expect(env.TAKT_CONFIG_DIR).toBeUndefined();
+  } finally { leaveCentral(); process.exitCode = exitCode; }
 });
 
 it.each([true, false])('passes the resident startup choice to the foreground daemon child: %s', async (resident) => {

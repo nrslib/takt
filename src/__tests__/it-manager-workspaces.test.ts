@@ -6,6 +6,7 @@ import { startLocalMcpConnection } from '../features/mcp/localConnection.js';
 import { cleanup,render } from 'ink-testing-library';
 import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { ServerResponse } from 'node:http';
 import { cpSync,existsSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,realpathSync,rmSync,symlinkSync,writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -61,10 +62,32 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { HttpResponseResources } from '../features/mcp/responseResources.js';
 import { FileAsyncLock } from '../infra/daemon/lock.js';
 import * as gitRepositories from '../infra/task/gitRepositoryDirectory.js';
+import * as projectRegistryModule from '../infra/config/global/projectRegistry.js';
 import * as asyncFiles from 'node:fs/promises';
 import { makeProvider } from './test-helpers.js';
 import type { ProviderAgent, ProviderCallOptions } from '../infra/providers/types.js';
+import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
+import * as childProcesses from 'node:child_process';
+import * as conversationPlans from '../features/manager/conversationPlan.js';
+import * as managerMcp from '../features/manager/managerMcp.js';
+import { createConversationRuntime } from '../features/manager/conversationRuntime.js';
+import { createPullRequest, mergePr } from '../infra/github/pr.js';
+import { pushBranch } from '../infra/task/git.js';
+import { observePullRequest, type PullRequestWatchTarget } from '../features/daemon/watchers/pullRequests.js';
+import { WatchObservations } from '../features/daemon/watchers/observations.js';
+import { BuiltinProjectRuntime } from '../features/workerPool/builtinProjectRuntime.js';
+import * as runTaskExecution from '../features/tasks/execute/runTaskExecution.js';
+import * as providerPreflight from '../features/tasks/execute/providerPreflight.js';
+import * as managerNotifications from '../features/manager/notifications.js';
+import { TaskRunner } from '../infra/task/runner.js';
+import { TaskStore } from '../infra/task/store.js';
+import { toTaskInfo } from '../infra/task/mapper.js';
+import { CursorProvider } from '../infra/providers/cursor.js';
+import * as processTools from '../shared/utils/spawn.js';
+import { PassThrough } from 'node:stream';
+import type { CommandPort } from '../core/daemon/io.js';
 vi.mock('node:fs/promises', async (original) => ({ ...await original<typeof import('node:fs/promises')>() }));
+vi.mock('node:child_process', async (original) => ({ ...await original<typeof import('node:child_process')>() }));
 vi.mock('../features/manager/autoRun.js', () => ({ ensureManagerRun: vi.fn(async () => {}) }));
 vi.mock('../features/daemon/lifecycle.js', () => ({ ensureDaemon: vi.fn(async () => {}) }));
 
@@ -598,6 +621,353 @@ describe('manager workspace storage and repository boundaries', () => {
       return conversationId({ kind: 'repository', repositoryDirectory });
     }
 
+    function savedGithubAccounts() {
+      const config = parseYaml(readFileSync(join(globalDirectory, 'config.yaml'), 'utf8'));
+      return config.daemon?.manager_github_accounts ?? {};
+    }
+
+    function writeGithubAccounts(accounts: Record<string, string>) {
+      const path = join(globalDirectory, 'config.yaml');
+      const config = existsSync(path) ? parseYaml(readFileSync(path, 'utf8')) : {};
+      writeFileSync(path, stringifyYaml({ ...config, daemon: { ...config.daemon, manager_github_accounts: accounts } }));
+    }
+
+    function githubCommands() {
+      const bin = join(root, 'github-stub-bin');
+      mkdirSync(bin);
+      writeFileSync(join(bin, 'gh'), `#!${process.execPath}\nprocess.stderr.write('Unexpected gh invocation outside the test double'); process.exitCode = 86;\n`, { mode: 0o700 });
+      vi.stubEnv('PATH', `${bin}:${process.env.PATH}`);
+      vi.stubEnv('GH_CONFIG_DIR', join(root, 'github-stub-config'));
+      const tokens: Record<string, string> = { 'masanobu-naruse': 'fixture-account-a-value', nrslib: 'fixture-account-b-value' };
+      const lookups: Array<{ args: readonly string[]; env: NodeJS.ProcessEnv }> = [];
+      const operations: Array<{ executable: string; args: readonly string[]; env: NodeJS.ProcessEnv }> = [];
+      const failures = new Map<string, 'error' | 'empty' | 'spawn'>();
+      const original = childProcesses.execFileSync;
+      vi.spyOn(childProcesses, 'execFileSync').mockImplementation(((executable: string, args: readonly string[], options: childProcesses.ExecFileSyncOptions) => {
+        const env = { ...(options.env ?? process.env) };
+        let output: string;
+        if (executable === 'gh' && args[0] === 'auth' && args[1] === 'token') {
+          lookups.push({ args: [...args], env });
+          const account = args[args.indexOf('--user') + 1]!;
+          if (failures.get(account) === 'empty') return options.encoding === undefined ? Buffer.from(' \n') : ' \n';
+          if (failures.get(account) === 'spawn') throw Object.assign(new Error('spawn gh ENOENT'), { code: 'ENOENT' });
+          if (failures.has(account) || tokens[account] === undefined) {
+            throw Object.assign(new Error(`lookup failed ${tokens.nrslib}`), { status: 1, signal: null,
+              stdout: tokens.nrslib, stderr: tokens['masanobu-naruse'] });
+          }
+          output = `${tokens[account]}\n`;
+        } else if (executable === 'gh' || executable === 'git' && args[0] === 'push') {
+          operations.push({ executable, args: [...args], env });
+          output = args[0] === 'pr' && args[1] === 'create' ? 'https://github.com/owner/repo/pull/9\n' : '';
+        } else return original(executable, [...args], options);
+        return options.encoding === undefined || options.encoding === 'buffer' ? Buffer.from(output) : output;
+      }) as typeof childProcesses.execFileSync);
+      const originalAsync = childProcesses.execFile;
+      const asyncStub = vi.spyOn(childProcesses, 'execFile').mockImplementation(((...call: unknown[]) => {
+        const [executable, args, options, callback] = call as [string, string[], childProcesses.ExecFileOptionsWithStringEncoding,
+          (error: childProcesses.ExecFileException | null, stdout: string, stderr: string) => void];
+        if (executable !== 'gh' || args[0] !== 'auth' || args[1] !== 'token') return Reflect.apply(originalAsync, childProcesses, call);
+        queueMicrotask(() => {
+          try { callback(null, String(childProcesses.execFileSync(executable, args, options)), ''); }
+          catch (error) { callback(error as childProcesses.ExecFileException, '', ''); }
+        });
+        return new childProcesses.ChildProcess();
+      }) as typeof childProcesses.execFile);
+      const promiseInterface = Object.getOwnPropertyDescriptor(originalAsync, promisify.custom);
+      if (promiseInterface !== undefined) Object.defineProperty(asyncStub, promisify.custom, promiseInterface);
+      return { tokens, lookups, operations, failures };
+    }
+
+    function conversationProbe(action: (options: ProviderCallOptions) => Promise<void>) {
+      vi.spyOn(managerMcp, 'connectManagerMcp').mockResolvedValue({ client: new Client({ name: 'auth-probe', version: '1' }), servers: {}, dispose: async () => {} });
+      const call = vi.fn<ProviderAgent['call']>(async (_prompt, options) => {
+        await action(options);
+        return { persona: 'manager', status: 'done', content: 'reply', timestamp: new Date() };
+      });
+      vi.spyOn(conversationPlans, 'createManagerConversationPlan').mockReturnValue({
+        ctx: { providerType: 'mock', lang: 'en', model: undefined, provider: makeProvider({ setup: () => ({ call }) }) },
+        strategy: { systemPrompt: 'manager' },
+      });
+      const runtime = createConversationRuntime(globalDirectory);
+      cleanups.push(() => runtime.close());
+      return { runtime };
+    }
+
+    it.each(['file', 'tool'] as const)('uses changed and removed assignments on subsequent operations of the same conversation runtime (%s)', async (source) => {
+      const f = await director(humanMessage('manager を用意して'));
+      await f.add(repositoryB);
+      const identity = { kind: 'repository' as const, repositoryDirectory: repositoryB };
+      const id = conversationId(identity);
+      const commands = githubCommands();
+      vi.stubEnv('GH_TOKEN', 'fixture-daemon-value');
+      vi.stubEnv('GITHUB_TOKEN', 'fixture-other-ambient-value');
+      const probe = conversationProbe(async () => {
+        expect(createPullRequest({ title: 'goal', body: 'evidence', branch: 'goal' }, repositoryB).success).toBe(true);
+        expect(mergePr(9, repositoryB).success).toBe(true);
+        pushBranch(repositoryB, 'goal');
+      });
+      writeGithubAccounts({ [id]: 'masanobu-naruse' });
+      const prepared = await probe.runtime.resolve({ ...identity, repositoryDirectories: [repositoryB] }, f.signal);
+      for (const account of ['masanobu-naruse', 'nrslib', null]) {
+        if (source === 'file') writeGithubAccounts(account === null ? {} : { [id]: account });
+        else await f.call('takt_set_manager_github_account', { managerId: id, githubAccount: account });
+        commands.operations.length = 0;
+        const beforeLookups = commands.lookups.length;
+        await prepared.executor.execute({ prompt: 'finish goal', sessionId: undefined, assignment: identity, abortSignal: f.signal });
+        const expected = account === null ? 'fixture-daemon-value' : commands.tokens[account];
+        expect(commands.operations.some(operation => operation.args[0] === 'pr' && operation.args[1] === 'create')).toBe(true);
+        expect(commands.operations.some(operation => operation.args[0] === 'pr' && operation.args[1] === 'merge')).toBe(true);
+        expect(commands.operations.some(operation => operation.executable === 'git' && operation.args[0] === 'push')).toBe(true);
+        for (const operation of commands.operations) expect(operation.env.GH_TOKEN).toBe(expected);
+        if (account === null) expect(commands.lookups).toHaveLength(beforeLookups);
+        expect(process.env.GH_TOKEN).toBe('fixture-daemon-value');
+        expect(process.env.GITHUB_TOKEN).toBe('fixture-other-ambient-value');
+      }
+      for (const lookup of commands.lookups) {
+        expect(lookup.args).toEqual(['auth', 'token', '--hostname', 'github.com', '--user', expect.stringMatching(/^(masanobu-naruse|nrslib)$/)]);
+        expect(lookup.env.GH_TOKEN).toBeUndefined();
+        expect(lookup.env.GITHUB_TOKEN).toBeUndefined();
+      }
+    });
+
+    it.each([true, false])('preserves ambient authentication without a manager assignment (daemon token: %s)', async (hasToken) => {
+      const f = await director(); await f.add(repositoryB);
+      const commands = githubCommands();
+      vi.stubEnv('GH_TOKEN', hasToken ? 'fixture-daemon-value' : undefined);
+      vi.stubEnv('GITHUB_TOKEN', undefined);
+      const probe = conversationProbe(async () => {
+        expect(createPullRequest({ title: 'goal', body: 'evidence', branch: 'goal' }, repositoryB).success).toBe(true);
+      });
+      const identity = { kind: 'repository' as const, repositoryDirectory: repositoryB };
+      const prepared = await probe.runtime.resolve({ ...identity, repositoryDirectories: [repositoryB] }, f.signal);
+      await prepared.executor.execute({ prompt: 'create PR', sessionId: undefined, assignment: identity, abortSignal: f.signal });
+      expect(commands.lookups).toEqual([]);
+      expect(commands.operations.length).toBeGreaterThan(0);
+      for (const operation of commands.operations) expect(operation.env.GH_TOKEN).toBe(hasToken ? 'fixture-daemon-value' : undefined);
+    });
+
+    it.each(['error', 'empty', 'spawn'] as const)('stops before a PR operation when the assigned account token is unavailable and returns safe recovery guidance (%s)', async (failure) => {
+      const f = await director(); await f.add(repositoryB);
+      const commands = githubCommands(); commands.failures.set('masanobu-naruse', failure);
+      vi.stubEnv('GH_TOKEN', 'fixture-daemon-value');
+      writeGithubAccounts({ [managerId(repositoryB)]: 'masanobu-naruse' });
+      const probe = conversationProbe(async () => {
+        createPullRequest({ title: 'goal', body: 'evidence', branch: 'goal' }, repositoryB);
+      });
+      const identity = { kind: 'repository' as const, repositoryDirectory: repositoryB };
+      const result = await (async () => {
+        const prepared = await probe.runtime.resolve({ ...identity, repositoryDirectories: [repositoryB] }, f.signal);
+        return prepared.executor.execute({ prompt: 'create PR', sessionId: undefined, assignment: identity, abortSignal: f.signal });
+      })().then(value => ({ value }), (error: unknown) => ({ error }));
+      expect(result).toHaveProperty('error');
+      const error = 'error' in result ? result.error : undefined;
+      expect(error).toBeInstanceOf(Error);
+      const message = error instanceof Error ? error.message : '';
+      expect(message).toContain('masanobu-naruse');
+      expect(message).toContain('gh auth login');
+      for (const value of [...Object.values(commands.tokens), 'fixture-daemon-value']) {
+        expect(message).not.toContain(value);
+        if (error instanceof Error) expect(JSON.stringify(error, Object.getOwnPropertyNames(error))).not.toContain(value);
+      }
+      expect(commands.operations).toEqual([]);
+      expect(commands.lookups.map(lookup => lookup.args.at(-1))).toEqual(['masanobu-naruse']);
+      expect(process.env.GH_TOKEN).toBe('fixture-daemon-value');
+    });
+
+    it('pauses a goal without resolving an assigned GitHub account', async () => {
+      const commands = githubCommands();
+      commands.failures.set('masanobu-naruse', 'error');
+      const managerId = conversationId({ kind: 'repository', repositoryDirectory: repositoryB });
+      writeGithubAccounts({ [managerId]: 'masanobu-naruse' });
+      const goal = await new GoalStore(repositoryB).create(goalRecord());
+      const connection = await connectTestManagerMcp(repositoryB, { kind: 'repository', repositoryDirectory: repositoryB });
+      try {
+        const result = await connection.client.callTool({ name: 'takt_pause_goal', arguments: { cwd: repositoryB, goalId: goal.id } });
+        expect(result.isError).not.toBe(true);
+        expect((await new GoalStore(repositoryB).get(goal.id)).executionStatus).toBe('paused');
+        expect(commands.lookups).toEqual([]);
+      } finally { await connection.dispose(); }
+    });
+
+    it('uses the workspace manager account for operations in both member repositories', async () => {
+      const f = await director();
+      const added = await f.call('takt_add_manager', { repositoryDirectories: [repositoryB, repositoryC] });
+      const workspace = (await listDirectorManagers(globalDirectory)).managers.find(assignment => conversationId(assignment) === added.managerId)!;
+      const commands = githubCommands();
+      vi.stubEnv('GH_TOKEN', 'fixture-daemon-value');
+      writeGithubAccounts({ [String(added.managerId)]: 'masanobu-naruse' });
+      const probe = conversationProbe(async () => {
+        for (const directory of workspace.repositoryDirectories) {
+          expect(createPullRequest({ title: 'goal', body: 'evidence', branch: 'goal' }, directory).success).toBe(true);
+          pushBranch(directory, 'goal');
+        }
+      });
+      const prepared = await probe.runtime.resolve(workspace, f.signal);
+      await prepared.executor.execute({ prompt: 'finish both', sessionId: undefined, assignment: workspace, abortSignal: f.signal });
+      expect(commands.operations.filter(operation => operation.args[0] === 'push')).toHaveLength(2);
+      for (const operation of commands.operations) expect(operation.env.GH_TOKEN).toBe(commands.tokens['masanobu-naruse']);
+    });
+
+    it('refreshes authentication for an existing PR watch target after configuration replacement and removal', async () => {
+      const f = await director(); await f.add(repositoryB);
+      const commands = githubCommands();
+      vi.stubEnv('GH_TOKEN', 'fixture-daemon-value');
+      const target: PullRequestWatchTarget = { conversationId: managerId(repositoryB), targetId: 'pr-9', generation: '1',
+        repositoryDirectory: repositoryB, goalId: goalRecord().id, awaitingMerge: true, number: 9,
+        url: 'https://github.com/owner/repo/pull/9', headBranch: 'goal', baseBranch: 'main' };
+      const run = vi.fn<CommandPort['run']>(async () => ({ code: 0, signal: null, truncated: false, stderr: new Uint8Array(),
+        stdout: Buffer.from(JSON.stringify({ number: 9, url: target.url, state: 'OPEN', headRefName: 'goal', baseRefName: 'main', mergeable: 'MERGEABLE' })) }));
+      const observations = new WatchObservations({ read: async () => undefined, write: async () => {} },
+        { accept: async () => { throw new Error('Healthy PR should not emit an event'); } }, Date.now);
+      for (const account of ['masanobu-naruse', 'nrslib', null]) {
+        writeGithubAccounts(account === null ? {} : { [target.conversationId]: account });
+        await observePullRequest(target, { run }, observations, { signal: f.signal, timeoutMs: 5000 }, globalDirectory);
+        const request = run.mock.calls.at(-1)![0];
+        expect(request.executable).toBe('gh');
+        expect(request.env.GH_TOKEN).toBe(account === null ? 'fixture-daemon-value' : commands.tokens[account]);
+      }
+      commands.failures.set('masanobu-naruse', 'error');
+      writeGithubAccounts({ [target.conversationId]: 'masanobu-naruse' });
+      const calls = run.mock.calls.length;
+      await expect(observePullRequest(target, { run }, observations, { signal: f.signal, timeoutMs: 5000 }, globalDirectory)).rejects.toThrow(/masanobu-naruse/);
+      expect(run).toHaveBeenCalledTimes(calls);
+    });
+
+    it('passes the assigned account through the real Cursor provider to its child process environment', async () => {
+      const f = await director(); await f.add(repositoryB);
+      const commands = githubCommands();
+      vi.stubEnv('GH_TOKEN', 'fixture-daemon-value');
+      writeGithubAccounts({ [managerId(repositoryB)]: 'masanobu-naruse' });
+      vi.spyOn(managerMcp, 'connectManagerMcp').mockResolvedValue({ client: new Client({ name: 'auth-probe', version: '1' }), servers: {}, dispose: async () => {} });
+      vi.spyOn(conversationPlans, 'createManagerConversationPlan').mockReturnValue({
+        ctx: { providerType: 'cursor', lang: 'en', model: undefined, provider: new CursorProvider() }, strategy: { systemPrompt: 'manager' },
+      });
+      const environments: NodeJS.ProcessEnv[] = [];
+      vi.spyOn(processTools, 'crossSpawn').mockImplementation((_command, _args, options) => {
+        environments.push({ ...options.env });
+        const stdout = new PassThrough(); const stderr = new PassThrough();
+        const child = Object.assign(new childProcesses.ChildProcess(), { stdout, stderr, kill: vi.fn(() => true) });
+        queueMicrotask(() => { stdout.end(JSON.stringify({ content: 'reply', sessionId: 'fixture-session' })); stderr.end(); child.emit('close', 0, null); });
+        return child;
+      });
+      const runtime = createConversationRuntime(globalDirectory); cleanups.push(() => runtime.close());
+      const identity = { kind: 'repository' as const, repositoryDirectory: repositoryB };
+      const prepared = await runtime.resolve({ ...identity, repositoryDirectories: [repositoryB] }, f.signal);
+      await prepared.executor.execute({ prompt: 'inspect', sessionId: undefined, assignment: identity, abortSignal: f.signal });
+      expect(environments).toHaveLength(1);
+      expect(environments[0]?.GH_TOKEN).toBe(commands.tokens['masanobu-naruse']);
+      expect(process.env.GH_TOKEN).toBe('fixture-daemon-value');
+    });
+
+    it('isolates authentication across overlapping builtin runs without changing the daemon environment', async () => {
+      const f = await director(); await f.add(repositoryB); await f.add(repositoryC);
+      const commands = githubCommands();
+      vi.stubEnv('GH_TOKEN', 'fixture-daemon-value');
+      vi.stubEnv('GITHUB_TOKEN', 'fixture-other-ambient-value');
+      writeGithubAccounts({ [managerId(repositoryB)]: 'masanobu-naruse', [managerId(repositoryC)]: 'nrslib' });
+      for (const directory of [repositoryB, repositoryC]) writeFileSync(join(directory, '.takt', 'config.yaml'),
+        'provider: mock\nmanager:\n  auto_run: true\n');
+      const record = { name: 'account-probe', status: 'pending' as const, content: 'work', goal_id: goalRecord().id,
+        created_at: new Date().toISOString(), started_at: null, completed_at: null, worktree: false };
+      vi.spyOn(TaskStore.prototype, 'read').mockReturnValue({ tasks: [record] });
+      vi.spyOn(TaskRunner.prototype, 'claimTask').mockImplementation(function (this: TaskRunner) {
+        const tasksPath = this.getTasksFilePath();
+        return { kind: 'claimed', task: toTaskInfo(join(tasksPath, '..', '..'), tasksPath, { ...record, status: 'running', execution_id: 'probe' }) };
+      });
+      vi.spyOn(providerPreflight, 'checkQueuedTaskProviders').mockResolvedValue(undefined);
+      vi.spyOn(managerNotifications, 'publishGoalTaskCompletion').mockReturnValue(undefined);
+      const entered = new Set<string>(); const releaseA = deferred<void>(); const releaseB = deferred<void>();
+      const observed: Array<{ cwd: string; token: string | undefined }> = [];
+      vi.spyOn(runTaskExecution, 'executeRunTaskAndCompleteWithDetails').mockImplementation(async (_task, _runner, cwd) => {
+        entered.add(cwd);
+        await (cwd === repositoryB ? releaseA : releaseB).promise;
+        expect(createPullRequest({ title: 'goal', body: 'evidence', branch: 'goal' }, cwd).success).toBe(true);
+        pushBranch(cwd, 'goal');
+        for (const operation of commands.operations.splice(0)) observed.push({ cwd, token: operation.env.GH_TOKEN });
+        return { success: true, runSlug: 'probe', completion: { success: true, interrupted: false } };
+      });
+      const finishedA = vi.fn(); const finishedB = vi.fn(); const failed = vi.fn();
+      const runtimeA = new BuiltinProjectRuntime(repositoryB, finishedA, failed);
+      const runtimeB = new BuiltinProjectRuntime(repositoryC, finishedB, failed);
+      try {
+        expect(await runtimeA.start(record.name, 'builtin')).toEqual({ kind: 'started' });
+        await vi.waitFor(() => expect(entered.has(repositoryB)).toBe(true));
+        expect(await runtimeB.start(record.name, 'builtin')).toEqual({ kind: 'started' });
+        await vi.waitFor(() => expect(entered.has(repositoryC)).toBe(true));
+        expect(process.env.GH_TOKEN).toBe('fixture-daemon-value');
+        releaseB.resolve(); await vi.waitFor(() => expect(finishedB).toHaveBeenCalledOnce());
+        releaseA.resolve(); await vi.waitFor(() => expect(finishedA).toHaveBeenCalledOnce());
+        for (const [cwd, account] of [[repositoryB, 'masanobu-naruse'], [repositoryC, 'nrslib']] as const) {
+          const operations = observed.filter(operation => operation.cwd === cwd);
+          expect(operations.length).toBeGreaterThan(0);
+          for (const operation of operations) expect(operation.token).toBe(commands.tokens[account]);
+        }
+        expect(failed).not.toHaveBeenCalled();
+        expect(process.env.GH_TOKEN).toBe('fixture-daemon-value');
+        expect(process.env.GITHUB_TOKEN).toBe('fixture-other-ambient-value');
+      } finally {
+        releaseA.resolve(); releaseB.resolve();
+        await Promise.all([runtimeA.close(), runtimeB.close()]);
+      }
+    });
+
+    it.each([false, true])('saves one GitHub username for a repository or workspace manager through HTTP and daemon IPC (workspace: %s)', async (workspace) => {
+      const f = await director(humanMessage('manager を用意して'));
+      writeFileSync(join(globalDirectory, 'config.yaml'), 'language: ja\ndaemon:\n  builtin_worker:\n    concurrency: 2\n');
+      const repositories = workspace ? [repositoryB, repositoryC] : [repositoryB];
+      const before = repositories.map(directory => readFileSync(join(directory, '.takt', 'config.yaml'), 'utf8'));
+      const result = await f.call('takt_add_manager', { repositoryDirectories: repositories, githubAccount: 'masanobu-naruse' });
+      expect(savedGithubAccounts()).toEqual({ [String(result.managerId)]: 'masanobu-naruse' });
+      expect(parseYaml(readFileSync(join(globalDirectory, 'config.yaml'), 'utf8'))).toMatchObject({ language: 'ja', daemon: { builtin_worker: { concurrency: 2 } } });
+      expect(repositories.map(directory => readFileSync(join(directory, '.takt', 'config.yaml'), 'utf8'))).toEqual(before);
+      if (workspace) {
+        const assignments = await listDirectorManagers(globalDirectory);
+        expect(assignments.managers).toHaveLength(1);
+        expect(assignments.managers[0]).toMatchObject({ kind: 'workspace', repositoryDirectories: repositories });
+      }
+    });
+
+    it('assigns, replaces and removes an existing manager account in the same daemon configuration', async () => {
+      const f = await director(humanMessage('manager を用意して'));
+      const result = await f.add(repositoryB);
+      const id = String(result.managerId);
+      for (const githubAccount of ['masanobu-naruse', 'nrslib', null]) {
+        await f.call('takt_set_manager_github_account', { managerId: id, githubAccount });
+        expect(savedGithubAccounts()).toEqual(githubAccount === null ? {} : { [id]: githubAccount });
+      }
+    });
+
+    it('preserves the prior account assignment when manager re-preparation fails', async () => {
+      const f = await director(humanMessage('manager を用意して'));
+      const id = String((await f.add(repositoryB)).managerId);
+      await f.call('takt_set_manager_github_account', { managerId: id, githubAccount: 'account-a' });
+      const before = savedGithubAccounts();
+      vi.spyOn(projectRegistryModule, 'registerProject').mockRejectedValueOnce(new Error('registration failed'));
+
+      const result = await f.client.callTool({ name: 'takt_add_manager', arguments: {
+        repositoryDirectory: repositoryB, githubAccount: 'nrslib',
+      } });
+
+      expect(result.isError).toBe(true);
+      expect(savedGithubAccounts()).toEqual(before);
+    });
+
+    it('does not save an account assignment for an unknown or fired manager', async () => {
+      const f = await director(humanMessage('manager を用意して'));
+      await f.call('takt_add_manager', { repositoryDirectory: repositoryB, githubAccount: 'nrslib' });
+      const before = readFileSync(join(globalDirectory, 'config.yaml'), 'utf8');
+      const unknown = await f.client.callTool({ name: 'takt_set_manager_github_account', arguments: {
+        managerId: `manager-${'f'.repeat(64)}`, githubAccount: 'masanobu-naruse' } });
+      expect(unknown.isError).toBe(true);
+      expect(readFileSync(join(globalDirectory, 'config.yaml'), 'utf8')).toBe(before);
+      await f.fire(managerId(repositoryB));
+      const afterFire = readFileSync(join(globalDirectory, 'config.yaml'), 'utf8');
+      const fired = await f.client.callTool({ name: 'takt_set_manager_github_account', arguments: {
+        managerId: managerId(repositoryB), githubAccount: 'masanobu-naruse' } });
+      expect(fired.isError).toBe(true);
+      expect(readFileSync(join(globalDirectory, 'config.yaml'), 'utf8')).toBe(afterFire);
+    });
+
     it.each(['human', 'human-quoted', 'sentence-period', 'different-git-path', 'human-without-path', 'watcher'] as const)('prepares a new manager through the dispatcher during a human message turn (%s)', async (origin) => {
       const f = await director(humanMessage(`${repositoryA} のmanagerを用意して`)); await f.add(repositoryA);
       const text = `${repositoryC} でやって`;
@@ -674,6 +1044,10 @@ describe('manager workspace storage and repository boundaries', () => {
       return files;
     }
 
+    // 上限件数でGitの実プロセス起動が累積するため、要求と後続検証を含むケース全体に個別の期限を設ける。
+    const capacityRequestTimeout = 240_000;
+    const capacityTestTimeout = 480_000;
+
     it.each([128, 129])('checks %i explicit repositories before saving and keeps accepted routes deliverable', async (count) => {
       const startedAt = Date.now();
       const checkpoint = (stage: string) => console.info(JSON.stringify({ repositoryCount: count, stage, elapsedMs: Date.now() - startedAt }));
@@ -683,8 +1057,8 @@ describe('manager workspace storage and repository boundaries', () => {
       const listed = await listDirectorManagers(globalDirectory);
       checkpoint('prepared');
       // Bound the MCP call separately from the subsequent bulk repository checks.
-      const result = await f.client.callTool({ name: 'takt_add_manager', arguments: { repositoryDirectories: directories } },
-        undefined, { timeout: 180_000 });
+      const result = await f.client.callTool({ name: 'takt_add_manager', arguments: { repositoryDirectories: directories } }, undefined,
+        { timeout: capacityRequestTimeout });
       checkpoint('tool response');
       if (count === 129) {
         expect(result.isError).toBe(true);
@@ -726,7 +1100,8 @@ describe('manager workspace storage and repository boundaries', () => {
       const f = await director();
       const before = savedManagerState();
       const listed = await listDirectorManagers(globalDirectory);
-      const result = await f.client.callTool({ name: 'takt_add_manager', arguments: { repositoryDirectories } });
+      const result = await f.client.callTool({ name: 'takt_add_manager', arguments: { repositoryDirectories } }, undefined,
+        { timeout: capacityRequestTimeout });
       expect(result.isError).toBe(true);
       expect(JSON.parse(firstTextContent(result.content))).toEqual({ errors: [
         { repositoryDirectory: 'relative-repo', reason: expect.stringMatching(/absolute/i) },
@@ -744,7 +1119,7 @@ describe('manager workspace storage and repository boundaries', () => {
       expect(await listDirectorManagers(globalDirectory)).toEqual(listed);
       expect(await f.routing.routes()).toEqual([]);
       expect(f.accept).not.toHaveBeenCalled();
-    });
+    }, capacityTestTimeout);
 
     it.each([126, 127])('checks two new paths against %i existing workspace routes without partial saves', async (count) => {
       const existing = await createWorkspace({ globalConfigDirectory: globalDirectory, name: 'existing', repositoryDirectories: capacityRepositories(count) });
@@ -1675,6 +2050,17 @@ describe('manager workspace storage and repository boundaries', () => {
     expect(existsSync(join(globalDirectory, 'managers'))).toBe(false);
     expect(existsSync(join(globalDirectory, 'workspaces', 'registry.lock'))).toBe(false);
     expect(await resolveCurrentManagerAssignment(single(), globalDirectory)).toEqual(expected.assignment);
+  });
+
+  it('moves a standalone repository account assignment to the new workspace identity', async () => {
+    const { readManagerGithubAccounts, saveManagerGithubAccount } = await import('../infra/config/global/managerGithubAccounts.js');
+    const sourceId = conversationId({ kind: 'repository', repositoryDirectory: repositoryA });
+    await saveManagerGithubAccount(globalDirectory, sourceId, 'masanobu-naruse', new AbortController().signal);
+
+    const workspace = await addManagerRepository(single(), repositoryB, globalDirectory);
+    const workspaceId = conversationId({ kind: 'workspace', workspaceId: workspace!.id });
+
+    expect(await readManagerGithubAccounts(globalDirectory)).toEqual({ [workspaceId]: 'masanobu-naruse' });
   });
 
   it('keeps unassigned repositories in single mode and offers workspaces outside repositories', async () => {

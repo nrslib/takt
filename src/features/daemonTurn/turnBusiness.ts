@@ -29,13 +29,22 @@ export async function createTurnBusiness(configDirectory: string, assignment: Co
       if (current === undefined || current.input.state.assignment.kind !== 'daemon') throw new Error('Director turn required');
       assertDirectorManagerHumanMessage(current.input.event.event);
     },
-    async addManager(repositoryDirectories, signal) {
+    async addManager(repositoryDirectories, signal, githubAccount) {
       const turn = current;
       if (turn === undefined || turn.input.state.assignment.kind !== 'daemon') throw new Error('Director turn required');
-      const reply = await turn.io.request({ kind: 'add_director_manager', repositoryDirectories: [...repositoryDirectories] }, signal);
+      const reply = await turn.io.request({ kind: 'add_director_manager', repositoryDirectories: [...repositoryDirectories],
+        ...(githubAccount === undefined ? {} : { githubAccount }) }, signal);
       if (reply.kind === 'error') throw new Error(reply.message);
       if (reply.kind !== 'director_manager_added') throw new Error('Manager was not prepared');
       return { managerId: reply.managerId };
+    },
+    async setManagerGithubAccount(managerId, githubAccount, signal) {
+      const turn = current;
+      if (turn === undefined || turn.input.state.assignment.kind !== 'daemon') throw new Error('Director turn required');
+      const reply = await turn.io.request({ kind: 'set_manager_github_account', managerId, githubAccount }, signal);
+      if (reply.kind === 'error') throw new Error(reply.message);
+      if (reply.kind !== 'manager_github_account_set' || reply.managerId !== managerId) throw new Error('Manager account was not saved');
+      return { managerId: reply.managerId, githubAccount: reply.githubAccount };
     },
     async fireManager(managerId, signal) {
       const turn = current;

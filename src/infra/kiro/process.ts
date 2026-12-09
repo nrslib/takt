@@ -1,6 +1,7 @@
 import { realpathSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
+import { executionEnvironment } from '../../shared/utils/execution-env.js';
 import { crossSpawn, guardChildProcessStreams } from '../../shared/utils/index.js';
 import { pickNestedObservabilityEnv } from '../../shared/telemetry/index.js';
 import type { KiroCallOptions } from './types.js';
@@ -72,7 +73,7 @@ function buildEnv(
     env.KIRO_API_KEY = resolvedKiroApiKey;
   }
 
-  return env;
+  return executionEnvironment(env);
 }
 
 function createExecError(

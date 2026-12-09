@@ -205,7 +205,9 @@ const mocks = vi.hoisted(() => {
       inMemory: vi.fn((_cwd: string, options?: { id?: string }) => ({ requestedId: options?.id })),
     },
     settingsManagerInMemory: vi.fn(() => ({})),
-    createBashToolDefinition: vi.fn(() => ({ name: 'bash' })),
+    createBashToolDefinition: vi.fn((_cwd: string, _options?: {
+      spawnHook(context: { env: NodeJS.ProcessEnv }): { env: NodeJS.ProcessEnv };
+    }) => ({ name: 'bash' })),
     getAgentDir: vi.fn(() => path.join(tmpdir(), 'pi-cache-agent-test')),
     states,
     events,
@@ -270,6 +272,7 @@ import * as managedSdkLoader from '../infra/managed-providers/loader.js';
 import * as managedMessages from '../infra/managed-providers/messages.js';
 import type { PiCallOptions } from '../infra/pi/types.js';
 import { createWorkflowStepDeadline } from '../core/workflow/engine/step-deadline.js';
+import { withExecutionEnvironment } from '../shared/utils/execution-env.js';
 
 /** Builds deterministic cache options without external model or file discovery. */
 function options(sessionId: string) {
@@ -285,6 +288,24 @@ describe('Pi SDK session cache', () => {
     vi.clearAllMocks();
     mocks.reset();
     mocks.getAgentDir.mockReturnValue(path.join(tmpdir(), 'pi-cache-agent-test'));
+  });
+
+  it('recreates the same session for account changes and passes the current credentials to its shell', async () => {
+    const sessionId = 'github-account-cache';
+    const tokens = ['fixture-pi-account-a', 'fixture-pi-account-b', 'fixture-pi-account-a'];
+    for (const [index, token] of tokens.entries()) {
+      await withExecutionEnvironment({ GH_TOKEN: token, GITHUB_TOKEN: token }, async () => {
+        const pending = callPi('worker', 'inspect assigned account', options(sessionId));
+        await vi.waitFor(() => expect(mocks.states).toHaveLength(index + 1));
+        const hook = mocks.createBashToolDefinition.mock.calls[index]![1]!.spawnHook;
+        const child = hook({ env: { GH_TOKEN: 'ambient-pi-account', GITHUB_TOKEN: 'ambient-pi-account' } });
+        expect(child.env).toMatchObject({ GH_TOKEN: token, GITHUB_TOKEN: token });
+        mocks.releaseLatest(sessionId);
+        expect((await pending).status).toBe('done');
+      });
+    }
+    expect(mocks.createAgentSession).toHaveBeenCalledTimes(3);
+    expect(mocks.states.map(state => state.disposed)).toEqual([true, true, false]);
   });
 
   it('continues the same cached session after the current managed SDK generation changes', async () => {

@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { executionEnvironment } from '../../shared/utils/execution-env.js';
 
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const MAX_REDIRECTS = 5;
@@ -38,6 +39,8 @@ function isAllowedRedirectUrl(value: string): boolean {
 }
 
 function readGhCredential(cwd: string): string | undefined {
+  const assigned = executionEnvironment({}).GH_TOKEN;
+  if (assigned !== undefined) return assigned;
   try {
     const token = execFileSync('gh', ['auth', 'token', '--hostname', 'github.com'], {
       cwd,

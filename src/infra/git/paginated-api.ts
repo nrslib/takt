@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { buildChildProcessEnv } from '../../shared/utils/child-process-env.js';
 
 const PAGINATION_HARD_CAP = 100;
 const LINK_NEXT_PATTERN = /<([^>]+)>;\s*rel="next"/i;
@@ -84,7 +85,7 @@ function* fetchApiItems<T>(options: PaginatedApiOptions<T>): Generator<T> {
     const raw = execFileSync(
       options.command,
       ['api', '--include', endpoint],
-      { cwd: options.cwd, encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'],
+      { cwd: options.cwd, env: buildChildProcessEnv(), encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'],
         ...(options.maxBuffer === undefined ? {} : { maxBuffer: options.maxBuffer }) },
     );
     const response = parseIncludedHttpResponse(raw, options.context);

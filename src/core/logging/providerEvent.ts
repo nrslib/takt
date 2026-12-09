@@ -22,12 +22,14 @@ export function normalizeProviderEventData(event: StreamEvent): Record<string, u
     throw new Error('Provider event data is not serializable');
   }
   const source = JSON.parse(serialized) as Record<string, unknown>;
-  const data = redactExecutionValue(source);
   // These fields identify events and provider state; bodies and tool inputs remain redacted.
-  for (const key of ['model', 'sessionId', 'session_id', 'sessionID', 'thread_id', 'threadId',
+  const preservedKeys = ['model', 'sessionId', 'session_id', 'sessionID', 'thread_id', 'threadId',
     'message_id', 'messageId', 'item_id', 'itemId', 'call_id', 'callId', 'id', 'completedToolIds',
     'request_id', 'requestId', 'tool', 'permission', 'reply', 'permissionMode', 'allowedTools',
-    'failureCategory', 'status', 'rateLimitType', 'overageStatus']) {
+    'failureCategory', 'status', 'rateLimitType', 'overageStatus',
+    ...(event.type === 'permission_summary' ? ['resolvedPermissions'] : [])];
+  const data = redactExecutionValue(Object.fromEntries(Object.entries(source).filter(([key]) => !preservedKeys.includes(key))));
+  for (const key of preservedKeys) {
     if (Object.hasOwn(source, key)) data[key] = source[key];
   }
   if (event.type === 'permission_summary') {

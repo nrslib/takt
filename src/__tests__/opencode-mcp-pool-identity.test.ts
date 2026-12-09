@@ -9,6 +9,8 @@ import { acquireOpenCodeClient, resetSharedServerPool } from '../infra/opencode/
 import { readOpenCodeModelContextWindow } from '../infra/opencode/model-context-window.js';
 import { startOpenCodeServer } from '../infra/opencode/server-process.js';
 import type { ManagedOpenCodeTransport } from '../infra/opencode/transport.js';
+import { withExecutionEnvironment } from '../shared/utils/execution-env.js';
+import { buildChildProcessEnv } from '../shared/utils/child-process-env.js';
 
 const temporaryDirectories: string[] = [];
 
@@ -73,6 +75,25 @@ describe('OpenCode MCP pool identity', () => {
     temporaryDirectories.length = 0;
     vi.resetAllMocks();
     vi.unstubAllEnvs();
+  });
+
+  it('separates shared processes across account changes and removal without serializing credentials', async () => {
+    const selected: Array<string | undefined> = [];
+    vi.mocked(startOpenCodeServer).mockImplementation(async (options) => {
+      selected.push(buildChildProcessEnv().GH_TOKEN);
+      expect(JSON.stringify(options.config)).not.toContain('fixture-account-');
+      return { client: transport(), close: vi.fn(async () => {}), onError: () => () => {} };
+    });
+    const acquire = (token?: string) => withExecutionEnvironment(token === undefined ? {} : { GH_TOKEN: token },
+      () => acquireOpenCodeClient('opencode/model', undefined, undefined, undefined, 'same-session'));
+    const a = await acquire('fixture-account-a'); a.release();
+    const b = await acquire('fixture-account-b'); b.release();
+    const unassigned = await acquire(); unassigned.release();
+    const aAgain = await acquire('fixture-account-a'); aAgain.release();
+    expect(b.client).not.toBe(a.client); expect(unassigned.client).not.toBe(b.client);
+    expect(unassigned.client).not.toBe(a.client); expect(aAgain.client).toBe(a.client);
+    expect(selected).toEqual(['fixture-account-a', 'fixture-account-b', process.env.GH_TOKEN]);
+    expect(startOpenCodeServer).toHaveBeenCalledTimes(3);
   });
 
   it.each([

@@ -909,6 +909,8 @@ steps:
 
 Results expose `exit_code` (`null` if no exit code is available), `timed_out`, `stdout`, and `stderr`. `json` is present only when requested, exit code is 0, no timeout occurred, and stdout parses as JSON. Nonzero exits and timeouts are results for rules. Combined stdout and stderr exceeding 65536 bytes, a spawn failure, or invalid JSON on a successful JSON command fails the step before effects or rules run.
 
+TAKT redacts registered execution secrets in JSON string values and object keys before exposing results or writing previous structured output. Unchanged keys keep their names. If redacted keys collide, TAKT preserves every value by appending `#1`, `#2`, and so on to find an unused key, reserving all unchanged keys first. For example, with `fixture-key-token` registered, `{"fixture-key-token":1,"[REDACTED]":2}` becomes `{"[REDACTED]#1":1,"[REDACTED]":2}`. `stdout` and `stderr` are redacted as text, not regenerated from `json`; parsing the redacted `stdout` may therefore produce a different result when keys collide.
+
 During condition evaluation, current command bindings also support `context.approval...`; an existing step scope with the same name takes precedence. Persisted contexts and later instructions use the full `context.check.approval...` scope.
 
 TAKT does not expand command placeholders or append arguments. `TAKT_PREVIOUS_RESPONSE_FILE` points to the immediately previous response body, or an empty file when absent. `TAKT_PREVIOUS_STRUCTURED_OUTPUT_FILE` is set only when that same response has structured output. Scripts read and validate these private files. Files remain under the run context as run artifacts. The environment contains only the command gate base allowlist plus these two file paths.
