@@ -22,6 +22,7 @@ import { useManagerSelection } from '../manager/useManagerSelection.js';
 import { ManagerAnswerDialog } from '../manager/ManagerAnswerDialog.js';
 import { ManagerSelectionDialog } from '../manager/ManagerSelectionDialog.js';
 import { includesPendingQuestion, isPendingHumanQuestion, questionDiscussionMessage, questionProject, type PendingQuestion } from '../manager/inquiryAnswer.js';
+import { moveGoalProposalChoice, type GoalProposalChoice } from '../manager/useManagerSummaryApproval.js';
 import { ManagerSummaryDialog } from '../manager/ManagerSummaryDialog.js';
 import { formatPendingSummary } from '../manager/summaryDisplay.js';
 import { useConversationToolHistory } from '../manager/useConversationToolHistory.js';
@@ -72,6 +73,7 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
   const pending = snapshot.state?.pending;
   const running = snapshot.connection === 'connected' ? snapshot.state?.running : null;
   const active = running != null;
+  const verifyingProposal = running?.kind === 'verify_summary_quint';
   const tools = useConversationToolHistory(client, running, lang, columns, snapshot.items);
   const shownProposal = tools.state.expanded ? null : pending;
   const queued = snapshot.connection === 'connected' ? snapshot.state?.queuedMessageCount ?? 0 : 0;
@@ -82,9 +84,9 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
     setActivity((current) => active && current?.operationId === running?.operationId && current?.generation === running?.generation
       ? current : null);
   }, [active, running?.operationId, running?.generation]);
-  const [proposalChoice, setProposalChoice] = useState<{ revision: number; approve: boolean } | null>(null);
+  const [proposalChoice, setProposalChoice] = useState<{ revision: number; choice: GoalProposalChoice } | null>(null);
   const proposalChoiceRef = useRef(proposalChoice);
-  const approve = proposalChoice?.revision === pending?.revision && proposalChoice?.approve === true;
+  const choice = proposalChoice?.revision === pending?.revision ? proposalChoice?.choice ?? 'dismiss' : 'dismiss';
   const currentSnapshot = snapshot.connection === 'connected' && snapshot.readStatus === 'complete';
   const questions: PendingQuestion[] = snapshot.items.flatMap((item): PendingQuestion[] => {
     if (item.kind !== 'inquiry' || !isPendingHumanQuestion(item.inquiry.question)) return [];
@@ -332,9 +334,11 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
       return;
     }
     if (completion.handleInput(key, (text) => edit(replaceEditorText(editorRef.current, text)))) return;
-    if (shownProposal != null && editorRef.current.text.length === 0 && (key.upArrow || key.downArrow || key.return || key.escape)) {
+    if (shownProposal != null && !(key.escape && verifyingProposal) && editorRef.current.text.length === 0 && (key.upArrow || key.downArrow || key.return || key.escape)) {
       if (key.upArrow || key.downArrow) {
-        proposalChoiceRef.current = { revision: shownProposal.revision, approve: key.upArrow };
+        const selected = proposalChoiceRef.current;
+        const previous = selected?.revision === shownProposal.revision ? selected.choice : 'dismiss';
+        proposalChoiceRef.current = { revision: shownProposal.revision, choice: moveGoalProposalChoice(previous, key.upArrow) };
         setProposalChoice(proposalChoiceRef.current);
         return;
       }
@@ -343,9 +347,11 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
         || current.state?.running != null || current.state?.pending?.revision !== shownProposal.revision) return;
       submittingProposal.current = true;
       const chosen = proposalChoiceRef.current;
-      void client.submit(chosen?.revision === shownProposal.revision && chosen.approve && !key.escape
-        ? { kind: 'approve_summary', revision: shownProposal.revision, conversationId: current.state.conversationId }
-        : { kind: 'dismiss_summary', revision: shownProposal.revision, conversationId: current.state.conversationId }).then((result) => {
+      const selected = !key.escape && chosen?.revision === shownProposal.revision ? chosen.choice : 'dismiss';
+      const kind = selected === 'approve' ? 'approve_summary' : selected === 'quint' ? 'verify_summary_quint' : 'dismiss_summary';
+      proposalChoiceRef.current = null;
+      setProposalChoice(null);
+      void client.submit({ kind, revision: shownProposal.revision, conversationId: current.state.conversationId }).then((result) => {
         if (result.kind === 'error') append(result.message);
       }).catch((error: unknown) => append(getErrorMessage(error))).finally(() => { submittingProposal.current = false; });
       return;
@@ -379,6 +385,7 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
     ? canDecideProposal
       ? [getLabel('director.proposalInputHint', lang), getLabel('director.compactProposalInputHint', lang),
         `↑↓·Enter·Esc·${navigationKeys}`, `↑↓·↵·Esc·${abbreviatedKeys}`]
+      : verifyingProposal ? [getLabel('manager.verifyProposalInterruptHint', lang), 'Esc']
       : [getLabel('director.navigationInputHint', lang), getLabel('director.compactNavigationInputHint', lang), navigationKeys, abbreviatedKeys]
     : [getLabel('director.inputHint', lang), getLabel('director.compactInputHint', lang), `Enter·${navigationKeys}`, `↵·${abbreviatedKeys}`];
   const promptHint = hints.find((hint) => measureWidth(hint) <= columns) ?? hints.at(-1)!;
@@ -394,7 +401,7 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
           - (snapshotError === null ? 0 : countWrappedTextRows(snapshotError, columns))
           - (interruptionNotice === null ? 0 : countWrappedTextRows(interruptionNotice, columns))} />}
     {deletion.waiting && <Text dimColor>{getLabel('director.inventory.deleteWaiting', lang)}</Text>}
-    {shownProposal != null && !modal && <ManagerSummaryDialog approve={approve} lang={lang}
+    {shownProposal != null && !modal && <ManagerSummaryDialog choice={choice} lang={lang}
       dismissal={{ label: getLabel('director.dismissProposal', lang), hint: getLabel('director.proposalHint', lang) }} />}
     {selection.selection !== null && <ManagerSelectionDialog selection={selection.selection} lang={lang} />}
     {answerTarget !== null && selection.selection === null && <ManagerAnswerDialog answerTarget={answerTarget}

@@ -19,9 +19,9 @@ function fixture() {
     abortConfirmation: { abortTarget: null, setAbortTarget: vi.fn(), handleInput: vi.fn() },
     questionAnswer: { answerTarget: null, bodyText: '', bodyRange: undefined, discussion: null, finishDiscussion: vi.fn(() => null), clearAnswer: vi.fn(() => true), beginAnswer: vi.fn(), switchToFreeText: vi.fn(),
       handleNavigation: vi.fn(() => false), handleInput: vi.fn(() => true) },
-    summaryApproval: { pending: null, setPending: vi.fn(), dismiss: vi.fn(), handleInput: vi.fn(() => true) },
+    summaryApproval: { choice: 'dismiss', reset: vi.fn(), pending: null, setPending: vi.fn(), dismiss: vi.fn(), handleInput: vi.fn(() => true) },
     selection: { selection: null, open: vi.fn(() => true), close: vi.fn(), refresh: vi.fn(), handleInput: vi.fn(), isOpen: vi.fn(() => false) },
-    selectTarget: vi.fn(), confirmGoalOperation: vi.fn(async () => {}), saveAnswer: vi.fn(async () => {}), register: vi.fn(async () => {}),
+    selectTarget: vi.fn(), confirmGoalOperation: vi.fn(async () => {}), saveAnswer: vi.fn(async () => {}), submitProposal: vi.fn(async () => {}),
     onInputUnavailable: vi.fn(), openMenu: vi.fn(), slashCompletion: { active: false, completions: [], completionIndex: 0, reset: vi.fn(), handleInput: vi.fn(() => false) },
     isEpicsOpen: vi.fn(() => false), openEpics: vi.fn(), handleEpicInput: vi.fn(),
   };

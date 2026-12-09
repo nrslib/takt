@@ -6,8 +6,6 @@ import { join } from 'node:path';
 import { afterEach,beforeEach,describe,expect,it,vi } from 'vitest';
 import { parse } from 'yaml';
 import { resolveAssistantProviderModel } from '../features/interactive/assistantConfig.js';
-import { renderTemplate } from '../shared/prompts/index.js';
-import { loadFormalSpecVerifierConstraints } from '../features/interactive/formalSpecPrompts.js';
 import { createManagerConversationPlan } from '../features/manager/conversationPlan.js';
 import { createConversationRuntime } from '../features/manager/conversationRuntime.js';
 import * as managerMcp from '../features/manager/managerMcp.js';
@@ -313,33 +311,13 @@ describe('manager conversation configuration and provider boundary', () => {
     }
   });
 
-  it.each([true, 'Y/n', false, 'y/N'] as const)('resolves manager formal_spec %s without prompting', (mode) => {
-    const enabled = mode === true || mode === 'Y/n';
-    saveGlobalConfig({ ...loadGlobalConfig(), assistant: { formalSpec: { mode: !enabled, comments: true, modelCheckTimeoutSeconds: 42 } } });
-    invalidateGlobalConfigCache();
+  it.each([true, 'Y/n', false, 'y/N'] as const)('keeps manager registration proposals independent of formal_spec mode %s', (mode) => {
     saveProjectConfig(cwd, { ...loadProjectConfig(cwd), assistant: { formalSpec: { mode, comments: false } } });
     const prompt = createManagerConversationPlan(cwd, {}).strategy.systemPrompt;
-    expect(prompt).toContain(`Formal specification configuration: ${JSON.stringify({ mode: enabled, comments: false, modelCheckTimeoutSeconds: 42 })}`);
-    const notation = readFileSync(join(process.cwd(), 'builtins', 'en', 'facets', 'partials', 'instructions', 'manager-specification-notation.md'), 'utf8');
-    const formalBody = notation.split('{{#if formalSpec}}')[1]!.split('{{/if}}')[0]!;
-    const commentsBody = notation.split('{{#if formalSpecCommentsEnabled}}')[1]!.split('{{/if}}')[0]!;
-    expect(prompt.includes(renderTemplate(formalBody.trim(), {
-      formalSpecVerifierConstraints: loadFormalSpecVerifierConstraints('en'),
-    }))).toBe(enabled);
-    expect(prompt).not.toContain(commentsBody.trim());
-    expect(prompt).not.toMatch(/\{\{(?:#if|\/if|else)/);
     expect(prompt).toContain('Gherkin');
-  });
-
-  it('passes repository formal specification overrides to workspace manager prompts', () => {
-    const other = join(cwd, 'other'); mkdirSync(other); mkdirSync(join(other, '.takt'));
-    writeFileSync(join(other, '.takt', 'config.yaml'), 'assistant:\n  formal_spec:\n    mode: true\n    comments: false\n');
-    const prompt = createManagerConversationPlan(cwd, { repositoryDirectories: [cwd, other] }).strategy.systemPrompt;
-    const line = prompt.split('\n').find((line) => line.startsWith('Formal specification configuration: '))!;
-    expect(JSON.parse(line.slice('Formal specification configuration: '.length))).toEqual([
-      { repositoryDirectory: cwd, mode: false, comments: true, modelCheckTimeoutSeconds: 900 },
-      { repositoryDirectory: other, mode: true, comments: false, modelCheckTimeoutSeconds: 900 },
-    ]);
+    expect(prompt).toContain('Verify with Quint');
+    expect(prompt).not.toContain('Formal specification configuration:');
+    expect(prompt).not.toMatch(/\{\{(?:#if|\/if|else)/);
   });
 
   it('passes resolved runtime provider options without manager overrides', () => {
@@ -386,7 +364,7 @@ describe('manager conversation configuration and provider boundary', () => {
       expect(persona.trim().length).toBeGreaterThan(0);
       expect(instruction.trim().length).toBeGreaterThan(0);
       expect(setup.mock.calls[0]?.[0].systemPrompt).toContain(persona.trim());
-      expect(setup.mock.calls[0]?.[0].systemPrompt).toContain(renderTemplate(instruction.trim(), { formalSpec: false, formalSpecCommentsEnabled: false, formalSpecVerifierConstraints: loadFormalSpecVerifierConstraints(language) }));
+      expect(setup.mock.calls[0]?.[0].systemPrompt).toContain(instruction.trim());
       for (const kind of ['policies', 'knowledge']) {
         const content = readFileSync(join(facetsRoot, kind, 'manager.md'), 'utf8').trim();
         expect(content.length).toBeGreaterThan(0);

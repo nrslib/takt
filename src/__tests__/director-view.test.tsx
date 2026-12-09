@@ -96,6 +96,27 @@ it('shows the director proposal contents and selected manager and submits one ex
   await vi.waitFor(() => expect(client.commands()).toEqual([{ kind: 'approve_summary', revision: 4, conversationId: client.getSnapshot().state!.conversationId }]));
 });
 
+it('submits Quint verification for the displayed Director revision without approving it', async () => {
+  const { client } = proposalClient();
+  const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit: vi.fn() }));
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('Verify with Quint'));
+  app.stdin.write('\x1b[A');
+  app.stdin.write('\x1b[A');
+  app.stdin.write('\r');
+  const state = client.getSnapshot().state!;
+  await vi.waitFor(() => expect(client.commands()).toEqual([
+    { kind: 'verify_summary_quint', revision: 4, conversationId: state.conversationId },
+  ]));
+  const running = { operationId: randomUUID(), kind: 'verify_summary_quint', generation: 1 };
+  client.change({ state: { ...state, running } });
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('manager.verifyProposalInterruptHint', 'en')));
+  app.stdin.write('\x1b');
+  await vi.waitFor(() => expect(client.commands().at(-1)).toEqual({
+    kind: 'abort_turn', operationId: running.operationId, generation: running.generation,
+  }));
+  expect(client.getSnapshot().state?.pending?.revision).toBe(4);
+});
+
 it.each(['ja', 'en'] as const)('switches the director prompt hint between conversation, proposal controls and draft (%s)', async (lang) => {
   const { client } = proposalClient();
   const state = client.getSnapshot().state!;

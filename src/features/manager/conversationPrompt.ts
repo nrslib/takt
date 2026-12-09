@@ -9,8 +9,6 @@ import { buildManagerEventPrompt } from '../daemon/inboxEvent.js';
 interface ManagerSystemPromptInput {
   lang: 'ja' | 'en';
   facets: { persona: string; policy: string; knowledge: string; instruction: string };
-  specificationConfiguration: { mode: boolean; comments: boolean } | readonly { repositoryDirectory: string; mode: boolean; comments: boolean }[];
-  formalSpecVerifierConstraints: string;
   repository: string;
   mainMerge: string;
   concurrency: number;
@@ -18,19 +16,13 @@ interface ManagerSystemPromptInput {
 }
 
 export function buildManagerSystemPrompt(input: ManagerSystemPromptInput): string {
-  const { lang, facets, specificationConfiguration } = input;
-  const settings = Array.isArray(specificationConfiguration) ? specificationConfiguration : [specificationConfiguration];
+  const { lang, facets } = input;
   return [
     loadTemplate('manager_system_context', lang).trim(),
     facets.persona.trim(), facets.policy.trim(), facets.knowledge.trim(),
-    renderTemplate(facets.instruction.trim(), {
-      formalSpec: settings.some((setting) => setting.mode),
-      formalSpecCommentsEnabled: settings.some((setting) => setting.mode && setting.comments),
-      formalSpecVerifierConstraints: input.formalSpecVerifierConstraints,
-    }),
+    facets.instruction.trim(),
     loadTemplate('manager_runtime_settings', lang, {
       repository: JSON.stringify(input.repository),
-      specificationConfiguration: JSON.stringify(specificationConfiguration),
       mainMerge: JSON.stringify(input.mainMerge),
       concurrency: String(input.concurrency),
       runtimeAssignments: JSON.stringify(input.runtimeAssignments),

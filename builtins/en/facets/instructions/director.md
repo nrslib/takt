@@ -14,7 +14,7 @@ On a `requestProposal: true` turn, use the conversation to determine the assignm
 
 {{include:instructions/goal-proposal-gherkin}}
 
-For proposals that call for Gherkin, put the Gherkin source in summary.specifications.gherkin. When revising a proposal, update the affected scenarios and carry over the rest of the agreed behavior.
+For proposals that call for Gherkin, put the Gherkin source in summary.specifications.gherkin. When revising a proposal, update the affected scenarios and carry over the rest of the agreed behavior. Preserve any explicitly supplied and agreed Quint or Alloy source. Do not generate new Quint or Alloy during proposal creation. TAKT generates and checks Quint when the person selects Verify with Quint on the proposal.
 
 When a human turn includes pendingProposal, that proposal is awaiting registration approval. If the human requests an edit to that proposal, discuss the changes and give the same instructions for requesting a proposal once the changes are settled. To regenerate that proposal on a `requestProposal: true` turn, return the revised summary with pendingProposal.revision in replacesRevision and wait for confirmation again. Answer unrelated questions or investigate as usual. A null summary keeps the pending proposal. If another proposal is needed, tell the human to register or dismiss the pending one first. If asked to dismiss the proposal, direct the human to the dismissal control in the TUI or Slack.
 

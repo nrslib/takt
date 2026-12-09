@@ -169,7 +169,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     }
     finally { submitting.current--; if (mounted.current) setSending(submitting.current > 0); }
   };
-  const summaryApproval = useManagerSummaryApproval({ selected, setApprove, resetChoice,
+  const summaryApproval = useManagerSummaryApproval({
     dismissSummary: async (revision) => {
       const conversationId = client.getSnapshot().state?.conversationId;
       if (conversationId === undefined) return;
@@ -218,6 +218,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
   }, [snapshot.connection, snapshot.readStatus, snapshot.items, discussion]);
   useEffect(() => {
     setPending(state?.pending ?? null);
+    summaryApproval.reset();
     resetChoice();
   }, [state?.revision, state?.pending]);
   useEffect(() => {
@@ -341,14 +342,14 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     }, refreshIntervalMs);
     return () => { mounted.current = false; clearInterval(timer); unsubscribeState(); unsubscribe(); client.close(); };
   }, [client]);
-  const register = async (revision: number): Promise<void> => {
+  const submitProposal = async (kind: 'approve_summary' | 'verify_summary_quint', revision: number): Promise<void> => {
     const current = client.getSnapshot();
     if (current.connection !== 'connected' || current.readStatus !== 'complete'
       || registering.current || current.state?.pending?.revision !== revision) return;
     const conversationId = current.state.conversationId;
     registering.current = true;
     resetChoice();
-    if (await send({ kind: 'approve_summary', revision, conversationId }) === null) registering.current = false;
+    if (await send({ kind, revision, conversationId }) === null) registering.current = false;
   };
   const submit = (text: string): void => {
     const discussing = finishDiscussion();
@@ -517,7 +518,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
   }
   const toolContentHeight = epicsOpen || selection.selection !== null || answerTarget !== null || abortTarget !== null ? 0
     : Math.max(0, (rows ?? 24) - promptRows - 2 - completionRows - 1 - hintRows - queueRows
-      - (splitStatus ? 2 : 1) - (summaryVisible ? 6 : 0) - Number(discussion !== null)
+      - (splitStatus ? 2 : 1) - (summaryVisible ? 7 : 0) - Number(discussion !== null)
       - Number(snapshot.connection !== 'connected') - Number(snapshot.readStatus !== 'complete') - Number(state?.interrupted === true));
   const toolHeight = tools.height(toolContentHeight);
   useManagerInput({
@@ -531,7 +532,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
       });
     },
     abortConfirmation, questionAnswer, summaryApproval, selection, selectTarget,
-    confirmGoalOperation: (target) => changeGoal(target.kind, target.goal, true, target.retry), saveAnswer, register, openMenu,
+    confirmGoalOperation: (target) => changeGoal(target.kind, target.goal, true, target.retry), saveAnswer, submitProposal, openMenu,
     isEpicsOpen: epics.isOpen, openEpics,
     handleEpicInput: (key) => epics.handleInput(key, Math.max(0, epicDetailLines.length - epicPageRows), epicPageRows),
     slashCompletion,
@@ -559,7 +560,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     {selection.selection !== null && <ManagerSelectionDialog selection={selection.selection} lang={lang} />}
     {answerTarget !== null && selection.selection === null && <ManagerAnswerDialog answerTarget={answerTarget} bodyText={questionAnswer.bodyText} bodyRange={questionAnswer.bodyRange} lang={lang} />}
     {!epicsOpen && abortTarget !== null && selection.selection === null && <ManagerAbortDialog abortTarget={abortTarget} approve={approve} lang={lang} />}
-    {summaryVisible && <ManagerSummaryDialog approve={approve} lang={lang} />}
+    {summaryVisible && <ManagerSummaryDialog choice={summaryApproval.choice} lang={lang} />}
     {!epicsOpen && toolHeight > 0 && <ToolActivityView page={tools.page(toolHeight)} state={tools.state} labels={tools.labels} height={toolHeight} />}
     {imageNotice !== null && <Text color="red">{imageNotice}</Text>}
     <StatusLine busy={busy} label={statusLabel} streamed="" />

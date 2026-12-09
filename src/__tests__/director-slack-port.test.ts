@@ -9,7 +9,7 @@ import type { PortOutput } from '../features/manager/conversationPort.js';
 import type { SlackInquiryBinding } from '../infra/slack/inquiryBindings.js';
 import { createInquiry } from '../infra/goals/inquiry.js';
 import { SLACK_INQUIRY_ACTION } from '../features/manager/slackInquiryBlocks.js';
-import { SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS } from '../features/manager/slackConversationPort.js';
+import { SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS, SLACK_GOAL_VERIFY_QUINT } from '../features/manager/slackConversationPort.js';
 import type { KnownBlock } from '@slack/types';
 import { goalRecord } from './helpers/goal-fixtures.js';
 
@@ -170,7 +170,7 @@ it('retains the registration target until all terminal updates succeed', async (
     await port.delivery.deliver(id, proposalWithObjective(4, 'A'.repeat(30000)), version);
     updateResults.push({ kind: 'delivered' }, { kind: 'unavailable', reason: 'terminal-offline' });
     expect(await port.delivery.deliver(id, handedOffProposal(), version)).toMatchObject({ kind: 'unavailable' });
-    expect(proposalButtons(posts.get('posted-2')!.blocks)).toHaveLength(2);
+    expect(proposalButtons(posts.get('posted-2')!.blocks)).toHaveLength(3);
     expect(await port.delivery.deliver(id, handedOffProposal(), version)).toEqual({ kind: 'delivered' });
     expect(client.updateMessage).toHaveBeenCalledTimes(4);
     for (const post of posts.values()) expect(post).toEqual({ text: getLabel('director.goalHandedOff', 'en', { id: 'handoff-operation' }), blocks: [] });
@@ -220,7 +220,7 @@ it('still delivers the detailed handoff after its preceding update fails', async
     await port.delivery.deliver(id, proposal(), version);
     updateResults.push({ kind: 'unavailable', reason: 'receipt-offline' }, { kind: 'delivered' });
     expect(await port.delivery.deliver(id, handedOffProposal(), version)).toMatchObject({ kind: 'unavailable' });
-    expect(proposalButtons(posts.get('posted')!.blocks)).toHaveLength(2);
+    expect(proposalButtons(posts.get('posted')!.blocks)).toHaveLength(3);
     expect(await port.delivery.deliver(id, { kind: 'result', operationId: 'operation',
       result: handoffResult() }, version)).toEqual({ kind: 'delivered' });
     expect(client.updateMessage).toHaveBeenCalledTimes(2);
@@ -261,7 +261,7 @@ it.each([4, 6])('displays the current proposal with an earlier handoff revision 
     await port.delivery.deliver(id, { ...current, state: { ...current.state, approval } }, version);
     const displayed = posts.get('posted')!;
     expect(displayed.text).toContain(current.state.pending.summary.objective);
-    expect(proposalButtons(displayed.blocks)).toHaveLength(2);
+    expect(proposalButtons(displayed.blocks)).toHaveLength(3);
     for (const button of proposalButtons(displayed.blocks)) expect(JSON.parse(button.value!)).toEqual({ conversationId: id, revision: 6 });
   } finally { await port.close(); }
 });
@@ -277,22 +277,22 @@ it('posts a TUI-originated director proposal with both buttons without a Slack s
       expect(text + JSON.stringify(blocks)).toContain(part);
     }
     const buttons = proposalButtons(blocks);
-    expect(buttons.map((button) => button.action_id)).toEqual([SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS]);
+    expect(buttons.map((button) => button.action_id)).toEqual([SLACK_GOAL_APPROVE, SLACK_GOAL_VERIFY_QUINT, SLACK_GOAL_DISMISS]);
     expect(buttons.map((button) => button.text.text)).toEqual([
-      getLabel('manager.slackGoalApprove', 'en'), getLabel('director.dismissProposal', 'en'),
+      getLabel('manager.slackGoalApprove', 'en'), getLabel('manager.verifyProposalQuintAction', 'en'), getLabel('director.dismissProposal', 'en'),
     ]);
     for (const button of buttons) expect(JSON.parse(button.value!)).toEqual({ conversationId: id, revision: 4 });
     expect(input.submit).not.toHaveBeenCalled();
   } finally { await port.close(); }
 });
 
-it.each([SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS])('submits a director %s button as an explicit command with its displayed revision', async (actionId) => {
+it.each([SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS, SLACK_GOAL_VERIFY_QUINT])('submits a director %s button as an explicit command with its displayed revision', async (actionId) => {
   const { port, input, client } = fixture();
   try {
     await port.receiveAction(endpoint, actionId, JSON.stringify({ conversationId: id, revision: 4 }), 'button-request');
     expect(input.open).toHaveBeenCalledWith(expect.objectContaining({ conversationId: id, assignment: { kind: 'daemon' } }), expect.any(Object));
     expect(input.submit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ requestId: 'button-request', command:
-      actionId === SLACK_GOAL_APPROVE ? { kind: 'approve_summary', revision: 4, conversationId: id, requirePending: true } : { kind: 'dismiss_summary', revision: 4, conversationId: id } }));
+      actionId === SLACK_GOAL_APPROVE ? { kind: 'approve_summary', revision: 4, conversationId: id, requirePending: true } : { kind: actionId === SLACK_GOAL_VERIFY_QUINT ? 'verify_summary_quint' : 'dismiss_summary', revision: 4, conversationId: id } }));
     const output = actionId === SLACK_GOAL_APPROVE
       ? { kind: 'error' as const, code: 'failed', message: 'Cannot hand off proposal' }
       : { kind: 'notice' as const, message: getLabel('manager.slackGoalDismiss', 'en') };
@@ -303,7 +303,7 @@ it.each([SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS])('submits a director %s button 
   } finally { await port.close(); }
 });
 
-it.each([SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS])('rejects a director %s button for another conversation', async (actionId) => {
+it.each([SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS, SLACK_GOAL_VERIFY_QUINT])('rejects a director %s button for another conversation', async (actionId) => {
   const { port, input } = fixture();
   try {
     const foreign = conversationId({ kind: 'repository', repositoryDirectory: '/other' });
@@ -324,7 +324,7 @@ it('updates the already posted director proposal when its scope changes in the s
     expect(thread).toEqual({ channelId: 'C0DIR', parentTs: 'posted' });
     expect(text + JSON.stringify(blocks)).toContain('検索付き記事一覧');
     const buttons = proposalButtons(blocks);
-    expect(buttons).toHaveLength(2);
+    expect(buttons).toHaveLength(3);
     for (const button of buttons) expect(JSON.parse(button.value!)).toEqual({ conversationId: id, revision: 5 });
   } finally { await port.close(); }
 });

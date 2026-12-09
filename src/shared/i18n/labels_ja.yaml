@@ -520,6 +520,12 @@ director:
   managerInterrupted: "manager {managerId} の伝言処理が中断されました（操作ID: {operationId}）: {message}"
 manager:
   verifyRepositoryRequired: "どのリポジトリの仕様を検証しますか？対象を伝えて /make-goal で登録案を作成し、もう一度 /verify を実行してください。"
+  verifyProposalRevision: "登録案の版 {revision} の検証結果"
+  verifyProposalNoSpecifications: "この登録案には Quint または Alloy の仕様がありません。"
+  verifyProposalQuintGenerationFailed: "登録案から Quint の仕様を生成できませんでした。"
+  verifyProposalQuintAdded: "検証した Quint の本文を登録案の版 {revision} に追加しました。登録する前に確認してください。"
+  verifyProposalInterruptHint: "Esc Quint の検証を中断"
+  verifyProposalQuintAction: "Quint で検証"
   verifyInterpretationFailed: "検証結果の説明に失敗しました。検査器の結果を表示します。原因: {error}"
   workspaceAddedNextTurn: "workspace に追加しました: {repositories}。次のターンから読み取りと書き込みができます。"
   workspaceMissing: "登録先が存在しないため、このターンの許可対象から除外しました: {repositories}。登録は保持し、次のターンで再確認します。"

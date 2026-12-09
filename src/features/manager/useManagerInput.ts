@@ -12,7 +12,7 @@ import { CLEAR_COMMAND, MAKE_GOAL_COMMAND } from './conversationCommands.js';
 
 export function useManagerInput({
   exiting, active, registering, savingAnswer, editorRef, edit, submit, onExit, contentWidth, canApprove, abortTurn,
-  abortConfirmation, questionAnswer, summaryApproval, selection, selectTarget, confirmGoalOperation, saveAnswer, register, onInputUnavailable,
+  abortConfirmation, questionAnswer, summaryApproval, selection, selectTarget, confirmGoalOperation, saveAnswer, submitProposal, onInputUnavailable,
   openMenu, slashCompletion, isEpicsOpen, openEpics, handleEpicInput, browseTools, images, currentHandlers,
 }: {
   images: ReturnType<typeof useManagerImages>;
@@ -35,7 +35,7 @@ export function useManagerInput({
   selectTarget: (target: ManagerSelectedTarget) => void;
   confirmGoalOperation: (target: ManagerGoalConfirmationTarget) => Promise<void>;
   saveAnswer: SaveManagerAnswer;
-  register: (revision: number) => Promise<void>;
+  submitProposal: (kind: 'approve_summary' | 'verify_summary_quint', revision: number) => Promise<void>;
   onInputUnavailable: (confirming: ManagerGoalConfirmationTarget['kind']) => void;
   openMenu: (kind: ManagerSelectionCommand) => void;
   isEpicsOpen: () => boolean;
@@ -142,7 +142,7 @@ export function useManagerInput({
       && (key.escape || (editorRef.current.text === ''
         && (key.upArrow || key.downArrow || (editKey === null && !key.return)
           || (key.return && !key.shift && !key.meta))))) {
-      if (summaryApproval.handleInput(pending, key, register)) return;
+      if (summaryApproval.handleInput(pending, key, submitProposal)) return;
     }
     if (submitInput) {
       if (key.shift || key.meta) {

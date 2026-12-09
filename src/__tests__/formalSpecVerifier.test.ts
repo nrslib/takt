@@ -367,6 +367,17 @@ afterEach(() => {
 });
 
 describe('runFormalSpecVerification', () => {
+  it('writes saved Quint and Alloy source byte for byte before checking', async () => {
+    const directory = createTestDirectory();
+    const quint = '\r\nmodule verify {}  ';
+    const alloy = '\nsig Model {}\r\n';
+    processResponses.push({ code: 1 }, { code: 1 });
+    const result = await runFormalSpecVerification({ quint: [quint], alloy: [alloy] }, directory, { modelCheckTimeoutSeconds: 1 });
+    expect(result.verificationStarted).toBe(true);
+    expect(readFileSync(result.artifacts!.specifications.quint!, 'utf8')).toBe(quint);
+    expect(readFileSync(result.artifacts!.specifications.alloy!, 'utf8')).toBe(alloy);
+  });
+
   function queueAlloyCommands(responses: readonly MockProcessResponse[], sameLabel = false): string {
     const commands = responses.map((_, number) => {
       const type = sameLabel || number % 2 === 0 ? 'run' : 'check';

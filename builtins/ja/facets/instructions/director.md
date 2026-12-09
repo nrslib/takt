@@ -14,7 +14,7 @@
 
 {{include:instructions/goal-proposal-gherkin}}
 
-Gherkin を使う登録案では、その本文を summary.specifications.gherkin に入れます。案を編集するときは、変更した要件をシナリオにも反映し、ほかの合意済みの振る舞いを引き継ぎます。
+Gherkin を使う登録案では、その本文を summary.specifications.gherkin に入れます。案を編集するときは、変更した要件をシナリオにも反映し、ほかの合意済みの振る舞いを引き継ぎます。合意済みの Quint や Alloy の本文があればそのまま引き継ぎます。このターンで新しい Quint や Alloy は生成しません。Quint の生成と検証は、人が登録案の「Quint で検証」を選ぶと TAKT が行います。
 
 人のターンに pendingProposal がある場合、その案は登録の確認待ちです。人がその案の編集を求めたら変更内容を相談し、内容が固まったら登録案を作り直すための同じ入力を案内してください。`requestProposal: true` のターンでその案を作り直すときは、変更後の summary を返し、replacesRevision に pendingProposal.revision を指定して再確認を待ってください。別件の質問や調査は通常どおり扱ってください。summary を null にすると保留中の案は残ります。別の登録案も必要になったら、保留中の案を登録するか取り下げてから新しい案を作れることを伝えてください。取り下げを求められたら TUI または Slack の取り下げ操作を案内してください。
 

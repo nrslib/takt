@@ -1,7 +1,7 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import type { ManagerAssignment } from '../features/manager/startupResolution.js';
-import { createSlackConversationPort, SLACK_GOAL_APPROVE } from '../features/manager/slackConversationPort.js';
+import { createSlackConversationPort, SLACK_GOAL_APPROVE, SLACK_GOAL_VERIFY_QUINT } from '../features/manager/slackConversationPort.js';
 import { conversationId } from '../infra/conversations/identity.js';
 import { ConversationError } from '../features/manager/conversationErrors.js';
 import type { ConversationDelivery, ConversationInput, SnapshotRead, SnapshotItem } from '../features/manager/conversationPort.js';
@@ -133,6 +133,7 @@ it.each(['ja', 'en'] as const)('posts labeled repository and optional branches w
       expect(text).not.toContain(getLabel('manager.summary.dismissHint', lang));
       expect(blocks).toContainEqual(expect.objectContaining({ type: 'actions', elements: [
         expect.objectContaining({ action_id: SLACK_GOAL_APPROVE, text: { type: 'plain_text', text: lang === 'ja' ? '登録する' : 'Register goal' } }),
+        expect.objectContaining({ action_id: SLACK_GOAL_VERIFY_QUINT }),
         expect.objectContaining({ text: { type: 'plain_text', text: lang === 'ja' ? '登録せずに会話に戻る' : 'Return to conversation without registering' } }),
       ] }));
     }

@@ -39,6 +39,7 @@ import { createWorkspaceManagerContext } from './startupResolution.js';
 import { notifyManagerTurnFailure } from './turnFailureNotification.js';
 import { getLabel } from '../../shared/i18n/index.js';
 import { resolveFormalSpecConfigurationWithoutPrompt } from '../interactive/taskInstructionFormat.js';
+import { verifyQuintProposal, verifySavedProposalSpecifications } from './proposalFormalVerification.js';
 import { reconcileLostRun } from '../daemonTurn/reconcileLostRun.js';
 import { isGoalPatrolCandidate } from '../../infra/goals/activity.js';
 import { readWatchTasks, type WatchTask } from '../daemon/watchers/state.js';
@@ -98,7 +99,8 @@ export function createConversationTurnService(configDirectory: string, runtime: 
             message: getLabel('manager.goalDeleted', language, { goalId: command.target.goalId }) } };
         }
         if (managerResult && assignment.kind !== 'daemon') throw new ConversationError('invalid_assignment');
-        if ((command.kind === 'approve_summary' || command.kind === 'dismiss_summary' || command.kind === 'propose_summary')
+        if ((command.kind === 'approve_summary' || command.kind === 'dismiss_summary' || command.kind === 'propose_summary'
+          || command.kind === 'verify_summary_quint')
           && command.conversationId !== input.turn.conversationId) throw new ConversationError('invalid_assignment');
         if (event.kind === 'epic_verification_result' || event.kind === 'epic_completed') {
           if (assignment.kind !== 'workspace' || assignment.workspaceId !== event.workspaceId) throw new ConversationError('invalid_assignment');
@@ -164,7 +166,7 @@ export function createConversationTurnService(configDirectory: string, runtime: 
           return { kind: 'completed', result: { kind: 'notice', message: getLabel(eventGoal.goal.executionStatus === 'paused'
             ? 'manager.goalPaused' : 'manager.goalAborted', language, { goalId: eventGoal.goal.id }) } };
         }
-        if (identity.kind === 'daemon' && !['message', 'answer_question', 'approve_summary', 'dismiss_summary'].includes(command.kind)) throw new ConversationError('invalid_input');
+        if (identity.kind === 'daemon' && !['message', 'answer_question', 'approve_summary', 'dismiss_summary', 'verify_summary_quint'].includes(command.kind)) throw new ConversationError('invalid_input');
         if (!managerResult && state.current.approval?.state === 'reserved'
           && (command.kind !== 'approve_summary' || command.revision !== state.current.approval.revision)) throw new ConversationError('registration_recovery');
         if (clear) {
@@ -172,6 +174,26 @@ export function createConversationTurnService(configDirectory: string, runtime: 
             change: state.change({ session: { ...state.current.session, sessionId: null,
               imageAttachmentIds: [] }, interruptedMessage: null,
               ...(state.current.interruptedImageAttachmentIds === undefined ? {} : { interruptedImageAttachmentIds: [] }) }) };
+        }
+        if (human && command.kind === 'verify_summary_quint') {
+          if (event.speaker.namespace === 'agent') throw new ConversationError('invalid_input');
+          if (priorPending === null || priorPending.revision !== command.revision || state.current.revision !== command.revision) {
+            throw new ConversationError('stale_summary');
+          }
+          const target = assignment.kind === 'daemon'
+            ? await resolveDirectorManager(configDirectory, priorPending.managerId ?? '')
+            : assignment;
+          const repository = await resolveAssignedProjectRoot(priorPending.repositoryDirectory, target);
+          if (repository !== priorPending.repositoryDirectory) throw new ConversationError('invalid_assignment');
+          const { message, source } = await verifyQuintProposal(priorPending, cwd, language, io.signal, event.agentOverrides);
+          io.signal.throwIfAborted();
+          if (source === undefined) return { kind: 'completed', result: { kind: 'reply', message } };
+          const revision = nextRevision(state.current.revision);
+          return { kind: 'completed', result: { kind: 'reply', message: [
+            message, getLabel('manager.verifyProposalQuintAdded', language, { revision: String(revision) }),
+          ].join('\n\n') }, change: state.change({ proposal: { revision, pending: {
+            ...priorPending, revision, summary: { ...priorPending.summary, specifications: { ...priorPending.summary.specifications, quint: source } },
+          } } }) };
         }
         let verification: ManagerTurnInput['verify'];
         if (verify) {
@@ -181,6 +203,11 @@ export function createConversationTurnService(configDirectory: string, runtime: 
             kind: 'reply', message: getLabel('manager.verifyRepositoryRequired', language),
           } };
           if (!assignment.repositoryDirectories.includes(verificationRepository)) throw new ConversationError('invalid_assignment');
+          if (priorPending !== null) {
+            const message = await verifySavedProposalSpecifications(priorPending, language, io.signal);
+            io.signal.throwIfAborted();
+            return { kind: 'completed', result: { kind: 'reply', message } };
+          }
           verification = { repositoryDirectory: verificationRepository,
             ...resolveFormalSpecConfigurationWithoutPrompt(verificationRepository) };
           if (!verification.mode) return { kind: 'completed', result: {

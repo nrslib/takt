@@ -8,16 +8,27 @@ import { stripAnsi } from '../shared/utils/text.js';
 import { managerConversationId, mount, showProposal, waitFor, typeAndSubmit, ESC, ENTER, UP, DOWN } from './helpers/manager-tui-fixtures.js';
 
 describe.each(['ja', 'en'] as const)('goal proposal confirmation in %s', (lang) => {
-  it.each([false, true])('shows the question, registration choices and dismissal explanation with approve=%s', (approve) => {
-    const text = stripAnsi(renderToString(createElement(ManagerSummaryDialog, { approve, lang }), { columns: 120 }));
+  it.each(['dismiss', 'approve', 'quint'] as const)('shows the registration choices with %s selected', (choice) => {
+    const text = stripAnsi(renderToString(createElement(ManagerSummaryDialog, { choice, lang }), { columns: 120 }));
     const rows = text.split('\n').slice(1, -1).map((row) => row.replace(/^│\s*|\s*│$/gu, ''));
     expect(rows).toEqual(lang === 'ja' ? [
-      'この内容でゴールを登録しますか？', '登録する', '登録せずに会話に戻る',
+      'この内容でゴールを登録しますか？', 'Quint で検証', '登録する', '登録せずに会話に戻る',
       '会話に戻るか、修正内容を入力すると、この登録案は取り下げられます。',
     ] : [
-      'Register this goal?', 'Register goal', 'Return to conversation without registering',
+      'Register this goal?', 'Verify with Quint', 'Register goal', 'Return to conversation without registering',
       'Returning to the conversation or typing changes dismisses this proposal.',
     ]);
+  });
+
+  it('submits Quint verification for the displayed revision without approving it', async () => {
+    const context = mount(lang);
+    await showProposal(context);
+    context.app.stdin.write(UP);
+    context.app.stdin.write(UP);
+    context.app.stdin.write(ENTER);
+    await waitFor(() => expect(context.client.commands()).toEqual([
+      { kind: 'verify_summary_quint', revision: 4, conversationId: managerConversationId },
+    ]));
   });
 
   it.each(['running', 'queued', 'sending'] as const)('switches Escape guidance between idle and %s processing', async (phase) => {

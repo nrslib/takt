@@ -825,9 +825,9 @@ export function cleanupFormalSpecVerificationArtifacts(result: FormalSpecVerific
   }
 }
 
-function writeSpecification(directory: string, name: string, blocks: readonly string[]): string {
+function writeSpecification(directory: string, name: string, content: string): string {
   const path = join(directory, 'specs', name);
-  writeFileSync(path, `${blocks.join('\n\n')}\n`, { encoding: 'utf8', mode: 0o600 });
+  writeFileSync(path, content, { encoding: 'utf8', mode: 0o600 });
   return path;
 }
 
@@ -1214,7 +1214,7 @@ function quintResultFromStages(
  * The conversation layer supplies only the response and resolved verifier options.
  */
 export async function runFormalSpecVerification(
-  response: string,
+  response: string | FormalSpecBlocks,
   cwd: string,
   options: FormalSpecVerificationOptions,
 ): Promise<FormalSpecVerificationResult> {
@@ -1223,7 +1223,7 @@ export async function runFormalSpecVerification(
   cleanupAbandonedVerifyRuns(cwd);
   let blocks: FormalSpecBlocks;
   try {
-    blocks = extractFormalSpecBlocks(response);
+    blocks = typeof response === 'string' ? extractFormalSpecBlocks(response) : response;
   } catch (error) {
     return resultForUnexpectedError(error, false);
   }
@@ -1253,11 +1253,12 @@ export async function runFormalSpecVerification(
     const logsDirectory = join(runDirectory, 'logs');
     mkdirSync(specsDirectory, { mode: 0o700 });
     mkdirSync(logsDirectory, { mode: 0o700 });
+    const trailingNewline = typeof response === 'string' ? '\n' : '';
     quintSpecificationPath = blocks.quint.length > 0
-      ? writeSpecification(runDirectory, 'spec.qnt', blocks.quint)
+      ? writeSpecification(runDirectory, 'spec.qnt', blocks.quint.join('\n\n') + trailingNewline)
       : undefined;
     alloySpecificationPath = blocks.alloy.length > 0
-      ? writeSpecification(runDirectory, 'spec.als', blocks.alloy)
+      ? writeSpecification(runDirectory, 'spec.als', blocks.alloy.join('\n\n') + trailingNewline)
       : undefined;
 
     let alloySettings: AlloyExecutionSettings | undefined;

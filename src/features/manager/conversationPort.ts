@@ -15,6 +15,7 @@ export type ConversationDisplayAssignment = ManagerAssignment | { readonly kind:
 export type ConversationCommand =
   | { kind: 'message'; text: string; display?: boolean; requestProposal?: boolean; imageAttachmentIds?: string[] }
   | { kind: 'approve_summary'; revision: number; conversationId: string; requirePending?: boolean }
+  | { kind: 'verify_summary_quint'; revision: number; conversationId: string }
   | { kind: 'dismiss_summary'; revision: number; conversationId: string }
   | { kind: 'propose_summary'; conversationId: string; repositoryDirectory?: string; summary: ManagerGoalSummary }
   | { kind: 'answer_question'; target: QuestionTarget; questionId: string; answer: GoalAnswerInput;

@@ -520,6 +520,12 @@ director:
   managerInterrupted: "Manager {managerId} message was interrupted (operation ID: {operationId}): {message}"
 manager:
   verifyRepositoryRequired: "Which repository should be verified? Specify the repository, create a proposal with /make-goal, and run /verify again."
+  verifyProposalRevision: "Verification for proposal revision {revision}"
+  verifyProposalNoSpecifications: "This proposal has no Quint or Alloy specification."
+  verifyProposalQuintGenerationFailed: "Could not generate a Quint specification for this proposal."
+  verifyProposalQuintAdded: "Added the verified Quint source to proposal revision {revision}. Review it before registering the goal."
+  verifyProposalInterruptHint: "Esc Interrupt Quint verification"
+  verifyProposalQuintAction: "Verify with Quint"
   verifyInterpretationFailed: "Could not interpret the verification result. The checker result is shown below. Cause: {error}"
   workspaceAddedNextTurn: "Added to the workspace: {repositories}. Read and write access is available from the next turn."
   workspaceMissing: "Registered directories do not exist and were excluded from access for this turn: {repositories}. Their registrations are retained and will be checked again next turn."

@@ -31,13 +31,22 @@ vi.mock('node:fs/promises', async (original) => ({ ...await original<typeof impo
   realpath: async (path: string) => path,
 }));
 
-vi.mock('../features/interactive/formalSpecVerification.js', () => ({
+vi.mock('../features/interactive/formalSpecVerification.js', async (original) => ({
+  ...await original<typeof import('../features/interactive/formalSpecVerification.js')>(),
   runFormalSpecVerification: vi.fn(), cleanupFormalSpecVerificationArtifacts: vi.fn(),
+}));
+
+vi.mock('../features/interactive/assistantConfig.js', () => ({
+  resolveAssistantProviderModel: () => ({ provider: 'mock', runtimeManaged: true }),
+}));
+vi.mock('../infra/providers/index.js', async (original) => ({
+  ...await original<typeof import('../infra/providers/index.js')>(),
+  getProvider: () => makeProvider({ setup: () => ({ call: doubles.generateQuint }) }),
 }));
 
 vi.mock('../features/interactive/taskInstructionFormat.js', () => ({ resolveFormalSpecConfigurationWithoutPrompt: doubles.formalSpec }));
 
-const doubles = vi.hoisted(() => ({ directorManager: vi.fn(), directorManagers: vi.fn(), epics: vi.fn(), readTasks: vi.fn(), assignment: vi.fn(), formalSpec: vi.fn(), register: vi.fn(), artifacts: vi.fn(),
+const doubles = vi.hoisted(() => ({ directorManager: vi.fn(), directorManagers: vi.fn(), epics: vi.fn(), readTasks: vi.fn(), assignment: vi.fn(), formalSpec: vi.fn(), generateQuint: vi.fn<ProviderAgent['call']>(), register: vi.fn(), artifacts: vi.fn(),
   validateBranches: vi.fn(), autoRun: vi.fn(), notify: vi.fn(), reconcile: vi.fn(), findGoal: vi.fn(), getGoal: vi.fn(), mergePr: vi.fn(), updateGoal: vi.fn(), setStatus: vi.fn(), invalidate: vi.fn(),
   imageDirectory: vi.fn(), resolveImages: vi.fn() }));
 vi.mock('../infra/daemon/epicFiles.js', () => ({ DaemonEpicFiles: class { async *list(workspaceId: string) { yield* await doubles.epics(workspaceId); } } }));
@@ -1526,9 +1535,13 @@ it('routes only a human /verify to verification and preserves the current goal p
   } };
   f.input.state.pending = pending;
   f.input.event.event = humanMessage('/verify');
+  vi.mocked(runFormalSpecVerification).mockResolvedValue({ verdict: 'passed', verificationStarted: true,
+    quint: { status: 'passed' }, alloy: { status: 'skipped' } });
   const outcome = await f.service.execute(f.input, f.io);
   expect(outcome).toMatchObject({ kind: 'completed', result: { kind: 'reply' } });
-  expect(f.execute).toHaveBeenCalledWith(expect.objectContaining({ verify: { repositoryDirectory: '/repository', mode: true, comments: false, modelCheckTimeoutSeconds: 42 } }));
+  expect(f.execute).not.toHaveBeenCalled();
+  expect(runFormalSpecVerification).toHaveBeenCalledWith({ quint: ['module csv {}'], alloy: [] }, '/repository',
+    { abortSignal: f.io.signal, modelCheckTimeoutSeconds: 42 });
   expect(outcome.change?.proposal).toBeUndefined();
   for (const [request] of f.request.mock.calls) if (request.kind === 'save_conversation') expect(request.change.proposal).toBeUndefined();
 
@@ -1593,25 +1606,103 @@ it.each(['epic_verification_result', 'epic_completed'] as const)('settles %s wit
   expect(f.execute).not.toHaveBeenCalled();
 });
 
-it.each([true, false])('uses the proposed repository settings rather than the workspace first repository when enabled=%s', async (mode) => {
+it.each([true, false])('checks only the saved specification in the proposal repository when mode=%s', async (mode) => {
   const f = await workspaceVerificationFixture(['/A', '/B']);
   doubles.formalSpec.mockImplementation((directory: string) => ({ mode: directory === '/B' ? mode : !mode, comments: false, modelCheckTimeoutSeconds: 42 }));
-  if (!mode) f.resolve.mockRejectedValue(new Error('runtime initialization failed'));
+  const alloy = '\n// exact source\r\nsig Export {}';
   f.input.state.pending = { revision: f.input.state.revision, repositoryDirectory: '/B', summary: {
-    objective: 'Export', outOfScope: [], acceptanceCriteria: ['Check specifications'], constraints: [],
+    objective: 'Export', outOfScope: [], acceptanceCriteria: ['Check specifications'], constraints: [], specifications: { alloy },
   } };
-  expect(await f.service.execute(f.input, f.io)).toMatchObject({ kind: 'completed', result: { kind: 'reply' } });
+  vi.mocked(runFormalSpecVerification).mockResolvedValue({ verdict: 'passed', verificationStarted: true,
+    quint: { status: 'skipped' }, alloy: { status: 'passed' } });
+  const outcome = await f.service.execute(f.input, f.io);
+  expect(outcome).toMatchObject({ kind: 'completed', result: { kind: 'reply',
+    message: expect.stringContaining(String(f.input.state.revision)) } });
+  expect(outcome.change).toBeUndefined();
   expect(doubles.formalSpec).toHaveBeenCalledExactlyOnceWith('/B');
-  if (mode) {
-    expect(f.execute).toHaveBeenCalledWith(expect.objectContaining({ verify: {
-      repositoryDirectory: '/B', mode, comments: false, modelCheckTimeoutSeconds: 42,
-    } }));
-  } else {
-    expect(f.resolve).not.toHaveBeenCalled();
-    expect(f.execute).not.toHaveBeenCalled();
-    expect(f.request).not.toHaveBeenCalled();
+  expect(runFormalSpecVerification).toHaveBeenCalledExactlyOnceWith({ quint: [], alloy: [alloy] }, '/B',
+    { abortSignal: f.io.signal, modelCheckTimeoutSeconds: 42 });
+  expect(f.resolve).not.toHaveBeenCalled();
+  expect(f.request).not.toHaveBeenCalled();
+});
+
+it('reports a proposal with no formal specification without generating an alternative', async () => {
+  const f = await workspaceVerificationFixture(['/A', '/B']);
+  f.input.state.pending = { revision: f.input.state.revision, repositoryDirectory: '/B', summary: {
+    objective: 'Export', outOfScope: [], acceptanceCriteria: ['Check specifications'], constraints: [], specifications: { gherkin: 'Feature: Export' },
+  } };
+  const result = await f.service.execute(f.input, f.io);
+  expect(result).toMatchObject({ kind: 'completed', result: { kind: 'reply',
+    message: expect.stringContaining('This proposal has no Quint or Alloy specification.') } });
+  expect(runFormalSpecVerification).not.toHaveBeenCalled();
+  expect(f.resolve).not.toHaveBeenCalled();
+});
+
+it.each(['repository', 'director'] as const)('adds exactly the verified Quint to the pending %s proposal for subsequent approval', async (kind) => {
+  const f = fixture();
+  const revision = f.input.state.revision;
+  if (kind === 'director') {
+    f.input.state.assignment = { kind: 'daemon' };
+    f.input.turn.conversationId = conversationId(f.input.state.assignment);
+    doubles.directorManager.mockResolvedValue({ kind: 'repository', repositoryDirectory: '/repository', repositoryDirectories: ['/repository'] });
   }
-  expect(f.input.state.pending.repositoryDirectory).toBe('/B');
+  f.input.state.pending = { revision, repositoryDirectory: '/repository',
+    ...(kind === 'director' ? { managerId: turnConversationId } : {}), summary: {
+      objective: 'Export', outOfScope: [], acceptanceCriteria: ['Check specifications'], constraints: [],
+      specifications: { gherkin: 'Feature: Export', alloy: 'sig Export {}' },
+    } };
+  f.input.event.event = { kind: 'human_command', speaker: { namespace: 'human', id: 'test' },
+    command: { kind: 'verify_summary_quint', revision, conversationId: f.input.turn.conversationId } };
+  const source = 'module export {\n  action init = true\n}';
+  doubles.formalSpec.mockReturnValue({ mode: false, comments: false, modelCheckTimeoutSeconds: 42 });
+  doubles.generateQuint.mockResolvedValue({ persona: 'quint-proposal', status: 'done', content: '```quint\n' + source + '\n```', timestamp: new Date() });
+  vi.mocked(runFormalSpecVerification).mockResolvedValue({ verdict: 'passed', verificationStarted: true,
+    quint: { status: 'passed' }, alloy: { status: 'skipped' } });
+  const outcome = await f.service.execute(f.input, f.io);
+  expect(outcome).toMatchObject({ kind: 'completed', result: { kind: 'reply' }, change: { proposal: { revision: revision + 1, pending: {
+    ...f.input.state.pending, revision: revision + 1, summary: { ...f.input.state.pending.summary, specifications: {
+      ...f.input.state.pending.summary.specifications, quint: source,
+    } },
+  } } } });
+  expect(runFormalSpecVerification).toHaveBeenCalledExactlyOnceWith({ quint: [source], alloy: [] }, '/repository',
+    { abortSignal: f.io.signal, modelCheckTimeoutSeconds: 42 });
+  const [prompt, options] = doubles.generateQuint.mock.calls[0]!;
+  expect(JSON.parse(prompt)).toMatchObject({ repositoryDirectory: '/repository', objective: 'Export',
+    acceptanceCriteria: ['Check specifications'], gherkin: 'Feature: Export' });
+  expect(options).toMatchObject({ allowedTools: [], internalAgentIsolation: 'strict-readonly' });
+  expect(doubles.register).not.toHaveBeenCalled();
+  expect(f.request).not.toHaveBeenCalled();
+  const saved = outcome.change!.proposal!.pending!;
+  f.input.state.pending = saved;
+  f.input.state.revision = saved.revision;
+  expect(await f.service.execute(f.input, f.io)).toMatchObject({ kind: 'completed', result: { kind: 'error', code: 'stale_summary' } });
+  expect(runFormalSpecVerification).toHaveBeenCalledOnce();
+});
+
+it.each(['existing', 'failed', 'interrupted'] as const)('keeps the proposal unchanged when Quint verification is %s', async (scenario) => {
+  const f = fixture();
+  const revision = f.input.state.revision;
+  const original = '\nmodule original {}\r\n';
+  f.input.state.pending = { revision, repositoryDirectory: '/repository', summary: {
+    objective: 'Export', outOfScope: [], acceptanceCriteria: ['Check specifications'], constraints: [],
+    specifications: scenario === 'existing' ? { quint: original } : { gherkin: 'Feature: Export' },
+  } };
+  f.input.event.event = { kind: 'human_command', speaker: { namespace: 'human', id: 'test' },
+    command: { kind: 'verify_summary_quint', revision, conversationId: f.input.turn.conversationId } };
+  doubles.generateQuint.mockResolvedValue({ persona: 'quint-proposal', status: 'done',
+    content: '```quint\nmodule generated {}\n```', timestamp: new Date() });
+  const verdict = scenario === 'failed' ? 'failed' : 'passed';
+  vi.mocked(runFormalSpecVerification).mockImplementation(async () => {
+    if (scenario === 'interrupted') f.controller.abort();
+    return { verdict, verificationStarted: true, quint: { status: verdict }, alloy: { status: 'skipped' } };
+  });
+  const outcome = await f.service.execute(f.input, f.io);
+  expect(outcome.kind).toBe(scenario === 'interrupted' ? 'interrupted' : 'completed');
+  expect(outcome.change?.proposal).toBeUndefined();
+  expect(doubles.register).not.toHaveBeenCalled();
+  expect(doubles.generateQuint).toHaveBeenCalledTimes(scenario === 'existing' ? 0 : 1);
+  if (scenario === 'existing') expect(runFormalSpecVerification).toHaveBeenCalledWith(
+    { quint: [original], alloy: [] }, '/repository', expect.any(Object));
 });
 
 it.each([true, false])('uses the sole workspace repository without a proposal when enabled=%s', async (mode) => {

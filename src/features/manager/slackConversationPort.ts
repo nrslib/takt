@@ -16,12 +16,12 @@ import { questionDiscussionMessage, type PendingQuestion } from './inquiryAnswer
 import { buildSlackInquiry, parseSlackInquiryReply, SLACK_INQUIRY_ACTION } from './slackInquiryBlocks.js';
 import { createSlackInquiryDelivery } from './slackInquiryDelivery.js';
 import { formatGoalName } from './goalDisplay.js';
-import { buildSlackGoalProposal, parseSlackGoalProposal, SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS } from './slackGoalProposal.js';
+import { buildSlackGoalProposal, parseSlackGoalProposal, SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS, SLACK_GOAL_VERIFY_QUINT } from './slackGoalProposal.js';
 import type { MarkdownBlock } from '@slack/types';
 import { MAKE_GOAL_COMMAND } from './conversationCommands.js';
 import { makeGoalRequest } from './goalProposalRequest.js';
 
-export { SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS } from './slackGoalProposal.js';
+export { SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS, SLACK_GOAL_VERIFY_QUINT } from './slackGoalProposal.js';
 
 export interface SlackEndpoint extends SlackThread { teamId: string; userId: string }
 
@@ -212,13 +212,13 @@ export function createSlackConversationPort(options: {
     },
     async receiveAction(endpoint: SlackEndpoint, actionId: string, value: string, requestId?: string): Promise<void> {
       if (!accepting) return;
-      if (actionId === SLACK_GOAL_APPROVE || actionId === SLACK_GOAL_DISMISS) {
+      if (actionId === SLACK_GOAL_APPROVE || actionId === SLACK_GOAL_DISMISS || actionId === SLACK_GOAL_VERIFY_QUINT) {
         const fields = parseSlackGoalProposal(value);
         if (fields === undefined) return;
         const revision = fields.revision;
         const command: ConversationCommand = actionId === SLACK_GOAL_APPROVE
           ? { kind: 'approve_summary', revision, conversationId: fields.conversationId, requirePending: true }
-          : { kind: 'dismiss_summary', revision, conversationId: fields.conversationId };
+          : { kind: actionId === SLACK_GOAL_VERIFY_QUINT ? 'verify_summary_quint' : 'dismiss_summary', revision, conversationId: fields.conversationId };
         await submitCommand(endpoint, command, false, fields.conversationId, requestId);
         return;
       }
