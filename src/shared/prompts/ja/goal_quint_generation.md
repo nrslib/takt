@@ -2,6 +2,8 @@
 
 モデルには初期化と遷移を定義し、該当する性質とシナリオを検証できるようにしてください。
 
+固定値は `pure val ids = Set(...)` のように定義し、外部入力用の `const` は使わないでください。引数に型を付ける action には `action revise(id: str): bool = …` のように戻り値の型も書いてください。マップの型は `str -> int` のように書いてください。
+
 {{verifierConstraints}}
 
 {{#if comments}}

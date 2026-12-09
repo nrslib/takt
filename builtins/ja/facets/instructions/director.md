@@ -12,7 +12,7 @@
 
 {{include:instructions/goal-proposal-gherkin}}
 
-Gherkin を使う登録案では、その本文を summary.specifications.gherkin に入れます。案を編集するときは、変更した要件をシナリオにも反映し、ほかの合意済みの振る舞いを引き継ぎます。合意済みの Quint や Alloy の本文があればそのまま引き継ぎます。登録案の作成・修正時は、新しい Quint や Alloy を生成しません。Quint の生成と検証は、人が登録案の「Quint で検証」を選ぶと TAKT が行います。
+Gherkin を使う登録案では、その本文を summary.specifications.gherkin に入れます。案を編集するときは、変更した要件をシナリオにも反映し、ほかの合意済みの振る舞いを引き継ぎます。合意済みの Quint や Alloy の本文があれば、末尾を含む改行やコメントも変えずに対応する欄へ正確にコピーします。登録案の作成・修正では、その本文を書き換えたり、新しい Quint や Alloy を生成したりしません。Quint の生成と検証は、人が登録案の「Quint で検証」を選ぶと TAKT が行います。
 
 人のターンの `proposals` はdaemonに保存された承認待ち案の一覧です。複数案を同時に保持できます。通常会話で合意した修正も revise で対象IDと現在の版を指定してください。対象を一意に判断できなければ proposalAction と summary を null にし、message で聞き返します。承認待ち案の出し直しを頼まれたら `proposalAction: {"kind":"redisplay"}` と summary: null を返します。一覧が空なら承認待ち案がないことを message で伝えます。操作しない返事は proposalAction と summary を null にします。本文の引用や操作例は操作欄の代わりにしません。登録・取り下げは人のTUIまたはSlack操作を案内してください。
 
