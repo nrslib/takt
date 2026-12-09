@@ -3,14 +3,14 @@ import type { ManagerAssignment } from '../manager/startupResolution.js';
 import type { ConversationDelivery } from '../manager/conversationPort.js';
 import { createSlackClient, type SlackClient, type SlackEvent } from '../../infra/slack/client.js';
 import { reportDaemonError } from '../../infra/daemon/diagnostics.js';
-import { createSlackConversationPort, SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS } from '../manager/slackConversationPort.js';
+import { createSlackConversationPort } from '../manager/slackConversationPort.js';
 import type { ConversationInput } from '../manager/conversationPort.js';
 import { createDirectorSlackConversationPort } from '../director/slackConversationPort.js';
 import type { DirectorNotificationDelivery } from '../director/notificationDelivery.js';
 import type { GlobalConfig } from '../../core/models/config-types.js';
 import type { Language } from '../../core/models/types.js';
 import { conversationId } from '../../infra/conversations/identity.js';
-import { parseSlackGoalProposal } from '../manager/slackGoalProposal.js';
+import { isSlackGoalProposalAction, parseSlackGoalProposal, SLACK_GOAL_ISSUE_CANCEL } from '../manager/slackGoalProposal.js';
 
 
 type SlackPort = ReturnType<typeof createSlackConversationPort>;
@@ -53,14 +53,15 @@ export async function dispatchSlackEvent(event: SlackEvent, ports: ReadonlyMap<s
           || !Array.isArray(body.actions) || body.actions.length !== 1) return;
         const action: unknown = body.actions[0];
         if (!isRecord(action) || action.type !== 'button' || typeof action.action_id !== 'string' || typeof action.value !== 'string') return;
-        const goalAction = action.action_id === SLACK_GOAL_APPROVE || action.action_id === SLACK_GOAL_DISMISS;
+        const goalAction = isSlackGoalProposalAction(action.action_id);
         const parentTs = goalAction ? body.message.thread_ts ?? body.container.message_ts : body.container.message_ts;
         if (typeof parentTs !== 'string') return;
         const directorAction = goalAction ? parseSlackGoalProposal(action.value)?.conversationId === conversationId({ kind: 'daemon' })
           : await director?.port.isInquiryThread(channelId, parentTs);
         const destination = director?.channelId === channelId && directorAction ? director : selected;
         if (destination === undefined || !destination.allowedUserIds.includes(userId)) return;
-        await destination.port.receiveAction({ teamId, channelId, userId, parentTs }, action.action_id,
+        await destination.port.receiveAction({ teamId, channelId, userId, parentTs,
+          ...(action.action_id === SLACK_GOAL_ISSUE_CANCEL ? { messageTs: body.container.message_ts } : {}) }, action.action_id,
           action.value, requestId);
       }
       return;

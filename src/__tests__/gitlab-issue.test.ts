@@ -8,7 +8,7 @@
  * with pagination, instead of relying on `glab issue view` JSON output.
  */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const { mockExecFileSync, mockLogError } = vi.hoisted(() => ({
   mockExecFileSync: vi.fn(),
@@ -29,6 +29,42 @@ vi.mock('../shared/utils/index.js', async (importOriginal) => ({
 }));
 
 import { closeIssue, commentOnIssue, fetchIssue, listOpenIssues, createIssue } from '../infra/gitlab/issue.js';
+import { AsyncCommand } from '../infra/daemon/command.js';
+import { GitLabProvider } from '../infra/gitlab/GitLabProvider.js';
+import { parseRemoteRepositoryUrl } from '../infra/git/detect.js';
+
+afterEach(() => vi.restoreAllMocks());
+
+function gitlabIssueApiResponse(body: object) {
+  return { code: 0, signal: null, stdout: Buffer.from(JSON.stringify(body)), stderr: Buffer.alloc(0), truncated: false };
+}
+
+it('uses a verified GitLab project ID to create the tracking Issue', async () => {
+  const run = vi.spyOn(AsyncCommand.prototype, 'run')
+    .mockResolvedValueOnce(gitlabIssueApiResponse({ id: 21, path_with_namespace: 'group/sub/target',
+      web_url: 'https://gitlab.com/group/sub/target', issues_enabled: true }))
+    .mockResolvedValueOnce(gitlabIssueApiResponse({ project_id: 21, iid: 42, web_url: 'https://gitlab.com/group/sub/target/-/issues/42' }));
+  const prepared = await new GitLabProvider().prepareTrackingIssue(parseRemoteRepositoryUrl('git@gitlab.com:group/sub/target.git')!,
+    '/checkout', new AbortController().signal);
+  expect(await prepared.create({ title: 'Approved objective', body: 'Approved criteria\n/close' })).toEqual({
+    number: 42, url: 'https://gitlab.com/group/sub/target/-/issues/42',
+  });
+  expect(run.mock.calls.map(([request]) => request.args)).toEqual([
+    ['api', 'projects/group%2Fsub%2Ftarget', '--hostname', 'gitlab.com'],
+    ['api', 'projects/21/issues', '--hostname', 'gitlab.com', '--method', 'POST', '--input', '-',
+      '--header', 'Content-Type: application/json'],
+  ]);
+  expect(JSON.parse(run.mock.calls[1]![0].input!)).toEqual({ title: 'Approved objective', description: 'Approved criteria\n\\/close' });
+});
+
+it('rejects a moved GitLab project before issuing a create request', async () => {
+  const run = vi.spyOn(AsyncCommand.prototype, 'run')
+    .mockResolvedValueOnce(gitlabIssueApiResponse({ id: 21, path_with_namespace: 'group/sub/renamed',
+      web_url: 'https://gitlab.com/group/sub/renamed', issues_enabled: true }));
+  await expect(new GitLabProvider().prepareTrackingIssue(parseRemoteRepositoryUrl('git@gitlab.com:group/sub/target.git')!,
+    '/checkout', new AbortController().signal)).rejects.toThrow('could not be verified');
+  expect(run).toHaveBeenCalledOnce();
+});
 
 function withGlabApiResponse(body: unknown, nextPath?: string): string {
   const headers = [

@@ -58,6 +58,7 @@ async function submitSecond(context: Context, kind: 'approve_summary' | 'dismiss
   await inspectSecond(context);
   context.app.stdin.write(kind === 'approve_summary' ? UP : DOWN);
   context.app.stdin.write(ENTER);
+  if (kind === 'approve_summary') context.app.stdin.write(ENTER);
   await vi.waitFor(() => expect(context.client.commands()).toEqual([{
     kind, conversationId: context.state.conversationId, proposalId: context.b.proposalId, revision: context.b.revision,
   }]));
@@ -198,6 +199,7 @@ it.each(['reading', 'incomplete'] as const)('keeps saved proposals visible and d
   });
   context.app.stdin.write(UP);
   context.app.stdin.write(ENTER);
+  context.app.stdin.write(ENTER);
   await vi.waitFor(() => expect(context.client.commands()).toEqual([{
     kind: 'approve_summary', conversationId: context.state.conversationId,
     proposalId: context.b.proposalId, revision: context.b.revision,
@@ -222,6 +224,7 @@ it('pages through a proposal list and submits the last proposal rather than the 
   context.app.stdin.write(ENTER);
   await vi.waitFor(() => expect(context.frame()).toContain(last.summary.objective));
   context.app.stdin.write(UP);
+  context.app.stdin.write(ENTER);
   context.app.stdin.write(ENTER);
   await vi.waitFor(() => expect(context.client.commands()).toEqual([{ kind: 'approve_summary',
     conversationId: context.state.conversationId, proposalId: last.proposalId, revision: last.revision }]));
@@ -327,6 +330,7 @@ it('retains a late proposal result after releasing the decision from an idle rec
   await inspectSecond(context);
   context.app.stdin.write(UP);
   context.app.stdin.write(ENTER);
+  context.app.stdin.write(ENTER);
   await vi.waitFor(() => {
     expect(context.client.commands()).toHaveLength(1);
     expect(context.frame()).toContain(getLabel('director.proposals.waiting', 'en'));
@@ -362,6 +366,24 @@ it('returns from detail and list without dismissing a proposal and preserves the
   expect(context.client.commands()).toEqual([]);
   context.app.stdin.write(ENTER);
   await vi.waitFor(() => expect(context.client.commands()).toEqual([{ kind: 'message', text: 'Conversation draft' }]));
+});
+
+it('returns from Issue confirmation to the same Director proposal and carries only the explicit create choice', async () => {
+  const context = fixture();
+  await inspectSecond(context);
+  context.app.stdin.write(UP);
+  context.app.stdin.write(ENTER);
+  await vi.waitFor(() => expect(context.frame()).toContain('Create an issue for this goal?'));
+  context.app.stdin.write(UP);
+  context.app.stdin.write(ESC);
+  await vi.waitFor(() => expect(context.frame()).toContain('Download visible columns'));
+  expect(context.client.commands()).toEqual([]);
+  context.app.stdin.write(ENTER);
+  await vi.waitFor(() => expect(context.frame()).toContain('Create an issue for this goal?'));
+  context.app.stdin.write(UP);
+  context.app.stdin.write(ENTER);
+  await vi.waitFor(() => expect(context.client.commands()).toEqual([{ kind: 'approve_summary', createIssue: true,
+    conversationId: context.state.conversationId, proposalId: context.b.proposalId, revision: context.b.revision }]));
 });
 
 it.each(['revision', 'removal'] as const)('does not carry a chosen approval to a different proposal state after %s', async (change) => {

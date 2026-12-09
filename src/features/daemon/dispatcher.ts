@@ -566,7 +566,8 @@ export class DaemonDispatcher implements DaemonIngress, DaemonBus {
     active.requests.set(id, response);
     const requestSignal = AbortSignal.any([signal, active.abort.signal, active.requestAbort.signal]);
     const context = request.kind === 'handoff_director_goal' && event.kind === 'human_command' && event.command.kind === 'approve_summary'
-      ? [{ kind: 'human_approval', proposalId: event.command.proposalId, revision: event.command.revision }] as const
+      ? [{ kind: 'human_approval', proposalId: event.command.proposalId, revision: event.command.revision,
+        ...(event.command.createIssue === true ? { createIssue: true as const } : {}) }] as const
       : event.kind === 'manager_result' && request.kind === 'notify_director' ? [event] as const
       : request.kind === 'accept_director_message' && request.origin === 'human' && isDirectorHumanInstruction(active.event)
         ? [{ kind: 'human_instruction', occurredAt: active.event.occurredAt }] as const : [];

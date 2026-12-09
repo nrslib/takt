@@ -5,11 +5,15 @@ import { ManagerSummaryDialog } from '../features/manager/ManagerSummaryDialog.j
 import type { Submission } from '../features/manager/conversationPort.js';
 import { getLabel } from '../shared/i18n/index.js';
 import { stripAnsi } from '../shared/utils/text.js';
-import { managerConversationId, mount, showProposal, waitFor, typeAndSubmit, ESC, ENTER, UP, DOWN } from './helpers/manager-tui-fixtures.js';
+import { managerConversationId, mount, showProposal, waitFor, typeAndSubmit, approveSummary, ESC, ENTER, DOWN } from './helpers/manager-tui-fixtures.js';
+
+const proposalReference = { proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, conversationId: managerConversationId };
+const approveCommand = { kind: 'approve_summary', createIssue: false, ...proposalReference };
+const dismissCommand = { kind: 'dismiss_summary', ...proposalReference };
 
 describe.each(['ja', 'en'] as const)('goal proposal confirmation in %s', (lang) => {
   it.each([false, true])('keeps the Manager registration and return-to-conversation choices with approve=%s', (approve) => {
-    const text = stripAnsi(renderToString(createElement(ManagerSummaryDialog, { approve, lang }), { columns: 120 }));
+    const text = stripAnsi(renderToString(createElement(ManagerSummaryDialog, { approve, issueChoice: null, lang }), { columns: 120 }));
     const rows = text.split('\n').slice(1, -1).map((row) => row.replace(/^│\s*|\s*│$/gu, ''));
     expect(rows).toEqual(lang === 'ja' ? [
       'この内容でゴールを登録しますか？', '登録する', '登録せずに会話に戻る',
@@ -61,11 +65,11 @@ describe.each(['ja', 'en'] as const)('goal proposal confirmation in %s', (lang) 
       firstSubmittedFrame = context.app.frames.length;
       return new Promise((resolve) => { respond = resolve; });
     });
-    if (kind === 'approve_summary') context.app.stdin.write(UP);
-    context.app.stdin.write(ENTER);
+    if (kind === 'approve_summary') approveSummary(context);
+    else context.app.stdin.write(ENTER);
     try {
       await waitFor(() => {
-        expect(context.client.commands()).toEqual([{ kind, proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, conversationId: managerConversationId }]);
+        expect(context.client.commands()).toEqual([kind === 'approve_summary' ? approveCommand : dismissCommand]);
         expect(context.app.lastFrame()).not.toContain(getLabel('manager.summary.confirmation', lang));
         expect(context.app.lastFrame()).toContain(lang === 'ja' ? '処理中' : 'Working');
       });
@@ -96,11 +100,10 @@ describe.each(['ja', 'en'] as const)('goal proposal confirmation in %s', (lang) 
     await showProposal(context);
     let respond!: (response: Submission) => void;
     context.client.submit.mockImplementationOnce(() => new Promise((resolve) => { respond = resolve; }));
-    context.app.stdin.write(UP);
-    context.app.stdin.write(ENTER);
+    approveSummary(context);
     try {
       await waitFor(() => {
-        expect(context.client.commands()).toEqual([{ kind: 'approve_summary', proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, conversationId: managerConversationId }]);
+        expect(context.client.commands()).toEqual([approveCommand]);
         expect(context.app.lastFrame()).not.toContain(getLabel('manager.summary.confirmation', lang));
       });
     } finally {
@@ -111,9 +114,7 @@ describe.each(['ja', 'en'] as const)('goal proposal confirmation in %s', (lang) 
       expect(context.app.lastFrame()).toContain('Registration rejected');
     });
     context.app.stdin.write(ENTER);
-    await waitFor(() => expect(context.client.commands()).toEqual([
-      { kind: 'approve_summary', proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, conversationId: managerConversationId }, { kind: 'dismiss_summary', proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, conversationId: managerConversationId },
-    ]));
+    await waitFor(() => expect(context.client.commands()).toEqual([approveCommand, dismissCommand]));
   });
 
   it.each(['rejected', 'disconnected', 'result'] as const)('restores the confirmation with the default choice after registration fails via %s', async (failure) => {
@@ -124,9 +125,8 @@ describe.each(['ja', 'en'] as const)('goal proposal confirmation in %s', (lang) 
     } else if (failure === 'disconnected') {
       context.client.submit.mockRejectedValueOnce(new Error('Registration disconnected'));
     }
-    context.app.stdin.write(UP);
-    context.app.stdin.write(ENTER);
-    await waitFor(() => expect(context.client.commands()).toEqual([{ kind: 'approve_summary', proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, conversationId: managerConversationId }]));
+    approveSummary(context);
+    await waitFor(() => expect(context.client.commands()).toEqual([approveCommand]));
     if (failure === 'result') {
       const operationId = await context.client.operation();
       await waitFor(() => expect(context.app.lastFrame()).not.toContain(getLabel('manager.summary.confirmation', lang)));
@@ -138,9 +138,7 @@ describe.each(['ja', 'en'] as const)('goal proposal confirmation in %s', (lang) 
       expect(context.app.lastFrame()).toContain('Registration');
     });
     context.app.stdin.write(ENTER);
-    await waitFor(() => expect(context.client.commands()).toEqual([
-      { kind: 'approve_summary', proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, conversationId: managerConversationId }, { kind: 'dismiss_summary', proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, conversationId: managerConversationId },
-    ]));
+    await waitFor(() => expect(context.client.commands()).toEqual([approveCommand, dismissCommand]));
   });
 
   it.each([ENTER, DOWN + ENTER, ESC])('dismisses the proposal without registration on %j', async (input) => {
@@ -148,6 +146,6 @@ describe.each(['ja', 'en'] as const)('goal proposal confirmation in %s', (lang) 
     await showProposal(context);
     if (input === DOWN + ENTER) context.app.stdin.write(DOWN);
     context.app.stdin.write(input === DOWN + ENTER ? ENTER : input);
-    await waitFor(() => expect(context.client.commands()).toEqual([{ kind: 'dismiss_summary', proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, conversationId: managerConversationId }]));
+    await waitFor(() => expect(context.client.commands()).toEqual([dismissCommand]));
   });
 });

@@ -16,14 +16,15 @@ import { questionDiscussionMessage, type PendingQuestion } from './inquiryAnswer
 import { buildSlackInquiry, parseSlackInquiryReply, SLACK_INQUIRY_ACTION } from './slackInquiryBlocks.js';
 import { createSlackInquiryDelivery } from './slackInquiryDelivery.js';
 import { formatGoalName } from './goalDisplay.js';
-import { buildSlackGoalProposal, parseSlackGoalProposal, SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS } from './slackGoalProposal.js';
+import { buildSlackGoalProposal, isSlackGoalProposalAction, receiveSlackGoalProposalAction } from './slackGoalProposal.js';
 import type { MarkdownBlock } from '@slack/types';
 import { MAKE_GOAL_COMMAND } from './conversationCommands.js';
 import { makeGoalRequest } from './goalProposalRequest.js';
+import { formatUnconfirmedIssue } from './registrationIssueOutcome.js';
 
 export { SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS } from './slackGoalProposal.js';
 
-export interface SlackEndpoint extends SlackThread { teamId: string; userId: string }
+export interface SlackEndpoint extends SlackThread { teamId: string; userId: string; messageTs?: string }
 
 
 export function createSlackConversationPort(options: {
@@ -124,8 +125,11 @@ export function createSlackConversationPort(options: {
         try {
           if (output.result.kind === 'goal_registered') {
             const goal = output.result.goal;
-            return await options.client.postThreadMessage(target.endpoint, getLabel('manager.goalRegistered', options.language,
-              { name: formatGoalName(goal.objective), id: goal.id, branch: goal.branch }));
+            const message = getLabel('manager.goalRegistered', options.language,
+              { name: formatGoalName(goal.objective), id: goal.id, branch: goal.branch });
+            const issue = goal.trackingIssue === undefined ? undefined : getLabel('manager.trackingIssue', options.language, { url: goal.trackingIssue.url });
+            const warning = output.result.skippedTrackingIssue === undefined ? undefined : formatUnconfirmedIssue(output.result.skippedTrackingIssue, options.language);
+            return await options.client.postThreadMessage(target.endpoint, [message, issue, warning].filter((part) => part !== undefined).join('\n'));
           }
           if (output.result.kind !== 'reply' && output.result.kind !== 'notice' && output.result.kind !== 'error') return { kind: 'delivered' };
           const text = escapeSlackMentions(containsSlackPrBodyCommand(output.result.message)
@@ -211,15 +215,19 @@ export function createSlackConversationPort(options: {
       }
     },
     async receiveAction(endpoint: SlackEndpoint, actionId: string, value: string, requestId?: string): Promise<void> {
-      if (!accepting) return;
-      if (actionId === SLACK_GOAL_APPROVE || actionId === SLACK_GOAL_DISMISS) {
-        const fields = parseSlackGoalProposal(value);
-        if (fields === undefined) return;
-        const revision = fields.revision;
-        const command: ConversationCommand = actionId === SLACK_GOAL_APPROVE
-          ? { kind: 'approve_summary', proposalId: fields.proposalId, revision, conversationId: fields.conversationId, requirePending: true }
-          : { kind: 'dismiss_summary', proposalId: fields.proposalId, revision, conversationId: fields.conversationId };
-        await submitCommand(endpoint, command, false, fields.conversationId, requestId);
+      if (!accepting || endpoint.channelId !== options.channelId) return;
+      if (isSlackGoalProposalAction(actionId)) {
+        try {
+          const resolved = await port.resolve(endpoint);
+          if (!accepting) return;
+          const command = await receiveSlackGoalProposalAction({ actionId, value, endpoint, resolved, client: options.client,
+            conversation: options.input, delivery: port.delivery, language: options.language });
+          if (command?.kind === 'approve_summary' || command?.kind === 'dismiss_summary') {
+            await submitCommand(endpoint, command, false, resolved.conversationId, requestId);
+          }
+        } catch (error) {
+          await options.client.postThreadMessage(endpoint, escapeSlackMentions(conversationErrorResult(error, options.language).message));
+        }
         return;
       }
       const binding = await bindings.find(endpoint.channelId, endpoint.parentTs);

@@ -460,6 +460,7 @@ it.each(['enter', 'escape'] as const)('blocks inquiry entry during registration 
   try {
     app!.stdin.write('\x1b[A');
     app!.stdin.write('\r');
+    app!.stdin.write('\r');
     await waitFor(() => expect(approval).toHaveBeenCalledOnce());
     app!.stdin.write('会話の下書き');
     await waitFor(() => expect(app!.lastFrame()).toContain('会話の下書き'));

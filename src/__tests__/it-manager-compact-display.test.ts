@@ -513,8 +513,9 @@ describe('manager summary transcript and terminal height', () => {
         for (const value of summaryValues(summary).slice(1)) expect(text.split(value)).toHaveLength(2);
       }
       expect(text.indexOf(previous.objective)).toBeLessThan(text.indexOf(next.objective));
-      context.stdin.write(UP); context.stdin.write(ENTER);
-      await waitFor(() => expect(context.client.commands().at(-1)).toEqual({ kind: 'approve_summary', proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 5, conversationId: managerConversationId }));
+      context.stdin.write(UP); context.stdin.write(ENTER); context.stdin.write(ENTER);
+      await waitFor(() => expect(context.client.commands().at(-1)).toEqual({ kind: 'approve_summary', createIssue: false,
+        proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 5, conversationId: managerConversationId }));
     } finally { context.dispose(); }
   });
 

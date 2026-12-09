@@ -325,19 +325,29 @@ it('posts inquiry changes from delivery and routes a bound reply through a lazy 
   expect(sdk.post).toHaveBeenLastCalledWith(expect.objectContaining({ thread_ts: parentTs }));
 });
 it.each(['approve_summary', 'dismiss_summary'] as const)('keeps revision and conversation identity through a Slack %s button', async (kind) => {
-  await emit({ type: 'interactive', body: { type: 'block_actions', team: { id: 'T1' }, channel: { id: 'C1' }, user: { id: 'U1' },
+  const pending = { proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, repositoryDirectory,
+    summary: { objective: 'work', outOfScope: [], acceptanceCriteria: ['done'], constraints: [] } };
+  items = [{ kind: 'state', state: { conversationId: id, assignment, revision: 4, proposals: [pending], approvals: [], running: null, interrupted: false } }];
+  const click = (actionId: string) => emit({ type: 'interactive', body: { type: 'block_actions', team: { id: 'T1' }, channel: { id: 'C1' }, user: { id: 'U1' },
     container: { type: 'message', channel_id: 'C1', message_ts: 'proposal' }, message: { ts: 'proposal', thread_ts: 'origin' },
-    actions: [{ type: 'button', action_id: kind === 'approve_summary' ? 'takt_goal_approve' : 'takt_goal_dismiss', value: JSON.stringify({ conversationId: id, proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4 }) }] } });
+    actions: [{ type: 'button', action_id: actionId, value: JSON.stringify({ conversationId: id, proposalId: pending.proposalId, revision: pending.revision }) }] } });
+  if (kind === 'approve_summary') {
+    await click('takt_goal_approve');
+    expect(events).toEqual([]);
+    expect(sdk.post).toHaveBeenLastCalledWith(expect.objectContaining({ thread_ts: 'origin', text: 'Create an issue for this goal?' }));
+    await click('takt_goal_issue_create');
+  } else await click('takt_goal_dismiss');
   expect(events).toHaveLength(1);
   expect(events[0]!.event).toMatchObject({ kind: 'human_command', command: { kind, proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, conversationId: id,
-    ...(kind === 'approve_summary' ? { requirePending: true } : {}) } });
+    ...(kind === 'approve_summary' ? { requirePending: true, createIssue: true } : {}) } });
   expect(sdk.post).toHaveBeenLastCalledWith(expect.objectContaining({ thread_ts: 'origin' }));
 });
 it.each(['takt_goal_approve', 'takt_goal_dismiss'])('rejects a Slack %s button for another conversation before admission', async (actionId) => {
   const foreign = conversationId({ kind: 'repository', repositoryDirectory: '/other' });
   await emit({ type: 'interactive', body: { type: 'block_actions', team: { id: 'T1' }, channel: { id: 'C1' }, user: { id: 'U1' },
     container: { type: 'message', channel_id: 'C1', message_ts: 'proposal' }, message: { ts: 'proposal', thread_ts: 'origin' },
-    actions: [{ type: 'button', action_id: actionId, value: JSON.stringify({ conversationId: foreign, revision: 4 }) }] } });
+    actions: [{ type: 'button', action_id: actionId, value: JSON.stringify({ conversationId: foreign, revision: 4,
+      proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' }) }] } });
   expect(events).toEqual([]);
   expect(ingress.accept).not.toHaveBeenCalled();
 });

@@ -36,7 +36,7 @@ export function useManagerInput({
   selectTarget: (target: ManagerSelectedTarget) => void;
   confirmGoalOperation: (target: ManagerGoalConfirmationTarget) => Promise<void>;
   saveAnswer: SaveManagerAnswer;
-  register: (proposal: PendingSummary) => Promise<void>;
+  register: (proposal: PendingSummary, createIssue: boolean) => Promise<void>;
   onInputUnavailable: (confirming: ManagerGoalConfirmationTarget['kind']) => void;
   openMenu: (kind: ManagerSelectionCommand) => void;
   isEpicsOpen: () => boolean;
@@ -60,7 +60,7 @@ export function useManagerInput({
   };
   const insertText = (text: string, kind: 'insert' | 'paste' = 'insert'): void => {
     if (exiting.current || savingAnswer.current) return;
-    if (selection.isOpen() || isEpicsOpen()) return;
+    if (selection.isOpen() || isEpicsOpen() || summaryApproval.isChoosingIssue()) return;
     if (abortTarget !== null) { onInputUnavailable(abortTarget.kind); return; }
     if (answerTarget !== null) questionAnswer.switchToFreeText();
     if (answerTarget?.stage === 'report') return;
@@ -79,6 +79,7 @@ export function useManagerInput({
       onExit();
       return;
     }
+    if (summaryApproval.handleIssueInput(pending, key, canApprove && !submittingProposal.current, register)) return;
     if (images.hasPending()) { images.defer(() => currentHandlers.current?.handleInput(input, key)); return; }
     if (savingAnswer.current) return;
     if (answerTarget === null && !selection.isOpen() && abortTarget === null && !isEpicsOpen()) {
@@ -143,7 +144,7 @@ export function useManagerInput({
       && (key.escape || (editorRef.current.text === ''
         && (key.upArrow || key.downArrow || (editKey === null && !key.return)
           || (key.return && !key.shift && !key.meta))))) {
-      if (summaryApproval.handleInput(pending, key, register)) return;
+      if (summaryApproval.handleInput(pending, key)) return;
     }
     if (submitInput) {
       if (key.shift || key.meta) {

@@ -1863,7 +1863,13 @@ it('continues ordinary TUI consultation without saving or displaying an unsolici
   expect(registration).not.toHaveBeenCalled();
 });
 
-it('regenerates with /make-goal on the same screen and registers the new proposal only with Up and Enter', async () => {
+function confirmApprovalWithoutIssue(app: ReturnType<typeof render>): void {
+  app.stdin.write('\x1b[A');
+  app.stdin.write('\r');
+  app.stdin.write('\r');
+}
+
+it('regenerates with /make-goal and registers only the new proposal after confirming the Issue choice on the same screen', async () => {
   const outputs: unknown[] = []; client.onOutput((output) => outputs.push(output));
   const summary = { objective: 'Replacement JSON export', outOfScope: ['CSV'], acceptanceCriteria: ['JSON exists'], constraints: [] };
   const generate = vi.fn(async (_input: ManagerTurnInput) => ({ message: 'Replacement ready', summary, sessionId: 'session', assignment }));
@@ -1906,8 +1912,7 @@ it('regenerates with /make-goal on the same screen and registers the new proposa
   registration.mockImplementation(async ({ id, objective, outOfScope, acceptanceCriteria, constraints }) => {
     const goal = { ...goalRecord(), id, objective, outOfScope, acceptanceCriteria, constraints }; saveGoal(goal); return goal;
   });
-  app.stdin.write('\x1b[A');
-  app.stdin.write('\r');
+  confirmApprovalWithoutIssue(app);
   await waitFor(async () => expect(((await new ConversationStateStore(directory).read(record.id))?.record?.approvals[0] ?? null))
     .toMatchObject({ proposalId, revision: 5, state: 'registered' }));
   const receipt = ((await new ConversationStateStore(directory).read(record.id))?.record!.approvals[0] ?? null)!;
@@ -1945,9 +1950,9 @@ it.each(['response', 'transfer'] as const)('approves the displayed proposal once
     await waitFor(() => expect(service.snapshot).toHaveBeenCalled());
     expect.soft(app.lastFrame()).not.toContain(getLabel('manager.conversation.reading', 'en'));
     expect.soft(app.lastFrame()!.replace(/\s/gu, '')).toContain(getLabel('manager.summaryInputHint', 'en').replace(/\s/gu, ''));
-    app.stdin.write('\x1b[A');
-    app.stdin.write('\r');
-    await waitFor(() => expect(submissions).toHaveBeenCalledExactlyOnceWith({ proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', kind: 'approve_summary', revision: 4, conversationId: conversationRecord(repository).id }, undefined));
+    confirmApprovalWithoutIssue(app);
+    await waitFor(() => expect(submissions).toHaveBeenCalledExactlyOnceWith({ proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', kind: 'approve_summary',
+      createIssue: false, revision: 4, conversationId: conversationRecord(repository).id }, undefined));
     expect(connection.mock.calls.filter(([bytes]) => String(bytes).includes('"kind":"approve_summary"'))).toHaveLength(1);
     const record = conversationRecord(repository);
     await waitFor(async () => expect(((await new ConversationStateStore(directory).read(record.id))?.record?.approvals[0] ?? null))
@@ -1980,8 +1985,7 @@ it('does not send approval before the initial transfer ends and enables it on th
       expect(app.lastFrame()).toContain('CSV出力');
       expect(app.lastFrame()).toContain(getLabel('manager.conversation.reading', 'en'));
     });
-    app.stdin.write('\x1b[A');
-    app.stdin.write('\r');
+    confirmApprovalWithoutIssue(app);
     await new Promise<void>((resolve) => { setImmediate(resolve); });
     expect(submissions).not.toHaveBeenCalled();
     expect(client.getSnapshot().readStatus).not.toBe('complete');
@@ -1992,10 +1996,10 @@ it('does not send approval before the initial transfer ends and enables it on th
     expect(app.lastFrame()).not.toContain(getLabel('manager.conversation.incomplete', 'en'));
     expect(app.lastFrame()!.replace(/\s/gu, '')).toContain(getLabel('manager.summaryInputHint', 'en').replace(/\s/gu, ''));
   });
-    app.stdin.write('\x1b[A');
-    app.stdin.write('\r');
+    confirmApprovalWithoutIssue(app);
     await waitFor(() => expect(submissions).toHaveBeenCalledOnce());
-    expect(submissions.mock.calls[0]![0]).toEqual({ kind: 'approve_summary', proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, conversationId: conversationRecord(repository).id });
+    expect(submissions.mock.calls[0]![0]).toEqual({ kind: 'approve_summary', createIssue: false, proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      revision: 4, conversationId: conversationRecord(repository).id });
     expect(await submissions.mock.results[0]!.value).toMatchObject({ kind: 'accepted' });
   } finally { released.release(); app.unmount(); }
 });
@@ -2038,8 +2042,7 @@ it.each(['read failure', 'disconnect'] as const)('blocks approval after a backgr
       expect(app.lastFrame()).toContain(getLabel('manager.conversation.reading', 'en'));
       expect(app.lastFrame()).toContain('CSV出力');
     });
-    app.stdin.write('\x1b[A');
-    app.stdin.write('\r');
+    confirmApprovalWithoutIssue(app);
     await new Promise<void>((resolve) => { setImmediate(resolve); });
     expect(submissions).not.toHaveBeenCalled();
     expect(client.getSnapshot().readStatus).not.toBe('complete');
@@ -2050,10 +2053,10 @@ it.each(['read failure', 'disconnect'] as const)('blocks approval after a backgr
     expect(app.lastFrame()).not.toContain(getLabel('manager.conversation.incomplete', 'en'));
     expect(app.lastFrame()!.replace(/\s/gu, '')).toContain(getLabel('manager.summaryInputHint', 'en').replace(/\s/gu, ''));
   });
-    app.stdin.write('\x1b[A');
-    app.stdin.write('\r');
+    confirmApprovalWithoutIssue(app);
     await waitFor(() => expect(submissions).toHaveBeenCalledOnce());
-    expect(submissions.mock.calls[0]![0]).toEqual({ kind: 'approve_summary', proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, conversationId: conversationRecord(repository).id });
+    expect(submissions.mock.calls[0]![0]).toEqual({ kind: 'approve_summary', createIssue: false, proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      revision: 4, conversationId: conversationRecord(repository).id });
     expect(await submissions.mock.results[0]!.value).toMatchObject({ kind: 'accepted' });
   } finally { released.release(); await refreshing?.catch(() => {}); app.unmount(); }
 });
@@ -2120,8 +2123,9 @@ it.each([
     const openWrite = connection.mock.calls.findIndex(([bytes]) => String(bytes).includes('"method":"open"'));
     const socket = connection.mock.contexts[openWrite] as net.Socket;
     const submissions = vi.spyOn(client, 'submit');
+    const choice = kind === 'approve_summary' ? { createIssue: false } : {};
     if (concurrent) socket.cork();
-    if (kind === 'approve_summary') { app.stdin.write('\x1b[A'); app.stdin.write('\r'); }
+    if (kind === 'approve_summary') confirmApprovalWithoutIssue(app);
     else app.stdin.write('\x1b[27u');
     await waitFor(() => expect(submissions).toHaveBeenCalledOnce());
     let refreshed: Promise<void> | undefined;
@@ -2143,14 +2147,15 @@ it.each([
     expect(transfer.indexOf('response')).toBeLessThan(transfer.indexOf('transfer_start'));
     expect(transfer.indexOf('transfer_start')).toBeLessThan(transfer.indexOf('transfer_end'));
     expect(transfer).not.toContain('cancel');
-    expect(submissions.mock.calls.map(([command]) => command)).toEqual([{ kind, proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, conversationId: selected.conversationId }]);
+    expect(submissions.mock.calls.map(([command]) => command)).toEqual([{ kind, ...choice, proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      revision: 4, conversationId: selected.conversationId }]);
     expect(((await fixture.store.read(selected.conversationId))?.record?.approvals[0] ?? null)).toBeNull();
     expect(registration).not.toHaveBeenCalled();
     expect((await new GoalStore(repository).list()).goals).toEqual([]);
-    if (kind === 'approve_summary') { app.stdin.write('\x1b[A'); app.stdin.write('\r'); }
+    if (kind === 'approve_summary') confirmApprovalWithoutIssue(app);
     else app.stdin.write('\x1b[27u');
     await waitFor(() => expect(submissions).toHaveBeenCalledTimes(2));
-    expect(submissions.mock.calls[1]![0]).toEqual({ kind, proposalId: pending.proposalId, revision: 5, conversationId: selected.conversationId });
+    expect(submissions.mock.calls[1]![0]).toEqual({ kind, ...choice, proposalId: pending.proposalId, revision: 5, conversationId: selected.conversationId });
     expect(await submissions.mock.results[1]!.value).toMatchObject({ kind: 'accepted' });
     await waitFor(async () => expect((await fixture.store.read(selected.conversationId))?.record).toMatchObject({ proposals: [], running: null }));
     if (kind === 'approve_summary') {

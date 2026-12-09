@@ -54,7 +54,9 @@ Press `Ctrl+P` in the TUI to open “Goal proposals.” The list shows the ID, r
 
 The list reflects pending proposals saved by the daemon. Registration or dismissal applies only to the selected proposal and keeps the others. Acceptance and completion are separate; check the displayed result. An attempt to act on an older revision or an already processed proposal displays the rejection reason. Discussing changes or using `/clear` to reset the conversation session keeps pending proposals.
 
-Clicking the registration button durably hands the agreed original to the selected manager. Handoff completion is separate from registration completion. The manager registers one goal when a single repository can satisfy it, or an Epic with repository-specific child goals when several repositories must change. No second approval of the same proposal in manager is required.
+Select **Register goal** to open the Issue confirmation. The TUI initially selects **Do not create an issue**. Press `Esc` to return to the proposal details, or confirm either choice to save the agreement and hand it to the assigned manager.
+
+Handoff completion is separate from registration completion. The manager registers one goal when a single repository can satisfy it, or an Epic with repository-specific child goals when several repositories must change. If you choose **Create issue**, TAKT creates one tracking issue on the proposal repository’s `origin` and links it to the goal or Epic. No second approval of the same proposal in manager is required.
 
 The objective, acceptance criteria, Gherkin, constraints, and scope exclusions are preserved. The Epic's creation history retains the original, and every acceptance criterion belongs to a child goal. If the agreement must change, the manager calls `takt_register_director_goal` with `decision: { kind: 'return', reason }` to return the approved original and the reason registration cannot proceed to Director without creating a human inquiry, goal, or Epic. Director's AI reads the saved original and reason and discusses revisions with the human in the Director conversation. Returning ends that handoff; answers and restarts never resume registration of the original proposal. A new human registration-button action sends the revised proposal as a new handoff. Goals retain `creationOrigin: director`, initial `questionRoute: director`, and the approved proposal revision. AI output and ordinary relayed messages grant no approval.
 
@@ -73,7 +75,7 @@ director:
 
 Use the same Slack App as manager and invite the bot to the director channel. Set `TAKT_SLACK_APP_TOKEN` and `TAKT_SLACK_BOT_TOKEN` in the shell that starts the daemon. Keep tokens out of configuration files. Restart the daemon after changing Slack settings. See the [configuration guide](./configuration.md#slack-conversations-with-director) for setup.
 
-Proposals also appear in the configured channel. Click “Register goal” to hand the proposal to its manager or “Dismiss proposal” to dismiss. In Japanese these buttons are “登録する” and “登録案を取り下げる.” Confirm the current proposal rather than an older revision.
+Proposals also appear in the configured channel. Click **Register goal** and confirm the Issue choice in the thread, or click **Dismiss proposal** to dismiss the proposal. Check the proposal revision before proceeding.
 
 Ask director to show the proposals again, for example with “登録案出して.” Slack receives a new post with registration buttons for each pending proposal. Previous posts are left unchanged. Actions on outdated buttons are rejected after checking the proposal ID and revision. The same conversation in the TUI shows a summary of the list.
 

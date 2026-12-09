@@ -14,7 +14,7 @@ export type ConversationDisplayAssignment = ManagerAssignment | { readonly kind:
 
 export type ConversationCommand =
   | { kind: 'message'; text: string; display?: boolean; requestProposal?: boolean; imageAttachmentIds?: string[] }
-  | { kind: 'approve_summary'; proposalId: string; revision: number; conversationId: string; requirePending?: boolean }
+  | { kind: 'approve_summary'; proposalId: string; revision: number; conversationId: string; requirePending?: boolean; createIssue?: boolean }
   | { kind: 'dismiss_summary'; proposalId: string; revision: number; conversationId: string }
   | { kind: 'propose_summary'; conversationId: string; repositoryDirectory?: string; summary: ManagerGoalSummary }
   | { kind: 'answer_question'; target: QuestionTarget; questionId: string; answer: GoalAnswerInput;
@@ -68,7 +68,7 @@ export type OperationResult =
   | { kind: 'reply'; message: string }
   | { kind: 'notice'; message: string }
   | { kind: 'proposal_created'; proposal: { revision: number; repositoryDirectory: string }; message: string }
-  | { kind: 'goal_registered'; goal: Goal }
+  | { kind: 'goal_registered'; goal: Goal; skippedTrackingIssue?: import('../../infra/goals/registration-issue-schema.js').TrackingIssueAttempt }
   | { kind: 'answer_saved'; answerSaved: boolean; message: string }
   | { kind: 'error'; code: string; message: string; answerSaved?: boolean };
 export type PortOutput =

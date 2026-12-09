@@ -192,11 +192,15 @@ export class DaemonConversations implements ConversationOwner {
       if (progress.state !== 'returned') {
         const ids = [...progress.createdGoalIds, ...(progress.epicId === undefined ? [] : [progress.epicId])].join(', ');
         const language = (await globalDaemonConfiguration(this.routing.directory)).language ?? 'en';
+        const failureReason = progress.registrationIssue?.state === 'started'
+          ? formatUnconfirmedIssue(progress.registrationIssue, language) : progress.error ?? reason;
         const message = progress.state === 'failed'
-          ? getLabel('director.registrationFailed', language, { reason: progress.error ?? reason, ids })
+          ? getLabel('director.registrationFailed', language, { reason: failureReason, ids })
           : getLabel('director.registrationCompleted', language, { kind: progress.decision?.kind === 'epic' ? 'Epic' : 'Goal', ids });
+        const issue = progress.registrationIssue?.state === 'created'
+          ? '\n' + getLabel('manager.trackingIssue', language, { url: progress.registrationIssue.issue.url }) : '';
         await this.notification(registration.directorConversationId,
-          { id: `director-registration-${result.operationId}`, message }, new AbortController().signal);
+          { id: `director-registration-${result.operationId}`, message: message + issue }, new AbortController().signal);
       }
     }
     if (result.outcome.kind !== 'deferred' && result.event.event.kind === 'director_message' && !isDirectorDelegation(result.event)) {
@@ -401,3 +405,4 @@ export class DaemonConversations implements ConversationOwner {
     await Promise.all([...this.deliveries]);
   }
 }
+import { formatUnconfirmedIssue } from '../manager/registrationIssueOutcome.js';

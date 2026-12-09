@@ -1,6 +1,7 @@
 import { Box, Text } from 'ink';
 import { getLabel } from '../../shared/i18n/index.js';
 import type { useDirectorProposals } from './useDirectorProposals.js';
+import { RegistrationIssueChoice } from '../manager/RegistrationIssueChoice.js';
 
 export function DirectorProposalDialog({ proposals, lang }: {
   proposals: ReturnType<typeof useDirectorProposals>;
@@ -19,6 +20,10 @@ export function DirectorProposalDialog({ proposals, lang }: {
           <Text wrap="truncate-end">{entry.objective}</Text>
         </Box>)}
       <Text dimColor>{label('listHint')}</Text>
+    </> : view.detail.createIssue !== undefined ? <>
+      {proposals.selected !== undefined && <Text>{proposals.selected.proposalId} (v{proposals.selected.revision})</Text>}
+      <RegistrationIssueChoice createIssue={view.detail.createIssue} lang={lang} />
+      <Text dimColor>{getLabel(proposals.canDecide ? 'manager.summary.issueHint' : 'director.proposals.readOnlyHint', lang)}</Text>
     </> : <>
       {proposals.selected !== undefined && <Text>{proposals.selected.proposalId} (v{proposals.selected.revision})</Text>}
       <Text>{proposals.detail.join('\n')}</Text>

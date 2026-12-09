@@ -267,10 +267,13 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
       setEntries([]);
       setTranscriptGeneration((generation) => generation + 1);
     }
-    if (result.kind === 'goal_registered') append(getLabel('manager.goalRegistered', lang, {
-      name: formatGoalName(result.goal.objective), id: result.goal.id, branch: result.goal.branch,
-    }));
-    else {
+    if (result.kind === 'goal_registered') {
+      append(getLabel('manager.goalRegistered', lang, {
+        name: formatGoalName(result.goal.objective), id: result.goal.id, branch: result.goal.branch,
+      }));
+      if (result.goal.trackingIssue !== undefined) append(getLabel('manager.trackingIssue', lang, { url: result.goal.trackingIssue.url }));
+      if (result.skippedTrackingIssue !== undefined) append(formatUnconfirmedIssue(result.skippedTrackingIssue, lang));
+    } else {
       const message = goal !== undefined && result.kind === 'notice'
         ? formatGoalName(goal.objective) + '\n' + result.message : result.message;
       append(message, result.kind === 'reply' ? 'assistant' : 'system');
@@ -380,7 +383,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     }, refreshIntervalMs);
     return () => { mounted.current = false; clearInterval(timer); unsubscribeState(); unsubscribe(); client.close(); };
   }, [client]);
-  const register = async (proposal: PendingSummary): Promise<void> => {
+  const register = async (proposal: PendingSummary, createIssue: boolean): Promise<void> => {
     const current = client.getSnapshot();
     if (current.connection !== 'connected' || current.readStatus !== 'complete'
       || submittingProposal.current || current.state?.proposals[0]?.proposalId !== proposal.proposalId
@@ -391,7 +394,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     dismissProposalOperation.current = null;
     dismissProposalAcceptedSequence.current = null;
     resetChoice();
-    if (await send({ kind: 'approve_summary', proposalId: proposal.proposalId, revision: proposal.revision, conversationId }) === null) {
+    if (await send({ kind: 'approve_summary', proposalId: proposal.proposalId, revision: proposal.revision, conversationId, createIssue }) === null) {
       proposalSubmission.current = null;
       submittingProposal.current = false;
     }
@@ -496,7 +499,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     : getLabel(repositoryDirectories.length > 1 ? 'manager.assignmentHeadingMultiple' : 'manager.assignmentHeading', lang, {
       name: toSingleLineText(basename(headingRepository)), count: String(repositoryDirectories.length - 1),
     });
-  const inputHint = getLabel(selectingSummary
+  const inputHint = getLabel(summaryApproval.issueChoice !== null ? 'manager.summary.issueHint' : selectingSummary
     ? (busy ? 'manager.summaryInputHintWorking' : 'manager.summaryInputHint')
     : 'manager.inputHint', lang);
   const hintSeparator = selectingSummary ? ' / ' : '  ';
@@ -605,7 +608,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     {selection.selection !== null && <ManagerSelectionDialog selection={selection.selection} lang={lang} />}
     {answerTarget !== null && selection.selection === null && <ManagerAnswerDialog answerTarget={answerTarget} bodyText={questionAnswer.bodyText} bodyRange={questionAnswer.bodyRange} lang={lang} />}
     {!epicsOpen && abortTarget !== null && selection.selection === null && <ManagerAbortDialog abortTarget={abortTarget} approve={approve} lang={lang} />}
-    {summaryVisible && <ManagerSummaryDialog approve={approve} lang={lang} />}
+    {summaryVisible && <ManagerSummaryDialog approve={approve} issueChoice={summaryApproval.issueChoice} lang={lang} />}
     {!epicsOpen && toolHeight > 0 && <ToolActivityView page={tools.page(toolHeight)} state={tools.state} labels={tools.labels} height={toolHeight} />}
     {imageNotice !== null && <Text color="red">{imageNotice}</Text>}
     <StatusLine busy={busy} label={statusLabel} streamed="" />
@@ -634,3 +637,4 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     </Box>
   </Box>;
 }
+import { formatUnconfirmedIssue } from './registrationIssueOutcome.js';

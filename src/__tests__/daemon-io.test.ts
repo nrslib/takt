@@ -13,14 +13,14 @@ vi.mock('../infra/daemon/privateFile.js', () => ({
   readPrivateFile: vi.fn(), hasCode: (error: unknown, code: string) => error instanceof Error && 'code' in error && error.code === code,
 }));
 const request = { executable: '/tool', args: ['a b', '$(literal)'], cwd: '/repo', env: { LANG: 'C' }, maxOutputBytes: 8 };
-function processDouble() {
+function processDouble(stdin: PassThrough | null = null) {
   const close = deferred<ManagedProcessExit>();
   const exit = deferred<ManagedProcessExit>();
   const terminating = deferred<void>();
   const stopped = deferred<void>();
   const stdout = new PassThrough();
   const stderr = new PassThrough();
-  const child = Object.assign(new EventEmitter(), { pid: 123, stdout, stderr }) as unknown as ChildProcess;
+  const child = Object.assign(new EventEmitter(), { pid: 123, stdin, stdout, stderr }) as unknown as ChildProcess;
   const terminate = vi.fn(async () => { terminating.resolve(); await stopped.promise; });
   vi.mocked(spawnManagedProcess).mockImplementation((_command, _args, _options, signal) => {
     const wait = async () => {
@@ -36,6 +36,19 @@ function processDouble() {
 afterEach(() => { vi.restoreAllMocks(); vi.clearAllMocks(); vi.useRealTimers(); });
 
 describe('bounded asynchronous commands', () => {
+  it('pipes the optional input and closes stdin before accepting the command result', async () => {
+    const stdin = new PassThrough();
+    const chunks: Buffer[] = [];
+    stdin.on('data', (chunk: Buffer) => chunks.push(chunk));
+    const h = processDouble(stdin);
+    const input = '{"description":"Title and body on stdin"}';
+    const run = new AsyncCommand().run({ ...request, input }, { signal: new AbortController().signal, timeoutMs: 5000 });
+    h.close.resolve({ code: 0, signal: null });
+    expect((await run).code).toBe(0);
+    expect(stdin.writableFinished).toBe(true);
+    expect(Buffer.concat(chunks).toString()).toBe(input);
+    expect(vi.mocked(spawnManagedProcess).mock.calls[0]?.[2]?.stdio).toEqual(['pipe', 'pipe', 'pipe']);
+  });
   it('passes argv and environment without a shell, and returns both bounded streams after close', async () => {
     const h = processDouble();
     const run = new AsyncCommand().run(request, { signal: new AbortController().signal, timeoutMs: 5000 });

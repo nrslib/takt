@@ -387,7 +387,12 @@ async function click(f: Fixture, proposal: Proposal, action = SLACK_GOAL_APPROVE
   }));
   expect(post).toBeDefined();
   const button = buttons(post![1].blocks).find((button) => button.action_id === action)!;
+  const priorReplies = f.client.postThreadMessage.mock.calls.length;
   await f.receive(actionEvent(button.action_id, button.value, userId, post![0]));
+  if (action !== SLACK_GOAL_APPROVE) return;
+  const skip = f.client.postThreadMessage.mock.calls.slice(priorReplies).flatMap(([, , blocks]) => buttons(blocks ?? []))
+    .find((candidate) => candidate.text.text === '作らない');
+  if (skip !== undefined) await f.receive(actionEvent(skip.action_id, skip.value, userId, post![0]));
 }
 async function revise(f: Fixture, proposal: Proposal) {
   f.execute.mockImplementationOnce(async () => ({ message: '登録案を更新しました', proposalAction: {
