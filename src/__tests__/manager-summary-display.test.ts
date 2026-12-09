@@ -4,7 +4,7 @@ import { getLabel } from '../shared/i18n/index.js';
 import { formatPendingSummary, goalObjectiveHeading } from '../features/manager/summaryDisplay.js';
 
 function proposal(): PendingSummary {
-  return { revision: 4, repositoryDirectory: '/test/repository', summary: {
+  return { proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, repositoryDirectory: '/test/repository', summary: {
     objective: 'Export the data', outOfScope: ['Notifications'],
     acceptanceCriteria: Array.from({ length: 12 }, (_, index) => `Criterion ${String(index + 1).padStart(2, '0')}`),
     constraints: ['Use the mock provider'], startBranch: 'release', integrationBranch: 'main',
@@ -54,7 +54,7 @@ describe.each(['ja', 'en'] as const)('formatPendingSummary in %s', (lang) => {
   });
 
   it('sanitizes each value before joining it without consuming the following field', () => {
-    const pending: PendingSummary = { revision: 4, repositoryDirectory: '/test/\x1b[31mrepository\x1b[0m', summary: {
+    const pending: PendingSummary = { proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, repositoryDirectory: '/test/\x1b[31mrepository\x1b[0m', summary: {
       objective: 'Objective\x1b[', outOfScope: ['Excluded\x1b[', 'Next exclusion'],
       acceptanceCriteria: ['\x1b[31mCriterion\x1b[0m', 'Next criterion'], constraints: ['Constraint\x1b[', 'Next constraint'],
       startBranch: 'release\x1b[', integrationBranch: 'main\x1b[',

@@ -41,19 +41,29 @@ export const PortBindingSchema = z.object({
   port: nonempty, key: nonempty, counterpart: ConversationActorSchema,
 }).strict();
 export const PendingSummarySchema = z.object({
+  proposalId: z.uuid(),
   revision: revision.refine((value) => value > 0),
   managerId: z.string().regex(/^manager-[a-f0-9]{64}$/).optional(),
   repositoryDirectory: repository, summary: GoalSummarySchema,
 }).strict();
 export const ApprovalSchema = z.union([z.object({
+  proposalId: z.uuid(),
   revision: revision.refine((value) => value > 0), goalId: z.uuid(),
   managerId: z.string().regex(/^manager-[a-f0-9]{64}$/).optional(),
   repositoryDirectory: repository, state: z.enum(['reserved', 'registered']),
 }).strict(), z.object({
+  proposalId: z.uuid(),
   state: z.literal('handed_off'), revision: revision.refine((value) => value > 0),
   operationId: nonempty, managerId: z.string().regex(/^manager-[a-f0-9]{64}$/),
   repositoryDirectory: repository,
+}).strict(), z.object({
+  state: z.literal('dismissed'), proposalId: z.uuid(), revision: revision.refine((value) => value > 0),
+  repositoryDirectory: repository, managerId: z.string().regex(/^manager-[a-f0-9]{64}$/).optional(),
 }).strict()]);
+export const ProposalsSchema = z.array(PendingSummarySchema).refine(
+  (values) => new Set(values.map((value) => value.proposalId)).size === values.length,
+  { message: 'Duplicate proposal ID' });
+export const RegistrationRecoverySchema = PendingSummarySchema.omit({ proposalId: true }).extend({ goalId: z.uuid() }).strict();
 export const RunningOperationSchema = z.object({
   operationId: z.uuid(),
   directorConversationId: directorConversationId.optional(),
@@ -64,7 +74,7 @@ export const RunningOperationSchema = z.object({
   }).strict(),
 }).strict();
 export const ConversationRecordSchema = z.object({
-  schemaVersion: z.literal(1), id: ConversationIdSchema, agent: nonempty,
+  schemaVersion: z.literal(2), id: ConversationIdSchema, agent: nonempty,
   assignment: ConversationAssignmentSchema,
   counterpart: ConversationActorSchema, lastSpeaker: ConversationActorSchema.nullable(),
   provider: nonempty, model: z.string().nullable(), sessionId: nonempty.nullable(),
@@ -74,7 +84,8 @@ export const ConversationRecordSchema = z.object({
   interruptedImageAttachmentIds: z.array(z.uuid()).optional(),
   sessionImageAttachmentIds: z.array(z.uuid()).optional(),
   bindings: z.array(PortBindingSchema), revision,
-  pending: PendingSummarySchema.nullable(), approval: ApprovalSchema.nullable(),
+  proposals: ProposalsSchema, approvals: z.array(ApprovalSchema),
+  registrationRecovery: RegistrationRecoverySchema.optional(),
   running: RunningOperationSchema.nullable(),
   // #1948 の保存済みキューを引き継ぐため、永続化フィールド名を維持する。
   // 上限導入前の既受付分も復元して処理するため、容量制限は新規受付に適用する。
@@ -83,14 +94,20 @@ export const ConversationRecordSchema = z.object({
   const issue = (path: string, message: string): void => { ctx.addIssue({ code: 'custom', path: [path], message }); };
   if (record.agent !== (record.assignment.kind === 'daemon' ? 'director' : 'manager')) issue('agent', 'Agent does not match assignment');
   if (record.assignment.kind === 'daemon') {
-    for (const field of ['pending', 'approval'] as const) {
-      if (record[field] !== null && record[field].managerId === undefined) issue(field, 'Director proposal requires its manager');
-    }
+    if ([...record.proposals, ...record.approvals].some((value) => value.managerId === undefined)) issue('proposals', 'Director proposal requires its manager');
     if (record.running !== null && !['message', 'approve_summary', 'dismiss_summary', 'answer_question'].includes(record.running.kind)) {
       issue('running', 'Director cannot hold manager goal operations');
     }
   }
   if (record.id !== conversationId(record.assignment)) issue('id', 'Conversation identity does not match assignment');
+  if (record.registrationRecovery !== undefined) {
+    const recovery = record.registrationRecovery;
+    if (record.agent !== 'manager' || record.proposals.length !== 0 || record.approvals.some((value) => value.state === 'reserved')
+      || recovery.revision !== record.revision
+      || record.assignment.kind === 'repository' && recovery.repositoryDirectory !== record.assignment.repositoryDirectory) {
+      issue('registrationRecovery', 'Registration recovery requires an exclusive manager reservation');
+    }
+  }
   if (record.assignment.kind === 'daemon' && (record.directorMessages?.some((message) => message.directorConversationId !== undefined)
     || record.running?.directorConversationId !== undefined)) {
     issue('directorMessages', 'Director messages require a manager conversation');
@@ -102,19 +119,24 @@ export const ConversationRecordSchema = z.object({
     if (ids.has(message.operationId)) issue('directorMessages', 'Duplicate director operation ID');
     ids.add(message.operationId);
   }
-  if (record.pending !== null && record.pending.revision !== record.revision) issue('pending', 'Pending revision does not match conversation');
+  if (record.agent === 'manager' && (record.proposals.length > 1
+    || record.proposals.some((value) => value.revision !== record.revision))) issue('proposals', 'Manager requires at most one current proposal');
   if (record.assignment.kind === 'repository') {
-    for (const field of ['pending', 'approval'] as const) {
-      const value = record[field];
-      if (value !== null && value.repositoryDirectory !== record.assignment.repositoryDirectory) issue(field, 'Repository does not match assignment');
-    }
+    const directory = record.assignment.repositoryDirectory;
+    if ([...record.proposals, ...record.approvals].some((value) => value.repositoryDirectory !== directory)) issue('proposals', 'Repository does not match assignment');
   }
-  if (record.approval !== null) {
-    if (record.approval.state === 'reserved') {
-      if (record.pending === null || record.approval.revision !== record.pending.revision
-        || record.approval.managerId !== record.pending.managerId
-        || record.approval.repositoryDirectory !== record.pending.repositoryDirectory) issue('approval', 'Reservation requires its original pending proposal');
-    } else if (record.approval.revision >= record.revision) issue('approval', 'Registered receipt must precede current revision');
+  const processed = new Set<string>();
+  for (const approval of record.approvals) {
+    if (processed.has(approval.proposalId)) issue('approvals', 'Duplicate processed proposal');
+    processed.add(approval.proposalId);
+    const proposal = record.proposals.find((value) => value.proposalId === approval.proposalId);
+    if (approval.state === 'reserved') {
+      if (proposal === undefined || approval.revision !== proposal.revision
+        || approval.managerId !== proposal.managerId || approval.repositoryDirectory !== proposal.repositoryDirectory) issue('approvals', 'Reservation requires its original pending proposal');
+    } else {
+      if (proposal !== undefined) issue('approvals', 'Terminal proposal cannot be pending');
+      if (record.agent === 'manager' && approval.revision >= record.revision) issue('approvals', 'Registered receipt must precede current revision');
+    }
   }
 });
 
@@ -123,3 +145,29 @@ export type ConversationActor = z.infer<typeof ConversationActorSchema>;
 export type PortBinding = z.infer<typeof PortBindingSchema>;
 export type PendingSummary = z.infer<typeof PendingSummarySchema>;
 export type ConversationRecord = z.infer<typeof ConversationRecordSchema>;
+
+const legacyConversation = z.object(ConversationRecordSchema.shape).omit({ proposals: true, approvals: true, registrationRecovery: true }).extend({ schemaVersion: z.literal(1),
+  pending: PendingSummarySchema.omit({ proposalId: true }).nullable(),
+  approval: z.union([ApprovalSchema.options[0].omit({ proposalId: true }), ApprovalSchema.options[1].omit({ proposalId: true })]).nullable(),
+}).strict();
+
+export function parseStoredConversation(input: unknown): ConversationRecord {
+  if (typeof input === 'object' && input !== null && 'schemaVersion' in input && input.schemaVersion === 1) {
+    const legacy = legacyConversation.parse(input);
+    let registrationRecovery: z.infer<typeof RegistrationRecoverySchema> | undefined;
+    if (legacy.agent === 'manager' && legacy.approval?.state === 'reserved') {
+      const { approval, pending } = legacy;
+      if (pending === null || pending.revision !== legacy.revision || approval.revision !== pending.revision
+        || approval.repositoryDirectory !== pending.repositoryDirectory || approval.managerId !== pending.managerId) {
+        throw new Error('Legacy reservation requires its original pending proposal');
+      }
+      registrationRecovery = { ...pending, goalId: approval.goalId };
+    }
+    const record: Record<string, unknown> = { ...legacy };
+    delete record.pending;
+    delete record.approval;
+    return ConversationRecordSchema.parse({ ...record, schemaVersion: 2, proposals: [], approvals: [],
+      ...(registrationRecovery === undefined ? {} : { registrationRecovery }) });
+  }
+  return ConversationRecordSchema.parse(input);
+}

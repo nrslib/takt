@@ -409,7 +409,7 @@ it('opens one director conversation independently of repository and workspace ma
   doubles.assignment.mockResolvedValue(workspace);
   const workspaceManager = await port.resolve({ kind: 'workspace', workspaceId: workspace.workspaceId });
   writeLegacyConversation(directory, ConversationRecordSchema.parse({ ...conversationRecord(repository), agent: 'manager',
-    id: workspaceManager.conversationId, assignment: workspaceManager.assignment, bindings: [workspaceManager.binding], pending: null }));
+    id: workspaceManager.conversationId, assignment: workspaceManager.assignment, bindings: [workspaceManager.binding], proposals: [] }));
   const secondOpen = await service.open(first, delivery);
   const secondItems = secondOpen.read.items[Symbol.asyncIterator]();
   const secondState = (await secondItems.next()).value;
@@ -506,7 +506,7 @@ it('closes an unauthenticated submit without side effects and preserves the auth
   expect(service.attachmentCount).toBe(1);
   expect(authorized.socket.destroyed).toBe(false);
   expect((await new ConversationStateStore(directory).read(selected.conversationId))?.record).toMatchObject({
-    revision: 5, pending: null, running: null, sessionId: 'session', lastSpeaker: selected.speaker,
+    revision: 5, proposals: [], running: null, sessionId: 'session', lastSpeaker: selected.speaker,
   });
 });
 
@@ -525,12 +525,12 @@ it.each(['bad-capability', 'version', 'json', 'utf8', 'oversize'] as const)('clo
 
 it.each([7, 9])('transfers the complete pending summary with %i large constraints under the physical frame bound', async (count) => {
   const record = conversationRecord(repository); record.bindings = [selected.binding];
-  record.pending!.summary.constraints = Array.from({ length: count }, (_, index) => `${index}:`.padEnd(128 * 1024, 'a'));
+  (record.proposals[0] ?? null)!.summary.constraints = Array.from({ length: count }, (_, index) => `${index}:`.padEnd(128 * 1024, 'a'));
   writeLegacyConversation(directory, record);
   const value = await authenticated();
   const result = await opened(value);
   const items = await value.items(result.read.transferId);
-  expect(items[0]).toMatchObject({ kind: 'state', state: { conversationId: selected.conversationId, pending: record.pending } });
+  expect(items[0]).toMatchObject({ kind: 'state', state: { conversationId: selected.conversationId, proposals: record.proposals } });
   expect(value.sizes.every((bytes) => bytes <= MAX_CONVERSATION_FRAME_BYTES)).toBe(true);
   expect(value.frames.filter(({ output }) => output?.kind === 'transfer_data').length).toBeGreaterThan(3);
 });
@@ -598,7 +598,7 @@ it('queues a simultaneous message and completes both operations after both clien
   expect(fixture.activeOperationCount).toBe(0);
   expect(execute.mock.calls.map(([input]) => humanTurnText(input.prompt))).toEqual(['accepted', 'queued']);
   const third = await authenticated(); const reopened = await opened(third);
-  expect((await third.items(reopened.read.transferId))[0]).toMatchObject({ kind: 'state', state: { revision: 6, pending: null, running: null } });
+  expect((await third.items(reopened.read.transferId))[0]).toMatchObject({ kind: 'state', state: { revision: 6, proposals: [], running: null } });
   const saved = (await new ConversationStateStore(directory).read(selected.conversationId))?.record;
   expect(saved!.sessionId).toBe('session');
 });

@@ -6,6 +6,7 @@ import { Agents } from '../features/agents/agents.js';
 import { useAgentLog } from '../features/agents/use-agent-log.js';
 import { Conversation } from '../features/conversation/conversation.js';
 import { useComposer } from '../features/conversation/use-composer.js';
+import { GoalDialog, GoalExecution, useGoalExecution } from '../features/goal-controls/goal-execution.js';
 import { Inquiries } from '../features/inquiries/inquiries.js';
 import { ProgressBoard } from '../features/progress-board/progress-board.js';
 import { DIRECTOR } from '../shared/director-target.js';
@@ -26,6 +27,8 @@ export function DirectorDashboard() {
   const heading = useRef<HTMLHeadingElement>(null);
   const inboxTrigger = useRef<HTMLButtonElement>(null);
   const inbox = useRef<HTMLDialogElement>(null);
+  const goalDialog = useRef<HTMLDialogElement>(null);
+  const goalsButton = useRef<HTMLButtonElement>(null);
   const boardRegion = useRef<HTMLElement>(null);
   const boardHeading = useRef<HTMLHeadingElement>(null);
   const boardRows = useRef<HTMLDivElement>(null);
@@ -33,8 +36,9 @@ export function DirectorDashboard() {
   const { surface } = view;
   const conversation = view.surface === 'conversation' ? view : view.surface === 'board' ? view.chat : null;
   const observingAgents = surface === 'agents';
-  const { inventory, goal, target, scope, before, hasSnapshot, boardReadStatus, page, nextHistory, workers, feedback, inboxError, preparedNotices, refresh, refreshVersion }
+  const { inventory, goal, goalMissing, target, scope, before, hasSnapshot, boardReadStatus, page, nextHistory, workers, feedback, inboxError, preparedNotices, refresh, refreshVersion }
     = useDashboardData(conversation, history, observingAgents, surface === 'board');
+  const goalControl = useGoalExecution(inventory.goals, refresh);
   const hasNewNotices = preparedNotices.some(({ id }) => !seenNotices.has(id));
   const conversationVisible = target !== null;
   const directorConversation = surface === 'conversation' && target === DIRECTOR;
@@ -42,16 +46,16 @@ export function DirectorDashboard() {
   const title = goal?.title;
   const goalTitle = useMemo(() => objective === undefined ? '' : markdownPreview(title ?? deriveGoalTitle(objective)), [title, objective]);
   const agent = describeAgent(inventory, workers.workers, selection.agent);
-  const task = agent.kind !== 'worker' ? null : agent.lastTask?.id === selection.task ? selection.task
-    : agent.tasks.find(({ id }) => id === selection.task)?.id ?? agent.tasks[0]?.id ?? null;
+  const task = agent.kind === 'worker' && (agent.lastTask?.id === selection.task
+    || agent.tasks.some(({ id }) => id === selection.task)) ? selection.task : null;
   if (observingAgents && (selection.agent !== agent.id || selection.task !== task)) setSelection({ agent: agent.id, task });
   const activity = useAgentLog(agentLogSubject(agent, task), observingAgents && hasSnapshot, workers.availability, refreshVersion);
-  const conversationAvailable = page !== null && !page.incomplete && !feedback.retry;
+  const conversationAvailable = page !== null && !page.incomplete && !feedback.retry && !goalMissing;
   const displayedConversation = useRef({ target, scope });
   useLayoutEffect(() => {
     displayedConversation.current = { target, scope };
   }, [target, scope]);
-  const composer = useComposer(scope, target, goal?.id, conversationAvailable, (sentTarget, sentScope) => {
+  const composer = useComposer(scope, target, goal?.id, conversationAvailable, before === null ? page : null, (sentTarget, sentScope) => {
     const displayed = displayedConversation.current;
     if (displayed.target === sentTarget && displayed.scope === sentScope) {
       setHistory((current) => current?.target === sentTarget ? null : current);
@@ -148,7 +152,10 @@ export function DirectorDashboard() {
         <ProgressBoard inventory={inventory} visible={surface === 'board'} selectedGoal={goal?.id} readStatus={boardReadStatus} onGoal={openGoal}
           boardRef={boardRegion} rowsRef={boardRows} headingRef={boardHeading} />
         <Conversation name={conversationName} target={target ?? DIRECTOR} scope={scope} goal={goal} goalTitle={goalTitle} isDirector={target === DIRECTOR}
-          visible={conversationVisible} headingRef={conversationVisible ? heading : null} page={page} before={before}
+          visible={conversationVisible} goalExecution={goal === null ? null : <GoalExecution control={goalControl(goal)} />}
+          goalsButton={directorConversation ? <button type="button" ref={goalsButton} aria-haspopup="dialog"
+            onClick={() => goalDialog.current?.showModal()}>ゴール</button> : null}
+          headingRef={conversationVisible ? heading : null} page={page} before={before}
           nextHistory={nextHistory} composer={composer} conversationAvailable={conversationAvailable} boardRef={surface === 'board' ? boardRegion : null}
           onFocusedShow={() => { if (nextFocus.current === null) heading.current?.focus({ preventScroll: true }); }}
           onFocusedHide={() => {
@@ -160,11 +167,12 @@ export function DirectorDashboard() {
           }} refresh={refresh} />
         {observingAgents && <Agents inventory={inventory} workers={workers.workers} agent={agent} task={task} log={activity.log}
           workerAvailability={feedback.retry ? 'loading' : workers.availability} logError={activity.error} onRefresh={refresh}
-          headingRef={heading} onAgent={(agent) => setSelection({ agent, task: null })}
-          onTask={(task) => setSelection({ agent: agent.id, task })}
+          headingRef={heading} onSelect={(agent, task) => setSelection({ agent, task })}
           onChat={(target) => navigate({ surface: 'conversation', target })} />}
       </main>
 
+      <GoalDialog goals={inventory.goals} control={goalControl} dialogRef={goalDialog}
+        onClose={() => goalsButton.current?.focus({ preventScroll: true })} />
       <dialog id="inbox" className="inbox-drawer" ref={inbox} aria-labelledby="inbox-title" onClose={restoreInboxTrigger}>
         <header className="heading actions">
           <h2 id="inbox-title">Inbox</h2>

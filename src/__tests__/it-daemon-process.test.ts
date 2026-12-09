@@ -271,7 +271,7 @@ it.each([true, false])('preserves the running daemon and TUI after duplicate sta
     expect(await readDaemonIpcState(fixture.directory)).toEqual(ipc);
     await submitManagerText(tui, 'Continue using this daemon after the duplicate startup');
     await waitForManager(tui, 'The existing daemon still responds');
-    await vi.waitFor(async () => expect(await fixture.state()).toMatchObject({ pending: null, running: null, turn: null }), { timeout: 30000 });
+    await vi.waitFor(async () => expect(await fixture.state()).toMatchObject({ proposals: [], running: null, turn: null }), { timeout: 30000 });
     expect(await readDaemonOwner(fixture.directory)).toEqual(owner);
 
     await tui.exit();

@@ -6,23 +6,23 @@ export function useManagerSummaryApproval({ selected, setApprove, resetChoice, d
   selected: RefObject<boolean>;
   setApprove: (approve: boolean) => void;
   resetChoice: () => void;
-  dismissSummary: (revision: number) => Promise<void>;
+  dismissSummary: (proposal: PendingSummary) => Promise<void>;
 }) {
   const [pending, setPending] = useState<PendingSummary | null>(null);
 
   const dismiss = (target: PendingSummary): void => {
-    void dismissSummary(target.revision);
+    void dismissSummary(target);
     setPending(null);
     resetChoice();
   };
-  const handleInput = (target: PendingSummary, key: Key, register: (revision: number) => Promise<void>): boolean => {
+  const handleInput = (target: PendingSummary, key: Key, register: (proposal: PendingSummary) => Promise<void>): boolean => {
     if (key.upArrow || key.downArrow) {
       selected.current = key.upArrow;
       setApprove(selected.current);
       return true;
     }
     if (key.return) {
-      if (selected.current) void register(target.revision);
+      if (selected.current) void register(target);
       else dismiss(target);
       return true;
     }

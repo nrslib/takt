@@ -1,6 +1,6 @@
 import { z } from 'zod/v4';
 import { GoalTaskResultSchema } from '../goals/schema.js';
-import { isValidTaskDir } from '../../shared/utils/taskPaths.js';
+import { isValidReportDirName, isValidTaskDir } from '../../shared/utils/taskPaths.js';
 import { TaskExecutionConfigObjectSchema } from './taskExecutionSchemas.js';
 import { buildTaskSchema, serializeTaskConfig } from './taskConfigSerialization.js';
 import { RUN_RESUME_MODES } from '../../core/workflow/run/run-meta.js';
@@ -33,6 +33,7 @@ export const TaskRecordSchema = buildTaskSchema(
     }).optional(),
     slug: z.string().optional(),
     run_slug: z.string().min(1).optional(),
+    report_cleanup_run_slugs: z.array(z.string().refine(isValidReportDirName)).optional(),
     execution_id: z.string().min(1).optional(),
     worker_name: z.string().min(1).optional(),
     remote_assignment: RemoteAssignmentSchema.optional(),

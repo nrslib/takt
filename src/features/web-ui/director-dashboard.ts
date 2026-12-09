@@ -22,7 +22,7 @@ import { sanitizeSensitiveText } from '../../shared/utils/sensitive-text.js';
 import { DirectorConversations } from './director-conversations.js';
 import { destination, directorCommand, DIRECTOR_ID, opaqueId, revision, type CommandReceipt, type DashboardState, type DirectorOperationResult, type WorkerListing } from './director-api.js';
 import { observeBoardGoals } from './director-board-activity.js';
-import { conversationLog, conversationPage, dashboardId, directorInventory, displayInventory, goalMessage, preparedNotices } from './director-view-data.js';
+import { conversationLog, conversationPage, dashboardId, directorInventory, displayInventory, goalMessage, preparedNotices, runningManagerResponse } from './director-view-data.js';
 import { displayWorkers, workerLog } from './director-workers.js';
 
 const director = { kind: 'daemon' } as const;
@@ -97,6 +97,24 @@ export class DirectorDashboard {
     const inventory = input.kind === 'inquiry' ? await this.inventoryWithStandalone(snapshot) : directorInventory(snapshot);
     const assignment = 'target' in input && input.target !== DIRECTOR_ID ? this.assignment(inventory, input.target) : director;
     await this.verifyAssignment(assignment);
+    if (input.kind === 'goal-execution') {
+      const selected = inventory.goals.find((item) => dashboardId(snapshotItemKey(item)) === input.goal);
+      if (selected === undefined) throw new DirectorDashboardError(404, 'ゴールを確認できません。');
+      const manager = this.assignment(inventory, selected.managerId);
+      const { repositoryDirectory, id } = selected.goal;
+      const goal = await this.verifyGoal(manager, repositoryDirectory, id);
+      if (isGoalFinished(goal) || goal.executionStatus !== (input.action === 'pause' ? 'active' : 'paused')) {
+        throw new DirectorDashboardError(409, 'ゴールの状態が変更されました。');
+      }
+      return this.accept(manager, { kind: input.action === 'pause' ? 'pause_goal' : 'resume_goal', goalId: id, repositoryDirectory });
+    }
+    if (input.kind === 'interrupt-response') {
+      const response = runningManagerResponse(await this.conversations.read(assignment));
+      if (response?.operationId !== input.operationId || response.generation !== input.generation) {
+        throw new DirectorDashboardError(409, '中断対象の応答は現在実行されていません。');
+      }
+      return this.accept(assignment, { kind: 'abort_turn', operationId: input.operationId, generation: input.generation });
+    }
     if (input.kind === 'message') {
       let message: string = input.text;
       if (input.goal !== undefined) {
@@ -114,6 +132,7 @@ export class DirectorDashboard {
       return this.accept(assignment, {
         kind: input.approve ? 'approve_summary' : 'dismiss_summary',
         conversationId: conversationId(assignment),
+        proposalId: input.proposalId,
         revision: input.revision,
         ...(input.approve ? { requirePending: true } : {}),
       });
@@ -144,8 +163,11 @@ export class DirectorDashboard {
       throw new DirectorDashboardError(404, '処理結果を確認できません。');
     }
     const routing = await this.verifyAssignment(owner);
-    const operation = await new FileEventStore(routing.directory).readInquiryOrProposalResult(conversationId(owner), id, eventId);
+    const operation = await new FileEventStore(routing.directory).readDashboardOperationResult(conversationId(owner), id, eventId);
     if (operation === undefined) throw new DirectorDashboardError(404, '処理結果を確認できません。');
+    if (operation.goalExecution !== undefined) {
+      await this.verifyGoal(owner, operation.goalExecution.repositoryDirectory, operation.goalExecution.goalId);
+    }
     if (operation.outcome === undefined || operation.outcome.kind === 'deferred') return { status: 'pending' };
     const result = operationResultOf(operation.outcome);
     if (operation.inquiry !== undefined && !('answerSaved' in result && result.answerSaved === true)) {
@@ -232,7 +254,7 @@ export class DirectorDashboard {
   private async accept(assignment: ConversationAssignment, request: Parameters<DirectorConversations['submit']>[1]): Promise<CommandReceipt> {
     const submission = await this.conversations.submit(assignment, request);
     if (submission.kind === 'error') throw new DirectorDashboardError(409, sanitizeSensitiveText(submission.message));
-    if (request.kind === 'message') return { operationId: submission.operationId };
+    if (request.kind === 'message' || request.kind === 'abort_turn') return { operationId: submission.operationId };
     if (submission.eventId === undefined) throw new DirectorDashboardError(503, '処理の受付を確認できません。');
     return { operationId: submission.operationId, eventId: submission.eventId, status: 'pending',
       target: assignment.kind === 'daemon' ? DIRECTOR_ID : conversationId(assignment),

@@ -72,10 +72,8 @@ function buildPrompt(prompt: string, systemPrompt?: string): string {
   return `${systemPrompt}\n\n${prompt}`;
 }
 
-function buildArgs(prompt: string, options: CopilotCallOptions & { shareFilePath?: string }): string[] {
+function buildArgs(options: CopilotCallOptions & { shareFilePath?: string }): string[] {
   const args = [
-    '-p',
-    buildPrompt(prompt, options.systemPrompt),
     '--silent',
     '--no-color',
     '--no-auto-update',
@@ -94,9 +92,9 @@ function buildArgs(prompt: string, options: CopilotCallOptions & { shareFilePath
     args.push('--resume', options.sessionId);
   }
 
-  // Note: -p mode is already non-interactive. --autopilot and
+  // Note: piped stdin runs Copilot CLI in non-interactive mode. --autopilot and
   // --max-autopilot-continues are not used because they conflict with
-  // permission flags in Copilot CLI v0.0.418+ and -p already implies
+  // permission flags in Copilot CLI v0.0.418+ and piped stdin already implies
   // single-prompt execution.
   if (options.permissionMode === 'full') {
     args.push('--yolo');
@@ -159,6 +157,7 @@ function createExecError(
 
 function execCopilot(
   args: string[],
+  prompt: string,
   options: CopilotCallOptions,
   onStdout: (text: string) => void,
 ): Promise<CopilotExecResult> {
@@ -177,7 +176,7 @@ function execCopilot(
       {
         cwd: options.cwd,
         env: buildEnv(options),
-        stdio: ['ignore', 'pipe', 'pipe'],
+        stdio: ['pipe', 'pipe', 'pipe'],
       },
       terminationController.signal,
       {
@@ -186,6 +185,10 @@ function execCopilot(
       },
     );
     const child = managed.child;
+    child.stdin?.on('error', () => {
+      // Ignore EPIPE when the child exits before consuming stdin; exit/error is handled via managed.wait().
+    });
+    child.stdin?.end(prompt, 'utf8');
 
     const requestTermination = (error: CopilotExecError): void => {
       if (settled || terminationController.signal.aborted) return;
@@ -612,7 +615,8 @@ async function executeCopilotCall(
   const resumableSessionId = options.sessionId;
   let toolExecutionObserved = false;
   try {
-    const args = buildArgs(prompt, { ...options, shareFilePath });
+    const args = buildArgs({ ...options, shareFilePath });
+    const fullPrompt = buildPrompt(prompt, options.systemPrompt);
     let pendingLine = '';
     let streamedContent = '';
     const emitText = (content: string): void => {
@@ -642,7 +646,7 @@ async function executeCopilotCall(
         emitText(parsed.content);
       }
     };
-    const { stdout, stderr } = await execCopilot(args, options, (text) => {
+    const { stdout, stderr } = await execCopilot(args, fullPrompt, options, (text) => {
       pendingLine += text;
       let newline: number;
       while ((newline = pendingLine.indexOf('\n')) !== -1) {

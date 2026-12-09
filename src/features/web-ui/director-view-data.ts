@@ -9,6 +9,7 @@ import { parseGitHubPullRequestTarget } from '../../infra/github/pull-request-ta
 import { isPreparedGoalPrNotice } from '../daemon/preparedGoalPrNotice.js';
 import { isPendingHumanQuestion } from '../manager/inquiryAnswer.js';
 import { snapshotItemKey, type SnapshotDisplayItem } from '../manager/snapshotChanges.js';
+import { deriveGoalTitle } from '../../shared/utils/goal-title.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitive-text.js';
 import { stripAnsi } from '../../shared/utils/text.js';
 import type { AgentLog, AgentLogEvent, BoardActivity, ConversationPage, Goal, HistoryCursor, HistoryEntry, Inventory, PreparedNotice } from './director-api.js';
@@ -229,6 +230,14 @@ export function preparedNotices(snapshot: ConversationClientSnapshot): PreparedN
   });
 }
 
+export function runningManagerResponse(snapshot: ConversationClientSnapshot) {
+  const state = snapshot.state;
+  const running = state?.running;
+  if (snapshot.readStatus !== 'complete' || state?.assignment.kind === 'daemon' || running?.generation === undefined
+    || !snapshot.items.some((item) => item.kind === 'user_message' && item.operationId === running.operationId)) return undefined;
+  return { operationId: running.operationId, generation: running.generation };
+}
+
 export function conversationPage(snapshot: ConversationClientSnapshot, before: HistoryCursor | undefined,
   notices?: readonly PreparedNotice[]): ConversationPage {
   const entries = snapshot.items.flatMap((item): HistoryEntry[] => {
@@ -245,15 +254,19 @@ export function conversationPage(snapshot: ConversationClientSnapshot, before: H
   const oldest = messages[0];
   const next = entries.length > HISTORY_PAGE_SIZE && oldest !== undefined
     ? { sequence: oldest.sequence, reply: oldest.role === 'assistant' } : null;
-  const pending = snapshot.state?.pending;
   return {
     messages,
     next,
     ...(notices === undefined ? {} : { preparedNotices: notices }),
     running: snapshot.state?.running != null,
+    queuedMessages: snapshot.state?.queuedMessageCount ?? 0,
+    runningResponse: runningManagerResponse(snapshot),
     incomplete: snapshot.readStatus === 'incomplete',
-    proposal: pending == null ? null : { revision: pending.revision, repository: basename(pending.repositoryDirectory),
-      title: displayTitle(pending.summary.title), objective: pending.summary.objective, acceptanceCriteria: pending.summary.acceptanceCriteria,
-      constraints: pending.summary.constraints, outOfScope: pending.summary.outOfScope },
+    proposals: snapshot.state?.proposals.map(({ proposalId, revision, repositoryDirectory, summary }) => ({
+      proposalId, revision, repository: sanitizeSensitiveText(stripAnsi(basename(repositoryDirectory))),
+      title: displayTitle(summary.title) ?? deriveGoalTitle(sanitizeSensitiveText(stripAnsi(summary.objective))),
+      objective: summary.objective, acceptanceCriteria: summary.acceptanceCriteria,
+      constraints: summary.constraints, outOfScope: summary.outOfScope,
+    })) ?? [],
   };
 }

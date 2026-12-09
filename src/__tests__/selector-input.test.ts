@@ -35,7 +35,7 @@ describe('resolveSelectorReportNames', () => {
     })).toEqual([parentReport]);
   });
 
-  it('should resolve a resumed report through the exact consumer snapshot mapping', () => {
+  it('should resolve a resumed report through the exact consumer snapshot mapping', async () => {
     const cwd = mkdtempSync(join(tmpdir(), 'takt-selector-resume-report-'));
     temporaryDirectories.push(cwd);
     const sourceReportsRoot = buildRunPaths(cwd, 'source-run').reportsRootAbs;
@@ -48,7 +48,7 @@ describe('resolveSelectorReportNames', () => {
     mkdirSync(join(sourceReportsRoot, 'subworkflows', 'old-peer'), { recursive: true });
     writeFileSync(snapshotReport, 'resumed report');
     const consumerKey = buildResumeReportConsumerKey('review-gate', 'final-gate', []);
-    inheritResumeReportSnapshot({
+    await inheritResumeReportSnapshot({
       cwd,
       sourceRunSlug: 'source-run',
       targetRunSlug: 'target-run',

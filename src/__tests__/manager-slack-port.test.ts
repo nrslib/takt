@@ -107,14 +107,14 @@ it.each(['ja', 'en'] as const)('posts labeled repository and optional branches w
   await port.receive(endpoint, '/make-goal');
   const record = conversationRecord('/canonical');
   const specifications = { gherkin: 'Feature: CSV\n  Scenario: Export', quint: 'module csv {}\n```\nRemaining specification', alloy: 'sig CSV {}\n`````\nRemaining specification' };
-  const pending = { ...record.pending!, repositoryDirectory: '/workspace/selected-repository',
-    summary: { ...record.pending!.summary, specifications } };
+  const pending = { ...(record.proposals[0] ?? null)!, repositoryDirectory: '/workspace/selected-repository',
+    summary: { ...(record.proposals[0] ?? null)!.summary, specifications } };
   try {
     for (const branches of [{}, { startBranch: 'release' }, { integrationBranch: 'main' }, { startBranch: 'release', integrationBranch: 'main' }]) {
       const firstMessage = vi.mocked(client.postThreadMessage).mock.calls.length;
       await port.delivery.deliver(record.id, { kind: 'pending', state: { conversationId: record.id, assignment: record.assignment,
-        revision: record.revision, pending: { ...pending, summary: { ...pending.summary, ...branches } },
-        approval: null, running: null, interrupted: false } },
+        revision: record.revision, proposals: [{ ...pending, summary: { ...pending.summary, ...branches } }],
+        approvals: [], running: null, interrupted: false } },
       { revision: record.revision, stateSequence: 1, operationId: 'operation' });
       const messages = vi.mocked(client.postThreadMessage).mock.calls.slice(firstMessage);
       const text = messages.map(([, text]) => text).join('\n');
@@ -149,13 +149,13 @@ it.each(['ja', 'en'] as const)('posts explicit empty list items and preserves po
   const fields = ['outOfScope', 'acceptanceCriteria', 'constraints'] as const;
   try {
     for (const empty of [[], ['outOfScope'], ['acceptanceCriteria'], ['constraints'], [...fields]]) {
-      const summary = { ...record.pending!.summary,
+      const summary = { ...(record.proposals[0] ?? null)!.summary,
         outOfScope: empty.includes('outOfScope') ? [] : ['Notifications', 'Email'],
         acceptanceCriteria: empty.includes('acceptanceCriteria') ? [] : ['Export CSV'],
         constraints: empty.includes('constraints') ? [] : ['Use mocks'],
       };
       await port.delivery.deliver(record.id, { kind: 'pending', state: { conversationId: record.id, assignment: record.assignment,
-        revision: record.revision, pending: { ...record.pending!, summary }, approval: null, running: null, interrupted: false } },
+        revision: record.revision, proposals: [{ ...record.proposals[0]!!, summary }], approvals: [], running: null, interrupted: false } },
       { revision: record.revision, stateSequence: 1, operationId: 'operation' });
       const [, text, blocks] = vi.mocked(client.postThreadMessage).mock.calls.at(-1)!;
       for (const field of fields) {
@@ -182,7 +182,7 @@ it('detaches the operation if the proposal cannot be posted', async () => {
   await port.receive(endpoint, '/make-goal');
   const record = conversationRecord('/canonical');
   await delivery.deliver(record.id, { kind: 'pending', state: { conversationId: record.id, assignment: record.assignment,
-    revision: record.revision, pending: record.pending, approval: null, running: null, interrupted: false } },
+    revision: record.revision, proposals: [record.proposals[0]!], approvals: [], running: null, interrupted: false } },
   { revision: record.revision, stateSequence: 1, operationId: 'operation' });
   expect(input.detach).toHaveBeenCalledExactlyOnceWith('attachment');
   await delivery.deliver(record.id, { kind: 'result', operationId: 'operation', result: { kind: 'reply', message: 'reply' } },
@@ -203,7 +203,7 @@ it('posts a proposal once when another Slack attachment receives the same update
   await port.receive(endpoint, 'another turn');
   const record = conversationRecord('/canonical');
   const output = { kind: 'pending' as const, state: { conversationId: record.id, assignment: record.assignment,
-    revision: record.revision, pending: record.pending, approval: null, running: null, interrupted: false } };
+    revision: record.revision, proposals: [record.proposals[0]!], approvals: [], running: null, interrupted: false } };
   const version = { revision: record.revision, stateSequence: 1, operationId: 'first' };
   await Promise.all(deliveries.map((delivery) => delivery.deliver(record.id, output, version)));
   expect(client.postThreadMessage).toHaveBeenCalledTimes(3);

@@ -16,19 +16,19 @@ function gate<T>() {
   const promise = new Promise<T>((done) => { resolve = done; });
   return { promise, resolve };
 }
-async function fixture(kind: 'repository' | 'daemon' = 'repository') {
+async function fixture(kind: 'repository' | 'daemon' = 'repository', language: 'ja' | 'en' = 'en') {
   const delivery = { deliver: vi.fn().mockResolvedValue({ kind: 'delivered' }) };
   const selected = await createTuiConversationPort('/config', delivery).resolve(kind === 'daemon' ? { kind: 'daemon' }
     : { kind: 'repository', repositoryDirectory: '/repo' });
   const snapshot = (): ConversationSnapshot => ({ transferId: 'read', conversationId: selected.conversationId,
     revision: 3, stateSequence: 5, operationId: '11111111-1111-4111-8111-111111111111', generation: 7, mode: 'initial', complete: vi.fn(), cancel: vi.fn(),
-    turnState: { version: 1, assignment: selected.assignment, session: { provider: 'mock', model: null, sessionId: null }, revision: 3, pending: null, approval: null },
+    turnState: { version: 1, assignment: selected.assignment, session: { provider: 'mock', model: null, sessionId: null }, revision: 3, proposals: [], approvals: [] },
     items: (async function* () { yield { kind: 'state' as const, state: { conversationId: selected.conversationId, assignment: selected.assignment,
-      revision: 3, pending: null, approval: null, running: { operationId: '11111111-1111-4111-8111-111111111111', kind: 'message', generation: 7 }, interrupted: false } }; })() });
+      revision: 3, proposals: [], approvals: [], running: { operationId: '11111111-1111-4111-8111-111111111111', kind: 'message', generation: 7 }, interrupted: false } }; })() });
   const loadSnapshot = vi.fn(async () => snapshot());
   const ingress: DaemonIngress = { accept: vi.fn().mockResolvedValue({ kind: 'accepted', eventId: 'event', operationId: 'queued', acceptedSequence: 2 }),
     snapshot: vi.fn(async (_id, request) => { const read = await loadSnapshot(); request?.capture?.(read); return read; }), control: vi.fn().mockResolvedValue({ kind: 'interrupted' }) };
-  const port = createDaemonConversationInput({ configDirectory: '/config', images: new ManagerImageAttachments({ hasImageReference: async () => false }), onImageCleanupError: (error: unknown) => { throw error; }, ingress, resolveAssignment: async (assignment) => assignment });
+  const port = createDaemonConversationInput({ language, configDirectory: '/config', images: new ManagerImageAttachments({ hasImageReference: async () => false }), onImageCleanupError: (error: unknown) => { throw error; }, ingress, resolveAssignment: async (assignment) => assignment });
   const opened = await port.open({ ...selected, agentOverrides: { provider: 'codex', model: 'selected-model' } }, delivery);
   const submit = (text: string, requestId: string) => port.submit({ attachmentId: opened.attachmentId, requestId, speaker: selected.speaker,
     command: { kind: 'message', text } });
@@ -93,15 +93,15 @@ it('admits structured Director goal deletion only from the Director TUI', async 
 it.each(['approve_summary', 'dismiss_summary'] as const)('admits director %s only for the currently saved proposal', async (kind) => {
   const f = await fixture('daemon');
   const snapshot = await f.ingress.snapshot(f.selected.conversationId);
-  const pending = { revision: 3, repositoryDirectory: '/blog',
+  const pending = { proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 3, repositoryDirectory: '/blog',
     managerId: 'manager-' + 'b'.repeat(64),
     summary: { objective: '記事一覧', outOfScope: [], acceptanceCriteria: ['一覧できる'], constraints: [] } };
-  f.loadSnapshot.mockResolvedValue({ ...snapshot, turnState: { ...snapshot.turnState, pending } });
+  f.loadSnapshot.mockResolvedValue({ ...snapshot, turnState: { ...snapshot.turnState, proposals: [pending] } });
   try {
     expect(await f.port.submit({ attachmentId: f.opened.attachmentId, requestId: 'old', speaker: f.selected.speaker,
-      command: { kind, revision: 2, conversationId: f.selected.conversationId } })).toMatchObject({ kind: 'error', code: 'stale_summary' });
+      command: { proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', kind, revision: 2, conversationId: f.selected.conversationId } })).toMatchObject({ kind: 'error', code: 'stale_summary' });
     expect(f.ingress.accept).not.toHaveBeenCalled();
-    const command = { kind, revision: 3, conversationId: f.selected.conversationId };
+    const command = { proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', kind, revision: 3, conversationId: f.selected.conversationId };
     expect(await f.port.submit({ attachmentId: f.opened.attachmentId, requestId: 'current', speaker: f.selected.speaker, command }))
       .toMatchObject({ kind: 'accepted' });
     expect(f.ingress.accept).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ source: 'tui',
@@ -169,7 +169,7 @@ it('delivers activity only to TUI attachments of the same conversation', async (
     turnState: { ...snapshot.turnState, assignment: otherSelected.assignment },
     items: (async function* () { yield { kind: 'state' as const, state: {
       conversationId: otherSelected.conversationId, assignment: otherSelected.assignment,
-      revision: 3, pending: null, approval: null, running: null, interrupted: false,
+      revision: 3, proposals: [], approvals: [], running: null, interrupted: false,
     } }; })() });
   const otherOpen = await f.port.open(otherSelected, other);
   const output = { kind: 'activity' as const, operationId: '11111111-1111-4111-8111-111111111111', generation: 7,
@@ -222,7 +222,7 @@ it.each(['pending', 'result', 'running', 'generation', 'cancelled', 'detached'] 
     await f.port.deliver(f.selected.conversationId, output, version);
     if (change === 'pending' || change === 'running') {
       await f.port.deliver(f.selected.conversationId, { kind: change, state: {
-        conversationId: f.selected.conversationId, assignment: f.selected.assignment, revision: 3, pending: null, approval: null,
+        conversationId: f.selected.conversationId, assignment: f.selected.assignment, revision: 3, proposals: [], approvals: [],
         running: change === 'pending' ? null : { operationId: output.operationId, kind: 'turn', generation: 8 }, interrupted: false,
       } }, version);
     } else if (change === 'result') {
@@ -311,13 +311,13 @@ it('rejects forged speakers, stale generations and attachments after detach', as
 it('admits approval with its revision and routes inquiry answers to the human queue', async () => {
   const f = await fixture();
   const snapshot = await f.ingress.snapshot(f.selected.conversationId);
-  snapshot.turnState.pending = { revision: 3, repositoryDirectory: '/repo',
-    summary: { objective: 'Current proposal', outOfScope: [], acceptanceCriteria: ['Ready'], constraints: [] } };
+  snapshot.turnState.proposals = [{ proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',  revision: 3, repositoryDirectory: '/repo',
+    summary: { objective: 'Current proposal', outOfScope: [], acceptanceCriteria: ['Ready'], constraints: [] } }];
   f.loadSnapshot.mockResolvedValueOnce(snapshot);
   await f.port.submit({ attachmentId: f.opened.attachmentId, requestId: 'approval', speaker: f.selected.speaker,
-    command: { kind: 'approve_summary', revision: 3, requirePending: true, conversationId: f.selected.conversationId } });
+    command: { proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', kind: 'approve_summary', revision: 3, requirePending: true, conversationId: f.selected.conversationId } });
   expect(f.ingress.accept).toHaveBeenCalledWith(expect.objectContaining({ event: expect.objectContaining({ kind: 'human_command',
-    command: { kind: 'approve_summary', revision: 3, requirePending: true, conversationId: f.selected.conversationId } }) }));
+    command: { kind: 'approve_summary', proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 3, requirePending: true, conversationId: f.selected.conversationId } }) }));
   await f.port.submit({ attachmentId: f.opened.attachmentId, requestId: 'answer', speaker: f.selected.speaker,
     command: { kind: 'answer_question', questionId: '11111111-1111-4111-8111-111111111111',
       target: { goalId: null, owner: { kind: 'repository', repositoryDirectory: '/repo' } }, answer: { text: 'answer' } } });
@@ -329,21 +329,21 @@ it.each(['approve_summary', 'dismiss_summary'] as const)(
   async (kind) => {
     const f = await fixture();
     const snapshot = await f.ingress.snapshot(f.selected.conversationId);
-    snapshot.turnState.pending = { revision: 3, repositoryDirectory: '/repo',
-      summary: { objective: 'Current proposal', outOfScope: [], acceptanceCriteria: ['Ready'], constraints: [] } };
+    snapshot.turnState.proposals = [{ proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',  revision: 3, repositoryDirectory: '/repo',
+      summary: { objective: 'Current proposal', outOfScope: [], acceptanceCriteria: ['Ready'], constraints: [] } }];
     vi.mocked(f.ingress.snapshot).mockResolvedValue(snapshot);
     const foreign = conversationId({ kind: 'repository', repositoryDirectory: '/other' });
 
     expect(await f.port.submit({ attachmentId: f.opened.attachmentId, requestId: kind, speaker: f.selected.speaker,
-      command: { kind, revision: 3, conversationId: foreign } })).toMatchObject({ kind: 'error', code: 'invalid_assignment' });
+      command: { proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', kind, revision: 3, conversationId: foreign } })).toMatchObject({ kind: 'error', code: 'invalid_assignment' });
     expect(f.ingress.accept).not.toHaveBeenCalled();
   },
 );
 
 it('rejects a withdrawn or replaced proposal before durable admission', async () => {
   const f = await fixture();
-  for (const command of [{ kind: 'approve_summary' as const, revision: 3, requirePending: true, conversationId: f.selected.conversationId },
-    { kind: 'dismiss_summary' as const, revision: 2, conversationId: f.selected.conversationId }]) {
+  for (const command of [{ proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', kind: 'approve_summary' as const, revision: 3, requirePending: true, conversationId: f.selected.conversationId },
+    { proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', kind: 'dismiss_summary' as const, revision: 2, conversationId: f.selected.conversationId }]) {
     expect(await f.port.submit({ attachmentId: f.opened.attachmentId, requestId: command.kind,
       speaker: f.selected.speaker, command })).toMatchObject({ kind: 'error', code: 'stale_summary' });
   }
@@ -353,14 +353,45 @@ it('rejects a withdrawn or replaced proposal before durable admission', async ()
 it('rejects a re-approval of a registered revision only when the proposal must still be pending', async () => {
   const f = await fixture();
   const snapshot = await f.ingress.snapshot(f.selected.conversationId);
-  snapshot.turnState.approval = { revision: 3, goalId: '11111111-1111-4111-8111-111111111111', repositoryDirectory: '/repo', state: 'registered' };
+  snapshot.turnState.approvals = [{ proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 3, goalId: '11111111-1111-4111-8111-111111111111', repositoryDirectory: '/repo', state: 'registered' }];
   vi.mocked(f.ingress.snapshot).mockResolvedValue(snapshot);
   const approve = (requirePending: boolean) => f.port.submit({ attachmentId: f.opened.attachmentId, requestId: `approve-${requirePending}`,
-    speaker: f.selected.speaker, command: { kind: 'approve_summary', revision: 3, requirePending, conversationId: f.selected.conversationId } });
+    speaker: f.selected.speaker, command: { proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', kind: 'approve_summary', revision: 3, requirePending, conversationId: f.selected.conversationId } });
 
   expect(await approve(true)).toMatchObject({ kind: 'error', code: 'stale_summary' });
   expect(f.ingress.accept).not.toHaveBeenCalled();
   expect(await approve(false)).toMatchObject({ kind: 'accepted' });
+});
+
+it.each(['ja', 'en'] as const)('distinguishes handed-off and registered proposals before admission in %s', async (language) => {
+  const f = await fixture('daemon', language);
+  try {
+    const snapshot = await f.ingress.snapshot(f.selected.conversationId);
+    const proposalId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const managerId = conversationId({ kind: 'repository', repositoryDirectory: '/repo' });
+    const other = { proposalId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', revision: 3, managerId, repositoryDirectory: '/repo',
+      summary: { objective: 'Other proposal', outOfScope: [], acceptanceCriteria: ['Ready'], constraints: [] } };
+    snapshot.turnState.proposals = [other];
+    f.loadSnapshot.mockResolvedValue(snapshot);
+    for (const state of ['handed_off', 'registered'] as const) {
+      snapshot.turnState.approvals = [state === 'handed_off'
+        ? { state, proposalId, revision: 3, managerId, repositoryDirectory: '/repo', operationId: 'handoff' }
+        : { state, proposalId, revision: 3, managerId, repositoryDirectory: '/repo', goalId: '11111111-1111-4111-8111-111111111111' }];
+      for (const kind of ['approve_summary', 'dismiss_summary'] as const) {
+        const reply = await f.port.submit({ attachmentId: f.opened.attachmentId, requestId: `${state}-${kind}`,
+          speaker: f.selected.speaker, command: { kind, proposalId, revision: 3, conversationId: f.selected.conversationId,
+            ...(kind === 'approve_summary' ? { requirePending: true } : {}) } });
+        expect(reply).toMatchObject({ kind: 'error', code: 'stale_summary' });
+        if (reply.kind !== 'error') throw new Error('Expected rejection');
+        const handedOff = language === 'ja' ? '受け渡し済み' : 'handed off';
+        const registered = language === 'ja' ? '登録済み' : 'registered';
+        expect(reply.message).toContain(state === 'handed_off' ? handedOff : registered);
+        expect(reply.message).not.toContain(state === 'handed_off' ? registered : handedOff);
+        expect(snapshot.turnState.proposals).toEqual([other]);
+      }
+    }
+    expect(f.ingress.accept).not.toHaveBeenCalled();
+  } finally { f.port.close(); }
 });
 
 it('admits director messages through the bus and waits for durable admission without self IPC', async () => {

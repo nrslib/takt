@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import type { ApprovedDirectorGoal, DirectorRegistrationContext, DirectorRegistrationProgress } from '../../core/daemon/goalRegistration.js';
+import type { ApprovedDirectorGoal, DirectorRegistrationProgress } from '../../core/daemon/goalRegistration.js';
 import { FileEventStore } from '../../infra/daemon/eventStore.js';
 import { ConversationStateStore } from '../../infra/daemon/conversationStateStore.js';
 import { DaemonPersistedFiles } from '../../infra/daemon/persistedFiles.js';
@@ -7,15 +7,19 @@ import { DaemonEpicFiles } from '../../infra/daemon/epicFiles.js';
 import { getErrorMessage } from '../../shared/utils/error.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitiveText.js';
 
-export const epicReason = (proposal: ApprovedDirectorGoal): string => JSON.stringify({
-  directorRegistration: { conversationId: proposal.directorConversationId, revision: proposal.revision }, proposal,
+type StoredProposal = Omit<ApprovedDirectorGoal, 'proposalId'> & { proposalId?: string };
+interface StoredRegistrationContext { operationId: string; proposal: StoredProposal }
+const proposalOrigin = (proposal: StoredProposal) => ({ conversationId: proposal.directorConversationId,
+  ...(proposal.proposalId === undefined ? {} : { proposalId: proposal.proposalId }), revision: proposal.revision });
+export const epicReason = (proposal: StoredProposal): string => JSON.stringify({
+  directorRegistration: proposalOrigin(proposal), proposal,
 });
 
-export function goalContent(proposal: ApprovedDirectorGoal, indices: readonly number[]) {
+export function goalContent(proposal: StoredProposal, indices: readonly number[]) {
   return { ...proposal.summary, acceptanceCriteria: indices.map((index) => proposal.summary.acceptanceCriteria[index]!) };
 }
 
-export async function requireProposal(events: FileEventStore, context: DirectorRegistrationContext, signal: AbortSignal) {
+export async function requireProposal(events: FileEventStore, context: StoredRegistrationContext, signal: AbortSignal) {
   const saved = await events.readDirectorDelegationEvent(context.operationId, signal);
   if (saved?.event.kind !== 'director_message' || saved.event.registration === undefined
     || saved.conversationId !== context.proposal.managerId || !isDeepStrictEqual(saved.event.registration, context.proposal)) {
@@ -24,7 +28,7 @@ export async function requireProposal(events: FileEventStore, context: DirectorR
   return saved.event.registration;
 }
 
-export async function reconcileRegistration(configDirectory: string, context: DirectorRegistrationContext,
+export async function reconcileRegistration(configDirectory: string, context: StoredRegistrationContext,
   progress: DirectorRegistrationProgress): Promise<DirectorRegistrationProgress> {
   const createdGoalIds = new Set(progress.createdGoalIds);
   const errors: string[] = [];
@@ -33,7 +37,7 @@ export async function reconcileRegistration(configDirectory: string, context: Di
       const saved = await new DaemonPersistedFiles(configDirectory).readGoal(goal.repositoryDirectory, goal.id);
       const expected = goalContent(context.proposal, goal.acceptanceCriteriaIndices);
       if (saved !== undefined && saved.creationOrigin === 'director' && saved.title === expected.title
-        && isDeepStrictEqual(saved.directorProposal, { conversationId: context.proposal.directorConversationId, revision: context.proposal.revision })
+        && isDeepStrictEqual(saved.directorProposal, proposalOrigin(context.proposal))
         && Object.entries(expected).every(([key, value]) => isDeepStrictEqual(saved[key as keyof typeof saved], value))) createdGoalIds.add(goal.id);
     } catch (error) {
       errors.push(`Cannot inspect reserved goal ${goal.id}: ${getErrorMessage(error)}`);
@@ -64,7 +68,7 @@ export async function reconcileRegistration(configDirectory: string, context: Di
     ].join('\n')) };
 }
 
-export async function recoverDirectorRegistration(configDirectory: string, context: DirectorRegistrationContext,
+export async function recoverDirectorRegistration(configDirectory: string, context: StoredRegistrationContext,
   reason: string, signal: AbortSignal): Promise<DirectorRegistrationProgress> {
   const events = new FileEventStore(configDirectory);
   return events.withDirectorRegistrationLock(context.operationId, signal, async () => {

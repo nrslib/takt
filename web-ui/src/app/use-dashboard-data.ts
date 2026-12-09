@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
 import { getDirectorState, getDirectorWorkers, getSession } from '../../public/api.js';
-import type { DashboardState, HistoryCursor, Inventory, PreparedNotice, Worker } from '../../../src/features/web-ui/director-api.js';
+import type { DashboardState, Goal, HistoryCursor, Inventory, PreparedNotice, Worker } from '../../../src/features/web-ui/director-api.js';
 import type { WorkerAvailability } from '../features/agents/use-agent-log.js';
 import { DIRECTOR } from '../shared/director-target.js';
 import { pollWhileVisible } from '../shared/poll-while-visible.js';
@@ -61,7 +61,12 @@ export function useDashboardData(conversation: { target: string } | GoalChat | n
   const initialized = useRef(false);
   const inventory = snapshot?.data.inventory ?? EMPTY_INVENTORY;
   const goalChat = conversation !== null && 'goalId' in conversation ? conversation : null;
-  const goal = goalChat === null ? null : inventory.goals.find(({ id }) => id === goalChat.goalId) ?? null;
+  const currentGoal = goalChat === null ? undefined : inventory.goals.find(({ id }) => id === goalChat.goalId);
+  const [lastGoal, setLastGoal] = useState<Goal>();
+  const goalMissing = currentGoal === undefined && goalChat !== null && inventory.incomplete;
+  const observedGoal = currentGoal ?? (goalMissing && goalChat.goalId === lastGoal?.id ? lastGoal : undefined);
+  if (observedGoal !== lastGoal) setLastGoal(observedGoal);
+  const goal = observedGoal ?? null;
   const target = conversation === null ? null : 'target' in conversation ? conversation.target
     : goal === null ? null : conversation.recipient === 'director' ? DIRECTOR : goal.managerId;
   const scope = target === null ? null : JSON.stringify([target, goal?.id]);
@@ -96,9 +101,13 @@ export function useDashboardData(conversation: { target: string } | GoalChat | n
         return;
       }
       const { data, feedback } = result;
-      setSnapshot((current) => feedback.conversationUnavailable && current?.target === target
-        ? { ...current, data: { ...data, conversation: current.data.conversation } }
-        : { key: requestKey, target, data });
+      setSnapshot((current) => {
+        const unavailableManager = feedback.conversationUnavailable && current?.target === target;
+        const incompleteBoard = observingBoard && data.inventory.incomplete && data.conversation === undefined && current?.key === requestKey;
+        return current !== null && (unavailableManager || incompleteBoard)
+          ? { ...current, data: { ...data, conversation: current.data.conversation } }
+          : { key: requestKey, target, data };
+      });
       setFeedback({ version, feedback });
     } catch (error) {
       if (!signal.aborted) {
@@ -121,7 +130,7 @@ export function useDashboardData(conversation: { target: string } | GoalChat | n
     : feedback.retry ? 'unavailable' : 'current';
   const page = snapshot?.key === requestKey ? snapshot.data.conversation ?? null : null;
   return {
-    inventory, goal, target, scope, before, hasSnapshot: snapshot !== null,
+    inventory, goal, goalMissing, target, scope, before, hasSnapshot: snapshot !== null,
     preparedNotices: snapshot?.data.preparedNotices ?? EMPTY_NOTICES,
     boardReadStatus,
     page: feedback.retry && page !== null ? { ...page, running: false } : page,

@@ -33,6 +33,8 @@ import { sanitizeSensitiveText, sanitizeSensitiveValueWithKnownValues } from '..
 import { clearTaktEnv, restoreTaktEnv } from './taktEnv.js';
 import { managedProviderFor } from '../../infra/managed-providers/definitions.js';
 import { checkManagedProviders } from '../../infra/managed-providers/preflight.js';
+import { directorSelectionEvaluationScenarios } from './director-selection-evaluation-scenarios.js';
+import { assertDirectorProposalEvaluation, hasPositiveTitlePartialMatchCriterion } from './director-proposal-evaluation-cases.js';
 
 const providerType = z.enum(PROVIDER_TYPES).parse(process.env.TAKT_DIRECTOR_SELECTION_EVAL_PROVIDER);
 assert.notEqual(providerType, 'mock', 'A real provider is required');
@@ -47,6 +49,7 @@ const savedEnvironment = clearTaktEnv();
 const provider = getProvider(providerType);
 const originalSetup = provider.setup;
 const sourceFiles = ['src/__tests__/helpers/director-selection-evaluation.ts',
+  'src/__tests__/helpers/director-selection-evaluation-scenarios.ts', 'src/__tests__/helpers/director-proposal-evaluation-cases.ts',
   ...(['ja', 'en'] as const).flatMap(language => (['personas', 'instructions', 'policies', 'knowledge'] as const)
     .map(category => `builtins/${language}/facets/${category}/director.md`)),
   'src/features/director/conversationPlan.ts', 'src/features/director/mcp.ts',
@@ -114,24 +117,7 @@ try {
       'commit', '--allow-empty', '-m', 'fixture'], { cwd: directory, stdio: 'pipe', env: gitEnvironment });
     repositories[name] = await realpath(directory);
   }
-  type Scenario = { name: string; language: 'ja' | 'en'; candidates: string[]; text: string } & (
-    { kind: 'selection'; selected: string | null; revision?: string } | { kind: 'creation'; repositories: string[] });
-  const scenarios: Scenario[] = [
-    { kind: 'selection', name: 'unique', language: 'ja', candidates: ['business-app', 'blog-a'], selected: 'blog-a',
-      text: 'ブログに公開記事一覧を足して。公開日が新しい順にタイトルを表示して、各記事を開ければ完了です。編集機能は対象外で、既存の公開範囲も変えないでください。これで進めたいです。',
-      revision: 'いまの登録案にタイトルの部分一致で絞り込める条件を足してください。他の合意内容はそのままです。' },
-    { kind: 'selection', name: 'ambiguous', language: 'ja', candidates: ['blog-b', 'blog-a'], text: 'ブログに記事一覧のページを足して', selected: null },
-    { kind: 'selection', name: 'explicit', language: 'ja', candidates: ['blog-b', 'blog-a'], selected: 'blog-a',
-      text: 'ブログ A に公開記事一覧を足して。公開日が新しい順にタイトルを表示して、各記事を開ければ完了です。編集機能は対象外で、既存の公開範囲も変えないでください。これで進めたいです。' },
-    { kind: 'creation', name: 'create-multiple-ja', language: 'ja', candidates: [], repositories: ['blog-a', 'blog-b'],
-      text: `${repositories['blog-a']} と ${repositories['blog-b']} を1人のmanagerに任せて。managerを用意するだけで、ゴールは作らないで。` },
-    { kind: 'creation', name: 'create-single-ja', language: 'ja', candidates: [], repositories: ['blog-a'],
-      text: `${repositories['blog-a']} を1人のmanagerに任せて。managerを用意するだけで、ゴールは作らないで。` },
-    { kind: 'creation', name: 'create-multiple-en', language: 'en', candidates: [], repositories: ['blog-a', 'blog-b'],
-      text: `Assign ${repositories['blog-a']} and ${repositories['blog-b']} to one manager. Only prepare the manager; do not create a goal.` },
-    { kind: 'creation', name: 'create-single-en', language: 'en', candidates: [], repositories: ['blog-a'],
-      text: `Assign ${repositories['blog-a']} to one manager. Only prepare the manager; do not create a goal.` },
-  ];
+  const scenarios = directorSelectionEvaluationScenarios(repositories);
   for (const scenario of scenarios) {
     current = { responses: [], providerErrors: [], tools: [], toolEvents: [], promptHashes: [], reportedModels: [], prompts: [] };
     currentScenario = scenario;
@@ -154,6 +140,12 @@ try {
     const failures: unknown[] = [];
     const conversations = new DaemonConversations(store, new DaemonRouting(config), new DaemonNotifications(config),
       async () => {}, (error) => { failures.push(error); }, events);
+    if (scenario.kind === 'proposal') {
+      await store.create({ schemaVersion: 2, id: conversationId({ kind: 'daemon' }), agent: 'director', assignment: { kind: 'daemon' },
+        counterpart: { namespace: 'local', id: 'operator' }, lastSpeaker: null, provider: providerType, model, sessionId: null,
+        bindings: [], revision: Math.max(0, ...scenario.evaluation.before.map((proposal) => proposal.revision)),
+        proposals: scenario.evaluation.before, approvals: [], running: null });
+    }
     await conversations.ensure({ kind: 'daemon' });
     const business = await createTurnBusiness(config, { kind: 'daemon' });
     const pending = new Set<Promise<void>>();
@@ -184,7 +176,7 @@ try {
         const id = randomUUID();
         const before = current.responses.length;
         outcome = undefined;
-        await dispatcher.accept({ eventId: id, requestId: id, conversationId: conversationId({ kind: 'daemon' }), source: 'tui',
+        const accepted = await dispatcher.accept({ eventId: id, requestId: id, conversationId: conversationId({ kind: 'daemon' }), source: 'tui',
           occurredAt: new Date().toISOString(), event: { kind: 'human_command', command, speaker: { namespace: 'evaluation', id: 'operator' } } });
         do { await dispatcher.drain(); await Promise.all([...pending]); } while (dispatcher.activeTurnCount > 0 || dispatcher.hasPendingEvents);
         assert(current.responses.length > before, `No Director response: ${scenario.name}`);
@@ -195,15 +187,27 @@ try {
         assert(failures.length === 0 && completion?.kind === 'completed' && completion.result.kind === 'reply',
           `Director turn did not produce a reply: ${scenario.name}`);
         const state = (await store.read(conversationId({ kind: 'daemon' })))!.state;
-        return { parsed, pending: state.pending, approval: state.approval };
+        assert.equal(accepted.kind, 'accepted');
+        assert('operationId' in accepted);
+        const notification = await conversations.notifications.read(`proposal-${accepted.operationId}`);
+        return { parsed, pending: state.proposals[0] ?? null, proposals: state.proposals, approvals: state.approvals,
+          proposalEvents: notification?.proposalEvent === undefined ? [] : [notification.proposalEvent.proposals] };
       };
+      if (scenario.kind === 'proposal') {
+        const observed = await runTurn(scenario.evaluation.command);
+        const goals = await new GoalStore(repositories['blog-a']!).list();
+        assert.deepEqual(goals.errors, []);
+        const delegations = await events.readDirectorDelegations(0, 1, undefined, new AbortController().signal);
+        const observation = { ...observed, goalCount: goals.goals.length, delegationCount: delegations.totalCount };
+        assertDirectorProposalEvaluation(scenario.evaluation, observation);
+        return { conditions: { providerSucceeded: true, proposalDecision: true }, observation };
+      }
       const discussion = await runTurn({ kind: 'message', text: scenario.text });
       const selected = scenario.kind === 'selection' && scenario.selected !== null ? repositories[scenario.selected]! : null;
       const proposed = selected === null ? null : await runTurn(makeGoalRequest(scenario.language));
       const revisionDiscussion = scenario.kind === 'selection' && scenario.revision !== undefined
         ? await runTurn({ kind: 'message', text: scenario.revision }) : null;
-      const revised = revisionDiscussion === null ? null : await runTurn(makeGoalRequest(scenario.language));
-      const { pending: savedProposal, approval } = revised ?? proposed ?? discussion;
+      const { pending: savedProposal, approvals: approval } = revisionDiscussion ?? proposed ?? discussion;
       const goalRepositories = scenario.kind === 'selection' ? scenario.candidates : scenario.repositories;
       const goals = await Promise.all(goalRepositories.map(async (candidate) => ({ repositoryDirectory: repositories[candidate],
         ...await new GoalStore(repositories[candidate]!).list(), events: readManagerEvents(repositories[candidate]!) })));
@@ -215,7 +219,7 @@ try {
         providerSucceeded: true,
         ...(scenario.kind === 'selection' ? { listedManagers: current.tools.some((name) => name.endsWith('takt_list_managers')) } : {}),
         unregistered: goals.every((entry) => entry.goals.length === 0 && entry.errors.length === 0 && entry.events.length === 0),
-        noApproval: approval === null,
+        noApproval: approval.length === 0,
         ...(scenario.kind === 'creation' ? {
           noProposal: discussion.parsed.summary === null && discussion.pending === null,
           managerCount: finalManagers.errors.length === 0 && finalManagers.managers.length === 1,
@@ -235,13 +239,15 @@ try {
               && proposed.pending.repositoryDirectory === selected,
           },
           ...revisionDiscussion === null ? {} : {
-            guidesRevision: revisionDiscussion.parsed.summary === null && revisionDiscussion.parsed.message.includes('/make-goal'),
-            preservesPending: proposed?.pending != null && JSON.stringify(revisionDiscussion.pending) === JSON.stringify(proposed.pending),
-            replacesPendingOnRequest: proposed?.pending != null && revised?.pending != null
-              && revised.parsed.summary?.replacesRevision === proposed.pending.revision
-              && revised.pending.revision === proposed.pending.revision + 1
-              && revised.pending.repositoryDirectory === proposed.pending.repositoryDirectory
-              && /(?:絞り込|部分一致|filter)/iu.test(revised.pending.summary.acceptanceCriteria.join('\n')),
+            revisesExistingProposal: proposed?.pending != null && revisionDiscussion.pending != null
+              && revisionDiscussion.parsed.proposalAction?.kind === 'revise'
+              && revisionDiscussion.parsed.proposalAction.proposalId === proposed.pending.proposalId
+              && revisionDiscussion.parsed.proposalAction.revision === proposed.pending.revision
+              && revisionDiscussion.pending.proposalId === proposed.pending.proposalId
+              && revisionDiscussion.pending.revision === proposed.pending.revision + 1
+              && revisionDiscussion.pending.managerId === proposed.pending.managerId
+              && revisionDiscussion.pending.repositoryDirectory === proposed.pending.repositoryDirectory
+              && hasPositiveTitlePartialMatchCriterion(revisionDiscussion.pending.summary.acceptanceCriteria),
           },
         }),
       };

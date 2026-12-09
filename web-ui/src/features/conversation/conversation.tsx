@@ -1,5 +1,6 @@
 import { Component, Fragment, createRef, useLayoutEffect, useRef, useState, type ReactNode, type Ref, type RefObject, type UIEvent } from 'react';
 import type { ConversationPage, Goal, HistoryCursor, Proposal } from '../../../../src/features/web-ui/director-api.js';
+import { sendDirectorCommand } from '../../../public/api.js';
 import { MarkdownView } from '../../shared/markdown-view.js';
 import { canSubmit, useDirectorOperations, type Submission } from '../../shared/operations.js';
 
@@ -14,7 +15,7 @@ type Composer = {
 const EDITOR_MIN_HEIGHT = 52;
 const EDITOR_MAX_HEIGHT = 240;
 
-export function Conversation({ name, target, scope, goal, goalTitle, isDirector, page, before, nextHistory, composer, conversationAvailable, visible, headingRef, boardRef,
+export function Conversation({ name, target, scope, goal, goalTitle, isDirector, page, before, nextHistory, composer, conversationAvailable, visible, goalExecution, goalsButton, headingRef, boardRef,
   onFocusedShow, onFocusedHide, onManager, onDirector, onClose, onHistory, refresh }: {
   name: string | undefined;
   target: string;
@@ -28,6 +29,8 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
   composer: Composer;
   conversationAvailable: boolean;
   visible: boolean;
+  goalExecution: ReactNode;
+  goalsButton: ReactNode;
   headingRef: Ref<HTMLHeadingElement>;
   boardRef: RefObject<HTMLElement | null> | null;
   onFocusedShow: () => void;
@@ -40,19 +43,47 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
 }) {
   const { submissions, submit, recheck } = useDirectorOperations(refresh);
   const composing = useRef(false);
+  const interrupts = useRef(new Set<string>());
+  const [interrupt, setInterrupt] = useState<{ target: string; operationId: string; message: string }>();
   const editor = useRef<HTMLTextAreaElement>(null);
   const feed = useRef<HTMLDivElement>(null);
   const drag = useRef<{ y: number; height: number } | null>(null);
   const [editorSize, setEditorSize] = useState<{ scope: string | null; height: number }>();
   const editorHeight = editorSize?.scope === scope ? editorSize.height : undefined;
-  const [lastDecision, setLastDecision] = useState<{ scope: string | null; key: string } | null>(null);
-  const proposal = page?.proposal ?? null;
-  const proposalKey = proposal === null ? null : JSON.stringify([target, proposal.revision]);
-  const decision = proposalKey === null ? undefined : submissions.get(proposalKey);
+  const [selectedProposal, setSelectedProposal] = useState<{ target: string; id: string }>();
+  const [decidedProposals, setDecidedProposals] = useState<ReadonlyMap<string, { target: string; title: string }>>(() => new Map());
+  const proposals = page?.proposals ?? [];
+  const proposal = selectedProposal?.target === target
+    ? proposals.find(({ proposalId }) => proposalId === selectedProposal.id) : undefined;
+  const proposalKey = proposal === undefined ? undefined : JSON.stringify([target, proposal.proposalId, proposal.revision]);
+  const decision = proposalKey === undefined ? undefined : submissions.get(proposalKey);
   const canDecide = conversationAvailable && canSubmit(decision);
-  const lastStatus = lastDecision?.scope === scope ? submissions.get(lastDecision.key)?.message : undefined;
+  const priorDecisions = [...decidedProposals].flatMap(([key, entry]) => {
+    const result = submissions.get(key);
+    return entry.target === target && key !== proposalKey && result !== undefined ? [{ key, title: entry.title, result }] : [];
+  });
+  const response = !isDirector && conversationAvailable ? page?.runningResponse : undefined;
+  const queuedMessages = !isDirector ? page?.queuedMessages ?? 0 : 0;
+  const interruptMessage = interrupt?.target === target ? interrupt.message : undefined;
   const heading = isDirector ? 'Director' : name === undefined ? 'Manager' : `Manager · ${name}`;
   const task = goal?.activity !== undefined && 'task' in goal.activity ? goal.activity.task : undefined;
+
+  function interruptResponse(): void {
+    if (!visible || response === undefined || interrupts.current.has(response.operationId)) return;
+    const { operationId, generation } = response;
+    interrupts.current.add(operationId);
+    const present = (message: string) => setInterrupt((current) =>
+      current?.operationId === operationId ? { ...current, message } : current);
+    setInterrupt({ target, operationId, message: '応答の中断を要求中' });
+    void sendDirectorCommand({ kind: 'interrupt-response', target, operationId, generation }).then(() => {
+      present('応答の中断要求を受け付けました。');
+      refresh();
+    }).catch((error: unknown) => {
+      interrupts.current.delete(operationId);
+      present(error instanceof Error ? error.message : String(error));
+      refresh();
+    });
+  }
 
   function resizeEditor(height: number): void {
     const current = editor.current;
@@ -66,6 +97,7 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
       <header className="conversation-header">
         <div className="heading actions">
           <h1 id="conversation-title" tabIndex={-1} ref={headingRef}>{heading}</h1>
+          {goalsButton}
           {goal !== null && <button type="button" aria-label="パネルを閉じる" onClick={onClose}>×</button>}
         </div>
         {goal !== null && (
@@ -85,6 +117,7 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
                 </div>}
                 <MarkdownView text={goal.objective} />
                 <p className="small">{goal.repository} · {goal.goalId}</p>
+                {goalExecution}
               </div>
             </details>
           </div>
@@ -97,21 +130,41 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
             onClick={() => { if (page !== null) onHistory(nextHistory); }}>前の10件</button>}
         </div>
         <ConversationFeed key={target} name={name ?? 'Manager'} page={page} older={before !== null} board={goal !== null} feed={feed}>
-          <p id="turn-status" className="small" role="status">{page?.running === true ? '応答中' : ''}</p>
+          <p id="turn-status" className="small" role="status">
+            {page?.running === true ? '応答中' : ''}
+            {queuedMessages > 0 && `${page?.running === true ? ' · ' : ''}順番待ち ${queuedMessages}件`}
+          </p>
           <div id="proposal">
-            {proposal !== null && proposalKey !== null && decision?.phase !== 'completed' && (
-              <ProposalCard proposal={proposal} decision={decision} canDecide={canDecide}
-                onDecide={(approve) => {
-                  if (!visible || !canDecide) return;
-                  setLastDecision({ scope, key: proposalKey });
-                  void submit(proposalKey, { kind: 'proposal', target, revision: proposal.revision, approve });
-                }} onRecheck={() => {
-                  if (!visible || decision?.phase !== 'unconfirmed') return;
-                  setLastDecision({ scope, key: proposalKey });
-                  void recheck(proposalKey);
-                }} />
-            )}
-            <p id="proposal-status" className="small" role="status">{decision?.message ?? lastStatus}</p>
+            <details className="proposal-list" hidden={proposals.length === 0}>
+              <summary>登録案 ({proposals.length})</summary>
+              <div className="proposal-choices" role="group" aria-label="登録案を選択">
+                {proposals.map((candidate) => (
+                  <button type="button" key={candidate.proposalId} aria-pressed={candidate.proposalId === proposal?.proposalId}
+                    onClick={() => setSelectedProposal({ target, id: candidate.proposalId })}>
+                    <span>{candidate.title}</span><span className="small">{candidate.repository}</span>
+                  </button>
+                ))}
+              </div>
+              {proposal !== undefined && proposalKey !== undefined && decision?.phase !== 'completed' && (
+                <ProposalCard proposal={proposal} decision={decision} canDecide={canDecide}
+                  onDecide={(approve) => {
+                    if (!visible || !canDecide) return;
+                    setDecidedProposals((current) => new Map(current).set(proposalKey, { target, title: proposal.title }));
+                    void submit(proposalKey, { kind: 'proposal', target, proposalId: proposal.proposalId, revision: proposal.revision, approve });
+                  }} onRecheck={() => {
+                    if (!visible || decision?.phase !== 'unconfirmed') return;
+                    void recheck(proposalKey);
+                  }} />
+              )}
+            </details>
+            <p id="proposal-status" className="small" role="status">{decision?.message}</p>
+            {priorDecisions.map(({ key, title, result }) => (
+              <div key={key} className="small scope">
+                <p role="status">{title} · {result.message}</p>
+                {result.phase === 'unconfirmed' && <button type="button" aria-label={`${title}の結果を確認`}
+                  onClick={() => { if (visible) void recheck(key); }}>結果を確認</button>}
+              </div>
+            ))}
           </div>
         </ConversationFeed>
         <form id="composer" className="composer" onSubmit={(event) => { event.preventDefault(); composer.onSend(); }}>
@@ -120,9 +173,15 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
             onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }}
             onBlur={() => { composing.current = false; }}
             onKeyDown={(event) => {
-              if (event.key !== 'Enter' || event.shiftKey || composing.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
-              event.preventDefault();
-              if (!event.repeat && composer.canSend) event.currentTarget.form?.requestSubmit();
+              if (composing.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+              if (event.key === 'Escape' && response !== undefined && !event.defaultPrevented) {
+                event.preventDefault();
+                event.stopPropagation();
+                if (!event.repeat) interruptResponse();
+              } else if (event.key === 'Enter' && !event.shiftKey) {
+                event.preventDefault();
+                if (!event.repeat && composer.canSend) event.currentTarget.form?.requestSubmit();
+              }
             }}
             onChange={(event) => composer.onDraft(event.currentTarget.value)} />
           <div className="actions">
@@ -149,6 +208,7 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
             onLostPointerCapture={() => { drag.current = null; }} />
         </form>
         <p id="send-status" className="small" role="status">{composer.status}</p>
+        {interruptMessage !== undefined && <p className="small" role="status">{interruptMessage}</p>}
       </div>
     </ConversationPanel>
   );
@@ -251,7 +311,7 @@ function ProposalCard({ proposal, decision, canDecide, onDecide, onRecheck }: {
   ] as const;
   return (
     <section className="proposal">
-      <h2>{proposal.title ?? '登録案'}</h2><MarkdownView text={proposal.objective} />
+      <h2>{proposal.title}</h2><MarkdownView text={proposal.objective} />
       <dl>
         <dt>リポジトリ</dt><dd>{proposal.repository}</dd>
         {fields.map(([name, entries]) => entries.length > 0 && <Fragment key={name}><dt>{name}</dt><dd>

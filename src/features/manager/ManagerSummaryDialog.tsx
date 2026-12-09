@@ -8,29 +8,28 @@ import { countWrappedTextRows, toDisplayText, toSingleLineText } from '../tui/di
 import { goalObjectiveHeading } from './summaryDisplay.js';
 
 type Language = 'ja' | 'en';
-type Dismissal = { label: string; hint: string };
 
-function summaryDialogCopy(lang: Language, dismissal: Dismissal | undefined) {
+function summaryDialogCopy(lang: Language) {
   return {
     details: getLabel('manager.summary.detailsInTranscript', lang),
     confirmation: getLabel('manager.summary.confirmation', lang),
     approve: getLabel('manager.summary.approve', lang),
-    dismiss: dismissal?.label ?? getLabel('manager.summary.continue', lang),
-    hint: dismissal?.hint ?? getLabel('manager.summary.dismissHint', lang),
+    dismiss: getLabel('manager.summary.continue', lang),
+    hint: getLabel('manager.summary.dismissHint', lang),
   };
 }
 
-export function summaryDialogRows(columns: number, lang: Language, dismissal?: Dismissal): number {
+export function summaryDialogRows(columns: number, lang: Language): number {
   const borderAndPreviewRows = 4;
-  return Object.values(summaryDialogCopy(lang, dismissal)).reduce(
+  return Object.values(summaryDialogCopy(lang)).reduce(
     (rows, line) => rows + countWrappedTextRows(line, columns - 2), borderAndPreviewRows,
   );
 }
 
-export function ManagerSummaryDialog({ pending, approve, lang, dismissal }: {
-  pending: PendingSummary; approve: boolean; lang: Language; dismissal?: Dismissal;
+export function ManagerSummaryDialog({ pending, approve, lang }: {
+  pending: PendingSummary; approve: boolean; lang: Language;
 }): ReactElement {
-  const copy = summaryDialogCopy(lang, dismissal);
+  const copy = summaryDialogCopy(lang);
   const objective = goalObjectiveHeading(pending.summary.objective, pending.summary.title);
   const repository = toSingleLineText(sanitizeSensitiveText(toDisplayText(basename(pending.repositoryDirectory))));
   return (

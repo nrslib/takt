@@ -3,7 +3,7 @@ import { getDirectorOperation, sendDirectorCommand } from '../../public/api.js';
 import type { DirectorCommand, OperationReceipt } from '../../../src/features/web-ui/director-api.js';
 import { REFRESH_INTERVAL_MS } from './poll-while-visible.js';
 
-type OperationCommand = Exclude<DirectorCommand, { kind: 'message' }>;
+type OperationCommand = Exclude<DirectorCommand, { kind: 'message' | 'interrupt-response' }>;
 type Result = { phase: 'failed' | 'completed' | 'rejected'; message: string }
   | { phase: 'unconfirmed'; message: string; receipt: OperationReceipt };
 export type Submission = { phase: 'sending'; message: string }

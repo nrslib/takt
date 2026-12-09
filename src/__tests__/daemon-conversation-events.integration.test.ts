@@ -1490,7 +1490,7 @@ it('settles interruption after a save commits before its reply reaches the child
     createBusiness: () => ({ async close() {}, async execute(input, io) {
       const state = new TurnConversationState(input.state, io);
       try {
-        await state.save({ proposal: { revision: state.current.revision + 1, pending: null } });
+        await state.save({ proposal: { revision: state.current.revision + 1, proposals: [] } });
         throw new Error('Expected shutdown before reply');
       } catch (error) {
         if (!io.signal.aborted) throw error;
@@ -1548,8 +1548,8 @@ it('recovers the reserved goal ID after its registration event leaves the inbox 
   const path = join(f.repository, '.takt', 'goals', goal.id, 'goal.json');
   await mkdir(join(path, '..'), { recursive: true }); await writeFile(path, JSON.stringify(goal));
   expect(await f.conversations.store.save({ conversationId: f.id, operationId: 'reserve', generation: 1 }, {
-    operationId: 'reserved-goal', expectedVersion: 0, proposal: { revision: 1, pending: { revision: 1, repositoryDirectory: f.repository, summary } },
-    approval: { state: 'reserved', revision: 1, goalId: goal.id, repositoryDirectory: f.repository },
+    operationId: 'reserved-goal', expectedVersion: 0, proposal: { revision: 1, proposals: [{ proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',  revision: 1, repositoryDirectory: f.repository, summary }] },
+    approvals: [{ proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', state: 'reserved', revision: 1, goalId: goal.id, repositoryDirectory: f.repository }],
   }, new AbortController().signal)).toMatchObject({ kind: 'state_saved' });
   const files = new DaemonPersistedFiles(f.directory);
   const inbox = await files.inboxDirectory(f.repository); await mkdir(inbox, { recursive: true });
@@ -1560,10 +1560,10 @@ it('recovers the reserved goal ID after its registration event leaves the inbox 
   await receiveInboxChange({ target, path: eventPath, removed: false, generation: 'registration', value: {} }, files, f.conversations, f.dispatcher);
   const registration = await f.runner.started(1);
   expect(await readdir(inbox)).toEqual([]);
-  expect((await f.conversations.store.read(f.id))?.state.approval?.state).toBe('reserved');
+  expect(((await f.conversations.store.read(f.id))?.state.approvals[0] ?? null)?.state).toBe('reserved');
   await f.runner.finish(registration, { kind: 'interrupted' });
   accepted(await f.dispatcher.accept({ ...input('reapprove', f.id), event: { kind: 'human_command',
-    speaker: { namespace: 'local', id: 'operator' }, command: { kind: 'approve_summary', revision: 1, conversationId: f.id } } }));
+    speaker: { namespace: 'local', id: 'operator' }, command: { proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', kind: 'approve_summary', revision: 1, conversationId: f.id } } }));
   const retry = await f.runner.started(2);
   const resolve = vi.fn();
   const service = createConversationTurnService(f.directory, { resolve, async close() {} });
@@ -1571,7 +1571,7 @@ it('recovers the reserved goal ID after its registration event leaves the inbox 
     request: (request) => f.dispatcher.request(retry.turn, request, retry.signal) });
   expect(outcome).toMatchObject({ kind: 'completed', result: { kind: 'goal_registered', goal: { id: goal.id } } });
   await f.runner.finish(retry, outcome);
-  expect((await f.conversations.store.read(f.id))?.state.approval).toMatchObject({ state: 'registered', goalId: goal.id });
+  expect(((await f.conversations.store.read(f.id))?.state.approvals[0] ?? null)).toMatchObject({ state: 'registered', goalId: goal.id });
   expect(await readdir(join(f.repository, '.takt', 'goals'))).toEqual([goal.id]);
   expect(resolve).not.toHaveBeenCalled();
 });
@@ -1709,7 +1709,7 @@ it.each([false, true])('reads the complete saved result before its event turn (i
     const call = await f.runner.started(3);
     const outcome = await executeDirector(call);
     expect(outcome).toMatchObject({ kind: 'completed', result: { kind: 'reply', message: reply } });
-    expect(turnData(callProvider.mock.calls[0]![0])).toEqual({ text: followUp, speaker: { namespace: 'test', id: 'person' },
+    expect(turnData(callProvider.mock.calls[0]![0])).toEqual({ text: followUp, proposals: [], speaker: { namespace: 'test', id: 'person' },
       availableManagerResults: [{ operationId, managerId: f.id }] });
     await f.runner.finish(call, outcome);
   } finally {
@@ -1756,7 +1756,7 @@ it('processes a director message and records the error when result candidates ca
   accepted(await f.dispatcher.accept(input(text, director)));
   const call = await f.runner.started(1);
   const service = goalAnswerService(f.directory, async ({ prompt }) => {
-    expect(turnData(prompt)).toEqual({ text, speaker: { namespace: 'test', id: 'person' }, managerResultLookupFailed: true });
+    expect(turnData(prompt)).toEqual({ text, proposals: [], speaker: { namespace: 'test', id: 'person' }, managerResultLookupFailed: true });
     return { message: 'I could not verify the result', summary: null, sessionId: 'director-session', assignment: undefined };
   });
   const malformed = join(f.directory, 'daemon-events', 'invalid-event.json');
@@ -1878,7 +1878,7 @@ it.each(['notice-only', 'second-target-rejected'] as const)('finishes a Director
         expect(firstTextContent(rejected.content)).toContain('Manager is outside the daemon assignment');
       }
       return { persona: 'director', status: 'done', timestamp: new Date(), content: '', structuredOutput: {
-        message: scenario === 'notice-only' ? '' : unsent, summary: null,
+        message: scenario === 'notice-only' ? '' : unsent, summary: null, proposalAction: null,
       } };
     } finally { await client.close(); }
   });
@@ -2059,7 +2059,7 @@ it('reads legacy proposal, session and accepted human/director queues while pres
   await writeFile(join(f.repository, '.takt', 'goals', goal.id, 'goal.json'), JSON.stringify(goal));
   const call = await f.runner.started(1);
   expect(call.input.event.event).toMatchObject({ kind: 'human_command', command: { text: 'kept human input' } });
-  expect(call.input.state).toMatchObject({ revision: 4, session: { sessionId: 'provider-session' }, pending: record.pending });
+  expect(call.input.state).toMatchObject({ revision: 4, session: { sessionId: 'provider-session' }, proposals: [record.proposals[0]!] });
   const read = await f.dispatcher.snapshot(f.id); const items = [];
   for await (const item of read.items) items.push(item);
   read.complete();
@@ -2674,6 +2674,26 @@ it('delivers a saved PR publication failure through inbox admission to the manag
 
 it.each(['verified', 'offline', 'stale-head', 'closed', 'disabled', 'superseded', 'retry-storage', 'no-slack', 'configured-offline', 'post-in-flight', 'same-head-new-run', 'retry', 'retry-closed'] as const)(
   'routes the saved preparation result to Director independently of the manager turn (%s)', async (condition) => {
+    let manualOwner: PreparedGoalPrNotices | undefined;
+    let automaticChecksEnabled = false;
+    const automaticChecks: Promise<void>[] = [];
+    const check = PreparedGoalPrNotices.prototype.check;
+    // 手動で操作するキューへの定期チェックを止め、再起動時の自動処理は実際に通す。
+    vi.spyOn(PreparedGoalPrNotices.prototype, 'check').mockImplementation(function (this: PreparedGoalPrNotices, ...args: Parameters<PreparedGoalPrNotices['check']>) {
+      if (this === manualOwner) return check.apply(this, args);
+      if (!automaticChecksEnabled) return Promise.resolve();
+      const checking = check.apply(this, args);
+      automaticChecks.push(checking);
+      return checking;
+    });
+    const restartFixture = async () => {
+      automaticChecksEnabled = true;
+      try { return await fixture(); }
+      finally {
+        automaticChecksEnabled = false;
+        await Promise.all(automaticChecks.splice(0));
+      }
+    };
     vi.spyOn(FileDaemonWatchSource.prototype, 'pullRequests').mockResolvedValue([]);
     vi.spyOn(autoRun, 'ensureManagerRun').mockResolvedValue(undefined);
     const ordinary = vi.fn<DirectorNotificationDelivery['deliver']>().mockResolvedValue(undefined);
@@ -2752,6 +2772,14 @@ it.each(['verified', 'offline', 'stale-head', 'closed', 'disabled', 'superseded'
     opened.read.cancel();
 
     const prepared = new PreparedGoalPrNotices(files, f.conversations, errors, () => now);
+    manualOwner = prepared;
+    let checking: Promise<void> | undefined;
+    cleanups.push(async () => {
+      finishObservation.resolve(observed);
+      posted.resolve({ kind: 'delivered' });
+      await Promise.allSettled([checking]);
+      await prepared.close();
+    });
     const enqueue = async (daemon = f, notices = prepared, name = taskName, run = runSlug) => {
       saveManagerEvent(f.repository, { kind: 'completion', goalId: goal.id, taskName: name, runSlug: run, result });
       const path = join(inbox, (await readdir(inbox))[0]!);
@@ -2777,7 +2805,8 @@ it.each(['verified', 'offline', 'stale-head', 'closed', 'disabled', 'superseded'
       expect(await prepared.hasUnprocessedNotice()).toBe(true);
       errors.mockClear();
     }
-    const checking = prepared.check(condition === 'configured-offline' ? undefined : sender, signal);
+    checking = prepared.check(condition === 'configured-offline' ? undefined : sender, signal);
+    void checking.catch(() => {});
     if (condition === 'superseded') {
       await observationEntered.promise;
       await writeFile(taskFile, JSON.stringify({ tasks: [task, { ...task, name: 'prepare-again', run_slug: 'new-run',
@@ -2830,8 +2859,9 @@ it.each(['verified', 'offline', 'stale-head', 'closed', 'disabled', 'superseded'
       if (condition === 'same-head-new-run') {
         observation.mockResolvedValue({ ...observed, state: 'CLOSED', status: undefined });
         await f.close();
-        const restarted = await fixture();
+        const restarted = await restartFixture();
         const afterRestart = new PreparedGoalPrNotices(files, restarted.conversations, errors, () => now);
+        manualOwner = afterRestart;
         await enqueue(restarted, afterRestart);
         await afterRestart.check(sender, signal);
         expect(post).toHaveBeenCalledOnce();
@@ -2860,12 +2890,13 @@ it.each(['verified', 'offline', 'stale-head', 'closed', 'disabled', 'superseded'
     if (condition === 'retry-closed') observation.mockResolvedValue({ ...observed, state: 'CLOSED', status: undefined });
     await f.close();
     now += 5_000;
-    const restarted = await fixture();
+    const restarted = await restartFixture();
     await vi.waitFor(() => {
       expect(observation).toHaveBeenCalledTimes(2);
       expect(post).toHaveBeenCalledTimes(initialPosts + (condition === 'retry-closed' ? 0 : 1));
     });
     const afterRestart = new PreparedGoalPrNotices(files, restarted.conversations, errors, () => now);
+    manualOwner = afterRestart;
     await vi.waitFor(async () => expect(await readdir(join(f.directory, 'director-prepared-pr', 'pending'))).toEqual([]));
     await enqueue(restarted, afterRestart);
     await afterRestart.check(sender, signal);

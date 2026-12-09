@@ -22,6 +22,6 @@ export function turnStart(generation = 1): TurnStart {
       occurredAt: '2026-11-03T00:00:00.000Z', operationId, acceptedSequence: generation, lane: 'human',
       event: { kind: 'human_command', command: { kind: 'message', text: 'message' }, speaker: { namespace: 'human', id: 'test' } } },
     state: { version: 0, assignment, session: { provider: 'mock', model: null, sessionId: 'shared-session' },
-      revision: 1, pending: null, approval: null },
+      revision: 1, proposals: [], approvals: [] },
   };
 }

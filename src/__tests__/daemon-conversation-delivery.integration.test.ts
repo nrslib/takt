@@ -53,7 +53,7 @@ const tick = () => new Promise<void>((resolve) => { setImmediate(resolve); });
 
 async function fixture() {
   const store = new ConversationStateStore('/unused');
-  const state = { version: 0, assignment: record.assignment, session: { provider: 'mock', model: null, sessionId: null }, revision: 0, pending: null, approval: null };
+  const state = { version: 0, assignment: record.assignment, session: { provider: 'mock', model: null, sessionId: null }, revision: 0, proposals: [], approvals: [] };
   vi.spyOn(store, 'read').mockImplementation(async () => ({ record, state }));
   vi.spyOn(store, 'apply').mockResolvedValue();
   const saved: ToolActivityEntry[] = [];
@@ -72,7 +72,7 @@ async function fixture() {
     stateRequests: { handle: async () => ({ kind: 'error', code: 'forbidden', message: 'Unused state request' }) },
     resources: { close: async () => {} }, limits: { maxPendingEvents: 32, maxPendingBytes: 1024 * 1024 }, onFailure: ({error}) => { throw error; } });
   await dispatcher.restore(0, (async function* () {})());
-  const service = createDaemonConversationInput({ configDirectory: '/unused', images: new ManagerImageAttachments({ hasImageReference: async () => false }), onImageCleanupError: (error: unknown) => { throw error; }, ingress: dispatcher, resolveAssignment: async (assignment) => assignment });
+  const service = createDaemonConversationInput({ language: 'en', configDirectory: '/unused', images: new ManagerImageAttachments({ hasImageReference: async () => false }), onImageCleanupError: (error: unknown) => { throw error; }, ingress: dispatcher, resolveAssignment: async (assignment) => assignment });
   const turn: TurnStart = { turn: { conversationId: record.id, operationId: randomUUID(), generation: 1 }, state,
     event: { eventId: 'first', requestId: 'first', conversationId: record.id, operationId: '', acceptedSequence: 1, lane: 'human',
       occurredAt: new Date().toISOString(), source: 'tui', event: { kind: 'human_command', speaker: record.counterpart, command: { kind: 'message', text: 'first' } } } };

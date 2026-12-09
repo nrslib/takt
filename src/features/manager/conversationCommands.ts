@@ -10,8 +10,8 @@ const id = z.uuid();
 const revision = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 export const ConversationCommandSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('message'), text: z.string().min(1), display: z.boolean().optional(), requestProposal: z.boolean().optional(), inheritAgentOverrides: z.literal(true).optional(), imageAttachmentIds: z.array(id).refine((ids) => new Set(ids).size === ids.length).optional() }).strict(),
-  z.object({ kind: z.literal('approve_summary'), revision, conversationId: ConversationIdSchema, requirePending: z.boolean().optional() }).strict(),
-  z.object({ kind: z.literal('dismiss_summary'), revision, conversationId: ConversationIdSchema }).strict(),
+  z.object({ kind: z.literal('approve_summary'), proposalId: id, revision, conversationId: ConversationIdSchema, requirePending: z.boolean().optional() }).strict(),
+  z.object({ kind: z.literal('dismiss_summary'), proposalId: id, revision, conversationId: ConversationIdSchema }).strict(),
   z.object({ kind: z.literal('propose_summary'), conversationId: ConversationIdSchema, repositoryDirectory: z.string().refine(isAbsolute).optional(), summary: GoalSummarySchema }).strict(),
   z.object({ kind: z.literal('answer_question'), questionId: id,
     target: z.union([
@@ -22,7 +22,10 @@ export const ConversationCommandSchema = z.discriminatedUnion('kind', [
       report: z.enum(['completed', 'unable']).optional(), scope: z.enum(['once', 'goal', 'project', 'workspace', 'global']).optional() }).strict(),
     source: z.enum(['tui', 'slack']).optional(),
   }).strict(),
-  ...(['pause_goal', 'resume_goal', 'abort_goal', 'delete_goal'] as const).map((kind) => z.object({ kind: z.literal(kind), goalId: id }).strict()),
+  ...(['pause_goal', 'resume_goal'] as const).map((kind) => z.object({
+    kind: z.literal(kind), goalId: id, repositoryDirectory: z.string().refine(isAbsolute).optional(),
+  }).strict()),
+  ...(['abort_goal', 'delete_goal'] as const).map((kind) => z.object({ kind: z.literal(kind), goalId: id }).strict()),
   z.object({ kind: z.literal('delete_director_goal'), target: z.object({ managerId: z.string().regex(/^manager-[a-f0-9]{64}$/u),
     repositoryDirectory: z.string().refine(isAbsolute), goalId: id }).strict() }).strict(),
   z.object({ kind: z.literal('abort_turn'), operationId: id, generation: revision.optional() }).strict(),

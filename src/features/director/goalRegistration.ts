@@ -8,12 +8,11 @@ import { DirectorManagerStateStore } from '../../infra/director/managerState.js'
 import { resolveGitRepositoryDirectory } from '../../infra/task/repositoryDirectory.js';
 
 export async function handoffDirectorGoal(conversations: DaemonConversations, ingress: Pick<DaemonIngress, 'accept'>,
-  turn: TurnIdentity, revision: number, signal: AbortSignal) {
+  turn: TurnIdentity, proposalId: string, revision: number, signal: AbortSignal) {
   const current = await conversations.store.read(turn.conversationId);
-  const pending = current?.state.pending;
+  const pending = current?.state.proposals.find((value) => value.proposalId === proposalId);
   if (current?.state.assignment.kind !== 'daemon' || pending?.revision !== revision
-    || current.state.revision !== revision || pending.managerId === undefined
-    || current.state.approval?.state === 'reserved') throw new Error('Stale or unresolved director proposal');
+    || pending.managerId === undefined || current.state.approvals.some((value) => value.state === 'reserved')) throw new Error('Stale or unresolved director proposal');
   const repositoryDirectory = await resolveGitRepositoryDirectory(pending.repositoryDirectory);
   const identity = await conversations.routing.resolve({ kind: 'repository', repositoryDirectory });
   if (conversationId(identity) !== pending.managerId
@@ -22,7 +21,7 @@ export async function handoffDirectorGoal(conversations: DaemonConversations, in
   }
   await conversations.ensure(identity);
   const proposal = ApprovedDirectorGoalSchema.parse({ directorConversationId: turn.conversationId, ...pending });
-  const key = 'director-goal-' + createHash('sha256').update(JSON.stringify([turn.conversationId, revision])).digest('hex');
+  const key = 'director-goal-' + createHash('sha256').update(JSON.stringify([turn.conversationId, proposalId, revision])).digest('hex');
   signal.throwIfAborted();
   return ingress.accept({ eventId: key, requestId: key, conversationId: proposal.managerId,
     source: 'director', occurredAt: new Date().toISOString(), event: {

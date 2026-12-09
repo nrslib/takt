@@ -16,12 +16,14 @@ import type {
   TaskExecutionParallelOptions,
   TaskExecutionContextOverride,
   ExceededInfo,
+  ResumeReportCleanup,
 } from './types.js';
 import { resolveTaskExecution, resolveTaskIssue, type ResolveTaskExecutionOptions } from './resolveTask.js';
 import { buildTraceTaskMetadata } from './traceTaskMetadata.js';
 import { postExecutionFlow } from './postExecution.js';
 import { GoalAbortMonitor, GoalAbortedError, GoalPausedError } from './goalAbortMonitor.js';
 import { TaskStoppedError } from '../../../infra/task/taskStop.js';
+import { TaskExecutionSupersededError } from '../../../infra/task/taskExecutionOwnership.js';
 import {
   buildBooleanTaskResult,
   buildTaskResult,
@@ -149,6 +151,7 @@ async function executeTaskAndCompleteWithDetailsInScope(
           completion: result.completion, runSlug: result.runSlug, failureReason: result.completion.failureReason,
         }) };
     } catch (error) {
+      if (error instanceof TaskExecutionSupersededError) throw error;
       const saved = taskRunner.listTaskStateItems().find((item) => item.name === task.name);
       return { success: false, failureReason: getErrorMessage(error),
         ...(saved?.completion === undefined ? {} : { completion: saved.completion, runSlug: saved.runSlug }) };
@@ -212,7 +215,7 @@ async function executeTaskAndCompleteWithDetailsInScope(
     if (task.data?.goal_id !== undefined) {
       runSlug = `setup-${randomUUID()}`;
       taskForPersistence = { ...taskForPersistence, runSlug };
-      taskForPersistence = taskRunner.updateRunningTaskExecution(task.name, { runSlug });
+      taskForPersistence = taskRunner.updateRunningTaskExecution(task.name, { runSlug, executionId: task.executionId });
     }
     if (goalId !== undefined || taskForPersistence.executionId !== undefined) {
       if (taskForPersistence.executionId === undefined) throw new Error(`Goal task is missing executionId: ${task.name}`);
@@ -250,7 +253,7 @@ async function executeTaskAndCompleteWithDetailsInScope(
       ...buildResolveTaskExecutionOptions(parallelOptions, taskContext),
       ...(goalId === undefined ? {} : { onCloneCreated: (clone: WorktreeResult) => {
         taskForPersistence = taskRunner.updateRunningTaskExecution(task.name, {
-          runSlug: runSlug!, worktreePath: clone.path, branch: clone.branch,
+          runSlug: runSlug!, worktreePath: clone.path, branch: clone.branch, executionId: task.executionId,
         });
       } }),
     });
@@ -262,11 +265,29 @@ async function executeTaskAndCompleteWithDetailsInScope(
     runSlug = reportDirName;
     if (task.data?.goal_id !== undefined) taskForPersistence = { ...taskForPersistence, runSlug };
     const executionTask = taskRunner.updateRunningTaskExecution(task.name, {
+      executionId: task.executionId,
       runSlug: reportDirName,
       ...(worktreePath ? { worktreePath } : {}),
       ...(branch ? { branch } : {}),
     });
     taskForPersistence = executionTask;
+    let resumeReportCleanup: ResumeReportCleanup | undefined;
+    if (executionTask.reportCleanupRunSlugs !== undefined && executionTask.reportCleanupRunSlugs.length > 0) {
+      const executionId = executionTask.executionId;
+      if (executionId === undefined) throw new Error('Report cleanup requires a task executionId');
+      resumeReportCleanup = {
+        runSlugs: executionTask.reportCleanupRunSlugs,
+        complete(cleaned) {
+          goalAbortMonitor?.check();
+          taskAbortSignal?.throwIfAborted();
+          taskRunner.completeReportCleanup(task.name, executionId, cleaned);
+        },
+      };
+    }
+    const executionId = executionTask.executionId;
+    const assertExecutionCurrent = executionId === undefined
+      ? undefined
+      : () => taskRunner.assertCurrentTaskExecution(task.name, executionId);
     let taskSpec = resolvedTaskSpec;
     if (taskSpec === undefined && isWorktree) {
       if (executionTask.taskDir === undefined) {
@@ -295,6 +316,8 @@ async function executeTaskAndCompleteWithDetailsInScope(
       resumeSource,
       sourceResumePoint,
       reportDirName,
+      ...(resumeReportCleanup === undefined ? {} : { resumeReportCleanup }),
+      ...(assertExecutionCurrent === undefined ? {} : { assertExecutionCurrent }),
       abortSignal: taskAbortSignal,
       handleSigint: externalAbortSignal === undefined,
       taskPrefix: parallelOptions?.taskPrefix,
@@ -451,6 +474,7 @@ async function executeTaskAndCompleteWithDetailsInScope(
       ...(completion === undefined ? {} : { completion, runSlug }),
     };
   } catch (err) {
+    if (err instanceof TaskExecutionSupersededError) throw err;
     const error = err instanceof TaskStoppedError ? err
       : isManagedTaskInterruption(taskAbortController.signal.reason) ? taskAbortController.signal.reason : err;
     const completedAt = new Date().toISOString();

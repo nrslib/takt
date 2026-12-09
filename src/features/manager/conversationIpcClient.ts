@@ -101,14 +101,14 @@ export class ConversationIpcClient {
     }).strict().parse(value));
   }
 
-  async submit(command: ConversationCommand, onAccepted?: (operationId: string) => void): Promise<Submission> {
+  async submit(command: ConversationCommand, onAccepted?: (operationId: string, acceptedSequence?: number) => void): Promise<Submission> {
     if (this.view.connection !== 'connected' || this.attachmentId === undefined || this.resolved === undefined) {
       return { kind: 'error', code: 'unavailable_attachment', message: 'Conversation is disconnected' };
     }
     const result = await this.request('submit', { attachmentId: this.attachmentId, speaker: this.resolved.speaker, command }, (value) => {
       const submission = submissionSchema.parse(value);
       // 後続の result が同じ socket chunk に入っていても、先に要求と対応付ける。
-      if (submission.kind === 'accepted') onAccepted?.(submission.operationId);
+      if (submission.kind === 'accepted') onAccepted?.(submission.operationId, submission.acceptedSequence);
       return submission;
     });
     if (result.kind === 'error' && result.code === 'stale_summary') {

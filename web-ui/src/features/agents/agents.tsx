@@ -36,7 +36,7 @@ const WORKER_EVENT_LABELS = new Map([
   ['phase_complete', 'フェーズ終了'],
 ]);
 
-export function Agents({ inventory, workers, agent, task, log, workerAvailability, logError, headingRef, onAgent, onTask, onChat, onRefresh }: {
+export function Agents({ inventory, workers, agent, task, log, workerAvailability, logError, headingRef, onSelect, onChat, onRefresh }: {
   inventory: Inventory;
   workers: readonly Worker[];
   agent: Agent;
@@ -45,8 +45,7 @@ export function Agents({ inventory, workers, agent, task, log, workerAvailabilit
   workerAvailability: WorkerAvailability;
   logError: string | undefined;
   headingRef: RefObject<HTMLHeadingElement | null>;
-  onAgent: (id: string) => void;
-  onTask: (id: string) => void;
+  onSelect: (id: string, task: string | null) => void;
   onChat: (id: string) => void;
   onRefresh: () => void;
 }) {
@@ -56,14 +55,15 @@ export function Agents({ inventory, workers, agent, task, log, workerAvailabilit
   const selectedTask = agent.kind === 'worker' ? agent.tasks.find(({ id }) => id === task) : undefined;
   const recent = agent.kind === 'worker' && workerAvailability === 'available' ? agent.lastTask : undefined;
   const selectedRecent = recent !== undefined && recent.id === task;
-  const workerEmpty = agent.kind === 'worker' && workerAvailability === 'available' && selectedTask === undefined;
+  const showWorkerOverview = agent.kind === 'worker' && workerAvailability === 'available' && selectedTask === undefined;
+  const showWorkerLog = selectedRecent || selectedTask !== undefined && workerAvailability === 'available';
   const onFocusedRecentRemoval = useFocusItem(recent?.id ?? '', onFocusedTaskRemoval);
   return (
     <section id="agents" aria-labelledby="agents-title">
       <header className="heading"><h1 id="agents-title" tabIndex={-1} ref={headingRef}>Agents</h1></header>
       <div className="agent-layout">
         <div>
-          <AgentTree inventory={inventory} workers={workers} availability={workerAvailability} selected={agent.id} onSelect={onAgent} headingRef={headingRef} />
+          <AgentTree inventory={inventory} workers={workers} availability={workerAvailability} selected={task ?? agent.id} onSelect={onSelect} headingRef={headingRef} />
           {(workerAvailability === 'unavailable' || workerAvailability === 'unsupported') && <div className="worker-feedback actions">
             <p className="small" role="status">{workerAvailability === 'unsupported'
               ? '接続中の daemon は Worker の状態取得に対応していません。' : 'Worker の状態を取得できません。'}</p>
@@ -78,12 +78,6 @@ export function Agents({ inventory, workers, agent, task, log, workerAvailabilit
           <p className="small" id="agent-meta">{agent.description}</p>
           {agent.kind === 'worker' && workerAvailability === 'available' && selectedTask !== undefined && (
             <section id="agent-tasks" aria-label="現在のタスク">
-              {agent.tasks.length > 1 && <div ref={taskSwitches} className="scope" role="group" aria-label="タスクを切り替え">
-                {agent.tasks.map((candidate) => (
-                  <TaskSwitch key={candidate.id} task={candidate} selected={candidate.id === task}
-                    onSelect={onTask} onFocusedRemoval={onFocusedTaskRemoval} />
-                ))}
-              </div>}
               <h3>{selectedTask.name}</h3>
               <dl>
                 <dt>リポジトリ</dt><dd>{selectedTask.repository}</dd>
@@ -94,39 +88,25 @@ export function Agents({ inventory, workers, agent, task, log, workerAvailabilit
               </dl>
             </section>
           )}
-          {workerEmpty && <>
-            <p className="small">{agent.historyIncomplete ? 'タスクの状況を確認できません。' : '実行中のタスクはありません。'}</p>
+          {showWorkerOverview && <>
+            {agent.tasks.length === 0 && <p className="small">{agent.historyIncomplete
+              ? 'タスクの状況を確認できません。' : '実行中のタスクはありません。'}</p>}
             {recent !== undefined && <section aria-label="直近の終了タスク">
               <h3>直近の終了タスク</h3>
               <div ref={taskSwitches}>
                 <button type="button" ref={onFocusedRecentRemoval} data-focus-key={recent.id} aria-pressed={selectedRecent}
-                  onClick={() => onTask(recent.id)}>{recent.name}</button>
+                  onClick={() => onSelect(agent.id, recent.id)}>{recent.name}</button>
               </div>
               <p className="small">{recent.repository} · {FINISHED_STATUS[recent.status]} · <time dateTime={recent.completedAt}>
                 {COMPLETED_TIME.format(new Date(recent.completedAt))}
               </time></p>
             </section>}
           </>}
-          {(selectedRecent || selectedTask !== undefined && workerAvailability === 'available') && <h3>実行ログ</h3>}
-          {(!workerEmpty || selectedRecent) && <ActivityLog log={log} richText={agent.kind === 'conversation'} error={logError} onRetry={onRefresh} />}
+          {showWorkerLog && <h3>実行ログ</h3>}
+          {(agent.kind === 'conversation' || showWorkerLog) && <ActivityLog log={log} richText={agent.kind === 'conversation'} error={logError} onRetry={onRefresh} />}
         </section>
       </div>
     </section>
-  );
-}
-
-function TaskSwitch({ task, selected, onSelect, onFocusedRemoval }: {
-  task: Worker['tasks'][number];
-  selected: boolean;
-  onSelect: (id: string) => void;
-  onFocusedRemoval: (key: string) => void;
-}) {
-  const { id, name, repository } = task;
-  const ref = useFocusItem(id, onFocusedRemoval);
-  return (
-    <button ref={ref} type="button" data-focus-key={id} aria-pressed={selected} onClick={() => onSelect(id)}>
-      {name} · {repository}
-    </button>
   );
 }
 
@@ -135,47 +115,56 @@ function AgentTree({ inventory, workers, availability, selected, onSelect, headi
   workers: readonly Worker[];
   availability: WorkerAvailability;
   selected: string;
-  onSelect: (id: string) => void;
+  onSelect: (id: string, task: string | null) => void;
   headingRef: RefObject<HTMLHeadingElement | null>;
 }) {
   const tree = useRef<HTMLDivElement>(null);
   const onFocusedRemoval = useListFocus(tree, headingRef);
   const managerIds = new Set(inventory.managers.map(({ id }) => id));
-  const unassigned = workers.filter((worker) => worker.tasks.every(({ managerId }) => managerId === undefined || !managerIds.has(managerId)));
+  const unassignedTasks = (worker: Worker) => worker.tasks.filter(({ managerId }) => managerId === undefined || !managerIds.has(managerId));
+  const unassigned = workers.filter((worker) => worker.tasks.length === 0 || unassignedTasks(worker).length > 0);
   const observed = unassigned.filter((worker) => availability === 'available' && !worker.historyIncomplete && worker.tasks.length === 0);
   const idle = observed.filter(({ status }) => status !== 'disconnected');
   const offline = observed.filter(({ status }) => status === 'disconnected');
   const unknown = unassigned.filter((worker) => !observed.includes(worker));
-  const workerNode = (worker: Worker) => {
+  const selectAgent = (id: string) => onSelect(id, null);
+  const workerNode = (worker: Worker, tasks: readonly Worker['tasks'][number][], branch: string) => {
     const id = workerId(worker);
-    return <AgentNode key={id} id={id} name={workerName(worker)} status={availability === 'available' ? workerDescription(worker) : '実行状況不明'} selected={selected}
-      onSelect={onSelect} onFocusedRemoval={onFocusedRemoval} />;
+    return <AgentNode key={id} id={id} focusKey={`${branch}:${id}`} name={workerName(worker)}
+      status={availability === 'available' ? workerDescription(worker) : '実行状況不明'} selected={selected}
+      onSelect={selectAgent} onFocusedRemoval={onFocusedRemoval}>
+      {availability === 'available' && tasks.length > 0 && <ul>{tasks.map((task) => (
+        <AgentNode key={task.id} id={task.id} name={task.name} status={`${task.repository} · ${TASK_STATUS[task.status]}`}
+          selected={selected} onSelect={() => onSelect(id, task.id)} onFocusedRemoval={onFocusedRemoval} />
+      ))}</ul>}
+    </AgentNode>;
   };
 
   return (
     <div id="agent-tree" className="agent-tree" aria-label="エージェントの関係" ref={tree}>
       <ul>
         <AgentNode id={DIRECTOR} name="Director" status={inventory.running ? '応答中' : '待機中'} selected={selected}
-          onSelect={onSelect} onFocusedRemoval={onFocusedRemoval}>
+          onSelect={selectAgent} onFocusedRemoval={onFocusedRemoval}>
           {inventory.managers.length > 0 && <ul>{inventory.managers.map(({ id, name }) => {
             const assigned = workers.filter(({ tasks }) => tasks.some(({ managerId }) => managerId === id));
             const status = managerWorking(assigned, id) ? 'Manager · 作業中' : 'Manager';
-            return <AgentNode key={id} id={id} name={name} status={status} selected={selected} onSelect={onSelect}
+            return <AgentNode key={id} id={id} name={name} status={status} selected={selected} onSelect={selectAgent}
               onFocusedRemoval={onFocusedRemoval}>
-              {assigned.length > 0 && <ul>{assigned.map(workerNode)}</ul>}
+              {assigned.length > 0 && <ul>{assigned.map((worker) => workerNode(worker, worker.tasks.filter(({ managerId }) => managerId === id), id))}</ul>}
             </AgentNode>;
           })}</ul>}
         </AgentNode>
       </ul>
-      {idle.length > 0 && <section className="agent-free"><h3>待機中の Worker</h3><ul>{idle.map(workerNode)}</ul></section>}
-      {offline.length > 0 && <section className="agent-free"><h3>未接続の Worker</h3><ul>{offline.map(workerNode)}</ul></section>}
-      {unknown.length > 0 && <section className="agent-free"><h3>担当未確認の Worker</h3><ul>{unknown.map(workerNode)}</ul></section>}
+      {idle.length > 0 && <section className="agent-free"><h3>待機中の Worker</h3><ul>{idle.map((worker) => workerNode(worker, [], 'idle'))}</ul></section>}
+      {offline.length > 0 && <section className="agent-free"><h3>未接続の Worker</h3><ul>{offline.map((worker) => workerNode(worker, [], 'offline'))}</ul></section>}
+      {unknown.length > 0 && <section className="agent-free"><h3>担当未確認の Worker</h3><ul>{unknown.map((worker) => workerNode(worker, unassignedTasks(worker), 'unknown'))}</ul></section>}
     </div>
   );
 }
 
-function AgentNode({ id, name, status, selected, onSelect, onFocusedRemoval, children }: {
+function AgentNode({ id, focusKey = id, name, status, selected, onSelect, onFocusedRemoval, children }: {
   id: string;
+  focusKey?: string;
   name: string;
   status: string;
   selected: string;
@@ -183,10 +172,10 @@ function AgentNode({ id, name, status, selected, onSelect, onFocusedRemoval, chi
   onFocusedRemoval: (key: string) => void;
   children?: ReactNode;
 }) {
-  const ref = useFocusItem(id, onFocusedRemoval);
+  const ref = useFocusItem(focusKey, onFocusedRemoval);
   return (
     <li>
-      <button ref={ref} type="button" className="agent-node" data-focus-key={id} aria-pressed={id === selected} onClick={() => onSelect(id)}>
+      <button ref={ref} type="button" className="agent-node" data-focus-key={focusKey} aria-pressed={id === selected} onClick={() => onSelect(id)}>
         <strong>{name}</strong><span className="small agent-state">{status}</span>
       </button>
       {children}

@@ -18,6 +18,7 @@ import * as conversationFrames from '../features/daemon/conversationFrames.js';
 import { ConversationRequestSchema } from '../features/daemon/conversationRequests.js';
 import { TaskDispatcher } from '../features/daemon/taskDispatcher.js';
 import { ConversationIpcClient } from '../features/manager/conversationIpcClient.js';
+import type { PreparedConversationRuntime } from '../features/manager/conversationRuntime.js';
 import { RunMetaManager } from '../features/tasks/execute/runMeta.js';
 import { createWebUiServer, listenWebUiServer } from '../features/web-ui/server.js';
 import { DirectorDashboard } from '../features/web-ui/director-dashboard.js';
@@ -66,6 +67,8 @@ let clients: ConversationIpcClient[];
 let dispatcher: TaskDispatcher;
 let executionGate: Promise<void> | undefined;
 let remoteGeneration: string;
+type TurnOutput = Awaited<ReturnType<PreparedConversationRuntime['executor']['execute']>>;
+const proposalResponses = new Map<string, Pick<TurnOutput, 'summary' | 'proposalAction'>>();
 const executed = vi.fn<(model: string | undefined, sessionId: string | undefined) => void>();
 
 beforeAll(async () => {
@@ -79,6 +82,7 @@ beforeEach(async () => {
   vi.stubEnv('TAKT_CONFIG_DIR', directory);
   clients = [];
   executed.mockClear();
+  proposalResponses.clear();
   executionGate = undefined;
   remoteGeneration = randomUUID();
   repository = join(directory, 'project');
@@ -93,7 +97,9 @@ beforeEach(async () => {
       executor: { async execute(input) {
         executed(overrides?.model, input.sessionId);
         await executionGate;
-        return { message: `応答 ${humanTurnText(input.prompt).split('\n').at(-1)}`, summary: null, sessionId: 'test', assignment: input.assignment };
+        const text = humanTurnText(input.prompt).split('\n').at(-1);
+        return { message: `応答 ${text}`, summary: null, ...proposalResponses.get(text ?? ''),
+          sessionId: 'test', assignment: input.assignment };
       } },
     }),
     async close() {},
@@ -932,7 +938,7 @@ it.each(['question', 'operation_request'] as const)('checks durable %s answer st
     release.resolve();
     await fixture.settled();
 
-    const outcome = await fixture.events.readInquiryOrProposalResult(receipt.target, receipt.operationId, receipt.eventId);
+    const outcome = await fixture.events.readDashboardOperationResult(receipt.target, receipt.operationId, receipt.eventId);
     expect(outcome?.outcome?.kind).toBe('interrupted');
     expect(await store.get(question.id)).toMatchObject({ status: 'answered', answer: { text: '', ...answer } });
     expect(await json(operationPath(receipt))).toMatchObject({ status: 'saved', message: expect.stringMatching(/\S/u) });
@@ -947,6 +953,71 @@ it.each(['question', 'operation_request'] as const)('checks durable %s answer st
   }
 });
 
+it('uses the same IDs and revisions as the Director TUI to decide independent proposals', async () => {
+  const client = await openTui(director);
+  const summaries = [repository, alternateRepository].map((repositoryDirectory, index) => ({
+    title: `Goal ${index + 1}`, objective: `Implement task ${index + 1}`, repositoryDirectory,
+    managerId: conversationId(manager(repositoryDirectory)), acceptanceCriteria: ['The result is observable'],
+    constraints: [], outOfScope: [],
+  }));
+  for (const summary of summaries) {
+    proposalResponses.set(summary.objective, { summary, proposalAction: { kind: 'create' } });
+    expect(await client.submit({ kind: 'message', text: summary.objective, requestProposal: true })).toMatchObject({ kind: 'accepted' });
+    await fixture.settled();
+  }
+
+  const { conversation } = await json('state?target=director');
+  const saved = (await fixture.store.read(conversationId(director)))!.record.proposals;
+  expect(conversation.proposals).toEqual(saved.map(({ proposalId, revision, summary }, index) => expect.objectContaining({
+    proposalId, revision, title: summary.title, objective: summary.objective, repository: index === 0 ? 'project' : 'alternate',
+  })));
+  const [first, second] = conversation.proposals;
+  expect(first!.revision).toBe(second!.revision);
+  expect(first!.proposalId).not.toBe(second!.proposalId);
+
+  const app = render(createElement(DirectorView, { client, startedAt: Date.now(), lang: 'en', onExit: () => {} }));
+  const decide = (proposalId: string, revision: number, approve: boolean) => api('commands', {
+    kind: 'proposal', target: 'director', proposalId, revision, approve,
+  });
+  expect((await decide(second!.proposalId, second!.revision + 1, true)).status).toBe(409);
+  const dismissed = await decide(first!.proposalId, first!.revision, false);
+  expect(dismissed.status, await dismissed.clone().text()).toBe(202);
+  const dismissal = receiptSchema.parse(await dismissed.json());
+  await fixture.settled();
+  const dismissalResult = await json(operationPath(dismissal));
+  expect(dismissalResult).toMatchObject({ status: 'completed', message: expect.stringMatching(/\S/u) });
+  expect((await json('state?target=director')).conversation.proposals).toEqual([second]);
+
+  const approved = await decide(second!.proposalId, second!.revision, true);
+  expect(approved.status, await approved.clone().text()).toBe(202);
+  const approval = receiptSchema.parse(await approved.json());
+  await fixture.settled();
+  const approvalResult = await json(operationPath(approval));
+  expect(approvalResult).toMatchObject({ status: 'completed', message: expect.stringMatching(/\S/u) });
+  const final = (await json('state?target=director')).conversation;
+  expect(final.proposals).toEqual([]);
+  const operations = [[dismissal.operationId, dismissalResult.message!], [approval.operationId, approvalResult.message!]] as const;
+  for (const [id, text] of operations) {
+    expect(final.messages.filter((message) => message.id === id)).toEqual([expect.objectContaining({ role: 'assistant', text })]);
+  }
+  const expectTranscript = (frame: string | undefined) => {
+    const normalized = stripAnsi(frame ?? '').replace(/\s/gu, '');
+    for (const [, text] of operations) expect(normalized.split(text.replace(/\s/gu, ''))).toHaveLength(2);
+  };
+  try {
+    await vi.waitFor(() => expectTranscript(app.lastFrame()));
+  } finally { app.unmount(); }
+  const reopened = await openTui(director);
+  const restored = render(createElement(DirectorView, { client: reopened, startedAt: Date.now(), lang: 'en', onExit: () => {} }));
+  try {
+    await vi.waitFor(() => expectTranscript(restored.lastFrame()));
+  } finally { restored.unmount(); }
+  expect((await fixture.store.read(conversationId(director)))!.record.approvals).toEqual([
+    expect.objectContaining({ proposalId: first!.proposalId, revision: first!.revision, state: 'dismissed' }),
+    expect.objectContaining({ proposalId: second!.proposalId, revision: second!.revision, state: 'handed_off' }),
+  ]);
+});
+
 it('checks a saved proposal result only while its Manager remains assigned', async () => {
   const assignment = manager(repository);
   const target = conversationId(assignment);
@@ -956,16 +1027,87 @@ it('checks a saved proposal result only while its Manager remains assigned', asy
   await fixture.settled();
 
   const { conversation } = await json(`state?target=${target}`);
-  expect(conversation.proposal?.objective).toBe(summary.objective);
-  const posted = await api('commands', { kind: 'proposal', target, revision: conversation.proposal!.revision, approve: false });
+  const [proposal] = conversation.proposals;
+  expect(proposal?.objective).toBe(summary.objective);
+  const posted = await api('commands', { kind: 'proposal', target, proposalId: proposal!.proposalId, revision: proposal!.revision, approve: false });
   expect(posted.status, await posted.clone().text()).toBe(202);
   const receipt = receiptSchema.parse(await posted.json());
   await fixture.settled();
   expect(await json(operationPath(receipt))).toMatchObject({ status: 'completed' });
-  expect((await json(`state?target=${target}`)).conversation.proposal).toBeNull();
+  expect((await json(`state?target=${target}`)).conversation.proposals).toEqual([]);
 
   await new DirectorManagerStateStore(directory).setFired(target, true, new AbortController().signal);
   expect((await api(operationPath(receipt))).status).toBe(409);
+});
+
+it('pauses, resumes and pauses an authorized goal using a distinct durable receipt for each operation', async () => {
+  const store = new GoalStore(repository);
+  const goal = await store.create(goalRecord());
+  const other = await new GoalStore(alternateRepository).create({ ...goalRecord(), id: goal.id });
+  const { inventory } = await json('state?board=1');
+  const selected = inventory.goals.find((item) => item.repository === 'project')!;
+  const target = conversationId(manager(repository));
+  const change = (action: 'pause' | 'resume') => api('commands', { kind: 'goal-execution', goal: selected.id, action });
+  expect((await change('resume')).status).toBe(409);
+  const receipts = [];
+  for (const [action, expected] of [['pause', 'paused'], ['resume', 'active'], ['pause', 'paused']] as const) {
+    const posted = await change(action);
+    expect(posted.status, await posted.clone().text()).toBe(202);
+    const receipt = receiptSchema.parse(await posted.json());
+    expect(receipt.target).toBe(target);
+    receipts.push(receipt.operationId);
+    await fixture.settled();
+    expect(await json(operationPath(receipt))).toMatchObject({ status: 'completed' });
+    expect((await store.get(goal.id)).executionStatus).toBe(expected);
+    expect((await json('state?board=1')).inventory.goals.find(({ id }) => id === selected.id)?.executionStatus).toBe(expected);
+  }
+  expect(new Set(receipts).size).toBe(3);
+  expect((await new GoalStore(alternateRepository).get(other.id)).executionStatus).toBe('active');
+  await new DirectorManagerStateStore(directory).setFired(target, true, new AbortController().signal);
+  expect((await change('resume')).status).toBeGreaterThanOrEqual(400);
+  expect((await store.get(goal.id)).executionStatus).toBe('paused');
+});
+
+it('shows queued Manager messages and interrupts only the observed running response, not its successor', async () => {
+  const target = conversationId(manager(repository));
+  const firstTurn = deferred<void>();
+  const nextTurn = deferred<void>();
+  executionGate = firstTurn.promise;
+  try {
+    const first = await api('commands', { kind: 'message', target, text: 'Interrupt this Manager response' });
+    expect(first.status).toBe(202);
+    const { operationId } = z.object({ operationId: z.uuid() }).parse(await first.json());
+    await fixture.executing(1);
+    const next = await api('commands', { kind: 'message', target, text: 'Keep the subsequent response' });
+    expect(next.status).toBe(202);
+    const nextOperation = z.object({ operationId: z.uuid() }).parse(await next.json()).operationId;
+    const path = `state?target=${target}` as const;
+    const response = await vi.waitFor(async () => {
+      const { conversation } = await json(path);
+      expect(conversation).toMatchObject({ queuedMessages: 1, runningResponse: { operationId, generation: expect.any(Number) } });
+      return conversation.runningResponse!;
+    });
+    const interrupt = (generation: number) => api('commands', { kind: 'interrupt-response', target, operationId, generation });
+    expect((await interrupt(response.generation + 1)).status).toBe(409);
+
+    executionGate = nextTurn.promise;
+    expect((await interrupt(response.generation)).status).toBe(202);
+    firstTurn.resolve();
+    await fixture.executing(2);
+    await vi.waitFor(async () => expect((await json(path)).conversation).toMatchObject({
+      runningResponse: { operationId: nextOperation }, queuedMessages: 0,
+    }));
+    expect((await interrupt(response.generation)).status).toBe(409);
+    nextTurn.resolve();
+    await fixture.settled();
+    expect(await fixture.events.readTurns(target)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ operationId, outcome: expect.objectContaining({ kind: 'interrupted' }) }),
+      expect.objectContaining({ operationId: nextOperation, outcome: expect.objectContaining({ kind: 'completed' }) }),
+    ]));
+  } finally {
+    firstTurn.resolve();
+    nextTurn.resolve();
+  }
 });
 
 it('shows the Worker assignment and its validated live log, then releases the relationship', async () => {

@@ -27,8 +27,9 @@ export interface ConversationTurnState {
   assignment: ConversationAssignment;
   session: ConversationSession;
   revision: number;
-  pending: ConversationRecord['pending'];
-  approval: ConversationRecord['approval'];
+  proposals: ConversationRecord['proposals'];
+  approvals: ConversationRecord['approvals'];
+  registrationRecovery?: ConversationRecord['registrationRecovery'];
   interruptedMessage?: string | null;
   interruptedImageAttachmentIds?: string[];
 }
@@ -38,8 +39,9 @@ export interface ConversationChange {
   operationId: string;
   expectedVersion: number;
   session?: ConversationSession;
-  proposal?: { revision: number; pending: ConversationRecord['pending'] };
-  approval?: ConversationRecord['approval'];
+  proposal?: { revision: number; proposals: ConversationRecord['proposals'] };
+  approvals?: ConversationRecord['approvals'];
+  registrationRecovery?: ConversationRecord['registrationRecovery'] | null;
   interruptedMessage?: string | null;
   interruptedImageAttachmentIds?: string[];
 }
@@ -54,7 +56,8 @@ export interface TurnStart {
 
 export type TurnOutcome =
   | { kind: 'deferred'; change?: never }
-  | { kind: 'completed'; result: OperationResult; change?: ConversationChange }
+  | { kind: 'completed'; result: OperationResult; change?: ConversationChange;
+      proposalEvent?: { proposals: ConversationRecord['proposals']; message: string } }
   | { kind: 'failed'; message: string; change?: ConversationChange }
   // 現ターンの中断処理で確定した session 更新・承認予約の解除等。中断後も反映する。
   // 中断済みターンの completed/failed の change と、別ターン・世代の通知は反映しない。

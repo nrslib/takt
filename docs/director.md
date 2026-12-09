@@ -44,11 +44,13 @@ A manager preparation request can specify at most 128 repositories. The daemon c
 
 Names such as `takt_add_manager` are tools used by director. As a user, make the request in the conversation.
 
-## Confirm the proposal once
+## Review goal proposals
 
-When the assignment and work are settled, director prompts you to request a proposal. Enter `/make-goal` on its own in the TUI, or send `make-goal` as a standalone message in a Slack conversation thread. Review the proposal's manager, repository, objective, out-of-scope items, acceptance criteria, Gherkin, and constraints. To make changes, discuss them and repeat the same action when you're ready to review the revised proposal.
+When the assignment and work are settled, director prompts you to request a proposal. Enter `/make-goal` on its own in the TUI, or send `make-goal` as a standalone message in a Slack conversation thread. A proposal includes its manager, repository, objective, out-of-scope items, acceptance criteria, Gherkin, and constraints. The conversation shows its ID and revision. Several proposals can await approval at once; a proposal for another request leaves the existing ones pending. To revise a proposal, provide its ID and the changes you want. An update keeps the ID and increases its revision. Director asks which proposal you mean if the target is unclear.
 
-In the TUI, leave the input field empty, use `↑↓` to select “Register goal,” and press `Enter`. The default selection is “Dismiss proposal.” Select it or press `Esc` to dismiss the proposal. Discussing other requests keeps the proposal pending. Use `/clear` to reset the conversation session while keeping the proposal.
+Press `Ctrl+P` in the TUI to open “Goal proposals.” The list shows the ID, revision, and objective of each pending proposal. Select one with `↑↓` or `PageUp` / `PageDown` and press `Enter` to inspect it. Use `PageUp` / `PageDown` to read long details. In the detail view, press `↑` to select “Register goal” or `↓` to select “Dismiss proposal,” then `Enter` to confirm. `Esc` returns from details to the list and from the list to the conversation without dismissing anything. You can open the list while drafting a message.
+
+The list reflects pending proposals saved by the daemon. Registration or dismissal applies only to the selected proposal and keeps the others. Acceptance and completion are separate; check the displayed result. An attempt to act on an older revision or an already processed proposal displays the rejection reason. Discussing changes or using `/clear` to reset the conversation session keeps pending proposals.
 
 Clicking the registration button durably hands the agreed original to the selected manager. Handoff completion is separate from registration completion. The manager registers one goal when a single repository can satisfy it, or an Epic with repository-specific child goals when several repositories must change. No second approval of the same proposal in manager is required.
 
@@ -70,6 +72,8 @@ director:
 Use the same Slack App as manager and invite the bot to the director channel. Set `TAKT_SLACK_APP_TOKEN` and `TAKT_SLACK_BOT_TOKEN` in the shell that starts the daemon. Keep tokens out of configuration files. Restart the daemon after changing Slack settings. See the [configuration guide](./configuration.md#slack-conversations-with-director) for setup.
 
 Proposals also appear in the configured channel. Click “Register goal” to hand the proposal to its manager or “Dismiss proposal” to dismiss. In Japanese these buttons are “登録する” and “登録案を取り下げる.” Confirm the current proposal rather than an older revision.
+
+Ask director to show the proposals again, for example with “登録案出して.” Slack receives a new post with registration buttons for each pending proposal. Previous posts are left unchanged. Actions on outdated buttons are rejected after checking the proposal ID and revision. The same conversation in the TUI shows a summary of the list.
 
 `director.slack.allowed_user_ids` applies to messages and director registration and inquiry buttons. A registration click from a user outside the list does not register a goal. The key is required when Slack is configured; an empty list accepts no users' messages or actions. Manager inquiry operations use the separate `manager.slack.allowed_user_ids` list.
 

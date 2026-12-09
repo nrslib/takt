@@ -11,7 +11,7 @@ import type { AcceptedEvent } from '../../core/daemon/events.js';
 import type { ConversationTurns, EventStore, StoredEvent } from '../../core/daemon/ports.js';
 import { conversationId as idForAssignment } from '../conversations/identity.js';
 import type { ConversationAssignment } from '../conversations/schema.js';
-import { AcceptedEventSchema, EventRecordSchema, EventRecordWriteSchema, isRetiredWatchEvent, storedStandaloneInboxAnswer, TurnResultSchema, StoredTurnSchema, type EventRecord } from './eventRecord.js';
+import { AcceptedEventSchema, EventRecordSchema, EventRecordWriteSchema, isRetiredWatchEvent, isRetiredProposalEvent, isLegacyDirectorRegistration, storedStandaloneInboxAnswer, TurnResultSchema, StoredTurnSchema, type EventRecord } from './eventRecord.js';
 import { ensurePrivateDirectory, hasCode, readEntirePrivateFile, writePrivateFile } from './privateFile.js';
 import { FileAsyncLock } from './lock.js';
 import { ConversationStateStore } from './conversationStateStore.js';
@@ -192,16 +192,19 @@ export class FileEventStore implements EventStore, ConversationTurns {
     return conversationId === directorId ? structuredClone(turns) : turns;
   }
 
-  async readInquiryOrProposalResult(conversationId: string, operationId: string, eventId: string) {
+  async readDashboardOperationResult(conversationId: string, operationId: string, eventId: string) {
     // The admission receipt identifies one atomically persisted record.
     const record = await this.readStored(this.path(eventId));
     if (record === undefined || record.event.conversationId !== conversationId || record.event.operationId !== operationId) return undefined;
     const { event } = record.event;
-    if (event.kind !== 'inquiry_answer' && !(event.kind === 'human_command'
-      && (event.command.kind === 'approve_summary' || event.command.kind === 'dismiss_summary'))) return undefined;
+    const command = event.kind === 'human_command' ? event.command : undefined;
+    const goalExecution = (command?.kind === 'pause_goal' || command?.kind === 'resume_goal') && command.repositoryDirectory !== undefined
+      ? { goalId: command.goalId, repositoryDirectory: command.repositoryDirectory } : undefined;
+    if (event.kind !== 'inquiry_answer' && command?.kind !== 'approve_summary' && command?.kind !== 'dismiss_summary'
+      && goalExecution === undefined) return undefined;
     const inquiry = event.kind === 'inquiry_answer'
       ? { target: event.command.target, questionId: event.command.questionId, answer: event.command.answer } : undefined;
-    return { inquiry, outcome: record.state === 'settled' ? record.result.outcome : undefined };
+    return { inquiry, goalExecution, outcome: record.state === 'settled' ? record.result.outcome : undefined };
   }
 
   readDirectorDelegations(offset: number, limit: number, managerId: string | undefined, signal: AbortSignal, order?: 'newest_first') {
@@ -490,7 +493,8 @@ export class FileEventStore implements EventStore, ConversationTurns {
     for await (const entry of await opendir(this.directory)) {
       if (!entry.name.endsWith('.json')) continue;
       const record = await this.read(join(this.directory, entry.name));
-      if (isRetiredWatchEvent(record.event) && record.state !== 'settling') continue;
+      if ((isRetiredWatchEvent(record.event) || isRetiredProposalEvent(record.event) && !isLegacyDirectorRegistration(record.event))
+        && record.state !== 'settling') continue;
       if (record.state === 'settling') yield { ...record, state: 'settling' };
       else if (record.state === 'queued') yield { state: 'queued', event: record.event };
       else if (record.state === 'running') yield { state: 'running', event: record.event, turn: record.turn };

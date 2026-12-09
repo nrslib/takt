@@ -14,16 +14,16 @@ export function managerApproval(configDirectory: string, assignment: Exclude<Con
   input.turn.conversationId = id;
   input.event.conversationId = id;
   input.state.assignment = assignment;
-  input.state.pending = { revision: 1, repositoryDirectory, summary: { ...goalInput(), startBranch: 'main', integrationBranch: 'main' } };
+  input.state.proposals = [{ proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',  revision: 1, repositoryDirectory, summary: { ...goalInput(), startBranch: 'main', integrationBranch: 'main' } }];
   input.event.event = { kind: 'human_command', speaker: { namespace: 'human', id: 'test' },
-    command: { kind: 'approve_summary', revision: 1, conversationId: id } };
+    command: { proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', kind: 'approve_summary', revision: 1, conversationId: id } };
   const service = createConversationTurnService(configDirectory, {
     resolve: async () => { throw new Error('Approval must not execute a provider'); }, close: async () => {},
   });
   const io: TurnIo = { signal, progress() {}, request: async (request) => {
     if (request.kind !== 'save_conversation') throw new Error('Expected conversation save');
     await writeFile(join(configDirectory, `${id}.approval.json`), JSON.stringify(request.change));
-    if (request.change.approval?.state === 'reserved') onReservation();
+    if (request.change.approvals?.[0]?.state === 'reserved') onReservation();
     return { kind: 'state_saved', version: request.change.expectedVersion + 1, duplicate: false };
   } };
   return { run: () => service.execute(input, io) };

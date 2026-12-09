@@ -14,12 +14,14 @@ export type ConversationDisplayAssignment = ManagerAssignment | { readonly kind:
 
 export type ConversationCommand =
   | { kind: 'message'; text: string; display?: boolean; requestProposal?: boolean; inheritAgentOverrides?: true; imageAttachmentIds?: string[] }
-  | { kind: 'approve_summary'; revision: number; conversationId: string; requirePending?: boolean }
-  | { kind: 'dismiss_summary'; revision: number; conversationId: string }
+  | { kind: 'approve_summary'; proposalId: string; revision: number; conversationId: string; requirePending?: boolean }
+  | { kind: 'dismiss_summary'; proposalId: string; revision: number; conversationId: string }
   | { kind: 'propose_summary'; conversationId: string; repositoryDirectory?: string; summary: ManagerGoalSummary }
   | { kind: 'answer_question'; target: QuestionTarget; questionId: string; answer: GoalAnswerInput;
       source?: 'tui' | 'slack' }
-  | { kind: 'pause_goal' | 'resume_goal' | 'abort_goal' | 'delete_goal'; goalId: string }
+  | { kind: 'pause_goal' | 'resume_goal'; goalId: string; repositoryDirectory?: string }
+  | { kind: 'abort_goal'; goalId: string }
+  | { kind: 'delete_goal'; goalId: string }
   | { kind: 'delete_director_goal'; target: { managerId: string; repositoryDirectory: string; goalId: string } }
   | { kind: 'abort_turn'; operationId: string; generation?: number };
 export type QuestionTarget = { goalId: string; repositoryDirectory: string } | { goalId: null; owner: InquiryOwner };
@@ -27,8 +29,8 @@ export interface ConversationState {
   conversationId: string;
   assignment: ConversationAssignment;
   revision: number;
-  pending: ConversationRecord['pending'];
-  approval: ConversationRecord['approval'];
+  proposals: ConversationRecord['proposals'];
+  approvals: ConversationRecord['approvals'];
   running: { operationId: string; kind: string; generation?: number; startedAt?: number } | null;
   interrupted: boolean;
   queuedMessageCount?: number;

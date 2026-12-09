@@ -84,7 +84,7 @@ vi.mock('../infra/task/project-execution-lock.js', () => ({
 
 function buildUpdatedTaskInfo(
   taskName: string,
-  execution: { runSlug: string; worktreePath?: string; branch?: string },
+  execution: { executionId?: string; runSlug: string; worktreePath?: string; branch?: string },
 ): TaskInfo {
   return {
     name: taskName,
@@ -92,6 +92,7 @@ function buildUpdatedTaskInfo(
     filePath: `/tasks/${taskName}.yaml`,
     createdAt: '2026-02-09T00:00:00.000Z',
     status: 'running',
+    executionId: execution.executionId,
     runSlug: execution.runSlug,
     worktreePath: execution.worktreePath,
     data: {

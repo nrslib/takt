@@ -4,14 +4,18 @@ import type { InspectedWorker } from '../../core/worker-pool/inspection.js';
 export const DIRECTOR_ID = 'director';
 
 export const opaqueId = z.string().regex(/^[a-f0-9]{64}$/u);
-export const destination = z.union([z.literal(DIRECTOR_ID), z.string().regex(/^manager-[a-f0-9]{64}$/u)]);
+const managerDestination = z.string().regex(/^manager-[a-f0-9]{64}$/u);
+export const destination = z.union([z.literal(DIRECTOR_ID), managerDestination]);
 export const revision = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const text = z.string().trim().min(1).max(120 * 1024);
 
 export const directorCommand = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('message'), target: destination, goal: opaqueId.optional(), text }).strict(),
   z.object({ kind: z.literal('inquiry'), inquiry: opaqueId, text: text.optional(), report: z.enum(['completed', 'unable']).optional() }).strict(),
-  z.object({ kind: z.literal('proposal'), target: destination, revision, approve: z.boolean() }).strict(),
+  z.object({ kind: z.literal('goal-execution'), goal: opaqueId, action: z.enum(['pause', 'resume']) }).strict(),
+  z.object({ kind: z.literal('interrupt-response'), target: managerDestination, operationId: z.uuid(),
+    generation: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER) }).strict(),
+  z.object({ kind: z.literal('proposal'), target: destination, proposalId: z.uuid(), revision, approve: z.boolean() }).strict(),
 ]);
 
 export type DirectorCommand = z.input<typeof directorCommand>;
@@ -61,9 +65,10 @@ export type Inventory = {
 export type HistoryEntry = { id: string; sequence: number; role: 'user' | 'assistant'; text: string };
 export type HistoryCursor = { sequence: number; reply: boolean };
 export type Proposal = {
+  proposalId: string;
   revision: number;
   repository: string;
-  title?: string;
+  title: string;
   objective: string;
   acceptanceCriteria: readonly string[];
   constraints: readonly string[];
@@ -76,13 +81,16 @@ export type PreparedNotice = {
   detail: string;
   pullRequest?: { url: string; number: number };
 };
+export type RunningResponse = { operationId: string; generation: number };
 export type ConversationPage = {
   preparedNotices?: readonly PreparedNotice[];
   messages: readonly HistoryEntry[];
   next: HistoryCursor | null;
   running: boolean;
   incomplete: boolean;
-  proposal: Proposal | null;
+  queuedMessages?: number;
+  runningResponse?: RunningResponse;
+  proposals: readonly Proposal[];
 };
 export type DashboardState = {
   inventory: Inventory;
