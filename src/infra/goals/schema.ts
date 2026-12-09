@@ -3,6 +3,7 @@ import { isAbsolute } from 'node:path';
 import { z } from 'zod/v4';
 import { isValidLocalBranchName } from '../../shared/utils/gitBranchValidation.js';
 import { MANAGER_NOTIFICATION_KINDS } from '../../core/models/config-types.js';
+import { TrackingIssueSchema } from './registration-issue-schema.js';
 
 export const GoalExecutionOriginSchema = z.enum(['human', 'manager']);
 export type GoalExecutionOrigin = z.infer<typeof GoalExecutionOriginSchema>;
@@ -231,6 +232,7 @@ export const GoalRecordObjectSchema = z.object({
   })).optional(),
   completion: GoalCompletionSchema.optional(),
   pullRequest: z.object({ number: z.number().int().safe().positive(), url: z.url() }).strict().optional(),
+  trackingIssue: TrackingIssueSchema.optional(),
 }).strict();
 const readableGoal = GoalRecordObjectSchema.extend({ pullRequestFailure: z.unknown().optional() })
   .transform(({ pullRequestFailure: _retiredFailure, ...goal }) => goal);

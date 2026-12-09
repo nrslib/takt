@@ -435,7 +435,7 @@ it('finishes an accepted turn after Ctrl+C has exited the TUI process', async ()
   } finally { await fixture.cleanup(); }
 });
 
-it('reopens the same conversation and approves its restored summary with Up and Enter', async () => {
+it('reopens the same conversation and approves its restored summary after confirming the Issue choice', async () => {
   const fixture = managerDaemonFixture('en');
   fixture.release();
   try {
@@ -950,6 +950,7 @@ it('disables summary approval after an incomplete read and restores it after the
       expect(frame).toContain((saved.proposals[0] ?? null)!.summary.objective);
     }, { timeout: 30000 });
     tui.key('\x1b[A');
+    tui.key('\r');
     tui.key('\r');
     await tui.frame();
     expect(fixture.readObservations().filter(({ event, command }) => event === 'request' && command === 'approve_summary')).toEqual([]);

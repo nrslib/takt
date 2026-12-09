@@ -18,7 +18,7 @@ import { createTuiConversationPort } from '../features/manager/tuiConversationPo
 import { FileEventStore } from '../infra/daemon/eventStore.js';
 import { DaemonNotifications } from '../infra/daemon/notifications.js';
 import { DirectorManagerStateStore } from '../infra/director/managerState.js';
-import type { ConversationCommand } from '../features/manager/conversationPort.js';
+import type { ConversationCommand, PortOutput } from '../features/manager/conversationPort.js';
 import { createConversationRuntime, type ConversationRuntime, type PreparedConversationRuntime } from '../features/manager/conversationRuntime.js';
 import type { AcceptedEvent } from '../core/daemon/events.js';
 import { MockProvider } from '../infra/providers/mock.js';
@@ -36,6 +36,7 @@ import { conversationRecord } from './helpers/conversation-fixtures.js';
 import { writePrivateFile } from '../infra/daemon/privateFile.js';
 import { ConversationStateStore } from '../infra/daemon/conversationStateStore.js';
 import type { DirectorRegistrationProgress } from '../core/daemon/goalRegistration.js';
+import { GitHubProvider } from '../infra/github/GitHubProvider.js';
 
 function recoveryRuntime() {
   const execute = vi.fn<PreparedConversationRuntime['executor']['execute']>().mockResolvedValue({ message: 'Continued', summary: null,
@@ -43,6 +44,79 @@ function recoveryRuntime() {
   const runtime: ConversationRuntime = { async resolve() { return { provider: 'mock', model: null, language: 'en', contextKey: 'test', executor: { execute } }; }, async close() {} };
   return { runtime, execute };
 }
+
+it.each(['success', 'uncertain', 'preflight'] as const)('recovers the approved Manager Issue after %s and restart', async (scenario) => {
+  repository = realpathSync(repository);
+  const directory = getGlobalConfigDir();
+  const config = 'provider: mock\nlanguage: en\nmanager:\n  auto_run: false\n';
+  writeFileSync(join(directory, 'config.yaml'), config);
+  mkdirSync(join(repository, '.takt'), { recursive: true });
+  writeFileSync(join(repository, '.takt', 'config.yaml'), config);
+  git('remote', 'add', 'origin', 'https://github.com/owner/registration.git');
+  await registerProject({ globalConfigDirectory: directory, projectDirectory: repository, command: 'manager', managerUsed: true });
+  const record = conversationRecord(repository);
+  const pending = record.proposals[0]!;
+  pending.summary = { ...pending.summary, startBranch: 'main', integrationBranch: 'main' };
+  await new ConversationStateStore(directory).create(record);
+  const trackingIssue = { number: 41, url: 'https://github.com/owner/registration/issues/41' };
+  const createIssue = vi.fn().mockResolvedValue(trackingIssue);
+  if (scenario === 'uncertain') createIssue.mockRejectedValueOnce(new Error('Response lost'));
+  const prepare = vi.spyOn(GitHubProvider.prototype, 'prepareTrackingIssue').mockResolvedValue({ create: createIssue });
+  if (scenario === 'preflight') prepare.mockRejectedValueOnce(new Error('Target unavailable'));
+  const { runtime, execute } = recoveryRuntime();
+  let daemon = await conversationDaemon(directory, runtime);
+  const approve: ConversationCommand = { kind: 'approve_summary', proposalId: pending.proposalId,
+    revision: pending.revision, conversationId: record.id, createIssue: true };
+  const marker = `takt-goal-registration:${pending.proposalId}@${pending.revision}`;
+  const targetUrl = 'https://github.com/owner/registration';
+  const published: PortOutput[] = [];
+  const send = async (command: ConversationCommand) => {
+    const delivery = { async deliver(_id: string, output: PortOutput) { published.push(output); return { kind: 'delivered' as const }; } };
+    const selected = await createTuiConversationPort(directory, delivery).resolve(record.assignment);
+    const opened = await daemon.input.open(selected, delivery);
+    opened.read.cancel();
+    try {
+      await daemon.input.submit({ attachmentId: opened.attachmentId, requestId: randomUUID(), speaker: selected.speaker, command });
+      await daemon.settled();
+    } finally { daemon.input.detach(opened.attachmentId); }
+  };
+  try {
+    await send(approve);
+    expect(prepare).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ path: 'owner/registration' }), repository, expect.any(AbortSignal));
+    if (scenario === 'preflight') {
+      expect(createIssue).not.toHaveBeenCalled();
+      expect((await daemon.store.read(record.id))?.state.approvals).toEqual([]);
+    } else {
+      expect(createIssue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ title: pending.summary.objective,
+        body: expect.stringContaining(marker) }));
+    }
+    await daemon.close();
+    daemon = await conversationDaemon(directory, runtime);
+    if (scenario === 'uncertain') {
+      const { createIssue: _decision, ...legacyApproval } = approve;
+      await send(legacyApproval);
+      await send(approve);
+      expect(createIssue).toHaveBeenCalledOnce();
+      expect((await new GoalStore(repository).list()).goals).toEqual([]);
+      expect((await daemon.store.read(record.id))?.state.approvals).toMatchObject([{ state: 'reserved',
+        registrationIssue: { state: 'started', targetUrl, marker } }]);
+      expect(published).toContainEqual(expect.objectContaining({ kind: 'result', result: expect.objectContaining({
+        kind: 'error', message: expect.stringContaining(marker),
+      }) }));
+      await send({ ...approve, createIssue: false });
+      expect(published).toContainEqual(expect.objectContaining({ kind: 'result', result: expect.objectContaining({
+        kind: 'goal_registered', skippedTrackingIssue: { targetUrl, marker },
+      }) }));
+    }
+    await send(approve);
+    expect(createIssue).toHaveBeenCalledOnce();
+    const goals = (await new GoalStore(repository).list()).goals;
+    expect(goals).toHaveLength(1);
+    expect(goals[0]?.trackingIssue).toEqual(scenario === 'uncertain' ? undefined : trackingIssue);
+    await send({ kind: 'message', text: 'Continue the conversation' });
+    expect(execute).toHaveBeenCalledOnce();
+  } finally { await daemon.close(); }
+});
 
 it.each([false, true, 'unapproved'] as const)('recovers only an approved legacy manager reservation across daemon restart (existing=%s)', async (existing) => {
   repository = realpathSync(repository);

@@ -9,6 +9,7 @@ import { ConversationCommandSchema } from '../../features/manager/conversationCo
 import type { AcceptedEvent, EventInput } from '../../core/daemon/events.js';
 import type { ConversationChange, TurnIdentity, TurnResult } from '../../core/daemon/messages.js';
 import { conversationId } from '../conversations/identity.js';
+import { TrackingIssueAttemptSchema } from '../goals/registration-issue-schema.js';
 
 const id = z.string().min(1).max(128);
 const sequence = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
@@ -158,7 +159,7 @@ const operationResult = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('reply'), message: text }).strict(),
   z.object({ kind: z.literal('notice'), message: text }).strict(),
   z.object({ kind: z.literal('proposal_created'), proposal: PendingSummarySchema.pick({ revision: true, repositoryDirectory: true }), message: text }).strict(),
-  z.object({ kind: z.literal('goal_registered'), goal: GoalSchema }).strict(),
+  z.object({ kind: z.literal('goal_registered'), goal: GoalSchema, skippedTrackingIssue: TrackingIssueAttemptSchema.optional() }).strict(),
   z.object({ kind: z.literal('answer_saved'), answerSaved: z.boolean(), message: text }).strict(),
   z.object({ kind: z.literal('error'), code: id, message: text, answerSaved: z.boolean().optional(), permissionAppended: z.boolean().optional() }).strict()
     .transform(({ permissionAppended: _legacyPermission, ...result }) => result),

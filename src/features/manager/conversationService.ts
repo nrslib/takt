@@ -48,6 +48,8 @@ import { createLogger } from '../../shared/utils/debug.js';
 import { getErrorMessage } from '../../shared/utils/error.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitive-text.js';
 import { resolveManagerWorkspaceAccess, managerWorkspaceAccessNotice } from './workspaceAccess.js';
+import { registerTrackingIssue } from './registrationIssue.js';
+import { formatUnconfirmedIssue, IssueCreationUnconfirmedError } from './registrationIssueOutcome.js';
 
 const log = createLogger('manager-conversation-service');
 
@@ -71,6 +73,7 @@ async function registerManagerReservation(configDirectory: string, state: TurnCo
   if (pending === undefined || reservation === undefined) throw new ConversationError('registration_recovery');
   validateManagerSummary(pending.summary);
   nextRevision(state.current.revision);
+  let currentApproval = approval;
   let reservationSaved = approval === undefined || state.current.approvals.some((value) => value.proposalId === approval.proposalId && value.state === 'reserved');
   try {
     if (new GoalStore(reservation.repositoryDirectory).find(reservation.goalId) === undefined) {
@@ -85,16 +88,32 @@ async function registerManagerReservation(configDirectory: string, state: TurnCo
     }
     signal.throwIfAborted();
     const repositoryDirectory = await realpath(reservation.repositoryDirectory);
-    const managerId = conversationId({ kind: 'repository', repositoryDirectory });
-    const goal = await withManagerLifecycleLock(configDirectory, managerId, signal,
-      () => registerReservedGoal({ ...pending.summary, creationOrigin: 'manager', cwd: repositoryDirectory, id: reservation.goalId }, signal));
-    return { kind: 'completed', result: { kind: 'goal_registered', goal }, change: state.change({
-      ...(approval === undefined ? { registrationRecovery: null }
-        : { approvals: [...state.current.approvals.filter((value) => value.proposalId !== approval.proposalId), { ...approval, state: 'registered' as const }] }),
+    const repositoryManagerId = conversationId({ kind: 'repository', repositoryDirectory });
+    const owner = state.current.assignment;
+    if (owner.kind === 'daemon') throw new ConversationError('invalid_assignment');
+    const register = async () => {
+      const trackingIssue = approval?.registrationIssue === undefined ? undefined : await registerTrackingIssue({
+        configDirectory, owner, repositoryDirectory,
+        registrationId: `${approval.proposalId}@${approval.revision}`,
+        summary: pending.summary, signal, registrationIssue: approval.registrationIssue,
+        save: async (registrationIssue) => {
+          currentApproval = { ...approval, registrationIssue };
+          await state.save({ approvals: [...state.current.approvals.filter((value) => value.proposalId !== approval.proposalId), currentApproval] });
+        },
+      });
+      return registerReservedGoal({ ...pending.summary, creationOrigin: 'manager', cwd: repositoryDirectory, id: reservation.goalId,
+        ...(trackingIssue === undefined ? {} : { trackingIssue }) }, signal);
+    };
+    const goal = await withManagerLifecycleLock(configDirectory, repositoryManagerId, signal, register);
+    const skippedTrackingIssue = currentApproval?.registrationIssue?.state === 'skipped' ? currentApproval.registrationIssue : undefined;
+    return { kind: 'completed', result: { kind: 'goal_registered', goal,
+      ...(skippedTrackingIssue === undefined ? {} : { skippedTrackingIssue: { targetUrl: skippedTrackingIssue.targetUrl, marker: skippedTrackingIssue.marker } }) }, change: state.change({
+      ...(currentApproval === undefined ? { registrationRecovery: null }
+        : { approvals: [...state.current.approvals.filter((value) => value.proposalId !== currentApproval?.proposalId), { ...currentApproval, state: 'registered' as const }] }),
       proposal: { revision: nextRevision(state.current.revision), proposals: [] },
     }) };
   } catch (error) {
-    if (reservationSaved) {
+    if (reservationSaved && (currentApproval?.registrationIssue === undefined || currentApproval.registrationIssue.state === 'pending')) {
       try {
         if (!await hasGoalRegistrationArtifacts(reservation.repositoryDirectory, reservation.goalId)) {
           await state.save(approval === undefined ? { registrationRecovery: null }
@@ -219,8 +238,11 @@ export function createConversationTurnService(configDirectory: string, runtime: 
           if (!assignment.repositoryDirectories.includes(state.current.registrationRecovery.repositoryDirectory)) throw new ConversationError('invalid_assignment');
           return await registerManagerReservation(configDirectory, state, io.signal);
         }
-        if (!managerResult && reserved !== undefined
-          && (command.kind !== 'approve_summary' || command.proposalId !== reserved.proposalId || command.revision !== reserved.revision)) throw new ConversationError('registration_recovery');
+        if (!managerResult && reserved?.state === 'reserved'
+          && (command.kind !== 'approve_summary' || command.proposalId !== reserved.proposalId || command.revision !== reserved.revision)) {
+          if (reserved.registrationIssue?.state === 'started') throw new IssueCreationUnconfirmedError(reserved.registrationIssue);
+          throw new ConversationError('registration_recovery');
+        }
         const proposalReference = human && command.kind === 'message' ? command.proposalReference : undefined;
         if (proposalReference !== undefined && (input.event.source !== 'tui' || !human || event.speaker.namespace === 'agent')) {
           throw new ConversationError('invalid_input');
@@ -328,6 +350,13 @@ export function createConversationTurnService(configDirectory: string, runtime: 
                 proposal: { revision, proposals: state.current.proposals.filter((value) => value.proposalId !== selected.proposalId) } }) };
           }
           if (existing?.state === 'handed_off' || existing?.state === 'dismissed') throw new ConversationError('invalid_assignment');
+          const issue = existing?.registrationIssue;
+          const explicitSkip = command.createIssue === false;
+          if (issue?.state === 'started' && !explicitSkip) throw new IssueCreationUnconfirmedError(issue);
+          if (existing !== undefined && (issue !== undefined) !== (command.createIssue === true)
+            && !(explicitSkip && issue !== undefined && issue.state !== 'created')) {
+            throw new ConversationError('registration_recovery');
+          }
           if (command.requirePending && ((priorPending?.proposalId !== command.proposalId || priorPending.revision !== command.revision) || state.current.revision !== command.revision)) throw new ConversationError('stale_summary');
           if (existing?.revision === command.revision && existing.state === 'registered') {
             if (!assignment.repositoryDirectories.includes(existing.repositoryDirectory)) throw new ConversationError('invalid_assignment');
@@ -335,9 +364,14 @@ export function createConversationTurnService(configDirectory: string, runtime: 
           } else {
             if (priorPending === null || priorPending.proposalId !== command.proposalId || priorPending.revision !== command.revision || state.current.revision !== command.revision) throw new ConversationError('stale_summary');
             if (!assignment.repositoryDirectories.includes(priorPending.repositoryDirectory)) throw new ConversationError('invalid_assignment');
-            const reservation = existing?.revision === command.revision ? existing
+            let reservation = existing?.revision === command.revision ? existing
               : { state: 'reserved' as const, proposalId: command.proposalId, revision: command.revision, goalId: randomUUID(), repositoryDirectory: priorPending.repositoryDirectory,
+                ...(command.createIssue === true ? { registrationIssue: { state: 'pending' as const } } : {}),
                 ...(priorPending.managerId === undefined ? {} : { managerId: priorPending.managerId }) };
+            if (explicitSkip && (issue?.state === 'started' || issue?.state === 'pending')) {
+              reservation = { ...reservation, registrationIssue: issue.state === 'started' ? { ...issue, state: 'skipped' } : undefined };
+              await state.save({ approvals: [...state.current.approvals.filter((value) => value.proposalId !== reservation.proposalId), reservation] });
+            }
             return await registerManagerReservation(configDirectory, state, io.signal, reservation);
           }
         } else if (command.kind === 'message') {
@@ -537,7 +571,9 @@ export function createConversationTurnService(configDirectory: string, runtime: 
           : command.kind === 'approve_summary' || command.kind === 'dismiss_summary' || command.kind === 'verify_summary_quint' ? command : undefined;
         return { kind: 'completed', result: error instanceof ConversationError && error.code === 'stale_summary' && proposalReference !== undefined
           ? { kind: 'error', code: error.code, message: proposalOperationError(state.current, proposalReference.proposalId, proposalReference.revision, language) }
-          : conversationErrorResult(error, language),
+          : error instanceof IssueCreationUnconfirmedError ? { kind: 'error', code: 'registration_recovery',
+            message: `${formatUnconfirmedIssue(error.attempt, language)}\n${getLabel('manager.issueRecoveryHint', language)}` }
+            : conversationErrorResult(error, language),
           ...(interruptedMessageDelivered ? { change: state.change({ interruptedMessage: null,
             ...(state.current.interruptedImageAttachmentIds === undefined ? {} : { interruptedImageAttachmentIds: [] }) }) } : {}) };
       } finally {

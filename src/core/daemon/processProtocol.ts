@@ -8,6 +8,7 @@ import { ConversationActivitySchema, ConversationToolEventSchema, MAX_CONVERSATI
 import { ConversationCommandSchema } from '../../features/manager/conversationCommands.js';
 import { ApprovalSchema, RegistrationRecoverySchema, DirectorMessageOriginSchema, ConversationActorSchema, ConversationAgentOverridesSchema, ConversationAssignmentSchema, PendingSummarySchema } from '../../infra/conversations/schema.js';
 import { GoalAnswerSchema, GoalExecutionOriginSchema, GoalSchema, GoalTaskResultSchema } from '../../infra/goals/schema.js';
+import { TrackingIssueAttemptSchema } from '../../infra/goals/registration-issue-schema.js';
 import { DirectorNotificationSubjectSchema } from '../../infra/daemon/notifications.js';
 import type { AcceptedEvent, WatchObservation, HumanCommand, TurnEvent } from './events.js';
 import type { ConversationChange, ConversationTurnState, TurnIdentity, TurnOutcome, TurnStart } from './messages.js';
@@ -84,7 +85,7 @@ const operationResult = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('reply'), message: text }).strict(),
   z.object({ kind: z.literal('notice'), message: text }).strict(),
   z.object({ kind: z.literal('proposal_created'), proposal: PendingSummarySchema.pick({ revision: true, repositoryDirectory: true }), message: text }).strict(),
-  z.object({ kind: z.literal('goal_registered'), goal: GoalSchema }).strict(),
+  z.object({ kind: z.literal('goal_registered'), goal: GoalSchema, skippedTrackingIssue: TrackingIssueAttemptSchema.optional() }).strict(),
   z.object({ kind: z.literal('answer_saved'), answerSaved: z.boolean(), message: text }).strict(),
   z.object({ kind: z.literal('error'), code: id, message: text, answerSaved: z.boolean().optional() }).strict(),
 ]);

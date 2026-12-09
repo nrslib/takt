@@ -14,14 +14,14 @@ import { createSlackInquiryDelivery } from '../manager/slackInquiryDelivery.js';
 import { buildSlackInquiry, parseSlackInquiryReply, SLACK_INQUIRY_ACTION } from '../manager/slackInquiryBlocks.js';
 import { questionDiscussionMessage } from '../manager/inquiryAnswer.js';
 import type { ConversationCommand, QuestionTarget } from '../manager/conversationPort.js';
-import { buildSlackGoalProposal, parseSlackGoalProposal, SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS, SLACK_GOAL_VERIFY_QUINT } from '../manager/slackGoalProposal.js';
+import { buildSlackGoalProposal, isSlackGoalProposalAction, receiveSlackGoalProposalAction } from '../manager/slackGoalProposal.js';
 import { ProposalDeliveries } from '../../infra/daemon/proposalDeliveries.js';
 import type { KnownBlock } from '@slack/types';
 import { containsSlackPrBodyCommand, escapeSlackMentions, fitSlackMarkdown, SLACK_MARKDOWN_LIMIT } from '../../shared/utils/slackText.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitiveText.js';
 import type { SlackDeliveryResult } from '../../infra/slack/client.js';
 
-interface DirectorSlackEndpoint extends SlackThread { teamId: string; userId: string }
+interface DirectorSlackEndpoint extends SlackThread { teamId: string; userId: string; messageTs?: string }
 type ReplyTarget = 'channel' | SlackThread;
 
 function safeSlackText(text: string, language: Language): string {
@@ -185,12 +185,18 @@ export function createDirectorSlackConversationPort(options: {
   };
   const receiveAction = async (endpoint: DirectorSlackEndpoint, actionId: string, value: string, requestId: string) => {
     if (endpoint.channelId !== options.channelId) return;
-    if (actionId === SLACK_GOAL_APPROVE || actionId === SLACK_GOAL_DISMISS || actionId === SLACK_GOAL_VERIFY_QUINT) {
-      const proposal = parseSlackGoalProposal(value);
-      if (proposal?.conversationId !== id) return;
-      return receiveMessage(endpoint, actionId === SLACK_GOAL_APPROVE
-        ? { kind: 'approve_summary', proposalId: proposal.proposalId, revision: proposal.revision, conversationId: proposal.conversationId, requirePending: true }
-        : { kind: actionId === SLACK_GOAL_VERIFY_QUINT ? 'verify_summary_quint' : 'dismiss_summary', proposalId: proposal.proposalId, revision: proposal.revision, conversationId: proposal.conversationId }, requestId, 'channel');
+    if (isSlackGoalProposalAction(actionId)) {
+      try {
+        const resolved = await port.resolve(endpoint);
+        if (!accepting) return;
+        const command = await receiveSlackGoalProposalAction({ actionId, value, endpoint, resolved, client: options.client,
+          conversation: options.input, language: options.language });
+        if (command !== undefined) await receiveMessage(endpoint, command, requestId, 'channel');
+      } catch (error) {
+        const code = error instanceof ConversationError ? error.code : 'operation_failed';
+        await postReply(endpoint, 'error', getLabel(`manager.conversation.${code}`, options.language));
+      }
+      return;
     }
     const binding = await bindings.find(endpoint.channelId, endpoint.parentTs);
     if (binding === undefined || actionId !== `${SLACK_INQUIRY_ACTION}_${value}`) return;

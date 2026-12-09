@@ -868,7 +868,7 @@ Use the same Slack App and `TAKT_SLACK_APP_TOKEN` / `TAKT_SLACK_BOT_TOKEN` envir
 
 Messages from permitted users in the director channel go to the director conversation, not manager. Director acknowledges each message in its original thread and posts the reply body as a new message in the configured channel, without a link to the original message or a mention of its author. This also applies to messages sent within an existing thread. Human inquiries continue in their own threads. Messages from users outside `director.slack.allowed_user_ids` are ignored. If manager uses the same channel, ordinary messages still go to director; manager inquiry buttons use `manager.slack.allowed_user_ids`.
 
-Director registration and inquiry buttons also use `director.slack.allowed_user_ids`. Clicking “Register goal” outside that list does not register a goal. See [Using director](./director.md) for one-confirmation registration, question routing, and the Slack features outside this scope.
+Director registration and inquiry buttons also use `director.slack.allowed_user_ids`. Clicking “Register goal” outside that list does not register a goal. See [Using director](./director.md) for the registration procedure, question routing, and supported Slack features.
 
 Director groups new notices from one turn into one post in this channel, covering completed work and decisions needed from a person, such as merge approval and unanswered inquiries. Notices suppressed by the existing duplicate check are not posted again. Without `director.slack`, director neither posts to nor accepts messages from Slack. Both token variables are required to connect. This does not change the existing `TAKT_NOTIFY_WEBHOOK` notification path.
 

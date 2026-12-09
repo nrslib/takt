@@ -60,13 +60,14 @@ it('preserves registration progress through start, result persistence and settle
   expect(await new FileEventStore(directory).readDirectorDelegationEvent(event.operationId, new AbortController().signal)).toEqual(event);
 });
 
-it('rejects a different proposal using the same durable registration key', async () => {
+it.each([{ summary: { ...goalInput(), objective: 'Different agreement' } }, { createIssue: true }] as const)(
+  'rejects different approval content using the same durable registration key (%j)', async (change) => {
   const directory = getGlobalConfigDir();
   const original = proposalEvent();
   await new FileEventStore(directory).accept(original);
   if (original.event.kind !== 'director_message' || original.event.registration === undefined) throw new Error('Expected approved proposal');
   const changed = { ...original, operationId: randomUUID(), acceptedSequence: 2, event: {
-    ...original.event, registration: { ...original.event.registration, summary: { ...goalInput(), objective: 'Different agreement' } },
+    ...original.event, registration: { ...original.event.registration, ...change },
   } };
   await expect(new FileEventStore(directory).accept(changed)).rejects.toThrow();
   expect(await new FileEventStore(directory).readDirectorDelegationEvent(original.operationId, new AbortController().signal)).toEqual(original);

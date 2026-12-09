@@ -20,7 +20,7 @@ import { useManagerEpics } from './useManagerEpics.js';
 import { isGoalSelectionCandidate, useManagerSelection, type GoalOperation, type ManagerSelectedTarget, type ManagerSelectionCommand } from './useManagerSelection.js';
 import { formatGoalName } from './goalDisplay.js';
 import type { ManagerExecutionContext } from './startupResolution.js';
-import type { ConversationIpcClient } from './conversationIpcClient.js';
+import type { ConversationClientSnapshot, ConversationIpcClient } from './conversationIpcClient.js';
 import type { ConversationCommand, OperationResult } from './conversationPort.js';
 import { CLEAR_COMMAND, MAKE_GOAL_COMMAND } from './conversationCommands.js';
 import { makeGoalRequest } from './goalProposalRequest.js';
@@ -44,6 +44,7 @@ import { ToolActivityView } from '../tui/ToolActivityView.js';
 import { MAX_QUEUE_ROWS, QueueView } from '../tui/QueueView.js';
 import { useConversationToolHistory } from './useConversationToolHistory.js';
 import type { ToolActivityEntry } from '../../shared/tool-activity/types.js';
+import { formatUnconfirmedIssue } from './registrationIssueOutcome.js';
 
 const MANAGER_COMMANDS = [{ command: MAKE_GOAL_COMMAND, labelKey: 'manager.makeGoalDescription' },
   { command: '/verify', labelKey: 'interactive.commands.verify' }, { command: CLEAR_COMMAND, labelKey: 'manager.clearDescription' }];
@@ -143,7 +144,10 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
       && current?.generation === running?.generation ? current : null);
   }, [running?.operationId, running?.generation, snapshot.connection]);
   active.current = busy;
-  const canApprove = snapshot.connection === 'connected' && snapshot.readStatus === 'complete';
+  const canApprove = (): boolean => {
+    const current = client.getSnapshot();
+    return current.connection === 'connected' && current.readStatus === 'complete';
+  };
   const appendDisplayText = (content: string, role: TranscriptEntry['role']): void => {
     if (mounted.current) setEntries((previous) => [...previous, { role, content: toDisplayText(content) }]);
   };
@@ -180,7 +184,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
   };
   const proposalDiscussion = useProposalDiscussion();
   const summaryApproval = useManagerSummaryApproval({
-    dismissSummary: (proposal) => submitProposal('dismiss_summary', proposal),
+    dismissSummary: (proposal) => submitProposal({ kind: 'dismiss_summary' }, proposal),
     discussProposal: proposalDiscussion.select,
   });
   const { pending, setPending } = summaryApproval;
@@ -259,10 +263,13 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
       setEntries([]);
       setTranscriptGeneration((generation) => generation + 1);
     }
-    if (result.kind === 'goal_registered') append(getLabel('manager.goalRegistered', lang, {
-      name: formatGoalName(result.goal.objective), id: result.goal.id, branch: result.goal.branch,
-    }));
-    else {
+    if (result.kind === 'goal_registered') {
+      append(getLabel('manager.goalRegistered', lang, {
+        name: formatGoalName(result.goal.objective), id: result.goal.id, branch: result.goal.branch,
+      }));
+      if (result.goal.trackingIssue !== undefined) append(getLabel('manager.trackingIssue', lang, { url: result.goal.trackingIssue.url }));
+      if (result.skippedTrackingIssue !== undefined) append(formatUnconfirmedIssue(result.skippedTrackingIssue, lang));
+    } else {
       const message = goal !== undefined && result.kind === 'notice'
         ? formatGoalName(goal.objective) + '\n' + result.message : result.message;
       append(message, result.kind === 'reply' ? 'assistant' : 'system');
@@ -302,6 +309,9 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     let observedRunning = client.getSnapshot().state?.running;
     const observeState = (): void => {
       const current = client.getSnapshot();
+      if (current.state?.running?.kind === 'verify_summary_quint' && summaryApproval.isChoosingIssue()) {
+        summaryApproval.closeIssueChoice();
+      }
       if (current.connection === 'connected' && current.readStatus === 'complete') {
         if (current.state !== null && proposalOperation.current !== null
           && proposalOperation.current.conversationId !== current.state.conversationId) proposalOperation.current = null;
@@ -365,7 +375,9 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     }, refreshIntervalMs);
     return () => { mounted.current = false; clearInterval(timer); unsubscribeState(); unsubscribe(); client.close(); };
   }, [client]);
-  const submitProposal = async (kind: ProposalCommand, target: PendingSummary): Promise<void> => {
+  const submitProposal = async (decision: { kind: 'approve_summary'; createIssue: boolean } | { kind: 'verify_summary_quint' | 'dismiss_summary' },
+    target: PendingSummary): Promise<void> => {
+    const { kind } = decision;
     const current = client.getSnapshot();
     const selected = current.state?.proposals[0];
     if (current.connection !== 'connected' || current.readStatus !== 'complete' || isRegistering(current)
@@ -377,7 +389,8 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     const proposal = { kind, conversationId, operationId: null };
     proposalOperation.current = proposal;
     resetChoice();
-    const accepted = await send({ kind, proposalId: target.proposalId, revision: target.revision, conversationId }, (operationId, acceptedSequence) => {
+    summaryApproval.reset();
+    const accepted = await send({ ...decision, proposalId: target.proposalId, revision: target.revision, conversationId }, (operationId, acceptedSequence) => {
       if (proposalOperation.current === proposal) proposalOperation.current = { ...proposal, operationId, acceptedSequence };
     });
     if (accepted === null && proposalOperation.current === proposal) finishProposalOperation();
@@ -449,12 +462,14 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
   };
   const openMenu = (kind: ManagerSelectionCommand): void => {
     if (kind === 'answer' && isRegistering()) return;
+    summaryApproval.closeIssueChoice();
     epics.close();
     clearAnswer(); setAbortTarget(null); resetChoice();
     if (!selection.open(kind, display)) append(getLabel('manager.selectionEmpty.' + kind, lang));
     void client.refresh().catch((error: unknown) => append(getErrorMessage(error)));
   };
   const openEpics = (): void => {
+    summaryApproval.closeIssueChoice();
     clearAnswer();
     if (!epicsOpen) setAbortTarget(null);
     resetChoice(); selection.close(); epics.open();
@@ -476,7 +491,9 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     },
     notice: setImageNotice,
   });
-  const summaryVisible = proposalDiscussion.target === null && !epicsOpen && !isRegistering(snapshot) && pending !== null && selection.selection === null && !questionInput && abortTarget === null;
+  const isSummaryVisible = (current: ConversationClientSnapshot): boolean => proposalDiscussion.target === null && !epics.isOpen()
+    && !isRegistering(current) && pending !== null && !selection.isOpen() && !questionInput && abortTarget === null;
+  const summaryVisible = isSummaryVisible(snapshot);
   const proposalAttachment = !questionInput && conversationInput ? proposalDiscussion.target : null;
   const selectingSummary = summaryVisible && editor.text === '';
   const repositoryDirectories = currentAssignment.repositoryDirectories;
@@ -486,7 +503,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     : getLabel(repositoryDirectories.length > 1 ? 'manager.assignmentHeadingMultiple' : 'manager.assignmentHeading', lang, {
       name: toSingleLineText(basename(headingRepository)), count: String(repositoryDirectories.length - 1),
     });
-  const inputHint = getLabel(selectingSummary
+  const inputHint = getLabel(selectingSummary && summaryApproval.issueChoice !== null ? 'manager.summary.issueHint' : selectingSummary
     ? (busy ? 'manager.summaryInputHintWorking' : 'manager.summaryInputHint')
     : 'manager.inputHint', lang);
   const hintSeparator = selectingSummary ? ' / ' : '  ';
@@ -567,8 +584,10 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
         interruptedTurn.current = { operationId: running.operationId, generation: running.generation };
       });
     },
-    abortConfirmation, questionAnswer, summaryApproval, selection, selectTarget,
-    confirmGoalOperation: (target) => changeGoal(target.kind, target.goal, true, target.retry), saveAnswer, submitProposal, openMenu,
+    abortConfirmation, questionAnswer, summaryApproval, isSummaryVisible: () => isSummaryVisible(client.getSnapshot()), selection, selectTarget,
+    confirmGoalOperation: (target) => changeGoal(target.kind, target.goal, true, target.retry), saveAnswer, openMenu,
+    register: (proposal, createIssue) => submitProposal({ kind: 'approve_summary', createIssue }, proposal),
+    verifyProposal: (proposal) => submitProposal({ kind: 'verify_summary_quint' }, proposal),
     hasProposalAttachment: proposalDiscussion.target !== null,
     clearProposalDiscussion: () => proposalAttachment !== null && proposalDiscussion.detach(),
     isEpicsOpen: epics.isOpen, openEpics,
@@ -598,7 +617,8 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     {selection.selection !== null && <ManagerSelectionDialog selection={selection.selection} lang={lang} />}
     {answerTarget !== null && selection.selection === null && <ManagerAnswerDialog answerTarget={answerTarget} bodyText={questionAnswer.bodyText} bodyRange={questionAnswer.bodyRange} lang={lang} />}
     {!epicsOpen && abortTarget !== null && selection.selection === null && <ManagerAbortDialog abortTarget={abortTarget} approve={approve} lang={lang} />}
-    {summaryVisible && <ManagerSummaryDialog choice={summaryApproval.choice} lang={lang} />}
+    {summaryVisible && <ManagerSummaryDialog choice={summaryApproval.choice}
+      issueChoice={selectingSummary ? summaryApproval.issueChoice : null} lang={lang} />}
     {!epicsOpen && toolHeight > 0 && <ToolActivityView page={tools.page(toolHeight)} state={tools.state} labels={tools.labels} height={toolHeight} />}
     {imageNotice !== null && <Text color="red">{imageNotice}</Text>}
     <StatusLine busy={busy} label={statusLabel} streamed="" />

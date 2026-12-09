@@ -94,6 +94,7 @@ export async function typeAndSubmit(context: Tui, text: string): Promise<void> {
 export function approveSummary(context: Tui): void {
   context.app.stdin.write(UP);
   context.app.stdin.write(ENTER);
+  context.app.stdin.write(ENTER);
 }
 export async function showProposal(context: Tui, summary = summaryA, revision = 4): Promise<void> {
   context.client.proposal(summary, revision);

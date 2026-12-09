@@ -8,7 +8,7 @@ import { DirectorManagerStateStore } from '../../infra/director/managerState.js'
 import { resolveGitRepositoryDirectory } from '../../infra/task/repositoryDirectory.js';
 
 export async function handoffDirectorGoal(conversations: DaemonConversations, ingress: Pick<DaemonIngress, 'accept'>,
-  turn: TurnIdentity, proposalId: string, revision: number, signal: AbortSignal) {
+  turn: TurnIdentity, proposalId: string, revision: number, signal: AbortSignal, createIssue?: true) {
   const current = await conversations.store.read(turn.conversationId);
   const pending = current?.state.proposals.find((value) => value.proposalId === proposalId);
   if (current?.state.assignment.kind !== 'daemon' || pending?.revision !== revision
@@ -20,7 +20,8 @@ export async function handoffDirectorGoal(conversations: DaemonConversations, in
     throw new Error('Proposal repository is outside the active manager assignment');
   }
   await conversations.ensure(identity);
-  const proposal = ApprovedDirectorGoalSchema.parse({ directorConversationId: turn.conversationId, ...pending });
+  const proposal = ApprovedDirectorGoalSchema.parse({ directorConversationId: turn.conversationId, ...pending,
+    ...(createIssue === true ? { createIssue } : {}) });
   const key = 'director-goal-' + createHash('sha256').update(JSON.stringify([turn.conversationId, proposalId, revision])).digest('hex');
   signal.throwIfAborted();
   return ingress.accept({ eventId: key, requestId: key, conversationId: proposal.managerId,

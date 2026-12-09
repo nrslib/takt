@@ -21,15 +21,37 @@ export function useManagerSummaryApproval({ dismissSummary, discussProposal }: {
     selected.current = 'dismiss';
     setChoice(selected.current);
   };
-  const [pending, setPending] = useState<PendingSummary | null>(null);
+  const [pending, updatePending] = useState<PendingSummary | null>(null);
+  const [issueChoice, updateIssueChoice] = useState<boolean | null>(null);
+  const latestIssueChoice = useRef<boolean | null>(null);
+  const setIssueChoice = (choice: boolean | null): void => {
+    latestIssueChoice.current = choice;
+    updateIssueChoice(choice);
+  };
+  const setPending = (proposal: PendingSummary | null): void => {
+    if (proposal?.proposalId !== pending?.proposalId || proposal?.revision !== pending?.revision) setIssueChoice(null);
+    updatePending(proposal);
+  };
 
   const dismiss = (target: PendingSummary): void => {
     setPending(null);
     void dismissSummary(target);
     reset();
   };
+  const handleIssueInput = (target: PendingSummary | null, key: Key, canApprove: boolean,
+    register: (proposal: PendingSummary, createIssue: boolean) => Promise<void>): boolean => {
+    const choice = latestIssueChoice.current;
+    if (choice === null) return false;
+    if (key.escape) setIssueChoice(null);
+    else if (key.upArrow || key.downArrow) setIssueChoice(key.upArrow);
+    else if (key.return && !key.shift && !key.meta && canApprove && target !== null) {
+      setIssueChoice(null);
+      void register(target, choice);
+    }
+    return true;
+  };
   const handleInput = (target: PendingSummary, key: Key,
-    submit: (kind: 'approve_summary' | 'verify_summary_quint', target: PendingSummary) => Promise<void>): boolean => {
+    verify: (target: PendingSummary) => Promise<void>): boolean => {
     if (key.upArrow || key.downArrow) {
       selected.current = moveGoalProposalChoice(selected.current, key.upArrow);
       setChoice(selected.current);
@@ -40,8 +62,10 @@ export function useManagerSummaryApproval({ dismissSummary, discussProposal }: {
       else if (selected.current === 'discuss') {
         discussProposal(target);
         reset();
+      } else if (selected.current === 'approve') {
+        setIssueChoice(false);
       } else {
-        void submit(selected.current === 'approve' ? 'approve_summary' : 'verify_summary_quint', target);
+        void verify(target);
         reset();
       }
       return true;
@@ -52,5 +76,6 @@ export function useManagerSummaryApproval({ dismissSummary, discussProposal }: {
     return false;
   };
 
-  return { pending, setPending, choice, reset, dismiss, handleInput };
+  return { pending, setPending, choice, reset, dismiss, handleInput, issueChoice, handleIssueInput,
+    closeIssueChoice: () => setIssueChoice(null), isChoosingIssue: () => latestIssueChoice.current !== null };
 }
