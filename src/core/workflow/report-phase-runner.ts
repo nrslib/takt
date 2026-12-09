@@ -853,7 +853,11 @@ function buildRetryableFailureEventError(
 
 const MAX_PROVIDER_ERROR_MESSAGE_CHARS = 300;
 const HOME_DIRECTORY_USER_REGEX = /((?:(["'])|(?<![\w+./\\-]))(?:(?:file:\/\/)?\/(?:Users|home)\/|(?:[A-Za-z]:)?\\{1,2}Users\\{1,2}))([^/\\\r\n\u2028\u2029"'<>]+)/g;
-const DIAGNOSTIC_FIELD_REGEX = /(?<![ \t])[ \t]+[A-Za-z_][\w.-]*=/;
+const UUID_PATTERN = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+// A UUID distinguishes a colon-separated diagnostic field from ordinary text.
+const DIAGNOSTIC_FIELD_REGEX = new RegExp(
+  String.raw`(?<![ \t])[ \t]+[A-Za-z_][\w.-]*(?:=|:[ \t]+(?=${UUID_PATTERN}(?![\w-])))`, 'i',
+);
 const BARE_AUTH_CREDENTIAL_REGEX = /(\b(Bearer|Basic)[ \t]+)([A-Za-z0-9._~+/-]+=*)/gi;
 // A recognized home path can have a long suffix that resembles Base64.
 const LONG_BASE64_WITH_SLASH_REGEX = /(?<![\w+./\\-]|\/(?:Users|home)\/<user>)(?=[A-Za-z0-9+/]{32})[A-Za-z0-9+]*\/[A-Za-z0-9+/]*={0,2}(?![\w+/\\=-]|\.\w)/g;
@@ -861,7 +865,7 @@ const LONG_BASE64_WITH_SLASH_REGEX = /(?<![\w+./\\-]|\/(?:Users|home)\/<user>)(?
 // shared sanitizer (it would hide commit hashes in every log), but fits a short diagnostic.
 const LONG_TOKEN_LIKE_REGEX = /[A-Za-z0-9_+-]{32,}=*/g;
 // A UUID is a request or session ID that a provider asks for in a support request.
-const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const UUID_REGEX = new RegExp(`^${UUID_PATTERN}$`, 'i');
 
 function hasLettersAndDigits(value: string): boolean {
   return /[A-Za-z]/.test(value) && /\d/.test(value);

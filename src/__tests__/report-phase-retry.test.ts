@@ -1409,30 +1409,31 @@ describe('runReportPhase retry with new session', () => {
   });
 
   it.each([
-    ['an Authorization header credential', 'upstream rejected Authorization: Bearer HEADERSECRET99', 'HEADERSECRET99'],
-    ['a bare Bearer credential', 'upstream rejected Bearer example-auth1 while connecting', 'example-auth1'],
-    ['a bare Basic credential', 'upstream rejected Basic dGVzdDpmaXh0dXJl while connecting', 'dGVzdDpmaXh0dXJl'],
-    ['a known API token', 'upstream rejected sk-abcdefgh12345678', 'sk-abcdefgh12345678'],
-    ['a long token-like string', 'denied for wJalrXUtnFEMI0K7MDENGbPxRfiCYEXAMPLEKEY99 today', 'wJalrXUtnFEMI0K7MDENGbPxRfiCYEXAMPLEKEY99'],
+    ['an Authorization header credential', 'upstream rejected Authorization: Bearer HEADERSECRET99',
+      'upstream rejected Authorization: Bearer [REDACTED]'],
+    ['a bare Bearer credential', 'upstream rejected Bearer example-auth1 while connecting', 'upstream rejected Bearer [REDACTED] while connecting'],
+    ['a bare Basic credential', 'upstream rejected Basic dGVzdDpmaXh0dXJl while connecting', 'upstream rejected Basic [REDACTED] while connecting'],
+    ['a known API token', 'upstream rejected sk-abcdefgh12345678', 'upstream rejected [REDACTED]'],
+    ['a long token-like string', 'denied for wJalrXUtnFEMI0K7MDENGbPxRfiCYEXAMPLEKEY99 today', 'denied for [REDACTED] today'],
     [
       'a long Base64-like string containing a slash',
       'upstream rejected Ab1Cd2Ef3Gh4Ij5K/Lm6No7Pq8Rs9Tu0Vw1Xy2Za3B4=. Connection failed',
-      /Ab1Cd2Ef3Gh4Ij5K|Lm6No7Pq8Rs9Tu0Vw1Xy2Za3B4/,
+      'upstream rejected [REDACTED]. Connection failed',
     ],
     [
       'a long unpadded Base64-like string starting with a slash',
       'upstream rejected /Aa1Bb2Cc3Dd4Ee5/Ff6Gg7Hh8Ii9Jj0 while connecting',
-      /Aa1Bb2Cc3Dd4Ee5|Ff6Gg7Hh8Ii9Jj0/,
+      'upstream rejected [REDACTED] while connecting',
     ],
     [
       'a long Base64-like string containing a home directory prefix',
       'upstream rejected Aa1Bb2Cc3Dd4Ee5/home/Ff6Gg7Hh8Ii9Jj0= while connecting',
-      /Aa1Bb2Cc3Dd4Ee5|\/home\/|Ff6Gg7Hh8Ii9Jj0/,
+      'upstream rejected [REDACTED] while connecting',
     ],
-    ['a macOS home directory user name', 'ENOENT: open /Users/alice/.takt/config.yaml', 'alice'],
-    ['a Linux home directory user name', 'ENOENT: open /home/bob/.takt/config.yaml', 'bob'],
-    ['a Windows home directory user name', 'ENOENT: open C:\\Users\\carol\\.takt\\config.yaml', 'carol'],
-  ])('should keep %s out of the provider error summary', async (_name, error, secret) => {
+    ['a macOS home directory user name', 'ENOENT: open /Users/alice/.takt/config.yaml', 'ENOENT: open /Users/<user>/.takt/config.yaml'],
+    ['a Linux home directory user name', 'ENOENT: open /home/bob/.takt/config.yaml', 'ENOENT: open /home/<user>/.takt/config.yaml'],
+    ['a Windows home directory user name', 'ENOENT: open C:\\Users\\carol\\.takt\\config.yaml', 'ENOENT: open C:\\Users\\<user>\\.takt\\config.yaml'],
+  ])('should keep %s out of the provider error summary', async (_name, error, redacted) => {
     const reportDir = join(tmpRoot, '.takt', 'runs', 'sample-run', 'reports');
     const step = createStep('03-provider-error-secret.md');
     const ctx = createContext(reportDir, 'Implemented feature X', 'session-resume-1');
@@ -1448,17 +1449,10 @@ describe('runReportPhase retry with new session', () => {
     await runReportPhase(step, 1, ctx);
 
     const eventError = phaseComplete.mock.calls[0]?.[5] as string;
-    expect(eventError).toBeTypeOf('string');
+    expect(eventError).toBe(`Report phase provider returned status "error": ${redacted}`);
     const detail = infoSpy.mock.calls.find(([, data]) => data?.reason === 'provider_error')?.[1]?.detail;
     expect(detail).toBe(eventError);
     expect(capturedOutcomes[firstSpan]).toMatchObject({ status: 'error', content: '', error: eventError });
-    for (const observed of [eventError, detail]) {
-      if (typeof secret === 'string') {
-        expect(observed).not.toContain(secret);
-      } else {
-        expect(observed).not.toMatch(secret);
-      }
-    }
   });
 
   it.each([
@@ -1470,6 +1464,10 @@ describe('runReportPhase retry with new session', () => {
     [
       '/Users/Example Person request_id=0f8fad5b-d9cb-469f-a165-70867728950e api_key=fixture-value',
       '/Users/<user> request_id=0f8fad5b-d9cb-469f-a165-70867728950e api_key=[REDACTED]',
+    ],
+    [
+      '/home/Example Person request_id: 0f8fad5b-d9cb-469f-a165-70867728950e api_key: fixture-value',
+      '/home/<user> request_id: 0f8fad5b-d9cb-469f-a165-70867728950e api_key: [REDACTED]',
     ],
     ['/home/Example Person\r\nPermission denied', '/home/<user> Permission denied'],
     ['C:\\Users\\Example Person', 'C:\\Users\\<user>'],
