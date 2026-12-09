@@ -66,6 +66,7 @@ it.each([false, true])('preserves copying and sibling execution after force-fail
   const errors: string[] = [];
   const uninstall = installDaemonErrorLog(async (message) => { errors.push(String(message)); });
   try {
+    execFileSync('git', ['init', '--initial-branch=main'], { cwd: project, stdio: 'ignore' });
     writeFileSync(join(directory, 'config.yaml'), 'provider: mock\n');
     invalidateGlobalConfigCache();
     mkdirSync(join(project, '.takt/workflows'), { recursive: true });
@@ -250,6 +251,7 @@ it('keeps IPC responsive and another task progressing while resuming twenty thou
   let phase = 'preparing report fixture';
   const uninstallErrorLog = installDaemonErrorLog(async (message) => { errors.push(String(message)); });
   try {
+    execFileSync('git', ['init', '--initial-branch=main'], { cwd: project, stdio: 'ignore' });
     writeFileSync(join(directory, 'config.yaml'), 'provider: mock\n');
     invalidateGlobalConfigCache();
     mkdirSync(join(project, '.takt', 'workflows'), { recursive: true });
