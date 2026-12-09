@@ -18,6 +18,7 @@ import { AsyncCommand } from '../infra/daemon/command.js';
 import { GoalStore } from '../infra/goals/store.js';
 import { TaskRunner } from '../infra/task/runner.js';
 import { TaskStore } from '../infra/task/store.js';
+import { createGitEnvironment } from '../infra/task/git-environment-settings.js';
 import { toTaskInfo } from '../infra/task/mapper.js';
 import { getSelfProcessIdentity } from '../infra/task/process.js';
 import { getProjectExecutionOwner } from '../infra/task/project-execution-lock.js';
@@ -66,7 +67,7 @@ it.each([false, true])('preserves copying and sibling execution after force-fail
   const errors: string[] = [];
   const uninstall = installDaemonErrorLog(async (message) => { errors.push(String(message)); });
   try {
-    execFileSync('git', ['init', '--initial-branch=main'], { cwd: project, stdio: 'ignore' });
+    execFileSync('git', ['init', '--initial-branch=main'], { cwd: project, env: createGitEnvironment(false), stdio: 'ignore' });
     writeFileSync(join(directory, 'config.yaml'), 'provider: mock\n');
     invalidateGlobalConfigCache();
     mkdirSync(join(project, '.takt/workflows'), { recursive: true });
@@ -251,7 +252,7 @@ it('keeps IPC responsive and another task progressing while resuming twenty thou
   let phase = 'preparing report fixture';
   const uninstallErrorLog = installDaemonErrorLog(async (message) => { errors.push(String(message)); });
   try {
-    execFileSync('git', ['init', '--initial-branch=main'], { cwd: project, stdio: 'ignore' });
+    execFileSync('git', ['init', '--initial-branch=main'], { cwd: project, env: createGitEnvironment(false), stdio: 'ignore' });
     writeFileSync(join(directory, 'config.yaml'), 'provider: mock\n');
     invalidateGlobalConfigCache();
     mkdirSync(join(project, '.takt', 'workflows'), { recursive: true });
