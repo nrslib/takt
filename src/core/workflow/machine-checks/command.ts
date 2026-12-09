@@ -4,7 +4,7 @@ import { DEFAULT_COMMAND_GATE_TIMEOUT_MS } from '../../models/quality-gate-defau
 import { pickCommandGateNestedObservabilityEnv } from '../../../shared/telemetry/index.js';
 import { buildCommandEnv, runBoundedCommand } from '../../../shared/utils/bounded-command-runner.js';
 import { truncateUtf8 } from '../../../shared/utils/utf8.js';
-import { executionEnvironment } from '../../../shared/utils/execution-env.js';
+import { executionEnvironment, withRefreshedExecutionEnvironment } from '../../../shared/utils/execution-env.js';
 import { getExecutionSecrets, redactExecutionSecrets } from '../../../shared/utils/execution-secrets.js';
 import { resolveGateCwd } from '../quality-gates/commandGateCwd.js';
 import { resolveMachineCheckExecutable } from './executable.js';
@@ -104,14 +104,21 @@ function parseCommand(command: string): ParsedCommand {
   return { executable, args };
 }
 
-export async function runCommandMachineCheck(input: {
+interface CommandMachineCheckInput {
   readonly executor: Extract<MachineCheckExecutor, { type: 'command' }>;
   readonly repositoryRoot: string;
   readonly projectRoot: string;
   readonly inputPath: string;
   readonly childProcessEnv?: Readonly<Record<string, string>>;
   readonly signal?: AbortSignal;
-}): Promise<MachineCheckExecutionResult> {
+}
+
+export async function runCommandMachineCheck(input: CommandMachineCheckInput): Promise<MachineCheckExecutionResult> {
+  input.signal?.throwIfAborted();
+  return withRefreshedExecutionEnvironment(() => executeCommandMachineCheck(input), input.signal);
+}
+
+async function executeCommandMachineCheck(input: CommandMachineCheckInput): Promise<MachineCheckExecutionResult> {
   input.signal?.throwIfAborted();
   const cwd = resolveGateCwd(input.projectRoot, input.executor.cwd);
   const env = executionEnvironment({

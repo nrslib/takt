@@ -8,6 +8,23 @@ interface ExecutionEnvironment {
 }
 const environment = new AsyncLocalStorage<ExecutionEnvironment>();
 
+type ExecutionEnvironmentRefresher = <T>(action: () => Promise<T>, signal?: AbortSignal) => Promise<T>;
+const refresher = new AsyncLocalStorage<ExecutionEnvironmentRefresher>();
+
+export function withExecutionEnvironmentRefresher<T>(refresh: ExecutionEnvironmentRefresher, action: () => T): T {
+  return refresher.run(refresh, action);
+}
+
+export function withRefreshedExecutionEnvironment<T>(action: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  const refresh = refresher.getStore();
+  if (refresh === undefined) return action();
+  const priorSecrets = executionEnvironmentSecrets();
+  return refresh(() => {
+    registerExecutionSecrets(priorSecrets);
+    return action();
+  }, signal);
+}
+
 export function withExecutionEnvironment<T>(env: NodeJS.ProcessEnv | (() => NodeJS.ProcessEnv), action: () => T): T {
   const source = typeof env === 'function' ? env : () => ({ ...env });
   const context: ExecutionEnvironment = {

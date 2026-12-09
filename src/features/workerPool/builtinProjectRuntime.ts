@@ -34,7 +34,7 @@ import { withManagerGithubAccountAsync } from '../manager/githubAccount.js';
 import { conversationId } from '../../infra/conversations/identity.js';
 import { getGlobalConfigDir } from '../../infra/config/paths.js';
 import { GithubAccountUnavailableError } from '../../infra/github/account-context.js';
-import { executionEnvironmentSecrets } from '../../shared/utils/execution-env.js';
+import { executionEnvironmentSecrets, withExecutionEnvironmentRefresher } from '../../shared/utils/execution-env.js';
 import { TaskExecutionSupersededError } from '../../infra/task/taskExecutionOwnership.js';
 
 const log = createLogger('builtin-worker');
@@ -216,12 +216,15 @@ export class BuiltinProjectRuntime implements WorkerProject {
     }
   }
 
-  private async withAssignedGithubAccount<T>(action: () => Promise<T>, latestLookupAt: number | undefined): Promise<T> {
+  private async withAssignedGithubAccount<T>(action: () => Promise<T>, latestLookupAt: number | undefined,
+    operationSignal?: AbortSignal): Promise<T> {
+    const signal = operationSignal === undefined ? this.controller.signal : AbortSignal.any([this.controller.signal, operationSignal]);
+    signal.throwIfAborted();
     const directory = getGlobalConfigDir();
     const assignment = await resolveCurrentManagerAssignment({ kind: 'repository', repositoryDirectory: this.cwd }, directory);
     const lookupLimit = Date.now() + GITHUB_ACCOUNT_LOOKUP_LIMIT_MS;
     const lookupDeadline = latestLookupAt === undefined ? lookupLimit : Math.min(lookupLimit, latestLookupAt);
-    return withManagerGithubAccountAsync(directory, conversationId(assignment), action, this.controller.signal, lookupDeadline);
+    return withManagerGithubAccountAsync(directory, conversationId(assignment), action, signal, lookupDeadline);
   }
 
   private async pushRemoteClaimBase(push: (signal: AbortSignal) => Promise<void>, deadlineAt: number | undefined): Promise<void> {
@@ -309,10 +312,12 @@ export class BuiltinProjectRuntime implements WorkerProject {
     }
     const task = claim.task;
     let settled = false;
-    const execution = executeRunTaskAndCompleteWithDetails(task, this.runner, this.cwd, undefined,
-      { abortSignal: this.controller.signal, outputMode: 'silent' },
-      this.config!.ignoreExceed ? { ignoreIterationLimit: true } : undefined)
-      .then((result) => {
+    const execution = withExecutionEnvironmentRefresher(
+      (action, signal) => this.withAssignedGithubAccount(action, undefined, signal),
+      () => executeRunTaskAndCompleteWithDetails(task, this.runner, this.cwd, undefined,
+        { abortSignal: this.controller.signal, outputMode: 'silent' },
+        this.config!.ignoreExceed ? { ignoreIterationLimit: true } : undefined),
+    ).then((result) => {
         if (result.completion === undefined || result.runSlug === undefined) throw new Error('Goal task result was not saved');
         void publishGoalTaskCompletion(this.cwd, this.runner, task, goalId, result.runSlug, result.completion, this.controller.signal);
         settled = true;

@@ -5,7 +5,7 @@ import { runCommandMachineCheck } from '../core/workflow/machine-checks/command.
 import { resolveMachineCheckExecutable } from '../core/workflow/machine-checks/executable.js';
 import { buildCommandEnv, runBoundedCommand, type BoundedCommandResult } from '../shared/utils/bounded-command-runner.js';
 import { pickCommandGateNestedObservabilityEnv } from '../shared/telemetry/index.js';
-import { withExecutionEnvironment } from '../shared/utils/execution-env.js';
+import { withExecutionEnvironment, withExecutionEnvironmentRefresher } from '../shared/utils/execution-env.js';
 
 vi.mock('node:fs', async (importOriginal) => ({
   ...(await importOriginal<typeof import('node:fs')>()),
@@ -55,6 +55,40 @@ describe('machine check command authentication', () => {
       TAKT_MACHINE_CHECK_REPOSITORY_ROOT: projectRoot,
     });
     for (const key of ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_CONFIG_DIR']) expect(env).not.toHaveProperty(key);
+    expect(process.env).toEqual(parent);
+  });
+
+  it('uses the current assignment for each command and redacts output inside that scope', async () => {
+    const original = 'original-assignment-fixture';
+    const changed = 'changed-assignment-fixture';
+    const parent = { ...process.env };
+    const signal = new AbortController().signal;
+    let selected: string | undefined = original;
+    const lookups: Array<AbortSignal | undefined> = [];
+    const refresh = async <T>(action: () => Promise<T>, lookupSignal?: AbortSignal) => {
+      lookups.push(lookupSignal);
+      await Promise.resolve();
+      return withExecutionEnvironment(selected === undefined ? {} : { GH_TOKEN: selected, GITHUB_TOKEN: selected }, action);
+    };
+    vi.mocked(runBoundedCommand).mockImplementation(async ({ env }) => ({
+      ...success, stdout: env.GH_TOKEN === undefined ? 'unassigned' : 'retained ' + original + ' current ' + env.GH_TOKEN,
+    }));
+
+    await withExecutionEnvironment({ GH_TOKEN: original, GITHUB_TOKEN: original }, () =>
+      withExecutionEnvironmentRefresher(refresh, async () => {
+        const results: string[] = [];
+        for (const assignment of [original, changed, undefined]) {
+          selected = assignment;
+          const result = await runCommandMachineCheck({ ...input, signal, childProcessEnv: { GH_TOKEN: original } });
+          expect(result.status).toBe('PASS');
+          results.push(result.stdout!);
+        }
+        expect(results).toEqual(['retained [REDACTED] current [REDACTED]', 'retained [REDACTED] current [REDACTED]', 'unassigned']);
+      }));
+
+    expect(lookups).toEqual([signal, signal, signal]);
+    expect(vi.mocked(runBoundedCommand).mock.calls.map(([command]) => [command.env.GH_TOKEN, command.env.GITHUB_TOKEN]))
+      .toEqual([[original, original], [changed, changed], [undefined, undefined]]);
     expect(process.env).toEqual(parent);
   });
 

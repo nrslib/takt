@@ -8,7 +8,7 @@ import { PrivateFileLockAcquisitionError } from '../shared/utils/private-file-lo
 import { ProjectExecutionAlreadyRunningError } from '../infra/task/project-execution-lock.js';
 import { withManagerGithubAccountAsync } from '../features/manager/githubAccount.js';
 import { GithubAccountUnavailableError } from '../infra/github/account-context.js';
-import { withExecutionEnvironment } from '../shared/utils/execution-env.js';
+import { executionEnvironment, withExecutionEnvironment, withRefreshedExecutionEnvironment } from '../shared/utils/execution-env.js';
 import { TaskExecutionSupersededError } from '../infra/task/taskExecutionOwnership.js';
 
 const doubles = vi.hoisted(() => ({
@@ -186,6 +186,35 @@ it('redacts provider preparation errors before the failure callback leaves the a
     expect(reported).not.toHaveProperty('cause'); expect(reported).not.toHaveProperty('stdout');
     expect(reported.stack).not.toContain(token);
     expect(doubles.execute).not.toHaveBeenCalled();
+  } finally { await runtime.close(); }
+});
+
+it('scopes runtime account refresh to each claimed task and uses its current assignment', async () => {
+  const claimed = toTaskInfo('/project', '/project/.takt/tasks.yaml', {
+    ...doubles.records()[0], status: 'running', execution_id: 'execution-a',
+  });
+  doubles.claim.mockReturnValue({ kind: 'claimed', task: claimed });
+  const finished = vi.fn();
+  const values: Array<string | undefined> = [];
+  let selected: string | undefined = 'fixture-first-account';
+  vi.mocked(withManagerGithubAccountAsync).mockImplementation(async (_directory, _managerId, action) =>
+    withExecutionEnvironment(selected === undefined ? {} : { GH_TOKEN: selected }, action));
+  doubles.execute.mockImplementation(async () => {
+    values.push(executionEnvironment({}).GH_TOKEN);
+    for (const assignment of ['fixture-first-account', 'fixture-next-account', undefined]) {
+      selected = assignment;
+      values.push(await withRefreshedExecutionEnvironment(async () => executionEnvironment({}).GH_TOKEN));
+    }
+    values.push(executionEnvironment({}).GH_TOKEN);
+    return { runSlug: 'run-a', completion: { success: true, interrupted: false } };
+  });
+  const runtime = new BuiltinProjectRuntime('/project', finished, vi.fn());
+  try {
+    expect(await runtime.start('a', 'builtin')).toEqual({ kind: 'started' });
+    await vi.waitFor(() => expect(finished).toHaveBeenCalledWith('a'));
+    expect(values).toEqual(['fixture-first-account', 'fixture-first-account', 'fixture-next-account', undefined, 'fixture-first-account']);
+    expect(withManagerGithubAccountAsync).toHaveBeenCalledTimes(4);
+    expect(await withRefreshedExecutionEnvironment(async () => executionEnvironment({}).GH_TOKEN)).toBeUndefined();
   } finally { await runtime.close(); }
 });
 
