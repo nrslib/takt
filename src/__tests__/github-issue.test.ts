@@ -73,16 +73,17 @@ function githubIssueApiResponse(body: object) {
 
 it.each([
   { host: undefined, key: 'GH_ENTERPRISE_TOKEN', allowed: false },
-  { host: 'other.example.test:8443', key: 'GITHUB_ENTERPRISE_TOKEN', allowed: false },
-  { host: 'https://GHE.example.test:8443', key: 'GH_ENTERPRISE_TOKEN', allowed: true },
+  { host: 'other.example.test', key: 'GITHUB_ENTERPRISE_TOKEN', allowed: false },
+  { host: 'https://GHE.example.test:443', key: 'GH_ENTERPRISE_TOKEN', allowed: true },
 ])('checks GH_HOST before using $key for an Issue API request ($host)', async ({ host, key, allowed }) => {
   vi.stubEnv('GH_HOST', host);
   vi.stubEnv(key, 'fixture-enterprise-token');
-  const url = 'https://ghe.example.test:8443/owner/target';
+  const url = 'https://ghe.example.test/owner/target';
   const run = vi.spyOn(AsyncCommand.prototype, 'run')
     .mockResolvedValueOnce(githubIssueApiResponse({ data: { repository: { id: 'R_target', nameWithOwner: 'owner/target', url, hasIssuesEnabled: true } } }))
     .mockResolvedValueOnce(githubIssueApiResponse({ data: { createIssue: { issue: { number: 41, url: `${url}/issues/41`, repository: { id: 'R_target' } } } } }));
-  const preparation = new GitHubProvider().prepareTrackingIssue(parseRemoteRepositoryUrl(url)!, '/checkout', new AbortController().signal);
+  const repository = parseRemoteRepositoryUrl('https://ghe.example.test:443/owner/target')!;
+  const preparation = new GitHubProvider().prepareTrackingIssue(repository, '/checkout', new AbortController().signal);
   if (!allowed) {
     await expect(preparation).rejects.toThrow('tracking Issue host');
     expect(run).not.toHaveBeenCalled();
@@ -92,9 +93,21 @@ it.each([
   expect(issue.url).toBe(`${url}/issues/41`);
   expect(run).toHaveBeenCalledTimes(2);
   for (const [request] of run.mock.calls) {
-    expect(request.args).toContain('ghe.example.test:8443');
+    expect(request.args).toContain('ghe.example.test');
     expect(request.env?.[key]).toBe('fixture-enterprise-token');
   }
+});
+
+it.each(['ghe.example.test:8443', '[2001:db8::1]'])('rejects an Issue host unsupported by gh before spawning it (%s)', async (host) => {
+  vi.stubEnv('GH_HOST', host);
+  vi.stubEnv('GH_ENTERPRISE_TOKEN', 'fixture-enterprise-token');
+  const url = `https://${host}/owner/target`;
+  const run = vi.spyOn(AsyncCommand.prototype, 'run').mockResolvedValue(githubIssueApiResponse({ data: { repository: {
+    id: 'R_target', nameWithOwner: 'owner/target', url, hasIssuesEnabled: true,
+  } } }));
+  await expect(new GitHubProvider().prepareTrackingIssue(parseRemoteRepositoryUrl(url)!, '/checkout', new AbortController().signal))
+    .rejects.toThrow('GitHub CLI');
+  expect(run).not.toHaveBeenCalled();
 });
 
 it('pins Issue creation to the exact repository ID under the assigned account', async () => {

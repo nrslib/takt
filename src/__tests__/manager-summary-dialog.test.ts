@@ -11,6 +11,39 @@ const proposalReference = { proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 
 const approveCommand = { kind: 'approve_summary', createIssue: false, ...proposalReference };
 const dismissCommand = { kind: 'dismiss_summary', ...proposalReference };
 
+it.each(['typed', 'pasted', 'no draft'] as const)('clears an Issue creation choice when another client verifies the same proposal (%s)', async (input) => {
+  const context = mount('en');
+  await showProposal(context);
+  context.app.stdin.write(UP);
+  context.app.stdin.write(ENTER);
+  const issueQuestion = getLabel('manager.summary.issueQuestion', 'en');
+  await waitFor(() => expect(context.app.lastFrame()).toContain(issueQuestion));
+  context.app.stdin.write(UP);
+  const state = context.client.getSnapshot().state!;
+  context.client.change({ state: { ...state, running: { kind: 'verify_summary_quint', operationId: 'quint-turn', generation: 1,
+    verification: { proposalId: proposalReference.proposalId, revision: proposalReference.revision } } } });
+  await waitFor(() => expect(context.app.lastFrame()).not.toContain(issueQuestion));
+
+  if (input === 'no draft') {
+    context.client.change({ state });
+    await waitFor(() => expect(context.app.lastFrame()).toContain(getLabel('manager.summary.confirmation', 'en')));
+    expect(context.app.lastFrame()).not.toContain(issueQuestion);
+    expect(context.client.commands()).toEqual([]);
+    context.app.stdin.write(ENTER);
+    await waitFor(() => expect(context.app.lastFrame()).toContain(issueQuestion));
+    context.app.stdin.write(ENTER);
+    await waitFor(() => expect(context.client.commands()).toEqual([approveCommand]));
+    return;
+  }
+
+  const text = 'Discuss the verification result';
+  context.app.stdin.write(input === 'pasted' ? `\x1b[200~${text}\x1b[201~` : text);
+  await waitFor(() => expect(promptFrame(context)).toContain(text));
+  context.client.change({ state });
+  context.app.stdin.write(ENTER);
+  await waitFor(() => expect(context.client.commands()).toEqual([{ kind: 'message', text }]));
+});
+
 describe.each(['ja', 'en'] as const)('goal proposal confirmation in %s', (lang) => {
   it.each(['dismiss', 'approve', 'quint', 'discuss'] as const)('shows the registration choices with %s selected', (choice) => {
     const text = stripAnsi(renderToString(createElement(ManagerSummaryDialog, { choice, issueChoice: null, lang }), { columns: 120 }));

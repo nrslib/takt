@@ -52,6 +52,7 @@ export function useManagerInput({
   const { abortTarget } = abortConfirmation;
   const { answerTarget, discussion, finishDiscussion } = questionAnswer;
   const pending = hasProposalAttachment ? null : summaryApproval.pending;
+  const canShowIssueChoice = (): boolean => editorRef.current.text === '' && isSummaryVisible();
   const editDraft = (next: EditorState): void => {
     if (!isRegistering() && pending !== null
       && answerTarget === null && discussion === null && !selection.isOpen() && abortTarget === null
@@ -64,7 +65,7 @@ export function useManagerInput({
   };
   const insertText = (text: string, kind: 'insert' | 'paste' = 'insert'): void => {
     if (exiting.current || savingAnswer.current) return;
-    if (selection.isOpen() || isEpicsOpen() || (isSummaryVisible() && summaryApproval.isChoosingIssue())) return;
+    if (selection.isOpen() || isEpicsOpen() || (canShowIssueChoice() && summaryApproval.isChoosingIssue())) return;
     if (abortTarget !== null) { onInputUnavailable(abortTarget.kind); return; }
     if (answerTarget !== null) questionAnswer.switchToFreeText();
     if (answerTarget?.stage === 'report') return;
@@ -83,7 +84,7 @@ export function useManagerInput({
       onExit();
       return;
     }
-    if (isSummaryVisible() && summaryApproval.handleIssueInput(pending, key, canApprove(), register)) return;
+    if (canShowIssueChoice() && summaryApproval.handleIssueInput(pending, key, canApprove(), register)) return;
     if (images.hasPending()) { images.defer(() => currentHandlers.current?.handleInput(input, key)); return; }
     if (savingAnswer.current) return;
     if (answerTarget === null && !selection.isOpen() && abortTarget === null && !isEpicsOpen()) {

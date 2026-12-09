@@ -17,6 +17,7 @@ const issueResult = z.object({ data: z.object({ createIssue: z.object({ issue: z
 }) }) }) });
 
 export async function prepareTrackingIssue(repository: RemoteRepository, cwd: string, signal: AbortSignal): Promise<PreparedTrackingIssue> {
+  if (repository.webHost.includes(':')) throw new Error('GitHub CLI tracking Issues do not support non-default ports or IPv6 literals');
   const [owner, name, extra] = repository.path.split('/');
   if (owner === undefined || name === undefined || extra !== undefined) throw new Error('Invalid GitHub repository origin');
   const query = (body: object) => requestTrackingIssueApi('gh', cwd, repository, 'graphql', signal, body);

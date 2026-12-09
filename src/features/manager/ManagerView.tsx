@@ -309,6 +309,9 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     let observedRunning = client.getSnapshot().state?.running;
     const observeState = (): void => {
       const current = client.getSnapshot();
+      if (current.state?.running?.kind === 'verify_summary_quint' && summaryApproval.isChoosingIssue()) {
+        summaryApproval.closeIssueChoice();
+      }
       if (current.connection === 'connected' && current.readStatus === 'complete') {
         if (current.state !== null && proposalOperation.current !== null
           && proposalOperation.current.conversationId !== current.state.conversationId) proposalOperation.current = null;
@@ -614,7 +617,8 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     {selection.selection !== null && <ManagerSelectionDialog selection={selection.selection} lang={lang} />}
     {answerTarget !== null && selection.selection === null && <ManagerAnswerDialog answerTarget={answerTarget} bodyText={questionAnswer.bodyText} bodyRange={questionAnswer.bodyRange} lang={lang} />}
     {!epicsOpen && abortTarget !== null && selection.selection === null && <ManagerAbortDialog abortTarget={abortTarget} approve={approve} lang={lang} />}
-    {summaryVisible && <ManagerSummaryDialog choice={summaryApproval.choice} issueChoice={summaryApproval.issueChoice} lang={lang} />}
+    {summaryVisible && <ManagerSummaryDialog choice={summaryApproval.choice}
+      issueChoice={selectingSummary ? summaryApproval.issueChoice : null} lang={lang} />}
     {!epicsOpen && toolHeight > 0 && <ToolActivityView page={tools.page(toolHeight)} state={tools.state} labels={tools.labels} height={toolHeight} />}
     {imageNotice !== null && <Text color="red">{imageNotice}</Text>}
     <StatusLine busy={busy} label={statusLabel} streamed="" />
