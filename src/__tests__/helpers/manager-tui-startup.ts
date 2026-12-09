@@ -153,7 +153,7 @@ it.each(['reading', 'incomplete'] as const)('never approves a displayed proposal
   context.client.change({ readStatus: 'complete' });
   await waitFor(() => expect(context.app.lastFrame()).not.toContain(getLabel('manager.conversation.' + readStatus, 'en')));
   approveSummary(context);
-  await waitFor(() => expect(context.client.commands()).toEqual([{ kind: 'approve_summary', revision: 4, conversationId: managerConversationId }]));
+  await waitFor(() => expect(context.client.commands()).toEqual([{ kind: 'approve_summary', proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, conversationId: managerConversationId }]));
 });
 
 it('keeps the same screen and proposal while disconnected, then enables approval only after the new complete read', async () => {
@@ -172,7 +172,7 @@ it('keeps the same screen and proposal while disconnected, then enables approval
     expect(context.app.lastFrame()).not.toContain(getLabel('manager.conversation.incomplete', 'en'));
   });
   approveSummary(context);
-  await waitFor(() => expect(context.client.commands()).toEqual([{ kind: 'approve_summary', revision: 4, conversationId: managerConversationId }]));
+  await waitFor(() => expect(context.client.commands()).toEqual([{ kind: 'approve_summary', proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, conversationId: managerConversationId }]));
 });
 
 it('displays the interruption state and preserves the conversation identity while accepting a new message', async () => {
@@ -213,7 +213,7 @@ it('shows a failed read without replacing the prior complete data with an empty 
     expect(context.app.lastFrame()).toContain('manager-repository');
   });
   context.client.change({ error: null, readStatus: 'complete' });
-  expect(context.client.getSnapshot().state?.pending?.summary).toEqual(summaryA);
+  expect((context.client.getSnapshot().state?.proposals[0] ?? null)?.summary).toEqual(summaryA);
 });
 
 it('follows a replacement assignment in the same mounted screen', async () => {

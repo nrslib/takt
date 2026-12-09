@@ -120,7 +120,7 @@ it.each(['manager', 'director'] as const)('keeps Slack credentials out of %s pro
       ctx: { providerType: 'mock', lang: 'ja', provider: { setup() { return { async call() {
         const message = execFileSync(process.execPath, ['-e', ${JSON.stringify(probe)}], { encoding: 'utf8' });
         return { persona: ${JSON.stringify(agent)}, status: 'done', content: message, timestamp: new Date(),
-          structuredOutput: { message, summary: null }, sessionId: 'probe-session' };
+          structuredOutput: { message, summary: null${agent === 'director' ? ', proposalAction: null' : ''} }, sessionId: 'probe-session' };
       } }; } } }, strategy: { systemPrompt: 'environment probe' }
     }; }`;
   const posted = join(directory, 'posts.jsonl');

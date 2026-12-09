@@ -23,6 +23,7 @@ import { conversationIpcEndpoint, readDaemonIpcState, resolveDaemonConfigDirecto
 import { DaemonLogger } from '../infra/daemon/logger.js';
 import { DaemonPersistedFiles } from '../infra/daemon/persistedFiles.js';
 import { DaemonNotifications, managerResultNotificationId } from '../infra/daemon/notifications.js';
+import { ProposalDeliveries } from '../infra/daemon/proposalDeliveries.js';
 import { answerInquiry, createInquiry } from '../infra/goals/inquiry.js';
 import { SlackInquiryBindings } from '../infra/slack/inquiryBindings.js';
 import { conversationId } from '../infra/conversations/identity.js';
@@ -107,9 +108,9 @@ const assignment = { kind: 'repository' as const, repositoryDirectory: '/repo' }
 const id = conversationId(assignment);
 const turn = { conversationId: id, operationId: 'turn-1', generation: 1 };
 function record() {
-  return ConversationRecordSchema.parse({ schemaVersion: 1, id, agent: 'manager', assignment,
+  return ConversationRecordSchema.parse({ schemaVersion: 2, id, agent: 'manager', assignment,
     counterpart: { namespace: 'test', id: 'human' }, lastSpeaker: null, provider: 'codex', model: null, sessionId: null,
-    bindings: [], revision: 0, pending: null, approval: null, running: null });
+    bindings: [], revision: 0, proposals: [], approvals: [], running: null });
 }
 afterEach(async () => {
   vi.restoreAllMocks();
@@ -537,45 +538,22 @@ describe('durable daemon event storage', () => {
     }
   });
 
-  it('restores legacy summary approvals and dismissals saved without a conversation id', async () => {
+  it('opens the event history without executing old proposal operations', async () => {
     const directory = await root();
-    const store = new FileEventStore(directory);
     const target = conversationId({ kind: 'repository', repositoryDirectory: '/repo' });
-    const commands = [
-      { state: 'queued', command: { kind: 'approve_summary', revision: 1, conversationId: target, requirePending: true } },
-      { state: 'queued', command: { kind: 'dismiss_summary', revision: 2, conversationId: target } },
-      { state: 'settled', command: { kind: 'approve_summary', revision: 3, conversationId: target } },
-      { state: 'settled', command: { kind: 'dismiss_summary', revision: 4, conversationId: target } },
-    ] as const;
-    const saved = commands.map(({ state, command }, index): AcceptedEvent => ({
-      ...event(`${state}-${command.kind}`, index + 1), conversationId: target,
-      event: { kind: 'human_command', command, speaker: { namespace: 'test', id: 'human' } },
-    }));
-    for (const [index, input] of saved.entries()) {
-      await store.accept(input);
-      if (commands[index]?.state !== 'settled') continue;
-      await store.markStarted(input.eventId, result(input));
-      await store.saveResult(input.eventId, result(input));
-      await store.markSettled(input.eventId, result(input));
+    for (const [index, kind] of (['approve_summary', 'dismiss_summary'] as const).entries()) {
+      const accepted = { ...event(`legacy-${kind}`, index + 1), conversationId: target, event: {
+        kind: 'human_command', speaker: { namespace: 'test', id: 'human' }, command: { kind, revision: 4 },
+      } };
+      const key = createHash('sha256').update(accepted.eventId).digest('hex');
+      await writePrivateFile(join(directory, 'daemon-events', `${key}.json`), JSON.stringify({ state: 'queued', event: accepted }));
     }
-    for (const name of await readdir(join(directory, 'daemon-events'))) {
-      if (!name.endsWith('.json')) continue;
-      const path = join(directory, 'daemon-events', name);
-      const record = JSON.parse(await readFile(path, 'utf8'));
-      delete record.event.event.command.conversationId;
-      if (record.result) delete record.result.event.event.command.conversationId;
-      await writePrivateFile(path, JSON.stringify(record));
-    }
-
     const restarted = new FileEventStore(directory);
     const restored = await restarted.restore();
     const pending = [];
     for await (const value of restored.pending) pending.push(value);
-    expect(restored.lastAcceptedSequence).toBe(4);
-    expect(pending.map(({ event: value }) => value).sort((a, b) => a.acceptedSequence - b.acceptedSequence)).toEqual(saved.slice(0, 2));
-    for (const [index, input] of saved.entries()) {
-      expect(await restarted.accept(input)).toEqual({ kind: 'duplicate', event: input, state: commands[index]?.state });
-    }
+    expect(restored.lastAcceptedSequence).toBe(2);
+    expect(pending).toEqual([]);
     await expect(restarted.hasGoalRegistration('/repo', goalId)).resolves.toBe(false);
   });
 
@@ -769,6 +747,221 @@ describe('durable daemon event storage', () => {
 });
 
 describe('conditional conversation state persistence', () => {
+  it('retains completed and unconfirmed proposal deliveries across store recreation', async () => {
+    const directory = await root();
+    const store = new ProposalDeliveries(directory);
+    expect((await store.begin('event-A/channel/0', 'A1', 'C0DIR')).state).toBe('started');
+    expect((await new ProposalDeliveries(directory).begin('event-A/channel/0', 'A1', 'C0DIR')).state).toBe('uncertain');
+    await store.complete('event-A/channel/0', 'posted-A');
+    expect((await new ProposalDeliveries(directory).begin('event-A/channel/0', 'A1', 'C0DIR')).state).toBe('completed');
+    expect((await store.begin('event-B/channel/0', 'B1', 'C0DIR')).state).toBe('started');
+    expect((await store.begin('event-A/channel/0', 'changed', 'C1')).state).toBe('completed');
+    await expect(store.complete('missing', 'timestamp')).rejects.toThrow();
+  });
+
+  it('restores the same proposal event after state persistence succeeds but notification persistence fails', async () => {
+    const directory = await root();
+    const directorId = conversationId({ kind: 'daemon' });
+    const managerId = conversationId(assignment);
+    const store = new ConversationStateStore(directory);
+    await store.create({ ...record(), id: directorId, agent: 'director', assignment: { kind: 'daemon' } });
+    const proposal = { proposalId: randomUUID(), revision: 1, managerId, repositoryDirectory: '/repo',
+      summary: { objective: 'Saved proposal', outOfScope: [], acceptanceCriteria: ['Only one event'], constraints: [] } };
+    const accepted = { ...event('proposal-event', 1), conversationId: directorId };
+    const saved: TurnResult = { ...result(accepted), outcome: { kind: 'completed', result: { kind: 'reply', message: 'Prepared' },
+      change: { operationId: 'save-proposal', expectedVersion: 0, proposal: { revision: 1, proposals: [proposal] } },
+      proposalEvent: { proposals: [proposal], message: 'Saved proposal event' } } };
+    const notifications = new DaemonNotifications(directory);
+    const failure = vi.spyOn(notifications, 'save').mockRejectedValueOnce(new Error('notification persistence failed'));
+    const conversations = new DaemonConversations(store, new DaemonRouting(directory), notifications, vi.fn(async () => {}), vi.fn(), new FileEventStore(directory));
+    await expect(conversations.apply(saved)).rejects.toThrow('notification persistence failed');
+    expect((await store.read(directorId))?.state.proposals).toEqual([proposal]);
+    failure.mockRestore();
+    const delivery = vi.fn(async (_id: string, _output: PortOutput) => {});
+    const reopened = new DaemonConversations(new ConversationStateStore(directory), new DaemonRouting(directory),
+      new DaemonNotifications(directory), delivery, vi.fn(), new FileEventStore(directory));
+    await reopened.apply(saved);
+    await reopened.apply(saved);
+    const notices = [];
+    for await (const notice of new DaemonNotifications(directory).iterate()) notices.push(notice);
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toMatchObject({ id: `proposal-${saved.operationId}`, proposalEvent: { proposals: [proposal] } });
+    expect(delivery.mock.calls.filter(([, output]) => output.kind === 'notice')).toHaveLength(1);
+  });
+
+  it.each([false, true])('restores an old settling turn without resurrecting its pending proposal (applied=%s)', async (applied) => {
+    const directory = await root();
+    const pending = { revision: 4, repositoryDirectory: '/repo', summary: {
+      objective: '旧ターンの登録案', outOfScope: [], acceptanceCriteria: ['復元で案を作らない'], constraints: [],
+    } };
+    const accepted = { ...event('old-make-goal', 1), conversationId: id, operationId: turn.operationId };
+    const change = { operationId: 'old-turn-result', expectedVersion: 0, proposal: { revision: 4, pending },
+      session: { provider: 'mock', model: null, sessionId: 'after' } };
+    const legacy = { schemaVersion: 1, id, agent: 'manager', assignment,
+      counterpart: { namespace: 'test', id: 'human' }, lastSpeaker: null, provider: 'mock', model: null,
+      sessionId: applied ? 'after' : 'before', bindings: [], revision: applied ? 4 : 0,
+      pending: applied ? pending : null, approval: null, running: null,
+      daemonState: { version: applied ? 1 : 0, receipts: applied ? [{ turn, change, version: 1 }] : [] } };
+    await writePrivateFile(join(directory, 'conversations', `${id}.json`), JSON.stringify(legacy));
+    const result = { ...turn, event: accepted, outcome: { kind: 'completed', result: { kind: 'reply', message: '旧ターンの返事' },
+      change } };
+    const key = createHash('sha256').update(accepted.eventId).digest('hex');
+    await writePrivateFile(join(directory, 'daemon-events', `${key}.json`), JSON.stringify({ state: 'settling', event: accepted, result }));
+    const restored = await new FileEventStore(directory).restore();
+    for await (const saved of restored.pending) {
+      if (saved.state === 'settling') {
+        await new ConversationStateStore(directory).apply(saved.result);
+        await new ConversationStateStore(directory).apply(saved.result);
+      }
+    }
+    expect(await new ConversationStateStore(directory).read(id)).toMatchObject({
+      record: { sessionId: 'after' }, state: { version: 1, proposals: [], session: { sessionId: 'after' } },
+    });
+    expect(await new ConversationStateStore(directory).save(turn, { operationId: change.operationId, expectedVersion: change.expectedVersion,
+      session: { ...change.session, sessionId: 'different' } }, signal())).toMatchObject({ kind: 'error', code: 'forbidden' });
+  });
+
+  it('persists legacy registration recovery outside the pending list and replays its clearing receipt', async () => {
+    const directory = await root();
+    const pending = { revision: 4, repositoryDirectory: '/repo', summary: {
+      objective: 'Approved reservation', outOfScope: [], acceptanceCriteria: ['Restored'], constraints: [],
+    } };
+    const goalId = '11111111-1111-4111-8111-111111111111';
+    const legacy = { schemaVersion: 1, id, agent: 'manager', assignment, counterpart: { namespace: 'local', id: 'operator' },
+      lastSpeaker: null, provider: 'mock', model: null, sessionId: null, bindings: [], revision: 4, pending,
+      approval: { state: 'reserved', revision: 4, repositoryDirectory: '/repo', goalId }, running: null };
+    await writePrivateFile(join(directory, 'conversations', `${id}.json`), JSON.stringify(legacy));
+    const store = new ConversationStateStore(directory);
+    const saved = await store.read(id);
+    expect(saved!.state.registrationRecovery).toEqual({ ...pending, goalId });
+    expect(saved!.record.proposals).toEqual([]);
+    const change = { operationId: 'persist-recovery', expectedVersion: 0, registrationRecovery: saved!.state.registrationRecovery,
+      interruptedMessage: 'Independent receipt data' };
+    expect(await store.save(turn, change, signal())).toMatchObject({ kind: 'state_saved', version: 1 });
+    const restarted = new ConversationStateStore(directory);
+    expect((await restarted.read(id))!.state.registrationRecovery).toEqual({ ...pending, goalId });
+    expect(await restarted.save(turn, change, signal())).toMatchObject({ kind: 'state_saved', version: 1, duplicate: true });
+    const clear = { operationId: 'clear-recovery', expectedVersion: 1, registrationRecovery: null };
+    expect(await restarted.save(turn, clear, signal())).toMatchObject({ kind: 'state_saved', version: 2 });
+    expect(await new ConversationStateStore(directory).save(turn, clear, signal())).toMatchObject({ kind: 'state_saved', version: 2, duplicate: true });
+    expect((await restarted.read(id))!.record).toMatchObject({ schemaVersion: 2, proposals: [], approvals: [] });
+    expect((await restarted.read(id))!.state.registrationRecovery).toBeUndefined();
+  });
+
+  it('restores a current settling proposal together with its session update', async () => {
+    const directory = await root();
+    const store = new ConversationStateStore(directory);
+    await store.create({ ...record(), sessionId: 'before' });
+    const proposal = { proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 1, repositoryDirectory: '/repo',
+      summary: { objective: 'Current proposal', outOfScope: [], acceptanceCriteria: ['Preserve the proposal'], constraints: [] } };
+    const accepted = { ...event('current-make-goal', 1), conversationId: id, operationId: turn.operationId };
+    const saved = { ...turn, event: accepted, outcome: { kind: 'completed', result: { kind: 'reply', message: 'Current proposal' },
+      change: { operationId: 'current-turn-result', expectedVersion: 0, proposal: { revision: 1, proposals: [proposal] },
+        session: { provider: 'mock', model: null, sessionId: 'after' } } } };
+    const key = createHash('sha256').update(accepted.eventId).digest('hex');
+    await writePrivateFile(join(directory, 'daemon-events', `${key}.json`), JSON.stringify({ state: 'settling', event: accepted, result: saved }));
+    const restored = await new FileEventStore(directory).restore();
+    for await (const value of restored.pending) {
+      if (value.state === 'settling') await new ConversationStateStore(directory).apply(value.result);
+    }
+    expect(await new ConversationStateStore(directory).read(id)).toMatchObject({
+      record: { sessionId: 'after' }, state: { proposals: [proposal], session: { sessionId: 'after' } },
+    });
+  });
+
+  it('does not execute a queued old approval by assigning it to a new proposal', async () => {
+    const directory = await root();
+    const legacy = { schemaVersion: 1, id, agent: 'manager', assignment,
+      counterpart: { namespace: 'test', id: 'human' }, lastSpeaker: null, provider: 'mock', model: null,
+      sessionId: null, bindings: [], revision: 4, pending: { revision: 4, repositoryDirectory: '/repo',
+        summary: { objective: '旧形式の案', outOfScope: [], acceptanceCriteria: ['新案へ承認を流用しない'], constraints: [] } },
+      approval: null, running: null };
+    await writePrivateFile(join(directory, 'conversations', `${id}.json`), JSON.stringify(legacy));
+    const accepted = { ...event('old-approval', 1), conversationId: id, event: {
+      kind: 'human_command', speaker: { namespace: 'test', id: 'human' },
+      command: { kind: 'approve_summary', conversationId: id, revision: 4 },
+    } };
+    const key = createHash('sha256').update(accepted.eventId).digest('hex');
+    await writePrivateFile(join(directory, 'daemon-events', `${key}.json`), JSON.stringify({ state: 'queued', event: accepted }));
+    const restored = await new FileEventStore(directory).restore();
+    const pending = [];
+    for await (const saved of restored.pending) pending.push(saved);
+    expect(pending).toEqual([]);
+  });
+
+  it.each((['manager', 'director'] as const).flatMap((agent) => [false, true].map((withReceipt) => ({ agent, withReceipt }))))('opens an old pending proposal without inheriting it and keeps saving the conversation ($agent, receipt=$withReceipt)', async ({ agent, withReceipt }) => {
+    const directory = await root();
+    const assignment = agent === 'director' ? { kind: 'daemon' as const }
+      : { kind: 'repository' as const, repositoryDirectory: '/repo' };
+    const id = conversationId(assignment);
+    const turn = { conversationId: id, operationId: 'turn-1', generation: 1 };
+    const pending = { revision: 4, repositoryDirectory: '/repo', summary: {
+      objective: '旧形式の登録案', outOfScope: [], acceptanceCriteria: ['旧案を移行しない'], constraints: [],
+    }, ...(agent === 'director' ? { managerId: conversationId({ kind: 'repository', repositoryDirectory: '/repo' }) } : {}) };
+    const legacy = { schemaVersion: 1, id, agent, assignment,
+      counterpart: { namespace: 'test', id: 'human' }, lastSpeaker: null, provider: 'mock', model: null,
+      sessionId: 'existing-session', bindings: [], revision: 4, pending, approval: null, running: null,
+      ...(withReceipt ? { daemonState: { version: 1, receipts: [{ turn,
+        change: { operationId: 'old-proposal-save', expectedVersion: 0, proposal: { revision: 4, pending } }, version: 1,
+      }] } } : {}),
+    };
+    await writePrivateFile(join(directory, 'conversations', `${id}.json`), JSON.stringify(legacy));
+    const store = new ConversationStateStore(directory);
+    const opened = await store.read(id);
+    expect(opened).toMatchObject({ record: { id, agent, assignment, sessionId: 'existing-session' }, state: { proposals: [] } });
+    const change = { operationId: 'new-session-save', expectedVersion: opened!.state.version,
+      session: { provider: 'mock', model: null, sessionId: 'new-session' } };
+    expect(await store.save(turn, change, signal())).toMatchObject({ kind: 'state_saved' });
+    const reopened = await new ConversationStateStore(directory).read(id);
+    expect(reopened).toMatchObject({ state: { proposals: [], session: { sessionId: 'new-session' } } });
+    const serialized: unknown = JSON.parse(await readFile(join(directory, 'conversations', `${id}.json`), 'utf8'));
+    expect(serialized).toHaveProperty('proposals', []);
+    expect(serialized).not.toHaveProperty('pending');
+  });
+
+  it.each(['manager', 'director'] as const)('settles an already applied old session result without restoring its proposal for %s', async (agent) => {
+    const directory = await root();
+    const assignment = agent === 'director' ? { kind: 'daemon' as const }
+      : { kind: 'repository' as const, repositoryDirectory: '/repo' };
+    const id = conversationId(assignment);
+    const accepted = { ...event('session-settlement', 1, agent === 'manager' ? '/verify' : 'Continue the conversation'), conversationId: id };
+    const turn = { conversationId: id, operationId: accepted.operationId, generation: 1 };
+    const pending = { revision: 4, repositoryDirectory: '/repo', summary: {
+      objective: '旧案', outOfScope: [], acceptanceCriteria: ['移行しない'], constraints: [],
+    }, ...(agent === 'director' ? { managerId: conversationId({ kind: 'repository', repositoryDirectory: '/repo' }) } : {}) };
+    const change = { operationId: 'saved-session-change', expectedVersion: 1,
+      session: { provider: 'mock', model: null, sessionId: 'already-saved' } };
+    const saved: TurnResult = { ...turn, event: accepted, outcome: {
+      kind: 'completed', result: { kind: 'reply', message: 'Already completed' }, change,
+    } };
+    await writePrivateFile(join(directory, 'conversations', `${id}.json`), JSON.stringify({
+      schemaVersion: 1, id, agent, assignment, counterpart: { namespace: 'test', id: 'human' },
+      lastSpeaker: null, provider: 'mock', model: null, sessionId: 'already-saved', bindings: [],
+      revision: 4, pending, approval: null, running: null,
+      daemonState: { version: 2, receipts: [
+        { turn: { ...turn, operationId: 'old-proposal-turn' }, change: { operationId: 'old-proposal-change', expectedVersion: 0, proposal: { revision: 4, pending } }, version: 1 },
+        { turn, change, version: 2 },
+      ] },
+    }));
+    await writePrivateFile(join(directory, 'daemon-events', `${createHash('sha256').update(accepted.eventId).digest('hex')}.json`),
+      JSON.stringify({ state: 'settling', event: accepted, result: saved }));
+    const events = new FileEventStore(directory);
+    const restored = await events.restore();
+    const entries = [];
+    for await (const entry of restored.pending) entries.push(entry);
+    expect(entries).toEqual([{ state: 'settling', event: accepted, result: saved }]);
+    const store = new ConversationStateStore(directory);
+    await store.apply(saved);
+    await events.markSettled(accepted.eventId, saved);
+    expect((await new ConversationStateStore(directory).read(id))?.state).toMatchObject({
+      version: 2, proposals: [], approvals: [], session: { sessionId: 'already-saved' },
+    });
+    const settled = await new FileEventStore(directory).restore();
+    const remaining = [];
+    for await (const entry of settled.pending) remaining.push(entry);
+    expect(remaining).toEqual([]);
+  });
+
   it('reads the existing conversation format and saves a versioned session atomically', async () => {
     const directory = await root();
     await ensurePrivateDirectory(join(directory, 'conversations'));
@@ -828,7 +1021,7 @@ describe('conditional conversation state persistence', () => {
     const store = new ConversationStateStore(await root());
     await store.create(record());
     const reply = await store.save(turn, { operationId: 'invalid', expectedVersion: 0,
-      approval: { revision: 1, goalId, repositoryDirectory: '/other', state: 'reserved' } }, signal());
+      approvals: [{ proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 1, goalId, repositoryDirectory: '/other', state: 'reserved' }] }, signal());
     expect(reply).toMatchObject({ kind: 'error', code: 'forbidden' });
     expect((await store.read(id))?.state.version).toBe(0);
   });
@@ -1056,7 +1249,7 @@ async function savedTurns() {
   const f = toolOwner(directory);
   const events = new FileEventStore(directory);
   await f.store.create(record());
-  const state = { version: 0, assignment, session: { provider: 'codex', model: null, sessionId: null }, revision: 0, pending: null, approval: null };
+  const state = { version: 0, assignment, session: { provider: 'codex', model: null, sessionId: null }, revision: 0, proposals: [], approvals: [] };
   const errors: unknown[] = [];
   return { f, events, errors,
     async begin(name: string, sequence: number, text = name) {
@@ -1154,7 +1347,7 @@ function toolOwner(directory: string) {
     startedKey() { return outputs.flatMap(({output}) => output.kind === 'tool_started' ? [output.entry.key] : [])[0]!; },
     start(identity: TurnIdentity) {
       owner.started({ turn: identity, event: accepted(identity), state: { version: 0, assignment,
-        session: { provider: 'codex', model: null, sessionId: null }, revision: 0, pending: null, approval: null } });
+        session: { provider: 'codex', model: null, sessionId: null }, revision: 0, proposals: [], approvals: [] } });
     },
     finish(identity: TurnIdentity) {
       return owner.apply({ ...identity, event: accepted(identity), outcome: { kind: 'completed', result: { kind: 'reply', message: 'done' } } });

@@ -7,13 +7,14 @@ import { TranscriptEntryView, TranscriptView } from '../features/tui/TranscriptE
 import { formatTranscriptEntryOutput } from '../features/tui/transcriptOutput.js';
 import type { OperationResult, PortOutput } from '../features/manager/conversationPort.js';
 import type { SnapshotDisplayItem } from '../features/manager/snapshotChanges.js';
+import { CLEAR_COMMAND } from '../features/manager/conversationCommands.js';
 import { createInquiry } from '../infra/goals/inquiry.js';
 import { getLabel } from '../shared/i18n/index.js';
 import { measureWidth } from '../shared/utils/grapheme.js';
 import { FALLBACK_USER_MESSAGE_COLORS } from '../features/tui/terminalColors.js';
 import { stripAnsi } from '../shared/utils/text.js';
 import { goalRecord } from './helpers/goal-fixtures.js';
-import { approveSummary, cwd, DOWN, ENTER, ESC, ManagerClientDouble, managerConversationId, mount, promptFrame, QUESTION_MENU, showProposal, typeAndSubmit, UP, waitFor } from './helpers/manager-tui-fixtures.js';
+import { approveSummary, cwd, DOWN, ENTER, ESC, ManagerClientDouble, managerConversationId, mount, promptFrame, QUESTION_MENU, showProposal, summaryA, typeAndSubmit, UP, waitFor } from './helpers/manager-tui-fixtures.js';
 
 vi.mock('../features/tui/TranscriptEntryView.js', async (original) => {
   const actual = await original<typeof import('../features/tui/TranscriptEntryView.js')>();
@@ -879,6 +880,7 @@ it('accepts another registration when the live result of an approval arrives aft
   // 実際のクライアントは読取を終えると新しいスナップショットを通知する。
   client.refresh.mockImplementation(async () => { client.change({}); });
   await showProposal(context);
+  const proposalId = client.getSnapshot().state!.proposals[0]!.proposalId;
   approveSummary(context);
   await waitFor(() => expect(app.lastFrame()).not.toContain(getLabel('manager.summary.confirmation', 'en')));
   const operationId = await client.operation();
@@ -889,9 +891,68 @@ it('accepts another registration when the live result of an approval arrives aft
   await waitFor(() => expect(app.lastFrame()).toContain(getLabel('manager.summary.confirmation', 'en')));
   approveSummary(context);
   await waitFor(() => expect(client.commands()).toEqual([
-    { kind: 'approve_summary', revision: 4, conversationId: managerConversationId },
-    { kind: 'approve_summary', revision: 4, conversationId: managerConversationId },
+    { kind: 'approve_summary', proposalId, revision: 4, conversationId: managerConversationId },
+    { kind: 'approve_summary', proposalId, revision: 4, conversationId: managerConversationId },
   ]));
+});
+
+it('releases a dismissed proposal operation when its saved result arrives after reconnect', async () => {
+  const context = mount('en');
+  const { app, client } = context;
+  await showProposal(context);
+  const proposalId = client.getSnapshot().state!.proposals[0]!.proposalId;
+  app.stdin.write(DOWN);
+  app.stdin.write(ENTER);
+  await waitFor(() => expect(app.lastFrame()).not.toContain(getLabel('manager.summary.confirmation', 'en')));
+  const operationId = await client.operation();
+  const revision = client.getSnapshot().state!.revision;
+  client.change({ connection: 'disconnected', readStatus: 'incomplete' });
+  client.change({ connection: 'connected', readStatus: 'complete',
+    state: { ...client.getSnapshot().state!, proposals: [] },
+    items: [...client.getSnapshot().items, savedResult(operationId, 1, { kind: 'notice', message: 'Proposal dismissed' })] });
+  await waitFor(() => expect(entries().map((entry) => entry.content)).toContain('Proposal dismissed'));
+
+  client.proposal({ ...summaryA, objective: 'Next proposal' }, revision + 1);
+  await waitFor(() => expect(app.lastFrame()).toContain('Next proposal'));
+  approveSummary(context);
+  await waitFor(() => expect(client.commands()).toHaveLength(2));
+  expect(client.commands()[0]).toMatchObject({ kind: 'dismiss_summary', proposalId });
+  expect(client.commands()[0]).toMatchObject({ revision: 4 });
+  expect(client.commands()[1]).toMatchObject({ kind: 'approve_summary' });
+});
+
+it('releases a dismissed proposal after a later completed clear but ignores unrelated results', async () => {
+  const context = mount('en');
+  const { app, client } = context;
+  await showProposal(context);
+  client.submit.mockImplementationOnce(async (_command, onAccepted) => {
+    const operationId = 'dismissed-proposal-operation';
+    onAccepted?.(operationId, 1);
+    return { kind: 'accepted', operationId, acceptedSequence: 1 };
+  });
+  app.stdin.write(DOWN);
+  app.stdin.write(ENTER);
+  await waitFor(() => expect(client.commands()).toHaveLength(1));
+
+  const assignment = client.getSnapshot().items[0]!;
+  const state = client.getSnapshot().state!;
+  const laterOperationId = randomUUID();
+  client.change({ connection: 'disconnected', readStatus: 'incomplete' });
+  client.change({ connection: 'connected', readStatus: 'complete', state: { ...state, proposals: [] }, items: [assignment,
+    savedMessage(laterOperationId, 'An unrelated later message', 2),
+    savedResult(laterOperationId, 2, { kind: 'reply', message: 'An unrelated later result' })] });
+  client.proposal({ ...summaryA, objective: 'Next proposal' }, 5);
+  approveSummary(context);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(client.commands()).toHaveLength(1);
+
+  const clearOperationId = randomUUID();
+  const clearResult = { kind: 'notice', message: getLabel('manager.conversation.cleared', 'en') } as const;
+  client.change({ items: [assignment, savedMessage(clearOperationId, CLEAR_COMMAND, 3), savedResult(clearOperationId, 3, clearResult)] });
+  await waitFor(() => expect(app.lastFrame()).toContain(getLabel('manager.summary.confirmation', 'en')));
+  approveSummary(context);
+  await waitFor(() => expect(client.commands()).toHaveLength(2));
+  expect(client.commands()[1]).toMatchObject({ kind: 'approve_summary' });
 });
 
 it('opens a separate discussion draft for an identified question and preserves the conversation draft on cancel', async () => {

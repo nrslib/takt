@@ -321,7 +321,7 @@ it('persists the session and applies the human response to the current proposal'
   expect(await port.submit('continue the existing goal')).toMatchObject({ kind: 'accepted', acceptedSequence: 1 });
   expect((await port.completed.promise).result).toMatchObject({ kind: 'reply' });
   await fixture.dispatcher.drain();
-  expect((await fixture.store.read(id))!.state).toMatchObject({ revision: 5, pending: null, session: { sessionId: 'persisted-session' } });
+  expect((await fixture.store.read(id))!.state).toMatchObject({ revision: 5, proposals: [], session: { sessionId: 'persisted-session' } });
   expect(execute.mock.calls[0]![0].sessionId).toBe('provider-session');
   expect((await fixture.store.read(id))!.state.session.contextKey).toBe('test');
 });
@@ -655,7 +655,7 @@ it('uses the same session for a director message and preserves the human proposa
   await port.completed.promise;
   await fixture.dispatcher.drain();
   expect(execute.mock.calls[0]![0].sessionId).toBe('provider-session');
-  expect((await fixture.store.read(id))!.state).toMatchObject({ revision: 4, pending: { revision: 4 } });
+  expect((await fixture.store.read(id))!.state).toMatchObject({ revision: 4, proposals: [{ revision: 4 }] });
 });
 
 it('starts each patrol with business context in a disposable session and then resumes the human conversation', async () => {
@@ -679,10 +679,10 @@ it('starts each patrol with business context in a disposable session and then re
     const [prompt, options] = call.mock.calls[index]!;
     expect(options.sessionId).toBeUndefined();
     expect(options.callerManagedSession).toBe(true);
-    expect(prompt).toContain(before.pending!.summary.objective);
+    expect(prompt).toContain((before.proposals[0] ?? null)!.summary.objective);
     expect(prompt).toContain(goal.objective);
     expect(prompt).toContain(repository);
-    expect((await fixture.store.read(id))!.state).toMatchObject({ session: before.session, pending: before.pending });
+    expect((await fixture.store.read(id))!.state).toMatchObject({ session: before.session, proposals: before.proposals });
   }
   expect(port.outputs.filter((output) => output.kind === 'result').map((output) => output.result))
     .toEqual([{ kind: 'reply', message: 'Patrol complete' }, { kind: 'reply', message: 'Patrol complete' }]);
@@ -742,7 +742,7 @@ it('saves the invalidated generation session before retrying with business conte
   call.mockImplementationOnce(async (prompt, options) => {
     expect((await fixture.store.read(id))!.state.session.sessionId).toBeNull();
     expect(options).toMatchObject({ cwd: repository, sessionId: undefined, callerManagedSession: true });
-    expect(prompt).toContain(before.pending!.summary.objective);
+    expect(prompt).toContain((before.proposals[0] ?? null)!.summary.objective);
     return { ...success, content: '```quint\nmodule csv {}\n```', sessionId: 'recovered' };
   });
   call.mockResolvedValue({ ...success, content: '', structuredOutput: { message: 'verified', summary: null }, sessionId: 'recovered' });

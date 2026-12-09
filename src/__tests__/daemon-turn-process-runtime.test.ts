@@ -294,7 +294,7 @@ it('keeps a completed result and change when text delivery fails, then allows th
     return { kind: 'completed', result: { kind: 'reply', message: 'done' }, change: {
       operationId: input.turn.operationId, expectedVersion: 0,
       session: { provider: 'claude', model: null, sessionId: 'saved-session' },
-      proposal: { revision: 1, pending: { revision: 1, repositoryDirectory: '/repository', summary: goalInput() } },
+      proposal: { revision: 1, proposals: [{ proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',  revision: 1, repositoryDirectory: '/repository', summary: goalInput() }] },
     } };
   });
   const f = fixture(execute);
@@ -305,7 +305,7 @@ it('keeps a completed result and change when text delivery fails, then allows th
   await f.runtime.receive({ ...f.envelope, kind: 'start_turn', input });
   expect(await done).toMatchObject({ outcome: { kind: 'completed', result: { message: 'done' }, change: {
     session: { sessionId: 'saved-session' },
-    proposal: { pending: { summary: { objective: 'ローカルのゴールを管理する' } } },
+    proposal: { proposals: [{ summary: { objective: 'ローカルのゴールを管理する' } }] },
   } } });
   expect(f.onFatal).not.toHaveBeenCalled();
   expect(f.messages.filter((message) => message.kind === 'turn_progress')).toEqual([]);
