@@ -422,6 +422,26 @@ it('continues the same sender after a lost acknowledgement without duplicating t
   expect(readFileSync(join(f.destination, 'logs/session.jsonl'), 'utf8')).toBe('first\nsecond\n');
 });
 
+it('replicates an inherited report only after the staged directory is published', async () => {
+  const f = fixture();
+  const staged = join(f.source, '.reports-inherit-tmp-123-prepared');
+  mkdirSync(staged);
+  writeFileSync(join(staged, 'phase-2.md'), 'Inherited content');
+  const records: RemoteRecord[] = [];
+  const sender = new RemoteRunSender(f.source, 'test-run', { async request(command) {
+    if (command.kind !== 'record') throw new Error('Unexpected request');
+    records.push(command.record);
+    return { kind: 'record', acknowledgedSequence: await f.store.receiveRecord(command.record) };
+  } });
+
+  expect(await sender.flush()).toBe(0);
+  expect(records).toEqual([]);
+  renameSync(staged, join(f.source, 'reports'));
+  expect(await sender.flush()).toBe(1);
+  expect(records).toMatchObject([{ path: 'reports/phase-2.md', final: true }]);
+  expect(readFileSync(join(f.destination, 'reports/phase-2.md'), 'utf8')).toBe('Inherited content');
+});
+
 it('reads only new log bytes and replaces a growing report', async () => {
   const f = fixture();
   mkdirSync(join(f.source, 'logs'));

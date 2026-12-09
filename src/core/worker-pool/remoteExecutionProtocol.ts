@@ -1,5 +1,5 @@
 import { z } from 'zod/v4';
-import { REPORT_INTERNAL_NAMESPACE } from '../models/reserved-report-names.js';
+import { REPORT_INTERNAL_NAMESPACE, RESUME_REPORT_STAGING_PREFIX } from '../models/reserved-report-names.js';
 
 export const REMOTE_CHUNK_BYTES = 64 * 1024;
 const REMOTE_INPUT_MAX_BYTES = 64 * 1024 * 1024;
@@ -7,6 +7,7 @@ const REMOTE_INPUT_MAX_BYTES = 64 * 1024 * 1024;
 export function isRemoteRunArtifactPath(path: string): boolean {
   if (path === 'interventions.jsonl') return false;
   const parts = path.split('/');
+  if (parts.some((part) => part.startsWith(RESUME_REPORT_STAGING_PREFIX))) return false;
   const contextIndex = parts.indexOf('context');
   if (contextIndex >= 0 && parts.some((part, index) => index > contextIndex
     && part === 'task' && parts[index + 1] === 'attachments')) return true;

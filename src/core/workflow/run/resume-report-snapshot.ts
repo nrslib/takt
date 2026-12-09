@@ -60,6 +60,7 @@ import {
   RESUME_ARTIFACTS_FILE_NAME,
   REPORT_INTERNAL_NAMESPACE,
   REPORT_EXECUTIONS_DIRECTORY,
+  RESUME_REPORT_STAGING_PREFIX,
 } from '../../models/reserved-report-names.js';
 
 export interface ResumeReportSnapshotFileEntry {
@@ -575,7 +576,7 @@ export async function inheritResumeReportSnapshot(
 
     await createDirectoryChain(trustedRoot, targetPaths.runRootAbs, 'target run path');
     await assertDirectoryChain(trustedRoot, targetPaths.runRootAbs, 'target run path');
-    const stagingPrefix = join(targetPaths.runRootAbs, `${STAGING_PREFIX}${process.pid}-${randomUUID()}-`);
+    const stagingPrefix = join(targetPaths.runRootAbs, `${RESUME_REPORT_STAGING_PREFIX}${process.pid}-${randomUUID()}-`);
     let stagingRootAbs: string | undefined;
     // 公開は単一 rename に集約する（atomic publication requirement）。一時領域で reports コピーと
     // manifest（staged reports の内側の予約名）の両方を完成させてから rename する。
@@ -634,7 +635,6 @@ export async function inheritResumeReportSnapshot(
   }
 }
 
-const STAGING_PREFIX = '.reports-inherit-tmp-';
 // A force-failed task may still be copying in this worker; its record is not a resource lifetime.
 const activeSnapshotRuns = new Map<string, number>();
 
@@ -666,7 +666,7 @@ async function cleanupAbandonedStaging(root: PrivateDirectoryReadSnapshot): Prom
   await assertPrivateDirectoryReadSnapshotAsync(root);
   for (const name of names) {
     if (activeSnapshotRuns.has(root.path)) return false;
-    if (!name.startsWith(STAGING_PREFIX)) continue;
+    if (!name.startsWith(RESUME_REPORT_STAGING_PREFIX)) continue;
     const path = join(root.path, name);
     const stat = await lstatOrUndefinedAsync(path);
     if (stat === undefined) continue;
