@@ -190,7 +190,7 @@ export function createDirectorSlackConversationPort(options: {
         const resolved = await port.resolve(endpoint);
         if (!accepting) return;
         const command = await receiveSlackGoalProposalAction({ actionId, value, endpoint, resolved, client: options.client,
-          conversation: options.input, delivery: port.delivery, language: options.language });
+          conversation: options.input, language: options.language });
         if (command !== undefined) await receiveMessage(endpoint, command, requestId, 'channel');
       } catch (error) {
         const code = error instanceof ConversationError ? error.code : 'operation_failed';

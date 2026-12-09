@@ -9,7 +9,7 @@ const targetResult = z.object({
 const issueResult = z.object({ project_id: z.number().int().positive(), iid: z.number().int().positive(), web_url: z.string() });
 
 export async function prepareTrackingIssue(repository: RemoteRepository, cwd: string, signal: AbortSignal): Promise<PreparedTrackingIssue> {
-  const request = (path: string, body?: object) => requestTrackingIssueApi('glab', cwd, repository.webHost, path, signal, body);
+  const request = (path: string, body?: object) => requestTrackingIssueApi('glab', cwd, repository, path, signal, body);
   const target = targetResult.parse(await request(`projects/${encodeURIComponent(repository.path)}`));
   if (target.path_with_namespace !== repository.path || new URL(target.web_url).host !== repository.webHost) {
     throw new Error('The exact GitLab project could not be verified');

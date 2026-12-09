@@ -239,7 +239,7 @@ export function createSlackConversationPort(options: {
           const resolved = await port.resolve(endpoint);
           if (!accepting) return;
           const command = await receiveSlackGoalProposalAction({ actionId, value, endpoint, resolved, client: options.client,
-            conversation: options.input, delivery: port.delivery, language: options.language });
+            conversation: options.input, language: options.language });
           if (command?.kind === 'approve_summary' || command?.kind === 'verify_summary_quint' || command?.kind === 'dismiss_summary') {
             await submitCommand(endpoint, command, false, resolved.conversationId, requestId);
           }

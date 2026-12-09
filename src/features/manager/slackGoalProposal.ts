@@ -3,7 +3,7 @@ import type { PendingSummary } from '../../infra/conversations/schema.js';
 import { getLabel } from '../../shared/i18n/index.js';
 import { formatSummaryList, formatGoalSpecifications } from './summaryDisplay.js';
 import type { SlackClient, SlackThread } from '../../infra/slack/client.js';
-import type { ConversationCommand, ConversationInput, ConversationOpen, ConversationDelivery } from './conversationPort.js';
+import type { ConversationCommand, ConversationInput, ConversationOpen, ConversationState } from './conversationPort.js';
 import { ConversationError } from './conversationErrors.js';
 import { proposalOperationError } from './conversationProposals.js';
 
@@ -20,9 +20,9 @@ export function isSlackGoalProposalAction(action: string): boolean {
 
 export async function receiveSlackGoalProposalAction(input: {
   actionId: string; value: string; endpoint: SlackThread & { messageTs?: string }; resolved: ConversationOpen;
-  client: SlackClient; conversation: ConversationInput; delivery: ConversationDelivery; language: 'ja' | 'en';
+  client: SlackClient; conversation: ConversationInput; language: 'ja' | 'en';
 }): Promise<ConversationCommand | undefined> {
-  const { actionId, value, endpoint, resolved, client, conversation, delivery, language } = input;
+  const { actionId, value, endpoint, resolved, client, conversation, language } = input;
   const proposal = parseSlackGoalProposal(value);
   if (proposal === undefined || proposal.conversationId !== resolved.conversationId) return undefined;
   if (actionId === SLACK_GOAL_DISMISS) return { kind: 'dismiss_summary', ...proposal };
@@ -37,24 +37,31 @@ export async function receiveSlackGoalProposalAction(input: {
     return undefined;
   }
   if (actionId !== SLACK_GOAL_APPROVE) return undefined;
-  const opened = await conversation.open(resolved, delivery);
+  const state = await readProposalState(conversation, resolved);
+  if (!state.proposals.some((pending) => pending.proposalId === proposal.proposalId && pending.revision === proposal.revision)) {
+    await client.postThreadMessage(endpoint, proposalOperationError(state, proposal.proposalId, proposal.revision, language));
+    return undefined;
+  }
+  const question = getLabel('manager.summary.issueQuestion', language);
+  await client.postThreadMessage(endpoint, question, [
+    { type: 'section', text: { type: 'plain_text', text: question } },
+    { type: 'actions', elements: [
+      { type: 'button', action_id: SLACK_GOAL_ISSUE_CREATE, text: { type: 'plain_text', text: getLabel('manager.summary.issueCreate', language) }, value },
+      { type: 'button', action_id: SLACK_GOAL_ISSUE_SKIP, style: 'primary', text: { type: 'plain_text', text: getLabel('manager.summary.issueSkip', language) }, value },
+      { type: 'button', action_id: SLACK_GOAL_ISSUE_CANCEL, text: { type: 'plain_text', text: getLabel('manager.summary.issueCancel', language) }, value },
+    ] },
+  ]);
+  return undefined;
+}
+
+async function readProposalState(conversation: ConversationInput, resolved: ConversationOpen): Promise<ConversationState> {
+  const opened = await conversation.open(resolved, { async deliver(_id, output) {
+    if (output.kind === 'snapshot') output.read.cancel();
+    return { kind: 'delivered' };
+  } });
   try {
     for await (const item of opened.read.items) {
-      if (item.kind !== 'state') continue;
-      if (!item.state.proposals.some((pending) => pending.proposalId === proposal.proposalId && pending.revision === proposal.revision)) {
-        await client.postThreadMessage(endpoint, proposalOperationError(item.state, proposal.proposalId, proposal.revision, language));
-        return undefined;
-      }
-      const question = getLabel('manager.summary.issueQuestion', language);
-      await client.postThreadMessage(endpoint, question, [
-        { type: 'section', text: { type: 'plain_text', text: question } },
-        { type: 'actions', elements: [
-          { type: 'button', action_id: SLACK_GOAL_ISSUE_CREATE, text: { type: 'plain_text', text: getLabel('manager.summary.issueCreate', language) }, value },
-          { type: 'button', action_id: SLACK_GOAL_ISSUE_SKIP, style: 'primary', text: { type: 'plain_text', text: getLabel('manager.summary.issueSkip', language) }, value },
-          { type: 'button', action_id: SLACK_GOAL_ISSUE_CANCEL, text: { type: 'plain_text', text: getLabel('manager.summary.issueCancel', language) }, value },
-        ] },
-      ]);
-      return undefined;
+      if (item.kind === 'state') return item.state;
     }
     throw new ConversationError('stale_summary');
   } finally { opened.read.cancel(); conversation.detach(opened.attachmentId); }

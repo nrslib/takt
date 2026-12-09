@@ -171,7 +171,6 @@ it('returns to the same Manager proposal on Escape and explicitly approves track
   context.app.stdin.write(ESC);
   await waitFor(() => expect(context.app.lastFrame()).toContain('この内容でゴールを登録しますか？'));
   expect(context.client.commands()).toEqual([]);
-  context.app.stdin.write(UP);
   context.app.stdin.write(ENTER);
   await waitFor(() => expect(context.app.lastFrame()).toContain('このゴールの Issue を作りますか？'));
   context.app.stdin.write(UP);

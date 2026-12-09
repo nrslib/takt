@@ -71,6 +71,32 @@ function githubIssueApiResponse(body: object) {
   return { code: 0, signal: null, stdout: Buffer.from(JSON.stringify(body)), stderr: Buffer.alloc(0), truncated: false };
 }
 
+it.each([
+  { host: undefined, key: 'GH_ENTERPRISE_TOKEN', allowed: false },
+  { host: 'other.example.test:8443', key: 'GITHUB_ENTERPRISE_TOKEN', allowed: false },
+  { host: 'https://GHE.example.test:8443', key: 'GH_ENTERPRISE_TOKEN', allowed: true },
+])('checks GH_HOST before using $key for an Issue API request ($host)', async ({ host, key, allowed }) => {
+  vi.stubEnv('GH_HOST', host);
+  vi.stubEnv(key, 'fixture-enterprise-token');
+  const url = 'https://ghe.example.test:8443/owner/target';
+  const run = vi.spyOn(AsyncCommand.prototype, 'run')
+    .mockResolvedValueOnce(githubIssueApiResponse({ data: { repository: { id: 'R_target', nameWithOwner: 'owner/target', url, hasIssuesEnabled: true } } }))
+    .mockResolvedValueOnce(githubIssueApiResponse({ data: { createIssue: { issue: { number: 41, url: `${url}/issues/41`, repository: { id: 'R_target' } } } } }));
+  const preparation = new GitHubProvider().prepareTrackingIssue(parseRemoteRepositoryUrl(url)!, '/checkout', new AbortController().signal);
+  if (!allowed) {
+    await expect(preparation).rejects.toThrow('tracking Issue host');
+    expect(run).not.toHaveBeenCalled();
+    return;
+  }
+  const issue = await (await preparation).create({ title: 'Approved objective', body: 'Approved criteria' });
+  expect(issue.url).toBe(`${url}/issues/41`);
+  expect(run).toHaveBeenCalledTimes(2);
+  for (const [request] of run.mock.calls) {
+    expect(request.args).toContain('ghe.example.test:8443');
+    expect(request.env?.[key]).toBe('fixture-enterprise-token');
+  }
+});
+
 it('pins Issue creation to the exact repository ID under the assigned account', async () => {
   execFileSync.mockReset();
   execFileSync.mockReturnValue('fixture-issue-account-a\n');

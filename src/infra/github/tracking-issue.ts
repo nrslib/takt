@@ -19,7 +19,7 @@ const issueResult = z.object({ data: z.object({ createIssue: z.object({ issue: z
 export async function prepareTrackingIssue(repository: RemoteRepository, cwd: string, signal: AbortSignal): Promise<PreparedTrackingIssue> {
   const [owner, name, extra] = repository.path.split('/');
   if (owner === undefined || name === undefined || extra !== undefined) throw new Error('Invalid GitHub repository origin');
-  const query = (body: object) => requestTrackingIssueApi('gh', cwd, repository.webHost, 'graphql', signal, body);
+  const query = (body: object) => requestTrackingIssueApi('gh', cwd, repository, 'graphql', signal, body);
   const { data } = targetResult.parse(await query({ query: targetQuery, variables: { owner, name } }));
   const target = data.repository;
   if (target === null || target.nameWithOwner.toLowerCase() !== repository.path.toLowerCase()

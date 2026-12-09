@@ -20,7 +20,7 @@ import { useManagerEpics } from './useManagerEpics.js';
 import { isGoalSelectionCandidate, useManagerSelection, type GoalOperation, type ManagerSelectedTarget, type ManagerSelectionCommand } from './useManagerSelection.js';
 import { formatGoalName } from './goalDisplay.js';
 import type { ManagerExecutionContext } from './startupResolution.js';
-import type { ConversationIpcClient } from './conversationIpcClient.js';
+import type { ConversationClientSnapshot, ConversationIpcClient } from './conversationIpcClient.js';
 import type { ConversationCommand, OperationResult } from './conversationPort.js';
 import { CLEAR_COMMAND, MAKE_GOAL_COMMAND } from './conversationCommands.js';
 import { makeGoalRequest } from './goalProposalRequest.js';
@@ -144,7 +144,10 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
       && current?.generation === running?.generation ? current : null);
   }, [running?.operationId, running?.generation, snapshot.connection]);
   active.current = busy;
-  const canApprove = snapshot.connection === 'connected' && snapshot.readStatus === 'complete';
+  const canApprove = (): boolean => {
+    const current = client.getSnapshot();
+    return current.connection === 'connected' && current.readStatus === 'complete';
+  };
   const appendDisplayText = (content: string, role: TranscriptEntry['role']): void => {
     if (mounted.current) setEntries((previous) => [...previous, { role, content: toDisplayText(content) }]);
   };
@@ -456,12 +459,14 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
   };
   const openMenu = (kind: ManagerSelectionCommand): void => {
     if (kind === 'answer' && isRegistering()) return;
+    summaryApproval.closeIssueChoice();
     epics.close();
     clearAnswer(); setAbortTarget(null); resetChoice();
     if (!selection.open(kind, display)) append(getLabel('manager.selectionEmpty.' + kind, lang));
     void client.refresh().catch((error: unknown) => append(getErrorMessage(error)));
   };
   const openEpics = (): void => {
+    summaryApproval.closeIssueChoice();
     clearAnswer();
     if (!epicsOpen) setAbortTarget(null);
     resetChoice(); selection.close(); epics.open();
@@ -483,7 +488,9 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     },
     notice: setImageNotice,
   });
-  const summaryVisible = proposalDiscussion.target === null && !epicsOpen && !isRegistering(snapshot) && pending !== null && selection.selection === null && !questionInput && abortTarget === null;
+  const isSummaryVisible = (current: ConversationClientSnapshot): boolean => proposalDiscussion.target === null && !epics.isOpen()
+    && !isRegistering(current) && pending !== null && !selection.isOpen() && !questionInput && abortTarget === null;
+  const summaryVisible = isSummaryVisible(snapshot);
   const proposalAttachment = !questionInput && conversationInput ? proposalDiscussion.target : null;
   const selectingSummary = summaryVisible && editor.text === '';
   const repositoryDirectories = currentAssignment.repositoryDirectories;
@@ -574,7 +581,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
         interruptedTurn.current = { operationId: running.operationId, generation: running.generation };
       });
     },
-    abortConfirmation, questionAnswer, summaryApproval, selection, selectTarget,
+    abortConfirmation, questionAnswer, summaryApproval, isSummaryVisible: () => isSummaryVisible(client.getSnapshot()), selection, selectTarget,
     confirmGoalOperation: (target) => changeGoal(target.kind, target.goal, true, target.retry), saveAnswer, openMenu,
     register: (proposal, createIssue) => submitProposal({ kind: 'approve_summary', createIssue }, proposal),
     verifyProposal: (proposal) => submitProposal({ kind: 'verify_summary_quint' }, proposal),

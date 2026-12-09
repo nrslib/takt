@@ -76,5 +76,6 @@ export function useManagerSummaryApproval({ dismissSummary, discussProposal }: {
     return false;
   };
 
-  return { pending, setPending, choice, reset, dismiss, handleInput, issueChoice, handleIssueInput, isChoosingIssue: () => latestIssueChoice.current !== null };
+  return { pending, setPending, choice, reset, dismiss, handleInput, issueChoice, handleIssueInput,
+    closeIssueChoice: () => setIssueChoice(null), isChoosingIssue: () => latestIssueChoice.current !== null };
 }
