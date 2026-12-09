@@ -35,6 +35,40 @@ const interruptedEvents: TurnEvent[] = [
 ];
 
 describe('event driven daemon dispatcher', () => {
+  it.each(['queued', 'running'] as const)('restores an approved proposal saved as %s without replaying started registration', async (state) => {
+    const h = await harness();
+    const directory = getGlobalConfigDir();
+    const store = new FileEventStore(directory);
+    const managerId = conversationId({ kind: 'repository', repositoryDirectory: '/project' });
+    const event: AcceptedEvent = { ...input('approved', managerId, 'other'), operationId: 'approved-operation', acceptedSequence: 1,
+      lane: 'other', source: 'director', event: {
+      kind: 'director_message', directorConversationId: conversationId({ kind: 'daemon' }), origin: 'human', text: 'Register approved proposal',
+      registration: { directorConversationId: conversationId({ kind: 'daemon' }), managerId, revision: 4,
+        repositoryDirectory: '/project', summary: { objective: 'Approved', acceptanceCriteria: ['Original criterion'], outOfScope: [], constraints: [] } },
+    } };
+    await store.accept(event);
+    if (state === 'running') await store.markStarted(event.eventId, { conversationId: managerId, operationId: event.operationId, generation: 1 });
+    const restarted = await storedDispatcher(h, new FileEventStore(directory));
+    try {
+      if (state === 'queued') {
+        const running = await restarted.runner.started(1);
+        expect(running.input.event).toEqual(event);
+        await restarted.runner.finish(running);
+      }
+      await restarted.dispatcher.drain();
+      expect(restarted.runner.calls.filter((call) => call.input.event.event.kind === 'director_message')).toHaveLength(state === 'queued' ? 1 : 0);
+      for (const followup of restarted.runner.calls.filter((call) => call.input.event.event.kind === 'manager_result')) {
+        await restarted.runner.finish(followup);
+      }
+    } finally { await restarted.dispatcher.control({ kind: 'stop' }); }
+    const restoredAgain = await storedDispatcher(h, new FileEventStore(directory));
+    try {
+      expect(await restoredAgain.dispatcher.accept(event)).toMatchObject({ kind: 'accepted', operationId: event.operationId });
+      await restoredAgain.dispatcher.drain();
+      expect(restoredAgain.runner.calls.filter((call) => call.input.event.event.kind === 'director_message')).toHaveLength(0);
+      expect(h.failures).not.toHaveBeenCalled();
+    } finally { await restoredAgain.dispatcher.control({ kind: 'stop' }); }
+  });
   it.each([
     { kind: 'fire_director_manager' as const, managerId: `manager-${'a'.repeat(64)}` },
     { kind: 'add_director_manager' as const, repositoryDirectories: ['/work/blog', '/work/infra'] },
@@ -112,6 +146,29 @@ describe('event driven daemon dispatcher', () => {
       expect(h.applied.get(active.turn.operationId)?.outcome).toEqual(expected);
       expect(await new FileEventStore(directory).readTurns(active.turn.conversationId)).toEqual([
         expect.objectContaining({ operationId: active.turn.operationId, outcome: expected }),
+      ]);
+      expect(h.failures).not.toHaveBeenCalled();
+    } finally { await dispatcher.control({ kind: 'stop' }); }
+  });
+  it('preserves director image references when an interrupted child returns no conversation change', async () => {
+    const h = await harness();
+    const directory = getGlobalConfigDir();
+    const { dispatcher, runner } = await storedDispatcher(h, new FileEventStore(directory));
+    const directorId = conversationId({ kind: 'daemon' });
+    const imageId = '11111111-1111-4111-8111-111111111111';
+    const command = { kind: 'message' as const, text: 'Inspect [Image #1]', imageAttachmentIds: [imageId] };
+    try {
+      await dispatcher.accept({ ...input('director-image', directorId), event: {
+        kind: 'human_command', command, speaker: { namespace: 'local', id: 'operator' },
+      } });
+      const active = await runner.started(1);
+      expect(await dispatcher.control(interrupt(active.turn))).toEqual({ kind: 'interrupted' });
+      await runner.finish(active, { kind: 'interrupted' });
+      expect(await new FileEventStore(directory).readTurns(directorId)).toEqual([
+        expect.objectContaining({ outcome: { kind: 'interrupted', change: {
+          operationId: active.turn.operationId, expectedVersion: 0,
+          interruptedMessage: command.text, interruptedImageAttachmentIds: [imageId],
+        } } }),
       ]);
       expect(h.failures).not.toHaveBeenCalled();
     } finally { await dispatcher.control({ kind: 'stop' }); }

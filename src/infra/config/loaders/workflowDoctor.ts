@@ -22,6 +22,8 @@ import {
   getNamedWorkflowLookupDirs,
 } from './workflowLookupDirectories.js';
 import { isWorkflowPath, validateWorkflowCallContracts } from './workflowResolver.js';
+import { describeUnresolvedWorkflowCall, resolveWorkflowCallTarget } from './workflowCallResolver.js';
+import { isDiscoveryWorkflowRefPlaceholder } from './workflowCallableDiscoveryArgs.js';
 import { loadWorkflowFileWithResolutionOptions } from './workflowResolvedLoader.js';
 import { resolveWorkflowTrustInfo, type WorkflowTrustSource } from './workflowTrustSource.js';
 import {
@@ -32,6 +34,9 @@ import {
 } from './resource-resolver.js';
 import { buildResolvedFacetPoolDependencies, compileFacetPool, type FacetPoolCompilationInput } from './facetPoolCompiler.js';
 import type { WorkflowConfig } from '../../../core/models/types.js';
+import { loadGlobalConfig } from '../global/globalConfig.js';
+import { loadProjectConfig } from '../project/projectConfig.js';
+import { createWorkflowMachineCheckResolver } from './workflowMachineCheckResolver.js';
 
 export type { WorkflowDiagnostic, WorkflowDoctorReport } from './workflowDoctorTypes.js';
 
@@ -172,11 +177,17 @@ export function resolveWorkflowDoctorTargets(targets: string[], projectDir: stri
 }
 
 function buildContext(projectDir: string, filePath: string): FacetResolutionContext {
+  const { machineCheckRegistry } = createWorkflowMachineCheckResolver({
+    projectDir,
+    globalConfig: loadGlobalConfig(),
+    projectConfig: loadProjectConfig(projectDir),
+  });
   return {
     lang: resolveWorkflowConfigValue(projectDir, 'language'),
     workflowDir: dirname(filePath),
     projectDir,
     repertoireDir: getRepertoireDir(),
+    assertMachineCheckExists: (uses) => machineCheckRegistry.assertDirectiveAllowed(uses),
   };
 }
 
@@ -275,7 +286,20 @@ export function inspectWorkflowFile(
     let workflow: WorkflowConfig | undefined;
     try {
       workflow = loadWorkflowForDoctorValidation(filePath, projectDir, raw, options);
-      validateWorkflowCallContracts(workflow, projectDir, lookupCwd, { allowPathBasedCalls: false });
+      validateWorkflowCallContracts(workflow, projectDir, lookupCwd, {
+        allowPathBasedCalls: false,
+        // Execution fails on an unresolved call, so doctor must not report it as OK.
+        onUnresolvedCall: (parentWorkflow, step) => {
+          // A required workflow_ref param has no arg when the callable is checked on its own.
+          if (typeof step.call !== 'string' || isDiscoveryWorkflowRefPlaceholder(step.call)) return;
+          // Surfaces identifier errors (e.g. "a//b") with their own message before reporting "not found".
+          if (resolveWorkflowCallTarget(parentWorkflow, step, projectDir, lookupCwd) !== null) return;
+          const reason = describeUnresolvedWorkflowCall({ parentWorkflow, call: step.call, projectCwd: projectDir, lookupCwd });
+          throw new Error(
+            `workflow_call step "${step.name}" in workflow "${parentWorkflow.name}": workflow_call target was not found (${reason})`,
+          );
+        },
+      });
     } catch (error) {
       return {
         diagnostics: [{

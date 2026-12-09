@@ -40,12 +40,21 @@ export function findFragmentProvenanceForStep(
   return undefined;
 }
 
-function collectOverriddenPaths(base: RawRecord, override: RawRecord, stepPath: readonly PropertyKey[]): OverriddenProvenancePaths {
+function collectOverriddenPaths(
+  base: RawRecord,
+  override: RawRecord,
+  stepPath: readonly PropertyKey[],
+  appendedField?: string,
+): OverriddenProvenancePaths {
   const exact: Array<readonly PropertyKey[]> = [];
   const descendants: Array<readonly PropertyKey[]> = [];
   for (const [key, overrideValue] of Object.entries(override)) {
     const baseValue = getOwnValue(base, key);
     const overriddenPath = [...stepPath, key];
+    if (key === appendedField) {
+      exact.push(overriddenPath);
+      continue;
+    }
     if (isPlainObject(baseValue) && isPlainObject(overrideValue)) {
       exact.push(overriddenPath);
       const nested = collectOverriddenPaths(baseValue, overrideValue, overriddenPath);
@@ -63,39 +72,39 @@ export function withoutOverriddenProvenance(
   base: RawRecord,
   override: RawRecord,
   stepPath: readonly PropertyKey[],
+  appendedField?: string,
 ): WorkflowStepFragmentProvenance[] {
-  const paths = collectOverriddenPaths(base, override, stepPath);
+  const paths = collectOverriddenPaths(base, override, stepPath, appendedField);
   return provenance
     .filter((entry) => !paths.exact.some((path) => pathsMatch(entry.stepPath, path)))
     .filter((entry) => !paths.descendants.some((path) => isPathWithin(entry.stepPath, path)));
 }
 
 export function collectFragmentProvenance(
-  fragment: unknown,
+  fragment: RawRecord,
   ref: string,
   sourcePath: string,
   stepPath: readonly PropertyKey[],
+  machineCheckItemOffset: (owner: RawRecord, key: string) => number | undefined,
 ): WorkflowStepFragmentProvenance[] {
-  if (Array.isArray(fragment)) {
-    return [
-      { stepPath, ref, sourcePath },
-      ...fragment.flatMap((item, index) => {
-        const propertyPath = [...stepPath, index];
-        return isPlainObject(item) || Array.isArray(item)
-          ? collectFragmentProvenance(item, ref, sourcePath, propertyPath)
-          : [{ stepPath: propertyPath, ref, sourcePath }];
-      }),
-    ];
+  const provenance: WorkflowStepFragmentProvenance[] = [];
+  function collect(
+    value: unknown,
+    path: readonly PropertyKey[],
+    inMachineCheck = false,
+    offset = 0,
+  ): void {
+    provenance.push({ stepPath: path, ref, sourcePath });
+    if (Array.isArray(value)) {
+      value.forEach((item, index) => collect(item, [...path, offset + index], inMachineCheck));
+    } else if (isPlainObject(value)) {
+      for (const key of Object.keys(value)) {
+        if (key === 'uses' && !inMachineCheck) continue;
+        const checkOffset = machineCheckItemOffset(value, key);
+        collect(getOwnValue(value, key), [...path, key], inMachineCheck || checkOffset !== undefined, checkOffset);
+      }
+    }
   }
-  if (!isPlainObject(fragment)) return [];
-  const provenance = [{ stepPath, ref, sourcePath }];
-  for (const key of Object.keys(fragment)) {
-    if (key === 'uses') continue;
-    const propertyPath = [...stepPath, key];
-    const value = getOwnValue(fragment, key);
-    provenance.push(...(isPlainObject(value) || Array.isArray(value)
-      ? collectFragmentProvenance(value, ref, sourcePath, propertyPath)
-      : [{ stepPath: propertyPath, ref, sourcePath }]));
-  }
+  collect(fragment, stepPath);
   return provenance;
 }

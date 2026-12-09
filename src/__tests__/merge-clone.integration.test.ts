@@ -7,6 +7,7 @@ import type { WorkflowExecutionRequest } from '../features/tasks/execute/workflo
 import type { WorkflowExecutionEvent } from '../features/tasks/execute/types.js';
 import type { WorkflowResumePoint } from '../core/models/workflow-types.js';
 import type { runSyncConflictResolver } from '../infra/service/runSyncConflictResolver.js';
+import * as slackWebhook from '../shared/utils/slackWebhook.js';
 import type { runCaccia } from '../features/caccia/index.js';
 
 const mocks = vi.hoisted(() => ({ details: vi.fn(), status: vi.fn(), workflow: vi.fn(), logError: vi.fn(), agent: vi.fn(), comment: vi.fn(), merge: vi.fn(), resolver: vi.fn(),
@@ -685,6 +686,62 @@ describe('Merge PR persistent clone ownership', () => {
     expect(request.resumePoint).toBeUndefined();
     expect(request.sourceResumePoint).toEqual(sourceResumePoint);
   });
+  it.each([false, true])('cleans only the interrupted merge target before resuming from its source (target=%s)', async (targetOwned) => {
+    const threatAgent = mocks.agent.getMockImplementation()!;
+    mocks.agent.mockImplementation((...args: Parameters<typeof runAgent>) =>
+      args[2]?.workflowMeta?.workflowName === 'cleanup-merge' ? runAgent(...args) : threatAgent(...args));
+    const workflow = join(project, 'cleanup-merge.yaml');
+    writeFileSync(workflow, ['name: cleanup-merge', 'max_steps: 2', 'initial_step: review', 'steps:',
+      '  - name: review', '    instruction: Resume cleanup.', '    rules:',
+      '      - condition: done', '        next: COMPLETE'].join('\n'));
+    const actual = await vi.importActual<typeof import('../features/tasks/execute/workflowExecutionApi.js')>(
+      '../features/tasks/execute/workflowExecutionApi.js');
+    mocks.workflow.mockImplementation((request: WorkflowExecutionRequest) => actual.runWorkflowExecution({
+      ...request, agentOverrides: { provider: 'mock' }, outputMode: 'silent',
+    }));
+    vi.mocked(runAgent).mockImplementation(async (persona, instruction, options) => {
+      options.onPromptResolved?.({ systemPrompt: persona ?? '', userInstruction: instruction });
+      options.onDispatch?.(options.permissionMode);
+      return { persona: persona ?? 'reviewer', status: 'error', content: 'interrupted', error: 'interrupted', timestamp: new Date() };
+    });
+    await executePrWorkflow({ projectCwd: project, prNumber: 123, workflow, until: 'prepare', settings: resolveMergeSettings(undefined) });
+    const runner = new TaskRunner(project);
+    const failed = runner.listFailedTasks()[0]!;
+    const sourceRunSlug = failed.runSlug!;
+    writeFileSync(join(buildRunPaths(project, sourceRunSlug).reportsAbs, 'plan.md'), 'parent');
+    runner.requeueTask(failed.name, ['failed']);
+    const interrupted = runner.claimNextTasks(1)[0]!;
+    runner.updateRunningTaskExecution(failed.name, { executionId: interrupted.executionId, runSlug: 'target-b' });
+    runner.forceFailRunningTask(failed.name, { error: 'interrupted inheritance' });
+    runner.requeueTask(failed.name, ['failed'], { sourceRunSlug });
+    const store = new TaskStore(project);
+    expect(store.read().tasks.find((task) => task.name === failed.name)!.report_cleanup_run_slugs).toContain('target-b');
+    const staging = join(buildRunPaths(project, targetOwned ? 'target-b' : 'other-run').runRootAbs,
+      '.reports-inherit-tmp-123-copy');
+    mkdirSync(staging, { recursive: true });
+    writeFileSync(join(staging, 'partial.md'), 'partial');
+    const firstStep = vi.fn(() => {
+      expect(existsSync(staging)).toBe(!targetOwned);
+      const running = runner.listTaskStateItems().find((task) => task.kind === 'running')!;
+      expect(readFileSync(join(buildRunPaths(project, running.runSlug!).reportsAbs, 'plan.md'), 'utf8')).toBe('parent');
+    });
+    vi.mocked(runAgent).mockImplementation(async (persona, instruction, options) => {
+      options.onPromptResolved?.({ systemPrompt: persona ?? '', userInstruction: instruction });
+      options.onDispatch?.(options.permissionMode);
+      firstStep();
+      return { persona: persona ?? 'reviewer', status: 'done', content: 'done', timestamp: new Date() };
+    });
+    const claimed = runner.claimNextTasks(1)[0]!;
+    const resumed = await executePersistedPrMergeTask(claimed, runner, project, undefined, { outputMode: 'silent' });
+    console.info('Merge cleanup resume observation', { targetOwned, resumed, steps: firstStep.mock.calls.length });
+    expect(resumed, JSON.stringify(resumed)).toMatchObject({ success: true });
+    expect(firstStep).toHaveBeenCalledOnce();
+    expect(existsSync(staging)).toBe(!targetOwned);
+    expect(runner.listTaskStateItems().find((task) => task.name === failed.name)).toMatchObject({ status: 'completed' });
+    expect(store.read().tasks.find((task) => task.name === failed.name)!.report_cleanup_run_slugs)
+      .not.toEqual(expect.arrayContaining(['target-b']));
+  });
+
   it('creates the real merge source and lets agents read delivered instructions from project context after resume', async () => {
     const threatAgent = mocks.agent.getMockImplementation()!;
     mocks.agent.mockImplementation((...args: Parameters<typeof runAgent>) =>
@@ -955,7 +1012,8 @@ describe('Merge PR persistent clone ownership', () => {
   it('最終状態取得の期限切れでは失敗を集計してcloneとreportを保持する', async () => {
     mocks.status.mockRejectedValue(new PrStatusTimeoutError());
     expect(await run()).toMatchObject({ processedCount: 1, mergedCount: 0, exitCode: 1 });
-    expect(mocks.status).toHaveBeenCalledWith(123, project, { signal: undefined });
+    expect(mocks.status).toHaveBeenCalledWith(123, project, { signal: expect.any(AbortSignal) });
+    expect(mocks.status.mock.calls[0]![2].signal.aborted).toBe(false);
     expect(existsSync(executedCwd!)).toBe(true);
     expect(existsSync(reportPath)).toBe(true);
     expect(git(project, 'rev-parse', 'HEAD')).toBe(baseHead);
@@ -963,18 +1021,24 @@ describe('Merge PR persistent clone ownership', () => {
 
   it('最終状態取得中の外部abortを伝播してcloneを保持する', async () => {
     const controller = new AbortController();
+    const reason = new Error('cancelled during PR status');
+    let observedSignal: AbortSignal | undefined;
     mocks.status.mockImplementation((_number, _cwd, options: { signal: AbortSignal }) => {
-      expect(options.signal).toBe(controller.signal);
+      observedSignal = options.signal;
+      expect(options.signal.aborted).toBe(false);
       return new Promise((_resolve, reject) => {
         options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true });
-        controller.abort();
+        controller.abort(reason);
       });
     });
     expect(await runMerge({ projectCwd: project, prNumber: 123, concurrency: 1,
       settings: resolveMergeSettings({ workflow: 'merge-review-fix-simple' }), abortSignal: controller.signal }))
       .toMatchObject({ processedCount: 1, mergedCount: 0, exitCode: 1 });
+    expect(observedSignal?.aborted).toBe(true);
+    expect(observedSignal?.reason).toBe(reason);
     expect(existsSync(executedCwd!)).toBe(true);
     expect(existsSync(reportPath)).toBe(true);
+    expect(new TaskRunner(project).listFailedTasks()[0]?.failure?.error).toBe(reason.message);
   });
 
   it.each([
@@ -1057,8 +1121,10 @@ describe('Merge PR persistent clone ownership', () => {
     const controller = new AbortController();
     const reason = new Error('cancelled during threat check');
     mocks.agent.mockImplementation(async (_persona, _instruction, options: { abortSignal: AbortSignal }) => {
-      expect(options.abortSignal).toBe(controller.signal);
+      expect(options.abortSignal.aborted).toBe(false);
       controller.abort(reason);
+      expect(options.abortSignal.aborted).toBe(true);
+      expect(options.abortSignal.reason).toBe(reason);
       if (outcome === 'reject') throw new Error('provider failed');
       return { status: outcome === 'error' ? 'error' : 'done', structuredOutput: {
         suspicious: false, reason: 'safe', files: [] } };
@@ -1344,6 +1410,16 @@ describe('Merge PR persistent clone ownership', () => {
       writeFileSync(join(project, '.takt', 'config.yaml'),
         'provider: mock\nlanguage: en\nvcs_provider: github\ncaccia:\n  enabled: true\n');
       invalidateAllResolvedConfigCache();
+      const webhookUrl = 'https://example.test/notifications';
+      vi.stubEnv('TAKT_NOTIFY_WEBHOOK', webhookUrl);
+      const notificationStarted = deferred<void>();
+      const finishNotification = deferred<void>();
+      let eventsAtPost: ReturnType<typeof readManagerEvents> = [];
+      const notify = vi.spyOn(slackWebhook, 'sendSlackNotification').mockImplementation(async () => {
+        eventsAtPost = readManagerEvents(project);
+        notificationStarted.resolve();
+        if (scenario === 'unchanged') await finishNotification.promise;
+      });
       const actual = await vi.importActual<typeof import('../features/tasks/execute/workflowExecutionApi.js')>(
         '../features/tasks/execute/workflowExecutionApi.js',
       );
@@ -1456,10 +1532,30 @@ describe('Merge PR persistent clone ownership', () => {
       }
 
       preparedHead = remoteHead();
-      expect(await runNext()).toMatchObject({ success: true, outcome: 'prepared' });
+      let runFinished = false;
+      const preparing = runWithWorkerPool(runner, [], 1, project, { provider: 'mock' }, undefined, 10, 'run')
+        .finally(() => { runFinished = true; });
+      if (scenario === 'unchanged') {
+        try {
+          await Promise.race([notificationStarted.promise, preparing]);
+          expect(notify).toHaveBeenCalledOnce();
+          expect(runFinished).toBe(false);
+          expect(eventsAtPost).toContainEqual(expect.objectContaining({ event: expect.objectContaining({ kind: 'completion',
+            taskName: queued.taskName, runSlug: expect.any(String), result: expect.objectContaining({ preparedPrHeadSha: preparedHead }) }) }));
+        } finally { finishNotification.resolve(); await preparing; }
+      }
+      expect(await preparing).toMatchObject({ success: 1, fail: 0, executedTaskNames: [queued.taskName] });
       const completedPreparation = runner.listTaskStateItems().find((task) => task.name === queued.taskName)?.completion;
       const savedPreparation = scenario !== 'head_changed_at_prepare_completion' && scenario !== 'prepare_caccia_rate_limited';
       expect(completedPreparation?.preparedPrHeadSha).toBe(savedPreparation ? preparedHead : undefined);
+      if (savedPreparation) {
+        expect(notify).toHaveBeenCalledExactlyOnceWith(webhookUrl, expect.stringContaining(goal.pullRequest.url), expect.any(AbortSignal));
+        expect(notify.mock.calls[0]?.[1]).toContain('Preparation completed');
+        expect(eventsAtPost).toContainEqual(expect.objectContaining({ event: expect.objectContaining({ kind: 'completion',
+          taskName: queued.taskName, result: completedPreparation }) }));
+      } else {
+        expect(notify).not.toHaveBeenCalled();
+      }
       expect(merge).not.toHaveBeenCalled();
       expect(mocks.reviewThreads).toHaveBeenCalledTimes(scenario === 'prepare_caccia_rate_limited' ? 1 : 2);
 

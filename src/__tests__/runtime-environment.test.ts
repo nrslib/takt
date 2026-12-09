@@ -28,6 +28,7 @@ describe('prepareRuntimeEnvironment', () => {
     'TAKT_DEVIN_CONFIG_DIR',
     'HOME',
     'TAKT_RUNTIME_TMP',
+    'TAKT_KIRO_TRUSTED_WORKSPACES',
     'CUSTOM_CACHE_DIR',
     'CUSTOM_PREPARE_VALUE',
     'TAKT_RUNTIME_CUSTOM',
@@ -437,6 +438,23 @@ describe('prepareRuntimeEnvironment', () => {
     expect(result!.injectedEnv.CUSTOM_PREPARE_VALUE).toBe('first');
     expect(result!.injectedEnv.TAKT_RUNTIME_TMP).toBe(result!.injectedEnv.TMPDIR);
     expect(process.env.TAKT_RUNTIME_TMP).toBe(result!.injectedEnv.TMPDIR);
+  });
+
+  it.each([undefined, '["/approved"]'])('keeps Kiro workspace approval under the launching process (%s)', (approval) => {
+    const cwd = mkdtempSync(join(systemTmpDir, 'takt-runtime-env-'));
+    tempDirs.push(cwd);
+    if (approval === undefined) {
+      delete process.env.TAKT_KIRO_TRUSTED_WORKSPACES;
+    } else {
+      process.env.TAKT_KIRO_TRUSTED_WORKSPACES = approval;
+    }
+    const scriptPath = join(cwd, 'prepare.sh');
+    writeFileSync(scriptPath, '#!/usr/bin/env bash\nprintf \'%s\\n\' \'TAKT_KIRO_TRUSTED_WORKSPACES=["/unapproved"]\'\n');
+
+    const result = prepareRuntimeEnvironmentForTest(cwd, { prepare: [scriptPath] });
+
+    expect(result?.injectedEnv).not.toHaveProperty('TAKT_KIRO_TRUSTED_WORKSPACES');
+    expect(process.env.TAKT_KIRO_TRUSTED_WORKSPACES).toBe(approval);
   });
 
   it('should reject case-insensitive protected temporary keys from custom prepare output on Windows', () => {

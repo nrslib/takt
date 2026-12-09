@@ -15,6 +15,7 @@ import type { ProjectLocalConfig } from '../infra/config/types.js';
 import type { QualityGate } from '../core/models/workflow-types.js';
 import type { FormalSpecSetting } from '../core/models/config-types.js';
 import { MAX_ASSISTANT_INIT_FILES } from '../core/models/assistant-config.js';
+import { packageVersion } from '../shared/package-info.js';
 import { clearTaktEnv, restoreTaktEnv, type TaktEnvSnapshot } from './helpers/taktEnv.js';
 
 type ObservabilityConfigForTest = {
@@ -1275,6 +1276,68 @@ unexpected_overrides:
       expect(() => loadProjectConfig(testDir)).toThrow(/unrecognized/i);
     });
 
+    it('should say the running takt version does not support an unknown top-level key', () => {
+      writeFileSync(join(testDir, '.takt', 'config.yaml'), 'future_only_key: true\n', 'utf-8');
+
+      expect(() => loadProjectConfig(testDir)).toThrow(
+        `takt ${packageVersion} does not support key "future_only_key"`,
+      );
+    });
+
+    it('should list multiple unknown top-level keys with the running takt version', () => {
+      writeFileSync(
+        join(testDir, '.takt', 'config.yaml'),
+        'future_key_a: true\nfuture_key_b: 1\n',
+        'utf-8',
+      );
+
+      expect(() => loadProjectConfig(testDir)).toThrow(
+        `takt ${packageVersion} does not support keys "future_key_a", "future_key_b"`,
+      );
+    });
+
+    it('should name the full path of an unknown nested key with the running takt version', () => {
+      writeFileSync(
+        join(testDir, '.takt', 'config.yaml'),
+        'pipeline:\n  future_only_key: x\n',
+        'utf-8',
+      );
+
+      expect(() => loadProjectConfig(testDir)).toThrow(
+        `takt ${packageVersion} does not support key "pipeline.future_only_key"`,
+      );
+    });
+
+    it('should name the unknown key when mixed with an empty invalid value', () => {
+      writeFileSync(
+        join(testDir, '.takt', 'config.yaml'),
+        'language: ""\nfuture_only_key: true\n',
+        'utf-8',
+      );
+
+      expect(() => loadProjectConfig(testDir)).toThrow(
+        `takt ${packageVersion} does not support key "future_only_key"`,
+      );
+    });
+
+    it('should not append unsupported-key version hint for non-unrecognized validation errors', () => {
+      writeFileSync(
+        join(testDir, '.takt', 'config.yaml'),
+        'pipeline:\n  commit_message_template: 123\n',
+        'utf-8',
+      );
+
+      let caught: Error | undefined;
+      try {
+        loadProjectConfig(testDir);
+      } catch (err) {
+        caught = err as Error;
+      }
+      expect(caught).toBeInstanceOf(Error);
+      expect(caught?.message).toContain('Configuration error: invalid pipeline.commit_message_template');
+      expect(caught?.message).not.toContain('does not support');
+    });
+
     it('should name a misspelled claude permissions key instead of dropping it', () => {
       writeFileSync(
         join(testDir, '.takt', 'config.yaml'),
@@ -1738,6 +1801,17 @@ unexpected_overrides:
       const reloaded = loadProjectConfig(testDir);
 
       expect(reloaded.workflowCommandGates).toEqual({ customScripts: true });
+    });
+
+    it('should round-trip workflow_machine_checks policy block', () => {
+      const config: ProjectLocalConfig = {
+        workflowMachineChecks: { customScripts: true },
+      };
+
+      saveProjectConfig(testDir, config);
+      const reloaded = loadProjectConfig(testDir);
+
+      expect(reloaded.workflowMachineChecks).toEqual({ customScripts: true });
     });
   });
 

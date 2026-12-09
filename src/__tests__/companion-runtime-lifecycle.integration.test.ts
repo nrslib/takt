@@ -209,6 +209,28 @@ describe('companion runtime lifecycle', () => {
     }
   });
 
+  it('keeps every allowed candidate ID in a long companion selector diagnostic', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'takt-companion-selector-'));
+    roots.push(cwd);
+    const pool = Array.from({ length: 80 }, (_, index) => `reviewer-${index}`);
+    const deps = dependencies(
+      cwd,
+      { ...teamLeaderStep(), companion: { fixed: [], pool } },
+      { readBaselineSha: vi.fn(), readDiff: vi.fn() },
+      'completion',
+      60_000,
+      { provider: 'mock', model: 'mock-selector' },
+    );
+    const definitions = Object.fromEntries(pool.map((name) => [name, { ...deps.definitions.reviewer, name }]));
+    vi.spyOn(CompanionStructuredCaller.prototype, 'call').mockResolvedValue({
+      persona: 'selector', status: 'done', content: 'selected', timestamp: new Date(),
+      structuredOutput: { selected_ids: ['reviewer-0', 'reviewer-0'], rationale: 'review' },
+    });
+
+    await expect(CompanionStepRuntime.create({ ...deps, definitions }))
+      .rejects.toThrow(`allowed candidate ids: ${JSON.stringify(pool)}`);
+  });
+
   it('runs the Team Leader companion pool selector again for the next runtime', async () => {
     const cwd = mkdtempSync(join(tmpdir(), 'takt-team-leader-companion-reentry-'));
     roots.push(cwd);

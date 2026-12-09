@@ -1,7 +1,7 @@
 import { chmod, lstat, mkdir, readFile, readlink, rename, symlink, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { globalDaemonConfiguration, readDaemonConfiguration } from '../features/daemon/configuration.js';
+import { globalDaemonConfiguration, isDaemonDebugLoggingEnabled, readDaemonConfiguration } from '../features/daemon/configuration.js';
 import { getGlobalConfigDir } from '../infra/config/paths.js';
 import { readEntirePrivateFile, readPrivateFile } from '../infra/daemon/privateFile.js';
 
@@ -47,6 +47,7 @@ vi.mock('node:fs/promises', async (original) => {
   };
 });
 afterEach(() => {
+  vi.unstubAllEnvs();
   resolution.path = undefined;
   resolution.statPath = undefined;
   resolution.before = undefined;
@@ -61,6 +62,37 @@ afterEach(() => {
 const capacity = 256 * 1024;
 const yaml = 'language: ja\nmanager:\n  auto_run: false\n  patrol_interval: 37\n';
 const configuration = { language: 'ja', manager: { auto_run: false, patrol_interval: 37 } };
+
+it('applies global debug environment overrides without reading unrelated configuration', () => {
+  vi.stubEnv('TAKT_LOGGING', '{"debug": true}');
+  vi.stubEnv('TAKT_LOGGING_DEBUG', '0');
+  vi.stubEnv('TAKT_LOGGING_TRACE', undefined);
+  vi.stubEnv('TAKT_LOGGING_LEVEL', undefined);
+  vi.stubEnv('TAKT_PROVIDER_OPTIONS', 'invalid JSON outside the logging configuration');
+
+  expect(isDaemonDebugLoggingEnabled({ trace: true })).toBe(false);
+
+  vi.stubEnv('TAKT_LOGGING_LEVEL', 'debug');
+  expect(isDaemonDebugLoggingEnabled(undefined)).toBe(true);
+
+  vi.stubEnv('TAKT_LOGGING_DEBUG', 'invalid boolean');
+  expect(isDaemonDebugLoggingEnabled(undefined)).toBe(false);
+});
+
+it.each([
+  { value: 'true', enabled: true },
+  { value: '1', enabled: true },
+  { value: 'false', enabled: false },
+  { value: 'TRUE', enabled: false },
+  { value: ' true ', enabled: false },
+])('resolves the traced-config Boolean environment form $value', ({ value, enabled }) => {
+  vi.stubEnv('TAKT_LOGGING', undefined);
+  vi.stubEnv('TAKT_LOGGING_DEBUG', undefined);
+  vi.stubEnv('TAKT_LOGGING_LEVEL', undefined);
+  vi.stubEnv('TAKT_LOGGING_TRACE', value);
+
+  expect(isDaemonDebugLoggingEnabled({ trace: !enabled })).toBe(enabled);
+});
 
 function yamlWithBytes(size: number): string {
   const prefix = `${yaml}#`;
@@ -88,6 +120,52 @@ describe.each(['global', 'project'] as const)('%s daemon configuration', (scope)
 
   it('reads an ordinary configuration file', async () => {
     await writeFile(configPath, yaml);
+
+    expect(await read()).toEqual(configuration);
+  });
+
+  it('reads Manager Slack settings according to the entry point rather than the file path', async () => {
+    const slack = scope === 'global' ? { allowed_user_ids: ['U_ALLOWED'] } : { channel_id: 'C_REPO' };
+    await writeFile(configPath, JSON.stringify({ manager: { slack } }));
+    expect(await read()).toMatchObject({ manager: { slack } });
+    const otherScope = scope === 'global' ? readDaemonConfiguration(configPath) : globalDaemonConfiguration(configDirectory);
+    await expect(otherScope).rejects.toThrow();
+  });
+
+  it.runIf(scope === 'project').each([
+    'manager:\n  slack:\n    channel_id: C_REPO\n    allowed_user_ids: [U_REPO]\n',
+    'manager: { slack: { channel_id: C_REPO, allowed_user_ids: [U_REPO] } }',
+    '"manager": { "slack": { "channel_id": C_REPO, "allowed_user_ids": [] } }',
+  ])('rejects an actual legacy repository allowlist with migration guidance: %s', async (content) => {
+    await writeFile(configPath, content);
+    await expect(read()).rejects.toThrow(/~\/\.takt\/config\.yaml/);
+    await expect(read()).rejects.toThrow(/manager\.slack\.allowed_user_ids/);
+  });
+
+  it.runIf(scope === 'project')('ignores allowlist text in comments and string values', async () => {
+    await writeFile(configPath, [
+      'manager: { slack: { channel_id: C_REPO } } # manager.slack.allowed_user_ids: [U_REPO]',
+      "pipeline: { commit_message_template: 'manager.slack.allowed_user_ids' }",
+    ].join('\n'));
+    expect(await read()).toMatchObject({ manager: { slack: { channel_id: 'C_REPO' } } });
+  });
+
+  it.runIf(scope === 'global').each([{}, { manager: {} }, { manager: { slack: {} } }, { manager: { slack: { allowed_user_ids: [] } } }])(
+    'allows an omitted or empty global Manager allowlist %j', async (content) => {
+      await writeFile(configPath, JSON.stringify(content));
+      expect(await read()).toMatchObject(content);
+    },
+  );
+
+  it.runIf(scope === 'global')('preserves Director Slack settings independently of Manager settings', async () => {
+    const content = { manager: { slack: { allowed_user_ids: ['U_MANAGER'] } },
+      director: { slack: { channel_id: 'C_DIRECTOR', allowed_user_ids: ['U_DIRECTOR'] } } };
+    await writeFile(configPath, JSON.stringify(content));
+    expect(await read()).toMatchObject(content);
+  });
+
+  it('keeps serving when the logging values are invalid', async () => {
+    await writeFile(configPath, `${yaml}logging:\n  debug: invalid\n`);
 
     expect(await read()).toEqual(configuration);
   });

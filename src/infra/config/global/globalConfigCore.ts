@@ -1,6 +1,7 @@
 import { writeFileSync } from 'node:fs';
 import { stringify as stringifyYaml } from 'yaml';
 import { GlobalConfigSchema } from '../../../core/models/index.js';
+import { assertValidConfig } from '../configValidation.js';
 import type { GlobalConfig, TaktProviderConfigEntry } from '../../../core/models/config-types.js';
 import {
   normalizeConfigProviderReference,
@@ -44,37 +45,6 @@ function getRecord(value: unknown): Record<string, unknown> | undefined {
     return undefined;
   }
   return value as Record<string, unknown>;
-}
-
-function assertNoUnknownGlobalConfigKeys(rawConfig: Record<string, unknown>): void {
-  const parsedResult = GlobalConfigSchema.safeParse(rawConfig);
-  if (parsedResult.success) {
-    return;
-  }
-  const issue = parsedResult.error.issues.find((candidate) => candidate.code === 'unrecognized_keys');
-  if (!issue) {
-    return;
-  }
-  throw new Error(issue.message);
-}
-
-function assertValidGlobalConfig(
-  rawConfig: Record<string, unknown>,
-  configPath: string,
-  onlyUnrecognizedKeys = false,
-): void {
-  const parsedResult = GlobalConfigSchema.safeParse(rawConfig);
-  if (!parsedResult.success) {
-    const firstIssue = onlyUnrecognizedKeys
-      ? parsedResult.error.issues.find((issue) => issue.code === 'unrecognized_keys')
-      : parsedResult.error.issues[0];
-    if (!firstIssue) {
-      return;
-    }
-    throw new Error(
-      `Configuration error: invalid ${firstIssue.path.join('.')} in ${configPath}: ${firstIssue.message ?? 'Invalid configuration value'}`,
-    );
-  }
 }
 
 type ProviderType = NonNullable<GlobalConfig['provider']>;
@@ -129,8 +99,8 @@ export class GlobalConfigManager {
     const parsedConfig = parsedWithoutLegacy.config;
     const rawConfig = rawWithoutLegacy.config;
     const { trace } = loadedTrace;
-    assertValidGlobalConfig(parsedConfig, configPath, true);
-    assertNoUnknownGlobalConfigKeys(rawConfig);
+    assertValidConfig(GlobalConfigSchema, parsedConfig, configPath, true);
+    assertValidConfig(GlobalConfigSchema, rawConfig, configPath, true);
     const parsed = GlobalConfigSchema.parse(rawConfig);
     const normalizedProvider = normalizeConfigProviderReference(
       parsed.provider as RawProviderReference,
@@ -198,6 +168,9 @@ export class GlobalConfigManager {
       workflowCommandGates: parsed.workflow_command_gates ? {
         customScripts: parsed.workflow_command_gates.custom_scripts,
       } : undefined,
+      workflowMachineChecks: parsed.workflow_machine_checks ? {
+        customScripts: parsed.workflow_machine_checks.custom_scripts,
+      } : undefined,
       workflowSystemCommands: parsed.workflow_system_commands ? {
         customScripts: parsed.workflow_system_commands.custom_scripts,
       } : undefined,
@@ -245,6 +218,7 @@ export class GlobalConfigManager {
       manager: parsed.manager === undefined ? undefined : {
         permission: parsed.manager.permission, providerPermissions: parsed.manager.provider_permissions,
         patrolInterval: parsed.manager.patrol_interval, refreshIntervalMs: parsed.manager.refresh_interval_ms, autoRun: parsed.manager.auto_run, preserveGoalWorktree: parsed.manager.preserve_goal_worktree, workflows: parsed.manager.workflows, runtimeAssignments: parsed.manager.runtime_assignments, notifications: parsed.manager.notifications,
+        slack: parsed.manager.slack === undefined ? undefined : { allowedUserIds: parsed.manager.slack.allowed_user_ids },
       },
       merge: parsed.merge,
       assistant: normalizeAssistantConfig(parsed.assistant),

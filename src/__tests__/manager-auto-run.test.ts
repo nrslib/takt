@@ -1,3 +1,4 @@
+import { createRequire } from 'node:module';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { ensureManagerRun } from '../features/manager/autoRun.js';
 import { goalRecord } from './helpers/goal-fixtures.js';
@@ -79,6 +80,19 @@ it.each(['queue', 'register', 'daemon'] as const)('reports a %s failure and perm
   expect(doubles.pending()).toHaveLength(1);
   await ensureManagerRun('/project');
   expect(doubles.daemon).toHaveBeenCalled();
+});
+it('ends the stderr notice of a failure with the running takt version', async () => {
+  const { version } = createRequire(import.meta.url)('../../package.json') as { version: string };
+  doubles.daemon.mockRejectedValueOnce(new Error('injected failure'));
+  doubles.diagnostic.mockResolvedValueOnce('*Manager｜blocked · project*\nThe conversation failed: injected failure');
+  const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+  try {
+    await ensureManagerRun('/project');
+    expect(stderr.mock.calls.map((call) => String(call[0])).join(''))
+      .toBe(`*Manager｜blocked · project*\nThe conversation failed: injected failure\n[takt ${version}]\n`);
+  } finally {
+    stderr.mockRestore();
+  }
 });
 it.each(['queue', 'register', 'daemon'] as const)('propagates a %s failure without notifying when requested', async (stage) => {
   const failure = new Error('injected failure');

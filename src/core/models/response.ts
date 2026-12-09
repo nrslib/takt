@@ -5,6 +5,7 @@
 import type { Status, RuleMatchMethod } from './status.js';
 import type { AgentFailureCategory } from '../../shared/types/agent-failure.js';
 import type { ProviderType } from '../../shared/types/provider.js';
+import type { MachineCheckEvidence } from './machine-check-types.js';
 
 export type AgentErrorKind = 'rate_limit';
 export const RATE_LIMIT_ERROR_MESSAGE = 'Rate limit exceeded. Please try again later.';
@@ -72,10 +73,16 @@ export interface AgentResponse {
   /** Workflow-side failure that must be sent to the next work attempt. */
   beforeReportGateFailed?: true;
   beforeReportGateGuidance?: string;
+  /** Machine-check terminal failures bypass agent error rules and AI recovery decisions. */
+  machineCheckAbort?: true;
+  /** Final structured evidence propagated to the dedicated workflow abort contract. */
+  machineCheckEvidence?: MachineCheckEvidence;
   /** Failures from the latest parallel attempt, scoped to their originating child. */
   parallelBeforeReportGateFailures?: readonly AgentResponse[];
   /** Structured output returned by provider SDK (JSON Schema mode) */
   structuredOutput?: Record<string, unknown>;
+  /** Structured output the provider parsed but rejected against the requested schema */
+  rejectedStructuredOutput?: Record<string, unknown>;
   /** Provider-native usage payload normalized for TAKT observability */
   providerUsage?: ProviderUsageSnapshot;
   /** Number of provider-level retry attempts performed before this response */

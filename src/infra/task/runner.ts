@@ -91,19 +91,20 @@ export class TaskRunner {
     this.lifecycle.clearCompletedPrMergeWorktree(taskName);
   }
 
-  recordPrMergeClonePrepared(taskName: string): void {
-    this.lifecycle.recordPrMergeClonePrepared(taskName);
+  recordPrMergeClonePrepared(taskName: string, executionId?: string): void {
+    this.lifecycle.recordPrMergeClonePrepared(taskName, executionId);
   }
 
-  recordPrMergeKnownRemoteHead(taskName: string, headSha: string): void {
-    this.lifecycle.recordPrMergeKnownRemoteHead(taskName, headSha);
+  recordPrMergeKnownRemoteHead(taskName: string, headSha: string, executionId?: string): void {
+    this.lifecycle.recordPrMergeKnownRemoteHead(taskName, headSha, executionId);
   }
 
   recordPrMergePushedHead(
     taskName: string, headSha: string, previousRemoteHeadSha: string,
     source: NonNullable<TaskFileData['merge_push_source']>,
+    executionId?: string,
   ): void {
-    this.lifecycle.recordPrMergePushedHead(taskName, headSha, previousRemoteHeadSha, source);
+    this.lifecycle.recordPrMergePushedHead(taskName, headSha, previousRemoteHeadSha, source, executionId);
   }
 
   recordCacciaPushedHead(taskName: string, headSha: string, context: PrExecutionContext): void {
@@ -146,9 +147,18 @@ export class TaskRunner {
     return this.lifecycle.forceFailRunningTask(taskName, failure);
   }
 
+  completeReportCleanup(taskName: string, executionId: string, runSlugs: readonly string[]): void {
+    this.lifecycle.completeReportCleanup(taskName, executionId, runSlugs);
+  }
+
+  assertCurrentTaskExecution(taskName: string, executionId: string): void {
+    this.lifecycle.assertCurrentTaskExecution(taskName, executionId);
+  }
+
   updateRunningTaskExecution(
     taskName: string,
     execution: {
+      executionId?: string;
       runSlug: string;
       worktreePath?: string;
       branch?: string;

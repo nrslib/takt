@@ -609,7 +609,7 @@ describe('resolveReportReferenceDetailed', () => {
     });
   });
 
-  it('current step に同名 report が無い場合は root の同名 report より snapshot exact mapping を優先する', () => {
+  it('current step に同名 report が無い場合は root の同名 report より snapshot exact mapping を優先する', async () => {
     const root = makeTemporaryDirectory();
     const sourceReports = join(root, '.takt', 'runs', 'source-run', 'reports');
     const exactPath = 'subworkflows/old-peer/review-resolution.md';
@@ -617,7 +617,7 @@ describe('resolveReportReferenceDetailed', () => {
     mkdirSync(join(sourceReports, 'subworkflows', 'old-peer'), { recursive: true });
     writeFileSync(join(sourceReports, 'review-resolution.md'), 'WRONG ROOT');
     writeFileSync(join(sourceReports, ...exactPath.split('/')), 'EXACT SOURCE');
-    inheritResumeReportSnapshot({
+    await inheritResumeReportSnapshot({
       cwd: root,
       sourceRunSlug: 'source-run',
       targetRunSlug: 'run-1',

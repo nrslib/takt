@@ -168,6 +168,7 @@ function sanitizeValue(
 export function collectSensitiveStringValues(
   source: unknown,
   maxInspectedBytes = Number.POSITIVE_INFINITY,
+  { inspectPropertyNames = false }: { readonly inspectPropertyNames?: boolean } = {},
 ): SensitiveValues {
   if (source instanceof BoundedSensitiveValues) {
     return {
@@ -190,17 +191,19 @@ export function collectSensitiveStringValues(
     }
     if (typeof item.value === 'string') {
       result.inspectedBytes += Buffer.byteLength(item.value);
-      if (result.inspectedBytes > maxInspectedBytes) {
-        break;
-      }
+    }
+    if (result.inspectedBytes > maxInspectedBytes) {
+      break;
+    }
+    if (inspectPropertyNames && item.key !== undefined) {
+      collectEmbeddedSensitiveValues(item.key, result.values);
+    }
+    if (typeof item.value === 'string') {
       if (sensitiveContext) {
         addSensitiveValue(result.values, item.value, item.key);
       }
       collectEmbeddedSensitiveValues(item.value, result.values);
       continue;
-    }
-    if (result.inspectedBytes > maxInspectedBytes) {
-      break;
     }
     if (item.value === null || typeof item.value !== 'object' || seen.has(item.value)) {
       continue;

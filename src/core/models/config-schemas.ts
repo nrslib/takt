@@ -18,6 +18,8 @@ import {
   ObservabilityConfigSchema,
   StepProviderOptionsSchema,
   StepQualityGatesOverrideSchema,
+  StepWorkflowOverrideSchema,
+  MachineChecksSchema,
   PersonaProviderReferenceSchema,
   PipelineConfigSchema,
   ProviderPermissionProfilesSchema,
@@ -33,7 +35,9 @@ import {
 export const WorkflowOverridesSchema = z.object({
   quality_gates: QualityGatesSchema,
   quality_gates_edit_only: z.boolean().optional(),
-  steps: z.record(z.string(), StepQualityGatesOverrideSchema).optional(),
+  machine_checks: MachineChecksSchema,
+  machine_checks_edit_only: z.boolean().optional(),
+  steps: z.record(z.string(), StepWorkflowOverrideSchema).optional(),
   personas: z.record(z.string(), StepQualityGatesOverrideSchema).optional(),
 }).optional();
 
@@ -42,6 +46,10 @@ export const WorkflowRuntimePrepareConfigSchema = z.object({
 }).strict();
 
 export const WorkflowCommandGatesConfigSchema = z.object({
+  custom_scripts: z.boolean().optional(),
+}).strict();
+
+export const WorkflowMachineChecksConfigSchema = z.object({
   custom_scripts: z.boolean().optional(),
 }).strict();
 
@@ -219,6 +227,7 @@ const ProjectConfigObjectBaseSchema = z.object({
   runtime: RuntimeConfigSchema,
   workflow_runtime_prepare: WorkflowRuntimePrepareConfigSchema.optional(),
   workflow_command_gates: WorkflowCommandGatesConfigSchema.optional(),
+  workflow_machine_checks: WorkflowMachineChecksConfigSchema.optional(),
   workflow_system_commands: WorkflowSystemCommandsConfigSchema.optional(),
   workflow_arpeggio: WorkflowArpeggioConfigSchema.optional(),
   sync_conflict_resolver: SyncConflictResolverConfigSchema.optional(),
@@ -243,15 +252,27 @@ const ProjectConfigObjectBaseSchema = z.object({
   with_submodules: z.boolean().optional(),
 }).strict();
 
-const SlackConfigSchema = z.object({
+export const DirectorSlackConfigSchema = z.object({
   channel_id: z.string().trim().min(1),
   allowed_user_ids: z.array(z.string().trim().min(1)),
+}).strict();
+
+export const ProjectManagerSlackConfigSchema = z.strictObject({
+  channel_id: z.string().trim().min(1),
+}, {
+  error: (issue) => issue.code === 'unrecognized_keys' && issue.keys.includes('allowed_user_ids')
+    ? 'Move manager.slack.allowed_user_ids from the repository configuration to ~/.takt/config.yaml.'
+    : undefined,
+});
+
+export const GlobalManagerSlackConfigSchema = z.object({
+  allowed_user_ids: z.array(z.string().trim().min(1)).optional(),
 }).strict();
 
 const ProjectConfigObjectSchema = ProjectConfigObjectBaseSchema.extend({
   manager: ProjectConfigObjectBaseSchema.shape.manager.unwrap().extend({
     main_merge: z.enum(['auto', 'approve']).optional(),
-    slack: SlackConfigSchema.optional(),
+    slack: ProjectManagerSlackConfigSchema.optional(),
   }).optional(),
 });
 
@@ -259,7 +280,7 @@ export const ProjectConfigSchema = ProjectConfigObjectSchema;
 
 const GlobalOnlyConfigSchema = z.object({
   daemon: DaemonConfigSchema.optional(),
-  director: z.object({ slack: SlackConfigSchema.optional(), patrol_interval: z.unknown().optional() }).strict().optional(),
+  director: z.object({ slack: DirectorSlackConfigSchema.optional(), patrol_interval: z.unknown().optional() }).strict().optional(),
   language: LanguageSchema.optional().default(DEFAULT_LANGUAGE),
   logging: LoggingConfigSchema.optional(),
   worktree_dir: z.string().optional(),
@@ -300,6 +321,9 @@ export const GlobalConfigSchema = ProjectConfigObjectBaseSchema
   .omit({ submodules: true, with_submodules: true, assistant: true })
   .merge(GlobalOnlyConfigSchema)
   .extend({
+    manager: ProjectConfigObjectBaseSchema.shape.manager.unwrap().extend({
+      slack: GlobalManagerSlackConfigSchema.optional(),
+    }).optional(),
     assistant: GlobalAssistantConfigSchema.optional(),
     provider: ProviderReferenceSchema.optional().default('claude-sdk'),
   })

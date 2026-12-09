@@ -4,6 +4,7 @@ import type { UsageEventLogContext } from '../../../core/logging/usageEventLogge
 import type { SessionLog } from '../../../infra/fs/index.js';
 import { getLabel } from '../../../shared/i18n/index.js';
 import { notifyError, notifySuccess } from '../../../shared/utils/index.js';
+import { TAKT_VERSION_SUFFIX_BYTES } from '../../../shared/utils/taktVersionNote.js';
 import {
   MAX_TERMINAL_OUTPUT_BYTES,
   sanitizeTerminalText,
@@ -81,7 +82,7 @@ export function reportWorkflowFailure(
   const prefix = `Workflow ${statusLabel} after ${iteration} iterations${elapsed ? ` (${elapsed})` : ''}: `;
   out.error(`${prefix}${sanitizeTerminalTextWithinBytes(
     reason,
-    MAX_TERMINAL_OUTPUT_BYTES - Buffer.byteLength(prefix, 'utf8'),
+    MAX_TERMINAL_OUTPUT_BYTES - Buffer.byteLength(prefix, 'utf8') - TAKT_VERSION_SUFFIX_BYTES,
   )}`);
   out.info(`Session log: ${ndjsonLogPath}`);
   reportTraceDiscovery(out, traceDiscovery);

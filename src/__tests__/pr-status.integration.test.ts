@@ -3,7 +3,8 @@ import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fetchPrStatus } from '../infra/github/pr-status.js';
+import { fetchPrStatus, fetchPreparedPrObservation } from '../infra/github/pr-status.js';
+import { parseGitHubPullRequestTarget } from '../infra/github/pull-request-target.js';
 import { PrStatusTimeoutError } from '../core/workflow/system/pr-execution-context.js';
 import { GitHubProvider } from '../infra/github/GitHubProvider.js';
 import type { PrCiFailure } from '../core/workflow/system/pr-ci.js';
@@ -29,7 +30,7 @@ describe.skipIf(process.platform === 'win32')('PR status process deadline and ca
       '-c', 'core.hooksPath=/dev/null', 'commit', '--allow-empty', '-m', 'fixture'], { cwd: clone, stdio: 'pipe' });
     headSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: clone, encoding: 'utf8' }).trim();
     writeFileSync(modesPath, JSON.stringify(['success']));
-    const raw = { number: 123, headRefOid: headSha, state: 'OPEN', mergeable: 'MERGEABLE',
+    const raw = { number: 123, url: 'https://github.com/example/repo/pull/123', baseRefName: 'main', headRefName: 'prepared', headRefOid: headSha, state: 'OPEN', mergeable: 'MERGEABLE',
       mergeStateStatus: 'CLEAN', reviewDecision: 'APPROVED',
       statusCheckRollup: [{ __typename: 'CheckRun', name: 'unit', detailsUrl: null, status: 'COMPLETED', conclusion: 'SUCCESS' }] };
     writeFileSync(join(bin, 'gh'), `#!${process.execPath}
@@ -42,6 +43,10 @@ calls.push({ pid: process.pid, args: process.argv.slice(2), cwd: process.cwd() }
 fs.writeFileSync(callsPath, JSON.stringify(calls));
 if (mode === 'failure') process.exit(1);
 const raw = ${JSON.stringify(raw)};
+if (mode === 'closed') { raw.state = 'CLOSED'; delete raw.statusCheckRollup; }
+if (mode === 'closed-without-head') { raw.state = 'CLOSED'; delete raw.headRefOid; }
+if (mode === 'unknown-ci') delete raw.statusCheckRollup;
+if (mode === 'other-pr') raw.url = 'https://github.com/another/repo/pull/123';
 if (mode === 'pending') raw.statusCheckRollup[0].status = 'IN_PROGRESS';
 if (mode === 'delayed' || mode === 'late') setTimeout(() => process.stdout.write(JSON.stringify(raw)), mode === 'late' ? 15001 : 200);
 else process.stdout.write(mode === 'invalid' ? '{' : JSON.stringify(raw));
@@ -73,6 +78,22 @@ if (mode === 'hang') { process.on('SIGTERM', () => {}); setInterval(() => {}, 10
     });
     expect(calls()).toEqual([expect.objectContaining({ cwd: root, args: expect.arrayContaining(['pr', 'view', '123']) })]);
     assertStopped();
+  });
+
+  it.each(['success', 'closed', 'closed-without-head', 'unknown-ci', 'other-pr'])('uses one correlated PR observation for preparation (%s)', async (mode) => {
+    modes(mode);
+    const target = parseGitHubPullRequestTarget('https://github.com/example/repo/pull/123');
+    const observed = await fetchPreparedPrObservation(target, root, { timeoutMs: 1000 },
+      { head: headSha, branch: 'prepared', baseBranch: 'main' });
+    if (mode === 'other-pr' || mode === 'closed-without-head') expect(observed).toEqual({ kind: 'different' });
+    else {
+      expect(observed).toMatchObject({ kind: 'observed', state: mode === 'closed' ? 'CLOSED' : 'OPEN',
+        head: headSha, branch: 'prepared', baseBranch: 'main' });
+      if (mode === 'success') expect(observed).toMatchObject({ status: { headSha, ci: { finished: true, passed: true } } });
+      else expect(observed).not.toHaveProperty('status');
+    }
+    expect(calls()).toEqual([expect.objectContaining({ cwd: root, args: ['pr', 'view', target.url, '--json',
+      'number,url,headRefName,baseRefName,headRefOid,state,mergeable,mergeStateStatus,reviewDecision,statusCheckRollup'] })]);
   });
 
   it('同じJSONを出力して停止した子プロセスを期限で終了させてから拒否する', async () => {

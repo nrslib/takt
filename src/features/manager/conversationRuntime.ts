@@ -60,14 +60,16 @@ export function createConversationRuntime(configDirectory: string): Conversation
       if (existing?.contextKey === contextKey) return existing;
       if (existing !== undefined) { await existing.dispose(); entries.delete(id); }
       const turnScope = new TurnToolScope();
-      let activeTurn: { patrol: boolean; signal: AbortSignal; requestDaemon: ManagerTurnInput['requestDaemon'] } | undefined;
+      let activeTurn: { patrol: boolean; signal: AbortSignal; requestDaemon: ManagerTurnInput['requestDaemon'];
+        directorRegistration?: ManagerTurnInput['directorRegistration'] } | undefined;
       const mcp = await connectManagerMcp(cwd, identity, plan.ctx.mcpServers, {
         turnScope,
         requestDaemon: (request) => {
           if (activeTurn?.requestDaemon === undefined || activeTurn.signal.aborted) throw new Error('Active daemon turn required');
           return activeTurn.requestDaemon(request);
         },
-        conversationTurn: () => activeTurn === undefined || activeTurn.signal.aborted ? undefined : { patrol: activeTurn.patrol },
+        conversationTurn: () => activeTurn === undefined || activeTurn.signal.aborted ? undefined
+          : { patrol: activeTurn.patrol, ...(activeTurn.directorRegistration === undefined ? {} : { directorRegistration: activeTurn.directorRegistration }) },
       });
       try {
         await plan.ctx.provider.preflight?.({
@@ -79,7 +81,8 @@ export function createConversationRuntime(configDirectory: string): Conversation
         const entry = { provider: plan.ctx.providerType, model: plan.ctx.model ?? null, language: plan.ctx.lang,
           contextKey, executor: { async execute(turn: Parameters<typeof executor.execute>[0]) {
             turnScope.begin(turn.abortSignal, turn.operationId);
-            activeTurn = { patrol: turn.patrol === true, signal: turn.abortSignal, requestDaemon: turn.requestDaemon };
+            activeTurn = { patrol: turn.patrol === true, signal: turn.abortSignal, requestDaemon: turn.requestDaemon,
+              ...(turn.directorRegistration === undefined ? {} : { directorRegistration: turn.directorRegistration }) };
             try { return await executor.execute(turn); }
             finally { await turnScope.end(); activeTurn = undefined; }
           } }, async dispose() {

@@ -1,4 +1,5 @@
 import { ManagerResultEventSchema } from '../../core/daemon/managerResult.js';
+import { ApprovedDirectorGoalSchema, DirectorRegistrationProgressSchema } from '../../core/daemon/goalRegistration.js';
 import { WaitCommandCompletedSchema } from '../../core/daemon/waitCommand.js';
 import { EpicEventSchema, PatrolEventSchema } from '../../core/daemon/epicEvent.js';
 import { z } from 'zod/v4';
@@ -42,7 +43,7 @@ const event = z.discriminatedUnion('kind', [
     speaker: ConversationActorSchema, agentOverrides: ConversationAgentOverridesSchema.optional() }).strict(),
   z.object({ kind: z.literal('inquiry_answer'), command: ConversationCommandSchema.refine((command) => command.kind === 'answer_question') }).strict(),
   z.object({ kind: z.enum(['task_completed', 'task_failed']), task, result: GoalTaskResultSchema }).strict(),
-  z.object({ kind: z.literal('director_message'), directorConversationId: id, text: z.string(), origin: DirectorMessageOriginSchema.optional(), humanInstructionAt: z.iso.datetime().optional(), repositoryDirectory: z.string().optional(), inquiryAnswer: inquiryAnswer.optional() }).strict(),
+  z.object({ kind: z.literal('director_message'), directorConversationId: id, text: z.string(), origin: DirectorMessageOriginSchema.optional(), humanInstructionAt: z.iso.datetime().optional(), repositoryDirectory: z.string().optional(), imageAttachmentIds: z.array(z.uuid()).optional(), registration: ApprovedDirectorGoalSchema.optional(), inquiryAnswer: inquiryAnswer.optional() }).strict(),
   z.object({ kind: z.literal('goal_pr_failed'), ...repositoryGoal, expectedSha: z.string(), reason: z.string() }).strict(),
   z.object({ kind: z.literal('goal_registered'), repositoryDirectory: z.string(), goalId: id }).strict(),
   z.object({ kind: z.literal('goal_resumed'), repositoryDirectory: z.string(), goalId: id, origin: GoalExecutionOriginSchema.optional() }).strict(),
@@ -139,9 +140,10 @@ export const ConversationChangeSchema = z.object({
 }).strict().refine((value) => value.session !== undefined || value.proposal !== undefined || value.approval !== undefined
   || value.interruptedMessage !== undefined) satisfies z.ZodType<ConversationChange>;
 const operationResult = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('goal_handed_off'), revision: version, managerId: id, operationId: id, message: text }).strict(),
   z.object({ kind: z.literal('reply'), message: text }).strict(),
   z.object({ kind: z.literal('notice'), message: text }).strict(),
-  z.object({ kind: z.literal('proposal_created'), proposal: z.object({ revision: version, repositoryDirectory: text }).strict(), message: text }).strict(),
+  z.object({ kind: z.literal('proposal_created'), proposal: PendingSummarySchema.pick({ revision: true, repositoryDirectory: true }), message: text }).strict(),
   z.object({ kind: z.literal('goal_registered'), goal: GoalSchema }).strict(),
   z.object({ kind: z.literal('answer_saved'), answerSaved: z.boolean(), message: text }).strict(),
   z.object({ kind: z.literal('error'), code: id, message: text, answerSaved: z.boolean().optional(), permissionAppended: z.boolean().optional() }).strict()
@@ -158,9 +160,10 @@ const writableEvent = z.union([AcceptedEventSchema, retiredAcceptedEvent]) as z.
 const turnResult = z.object({ ...StoredTurnSchema.shape, event: writableEvent, outcome }).strict();
 export const TurnResultSchema: z.ZodType<TurnResult> = turnResult;
 export const StoredResultSchema: z.ZodType<TurnResult> = turnResult.extend({ event: storedEvent });
-const queuedRecord = z.object({ state: z.literal('queued'), event: writableEvent }).strict();
-const runningRecord = z.object({ state: z.literal('running'), event: writableEvent, turn: StoredTurnSchema }).strict();
-const settledRecord = z.object({ state: z.enum(['settling', 'settled']), event: writableEvent, result: TurnResultSchema }).strict();
+const registration = DirectorRegistrationProgressSchema.optional();
+const queuedRecord = z.object({ state: z.literal('queued'), event: writableEvent, registration }).strict();
+const runningRecord = z.object({ state: z.literal('running'), event: writableEvent, turn: StoredTurnSchema, registration }).strict();
+const settledRecord = z.object({ state: z.enum(['settling', 'settled']), event: writableEvent, result: TurnResultSchema, registration }).strict();
 export const EventRecordWriteSchema = z.discriminatedUnion('state', [queuedRecord, runningRecord, settledRecord]);
 export const EventRecordSchema = z.discriminatedUnion('state', [
   queuedRecord.extend({ event: storedEvent }),

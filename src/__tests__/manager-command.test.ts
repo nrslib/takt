@@ -29,9 +29,9 @@ beforeEach(() => {
 
 describe('director CLI entrypoint', () => {
   it.each([
-    { lang: 'ja', experimental: /実験的/u, costs: /provider.*費用/iu },
-    { lang: 'en', experimental: /experimental/iu, costs: /provider.*cost/iu },
-  ])('shows experimental and provider cost notices in director --help for $lang at 80 columns without starting AI', async ({ lang, experimental, costs }) => {
+    { lang: 'ja', description: /director の会話 TUI/u, costs: /provider.*費用/iu },
+    { lang: 'en', description: /director conversation TUI/iu, costs: /provider.*cost/iu },
+  ])('describes the director TUI and provider costs in director --help for $lang at 80 columns without starting AI', async ({ lang, description, costs }) => {
     doubles.resolveConfigValue.mockReturnValue(lang);
     const { program } = await import('../app/cli/program.js');
     await import('../app/cli/commands.js');
@@ -47,7 +47,8 @@ describe('director CLI entrypoint', () => {
     const output = stripAnsi(writeOut.mock.calls.map(([message]) => message).join(''));
     const text = output.replace(/\s+/gu, ' ');
     expect(text).toContain('Usage: takt director');
-    expect(text).toMatch(experimental);
+    expect(text).toMatch(description);
+    expect(text.replace(/\s+/gu, '')).not.toMatch(/実験的|experimental/iu);
     expect(text).toMatch(costs);
     for (const line of output.split('\n')) expect(measureWidth(line)).toBeLessThanOrEqual(80);
     expect(doubles.director).not.toHaveBeenCalled();
@@ -122,9 +123,9 @@ describe('manager CLI entrypoint', () => {
     expect(command.commands.map((candidate) => candidate.name())).toEqual(['stop']);
   });
   it.each([
-    { lang: 'ja', description: /実験的.*会話 TUI/u, changes: /動作・設定・保存するデータの形式.*予告なく/u, costs: /自動でタスクを投入・実行.*provider の API の費用/u },
-    { lang: 'en', description: /experimental.*conversation TUI/iu, changes: /behavior, settings, and saved data formats.*without notice/iu, costs: /automatically queues and runs tasks.*provider API costs/iu },
-  ])('shows experimental and cost notices in manager --help for $lang without starting the manager', async ({ lang, description, changes, costs }) => {
+    { lang: 'ja', description: /manager の会話 TUI/u, costs: /自動でタスクを投入・実行.*provider の API の費用/u },
+    { lang: 'en', description: /manager conversation TUI/iu, costs: /automatically queues and runs tasks.*provider API costs/iu },
+  ])('describes the manager TUI and provider costs in manager --help for $lang without starting the manager', async ({ lang, description, costs }) => {
     doubles.resolveConfigValue.mockReturnValue(lang);
     const { program } = await import('../app/cli/program.js');
     await import('../app/cli/commands.js');
@@ -137,7 +138,7 @@ describe('manager CLI entrypoint', () => {
     const help = writeOut.mock.calls.map(([message]) => message).join('').replace(/\s+/gu, ' ');
     expect(help).toContain('Usage: takt manager');
     expect(help).toMatch(description);
-    expect(help).toMatch(changes);
+    expect(help.replace(/\s+/gu, '')).not.toMatch(/実験的|experimental/iu);
     expect(help).toMatch(costs);
     expect(doubles.resolveConfigValue).toHaveBeenCalledWith(process.cwd(), 'language');
     expect(doubles.manager).not.toHaveBeenCalled();

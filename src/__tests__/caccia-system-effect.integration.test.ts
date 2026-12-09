@@ -392,7 +392,7 @@ describe('Caccia effect through PR workflow execution', () => {
       await vi.waitFor(() => expect(pendingPollsAfterSkip).toBeGreaterThanOrEqual(2), { timeout: 60_000 });
       expect(completed).not.toHaveBeenCalled();
       expect(mocks.comment).not.toHaveBeenCalled();
-      expect(record).toHaveBeenCalledExactlyOnceWith(expect.any(String), initialHead, initialHead, 'caccia');
+      expect(record).toHaveBeenCalledExactlyOnceWith(expect.any(String), initialHead, initialHead, 'caccia', expect.any(String));
       expect.soft(mocks.caccia).not.toHaveBeenCalled();
       expect.soft(mocks.reviewStatus).not.toHaveBeenCalled();
       expect.soft(mocks.threads).not.toHaveBeenCalled();
@@ -499,7 +499,7 @@ describe('Caccia effect through PR workflow execution', () => {
     const result = await run('merge');
     const executions = await Promise.all(mocks.execution.mock.calls.map(([execution]) => execution));
     expect(result, JSON.stringify({ executions, comments: mocks.comment.mock.calls })).toMatchObject({ success: true, merged: true, outcome: 'merged' });
-    expect(record).toHaveBeenCalledExactlyOnceWith(expect.any(String), effectHead, pushedHead, 'caccia');
+    expect(record).toHaveBeenCalledExactlyOnceWith(expect.any(String), effectHead, pushedHead, 'caccia', expect.any(String));
     expect(git(root, '--git-dir', mirror, 'rev-parse', 'refs/heads/feature/pr')).toBe(effectHead);
     expect(mocks.resolveThread).toHaveBeenCalledOnce();
   });

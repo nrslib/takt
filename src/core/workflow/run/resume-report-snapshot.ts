@@ -25,24 +25,25 @@
  *   （継承 manifest は新 manifest に置き換わる）。
  */
 
-import { createHash } from 'node:crypto';
+import { randomUUID, webcrypto } from 'node:crypto';
+import { lstat, mkdtemp, readdir, unlink } from 'node:fs/promises';
 import {
   lstatSync,
-  readdirSync,
   type Stats,
 } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { createLogger, getErrorMessage, isValidReportDirName } from '../../../shared/utils/index.js';
+import { readRegularFileNoFollow, type PrivateDirectoryReadSnapshot } from '../../../shared/utils/private-file.js';
 import {
-  assertPrivateDirectoryReadSnapshot,
-  capturePrivateDirectoryReadSnapshot,
-  readRegularFileNoFollow,
-  ensurePrivateDirectory,
-  publishPrivateDirectory,
-  removePrivateDirectory,
-  writePrivateFileWithMode,
-  type PrivateDirectoryReadSnapshot,
-} from '../../../shared/utils/private-file.js';
+  assertPrivateDirectoryReadSnapshotAsync,
+  capturePrivateDirectoryReadSnapshotAsync,
+  readRegularFileNoFollowAsync,
+  ensurePrivateDirectoryAsync,
+  publishPrivateDirectoryAsync,
+  removePrivateDirectoryAsync,
+  writePrivateFileWithModeAsync,
+  lstatOrUndefinedAsync,
+} from '../../../shared/utils/private-file-async.js';
 import { buildRunPaths, buildRunPathsFromRunsDirectory } from './run-paths.js';
 import { classifyResumeReportConsumerKey } from './resume-report-consumer.js';
 
@@ -325,14 +326,14 @@ function assertInside(baseAbs: string, candidateAbs: string, label: string): voi
   }
 }
 
-function assertDirectoryChain(trustedRootAbs: string, targetDirAbs: string, label: string): void {
+async function assertDirectoryChain(trustedRootAbs: string, targetDirAbs: string, label: string): Promise<void> {
   const trustedRoot = resolve(trustedRootAbs);
   const targetDir = resolve(targetDirAbs);
   assertInside(trustedRoot, targetDir, label);
   let current = trustedRoot;
   for (const component of relative(trustedRoot, targetDir).split(sep).filter(Boolean)) {
     current = join(current, component);
-    const stat = lstatOrUndefined(current);
+    const stat = await lstatOrUndefinedAsync(current);
     if (stat === undefined) {
       return;
     }
@@ -345,17 +346,17 @@ function assertDirectoryChain(trustedRootAbs: string, targetDirAbs: string, labe
   }
 }
 
-function createDirectoryChain(trustedRootAbs: string, targetDirAbs: string, label: string): void {
+async function createDirectoryChain(trustedRootAbs: string, targetDirAbs: string, label: string): Promise<void> {
   const trustedRoot = resolve(trustedRootAbs);
   const targetDir = resolve(targetDirAbs);
   assertInside(trustedRoot, targetDir, label);
   let current = trustedRoot;
   for (const component of relative(trustedRoot, targetDir).split(sep).filter(Boolean)) {
     current = join(current, component);
-    if (lstatOrUndefined(current) === undefined) {
-      ensurePrivateDirectory(current);
+    if (await lstatOrUndefinedAsync(current) === undefined) {
+      await ensurePrivateDirectoryAsync(current);
     }
-    const stat = lstatSync(current);
+    const stat = await lstat(current);
     if (stat.isSymbolicLink()) {
       throw new Error(`Resume report snapshot: ${label} contains a symlink: ${current}`);
     }
@@ -389,9 +390,9 @@ function classifyResumeSnapshotEntry(relativePath: string): ResumeSnapshotEntryK
   return 'excluded';
 }
 
-function inspectSnapshotSource<T>(operation: () => T): T {
+async function inspectSnapshotSource<T>(operation: () => Promise<T>): Promise<T> {
   try {
-    return operation();
+    return await operation();
   } catch (error) {
     if (error instanceof ResumeReportSnapshotSourceError) {
       throw error;
@@ -407,21 +408,21 @@ function inspectSnapshotSource<T>(operation: () => T): T {
  * source reports/ を stagingDir へ再帰コピーしつつ manifest エントリを作る。
  * symlink・非通常ファイル（fifo 等）は追跡せず、除外一覧へ記録する。
  */
-function copyReportsTree(
+async function copyReportsTree(
   sourceRootSnapshot: PrivateDirectoryReadSnapshot,
   stagingRootAbs: string,
   relativeDir: string,
-): CopyResult {
+): Promise<CopyResult> {
   const files: ResumeReportSnapshotFileEntry[] = [];
   const skippedEntries: ResumeReportSnapshotSkippedEntry[] = [];
   const sourceRootAbs = sourceRootSnapshot.path;
   const sourceDirAbs = relativeDir === '' ? sourceRootAbs : join(sourceRootAbs, relativeDir);
   const directorySnapshot = relativeDir === ''
     ? sourceRootSnapshot
-    : inspectSnapshotSource(() => capturePrivateDirectoryReadSnapshot(sourceDirAbs));
-  inspectSnapshotSource(() => assertPrivateDirectoryReadSnapshot(directorySnapshot));
-  const entryNames = inspectSnapshotSource(() => readdirSync(sourceDirAbs));
-  inspectSnapshotSource(() => assertPrivateDirectoryReadSnapshot(directorySnapshot));
+    : await inspectSnapshotSource(() => capturePrivateDirectoryReadSnapshotAsync(sourceDirAbs));
+  await inspectSnapshotSource(() => assertPrivateDirectoryReadSnapshotAsync(directorySnapshot));
+  const entryNames = await inspectSnapshotSource(() => readdir(sourceDirAbs));
+  await inspectSnapshotSource(() => assertPrivateDirectoryReadSnapshotAsync(directorySnapshot));
   for (const entryName of entryNames) {
     const entryRel = relativeDir === '' ? entryName : join(relativeDir, entryName);
     const entryPosix = toPosixRelative(entryRel);
@@ -431,7 +432,7 @@ function copyReportsTree(
     }
     const entryAbs = resolve(sourceRootAbs, entryRel);
     assertInside(sourceRootAbs, entryAbs, `source entry "${entryPosix}"`);
-    const stat = inspectSnapshotSource(() => lstatSync(entryAbs));
+    const stat = await inspectSnapshotSource(() => lstat(entryAbs));
     if (entryKind === 'execution' && (!stat.isDirectory() && (!stat.isFile()
       || !(entryPosix === `${REPORT_EXECUTIONS_DIRECTORY}/index.json`
         || entryPosix.startsWith(`${REPORT_EXECUTIONS_DIRECTORY}/versions/`) && entryPosix.split('/').length === 5)))) {
@@ -442,33 +443,29 @@ function copyReportsTree(
       continue;
     }
     if (stat.isDirectory()) {
-      const copied = copyReportsTree(sourceRootSnapshot, stagingRootAbs, entryRel);
-      files.push(...copied.files);
-      skippedEntries.push(...copied.skippedEntries);
+      const copied = await copyReportsTree(sourceRootSnapshot, stagingRootAbs, entryRel);
+      for (const file of copied.files) files.push(file);
+      for (const skipped of copied.skippedEntries) skippedEntries.push(skipped);
       continue;
     }
     if (!stat.isFile()) {
       skippedEntries.push({ path: entryPosix, reason: 'non_regular' });
       continue;
     }
-    const content = inspectSnapshotSource(() => readRegularFileNoFollow(entryAbs, stat));
+    const content = await inspectSnapshotSource(() => readRegularFileNoFollowAsync(entryAbs, stat));
     const stagingAbs = resolve(stagingRootAbs, entryRel);
     assertInside(stagingRootAbs, stagingAbs, `staged entry "${toPosixRelative(entryRel)}"`);
     const stagingDirectory = dirname(stagingAbs);
-    ensurePrivateDirectory(stagingDirectory);
+    await ensurePrivateDirectoryAsync(stagingDirectory);
     const inheritedMode = stat.mode & PRIVATE_FILE_MODE;
-    writePrivateFileWithMode(stagingAbs, content, inheritedMode);
+    await writePrivateFileWithModeAsync(stagingAbs, content, inheritedMode);
     if (entryKind === 'public') files.push({
       path: entryPosix,
       size: content.length,
-      sha256: createHash('sha256').update(content).digest('hex'),
+      sha256: Buffer.from(await webcrypto.subtle.digest('SHA-256', content)).toString('hex'),
     });
   }
   return { files, skippedEntries };
-}
-
-function isEmptyDir(dirAbs: string): boolean {
-  return readdirSync(dirAbs).length === 0;
 }
 
 function buildResumeRunPaths(cwd: string, runSlug: string, runsDirectory?: string) {
@@ -511,124 +508,177 @@ export function readResumeReportSnapshotManifest(
  * だけで、公開済み状態に触る操作が一切ない。掃除自体が失敗しても公開物は
  * 不変のまま。
  */
-export function inheritResumeReportSnapshot(
+export async function inheritResumeReportSnapshot(
   options: InheritResumeReportSnapshotOptions,
-): ResumeReportSnapshotManifest {
+): Promise<ResumeReportSnapshotManifest> {
   const { cwd, sourceRunSlug, targetRunSlug } = options;
   if (!isValidReportDirName(targetRunSlug)) {
     throw new Error(`Resume report snapshot: invalid target run slug: ${targetRunSlug}`);
   }
 
   const targetPaths = buildResumeRunPaths(cwd, targetRunSlug, options.runsDirectory);
-  const runsRoot = options.runsDirectory === undefined
-    ? resolve(cwd, '.takt', 'runs')
-    : resolve(options.runsDirectory);
-  const trustedRoot = options.runsDirectory === undefined ? cwd : runsRoot;
-  assertDirectoryChain(trustedRoot, targetPaths.runRootAbs, 'target run path');
-  const targetReportsStat = lstatOrUndefined(targetPaths.reportsAbs);
-  if (targetReportsStat !== undefined && !targetReportsStat.isDirectory()) {
-    throw new Error(`Resume report snapshot: target run "${targetRunSlug}" reports path is not a directory`);
-  }
-  if (targetReportsStat !== undefined && !isEmptyDir(targetPaths.reportsAbs)) {
-    throw new Error(
-      `Resume report snapshot: target run "${targetRunSlug}" already has a non-empty reports directory; `
-      + 'refusing to overwrite it with the inherited snapshot',
-    );
-  }
-  if (!isValidReportDirName(sourceRunSlug)) {
-    throw new ResumeReportSnapshotSourceError(`Resume report snapshot: invalid source run slug: ${sourceRunSlug}`);
-  }
-  if (sourceRunSlug === targetRunSlug) {
-    throw new Error(`Resume report snapshot: source and target run slugs are identical: ${sourceRunSlug}`);
-  }
-
-  const sourcePaths = buildResumeRunPaths(cwd, sourceRunSlug, options.runsDirectory);
-  const sourceRunStat = inspectSnapshotSource(() => lstatOrUndefined(sourcePaths.runRootAbs));
-  if (sourceRunStat === undefined) {
-    throw new ResumeReportSnapshotSourceError(
-      `Resume report snapshot: source run "${sourceRunSlug}" does not exist at ${sourcePaths.runRootAbs}`,
-    );
-  }
-  if (!sourceRunStat.isDirectory()) {
-    throw new ResumeReportSnapshotSourceError(
-      `Resume report snapshot: source run "${sourceRunSlug}" is not a directory`,
-    );
-  }
-  // source の reports/ パス自体が symlink の場合、外部ディレクトリを丸ごと
-  // コピーしてしまう（boundary requirement）。中身の走査前にパス自体を lstat で拒否する。
-  const sourceReportsStat = inspectSnapshotSource(() => lstatOrUndefined(sourcePaths.reportsAbs));
-  if (sourceReportsStat === undefined) {
-    throw new ResumeReportSnapshotSourceError(
-      `Resume report snapshot: source run "${sourceRunSlug}" reports directory does not exist at ${sourcePaths.reportsAbs}`,
-    );
-  }
-  if (sourceReportsStat.isSymbolicLink()) {
-    throw new ResumeReportSnapshotSourceError(
-      `Resume report snapshot: source run "${sourceRunSlug}" reports path is a symlink; refusing to copy it`,
-    );
-  }
-  if (!sourceReportsStat.isDirectory()) {
-    throw new ResumeReportSnapshotSourceError(
-      `Resume report snapshot: source run "${sourceRunSlug}" reports path is not a directory`,
-    );
-  }
-  const sourceReportsSnapshot = inspectSnapshotSource(() => capturePrivateDirectoryReadSnapshot(sourcePaths.reportsAbs));
-
-  createDirectoryChain(trustedRoot, targetPaths.runRootAbs, 'target run path');
-  assertDirectoryChain(trustedRoot, targetPaths.runRootAbs, 'target run path');
-  const uniqueSuffix = `${process.pid}-${Date.now().toString(36)}`;
-  const stagingRootAbs = join(targetPaths.runRootAbs, `.reports-inherit-tmp-${uniqueSuffix}`);
-  const targetRunStat = lstatSync(targetPaths.runRootAbs) as Stats;
-  // 公開は単一 rename に集約する（atomic publication requirement）。一時領域で reports コピーと
-  // manifest（staged reports の内側の予約名）の両方を完成させてから rename する。
-  // 失敗経路は staging の掃除のみで、公開済み状態に触る操作は存在しない —
-  // 並行 resume の勝者破壊も、ロールバック失敗による中途半端な状態も
-  // 原理的に起きない。
-  let completed = false;
+  activeSnapshotRuns.set(targetPaths.runRootAbs, (activeSnapshotRuns.get(targetPaths.runRootAbs) ?? 0) + 1);
   try {
-    ensurePrivateDirectory(stagingRootAbs);
-    const { files, skippedEntries } = copyReportsTree(sourceReportsSnapshot, stagingRootAbs, '');
+    const runsRoot = options.runsDirectory === undefined
+      ? resolve(cwd, '.takt', 'runs')
+      : resolve(options.runsDirectory);
+    const trustedRoot = options.runsDirectory === undefined ? cwd : runsRoot;
+    await assertDirectoryChain(trustedRoot, targetPaths.runRootAbs, 'target run path');
+    const targetReportsStat = await lstatOrUndefinedAsync(targetPaths.reportsAbs);
+    if (targetReportsStat !== undefined && !targetReportsStat.isDirectory()) {
+      throw new Error(`Resume report snapshot: target run "${targetRunSlug}" reports path is not a directory`);
+    }
+    if (targetReportsStat !== undefined && (await readdir(targetPaths.reportsAbs)).length !== 0) {
+      throw new Error(
+        `Resume report snapshot: target run "${targetRunSlug}" already has a non-empty reports directory; `
+        + 'refusing to overwrite it with the inherited snapshot',
+      );
+    }
+    if (!isValidReportDirName(sourceRunSlug)) {
+      throw new ResumeReportSnapshotSourceError(`Resume report snapshot: invalid source run slug: ${sourceRunSlug}`);
+    }
+    if (sourceRunSlug === targetRunSlug) {
+      throw new Error(`Resume report snapshot: source and target run slugs are identical: ${sourceRunSlug}`);
+    }
 
-    const createdAt = new Date().toISOString();
-    assertManifestMetadata(sourceRunSlug, targetRunSlug, createdAt);
-    const copiedFilePaths = new Set(files.map((file) => file.path));
-    const manifest = parseResumeReportSnapshotManifest({
-      version: 2,
-      sourceRunSlug,
-      targetRunSlug,
-      createdAt,
-      files: [...files].sort((a, b) => a.path.localeCompare(b.path)),
-      skippedEntries: [...skippedEntries].sort((a, b) => a.path.localeCompare(b.path)),
-      resumeReportConsumers: (options.resumeReportConsumers ?? []).map((consumer) => ({
-        ...consumer,
-        references: consumer.references.filter((reference) => copiedFilePaths.has(reference.path)),
-      })),
-    }, targetRunSlug);
-    // manifest は staged reports の内側（予約名）— 空 source でも staged
-    // reports は manifest 1ファイルを含むため、「空ディレクトリの公開」という
-    // 窓自体が消える。
-    const manifestPath = join(stagingRootAbs, RESUME_ARTIFACTS_FILE_NAME);
-    writePrivateFileWithMode(manifestPath, JSON.stringify(manifest, null, 2), PRIVATE_FILE_MODE);
+    const sourcePaths = buildResumeRunPaths(cwd, sourceRunSlug, options.runsDirectory);
+    const sourceRunStat = await inspectSnapshotSource(() => lstatOrUndefinedAsync(sourcePaths.runRootAbs));
+    if (sourceRunStat === undefined) {
+      throw new ResumeReportSnapshotSourceError(
+        `Resume report snapshot: source run "${sourceRunSlug}" does not exist at ${sourcePaths.runRootAbs}`,
+      );
+    }
+    if (!sourceRunStat.isDirectory()) {
+      throw new ResumeReportSnapshotSourceError(
+        `Resume report snapshot: source run "${sourceRunSlug}" is not a directory`,
+      );
+    }
+    // source の reports/ パス自体が symlink の場合、外部ディレクトリを丸ごと
+    // コピーしてしまう（boundary requirement）。中身の走査前にパス自体を lstat で拒否する。
+    const sourceReportsStat = await inspectSnapshotSource(() => lstatOrUndefinedAsync(sourcePaths.reportsAbs));
+    if (sourceReportsStat === undefined) {
+      throw new ResumeReportSnapshotSourceError(
+        `Resume report snapshot: source run "${sourceRunSlug}" reports directory does not exist at ${sourcePaths.reportsAbs}`,
+      );
+    }
+    if (sourceReportsStat.isSymbolicLink()) {
+      throw new ResumeReportSnapshotSourceError(
+        `Resume report snapshot: source run "${sourceRunSlug}" reports path is a symlink; refusing to copy it`,
+      );
+    }
+    if (!sourceReportsStat.isDirectory()) {
+      throw new ResumeReportSnapshotSourceError(
+        `Resume report snapshot: source run "${sourceRunSlug}" reports path is not a directory`,
+      );
+    }
+    const sourceReportsSnapshot = await inspectSnapshotSource(() => capturePrivateDirectoryReadSnapshotAsync(sourcePaths.reportsAbs));
 
-    const stagingStat = lstatSync(stagingRootAbs) as Stats;
-    publishPrivateDirectory(
-      targetPaths.runRootAbs,
-      stagingRootAbs,
-      targetPaths.reportsAbs,
-      targetRunStat,
-      stagingStat,
-      targetReportsStat,
-    );
-    completed = true;
-    return manifest;
-  } finally {
-    if (!completed) {
-      const stagingStat = lstatOrUndefined(stagingRootAbs);
-      if (stagingStat !== undefined) {
-        removePrivateDirectory(targetPaths.runRootAbs, stagingRootAbs, targetRunStat, stagingStat);
+    await createDirectoryChain(trustedRoot, targetPaths.runRootAbs, 'target run path');
+    await assertDirectoryChain(trustedRoot, targetPaths.runRootAbs, 'target run path');
+    const stagingPrefix = join(targetPaths.runRootAbs, `${STAGING_PREFIX}${process.pid}-${randomUUID()}-`);
+    let stagingRootAbs: string | undefined;
+    // 公開は単一 rename に集約する（atomic publication requirement）。一時領域で reports コピーと
+    // manifest（staged reports の内側の予約名）の両方を完成させてから rename する。
+    // 失敗経路は staging の掃除のみで、公開済み状態に触る操作は存在しない —
+    // 並行 resume の勝者破壊も、ロールバック失敗による中途半端な状態も
+    // 原理的に起きない。
+    let completed = false;
+    try {
+      stagingRootAbs = await mkdtemp(stagingPrefix);
+      await ensurePrivateDirectoryAsync(stagingRootAbs);
+      const { files, skippedEntries } = await copyReportsTree(sourceReportsSnapshot, stagingRootAbs, '');
+
+      const createdAt = new Date().toISOString();
+      assertManifestMetadata(sourceRunSlug, targetRunSlug, createdAt);
+      const copiedFilePaths = new Set(files.map((file) => file.path));
+      const manifest = parseResumeReportSnapshotManifest({
+        version: 2,
+        sourceRunSlug,
+        targetRunSlug,
+        createdAt,
+        files: [...files].sort((a, b) => a.path.localeCompare(b.path)),
+        skippedEntries: [...skippedEntries].sort((a, b) => a.path.localeCompare(b.path)),
+        resumeReportConsumers: (options.resumeReportConsumers ?? []).map((consumer) => ({
+          ...consumer,
+          references: consumer.references.filter((reference) => copiedFilePaths.has(reference.path)),
+        })),
+      }, targetRunSlug);
+      // manifest は staged reports の内側（予約名）— 空 source でも staged
+      // reports は manifest 1ファイルを含むため、「空ディレクトリの公開」という
+      // 窓自体が消える。
+      const manifestPath = join(stagingRootAbs, RESUME_ARTIFACTS_FILE_NAME);
+      await writePrivateFileWithModeAsync(manifestPath, JSON.stringify(manifest, null, 2), PRIVATE_FILE_MODE);
+
+      const stagingStat = await lstat(stagingRootAbs);
+      await publishPrivateDirectoryAsync(
+        targetPaths.runRootAbs,
+        stagingRootAbs,
+        targetPaths.reportsAbs,
+        stagingStat,
+        targetReportsStat,
+      );
+      completed = true;
+      return manifest;
+    } finally {
+      if (!completed && stagingRootAbs !== undefined) {
+        const stagingStat = await lstatOrUndefinedAsync(stagingRootAbs);
+        if (stagingStat !== undefined) {
+          await removePrivateDirectoryAsync(targetPaths.runRootAbs, stagingRootAbs, stagingStat);
+        }
       }
     }
+  } finally {
+    const remaining = activeSnapshotRuns.get(targetPaths.runRootAbs)! - 1;
+    if (remaining === 0) activeSnapshotRuns.delete(targetPaths.runRootAbs);
+    else activeSnapshotRuns.set(targetPaths.runRootAbs, remaining);
   }
+}
+
+const STAGING_PREFIX = '.reports-inherit-tmp-';
+// A force-failed task may still be copying in this worker; its record is not a resource lifetime.
+const activeSnapshotRuns = new Map<string, number>();
+
+export async function cleanupResumeReportSnapshots(options: {
+  cwd: string;
+  runsDirectory?: string;
+  runSlugs: readonly string[];
+}): Promise<string[]> {
+  const cleaned: string[] = [];
+  for (const runSlug of new Set(options.runSlugs)) {
+    if (!isValidReportDirName(runSlug)) throw new Error(`Resume report cleanup: invalid run slug: ${runSlug}`);
+    const paths = buildResumeRunPaths(options.cwd, runSlug, options.runsDirectory);
+    const trustedRoot = options.runsDirectory === undefined ? options.cwd : resolve(options.runsDirectory);
+    await assertDirectoryChain(trustedRoot, paths.runRootAbs, 'cleanup run path');
+    const stat = await lstatOrUndefinedAsync(paths.runRootAbs);
+    if (stat === undefined) {
+      if (!activeSnapshotRuns.has(paths.runRootAbs)) cleaned.push(runSlug);
+      continue;
+    }
+    if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('Resume report cleanup: run path is not a directory');
+    if (await cleanupAbandonedStaging({ path: paths.runRootAbs, stat })) cleaned.push(runSlug);
+  }
+  return cleaned;
+}
+
+async function cleanupAbandonedStaging(root: PrivateDirectoryReadSnapshot): Promise<boolean> {
+  await assertPrivateDirectoryReadSnapshotAsync(root);
+  const names = await readdir(root.path);
+  await assertPrivateDirectoryReadSnapshotAsync(root);
+  for (const name of names) {
+    if (activeSnapshotRuns.has(root.path)) return false;
+    if (!name.startsWith(STAGING_PREFIX)) continue;
+    const path = join(root.path, name);
+    const stat = await lstatOrUndefinedAsync(path);
+    if (stat === undefined) continue;
+    await assertPrivateDirectoryReadSnapshotAsync(root);
+    if (activeSnapshotRuns.has(root.path)) return false;
+    if (stat.isSymbolicLink()) {
+      try { await unlink(path); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+    }
+    else if (stat.isDirectory()) await removePrivateDirectoryAsync(root.path, path, stat);
+  }
+  return !activeSnapshotRuns.has(root.path);
 }
 
 function lstatOrUndefined(pathAbs: string): Stats | undefined {

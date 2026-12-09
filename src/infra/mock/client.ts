@@ -7,7 +7,7 @@
 
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { basename, dirname, resolve } from 'node:path';
 import type { AgentResponse } from '../../core/models/index.js';
 import type { PreparedProviderMcp } from '../providers/mcp/types.js';
 import type { StreamCallback, StreamEvent } from '../../shared/types/provider.js';
@@ -261,22 +261,23 @@ function applyScenarioFileWrites(entry: ScenarioEntry | undefined, cwd: string):
   }
 }
 
-function findScenarioFiles(root: string, filename: string): string[] {
+function findScenarioFiles(root: string, filename: string, parentDirectory: string | undefined): string[] {
   let entries;
   try {
     entries = readdirSync(root, { withFileTypes: true, encoding: 'utf8' });
   } catch {
     return [];
   }
+  const matchesParent = parentDirectory === undefined || basename(root) === parentDirectory;
   return entries.flatMap((entry) => {
     const entryPath = resolve(root, entry.name);
     if (entry.isDirectory()) {
       if (entry.name === 'node_modules' || entry.name === '.git' || entry.name === REPORT_INTERNAL_NAMESPACE) {
         return [];
       }
-      return findScenarioFiles(entryPath, filename);
+      return findScenarioFiles(entryPath, filename, parentDirectory);
     }
-    return entry.isFile() && entry.name === filename ? [entryPath] : [];
+    return matchesParent && entry.isFile() && entry.name === filename ? [entryPath] : [];
   });
 }
 
@@ -289,7 +290,7 @@ function evaluateScenarioFileCondition(
   cwd: string,
 ): ScenarioFileConditionEvaluation {
   if (condition === undefined) return { matches: true };
-  const matches = findScenarioFiles(cwd, condition.filename);
+  const matches = findScenarioFiles(cwd, condition.filename, condition.parentDirectory);
   if (condition.state === 'missing') {
     return matches.length === 0
       ? { matches: true }

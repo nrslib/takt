@@ -29,7 +29,7 @@ function workflowRuleContext(
   language: 'en' | 'ja' = 'en',
 ): WorkflowRuleInstructionContext {
   return {
-    ...makeInstructionContext({ language, workflowName: 'rules-test' }),
+    ...makeInstructionContext({ language }),
     workflowRules: rules,
   };
 }
@@ -180,7 +180,7 @@ describe('workflow-wide Phase 1 rule rendering', () => {
           instruction: instructionMarker,
           ...(edit === undefined ? {} : { edit }),
         }),
-        makeInstructionContext({ language, workflowName: 'rules-test' }),
+        makeInstructionContext({ language }),
       ).build();
       const withEmptyRules = new InstructionBuilder(
         makeStep({
@@ -207,6 +207,7 @@ describe('workflow-wide Phase 1 rule rendering', () => {
     context.workflowCallVars = { review_mode: 'follow_up' };
     context.reviewScope = {
       kind: 'collected',
+      repositoryRoot: context.projectCwd,
       paths: ['src/changed.ts'],
       source: { kind: 'working_tree', baseRange: { kind: 'base_branch_head' } },
     };
@@ -227,6 +228,7 @@ describe('workflow-wide Phase 1 rule rendering', () => {
   it.each(['en', 'ja'] as const)('renders the review scope block once in %s', (language) => {
     const reviewScope = {
       kind: 'collected' as const,
+      repositoryRoot: '/tmp/project',
       paths: ['src/changed.ts'],
       source: { kind: 'working_tree' as const, baseRange: { kind: 'base_branch_head' as const } },
     };
@@ -262,7 +264,7 @@ describe('workflow-wide rule phase boundaries', () => {
       outputContracts: [{ name: 'report.md', format: 'report' }],
     });
     const context = {
-      ...makeInstructionContext({ workflowName: 'rules-boundary' }),
+      ...makeInstructionContext(),
       workflowRules: [{
         ref: 'phase-1-only',
         position: 'after_execution_rules' as const,

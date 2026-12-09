@@ -361,6 +361,16 @@ Validation inside an Aggregate must be limited to state that can be reproduced s
 
 Example: in an upload-completion command, the Aggregate decides whether the session owner matches the executor and whether the current state allows completion. The string shape of the object key and whether that key belongs to the current user/tenant area are verified in the UseCase layer before the command is sent.
 
+### Sources for Preprocessing Facts
+
+When reviewing command or event preprocessing, identify the operation it protects and the paths that require the check. For example, reading a creation event for its owner ID can duplicate a read that regular Aggregate rehydration is about to perform. An indexed lookup for one event only establishes the shape of the read.
+
+| Fact needed | Source and consistency |
+|------------|------------------------|
+| An owner ID known before dispatch or a fact carried by an event | Validated input or the delivered event. A command's owner ID can be checked against the target's state |
+| State of the Aggregate targeted by the current command | State obtained through normal Aggregate rehydration. The boundary responsible for external checks and locking handles those concerns |
+| An attribute needed by an external callback that carries only an ID | A Read Model suited to the use. Safety conditions that cannot tolerate delay or missing rows require a source with the necessary consistency guarantee |
+
 ### Command Intent and Pre-querying
 
 A Command represents what the user or external process intends to do, not which command should be selected after reading the current state. Decisions such as Add / Update / Delete / Noop based on current state should be pushed into the restored Aggregate, not decided from the same Aggregate's Read Model.
@@ -510,7 +520,7 @@ Starting external workers or asynchronous processing should be triggered by a do
 
 ## Query-side Design
 
-The Query side operates as an event-driven PubSub model. Projections update Read Models with EventHandlers, and the Query side references those Read Models.
+Projections build Read Models from events for particular query needs. For example, a product screen that shows change history reads a history model projected with the fields it may expose. Aggregate rehydration and Projection rebuilds read the event store.
 
 Event delivery should be PubSub, through a message broker, to all instances. Do not rely on mechanisms that deliver only to the same instance unless delivery guarantees are confirmed.
 
@@ -578,13 +588,27 @@ Design asynchronous completion callbacks assuming duplicates, delays, and orderi
 
 ## Eventual Consistency
 
-Wait for Projection updates after command dispatch only when there is an explicit synchronous contract to return the updated Read Model in the same API response. If the client can keep the input values or generated ID, the server should not wait; Read Model convergence is handled through normal read APIs.
+With asynchronous Projections, command acceptance, write commit, and visibility in the target Read Model are separate observations. A Query immediately after a confirmed write may still return no row or a pre-update value.
+
+| Observation | What the evidence supports |
+|------------|---------------------------|
+| Command acceptance response | The acceptance stage guaranteed by that API |
+| Confirmed write for the operation | The write committed. Query visibility requires separate confirmation |
+| Empty or stale read without evidence that it includes the relevant update | The latest state is unconfirmed in that read |
+| The Read Model shows the state of the target operation | That operation's projected state is confirmed |
+| The deadline for waiting on projection has passed | Visibility was unconfirmed by the deadline. The original response or operation status establishes the write outcome |
+
+For example, an empty detail read immediately after a successful create leaves only creation confirmed. Following the same resource ID lets the client check visibility. Creating again with a new ID can cause duplicates. When the write response itself is missing, the outcome remains unknown. The original operation status or idempotency key can be used to track it.
+
+A projection position is useful evidence when it is comparable within the relevant projection and stream or partition, and the read is guaranteed to include the applied update. A progress query made after an older data read cannot establish freshness for the value already returned. A snapshot with guaranteed coverage for the relevant scope can establish absence as of that read.
+
+When a downstream operation requires a complete set of targets, establish the write boundary and verify that the Projection covers it. For example, the highest processed position in a deletion scan alone cannot account for gaps or writes that have yet to commit. Get tracking positions from delivered metadata or the platform API. When those sources cannot resolve relevant gaps, a dedicated operation can read only the event-store range needed for that check.
 
 ### Reactive Polling
 
 Reactive polling is the pattern of dispatching a command and then waiting non-blockingly for Projection update completion. It does not occupy a request thread and is not a synchronous `while` loop with `Thread.sleep`.
 
-The polling condition should be checked by re-fetching the Read Model and testing whether it has reached the expected state, not by event notifications. Re-fetch at a fixed interval until the condition is met, timeout occurs, or max attempts are reached.
+The wait condition is met when a fresh Read Model read shows the required state of the current operation. A notification can trigger a fresh read. For example, when an operation can be repeated on the same entity, COMPLETE for an earlier run gives no evidence of completion for the current run. Use the operation ID or the relevant update position to identify visibility for this operation. Stop at the deadline or attempt limit.
 
 ```kotlin
 // UseCase: command dispatch -> wait for completion with polling
@@ -605,7 +629,7 @@ fun execute(input: PlaceOrderInput): Mono<PlaceOrderOutput> {
 private fun pollForCompletion(orderId: String): Mono<Void> {
     return ReactivePolling.waitFor(
         supplier = { orderRepository.findById(orderId).orElse(null) },
-        condition = { it.sagaCompleted || it.status == OrderStatus.CONFIRMED },
+        condition = { it?.status == OrderStatus.CONFIRMED },
         timeout = Duration.ofSeconds(60),
         maxAttempts = 300
     )
@@ -626,15 +650,7 @@ while (Instant.now().isBefore(deadline)) {
 return pollForCompletion(orderId).thenReturn(PlaceOrderOutput(orderId))
 ```
 
-Cases where polling is appropriate:
-- The response should not return until Saga completion
-- The command dispatch creates a resource ID and the response needs to return it
-
-Cases where polling is unnecessary:
-- A simple operation where command dispatch alone completes the work and the result is not waited on
-- The UI does not need real-time update
-
-If the server does not wait, return `202 Accepted` with a tracking ID after accepting the command, and let the frontend use long polling or normal polling on the read API. SSE or WebSocket can also be considered if the user experience requires immediacy.
+When the response must include the updated Read Model, use the existing nonblocking wait. The server can return as soon as the generated ID or acceptance result satisfies its response contract. For example, an asynchronous API can respond with `202 Accepted` and a tracking ID. The caller then checks projection visibility through its existing Query API or notifications.
 
 ## Saga vs EventHandler
 

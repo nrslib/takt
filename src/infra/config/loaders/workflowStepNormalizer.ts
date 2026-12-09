@@ -24,7 +24,14 @@ import {
 import type { CompanionSelection } from '../../../core/models/companion-types.js';
 import { applyQualityGateOverrides } from './qualityGateOverrides.js';
 import {
+  applyMachineCheckOverrides,
+  MachineCheckOverrideResolutionError,
+  rejectUnsupportedMachineCheckStepOverrides,
+} from './machineCheckOverrides.js';
+import type { MachineCheckRegistry } from './machineCheckDefinitionLoader.js';
+import {
   type FacetResolutionContext,
+  type MachineCheckDirectiveContext,
   type WorkflowSections,
   extractPersonaDisplayName,
   isResourcePath,
@@ -43,7 +50,7 @@ import { resolveCapabilitySets } from './capabilitySetResolver.js';
 import { resolveWorkflowMcpReferences } from './workflowMcpReferenceResolver.js';
 import type { McpServerConfig } from '../../../core/models/index.js';
 import { isWorkflowParamReference } from './workflowCallableParamRef.js';
-import { normalizeQualityGates } from '../configNormalizers.js';
+import { normalizeMachineChecks, normalizeQualityGates } from '../configNormalizers.js';
 import { withWorkflowConfigErrorPath as withWorkflowStepErrorPath } from '../../../core/workflow/workflow-config-error.js';
 
 function normalizeCompletionRetry(
@@ -92,10 +99,12 @@ function normalizeCompletionRetry(
 type RawStep = z.output<typeof WorkflowStepRawSchema>;
 type RawSelectorGuidance = NonNullable<NonNullable<RawStep['dynamic_facets']>['selector']>;
 
-/** Workflow-level inputs threaded down to every step so `capabilities:` / `mcp:` references resolve. */
+/** Workflow-level inputs for resolving step references. */
 export interface WorkflowLevelDefinitions {
   capabilityOptions?: StepProviderOptions;
   mcpServers?: Record<string, McpServerConfig>;
+  machineCheckRegistry?: MachineCheckRegistry;
+  machineCheckContext?: MachineCheckDirectiveContext;
 }
 
 function normalizeWorkflowCallArgs(
@@ -343,6 +352,7 @@ export function normalizeStepFromRaw(
       workflowDir,
       'policies',
       context,
+      { machineCheckContext: workflowDefinitions?.machineCheckContext },
     ));
   const knowledgeContents = isSystemStep || isWorkflowCallStep
     ? undefined
@@ -391,6 +401,16 @@ export function normalizeStepFromRaw(
     stepPath,
   );
   validateWorkflowMcpServers(step.name, resolvedMcpServers, stepPath, workflowMcpServersPolicy);
+
+  if (isWorkflowCallStep || isSystemStep) {
+    rejectUnsupportedMachineCheckStepOverrides({
+      stepName: step.name,
+      projectDir: context?.projectDir ?? workflowDir,
+      reason: 'machine_checks is only supported on agent steps and parallel agent sub-steps',
+      projectOverrides,
+      globalOverrides,
+    });
+  }
 
   if (isWorkflowCallStep) {
     if (isWorkflowParamReference(step.call)) {
@@ -445,6 +465,27 @@ export function normalizeStepFromRaw(
     globalOverrides,
     step.parallel === undefined && step.arpeggio === undefined,
   ));
+  const machineChecksPath = [...stepPath, 'machine_checks'];
+  const inheritCommonChecks = step.parallel === undefined && step.arpeggio === undefined;
+  if (!inheritCommonChecks) {
+    rejectUnsupportedMachineCheckStepOverrides({
+      stepName: step.name,
+      projectDir: context?.projectDir ?? workflowDir,
+      reason: 'machine_checks is not supported on parallel parent or arpeggio steps',
+      projectOverrides,
+      globalOverrides,
+    });
+  }
+  const machineChecks = applyMachineCheckOverrides({
+    stepName: step.name,
+    workflowChecks: normalizeMachineChecks(step.machine_checks),
+    workflowChecksPath: machineChecksPath,
+    edit: step.edit,
+    inheritCommonChecks,
+    projectOverrides,
+    globalOverrides,
+    registry: workflowDefinitions?.machineCheckRegistry,
+  });
 
   // A step's own `capabilities:` replaces the workflow default rather than merging. Capability
   // options remain a separate layer from runtime profile options and never become a direct
@@ -462,7 +503,7 @@ export function normalizeStepFromRaw(
 
   const normalizedAgentFields: Omit<
     NormalAgentWorkflowStep,
-    'session' | 'parallel' | 'concurrency' | 'arpeggio' | 'teamLeader' | 'dynamicFacets'
+    'session' | 'parallel' | 'concurrency' | 'arpeggio' | 'teamLeader' | 'dynamicFacets' | 'machineChecks'
   > = {
     name: step.name,
     inputReports: normalizeReportInputs(step.input_reports),
@@ -629,6 +670,7 @@ export function normalizeStepFromRaw(
       ...normalizedAgentFields,
       teamLeader,
       dynamicFacets,
+      machineChecks,
     };
   }
 
@@ -636,8 +678,10 @@ export function normalizeStepFromRaw(
     ...normalizedAgentFields,
     session: step.session,
     dynamicFacets,
+    machineChecks,
   };
   } catch (error) {
+    if (error instanceof MachineCheckOverrideResolutionError) throw error;
     throw withWorkflowStepErrorPath(error, stepPath);
   }
 }

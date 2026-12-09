@@ -575,6 +575,7 @@ export async function runTui(options: RunTuiOptions): Promise<TuiRunResult> {
     const setup = await createCurrentConversation(true);
     const dispatch = options.dispatch;
     const result = await runTuiConversation({
+      enableSkillExpansion: true,
       cwd: options.cwd,
       lang: options.lang,
       conversation: conversationFacade,

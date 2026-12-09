@@ -6,7 +6,7 @@
 
 タスクの終了、成果のゴールブランチへの取り込み、PR のマージ、ゴールの完成は、それぞれの操作と状態で記録されます。accepted は受付済み、タスクの成功は実行結果を表します。取り込み状態は takt_list_tasks の goalIntegration（integrated / not_integrated / unknown / direct_push）に返り、unknown の理由は goalIntegrationReason に返ります。direct_push は PR ブランチへ直接 push するタスクを表します。
 
-ゴールは TUI または Slack の登録案を人が承認すると登録されます。/make-goal は会話から登録案を作り直します。
+manager 自身の相談では TUI または Slack の登録案を人が承認するとゴールが登録されます。/make-goal は会話から登録案を作り直します。director の案は人の登録操作後に原案と版、担当を持つ永続イベントとして届きます。現在のターンの構造化された registration を使い、takt_register_director_goal で単独ゴール、Epic と子ゴール、または director への返却を選びます。通常伝言や過去の承認では使えません。登録方式、予約 ID、作成結果、失敗は同じイベントに保存され、再起動後も二重作成せず、失敗した処理は自動で再試行しません。Epic の作成履歴には合意した原案が保存され、子ゴールは全受け入れ条件を網羅します。合意変更が必要なら decision.kind: return の reason に必須の理由を入れ、人宛ての質問や成果物を作らず原案と理由を director に返します。保存状態 returned は終端で、回答後も元の登録は再開しません。director の AI は manager_result と履歴取得から返却内容を読み、人と修正を相談します。修正案の登録は人の再承認後に新しい受け渡しで行います。登録完了と失敗は人に通知されます。director 経由のゴールは creationOrigin と初期 questionRoute が director です。
 
 ## 実行とイベント
 

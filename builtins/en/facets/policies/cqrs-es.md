@@ -12,7 +12,9 @@ Keep adoption, boundaries, state transitions, and event chaining for CQRS+ES und
 | Keep replay pure | `apply` only restores state; it does not validate, throw, or perform side effects |
 | Preserve command intent | Do not choose command types from a Read Model's current value; let the restored Aggregate decide |
 | Start chains from events | Do not send commands sequentially for one state transition; start EventHandlers from committed events |
-| Preserve Read/Write boundaries | Projections update Read Models; the Query side does not issue commands or use the Write Model |
+| Preserve Read/Write boundaries | Ordinary queries use Read Models. REJECT queries that build responses from the event store |
+| Establish why the event store is needed | REJECT re-reading history to fill in attributes or ownership in routine processing. When the event sequence or position itself is needed, verify the purpose and read scope |
+| Verify projection visibility | With asynchronous projections, distinguish acceptance, write commit, and visibility. Correlate the result with the current operation |
 | Separate side-effect owners | Do not mix Projection, EventHandler, and external-processing responsibilities |
 
 ## CQRS+ES Adoption
@@ -95,6 +97,8 @@ Keep adoption, boundaries, state transitions, and event chaining for CQRS+ES und
 | Criterion | Judgment |
 |-----------|----------|
 | Check existence or scope of other Aggregates or external facts, then pass resolved facts to the command | OK |
+| Command or event preprocessing separately queries past events to recover attributes or an owner ID | REJECT. Identify the paths that need the check. Use trusted inputs, restored state, or a source that meets the consistency requirement |
+| A missing Read Model row or elapsed time is used to pass a precondition required for safety | REJECT. Keep the existing protection and its concurrency guarantee until the condition is verified |
 | Read the same Aggregate's Read Model to choose the command type | REJECT |
 | The UseCase decides “update if it exists, add if it does not” from Query results | REJECT. Send an intent command such as Set / Attach / Upsert to the Aggregate |
 | Aggregate or AggregateAdapter decides existence and transition validity from restored state | OK |
@@ -153,6 +157,9 @@ Keep adoption, boundaries, state transitions, and event chaining for CQRS+ES und
 | Use of a Subscribing event processor | REJECT. Local delivery only; other instances are not updated in distributed environments |
 | Controller directly references Repository | REJECT. Go through UseCase layer |
 | Query side references Command Model | REJECT |
+| An ordinary query builds its response from the event store, including through a repository or as a fallback for projection lag | REJECT. Read the existing Read Model. Add or extend a Projection where the required data is missing |
+| The write side reads the event store for Aggregate rehydration, or the projection side reads it for replay or rebuild | OK. Keep these paths separate from ordinary queries |
+| A dedicated process needs event sequences, processing positions, or gap checks to meet its contract | OK when necessity and scope are established. Prefer delivered metadata or the platform API and read only the missing information through the dedicated boundary |
 | QueryHandler dispatches commands | REJECT |
 | Query-side service or handler saves, deletes, or calls external APIs | REJECT |
 | Command and Query are mixed in the same service | REJECT. Separate responsibilities and naming |
@@ -171,8 +178,12 @@ Keep adoption, boundaries, state transitions, and event chaining for CQRS+ES und
 
 | Criterion | Judgment |
 |-----------|----------|
-| No explicit contract to return the updated Read Model in the same response | Do not wait |
-| The client or caller can keep the command input or generated ID | Do not wait |
+| Verify command acceptance, write commit, and visibility in the target Read Model using separate evidence | OK. Report the stage supported by the evidence |
+| Use an empty or stale read or expired wait alone to conclude absence or command failure, or to repeat the write | REJECT. Verify the outcome of the original operation and its visibility in the Read Model |
+| While waiting for this update, treat an existing row with the same entity ID or status label as completion | REJECT. Confirm visibility of the relevant change using its operation ID or a comparable update position |
+| No explicit API contract to return the updated Read Model in the same response | Do not add a wait for the response |
+| A downstream action requires visibility through an agreed boundary before it can start | OK. Verify the projection, position, and treatment of unprocessed gaps and in-flight writes |
+| The command input or generated ID suffices to satisfy the response contract | Do not wait |
 | Infrastructure guarantees Projection update notification delivery to the waiting process | OK. Notification-driven waiting is acceptable |
 | Existing infrastructure confirms update notifications reach subscribers | OK |
 | Kafka or similar guarantees destination, redelivery, and missing-message handling operationally | OK |

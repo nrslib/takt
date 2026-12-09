@@ -131,7 +131,7 @@ These providers require an external CLI:
 - `claude-terminal` — [Claude Code](https://claude.ai/code) driven in an interactive terminal session (also requires [`tmux`](https://github.com/tmux/tmux))
 - `copilot` — [GitHub Copilot CLI](https://docs.github.com/en/copilot/github-copilot-in-the-cli)
 - `cursor` — [Cursor Agent](https://docs.cursor.com/)
-- `kiro` — [Kiro CLI](https://kiro.dev/docs/cli/headless/)
+- `kiro` — [Kiro CLI](https://kiro.dev/docs/cli/headless/) 3.5.0 or later. TAKT uses the V3 engine and starts a new session when opening a conversation saved with V2.
 - `devin` — [Devin CLI](https://devin.ai/)
 
 Optional:
@@ -192,6 +192,8 @@ Choosing "Save as Task" saves the task to `.takt/tasks/`. Run `takt run` to exec
 "Create Issue" asks "Save as a task too? [Y/n]" before creating anything. Y or Enter creates the Issue and continues through the existing task-saving and worktree settings flow. n creates only the Issue. Esc returns to the same menu without creating an Issue or task. The Issue option is hidden in `--pr` sessions.
 
 In an ordinary assistant conversation, use `/issue 123` or `/issue 12 34` to replace the current Issue context and continue the same conversation. The next message and `/go` use the fetched Issue content.
+
+Use `/skill:<tool>:<skill-name>` to load a Claude, Codex, or OpenCode skill into the interactive, Manager, or Director TUI. Tab completes tool and skill names. See [Skill expansion in the TUI](./docs/cli-reference.md#skill-expansion-in-the-tui).
 
 ```bash
 # Execute queued tasks
@@ -289,8 +291,8 @@ See the [Builtin Catalog](./docs/builtin-catalog.md) for all workflows and perso
 | `takt run` | Execute all pending tasks |
 | `takt watch` | Monitor the task queue and auto-execute pending tasks (resident process) |
 | `takt ui` | Open the experimental Viewer-first Web UI on `http://127.0.0.1:20525` |
-| `takt manager` | Open the experimental goal conversation TUI to discuss, queue, and run tasks with AI. See [Goal Management](./docs/goal-management.md) |
-| `takt director` | Open the experimental conversation TUI for oversight across managers; see [Director](#director-experimental) |
+| `takt manager` | Open the goal conversation TUI to discuss, queue, and run tasks with AI. See [Goal Management](./docs/goal-management.md) |
+| `takt director` | Open the conversation TUI for oversight across managers; see [Director](#director) |
 | `takt list` | Manage task branches (merge, retry, requeue, stop, force-fail, instruct, delete) |
 | `takt #N` | Use a GitHub Issue as the initial input for a task |
 | `takt merge` | Review, fix, and merge pull requests with a workflow |
@@ -325,7 +327,7 @@ Manager accepts pasted images and keeps referenced images with the conversation.
 
 Set `manager.runtime_assignments` in `config.yaml` to list the runtime assignments manager may choose for each task. The names refer to `provider.assignments` in `runtime.yaml`; a task keeps its selected assignment when retried or requeued. `manager.refresh_interval_ms` or `TAKT_MANAGER_REFRESH_INTERVAL_MS` controls the TUI refresh interval. See [Goal Management](./docs/goal-management.md) and the [configuration guide](./docs/configuration.md).
 
-Manager is experimental: behavior, settings, and saved data formats may change without notice. It automatically queues and runs tasks, incurring provider API costs.
+Manager automatically queues and runs tasks, incurring provider API costs.
 
 **Slack conversations:** You can also talk to the same manager conversation from a configured Slack channel. Replies stay in the thread where you sent the message; TUI replies are not forwarded to Slack. See [Slack conversations with manager](./docs/configuration.md#slack-conversations-with-manager) for the Socket Mode App manifest, token environment variables, repository settings, and how to answer inquiries. Completion notices continue to use the separate `TAKT_NOTIFY_WEBHOOK` Incoming Webhook.
 
@@ -373,7 +375,7 @@ Exec starts from the previous exec configuration, or the default configuration o
 
 See [Instant Exec Mode](./docs/cli-reference.md#instant-exec-mode) in the CLI Reference for preset resolution order, `/setup` persistence, image handling limits, and `session_key` behavior.
 
-## Director (experimental)
+## Director
 
 Open the director conversation TUI in an interactive terminal:
 
@@ -382,9 +384,11 @@ takt director
 takt director --help
 ```
 
-The daemon owns the conversation. Close and reopen the TUI to continue it; starting from another assigned repository connects to the same conversation. Previous messages and replies are not redisplayed. Director is experimental: behavior and saved data formats may change without notice. Human and event turns call the provider and incur costs; a clock alone does not trigger a model call.
+The daemon owns the conversation. Close and reopen the TUI to continue it; starting from another assigned repository connects to the same conversation. Previous messages and replies are not redisplayed. Human and event turns call the provider and incur costs; a clock alone does not trigger a model call.
 
-Manager advances goals within its repository or workspace, submits tasks, integrates results, and requests completion. Director selects a manager for your request, prepares a manager at an absolute Git repository path you supply when needed, and presents a goal proposal for one human confirmation. It answers ordinary questions for delegated goals and sends questions requiring human judgment directly to you. Director only relays an explicit human request to merge to the responsible manager and never performs the merge itself.
+Manager advances goals within its repository or workspace, submits tasks, integrates results, and requests completion. Director selects a manager for your request and can set up a manager for the absolute repository paths you supply. Enter `/make-goal` in the TUI or send `make-goal` in the Slack conversation thread to prepare a proposal. After you approve it, Director sends it to the assigned manager to register as a goal or an Epic with child goals. Director answers ordinary questions for delegated goals and sends questions requiring human judgment directly to you. Director only relays an explicit human request to merge to the responsible manager and never performs the merge itself.
+
+Paste images into the Director TUI to include them in a conversation. Director can attach selected images it has received when it sends a message to the assigned manager. See [Discuss pasted images](./docs/director.md#discuss-pasted-images).
 
 See [Using director](./docs/director.md) for manager selection, registration, Slack buttons, question routing, promotion and return, removing a manager (fire), and Slack limitations.
 
@@ -392,7 +396,7 @@ Messages sent through `takt_tell_manager` are saved even while manager is busy. 
 
 Set `director.slack.channel_id` and `director.slack.allowed_user_ids` in global `~/.takt/config.yaml`. See the [global config field reference](./docs/configuration.md#global-config-field-reference).
 
-**Director on Slack:** Use the same Slack App and `TAKT_SLACK_APP_TOKEN` / `TAKT_SLACK_BOT_TOKEN` as manager, invite the bot to the director channel, and restart the daemon after changing Slack settings. Configuring `director.slack` enables grouped notices and conversations with permitted users; replies stay in the original thread. See [Slack conversations with director](./docs/configuration.md#slack-conversations-with-director) for setup and [Director responsibilities](./docs/goal-management.md#director-responsibilities) for the full responsibilities and restrictions.
+**Director on Slack:** Use the same Slack App and `TAKT_SLACK_APP_TOKEN` / `TAKT_SLACK_BOT_TOKEN` as manager, invite the bot to the director channel, and restart the daemon after changing Slack settings. Configuring `director.slack` enables grouped notices and conversations with permitted users. Acceptance notices appear in the original message thread, ordinary conversation results are posted as new messages in the configured channel, and inquiry answers and discussion stay in their original threads. See [Slack conversations with director](./docs/configuration.md#slack-conversations-with-director) for setup and [Director responsibilities](./docs/goal-management.md#director-responsibilities) for the full responsibilities and restrictions.
 
 ## Configuration
 

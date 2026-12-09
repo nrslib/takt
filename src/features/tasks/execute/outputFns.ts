@@ -18,6 +18,8 @@ import {
   StreamDisplay,
 } from '../../../shared/ui/index.js';
 import { TaskPrefixWriter } from '../../../shared/ui/TaskPrefixWriter.js';
+import { StreamStatus } from '../../../shared/ui/StreamStatus.js';
+import { withTaktVersion } from '../../../shared/utils/taktVersionNote.js';
 
 export interface OutputFns {
   header: (title: string) => void;
@@ -67,7 +69,7 @@ export function createOutputFns(
     header: (title: string) => prefixWriter.writeLine(`=== ${title} ===`),
     info: (message: string) => prefixWriter.writeLine(`[INFO] ${message}`),
     warn: (message: string) => prefixWriter.writeLine(`[WARN] ${message}`),
-    error: (message: string) => prefixWriter.writeLine(`[ERROR] ${message}`),
+    error: (message: string) => prefixWriter.writeLine(`[ERROR] ${withTaktVersion(message)}`),
     success: (message: string) => prefixWriter.writeLine(message),
     status: (label: string, value: string) => prefixWriter.writeLine(`${label}: ${value}`),
     blankLine: () => prefixWriter.writeLine(''),
@@ -85,11 +87,13 @@ export function createPrefixedStreamHandler(
 ): ((event: Parameters<ReturnType<StreamDisplay['createHandler']>>[0]) => void) & { flush(): void } {
   let lastType: 'text' | 'thinking' | 'other' = 'other';
   const activity = new ToolActivityDisplay(mode, quiet, (line) => writer.writeLine(line), true);
+  const streamStatus = new StreamStatus(mode, quiet);
   const handler = (event: Parameters<ReturnType<StreamDisplay['createHandler']>>[0]): void => {
     if (mode === 'silent') return;
     switch (event.type) {
       case 'text':
         if (quiet) return;
+        streamStatus.clear();
         if (lastType === 'thinking') writer.flush();
         writer.writeChunk(event.data.text);
         lastType = 'text';
@@ -99,6 +103,7 @@ export function createPrefixedStreamHandler(
       case 'tool_output':
         if (lastType !== 'other') writer.flush();
         activity.handle(event);
+        streamStatus.tools(activity);
         lastType = 'other';
         break;
       case 'thinking':
@@ -108,9 +113,18 @@ export function createPrefixedStreamHandler(
           writer.writeLine('thinking:');
         }
         lastType = 'thinking';
+        streamStatus.thinking();
+        break;
+      case 'result':
+      case 'error':
+        streamStatus.clear();
         break;
       default: break;
     }
   };
-  return Object.assign(handler, { flush: () => { activity.flush(); lastType = 'other'; } });
+  return Object.assign(handler, { flush: () => {
+    streamStatus.flush();
+    activity.flush();
+    lastType = 'other';
+  } });
 }

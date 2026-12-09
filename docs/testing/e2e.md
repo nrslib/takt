@@ -58,6 +58,16 @@ provider E2E スクリプトの対象は `claude-sdk` / `claude`（SDK別名）/
 GitHub Actions の CI（`ci.yml`）が実行する E2E は `test:e2e:mock` のみ。provider E2E は API 課金を伴うため CI には含めず、メンテナーが PR コメントコマンド `/ci`（OWNER 限定）で必要時にのみ実行する。
 
 ## シナリオ一覧
+- Machine checks（`e2e/specs/machine-checks.e2e.ts`）
+  - ゴールのタスク: linked worktree のゴールブランチを作成元に pending タスクを `takt run` で実行する。実行先 clone が goal/task の2ブランチだけであることと、clone 内の `summary.json`・`result.json` に冗長な呼び出しの FAIL または問題のない変更の PASS が記録されることを確認する。作成元コミットに対応するタスク名の基点 ref も確認する。
+  - 目的: ProjectRoot 内に生成した `scripts/takt/check.mjs` を `node ./scripts/takt/check.mjs` で実行し、構造化証跡を使う実 workflow の状態遷移を確認。再試行シナリオで生成ファイルと、証跡に記録された command・初回終了コードも確認する。
+  - LLM: 呼び出さない（mock provider と隔離した scenario を使用）。
+  - workflow 実行時は、親プロセスの `TAKT_WORKFLOW_MACHINE_CHECKS` と `TAKT_WORKFLOW_MACHINE_CHECKS_CUSTOM_SCRIPTS` を子 CLI の環境から除外し、fixture の設定とケース固有の `extraEnv` を使う。
+  - TypeScript の読み込み回数は実 CLI プロセスの Node.js module hook で計測する。machine checks 未設定の workflow のプレビューと通常実行、標準 workflow の読み込み（`takt workflow inspect default`）、適用外の builtin check は0回。通常実行では TypeScript ファイルの変更と run の完了も確認する。TypeScript の変更を builtin check が検査し、対象の構文を検出する場合は1回。
+  - 内容: 修正後の再検査 PASS、advisory FAIL の非再試行、`max_attempts` 到達後の abort / continue、存在しない `cwd` による required ERROR の即時 abort、script を実行しない NOT_APPLICABLE を確認する。Phase 2 のプロンプトはフェーズの明示とレポート契約の文言で特定し、対応する `result.json` への参照を確認する。
+  - attempt 成果物の読取: 再試行 mock は初回 FAIL の `result.json` を読み、修正後の Phase 2 mock は `file_condition.parent_directory` で指定した最終試行の `stdout.log` の内容を読めた場合にレポートを返す。再試行プロンプトでは初回の result / stdout / stderr のパスを照合する。advisory FAIL と NOT_APPLICABLE の Phase 2 mock は対応する `result.json` を読む。required ERROR と exhausted abort では、最終試行の `result.json` を読み、`meta.json` の `machine_check` kind・check ID・attempt・result/log/summary 参照を検証する。
+  - summary とパスの確認: machine check を実行するケースでは `.takt/runs/<run>/machine-checks/summary.json` を読み、状態を確認する。exhausted continue では Phase 2 mock も `summary.json` を読み、プロンプトに最終試行の `result.json` のパスが渡ることを確認する。exhausted continue と TypeScript 読み込み回数を測る builtin check のケースでは、attempt 成果物の内容は読まない。
+  - 対象だけの実行: 先に `npm run build` を実行し、`npm run test:e2e:mock:serial -- e2e/specs/machine-checks.e2e.ts` を使用する。
 - Add task and run（`e2e/specs/add-and-run.e2e.ts`）
   - 目的: `.takt/tasks.yaml` に pending タスクを配置し、`takt run` が実行できることを確認。
   - LLM: 条件付き（`TAKT_E2E_PROVIDER` が mock 以外の実 provider の場合に呼び出す）

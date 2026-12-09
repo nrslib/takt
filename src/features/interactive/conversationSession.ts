@@ -22,6 +22,7 @@ import type {
 import type { WorkflowContext } from './interactive-summary-types.js';
 import type { InteractiveMetadata } from '../tasks/execute/types.js';
 import type { PermissionMode } from '../../core/models/index.js';
+import { AGENT_FAILURE_CATEGORIES } from '../../shared/types/agent-failure.js';
 import type { ImageAttachmentReference } from '../../shared/types/image-attachments.js';
 import type { StreamCallback } from '../../shared/types/provider.js';
 import { getErrorMessage } from '../../shared/utils/index.js';
@@ -430,7 +431,7 @@ export function createConversationSession(options: ConversationSessionOptions): 
           ...(input.confirmManagedProvider ? { confirmManagedProvider: input.confirmManagedProvider } : {}),
         },
       );
-      if (isCurrentTurn()) {
+      if (isCurrentTurn() && result?.failureCategory !== AGENT_FAILURE_CATEGORIES.SESSION_VERIFICATION_FAILED) {
         sessionId = newSessionId;
         selectedResumePending = false;
         if (options.interactiveSessionRecords !== undefined && sessionId !== undefined && recordedSessionId !== sessionId) {

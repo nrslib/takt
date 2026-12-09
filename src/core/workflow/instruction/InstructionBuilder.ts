@@ -25,6 +25,8 @@ import { isNormalOrTeamLeaderWorkflowStep } from '../../models/workflow-types.js
 import { getCompanionInstructionCopy } from '../companion/evidence.js';
 import { renderWorkflowWideRules } from './workflow-wide-rules.js';
 import { formatCommandGateCwd, sanitizeCommandGatePromptText } from '../quality-gates/commandGateMessage.js';
+import { renderMachineCheckPolicy } from '../machine-checks/directives.js';
+import { escapeMachineCheckResultTags, machineCheckDisplayResolver, renderMachineCheckReviewResults } from '../machine-checks/review-results.js';
 
 const CONTEXT_MAX_CHARS = 2000;
 
@@ -256,7 +258,9 @@ export class InstructionBuilder {
 
     // Policy facet content
     const policyContents = this.context.policyContents ?? this.step.policyContents;
-    const policyStrings = policyContents?.map((c) => c.content);
+    const directiveCheckIds = policyContents?.flatMap((content) => content.machineCheckIds ?? []);
+    const displayCheckId = this.context.machineCheckDisplayId ?? machineCheckDisplayResolver(this.context.machineCheckEvidence);
+    const policyStrings = policyContents?.map((policy) => renderMachineCheckPolicy(policy, displayCheckId).content);
     const hasPolicy = !!(policyStrings && policyStrings.length > 0);
     const policyJoined = hasPolicy && policyStrings ? policyStrings.join('\n\n---\n\n') : '';
     const policyContent = hasPolicy
@@ -280,7 +284,7 @@ export class InstructionBuilder {
       : '';
     const failedGateGuidance = this.context.previousOutput?.beforeReportGateGuidance;
 
-    const text = loadTemplate('perform_phase1_message', language, {
+    const variables = {
       phaseContext: renderPhaseContext(this.context.workflowAssignment ?? {
         stepName: this.step.name,
         stepIteration: this.context.stepIteration,
@@ -322,6 +326,17 @@ export class InstructionBuilder {
       instructions,
       hasReportPreparation: reportPreparation.length > 0,
       reportPreparation,
+    };
+    const text = loadTemplate('perform_phase1_message', language, {
+      ...escapeMachineCheckResultTags(variables),
+      machineCheckResults: renderMachineCheckReviewResults({
+        step: this.step,
+        entrySequence: this.context.machineCheckEntrySequence,
+        evidence: this.context.machineCheckEvidence,
+        reviewScope: this.context.reviewScope,
+        displayCheckId,
+        directiveCheckIds: directiveCheckIds ?? [],
+      }),
     });
     const referencedReports = new Map(
       [...workflowRules.injectedReports, ...prepared.injectedReports].map((report) => [`${report.kind ?? 'current'}:${report.reference}`, report]),
@@ -336,6 +351,7 @@ export class InstructionBuilder {
       reportInputs: {
         userInputs: [...this.context.userInputs],
         ...(previousResponsePrepared ? { previousResponse: previousResponsePrepared } : {}),
+        ...(directiveCheckIds === undefined ? {} : { directiveCheckIds }),
       },
     };
   }

@@ -11,9 +11,10 @@ import {
   COMPLETION_RETRY_EVIDENCE_MAX_TOTAL_BYTES,
 } from '../core/workflow/completion-retry-evidence.js';
 
-function scope(paths: readonly string[]): TaskReviewScope {
+function scope(paths: readonly string[], repositoryRoot: string): TaskReviewScope {
   return {
     kind: 'collected',
+    repositoryRoot,
     paths,
     source: { kind: 'working_tree', baseRange: { kind: 'no_commits' } },
   };
@@ -106,7 +107,7 @@ describe('completion retry evidence', () => {
         'src/safe.ts',
         'src/secretary.ts',
         'src/token-bucket.ts',
-      ]),
+      ], cwd),
     });
 
     expect(evidence.status).toBe('collected');
@@ -162,6 +163,7 @@ describe('completion retry evidence', () => {
       cwd,
       reviewScope: {
         kind: 'collected',
+        repositoryRoot: cwd,
         paths: ['removed.ts'],
         source: { kind: 'working_tree', baseRange: { kind: 'branch_base', baseCommit } },
       },
@@ -188,6 +190,7 @@ describe('completion retry evidence', () => {
       cwd,
       reviewScope: {
         kind: 'collected',
+        repositoryRoot: cwd,
         paths: ['changed.ts'],
         source: { kind: 'working_tree', baseRange: { kind: 'branch_base', baseCommit } },
       },
@@ -243,6 +246,7 @@ describe('completion retry evidence', () => {
       cwd,
       reviewScope: {
         kind: 'collected',
+        repositoryRoot: cwd,
         paths: ['changed.ts'],
         source: { kind: 'working_tree', baseRange: { kind: 'base_branch_head' } },
       },
@@ -367,7 +371,7 @@ describe('completion retry evidence', () => {
 
     const evidence = collectCompletionRetryEvidence({
       cwd,
-      reviewScope: scope([...paths, 'oversized.ts']),
+      reviewScope: scope([...paths, 'oversized.ts'], cwd),
     });
 
     expect(Buffer.byteLength(JSON.stringify(evidence), 'utf8'))
@@ -399,6 +403,7 @@ describe('completion retry evidence', () => {
       cwd,
       reviewScope: {
         kind: 'collected',
+        repositoryRoot: cwd,
         paths,
         source: { kind: 'working_tree', baseRange: { kind: 'base_branch_head' } },
       },

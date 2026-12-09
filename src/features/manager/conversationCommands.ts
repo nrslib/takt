@@ -4,6 +4,7 @@ import { ConversationIdSchema, ManagerConversationAssignmentSchema } from '../..
 import { GoalSummarySchema } from '../../infra/goals/schema.js';
 
 export const CLEAR_COMMAND = '/clear';
+export const MAKE_GOAL_COMMAND = '/make-goal';
 
 const id = z.uuid();
 const revision = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
@@ -22,5 +23,7 @@ export const ConversationCommandSchema = z.discriminatedUnion('kind', [
     source: z.enum(['tui', 'slack']).optional(),
   }).strict(),
   ...(['pause_goal', 'resume_goal', 'abort_goal', 'delete_goal'] as const).map((kind) => z.object({ kind: z.literal(kind), goalId: id }).strict()),
+  z.object({ kind: z.literal('delete_director_goal'), target: z.object({ managerId: z.string().regex(/^manager-[a-f0-9]{64}$/u),
+    repositoryDirectory: z.string().refine(isAbsolute), goalId: id }).strict() }).strict(),
   z.object({ kind: z.literal('abort_turn'), operationId: id, generation: revision.optional() }).strict(),
 ]);

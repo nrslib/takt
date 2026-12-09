@@ -51,6 +51,7 @@ import {
   type ReportPhaseRunnerContext,
 } from '../core/workflow/phase-runner.js';
 import type { NormalAgentWorkflowStep, WorkflowStep } from '../core/models/types.js';
+import { AGENT_FAILURE_CATEGORIES } from '../shared/types/agent-failure.js';
 import type { StreamEvent } from '../shared/types/provider.js';
 
 vi.mock('../agents/runner.js', () => ({
@@ -78,7 +79,7 @@ function createContext(
   lastResponse?: string,
   initialSessionId?: string,
   providers: {
-    primaryProvider?: 'claude' | 'codex' | 'opencode' | 'mock';
+    primaryProvider?: 'claude' | 'codex' | 'opencode' | 'kiro' | 'mock';
     fallbackProvider?: 'claude' | 'codex' | 'opencode' | 'mock';
     fallbackModel?: string;
   } = {},
@@ -601,6 +602,46 @@ describe('runReportPhase retry with new session', () => {
     });
     expect(vi.mocked(runAgent)).toHaveBeenCalledOnce();
     expect(vi.mocked(runAgent).mock.calls[0]?.[2]?.sessionId).toBe(sessionId);
+  });
+
+  it('returns a Kiro session verification failure without a fresh report attempt or session update', async () => {
+    const reportDir = join(tmpRoot, '.takt', 'runs', 'sample-run', 'reports');
+    const sessionId = 'persisted-report-session';
+    const diagnostic = 'Kiro session lookup failed.';
+    const ctx = createContext(reportDir, 'Implemented feature X', sessionId, { primaryProvider: 'kiro' });
+    const updatePersonaSession = vi.spyOn(ctx, 'updatePersonaSession');
+    const buildFreshOptions = vi.spyOn(ctx, 'buildNewSessionReportOptions');
+    const buildFallbackOptions = vi.spyOn(ctx, 'buildFallbackReportOptions');
+    queueRunAgentResponses([{
+      persona: 'coder',
+      status: 'error',
+      content: diagnostic,
+      error: diagnostic,
+      failureCategory: AGENT_FAILURE_CATEGORIES.SESSION_VERIFICATION_FAILED,
+      sessionId,
+      timestamp: new Date(),
+    }, {
+      persona: 'coder',
+      status: 'done',
+      content: '# Unexpected fresh report',
+      sessionId: 'fresh-report-session',
+      timestamp: new Date(),
+    }]);
+
+    await expect(generateReportPhase(createStep('02-coder.md'), 1, ctx)).rejects.toMatchObject({
+      failureCategory: AGENT_FAILURE_CATEGORIES.SESSION_VERIFICATION_FAILED,
+      failureMessage: diagnostic,
+      recovery: { requiresFreshPhase1: false },
+    });
+
+    expect(runAgent).toHaveBeenCalledExactlyOnceWith('coder', expect.any(String), expect.objectContaining({
+      resolvedProvider: 'kiro',
+      sessionId,
+    }));
+    expect(buildFreshOptions).not.toHaveBeenCalled();
+    expect(buildFallbackOptions).not.toHaveBeenCalled();
+    expect(updatePersonaSession).not.toHaveBeenCalled();
+    expect(ctx.getSessionId('coder')).toBe(sessionId);
   });
 
   it('deterministic validatorが不正reportをfresh sessionで全文再生成する', async () => {

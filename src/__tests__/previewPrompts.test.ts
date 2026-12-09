@@ -155,6 +155,7 @@ describe('previewPrompts', () => {
     mockResolveReviewScopeBaseRange.mockReturnValue({ kind: 'base_branch_head' });
     mockCollectTaskReviewScope.mockReturnValue({
       kind: 'collected',
+      repositoryRoot: '/project',
       paths: [],
       source: { kind: 'working_tree', baseRange: { kind: 'base_branch_head' } },
     });

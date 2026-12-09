@@ -607,4 +607,33 @@ describe('resolveProviderOptionsWithTrace', () => {
     expect(result.originResolver('deepseekHarness.baseUrl')).toBe('global');
     expect(result.originResolver('codex.networkAccess')).toBe('local');
   });
+
+  // 公開環境変数名 → 取り込み（mode文字列）→ env origin の設定元受け渡し →
+  // 実効値解決 までの境界を通しで検証する。
+  it('kiro.mode の env が step の競合値より優先され実効値に届く', () => {
+    const configDir = getProjectConfigDir(projectDir);
+    mkdirSync(configDir, { recursive: true });
+    writeFileSync(
+      join(configDir, 'config.yaml'),
+      [
+        'provider_options:',
+        '  kiro:',
+        '    mode: default',
+      ].join('\n'),
+      'utf-8',
+    );
+    process.env.TAKT_PROVIDER_OPTIONS_KIRO_MODE = 'spec';
+
+    const resolved = resolveProviderOptionsWithTrace(projectDir);
+    const effective = resolveEffectiveProviderOptions(
+      resolved.source,
+      resolved.originResolver,
+      resolved.value,
+      { kiro: { mode: 'default' } },
+    );
+
+    expect(resolved.originResolver('kiro.mode')).toBe('env');
+    expect(effective?.kiro?.mode).toBe('spec');
+  });
+
 });

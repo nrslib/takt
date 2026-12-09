@@ -1,16 +1,14 @@
 import { useInput, usePaste, type Key } from 'ink';
 import type { useManagerImages } from './useManagerImages.js';
 import type { RefObject } from 'react';
-import { applyEditorKey, commitEditorInput, replaceEditorText, type EditorState } from '../tui/editorState.js';
-import type { useSlashCompletion } from '../tui/useSlashCompletion.js';
+import { applyEditorKey, commitEditorInput, createEditorState, replaceEditorText, type EditorState } from '../tui/editorState.js';
+import type { useConversationSkillCompletion } from '../tui/useConversationSkillCompletion.js';
 import { resolveEditorKey } from '../tui/editorKeys.js';
 import type { ManagerGoalConfirmationTarget, useManagerAbortConfirmation } from './useManagerAbortConfirmation.js';
 import type { SaveManagerAnswer, useManagerQuestionAnswer } from './useManagerQuestionAnswer.js';
 import type { useManagerSummaryApproval } from './useManagerSummaryApproval.js';
 import type { ManagerSelectedTarget, ManagerSelectionCommand, useManagerSelection } from './useManagerSelection.js';
-import { CLEAR_COMMAND } from './conversationCommands.js';
-
-export const MAKE_GOAL_COMMAND = '/make-goal';
+import { CLEAR_COMMAND, MAKE_GOAL_COMMAND } from './conversationCommands.js';
 
 export function useManagerInput({
   exiting, active, registering, savingAnswer, editorRef, edit, submit, onExit, contentWidth, canApprove, abortTurn,
@@ -43,15 +41,15 @@ export function useManagerInput({
   isEpicsOpen: () => boolean;
   openEpics: () => void;
   handleEpicInput: (key: Key) => void;
-  slashCompletion: ReturnType<typeof useSlashCompletion>;
+  slashCompletion: ReturnType<typeof useConversationSkillCompletion>;
   browseTools: (direction: 'toggle' | 'previous' | 'next') => void;
 }): void {
   const { abortTarget } = abortConfirmation;
-  const { answerTarget } = questionAnswer;
+  const { answerTarget, discussion, finishDiscussion } = questionAnswer;
   const { pending, setPending } = summaryApproval;
   const editDraft = (next: EditorState): void => {
     if (!registering.current && pending !== null
-      && answerTarget === null && !selection.isOpen() && abortTarget === null
+      && answerTarget === null && discussion === null && !selection.isOpen() && abortTarget === null
       && next.text !== editorRef.current.text
       && !(next.text.trim() !== '' && [MAKE_GOAL_COMMAND, '/verify', CLEAR_COMMAND].some((command) => command.startsWith(next.text.trim())))) {
       summaryApproval.dismiss(pending);
@@ -64,6 +62,7 @@ export function useManagerInput({
     if (selection.isOpen() || isEpicsOpen()) return;
     if (abortTarget !== null) { onInputUnavailable(abortTarget.kind); return; }
     if (answerTarget !== null) questionAnswer.switchToFreeText();
+    if (answerTarget?.stage === 'report') return;
     editDraft(applyEditorKey(editorRef.current, { kind, text }));
   };
   const pasteText = (text: string): void => {
@@ -85,11 +84,16 @@ export function useManagerInput({
       if (images.paste.routeInput(input, key)) return;
       if (key.ctrl && input === 'v') { images.paste.captureClipboard(); return; }
     }
-    if (key.ctrl && input === 't') {
+    if (discussion !== null && key.escape) {
+      edit(createEditorState(''));
+      finishDiscussion(true);
+      return;
+    }
+    if (discussion === null && key.ctrl && input === 't') {
       openEpics();
       return;
     }
-    if (key.ctrl && (input === 'r' || input === 'g')) {
+    if (discussion === null && key.ctrl && (input === 'r' || input === 'g')) {
       openMenu(input === 'r' ? 'answer' : 'goal');
       return;
     }
@@ -123,7 +127,7 @@ export function useManagerInput({
     }
     const editKey = resolveEditorKey(input, key, contentWidth);
     if (key.ctrl && editKey === null) return;
-    if (answerTarget === null && slashCompletion.handleInput(key, (text) => {
+    if (answerTarget === null && (discussion === null || slashCompletion.active) && slashCompletion.handleInput(key, (text) => {
       editDraft(replaceEditorText(editorRef.current, text));
     })) return;
     // Ink は本文と同じチャンクに入った CR/LF を Enter と分類しない。
@@ -134,7 +138,7 @@ export function useManagerInput({
     if (answerTarget !== null) {
       if (questionAnswer.handleInput(key, submitInput, editorRef, saveAnswer)) return;
     }
-    if (!registering.current && canApprove && answerTarget === null && pending !== null
+    if (!registering.current && canApprove && answerTarget === null && discussion === null && pending !== null
       && (key.escape || (editorRef.current.text === ''
         && (key.upArrow || key.downArrow || (editKey === null && !key.return)
           || (key.return && !key.shift && !key.meta))))) {

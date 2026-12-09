@@ -4,3 +4,14 @@ diff --git a/node_modules/@informalsystems/quint/package.json b/node_modules/@in
 @@ -59,1 +59,1 @@
 -    "adm-zip": "^0.5.16",
 +    "adm-zip": "^0.6.1",
+@@ -71,1 +71,1 @@
+-    "tar": "^7.5.13",
++    "tar": "8.1.2",
+diff --git a/node_modules/@informalsystems/quint/dist/src/apalache.js b/node_modules/@informalsystems/quint/dist/src/apalache.js
+--- a/node_modules/@informalsystems/quint/dist/src/apalache.js
++++ b/node_modules/@informalsystems/quint/dist/src/apalache.js
+@@ -66,1 +65,0 @@
+-const promises_1 = require("stream/promises");
+@@ -295,1 +294,1 @@
+-    res => (0, promises_1.pipeline)(res.body, tar.extract({ cwd: (0, config_1.apalacheDistDir)(apalacheVersion), strict: true })), error => err(`Error fetching ${url}: ${error}`))
++    res => tar.extract({ input: res.body, cwd: (0, config_1.apalacheDistDir)(apalacheVersion), strict: true }), error => err(`Error fetching ${url}: ${error}`))

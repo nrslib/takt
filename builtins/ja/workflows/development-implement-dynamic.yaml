@@ -48,6 +48,8 @@ steps:
     capabilities:
       - edit
     uses: development-core-implement
+    machine_checks:
+      - uses: ai-antipattern/redundant-optional-call
     instruction:
       - $param: implementation_instruction
       - development-implementation-completion
@@ -84,6 +86,8 @@ steps:
     capabilities:
       - edit
     uses: development-core-implement
+    machine_checks:
+      - uses: ai-antipattern/redundant-optional-call
     instruction:
       - $param: reimplementation_instruction
       - development-implementation-completion

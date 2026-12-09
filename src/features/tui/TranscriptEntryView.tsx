@@ -1,15 +1,18 @@
 import { Box, Static, Text, useStdout } from 'ink';
-import chalk from 'chalk';
-import { memo, type ReactElement } from 'react';
+import { Fragment, memo, type ReactElement } from 'react';
 import type { UserMessageColors } from './terminalColors.js';
-import { ASSISTANT_MARKER, THINKING_MARKER, TOOL_MARKER, USER_MARKER, MARKER_WIDTH, formatTranscriptEntryOutput } from './transcriptOutput.js';
+import { ASSISTANT_MARKER, QUEUE_RECEIPT_MARKER, THINKING_MARKER, TOOL_MARKER, USER_MARKER, MARKER_WIDTH, TRANSCRIPT_SEPARATOR,
+  formatTranscriptEntryOutput, formatTranscriptSeparatorOutput, transcriptEntryText } from './transcriptOutput.js';
 
 /** `thinking` and `tool` are the finished work of a turn, committed once ahead of its reply. */
-type TranscriptRole = 'system' | 'user' | 'assistant' | 'thinking' | 'tool';
+type TranscriptRole = 'system' | 'user' | 'assistant' | 'thinking' | 'tool' | 'queue_receipt';
 
 export interface TranscriptEntry {
   readonly role: TranscriptRole;
   readonly content: string;
+  readonly isSpeech?: boolean;
+  /** A failure of this run: drawn with the running takt version under it, never stored with it. */
+  readonly isError?: true;
 }
 
 export interface TranscriptEntryViewProps {
@@ -20,7 +23,6 @@ export interface TranscriptEntryViewProps {
 export interface TranscriptViewProps {
   readonly entries: readonly TranscriptEntry[];
   readonly userMessageColors: UserMessageColors;
-  readonly startupNotice?: string;
 }
 
 /**
@@ -33,7 +35,7 @@ export function TranscriptEntryView({ entry, userMessageColors }: TranscriptEntr
   if (entry.role === 'system') {
     return (
       <Box marginBottom={1} paddingLeft={MARKER_WIDTH}>
-        <Text dimColor>{entry.content}</Text>
+        <Text dimColor>{transcriptEntryText(entry)}</Text>
       </Box>
     );
   }
@@ -61,33 +63,35 @@ export function TranscriptEntryView({ entry, userMessageColors }: TranscriptEntr
     );
   }
 
+  const isQueueReceipt = entry.role === 'queue_receipt';
   return (
     <Box marginBottom={1}>
-      <Text color="white">{ASSISTANT_MARKER}</Text>
-      <Text>{entry.content}</Text>
+      <Text color={isQueueReceipt ? 'gray' : 'white'}>{isQueueReceipt ? QUEUE_RECEIPT_MARKER : ASSISTANT_MARKER}</Text>
+      <Text color={isQueueReceipt ? 'gray' : undefined}>{entry.content}</Text>
     </Box>
   );
 }
 
 /** Commits each entry once, using native TTY wrapping and children-based fallback output. */
-function TranscriptViewComponent({ entries, userMessageColors, startupNotice }: TranscriptViewProps): ReactElement {
+function TranscriptViewComponent({ entries, userMessageColors }: TranscriptViewProps): ReactElement {
   const { stdout } = useStdout();
-  const items = startupNotice === undefined ? entries : [{ role: 'notice' as const, content: startupNotice }, ...entries];
+  const hasSeparatorBefore = (entry: TranscriptEntry, index: number): boolean =>
+    entry.isSpeech === true && entries[index - 1]?.isSpeech === true;
   return (
     <Static
-      items={[...items]}
+      items={[...entries]}
       style={{ width: '100%' }}
-      renderOutput={stdout.isTTY ? (entry) => entry.role === 'notice'
-        ? `${chalk.yellow(entry.content)}\n\n` : formatTranscriptEntryOutput(entry, userMessageColors) : undefined}
+      renderOutput={stdout.isTTY ? (entry, index) =>
+        (hasSeparatorBefore(entry, index) ? formatTranscriptSeparatorOutput(stdout.columns) : '')
+        + formatTranscriptEntryOutput(entry, userMessageColors) : undefined}
     >
-      {(entry, index) => entry.role === 'notice' ? (
-        <Box key={index} marginBottom={1}><Text color="yellow" wrap="wrap">{entry.content}</Text></Box>
-      ) : (
-        <TranscriptEntryView
-          key={index}
-          entry={entry}
-          userMessageColors={userMessageColors}
-        />
+      {(entry, index) => (
+        <Fragment key={index}>
+          {hasSeparatorBefore(entry, index) && <Box height={1} overflow="hidden">
+            <Text color="gray" wrap="hard">{TRANSCRIPT_SEPARATOR}</Text>
+          </Box>}
+          <TranscriptEntryView entry={entry} userMessageColors={userMessageColors} />
+        </Fragment>
       )}
     </Static>
   );

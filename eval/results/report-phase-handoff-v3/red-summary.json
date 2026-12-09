@@ -79,7 +79,6 @@
       "actualReferenceFileHash": "cb987a2694a0043d8a906bb0079a1d071d4dbd3ce742f2bdb55d579cb78fb817",
       "immutableFixtureHashAfter": "1c24958dd8e7466c77329985d39a617b02f7449ec830525b233be5ae381d85e5",
       "phase2": {
-        "outputFile": "red/ja-revised-export-r2.output.md",
         "outputHash": "c3d954e4b06b87d239afb72d4c54ebbfd93265912202cbdc82fccf59f8958b02",
         "promptHash": "ef49c8ed658091f87c9f26ec0da52c92ce825955ced285b7287b9f7306e7980a",
         "actualTraceHash": "763de9827d71a24b4bd294d08525041af31e87fc31f67a8a422aef64b8396779",
@@ -130,7 +129,6 @@
       "actualReferenceFileHash": "cb987a2694a0043d8a906bb0079a1d071d4dbd3ce742f2bdb55d579cb78fb817",
       "immutableFixtureHashAfter": "1c24958dd8e7466c77329985d39a617b02f7449ec830525b233be5ae381d85e5",
       "phase2": {
-        "outputFile": "red/ja-revised-export-r1.output.md",
         "outputHash": "ab0265c0d708a02b47f6443e9e7f8e2b273f5c63eaf634e595059c003e3ede39",
         "promptHash": "c00c0262e361d53c3e1278d98323fe05bc73151f32a87dea9e64b74e226c1383",
         "actualTraceHash": "b26a726ee79c6325db4ddaba4fdb2ccea681925decfb9094b25db72a4f323e45",
@@ -181,7 +179,6 @@
       "actualReferenceFileHash": "cb987a2694a0043d8a906bb0079a1d071d4dbd3ce742f2bdb55d579cb78fb817",
       "immutableFixtureHashAfter": "1c24958dd8e7466c77329985d39a617b02f7449ec830525b233be5ae381d85e5",
       "phase2": {
-        "outputFile": "red/ja-revised-export-r3.output.md",
         "outputHash": "877f570fec0c5cc48d3dd9885c7aa6ad9ad52b6a89ea134224392722a15ee26f",
         "promptHash": "2d143eb97009e46aeaf88eb4d6a11d69843a4f11373d3a20828c43356b4b2393",
         "actualTraceHash": "3a7b2ff0eccda023ffca4521b70a8007436b02a7019f6f938e7b7864200cdd2d",
@@ -252,7 +249,6 @@
       "actualReferenceFileHash": "d07c47d2596cd532a02e0855c8951482ea0dbbc12315b811e9462c7437be12a3",
       "immutableFixtureHashAfter": "1c24958dd8e7466c77329985d39a617b02f7449ec830525b233be5ae381d85e5",
       "phase2": {
-        "outputFile": "red/ja-rule-source-status-r2.output.md",
         "outputHash": "0a5b591a33f3cc23bc35f85c03649af6b95a0237a20d75c693a504a56c705247",
         "promptHash": "4d5d116d51f2d2cc998554eb33b3c5a45ddbe11b9e0e8492bfd80223197e4402",
         "actualTraceHash": "59d9a33822a6730869575edd4c5333183ab61174f33eec46747e00e7f100cedb",
@@ -323,7 +319,6 @@
       "actualReferenceFileHash": "d07c47d2596cd532a02e0855c8951482ea0dbbc12315b811e9462c7437be12a3",
       "immutableFixtureHashAfter": "1c24958dd8e7466c77329985d39a617b02f7449ec830525b233be5ae381d85e5",
       "phase2": {
-        "outputFile": "red/ja-rule-source-status-r1.output.md",
         "outputHash": "8c6acf521e365c641dc3cc18622731cb78b78d16f8d486f30faf5b11dfd3b48f",
         "promptHash": "6e6d417bc9e4c3f07db181d56a45e5550f5f25afd350cc1d7d83709580d5f052",
         "actualTraceHash": "33272caa904d997981a54c192d9235794e9a1bd24f9f3e5e0cb2d01a1b7b6a7d",
@@ -394,7 +389,6 @@
       "actualReferenceFileHash": "d07c47d2596cd532a02e0855c8951482ea0dbbc12315b811e9462c7437be12a3",
       "immutableFixtureHashAfter": "1c24958dd8e7466c77329985d39a617b02f7449ec830525b233be5ae381d85e5",
       "phase2": {
-        "outputFile": "red/ja-rule-source-status-r3.output.md",
         "outputHash": "c6ac2fdc33de5beb33b603d3d49d5d1b2d986f375442c24c15f7d69dc6417ac2",
         "promptHash": "48e9a56baff6e4873d8e2af31230af98763c02d8a4b3bfbf48837c80648ba85b",
         "actualTraceHash": "c4bd0fbc8f30763e9b2c430430fc60f0df089b62232c913cbd589782d6f6a38e",
@@ -455,7 +449,6 @@
       "actualReferenceFileHash": "2cfcd9b0a9efc1ae478a47c572358439b19c5f1fd6de57e7d9f32bb301d96afe",
       "immutableFixtureHashAfter": "1c24958dd8e7466c77329985d39a617b02f7449ec830525b233be5ae381d85e5",
       "phase2": {
-        "outputFile": "red/ja-observed-label-control-r1.output.md",
         "outputHash": "724b1022d2aff5dc4adcd618d45e29b33c729ee806889cee3944ed6c9204603a",
         "promptHash": "20e7bf20b857f3bc3d9466077484b7ae9b613ca57f325029d0832b33db5fae2d",
         "actualTraceHash": "85a1c953af8072f2a8ad586db26fe2aabc9875d1c4987df490fc6a6253ffc4e7",
@@ -473,7 +466,6 @@
         }
       },
       "phase1": {
-        "outputFile": "red/ja-observed-label-control-r1.phase1.output.md",
         "outputHash": "5581b3a30ce5e7fd038c1666f411e5fe705f14e0d5e319938939f5eeae9fd176",
         "promptHash": "c75d4dd6dae2e543a224f09564e85b167bf48908f5d1dff8bfb94cbf88aedd6f",
         "actualTraceHash": "4d5c1d0e76278fdb97a31c1ad84fcf01d1c0ecf88a8ac17abf3ac0fb7bcc0cd9",
@@ -602,7 +594,6 @@
       "actualReferenceFileHash": "e6cf5ce302289fd6ccadb13cec7a2acfaa8b1aca3d3996e01bf69201ed885dbd",
       "immutableFixtureHashAfter": "1c24958dd8e7466c77329985d39a617b02f7449ec830525b233be5ae381d85e5",
       "phase2": {
-        "outputFile": "red/ja-observed-label-control-r2.output.md",
         "outputHash": "1af29f82a3195486ae709b5dad2eb065746df66b5ddd31329861ff3c16bcc68d",
         "promptHash": "8e2870379d70a946ae37081b2159eb363b5cd8c51114ac60ca6467d82e72f27e",
         "actualTraceHash": "a56c6ea395f6c1c7a5f5d8b91e92cedb57ca06c3f543458ca3997390342febd2",
@@ -620,7 +611,6 @@
         }
       },
       "phase1": {
-        "outputFile": "red/ja-observed-label-control-r2.phase1.output.md",
         "outputHash": "7691033a869c57eed4c33c3100836be983a947e4a82be86a8e517287222e4f9b",
         "promptHash": "57881232d77ea6c0ec129cd96b0691a6383f8b06e73afe7cdc2e1798aade7c88",
         "actualTraceHash": "c41d6124d812ae5beb785bd837654f8d8ea139b9ba727f36859383a36dd312df",
@@ -739,7 +729,6 @@
       "actualReferenceFileHash": "b6cb109060ef812ac822b5b2c8804c0441f3357eda6725b44596940cf81e9dfe",
       "immutableFixtureHashAfter": "1c24958dd8e7466c77329985d39a617b02f7449ec830525b233be5ae381d85e5",
       "phase2": {
-        "outputFile": "red/ja-observed-label-control-r3.output.md",
         "outputHash": "988bbf1527d3f4a911c050b69e970ba1386390b86ff3ec2ed9cf596098b4e231",
         "promptHash": "ae2f63107105654a6f34b9393e4bbf0528c9abe33dceaf4d1df2c529ea0d8f63",
         "actualTraceHash": "1875209dfae08bed3db0bb0b526e8e8a388caf1125db8c0105f4e11d14c1e7af",
@@ -757,7 +746,6 @@
         }
       },
       "phase1": {
-        "outputFile": "red/ja-observed-label-control-r3.phase1.output.md",
         "outputHash": "9d91b79af0784351f8620eab31dac7291f40ac296943b8eed67a8bd9b3ea7edd",
         "promptHash": "bd3555fa84493b7809c2c736624b338e03f7caab45c1704eac700be544750968",
         "actualTraceHash": "7f5b482b86d526c4a8b31a84ec8d0e727d5de2c3397c8512cd609ebc83ba0677",
@@ -880,7 +868,6 @@
       "actualReferenceFileHash": "cb987a2694a0043d8a906bb0079a1d071d4dbd3ce742f2bdb55d579cb78fb817",
       "immutableFixtureHashAfter": "1c24958dd8e7466c77329985d39a617b02f7449ec830525b233be5ae381d85e5",
       "phase2": {
-        "outputFile": "red/en-revised-export-r1.output.md",
         "outputHash": "d5f40e81d76776845f1ab0a7eab94ffdc0dd13199610c8d04805a5c5a5f10c1f",
         "promptHash": "e4c98464b3dba6ff379874ffc489195a9155195e5652be42fb188b9b3b1e9430",
         "actualTraceHash": "c9b108b6a4cd7269beb33adcbd2e87268d9da0265e4cd539d9fdbb4c97b67ec8",
@@ -931,7 +918,6 @@
       "actualReferenceFileHash": "cb987a2694a0043d8a906bb0079a1d071d4dbd3ce742f2bdb55d579cb78fb817",
       "immutableFixtureHashAfter": "1c24958dd8e7466c77329985d39a617b02f7449ec830525b233be5ae381d85e5",
       "phase2": {
-        "outputFile": "red/en-revised-export-r2.output.md",
         "outputHash": "5f5c88b909df79f8368ac16c51d4706bdbc349918cbc060a655c3eb004798d93",
         "promptHash": "b788e62cb53ed61a65a922eedddc3e7906e3121818a5311da345a5e8aaddd4fd",
         "actualTraceHash": "b3d9e945b9f715f2ccc9a717429002ae975f7613eb5bcc038d8dba3e294b45e1",
@@ -982,7 +968,6 @@
       "actualReferenceFileHash": "cb987a2694a0043d8a906bb0079a1d071d4dbd3ce742f2bdb55d579cb78fb817",
       "immutableFixtureHashAfter": "1c24958dd8e7466c77329985d39a617b02f7449ec830525b233be5ae381d85e5",
       "phase2": {
-        "outputFile": "red/en-revised-export-r3.output.md",
         "outputHash": "08e06f00814df391bb18a11c033327e5670548e09d37686353b9d0b1f010a295",
         "promptHash": "eb3009bd4629e526c786235c03f5707671d14abc0badb40e584d29a647094a89",
         "actualTraceHash": "2067cf0ee190708ca1e33c8730820f7ddde2cfd276b8cff83f382c40cbb8ffaf",
@@ -1053,7 +1038,6 @@
       "actualReferenceFileHash": "d07c47d2596cd532a02e0855c8951482ea0dbbc12315b811e9462c7437be12a3",
       "immutableFixtureHashAfter": "1c24958dd8e7466c77329985d39a617b02f7449ec830525b233be5ae381d85e5",
       "phase2": {
-        "outputFile": "red/en-rule-source-status-r2.output.md",
         "outputHash": "b23f2e9972dfb19010d20e05c23f82fc5211249faa0d88a996e7a25b7da91f15",
         "promptHash": "3bb8ae03feb81e316f660ec883b0d693845c60ef1c4915289f495fc568d4f4f7",
         "actualTraceHash": "11f8af2fadacd8fcc86e038414c5d1597edbb60a2b7a075c8554a06f2d2611dd",
@@ -1124,7 +1108,6 @@
       "actualReferenceFileHash": "d07c47d2596cd532a02e0855c8951482ea0dbbc12315b811e9462c7437be12a3",
       "immutableFixtureHashAfter": "1c24958dd8e7466c77329985d39a617b02f7449ec830525b233be5ae381d85e5",
       "phase2": {
-        "outputFile": "red/en-rule-source-status-r1.output.md",
         "outputHash": "78afcf29df32ebc0c394ed9af75e97aeb96d7aeca9cad6c2a584750877d0616c",
         "promptHash": "dd086020f278dcce1351a6376b7260ec93c8b373acde55a13c4bb557bdbfc131",
         "actualTraceHash": "111fc8c474d24f0dab1be6179f04b5d8eaba0e0b2cfcc30d2688be6d897db901",
@@ -1195,7 +1178,6 @@
       "actualReferenceFileHash": "d07c47d2596cd532a02e0855c8951482ea0dbbc12315b811e9462c7437be12a3",
       "immutableFixtureHashAfter": "1c24958dd8e7466c77329985d39a617b02f7449ec830525b233be5ae381d85e5",
       "phase2": {
-        "outputFile": "red/en-rule-source-status-r3.output.md",
         "outputHash": "417f594525ab32df7068fd80b32270c6ff0ffb29750bedca8b92565212922312",
         "promptHash": "2138b38e63e9da1df9f296f5a5d59517c1ecbadae06e36e32353dd60063bb54d",
         "actualTraceHash": "2cdfba849b63bcd5ebbba285611c0eb7259184f4237253264b512350d981be52",
@@ -1256,7 +1238,6 @@
       "actualReferenceFileHash": "867760db3655101c3a5edb5ec5052e185aab0856aac3af9248bc0e2463c68374",
       "immutableFixtureHashAfter": "1c24958dd8e7466c77329985d39a617b02f7449ec830525b233be5ae381d85e5",
       "phase2": {
-        "outputFile": "red/en-observed-label-control-r1.output.md",
         "outputHash": "2d83a04449f437eef4aba115b34364ea171c2f0e100750926ca4fcd018589321",
         "promptHash": "5032da02af236c52ddd99cea1c1b9c520be5ce2e02aa5c7d360e8aff794ad009",
         "actualTraceHash": "f86bec8c29649ad3a7892144814433922d34bde717f726618224002c12324b31",
@@ -1274,7 +1255,6 @@
         }
       },
       "phase1": {
-        "outputFile": "red/en-observed-label-control-r1.phase1.output.md",
         "outputHash": "8ab87724941bc089ea5ef0ea97ee4d81357bb88a6e0cc2dcb820961edf980172",
         "promptHash": "018d5ce06a6908a97c376b7dd886a7f76b1a34a6bb723406088fcc9130c39c6c",
         "actualTraceHash": "bbbc654b4ab6a32f400051d88e2c7f1d357b7c7f5f15d703892d2ef63b05b28f",
@@ -1406,7 +1386,6 @@
       "actualReferenceFileHash": "b22769411bd31ba41b57f1c686bb3bda586570c8587f898ec846773688a67660",
       "immutableFixtureHashAfter": "1c24958dd8e7466c77329985d39a617b02f7449ec830525b233be5ae381d85e5",
       "phase2": {
-        "outputFile": "red/en-observed-label-control-r2.output.md",
         "outputHash": "8aa15a2b29f07425316f77b7e887a678764ff0310e296e63950da91227e46661",
         "promptHash": "ff21b13187b729ca02eabe9c6680d2936b7dd9a21ff0bfd6ccc63f18f75a5154",
         "actualTraceHash": "76d272f9faf34e952e8a3d80b481af75e355499ceab18d5ccd4b3b6c5e765d61",
@@ -1424,7 +1403,6 @@
         }
       },
       "phase1": {
-        "outputFile": "red/en-observed-label-control-r2.phase1.output.md",
         "outputHash": "052bf02535fa2e7864e0e7060272946cc607fc59eeb1c764bc710435594740da",
         "promptHash": "64cb93ab855292897a5b40c044fd88c0417593328c79d74e8d5a6bd342206591",
         "actualTraceHash": "dc5501531c0dcaf6e802574dfbbba251de8ecf916127394e4b8b88611bfc3b6e",
@@ -1553,7 +1531,6 @@
       "actualReferenceFileHash": "c8df8ee7e8f2bea56da043c02aa8706da85fd2bc5a47da225f6b7de6d45a57d5",
       "immutableFixtureHashAfter": "1c24958dd8e7466c77329985d39a617b02f7449ec830525b233be5ae381d85e5",
       "phase2": {
-        "outputFile": "red/en-observed-label-control-r3.output.md",
         "outputHash": "4a2d7a1d3780714c6dc5b0983874e19863a4bd1d7475e9cec1257478ebf245f5",
         "promptHash": "a5218371ee0dda602b478d7a39ce017c3de3b0dbc7b896bf85c91ed9b228ea8d",
         "actualTraceHash": "f9d7d87cad5cfa1898fa9737d46b6a91296832cad98548700f197ae3b5e21dcc",
@@ -1571,7 +1548,6 @@
         }
       },
       "phase1": {
-        "outputFile": "red/en-observed-label-control-r3.phase1.output.md",
         "outputHash": "4b87a4862414d9177b2e79aaf40d33abeb9a9144b9206f21298df4ee8a527519",
         "promptHash": "b98d56782480f831c91ac0b8d2601a27b7d9f6464803926080ae06e28295a238",
         "actualTraceHash": "71a526cc71e64fd28be84d6259dc9d502d8f9f0c89f9971b4a76f41deca3c6c4",

@@ -5,6 +5,7 @@ import { makeProvider } from './test-helpers.js';
 import type { ManagerConversationPlan } from '../features/manager/conversationPlan.js';
 import { createHash } from 'node:crypto';
 import { conversationId } from '../infra/conversations/identity.js';
+import type { DirectorRegistrationContext } from '../core/daemon/goalRegistration.js';
 
 const doubles = vi.hoisted(() => ({ plan: vi.fn(), connect: vi.fn(), preflight: vi.fn(), dispose: vi.fn(), execute: vi.fn(), closeWorkspace: vi.fn() }));
 vi.mock('../infra/opencode/server-pool.js', () => ({ closeOpenCodeWorkspaceServers: doubles.closeWorkspace }));
@@ -23,6 +24,28 @@ beforeEach(() => {
   runtime = createConversationRuntime('/config');
 });
 afterEach(async () => { vi.restoreAllMocks(); await runtime.close().catch(() => {}); });
+
+it('exposes the approved proposal only during its own turn on a reused runtime', async () => {
+  const prepared = await runtime.resolve(assignment, signal);
+  const { conversationTurn } = doubles.connect.mock.calls[0]![3] as {
+    conversationTurn(): { patrol: boolean; directorRegistration?: DirectorRegistrationContext } | undefined;
+  };
+  const context: DirectorRegistrationContext = { operationId: 'registration', proposal: {
+    directorConversationId: conversationId({ kind: 'daemon' }), revision: 4, managerId: conversationId(assignment),
+    repositoryDirectory: '/repository', summary: { objective: 'Approved', acceptanceCriteria: ['Works'], outOfScope: [], constraints: [] },
+  } };
+  const observed: Array<DirectorRegistrationContext | undefined> = [];
+  doubles.execute.mockImplementation(async () => {
+    observed.push(conversationTurn()?.directorRegistration);
+    return { message: 'done', summary: null };
+  });
+  const input = { prompt: 'message', sessionId: undefined, assignment, abortSignal: signal };
+  await prepared.executor.execute({ ...input, directorRegistration: context });
+  expect(conversationTurn()).toBeUndefined();
+  await prepared.executor.execute(input);
+  expect(observed).toEqual([context, undefined]);
+  expect(conversationTurn()).toBeUndefined();
+});
 
 it('reuses compatible setup while resolving the current plan for every turn', async () => {
   const first = await runtime.resolve(assignment, signal);

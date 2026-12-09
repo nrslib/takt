@@ -1,4 +1,5 @@
 import type { ManagerResultEvent } from './managerResult.js';
+import type { ApprovedDirectorGoal } from './goalRegistration.js';
 import type { WaitCommandCompleted } from './waitCommand.js';
 import type { EpicEvent } from './epicEvent.js';
 import type { ConversationActor, DirectorMessageOrigin } from '../../infra/conversations/schema.js';
@@ -42,7 +43,7 @@ export type TurnEvent =
   | { kind: 'human_command'; command: HumanCommand; speaker: ConversationActor; agentOverrides?: AssistantCliOverrides }
   | { kind: 'inquiry_answer'; command: Extract<ConversationCommand, { kind: 'answer_question' }> }
   | { kind: 'task_completed' | 'task_failed'; task: TaskRef; result: GoalTaskResult }
-  | { kind: 'director_message'; directorConversationId: string; text: string; origin?: DirectorMessageOrigin; humanInstructionAt?: string; repositoryDirectory?: string; inquiryAnswer?: { questionId: string; question?: string; answer: NonNullable<GoalQuestion['answer']> } }
+  | { kind: 'director_message'; directorConversationId: string; text: string; origin?: DirectorMessageOrigin; humanInstructionAt?: string; repositoryDirectory?: string; imageAttachmentIds?: string[]; registration?: ApprovedDirectorGoal; inquiryAnswer?: { questionId: string; question?: string; answer: NonNullable<GoalQuestion['answer']> } }
   | { kind: 'goal_pr_failed'; repositoryDirectory: string; goalId: string; expectedSha: string; reason: string }
   | { kind: 'goal_registered'; repositoryDirectory: string; goalId: string }
   | { kind: 'goal_resumed'; repositoryDirectory: string; goalId: string; origin?: GoalExecutionOrigin }

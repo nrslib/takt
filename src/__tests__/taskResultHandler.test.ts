@@ -14,8 +14,11 @@ import {
   persistTaskResult,
 } from '../features/tasks/execute/taskResultHandler.js';
 import { TaskRunner } from '../infra/task/runner.js';
+import { TaskExecutionSupersededError } from '../infra/task/taskExecutionOwnership.js';
 import { resolveTaskExecution } from '../features/tasks/execute/resolveTask.js';
 import { executeTaskAndCompleteWithDetails } from '../features/tasks/execute/taskExecution.js';
+
+const RUNNING_VERSION_NOTE = `[takt ${(JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version: string }).version}]`;
 
 const taskNames = [
   { name: 'alpha', displayName: 'alpha' },
@@ -53,6 +56,27 @@ describe('persistExceededTaskResult', () => {
     if (existsSync(testDir)) {
       // Let worker IPC responses run between synchronous persistence tests.
       await rm(testDir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([false, true])('preserves claim ownership through the exceeded handler (old claim=%s)', (oldClaim) => {
+    const original = claimSavedTask('task-a');
+    runner.forceFailRunningTask(original.name, { error: 'retry' });
+    runner.requeueTask(original.name, ['failed']);
+    const current = runner.claimNextTasks(1)[0]!;
+    expect(current.executionId).toBeDefined();
+    expect(current.executionId).not.toBe(original.executionId);
+    const before = readFileSync(runner.getTasksFilePath(), 'utf8');
+    const persist = () => persistExceededTaskResult(runner, oldClaim ? original : current, {
+      currentStep: 'work', newMaxSteps: 4, currentIteration: 4,
+    });
+    if (oldClaim) {
+      expect(persist).toThrow(TaskExecutionSupersededError);
+      expect(readFileSync(runner.getTasksFilePath(), 'utf8')).toBe(before);
+    } else {
+      persist();
+      expect(loadTasksFile(testDir).tasks[0]).toMatchObject({ status: 'exceeded', execution_id: current.executionId,
+        start_step: 'work', exceeded_max_steps: 4, exceeded_current_iteration: 4 });
     }
   });
 
@@ -100,7 +124,7 @@ describe('persistExceededTaskResult', () => {
           break;
         case 'failed':
           persistTaskResult(runner, result, options);
-          expectedLog = chalk.red(`[ERROR] Task "${displayName}" failed`);
+          expectedLog = chalk.red(`[ERROR] Task "${displayName}" failed ${RUNNING_VERSION_NOTE}`);
           break;
         case 'pr_failed':
           persistPrFailedTaskResult(runner, result, 'PR failed', options);
@@ -144,7 +168,7 @@ describe('persistExceededTaskResult', () => {
       });
       if (emitStatusLog) {
         const renderedMessage = message.replace(name, displayName);
-        expect(console.log).toHaveBeenCalledExactlyOnceWith(chalk.red(`[ERROR] Task "${displayName}" error: ${renderedMessage}`));
+        expect(console.log).toHaveBeenCalledExactlyOnceWith(chalk.red(`[ERROR] Task "${displayName}" error: ${renderedMessage}${renderedMessage.includes('\n') ? '\n' : ' '}${RUNNING_VERSION_NOTE}`));
       } else {
         expect(console.log).not.toHaveBeenCalled();
       }

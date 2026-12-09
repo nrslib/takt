@@ -18,6 +18,7 @@ import type { ImageAttachmentReference } from '../../shared/types/image-attachme
 import { expandImageAttachmentPlaceholders } from '../../infra/providers/imageAttachmentPrompt.js';
 import { withProgressNotesGuidance } from '../../shared/prompts/progress-notes.js';
 import { getLabel } from '../../shared/i18n/index.js';
+import type { DirectorRegistrationContext } from '../../core/daemon/goalRegistration.js';
 
 const managerToolNames = [
   ...TAKT_MCP_MANAGER_TOOL_NAMES, 'takt_pause_goal', 'takt_resume_goal', 'takt_abort_goal',
@@ -31,6 +32,7 @@ const addRepositoryTools = new Set([
 ]);
 
 export interface ManagerTurnInput {
+  directorRegistration?: DirectorRegistrationContext;
   openCodeWorkspaceAccess?: import('../../infra/providers/types.js').OpenCodeWorkspaceAccess;
   requestDaemon?: (request: DaemonStateRequest) => Promise<DaemonStateReply>;
   operationId?: string;
@@ -59,7 +61,8 @@ export function createManagerTurnExecutor(cwd: string, plan: ManagerConversation
         const identify = createToolEventIdentifier();
         if (input.verify !== undefined) return verifyManagerConversation(cwd, plan, input, input.verify, identify);
         let assignment = input.assignment;
-        const reporter = createTurnActivityReporter((activity) => input.onActivity?.(activity), (message) => input.onText?.(message));
+        const reporter = createTurnActivityReporter((activity) => input.onActivity?.(activity), (message) => input.onText?.(message),
+          plan.ctx.provider.nativeStructuredOutputToolName);
         const servers = plan.ctx.mcpServers === undefined ? undefined : Object.fromEntries(
           Object.entries(plan.ctx.mcpServers).map(([name, config]) => [name,
             assignment === undefined || name !== TAKT_MANAGER_MCP_SERVER_NAME ? config : withManagerAssignment(config, assignment)]),
@@ -116,7 +119,7 @@ export function createManagerTurnExecutor(cwd: string, plan: ManagerConversation
                 } catch { return; }
               }
             },
-          }, input.patrol ? undefined : input.recovery?.invalidateSession, reporter.discard);
+          }, input.patrol ? undefined : input.recovery?.invalidateSession, reporter.discard, input.directorRegistration === undefined);
           signal.throwIfAborted();
           return { ...parseManagerResponse(response, plan.ctx.providerType),
             sessionId: response.sessionId, assignment };

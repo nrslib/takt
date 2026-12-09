@@ -5,6 +5,8 @@
  * Activated only when TAKT_NOTIFY_WEBHOOK environment variable is set.
  */
 
+import { withTaktVersion } from './taktVersionNote.js';
+
 export const WEBHOOK_ENV_KEY = 'TAKT_NOTIFY_WEBHOOK';
 const TIMEOUT_MS = 10_000;
 
@@ -13,22 +15,30 @@ const TIMEOUT_MS = 10_000;
  *
  * Never throws: errors are written to stderr so the caller's flow is not disrupted.
  */
-export async function sendSlackNotification(webhookUrl: string, message: string): Promise<void> {
+export async function sendSlackNotification(webhookUrl: string, message: string, signal?: AbortSignal): Promise<void> {
+  await sendSlackNotificationWithStatus(webhookUrl, message, signal);
+}
+
+/** Report whether Slack accepted a post when a caller owns a durable delivery receipt. */
+export async function sendSlackNotificationWithStatus(webhookUrl: string, message: string, signal?: AbortSignal): Promise<boolean> {
   try {
+    const timeout = AbortSignal.timeout(TIMEOUT_MS);
     const response = await fetch(webhookUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ text: message }),
-      signal: AbortSignal.timeout(TIMEOUT_MS),
+      signal: signal === undefined ? timeout : AbortSignal.any([signal, timeout]),
     });
 
     if (!response.ok) {
       process.stderr.write(
-        `Slack webhook failed: HTTP ${String(response.status)}\n`,
+        `${withTaktVersion(`Slack webhook failed: HTTP ${String(response.status)}`)}\n`,
       );
     }
+    return response.ok;
   } catch {
-    process.stderr.write('Slack webhook connection failed\n');
+    if (!signal?.aborted) process.stderr.write(`${withTaktVersion('Slack webhook connection failed')}\n`);
+    return false;
   }
 }
 

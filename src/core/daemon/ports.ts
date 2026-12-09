@@ -48,7 +48,7 @@ export interface TurnQueues {
 export interface ConversationTurns {
   // outcome は確定（settled）したターンだけに付ける。確定前の結果は apply が配送するため、読取が先回りして表示させない。
   readTurns(conversationId: string): Promise<readonly { operationId: string; message?: string; acceptedSequence: number; pending: boolean;
-    outcome?: TurnOutcome }[]>;
+    outcome?: TurnOutcome; directorGoalDeletion?: true }[]>;
 }
 
 /** daemon の保存所有者。apply は turn と change.operationId で冪等にする。 */
@@ -76,7 +76,7 @@ export interface TurnRunner {
  */
 export interface DaemonStateOwner {
   handle(turn: TurnIdentity, request: DaemonStateRequest, signal: AbortSignal,
-    context?: ManagerResultEvent | { kind: 'human_instruction'; occurredAt: string }): Promise<DaemonStateReply>;
+    context?: ManagerResultEvent | { kind: 'human_instruction'; occurredAt: string } | { kind: 'human_approval'; revision: number }): Promise<DaemonStateReply>;
 }
 
 /** 進捗・終了と、daemon が所有する限定状態の操作だけを受ける。 */

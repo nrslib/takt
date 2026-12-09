@@ -1,6 +1,6 @@
 import { toDisplayText } from '../tui/displayText.js';
 import { getLabel } from '../../shared/i18n/index.js';
-import type { PendingQuestion } from './inquiryAnswer.js';
+import { questionProject, type PendingQuestion } from './inquiryAnswer.js';
 
 const GOAL_NAME_LIMIT = 24;
 const INQUIRY_SUMMARY_LIMIT = 40;
@@ -30,5 +30,5 @@ export function formatInquirySummary(body: string): string {
 export function formatPendingQuestion(pending: PendingQuestion, lang: 'en' | 'ja'): string {
   const { question } = pending;
   const objective = pending.goalId === null ? getLabel('manager.inquiryNoGoal', lang) : pending.objective;
-  return `${getLabel(`manager.inquiryKinds.${question.kind ?? 'question'}`, lang)}: ${formatGoalName(objective)} — ${formatInquirySummary(question.body)}`;
+  return `${getLabel(`manager.inquiryKinds.${question.kind ?? 'question'}`, lang)}: ${formatInquirySummary(question.body)} · ${question.id.slice(0, 8)} · ${formatGoalName(objective)} · ${formatGoalName(questionProject(pending))}`;
 }

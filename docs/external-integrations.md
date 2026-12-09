@@ -22,6 +22,12 @@ Workflows, facets, and scripts for using a particular development method with TA
 |-------------|-------------|
 | [ScopeBlind/examples/takt-workflow-receipts](https://github.com/ScopeBlind/examples/tree/main/takt-workflow-receipts) | Adds Ed25519-signed receipts and Cedar policy enforcement via an MCP server declared in a step's `mcp_servers` (the transport must first be allowed through the `workflow_mcp_servers` config policy). Receipts sit alongside TAKT's NDJSON logs and can be verified offline. No TAKT core changes required. |
 
+## Run Monitoring
+
+| Integration | Description |
+|-------------|-------------|
+| [kanae-chaika/takt-dashboard](https://github.com/kanae-chaika/takt-dashboard) | A read-only local web dashboard for watching runs started from the CLI across repositories and worktrees. Shows the timeline, judge results, provider switches, and reports. No dependencies. Install with `npm install -g takt-dashboard`. |
+
 ## Runtime MCP vs legacy workflow `mcp_servers`
 
 TAKT has two MCP configuration modes:

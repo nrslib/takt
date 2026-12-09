@@ -3,6 +3,7 @@ import {
   applyEditorKey,
   commitEditorInput,
   createEditorState,
+  rememberEditorText,
   replaceEditorText,
   type EditorKey,
   type EditorState,
@@ -376,6 +377,43 @@ describe('TUI editor state', () => {
       expect(press(createEditorState(''), { kind: 'deleteToLineEnd' })).toEqual(
         createEditorState(''),
       );
+    });
+  });
+
+  describe('rememberEditorText', () => {
+    it.each([2, 100])('keeps the selected history entry and its stashed draft after adding an entry to %i items', (count) => {
+      const entries = Array.from({ length: count }, (_, index) => `message ${index}`);
+      const state = replaceEditorText(editorWithHistory(entries), 'original draft');
+      const recalled = press(state, { kind: 'up', contentWidth: WIDE });
+      const browsing = press(press(recalled, { kind: 'left' }), { kind: 'insert', text: ' edited' });
+
+      const remembered = rememberEditorText(browsing, 'discussion draft');
+
+      expect(remembered.text).toBe(browsing.text);
+      expect(remembered.cursor).toBe(browsing.cursor);
+      const discussion = press(remembered, { kind: 'down', contentWidth: WIDE });
+      expect(discussion.text).toBe('discussion draft');
+      expect(press(discussion, { kind: 'down', contentWidth: WIDE }).text).toBe('original draft');
+    });
+
+    it.each([undefined, 'edited oldest item'])('restores the draft and preserves any edit (%s) when the oldest item is displaced', (edited) => {
+      const entries = Array.from({ length: 100 }, (_, index) => `message ${index}`);
+      let browsing = replaceEditorText(editorWithHistory(entries), 'original draft');
+      for (let index = 0; index < entries.length; index++) {
+        browsing = applyEditorKey(browsing, { kind: 'up', contentWidth: WIDE });
+      }
+      expect(browsing.text).toBe(entries[0]);
+
+      const editedBrowsing = edited === undefined ? browsing : replaceEditorText(browsing, edited);
+      const remembered = rememberEditorText(editedBrowsing, 'discussion draft');
+
+      expect(remembered.text).toBe('original draft');
+      expect(remembered.cursor).toBe(remembered.text.length);
+      const recoveredEdit = edited === undefined ? [] : [edited];
+      expect(remembered.history).toEqual([...entries.slice(1 + recoveredEdit.length), ...recoveredEdit, 'discussion draft']);
+      const discussion = press(remembered, { kind: 'up', contentWidth: WIDE });
+      expect(discussion.text).toBe('discussion draft');
+      expect(press(discussion, { kind: 'up', contentWidth: WIDE }).text).toBe(edited ?? entries.at(-1));
     });
   });
 

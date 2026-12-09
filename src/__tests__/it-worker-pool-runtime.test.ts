@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import * as fs from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { runWithWorkerPool } from '../features/tasks/execute/parallelExecution.js';
 import { BuiltinProjectRuntime } from '../features/workerPool/builtinProjectRuntime.js';
 import { GoalStore } from '../infra/goals/store.js';
 import { TaskRunner } from '../infra/task/runner.js';
@@ -23,10 +24,25 @@ import { setGoalExecutionStatus } from '../infra/goals/execution.js';
 import type { TaskRecord } from '../infra/task/schema.js';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import type { GoalTaskResult } from '../infra/goals/schema.js';
+
+// File lock creates `${lockPath}.${pid}.${uuid}.tmp` and publishes it with linkSync.
+// Match both the published lock and its temporary candidate so injected open/write failures still land.
+function isLockOpenTarget(path: unknown, lockPath: string): boolean {
+  if (typeof path !== 'string') return false;
+  if (path === lockPath) return true;
+  const prefix = `${lockPath}.`;
+  if (!path.startsWith(prefix) || !path.endsWith('.tmp')) return false;
+  const [pid, uuid, ...rest] = path.slice(prefix.length, -'.tmp'.length).split('.');
+  return rest.length === 0 && /^\d+$/.test(pid ?? '')
+    && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(uuid ?? '');
+}
 
 const doubles = vi.hoisted(() => ({ execute: vi.fn(), preflight: vi.fn(), terminate: vi.fn(), cleanup: vi.fn() }));
 vi.mock('../features/tasks/execute/runTaskExecution.js', () => ({ executeRunTaskAndCompleteWithDetails: doubles.execute }));
-vi.mock('../features/tasks/execute/providerPreflight.js', () => ({ checkQueuedTaskProviders: doubles.preflight }));
+vi.mock('../features/tasks/execute/providerPreflight.js', () => ({
+  checkQueuedTaskProviders: doubles.preflight, checkPendingTaskProviders: async () => {},
+}));
 vi.mock('node:fs', async (original) => {
   const actual = await original<typeof import('node:fs')>();
   return { ...actual, openSync: vi.fn(actual.openSync), writeFileSync: vi.fn(actual.writeFileSync), closeSync: vi.fn(actual.closeSync) };
@@ -133,6 +149,141 @@ afterEach(async () => {
   vi.restoreAllMocks();
   await runtime.close();
   rmSync(cwd, { recursive: true, force: true });
+});
+
+async function queuePreparedPullRequest() {
+  const goal = goalRecord();
+  const pr = { number: 313, url: 'https://github.com/example/project/pull/313' };
+  const sha = 'a'.repeat(40);
+  const goals = new GoalStore(cwd);
+  await goals.update(goal.id, (saved) => ({ ...saved, status: 'awaiting_merge', pullRequest: pr, completion: {
+    goalBranch: goal.branch, goalSha: sha, targetBranch: goal.integrationBranch, summary: 'done', instructions: [],
+    changeSummary: { filesChanged: 0, files: [], additions: 0, deletions: 0, truncated: false, totalsTruncated: false },
+  } }));
+  const preparation = runner.enqueuePrMergeTask({ goalId: goal.id, prUrl: pr.url + '/?view=1#changes', prNumber: pr.number,
+    headBranch: goal.branch, baseBranch: goal.integrationBranch, headSha: sha, headRepositoryUrl: 'git@github.com:example/project.git',
+    headRepositoryPushUrls: ['git@github.com:example/project.git'], until: 'prepare', workflow: 'pr-merge', method: 'squash',
+    worktreePath: join(cwd, 'clone'), threatCheckMaxDiffBytes: 1000 });
+  const result: GoalTaskResult = { success: true, interrupted: false, workflowResult: 'completed',
+    mergeOutcome: 'prepared', preparedPrHeadSha: sha };
+  const runSlug = 'prepared-pr-313';
+  return { goal, pr, preparation, result, runSlug };
+}
+
+it('persists the prepared goal event and frees the builtin slot before a slow Webhook, including shutdown', async () => {
+  const { goal, pr, preparation, result, runSlug } = await queuePreparedPullRequest();
+  const finishedAt = new Date().toISOString();
+  const goals = new GoalStore(cwd);
+  const nextGoalId = randomUUID();
+  await goals.create({ ...goal, id: nextGoalId });
+  const next = runner.addTask('next', { goal_id: nextGoalId });
+  doubles.execute.mockImplementation(async (task: TaskInfo, executingRunner: TaskRunner) => {
+    const isPreparation = task.name === preparation.name;
+    const effectiveRun = isPreparation ? runSlug : 'next-task';
+    const running = executingRunner.updateRunningTaskExecution(task.name, { runSlug: effectiveRun });
+    const completion = isPreparation ? result : { success: true, interrupted: false, workflowResult: 'completed' as const };
+    executingRunner.completeTask({ task: running, success: true, completion, response: 'done', executionLog: [],
+      startedAt: finishedAt, completedAt: finishedAt });
+    return { completion, runSlug: effectiveRun };
+  });
+  const notice = deferred<{ events: ReturnType<typeof readManagerEvents>; signal: AbortSignal; text: string }>();
+  const stoppedPost = deferred<void>();
+  const webhook = 'https://example.test/notifications';
+  vi.stubEnv('TAKT_NOTIFY_WEBHOOK', webhook);
+  const post = vi.spyOn(globalThis, 'fetch').mockImplementation((_url, options) => new Promise((_resolve, reject) => {
+    const signal = options?.signal;
+    if (signal == null) { reject(new Error('Missing Webhook cancellation signal')); return; }
+    const text: string = JSON.parse(String(options?.body)).text;
+    notice.resolve({ events: readManagerEvents(cwd), signal, text });
+    signal.addEventListener('abort', () => { stoppedPost.resolve(); reject(signal.reason); }, { once: true });
+  }));
+  try {
+    expect(await runtime.start(preparation.name, 'builtin')).toEqual({ kind: 'started' });
+    await vi.waitFor(() => expect(post).toHaveBeenCalledOnce());
+    const inFlight = await notice.promise;
+    const savedEvent = { kind: 'completion', goalId: goal.id, taskName: preparation.name, runSlug, result };
+    expect(inFlight.events).toEqual([expect.objectContaining({ event: expect.objectContaining(savedEvent) })]);
+    expect(inFlight.text).toContain(pr.url);
+    expect(inFlight.text).toContain(result.preparedPrHeadSha!);
+    expect(inFlight.signal.aborted).toBe(false);
+    expect(finished).toHaveBeenCalledExactlyOnceWith(preparation.name);
+    expect(getProjectExecutionOwner(cwd)).toBeUndefined();
+    expect(await runtime.start(next.name, 'builtin')).toEqual({ kind: 'started' });
+    await vi.waitFor(() => expect(finished).toHaveBeenLastCalledWith(next.name));
+    expect(post).toHaveBeenCalledOnce();
+    await runtime.close();
+    await stoppedPost.promise;
+    expect(readManagerEvents(cwd)).toContainEqual(expect.objectContaining({ event: expect.objectContaining(savedEvent) }));
+    expect(fatal).not.toHaveBeenCalled();
+  } finally { vi.unstubAllEnvs(); }
+});
+
+it('cancels the prepared Webhook on watch scheduling shutdown and saves the task still running', async () => {
+  const { preparation, runSlug, result } = await queuePreparedPullRequest();
+  const nextGoalId = randomUUID();
+  await new GoalStore(cwd).create({ ...goalRecord(), id: nextGoalId });
+  const next = runner.addTask('finish after watch shutdown', { goal_id: nextGoalId });
+  const finishRunningTask = deferred<void>();
+  const scheduling = new AbortController();
+  const task = new AbortController();
+  let stillRunningSignal: AbortSignal | undefined;
+  const nextCompletion = { success: true, interrupted: false, workflowResult: 'completed' as const };
+  doubles.execute.mockImplementation(async (input: TaskInfo, executingRunner: TaskRunner, _cwd, _options, options) => {
+    const isPreparation = input.name === preparation.name;
+    if (!isPreparation) {
+      stillRunningSignal = options.abortSignal;
+      await finishRunningTask.promise;
+    }
+    const effectiveRun = isPreparation ? runSlug : 'run-after-watch-shutdown';
+    const executing = executingRunner.updateRunningTaskExecution(input.name, { runSlug: effectiveRun });
+    const completion = isPreparation ? result : nextCompletion;
+    const time = new Date().toISOString();
+    executingRunner.completeTask({ task: executing, success: true, completion, response: 'done', executionLog: [],
+      startedAt: time, completedAt: time });
+    return { success: true, completion, runSlug: effectiveRun };
+  });
+
+  vi.stubEnv('TAKT_NOTIFY_WEBHOOK', 'https://example.test/notifications');
+  let webhookSignal: AbortSignal | undefined;
+  let eventsAtPost: ReturnType<typeof readManagerEvents> = [];
+  const post = vi.spyOn(globalThis, 'fetch').mockImplementation((_url, options) => new Promise((_resolve, reject) => {
+    webhookSignal = options?.signal ?? undefined;
+    eventsAtPost = readManagerEvents(cwd);
+    webhookSignal?.addEventListener('abort', () => reject(webhookSignal?.reason), { once: true });
+  }));
+  let watchSettled = false;
+  const watch = runWithWorkerPool(runner, [], 2, cwd, undefined, undefined, 10, 'watch',
+    { schedulingSignal: scheduling.signal, taskAbortSignal: task.signal }).finally(() => { watchSettled = true; });
+  try {
+    await vi.waitFor(() => {
+      expect(post).toHaveBeenCalledOnce();
+      expect(stillRunningSignal).toBe(task.signal);
+    });
+    expect(eventsAtPost).toEqual([expect.objectContaining({ event: expect.objectContaining({
+      kind: 'completion', taskName: preparation.name, runSlug, result,
+    }) })]);
+    expect(webhookSignal?.aborted).toBe(false);
+
+    scheduling.abort();
+    expect(webhookSignal?.aborted).toBe(true);
+    expect(stillRunningSignal?.aborted).toBe(false);
+    expect(watchSettled).toBe(false);
+    expect(readManagerEvents(cwd)).toHaveLength(1);
+
+    finishRunningTask.resolve();
+    await watch;
+    expect(readManagerEvents(cwd)).toContainEqual(expect.objectContaining({ event: expect.objectContaining({
+      kind: 'completion', goalId: nextGoalId, taskName: next.name, result: nextCompletion,
+    }) }));
+    expect(stillRunningSignal?.aborted).toBe(false);
+    expect(post).toHaveBeenCalledOnce();
+  } finally {
+    scheduling.abort();
+    task.abort();
+    finishRunningTask.resolve();
+    await watch;
+    vi.unstubAllEnvs();
+  }
 });
 
 it.each(['preparation', 'execution'] as const)('retains resolved settings during %s and refreshes the next group', async (stage) => {
@@ -287,7 +438,7 @@ it.each([
   const actualFs = await vi.importActual<typeof import('node:fs')>('node:fs');
   vi.mocked(fs.closeSync).mockImplementation((descriptor) => { descriptors.delete(descriptor); actualFs.closeSync(descriptor); });
   vi.mocked(fs.openSync).mockImplementation((path, flags, mode) => {
-    if (path === lockPath && flags === 'wx') {
+    if (isLockOpenTarget(path, lockPath) && flags === 'wx') {
       readCount++;
       if (armed && (operation === 'recovery read' || operation === 'candidate read') && readCount === (operation === 'candidate read' ? 2 : 1)) full = true;
       if (full && stage === 'create') { failures.push(String(path)); throw Object.assign(new Error('disk full'), { code: 'ENOSPC' }); }
@@ -339,7 +490,7 @@ it.each([
     expect(signal?.aborted).toBe(false);
     expect(closes).not.toHaveBeenCalled();
     if (armed) {
-      expect(failures).toHaveLength(1);
+      expect(failures).toHaveLength(2);
       expect(responses).toContainEqual({ operation: operation.endsWith('read') && operation !== 'start read' ? 'inspect'
         : operation === 'waiting' ? 'waiting' : 'start', result: { kind: 'claim_retry', retryAt: expect.any(Number) } });
       expect(pool.activeTaskCount).toBe(1);
@@ -348,7 +499,7 @@ it.each([
       expect(failures).toHaveLength(firstFailureCount);
       const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 5_001);
       await pool.dispatch();
-      expect(failures).toHaveLength(firstFailureCount + 1);
+      expect(failures).toHaveLength(firstFailureCount * 2);
       expect(signal?.aborted).toBe(false);
       expect(pool.activeTaskCount).toBe(1);
       expect(closes).not.toHaveBeenCalled();
@@ -430,7 +581,7 @@ it.each([
   const goalFailure = operation === 'unreadable' || operation === 'goal claim';
   vi.mocked(fs.closeSync).mockImplementation((descriptor) => { descriptors.delete(descriptor); actual.closeSync(descriptor); });
   vi.mocked(fs.openSync).mockImplementation((path, flags, mode) => {
-    const target = flags === 'wx' && (goalFailure ? String(path).startsWith(join(cwd, '.takt', '.goal-execution.lock.')) : path === taskLock);
+    const target = flags === 'wx' && (goalFailure ? String(path).startsWith(join(cwd, '.takt', '.goal-execution.lock.')) : isLockOpenTarget(path, taskLock));
     if (target && full && stage === 'create') {
       failures.push(String(path)); throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
     }
@@ -520,6 +671,10 @@ it.each([
       expect(signal?.aborted).toBe(false);
     } else await vi.waitFor(() => expect(finished).toHaveBeenCalledWith(b.name));
     expect(doubles.execute.mock.calls.filter(([task]) => task.name === b.name)).toHaveLength(failedB || operation === 'paused claim' ? 0 : 1);
+    if (stage === 'create' && !goalFailure) {
+      expect(failures.length).toBeGreaterThan(0);
+      expect(failures.every((path) => isLockOpenTarget(path, taskLock))).toBe(true);
+    }
     full = false;
     release.resolve();
     await vi.waitFor(() => expect(finished).toHaveBeenCalledWith(a.name));
@@ -554,7 +709,7 @@ it('keeps operation-specific acquisition handlers and native errors for stores w
   const operationHandler = vi.fn((_error: unknown): never => { throw operationFailure; });
   const store = new TaskStore(cwd, handler);
   vi.mocked(fs.openSync).mockImplementation((path, flags, mode) => {
-    if (path === `${runner.getTasksFilePath()}.lock` && flags === 'wx') throw failure;
+    if (isLockOpenTarget(path, `${runner.getTasksFilePath()}.lock`) && flags === 'wx') throw failure;
     return actualFs.openSync(path, flags, mode);
   });
   expect(() => store.read()).toThrow(converted);

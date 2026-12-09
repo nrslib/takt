@@ -373,19 +373,15 @@ describe('manager summary transcript and terminal height', () => {
     } finally { context.dispose(); }
   });
 
-  describe.each(['ja', 'en'] as const)('startup notice in %s', (lang) => {
-    it.each([24, 40, 80])('prints the full notice once before a restored proposal within %i columns', async (columns) => {
+  describe.each(['ja', 'en'] as const)('a restored proposal in %s', (lang) => {
+    it.each([24, 40, 80])('shows the proposal within %i columns', async (columns) => {
       const summary = makeSummary(4);
       const context = mountTerminal(lang, summary, columns);
       try {
         await waitFor(() => expect(proposalEntries(summary)).toHaveLength(1));
         const text = await context.text();
         const normalized = text.replace(/\s+/gu, '');
-        const notice = getLabel('manager.experimentalNotice', lang).replace(/\s+/gu, '');
-        expect(normalized.startsWith(notice)).toBe(true);
-        expect(normalized.split(notice)).toHaveLength(2);
-        expect(normalized).toContain(summary.objective.replace(/\s+/gu, ''));
-        expect(text.split('\n').at(-1)).not.toMatch(/実験的|experimental/iu);
+        expect(normalized.split(summary.objective.replace(/\s+/gu, ''))).toHaveLength(2);
         for (const row of text.split('\n')) expect(stringWidth(row)).toBeLessThanOrEqual(columns);
       } finally { context.dispose(); }
     });
@@ -442,10 +438,6 @@ describe('manager summary transcript and terminal height', () => {
           getLabel('manager.counts', lang, { goals: String(index), awaiting: '0', questions: '0' })));
       }
       const text = await context.text();
-      const notice = getLabel('manager.experimentalNotice', lang).replace(/\s+/gu, '');
-      expect(text.replace(/\s+/gu, '').startsWith(notice)).toBe(true);
-      expect(text.replace(/\s+/gu, '').split(notice)).toHaveLength(2);
-      expect(transcript().some((entry) => entry.content.includes(getLabel('manager.experimentalNotice', lang)))).toBe(false);
       for (const value of summaryValues(summary)) expect(text.split(value)).toHaveLength(2);
       const rows = text.split('\n');
       expect(rows.filter((row) => row.startsWith(getLabel('manager.assignmentHeading', lang, { name: basename(summaryRepository) }) + ' | '))).toHaveLength(1);
@@ -940,7 +932,6 @@ describe('manager polling and answer cancellation', () => {
         const details = getLabel('manager.counts', 'ja', { goals: '0', awaiting: '0', questions: '0' });
         expect(rows.slice(-statusRows)).toEqual(columns === 40 ? [heading, details] : [`${heading} | ${details}`]);
         const beforeInput = rows.slice(0, rows.map((row) => row.startsWith('╭')).lastIndexOf(true)).join('');
-        expect(beforeInput.replace(/\s+/gu, '')).toContain(getLabel('manager.experimentalNotice', 'ja').replace(/\s+/gu, ''));
         expect(beforeInput).not.toMatch(/担当:|進行中/u);
       });
     });
@@ -987,7 +978,6 @@ describe('manager polling and answer cancellation', () => {
       expect(row).not.toMatch(/provider.*API|API.*(?:費用|cost)/iu);
     }
     expect(rows.join('').replace(/\s+/gu, '')).not.toContain(getLabel('manager.costNotice', lang).replace(/\s+/gu, ''));
-    expect(countLine(lang)).not.toMatch(/実験的|experimental/iu);
   });
 
   it.each(['ja', 'en'] as const)('refreshes counts after status and inquiry changes in the same %s screen', async (lang) => {

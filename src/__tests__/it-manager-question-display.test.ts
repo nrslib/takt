@@ -396,12 +396,16 @@ it('updates an open inquiry on terminal resize and uses the new scroll bounds wi
   const goal: Goal = { ...goalRecord(), objective: 'Resize inquiry fixture', questions: [pending] };
   const { store, call } = await mountGoalControls('en', goal);
   const saved = await store.get(goal.id);
-  const columns = vi.spyOn(app!.stdout, 'columns', 'get').mockReturnValue(82);
+  const columns = vi.spyOn(app!.stdout, 'columns', 'get').mockReturnValue(84);
   app!.stdout.emit('resize');
   const answer = spyConversationCommand(session!, 'answer_question');
-  const bodyRows = (): string[] | undefined => app!.lastFrame()!.match(/╭[^\n]*\n[\s\S]*?╰[^\n]*/gu)
-    ?.find((box) => box.includes(getLabel('manager.answerPrompt', 'en')))
-    ?.split('\n').slice(1, -2).map((row) => row.slice(1, -1).trimEnd());
+  const bodyRows = (): string[] | undefined => {
+    const heading = getLabel('manager.answerQuestion', 'en');
+    const box = app!.lastFrame()!.match(/╭[^\n]*\n[\s\S]*?╰[^\n]*/gu)?.find((candidate) => candidate.includes(heading));
+    const rows = box?.split('\n').map((row) => row.slice(2, -1).trimEnd());
+    if (rows === undefined) return undefined;
+    return rows.slice(rows.indexOf(heading) + 1, rows.findIndex((row) => row.includes('PgUp/PgDn Scroll')));
+  };
   await openMenu('answer');
   await waitFor(() => expect(app!.lastFrame()).toContain(getLabel('manager.selectionHint', 'en')));
   app!.stdin.write('\r');
@@ -409,7 +413,7 @@ it('updates an open inquiry on terminal resize and uses the new scroll bounds wi
   for (let move = 0; move < 20; move++) app!.stdin.write('\x1b[B');
   await waitFor(() => expect(bodyRows()).toEqual(lines.slice(2)));
 
-  columns.mockReturnValue(42);
+  columns.mockReturnValue(44);
   app!.stdout.emit('resize');
   await waitFor(() => expect(bodyRows()).toEqual(wrapped.slice(2, 10)));
   for (let move = 0; move < 20; move++) app!.stdin.write('\x1b[B');
@@ -420,7 +424,7 @@ it('updates an open inquiry on terminal resize and uses the new scroll bounds wi
   app!.stdin.write('\x1b[B');
   await waitFor(() => expect(bodyRows()).toEqual(wrapped.slice(12)));
 
-  columns.mockReturnValue(82);
+  columns.mockReturnValue(84);
   app!.stdout.emit('resize');
   await waitFor(() => expect(bodyRows()).toEqual(lines.slice(2)));
   app!.stdin.write('\x1b[A');
@@ -1069,7 +1073,7 @@ it('shows compact pending questions and an ID-free answer hint when notification
     expect(rows.find((row) => row.includes(input.body))).toContain(saved.objective);
     expect(rows.find((row) => row.includes(input.body))).toContain('質問');
     expect(frame).toContain('保存先はどこですか');
-    expect(frame).toContain('^R');
+    expect(frame).toContain(getLabel('manager.selectionHint', 'ja'));
     for (const row of rows) {
       for (const id of [goalId, added.questionId, remaining.questionId]) expect(row).not.toContain(id);
       for (const option of input.options) expect(row).not.toContain(option);
@@ -1085,7 +1089,7 @@ it('shows compact pending questions and an ID-free answer hint when notification
   await waitFor(() => {
     const frame = app!.lastFrame();
     expect(frame).toContain('保存先はどこですか');
-    expect(frame).toContain('^R');
+    expect(frame).toContain(getLabel('manager.selectionHint', 'ja'));
     expect(frame).not.toContain(added.questionId);
     expect(frame).not.toContain(input.body);
   });
@@ -1175,7 +1179,8 @@ it.each([true, false])('keeps human inquiries and custom notifications without p
     const frame = app!.lastFrame()!;
     expect(frame).toContain('出力形式はどれですか');
     expect(frame).toContain('出力先はどこですか');
-    const guidance = frame.split('\n').filter((row) => /\^R|Ctrl\+R/u.test(row));
+    const selectionHint = getLabel('manager.selectionHint', 'ja');
+    const guidance = frame.split('\n').filter((row) => row.includes(selectionHint));
     expect(guidance.length).toBeGreaterThan(0);
     for (const row of guidance) {
       expect(row).not.toContain(human.questionId);

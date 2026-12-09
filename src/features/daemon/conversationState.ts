@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { recoverDirectorRegistration } from '../manager/directorGoalRegistrationRecovery.js';
+import { getLabel } from '../../shared/i18n/index.js';
 import { DaemonEpicFiles } from '../../infra/daemon/epicFiles.js';
 import { epicEventId, epicEvents } from './epicEvents.js';
 import { join } from 'node:path';
@@ -14,12 +16,14 @@ import { DaemonNotifications, managerResultNotificationId } from '../../infra/da
 import { conversationId } from '../../infra/conversations/identity.js';
 import type { ConversationAssignment } from '../../infra/conversations/schema.js';
 import type { ConversationState, OperationResult, OutputVersion, PortOutput, SnapshotItem } from '../manager/conversationPort.js';
-import { conversationProjection, directorInquiryProjection } from './conversationProjection.js';
+import { conversationProjection, directorProjection } from './conversationProjection.js';
 import { CLEAR_COMMAND } from '../manager/conversationCommands.js';
 import { DaemonRouting } from './routing.js';
 import type { ConversationProgress } from '../../shared/types/conversation-activity.js';
 import { ToolTurn } from './toolTurn.js';
 import type { ToolActivityEntry, ToolActivityTurnState } from '../../shared/tool-activity/types.js';
+import { currentIpcTiming, type IpcRequestTiming } from '../../shared/utils/ipc-request-timing.js';
+import { directorNoticeAttribution } from '../director/notificationDisplay.js';
 
 /** 配送する結果と読取で戻す結果を同じ形にし、再表示がライブ表示と食い違わないようにする。 */
 function operationResultOf(outcome: Exclude<TurnOutcome, { kind: 'deferred' }>): OperationResult {
@@ -95,7 +99,8 @@ export class DaemonConversations implements ConversationOwner {
       if (saved) {
         const current = await this.store.read(id);
         // director の通知は、会話が初めて開かれるより先に保存されることもある。
-        void this.send(id, { kind: 'notice', id: notice.id, message: notice.message }, this.version(id, current?.state.revision ?? 0, notice.turnOperationId ?? null));
+        void this.send(id, { kind: 'notice', id: notice.id, message: notice.message, directorNotice: directorNoticeAttribution(notice) },
+          this.version(id, current?.state.revision ?? 0, notice.turnOperationId ?? null));
       }
       return saved;
     });
@@ -165,6 +170,23 @@ export class DaemonConversations implements ConversationOwner {
           }
         }
       } catch (error) { this.onError(error); }
+    }
+    const registration = result.event.event.kind === 'director_message' ? result.event.event.registration : undefined;
+    if (registration !== undefined && result.outcome.kind !== 'deferred') {
+      const outcome = result.outcome;
+      const reason = outcome.kind === 'failed' ? outcome.message : outcome.kind === 'interrupted' ? 'Registration interrupted'
+        : outcome.result.kind === 'error' ? outcome.result.message : 'Manager finished without registering or returning the proposal';
+      const progress = await recoverDirectorRegistration(this.routing.directory,
+        { operationId: result.operationId, proposal: registration }, reason, new AbortController().signal);
+      if (progress.state !== 'returned') {
+        const ids = [...progress.createdGoalIds, ...(progress.epicId === undefined ? [] : [progress.epicId])].join(', ');
+        const language = (await globalDaemonConfiguration(this.routing.directory)).language ?? 'en';
+        const message = progress.state === 'failed'
+          ? getLabel('director.registrationFailed', language, { reason: progress.error ?? reason, ids })
+          : getLabel('director.registrationCompleted', language, { kind: progress.decision?.kind === 'epic' ? 'Epic' : 'Goal', ids });
+        await this.notification(registration.directorConversationId,
+          { id: `director-registration-${result.operationId}`, message }, new AbortController().signal);
+      }
     }
     if (result.outcome.kind !== 'deferred' && result.event.event.kind === 'director_message' && !isDirectorDelegation(result.event)) {
       await this.notifyResult(result);
@@ -252,8 +274,12 @@ export class DaemonConversations implements ConversationOwner {
   }
 
   snapshot(id: string, request: { toolHistory: boolean; capture?: (snapshot: ConversationSnapshot) => void }): Promise<ConversationSnapshot> {
+    const timing = currentIpcTiming();
+    timing?.mark('conversationQueued');
     return this.ordered(id, async () => {
-      const snapshot = await this.captureSnapshot(id, request.toolHistory);
+      timing?.mark('conversationStarted');
+      const snapshot = await this.captureSnapshot(id, request.toolHistory, timing);
+      timing?.mark('snapshotCaptured');
       request.capture?.(snapshot);
       return snapshot;
     });
@@ -278,9 +304,10 @@ export class DaemonConversations implements ConversationOwner {
     this.pendingToolWrites.delete(id);
   }
 
-  private async captureSnapshot(id: string, withTools: boolean): Promise<ConversationSnapshot> {
+  private async captureSnapshot(id: string, withTools: boolean, timing?: IpcRequestTiming): Promise<ConversationSnapshot> {
     const current = await this.store.read(id);
     if (current === undefined) throw new Error('Unknown conversation');
+    timing?.mark('conversationStateRead');
     const turn = this.running.get(id);
     const running = turn === undefined ? null : { ...turn.state };
     const state: ConversationState = { conversationId: id, assignment: current.state.assignment, revision: current.state.revision,
@@ -309,30 +336,36 @@ export class DaemonConversations implements ConversationOwner {
         if (entries.size > 0) items.push({ kind: 'tool_history', history: { ...turn, history: { entries: [...entries.values()] } } });
       }
     }
+    timing?.mark('projectionStarted');
     let projectionError: unknown;
     try {
       if (current.state.assignment.kind !== 'daemon') {
         for await (const item of conversationProjection(this.routing, this.displayFiles, current.state.assignment)) items.push(item);
       } else {
         items.push({ kind: 'assignment', assignment: await this.routing.display(current.state.assignment) });
-        for await (const item of directorInquiryProjection(this.routing, this.displayFiles)) items.push(item);
+        for await (const item of directorProjection(this.routing, this.displayFiles)) items.push(item);
       }
     } catch (error) { projectionError = error; }
+    timing?.mark('projectionFinished');
     for await (const notice of this.notifications.iterateHistory()) {
       if ((notice.conversationId ?? conversationId({ kind: 'daemon' })) === id) {
         items.push({ kind: 'display_event', event: { id: notice.id, message: notice.message },
-          ...(current.state.assignment.kind === 'daemon' ? { directorNotificationRecordedAt: notice.recordedAt } : {}) });
+          ...(current.state.assignment.kind === 'daemon'
+            ? { directorNotificationRecordedAt: notice.recordedAt, directorNotice: directorNoticeAttribution(notice) } : {}) });
       }
     }
+    timing?.mark('notificationHistoryRead');
     if (withTools) {
       const turns = await this.turns.readTurns(id);
+      timing?.mark('turnHistoryRead');
       const cleared = turns.filter(({ message, outcome }) => message?.trim() === CLEAR_COMMAND
         && outcome?.kind === 'completed' && outcome.result.kind === 'notice').at(-1);
-      for (const { outcome, ...saved } of turns) {
+      for (const { outcome, directorGoalDeletion, ...saved } of turns) {
         for (const item of items) {
           if (item.kind === 'tool_history' && item.history.operationId === saved.operationId) item.acceptedSequence = saved.acceptedSequence;
         }
-        if (cleared !== undefined && saved.acceptedSequence < cleared.acceptedSequence) continue;
+        // 切断時に受け取れなかった削除結果は、会話の本文を消した後も操作 ID で復元する。
+        if (cleared !== undefined && saved.acceptedSequence < cleared.acceptedSequence && !directorGoalDeletion) continue;
         if (saved.message !== undefined) items.push({ kind: 'user_message', ...saved, message: saved.message });
         if (outcome !== undefined && outcome.kind !== 'deferred') {
           items.push({ kind: 'turn_result', operationId: saved.operationId, acceptedSequence: saved.acceptedSequence, result: operationResultOf(outcome) });

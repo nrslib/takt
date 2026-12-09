@@ -214,7 +214,7 @@ describe('report generation evidence', () => {
       .toContain('FRESH_NESTED_PARENT');
   });
 
-  it('rejects a failed report selected by an exact resume snapshot mapping', () => {
+  it('rejects a failed report selected by an exact resume snapshot mapping', async () => {
     const project = root();
     const sourceReports = join(project, '.takt', 'runs', 'source-run', 'reports');
     const sourceNamespace = join(sourceReports, 'subworkflows', 'old-peer');
@@ -223,7 +223,7 @@ describe('report generation evidence', () => {
     const index = new ReportGenerationIndex();
     index.record(sourceReports, sourceNamespace, 'review.md', false);
     const consumerKey = '{"workflow":"review-gate","step":"consume","calls":[]}';
-    inheritResumeReportSnapshot({
+    await inheritResumeReportSnapshot({
       cwd: project,
       sourceRunSlug: 'source-run',
       targetRunSlug: 'target-run',
@@ -251,7 +251,7 @@ describe('report generation evidence', () => {
     expect(prepared.text).not.toContain('STALE_SNAPSHOT_REVIEW');
   });
 
-  it('rejects an old nested report selected by an exact resume snapshot mapping', () => {
+  it('rejects an old nested report selected by an exact resume snapshot mapping', async () => {
     const project = root();
     const sourceReports = join(project, '.takt', 'runs', 'source-run', 'reports');
     const sourceNamespace = join(sourceReports, 'subworkflows', 'old-peer');
@@ -261,7 +261,7 @@ describe('report generation evidence', () => {
     const index = new ReportGenerationIndex();
     index.record(sourceReports, sourceNamespace, 'nested/review.md', false);
     const consumerKey = '{"workflow":"review-gate","step":"consume","calls":[]}';
-    inheritResumeReportSnapshot({
+    await inheritResumeReportSnapshot({
       cwd: project,
       sourceRunSlug: 'source-run',
       targetRunSlug: 'target-run',

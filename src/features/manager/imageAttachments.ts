@@ -11,9 +11,10 @@ import { ConversationError } from './conversationErrors.js';
 import type { ConversationAssignment } from '../../infra/conversations/schema.js';
 import { hasTaskDirectory } from '../../infra/task/taskStateReader.js';
 import { removePrivateImageCopy } from '../../infra/conversations/imageFiles.js';
+import type { Admission } from '../../core/daemon/events.js';
 
 export async function managerImageDirectory(assignment: ConversationAssignment, configDirectory: string): Promise<string> {
-  if (assignment.kind === 'daemon') throw new ConversationError('invalid_input');
+  if (assignment.kind === 'daemon') return ensureImageDirectory(configDirectory, ['director']);
   if (assignment.kind === 'repository') return assignment.repositoryDirectory;
   return ensureImageDirectory(configDirectory, ['workspaces', assignment.workspaceId]);
 }
@@ -47,13 +48,15 @@ export async function resolveManagerImages(cwd: string, conversationId: string, 
   if (ids.length === 0) return [];
   const store = new ConversationImageStore(cwd, conversationId);
   const metadata = await store.read();
-  return Promise.all(ids.map(async (id) => {
+  const references: ManagerImageAttachmentReference[] = [];
+  for (const id of ids) {
     const image = metadata.images.find((image) => image.id === id);
     if (image === undefined) throw new ConversationError('unavailable_attachment');
     const path = store.path(image.fileName);
     await readManagerImage(cwd, path);
-    return { id, placeholder: image.placeholder, path };
-  }));
+    references.push({ id, placeholder: image.placeholder, path });
+  }
+  return references;
 }
 
 export class ManagerImageAttachments {
@@ -70,28 +73,92 @@ export class ManagerImageAttachments {
     return store.exclusive(async () => {
       const data = await readImage(cwd, sourcePath, true);
       const image = validatePastedImage(data, basename(sourcePath));
-      const metadata = await store.read();
-      const id = randomUUID();
-      if (metadata.images.some((image) => image.id === id)) throw new ConversationError('invalid_input');
-      await ensureImageDirectory(cwd, ['.takt', 'manager-images', conversationId, 'attachments']);
-      await writePrivateFile(join(store.directory, '.gitignore'), '*\n');
-      const attachments = createImageAttachmentCollection({ tmpRoot: store.root, sessionId: conversationId,
-        initialAttachments: metadata.images.map((image) => ({ ...image, tempPath: store.path(image.fileName) })),
-        initialAttachmentIndex: metadata.lastIndex }, async (attachment, data) => {
-        const index = Number(attachment.placeholder.match(/\d+/u)![0]);
-        await store.save({ ...metadata, lastIndex: index });
-        await writeNewPrivateFile(attachment.tempPath, data);
-      });
-      const saved = await attachments.saveImage(image.data, image.mimeType);
-      try {
-        await store.save({ ...metadata, images: [...metadata.images, { id, owner, placeholder: saved.placeholder, fileName: saved.fileName }],
-          lastIndex: Number(saved.placeholder.match(/\d+/u)![0]) });
-      } catch (error) {
-        await unlink(saved.tempPath);
-        throw error;
-      }
-      return { id, placeholder: saved.placeholder, path: saved.tempPath };
+      return this.storeImage(store, owner, image.data, image.mimeType);
     });
+  }
+
+  private async storeImage(store: ConversationImageStore, owner: string, data: Buffer, mimeType: string): Promise<ManagerImageAttachmentReference> {
+    const metadata = await store.read();
+    const id = randomUUID();
+    if (metadata.images.some((image) => image.id === id)) throw new ConversationError('invalid_input');
+    await ensureImageDirectory(store.cwd, ['.takt', 'manager-images', store.conversationId, 'attachments']);
+    await writePrivateFile(join(store.directory, '.gitignore'), '*\n');
+    const attachments = createImageAttachmentCollection({ tmpRoot: store.root, sessionId: store.conversationId,
+      initialAttachments: metadata.images.map((image) => ({ ...image, tempPath: store.path(image.fileName) })),
+      initialAttachmentIndex: metadata.lastIndex }, async (attachment, data) => {
+      const index = Number(attachment.placeholder.match(/\d+/u)![0]);
+      await store.save({ ...metadata, lastIndex: index });
+      await writeNewPrivateFile(attachment.tempPath, data);
+    });
+    const saved = await attachments.saveImage(data, mimeType);
+    try {
+      await store.save({ ...metadata, images: [...metadata.images, { id, owner, placeholder: saved.placeholder, fileName: saved.fileName }],
+        lastIndex: Number(saved.placeholder.match(/\d+/u)![0]) });
+    } catch (error) {
+      await unlink(saved.tempPath);
+      throw error;
+    }
+    return { id, placeholder: saved.placeholder, path: saved.tempPath };
+  }
+
+  async acceptTransfer(source: { cwd: string; conversationId: string }, target: { cwd: string; conversationId: string },
+    text: string, ids: readonly string[], signal: AbortSignal,
+    accept: (text: string, imageAttachmentIds: string[]) => Promise<Admission>): Promise<Admission> {
+    const sourceStore = new ConversationImageStore(source.cwd, source.conversationId);
+    const targetStore = new ConversationImageStore(target.cwd, target.conversationId);
+    return sourceStore.exclusiveWithAcquisitionTimeout(async () => {
+      signal.throwIfAborted();
+      const metadata = await sourceStore.read();
+      const selected: typeof metadata.images = [];
+      for (const id of new Set(ids)) {
+        const image = metadata.images.find((image) => image.id === id);
+        if (image === undefined || !await this.references.hasImageReference(source.conversationId, id)) {
+          throw new ConversationError('unavailable_attachment');
+        }
+        selected.push(image);
+      }
+      return targetStore.exclusiveWithAcquisitionTimeout(async () => {
+        const owner = randomUUID();
+        const copies: ManagerImageAttachmentReference[] = [];
+        const placeholders = new Map<string, string>();
+        try {
+          for (const image of selected) {
+            signal.throwIfAborted();
+            const bytes = await readManagerImage(source.cwd, sourceStore.path(image.fileName));
+            const validated = validatePastedImage(bytes, image.fileName);
+            const copy = await this.storeImage(targetStore, owner, validated.data, validated.mimeType);
+            copies.push(copy);
+            placeholders.set(image.placeholder, copy.placeholder);
+          }
+          signal.throwIfAborted();
+          const placeholderPattern = /\[Image #[1-9]\d*\]/gu;
+          const unselectedPlaceholders = new Set(Array.from(text.matchAll(placeholderPattern), ([placeholder]) => placeholder)
+            .filter((placeholder) => !placeholders.has(placeholder)));
+          if (copies.some((image) => unselectedPlaceholders.has(image.placeholder))) throw new ConversationError('invalid_input');
+          const transferredText = text.replace(placeholderPattern, (placeholder) => placeholders.get(placeholder) ?? placeholder);
+          return await accept(transferredText, copies.map((image) => image.id));
+        } finally {
+          // Admission can persist before its response fails; keep copies referenced by the durable event.
+          await this.discardUnreferencedTransfer(targetStore, owner);
+        }
+      });
+    });
+  }
+
+  private async discardUnreferencedTransfer(store: ConversationImageStore, owner: string): Promise<void> {
+    const metadata = await store.read();
+    const unused = [];
+    for (const image of metadata.images) {
+      if (image.owner === owner && !await this.references.hasImageReference(store.conversationId, image.id)) unused.push(image);
+    }
+    if (unused.length === 0) return;
+    const ids = new Set(unused.map((image) => image.id));
+    const deleting = [...metadata.deleting ?? [], ...unused];
+    const remaining = { ...metadata, images: metadata.images.filter((image) => !ids.has(image.id)) };
+    await store.save({ ...remaining, deleting });
+    for (const image of deleting) await removePrivateImageCopy(store.cwd, store.path(image.fileName));
+    delete remaining.deleting;
+    await store.save(remaining);
   }
 
   async accept<T>(cwd: string, conversationId: string, owner: string, text: string, ids: readonly string[], accept: () => Promise<T>): Promise<T> {

@@ -93,7 +93,7 @@ describe('resume boundary: {report:X} references across runs', () => {
 
   it('resolves the consumer reference to the inherited snapshot in the new run (v3-r4 shape)', async () => {
     seedAbortedSourceRun('aborted-run');
-    inheritResumeReportSnapshot({ cwd: tmpDir, sourceRunSlug: 'aborted-run', targetRunSlug: 'test-report-dir' });
+    await inheritResumeReportSnapshot({ cwd: tmpDir, sourceRunSlug: 'aborted-run', targetRunSlug: 'test-report-dir' });
 
     mockRunAgentSequence([makeResponse({ persona: 'ai-antipattern-no-fix', content: 'reviewer right' })]);
     mockRuleEvaluationSequence([{ index: 0, method: 'auto_select' }]);
@@ -136,7 +136,7 @@ describe('resume boundary: {report:X} references across runs', () => {
     mkdirSync(sourcePaths.reportsAbs, { recursive: true });
     writeFileSync(join(sourcePaths.runRootAbs, 'meta.json'), '{}');
     rmSync(buildRunPaths(tmpDir, 'test-report-dir').reportsAbs, { recursive: true, force: true });
-    inheritResumeReportSnapshot({ cwd: tmpDir, sourceRunSlug: 'aborted-empty', targetRunSlug: 'test-report-dir' });
+    await inheritResumeReportSnapshot({ cwd: tmpDir, sourceRunSlug: 'aborted-empty', targetRunSlug: 'test-report-dir' });
     mockRunAgentSequence([makeResponse({ persona: 'ai-antipattern-no-fix', content: 'reviewer right' })]);
     mockRuleEvaluationSequence([{ index: 0, method: 'auto_select' }]);
 

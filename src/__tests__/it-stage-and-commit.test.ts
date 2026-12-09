@@ -215,6 +215,33 @@ describe('stageAndCommit', () => {
     const hash = await stageAndCommit(testDir, 'empty');
     expect(hash).toBeUndefined();
   });
+
+  it('should exclude both staged and untracked quality gate logs despite local ignore negations', async () => {
+    const taktDir = join(testDir, '.takt');
+    const logDir = join(taktDir, 'quality-gates', 'logs');
+    const stagedLog = '.takt/quality-gates/logs/staged.log';
+    const customIgnore = '!/quality-gates/logs/\n';
+    const nestedLog = join(logDir, 'step-1', 'untracked.log');
+    mkdirSync(dirname(nestedLog), { recursive: true });
+    writeFileSync(join(taktDir, '.gitignore'), customIgnore);
+    ensureWorktreeTaktRuntimeProtection(testDir);
+    writeFileSync(join(testDir, stagedLog), 'staged gate output\n');
+    writeFileSync(nestedLog, 'untracked gate output\n');
+    writeFileSync(join(taktDir, 'quality-gates', 'check.sh'), 'exit 0\n');
+    execFileSync('git', ['add', '--', stagedLog], { cwd: testDir, stdio: 'pipe' });
+
+    const hash = await stageAndCommit(taktDir, 'add a gate');
+
+    expect(hash).toBeDefined();
+    const gitOptions = { cwd: testDir, encoding: 'utf-8' as const, stdio: 'pipe' as const };
+    expect(execFileSync('git', ['diff-tree', '--no-commit-id', '-r', '--name-only', 'HEAD'], gitOptions)).toBe(
+      '.takt/.gitignore\n.takt/quality-gates/check.sh\n',
+    );
+    expect(execFileSync('git', ['diff', '--cached', '--name-only'], gitOptions)).toBe('');
+    expect(readFileSync(join(testDir, stagedLog), 'utf-8')).toBe('staged gate output\n');
+    expect(readFileSync(nestedLog, 'utf-8')).toBe('untracked gate output\n');
+    expect(readFileSync(join(taktDir, '.gitignore'), 'utf-8')).toBe(customIgnore);
+  });
 });
 
 describe('dotgitignore patterns', () => {

@@ -1,8 +1,12 @@
+import { realpathSync } from 'node:fs';
+import { isAbsolute } from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { crossSpawn, guardChildProcessStreams } from '../../shared/utils/index.js';
 import { pickNestedObservabilityEnv } from '../../shared/telemetry/index.js';
 import type { KiroCallOptions } from './types.js';
 
 const KIRO_COMMAND = 'kiro-cli';
+const KIRO_TRUSTED_WORKSPACES_ENV = 'TAKT_KIRO_TRUSTED_WORKSPACES';
 const KIRO_MAX_BUFFER_BYTES = 10 * 1024 * 1024;
 const KIRO_FORCE_KILL_DELAY_MS_DEFAULT = 1_000;
 const KIRO_ENV_ALLOWLIST = [
@@ -38,6 +42,7 @@ const KIRO_ENV_ALLOWLIST = [
 ];
 
 export type KiroExecResult = {
+  cwd: string;
   stdout: string;
   stderr: string;
 };
@@ -101,15 +106,62 @@ function buildCloseErrorMessage(code: number | null, signal: NodeJS.Signals | nu
   return 'kiro-cli closed without exit code or signal';
 }
 
+function trustedWorkspacePath(cwd: string, verifiedWorkspace: string | undefined): string {
+  const invalidConfiguration = () => createExecError(
+    `${KIRO_TRUSTED_WORKSPACES_ENV} must be a JSON array of absolute workspace paths.`,
+    { code: 'KIRO_WORKSPACE_TRUST' },
+  );
+  let allowedPaths: unknown;
+  try {
+    allowedPaths = JSON.parse(process.env[KIRO_TRUSTED_WORKSPACES_ENV] ?? '[]');
+  } catch {
+    throw invalidConfiguration();
+  }
+  if (!Array.isArray(allowedPaths) || !allowedPaths.every(
+    (path: unknown) => typeof path === 'string' && isAbsolute(path),
+  )) {
+    throw invalidConfiguration();
+  }
+
+  let workspace: string;
+  const requestedPath = verifiedWorkspace ?? cwd;
+  try {
+    workspace = realpathSync.native(requestedPath);
+  } catch {
+    throw createExecError(`Cannot resolve Kiro workspace ${JSON.stringify(requestedPath)}.`, { code: 'KIRO_WORKSPACE_TRUST' });
+  }
+  // A resume cannot move to another workspace, even when both paths were approved.
+  if (verifiedWorkspace !== undefined && workspace !== verifiedWorkspace) {
+    throw createExecError('The verified Kiro workspace has changed. Retry the turn.', { code: 'KIRO_WORKSPACE_TRUST' });
+  }
+  // Compare against literal approved paths so a retargeted symlink in the
+  // allowlist cannot grant trust to a different workspace.
+  if (!allowedPaths.includes(workspace)) {
+    throw createExecError(
+      `Kiro workspace ${JSON.stringify(workspace)} is not approved. Add this path to ${KIRO_TRUSTED_WORKSPACES_ENV} after reviewing its .kiro configuration.`,
+      { code: 'KIRO_WORKSPACE_TRUST' },
+    );
+  }
+  return workspace;
+}
+
 export function execKiro(
   args: string[],
-  options: KiroCallOptions,
+  options: KiroCallOptions & { verifiedWorkspace?: string },
   stdinInput?: string,
 ): Promise<KiroExecResult> {
   return new Promise<KiroExecResult>((resolve, reject) => {
+    if (options.abortSignal?.aborted) {
+      reject(createExecError('Kiro execution aborted', { name: 'AbortError' }));
+      return;
+    }
+    // Headless Kiro can run workspace hooks and MCP servers before applying
+    // tool permissions. Session listing uses the same launch boundary.
+    const env = buildEnv(options.kiroApiKey, options.childProcessEnv);
+    const cwd = trustedWorkspacePath(options.cwd, options.verifiedWorkspace);
     const child = crossSpawn(options.kiroCliPath ?? KIRO_COMMAND, args, {
-      cwd: options.cwd,
-      env: buildEnv(options.kiroApiKey, options.childProcessEnv),
+      cwd,
+      env,
       stdio: ['pipe', 'pipe', 'pipe'],
     });
 
@@ -117,6 +169,9 @@ export function execKiro(
     let stderr = '';
     let stdoutBytes = 0;
     let stderrBytes = 0;
+    const stdoutDecoder = new StringDecoder('utf8');
+    const stderrDecoder = new StringDecoder('utf8');
+    let outputFinished = false;
     let settled = false;
     let terminationTimer: ReturnType<typeof setTimeout> | undefined;
     let childClosed = false;
@@ -164,7 +219,7 @@ export function execKiro(
       if (settled) return;
       settled = true;
       cleanup();
-      reject(error);
+      reject(finalizeError(error));
     };
 
     const rejectAfterTermination = (error: KiroExecError): void => {
@@ -172,19 +227,36 @@ export function execKiro(
       settled = true;
       terminateChild();
       cleanup();
-      reject(error);
+      reject(finalizeError(error));
     };
 
-    const resolveOnce = (result: KiroExecResult): void => {
+    const finishOutput = (): void => {
+      if (outputFinished) return;
+      outputFinished = true;
+      stdout += stdoutDecoder.end();
+      stderr += stderrDecoder.end();
+    };
+
+    const finalizeError = (error: KiroExecError): KiroExecError => {
+      finishOutput();
+      error.stdout = stdout;
+      error.stderr = stderr;
+      return error;
+    };
+
+    const resolveOnce = (): void => {
       if (settled) return;
+      finishOutput();
       settled = true;
       cleanup();
-      resolve(result);
+      resolve({ cwd, stdout, stderr });
     };
 
     const appendChunk = (target: 'stdout' | 'stderr', chunk: Buffer | string): void => {
-      const text = typeof chunk === 'string' ? chunk : chunk.toString('utf-8');
-      const byteLength = Buffer.byteLength(text);
+      const byteLength = typeof chunk === 'string' ? Buffer.byteLength(chunk) : chunk.length;
+      const text = typeof chunk === 'string'
+        ? chunk
+        : target === 'stdout' ? stdoutDecoder.write(chunk) : stderrDecoder.write(chunk);
 
       if (target === 'stdout') {
         stdoutBytes += byteLength;
@@ -246,7 +318,7 @@ export function execKiro(
       }
 
       if (code === 0) {
-        resolveOnce({ stdout, stderr });
+        resolveOnce();
         return;
       }
 

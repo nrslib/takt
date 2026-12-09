@@ -4,6 +4,7 @@
  * TAKT CLI entry point
  */
 
+import './crashVersionNote.js';
 import '../environment.js';
 import { CommanderError } from 'commander';
 import { getErrorMessage } from '../../shared/utils/error.js';

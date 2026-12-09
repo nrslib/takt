@@ -225,6 +225,9 @@ export class WorkflowCallRunner {
     step: WorkflowCallStep,
     childState: WorkflowCallExecutionResult,
   ): AgentResponse {
+    if (childState.abortFailure?.kind === 'machine_check') {
+      throw new WorkflowCallAbortedError(childState.abortFailure);
+    }
     const { abortKind, abortReason, returnValue } = childState;
     const terminalStatus = childState.status === 'completed' ? 'COMPLETE' : 'ABORT';
     const matchedCondition = returnValue ?? terminalStatus;
@@ -644,6 +647,7 @@ export class WorkflowCallRunner {
     syncParentState: boolean,
     preparedExecution: PreparedWorkflowCallExecution,
     liveIntervention?: LiveInterventionChannel | null,
+    abortSignal?: AbortSignal,
   ): Promise<{
     childResult: WorkflowCallExecutionResult;
     providerInfo: NonNullable<StepRunResult['providerInfo']>;
@@ -690,6 +694,7 @@ export class WorkflowCallRunner {
       providerRouting: this.buildChildProviderRouting(),
       providerLadders: this.buildChildProviderLadders(),
       ...(liveIntervention === undefined ? {} : { liveIntervention }),
+      ...(abortSignal === undefined ? {} : { abortSignal }),
     }, {
       syncParentState,
     });
@@ -746,6 +751,7 @@ export class WorkflowCallRunner {
     options?: {
       /** Null prevents the isolated child from inheriting the parent channel. */
       readonly liveIntervention?: LiveInterventionChannel | null;
+      readonly abortSignal?: AbortSignal;
     },
   ): Promise<{
     result: StepRunResult;
@@ -760,6 +766,7 @@ export class WorkflowCallRunner {
         false,
         attempt.preparedExecution,
         options?.liveIntervention ?? null,
+        options?.abortSignal,
       );
       let response: AgentResponse;
       try {

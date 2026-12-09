@@ -45,11 +45,15 @@ export const PendingSummarySchema = z.object({
   managerId: z.string().regex(/^manager-[a-f0-9]{64}$/).optional(),
   repositoryDirectory: repository, summary: GoalSummarySchema,
 }).strict();
-export const ApprovalSchema = z.object({
+export const ApprovalSchema = z.union([z.object({
   revision: revision.refine((value) => value > 0), goalId: z.uuid(),
   managerId: z.string().regex(/^manager-[a-f0-9]{64}$/).optional(),
   repositoryDirectory: repository, state: z.enum(['reserved', 'registered']),
-}).strict();
+}).strict(), z.object({
+  state: z.literal('handed_off'), revision: revision.refine((value) => value > 0),
+  operationId: nonempty, managerId: z.string().regex(/^manager-[a-f0-9]{64}$/),
+  repositoryDirectory: repository,
+}).strict()]);
 export const RunningOperationSchema = z.object({
   operationId: z.uuid(),
   directorConversationId: directorConversationId.optional(),

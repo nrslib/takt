@@ -3,6 +3,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { getLabel } from '../shared/i18n/index.js';
 import { expect, it, vi } from 'vitest';
 import { registerProject } from '../infra/config/global/projectRegistry.js';
 import { readDaemonOwner } from '../infra/daemon/owner.js';
@@ -17,8 +18,8 @@ it.each((['director', 'manager'] as const).flatMap((agent) =>
     mkdirSync(join(repository, '.takt'), { recursive: true });
     execFileSync('git', ['init', '-b', 'main'], { cwd: repository, stdio: 'pipe' });
     const slack = '  slack:\n    channel_id: C0123\n    allowed_user_ids: [U0AAA]\n';
-    writeFileSync(join(repository, '.takt', 'config.yaml'), `provider: mock\nlanguage: en\n${agent === 'manager' ? `manager:\n${slack}` : ''}`);
-    writeFileSync(join(directory, 'config.yaml'), `provider: mock\nlanguage: en\n${agent === 'director' ? `director:\n${slack}` : ''}`);
+    writeFileSync(join(repository, '.takt', 'config.yaml'), `provider: mock\nlanguage: en\n${agent === 'manager' ? 'manager:\n  slack:\n    channel_id: C0123\n' : ''}`);
+    writeFileSync(join(directory, 'config.yaml'), `provider: mock\nlanguage: en\n${agent === 'director' ? `director:\n${slack}` : 'manager:\n  slack:\n    allowed_user_ids: [U0AAA]\n'}`);
     await registerProject({ globalConfigDirectory: directory, projectDirectory: repository, command: 'manager', managerUsed: true });
     const moduleUrl = (path: string) => pathToFileURL(join(process.cwd(), 'dist', path)).href;
     const { ensureDaemon } = await import(moduleUrl('features/daemon/lifecycle.js')) as typeof import('../features/daemon/lifecycle.js');
@@ -105,10 +106,8 @@ it.each(['manager', 'director'] as const)('keeps Slack credentials out of %s pro
   mkdirSync(join(repository, '.takt'), { recursive: true });
   execFileSync('git', ['init', '-b', 'main'], { cwd: repository, stdio: 'pipe' });
   const slackConfig = '  slack:\n    channel_id: C0123\n    allowed_user_ids: [U0AAA]\n';
-  writeFileSync(join(repository, '.takt', 'config.yaml'), `provider: mock\nlanguage: ja\n${agent === 'manager' ? `manager:\n${slackConfig}` : ''}`);
-  if (agent === 'director') {
-    writeFileSync(join(directory, 'config.yaml'), `provider: mock\nlanguage: ja\ndirector:\n${slackConfig}`);
-  }
+  writeFileSync(join(repository, '.takt', 'config.yaml'), `provider: mock\nlanguage: ja\n${agent === 'manager' ? 'manager:\n  slack:\n    channel_id: C0123\n' : ''}`);
+  writeFileSync(join(directory, 'config.yaml'), `provider: mock\nlanguage: ja\n${agent === 'director' ? `director:\n${slackConfig}` : 'manager:\n  slack:\n    allowed_user_ids: [U0AAA]\n'}`);
   await registerProject({ globalConfigDirectory: directory, projectDirectory: repository, command: 'manager', managerUsed: true });
   const moduleUrl = (path: string) => pathToFileURL(join(process.cwd(), 'dist', path)).href;
   const probe = `const keys = ['TAKT_SLACK_APP_TOKEN', 'TAKT_SLACK_BOT_TOKEN'];
@@ -138,6 +137,11 @@ it.each(['manager', 'director'] as const)('keeps Slack credentials out of %s pro
           appendFileSync(${JSON.stringify(posted)}, JSON.stringify({ thread, text }) + '\\n');
           process.stdout.write('reply-sent\\n');
           return { kind: 'delivered' };
+        },
+        async postMessage(channelId, text) {
+          appendFileSync(${JSON.stringify(posted)}, JSON.stringify({ channelId, text }) + '\\n');
+          process.stdout.write('reply-sent\\n');
+          return { kind: 'delivered', parentTs: 'posted' };
         }, async updateMessage() { throw new Error('Unexpected inquiry update'); }, stopAccepting() {}, async close() {}
       };
     }`;
@@ -161,20 +165,30 @@ it.each(['manager', 'director'] as const)('keeps Slack credentials out of %s pro
   child.stdout.on('data', (chunk) => { stdout += String(chunk); });
   child.stderr.on('data', (chunk) => { stderr += String(chunk); });
   const owner = await captureOwnedChild(child);
+  const heading = getLabel('director.slackStatuses.result', 'ja') + '\n\n';
+  const replyBody = (text: string): string => agent === 'director' && text.startsWith(heading) ? text.slice(heading.length) : text;
   try {
     await vi.waitFor(() => {
       const replies = existsSync(posted) ? readFileSync(posted, 'utf8').trim().split('\n').map((line) => JSON.parse(line) as { text: string }) : [];
-      expect(replies.some(({ text }) => text.startsWith('{')), stderr).toBe(true);
+      expect(replies.some(({ text }) => replyBody(text).startsWith('{')), stderr).toBe(true);
     }, { timeout: 30_000 });
     child.kill('SIGTERM');
     await vi.waitFor(() => expect(child.exitCode, stderr).toBe(0), { timeout: 15_000 });
     const posts = readFileSync(posted, 'utf8').trim().split('\n').map((line) => JSON.parse(line) as {
-      thread: { channelId: string; parentTs: string }; text: string;
+      thread?: { channelId: string; parentTs: string }; channelId?: string; text: string;
     });
     expect(posts).toHaveLength(2);
-    expect(posts[0]!.text).toBe('受け付けて保存しました。');
-    expect(posts[1]!.thread).toMatchObject({ channelId: 'C0123', parentTs: '1700000000.000001' });
-    expect(JSON.parse(posts[1]!.text)).toEqual({
+    expect(posts[0]!.thread).toMatchObject({ channelId: 'C0123', parentTs: '1700000000.000001' });
+    if (agent === 'director') {
+      expect(posts[0]!.text.split('\n')[0]).toBe(getLabel('director.slackStatuses.accepted', 'ja'));
+      expect(posts[1]!.text.startsWith(heading)).toBe(true);
+      expect(posts[1]!.channelId).toBe('C0123');
+      expect(posts[1]!.thread).toBeUndefined();
+    } else {
+      expect(posts[0]!.text).toBe('受け付けて保存しました。');
+      expect(posts[1]!.thread).toMatchObject({ channelId: 'C0123', parentTs: '1700000000.000001' });
+    }
+    expect(JSON.parse(replyBody(posts[1]!.text))).toEqual({
       credentials: ['TAKT_SLACK_APP_TOKEN', 'TAKT_SLACK_BOT_TOKEN'].map((key) => ({ key, present: false, encoded: null })), canary: 'kept',
     });
     const files = readdirSync(directory, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile());
@@ -197,8 +211,9 @@ it.each(['enabled', 'no configuration', 'no app token', 'no bot token', 'duplica
     const repository = join(directory, 'repository');
     mkdirSync(join(repository, '.takt'), { recursive: true });
     execFileSync('git', ['init', '-b', 'main'], { cwd: repository, stdio: 'pipe' });
-    const config = `provider: mock\nlanguage: ja\n${mode === 'no configuration' ? '' : 'manager:\n  slack:\n    channel_id: C0123\n    allowed_user_ids: [U0AAA]\n'}`;
+    const config = `provider: mock\nlanguage: ja\n${mode === 'no configuration' ? '' : 'manager:\n  slack:\n    channel_id: C0123\n'}`;
     writeFileSync(join(repository, '.takt', 'config.yaml'), config);
+    writeFileSync(join(directory, 'config.yaml'), 'manager:\n  slack:\n    allowed_user_ids: [U0AAA]\n');
     await registerProject({ globalConfigDirectory: directory, projectDirectory: repository, command: 'manager', managerUsed: true });
     let second: string | undefined;
     if (mode === 'duplicate channel') {

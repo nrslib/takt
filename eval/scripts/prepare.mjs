@@ -682,6 +682,20 @@ const TARGETS = [
       candidateIds: ['backend', 'testing'],
     },
   },
+  ...['publishing', 'packing', 'display', 'labels'].map((caseId) => ({
+    id: `implementation-value-boundary-${caseId}`,
+    workflow: 'takt-default',
+    step: 'implement',
+    fixture: `eval/fixtures/implementation-value-boundary/${caseId}`,
+    projectFromFixture: true,
+    mutable: true,
+    requiredFacetKinds: ['policies', 'knowledge'],
+    dynamicFacetSelection: {
+      sourceWorkflow: 'takt-default',
+      pool: 'takt-coding-facets',
+      candidateIds: ['testing', 'security'],
+    },
+  })),
   {
     id: 'initial-review-contract-discovery',
     workflow: 'peer-review',

@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 vi.mock('../infra/managed-providers/loader.js', () => import('./helpers/managed-sdk.js'));
@@ -6,6 +6,9 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createOpenCodeServerStartMock } from './helpers/opencode-server-process-test-helpers.js';
 import { AskUserQuestionDeniedError } from '../core/workflow/ask-user-question-error.js';
 import { buildFormalSpecGenerationPrompt } from '../features/interactive/formalSpecPrompts.js';
+import { GoalStore } from '../infra/goals/store.js';
+import { goalId, goalRecord } from './helpers/goal-fixtures.js';
+import { saveCloneMeta } from '../infra/task/clone-meta.js';
 import {
   MockEventStream,
   sessionIdle,
@@ -39,6 +42,79 @@ vi.mock('../infra/opencode/server-process.js', () => ({
 }));
 
 describe('OpenCodeClient permissions', () => {
+  it.each((['full', 'readonly'] as const).flatMap(mode => ['external', 'standard', 'custom'].map(placement => [mode, placement] as const)))(
+    'rechecks saved v2 clone assignments on every request (%s, %s)', async (permissionMode, placement) => {
+    const { OpenCodeClient, resetSharedServer } = await import('../infra/opencode/client.js');
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'takt-v2-manager-clones-')));
+    const repository = join(root, 'repository');
+    const clone = placement === 'external' ? join(root, 'opaque-directory')
+      : placement === 'standard' ? join(repository, '.takt', 'worktrees', 'opaque-directory') : join(repository, 'custom-clone');
+    const unassigned = join(root, 'takt-unowned-clone');
+    const foreignRepository = join(root, 'foreign-repository');
+    const foreignClone = join(root, 'foreign-clone');
+    const unrelated = join(root, 'unrelated');
+    for (const directory of [repository, unassigned, foreignRepository, foreignClone, unrelated]) mkdirSync(directory);
+    const task = {
+      name: 'inspect', status: 'completed', goal_id: goalId, worktree_path: clone, branch: 'takt/fixture-owned',
+      created_at: '2026-11-29T00:00:00Z', started_at: null, completed_at: null,
+    };
+    const saveTasks = (assigned: boolean) => writeFileSync(join(repository, '.takt', 'tasks.yaml'), JSON.stringify({
+      tasks: assigned ? [task] : [],
+    }));
+    const patterns = [join(clone, '.takt', 'runs', 'run', 'logs', '*'), join(clone, '.takt', 'runs', 'run', 'reports', '*')];
+    const requests = [patterns, patterns, patterns, [join(unassigned, '*')], [join(foreignClone, '*')], [join(unrelated, '*')]];
+    if (placement !== 'external') {
+      mkdirSync(join(clone, '.takt', 'runs', 'run', 'logs'), { recursive: true });
+      mkdirSync(join(clone, '.takt', 'runs', 'run', 'reports'), { recursive: true });
+      saveCloneMeta(repository, task.branch, clone);
+    }
+    const reply = vi.fn(async ({ requestID }: { requestID: string }) => {
+      if (requestID === 'clone-0') {
+        mkdirSync(join(clone, '.takt', 'runs', 'run', 'logs'), { recursive: true });
+        mkdirSync(join(clone, '.takt', 'runs', 'run', 'reports'), { recursive: true });
+        saveCloneMeta(repository, task.branch, clone);
+        saveTasks(true);
+      }
+      if (requestID === 'clone-1') saveTasks(false);
+      return { data: {} };
+    });
+    const sessionCreate = vi.fn().mockResolvedValue({ data: { id: 'clone-session' } });
+    createOpencodeMock.mockResolvedValue({ client: {
+      session: { create: sessionCreate, promptAsync: vi.fn(async () => {}), abort: successfulSessionAbort() },
+      event: { subscribe: vi.fn(async () => ({ stream: (async function* () {
+        for (const [index, requestPatterns] of requests.entries()) {
+          yield { type: 'permission.asked', properties: {
+            id: `clone-${index}`, sessionID: 'clone-session', permission: 'external_directory', patterns: requestPatterns, always: requestPatterns,
+          } };
+        }
+        yield sessionIdle('clone-session');
+      })() })) }, permission: { reply },
+    }, server: { close: vi.fn() } });
+    try {
+      await new GoalStore(repository).create(goalRecord());
+      await new GoalStore(foreignRepository).create(goalRecord());
+      saveCloneMeta(foreignRepository, task.branch, foreignClone);
+      writeFileSync(join(foreignRepository, '.takt', 'tasks.yaml'), JSON.stringify({
+        tasks: [{ ...task, worktree_path: foreignClone }],
+      }));
+      saveCloneMeta(repository, 'takt/unassigned', unassigned);
+      saveTasks(false);
+      const result = await new OpenCodeClient().call('manager', 'inspect clone reports', {
+        cwd: repository, model: 'probe/model', permissionMode,
+        workspaceAccess: { ownerId: 'manager', directories: [repository] },
+      });
+      expect(result.status, JSON.stringify(result)).toBe('done');
+      expect(sessionCreate).toHaveBeenCalledOnce();
+      expect(reply.mock.calls.map(([input]) => input)).toEqual(requests.map((_patterns, index) => ({
+        sessionID: 'clone-session', requestID: `clone-${index}`, directory: repository,
+        reply: index === 1 ? 'once' : 'reject',
+      })));
+    } finally {
+      resetSharedServer();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it.each(['full', 'readonly'] as const)('checks every external request against literal workspace roots without persistent approval (%s)', async (permissionMode) => {
     const { OpenCodeClient } = await import('../infra/opencode/client.js');
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'takt-permission-workspace-')));

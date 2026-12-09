@@ -56,6 +56,7 @@ export function buildClaimedTaskRecord(task: TaskRecord): TaskRecord {
     owner_pid: process.pid,
     owner_start_time: getSelfTaskProcessIdentity()?.startTime ?? null,
     run_slug: undefined,
+    report_cleanup_run_slugs: collectReportCleanupRunSlugs(task),
     completion: undefined,
   };
 }
@@ -102,6 +103,21 @@ export function buildExceededTaskRecord(
   };
 }
 
+/**
+ * Whether a record is a retry that resumes a run saved on this machine: it has no remote
+ * assignment, and it carries one of the fields that tie it to the previous run. These are the
+ * same fields the remote retry-state path clears when it restarts from the original SHA.
+ */
+export function resumesLocalRun(task: TaskRecord): boolean {
+  return task.remote_assignment === undefined
+    && (task.source_run_slug !== undefined
+      || task.resume_mode !== undefined
+      || task.start_step !== undefined
+      || task.resume_point !== undefined
+      || task[TASK_RESTART_POINT_KEY] !== undefined
+      || task.source_resume_point !== undefined);
+}
+
 export function buildRetryTaskRecord(
   task: TaskRecord,
   status: Extract<TaskStatus, 'pending' | 'running'>,
@@ -138,6 +154,7 @@ export function buildRetryTaskRecord(
     owner_pid: status === 'running' ? process.pid : null,
     owner_start_time: status === 'running' ? getSelfTaskProcessIdentity()?.startTime ?? null : null,
     run_slug: undefined,
+    report_cleanup_run_slugs: collectReportCleanupRunSlugs(task),
     completion: undefined,
     ...(options.resumeSource?.sourceRunSlug
       ? { source_run_slug: options.resumeSource.sourceRunSlug }
@@ -152,6 +169,12 @@ export function buildRetryTaskRecord(
       ? {}
       : { [TASK_RESTART_POINT_KEY]: options.restartPoint }),
   };
+}
+
+function collectReportCleanupRunSlugs(task: TaskRecord): string[] | undefined {
+  const runs = new Set(task.report_cleanup_run_slugs);
+  if (task.remote_assignment === undefined && task.run_slug !== undefined) runs.add(task.run_slug);
+  return runs.size === 0 ? undefined : [...runs];
 }
 
 export function normalizeTaskRef(taskRef: string): string {

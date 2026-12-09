@@ -4,6 +4,8 @@ import {
   MAX_AGENT_FAILURE_MESSAGE_BYTES,
   type AgentFailureCategory,
 } from '../../../shared/types/agent-failure.js';
+import type { MachineCheckEvidence } from '../../models/machine-check-types.js';
+import { sanitizeMachineCheckEvidence } from '../machine-checks/evidence.js';
 import type {
   WorkflowAbortKind,
   WorkflowStepFailureSummary,
@@ -15,6 +17,7 @@ interface RunFailureInput {
   readonly reason: string;
   readonly error: string;
   readonly failureCategory?: AgentFailureCategory;
+  readonly machineCheckEvidence?: MachineCheckEvidence;
 }
 
 export function createRunFailure(input: RunFailureInput): WorkflowStepFailureSummary {
@@ -29,5 +32,8 @@ export function createRunFailure(input: RunFailureInput): WorkflowStepFailureSum
     reason: sanitizeAndBound(input.reason),
     error: sanitizeAndBound(input.error),
     ...(input.failureCategory === undefined ? {} : { failureCategory: input.failureCategory }),
+    ...(input.machineCheckEvidence === undefined
+      ? {}
+      : { machineCheckEvidence: sanitizeMachineCheckEvidence(input.machineCheckEvidence) }),
   };
 }

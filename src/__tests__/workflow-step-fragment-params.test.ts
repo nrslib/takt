@@ -2,11 +2,13 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { withWorkflowConfigErrorPath } from '../core/workflow/workflow-config-error.js';
 import {
   StepFragmentConfigurationError,
 } from '../infra/config/loaders/workflowStepFragmentReader.js';
 import { loadWorkflowFromFile } from '../infra/config/loaders/workflowFileLoader.js';
 import { resolveWorkflowStepFragments } from '../infra/config/loaders/workflowStepFragmentResolver.js';
+import { translateWorkflowConfigError } from '../shared/workflowConfigMetadata.js';
 import {
   captureConfigError,
   isolateStepFragmentTestConfig,
@@ -58,6 +60,14 @@ describe('workflow step fragment facet params', () => {
       },
       workflowPath,
     });
+  }
+
+  function writeCheckDefinition(name: string): string {
+    return write(projectDir, `.takt/checks/${name}.yaml`, `name: ${name}
+executor: { type: builtin, check: redundant_optional_call }
+applicability: {}
+defaults: { scope: task_diff }
+`);
   }
 
   it('binds all supported facet kinds into their typed fields', () => {
@@ -118,6 +128,76 @@ output_contracts:
     expect(result.provenance).not.toContainEqual(expect.objectContaining({
       stepPath: ['steps', 0, 'instruction'],
     }));
+  });
+
+  it('loads appended machine checks and preserves their sources alongside a caller-bound instruction', () => {
+    const machineChecks = ['custom/base', 'custom/derived', 'custom/caller'].map((uses) => ({
+      uses,
+      definition: { name: uses, source: 'project', sourcePath: writeCheckDefinition(uses) },
+    }));
+    write(projectDir, '.takt/facets/instructions/supplied.md', 'Review the source');
+    const basePath = write(projectDir, '.takt/steps/base.yaml', `machine_checks:
+  - uses: custom/base
+`);
+    const derivedPath = write(projectDir, '.takt/steps/derived.yaml', `uses: base
+params:
+  instruction:
+    type: facet_ref
+    facet_kind: instruction
+instruction: { $param: instruction }
+machine_checks:
+  - uses: custom/derived
+`);
+    const path = write(projectDir, '.takt/workflows/default.yaml', `name: fragment-machine-checks
+instructions:
+  supplied: ../facets/instructions/supplied.md
+steps:
+  - name: run
+    uses: derived
+    with: { instruction: supplied }
+    machine_checks: [{ uses: custom/caller }]
+    rules: [{ condition: done, next: COMPLETE }]
+`);
+
+    const loaded = loadWorkflowFromFile(path, projectDir);
+
+    expect(loaded.steps[0]).toMatchObject({ instruction: 'Review the source', machineChecks });
+    const diagnostic = (...fieldPath: PropertyKey[]): string => translateWorkflowConfigError(
+      loaded,
+      withWorkflowConfigErrorPath(new Error('Invalid field'), ['steps', 0, ...fieldPath]),
+    ).message;
+    expect(diagnostic('machine_checks', 0, 'uses')).toContain(`from step fragment "base" at ${basePath}`);
+    expect(diagnostic('machine_checks', 1, 'uses')).toContain(`from step fragment "derived" at ${derivedPath}`);
+    expect(diagnostic('machine_checks', 2, 'uses')).toContain('invalid field is defined by the workflow');
+    expect(diagnostic('instruction')).toContain('invalid field is defined by the workflow');
+  });
+
+  it('rejects a parameter in an appended machine check before merging the fragment', () => {
+    writeCheckDefinition('custom/base');
+    writeCheckDefinition('custom/derived');
+    write(projectDir, '.takt/steps/base.yaml', `instruction: Review the source
+machine_checks:
+  - uses: custom/base
+`);
+    const derivedPath = write(projectDir, '.takt/steps/derived.yaml', `uses: base
+params:
+  check:
+    type: facet_ref
+    facet_kind: instruction
+machine_checks:
+  - uses: { $param: check }
+`);
+    const path = write(projectDir, '.takt/workflows/default.yaml', `name: fragment-machine-check-parameter
+steps:
+  - name: run
+    uses: derived
+    with: { check: custom/derived }
+    rules: [{ condition: done, next: COMPLETE }]
+`);
+
+    const error = captureConfigError(() => loadWorkflowFromFile(path, projectDir));
+
+    expect(error).toMatchObject({ path: ['machine_checks', 0, 'uses'], sourcePath: derivedPath });
   });
 
   it('binds params recursively in parallel children', () => {

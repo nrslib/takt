@@ -24,6 +24,7 @@ import {
 } from '../../../shared/utils/text.js';
 import { isDebugEnabled, isVerboseConsole } from '../../../shared/utils/debug.js';
 import { createLogger, notifyWarning, playWarningSound } from '../../../shared/utils/index.js';
+import { TAKT_VERSION_SUFFIX_BYTES } from '../../../shared/utils/taktVersionNote.js';
 import { safeExternalErrorMessage } from '../../../shared/utils/safeExternalErrorMessage.js';
 import type { ExceededInfo, WorkflowExecutionEvent, WorkflowExecutionOptions } from './types.js';
 import type { AnalyticsStepContext } from './analyticsEmitter.js';
@@ -713,7 +714,7 @@ export function bindWorkflowExecutionEvents(
         ? response.rateLimitInfo
         : undefined;
       const prefix = 'Error: ';
-      const displayBudgetBytes = MAX_TERMINAL_OUTPUT_BYTES - Buffer.byteLength(prefix, 'utf8');
+      const displayBudgetBytes = MAX_TERMINAL_OUTPUT_BYTES - Buffer.byteLength(prefix, 'utf8') - TAKT_VERSION_SUFFIX_BYTES;
       const rateLimitSummary = rateLimitInfo === undefined
         ? undefined
         : formatRateLimitSummary(rateLimitInfo);
@@ -979,12 +980,21 @@ export function bindWorkflowExecutionEvents(
     if (terminalIntent === undefined) {
       const cacciaReason = kind === 'step_transition' ? deps.getCacciaFailureReason?.() : undefined;
       const abortReason = cacciaReason ?? reason;
+      const machineCheckEvidence = failure.kind === 'machine_check'
+        ? failure.machineCheckEvidence
+        : undefined;
+      if (failure.kind === 'machine_check' && machineCheckEvidence === undefined) {
+        throw new Error('Machine check abort is missing final evidence');
+      }
       const runFailure: RunFailure = {
         step: failure.step,
         error: cacciaReason ?? failure.error,
         ...(failure.failureCategory === undefined
           ? {}
           : { failureCategory: failure.failureCategory }),
+        ...(machineCheckEvidence === undefined
+          ? {}
+          : { kind: 'machine_check', machineCheckEvidence }),
       };
       state.abortReason = abortReason;
       state.abortKind = kind;

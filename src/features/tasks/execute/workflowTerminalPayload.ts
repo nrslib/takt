@@ -7,6 +7,7 @@ import {
   parseCanonicalWorkflowResumeFrame,
 } from '../../../shared/types/workflow-resume.js';
 import { isAgentFailureCategory } from '../../../shared/types/agent-failure.js';
+import { MachineCheckEvidenceSchema } from '../../../core/workflow/machine-checks/evidence-schema.js';
 import type { TraceReportMode } from './traceReport.js';
 import {
   buildWorkflowAbortSessionFinalization,
@@ -211,11 +212,29 @@ function assertWorkflowTerminalPublicationPayload(
       throw new TypeError('Completed workflow terminal payload cannot contain failure');
     }
     const failure = requireRecord(payload.failure, '$.failure');
-    assertAllowedKeys(failure, ['step', 'error', 'failureCategory'], '$.failure');
+    assertAllowedKeys(failure, [
+      'step',
+      'error',
+      'failureCategory',
+      'kind',
+      'machineCheckEvidence',
+    ], '$.failure');
     requireNonEmptyString(failure.step, '$.failure.step');
     requireNonEmptyString(failure.error, '$.failure.error');
     if (failure.failureCategory !== undefined) {
       requireAgentFailureCategory(failure.failureCategory, '$.failure.failureCategory');
+    }
+    if (failure.kind !== undefined && failure.kind !== 'machine_check') {
+      throw new TypeError('Workflow terminal payload failure kind is invalid');
+    }
+    if ((failure.kind === 'machine_check') !== (failure.machineCheckEvidence !== undefined)) {
+      throw new TypeError('Workflow terminal payload machine check failure requires kind and evidence');
+    }
+    if (failure.machineCheckEvidence !== undefined) {
+      const evidence = MachineCheckEvidenceSchema.safeParse(failure.machineCheckEvidence);
+      if (!evidence.success) {
+        throw new TypeError('Workflow terminal payload machine check evidence is invalid');
+      }
     }
   }
   requireIsoTimestamp(payload.endTime, '$.endTime');

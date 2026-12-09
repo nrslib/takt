@@ -5,6 +5,7 @@
 import { execFileSync } from 'node:child_process';
 import { createLogger } from '../../shared/utils/index.js';
 import { buildSafeGitEnvironment } from './git-environment.js';
+import { QUALITY_GATE_LOGS_TAKT_PATH } from './runtime-paths.js';
 import {
   toLocalBranchRef,
   toPullRequestBaseRef,
@@ -40,7 +41,13 @@ export async function stageAndCommit(
 ): Promise<string | undefined> {
   const env = await buildSafeGitEnvironment(cwd, options);
 
-  execFileSync('git', ['add', '-A'], { cwd, stdio: 'pipe', env });
+  const logPath = `.takt/${QUALITY_GATE_LOGS_TAKT_PATH}`;
+  const stageOptions = { cwd, stdio: 'pipe' as const, env: { ...env, GIT_LITERAL_PATHSPECS: '0' } };
+  // Ignore rules cannot protect pre-staged logs or override a local negation.
+  execFileSync('git', ['reset', '--quiet', '--', `:(top,literal)${logPath}`], stageOptions);
+  // A wildcard at the start keeps Git from treating an ignored .takt as an explicit add.
+  const excludeLogs = `:(top,exclude,glob)[.]takt/${QUALITY_GATE_LOGS_TAKT_PATH}`;
+  execFileSync('git', ['add', '-A', '--', excludeLogs, `${excludeLogs}/**`], stageOptions);
 
   const stagedChanges = execFileSync('git', ['diff', '--cached', '--name-only'], {
     cwd,

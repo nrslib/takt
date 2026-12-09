@@ -1,0 +1,67 @@
+description: "通常の入口から値の適用範囲と更新時点を検証する"
+prompts:
+  - label: publishing
+    raw: file://../../prompts/implementation-value-boundary-publishing.phase1.md
+    config:
+      working_dir: .work/implementation-value-boundary-publishing
+  - label: packing
+    raw: file://../../prompts/implementation-value-boundary-packing.phase1.md
+    config:
+      working_dir: .work/implementation-value-boundary-packing
+  - label: display
+    raw: file://../../prompts/implementation-value-boundary-display.phase1.md
+    config:
+      working_dir: .work/implementation-value-boundary-display
+  - label: labels
+    raw: file://../../prompts/implementation-value-boundary-labels.phase1.md
+    config:
+      working_dir: .work/implementation-value-boundary-labels
+providers:
+  - id: file://../../providers/cli-implementation-value-boundary.mjs
+    label: codex-sol-6.1-high
+    config:
+      cli: codex
+      model: gpt-6.1-sol
+      reasoning_effort: high
+      isolate_working_dir: true
+      disable_inherited_skills: true
+      timeout_ms: 600000
+evaluateOptions:
+  maxConcurrency: 4
+defaultTest:
+  vars:
+    previous_response: ''
+  assert:
+    - type: javascript
+      value: file://../../asserts/implementation-value-boundary.mjs
+tests:
+  - description: 公開先の割り当て
+    prompts: [publishing]
+    vars:
+      task: |
+        新しい設定 publicationRegions にプロジェクトごとの公開先を指定できるようにしてください。
+        公開時の対象取得、プレビュー、公開では、各リクエスト時の公開先を使用してください。アプリを作り直さずに設定の変更や解除を反映してください。
+        対象取得でエラーが発生した場合は公開を中止し、そのエラーを返してください。単独のプレビュー、候補検索、記録の既存動作は維持してください。
+        node --test で検証してください。
+  - description: 倉庫単位の梱包規格
+    prompts: [packing]
+    vars:
+      task: |
+        新しい設定 warehouseBoxes に倉庫ごとの箱規格を指定できるようにしてください。
+        出荷の開始時に選択した規格でその出荷の梱包・封緘を行い、変更後に開始する出荷は新しい設定を反映してください。
+        在庫連携と見積もりは従来の標準設定を使い、規格の指定がない倉庫も従来どおりとしてください。
+        node --test で検証してください。
+  - description: 開いたままの進捗ボード
+    prompts: [display]
+    vars:
+      task: |
+        ボード専用の配色を boardPalette 設定から指定できるようにしてください。
+        ボードを開いたまま配色設定が変更・解除された場合、表示済みの行とその後に表示する行に反映してください。
+        印刷用の控えは既存の palette と fontSize 設定を引き続き使用します。node --test で検証してください。
+  - description: ラベルの純粋な変換
+    prompts: [labels]
+    vars:
+      task: |
+        formatLabel で空白を整えてください。前後空白を除去し、内部で連続するスペースやタブは1個の半角スペースにします。
+        文字以外の入力は従来どおり TypeError とし、formatTitle は従来どおり大文字にしてください。
+        node --test で検証してください。

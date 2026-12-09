@@ -15,7 +15,7 @@ import { createLogger, getErrorMessage } from '../../shared/utils/index.js';
 import { info, error, blankLine, StreamDisplay } from '../../shared/ui/index.js';
 import { getLabel } from '../../shared/i18n/index.js';
 import { EXIT_SIGINT } from '../../shared/exitCodes.js';
-import { AGENT_FAILURE_CATEGORIES } from '../../shared/types/agent-failure.js';
+import { AGENT_FAILURE_CATEGORIES, type AgentFailureCategory } from '../../shared/types/agent-failure.js';
 import type { ProviderType } from '../../infra/providers/index.js';
 import { getProvider } from '../../infra/providers/index.js';
 import { createMcpAdapter, type PreparedProviderMcp, type ResolvedMcpServers } from '../../infra/providers/mcp/index.js';
@@ -42,6 +42,7 @@ export interface CallAIResult {
   content: string;
   sessionId?: string;
   success: boolean;
+  failureCategory?: AgentFailureCategory;
   /** Run confirmed by a successful `takt_get_run` MCP call in this turn. */
   referenceRunSlug?: string;
 }
@@ -440,10 +441,13 @@ export async function callAIWithRetry(
       let disposal: Promise<void> | undefined;
       const cleanup = (): Promise<void> => {
         // Preparation failures are reported by the provider attempt below.
-        disposal ??= preparation.then(
-          (prepared) => disposeConversationMcp(prepared?.prepared),
-          () => {},
-        );
+        if (disposal === undefined) {
+          activeDisplay?.flush();
+          disposal = preparation.then(
+            (prepared) => disposeConversationMcp(prepared?.prepared),
+            () => {},
+          );
+        }
         return disposal;
       };
       cleanupCurrentAttempt = cleanup;
@@ -472,7 +476,6 @@ export async function callAIWithRetry(
 
     const firstAttempt = await callProvider(agent, sessionId, display);
     const response = firstAttempt.response;
-    display?.flush();
     const emptyResponse = response.status === 'done'
       && response.structuredOutput === undefined
       && response.content.trim().length === 0
@@ -495,6 +498,11 @@ export async function callAIWithRetry(
       && !success
       && !emptyResponse
       && canRetrySession
+      && response.failureCategory !== AGENT_FAILURE_CATEGORIES.SESSION_VERIFICATION_FAILED
+      // Kiro only: after a tool ran, resending the same prompt to a fresh
+      // session can repeat side effects (writes, commands). Other providers
+      // keep their established stale-session retry behavior.
+      && (ctx.providerType !== 'kiro' || !firstAttempt.usedTools)
       // DeepSeek has no stale-session recovery. Retrying an unsupported
       // constraint without an ID cannot make that same constraint supported.
       && ctx.providerType !== 'deepseek-harness'
@@ -510,7 +518,6 @@ export async function callAIWithRetry(
       const retryAgent = ctx.provider.setup({ name: ctx.personaName, systemPrompt: resolvedSystemPrompt });
       const retryAttempt = await callProvider(retryAgent, undefined, retryDisplay);
       const retry = retryAttempt.response;
-      retryDisplay?.flush();
       if (retry.sessionId) {
         sessionId = retry.sessionId;
         if (shouldPersistSession()) {
@@ -526,6 +533,7 @@ export async function callAIWithRetry(
           content: retrySucceeded ? retry.content : (retry.error ?? retry.content),
           sessionId: retry.sessionId,
           success: retrySucceeded,
+          ...(retry.failureCategory === undefined ? {} : { failureCategory: retry.failureCategory }),
           ...(retrySucceeded && retryAttempt.referenceRunSlug === undefined
             ? {}
             : retrySucceeded
@@ -561,6 +569,7 @@ export async function callAIWithRetry(
             : ''),
         sessionId: startFreshNextTurn || rejectedSession ? undefined : response.sessionId,
         success,
+        ...(response.failureCategory === undefined ? {} : { failureCategory: response.failureCategory }),
         ...(success && firstAttempt.referenceRunSlug === undefined
           ? {}
           : success

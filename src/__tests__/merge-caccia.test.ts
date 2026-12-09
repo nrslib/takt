@@ -48,6 +48,7 @@ import * as goalGit from '../infra/goals/git-command.js';
 import { setGoalExecutionStatus } from '../infra/goals/execution.js';
 import { GoalAbortMonitor, GoalAbortedError } from '../features/tasks/execute/goalAbortMonitor.js';
 import { goalId, goalRecord } from './helpers/goal-fixtures.js';
+import { deferred } from './helpers/controlledDaemon.js';
 
 const headSha = 'a'.repeat(40);
 const details = { number: 123, headBranch: 'feature/pr', baseBranch: 'main', headSha,
@@ -333,6 +334,43 @@ describe('Merge workflows own Caccia execution', () => {
       await setGoalExecutionStatus(project, goalId, 'aborted', new AbortController().signal);
       await settled;
     }
+  });
+
+  it.each([false, true])('直接開始したマージの停止要求を監視して監視を終了する (stop=%s)', async (stopRequested) => {
+    const release = deferred<void>();
+    const ready = deferred<WorkflowExecutionRequest>();
+    const stop = vi.spyOn(GoalAbortMonitor.prototype, 'stop');
+    mocks.workflow.mockImplementationOnce(async (request: WorkflowExecutionRequest) => {
+      ready.resolve(request);
+      await release.promise;
+      return { success: true };
+    });
+    const execution = run();
+    const settled = execution.then((result) => ({ result }), (error: unknown) => ({ error }));
+    try {
+      const request = await ready.promise;
+      const runner = new TaskRunner(project);
+      const store = new TaskStore(project);
+      const task = store.read().tasks[0]!;
+      expect(task.goal_id).toBeUndefined();
+      expect(task.execution_id).toBeDefined();
+      expect(request.abortSignal?.aborted).toBe(false);
+      if (stopRequested) {
+        runner.requestTaskStop(undefined, task.name, task.execution_id!);
+        await vi.waitFor(() => expect(request.abortSignal?.aborted).toBe(true), { timeout: 3000 });
+        expect(store.read().tasks[0]?.status).toBe('running');
+      }
+      release.resolve();
+      const observed = await settled;
+      if (stopRequested) {
+        expect(observed).toEqual({ error: expect.any(Error) });
+        expect(store.read().tasks[0]).toMatchObject({ status: 'failed', completion: { success: false, interrupted: true } });
+      } else {
+        expect(observed).toMatchObject({ result: { success: true } });
+        expect(store.read().tasks[0]).toMatchObject({ status: 'completed', completion: { success: true, interrupted: false } });
+      }
+      expect(stop).toHaveBeenCalledOnce();
+    } finally { release.resolve(); await settled; }
   });
 
   it('再キューされたマージ実行は停止を検知し、処理終了を待って停止理由付きで保存する', async () => {

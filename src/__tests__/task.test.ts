@@ -7,10 +7,12 @@ import { prepareTaskSpecDirectory } from '../infra/task/enqueueService.js';
 import { TaskRunner } from '../infra/task/runner.js';
 import { TaskRetryService } from '../infra/task/taskRetryService.js';
 import { TaskLifecycleService } from '../infra/task/taskLifecycleService.js';
+import { TaskExecutionSupersededError } from '../infra/task/taskExecutionOwnership.js';
 import { TaskStore } from '../infra/task/store.js';
 import { TaskRecordSchema, type TaskRecord, type TasksFileData } from '../infra/task/schema.js';
-import type { AutoRequeueResult } from '../infra/task/index.js';
+import type { AutoRequeueResult, TaskInfo } from '../infra/task/index.js';
 import { buildTerminalTaskRecord } from '../infra/task/taskRecordMutations.js';
+import { deferred } from './helpers/controlledDaemon.js';
 import { buildWorkflowCallInvocationFixture } from './helpers/workflow-resume-fixture.js';
 import type { WorkflowRestartPoint, WorkflowResumePoint } from '../core/models/index.js';
 
@@ -177,6 +179,29 @@ describe('TaskRunner (tasks.yaml)', () => {
 
   afterEach(() => {
     rmSync(testDir, { recursive: true, force: true });
+  });
+
+  it.each([false, true])('checks the calling execution before updating clone state (retried=%s)', (retried) => {
+    writeTasksFile(testDir, [createPendingRecord({ worktree: true })]);
+    const original = runner.claimNextTasks(1)[0]!;
+    if (retried) {
+      runner.forceFailRunningTask(original.name, { error: 'retry during clone preparation' });
+      runner.requeueTask(original.name, ['failed']);
+      runner.claimNextTasks(1);
+    }
+    const before = readFileSync(runner.getTasksFilePath(), 'utf8');
+    const execution = { executionId: original.executionId, runSlug: 'clone-run',
+      worktreePath: join(testDir, 'clones/old'), branch: 'old-branch' };
+    if (retried) {
+      expect(() => runner.updateRunningTaskExecution(original.name, execution)).toThrow(TaskExecutionSupersededError);
+      expect(readFileSync(runner.getTasksFilePath(), 'utf8')).toBe(before);
+      expect(existsSync(join(testDir, '.takt/tasks'))).toBe(false);
+    } else {
+      const updated = runner.updateRunningTaskExecution(original.name, execution);
+      expect(updated).toMatchObject({ executionId: original.executionId, runSlug: execution.runSlug,
+        worktreePath: execution.worktreePath, data: expect.objectContaining({ branch: execution.branch }) });
+      expect(readFileSync(join(testDir, updated.taskDir!, 'order.md'), 'utf8')).toBe(original.content);
+    }
   });
 
   it.each([
@@ -353,6 +378,49 @@ describe('TaskRunner (tasks.yaml)', () => {
     const claimed = new TaskRunner(testDir).claimNextTasks(1)[0]!;
     expect(claimed.data?.caccia_execution_source).toBe(source);
     expect(loadTasksFile(testDir).tasks[0]?.caccia_execution_source).toBe(source);
+  });
+
+  it.each(['update', 'clone', 'remote', 'push'] as const)('keeps direct merge ownership for %s across retry', async (operation) => {
+    const task = runner.startPrMergeTask({ prNumber: 123, headBranch: 'feature/pr', baseBranch: 'main',
+      headSha: 'a'.repeat(40), headRepositoryUrl: '/head', headRepositoryPushUrls: ['/head'],
+      workflow: 'merge-review', worktreePath: join(testDir, '.takt/worktrees/merge'),
+      method: 'squash', threatCheckMaxDiffBytes: 1024 });
+    const release = deferred<void>();
+    const save = (execution: TaskInfo) => {
+      switch (operation) {
+        case 'update': return runner.updateRunningTaskExecution(task.name, { executionId: execution.executionId, runSlug: 'saved-run' });
+        case 'clone': return runner.recordPrMergeClonePrepared(task.name, execution.executionId);
+        case 'remote': return runner.recordPrMergeKnownRemoteHead(task.name, 'b'.repeat(40), execution.executionId);
+        case 'push': return runner.recordPrMergePushedHead(task.name, 'b'.repeat(40), 'a'.repeat(40), 'caccia', execution.executionId);
+      }
+    };
+    const pending = release.promise.then(() => save(task));
+    runner.forceFailRunningTask(task.name, { error: 'retry' });
+    runner.requeueTask(task.name, ['failed'], { sourceRunSlug: null });
+    const claimed = runner.claimNextTasks(1)[0]!;
+    const store = new TaskStore(testDir);
+    const current = store.read();
+    const directories = readdirSync(join(testDir, '.takt'));
+    release.resolve();
+    const observed = await pending.then(() => 'saved', (error: unknown) => error);
+    console.info('Direct merge callback observation', { operation, oldId: task.executionId,
+      currentId: claimed.executionId, rejected: observed instanceof TaskExecutionSupersededError,
+      unchanged: JSON.stringify(store.read()) === JSON.stringify(current) });
+    expect(observed).toBeInstanceOf(TaskExecutionSupersededError);
+    expect(store.read()).toEqual(current);
+    expect(readdirSync(join(testDir, '.takt'))).toEqual(directories);
+    expect(task.executionId).toBeDefined();
+    expect(claimed.executionId).not.toBe(task.executionId);
+    save(claimed);
+    const saved = store.read().tasks[0]!;
+    expect(saved.execution_id).toBe(claimed.executionId);
+    switch (operation) {
+      case 'update': expect(saved.run_slug).toBe('saved-run'); break;
+      case 'clone': expect(saved.merge_clone_prepared).toBe(true); break;
+      case 'remote': expect(saved.merge_known_remote_head_sha).toBe('b'.repeat(40)); break;
+      case 'push': expect(saved).toMatchObject({ merge_known_remote_head_sha: 'b'.repeat(40),
+        merge_pushed_head_sha: 'b'.repeat(40), merge_push_base_head_sha: 'a'.repeat(40), merge_push_source: 'caccia' }); break;
+    }
   });
 
   it('updates both push SHAs and their source together through failure and retry', () => {

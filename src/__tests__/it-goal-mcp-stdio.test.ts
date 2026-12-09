@@ -38,6 +38,8 @@ import { goalId,goalRecord } from './helpers/goal-fixtures.js';
 import { firstTextContent } from './helpers/mcp-content.js';
 import { MCP_RESPONSE_MAX_BYTES } from '../features/mcp/response.js';
 
+const RUNNING_VERSION_NOTE = `[takt ${(JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version: string }).version}]`;
+
 const stdioTransport = vi.hoisted(() => vi.fn());
 vi.mock('@modelcontextprotocol/sdk/server/stdio.js', () => ({ StdioServerTransport: stdioTransport }));
 
@@ -869,11 +871,20 @@ describe('manager questions, answers and notifications through production bounda
       expect(requests[0]).toMatchObject({ method: 'POST', contentType: 'application/json' });
       const text = requests[0]!.text;
       expect(text.split('\n')).toEqual([
-        language === 'ja' ? '質問があります — second-repository' : 'Question — second-repository',
+        `*Manager｜${getLabel('manager.slack.inquiryStatus.human', language)} · second-repository · ${askedQuestion.body}*`,
+        '',
+        `*${getLabel('manager.slack.decision', language)}*`,
         askedQuestion.body,
+        '',
+        `*${getLabel('manager.answerRecommendation', language)}*`,
+        askedQuestion.recommendation,
+        '',
+        `*${getLabel('manager.answerOptions', language)}*`,
         language === 'ja' ? '1. CSV（推奨）' : '1. CSV (recommended)',
         '2. JSON',
-        language === 'ja' ? 'takt manager を開き、Ctrl+R で答えてください。' : 'Open takt manager and press Ctrl+R to answer.',
+        '',
+        getLabel('manager.notificationAnswer', language),
+        getLabel('manager.slack.inquiryId', language, { id: questionId }),
       ]);
       expect(text).not.toContain(goalId);
     } finally { invalidateResolvedConfigCache(selected); }
@@ -895,7 +906,7 @@ describe('manager questions, answers and notifications through production bounda
     expect(question.status).toBe('pending');
     expect(requests).toHaveLength(1);
     expect(stderr).toHaveBeenCalledWith(failure === 'HTTP error'
-      ? 'Slack webhook failed: HTTP 503\n' : 'Slack webhook connection failed\n');
+      ? `Slack webhook failed: HTTP 503 ${RUNNING_VERSION_NOTE}\n` : `Slack webhook connection failed ${RUNNING_VERSION_NOTE}\n`);
     expect(stderr.mock.calls.flat().join('')).not.toContain(webhook);
     expect((await readManagerTestDisplay(cwd)).questions).toEqual([expect.objectContaining({ goalId: null, question: expect.objectContaining({ id: question.id }) })]);
   });
@@ -1056,7 +1067,7 @@ describe('manager questions, answers and notifications through production bounda
     expect(requests).toHaveLength(1);
     expectAnswerSelectionGuidance(requests[0]!.text, question.id);
     expect(stderr).toHaveBeenCalledWith(failure === 'HTTP error'
-      ? 'Slack webhook failed: HTTP 503\n' : 'Slack webhook connection failed\n');
+      ? `Slack webhook failed: HTTP 503 ${RUNNING_VERSION_NOTE}\n` : `Slack webhook connection failed ${RUNNING_VERSION_NOTE}\n`);
     expect(stderr.mock.calls.flat().join('')).not.toContain(webhook);
     const display = await readManagerTestDisplay(cwd);
     expect(display.questions).toEqual([expect.objectContaining({ goalId, question: expect.objectContaining(question) })]);
@@ -1130,6 +1141,12 @@ describe('manager questions, answers and notifications through production bounda
       id: JSON.stringify([cwd, goalId, 'notification', saved.notifications![0]!.id]),
       message: formatGoalNotification(saved, saved.notifications![0]!, 'en', basename(cwd), 'tui'),
     });
+    if (kind === 'awaiting_merge') {
+      expect(requests[0]!.text).toContain(getLabel('manager.slack.prPublished', 'en'));
+      expect(requests[0]!.text).toContain(getLabel('manager.slack.prFinishingPending', 'en'));
+      expect(saved.pullRequest).toBeDefined();
+      expect(requests[0]!.text).toContain(saved.pullRequest!.url);
+    }
     if (kind === 'progress') {
       expect(saved.workLog).toHaveLength(1);
       expect(saved.workLog[0]!.summary).toContain('Integrated');

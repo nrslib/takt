@@ -9,6 +9,7 @@ import type { ImageAttachmentReference } from '../shared/types/image-attachments
 import type { StreamEvent } from '../shared/types/provider.js';
 import { EXIT_SIGINT } from '../shared/exitCodes.js';
 import { createAssistantConversationPlan } from '../features/interactive/conversationPlan.js';
+import { StreamDisplay } from '../shared/ui/index.js';
 import { formatTaskStateReferenceMarker } from '../shared/task-state-reference.js';
 
 const { mockInfo, mockError, mockBlankLine, mockCreateMcpAdapter } = vi.hoisted(() => ({
@@ -87,6 +88,63 @@ beforeEach(() => {
 });
 
 describe('AI call output ownership', () => {
+  it.each([false, true])('flushes the active display when a provider rejects (retry=%s)', async (retry) => {
+    const ctx = createContext();
+    if (retry) ctx.sessionId = 'stale-session';
+    let attempt = 0;
+    vi.spyOn(ctx.provider, 'setup').mockReturnValue({
+      call: async (_prompt, options) => {
+        attempt++;
+        options.onStream?.({ type: 'thinking', data: { thinking: 'private-reasoning' } });
+        if (retry && attempt === 1) {
+          return { persona: 'interactive', status: 'error', content: '', timestamp: new Date() };
+        }
+        throw new Error('provider rejected');
+      },
+    });
+    const thinking = vi.spyOn(StreamDisplay.prototype, 'showThinking').mockImplementation(() => {});
+    const flush = vi.spyOn(StreamDisplay.prototype, 'flush').mockImplementation(() => {});
+    try {
+      const outcome = await callAIWithRetry('prompt', 'system', undefined, '/repo', ctx, {
+        outputMode: 'terminal', persistSession: false,
+      });
+
+      expect(outcome.result).toBeNull();
+      expect(outcome.error).toContain('provider rejected');
+      expect(thinking).toHaveBeenCalledTimes(retry ? 2 : 1);
+      for (const context of thinking.mock.contexts) {
+        expect(flush.mock.contexts).toContain(context);
+      }
+    } finally {
+      thinking.mockRestore();
+      flush.mockRestore();
+    }
+  });
+
+  it('flushes the thinking display when a provider succeeds without subsequent stream events', async () => {
+    const ctx = createContext();
+    vi.spyOn(ctx.provider, 'setup').mockReturnValue({
+      call: async (_prompt, options) => {
+        options.onStream?.({ type: 'thinking', data: { thinking: 'private-reasoning' } });
+        return { persona: 'interactive', status: 'done', content: 'answer', timestamp: new Date() };
+      },
+    });
+    const thinking = vi.spyOn(StreamDisplay.prototype, 'showThinking').mockImplementation(() => {});
+    const flush = vi.spyOn(StreamDisplay.prototype, 'flush').mockImplementation(() => {});
+    try {
+      const outcome = await callAIWithRetry('prompt', 'system', undefined, '/repo', ctx, {
+        outputMode: 'terminal', persistSession: false,
+      });
+
+      expect(outcome.result).toMatchObject({ success: true, content: 'answer' });
+      expect(thinking).toHaveBeenCalledOnce();
+      expect(flush.mock.contexts).toContain(thinking.mock.contexts[0]);
+    } finally {
+      thinking.mockRestore();
+      flush.mockRestore();
+    }
+  });
+
   it('should assign a fresh stream call identity when retrying a stale interactive session', async () => {
     const ctx = createContext();
     ctx.sessionId = 'stale-session';
@@ -347,6 +405,7 @@ describe('AI call output ownership', () => {
       },
     });
     const exit = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+    const flush = vi.spyOn(StreamDisplay.prototype, 'flush').mockImplementation(() => {});
     try {
       const call = callAIWithRetry('prompt', 'system', ['Read'], '/repo', ctx);
       await callStarted;
@@ -354,8 +413,10 @@ describe('AI call output ownership', () => {
 
       expect((await call).result?.success).toBe(false);
       expect(exit).not.toHaveBeenCalled();
+      expect(flush).toHaveBeenCalledOnce();
     } finally {
       exit.mockRestore();
+      flush.mockRestore();
     }
   });
 
@@ -376,6 +437,7 @@ describe('AI call output ownership', () => {
     const prepared = { dispose: vi.fn(() => cleanupCompletion) };
     mockCreateMcpAdapter.mockReturnValue({ validate: vi.fn(), prepare: vi.fn().mockResolvedValue(prepared) });
     const exit = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+    const flush = vi.spyOn(StreamDisplay.prototype, 'flush').mockImplementation(() => {});
     const call = callAIWithRetry('prompt', 'system', ['Read'], '/repo', ctx);
     try {
       await callStarted;
@@ -386,11 +448,13 @@ describe('AI call output ownership', () => {
 
       expect(prepared.dispose).toHaveBeenCalledOnce();
       expect(exit).toHaveBeenCalledWith(EXIT_SIGINT);
+      expect(flush).toHaveBeenCalledOnce();
     } finally {
       finishCleanup();
       finishCall();
       await call;
       exit.mockRestore();
+      flush.mockRestore();
       vi.useRealTimers();
     }
   });

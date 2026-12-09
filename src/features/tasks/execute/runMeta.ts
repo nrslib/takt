@@ -224,6 +224,9 @@ export class RunMetaManager {
         && this.runMeta.failure?.step === input.failure?.step
         && this.runMeta.failure?.error === input.failure?.error
         && this.runMeta.failure?.failureCategory === input.failure?.failureCategory
+        && this.runMeta.failure?.kind === input.failure?.kind
+        && JSON.stringify(this.runMeta.failure?.machineCheckEvidence)
+          === JSON.stringify(input.failure?.machineCheckEvidence)
       ) {
         return;
       }

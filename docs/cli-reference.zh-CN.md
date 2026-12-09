@@ -89,7 +89,7 @@ takt update codex     # 仅更新指定提供者
 
 `takt install deepseek-harness` 将固定版本的官方 SDK/runtime 安装到 TAKT 管理目录。安装需要连接 npm 注册表，并沿用现有的 npm 注册表和代理设置。优先使用运行 TAKT 的 Node 随附的 npm；如果没有，则使用 `PATH` 中的 npm。通过完整性检查且与当前固定版本一致的安装在重复运行时保持不变；完整的旧版本会更新到固定版本，检测到的损坏可修复。如果检查通过但 provider 仍运行异常，可用 `takt install deepseek-harness --force` 重新安装。单独运行 `takt install` 仍将 `install` 作为任务处理。旧命令 `takt deepseek-harness install` 已移除。`provider: deepseek-harness` 和认证来源请参阅[配置指南](./configuration.zh-CN.md#deepseek-harness-deepseek-harness)。
 
-## manager（实验性）
+## manager
 
 在 manager TUI 中，`Ctrl+R` 打开询问，`Ctrl+G` 打开进行中的目标。manager 处理过程中也可使用这两个键。输入 `/make-goal` 并按 `Enter`，可根据当前对话生成目标提案。已有提案时只会重新生成，不会注册目标。用 `↑↓` 选择注册目标或不注册并返回对话，再按 `Enter` 确定。默认返回对话并撤回提案；需要注册时请明确选择注册。信息不足时会提示，可继续对话。输入 `/` 可显示 `/make-goal` 补全候选，按 `Tab` 接受。
 
@@ -97,7 +97,7 @@ takt update codex     # 仅更新指定提供者
 
 打开 manager 时会按需启动 daemon，并等待准备就绪。TUI 向 daemon 发送对话请求并显示结果。已接受的轮次在 TUI 关闭后仍继续执行。重新打开同一仓库或 workspace，或为同一负责对象打开第二个 TUI，都会连接到同一对话，重新显示待批准的摘要。会话日志也会按每轮的发言、已完成工具记录、回复的顺序恢复显示，不包括 Thinking 和工具调用之间的中间正文。消息接受与等待、保存内容及 daemon 重启后的中断处理参阅[目标管理指南](./goal-management.md)。
 
-`takt manager` 在交互终端中打开目标咨询 TUI。这是实验性功能，行为、配置和保存的数据格式可能随时更改。自动投入和执行任务会产生 provider API 费用。
+`takt manager` 在交互终端中打开目标咨询 TUI。自动投入和执行任务会产生 provider API 费用。
 
 ## daemon 的常驻启动与自动退出
 
@@ -138,7 +138,7 @@ daemon 会等待项目检查完成，再次确认上述条件。无法读取目�
 
 删除注册会使连接令牌失效，但不会撤销已分发的 Git 令牌。必要时还需在 GitHub 上撤销。内置上限和分发的认证信息见 [daemon 配置](./configuration.zh-CN.md#daemon-worker-pool)。
 
-## director（实验性）
+## director
 
 ### 开始对话
 
@@ -151,7 +151,9 @@ takt director --help
 
 `takt director` 打开与 director 对话的 TUI。对话由 daemon 持有并执行；关闭并重新打开 TUI 后，会继续同一个对话。从任何负责的仓库启动，都会连接到该 daemon 共享的同一个对话。重新打开时不会重新显示之前的发言和回复，对话历史由 provider 的会话管理。
 
-director 是实验性功能，行为和保存的数据格式可能随时更改，恕不另行通知。对话会产生 provider 费用；事件处理也会调用 provider 并产生费用。
+对话会产生 provider 费用；事件处理也会调用 provider 并产生费用。
+
+TUI 支持使用 `Ctrl+V` 或在兼容终端中直接粘贴图片，正文包含 `[Image #n]` 引用。图片默认保存在 `~/.takt/director` 下。director 可在 `takt_tell_manager` 的可选字段 `imageAttachmentIds` 中选择当前对话已经收到的图片，不能指定未发送的草稿或其他对话的图片。未知或不可用的图片会导致整条消息被拒绝，省略该字段时只发送文本。图片会复制到 manager 并交给其 AI，未处理消息引用的副本不会被清理。保存期限和 provider 限制参阅[粘贴图片进行讨论](./director.zh-CN.md#粘贴图片进行讨论)。Slack 图片输入仍不支持。
 
 manager 选择与准备、一次确认注册、Slack 按钮、问题接收方、提升与交回、fire 和 Slack 限制，参阅 [director 使用指南](./director.zh-CN.md)。
 
@@ -188,7 +190,7 @@ manager 列表（`takt_list_managers`）会列出无法读取的 project 及原�
 
 使用与 manager 相同的 Slack App 和环境变量 `TAKT_SLACK_APP_TOKEN` / `TAKT_SLACK_BOT_TOKEN`。将机器人邀请到 director 频道，在启动 `takt daemon` 的 shell 中设置这两个变量，并在修改 Slack 配置后重新启动 daemon。令牌通过环境变量传递，不写入配置文件。
 
-获准用户的发言进入同一个 director 对话，回复发送到原消息列。一次对话或状态确认中新产生的通知会汇总为频道中的一条消息。未配置 `director.slack` 时，director 不会通过 Slack 发送或接收消息。App 的创建和连接步骤参阅[通过 Slack 与 director 对话](./configuration.zh-CN.md#通过-slack-与-director-对话)。
+获准用户的发言进入同一个 director 对话。受理通知发送到原消息的线程，普通对话的结果作为新消息发布到已配置的频道；对询问的回答和讨论保留在原线程。一次对话或状态确认中新产生的通知会汇总为频道中的一条消息。未配置 `director.slack` 时，director 不会通过 Slack 发送或接收消息。App 的创建和连接步骤参阅[通过 Slack 与 director 对话](./configuration.zh-CN.md#通过-slack-与-director-对话)。
 
 ## Web UI 启动与执行记录
 
@@ -262,6 +264,30 @@ TUI 中已发送的用户消息会以输出时的全宽背景带显示，正文�
 `/tell` 可用于普通 CLI/TUI 的 `assistant`、`grill-me` 和 `persona` 对话，切换模式后仍可使用。目标必须是在有效的 TAKT 管理 worktree clone 中运行的任务。Web UI 将 `/tell` 输入作为普通消息发送给 assistant，不执行本地追加指令操作。专用 Retry 和 Instruct 对话不提供 `/tell`，请使用各自的任务操作。
 
 普通 CLI/TUI 的 `assistant`、`grill-me` 和 `persona` 对话可使用 `/issue <编号>` 或 `/issue <编号> <编号> ...`，从配置的 VCS provider 获取 Issue 并替换当前 Source Context。编号可为纯数字或带 `#`。会话历史和 AI session 保持不变，后续发言与 `/go` 使用替换后的内容。任一 Issue 获取失败时保留当前 context。`takt exec` 不提供此命令。
+
+### TUI 中的技能展开
+
+在普通对话 TUI、manager TUI 和 director TUI 中，可以在消息开头输入 `/skill:<工具>:<技能名称>`：
+
+```text
+/skill:claude:review-helper 请检查此差异
+```
+
+引用的工具与当前对话的 provider 无关。技能仅从以下固定位置读取：
+
+| 工具 | SKILL.md 位置 |
+|------|---------------|
+| `claude` | `~/.claude/skills/<技能名称>/SKILL.md` |
+| `codex` | 首先读取 `~/.agents/skills/<技能名称>/SKILL.md`，其次读取 `~/.codex/skills/<技能名称>/SKILL.md` |
+| `opencode` | `~/.config/opencode/skills/<技能名称>/SKILL.md` |
+
+Codex 两处存在同名技能时使用第一处。只有第一处不存在时才使用第二处，读取失败不会切换。环境变量（如 `CODEX_HOME`、`XDG_CONFIG_HOME`）和配置不会改变路径，也不会搜索项目内的技能。
+
+发送给 AI 的消息包含 SKILL.md 正文、技能目录和后续指令。scripts、references 等辅助文件不会嵌入，技能文件也不会被修改。技能名称不能包含路径分隔符或 `..`。通过 symlink 指向固定位置外部的路径也会被拒绝。
+
+按 TAB 可补全工具和技能名称，例如 `/skill:cl` 补全为 `/skill:claude:`。多个候选会显示出来，可用上下键选择后按 TAB 确定。Codex 的候选合并两处位置并去重。位置不存在时不显示候选，也不改变输入。
+
+读取失败时显示错误和尝试读取的路径，不向 AI 发送消息。Codex 错误会显示两条路径。正文中的 `/skill:`、已有斜杠命令以及 exec、Slack 的输入不会应用此展开。
 
 ### 形式规范验证
 

@@ -202,6 +202,7 @@ import { callAIWithRetry, runConversationLoop, type SessionContext } from '../fe
 import { initializeSession } from '../features/interactive/sessionInitialization.js';
 import { getRecordsPath, listRecords, recordTurn } from '../features/interactive/interactiveSessionRecords.js';
 import { SlashCommand } from '../shared/constants.js';
+import { AGENT_FAILURE_CATEGORIES } from '../shared/types/agent-failure.js';
 import type { GitProvider, Issue } from '../infra/git/index.js';
 import type { SummaryPromptOptions } from '../features/interactive/conversationLoop.js';
 import { expectUndeliveredPrompt } from './helpers/undelivered.js';
@@ -745,6 +746,25 @@ describe('/resume command', () => {
     expect(listRecords('/test', 'mock')).toMatchObject([{
       sessionId: 'conversation', inputs: ['one', 'two'], response: 'reply one',
     }]);
+  });
+
+  it('accepts the next input in the same Kiro conversation after a session lookup failure', async () => {
+    setupRawStdin(toRawInputs(['first attempt', 'retry', '/cancel']));
+    const sessionId = 'sess_existing';
+    const message = 'Kiro session lookup failed. Retry the turn.';
+    const { provider } = createScenarioProvider([{ content: 'continued', sessionId }]);
+    provider._call.mockResolvedValueOnce({
+      persona: 'interactive', status: 'error', content: '', error: message,
+      failureCategory: AGENT_FAILURE_CATEGORIES.SESSION_VERIFICATION_FAILED, sessionId, timestamp: new Date(),
+    });
+    const ctx = createSessionContext({ provider, providerType: 'kiro', sessionId });
+
+    await runConversationLoop('/test', ctx, defaultStrategy, undefined, undefined);
+
+    expect(mockLogError).toHaveBeenCalledWith(message);
+    expect(provider._call.mock.calls.map(([, options]) => options.sessionId)).toEqual([sessionId, sessionId]);
+    expect(provider._call.mock.calls[1]?.[0]).toContain('retry');
+    expect(listRecords('/test', 'kiro')).toMatchObject([{ sessionId, response: 'continued' }]);
   });
 
   it('records earlier raw inputs after a new session ID becomes available', async () => {

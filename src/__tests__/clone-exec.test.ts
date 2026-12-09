@@ -2,8 +2,10 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { afterEach, expect, it, vi } from 'vitest';
 import { spawn } from 'node:child_process';
+import * as childProcess from 'node:child_process';
 import {
-  fetchBaseBranchIntoIsolatedCloneAbortable,
+  fetchCommitIntoIsolatedClone,
+  fetchCommitIntoIsolatedCloneAbortable,
   isShallowReferenceError,
   runGitCommandAbortable,
 } from '../infra/task/clone-exec.js';
@@ -21,6 +23,15 @@ class FakeChildProcess extends EventEmitter {
   readonly kill = vi.fn(() => true);
 }
 
+function splitAtFirstByteOfUtf8Character(text: string, character: string): [Buffer, Buffer] {
+  const bytes = Buffer.from(text, 'utf8');
+  const index = bytes.indexOf(Buffer.from(character, 'utf8'));
+  if (index < 0) {
+    throw new Error(`test fixture does not contain ${character}`);
+  }
+  return [bytes.subarray(0, index + 1), bytes.subarray(index + 1)];
+}
+
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllEnvs();
@@ -31,7 +42,7 @@ it('runs isolated Git commands with the C locale so that stderr stays in English
   vi.stubEnv('LC_ALL', 'de_DE.UTF-8');
   const child = new FakeChildProcess();
   vi.mocked(spawn).mockReturnValue(child as unknown as ReturnType<typeof spawn>);
-  const pending = fetchBaseBranchIntoIsolatedCloneAbortable('/project', '/clone', 'main');
+  const pending = fetchCommitIntoIsolatedCloneAbortable('/project', '/clone', 'abc123');
   child.emit('close', 0);
   await pending;
   expect(spawn).toHaveBeenCalledWith(
@@ -39,6 +50,47 @@ it('runs isolated Git commands with the C locale so that stderr stays in English
     expect.any(Array),
     expect.objectContaining({ env: expect.objectContaining({ LC_ALL: 'C' }) }),
   );
+});
+
+it('imports the selected commit without writing a source-branch base ref', () => {
+  const execute = vi.spyOn(childProcess, 'execFileSync');
+  execute.mockReturnValue(Buffer.from(''));
+  fetchCommitIntoIsolatedClone('/project', '/clone', 'abc123');
+  expect(execute).toHaveBeenCalledWith('git', ['fetch', '--no-write-fetch-head', '/project', 'abc123'], expect.objectContaining({ cwd: '/clone' }));
+});
+
+it('propagates a failed synchronous commit import', () => {
+  vi.spyOn(childProcess, 'execFileSync').mockImplementation(() => { throw new Error('fetch failed'); });
+  expect(() => fetchCommitIntoIsolatedClone('/project', '/clone', 'abc123')).toThrow();
+});
+
+it('imports the selected commit asynchronously without changing a base ref', async () => {
+  const child = new FakeChildProcess();
+  vi.mocked(spawn).mockReturnValue(child as unknown as ReturnType<typeof spawn>);
+  const pending = fetchCommitIntoIsolatedCloneAbortable('/project', '/clone', 'abc123');
+  child.emit('close', 0);
+  await pending;
+  expect(spawn).toHaveBeenCalledWith('git', ['fetch', '--no-write-fetch-head', '/project', 'abc123'], expect.objectContaining({ cwd: '/clone' }));
+});
+
+it('propagates a failed asynchronous commit import', async () => {
+  const child = new FakeChildProcess();
+  vi.mocked(spawn).mockReturnValue(child as unknown as ReturnType<typeof spawn>);
+  const pending = fetchCommitIntoIsolatedCloneAbortable('/project', '/clone', 'abc123');
+  child.emit('close', 1);
+  await expect(pending).rejects.toThrow();
+});
+
+it('preserves cancellation during a commit import', async () => {
+  const child = new FakeChildProcess();
+  vi.mocked(spawn).mockReturnValue(child as unknown as ReturnType<typeof spawn>);
+  vi.spyOn(process, 'kill').mockReturnValue(true);
+  const controller = new AbortController();
+  const pending = fetchCommitIntoIsolatedCloneAbortable('/project', '/clone', 'abc123', controller.signal);
+  const rejection = expect(pending).rejects.toThrow('Task execution aborted');
+  controller.abort();
+  child.emit('close', null, 'SIGTERM');
+  await rejection;
 });
 
 it('terminates a Git process group when its command timeout expires', async () => {
@@ -65,6 +117,38 @@ it('preserves the exit status of a failed Git command', async () => {
   const pending = runGitCommandAbortable('/project', ['merge-base', '--is-ancestor', 'a', 'b']);
   child.emit('close', 1);
   await expect(pending).rejects.toMatchObject({ status: 1 });
+});
+
+it('preserves multibyte stdout and stderr characters split across chunk boundaries', async () => {
+  const child = new FakeChildProcess();
+  vi.mocked(spawn).mockReturnValue(child as unknown as ReturnType<typeof spawn>);
+  const pending = runGitCommandAbortable('/project', ['status']);
+  const stdout = 'stdout: ファイルを書く\n';
+  const stderr = 'stderr: 出力を書く\n';
+  const [stdoutFirst, stdoutSecond] = splitAtFirstByteOfUtf8Character(stdout, '書');
+  const [stderrFirst, stderrSecond] = splitAtFirstByteOfUtf8Character(stderr, '書');
+
+  child.stdout.emit('data', stdoutFirst);
+  child.stderr.emit('data', stderrFirst);
+  child.stdout.emit('data', stdoutSecond);
+  child.stderr.emit('data', stderrSecond);
+  child.emit('close', 0);
+
+  await expect(pending).resolves.toEqual({ stdout, stderr });
+});
+
+it('includes multibyte stderr characters split across chunk boundaries in the failure message', async () => {
+  const child = new FakeChildProcess();
+  vi.mocked(spawn).mockReturnValue(child as unknown as ReturnType<typeof spawn>);
+  const pending = runGitCommandAbortable('/project', ['status']);
+  const stderr = 'fatal: 出力を書く\n';
+  const [stderrFirst, stderrSecond] = splitAtFirstByteOfUtf8Character(stderr, '書');
+
+  child.stderr.emit('data', stderrFirst);
+  child.stderr.emit('data', stderrSecond);
+  child.emit('close', 1);
+
+  await expect(pending).rejects.toThrow(/^fatal: 出力を書く$/);
 });
 
 it.each([

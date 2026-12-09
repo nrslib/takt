@@ -48,6 +48,8 @@ import {
   denormalizeWorkflowRuntimePreparePolicy,
   normalizeWorkflowCommandGatesPolicy,
   denormalizeWorkflowCommandGatesPolicy,
+  normalizeWorkflowMachineChecksPolicy,
+  denormalizeWorkflowMachineChecksPolicy,
   normalizeWorkflowSystemCommandsPolicy,
   denormalizeWorkflowSystemCommandsPolicy,
   normalizeWorkflowArpeggioPolicy,
@@ -64,7 +66,7 @@ import {
 import { loadProjectConfigTrace, type ConfigTrace } from '../traced/tracedConfigLoader.js';
 import { PROVIDER_OPTIONS_FILE_PREFERRED_ENV_PATHS } from '../providerOptionsContract.js';
 import { getCachedProjectConfigTrace, setCachedProjectConfigTrace } from '../resolutionCache.js';
-import { assertValidProjectConfig } from './projectConfigValidation.js';
+import { assertValidConfig } from '../configValidation.js';
 import { getProjectConfigSnapshot } from '../configSnapshot.js';
 import {
   omitDeprecatedAssistantGherkin,
@@ -94,8 +96,8 @@ export function loadProjectConfig(projectDir: string): ProjectConfig {
   const rawConfig = rawWithoutLegacy.config;
   const { trace } = loadedTrace;
   setCachedProjectConfigTrace(projectDir, trace);
-  assertValidProjectConfig(parsedConfig, configPath, true);
-  assertValidProjectConfig(rawConfig, configPath);
+  assertValidConfig(ProjectConfigSchema, parsedConfig, configPath, true);
+  assertValidConfig(ProjectConfigSchema, rawConfig, configPath);
   const parsedConfigResult = ProjectConfigSchema.parse(rawConfig);
 
   const {
@@ -196,7 +198,7 @@ export function loadProjectConfig(projectDir: string): ProjectConfig {
     merge,
     assistant: normalizeAssistantConfig(assistant),
     manager: manager === undefined ? undefined : { permission: manager.permission, providerPermissions: manager.provider_permissions, patrolInterval: manager.patrol_interval, refreshIntervalMs: manager.refresh_interval_ms, autoRun: manager.auto_run, preserveGoalWorktree: manager.preserve_goal_worktree, workflows: manager.workflows, runtimeAssignments: manager.runtime_assignments, mainMerge: manager.main_merge, notifications: manager.notifications,
-      slack: manager.slack === undefined ? undefined : { channelId: manager.slack.channel_id, allowedUserIds: manager.slack.allowed_user_ids } },
+      slack: manager.slack === undefined ? undefined : { channelId: manager.slack.channel_id } },
     taktProviders: normalizedTaktProviders,
     personaProviders: normalizedPersonaProviders,
     providerRouting: normalizedProviderRouting,
@@ -237,6 +239,7 @@ export function loadProjectConfig(projectDir: string): ProjectConfig {
     runtime: normalizeRuntime(runtime),
     workflowRuntimePrepare: normalizeWorkflowRuntimePreparePolicy(parsedConfigResult.workflow_runtime_prepare),
     workflowCommandGates: normalizeWorkflowCommandGatesPolicy(parsedConfigResult.workflow_command_gates),
+    workflowMachineChecks: normalizeWorkflowMachineChecksPolicy(parsedConfigResult.workflow_machine_checks),
     workflowSystemCommands: normalizeWorkflowSystemCommandsPolicy(parsedConfigResult.workflow_system_commands),
     workflowArpeggio: normalizeWorkflowArpeggioPolicy(parsedConfigResult.workflow_arpeggio),
     syncConflictResolver: normalizeSyncConflictResolver(sync_conflict_resolver),
@@ -332,7 +335,7 @@ export function saveProjectConfig(projectDir: string, config: ProjectConfig): vo
   delete savePayload.manager;
   if (config.manager !== undefined) {
     savePayload.manager = { permission: config.manager.permission, provider_permissions: config.manager.providerPermissions, patrol_interval: config.manager.patrolInterval, refresh_interval_ms: config.manager.refreshIntervalMs, auto_run: config.manager.autoRun, preserve_goal_worktree: config.manager.preserveGoalWorktree, workflows: config.manager.workflows, runtime_assignments: config.manager.runtimeAssignments, main_merge: config.manager.mainMerge, notifications: config.manager.notifications,
-      slack: config.manager.slack === undefined ? undefined : { channel_id: config.manager.slack.channelId, allowed_user_ids: config.manager.slack.allowedUserIds } };
+      slack: config.manager.slack === undefined ? undefined : { channel_id: config.manager.slack.channelId } };
   }
   delete savePayload.merge;
   const rawMerge = denormalizeMergeConfig(config.merge);
@@ -379,7 +382,7 @@ export function saveProjectConfig(projectDir: string, config: ProjectConfig): vo
       delete savePayload.with_submodules;
     }
   }
-  for (const k of ['providerProfiles', 'providerOptions', 'autoRouting', 'rateLimitFallback', 'autoPr', 'draftPr', 'allowGitHooks', 'allowGitFilters', 'vcsProvider', 'baseBranch', 'withSubmodules', 'branchNameStrategy', 'minimalOutput', 'taskPollIntervalMs', 'interactivePreviewSteps', 'syncProjectLocalTaktOnRetry', 'autoRequeueMaxAttempts', 'ignoreExceed', 'personaProviders', 'providerRouting', 'taktProviders', 'workflowRuntimePrepare', 'workflowCommandGates', 'workflowSystemCommands', 'workflowArpeggio', 'syncConflictResolver', 'workflowMcpServers'] as const) {
+  for (const k of ['providerProfiles', 'providerOptions', 'autoRouting', 'rateLimitFallback', 'autoPr', 'draftPr', 'allowGitHooks', 'allowGitFilters', 'vcsProvider', 'baseBranch', 'withSubmodules', 'branchNameStrategy', 'minimalOutput', 'taskPollIntervalMs', 'interactivePreviewSteps', 'syncProjectLocalTaktOnRetry', 'autoRequeueMaxAttempts', 'ignoreExceed', 'personaProviders', 'providerRouting', 'taktProviders', 'workflowRuntimePrepare', 'workflowCommandGates', 'workflowMachineChecks', 'workflowSystemCommands', 'workflowArpeggio', 'syncConflictResolver', 'workflowMcpServers'] as const) {
     delete savePayload[k];
   }
 
@@ -395,7 +398,7 @@ export function saveProjectConfig(projectDir: string, config: ProjectConfig): vo
   } else {
     delete savePayload.runtime;
   }
-  for (const [key, raw] of [['workflow_runtime_prepare', denormalizeWorkflowRuntimePreparePolicy(config.workflowRuntimePrepare)], ['workflow_command_gates', denormalizeWorkflowCommandGatesPolicy(config.workflowCommandGates)], ['workflow_system_commands', denormalizeWorkflowSystemCommandsPolicy(config.workflowSystemCommands)], ['workflow_arpeggio', denormalizeWorkflowArpeggioPolicy(config.workflowArpeggio)], ['sync_conflict_resolver', denormalizeSyncConflictResolver(config.syncConflictResolver)], ['workflow_mcp_servers', denormalizeWorkflowMcpServers(config.workflowMcpServers)]] as const) {
+  for (const [key, raw] of [['workflow_runtime_prepare', denormalizeWorkflowRuntimePreparePolicy(config.workflowRuntimePrepare)], ['workflow_command_gates', denormalizeWorkflowCommandGatesPolicy(config.workflowCommandGates)], ['workflow_machine_checks', denormalizeWorkflowMachineChecksPolicy(config.workflowMachineChecks)], ['workflow_system_commands', denormalizeWorkflowSystemCommandsPolicy(config.workflowSystemCommands)], ['workflow_arpeggio', denormalizeWorkflowArpeggioPolicy(config.workflowArpeggio)], ['sync_conflict_resolver', denormalizeSyncConflictResolver(config.syncConflictResolver)], ['workflow_mcp_servers', denormalizeWorkflowMcpServers(config.workflowMcpServers)]] as const) {
     if (raw) { savePayload[key] = raw; } else { delete savePayload[key]; }
   }
 
