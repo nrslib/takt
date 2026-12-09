@@ -265,12 +265,18 @@ steps:
       plan_report_format:
         $param: plan_report_format
     rules:
-      - condition: Requirements are clear and implementation is feasible
+      - condition: >-
+          Requirements are clear, implementation is feasible, and there is no confirmed conflict between the approved
+          requirements and model that task evidence cannot resolve.
         next: write_tests
-      - condition: The user is asking a question rather than requesting implementation
+      - condition: >-
+          The user is asking a question rather than requesting implementation, and there is no confirmed conflict
+          between the approved requirements and model that task evidence cannot resolve.
         next: COMPLETE
       - condition: >-
-          Requirements are unclear, information is insufficient, or approved requirements conflict with the model and task evidence cannot resolve the conflict without specification clarification
+          A confirmed conflict between the approved requirements and model cannot be resolved using task evidence.
+          Specification clarification is required even if other work can proceed. This condition also applies when
+          requirements are unclear or information is insufficient.
         next: ABORT
 
   - name: replan
@@ -303,6 +309,7 @@ steps:
             $param: plan_report_format
     rules:
       - condition: >-
+          There is no confirmed conflict between the approved requirements and model that task evidence cannot resolve.
           Without waiting for user input or an external action, an untried, project-executable code change, test change,
           cause investigation, or valid verification method necessary for an unmet requirement or accepted contract of
           this task has been defined together with its execution conditions. This includes mandatory verification that
@@ -311,6 +318,7 @@ steps:
           or bypassed. Unrelated work is excluded.
         next: implement
       - condition: >-
+          There is no confirmed conflict between the approved requirements and model that task evidence cannot resolve.
           All of the following apply to this task's requirements and acceptance criteria.
           (1) Concrete implementation and available project-scoped verification evidence support what can be assessed
           within the project.
@@ -324,15 +332,15 @@ steps:
           labels alone do not block review.
         next: peer-review
       - condition: >-
-          Either of the following applies.
-          (1) The latest independent review already judged the same current implementation, evidence, and external
+          Any of the following applies.
+          (1) A confirmed conflict between the approved requirements and model cannot be resolved using task evidence.
+          Specification clarification is required even if other work can proceed.
+          (2) The latest independent review already judged the same current implementation, evidence, and external
           constraint BLOCKED, with no subsequent result-affecting change or executable new project-scoped work.
           Retain the unverified mandatory external check and required action or answer as a wait.
-          (2) The conditions for independent review above are not met, and either only an indispensable external action
+          (3) The conditions for independent review above are not met, and either only an indispensable external action
           or answer that project-scoped work cannot resolve remains for a mandatory condition, or confirmed evidence
           shows the requirements are incompatible. An unverified or failed report alone is insufficient.
-          This includes a confirmed conflict between the approved requirements and model when task evidence cannot
-          establish the intended behavior and specification clarification is required.
         next: ABORT
 
   - name: write_tests

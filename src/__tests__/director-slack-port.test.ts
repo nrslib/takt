@@ -266,7 +266,7 @@ it.each([4, 6])('displays the current proposal with an earlier handoff revision 
   } finally { await port.close(); }
 });
 
-it('posts a TUI-originated director proposal with both buttons without a Slack speech target', async () => {
+it('posts a TUI-originated director proposal with three actions without a Slack speech target', async () => {
   const { port, input, client } = fixture();
   try {
     expect(await port.delivery.deliver(id, proposal(), { revision: 4, stateSequence: 1, operationId: null })).toEqual({ kind: 'delivered' });

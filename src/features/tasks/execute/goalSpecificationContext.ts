@@ -1,7 +1,7 @@
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { StagedQuintReplay } from '../../../core/models/machine-check-types.js';
-import { QUINT_TRACE_FILE, quintArtifactSha256, verifyQuintReplaySource } from '../../../shared/utils/quint-trace.js';
+import { QUINT_MODEL_FILE, QUINT_TRACE_FILE, quintArtifactSha256, verifyQuintReplaySource } from '../../../shared/utils/quint-trace.js';
 import type { RunPaths } from '../../../core/workflow/run/run-paths.js';
 import type { GoalSpecifications } from '../../../infra/goals/schema.js';
 import { GoalStore } from '../../../infra/goals/store.js';
@@ -9,7 +9,7 @@ import { getErrorMessage } from '../../../shared/utils/error.js';
 
 const specificationFiles = {
   gherkin: 'gherkin.feature',
-  quint: 'quint.qnt',
+  quint: QUINT_MODEL_FILE,
   alloy: 'alloy.als',
 } as const;
 

@@ -311,9 +311,13 @@ describe('manager conversation configuration and provider boundary', () => {
     }
   });
 
-  it.each([true, 'Y/n', false, 'y/N'] as const)('keeps manager registration proposals independent of formal_spec mode %s', (mode) => {
-    saveProjectConfig(cwd, { ...loadProjectConfig(cwd), assistant: { formalSpec: { mode, comments: false } } });
-    const prompt = createManagerConversationPlan(cwd, {}).strategy.systemPrompt;
+  it('keeps the entire manager registration proposal prompt independent of formal_spec mode', () => {
+    const config = loadProjectConfig(cwd);
+    const [prompt, ...otherPrompts] = ([true, 'Y/n', false, 'y/N'] as const).map((mode) => {
+      saveProjectConfig(cwd, { ...config, assistant: { formalSpec: { mode, comments: false } } });
+      return createManagerConversationPlan(cwd, {}).strategy.systemPrompt;
+    });
+    for (const other of otherPrompts) expect(other).toBe(prompt);
     expect(prompt).toContain('Gherkin');
     expect(prompt).toContain('Verify with Quint');
     expect(prompt).not.toContain('Formal specification configuration:');

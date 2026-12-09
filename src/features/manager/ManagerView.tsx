@@ -80,7 +80,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
   const summaryOperation = useRef<string | null>(null);
   const clearOperation = useRef<string | null>(null);
   const active = useRef(false);
-  const registering = useRef(false);
+  const proposalOperation = useRef<{ operationId: string | null } | null>(null);
   const selected = useRef(false);
   const mounted = useRef(true);
   const exiting = useRef(false);
@@ -107,6 +107,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
   const contentWidth = Math.max(1, (columns ?? 80) - 6);
   const bodyWidth = Math.max(1, (columns ?? 80) - 4);
   const ja = lang === 'ja';
+  const isRegistering = (): boolean => proposalOperation.current !== null;
   const resetChoice = (): void => { selected.current = false; setApprove(false); };
   const abortConfirmation = useManagerAbortConfirmation({ selected, setApprove, resetChoice });
   const { abortTarget, setAbortTarget } = abortConfirmation;
@@ -241,6 +242,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
   }, [snapshot.items, snapshot.readStatus, snapshot.error]);
   /** 結果を会話ログへ一度だけ積む。ライブの配送とスナップショットからの復元で同じ表示にする。 */
   const appendResult = (result: OperationResult, operationId: string, goal?: ManagerGoalConfirmationTarget['goal']): void => {
+    if (proposalOperation.current?.operationId === operationId) proposalOperation.current = null;
     if (displayedResults.current.has(operationId)) return;
     displayedResults.current.add(operationId);
     // 保存済みの結果がライブより先に届いても消すように、表示の入口で判定する。
@@ -283,7 +285,6 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
       if (clearAnswer(answer.questionId)) editAnswer(createEditorState(''));
       setEntries((previous) => [...previous, { role: 'user', content: toDisplayText(answer.text) }]);
     }
-    registering.current = false;
     void client.refresh().catch((error: unknown) => append(getErrorMessage(error)));
   };
   useEffect(() => {
@@ -345,11 +346,14 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
   const submitProposal = async (kind: 'approve_summary' | 'verify_summary_quint', revision: number): Promise<void> => {
     const current = client.getSnapshot();
     if (current.connection !== 'connected' || current.readStatus !== 'complete'
-      || registering.current || current.state?.pending?.revision !== revision) return;
+      || isRegistering() || current.state?.pending?.revision !== revision) return;
     const conversationId = current.state.conversationId;
-    registering.current = true;
+    proposalOperation.current = { operationId: null };
     resetChoice();
-    if (await send({ kind, revision, conversationId }) === null) registering.current = false;
+    const accepted = await send({ kind, revision, conversationId }, (operationId) => {
+      proposalOperation.current = { operationId };
+    });
+    if (accepted === null) proposalOperation.current = null;
   };
   const submit = (text: string): void => {
     const discussing = finishDiscussion();
@@ -414,7 +418,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     if (operationId === null && savingAnswer.current === saving) savingAnswer.current = null;
   };
   const openMenu = (kind: ManagerSelectionCommand): void => {
-    if (kind === 'answer' && registering.current) return;
+    if (kind === 'answer' && isRegistering()) return;
     epics.close();
     clearAnswer(); setAbortTarget(null); resetChoice();
     if (!selection.open(kind, display)) append(getLabel('manager.selectionEmpty.' + kind, lang));
@@ -442,7 +446,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     },
     notice: setImageNotice,
   });
-  const summaryVisible = !epicsOpen && !registering.current && pending !== null && selection.selection === null && !questionInput && abortTarget === null;
+  const summaryVisible = !epicsOpen && !isRegistering() && pending !== null && selection.selection === null && !questionInput && abortTarget === null;
   const selectingSummary = summaryVisible && editor.text === '';
   const repositoryDirectories = currentAssignment.repositoryDirectories;
   const startupRepositoryDirectory = assignment.startupRepositoryDirectory ?? cwd;
@@ -522,7 +526,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
       - Number(snapshot.connection !== 'connected') - Number(snapshot.readStatus !== 'complete') - Number(state?.interrupted === true));
   const toolHeight = tools.height(toolContentHeight);
   useManagerInput({
-    exiting, active, registering, savingAnswer, editorRef: discussion !== null ? discussionEditorRef : answerTarget !== null ? answerEditorRef : editorRef,
+    exiting, active, isRegistering, savingAnswer, editorRef: discussion !== null ? discussionEditorRef : answerTarget !== null ? answerEditorRef : editorRef,
     edit: discussion !== null ? editDiscussion : answerTarget !== null ? editAnswer : edit, submit, images, currentHandlers: currentInputHandlers,
     onExit: () => { void images.stop().then(onExit); }, contentWidth, canApprove,
     abortTurn: () => {

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 
 export const QUINT_TRACE_MAX_BYTES = 128 * 1024;
 export const QUINT_TRACE_SEED = '0x5eed';
+export const QUINT_MODEL_FILE = 'quint.qnt';
 export const QUINT_TRACE_FILE = 'quint.itf.json';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -25,7 +26,7 @@ function parseQuintItf(content: string) {
 export function buildQuintReplayTrace(content: string, source: Buffer): string {
   const { vars, states } = parseQuintItf(content);
   const output = JSON.stringify({
-    '#meta': { format: 'ITF', status: 'ok', source: 'quint.qnt', sourceSha256: quintArtifactSha256(source), seed: QUINT_TRACE_SEED },
+    '#meta': { format: 'ITF', status: 'ok', source: QUINT_MODEL_FILE, sourceSha256: quintArtifactSha256(source), seed: QUINT_TRACE_SEED },
     vars, states,
   });
   if (Buffer.byteLength(output) > QUINT_TRACE_MAX_BYTES) throw new Error('Quint trace exceeds the size limit.');

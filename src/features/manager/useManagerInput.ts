@@ -11,7 +11,7 @@ import type { ManagerSelectedTarget, ManagerSelectionCommand, useManagerSelectio
 import { CLEAR_COMMAND, MAKE_GOAL_COMMAND } from './conversationCommands.js';
 
 export function useManagerInput({
-  exiting, active, registering, savingAnswer, editorRef, edit, submit, onExit, contentWidth, canApprove, abortTurn,
+  exiting, active, isRegistering, savingAnswer, editorRef, edit, submit, onExit, contentWidth, canApprove, abortTurn,
   abortConfirmation, questionAnswer, summaryApproval, selection, selectTarget, confirmGoalOperation, saveAnswer, submitProposal, onInputUnavailable,
   openMenu, slashCompletion, isEpicsOpen, openEpics, handleEpicInput, browseTools, images, currentHandlers,
 }: {
@@ -19,7 +19,7 @@ export function useManagerInput({
   currentHandlers: RefObject<{ pasteText(text: string): void; handleInput(input: string, key: Key): void } | null>;
   exiting: RefObject<boolean>;
   active: RefObject<boolean>;
-  registering: RefObject<boolean>;
+  isRegistering: () => boolean;
   savingAnswer: RefObject<{ operationId: string | null } | null>;
   editorRef: RefObject<EditorState>;
   edit: (next: EditorState) => void;
@@ -48,7 +48,7 @@ export function useManagerInput({
   const { answerTarget, discussion, finishDiscussion } = questionAnswer;
   const { pending } = summaryApproval;
   const editDraft = (next: EditorState): void => {
-    if (!registering.current && pending !== null
+    if (!isRegistering() && pending !== null
       && answerTarget === null && discussion === null && !selection.isOpen() && abortTarget === null
       && next.text !== editorRef.current.text
       && !(next.text.trim() !== '' && [MAKE_GOAL_COMMAND, '/verify', CLEAR_COMMAND].some((command) => command.startsWith(next.text.trim())))) {
@@ -116,7 +116,7 @@ export function useManagerInput({
       abortTurn();
       return;
     }
-    if (registering.current && key.escape) {
+    if (isRegistering() && key.escape) {
       return;
     }
     if (abortTarget !== null) {
@@ -137,7 +137,7 @@ export function useManagerInput({
     if (answerTarget !== null) {
       if (questionAnswer.handleInput(key, submitInput, editorRef, saveAnswer)) return;
     }
-    if (!registering.current && canApprove && answerTarget === null && discussion === null && pending !== null
+    if (!isRegistering() && canApprove && answerTarget === null && discussion === null && pending !== null
       && (key.escape || (editorRef.current.text === ''
         && (key.upArrow || key.downArrow || (editKey === null && !key.return)
           || (key.return && !key.shift && !key.meta))))) {

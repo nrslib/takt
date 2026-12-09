@@ -251,6 +251,86 @@ it.each(['Manager', 'Director'] as const)('can interrupt Quint verification in %
   } finally { release.resolve(); await fixture.settled(); }
 });
 
+it('restores the completed Quint proposal and approves its new revision on the same screen after IPC reconnect', async () => {
+  const finish = deferred<void>();
+  const reconnect = deferred<void>();
+  const opening = deferred<void>();
+  const verified = { quint: 'module export { action init = true }', quintTrace: 'approved trace' };
+  const verify = vi.spyOn(proposalVerification, 'verifyQuintProposal').mockImplementation(async () => {
+    await finish.promise;
+    return { message: 'Quint finished while offline', verified };
+  });
+  const registration = vi.spyOn(goalService, 'registerReservedGoal').mockImplementation(async ({ id, specifications }) => {
+    const goal = { ...goalRecord(), id, specifications };
+    saveGoal(goal);
+    return goal;
+  });
+  const connections = observeIpcConnections();
+  await client.connect(); await complete();
+  const app = await snapshotView();
+  const submissions = vi.spyOn(client, 'submit');
+  const { conversationId: id, pending } = client.getSnapshot().state!;
+  const verifyLabel = getLabel('manager.verifyProposalQuintAction', 'en');
+  try {
+    await waitFor(() => expect(app.lastFrame()).toContain(verifyLabel));
+    app.stdin.write('\x1b[A');
+    app.stdin.write('\x1b[A');
+    app.stdin.write('\r');
+    await waitFor(() => expect(submissions).toHaveBeenCalledOnce());
+    const accepted = await submissions.mock.results[0]!.value;
+    if (accepted.kind !== 'accepted') throw new Error('Expected Quint verification acceptance');
+    await waitFor(() => expect(client.getSnapshot().state?.running).toMatchObject({
+      operationId: accepted.operationId, kind: 'verify_summary_quint',
+    }));
+
+    connections[0]!.socket.destroy();
+    await waitFor(() => {
+      expect(connections).toHaveLength(2);
+      expect(client.getSnapshot()).toMatchObject({ connection: 'connected', readStatus: 'complete',
+        state: { running: { operationId: accepted.operationId }, pending } });
+      expect(app.lastFrame()).toContain(getLabel('tui.ui.thinking', 'en'));
+    });
+    expect(app.lastFrame()).not.toContain(verifyLabel);
+    app.stdin.write('\x1b[A');
+    app.stdin.write('\x1b[A');
+    app.stdin.write('\r');
+
+    const open = service.open.bind(service);
+    vi.spyOn(service, 'open').mockImplementation(async (...args) => {
+      opening.resolve(); await reconnect.promise; return open(...args);
+    });
+    connections[1]!.socket.destroy();
+    await opening.promise;
+    finish.resolve(); await fixture.settled();
+    expect(client.getSnapshot().connection).not.toBe('connected');
+    expect(submissions).toHaveBeenCalledOnce();
+    expect(verify).toHaveBeenCalledOnce();
+    expect(registration).not.toHaveBeenCalled();
+    const revision = pending!.revision + 1;
+    expect((await fixture.store.read(id))?.record).toMatchObject({
+      running: null, pending: { revision, summary: { specifications: verified } },
+    });
+
+    reconnect.resolve();
+    await waitFor(() => {
+      expect(client.getSnapshot().items).toContainEqual(expect.objectContaining({
+        kind: 'turn_result', operationId: accepted.operationId,
+        result: { kind: 'reply', message: expect.stringContaining('Quint finished while offline') },
+      }));
+      expect(app.lastFrame()).toContain(verifyLabel);
+    });
+    app.stdin.write('\x1b[A');
+    app.stdin.write('\r');
+    await waitFor(() => expect(submissions).toHaveBeenCalledTimes(2));
+    expect(submissions.mock.calls[1]?.[0]).toEqual({ kind: 'approve_summary', conversationId: id, revision });
+    expect(await submissions.mock.results[1]?.value).toMatchObject({ kind: 'accepted' });
+    await fixture.settled();
+    expect(registration).toHaveBeenCalledOnce();
+    expect(registration.mock.calls[0]?.[0].specifications).toEqual(verified);
+    expect((await fixture.store.read(id))?.record.approval).toMatchObject({ revision, state: 'registered' });
+  } finally { finish.resolve(); reconnect.resolve(); await fixture.settled(); }
+});
+
 function toolReply(message = 'Tool turn finished') {
   return { persona: 'manager', status: 'done' as const, content: '', timestamp: new Date(),
     structuredOutput: { message, summary: null } };
@@ -1996,7 +2076,9 @@ it.each(['response', 'transfer'] as const)('approves the displayed proposal once
     expect.soft(app.lastFrame()!.replace(/\s/gu, '')).toContain(getLabel('manager.summaryInputHint', 'en').replace(/\s/gu, ''));
     app.stdin.write('\x1b[A');
     app.stdin.write('\r');
-    await waitFor(() => expect(submissions).toHaveBeenCalledExactlyOnceWith({ kind: 'approve_summary', revision: 4, conversationId: conversationRecord(repository).id }, undefined));
+    await waitFor(() => expect(submissions.mock.calls.map(([command]) => command)).toEqual([
+      { kind: 'approve_summary', revision: 4, conversationId: conversationRecord(repository).id },
+    ]));
     expect(connection.mock.calls.filter(([bytes]) => String(bytes).includes('"kind":"approve_summary"'))).toHaveLength(1);
     const record = conversationRecord(repository);
     await waitFor(async () => expect((await new ConversationStateStore(directory).read(record.id))?.record?.approval)

@@ -12,7 +12,7 @@ import type { PreparedConversationRuntime } from '../features/manager/conversati
 import type { ConversationCommand, PortOutput } from '../features/manager/conversationPort.js';
 import { makeGoalRequest } from '../features/manager/goalProposalRequest.js';
 import { createTuiConversationPort } from '../features/manager/tuiConversationPort.js';
-import { SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS } from '../features/manager/slackGoalProposal.js';
+import { SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS, SLACK_GOAL_VERIFY_QUINT } from '../features/manager/slackGoalProposal.js';
 import { getGlobalConfigDir } from '../infra/config/paths.js';
 import { registerProject } from '../infra/config/global/projectRegistry.js';
 import { conversationId } from '../infra/conversations/identity.js';
@@ -149,7 +149,7 @@ async function fixture(notifyOnApproval = false) {
   };
 }
 
-it('delivers a saved TUI proposal through the daemon to director Slack with both revision four buttons', async () => {
+it('delivers a saved TUI proposal through the daemon to director Slack with all revision four actions', async () => {
   const f = await fixture();
   expect(await f.submit(makeGoalRequest('ja'))).toMatchObject({ kind: 'accepted' });
   await f.settled();
@@ -162,7 +162,7 @@ it('delivers a saved TUI proposal through the daemon to director Slack with both
   for (const part of [summary.objective, ...summary.outOfScope, ...summary.acceptanceCriteria, f.managerId, f.repository]) {
     expect(text + JSON.stringify(blocks)).toContain(part);
   }
-  expect(buttons(blocks).map((button) => button.action_id)).toEqual([SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS]);
+  expect(buttons(blocks).map((button) => button.action_id)).toEqual([SLACK_GOAL_APPROVE, SLACK_GOAL_VERIFY_QUINT, SLACK_GOAL_DISMISS]);
   for (const button of buttons(blocks)) expect(JSON.parse(button.value!)).toEqual({ conversationId: id, revision: 4 });
   expect(f.events()).toEqual([]);
 });
@@ -325,7 +325,7 @@ it('hands off the revised Slack button after an unused post fails to clear and r
   expect(f.client.updateMessage).toHaveBeenCalledTimes(5);
 });
 
-it('updates the same Slack post to revision five, rejects both old buttons and dismisses the displayed revision', async () => {
+it('updates the same Slack post to revision five, rejects every old action and dismisses the displayed revision', async () => {
   const f = await fixture();
   await propose(f);
   const oldButtons = buttons(f.client.postMessage.mock.calls[0]![2]);
@@ -340,7 +340,7 @@ it('updates the same Slack post to revision five, rejects both old buttons and d
   expect(thread).toEqual({ channelId: 'C0DIR', parentTs: 'posted' });
   expect(text + JSON.stringify(blocks)).toContain('検索付き記事一覧');
   const updated = buttons(blocks);
-  expect(updated.map((button) => button.action_id)).toEqual([SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS]);
+  expect(updated.map((button) => button.action_id)).toEqual([SLACK_GOAL_APPROVE, SLACK_GOAL_VERIFY_QUINT, SLACK_GOAL_DISMISS]);
   for (const button of updated) expect(JSON.parse(button.value!)).toEqual({ conversationId: id, revision: 5 });
   for (const button of oldButtons) await f.receive(actionEvent(button.action_id, button.value!, 'U_ALLOWED'));
   expect((await f.state()).pending?.revision).toBe(5);

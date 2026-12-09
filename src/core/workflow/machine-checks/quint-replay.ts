@@ -2,12 +2,12 @@ import { lstatSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { StagedQuintReplay } from '../../models/machine-check-types.js';
 import { readRegularFileNoFollow, writeNewPrivateFileWithMode } from '../../../shared/utils/private-file.js';
-import { QUINT_TRACE_FILE, QUINT_TRACE_MAX_BYTES, quintArtifactSha256 } from '../../../shared/utils/quint-trace.js';
+import { QUINT_MODEL_FILE, QUINT_TRACE_FILE, QUINT_TRACE_MAX_BYTES, quintArtifactSha256 } from '../../../shared/utils/quint-trace.js';
 
 export function prepareQuintReplay(runRoot: string, inputPath: string, replay: StagedQuintReplay): string {
   const directory = join(realpathSync(runRoot), 'context', 'task', 'specifications');
   const files = [
-    { ...replay.model, name: 'quint.qnt', maxBytes: 512 * 1024 },
+    { ...replay.model, name: QUINT_MODEL_FILE, maxBytes: 512 * 1024 },
     { ...replay.trace, name: QUINT_TRACE_FILE, maxBytes: QUINT_TRACE_MAX_BYTES },
   ];
   const [, trace] = files.map(file => {
