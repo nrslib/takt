@@ -739,12 +739,20 @@ it('paginates the saved user and assistant messages together in groups of ten', 
   }
   await setNoticeTime(prepared.id, new Date(recordedAt.getTime() + 7_000));
   const stored = await notifications.read(prepared.id);
-  const { conversation: latest } = await json('state?target=director');
+  const { conversation: latest, preparedNotices } = await json('state?target=director');
   expect(latest.preparedNotices?.map(({ id }) => id)).toEqual(['a', 'g', 'c', 'b', 'd'].map(preparedId));
   expect(latest.preparedNotices?.[0]).toEqual({ id: prepared.id, recordedAt: stored!.recordedAt,
     heading: '仕上げ完了 · project · PR #7', detail: '**確認済み**', pullRequest: { url: 'https://github.com/example/project/pull/7', number: 7 } });
+  expect(preparedNotices).toEqual(latest.preparedNotices);
   expect((await json('state?target=director')).conversation.preparedNotices).toEqual(latest.preparedNotices);
-  expect((await json('state?target=director&board=1')).conversation.preparedNotices).toBeUndefined();
+  expect((await json('state')).preparedNotices).toEqual(preparedNotices);
+  expect((await json('state?board=1')).preparedNotices).toEqual(preparedNotices);
+  const boardConversation = await json('state?target=director&board=1');
+  expect(boardConversation.preparedNotices).toEqual(preparedNotices);
+  expect(boardConversation.conversation.preparedNotices).toBeUndefined();
+  const managerConversation = await json(`state?target=${conversationId(manager(repository))}`);
+  expect(managerConversation.preparedNotices).toEqual(preparedNotices);
+  expect(managerConversation.conversation.preparedNotices).toBeUndefined();
   expect(latest.messages.map(({ text }: { text: string }) => text)).toEqual([
     '応答 質問 2',
     ...[3, 4, 5, 6].flatMap((index) => [`質問 ${index}`, `応答 質問 ${index}`]),

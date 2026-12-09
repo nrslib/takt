@@ -197,7 +197,7 @@ function hasPreparedNoticeHeading(message: string): boolean {
   return normalized.trim() !== '';
 }
 
-function preparedNotices(snapshot: ConversationClientSnapshot): PreparedNotice[] {
+export function preparedNotices(snapshot: ConversationClientSnapshot): PreparedNotice[] {
   const seen = new Set<string>();
   const recent: Array<{ id: string; recordedAt: string; timestamp: number; message: string }> = [];
   for (let index = snapshot.items.length - 1; index >= 0; index--) {
@@ -229,7 +229,8 @@ function preparedNotices(snapshot: ConversationClientSnapshot): PreparedNotice[]
   });
 }
 
-export function conversationPage(snapshot: ConversationClientSnapshot, before: HistoryCursor | undefined, includePrepared: boolean): ConversationPage {
+export function conversationPage(snapshot: ConversationClientSnapshot, before: HistoryCursor | undefined,
+  notices?: readonly PreparedNotice[]): ConversationPage {
   const entries = snapshot.items.flatMap((item): HistoryEntry[] => {
     if (item.kind === 'user_message') {
       return [{ id: item.operationId, sequence: item.acceptedSequence, role: 'user', text: sanitizeSensitiveText(item.message) }];
@@ -248,7 +249,7 @@ export function conversationPage(snapshot: ConversationClientSnapshot, before: H
   return {
     messages,
     next,
-    ...(includePrepared ? { preparedNotices: preparedNotices(snapshot) } : {}),
+    ...(notices === undefined ? {} : { preparedNotices: notices }),
     running: snapshot.state?.running != null,
     incomplete: snapshot.readStatus === 'incomplete',
     proposal: pending == null ? null : { revision: pending.revision, repository: basename(pending.repositoryDirectory),

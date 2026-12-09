@@ -121,7 +121,7 @@ function GoalCard({ goal, selected, readStatus, onSelect, onFocusedRemoval }: {
 }) {
   const ref = useFocusItem(goal.id, onFocusedRemoval);
   const preview = useMemo(() => markdownPreview(goal.title ?? deriveGoalTitle(goal.objective)), [goal.title, goal.objective]);
-  const activity = readStatus === 'current' ? goal.activity : undefined;
+  const activity = readStatus === 'unavailable' ? undefined : goal.activity;
   return (
     <button ref={ref} className="goal-card" type="button" data-focus-key={goal.id} aria-pressed={selected} onClick={() => onSelect(goal)}>
       <strong>{preview || goal.goalId}</strong>
@@ -137,7 +137,7 @@ function GoalTaskActivity({ activity, loading }: { activity: BoardActivity | und
   const hasTask = activity !== undefined && 'task' in activity;
   return (
     <span className="goal-activity small">
-      <span className="goal-activity-status">{loading ? 'Updating…' : ACTIVITY_LABELS[activity?.status ?? 'unavailable']}
+      <span className="goal-activity-status">{loading && activity === undefined ? 'Updating…' : ACTIVITY_LABELS[activity?.status ?? 'unavailable']}
         {hasTask && activity.taskCount > 1 && ` · +${activity.taskCount - 1} more`}
       </span>
       {hasTask && <>

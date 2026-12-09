@@ -1,5 +1,5 @@
 import { Component, Fragment, createRef, useLayoutEffect, useRef, useState, type ReactNode, type Ref, type RefObject, type UIEvent } from 'react';
-import type { ConversationPage, Goal, HistoryCursor, PreparedNotice, Proposal } from '../../../../src/features/web-ui/director-api.js';
+import type { ConversationPage, Goal, HistoryCursor, Proposal } from '../../../../src/features/web-ui/director-api.js';
 import { MarkdownView } from '../../shared/markdown-view.js';
 import { canSubmit, useDirectorOperations, type Submission } from '../../shared/operations.js';
 
@@ -89,7 +89,6 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
             </details>
           </div>
         )}
-        {goal === null && isDirector && page?.preparedNotices && <PreparedNotices notices={page.preparedNotices} />}
       </header>
       <div className="conversation-content">
         <div className="history-controls">
@@ -97,7 +96,7 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
           {nextHistory !== null && <button type="button" aria-disabled={page === null}
             onClick={() => { if (page !== null) onHistory(nextHistory); }}>前の10件</button>}
         </div>
-        <ConversationFeed key={scope} name={name ?? 'Manager'} page={page} older={before !== null} board={goal !== null} feed={feed}>
+        <ConversationFeed key={target} name={name ?? 'Manager'} page={page} older={before !== null} board={goal !== null} feed={feed}>
           <p id="turn-status" className="small" role="status">{page?.running === true ? '応答中' : ''}</p>
           <div id="proposal">
             {proposal !== null && proposalKey !== null && decision?.phase !== 'completed' && (
@@ -152,31 +151,6 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
         <p id="send-status" className="small" role="status">{composer.status}</p>
       </div>
     </ConversationPanel>
-  );
-}
-
-const NOTICE_TIME = new Intl.DateTimeFormat('ja-JP', { dateStyle: 'short', timeStyle: 'short' });
-
-function PreparedNotices({ notices }: { notices: readonly PreparedNotice[] }) {
-  const [latest, ...older] = notices;
-  if (latest === undefined) return null;
-  function notice({ heading, recordedAt, detail, pullRequest }: PreparedNotice) {
-    return <>
-      <summary><strong>{heading}</strong> <time dateTime={recordedAt}>{NOTICE_TIME.format(new Date(recordedAt))}</time></summary>
-      <div className="prepared-notice-detail" tabIndex={0}>
-        <MarkdownView text={detail} />
-        {pullRequest !== undefined && <a href={pullRequest.url} target="_blank" rel="noreferrer">PR #{pullRequest.number}</a>}
-      </div>
-    </>;
-  }
-  return (
-    <section className="prepared-notices" aria-label="仕上げ完了の通知">
-      <details key={latest.id}>{notice(latest)}</details>
-      {older.length > 0 && <details className="older-notices">
-        <summary>以前の通知 ({older.length})</summary>
-        {older.map((item) => <details key={item.id}>{notice(item)}</details>)}
-      </details>}
-    </section>
   );
 }
 

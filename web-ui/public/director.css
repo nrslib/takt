@@ -65,6 +65,12 @@ footer { margin-block-start: auto; padding: 12px var(--space); text-align: end; 
 footer a { display: inline-flex; align-items: center; min-height: 24px; color: var(--quiet); }
 
 .dashboard { background: var(--paper); border: 1px solid var(--rule); border-radius: 12px; min-height: 540px; }
+.dashboard[data-director-conversation] {
+  --conversation-max-width: calc(940px + 2 * var(--space));
+  background: transparent;
+  border: 0;
+}
+.dashboard[data-director-conversation] .toolbar { background: var(--background); }
 .toolbar {
   position: sticky;
   top: 0;
@@ -85,8 +91,9 @@ footer a { display: inline-flex; align-items: center; min-height: 24px; color: v
 .toolbar nav button { padding: 0 4px; border: 0; border-radius: 0; color: var(--quiet); background: transparent; }
 .toolbar nav button:is(:hover, [aria-current="page"]) { color: var(--ink); }
 .toolbar nav [aria-current="page"] { background: var(--selection); box-shadow: inset 0 -2px var(--quiet); }
-.toolbar .inbox-button { margin-inline-start: auto; }
+.toolbar .inbox-button { position: relative; margin-inline-start: auto; }
 .inbox-button[aria-expanded="true"] { color: var(--ink); border-color: var(--quiet); background: var(--selection); }
+.inbox-new-notice { position: absolute; inset-block-start: 3px; inset-inline-end: 3px; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
 #inquiry-count { color: var(--notice-text); background: var(--notice); border-radius: 99px; padding: 1px 5px; }
 
 #surface { min-height: 480px; }
@@ -116,13 +123,14 @@ footer a { display: inline-flex; align-items: center; min-height: 24px; color: v
   min-width: 0;
   border-radius: 0 0 12px 12px;
 }
+.dashboard[data-director-conversation] .conversation { background: transparent; }
 .conversation h1 { font-size: 20px; }
 .conversation-content { width: 100%; max-width: 760px; margin-inline: auto; padding: 16px var(--space) 22px; display: flex; flex: 1; flex-direction: column; gap: 10px; }
 #surface[data-view="conversation"] { min-height: 0; }
 #surface[data-view="conversation"] .conversation { height: max(280px, calc(100dvh - 60px - 2 * var(--dashboard-inset) - var(--viewer-footer-space))); }
-#surface[data-view="conversation"] :is(.conversation-header, .conversation-content) { width: 100%; max-width: 860px; margin-inline: auto; }
+#surface[data-view="conversation"] :is(.conversation-header, .conversation-content) { width: 100%; max-width: var(--conversation-max-width, 860px); margin-inline: auto; }
 #surface[data-view="conversation"] .conversation-header .heading { border-bottom: 0; }
-.prepared-notices { display: grid; gap: 4px; margin: 0 var(--space); padding-block: 8px; border-bottom: 1px solid var(--rule); max-height: 24dvh; overflow: auto; overscroll-behavior: contain; }
+.prepared-notices { display: grid; gap: 4px; margin: 0 var(--space); padding-block: 8px; border-bottom: 1px solid var(--rule); }
 .prepared-notices summary { width: auto; overflow-wrap: anywhere; }
 .prepared-notices time { font-size: 12px; color: var(--quiet); }
 .prepared-notice-detail, .older-notices > details { margin-inline-start: 16px; }
@@ -287,7 +295,6 @@ footer a { display: inline-flex; align-items: center; min-height: 24px; color: v
 @media (max-height: 600px) {
   #surface[data-view="conversation"] .conversation .heading,
   #surface[data-view="conversation"] .conversation-content { padding-block: 8px; }
-  #surface[data-view="conversation"] .prepared-notices { max-height: 20dvh; }
   #surface[data-view="board"] .conversation .heading { padding-block: 8px; }
   #surface[data-view="board"] .conversation-content { padding-block: 8px; gap: 6px; }
   #surface[data-view="board"] .chat-tools { gap: 4px; padding-bottom: 6px; }

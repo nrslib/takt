@@ -84,7 +84,11 @@ export type ConversationPage = {
   incomplete: boolean;
   proposal: Proposal | null;
 };
-export type DashboardState = { inventory: Inventory; conversation?: ConversationPage };
+export type DashboardState = {
+  inventory: Inventory;
+  conversation?: ConversationPage;
+  preparedNotices?: readonly PreparedNotice[];
+};
 
 type WorkerTask = NamedItem & {
   managerId?: string;

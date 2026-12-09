@@ -20,6 +20,7 @@ type View = { surface: 'conversation'; target: string }
 export function DirectorDashboard() {
   const [view, setView] = useState<View>({ surface: 'conversation', target: DIRECTOR });
   const [inboxOpen, setInboxOpen] = useState(false);
+  const [seenNotices, setSeenNotices] = useState<ReadonlySet<string>>(() => new Set());
   const [history, setHistory] = useState<ScopedCursor | null>(null);
   const [selection, setSelection] = useState<{ agent: string; task: string | null }>({ agent: DIRECTOR, task: null });
   const heading = useRef<HTMLHeadingElement>(null);
@@ -32,9 +33,11 @@ export function DirectorDashboard() {
   const { surface } = view;
   const conversation = view.surface === 'conversation' ? view : view.surface === 'board' ? view.chat : null;
   const observingAgents = surface === 'agents';
-  const { inventory, goal, target, scope, before, hasSnapshot, boardReadStatus, page, nextHistory, workers, feedback, inboxError, refresh, refreshVersion }
+  const { inventory, goal, target, scope, before, hasSnapshot, boardReadStatus, page, nextHistory, workers, feedback, inboxError, preparedNotices, refresh, refreshVersion }
     = useDashboardData(conversation, history, observingAgents, surface === 'board');
+  const hasNewNotices = preparedNotices.some(({ id }) => !seenNotices.has(id));
   const conversationVisible = target !== null;
+  const directorConversation = surface === 'conversation' && target === DIRECTOR;
   const objective = goal?.objective;
   const title = goal?.title;
   const goalTitle = useMemo(() => objective === undefined ? '' : markdownPreview(title ?? deriveGoalTitle(objective)), [title, objective]);
@@ -44,8 +47,15 @@ export function DirectorDashboard() {
   if (observingAgents && (selection.agent !== agent.id || selection.task !== task)) setSelection({ agent: agent.id, task });
   const activity = useAgentLog(agentLogSubject(agent, task), observingAgents && hasSnapshot, workers.availability, refreshVersion);
   const conversationAvailable = page !== null && !page.incomplete && !feedback.retry;
-  const composer = useComposer(scope, target, goal?.id, conversationAvailable, (sentScope) => {
-    setHistory((current) => current?.scope === sentScope ? null : current);
+  const displayedConversation = useRef({ target, scope });
+  useLayoutEffect(() => {
+    displayedConversation.current = { target, scope };
+  }, [target, scope]);
+  const composer = useComposer(scope, target, goal?.id, conversationAvailable, (sentTarget, sentScope) => {
+    const displayed = displayedConversation.current;
+    if (displayed.target === sentTarget && displayed.scope === sentScope) {
+      setHistory((current) => current?.target === sentTarget ? null : current);
+    }
     refresh();
   });
 
@@ -78,6 +88,7 @@ export function DirectorDashboard() {
     if (inbox.current === null || inbox.current.open) return;
     inbox.current.showModal();
     setInboxOpen(true);
+    if (hasNewNotices) setSeenNotices(new Set(preparedNotices.map(({ id }) => id)));
   }
 
   function restoreInboxTrigger() {
@@ -88,7 +99,13 @@ export function DirectorDashboard() {
 
   function openGoal(selectedGoal: Goal) {
     if (surface !== 'board' || !inventory.goals.some(({ id }) => id === selectedGoal.id)) return;
-    navigate({ surface: 'board', chat: { goalId: selectedGoal.id, recipient: 'manager' } });
+    const next: View = { surface: 'board', chat: { goalId: selectedGoal.id, recipient: 'manager' } };
+    if (target === selectedGoal.managerId) {
+      nextFocus.current = 'heading';
+      setView(next);
+    } else {
+      navigate(next);
+    }
   }
 
   function changeGoalTarget(recipient: GoalChat['recipient']) {
@@ -100,10 +117,10 @@ export function DirectorDashboard() {
     : inventory.managers.find(({ id }) => id === target)?.name;
 
   return (
-    <>
+    <div className="dashboard" data-director-conversation={directorConversation ? '' : undefined}>
       <header className="toolbar">
         <button className="home" type="button" aria-label="Directorとの会話"
-          aria-current={surface === 'conversation' && target === DIRECTOR ? 'page' : undefined}
+          aria-current={directorConversation ? 'page' : undefined}
           onClick={() => navigate({ surface: 'conversation', target: DIRECTOR })}>
           <picture>
             <source media="(prefers-color-scheme: dark)" srcSet="/takt-logo.svg" />
@@ -119,6 +136,7 @@ export function DirectorDashboard() {
         <button ref={inboxTrigger} className="inbox-button" type="button" aria-haspopup="dialog" aria-controls="inbox"
           aria-expanded={inboxOpen} onClick={openInbox}>
           Inbox <span id="inquiry-count" hidden={inventory.inquiries.length === 0}>{inventory.inquiries.length}</span>
+          {hasNewNotices && <span className="inbox-new-notice"><span className="sr-only">新着通知</span></span>}
         </button>
       </header>
 
@@ -138,7 +156,7 @@ export function DirectorDashboard() {
           }}
           onManager={() => changeGoalTarget('manager')} onDirector={() => changeGoalTarget('director')}
           onClose={() => { if (goal !== null) navigate({ surface: 'board', chat: null }, { goalId: goal.id }); }} onHistory={(cursor) => {
-            if (scope !== null) setHistory(cursor === null ? null : { scope, cursor });
+            if (target !== null) setHistory(cursor === null ? null : { target, cursor });
           }} refresh={refresh} />
         {observingAgents && <Agents inventory={inventory} workers={workers.workers} agent={agent} task={task} log={activity.log}
           workerAvailability={feedback.retry ? 'loading' : workers.availability} logError={activity.error} onRefresh={refresh}
@@ -153,8 +171,8 @@ export function DirectorDashboard() {
           <button type="button" aria-label="Inboxを閉じる" onClick={() => inbox.current?.close()}>×</button>
         </header>
         <p className="feedback" role="status" hidden={inboxError === undefined}>{inboxError}</p>
-        <Inquiries inquiries={inventory.inquiries} visible={inboxOpen} refresh={refresh} />
+        <Inquiries inquiries={inventory.inquiries} preparedNotices={preparedNotices} visible={inboxOpen} refresh={refresh} />
       </dialog>
-    </>
+    </div>
   );
 }

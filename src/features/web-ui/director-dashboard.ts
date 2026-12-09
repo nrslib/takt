@@ -22,7 +22,7 @@ import { sanitizeSensitiveText } from '../../shared/utils/sensitive-text.js';
 import { DirectorConversations } from './director-conversations.js';
 import { destination, directorCommand, DIRECTOR_ID, opaqueId, revision, type CommandReceipt, type DashboardState, type DirectorOperationResult, type WorkerListing } from './director-api.js';
 import { observeBoardGoals } from './director-board-activity.js';
-import { conversationLog, conversationPage, dashboardId, directorInventory, displayInventory, goalMessage } from './director-view-data.js';
+import { conversationLog, conversationPage, dashboardId, directorInventory, displayInventory, goalMessage, preparedNotices } from './director-view-data.js';
 import { displayWorkers, workerLog } from './director-workers.js';
 
 const director = { kind: 'daemon' } as const;
@@ -71,18 +71,20 @@ export class DirectorDashboard {
     }
     const snapshot = await this.conversations.read(director);
     const inventory = await this.inventoryWithStandalone(snapshot);
+    const notices = preparedNotices(snapshot);
     let conversation: DashboardState['conversation'];
     if (parsed.target !== undefined) {
       const assignment = parsed.target === DIRECTOR_ID ? director : this.assignment(inventory, parsed.target);
       await this.verifyAssignment(assignment);
       const current = assignment === director ? snapshot : await this.conversations.read(assignment);
-      conversation = conversationPage(current, parsed.before, assignment === director && parsed.board === undefined);
+      conversation = conversationPage(current, parsed.before, assignment === director && parsed.board === undefined ? notices : undefined);
     }
     const board = parsed.board === undefined ? undefined
       : await observeBoardGoals(inventory, this.configDirectory, snapshot.readStatus === 'complete', this.boardFiles);
     return {
       inventory: displayInventory(inventory, board),
       conversation,
+      preparedNotices: notices,
     };
   }
 

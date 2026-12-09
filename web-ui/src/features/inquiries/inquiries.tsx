@@ -1,5 +1,5 @@
 import { useId, useMemo, useRef, useState } from 'react';
-import type { Inquiry } from '../../../../src/features/web-ui/director-api.js';
+import type { Inquiry, PreparedNotice } from '../../../../src/features/web-ui/director-api.js';
 import { MarkdownView, markdownPreview } from '../../shared/markdown-view.js';
 import { canSubmit, useDirectorOperations, type Submission } from '../../shared/operations.js';
 
@@ -17,8 +17,9 @@ function answerLabel(answer: SentAnswer): string {
   return `回答 #${answer.number} · ${SEND_TIME.format(answer.time)}`;
 }
 
-export function Inquiries({ inquiries, visible, refresh }: {
+export function Inquiries({ inquiries, preparedNotices, visible, refresh }: {
   inquiries: readonly Inquiry[];
+  preparedNotices: readonly PreparedNotice[];
   visible: boolean;
   refresh: () => void;
 }) {
@@ -92,6 +93,7 @@ export function Inquiries({ inquiries, visible, refresh }: {
 
   return (
     <div className="inbox-content">
+      <PreparedNotices notices={preparedNotices} />
       <section className="inbox" id="inquiry-results" aria-label="送信した回答" hidden={offList.length === 0 && notices.length === 0}>
         {offList.map(([id, submission]) => {
           const answer = results.pending.get(id);
@@ -135,6 +137,31 @@ export function Inquiries({ inquiries, visible, refresh }: {
         })}
       </div>
     </div>
+  );
+}
+
+const NOTICE_TIME = new Intl.DateTimeFormat('ja-JP', { dateStyle: 'short', timeStyle: 'short' });
+
+function PreparedNotices({ notices }: { notices: readonly PreparedNotice[] }) {
+  const [latest, ...older] = notices;
+  if (latest === undefined) return null;
+  function notice({ heading, recordedAt, detail, pullRequest }: PreparedNotice) {
+    return <>
+      <summary><strong>{heading}</strong> <time dateTime={recordedAt}>{NOTICE_TIME.format(new Date(recordedAt))}</time></summary>
+      <div className="prepared-notice-detail" tabIndex={0}>
+        <MarkdownView text={detail} />
+        {pullRequest !== undefined && <a href={pullRequest.url} target="_blank" rel="noreferrer">PR #{pullRequest.number}</a>}
+      </div>
+    </>;
+  }
+  return (
+    <section className="prepared-notices" aria-label="仕上げ完了の通知">
+      <details key={latest.id}>{notice(latest)}</details>
+      {older.length > 0 && <details className="older-notices">
+        <summary>以前の通知 ({older.length})</summary>
+        {older.map((item) => <details key={item.id}>{notice(item)}</details>)}
+      </details>}
+    </section>
   );
 }
 

@@ -4,7 +4,7 @@ import { sendDirectorCommand } from '../../../public/api.js';
 type Delivery = { phase: 'sending' } | { phase: 'failed'; message: string };
 
 export function useComposer(scope: string | null, target: string | null, goal: string | undefined, available: boolean,
-  onSent: (scope: string) => void) {
+  onSent: (target: string, scope: string) => void) {
   const [drafts, setDrafts] = useState<ReadonlyMap<string, string>>(() => new Map());
   const [deliveries, setDeliveries] = useState<ReadonlyMap<string, Delivery>>(() => new Map());
   const sending = useRef(new Set<string>());
@@ -34,7 +34,7 @@ export function useComposer(scope: string | null, target: string | null, goal: s
         next.delete(scope);
         return next;
       });
-      onSent(scope);
+      onSent(target, scope);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       setDeliveries((current) => new Map(current).set(scope, { phase: 'failed', message }));

@@ -7,7 +7,7 @@ import { stringify as stringifyYaml } from 'yaml';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { chromium, type Browser } from 'playwright';
 import type { WebChatService, WebChatSessionDescription } from '../features/web-ui/chat.js';
-import type { DashboardState } from '../features/web-ui/director-api.js';
+import type { DashboardState, Goal } from '../features/web-ui/director-api.js';
 import { registerProject } from '../infra/config/global/projectRegistry.js';
 import { CentralTaskRepository } from '../infra/task/centralStateRepository.js';
 import { createWebUiServer, listenWebUiServer } from '../features/web-ui/server.js';
@@ -1093,6 +1093,115 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       }
     },
   );
+
+  browserRegressionTest('keeps the selected goal history when a different goal send is accepted', async () => {
+    const executablePath = browserExecutablePath();
+    if (executablePath === undefined) {
+      throw new Error('A Chrome or Playwright browser executable is required for this regression test');
+    }
+    const globalConfigDirectory = mkdtempSync(join(tmpdir(), 'takt-browser-goal-send-'));
+    let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+    let browser: Browser | undefined;
+    let releaseFirstPost!: () => void;
+    const pendingFirstPost = new Promise<void>((resolve) => { releaseFirstPost = resolve; });
+    try {
+      server = await createWebUiServer({
+        globalConfigDirectory,
+        launch: async () => { throw new Error('The goal conversation test does not launch tasks'); },
+      });
+      const origin = await listenWebUiServer(server, 0);
+      browser = await chromium.launch({ executablePath, headless: true });
+      const page = await browser.newPage({ viewport: { width: 1600, height: 900 }, reducedMotion: 'reduce' });
+      page.setDefaultTimeout(10_000);
+      const manager = { id: `manager-${'a'.repeat(64)}`, name: 'Goal test workspace', repositories: [{ id: 'repo', name: 'Project' }] };
+      const goal = (id: string, title: string): Goal => ({
+        id: id.repeat(64), goalId: id, managerId: manager.id, repository: 'Project', repositoryId: 'repo',
+        title, objective: `Context for ${title}`, lane: 'work', executionStatus: 'active',
+      });
+      const first = goal('b', 'First goal');
+      const second = goal('c', 'Second goal');
+      const managerReads: boolean[] = [];
+      const posts: unknown[] = [];
+      let accepted = 0;
+
+      await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => {
+        const params = new URL(route.request().url()).searchParams;
+        const target = params.get('target');
+        const older = params.has('beforeSequence');
+        if (target === manager.id) managerReads.push(older);
+        const messages = Array.from({ length: 5 }, (_, index) => ({
+          id: `${target}-${older}-${index}`, sequence: index + 1, role: 'assistant' as const,
+          text: `${older ? 'Older' : 'Latest'} response ${accepted} message ${index}\n\n` + 'Scrollable conversation fixture. '.repeat(85),
+        }));
+        const state: DashboardState = {
+          inventory: { managers: [manager], goals: [first, second], inquiries: [], running: false, incomplete: false },
+          conversation: target === null ? undefined : {
+            messages, next: older ? null : { sequence: 1, reply: true }, proposal: null, running: false, incomplete: false,
+          },
+        };
+        return route.fulfill({ json: state });
+      });
+      await page.route('**/api/director/commands', async (route) => {
+        posts.push(route.request().postDataJSON());
+        if (posts.length === 1) await pendingFirstPost;
+        accepted += 1;
+        await route.fulfill({ status: 202, json: { operationId: `operation-${accepted}` } });
+      });
+
+      await page.goto(origin);
+      await page.getByRole('button', { name: 'Board', exact: true }).click();
+      const card = (title: string) => page.locator('#board').getByRole('button', { name: new RegExp(title, 'u') });
+      const messages = page.getByRole('log', { name: '会話ログ' });
+      const input = page.getByRole('textbox', { name: 'メッセージ' });
+      const send = page.getByRole('button', { name: '送信', exact: true });
+      const latest = page.getByRole('button', { name: '最新の発言', exact: true });
+      await card(first.title!).click();
+      await messages.getByText('Latest response 0 message 4').waitFor();
+      await input.fill('Held first goal message');
+      const firstPost = page.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith('/api/director/commands'));
+      await send.click();
+      await firstPost;
+
+      const readCount = managerReads.length;
+      await card(second.title!).click();
+      const context = page.locator('#goal-details summary');
+      await context.getByText(second.title!, { exact: true }).waitFor();
+      await input.fill('Second goal draft');
+      await page.getByRole('button', { name: '前の10件', exact: true }).click();
+      await messages.getByText('Older response 0 message 4').waitFor();
+      expect(managerReads.slice(readCount)).toEqual([true]);
+      const feed = page.locator('.conversation-feed');
+      const scroll = await feed.evaluate((node: { scrollTop: number }) => {
+        node.scrollTop = 175;
+        return node.scrollTop;
+      });
+      expect(scroll).toBeGreaterThan(0);
+
+      releaseFirstPost();
+      const refreshed = messages.getByText(/^(?:Older|Latest) response 1 message 4$/u);
+      await refreshed.waitFor();
+      expect(await refreshed.textContent()).toBe('Older response 1 message 4');
+      expect(await latest.isVisible()).toBe(true);
+      expect(await feed.evaluate((node: { scrollTop: number }) => node.scrollTop)).toBe(scroll);
+      expect(await input.inputValue()).toBe('Second goal draft');
+      expect(await context.getByText(second.title!, { exact: true }).isVisible()).toBe(true);
+
+      await card(first.title!).click();
+      expect(await input.inputValue()).toBe('');
+      await input.fill('Active first goal message');
+      await send.click();
+      await messages.getByText('Latest response 2 message 4').waitFor();
+      expect(await latest.count()).toBe(0);
+      expect(posts).toEqual([
+        { kind: 'message', target: manager.id, goal: first.id, text: 'Held first goal message' },
+        { kind: 'message', target: manager.id, goal: first.id, text: 'Active first goal message' },
+      ]);
+    } finally {
+      releaseFirstPost();
+      await closeBrowserFixture(browser, server);
+      rmSync(globalConfigDirectory, { recursive: true, force: true });
+    }
+  });
 
   it('renders retry task instructions as literal assistant text', async () => {
     await startRetry();
