@@ -427,6 +427,8 @@ it('replicates an inherited report only after the staged directory is published'
   const staged = join(f.source, '.reports-inherit-tmp-123-prepared');
   mkdirSync(staged);
   writeFileSync(join(staged, 'phase-2.md'), 'Inherited content');
+  const publicReport = 'reports/.reports-inherit-tmp-example.md';
+  writeFileSync(join(staged, '.reports-inherit-tmp-example.md'), 'Public report');
   const records: RemoteRecord[] = [];
   const sender = new RemoteRunSender(f.source, 'test-run', { async request(command) {
     if (command.kind !== 'record') throw new Error('Unexpected request');
@@ -437,9 +439,13 @@ it('replicates an inherited report only after the staged directory is published'
   expect(await sender.flush()).toBe(0);
   expect(records).toEqual([]);
   renameSync(staged, join(f.source, 'reports'));
-  expect(await sender.flush()).toBe(1);
-  expect(records).toMatchObject([{ path: 'reports/phase-2.md', final: true }]);
+  expect(await sender.flush()).toBe(2);
+  expect(records).toEqual(expect.arrayContaining([
+    expect.objectContaining({ path: 'reports/phase-2.md', final: true }),
+    expect.objectContaining({ path: publicReport, final: true }),
+  ]));
   expect(readFileSync(join(f.destination, 'reports/phase-2.md'), 'utf8')).toBe('Inherited content');
+  expect(readFileSync(join(f.destination, publicReport), 'utf8')).toBe('Public report');
 });
 
 it('reads only new log bytes and replaces a growing report', async () => {
