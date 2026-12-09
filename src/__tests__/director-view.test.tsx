@@ -41,7 +41,7 @@ it('keeps masking user messages, replies, notices and progress outside turn_text
   await vi.waitFor(() => {
     const frame = stripAnsi(app.lastFrame()!);
     for (const label of ['user', 'reply', 'progress', 'notice', 'result']) expect(frame).toContain(`${label} [REDACTED]`);
-    expect(frame).not.toContain('sk-abcdefghijk');
+    expect(frame.replace(/[│\s]/gu, '')).not.toContain('abcdefghijk');
   });
 });
 
@@ -95,7 +95,7 @@ it.each([
   await vi.waitFor(() => {
     const frame = stripAnsi(app.lastFrame()!);
     expect(frame).toContain('Export [REDACTED]');
-    expect(frame).not.toContain('sk-directorproposalfixture');
+    expect(frame.replace(/[│\s]/gu, '')).not.toContain('directorproposalfixture');
   });
 });
 
@@ -865,7 +865,7 @@ it('opens read-only goal and manager lists, retains the draft, and follows snaps
   await vi.waitFor(() => {
     const frame = stripAnsi(app.lastFrame()!);
     expect(frame).toMatch(/│\s*Export monthly data \[REDACTED\]\s*│/u);
-    expect(frame).not.toContain('sk-inventoryfixture');
+    expect(frame.replace(/[│\s]/gu, '')).not.toContain('inventoryfixture');
     expect(frame).toContain(getLabel('manager.goalStates.paused', 'en'));
     expect(frame).toContain(manager.name);
   });
@@ -877,7 +877,7 @@ it('opens read-only goal and manager lists, retains the draft, and follows snaps
     const firstLine = lines.indexOf('Export monthly data [REDACTED]');
     expect(firstLine).toBeGreaterThanOrEqual(0);
     expect(lines[firstLine + 1]).toBe('Keep the previous data');
-    expect(frame).not.toContain('sk-inventoryfixture');
+    expect(frame.replace(/[│\s]/gu, '')).not.toContain('inventoryfixture');
   });
   app.stdin.write('\x1b[27u');
   app.stdin.write('\x1b[27u');

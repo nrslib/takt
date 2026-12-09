@@ -175,13 +175,20 @@ footer a { display: inline-flex; align-items: center; min-height: 24px; color: v
 .board-row .lane-heading { display: none; }
 .lane-heading { display: flex; align-items: center; gap: 6px; border-bottom: 1px solid var(--rule); padding-bottom: 8px; font-size: 13px; }
 [data-lane] { --lane-ink: var(--quiet); }
-[data-lane="attention"] { --lane-ink: var(--notice-text); }
+[data-lane="proposals"] { --lane-ink: var(--accent); }
 [data-lane="merge"] { --lane-ink: var(--ink); }
 [data-lane="done"] { --lane-ink: var(--positive); }
 .lane-heading::before, .agent-state::before { content: ''; display: inline-block; width: 7px; height: 7px; background: var(--lane-ink, currentColor); border-radius: 50%; flex: none; }
 .goal-card { display: grid; gap: 5px; text-align: left; padding: 11px 12px; min-width: 0; overflow-wrap: anywhere; }
 .goal-card strong { font-weight: 690; line-height: 1.45; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .goal-card span { color: var(--lane-ink); }
+.goal-card .goal-card-title { color: var(--ink); display: flex; min-width: 0; align-items: start; gap: 6px; justify-content: space-between; }
+.goal-attention-icons { display: flex; flex: none; gap: 3px; }
+.goal-card .goal-attention-icon {
+  display: grid; place-items: center; inline-size: 1.25em; block-size: 1.25em;
+  border: 1px solid currentColor; border-radius: 50%; color: var(--notice-text);
+  font-size: 0.85em; font-weight: 700; line-height: 1;
+}
 .goal-activity { display: grid; gap: 2px; }
 .goal-card .goal-activity-status { color: var(--ink); font-weight: 650; }
 .goal-task-name, .goal-workflow { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }

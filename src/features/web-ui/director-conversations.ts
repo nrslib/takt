@@ -1,3 +1,4 @@
+import type { WebOperation } from '../../core/daemon/webOperation.js';
 import type { Socket } from 'node:net';
 import type { AssistantCliOverrides } from '../../core/config/provider-resolution.js';
 import type { ConversationAssignment } from '../../infra/conversations/schema.js';
@@ -33,20 +34,27 @@ export class DirectorConversations {
 
   constructor(private readonly configDirectory: string) {}
 
-  read(assignment: ConversationAssignment): Promise<ConversationClientSnapshot> {
+  read(assignment: ConversationAssignment, freshness: 'shared' | 'fresh' = 'shared'): Promise<ConversationClientSnapshot> {
     return this.use(assignment, async (entry) => {
-      const snapshot = await this.readEntry(entry);
+      const snapshot = freshness === 'fresh' ? await this.readAfterPending(entry) : await this.readEntry(entry);
       this.confirmAssignment(snapshot, conversationId(assignment));
       return snapshot;
     });
   }
 
-  submit(assignment: ConversationAssignment, command: ConversationCommand) {
+  supportsWebOperationIds(assignment: ConversationAssignment): boolean {
+    return this.clients.get(conversationId(assignment))?.client.features?.webOperationIds === true;
+  }
+
+  submit(assignment: ConversationAssignment, command: ConversationCommand, webOperation?: WebOperation) {
     const id = conversationId(assignment);
     const send = (client: ConversationIpcClient) => client.submit(command.kind === 'message' && client.features?.inheritAgentOverrides === true
-      ? { ...command, inheritAgentOverrides: true } : command);
+      ? { ...command, inheritAgentOverrides: true } : command, undefined, webOperation);
     return this.use(assignment, async (entry) => {
       const { client } = entry;
+      if (webOperation !== undefined && client.features?.webOperationIds !== true) {
+        return { kind: 'error', code: 'unsupported_web_operation', message: 'この daemon では送信の受付を照会できません。' } satisfies Submission;
+      }
       if (command.kind !== 'message' || client.features?.inheritAgentOverrides === true) {
         this.confirmAssignment(await this.waitForRead(client, client.getSnapshot(), false), id);
         return send(client);

@@ -1,3 +1,4 @@
+import { conflictsWithWebOperation, eventRequestKey, WebOperationConflictError, webOperationKey } from '../../core/daemon/webOperation.js';
 import { createHash } from 'node:crypto';
 import { DirectorRegistrationProgressSchema, type DirectorRegistrationProgress } from '../../core/daemon/goalRegistration.js';
 import { opendir, unlink } from 'node:fs/promises';
@@ -18,7 +19,6 @@ import { ConversationStateStore } from './conversationStateStore.js';
 import { DaemonPersistedFiles } from './persistedFiles.js';
 
 const fileKey = (id: string): string => createHash('sha256').update(id).digest('hex');
-const requestKey = (event: AcceptedEvent): string => JSON.stringify([event.conversationId, event.requestId]);
 const directorId = idForAssignment({ kind: 'daemon' });
 type ConversationTurn = Awaited<ReturnType<ConversationTurns['readTurns']>>[number];
 
@@ -132,7 +132,7 @@ export class FileEventStore implements EventStore, ConversationTurns {
 
   private index(record: EventRecord, path: string): void {
     const { event } = record;
-    const request = requestKey(event);
+    const request = eventRequestKey(event);
     const previous = this.requests.get(request);
     const sequence = this.sequences.get(event.acceptedSequence);
     if (previous !== undefined && previous !== path || sequence !== undefined && sequence !== event.eventId) throw new Error('Conflicting stored event index');
@@ -190,6 +190,15 @@ export class FileEventStore implements EventStore, ConversationTurns {
       return history.sort((left, right) => left.acceptedSequence - right.acceptedSequence);
     });
     return conversationId === directorId ? structuredClone(turns) : turns;
+  }
+
+  readWebAcceptance(id: string) {
+    return this.exclusive(async () => {
+      await this.refresh();
+      const path = this.requests.get(webOperationKey(id));
+      const record = path === undefined ? undefined : await this.readStored(path);
+      return record?.event;
+    });
   }
 
   async readDashboardOperationResult(conversationId: string, operationId: string, eventId: string) {
@@ -372,9 +381,10 @@ export class FileEventStore implements EventStore, ConversationTurns {
     try {
       return await this.exclusive(async () => {
         await this.refresh();
-        const path = this.ids.get(event.eventId) ?? this.requests.get(requestKey(event));
+        const path = this.ids.get(event.eventId) ?? this.requests.get(eventRequestKey(event));
         if (path !== undefined) {
           const stored = await this.read(path);
+          if (conflictsWithWebOperation(stored.event, event)) throw new WebOperationConflictError('Conflicting Director Web operation');
           if (event.event.kind === 'director_message' && event.event.registration !== undefined
             && !isDeepStrictEqual(stored.event.event, event.event)) throw new Error('Conflicting approved director proposal');
           // 廃止した待機・実行中イベントを duplicate 経由で再びキューへ戻さない。

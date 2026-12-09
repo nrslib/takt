@@ -8,19 +8,22 @@ const managerDestination = z.string().regex(/^manager-[a-f0-9]{64}$/u);
 export const destination = z.union([z.literal(DIRECTOR_ID), managerDestination]);
 export const revision = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const text = z.string().trim().min(1).max(120 * 1024);
+const clientOperationId = z.uuid().optional();
 
 export const directorCommand = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('message'), target: destination, goal: opaqueId.optional(), text }).strict(),
-  z.object({ kind: z.literal('inquiry'), inquiry: opaqueId, text: text.optional(), report: z.enum(['completed', 'unable']).optional() }).strict(),
-  z.object({ kind: z.literal('goal-execution'), goal: opaqueId, action: z.enum(['pause', 'resume']) }).strict(),
+  z.object({ kind: z.literal('message'), target: destination, goal: opaqueId.optional(), text, clientOperationId }).strict(),
+  z.object({ kind: z.literal('create-proposal'), clientOperationId }).strict(),
+  z.object({ kind: z.literal('inquiry'), inquiry: opaqueId, text: text.optional(), report: z.enum(['completed', 'unable']).optional(), clientOperationId }).strict(),
+  z.object({ kind: z.literal('goal-execution'), goal: opaqueId, action: z.enum(['pause', 'resume']), clientOperationId }).strict(),
   z.object({ kind: z.literal('interrupt-response'), target: managerDestination, operationId: z.uuid(),
     generation: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER) }).strict(),
-  z.object({ kind: z.literal('proposal'), target: destination, proposalId: z.uuid(), revision, approve: z.boolean() }).strict(),
+  z.object({ kind: z.literal('proposal'), target: destination, proposalId: z.uuid(), revision, approve: z.boolean(), clientOperationId }).strict(),
 ]);
 
 export type DirectorCommand = z.input<typeof directorCommand>;
 export type OperationReceipt = { operationId: string; eventId: string; status: 'pending'; target: string };
 export type CommandReceipt = { operationId: string; status?: never } | OperationReceipt;
+export type AcceptanceResult = { status: 'unconfirmed' } | { status: 'accepted'; receipt: CommandReceipt };
 export type DirectorOperationResult = {
   status: 'pending' | 'saved' | 'failed' | 'completed' | 'unconfirmed';
   message?: string;
@@ -30,6 +33,7 @@ type NamedItem = { id: string; name: string };
 export type BoardActivity =
   | { status: 'running' | 'finishing' | 'queued'; task: { name: string; workflow?: string }; taskCount: number }
   | { status: 'waiting' | 'unavailable' };
+export type GoalAttention = 'answer' | 'paused' | 'failed';
 export type Goal = {
   id: string;
   goalId: string;
@@ -38,8 +42,8 @@ export type Goal = {
   repositoryId: string;
   title?: string;
   objective: string;
-  lane: 'attention' | 'work' | 'merge' | 'done';
-  attentionReason?: 'answer' | 'paused' | 'failed';
+  lane: 'work' | 'merge' | 'done';
+  attentionReasons?: readonly GoalAttention[];
   executionStatus: 'active' | 'paused' | 'aborted';
   preparedPrNumber?: number;
   activity?: BoardActivity;
@@ -74,6 +78,10 @@ export type Proposal = {
   constraints: readonly string[];
   outOfScope: readonly string[];
 };
+export type BoardProposal = Pick<Proposal, 'proposalId' | 'repository' | 'title'> & {
+  managerId?: string;
+  repositoryId: string;
+};
 export type PreparedNotice = {
   id: string;
   recordedAt: string;
@@ -93,7 +101,9 @@ export type ConversationPage = {
   proposals: readonly Proposal[];
 };
 export type DashboardState = {
+  webOperationIds?: true;
   inventory: Inventory;
+  boardProposals?: readonly BoardProposal[];
   conversation?: ConversationPage;
   preparedNotices?: readonly PreparedNotice[];
 };

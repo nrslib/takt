@@ -50,8 +50,9 @@ async function refreshSession(signal) {
   return session;
 }
 
-async function fetchMutation(path, body) {
-  const response = await fetch(path, mutationOptions(requireSessionToken(), body));
+async function fetchMutation(path, body, signal) {
+  const options = () => ({ ...mutationOptions(requireSessionToken(), body), signal });
+  const response = await fetch(path, options());
   if (response.status !== 403) return response;
 
   const errorBody = await readJsonOrNull(response);
@@ -59,12 +60,12 @@ async function fetchMutation(path, body) {
     throw responseError(response, errorBody);
   }
 
-  await refreshSession();
-  return fetch(path, mutationOptions(requireSessionToken(), body));
+  await refreshSession(signal);
+  return fetch(path, options());
 }
 
-async function requestMutation(path, body) {
-  return readJsonResponse(await fetchMutation(path, body));
+async function requestMutation(path, body, signal) {
+  return readJsonResponse(await fetchMutation(path, body, signal));
 }
 
 async function directorQuery(path, signal) {
@@ -101,8 +102,23 @@ export function getDirectorOperation({ operationId, eventId, target }, signal) {
   return directorQuery(`/api/director/operation?${new URLSearchParams({ id: operationId, eventId, target })}`, signal);
 }
 
-export function sendDirectorCommand(command) {
-  return requestMutation('/api/director/commands', command);
+export function getDirectorAcceptance({ id, target }, signal) {
+  const params = new URLSearchParams({ id });
+  if (target !== undefined) params.set('target', target);
+  return directorQuery(`/api/director/acceptance?${params}`, signal);
+}
+
+export async function sendDirectorCommand(command) {
+  const deadline = new AbortController();
+  const timer = setTimeout(() => deadline.abort(), 60_000);
+  try {
+    return await requestMutation('/api/director/commands', command, deadline.signal);
+  } catch (error) {
+    deadline.signal.throwIfAborted();
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export function getSession(signal) {

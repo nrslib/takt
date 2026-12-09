@@ -12,12 +12,12 @@ import { snapshotItemKey, type SnapshotDisplayItem } from '../manager/snapshotCh
 import { deriveGoalTitle } from '../../shared/utils/goal-title.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitive-text.js';
 import { stripAnsi } from '../../shared/utils/text.js';
-import type { AgentLog, AgentLogEvent, BoardActivity, ConversationPage, Goal, HistoryCursor, HistoryEntry, Inventory, PreparedNotice } from './director-api.js';
+import type { AgentLog, AgentLogEvent, BoardActivity, BoardProposal, ConversationPage, Goal, GoalAttention, HistoryCursor, HistoryEntry, Inventory, PreparedNotice, Proposal } from './director-api.js';
 
 export const HISTORY_PAGE_SIZE = 10;
 export type DirectorGoal = Extract<SnapshotDisplayItem, { kind: 'director_goal' }>;
 export type DirectorInquiry = Extract<SnapshotDisplayItem, { kind: 'inquiry' }>;
-type BoardGoalState = Pick<Goal, 'lane' | 'attentionReason'>;
+type BoardGoalState = Pick<Goal, 'lane' | 'attentionReasons'>;
 export type BoardGoalObservation = BoardGoalState & Pick<Goal, 'preparedPrNumber' | 'title' | 'executionStatus' | 'objective'> & { activity?: BoardActivity; inquiries: readonly DirectorInquiry[] };
 
 export function dashboardId(key: string): string {
@@ -57,17 +57,45 @@ function inquirySource(target: DirectorInquiry['inquiry']['target'], { managers,
 export function goalBoardState(item: DirectorGoal, inquiries: readonly DirectorInquiry[], tasks?: readonly WatchTask[]): BoardGoalState {
   const { goal } = item;
   if (isGoalFinished(goal)) return { lane: 'done' };
-  const requiresAnswer = inquiries.some(({ inquiry }) => sameGoal(inquiry.target, goal));
-  const failed = tasks === undefined ? item.needsAttention === true : hasFailedGoalWork(goal, tasks);
-  if (requiresAnswer) return { lane: 'attention', attentionReason: 'answer' };
-  if (goal.executionStatus === 'paused') return { lane: 'attention', attentionReason: 'paused' };
-  if (failed) return { lane: 'attention', attentionReason: 'failed' };
-  if (tasks === undefined ? goal.awaitingHumanMerge : isGoalAwaitingHumanMerge(goal, tasks)) return { lane: 'merge' };
-  return { lane: 'work' };
+  const lane = (tasks === undefined ? goal.awaitingHumanMerge : isGoalAwaitingHumanMerge(goal, tasks)) ? 'merge' : 'work';
+  const attentionReasons: GoalAttention[] = [];
+  if (inquiries.some(({ inquiry }) => sameGoal(inquiry.target, goal))) attentionReasons.push('answer');
+  if (goal.executionStatus === 'paused') attentionReasons.push('paused');
+  if (tasks === undefined ? item.needsAttention === true : hasFailedGoalWork(goal, tasks)) attentionReasons.push('failed');
+  return attentionReasons.length === 0 ? { lane } : { lane, attentionReasons };
 }
 
 function displayTitle(title: string | undefined): string | undefined {
   return title === undefined ? undefined : sanitizeSensitiveText(stripAnsi(title));
+}
+
+type SavedProposal = NonNullable<ConversationClientSnapshot['state']>['proposals'][number];
+
+function proposalHeader({ proposalId, repositoryDirectory, summary }: SavedProposal): Pick<Proposal, 'proposalId' | 'title' | 'repository'> {
+  return {
+    proposalId, repository: sanitizeSensitiveText(stripAnsi(basename(repositoryDirectory))),
+    title: displayTitle(summary.title) ?? deriveGoalTitle(sanitizeSensitiveText(stripAnsi(summary.objective))),
+  };
+}
+
+export function displayBoardProposals(snapshot: ConversationClientSnapshot, inventory: DirectorInventory): BoardProposal[] {
+  const owners = new Map<string, string | undefined>();
+  if (!inventory.incomplete) {
+    for (const manager of inventory.managers) {
+      const managerId = conversationId(manager);
+      for (const directory of manager.repositoryDirectories) {
+        owners.set(directory, owners.has(directory) && owners.get(directory) !== managerId ? undefined : managerId);
+      }
+    }
+  }
+  return snapshot.state?.proposals.map((proposal) => {
+    const owner = owners.get(proposal.repositoryDirectory);
+    return {
+      ...proposalHeader(proposal),
+      repositoryId: dashboardId(proposal.repositoryDirectory),
+      managerId: owner === proposal.managerId ? owner : undefined,
+    };
+  }) ?? [];
 }
 
 export function goalMessage(item: DirectorGoal, text: string): string {
@@ -103,7 +131,7 @@ export function displayInventory(inventory: DirectorInventory,
     })),
     goals: goals.map((item) => {
       const observed = board?.get(item);
-      const { lane, attentionReason } = observed ?? goalBoardState(item, inquiries);
+      const { lane, attentionReasons } = observed ?? goalBoardState(item, inquiries);
       const unavailable = board !== undefined && observed === undefined && item.goal.executionStatus === 'active' && lane !== 'done';
       return {
         id: dashboardId(snapshotItemKey(item)),
@@ -113,7 +141,7 @@ export function displayInventory(inventory: DirectorInventory,
         repositoryId: dashboardId(item.goal.repositoryDirectory),
         title: displayTitle(observed === undefined ? item.goal.title : observed.title),
         objective: observed?.objective ?? item.goal.objective,
-        lane, attentionReason,
+        lane, attentionReasons,
         executionStatus: observed?.executionStatus ?? item.goal.executionStatus,
         preparedPrNumber: observed === undefined ? item.preparedPr?.number : observed.preparedPrNumber,
         activity: unavailable ? { status: 'unavailable' as const } : observed?.activity,
@@ -155,34 +183,42 @@ function noticeOrder(left: AgentLogEvent, right: AgentLogEvent): number {
 }
 
 export function conversationLog(snapshot: ConversationClientSnapshot): AgentLog & { events: AgentLogEvent[] } {
-  const activities: AgentLogEvent[] = [];
+  const running = snapshot.state?.running;
+  const activities: AgentLogEvent[] = running == null ? [] : [
+    { type: '応答中', message: '', timestamp: running.startedAt === undefined ? undefined : new Date(running.startedAt).toISOString() },
+  ];
   const notices: AgentLogEvent[] = [];
   const addMessage = (type: string, message: string): void => {
-    if (message !== '') activities.push({ type, message: sanitizeSensitiveText(message) });
+    if (message !== '') activities.push({ type, message });
   };
-  for (const item of snapshot.items) {
+  for (let index = snapshot.items.length - 1; index >= 0; index--) {
+    const item = snapshot.items[index]!;
+    if (item.kind === 'display_event') {
+      if (item.event.message === '') continue;
+      const notice = { type: '通知', message: item.event.message, timestamp: item.directorNotificationRecordedAt };
+      const position = notices.findIndex((current) => noticeOrder(notice, current) > 0);
+      if (position !== -1) {
+        notices.splice(position, 0, notice);
+        if (notices.length > AGENT_LOG_LIMIT) notices.pop();
+      } else if (notices.length < AGENT_LOG_LIMIT) notices.push(notice);
+      continue;
+    }
+    if (activities.length === AGENT_LOG_LIMIT) continue;
     if (item.kind === 'user_message') addMessage('あなた', item.message);
     else if (item.kind === 'turn_result') addMessage(item.result.kind === 'reply' ? '応答' : '処理結果', resultText(item));
-    else if (item.kind === 'display_event' && item.event.message !== '') {
-      notices.push({ type: '通知', message: sanitizeSensitiveText(item.event.message),
-        timestamp: item.directorNotificationRecordedAt });
-    } else if (item.kind === 'tool_history') {
-      for (const tool of item.history.history.entries) {
-        activities.push({ type: 'ツール', message: sanitizeSensitiveText(tool.tool), status: tool.status,
+    else if (item.kind === 'tool_history') {
+      const entries = item.history.history.entries;
+      for (let toolIndex = entries.length - 1; toolIndex >= 0 && activities.length < AGENT_LOG_LIMIT; toolIndex--) {
+        const tool = entries[toolIndex]!;
+        activities.push({ type: 'ツール', message: tool.tool, status: tool.status,
           timestamp: tool.completedAt === undefined ? undefined : new Date(tool.completedAt).toISOString() });
       }
     }
   }
-  const running = snapshot.state?.running;
-  if (running != null) {
-    activities.push({ type: '応答中', message: '', timestamp: running.startedAt === undefined ? undefined : new Date(running.startedAt).toISOString() });
-  }
   const activityCount = Math.min(activities.length, AGENT_LOG_LIMIT - Math.min(notices.length, AGENT_LOG_NOTICE_RESERVE));
   const noticeCount = Math.min(notices.length, AGENT_LOG_LIMIT - activityCount);
-  const events = [
-    ...notices.sort(noticeOrder).slice(notices.length - noticeCount),
-    ...activities.slice(activities.length - activityCount),
-  ];
+  const events = [...notices.slice(0, noticeCount).reverse(), ...activities.slice(0, activityCount).reverse()]
+    .map((event) => ({ ...event, message: sanitizeSensitiveText(event.message) }));
   return {
     status: snapshot.readStatus === 'incomplete' ? 'incomplete' : events.length === 0 ? 'empty' : 'available',
     events,
@@ -262,11 +298,10 @@ export function conversationPage(snapshot: ConversationClientSnapshot, before: H
     queuedMessages: snapshot.state?.queuedMessageCount ?? 0,
     runningResponse: runningManagerResponse(snapshot),
     incomplete: snapshot.readStatus === 'incomplete',
-    proposals: snapshot.state?.proposals.map(({ proposalId, revision, repositoryDirectory, summary }) => ({
-      proposalId, revision, repository: sanitizeSensitiveText(stripAnsi(basename(repositoryDirectory))),
-      title: displayTitle(summary.title) ?? deriveGoalTitle(sanitizeSensitiveText(stripAnsi(summary.objective))),
-      objective: summary.objective, acceptanceCriteria: summary.acceptanceCriteria,
-      constraints: summary.constraints, outOfScope: summary.outOfScope,
+    proposals: snapshot.state?.proposals.map((proposal) => ({
+      ...proposalHeader(proposal), revision: proposal.revision,
+      objective: proposal.summary.objective, acceptanceCriteria: proposal.summary.acceptanceCriteria,
+      constraints: proposal.summary.constraints, outOfScope: proposal.summary.outOfScope,
     })) ?? [],
   };
 }

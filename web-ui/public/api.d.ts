@@ -1,5 +1,5 @@
 import type {
-  AgentLog, CommandReceipt, DashboardState, DirectorCommand, DirectorOperationResult, HistoryCursor, LogSubject, OperationReceipt, WorkerListing,
+  AcceptanceResult, AgentLog, CommandReceipt, DashboardState, DirectorCommand, DirectorOperationResult, HistoryCursor, LogSubject, OperationReceipt, WorkerListing,
 } from '../../src/features/web-ui/director-api.js';
 
 export function getSession(signal?: AbortSignal): Promise<unknown>;
@@ -10,6 +10,7 @@ export function getDirectorOperation(
   receipt: Omit<OperationReceipt, 'status'>,
   signal?: AbortSignal,
 ): Promise<DirectorOperationResult>;
+export function getDirectorAcceptance(reference: { id: string; target?: string }, signal: AbortSignal): Promise<AcceptanceResult>;
 export function sendDirectorCommand(command: DirectorCommand): Promise<CommandReceipt>;
 export function getTasks(): Promise<unknown>;
 export function getProjects(): Promise<unknown>;

@@ -3,6 +3,7 @@ import { resolveGitRepositoryDirectory } from '../../infra/task/repositoryDirect
 import { resolveCurrentManagerAssignment } from './assignment.js';
 import { managerImageDirectory } from './imageAttachments.js';
 import type { Socket } from 'node:net';
+import type { WebOperation } from '../../core/daemon/webOperation.js';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod/v4';
 import { resolveDaemonConfigDirectory } from '../../infra/daemon/ipcEndpoint.js';
@@ -101,11 +102,12 @@ export class ConversationIpcClient {
     }).strict().parse(value));
   }
 
-  async submit(command: ConversationCommand, onAccepted?: (operationId: string, acceptedSequence?: number) => void): Promise<Submission> {
+  async submit(command: ConversationCommand, onAccepted?: (operationId: string, acceptedSequence?: number) => void,
+    webOperation?: WebOperation): Promise<Submission> {
     if (this.view.connection !== 'connected' || this.attachmentId === undefined || this.resolved === undefined) {
       return { kind: 'error', code: 'unavailable_attachment', message: 'Conversation is disconnected' };
     }
-    const result = await this.request('submit', { attachmentId: this.attachmentId, speaker: this.resolved.speaker, command }, (value) => {
+    const result = await this.request('submit', { attachmentId: this.attachmentId, speaker: this.resolved.speaker, command, ...(webOperation === undefined ? {} : { webOperation }) }, (value) => {
       const submission = submissionSchema.parse(value);
       // 後続の result が同じ socket chunk に入っていても、先に要求と対応付ける。
       if (submission.kind === 'accepted') onAccepted?.(submission.operationId, submission.acceptedSequence);

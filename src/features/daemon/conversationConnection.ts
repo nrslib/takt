@@ -1,3 +1,4 @@
+import { isWebOperationRequestId, webOperationRequestId } from '../../core/daemon/webOperation.js';
 import { type Socket } from 'node:net';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import type { DaemonOwner } from '../../infra/daemon/owner.js';
@@ -19,6 +20,7 @@ export function attachConversationConnection(socket: Socket, service: Conversati
   const decoder = new ConversationFrameDecoder();
   const owned = new Map<string, 'daemon' | 'repository' | 'workspace'>();
   let authenticated = false;
+  let directorWeb = false;
   let awaitingOpen = false;
   const finishInitializing = (): void => {
     if (!awaitingOpen) return;
@@ -171,7 +173,13 @@ export function attachConversationConnection(socket: Socket, service: Conversati
             break;
           }
           case 'submit': {
-            const result = await service.submit({ ...request.params, requestId: request.requestId });
+            const { webOperation, ...input } = request.params;
+            if (isWebOperationRequestId(request.requestId) || webOperation !== undefined && (!directorWeb
+              || !['message', 'approve_summary', 'dismiss_summary', 'answer_question', 'pause_goal', 'resume_goal'].includes(input.command.kind))) {
+              throw new ConversationError('invalid_input');
+            }
+            const requestId = webOperation === undefined ? request.requestId : webOperationRequestId(webOperation);
+            const result = await service.submit({ ...input, requestId });
             response(result);
             break;
           }
@@ -206,8 +214,9 @@ export function attachConversationConnection(socket: Socket, service: Conversati
       awaitingOpen = true;
       onInitializingChange(1);
       const timing = startTiming(request, dispatchStartedAt);
-      const result = request.requestId === DIRECTOR_HELLO_ID
-        ? { owner, features: { inheritAgentOverrides: true, workerStatus: inspectWorkers !== undefined } } : { owner };
+      directorWeb = request.requestId === DIRECTOR_HELLO_ID;
+      const result = directorWeb
+        ? { owner, features: { inheritAgentOverrides: true, workerStatus: inspectWorkers !== undefined, webOperationIds: true } } : { owner };
       respond({ protocolVersion: 1, type: 'response', requestId: request.requestId, result }, timing, false);
       return;
     }

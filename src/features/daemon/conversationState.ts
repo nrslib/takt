@@ -29,9 +29,10 @@ export function operationResultOf(outcome: Exclude<TurnOutcome, { kind: 'deferre
   return outcome.kind === 'completed' ? outcome.result : { kind: 'error', code: outcome.kind, message: outcome.message ?? 'Turn interrupted' };
 }
 
-function isDuplicateProposalDecision(outcome: TurnOutcome): boolean {
+function usesProposalResultForTranscript(outcome: TurnOutcome): boolean {
   return outcome.kind === 'completed' && outcome.proposalEvent !== undefined
-    && (outcome.result.kind === 'goal_handed_off' || outcome.result.kind === 'notice')
+    && (outcome.result.kind === 'goal_handed_off' || outcome.result.kind === 'notice'
+      || (outcome.result.kind === 'reply' && outcome.proposalEvent.proposals.length === 0))
     && outcome.result.message === outcome.proposalEvent.message;
 }
 
@@ -40,7 +41,7 @@ function proposalNoticeId(operationId: string): string { return `proposal-${oper
 function transcriptResultOf(outcome: Exclude<TurnOutcome, { kind: 'deferred' }>): OperationResult {
   const result = operationResultOf(outcome);
   if (outcome.kind === 'completed' && outcome.proposalEvent !== undefined && 'message' in result
-    && result.message === outcome.proposalEvent.message && !isDuplicateProposalDecision(outcome)) return { ...result, message: '' };
+    && result.message === outcome.proposalEvent.message && !usesProposalResultForTranscript(outcome)) return { ...result, message: '' };
   return result;
 }
 
@@ -169,7 +170,7 @@ export class DaemonConversations implements ConversationOwner {
           turnOperationId: result.operationId, message: outcome.proposalEvent.message,
           proposalEvent: { proposals: outcome.proposalEvent.proposals } };
         const saved = await this.notifications.save(notice, new AbortController().signal);
-        if (saved && !isDuplicateProposalDecision(outcome)) {
+        if (saved && !usesProposalResultForTranscript(outcome)) {
           void this.send(result.conversationId, { kind: 'notice', id: notice.id, message: notice.message },
             this.version(result.conversationId, current.state.revision, result.operationId));
         }
@@ -393,7 +394,7 @@ export class DaemonConversations implements ConversationOwner {
         if (cleared !== undefined && saved.acceptedSequence < cleared.acceptedSequence && !directorGoalDeletion) continue;
         if (saved.message !== undefined) items.push({ kind: 'user_message', ...saved, message: saved.message });
         if (outcome !== undefined && outcome.kind !== 'deferred') {
-          if (isDuplicateProposalDecision(outcome)) duplicateNotices.add(proposalNoticeId(saved.operationId));
+          if (usesProposalResultForTranscript(outcome)) duplicateNotices.add(proposalNoticeId(saved.operationId));
           items.push({ kind: 'turn_result', operationId: saved.operationId, acceptedSequence: saved.acceptedSequence, result: transcriptResultOf(outcome) });
         }
       }

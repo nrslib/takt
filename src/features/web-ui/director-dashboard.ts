@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { webOperationRequestId, type WebOperation } from '../../core/daemon/webOperation.js';
 import { z } from 'zod/v4';
 import { conversationId } from '../../infra/conversations/identity.js';
 import type { ConversationAssignment } from '../../infra/conversations/schema.js';
@@ -5,6 +7,8 @@ import { GoalStore } from '../../infra/goals/store.js';
 import { StandaloneInquiryStore } from '../../infra/goals/standalone-inquiries.js';
 import { isGoalFinished } from '../../infra/goals/activity.js';
 import { GoalAnswerInputSchema, type GoalAnswerInput, type GoalQuestion } from '../../infra/goals/schema.js';
+import { makeGoalRequest } from '../manager/goalProposalRequest.js';
+import { globalDaemonConfiguration } from '../daemon/configuration.js';
 import { DaemonRouting } from '../daemon/routing.js';
 import { standaloneInquiries } from '../daemon/conversationProjection.js';
 import type { ConversationClientSnapshot } from '../manager/conversationIpcClient.js';
@@ -20,14 +24,15 @@ import { isPendingHumanQuestion } from '../manager/inquiryAnswer.js';
 import { snapshotItemKey } from '../manager/snapshotChanges.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitive-text.js';
 import { DirectorConversations } from './director-conversations.js';
-import { destination, directorCommand, DIRECTOR_ID, opaqueId, revision, type CommandReceipt, type DashboardState, type DirectorOperationResult, type WorkerListing } from './director-api.js';
+import { destination, directorCommand, DIRECTOR_ID, opaqueId, revision, type AcceptanceResult, type CommandReceipt, type DashboardState, type DirectorOperationResult, type WorkerListing } from './director-api.js';
 import { observeBoardGoals } from './director-board-activity.js';
-import { conversationLog, conversationPage, dashboardId, directorInventory, displayInventory, goalMessage, preparedNotices, runningManagerResponse } from './director-view-data.js';
+import { conversationLog, conversationPage, dashboardId, directorInventory, displayBoardProposals, displayInventory, goalMessage, preparedNotices, runningManagerResponse } from './director-view-data.js';
 import { displayWorkers, workerLog } from './director-workers.js';
 
 const director = { kind: 'daemon' } as const;
 const cursor = z.object({ sequence: revision, reply: z.boolean() });
 const query = z.object({ target: destination.optional(), before: cursor.optional(), board: z.literal('1').optional() });
+const acceptanceQuery = z.object({ id: z.uuid(), target: destination.optional() });
 const operationQuery = z.object({ target: destination, id: z.uuid(), eventId: z.uuid() });
 
 export class DirectorDashboardError extends Error {
@@ -48,6 +53,7 @@ function managerIdentity(manager: ManagerAssignment) {
 export class DirectorDashboard {
   private readonly conversations: DirectorConversations;
   private readonly boardFiles = new DaemonDisplayFiles();
+  private acceptanceStore?: { directory: string; store: FileEventStore };
 
   constructor(private readonly configDirectory: string) {
     this.conversations = new DirectorConversations(configDirectory);
@@ -82,7 +88,9 @@ export class DirectorDashboard {
     const board = parsed.board === undefined ? undefined
       : await observeBoardGoals(inventory, this.configDirectory, snapshot.readStatus === 'complete', this.boardFiles);
     return {
+      ...(this.conversations.supportsWebOperationIds(director) ? { webOperationIds: true } : {}),
       inventory: displayInventory(inventory, board),
+      boardProposals: board === undefined ? undefined : displayBoardProposals(snapshot, inventory),
       conversation,
       preparedNotices: notices,
     };
@@ -90,8 +98,34 @@ export class DirectorDashboard {
 
   async send(value: unknown) {
     const input = parse(directorCommand, value);
+    const requestedTarget = input.kind === 'create-proposal' ? DIRECTOR_ID : 'target' in input ? input.target : undefined;
+    let webOperation: WebOperation | undefined;
+    if ('clientOperationId' in input && input.clientOperationId !== undefined) {
+      const { clientOperationId: id, ...command } = input;
+      webOperation = { id, fingerprint: createHash('sha256').update(JSON.stringify(command)).digest('hex') };
+      const previous = await this.lookupAcceptance(id, requestedTarget, webOperation);
+      if (previous !== undefined) return previous;
+    }
+    try {
+      return await this.submitCommand(input, webOperation);
+    } catch (error) {
+      if (webOperation !== undefined && error instanceof DirectorDashboardError && [404, 409].includes(error.status)) {
+        // The original command may have changed the state while this request validated it.
+        const previous = await this.lookupAcceptance(webOperation.id, requestedTarget, webOperation);
+        if (previous !== undefined) return previous;
+      }
+      throw error;
+    }
+  }
+
+  private async submitCommand(input: z.output<typeof directorCommand>, webOperation: WebOperation | undefined): Promise<CommandReceipt> {
+    if (input.kind === 'create-proposal') {
+      const directory = await resolveDaemonConfigDirectory(this.configDirectory);
+      const { language = 'en' } = await globalDaemonConfiguration(directory);
+      return this.accept(director, makeGoalRequest(language), webOperation);
+    }
     if (input.kind === 'message' && input.target === DIRECTOR_ID && input.goal === undefined) {
-      return this.accept(director, { kind: 'message', text: input.text });
+      return this.accept(director, { kind: 'message', text: input.text }, webOperation);
     }
     const snapshot = await this.conversations.read(director);
     const inventory = input.kind === 'inquiry' ? await this.inventoryWithStandalone(snapshot) : directorInventory(snapshot);
@@ -106,7 +140,7 @@ export class DirectorDashboard {
       if (isGoalFinished(goal) || goal.executionStatus !== (input.action === 'pause' ? 'active' : 'paused')) {
         throw new DirectorDashboardError(409, 'ゴールの状態が変更されました。');
       }
-      return this.accept(manager, { kind: input.action === 'pause' ? 'pause_goal' : 'resume_goal', goalId: id, repositoryDirectory });
+      return this.accept(manager, { kind: input.action === 'pause' ? 'pause_goal' : 'resume_goal', goalId: id, repositoryDirectory }, webOperation);
     }
     if (input.kind === 'interrupt-response') {
       const response = runningManagerResponse(await this.conversations.read(assignment));
@@ -126,7 +160,7 @@ export class DirectorDashboard {
         await this.verifyGoal(manager, selected.goal.repositoryDirectory, selected.goal.id);
         message = goalMessage(selected, input.text);
       }
-      return this.accept(assignment, { kind: 'message', text: message });
+      return this.accept(assignment, { kind: 'message', text: message }, webOperation);
     }
     if (input.kind === 'proposal') {
       return this.accept(assignment, {
@@ -135,14 +169,20 @@ export class DirectorDashboard {
         proposalId: input.proposalId,
         revision: input.revision,
         ...(input.approve ? { requirePending: true } : {}),
-      });
+      }, webOperation);
     }
-    const selected = inventory.inquiries.find((item) => dashboardId(snapshotItemKey(item)) === input.inquiry);
+    const matchesInquiry = (item: (typeof inventory.inquiries)[number]) => dashboardId(snapshotItemKey(item)) === input.inquiry;
+    let inquiryInventory = inventory;
+    let selected = inquiryInventory.inquiries.find(matchesInquiry);
+    if (selected === undefined) {
+      inquiryInventory = await this.inventoryWithStandalone(await this.conversations.read(director, 'fresh'));
+      selected = inquiryInventory.inquiries.find(matchesInquiry);
+    }
     if (selected === undefined) throw new DirectorDashboardError(409, 'この問い合わせは現在回答できません。');
     const { target, question } = selected.inquiry;
     const current = target.goalId === null
-      ? await this.readStandalone(inventory, target.owner, question.id)
-      : await this.readGoalInquiry(inventory, target.repositoryDirectory, target.goalId, question.id);
+      ? await this.readStandalone(inquiryInventory, target.owner, question.id)
+      : await this.readGoalInquiry(inquiryInventory, target.repositoryDirectory, target.goalId, question.id);
     if (current === undefined || !isPendingHumanQuestion(current)) {
       throw new DirectorDashboardError(409, 'この問い合わせは現在回答できません。');
     }
@@ -152,17 +192,50 @@ export class DirectorDashboard {
     return this.accept(target.goalId === null ? target.owner : director, {
       kind: 'answer_question', target, questionId: question.id,
       answer: { text: input.text, report: input.report },
-    });
+    }, webOperation);
+  }
+
+  async acceptance(params: URLSearchParams): Promise<AcceptanceResult> {
+    const { id, target } = parse(acceptanceQuery, { id: params.get('id'), target: params.get('target') ?? undefined });
+    const receipt = await this.lookupAcceptance(id, target);
+    return receipt === undefined ? { status: 'unconfirmed' } : { status: 'accepted', receipt };
+  }
+
+  private async lookupAcceptance(id: string, target: string | undefined, expected?: WebOperation): Promise<CommandReceipt | undefined> {
+    const directory = await resolveDaemonConfigDirectory(this.configDirectory);
+    if (this.acceptanceStore?.directory !== directory) this.acceptanceStore = { directory, store: new FileEventStore(directory) };
+    const accepted = await this.acceptanceStore.store.readWebAcceptance(id);
+    if (accepted === undefined) return undefined;
+    const acceptedTarget = accepted.conversationId === conversationId(director) ? DIRECTOR_ID : accepted.conversationId;
+    if (target !== undefined && target !== acceptedTarget || expected !== undefined && webOperationRequestId(expected) !== accepted.requestId) {
+      if (expected === undefined) return undefined;
+      throw new DirectorDashboardError(409, '送信識別子は別の操作に使用されています。');
+    }
+    const { owner, routing } = await this.operationOwner(directory, acceptedTarget);
+    const { event } = accepted;
+    if (event.kind === 'human_command') {
+      const { command } = event;
+      if (command.kind === 'message') return { operationId: accepted.operationId };
+      if ((command.kind === 'pause_goal' || command.kind === 'resume_goal') && command.repositoryDirectory !== undefined) {
+        await this.verifyGoal(owner, command.repositoryDirectory, command.goalId);
+      } else if (command.kind !== 'approve_summary' && command.kind !== 'dismiss_summary') return undefined;
+    } else if (event.kind === 'inquiry_answer') {
+      const inquiry = event.command.target;
+      if (inquiry.goalId === null) {
+        if (conversationId(inquiry.owner) !== conversationId(owner)) return undefined;
+      } else {
+        const manager = await routing.resolve({ kind: 'repository', repositoryDirectory: inquiry.repositoryDirectory });
+        if (manager.kind === 'daemon') return undefined;
+        await this.verifyGoal(manager, inquiry.repositoryDirectory, inquiry.goalId);
+      }
+    } else return undefined;
+    return { target: acceptedTarget, operationId: accepted.operationId, eventId: accepted.eventId, status: 'pending' };
   }
 
   async operation(params: URLSearchParams): Promise<DirectorOperationResult> {
     const { target, id, eventId } = parse(operationQuery, { target: params.get('target'), id: params.get('id'), eventId: params.get('eventId') });
     const directory = await resolveDaemonConfigDirectory(this.configDirectory);
-    const owner = target === DIRECTOR_ID ? director : (await new ConversationStateStore(directory).read(target))?.state.assignment;
-    if (owner === undefined || (target !== DIRECTOR_ID && (owner.kind === 'daemon' || conversationId(owner) !== target))) {
-      throw new DirectorDashboardError(404, '処理結果を確認できません。');
-    }
-    const routing = await this.verifyAssignment(owner);
+    const { owner, routing } = await this.operationOwner(directory, target);
     const operation = await new FileEventStore(routing.directory).readDashboardOperationResult(conversationId(owner), id, eventId);
     if (operation === undefined) throw new DirectorDashboardError(404, '処理結果を確認できません。');
     if (operation.goalExecution !== undefined) {
@@ -180,6 +253,14 @@ export class DirectorDashboard {
     return { status: failed ? 'failed' : 'completed',
       message: result.kind === 'goal_registered' ? undefined : sanitizeSensitiveText(result.message),
     };
+  }
+
+  private async operationOwner(directory: string, target: string) {
+    const owner = target === DIRECTOR_ID ? director : (await new ConversationStateStore(directory).read(target))?.state.assignment;
+    if (owner === undefined || target !== DIRECTOR_ID && (owner.kind === 'daemon' || conversationId(owner) !== target)) {
+      throw new DirectorDashboardError(404, '処理結果を確認できません。');
+    }
+    return { owner, routing: await this.verifyAssignment(owner) };
   }
 
   private async inquiryAnswerState(routing: DaemonRouting, owner: ConversationAssignment,
@@ -251,9 +332,10 @@ export class DirectorDashboard {
     return inventory;
   }
 
-  private async accept(assignment: ConversationAssignment, request: Parameters<DirectorConversations['submit']>[1]): Promise<CommandReceipt> {
-    const submission = await this.conversations.submit(assignment, request);
-    if (submission.kind === 'error') throw new DirectorDashboardError(409, sanitizeSensitiveText(submission.message));
+  private async accept(assignment: ConversationAssignment, request: Parameters<DirectorConversations['submit']>[1], webOperation?: WebOperation): Promise<CommandReceipt> {
+    const submission = await this.conversations.submit(assignment, request, webOperation);
+    if (submission.kind === 'error') throw new DirectorDashboardError(409, submission.code === 'request_conflict'
+      ? '送信識別子は別の操作に使用されています。' : sanitizeSensitiveText(submission.message));
     if (request.kind === 'message' || request.kind === 'abort_turn') return { operationId: submission.operationId };
     if (submission.eventId === undefined) throw new DirectorDashboardError(503, '処理の受付を確認できません。');
     return { operationId: submission.operationId, eventId: submission.eventId, status: 'pending',

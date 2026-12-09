@@ -1,4 +1,5 @@
 import type { Inventory, LogSubject, Worker } from '../../../../src/features/web-ui/director-api.js';
+import type { WorkerAvailability } from './use-agent-log.js';
 import { DIRECTOR } from '../../shared/director-target.js';
 
 type AgentTask = Worker['tasks'][number];
@@ -31,18 +32,18 @@ function workerStatus(worker: Worker): string {
   return worker.status === 'disconnected' ? WORKER_STATUS.disconnected : WORKER_STATUS.ready;
 }
 
-export function managerWorking(workers: readonly Worker[], id: string): boolean {
-  return workers.some(({ tasks }) => tasks.some((task) => task.managerId === id && task.status === 'running'));
+export function managerWorking(workers: readonly Worker[], availability: WorkerAvailability, id: string): boolean {
+  return availability === 'available' && workers.some(({ tasks }) => tasks.some((task) => task.managerId === id && task.status === 'running'));
 }
 
-export function describeAgent(inventory: Inventory, workers: readonly Worker[], id: string): Agent {
+export function describeAgent(inventory: Inventory, workers: readonly Worker[], availability: WorkerAvailability, id: string): Agent {
   const worker = workers.find((candidate) => workerId(candidate) === id);
   if (worker !== undefined) {
-    return { id, kind: 'worker', name: workerName(worker), description: workerDescription(worker), tasks: worker.tasks, lastTask: worker.lastTask, historyIncomplete: worker.historyIncomplete };
+    return { id, kind: 'worker', name: workerName(worker), description: availability === 'available' ? workerDescription(worker) : '実行状況不明', tasks: worker.tasks, lastTask: worker.lastTask, historyIncomplete: worker.historyIncomplete };
   }
   const manager = inventory.managers.find((candidate) => candidate.id === id);
   if (manager !== undefined) {
-    const status = managerWorking(workers, id) ? ['担当タスクを実行中'] : [];
+    const status = managerWorking(workers, availability, id) ? ['担当タスクを実行中'] : [];
     const description = ['Manager', ...status, ...manager.repositories.map(({ name }) => name)].join(' · ');
     return { id, kind: 'conversation', name: manager.name, description };
   }

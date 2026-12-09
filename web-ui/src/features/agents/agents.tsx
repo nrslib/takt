@@ -147,7 +147,7 @@ function AgentTree({ inventory, workers, availability, selected, onSelect, headi
           onSelect={selectAgent} onFocusedRemoval={onFocusedRemoval}>
           {inventory.managers.length > 0 && <ul>{inventory.managers.map(({ id, name }) => {
             const assigned = workers.filter(({ tasks }) => tasks.some(({ managerId }) => managerId === id));
-            const status = managerWorking(assigned, id) ? 'Manager · 作業中' : 'Manager';
+            const status = managerWorking(assigned, availability, id) ? 'Manager · 作業中' : 'Manager';
             return <AgentNode key={id} id={id} name={name} status={status} selected={selected} onSelect={selectAgent}
               onFocusedRemoval={onFocusedRemoval}>
               {assigned.length > 0 && <ul>{assigned.map((worker) => workerNode(worker, worker.tasks.filter(({ managerId }) => managerId === id), id))}</ul>}

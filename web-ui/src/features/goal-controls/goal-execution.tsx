@@ -1,8 +1,9 @@
+import { RELEASE_UNCONFIRMED_LABEL } from '../../shared/acceptance.js';
 import { useEffect, useRef, useState, type Ref } from 'react';
 import type { Goal } from '../../../../src/features/web-ui/director-api.js';
 import { deriveGoalTitle } from '../../../../src/shared/utils/goal-title.js';
 import { markdownPreview } from '../../shared/markdown-view.js';
-import { canSubmit, useDirectorOperations } from '../../shared/operations.js';
+import { canRecheck, canRelease, canRetry, canSubmit, isUnresolved, useDirectorOperations } from '../../shared/operations.js';
 
 type Action = 'pause' | 'resume';
 type Attempt = { key: string; action: Action; synchronized: boolean };
@@ -12,8 +13,8 @@ function actionFor(goal: Goal): Action | undefined {
   return goal.executionStatus === 'active' ? 'pause' : 'resume';
 }
 
-export function useGoalExecution(goals: readonly Goal[], refresh: () => void) {
-  const { submissions, submit, recheck } = useDirectorOperations(refresh);
+export function useGoalExecution(goals: readonly Goal[], refresh: () => void, operationIds: boolean) {
+  const { submissions, submit, recheck, retry, release } = useDirectorOperations(refresh, operationIds);
   const [attempts, setAttempts] = useState<ReadonlyMap<string, Attempt>>(() => new Map());
   const sequence = useRef(0);
   const submitting = useRef(new Set<string>());
@@ -40,7 +41,7 @@ export function useGoalExecution(goals: readonly Goal[], refresh: () => void) {
       action,
       canChange,
       message: result?.message,
-      canRecheck: result?.phase === 'unconfirmed',
+      canRecheck: canRecheck(result),
       change() {
         if (action === undefined || !canChange || submitting.current.has(goal.id)) return;
         submitting.current.add(goal.id);
@@ -49,14 +50,25 @@ export function useGoalExecution(goals: readonly Goal[], refresh: () => void) {
         void submit(key, { kind: 'goal-execution', goal: goal.id, action }).finally(() => submitting.current.delete(goal.id));
       },
       recheck() {
-        if (result?.phase === 'unconfirmed' && attempt !== undefined) void recheck(attempt.key);
+        if (canRecheck(result) && attempt !== undefined) void recheck(attempt.key);
       },
+      release: canRelease(result) && attempt !== undefined ? () => release(attempt.key) : undefined,
+      retry: operationIds && canRetry(result) && attempt !== undefined ? () => void retry(attempt.key) : undefined,
     };
   }
-  return control;
+  const listed = new Set(goals.map(({ id }) => id));
+  const unlisted = [...attempts].flatMap(([id, { key, action }]) => {
+    const result = submissions.get(key);
+    return listed.has(id) || result === undefined || !isUnresolved(result) ? [] : [{
+      key, action, message: result.message, canRecheck: canRecheck(result),
+      recheck: () => void recheck(key), release: canRelease(result) ? () => release(key) : undefined,
+      retry: operationIds && canRetry(result) ? () => void retry(key) : undefined,
+    }];
+  });
+  return { control, unlisted };
 }
 
-type GoalControl = ReturnType<ReturnType<typeof useGoalExecution>>;
+type GoalControl = ReturnType<ReturnType<typeof useGoalExecution>['control']>;
 
 export function GoalExecution({ control }: { control: GoalControl }) {
   return (
@@ -66,13 +78,15 @@ export function GoalExecution({ control }: { control: GoalControl }) {
       </button>}
       {control.message !== undefined && <p role="status">{control.message}</p>}
       {control.canRecheck && <button type="button" onClick={control.recheck}>結果を確認</button>}
+      {control.retry !== undefined && <button type="button" onClick={control.retry}>同じ操作を再試行</button>}
+      {control.release !== undefined && <button type="button" onClick={control.release}>{RELEASE_UNCONFIRMED_LABEL}</button>}
     </div>
   );
 }
 
-export function GoalDialog({ goals, control, dialogRef, onClose }: {
+export function GoalDialog({ goals, controls, dialogRef, onClose }: {
   goals: readonly Goal[];
-  control: (goal: Goal) => GoalControl;
+  controls: ReturnType<typeof useGoalExecution>;
   dialogRef: Ref<HTMLDialogElement>;
   onClose: () => void;
 }) {
@@ -82,6 +96,14 @@ export function GoalDialog({ goals, control, dialogRef, onClose }: {
         <h2 id="director-goals-title">ゴール</h2>
         <form method="dialog"><button type="submit" aria-label="ゴール一覧を閉じる">×</button></form>
       </header>
+      {controls.unlisted.map(({ key, action, message, canRecheck, recheck, retry, release }) => (
+        <div key={key} className="actions">
+          <p className="small" role="status">{action === 'pause' ? '一時停止' : '再開'} · {message}</p>
+          {canRecheck && <button type="button" onClick={recheck}>結果を確認</button>}
+          {retry !== undefined && <button type="button" onClick={retry}>同じ操作を再試行</button>}
+          {release !== undefined && <button type="button" onClick={release}>{RELEASE_UNCONFIRMED_LABEL}</button>}
+        </div>
+      ))}
       {goals.length === 0
         ? <p className="small">ゴールはありません。</p>
         : <ul>{goals.map((goal) => (
@@ -89,7 +111,7 @@ export function GoalDialog({ goals, control, dialogRef, onClose }: {
             <h3>{markdownPreview(goal.title ?? deriveGoalTitle(goal.objective))}</h3>
             <p className="small">{goal.repository} · {goal.executionStatus === 'paused' ? '一時停止中'
               : goal.executionStatus === 'aborted' ? '中止' : goal.lane === 'done' ? '完了' : '有効'}</p>
-            <GoalExecution control={control(goal)} />
+            <GoalExecution control={controls.control(goal)} />
           </li>
         ))}</ul>}
     </dialog>

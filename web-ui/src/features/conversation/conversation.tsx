@@ -1,22 +1,17 @@
+import { RELEASE_UNCONFIRMED_LABEL } from '../../shared/acceptance.js';
 import { Component, Fragment, createRef, useLayoutEffect, useRef, useState, type ReactNode, type Ref, type RefObject, type UIEvent } from 'react';
 import type { ConversationPage, Goal, HistoryCursor, Proposal } from '../../../../src/features/web-ui/director-api.js';
 import { sendDirectorCommand } from '../../../public/api.js';
+import type { useComposer } from './use-composer.js';
 import { MarkdownView } from '../../shared/markdown-view.js';
-import { canSubmit, useDirectorOperations, type Submission } from '../../shared/operations.js';
-
-type Composer = {
-  draft: string;
-  canSend: boolean;
-  status: string;
-  onDraft: (value: string) => void;
-  onSend: () => void;
-};
+import { canRecheck, canRelease, canRetry, canSubmit, useDirectorOperations, type Submission } from '../../shared/operations.js';
 
 const EDITOR_MIN_HEIGHT = 52;
 const EDITOR_MAX_HEIGHT = 240;
 
 export function Conversation({ name, target, scope, goal, goalTitle, isDirector, page, before, nextHistory, composer, conversationAvailable, visible, goalExecution, goalsButton, headingRef, boardRef,
-  onFocusedShow, onFocusedHide, onManager, onDirector, onClose, onHistory, refresh }: {
+  onFocusedShow, onFocusedHide, onManager, onDirector, onClose, onHistory, refresh, operationIds,
+  selectedProposalId, proposalListOpen, proposalFocus, onProposalFocused, onProposalListToggle, onProposalSelect }: {
   name: string | undefined;
   target: string;
   scope: string | null;
@@ -26,7 +21,7 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
   page: ConversationPage | null;
   before: HistoryCursor | null;
   nextHistory: HistoryCursor | null;
-  composer: Composer;
+  composer: ReturnType<typeof useComposer>;
   conversationAvailable: boolean;
   visible: boolean;
   goalExecution: ReactNode;
@@ -40,8 +35,15 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
   onClose: () => void;
   onHistory: (cursor: HistoryCursor | null) => void;
   refresh: () => void;
+  operationIds: boolean;
+  selectedProposalId?: string;
+  proposalListOpen: boolean;
+  proposalFocus?: string;
+  onProposalFocused: () => void;
+  onProposalListToggle: (open: boolean) => void;
+  onProposalSelect: (id: string) => void;
 }) {
-  const { submissions, submit, recheck } = useDirectorOperations(refresh);
+  const { submissions, submit, recheck, retry, release } = useDirectorOperations(refresh, operationIds);
   const composing = useRef(false);
   const interrupts = useRef(new Set<string>());
   const [interrupt, setInterrupt] = useState<{ target: string; operationId: string; message: string }>();
@@ -50,11 +52,16 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
   const drag = useRef<{ y: number; height: number } | null>(null);
   const [editorSize, setEditorSize] = useState<{ scope: string | null; height: number }>();
   const editorHeight = editorSize?.scope === scope ? editorSize.height : undefined;
-  const [selectedProposal, setSelectedProposal] = useState<{ target: string; id: string }>();
+  const proposalHeading = useRef<HTMLHeadingElement>(null);
   const [decidedProposals, setDecidedProposals] = useState<ReadonlyMap<string, { target: string; title: string }>>(() => new Map());
   const proposals = page?.proposals ?? [];
-  const proposal = selectedProposal?.target === target
-    ? proposals.find(({ proposalId }) => proposalId === selectedProposal.id) : undefined;
+  const proposal = proposals.find(({ proposalId }) => proposalId === selectedProposalId);
+  const activeProposalId = proposal?.proposalId;
+  useLayoutEffect(() => {
+    if (!visible || !proposalListOpen || proposalFocus === undefined || proposalFocus !== activeProposalId || proposalHeading.current === null) return;
+    proposalHeading.current.focus();
+    onProposalFocused();
+  }, [visible, proposalListOpen, proposalFocus, activeProposalId, onProposalFocused]);
   const proposalKey = proposal === undefined ? undefined : JSON.stringify([target, proposal.proposalId, proposal.revision]);
   const decision = proposalKey === undefined ? undefined : submissions.get(proposalKey);
   const canDecide = conversationAvailable && canSubmit(decision);
@@ -135,34 +142,46 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
             {queuedMessages > 0 && `${page?.running === true ? ' · ' : ''}順番待ち ${queuedMessages}件`}
           </p>
           <div id="proposal">
-            <details className="proposal-list" hidden={proposals.length === 0}>
+            <details className="proposal-list" open={proposalListOpen} hidden={proposals.length === 0 && composer.proposal === undefined}
+              onToggle={(event) => { if (event.target === event.currentTarget) onProposalListToggle(event.currentTarget.open); }}>
               <summary>登録案 ({proposals.length})</summary>
+              {composer.proposal !== undefined && <div className="actions">
+                <button type="button" disabled={!composer.proposal.canSend} onClick={composer.proposal.onSend}>ゴール案を作成</button>
+                {composer.proposal.status !== '' && <p className="small" role="status">{composer.proposal.status}</p>}
+                {composer.proposal.onRecheck !== undefined && <button type="button" onClick={composer.proposal.onRecheck}>作成依頼の受付を確認</button>}
+                {composer.proposal.onRetry !== undefined && <button type="button" onClick={composer.proposal.onRetry}>同じ作成依頼を再試行</button>}
+                {composer.proposal.onRelease !== undefined && <button type="button" onClick={composer.proposal.onRelease}>{RELEASE_UNCONFIRMED_LABEL}</button>}
+              </div>}
               <div className="proposal-choices" role="group" aria-label="登録案を選択">
                 {proposals.map((candidate) => (
                   <button type="button" key={candidate.proposalId} aria-pressed={candidate.proposalId === proposal?.proposalId}
-                    onClick={() => setSelectedProposal({ target, id: candidate.proposalId })}>
+                    onClick={() => onProposalSelect(candidate.proposalId)}>
                     <span>{candidate.title}</span><span className="small">{candidate.repository}</span>
                   </button>
                 ))}
               </div>
               {proposal !== undefined && proposalKey !== undefined && decision?.phase !== 'completed' && (
-                <ProposalCard proposal={proposal} decision={decision} canDecide={canDecide}
+                <ProposalCard proposal={proposal} headingRef={proposalHeading} decision={decision} canDecide={canDecide}
                   onDecide={(approve) => {
                     if (!visible || !canDecide) return;
                     setDecidedProposals((current) => new Map(current).set(proposalKey, { target, title: proposal.title }));
                     void submit(proposalKey, { kind: 'proposal', target, proposalId: proposal.proposalId, revision: proposal.revision, approve });
                   }} onRecheck={() => {
-                    if (!visible || decision?.phase !== 'unconfirmed') return;
+                    if (!visible || !canRecheck(decision)) return;
                     void recheck(proposalKey);
-                  }} />
+                  }} onRetry={operationIds && canRetry(decision) ? () => { if (visible) void retry(proposalKey); } : undefined}
+                  onRelease={canRelease(decision) ? () => { if (visible) release(proposalKey); } : undefined} />
               )}
             </details>
             <p id="proposal-status" className="small" role="status">{decision?.message}</p>
             {priorDecisions.map(({ key, title, result }) => (
               <div key={key} className="small scope">
                 <p role="status">{title} · {result.message}</p>
-                {result.phase === 'unconfirmed' && <button type="button" aria-label={`${title}の結果を確認`}
+                {canRecheck(result) && <button type="button" aria-label={`${title}の結果を確認`}
                   onClick={() => { if (visible) void recheck(key); }}>結果を確認</button>}
+                {operationIds && canRetry(result) && <button type="button" aria-label={`${title}の同じ操作を再試行`}
+                  onClick={() => { if (visible) void retry(key); }}>同じ操作を再試行</button>}
+                {canRelease(result) && <button type="button" onClick={() => { if (visible) release(key); }}>{RELEASE_UNCONFIRMED_LABEL}</button>}
               </div>
             ))}
           </div>
@@ -208,6 +227,9 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
             onLostPointerCapture={() => { drag.current = null; }} />
         </form>
         <p id="send-status" className="small" role="status">{composer.status}</p>
+        {composer.onRecheck !== undefined && <button type="button" onClick={composer.onRecheck}>送信の受付を確認</button>}
+        {composer.onRetry !== undefined && <button type="button" onClick={composer.onRetry}>同じ送信を再試行</button>}
+        {composer.onRelease !== undefined && <button type="button" onClick={composer.onRelease}>{RELEASE_UNCONFIRMED_LABEL}</button>}
         {interruptMessage !== undefined && <p className="small" role="status">{interruptMessage}</p>}
       </div>
     </ConversationPanel>
@@ -297,12 +319,15 @@ function ConversationFeed({ page, name, older, board, feed, children }: {
   );
 }
 
-function ProposalCard({ proposal, decision, canDecide, onDecide, onRecheck }: {
+function ProposalCard({ proposal, headingRef, decision, canDecide, onDecide, onRecheck, onRetry, onRelease }: {
   proposal: Proposal;
+  headingRef: Ref<HTMLHeadingElement>;
   decision: Submission | undefined;
   canDecide: boolean;
   onDecide: (approve: boolean) => void;
   onRecheck: () => void;
+  onRetry?: () => void;
+  onRelease?: () => void;
 }) {
   const fields = [
     ['受け入れ条件', proposal.acceptanceCriteria],
@@ -311,7 +336,7 @@ function ProposalCard({ proposal, decision, canDecide, onDecide, onRecheck }: {
   ] as const;
   return (
     <section className="proposal">
-      <h2>{proposal.title}</h2><MarkdownView text={proposal.objective} />
+      <h2 ref={headingRef} tabIndex={-1}>{proposal.title}</h2><MarkdownView text={proposal.objective} />
       <dl>
         <dt>リポジトリ</dt><dd>{proposal.repository}</dd>
         {fields.map(([name, entries]) => entries.length > 0 && <Fragment key={name}><dt>{name}</dt><dd>
@@ -321,7 +346,9 @@ function ProposalCard({ proposal, decision, canDecide, onDecide, onRecheck }: {
       <div className="scope">
         <button type="button" className="primary" disabled={!canDecide} onClick={() => onDecide(true)}>承認</button>
         <button type="button" disabled={!canDecide} onClick={() => onDecide(false)}>見送る</button>
-        {decision?.phase === 'unconfirmed' && <button type="button" onClick={onRecheck}>結果を確認</button>}
+        {canRecheck(decision) && <button type="button" onClick={onRecheck}>結果を確認</button>}
+        {onRetry !== undefined && <button type="button" onClick={onRetry}>同じ操作を再試行</button>}
+        {onRelease !== undefined && <button type="button" onClick={onRelease}>{RELEASE_UNCONFIRMED_LABEL}</button>}
       </div>
     </section>
   );

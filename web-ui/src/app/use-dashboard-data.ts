@@ -1,12 +1,12 @@
 import { useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
 import { getDirectorState, getDirectorWorkers, getSession } from '../../public/api.js';
-import type { DashboardState, Goal, HistoryCursor, Inventory, PreparedNotice, Worker } from '../../../src/features/web-ui/director-api.js';
+import type { BoardProposal, DashboardState, Goal, HistoryCursor, Inventory, PreparedNotice, Worker } from '../../../src/features/web-ui/director-api.js';
 import type { WorkerAvailability } from '../features/agents/use-agent-log.js';
 import { DIRECTOR } from '../shared/director-target.js';
 import { pollWhileVisible } from '../shared/poll-while-visible.js';
 
 type Feedback = { message: string; retry: boolean; conversationUnavailable?: true };
-type DashboardFeedback = { version: number; feedback: Feedback; inboxFailure?: { key: string; version: number; message: string } };
+type DashboardFeedback = { version: number; feedback: Feedback; inboxFailure?: { key: string; version: number; message: string; route: 'state' | 'inventory-fallback' } };
 type DashboardReadResult = { kind: 'state'; data: DashboardState; feedback: Feedback }
   | { kind: 'inbox-failure'; feedback: Feedback; message: string };
 type WorkerSnapshot = { workers: readonly Worker[]; availability: WorkerAvailability };
@@ -14,6 +14,7 @@ export type GoalChat = { goalId: string; recipient: 'manager' | 'director' };
 export type ScopedCursor = { target: string; cursor: HistoryCursor };
 export type BoardReadStatus = 'loading' | 'current' | 'unavailable';
 const EMPTY_INVENTORY: Inventory = { managers: [], goals: [], inquiries: [], running: false, incomplete: false };
+const EMPTY_PROPOSALS: readonly BoardProposal[] = [];
 const EMPTY_NOTICES: readonly PreparedNotice[] = [];
 const EMPTY_WORKERS: WorkerSnapshot = { workers: [], availability: 'loading' };
 const LOADING: Feedback = { message: '読み込み中', retry: false };
@@ -96,7 +97,7 @@ export function useDashboardData(conversation: { target: string } | GoalChat | n
         setFeedback({
           version,
           feedback: result.feedback,
-          inboxFailure: { key: requestKey, version, message: result.message },
+          inboxFailure: { key: requestKey, version, message: result.message, route: 'inventory-fallback' },
         });
         return;
       }
@@ -111,7 +112,9 @@ export function useDashboardData(conversation: { target: string } | GoalChat | n
       setFeedback({ version, feedback });
     } catch (error) {
       if (!signal.aborted) {
-        setFeedback((current) => ({ ...current, version, feedback: { message: errorMessage(error), retry: true } }));
+        const message = errorMessage(error);
+        setFeedback({ version, feedback: { message, retry: true },
+          inboxFailure: { key: requestKey, version, message: `Inboxを更新できませんでした（${message}）。`, route: 'state' } });
         if (observingAgents) setWorkers((current) => ({ workers: current.workers, availability: 'unavailable' }));
       }
       return;
@@ -131,12 +134,15 @@ export function useDashboardData(conversation: { target: string } | GoalChat | n
   const page = snapshot?.key === requestKey ? snapshot.data.conversation ?? null : null;
   return {
     inventory, goal, goalMissing, target, scope, before, hasSnapshot: snapshot !== null,
+    boardProposals: snapshot?.data.boardProposals ?? EMPTY_PROPOSALS,
+    webOperationIds: snapshot?.data.webOperationIds === true,
     preparedNotices: snapshot?.data.preparedNotices ?? EMPTY_NOTICES,
     boardReadStatus,
     page: feedback.retry && page !== null ? { ...page, running: false } : page,
     nextHistory: snapshot?.target === target ? snapshot.data.conversation?.next ?? null : null,
     workers,
-    feedback: inboxError === undefined ? feedback : { ...feedback, message: `${feedback.message} ${inboxError}` },
+    feedback: inboxError !== undefined && inboxFailure?.route === 'inventory-fallback'
+      ? { ...feedback, message: `${feedback.message} ${inboxError}` } : feedback,
     inboxError,
     refresh,
     refreshVersion: version,

@@ -1,4 +1,5 @@
 import { toDisplayText } from '../tui/displayText.js';
+import { sanitizeSensitiveText } from '../../shared/utils/sensitiveText.js';
 import { getLabel } from '../../shared/i18n/index.js';
 import { questionProject, type PendingQuestion } from './inquiryAnswer.js';
 
@@ -7,7 +8,7 @@ const INQUIRY_SUMMARY_LIMIT = 40;
 const ELLIPSIS = '…';
 
 function formatShortText(raw: string, limit: number): string {
-  const text = toDisplayText(raw.replace(/\r\n?/gu, '\n')).replace(/\s+/gu, ' ').trim();
+  const text = sanitizeSensitiveText(toDisplayText(raw.replace(/\r\n?/gu, '\n'))).replace(/\s+/gu, ' ').trim();
   let count = 0;
   let cutoff = 0;
   for (const { index } of new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(text)) {

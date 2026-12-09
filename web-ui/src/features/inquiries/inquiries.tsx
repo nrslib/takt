@@ -1,7 +1,8 @@
+import { RELEASE_UNCONFIRMED_LABEL } from '../../shared/acceptance.js';
 import { useId, useMemo, useRef, useState } from 'react';
 import type { Inquiry, PreparedNotice } from '../../../../src/features/web-ui/director-api.js';
 import { MarkdownView, markdownPreview } from '../../shared/markdown-view.js';
-import { canSubmit, useDirectorOperations, type Submission } from '../../shared/operations.js';
+import { canRecheck, canRelease, canRetry, canSubmit, isUnresolved, useDirectorOperations, type Submission } from '../../shared/operations.js';
 
 type Report = '' | 'completed' | 'unable';
 type Answer = { text: string; report: Report };
@@ -17,19 +18,20 @@ function answerLabel(answer: SentAnswer): string {
   return `回答 #${answer.number} · ${SEND_TIME.format(answer.time)}`;
 }
 
-export function Inquiries({ inquiries, preparedNotices, visible, refresh }: {
+export function Inquiries({ inquiries, preparedNotices, visible, inventoryAvailable, refresh, operationIds }: {
   inquiries: readonly Inquiry[];
   preparedNotices: readonly PreparedNotice[];
   visible: boolean;
+  inventoryAvailable: boolean;
   refresh: () => void;
+  operationIds: boolean;
 }) {
   const [answers, setAnswers] = useState<ReadonlyMap<string, Answer>>(() => new Map());
   const [openCards, setOpenCards] = useState<ReadonlySet<string>>(() => new Set());
   const [results, setResults] = useState<AnswerResults>(() => ({ nextNumber: 1, pending: new Map(), notices: [] }));
-  const { submissions, submit, recheck } = useDirectorOperations(refresh);
+  const { submissions, submit, recheck, retry, release } = useDirectorOperations(refresh, operationIds);
   const visibleIds = new Set(inquiries.map(({ id }) => id));
-  const offList = [...submissions].filter(([id, submission]) => !visibleIds.has(id)
-    && (submission.phase === 'unconfirmed' || submission.phase === 'checking'));
+  const offList = [...submissions].filter(([id, submission]) => !visibleIds.has(id) && isUnresolved(submission));
   const notices = results.notices.filter(({ id }) => !visibleIds.has(id));
   const lastAnswers = new Map(results.notices.map(({ id, answer }) => [id, answer]));
 
@@ -70,7 +72,16 @@ export function Inquiries({ inquiries, preparedNotices, visible, refresh }: {
     recordResult(id, result?.phase);
   }
 
-  function recordResult(id: string, phase: Submission['phase'] | undefined): void {
+  async function retryAnswer(id: string): Promise<void> {
+    if (!visible) return;
+    recordResult(id, (await retry(id))?.phase);
+  }
+
+  function releaseAnswer(id: string): void {
+    if (visible && release(id)) recordResult(id, 'released');
+  }
+
+  function recordResult(id: string, phase: Submission['phase'] | 'released' | undefined): void {
     if (phase === 'completed') {
       setAnswers((current) => {
         const next = new Map(current);
@@ -78,13 +89,13 @@ export function Inquiries({ inquiries, preparedNotices, visible, refresh }: {
         return next;
       });
     }
-    if (phase !== 'completed' && phase !== 'failed' && phase !== 'rejected') return;
+    if (phase !== 'completed' && phase !== 'failed' && phase !== 'rejected' && phase !== 'released') return;
     setResults((current) => {
       const answer = current.pending.get(id);
       if (answer === undefined) return current;
       const pending = new Map(current.pending);
       pending.delete(id);
-      const notices = phase === 'rejected' ? current.notices : [...current.notices, {
+      const notices = phase === 'rejected' || phase === 'released' ? current.notices : [...current.notices, {
         id, answer, message: phase === 'completed' ? '回答が保存されました。' : '回答は保存されませんでした。',
       }];
       return { ...current, pending, notices };
@@ -102,9 +113,11 @@ export function Inquiries({ inquiries, preparedNotices, visible, refresh }: {
             <div key={id} className="actions" role="group" aria-label={label}>
               <div>
                 {label !== undefined && <p className="small">{label}</p>}
-                <p className="small" role="status">{submission.phase === 'checking' ? '回答の結果を確認しています。' : '回答の結果を確認できませんでした。'}</p>
+                <p className="small" role="status">{submission.message}</p>
               </div>
-              <button type="button" disabled={submission.phase === 'checking'} onClick={() => void recheckAnswer(id)}>結果を確認</button>
+              {canRecheck(submission) && <button type="button" onClick={() => void recheckAnswer(id)}>結果を確認</button>}
+              {operationIds && canRetry(submission) && <button type="button" onClick={() => void retryAnswer(id)}>同じ回答を再試行</button>}
+              {canRelease(submission) && <button type="button" onClick={() => releaseAnswer(id)}>{RELEASE_UNCONFIRMED_LABEL}</button>}
             </div>
           );
         })}
@@ -113,7 +126,7 @@ export function Inquiries({ inquiries, preparedNotices, visible, refresh }: {
         </p>)}
       </section>
       <div className="inbox" id="inquiry-list">
-        {inquiries.length === 0 && <p className="small">回答待ちの問い合わせはありません。</p>}
+        {inventoryAvailable && inquiries.length === 0 && <p className="small">回答待ちの問い合わせはありません。</p>}
         {GROUPS.map(([kind, title]) => {
           const members = inquiries.filter((inquiry) => inquiry.kind === kind);
           return members.length > 0 && (
@@ -129,7 +142,9 @@ export function Inquiries({ inquiries, preparedNotices, visible, refresh }: {
                     answerNumber={pending?.number ?? recorded?.number ?? results.nextNumber}
                     open={openCards.has(inquiry.id)} onToggle={(open) => toggleCard(inquiry.id, open)}
                     submission={submission} onChange={(answer) => changeAnswer(inquiry.id, answer)}
-                    onAnswer={(answer) => void submitAnswer(inquiry, answer)} onRecheck={() => void recheckAnswer(inquiry.id)} />
+                    onAnswer={(answer) => void submitAnswer(inquiry, answer)} onRecheck={() => void recheckAnswer(inquiry.id)}
+                    onRetry={operationIds && canRetry(submission) ? () => void retryAnswer(inquiry.id) : undefined}
+                    onRelease={canRelease(submission) ? () => releaseAnswer(inquiry.id) : undefined} />
                 );
               })}
             </section>
@@ -165,7 +180,7 @@ function PreparedNotices({ notices }: { notices: readonly PreparedNotice[] }) {
   );
 }
 
-function InquiryCard({ inquiry, open, answer, answerNumber, submission, onToggle, onChange, onAnswer, onRecheck }: {
+function InquiryCard({ inquiry, open, answer, answerNumber, submission, onToggle, onChange, onAnswer, onRecheck, onRetry, onRelease }: {
   inquiry: Inquiry;
   open: boolean;
   answer: Answer;
@@ -175,6 +190,8 @@ function InquiryCard({ inquiry, open, answer, answerNumber, submission, onToggle
   onChange: (answer: Answer) => void;
   onAnswer: (answer: Answer) => void;
   onRecheck: () => void;
+  onRetry?: () => void;
+  onRelease?: () => void;
 }) {
   const reply = useRef<HTMLTextAreaElement>(null);
   const answerId = useId();
@@ -220,7 +237,9 @@ function InquiryCard({ inquiry, open, answer, answerNumber, submission, onToggle
           <button type="submit" className="primary" disabled={!canSubmit(submission)}>回答を送信</button>
           <span className="small">回答 #{answerNumber}</span>
         </div>
-        {submission?.phase === 'unconfirmed' && <button type="button" onClick={onRecheck}>結果を確認</button>}
+        {canRecheck(submission) && <button type="button" onClick={onRecheck}>結果を確認</button>}
+        {onRetry !== undefined && <button type="button" onClick={onRetry}>同じ回答を再試行</button>}
+        {onRelease !== undefined && <button type="button" onClick={onRelease}>{RELEASE_UNCONFIRMED_LABEL}</button>}
         <p className="small" role="status">{submission?.message}</p>
       </form>
       {open && <div className="inquiry-body">

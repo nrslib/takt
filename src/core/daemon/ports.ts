@@ -18,7 +18,7 @@ export type StoredEvent =
   | { state: 'running'; event: AcceptedEvent; turn: TurnIdentity }
   | { state: 'settling'; event: AcceptedEvent; result: TurnResult };
 
-/** B が実装し、A が使う。各更新は atomic・冪等。重複キーは eventId または conversationId/requestId。 */
+/** B が実装し、A が使う。各更新は atomic・冪等。重複キーは eventId、conversationId/requestId、またはWeb操作ID。 */
 export interface EventStore {
   // 発言ごとの agentOverrides を含むイベント全体を保存し、restore/duplicate でも保持する。
   // 失敗時は保存途中のイベントも破棄し、復元で実行しない。

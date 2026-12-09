@@ -1,16 +1,16 @@
 import { useMemo, useState, type RefObject } from 'react';
-import type { BoardActivity, Goal, Inventory } from '../../../../src/features/web-ui/director-api.js';
+import type { BoardActivity, BoardProposal, Goal, GoalAttention, Inventory } from '../../../../src/features/web-ui/director-api.js';
 import { deriveGoalTitle } from '../../../../src/shared/utils/goal-title.js';
 import type { BoardReadStatus } from '../../app/use-dashboard-data.js';
 import { useFocusItem, useListFocus } from '../../shared/list-focus.js';
 import { markdownPreview } from '../../shared/markdown-view.js';
 
 const LANES = [
-  ['attention', 'Attention'],
+  ['proposals', 'Proposals'],
   ['work', 'Active'],
   ['merge', 'Awaiting merge'],
   ['done', 'Done'],
-] as const satisfies readonly (readonly [Goal['lane'], string])[];
+] as const satisfies readonly (readonly [Goal['lane'] | 'proposals', string])[];
 const ACTIVITY_LABELS = {
   running: 'Running',
   finishing: 'Finishing',
@@ -18,15 +18,21 @@ const ACTIVITY_LABELS = {
   waiting: 'Waiting',
   unavailable: 'Status unavailable',
 } satisfies Record<BoardActivity['status'], string>;
-const ATTENTION_LABELS = { answer: 'Awaiting answer', paused: 'Paused', failed: 'Task failed' } satisfies Record<NonNullable<Goal['attentionReason']>, string>;
+const ATTENTION_BADGES = {
+  answer: { label: 'Awaiting answer', symbol: '?' },
+  paused: { label: 'Paused', symbol: 'Ⅱ' },
+  failed: { label: 'Task failed', symbol: '!' },
+} satisfies Record<GoalAttention, { label: string; symbol: string }>;
 
 type GoalSelection = (goal: Goal) => void;
 
-export function ProgressBoard({ inventory, selectedGoal, readStatus, onGoal, visible, boardRef, headingRef, rowsRef }: {
+export function ProgressBoard({ inventory, proposals, selectedGoal, readStatus, onGoal, onProposal, visible, boardRef, headingRef, rowsRef }: {
   inventory: Inventory;
+  proposals: readonly BoardProposal[];
   selectedGoal: string | undefined;
   readStatus: BoardReadStatus;
   onGoal: GoalSelection;
+  onProposal: (proposal: BoardProposal) => void;
   visible: boolean;
   boardRef: RefObject<HTMLElement | null>;
   headingRef: RefObject<HTMLHeadingElement | null>;
@@ -44,8 +50,11 @@ export function ProgressBoard({ inventory, selectedGoal, readStatus, onGoal, vis
     setRepositoryFilter('');
   }
   const managers = manager === undefined ? inventory.managers : [manager];
-  const goals = inventory.goals.filter((goal) => (manager === undefined || manager.id === goal.managerId)
-    && (repository === undefined || repository.id === goal.repositoryId));
+  const matchesFilters = (item: { managerId?: string; repositoryId: string }) => (manager === undefined || manager.id === item.managerId)
+    && (repository === undefined || repository.id === item.repositoryId);
+  const goals = inventory.goals.filter(matchesFilters);
+  const visibleProposals = proposals.filter(matchesFilters);
+  const unassigned = visibleProposals.filter(({ managerId }) => managerId === undefined);
 
   return (
     <section id="board" className="board" aria-labelledby="board-title" hidden={!visible} ref={boardRef}>
@@ -71,40 +80,51 @@ export function ProgressBoard({ inventory, selectedGoal, readStatus, onGoal, vis
           </div>
         </div>
         <div id="board-rows" aria-label="Goal progress" ref={rowsRef}>
-          <BoardLanes goals={goals} selected={selectedGoal} readStatus={readStatus} onGoal={onGoal} onFocusedRemoval={onFocusedRemoval} overview />
-          {managers.map(({ id, name }) => (
+          <BoardLanes goals={goals} proposals={visibleProposals} selected={selectedGoal} readStatus={readStatus}
+            onGoal={onGoal} onProposal={onProposal} onFocusedRemoval={onFocusedRemoval} overview />
+          {managers.map(({ id, name, repositories }) => (
             <section className="board-row" key={id}>
               <h2>{name}</h2>
-              <BoardLanes goals={goals.filter((goal) => goal.managerId === id)} selected={selectedGoal} readStatus={readStatus}
-                onGoal={onGoal} onFocusedRemoval={onFocusedRemoval} />
+              <BoardLanes goals={goals.filter((goal) => goal.managerId === id)} proposals={visibleProposals.filter((proposal) => proposal.managerId === id)}
+                showRepository={repositories.length !== 1} selected={selectedGoal} readStatus={readStatus}
+                onGoal={onGoal} onProposal={onProposal} onFocusedRemoval={onFocusedRemoval} />
             </section>
           ))}
-          {goals.length === 0 && <p className="small">No goals to display.</p>}
+          {unassigned.length > 0 && <section className="board-row">
+            <h2>Unassigned</h2>
+            <BoardLanes goals={[]} proposals={unassigned} showRepository selected={undefined} readStatus={readStatus}
+              onGoal={onGoal} onProposal={onProposal} onFocusedRemoval={onFocusedRemoval} />
+          </section>}
+          {goals.length === 0 && visibleProposals.length === 0 && <p className="small">No goals to display.</p>}
         </div>
       </div>
     </section>
   );
 }
 
-function BoardLanes({ goals, selected, readStatus, onGoal, onFocusedRemoval, overview = false }: {
+function BoardLanes({ goals, proposals, showRepository = false, selected, readStatus, onGoal, onProposal, onFocusedRemoval, overview = false }: {
   goals: readonly Goal[];
+  proposals: readonly BoardProposal[];
+  showRepository?: boolean;
   selected: string | undefined;
   readStatus: BoardReadStatus;
   onGoal: GoalSelection;
+  onProposal: (proposal: BoardProposal) => void;
   onFocusedRemoval: (key: string) => void;
   overview?: boolean;
 }) {
   return (
     <div className={overview ? 'lanes lane-overview' : 'lanes'}>
       {LANES.map(([lane, title]) => {
-        const members = goals.filter((goal) => goal.lane === lane);
+        const members = lane === 'proposals' ? proposals : goals.filter((goal) => goal.lane === lane);
         return (
           <section key={lane} data-lane={lane} aria-label={overview ? undefined : title}>
             <h3 className="lane-heading">{title}<span className="small">{members.length}</span></h3>
-            {!overview && members.map((goal) => (
-              <GoalCard key={goal.id} goal={goal} selected={goal.id === selected} readStatus={readStatus}
-                onSelect={onGoal} onFocusedRemoval={onFocusedRemoval} />
-            ))}
+            {!overview && members.map((member) => 'proposalId' in member
+              ? <BoardProposalCard key={member.proposalId} proposal={member} showRepository={showRepository}
+                  onSelect={onProposal} onFocusedRemoval={onFocusedRemoval} />
+              : <GoalCard key={member.id} goal={member} selected={member.id === selected} showRepository={showRepository}
+                  readStatus={readStatus} onSelect={onGoal} onFocusedRemoval={onFocusedRemoval} />)}
           </section>
         );
       })}
@@ -112,8 +132,25 @@ function BoardLanes({ goals, selected, readStatus, onGoal, onFocusedRemoval, ove
   );
 }
 
-function GoalCard({ goal, selected, readStatus, onSelect, onFocusedRemoval }: {
+function BoardProposalCard({ proposal, showRepository, onSelect, onFocusedRemoval }: {
+  proposal: BoardProposal;
+  showRepository: boolean;
+  onSelect: (proposal: BoardProposal) => void;
+  onFocusedRemoval: (key: string) => void;
+}) {
+  const key = `proposal:${proposal.proposalId}`;
+  const ref = useFocusItem(key, onFocusedRemoval);
+  return (
+    <button ref={ref} className="goal-card" type="button" data-focus-key={key} onClick={() => onSelect(proposal)}>
+      <strong>{proposal.title}</strong>
+      {showRepository && <span className="small">{proposal.repository}</span>}
+    </button>
+  );
+}
+
+function GoalCard({ goal, selected, showRepository, readStatus, onSelect, onFocusedRemoval }: {
   goal: Goal;
+  showRepository: boolean;
   selected: boolean;
   readStatus: BoardReadStatus;
   onSelect: GoalSelection;
@@ -124,9 +161,19 @@ function GoalCard({ goal, selected, readStatus, onSelect, onFocusedRemoval }: {
   const activity = readStatus === 'unavailable' ? undefined : goal.activity;
   return (
     <button ref={ref} className="goal-card" type="button" data-focus-key={goal.id} aria-pressed={selected} onClick={() => onSelect(goal)}>
-      <strong>{preview || goal.goalId}</strong>
-      <span className="small">{goal.repository}{goal.preparedPrNumber === undefined ? '' : ` · PR #${goal.preparedPrNumber}`}</span>
-      {goal.attentionReason !== undefined && <span className="small">{ATTENTION_LABELS[goal.attentionReason]}</span>}
+      <span className="goal-card-title">
+        <strong>{preview || goal.goalId}</strong>
+        {goal.attentionReasons !== undefined && <span className="goal-attention-icons">
+          {goal.attentionReasons.map((reason) => {
+            const { label, symbol } = ATTENTION_BADGES[reason];
+            return <span key={reason} className="goal-attention-icon" role="img" aria-label={label} title={label}>{symbol}</span>;
+          })}
+        </span>}
+      </span>
+      {(showRepository || goal.preparedPrNumber !== undefined) && <span className="small">
+        {showRepository && goal.repository}
+        {goal.preparedPrNumber !== undefined && `${showRepository ? ' · ' : ''}PR #${goal.preparedPrNumber}`}
+      </span>}
       {(activity !== undefined || goal.lane === 'work' && goal.executionStatus === 'active')
         && <GoalTaskActivity activity={activity} loading={readStatus === 'loading'} />}
     </button>

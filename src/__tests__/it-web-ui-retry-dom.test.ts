@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -7,7 +8,7 @@ import { stringify as stringifyYaml } from 'yaml';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { chromium, type Browser, type Page } from 'playwright';
 import type { WebChatService, WebChatSessionDescription } from '../features/web-ui/chat.js';
-import type { DashboardState, Goal, PreparedNotice, Proposal } from '../features/web-ui/director-api.js';
+import type { BoardProposal, DashboardState, Goal, PreparedNotice, Proposal } from '../features/web-ui/director-api.js';
 import { registerProject } from '../infra/config/global/projectRegistry.js';
 import { CentralTaskRepository } from '../infra/task/centralStateRepository.js';
 import { createWebUiServer, listenWebUiServer } from '../features/web-ui/server.js';
@@ -1239,7 +1240,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       };
       let proposals = [first, second];
       const commands: unknown[] = [];
-      const receipts = new Map<string, string>();
+      const receipts = new Map<string, { eventId: string; target: string; proposalId: string }>();
       const lookups: string[] = [];
       await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => {
         const params = new URL(route.request().url()).searchParams;
@@ -1260,16 +1261,21 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await page.route('**/api/director/commands', (route) => {
         const command = route.request().postDataJSON();
         commands.push(command);
-        const operationId = commands.length === 1 ? '11111111-1111-4111-8111-111111111111' : '22222222-2222-4222-8222-222222222222';
-        receipts.set(operationId, command.proposalId);
-        return route.fulfill({ status: 202, json: { operationId, eventId: operationId, target: 'director', status: 'pending' } });
+        const operationId = randomUUID();
+        const eventId = randomUUID();
+        const target = 'director';
+        receipts.set(operationId, { eventId, target, proposalId: command.proposalId });
+        return route.fulfill({ status: 202, json: { operationId, eventId, target, status: 'pending' } });
       });
       await page.route(/\/api\/director\/operation\?/u, (route) => {
-        const id = new URL(route.request().url()).searchParams.get('id');
+        const params = new URL(route.request().url()).searchParams;
+        const id = params.get('id');
         const applied = id === null ? undefined : receipts.get(id);
-        if (id === null || applied === undefined) return route.fulfill({ status: 404, json: { error: 'No receipt' } });
+        if (id === null || applied === undefined || params.get('target') !== applied.target || params.get('eventId') !== applied.eventId) {
+          return route.fulfill({ status: 404, json: { error: 'No receipt' } });
+        }
         lookups.push(id);
-        proposals = proposals.filter(({ proposalId }) => proposalId !== applied);
+        proposals = proposals.filter(({ proposalId }) => proposalId !== applied.proposalId);
         return route.fulfill({ json: lookups.length === 1
           ? { status: 'unconfirmed', message: 'Receipt not yet confirmed' } : { status: 'completed' } });
       });
@@ -1317,6 +1323,332 @@ describe('Web UI Retry 本番 DOM 経路', () => {
     }
   });
 
+  browserRegressionTest('creates a Director proposal without replacing the draft and verifies lost receipts using GET only', async () => {
+    const executablePath = browserExecutablePath();
+    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
+    const globalConfigDirectory = mkdtempSync(join(tmpdir(), 'takt-browser-unconfirmed-'));
+    let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+    let browser: Browser | undefined;
+    let releaseCreation!: () => void;
+    const waitingCreation = new Promise<void>((resolve) => { releaseCreation = resolve; });
+    try {
+      server = await createWebUiServer({ globalConfigDirectory, launch: async () => { throw new Error('Unexpected task launch'); } });
+      const origin = await listenWebUiServer(server, 0);
+      browser = await chromium.launch({ executablePath, headless: true });
+      const page = await browser.newPage({ viewport: { width: 360, height: 760 }, isMobile: true, hasTouch: true });
+      page.setDefaultTimeout(10_000);
+      await pauseBrowserClock(page);
+      const inquiry = { id: 'c'.repeat(64), kind: 'question' as const, body: 'A question that will leave Inbox' };
+      const proposal = {
+        proposalId: randomUUID(), revision: 1, repository: 'repo', title: 'Created from the button', objective: 'Proposal body',
+        acceptanceCriteria: [], constraints: [], outOfScope: [],
+      };
+      const answerReceipt = { target: 'director', operationId: randomUUID(), eventId: randomUUID(), status: 'pending' };
+      let inquiryVisible = true;
+      let proposalCreated = false;
+      let createId: string | undefined;
+      let answerId: string | undefined;
+      let messageId: string | undefined;
+      let messageAttempts = 0;
+      let acceptedMessages = 0;
+      let messageChecks = 0;
+      let commands = 0;
+      let legacy = false;
+      let legacySends = 0;
+      let stateUnavailable = false;
+      let creationChecks = 0;
+      let answerChecks = 0;
+      await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => {
+        if (stateUnavailable) return route.fulfill({ status: 503, json: { error: 'Dashboard read failed' } });
+        const url = new URL(route.request().url());
+        const older = url.searchParams.has('beforeSequence');
+        const state: DashboardState = {
+          ...(legacy ? {} : { webOperationIds: true }),
+          inventory: { managers: [], goals: [], inquiries: inquiryVisible ? [inquiry] : [], running: false, incomplete: false },
+          conversation: url.searchParams.get('target') === null ? undefined : {
+            messages: older ? [{ id: 'older', role: 'assistant', sequence: 20, text: 'Older message' }]
+              : Array.from({ length: 10 }, (_, index) => ({ id: `latest-${index}`, role: 'assistant' as const,
+                sequence: 30 + index, text: `Recent message ${index}` })),
+            next: older ? null : { sequence: 30, reply: true }, running: false, incomplete: false,
+            proposals: proposalCreated ? [proposal] : [],
+          },
+        };
+        return route.fulfill({ json: state });
+      });
+      await page.route('**/api/director/commands', async (route) => {
+        commands++;
+        const command = route.request().postDataJSON();
+        if (legacy) {
+          expect(command).toEqual({ kind: 'message', target: 'director', text: 'A new unsent draft' });
+          if (++legacySends === 1) return route.abort('connectionreset');
+          return route.fulfill({ status: 202, json: { operationId: randomUUID() } });
+        }
+        expect(command.clientOperationId).toMatch(/^[a-f0-9-]{36}$/u);
+        if (command.kind === 'create-proposal') {
+          expect(command).toEqual({ kind: 'create-proposal', clientOperationId: command.clientOperationId });
+          createId = command.clientOperationId;
+          // Leave the response open until the browser's own deadline has passed.
+          await waitingCreation;
+          return;
+        } else if (command.kind === 'message') {
+          messageId ??= command.clientOperationId;
+          expect(command).toEqual({ kind: 'message', target: 'director', text: 'Unsent Director draft', clientOperationId: messageId });
+          if (++messageAttempts === 2) {
+            acceptedMessages++;
+            return route.fulfill({ status: 202, json: { operationId: randomUUID() } });
+          }
+        } else {
+          expect(command).toEqual({ kind: 'inquiry', inquiry: inquiry.id, text: 'Keep this answer', clientOperationId: command.clientOperationId });
+          answerId = command.clientOperationId;
+          inquiryVisible = false;
+        }
+        await route.abort('connectionreset');
+      });
+      await page.route(/\/api\/director\/acceptance\?/u, (route) => {
+        const params = new URL(route.request().url()).searchParams;
+        expect(route.request().method()).toBe('GET');
+        if (params.get('id') === createId && params.get('target') === 'director') {
+          creationChecks++;
+          if (creationChecks === 1) return route.fulfill({ json: { status: 'unconfirmed' } });
+          proposalCreated = true;
+          return route.fulfill({ json: { status: 'accepted', receipt: { operationId: randomUUID() } } });
+        }
+        if (params.get('id') === messageId && params.get('target') === 'director') {
+          messageChecks++;
+          return route.fulfill({ json: { status: 'unconfirmed' } });
+        }
+        expect(params.get('id')).toBe(answerId);
+        expect(params.get('target')).toBeNull();
+        answerChecks++;
+        return route.fulfill({ json: { status: 'accepted', receipt: answerReceipt } });
+      });
+      await page.route(/\/api\/director\/operation\?/u, (route) => {
+        const params = new URL(route.request().url()).searchParams;
+        expect(Object.fromEntries(params)).toEqual({ id: answerReceipt.operationId, target: answerReceipt.target, eventId: answerReceipt.eventId });
+        return route.fulfill({ json: { status: 'completed' } });
+      });
+
+      await page.goto(origin);
+      const nav = page.getByRole('navigation', { name: '画面の切り替え' });
+      const chat = nav.getByRole('button', { name: 'Chat', exact: true });
+      expect(await chat.getAttribute('aria-current')).toBe('page');
+      expect(await page.locator('html').evaluate((element) => 'scrollWidth' in element ? element.scrollWidth : null)).toBe(360);
+      await nav.getByRole('button', { name: 'Board' }).click();
+      expect(await chat.getAttribute('aria-current')).toBeNull();
+      expect(await page.getByRole('button', { name: 'ゴール案を作成' }).count()).toBe(0);
+      await chat.click();
+      expect(await chat.getAttribute('aria-current')).toBe('page');
+      const composer = page.getByRole('textbox', { name: 'メッセージ' });
+      await composer.fill('Unsent Director draft');
+      await page.getByRole('button', { name: '前の10件' }).click();
+      const older = page.getByRole('log', { name: '会話ログ' }).getByText('Older message', { exact: true });
+      await older.waitFor();
+      await page.getByText('登録案 (0)', { exact: true }).click();
+      const create = page.getByRole('button', { name: 'ゴール案を作成', exact: true });
+      const check = page.getByRole('button', { name: '作成依頼の受付を確認' });
+      const creationRequest = page.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith('/api/director/commands'));
+      await create.click();
+      await creationRequest;
+      const creating = page.locator('#proposal').getByText('送信中', { exact: true });
+      await creating.waitFor();
+      await page.clock.fastForward(59_999);
+      expect(await creating.isVisible()).toBe(true);
+      await page.clock.runFor(1);
+      await check.waitFor();
+      expect(await create.isDisabled()).toBe(true);
+      await check.click();
+      await check.waitFor();
+      expect(await create.isDisabled()).toBe(true);
+      expect(commands).toBe(1);
+      await check.click();
+      await page.getByRole('button', { name: 'Created from the button repo' }).waitFor();
+      expect(await older.isVisible()).toBe(true);
+      expect(await composer.inputValue()).toBe('Unsent Director draft');
+
+      await page.getByRole('button', { name: '送信', exact: true }).click();
+      const verifySend = page.getByRole('button', { name: '送信の受付を確認' });
+      await verifySend.click();
+      const retrySend = page.getByRole('button', { name: '同じ送信を再試行' });
+      await retrySend.waitFor();
+      expect(messageChecks).toBe(1);
+      expect(messageAttempts).toBe(1);
+      await composer.fill('A new unsent draft');
+      await retrySend.click();
+      await retrySend.waitFor({ state: 'hidden' });
+      await page.getByRole('log', { name: '会話ログ' }).getByText('Recent message 0', { exact: true }).waitFor();
+      expect(await composer.inputValue()).toBe('A new unsent draft');
+      expect(acceptedMessages).toBe(1);
+
+      await page.getByRole('button', { name: /^Inbox/u }).click();
+      const inbox = page.getByRole('dialog', { name: 'Inbox' });
+      const inquiryTitle = inbox.locator('summary').filter({ hasText: inquiry.body });
+      await inquiryTitle.click();
+      await inbox.getByRole('textbox').fill('Keep this answer');
+      await inbox.getByRole('button', { name: '回答を送信' }).click();
+      await inbox.getByText('送信の受付を確認できませんでした。', { exact: true }).waitFor();
+      await page.clock.runFor(4000);
+      await inquiryTitle.waitFor({ state: 'hidden' });
+      await inbox.getByRole('button', { name: '結果を確認' }).click();
+      await inbox.getByText(/回答が保存されました。/u).waitFor();
+      stateUnavailable = true;
+      await page.clock.runFor(4000);
+      await inbox.getByRole('status').filter({ hasText: 'Dashboard read failed' }).waitFor();
+      expect(await inbox.getByText('回答待ちの問い合わせはありません。').count()).toBe(0);
+      expect(creationChecks).toBe(2);
+      expect(answerChecks).toBe(1);
+      expect(commands).toBe(4);
+
+      stateUnavailable = false;
+      legacy = true;
+      await page.keyboard.press('Escape');
+      await inbox.waitFor({ state: 'hidden' });
+      await chat.click();
+      const send = page.getByRole('button', { name: '送信', exact: true });
+      await send.click();
+      const release = page.getByRole('button', { name: '確認待ちを解除', exact: true });
+      await release.waitFor();
+      expect(await composer.inputValue()).toBe('A new unsent draft');
+      expect(await verifySend.count()).toBe(0);
+      expect(await retrySend.count()).toBe(0);
+      expect(await send.isDisabled()).toBe(true);
+      page.once('dialog', (dialog) => { void dialog.accept(); });
+      await release.click();
+      expect(legacySends).toBe(1);
+      expect(await composer.inputValue()).toBe('A new unsent draft');
+      const newSend = page.waitForResponse((response) => response.url().endsWith('/api/director/commands') && response.status() === 202);
+      await send.click();
+      await newSend;
+      expect(legacySends).toBe(2);
+    } finally {
+      releaseCreation();
+      await closeBrowserFixture(browser, server);
+      rmSync(globalConfigDirectory, { recursive: true, force: true });
+    }
+  });
+
+  browserRegressionTest('shows Board proposals and attention icons without disrupting the selected goal conversation', async () => {
+    const executablePath = browserExecutablePath();
+    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
+    const directory = mkdtempSync(join(tmpdir(), 'takt-browser-board-proposals-'));
+    let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+    let browser: Browser | undefined;
+    try {
+      server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
+      const origin = await listenWebUiServer(server, 0);
+      browser = await chromium.launch({ executablePath, headless: true });
+      const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+      page.setDefaultTimeout(10_000);
+      await pauseBrowserClock(page);
+      const alpha = { id: `manager-${'a'.repeat(64)}`, name: 'alpha-repo', repositories: [{ id: 'alpha', name: 'alpha-repo' }] };
+      const beta = { id: `manager-${'b'.repeat(64)}`, name: 'Beta workspace',
+        repositories: [{ id: 'api', name: 'api-repo' }, { id: 'ui', name: 'ui-repo' }] };
+      const active: Goal = { id: '1'.repeat(64), goalId: randomUUID(), managerId: alpha.id,
+        repository: 'alpha-repo', repositoryId: 'alpha', title: 'Alpha ongoing goal', objective: 'Alpha goal details',
+        lane: 'work', executionStatus: 'paused', attentionReasons: ['answer', 'failed', 'paused'] };
+      const merge: Goal = { id: '2'.repeat(64), goalId: randomUUID(), managerId: beta.id,
+        repository: 'api-repo', repositoryId: 'api', title: 'Prepared goal', objective: 'Prepared goal details',
+        lane: 'merge', executionStatus: 'active', attentionReasons: ['answer'], preparedPrNumber: 7 };
+      const done: Goal = { id: '3'.repeat(64), goalId: randomUUID(), managerId: beta.id,
+        repository: 'ui-repo', repositoryId: 'ui', title: 'Released goal', objective: 'Released goal', lane: 'done', executionStatus: 'active' };
+      const summaries = [alpha.repositories[0]!, beta.repositories[0]!, { id: 'orphan', name: 'detached-repo' }]
+        .map((repository, index) => ({
+          proposal: { proposalId: randomUUID(), revision: 1, repository: repository.name, title: `Proposal ${index + 1}`,
+            objective: `Proposal details ${index + 1}`, acceptanceCriteria: [], constraints: [], outOfScope: [] },
+          repositoryId: repository.id, managerId: [alpha.id, beta.id, undefined][index],
+        }));
+      let proposals = summaries;
+      let current = active;
+      const receipt = { target: 'director', operationId: randomUUID(), eventId: randomUUID(), status: 'pending' };
+      const decisions: unknown[] = [];
+      await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => {
+        const params = new URL(route.request().url()).searchParams;
+        const target = params.get('target');
+        const boardProposals: BoardProposal[] = proposals.map(({ proposal: { proposalId, title, repository }, repositoryId, managerId }) =>
+          ({ proposalId, title, repository, repositoryId, managerId }));
+        const state: DashboardState = {
+          inventory: { managers: [alpha, beta], goals: [current, merge, done], inquiries: [], running: false, incomplete: false },
+          boardProposals: params.has('board') ? boardProposals : undefined,
+          conversation: target === null ? undefined : { messages: [{ id: 'reply', sequence: 1, role: 'assistant', text: 'Previous conversation' }],
+            next: null, running: false, incomplete: false, proposals: target === 'director' ? proposals.map(({ proposal }) => proposal) : [] },
+        };
+        return route.fulfill({ json: state });
+      });
+      await page.route('**/api/director/commands', (route) => {
+        decisions.push(route.request().postDataJSON());
+        return route.fulfill({ status: 202, json: receipt });
+      });
+      await page.route(/\/api\/director\/operation\?/u, (route) => {
+        expect(Object.fromEntries(new URL(route.request().url()).searchParams))
+          .toEqual({ id: receipt.operationId, eventId: receipt.eventId, target: receipt.target });
+        proposals = proposals.slice(1);
+        return route.fulfill({ json: { status: 'completed' } });
+      });
+
+      await page.goto(origin);
+      const boardNav = page.getByRole('button', { name: 'Board', exact: true });
+      await boardNav.click();
+      const board = page.getByRole('region', { name: 'Board' });
+      const lanes = board.locator('.lane-overview > section');
+      await lanes.first().waitFor();
+      expect(await Promise.all((await lanes.all()).map((lane) => lane.getAttribute('data-lane'))))
+        .toEqual(['proposals', 'work', 'merge', 'done']);
+      expect(await board.getByRole('heading', { name: /^Proposals/u }).count()).toBeGreaterThan(0);
+      const goalCard = board.getByRole('button', { name: /Alpha ongoing goal/u });
+      await goalCard.waitFor();
+      expect(await goalCard.getByText('alpha-repo', { exact: true }).count()).toBe(0);
+      expect(await goalCard.getByRole('img', { name: 'Awaiting answer' }).getAttribute('title')).toBe('Awaiting answer');
+      expect(await goalCard.getByRole('img', { name: 'Task failed' }).textContent()).toBe('!');
+      expect(await goalCard.getByRole('img', { name: 'Paused' }).isVisible()).toBe(true);
+      const mergeLane = board.getByRole('region', { name: 'Awaiting merge', exact: true });
+      const preparedCard = mergeLane.getByRole('button', { name: /Prepared goal/u });
+      expect(await preparedCard.getByText('api-repo · PR #7').isVisible()).toBe(true);
+      expect(await preparedCard.getByRole('img', { name: 'Awaiting answer' }).isVisible()).toBe(true);
+      const first = board.getByRole('button', { name: 'Proposal 1', exact: true });
+      expect(await first.isVisible()).toBe(true);
+      expect(await board.getByRole('button', { name: /Proposal 3/u }).isVisible()).toBe(true);
+
+      const manager = board.getByLabel('Manager', { exact: true });
+      await manager.selectOption(beta.id);
+      expect(await first.count()).toBe(0);
+      expect(await board.getByRole('button', { name: /Proposal 3/u }).count()).toBe(0);
+      const filter = board.getByLabel('Repository', { exact: true });
+      await filter.selectOption('ui');
+      expect(await preparedCard.count()).toBe(0);
+      expect(await board.getByRole('button', { name: /Released goal/u }).isVisible()).toBe(true);
+      await manager.selectOption('');
+
+      await goalCard.click();
+      const composer = page.getByRole('textbox', { name: 'メッセージ' });
+      await composer.fill('Keep the selected goal draft');
+      current = { ...current, lane: 'merge', attentionReasons: ['answer', 'paused'] };
+      await page.clock.runFor(4000);
+      await mergeLane.getByRole('button', { name: /Alpha ongoing goal/u }).waitFor();
+      expect(await goalCard.getAttribute('aria-pressed')).toBe('true');
+      expect(await composer.inputValue()).toBe('Keep the selected goal draft');
+      await first.click();
+
+      const detail = page.getByRole('heading', { name: 'Proposal 1', exact: true });
+      await detail.waitFor();
+      await page.locator('.proposal h2:focus').waitFor();
+      expect(await page.getByText('Proposal details 1', { exact: true }).isVisible()).toBe(true);
+      expect(await page.getByRole('button', { name: '承認', exact: true }).isEnabled()).toBe(true);
+      await page.getByRole('button', { name: '見送る', exact: true }).click();
+      await page.getByText('処理結果を確認しています。', { exact: true }).waitFor();
+      await page.clock.runFor(4000);
+      await page.locator('#proposal').getByRole('status').filter({ hasText: '完了しました。' }).waitFor();
+      expect(decisions).toEqual([{ kind: 'proposal', target: 'director', proposalId: summaries[0]!.proposal.proposalId,
+        revision: 1, approve: false }]);
+      await boardNav.click();
+      await goalCard.waitFor();
+      expect(await goalCard.getAttribute('aria-pressed')).toBe('true');
+      expect(await composer.inputValue()).toBe('Keep the selected goal draft');
+      expect(await first.count()).toBe(0);
+    } finally {
+      await closeBrowserFixture(browser, server);
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   browserRegressionTest('keeps a Board conversation during partial inventory and shares repeated goal operations with Director', async () => {
     const executablePath = browserExecutablePath();
     if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
@@ -1337,6 +1669,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
         title: 'Goal selected on the Board', objective: 'Keep the selected context', lane: 'work', executionStatus: 'active' };
       let inventoryPhase: 'healthy' | 'partial' | 'removed' = 'healthy';
       const actions: string[] = [];
+      const receipts = new Map<string, { eventId: string; action: 'pause' | 'resume'; number: number }>();
       await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => {
         const target = new URL(route.request().url()).searchParams.get('target');
         if (target === manager.id && inventoryPhase === 'partial') {
@@ -1354,12 +1687,20 @@ describe('Web UI Retry 本番 DOM 経路', () => {
         const command = route.request().postDataJSON();
         expect(command).toMatchObject({ kind: 'goal-execution', goal: goal.id });
         actions.push(command.action);
-        return route.fulfill({ status: 202, json: { target: manager.id, operationId: `op-${actions.length}`, eventId: 'event', status: 'pending' } });
+        const operationId = randomUUID();
+        const eventId = randomUUID();
+        receipts.set(operationId, { eventId, action: command.action, number: actions.length });
+        return route.fulfill({ status: 202, json: { target: manager.id, operationId, eventId, status: 'pending' } });
       });
       await page.route(/\/api\/director\/operation\?/u, (route) => {
-        const pause = actions.at(-1) === 'pause';
-        goal = { ...goal, lane: pause ? 'attention' : 'work', executionStatus: pause ? 'paused' : 'active' };
-        return route.fulfill({ json: { status: 'completed', message: `Receipt ${actions.length}` } });
+        const params = new URL(route.request().url()).searchParams;
+        const stored = receipts.get(params.get('id') ?? '');
+        if (stored === undefined || params.get('target') !== manager.id || params.get('eventId') !== stored.eventId) {
+          return route.fulfill({ status: 404, json: { error: 'No receipt' } });
+        }
+        const pause = stored.action === 'pause';
+        goal = { ...goal, executionStatus: pause ? 'paused' : 'active', attentionReasons: pause ? ['paused'] : undefined };
+        return route.fulfill({ json: { status: 'completed', message: `Receipt ${stored.number}` } });
       });
 
       await page.goto(origin);
@@ -1428,9 +1769,9 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       const refreshSnapshot = () => page.locator('html').dispatchEvent('visibilitychange', { bubbles: true });
       const alpha = { id: `manager-${'a'.repeat(64)}`, name: 'Alpha', repositories: [] };
       const beta = { id: `manager-${'b'.repeat(64)}`, name: 'Beta', repositories: [] };
-      const firstTask = { id: 'task-1', name: 'First run', managerId: alpha.id, repository: 'Docs', status: 'running' as const };
-      const secondTask = { id: 'task-2', name: 'Second run', managerId: beta.id, repository: 'API', status: 'running' as const };
-      const remoteTask = { id: 'remote-task', name: 'Remote run', managerId: beta.id, repository: 'API', status: 'running' as const };
+      const firstTask = { id: '1'.repeat(64), name: 'First run', managerId: alpha.id, repository: 'Docs', status: 'running' as const };
+      const secondTask = { id: '2'.repeat(64), name: 'Second run', managerId: beta.id, repository: 'API', status: 'running' as const };
+      const remoteTask = { id: '3'.repeat(64), name: 'Remote run', managerId: beta.id, repository: 'API', status: 'running' as const };
       let localTasks = [firstTask, secondTask];
       let run = { operationId: '11111111-1111-4111-8111-111111111111', generation: 1 };
       const successor = { operationId: '22222222-2222-4222-8222-222222222222', generation: 2 };
@@ -1456,7 +1797,10 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       ] } }));
       await page.route(/\/api\/director\/log\?/u, (route) => {
         const task = new URL(route.request().url()).searchParams.get('task');
-        return route.fulfill({ json: task === null ? { status: 'empty' } : { status: 'available', events: [{ type: 'output', message: `Log for ${task}` }] } });
+        if (task === null) return route.fulfill({ json: { status: 'empty' } });
+        return [firstTask, secondTask, remoteTask].some(({ id }) => id === task)
+          ? route.fulfill({ json: { status: 'available', events: [{ type: 'output', message: `Log for ${task}` }] } })
+          : route.fulfill({ status: 404, json: { error: 'Unknown task' } });
       });
       await page.route('**/api/director/commands', async (route) => {
         const command = route.request().postDataJSON();
@@ -1485,16 +1829,16 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       expect(await managerName(first)).toContain('Alpha');
       expect(await managerName(second)).toContain('Beta');
       await remote.click();
-      await page.getByText('Log for remote-task', { exact: true }).waitFor();
+      await page.getByText(`Log for ${remoteTask.id}`, { exact: true }).waitFor();
       await first.click();
-      await page.getByText('Log for task-1', { exact: true }).waitFor();
+      await page.getByText(`Log for ${firstTask.id}`, { exact: true }).waitFor();
       await second.click();
-      await page.getByText('Log for task-2', { exact: true }).waitFor();
+      await page.getByText(`Log for ${secondTask.id}`, { exact: true }).waitFor();
       localTasks = [firstTask];
       await refreshSnapshot();
       await second.waitFor({ state: 'hidden' });
-      expect(await page.getByText('Log for task-1', { exact: true }).count()).toBe(0);
-      expect(await page.getByText('Log for task-2', { exact: true }).count()).toBe(0);
+      expect(await page.getByText(`Log for ${firstTask.id}`, { exact: true }).count()).toBe(0);
+      expect(await page.getByText(`Log for ${secondTask.id}`, { exact: true }).count()).toBe(0);
 
       await tree.getByRole('button', { name: /Alpha Manager/u }).click();
       await page.getByRole('button', { name: '会話を開く', exact: true }).click();

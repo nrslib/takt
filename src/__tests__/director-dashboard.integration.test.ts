@@ -4,9 +4,8 @@ import { DirectorView } from '../features/director/DirectorView.js';
 import type { AssistantCliOverrides } from '../core/config/provider-resolution.js';
 import { buildRunPaths, buildRunPathsFromRunsDirectory } from '../core/workflow/run/run-paths.js';
 import { stripAnsi } from '../shared/utils/text.js';
-import { appendFile, mkdtemp, mkdir, readFile, realpath, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, readFile, realpath, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import type { Server } from 'node:http';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
@@ -17,19 +16,23 @@ import { connectConversationIpc, DIRECTOR_HELLO_ID } from '../features/daemon/co
 import * as conversationFrames from '../features/daemon/conversationFrames.js';
 import { ConversationRequestSchema } from '../features/daemon/conversationRequests.js';
 import { TaskDispatcher } from '../features/daemon/taskDispatcher.js';
+import { makeGoalRequest } from '../features/manager/goalProposalRequest.js';
 import { ConversationIpcClient } from '../features/manager/conversationIpcClient.js';
 import type { PreparedConversationRuntime } from '../features/manager/conversationRuntime.js';
 import { RunMetaManager } from '../features/tasks/execute/runMeta.js';
 import { createWebUiServer, listenWebUiServer } from '../features/web-ui/server.js';
+import { DirectorConversations } from '../features/web-ui/director-conversations.js';
 import { DirectorDashboard } from '../features/web-ui/director-dashboard.js';
 import * as runStore from '../features/web-ui/run-store.js';
 import { registerProject } from '../infra/config/global/projectRegistry.js';
 import { createWorkspace } from '../infra/config/global/workspaceRegistry.js';
+import { getGlobalConfigDir } from '../infra/config/paths.js';
 import { saveGlobalConfig } from '../infra/config/global/globalConfig.js';
 import { conversationId } from '../infra/conversations/identity.js';
 import { answerInquiry, createInquiry } from '../infra/goals/inquiry.js';
 import { StandaloneInquiryStore } from '../infra/goals/standalone-inquiries.js';
 import { GoalStore } from '../infra/goals/store.js';
+import { FileEventStore } from '../infra/daemon/eventStore.js';
 import { readDaemonOwner, writeDaemonOwner, type DaemonOwner } from '../infra/daemon/owner.js';
 import { readProcessOwner } from '../infra/daemon/process.js';
 import { DaemonNotifications } from '../infra/daemon/notifications.js';
@@ -78,8 +81,7 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
-  directory = await realpath(await mkdtemp(join(tmpdir(), 'takt-director-web-')));
-  vi.stubEnv('TAKT_CONFIG_DIR', directory);
+  directory = getGlobalConfigDir();
   clients = [];
   executed.mockClear();
   proposalResponses.clear();
@@ -141,18 +143,16 @@ afterEach(async () => {
   await ipc?.close();
   await fixture?.close();
   await dispatcher?.close();
-  if (directory !== undefined) await rm(directory, { recursive: true, force: true });
-  vi.unstubAllEnvs();
 });
 
 function manager(path: string): { kind: 'repository'; repositoryDirectory: string } {
   return { kind: 'repository', repositoryDirectory: path };
 }
 
-function api(path: string, command?: object) {
+function api(path: string, command?: object, signal?: AbortSignal) {
   return fetch(`${origin}/api/director/${path}`, {
     ...(command === undefined ? {} : { method: 'POST', body: JSON.stringify(command) }),
-    headers: { 'Content-Type': 'application/json', 'X-TAKT-Web-Token': token },
+    signal, headers: { 'Content-Type': 'application/json', 'X-TAKT-Web-Token': token },
   });
 }
 
@@ -371,7 +371,7 @@ it('updates Board lanes from the same tasks as activity when work changes after 
   await new StandaloneInquiryStore(directory, manager(repository)).create({ body: 'Unrelated standalone question' });
   const [preparing, prepared, malformed, failed, answering, paused, reopened] = await Promise.all([
     store.create({ ...base, status: 'awaiting_merge', completion }),
-    store.create({ ...base, id: randomUUID(), status: 'awaiting_merge', completion, pullRequest }),
+    store.create({ ...base, id: randomUUID(), status: 'awaiting_merge', executionStatus: 'paused', completion, pullRequest }),
     store.create({ ...base, id: randomUUID(), status: 'awaiting_merge', completion, pullRequest }),
     store.create({ ...base, id: randomUUID() }),
     store.create({ ...base, id: randomUUID(), questions: [registeredQuestion] }),
@@ -392,9 +392,11 @@ it('updates Board lanes from the same tasks as activity when work changes after 
   const before = await json('state?board=1');
   expect(before.inventory.goals).toEqual(expect.arrayContaining([
     expect.objectContaining({ goalId: preparing.id, lane: 'work', activity: { status: 'finishing', task: { name: 'preparing' }, taskCount: 1 } }),
-    expect.objectContaining({ goalId: prepared.id, lane: 'merge', preparedPrNumber: 7 }),
-    expect.objectContaining({ goalId: failed.id, lane: 'attention', attentionReason: 'failed' }),
-    expect.objectContaining({ goalId: paused.id, lane: 'attention', attentionReason: 'paused' }),
+    expect.objectContaining({ goalId: prepared.id, lane: 'merge', attentionReasons: ['paused'] }),
+    expect.objectContaining({ goalId: malformed.id, lane: 'merge', preparedPrNumber: 7 }),
+    expect.objectContaining({ goalId: failed.id, lane: 'work', attentionReasons: ['failed'] }),
+    expect.objectContaining({ goalId: answering.id, lane: 'work', attentionReasons: ['answer'], activity: expect.objectContaining({ status: 'running' }) }),
+    expect.objectContaining({ goalId: paused.id, lane: 'work', attentionReasons: ['paused'] }),
     expect.objectContaining({ goalId: reopened.id, lane: 'merge', title: 'A named goal' }),
   ]));
   expect(before.inventory.inquiries.map(({ body }) => body)).toContain(registeredQuestion.body);
@@ -422,12 +424,11 @@ it('updates Board lanes from the same tasks as activity when work changes after 
     expect(byId.get(prepared.id)?.preparedPrNumber).toBeUndefined();
     expect(byId.get(malformed.id)).toMatchObject({ lane: 'merge' });
     expect(byId.get(malformed.id)?.preparedPrNumber).toBeUndefined();
-    expect(byId.get(failed.id)).toMatchObject({ lane: 'attention', attentionReason: 'answer' });
-    expect(byId.get(failed.id)?.activity).toBeUndefined();
+    expect(byId.get(failed.id)).toMatchObject({ lane: 'work', attentionReasons: ['answer'], activity: { status: 'queued' } });
     expect(byId.get(reopened.id)).toMatchObject({ lane: 'work', title: 'A named goal',
       activity: { status: 'queued', task: { name: 'reopened-work' } } });
     expect(byId.get(answering.id)).toMatchObject({ lane: 'work', activity: { status: 'queued' } });
-    expect(byId.get(answering.id)?.attentionReason).toBeUndefined();
+    expect(byId.get(answering.id)?.attentionReasons).toBeUndefined();
     expect(inventory.inquiries.map(({ body }) => body).sort()).toEqual([laterQuestion.body, 'Unrelated standalone question'].sort());
   } finally { snapshot.mockRestore(); }
 });
@@ -512,6 +513,109 @@ it('queues a Web message on a current daemon and inherits the preceding TUI turn
   expect(executed).toHaveBeenLastCalledWith(undefined, undefined);
 });
 
+it('looks up a lost Web acceptance through real IPC and prevents the same ID from submitting twice', async () => {
+  const assignment = manager(repository);
+  const target = conversationId(assignment);
+  const command = { kind: 'message', target, text: 'One logical Web message', clientOperationId: randomUUID() };
+  const acceptance = `acceptance?id=${command.clientOperationId}`;
+  const release = deferred<void>();
+  const running = deferred<void>();
+  executionGate = running.promise;
+  const admitted = deferred<Awaited<ReturnType<typeof fixture.input.submit>>>();
+  const responseConnection = new AbortController();
+  const daemonSubmit = fixture.input.submit.bind(fixture.input);
+  const submit = vi.spyOn(fixture.input, 'submit').mockImplementationOnce(async (input) => {
+    const receipt = await daemonSubmit(input);
+    admitted.resolve(receipt);
+    await release.promise;
+    return receipt;
+  });
+  try {
+    expect((await json('state')).webOperationIds).toBe(true);
+    const post = api('commands', command, responseConnection.signal);
+    const observed = post.catch((error: unknown) => error);
+    const accepted = await Promise.race([admitted.promise, observed.then(() => { throw new Error('HTTP completed before the receipt was held'); })]);
+    expect(accepted).toMatchObject({ kind: 'accepted', operationId: expect.any(String) });
+    if (accepted.kind !== 'accepted') throw new Error('Fixture did not accept the message');
+    responseConnection.abort();
+    expect(await observed).toMatchObject({ name: 'AbortError' });
+    const expected = { operationId: accepted.operationId };
+    expect(await (await api(acceptance)).json()).toEqual({ status: 'accepted', receipt: expected });
+    expect(await (await api(`${acceptance}&target=director`)).json()).toEqual({ status: 'unconfirmed' });
+    expect(await (await api(`acceptance?id=${randomUUID()}`)).json()).toEqual({ status: 'unconfirmed' });
+    expect((await fetch(`${origin}/api/director/${acceptance}`)).status).toBe(403);
+    const replay = await api('commands', command);
+    expect(replay.status).toBe(202);
+    expect(await replay.json()).toEqual(expected);
+    expect((await api('commands', { ...command, text: 'A different command' })).status).toBe(409);
+    expect((await api('commands', { ...command, target: 'director' })).status).toBe(409);
+    expect(submit).toHaveBeenCalledTimes(1);
+
+    const stored = await new FileEventStore(directory).readWebAcceptance(command.clientOperationId);
+    expect(stored?.operationId).toBe(accepted.operationId);
+    const web = new ConversationIpcClient(assignment, undefined, { reconnect: false,
+      connectDaemon: async () => {
+        const socket = await connectConversationIpc(directory, owner, 'director');
+        if (socket === undefined) throw new Error('IPC unavailable');
+        return socket;
+      },
+    });
+    clients.push(web);
+    await web.connect();
+    const fingerprint = stored?.requestId.split(':').at(-1);
+    if (fingerprint === undefined) throw new Error('Missing stored Web operation');
+    const identity = { id: command.clientOperationId, fingerprint };
+    const ipcCommand = { kind: 'message', text: command.text, inheritAgentOverrides: true } as const;
+    const conflicting = { ...ipcCommand, text: 'Different IPC command' };
+    expect(await web.submit(ipcCommand, undefined, identity)).toMatchObject({ kind: 'accepted', operationId: accepted.operationId });
+    expect(await web.submit(conflicting, undefined, identity)).toMatchObject({ kind: 'error', code: 'request_conflict' });
+    running.resolve();
+    await fixture.settled();
+    expect(await web.submit(ipcCommand, undefined, identity)).toMatchObject({ kind: 'accepted', operationId: accepted.operationId });
+    expect(await web.submit(conflicting, undefined, identity)).toMatchObject({ kind: 'error', code: 'request_conflict' });
+    await fixture.settled();
+    expect(executed).toHaveBeenCalledTimes(1);
+
+    await new DirectorManagerStateStore(directory).setFired(target, true, new AbortController().signal);
+    expect((await api(acceptance)).status).toBe(409);
+  } finally {
+    responseConnection.abort();
+    release.resolve();
+    running.resolve();
+    submit.mockRestore();
+  }
+});
+
+it('uses a dedicated proposal creation command and saves the empty redisplay reply once', async () => {
+  const expected = makeGoalRequest('en');
+  const submit = vi.spyOn(fixture.input, 'submit');
+  const text = 'Show the empty proposal list';
+  proposalResponses.set(text, { summary: null, proposalAction: { kind: 'redisplay' } });
+  try {
+    const creation = await api('commands', { kind: 'create-proposal' });
+    expect(creation.status, await creation.clone().text()).toBe(202);
+    expect(submit).toHaveBeenLastCalledWith(expect.objectContaining({ command: { ...expected, inheritAgentOverrides: true } }));
+    await fixture.settled();
+    const literal = await api('commands', { kind: 'message', target: 'director', text: '/make-goal' });
+    expect(literal.status, await literal.clone().text()).toBe(202);
+    expect(submit).toHaveBeenLastCalledWith(expect.objectContaining({ command: { kind: 'message', text: '/make-goal', inheritAgentOverrides: true } }));
+    await fixture.settled();
+    const redisplay = await api('commands', { kind: 'message', target: 'director', text });
+    expect(redisplay.status).toBe(202);
+    const { operationId } = z.object({ operationId: z.uuid() }).parse(await redisplay.json());
+    await fixture.settled();
+    const { conversation } = await json('state?target=director');
+    expect(conversation.proposals).toEqual([]);
+    expect(conversation.messages.filter(({ id, role }) => id === operationId && role === 'assistant'))
+      .toEqual([expect.objectContaining({ text: expect.stringMatching(/\S/u) })]);
+    const tui = await openTui(director);
+    expect(tui.getSnapshot().items.filter((item) => item.kind === 'turn_result' && item.operationId === operationId))
+      .toHaveLength(1);
+  } finally {
+    submit.mockRestore();
+  }
+});
+
 function useLegacyHello() {
   const hello = z.object({ protocolVersion: z.literal(1), type: z.literal('response'), requestId: z.literal(DIRECTOR_HELLO_ID),
     result: z.object({ owner: z.unknown() }) });
@@ -541,7 +645,8 @@ it('waits for legacy queued turns before sending once with saved overrides and s
   });
   const held = deferred<void>();
   try {
-    await json('state?target=director');
+    expect((await json('state?target=director')).webOperationIds).toBeUndefined();
+    expect((await api('commands', {kind: 'message', target: 'director', text: 'Unsupported Web ID', clientOperationId: randomUUID() })).status).toBe(409);
     const tuiA = await openTui(director, { provider: 'mock', model: 'legacy-model-a' });
     const tuiB = await openTui(director, { provider: 'mock', model: 'legacy-model-b' });
     executionGate = held.promise;
@@ -614,9 +719,13 @@ it('requests a new legacy snapshot after a preceding Web display read before sub
       },
     }));
     display = api('state?target=director');
-    await captured.promise;
+    await Promise.race([captured.promise, display.then(({ status }) => {
+      throw new Error(`Display returned HTTP ${status} before capturing the snapshot`);
+    })]);
     submission = api('commands', { kind: 'message', target: 'director', text: '表示取得中の相談' });
-    await enteredSubmit.promise;
+    await Promise.race([enteredSubmit.promise, submission.then(({ status }) => {
+      throw new Error(`Submission returned HTTP ${status} before entering the dashboard`);
+    })]);
     expect(trace).toEqual(['snapshot']);
     release.resolve();
     expect((await display).status).toBe(200);
@@ -792,7 +901,7 @@ it('reports a standalone operation request through its owning Manager conversati
     { kind: 'operation', body: request.body, source: 'Manager · project' },
     { kind: 'question', body: question.body, source: 'Manager · project' },
   ]);
-  expect(inventory.goals[0]!.lane).toBe('attention');
+  expect(inventory.goals[0]).toMatchObject({ lane: 'work', attentionReasons: ['answer'] });
   const selected = inventory.inquiries.find(({ kind }) => kind === 'operation')!;
 
   const response = await api('commands', { kind: 'inquiry', inquiry: selected.id, report: 'completed', text: '確認しました。' });
@@ -803,6 +912,55 @@ it('reports a standalone operation request through its owning Manager conversati
   expect(await json(operationPath(receipt))).toMatchObject({ status: 'completed' });
   expect(await store.get(request.id)).toMatchObject({ status: 'answered', answer: { report: 'completed', text: '確認しました。' } });
   expect((await json('state')).inventory.inquiries.map(({ kind }: { kind: string }) => kind)).toEqual(['question']);
+});
+
+it('refreshes a goal inquiry missing from a shared in-flight Director snapshot before answering', async () => {
+  const store = new GoalStore(repository);
+  const goal = goalRecord();
+  await store.create(goal);
+  expect((await json('state')).inventory.inquiries).toEqual([]);
+  const question = createInquiry({ kind: 'question', body: 'A question recorded after the display read' });
+  const inquiry = createHash('sha256').update(JSON.stringify(['inquiry', ['goal', repository, goal.id], question.id])).digest('hex');
+  const recorded = deferred<void>();
+  const transfer = deferred<void>();
+  const joined = deferred<void>();
+  const read = DirectorConversations.prototype.read;
+  const reads = vi.spyOn(DirectorConversations.prototype, 'read')
+    .mockImplementationOnce(function (this: DirectorConversations, ...params) { return read.call(this, ...params); })
+    .mockImplementationOnce(function (this: DirectorConversations, ...params) {
+      const result = read.call(this, ...params);
+      joined.resolve();
+      return result;
+    });
+  const snapshot = changeAfterDirectorSnapshot(async () => {
+    await store.update(goal.id, (current) => ({ ...current, questions: [question] }));
+    recorded.resolve();
+    await transfer.promise;
+  });
+  const display = json('state');
+  const answer = { kind: 'inquiry', inquiry, text: 'Use the latest question' };
+  try {
+    await Promise.race([recorded.promise, display.then(() => { throw new Error('Director snapshot did not pause'); })]);
+    const post = api('commands', answer);
+    try {
+      await Promise.race([joined.promise, post.then(() => { throw new Error('Answer did not join the in-flight read'); })]);
+      transfer.resolve();
+      const response = await post;
+      expect(response.status, await response.clone().text()).toBe(202);
+      await fixture.settled();
+      expect(store.find(goal.id)?.questions).toMatchObject([{ status: 'answered', answer: { text: answer.text } }]);
+      expect((await display).inventory.inquiries).toEqual([]);
+      expect(snapshot.mock.calls.length).toBeGreaterThan(1);
+    } finally {
+      transfer.resolve();
+      await post.catch(() => {});
+    }
+  } finally {
+    transfer.resolve();
+    await display.catch(() => {});
+    reads.mockRestore();
+    snapshot.mockRestore();
+  }
 });
 
 it('identifies Workspace and goal inquiries by their current display names and withholds unconfirmed provenance', async () => {
@@ -971,42 +1129,58 @@ it('uses the same IDs and revisions as the Director TUI to decide independent pr
   expect(conversation.proposals).toEqual(saved.map(({ proposalId, revision, summary }, index) => expect.objectContaining({
     proposalId, revision, title: summary.title, objective: summary.objective, repository: index === 0 ? 'project' : 'alternate',
   })));
+  const boardSnapshot = vi.spyOn(fixture.input, 'snapshot');
+  try {
+    const board = await json('state?board=1');
+    expect(board.conversation).toBeUndefined();
+    expect(board.boardProposals).toEqual(conversation.proposals.map(({ proposalId, title, repository }, index) => ({
+      proposalId, title, repository, managerId: summaries[index]!.managerId,
+      repositoryId: createHash('sha256').update(summaries[index]!.repositoryDirectory).digest('hex'),
+    })));
+    expect(boardSnapshot).toHaveBeenCalledTimes(1);
+  } finally { boardSnapshot.mockRestore(); }
   const [first, second] = conversation.proposals;
   expect(first!.revision).toBe(second!.revision);
   expect(first!.proposalId).not.toBe(second!.proposalId);
 
+  // Observe live results without a competing periodic IPC snapshot. Reopening below checks saved history separately.
+  const polling = vi.spyOn(client, 'refresh').mockResolvedValue(undefined);
   const app = render(createElement(DirectorView, { client, startedAt: Date.now(), lang: 'en', onExit: () => {} }));
-  const decide = (proposalId: string, revision: number, approve: boolean) => api('commands', {
-    kind: 'proposal', target: 'director', proposalId, revision, approve,
-  });
-  expect((await decide(second!.proposalId, second!.revision + 1, true)).status).toBe(409);
-  const dismissed = await decide(first!.proposalId, first!.revision, false);
-  expect(dismissed.status, await dismissed.clone().text()).toBe(202);
-  const dismissal = receiptSchema.parse(await dismissed.json());
-  await fixture.settled();
-  const dismissalResult = await json(operationPath(dismissal));
-  expect(dismissalResult).toMatchObject({ status: 'completed', message: expect.stringMatching(/\S/u) });
-  expect((await json('state?target=director')).conversation.proposals).toEqual([second]);
-
-  const approved = await decide(second!.proposalId, second!.revision, true);
-  expect(approved.status, await approved.clone().text()).toBe(202);
-  const approval = receiptSchema.parse(await approved.json());
-  await fixture.settled();
-  const approvalResult = await json(operationPath(approval));
-  expect(approvalResult).toMatchObject({ status: 'completed', message: expect.stringMatching(/\S/u) });
-  const final = (await json('state?target=director')).conversation;
-  expect(final.proposals).toEqual([]);
-  const operations = [[dismissal.operationId, dismissalResult.message!], [approval.operationId, approvalResult.message!]] as const;
-  for (const [id, text] of operations) {
-    expect(final.messages.filter((message) => message.id === id)).toEqual([expect.objectContaining({ role: 'assistant', text })]);
-  }
+  let operations: ReadonlyArray<readonly [string, string]> = [];
   const expectTranscript = (frame: string | undefined) => {
     const normalized = stripAnsi(frame ?? '').replace(/\s/gu, '');
     for (const [, text] of operations) expect(normalized.split(text.replace(/\s/gu, ''))).toHaveLength(2);
   };
   try {
+    const decide = (proposalId: string, revision: number, approve: boolean) => api('commands', {
+      kind: 'proposal', target: 'director', proposalId, revision, approve,
+    });
+    expect((await decide(second!.proposalId, second!.revision + 1, true)).status).toBe(409);
+    const dismissed = await decide(first!.proposalId, first!.revision, false);
+    expect(dismissed.status, await dismissed.clone().text()).toBe(202);
+    const dismissal = receiptSchema.parse(await dismissed.json());
+    await fixture.settled();
+    const dismissalResult = await json(operationPath(dismissal));
+    expect(dismissalResult).toMatchObject({ status: 'completed', message: expect.stringMatching(/\S/u) });
+    expect((await json('state?target=director')).conversation.proposals).toEqual([second]);
+
+    const approved = await decide(second!.proposalId, second!.revision, true);
+    expect(approved.status, await approved.clone().text()).toBe(202);
+    const approval = receiptSchema.parse(await approved.json());
+    await fixture.settled();
+    const approvalResult = await json(operationPath(approval));
+    expect(approvalResult).toMatchObject({ status: 'completed', message: expect.stringMatching(/\S/u) });
+    const final = (await json('state?target=director')).conversation;
+    expect(final.proposals).toEqual([]);
+    operations = [[dismissal.operationId, dismissalResult.message!], [approval.operationId, approvalResult.message!]] as const;
+    for (const [id, text] of operations) {
+      expect(final.messages.filter((message) => message.id === id)).toEqual([expect.objectContaining({ role: 'assistant', text })]);
+    }
     await vi.waitFor(() => expectTranscript(app.lastFrame()));
-  } finally { app.unmount(); }
+  } finally {
+    app.unmount();
+    polling.mockRestore();
+  }
   const reopened = await openTui(director);
   const restored = render(createElement(DirectorView, { client: reopened, startedAt: Date.now(), lang: 'en', onExit: () => {} }));
   try {
@@ -1016,6 +1190,39 @@ it('uses the same IDs and revisions as the Director TUI to decide independent pr
     expect.objectContaining({ proposalId: first!.proposalId, revision: first!.revision, state: 'dismissed' }),
     expect.objectContaining({ proposalId: second!.proposalId, revision: second!.revision, state: 'handed_off' }),
   ]);
+});
+
+it('shows an existing Board proposal as unassigned after the repository changes Managers', async () => {
+  const originalManagerId = conversationId(manager(repository));
+  const summary = {
+    title: 'Existing proposal', objective: 'Implement the proposed work', repositoryDirectory: repository,
+    managerId: originalManagerId, acceptanceCriteria: ['The result is observable'], constraints: [], outOfScope: [],
+  };
+  const client = await openTui(director);
+  proposalResponses.set(summary.objective, { summary, proposalAction: { kind: 'create' } });
+  expect(await client.submit({ kind: 'message', text: summary.objective, requestProposal: true })).toMatchObject({ kind: 'accepted' });
+  await fixture.settled();
+  const before = await json('state?board=1');
+  expect(before.boardProposals).toEqual([expect.objectContaining({ managerId: originalManagerId })]);
+
+  const workspace = await createWorkspace({ globalConfigDirectory: directory, name: 'New owner', repositoryDirectories: [repository] });
+  const currentManagerId = conversationId({ kind: 'workspace', workspaceId: workspace.id });
+  const { inventory, boardProposals, conversation } = await json('state?board=1&target=director');
+  const [proposal] = conversation.proposals;
+  expect(inventory.incomplete).toBe(false);
+  expect(inventory.managers.find(({ id }) => id === currentManagerId)?.repositories)
+    .toContainEqual(expect.objectContaining({ id: before.boardProposals?.[0]?.repositoryId }));
+  expect(boardProposals).toEqual([{
+    proposalId: proposal?.proposalId, title: summary.title, repository: 'project',
+    repositoryId: before.boardProposals?.[0]?.repositoryId,
+  }]);
+
+  const response = await api('commands', { kind: 'proposal', target: 'director',
+    proposalId: proposal?.proposalId, revision: proposal?.revision, approve: true });
+  expect(response.status, await response.clone().text()).toBe(202);
+  const receipt = receiptSchema.parse(await response.json());
+  await fixture.settled();
+  expect(await json(operationPath(receipt))).toMatchObject({ status: 'failed' });
 });
 
 it('checks a saved proposal result only while its Manager remains assigned', async () => {
@@ -1038,6 +1245,41 @@ it('checks a saved proposal result only while its Manager remains assigned', asy
 
   await new DirectorManagerStateStore(directory).setFired(target, true, new AbortController().signal);
   expect((await api(operationPath(receipt))).status).toBe(409);
+});
+
+it('returns the original pause receipt when a concurrent replay validates after the goal changes', async () => {
+  const store = new GoalStore(repository);
+  const goal = await store.create(goalRecord());
+  const { inventory } = await json('state?board=1');
+  const selected = inventory.goals.find((item) => item.repository === 'project')!;
+  const command = { kind: 'goal-execution', goal: selected.id, action: 'pause', clientOperationId: randomUUID() };
+  const started = deferred<void>();
+  const release = deferred<void>();
+  const read = DirectorConversations.prototype.read;
+  const barrier = vi.spyOn(DirectorConversations.prototype, 'read').mockImplementationOnce(async function (this: DirectorConversations, ...args) {
+    started.resolve();
+    await release.promise;
+    return read.call(this, ...args);
+  });
+  const replay = api('commands', command);
+  try {
+    await Promise.race([started.promise, replay.then(() => { throw new Error('Replay did not wait after the first receipt lookup'); })]);
+    const first = await api('commands', command);
+    expect(first.status, await first.clone().text()).toBe(202);
+    const receipt = receiptSchema.parse(await first.json());
+    await fixture.settled();
+    expect((await store.get(goal.id)).executionStatus).toBe('paused');
+    release.resolve();
+    const duplicate = await replay;
+    expect(duplicate.status, await duplicate.clone().text()).toBe(202);
+    expect(await duplicate.json()).toEqual(receipt);
+    expect((await api('commands', { ...command, action: 'resume' })).status).toBe(409);
+    expect(await json(operationPath(receipt))).toMatchObject({ status: 'completed' });
+  } finally {
+    release.resolve();
+    await replay.catch(() => {});
+    barrier.mockRestore();
+  }
 });
 
 it('pauses, resumes and pauses an authorized goal using a distinct durable receipt for each operation', async () => {

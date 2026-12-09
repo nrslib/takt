@@ -1,14 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
 import { getDirectorOperation, sendDirectorCommand } from '../../public/api.js';
 import type { DirectorCommand, OperationReceipt } from '../../../src/features/web-ui/director-api.js';
+import { acceptanceReference, checkAcceptance, confirmReleaseWithoutReceipt, isDefinitiveRejection, prepareSubmission, UNCONFIRMED_ACCEPTANCE, type AcceptanceReference } from './acceptance.js';
 import { REFRESH_INTERVAL_MS } from './poll-while-visible.js';
 
-type OperationCommand = Exclude<DirectorCommand, { kind: 'message' | 'interrupt-response' }>;
+type OperationCommand = Exclude<DirectorCommand, { kind: 'message' | 'create-proposal' | 'interrupt-response' }>;
 type Result = { phase: 'failed' | 'completed' | 'rejected'; message: string }
-  | { phase: 'unconfirmed'; message: string; receipt: OperationReceipt };
-export type Submission = { phase: 'sending'; message: string }
+  | { phase: 'unconfirmed'; message: string; receipt: OperationReceipt }
+  | { phase: 'acceptance-unconfirmed'; message: string; command: OperationCommand };
+export type Submission = { phase: 'sending' | 'checking-acceptance'; message: string }
   | { phase: 'checking'; message: string; receipt: OperationReceipt } | Result;
-type Request = { command: OperationCommand } | { receipt: OperationReceipt };
+type Request = { kind: 'send'; command: OperationCommand; retry?: true }
+  | { kind: 'check-acceptance'; command: OperationCommand; reference: AcceptanceReference }
+  | { kind: 'check-result'; receipt: OperationReceipt };
 
 const CONFIRMATION_TIMEOUT_MS = 60_000;
 const CHECKING = '処理結果を確認しています。';
@@ -69,7 +73,7 @@ async function confirm(receipt: OperationReceipt, immediately: boolean, lifetime
   }
 }
 
-export function useDirectorOperations(refresh: () => void) {
+export function useDirectorOperations(refresh: () => void, operationIds: boolean) {
   const [submissions, setSubmissions] = useState<ReadonlyMap<string, Submission>>(() => new Map());
   const active = useRef(new Map<string, AbortController>());
 
@@ -87,17 +91,22 @@ export function useDirectorOperations(refresh: () => void) {
     const controller = new AbortController();
     const { signal } = controller;
     active.current.set(key, controller);
-    let receipt = 'receipt' in request ? request.receipt : undefined;
+    let receipt = request.kind === 'check-result' ? request.receipt : undefined;
     try {
-      if ('command' in request) {
+      if (request.kind === 'send') {
         record(key, { phase: 'sending', message: '送信中' });
         const received = await sendDirectorCommand(request.command);
         if (received.status !== 'pending') throw new Error('処理の受付を確認できません。');
         receipt = received;
+      } else if (request.kind === 'check-acceptance') {
+        record(key, { phase: 'checking-acceptance', message: '送信の受付を確認しています。' });
+        const verified = await checkAcceptance(request.reference, signal);
+        if (verified?.status !== 'pending') throw new Error(UNCONFIRMED_ACCEPTANCE);
+        receipt = verified;
       }
       if (receipt === undefined || signal.aborted) return undefined;
       const accepted = receipt;
-      const result = await confirm(accepted, 'receipt' in request, signal, (message) => {
+      const result = await confirm(accepted, request.kind !== 'send', signal, (message) => {
         if (!signal.aborted) record(key, { phase: 'checking', receipt: accepted, message });
       });
       if (signal.aborted) return undefined;
@@ -107,7 +116,10 @@ export function useDirectorOperations(refresh: () => void) {
     } catch (error) {
       if (signal.aborted) return undefined;
       const message = errorMessage(error);
-      const result: Result = receipt === undefined ? { phase: 'rejected', message } : { phase: 'unconfirmed', message, receipt };
+      const result: Result = receipt !== undefined ? { phase: 'unconfirmed', message, receipt }
+        : request.kind === 'check-result' || request.kind === 'send' && !request.retry && isDefinitiveRejection(error)
+          ? { phase: 'rejected', message }
+          : { phase: 'acceptance-unconfirmed', message: UNCONFIRMED_ACCEPTANCE, command: request.command };
       record(key, result);
       return result;
     } finally {
@@ -118,17 +130,57 @@ export function useDirectorOperations(refresh: () => void) {
   function submit(key: string, command: OperationCommand): Promise<Result | undefined> {
     const previous = submissions.get(key);
     if (!canSubmit(previous)) return Promise.resolve(undefined);
-    return settle(key, { command });
+    return settle(key, { kind: 'send', command: prepareSubmission(command, operationIds) });
   }
 
   function recheck(key: string): Promise<Result | undefined> {
     const submission = submissions.get(key);
-    return submission?.phase === 'unconfirmed' ? settle(key, { receipt: submission.receipt }) : Promise.resolve(undefined);
+    if (submission?.phase === 'unconfirmed') return settle(key, { kind: 'check-result', receipt: submission.receipt });
+    if (submission?.phase === 'acceptance-unconfirmed') {
+      const reference = acceptanceReference(submission.command);
+      if (reference !== undefined) return settle(key, { kind: 'check-acceptance', command: submission.command, reference });
+    }
+    return Promise.resolve(undefined);
   }
 
-  return { submissions, submit, recheck };
+  function retry(key: string): Promise<Result | undefined> {
+    const submission = submissions.get(key);
+    return operationIds && submission?.phase === 'acceptance-unconfirmed' && submission.command.clientOperationId !== undefined
+      ? settle(key, { kind: 'send', command: submission.command, retry: true }) : Promise.resolve(undefined);
+  }
+
+  function release(key: string): boolean {
+    const submission = submissions.get(key);
+    if (active.current.has(key) || !canRelease(submission) || !confirmReleaseWithoutReceipt()) return false;
+    setSubmissions((current) => {
+      if (current.get(key) !== submission) return current;
+      const next = new Map(current);
+      next.delete(key);
+      return next;
+    });
+    return true;
+  }
+
+  return { submissions, submit, recheck, retry, release };
 }
 
 export function canSubmit(submission: Submission | undefined): boolean {
   return submission === undefined || submission.phase === 'failed' || submission.phase === 'rejected';
+}
+
+export function canRecheck(submission: Submission | undefined): boolean {
+  return submission?.phase === 'unconfirmed' || canRetry(submission);
+}
+
+export function canRetry(submission: Submission | undefined): boolean {
+  return submission?.phase === 'acceptance-unconfirmed' && submission.command.clientOperationId !== undefined;
+}
+
+export function canRelease(submission: Submission | undefined): boolean {
+  return submission?.phase === 'acceptance-unconfirmed' && submission.command.clientOperationId === undefined;
+}
+
+export function isUnresolved(submission: Submission): boolean {
+  return submission.phase === 'unconfirmed' || submission.phase === 'checking' || submission.phase === 'acceptance-unconfirmed'
+    || submission.phase === 'checking-acceptance' || submission.phase === 'sending';
 }
