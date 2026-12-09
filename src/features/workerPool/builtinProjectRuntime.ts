@@ -30,7 +30,7 @@ import { initGitProvider } from '../../infra/git/index.js';
 import type { RemoteProjectRequest, RemoteProjectReply } from '../../core/worker-pool/remoteProtocol.js';
 import { prepareRemoteExecutionInput } from './remoteExecutionInput.js';
 import { resolveCurrentManagerAssignment } from '../manager/assignment.js';
-import { withManagerGithubAccount } from '../manager/githubAccount.js';
+import { withManagerGithubAccountAsync } from '../manager/githubAccount.js';
 import { conversationId } from '../../infra/conversations/identity.js';
 import { getGlobalConfigDir } from '../../infra/config/paths.js';
 import { GithubAccountUnavailableError } from '../../infra/github/account-context.js';
@@ -38,13 +38,15 @@ import { executionEnvironmentSecrets } from '../../shared/utils/execution-env.js
 import { TaskExecutionSupersededError } from '../../infra/task/taskExecutionOwnership.js';
 
 const log = createLogger('builtin-worker');
+const GITHUB_ACCOUNT_LOOKUP_LIMIT_MS = 10_000;
+const PROJECT_REQUEST_REPLY_MARGIN_MS = 5_000;
 
 export class BuiltinProjectRuntime implements WorkerProject {
   private readonly runner: TaskRunner;
   private readonly store: TaskStore;
   private config: { concurrency: number; ignoreExceed: boolean } | undefined;
   private readonly active = new Map<Promise<void>, string>();
-  private readonly starting = new Set<Promise<ProjectStartResult>>();
+  private readonly starting = new Set<Promise<unknown>>();
   private readonly controller = new AbortController();
   private lock: ProjectExecutionLock | undefined;
   private closing: Promise<void> | undefined;
@@ -64,7 +66,9 @@ export class BuiltinProjectRuntime implements WorkerProject {
     };
     this.runner = new TaskRunner(cwd, { goalTasksOnly: true, onAcquisitionError });
     this.store = new TaskStore(cwd, onAcquisitionError);
-    this.remoteTasks = new RemoteTaskLifecycle(cwd, this.store, (task, executionId) => prepareRemoteExecutionInput(cwd, task, executionId));
+    this.remoteTasks = new RemoteTaskLifecycle(cwd, this.store,
+      (task, executionId) => prepareRemoteExecutionInput(cwd, task, executionId),
+      (push, deadlineAt) => this.withAssignedGithubAccount(() => push(this.controller.signal), deadlineAt));
   }
 
   private resolveConfig(): { concurrency: number; ignoreExceed: boolean } {
@@ -153,7 +157,12 @@ export class BuiltinProjectRuntime implements WorkerProject {
     } catch (error) { return this.acquisitionFailed(error); }
   }
 
-  async remote(request: RemoteProjectRequest): Promise<RemoteProjectReply> {
+  remote(request: RemoteProjectRequest, deadlineAt?: number): Promise<RemoteProjectReply> {
+    const operation = this.requestRemote(request, deadlineAt);
+    return request.kind === 'claim' ? this.trackPreparation(operation) : operation;
+  }
+
+  private async requestRemote(request: RemoteProjectRequest, deadlineAt: number | undefined): Promise<RemoteProjectReply> {
     if (!this.remoteEnabled || this.controller.signal.aborted) throw new Error('Remote worker project is unavailable');
     if (request.kind === 'claim') {
       if (!resolveManagerConfig(this.cwd).autoRun) return { kind: 'claim', assignment: null };
@@ -170,7 +179,7 @@ export class BuiltinProjectRuntime implements WorkerProject {
     }
     try {
       this.config ??= this.resolveConfig();
-      const result = await this.remoteTasks.request(request, this.config.concurrency);
+      const result = await this.remoteTasks.request(request, this.config.concurrency, deadlineAt);
       if (result.kind === 'unreadable') {
         this.saveCompletion(this.runner.failUnreadableGoalTask(result.taskName));
         return { kind: 'claim', assignment: null };
@@ -179,13 +188,17 @@ export class BuiltinProjectRuntime implements WorkerProject {
     } finally { this.releaseIdleLock(); }
   }
 
-  start(taskName: string, workerName: string): Promise<ProjectStartResult> {
-    const operation = this.startTask(taskName, workerName).finally(() => {
-      this.starting.delete(operation);
+  start(taskName: string, workerName: string, deadlineAt?: number): Promise<ProjectStartResult> {
+    return this.trackPreparation(this.startTask(taskName, workerName, deadlineAt));
+  }
+
+  private trackPreparation<T>(operation: Promise<T>): Promise<T> {
+    const tracked = operation.finally(() => {
+      this.starting.delete(tracked);
       this.releaseIdleLock();
     });
-    this.starting.add(operation);
-    return operation;
+    this.starting.add(tracked);
+    return tracked;
   }
 
   private preparationFailed(error: unknown): ProjectStartResult {
@@ -201,7 +214,15 @@ export class BuiltinProjectRuntime implements WorkerProject {
     }
   }
 
-  private async startTask(taskName: string, workerName: string): Promise<ProjectStartResult> {
+  private async withAssignedGithubAccount<T>(action: () => Promise<T>, deadlineAt: number | undefined): Promise<T> {
+    const directory = getGlobalConfigDir();
+    const assignment = await resolveCurrentManagerAssignment({ kind: 'repository', repositoryDirectory: this.cwd }, directory);
+    const lookupLimit = Date.now() + GITHUB_ACCOUNT_LOOKUP_LIMIT_MS;
+    const lookupDeadline = deadlineAt === undefined ? lookupLimit : Math.min(lookupLimit, deadlineAt - PROJECT_REQUEST_REPLY_MARGIN_MS);
+    return withManagerGithubAccountAsync(directory, conversationId(assignment), action, this.controller.signal, lookupDeadline);
+  }
+
+  private async startTask(taskName: string, workerName: string, deadlineAt: number | undefined): Promise<ProjectStartResult> {
     if (this.controller.signal.aborted || !resolveManagerConfig(this.cwd).autoRun) return { kind: 'declined' };
     if (this.preparationFailure !== undefined) return this.preparationFailed(this.preparationFailure);
     const retry = this.retryPending();
@@ -228,12 +249,11 @@ export class BuiltinProjectRuntime implements WorkerProject {
         this.saveCompletion(failed);
         return { kind: 'declined' };
       }
-      const directory = getGlobalConfigDir();
-      const assignment = await resolveCurrentManagerAssignment({ kind: 'repository', repositoryDirectory: this.cwd }, directory);
+      const goalId = record.goal_id;
       try {
-        return await withManagerGithubAccount(directory, conversationId(assignment),
-          () => this.startAssignedTask(taskName, workerName, pending, record.goal_id!));
+        return await this.withAssignedGithubAccount(() => this.startAssignedTask(taskName, workerName, pending, goalId), deadlineAt);
       } catch (error) {
+        if (this.controller.signal.aborted) return { kind: 'declined' };
         if (!(error instanceof GithubAccountUnavailableError)) throw error;
         return this.preparationFailed(error);
       }

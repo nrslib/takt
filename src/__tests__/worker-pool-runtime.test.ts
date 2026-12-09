@@ -6,7 +6,7 @@ import { deferred } from './helpers/controlledDaemon.js';
 import { goalRecord } from './helpers/goal-fixtures.js';
 import { PrivateFileLockAcquisitionError } from '../shared/utils/private-file-lock.js';
 import { ProjectExecutionAlreadyRunningError } from '../infra/task/project-execution-lock.js';
-import { withManagerGithubAccount } from '../features/manager/githubAccount.js';
+import { withManagerGithubAccountAsync } from '../features/manager/githubAccount.js';
 import { GithubAccountUnavailableError } from '../infra/github/account-context.js';
 import { withExecutionEnvironment } from '../shared/utils/execution-env.js';
 import { TaskExecutionSupersededError } from '../infra/task/taskExecutionOwnership.js';
@@ -30,7 +30,7 @@ vi.mock('../infra/task/store.js', () => ({ TaskStore: class { read() { return { 
 vi.mock('../infra/goals/store.js', () => ({ GoalStore: class { getSync = doubles.goal; } }));
 vi.mock('../infra/config/index.js', () => ({ invalidateGlobalConfigCache: vi.fn(), resolveWorkflowConfigValues: () => ({ concurrency: 3, ignoreExceed: false }) }));
 vi.mock('../infra/config/managerConfig.js', () => ({ resolveManagerConfig: doubles.config }));
-vi.mock('../features/manager/githubAccount.js', () => ({ withManagerGithubAccount: vi.fn() }));
+vi.mock('../features/manager/githubAccount.js', () => ({ withManagerGithubAccountAsync: vi.fn() }));
 vi.mock('../infra/config/global/workspaceRegistry.js', async (original) => ({
   ...await original<typeof import('../infra/config/global/workspaceRegistry.js')>(),
   findWorkspaceForRepository: async () => undefined,
@@ -51,7 +51,7 @@ vi.mock('../infra/opencode/server-pool.js', async (original) => ({
 
 beforeEach(() => {
   vi.resetAllMocks();
-  vi.mocked(withManagerGithubAccount).mockImplementation(async (_directory, _managerId, action) => action());
+  vi.mocked(withManagerGithubAccountAsync).mockImplementation(async (_directory, _managerId, action) => action());
   doubles.preflight.mockResolvedValue(undefined);
   doubles.terminate.mockResolvedValue(undefined);
   doubles.cleanup.mockResolvedValue(undefined);
@@ -88,7 +88,7 @@ it('uses the project lock for a remote claim without preparing a provider or exe
   try {
     expect(await runtime.remote(request)).toEqual({ kind: 'claim', assignment: null });
     expect(doubles.acquire).toHaveBeenCalledExactlyOnceWith('/project', 'run');
-    expect(doubles.remoteRequest).toHaveBeenCalledExactlyOnceWith(request, 3);
+    expect(doubles.remoteRequest).toHaveBeenCalledExactlyOnceWith(request, 3, undefined);
     expect(doubles.preflight).not.toHaveBeenCalled();
     expect(doubles.execute).not.toHaveBeenCalled();
     expect(doubles.release).toHaveBeenCalledOnce();
@@ -135,7 +135,7 @@ it('rechecks unreadable remote input after the claim and publishes the saved ter
 
 it('leaves the task retryable and reports a preparation failure when the assigned account is unavailable', async () => {
   const failure = new GithubAccountUnavailableError('missing-account');
-  vi.mocked(withManagerGithubAccount).mockRejectedValueOnce(failure);
+  vi.mocked(withManagerGithubAccountAsync).mockRejectedValueOnce(failure);
   const failed = vi.fn();
   const runtime = new BuiltinProjectRuntime('/project', vi.fn(), failed);
   try {
@@ -147,11 +147,33 @@ it('leaves the task retryable and reports a preparation failure when the assigne
   } finally { await runtime.close(); }
 });
 
+it('declines a task when shutdown interrupts the assigned account lookup', async () => {
+  const lookupStarted = deferred<void>();
+  vi.mocked(withManagerGithubAccountAsync).mockImplementationOnce(async (_directory, _managerId, _action, signal) => {
+    lookupStarted.resolve();
+    return new Promise<never>((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    });
+  });
+  const failed = vi.fn();
+  const runtime = new BuiltinProjectRuntime('/project', vi.fn(), failed);
+  const starting = runtime.start('a', 'builtin');
+  try {
+    await lookupStarted.promise;
+    const closing = runtime.close();
+    await expect(starting).resolves.toEqual({ kind: 'declined' });
+    await closing;
+    expect(doubles.claim).not.toHaveBeenCalled();
+    expect(failed).not.toHaveBeenCalled();
+    expect(doubles.release).toHaveBeenCalledOnce();
+  } finally { await runtime.close(); }
+});
+
 it('redacts provider preparation errors before the failure callback leaves the account scope', async () => {
   const token = 'fixture-preparation-private-value';
   const failure = Object.assign(new Error(`Preparation failed: ${token}`), { stdout: token, cause: new Error(token) });
   doubles.preflight.mockRejectedValue(failure);
-  vi.mocked(withManagerGithubAccount).mockImplementation(async (_directory, _managerId, action) =>
+  vi.mocked(withManagerGithubAccountAsync).mockImplementation(async (_directory, _managerId, action) =>
     withExecutionEnvironment({ GH_TOKEN: token }, action));
   const failed = vi.fn<(error: unknown) => void>();
   const runtime = new BuiltinProjectRuntime('/project', vi.fn(), failed);

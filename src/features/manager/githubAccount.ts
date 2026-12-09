@@ -10,8 +10,9 @@ export function withManagerGithubAccount<T>(directory: string, managerId: string
   }, action);
 }
 
-export async function withManagerGithubAccountAsync<T>(directory: string, managerId: string, action: () => Promise<T>, signal: AbortSignal): Promise<T> {
+export async function withManagerGithubAccountAsync<T>(directory: string, managerId: string, action: () => Promise<T>,
+  signal: AbortSignal, deadlineAt?: number): Promise<T> {
   signal.throwIfAborted();
   const accounts = await readManagerGithubAccounts(directory);
-  return withGithubAccountAsync(Object.hasOwn(accounts, managerId) ? accounts[managerId] : undefined, action, signal);
+  return withGithubAccountAsync(Object.hasOwn(accounts, managerId) ? accounts[managerId] : undefined, action, signal, deadlineAt);
 }

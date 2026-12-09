@@ -633,6 +633,7 @@
     "src/__tests__/manager-workflow-images.test.ts",
     "src/__tests__/manager-workflow-selection.test.ts",
     "src/__tests__/manager-workspace-access.test.ts",
+    "src/__tests__/manager-workspace-operations.test.ts",
     "src/__tests__/mcp-enqueue-draft-pr.integration.test.ts",
     "src/__tests__/mcp-entrypoint.integration.test.ts",
     "src/__tests__/mcp-entrypoint.test.ts",

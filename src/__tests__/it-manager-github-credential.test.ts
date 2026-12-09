@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, existsSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -12,7 +15,7 @@ import { registerFixtureGoal } from './helpers/registered-goal.js';
 import { GoalStore } from '../infra/goals/store.js';
 import { getGlobalConfigDir } from '../infra/config/paths.js';
 import { conversationId } from '../infra/conversations/identity.js';
-import { goalId } from './helpers/goal-fixtures.js';
+import { goalId, goalRecord } from './helpers/goal-fixtures.js';
 import { firstTextContent } from './helpers/mcp-content.js';
 import { WorkflowEngine } from '../core/workflow/index.js';
 import { normalizeWorkflowConfig } from '../infra/config/loaders/workflowParser.js';
@@ -20,6 +23,9 @@ import { createDefaultSystemStepServices } from '../infra/workflow/system/Defaul
 import { initGitProvider } from '../infra/git/index.js';
 import { withManagerGithubAccount } from '../features/manager/githubAccount.js';
 import { runCommandQualityGate } from '../core/workflow/quality-gates/commandGateRunner.js';
+import { BuiltinProjectHost } from '../infra/worker-pool/projectHost.js';
+import { TaskRunner } from '../infra/task/runner.js';
+import { executionIdentity } from '../core/worker-pool/remoteProtocol.js';
 
 let root: string;
 beforeEach(() => {
@@ -30,6 +36,12 @@ const args = process.argv.slice(2);
 if (args[0] === 'auth' && args[1] === 'token') {
   if (process.env.GH_TOKEN || process.env.GITHUB_TOKEN) process.exit(90);
   if (args.at(-1) === 'missing') { process.stderr.write('untrusted-fixture-diagnostic'); process.exit(1); }
+  if (args.at(-1) === 'slow-account') {
+    require('node:fs').writeFileSync(${JSON.stringify(join(root, 'slow-lookup'))}, '');
+    process.on('SIGTERM', () => {});
+    setTimeout(() => process.stdout.write('fixture-slow-account-value'), 16_000);
+    return;
+  }
   process.stdout.write('fixture-' + args.at(-1) + '-value');
 } else if (args[0] === 'auth' && args[1] === 'git-credential' && args[2] === 'get') {
   process.stdout.write('username=x-access-token\\npassword=' + process.env.GH_TOKEN + '\\n\\n');
@@ -51,6 +63,127 @@ else if (args[0] === 'pr' && args[1] === 'create') {
   execFileSync('git', ['init', '--quiet', '-b', 'main', root]);
 });
 afterEach(() => { vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: true }); });
+
+function assignFixtureAccount(account: string): void {
+  const manager = conversationId({ kind: 'repository', repositoryDirectory: root });
+  writeFileSync(join(getGlobalConfigDir(), 'config.yaml'),
+    JSON.stringify({ provider: 'mock', daemon: { manager_github_accounts: { [manager]: account } } }));
+}
+
+function fixtureGit(...args: string[]): string {
+  return execFileSync('git', args, { cwd: root, stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' }).trim();
+}
+
+async function createFixtureWorkerGoal() {
+  fixtureGit('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '--allow-empty', '-m', 'fixture');
+  const goal = await new GoalStore(root).create(goalRecord());
+  fixtureGit('branch', goal.branch);
+  mkdirSync(join(root, '.takt', 'workflows'), { recursive: true });
+  writeFileSync(join(root, '.takt', 'config.yaml'), 'provider: mock\n');
+  writeFileSync(join(root, '.takt', 'workflows', 'held.yaml'),
+    'name: held\nsteps:\n  - name: hold\n    persona: coder\n    instruction: "{task}"\n    rules:\n      - condition: when(true)\n        next: COMPLETE\n');
+  return goal;
+}
+
+it('answers IPC during a stalled account lookup and lets the running sibling complete after preparation fails', async () => {
+  const goal = await createFixtureWorkerGoal();
+  const hook = join(root, 'hold.mjs');
+  writeFileSync(hook, `
+import { existsSync, writeFileSync } from 'node:fs';
+import { MockProvider } from ${JSON.stringify(new URL('../infra/providers/mock.ts', import.meta.url).href)};
+MockProvider.prototype.setup = (config) => ({ call: async () => {
+  writeFileSync('sibling-started', '');
+  while (!existsSync('release-sibling')) await new Promise(resolve => setTimeout(resolve, 20));
+  return { persona: config.name, status: 'done', content: 'completed', timestamp: new Date() };
+} });
+`);
+  vi.stubEnv('NODE_OPTIONS', `--import ${JSON.stringify(createRequire(import.meta.url).resolve('tsx/esm'))} --import ${JSON.stringify(pathToFileURL(hook).href)}`);
+  const runner = new TaskRunner(root);
+  const sibling = runner.addTask('running sibling', { goal_id: goal.id, workflow: 'held', worktree: false });
+  const next = runner.addTask('awaiting authentication', { goal_id: goal.id, workflow: 'held', worktree: false });
+  assignFixtureAccount('account-a');
+  const finished = vi.fn();
+  const host = new BuiltinProjectHost(root, getGlobalConfigDir(), finished);
+  try {
+    expect(await host.start(sibling.name, 'builtin')).toEqual({ kind: 'started' });
+    await vi.waitFor(() => expect(existsSync(join(root, 'sibling-started'))).toBe(true), { timeout: 15_000 });
+    assignFixtureAccount('slow-account');
+    let settled = false;
+    const preparing = host.start(next.name, 'builtin').finally(() => { settled = true; });
+    void preparing.catch(() => {});
+    await vi.waitFor(() => expect(existsSync(join(root, 'slow-lookup'))).toBe(true), { timeout: 15_000 });
+    expect(await host.inspect()).toMatchObject({ available: true });
+    expect(settled).toBe(false);
+    await expect(preparing).resolves.toMatchObject({ kind: 'preparation_failed', message: expect.stringContaining('slow-account') });
+    expect(runner.listTaskStateItems().find((task) => task.name === next.name)?.status).toBe('pending');
+    expect(runner.listTaskStateItems().find((task) => task.name === sibling.name)?.status).toBe('running');
+    expect(finished).not.toHaveBeenCalled();
+    writeFileSync(join(root, 'release-sibling'), '');
+    await vi.waitFor(() => expect(runner.listTaskStateItems().find((task) => task.name === sibling.name)?.status).toBe('completed'),
+      { timeout: 15_000 });
+  } finally {
+    writeFileSync(join(root, 'release-sibling'), '');
+    await host.close();
+  }
+}, 70_000);
+
+it.each(['success', 'missing-account', 'push-failure'] as const)('uses only the Manager credential for the initial remote base push (%s)', async (result) => {
+  const goal = await createFixtureWorkerGoal();
+  const origin = join(root, 'origin.git');
+  fixtureGit('init', '--bare', '--quiet', origin);
+  fixtureGit('remote', 'add', 'origin', origin);
+  const git = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+  writeFileSync(join(root, 'bin', 'git'), `#!${process.execPath}
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+if (args.includes('push')) {
+  fs.appendFileSync(${JSON.stringify(join(root, 'pushes'))}, 'push\\n');
+  if (process.env.GH_TOKEN !== 'fixture-account-a-value' || process.env.GITHUB_TOKEN !== 'fixture-account-a-value') {
+    process.stderr.write('unexpected GitHub account'); process.exit(92);
+  }
+  if (${result === 'push-failure'}) {
+    process.stderr.write('fixture rejected push: ' + process.env.GH_TOKEN); process.exit(93);
+  }
+}
+const result = require('node:child_process').spawnSync(${JSON.stringify(git)}, args, { stdio: 'inherit' });
+process.exit(result.status ?? 1);
+`, { mode: 0o700 });
+  const runner = new TaskRunner(root);
+  const task = runner.addTask('remote work', { goal_id: goal.id, workflow: 'held', worktree: false });
+  assignFixtureAccount(result === 'missing-account' ? 'missing' : 'account-a');
+  const host = new BuiltinProjectHost(root, getGlobalConfigDir(), vi.fn(), true);
+  try {
+    const claim = { kind: 'claim' as const, taskName: task.name, workerId: 'remote', registrationGeneration: randomUUID(),
+      requestId: 'first-claim', leaseExpiresAt: Date.now() + 60_000 };
+    if (result !== 'success') {
+      const failure = await host.remote(claim).catch((reason: unknown) => reason);
+      expect(failure).toBeInstanceOf(Error);
+      if (result === 'missing-account') {
+        expect((failure as Error).message).toMatch(/missing.*gh auth login/);
+        expect(existsSync(join(root, 'pushes'))).toBe(false);
+      } else {
+        expect((failure as Error).message).toContain('fixture rejected push: [REDACTED]');
+        expect((failure as Error).message).not.toContain('fixture-account-a-value');
+      }
+      expect(runner.listTaskStateItems().find((record) => record.name === task.name)?.status).toBe('pending');
+      return;
+    }
+    const reply = await host.remote(claim);
+    if (reply.kind !== 'claim' || reply.assignment === null) throw new Error('Expected remote assignment');
+    expect(JSON.stringify(reply)).not.toContain('fixture-account-a-value');
+    expect(fixtureGit('--git-dir', origin, 'rev-parse', goal.branch)).toBe(reply.assignment.originalSha);
+
+    assignFixtureAccount('missing');
+    const assignment = executionIdentity(reply.assignment);
+    expect(await host.remote({ kind: 'renew', assignment, now: Date.now(), leaseExpiresAt: Date.now() + 60_000 }))
+      .toMatchObject({ kind: 'updated', record: { status: 'running' } });
+    await host.remote({ kind: 'fail', assignment, reason: 'fixture interruption' });
+    runner.requeueTask(task.name, ['failed']);
+    expect(await host.remote({ ...claim, requestId: 'retry-claim' }))
+      .toMatchObject({ kind: 'claim', assignment: { taskName: task.name } });
+    expect(readFileSync(join(root, 'pushes'), 'utf8')).toBe('push\n');
+  } finally { await host.close(); }
+}, 45_000);
 
 it('uses the selected token through real Git credential resolution for direct and safe Git environments', async () => {
   for (const account of ['account-a', 'account-b']) await withGithubAccount(account, async () => {

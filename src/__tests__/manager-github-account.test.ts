@@ -175,6 +175,18 @@ it('passes the manager turn signal to assigned token retrieval', async () => {
   expect(execFileSync).not.toHaveBeenCalled();
 });
 
+it('stops before spawning gh if the assigned account lookup has no remaining IPC budget', async () => {
+  const id = `manager-${'e'.repeat(64)}`;
+  vi.mocked(readManagerGithubAccounts).mockResolvedValue({ [id]: 'account-a' });
+  const action = vi.fn(async () => {});
+  const error = await withManagerGithubAccountAsync('/config', id, action, new AbortController().signal, Date.now() - 1)
+    .catch((reason: unknown) => reason);
+  expect(error).toBeInstanceOf(GithubAccountUnavailableError);
+  expect(error).toMatchObject({ message: expect.stringContaining('account-a') });
+  expect(execFile).not.toHaveBeenCalled();
+  expect(action).not.toHaveBeenCalled();
+});
+
 it('keeps Codex MCP header credentials excluded while assigned GitHub credentials reach shells', () => {
   withExecutionEnvironment({ GH_TOKEN: 'assigned-github-value', GITHUB_TOKEN: 'assigned-github-value' }, () => {
     const result = buildCodexSessionConfig({ cwd: '/repo', permissionMode: 'full',
