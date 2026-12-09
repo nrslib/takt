@@ -183,15 +183,18 @@ export async function verifyQuintProposal(
       requiredTargets ??= quintFeedback?.targets;
       requiredAssertions ??= currentAssertions;
       const feedback = await interpretVerificationResult(proposal, event, machinePassed, requiredTargets, options, comments);
-      if (feedback.kind === 'feedback_error') return { kind: feedback.kind, message };
-      if (feedback.kind === 'accept' && machinePassed) return { kind: 'passed', message, verified: { quint: source, quintTrace } };
-      if (feedback.kind === 'repair') {
-        if (attempt > MAX_REPAIRS) return { kind: 'retry_limit', message };
-        source = feedback.source;
-      } else if ('message' in feedback) {
-        return { kind: feedback.kind, message: [feedback.message, message].join('\n\n') };
-      } else {
-        return { kind: 'feedback_error', message };
+      switch (feedback.kind) {
+        case 'accept':
+          return machinePassed ? { kind: 'passed', message, verified: { quint: source, quintTrace } } : { kind: 'feedback_error', message };
+        case 'repair':
+          if (attempt > MAX_REPAIRS) return { kind: 'retry_limit', message };
+          source = feedback.source;
+          break;
+        case 'needs_clarification':
+        case 'cannot_repair':
+          return { kind: feedback.kind, message: [feedback.message, message].join('\n\n') };
+        case 'feedback_error':
+          return { kind: feedback.kind, message };
       }
     } finally {
       cleanupFormalSpecVerificationArtifacts(result);
