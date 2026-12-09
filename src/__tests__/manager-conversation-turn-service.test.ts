@@ -318,6 +318,36 @@ describe('director pending proposal actions', () => {
     expect(f.request.mock.calls.filter(([request]) => request.kind === 'handoff_director_goal')).toEqual([]);
   });
 
+  it('preserves saved Quint and Alloy when revising only the selected Director proposal', async () => {
+    const f = fixture();
+    f.input.state.assignment = { kind: 'daemon' };
+    f.input.turn.conversationId = conversationId(f.input.state.assignment);
+    f.input.event.conversationId = f.input.turn.conversationId;
+    const { managerId, repositoryDirectory, ...initial } = directorSummary('案 A');
+    const quint = 'module Approved { /* agreed state */ action init = true }\n';
+    const alloy = '// agreed scope\nsig Finding {}\npred Reach { some Finding }\n';
+    const a = { proposalId: randomUUID(), revision: 1, managerId, repositoryDirectory, summary: {
+      ...initial, specifications: { quint, alloy, gherkin: 'Feature: 旧条件', quintTrace: 'saved trace' },
+    } };
+    const b = { ...a, proposalId: randomUUID(), summary: { ...initial, objective: '案 B',
+      specifications: { alloy: 'sig Other {}\n' } } };
+    f.input.state.proposals = [a, b];
+    f.input.event.event = humanMessage('案 A の受け入れ条件を変更して');
+    const gherkin = 'Feature: 新条件\n  Scenario: 更新した条件';
+    const alternative = { ...directorSummary('案 A 改訂'),
+      specifications: { gherkin, alloy: 'sig Finding {}\npred Reach { no Finding }' } };
+    f.execute.mockResolvedValueOnce(output({ kind: 'revise', proposalId: a.proposalId, revision: a.revision }, alternative));
+    const revised = { ...a, revision: 2, summary: {
+      ...initial, objective: '案 A 改訂', specifications: { gherkin, quint, alloy },
+    } };
+
+    const outcome = await f.service.execute(f.input, f.io);
+
+    expect(outcome).toMatchObject({ kind: 'completed', result: { kind: 'reply' } });
+    expect(outcome.change?.proposal?.proposals).toStrictEqual([revised, b]);
+    if (outcome.kind === 'completed') expect(outcome.proposalEvent?.proposals).toStrictEqual([revised]);
+  });
+
   it('asks which pending proposal to revise without changing either proposal', async () => {
     const { f, a, b } = await pair();
     f.execute.mockResolvedValueOnce({ ...output(null, null), message: '案 A と案 B のどちらですか？' });

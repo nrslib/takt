@@ -429,6 +429,11 @@ export function createConversationTurnService(configDirectory: string, runtime: 
                 const repositoryDirectory = await resolveAssignedProjectRoot(requested, manager);
                 validateManagerProposal(content);
                 validateGoalBranchReferences(repositoryDirectory, content.startBranch, content.integrationBranch);
+                const { quint, alloy } = selected?.summary.specifications ?? {};
+                if (quint !== undefined || alloy !== undefined) {
+                  content.specifications = { ...content.specifications,
+                    ...(quint === undefined ? {} : { quint }), ...(alloy === undefined ? {} : { alloy }) };
+                }
                 pending = { proposalId: selected === undefined ? randomUUID() : selected.proposalId,
                   revision: selected === undefined ? 1 : nextRevision(selected.revision), repositoryDirectory, managerId, summary: content };
                 proposals = replaceProposal(state.current, pending, action.kind === 'create');
