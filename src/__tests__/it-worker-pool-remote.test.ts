@@ -50,8 +50,12 @@ function readScannedText(path: string, taskQueueLockPath: string | undefined): s
   try {
     return readFileSync(path, 'utf8');
   } catch (error) {
-    // TaskStore releases this lock by unlinking it; the file only holds process identity.
-    if (path === taskQueueLockPath && privateFile.hasCode(error, 'ENOENT')) return undefined;
+    if (taskQueueLockPath !== undefined && privateFile.hasCode(error, 'ENOENT')) {
+      // Both the public lock and its temporary publication file may be unlinked after readdir.
+      const prefix = taskQueueLockPath + '.';
+      if (path === taskQueueLockPath || path.startsWith(prefix)
+        && /^[1-9]\d*\.[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.tmp$/u.test(path.slice(prefix.length))) return undefined;
+    }
     throw error;
   }
 }
@@ -71,6 +75,23 @@ function filesContaining(directory: string, value: string, taskQueueLockPath?: s
     return entry.isFile() && readScannedText(path, taskQueueLockPath)?.includes(value) ? [path] : [];
   });
 }
+
+it('scans queue lock contents while tolerating disappearance of only the queue lock and its publication file', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'takt-lock-scan-'));
+  const lock = join(directory, 'tasks.yaml.lock');
+  const suffix = '123.' + randomUUID() + '.tmp';
+  const temporary = lock + '.' + suffix;
+  try {
+    writeFileSync(temporary, 'lock contents');
+    expect(readScannedText(temporary, lock)).toBe('lock contents');
+    rmSync(temporary);
+
+    expect(readScannedText(lock, lock)).toBeUndefined();
+    expect(readScannedText(temporary, lock)).toBeUndefined();
+    expect(() => readScannedText(lock + '.other.tmp', lock)).toThrow(/ENOENT/);
+    expect(() => readScannedText(join(directory, 'other', 'tasks.yaml.lock.' + suffix), lock)).toThrow(/ENOENT/);
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
 
 it('keeps communication failures retryable while returning a terminal reason for authentication rejection', async () => {
   const token = 'private-test-token';

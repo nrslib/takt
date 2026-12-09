@@ -12,6 +12,7 @@ import { findUnicode17UnassignedCodePoint } from '../../shared/utils/unicode-17-
 import { unicodeDefaultCaseFoldNfc } from '../../shared/utils/unicode-default-case-fold.js';
 
 export const RESUME_ARTIFACTS_FILE_NAME = 'resume-artifacts.json';
+export const RESUME_REPORT_STAGING_PREFIX = '.reports-inherit-tmp-';
 export const REPORT_INTERNAL_NAMESPACE = '.takt-report-internal';
 export const REPORT_EXECUTIONS_DIRECTORY = `${REPORT_INTERNAL_NAMESPACE}/executions`;
 
