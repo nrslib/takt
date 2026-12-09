@@ -270,10 +270,12 @@ steps:
         next: write_tests
       - condition: ユーザーが質問をしている（実装タスクではない）
         next: COMPLETE
-      - condition: 要件が不明確、情報不足
+      - condition: >-
+          要件が不明確、情報不足、または承認済みの要件とモデルに矛盾がありタスク内の根拠から解消できず仕様の確認が必要
         next: ABORT
 
   - name: replan
+    pass_previous_response: true
     description: 実装・検証の不足と制約を整理し、実装の続行・独立レビュー・停止のいずれかを判断する
     input_reports:
       from_step: peer-review
@@ -293,7 +295,8 @@ steps:
     knowledge:
       $param: plan_knowledge
     instruction:
-      $param: replan_instruction
+      - $param: replan_instruction
+      - clarify-specification
     output_contracts:
       report:
         - name: plan.md
@@ -324,6 +327,7 @@ steps:
           (2) 上記の独立レビューへ渡す条件を満たさず、今回の必須条件についてプロジェクト内の作業では解消できない
           不可欠な外部操作・回答待ちだけが残るか、確認済みの根拠から要件が両立しない。
           未確認・失敗の報告だけでは該当しない。
+          承認済みの要件とモデルに確認済みの矛盾があり、タスク内の根拠から採用すべき振る舞いを決められない場合は仕様の確認が必要とする。
         next: ABORT
 
   - name: write_tests

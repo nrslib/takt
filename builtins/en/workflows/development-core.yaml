@@ -269,10 +269,12 @@ steps:
         next: write_tests
       - condition: The user is asking a question rather than requesting implementation
         next: COMPLETE
-      - condition: Requirements are unclear or information is insufficient
+      - condition: >-
+          Requirements are unclear, information is insufficient, or approved requirements conflict with the model and task evidence cannot resolve the conflict without specification clarification
         next: ABORT
 
   - name: replan
+    pass_previous_response: true
     description: Assess implementation and verification gaps and constraints, and decide whether to continue implementation, proceed to independent review, or stop.
     input_reports:
       from_step: peer-review
@@ -292,7 +294,8 @@ steps:
     knowledge:
       $param: plan_knowledge
     instruction:
-      $param: replan_instruction
+      - $param: replan_instruction
+      - clarify-specification
     output_contracts:
       report:
         - name: plan.md
@@ -328,6 +331,8 @@ steps:
           (2) The conditions for independent review above are not met, and either only an indispensable external action
           or answer that project-scoped work cannot resolve remains for a mandatory condition, or confirmed evidence
           shows the requirements are incompatible. An unverified or failed report alone is insufficient.
+          This includes a confirmed conflict between the approved requirements and model when task evidence cannot
+          establish the intended behavior and specification clarification is required.
         next: ABORT
 
   - name: write_tests
