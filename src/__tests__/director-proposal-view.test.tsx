@@ -307,11 +307,27 @@ it('verifies the inspected proposal without approving it and interrupts Quint fr
     proposalId: context.b.proposalId, revision: context.b.revision,
   }]));
   const operationId = await context.client.operation();
-  context.client.change({ state: { ...context.state, running: { kind: 'verify_summary_quint', operationId, generation: 1 } } });
+  context.client.change({ state: { ...context.state, running: { kind: 'verify_summary_quint', operationId, generation: 1,
+    verification: { proposalId: context.b.proposalId, revision: context.b.revision } } } });
   await vi.waitFor(() => expect(context.frame()).toContain(getLabel('manager.verifyProposalInterruptHint', 'en')));
   context.app.stdin.write(ESC);
   await vi.waitFor(() => expect(context.client.commands().at(-1)).toEqual({ kind: 'abort_turn', operationId, generation: 1 }));
   expect(context.client.getSnapshot().state?.proposals).toEqual([context.a, context.b]);
+});
+
+it('returns to the list when the inspected proposal has a newer revision than the running check', async () => {
+  const context = fixture();
+  await inspectSecond(context);
+  context.client.change({ state: { ...context.state, running: { kind: 'verify_summary_quint',
+    operationId: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', generation: 1,
+    verification: { proposalId: context.b.proposalId, revision: context.b.revision - 1 } } } });
+  await vi.waitFor(() => expect(context.frame()).toContain(getLabel('director.proposals.readOnlyHint', 'en')));
+  expect(context.frame()).not.toContain(getLabel('manager.verifyProposalInterruptHint', 'en'));
+
+  context.app.stdin.write(ESC);
+
+  await vi.waitFor(() => expect(context.frame()).toContain(getLabel('director.proposals.listHint', 'en')));
+  expect(context.client.commands()).toEqual([]);
 });
 
 it('suppresses repeated decisions while submission and its accepted operation are pending', async () => {

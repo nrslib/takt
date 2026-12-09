@@ -13,6 +13,17 @@ const choices: readonly Choice[] = ['approve_summary', 'verify_summary_quint', '
 type Navigation = { proposalId: string | null; detail: { revision: number; offset: number; choice: Choice | null } | null };
 type Operation = { operationId?: string };
 
+function verificationForDetail(view: Navigation | null, snapshot: ConversationClientSnapshot) {
+  if (view?.detail == null || snapshot.connection !== 'connected') return undefined;
+  const running = snapshot.state?.running;
+  if (running?.kind !== 'verify_summary_quint') return undefined;
+  const target = running.verification;
+  if (target === undefined || target.proposalId !== view.proposalId || target.revision !== view.detail.revision) return undefined;
+  if (!snapshot.state?.proposals.some((proposal) =>
+    proposal.proposalId === target.proposalId && proposal.revision === target.revision)) return undefined;
+  return running;
+}
+
 export function useDirectorProposals(
   client: Pick<ConversationIpcClient, 'getSnapshot' | 'submit'>,
   snapshot: ConversationClientSnapshot,
@@ -126,7 +137,8 @@ export function useDirectorProposals(
   };
   const offset = Math.min(navigation?.detail?.offset ?? 0, lastOffset);
   return {
-    navigation, waiting, canDecide, selected, readStatus, verifying: snapshot.state?.running?.kind === 'verify_summary_quint',
+    navigation, waiting, canDecide, selected, readStatus, verifying: verificationForDetail(navigation, snapshot) !== undefined,
+    readVerificationTurn: () => verificationForDetail(latest.current, client.getSnapshot()),
     entries: proposals.slice(pageStart, pageStart + pageSize).map((proposal) => ({
       proposalId: proposal.proposalId, revision: proposal.revision,
       objective: toSingleLineText(sanitizeSensitiveText(proposal.summary.objective)),

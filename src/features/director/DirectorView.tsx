@@ -264,8 +264,8 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
     if (exiting.current) return;
     if (key.ctrl && (input === 'c' || input === 'd')) { exiting.current = true; void images.stop(); onExit(); return; }
     if (images.hasPending()) { images.defer(() => currentHandlers.current?.handleInput(input, key)); return; }
-    const currentTurn = client.getSnapshot().state?.running;
-    if (proposals.isOpen() && key.escape && currentTurn?.kind === 'verify_summary_quint') {
+    const currentTurn = key.escape ? proposals.readVerificationTurn() : undefined;
+    if (currentTurn !== undefined) {
       void client.submit({ kind: 'abort_turn', operationId: currentTurn.operationId, generation: currentTurn.generation })
         .catch((error: unknown) => append(getErrorMessage(error)));
       return;

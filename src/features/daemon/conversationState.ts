@@ -32,8 +32,13 @@ function operationResultOf(outcome: Exclude<TurnOutcome, { kind: 'deferred' }>):
   return outcome.kind === 'completed' ? outcome.result : { kind: 'error', code: outcome.kind, message: outcome.message ?? 'Turn interrupted' };
 }
 
-function runningTurnKind(event: TurnEvent): 'verify_summary_quint' | 'turn' {
-  return event.kind === 'human_command' && event.command.kind === 'verify_summary_quint' ? event.command.kind : 'turn';
+function runningTurnState(turn: TurnIdentity, event: TurnEvent): RunningTurn['state'] {
+  const state = { operationId: turn.operationId, generation: turn.generation, startedAt: Date.now() };
+  if (event.kind === 'human_command' && event.command.kind === 'verify_summary_quint') {
+    const { proposalId, revision } = event.command;
+    return { ...state, kind: event.command.kind, verification: { proposalId, revision } };
+  }
+  return { ...state, kind: 'turn' };
 }
 
 interface RunningTurn {
@@ -114,15 +119,14 @@ export class DaemonConversations implements ConversationOwner {
 
   begin(turn: TurnIdentity, event: TurnEvent): Promise<void> {
     return this.ordered(turn.conversationId, async () => {
-      this.running.set(turn.conversationId, { state: { operationId: turn.operationId, generation: turn.generation,
-        kind: runningTurnKind(event), startedAt: Date.now() } });
+      this.running.set(turn.conversationId, { state: runningTurnState(turn, event) });
     });
   }
 
   async started(input: TurnStart): Promise<void> {
     await this.ordered(input.turn.conversationId, async () => {
       const { event, turn, state } = input;
-      const running = { operationId: turn.operationId, kind: runningTurnKind(event.event), generation: turn.generation, startedAt: Date.now() };
+      const running = runningTurnState(turn, event.event);
       this.running.set(turn.conversationId, { state: running });
       this.interrupted.delete(turn.conversationId);
       if (event.event.kind === 'human_command' && event.event.command.kind === 'message' && event.event.command.display !== false) {

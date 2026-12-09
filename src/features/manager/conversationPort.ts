@@ -30,7 +30,8 @@ export interface ConversationState {
   revision: number;
   proposals: ConversationRecord['proposals'];
   approvals: ConversationRecord['approvals'];
-  running: { operationId: string; kind: string; generation?: number; startedAt?: number } | null;
+  running: { operationId: string; kind: string; generation?: number; startedAt?: number;
+    verification?: { proposalId: string; revision: number } } | null;
   interrupted: boolean;
   queuedMessageCount?: number;
 }

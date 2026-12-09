@@ -205,7 +205,7 @@ it.each((['Manager', 'Director'] as const).flatMap((view) => [
   } finally { finish.resolve(); await fixture.settled(); }
 });
 
-it.each(['Manager', 'Director'] as const)('can interrupt Quint verification in %s using the daemon state and preserves the displayed proposal', async (view) => {
+it.each(['Manager', 'Director'] as const)('routes Esc during Quint verification in %s based on the displayed proposal', async (view) => {
   const release = deferred<void>();
   const verify = vi.spyOn(proposalVerification, 'verifyQuintProposal').mockImplementation(async (_proposal, _cwd, _lang, signal) => {
     signal.addEventListener('abort', () => release.resolve(), { once: true });
@@ -216,10 +216,11 @@ it.each(['Manager', 'Director'] as const)('can interrupt Quint verification in %
   if (view === 'Director') {
     client.close();
     const managerId = conversationId({ kind: 'repository', repositoryDirectory: repository });
+    let proposalCount = 0;
     vi.spyOn(directorManagers, 'resolveDirectorManager').mockResolvedValue(assignment);
     doubles.resolve.mockResolvedValue({ provider: 'mock', model: null, language: 'en', contextKey: 'director', executor: {
       execute: async () => ({ message: 'Proposal ready', summary: {
-        objective: 'Export CSV', acceptanceCriteria: ['Export a row'], constraints: [], outOfScope: [],
+        objective: 'Export CSV ' + ++proposalCount, acceptanceCriteria: ['Export a row'], constraints: [], outOfScope: [],
         repositoryDirectory: repository, managerId,
       }, proposalAction: { kind: 'create' }, sessionId: 'director', assignment: undefined }),
     } });
@@ -227,38 +228,70 @@ it.each(['Manager', 'Director'] as const)('can interrupt Quint verification in %
   }
   await client.connect(); await complete();
   if (view === 'Director') {
-    expect(await client.submit(makeGoalRequest('en'))).toMatchObject({ kind: 'accepted' });
-    await fixture.settled();
+    for (let index = 0; index < 2; index++) {
+      expect(await client.submit(makeGoalRequest('en'))).toMatchObject({ kind: 'accepted' });
+      await fixture.settled();
+    }
+    await waitFor(() => expect(client.getSnapshot().state?.proposals).toHaveLength(2));
   }
   const app = view === 'Director'
     ? render(createElement(DirectorView, { client, startedAt: Date.now(), lang: 'en', onExit() {} }))
     : await snapshotView();
+  const { proposals: pendingProposals, conversationId: currentId } = client.getSnapshot().state!;
+  const [pending, other] = pendingProposals;
+  const verifyAction = getLabel('manager.verifyProposalQuintAction', 'en');
+  const interruptHint = getLabel('manager.verifyProposalInterruptHint', 'en');
+  const listHint = getLabel('director.proposals.listHint', 'en');
+  const openList = async () => {
+    app.stdin.write('\x10');
+    await waitFor(() => expect(app.lastFrame()).toContain(listHint));
+  };
   try {
     if (view === 'Director') {
-      app.stdin.write('\x10');
-      await waitFor(() => expect(app.lastFrame()).toContain(getLabel('director.proposals.listHint', 'en')));
+      expect(other?.revision).toBe(pending!.revision);
+      await openList();
+      expect(await client.submit({ kind: 'verify_summary_quint', conversationId: currentId,
+        proposalId: pending!.proposalId, revision: pending!.revision })).toMatchObject({ kind: 'accepted' });
+    } else {
+      await waitFor(() => expect(app.lastFrame()).toContain(verifyAction));
+      app.stdin.write('\x1b[A');
+      app.stdin.write('\x1b[A');
       app.stdin.write('\r');
     }
-    await waitFor(() => expect(app.lastFrame()).toContain(getLabel('manager.verifyProposalQuintAction', 'en')));
-    const { proposals: [pending], conversationId: currentId } = client.getSnapshot().state!;
-    expect(pending).toBeDefined();
-    app.stdin.write('\x1b[A');
-    app.stdin.write(view === 'Director' ? '\x1b[B' : '\x1b[A');
-    app.stdin.write('\r');
     await waitFor(() => expect(verify).toHaveBeenCalledOnce());
     await waitFor(() => expect(client.getSnapshot().state?.running?.kind).toBe('verify_summary_quint'));
+    const signal = verify.mock.calls[0]![3];
     await client.refresh(); await complete();
     expect(client.getSnapshot().state?.running?.kind).toBe('verify_summary_quint');
-    await waitFor(() => expect(app.lastFrame()).toContain(view === 'Director'
-      ? getLabel('manager.verifyProposalInterruptHint', 'en') : getLabel('tui.ui.thinking', 'en')));
+
+    if (view === 'Director') {
+      app.stdin.write('\x1b[27u');
+      await waitFor(() => expect(app.lastFrame()).not.toContain(listHint));
+      expect(signal.aborted).toBe(false);
+
+      await openList();
+      app.stdin.write('\x1b[B');
+      app.stdin.write('\r');
+      await waitFor(() => expect(app.lastFrame()).toContain(getLabel('director.proposals.readOnlyHint', 'en')));
+      expect(app.lastFrame()).toContain(other!.proposalId);
+      expect(app.lastFrame()).not.toContain(interruptHint);
+      app.stdin.write('\x1b[27u');
+      await waitFor(() => expect(app.lastFrame()).toContain(listHint));
+      expect(signal.aborted).toBe(false);
+
+      expect(client.getSnapshot().state?.running?.verification).toEqual({ proposalId: pending!.proposalId, revision: pending!.revision });
+      app.stdin.write('\x1b[A');
+      app.stdin.write('\r');
+    }
+    await waitFor(() => expect(app.lastFrame()).toContain(view === 'Director' ? interruptHint : getLabel('tui.ui.thinking', 'en')));
     app.stdin.write('\x1b[27u');
-    await waitFor(() => expect(verify.mock.calls[0]![3].aborted).toBe(true));
+    await waitFor(() => expect(signal.aborted).toBe(true));
     await fixture.settled();
     await waitFor(() => {
-      expect(client.getSnapshot().state).toMatchObject({ proposals: [pending], running: null, interrupted: true });
-      expect(app.lastFrame()).toContain(getLabel('manager.verifyProposalQuintAction', 'en'));
+      expect(client.getSnapshot().state).toMatchObject({ proposals: pendingProposals, running: null, interrupted: true });
+      expect(app.lastFrame()).toContain(verifyAction);
     });
-    expect((await fixture.store.read(currentId))?.state.proposals).toEqual([pending]);
+    expect((await fixture.store.read(currentId))?.state.proposals).toEqual(pendingProposals);
   } finally { release.resolve(); await fixture.settled(); }
 });
 
