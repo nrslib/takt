@@ -86,7 +86,7 @@ footer a { display: inline-flex; align-items: center; min-height: 24px; color: v
 .toolbar nav button:is(:hover, [aria-current="page"]) { color: var(--ink); }
 .toolbar nav [aria-current="page"] { background: var(--selection); box-shadow: inset 0 -2px var(--quiet); }
 .toolbar .inbox-button { margin-inline-start: auto; }
-.inbox-button[aria-current="page"] { color: var(--ink); border-color: var(--quiet); background: var(--selection); }
+.inbox-button[aria-expanded="true"] { color: var(--ink); border-color: var(--quiet); background: var(--selection); }
 #inquiry-count { color: var(--notice-text); background: var(--notice); border-radius: 99px; padding: 1px 5px; }
 
 #surface { min-height: 480px; }
@@ -203,7 +203,31 @@ footer a { display: inline-flex; align-items: center; min-height: 24px; color: v
 #surface[data-view="board"] .messages { min-height: 0; max-height: none; overflow: visible; }
 #surface[data-view="board"] .composer textarea { max-height: min(25dvh, 140px); }
 
-.inbox { display: grid; gap: 20px; padding: 20px var(--space); max-width: 800px; }
+:root.director-inbox-open { overflow: hidden; }
+.inbox-drawer {
+  position: fixed;
+  inset: 0 0 0 auto;
+  width: min(480px, 100%);
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-inline-start: 1px solid var(--rule);
+  color: var(--ink);
+  background: var(--paper);
+  overflow: hidden;
+}
+.inbox-drawer[open] { display: flex; flex-direction: column; }
+.inbox-drawer::backdrop { background: #17191b60; }
+.inbox-drawer > .heading { flex: none; padding-block: 12px; }
+.inbox-content { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.inbox { display: grid; gap: 20px; padding: 20px var(--space); }
+@media (prefers-reduced-motion: no-preference) {
+  .inbox-drawer[open] { animation: inbox-enter 160ms ease-out; }
+  @keyframes inbox-enter { from { transform: translateX(100%); } }
+}
 .inquiry-section, .inquiry { display: grid; gap: 10px; }
 .inquiry { border-bottom: 1px solid var(--rule); padding-bottom: 12px; }
 .inquiry > summary { width: auto; margin-inline-start: 1.15em; list-style-position: outside; font-weight: 650; }
@@ -249,6 +273,7 @@ footer a { display: inline-flex; align-items: center; min-height: 24px; color: v
   :root { --dashboard-inset: 0px; }
   .dashboard, .toolbar { border-radius: 0; }
   .agent-layout { grid-template-columns: minmax(0, 1fr); }
+  .inbox-drawer { width: 100%; border-inline-start: 0; }
   #surface[data-board-chat] { display: flex; flex-direction: column; height: calc(100dvh - 59px); min-height: 0; }
   #surface[data-board-chat] .conversation { position: static; width: auto; min-height: 0; flex: 1; scroll-margin-top: 59px; border: 0; border-radius: 0; box-shadow: none; }
   #surface[data-board-chat] .board { display: none; }

@@ -1,4 +1,4 @@
-import { useId, useMemo, useRef, useState, type Ref } from 'react';
+import { useId, useMemo, useRef, useState } from 'react';
 import type { Inquiry } from '../../../../src/features/web-ui/director-api.js';
 import { MarkdownView, markdownPreview } from '../../shared/markdown-view.js';
 import { canSubmit, useDirectorOperations, type Submission } from '../../shared/operations.js';
@@ -17,10 +17,9 @@ function answerLabel(answer: SentAnswer): string {
   return `回答 #${answer.number} · ${SEND_TIME.format(answer.time)}`;
 }
 
-export function Inquiries({ inquiries, visible, headingRef, refresh }: {
+export function Inquiries({ inquiries, visible, refresh }: {
   inquiries: readonly Inquiry[];
   visible: boolean;
-  headingRef: Ref<HTMLHeadingElement>;
   refresh: () => void;
 }) {
   const [answers, setAnswers] = useState<ReadonlyMap<string, Answer>>(() => new Map());
@@ -92,8 +91,7 @@ export function Inquiries({ inquiries, visible, headingRef, refresh }: {
   }
 
   return (
-    <section id="inbox" aria-labelledby="inbox-title" hidden={!visible}>
-      <header className="heading"><h1 id="inbox-title" tabIndex={-1} ref={headingRef}>Inbox</h1></header>
+    <div className="inbox-content">
       <section className="inbox" id="inquiry-results" aria-label="送信した回答" hidden={offList.length === 0 && notices.length === 0}>
         {offList.map(([id, submission]) => {
           const answer = results.pending.get(id);
@@ -136,7 +134,7 @@ export function Inquiries({ inquiries, visible, headingRef, refresh }: {
           );
         })}
       </div>
-    </section>
+    </div>
   );
 }
 

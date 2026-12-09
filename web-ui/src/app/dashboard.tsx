@@ -15,14 +15,16 @@ import { useDashboardData, type GoalChat, type ScopedCursor } from './use-dashbo
 
 type View = { surface: 'conversation'; target: string }
   | { surface: 'board'; chat: GoalChat | null }
-  | { surface: 'agents' }
-  | { surface: 'inbox' };
+  | { surface: 'agents' };
 
 export function DirectorDashboard() {
   const [view, setView] = useState<View>({ surface: 'conversation', target: DIRECTOR });
+  const [inboxOpen, setInboxOpen] = useState(false);
   const [history, setHistory] = useState<ScopedCursor | null>(null);
   const [selection, setSelection] = useState<{ agent: string; task: string | null }>({ agent: DIRECTOR, task: null });
   const heading = useRef<HTMLHeadingElement>(null);
+  const inboxTrigger = useRef<HTMLButtonElement>(null);
+  const inbox = useRef<HTMLDialogElement>(null);
   const boardRegion = useRef<HTMLElement>(null);
   const boardHeading = useRef<HTMLHeadingElement>(null);
   const boardRows = useRef<HTMLDivElement>(null);
@@ -58,11 +60,31 @@ export function DirectorDashboard() {
     nextFocus.current = null;
   }, [view, surface, target]);
 
+  useLayoutEffect(() => {
+    if (!inboxOpen) return;
+    const root = inbox.current?.ownerDocument.documentElement;
+    if (root === undefined) return;
+    root.classList.add('director-inbox-open');
+    return () => root.classList.remove('director-inbox-open');
+  }, [inboxOpen]);
+
   function navigate(next: View, focus: 'heading' | { goalId: string } = 'heading') {
     nextFocus.current = focus;
     setHistory(null);
     setView(next);
     refresh();
+  }
+
+  function openInbox() {
+    if (inbox.current === null || inbox.current.open) return;
+    inbox.current.showModal();
+    setInboxOpen(true);
+  }
+
+  function restoreInboxTrigger() {
+    if (inbox.current?.open) return;
+    setInboxOpen(false);
+    inboxTrigger.current?.focus({ preventScroll: true });
   }
 
   function openGoal(selectedGoal: Goal) {
@@ -95,8 +117,8 @@ export function DirectorDashboard() {
           <button type="button" aria-current={surface === 'agents' ? 'page' : undefined}
             onClick={() => navigate({ surface: 'agents' })}>Agents</button>
         </nav>
-        <button className="inbox-button" type="button" aria-current={surface === 'inbox' ? 'page' : undefined}
-          onClick={() => navigate({ surface: 'inbox' })}>
+        <button ref={inboxTrigger} className="inbox-button" type="button" aria-haspopup="dialog" aria-controls="inbox"
+          aria-expanded={inboxOpen} onClick={openInbox}>
           Inbox <span id="inquiry-count" hidden={inventory.inquiries.length === 0}>{inventory.inquiries.length}</span>
         </button>
       </header>
@@ -119,13 +141,20 @@ export function DirectorDashboard() {
           onClose={() => { if (goal !== null) navigate({ surface: 'board', chat: null }, { goalId: goal.id }); }} onHistory={(cursor) => {
             if (scope !== null) setHistory(cursor === null ? null : { scope, cursor });
           }} refresh={refresh} />
-        <Inquiries inquiries={inventory.inquiries} visible={surface === 'inbox'} headingRef={surface === 'inbox' ? heading : null} refresh={refresh} />
         {observingAgents && <Agents inventory={inventory} workers={workers.workers} agent={agent} task={task} log={activity.log}
           workerAvailability={feedback.retry ? 'loading' : workers.availability} logError={activity.error} onRefresh={refresh}
           headingRef={heading} onAgent={(agent) => setSelection({ agent, task: null })}
           onTask={(task) => setSelection({ agent: agent.id, task })}
           onChat={(target) => navigate({ surface: 'conversation', target })} />}
       </main>
+
+      <dialog id="inbox" className="inbox-drawer" ref={inbox} aria-labelledby="inbox-title" onClose={restoreInboxTrigger}>
+        <header className="heading actions">
+          <h2 id="inbox-title">Inbox</h2>
+          <button type="button" aria-label="Inboxを閉じる" onClick={() => inbox.current?.close()}>×</button>
+        </header>
+        <Inquiries inquiries={inventory.inquiries} visible={inboxOpen} refresh={refresh} />
+      </dialog>
     </>
   );
 }
