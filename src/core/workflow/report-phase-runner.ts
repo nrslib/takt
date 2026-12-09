@@ -852,7 +852,8 @@ function buildRetryableFailureEventError(
 }
 
 const MAX_PROVIDER_ERROR_MESSAGE_CHARS = 300;
-const HOME_DIRECTORY_USER_REGEX = /((?:\/Users\/|\/home\/|\\{1,2}Users\\{1,2}))[^/\\\r\n\u2028\u2029"'<>]+/g;
+const HOME_DIRECTORY_USER_REGEX = /((?:(["'])|(?<![\w+./\\-]))(?:(?:file:\/\/)?\/(?:Users|home)\/|(?:[A-Za-z]:)?\\{1,2}Users\\{1,2}))([^/\\\r\n\u2028\u2029"'<>]+)/g;
+const DIAGNOSTIC_FIELD_REGEX = /(?<![ \t])[ \t]+[A-Za-z_][\w.-]*=/;
 const BARE_AUTH_CREDENTIAL_REGEX = /(\b(Bearer|Basic)[ \t]+)([A-Za-z0-9._~+/-]+=*)/gi;
 // A recognized home path can have a long suffix that resembles Base64.
 const LONG_BASE64_WITH_SLASH_REGEX = /(?<![\w+./\\-]|\/(?:Users|home)\/<user>)(?=[A-Za-z0-9+/]{32})[A-Za-z0-9+]*\/[A-Za-z0-9+/]*={0,2}(?![\w+/\\=-]|\.\w)/g;
@@ -879,7 +880,11 @@ function buildProviderErrorEventMessage(response: AgentResponse): string {
         ? prefix + REDACTED_VALUE
         : match
     ))
-    .replace(HOME_DIRECTORY_USER_REGEX, '$1<user>')
+    .replace(HOME_DIRECTORY_USER_REGEX, (_match, prefix: string, quote: string | undefined, userSegment: string) => {
+      const field = quote === undefined ? DIAGNOSTIC_FIELD_REGEX.exec(userSegment) : null;
+      const trailingFields = field === null ? '' : userSegment.slice(field.index);
+      return `${prefix}<user>${trailingFields}`;
+    })
     .replace(LONG_BASE64_WITH_SLASH_REGEX, (run) => hasLettersAndDigits(run) ? REDACTED_VALUE : run);
   const text = sanitizeSensitiveText(redacted)
     .replace(LONG_TOKEN_LIKE_REGEX, (run) => (

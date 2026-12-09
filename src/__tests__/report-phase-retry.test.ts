@@ -1424,6 +1424,11 @@ describe('runReportPhase retry with new session', () => {
       'upstream rejected /Aa1Bb2Cc3Dd4Ee5/Ff6Gg7Hh8Ii9Jj0 while connecting',
       /Aa1Bb2Cc3Dd4Ee5|Ff6Gg7Hh8Ii9Jj0/,
     ],
+    [
+      'a long Base64-like string containing a home directory prefix',
+      'upstream rejected Aa1Bb2Cc3Dd4Ee5/home/Ff6Gg7Hh8Ii9Jj0= while connecting',
+      /Aa1Bb2Cc3Dd4Ee5|\/home\/|Ff6Gg7Hh8Ii9Jj0/,
+    ],
     ['a macOS home directory user name', 'ENOENT: open /Users/alice/.takt/config.yaml', 'alice'],
     ['a Linux home directory user name', 'ENOENT: open /home/bob/.takt/config.yaml', 'bob'],
     ['a Windows home directory user name', 'ENOENT: open C:\\Users\\carol\\.takt\\config.yaml', 'carol'],
@@ -1462,9 +1467,15 @@ describe('runReportPhase retry with new session', () => {
     ['/home/Example Person/.takt/config.yaml', '/home/<user>/.takt/config.yaml'],
     ['C:\\\\Users\\\\Example Person\\\\.takt\\\\config.yaml', 'C:\\\\Users\\\\<user>\\\\.takt\\\\config.yaml'],
     ['/Users/Example Person', '/Users/<user>'],
+    [
+      '/Users/Example Person request_id=0f8fad5b-d9cb-469f-a165-70867728950e api_key=fixture-value',
+      '/Users/<user> request_id=0f8fad5b-d9cb-469f-a165-70867728950e api_key=[REDACTED]',
+    ],
     ['/home/Example Person\r\nPermission denied', '/home/<user> Permission denied'],
     ['C:\\Users\\Example Person', 'C:\\Users\\<user>'],
     ['"/Users/Example Person" Permission denied', '"/Users/<user>" Permission denied'],
+    ['"/Users/Example Person label=fixture/config.yaml"', '"/Users/<user>/config.yaml"'],
+    ['file:///home/Example Person/config.yaml', 'file:///home/<user>/config.yaml'],
     [
       '/Users/Example Person/workspaces/services/reports/worker3/config while reading /var/lib/takt/projects/worker3/config.yaml',
       '/Users/<user>/workspaces/services/reports/worker3/config while reading /var/lib/takt/projects/worker3/config.yaml',
