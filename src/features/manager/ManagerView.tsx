@@ -385,7 +385,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
   const submit = (text: string): void => {
     const discussing = finishDiscussion();
     const summaryRequest = discussing === null && text.trim() === MAKE_GOAL_COMMAND;
-    const proposalReference = discussing === null && !['/verify', CLEAR_COMMAND].includes(text.trim()) ? proposalDiscussion.take() : undefined;
+    const attachment = discussing === null && !['/verify', CLEAR_COMMAND].includes(text.trim()) ? proposalDiscussion.getTarget() : null;
     if (summaryRequest) setSummarizing(true);
     resetChoice();
     const sending = messageQueue.current.then(async () => {
@@ -396,6 +396,11 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
       if (prepared.kind === 'error') { append(prepared.message); return; }
       const command = summaryRequest ? makeGoalRequest(lang) : { kind: 'message' as const,
         text: discussing === null ? prepared.text : questionDiscussionMessage(discussing, prepared.text, lang) };
+      const proposalReference = proposalDiscussion.take(attachment);
+      if (proposalReference !== undefined) {
+        setPending((current) => current?.proposalId === proposalReference.proposalId
+          && current.revision === proposalReference.revision ? null : current);
+      }
       void send({ ...command, ...(proposalReference === undefined ? {} : { proposalReference }),
         ...(resolved.ids.length === 0 ? {} : { imageAttachmentIds: resolved.ids }) },
       (accepted) => {
@@ -569,7 +574,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     abortConfirmation, questionAnswer, summaryApproval, selection, selectTarget,
     confirmGoalOperation: (target) => changeGoal(target.kind, target.goal, true, target.retry), saveAnswer, submitProposal, openMenu,
     hasProposalAttachment: proposalDiscussion.target !== null,
-    clearProposalDiscussion: () => proposalDiscussion.take() !== undefined,
+    clearProposalDiscussion: () => proposalAttachment !== null && proposalDiscussion.detach(),
     isEpicsOpen: epics.isOpen, openEpics,
     handleEpicInput: (key) => epics.handleInput(key, Math.max(0, epicDetailLines.length - epicPageRows), epicPageRows),
     slashCompletion,

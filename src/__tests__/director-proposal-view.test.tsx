@@ -305,8 +305,17 @@ it.each([false, true])('attaches the displayed proposal to one Director message,
   await vi.waitFor(() => expect(context.frame()).toContain(idAndRevision));
   expect(context.client.commands()).toEqual([]);
   if (detach) {
+    context.client.change({ state: { ...context.state, running: { operationId: 'unrelated', generation: 1, kind: 'turn' } } });
     context.app.stdin.write(ESC);
     await vi.waitFor(() => expect(context.frame()).not.toContain(idAndRevision));
+    expect(context.client.commands()).toEqual([]);
+    context.client.change({ state: context.state });
+  } else {
+    context.app.stdin.write('/skill:bad:anything');
+    context.app.stdin.write(ENTER);
+    await vi.waitFor(() => expect(context.frame()).toContain(getLabel('tui.skills.tool', 'en', { tools: 'claude, codex, opencode' })));
+    expect(context.frame()).toContain(idAndRevision);
+    expect(context.client.commands()).toEqual([]);
   }
   for (const text of ['Discuss constraints', 'Next message']) {
     context.app.stdin.write(text);

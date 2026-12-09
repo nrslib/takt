@@ -39,7 +39,6 @@ export function useManagerSummaryApproval({ dismissSummary, discussProposal }: {
       if (selected.current === 'dismiss') dismiss(target);
       else if (selected.current === 'discuss') {
         discussProposal(target);
-        setPending(null);
         reset();
       } else {
         void submit(selected.current === 'approve' ? 'approve_summary' : 'verify_summary_quint', target);

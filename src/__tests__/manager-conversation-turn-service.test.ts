@@ -1943,6 +1943,38 @@ it('uses the machine result to repair the selected model and only saves the reve
   expect(cleanupFormalSpecVerificationArtifacts).toHaveBeenCalledTimes(2);
 });
 
+it.each(['corrects the check', 'weakens a helper'] as const)('compares a passing candidate with the original when it %s', async (change) => {
+  const f = existingQuintProposal();
+  const corrected = change === 'corrects the check';
+  const original = f.model.replace("count' = count + 1", "count' = if (count < 2) count + 1 else count")
+    .replace('val invCapacity = count <= 2', corrected ? 'val invCapacity = count < 2' : 'val capacityOK = count < 2 val invCapacity = capacityOK');
+  f.input.state.proposals[0]!.summary.specifications!.quint = original;
+  const repaired = corrected ? original.replace('val invCapacity = count < 2', 'val invCapacity = count <= 2')
+    : original.replace('val capacityOK = count < 2', 'val capacityOK = true');
+  const failure: FormalSpecVerificationResult = { ...modelFailed, quintFeedback: { targets: quintTargets,
+    modelIssue: { stage: 'run', message: 'Invariant violated at capacity', counterexample: '[{"count":0},{"count":1},{"count":2}]' } } };
+  vi.mocked(runFormalSpecVerification).mockResolvedValueOnce(failure).mockResolvedValueOnce(modelPassed);
+  doubles.generateQuint.mockResolvedValueOnce({ ...acceptQuintFeedback,
+    structuredOutput: { decision: 'repair', source: repaired, message: null } })
+    .mockImplementationOnce(async (argument) => {
+      const event = JSON.parse(argument);
+      expect(event).toMatchObject({ machinePassed: true, source: repaired, requiredTargets: quintTargets,
+        requirements: { acceptanceCriteria: f.proposal.summary.acceptanceCriteria },
+        original: { source: original, diagnostics: failure.quint, modelIssue: failure.quintFeedback?.modelIssue } });
+      return corrected ? acceptQuintFeedback : { ...acceptQuintFeedback,
+        structuredOutput: { decision: 'cannot_repair', source: null, message: 'The changed helper no longer checks capacity.' } };
+    });
+
+  const outcome = await f.service.execute(f.input, f.io);
+
+  if (corrected) {
+    expect(outcome.change?.proposal?.proposals[0]?.summary.specifications).toEqual({ quint: repaired, quintTrace: 'verified trace' });
+  } else {
+    expect(outcome).toMatchObject({ kind: 'completed', result: { kind: 'error', code: 'quint_cannot_repair' } });
+    expect(outcome.change?.proposal).toBeUndefined();
+  }
+});
+
 it('redacts known secret values in diagnostics and stops before checking a repair that contains one', async () => {
   const f = existingQuintProposal();
   const value = 'fixture-sensitive-value';
@@ -1993,7 +2025,7 @@ it.each([modelFailed, modelPassed])('reports conflicting requirements when the m
   expect(runFormalSpecVerification).toHaveBeenCalledTimes(1);
 });
 
-it.each(['limit', 'changedTargets', 'changedAssertion', 'skipped', 'interrupt'] as const)('does not save an unverified or weakened revision (%s)', async (scenario) => {
+it.each(['limit', 'changedTargets', 'skipped', 'interrupt'] as const)('does not save an unverified or weakened revision (%s)', async (scenario) => {
   const f = existingQuintProposal();
   let repairs = 0;
   doubles.generateQuint.mockImplementation(async () => {
@@ -2007,23 +2039,18 @@ it.each(['limit', 'changedTargets', 'changedAssertion', 'skipped', 'interrupt'] 
   if (scenario === 'skipped') verifier.mockResolvedValueOnce({ ...modelPassed, quint: { status: 'passed', verify: { status: 'skipped', message: 'Java unavailable' } } });
   if (scenario === 'changedTargets') verifier.mockResolvedValueOnce(modelFailed)
     .mockResolvedValueOnce({ ...modelPassed, quintFeedback: { targets: { ...quintTargets, invariants: [] } } });
-  if (scenario === 'changedAssertion') verifier
-    .mockResolvedValueOnce({ ...modelFailed, quintFeedback: { ...modelFailed.quintFeedback, targets: quintTargets, assertionKeys: { invCapacity: 'original' } } })
-    .mockResolvedValueOnce({ ...modelPassed, quintFeedback: { targets: quintTargets, assertionKeys: { invCapacity: 'replaced' } } });
-
   const outcome = await f.service.execute(f.input, f.io);
 
   const expected = {
     limit: { kind: 'completed', result: { kind: 'error', code: 'quint_retry_limit' } },
     changedTargets: { kind: 'completed', result: { kind: 'error', code: 'quint_targets_changed' } },
-    changedAssertion: { kind: 'completed', result: { kind: 'error', code: 'quint_targets_changed' } },
     skipped: { kind: 'completed', result: { kind: 'error', code: 'quint_checker_error' } },
     interrupt: { kind: 'interrupted' },
   }[scenario];
   expect(outcome).toMatchObject(expected);
   expect(outcome.change?.proposal).toBeUndefined();
-  expect(verifier).toHaveBeenCalledTimes({ limit: 3, changedTargets: 2, changedAssertion: 2, skipped: 1, interrupt: 1 }[scenario]);
-  expect(doubles.generateQuint).toHaveBeenCalledTimes({ limit: 3, changedTargets: 1, changedAssertion: 1, skipped: 0, interrupt: 1 }[scenario]);
+  expect(verifier).toHaveBeenCalledTimes({ limit: 3, changedTargets: 2, skipped: 1, interrupt: 1 }[scenario]);
+  expect(doubles.generateQuint).toHaveBeenCalledTimes({ limit: 3, changedTargets: 1, skipped: 0, interrupt: 1 }[scenario]);
 });
 
 it.each(['manager', 'director'] as const)('delivers an attached proposal to the selected %s conversation and preserves its revision', async (role) => {

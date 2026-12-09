@@ -124,7 +124,7 @@ Workspaces without either marker become eligible for cleanup after more than one
 
 ## Manager goals and formal specifications
 
-Manager and Director use Gherkin for implementation proposals created with `/make-goal`. In TUI or Slack, choose **Verify with Quint** on a proposal to verify its existing Quint or generate one from the proposal. After successful verification, any new Quint source appears in a revised proposal. Review the proposal and choose **Register goal** to approve it. The run receives the same source that was verified and approved.
+Manager and Director use Gherkin for implementation proposals created with `/make-goal`. Choose **Verify with Quint** on a proposal to check its existing Quint model or generate one from the proposal. In the TUI, TAKT can repair and recheck model defects up to twice when the changes preserve the agreed requirements. If clarification is needed or verification cannot finish, the conversation reports the reason and the original proposal is kept. On success, the verified source and trace are saved in a new revision. To discuss the requirements in the TUI, choose **Discuss this goal** to attach the proposal ID and revision to your next message. Slack checks the current proposal and reports the result. Review the proposal and choose **Register goal** to approve it. The run receives the verified and approved source.
 
 Development and implementation goals use Gherkin for important observable behavior where a misunderstanding would change the result. Do not repeat those expected outcomes in acceptance criteria. Gherkin keywords are English; descriptions may use the conversation language. Goals for research, documentation, operations, or other non-implementation work do not use Gherkin.
 

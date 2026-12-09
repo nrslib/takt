@@ -115,11 +115,11 @@ export function useManagerInput({
       browseTools(key.ctrl ? 'toggle' : key.pageUp ? 'previous' : 'next');
       return;
     }
+    if (key.escape && clearProposalDiscussion()) return;
     if (active.current && key.escape) {
       abortTurn();
       return;
     }
-    if (key.escape && clearProposalDiscussion()) return;
     if (isRegistering() && key.escape) {
       return;
     }

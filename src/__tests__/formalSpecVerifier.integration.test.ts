@@ -20,9 +20,10 @@ const { spawnedProcessCalls } = vi.hoisted(() => ({
   spawnedProcessCalls: [] as Array<{ command: string; args: readonly string[] }>,
 }));
 
-const { fakeQuintVerify, fakeQuintRunDiagnostic } = vi.hoisted(() => ({
-  fakeQuintVerify: { mode: 'passthrough' as 'passthrough' | 'passed' | 'failed' },
+const { fakeQuintVerify, fakeQuintRunDiagnostic, fakeQuintRunReport } = vi.hoisted(() => ({
+  fakeQuintVerify: { mode: 'passthrough' as 'passthrough' | 'passed' | 'failed' | 'tlc-violation' | 'tlc-setup-error' },
   fakeQuintRunDiagnostic: { enabled: false },
+  fakeQuintRunReport: { enabled: false },
 }));
 
 vi.mock('../shared/utils/spawn.js', async () => {
@@ -46,18 +47,20 @@ vi.mock('../shared/utils/spawn.js', async () => {
           args[4],
         );
       }
+      if (fakeQuintRunReport.enabled && args[1][1] === 'run') {
+        const output = args[1][args[1].indexOf('--out') + 1]!;
+        const report = { stage: 'running', errors: [{ explanation: '[QNT404] Invalid argument expression', locs: [] }] };
+        return actual.spawnManagedProcess(process.execPath,
+          ['-e', 'require("node:fs").writeFileSync(process.argv[1], process.argv[2]); process.exit(1)', output, JSON.stringify(report)],
+          args[2], args[3], args[4]);
+      }
       if (fakeQuintVerify.mode !== 'passthrough' && args[1][1] === 'verify') {
-        const exitCode = fakeQuintVerify.mode === 'failed' ? 1 : 0;
-        const script = exitCode === 0
-          ? 'process.exit(0)'
-          : "process.stderr.write('counterexample'); process.exit(1)";
-        return actual.spawnManagedProcess(
-          process.execPath,
-          ['-e', script],
-          args[2],
-          args[3],
-          args[4],
-        );
+        const mode = fakeQuintVerify.mode;
+        const script = mode === 'passed' ? 'process.exit(0)'
+          : mode === 'tlc-violation' ? 'console.log("Error: Temporal property propSafe is violated."); console.log("State 2: count = 2"); console.log("[violation] Found an issue (1ms)."); console.error("error: found a counterexample"); process.exit(1)'
+            : mode === 'tlc-setup-error' ? 'console.log("[failure] TLC encountered an error"); console.error("error: Failed to spawn TLC: java does not exist"); process.exit(1)'
+              : 'process.stderr.write("counterexample"); process.exit(1)';
+        return actual.spawnManagedProcess(process.execPath, ['-e', script], args[2], args[3], args[4]);
       }
       return actual.spawnManagedProcess(...args);
     },
@@ -432,6 +435,7 @@ beforeEach(() => {
   spawnedProcessCalls.length = 0;
   fakeQuintVerify.mode = 'passthrough';
   fakeQuintRunDiagnostic.enabled = false;
+  fakeQuintRunReport.enabled = false;
   vi.stubEnv('TAKT_ALLOY_CONCURRENCY', undefined);
   vi.stubEnv('TAKT_ALLOY_HEAP', undefined);
   vi.stubEnv('TAKT_ALLOY_STACK', undefined);
@@ -441,12 +445,12 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllEnvs());
 
 describe('bundled Quint CLI verification boundary', () => {
-  it('reports the real Quint counterexample and detects a rewritten assertion across model revisions', async () => {
+  it('reports the real Quint counterexample and retains the invariant target after correcting its expression', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'takt-quint-feedback-'));
     fakeQuintVerify.mode = 'passed';
     const source = [
       'module Counter {', '  var count: int', "  action init = count' = 0",
-      "  action step = count' = count + 1", '  val invCapacity = count <= 2', '}',
+      "  action step = count' = (if (count < 2) count + 1 else count)", '  val invCapacity = count < 2', '}',
     ].join('\n');
     const options = { modelCheckTimeoutSeconds: 2, captureQuintTrace: true, captureQuintFeedback: true };
     const check = (quint: string) => runFormalSpecVerification({ quint: [quint], alloy: [] }, directory, options);
@@ -455,19 +459,51 @@ describe('bundled Quint CLI verification boundary', () => {
       expect(violated.quintFeedback?.modelIssue).toMatchObject({ stage: 'run', counterexample: expect.any(String) });
       const counterexample = JSON.parse(violated.quintFeedback!.modelIssue!.counterexample!);
       expect(counterexample.at(-1).args.slice(0, 2)).toEqual([
-        expect.objectContaining({ kind: 'str', value: 'count' }), expect.objectContaining({ kind: 'int', value: 3 }),
+        expect.objectContaining({ kind: 'str', value: 'count' }), expect.objectContaining({ kind: 'int', value: 2 }),
       ]);
 
-      const repaired = await check(source.replace("count' = count + 1", "count' = (if (count < 2) count + 1 else count)"));
-      const weaker = await check(source.replace('invCapacity = count <= 2', 'invCapacity = true'));
+      const repaired = await check(source.replace('invCapacity = count < 2', 'invCapacity = count <= 2'));
       expect(repaired.quintTrace).toEqual(expect.any(String));
-      expect(repaired.quintFeedback?.assertionKeys?.invCapacity).toEqual(violated.quintFeedback?.assertionKeys?.invCapacity);
-      expect(weaker.quintFeedback?.assertionKeys?.invCapacity).not.toEqual(violated.quintFeedback?.assertionKeys?.invCapacity);
+      expect(repaired.quintFeedback?.targets).toEqual(violated.quintFeedback?.targets);
     } finally {
       fakeQuintVerify.mode = 'passthrough';
       rmSync(directory, { recursive: true, force: true });
     }
   });
+
+  it.each(['run-argument', 'tlc-violation', 'tlc-model-error', 'tlc-setup-error'] as const)(
+    'routes Quint %s diagnostics without confusing a checker failure with a model defect', async (scenario) => {
+      const directory = mkdtempSync(join(tmpdir(), 'takt-quint-feedback-classify-'));
+      if (scenario === 'run-argument') fakeQuintRunReport.enabled = true;
+      if (scenario === 'tlc-violation' || scenario === 'tlc-setup-error') fakeQuintVerify.mode = scenario;
+      const source = [
+        'module Counter {', '  var count: int', "  action reset = count' = 0", '  action init = reset',
+        scenario === 'tlc-model-error' ? '  action step = reset' : "  action step = count' = count",
+        '  temporal propSafe = always(count <= 1)', '}',
+      ].join('\n');
+      try {
+        const result = await runFormalSpecVerification({ quint: [source], alloy: [] }, directory,
+          { modelCheckTimeoutSeconds: 10, captureQuintTrace: true, captureQuintFeedback: true });
+        if (scenario === 'run-argument') {
+          expect(result.quintFeedback?.modelIssue).toMatchObject({ stage: 'run', message: expect.stringContaining('Invalid argument expression') });
+          return;
+        }
+        const verifyCall = spawnedProcessCalls.find(({ args }) => args[1] === 'verify');
+        expect(verifyCall?.args).toContain('tlc');
+        expect(verifyCall?.args).not.toContain('--out');
+        if (scenario === 'tlc-violation') {
+          expect(result.quintFeedback?.modelIssue).toMatchObject({ stage: 'verify', counterexample: expect.stringContaining('State 2: count = 2') });
+        } else if (scenario === 'tlc-model-error') {
+          expect(result.quintFeedback?.modelIssue).toMatchObject({ stage: 'verify', message: expect.stringContaining('QNT409') });
+        } else {
+          expect(result.quint.verify?.message).toContain('Failed to spawn TLC');
+          expect(result.quintFeedback?.modelIssue).toBeUndefined();
+        }
+      } finally {
+        rmSync(directory, { recursive: true, force: true });
+      }
+    },
+  );
 
   it('replays an approved, seed-stable ITF through a project command and rejects mismatches', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'takt-quint-replay-'));

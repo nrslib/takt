@@ -12,12 +12,11 @@ export function useProposalDiscussion() {
     latest.current = next;
     setTarget(next);
   };
-  const take = (): ProposalReference | undefined => {
-    const current = latest.current;
-    if (current === null) return undefined;
+  const take = (current: Target | null): ProposalReference | undefined => {
+    if (current === null || latest.current !== current) return undefined;
     latest.current = null;
     setTarget(null);
     return { proposalId: current.proposalId, revision: current.revision };
   };
-  return { target, select, take };
+  return { target, select, take, getTarget: () => latest.current, detach: () => take(latest.current) !== undefined };
 }

@@ -240,7 +240,7 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
   };
   usePaste(pasteText);
   const sendMessage = (text: string, target: PendingQuestion | null): void => {
-    const proposalReference = target === null ? proposalDiscussion.take() : undefined;
+    const attachment = target === null ? proposalDiscussion.getTarget() : null;
     const sending = messageQueue.current.then(async () => {
       if (!mounted.current || exiting.current) return;
       const resolved = await images.resolve(text);
@@ -254,6 +254,7 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
       const command = target === null && trimmed === MAKE_GOAL_COMMAND ? makeGoalRequest(lang) : { kind: 'message' as const,
         text: target === null ? prepared.text : questionDiscussionMessage(target, prepared.text, lang),
       };
+      const proposalReference = proposalDiscussion.take(attachment);
       const result = await client.submit({ ...command, ...(proposalReference === undefined ? {} : { proposalReference }),
         ...(resolved.ids.length === 0 ? {} : { imageAttachmentIds: resolved.ids }),
       }, (id) => { displayedMessages.current.add(id); });
@@ -339,10 +340,10 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
       tools.browse(key.pageUp ? 'previous' : 'next', toolHeight);
       return;
     }
+    if (key.escape && proposalAttachment !== null && proposalDiscussion.detach()) return;
     if (completion.handleInput(key, (text) => edit(replaceEditorText(editorRef.current, text)))) return;
     if (key.escape) {
       const running = snapshot.state?.running;
-      if (running == null && proposalDiscussion.take() !== undefined) return;
       if (running !== undefined && running !== null) void client.submit({ kind: 'abort_turn', operationId: running.operationId, generation: running.generation })
         .then((result) => { if (result.kind === 'error') append(result.message); })
         .catch((error: unknown) => append(getErrorMessage(error)));

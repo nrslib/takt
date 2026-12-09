@@ -31,28 +31,50 @@ describe.each(['ja', 'en'] as const)('goal proposal confirmation in %s', (lang) 
     ]));
   });
 
-  it.each([false, true])('attaches the selected proposal to one message, with Esc detachment=%s', async (detach) => {
+  it('keeps the attachment after failed input preparation and sends it with only one message', async () => {
     const context = mount(lang);
     await showProposal(context);
     for (let index = 0; index < 3; index++) context.app.stdin.write(UP);
     context.app.stdin.write(ENTER);
     await waitFor(() => expect(context.app.lastFrame()).toContain('aaaaaaaa v4'));
     expect(context.client.commands()).toEqual([]);
-    if (detach) {
-      context.app.stdin.write(ESC);
-      await waitFor(() => expect(context.app.lastFrame()).not.toContain('aaaaaaaa v4'));
-    }
+    await typeAndSubmit(context, '/skill:bad:anything');
+    await waitFor(() => expect(context.app.lastFrame()).toContain(getLabel('tui.skills.tool', lang, { tools: 'claude, codex, opencode' })));
+    expect(context.app.lastFrame()).toContain('aaaaaaaa v4');
+    expect(context.client.commands()).toEqual([]);
     context.app.stdin.write('Discuss constraints');
     await waitFor(() => expect(promptFrame(context)).toContain('Discuss constraints'));
     context.app.stdin.write(ENTER);
     const firstCommand = { kind: 'message', text: 'Discuss constraints',
-      ...(detach ? {} : { proposalReference: { proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4 } }) };
+      proposalReference: { proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4 } };
     await waitFor(() => expect(context.client.commands()).toEqual([firstCommand]));
     await finish(context, 'Discussion received');
     context.app.stdin.write('Next message');
     await waitFor(() => expect(promptFrame(context)).toContain('Next message'));
     context.app.stdin.write(ENTER);
     await waitFor(() => expect(context.client.commands()).toEqual([firstCommand, { kind: 'message', text: 'Next message' }]));
+  });
+
+  it('detaches before interrupting an unrelated turn and restores the proposal actions', async () => {
+    const context = mount(lang);
+    await showProposal(context);
+    for (let index = 0; index < 3; index++) context.app.stdin.write(UP);
+    context.app.stdin.write(ENTER);
+    await waitFor(() => expect(context.app.lastFrame()).toContain('aaaaaaaa v4'));
+    const state = context.client.getSnapshot().state!;
+    context.client.change({ state: { ...state, running: { operationId: 'unrelated', generation: 1, kind: 'turn' } } });
+
+    context.app.stdin.write(ESC);
+    await waitFor(() => expect(context.app.lastFrame()).not.toContain('aaaaaaaa v4'));
+    expect(context.client.commands()).toEqual([]);
+    context.client.change({ state });
+    await waitFor(() => expect(context.app.lastFrame()).toContain(getLabel('manager.verifyProposalQuintAction', lang)));
+    context.app.stdin.write(UP);
+    context.app.stdin.write(UP);
+    context.app.stdin.write(ENTER);
+    await waitFor(() => expect(context.client.commands()).toEqual([
+      { kind: 'verify_summary_quint', proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, conversationId: managerConversationId },
+    ]));
   });
 
   it('does not dismiss the revised proposal while composing a message attached to the prior revision', async () => {

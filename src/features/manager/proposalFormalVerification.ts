@@ -95,7 +95,7 @@ async function generateQuintForProposal(proposal: PendingSummary, options: Verif
 
 async function interpretVerificationResult(
   proposal: PendingSummary, { result, ...event }: VerificationResultEvent, machinePassed: boolean,
-  targets: Targets | undefined, options: VerificationOptions, comments: boolean,
+  targets: Targets | undefined, original: VerificationResultEvent | undefined, options: VerificationOptions, comments: boolean,
 ) {
   const interpret = createProposalModelAgent(options, comments, 'quint-proposal-feedback', 'goal_quint_feedback');
   const response = await interpret({
@@ -103,7 +103,9 @@ async function interpretVerificationResult(
     requirements: proposalRequirements(proposal),
     requiredTargets: targets,
     machinePassed,
-    preserveCheckExpressions: result.quintFeedback?.assertionKeys !== undefined,
+    ...(original === undefined ? {} : { original: {
+      source: original.source, diagnostics: original.result.quint, modelIssue: original.result.quintFeedback?.modelIssue,
+    } }),
     modeledTargets: result.quintFeedback?.targets,
     diagnostics: result.quint,
     modelIssue: result.quintFeedback?.modelIssue,
@@ -151,7 +153,7 @@ export async function verifyQuintProposal(
   const { comments, modelCheckTimeoutSeconds } = resolveFormalSpecConfigurationWithoutPrompt(proposal.repositoryDirectory);
   let source = proposal.summary.specifications?.quint ?? await generateQuintForProposal(proposal, options, comments);
   let requiredTargets: Targets | undefined;
-  let requiredAssertions: QuintVerificationFeedback['assertionKeys'];
+  let original: VerificationResultEvent | undefined;
   for (let attempt = 1; ; attempt++) {
     if (repair && redactExecutionSecrets(source) !== source) {
       return { kind: 'sensitive_source', message: getLabel('manager.verifyProposalRevision', language, { revision: String(proposal.revision) }) };
@@ -173,21 +175,19 @@ export async function verifyQuintProposal(
           ? { kind: 'passed', message, verified: { quint: source, quintTrace } }
           : { kind: 'reported', message };
       }
-      const currentAssertions = quintFeedback?.assertionKeys;
-      if (missingTargets(requiredTargets, quintFeedback?.targets) || requiredAssertions !== undefined && currentAssertions !== undefined
-        && Object.entries(requiredAssertions).some(([name, key]) => currentAssertions[name] !== key)) {
+      if (missingTargets(requiredTargets, quintFeedback?.targets)) {
         return { kind: 'targets_changed', message };
       }
       const machinePassed = passed && quint.verify?.status === 'passed' && quintFeedback?.targets !== undefined;
       if (!machinePassed && quintFeedback?.modelIssue === undefined) return { kind: 'checker_error', message };
       requiredTargets ??= quintFeedback?.targets;
-      requiredAssertions ??= currentAssertions;
-      const feedback = await interpretVerificationResult(proposal, event, machinePassed, requiredTargets, options, comments);
+      const feedback = await interpretVerificationResult(proposal, event, machinePassed, requiredTargets, original, options, comments);
       switch (feedback.kind) {
         case 'accept':
           return machinePassed ? { kind: 'passed', message, verified: { quint: source, quintTrace } } : { kind: 'feedback_error', message };
         case 'repair':
           if (attempt > MAX_REPAIRS) return { kind: 'retry_limit', message };
+          original ??= event;
           source = feedback.source;
           break;
         case 'needs_clarification':
