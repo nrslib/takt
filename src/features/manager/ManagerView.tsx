@@ -107,7 +107,8 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
   const contentWidth = Math.max(1, (columns ?? 80) - 6);
   const bodyWidth = Math.max(1, (columns ?? 80) - 4);
   const ja = lang === 'ja';
-  const isRegistering = (): boolean => proposalOperation.current !== null;
+  const isRegistering = (current = client.getSnapshot()): boolean =>
+    proposalOperation.current !== null || current.state?.running?.kind === 'verify_summary_quint';
   const resetChoice = (): void => { selected.current = false; setApprove(false); };
   const abortConfirmation = useManagerAbortConfirmation({ selected, setApprove, resetChoice });
   const { abortTarget, setAbortTarget } = abortConfirmation;
@@ -346,7 +347,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
   const submitProposal = async (kind: 'approve_summary' | 'verify_summary_quint', revision: number): Promise<void> => {
     const current = client.getSnapshot();
     if (current.connection !== 'connected' || current.readStatus !== 'complete'
-      || isRegistering() || current.state?.pending?.revision !== revision) return;
+      || isRegistering(current) || current.state?.pending?.revision !== revision) return;
     const conversationId = current.state.conversationId;
     proposalOperation.current = { operationId: null };
     resetChoice();
@@ -446,7 +447,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     },
     notice: setImageNotice,
   });
-  const summaryVisible = !epicsOpen && !isRegistering() && pending !== null && selection.selection === null && !questionInput && abortTarget === null;
+  const summaryVisible = !epicsOpen && !isRegistering(snapshot) && pending !== null && selection.selection === null && !questionInput && abortTarget === null;
   const selectingSummary = summaryVisible && editor.text === '';
   const repositoryDirectories = currentAssignment.repositoryDirectories;
   const startupRepositoryDirectory = assignment.startupRepositoryDirectory ?? cwd;

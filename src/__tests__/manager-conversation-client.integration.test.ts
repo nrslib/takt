@@ -331,6 +331,68 @@ it('restores the completed Quint proposal and approves its new revision on the s
   } finally { finish.resolve(); reconnect.resolve(); await fixture.settled(); }
 });
 
+it('blocks a duplicate Quint check after reconnecting without its acceptance response and allows a retry after failure', async () => {
+  const finish = deferred<void>();
+  const verify = vi.spyOn(proposalVerification, 'verifyQuintProposal')
+    .mockResolvedValue({ message: 'Quint retry finished' })
+    .mockImplementationOnce(async () => {
+      await finish.promise;
+      return { message: 'Quint did not pass' };
+    });
+  const disconnected = deferred<string>();
+  const connections = observeIpcConnections();
+  await client.connect(); await complete();
+  const app = await snapshotView();
+  const submissions = vi.spyOn(client, 'submit');
+  const write = frames.writeConversationFrame;
+  const writeFrame = vi.spyOn(frames, 'writeConversationFrame').mockImplementation(async (socket, value) => {
+    const frame = value as { type: string; result?: { kind: string; operationId: string } };
+    if (frame.type === 'response' && frame.result?.kind === 'accepted') {
+      writeFrame.mockRestore();
+      socket.destroy();
+      disconnected.resolve(frame.result.operationId);
+      return;
+    }
+    return write(socket, value);
+  });
+  const { conversationId: id, pending } = client.getSnapshot().state!;
+  const verifyLabel = getLabel('manager.verifyProposalQuintAction', 'en');
+  const chooseQuint = (): void => {
+    app.stdin.write('\x1b[A');
+    app.stdin.write('\x1b[A');
+    app.stdin.write('\r');
+  };
+  try {
+    await waitFor(() => expect(app.lastFrame()).toContain(verifyLabel));
+    chooseQuint();
+    const operationId = await disconnected.promise;
+    await expect(submissions.mock.results[0]?.value).rejects.toThrow();
+    await waitFor(() => {
+      expect(connections).toHaveLength(2);
+      expect(client.getSnapshot()).toMatchObject({ connection: 'connected', readStatus: 'complete',
+        state: { pending, running: { operationId, kind: 'verify_summary_quint' } } });
+      expect(app.lastFrame()).toContain(getLabel('tui.ui.thinking', 'en'));
+    });
+    expect.soft(app.lastFrame()).not.toContain(verifyLabel);
+    chooseQuint();
+    await new Promise<void>((resolve) => { setImmediate(resolve); });
+    expect(submissions).toHaveBeenCalledOnce();
+    expect(verify).toHaveBeenCalledOnce();
+
+    finish.resolve(); await fixture.settled();
+    await waitFor(() => {
+      expect(client.getSnapshot().state).toMatchObject({ pending, running: null });
+      expect(app.lastFrame()).toContain(verifyLabel);
+    });
+    chooseQuint();
+    await waitFor(() => expect(submissions).toHaveBeenCalledTimes(2));
+    expect(submissions.mock.calls[1]?.[0]).toEqual({ kind: 'verify_summary_quint', conversationId: id, revision: pending!.revision });
+    expect(await submissions.mock.results[1]?.value).toMatchObject({ kind: 'accepted' });
+    await fixture.settled();
+    expect(verify).toHaveBeenCalledTimes(2);
+  } finally { finish.resolve(); await fixture.settled(); }
+});
+
 function toolReply(message = 'Tool turn finished') {
   return { persona: 'manager', status: 'done' as const, content: '', timestamp: new Date(),
     structuredOutput: { message, summary: null } };
