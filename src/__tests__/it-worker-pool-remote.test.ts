@@ -79,7 +79,8 @@ it('only tolerates disappearing task queue locks during artifact scans', () => {
   const directory = mkdtempSync(join(getGlobalConfigDir(), 'worker-lock-scan-'));
   const tasks = join(directory, 'tasks.yaml');
   const lock = `${tasks}.lock`;
-  const temporary = `${lock}.${process.pid}.${randomUUID()}.tmp`;
+  const temporaryName = `tasks.yaml.lock.${process.pid}.${randomUUID()}.tmp`;
+  const temporary = join(directory, temporaryName);
   try {
     const marker = 'scan fixture marker';
     writeFileSync(tasks, marker);
@@ -93,6 +94,7 @@ it('only tolerates disappearing task queue locks during artifact scans', () => {
     expect(readScannedText(lock, lock)).toBeUndefined();
     expect(() => readScannedText(temporary, undefined)).toThrow(/ENOENT/u);
     expect(() => readScannedText(`${lock}.${process.pid}.other.tmp`, lock)).toThrow(/ENOENT/u);
+    expect(() => readScannedText(join(directory, 'other', temporaryName), lock)).toThrow(/ENOENT/u);
     rmSync(tasks);
     expect(() => readScannedText(tasks, lock)).toThrow(/ENOENT/u);
     mkdirSync(temporary);

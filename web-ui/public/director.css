@@ -125,15 +125,16 @@ footer a { display: inline-flex; align-items: center; min-height: 24px; color: v
 #surface[data-view="conversation"] .conversation { height: max(280px, calc(100dvh - 60px - 2 * var(--dashboard-inset) - var(--viewer-footer-space))); }
 #surface[data-view="conversation"] :is(.conversation-header, .conversation-content) { width: 100%; max-width: var(--conversation-max-width, 860px); margin-inline: auto; }
 #surface[data-view="conversation"] .conversation-header .heading { border-bottom: 0; }
+.conversation-header .director-heading { justify-content: flex-end; padding-block: 0; }
 .prepared-notices { display: grid; gap: 4px; margin: 0 var(--space); padding-block: 8px; border-bottom: 1px solid var(--rule); }
 .prepared-notices summary { width: auto; overflow-wrap: anywhere; }
 .prepared-notices time { font-size: 12px; color: var(--quiet); }
 .prepared-notice-detail, .older-notices > details { margin-inline-start: 16px; }
 
 .conversation-feed { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
-.history-controls { display: flex; justify-content: center; gap: 8px; }
+.history-controls { display: flex; justify-content: center; align-items: center; gap: 8px; }
 .history-controls button { font-size: 12px; color: var(--quiet); }
-.messages { display: grid; gap: 20px; max-height: min(54vh, 560px); min-height: 120px; overflow-y: auto; align-content: start; padding: 4px; }
+.messages { display: grid; gap: 20px; max-height: min(54vh, 560px); min-height: 120px; overflow-y: auto; overflow-anchor: none; align-content: start; padding: 4px; }
 #surface[data-view="conversation"] .conversation-content { min-height: 0; }
 #surface[data-view="conversation"] .conversation-content > :not(.conversation-feed) { flex: none; }
 #surface[data-view="conversation"] .conversation-feed { display: flex; flex: 1; min-height: 0; flex-direction: column; }
@@ -208,7 +209,7 @@ footer a { display: inline-flex; align-items: center; min-height: 24px; color: v
 #surface[data-view="board"] .conversation-header { flex: none; }
 #surface[data-view="board"] .conversation-content { min-height: 0; }
 #surface[data-view="board"] .conversation-content > :not(.conversation-feed) { flex: none; }
-#surface[data-view="board"] .conversation-feed { min-height: 0; flex: 1; overflow: auto; overscroll-behavior: contain; align-content: start; }
+#surface[data-view="board"] .conversation-feed { min-height: 0; flex: 1; overflow: auto; overflow-anchor: none; overscroll-behavior: contain; align-content: start; }
 #surface[data-view="board"] .conversation-feed:focus-visible { outline-offset: -2px; }
 #surface[data-view="board"] .messages { min-height: 0; max-height: none; overflow: visible; }
 #surface[data-view="board"] .composer textarea { max-height: min(25dvh, 140px); }

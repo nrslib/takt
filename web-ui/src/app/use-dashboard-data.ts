@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
 import { getDirectorState, getDirectorWorkers, getSession } from '../../public/api.js';
-import type { BoardProposal, DashboardState, Goal, HistoryCursor, Inventory, PreparedNotice, Worker } from '../../../src/features/web-ui/director-api.js';
+import type { BoardProposal, DashboardState, Goal, Inventory, PreparedNotice, Worker } from '../../../src/features/web-ui/director-api.js';
 import type { WorkerAvailability } from '../features/agents/use-agent-log.js';
 import { DIRECTOR } from '../shared/director-target.js';
 import { pollWhileVisible } from '../shared/poll-while-visible.js';
@@ -11,7 +11,6 @@ type DashboardReadResult = { kind: 'state'; data: DashboardState; feedback: Feed
   | { kind: 'inbox-failure'; feedback: Feedback; message: string };
 type WorkerSnapshot = { workers: readonly Worker[]; availability: WorkerAvailability };
 export type GoalChat = { goalId: string; recipient: 'manager' | 'director' };
-export type ScopedCursor = { target: string; cursor: HistoryCursor };
 export type BoardReadStatus = 'loading' | 'current' | 'unavailable';
 const EMPTY_INVENTORY: Inventory = { managers: [], goals: [], inquiries: [], running: false, incomplete: false };
 const EMPTY_PROPOSALS: readonly BoardProposal[] = [];
@@ -23,12 +22,12 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-async function readDashboard(target: string | null, before: HistoryCursor | null, signal: AbortSignal, board: boolean,
+async function readDashboard(target: string | null, signal: AbortSignal, board: boolean,
   readManagerGoal: () => string | undefined, onConversationUnavailable: (feedback: Feedback) => void
 ): Promise<DashboardReadResult> {
   let data: DashboardState;
   try {
-    data = await getDirectorState(target, before, signal, board);
+    data = await getDirectorState(target, null, signal, board);
   } catch (error) {
     if (target === null || target === DIRECTOR || signal.aborted || !(error instanceof Error) || !('status' in error)
       || (error.status !== 404 && error.status !== 409)) throw error;
@@ -52,7 +51,7 @@ async function readDashboard(target: string | null, before: HistoryCursor | null
   } };
 }
 
-export function useDashboardData(conversation: { target: string } | GoalChat | null, history: ScopedCursor | null,
+export function useDashboardData(conversation: { target: string } | GoalChat | null,
   observingAgents: boolean, observingBoard: boolean) {
   const [snapshot, setSnapshot] = useState<{ key: string; target: string | null; data: DashboardState } | null>(null);
   const [responseFeedback, setFeedback] = useState<DashboardFeedback>({ version: -1, feedback: LOADING });
@@ -71,10 +70,9 @@ export function useDashboardData(conversation: { target: string } | GoalChat | n
   const target = conversation === null ? null : 'target' in conversation ? conversation.target
     : goal === null ? null : conversation.recipient === 'director' ? DIRECTOR : goal.managerId;
   const scope = target === null ? null : JSON.stringify([target, goal?.id]);
-  const before = history?.target === target ? history.cursor : null;
   const managerGoal = goalChat?.recipient === 'manager' ? goal?.id : undefined;
   const managerGoalRef = useRef(managerGoal);
-  const requestKey = JSON.stringify([target, before]);
+  const requestKey = JSON.stringify([target]);
   const { inboxFailure } = responseFeedback;
   const inboxError = inboxFailure?.key === requestKey && inboxFailure.version === version ? inboxFailure.message : undefined;
 
@@ -89,7 +87,7 @@ export function useDashboardData(conversation: { target: string } | GoalChat | n
         if (signal.aborted) return;
         initialized.current = true;
       }
-      const result = await readDashboard(target, before, signal, observingBoard, () => managerGoalRef.current, (feedback) => {
+      const result = await readDashboard(target, signal, observingBoard, () => managerGoalRef.current, (feedback) => {
         setFeedback((current) => ({ ...current, version, feedback }));
       });
       if (signal.aborted) return;
@@ -127,19 +125,18 @@ export function useDashboardData(conversation: { target: string } | GoalChat | n
       if (signal.aborted) return;
       setWorkers((current) => ({ workers: current.workers, availability: 'unavailable' }));
     }
-  }), [target, before, requestKey, observingAgents, observingBoard, version]);
+  }), [target, requestKey, observingAgents, observingBoard, version]);
 
   const boardReadStatus: BoardReadStatus = responseFeedback.version !== version ? 'loading'
     : feedback.retry ? 'unavailable' : 'current';
   const page = snapshot?.key === requestKey ? snapshot.data.conversation ?? null : null;
   return {
-    inventory, goal, goalMissing, target, scope, before, hasSnapshot: snapshot !== null,
+    inventory, goal, goalMissing, target, scope, hasSnapshot: snapshot !== null,
     boardProposals: snapshot?.data.boardProposals ?? EMPTY_PROPOSALS,
     webOperationIds: snapshot?.data.webOperationIds === true,
     preparedNotices: snapshot?.data.preparedNotices ?? EMPTY_NOTICES,
     boardReadStatus,
     page: feedback.retry && page !== null ? { ...page, running: false } : page,
-    nextHistory: snapshot?.target === target ? snapshot.data.conversation?.next ?? null : null,
     workers,
     feedback: inboxError !== undefined && inboxFailure?.route === 'inventory-fallback'
       ? { ...feedback, message: `${feedback.message} ${inboxError}` } : feedback,

@@ -1,0 +1,133 @@
+import { Component, createRef, type ReactNode, type RefObject } from 'react';
+import type { HistoryEntry } from '../../../../src/features/web-ui/director-api.js';
+import { MarkdownView } from '../../shared/markdown-view.js';
+
+export type FeedPosition = { top: number; following: boolean };
+type FeedProps = {
+  name: string;
+  messages: readonly HistoryEntry[];
+  loaded: boolean;
+  visible: boolean;
+  board: boolean;
+  feed: RefObject<HTMLDivElement | null>;
+  position?: FeedPosition;
+  onPosition: (position: FeedPosition) => void;
+  loadOlder: () => void;
+  canLoadOlder: boolean;
+  loadingOlder: boolean;
+  olderFailed: boolean;
+  canRetryOlder: boolean;
+  clearedThrough: number;
+  reset: boolean;
+  jump: number;
+  children: ReactNode;
+};
+type ScrollAnchor = { element: Element; top: number };
+
+export class ConversationFeed extends Component<FeedProps, { following: boolean }, ScrollAnchor | null> {
+  private readonly log = createRef<HTMLDivElement>();
+  private atTop = false;
+  private restored = false;
+  state = { following: this.props.position?.following ?? true };
+
+  private viewport() { return this.props.board ? this.props.feed.current : this.log.current; }
+
+  componentDidMount(): void { this.updatePosition(); }
+
+  getSnapshotBeforeUpdate(previous: FeedProps): ScrollAnchor | null {
+    if (!previous.visible || !this.props.visible || this.state.following || previous.jump !== this.props.jump
+      || previous.clearedThrough !== this.props.clearedThrough || this.props.reset) return null;
+    const { messages } = this.props;
+    if (previous.messages === messages || previous.messages.length === 0 || messages.length === 0) return null;
+    if (previous.messages.length === messages.length && previous.messages.every(({ id, role }, index) =>
+      messages[index]?.id === id && messages[index]?.role === role)) return null;
+    const viewport = this.viewport();
+    const log = this.log.current;
+    if (viewport === null || log === null) return null;
+    const bounds = viewport.getBoundingClientRect();
+    const retained = new Set(messages.map(({ id, role }) => `${id}:${role}`));
+    for (const element of log.children) {
+      const key = element.getAttribute('data-message-key');
+      if (key === null || !retained.has(key)) continue;
+      const rect = element.getBoundingClientRect();
+      if (rect.top >= bounds.bottom) break;
+      if (rect.bottom > bounds.top) return { element, top: rect.top - bounds.top };
+    }
+    return null;
+  }
+
+  componentDidUpdate(previous: FeedProps, _state: { following: boolean }, anchor: ScrollAnchor | null): void {
+    if (previous.jump !== this.props.jump || previous.clearedThrough !== this.props.clearedThrough
+      || this.props.reset && !previous.reset) this.goToLatest();
+    else this.updatePosition(anchor);
+  }
+
+  private updatePosition(anchor: ScrollAnchor | null = null): void {
+    const viewport = this.viewport();
+    if (!this.props.visible || viewport === null) return;
+    if (!this.restored && this.props.messages.length > 0) {
+      this.restored = true;
+      if (!this.state.following && this.props.position !== undefined) viewport.scrollTop = this.props.position.top;
+    }
+    if (anchor !== null && anchor.element.isConnected && !this.state.following) {
+      viewport.scrollTop += anchor.element.getBoundingClientRect().top - viewport.getBoundingClientRect().top - anchor.top;
+    } else if (this.state.following) viewport.scrollTop = viewport.scrollHeight;
+    if (viewport.scrollHeight - viewport.clientHeight <= 1 && this.props.canLoadOlder) this.requestOlder();
+  }
+
+  private requestOlder = (): void => {
+    if (this.state.following) this.setState({ following: false });
+    this.props.loadOlder();
+  };
+
+  private onScroll = (): void => {
+    const viewport = this.viewport();
+    if (!this.props.visible || viewport === null) return;
+    const atTop = viewport.scrollTop <= 1;
+    const reachedTop = atTop && !this.atTop;
+    this.atTop = atTop;
+    if (reachedTop && this.props.canLoadOlder) {
+      this.props.onPosition({ top: viewport.scrollTop, following: false });
+      this.requestOlder();
+    } else if (viewport.scrollHeight - viewport.clientHeight > 1) {
+      const following = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 12;
+      if (this.state.following !== following) this.setState({ following });
+      this.props.onPosition({ top: viewport.scrollTop, following });
+    }
+  };
+
+  private goToLatest = (): void => {
+    const viewport = this.viewport();
+    if (viewport === null) return;
+    this.setState({ following: true });
+    viewport.scrollTop = viewport.scrollHeight;
+    this.props.onPosition({ top: viewport.scrollTop, following: true });
+  };
+
+  render() {
+    const { messages, loaded, name, board, feed, children, loadingOlder, olderFailed, canRetryOlder } = this.props;
+    const showLatest = !this.state.following && messages.length > 0;
+    return <>
+      {(showLatest || loadingOlder || olderFailed) && <div className="history-controls">
+        {showLatest && <button type="button" onClick={this.goToLatest}>最新の発言</button>}
+        {loadingOlder && <span className="small" role="status">履歴を読み込み中</span>}
+        {olderFailed && <>
+          <span className="small" role="status">履歴を取得できません。</span>
+          {canRetryOlder && <button type="button" onClick={this.requestOlder}>履歴を再試行</button>}
+        </>}
+      </div>}
+      <div className="conversation-feed" ref={feed} onScroll={board ? this.onScroll : undefined}
+        tabIndex={board ? 0 : undefined} role={board ? 'region' : undefined} aria-label={board ? '会話と登録案' : undefined}>
+        <div id="messages" className="messages" role="log" aria-label="会話ログ" tabIndex={board ? undefined : 0}
+          ref={this.log} onScroll={board ? undefined : this.onScroll}>
+          {loaded && messages.length === 0 && <p className="small">発言はありません。</p>}
+          {messages.map(({ id, role, text }) => <article key={`${id}:${role}`} className="message" data-message-key={`${id}:${role}`}
+            data-user={role === 'user' ? '' : undefined}>
+            <header>{role === 'user' ? 'あなた' : name}</header><MarkdownView text={text} />
+          </article>)}
+        </div>
+        {children}
+      </div>
+    </>;
+  }
+}

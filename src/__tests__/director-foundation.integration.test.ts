@@ -88,14 +88,19 @@ import * as privateFiles from '../shared/utils/private-file.js';
 import * as gitRemotes from '../infra/git/detect.js';
 import * as gitRepositories from '../infra/task/gitRepositoryDirectory.js';
 import * as githubCommands from '../infra/github/pr-command.js';
+import * as childProcess from 'node:child_process';
+import { saveManagerGithubAccount } from '../infra/config/global/managerGithubAccounts.js';
+import { buildChildProcessEnv } from '../shared/utils/child-process-env.js';
 
 vi.mock('../infra/task/repositoryDirectory.js', async (original) => ({
   ...await original<typeof import('../infra/task/repositoryDirectory.js')>(), resolveGitRepositoryDirectory: async (value: string) => value,
 }));
 vi.mock('../infra/task/runner.js', () => ({ TaskRunner: class { listTaskStateItems() { return []; } } }));
 vi.mock('../features/daemon/lifecycle.js', () => ({ ensureDaemon: vi.fn(async () => {}) }));
+vi.mock('node:child_process', async (original) => ({ ...await original<typeof import('node:child_process')>() }));
 
 const actions = { setQuestionRoute: vi.fn(async () => ({})), authorizeAddManager: vi.fn<() => void>(), addManager: vi.fn(async () => ({ managerId: `manager-${'a'.repeat(64)}` })),
+  setManagerGithubAccount: vi.fn<DirectorStateActions['setManagerGithubAccount']>(),
   fireManager: vi.fn(async (managerId: string) => ({ managerId })),
   tellManager: vi.fn(async () => ({ kind: 'accepted' })), withdrawManagerInquiry: vi.fn(async () => ({ status: 'withdrawn' as const })), notifyHuman: vi.fn(async (message: string) => ({ id: randomUUID(), message })) };
 let directory: string;
@@ -854,6 +859,51 @@ it('reads fresh, scoped task activity through the Director tool with active work
   const missing = await call();
   expect(missing.isError).toBe(true);
   expect(JSON.stringify(missing.content)).not.toContain('observedAt');
+});
+
+it.each([
+  { path: 'objective', tokenAvailable: true },
+  { path: 'objective', tokenAvailable: false },
+  { path: undefined, tokenAvailable: true },
+  { path: undefined, tokenAvailable: false },
+])('separates director saved goal path $path from GitHub authentication (token available: $tokenAvailable)', async ({ path, tokenAvailable }) => {
+  const repository = await seedManager('goal-authentication');
+  const managerId = conversationId({ kind: 'repository', repositoryDirectory: repository });
+  const goal = { ...goalRecord(), pullRequest: { number: 12, url: 'https://github.com/owner/repo/pull/12' } };
+  await new GoalStore(repository).create(goal);
+  await saveManagerGithubAccount(directory, managerId, 'account-a', signal());
+  const token = vi.spyOn(childProcess, 'execFileSync').mockImplementation(() => {
+    if (!tokenAvailable) throw new Error('fixture token unavailable');
+    return 'fixture-goal-token';
+  });
+  const readPr = vi.spyOn(githubCommands, 'runPrCommand').mockImplementation(async () => {
+    expect(buildChildProcessEnv()).toMatchObject({ GH_TOKEN: 'fixture-goal-token', GITHUB_TOKEN: 'fixture-goal-token' });
+    return JSON.stringify({ number: 12, url: goal.pullRequest.url, headRefName: goal.branch,
+      baseRefName: goal.integrationBranch, state: 'OPEN', baseRefOid: 'a'.repeat(40), mergeCommit: null });
+  });
+  const { client } = await connectMcp();
+  const result = await client.callTool({ name: 'takt_get_goal', arguments: { managerId, cwd: repository, goalId: goal.id,
+    ...(path === undefined ? {} : { path }) } });
+  if (path !== undefined) {
+    expect(result.isError).toBeUndefined();
+    expect(decoded(result)).toMatchObject({ goalId: goal.id, path, content: goal.objective });
+    expect(token).not.toHaveBeenCalled();
+    expect(readPr).not.toHaveBeenCalled();
+    expect((await client.callTool({ name: 'takt_get_goal', arguments: {
+      managerId, cwd: join(directory, 'unassigned'), goalId: goal.id, path,
+    } })).isError).toBe(true);
+    expect(token).not.toHaveBeenCalled();
+  } else {
+    expect(token).toHaveBeenCalledWith('gh', ['auth', 'token', '--hostname', 'github.com', '--user', 'account-a'], expect.any(Object));
+    if (tokenAvailable) {
+      expect(result.isError).toBeUndefined();
+      expect(decoded(result)).toMatchObject({ goal: { id: goal.id, pullRequest: { state: 'open' } } });
+      expect(readPr).toHaveBeenCalledOnce();
+    } else {
+      expect(result.isError).toBe(true);
+      expect(readPr).not.toHaveBeenCalled();
+    }
+  }
 });
 
 it('filters an assigned manager repository goal list by state', async () => {

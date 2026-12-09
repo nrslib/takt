@@ -1,6 +1,8 @@
 import { z } from 'zod/v4';
 import { RemoteProjectRequestSchema, RemoteProjectReplySchema, RemoteTaskRecordSchema } from './remoteProtocol.js';
 
+export const PROJECT_REQUEST_TIMEOUT_MS = 30_000;
+
 const StartResultSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('started') }).strict(),
   z.object({ kind: z.literal('declined') }).strict(),
@@ -9,12 +11,13 @@ const StartResultSchema = z.discriminatedUnion('kind', [
 ]);
 
 export const ProjectRequestSchema = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('remote'), id: z.string(), request: RemoteProjectRequestSchema }).strict(),
+  z.object({ kind: z.literal('remote'), id: z.string(), deadlineAt: z.number().int().positive(), request: RemoteProjectRequestSchema }).strict(),
   z.object({ kind: z.literal('inspect'), id: z.string() }).strict(),
   z.object({ kind: z.literal('waiting'), id: z.string(), reasons: z.array(z.object({
     taskName: z.string().min(1), reason: z.string().optional(),
   }).strict()) }).strict(),
-  z.object({ kind: z.literal('start'), id: z.string(), taskName: z.string().min(1), workerName: z.string().min(1) }).strict(),
+  z.object({ kind: z.literal('start'), id: z.string(), deadlineAt: z.number().int().positive(),
+    taskName: z.string().min(1), workerName: z.string().min(1) }).strict(),
   z.object({ kind: z.literal('shutdown'), id: z.string() }).strict(),
 ]);
 

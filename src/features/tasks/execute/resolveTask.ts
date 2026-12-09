@@ -20,6 +20,7 @@ import type { WorkflowRestartPoint, WorkflowResumePoint } from '../../../core/mo
 import type { RunResumeSource } from '../../../core/workflow/run/run-meta.js';
 import { trimResumePointStackForWorkflow, validateWorkflowResumeRoot } from '../../../core/workflow/run/resume-point.js';
 import { getGitProvider, type GitProvider, type Issue } from '../../../infra/git/index.js';
+import { GithubAccountUnavailableError } from '../../../infra/github/account-context.js';
 import { withProgress } from '../../../shared/ui/index.js';
 import { createLogger, getErrorMessage } from '../../../shared/utils/index.js';
 import { generateReportDir } from '../../../shared/utils/reportDir.js';
@@ -280,6 +281,7 @@ export function resolveTaskIssue(
     const issue = resolvedGitProvider.fetchIssue(issueNumber, projectCwd);
     return [issue];
   } catch (e) {
+    if (e instanceof GithubAccountUnavailableError) throw e;
     log.info('Failed to fetch issue for PR body, continuing without issue info', { issueNumber, error: getErrorMessage(e) });
     return undefined;
   }

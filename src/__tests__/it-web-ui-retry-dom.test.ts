@@ -8,7 +8,7 @@ import { stringify as stringifyYaml } from 'yaml';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { chromium, type Browser, type Page } from 'playwright';
 import type { WebChatService, WebChatSessionDescription } from '../features/web-ui/chat.js';
-import type { BoardProposal, DashboardState, Goal, PreparedNotice, Proposal } from '../features/web-ui/director-api.js';
+import type { BoardProposal, DashboardState, Goal, HistoryEntry, PreparedNotice, Proposal } from '../features/web-ui/director-api.js';
 import { registerProject } from '../infra/config/global/projectRegistry.js';
 import { CentralTaskRepository } from '../infra/task/centralStateRepository.js';
 import { createWebUiServer, listenWebUiServer } from '../features/web-ui/server.js';
@@ -1067,7 +1067,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
 
         await page.goto(origin);
         await page.getByRole('button', { name: 'Agents', exact: true }).click();
-        await page.getByRole('button', { name: 'Inbox test workspace Manager' }).click();
+        await page.getByRole('button', { name: /^Inbox test workspace /u }).click();
         await page.getByRole('button', { name: '会話を開く' }).click();
         const message = page.getByRole('log', { name: '会話ログ' }).getByText(previousMessage);
         await message.waitFor();
@@ -1111,6 +1111,10 @@ describe('Web UI Retry 本番 DOM 経路', () => {
     let browser: Browser | undefined;
     let releaseFirstPost!: () => void;
     const pendingFirstPost = new Promise<void>((resolve) => { releaseFirstPost = resolve; });
+    let releaseHistory!: () => void;
+    const pendingHistory = new Promise<void>((resolve) => { releaseHistory = resolve; });
+    let observeHistory!: () => void;
+    const historyRequested = new Promise<void>((resolve) => { observeHistory = resolve; });
     try {
       server = await createWebUiServer({
         globalConfigDirectory,
@@ -1132,15 +1136,19 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       const posts: unknown[] = [];
       let accepted = 0;
 
-      await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => {
+      await page.route(/\/api\/director\/state(?:\?|$)/u, async (route) => {
         const params = new URL(route.request().url()).searchParams;
         const target = params.get('target');
         const before = params.get('beforeSequence');
         const older = before !== null;
         if (target === manager.id) managerReads.push([before, params.get('beforeRole')]);
+        if (older) {
+          if (target === manager.id) observeHistory();
+          await pendingHistory;
+        }
         const messages = Array.from({ length: older ? 1 : 10 }, (_, index) => ({
-          id: `${target}-${older}-${index}`, sequence: older ? 1 : index + 2, role: 'assistant' as const,
-          text: `${older ? 'Older' : 'Latest'} response ${accepted} message ${index}\n\n`
+          id: `${target}-${older ? 1 : index + 2 + accepted}`, sequence: older ? 1 : index + 2 + accepted, role: 'assistant' as const,
+          text: `${older ? 'Older response' : `Latest response ${accepted}`} message ${index}\n\n`
             + 'Scrollable conversation fixture. '.repeat(older ? 110 : 3),
         }));
         const state: DashboardState = {
@@ -1177,26 +1185,37 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       const context = page.locator('#goal-details summary');
       await context.getByText(second.title!, { exact: true }).waitFor();
       await input.fill('Second goal draft');
-      await page.getByRole('button', { name: '前の10件', exact: true }).click();
-      await messages.getByText('Older response 0 message 0').waitFor();
-      expect(managerReads.slice(readCount)).toEqual([['2', 'assistant']]);
-      const feed = page.locator('.conversation-feed');
-      const scroll = await feed.evaluate((node: { scrollTop: number }) => {
-        node.scrollTop = 175;
-        return node.scrollTop;
+      expect(await page.getByRole('button', { name: '前の10件', exact: true }).count()).toBe(0);
+      expect(managerReads).toHaveLength(readCount);
+      const feed = page.getByRole('region', { name: '会話と登録案' });
+      const olderRequest = page.waitForRequest((request) => {
+        const params = new URL(request.url()).searchParams;
+        return params.get('target') === manager.id && params.has('beforeSequence');
       });
-      expect(scroll).toBeGreaterThan(0);
+      await feed.press('Home');
+      await olderRequest;
+      await historyRequested;
+      expect(managerReads.slice(readCount)).toEqual([['2', 'assistant']]);
+      await page.getByText('履歴を読み込み中', { exact: true }).waitFor();
+      const anchor = messages.getByText('Latest response 0 message 0', { exact: true });
+      const anchorPosition = async () => (await anchor.boundingBox())!.y - (await feed.boundingBox())!.y;
+      const beforePrepend = await anchorPosition();
 
       releaseFirstPost();
-      const refreshed = messages.getByText(/^(?:Older|Latest) response 1 message 0$/u);
-      await refreshed.waitFor();
-      expect(await refreshed.textContent()).toBe('Older response 1 message 0');
+      await messages.getByText('Latest response 1 message 9', { exact: true }).waitFor();
+      expect(await anchorPosition()).toBeCloseTo(beforePrepend, 0);
+      expect(managerReads.filter(([before]) => before !== null)).toEqual([['2', 'assistant']]);
+      releaseHistory();
+      await messages.getByText('Older response message 0', { exact: true }).waitFor();
+      expect(await anchorPosition()).toBeCloseTo(beforePrepend, 0);
+      const readingOlder = await feed.evaluate((node: { scrollTop: number }) => node.scrollTop);
+      expect(readingOlder).toBeGreaterThan(0);
       expect(await latest.isVisible()).toBe(true);
-      expect(await feed.evaluate((node: { scrollTop: number }) => node.scrollTop)).toBe(scroll);
       expect(await input.inputValue()).toBe('Second goal draft');
       expect(await context.getByText(second.title!, { exact: true }).isVisible()).toBe(true);
 
       await card(first.title!).click();
+      expect(await feed.evaluate((node: { scrollTop: number }) => node.scrollTop)).toBe(readingOlder);
       expect(await input.inputValue()).toBe('');
       await input.fill('Active first goal message');
       await send.click();
@@ -1208,8 +1227,175 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       ]);
     } finally {
       releaseFirstPost();
+      releaseHistory();
       await closeBrowserFixture(browser, server);
       rmSync(globalConfigDirectory, { recursive: true, force: true });
+    }
+  });
+
+  browserRegressionTest('fills a short Director log and retries only after an older page fails', async () => {
+    const executablePath = browserExecutablePath();
+    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
+    const directory = mkdtempSync(join(tmpdir(), 'takt-browser-short-history-'));
+    let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+    let browser: Browser | undefined;
+    try {
+      server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
+      const origin = await listenWebUiServer(server, 0);
+      browser = await chromium.launch({ executablePath, headless: true });
+      const page = await browser.newPage({ viewport: { width: 1440, height: 1600 } });
+      await pauseBrowserClock(page);
+      const cursors: Array<string | null> = [];
+      await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => {
+        const before = new URL(route.request().url()).searchParams.get('beforeSequence');
+        if (before !== null) {
+          cursors.push(before);
+          if (cursors.length === 1) return route.fulfill({ status: 503, json: { error: 'History unavailable' } });
+        }
+        const messages = Array.from({ length: before === null ? 10 : 1 }, (_, index) => ({
+          id: before === null ? `recent-${index}` : 'older', role: 'assistant' as const,
+          sequence: before === null ? 20 + index : 1, text: before === null ? `Recent ${index}` : 'Older result',
+        }));
+        const state: DashboardState = { inventory: { managers: [], goals: [], inquiries: [], running: false, incomplete: false },
+          conversation: { messages, next: before === null ? { sequence: 20, reply: true } : null,
+            running: false, incomplete: false, proposals: [] } };
+        return route.fulfill({ json: state });
+      });
+
+      await page.goto(origin);
+      const log = page.getByRole('log', { name: '会話ログ' });
+      await log.getByText('Recent 0', { exact: true }).waitFor();
+      const retry = page.getByRole('button', { name: '履歴を再試行' });
+      await retry.waitFor();
+      expect(cursors).toEqual(['20']);
+      await page.clock.runFor(4000);
+      expect(cursors).toEqual(['20']);
+      await retry.click();
+      await log.getByText('Older result', { exact: true }).waitFor();
+      expect(cursors).toEqual(['20', '20']);
+      expect(await log.getByText('Recent 9', { exact: true }).count()).toBe(1);
+      expect(await page.getByRole('button', { name: '前の10件', exact: true }).count()).toBe(0);
+    } finally {
+      await closeBrowserFixture(browser, server);
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  browserRegressionTest('anchors live history and drops gaps or stale pages across transcript clears', async () => {
+    const executablePath = browserExecutablePath();
+    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
+    const directory = mkdtempSync(join(tmpdir(), 'takt-browser-history-boundary-'));
+    let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+    let browser: Browser | undefined;
+    let releaseStale!: () => void;
+    const stale = new Promise<void>((resolve) => { releaseStale = resolve; });
+    let observeStale!: () => void;
+    const staleRequested = new Promise<void>((resolve) => { observeStale = resolve; });
+    try {
+      server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
+      const origin = await listenWebUiServer(server, 0);
+      browser = await chromium.launch({ executablePath, headless: true });
+      const page = await browser.newPage({ viewport: { width: 1024, height: 720 }, reducedMotion: 'reduce' });
+      page.setDefaultTimeout(10000);
+      await pauseBrowserClock(page);
+      const requests: number[] = [];
+      let nextLatest = 11;
+      let beforeSlidingWindow = true;
+      let replyArrived = false;
+      let cleared = false;
+      let incomplete = false;
+      let rejectedClear = false;
+      const entries = (first: number, count = 10): HistoryEntry[] => Array.from({ length: count }, (_, index) => {
+        const sequence = first + index;
+        return { id: `sequence-${sequence}`, role: 'assistant' as const, sequence,
+          text: `Message ${sequence}\n\n${'A long enough message to create a scrollable viewport. '.repeat(5)}` };
+      });
+      await page.route(/\/api\/director\/state(?:\?|$)/u, async (route) => {
+        const before = new URL(route.request().url()).searchParams.get('beforeSequence');
+        const cursor = before === null ? null : Number(before);
+        if (cursor !== null) requests.push(cursor);
+        if (cursor === 30) {
+          observeStale();
+          await stale;
+          // The client deliberately cancels this response when the latest page records a clear.
+          await route.fulfill({ json: { conversation: { messages: entries(20), next: { sequence: 20, reply: true },
+            running: false, incomplete: false, proposals: [] } } }).catch(() => {});
+          return;
+        }
+        const first = cursor === null ? nextLatest : cursor - 10;
+        const initialPage = beforeSlidingWindow && cursor === null;
+        const messages = cleared && !incomplete ? entries(60, 2) : entries(first, initialPage ? 9 : 10);
+        if (initialPage) {
+          const earlier = messages[1]!;
+          messages[1] = { ...earlier, role: 'user' };
+          if (replyArrived) messages.splice(2, 0, { ...earlier, text: 'Late reply to an earlier message' });
+        }
+        if (rejectedClear && cursor === null && !cleared) {
+          messages[messages.length - 1] = { id: 'rejected-clear', sequence: first + 9, role: 'assistant', text: 'Clear rejected' };
+        }
+        const state: DashboardState = { inventory: { managers: [], goals: [], inquiries: [], running: false, incomplete: false },
+          conversation: { messages, next: cleared || initialPage ? null : { sequence: first, reply: true },
+            ...(cleared && !incomplete ? { clearedThrough: 60 } : {}), running: false, incomplete, proposals: [] } };
+        return route.fulfill({ json: state });
+      });
+
+      await page.goto(origin);
+      const log = page.getByRole('log', { name: '会話ログ' });
+      const message = (sequence: number) => log.getByText(`Message ${sequence}`, { exact: true });
+      const refresh = () => page.locator('html').dispatchEvent('visibilitychange', { bubbles: true });
+      await message(19).waitFor();
+      const anchorY = async () => (await message(14).boundingBox())!.y - (await log.boundingBox())!.y;
+      await log.evaluate((viewport: { scrollTop: number }, delta: number) => { viewport.scrollTop += delta; }, await anchorY() - 80);
+      await page.getByRole('button', { name: '最新の発言' }).waitFor();
+      const originalPosition = await anchorY();
+      replyArrived = true;
+      await refresh();
+      await log.getByText('Late reply to an earlier message', { exact: true }).waitFor();
+      expect(await message(11).count()).toBe(1);
+      expect(await anchorY()).toBeCloseTo(originalPosition, 0);
+
+      beforeSlidingWindow = false;
+      nextLatest = 12;
+      await refresh();
+      await message(21).waitFor();
+      expect(await anchorY()).toBeCloseTo(originalPosition, 0);
+      expect(await message(11).count()).toBe(0);
+
+      await log.press('Home');
+      await message(2).waitFor();
+      rejectedClear = true;
+      await refresh();
+      await log.getByText('Clear rejected', { exact: true }).waitFor();
+      expect(await message(2).count()).toBe(1);
+
+      rejectedClear = false;
+      nextLatest = 40;
+      await refresh();
+      await message(49).waitFor();
+      expect(await message(2).count()).toBe(0);
+      expect(requests).toEqual([12]);
+      await log.press('Home');
+      await message(30).waitFor();
+      expect(requests).toEqual([12, 40]);
+      await log.press('Home');
+      await staleRequested;
+      cleared = true;
+      await refresh();
+      await message(60).waitFor();
+      releaseStale();
+      expect(await message(30).count()).toBe(0);
+      expect(await message(20).count()).toBe(0);
+      expect(requests).toEqual([12, 40, 30]);
+
+      incomplete = true;
+      await refresh();
+      await page.getByText('一部のデータを読み込めませんでした。', { exact: true }).waitFor();
+      expect(await message(49).count()).toBe(0);
+      expect(await message(30).count()).toBe(0);
+    } finally {
+      releaseStale();
+      await closeBrowserFixture(browser, server);
+      rmSync(directory, { recursive: true, force: true });
     }
   });
 
@@ -1285,7 +1471,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       const composer = page.getByRole('textbox', { name: 'メッセージ' });
       await log.getByText('Latest message', { exact: true }).waitFor();
       await composer.fill('Unsent Director draft');
-      await page.getByRole('button', { name: '前の10件' }).click();
+      await log.press('Home');
       await log.getByText('Older message').waitFor();
 
       const proposalPanel = page.locator('#proposal');
@@ -1438,10 +1624,16 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       expect(await page.getByRole('button', { name: 'ゴール案を作成' }).count()).toBe(0);
       await chat.click();
       expect(await chat.getAttribute('aria-current')).toBe('page');
+      const heading = page.getByRole('heading', { level: 1, name: 'Director', exact: true });
+      expect(await heading.getAttribute('class')).toBe('sr-only');
+      await page.locator('#conversation-title:focus').waitFor();
+      await page.getByRole('button', { name: 'ゴール', exact: true }).focus();
       const composer = page.getByRole('textbox', { name: 'メッセージ' });
       await composer.fill('Unsent Director draft');
-      await page.getByRole('button', { name: '前の10件' }).click();
-      const older = page.getByRole('log', { name: '会話ログ' }).getByText('Older message', { exact: true });
+      const log = page.getByRole('log', { name: '会話ログ' });
+      await log.getByText('Recent message 0', { exact: true }).waitFor();
+      await log.press('Home');
+      const older = log.getByText('Older message', { exact: true });
       await older.waitFor();
       await page.getByText('登録案 (0)', { exact: true }).click();
       const create = page.getByRole('button', { name: 'ゴール案を作成', exact: true });
@@ -1544,6 +1736,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
         repository: 'Example repository', repositoryId: 'repo', title: 'Earlier goal title', objective: 'Original objective',
         lane: 'work', executionStatus: 'active',
       };
+      const manager = { id: goal.managerId, name: goal.repository, repositories: [{ id: goal.repositoryId, name: goal.repository }] };
       let goalVisible = true;
       const texts: Array<{ text: string; clientOperationId: string }> = [];
       let goalPosts = 0;
@@ -1552,7 +1745,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
         const target = new URL(route.request().url()).searchParams.get('target');
         const state: DashboardState = {
           webOperationIds: true,
-          inventory: { managers: [], goals: goalVisible ? [goal] : [], inquiries: [], running: false, incomplete: false },
+          inventory: { managers: [manager], goals: goalVisible ? [goal] : [], inquiries: [], running: false, incomplete: false },
           conversation: target === null ? undefined : { messages: [{ id: 'ready', sequence: 1, role: 'assistant', text: 'Director ready' }],
             next: null, running: false, incomplete: false, proposals: [] },
         };
@@ -1887,6 +2080,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       const refreshSnapshot = () => page.locator('html').dispatchEvent('visibilitychange', { bubbles: true });
       const alpha = { id: `manager-${'a'.repeat(64)}`, name: 'Alpha', repositories: [] };
       const beta = { id: `manager-${'b'.repeat(64)}`, name: 'Beta', repositories: [] };
+      const gamma = { id: `manager-${'c'.repeat(64)}`, name: 'Gamma', repositories: [] };
       const firstTask = { id: '1'.repeat(64), name: 'First run', managerId: alpha.id, repository: 'Docs', status: 'running' as const };
       const secondTask = { id: '2'.repeat(64), name: 'Second run', managerId: beta.id, repository: 'API', status: 'running' as const };
       const remoteTask = { id: '3'.repeat(64), name: 'Remote run', managerId: beta.id, repository: 'API', status: 'running' as const };
@@ -1899,7 +2093,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => {
         const target = new URL(route.request().url()).searchParams.get('target');
         const state: DashboardState = {
-          inventory: { managers: [alpha, beta], goals: [], inquiries: [], running: false, incomplete: false },
+          inventory: { managers: [alpha, beta, gamma], goals: [], inquiries: [], running: false, incomplete: false },
           conversation: target === null ? undefined : { running: target === alpha.id, incomplete: false, proposals: [], next: null,
             ...(target === alpha.id ? { runningResponse: run, queuedMessages: includeAccepted ? 1 : 0 } : {}),
             messages: [
@@ -1941,6 +2135,9 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       const second = tree.getByRole('button', { name: /Second run/u });
       const remote = tree.getByRole('button', { name: /Remote run/u });
       await first.waitFor();
+      const alphaNode = tree.getByRole('button', { name: 'Alpha 作業中', exact: true });
+      expect(await alphaNode.locator('.agent-state').textContent()).toBe('作業中');
+      expect(await tree.getByRole('button', { name: 'Gamma 待機中', exact: true }).locator('.agent-state').textContent()).toBe('待機中');
       expect(await first.count()).toBe(1);
       expect(await second.count()).toBe(1);
       const managerName = (run: ReturnType<typeof tree.getByRole>) => run.locator('xpath=ancestor::li[3]/button').textContent();
@@ -1958,7 +2155,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       expect(await page.getByText(`Log for ${firstTask.id}`, { exact: true }).count()).toBe(0);
       expect(await page.getByText(`Log for ${secondTask.id}`, { exact: true }).count()).toBe(0);
 
-      await tree.getByRole('button', { name: /Alpha Manager/u }).click();
+      await alphaNode.click();
       await page.getByRole('button', { name: '会話を開く', exact: true }).click();
       const composer = page.getByRole('textbox', { name: 'メッセージ' });
       await page.getByText('応答中', { exact: true }).waitFor();

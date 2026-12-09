@@ -7,6 +7,7 @@ import { ensurePrivateDirectory, writePrivateFile } from '../../../shared/utils/
 import { buildCommandEnv, MAX_COMMAND_OUTPUT_BYTES, runBoundedCommand } from '../../../shared/utils/bounded-command-runner.js';
 import { redactExecutionSecrets, redactExecutionValue } from '../../../shared/utils/execution-secrets.js';
 import { pickRepositoryIdentityEnv } from '../../../shared/utils/repository-identity-env.js';
+import { executionEnvironment } from '../../../shared/utils/execution-env.js';
 
 export async function resolveCommandInput(
   input: Extract<WorkflowSystemInput, { type: 'command' }>,
@@ -23,7 +24,7 @@ export async function resolveCommandInput(
   const responsePath = join(directory, 'response.txt');
   writePrivateFile(responsePath, redactExecutionSecrets(previous?.content ?? ''));
   const env: NodeJS.ProcessEnv = {
-    ...buildCommandEnv(process.env),
+    ...executionEnvironment(buildCommandEnv(process.env)),
     ...pickRepositoryIdentityEnv(options.childProcessEnv),
   };
   env.TAKT_PREVIOUS_RESPONSE_FILE = responsePath;
@@ -51,11 +52,17 @@ export async function resolveCommandInput(
   const resolved: Record<string, unknown> = {
     exit_code: result.exitCode,
     timed_out: result.timedOut,
-    stdout: result.stdout,
-    stderr: result.stderr,
+    stdout: redactExecutionSecrets(result.stdout),
+    stderr: redactExecutionSecrets(result.stderr),
   };
   if (input.output === 'json' && result.exitCode === 0 && !result.timedOut) {
-    resolved.json = JSON.parse(result.stdout) as unknown;
+    let parsedJson: unknown;
+    try {
+      parsedJson = JSON.parse(result.stdout) as unknown;
+    } catch {
+      throw new Error('Command system input returned invalid JSON');
+    }
+    resolved.json = redactExecutionValue(parsedJson);
   }
   return resolved;
 }

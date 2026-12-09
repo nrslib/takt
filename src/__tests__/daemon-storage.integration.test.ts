@@ -4,7 +4,7 @@ import { AsyncCommand } from '../infra/daemon/command.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { appendFile, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FileEventStore } from '../infra/daemon/eventStore.js';
 import { ConversationStateStore } from '../infra/daemon/conversationStateStore.js';
@@ -36,13 +36,26 @@ import { deferred } from './helpers/controlledDaemon.js';
 import { goalId, goalRecord } from './helpers/goal-fixtures.js';
 import { scenarioText, secretFragmentsIn, splitSecretScenarios } from './helpers/split-secret-scenarios.js';
 
-const injection = vi.hoisted(() => ({ beforeSync: undefined as (() => Promise<void>) | undefined, afterRename: undefined as (() => void) | undefined, renameFailure: false, afterRenameFailure: false, lockReleaseFailure: false, unlinkBeforeOpen: undefined as string | undefined }));
+const injection = vi.hoisted(() => ({
+  beforeSync: undefined as (() => Promise<void>) | undefined,
+  afterRename: undefined as (() => void) | undefined,
+  renameFailure: false,
+  afterRenameFailure: false,
+  eventDirectorySyncFailure: false,
+  eventUnlinkFailure: undefined as string | undefined,
+  lockReleaseFailures: 0,
+  unlinkBeforeOpen: undefined as string | undefined,
+}));
 vi.mock('node:fs/promises', async (original) => {
   const fs = await original<typeof import('node:fs/promises')>();
   return { ...fs,
     unlink: async (...args: Parameters<typeof fs.unlink>) => {
-      if (injection.lockReleaseFailure && String(args[0]).endsWith('/.lock')) {
-        injection.lockReleaseFailure = false;
+      if (injection.eventUnlinkFailure === args[0]) {
+        injection.eventUnlinkFailure = undefined;
+        throw Object.assign(new Error('event rollback failed'), { code: 'EIO' });
+      }
+      if (injection.lockReleaseFailures > 0 && String(args[0]).endsWith('/.lock')) {
+        injection.lockReleaseFailures--;
         throw Object.assign(new Error('lock release failed'), { code: 'EIO' });
       }
       await fs.unlink(...args);
@@ -53,9 +66,18 @@ vi.mock('node:fs/promises', async (original) => {
         await fs.unlink(String(args[0])).catch(() => undefined);
       }
       const file = await fs.open(...args);
-      if (!String(args[0]).endsWith('.tmp')) return file;
+      const temporary = String(args[0]).endsWith('.tmp');
+      const eventDirectory = args[1] === 'r' && basename(String(args[0])) === 'daemon-events';
+      if (!temporary && !eventDirectory) return file;
       return new Proxy(file, { get(target, property) {
-        if (property === 'sync') return async () => { await target.sync(); await injection.beforeSync?.(); };
+        if (property === 'sync') return async () => {
+          if (eventDirectory && injection.eventDirectorySyncFailure) {
+            injection.eventDirectorySyncFailure = false;
+            throw Object.assign(new Error('event directory sync failed'), { code: 'EIO' });
+          }
+          await target.sync();
+          if (temporary) await injection.beforeSync?.();
+        };
         const value: unknown = Reflect.get(target, property);
         return typeof value === 'function' ? value.bind(target) : value;
       } });
@@ -116,7 +138,8 @@ function record() {
 afterEach(async () => {
   vi.restoreAllMocks();
   vi.useRealTimers();
-  injection.beforeSync = undefined; injection.afterRename = undefined; injection.renameFailure = false; injection.afterRenameFailure = false; injection.lockReleaseFailure = false; injection.unlinkBeforeOpen = undefined;
+  injection.beforeSync = undefined; injection.afterRename = undefined; injection.renameFailure = false; injection.afterRenameFailure = false; injection.lockReleaseFailures = 0; injection.unlinkBeforeOpen = undefined;
+  injection.eventDirectorySyncFailure = false; injection.eventUnlinkFailure = undefined;
   for (const path of roots.splice(0)) await rm(path, { recursive: true, force: true });
 });
 
@@ -696,7 +719,7 @@ describe('durable daemon event storage', () => {
     const input = event('rejected', 1);
     if (phase === 'rename') injection.renameFailure = true;
     else if (phase === 'after-rename') injection.afterRenameFailure = true;
-    else injection.lockReleaseFailure = true;
+    else injection.lockReleaseFailures = 1;
     await expect(store.accept(input)).rejects.toThrow();
     if (phase === 'lock-release') await rm(join(directory, 'daemon-events', '.lock'));
     const restored = await new FileEventStore(directory).restore();
@@ -707,7 +730,7 @@ describe('durable daemon event storage', () => {
     expect(await store.accept(input)).toEqual({ kind: 'stored' });
   });
 
-  it('recovers a committed Web receipt and starts its turn after a transient lock release failure', async () => {
+  it.each([1, 2])('recovers a committed Web receipt and starts its turn after %s transient lock release failures', async (failedReleases) => {
     const directory = await root();
     const store = new FileEventStore(directory);
     const id = randomUUID();
@@ -717,7 +740,7 @@ describe('durable daemon event storage', () => {
     const commit = deferred<void>();
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     injection.beforeSync = async () => { syncing.resolve(); await commit.promise; };
-    injection.lockReleaseFailure = true;
+    injection.lockReleaseFailures = failedReleases;
     const accepting = store.accept(accepted);
     try {
       await Promise.race([syncing.promise, accepting.then(() => { throw new Error('Acceptance completed before file sync'); })]);
@@ -730,13 +753,16 @@ describe('durable daemon event storage', () => {
       injection.beforeSync = undefined;
       vi.useRealTimers();
     }
-    await expect(stat(join(directory, 'daemon-events', '.lock'))).rejects.toMatchObject({ code: 'ENOENT' });
+    const lockPath = join(directory, 'daemon-events', '.lock');
+    if (failedReleases === 1) await expect(stat(lockPath)).rejects.toMatchObject({ code: 'ENOENT' });
+    else await expect(stat(lockPath)).resolves.toBeDefined();
     const oppositeId = randomUUID();
-    // A cold reader must not inspect other records for either a present or an absent receipt.
+    // A cold reader must not inspect other records when checking an unconfirmed receipt.
     const unrelated = join(directory, 'daemon-events', 'unrelated.json');
     await writeFile(unrelated, 'not json');
     const reader = new FileEventStore(directory);
-    await expect(reader.readWebAcceptance(id)).resolves.toEqual(accepted);
+    await expect(reader.readWebAcceptance(id)).resolves.toBeUndefined();
+    await expect(stat(lockPath)).rejects.toMatchObject({ code: 'ENOENT' });
     await expect(reader.readWebAcceptance(oppositeId)).resolves.toBeUndefined();
     await rm(unrelated);
     await expect(reader.accept({ ...accepted, operationId: randomUUID(), acceptedSequence: 2 })).resolves.toEqual({
@@ -744,6 +770,9 @@ describe('durable daemon event storage', () => {
     });
     const identity = { conversationId: accepted.conversationId, operationId: accepted.operationId, generation: 1 };
     await reader.markStarted(accepted.eventId, identity);
+    await writeFile(unrelated, 'not json');
+    await expect(reader.readWebAcceptance(id)).resolves.toEqual(accepted);
+    await rm(unrelated);
     const pending = [];
     for await (const value of (await new FileEventStore(directory).restore()).pending) pending.push(value);
     expect(pending).toEqual([{ state: 'running', event: accepted, turn: identity }]);
@@ -763,7 +792,45 @@ describe('durable daemon event storage', () => {
     await expect(observed.promise).resolves.toBeUndefined();
     injection.afterRename = undefined;
     await expect(store.accept(accepted)).resolves.toEqual({ kind: 'stored' });
+    await expect(reader.readWebAcceptance(id)).resolves.toBeUndefined();
+    await store.markStarted(accepted.eventId, result(accepted));
     await expect(reader.readWebAcceptance(id)).resolves.toEqual(accepted);
+  });
+
+  it('keeps an orphaned queued Web record unconfirmed until a durable retry starts it', async () => {
+    const directory = await root();
+    const id = randomUUID();
+    const accepted = { ...event(webOperationEventId(id), 1),
+      requestId: webOperationRequestId({ id, fingerprint: 'a'.repeat(64) }) };
+    const retry = { ...accepted, operationId: randomUUID(), acceptedSequence: 2 };
+    const eventPath = join(directory, 'daemon-events', `${createHash('sha256').update(accepted.eventId).digest('hex')}.json`);
+    const store = new FileEventStore(directory);
+    const reader = new FileEventStore(directory);
+    if (process.platform === 'win32') injection.afterRenameFailure = true;
+    else injection.eventDirectorySyncFailure = true;
+    injection.eventUnlinkFailure = eventPath;
+
+    await expect(store.accept(accepted)).rejects.toThrow('event rollback failed');
+    expect(JSON.parse(await readFile(eventPath, 'utf8'))).toMatchObject({ state: 'queued', event: accepted });
+    await expect(reader.readWebAcceptance(id)).resolves.toBeUndefined();
+    await expect(reader.accept({ ...retry, requestId: webOperationRequestId({ id, fingerprint: 'b'.repeat(64) }) }))
+      .rejects.toThrow('Conflicting Director Web operation');
+    if (process.platform !== 'win32') {
+      injection.eventDirectorySyncFailure = true;
+      await expect(reader.accept(retry)).rejects.toThrow('event directory sync failed');
+      await expect(reader.readWebAcceptance(id)).resolves.toBeUndefined();
+      injection.eventDirectorySyncFailure = true;
+      const { pending } = await new FileEventStore(directory).restore();
+      await expect(pending[Symbol.asyncIterator]().next()).rejects.toThrow('event directory sync failed');
+    }
+    const restoredQueue = [];
+    for await (const value of (await new FileEventStore(directory).restore()).pending) restoredQueue.push(value);
+    expect(restoredQueue).toEqual([{ state: 'queued', event: accepted }]);
+    await expect(reader.accept(retry)).resolves.toEqual({ kind: 'duplicate', event: accepted, state: 'queued' });
+    await expect(reader.readWebAcceptance(id)).resolves.toBeUndefined();
+    await reader.markStarted(accepted.eventId, result(accepted));
+    await expect(new FileEventStore(directory).readWebAcceptance(id)).resolves.toEqual(accepted);
+    expect((await readdir(join(directory, 'daemon-events'))).filter((name) => name.endsWith('.json'))).toHaveLength(1);
   });
 
   it('restores a deferred result as pending and processes the same event after resumption', async () => {

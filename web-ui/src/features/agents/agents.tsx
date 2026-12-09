@@ -3,7 +3,7 @@ import type { Inventory, Worker, WorkerLastTask } from '../../../../src/features
 import { DIRECTOR } from '../../shared/director-target.js';
 import { useFocusItem, useListFocus } from '../../shared/list-focus.js';
 import { MarkdownView } from '../../shared/markdown-view.js';
-import { managerWorking, workerDescription, workerId, workerName, type Agent } from './agent-model.js';
+import { managerStatus, workerDescription, workerId, workerName, type Agent } from './agent-model.js';
 import type { DisplayLog, WorkerAvailability } from './use-agent-log.js';
 
 const LOG_STATUS = {
@@ -147,7 +147,7 @@ function AgentTree({ inventory, workers, availability, selected, onSelect, headi
           onSelect={selectAgent} onFocusedRemoval={onFocusedRemoval}>
           {inventory.managers.length > 0 && <ul>{inventory.managers.map(({ id, name }) => {
             const assigned = workers.filter(({ tasks }) => tasks.some(({ managerId }) => managerId === id));
-            const status = managerWorking(assigned, availability, id) ? 'Manager · 作業中' : 'Manager';
+            const status = managerStatus(inventory, workers, availability, id);
             return <AgentNode key={id} id={id} name={name} status={status} selected={selected} onSelect={selectAgent}
               onFocusedRemoval={onFocusedRemoval}>
               {assigned.length > 0 && <ul>{assigned.map((worker) => workerNode(worker, worker.tasks.filter(({ managerId }) => managerId === id), id))}</ul>}

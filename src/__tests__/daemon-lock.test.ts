@@ -160,6 +160,22 @@ describe('FileAsyncLock acquisition-only deadline', () => {
     expect(files.get(path)).toEqual(other);
     expect(unlink).toHaveBeenCalledExactlyOnceWith(path);
   });
+
+  it('preserves a new holder when another acquisition encounters a previously abandoned lock', async () => {
+    const failure = Object.assign(new Error('unlink failed'), { code: 'EIO' });
+    vi.mocked(unlink).mockRejectedValueOnce(failure).mockRejectedValueOnce(failure);
+    const lock = new FileAsyncLock();
+    const reportFailure = vi.fn();
+    await expect(lock.exclusiveWithAcquisitionTimeout(path, async () => 42, options(), reportFailure)).resolves.toBe(42);
+    expect(reportFailure).toHaveBeenCalledExactlyOnceWith(failure);
+    expect(unlink).toHaveBeenCalledTimes(2);
+
+    const other = Buffer.from('another owner');
+    files.set(path, other);
+    await expect(new FileAsyncLock().acquire(path, { ...options(), failIfLocked: true })).rejects.toBeInstanceOf(FileLockBusyError);
+    expect(files.get(path)).toEqual(other);
+    expect(unlink).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('FileAsyncLock contention', () => {

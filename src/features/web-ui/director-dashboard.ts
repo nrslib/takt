@@ -332,6 +332,9 @@ export class DirectorDashboard {
 
   private async accept(assignment: ConversationAssignment, request: Parameters<DirectorConversations['submit']>[1], webOperation?: WebOperation): Promise<CommandReceipt> {
     const submission = await this.conversations.submit(assignment, request, webOperation);
+    if (submission.kind === 'error' && submission.code === 'storage_error' && webOperation !== undefined) {
+      throw new DirectorDashboardError(503, '処理の受付を確認できません。');
+    }
     if (submission.kind === 'error') throw new DirectorDashboardError(409, submission.code === 'request_conflict'
       ? '送信識別子は別の操作に使用されています。' : sanitizeSensitiveText(submission.message));
     if (request.kind === 'message' || request.kind === 'abort_turn') return { operationId: submission.operationId };

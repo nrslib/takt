@@ -153,6 +153,7 @@ export async function harness() {
     switch (request.kind) {
       case 'handoff_director_goal': return { kind: 'error', code: 'forbidden', message: 'No director registration owner in this double' };
       case 'add_director_manager':
+      case 'set_manager_github_account':
       case 'fire_director_manager': return { kind: 'error', code: 'forbidden', message: 'No manager lifecycle owner in this double' };
       case 'publish_epic_events': return { kind: 'error', code: 'forbidden', message: 'No workspace Epic store in this double' };
       case 'wait_command': return { kind: 'error', code: 'forbidden', message: 'No wait command owner in this double' };

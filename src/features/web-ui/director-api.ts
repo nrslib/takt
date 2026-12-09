@@ -95,6 +95,7 @@ export type ConversationPage = {
   preparedNotices?: readonly PreparedNotice[];
   messages: readonly HistoryEntry[];
   next: HistoryCursor | null;
+  clearedThrough?: number;
   running: boolean;
   incomplete: boolean;
   queuedMessages?: number;

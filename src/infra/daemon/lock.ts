@@ -17,6 +17,7 @@ interface LocalLockQueue {
 }
 
 const localQueues = new Map<string, LocalLockQueue>();
+const abandonedCommittedLocks = new Map<string, Buffer>();
 let processOwner: ReturnType<typeof readProcessOwner> | undefined;
 
 async function waitWithSignal<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
@@ -99,6 +100,7 @@ async function recover(path: string, selfStartTime: string | undefined, options:
 
 export interface FileLockContentionOptions {
   failIfLocked?: true;
+  recoveryGuard?: (action: () => Promise<void>) => Promise<void>;
 }
 
 export class FileLockBusyError extends Error {
@@ -151,6 +153,12 @@ export class FileAsyncLock implements AsyncLock {
       scope.signal.throwIfAborted();
       await ensurePrivateDirectory(dirname(absolute));
       scope.signal.throwIfAborted();
+      const abandoned = abandonedCommittedLocks.get(absolute);
+      if (abandoned !== undefined) {
+        await removeUnchanged(absolute, abandoned).catch((error: unknown) => { if (!hasCode(error, 'ENOENT')) throw error; });
+        abandonedCommittedLocks.delete(absolute);
+        scope.signal.throwIfAborted();
+      }
       const owner = await waitWithSignal(getProcessOwner(options), scope.signal);
       content = Buffer.from(JSON.stringify({ pid: process.pid, startTime: owner?.startTime, token: randomUUID() }));
       let nextRecovery = 0;
@@ -173,7 +181,8 @@ export class FileAsyncLock implements AsyncLock {
         }
         if (options.failIfLocked === true) throw new FileLockBusyError();
         if (Date.now() >= nextRecovery) {
-          await recover(absolute, owner?.startTime, { signal: scope.signal, timeoutMs: options.timeoutMs });
+          const runRecovery = () => recover(absolute, owner?.startTime, { signal: scope.signal, timeoutMs: options.timeoutMs });
+          await (options.recoveryGuard === undefined ? runRecovery() : options.recoveryGuard(runRecovery));
           nextRecovery = Date.now() + RECOVERY_INTERVAL_MS;
         }
         try { await delay(RETRY_MS, undefined, { signal: scope.signal }); } catch (error) {
@@ -191,6 +200,9 @@ export class FileAsyncLock implements AsyncLock {
             return removeUnchanged(absolute, ownedContent);
           });
           if (!removed) throw new Error(`Lock ownership changed: ${absolute}`);
+        } catch (error) {
+          if (retryOnIoError && hasCode(error, 'EIO')) abandonedCommittedLocks.set(absolute, ownedContent);
+          throw error;
         } finally { ownedLocal(); }
       };
       try { scope.signal.throwIfAborted(); }

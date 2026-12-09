@@ -1,11 +1,12 @@
 import { z } from 'zod/v4';
-import { REPORT_INTERNAL_NAMESPACE } from '../models/reserved-report-names.js';
+import { REPORT_INTERNAL_NAMESPACE, RESUME_REPORT_STAGING_PREFIX } from '../models/reserved-report-names.js';
 
 export const REMOTE_CHUNK_BYTES = 64 * 1024;
 const REMOTE_INPUT_MAX_BYTES = 64 * 1024 * 1024;
 
 export function isRemoteRunArtifactPath(path: string): boolean {
-  if (path === 'interventions.jsonl') return false;
+  // Resume staging is a sibling of the published reports directory at this run root.
+  if (path === 'interventions.jsonl' || path.startsWith(RESUME_REPORT_STAGING_PREFIX)) return false;
   const parts = path.split('/');
   const contextIndex = parts.indexOf('context');
   if (contextIndex >= 0 && parts.some((part, index) => index > contextIndex

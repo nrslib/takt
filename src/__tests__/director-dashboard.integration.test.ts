@@ -541,6 +541,7 @@ it('looks up a lost Web acceptance through real IPC and prevents the same ID fro
     responseConnection.abort();
     expect(await observed).toMatchObject({ name: 'AbortError' });
     const expected = { operationId: accepted.operationId };
+    await fixture.executing(1);
     expect(await (await api(acceptance)).json()).toEqual({ status: 'accepted', receipt: expected });
     expect(await (await api(`${acceptance}&target=director`)).json()).toEqual({ status: 'unconfirmed' });
     expect(await (await api(`acceptance?id=${randomUUID()}`)).json()).toEqual({ status: 'unconfirmed' });
@@ -584,6 +585,45 @@ it('looks up a lost Web acceptance through real IPC and prevents the same ID fro
     release.resolve();
     running.resolve();
     submit.mockRestore();
+  }
+});
+
+it('keeps a Web storage error and queued disk-only receipt unconfirmed without repeating execution', async () => {
+  const blocker = deferred<void>();
+  executionGate = blocker.promise;
+  const command = { kind: 'message', target: 'director', text: 'One queued Web message', clientOperationId: randomUUID() };
+  const acceptance = `acceptance?id=${command.clientOperationId}`;
+  const store = vi.spyOn(FileEventStore.prototype, 'accept');
+  const storageFailure = new Error('Injected storage failure');
+  try {
+    expect((await api('commands', { kind: 'message', target: 'director', text: 'Earlier message' })).status).toBe(202);
+    await fixture.executing(1);
+
+    store.mockRejectedValueOnce(storageFailure);
+    const failed = await api('commands', command);
+    expect(failed.status).toBe(503);
+    expect(await (await api(acceptance)).json()).toEqual({ status: 'unconfirmed' });
+    expect(executed).toHaveBeenCalledTimes(1);
+    await fixture.dispatcher.drain();
+    expect(fixture.failures.splice(0)).toEqual([storageFailure]);
+
+    const accepted = await api('commands', command);
+    expect(accepted.status).toBe(202);
+    const receipt = await accepted.json();
+    expect(await (await api(acceptance)).json()).toEqual({ status: 'unconfirmed' });
+    const duplicate = await api('commands', command);
+    expect(duplicate.status).toBe(202);
+    expect(await duplicate.json()).toEqual(receipt);
+    expect((await api('commands', { ...command, text: 'Different message' })).status).toBe(409);
+    expect(executed).toHaveBeenCalledTimes(1);
+
+    blocker.resolve();
+    await fixture.settled();
+    expect(await (await api(acceptance)).json()).toEqual({ status: 'accepted', receipt });
+    expect(executed).toHaveBeenCalledTimes(2);
+  } finally {
+    blocker.resolve();
+    store.mockRestore();
   }
 });
 
@@ -954,6 +994,16 @@ it('paginates the saved user and assistant messages together in groups of ten', 
     { role: 'user', text: '質問 1' }, { role: 'assistant', text: '応答 質問 1' }, { role: 'user', text: '質問 2' },
   ]);
   expect(earlier.next).toBeNull();
+  expect(earlier.clearedThrough).toBeUndefined();
+
+  expect(await tui.submit({ kind: 'message', text: ' /clear ' })).toMatchObject({ kind: 'accepted' });
+  await fixture.settled();
+  const { conversation: afterClear } = await json('state?target=director');
+  expect(afterClear.messages).toHaveLength(2);
+  expect(afterClear.messages[0]?.text).toBe(' /clear ');
+  expect(afterClear.clearedThrough).toBe(afterClear.messages[0]?.sequence);
+  const { conversation: expiredPage } = await json(`state?target=director&beforeSequence=${latest.next!.sequence}&beforeRole=assistant`);
+  expect(expiredPage).toMatchObject({ clearedThrough: afterClear.clearedThrough, messages: [], next: null });
 });
 
 it('reports a standalone operation request through its owning Manager conversation', async () => {

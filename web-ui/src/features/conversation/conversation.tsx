@@ -1,16 +1,18 @@
 import { RELEASE_UNCONFIRMED_LABEL } from '../../shared/acceptance.js';
-import { Component, Fragment, createRef, useLayoutEffect, useRef, useState, type ReactNode, type Ref, type RefObject, type UIEvent } from 'react';
-import type { ConversationPage, Goal, HistoryCursor, Proposal } from '../../../../src/features/web-ui/director-api.js';
+import { Component, Fragment, createRef, useLayoutEffect, useRef, useState, type ReactNode, type Ref, type RefObject } from 'react';
+import type { ConversationPage, Goal, Proposal } from '../../../../src/features/web-ui/director-api.js';
 import { sendDirectorCommand } from '../../../public/api.js';
 import type { useComposer } from './use-composer.js';
+import type { useConversationHistory } from './use-conversation-history.js';
+import { ConversationFeed, type FeedPosition } from './conversation-feed.js';
 import { MarkdownView } from '../../shared/markdown-view.js';
 import { canRecheck, canRelease, canRetry, canSubmit, useDirectorOperations, type Submission } from '../../shared/operations.js';
 
 const EDITOR_MIN_HEIGHT = 52;
 const EDITOR_MAX_HEIGHT = 240;
 
-export function Conversation({ name, target, scope, goal, goalTitle, isDirector, page, before, nextHistory, composer, conversationAvailable, visible, goalExecution, goalsButton, headingRef, boardRef,
-  onFocusedShow, onFocusedHide, onManager, onDirector, onClose, onHistory, refresh, operationIds,
+export function Conversation({ name, target, scope, goal, goalTitle, isDirector, page, history, latestJump, composer, conversationAvailable, visible, goalExecution, goalsButton, headingRef, boardRef,
+  onFocusedShow, onFocusedHide, onManager, onDirector, onClose, refresh, operationIds,
   selectedProposalId, proposalListOpen, proposalFocus, onProposalFocused, onProposalListToggle, onProposalSelect }: {
   name: string | undefined;
   target: string;
@@ -19,8 +21,8 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
   goalTitle: string;
   isDirector: boolean;
   page: ConversationPage | null;
-  before: HistoryCursor | null;
-  nextHistory: HistoryCursor | null;
+  history: ReturnType<typeof useConversationHistory>;
+  latestJump: number;
   composer: ReturnType<typeof useComposer>;
   conversationAvailable: boolean;
   visible: boolean;
@@ -33,7 +35,6 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
   onManager: () => void;
   onDirector: () => void;
   onClose: () => void;
-  onHistory: (cursor: HistoryCursor | null) => void;
   refresh: () => void;
   operationIds: boolean;
   selectedProposalId?: string;
@@ -49,6 +50,8 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
   const [interrupt, setInterrupt] = useState<{ target: string; operationId: string; message: string }>();
   const editor = useRef<HTMLTextAreaElement>(null);
   const feed = useRef<HTMLDivElement>(null);
+  const feedPositions = useRef(new Map<string, FeedPosition>());
+  const positionKey = goal === null ? target : `board:${target}`;
   const drag = useRef<{ y: number; height: number } | null>(null);
   const [editorSize, setEditorSize] = useState<{ scope: string | null; height: number }>();
   const editorHeight = editorSize?.scope === scope ? editorSize.height : undefined;
@@ -102,8 +105,8 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
   return (
     <ConversationPanel visible={visible} boardRef={boardRef} onFocusedShow={onFocusedShow} onFocusedHide={onFocusedHide}>
       <header className="conversation-header">
-        <div className="heading actions">
-          <h1 id="conversation-title" tabIndex={-1} ref={headingRef}>{heading}</h1>
+        <div className={goalsButton === null ? 'heading actions' : 'heading actions director-heading'}>
+          <h1 id="conversation-title" tabIndex={-1} ref={headingRef} className={goalsButton === null ? undefined : 'sr-only'}>{heading}</h1>
           {goalsButton}
           {goal !== null && <button type="button" aria-label="パネルを閉じる" onClick={onClose}>×</button>}
         </div>
@@ -131,12 +134,13 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
         )}
       </header>
       <div className="conversation-content">
-        <div className="history-controls">
-          {before !== null && <button type="button" onClick={() => onHistory(null)}>最新の発言</button>}
-          {nextHistory !== null && <button type="button" aria-disabled={page === null}
-            onClick={() => { if (page !== null) onHistory(nextHistory); }}>前の10件</button>}
-        </div>
-        <ConversationFeed key={target} name={name ?? 'Manager'} page={page} older={before !== null} board={goal !== null} feed={feed}>
+        <ConversationFeed key={positionKey} name={name ?? 'Manager'} loaded={page !== null} board={goal !== null} feed={feed}
+          visible={visible} {...history} jump={latestJump} position={feedPositions.current.get(positionKey)} onPosition={(position) => {
+            const saved = feedPositions.current;
+            saved.delete(positionKey);
+            saved.set(positionKey, position);
+            if (saved.size > 2) saved.delete(saved.keys().next().value!);
+          }}>
           <p id="turn-status" className="small" role="status">
             {page?.running === true ? '応答中' : ''}
             {queuedMessages > 0 && `${page?.running === true ? ' · ' : ''}順番待ち ${queuedMessages}件`}
@@ -274,49 +278,6 @@ class ConversationPanel extends Component<PanelProps, object, FocusSnapshot> {
       </section>
     );
   }
-}
-
-function ConversationFeed({ page, name, older, board, feed, children }: {
-  page: ConversationPage | null;
-  name: string;
-  older: boolean;
-  board: boolean;
-  feed: RefObject<HTMLDivElement | null>;
-  children: ReactNode;
-}) {
-  const log = useRef<HTMLDivElement>(null);
-  const scrollArea = board ? feed : log;
-  const followsLatest = useRef(true);
-  const messages = page?.messages;
-  const first = messages?.[0];
-  const last = messages?.at(-1);
-  const range = JSON.stringify([first?.id, first?.role, last?.id, last?.role, messages?.length]);
-  useLayoutEffect(() => {
-    const node = scrollArea.current;
-    if (node === null) return;
-    if (older) {
-      followsLatest.current = true;
-      node.scrollTop = 0;
-    } else if (followsLatest.current) node.scrollTop = node.scrollHeight;
-  }, [range, older, scrollArea]);
-  function rememberScroll({ currentTarget: node }: UIEvent<HTMLDivElement>): void {
-    if (!older) followsLatest.current = node.scrollHeight - node.scrollTop - node.clientHeight < 12;
-  }
-  return (
-    <div className="conversation-feed" ref={feed} onScroll={board ? rememberScroll : undefined}
-      tabIndex={board ? 0 : undefined} role={board ? 'region' : undefined} aria-label={board ? '会話と登録案' : undefined}>
-      <div id="messages" className="messages" role="log" aria-label="会話ログ" tabIndex={board ? undefined : 0}
-        ref={board ? undefined : scrollArea} onScroll={board ? undefined : rememberScroll}>
-        {messages?.length === 0 && <p className="small">発言はありません。</p>}
-        {messages?.map(({ id, role, text }) => (
-          <article key={`${id}:${role}`} className="message" data-user={role === 'user' ? '' : undefined}>
-            <header>{role === 'user' ? 'あなた' : name}</header><MarkdownView text={text} />
-          </article>
-        ))}
-      </div>
-      {children}
-    </div>
-  );
 }
 
 function ProposalCard({ proposal, headingRef, decision, canDecide, onDecide, onRecheck, onRetry, onRelease }: {

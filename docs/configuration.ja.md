@@ -273,6 +273,28 @@ Codex、Claude SDK、claude-headless、Copilotの一時的なHTTP 429は同じpr
 
 ## daemon worker pool
 
+### Manager の GitHub アカウント
+
+`daemon.manager_github_accounts` は Manager ID と gh のユーザー名の対応表です。`takt_list_managers` で ID と現在の `githubAccount` を確認できます。
+
+```yaml
+daemon:
+  manager_github_accounts:
+    manager-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa: nrslib
+```
+
+キーは実際の Manager ID に置き換えてください。
+
+`takt_add_manager` の `githubAccount: "nrslib"`、設定ファイルの編集、Director の `takt_set_manager_github_account`（`managerId` と `githubAccount`）は同じ保存先を使います。ツールで `githubAccount: null` を指定するか対応表から ID を削除すると解除できます。workspace Manager は全リポジトリで1つのアカウントを使います。
+
+変更・解除は同じ daemon の後続操作に反映されます。指定がなければ daemon の `GH_TOKEN`、`GITHUB_TOKEN` の順に使い、どちらもなければ gh の keyring で選択中のアカウントを使います。指定時は `gh auth token --hostname github.com --user <name>` で取得したトークンを担当操作の子環境だけに渡します。取得できない場合は別アカウントへ切り替えず操作を止め、ユーザー名と `gh auth login --hostname github.com` による対処方法を返します。TAKT がログインを代行することはありません。
+
+割り当て時は github.com の SSH URL も操作の環境内で HTTPS に変換し、gh の credential helper で認証します。保存済みの remote URL は変更しません。
+
+保存するのはユーザー名だけです。トークンを設定、リポジトリの `.takt`、ログ、通知、`.takt/.runtime/env.sh` に書きません。対象は github.com のローカル実行です。remote worker の `credentials.gh` は別設定です。
+
+### Worker の設定
+
 `daemon` はグローバルの `~/.takt/config.yaml` 専用です。`TAKT_CONFIG_DIR` を指定した場合は、そのディレクトリの `config.yaml` を使います。プロジェクト設定には置きません。導入手順は [worker pool ガイド](./worker-pool.ja.md)を参照してください。
 
 ```yaml

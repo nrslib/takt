@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import type { BoardProposal, Goal } from '../../../src/features/web-ui/director-api.js';
 import { deriveGoalTitle } from '../../../src/shared/utils/goal-title.js';
 import { agentLogSubject, describeAgent } from '../features/agents/agent-model.js';
@@ -6,15 +6,16 @@ import { Agents } from '../features/agents/agents.js';
 import { useAgentLog } from '../features/agents/use-agent-log.js';
 import { Conversation } from '../features/conversation/conversation.js';
 import { useComposer } from '../features/conversation/use-composer.js';
+import { useConversationHistory } from '../features/conversation/use-conversation-history.js';
 import { GoalDialog, GoalExecution, useGoalExecution } from '../features/goal-controls/goal-execution.js';
 import { Inquiries } from '../features/inquiries/inquiries.js';
 import { ProgressBoard } from '../features/progress-board/progress-board.js';
 import { DIRECTOR } from '../shared/director-target.js';
 import { focusListItem } from '../shared/list-focus.js';
 import { markdownPreview } from '../shared/markdown-view.js';
-import { useDashboardData, type GoalChat, type ScopedCursor } from './use-dashboard-data.js';
+import { useDashboardData, type GoalChat } from './use-dashboard-data.js';
 
-type BoardReturn = { chat: GoalChat | null; history: ScopedCursor | null };
+type BoardReturn = { chat: GoalChat | null };
 type View = { surface: 'conversation'; target: string; returnToBoard?: BoardReturn }
   | { surface: 'board'; chat: GoalChat | null }
   | { surface: 'agents' };
@@ -23,7 +24,7 @@ export function DirectorDashboard() {
   const [view, setView] = useState<View>({ surface: 'conversation', target: DIRECTOR });
   const [inboxOpen, setInboxOpen] = useState(false);
   const [seenNotices, setSeenNotices] = useState<ReadonlySet<string>>(() => new Set());
-  const [history, setHistory] = useState<ScopedCursor | null>(null);
+  const [latestJump, jumpToLatest] = useReducer((current: number) => current + 1, 0);
   const [proposalSelection, setProposalSelection] = useState<{ target: string; id: string }>();
   const [proposalListOpen, setProposalListOpen] = useState(false);
   const [proposalFocus, setProposalFocus] = useState<string>();
@@ -40,8 +41,8 @@ export function DirectorDashboard() {
   const { surface } = view;
   const conversation = view.surface === 'conversation' ? view : view.surface === 'board' ? view.chat : null;
   const observingAgents = surface === 'agents';
-  const { inventory, goal, goalMissing, target, scope, before, hasSnapshot, boardReadStatus, page, nextHistory, workers, feedback, inboxError, preparedNotices, boardProposals, webOperationIds, refresh, refreshVersion }
-    = useDashboardData(conversation, history, observingAgents, surface === 'board');
+  const { inventory, goal, goalMissing, target, scope, hasSnapshot, boardReadStatus, page, workers, feedback, inboxError, preparedNotices, boardProposals, webOperationIds, refresh, refreshVersion }
+    = useDashboardData(conversation, observingAgents, surface === 'board');
   const goalControls = useGoalExecution(inventory.goals, refresh, webOperationIds);
   const hasNewNotices = preparedNotices.some(({ id }) => !seenNotices.has(id));
   const conversationVisible = target !== null;
@@ -56,14 +57,15 @@ export function DirectorDashboard() {
   if (observingAgents && (selection.agent !== agent.id || selection.task !== task)) setSelection({ agent: agent.id, task });
   const activity = useAgentLog(agentLogSubject(agent, task), observingAgents && hasSnapshot, workers.availability, refreshVersion);
   const conversationAvailable = page !== null && !page.incomplete && !feedback.retry && !goalMissing;
+  const history = useConversationHistory(target, page, conversationAvailable, refresh);
   const displayedConversation = useRef({ target, scope });
   useLayoutEffect(() => {
     displayedConversation.current = { target, scope };
   }, [target, scope]);
-  const composer = useComposer(scope, target, goal?.id, conversationAvailable, webOperationIds, before === null ? page : null, directorConversation, (sentTarget, sentScope, proposal) => {
+  const composer = useComposer(scope, target, goal?.id, conversationAvailable, webOperationIds, page, directorConversation, (sentTarget, sentScope, proposal) => {
     const displayed = displayedConversation.current;
     if (!proposal && displayed.target === sentTarget && displayed.scope === sentScope) {
-      setHistory((current) => current?.target === sentTarget ? null : current);
+      jumpToLatest();
     }
     refresh();
   });
@@ -88,7 +90,6 @@ export function DirectorDashboard() {
 
   function navigate(next: View, focus: 'heading' | { goalId: string } = 'heading') {
     nextFocus.current = focus;
-    setHistory(null);
     setProposalFocus(undefined);
     setView(next);
     refresh();
@@ -101,12 +102,11 @@ export function DirectorDashboard() {
   function openBoard() {
     const previous = view.surface === 'conversation' ? view.returnToBoard : undefined;
     navigate({ surface: 'board', chat: previous?.chat ?? null });
-    if (previous !== undefined) setHistory(previous.history);
   }
 
   function openProposal(proposal: BoardProposal) {
     if (view.surface !== 'board' || !boardProposals.some(({ proposalId }) => proposalId === proposal.proposalId)) return;
-    navigate({ surface: 'conversation', target: DIRECTOR, returnToBoard: { chat: view.chat, history } });
+    navigate({ surface: 'conversation', target: DIRECTOR, returnToBoard: { chat: view.chat } });
     setProposalSelection({ target: DIRECTOR, id: proposal.proposalId });
     setProposalListOpen(true);
     setProposalFocus(proposal.proposalId);
@@ -181,7 +181,7 @@ export function DirectorDashboard() {
           visible={conversationVisible} operationIds={webOperationIds} goalExecution={goal === null ? null : <GoalExecution control={goalControls.control(goal)} />}
           goalsButton={directorConversation ? <button type="button" ref={goalsButton} aria-haspopup="dialog"
             onClick={() => goalDialog.current?.showModal()}>ゴール</button> : null}
-          headingRef={conversationVisible ? heading : null} page={page} before={before}
+          headingRef={conversationVisible ? heading : null} page={page} history={history} latestJump={latestJump}
           selectedProposalId={proposalSelection?.target === target ? proposalSelection?.id : undefined}
           proposalListOpen={proposalListOpen} proposalFocus={proposalFocus} onProposalFocused={() => {
             nextFocus.current = null;
@@ -190,15 +190,13 @@ export function DirectorDashboard() {
           onProposalListToggle={setProposalListOpen} onProposalSelect={(id) => {
             if (target !== null) setProposalSelection({ target, id });
           }}
-          nextHistory={nextHistory} composer={composer} conversationAvailable={conversationAvailable} boardRef={surface === 'board' ? boardRegion : null}
+          composer={composer} conversationAvailable={conversationAvailable} boardRef={surface === 'board' ? boardRegion : null}
           onFocusedShow={() => { if (nextFocus.current === null) heading.current?.focus({ preventScroll: true }); }}
           onFocusedHide={() => {
             if (view.surface === 'board' && view.chat !== null) boardHeading.current?.focus({ preventScroll: true });
           }}
           onManager={() => changeGoalTarget('manager')} onDirector={() => changeGoalTarget('director')}
-          onClose={() => { if (goal !== null) navigate({ surface: 'board', chat: null }, { goalId: goal.id }); }} onHistory={(cursor) => {
-            if (target !== null) setHistory(cursor === null ? null : { target, cursor });
-          }} refresh={refresh} />
+          onClose={() => { if (goal !== null) navigate({ surface: 'board', chat: null }, { goalId: goal.id }); }} refresh={refresh} />
         {observingAgents && <Agents inventory={inventory} workers={workers.workers} agent={agent} task={task} log={activity.log}
           workerAvailability={workerAvailability} logError={activity.error} onRefresh={refresh}
           headingRef={heading} onSelect={(agent, task) => setSelection({ agent, task })}

@@ -20,14 +20,14 @@ process.on('message', (value: unknown) => {
     const request = ProjectRequestSchema.parse(value);
     try {
       switch (request.kind) {
-        case 'remote': send({ kind: 'remote', id: request.id, result: await runtime.remote(request.request) }); break;
+        case 'remote': send({ kind: 'remote', id: request.id, result: await runtime.remote(request.request, request.deadlineAt) }); break;
         case 'inspect': {
           const result = await runtime.inspect();
           send('kind' in result ? { ...result, id: request.id } : { kind: 'snapshot', id: request.id, work: result });
           break;
         }
         case 'waiting': send({ ...await runtime.setWaitingReasons(request.reasons), id: request.id }); break;
-        case 'start': send({ kind: 'started', id: request.id, result: await runtime.start(request.taskName, request.workerName) }); break;
+        case 'start': send({ kind: 'started', id: request.id, result: await runtime.start(request.taskName, request.workerName, request.deadlineAt) }); break;
         case 'shutdown': await stop(); break;
       }
     } catch (error) { send({ kind: 'error', id: request.id, message: sanitizeSensitiveText(getErrorMessage(error)) }); }

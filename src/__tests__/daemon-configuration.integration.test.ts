@@ -63,6 +63,19 @@ const capacity = 256 * 1024;
 const yaml = 'language: ja\nmanager:\n  auto_run: false\n  patrol_interval: 37\n';
 const configuration = { language: 'ja', manager: { auto_run: false, patrol_interval: 37 } };
 
+it('reads edited manager GitHub assignments again from the daemon configuration directory', async () => {
+  const directory = getGlobalConfigDir();
+  const path = join(directory, 'config.yaml');
+  const managerId = `manager-${'a'.repeat(64)}`;
+  for (const account of ['masanobu-naruse', 'nrslib']) {
+    await writeFile(path, `${yaml}daemon:\n  manager_github_accounts:\n    ${managerId}: ${account}\n`);
+    expect(await globalDaemonConfiguration(directory)).toMatchObject({ ...configuration,
+      daemon: { manager_github_accounts: { [managerId]: account } } });
+  }
+  await writeFile(path, yaml);
+  expect(await globalDaemonConfiguration(directory)).toEqual(configuration);
+});
+
 it('applies global debug environment overrides without reading unrelated configuration', () => {
   vi.stubEnv('TAKT_LOGGING', '{"debug": true}');
   vi.stubEnv('TAKT_LOGGING_DEBUG', '0');

@@ -5,6 +5,7 @@ import { hasFailedGoalWork, isGoalAwaitingHumanMerge, isGoalFinished } from '../
 import { compareInquiries } from '../../infra/goals/inquiry-order.js';
 import type { WatchTask } from '../../infra/task/taskStateReader.js';
 import type { ConversationClientSnapshot } from '../manager/conversationIpcClient.js';
+import { CLEAR_COMMAND } from '../manager/conversationCommands.js';
 import { parseGitHubPullRequestTarget } from '../../infra/github/pull-request-target.js';
 import { isPreparedGoalPrNotice } from '../daemon/preparedGoalPrNotice.js';
 import { isPendingHumanQuestion } from '../manager/inquiryAnswer.js';
@@ -276,6 +277,16 @@ export function runningManagerResponse(snapshot: ConversationClientSnapshot) {
 
 export function conversationPage(snapshot: ConversationClientSnapshot, before: HistoryCursor | undefined,
   notices?: readonly PreparedNotice[]): ConversationPage {
+  const clearRequests = new Map<string, number>();
+  for (const item of snapshot.items) {
+    if (item.kind === 'user_message' && item.message.trim() === CLEAR_COMMAND) clearRequests.set(item.operationId, item.acceptedSequence);
+  }
+  let clearedThrough: number | undefined;
+  for (const item of snapshot.items) {
+    if (item.kind === 'turn_result' && item.result.kind === 'notice'
+      && clearRequests.get(item.operationId) === item.acceptedSequence
+      && (clearedThrough === undefined || item.acceptedSequence > clearedThrough)) clearedThrough = item.acceptedSequence;
+  }
   const entries = snapshot.items.flatMap((item): HistoryEntry[] => {
     if (item.kind === 'user_message') {
       return [{ id: item.operationId, sequence: item.acceptedSequence, role: 'user', text: sanitizeSensitiveText(item.message) }];
@@ -283,8 +294,9 @@ export function conversationPage(snapshot: ConversationClientSnapshot, before: H
     if (item.kind !== 'turn_result') return [];
     const text = resultText(item);
     return text === '' ? [] : [{ id: item.operationId, sequence: item.acceptedSequence, role: 'assistant', text: sanitizeSensitiveText(text) }];
-  }).filter((item) => before === undefined || item.sequence < before.sequence
-    || item.sequence === before.sequence && before.reply && item.role === 'user')
+  }).filter((item) => (clearedThrough === undefined || item.sequence >= clearedThrough)
+    && (before === undefined || item.sequence < before.sequence
+      || item.sequence === before.sequence && before.reply && item.role === 'user'))
     .sort((a, b) => a.sequence - b.sequence || Number(a.role === 'assistant') - Number(b.role === 'assistant'));
   const messages = entries.slice(-HISTORY_PAGE_SIZE);
   const oldest = messages[0];
@@ -293,6 +305,7 @@ export function conversationPage(snapshot: ConversationClientSnapshot, before: H
   return {
     messages,
     next,
+    ...(clearedThrough === undefined ? {} : { clearedThrough }),
     ...(notices === undefined ? {} : { preparedNotices: notices }),
     running: snapshot.state?.running != null,
     queuedMessages: snapshot.state?.queuedMessageCount ?? 0,

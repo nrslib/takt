@@ -145,7 +145,7 @@ it.each(Object.keys(LOCAL_RESUME_FIELDS) as (keyof typeof LOCAL_RESUME_FIELDS)[]
 it('does not assign a local resume retry to a remote claim', async () => {
   useTasks([pendingRecord('T', LOCAL_RESUME_FIELDS.source_run_slug)]);
   const prepareInput = vi.fn();
-  const lifecycle = new RemoteTaskLifecycle('/project', new TaskStore('/project'), prepareInput);
+  const lifecycle = new RemoteTaskLifecycle('/project', new TaskStore('/project'), prepareInput, (push) => push());
   expect(await lifecycle.request({ kind: 'claim', taskName: 'T', workerId: 'w1', registrationGeneration: randomUUID(),
     requestId: 'r1', leaseExpiresAt: 60_000 }, 1)).toEqual({ kind: 'claim', assignment: null });
   expect(state.tasks[0]).toMatchObject({ status: 'pending', source_run_slug: 'old-run', resume_mode: 'retry' });
@@ -158,7 +158,7 @@ it('rejects a remote claim if the task becomes a local resume retry before the l
   const prepareInput = vi.fn(() => {
     state = TasksFileSchema.parse({ tasks: [pendingRecord('T', LOCAL_RESUME_FIELDS.source_run_slug)] });
   });
-  const lifecycle = new RemoteTaskLifecycle('/project', new TaskStore('/project'), prepareInput);
+  const lifecycle = new RemoteTaskLifecycle('/project', new TaskStore('/project'), prepareInput, (push) => push());
   expect(await lifecycle.request({ kind: 'claim', taskName: 'T', workerId: 'w1', registrationGeneration: randomUUID(),
     requestId: 'r1', leaseExpiresAt: 60_000 }, 1)).toEqual({ kind: 'claim', assignment: null });
   expect(state.tasks[0]).toMatchObject({ status: 'pending', source_run_slug: 'old-run', resume_mode: 'retry' });

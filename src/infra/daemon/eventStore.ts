@@ -15,7 +15,7 @@ import type { ConversationTurns, EventStore, StoredEvent } from '../../core/daem
 import { conversationId as idForAssignment } from '../conversations/identity.js';
 import type { ConversationAssignment } from '../conversations/schema.js';
 import { AcceptedEventSchema, EventRecordSchema, EventRecordWriteSchema, isRetiredWatchEvent, isRetiredProposalEvent, isLegacyDirectorRegistration, storedStandaloneInboxAnswer, TurnResultSchema, StoredTurnSchema, type EventRecord } from './eventRecord.js';
-import { ensurePrivateDirectory, hasCode, readEntirePrivateFile, writePrivateFile } from './privateFile.js';
+import { ensurePrivateDirectory, hasCode, readEntirePrivateFile, syncPrivateDirectory, writePrivateFile } from './privateFile.js';
 import { FileAsyncLock } from './lock.js';
 import { ConversationStateStore } from './conversationStateStore.js';
 import { DaemonPersistedFiles } from './persistedFiles.js';
@@ -201,7 +201,8 @@ export class FileEventStore implements EventStore, ConversationTurns {
       const record = await this.readStored(this.path(webOperationEventId(id)));
       if (record === undefined) return undefined;
       if (eventRequestKey(record.event) !== webOperationKey(id)) throw new Error('Stored Director Web operation identity mismatch');
-      return record.event;
+      // A queued file can remain if both the original directory sync and its rollback failed.
+      return record.state === 'queued' ? undefined : record.event;
     });
   }
 
@@ -414,6 +415,10 @@ export class FileEventStore implements EventStore, ConversationTurns {
     if (path !== undefined) {
       const stored = await this.read(path);
       if (conflictsWithWebOperation(stored.event, event)) throw new WebOperationConflictError('Conflicting Director Web operation');
+      if (stored.state === 'queued' && webOperationEventIdFromRequest(event.requestId) !== undefined) {
+        // Retrying may adopt the file left by an earlier unconfirmed write.
+        await syncPrivateDirectory(this.directory);
+      }
       if (event.event.kind === 'director_message' && event.event.registration !== undefined
         && !isDeepStrictEqual(stored.event.event, event.event)) throw new Error('Conflicting approved director proposal');
       // 廃止した待機・実行中イベントを duplicate 経由で再びキューへ戻さない。
@@ -524,14 +529,21 @@ export class FileEventStore implements EventStore, ConversationTurns {
   }
 
   private async *pending(): AsyncGenerator<StoredEvent> {
+    let queuedWebRecordsSynced = false;
     for await (const entry of await opendir(this.directory)) {
       if (!entry.name.endsWith('.json')) continue;
       const record = await this.read(join(this.directory, entry.name));
       if ((isRetiredWatchEvent(record.event) || isRetiredProposalEvent(record.event) && !isLegacyDirectorRegistration(record.event))
         && record.state !== 'settling') continue;
       if (record.state === 'settling') yield { ...record, state: 'settling' };
-      else if (record.state === 'queued') yield { state: 'queued', event: record.event };
-      else if (record.state === 'running') yield { state: 'running', event: record.event, turn: record.turn };
+      else if (record.state === 'queued') {
+        if (!queuedWebRecordsSynced && webOperationEventIdFromRequest(record.event.requestId) !== undefined) {
+          // Restoring a queued operation also makes its receipt available through the dispatcher.
+          await this.exclusive(() => syncPrivateDirectory(this.directory));
+          queuedWebRecordsSynced = true;
+        }
+        yield { state: 'queued', event: record.event };
+      } else if (record.state === 'running') yield { state: 'running', event: record.event, turn: record.turn };
     }
   }
 }

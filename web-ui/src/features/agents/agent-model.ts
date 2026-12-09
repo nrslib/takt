@@ -32,8 +32,13 @@ function workerStatus(worker: Worker): string {
   return worker.status === 'disconnected' ? WORKER_STATUS.disconnected : WORKER_STATUS.ready;
 }
 
-export function managerWorking(workers: readonly Worker[], availability: WorkerAvailability, id: string): boolean {
-  return availability === 'available' && workers.some(({ tasks }) => tasks.some((task) => task.managerId === id && task.status === 'running'));
+export function managerStatus(inventory: Inventory, workers: readonly Worker[], availability: WorkerAvailability, id: string): string {
+  if (availability !== 'available') return '実行状況不明';
+  const tasks = workers.flatMap((worker) => worker.tasks.filter(({ managerId }) => managerId === id));
+  if (tasks.some(({ status }) => status === 'running')) return '作業中';
+  if (inventory.incomplete || tasks.some(({ status }) => status !== 'reserved') || workers.some(({ historyIncomplete }) => historyIncomplete)
+    || !workers.some(({ status }) => status !== 'disconnected')) return '実行状況不明';
+  return tasks.length > 0 ? 'タスク割り当て中' : '待機中';
 }
 
 export function describeAgent(inventory: Inventory, workers: readonly Worker[], availability: WorkerAvailability, id: string): Agent {
@@ -43,8 +48,7 @@ export function describeAgent(inventory: Inventory, workers: readonly Worker[], 
   }
   const manager = inventory.managers.find((candidate) => candidate.id === id);
   if (manager !== undefined) {
-    const status = managerWorking(workers, availability, id) ? ['担当タスクを実行中'] : [];
-    const description = ['Manager', ...status, ...manager.repositories.map(({ name }) => name)].join(' · ');
+    const description = ['Manager', managerStatus(inventory, workers, availability, id), ...manager.repositories.map(({ name }) => name)].join(' · ');
     return { id, kind: 'conversation', name: manager.name, description };
   }
   return { id: DIRECTOR, kind: 'conversation', name: 'Director', description: `Director · ${inventory.running ? '応答中' : '待機中'}` };
