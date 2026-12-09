@@ -26,7 +26,7 @@ async function connectDirectorDaemon(configDirectory: string): Promise<Socket> {
   catch (error) { throw new DirectorDaemonConnectionError(CONNECTION_FAILED, { cause: error }); }
 }
 
-type DirectorSnapshot = ConversationClientSnapshot & { webOperationIds: boolean };
+type DirectorSnapshot = ConversationClientSnapshot & { webOperationIds: boolean; quintProposalVerification: boolean };
 
 type ClientEntry = { client: ConversationIpcClient; users: number; timeout?: NodeJS.Timeout; read?: Promise<ConversationClientSnapshot> };
 
@@ -40,21 +40,33 @@ export class DirectorConversations {
     return this.use(assignment, async (entry) => {
       const snapshot = freshness === 'fresh' ? await this.readAfterPending(entry) : await this.readEntry(entry);
       this.confirmAssignment(snapshot, conversationId(assignment));
-      return { ...snapshot, webOperationIds: entry.client.features?.webOperationIds === true };
+      const { features } = entry.client;
+      return { ...snapshot, webOperationIds: features?.webOperationIds === true,
+        quintProposalVerification: features?.quintProposalVerification === true };
     });
   }
 
   submit(assignment: ConversationAssignment, command: ConversationCommand, webOperation?: WebOperation) {
     const id = conversationId(assignment);
-    const send = (client: ConversationIpcClient) => client.submit(command.kind === 'message' && client.features?.inheritAgentOverrides === true
-      ? { ...command, inheritAgentOverrides: true } : command, undefined, webOperation);
+    const send = (client: ConversationIpcClient) => client.submit(
+      (command.kind === 'message' || command.kind === 'verify_summary_quint') && client.features?.inheritAgentOverrides === true
+        ? { ...command, inheritAgentOverrides: true } : command, undefined, webOperation);
     return this.use(assignment, async (entry) => {
       const { client } = entry;
       if (webOperation !== undefined && client.features?.webOperationIds !== true) {
         return { kind: 'error', code: 'unsupported_web_operation', message: 'この daemon では送信の受付を照会できません。' } satisfies Submission;
       }
+      if (command.kind === 'verify_summary_quint' && client.features?.quintProposalVerification !== true) {
+        return { kind: 'error', code: 'unsupported_proposal_verification',
+          message: 'この daemon はゴール案のQuint検証に対応していません。' } satisfies Submission;
+      }
       if (command.kind !== 'message' || client.features?.inheritAgentOverrides === true) {
-        this.confirmAssignment(await this.waitForRead(client, 'assignment'), id);
+        const state = this.confirmAssignment(await this.waitForRead(client, 'assignment'), id);
+        if (state.legacyProposalProtocol && (command.kind === 'approve_summary' || command.kind === 'dismiss_summary'
+          || command.kind === 'pause_goal' || command.kind === 'resume_goal')) {
+          return { kind: 'error', code: 'unsupported_goal_operation',
+            message: 'この daemon からは Web でゴールの状態を変更できません。' } satisfies Submission;
+        }
         return send(client);
       }
 
@@ -119,6 +131,7 @@ export class DirectorConversations {
         globalConfigDirectory: this.configDirectory,
         reconnect: false,
         connectDaemon: connectDirectorDaemon,
+        acceptLegacyProposals: true,
       }),
       users: 1,
     };

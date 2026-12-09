@@ -9,8 +9,6 @@ import { resolveFacetByName, resolveFacetByNameWithSource, resolveRefToContent }
 import type { AssistantCliOverrides } from '../../core/config/provider-resolution.js';
 import type { McpServerConfig, StepProviderOptions } from '../../core/models/index.js';
 import type { Provider, ProviderType } from '../../infra/providers/index.js';
-import { resolveFormalSpecConfigurationWithoutPrompt } from '../interactive/taskInstructionFormat.js';
-import { loadFormalSpecVerifierConstraints } from '../interactive/formalSpecPrompts.js';
 import { buildManagerSystemPrompt } from './conversationPrompt.js';
 import { resolveManagerConfig } from '../../infra/config/managerConfig.js';
 import { resolveManagerWorkflowSelection } from './workflowSelection.js';
@@ -80,11 +78,6 @@ function buildManagerConversationPlan(
   const persona = resolveFacetByName('manager', 'personas', context);
   const policy = resolveFacetByName('manager', 'policies', context);
   const knowledge = resolveFacetByName('manager', 'knowledge', context);
-  const specificationConfiguration = input.repositoryDirectories === undefined
-    ? resolveFormalSpecConfigurationWithoutPrompt(cwd)
-    : input.repositoryDirectories.map((repositoryDirectory) => ({
-      repositoryDirectory, ...withRepositoryConfig(repositoryDirectory, () => resolveFormalSpecConfigurationWithoutPrompt(repositoryDirectory)),
-    }));
   const managerConfig = resolveManagerConfig(cwd, resolved.provider);
   const workflowSelection = resolveManagerWorkflowSelection(cwd, managerConfig, lang);
   const runtimeAssignments = [];
@@ -117,8 +110,7 @@ function buildManagerConversationPlan(
     },
     strategy: {
       systemPrompt: buildManagerSystemPrompt({
-        lang, facets: { persona, policy, knowledge, instruction }, specificationConfiguration,
-        formalSpecVerifierConstraints: loadFormalSpecVerifierConstraints(lang), repository: cwd,
+        lang, facets: { persona, policy, knowledge, instruction }, repository: cwd,
         mainMerge: managerConfig.mainMerge,
         concurrency: resolveConfigValue(cwd, 'concurrency'),
         runtimeAssignments,

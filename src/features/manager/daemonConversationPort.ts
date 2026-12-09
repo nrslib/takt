@@ -150,14 +150,14 @@ export function createDaemonConversationInput(options: {
         if (command.kind === 'delete_director_goal') {
           if (attachment.input.assignment.kind !== 'daemon' || attachment.input.binding.port !== 'tui'
             || attachment.input.speaker.namespace === 'agent') throw new ConversationError('invalid_input');
-        } else if (attachment.input.assignment.kind === 'daemon' && !['message', 'answer_question', 'approve_summary', 'dismiss_summary'].includes(command.kind)) {
+        } else if (attachment.input.assignment.kind === 'daemon' && !['message', 'answer_question', 'approve_summary', 'dismiss_summary', 'verify_summary_quint'].includes(command.kind)) {
           throw new ConversationError('invalid_input');
         }
-        if ((command.kind === 'approve_summary' || command.kind === 'dismiss_summary')
+        if ((command.kind === 'approve_summary' || command.kind === 'dismiss_summary' || command.kind === 'verify_summary_quint')
           && command.conversationId !== id) {
           return { kind: 'error', code: 'invalid_assignment', message: 'Conversation assignment changed' };
         }
-        if (command.kind === 'approve_summary' || command.kind === 'dismiss_summary') {
+        if (command.kind === 'approve_summary' || command.kind === 'dismiss_summary' || command.kind === 'verify_summary_quint') {
           const snapshot = await options.ingress.snapshot(id);
           try {
             const state = snapshot.turnState;
@@ -191,6 +191,7 @@ export function createDaemonConversationInput(options: {
           admission = await accepted;
         }
         if (admission.kind === 'accepted') return admission;
+        if (admission.reason === 'verification_pending') throw new ConversationError(admission.reason);
         const codes = { capacity: 'queue_full', storage: 'storage_error', stopping: 'shutting_down', request_conflict: 'request_conflict' } as const;
         return { kind: 'error', code: codes[admission.reason], message: `Event rejected: ${admission.reason}` };
       } finally { finishValidation(); }

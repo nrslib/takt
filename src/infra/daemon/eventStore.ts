@@ -215,7 +215,7 @@ export class FileEventStore implements EventStore, ConversationTurns {
     const goalExecution = (command?.kind === 'pause_goal' || command?.kind === 'resume_goal') && command.repositoryDirectory !== undefined
       ? { goalId: command.goalId, repositoryDirectory: command.repositoryDirectory } : undefined;
     if (event.kind !== 'inquiry_answer' && command?.kind !== 'approve_summary' && command?.kind !== 'dismiss_summary'
-      && goalExecution === undefined) return undefined;
+      && command?.kind !== 'verify_summary_quint' && goalExecution === undefined) return undefined;
     const inquiry = event.kind === 'inquiry_answer'
       ? { target: event.command.target, questionId: event.command.questionId, answer: event.command.answer } : undefined;
     return { inquiry, goalExecution, outcome: record.state === 'settled' ? record.result.outcome : undefined };

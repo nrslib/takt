@@ -175,7 +175,7 @@ export function attachConversationConnection(socket: Socket, service: Conversati
           case 'submit': {
             const { webOperation, ...input } = request.params;
             if (isWebOperationRequestId(request.requestId) || webOperation !== undefined && (!directorWeb
-              || !['message', 'approve_summary', 'dismiss_summary', 'answer_question', 'pause_goal', 'resume_goal'].includes(input.command.kind))) {
+              || !['message', 'approve_summary', 'dismiss_summary', 'verify_summary_quint', 'answer_question', 'pause_goal', 'resume_goal'].includes(input.command.kind))) {
               throw new ConversationError('invalid_input');
             }
             const requestId = webOperation === undefined ? request.requestId : webOperationRequestId(webOperation);
@@ -216,7 +216,7 @@ export function attachConversationConnection(socket: Socket, service: Conversati
       const timing = startTiming(request, dispatchStartedAt);
       directorWeb = request.requestId === DIRECTOR_HELLO_ID;
       const result = directorWeb
-        ? { owner, features: { inheritAgentOverrides: true, workerStatus: inspectWorkers !== undefined, webOperationIds: true } } : { owner };
+        ? { owner, features: { inheritAgentOverrides: true, workerStatus: inspectWorkers !== undefined, webOperationIds: true, quintProposalVerification: true } } : { owner };
       respond({ protocolVersion: 1, type: 'response', requestId: request.requestId, result }, timing, false);
       return;
     }

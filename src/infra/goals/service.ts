@@ -1,6 +1,6 @@
 import { createGoalBranch, prepareGoalBranch, removeGoalBranch } from './git.js';
 import { z } from 'zod/v4';
-import { GoalCreateInputSchema, GoalIdSchema, GoalRecordObjectSchema, GoalSchema, type Goal, type GoalCreateInput } from './schema.js';
+import { GoalCreateInputSchema, GoalIdSchema, GoalRecordObjectSchema, GoalSchema, GoalSummarySchema, type Goal, type GoalCreateInput } from './schema.js';
 import { GoalStore } from './store.js';
 import { readManagerEvents, saveManagerEvent } from './events.js';
 import { runGoalGit } from './git-command.js';
@@ -10,9 +10,10 @@ import { registerProject } from '../config/global/projectRegistry.js';
 import { FileEventStore } from '../daemon/eventStore.js';
 import { initialQuestionRoute } from './question-routing.js';
 
+const reservedManagerGoalInputSchema = GoalCreateInputSchema.extend({ specifications: GoalSummarySchema.shape.specifications });
 const reservedGoalInputSchema = z.union([
-  GoalCreateInputSchema,
-  GoalCreateInputSchema.extend({
+  reservedManagerGoalInputSchema,
+  reservedManagerGoalInputSchema.extend({
     creationOrigin: z.literal('director'),
     directorProposal: GoalRecordObjectSchema.shape.directorProposal.unwrap(),
   }),

@@ -17,6 +17,7 @@ import { connectConversationIpc, DIRECTOR_HELLO_ID } from '../features/daemon/co
 import * as conversationFrames from '../features/daemon/conversationFrames.js';
 import { ConversationRequestSchema } from '../features/daemon/conversationRequests.js';
 import { TaskDispatcher } from '../features/daemon/taskDispatcher.js';
+import * as proposalFormalVerification from '../features/manager/proposalFormalVerification.js';
 import { makeGoalRequest } from '../features/manager/goalProposalRequest.js';
 import { ConversationReadMetadataSchema } from '../features/manager/conversationTransferReceiver.js';
 import { ConversationIpcClient } from '../features/manager/conversationIpcClient.js';
@@ -671,6 +672,7 @@ function useLegacyHello() {
 it('waits for legacy queued turns before sending once with saved overrides and skips unsupported Worker requests', async () => {
   const frame = useLegacyHello();
   const inspection = vi.fn();
+  const verification = vi.fn();
   const submitted = vi.fn<(text: string) => void>();
   const parseRequest = ConversationRequestSchema.parse.bind(ConversationRequestSchema);
   const parser = vi.spyOn(ConversationRequestSchema, 'parse').mockImplementation((input, options) => {
@@ -679,6 +681,7 @@ it('waits for legacy queued turns before sending once with saved overrides and s
       inspection();
       throw new Error('Unsupported legacy request');
     }
+    if (request.method === 'submit' && request.params.command.kind === 'verify_summary_quint') verification();
     if (request.method === 'submit' && request.params.command.kind === 'message') {
       submitted(request.params.command.text);
       if ('inheritAgentOverrides' in request.params.command) throw new Error('Unsupported legacy message field');
@@ -687,7 +690,11 @@ it('waits for legacy queued turns before sending once with saved overrides and s
   });
   const held = deferred<void>();
   try {
-    expect((await json('state?target=director')).webOperationIds).toBeUndefined();
+    const state = await json('state?target=director');
+    expect(state.webOperationIds).toBeUndefined();
+    expect(state.conversation.quintProposalVerification).toBeUndefined();
+    expect((await api('commands', { kind: 'verify-proposal-quint', target: 'director', proposalId: randomUUID(), revision: 1 })).status).toBe(409);
+    expect(verification).not.toHaveBeenCalled();
     expect((await api('commands', {kind: 'message', target: 'director', text: 'Unsupported Web ID', clientOperationId: randomUUID() })).status).toBe(409);
     const tuiA = await openTui(director, { provider: 'mock', model: 'legacy-model-a' });
     const tuiB = await openTui(director, { provider: 'mock', model: 'legacy-model-b' });
@@ -723,6 +730,67 @@ it('waits for legacy queued turns before sending once with saved overrides and s
     held.resolve();
     parser.mockRestore();
     frame.mockRestore();
+  }
+});
+
+it('reads the legacy single proposal through IPC without enabling incompatible Web commands', async () => {
+  const summary = { objective: 'Read the saved legacy proposal', repositoryDirectory: repository, managerId: conversationId(manager(repository)),
+    acceptanceCriteria: ['Preserve the visible proposal'], constraints: [], outOfScope: [] };
+  const client = await openTui(director);
+  proposalResponses.set(summary.objective, { summary, proposalAction: { kind: 'create' } });
+  expect(await client.submit({ kind: 'message', text: summary.objective, requestProposal: true })).toMatchObject({ kind: 'accepted' });
+  await fixture.settled();
+  const store = new GoalStore(repository);
+  const goal = await store.create(goalRecord());
+  client.close();
+
+  const hello = z.looseObject({ type: z.literal('response'), requestId: z.literal(DIRECTOR_HELLO_ID),
+    result: z.object({ owner: z.unknown() }) });
+  const data = z.looseObject({ type: z.literal('event'), output: z.looseObject({
+    kind: z.literal('transfer_data'), data: z.string(), fragmentIndex: z.literal(0), finalFragment: z.literal(true),
+  }) });
+  const currentState = z.looseObject({ kind: z.enum(['state', 'pending', 'running']), state: z.looseObject({
+    proposals: z.array(z.looseObject({ proposalId: z.uuid() })), approvals: z.array(z.unknown()),
+  }) });
+  const write = conversationFrames.writeConversationFrame;
+  const legacy = vi.spyOn(conversationFrames, 'writeConversationFrame').mockImplementation((socket, value) => {
+    const handshake = hello.safeParse(value);
+    if (handshake.success) return write(socket, handshake.data);
+    const frame = data.safeParse(value);
+    if (!frame.success) return write(socket, value);
+    const item = currentState.safeParse(JSON.parse(Buffer.from(frame.data.output.data, 'base64').toString('utf8')));
+    if (!item.success) return write(socket, value);
+    const { proposals, ...rest } = item.data.state;
+    const [pending] = proposals;
+    const legacyPending = pending === undefined ? null : Object.fromEntries(Object.entries(pending).filter(([key]) => key !== 'proposalId'));
+    const { approvals: _approvals, ...state } = rest;
+    const payload = { ...item.data, state: { ...state, pending: legacyPending, approval: null } };
+    return write(socket, { ...frame.data, output: { ...frame.data.output, data: Buffer.from(JSON.stringify(payload)).toString('base64') } });
+  });
+  const submit = vi.spyOn(fixture.input, 'submit');
+  try {
+    const state = await json('state?target=director&board=1');
+    expect(state.goalExecutionUnavailable).toBe(true);
+    expect(state.conversation.proposalDecisionsUnavailable).toBe(true);
+    expect(state.conversation.quintProposalVerification).toBeUndefined();
+    const [pending] = state.conversation.proposals;
+    expect(pending).toMatchObject({ objective: summary.objective, proposalId: expect.stringMatching(/^[a-f0-9-]{36}$/u) });
+    expect((await json('state?target=director')).conversation.proposals).toEqual([pending]);
+    expect(state.boardProposals).toEqual([expect.objectContaining({ proposalId: pending!.proposalId })]);
+    const boardGoal = state.inventory.goals.find(({ goalId }) => goalId === goal.id)!;
+
+    expect((await api('commands', { kind: 'proposal', target: 'director', proposalId: pending!.proposalId, revision: pending!.revision, approve: true })).status).toBe(409);
+    expect((await api('commands', { kind: 'goal-execution', goal: boardGoal.id, action: 'pause' })).status).toBe(409);
+    expect(submit).not.toHaveBeenCalled();
+    expect((await store.get(goal.id)).executionStatus).toBe('active');
+    expect((await api('commands', { kind: 'message', target: 'director', text: 'Continue the legacy chat' })).status).toBe(202);
+    await fixture.settled();
+    expect((await json('state?target=director')).conversation.messages).toContainEqual(
+      expect.objectContaining({ role: 'assistant', text: '応答 Continue the legacy chat' }),
+    );
+  } finally {
+    submit.mockRestore();
+    legacy.mockRestore();
   }
 });
 
@@ -1323,6 +1391,66 @@ it('uses the same IDs and revisions as the Director TUI to decide independent pr
     expect.objectContaining({ proposalId: first!.proposalId, revision: first!.revision, state: 'dismissed' }),
     expect.objectContaining({ proposalId: second!.proposalId, revision: second!.revision, state: 'handed_off' }),
   ]);
+});
+
+it('verifies only the selected Director proposal revision and exposes its durable result', async () => {
+  const overrides = { provider: 'codex', model: 'saved-quint-model' } satisfies AssistantCliOverrides;
+  const client = await openTui(director, overrides);
+  for (const [index, repositoryDirectory] of [repository, alternateRepository].entries()) {
+    const objective = `Verify proposal ${index + 1}`;
+    const summary = { objective, repositoryDirectory, managerId: conversationId(manager(repositoryDirectory)),
+      acceptanceCriteria: ['Observe the verified change'], constraints: [], outOfScope: [] };
+    proposalResponses.set(objective, { summary, proposalAction: { kind: 'create' } });
+    expect(await client.submit({ kind: 'message', text: objective, requestProposal: true })).toMatchObject({ kind: 'accepted' });
+    await fixture.settled();
+  }
+
+  const { conversation } = await json('state?target=director');
+  expect(conversation.quintProposalVerification).toBe(true);
+  const [other, selected] = conversation.proposals;
+  const command = { kind: 'verify-proposal-quint', target: 'director', proposalId: selected!.proposalId,
+    revision: selected!.revision, clientOperationId: randomUUID() };
+  const release = deferred<void>();
+  const check = vi.spyOn(proposalFormalVerification, 'verifyQuintProposal').mockImplementation(async () => {
+    await release.promise;
+    return { kind: 'passed', message: 'Quint checks passed', verified: { quint: 'module example {}', quintTrace: 'private execution trace' } };
+  });
+  try {
+    expect((await api('commands', { ...command, revision: command.revision + 1 })).status).toBe(409);
+    const submitted = await api('commands', command);
+    expect(submitted.status, await submitted.clone().text()).toBe(202);
+    const receipt = receiptSchema.parse(await submitted.json());
+    await vi.waitFor(() => expect(check).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ proposalId: command.proposalId, revision: command.revision }),
+      expect.objectContaining({ overrides }),
+    ));
+    expect(await json(operationPath(receipt))).toEqual({ status: 'pending' });
+    expect((await json('state?target=director')).conversation.verifyingProposal).toEqual({
+      proposalId: command.proposalId, revision: command.revision,
+    });
+    expect((await api('commands', { ...command, clientOperationId: randomUUID() })).status).toBe(409);
+    const accepted = await api(`acceptance?id=${command.clientOperationId}&target=director`);
+    expect(await accepted.json()).toEqual({ status: 'accepted', receipt });
+    release.resolve();
+    await fixture.settled();
+
+    expect(await json(operationPath(receipt))).toMatchObject({ status: 'completed', message: expect.stringContaining('Quint checks passed') });
+    const updated = (await json('state?target=director')).conversation;
+    expect(updated.proposals).toEqual([other, { ...selected, revision: command.revision + 1, quintVerified: true }]);
+    expect(updated.verifyingProposal).toBeUndefined();
+    const saved = (await fixture.store.read(conversationId(director)))!.record;
+    expect(saved.approvals).toEqual([]);
+    expect(saved.proposals.find(({ proposalId }) => proposalId === command.proposalId)?.summary.specifications)
+      .toEqual({ quint: 'module example {}', quintTrace: 'private execution trace' });
+    expect((await api('commands', { ...command, clientOperationId: randomUUID() })).status).toBe(409);
+    const replay = await api('commands', command);
+    expect(replay.status).toBe(202);
+    expect(await replay.json()).toEqual(receipt);
+    expect(check).toHaveBeenCalledOnce();
+  } finally {
+    release.resolve();
+    check.mockRestore();
+  }
 });
 
 it('shows an existing Board proposal as unassigned after the repository changes Managers', async () => {

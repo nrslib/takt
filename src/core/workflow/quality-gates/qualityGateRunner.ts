@@ -40,6 +40,7 @@ export async function runQualityGates(options: RunQualityGatesOptions): Promise<
       machineChecks,
       projectRoot: options.projectRoot,
       runRoot: options.machineCheckRunRoot,
+      stagedQuintReplay: options.stagedQuintReplay,
       entry: options.machineCheckEntry,
       getReviewScope: options.getReviewScope,
       attempts: options.machineCheckAttempts,

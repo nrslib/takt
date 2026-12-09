@@ -833,9 +833,14 @@ it.each(['ja', 'en'] as const)('updates the restored proposal on the same mounte
     const confirmAt = contents.indexOf(confirmation);
     expect(confirmAt).toBeGreaterThan(0);
     expect(contents[0]).toBe(active[0]);
-    const [approve, resume, ...hint] = contents.slice(confirmAt + 1);
-    expect([approve, resume]).toEqual([getLabel('manager.summary.approve', language), getLabel('manager.summary.continue', language)]);
-    expect(normalize(hint.join(''))).toBe(normalize(getLabel('manager.summary.dismissHint', language)));
+    expect(contents.slice(confirmAt, confirmAt + 5)).toEqual([
+      confirmation,
+      getLabel('manager.proposalDiscussion.action', language),
+      getLabel('manager.verifyProposalQuintAction', language),
+      getLabel('manager.summary.approve', language),
+      getLabel('manager.summary.continue', language),
+    ]);
+    expect(normalize(contents.slice(confirmAt + 5).join(''))).toBe(normalize(getLabel('manager.summary.dismissHint', language)));
   };
   writeLegacyConversation(fixture.directory, saved);
   fixture.release();

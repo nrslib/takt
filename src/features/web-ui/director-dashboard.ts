@@ -82,12 +82,14 @@ export class DirectorDashboard {
       const assignment = parsed.target === DIRECTOR_ID ? director : this.assignment(inventory, parsed.target);
       await this.verifyAssignment(assignment);
       const current = assignment === director ? snapshot : await this.conversations.read(assignment);
-      conversation = conversationPage(current, parsed.before, assignment === director && parsed.board === undefined ? notices : undefined);
+      conversation = { ...conversationPage(current, parsed.before, assignment === director && parsed.board === undefined ? notices : undefined),
+        ...(current.quintProposalVerification ? { quintProposalVerification: true } : {}) };
     }
     const board = parsed.board === undefined ? undefined
       : await observeBoardGoals(inventory, this.configDirectory, snapshot.readStatus === 'complete', this.boardFiles);
     return {
       ...(snapshot.webOperationIds ? { webOperationIds: true } : {}),
+      ...(snapshot.state?.legacyProposalProtocol ? { goalExecutionUnavailable: true } : {}),
       inventory: displayInventory(inventory, board),
       boardProposals: board === undefined ? undefined : displayBoardProposals(snapshot, inventory),
       conversation,
@@ -161,13 +163,14 @@ export class DirectorDashboard {
       }
       return this.accept(assignment, { kind: 'message', text: message }, webOperation);
     }
-    if (input.kind === 'proposal') {
+    if (input.kind === 'proposal' || input.kind === 'verify-proposal-quint') {
+      const kind = input.kind === 'verify-proposal-quint' ? 'verify_summary_quint' : input.approve ? 'approve_summary' : 'dismiss_summary';
       return this.accept(assignment, {
-        kind: input.approve ? 'approve_summary' : 'dismiss_summary',
+        kind,
         conversationId: conversationId(assignment),
         proposalId: input.proposalId,
         revision: input.revision,
-        ...(input.approve ? { requirePending: true } : {}),
+        ...(kind === 'approve_summary' ? { requirePending: true } : {}),
       }, webOperation);
     }
     const matchesInquiry = (item: (typeof inventory.inquiries)[number]) => dashboardId(snapshotItemKey(item)) === input.inquiry;
@@ -216,7 +219,7 @@ export class DirectorDashboard {
       if (command.kind === 'message') return { operationId: accepted.operationId };
       if ((command.kind === 'pause_goal' || command.kind === 'resume_goal') && command.repositoryDirectory !== undefined) {
         await this.verifyGoal(owner, command.repositoryDirectory, command.goalId);
-      } else if (command.kind !== 'approve_summary' && command.kind !== 'dismiss_summary') return undefined;
+      } else if (command.kind !== 'approve_summary' && command.kind !== 'dismiss_summary' && command.kind !== 'verify_summary_quint') return undefined;
     } else if (event.kind === 'inquiry_answer') {
       const inquiry = event.command.target;
       if (inquiry.goalId === null) {
@@ -331,7 +334,12 @@ export class DirectorDashboard {
   }
 
   private async accept(assignment: ConversationAssignment, request: Parameters<DirectorConversations['submit']>[1], webOperation?: WebOperation): Promise<CommandReceipt> {
-    const submission = await this.conversations.submit(assignment, request, webOperation);
+    const submission = await this.conversations.submit(assignment, request, webOperation).catch((error: unknown) => {
+      if (request.kind === 'verify_summary_quint' && error instanceof Error && error.cause === 'verification_pending') {
+        throw new DirectorDashboardError(409, 'この版のQuint検証はすでに受け付けています。');
+      }
+      throw error;
+    });
     if (submission.kind === 'error' && submission.code === 'storage_error' && webOperation !== undefined) {
       throw new DirectorDashboardError(503, '処理の受付を確認できません。');
     }

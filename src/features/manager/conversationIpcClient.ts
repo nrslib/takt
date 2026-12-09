@@ -22,7 +22,7 @@ const responseSchema = z.object({ protocolVersion: z.literal(1), type: z.literal
   result: z.unknown().optional(), error: z.object({ kind: z.literal('error'), code: z.string(), message: z.string() }).strict().optional() }).strict()
   .refine((response) => Object.hasOwn(response, 'result') !== (response.error !== undefined));
 const submissionSchema = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('accepted'), operationId: z.uuid(), eventId: z.string().min(1).max(128).optional(), acceptedSequence: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(), queuedMessageCount: z.number().int().positive().optional() }).strict(),
+  z.object({ kind: z.literal('accepted'), operationId: z.uuid(), eventId: z.string().min(1).max(128).optional(), acceptedSequence: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(), queuedMessageCount: z.number().int().positive().optional(), terminalReplay: z.literal(true).optional() }).strict(),
   z.object({ kind: z.literal('error'), code: z.string(), message: z.string() }).strict(),
 ]);
 export interface ConversationClientSnapshot {
@@ -40,6 +40,7 @@ type ConversationIpcClientOptions = {
   reconnect: boolean;
   globalConfigDirectory?: string;
   connectDaemon?: (configDirectory: string) => Promise<Socket>;
+  acceptLegacyProposals?: true;
 };
 
 export class ConversationIpcClient {
@@ -215,7 +216,7 @@ export class ConversationIpcClient {
             ...(readStatus === 'reading' ? {} : { items: orderSnapshotItems(this.items) }),
           });
         },
-      });
+      }, this.options?.acceptLegacyProposals === true);
     }
     this.resolved = resolved;
     this.configDirectory = configDirectory;

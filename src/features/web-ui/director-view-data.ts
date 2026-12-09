@@ -310,11 +310,14 @@ export function conversationPage(snapshot: ConversationClientSnapshot, before: H
     running: snapshot.state?.running != null,
     queuedMessages: snapshot.state?.queuedMessageCount ?? 0,
     runningResponse: runningManagerResponse(snapshot),
+    ...(snapshot.state?.legacyProposalProtocol ? { proposalDecisionsUnavailable: true } : {}),
+    verifyingProposal: snapshot.readStatus === 'complete' ? snapshot.state?.running?.verification : undefined,
     incomplete: snapshot.readStatus === 'incomplete',
     proposals: snapshot.state?.proposals.map((proposal) => ({
       ...proposalHeader(proposal), revision: proposal.revision,
       objective: proposal.summary.objective, acceptanceCriteria: proposal.summary.acceptanceCriteria,
       constraints: proposal.summary.constraints, outOfScope: proposal.summary.outOfScope,
+      ...(proposal.summary.specifications?.quintTrace === undefined ? {} : { quintVerified: true }),
     })) ?? [],
   };
 }

@@ -41,9 +41,9 @@ export function DirectorDashboard() {
   const { surface } = view;
   const conversation = view.surface === 'conversation' ? view : view.surface === 'board' ? view.chat : null;
   const observingAgents = surface === 'agents';
-  const { inventory, goal, goalMissing, target, scope, hasSnapshot, boardReadStatus, page, workers, feedback, inboxError, preparedNotices, boardProposals, webOperationIds, refresh, refreshVersion }
+  const { inventory, goal, goalMissing, target, scope, hasSnapshot, boardReadStatus, page, workers, feedback, inboxError, preparedNotices, boardProposals, webOperationIds, goalExecutionAvailable, refresh, refreshVersion }
     = useDashboardData(conversation, observingAgents, surface === 'board');
-  const goalControls = useGoalExecution(inventory.goals, refresh, webOperationIds);
+  const goalControls = useGoalExecution(inventory.goals, refresh, webOperationIds, goalExecutionAvailable);
   const hasNewNotices = preparedNotices.some(({ id }) => !seenNotices.has(id));
   const conversationVisible = target !== null;
   const directorConversation = surface === 'conversation' && target === DIRECTOR;
@@ -164,12 +164,14 @@ export function DirectorDashboard() {
             onClick={openBoard}>Board</button>
           <button type="button" aria-current={surface === 'agents' ? 'page' : undefined}
             onClick={() => navigate({ surface: 'agents' })}>Agents</button>
+          <button ref={inboxTrigger} className="inbox-button" type="button" aria-haspopup="dialog" aria-controls="inbox"
+            aria-expanded={inboxOpen} onClick={openInbox}>
+            Inbox <span id="inquiry-count" hidden={inventory.inquiries.length === 0}>{inventory.inquiries.length}</span>
+            {hasNewNotices && <span className="inbox-new-notice"><span className="sr-only">新着通知</span></span>}
+          </button>
         </nav>
-        <button ref={inboxTrigger} className="inbox-button" type="button" aria-haspopup="dialog" aria-controls="inbox"
-          aria-expanded={inboxOpen} onClick={openInbox}>
-          Inbox <span id="inquiry-count" hidden={inventory.inquiries.length === 0}>{inventory.inquiries.length}</span>
-          {hasNewNotices && <span className="inbox-new-notice"><span className="sr-only">新着通知</span></span>}
-        </button>
+        {directorConversation && <button className="toolbar-action" type="button" ref={goalsButton} aria-haspopup="dialog"
+          onClick={() => goalDialog.current?.showModal()}>ゴール一覧</button>}
       </header>
 
       <main id="surface" data-view={surface} data-board-chat={surface === 'board' && conversationVisible ? '' : undefined}>
@@ -181,9 +183,7 @@ export function DirectorDashboard() {
           readStatus={boardReadStatus} onGoal={openGoal} onProposal={openProposal}
           boardRef={boardRegion} rowsRef={boardRows} headingRef={boardHeading} />
         <Conversation name={conversationName} target={target ?? DIRECTOR} scope={scope} goal={goal} goalTitle={goalTitle} isDirector={target === DIRECTOR}
-          visible={conversationVisible} operationIds={webOperationIds} goalExecution={goal === null ? null : <GoalExecution control={goalControls.control(goal)} />}
-          goalsButton={directorConversation ? <button type="button" ref={goalsButton} aria-haspopup="dialog"
-            onClick={() => goalDialog.current?.showModal()}>ゴール</button> : null}
+          visible={conversationVisible} operationIds={webOperationIds} goalExecution={goal === null || !goalExecutionAvailable ? null : <GoalExecution control={goalControls.control(goal)} />}
           headingRef={conversationVisible ? heading : null} page={page} history={history} latestJump={latestJump}
           selectedProposalId={proposalSelection?.target === target ? proposalSelection?.id : undefined}
           proposalListOpen={proposalListOpen} proposalFocus={proposalFocus} onProposalFocused={() => {
@@ -206,7 +206,7 @@ export function DirectorDashboard() {
           onChat={(target) => navigate({ surface: 'conversation', target })} />}
       </main>
 
-      <GoalDialog goals={inventory.goals} controls={goalControls} dialogRef={goalDialog}
+      <GoalDialog goals={inventory.goals} controls={goalControls} executionAvailable={goalExecutionAvailable} dialogRef={goalDialog}
         onClose={() => goalsButton.current?.focus({ preventScroll: true })} />
       <dialog id="inbox" className="inbox-drawer" ref={inbox} aria-labelledby="inbox-title" onClose={restoreInboxTrigger}>
         <header className="heading actions">

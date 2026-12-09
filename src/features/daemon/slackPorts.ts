@@ -3,7 +3,7 @@ import type { ManagerAssignment } from '../manager/startupResolution.js';
 import type { ConversationDelivery } from '../manager/conversationPort.js';
 import { createSlackClient, type SlackClient, type SlackEvent } from '../../infra/slack/client.js';
 import { reportDaemonError } from '../../infra/daemon/diagnostics.js';
-import { createSlackConversationPort, SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS } from '../manager/slackConversationPort.js';
+import { createSlackConversationPort, SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS, SLACK_GOAL_VERIFY_QUINT } from '../manager/slackConversationPort.js';
 import type { ConversationInput } from '../manager/conversationPort.js';
 import { createDirectorSlackConversationPort } from '../director/slackConversationPort.js';
 import type { DirectorNotificationDelivery } from '../director/notificationDelivery.js';
@@ -53,7 +53,8 @@ export async function dispatchSlackEvent(event: SlackEvent, ports: ReadonlyMap<s
           || !Array.isArray(body.actions) || body.actions.length !== 1) return;
         const action: unknown = body.actions[0];
         if (!isRecord(action) || action.type !== 'button' || typeof action.action_id !== 'string' || typeof action.value !== 'string') return;
-        const goalAction = action.action_id === SLACK_GOAL_APPROVE || action.action_id === SLACK_GOAL_DISMISS;
+        const goalAction = action.action_id === SLACK_GOAL_APPROVE || action.action_id === SLACK_GOAL_DISMISS
+          || action.action_id === SLACK_GOAL_VERIFY_QUINT;
         const parentTs = goalAction ? body.message.thread_ts ?? body.container.message_ts : body.container.message_ts;
         if (typeof parentTs !== 'string') return;
         const directorAction = goalAction ? parseSlackGoalProposal(action.value)?.conversationId === conversationId({ kind: 'daemon' })

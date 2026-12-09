@@ -54,6 +54,7 @@ interface ActiveTurn {
   result?: TurnResult;
   save: 'waiting' | 'saving' | 'failed';
   saveAttempt: number;
+  resultDeliveryStarted?: true;
   finishReply?: Reply<void>;
 }
 
@@ -307,6 +308,11 @@ export class DaemonDispatcher implements DaemonIngress, DaemonBus {
       ...(count === 0 ? {} : { queuedMessageCount: count }) };
   }
 
+  private terminalQuintReplay(event: AcceptedEvent): Extract<Admission, { kind: 'accepted' }> | undefined {
+    if (event.source !== 'slack' || event.event.kind !== 'human_command' || event.event.command.kind !== 'verify_summary_quint') return;
+    return { ...this.receipt(event), terminalReplay: true };
+  }
+
   private current(turn: TurnIdentity): ActiveTurn | undefined {
     const active = this.active.get(turn.conversationId);
     return active?.turn.operationId === turn.operationId && active.turn.generation === turn.generation ? active : undefined;
@@ -345,6 +351,17 @@ export class DaemonDispatcher implements DaemonIngress, DaemonBus {
     this.restoringConversations.add(event.conversationId);
   }
 
+  private hasPendingQuintVerification(input: EventInput): boolean {
+    const { conversationId, event } = input;
+    if (event.kind !== 'human_command' || event.command.kind !== 'verify_summary_quint'
+      || event.command.conversationId !== conversationId || event.speaker.namespace === 'agent') return false;
+    const { proposalId, revision } = event.command;
+    return this.queues.pending(conversationId).some(({ event: candidate }) =>
+      candidate.kind === 'human_command' && candidate.command.kind === 'verify_summary_quint'
+      && candidate.command.conversationId === conversationId && candidate.command.proposalId === proposalId && candidate.command.revision === revision
+      && candidate.speaker.namespace !== 'agent');
+  }
+
   private admit(notice: Extract<DispatcherNotice, { kind: 'accept' }>, effects: DispatcherEffect[]): void {
     const { input, response } = notice;
     const settlementEvent = input.event.kind === 'manager_result';
@@ -361,7 +378,15 @@ export class DaemonDispatcher implements DaemonIngress, DaemonBus {
         response.reply.resolve({ kind: 'rejected', reason: 'storage' });
         return;
       }
-      response.reply = duplicate.reply;
+      const active = this.active.get(duplicate.event.conversationId);
+      const replay = active?.event.eventId === duplicate.event.eventId && active.resultDeliveryStarted
+        ? this.terminalQuintReplay(duplicate.event) : undefined;
+      if (replay === undefined) response.reply = duplicate.reply;
+      else response.reply.resolve(replay);
+      return;
+    }
+    if (this.hasPendingQuintVerification(input)) {
+      response.reply.resolve({ kind: 'rejected', reason: 'verification_pending' });
       return;
     }
     const event: AcceptedEvent = {
@@ -422,7 +447,9 @@ export class DaemonDispatcher implements DaemonIngress, DaemonBus {
     if (observed.kind === 'watch_observation' && observed.observation.kind === 'director_state_changed' && observed.observation.goalId !== null) {
       this.queues.resumeGoal({ repositoryDirectory: observed.observation.repositoryDirectory, goalId: observed.observation.goalId });
     }
-    admission.reply.resolve(this.receipt(accepted));
+    const replay = saved.kind === 'duplicate' && (saved.state === 'settling' || saved.state === 'settled')
+      ? this.terminalQuintReplay(accepted) : undefined;
+    admission.reply.resolve(replay ?? this.receipt(accepted));
   }
 
   private newTurn(event: AcceptedEvent, turn: TurnIdentity): ActiveTurn {
@@ -448,7 +475,7 @@ export class DaemonDispatcher implements DaemonIngress, DaemonBus {
       const turn = { conversationId: event.conversationId, operationId: event.operationId, generation: ++this.generation };
       this.active.set(event.conversationId, this.newTurn(event, turn));
       this.queues.markStarted(event.eventId);
-      effects.push(effect(async () => { await this.dependencies.conversations.begin(turn); await this.dependencies.store.markStarted(event.eventId, turn); }, (result) => ({ kind: 'start_saved', turn, result })));
+      effects.push(effect(async () => { await this.dependencies.conversations.begin(turn, event.event); await this.dependencies.store.markStarted(event.eventId, turn); }, (result) => ({ kind: 'start_saved', turn, result })));
     }
   }
 
@@ -637,6 +664,7 @@ export class DaemonDispatcher implements DaemonIngress, DaemonBus {
     const { attempt } = notice;
     switch (notice.kind) {
       case 'result_saved':
+        active.resultDeliveryStarted = true;
         effects.push(effect(async () => {
           await this.dependencies.conversations.apply(result);
           await this.publishManagerResult(result);

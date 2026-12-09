@@ -1254,7 +1254,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
       const origin = await listenWebUiServer(server, 0);
       browser = await chromium.launch({ executablePath, headless: true });
-      const page = await browser.newPage({ viewport: { width: 390, height: 240 }, isMobile: true, hasTouch: true });
+      const page = await browser.newPage({ viewport: { width: 320, height: 240 }, isMobile: true, hasTouch: true });
       const manager = { id: `manager-${'a'.repeat(64)}`, name: 'Short Board workspace', repositories: [{ id: 'repo', name: 'Project' }] };
       const goal: Goal = { id: 'b'.repeat(64), goalId: 'short-board', managerId: manager.id, repository: 'Project',
         repositoryId: 'repo', title: 'Short Board goal', objective: 'Check the command after sending', lane: 'work', executionStatus: 'active' };
@@ -1281,6 +1281,8 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       const panel = page.locator('#surface .conversation');
       await panel.evaluate((node: { scrollTop: number }) => { node.scrollTop = 0; });
       const box = (await panel.boundingBox())!;
+      const toolbar = (await page.locator('.toolbar').boundingBox())!;
+      expect(box.y).toBeGreaterThanOrEqual(toolbar.y + toolbar.height);
       await page.mouse.move(box.x + box.width / 2, box.y + 12);
       await page.mouse.wheel(0, 360);
       await vi.waitFor(async () => expect(await panel.evaluate((node: { scrollTop: number }) => node.scrollTop)).toBeGreaterThan(0));
@@ -1612,6 +1614,77 @@ describe('Web UI Retry 本番 DOM 経路', () => {
     }
   });
 
+  browserRegressionTest('verifies one Director proposal and keeps its revised proposal available for approval', async () => {
+    const executablePath = browserExecutablePath();
+    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
+    const directory = mkdtempSync(join(tmpdir(), 'takt-browser-quint-proposal-'));
+    let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+    let browser: Browser | undefined;
+    try {
+      server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
+      const origin = await listenWebUiServer(server, 0);
+      browser = await chromium.launch({ executablePath, headless: true });
+      const page = await browser.newPage({ viewport: { width: 390, height: 760 }, isMobile: true, hasTouch: true });
+      page.setDefaultTimeout(10_000);
+      await pauseBrowserClock(page);
+      const first: Proposal = { proposalId: randomUUID(), revision: 1, title: 'First proposal', repository: 'docs',
+        objective: 'First objective', acceptanceCriteria: [], outOfScope: [], constraints: [] };
+      const second = { ...first, proposalId: randomUUID(), title: 'Second proposal', repository: 'api', objective: 'Second objective' };
+      const receipt = { target: 'director', operationId: randomUUID(), eventId: randomUUID(), status: 'pending' };
+      const commands: unknown[] = [];
+      let running = false;
+      let finished = false;
+      await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => {
+        const state: DashboardState = { inventory: { managers: [], goals: [], inquiries: [], running: false, incomplete: false },
+          webOperationIds: true, conversation: { quintProposalVerification: true, messages: [], next: null, running,
+            incomplete: false, verifyingProposal: running ? { proposalId: second.proposalId, revision: second.revision } : undefined,
+            proposals: [first, finished ? { ...second, revision: 2, quintVerified: true } : second] } };
+        return route.fulfill({ json: state });
+      });
+      await page.route('**/api/director/commands', (route) => {
+        commands.push(route.request().postDataJSON());
+        running = true;
+        return route.fulfill({ status: 202, json: receipt });
+      });
+      await page.route(/\/api\/director\/operation\?/u, (route) => {
+        const params = new URL(route.request().url()).searchParams;
+        expect(Object.fromEntries(params)).toEqual({ target: receipt.target, id: receipt.operationId, eventId: receipt.eventId });
+        return route.fulfill({ json: finished ? { status: 'completed', message: 'Second proposal verified' } : { status: 'pending' } });
+      });
+
+      await page.goto(origin);
+      const composer = page.getByRole('textbox', { name: 'メッセージ' });
+      await composer.fill('Keep this draft');
+      await page.getByText('登録案 (2)', { exact: true }).click();
+      const firstChoice = page.getByRole('button', { name: 'First proposal docs', exact: true });
+      const secondChoice = page.getByRole('button', { name: 'Second proposal api', exact: true });
+      await secondChoice.click();
+      const verify = page.getByRole('button', { name: 'Quintで検証', exact: true });
+      const approve = page.getByRole('button', { name: '承認', exact: true });
+      await verify.tap();
+      await page.getByRole('status').filter({ hasText: '処理結果を確認' }).waitFor();
+      expect(await approve.isDisabled()).toBe(true);
+      await page.locator('html').dispatchEvent('visibilitychange', { bubbles: true });
+      await page.getByText('Quintで検証中', { exact: true }).waitFor();
+      await firstChoice.click();
+      expect(await approve.isEnabled()).toBe(true);
+      expect(await page.getByText('Quintで検証中', { exact: true }).count()).toBe(0);
+      await secondChoice.click();
+      finished = true;
+      running = false;
+      await page.clock.runFor(4000);
+      await page.getByText('検証済み', { exact: true }).waitFor();
+      await page.getByRole('status').filter({ hasText: 'Second proposal verified' }).waitFor();
+      expect(await approve.isEnabled()).toBe(true);
+      expect(await composer.inputValue()).toBe('Keep this draft');
+      expect(commands).toEqual([{ kind: 'verify-proposal-quint', target: 'director', proposalId: second.proposalId,
+        revision: second.revision, clientOperationId: expect.stringMatching(/^[a-f0-9-]{36}$/u) }]);
+    } finally {
+      await closeBrowserFixture(browser, server);
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   browserRegressionTest('creates a Director proposal without replacing the draft and verifies lost receipts using GET only', async () => {
     const executablePath = browserExecutablePath();
     if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
@@ -1722,7 +1795,24 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       const chat = nav.getByRole('button', { name: 'Chat', exact: true });
       expect(await chat.getAttribute('aria-current')).toBe('page');
       expect(await page.locator('html').evaluate((element) => 'scrollWidth' in element ? element.scrollWidth : null)).toBe(360);
+      const toolbar = page.locator('.toolbar');
+      const goalsList = toolbar.getByRole('button', { name: 'ゴール一覧', exact: true });
+      const inboxNavigation = nav.getByRole('button', { name: /^Inbox/u });
+      const goalsBox = (await goalsList.boundingBox())!;
+      const inboxBox = (await inboxNavigation.boundingBox())!;
+      expect(goalsBox.x).toBeGreaterThanOrEqual(inboxBox.x + inboxBox.width);
+      expect(goalsBox.y + goalsBox.height / 2).toBeCloseTo(inboxBox.y + inboxBox.height / 2, 0);
+      await page.setViewportSize({ width: 320, height: 760 });
+      expect(await page.locator('html').evaluate((element) => 'scrollWidth' in element ? element.scrollWidth : null)).toBe(320);
+      const narrowGoals = (await goalsList.boundingBox())!;
+      const narrowInbox = (await inboxNavigation.boundingBox())!;
+      expect(narrowGoals.x + narrowGoals.width).toBeLessThanOrEqual(320);
+      expect(narrowInbox.x + narrowInbox.width).toBeLessThanOrEqual(320);
+      expect(narrowGoals.y + narrowGoals.height).toBeLessThanOrEqual(narrowInbox.y);
+      await page.setViewportSize({ width: 360, height: 760 });
       await nav.getByRole('button', { name: 'Board' }).click();
+      expect(await goalsList.count()).toBe(0);
+      expect(await inboxNavigation.isVisible()).toBe(true);
       expect(await chat.getAttribute('aria-current')).toBeNull();
       expect(await page.getByRole('button', { name: 'ゴール案を作成' }).count()).toBe(0);
       await chat.click();
@@ -1730,7 +1820,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       const heading = page.getByRole('heading', { level: 1, name: 'Director', exact: true });
       expect(await heading.getAttribute('class')).toBe('sr-only');
       await page.locator('#conversation-title:focus').waitFor();
-      await page.getByRole('button', { name: 'ゴール', exact: true }).focus();
+      await page.getByRole('button', { name: 'ゴール一覧', exact: true }).focus();
       const composer = page.getByRole('textbox', { name: 'メッセージ' });
       await composer.fill('Unsent Director draft');
       const log = page.getByRole('log', { name: '会話ログ' });
@@ -1925,7 +2015,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       expect(await send.isEnabled()).toBe(true);
       expect(await release.count()).toBe(0);
 
-      await page.getByRole('button', { name: 'ゴール', exact: true }).click();
+      await page.getByRole('button', { name: 'ゴール一覧', exact: true }).click();
       const goals = page.getByRole('dialog', { name: 'ゴール', exact: true });
       await goals.getByRole('button', { name: '一時停止', exact: true }).click();
       await goals.getByText('送信の受付を確認できませんでした。', { exact: true }).waitFor();
@@ -2118,7 +2208,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       });
 
       await page.goto(origin);
-      const listButton = page.getByRole('button', { name: 'ゴール', exact: true });
+      const listButton = page.getByRole('button', { name: 'ゴール一覧', exact: true });
       await listButton.click();
       const dialog = page.getByRole('dialog', { name: 'ゴール', exact: true });
       await dialog.getByRole('button', { name: '一時停止', exact: true }).click();

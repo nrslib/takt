@@ -78,5 +78,6 @@ export interface RunQualityGatesOptions {
   machineCheckAttempts?: MachineCheckAttemptTracker;
   machineCheckEntry?: MachineCheckEntry;
   machineCheckRunRoot?: string;
+  stagedQuintReplay?: import('../../models/machine-check-types.js').StagedQuintReplay;
   machineCheckEvidenceHistory?: MachineCheckEvidence[];
 }

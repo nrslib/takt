@@ -14,7 +14,7 @@ import { createSlackInquiryDelivery } from '../manager/slackInquiryDelivery.js';
 import { buildSlackInquiry, parseSlackInquiryReply, SLACK_INQUIRY_ACTION } from '../manager/slackInquiryBlocks.js';
 import { questionDiscussionMessage } from '../manager/inquiryAnswer.js';
 import type { ConversationCommand, QuestionTarget } from '../manager/conversationPort.js';
-import { buildSlackGoalProposal, parseSlackGoalProposal, SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS } from '../manager/slackGoalProposal.js';
+import { buildSlackGoalProposal, parseSlackGoalProposal, SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS, SLACK_GOAL_VERIFY_QUINT } from '../manager/slackGoalProposal.js';
 import { ProposalDeliveries } from '../../infra/daemon/proposalDeliveries.js';
 import type { KnownBlock } from '@slack/types';
 import { containsSlackPrBodyCommand, escapeSlackMentions, fitSlackMarkdown, SLACK_MARKDOWN_LIMIT } from '../../shared/utils/slackText.js';
@@ -132,7 +132,7 @@ export function createDirectorSlackConversationPort(options: {
       const submission = await options.input.submit({ attachmentId, requestId, speaker: resolved.speaker,
         command });
       if (submission.kind === 'accepted') {
-        if (targets.has(submission.operationId)) return;
+        if (submission.terminalReplay === true || targets.has(submission.operationId)) return;
         operationId = submission.operationId;
         targets.set(operationId, { replyTarget, attachmentId });
         attachmentId = undefined;
@@ -185,12 +185,12 @@ export function createDirectorSlackConversationPort(options: {
   };
   const receiveAction = async (endpoint: DirectorSlackEndpoint, actionId: string, value: string, requestId: string) => {
     if (endpoint.channelId !== options.channelId) return;
-    if (actionId === SLACK_GOAL_APPROVE || actionId === SLACK_GOAL_DISMISS) {
+    if (actionId === SLACK_GOAL_APPROVE || actionId === SLACK_GOAL_DISMISS || actionId === SLACK_GOAL_VERIFY_QUINT) {
       const proposal = parseSlackGoalProposal(value);
       if (proposal?.conversationId !== id) return;
       return receiveMessage(endpoint, actionId === SLACK_GOAL_APPROVE
         ? { kind: 'approve_summary', proposalId: proposal.proposalId, revision: proposal.revision, conversationId: proposal.conversationId, requirePending: true }
-        : { kind: 'dismiss_summary', proposalId: proposal.proposalId, revision: proposal.revision, conversationId: proposal.conversationId }, requestId, 'channel');
+        : { kind: actionId === SLACK_GOAL_VERIFY_QUINT ? 'verify_summary_quint' : 'dismiss_summary', proposalId: proposal.proposalId, revision: proposal.revision, conversationId: proposal.conversationId }, requestId, 'channel');
     }
     const binding = await bindings.find(endpoint.channelId, endpoint.parentTs);
     if (binding === undefined || actionId !== `${SLACK_INQUIRY_ACTION}_${value}`) return;

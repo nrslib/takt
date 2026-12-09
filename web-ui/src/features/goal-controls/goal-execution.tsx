@@ -17,7 +17,7 @@ function actionFor(goal: Goal): Action | undefined {
   return goal.executionStatus === 'active' ? 'pause' : 'resume';
 }
 
-export function useGoalExecution(goals: readonly Goal[], refresh: () => void, operationIds: boolean) {
+export function useGoalExecution(goals: readonly Goal[], refresh: () => void, operationIds: boolean, available: boolean) {
   const { submissions, submit, recheck, retry, release } = useDirectorOperations(refresh, operationIds);
   const [attempts, setAttempts] = useState<ReadonlyMap<string, Attempt>>(() => new Map());
   const sequence = useRef(0);
@@ -36,7 +36,7 @@ export function useGoalExecution(goals: readonly Goal[], refresh: () => void, op
 
   function control(goal: Goal) {
     const latest = goals.find(({ id }) => id === goal.id);
-    const action = latest === undefined ? undefined : actionFor(latest);
+    const action = latest === undefined || !available ? undefined : actionFor(latest);
     const attempt = attempts.get(goal.id);
     const result = attempt === undefined ? undefined : submissions.get(attempt.key);
     const canChange = action !== undefined && (canSubmit(result)
@@ -90,8 +90,9 @@ export function GoalExecution({ control }: { control: GoalControl }) {
   );
 }
 
-export function GoalDialog({ goals, controls, dialogRef, onClose }: {
+export function GoalDialog({ goals, controls, executionAvailable, dialogRef, onClose }: {
   goals: readonly Goal[];
+  executionAvailable: boolean;
   controls: ReturnType<typeof useGoalExecution>;
   dialogRef: Ref<HTMLDialogElement>;
   onClose: () => void;
@@ -102,6 +103,7 @@ export function GoalDialog({ goals, controls, dialogRef, onClose }: {
         <h2 id="director-goals-title">ゴール</h2>
         <form method="dialog"><button type="submit" aria-label="ゴール一覧を閉じる">×</button></form>
       </header>
+      {!executionAvailable && <p className="small">接続中の daemon では Web から一時停止・再開できません。</p>}
       {controls.unlisted.map(({ key, action, title, repository, message, canRecheck, recheck, retry, release }) => (
         <div key={key} className="actions">
           <p className="small">{title} · {repository}</p>

@@ -18,6 +18,7 @@ export const directorCommand = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('goal-execution'), goal: opaqueId, action: z.enum(['pause', 'resume']), clientOperationId }).strict(),
   z.object({ kind: z.literal('interrupt-response'), target: managerDestination, operationId: z.uuid(),
     generation: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER) }).strict(),
+  z.object({ kind: z.literal('verify-proposal-quint'), target: destination, proposalId: z.uuid(), revision, clientOperationId }).strict(),
   z.object({ kind: z.literal('proposal'), target: destination, proposalId: z.uuid(), revision, approve: z.boolean(), clientOperationId }).strict(),
 ]);
 
@@ -78,6 +79,7 @@ export type Proposal = {
   acceptanceCriteria: readonly string[];
   constraints: readonly string[];
   outOfScope: readonly string[];
+  quintVerified?: true;
 };
 export type BoardProposal = Pick<Proposal, 'proposalId' | 'repository' | 'title'> & {
   managerId?: string;
@@ -100,10 +102,14 @@ export type ConversationPage = {
   incomplete: boolean;
   queuedMessages?: number;
   runningResponse?: RunningResponse;
+  quintProposalVerification?: true;
+  proposalDecisionsUnavailable?: true;
+  verifyingProposal?: { proposalId: string; revision: number };
   proposals: readonly Proposal[];
 };
 export type DashboardState = {
   webOperationIds?: true;
+  goalExecutionUnavailable?: true;
   inventory: Inventory;
   boardProposals?: readonly BoardProposal[];
   conversation?: ConversationPage;

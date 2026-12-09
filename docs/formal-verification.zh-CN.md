@@ -126,8 +126,8 @@ TLC 报告违反或失败时，TAKT 会从 `Error:` 行开始提取诊断信息�
 
 ## manager 目标与形式规格
 
-`assistant.formal_spec` 也适用于 manager 的目标注册提案。manager 不会在每次注册时询问：`true` 和 `"Y/n"` 包含 Quint 和 Alloy，`false` 和 `"y/N"` 则不包含。项目配置优先于全局配置，object 中各字段独立解析。`comments` 和 `model_check_timeout_seconds` 与交互模式使用相同设置。
+Manager 和 Director 的 `/make-goal` 会为实施目标准备以 Gherkin 为主的提案。在 TUI 或 Slack 的提案上选择 **Verify with Quint**，即可检查现有 Quint，或从提案生成 Quint。验证成功后，新增的正文会出现在新版提案中。审核提案后选择 **Register goal**，运行时会收到相同的正文。
 
 开发和实现目标使用 Gherkin 描述误解后会改变实现结果的重要可观察行为，不在验收条件中重复相同的预期结果。Gherkin 关键字使用英语，描述可以使用对话语言。研究、文档、运维等不以实现为交付物的目标不使用 Gherkin。
 
-在 TUI 或 Slack 的 manager 对话中输入 `/verify`，即可根据当前共识生成 Quint 和 Alloy 规格，并使用与交互模式相同的检查器验证。结果返回同一对话，由 manager 解释诊断信息与反例。禁用形式规格时会提示该命令不可用。注册前不会自动验证；仅验证不会注册目标，也不会修改注册提案或已保存的规格。
+在 Manager 对话中执行 `/verify`，会按照 `assistant.formal_spec.mode` 的默认回答，从当前共识生成并检查形式规格。注册提案保持不变。`comments` 和 `model_check_timeout_seconds` 使用目标仓库的设置。

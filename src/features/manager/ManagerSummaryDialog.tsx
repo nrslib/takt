@@ -2,6 +2,7 @@ import { basename } from 'node:path';
 import { Box, Text } from 'ink';
 import type { ReactElement } from 'react';
 import type { PendingSummary } from '../../infra/conversations/schema.js';
+import type { GoalProposalChoice } from './useManagerSummaryApproval.js';
 import { getLabel } from '../../shared/i18n/index.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitiveText.js';
 import { countWrappedTextRows, toDisplayText, toSingleLineText } from '../tui/displayText.js';
@@ -13,6 +14,8 @@ function summaryDialogCopy(lang: Language) {
   return {
     details: getLabel('manager.summary.detailsInTranscript', lang),
     confirmation: getLabel('manager.summary.confirmation', lang),
+    discuss: getLabel('manager.proposalDiscussion.action', lang),
+    quint: getLabel('manager.verifyProposalQuintAction', lang),
     approve: getLabel('manager.summary.approve', lang),
     dismiss: getLabel('manager.summary.continue', lang),
     hint: getLabel('manager.summary.dismissHint', lang),
@@ -26,8 +29,8 @@ export function summaryDialogRows(columns: number, lang: Language): number {
   );
 }
 
-export function ManagerSummaryDialog({ pending, approve, lang }: {
-  pending: PendingSummary; approve: boolean; lang: Language;
+export function ManagerSummaryDialog({ pending, choice, lang }: {
+  pending: PendingSummary; choice: GoalProposalChoice; lang: Language;
 }): ReactElement {
   const copy = summaryDialogCopy(lang);
   const objective = goalObjectiveHeading(pending.summary.objective, pending.summary.title);
@@ -38,8 +41,10 @@ export function ManagerSummaryDialog({ pending, approve, lang }: {
       <Text dimColor wrap="truncate-end">{getLabel('manager.summary.repository', lang)}: {repository}</Text>
       <Text dimColor>{copy.details}</Text>
       <Text bold>{copy.confirmation}</Text>
-      <Text inverse={approve}>{copy.approve}</Text>
-      <Text inverse={!approve}>{copy.dismiss}</Text>
+      <Text inverse={choice === 'discuss'}>{copy.discuss}</Text>
+      <Text inverse={choice === 'quint'}>{copy.quint}</Text>
+      <Text inverse={choice === 'approve'}>{copy.approve}</Text>
+      <Text inverse={choice === 'dismiss'}>{copy.dismiss}</Text>
       <Text dimColor>{copy.hint}</Text>
     </Box>
   );

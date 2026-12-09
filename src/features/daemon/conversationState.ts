@@ -5,7 +5,7 @@ import { DaemonEpicFiles } from '../../infra/daemon/epicFiles.js';
 import { epicEventId, epicEvents } from './epicEvents.js';
 import { join } from 'node:path';
 import { isDirectorDelegation } from '../../core/daemon/managerResult.js';
-import { eventGoalReference } from '../../core/daemon/events.js';
+import { eventGoalReference, type TurnEvent } from '../../core/daemon/events.js';
 import { DaemonPersistedFiles } from '../../infra/daemon/persistedFiles.js';
 import { globalDaemonConfiguration, readDaemonConfiguration } from './configuration.js';
 import type { ConversationTurns, ConversationOwner } from '../../core/daemon/ports.js';
@@ -36,6 +36,15 @@ function transcriptResultOf(outcome: Exclude<TurnOutcome, { kind: 'deferred' }>)
   if (outcome.kind === 'completed' && outcome.proposalEvent !== undefined && 'message' in result
     && result.message === outcome.proposalEvent.message && !usesProposalResultForTranscript(outcome)) return { ...result, message: '' };
   return result;
+}
+
+function runningTurnState(turn: TurnIdentity, event: TurnEvent): RunningTurn['state'] {
+  const state = { operationId: turn.operationId, generation: turn.generation, startedAt: Date.now() };
+  if (event.kind === 'human_command' && event.command.kind === 'verify_summary_quint') {
+    const { proposalId, revision } = event.command;
+    return { ...state, kind: event.command.kind, verification: { proposalId, revision } };
+  }
+  return { ...state, kind: 'turn' };
 }
 
 interface RunningTurn {
@@ -114,17 +123,16 @@ export class DaemonConversations implements ConversationOwner {
     });
   }
 
-  begin(turn: TurnIdentity): Promise<void> {
+  begin(turn: TurnIdentity, event: TurnEvent): Promise<void> {
     return this.ordered(turn.conversationId, async () => {
-      this.running.set(turn.conversationId, { state: { operationId: turn.operationId, generation: turn.generation,
-        kind: 'turn', startedAt: Date.now() } });
+      this.running.set(turn.conversationId, { state: runningTurnState(turn, event) });
     });
   }
 
   async started(input: TurnStart): Promise<void> {
     await this.ordered(input.turn.conversationId, async () => {
       const { event, turn, state } = input;
-      const running = { operationId: turn.operationId, kind: 'turn', generation: turn.generation, startedAt: Date.now() };
+      const running = runningTurnState(turn, event.event);
       this.running.set(turn.conversationId, { state: running });
       this.interrupted.delete(turn.conversationId);
       if (event.event.kind === 'human_command' && event.event.command.kind === 'message' && event.event.command.display !== false) {

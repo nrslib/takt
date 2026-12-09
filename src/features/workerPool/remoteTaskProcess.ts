@@ -76,6 +76,7 @@ async function run(input: z.infer<typeof startSchema>): Promise<void> {
         bundle.rootWorkflow, configuration.task, cloneDirectory, {
           projectCwd: controlDirectory, reportDirName: slug, preparedWorkflowBundle: bundle.prepared,
           workflowResourceRoot: bundle.resourceRoot, taskSpec,
+          goalSpecificationSnapshot: configuration.goalSpecifications,
           language: config.language, providerProfiles: config.providerProfiles,
           startStep: configuration.taskConfig.start_step, retryNote: configuration.taskConfig.retry_note,
           resumePoint: configuration.taskConfig.resume_point, restartPoint: configuration.taskConfig.restart_point,

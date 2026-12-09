@@ -6,12 +6,14 @@ import type { useComposer } from './use-composer.js';
 import type { useConversationHistory } from './use-conversation-history.js';
 import { ConversationFeed, type FeedPosition } from './conversation-feed.js';
 import { MarkdownView } from '../../shared/markdown-view.js';
-import { canRecheck, canRelease, canRetry, canSubmit, useDirectorOperations, type Submission } from '../../shared/operations.js';
+import { canRecheck, canRelease, canRetry, canSubmit, isUnresolved, useDirectorOperations } from '../../shared/operations.js';
+
+type ProposalAction = 'approve' | 'dismiss' | 'quint';
 
 const EDITOR_MIN_HEIGHT = 52;
 const EDITOR_MAX_HEIGHT = 240;
 
-export function Conversation({ name, target, scope, goal, goalTitle, isDirector, page, history, latestJump, composer, conversationAvailable, visible, goalExecution, goalsButton, headingRef, boardRef,
+export function Conversation({ name, target, scope, goal, goalTitle, isDirector, page, history, latestJump, composer, conversationAvailable, visible, goalExecution, headingRef, boardRef,
   onFocusedShow, onFocusedHide, onManager, onDirector, onClose, refresh, operationIds,
   selectedProposalId, proposalListOpen, proposalFocus, onProposalFocused, onProposalListToggle, onProposalSelect }: {
   name: string | undefined;
@@ -27,7 +29,6 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
   conversationAvailable: boolean;
   visible: boolean;
   goalExecution: ReactNode;
-  goalsButton: ReactNode;
   headingRef: Ref<HTMLHeadingElement>;
   boardRef: RefObject<HTMLElement | null> | null;
   onFocusedShow: () => void;
@@ -56,7 +57,10 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
   const [editorSize, setEditorSize] = useState<{ scope: string | null; height: number }>();
   const editorHeight = editorSize?.scope === scope ? editorSize.height : undefined;
   const proposalHeading = useRef<HTMLHeadingElement>(null);
-  const [decidedProposals, setDecidedProposals] = useState<ReadonlyMap<string, { target: string; title: string }>>(() => new Map());
+  const submittingProposal = useRef(new Set<string>());
+  const [proposalOperations, setProposalOperations] = useState<ReadonlyMap<string, {
+    target: string; proposalId: string; title: string; action: ProposalAction;
+  }>>(() => new Map());
   const proposals = page?.proposals ?? [];
   const proposal = proposals.find(({ proposalId }) => proposalId === selectedProposalId);
   const activeProposalId = proposal?.proposalId;
@@ -66,17 +70,45 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
     onProposalFocused();
   }, [visible, proposalListOpen, proposalFocus, activeProposalId, onProposalFocused]);
   const proposalKey = proposal === undefined ? undefined : JSON.stringify([target, proposal.proposalId, proposal.revision]);
+  const verificationKey = proposal === undefined ? undefined : JSON.stringify([target, proposal.proposalId, proposal.revision, 'quint']);
   const decision = proposalKey === undefined ? undefined : submissions.get(proposalKey);
-  const canDecide = conversationAvailable && canSubmit(decision);
-  const priorDecisions = [...decidedProposals].flatMap(([key, entry]) => {
+  const verification = verificationKey === undefined ? undefined : submissions.get(verificationKey);
+  const observedVerification = proposal !== undefined && page?.verifyingProposal?.proposalId === proposal.proposalId;
+  const lockedProposal = observedVerification || [...proposalOperations].some(([key, entry]) => {
     const result = submissions.get(key);
-    return entry.target === target && key !== proposalKey && result !== undefined ? [{ key, title: entry.title, result }] : [];
+    return entry.target === target && entry.proposalId === activeProposalId && result !== undefined && isUnresolved(result);
   });
+  const showDecisions = page?.proposalDecisionsUnavailable !== true;
+  const canDecide = showDecisions && conversationAvailable && !lockedProposal && canSubmit(decision);
+  const showVerification = page?.quintProposalVerification === true;
+  const canVerify = showVerification && canDecide && canSubmit(verification);
+  const priorDecisions = [...proposalOperations].flatMap(([key, entry]) => {
+    const result = submissions.get(key);
+    if (entry.target !== target || key === proposalKey || key === verificationKey || result === undefined) return [];
+    return [{ key, title: entry.action === 'quint' ? `${entry.title} · Quint` : entry.title, result }];
+  });
+  const currentCheck = proposalKey !== undefined && decision !== undefined && isUnresolved(decision) ? { key: proposalKey, result: decision }
+    : verificationKey !== undefined && verification !== undefined && isUnresolved(verification) ? { key: verificationKey, result: verification } : undefined;
   const response = !isDirector && conversationAvailable ? page?.runningResponse : undefined;
   const queuedMessages = !isDirector ? page?.queuedMessages ?? 0 : 0;
   const interruptMessage = interrupt?.target === target ? interrupt.message : undefined;
+  const hiddenHeading = isDirector && boardRef === null;
   const heading = isDirector ? 'Director' : name === undefined ? 'Manager' : `Manager · ${name}`;
   const task = goal?.activity !== undefined && 'task' in goal.activity ? goal.activity.task : undefined;
+
+  function actOnProposal(action: ProposalAction): void {
+    const key = action === 'quint' ? verificationKey : proposalKey;
+    if (!visible || proposal === undefined || key === undefined || !(action === 'quint' ? canVerify : canDecide)) return;
+    const { proposalId, revision, title } = proposal;
+    const scopeKey = JSON.stringify([target, proposalId]);
+    if (submittingProposal.current.has(scopeKey)) return;
+    submittingProposal.current.add(scopeKey);
+    setProposalOperations((current) => new Map(current).set(key, { target, proposalId, title, action }));
+    const reference = { target, proposalId, revision };
+    void submit(key, action === 'quint' ? { kind: 'verify-proposal-quint', ...reference }
+      : { kind: 'proposal', ...reference, approve: action === 'approve' })
+      .finally(() => { submittingProposal.current.delete(scopeKey); });
+  }
 
   function interruptResponse(): void {
     if (!visible || response === undefined || interrupts.current.has(response.operationId)) return;
@@ -105,9 +137,8 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
   return (
     <ConversationPanel visible={visible} boardRef={boardRef} onFocusedShow={onFocusedShow} onFocusedHide={onFocusedHide}>
       <header className="conversation-header">
-        <div className={goalsButton === null ? 'heading actions' : 'heading actions director-heading'}>
-          <h1 id="conversation-title" tabIndex={-1} ref={headingRef} className={goalsButton === null ? undefined : 'sr-only'}>{heading}</h1>
-          {goalsButton}
+        <div className={hiddenHeading ? undefined : 'heading actions'}>
+          <h1 id="conversation-title" tabIndex={-1} ref={headingRef} className={hiddenHeading ? 'sr-only' : undefined}>{heading}</h1>
           {goal !== null && <button type="button" aria-label="パネルを閉じる" onClick={onClose}>×</button>}
         </div>
         {goal !== null && (
@@ -165,19 +196,20 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
                 ))}
               </div>
               {proposal !== undefined && proposalKey !== undefined && decision?.phase !== 'completed' && (
-                <ProposalCard proposal={proposal} headingRef={proposalHeading} decision={decision} canDecide={canDecide}
-                  onDecide={(approve) => {
-                    if (!visible || !canDecide) return;
-                    setDecidedProposals((current) => new Map(current).set(proposalKey, { target, title: proposal.title }));
-                    void submit(proposalKey, { kind: 'proposal', target, proposalId: proposal.proposalId, revision: proposal.revision, approve });
-                  }} onRecheck={() => {
-                    if (!visible || !canRecheck(decision)) return;
-                    void recheck(proposalKey);
-                  }} onRetry={operationIds && canRetry(decision) ? () => { if (visible) void retry(proposalKey); } : undefined}
-                  onRelease={canRelease(decision) ? () => { if (visible) release(proposalKey); } : undefined} />
+                <ProposalCard proposal={proposal} headingRef={proposalHeading} canDecide={canDecide}
+                  showDecisions={showDecisions} showVerification={showVerification} canVerify={canVerify} onAct={actOnProposal}
+                  onRecheck={currentCheck?.key !== undefined && canRecheck(currentCheck.result)
+                    ? () => { if (visible) void recheck(currentCheck.key); } : undefined}
+                  onRetry={currentCheck?.key !== undefined && operationIds && canRetry(currentCheck.result)
+                    ? () => { if (visible) void retry(currentCheck.key); } : undefined}
+                  onRelease={currentCheck?.key !== undefined && canRelease(currentCheck.result)
+                    ? () => { if (visible) release(currentCheck.key); } : undefined} />
               )}
             </details>
             <p id="proposal-status" className="small" role="status">{decision?.message}</p>
+            {(observedVerification || verification !== undefined) && <p className="small" role="status">
+              {observedVerification ? 'Quintで検証中' : verification?.message}
+            </p>}
             {priorDecisions.map(({ key, title, result }) => (
               <div key={key} className="small scope">
                 <p role="status">{title} · {result.message}</p>
@@ -280,13 +312,15 @@ class ConversationPanel extends Component<PanelProps, object, FocusSnapshot> {
   }
 }
 
-function ProposalCard({ proposal, headingRef, decision, canDecide, onDecide, onRecheck, onRetry, onRelease }: {
+function ProposalCard({ proposal, headingRef, canDecide, showDecisions, showVerification, canVerify, onAct, onRecheck, onRetry, onRelease }: {
   proposal: Proposal;
   headingRef: Ref<HTMLHeadingElement>;
-  decision: Submission | undefined;
   canDecide: boolean;
-  onDecide: (approve: boolean) => void;
-  onRecheck: () => void;
+  showDecisions: boolean;
+  showVerification: boolean;
+  canVerify: boolean;
+  onAct: (action: ProposalAction) => void;
+  onRecheck?: () => void;
   onRetry?: () => void;
   onRelease?: () => void;
 }) {
@@ -300,14 +334,19 @@ function ProposalCard({ proposal, headingRef, decision, canDecide, onDecide, onR
       <h2 ref={headingRef} tabIndex={-1}>{proposal.title}</h2><MarkdownView text={proposal.objective} />
       <dl>
         <dt>リポジトリ</dt><dd>{proposal.repository}</dd>
+        {showVerification && <><dt>版</dt><dd>{proposal.revision}</dd></>}
+        {proposal.quintVerified && <><dt>Quint</dt><dd>検証済み</dd></>}
         {fields.map(([name, entries]) => entries.length > 0 && <Fragment key={name}><dt>{name}</dt><dd>
           <ul>{entries.map((entry, index) => <li key={index}><MarkdownView text={entry} /></li>)}</ul>
         </dd></Fragment>)}
       </dl>
       <div className="scope">
-        <button type="button" className="primary" disabled={!canDecide} onClick={() => onDecide(true)}>承認</button>
-        <button type="button" disabled={!canDecide} onClick={() => onDecide(false)}>見送る</button>
-        {canRecheck(decision) && <button type="button" onClick={onRecheck}>結果を確認</button>}
+        {showVerification && <button type="button" disabled={!canVerify} onClick={() => onAct('quint')}>Quintで検証</button>}
+        {showDecisions ? <>
+          <button type="button" className="primary" disabled={!canDecide} onClick={() => onAct('approve')}>承認</button>
+          <button type="button" disabled={!canDecide} onClick={() => onAct('dismiss')}>見送る</button>
+        </> : <p className="small">接続中の daemon では Web から登録案を変更できません。</p>}
+        {onRecheck !== undefined && <button type="button" onClick={onRecheck}>結果を確認</button>}
         {onRetry !== undefined && <button type="button" onClick={onRetry}>同じ操作を再試行</button>}
         {onRelease !== undefined && <button type="button" onClick={onRelease}>{RELEASE_UNCONFIRMED_LABEL}</button>}
       </div>

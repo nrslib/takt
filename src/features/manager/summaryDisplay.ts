@@ -15,7 +15,7 @@ export function formatSummaryList(items: readonly string[], lang: 'ja' | 'en'): 
 }
 
 export function formatGoalSpecifications(specifications: GoalSpecifications | undefined): string[] {
-  return Object.entries(specifications ?? {}).map(([notation, text]) =>
+  return Object.entries(specifications ?? {}).filter(([notation]) => notation !== 'quintTrace').map(([notation, text]) =>
     `${notation === 'gherkin' ? 'Gherkin' : notation === 'quint' ? 'Quint' : 'Alloy'}:\n${formatCodeBlock(toDisplayText(text), notation)}`);
 }
 
