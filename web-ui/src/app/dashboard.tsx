@@ -145,7 +145,8 @@ export function DirectorDashboard() {
 
   const conversationName = target === null || target === DIRECTOR ? 'Director'
     : inventory.managers.find(({ id }) => id === target)?.name;
-  const inboxStatus = inboxError ?? (inventory.incomplete ? '問い合わせの一部を取得できませんでした。' : undefined);
+  const inboxUnavailable = inventory.incomplete ? '問い合わせの一部を取得できませんでした。' : undefined;
+  const inboxStatus = inboxError ?? (hasSnapshot ? inboxUnavailable : '読み込み中');
 
   return (
     <div className="dashboard" data-director-conversation={directorConversation ? '' : undefined}>

@@ -1244,7 +1244,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
     }
   });
 
-  browserRegressionTest('keeps a Board send check reachable by touch in a short viewport', async () => {
+  browserRegressionTest.each([240, 321])('keeps a Board send check reachable by touch at 320×%i', async (height) => {
     const executablePath = browserExecutablePath();
     if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
     const directory = mkdtempSync(join(tmpdir(), 'takt-browser-short-board-'));
@@ -1254,7 +1254,9 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
       const origin = await listenWebUiServer(server, 0);
       browser = await chromium.launch({ executablePath, headless: true });
-      const page = await browser.newPage({ viewport: { width: 320, height: 240 }, isMobile: true, hasTouch: true });
+      const page = await browser.newPage({ viewport: { width: 320, height }, isMobile: true, hasTouch: true });
+      page.setDefaultTimeout(10_000);
+      await pauseBrowserClock(page);
       const manager = { id: `manager-${'a'.repeat(64)}`, name: 'Short Board workspace', repositories: [{ id: 'repo', name: 'Project' }] };
       const goal: Goal = { id: 'b'.repeat(64), goalId: 'short-board', managerId: manager.id, repository: 'Project',
         repositoryId: 'repo', title: 'Short Board goal', objective: 'Check the command after sending', lane: 'work', executionStatus: 'active' };
@@ -1285,7 +1287,12 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       expect(box.y).toBeGreaterThanOrEqual(toolbar.y + toolbar.height);
       await page.mouse.move(box.x + box.width / 2, box.y + 12);
       await page.mouse.wheel(0, 360);
-      await vi.waitFor(async () => expect(await panel.evaluate((node: { scrollTop: number }) => node.scrollTop)).toBeGreaterThan(0));
+      await vi.waitFor(async () => {
+        expect(await panel.evaluate((node: { scrollTop: number }) => node.scrollTop)).toBeGreaterThan(0);
+        const reachable = (await check.boundingBox())!;
+        expect(reachable.y).toBeGreaterThanOrEqual(box.y);
+        expect(reachable.y + reachable.height).toBeLessThanOrEqual(box.y + box.height);
+      });
       await check.tap();
       await check.waitFor({ state: 'hidden' });
     } finally {
@@ -2420,6 +2427,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
     const globalConfigDirectory = mkdtempSync(join(tmpdir(), 'takt-browser-prepared-notices-'));
     let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
     let browser: Browser | undefined;
+    const initialState = deferResponse();
     try {
       server = await createWebUiServer({
         globalConfigDirectory,
@@ -2441,7 +2449,8 @@ describe('Web UI Retry 本番 DOM 経路', () => {
         detail: '次の変更が完了しました。',
       };
       let preparedNotices = [notice];
-      await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => {
+      await page.route(/\/api\/director\/state(?:\?|$)/u, async (route) => {
+        await initialState.promise;
         const target = new URL(route.request().url()).searchParams.get('target');
         const state: DashboardState = {
           inventory: { managers: [], goals: [], inquiries: [], running: false, incomplete: false },
@@ -2458,9 +2467,20 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       const badge = inboxButton.getByText('新着通知', { exact: true });
       const inbox = page.getByRole('dialog', { name: 'Inbox' });
       const notices = inbox.getByRole('region', { name: '仕上げ完了の通知' });
+      const firstNotice = notices.getByText(notice.heading, { exact: true });
+      const loading = inbox.getByRole('status').filter({ hasText: '読み込み中' });
+      const empty = inbox.getByText('回答待ちの問い合わせはありません。', { exact: true });
+      await inboxButton.click();
+      await loading.waitFor({ timeout: 2_000 });
+      expect(await empty.count()).toBe(0);
+      initialState.release();
+      await firstNotice.waitFor();
+      expect(await loading.count()).toBe(0);
+      expect(await empty.isVisible()).toBe(true);
+      await page.keyboard.press('Escape');
+      await inbox.waitFor({ state: 'hidden' });
       await badge.waitFor();
       await inboxButton.click();
-      const firstNotice = notices.getByText(notice.heading, { exact: true });
       await firstNotice.waitFor();
       expect(await badge.count()).toBe(0);
       await firstNotice.click();
@@ -2478,6 +2498,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await notices.getByText(incoming.heading, { exact: true }).waitFor();
       expect(await badge.count()).toBe(0);
     } finally {
+      initialState.release();
       await closeBrowserFixture(browser, server);
       rmSync(globalConfigDirectory, { recursive: true, force: true });
     }

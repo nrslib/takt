@@ -333,8 +333,10 @@ footer a { display: inline-flex; align-items: center; min-height: 24px; color: v
   #surface[data-view="board"] .conversation-content { padding-block: 1px; gap: 2px; }
   #surface[data-view="board"] #goal-description { max-height: 20px; padding-block: 0; }
 }
+@media (max-height: 320px), (max-width: 340px) {
+  #surface[data-view="board"] .conversation { overflow: hidden auto; overscroll-behavior: contain; }
+}
 @media (max-height: 320px) {
-  #surface[data-view="board"] .conversation { overflow-y: auto; overscroll-behavior: contain; }
   #surface[data-view="board"] .conversation-content { flex: none; }
   #surface[data-view="board"] .conversation-feed { flex: none; max-height: 100px; }
 }
