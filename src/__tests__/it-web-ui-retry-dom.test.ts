@@ -1526,6 +1526,123 @@ describe('Web UI Retry 本番 DOM 経路', () => {
     }
   });
 
+  browserRegressionTest('allows editing definite rejections and releasing an unresolved retry while retaining the goal label', async () => {
+    const executablePath = browserExecutablePath();
+    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
+    const directory = mkdtempSync(join(tmpdir(), 'takt-browser-receipt-recovery-'));
+    let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+    let browser: Browser | undefined;
+    try {
+      server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
+      const origin = await listenWebUiServer(server, 0);
+      browser = await chromium.launch({ executablePath, headless: true });
+      const page = await browser.newPage({ viewport: { width: 390, height: 760 } });
+      page.setDefaultTimeout(10_000);
+      await pauseBrowserClock(page);
+      const goal: Goal = {
+        id: '2'.repeat(64), goalId: randomUUID(), managerId: `manager-${'a'.repeat(64)}`,
+        repository: 'Example repository', repositoryId: 'repo', title: 'Earlier goal title', objective: 'Original objective',
+        lane: 'work', executionStatus: 'active',
+      };
+      let goalVisible = true;
+      const texts: Array<{ text: string; clientOperationId: string }> = [];
+      let goalPosts = 0;
+      let rejectInitialConflict = false;
+      await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => {
+        const target = new URL(route.request().url()).searchParams.get('target');
+        const state: DashboardState = {
+          webOperationIds: true,
+          inventory: { managers: [], goals: goalVisible ? [goal] : [], inquiries: [], running: false, incomplete: false },
+          conversation: target === null ? undefined : { messages: [{ id: 'ready', sequence: 1, role: 'assistant', text: 'Director ready' }],
+            next: null, running: false, incomplete: false, proposals: [] },
+        };
+        return route.fulfill({ json: state });
+      });
+      await page.route('**/api/director/commands', (route) => {
+        const command = route.request().postDataJSON();
+        if (command.kind === 'goal-execution') {
+          goalPosts++;
+          goalVisible = false;
+          expect(command).toMatchObject({ goal: goal.id, action: 'pause' });
+          return route.abort('connectionreset');
+        }
+        expect(command.kind).toBe('message');
+        if (rejectInitialConflict) return route.fulfill({ status: 409, json: { error: 'Conversation is busy' } });
+        texts.push({ text: command.text, clientOperationId: command.clientOperationId });
+        if (texts.length === 1) return route.fulfill({ status: 413, json: { error: 'Request body is too large' } });
+        if (texts.length === 2) return route.abort('connectionreset');
+        if (texts.length === 3) return route.fulfill({ status: 409, json: { error: 'Assignment changed' } });
+        if (texts.length === 5) return route.abort('connectionreset');
+        if (texts.length === 6) return route.fulfill({ status: 400, json: { error: 'Edit this input' } });
+        return route.fulfill({ status: 202, json: { operationId: randomUUID() } });
+      });
+
+      await page.goto(origin);
+      await page.getByText('Director ready', { exact: true }).waitFor();
+      const composer = page.getByRole('textbox', { name: 'メッセージ' });
+      const send = page.getByRole('button', { name: '送信', exact: true });
+      const release = page.getByRole('button', { name: '確認待ちを解除', exact: true });
+      await composer.fill('界'.repeat(45_000));
+      await send.click();
+      await page.getByText('送信に使えるサイズを超えています。文章を短くしてください。', { exact: true }).waitFor();
+      expect(texts).toHaveLength(0);
+      expect(await send.isEnabled()).toBe(true);
+      await composer.fill('First draft');
+      await send.click();
+      await page.getByText('Request body is too large', { exact: true }).waitFor();
+      expect(await composer.inputValue()).toBe('First draft');
+      expect(await send.isEnabled()).toBe(true);
+      expect(await release.count()).toBe(0);
+      rejectInitialConflict = true;
+      await send.click();
+      await page.getByText('Conversation is busy', { exact: true }).waitFor();
+      expect(await send.isEnabled()).toBe(true);
+      expect(await release.count()).toBe(0);
+      rejectInitialConflict = false;
+
+      await composer.fill('Second draft');
+      await send.click();
+      const retry = page.getByRole('button', { name: '同じ送信を再試行', exact: true });
+      await retry.waitFor();
+      const refusedRetry = page.waitForResponse((response) => response.url().endsWith('/api/director/commands') && response.status() === 409);
+      await retry.click();
+      await refusedRetry;
+      await release.waitFor();
+      expect(await send.isDisabled()).toBe(true);
+      expect(texts[2]).toEqual(texts[1]);
+      page.once('dialog', (dialog) => { void dialog.accept(); });
+      await release.click();
+      expect(texts).toHaveLength(3);
+      expect(await composer.inputValue()).toBe('Second draft');
+      await composer.fill('Confirmed new draft');
+      const accepted = page.waitForResponse((response) => response.url().endsWith('/api/director/commands') && response.status() === 202);
+      await send.click();
+      await accepted;
+      expect(texts.at(-1)?.clientOperationId).not.toBe(texts[1]?.clientOperationId);
+
+      await composer.fill('Draft with a rejected retry');
+      await send.click();
+      await retry.click();
+      await page.getByText('Edit this input', { exact: true }).waitFor();
+      expect(texts[5]).toEqual(texts[4]);
+      expect(await composer.inputValue()).toBe('Draft with a rejected retry');
+      expect(await send.isEnabled()).toBe(true);
+      expect(await release.count()).toBe(0);
+
+      await page.getByRole('button', { name: 'ゴール', exact: true }).click();
+      const goals = page.getByRole('dialog', { name: 'ゴール', exact: true });
+      await goals.getByRole('button', { name: '一時停止', exact: true }).click();
+      await goals.getByText('送信の受付を確認できませんでした。', { exact: true }).waitFor();
+      await page.clock.runFor(4_000);
+      await goals.getByRole('heading', { name: goal.title }).waitFor({ state: 'hidden' });
+      await goals.getByText('Earlier goal title · Example repository', { exact: true }).waitFor();
+      expect(goalPosts).toBe(1);
+    } finally {
+      await closeBrowserFixture(browser, server);
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   browserRegressionTest('shows Board proposals and attention icons without disrupting the selected goal conversation', async () => {
     const executablePath = browserExecutablePath();
     if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
@@ -1618,6 +1735,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await manager.selectOption('');
 
       await goalCard.click();
+      await page.getByRole('log', { name: '会話ログ' }).getByText('Previous conversation', { exact: true }).waitFor();
       const composer = page.getByRole('textbox', { name: 'メッセージ' });
       await composer.fill('Keep the selected goal draft');
       current = { ...current, lane: 'merge', attentionReasons: ['answer', 'paused'] };

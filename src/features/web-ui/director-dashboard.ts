@@ -53,7 +53,6 @@ function managerIdentity(manager: ManagerAssignment) {
 export class DirectorDashboard {
   private readonly conversations: DirectorConversations;
   private readonly boardFiles = new DaemonDisplayFiles();
-  private acceptanceStore?: { directory: string; store: FileEventStore };
 
   constructor(private readonly configDirectory: string) {
     this.conversations = new DirectorConversations(configDirectory);
@@ -88,7 +87,7 @@ export class DirectorDashboard {
     const board = parsed.board === undefined ? undefined
       : await observeBoardGoals(inventory, this.configDirectory, snapshot.readStatus === 'complete', this.boardFiles);
     return {
-      ...(this.conversations.supportsWebOperationIds(director) ? { webOperationIds: true } : {}),
+      ...(snapshot.webOperationIds ? { webOperationIds: true } : {}),
       inventory: displayInventory(inventory, board),
       boardProposals: board === undefined ? undefined : displayBoardProposals(snapshot, inventory),
       conversation,
@@ -203,8 +202,7 @@ export class DirectorDashboard {
 
   private async lookupAcceptance(id: string, target: string | undefined, expected?: WebOperation): Promise<CommandReceipt | undefined> {
     const directory = await resolveDaemonConfigDirectory(this.configDirectory);
-    if (this.acceptanceStore?.directory !== directory) this.acceptanceStore = { directory, store: new FileEventStore(directory) };
-    const accepted = await this.acceptanceStore.store.readWebAcceptance(id);
+    const accepted = await new FileEventStore(directory).readWebAcceptance(id);
     if (accepted === undefined) return undefined;
     const acceptedTarget = accepted.conversationId === conversationId(director) ? DIRECTOR_ID : accepted.conversationId;
     if (target !== undefined && target !== acceptedTarget || expected !== undefined && webOperationRequestId(expected) !== accepted.requestId) {

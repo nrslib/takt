@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ConversationPage, DirectorCommand } from '../../../../src/features/web-ui/director-api.js';
 import { DIRECTOR } from '../../shared/director-target.js';
-import { acceptanceReference, checkAcceptance, confirmReleaseWithoutReceipt, isDefinitiveRejection, prepareSubmission, UNCONFIRMED_ACCEPTANCE } from '../../shared/acceptance.js';
-import { sendDirectorCommand } from '../../../public/api.js';
+import { acceptanceReference, checkAcceptance, confirmReleaseWithoutReceipt, isDefinitiveRejection, prepareSubmission, sendSavedCommand, UNCONFIRMED_ACCEPTANCE } from '../../shared/acceptance.js';
 
 type Attempt = { key: string; target: string; goal?: string; draft: string; proposal?: true };
 type MessageCommand = Extract<DirectorCommand, { kind: 'message' | 'create-proposal' }>;
@@ -85,10 +84,10 @@ export function useComposer(scope: string | null, target: string | null, goal: s
       ? { kind: 'create-proposal' } : { kind: 'message', target, goal, text: draft.trim() };
     const command = retry ?? prepareSubmission(initialCommand, operationIds);
     try {
-      const { operationId } = await sendDirectorCommand(command);
+      const { operationId } = await sendSavedCommand(command);
       accepted(attempt, operationId);
     } catch (error) {
-      const result: Delivery = retry === undefined && isDefinitiveRejection(error)
+      const result: Delivery = isDefinitiveRejection(error, retry !== undefined)
         ? { phase: 'failed', message: error instanceof Error ? error.message : String(error) }
         : { phase: 'unconfirmed', attempt, command };
       record(key, result);
@@ -119,7 +118,7 @@ export function useComposer(scope: string | null, target: string | null, goal: s
   }
 
   function releaseAction(entry: Delivery | undefined): (() => void) | undefined {
-    if (entry?.phase !== 'unconfirmed' || entry.command.clientOperationId !== undefined) return undefined;
+    if (entry?.phase !== 'unconfirmed') return undefined;
     const { key } = entry.attempt;
     return () => {
       if (sending.current.has(key) || !confirmReleaseWithoutReceipt()) return;

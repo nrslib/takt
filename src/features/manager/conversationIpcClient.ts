@@ -34,7 +34,7 @@ export interface ConversationClientSnapshot {
 }
 type Output = Exclude<PortOutput, { kind: 'snapshot' }>;
 type Request = { resolve(value: unknown): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout> };
-type ActiveRead = { transferId?: string; response?: Promise<void> };
+type ActiveRead = { transferId?: string; response?: Promise<void>; responsePending?: boolean };
 type ConversationIpcClientOptions = {
   port?: ConversationPort<ConversationAssignment>;
   reconnect: boolean;
@@ -207,7 +207,7 @@ export class ConversationIpcClient {
               this.items = new Map(next);
             }
             this.read.transferId = undefined;
-            if (this.read.response === undefined) this.read = undefined;
+            if (!this.read.responsePending) this.read = undefined;
           }
           if (readStatus === 'reading' && this.view.readStatus === 'complete') return;
           this.update({
@@ -263,10 +263,13 @@ export class ConversationIpcClient {
   }
 
   private requestRead(method: 'open' | 'snapshot', params: unknown, parse: (value: unknown) => void): Promise<void> {
-    const read: ActiveRead = {};
+    const read: ActiveRead = { responsePending: true };
     this.read = read;
     if (this.view.readStatus !== 'complete') this.update({ readStatus: 'reading' });
-    read.response = this.request(method, params, parse).catch(async (error: unknown) => {
+    read.response = this.request(method, params, (value) => {
+      read.responsePending = false;
+      parse(value);
+    }).catch(async (error: unknown) => {
       if (this.read !== read) throw error;
       this.read = undefined;
       if (method === 'snapshot') {

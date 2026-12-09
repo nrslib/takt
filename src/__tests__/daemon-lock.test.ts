@@ -145,6 +145,21 @@ describe('FileAsyncLock acquisition-only deadline', () => {
     expect(files.get(path)).toEqual(other);
     expect(unlink).not.toHaveBeenCalled();
   });
+
+  it('checks ownership again before retrying release after a committed action', async () => {
+    const other = Buffer.from('another owner');
+    vi.mocked(unlink).mockImplementationOnce(async () => {
+      files.set(path, other);
+      throw Object.assign(new Error('unlink failed'), { code: 'EIO' });
+    });
+    const reportFailure = vi.fn();
+    const committed = new FileAsyncLock().exclusiveWithAcquisitionTimeout(path, async () => 42, options(), reportFailure);
+
+    await expect(committed).resolves.toBe(42);
+    expect(reportFailure).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ message: expect.stringContaining('Lock ownership changed') }));
+    expect(files.get(path)).toEqual(other);
+    expect(unlink).toHaveBeenCalledExactlyOnceWith(path);
+  });
 });
 
 describe('FileAsyncLock contention', () => {

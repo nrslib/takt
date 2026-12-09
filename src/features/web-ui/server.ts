@@ -1,3 +1,4 @@
+import { DIRECTOR_COMMAND_BYTE_LIMIT } from '../../shared/types/director-command-limits.js';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync, watch, type FSWatcher } from 'node:fs';
 import { readFile } from 'node:fs/promises';
@@ -202,17 +203,22 @@ function sendStatic(
   response.end(asset.content);
 }
 
-async function readJsonBody(request: IncomingMessage): Promise<unknown> {
+async function readJsonBody(request: IncomingMessage, maxBytes = MAX_REQUEST_BYTES): Promise<unknown> {
   const contentType = request.headers['content-type'];
   if (typeof contentType !== 'string' || !contentType.startsWith('application/json')) {
     throw new HttpError(415, 'Content-Type must be application/json');
   }
+  if (Number(request.headers['content-length']) > maxBytes) {
+    request.resume();
+    throw new HttpError(413, 'Request body is too large');
+  }
   const chunks: Buffer[] = [];
   let size = 0;
-  for await (const chunk of request) {
+  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
     const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     size += buffer.length;
-    if (size > MAX_REQUEST_BYTES) {
+    if (size > maxBytes) {
+      request.resume();
       throw new HttpError(413, 'Request body is too large');
     }
     chunks.push(buffer);
@@ -818,7 +824,7 @@ export async function createWebUiServer(options: {
           } else if (method === 'GET' && url.pathname === '/api/director/acceptance') {
             sendJson(response, 200, await director.acceptance(url.searchParams));
           } else if (method === 'POST' && url.pathname === '/api/director/commands') {
-            sendJson(response, 202, await director.send(await readJsonBody(request)));
+            sendJson(response, 202, await director.send(await readJsonBody(request, DIRECTOR_COMMAND_BYTE_LIMIT)));
           } else {
             sendJson(response, 404, { error: 'Not found' });
           }

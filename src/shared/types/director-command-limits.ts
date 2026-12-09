@@ -1,0 +1,2 @@
+export const DIRECTOR_COMMAND_BYTE_LIMIT = 128 * 1024;
+export const DIRECTOR_TEXT_LIMIT = 120 * 1024;

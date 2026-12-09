@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { getDirectorOperation, sendDirectorCommand } from '../../public/api.js';
+import { getDirectorOperation } from '../../public/api.js';
 import type { DirectorCommand, OperationReceipt } from '../../../src/features/web-ui/director-api.js';
-import { acceptanceReference, checkAcceptance, confirmReleaseWithoutReceipt, isDefinitiveRejection, prepareSubmission, UNCONFIRMED_ACCEPTANCE, type AcceptanceReference } from './acceptance.js';
+import { acceptanceReference, checkAcceptance, confirmReleaseWithoutReceipt, isDefinitiveRejection, prepareSubmission, sendSavedCommand, UNCONFIRMED_ACCEPTANCE, type AcceptanceReference } from './acceptance.js';
 import { REFRESH_INTERVAL_MS } from './poll-while-visible.js';
 
 type OperationCommand = Exclude<DirectorCommand, { kind: 'message' | 'create-proposal' | 'interrupt-response' }>;
@@ -95,7 +95,7 @@ export function useDirectorOperations(refresh: () => void, operationIds: boolean
     try {
       if (request.kind === 'send') {
         record(key, { phase: 'sending', message: '送信中' });
-        const received = await sendDirectorCommand(request.command);
+        const received = await sendSavedCommand(request.command);
         if (received.status !== 'pending') throw new Error('処理の受付を確認できません。');
         receipt = received;
       } else if (request.kind === 'check-acceptance') {
@@ -117,7 +117,7 @@ export function useDirectorOperations(refresh: () => void, operationIds: boolean
       if (signal.aborted) return undefined;
       const message = errorMessage(error);
       const result: Result = receipt !== undefined ? { phase: 'unconfirmed', message, receipt }
-        : request.kind === 'check-result' || request.kind === 'send' && !request.retry && isDefinitiveRejection(error)
+        : request.kind === 'check-result' || request.kind === 'send' && isDefinitiveRejection(error, request.retry === true)
           ? { phase: 'rejected', message }
           : { phase: 'acceptance-unconfirmed', message: UNCONFIRMED_ACCEPTANCE, command: request.command };
       record(key, result);
@@ -177,7 +177,7 @@ export function canRetry(submission: Submission | undefined): boolean {
 }
 
 export function canRelease(submission: Submission | undefined): boolean {
-  return submission?.phase === 'acceptance-unconfirmed' && submission.command.clientOperationId === undefined;
+  return submission?.phase === 'acceptance-unconfirmed';
 }
 
 export function isUnresolved(submission: Submission): boolean {

@@ -26,6 +26,8 @@ async function connectDirectorDaemon(configDirectory: string): Promise<Socket> {
   catch (error) { throw new DirectorDaemonConnectionError(CONNECTION_FAILED, { cause: error }); }
 }
 
+type DirectorSnapshot = ConversationClientSnapshot & { webOperationIds: boolean };
+
 type ClientEntry = { client: ConversationIpcClient; users: number; timeout?: NodeJS.Timeout; read?: Promise<ConversationClientSnapshot> };
 
 export class DirectorConversations {
@@ -34,16 +36,12 @@ export class DirectorConversations {
 
   constructor(private readonly configDirectory: string) {}
 
-  read(assignment: ConversationAssignment, freshness: 'shared' | 'fresh' = 'shared'): Promise<ConversationClientSnapshot> {
+  read(assignment: ConversationAssignment, freshness: 'shared' | 'fresh' = 'shared'): Promise<DirectorSnapshot> {
     return this.use(assignment, async (entry) => {
       const snapshot = freshness === 'fresh' ? await this.readAfterPending(entry) : await this.readEntry(entry);
       this.confirmAssignment(snapshot, conversationId(assignment));
-      return snapshot;
+      return { ...snapshot, webOperationIds: entry.client.features?.webOperationIds === true };
     });
-  }
-
-  supportsWebOperationIds(assignment: ConversationAssignment): boolean {
-    return this.clients.get(conversationId(assignment))?.client.features?.webOperationIds === true;
   }
 
   submit(assignment: ConversationAssignment, command: ConversationCommand, webOperation?: WebOperation) {
@@ -56,7 +54,7 @@ export class DirectorConversations {
         return { kind: 'error', code: 'unsupported_web_operation', message: 'この daemon では送信の受付を照会できません。' } satisfies Submission;
       }
       if (command.kind !== 'message' || client.features?.inheritAgentOverrides === true) {
-        this.confirmAssignment(await this.waitForRead(client, client.getSnapshot(), false), id);
+        this.confirmAssignment(await this.waitForRead(client, 'assignment'), id);
         return send(client);
       }
 
@@ -68,7 +66,7 @@ export class DirectorConversations {
       const overrides = (await new ConversationStateStore(directory).read(id))?.state.session.agentOverrides;
       if (overrides === undefined) return send(client);
       return this.use(assignment, async ({ client: legacyClient }) => {
-        const state = this.confirmAssignment(await this.waitForRead(legacyClient, legacyClient.getSnapshot(), false), id);
+        const state = this.confirmAssignment(await this.waitForRead(legacyClient, 'assignment'), id);
         if (legacyClient.features?.inheritAgentOverrides !== true && hasPendingTurn(state)) return LEGACY_BUSY;
         return send(legacyClient);
       }, JSON.stringify(['legacy-message', id, overrides]), overrides);
@@ -147,18 +145,16 @@ export class DirectorConversations {
       if (Date.now() >= deadline) throw new Error('Director dashboard read timed out');
       if (entry.read !== undefined) await entry.read;
       else {
-        const previous = client.getSnapshot();
         await client.refresh();
-        if (client.snapshotInProgress) await this.waitForRead(client, previous, true);
+        await this.waitForRead(client);
       }
     }
     return this.readEntry(entry);
   }
 
   private async readLatest(client: ConversationIpcClient): Promise<ConversationClientSnapshot> {
-    const previous = client.getSnapshot();
-    if (previous.readStatus !== 'reading') await client.refresh();
-    return this.waitForRead(client, previous, previous.readStatus !== 'reading');
+    await client.refresh();
+    return this.waitForRead(client);
   }
 
   private confirmAssignment(snapshot: ConversationClientSnapshot, id: string): ConversationState {
@@ -166,7 +162,7 @@ export class DirectorConversations {
     return snapshot.state;
   }
 
-  private waitForRead(client: ConversationIpcClient, previous: ConversationClientSnapshot, refreshed: boolean): Promise<ConversationClientSnapshot> {
+  private waitForRead(client: ConversationIpcClient, mode: 'snapshot' | 'assignment' = 'snapshot'): Promise<ConversationClientSnapshot> {
     return new Promise((resolve, reject) => {
       const finish = (result: ConversationClientSnapshot | Error) => {
         clearTimeout(timeout);
@@ -177,7 +173,7 @@ export class DirectorConversations {
       const observe = () => {
         const next = client.getSnapshot();
         if (next.connection === 'disconnected') finish(new Error(next.error ?? 'Director dashboard disconnected'));
-        else if (next.readStatus !== 'reading' && (!refreshed || next.items !== previous.items)) finish(next);
+        else if (next.readStatus !== 'reading' && (mode === 'assignment' || !client.snapshotInProgress)) finish(next);
       };
       const unsubscribe = client.subscribe(observe);
       const timeout = setTimeout(() => finish(new Error('Director dashboard read timed out')), READ_TIMEOUT_MS);

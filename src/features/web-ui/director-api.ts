@@ -1,3 +1,4 @@
+import { DIRECTOR_TEXT_LIMIT } from '../../shared/types/director-command-limits.js';
 import { z } from 'zod/v4';
 import type { InspectedWorker } from '../../core/worker-pool/inspection.js';
 
@@ -7,7 +8,7 @@ export const opaqueId = z.string().regex(/^[a-f0-9]{64}$/u);
 const managerDestination = z.string().regex(/^manager-[a-f0-9]{64}$/u);
 export const destination = z.union([z.literal(DIRECTOR_ID), managerDestination]);
 export const revision = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
-const text = z.string().trim().min(1).max(120 * 1024);
+const text = z.string().trim().min(1).max(DIRECTOR_TEXT_LIMIT);
 const clientOperationId = z.uuid().optional();
 
 export const directorCommand = z.discriminatedUnion('kind', [

@@ -1,12 +1,14 @@
-import { conflictsWithWebOperation, eventRequestKey, WebOperationConflictError, webOperationKey } from '../../core/daemon/webOperation.js';
+import { conflictsWithWebOperation, eventRequestKey, WebOperationConflictError, webOperationEventId, webOperationEventIdFromRequest, webOperationKey } from '../../core/daemon/webOperation.js';
 import { createHash } from 'node:crypto';
 import { DirectorRegistrationProgressSchema, type DirectorRegistrationProgress } from '../../core/daemon/goalRegistration.js';
 import { opendir, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { truncateUtf8 } from '../../shared/utils/utf8.js';
+import { getErrorMessage } from '../../shared/utils/error.js';
+import { reportDaemonError } from './diagnostics.js';
 import { currentIpcTiming } from '../../shared/utils/ipc-request-timing.js';
-import type { TurnIdentity, TurnResult } from '../../core/daemon/messages.js';
+import { usesProposalResultForTranscript, type TurnIdentity, type TurnResult } from '../../core/daemon/messages.js';
 import { isDirectorDelegation, type ManagerDelegationRef } from '../../core/daemon/managerResult.js';
 import type { AcceptedEvent } from '../../core/daemon/events.js';
 import type { ConversationTurns, EventStore, StoredEvent } from '../../core/daemon/ports.js';
@@ -30,7 +32,8 @@ function toConversationTurn(record: EventRecord): ConversationTurn {
     acceptedSequence: event.acceptedSequence, pending: record.state === 'queued',
     ...(event.event.kind === 'human_command' && event.event.command.kind === 'delete_director_goal'
       ? { directorGoalDeletion: true } : {}),
-    ...(record.state === 'settled' ? { outcome: record.result.outcome } : {}) };
+    ...(record.state === 'settled' ? { outcome: record.result.outcome } : {}),
+    ...(record.state === 'settling' && usesProposalResultForTranscript(record.result.outcome) ? { suppressProposalNotice: true } : {}) };
 }
 
 function toDirectorDelegation(record: EventRecord) {
@@ -194,10 +197,11 @@ export class FileEventStore implements EventStore, ConversationTurns {
 
   readWebAcceptance(id: string) {
     return this.exclusive(async () => {
-      await this.refresh();
-      const path = this.requests.get(webOperationKey(id));
-      const record = path === undefined ? undefined : await this.readStored(path);
-      return record?.event;
+      // Reading under the same lock excludes renamed records whose directory sync is still pending.
+      const record = await this.readStored(this.path(webOperationEventId(id)));
+      if (record === undefined) return undefined;
+      if (eventRequestKey(record.event) !== webOperationKey(id)) throw new Error('Stored Director Web operation identity mismatch');
+      return record.event;
     });
   }
 
@@ -377,36 +381,56 @@ export class FileEventStore implements EventStore, ConversationTurns {
   async accept(input: AcceptedEvent): ReturnType<EventStore['accept']> {
     // 呼出し元が await 中に変更しても、受付内容は変えない。
     const event = AcceptedEventSchema.parse(JSON.parse(JSON.stringify(input)) as unknown);
+    const webEventId = webOperationEventIdFromRequest(event.requestId);
+    if (webEventId !== undefined) {
+      if (webEventId !== event.eventId) throw new Error('Invalid Director Web event identity');
+      return this.lock.exclusiveWithAcquisitionTimeout(join(this.directory, '.lock'), () => this.acceptRecord(event, async (record) => {
+        try { await this.write(record); }
+        catch (error) {
+          // Directory sync is part of durable acceptance. Roll back before receipt readers can acquire the lock.
+          await this.rollbackAcceptance(event.eventId);
+          throw error;
+        }
+      }), { signal: new AbortController().signal, timeoutMs: 5000 }, (error) => {
+        reportDaemonError(new Error(`Could not release the lock after committing a Director Web operation: ${getErrorMessage(error)}`));
+      });
+    }
+
     let writing = false;
     try {
-      return await this.exclusive(async () => {
-        await this.refresh();
-        const path = this.ids.get(event.eventId) ?? this.requests.get(eventRequestKey(event));
-        if (path !== undefined) {
-          const stored = await this.read(path);
-          if (conflictsWithWebOperation(stored.event, event)) throw new WebOperationConflictError('Conflicting Director Web operation');
-          if (event.event.kind === 'director_message' && event.event.registration !== undefined
-            && !isDeepStrictEqual(stored.event.event, event.event)) throw new Error('Conflicting approved director proposal');
-          // 廃止した待機・実行中イベントを duplicate 経由で再びキューへ戻さない。
-          const state = isRetiredWatchEvent(stored.event) && stored.state !== 'settling' ? 'settled' : stored.state;
-          return { kind: 'duplicate', event: stored.event, state };
-        }
-        const record: EventRecord = { state: 'queued', event };
-        const sequence = this.sequences.get(event.acceptedSequence);
-        if (sequence !== undefined) throw new Error('Accepted sequence is already stored');
+      return await this.exclusive(() => this.acceptRecord(event, (record) => {
         writing = true;
-        await this.write(record);
-        this.index(record, this.path(event.eventId));
-        return { kind: 'stored' };
-      });
+        return this.write(record);
+      }));
     } catch (error) {
-      if (writing) {
-        // 保存後の応答・ロック解放の失敗でも、拒否した発言を復元させない。
-        await unlink(this.path(event.eventId)).catch((cleanup: unknown) => { if (!hasCode(cleanup, 'ENOENT')) throw cleanup; });
-        this.forget(this.path(event.eventId));
-      }
+      if (writing) await this.rollbackAcceptance(event.eventId);
       throw error;
     }
+  }
+
+  private async acceptRecord(event: AcceptedEvent, write: (record: EventRecord) => Promise<void>): ReturnType<EventStore['accept']> {
+    await this.refresh();
+    const path = this.ids.get(event.eventId) ?? this.requests.get(eventRequestKey(event));
+    if (path !== undefined) {
+      const stored = await this.read(path);
+      if (conflictsWithWebOperation(stored.event, event)) throw new WebOperationConflictError('Conflicting Director Web operation');
+      if (event.event.kind === 'director_message' && event.event.registration !== undefined
+        && !isDeepStrictEqual(stored.event.event, event.event)) throw new Error('Conflicting approved director proposal');
+      // 廃止した待機・実行中イベントを duplicate 経由で再びキューへ戻さない。
+      const state = isRetiredWatchEvent(stored.event) && stored.state !== 'settling' ? 'settled' : stored.state;
+      return { kind: 'duplicate', event: stored.event, state };
+    }
+    if (this.sequences.has(event.acceptedSequence)) throw new Error('Accepted sequence is already stored');
+    const record: EventRecord = { state: 'queued', event };
+    await write(record);
+    this.index(record, this.path(event.eventId));
+    return { kind: 'stored' };
+  }
+
+  private async rollbackAcceptance(eventId: string): Promise<void> {
+    const path = this.path(eventId);
+    await unlink(path).catch((error: unknown) => { if (!hasCode(error, 'ENOENT')) throw error; });
+    this.forget(path);
   }
 
   private assertTurn(event: AcceptedEvent, turn: TurnIdentity): void {

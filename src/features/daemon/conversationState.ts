@@ -9,7 +9,7 @@ import { eventGoalReference } from '../../core/daemon/events.js';
 import { DaemonPersistedFiles } from '../../infra/daemon/persistedFiles.js';
 import { globalDaemonConfiguration, readDaemonConfiguration } from './configuration.js';
 import type { ConversationTurns, ConversationOwner } from '../../core/daemon/ports.js';
-import type { ConversationSnapshot, TurnIdentity, TurnOutcome, TurnResult, TurnStart } from '../../core/daemon/messages.js';
+import { usesProposalResultForTranscript, type ConversationSnapshot, type TurnIdentity, type TurnOutcome, type TurnResult, type TurnStart } from '../../core/daemon/messages.js';
 import { ConversationStateStore } from '../../infra/daemon/conversationStateStore.js';
 import { DaemonDisplayFiles } from '../../infra/daemon/displayFiles.js';
 import { DaemonNotifications, managerResultNotificationId } from '../../infra/daemon/notifications.js';
@@ -27,13 +27,6 @@ import { directorNoticeAttribution } from '../director/notificationDisplay.js';
 
 export function operationResultOf(outcome: Exclude<TurnOutcome, { kind: 'deferred' }>): OperationResult {
   return outcome.kind === 'completed' ? outcome.result : { kind: 'error', code: outcome.kind, message: outcome.message ?? 'Turn interrupted' };
-}
-
-function usesProposalResultForTranscript(outcome: TurnOutcome): boolean {
-  return outcome.kind === 'completed' && outcome.proposalEvent !== undefined
-    && (outcome.result.kind === 'goal_handed_off' || outcome.result.kind === 'notice'
-      || (outcome.result.kind === 'reply' && outcome.proposalEvent.proposals.length === 0))
-    && outcome.result.message === outcome.proposalEvent.message;
 }
 
 function proposalNoticeId(operationId: string): string { return `proposal-${operationId}`; }
@@ -386,7 +379,10 @@ export class DaemonConversations implements ConversationOwner {
       const cleared = turns.filter(({ message, outcome }) => message?.trim() === CLEAR_COMMAND
         && outcome?.kind === 'completed' && outcome.result.kind === 'notice').at(-1);
       const duplicateNotices = new Set<string>();
-      for (const { outcome, directorGoalDeletion, ...saved } of turns) {
+      for (const { outcome, directorGoalDeletion, suppressProposalNotice, ...saved } of turns) {
+        if (suppressProposalNotice === true || outcome !== undefined && usesProposalResultForTranscript(outcome)) {
+          duplicateNotices.add(proposalNoticeId(saved.operationId));
+        }
         for (const item of items) {
           if (item.kind === 'tool_history' && item.history.operationId === saved.operationId) item.acceptedSequence = saved.acceptedSequence;
         }
@@ -394,7 +390,6 @@ export class DaemonConversations implements ConversationOwner {
         if (cleared !== undefined && saved.acceptedSequence < cleared.acceptedSequence && !directorGoalDeletion) continue;
         if (saved.message !== undefined) items.push({ kind: 'user_message', ...saved, message: saved.message });
         if (outcome !== undefined && outcome.kind !== 'deferred') {
-          if (usesProposalResultForTranscript(outcome)) duplicateNotices.add(proposalNoticeId(saved.operationId));
           items.push({ kind: 'turn_result', operationId: saved.operationId, acceptedSequence: saved.acceptedSequence, result: transcriptResultOf(outcome) });
         }
       }

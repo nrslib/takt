@@ -1,5 +1,6 @@
 import { DIRECTOR } from './director-target.js';
-import { getDirectorAcceptance } from '../../public/api.js';
+import { DIRECTOR_COMMAND_BYTE_LIMIT, DIRECTOR_TEXT_LIMIT } from '../../../src/shared/types/director-command-limits.js';
+import { getDirectorAcceptance, sendDirectorCommand } from '../../public/api.js';
 import type { DirectorCommand } from '../../../src/features/web-ui/director-api.js';
 
 type SavedCommand = Exclude<DirectorCommand, { kind: 'interrupt-response' }>;
@@ -16,9 +17,28 @@ export function acceptanceReference(command: SavedCommand): AcceptanceReference 
   return { id: command.clientOperationId, target };
 }
 
-export function isDefinitiveRejection(error: unknown): boolean {
-  return error instanceof Error && 'status' in error && typeof error.status === 'number'
-    && [400, 401, 403, 404, 409, 422].includes(error.status);
+class InputRejection extends Error {
+  constructor(readonly status: 400 | 413, message: string) { super(message); }
+}
+
+export async function sendSavedCommand(command: SavedCommand) {
+  if ('text' in command && command.text !== undefined && command.text.length > DIRECTOR_TEXT_LIMIT) {
+    throw new InputRejection(400, '入力が長すぎます。文章を短くしてください。');
+  }
+  if (new TextEncoder().encode(JSON.stringify(command)).byteLength > DIRECTOR_COMMAND_BYTE_LIMIT) {
+    throw new InputRejection(413, '送信に使えるサイズを超えています。文章を短くしてください。');
+  }
+  return sendDirectorCommand(command);
+}
+
+function httpStatus(error: unknown): number | undefined {
+  return error instanceof Error && 'status' in error && typeof error.status === 'number' ? error.status : undefined;
+}
+
+export function isDefinitiveRejection(error: unknown, retry: boolean): boolean {
+  const status = httpStatus(error);
+  if (status === 400 || status === 413) return true;
+  return !retry && status !== undefined && [401, 403, 404, 409, 415, 422].includes(status);
 }
 
 export async function checkAcceptance(reference: AcceptanceReference, lifetime?: AbortSignal) {

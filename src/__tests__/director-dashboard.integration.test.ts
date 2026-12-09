@@ -17,6 +17,7 @@ import * as conversationFrames from '../features/daemon/conversationFrames.js';
 import { ConversationRequestSchema } from '../features/daemon/conversationRequests.js';
 import { TaskDispatcher } from '../features/daemon/taskDispatcher.js';
 import { makeGoalRequest } from '../features/manager/goalProposalRequest.js';
+import { ConversationReadMetadataSchema } from '../features/manager/conversationTransferReceiver.js';
 import { ConversationIpcClient } from '../features/manager/conversationIpcClient.js';
 import type { PreparedConversationRuntime } from '../features/manager/conversationRuntime.js';
 import { RunMetaManager } from '../features/tasks/execute/runMeta.js';
@@ -741,6 +742,79 @@ it('requests a new legacy snapshot after a preceding Web display read before sub
     snapshot.mockRestore();
     wire.mockRestore();
     frame.mockRestore();
+  }
+});
+
+it('waits for the requested snapshot after a preceding IPC push changes the display items', async () => {
+  await json('state?target=director');
+  const text = 'Text included in the requested snapshot only';
+  expect((await api('commands', { kind: 'message', target: 'director', text })).status).toBe(202);
+  await fixture.settled();
+
+  const release = deferred<void>();
+  const acknowledged = deferred<void>();
+  const requestType = z.object({ type: z.literal('response'), result: z.object({ read: ConversationReadMetadataSchema }) });
+  const writeFrame = conversationFrames.writeConversationFrame;
+  const frame = vi.spyOn(conversationFrames, 'writeConversationFrame').mockImplementation(async (socket, value) => {
+    const response = requestType.safeParse(value);
+    if (response.success) {
+      const requested = response.data.result.read;
+      const push = { ...requested, mode: 'delta' as const, transferId: randomUUID(), stateSequence: requested.stateSequence - 1 };
+      for await (const { frame } of conversationFrames.conversationTransferFrames(push.conversationId, push, 'snapshot', (async function* () { yield* []; })())) {
+        await writeFrame(socket, frame);
+      }
+    }
+    return writeFrame(socket, value);
+  });
+  const originalSnapshot = fixture.input.snapshot.bind(fixture.input);
+  const snapshot = vi.spyOn(fixture.input, 'snapshot').mockImplementationOnce((id, request) => originalSnapshot(id, {
+    enqueueSnapshot(read) {
+      request?.enqueueSnapshot?.({ ...read, items: (async function* () {
+        await release.promise;
+        yield* read.items;
+      })() });
+    },
+  }));
+  const refresh = ConversationIpcClient.prototype.refresh;
+  const client = vi.spyOn(ConversationIpcClient.prototype, 'refresh').mockImplementationOnce(async function (this: ConversationIpcClient) {
+    await refresh.call(this);
+    acknowledged.resolve();
+  });
+  const response = json('state?target=director');
+  try {
+    await Promise.race([acknowledged.promise, response.then(() => { throw new Error('Snapshot returned before its response'); })]);
+    // The requested transfer is parked while the client processes its own acknowledgement.
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    release.resolve();
+    expect((await response).conversation.messages).toContainEqual(expect.objectContaining({ role: 'user', text }));
+  } finally {
+    release.resolve();
+    await response.catch(() => {});
+    client.mockRestore();
+    snapshot.mockRestore();
+    frame.mockRestore();
+  }
+});
+
+it('checks the serialized Director command byte limit and the text limit before IPC', async () => {
+  const submit = vi.spyOn(fixture.input, 'submit').mockResolvedValue({
+    kind: 'accepted', eventId: randomUUID(), operationId: randomUUID(), acceptedSequence: 1,
+  });
+  try {
+    const command = (text: string) => ({ kind: 'message', target: 'director', text });
+    const escaped = String.fromCharCode(1).repeat(20 * 1024);
+    expect((await api('commands', command(escaped))).status).toBe(202);
+    expect((await api('commands', command('a'.repeat(120 * 1024 + 1)))).status).toBe(400);
+    const oversized = escaped + escaped;
+    expect(Buffer.byteLength(JSON.stringify(command(oversized)))).toBeGreaterThan(128 * 1024);
+    const tooLarge = await api('commands', command(oversized));
+    expect(tooLarge.status).toBe(413);
+    expect(await tooLarge.json()).toEqual({ error: 'Request body is too large' });
+    expect(submit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      command: { kind: 'message', text: escaped, inheritAgentOverrides: true },
+    }));
+  } finally {
+    submit.mockRestore();
   }
 });
 
