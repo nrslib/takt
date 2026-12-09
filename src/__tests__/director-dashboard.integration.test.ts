@@ -2,8 +2,9 @@ import { createElement } from 'react';
 import { render } from 'ink-testing-library';
 import { DirectorView } from '../features/director/DirectorView.js';
 import type { AssistantCliOverrides } from '../core/config/provider-resolution.js';
+import { buildRunPaths, buildRunPathsFromRunsDirectory } from '../core/workflow/run/run-paths.js';
 import { stripAnsi } from '../shared/utils/text.js';
-import { appendFile, mkdtemp, mkdir, realpath, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises';
+import { appendFile, mkdtemp, mkdir, readFile, realpath, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import type { Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -17,6 +18,7 @@ import * as conversationFrames from '../features/daemon/conversationFrames.js';
 import { ConversationRequestSchema } from '../features/daemon/conversationRequests.js';
 import { TaskDispatcher } from '../features/daemon/taskDispatcher.js';
 import { ConversationIpcClient } from '../features/manager/conversationIpcClient.js';
+import { RunMetaManager } from '../features/tasks/execute/runMeta.js';
 import { createWebUiServer, listenWebUiServer } from '../features/web-ui/server.js';
 import { DirectorDashboard } from '../features/web-ui/director-dashboard.js';
 import * as runStore from '../features/web-ui/run-store.js';
@@ -971,8 +973,9 @@ it('shows the Worker assignment and its validated live log, then releases the re
   await mkdir(join(repository, '.takt'), { recursive: true });
   saveGlobalConfig({ language: 'en', autoFetch: false, worktreeDir: cloneBase });
   const worktreePath = join(cloneBase, 'fixture');
-  const runDirectory = join(worktreePath, '.takt', 'runs', runSlug);
-  await mkdir(join(runDirectory, 'logs'), { recursive: true });
+  const paths = buildRunPaths(worktreePath, runSlug);
+  const runDirectory = paths.runRootAbs;
+  await mkdir(paths.logsAbs, { recursive: true });
   saveCloneMeta(repository, 'takt/fixture', worktreePath);
   const taskRecord = {
     name: task!.taskName, status: 'running', worker_name: 'builtin', run_slug: runSlug, execution_id: 'local-execution',
@@ -981,10 +984,10 @@ it('shows the Worker assignment and its validated live log, then releases the re
   };
   const taskFile = join(repository, '.takt', 'tasks.yaml');
   await writeFile(taskFile, stringify({ tasks: [taskRecord] }));
-  await writeFile(join(runDirectory, 'meta.json'), JSON.stringify({
-    runSlug, task: 'internal-task-instruction', workflow: 'test-workflow', currentStep: 'build', phase: 1, status: 'running',
-    startTime: '2026-11-02T10:00:00Z', reportDirectory: `.takt/runs/${runSlug}/reports`, logsDirectory: `.takt/runs/${runSlug}/logs`,
-  }));
+  const meta = new RunMetaManager(paths, 'internal-task-instruction', 'test-workflow', undefined, {
+    startTime: '2026-11-02T10:00:00Z',
+  });
+  meta.updatePhase('build', 1, 1);
   const session = join(runDirectory, 'logs', 'session.jsonl');
   await writeFile(session, [
     { type: 'step_start', step: 'build', timestamp: '2026-11-02T10:00:00Z' },
@@ -1071,6 +1074,55 @@ it('shows the Worker assignment and its validated live log, then releases the re
   const currentOwner = (await json('workers')).workers[0]!;
   expect(currentOwner.lastTask?.id).toBeDefined();
   expect(currentOwner.lastTask?.id).not.toBe(last);
+});
+
+it('reads state-relative merge logs for the current and most recent Local Worker task', async () => {
+  await dispatcher.restore();
+  const task = dispatcher.pull('builtin')!;
+  const runSlug = 'merge-worker-run';
+  const runsDirectory = join(repository, '.takt', 'runs');
+  const paths = buildRunPathsFromRunsDirectory(runsDirectory, runSlug);
+  const worktreePath = join(repository, '.takt', 'worktrees', 'merge-worker');
+  await mkdir(worktreePath, { recursive: true });
+  await mkdir(paths.logsAbs, { recursive: true });
+  const startedAt = '2026-11-02T10:00:00Z';
+  const completedAt = '2026-11-02T10:05:00.000Z';
+  const meta = new RunMetaManager(paths, 'Merge instructions', 'merge-workflow', undefined, { startTime: startedAt });
+  await writeFile(join(paths.logsAbs, 'session.jsonl'), JSON.stringify({
+    type: 'step_complete', content: 'Merge result',
+  }) + '\n');
+  const taskRecord = {
+    name: task.taskName, status: 'running', worker_name: 'builtin', execution_id: 'merge-execution', run_slug: runSlug,
+    worktree: true, worktree_path: worktreePath, merge_task: true,
+    created_at: startedAt, started_at: startedAt, completed_at: null,
+  };
+  const taskFile = join(repository, '.takt', 'tasks.yaml');
+  await writeFile(taskFile, stringify({ tasks: [taskRecord] }));
+
+  const active = (await json('workers')).workers.find(({ name }) => name === 'builtin')!;
+  const activeId = active.tasks[0]!.id;
+  const expected = {
+    status: 'available', run: { workflow: 'merge-workflow' },
+    events: [{ type: 'step_complete', message: 'Merge result' }],
+  };
+  expect(await json(`log?task=${activeId}`)).toEqual(expected);
+
+  const otherRun = buildRunPathsFromRunsDirectory(runsDirectory, 'unrelated-run');
+  await mkdir(otherRun.logsAbs, { recursive: true });
+  const linkedLogs = join(paths.runRootRel, 'linked-logs');
+  await symlink(paths.logsAbs, join(paths.runRootAbs, 'linked-logs'), 'dir');
+  const metadata = JSON.parse(await readFile(paths.metaAbs, 'utf8')) as Record<string, unknown>;
+  for (const logsDirectory of [otherRun.logsRel, paths.logsAbs, linkedLogs]) {
+    await writeFile(paths.metaAbs, JSON.stringify({ ...metadata, logsDirectory }));
+    expect(await json(`log?task=${activeId}`)).toEqual({ status: 'incomplete' });
+  }
+
+  meta.projectTerminal({ status: 'completed', iterations: 1, endTime: completedAt });
+  dispatcher.release(task);
+  await writeFile(taskFile, stringify({ tasks: [{ ...taskRecord, status: 'completed', completed_at: completedAt }] }));
+  const idle = (await json('workers')).workers.find(({ name }) => name === 'builtin')!;
+  expect(idle.lastTask).toMatchObject({ name: task.taskName, status: 'completed', completedAt });
+  expect(await json(`log?task=${idle.lastTask!.id}`)).toEqual(expected);
 });
 
 it('reads terminal remote Worker logs only for the current registration and recorded execution', async () => {

@@ -1,6 +1,6 @@
 import { constants } from 'node:fs';
 import { lstat, open, readdir, realpath } from 'node:fs/promises';
-import { isAbsolute, relative, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, normalize, relative, resolve, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { StatePaths } from '../../core/execution/locations.js';
 import { SESSION_LOG_SIDECAR_SUFFIXES } from '../../core/logging/contracts.js';
@@ -1131,7 +1131,13 @@ export async function readLocalRunWorkflow(projectDirectory: string, slug: strin
 
 export async function readLocalRunLogs(projectDirectory: string, slug: string): Promise<{ meta: RunMeta; logs: RunLogArtifacts }> {
   const { location, snapshot, meta } = await openLocalRun(projectDirectory, slug);
-  const logs = await loadLogArtifacts(location, snapshot, meta);
+  // Local execution can persist log paths relative to the project or relative to its state directory.
+  const stateDirectory = dirname(snapshot.directory);
+  const stateRelativeRunRoot = relative(stateDirectory, resolve(snapshot.directory, meta.runSlug));
+  const logLocation = normalize(meta.logsDirectory).startsWith(`${stateRelativeRunRoot}${sep}`)
+    ? { ...location, stateDirectory }
+    : location;
+  const logs = await loadLogArtifacts(logLocation, snapshot, meta);
   return { meta, logs };
 }
 
