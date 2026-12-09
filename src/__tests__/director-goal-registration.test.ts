@@ -26,7 +26,9 @@ const assignment = { kind: 'workspace' as const, workspaceId: '650e8400-e29b-41d
   name: 'Delivery', repositoryDirectories: ['/app', '/api'] };
 const proposal = ApprovedDirectorGoalSchema.parse({
   directorConversationId: conversationId({ kind: 'daemon' }), revision: 4, managerId: conversationId(assignment),
-  repositoryDirectory: '/app', summary: { ...goalInput(), acceptanceCriteria: ['一覧を表示できる', 'APIで取得できる'] },
+  repositoryDirectory: '/app', summary: { ...goalInput(), acceptanceCriteria: ['一覧を表示できる', 'APIで取得できる'],
+    specifications: { quint: '\r\nmodule Approved {}', quintTrace: 'approved receipt' },
+  },
 });
 afterEach(() => vi.restoreAllMocks());
 

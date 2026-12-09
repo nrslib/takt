@@ -14,6 +14,8 @@ import { withConfigSnapshot } from '../../infra/config/configSnapshot.js';
 import { resolveInvocationRuntimeProviderFileWithOrigins } from '../../infra/config/runtime-provider/invocation.js';
 import type { ResolvedRuntimeProviderFileWithOrigins } from '../../infra/config/runtime-provider/loader.js';
 import { TaskExecutionConfigSchema, TaskExecutionConfigObjectSchema } from '../../infra/task/taskExecutionSchemas.js';
+import { GoalSpecificationsSchema } from '../../infra/goals/schema.js';
+import { GoalStore } from '../../infra/goals/store.js';
 import type { TaskRecord } from '../../infra/task/schema.js';
 import { resolveTaskContent } from '../../infra/task/mapper.js';
 import { remoteExecutionDirectory } from '../../infra/task/remoteExecutionStore.js';
@@ -32,6 +34,7 @@ const objectSchema = z.record(z.string(), z.unknown());
 export const RemoteExecutionInputSchema = z.object({ version: z.literal(1), runSlug: RemoteRunSlugSchema,
   resumeSource: z.object({ sourceRunSlug: z.string().optional(), resumeMode: z.enum(['requeue', 'retry', 'instruct']) }).optional(),
   task: z.string().min(1), taskConfig: TaskExecutionConfigSchema, hasTaskSpec: z.boolean(),
+  goalSpecifications: GoalSpecificationsSchema.optional(),
   project: objectSchema, global: objectSchema, projectTrace: traceSchema, globalTrace: traceSchema,
   openCode: RemoteOpenCodeEnvironmentSchema,
   runtime: z.object({ runtimeFile: z.unknown().optional(), profileOrigins: z.array(z.tuple([z.string(), z.enum(['global', 'project'])])),
@@ -100,7 +103,8 @@ export function prepareRemoteExecutionInput(cwd: string, task: TaskRecord, execu
     stageTaskSpecForExecution(spec, paths);
     prompt = spec.taskPrompt;
   }
-  const input = RemoteExecutionInputSchema.parse({ version: 1, runSlug, task: prompt, taskConfig,
+  const goalSpecifications = task.goal_id === undefined ? undefined : new GoalStore(cwd).getSync(task.goal_id).specifications;
+  const input = RemoteExecutionInputSchema.parse({ version: 1, runSlug, task: prompt, taskConfig, goalSpecifications,
     ...(task.resume_mode === undefined ? {} : { resumeSource: { sourceRunSlug: task.source_run_slug, resumeMode: task.resume_mode } }),
     hasTaskSpec: task.task_dir !== undefined,
     openCode: captureRemoteOpenCodeEnvironment(process.env),

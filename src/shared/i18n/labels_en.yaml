@@ -523,7 +523,7 @@ manager:
   verifyProposalRevision: "Verification for proposal revision {revision}"
   verifyProposalNoSpecifications: "This proposal has no Quint or Alloy specification."
   verifyProposalQuintGenerationFailed: "Could not generate a Quint specification for this proposal."
-  verifyProposalQuintAdded: "Added the verified Quint source to proposal revision {revision}. Review it before registering the goal."
+  verifyProposalQuintAdded: "Saved the verified Quint source and replay trace in proposal revision {revision}. Review it before registering the goal."
   verifyProposalInterruptHint: "Esc Interrupt Quint verification"
   verifyProposalQuintAction: "Verify with Quint"
   verifyInterpretationFailed: "Could not interpret the verification result. The checker result is shown below. Cause: {error}"

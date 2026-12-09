@@ -1,3 +1,4 @@
+import type { ManagerGoalSummary } from '../../infra/goals/schema.js';
 import type { PendingSummary } from '../../infra/conversations/schema.js';
 import type { ManagerImageAttachmentReference } from '../../shared/types/image-attachments.js';
 import type { ManagerRuntimeAssignment } from './runtimeAssignmentSelection.js';
@@ -20,7 +21,7 @@ export function buildManagerSystemPrompt(input: ManagerSystemPromptInput): strin
   return [
     loadTemplate('manager_system_context', lang).trim(),
     facets.persona.trim(), facets.policy.trim(), facets.knowledge.trim(),
-    facets.instruction.trim(),
+    renderTemplate(facets.instruction.trim(), {}),
     loadTemplate('manager_runtime_settings', lang, {
       repository: JSON.stringify(input.repository),
       mainMerge: JSON.stringify(input.mainMerge),
@@ -28,6 +29,13 @@ export function buildManagerSystemPrompt(input: ManagerSystemPromptInput): strin
       runtimeAssignments: JSON.stringify(input.runtimeAssignments),
     }).trim(),
   ].join('\n\n');
+}
+
+export function proposalForPrompt<T extends { summary: ManagerGoalSummary }>(proposal: T): T {
+  if (proposal.summary.specifications?.quintTrace === undefined) return proposal;
+  const specifications = { ...proposal.summary.specifications };
+  delete specifications.quintTrace;
+  return { ...proposal, summary: { ...proposal.summary, specifications } };
 }
 
 export function buildManagerTurnPrompt(input: {
@@ -47,7 +55,7 @@ export function buildManagerTurnPrompt(input: {
     case 'human_command':
       if (event.command.kind !== 'message') throw new Error('Only message commands start model turns');
       body = JSON.stringify({ speaker: event.speaker, text: event.command.text,
-        ...(input.directorPendingProposal == null ? {} : { pendingProposal: input.directorPendingProposal }),
+        ...(input.directorPendingProposal == null ? {} : { pendingProposal: proposalForPrompt(input.directorPendingProposal) }),
         ...(input.availableManagerResults === undefined || input.availableManagerResults.length === 0 ? {} : { availableManagerResults: input.availableManagerResults }),
         ...(input.managerResultLookupFailed ? { managerResultLookupFailed: true } : {}),
         ...(event.command.requestProposal === true ? { requestProposal: true } : {}),
@@ -56,7 +64,7 @@ export function buildManagerTurnPrompt(input: {
     case 'director_message':
       kind = event.inquiryAnswer === undefined ? `director_message_${event.origin ?? 'unknown'}` : 'inquiry_answered';
       body = JSON.stringify(event.inquiryAnswer === undefined ? { text: event.text, origin: event.origin ?? 'unknown', directorConversationId: event.directorConversationId,
-        ...(event.registration === undefined ? {} : { registration: event.registration }),
+        ...(event.registration === undefined ? {} : { registration: proposalForPrompt(event.registration) }),
         ...(event.repositoryDirectory === undefined ? {} : { repositoryDirectory: event.repositoryDirectory }) }
         : { goalId: null, ...event.inquiryAnswer });
       break;

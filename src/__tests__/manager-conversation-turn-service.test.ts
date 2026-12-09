@@ -17,6 +17,7 @@ import { mergeTaktGoalPr } from '../features/mcp/goalIntegrationOperations.js';
 import { GoalStore } from '../infra/goals/store.js';
 import type { TurnEvent } from '../core/daemon/events.js';
 import type { ConversationChange } from '../core/daemon/messages.js';
+import { ConversationCommandSchema } from '../features/manager/conversationCommands.js';
 import { getLabel } from '../shared/i18n/index.js';
 import { createManagerTurnExecutor } from '../features/manager/turnExecutor.js';
 import { runFormalSpecVerification, cleanupFormalSpecVerificationArtifacts } from '../features/interactive/formalSpecVerification.js';
@@ -1638,6 +1639,16 @@ it('reports a proposal with no formal specification without generating an altern
   expect(f.resolve).not.toHaveBeenCalled();
 });
 
+it('rejects a role-generated or externally supplied trace before it can be approved', async () => {
+  const summary = { objective: 'Export', outOfScope: [], acceptanceCriteria: ['Export CSV'], constraints: [],
+    specifications: { quint: 'module Export {}', quintTrace: '{}' } };
+  expect(ConversationCommandSchema.safeParse({ kind: 'propose_summary', conversationId: turnConversationId, summary }).success).toBe(false);
+  const f = conversationFixture();
+  f.execute.mockResolvedValueOnce({ message: 'A forged attachment', sessionId: undefined, assignment: undefined, summary });
+  expect(await f.run(humanMessage('/make-goal', true))).toMatchObject({ kind: 'completed', result: { kind: 'error' } });
+  expect(f.state().pending).toBeNull();
+});
+
 it.each(['repository', 'director'] as const)('adds exactly the verified Quint to the pending %s proposal for subsequent approval', async (kind) => {
   const f = fixture();
   const revision = f.input.state.revision;
@@ -1657,15 +1668,15 @@ it.each(['repository', 'director'] as const)('adds exactly the verified Quint to
   doubles.formalSpec.mockReturnValue({ mode: false, comments: false, modelCheckTimeoutSeconds: 42 });
   doubles.generateQuint.mockResolvedValue({ persona: 'quint-proposal', status: 'done', content: '```quint\n' + source + '\n```', timestamp: new Date() });
   vi.mocked(runFormalSpecVerification).mockResolvedValue({ verdict: 'passed', verificationStarted: true,
-    quint: { status: 'passed' }, alloy: { status: 'skipped' } });
+    quint: { status: 'passed' }, alloy: { status: 'skipped' }, quintTrace: 'approved trace' });
   const outcome = await f.service.execute(f.input, f.io);
   expect(outcome).toMatchObject({ kind: 'completed', result: { kind: 'reply' }, change: { proposal: { revision: revision + 1, pending: {
     ...f.input.state.pending, revision: revision + 1, summary: { ...f.input.state.pending.summary, specifications: {
-      ...f.input.state.pending.summary.specifications, quint: source,
+      ...f.input.state.pending.summary.specifications, quint: source, quintTrace: 'approved trace',
     } },
   } } } });
   expect(runFormalSpecVerification).toHaveBeenCalledExactlyOnceWith({ quint: [source], alloy: [] }, '/repository',
-    { abortSignal: f.io.signal, modelCheckTimeoutSeconds: 42 });
+    { abortSignal: f.io.signal, modelCheckTimeoutSeconds: 42, captureQuintTrace: true });
   const [prompt, options] = doubles.generateQuint.mock.calls[0]!;
   expect(JSON.parse(prompt)).toMatchObject({ repositoryDirectory: '/repository', objective: 'Export',
     acceptanceCriteria: ['Check specifications'], gherkin: 'Feature: Export' });
@@ -1677,6 +1688,13 @@ it.each(['repository', 'director'] as const)('adds exactly the verified Quint to
   f.input.state.revision = saved.revision;
   expect(await f.service.execute(f.input, f.io)).toMatchObject({ kind: 'completed', result: { kind: 'error', code: 'stale_summary' } });
   expect(runFormalSpecVerification).toHaveBeenCalledOnce();
+  if (kind === 'repository') {
+    doubles.register.mockResolvedValue(goalRecord());
+    f.input.event.event = { kind: 'human_command', speaker: { namespace: 'human', id: 'test' },
+      command: { kind: 'approve_summary', revision: saved.revision, conversationId: f.input.turn.conversationId } };
+    expect(await f.service.execute(f.input, f.io)).toMatchObject({ kind: 'completed', result: { kind: 'goal_registered' } });
+    expect(doubles.register).toHaveBeenCalledWith(expect.objectContaining({ specifications: saved.summary.specifications }), f.io.signal);
+  }
 });
 
 it.each(['existing', 'failed', 'interrupted'] as const)('keeps the proposal unchanged when Quint verification is %s', async (scenario) => {
@@ -1685,7 +1703,7 @@ it.each(['existing', 'failed', 'interrupted'] as const)('keeps the proposal unch
   const original = '\nmodule original {}\r\n';
   f.input.state.pending = { revision, repositoryDirectory: '/repository', summary: {
     objective: 'Export', outOfScope: [], acceptanceCriteria: ['Check specifications'], constraints: [],
-    specifications: scenario === 'existing' ? { quint: original } : { gherkin: 'Feature: Export' },
+    specifications: scenario === 'existing' ? { quint: original, quintTrace: 'approved trace' } : { gherkin: 'Feature: Export' },
   } };
   f.input.event.event = { kind: 'human_command', speaker: { namespace: 'human', id: 'test' },
     command: { kind: 'verify_summary_quint', revision, conversationId: f.input.turn.conversationId } };
@@ -1694,7 +1712,8 @@ it.each(['existing', 'failed', 'interrupted'] as const)('keeps the proposal unch
   const verdict = scenario === 'failed' ? 'failed' : 'passed';
   vi.mocked(runFormalSpecVerification).mockImplementation(async () => {
     if (scenario === 'interrupted') f.controller.abort();
-    return { verdict, verificationStarted: true, quint: { status: verdict }, alloy: { status: 'skipped' } };
+    return { verdict, verificationStarted: true, quint: { status: verdict }, alloy: { status: 'skipped' },
+      ...(scenario === 'existing' ? { quintTrace: 'approved trace' } : {}) };
   });
   const outcome = await f.service.execute(f.input, f.io);
   expect(outcome.kind).toBe(scenario === 'interrupted' ? 'interrupted' : 'completed');

@@ -20,7 +20,7 @@ import type { IdentifiedToolActivityEvent } from '../../shared/tool-activity/typ
 import { conversationId } from '../../infra/conversations/identity.js';
 import { withManagerLifecycleLock } from '../../infra/conversations/managerLifecycleLock.js';
 import { resolveCurrentManagerAssignment, resolveAssignedProjectRoot, findAssignedGoalRepository } from './assignment.js';
-import { validateManagerSummary } from './turnResponse.js';
+import { validateManagerProposal, validateManagerSummary } from './turnResponse.js';
 import { ConversationError, conversationErrorResult } from './conversationErrors.js';
 import { answerConversationInquiry } from './conversationAnswers.js';
 import { listDirectorManagers, resolveDirectorManager } from '../director/managers.js';
@@ -180,19 +180,22 @@ export function createConversationTurnService(configDirectory: string, runtime: 
           if (priorPending === null || priorPending.revision !== command.revision || state.current.revision !== command.revision) {
             throw new ConversationError('stale_summary');
           }
-          const target = assignment.kind === 'daemon'
-            ? await resolveDirectorManager(configDirectory, priorPending.managerId ?? '')
-            : assignment;
+          let target = assignment;
+          if (assignment.kind === 'daemon') {
+            if (priorPending.managerId === undefined) throw new ConversationError('invalid_assignment');
+            target = await resolveDirectorManager(configDirectory, priorPending.managerId);
+          }
+          if (target.kind === 'daemon') throw new ConversationError('invalid_assignment');
           const repository = await resolveAssignedProjectRoot(priorPending.repositoryDirectory, target);
           if (repository !== priorPending.repositoryDirectory) throw new ConversationError('invalid_assignment');
-          const { message, source } = await verifyQuintProposal(priorPending, cwd, language, io.signal, event.agentOverrides);
+          const { message, verified } = await verifyQuintProposal(priorPending, cwd, language, io.signal, event.agentOverrides);
           io.signal.throwIfAborted();
-          if (source === undefined) return { kind: 'completed', result: { kind: 'reply', message } };
+          if (verified === undefined) return { kind: 'completed', result: { kind: 'reply', message } };
           const revision = nextRevision(state.current.revision);
           return { kind: 'completed', result: { kind: 'reply', message: [
             message, getLabel('manager.verifyProposalQuintAdded', language, { revision: String(revision) }),
           ].join('\n\n') }, change: state.change({ proposal: { revision, pending: {
-            ...priorPending, revision, summary: { ...priorPending.summary, specifications: { ...priorPending.summary.specifications, quint: source } },
+            ...priorPending, revision, summary: { ...priorPending.summary, specifications: { ...priorPending.summary.specifications, ...verified } },
           } } }) };
         }
         let verification: ManagerTurnInput['verify'];
@@ -226,7 +229,7 @@ export function createConversationTurnService(configDirectory: string, runtime: 
           if (requested === undefined) throw new ConversationError('invalid_assignment');
           const repositoryDirectory = await resolveAssignedProjectRoot(requested, assignment);
           if (!assignment.repositoryDirectories.includes(repositoryDirectory)) throw new ConversationError('invalid_assignment');
-          validateManagerSummary(command.summary);
+          validateManagerProposal(command.summary);
           validateGoalBranchReferences(repositoryDirectory, command.summary.startBranch, command.summary.integrationBranch);
           const revision = nextRevision(state.current.revision);
           await state.save({ proposal: { revision,
@@ -397,7 +400,7 @@ export function createConversationTurnService(configDirectory: string, runtime: 
               if (managerId === undefined || requested === undefined) throw new ConversationError('invalid_assignment');
               const manager = await resolveDirectorManager(configDirectory, managerId);
               const repositoryDirectory = await resolveAssignedProjectRoot(requested, manager);
-              validateManagerSummary(content);
+              validateManagerProposal(content);
               validateGoalBranchReferences(repositoryDirectory, content.startBranch, content.integrationBranch);
               pending = { revision: nextRevision(state.current.revision), repositoryDirectory, managerId, summary: content };
             }
@@ -407,7 +410,7 @@ export function createConversationTurnService(configDirectory: string, runtime: 
               if (target === undefined) throw new ConversationError('invalid_assignment');
               const repositoryDirectory = await resolveAssignedProjectRoot(target, assignment);
               if (!latest.repositoryDirectories.includes(repositoryDirectory)) throw new ConversationError('invalid_assignment');
-              validateManagerSummary(summary);
+              validateManagerProposal(summary);
               validateGoalBranchReferences(repositoryDirectory, summary.startBranch, summary.integrationBranch);
               pending = { revision: state.current.revision, repositoryDirectory, summary };
             }

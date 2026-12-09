@@ -15,20 +15,22 @@ import { resolveFormalSpecConfigurationWithoutPrompt } from '../interactive/task
 type Language = 'ja' | 'en';
 
 async function checkProposal(
-  proposal: PendingSummary, blocks: FormalSpecBlocks, language: Language, signal: AbortSignal,
+  proposal: PendingSummary, blocks: FormalSpecBlocks, language: Language, signal: AbortSignal, captureQuintTrace = false,
 ) {
   const heading = getLabel('manager.verifyProposalRevision', language, { revision: String(proposal.revision) });
   if (blocks.quint.length === 0 && blocks.alloy.length === 0) {
-    return { message: [heading, getLabel('manager.verifyProposalNoSpecifications', language)].join('\n\n'), quintPassed: false };
+    return { message: [heading, getLabel('manager.verifyProposalNoSpecifications', language)].join('\n\n') };
   }
   const { modelCheckTimeoutSeconds } = resolveFormalSpecConfigurationWithoutPrompt(proposal.repositoryDirectory);
-  const result = await runFormalSpecVerification(blocks, proposal.repositoryDirectory, { abortSignal: signal, modelCheckTimeoutSeconds });
+  const result = await runFormalSpecVerification(blocks, proposal.repositoryDirectory, { abortSignal: signal, modelCheckTimeoutSeconds, ...(captureQuintTrace ? { captureQuintTrace: true } : {}) });
   try {
     signal.throwIfAborted();
-    const details = '\x60\x60\x60json\n' + JSON.stringify(result, null, 2) + '\n\x60\x60\x60';
+    const { quintTrace, ...diagnostics } = result;
+    const details = '\x60\x60\x60json\n' + JSON.stringify(diagnostics, null, 2) + '\n\x60\x60\x60';
     return {
       message: [heading, details, getFormalSpecRetainedArtifactsMessage(result, language)].filter(Boolean).join('\n\n'),
-      quintPassed: result.verificationStarted && result.verdict === 'passed' && result.quint.status === 'passed',
+      quintTrace: result.verificationStarted && result.verdict === 'passed' && result.quint.status === 'passed'
+        ? quintTrace : undefined,
     };
   } finally {
     cleanupFormalSpecVerificationArtifacts(result);
@@ -71,9 +73,10 @@ async function generateQuintForProposal(
 
 export async function verifyQuintProposal(
   proposal: PendingSummary, cwd: string, language: Language, signal: AbortSignal, overrides?: AssistantCliOverrides,
-): Promise<{ message: string; source?: string }> {
+): Promise<{ message: string; verified?: { quint: string; quintTrace: string } }> {
   const existing = proposal.summary.specifications?.quint;
   const source = existing ?? await generateQuintForProposal(proposal, cwd, language, signal, overrides);
-  const { message, quintPassed } = await checkProposal(proposal, { quint: [source], alloy: [] }, language, signal);
-  return { message, ...(quintPassed && existing === undefined ? { source } : {}) };
+  const { message, quintTrace } = await checkProposal(proposal, { quint: [source], alloy: [] }, language, signal, true);
+  if (quintTrace === undefined || quintTrace === proposal.summary.specifications?.quintTrace) return { message };
+  return { message, verified: { quint: source, quintTrace } };
 }

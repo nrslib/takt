@@ -1,6 +1,6 @@
 import { isAbsolute } from 'node:path';
 import { z } from 'zod/v4';
-import { GoalAnswerInputSchema, GoalCreateInputSchema, GoalIdSchema, GoalQuestionInputSchema, GoalInquiryInputSchema, GoalQuestionSchema, GoalNotificationInputSchema, GoalSummarySchema, GoalWorkLogInputSchema } from '../../infra/goals/schema.js';
+import { GoalAnswerInputSchema, GoalCreateInputSchema, GoalIdSchema, GoalQuestionInputSchema, GoalInquiryInputSchema, GoalQuestionSchema, GoalNotificationInputSchema, GoalSummaryInputSchema, GoalSummarySchema, GoalWorkLogInputSchema } from '../../infra/goals/schema.js';
 import { MCP_TEXT_PAGE_BYTES } from './response.js';
 import {
   isValidTaskContextBranchName,
@@ -174,7 +174,7 @@ export const rejectGoalProposalInputSchema = goalProposalIdentityInputSchema.ext
   ...goalProposalOwnerSchema,
 });
 export const createGoalProposalInputSchema = goalProposalIdentityInputSchema.extend({
-  summary: GoalSummarySchema.describe('Contents of the goal proposal to create, in the same shape as the summary a manager presents for registration: objective, outOfScope, acceptanceCriteria (at least one), constraints, optional specifications (gherkin, quint, alloy), and optional startBranch and integrationBranch.'),
+  summary: GoalSummaryInputSchema.describe('Contents of the goal proposal to create, in the same shape as the summary a manager presents for registration: objective, outOfScope, acceptanceCriteria (at least one), constraints, optional specifications (gherkin, quint, alloy), and optional startBranch and integrationBranch.'),
 });
 export type ListGoalProposalsInput = z.infer<typeof listGoalProposalsInputSchema>;
 export type GetGoalProposalInput = z.infer<typeof getGoalProposalInputSchema>;

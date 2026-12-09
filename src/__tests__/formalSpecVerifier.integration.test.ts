@@ -70,6 +70,14 @@ import {
 } from '../features/interactive/formalSpecVerifier.js';
 import { loadFormalSpecVerifierConstraints } from '../features/interactive/formalSpecPrompts.js';
 
+import type { MachineCheckEvidence, ResolvedMachineCheck } from '../core/models/index.js';
+import { MachineCheckAttemptTracker } from '../core/workflow/machine-checks/attempts.js';
+import { runMachineChecks } from '../core/workflow/machine-checks/runner.js';
+import { buildRunPaths } from '../core/workflow/run/run-paths.js';
+import { stageGoalSpecificationsForExecution } from '../features/tasks/execute/goalSpecificationContext.js';
+import { GoalStore } from '../infra/goals/store.js';
+import { goalRecord } from './helpers/goal-fixtures.js';
+
 const require = createRequire(import.meta.url);
 
 function probeJavaMajorVersion(): number | undefined {
@@ -433,6 +441,89 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllEnvs());
 
 describe('bundled Quint CLI verification boundary', () => {
+  it('replays an approved, seed-stable ITF through a project command and rejects mismatches', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'takt-quint-replay-'));
+    fakeQuintVerify.mode = 'passed';
+    const source = [
+      '', 'module counter {', '  var count: int', "  action init = count' = 0",
+      "  action step = { nondet amount = Set(1, 2).oneOf() count' = count + amount }",
+      '}', '',
+    ].join('\n');
+    const blocks = { quint: [source], alloy: [] };
+    const options = { modelCheckTimeoutSeconds: 2, captureQuintTrace: true };
+    try {
+      const result = await runFormalSpecVerification(blocks, directory, options);
+      expect(result.verdict, result.message ?? result.quint.run?.message).toBe('passed');
+      const trace = result.quintTrace!;
+      expect(JSON.parse(trace)).toMatchObject({ '#meta': { format: 'ITF', source: 'quint.qnt', seed: '0x5eed' },
+        states: [expect.objectContaining({ 'mbt::actionTaken': 'init', count: { '#bigint': '0' } }),
+          ...Array.from({ length: 20 }, () => expect.objectContaining({ 'mbt::actionTaken': 'step', count: { '#bigint': expect.any(String) } }))] });
+      expect((await runFormalSpecVerification(blocks, directory, options)).quintTrace).toBe(trace);
+      expect(readFileSync(result.artifacts!.specifications.quint!, 'utf8')).toBe(source);
+
+      const goal = { ...goalRecord(), specifications: { quint: source, quintTrace: trace } };
+      await new GoalStore(directory).create(goal);
+      const runPaths = buildRunPaths(directory, 'goal-replay');
+      const staged = stageGoalSpecificationsForExecution(directory, goal.id, runPaths);
+      expect(readFileSync(staged.quintReplay!.model.path, 'utf8')).toBe(source);
+      const script = join(directory, 'replay.mjs');
+      const app = join(directory, 'counter.mjs');
+      writeFileSync(script, [
+        "import assert from 'node:assert/strict';",
+        "import { readFileSync } from 'node:fs';",
+        "import * as counter from './counter.mjs';",
+        'const { states } = JSON.parse(readFileSync(process.env.TAKT_MACHINE_CHECK_QUINT_TRACE, "utf8"));',
+        'for (const state of states) {',
+        '  const action = state["mbt::actionTaken"];',
+        '  const args = action === "init" ? [] : [BigInt(state["mbt::nondetPicks"].amount.value["#bigint"])];',
+        '  assert.equal(counter[action](...args), BigInt(state.count["#bigint"]), `Replay mismatch at ${state["#meta"].index}`);',
+        '}',
+      ].join('\n'));
+      const check: ResolvedMachineCheck = {
+        uses: 'project/replay', enforcement: 'required', maxAttempts: 2, onExhausted: 'abort',
+        definition: {
+          name: 'project/replay', source: 'project', sourcePath: 'replay.yaml', applicability: {},
+          defaults: { scope: 'task_diff', enforcement: 'required', maxAttempts: 2, onExhausted: 'abort' },
+          executor: { type: 'command', command: JSON.stringify(process.execPath) + ' ' + JSON.stringify(script), quintReplay: true },
+        },
+      };
+      const attempts = new MachineCheckAttemptTracker();
+      const entry = attempts.beginStep('implementation-check', 'fixture/replay');
+      const history: MachineCheckEvidence[] = [];
+      const checkRun = {
+        machineChecks: [check], projectRoot: directory, runRoot: runPaths.runRootAbs,
+        stagedQuintReplay: staged.quintReplay, entry, attempts, evidenceHistory: history,
+        getReviewScope: () => ({ kind: 'collected' as const, repositoryRoot: directory, paths: [],
+          source: { kind: 'working_tree' as const, baseRange: { kind: 'base_branch_head' as const } } }),
+      };
+      writeFileSync(app, 'let value; export const init = () => value = 0n; export const step = n => value += n;');
+      const processCount = spawnedProcessCalls.length;
+      expect(await runMachineChecks(checkRun)).toMatchObject({ ok: true, evidence: [{ status: 'PASS' }] });
+      writeFileSync(app, 'let value; export const init = () => value = 0n; export const step = n => value -= n;');
+      expect(await runMachineChecks(checkRun)).toMatchObject({ ok: false, response: {
+        beforeReportGateFailed: true, machineCheckEvidence: { status: 'FAIL', exhausted: false },
+      } });
+      expect(history.at(-1)?.findings[0]?.message).toContain('Replay mismatch');
+      expect(await runMachineChecks(checkRun)).toMatchObject({ ok: false, response: {
+        machineCheckAbort: true, machineCheckEvidence: { status: 'FAIL', exhausted: true },
+      } });
+      expect(spawnedProcessCalls.slice(processCount).some(({ args }) => args[0]?.endsWith('quint/dist/src/cli.js'))).toBe(false);
+      expect(await runMachineChecks({ ...checkRun, stagedQuintReplay: undefined })).toMatchObject({
+        ok: true, evidence: [{ status: 'NOT_APPLICABLE', reason: 'No approved Quint replay trace for this run.' }],
+      });
+      expect(await runMachineChecks({ ...checkRun, getReviewScope: () => ({ kind: 'not_a_git_repository' }) })).toMatchObject({
+        ok: false, response: { machineCheckEvidence: { status: 'ERROR', reason: expect.stringContaining('review scope is unavailable') } },
+      });
+      writeFileSync(staged.quintReplay!.trace.path, '{}');
+      expect(await runMachineChecks(checkRun)).toMatchObject({ ok: false, response: { machineCheckEvidence: {
+        status: 'ERROR', reason: 'Staged Quint replay artifact changed: quint.itf.json',
+      } } });
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+
   function runDeclarationResponse(expectation: string): string {
     return [
       '```quint',

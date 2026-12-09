@@ -4,12 +4,14 @@ import type {
   MachineCheckEvidence,
   MachineCheckFinding,
   ResolvedMachineCheck,
+  StagedQuintReplay,
 } from '../../models/machine-check-types.js';
 import type { TaskReviewScope } from '../review-scope.js';
 import { resolveGateCwd } from '../quality-gates/commandGateCwd.js';
 import { machineCheckFingerprint, type MachineCheckAttemptTracker, type MachineCheckEntry } from './attempts.js';
 import { evaluateMachineCheckApplicability, type MachineCheckApplicabilityResult } from './applicability.js';
 import { runCommandMachineCheck, type MachineCheckExecutionResult } from './command.js';
+import { prepareQuintReplay } from './quint-replay.js';
 import {
   MachineCheckAttemptReservationConflictError,
   appendEvidenceSaveFailureReason,
@@ -32,6 +34,7 @@ interface RunMachineChecksOptions {
   readonly machineChecks: readonly ResolvedMachineCheck[];
   readonly projectRoot: string;
   readonly runRoot: string;
+  readonly stagedQuintReplay?: StagedQuintReplay;
   readonly entry: MachineCheckEntry;
   readonly getReviewScope: () => TaskReviewScope;
   readonly attempts: MachineCheckAttemptTracker;
@@ -92,11 +95,15 @@ async function executeMachineCheck(
       };
     }
     if (check.definition.executor.type === 'command') {
+      const quintTracePath = check.definition.executor.quintReplay === true && options.stagedQuintReplay !== undefined
+        ? prepareQuintReplay(options.runRoot, inputPath, options.stagedQuintReplay)
+        : undefined;
       return await runCommandMachineCheck({
         executor: check.definition.executor,
         repositoryRoot,
         projectRoot: options.projectRoot,
         inputPath,
+        quintTracePath,
         childProcessEnv: options.childProcessEnv,
         signal: options.signal,
       });
@@ -166,6 +173,11 @@ export async function runMachineChecks(options: RunMachineChecksOptions): Promis
           continue;
         }
         options.signal?.throwIfAborted();
+        if (check.definition.executor.type === 'command' && check.definition.executor.quintReplay === true
+          && options.stagedQuintReplay === undefined) {
+          execution = { status: 'NOT_APPLICABLE', findings: [], reason: 'No approved Quint replay trace for this run.', cwd: options.projectRoot };
+          break;
+        }
         const scope = options.getReviewScope();
         options.signal?.throwIfAborted();
         if (scope.kind !== 'collected') {

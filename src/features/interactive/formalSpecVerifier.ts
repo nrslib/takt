@@ -1,3 +1,4 @@
+import { buildQuintReplayTrace, QUINT_TRACE_FILE, QUINT_TRACE_MAX_BYTES, QUINT_TRACE_SEED } from '../../shared/utils/quint-trace.js';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   chmodSync,
@@ -69,6 +70,7 @@ export type FormalSpecAlloyCommandResult = FormalSpecStageResult & AlloyParsedCo
 };
 
 export interface FormalSpecVerificationResult {
+  readonly quintTrace?: string;
   readonly verdict: 'passed' | 'failed' | 'error';
   readonly verificationStarted: boolean;
   readonly message?: string;
@@ -96,6 +98,7 @@ export interface FormalSpecVerificationArtifacts {
 export interface FormalSpecVerificationOptions {
   readonly abortSignal?: AbortSignal;
   readonly modelCheckTimeoutSeconds: number;
+  readonly captureQuintTrace?: boolean;
 }
 
 export interface FormalSpecBlocks {
@@ -1218,7 +1221,7 @@ export async function runFormalSpecVerification(
   cwd: string,
   options: FormalSpecVerificationOptions,
 ): Promise<FormalSpecVerificationResult> {
-  const { abortSignal, modelCheckTimeoutSeconds } = options;
+  const { abortSignal, modelCheckTimeoutSeconds, captureQuintTrace } = options;
   abortSignal?.throwIfAborted();
   cleanupAbandonedVerifyRuns(cwd);
   let blocks: FormalSpecBlocks;
@@ -1272,6 +1275,7 @@ export async function runFormalSpecVerification(
     }
     const stages: FormalSpecStageResult[] = [];
     let quint: FormalSpecQuintResult;
+    let quintTrace: string | undefined;
     let targets: QuintVerificationTargets = { invariants: [], temporal: [], runs: [] };
     let mainModule: string | undefined;
     let targetScopeError: string | undefined;
@@ -1343,6 +1347,7 @@ export async function runFormalSpecVerification(
           run = errorStage(targetScopeError);
         } else {
           const invariantNames = targets.invariants.map(({ name }) => name);
+          const tracePath = captureQuintTrace ? join(specsDirectory, QUINT_TRACE_FILE) : undefined;
           const runArgs = [
             'run',
             quintSpecificationPath,
@@ -1356,19 +1361,25 @@ export async function runFormalSpecVerification(
             '20',
             '--verbosity',
             '2',
+            ...(tracePath === undefined ? [] : ['--seed', QUINT_TRACE_SEED, '--n-traces', '1', '--mbt', '--out-itf', tracePath]),
             ...(invariantNames.length > 0 ? ['--invariants', ...invariantNames] : []),
           ];
-          run = verificationProcessStage(
-            await runQuintCommand(
-              quintCli,
-              runArgs,
-              runDirectory,
-              QUINT_TIMEOUT_MS,
-              abortSignal,
-              createProcessLogPaths(logsDirectory, 'quint-run', processLogs),
-            ),
-            'typescript',
+          const runProcess = await runQuintCommand(
+            quintCli, runArgs, runDirectory, QUINT_TIMEOUT_MS, abortSignal,
+            createProcessLogPaths(logsDirectory, 'quint-run', processLogs),
           );
+          run = verificationProcessStage(runProcess, 'typescript');
+          if (tracePath !== undefined && run.status === 'passed') {
+            try {
+              if (runProcess.stderr.trim() !== '' || /^\s*(?:warning:|\[warn(?:ing)?\])/im.test(runProcess.stdout) || runProcess.stdoutTruncated || runProcess.stderrTruncated) {
+                throw new Error('Quint reported a warning or incomplete output while producing an ITF trace.');
+              }
+              if (statSync(tracePath).size > QUINT_TRACE_MAX_BYTES) throw new Error('Quint trace exceeds the size limit.');
+              quintTrace = buildQuintReplayTrace(readFileSync(tracePath, 'utf8'), readFileSync(quintSpecificationPath));
+            } catch (error) {
+              run = errorStage(`Cannot prepare Quint ITF trace: ${error instanceof Error ? error.message : String(error)}`);
+            }
+          }
         }
       }
       const runNames = targets.runs
@@ -1543,6 +1554,7 @@ export async function runFormalSpecVerification(
     const primary = selectPrimaryStage(stages);
     result = {
       verdict: primary.status === 'skipped' ? 'error' : primary.status,
+      ...(primary.status === 'passed' && quintTrace !== undefined ? { quintTrace } : {}),
       verificationStarted: true,
       ...(primary.message ? { message: primary.message } : {}),
       ...(detectedJavaMajorVersion === undefined ? {} : { javaMajorVersion: detectedJavaMajorVersion }),

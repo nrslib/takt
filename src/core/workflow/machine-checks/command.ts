@@ -107,6 +107,7 @@ export async function runCommandMachineCheck(input: {
   readonly repositoryRoot: string;
   readonly projectRoot: string;
   readonly inputPath: string;
+  readonly quintTracePath?: string;
   readonly childProcessEnv?: Readonly<Record<string, string>>;
   readonly signal?: AbortSignal;
 }): Promise<MachineCheckExecutionResult> {
@@ -116,6 +117,7 @@ export async function runCommandMachineCheck(input: {
     ...buildCommandEnv(process.env),
     ...pickCommandGateNestedObservabilityEnv(input.childProcessEnv),
     TAKT_MACHINE_CHECK_INPUT: input.inputPath,
+    ...(input.quintTracePath === undefined ? {} : { TAKT_MACHINE_CHECK_QUINT_TRACE: input.quintTracePath }),
     TAKT_MACHINE_CHECK_REPOSITORY_ROOT: input.repositoryRoot,
   };
   let command: ParsedCommand;
