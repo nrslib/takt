@@ -4,6 +4,42 @@
 
 Web applications require decisions about URLs, HTML interactions, and how communication results are displayed in addition to component design.
 
+## Directory structure and dependency direction
+
+Follow the framework and project conventions for routes and layouts. Look at which screens and features use a component, then place it in the narrowest common scope that preserves its ownership.
+
+| Where the component is used and what it owns | Suggested placement |
+|----------------------------------------------|---------------------|
+| Presentation or interaction specific to one page, such as filters for the orders page | Near the page, for example `app/orders/components/` |
+| Presentation or interaction owned by one feature, such as an order list shown on multiple pages | In the `components/` directory of the owning feature or area. Keep related API calls within that feature as well |
+| A component with a common contract and no feature dependencies, such as a generic button | In the application's shared `components/` directory, for example `shared/components/` |
+
+For example, a component used only in `features/b/c/` belongs in `features/b/c/components/`. A component used by both `b` and its child area `c` belongs in `features/b/components/`. A generic component used under the same contract by independent features `features/a/` and `features/b/` belongs in `shared/components/`. A component with a feature-specific responsibility can stay in its owning feature and be exposed to other features that need it.
+
+The following example shows an order list used on two pages and filters used only on the orders page. A small page or feature can keep its components in the same file or directory. Create separate files or subdirectories when the separation of responsibilities makes the code easier to follow.
+
+```text
+app/
+  orders/
+    page
+    components/order-filters
+  account/
+    page
+features/
+  orders/
+    components/order-list
+    orders-api
+shared/
+  components/button
+  api/http-client
+```
+
+Dependencies in this layout follow `app → features → shared` and `app → shared`. A screen composes the features it uses. If a feature depends directly on another, use the components or operations it exposes and avoid imports into its internals and dependency cycles.
+
+### Values and events between components
+
+For display components, the parent passes values to the child through bindings or props. The child reports the user's intent to the parent responsible for handling it through an event or callback. The closest parent that coordinates multiple children owns the state they share. In the example, the orders page owns the filter criteria, passes the values both components need, and receives change notifications from the filter component. State used only inside a component, such as whether it is expanded, can stay in that component.
+
 ## URLs and navigation
 
 A router opens the screen for a URL. Read target identifiers from the path or query, and show distinct results for a missing target, an invalid value, or insufficient permission.
