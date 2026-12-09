@@ -109,7 +109,7 @@ const stateRequest = z.discriminatedUnion('kind', [
 ]);
 const admission = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('accepted'), eventId: id, operationId: id, acceptedSequence: version.refine((v) => v > 0), queuedMessageCount: version.refine((v) => v > 0).optional() }).strict(),
-  z.object({ kind: z.literal('rejected'), reason: z.enum(['capacity', 'storage', 'stopping']) }).strict(),
+  z.object({ kind: z.literal('rejected'), reason: z.enum(['capacity', 'storage', 'stopping', 'verification_pending']) }).strict(),
 ]);
 const stateReply = z.discriminatedUnion('kind', [
   z.object({ kind: z.enum(['director_manager_added', 'director_manager_fired']), managerId: z.string().regex(/^manager-[a-f0-9]{64}$/) }).strict(),

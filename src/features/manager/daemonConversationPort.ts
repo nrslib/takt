@@ -183,6 +183,7 @@ export function createDaemonConversationInput(options: {
           admission = await accepted;
         }
         if (admission.kind === 'accepted') return admission;
+        if (admission.reason === 'verification_pending') throw new ConversationError(admission.reason);
         const codes = { capacity: 'queue_full', storage: 'storage_error', stopping: 'shutting_down' } as const;
         return { kind: 'error', code: codes[admission.reason], message: `Event rejected: ${admission.reason}` };
       } finally { finishValidation(); }

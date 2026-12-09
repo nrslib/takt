@@ -30,8 +30,11 @@ import { invalidateResolvedConfigCache } from '../infra/config/resolveConfigValu
 import * as privateFiles from '../shared/utils/private-file.js';
 import { answerInquiry, createInquiry } from '../infra/goals/inquiry.js';
 import { createConversationIpcServer } from '../features/daemon/conversationIpcServer.js';
+import { dispatchSlackEvent } from '../features/daemon/slackPorts.js';
 import { conversationDaemon } from './helpers/conversation-daemon.js';
 import { createTuiConversationPort } from '../features/manager/tuiConversationPort.js';
+import { createSlackConversationPort, SLACK_GOAL_VERIFY_QUINT } from '../features/manager/slackConversationPort.js';
+import type { SlackClient } from '../infra/slack/client.js';
 import { getGlobalConfigDir } from '../infra/config/paths.js';
 import { removeDaemonOwner, writeDaemonOwner } from '../infra/daemon/owner.js';
 import { writeLegacyConversation, conversationRecord } from './helpers/conversation-fixtures.js';
@@ -331,19 +334,8 @@ it('restores the completed Quint proposal and approves its new revision on the s
   } finally { finish.resolve(); reconnect.resolve(); await fixture.settled(); }
 });
 
-it('blocks a duplicate Quint check after reconnecting without its acceptance response and allows a retry after failure', async () => {
-  const finish = deferred<void>();
-  const verify = vi.spyOn(proposalVerification, 'verifyQuintProposal')
-    .mockResolvedValue({ message: 'Quint retry finished' })
-    .mockImplementationOnce(async () => {
-      await finish.promise;
-      return { message: 'Quint did not pass' };
-    });
+function disconnectBeforeNextAcceptance(): Promise<string> {
   const disconnected = deferred<string>();
-  const connections = observeIpcConnections();
-  await client.connect(); await complete();
-  const app = await snapshotView();
-  const submissions = vi.spyOn(client, 'submit');
   const write = frames.writeConversationFrame;
   const writeFrame = vi.spyOn(frames, 'writeConversationFrame').mockImplementation(async (socket, value) => {
     const frame = value as { type: string; result?: { kind: string; operationId: string } };
@@ -355,6 +347,22 @@ it('blocks a duplicate Quint check after reconnecting without its acceptance res
     }
     return write(socket, value);
   });
+  return disconnected.promise;
+}
+
+it('blocks a duplicate Quint check after reconnecting without its acceptance response and allows a retry after failure', async () => {
+  const finish = deferred<void>();
+  const verify = vi.spyOn(proposalVerification, 'verifyQuintProposal')
+    .mockResolvedValue({ message: 'Quint retry finished' })
+    .mockImplementationOnce(async () => {
+      await finish.promise;
+      return { message: 'Quint did not pass' };
+    });
+  const connections = observeIpcConnections();
+  await client.connect(); await complete();
+  const app = await snapshotView();
+  const submissions = vi.spyOn(client, 'submit');
+  const disconnected = disconnectBeforeNextAcceptance();
   const { conversationId: id, pending } = client.getSnapshot().state!;
   const verifyLabel = getLabel('manager.verifyProposalQuintAction', 'en');
   const chooseQuint = (): void => {
@@ -365,7 +373,7 @@ it('blocks a duplicate Quint check after reconnecting without its acceptance res
   try {
     await waitFor(() => expect(app.lastFrame()).toContain(verifyLabel));
     chooseQuint();
-    const operationId = await disconnected.promise;
+    const operationId = await disconnected;
     await expect(submissions.mock.results[0]?.value).rejects.toThrow();
     await waitFor(() => {
       expect(connections).toHaveLength(2);
@@ -391,6 +399,95 @@ it('blocks a duplicate Quint check after reconnecting without its acceptance res
     await fixture.settled();
     expect(verify).toHaveBeenCalledTimes(2);
   } finally { finish.resolve(); await fixture.settled(); }
+});
+
+it('rejects a duplicate queued Quint check after reconnecting without its acceptance response during an ordinary turn', async () => {
+  mkdirSync(join(repository, '.takt'), { recursive: true });
+  writeFileSync(join(repository, '.takt', 'config.yaml'), 'assistant:\n  formal_spec: true\n');
+  const finish = deferred<void>();
+  execute.mockImplementationOnce(async (input) => {
+    await finish.promise;
+    return { message: 'Ordinary /verify finished', summary: null, sessionId: 'session', assignment: input.assignment };
+  });
+  const verify = vi.spyOn(proposalVerification, 'verifyQuintProposal').mockResolvedValue({ message: 'Quint did not pass' });
+  const connections = observeIpcConnections();
+  await client.connect(); await complete();
+  const { conversationId: id, pending } = client.getSnapshot().state!;
+  const command = { kind: 'verify_summary_quint', conversationId: id, revision: pending!.revision } as const;
+  try {
+    const ordinary = await client.submit({ kind: 'message', text: '/verify' });
+    if (ordinary.kind !== 'accepted') throw new Error('Expected the ordinary verification to be accepted');
+    await fixture.executing(1);
+    const disconnected = disconnectBeforeNextAcceptance();
+    await expect(client.submit(command)).rejects.toThrow();
+    const operationId = await disconnected;
+
+    await waitFor(() => {
+      expect(connections).toHaveLength(2);
+      expect(client.getSnapshot()).toMatchObject({ connection: 'connected', readStatus: 'complete', state: {
+        pending, queuedMessageCount: 1, running: { kind: 'turn', operationId: ordinary.operationId },
+      } });
+    });
+    await expect(client.submit(command)).rejects.toMatchObject({ cause: 'verification_pending' });
+    expect(verify).not.toHaveBeenCalled();
+
+    finish.resolve(); await fixture.settled();
+    expect(verify).toHaveBeenCalledOnce();
+    expect((await fixture.store.read(id))?.state.pending).toEqual(pending);
+    const retried = await client.submit(command);
+    if (retried.kind !== 'accepted') throw new Error('Expected a new Quint verification after the first completed');
+    expect(retried.operationId).not.toBe(operationId);
+    await fixture.settled();
+    expect(verify).toHaveBeenCalledTimes(2);
+  } finally { finish.resolve(); await fixture.settled(); }
+});
+
+it('rejects a second Slack Quint action and detaches it after the first reply was delivered but is still settling', async () => {
+  const settling = deferred<void>();
+  const release = deferred<void>();
+  const markSettled = fixture.events.markSettled.bind(fixture.events);
+  vi.spyOn(fixture.events, 'markSettled').mockImplementationOnce(async (...args) => {
+    settling.resolve();
+    await release.promise;
+    await markSettled(...args);
+  });
+  const verify = vi.spyOn(proposalVerification, 'verifyQuintProposal').mockResolvedValue({ message: 'Quint did not pass' });
+  const post = vi.fn<SlackClient['postThreadMessage']>().mockResolvedValue({ kind: 'delivered' });
+  const slack: SlackClient = {
+    start: vi.fn(), postMessage: vi.fn(), updateMessage: vi.fn(),
+    postThreadMessage: post, stopAccepting: vi.fn(), close: vi.fn(),
+  };
+  const endpoint = { teamId: 'T1', channelId: 'C1', userId: 'U1', parentTs: '1700000000.000001' };
+  const proposal = conversationRecord(repository);
+  const value = JSON.stringify({ conversationId: proposal.id, revision: proposal.pending!.revision });
+  const port = createSlackConversationPort({ input: service, repositoryDirectory: repository, configDirectory: directory,
+    resolveAssignment: async () => assignment, channelId: endpoint.channelId, language: 'ja', client: slack });
+  const ports = new Map([[endpoint.channelId, { port, allowedUserIds: [endpoint.userId] }]]);
+  const click = (actionTs: string): Promise<void> => dispatchSlackEvent({ type: 'interactive', body: {
+    type: 'block_actions', team: { id: endpoint.teamId }, channel: { id: endpoint.channelId }, user: { id: endpoint.userId },
+    container: { type: 'message', channel_id: endpoint.channelId, message_ts: endpoint.parentTs }, message: { ts: endpoint.parentTs },
+    actions: [{ type: 'button', action_id: SLACK_GOAL_VERIFY_QUINT, value, action_ts: actionTs }],
+  } }, ports);
+  try {
+    await click('1700000000.000002');
+    await settling.promise;
+    await waitFor(() => {
+      expect(post).toHaveBeenCalledWith(endpoint, 'Quint did not pass', [{ type: 'markdown', text: 'Quint did not pass' }]);
+      expect(service.attachmentCount).toBe(0);
+    });
+    expect(fixture.activeOperationCount).toBe(1);
+    post.mockClear();
+    await click('1700000000.000003');
+    expect.soft(post).toHaveBeenCalledExactlyOnceWith(endpoint, 'この版の Quint 検証はすでに受け付けています。');
+    expect(service.attachmentCount).toBe(0);
+    expect(verify).toHaveBeenCalledOnce();
+
+    release.resolve(); await fixture.settled();
+    await click('1700000000.000004');
+    await fixture.settled();
+    await waitFor(() => expect(service.attachmentCount).toBe(0));
+    expect(verify).toHaveBeenCalledTimes(2);
+  } finally { release.resolve(); await fixture.settled(); await port.close(); }
 });
 
 it('approves a Quint proposal after a later /clear completes during disconnection on the same Manager screen', async () => {

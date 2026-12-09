@@ -551,6 +551,7 @@ manager:
     waiting: "処理中（発言の待機: {count}件）"
     stale_summary: "表示中の登録案は更新されています。最新の登録案を確認してください。"
     proposal_pending: "登録案が既に保留中です。保留中の登録案を確認するか、取り下げてから作成してください。"
+    verification_pending: "この版の Quint 検証はすでに受け付けています。"
     invalid_assignment: "担当が変わったか、操作対象が担当の範囲外です。会話を開き直してください。"
     unavailable_attachment: "会話の接続がありません。開き直してください。"
     registration_recovery: "ゴール登録の復旧が必要です。保存済みの予約と登録状況を確認してください。"

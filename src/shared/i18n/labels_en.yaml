@@ -551,6 +551,7 @@ manager:
     waiting: "Working (messages waiting: {count})"
     stale_summary: "The displayed goal proposal has been updated. Review the latest goal proposal."
     proposal_pending: "A goal proposal is already pending. Review the pending goal proposal, or dismiss it before creating another."
+    verification_pending: "Quint verification for this revision has already been accepted."
     invalid_assignment: "The assignment changed or the target is outside it. Reopen the conversation."
     unavailable_attachment: "The conversation is disconnected. Reopen it."
     registration_recovery: "Goal registration needs recovery. Inspect the saved reservation and goal state."

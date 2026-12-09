@@ -332,6 +332,17 @@ export class DaemonDispatcher implements DaemonIngress, DaemonBus {
       stored.state === 'settling');
   }
 
+  private hasPendingQuintVerification(input: EventInput): boolean {
+    const { conversationId, event } = input;
+    if (event.kind !== 'human_command' || event.command.kind !== 'verify_summary_quint'
+      || event.command.conversationId !== conversationId || event.speaker.namespace === 'agent') return false;
+    const { revision } = event.command;
+    return this.queues.pending(conversationId).some(({ event: candidate }) =>
+      candidate.kind === 'human_command' && candidate.command.kind === 'verify_summary_quint'
+      && candidate.command.conversationId === conversationId && candidate.command.revision === revision
+      && candidate.speaker.namespace !== 'agent');
+  }
+
   private admit(notice: Extract<DispatcherNotice, { kind: 'accept' }>, effects: DispatcherEffect[]): void {
     const { input, response } = notice;
     const settlementEvent = input.event.kind === 'manager_result';
@@ -345,6 +356,10 @@ export class DaemonDispatcher implements DaemonIngress, DaemonBus {
         return;
       }
       response.reply = duplicate.reply;
+      return;
+    }
+    if (this.hasPendingQuintVerification(input)) {
+      response.reply.resolve({ kind: 'rejected', reason: 'verification_pending' });
       return;
     }
     const event: AcceptedEvent = {

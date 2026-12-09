@@ -565,6 +565,43 @@ describe('event driven daemon dispatcher', () => {
     expect(h.store.accept).toHaveBeenCalledTimes(1);
   });
 
+  it('rejects new Quint requests while the same revision is saving, running, or settling', async () => {
+    const h = await harness();
+    const saving = deferred<void>();
+    const settling = deferred<void>();
+    const finishSettlement = deferred<void>();
+    const submit = (requestId: string) => h.dispatcher.accept({ ...input(requestId), event: {
+      kind: 'human_command', command: { kind: 'verify_summary_quint', conversationId: 'conversation', revision: 4 },
+      speaker: { namespace: 'test', id: 'operator' },
+    } });
+    h.store.beforeAccept = () => saving.promise;
+    h.store.beforeSettle = () => { settling.resolve(); return finishSettlement.promise; };
+    const pending = { kind: 'rejected', reason: 'verification_pending' };
+    try {
+      const first = submit('quint');
+      const replay = submit('quint');
+      expect(await submit('during-save')).toEqual(pending);
+      saving.resolve();
+      const receipt = await first;
+      accepted(receipt);
+      expect(await replay).toEqual(receipt);
+      const active = await h.runner.started(1);
+      expect(await submit('during-run')).toEqual(pending);
+
+      const finished = h.runner.finish(active);
+      await settling.promise;
+      expect(await submit('during-settlement')).toEqual(pending);
+      finishSettlement.resolve();
+      await finished;
+      expect(h.store.accept).toHaveBeenCalledOnce();
+      expect(h.runner.calls).toHaveLength(1);
+    } finally {
+      saving.resolve();
+      finishSettlement.resolve();
+      await h.dispatcher.control({ kind: 'stop' });
+    }
+  });
+
   it.each(['before-publication', 'after-publication'] as const)('discards a failed admission and releases later messages (%s)', async (phase) => {
     const h = await harness();
     const entered = deferred<void>();
