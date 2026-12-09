@@ -170,6 +170,7 @@ interface MockProcessResponse {
   readonly alloyReceipt?: string | null;
   readonly alloyTrace?: string | null;
   readonly quintTestOutput?: string;
+  readonly quintItfOutput?: string;
 }
 
 class MockStream extends EventEmitter {
@@ -229,6 +230,10 @@ function mockProcessBoundary(): void {
           writeFileSync(outputPath, response.quintTestOutput);
         }
       }
+    }
+    const traceIndex = args.indexOf('--out-itf');
+    if (traceIndex >= 0 && response.quintItfOutput !== undefined) {
+      writeFileSync(args[traceIndex + 1]!, response.quintItfOutput);
     }
     const wait = async () => {
       await response.beforeExit?.();
@@ -367,6 +372,32 @@ afterEach(() => {
 });
 
 describe('runFormalSpecVerification', () => {
+  it('writes saved Quint and Alloy source byte for byte before checking', async () => {
+    const directory = createTestDirectory();
+    const quint = '\r\nmodule verify {}  ';
+    const alloy = '\nsig Model {}\r\n';
+    processResponses.push({ code: 1 }, { code: 1 });
+    const result = await runFormalSpecVerification({ quint: [quint], alloy: [alloy] }, directory, { modelCheckTimeoutSeconds: 1 });
+    expect(result.verificationStarted).toBe(true);
+    expect(readFileSync(result.artifacts!.specifications.quint!, 'utf8')).toBe(quint);
+    expect(readFileSync(result.artifacts!.specifications.alloy!, 'utf8')).toBe(alloy);
+  });
+
+  it.each([
+    { name: 'missing', response: { code: 0 } },
+    { name: 'malformed', response: { code: 0, quintItfOutput: '{}' } },
+    { name: 'warned', response: { code: 0, stdout: 'Warning: incomplete', quintItfOutput: '{}' } },
+  ])('refuses to approve a $name requested ITF artifact', async ({ response }) => {
+    const directory = createTestDirectory();
+    processResponses.push({}, {}, response);
+    const result = await runFormalSpecVerification({ quint: ['module verify {}'], alloy: [] }, directory, {
+      modelCheckTimeoutSeconds: 1, captureQuintTrace: true,
+    });
+    expect(result.quintTrace).toBeUndefined();
+    expect(result.verdict).toBe('error');
+    expect(result.quint.run).toMatchObject({ status: 'error', message: expect.stringContaining('Cannot prepare Quint ITF trace') });
+  });
+
   function queueAlloyCommands(responses: readonly MockProcessResponse[], sameLabel = false): string {
     const commands = responses.map((_, number) => {
       const type = sameLabel || number % 2 === 0 ? 'run' : 'check';

@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { GoalCreateInputSchema, GoalQuestionSchema, GoalSchema, StandaloneInquirySchema } from '../infra/goals/schema.js';
+import { GoalCreateInputSchema, GoalQuestionSchema, GoalSchema, GoalSummaryInputSchema, GoalSummarySchema, StandaloneInquirySchema } from '../infra/goals/schema.js';
 import { goalInput, goalRecord } from './helpers/goal-fixtures.js';
 import { isGoalPaused, transitionGoalExecution } from '../infra/goals/state.js';
+
+it('accepts a persisted replay trace only through the internal goal summary schema', () => {
+  const summary = { ...goalInput(), specifications: { quint: 'module Model {}', quintTrace: '{}' } };
+  expect(GoalSummarySchema.parse(summary).specifications).toEqual(summary.specifications);
+  expect(GoalSummaryInputSchema.safeParse(summary).success).toBe(false);
+  expect(GoalCreateInputSchema.safeParse({ ...summary, id: goalRecord().id, cwd: '/repository' }).success).toBe(false);
+});
 
 describe('Public goal creation input', () => {
   const input = { ...goalInput(), cwd: '/project', id: goalRecord().id };

@@ -22,7 +22,10 @@ export const ConversationReadMetadataSchema = z.object({ ...version, transferId:
 export type ConversationReadMetadata = z.infer<typeof ConversationReadMetadataSchema>;
 const stateSchema = z.object({ conversationId: ConversationIdSchema, assignment: ConversationAssignmentSchema,
   revision: sequence, proposals: z.array(PendingSummarySchema), approvals: z.array(ApprovalSchema),
-  running: RunningOperationSchema.omit({ owner: true }).extend({ kind: z.string().min(1), generation: sequence.optional(), startedAt: sequence.optional() }).nullable(), interrupted: z.boolean(),
+  running: RunningOperationSchema.omit({ owner: true }).extend({ kind: z.string().min(1),
+    generation: sequence.optional(), startedAt: sequence.optional(),
+    verification: PendingSummarySchema.pick({ proposalId: true, revision: true }).optional(),
+  }).nullable(), interrupted: z.boolean(),
   queuedMessageCount: sequence.optional() }).strict()
   .superRefine((state, ctx) => {
     if (state.assignment.kind === 'daemon' && [...state.proposals, ...state.approvals].some((value) => value.managerId === undefined)) {

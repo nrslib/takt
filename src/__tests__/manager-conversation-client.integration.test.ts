@@ -1,3 +1,6 @@
+import * as proposalVerification from '../features/manager/proposalFormalVerification.js';
+import * as directorManagers from '../features/director/managers.js';
+import { makeGoalRequest } from '../features/manager/goalProposalRequest.js';
 import { connectConversationIpc } from '../features/daemon/conversationReadiness.js';
 import { ConversationStateStore } from '../infra/daemon/conversationStateStore.js';
 import * as daemonFiles from '../infra/daemon/privateFile.js';
@@ -27,8 +30,12 @@ import { invalidateResolvedConfigCache } from '../infra/config/resolveConfigValu
 import * as privateFiles from '../shared/utils/private-file.js';
 import { answerInquiry, createInquiry } from '../infra/goals/inquiry.js';
 import { createConversationIpcServer } from '../features/daemon/conversationIpcServer.js';
+import { dispatchSlackEvent } from '../features/daemon/slackPorts.js';
 import { conversationDaemon } from './helpers/conversation-daemon.js';
 import { createTuiConversationPort } from '../features/manager/tuiConversationPort.js';
+import { createSlackConversationPort, SLACK_GOAL_VERIFY_QUINT } from '../features/manager/slackConversationPort.js';
+import { createDirectorSlackConversationPort } from '../features/director/slackConversationPort.js';
+import type { SlackClient } from '../infra/slack/client.js';
 import { getGlobalConfigDir } from '../infra/config/paths.js';
 import { removeDaemonOwner, writeDaemonOwner } from '../infra/daemon/owner.js';
 import { writeLegacyConversation, conversationRecord } from './helpers/conversation-fixtures.js';
@@ -196,6 +203,492 @@ it.each((['Manager', 'Director'] as const).flatMap((view) => [
     expect(chunks().join('')).toBe(expected);
     expect(outputs.mock.calls.filter(([output]) => output.kind === 'result')).toHaveLength(1);
   } finally { finish.resolve(); await fixture.settled(); }
+});
+
+it.each(['Manager', 'Director'] as const)('routes Esc during Quint verification in %s based on the displayed proposal', async (view) => {
+  const release = deferred<void>();
+  const verify = vi.spyOn(proposalVerification, 'verifyQuintProposal').mockImplementation(async (_proposal, { signal }) => {
+    signal.addEventListener('abort', () => release.resolve(), { once: true });
+    await release.promise;
+    signal.throwIfAborted();
+    return { kind: 'reported', message: 'Quint finished' };
+  });
+  if (view === 'Director') {
+    client.close();
+    const managerId = conversationId({ kind: 'repository', repositoryDirectory: repository });
+    let proposalCount = 0;
+    vi.spyOn(directorManagers, 'resolveDirectorManager').mockResolvedValue(assignment);
+    doubles.resolve.mockResolvedValue({ provider: 'mock', model: null, language: 'en', contextKey: 'director', executor: {
+      execute: async () => ({ message: 'Proposal ready', summary: {
+        objective: 'Export CSV ' + ++proposalCount, acceptanceCriteria: ['Export a row'], constraints: [], outOfScope: [],
+        repositoryDirectory: repository, managerId,
+      }, proposalAction: { kind: 'create' }, sessionId: 'director', assignment: undefined }),
+    } });
+    client = new ConversationIpcClient({ kind: 'daemon' }, { provider: 'mock' });
+  }
+  await client.connect(); await complete();
+  if (view === 'Director') {
+    for (let index = 0; index < 2; index++) {
+      expect(await client.submit(makeGoalRequest('en'))).toMatchObject({ kind: 'accepted' });
+      await fixture.settled();
+    }
+    await waitFor(() => expect(client.getSnapshot().state?.proposals).toHaveLength(2));
+  }
+  const app = view === 'Director'
+    ? render(createElement(DirectorView, { client, startedAt: Date.now(), lang: 'en', onExit() {} }))
+    : await snapshotView();
+  const { proposals: pendingProposals, conversationId: currentId } = client.getSnapshot().state!;
+  const [pending, other] = pendingProposals;
+  const verifyAction = getLabel('manager.verifyProposalQuintAction', 'en');
+  const interruptHint = getLabel('manager.verifyProposalInterruptHint', 'en');
+  const listHint = getLabel('director.proposals.listHint', 'en');
+  const openList = async () => {
+    app.stdin.write('\x10');
+    await waitFor(() => expect(app.lastFrame()).toContain(listHint));
+  };
+  try {
+    if (view === 'Director') {
+      expect(other?.revision).toBe(pending!.revision);
+      await openList();
+      expect(await client.submit({ kind: 'verify_summary_quint', conversationId: currentId,
+        proposalId: pending!.proposalId, revision: pending!.revision })).toMatchObject({ kind: 'accepted' });
+    } else {
+      await waitFor(() => expect(app.lastFrame()).toContain(verifyAction));
+      app.stdin.write('\x1b[A');
+      app.stdin.write('\x1b[A');
+      app.stdin.write('\r');
+    }
+    await waitFor(() => expect(verify).toHaveBeenCalledOnce());
+    await waitFor(() => expect(client.getSnapshot().state?.running?.kind).toBe('verify_summary_quint'));
+    const { signal } = verify.mock.calls[0]![1];
+    await client.refresh(); await complete();
+    expect(client.getSnapshot().state?.running?.kind).toBe('verify_summary_quint');
+
+    if (view === 'Director') {
+      app.stdin.write('\x1b[27u');
+      await waitFor(() => expect(app.lastFrame()).not.toContain(listHint));
+      expect(signal.aborted).toBe(false);
+
+      await openList();
+      app.stdin.write('\x1b[B');
+      app.stdin.write('\r');
+      await waitFor(() => expect(app.lastFrame()).toContain(getLabel('director.proposals.readOnlyHint', 'en')));
+      expect(app.lastFrame()).toContain(other!.proposalId);
+      expect(app.lastFrame()).not.toContain(interruptHint);
+      app.stdin.write('\x1b[27u');
+      await waitFor(() => expect(app.lastFrame()).toContain(listHint));
+      expect(signal.aborted).toBe(false);
+
+      expect(client.getSnapshot().state?.running?.verification).toEqual({ proposalId: pending!.proposalId, revision: pending!.revision });
+      app.stdin.write('\x1b[A');
+      app.stdin.write('\r');
+    }
+    await waitFor(() => expect(app.lastFrame()).toContain(view === 'Director' ? interruptHint : getLabel('tui.ui.thinking', 'en')));
+    app.stdin.write('\x1b[27u');
+    await waitFor(() => expect(signal.aborted).toBe(true));
+    await fixture.settled();
+    await waitFor(() => {
+      expect(client.getSnapshot().state).toMatchObject({ proposals: pendingProposals, running: null, interrupted: true });
+      expect(app.lastFrame()).toContain(verifyAction);
+    });
+    expect((await fixture.store.read(currentId))?.state.proposals).toEqual(pendingProposals);
+  } finally { release.resolve(); await fixture.settled(); }
+});
+
+it('restores the completed Quint proposal and approves its new revision on the same screen after IPC reconnect', async () => {
+  const finish = deferred<void>();
+  const reconnect = deferred<void>();
+  const opening = deferred<void>();
+  const verified = { quint: 'module export { action init = true }', quintTrace: 'approved trace' };
+  const verify = vi.spyOn(proposalVerification, 'verifyQuintProposal').mockImplementation(async () => {
+    await finish.promise;
+    return { kind: 'passed', message: 'Quint finished while offline', verified };
+  });
+  const registration = vi.spyOn(goalService, 'registerReservedGoal').mockImplementation(async ({ id, specifications }) => {
+    const goal = { ...goalRecord(), id, specifications };
+    saveGoal(goal);
+    return goal;
+  });
+  const connections = observeIpcConnections();
+  await client.connect(); await complete();
+  const app = await snapshotView();
+  const submissions = vi.spyOn(client, 'submit');
+  const { conversationId: id, proposals: [pending] } = client.getSnapshot().state!;
+  const verifyLabel = getLabel('manager.verifyProposalQuintAction', 'en');
+  try {
+    await waitFor(() => expect(app.lastFrame()).toContain(verifyLabel));
+    app.stdin.write('\x1b[A');
+    app.stdin.write('\x1b[A');
+    app.stdin.write('\r');
+    await waitFor(() => expect(submissions).toHaveBeenCalledOnce());
+    const accepted = await submissions.mock.results[0]!.value;
+    if (accepted.kind !== 'accepted') throw new Error('Expected Quint verification acceptance');
+    await waitFor(() => expect(client.getSnapshot().state?.running).toMatchObject({
+      operationId: accepted.operationId, kind: 'verify_summary_quint',
+    }));
+
+    connections[0]!.socket.destroy();
+    await waitFor(() => {
+      expect(connections).toHaveLength(2);
+      expect(client.getSnapshot()).toMatchObject({ connection: 'connected', readStatus: 'complete',
+        state: { running: { operationId: accepted.operationId }, proposals: [pending] } });
+      expect(app.lastFrame()).toContain(getLabel('tui.ui.thinking', 'en'));
+    });
+    expect(app.lastFrame()).not.toContain(verifyLabel);
+    app.stdin.write('\x1b[A');
+    app.stdin.write('\x1b[A');
+    app.stdin.write('\r');
+
+    const open = service.open.bind(service);
+    vi.spyOn(service, 'open').mockImplementation(async (...args) => {
+      opening.resolve(); await reconnect.promise; return open(...args);
+    });
+    connections[1]!.socket.destroy();
+    await opening.promise;
+    finish.resolve(); await fixture.settled();
+    expect(client.getSnapshot().connection).not.toBe('connected');
+    expect(submissions).toHaveBeenCalledOnce();
+    expect(verify).toHaveBeenCalledOnce();
+    expect(registration).not.toHaveBeenCalled();
+    const revision = pending!.revision + 1;
+    expect((await fixture.store.read(id))?.record).toMatchObject({
+      running: null, proposals: [{ revision, summary: { specifications: verified } }],
+    });
+
+    reconnect.resolve();
+    await waitFor(() => {
+      expect(client.getSnapshot().items).toContainEqual(expect.objectContaining({
+        kind: 'turn_result', operationId: accepted.operationId,
+        result: { kind: 'reply', message: expect.stringContaining('Quint finished while offline') },
+      }));
+      expect(app.lastFrame()).toContain(verifyLabel);
+    });
+    confirmApprovalWithoutIssue(app);
+    await waitFor(() => expect(submissions).toHaveBeenCalledTimes(2));
+    expect(submissions.mock.calls[1]?.[0]).toEqual({ kind: 'approve_summary', createIssue: false, proposalId: pending!.proposalId, conversationId: id, revision });
+    expect(await submissions.mock.results[1]?.value).toMatchObject({ kind: 'accepted' });
+    await fixture.settled();
+    expect(registration).toHaveBeenCalledOnce();
+    expect(registration.mock.calls[0]?.[0].specifications).toEqual(verified);
+    expect((await fixture.store.read(id))?.record.approvals[0]).toMatchObject({ revision, state: 'registered' });
+  } finally { finish.resolve(); reconnect.resolve(); await fixture.settled(); }
+});
+
+it('can approve a workspace proposal on the same Manager screen after reconnecting from a repository verification', async () => {
+  const finish = deferred<void>();
+  const verify = vi.spyOn(proposalVerification, 'verifyQuintProposal').mockImplementation(async () => {
+    await finish.promise;
+    return { kind: 'reported', message: 'Repository verification finished offline' };
+  });
+  const register = vi.spyOn(goalService, 'registerReservedGoal').mockImplementation(async ({ id }) => {
+    const goal = { ...goalRecord(), id };
+    saveGoal(goal);
+    return goal;
+  });
+  const connections = observeIpcConnections();
+  await client.connect(); await complete();
+  const app = await snapshotView();
+  const submissions = vi.spyOn(client, 'submit');
+  const label = getLabel('manager.verifyProposalQuintAction', 'en');
+  try {
+    await waitFor(() => expect(app.lastFrame()).toContain(label));
+    app.stdin.write('\x1b[A');
+    app.stdin.write('\x1b[A');
+    app.stdin.write('\r');
+    await waitFor(() => expect(verify).toHaveBeenCalledOnce());
+    const accepted = await submissions.mock.results[0]!.value;
+    if (accepted.kind !== 'accepted') throw new Error('Expected repository verification acceptance');
+
+    const workspace = await createWorkspace({ globalConfigDirectory: directory, name: 'Promoted workspace', repositoryDirectories: [repository] });
+    assignment = { kind: 'workspace', workspaceId: workspace.id, name: workspace.name, repositoryDirectories: workspace.repositoryDirectories };
+    const selected = await createTuiConversationPort(directory, { deliver: async () => ({ kind: 'delivered' }) }).resolve(assignment);
+    const record = conversationRecord(repository);
+    const pending = { ...record.proposals[0]!, summary: { ...record.proposals[0]!.summary, objective: 'Export from the workspace' } };
+    writeLegacyConversation(directory, { ...record, id: selected.conversationId, assignment: selected.assignment,
+      bindings: [selected.binding], proposals: [pending] });
+    doubles.assignment.mockResolvedValue(assignment);
+
+    connections[0]!.socket.destroy();
+    await waitFor(() => expect(client.getSnapshot()).toMatchObject({ connection: 'connected', readStatus: 'complete',
+      state: { conversationId: selected.conversationId, running: null, proposals: [pending] } }));
+    expect(client.getSnapshot().items).not.toContainEqual(expect.objectContaining({ operationId: accepted.operationId }));
+    await waitFor(() => expect(app.lastFrame()).toContain(label));
+    confirmApprovalWithoutIssue(app);
+    await waitFor(() => expect(submissions).toHaveBeenCalledTimes(2));
+    expect(submissions.mock.calls[1]?.[0]).toEqual({ kind: 'approve_summary', createIssue: false, proposalId: pending.proposalId, conversationId: selected.conversationId, revision: pending.revision });
+    await waitFor(() => expect(register).toHaveBeenCalledOnce());
+  } finally { finish.resolve(); await fixture.settled(); }
+});
+
+function disconnectBeforeNextAcceptance(): Promise<string> {
+  const disconnected = deferred<string>();
+  const write = frames.writeConversationFrame;
+  const writeFrame = vi.spyOn(frames, 'writeConversationFrame').mockImplementation(async (socket, value) => {
+    const frame = value as { type: string; result?: { kind: string; operationId: string } };
+    if (frame.type === 'response' && frame.result?.kind === 'accepted') {
+      writeFrame.mockRestore();
+      socket.destroy();
+      disconnected.resolve(frame.result.operationId);
+      return;
+    }
+    return write(socket, value);
+  });
+  return disconnected.promise;
+}
+
+it('blocks a duplicate Quint check after reconnecting without its acceptance response and allows a retry after failure', async () => {
+  const finish = deferred<void>();
+  const verify = vi.spyOn(proposalVerification, 'verifyQuintProposal')
+    .mockResolvedValue({ kind: 'reported', message: 'Quint retry finished' })
+    .mockImplementationOnce(async () => {
+      await finish.promise;
+      return { kind: 'reported', message: 'Quint did not pass' };
+    });
+  const connections = observeIpcConnections();
+  await client.connect(); await complete();
+  const app = await snapshotView();
+  const submissions = vi.spyOn(client, 'submit');
+  const disconnected = disconnectBeforeNextAcceptance();
+  const { conversationId: id, proposals: [pending] } = client.getSnapshot().state!;
+  const verifyLabel = getLabel('manager.verifyProposalQuintAction', 'en');
+  const chooseQuint = (): void => {
+    app.stdin.write('\x1b[A');
+    app.stdin.write('\x1b[A');
+    app.stdin.write('\r');
+  };
+  try {
+    await waitFor(() => expect(app.lastFrame()).toContain(verifyLabel));
+    chooseQuint();
+    const operationId = await disconnected;
+    await expect(submissions.mock.results[0]?.value).rejects.toThrow();
+    await waitFor(() => {
+      expect(connections).toHaveLength(2);
+      expect(client.getSnapshot()).toMatchObject({ connection: 'connected', readStatus: 'complete',
+        state: { proposals: [pending], running: { operationId, kind: 'verify_summary_quint' } } });
+      expect(app.lastFrame()).toContain(getLabel('tui.ui.thinking', 'en'));
+    });
+    expect.soft(app.lastFrame()).not.toContain(verifyLabel);
+    chooseQuint();
+    await new Promise<void>((resolve) => { setImmediate(resolve); });
+    expect(submissions).toHaveBeenCalledOnce();
+    expect(verify).toHaveBeenCalledOnce();
+
+    finish.resolve(); await fixture.settled();
+    await waitFor(() => {
+      expect(client.getSnapshot().state).toMatchObject({ proposals: [pending], running: null });
+      expect(app.lastFrame()).toContain(verifyLabel);
+    });
+    chooseQuint();
+    await waitFor(() => expect(submissions).toHaveBeenCalledTimes(2));
+    expect(submissions.mock.calls[1]?.[0]).toEqual({ kind: 'verify_summary_quint', proposalId: pending!.proposalId, conversationId: id, revision: pending!.revision });
+    expect(await submissions.mock.results[1]?.value).toMatchObject({ kind: 'accepted' });
+    await fixture.settled();
+    expect(verify).toHaveBeenCalledTimes(2);
+  } finally { finish.resolve(); await fixture.settled(); }
+});
+
+it('rejects a duplicate queued Quint check after reconnecting without its acceptance response during an ordinary turn', async () => {
+  mkdirSync(join(repository, '.takt'), { recursive: true });
+  writeFileSync(join(repository, '.takt', 'config.yaml'), 'assistant:\n  formal_spec: true\n');
+  const finish = deferred<void>();
+  execute.mockImplementationOnce(async (input) => {
+    await finish.promise;
+    return { message: 'Ordinary /verify finished', summary: null, sessionId: 'session', assignment: input.assignment };
+  });
+  const verify = vi.spyOn(proposalVerification, 'verifyQuintProposal').mockResolvedValue({ kind: 'reported', message: 'Quint did not pass' });
+  const connections = observeIpcConnections();
+  await client.connect(); await complete();
+  const { conversationId: id, proposals: [pending] } = client.getSnapshot().state!;
+  const command = { kind: 'verify_summary_quint', proposalId: pending!.proposalId, conversationId: id, revision: pending!.revision } as const;
+  try {
+    const ordinary = await client.submit({ kind: 'message', text: '/verify' });
+    if (ordinary.kind !== 'accepted') throw new Error('Expected the ordinary verification to be accepted');
+    await fixture.executing(1);
+    const disconnected = disconnectBeforeNextAcceptance();
+    await expect(client.submit(command)).rejects.toThrow();
+    const operationId = await disconnected;
+
+    await waitFor(() => {
+      expect(connections).toHaveLength(2);
+      expect(client.getSnapshot()).toMatchObject({ connection: 'connected', readStatus: 'complete', state: {
+        proposals: [pending], queuedMessageCount: 1, running: { kind: 'turn', operationId: ordinary.operationId },
+      } });
+    });
+    await expect(client.submit(command)).rejects.toMatchObject({ cause: 'verification_pending' });
+    expect(verify).not.toHaveBeenCalled();
+
+    finish.resolve(); await fixture.settled();
+    expect(verify).toHaveBeenCalledOnce();
+    expect((await fixture.store.read(id))?.state.proposals).toEqual([pending]);
+    const retried = await client.submit(command);
+    if (retried.kind !== 'accepted') throw new Error('Expected a new Quint verification after the first completed');
+    expect(retried.operationId).not.toBe(operationId);
+    await fixture.settled();
+    expect(verify).toHaveBeenCalledTimes(2);
+  } finally { finish.resolve(); await fixture.settled(); }
+});
+
+it.each(['Manager', 'Director'] as const)('deduplicates Slack Quint delivery for %s during and after settlement', async (role) => {
+  const proposal = conversationRecord(repository);
+  const managerPending = proposal.proposals[0]!;
+  let pending = managerPending;
+  let currentId = proposal.id;
+  if (role === 'Director') {
+    client.close();
+    const director = { kind: 'daemon' as const };
+    vi.spyOn(directorManagers, 'resolveDirectorManager').mockResolvedValue(assignment);
+    doubles.resolve.mockResolvedValue({ provider: 'mock', model: null, language: 'en', contextKey: 'director', executor: {
+      execute: async () => ({ message: 'Proposal ready', summary: { ...managerPending.summary, repositoryDirectory: repository,
+        managerId: proposal.id }, proposalAction: { kind: 'create' }, sessionId: 'director', assignment: undefined }),
+    } });
+    client = new ConversationIpcClient(director, { provider: 'mock' });
+    await client.connect(); await complete();
+    expect(await client.submit(makeGoalRequest('en'))).toMatchObject({ kind: 'accepted' });
+    await fixture.settled();
+    currentId = conversationId(director);
+    pending = (await fixture.store.read(currentId))!.state.proposals[0]!;
+    client.close();
+    await waitFor(() => expect(service.attachmentCount).toBe(0));
+  }
+
+  const settling = deferred<void>();
+  const release = deferred<void>();
+  const markSettled = fixture.events.markSettled.bind(fixture.events);
+  vi.spyOn(fixture.events, 'markSettled').mockImplementationOnce(async (...args) => {
+    settling.resolve();
+    await release.promise;
+    await markSettled(...args);
+  });
+  const verify = vi.spyOn(proposalVerification, 'verifyQuintProposal').mockResolvedValue({ kind: 'reported', message: 'Quint did not pass' });
+  const postThread = vi.fn<SlackClient['postThreadMessage']>().mockResolvedValue({ kind: 'delivered' });
+  const postChannel = vi.fn<SlackClient['postMessage']>().mockResolvedValue({ kind: 'delivered', parentTs: '1700000000.000001' });
+  const slack: SlackClient = {
+    start: vi.fn(), postMessage: postChannel, updateMessage: vi.fn(),
+    postThreadMessage: postThread, stopAccepting: vi.fn(), close: vi.fn(),
+  };
+  const endpoint = { teamId: 'T1', channelId: 'C1', userId: 'U1', parentTs: '1700000000.000001' };
+  const value = JSON.stringify({ conversationId: currentId, proposalId: pending.proposalId, revision: pending.revision });
+  const options = { input: service, configDirectory: directory, channelId: endpoint.channelId, language: 'ja' as const, client: slack };
+  const manager = createSlackConversationPort({ ...options, repositoryDirectory: repository, resolveAssignment: async () => assignment });
+  const director = role === 'Director'
+    ? { channelId: endpoint.channelId, allowedUserIds: [endpoint.userId], port: createDirectorSlackConversationPort(options) }
+    : undefined;
+  const ports = new Map([[endpoint.channelId, { port: manager, allowedUserIds: [endpoint.userId] }]]);
+  const resultPost = role === 'Director' ? postChannel : postThread;
+  const click = (actionTs: string): Promise<void> => dispatchSlackEvent({ type: 'interactive', body: {
+    type: 'block_actions', team: { id: endpoint.teamId }, channel: { id: endpoint.channelId }, user: { id: endpoint.userId },
+    container: { type: 'message', channel_id: endpoint.channelId, message_ts: endpoint.parentTs }, message: { ts: endpoint.parentTs },
+    actions: [{ type: 'button', action_id: SLACK_GOAL_VERIFY_QUINT, value, action_ts: actionTs }],
+  } }, ports, director);
+  const originalClick = '1700000000.000002';
+  try {
+    await click(originalClick);
+    await settling.promise;
+    await waitFor(() => {
+      expect(resultPost).toHaveBeenCalledWith(expect.anything(), expect.stringContaining('Quint did not pass'), expect.any(Array));
+      expect(service.attachmentCount).toBe(0);
+    });
+    expect(fixture.activeOperationCount).toBe(1);
+    postThread.mockClear();
+    postChannel.mockClear();
+    await click(originalClick);
+    expect.soft(postThread).not.toHaveBeenCalled();
+    expect.soft(postChannel).not.toHaveBeenCalled();
+    expect.soft(service.attachmentCount).toBe(0);
+    expect(verify).toHaveBeenCalledOnce();
+
+    postThread.mockClear();
+    await click('1700000000.000003');
+    expect(postThread).toHaveBeenCalledOnce();
+    expect(postThread.mock.calls[0]?.[1]).toContain(getLabel('manager.conversation.verification_pending', 'ja'));
+    expect(service.attachmentCount).toBe(0);
+    expect(verify).toHaveBeenCalledOnce();
+
+    release.resolve(); await fixture.settled();
+    postThread.mockClear();
+    postChannel.mockClear();
+    await click(originalClick);
+    expect(postThread).not.toHaveBeenCalled();
+    expect(postChannel).not.toHaveBeenCalled();
+    expect(service.attachmentCount).toBe(0);
+    expect(verify).toHaveBeenCalledOnce();
+
+    await click('1700000000.000004');
+    await fixture.settled();
+    await waitFor(() => expect(service.attachmentCount).toBe(0));
+    expect(verify).toHaveBeenCalledTimes(2);
+  } finally { release.resolve(); await fixture.settled(); await manager.close(); await director?.port.close(); }
+});
+
+it('approves a Quint proposal after a later /clear completes during disconnection on the same Manager screen', async () => {
+  const finish = deferred<void>();
+  const reconnect = deferred<void>();
+  const opening = deferred<void>();
+  const verified = { quint: 'module export { action init = true }', quintTrace: 'approved trace' };
+  const verify = vi.spyOn(proposalVerification, 'verifyQuintProposal').mockImplementation(async () => {
+    await finish.promise;
+    return { kind: 'passed', message: 'Quint diagnostics before the clear', verified };
+  });
+  const registration = vi.spyOn(goalService, 'registerReservedGoal').mockImplementation(async ({ id, specifications }) => {
+    const goal = { ...goalRecord(), id, specifications };
+    saveGoal(goal);
+    return goal;
+  });
+  const connections = observeIpcConnections();
+  await client.connect(); await complete();
+  const app = await snapshotView();
+  const submissions = vi.spyOn(client, 'submit');
+  const { conversationId: id, proposals: [pending] } = client.getSnapshot().state!;
+  const verifyLabel = getLabel('manager.verifyProposalQuintAction', 'en');
+  try {
+    await waitFor(() => expect(app.lastFrame()).toContain(verifyLabel));
+    app.stdin.write('\x1b[A');
+    app.stdin.write('\x1b[A');
+    app.stdin.write('\r');
+    await waitFor(() => expect(submissions).toHaveBeenCalledOnce());
+    const verification = await submissions.mock.results[0]!.value;
+    if (verification.kind !== 'accepted' || verification.acceptedSequence === undefined) throw new Error('Expected Quint verification acceptance');
+    await waitFor(() => expect(verify).toHaveBeenCalledOnce());
+    app.stdin.write('/clear');
+    app.stdin.write('\r');
+    await waitFor(() => expect(submissions).toHaveBeenCalledTimes(2));
+    const clear = await submissions.mock.results[1]!.value;
+    if (clear.kind !== 'accepted') throw new Error('Expected /clear acceptance');
+    expect(clear.acceptedSequence).toBeGreaterThan(verification.acceptedSequence);
+    expect(client.getSnapshot().state?.running?.operationId).toBe(verification.operationId);
+
+    const open = service.open.bind(service);
+    vi.spyOn(service, 'open').mockImplementation(async (...args) => {
+      opening.resolve(); await reconnect.promise; return open(...args);
+    });
+    connections[0]!.socket.destroy();
+    await opening.promise;
+    finish.resolve(); await fixture.settled();
+    expect(client.getSnapshot().connection).not.toBe('connected');
+    const revision = pending!.revision + 1;
+    expect((await fixture.store.read(id))?.record).toMatchObject({
+      running: null, proposals: [{ revision, summary: { specifications: verified } }],
+    });
+
+    reconnect.resolve();
+    const clearNotice = getLabel('manager.conversation.cleared', 'en');
+    await waitFor(() => {
+      expect(client.getSnapshot()).toMatchObject({ connection: 'connected', readStatus: 'complete' });
+      expect(client.getSnapshot().items.filter((item) => item.kind === 'turn_result')).toEqual([
+        expect.objectContaining({ operationId: clear.operationId, result: { kind: 'notice', message: clearNotice } }),
+      ]);
+      expect(app.lastFrame()).toContain(clearNotice);
+      expect(app.lastFrame()).toContain(verifyLabel);
+    });
+    expect(app.lastFrame()).not.toContain('Quint diagnostics before the clear');
+    confirmApprovalWithoutIssue(app);
+    await waitFor(() => expect(submissions).toHaveBeenCalledTimes(3));
+    expect(submissions.mock.calls[2]?.[0]).toEqual({ kind: 'approve_summary', createIssue: false, proposalId: pending!.proposalId, conversationId: id, revision });
+    expect(await submissions.mock.results[2]?.value).toMatchObject({ kind: 'accepted' });
+    await fixture.settled();
+    expect(registration.mock.calls[0]?.[0].specifications).toEqual(verified);
+    expect((await fixture.store.read(id))?.record.approvals[0]).toMatchObject({ revision, state: 'registered' });
+  } finally { finish.resolve(); reconnect.resolve(); await fixture.settled(); }
 });
 
 function toolReply(message = 'Tool turn finished') {
@@ -1951,8 +2444,9 @@ it.each(['response', 'transfer'] as const)('approves the displayed proposal once
     expect.soft(app.lastFrame()).not.toContain(getLabel('manager.conversation.reading', 'en'));
     expect.soft(app.lastFrame()!.replace(/\s/gu, '')).toContain(getLabel('manager.summaryInputHint', 'en').replace(/\s/gu, ''));
     confirmApprovalWithoutIssue(app);
-    await waitFor(() => expect(submissions).toHaveBeenCalledExactlyOnceWith({ proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', kind: 'approve_summary',
-      createIssue: false, revision: 4, conversationId: conversationRecord(repository).id }, undefined));
+    await waitFor(() => expect(submissions.mock.calls.map(([command]) => command)).toEqual([
+      { kind: 'approve_summary', createIssue: false, proposalId: conversationRecord(repository).proposals[0]!.proposalId, revision: 4, conversationId: conversationRecord(repository).id },
+    ]));
     expect(connection.mock.calls.filter(([bytes]) => String(bytes).includes('"kind":"approve_summary"'))).toHaveLength(1);
     const record = conversationRecord(repository);
     await waitFor(async () => expect(((await new ConversationStateStore(directory).read(record.id))?.record?.approvals[0] ?? null))

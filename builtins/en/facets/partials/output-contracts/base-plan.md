@@ -67,4 +67,5 @@ The `State / Ownership` column applies when a requirement names a specific chang
 
 ## Open Questions (if any)
 - {Unclear points or items that need confirmation}
+- {If specification clarification is required: affected requirement, conflict or expected and observed behavior, counterexample evidence, and decision needed}
 ```

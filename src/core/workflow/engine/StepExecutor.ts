@@ -202,6 +202,7 @@ function buildCompanionExecutionUnitKey(input: {
 
 export interface StepExecutorDeps {
   readonly goalSpecificationPaths?: readonly string[];
+  readonly stagedQuintReplay?: WorkflowEngineOptions['stagedQuintReplay'];
   readonly reportReferenceObserver?: ReportReferenceObserver;
   readonly optionsBuilder: OptionsBuilder;
   readonly getCwd: () => string;
@@ -2596,6 +2597,7 @@ export class StepExecutor {
         machineCheckAttempts: this.deps.machineCheckAttempts,
         machineCheckEntry,
         machineCheckRunRoot: this.deps.getRunPaths().runRootAbs,
+        stagedQuintReplay: this.deps.stagedQuintReplay,
         machineCheckEvidenceHistory: this.deps.machineCheckEvidence,
       });
     };

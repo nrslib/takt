@@ -1,3 +1,4 @@
+import { useProposalDiscussion } from '../manager/useProposalDiscussion.js';
 import { Box, Text, useInput, usePaste, useStdout, type Key } from 'ink';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { ConversationIpcClient } from '../manager/conversationIpcClient.js';
@@ -132,8 +133,9 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
       else append(message);
     }
   };
+  const proposalDiscussion = useProposalDiscussion();
   const proposals = useDirectorProposals(client, snapshot, rows, width, lang, append, appendResult,
-    () => { void refreshSnapshot(); });
+    () => { void refreshSnapshot(); }, proposalDiscussion.select);
   const edit = (next: typeof editor): void => { editorRef.current = next; setEditor(next); completion.reset(); };
   const editAnswer = (next: typeof editor): void => { answerEditorRef.current = next; setAnswerEditor(next); completion.reset(); };
   const editDiscussion = (next: typeof editor): void => { discussionEditorRef.current = next; setDiscussionEditor(next); completion.reset(); };
@@ -217,13 +219,14 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
     notice: setImageNotice,
   });
   const modal = selection.selection !== null || questionInput || inventory.navigation !== null || proposals.navigation !== null;
+  const proposalAttachment = modal || deletion.confirmation !== null ? null : proposalDiscussion.target;
   const promptRows = Math.min(MAX_VISIBLE_ROWS, layoutPromptRows(visibleEditor.text, visibleEditor.cursor, width).rows.length);
   const statusRows = Number(queued > 0) + Number(pendingQuestionCount > 0) + (active ? 2 : 0);
   const snapshotError = snapshot.error === null ? null : toDisplayText(snapshot.error);
   const interruptionNotice = snapshot.state?.interrupted ? getLabel('manager.conversation.interrupted', lang) : null;
   const toolHeight = tools.height(modal ? 0 : Math.max(1, rows - promptRows - 3
     - Number(snapshot.error !== null) - Number(imageNotice !== null) - Number(snapshot.connection !== 'connected') - Number(snapshot.readStatus !== 'complete')
-    - Number(snapshot.state?.interrupted === true) - Number(deletion.waiting) - statusRows - Math.min(3, completion.completions.length)));
+    - Number(proposalAttachment !== null) - Number(snapshot.state?.interrupted === true) - Number(deletion.waiting) - statusRows - Math.min(3, completion.completions.length)));
   const pasteText = (text: string): void => {
     if (exiting.current) return;
     if (images.hasPending()) { images.defer(() => currentHandlers.current?.pasteText(text)); return; }
@@ -237,6 +240,7 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
   };
   usePaste(pasteText);
   const sendMessage = (text: string, target: PendingQuestion | null): void => {
+    const attachment = target === null ? proposalDiscussion.getTarget() : null;
     const sending = messageQueue.current.then(async () => {
       if (!mounted.current || exiting.current) return;
       const resolved = await images.resolve(text);
@@ -250,7 +254,8 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
       const command = target === null && trimmed === MAKE_GOAL_COMMAND ? makeGoalRequest(lang) : { kind: 'message' as const,
         text: target === null ? prepared.text : questionDiscussionMessage(target, prepared.text, lang),
       };
-      const result = await client.submit({ ...command,
+      const proposalReference = proposalDiscussion.take(attachment);
+      const result = await client.submit({ ...command, ...(proposalReference === undefined ? {} : { proposalReference }),
         ...(resolved.ids.length === 0 ? {} : { imageAttachmentIds: resolved.ids }),
       }, (id) => { displayedMessages.current.add(id); });
       if (result.kind === 'error') append(result.message);
@@ -264,6 +269,12 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
     if (exiting.current) return;
     if (key.ctrl && (input === 'c' || input === 'd')) { exiting.current = true; void images.stop(); onExit(); return; }
     if (images.hasPending()) { images.defer(() => currentHandlers.current?.handleInput(input, key)); return; }
+    const currentTurn = key.escape ? proposals.readVerificationTurn() : undefined;
+    if (currentTurn !== undefined) {
+      void client.submit({ kind: 'abort_turn', operationId: currentTurn.operationId, generation: currentTurn.generation })
+        .catch((error: unknown) => append(getErrorMessage(error)));
+      return;
+    }
     if (proposals.handleInput(key)) return;
     if (savingAnswer.current || deletion.handleInput(input, key, inventory.readSelectedGoal()) || inventory.handleInput(key)) return;
     if (selection.isOpen()) {
@@ -329,6 +340,7 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
       tools.browse(key.pageUp ? 'previous' : 'next', toolHeight);
       return;
     }
+    if (key.escape && proposalAttachment !== null && proposalDiscussion.detach()) return;
     if (completion.handleInput(key, (text) => edit(replaceEditorText(editorRef.current, text)))) return;
     if (key.escape) {
       const running = snapshot.state?.running;
@@ -387,6 +399,10 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
     {active && <Box flexDirection="column" marginBottom={1}>
       <StatusLine busy={active} label={statusLabel} streamed="" />
     </Box>}
+    {proposalAttachment !== null && <Text dimColor wrap="truncate-end">{getLabel('manager.proposalDiscussion.attached', lang, {
+      objective: toDisplayText(sanitizeSensitiveText(proposalAttachment.objective)), id: proposalAttachment.proposalId.slice(0, 8),
+      revision: String(proposalAttachment.revision),
+    })}</Text>}
     {deletion.confirmation === null && <PromptInput text={visibleEditor.text} cursor={visibleEditor.cursor} contentWidth={width}
       hint={discussion !== null ? getLabel('manager.discussionHint', lang) : promptHint}
       showHint={discussion !== null || !modal}

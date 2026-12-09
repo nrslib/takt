@@ -5,7 +5,7 @@ import { DaemonEpicFiles } from '../../infra/daemon/epicFiles.js';
 import { epicEventId, epicEvents } from './epicEvents.js';
 import { join } from 'node:path';
 import { isDirectorDelegation } from '../../core/daemon/managerResult.js';
-import { eventGoalReference } from '../../core/daemon/events.js';
+import { eventGoalReference, type TurnEvent } from '../../core/daemon/events.js';
 import { DaemonPersistedFiles } from '../../infra/daemon/persistedFiles.js';
 import { globalDaemonConfiguration, readDaemonConfiguration } from './configuration.js';
 import type { ConversationTurns, ConversationOwner } from '../../core/daemon/ports.js';
@@ -24,12 +24,22 @@ import { ToolTurn } from './toolTurn.js';
 import type { ToolActivityEntry, ToolActivityTurnState } from '../../shared/tool-activity/types.js';
 import { currentIpcTiming, type IpcRequestTiming } from '../../shared/utils/ipc-request-timing.js';
 import { directorNoticeAttribution } from '../director/notificationDisplay.js';
+import { formatUnconfirmedIssue } from '../manager/registrationIssueOutcome.js';
 
 /** 配送する結果と読取で戻す結果を同じ形にし、再表示がライブ表示と食い違わないようにする。 */
 function operationResultOf(outcome: Exclude<TurnOutcome, { kind: 'deferred' }>): OperationResult {
   if (outcome.kind === 'completed' && outcome.proposalEvent !== undefined && 'message' in outcome.result
     && outcome.result.message === outcome.proposalEvent.message) return { ...outcome.result, message: '' };
   return outcome.kind === 'completed' ? outcome.result : { kind: 'error', code: outcome.kind, message: outcome.message ?? 'Turn interrupted' };
+}
+
+function runningTurnState(turn: TurnIdentity, event: TurnEvent): RunningTurn['state'] {
+  const state = { operationId: turn.operationId, generation: turn.generation, startedAt: Date.now() };
+  if (event.kind === 'human_command' && event.command.kind === 'verify_summary_quint') {
+    const { proposalId, revision } = event.command;
+    return { ...state, kind: event.command.kind, verification: { proposalId, revision } };
+  }
+  return { ...state, kind: 'turn' };
 }
 
 interface RunningTurn {
@@ -108,17 +118,16 @@ export class DaemonConversations implements ConversationOwner {
     });
   }
 
-  begin(turn: TurnIdentity): Promise<void> {
+  begin(turn: TurnIdentity, event: TurnEvent): Promise<void> {
     return this.ordered(turn.conversationId, async () => {
-      this.running.set(turn.conversationId, { state: { operationId: turn.operationId, generation: turn.generation,
-        kind: 'turn', startedAt: Date.now() } });
+      this.running.set(turn.conversationId, { state: runningTurnState(turn, event) });
     });
   }
 
   async started(input: TurnStart): Promise<void> {
     await this.ordered(input.turn.conversationId, async () => {
       const { event, turn, state } = input;
-      const running = { operationId: turn.operationId, kind: 'turn', generation: turn.generation, startedAt: Date.now() };
+      const running = runningTurnState(turn, event.event);
       this.running.set(turn.conversationId, { state: running });
       this.interrupted.delete(turn.conversationId);
       if (event.event.kind === 'human_command' && event.event.command.kind === 'message' && event.event.command.display !== false) {
@@ -405,4 +414,3 @@ export class DaemonConversations implements ConversationOwner {
     await Promise.all([...this.deliveries]);
   }
 }
-import { formatUnconfirmedIssue } from '../manager/registrationIssueOutcome.js';

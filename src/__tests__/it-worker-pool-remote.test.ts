@@ -1155,6 +1155,7 @@ async function configuredRealWorker(f: Awaited<ReturnType<typeof fixture>>, opti
   autoPr?: boolean; prMode?: string; clonePermission?: string;
   openCode?: { workerPath: string; workerBin: string };
   guard?: { workerLimit: string; eventCount: number };
+  inspectQuint?: boolean;
 }) {
   writeFileSync(join(f.project, '.takt/config.yaml'), JSON.stringify({ provider: 'mock', concurrency: 2, ...options.project }));
   const globalPath = join(f.directory, 'config.yaml');
@@ -1171,8 +1172,8 @@ async function configuredRealWorker(f: Awaited<ReturnType<typeof fixture>>, opti
     writeFileSync(join(home, '.gitconfig'), '[user]\n  name = Remote test\n  email = remote@example.test\n');
     const hook = join(home, 'configured-provider.mjs');
     writeFileSync(hook, `
-import { appendFileSync, writeFileSync, mkdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { appendFileSync, writeFileSync, mkdirSync, readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { MockProvider } from ${JSON.stringify(pathToFileURL(join(process.cwd(), 'dist/infra/providers/mock.js')).href)};
 import { GitHubProvider } from ${JSON.stringify(pathToFileURL(join(process.cwd(), 'dist/infra/github/GitHubProvider.js')).href)};
@@ -1240,6 +1241,11 @@ MockProvider.prototype.setup = config => ({ call: async (prompt, call) => {
   }
   let cli;
   if (${JSON.stringify(options.global?.codex_cli_path !== undefined)}) cli = cliNames.map(name => paths['resolve' + name + 'CliPath']());
+  if (${JSON.stringify(options.inspectQuint === true)}) {
+    const path = prompt.split(String.fromCharCode(96)).find(value => value.endsWith('quint.qnt'));
+    if (path === undefined) throw new Error('Goal model path is missing');
+    record({ kind: 'quint', source: readFileSync(path, 'utf8'), trace: readFileSync(join(dirname(path), 'quint.itf.json'), 'utf8') });
+  }
   record({ kind: 'agent', prompt, permission: call.permissionMode, cli,
     auth: [process.env.MCP_WORKER_AUTH, process.env.OPENAI_API_KEY, process.env.GIT_ASKPASS] });
   mkdirSync(join(call.cwd, '.takt'), { recursive: true });
@@ -1280,6 +1286,24 @@ isolatedWorkerTest('preserves an environment reference in task text through inpu
     expect(input.task).toBe(task);
     expect(JSON.stringify(input)).not.toContain('fake-daemon-value');
   } finally { await f?.close(); vi.unstubAllEnvs(); }
+});
+
+isolatedWorkerTest('stages the approved Quint model and ITF from private remote execution input', async () => {
+  const f = await fixture();
+  try {
+    const source = '\r\nmodule Example {}  ';
+    const trace = JSON.stringify({ '#meta': { format: 'ITF', status: 'ok', sourceSha256: createHash('sha256').update(source).digest('hex') },
+      vars: ['mbt::actionTaken', 'mbt::nondetPicks'],
+      states: [{ '#meta': { index: 0 }, 'mbt::actionTaken': 'init', 'mbt::nondetPicks': {} }],
+    });
+    const goalId = f.store.read().tasks[0]!.goal_id!;
+    await new GoalStore(f.project).update(goalId, goal => ({ ...goal, specifications: { quint: source, quintTrace: trace } }));
+    const result = await configuredRealWorker(f, { inspectQuint: true });
+    expect(result.task.status, JSON.stringify(result.task.failure) + result.worker.output()).toBe('completed');
+    const input = JSON.parse(readFileSync(join(f.project, '.takt/remote-executions', result.task.execution_id!, 'input/execution.json'), 'utf8'));
+    expect(input.goalSpecifications).toEqual({ quint: source, quintTrace: trace });
+    expect(result.observed).toContainEqual({ kind: 'quint', source, trace });
+  } finally { await f.close(); }
 });
 
 isolatedWorkerTest.each(permissionCases)('uses daemon $name permissions despite clone permission=$clonePermission', async (entry) => {

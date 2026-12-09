@@ -9,6 +9,7 @@ import { ConversationCommandSchema } from '../../features/manager/conversationCo
 import type { AcceptedEvent, EventInput } from '../../core/daemon/events.js';
 import type { ConversationChange, TurnIdentity, TurnResult } from '../../core/daemon/messages.js';
 import { conversationId } from '../conversations/identity.js';
+import { TrackingIssueAttemptSchema } from '../goals/registration-issue-schema.js';
 
 const id = z.string().min(1).max(128);
 const sequence = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
@@ -206,4 +207,3 @@ export const EventRecordSchema = z.discriminatedUnion('state', [
   settledRecord.extend({ event: storedEvent, result: StoredResultSchema }),
 ]);
 export type EventRecord = z.infer<typeof EventRecordSchema>;
-import { TrackingIssueAttemptSchema } from '../goals/registration-issue-schema.js';

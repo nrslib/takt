@@ -69,7 +69,7 @@ export const RegistrationRecoverySchema = PendingSummarySchema.omit({ proposalId
 export const RunningOperationSchema = z.object({
   operationId: z.uuid(),
   directorConversationId: directorConversationId.optional(),
-  kind: z.enum(['message', 'approve_summary', 'dismiss_summary', 'answer_question', 'pause_goal', 'resume_goal', 'abort_goal', 'delete_goal']),
+  kind: z.enum(['message', 'approve_summary', 'dismiss_summary', 'verify_summary_quint', 'answer_question', 'pause_goal', 'resume_goal', 'abort_goal', 'delete_goal']),
   owner: z.object({
     pid: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
     identity: z.object({ startTime: nonempty }).strict(),
@@ -97,7 +97,7 @@ export const ConversationRecordSchema = z.object({
   if (record.agent !== (record.assignment.kind === 'daemon' ? 'director' : 'manager')) issue('agent', 'Agent does not match assignment');
   if (record.assignment.kind === 'daemon') {
     if ([...record.proposals, ...record.approvals].some((value) => value.managerId === undefined)) issue('proposals', 'Director proposal requires its manager');
-    if (record.running !== null && !['message', 'approve_summary', 'dismiss_summary', 'answer_question'].includes(record.running.kind)) {
+    if (record.running !== null && !['message', 'approve_summary', 'dismiss_summary', 'verify_summary_quint', 'answer_question'].includes(record.running.kind)) {
       issue('running', 'Director cannot hold manager goal operations');
     }
   }

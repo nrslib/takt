@@ -282,7 +282,7 @@ async function executeWorkflowInternal(
   const artifactResumeSource = resumeLineage.artifactResumeSource;
   const publishedResumeSource = resumeLineage.publishedResumeSource;
   let bootstrap: WorkflowExecutionBootstrap;
-  let goalSpecificationPaths: string[];
+  let goalSpecifications: ReturnType<typeof stageGoalSpecificationsForExecution>;
   let executionBundle: ReturnType<typeof loadWorkflowExecutionBundle>;
   let runtimeReportDiagnostics: ReturnType<typeof validateWorkflowReportReferences>;
   const bootstrapFailureOut = createOutputFns(undefined, options.outputMode);
@@ -323,7 +323,9 @@ async function executeWorkflowInternal(
       await registerManagerImageRun(options.taskSpec.sourceTaskDir, activeRun.runPaths);
       stageTaskSpecForExecution(options.taskSpec, activeRun.runPaths);
     }
-    goalSpecificationPaths = stageGoalSpecificationsForExecution(options.projectCwd, options.goalId, activeRun.runPaths);
+    goalSpecifications = stageGoalSpecificationsForExecution(
+      options.projectCwd, options.goalId, activeRun.runPaths, options.goalSpecificationSnapshot,
+    );
     bootstrap = await createWorkflowExecutionBootstrap(
       bundledWorkflowConfig,
       task,
@@ -500,7 +502,8 @@ async function executeWorkflowInternal(
         onAskUserQuestion: options.onAskUserQuestion ?? createDenyAskUserQuestionHandler(),
         ignoreIterationLimit: runContext?.ignoreIterationLimit === true,
         projectCwd: options.projectCwd,
-        goalSpecificationPaths,
+        goalSpecificationPaths: goalSpecifications.paths,
+        stagedQuintReplay: goalSpecifications.quintReplay,
         ...(liveIntervention === undefined ? {} : {
           liveIntervention,
           onLiveInterventionWarning: (count: number) => {

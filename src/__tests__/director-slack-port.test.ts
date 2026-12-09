@@ -9,7 +9,7 @@ import type { PortOutput } from '../features/manager/conversationPort.js';
 import type { SlackInquiryBinding } from '../infra/slack/inquiryBindings.js';
 import { createInquiry } from '../infra/goals/inquiry.js';
 import { SLACK_INQUIRY_ACTION } from '../features/manager/slackInquiryBlocks.js';
-import { SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS } from '../features/manager/slackConversationPort.js';
+import { SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS, SLACK_GOAL_VERIFY_QUINT } from '../features/manager/slackConversationPort.js';
 import type { KnownBlock } from '@slack/types';
 import { goalRecord } from './helpers/goal-fixtures.js';
 import { buildSlackGoalProposal } from '../features/manager/slackGoalProposal.js';
@@ -201,7 +201,7 @@ it('posts every saved proposal event with its own buttons and preserves earlier 
     expect(client.updateMessage).not.toHaveBeenCalled();
     expect(posts.get('posted')).toEqual(original.get('posted'));
     const buttons = proposalButtons(posts.get('posted-2')!.blocks);
-    expect(buttons).toHaveLength(2);
+    expect(buttons.map(button => button.action_id)).toEqual([SLACK_GOAL_APPROVE, SLACK_GOAL_VERIFY_QUINT, SLACK_GOAL_DISMISS]);
     for (const button of buttons) expect(JSON.parse(button.value!)).toEqual({
       conversationId: id, proposalId: proposal().state.proposals[0]!.proposalId, revision: 5,
     });
@@ -263,7 +263,7 @@ it('does not resend a post accepted by Slack when saving its completion fails', 
   } finally { await port.close(); }
 });
 
-it.each([SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS])('submits a director %s button as an explicit command with its displayed revision', async (actionId) => {
+it.each([SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS, SLACK_GOAL_VERIFY_QUINT])('submits a director %s button as an explicit command with its displayed revision', async (actionId) => {
   const { port, input, client, read } = fixture();
   try {
     const value = JSON.stringify({ conversationId: id, proposalId: proposal().state.proposals[0]!.proposalId, revision: 4 });
@@ -283,7 +283,7 @@ it.each([SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS])('submits a director %s button 
     } else await port.receiveAction(endpoint, actionId, value, 'button-request');
     expect(input.open).toHaveBeenCalledWith(expect.objectContaining({ conversationId: id, assignment: { kind: 'daemon' } }), expect.any(Object));
     expect(input.submit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ requestId: 'button-request', command:
-      actionId === SLACK_GOAL_APPROVE ? { kind: 'approve_summary', proposalId: proposal().state.proposals[0]!.proposalId, revision: 4, conversationId: id, requirePending: true, createIssue: false } : { kind: 'dismiss_summary', proposalId: proposal().state.proposals[0]!.proposalId, revision: 4, conversationId: id } }));
+      actionId === SLACK_GOAL_APPROVE ? { kind: 'approve_summary', proposalId: proposal().state.proposals[0]!.proposalId, revision: 4, conversationId: id, requirePending: true, createIssue: false } : { kind: actionId === SLACK_GOAL_VERIFY_QUINT ? 'verify_summary_quint' : 'dismiss_summary', proposalId: proposal().state.proposals[0]!.proposalId, revision: 4, conversationId: id } }));
     const output = actionId === SLACK_GOAL_APPROVE
       ? { kind: 'error' as const, code: 'failed', message: 'Cannot hand off proposal' }
       : { kind: 'notice' as const, message: getLabel('manager.slackGoalDismiss', 'en') };
@@ -294,7 +294,7 @@ it.each([SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS])('submits a director %s button 
   } finally { await port.close(); }
 });
 
-it.each([SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS])('rejects a director %s button for another conversation', async (actionId) => {
+it.each([SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS, SLACK_GOAL_VERIFY_QUINT])('rejects a director %s button for another conversation', async (actionId) => {
   const { port, input } = fixture();
   try {
     const foreign = conversationId({ kind: 'repository', repositoryDirectory: '/other' });

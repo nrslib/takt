@@ -476,7 +476,7 @@ director:
     title: "ゴール案一覧"
     empty: "承認待ちのゴール案はありません。"
     listHint: "↑↓ 選択 / PgUp/PgDn ページ移動 / Enter 詳細 / Esc 閉じる"
-    detailHint: "↑ 登録 / ↓ 取り下げ / Enter 決定 / PgUp/PgDn スクロール / Esc 一覧へ"
+    detailHint: "↑↓ 選択 / Enter 決定 / PgUp/PgDn スクロール / Esc 一覧へ"
     readOnlyHint: "PgUp/PgDn スクロール / Esc 一覧へ"
     waiting: "ゴール案の操作結果を待っています。"
   inventory:
@@ -524,6 +524,22 @@ director:
   managerInterrupted: "manager {managerId} の伝言処理が中断されました（操作ID: {operationId}）: {message}"
 manager:
   verifyRepositoryRequired: "どのリポジトリの仕様を検証しますか？対象を伝えて /make-goal で登録案を作成し、もう一度 /verify を実行してください。"
+  verifyProposalRevision: "登録案の版 {revision} の検証結果"
+  verifyProposalQuintGenerationFailed: "登録案から Quint の仕様を生成できませんでした。"
+  verifyProposalQuintOutcome:
+    feedback_error: "Quint の検査結果を解釈できませんでした。"
+    checker_error: "Quint の検査を完了できませんでした。"
+    needs_clarification: "ゴール登録案の要件を確認してください。"
+    cannot_repair: "ゴール登録案の要件を保つ修正を特定できませんでした。"
+    retry_limit: "Quint モデルの自動修正が上限に達しました。"
+    sensitive_source: "Quint モデルに機密値が含まれていたため、検査を行わず終了しました。"
+    targets_changed: "Quint の検査対象が変更されたため結果を反映しませんでした。"
+  proposalDiscussion:
+    action: "このゴールについて話す"
+    attached: "登録案 {id} v{revision} · Esc で添付解除 · {objective}"
+  verifyProposalQuintAdded: "検証した Quint の本文とトレースを登録案の版 {revision} に反映しました。登録する前に確認してください。"
+  verifyProposalInterruptHint: "Esc Quint の検証を中断"
+  verifyProposalQuintAction: "Quint で検証"
   verifySensitiveSpecRejected: "生成仕様に機密値が含まれていたため、検証を開始しませんでした。機密値を含めずに仕様を生成してください。"
   verifyInterpretationFailed: "検証結果の説明に失敗しました。検査器の結果を表示します。原因: {error}"
   workspaceAddedNextTurn: "workspace に追加しました: {repositories}。次のターンから読み取りと書き込みができます。"
@@ -555,6 +571,7 @@ manager:
     dismissed_summary: "この案は取り下げ済みです。"
     missing_summary: "この案は承認待ちではありません。"
     proposal_pending: "登録案が既に保留中です。保留中の登録案を確認するか、取り下げてから作成してください。"
+    verification_pending: "この版の Quint 検証はすでに受け付けています。"
     invalid_assignment: "担当が変わったか、操作対象が担当の範囲外です。会話を開き直してください。"
     unavailable_attachment: "会話の接続がありません。開き直してください。"
     registration_recovery: "ゴール登録の復旧が必要です。保存済みの予約と登録状況を確認してください。"
@@ -642,7 +659,7 @@ manager:
     issueCancel: "登録案に戻る"
     issueCancelled: "登録案から操作を続けられます。"
     continue: "登録せずに会話に戻る"
-    dismissHint: "会話に戻るか、修正内容を入力すると、この登録案は取り下げられます。"
+    dismissHint: "「登録せずに会話に戻る」を選ぶか修正内容を直接入力すると、登録案を取り下げます。"
   inputUnavailableDuringAbort: "中止の確認中は文字を入力できません。確認を終えてから入力してください。"
   inputUnavailableDuringDelete: "削除の確認中は文字を入力できません。確認を終えてから入力してください。"
   conversationFailureNotification: |-

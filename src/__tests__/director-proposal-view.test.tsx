@@ -298,6 +298,92 @@ it.each(['approve_summary', 'dismiss_summary'] as const)('submits only the inspe
   expect(context.client.commands()).toHaveLength(1);
 });
 
+it.each([false, true])('attaches the displayed proposal to one Director message, with Esc detachment=%s', async (detach) => {
+  const context = fixture();
+  await inspectSecond(context);
+  context.app.stdin.write(DOWN);
+  context.app.stdin.write(UP);
+  context.app.stdin.write(ENTER);
+  const idAndRevision = context.b.proposalId.slice(0, 8) + ' v' + context.b.revision;
+  await vi.waitFor(() => expect(context.frame()).toContain(idAndRevision));
+  expect(context.client.commands()).toEqual([]);
+  if (detach) {
+    context.client.change({ state: { ...context.state, running: { operationId: 'unrelated', generation: 1, kind: 'turn' } } });
+    context.app.stdin.write(ESC);
+    await vi.waitFor(() => expect(context.frame()).not.toContain(idAndRevision));
+    expect(context.client.commands()).toEqual([]);
+    context.client.change({ state: context.state });
+  } else {
+    context.app.stdin.write('/skill:bad:anything');
+    context.app.stdin.write(ENTER);
+    await vi.waitFor(() => expect(context.frame()).toContain(getLabel('tui.skills.tool', 'en', { tools: 'claude, codex, opencode' })));
+    expect(context.frame()).toContain(idAndRevision);
+    expect(context.client.commands()).toEqual([]);
+  }
+  for (const text of ['Discuss constraints', 'Next message']) {
+    context.app.stdin.write(text);
+    context.app.stdin.write(ENTER);
+  }
+  await vi.waitFor(() => expect(context.client.commands()).toEqual([
+    { kind: 'message', text: 'Discuss constraints',
+      ...(detach ? {} : { proposalReference: { proposalId: context.b.proposalId, revision: context.b.revision } }) },
+    { kind: 'message', text: 'Next message' },
+  ]));
+});
+
+it('verifies the inspected proposal without approving it and interrupts Quint from its detail', async () => {
+  const context = fixture();
+  await inspectSecond(context);
+  await vi.waitFor(() => expect(context.frame()).toContain(getLabel('manager.verifyProposalQuintAction', 'en')));
+  context.app.stdin.write(UP);
+  context.app.stdin.write(DOWN);
+  context.app.stdin.write(ENTER);
+  await vi.waitFor(() => expect(context.client.commands()).toEqual([{
+    kind: 'verify_summary_quint', conversationId: context.state.conversationId,
+    proposalId: context.b.proposalId, revision: context.b.revision,
+  }]));
+  const operationId = await context.client.operation();
+  context.client.change({ state: { ...context.state, running: { kind: 'verify_summary_quint', operationId, generation: 1,
+    verification: { proposalId: context.b.proposalId, revision: context.b.revision } } } });
+  await vi.waitFor(() => expect(context.frame()).toContain(getLabel('manager.verifyProposalInterruptHint', 'en')));
+  context.app.stdin.write(ESC);
+  await vi.waitFor(() => expect(context.client.commands().at(-1)).toEqual({ kind: 'abort_turn', operationId, generation: 1 }));
+  expect(context.client.getSnapshot().state?.proposals).toEqual([context.a, context.b]);
+});
+
+it('returns to the list when the inspected proposal has a newer revision than the running check', async () => {
+  const context = fixture();
+  await inspectSecond(context);
+  context.client.change({ state: { ...context.state, running: { kind: 'verify_summary_quint',
+    operationId: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', generation: 1,
+    verification: { proposalId: context.b.proposalId, revision: context.b.revision - 1 } } } });
+  await vi.waitFor(() => expect(context.frame()).toContain(getLabel('director.proposals.readOnlyHint', 'en')));
+  expect(context.frame()).not.toContain(getLabel('manager.verifyProposalInterruptHint', 'en'));
+
+  context.app.stdin.write(ESC);
+
+  await vi.waitFor(() => expect(context.frame()).toContain(getLabel('director.proposals.listHint', 'en')));
+  expect(context.client.commands()).toEqual([]);
+});
+
+it('shows and interrupts a Quint verification started from another client during Issue confirmation', async () => {
+  const context = fixture();
+  await inspectSecond(context);
+  context.app.stdin.write(UP);
+  context.app.stdin.write(ENTER);
+  const issueQuestion = getLabel('manager.summary.issueQuestion', 'en');
+  await vi.waitFor(() => expect(context.frame()).toContain(issueQuestion));
+  const operationId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+  context.client.change({ state: { ...context.state, running: { kind: 'verify_summary_quint', operationId, generation: 1,
+    verification: { proposalId: context.b.proposalId, revision: context.b.revision } } } });
+  await vi.waitFor(() => {
+    expect(context.frame()).toContain(getLabel('manager.verifyProposalInterruptHint', 'en'));
+    expect(context.frame()).not.toContain(issueQuestion);
+  });
+  context.app.stdin.write(ESC);
+  await vi.waitFor(() => expect(context.client.commands()).toEqual([{ kind: 'abort_turn', operationId, generation: 1 }]));
+});
+
 it('suppresses repeated decisions while submission and its accepted operation are pending', async () => {
   const context = fixture();
   const submission = deferred<Submission>();

@@ -1,3 +1,4 @@
+import { QUINT_TRACE_MAX_BYTES } from '../../shared/utils/quint-trace.js';
 import { isAbsolute } from 'node:path';
 import { z } from 'zod/v4';
 import { isValidLocalBranchName } from '../../shared/utils/gitBranchValidation.js';
@@ -140,6 +141,7 @@ export type GoalTaskResult = z.infer<typeof GoalTaskResultSchema>;
 export const GoalSpecificationsSchema = z.object({
   gherkin: goalText.optional(),
   quint: goalText.optional(),
+  quintTrace: z.string().min(1).max(QUINT_TRACE_MAX_BYTES).refine(value => Buffer.byteLength(value) <= QUINT_TRACE_MAX_BYTES).optional(),
   alloy: goalText.optional(),
 }).strict();
 export type GoalSpecifications = z.infer<typeof GoalSpecificationsSchema>;
@@ -158,13 +160,17 @@ export const GoalSummarySchema = z.object({
   integrationBranch: goalBranch.optional(),
 }).strict();
 
+export const GoalSummaryInputSchema = GoalSummarySchema.extend({
+  specifications: GoalSpecificationsSchema.omit({ quintTrace: true }).optional(),
+});
+
 const directorProposalSchema = z.object({
   proposalId: z.uuid().optional(),
   conversationId: z.string().regex(/^director-[a-f0-9]{64}$/),
   revision: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
 }).strict();
 
-export const GoalCreateInputSchema = GoalSummarySchema.extend({
+export const GoalCreateInputSchema = GoalSummaryInputSchema.extend({
   creationOrigin: z.literal('manager').default('manager'),
   id: GoalIdSchema,
   cwd: z.string().refine(isAbsolute),

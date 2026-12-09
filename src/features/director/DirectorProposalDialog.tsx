@@ -20,7 +20,7 @@ export function DirectorProposalDialog({ proposals, lang }: {
           <Text wrap="truncate-end">{entry.objective}</Text>
         </Box>)}
       <Text dimColor>{label('listHint')}</Text>
-    </> : view.detail.createIssue !== undefined ? <>
+    </> : view.detail.createIssue !== undefined && !proposals.verifying ? <>
       {proposals.selected !== undefined && <Text>{proposals.selected.proposalId} (v{proposals.selected.revision})</Text>}
       <RegistrationIssueChoice createIssue={view.detail.createIssue} lang={lang} />
       <Text dimColor>{getLabel(proposals.canDecide ? 'manager.summary.issueHint' : 'director.proposals.readOnlyHint', lang)}</Text>
@@ -29,9 +29,12 @@ export function DirectorProposalDialog({ proposals, lang }: {
       <Text>{proposals.detail.join('\n')}</Text>
       {proposals.canDecide && <>
         <Text inverse={view.detail.choice === 'approve_summary'}>{getLabel('manager.summary.approve', lang)}</Text>
+        <Text inverse={view.detail.choice === 'verify_summary_quint'}>{getLabel('manager.verifyProposalQuintAction', lang)}</Text>
+        <Text inverse={view.detail.choice === 'discuss'}>{getLabel('manager.proposalDiscussion.action', lang)}</Text>
         <Text inverse={view.detail.choice === 'dismiss_summary'}>{getLabel('director.dismissProposal', lang)}</Text>
       </>}
-      <Text dimColor>{label(proposals.canDecide ? 'detailHint' : 'readOnlyHint')}</Text>
+      <Text dimColor>{proposals.verifying ? getLabel('manager.verifyProposalInterruptHint', lang)
+        : label(proposals.canDecide ? 'detailHint' : 'readOnlyHint')}</Text>
     </>}
     {proposals.waiting && <Text dimColor>{label('waiting')}</Text>}
   </Box>;

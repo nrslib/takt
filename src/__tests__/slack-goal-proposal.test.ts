@@ -1,17 +1,17 @@
 import { expect, it } from 'vitest';
-import { buildSlackGoalProposal, parseSlackGoalProposal, SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS } from '../features/manager/slackGoalProposal.js';
+import { buildSlackGoalProposal, parseSlackGoalProposal, SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS, SLACK_GOAL_VERIFY_QUINT } from '../features/manager/slackGoalProposal.js';
 
 const pending = { proposalId: '11111111-1111-4111-8111-111111111111', revision: 4, managerId: `manager-${'a'.repeat(64)}`, repositoryDirectory: '/blog',
   summary: { objective: 'Publish articles', outOfScope: ['Editing'], acceptanceCriteria: ['List articles'], constraints: [] } };
 
-it('shows the assignment and required contents with both proposal-and-revision-bound buttons', () => {
+it('shows the assignment and required contents with three revision-bound buttons', () => {
   const messages = buildSlackGoalProposal('director-id', pending, 'en');
   expect(messages).toHaveLength(1);
   for (const text of [pending.managerId, '/blog', 'Publish articles', 'Editing', 'List articles']) expect(messages[0]!.text).toContain(text);
   const actions = messages[0]!.blocks.find((block) => block.type === 'actions');
   expect(actions?.type).toBe('actions');
   if (actions?.type !== 'actions') throw new Error('Missing proposal actions');
-  expect(actions.elements.map((element) => 'action_id' in element && element.action_id)).toEqual([SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS]);
+  expect(actions.elements.map((element) => 'action_id' in element && element.action_id)).toEqual([SLACK_GOAL_APPROVE, SLACK_GOAL_VERIFY_QUINT, SLACK_GOAL_DISMISS]);
   for (const element of actions.elements) {
     if (element.type !== 'button') throw new Error('Missing button');
     expect(parseSlackGoalProposal(element.value!)).toEqual({ conversationId: 'director-id', proposalId: pending.proposalId, revision: 4 });
@@ -24,7 +24,7 @@ it('distinguishes two proposals at the same revision in every emitted button', (
     const messages = buildSlackGoalProposal('director-id', proposal, 'en');
     const values = messages.flatMap(({ blocks }) => blocks.flatMap((block) => block.type === 'actions'
       ? block.elements.filter((element) => element.type === 'button').map((button) => button.value!) : []));
-    expect(values).toHaveLength(2);
+    expect(values).toHaveLength(3);
     for (const value of values) expect(parseSlackGoalProposal(value)).toEqual({
       conversationId: 'director-id', proposalId: proposal.proposalId, revision: 4,
     });
