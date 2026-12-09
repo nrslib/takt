@@ -267,12 +267,13 @@ steps:
     rules:
       - condition: >-
           The requirements to implement are clear and implementation is feasible.
-          If a model is available, it has no confirmed conflict with the approved requirements that task evidence cannot resolve.
+          If a formal model (such as Quint or Alloy) was supplied with the task, any confirmed conflict between that model
+          and the approved requirements can be resolved using task evidence.
         next: write_tests
       - condition: >-
-          Requirements are unclear or information needed for planning is missing (a model is optional).
-          This also applies if a model is available and task evidence cannot resolve a confirmed conflict with the approved
-          requirements. In that case, specification clarification is required even if other work can proceed.
+          Requirements are unclear or information needed for planning is missing (a formal model is optional).
+          This also applies if task evidence cannot resolve a confirmed conflict between a formal model supplied with the task
+          and the approved requirements. In that case, specification clarification is required even if other work can proceed.
         next: ABORT
 
   - name: replan
@@ -305,7 +306,8 @@ steps:
             $param: plan_report_format
     rules:
       - condition: >-
-          If a model is available, it has no confirmed conflict with the approved requirements that task evidence cannot resolve.
+          If a formal model (such as Quint or Alloy) was supplied with the task, any confirmed conflict between that model
+          and the approved requirements can be resolved using task evidence.
           Without waiting for user input or an external action, an untried, project-executable code change, test change,
           cause investigation, or valid verification method necessary for an unmet requirement or accepted contract of
           this task has been defined together with its execution conditions. This includes mandatory verification that
@@ -314,7 +316,8 @@ steps:
           or bypassed. Unrelated work is excluded.
         next: implement
       - condition: >-
-          If a model is available, it has no confirmed conflict with the approved requirements that task evidence cannot resolve.
+          If a formal model (such as Quint or Alloy) was supplied with the task, any confirmed conflict between that model
+          and the approved requirements can be resolved using task evidence.
           All of the following apply to this task's requirements and acceptance criteria.
           (1) Concrete implementation and available project-scoped verification evidence support what can be assessed
           within the project.
@@ -329,7 +332,7 @@ steps:
         next: peer-review
       - condition: >-
           Any of the following applies.
-          (1) A model is available and task evidence cannot resolve a confirmed conflict with the approved requirements.
+          (1) Task evidence cannot resolve a confirmed conflict between a formal model supplied with the task and the approved requirements.
           Specification clarification is required even if other work can proceed.
           (2) The latest independent review already judged the same current implementation, evidence, and external
           constraint BLOCKED, with no subsequent result-affecting change or executable new project-scoped work.
