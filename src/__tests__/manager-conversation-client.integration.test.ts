@@ -393,6 +393,78 @@ it('blocks a duplicate Quint check after reconnecting without its acceptance res
   } finally { finish.resolve(); await fixture.settled(); }
 });
 
+it('approves a Quint proposal after a later /clear completes during disconnection on the same Manager screen', async () => {
+  const finish = deferred<void>();
+  const reconnect = deferred<void>();
+  const opening = deferred<void>();
+  const verified = { quint: 'module export { action init = true }', quintTrace: 'approved trace' };
+  const verify = vi.spyOn(proposalVerification, 'verifyQuintProposal').mockImplementation(async () => {
+    await finish.promise;
+    return { message: 'Quint diagnostics before the clear', verified };
+  });
+  const registration = vi.spyOn(goalService, 'registerReservedGoal').mockImplementation(async ({ id, specifications }) => {
+    const goal = { ...goalRecord(), id, specifications };
+    saveGoal(goal);
+    return goal;
+  });
+  const connections = observeIpcConnections();
+  await client.connect(); await complete();
+  const app = await snapshotView();
+  const submissions = vi.spyOn(client, 'submit');
+  const { conversationId: id, pending } = client.getSnapshot().state!;
+  const verifyLabel = getLabel('manager.verifyProposalQuintAction', 'en');
+  try {
+    await waitFor(() => expect(app.lastFrame()).toContain(verifyLabel));
+    app.stdin.write('\x1b[A');
+    app.stdin.write('\x1b[A');
+    app.stdin.write('\r');
+    await waitFor(() => expect(submissions).toHaveBeenCalledOnce());
+    const verification = await submissions.mock.results[0]!.value;
+    if (verification.kind !== 'accepted' || verification.acceptedSequence === undefined) throw new Error('Expected Quint verification acceptance');
+    await waitFor(() => expect(verify).toHaveBeenCalledOnce());
+    app.stdin.write('/clear');
+    app.stdin.write('\r');
+    await waitFor(() => expect(submissions).toHaveBeenCalledTimes(2));
+    const clear = await submissions.mock.results[1]!.value;
+    if (clear.kind !== 'accepted') throw new Error('Expected /clear acceptance');
+    expect(clear.acceptedSequence).toBeGreaterThan(verification.acceptedSequence);
+    expect(client.getSnapshot().state?.running?.operationId).toBe(verification.operationId);
+
+    const open = service.open.bind(service);
+    vi.spyOn(service, 'open').mockImplementation(async (...args) => {
+      opening.resolve(); await reconnect.promise; return open(...args);
+    });
+    connections[0]!.socket.destroy();
+    await opening.promise;
+    finish.resolve(); await fixture.settled();
+    expect(client.getSnapshot().connection).not.toBe('connected');
+    const revision = pending!.revision + 1;
+    expect((await fixture.store.read(id))?.record).toMatchObject({
+      running: null, pending: { revision, summary: { specifications: verified } },
+    });
+
+    reconnect.resolve();
+    const clearNotice = getLabel('manager.conversation.cleared', 'en');
+    await waitFor(() => {
+      expect(client.getSnapshot()).toMatchObject({ connection: 'connected', readStatus: 'complete' });
+      expect(client.getSnapshot().items.filter((item) => item.kind === 'turn_result')).toEqual([
+        expect.objectContaining({ operationId: clear.operationId, result: { kind: 'notice', message: clearNotice } }),
+      ]);
+      expect(app.lastFrame()).toContain(clearNotice);
+      expect(app.lastFrame()).toContain(verifyLabel);
+    });
+    expect(app.lastFrame()).not.toContain('Quint diagnostics before the clear');
+    app.stdin.write('\x1b[A');
+    app.stdin.write('\r');
+    await waitFor(() => expect(submissions).toHaveBeenCalledTimes(3));
+    expect(submissions.mock.calls[2]?.[0]).toEqual({ kind: 'approve_summary', conversationId: id, revision });
+    expect(await submissions.mock.results[2]?.value).toMatchObject({ kind: 'accepted' });
+    await fixture.settled();
+    expect(registration.mock.calls[0]?.[0].specifications).toEqual(verified);
+    expect((await fixture.store.read(id))?.record.approval).toMatchObject({ revision, state: 'registered' });
+  } finally { finish.resolve(); reconnect.resolve(); await fixture.settled(); }
+});
+
 function toolReply(message = 'Tool turn finished') {
   return { persona: 'manager', status: 'done' as const, content: '', timestamp: new Date(),
     structuredOutput: { message, summary: null } };

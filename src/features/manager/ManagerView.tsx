@@ -80,7 +80,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
   const summaryOperation = useRef<string | null>(null);
   const clearOperation = useRef<string | null>(null);
   const active = useRef(false);
-  const proposalOperation = useRef<{ operationId: string | null } | null>(null);
+  const proposalOperation = useRef<{ conversationId: string; operationId: string | null; acceptedSequence?: number } | null>(null);
   const selected = useRef(false);
   const mounted = useRef(true);
   const exiting = useRef(false);
@@ -152,7 +152,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     const content = tools.transcript(entry);
     if (mounted.current && content !== undefined) setEntries((previous) => [...previous, { role: 'tool', content: toDisplayText(content) }]);
   };
-  const send = async (command: ConversationCommand, onAccepted?: (id: string) => void): Promise<string | null> => {
+  const send = async (command: ConversationCommand, onAccepted?: (id: string, acceptedSequence?: number) => void): Promise<string | null> => {
     submitting.current++;
     setSending(true);
     try {
@@ -299,7 +299,17 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
             if (!item.pending || current.state?.running?.operationId === item.operationId) appendUserMessage(item);
           } else if (item.kind === 'tool_history') {
             for (const entry of item.history.history.entries) appendTool(entry);
-          } else if (item.kind === 'turn_result') appendResult(item.result, item.operationId);
+          } else if (item.kind === 'turn_result') {
+            const proposal = proposalOperation.current;
+            // /clear は同じ会話の人の操作を追い越さず、完了すると古い結果が履歴から省かれる。
+            if (proposal?.acceptedSequence !== undefined && proposal.conversationId === current.state?.conversationId
+              && item.acceptedSequence > proposal.acceptedSequence && item.result.kind === 'notice'
+              && current.items.some((message) => message.kind === 'user_message' && message.operationId === item.operationId
+                && message.message.trim() === CLEAR_COMMAND)) {
+              proposalOperation.current = null;
+            }
+            appendResult(item.result, item.operationId);
+          }
         }
       }
       const state = current.state;
@@ -349,10 +359,10 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     if (current.connection !== 'connected' || current.readStatus !== 'complete'
       || isRegistering(current) || current.state?.pending?.revision !== revision) return;
     const conversationId = current.state.conversationId;
-    proposalOperation.current = { operationId: null };
+    proposalOperation.current = { conversationId, operationId: null };
     resetChoice();
-    const accepted = await send({ kind, revision, conversationId }, (operationId) => {
-      proposalOperation.current = { operationId };
+    const accepted = await send({ kind, revision, conversationId }, (operationId, acceptedSequence) => {
+      proposalOperation.current = { conversationId, operationId, acceptedSequence };
     });
     if (accepted === null) proposalOperation.current = null;
   };
