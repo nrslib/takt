@@ -99,6 +99,16 @@ async function execute(config: WorkflowConfig, stepName: string, ruleIndex: numb
 }
 
 describe('shipped development completion and remediation routes', () => {
+  it.each(['ja', 'en'] as const)('%s gives development planning only a test-writing route and an abort route', async (language) => {
+    const config = load(language, 'development-core');
+    const plan = config.steps.find(step => step.name === 'plan');
+    expect(plan?.rules?.map(rule => rule.next)).toEqual(['write_tests', 'ABORT']);
+
+    start(config, 'plan');
+    expect((await execute(config, 'plan', 1)).nextStep).toBe('ABORT');
+    expect(engine?.getState().status).toBe('aborted');
+  });
+
   it.each(variants(['development-core', 'simple-core', 'simple']))('$language/$name returns blocked test creation to planning before it resumes', async ({ language, name }) => {
     const config = load(language, name);
     for (const [ruleIndex, nextStep] of [[0, 'implement'], [1, 'implement'], [2, 'plan']] as const) {
