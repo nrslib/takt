@@ -7,6 +7,7 @@ import { stringify as stringifyYaml } from 'yaml';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { chromium, type Browser } from 'playwright';
 import type { WebChatService, WebChatSessionDescription } from '../features/web-ui/chat.js';
+import type { DashboardState } from '../features/web-ui/director-api.js';
 import { registerProject } from '../infra/config/global/projectRegistry.js';
 import { CentralTaskRepository } from '../infra/task/centralStateRepository.js';
 import { createWebUiServer, listenWebUiServer } from '../features/web-ui/server.js';
@@ -420,6 +421,19 @@ function browserExecutablePath(): string | undefined {
   if (hostBrowser !== undefined) return hostBrowser;
   const bundledPath = chromium.executablePath();
   return existsSync(bundledPath) ? bundledPath : undefined;
+}
+
+async function closeBrowserFixture(
+  browser: Browser | undefined,
+  server: Awaited<ReturnType<typeof createWebUiServer>> | undefined,
+): Promise<void> {
+  await browser?.close();
+  if (server?.listening === true) {
+    server.closeAllConnections();
+    await new Promise<void>((resolve, reject) => {
+      server.close((error) => error === undefined ? resolve() : reject(error));
+    });
+  }
 }
 
 function createDocument() {
@@ -986,17 +1000,96 @@ describe('Web UI Retry 本番 DOM 経路', () => {
           .toBe(BROWSER_LITERAL_RETRY_MESSAGE.split('\n').length);
         expect(pageErrors).toEqual([]);
       } finally {
-        await browser?.close();
-        if (server?.listening === true) {
-          server.closeAllConnections();
-          await new Promise<void>((resolvePromise, rejectPromise) => {
-            server?.close((error) => error === undefined
-              ? resolvePromise()
-              : rejectPromise(error));
-          });
-        }
+        await closeBrowserFixture(browser, server);
         rmSync(globalConfigDirectory, { recursive: true, force: true });
         rmSync(projectDirectory, { recursive: true, force: true });
+      }
+    },
+  );
+
+  browserRegressionTest.each([404, 409])(
+    'reports an Inbox refresh failure and recovers with a Manager conversation returning HTTP %i',
+    async (managerStatus) => {
+      const executablePath = browserExecutablePath();
+      if (executablePath === undefined) {
+        throw new Error('A Chrome or Playwright browser executable is required for this regression test');
+      }
+      const globalConfigDirectory = mkdtempSync(join(tmpdir(), 'takt-browser-inbox-'));
+      let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+      let browser: Browser | undefined;
+      try {
+        server = await createWebUiServer({
+          globalConfigDirectory,
+          launch: async () => { throw new Error('The Inbox browser test does not launch tasks'); },
+        });
+        const origin = await listenWebUiServer(server, 0);
+        browser = await chromium.launch({ executablePath, headless: true });
+        const page = await browser.newPage({ viewport: { width: 390, height: 760 }, isMobile: true, hasTouch: true });
+        page.setDefaultTimeout(10_000);
+
+        const manager = { id: `manager-${'a'.repeat(64)}`, name: 'Inbox test workspace', repositories: [] };
+        const previousQuestion = { id: 'b'.repeat(64), kind: 'question', body: 'Question before refresh' } as const;
+        const latestQuestion = { id: 'c'.repeat(64), kind: 'question', body: 'Question after recovery' } as const;
+        const conversationError = `Manager conversation unavailable (${managerStatus})`;
+        const inventoryError = 'Inventory request temporarily unavailable';
+        const previousMessage = 'Previous Manager message';
+        const draft = 'Draft saved in the Manager conversation';
+        let phase: 'initial' | 'failed' | 'recovered' = 'initial';
+        await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => {
+          const target = new URL(route.request().url()).searchParams.get('target');
+          if (target === manager.id && phase !== 'initial') {
+            return route.fulfill({ status: managerStatus, json: { error: conversationError } });
+          }
+          if (target === null && phase === 'failed') {
+            return route.fulfill({ status: 503, json: { error: inventoryError } });
+          }
+          const state: DashboardState = {
+            inventory: {
+              managers: [manager], goals: [], inquiries: [phase === 'recovered' ? latestQuestion : previousQuestion],
+              running: false, incomplete: false,
+            },
+            conversation: target === null ? undefined : {
+              messages: [{ id: 'message-1', sequence: 1, role: 'assistant', text: target === manager.id ? previousMessage : 'Director message' }],
+              next: null, running: false, incomplete: false, proposal: null,
+            },
+          };
+          return route.fulfill({ json: state });
+        });
+        await page.route('**/api/director/workers', (route) => route.fulfill({ json: { workers: [] } }));
+        await page.route(/\/api\/director\/log\?/u, (route) => route.fulfill({ json: { status: 'empty' } }));
+
+        await page.goto(origin);
+        await page.getByRole('button', { name: 'Agents', exact: true }).click();
+        await page.getByRole('button', { name: 'Inbox test workspace Manager' }).click();
+        await page.getByRole('button', { name: '会話を開く' }).click();
+        const message = page.getByRole('log', { name: '会話ログ' }).getByText(previousMessage);
+        await message.waitFor();
+        const composer = page.getByRole('textbox', { name: 'メッセージ' });
+        await composer.fill(draft);
+        await page.getByRole('button', { name: /^Inbox/u }).click();
+        const inbox = page.getByRole('dialog', { name: 'Inbox' });
+        const inboxError = inbox.getByRole('status').filter({ hasText: inventoryError });
+        await inbox.getByText(previousQuestion.body).waitFor();
+        expect(await inboxError.count()).toBe(0);
+
+        phase = 'failed';
+        await inboxError.waitFor();
+        expect(await inbox.getByText(previousQuestion.body).isVisible()).toBe(true);
+
+        phase = 'recovered';
+        await inbox.getByText(latestQuestion.body).waitFor();
+        expect(await inboxError.count()).toBe(0);
+        expect(await inbox.getByText(previousQuestion.body).count()).toBe(0);
+
+        await page.keyboard.press('Escape');
+        await inbox.waitFor({ state: 'hidden' });
+        expect(await message.isVisible()).toBe(true);
+        expect(await composer.inputValue()).toBe(draft);
+        expect(await page.getByText(conversationError, { exact: true }).isVisible()).toBe(true);
+        expect(await page.getByRole('button', { name: '送信', exact: true }).isDisabled()).toBe(true);
+      } finally {
+        await closeBrowserFixture(browser, server);
+        rmSync(globalConfigDirectory, { recursive: true, force: true });
       }
     },
   );

@@ -7,6 +7,8 @@ import { pollWhileVisible } from '../shared/poll-while-visible.js';
 
 type Feedback = { message: string; retry: boolean; conversationUnavailable?: true };
 type DashboardFeedback = { version: number; feedback: Feedback; inboxFailure?: { key: string; version: number; message: string } };
+type DashboardReadResult = { kind: 'state'; data: DashboardState; feedback: Feedback }
+  | { kind: 'inbox-failure'; feedback: Feedback; message: string };
 type WorkerSnapshot = { workers: readonly Worker[]; availability: WorkerAvailability };
 export type GoalChat = { goalId: string; recipient: 'manager' | 'director' };
 export type ScopedCursor = { scope: string; cursor: HistoryCursor };
@@ -15,9 +17,13 @@ const EMPTY_INVENTORY: Inventory = { managers: [], goals: [], inquiries: [], run
 const EMPTY_WORKERS: WorkerSnapshot = { workers: [], availability: 'loading' };
 const LOADING: Feedback = { message: '読み込み中', retry: false };
 
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
 async function readDashboard(target: string | null, before: HistoryCursor | null, managerGoal: string | undefined,
   signal: AbortSignal, board: boolean, onConversationUnavailable: (feedback: Feedback) => void
-): Promise<{ data: DashboardState; feedback: Feedback }> {
+): Promise<DashboardReadResult> {
   let data: DashboardState;
   try {
     data = await getDirectorState(target, before, signal, board);
@@ -27,13 +33,18 @@ async function readDashboard(target: string | null, before: HistoryCursor | null
     const directManager = managerGoal === undefined;
     const feedback: Feedback = { message: error.message, retry: true, conversationUnavailable: directManager ? true : undefined };
     if (directManager) onConversationUnavailable(feedback);
-    // An outdated Manager target can fail before the state includes the new assignment and inquiries.
-    data = await getDirectorState(null, null, signal, board);
+    try {
+      // An outdated Manager target can fail before the state includes the new assignment and inquiries.
+      data = await getDirectorState(null, null, signal, board);
+    } catch (inventoryError) {
+      if (!directManager) throw inventoryError;
+      return { kind: 'inbox-failure', feedback, message: `Inboxを更新できませんでした（${errorMessage(inventoryError)}）。` };
+    }
     if (directManager || data.inventory.goals.some(({ id, managerId }) => id === managerGoal && managerId === target)) {
-      return { data, feedback };
+      return { kind: 'state', data, feedback };
     }
   }
-  return { data, feedback: {
+  return { kind: 'state', data, feedback: {
     message: data.inventory.incomplete || data.conversation?.incomplete ? '一部のデータを読み込めませんでした。' : '', retry: false,
   } };
 }
@@ -59,31 +70,32 @@ export function useDashboardData(conversation: { target: string } | GoalChat | n
   const inboxError = inboxFailure?.key === requestKey && inboxFailure.version === version ? inboxFailure.message : undefined;
 
   useEffect(() => pollWhileVisible(async (signal) => {
-    let conversationError: string | undefined;
     try {
       if (!initialized.current) {
         await getSession(signal);
         if (signal.aborted) return;
         initialized.current = true;
       }
-      const { data, feedback } = await readDashboard(target, before, managerGoal, signal, observingBoard, (failure) => {
-        conversationError = failure.message;
-        setFeedback((current) => ({ ...current, version, feedback: failure }));
+      const result = await readDashboard(target, before, managerGoal, signal, observingBoard, (feedback) => {
+        setFeedback((current) => ({ ...current, version, feedback }));
       });
       if (signal.aborted) return;
+      if (result.kind === 'inbox-failure') {
+        setFeedback({
+          version,
+          feedback: result.feedback,
+          inboxFailure: { key: requestKey, version, message: result.message },
+        });
+        return;
+      }
+      const { data, feedback } = result;
       setSnapshot((current) => feedback.conversationUnavailable && current?.scope === scope
         ? { ...current, data: { ...current.data, inventory: data.inventory } }
         : { key: requestKey, scope, data });
       setFeedback({ version, feedback });
     } catch (error) {
       if (!signal.aborted) {
-        const reason = error instanceof Error ? error.message : String(error);
-        setFeedback((current) => ({
-          version,
-          feedback: { message: conversationError ?? reason, retry: true },
-          inboxFailure: conversationError === undefined ? current.inboxFailure
-            : { key: requestKey, version, message: `Inboxを更新できませんでした（${reason}）。` },
-        }));
+        setFeedback((current) => ({ ...current, version, feedback: { message: errorMessage(error), retry: true } }));
         if (observingAgents) setWorkers((current) => ({ workers: current.workers, availability: 'unavailable' }));
       }
       return;
