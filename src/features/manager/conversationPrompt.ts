@@ -62,11 +62,17 @@ export function buildManagerTurnPrompt(input: {
       });
       break;
     case 'director_message':
-      kind = event.inquiryAnswer === undefined ? `director_message_${event.origin ?? 'unknown'}` : 'inquiry_answered';
-      body = JSON.stringify(event.inquiryAnswer === undefined ? { text: event.text, origin: event.origin ?? 'unknown', directorConversationId: event.directorConversationId,
-        ...(event.registration === undefined ? {} : { registration: proposalForPrompt(event.registration) }),
-        ...(event.repositoryDirectory === undefined ? {} : { repositoryDirectory: event.repositoryDirectory }) }
-        : { goalId: null, ...event.inquiryAnswer });
+      if (event.inquiryAnswer !== undefined) {
+        kind = 'inquiry_answered';
+        body = JSON.stringify({ goalId: null, ...event.inquiryAnswer });
+      } else {
+        const origin = event.origin ?? 'unknown';
+        kind = event.registration === undefined ? `director_message_${origin}` : 'director_goal_registration';
+        body = JSON.stringify({ origin, directorConversationId: event.directorConversationId,
+          ...(event.registration === undefined ? { text: event.text } : { registration: proposalForPrompt(event.registration) }),
+          ...(event.repositoryDirectory === undefined ? {} : { repositoryDirectory: event.repositoryDirectory }),
+        });
+      }
       break;
     case 'manager_result':
       body = JSON.stringify(event);

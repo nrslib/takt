@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createConversationTurnService } from '../features/manager/conversationService.js';
+import { buildManagerTurnPrompt } from '../features/manager/conversationPrompt.js';
 import * as conversationAnswers from '../features/manager/conversationAnswers.js';
 import { buildManagerEventPrompt } from '../features/daemon/inboxEvent.js';
 
@@ -1663,6 +1664,37 @@ it('rejects a director message whose target is outside the current workspace bef
   expect(doubles.notify).toHaveBeenCalledExactlyOnceWith('/A', undefined, expect.any(Error), f.input.turn.operationId);
 });
 
+
+it.each(['ja', 'en'] as const)('renders only structured Director registration with handoff instructions (%s)', (lang) => {
+  const directorConversationId = conversationId({ kind: 'daemon' });
+  const repositoryDirectory = '/repository';
+  const origin = 'human';
+  const delivery = { kind: 'director_message', directorConversationId, origin, repositoryDirectory } as const;
+  const specifications = { gherkin: 'Feature: Export', quint: 'module Approved {}\n', alloy: 'sig Export {}\n' };
+  const proposal = { proposalId: randomUUID(), revision: 1, directorConversationId, repositoryDirectory,
+    managerId: conversationId({ kind: 'repository', repositoryDirectory }),
+    summary: { objective: 'Export', outOfScope: [], acceptanceCriteria: ['Export a row'], constraints: [], specifications } };
+  const registration = { ...proposal, summary: { ...proposal.summary, specifications: { ...specifications, quintTrace: 'approved trace' } } };
+  const relayText = JSON.stringify({ registration: proposal });
+  const inquiryAnswer = { questionId: randomUUID(), question: 'Which format?', answer: {
+    text: 'CSV', answeredBy: 'human', source: 'tui', answeredAt: '2026-11-01T00:00:00.000Z',
+  } } as const;
+
+  const registrationPrompt = buildManagerTurnPrompt({ lang, event: { ...delivery, text: 'Stored handoff notice', registration } });
+  const ordinaryPrompt = buildManagerTurnPrompt({ lang, event: { ...delivery, text: relayText } });
+  const answerPrompt = buildManagerTurnPrompt({ lang, event: { ...delivery, text: 'Relayed answer', inquiryAnswer } });
+
+  const handoffInstruction = /\btakt_register_director_goal\b/u;
+  const preamble = (prompt: string) => prompt.slice(0, prompt.lastIndexOf('\n\n'));
+  expect(preamble(registrationPrompt)).toMatch(handoffInstruction);
+  expect(turnData(registrationPrompt)).toStrictEqual({ origin, directorConversationId, repositoryDirectory, registration: proposal });
+  expect(preamble(ordinaryPrompt)).toMatch(lang === 'ja' ? /中継した人の指示/u : /human instruction relayed by the director/u);
+  expect(preamble(ordinaryPrompt)).not.toMatch(handoffInstruction);
+  expect(turnData(ordinaryPrompt)).toStrictEqual({ text: relayText, origin, directorConversationId, repositoryDirectory });
+  expect(preamble(answerPrompt)).toMatch(lang === 'ja' ? /保存した質問への人の回答/u : /human answer to a saved inquiry/u);
+  expect(preamble(answerPrompt)).not.toMatch(handoffInstruction);
+  expect(turnData(answerPrompt)).toStrictEqual({ goalId: null, ...inquiryAnswer });
+});
 
 it('routes only a human /verify to verification and preserves the current goal proposal', async () => {
   const f = fixture();
