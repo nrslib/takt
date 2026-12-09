@@ -417,7 +417,7 @@ export class DaemonDispatcher implements DaemonIngress, DaemonBus {
       const turn = { conversationId: event.conversationId, operationId: event.operationId, generation: ++this.generation };
       this.active.set(event.conversationId, this.newTurn(event, turn));
       this.queues.markStarted(event.eventId);
-      effects.push(effect(async () => { await this.dependencies.conversations.begin(turn); await this.dependencies.store.markStarted(event.eventId, turn); }, (result) => ({ kind: 'start_saved', turn, result })));
+      effects.push(effect(async () => { await this.dependencies.conversations.begin(turn, event.event); await this.dependencies.store.markStarted(event.eventId, turn); }, (result) => ({ kind: 'start_saved', turn, result })));
     }
   }
 

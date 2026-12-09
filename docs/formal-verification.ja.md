@@ -128,4 +128,4 @@ Manager と Director の `/make-goal` は、実装ゴールの登録案を Gherk
 
 開発・実装のゴールには、観測可能な振る舞いのうち、解釈を誤ると結果が変わる重要なものを Gherkin で記述します。同じ期待結果を受け入れ条件にも重ねて書きません。Gherkin のキーワードは英語で、説明は日本語にできます。調査・文書・運用など、実装を成果物としないゴールには Gherkin を付けません。
 
-Manager に登録案があるときの `/verify` は、その版に含まれる Quint や Alloy の本文を検査します。登録案は変わりません。登録案がなければ従来どおり現在の合意から仕様を生成して検査でき、`assistant.formal_spec.mode` の既定回答に従います。`comments` と `model_check_timeout_seconds` は対象リポジトリの設定を使用します。
+Manager の対話で `/verify` を実行すると、`assistant.formal_spec.mode` の既定回答に従って現在の合意から形式仕様を生成し検査します。登録案は変わりません。`comments` と `model_check_timeout_seconds` は対象リポジトリの設定を使用します。

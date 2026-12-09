@@ -521,7 +521,6 @@ director:
 manager:
   verifyRepositoryRequired: "Which repository should be verified? Specify the repository, create a proposal with /make-goal, and run /verify again."
   verifyProposalRevision: "Verification for proposal revision {revision}"
-  verifyProposalNoSpecifications: "This proposal has no Quint or Alloy specification."
   verifyProposalQuintGenerationFailed: "Could not generate a Quint specification for this proposal."
   verifyProposalQuintAdded: "Saved the verified Quint source and replay trace in proposal revision {revision}. Review it before registering the goal."
   verifyProposalInterruptHint: "Esc Interrupt Quint verification"

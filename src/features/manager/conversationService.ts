@@ -39,7 +39,7 @@ import { createWorkspaceManagerContext } from './startupResolution.js';
 import { notifyManagerTurnFailure } from './turnFailureNotification.js';
 import { getLabel } from '../../shared/i18n/index.js';
 import { resolveFormalSpecConfigurationWithoutPrompt } from '../interactive/taskInstructionFormat.js';
-import { verifyQuintProposal, verifySavedProposalSpecifications } from './proposalFormalVerification.js';
+import { verifyQuintProposal } from './proposalFormalVerification.js';
 import { reconcileLostRun } from '../daemonTurn/reconcileLostRun.js';
 import { isGoalPatrolCandidate } from '../../infra/goals/activity.js';
 import { readWatchTasks, type WatchTask } from '../daemon/watchers/state.js';
@@ -206,11 +206,6 @@ export function createConversationTurnService(configDirectory: string, runtime: 
             kind: 'reply', message: getLabel('manager.verifyRepositoryRequired', language),
           } };
           if (!assignment.repositoryDirectories.includes(verificationRepository)) throw new ConversationError('invalid_assignment');
-          if (priorPending !== null) {
-            const message = await verifySavedProposalSpecifications(priorPending, language, io.signal);
-            io.signal.throwIfAborted();
-            return { kind: 'completed', result: { kind: 'reply', message } };
-          }
           verification = { repositoryDirectory: verificationRepository,
             ...resolveFormalSpecConfigurationWithoutPrompt(verificationRepository) };
           if (!verification.mode) return { kind: 'completed', result: {

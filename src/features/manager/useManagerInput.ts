@@ -46,7 +46,7 @@ export function useManagerInput({
 }): void {
   const { abortTarget } = abortConfirmation;
   const { answerTarget, discussion, finishDiscussion } = questionAnswer;
-  const { pending, setPending } = summaryApproval;
+  const { pending } = summaryApproval;
   const editDraft = (next: EditorState): void => {
     if (!registering.current && pending !== null
       && answerTarget === null && discussion === null && !selection.isOpen() && abortTarget === null
@@ -114,7 +114,6 @@ export function useManagerInput({
     }
     if (active.current && key.escape) {
       abortTurn();
-      setPending(null);
       return;
     }
     if (registering.current && key.escape) {

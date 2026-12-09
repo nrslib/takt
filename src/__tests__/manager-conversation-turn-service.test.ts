@@ -1536,13 +1536,9 @@ it('routes only a human /verify to verification and preserves the current goal p
   } };
   f.input.state.pending = pending;
   f.input.event.event = humanMessage('/verify');
-  vi.mocked(runFormalSpecVerification).mockResolvedValue({ verdict: 'passed', verificationStarted: true,
-    quint: { status: 'passed' }, alloy: { status: 'skipped' } });
   const outcome = await f.service.execute(f.input, f.io);
   expect(outcome).toMatchObject({ kind: 'completed', result: { kind: 'reply' } });
-  expect(f.execute).not.toHaveBeenCalled();
-  expect(runFormalSpecVerification).toHaveBeenCalledWith({ quint: ['module csv {}'], alloy: [] }, '/repository',
-    { abortSignal: f.io.signal, modelCheckTimeoutSeconds: 42 });
+  expect(f.execute).toHaveBeenCalledWith(expect.objectContaining({ verify: { repositoryDirectory: '/repository', mode: true, comments: false, modelCheckTimeoutSeconds: 42 } }));
   expect(outcome.change?.proposal).toBeUndefined();
   for (const [request] of f.request.mock.calls) if (request.kind === 'save_conversation') expect(request.change.proposal).toBeUndefined();
 
@@ -1607,36 +1603,25 @@ it.each(['epic_verification_result', 'epic_completed'] as const)('settles %s wit
   expect(f.execute).not.toHaveBeenCalled();
 });
 
-it.each([true, false])('checks only the saved specification in the proposal repository when mode=%s', async (mode) => {
+it.each([true, false])('uses the proposed repository settings rather than the workspace first repository when enabled=%s', async (mode) => {
   const f = await workspaceVerificationFixture(['/A', '/B']);
   doubles.formalSpec.mockImplementation((directory: string) => ({ mode: directory === '/B' ? mode : !mode, comments: false, modelCheckTimeoutSeconds: 42 }));
-  const alloy = '\n// exact source\r\nsig Export {}';
+  if (!mode) f.resolve.mockRejectedValue(new Error('runtime initialization failed'));
   f.input.state.pending = { revision: f.input.state.revision, repositoryDirectory: '/B', summary: {
-    objective: 'Export', outOfScope: [], acceptanceCriteria: ['Check specifications'], constraints: [], specifications: { alloy },
+    objective: 'Export', outOfScope: [], acceptanceCriteria: ['Check specifications'], constraints: [],
   } };
-  vi.mocked(runFormalSpecVerification).mockResolvedValue({ verdict: 'passed', verificationStarted: true,
-    quint: { status: 'skipped' }, alloy: { status: 'passed' } });
-  const outcome = await f.service.execute(f.input, f.io);
-  expect(outcome).toMatchObject({ kind: 'completed', result: { kind: 'reply',
-    message: expect.stringContaining(String(f.input.state.revision)) } });
-  expect(outcome.change).toBeUndefined();
+  expect(await f.service.execute(f.input, f.io)).toMatchObject({ kind: 'completed', result: { kind: 'reply' } });
   expect(doubles.formalSpec).toHaveBeenCalledExactlyOnceWith('/B');
-  expect(runFormalSpecVerification).toHaveBeenCalledExactlyOnceWith({ quint: [], alloy: [alloy] }, '/B',
-    { abortSignal: f.io.signal, modelCheckTimeoutSeconds: 42 });
-  expect(f.resolve).not.toHaveBeenCalled();
-  expect(f.request).not.toHaveBeenCalled();
-});
-
-it('reports a proposal with no formal specification without generating an alternative', async () => {
-  const f = await workspaceVerificationFixture(['/A', '/B']);
-  f.input.state.pending = { revision: f.input.state.revision, repositoryDirectory: '/B', summary: {
-    objective: 'Export', outOfScope: [], acceptanceCriteria: ['Check specifications'], constraints: [], specifications: { gherkin: 'Feature: Export' },
-  } };
-  const result = await f.service.execute(f.input, f.io);
-  expect(result).toMatchObject({ kind: 'completed', result: { kind: 'reply',
-    message: expect.stringContaining('This proposal has no Quint or Alloy specification.') } });
-  expect(runFormalSpecVerification).not.toHaveBeenCalled();
-  expect(f.resolve).not.toHaveBeenCalled();
+  if (mode) {
+    expect(f.execute).toHaveBeenCalledWith(expect.objectContaining({ verify: {
+      repositoryDirectory: '/B', mode, comments: false, modelCheckTimeoutSeconds: 42,
+    } }));
+  } else {
+    expect(f.resolve).not.toHaveBeenCalled();
+    expect(f.execute).not.toHaveBeenCalled();
+    expect(f.request).not.toHaveBeenCalled();
+  }
+  expect(f.input.state.pending.repositoryDirectory).toBe('/B');
 });
 
 it('rejects a role-generated or externally supplied trace before it can be approved', async () => {

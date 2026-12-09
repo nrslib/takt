@@ -1,3 +1,6 @@
+import * as proposalVerification from '../features/manager/proposalFormalVerification.js';
+import * as directorManagers from '../features/director/managers.js';
+import { makeGoalRequest } from '../features/manager/goalProposalRequest.js';
 import { connectConversationIpc } from '../features/daemon/conversationReadiness.js';
 import { ConversationStateStore } from '../infra/daemon/conversationStateStore.js';
 import * as daemonFiles from '../infra/daemon/privateFile.js';
@@ -194,6 +197,58 @@ it.each((['Manager', 'Director'] as const).flatMap((view) => [
     expect(chunks().join('')).toBe(expected);
     expect(outputs.mock.calls.filter(([output]) => output.kind === 'result')).toHaveLength(1);
   } finally { finish.resolve(); await fixture.settled(); }
+});
+
+it.each(['Manager', 'Director'] as const)('can interrupt Quint verification in %s using the daemon state and preserves the displayed proposal', async (view) => {
+  const release = deferred<void>();
+  const verify = vi.spyOn(proposalVerification, 'verifyQuintProposal').mockImplementation(async (_proposal, _cwd, _lang, signal) => {
+    signal.addEventListener('abort', () => release.resolve(), { once: true });
+    await release.promise;
+    signal.throwIfAborted();
+    return { message: 'Quint finished' };
+  });
+  if (view === 'Director') {
+    client.close();
+    const managerId = conversationId({ kind: 'repository', repositoryDirectory: repository });
+    vi.spyOn(directorManagers, 'resolveDirectorManager').mockResolvedValue(assignment);
+    doubles.resolve.mockResolvedValue({ provider: 'mock', model: null, language: 'en', contextKey: 'director', executor: {
+      execute: async () => ({ message: 'Proposal ready', summary: {
+        objective: 'Export CSV', acceptanceCriteria: ['Export a row'], constraints: [], outOfScope: [],
+        repositoryDirectory: repository, managerId,
+      }, sessionId: 'director', assignment: undefined }),
+    } });
+    client = new ConversationIpcClient({ kind: 'daemon' }, { provider: 'mock' });
+  }
+  await client.connect(); await complete();
+  if (view === 'Director') {
+    expect(await client.submit(makeGoalRequest('en'))).toMatchObject({ kind: 'accepted' });
+    await fixture.settled();
+  }
+  const app = view === 'Director'
+    ? render(createElement(DirectorView, { client, startedAt: Date.now(), lang: 'en', onExit() {} }))
+    : await snapshotView();
+  try {
+    await waitFor(() => expect(app.lastFrame()).toContain(getLabel('manager.verifyProposalQuintAction', 'en')));
+    const { pending, conversationId: currentId } = client.getSnapshot().state!;
+    expect(pending).not.toBeNull();
+    app.stdin.write('\x1b[A');
+    app.stdin.write('\x1b[A');
+    app.stdin.write('\r');
+    await waitFor(() => expect(verify).toHaveBeenCalledOnce());
+    await waitFor(() => expect(client.getSnapshot().state?.running?.kind).toBe('verify_summary_quint'));
+    await client.refresh(); await complete();
+    expect(client.getSnapshot().state?.running?.kind).toBe('verify_summary_quint');
+    await waitFor(() => expect(app.lastFrame()).toContain(view === 'Director'
+      ? getLabel('manager.verifyProposalInterruptHint', 'en') : getLabel('tui.ui.thinking', 'en')));
+    app.stdin.write('\x1b[27u');
+    await waitFor(() => expect(verify.mock.calls[0]![3].aborted).toBe(true));
+    await fixture.settled();
+    await waitFor(() => {
+      expect(client.getSnapshot().state).toMatchObject({ pending, running: null, interrupted: true });
+      expect(app.lastFrame()).toContain(getLabel('manager.verifyProposalQuintAction', 'en'));
+    });
+    expect((await fixture.store.read(currentId))?.state.pending).toEqual(pending);
+  } finally { release.resolve(); await fixture.settled(); }
 });
 
 function toolReply(message = 'Tool turn finished') {

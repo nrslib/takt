@@ -521,7 +521,6 @@ director:
 manager:
   verifyRepositoryRequired: "どのリポジトリの仕様を検証しますか？対象を伝えて /make-goal で登録案を作成し、もう一度 /verify を実行してください。"
   verifyProposalRevision: "登録案の版 {revision} の検証結果"
-  verifyProposalNoSpecifications: "この登録案には Quint または Alloy の仕様がありません。"
   verifyProposalQuintGenerationFailed: "登録案から Quint の仕様を生成できませんでした。"
   verifyProposalQuintAdded: "検証した Quint の本文とトレースを登録案の版 {revision} に反映しました。登録する前に確認してください。"
   verifyProposalInterruptHint: "Esc Quint の検証を中断"

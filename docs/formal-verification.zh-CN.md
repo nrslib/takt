@@ -130,4 +130,4 @@ Manager 和 Director 的 `/make-goal` 会为实施目标准备以 Gherkin 为主
 
 开发和实现目标使用 Gherkin 描述误解后会改变实现结果的重要可观察行为，不在验收条件中重复相同的预期结果。Gherkin 关键字使用英语，描述可以使用对话语言。研究、文档、运维等不以实现为交付物的目标不使用 Gherkin。
 
-当 Manager 有待定提案时，`/verify` 只检查该版本已有的 Quint 或 Alloy 正文，保留提案内容。没有待定提案时，`/verify` 仍可按 `assistant.formal_spec.mode` 的默认回答从当前共识生成并检查规格。`comments` 和 `model_check_timeout_seconds` 使用目标仓库的设置。
+在 Manager 对话中执行 `/verify`，会按照 `assistant.formal_spec.mode` 的默认回答，从当前共识生成并检查形式规格。注册提案保持不变。`comments` 和 `model_check_timeout_seconds` 使用目标仓库的设置。

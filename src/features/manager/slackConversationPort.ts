@@ -5,7 +5,7 @@ import type { GoalQuestion } from '../../infra/goals/schema.js';
 import type { ManagerAssignment } from './startupResolution.js';
 import { randomUUID } from 'node:crypto';
 import { conversationId } from '../../infra/conversations/identity.js';
-import type { ConversationAssignment } from '../../infra/conversations/schema.js';
+import type { ConversationAssignment, PendingSummary } from '../../infra/conversations/schema.js';
 import type { SlackClient, SlackThread } from '../../infra/slack/client.js';
 import { getLabel } from '../../shared/i18n/index.js';
 import { containsSlackPrBodyCommand, escapeSlackMentions, SLACK_MARKDOWN_LIMIT } from '../../shared/utils/slackText.js';
@@ -29,7 +29,8 @@ export interface SlackEndpoint extends SlackThread { teamId: string; userId: str
 export function createSlackConversationPort(options: {
   repositoryDirectory: string; configDirectory: string; resolveAssignment(): Promise<ManagerAssignment>; channelId: string; input: ConversationInput; client: SlackClient; language: 'ja' | 'en';
 }) {
-  const targets = new Map<string, { endpoint: SlackEndpoint; attachmentId: string; conversationId: string; makeGoal: boolean }>();
+  const targets = new Map<string, { endpoint: SlackEndpoint; attachmentId: string; conversationId: string; makeGoal: boolean;
+    verificationRevision?: number; verifiedProposal?: PendingSummary }>();
   const attachments = new Set<string>();
   const bindings = new SlackInquiryBindings(options.configDirectory, options.repositoryDirectory);
   const inquiryDelivery = createSlackInquiryDelivery({ ...options, bindings, source: 'Manager' });
@@ -38,6 +39,13 @@ export function createSlackConversationPort(options: {
   };
   let accepting = true;
   const detach = (id: string): void => { attachments.delete(id); options.input.detach(id); };
+  const postProposal = async (endpoint: SlackEndpoint, id: string, pending: PendingSummary) => {
+    for (const message of buildSlackGoalProposal(id, pending, options.language)) {
+      const result = await options.client.postThreadMessage(endpoint, message.text, message.blocks);
+      if (result.kind !== 'delivered') return result;
+    }
+    return { kind: 'delivered' } as const;
+  };
   const ownsInquiry = (target: QuestionTarget, assignment: ConversationAssignment): boolean => target.goalId === null
     ? conversationId(target.owner) === conversationId(assignment)
     : target.repositoryDirectory === options.repositoryDirectory;
@@ -105,23 +113,30 @@ export function createSlackConversationPort(options: {
         }
         if (output.kind === 'pending' && output.state.pending !== null && version.operationId !== null) {
           const target = targets.get(version.operationId);
-          if (target === undefined || !target.makeGoal || target.conversationId !== currentConversationId
+          if (target === undefined || target.conversationId !== currentConversationId
             || output.state.conversationId !== currentConversationId) return { kind: 'delivered' };
-          for (const message of buildSlackGoalProposal(currentConversationId, output.state.pending, options.language)) {
-            const result = await options.client.postThreadMessage(target.endpoint, message.text, message.blocks);
-            if (result.kind !== 'delivered') {
-              targets.delete(version.operationId);
-              detach(target.attachmentId);
-              return result;
-            }
+          if (target.verificationRevision !== undefined) {
+            // The pending state comes before the result, even when a stale submission failed.
+            if (output.state.pending.revision === target.verificationRevision + 1) target.verifiedProposal = output.state.pending;
+            return { kind: 'delivered' };
           }
-          return { kind: 'delivered' };
+          if (!target.makeGoal) return { kind: 'delivered' };
+          const result = await postProposal(target.endpoint, currentConversationId, output.state.pending);
+          if (result.kind !== 'delivered') {
+            targets.delete(version.operationId);
+            detach(target.attachmentId);
+          }
+          return result;
         }
         if (output.kind !== 'result' || version.operationId !== output.operationId) return { kind: 'delivered' };
         const target = targets.get(output.operationId);
         if (target === undefined || target.conversationId !== currentConversationId) return { kind: 'delivered' };
         targets.delete(output.operationId);
         try {
+          if (output.result.kind === 'reply' && target.verifiedProposal !== undefined) {
+            const posted = await postProposal(target.endpoint, currentConversationId, target.verifiedProposal);
+            if (posted.kind !== 'delivered') return posted;
+          }
           if (output.result.kind === 'goal_registered') {
             const goal = output.result.goal;
             return await options.client.postThreadMessage(target.endpoint, getLabel('manager.goalRegistered', options.language,
@@ -171,7 +186,8 @@ export function createSlackConversationPort(options: {
       if (submission.kind === 'accepted') {
         if (targets.has(submission.operationId)) return;
         ownedOperationId = submission.operationId;
-        targets.set(submission.operationId, { endpoint, attachmentId, conversationId: resolved.conversationId, makeGoal });
+        targets.set(submission.operationId, { endpoint, attachmentId, conversationId: resolved.conversationId, makeGoal,
+          ...(command.kind === 'verify_summary_quint' ? { verificationRevision: command.revision } : {}) });
         attachmentId = undefined;
         await options.client.postThreadMessage(endpoint, options.language === 'ja' ? '受け付けて保存しました。' : 'Accepted and saved.');
       } else {

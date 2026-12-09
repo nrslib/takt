@@ -527,6 +527,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     onExit: () => { void images.stop().then(onExit); }, contentWidth, canApprove,
     abortTurn: () => {
       const running = latest.current.state?.running;
+      if (running?.kind !== 'verify_summary_quint') setPending(null);
       if (running != null) void send({ kind: 'abort_turn', operationId: running.operationId, generation: running.generation }, () => {
         interruptedTurn.current = { operationId: running.operationId, generation: running.generation };
       });
@@ -543,7 +544,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
   const baseLabel = activityLabel ?? (state?.queuedMessageCount
     ? getLabel('manager.conversation.waiting', lang, { count: String(state.queuedMessageCount) })
     : summarizing ? getLabel('manager.summaryWorking', lang)
-    : running?.kind === 'turn' ? getLabel('tui.ui.thinking', lang) : ja ? '処理中' : 'Working');
+    : running?.kind === 'turn' || running?.kind === 'verify_summary_quint' ? getLabel('tui.ui.thinking', lang) : ja ? '処理中' : 'Working');
   const elapsed = clock.current === null ? undefined
     : formatElapsedTime(Math.max(0, Math.floor((Date.now() - (running?.startedAt ?? clock.current.startedAt)) / 1000)));
   const displayedActivity = elapsed === undefined ? baseLabel

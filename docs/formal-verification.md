@@ -128,4 +128,4 @@ Manager and Director use Gherkin for implementation proposals created with `/mak
 
 Development and implementation goals use Gherkin for important observable behavior where a misunderstanding would change the result. Do not repeat those expected outcomes in acceptance criteria. Gherkin keywords are English; descriptions may use the conversation language. Goals for research, documentation, operations, or other non-implementation work do not use Gherkin.
 
-When a Manager proposal is pending, `/verify` checks the existing Quint or Alloy source for that proposal revision. It makes no change to the proposal. With no proposal, `/verify` retains its exploratory behavior and uses the default answer from `assistant.formal_spec.mode`. The `comments` and `model_check_timeout_seconds` settings apply to the selected repository.
+In a Manager conversation, `/verify` generates and checks formal specifications from the current agreement according to the default answer in `assistant.formal_spec.mode`. This leaves any pending proposal unchanged. The `comments` and `model_check_timeout_seconds` settings apply to the selected repository.
