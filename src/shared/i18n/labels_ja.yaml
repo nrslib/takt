@@ -458,7 +458,6 @@ director:
   revisionBefore: "変更前の合意"
   revisionAfter: "変更後の合意"
   revisionApprove: "書き直しを承認する"
-  revisionHint: "↑ 承認 / ↓ 取り下げ / Enter 決定 / PgUp・PgDn スクロール / Esc 一覧へ"
   goalHandedOff: "承認済みの案を manager へ渡しました。登録結果は別途通知します。操作 ID: {id}"
   registrationCompleted: "manager の登録結果（{kind}）: {ids}"
   registrationFailed: "manager の登録に失敗しました。自動再試行は行いません。{reason}\n保存済み ID: {ids}"

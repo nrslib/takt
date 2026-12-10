@@ -34,8 +34,7 @@ export function DirectorProposalDialog({ proposals, lang }: {
         <Text inverse={view.detail.choice === 'dismiss_summary'}>{getLabel('director.dismissProposal', lang)}</Text>
       </>}
       <Text dimColor>{proposals.verifying ? getLabel('manager.verifyProposalInterruptHint', lang)
-        : proposals.canDecide && proposals.selected?.goalRevision !== undefined
-          ? getLabel('director.revisionHint', lang) : label(proposals.canDecide ? 'detailHint' : 'readOnlyHint')}</Text>
+        : label(proposals.canDecide ? 'detailHint' : 'readOnlyHint')}</Text>
     </>}
     {proposals.waiting && <Text dimColor>{label('waiting')}</Text>}
   </Box>;

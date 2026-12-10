@@ -627,6 +627,32 @@ it('keeps a revision proposal base fixed when its content is edited after anothe
   } finally { await f.close(); }
 });
 
+it('does not restore Quint or Alloy omitted from an edited goal revision', async () => {
+  const f = await goalRevisionFixture();
+  try {
+    const originalAgreement = { ...goalInput(), specifications: { gherkin: 'Feature: Original', quint: 'module original {}', alloy: 'sig Original {}' } };
+    const goal = await registerReservedGoal({ ...request(), ...originalAgreement });
+    const proposed = { ...revisedAgreement, specifications: { gherkin: 'Feature: Proposed', quint: 'module proposed {}', alloy: 'sig proposed {}' } };
+    const proposal = await proposeGoalRevision(f, goal, proposed);
+    const editedAgreement = { ...proposed, objective: 'Edited delivery agreement', specifications: {
+      gherkin: 'Feature: Edited', alloy: 'sig Retained {}' } };
+    f.directorExecute.mockResolvedValueOnce({ message: 'Edited the pending revision', proposalAction: {
+      kind: 'revise', proposalId: proposal.proposalId, revision: proposal.revision,
+    }, summary: { ...editedAgreement, managerId: f.managerId, repositoryDirectory: repository },
+    sessionId: undefined, assignment: undefined });
+
+    await f.submit({ kind: 'message', text: 'Edit the pending revision specifications' });
+    await f.daemon().settled();
+    const edited = (await f.daemon().store.read(conversationId({ kind: 'daemon' })))!.state.proposals[0]!;
+    expect(edited.summary.specifications).toEqual(editedAgreement.specifications);
+    expect(edited.summary.specifications).not.toHaveProperty('quint');
+
+    await f.submit(revisionDecision(edited));
+    await f.daemon().settled();
+    expect((await new GoalStore(repository).get(goal.id)).specifications).toEqual(editedAgreement.specifications);
+  } finally { await f.close(); }
+});
+
 it('reuses the exact reserved goal without another branch, goal or registration event', async () => {
   const created = await registerReservedGoal(request());
   const refs = git('for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads');

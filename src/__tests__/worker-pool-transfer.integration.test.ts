@@ -25,6 +25,8 @@ import { TaskRecordSchema } from '../infra/task/schema.js';
 import { RemoteAssignmentSchema, executionIdentity } from '../core/worker-pool/remoteProtocol.js';
 import { RemoteTaskLifecycle } from '../infra/task/remoteTaskLifecycle.js';
 import { TaskStore } from '../infra/task/store.js';
+import { GoalStore } from '../infra/goals/store.js';
+import { goalAgreement } from '../infra/goals/revision.js';
 import { LiveInterventionFileStore } from '../infra/workflow/live-intervention-store.js';
 import * as spawn from '../shared/utils/spawn.js';
 import { setExecutionSecrets } from '../shared/utils/execution-secrets.js';
@@ -32,6 +34,8 @@ import { StepExecutor, type StepExecutorDeps } from '../core/workflow/engine/Ste
 import { buildRunPaths } from '../core/workflow/run/run-paths.js';
 import { createInitialState } from '../core/workflow/engine/state-manager.js';
 import { writeReportFile } from '../core/workflow/report-writer.js';
+import { stageGoalSpecificationsForExecution } from '../features/tasks/execute/goalSpecificationContext.js';
+import { goalRecord } from './helpers/goal-fixtures.js';
 
 const sourceReadProbe = vi.hoisted(() => ({ paths: new Set<string>(), bytesRead: 0 }));
 vi.mock('node:fs/promises', async (importOriginal) => {
@@ -389,6 +393,46 @@ function fixture() {
   const destination = join(cwd, '.takt/runs/test-run');
   return { cwd, executionId, directory, source, destination, store: new RemoteExecutionStore(cwd, executionId) };
 }
+
+it('transfers and stages the complete goal agreement for a remote task', async () => {
+  const f = fixture();
+  const goal = { ...goalRecord(), specifications: { gherkin: 'Feature: Remote agreement', quint: 'module remote {}', alloy: 'sig Remote {}' } };
+  await new GoalStore(f.cwd).create(goal);
+  mkdirSync(join(f.cwd, '.takt/workflows'), { recursive: true });
+  writeFileSync(join(getGlobalConfigDir(), 'config.yaml'), 'provider: mock\n');
+  writeFileSync(join(f.cwd, '.takt/workflows/root.yaml'), 'name: root\nsteps:\n  - name: work\n    instruction: Work\n    rules:\n      - condition: when(true)\n        next: COMPLETE\n');
+  invalidateGlobalConfigCache();
+
+  prepareRemoteExecutionInput(f.cwd, TaskRecordSchema.parse({ name: 'T', status: 'pending', content: 'Work from task body',
+    workflow: 'root', goal_id: goal.id, created_at: new Date().toISOString(), started_at: null, completed_at: null }), f.executionId);
+  const input = RemoteExecutionInputSchema.parse(JSON.parse(Buffer.from(await f.store.inputChunk('execution.json', 0), 'base64').toString()));
+  const agreementSnapshot = input.goalAgreementSnapshot;
+  if (agreementSnapshot === undefined) throw new Error('Expected the remote goal agreement snapshot');
+  expect(input.taskConfig.goal_id).toBe(goal.id);
+  expect(input.goalSpecifications).toEqual(goal.specifications);
+  expect(agreementSnapshot).toEqual({ goalId: goal.id, acceptanceCriteriaVersion: goal.acceptanceCriteriaVersion,
+    agreement: goalAgreement(goal) });
+
+  const controlDirectory = join(f.cwd, 'remote-control');
+  const remotePaths = buildRunPaths(controlDirectory, input.runSlug);
+  stageGoalSpecificationsForExecution(controlDirectory, agreementSnapshot.goalId, remotePaths,
+    input.goalSpecifications, agreementSnapshot);
+  expect(JSON.parse(readFileSync(join(remotePaths.contextTaskAbs, 'goal-agreement.json'), 'utf8')))
+    .toEqual({ goalId: goal.id, acceptanceCriteriaVersion: goal.acceptanceCriteriaVersion, ...goalAgreement(goal) });
+  expect(readFileSync(join(remotePaths.contextTaskAbs, 'specifications', 'gherkin.feature'), 'utf8'))
+    .toBe(goal.specifications.gherkin);
+
+  const agreementWithoutSpecifications = { objective: agreementSnapshot.agreement.objective,
+    outOfScope: agreementSnapshot.agreement.outOfScope, acceptanceCriteria: agreementSnapshot.agreement.acceptanceCriteria,
+    constraints: agreementSnapshot.agreement.constraints };
+  const noSpecificationsSnapshot = { ...agreementSnapshot, agreement: agreementWithoutSpecifications };
+  const noSpecificationsPaths = buildRunPaths(controlDirectory, `${input.runSlug}-without-specifications`);
+  stageGoalSpecificationsForExecution(controlDirectory, goal.id, noSpecificationsPaths, undefined, noSpecificationsSnapshot);
+  expect(JSON.parse(readFileSync(join(noSpecificationsPaths.contextTaskAbs, 'goal-agreement.json'), 'utf8')))
+    .toEqual({ goalId: goal.id, acceptanceCriteriaVersion: goal.acceptanceCriteriaVersion, ...agreementWithoutSpecifications });
+  expect(existsSync(join(noSpecificationsPaths.contextTaskAbs, 'specifications'))).toBe(false);
+});
+
 function record(sequence: number, data: string, extra: Partial<RemoteRecord> = {}): RemoteRecord {
   return { sequence, runSlug: 'test-run', path: 'logs/session.jsonl', offset: 0, mode: 'append', final: true,
     data: Buffer.from(data).toString('base64'), sha256: createHash('sha256').update(data).digest('hex'), ...extra };

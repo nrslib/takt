@@ -269,6 +269,7 @@ export const fileSystemIntegrationTestFiles = Object.freeze([
   'src/__tests__/devin-client.test.ts',
   'src/__tests__/directRunFinder.test.ts',
   'src/__tests__/directRunResume.test.ts',
+  'src/__tests__/director-goal-revision.test.ts',
   'src/__tests__/entrypoint.test.ts',
   'src/__tests__/error-version-sinks.test.ts',
   'src/__tests__/escape.test.ts',

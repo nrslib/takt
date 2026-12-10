@@ -502,7 +502,7 @@ export function createConversationTurnService(configDirectory: string, runtime: 
                 }
                 if (goalRevision === undefined) validateGoalBranchReferences(repositoryDirectory, content.startBranch, content.integrationBranch);
                 else if (content.startBranch !== undefined || content.integrationBranch !== undefined) throw new Error('Goal revisions cannot change branches');
-                const { quint, alloy } = selected?.summary.specifications ?? {};
+                const { quint, alloy } = goalRevision === undefined ? selected?.summary.specifications ?? {} : {};
                 if (quint !== undefined || alloy !== undefined) {
                   content.specifications = { ...content.specifications,
                     ...(quint === undefined ? {} : { quint }), ...(alloy === undefined ? {} : { alloy }) };

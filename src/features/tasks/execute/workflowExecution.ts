@@ -324,7 +324,7 @@ async function executeWorkflowInternal(
       stageTaskSpecForExecution(options.taskSpec, activeRun.runPaths);
     }
     goalSpecifications = stageGoalSpecificationsForExecution(
-      options.projectCwd, options.goalId, activeRun.runPaths, options.goalSpecificationSnapshot,
+      options.projectCwd, options.goalId, activeRun.runPaths, options.goalSpecificationSnapshot, options.goalAgreementSnapshot,
     );
     bootstrap = await createWorkflowExecutionBootstrap(
       bundledWorkflowConfig,

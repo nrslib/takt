@@ -1,4 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { approveGoalRevision, prepareGoalRevision, publishGoalRevisions } from '../features/director/goalRevision.js';
 import { createDaemonStateRequests } from '../features/daemon/stateRequests.js';
 import { DaemonConversations } from '../features/daemon/conversationState.js';
@@ -8,6 +11,7 @@ import { DaemonNotifications } from '../infra/daemon/notifications.js';
 import { FileEventStore } from '../infra/daemon/eventStore.js';
 import { DaemonPersistedFiles } from '../infra/daemon/persistedFiles.js';
 import { DaemonEpicFiles } from '../infra/daemon/epicFiles.js';
+import { withWorkspaceEpicLock } from '../infra/epics/lock.js';
 import { goalAgreement, reviseGoalDefinition } from '../infra/goals/revision.js';
 import { conversationId } from '../infra/conversations/identity.js';
 import { DirectorManagerStateStore } from '../infra/director/managerState.js';
@@ -16,6 +20,8 @@ import { conversationRecord, directorConversationRecord } from './helpers/conver
 import { epicRecord } from './helpers/epic-fixtures.js';
 import { goalRecord } from './helpers/goal-fixtures.js';
 import type { DaemonIngress } from '../core/daemon/ports.js';
+import type { ConversationAssignment } from '../infra/conversations/schema.js';
+import { deferred } from './helpers/daemon-turn.js';
 
 afterEach(() => vi.restoreAllMocks());
 const repository = '/app';
@@ -28,27 +34,30 @@ const turn = { conversationId: directorId, operationId: 'approval', generation: 
 const signal = new AbortController().signal;
 const revision = { goalId: goalRecord().id, baseVersion: 1, previous: goalAgreement(goalRecord()), reason: 'Changed scope' };
 const agreement = { ...goalAgreement(goalRecord()), objective: 'Revised agreement' };
-const saved = () => reviseGoalDefinition(goalRecord(), { proposalId, proposalRevision: 1, directorConversationId: directorId,
-  managerId, goalRevision: revision, agreement, approvedAt });
+const saved = (targetManagerId = managerId) => reviseGoalDefinition(goalRecord(), { proposalId, proposalRevision: 1, directorConversationId: directorId,
+  managerId: targetManagerId, goalRevision: revision, agreement, approvedAt });
 
-function fixture() {
-  const record = { ...directorConversationRecord(), proposals: [{ proposalId, revision: 1, managerId,
+function fixture(configDirectory = '/unused', assignment: ConversationAssignment = manager) {
+  const targetManagerId = conversationId(assignment);
+  const record = { ...directorConversationRecord(), proposals: [{ proposalId, revision: 1, managerId: targetManagerId,
     repositoryDirectory: repository, goalRevision: revision, summary: agreement }] };
-  const store = new ConversationStateStore('/unused');
+  const store = new ConversationStateStore(configDirectory);
   const read = vi.spyOn(store, 'read').mockResolvedValue({ record, state: { assignment: record.assignment,
     version: 0, revision: 1, proposals: record.proposals, approvals: [], session: { provider: 'mock', model: null, sessionId: null } } });
-  const conversations = new DaemonConversations(store, new DaemonRouting('/unused'), new DaemonNotifications('/unused'),
-    vi.fn(), vi.fn(), new FileEventStore('/unused'));
+  const conversations = new DaemonConversations(store, new DaemonRouting(configDirectory), new DaemonNotifications(configDirectory),
+    vi.fn(), vi.fn(), new FileEventStore(configDirectory));
   vi.spyOn(conversations, 'ensure').mockResolvedValue(undefined);
-  const resolve = vi.spyOn(conversations.routing, 'resolve').mockResolvedValue(manager);
+  const resolve = vi.spyOn(conversations.routing, 'resolve').mockResolvedValue(assignment);
+  vi.spyOn(DaemonRouting.prototype, 'resolve').mockResolvedValue(assignment);
   const fired = vi.spyOn(DirectorManagerStateStore.prototype, 'isFired').mockResolvedValue(false);
   vi.spyOn(repositories, 'resolveGitRepositoryDirectory').mockResolvedValue(repository);
-  const update = vi.spyOn(DaemonPersistedFiles.prototype, 'reviseGoal').mockResolvedValue(saved());
-  const marked = { ...saved(), definitionHistory: saved().definitionHistory!.map(entry => ({ ...entry, notificationPending: undefined })) };
+  const update = vi.spyOn(DaemonPersistedFiles.prototype, 'reviseGoal').mockResolvedValue(saved(targetManagerId));
+  const markedGoal = saved(targetManagerId);
+  const marked = { ...markedGoal, definitionHistory: markedGoal.definitionHistory!.map(entry => ({ ...entry, notificationPending: undefined })) };
   const mark = vi.spyOn(DaemonPersistedFiles.prototype, 'markGoalRevisionPublished').mockResolvedValue(marked);
   const accept = vi.fn<DaemonIngress['accept']>().mockImplementation(async event => ({ kind: 'accepted',
     eventId: event.eventId, operationId: 'notice', acceptedSequence: 1 }));
-  return { conversations, read, resolve, update, mark, accept, fired };
+  return { conversations, read, resolve, update, mark, accept, fired, targetManagerId };
 }
 
 it('takes the proposal base and previous agreement from the saved goal and rejects terminal or Epic member targets', async () => {
@@ -124,6 +133,86 @@ it('retains pending publication after rejection or receipt-save failure and retr
   f.accept.mockClear();
   await publishGoalRevisions('/unused', repository, { ...saved(), definitionHistory: saved().definitionHistory!.map(entry => ({ ...entry, notificationPending: undefined })) }, { accept: f.accept });
   expect(f.accept).not.toHaveBeenCalled();
+});
+
+it('retries a pending revision notification to the current manager assignment with the same event identity', async () => {
+  const f = fixture();
+  const workspace = { kind: 'workspace' as const, workspaceId: epicRecord().workspaceId };
+  vi.spyOn(DaemonRouting.prototype, 'resolve').mockResolvedValueOnce(manager).mockResolvedValueOnce(workspace);
+  f.accept.mockResolvedValueOnce({ kind: 'rejected', reason: 'capacity' });
+
+  await expect(publishGoalRevisions('/unused', repository, saved(), { accept: f.accept })).rejects.toThrow('notification pending');
+  await publishGoalRevisions('/unused', repository, saved(), { accept: f.accept });
+
+  const [first, retry] = f.accept.mock.calls.map(([event]) => event);
+  expect(first?.conversationId).toBe(managerId);
+  expect(retry?.conversationId).toBe(conversationId(workspace));
+  expect(retry?.eventId).toBe(first?.eventId);
+});
+
+it('serializes workspace Epic membership changes with goal revision checks and saves', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'goal-revision-epic-lock-'));
+  const workspace = { kind: 'workspace' as const, workspaceId: epicRecord().workspaceId };
+  const f = fixture(directory, workspace);
+  let containsGoal = false;
+  const epics = vi.spyOn(DaemonEpicFiles.prototype, 'list').mockImplementation(async function* () {
+    if (containsGoal) yield { ...epicRecord(), members: [{ repositoryDirectory: repository, goalId: goalRecord().id }] };
+  });
+  const locked = deferred<void>();
+  const release = deferred<void>();
+  const addition = withWorkspaceEpicLock(directory, workspace.workspaceId, async () => {
+    locked.resolve();
+    await release.promise;
+    containsGoal = true;
+  });
+
+  try {
+    await locked.promise;
+    const approval = approveGoalRevision(f.conversations, { accept: f.accept }, turn, proposalId, 1, approvedAt, signal);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(epics).not.toHaveBeenCalled();
+    release.resolve();
+    await addition;
+    await expect(approval).rejects.toThrow('Epic member');
+    expect(f.update).not.toHaveBeenCalled();
+  } finally {
+    release.resolve();
+    await addition;
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it('holds the workspace Epic lock until the goal revision is saved', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'goal-revision-epic-save-'));
+  const workspace = { kind: 'workspace' as const, workspaceId: epicRecord().workspaceId };
+  const f = fixture(directory, workspace);
+  vi.spyOn(DaemonEpicFiles.prototype, 'list').mockImplementation(async function* () {});
+  const saving = deferred<void>();
+  const finishSave = deferred<void>();
+  f.update.mockImplementation(async () => {
+    saving.resolve();
+    await finishSave.promise;
+    return saved(f.targetManagerId);
+  });
+  let additionStarted = false;
+  const approval = approveGoalRevision(f.conversations, { accept: f.accept }, turn, proposalId, 1, approvedAt, signal);
+  let addition: Promise<void> | undefined;
+
+  try {
+    await saving.promise;
+    addition = withWorkspaceEpicLock(directory, workspace.workspaceId, async () => { additionStarted = true; });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(additionStarted).toBe(false);
+    finishSave.resolve();
+    await approval;
+    await addition;
+    expect(additionStarted).toBe(true);
+  } finally {
+    finishSave.resolve();
+    await approval;
+    await addition;
+    rmSync(directory, { recursive: true, force: true });
+  }
 });
 
 it('keeps a notification within daemon capacity while retaining complete large agreements in history', async () => {

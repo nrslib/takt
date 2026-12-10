@@ -78,6 +78,18 @@ it.each(['ja', 'en'] as const)('opens all daemon proposals with ID and revision 
   expect(context.client.commands()).toEqual([]);
 });
 
+it.each(['ja', 'en'] as const)('shows arrow-selection guidance while inspecting a goal revision (%s)', async (lang) => {
+  const context = fixture(lang);
+  const revision = { ...context.b, goalRevision: { goalId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', baseVersion: 1,
+    previous: { objective: 'Previous objective', outOfScope: [], acceptanceCriteria: ['Previous criterion'], constraints: [] },
+    reason: 'The agreement changed' } };
+  context.client.change({ state: { ...context.state, proposals: [context.a, revision] } });
+
+  await inspectSecond(context);
+
+  expect(context.frame()).toContain(getLabel('director.proposals.detailHint', lang));
+});
+
 it('inspects the second proposal including its manager, repository, conditions, specifications and branches', async () => {
   const context = fixture();
   await inspectSecond(context);

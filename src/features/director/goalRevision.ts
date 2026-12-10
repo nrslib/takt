@@ -8,6 +8,8 @@ import type { Goal, GoalDefinitionRevision } from '../../infra/goals/schema.js';
 import { DaemonPersistedFiles } from '../../infra/daemon/persistedFiles.js';
 import { DaemonEpicFiles } from '../../infra/daemon/epicFiles.js';
 import { conversationId } from '../../infra/conversations/identity.js';
+import { DaemonRouting } from '../daemon/routing.js';
+import { withWorkspaceEpicLock } from '../../infra/epics/lock.js';
 import type { ManagerAssignment } from '../manager/startupResolution.js';
 import { DirectorManagerStateStore } from '../../infra/director/managerState.js';
 import { resolveGitRepositoryDirectory } from '../../infra/task/repositoryDirectory.js';
@@ -45,7 +47,8 @@ export async function publishGoalRevisions(configDirectory: string, repositoryDi
   for (const [index, entry] of (goal.definitionHistory ?? []).entries()) {
     if (entry.notificationPending !== true) continue;
     const id = revisionEventId(goal.id, entry);
-    const admission = await ingress.accept({ eventId: id, requestId: id, conversationId: entry.managerId,
+    const recipient = await new DaemonRouting(configDirectory).resolve({ kind: 'repository', repositoryDirectory });
+    const admission = await ingress.accept({ eventId: id, requestId: id, conversationId: conversationId(recipient),
       source: 'director', occurredAt: entry.approvedAt, event: {
         kind: 'goal_revised', repositoryDirectory, goalId: goal.id,
         previousVersion: entry.previousVersion, version: entry.version,
@@ -64,23 +67,31 @@ export async function approveGoalRevision(conversations: DaemonConversations, in
   const pending = source?.state.proposals.find((value) => value.proposalId === proposalId);
   if (source?.state.assignment.kind !== 'daemon' || pending?.revision !== revision
     || pending.goalRevision === undefined || pending.managerId === undefined) throw new Error('Stale goal revision proposal');
+  const goalRevision = pending.goalRevision;
+  const managerConversationId = pending.managerId;
   const repositoryDirectory = await resolveGitRepositoryDirectory(pending.repositoryDirectory);
   const identity = await conversations.routing.resolve({ kind: 'repository', repositoryDirectory });
-  if (conversationId(identity) !== pending.managerId
-    || await new DirectorManagerStateStore(conversations.routing.directory).isFired(pending.managerId)) {
+  if (conversationId(identity) !== managerConversationId
+    || await new DirectorManagerStateStore(conversations.routing.directory).isFired(managerConversationId)) {
     throw new Error('Revision target is outside the active manager assignment');
   }
-  await assertStandaloneGoal(conversations.routing.directory, identity, repositoryDirectory, pending.goalRevision.goalId);
   await conversations.ensure(identity);
   signal.throwIfAborted();
   const files = new DaemonPersistedFiles(conversations.routing.directory);
   // 更新に使う内容は保存済みの案だけから取得する。
   const { objective, outOfScope, acceptanceCriteria, constraints, specifications } = pending.summary;
-  let goal = await files.reviseGoal(repositoryDirectory, {
-    proposalId, proposalRevision: revision, directorConversationId: turn.conversationId, managerId: pending.managerId,
-    goalRevision: pending.goalRevision, agreement: { objective, outOfScope, acceptanceCriteria, constraints,
-      ...(specifications === undefined ? {} : { specifications }) }, approvedAt,
-  }, signal);
+  const revise = async () => {
+    await assertStandaloneGoal(conversations.routing.directory, identity, repositoryDirectory, goalRevision.goalId);
+    signal.throwIfAborted();
+    return files.reviseGoal(repositoryDirectory, {
+      proposalId, proposalRevision: revision, directorConversationId: turn.conversationId, managerId: managerConversationId,
+      goalRevision, agreement: { objective, outOfScope, acceptanceCriteria, constraints,
+        ...(specifications === undefined ? {} : { specifications }) }, approvedAt,
+    }, signal);
+  };
+  let goal = identity.kind === 'workspace'
+    ? await withWorkspaceEpicLock(conversations.routing.directory, identity.workspaceId, revise)
+    : await revise();
   try { goal = await publishGoalRevisions(conversations.routing.directory, repositoryDirectory, goal, ingress); }
   catch (error) { reportDaemonError(error); }
   return { goalId: goal.id, version: goal.acceptanceCriteriaVersion,
