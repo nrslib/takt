@@ -1,4 +1,5 @@
 import type { ManagerResultEvent } from './managerResult.js';
+import type { GoalRevisionEvent } from './goalRevision.js';
 import type { ApprovedDirectorGoal } from './goalRegistration.js';
 import type { WaitCommandCompleted } from './waitCommand.js';
 import type { EpicEvent } from './epicEvent.js';
@@ -36,6 +37,7 @@ export type WatchObservation = {
 
 /** F/C/E が作り、A が優先度を決め、D が同じ会話の文脈で処理する。 */
 export type TurnEvent =
+  | GoalRevisionEvent
   | EpicEvent
   | WaitCommandCompleted
   | ManagerResultEvent
@@ -54,7 +56,7 @@ export type TurnEvent =
 export function eventGoalReference(event: TurnEvent): { repositoryDirectory: string; goalId?: string | null } | undefined {
   switch (event.kind) {
     case 'task_completed': case 'task_failed': return event.task;
-    case 'goal_pr_failed': case 'goal_registered': case 'goal_resumed': case 'inquiry_answered': return event;
+    case 'goal_pr_failed': case 'goal_registered': case 'goal_resumed': case 'inquiry_answered': case 'goal_revised': return event;
     case 'wait_command_completed': return { repositoryDirectory: event.repositoryDirectory };
     case 'director_message': case 'patrol': return event.repositoryDirectory === undefined ? undefined : { repositoryDirectory: event.repositoryDirectory };
     case 'watch_observation': {

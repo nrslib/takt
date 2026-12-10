@@ -30,6 +30,7 @@ import * as slackClient from '../infra/slack/client.js';
 import type { SlackClient, SlackEvent } from '../infra/slack/client.js';
 import { directorConversationRecord } from './helpers/conversation-fixtures.js';
 import { registerDirectorGoal } from '../features/manager/directorGoalRegistration.js';
+import { goalRecord } from './helpers/goal-fixtures.js';
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -389,6 +390,34 @@ async function click(f: Fixture, proposal: Proposal, action = SLACK_GOAL_APPROVE
   const button = buttons(post![1].blocks).find((button) => button.action_id === action)!;
   await f.receive(actionEvent(button.action_id, button.value, userId, post![0]));
 }
+
+it.each([SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS])('handles a goal revision through its emitted Slack %s button', async (action) => {
+  const f = await fixture();
+  const original = goalRecord();
+  await new GoalStore(f.repository).create(original);
+  f.execute.mockImplementationOnce(async () => ({ message: '合意の変更を確認してください',
+    proposalAction: { kind: 'create_revision', goalId: original.id, reason: '対象読者を変更する' },
+    summary: { objective: '新しい読者向けの記事一覧', outOfScope: ['編集機能'], acceptanceCriteria: ['公開記事のみ表示する'],
+      constraints: [], managerId: f.managerId, repositoryDirectory: f.repository }, sessionId: undefined, assignment: undefined }));
+  await f.submit(makeGoalRequest('ja'));
+  await f.settled();
+  const pending = (await proposals(f))[0]!;
+  expect(pending).toMatchObject({ proposalId: expect.any(String), revision: 1 });
+  const text = proposalPosts(f).map(([, post]) => post.text).join('\n');
+  for (const content of [original.id, original.objective, '新しい読者向けの記事一覧', '対象読者を変更する']) expect(text).toContain(content);
+  await click(f, pending, action, 'U_STRANGER');
+  expect(await new GoalStore(f.repository).get(original.id)).toEqual(original);
+  await click(f, pending, action);
+  const saved = await new GoalStore(f.repository).get(original.id);
+  expect(saved).toMatchObject(action === SLACK_GOAL_APPROVE
+    ? { id: original.id, objective: '新しい読者向けの記事一覧', acceptanceCriteriaVersion: 2,
+      definitionHistory: [{ previous: expect.objectContaining({ objective: original.objective }), reason: '対象読者を変更する' }] }
+    : original);
+  expect(await proposals(f)).toEqual([]);
+  await f.restart();
+  await click(f, pending, action);
+  expect(await new GoalStore(f.repository).get(original.id)).toEqual(saved);
+});
 async function revise(f: Fixture, proposal: Proposal) {
   f.execute.mockImplementationOnce(async () => ({ message: '登録案を更新しました', proposalAction: {
     kind: 'revise', proposalId: proposal.proposalId, revision: proposal.revision,

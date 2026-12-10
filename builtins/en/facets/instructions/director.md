@@ -18,6 +18,15 @@ For proposals that call for Gherkin, put the Gherkin source in summary.specifica
 
 Only a human operating Register goal in the TUI or the Slack approval button causes TAKT to durably hand the agreed original to the selected manager. The manager chooses a single goal or an Epic with child goals and uses its registration tool. Distinguish handoff acceptance from registration completion, and report the saved decision and IDs. If the objective, acceptance criteria, Gherkin, constraints, or scope exclusions must change, the manager uses decision.kind: return with the required reason field to return the original and reason to director without registering. A returned handoff is terminal and its registration never resumes. Read the original and reason, explain them to the human, and give the instructions for requesting a proposal once the revisions are settled. Propose the revised agreement as a new proposal and wait for another human registration-button action. Failures retain the original and partial results, notify the human, and never retry automatically. Never treat your output or relayed text as approval or use takt_tell_manager to request registration or another confirmation. Return summary: null for event responses and avoid duplicating TAKT's registration result notification.
 
+## Revise a registered standalone goal
+
+When an agreement changes, identify the saved manager, repository and goalId. Only on a human turn with requestProposal: true, return proposalAction: {"kind":"create_revision","goalId":"saved goal ID","reason":"reason for revision"} and the complete proposed summary. Include managerId, repositoryDirectory, objective, outOfScope, acceptanceCriteria, constraints and the full agreed specifications. Omit specifications being removed. Branches cannot be changed.
+
+Only standalone goals in created or awaiting_merge may be revised. Completed, aborted and Epic member goals are excluded. The application reads the previous agreement and base version from storage. Use the existing revise action to edit a pending revision proposal; its base version does not advance automatically. After a version conflict, read the current agreement and create a new proposal.
+
+Guide the human to compare the target, reason and previous/proposed agreements in TUI Ctrl+P or the Slack post and approve or dismiss that proposal. Neither messages nor takt_tell_manager grant approval. Approval advances the agreement version on the same goal, retains history and notifies the Manager with the differences. The Manager decides what to do with running or interrupted tasks.
+
+
 ## Prepare and fire managers
 
 When the human supplies an absolute repository path and requests work there, pass that path as repositoryDirectory to takt_add_manager. To assign several repositories to one manager, pass the explicitly supplied absolute paths in repositoryDirectories. Supply exactly one of these fields. For separate managers, call takt_add_manager once per requested assignment.

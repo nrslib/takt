@@ -46,11 +46,14 @@ it.each([
   { outOfScope: ['UI redesign'], scopeSection: ['Out of scope:\n- UI redesign'], constraints: [] },
 ])('enqueues final PR review instructions and stages specifications while preserving scope: %j', async ({ outOfScope, scopeSection, constraints }) => {
   const specs = specifications;
-  const goal = { ...goalRecord(), outOfScope, constraints, specifications: specs, status: 'awaiting_merge' as const,
+  const goal = { ...goalRecord(), acceptanceCriteriaVersion: 2, acceptanceCriteria: ['Version two criterion'],
+    outOfScope, constraints, specifications: specs, status: 'awaiting_merge' as const,
     pullRequest: { number: 42, url: 'https://github.com/example/repo/pull/42' },
     completion: { goalBranch: goalRecord().branch, goalSha: 'a'.repeat(40), targetBranch: 'main', summary: 'Evidence',
       changeSummary: { filesChanged: 0, additions: 0, deletions: 0, files: [], truncated: false, totalsTruncated: false }, instructions: [] } };
-  await new GoalStore(cwd).create(goal);
+  const goals = new GoalStore(cwd);
+  await goals.create({ ...goal, acceptanceCriteriaVersion: 1, acceptanceCriteria: ['Previous criterion'] });
+  await goals.update(goal.id, () => goal);
   const store = new TaskStore(cwd);
   const service = new TaskLifecycleService(cwd, store.getTasksFilePath(), store);
   const task = service.enqueuePrMergeTask({ goalId: goal.id, prNumber: 42, prUrl: goal.pullRequest.url,
@@ -70,7 +73,11 @@ it.each([
   const paths = stageGoalSpecificationsForExecution(cwd, task.data!.goal_id, runPaths);
   expect(readdirSync(join(runPaths.contextTaskAbs, 'specifications')).sort()).toEqual(['alloy.als', 'gherkin.feature', 'quint.qnt']);
   const directory = join(runPaths.contextTaskAbs, 'specifications');
-  expect(paths).toHaveLength(3);
+  expect(paths).toHaveLength(4);
+  expect(JSON.parse(readFileSync(join(runPaths.contextTaskAbs, 'goal-agreement.json'), 'utf8'))).toMatchObject({
+    goalId: goal.id, acceptanceCriteriaVersion: goal.acceptanceCriteriaVersion, objective: goal.objective,
+    acceptanceCriteria: goal.acceptanceCriteria, outOfScope, constraints,
+  });
   expect(readFileSync(join(directory, 'gherkin.feature'), 'utf8')).toBe(specs.gherkin);
   expect(readFileSync(join(directory, 'quint.qnt'), 'utf8')).toBe(specs.quint);
   expect(readFileSync(join(directory, 'alloy.als'), 'utf8')).toBe(specs.alloy);

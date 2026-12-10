@@ -93,6 +93,54 @@ it('inspects the second proposal including its manager, repository, conditions, 
   expect(context.client.commands()).toEqual([]);
 });
 
+it.each(['approve_summary', 'dismiss_summary'] as const)('shows a goal revision comparison and submits only its selected %s operation', async (kind) => {
+  const context = fixture();
+  const previous = { objective: 'Previous export scope', outOfScope: ['Previous exclusion'],
+    acceptanceCriteria: ['Previous export criterion'], constraints: ['Previous export constraint'],
+    specifications: { gherkin: 'Feature: Previous export', alloy: 'sig RemovedExportSpecification {}' } };
+  const b = { ...context.b, goalRevision: { goalId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', baseVersion: 1,
+    previous, reason: 'The approved export agreement changed' } };
+  Object.defineProperty(context.app.stdout, 'rows', { configurable: true, value: 100 });
+  context.app.stdout.emit('resize');
+  context.client.change({ state: { ...context.state, proposals: [context.a, b] } });
+  await inspectSecond(context);
+  let observed = context.frame();
+  for (let page = 0; page < 12; page++) {
+    context.app.stdin.write('\x1b[6~');
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    observed += context.frame();
+  }
+  for (const text of [b.goalRevision.goalId, b.goalRevision.reason, previous.objective, ...previous.outOfScope,
+    ...previous.acceptanceCriteria, ...previous.constraints, ...Object.values(previous.specifications),
+    b.summary.objective, ...b.summary.acceptanceCriteria, ...b.summary.specifications!.gherkin!.split('\n')]) {
+    expect(observed.replace(/\s/gu, '')).toContain(text.replace(/\s/gu, ''));
+  }
+  const sections = (frame: string) => {
+    const after = frame.indexOf(getLabel('director.revisionAfter', 'en'));
+    const before = frame.indexOf(getLabel('director.revisionBefore', 'en'));
+    expect(after).toBeGreaterThanOrEqual(0);
+    expect(before).toBeGreaterThan(after);
+    return { after: frame.slice(after, before), before: frame.slice(before) };
+  };
+  const compared = sections(context.frame());
+  for (const value of [b.summary.objective, ...b.summary.outOfScope, ...b.summary.acceptanceCriteria, ...b.summary.constraints]) expect(compared.after).toContain(value);
+  for (const value of [previous.objective, ...previous.outOfScope, ...previous.acceptanceCriteria, ...previous.constraints]) expect(compared.before).toContain(value);
+  for (const value of Object.values(b.summary.specifications!).flatMap(text => text.split('\n'))) expect(compared.after.replace(/\s/gu, '')).toContain(value.replace(/\s/gu, ''));
+  for (const value of Object.values(previous.specifications).flatMap(text => text.split('\n'))) expect(compared.before.replace(/\s/gu, '')).toContain(value.replace(/\s/gu, ''));
+  expect(compared.after).not.toContain(previous.objective);
+  expect(compared.before).not.toContain(b.summary.objective);
+  const changed = { ...b, summary: { ...b.summary, objective: 'Only proposed objective changes' } };
+  context.client.change({ state: { ...context.state, proposals: [context.a, changed] } });
+  await vi.waitFor(() => expect(sections(context.frame()).after).toContain(changed.summary.objective));
+  expect(sections(context.frame()).before).toBe(compared.before);
+  expect(context.client.commands()).toEqual([]);
+  context.app.stdin.write(kind === 'approve_summary' ? UP : DOWN);
+  context.app.stdin.write(ENTER);
+  await vi.waitFor(() => expect(context.client.commands()).toEqual([{
+    kind, conversationId: context.state.conversationId, proposalId: b.proposalId, revision: b.revision,
+  }]));
+});
+
 it('shows an empty daemon list and receives a newly saved proposal on the same screen', async () => {
   const context = fixture();
   context.client.change({ state: { ...context.state, proposals: [] } });

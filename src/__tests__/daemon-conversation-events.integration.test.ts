@@ -9,7 +9,8 @@ import type { DaemonProcessMessage } from '../core/daemon/processProtocol.js';
 import type { ConversationChange, InquiryNotice, RuntimeMessage, TurnResult, TurnStart } from '../core/daemon/messages.js';
 import { mkdir, readFile, readdir, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { TaskDispatcher } from '../features/daemon/taskDispatcher.js';
 import { PreparedGoalPrNotices } from '../features/daemon/preparedGoalPrNotice.js';
 import * as prStatusModule from '../infra/github/pr-status.js';
 import type { DirectorNotificationDelivery } from '../features/director/notificationDelivery.js';
@@ -69,6 +70,10 @@ vi.mock('../features/daemon/conversationIpcServer.js', () => ({ createConversati
   get initializingCount() { return ipc.initializingCount; }, stopAccepting() {}, async close() {},
 }) }));
 const cleanups: Array<() => Promise<void>> = [];
+beforeEach(() => {
+  // 会話・イベントの検証では、タスク実行用の子プロセスを起動しない。
+  vi.spyOn(TaskDispatcher.prototype, 'dispatch').mockResolvedValue(undefined);
+});
 afterEach(async () => { for (const close of cleanups.splice(0).reverse()) await close(); vi.restoreAllMocks(); });
 
 async function fixture(seed?: (directory: string, repository: string) => Promise<void>) {

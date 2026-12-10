@@ -3,11 +3,12 @@ import { join } from 'node:path';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { buildRunPaths } from '../core/workflow/run/run-paths.js';
 import { stageGoalSpecificationsForExecution } from '../features/tasks/execute/goalSpecificationContext.js';
+import { goalRecord } from './helpers/goal-fixtures.js';
 
 vi.mock('node:fs', () => ({ mkdirSync: vi.fn(), rmSync: vi.fn(), writeFileSync: vi.fn() }));
 vi.mock('../infra/goals/store.js', () => ({
   GoalStore: class {
-    getSync() { return { specifications: { gherkin: 'Feature: Export', quint: 'module export {}' } }; }
+    getSync() { return { ...goalRecord(), specifications: { gherkin: 'Feature: Export', quint: 'module export {}' } }; }
   },
 }));
 
@@ -20,7 +21,8 @@ it('removes partially staged files and preserves the write failure when cleanup 
 
   expect(() => stageGoalSpecificationsForExecution('/project', 'goal', paths)).toThrow(writeFailure);
   expect(writeFileSync).toHaveBeenCalledTimes(2);
-  expect(rmSync).toHaveBeenCalledExactlyOnceWith(join(paths.contextTaskAbs, 'specifications'), { recursive: true, force: true });
+  expect(rmSync).toHaveBeenCalledWith(join(paths.contextTaskAbs, 'specifications'), { recursive: true, force: true });
+  expect(rmSync).toHaveBeenCalledWith(join(paths.contextTaskAbs, 'goal-agreement.json'), { recursive: true, force: true });
 });
 
 it('keeps the write failure as the primary cause and retains a cleanup failure', () => {
@@ -30,7 +32,7 @@ it('keeps the write failure as the primary cause and retains a cleanup failure',
   vi.mocked(rmSync).mockImplementation(() => { throw cleanupFailure; });
 
   expect(() => stageGoalSpecificationsForExecution('/project', 'goal', paths)).toThrow(expect.objectContaining({
-    cause: writeFailure, errors: [writeFailure, cleanupFailure], message: writeFailure.message,
+    cause: writeFailure, errors: [writeFailure, cleanupFailure, cleanupFailure], message: writeFailure.message,
   }));
 });
 

@@ -58,6 +58,25 @@ it('rejects invalid structured output rather than using a valid content proposal
 
 const proposalId = '11111111-1111-4111-8111-111111111111';
 
+it.each(['mock', 'codex'] as const)('accepts a targeted goal revision with its reason through the %s output contract', (provider) => {
+  const proposalAction = { kind: 'create_revision', goalId: proposalId, reason: 'The agreed scope has changed' };
+  const output = { message: 'Review the revised agreement', proposalAction, summary: {
+    ...summary, specifications: { gherkin: 'Feature: Revised articles', ...(provider === 'codex' ? { quint: null, alloy: null } : {}) },
+    ...(provider === 'codex' ? { startBranch: null, integrationBranch: null } : {}),
+  } };
+  expect(() => validateStructuredOutputAgainstSchema(output, getDirectorOutputSchema(provider))).not.toThrow();
+  expect(parseDirectorResponse({ ...response, structuredOutput: output }, provider)).toMatchObject({
+    proposalAction, summary: { ...summary, specifications: { gherkin: 'Feature: Revised articles' } },
+  });
+});
+
+it.each([
+  { goalId: undefined }, { goalId: 'unknown' }, { reason: undefined }, { reason: '' }, { reason: '   ' },
+])('rejects a goal revision without a valid target and nonblank reason: %j', (change) => {
+  const proposalAction = { kind: 'create_revision', goalId: proposalId, reason: 'Scope changed', ...change };
+  expect(() => parseDirectorResponse({ ...response, structuredOutput: { message: 'Review', proposalAction, summary } }, 'mock')).toThrow();
+});
+
 it.each(['mock', 'codex'] as const)('validates and preserves create, targeted revise and redisplay actions for %s', (provider) => {
   for (const output of [
     { message: 'New proposal', summary, proposalAction: { kind: 'create' } },

@@ -51,6 +51,8 @@ export function goalSummary(goal: Goal, pullRequestState?: GoalPullRequestState)
       ...goal.pullRequest, ...(pullRequestState === undefined ? {} : { state: pullRequestState }) } }),
     ...(goal.completion === undefined ? {} : { completion: completionSummary(goal.completion) }),
     objective: preview(goal.objective), acceptanceCriteriaVersion: goal.acceptanceCriteriaVersion,
+    definitionRevisionCount: goal.definitionHistory?.length ?? 0,
+    definitionHistoryRetrieval: 'Use takt_get_goal with path: definitionHistory to read previous agreements, reasons and approval times.',
     questions: pending.slice(0, 3).map(questionSummary),
     pendingQuestionCount: pending.length, questionCount: questions.length,
     workLog: goal.workLog.slice(-3).reverse().map(({ summary, ...entry }) => ({ ...entry, summary: preview(summary),

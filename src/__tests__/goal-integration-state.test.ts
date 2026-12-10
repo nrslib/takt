@@ -1,5 +1,8 @@
 vi.mock('../infra/goals/branch-sync.js', () => ({ synchronizeGoalBranch: vi.fn(async () => ({ status: 'unchanged', localSha: 'a'.repeat(40) })) }));
 vi.mock('../infra/goals/events.js', () => ({ saveManagerEvent: vi.fn() }));
+vi.mock('../infra/goals/agreement-lock.js', () => ({
+  withGoalAgreementLock: async (_cwd: string, _id: string, _signal: AbortSignal | undefined, action: () => Promise<unknown>) => action(),
+}));
 import { saveManagerEvent } from '../infra/goals/events.js';
 import { synchronizeGoalBranch } from '../infra/goals/branch-sync.js';
 import { projectManagerDisplayEvents } from '../features/manager/savedEvents.js';
@@ -8,6 +11,8 @@ import { afterEach,beforeEach,describe,expect,it,vi } from 'vitest';
 import { checkGoalCompletion,completeGoal,integrateGoalTask,reopenGoal,updateGoalBranches } from '../infra/goals/integration.js';
 import type { Goal,GoalQuestion } from '../infra/goals/schema.js';
 import { goalRecord } from './helpers/goal-fixtures.js';
+import { goalAgreement, reviseGoalDefinition } from '../infra/goals/revision.js';
+import { conversationId } from '../infra/conversations/identity.js';
 const doubles = vi.hoisted(() => ({ get: vi.fn(), getSync: vi.fn(), list: vi.fn(), update: vi.fn(), tasks: vi.fn(), merge: vi.fn(), sha: vi.fn(), remoteSha: vi.fn(), included: vi.fn(), contentIncluded: vi.fn(), worktrees: vi.fn(), diff: vi.fn(), environment: vi.fn(), gitSync: vi.fn() }));
 const standalone = vi.hoisted(() => ({ construct: vi.fn(), create: vi.fn(), answer: vi.fn(), withdraw: vi.fn() }));
 const clones = vi.hoisted(() => ({ cleanup: vi.fn(), load: vi.fn() }));
@@ -1378,6 +1383,37 @@ it.each(['integrate', 'complete'] as const)('stops %s before changing or publish
 describe('goal branch correction', () => {
   const changeSummary = { filesChanged: 1, additions: 2, deletions: 1, files: [], truncated: false, totalsTruncated: false };
   const branchChangedDuringCheck = 'Goal integration branch changed during the completion check';
+
+  it('requires fresh completion evidence after revision and publishes it against the current agreement', async () => {
+    const previous = { ...goal, status: 'awaiting_merge' as const, pullRequest: { number: 1950, url: 'https://github.com/example/project/pull/1950' },
+      completion: { goalBranch: goal.branch, goalSha: sourceSha, targetBranch: 'main', summary: 'Old evidence', changeSummary, instructions: [] } };
+    goal = reviseGoalDefinition(previous, { proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', proposalRevision: 1,
+      directorConversationId: conversationId({ kind: 'daemon' }), managerId: conversationId({ kind: 'repository', repositoryDirectory: '/project' }),
+      goalRevision: { goalId: goal.id, baseVersion: 1, previous: goalAgreement(goal), reason: 'New criterion agreed' },
+      agreement: { ...goalAgreement(goal), acceptanceCriteria: ['Revised criterion'] }, approvedAt: now });
+    await expect(checkGoalCompletion('/project', goal.id, undefined, policy)).rejects.toThrow('not awaiting');
+    expect(goal.completion).toBeUndefined();
+    const checked = await completeGoal('/project', goal.id, sourceSha, 'Revised criterion verified', 'approve', undefined, policy, 'Check revised criterion', 'en');
+    expect(checked).toMatchObject({ goal: { acceptanceCriteriaVersion: 2, acceptanceCriteria: ['Revised criterion'],
+      completion: { summary: 'Revised criterion verified', humanChecks: 'Check revised criterion' } } });
+    expect(prepareGoalPullRequest).toHaveBeenCalledWith('/project', expect.objectContaining({ acceptanceCriteriaVersion: 2,
+      acceptanceCriteria: ['Revised criterion'] }), expect.objectContaining({ summary: 'Revised criterion verified' }),
+    'Check revised criterion', 'en', undefined, expect.any(Function));
+    expect(goal.definitionHistory![0]!.completion?.summary).toBe('Old evidence');
+  });
+
+  it.each([true, false])('rejects completion under an agreement that changes during verification (included: %s)', async (included) => {
+    doubles.contentIncluded.mockImplementation(async () => {
+      goal = { ...goal, acceptanceCriteriaVersion: 2, acceptanceCriteria: ['New agreed criterion'],
+        specifications: { gherkin: 'Feature: New agreed specification' } };
+      return included;
+    });
+    await expect(completeGoal('/project', goal.id, sourceSha, 'Evidence from version one', 'approve', undefined, policy, 'Old checks', 'en'))
+      .rejects.toThrow();
+    expect(goal).toMatchObject({ status: 'created', acceptanceCriteriaVersion: 2, acceptanceCriteria: ['New agreed criterion'] });
+    expect(goal.completion).toBeUndefined();
+    expect(saveManagerEvent).not.toHaveBeenCalled();
+  });
 
   beforeEach(() => {
     doubles.tasks.mockReturnValue([]);

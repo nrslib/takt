@@ -1,7 +1,7 @@
 import type { KnownBlock } from '@slack/types';
 import type { PendingSummary } from '../../infra/conversations/schema.js';
 import { getLabel } from '../../shared/i18n/index.js';
-import { formatSummaryList, formatGoalSpecifications } from './summaryDisplay.js';
+import { formatSummaryList, formatGoalSpecifications, formatGoalRevision } from './summaryDisplay.js';
 
 export const SLACK_GOAL_APPROVE = 'takt_goal_approve';
 export const SLACK_GOAL_DISMISS = 'takt_goal_dismiss';
@@ -30,6 +30,7 @@ export function buildSlackGoalProposal(conversationId: string, pending: PendingS
   ];
   if (summary.startBranch !== undefined) sections.push(`${getLabel('manager.summary.startBranch', language)}: ${summary.startBranch}`);
   if (summary.integrationBranch !== undefined) sections.push(`${getLabel('manager.summary.integrationBranch', language)}: ${summary.integrationBranch}`);
+  if (pending.goalRevision !== undefined) sections.splice(0, sections.length, formatGoalRevision(pending, language));
   const messages: { text: string; blocks: KnownBlock[] }[] = [];
   let fragments: string[] = [];
   const flush = () => {
@@ -51,7 +52,7 @@ export function buildSlackGoalProposal(conversationId: string, pending: PendingS
   if (final.text.length === 0) final.text = getLabel('manager.makeGoalDescription', language);
   const value = JSON.stringify({ conversationId, proposalId: pending.proposalId, revision: pending.revision });
   final.blocks.push({ type: 'actions', elements: [
-    { type: 'button', action_id: SLACK_GOAL_APPROVE, text: { type: 'plain_text', text: getLabel('manager.slackGoalApprove', language) }, value },
+    { type: 'button', action_id: SLACK_GOAL_APPROVE, text: { type: 'plain_text', text: getLabel(pending.goalRevision === undefined ? 'manager.slackGoalApprove' : 'director.revisionApprove', language) }, value },
     { type: 'button', action_id: SLACK_GOAL_DISMISS, text: { type: 'plain_text', text: dismissLabel ?? getLabel('manager.slackGoalDismiss', language) }, value },
   ] });
   return messages;

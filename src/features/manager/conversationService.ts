@@ -24,6 +24,7 @@ import { validateManagerSummary } from './turnResponse.js';
 import { ConversationError, conversationErrorResult } from './conversationErrors.js';
 import { answerConversationInquiry } from './conversationAnswers.js';
 import { listDirectorManagers, resolveDirectorManager } from '../director/managers.js';
+import { prepareGoalRevision } from '../director/goalRevision.js';
 import { requireProposal, replaceProposal, proposalOperationError } from './conversationProposals.js';
 import { CLEAR_COMMAND } from './conversationCommands.js';
 import { GoalStore } from '../../infra/goals/store.js';
@@ -206,7 +207,7 @@ export function createConversationTurnService(configDirectory: string, runtime: 
         if (eventGoal?.goal.executionStatus === 'paused' && (event.kind === 'task_completed' || event.kind === 'task_failed')) {
           return { kind: 'deferred' };
         }
-        if (eventGoal?.goal.executionStatus === 'paused' || eventGoal?.goal.executionStatus === 'aborted') {
+        if ((eventGoal?.goal.executionStatus === 'paused' || eventGoal?.goal.executionStatus === 'aborted') && event.kind !== 'goal_revised') {
           return { kind: 'completed', result: { kind: 'notice', message: getLabel(eventGoal.goal.executionStatus === 'paused'
             ? 'manager.goalPaused' : 'manager.goalAborted', language, { goalId: eventGoal.goal.id }) } };
         }
@@ -272,8 +273,19 @@ export function createConversationTurnService(configDirectory: string, runtime: 
         if (human && command.kind === 'approve_summary') {
           const existing = state.current.approvals.find((value) => value.proposalId === command.proposalId);
           if (assignment.kind === 'daemon') {
+            if (existing?.state === 'revised') return { kind: 'completed', result: { kind: 'notice', message: getLabel('director.goalRevised', language) } };
             const selected = requireProposal(state.current, command.proposalId, command.revision);
             const revision = nextRevision(state.current.revision);
+            if (selected.goalRevision !== undefined) {
+              if (selected.managerId === undefined) throw new ConversationError('invalid_assignment');
+              const reply = await io.request({ kind: 'approve_goal_revision', proposalId: command.proposalId, revision: command.revision });
+              if (reply.kind !== 'goal_revised') throw new Error(reply.kind === 'error' ? reply.message : 'Goal revision failed');
+              const message = getLabel(reply.notificationPending ? 'director.goalRevisionPending' : 'director.goalRevised', language);
+              return { kind: 'completed', result: { kind: 'notice', message }, proposalEvent: { proposals: [], message },
+                change: state.change({ approvals: [...state.current.approvals, { state: 'revised', proposalId: selected.proposalId,
+                  revision: selected.revision, managerId: selected.managerId, goalId: reply.goalId, repositoryDirectory: selected.repositoryDirectory }],
+                  proposal: { revision, proposals: state.current.proposals.filter((value) => value.proposalId !== selected.proposalId) } }) };
+            }
             const reply = await io.request({ kind: 'handoff_director_goal', proposalId: command.proposalId, revision: command.revision });
             if (reply.kind !== 'event_accepted' || reply.admission.kind !== 'accepted') throw new Error('Director proposal handoff failed');
             if (selected.managerId === undefined) throw new ConversationError('invalid_assignment');
@@ -286,7 +298,7 @@ export function createConversationTurnService(configDirectory: string, runtime: 
                 repositoryDirectory: selected.repositoryDirectory }],
                 proposal: { revision, proposals: state.current.proposals.filter((value) => value.proposalId !== selected.proposalId) } }) };
           }
-          if (existing?.state === 'handed_off' || existing?.state === 'dismissed') throw new ConversationError('invalid_assignment');
+          if (existing?.state === 'handed_off' || existing?.state === 'dismissed' || existing?.state === 'revised') throw new ConversationError('invalid_assignment');
           if (command.requirePending && ((priorPending?.proposalId !== command.proposalId || priorPending.revision !== command.revision) || state.current.revision !== command.revision)) throw new ConversationError('stale_summary');
           if (existing?.revision === command.revision && existing.state === 'registered') {
             if (!assignment.repositoryDirectories.includes(existing.repositoryDirectory)) throw new ConversationError('invalid_assignment');
@@ -396,17 +408,26 @@ export function createConversationTurnService(configDirectory: string, runtime: 
                 proposalEvent = { proposals, message: proposals.length === 0 ? output.message
                   : proposals.map((value) => `${value.proposalId} (v${value.revision}): ${value.summary.objective}`).join('\n') };
               } else {
-                if (output.summary === null || action.kind === 'create' && !command.requestProposal) throw new ConversationError('invalid_input');
+                if (output.summary === null || action.kind !== 'revise' && !command.requestProposal) throw new ConversationError('invalid_input');
                 const selected = action.kind === 'revise' ? requireProposal(state.current, action.proposalId, action.revision) : undefined;
                 const { managerId, repositoryDirectory: requested, ...content } = output.summary;
                 if (managerId === undefined || requested === undefined) throw new ConversationError('invalid_assignment');
                 const manager = await resolveDirectorManager(configDirectory, managerId);
                 const repositoryDirectory = await resolveAssignedProjectRoot(requested, manager);
                 validateManagerSummary(content);
-                validateGoalBranchReferences(repositoryDirectory, content.startBranch, content.integrationBranch);
+                let goalRevision = selected?.goalRevision;
+                if (action.kind === 'create_revision') {
+                  goalRevision = await prepareGoalRevision(configDirectory, manager, repositoryDirectory, action.goalId, action.reason);
+                } else if (goalRevision !== undefined) {
+                  if (managerId !== selected!.managerId || repositoryDirectory !== selected!.repositoryDirectory) throw new Error('Cannot change the target of a goal revision proposal');
+                  await prepareGoalRevision(configDirectory, manager, repositoryDirectory, goalRevision.goalId, goalRevision.reason);
+                }
+                if (goalRevision === undefined) validateGoalBranchReferences(repositoryDirectory, content.startBranch, content.integrationBranch);
+                else if (content.startBranch !== undefined || content.integrationBranch !== undefined) throw new Error('Goal revisions cannot change branches');
                 pending = { proposalId: selected === undefined ? randomUUID() : selected.proposalId,
-                  revision: selected === undefined ? 1 : nextRevision(selected.revision), repositoryDirectory, managerId, summary: content };
-                proposals = replaceProposal(state.current, pending, action.kind === 'create');
+                  revision: selected === undefined ? 1 : nextRevision(selected.revision), repositoryDirectory, managerId, summary: content,
+                  ...(goalRevision === undefined ? {} : { goalRevision }) };
+                proposals = replaceProposal(state.current, pending, action.kind !== 'revise');
                 proposalEvent = { proposals: [pending], message: getLabel(
                   selected === undefined ? 'director.proposalCreated' : 'director.proposalUpdated', language,
                   { id: pending.proposalId, revision: String(pending.revision), objective: content.objective }) };
