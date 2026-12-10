@@ -277,6 +277,7 @@
     "src/__tests__/engine-worktree-report.test.ts",
     "src/__tests__/epic-events.test.ts",
     "src/__tests__/epic-files.test.ts",
+    "src/__tests__/epic-lock.integration.test.ts",
     "src/__tests__/epic-lock.test.ts",
     "src/__tests__/epic-operations.test.ts",
     "src/__tests__/epic-schema.test.ts",
