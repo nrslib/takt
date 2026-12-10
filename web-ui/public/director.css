@@ -127,10 +127,6 @@ footer a { display: inline-flex; align-items: center; min-height: 24px; color: v
 #surface[data-view="conversation"] .conversation { height: max(280px, calc(100dvh - var(--toolbar-height) - 2px - 2 * var(--dashboard-inset) - var(--viewer-footer-space))); }
 #surface[data-view="conversation"] :is(.conversation-header, .conversation-content) { width: 100%; max-width: var(--conversation-max-width, 860px); margin-inline: auto; }
 #surface[data-view="conversation"] .conversation-header .heading { border-bottom: 0; }
-.prepared-notices { display: grid; gap: 4px; margin: 0 var(--space); padding-block: 8px; border-bottom: 1px solid var(--rule); }
-.prepared-notices summary { width: auto; overflow-wrap: anywhere; }
-.prepared-notices time { font-size: 12px; color: var(--quiet); }
-.prepared-notice-detail, .older-notices > details { margin-inline-start: 16px; }
 
 .conversation-feed { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
 .history-controls { display: flex; justify-content: center; align-items: center; gap: 8px; }
@@ -253,9 +249,29 @@ footer a { display: inline-flex; align-items: center; min-height: 24px; color: v
 .inbox-drawer > .heading { flex: none; padding-block: 12px; }
 .inbox-content { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 .inbox { display: grid; gap: 20px; padding: 20px var(--space); }
+.prepared-notices { display: grid; gap: 8px; padding: 16px var(--space); border-top: 1px solid var(--rule); }
+.prepared-notices ul { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.prepared-notices summary { width: auto; overflow-wrap: anywhere; }
+.prepared-notices time { font-size: 12px; color: var(--quiet); }
+.prepared-notice-detail { margin-inline-start: 16px; }
+.prepared-notice-banner {
+  position: fixed;
+  z-index: 3;
+  inset-block-start: calc(var(--toolbar-height) + 8px);
+  inset-inline-end: var(--space);
+  max-inline-size: min(360px, calc(100% - 2 * var(--space)));
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: var(--paper);
+  box-shadow: 0 8px 24px #17191b30;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
 @media (prefers-reduced-motion: no-preference) {
   .inbox-drawer[open] { animation: inbox-enter 160ms ease-out; }
+  .prepared-notice-banner { animation: notice-enter 180ms ease-out; }
   @keyframes inbox-enter { from { transform: translateX(100%); } }
+  @keyframes notice-enter { from { opacity: 0; transform: translateY(-14px); } }
 }
 .inquiry-section, .inquiry { display: grid; gap: 10px; }
 .inquiry { border-bottom: 1px solid var(--rule); padding-bottom: 12px; }

@@ -2440,7 +2440,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
     }
   });
 
-  browserRegressionTest('keeps prepared notices received while Inbox is open unread until reopening', async () => {
+  browserRegressionTest('shows new prepared notices in a temporary banner and opens the exact Inbox item', async () => {
     const executablePath = browserExecutablePath();
     if (executablePath === undefined) {
       throw new Error('A Chrome or Playwright browser executable is required for this regression test');
@@ -2469,12 +2469,24 @@ describe('Web UI Retry 本番 DOM 経路', () => {
         id: 'prepared-second', heading: '仕上げ完了 · Project · PR #8', recordedAt: '2026-12-09T00:01:00Z',
         detail: '次の変更が完了しました。',
       };
+      const expiring = { ...incoming, id: 'prepared-third', heading: '仕上げ完了 · Project · PR #9', recordedAt: '2026-12-09T00:02:00Z' };
+      const held = { ...incoming, id: 'prepared-fourth', heading: '仕上げ完了 · Project · PR #10', recordedAt: '2026-12-09T00:03:00Z' };
+      const queued = { ...incoming, id: 'prepared-fifth', heading: '仕上げ完了 · Project · PR #11', recordedAt: '2026-12-09T00:04:00Z' };
+      const clicked = { ...incoming, id: 'prepared-sixth', heading: '仕上げ完了 · Project · PR #12', recordedAt: '2026-12-09T00:05:00Z',
+        detail: '**通知から開いた変更**', pullRequest: { url: 'https://github.com/example/project/pull/12', number: 12 } };
+      const discarded = { ...incoming, id: 'prepared-seventh', heading: '仕上げ完了 · Project · PR #13', recordedAt: '2026-12-09T00:06:00Z' };
+      const task = { id: 'e'.repeat(64), kind: 'operation' as const, body: '実行結果を確認してください。', operation: { toolName: 'verify', args: '{}' } };
+      const question = { id: 'f'.repeat(64), kind: 'question' as const, body: '手順を承認しますか？' };
+      const commands: unknown[] = [];
+      const receipt = { target: 'director', operationId: randomUUID(), eventId: randomUUID(), status: 'pending' };
+      let inquiries: DashboardState['inventory']['inquiries'] = [];
+      let inventoryIncomplete = false;
       let preparedNotices = [notice];
       await page.route(/\/api\/director\/state(?:\?|$)/u, async (route) => {
         await initialState.promise;
         const target = new URL(route.request().url()).searchParams.get('target');
         const state: DashboardState = {
-          inventory: { managers: [], goals: [], inquiries: [], running: false, incomplete: false },
+          inventory: { managers: [], goals: [], inquiries, running: false, incomplete: inventoryIncomplete },
           preparedNotices,
           conversation: target === null ? undefined : {
             messages: [], next: null, running: false, incomplete: false, proposals: [],
@@ -2483,9 +2495,22 @@ describe('Web UI Retry 本番 DOM 経路', () => {
         return route.fulfill({ json: state });
       });
 
+      await page.route('**/api/director/commands', (route) => {
+        commands.push(route.request().postDataJSON());
+        return route.fulfill({ status: 202, json: receipt });
+      });
+      await page.route(/\/api\/director\/operation\?/u, (route) => {
+        const params = new URL(route.request().url()).searchParams;
+        expect(Object.fromEntries(params)).toEqual({ target: receipt.target, id: receipt.operationId, eventId: receipt.eventId });
+        inquiries = [];
+        return route.fulfill({ json: { status: 'completed' } });
+      });
+
       await page.goto(origin);
+      const banner = page.locator('.prepared-notice-banner');
       const inboxButton = page.getByRole('button', { name: /^Inbox/u });
       const badge = inboxButton.getByText('新着通知', { exact: true });
+      const focusedInboxButton = inboxButton.and(page.locator(':focus'));
       const inbox = page.getByRole('dialog', { name: 'Inbox' });
       const notices = inbox.getByRole('region', { name: '仕上げ完了の通知' });
       const firstNotice = notices.getByText(notice.heading, { exact: true });
@@ -2501,6 +2526,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await page.keyboard.press('Escape');
       await inbox.waitFor({ state: 'hidden' });
       await badge.waitFor();
+      expect(await banner.count()).toBe(0);
       await inboxButton.click();
       await firstNotice.waitFor();
       expect(await badge.count()).toBe(0);
@@ -2512,11 +2538,88 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       preparedNotices = [incoming, notice];
       await page.clock.fastForward(5_000);
       await notices.getByText(incoming.heading, { exact: true }).waitFor();
+      expect(await banner.count()).toBe(0);
       await page.keyboard.press('Escape');
       await inbox.waitFor({ state: 'hidden' });
       expect(await badge.isVisible()).toBe(true);
       await inboxButton.click();
       await notices.getByText(incoming.heading, { exact: true }).waitFor();
+      expect(await badge.count()).toBe(0);
+      expect(await notices.getByRole('listitem').count()).toBe(2);
+      await page.keyboard.press('Escape');
+      await inbox.waitFor({ state: 'hidden' });
+      expect(await banner.count()).toBe(0);
+
+      await page.setViewportSize({ width: 320, height: 760 });
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      inventoryIncomplete = true;
+      preparedNotices = [expiring, incoming, notice];
+      await page.clock.fastForward(5_000);
+      await banner.filter({ hasText: expiring.heading }).waitFor();
+      await focusedInboxButton.waitFor();
+      const box = (await banner.boundingBox())!;
+      expect(box.x).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width).toBeLessThanOrEqual(320);
+      expect(await page.evaluate("getComputedStyle(document.querySelector('.prepared-notice-banner')).animationName")).toBe('none');
+      await page.clock.runFor(6_001);
+      await banner.waitFor({ state: 'hidden' });
+      await page.clock.fastForward(5_000);
+      expect(await banner.count()).toBe(0);
+      expect(await badge.isVisible()).toBe(true);
+
+      await page.emulateMedia({ reducedMotion: 'no-preference' });
+      const simultaneous = { ...expiring, id: 'prepared-third-b', heading: '仕上げ完了 · Project · PR #9b' };
+      inventoryIncomplete = false;
+      preparedNotices = [held, simultaneous, expiring, incoming, notice];
+      await page.clock.fastForward(5_000);
+      const heldBanner = banner.filter({ hasText: held.heading });
+      await heldBanner.waitFor();
+      expect(await banner.count()).toBe(1);
+      expect(await page.evaluate("getComputedStyle(document.querySelector('.prepared-notice-banner')).animationName")).toBe('notice-enter');
+      await heldBanner.focus();
+      inquiries = [task];
+      preparedNotices = [queued, held, simultaneous, expiring, incoming];
+      await page.clock.fastForward(5_000);
+      await inboxButton.getByText('1', { exact: true }).waitFor();
+      await heldBanner.and(page.locator(':focus')).waitFor();
+      inquiries = [task, question];
+      preparedNotices = [clicked, queued, held, simultaneous, expiring];
+      await page.clock.fastForward(5_000);
+      await inboxButton.getByText('2', { exact: true }).waitFor();
+      await heldBanner.and(page.locator(':focus')).waitFor();
+
+      await inboxButton.focus();
+      const clickedBanner = banner.filter({ hasText: clicked.heading });
+      await clickedBanner.waitFor({ timeout: 2_000 });
+      expect(await banner.count()).toBe(1);
+      await page.clock.runFor(5_000);
+      await clickedBanner.focus();
+      inquiries = [task];
+      preparedNotices = [discarded, clicked, queued, held, simultaneous];
+      await page.clock.fastForward(5_000);
+      await inboxButton.getByText('1', { exact: true }).waitFor();
+      await clickedBanner.and(page.locator(':focus')).waitFor();
+      await clickedBanner.press('Enter');
+      await inbox.getByText('通知から開いた変更', { exact: true }).waitFor();
+      const selected = notices.locator('summary').filter({ hasText: clicked.heading });
+      expect(await selected.and(page.locator(':focus')).count()).toBe(1);
+      expect(await notices.getByRole('link', { name: 'PR #12' }).getAttribute('href')).toBe(clicked.pullRequest.url);
+      expect(await notices.getByRole('listitem').count()).toBe(5);
+      expect(await notices.getByRole('listitem').first().getByText(discarded.heading, { exact: true }).isVisible()).toBe(true);
+      const waiting = inbox.getByRole('region', { name: '回答待ち' });
+      expect((await waiting.boundingBox())!.y).toBeLessThan((await notices.boundingBox())!.y);
+      await waiting.getByText(task.body, { exact: true }).click();
+      await waiting.getByLabel('結果').selectOption('completed');
+      await waiting.getByRole('button', { name: '回答を送信' }).click();
+      await waiting.getByRole('status').filter({ hasText: '処理結果を確認' }).waitFor();
+      await page.clock.runFor(4_001);
+      await inbox.getByText(/回答が保存されました。/u).waitFor();
+      expect(commands).toEqual([{ kind: 'inquiry', inquiry: task.id, report: 'completed' }]);
+      await page.keyboard.press('Escape');
+      await inbox.waitFor({ state: 'hidden' });
+      await focusedInboxButton.waitFor();
+      await page.clock.fastForward(5_000);
+      expect(await banner.count()).toBe(0);
       expect(await badge.count()).toBe(0);
     } finally {
       initialState.release();

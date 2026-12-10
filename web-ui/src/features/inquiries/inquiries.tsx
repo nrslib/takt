@@ -1,6 +1,6 @@
 import { RELEASE_UNCONFIRMED_LABEL } from '../../shared/acceptance.js';
 import { useId, useMemo, useRef, useState } from 'react';
-import type { Inquiry, PreparedNotice } from '../../../../src/features/web-ui/director-api.js';
+import type { Inquiry } from '../../../../src/features/web-ui/director-api.js';
 import { MarkdownView, markdownPreview } from '../../shared/markdown-view.js';
 import { canRecheck, canRelease, canRetry, canSubmit, isUnresolved, useDirectorOperations, type Submission } from '../../shared/operations.js';
 
@@ -18,9 +18,8 @@ function answerLabel(answer: SentAnswer): string {
   return `回答 #${answer.number} · ${SEND_TIME.format(answer.time)}`;
 }
 
-export function Inquiries({ inquiries, preparedNotices, visible, inventoryAvailable, refresh, operationIds }: {
+export function Inquiries({ inquiries, visible, inventoryAvailable, refresh, operationIds }: {
   inquiries: readonly Inquiry[];
-  preparedNotices: readonly PreparedNotice[];
   visible: boolean;
   inventoryAvailable: boolean;
   refresh: () => void;
@@ -103,8 +102,34 @@ export function Inquiries({ inquiries, preparedNotices, visible, inventoryAvaila
   }
 
   return (
-    <div className="inbox-content">
-      <PreparedNotices notices={preparedNotices} />
+    <>
+      <section className="inbox" id="inquiry-list" aria-labelledby="inquiry-list-title">
+        <h2 id="inquiry-list-title">回答待ち</h2>
+        {inventoryAvailable && inquiries.length === 0 && <p className="small">回答待ちの問い合わせはありません。</p>}
+        {GROUPS.map(([kind, title]) => {
+          const members = inquiries.filter((inquiry) => inquiry.kind === kind);
+          return members.length > 0 && (
+            <section key={kind} className="inquiry-section">
+              <h3>{title}</h3>
+              {members.map((inquiry) => {
+                const submission = submissions.get(inquiry.id);
+                const pending = results.pending.get(inquiry.id);
+                const settled = submission?.phase === 'completed' || submission?.phase === 'failed';
+                const recorded = settled ? lastAnswers.get(inquiry.id) : undefined;
+                return (
+                  <InquiryCard key={inquiry.id} inquiry={inquiry} answer={answers.get(inquiry.id) ?? EMPTY_ANSWER}
+                    answerNumber={pending?.number ?? recorded?.number ?? results.nextNumber}
+                    open={openCards.has(inquiry.id)} onToggle={(open) => toggleCard(inquiry.id, open)}
+                    submission={submission} onChange={(answer) => changeAnswer(inquiry.id, answer)}
+                    onAnswer={(answer) => void submitAnswer(inquiry, answer)} onRecheck={() => void recheckAnswer(inquiry.id)}
+                    onRetry={operationIds && canRetry(submission) ? () => void retryAnswer(inquiry.id) : undefined}
+                    onRelease={canRelease(submission) ? () => releaseAnswer(inquiry.id) : undefined} />
+                );
+              })}
+            </section>
+          );
+        })}
+      </section>
       <section className="inbox" id="inquiry-results" aria-label="送信した回答" hidden={offList.length === 0 && notices.length === 0}>
         {offList.map(([id, submission]) => {
           const answer = results.pending.get(id);
@@ -125,58 +150,7 @@ export function Inquiries({ inquiries, preparedNotices, visible, inventoryAvaila
           {answerLabel(answer)} · {message}
         </p>)}
       </section>
-      <div className="inbox" id="inquiry-list">
-        {inventoryAvailable && inquiries.length === 0 && <p className="small">回答待ちの問い合わせはありません。</p>}
-        {GROUPS.map(([kind, title]) => {
-          const members = inquiries.filter((inquiry) => inquiry.kind === kind);
-          return members.length > 0 && (
-            <section key={kind} className="inquiry-section">
-              <h2>{title}</h2>
-              {members.map((inquiry) => {
-                const submission = submissions.get(inquiry.id);
-                const pending = results.pending.get(inquiry.id);
-                const settled = submission?.phase === 'completed' || submission?.phase === 'failed';
-                const recorded = settled ? lastAnswers.get(inquiry.id) : undefined;
-                return (
-                  <InquiryCard key={inquiry.id} inquiry={inquiry} answer={answers.get(inquiry.id) ?? EMPTY_ANSWER}
-                    answerNumber={pending?.number ?? recorded?.number ?? results.nextNumber}
-                    open={openCards.has(inquiry.id)} onToggle={(open) => toggleCard(inquiry.id, open)}
-                    submission={submission} onChange={(answer) => changeAnswer(inquiry.id, answer)}
-                    onAnswer={(answer) => void submitAnswer(inquiry, answer)} onRecheck={() => void recheckAnswer(inquiry.id)}
-                    onRetry={operationIds && canRetry(submission) ? () => void retryAnswer(inquiry.id) : undefined}
-                    onRelease={canRelease(submission) ? () => releaseAnswer(inquiry.id) : undefined} />
-                );
-              })}
-            </section>
-          );
-        })}
-      </div>
-    </div>
-  );
-}
-
-const NOTICE_TIME = new Intl.DateTimeFormat('ja-JP', { dateStyle: 'short', timeStyle: 'short' });
-
-function PreparedNotices({ notices }: { notices: readonly PreparedNotice[] }) {
-  const [latest, ...older] = notices;
-  if (latest === undefined) return null;
-  function notice({ heading, recordedAt, detail, pullRequest }: PreparedNotice) {
-    return <>
-      <summary><strong>{heading}</strong> <time dateTime={recordedAt}>{NOTICE_TIME.format(new Date(recordedAt))}</time></summary>
-      <div className="prepared-notice-detail" tabIndex={0}>
-        <MarkdownView text={detail} />
-        {pullRequest !== undefined && <a href={pullRequest.url} target="_blank" rel="noreferrer">PR #{pullRequest.number}</a>}
-      </div>
-    </>;
-  }
-  return (
-    <section className="prepared-notices" aria-label="仕上げ完了の通知">
-      <details key={latest.id}>{notice(latest)}</details>
-      {older.length > 0 && <details className="older-notices">
-        <summary>以前の通知 ({older.length})</summary>
-        {older.map((item) => <details key={item.id}>{notice(item)}</details>)}
-      </details>}
-    </section>
+    </>
   );
 }
 

@@ -1,5 +1,5 @@
 import { useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
-import type { BoardProposal, Goal } from '../../../src/features/web-ui/director-api.js';
+import type { BoardProposal, Goal, PreparedNotice } from '../../../src/features/web-ui/director-api.js';
 import { deriveGoalTitle } from '../../../src/shared/utils/goal-title.js';
 import { agentLogSubject, describeAgent } from '../features/agents/agent-model.js';
 import { Agents } from '../features/agents/agents.js';
@@ -9,6 +9,7 @@ import { useComposer } from '../features/conversation/use-composer.js';
 import { useConversationHistory } from '../features/conversation/use-conversation-history.js';
 import { GoalDialog, GoalExecution, useGoalExecution } from '../features/goal-controls/goal-execution.js';
 import { Inquiries } from '../features/inquiries/inquiries.js';
+import { PreparedNoticeBanner, PreparedNotices, usePreparedNoticeBanner } from '../features/inquiries/prepared-notices.js';
 import { ProgressBoard } from '../features/progress-board/progress-board.js';
 import { DIRECTOR } from '../shared/director-target.js';
 import { focusListItem } from '../shared/list-focus.js';
@@ -22,7 +23,8 @@ type View = { surface: 'conversation'; target: string; returnToBoard?: BoardRetu
 
 export function DirectorDashboard() {
   const [view, setView] = useState<View>({ surface: 'conversation', target: DIRECTOR });
-  const [inboxOpen, setInboxOpen] = useState(false);
+  const [inboxView, setInboxView] = useState<{ notice?: PreparedNotice } | null>(null);
+  const inboxOpen = inboxView !== null;
   const [seenNotices, setSeenNotices] = useState<ReadonlySet<string>>(() => new Set());
   const [latestJump, jumpToLatest] = useReducer((current: number) => current + 1, 0);
   const [proposalSelection, setProposalSelection] = useState<{ target: string; id: string }>();
@@ -32,6 +34,7 @@ export function DirectorDashboard() {
   const heading = useRef<HTMLHeadingElement>(null);
   const inboxTrigger = useRef<HTMLButtonElement>(null);
   const inbox = useRef<HTMLDialogElement>(null);
+  const inboxContent = useRef<HTMLDivElement>(null);
   const goalDialog = useRef<HTMLDialogElement>(null);
   const goalsButton = useRef<HTMLButtonElement>(null);
   const boardRegion = useRef<HTMLElement>(null);
@@ -45,6 +48,7 @@ export function DirectorDashboard() {
     = useDashboardData(conversation, observingAgents, surface === 'board');
   const goalControls = useGoalExecution(inventory.goals, refresh, webOperationIds, goalExecutionAvailable);
   const hasNewNotices = preparedNotices.some(({ id }) => !seenNotices.has(id));
+  const banner = usePreparedNoticeBanner(preparedNotices, hasSnapshot, inboxOpen);
   const conversationVisible = target !== null;
   const directorConversation = surface === 'conversation' && target === DIRECTOR;
   const objective = goal?.objective;
@@ -114,16 +118,18 @@ export function DirectorDashboard() {
     setProposalFocus(proposal.proposalId);
   }
 
-  function openInbox() {
+  function openInbox(notice?: PreparedNotice) {
     if (inbox.current === null || inbox.current.open) return;
     inbox.current.showModal();
-    setInboxOpen(true);
+    setInboxView({ notice });
+    banner.dismiss();
+    if (notice === undefined) inboxContent.current?.scrollTo({ top: 0 });
     if (hasNewNotices) setSeenNotices(new Set(preparedNotices.map(({ id }) => id)));
   }
 
   function restoreInboxTrigger() {
     if (inbox.current?.open) return;
-    setInboxOpen(false);
+    setInboxView(null);
     inboxTrigger.current?.focus({ preventScroll: true });
   }
 
@@ -166,7 +172,7 @@ export function DirectorDashboard() {
           <button type="button" aria-current={surface === 'agents' ? 'page' : undefined}
             onClick={() => navigate({ surface: 'agents' })}>Agents</button>
           <button ref={inboxTrigger} className="inbox-button" type="button" aria-haspopup="dialog" aria-controls="inbox"
-            aria-expanded={inboxOpen} onClick={openInbox}>
+            aria-expanded={inboxOpen} onClick={() => openInbox()}>
             Inbox <span id="inquiry-count" hidden={inventory.inquiries.length === 0}>{inventory.inquiries.length}</span>
             {hasNewNotices && <span className="inbox-new-notice"><span className="sr-only">新着通知</span></span>}
           </button>
@@ -174,6 +180,7 @@ export function DirectorDashboard() {
         {directorConversation && <button className="toolbar-action" type="button" ref={goalsButton} aria-haspopup="dialog"
           onClick={() => goalDialog.current?.showModal()}>ゴール一覧</button>}
       </header>
+      <PreparedNoticeBanner notice={banner.notice} onOpen={openInbox} onFocus={banner.focus} />
 
       <main id="surface" data-view={surface} data-board-chat={surface === 'board' && conversationVisible ? '' : undefined}>
         <div className="feedback" hidden={feedback.message === ''}>
@@ -215,8 +222,11 @@ export function DirectorDashboard() {
           <button type="button" aria-label="Inboxを閉じる" onClick={() => inbox.current?.close()}>×</button>
         </header>
         <p className="feedback" role="status" hidden={inboxStatus === undefined}>{inboxStatus}</p>
-        <Inquiries inquiries={inventory.inquiries} preparedNotices={preparedNotices} visible={inboxOpen} operationIds={webOperationIds}
-          inventoryAvailable={hasSnapshot && inboxError === undefined && !inventory.incomplete} refresh={refresh} />
+        <div className="inbox-content" ref={inboxContent}>
+          <Inquiries inquiries={inventory.inquiries} visible={inboxOpen} operationIds={webOperationIds}
+            inventoryAvailable={hasSnapshot && inboxError === undefined && !inventory.incomplete} refresh={refresh} />
+          <PreparedNotices notices={preparedNotices} destination={inboxView?.notice} />
+        </div>
       </dialog>
     </div>
   );
