@@ -506,6 +506,7 @@ export const lightIntegrationTestFiles = Object.freeze([
 ]);
 
 export const heavyParallelIntegrationTestFiles = Object.freeze([
+  'src/__tests__/epic-lock.integration.test.ts',
   'src/__tests__/goal-revision-paths.integration.test.ts',
   'src/__tests__/it-manager-github-credential.test.ts',
   'src/__tests__/it-merge-task-execution-ownership.test.ts',
