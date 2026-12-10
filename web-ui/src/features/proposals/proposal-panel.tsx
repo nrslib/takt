@@ -1,4 +1,4 @@
-import { Fragment, useLayoutEffect, useRef, type Ref } from 'react';
+import { Fragment, useId, useLayoutEffect, useRef, type Ref } from 'react';
 import type { Proposal } from '../../../../src/features/web-ui/director-api.js';
 import { RELEASE_UNCONFIRMED_LABEL } from '../../shared/acceptance.js';
 import { MarkdownView } from '../../shared/markdown-view.js';
@@ -40,14 +40,15 @@ export function ProposalPanel({ controls, placement, focus, loading, onFocused, 
     )}
   </>;
 
-  return <div id="proposal" className={placement.kind === 'detail' ? 'goal-proposals' : undefined}>
+  const panelId = placement.kind === 'detail' ? 'proposal' : 'manager-proposal';
+  return <div id={panelId} className={placement.kind === 'detail' ? 'goal-proposals' : undefined}>
     {placement.kind === 'detail'
       ? loading ? <p className="small" role="status">読み込み中</p> : content
       : <details className="proposal-list" open={placement.open} hidden={proposals.length === 0}
         onToggle={(event) => { if (event.target === event.currentTarget) placement.onToggle(event.currentTarget.open); }}>
         <summary>{title}</summary>{content}
       </details>}
-    <p id="proposal-status" className="small" role="status">{decision?.message}</p>
+    <p id={`${panelId}-status`} className="small" role="status">{decision?.message}</p>
     {(observedVerification || verification !== undefined) && <p className="small" role="status">
       {observedVerification ? 'Quintで検証中' : verification?.message}
     </p>}
@@ -76,6 +77,7 @@ function ProposalCard({ proposal, headingRef, canDecide, showDecisions, createIs
   onRetry?: () => void;
   onRelease?: () => void;
 }) {
+  const issueChoiceName = useId();
   const fields = [
     ['受け入れ条件', proposal.acceptanceCriteria],
     ['制約', proposal.constraints],
@@ -94,8 +96,8 @@ function ProposalCard({ proposal, headingRef, canDecide, showDecisions, createIs
       </dl>
       {showDecisions && createIssue !== undefined && <fieldset className="scope proposal-issue" disabled={!canDecide}>
         <legend>追跡用 Issue</legend>
-        <label><input type="radio" name="registration-issue" checked={!createIssue} onChange={() => onIssueChoice(false)} /> 作らない</label>
-        <label><input type="radio" name="registration-issue" checked={createIssue} onChange={() => onIssueChoice(true)} /> 作る</label>
+        <label><input type="radio" name={issueChoiceName} checked={!createIssue} onChange={() => onIssueChoice(false)} /> 作らない</label>
+        <label><input type="radio" name={issueChoiceName} checked={createIssue} onChange={() => onIssueChoice(true)} /> 作る</label>
       </fieldset>}
       <div className="scope">
         {showVerification && <button type="button" disabled={!canVerify} onClick={() => onAct('quint')}>Quintで検証</button>}

@@ -1,0 +1,60 @@
+import { useLayoutEffect, useRef, type ReactNode } from 'react';
+import type { Goal, Proposal } from '../../../src/features/web-ui/director-api.js';
+import { dashboardGoalTitle } from './dashboard-navigation.js';
+
+export type GoalsSelection = { kind: 'goal' | 'proposal'; id: string };
+
+export function DashboardGoals({ goals, proposals, selection, onSelect, goalDetail, proposalDetail }: {
+  goals: readonly Goal[];
+  proposals: readonly Pick<Proposal, 'proposalId' | 'title' | 'repository'>[];
+  selection: GoalsSelection | null;
+  onSelect: (selection: GoalsSelection) => void;
+  goalDetail: ReactNode;
+  proposalDetail: ReactNode;
+}) {
+  const active = goals.filter(({ lane }) => lane !== 'done');
+  const done = goals.filter(({ lane }) => lane === 'done');
+  const doneSelected = selection?.kind === 'goal' && done.some(({ id }) => id === selection.id);
+  const completed = useRef<HTMLDetailsElement>(null);
+  useLayoutEffect(() => {
+    if (doneSelected && completed.current !== null) completed.current.open = true;
+  }, [doneSelected]);
+
+  function goalRows(items: readonly Goal[]) {
+    return <ul>{items.map((goal) => {
+      const { id, lane, attentionReasons } = goal;
+      const title = dashboardGoalTitle(goal);
+      const expanded = selection?.kind === 'goal' && selection.id === id;
+      const state = lane === 'done' ? '完了' : attentionReasons?.length ? '要対応' : lane === 'merge' ? '取り込み待ち' : '進行中';
+      return <li key={id}>
+        <button className="goals-row" type="button" title={title} aria-expanded={expanded}
+          onClick={() => onSelect({ kind: 'goal', id })}>
+          <span className="sidebar-goal-dot" aria-hidden="true" data-attention={attentionReasons?.length ? '' : undefined} />
+          <span className="sidebar-item-title">{title}</span><span className="sr-only"> · {state}</span>
+        </button>
+        {expanded && goalDetail}
+      </li>;
+    })}</ul>;
+  }
+
+  return <section id="sidebar-goals" className="sidebar-goals" aria-label="Goals">
+    {goalRows(active)}
+    <h3>登録案</h3>
+    {proposals.length === 0 && <p className="small">登録案はありません。</p>}
+    <ul>{proposals.map(({ proposalId, title, repository }) => {
+      const expanded = selection?.kind === 'proposal' && selection.id === proposalId;
+      return <li key={proposalId}>
+        <button className="goals-row" type="button" title={title} aria-expanded={expanded}
+          onClick={() => onSelect({ kind: 'proposal', id: proposalId })}>
+          <span className="sidebar-item-title">{title}</span><span className="sr-only"> · {repository}</span>
+        </button>
+        {expanded && proposalDetail}
+      </li>;
+    })}</ul>
+    {selection?.kind === 'proposal' && !proposals.some(({ proposalId }) => proposalId === selection.id) && proposalDetail}
+    {selection?.kind === 'goal' && !goals.some(({ id }) => id === selection.id) && goalDetail}
+    {done.length > 0 && <details ref={completed}>
+      <summary>完了 ({done.length})</summary>{goalRows(done)}
+    </details>}
+  </section>;
+}

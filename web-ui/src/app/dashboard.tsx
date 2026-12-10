@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore, type ReactNode, type Ref } from 'react';
+import { useEffect, useEffectEvent, useLayoutEffect, useReducer, useRef, useState, type ReactNode, type Ref } from 'react';
 import type { BoardProposal, Goal, Inquiry, PreparedNotice } from '../../../src/features/web-ui/director-api.js';
 import { agentLogSubject, describeAgent } from '../features/agents/agent-model.js';
 import { Agents } from '../features/agents/agents.js';
@@ -16,33 +16,27 @@ import { DIRECTOR } from '../shared/director-target.js';
 import { PendingOperations } from '../shared/pending-operations.js';
 import { focusListItem } from '../shared/list-focus.js';
 import { DashboardNavigation, dashboardGoalTitle, type ChatContext, type GoalContext, type ProposalContext } from './dashboard-navigation.js';
+import { DashboardGoals, type GoalsSelection } from './dashboard-goals.js';
+import { SidebarResizeHandle, useDashboardSidebarLayout } from './dashboard-sidebar-layout.js';
+import { useDirectorProposalPage } from './use-director-proposal-page.js';
 import { useDashboardData, type GoalChat } from './use-dashboard-data.js';
 
 type BoardReturn = { focusKey: string; scrollY: number };
 type PendingFocus = 'heading' | { goalId: string } | { boardReturn: BoardReturn }
   | { inboxReturn: InboxDestination; scrollY: number } | { detailReturn: HTMLButtonElement | null };
-type WorkView = { surface: 'conversation'; target: string; boardProposal?: ProposalContext; returnToBoard?: BoardReturn }
+type WorkView = { surface: 'conversation'; target: string }
   | { surface: 'board' } | { surface: 'agents' };
 type View = WorkView | { surface: 'inbox'; previous: WorkView; destination: InboxDestination; scrollY: number };
-
-const COMPACT_NAVIGATION_QUERY = '(max-width: 680px)';
-
-function subscribeCompactNavigation(change: () => void) {
-  const query = window.matchMedia(COMPACT_NAVIGATION_QUERY);
-  query.addEventListener('change', change);
-  return () => query.removeEventListener('change', change);
-}
-
-function isCompactNavigation() {
-  return window.matchMedia(COMPACT_NAVIGATION_QUERY).matches;
-}
 
 export function DirectorDashboard() {
   const [view, setView] = useState<View>({ surface: 'conversation', target: DIRECTOR });
   const [showGoals, setShowGoals] = useState(false);
-  const compactNavigation = useSyncExternalStore(subscribeCompactNavigation, isCompactNavigation);
+  const layout = useDashboardSidebarLayout();
+  const navigationToggle = useRef<HTMLButtonElement>(null);
+  const goalsToggle = useRef<HTMLButtonElement>(null);
+  const [goalsSelection, setGoalsSelection] = useState<GoalsSelection | null>(null);
+  const boardReturn = useRef<BoardReturn | null>(null);
   const [boardChat, setBoardChat] = useState<GoalChat | null>(null);
-  const [chatTarget, setChatTarget] = useState<string>(DIRECTOR);
   const [contexts, setContexts] = useState<ReadonlyMap<string, ChatContext>>(() => new Map());
   const [detailOpen, setDetailOpen] = useState(false);
   const detailOpener = useRef<HTMLButtonElement | null>(null);
@@ -75,16 +69,19 @@ export function DirectorDashboard() {
   }
   const goalControls = useGoalExecution(inventory.goals, refresh, webOperationIds, goalExecutionAvailable);
   const hasNewNotices = preparedNotices.some(({ id }) => !seenNotices.has(id));
-  const banner = usePreparedNoticeBanner(preparedNotices, hasSnapshot, surface === 'inbox', compactNavigation && showGoals);
   const conversationVisible = surface !== 'inbox' && target !== null;
   const directorConversation = workView.surface === 'conversation' && target === DIRECTOR;
-  const context = workView.surface !== 'conversation' || target === null ? null
-    : (workView.returnToBoard === undefined ? contexts.get(target) : workView.boardProposal) ?? null;
+  const context = workView.surface !== 'conversation' || target === null ? null : contexts.get(target) ?? null;
   const scope = context === null ? boardOrTargetScope : contextScope(target, context);
   const selectedGoal = context?.kind === 'goal' ? inventory.goals.find(({ id }) => id === context.id) : undefined;
   const selectedProposal = context?.kind === 'proposal' ? page?.proposals.find(({ proposalId }) => proposalId === context.id) : undefined;
   const detailVisible = surface === 'conversation' && detailOpen && context !== null;
-  const proposalPanelVisible = detailVisible && context.kind === 'proposal';
+  const rightVisible = showGoals || detailVisible;
+  const banner = usePreparedNoticeBanner(preparedNotices, hasSnapshot, surface === 'inbox', layout.overlay && rightVisible);
+  const rightGoal = goalsSelection?.kind === 'goal' ? inventory.goals.find(({ id }) => id === goalsSelection.id) : undefined;
+  const proposalPanelVisible = showGoals && goalsSelection?.kind === 'proposal';
+  const extraDirectorPage = useDirectorProposalPage(hasSnapshot && proposalPanelVisible && target !== DIRECTOR, refreshVersion);
+  const directorPage = target === DIRECTOR ? page : extraDirectorPage?.page ?? null;
   const goalTitle = goal === null ? '' : dashboardGoalTitle(goal);
   const proposalChanged = context?.kind === 'proposal' && selectedProposal !== undefined && selectedProposal.revision !== context.revision;
   const selectedGoalIsAssigned = selectedGoal !== undefined && (target === DIRECTOR || selectedGoal.managerId === target);
@@ -101,19 +98,25 @@ export function DirectorDashboard() {
   const conversationAvailable = page !== null && !page.incomplete && !feedback.retry && !goalMissing;
   const history = useConversationHistory(target, page, conversationAvailable, refresh);
   const proposalControls = useProposals({
-    target: target ?? DIRECTOR, page, conversationAvailable, operationIds: webOperationIds, refresh,
-    selectedProposalId: context?.kind === 'proposal' ? context.id : proposalSelection?.target === target ? proposalSelection?.id : undefined,
-    visible: target === DIRECTOR ? proposalPanelVisible : conversationVisible,
-    listOpen: target === DIRECTOR || proposalListOpen,
+    target: DIRECTOR, page: directorPage, operationIds: webOperationIds, refresh,
+    conversationAvailable: target === DIRECTOR ? conversationAvailable : directorPage !== null && !directorPage.incomplete,
+    selectedProposalId: goalsSelection?.kind === 'proposal' ? goalsSelection.id : undefined,
+    visible: proposalPanelVisible, listOpen: true,
+  });
+  const managerProposalControls = useProposals({
+    target: target ?? DIRECTOR, page: target === DIRECTOR ? null : page, conversationAvailable, operationIds: webOperationIds, refresh,
+    selectedProposalId: proposalSelection?.target === target ? proposalSelection?.id : undefined,
+    visible: conversationVisible && target !== DIRECTOR, listOpen: proposalListOpen,
   });
   const pendingOperations = [
-    ...goalControls.unlisted.filter(({ id }) => !detailVisible || context.kind !== 'goal' || context.id !== id)
+    ...goalControls.unlisted.filter(({ id }) => (!detailVisible || context.kind !== 'goal' || context.id !== id)
+      && (!showGoals || goalsSelection?.kind !== 'goal' || goalsSelection.id !== id))
       .map(({ key, action, title, repository, message, canRecheck, recheck, retry, release }) => ({
         key, label: `${title} · ${repository} · ${action === 'pause' ? '一時停止' : '再開'}`, message,
         recheck: canRecheck ? recheck : undefined, retry, release,
       })),
-    ...proposalControls.pendingDecisions.filter((operation) => operation.target !== target
-      || !(proposalPanelVisible || conversationVisible && target !== DIRECTOR)),
+    ...proposalControls.pendingDecisions.filter(() => !proposalPanelVisible),
+    ...managerProposalControls.pendingDecisions.filter((operation) => operation.target !== target || !conversationVisible || target === DIRECTOR),
   ];
   const displayedConversation = useRef({ target, scope });
   useLayoutEffect(() => {
@@ -143,7 +146,6 @@ export function DirectorDashboard() {
     let restored = false;
     if (returningToBoard) {
       const boardVisible = (boardRegion.current?.getClientRects().length ?? 0) > 0;
-      if (boardVisible && boardReadStatus === 'loading') return;
       if (boardVisible) {
         restored = focusListItem(boardRows.current, focus.boardReturn.focusKey);
         if (restored) {
@@ -158,13 +160,15 @@ export function DirectorDashboard() {
       window.scrollTo({ top: focus.scrollY, behavior: 'instant' });
       const opener = focus.inboxReturn.kind === 'inquiry' ? focus.inboxReturn.opener : inboxTrigger.current;
       opener?.focus({ preventScroll: true });
-      if (opener?.ownerDocument.activeElement !== opener) inboxTrigger.current?.focus();
+      if (opener?.ownerDocument.activeElement !== opener) {
+        (layout.collapsed ? navigationToggle.current : inboxTrigger.current)?.focus();
+      }
       restored = true;
     } else if (focus !== 'heading' && 'detailReturn' in focus) {
       focus.detailReturn?.focus({ preventScroll: true });
       restored = focus.detailReturn !== null && focus.detailReturn.ownerDocument.activeElement === focus.detailReturn;
-      if (!restored && contextButton.current !== null) {
-        contextButton.current.focus();
+      if (!restored) {
+        (contextButton.current ?? goalsToggle.current)?.focus({ preventScroll: true });
         restored = true;
       }
     } else if (focus !== 'heading') {
@@ -175,12 +179,14 @@ export function DirectorDashboard() {
       destination?.focus({ preventScroll: !returningToBoard });
     }
     nextFocus.current = null;
-  }, [view, boardChat, scope, surface, target, boardReadStatus, detailVisible]);
+  }, [view, boardChat, scope, surface, target, rightVisible, layout.collapsed]);
 
   useLayoutEffect(() => {
-    if (!detailVisible || context.kind === 'proposal' && selectedProposal !== undefined) return;
-    detailHeading.current?.focus();
-  }, [detailVisible, context?.id]);
+    const heading = detailHeading.current;
+    if (rightVisible && heading !== null && !heading.closest('aside')?.contains(document.activeElement)) {
+      heading.focus({ preventScroll: true });
+    }
+  }, [rightVisible]);
 
   function navigate(next: WorkView, focus: PendingFocus = 'heading') {
     nextFocus.current = focus;
@@ -189,9 +195,17 @@ export function DirectorDashboard() {
     refresh();
   }
 
+  function closeOverlayForNavigation() {
+    if (!layout.overlay || !rightVisible) return;
+    setDetailOpen(false);
+    setShowGoals(false);
+    setProposalFocus(undefined);
+    boardReturn.current = null;
+  }
+
   function openChatTarget(nextTarget: string) {
     if (nextTarget !== DIRECTOR && (!inventoryAvailable || !inventory.managers.some(({ id }) => id === nextTarget))) return;
-    setChatTarget(nextTarget);
+    closeOverlayForNavigation();
     if (view.surface === 'inbox' && view.previous.surface === 'conversation' && view.previous.target === nextTarget) {
       leaveInbox();
     } else if (view.surface !== 'conversation' || view.target !== nextTarget) {
@@ -201,54 +215,86 @@ export function DirectorDashboard() {
   }
 
   function openBoard() {
+    closeOverlayForNavigation();
     if (view.surface === 'inbox' && view.previous.surface === 'board') {
       leaveInbox();
       return;
     }
-    const previous = workView.surface === 'conversation' ? workView.returnToBoard : undefined;
     if (view.surface !== 'board') {
-      if (previous !== undefined) setDetailOpen(false);
-      navigate({ surface: 'board' }, previous === undefined ? 'heading' : { boardReturn: previous });
+      setDetailOpen(false);
+      boardReturn.current = null;
+      navigate({ surface: 'board' });
     }
+  }
+
+  function openAgents() {
+    closeOverlayForNavigation();
+    navigate({ surface: 'agents' });
+  }
+
+  function selectRightItem(next: GoalsSelection) {
+    setGoalsSelection((current) => current?.kind === next.kind && current.id === next.id ? null : next);
+    setProposalFocus(undefined);
   }
 
   function showDetail(context: ChatContext, opener: HTMLButtonElement | null) {
     nextFocus.current = null;
     detailOpener.current = opener;
-    setDetailOpen(true);
-    if (context.kind === 'proposal') setProposalFocus(context.id);
+    if (context.kind === 'notice') {
+      setShowGoals(false);
+      setDetailOpen(true);
+    } else {
+      setGoalsSelection({ kind: context.kind, id: context.id });
+      setShowGoals(true);
+      setDetailOpen(false);
+    }
   }
 
   function selectContext(target: string, context: ChatContext) {
     setContexts((current) => new Map(current).set(target, context));
-    setChatTarget(target);
-    if (view.surface !== 'conversation' || view.target !== target || view.returnToBoard !== undefined) {
-      navigate({ surface: 'conversation', target });
-    }
+    if (view.surface !== 'conversation' || view.target !== target) navigate({ surface: 'conversation', target });
+    boardReturn.current = null;
     setDetailOpen(false);
   }
 
-  function openContext(next: ChatContext, opener: HTMLButtonElement) {
-    if (next.kind === 'proposal' && context?.kind === 'proposal' && next.id === context.id
-      && !composer.moveDraft(contextScope(DIRECTOR, next))) return false;
+  function consultGoal(id: string, recipient: 'director' | 'manager') {
+    if (!inventoryAvailable) return;
+    const goal = inventory.goals.find((goal) => goal.id === id);
+    if (goal === undefined || recipient === 'manager' && !hasAssignedManager(goal)) return;
+    selectContext(recipient === 'director' ? DIRECTOR : goal.managerId,
+      { kind: 'goal', id, title: dashboardGoalTitle(goal) });
+    if (layout.overlay) {
+      setShowGoals(false);
+      nextFocus.current = 'heading';
+    }
+  }
+
+  function consultProposal(next: ProposalContext) {
+    if (context?.kind === 'proposal' && next.id === context.id
+      && !composer.moveDraft(contextScope(DIRECTOR, next))) return;
     selectContext(DIRECTOR, next);
-    if (next.kind === 'proposal') showDetail(next, opener);
-    return true;
+    if (layout.overlay) {
+      setShowGoals(false);
+      nextFocus.current = 'heading';
+    }
   }
 
   function updateProposalAttachment() {
     if (!proposalChanged || context?.kind !== 'proposal' || selectedProposal === undefined || !conversationAvailable) return;
     const next = { ...context, title: selectedProposal.title, revision: selectedProposal.revision };
     if (!composer.moveDraft(contextScope(DIRECTOR, next))) return;
-    if (view.surface === 'conversation' && view.boardProposal !== undefined) setView({ ...view, boardProposal: next });
-    else setContexts((current) => new Map(current).set(DIRECTOR, next));
+    setContexts((current) => new Map(current).set(DIRECTOR, next));
+  }
+
+  function hasAssignedManager(goal: Goal) {
+    return inventoryAvailable && inventory.managers.some(({ id, repositories }) => id === goal.managerId
+      && repositories.some(({ id }) => id === goal.repositoryId));
   }
 
   function assignedInquiryGoal(inquiry: Inquiry): Goal | undefined {
     if (!inventoryAvailable || inquiry.goal === undefined) return undefined;
     const goal = inventory.goals.find(({ id }) => id === inquiry.goal);
-    if (goal !== undefined && inventory.managers.some(({ id, repositories }) => id === goal.managerId
-      && repositories.some(({ id }) => id === goal.repositoryId))) return goal;
+    if (goal !== undefined && hasAssignedManager(goal)) return goal;
     return undefined;
   }
 
@@ -267,40 +313,35 @@ export function DirectorDashboard() {
 
   function openProposal(proposal: BoardProposal, focusKey: string) {
     if (view.surface !== 'board' || !boardProposals.some(({ proposalId }) => proposalId === proposal.proposalId)) return;
-    const context: ProposalContext = { kind: 'proposal', id: proposal.proposalId, title: proposal.title, revision: proposal.revision };
-    navigate({ surface: 'conversation', target: DIRECTOR, boardProposal: context,
-      returnToBoard: { focusKey, scrollY: window.scrollY } });
-    showDetail(context, null);
+    boardReturn.current = { focusKey, scrollY: window.scrollY };
+    showDetail({ kind: 'proposal', id: proposal.proposalId, title: proposal.title, revision: proposal.revision }, null);
+    setProposalFocus(proposal.proposalId);
   }
 
   function closeDetail() {
     setDetailOpen(false);
-    if (workView.surface === 'conversation' && workView.returnToBoard !== undefined) {
-      navigate({ surface: 'board' }, { boardReturn: workView.returnToBoard });
-    } else {
-      nextFocus.current = { detailReturn: detailOpener.current };
-    }
+    setShowGoals(false);
+    setProposalFocus(undefined);
+    const previous = boardReturn.current;
+    boardReturn.current = null;
+    nextFocus.current = view.surface === 'board' && previous !== null ? { boardReturn: previous }
+      : { detailReturn: detailOpener.current ?? goalsToggle.current };
   }
 
   function clearContext() {
     if (target === null || !composer.moveDraft(boardOrTargetScope)) return;
-    if (workView.surface === 'conversation' && workView.boardProposal !== undefined) {
-      nextFocus.current = 'heading';
-      setDetailOpen(false);
-      setView({ ...workView, boardProposal: undefined });
-    } else {
-      nextFocus.current = 'heading';
-      setDetailOpen(false);
-      setContexts((current) => {
-        const remaining = new Map(current);
-        remaining.delete(target);
-        return remaining;
-      });
-    }
+    nextFocus.current = 'heading';
+    setDetailOpen(false);
+    setContexts((current) => {
+      const remaining = new Map(current);
+      remaining.delete(target);
+      return remaining;
+    });
   }
 
   function openInbox(destination: InboxDestination) {
     if (view.surface === 'inbox') return;
+    closeOverlayForNavigation();
     setView({ surface: 'inbox', previous: view, destination, scrollY: window.scrollY });
     banner.dismiss();
     if (hasNewNotices) setSeenNotices(new Set(preparedNotices.map(({ id }) => id)));
@@ -342,8 +383,11 @@ export function DirectorDashboard() {
   const inboxStatus = inboxError ?? (hasSnapshot ? inboxUnavailable : '読み込み中');
 
   const attachment = context !== null && currentTitle !== undefined ? {
-    kind: context.kind, title: context.kind === 'proposal' ? `${currentTitle} · 第${context.revision}版` : currentTitle, fromBoard: false, expanded: detailVisible, openRef: contextButton,
-    onOpen: (button: HTMLButtonElement) => { if (detailVisible) closeDetail(); else showDetail(context, button); },
+    kind: context.kind, title: context.kind === 'proposal' ? `${currentTitle} · 第${context.revision}版` : currentTitle, fromBoard: false, expanded: context.kind === 'notice' ? detailVisible : showGoals && goalsSelection?.kind === context.kind && goalsSelection.id === context.id, openRef: contextButton,
+    onOpen: (button: HTMLButtonElement) => {
+      if (context.kind === 'notice' ? detailVisible : showGoals && goalsSelection?.kind === context.kind && goalsSelection.id === context.id) closeDetail();
+      else showDetail(context, button);
+    },
     onRemove: clearContext,
   } : boardAttachment ? {
     kind: 'goal' as const, title: goalTitle, fromBoard: true,
@@ -356,14 +400,13 @@ export function DirectorDashboard() {
       : page !== null && context?.kind === 'proposal' && selectedProposal === undefined ? '選択した登録案を取得できません。' : undefined;
 
   return (
-    <div className="dashboard" data-director-conversation={surface === 'conversation' && directorConversation ? '' : undefined}
-      data-selected-detail={detailVisible ? '' : undefined}>
+    <div className="dashboard" style={layout.style} data-right-open={rightVisible ? '' : undefined}>
       <DashboardNavigation current={surface} chatTarget={target} managers={inventoryAvailable ? inventory.managers : []}
-        goals={inventory.goals} proposals={directorConversation && page !== null ? page.proposals : boardProposals} context={context}
         inquiryCount={inventory.inquiries.length} unread={hasNewNotices} inboxRef={inboxTrigger}
-        showGoals={showGoals} onShowGoals={setShowGoals}
-        onChat={() => openChatTarget(chatTarget)} onChatTarget={openChatTarget} onBoard={openBoard} onAgents={() => navigate({ surface: 'agents' })}
-        onInbox={() => openInbox({ kind: 'inbox' })} onContext={openContext} />
+        collapsed={layout.collapsed} toggleRef={navigationToggle} onToggle={layout.toggle}
+        onChatTarget={openChatTarget} onBoard={openBoard} onAgents={openAgents}
+        onInbox={() => openInbox({ kind: 'inbox' })}
+        resize={<SidebarResizeHandle side="left" dimensions={layout.left} controls="dashboard-menu" />} />
       <PreparedNoticeBanner notice={banner.notice} onOpen={(notice) => openInbox({ kind: 'notice', notice })} onFocus={banner.focus} />
       <main id="surface" data-view={surface} data-board-chat={surface === 'board' && conversationVisible ? '' : undefined}>
         <PendingOperations title="確認待ちの操作" operations={pendingOperations} resultLabel="結果を確認" retryLabel="同じ操作を再試行" />
@@ -380,7 +423,7 @@ export function DirectorDashboard() {
           onUpdateAttachment={proposalChanged && conversationAvailable && page?.proposalDiscussion === true ? updateProposalAttachment : undefined}
           onAnswerGoal={goal !== null && inquiryByGoal.has(goal.id) ? (opener) => openGoalInquiry(goal.id, opener) : undefined} goalExecution={goal === null || !goalExecutionAvailable ? null : <GoalExecution control={goalControls.control(goal)} />}
           headingRef={conversationVisible ? heading : null} page={page} history={history} latestJump={latestJump}
-          proposals={target !== null && target !== DIRECTOR && <ProposalPanel controls={proposalControls}
+          proposals={target !== null && target !== DIRECTOR && <ProposalPanel controls={managerProposalControls}
             placement={{ kind: 'inline', open: proposalListOpen, onToggle: setProposalListOpen }}
             onSelect={selectProposal} />}
           composer={composer} conversationAvailable={conversationAvailable} boardRef={surface === 'board' ? boardRegion : null}
@@ -405,13 +448,41 @@ export function DirectorDashboard() {
           onConsultNotice={consultNotice} canConsultInquiry={(inquiry) => assignedInquiryGoal(inquiry) !== undefined}
           onConsultInquiry={consultInquiry} />
       </main>
-      {detailVisible && <DetailPanel headingRef={detailHeading} title={context.kind === 'proposal' ? '登録案' : context.kind === 'notice' ? '仕上げ通知' : 'ゴールの詳細'}
-        onClose={closeDetail}>
-        {context.kind === 'goal' ? <GoalDetail goalId={context.id} goal={selectedGoalIsAssigned ? selectedGoal : undefined} controls={goalControls} executionAvailable={goalExecutionAvailable} />
-          : context.kind === 'notice' ? <div className="goal-detail">
-            <h3>{context.notice.heading}</h3><PreparedNoticeDetail notice={context.notice} />
-          </div> : <ProposalPanel controls={proposalControls} placement={{ kind: 'detail' }} focus={proposalFocus}
-            loading={page === null && !feedback.retry} onFocused={() => setProposalFocus(undefined)} onSelect={selectProposal} />}
+      <div className="goals-rail">
+        <button ref={goalsToggle} className="goals-tab" type="button" aria-controls="selected-detail"
+          aria-expanded={showGoals} onClick={(event) => {
+            if (showGoals) closeDetail();
+            else {
+              detailOpener.current = event.currentTarget;
+              boardReturn.current = null;
+              setShowGoals(true);
+              setDetailOpen(false);
+            }
+          }}>Goals</button>
+      </div>
+      {rightVisible && <DetailPanel headingRef={detailHeading} title={showGoals ? 'Goals' : '仕上げ通知'} onClose={closeDetail}
+        resize={<SidebarResizeHandle side="right" dimensions={layout.right} controls="selected-detail" />}>
+        {showGoals ? <DashboardGoals goals={inventory.goals} proposals={target === DIRECTOR && page !== null ? page.proposals : boardProposals} selection={goalsSelection} onSelect={selectRightItem}
+          goalDetail={goalsSelection?.kind !== 'goal' ? null : <>
+            <GoalDetail goalId={goalsSelection.id} goal={rightGoal} controls={goalControls} executionAvailable={goalExecutionAvailable} />
+            {rightGoal !== undefined && <div className="goal-consult scope">
+              <button type="button" disabled={!inventoryAvailable} onClick={() => consultGoal(rightGoal.id, 'director')}>Directorと相談</button>
+              <button type="button" disabled={!hasAssignedManager(rightGoal)} onClick={() => consultGoal(rightGoal.id, 'manager')}>Managerと相談</button>
+            </div>}
+          </>} proposalDetail={<>
+            {extraDirectorPage?.error && <p className="feedback" role="status">{extraDirectorPage.error}</p>}
+            <ProposalPanel controls={proposalControls} placement={{ kind: 'detail' }} focus={proposalFocus}
+              loading={directorPage === null && extraDirectorPage?.error === undefined && (target !== DIRECTOR || !feedback.retry)}
+              onFocused={() => setProposalFocus(undefined)} onSelect={(id) => selectRightItem({ kind: 'proposal', id })} />
+            {proposalControls.proposal !== undefined && directorPage?.proposalDiscussion === true && <div className="goal-consult scope">
+              <button type="button" onClick={() => {
+                const proposal = proposalControls.proposal;
+                if (proposal !== undefined) consultProposal({ kind: 'proposal', id: proposal.proposalId, title: proposal.title, revision: proposal.revision });
+              }}>Directorと相談</button>
+            </div>}
+          </>} /> : context?.kind === 'notice' && <div className="goal-detail">
+          <h3>{context.notice.heading}</h3><PreparedNoticeDetail notice={context.notice} />
+        </div>}
       </DetailPanel>}
     </div>
   );
@@ -421,18 +492,18 @@ function contextScope(target: string | null, context: ChatContext): string {
   return JSON.stringify([target, context.kind, context.id, context.kind === 'proposal' ? context.revision : undefined]);
 }
 
-function DetailPanel({ title, headingRef, onClose, children }: {
+function DetailPanel({ title, headingRef, onClose, resize, children }: {
   title: string;
   headingRef: Ref<HTMLHeadingElement>;
   onClose: () => void;
+  resize: ReactNode;
   children: ReactNode;
 }) {
-  const panel = useRef<HTMLElement>(null);
   const dismiss = useEffectEvent(onClose);
   useEffect(() => {
     function closeOnEscape(event: KeyboardEvent) {
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
-      if (document.activeElement === document.body || panel.current?.contains(document.activeElement)) {
+      if (document.activeElement === document.body) {
         event.preventDefault();
         dismiss();
       }
@@ -441,11 +512,16 @@ function DetailPanel({ title, headingRef, onClose, children }: {
     return () => document.removeEventListener('keydown', closeOnEscape);
   }, []);
 
-  return <aside id="selected-detail" ref={panel} aria-labelledby="selected-detail-title">
+  return <aside id="selected-detail" aria-labelledby="selected-detail-title" onKeyDown={(event) => {
+    if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return;
+    event.preventDefault();
+    onClose();
+  }}>
     <header className="heading actions">
       <h2 id="selected-detail-title" ref={headingRef} tabIndex={-1}>{title}</h2>
       <button type="button" aria-label="詳細を閉じる" onClick={onClose}>×</button>
     </header>
-    {children}
+    <div className="detail-content">{children}</div>
+    {resize}
   </aside>;
 }

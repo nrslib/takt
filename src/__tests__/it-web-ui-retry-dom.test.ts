@@ -1077,7 +1077,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
         await page.getByRole('button', { name: '会話を開く' }).click();
         const message = page.getByRole('log', { name: '会話ログ' }).getByText(previousMessage);
         await message.waitFor();
-        const managerProposals = page.locator('#conversation #proposal');
+        const managerProposals = page.locator('#conversation #manager-proposal');
         await managerProposals.getByText('登録案 (1)', { exact: true }).click();
         await managerProposals.getByRole('button', { name: 'Manager proposal Example' }).click();
         await managerProposals.getByText(managerProposal.objective, { exact: true }).waitFor();
@@ -1632,11 +1632,11 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       expect(await page.locator('#conversation #proposal').count()).toBe(0);
       const goalsButton = page.getByRole('button', { name: 'Goals', exact: true });
       await goalsButton.click();
-      const goalsDrawer = page.getByRole('complementary', { name: '登録案', exact: true });
+      const goalsDrawer = page.getByRole('complementary', { name: 'Goals', exact: true });
       const proposalPanel = goalsDrawer.locator('#proposal');
       const lookupPending = proposalPanel.getByRole('status').filter({ hasText: '処理結果を確認' });
-      const firstChoice = page.locator('#sidebar-goals').getByRole('button', { name: /First proposal/u });
-      const secondChoice = page.locator('#sidebar-goals').getByRole('button', { name: /Second proposal/u });
+      const firstChoice = page.locator('#sidebar-goals').getByTitle('First proposal', { exact: true });
+      const secondChoice = page.locator('#sidebar-goals').getByTitle('Second proposal', { exact: true });
       await secondChoice.click();
       await proposalPanel.getByText(second.objective, { exact: true }).waitFor();
       expect(await proposalPanel.getByText(first.objective, { exact: true }).count()).toBe(0);
@@ -1644,15 +1644,16 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       const createTrackingIssue = proposalPanel.getByRole('radio', { name: '作る', exact: true });
       expect(await skipIssue.isChecked()).toBe(true);
       await createTrackingIssue.check();
-      await goalsButton.click();
       await firstChoice.click();
       expect(await skipIssue.isChecked()).toBe(true);
-      await goalsButton.click();
       await secondChoice.click();
       expect(await skipIssue.isChecked()).toBe(true);
       await createTrackingIssue.check();
       const approve = proposalPanel.getByRole('button', { name: '承認', exact: true });
       const focusedApprove = approve.and(page.locator(':focus'));
+      const consultProposal = goalsDrawer.getByRole('button', { name: 'Directorと相談', exact: true });
+      await consultProposal.click();
+      await goalsDrawer.waitFor({ state: 'hidden' });
       await composer.fill('Draft about the attached revision');
       if (createIssue) {
         const conflict = page.getByRole('status').filter({ hasText: '切り替え先にも別の下書きがあります。' });
@@ -1660,64 +1661,37 @@ describe('Web UI Retry 本番 DOM 経路', () => {
         await conflict.waitFor();
         expect(await composer.inputValue()).toBe('Draft about the attached revision');
       }
+      await goalsButton.click();
+      await createTrackingIssue.check();
       await approve.focus();
       expect(await focusedApprove.count()).toBe(1);
       const revised = { ...second, revision: second.revision + 1 };
       proposals = [first, revised];
       await page.locator('html').dispatchEvent('visibilitychange', { bubbles: true });
-      await vi.waitFor(async () => expect(await skipIssue.isChecked()).toBe(true));
+      const updateAttachment = page.getByRole('button', { name: '最新の版を添付', exact: true });
+      await updateAttachment.waitFor();
+      expect(await skipIssue.isChecked()).toBe(true);
       expect(await focusedApprove.count()).toBe(1);
+      await page.keyboard.press('Escape');
+      await goalsDrawer.waitFor({ state: 'hidden' });
       const send = page.getByRole('button', { name: '送信', exact: true });
       expect(await send.isDisabled()).toBe(true);
       await composer.press('Enter');
       expect(consultations).toHaveLength(0);
-      const updateAttachment = page.getByRole('button', { name: '最新の版を添付', exact: true });
-      if (createIssue) {
-        const board = page.getByRole('region', { name: 'Board', exact: true });
-        const card = board.getByRole('button', { name: /Second proposal/u });
-        const close = goalsDrawer.getByRole('button', { name: '詳細を閉じる', exact: true });
-        const boardNav = page.getByRole('button', { name: 'Board', exact: true });
-        const chatNav = page.getByRole('button', { name: 'Chat', exact: true });
-        const conflict = page.getByRole('status').filter({ hasText: '切り替え先にも別の下書きがあります。' });
-        const attached = page.locator('#composer').getByRole('button', { name: /登録案 Second proposal · 第1版/u });
-        await boardNav.click();
-        await card.click();
-        await composer.fill('A separate draft for the latest revision');
-        await close.click();
-        await chatNav.click();
-        await updateAttachment.click();
-        await conflict.waitFor();
-        await attached.waitFor();
-        expect(await composer.inputValue()).toBe('Draft about the attached revision');
-
-        await goalsButton.click();
-        await secondChoice.click();
-        await attached.waitFor();
-        expect(await composer.inputValue()).toBe('Draft about the attached revision');
-
-        await boardNav.click();
-        await card.click();
-        expect(await composer.inputValue()).toBe('A separate draft for the latest revision');
-        await composer.fill('Draft about the attached revision');
-        await close.click();
-        await chatNav.click();
-        await updateAttachment.waitFor();
-      }
       await updateAttachment.click();
       expect(await composer.inputValue()).toBe('Draft about the attached revision');
       await send.click();
       await vi.waitFor(() => expect(consultations).toEqual([{ kind: 'message', target: 'director',
         text: 'Draft about the attached revision', proposalReference: { proposalId: revised.proposalId, revision: revised.revision },
       }]));
+      await goalsButton.click();
       if (createIssue) {
-        await page.locator('#composer').getByRole('button', { name: /登録案 Second proposal · 第2版/u }).click();
         await createTrackingIssue.check();
       }
       await approve.click();
       await lookupPending.waitFor();
       await page.clock.runFor(4_001);
       await proposalPanel.getByText(/Receipt not yet confirmed/u).waitFor();
-      await goalsButton.click();
       await secondChoice.waitFor({ state: 'hidden' });
       await firstChoice.click();
       await proposalPanel.getByText(first.objective, { exact: true }).waitFor();
@@ -1756,7 +1730,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
       const origin = await listenWebUiServer(server, 0);
       browser = await chromium.launch({ executablePath, headless: true });
-      const page = await browser.newPage({ viewport: { width: 992, height: 599 } });
+      const page = await browser.newPage({ viewport: { width: 1280, height: 760 } });
       page.setDefaultTimeout(10_000);
       await pauseBrowserClock(page);
       const manager = { id: `manager-${'a'.repeat(64)}`, name: 'Workspace', repositories: [{ id: 'repo', name: 'Project' }] };
@@ -1770,7 +1744,10 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => {
         const state: DashboardState = {
           inventory: { managers: [manager], goals, inquiries: [], incomplete: false, running: false },
-          conversation: { messages: [{ id: 'reply', sequence: 1, role: 'assistant', text: 'Earlier Director reply' }],
+          conversation: { messages: Array.from({ length: 10 }, (_, index) => ({
+            id: `reply-${index}`, sequence: index + 1, role: 'assistant',
+            text: index === 0 ? 'Earlier Director reply' : `Paragraph ${index}\n\nLine two\n\nLine three`,
+          })),
             next: null, incomplete: false, running: false, proposals: [proposal], proposalDiscussion: true },
         };
         return route.fulfill({ json: state });
@@ -1782,8 +1759,93 @@ describe('Web UI Retry 本番 DOM 経路', () => {
 
       await page.goto(origin);
       const nav = page.getByRole('navigation', { name: '画面の切り替え' });
+      const left = page.getByRole('complementary', { name: 'TAKT', exact: true });
+      const surface = page.locator('#surface');
+      const composer = page.getByRole('textbox', { name: 'メッセージ' });
+      const resizeLeft = page.getByRole('separator', { name: 'サイドメニューの幅' });
+      const resizeRight = page.getByRole('separator', { name: 'Goals の幅' });
+      const goalsToggle = page.getByRole('button', { name: 'Goals', exact: true });
+      const log = page.getByRole('log', { name: '会話ログ' });
+      await log.getByText('Earlier Director reply').waitFor();
+      await composer.fill('Keep the layout draft');
+      await page.evaluate("document.querySelector('#messages').scrollTop = 200");
+      await page.getByRole('button', { name: '最新の発言へ戻る' }).waitFor();
+      const surfaceBeforeCollapse = (await surface.boundingBox())!.width;
+      const scrollBeforeCollapse = await log.evaluate((element) => 'scrollTop' in element ? element.scrollTop : null);
+      const collapse = page.getByRole('button', { name: 'サイドメニューを折りたたむ' });
+      const expand = page.getByRole('button', { name: 'サイドメニューを展開' });
+      await collapse.press('Enter');
+      await expand.and(page.locator(':focus')).waitFor();
+      expect((await surface.boundingBox())!.width).toBeGreaterThan(surfaceBeforeCollapse);
+      expect(await composer.inputValue()).toBe('Keep the layout draft');
+      expect(await log.evaluate((element) => 'scrollTop' in element ? element.scrollTop : null)).toBe(scrollBeforeCollapse);
+      await expand.press('Enter');
+      await resizeLeft.press('ArrowRight');
+      const leftValue = Number(await resizeLeft.getAttribute('aria-valuenow'));
+      const boundary = (await resizeLeft.boundingBox())!;
+      await page.mouse.move(boundary.x + boundary.width / 2, 280);
+      await page.mouse.down();
+      await page.mouse.move(boundary.x + boundary.width / 2 + 34, 280);
+      await page.mouse.up();
+      const savedLeftWidth = Number(await resizeLeft.getAttribute('aria-valuenow'));
+      expect(savedLeftWidth).toBeGreaterThan(leftValue);
+      await goalsToggle.click();
+      await resizeRight.press('ArrowLeft');
+      const rightValue = Number(await resizeRight.getAttribute('aria-valuenow'));
+      const rightBoundary = (await resizeRight.boundingBox())!;
+      await page.mouse.move(rightBoundary.x + rightBoundary.width / 2, 300);
+      await page.mouse.down();
+      await page.mouse.move(rightBoundary.x + rightBoundary.width / 2 - 42, 300);
+      await page.mouse.up();
+      const savedRightWidth = Number(await resizeRight.getAttribute('aria-valuenow'));
+      expect(savedRightWidth).toBeGreaterThan(rightValue);
+      expect((await surface.boundingBox())!.width).toBeGreaterThanOrEqual(330);
+      expect(await composer.inputValue()).toBe('Keep the layout draft');
+      await composer.fill('');
+      await page.reload();
+      expect(Number(await resizeLeft.getAttribute('aria-valuenow'))).toBe(savedLeftWidth);
+      await goalsToggle.click();
+      expect(Number(await resizeRight.getAttribute('aria-valuenow'))).toBe(savedRightWidth);
+      const directorGeometry = await log.boundingBox();
+      const managerTarget = left.getByRole('button', { name: 'Manager · Workspace', exact: true });
+      await managerTarget.click();
+      await page.getByRole('heading', { name: 'Manager · Workspace', exact: true }).waitFor();
+      const managerGeometry = await log.boundingBox();
+      expect(managerGeometry?.x).toBe(directorGeometry?.x);
+      expect(managerGeometry?.width).toBe(directorGeometry?.width);
+      await nav.getByRole('button', { name: 'Chat', exact: true }).click();
+      await page.getByRole('heading', { name: 'Director', exact: true }).waitFor();
+      await page.setViewportSize({ width: 620, height: 760 });
+      expect(await collapse.isVisible()).toBe(false);
+      expect(await nav.getByRole('button', { name: 'Chat', exact: true }).isVisible()).toBe(true);
+      expect(await page.evaluate('document.documentElement.scrollWidth <= document.documentElement.clientWidth')).toBe(true);
       const sidebar = page.getByRole('region', { name: 'Goals', exact: true });
       const goalButton = sidebar.getByRole('button', { name: /Current goal/u });
+      const chatNav = nav.getByRole('button', { name: 'Chat', exact: true });
+      await page.setViewportSize({ width: 390, height: 760 });
+      await goalButton.click();
+      await chatNav.click();
+      expect(await goalsToggle.getAttribute('aria-expanded')).toBe('false');
+      await composer.click();
+      await composer.fill('Keep the narrow layout draft');
+      await goalsToggle.click();
+      expect(await goalButton.getAttribute('aria-expanded')).toBe('true');
+      await nav.getByRole('button', { name: 'Board', exact: true }).click();
+      await page.getByRole('heading', { name: 'Board', exact: true }).waitFor();
+      expect(await sidebar.isVisible()).toBe(false);
+      await goalsToggle.click();
+      await page.getByText('会話先', { exact: true }).click();
+      await managerTarget.click();
+      await page.getByRole('heading', { name: 'Manager · Workspace', exact: true }).waitFor();
+      expect(await sidebar.isVisible()).toBe(false);
+      await composer.click();
+      await chatNav.click();
+      expect(await composer.inputValue()).toBe('Keep the narrow layout draft');
+      await composer.fill('');
+      await page.setViewportSize({ width: 1280, height: 760 });
+      await goalsToggle.click();
+      expect(await goalButton.getAttribute('aria-expanded')).toBe('true');
+      await goalButton.click();
       const finishedButton = sidebar.getByRole('button', { name: /Finished goal/u });
       await goalButton.waitFor();
       expect(await finishedButton.isVisible()).toBe(false);
@@ -1791,10 +1853,16 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       expect(await finishedButton.isVisible()).toBe(true);
       await goalButton.click();
       const attachment = page.locator('#composer').getByRole('button', { name: 'ゴール Current goal', exact: true });
-      await attachment.click();
-      const goalDetail = page.getByRole('complementary', { name: 'ゴールの詳細' });
+      expect(await attachment.count()).toBe(0);
+      const goalDetail = page.getByRole('complementary', { name: 'Goals', exact: true });
       await goalDetail.getByText(goal.objective, { exact: true }).waitFor();
-      const composer = page.getByRole('textbox', { name: 'メッセージ' });
+      expect(sent).toHaveLength(0);
+      await goalDetail.getByRole('button', { name: 'Managerと相談', exact: true }).click();
+      await page.getByRole('heading', { name: 'Manager · Workspace', exact: true }).waitFor();
+      await attachment.waitFor();
+      expect(sent).toHaveLength(0);
+      await goalDetail.getByRole('button', { name: 'Directorと相談', exact: true }).click();
+      await attachment.waitFor();
       await composer.fill('Keep the goal draft');
       const inboxButton = nav.getByRole('button', { name: /^Inbox/u });
       await inboxButton.click();
@@ -1802,10 +1870,10 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await inbox.waitFor();
       expect(await sidebar.isVisible()).toBe(true);
       expect(await composer.count()).toBe(0);
-      expect(await goalDetail.count()).toBe(0);
+      expect(await inbox.getByRole('button', { name: '前の画面に戻る' }).count()).toBe(0);
       await nav.getByRole('button', { name: 'Chat', exact: true }).click();
       expect(await composer.inputValue()).toBe('Keep the goal draft');
-      expect(await goalButton.getAttribute('aria-pressed')).toBe('true');
+      expect(await goalButton.getAttribute('aria-expanded')).toBe('true');
       expect(await page.getByText('Earlier Director reply', { exact: true }).isVisible()).toBe(true);
 
       const send = page.getByRole('button', { name: '送信', exact: true });
@@ -1818,8 +1886,9 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       expect(await send.isDisabled()).toBe(true);
 
       await sidebar.getByRole('button', { name: /Next goal/u }).click();
-      const proposalDetail = page.getByRole('complementary', { name: '登録案', exact: true });
+      const proposalDetail = page.getByRole('complementary', { name: 'Goals', exact: true });
       await proposalDetail.getByText(proposal.objective, { exact: true }).waitFor();
+      await proposalDetail.getByRole('button', { name: 'Directorと相談', exact: true }).click();
       await composer.fill('Consult about the proposal');
       await send.click();
       await vi.waitFor(() => expect(sent[1]).toEqual({ kind: 'message', target: 'director',
@@ -1900,7 +1969,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await composer.fill('Discuss before answering');
       await send.click();
       await vi.waitFor(() => expect(sent[0]).toMatchObject({ kind: 'message', target: manager.id, goal: goal.id, text: 'Discuss before answering' }));
-      await page.getByRole('button', { name: 'Goals', exact: true }).click();
+      await page.getByText('会話先', { exact: true }).click();
       await page.getByRole('group', { name: '会話相手' }).getByRole('button', { name: 'Manager · Different', exact: true }).click();
       await composer.fill('Different workspace chat');
       await send.click();
@@ -1998,9 +2067,9 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await composer.fill('Keep this draft');
       const goalsButton = page.getByRole('button', { name: 'Goals', exact: true });
       await goalsButton.click();
-      const goalsDrawer = page.getByRole('complementary', { name: '登録案', exact: true });
-      const firstChoice = page.locator('#sidebar-goals').getByRole('button', { name: /First proposal/u });
-      const secondChoice = page.locator('#sidebar-goals').getByRole('button', { name: /Second proposal/u });
+      const goalsDrawer = page.getByRole('complementary', { name: 'Goals', exact: true });
+      const firstChoice = page.locator('#sidebar-goals').getByTitle('First proposal', { exact: true });
+      const secondChoice = page.locator('#sidebar-goals').getByTitle('Second proposal', { exact: true });
       await secondChoice.click();
       const verify = page.getByRole('button', { name: 'Quintで検証', exact: true });
       const approve = page.getByRole('button', { name: '承認', exact: true });
@@ -2009,11 +2078,9 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       expect(await approve.isDisabled()).toBe(true);
       await page.locator('html').dispatchEvent('visibilitychange', { bubbles: true });
       await page.getByText('Quintで検証中', { exact: true }).waitFor();
-      await goalsButton.click();
       await firstChoice.click();
       expect(await approve.isEnabled()).toBe(true);
       expect(await page.getByText('Quintで検証中', { exact: true }).count()).toBe(0);
-      await goalsButton.click();
       await secondChoice.click();
       finished = true;
       running = false;
@@ -2022,7 +2089,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await page.getByRole('status').filter({ hasText: 'Second proposal verified' }).waitFor();
       expect(await approve.isEnabled()).toBe(true);
       await goalsDrawer.getByRole('button', { name: '詳細を閉じる', exact: true }).click();
-      await page.getByRole('button', { name: '添付を外す', exact: true }).click();
+      expect(await page.getByRole('button', { name: '添付を外す', exact: true }).count()).toBe(0);
       expect(await composer.inputValue()).toBe('Keep this draft');
       expect(commands).toEqual([{ kind: 'verify-proposal-quint', target: 'director', proposalId: second.proposalId,
         revision: second.revision, clientOperationId: expect.stringMatching(/^[a-f0-9-]{36}$/u) }]);
@@ -2156,11 +2223,8 @@ describe('Web UI Retry 本番 DOM 経路', () => {
         const inboxBox = (await inboxNavigation.boundingBox())!;
         expect(goalsBox.x + goalsBox.width).toBeLessThanOrEqual(width);
         expect(inboxBox.x + inboxBox.width).toBeLessThanOrEqual(width);
-        if (width > 350) {
-          expect(goalsBox.y + goalsBox.height / 2).toBeCloseTo(inboxBox.y + inboxBox.height / 2, 0);
-        } else {
-          expect(inboxBox.y).toBeGreaterThanOrEqual(goalsBox.y + goalsBox.height);
-        }
+        expect(goalsBox.height).toBeGreaterThan(goalsBox.width);
+        expect(goalsBox.y).toBeGreaterThanOrEqual(inboxBox.y + inboxBox.height);
         expect(Math.min(goalsBox.width, goalsBox.height, inboxBox.width, inboxBox.height)).toBeGreaterThanOrEqual(44);
       }
       await page.setViewportSize({ width: 320, height: 760 });
@@ -2179,7 +2243,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await chat.click();
       expect(await chat.getAttribute('aria-current')).toBe('page');
       const heading = page.getByRole('heading', { level: 1, name: 'Director', exact: true });
-      expect(await heading.getAttribute('class')).toBe('sr-only');
+      expect(await heading.isVisible()).toBe(true);
       await page.locator('#conversation-title:focus').waitFor();
       await page.getByRole('button', { name: 'Goals', exact: true }).focus();
       const composer = page.getByRole('textbox', { name: 'メッセージ' });
@@ -2278,7 +2342,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       expect(legacySends).toBe(2);
       await goalsList.click();
       await sidebarGoals.getByRole('button', { name: /Created from the button/u }).click();
-      const selected = page.getByRole('complementary', { name: '登録案', exact: true });
+      const selected = page.getByRole('complementary', { name: 'Goals', exact: true });
       await selected.getByText('接続中の daemon では Web から登録案を変更できません。', { exact: true }).waitFor();
     } finally {
       releaseCreation();
@@ -2403,8 +2467,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await page.getByRole('button', { name: 'Goals', exact: true }).click();
       const sidebar = page.getByRole('region', { name: 'Goals', exact: true });
       await sidebar.getByRole('button', { name: /Earlier goal title/u }).click();
-      await page.locator('#composer').getByRole('button', { name: 'ゴール Earlier goal title', exact: true }).click();
-      const goals = page.getByRole('complementary', { name: 'ゴールの詳細', exact: true });
+      const goals = page.getByRole('complementary', { name: 'Goals', exact: true });
       await goals.getByRole('button', { name: '一時停止', exact: true }).click();
       await goals.getByText('送信の受付を確認できませんでした。', { exact: true }).waitFor();
       await page.clock.runFor(4_000);
@@ -2565,11 +2628,11 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       expect(await composer.inputValue()).toBe('Keep the selected goal draft');
       await first.click();
 
-      const goalsDrawer = page.getByRole('complementary', { name: '登録案', exact: true });
+      const goalsDrawer = page.getByRole('complementary', { name: 'Goals', exact: true });
       const detail = goalsDrawer.getByRole('heading', { name: 'Proposal 1', exact: true });
       await detail.and(page.locator(':focus')).waitFor();
       expect(await page.getByRole('region', { name: 'Goals', exact: true }).getByRole('button', { name: /Proposal 1/u })
-        .getAttribute('aria-pressed')).toBe('true');
+        .getAttribute('aria-expanded')).toBe('true');
       expect(await page.getByText('Proposal details 1', { exact: true }).isVisible()).toBe(true);
       expect(await page.getByRole('button', { name: '承認', exact: true }).isEnabled()).toBe(true);
       await page.getByRole('button', { name: '見送る', exact: true }).click();
@@ -2612,6 +2675,8 @@ describe('Web UI Retry 本番 DOM 経路', () => {
         ...current, id: (index + 64).toString(16).padStart(64, '0'), goalId: randomUUID(),
         title: `Added earlier goal ${index + 1}`, attentionReasons: [],
       }))];
+      await page.clock.runFor(4_000);
+      await board.getByText('Added earlier goal 24', { exact: true }).waitFor();
       await page.keyboard.press('Escape');
       await focusedCard.waitFor();
       const moved = (await focusedCard.boundingBox())!;
@@ -2622,6 +2687,8 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await retainedProposal.press('Enter');
       await focusedProposal.waitFor();
       proposals = proposals.filter(({ proposal }) => proposal.proposalId !== summaries[1]!.proposal.proposalId);
+      await page.clock.runFor(4_000);
+      await retainedProposal.waitFor({ state: 'detached' });
       await page.keyboard.press('Escape');
       const boardHeading = board.getByRole('heading', { name: 'Board', exact: true });
       await boardHeading.and(page.locator(':focus')).waitFor();
@@ -2722,21 +2789,20 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await page.goto(origin);
       await page.emulateMedia({ reducedMotion: 'reduce' });
       const leftNav = page.getByRole('complementary', { name: 'TAKT' });
-      const sidebar = leftNav.getByRole('region', { name: 'Goals', exact: true });
+      await page.getByRole('button', { name: 'Goals', exact: true }).click();
+      const sidebar = page.getByRole('region', { name: 'Goals', exact: true });
       const listButton = sidebar.getByRole('button', { name: /Goal selected on the Board/u });
       const surface = page.locator('#surface');
       const navigationBox = (await leftNav.boundingBox())!;
       expect(navigationBox.x + navigationBox.width).toBeLessThanOrEqual((await surface.boundingBox())!.x);
       await listButton.click();
-      const attachment = page.locator('#composer').getByRole('button', { name: 'ゴール Goal selected on the Board', exact: true });
-      await attachment.click();
-      const dialog = page.getByRole('complementary', { name: 'ゴールの詳細', exact: true });
+      const dialog = page.getByRole('complementary', { name: 'Goals', exact: true });
       const surfaceBox = (await surface.boundingBox())!;
       expect((await dialog.boundingBox())!.x).toBeGreaterThanOrEqual(surfaceBox.x + surfaceBox.width);
       await dialog.getByRole('button', { name: '一時停止', exact: true }).click();
       await dialog.getByText('処理結果を確認しています。').waitFor();
       await page.keyboard.press('Escape');
-      await attachment.and(page.locator(':focus')).waitFor();
+      await page.getByRole('button', { name: 'Goals', exact: true }).and(page.locator(':focus')).waitFor();
       await page.getByRole('button', { name: 'Board', exact: true }).click();
       await page.locator('#board').getByRole('button', { name: /Goal selected on the Board/u }).click();
       const details = page.locator('#goal-details');
@@ -3056,8 +3122,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await banner.waitFor({ state: 'hidden' });
       await page.clock.runFor(6_001);
       expect(await banner.isVisible()).toBe(false);
-      const destinations = page.getByRole('group', { name: '会話相手' });
-      await destinations.getByRole('button', { name: 'Director', exact: true }).click();
+      await page.keyboard.press('Escape');
       await banner.filter({ hasText: expiring.heading }).waitFor({ timeout: 2_000 });
       const box = (await banner.boundingBox())!;
       expect(box.x).toBeGreaterThanOrEqual(0);

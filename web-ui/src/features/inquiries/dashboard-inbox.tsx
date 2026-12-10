@@ -42,9 +42,8 @@ export function DashboardInbox({ destination, inquiries, notices, available, sta
   }, [visible]);
 
   return <section id="inbox" aria-labelledby="inbox-title" hidden={!visible}>
-    <header className="heading actions">
+    <header className="heading">
       <h1 id="inbox-title" ref={heading} tabIndex={-1}>Inbox</h1>
-      <button type="button" onClick={onBack}>前の画面に戻る</button>
     </header>
     <p className="feedback" role="status" hidden={status === undefined}>{status}</p>
     <Inquiries inquiries={inquiries} visible={visible} operationIds={operationIds}

@@ -58,7 +58,6 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
   const response = !isDirector && conversationAvailable ? page?.runningResponse : undefined;
   const queuedMessages = !isDirector ? page?.queuedMessages ?? 0 : 0;
   const interruptMessage = interrupt?.target === target ? interrupt.message : undefined;
-  const hiddenHeading = isDirector && boardRef === null && attachment === null;
   const heading = isDirector ? 'Director' : name === undefined ? 'Manager' : `Manager · ${name}`;
   const task = goal?.activity !== undefined && 'task' in goal.activity ? goal.activity.task : undefined;
 
@@ -89,8 +88,8 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
   return (
     <ConversationPanel visible={visible} boardRef={boardRef} onFocusedShow={onFocusedShow} onFocusedHide={onFocusedHide}>
       <header className="conversation-header">
-        <div className={hiddenHeading ? undefined : 'heading actions'}>
-          <h1 id="conversation-title" tabIndex={-1} ref={headingRef} className={hiddenHeading ? 'sr-only' : undefined}>{heading}</h1>
+        <div className="heading actions">
+          <h1 id="conversation-title" tabIndex={-1} ref={headingRef}>{heading}</h1>
           {goal !== null && <button type="button" aria-label="パネルを閉じる" onClick={onClose}>×</button>}
         </div>
         {goal !== null && (
