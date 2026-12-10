@@ -413,7 +413,7 @@ it.each([SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS])('handles a goal revision throu
   expect(pending).toMatchObject({ proposalId: expect.any(String), revision: 1 });
   const text = proposalPosts(f).map(([, post]) => post.text).join('\n');
   for (const content of [original.id, original.objective, '新しい読者向けの記事一覧', '対象読者を変更する']) expect(text).toContain(content);
-  await click(f, pending, action, 'U_STRANGER');
+  await click(f, pending, action, { userId: 'U_STRANGER' });
   expect(await new GoalStore(f.repository).get(original.id)).toEqual(original);
   await click(f, pending, action);
   const saved = await new GoalStore(f.repository).get(original.id);

@@ -73,7 +73,7 @@ it.each(['ja', 'en'] as const)('shows the previous and proposed agreement with r
   expect(sections(changedText).after).toBe(compared.after);
   const buttons = messages.flatMap(({ blocks }) => blocks.flatMap((block) => block.type === 'actions'
     ? block.elements.filter((element) => element.type === 'button') : []));
-  expect(buttons).toHaveLength(2);
+  expect(buttons).toHaveLength(3);
   for (const button of buttons) expect(parseSlackGoalProposal(button.value!)).toEqual({
     conversationId: 'director-id', proposalId: proposal.proposalId, revision: proposal.revision,
   });
