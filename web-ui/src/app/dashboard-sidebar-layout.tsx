@@ -4,6 +4,7 @@ type Side = 'left' | 'right';
 type Dimensions = { width: number; min: number; max: number; resize: (value: number, save: boolean) => void };
 const COMPACT_WIDTH = 680;
 const OVERLAY_WIDTH = 960;
+const COLLAPSED_WIDTH = 54;
 
 function viewportWidth() {
   return document.documentElement.clientWidth;
@@ -54,18 +55,20 @@ export function useDashboardSidebarLayout() {
   // Match the CSS media query using viewport width including the scrollbar.
   const compact = window.innerWidth <= COMPACT_WIDTH;
   const overlay = window.innerWidth <= OVERLAY_WIDTH;
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapseRequested, setCollapsed] = useState(false);
+  const collapsed = !compact && collapseRequested;
   const left = useWidth('left', 160, Math.max(160, Math.min(340, Math.floor(viewport * .3))),
     Math.max(180, Math.min(225, viewport * .21)));
-  const leftWidth = collapsed && !compact ? 54 : left.width;
+  const leftWidth = collapsed ? COLLAPSED_WIDTH : left.width;
   const rightMax = overlay ? Math.max(240, Math.min(640, viewport - 48))
     : Math.max(240, Math.min(640, viewport - leftWidth - 330 - 48));
   const right = useWidth('right', 240, rightMax, Math.max(280, Math.min(360, viewport * .25)));
-  const style: CSSProperties & { '--left-sidebar-width': string; '--right-sidebar-width': string } = {
-    '--left-sidebar-width': `${leftWidth}px`,
+  const style: CSSProperties & Record<'--left-sidebar-width' | '--left-sidebar-collapsed-width' | '--right-sidebar-width', string> = {
+    '--left-sidebar-width': `${left.width}px`,
+    '--left-sidebar-collapsed-width': `${COLLAPSED_WIDTH}px`,
     '--right-sidebar-width': `${right.width}px`,
   };
-  return { left, right, overlay, collapsed: !compact && collapsed, toggle: () => setCollapsed(!collapsed), style };
+  return { left, right, overlay, collapsed, toggle: () => setCollapsed((current) => !current), style };
 }
 
 export function SidebarResizeHandle({ side, dimensions, controls }: { side: Side; dimensions: Dimensions; controls: string }) {

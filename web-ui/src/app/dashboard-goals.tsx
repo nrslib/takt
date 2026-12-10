@@ -28,7 +28,7 @@ export function DashboardGoals({ goals, proposals, selection, onSelect, goalDeta
   }, [doneSelected]);
 
   function goalRows(items: readonly Goal[]) {
-    return <ul>{items.map((goal) => {
+    return <ul className="goals-cards">{items.map((goal) => {
       const { id, lane, attentionReasons } = goal;
       const title = dashboardGoalTitle(goal);
       const sameTitle = lane === 'done' ? doneByTitle.get(title) : undefined;
@@ -37,7 +37,7 @@ export function DashboardGoals({ goals, proposals, selection, onSelect, goalDeta
       const identifier = prefixCollision ? goal.goalId : shortId;
       const expanded = selection?.kind === 'goal' && selection.id === id;
       const state = lane === 'done' ? '完了' : attentionReasons?.length ? '要対応' : lane === 'merge' ? '取り込み待ち' : '進行中';
-      return <li key={id}>
+      return <li className="goals-card" key={id}>
         <button className="goals-row" type="button" title={title} aria-expanded={expanded}
           onClick={() => onSelect({ kind: 'goal', id })}>
           <span className="sidebar-goal-dot" aria-hidden="true" data-attention={attentionReasons?.length ? '' : undefined} />
@@ -46,7 +46,7 @@ export function DashboardGoals({ goals, proposals, selection, onSelect, goalDeta
             {sameTitle !== undefined && sameTitle.length > 1 && <span className="small goal-record-id">ID {identifier}</span>}
           </span><span className="sr-only"> · {state}</span>
         </button>
-        {expanded && goalDetail}
+        {expanded && <div className="goals-card-detail">{goalDetail}</div>}
       </li>;
     })}</ul>;
   }
@@ -55,14 +55,14 @@ export function DashboardGoals({ goals, proposals, selection, onSelect, goalDeta
     {goalRows(active)}
     <h3>登録案</h3>
     {proposals.length === 0 && <p className="small">登録案はありません。</p>}
-    <ul>{proposals.map(({ proposalId, title, repository }) => {
+    <ul className="goals-cards">{proposals.map(({ proposalId, title, repository }) => {
       const expanded = selection?.kind === 'proposal' && selection.id === proposalId;
-      return <li key={proposalId}>
+      return <li className="goals-card" key={proposalId}>
         <button className="goals-row" type="button" title={title} aria-expanded={expanded}
           onClick={() => onSelect({ kind: 'proposal', id: proposalId })}>
           <span className="sidebar-item-title">{title}</span><span className="sr-only"> · {repository}</span>
         </button>
-        {expanded && proposalDetail}
+        {expanded && <div className="goals-card-detail">{proposalDetail}</div>}
       </li>;
     })}</ul>
     {selection?.kind === 'proposal' && !proposals.some(({ proposalId }) => proposalId === selection.id) && proposalDetail}

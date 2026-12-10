@@ -406,7 +406,8 @@ export function DirectorDashboard() {
       : page !== null && context?.kind === 'proposal' && selectedProposal === undefined ? '選択した登録案を取得できません。' : undefined;
 
   return (
-    <div className="dashboard" style={layout.style} data-right-open={rightVisible ? '' : undefined}>
+    <div className="dashboard" style={layout.style} data-right-open={rightVisible ? '' : undefined}
+      data-left-collapsed={layout.collapsed ? '' : undefined}>
       <DashboardNavigation current={surface} chatTarget={target} managers={inventoryAvailable ? inventory.managers : []}
         inquiryCount={inventory.inquiries.length} unread={hasNewNotices} inboxRef={inboxTrigger}
         collapsed={layout.collapsed} toggleRef={navigationToggle} onToggle={layout.toggle}
