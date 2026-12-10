@@ -24,6 +24,7 @@ type FeedProps = {
   children: ReactNode;
 };
 type ScrollAnchor = { element: Element; top: number };
+const LATEST_LABEL = '最新の発言へ戻る';
 
 export class ConversationFeed extends Component<FeedProps, { following: boolean }, ScrollAnchor | null> {
   private readonly log = createRef<HTMLDivElement>();
@@ -120,26 +121,34 @@ export class ConversationFeed extends Component<FeedProps, { following: boolean 
   render() {
     const { messages, loaded, name, board, feed, children, loadingOlder, olderFailed, canRetryOlder } = this.props;
     const showLatest = (!this.state.following || this.props.latestDisconnected) && messages.length > 0;
+    const latest = showLatest && <button type="button" className="jump-to-latest" aria-label={LATEST_LABEL} title={LATEST_LABEL}
+      onClick={(event) => {
+        if (event.currentTarget.ownerDocument.activeElement === event.currentTarget) this.viewport()?.focus({ preventScroll: true });
+        this.goToLatest();
+      }}><span aria-hidden="true">↓</span></button>;
+    const log = <div id="messages" className="messages" role="log" aria-label="会話ログ" tabIndex={board ? undefined : 0}
+      ref={this.log} onScroll={board ? undefined : this.onScroll}>
+      {loaded && messages.length === 0 && <p className="small">発言はありません。</p>}
+      {messages.map(({ id, role, text }) => <article key={`${id}:${role}`} className="message" data-message-key={`${id}:${role}`}
+        data-user={role === 'user' ? '' : undefined}>
+        <header>{role === 'user' ? 'あなた' : name}</header><MarkdownView text={text} />
+      </article>)}
+    </div>;
     return <>
-      {(showLatest || loadingOlder || olderFailed) && <div className="history-controls">
-        {showLatest && <button type="button" onClick={this.goToLatest}>最新の発言</button>}
+      {(loadingOlder || olderFailed) && <div className="history-controls">
         {loadingOlder && <span className="small" role="status">履歴を読み込み中</span>}
         {olderFailed && <>
           <span className="small" role="status">履歴を取得できません。</span>
           {canRetryOlder && <button type="button" onClick={this.requestOlder}>履歴を再試行</button>}
         </>}
       </div>}
-      <div className="conversation-feed" ref={feed} onScroll={board ? this.onScroll : undefined}
-        tabIndex={board ? 0 : undefined} role={board ? 'region' : undefined} aria-label={board ? '会話と登録案' : undefined}>
-        <div id="messages" className="messages" role="log" aria-label="会話ログ" tabIndex={board ? undefined : 0}
-          ref={this.log} onScroll={board ? undefined : this.onScroll}>
-          {loaded && messages.length === 0 && <p className="small">発言はありません。</p>}
-          {messages.map(({ id, role, text }) => <article key={`${id}:${role}`} className="message" data-message-key={`${id}:${role}`}
-            data-user={role === 'user' ? '' : undefined}>
-            <header>{role === 'user' ? 'あなた' : name}</header><MarkdownView text={text} />
-          </article>)}
+      <div className="conversation-feed-frame">
+        <div className="conversation-feed" ref={feed} onScroll={board ? this.onScroll : undefined}
+          tabIndex={board ? 0 : undefined} role={board ? 'region' : undefined} aria-label={board ? '会話と登録案' : undefined}>
+          {board ? log : <div className="conversation-log-frame">{log}{latest}</div>}
+          {children}
         </div>
-        {children}
+        {board && latest}
       </div>
     </>;
   }

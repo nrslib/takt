@@ -1183,7 +1183,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       const messages = page.getByRole('log', { name: '会話ログ' });
       const input = page.getByRole('textbox', { name: 'メッセージ' });
       const send = page.getByRole('button', { name: '送信', exact: true });
-      const latest = page.getByRole('button', { name: '最新の発言', exact: true });
+      const latest = page.getByRole('button', { name: '最新の発言へ戻る', exact: true });
       await card(first.title!).click();
       await messages.getByText('Latest response 0 message 4').waitFor();
       await input.fill('Held first goal message');
@@ -1221,7 +1221,11 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       expect(await anchorPosition()).toBeCloseTo(beforePrepend, 0);
       const readingOlder = await feed.evaluate((node: { scrollTop: number }) => node.scrollTop);
       expect(readingOlder).toBeGreaterThan(0);
-      expect(await latest.isVisible()).toBe(true);
+      const arrow = (await latest.boundingBox())!;
+      const viewport = (await feed.boundingBox())!;
+      expect(arrow.y).toBeGreaterThan(viewport.y + viewport.height / 2);
+      expect(arrow.y + arrow.height).toBeLessThanOrEqual(viewport.y + viewport.height);
+      expect(arrow.y + arrow.height).toBeLessThan((await input.boundingBox())!.y);
       expect(await input.inputValue()).toBe('Second goal draft');
       expect(await context.getByText(second.title!, { exact: true }).isVisible()).toBe(true);
 
@@ -1262,7 +1266,10 @@ describe('Web UI Retry 本番 DOM 経路', () => {
         repositoryId: 'repo', title: 'Short Board goal', objective: 'Check the command after sending', lane: 'work', executionStatus: 'active' };
       const state: DashboardState = {
         inventory: { managers: [manager], goals: [goal], inquiries: [], running: false, incomplete: false },
-        conversation: { messages: [{ id: 'latest', sequence: 1, role: 'assistant', text: 'Existing conversation' }],
+        conversation: { messages: Array.from({ length: 10 }, (_, index) => ({
+          id: `message-${index}`, sequence: index + 1, role: 'assistant',
+          text: index === 9 ? 'Existing conversation' : `Earlier message ${index + 1}`,
+        })),
           next: null, running: false, incomplete: false, proposals: [] },
         webOperationIds: true,
       };
@@ -1275,6 +1282,18 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await page.getByRole('button', { name: 'Board', exact: true }).tap();
       await page.getByRole('button', { name: /Short Board goal/u }).tap();
       await page.getByText('Existing conversation', { exact: true }).waitFor();
+      const feed = page.getByRole('region', { name: '会話と登録案' });
+      const latest = page.getByRole('button', { name: '最新の発言へ戻る', exact: true });
+      await feed.evaluate((node: { scrollTop: number; scrollHeight: number }) => { node.scrollTop = node.scrollHeight / 2; });
+      await latest.waitFor();
+      const arrow = (await latest.boundingBox())!;
+      const viewport = (await feed.boundingBox())!;
+      expect([arrow.width, arrow.height]).toEqual([44, 44]);
+      expect(arrow.y).toBeGreaterThanOrEqual(viewport.y);
+      expect(arrow.y + arrow.height).toBeLessThanOrEqual(viewport.y + viewport.height);
+      expect(arrow.y + arrow.height).toBeLessThan((await page.locator('#composer').boundingBox())!.y);
+      await latest.tap();
+      await latest.waitFor({ state: 'hidden' });
       await page.getByRole('textbox', { name: 'メッセージ' }).fill('Check this send');
       await page.getByRole('button', { name: '送信', exact: true }).tap();
 
@@ -1423,7 +1442,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await message(19).waitFor();
       const anchorY = async () => (await message(14).boundingBox())!.y - (await log.boundingBox())!.y;
       await log.evaluate((viewport: { scrollTop: number }, delta: number) => { viewport.scrollTop += delta; }, await anchorY() - 80);
-      await page.getByRole('button', { name: '最新の発言' }).waitFor();
+      await page.getByRole('button', { name: '最新の発言へ戻る' }).waitFor();
       const originalPosition = await anchorY();
       replyArrived = true;
       await refresh();
@@ -1458,7 +1477,15 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await page.getByText('応答中', { exact: true }).waitFor();
       expect(await message(2).count()).toBe(1);
       expect(await message(49).count()).toBe(0);
-      await page.getByRole('button', { name: '最新の発言' }).click();
+      const goToLatest = page.getByRole('button', { name: '最新の発言へ戻る', exact: true });
+      expect(await goToLatest.getAttribute('title')).toBe('最新の発言へ戻る');
+      const arrow = (await goToLatest.boundingBox())!;
+      const viewport = (await log.boundingBox())!;
+      expect(arrow.y).toBeGreaterThan(viewport.y + viewport.height / 2);
+      expect(arrow.y + arrow.height).toBeLessThanOrEqual(viewport.y + viewport.height);
+      await goToLatest.press('Enter');
+      await log.and(page.locator(':focus')).waitFor();
+      await goToLatest.waitFor({ state: 'hidden' });
       await message(49).waitFor();
       expect(await message(2).count()).toBe(0);
       expect(requests).toEqual([12]);
@@ -1488,7 +1515,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await message(70).waitFor();
       const afterClearAnchorY = async () => (await message(63).boundingBox())!.y - (await log.boundingBox())!.y;
       await log.evaluate((viewport: { scrollTop: number }, delta: number) => { viewport.scrollTop += delta; }, await afterClearAnchorY() - 80);
-      await page.getByRole('button', { name: '最新の発言' }).waitFor();
+      await page.getByRole('button', { name: '最新の発言へ戻る' }).waitFor();
       const savedPosition = await afterClearAnchorY();
       await page.getByRole('button', { name: 'Agents', exact: true }).click();
       await page.getByRole('button', { name: 'Chat', exact: true }).click();
@@ -1497,7 +1524,6 @@ describe('Web UI Retry 本番 DOM 経路', () => {
 
       await log.press('Home');
       await log.getByText('Conversation cleared.', { exact: true }).waitFor();
-      const goToLatest = page.getByRole('button', { name: '最新の発言' });
       await goToLatest.click();
       await goToLatest.waitFor({ state: 'hidden' });
       afterClearLatest = 71;
