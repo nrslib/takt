@@ -640,8 +640,9 @@ export class ParallelRunner {
     if (semaphore) {
       log.debug('Concurrency limit enabled', { step: step.name, concurrency: step.concurrency });
     }
+    // A live instruction has to reach every sub-step, so an attempt that delivers one reuses nothing.
     const reusableConclusions = selectReusableConclusions(
-      previousConclusions,
+      liveDelivery === undefined ? previousConclusions : undefined,
       step,
       stepIteration,
       runtime?.fallback,

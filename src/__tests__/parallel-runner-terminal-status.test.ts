@@ -27,6 +27,7 @@ import type { WorkflowCallRunner } from '../core/workflow/engine/WorkflowCallRun
 import { reviewerOperationOrigin } from '../core/workflow/engine/fallback-operation.js';
 import { decrementStepIteration } from '../core/workflow/engine/state-manager.js';
 import type { RuntimeStepResolution, StepRunResult } from '../core/workflow/types.js';
+import type { LiveInterventionChannel } from '../core/workflow/live-intervention/types.js';
 import { MachineCheckAttemptTracker } from '../core/workflow/machine-checks/attempts.js';
 import { runQualityGates as runRealQualityGates } from '../core/workflow/quality-gates/qualityGateRunner.js';
 import { buildRunPaths } from '../core/workflow/run/run-paths.js';
@@ -1929,6 +1930,55 @@ describe('ParallelRunner terminal sub-step statuses', () => {
       new RegExp(`## ${RATE_LIMITED_REVIEW}\\n\\[STEP:1\\] approved on call 2[\\s\\S]*## ${CONCLUDED_REVIEW}\\n\\[STEP:1\\] approved on call 1`),
     );
     expect(state.stepOutputs.get(CONCLUDED_REVIEW)?.content).toBe('[STEP:1] approved on call 1');
+  });
+
+  it('live intervention の指示が届いている fallback では、結論済みだった sub-step も指示つきで実行し直す', async () => {
+    // Given: 1回目の試行で片方が rate_limited、もう片方が done。やり直しの前に指示が1件届いている
+    const { runner, deps } = makeRunner();
+    const step = makeParallelStep();
+    const state = makeState();
+    vi.mocked(mockRuleEvaluation).mockReturnValue({ index: 0, method: 'phase3_tag' });
+    mockRateLimitOnFirstReviewCall();
+    const rateLimited = await runner.runParallelStep(step, state, 'test task', 5, vi.fn(), undefined, 1);
+    expect(rateLimited.response.status).toBe('rate_limited');
+    giveBackConsumedStepIterations(state, step, rateLimited);
+    const livePrompt = 'LIVE INSTRUCTION: also check X';
+    const liveIntervention: LiveInterventionChannel = {
+      read: () => ({
+        instructions: [{
+          instructionId: 1,
+          issuedAt: '2026-05-29T00:00:01.000Z',
+          content: 'also check X',
+          state: 'pending',
+        }],
+        pending: 1,
+        issuedTotal: 1,
+        deliveredSameSession: 0,
+        deliveredNextStep: 0,
+        unconsumedWarned: 0,
+        warned: false,
+      }),
+      prepareDelivery: async (context) => ({ instructionIds: [1], prompt: livePrompt, context }),
+      commitDelivery: async () => undefined,
+      recordTerminal: async () => 0,
+    };
+    (deps.engineOptions as { liveIntervention?: LiveInterventionChannel }).liveIntervention = liveIntervention;
+
+    // When: 同じ周回・同じ試行の fallback でやり直す
+    const retried = await runner.runParallelStep(
+      step, state, 'test task', 5, vi.fn(), makeRateLimitFallbackRuntime(state.iteration), 1,
+    );
+
+    // Then
+    expect(agentCallCount(RATE_LIMITED_REVIEW)).toBe(2);
+    expect(agentCallCount(CONCLUDED_REVIEW)).toBe(2);
+    const concludedInstructions = vi.mocked(executeAgent).mock.calls
+      .filter(([persona]) => persona === CONCLUDED_REVIEW)
+      .map(([, instruction]) => String(instruction));
+    expect(concludedInstructions[0]).not.toContain(livePrompt);
+    expect(concludedInstructions[1]).toContain(livePrompt);
+    expect(retried.response.status).toBe('done');
+    expect(state.stepOutputs.get(CONCLUDED_REVIEW)?.content).toBe('[STEP:1] approved on call 2');
   });
 
   it.each([
