@@ -1,7 +1,11 @@
+import { randomUUID } from 'node:crypto';
+import { resolve } from 'node:path';
 import { expect, it } from 'vitest';
 import type { ConversationClientSnapshot } from '../features/manager/conversationIpcClient.js';
 import { orderSnapshotItems, snapshotItemKey, type SnapshotDisplayItem } from '../features/manager/snapshotChanges.js';
-import { conversationLog } from '../features/web-ui/director-view-data.js';
+import { conversationId } from '../infra/conversations/identity.js';
+import { createInquiry } from '../infra/goals/inquiry.js';
+import { conversationLog, dashboardId, directorInventory, displayInventory, type DirectorGoal, type DirectorInquiry } from '../features/web-ui/director-view-data.js';
 
 function snapshot(items: SnapshotDisplayItem[]): ConversationClientSnapshot {
   return {
@@ -57,4 +61,30 @@ it('uses the available space when one part of the agent log is short', () => {
   expect(combined.at(-1)?.message).toBe('発言 0');
   expect(withoutNotices).toHaveLength(100);
   expect(withoutNotices[0]?.message).toBe('発言 20');
+});
+
+it('links an inquiry only to the matching goal in its assigned repository', () => {
+  const goalId = randomUUID();
+  const repositories = [resolve('first-project'), resolve('second-project')];
+  const manager = { kind: 'workspace' as const, workspaceId: randomUUID(), name: 'Example', repositoryDirectories: repositories };
+  const goals = repositories.map((repositoryDirectory): DirectorGoal => ({
+    kind: 'director_goal', managerId: conversationId(manager),
+    goal: { id: goalId, repositoryDirectory, objective: 'Example goal', status: 'created',
+      executionStatus: 'active', awaitingHumanMerge: false },
+  }));
+  const inquiry: DirectorInquiry = {
+    kind: 'inquiry', inquiry: {
+      target: { goalId, repositoryDirectory: repositories[1]! },
+      question: createInquiry({ body: 'Does the second project pass?' }),
+    },
+  };
+  const state = snapshot([{ kind: 'director_manager', manager }, ...goals, inquiry]);
+  const inventory = displayInventory(directorInventory(state));
+
+  expect(inventory.inquiries[0]?.goal).toBe(dashboardId(snapshotItemKey(goals[1]!)));
+  expect(inventory.inquiries[0]?.goal).not.toBe(dashboardId(snapshotItemKey(goals[0]!)));
+  expect(displayInventory(directorInventory({ ...state, readStatus: 'incomplete' })).inquiries[0]?.goal).toBeUndefined();
+  expect(displayInventory(directorInventory(snapshot([{
+    kind: 'director_manager', manager: { ...manager, repositoryDirectories: [repositories[0]!] },
+  }, ...goals, inquiry]))).inquiries[0]?.goal).toBeUndefined();
 });

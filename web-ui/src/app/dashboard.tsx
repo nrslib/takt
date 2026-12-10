@@ -13,6 +13,7 @@ import { PreparedNoticeBanner, PreparedNotices, usePreparedNoticeBanner } from '
 import { ProgressBoard } from '../features/progress-board/progress-board.js';
 import { DIRECTOR } from '../shared/director-target.js';
 import { focusListItem } from '../shared/list-focus.js';
+import { SideDrawer } from '../shared/side-drawer.js';
 import { markdownPreview } from '../shared/markdown-view.js';
 import { useDashboardData, type GoalChat } from './use-dashboard-data.js';
 
@@ -21,10 +22,16 @@ type View = { surface: 'conversation'; target: string; returnToBoard?: BoardRetu
   | { surface: 'board'; chat: GoalChat | null }
   | { surface: 'agents' };
 
+type InboxDestination = { kind: 'inbox' } | { kind: 'notice'; notice: PreparedNotice }
+  | { kind: 'inquiry'; id: string; opener: HTMLButtonElement };
+type Drawer = InboxDestination | { kind: 'goals' };
+
 export function DirectorDashboard() {
   const [view, setView] = useState<View>({ surface: 'conversation', target: DIRECTOR });
-  const [inboxView, setInboxView] = useState<{ notice?: PreparedNotice } | null>(null);
-  const inboxOpen = inboxView !== null;
+  const [drawer, setDrawer] = useState<Drawer | null>(null);
+  const goalsOpen = drawer?.kind === 'goals';
+  const inboxOpen = drawer !== null && !goalsOpen;
+  const drawerOpen = drawer !== null;
   const [seenNotices, setSeenNotices] = useState<ReadonlySet<string>>(() => new Set());
   const [latestJump, jumpToLatest] = useReducer((current: number) => current + 1, 0);
   const [proposalSelection, setProposalSelection] = useState<{ target: string; id: string }>();
@@ -46,9 +53,16 @@ export function DirectorDashboard() {
   const observingAgents = surface === 'agents';
   const { inventory, goal, goalMissing, target, scope, hasSnapshot, boardReadStatus, page, workers, feedback, inboxError, preparedNotices, boardProposals, webOperationIds, goalExecutionAvailable, refresh, refreshVersion }
     = useDashboardData(conversation, observingAgents, surface === 'board');
+  const inventoryAvailable = hasSnapshot && inboxError === undefined && !inventory.incomplete;
+  const inquiryByGoal = new Map<string, string>();
+  if (surface === 'board' && inventoryAvailable && !feedback.retry) {
+    for (const inquiry of inventory.inquiries) {
+      if (inquiry.goal !== undefined && !inquiryByGoal.has(inquiry.goal)) inquiryByGoal.set(inquiry.goal, inquiry.id);
+    }
+  }
   const goalControls = useGoalExecution(inventory.goals, refresh, webOperationIds, goalExecutionAvailable);
   const hasNewNotices = preparedNotices.some(({ id }) => !seenNotices.has(id));
-  const banner = usePreparedNoticeBanner(preparedNotices, hasSnapshot, inboxOpen);
+  const banner = usePreparedNoticeBanner(preparedNotices, hasSnapshot, drawerOpen);
   const conversationVisible = target !== null;
   const directorConversation = surface === 'conversation' && target === DIRECTOR;
   const objective = goal?.objective;
@@ -87,12 +101,12 @@ export function DirectorDashboard() {
   }, [view, surface, target]);
 
   useLayoutEffect(() => {
-    if (!inboxOpen) return;
+    if (!drawerOpen) return;
     const root = inbox.current?.ownerDocument.documentElement;
     if (root === undefined) return;
-    root.classList.add('director-inbox-open');
-    return () => root.classList.remove('director-inbox-open');
-  }, [inboxOpen]);
+    root.classList.add('director-drawer-open');
+    return () => root.classList.remove('director-drawer-open');
+  }, [drawerOpen]);
 
   function navigate(next: View, focus: 'heading' | { goalId: string } = 'heading') {
     nextFocus.current = focus;
@@ -118,19 +132,43 @@ export function DirectorDashboard() {
     setProposalFocus(proposal.proposalId);
   }
 
-  function openInbox(notice?: PreparedNotice) {
-    if (inbox.current === null || inbox.current.open) return;
+  function openInbox(destination: InboxDestination) {
+    if (inbox.current === null || drawerOpen) return;
     inbox.current.showModal();
-    setInboxView({ notice });
+    setDrawer(destination);
     banner.dismiss();
-    if (notice === undefined) inboxContent.current?.scrollTo({ top: 0 });
+    if (destination.kind === 'inbox') inboxContent.current?.scrollTo({ top: 0 });
     if (hasNewNotices) setSeenNotices(new Set(preparedNotices.map(({ id }) => id)));
+  }
+
+  function openGoalInquiry(goalId: string, opener: HTMLButtonElement) {
+    const id = inquiryByGoal.get(goalId);
+    if (id !== undefined) openInbox({ kind: 'inquiry', id, opener });
   }
 
   function restoreInboxTrigger() {
     if (inbox.current?.open) return;
-    setInboxView(null);
-    inboxTrigger.current?.focus({ preventScroll: true });
+    setDrawer(null);
+    if (drawer?.kind === 'inquiry' && drawer.opener.isConnected) {
+      drawer.opener.focus({ preventScroll: true });
+      if (drawer.opener.ownerDocument.activeElement === drawer.opener) return;
+    }
+    const trigger = inboxTrigger.current;
+    trigger?.focus({ preventScroll: true });
+    if (drawer?.kind === 'inquiry') trigger?.scrollIntoView({ block: 'nearest' });
+  }
+
+  function openGoalList() {
+    if (goalDialog.current === null || drawerOpen) return;
+    goalDialog.current.showModal();
+    setDrawer({ kind: 'goals' });
+    banner.dismiss();
+  }
+
+  function restoreGoalListTrigger() {
+    if (goalDialog.current?.open) return;
+    setDrawer(null);
+    goalsButton.current?.focus({ preventScroll: true });
   }
 
   function openGoal(selectedGoal: Goal) {
@@ -171,63 +209,63 @@ export function DirectorDashboard() {
             onClick={openBoard}>Board</button>
           <button type="button" aria-current={surface === 'agents' ? 'page' : undefined}
             onClick={() => navigate({ surface: 'agents' })}>Agents</button>
+        </nav>
+      </header>
+      <PreparedNoticeBanner notice={banner.notice} onOpen={(notice) => openInbox({ kind: 'notice', notice })} onFocus={banner.focus} />
+
+      <div className="dashboard-workspace">
+        <div className="drawer-triggers" role="group" aria-label="サイドパネル">
           <button ref={inboxTrigger} className="inbox-button" type="button" aria-haspopup="dialog" aria-controls="inbox"
-            aria-expanded={inboxOpen} onClick={() => openInbox()}>
+            aria-expanded={inboxOpen} onClick={() => openInbox({ kind: 'inbox' })}>
             Inbox <span id="inquiry-count" hidden={inventory.inquiries.length === 0}>{inventory.inquiries.length}</span>
             {hasNewNotices && <span className="inbox-new-notice"><span className="sr-only">新着通知</span></span>}
           </button>
-        </nav>
-        {directorConversation && <button className="toolbar-action" type="button" ref={goalsButton} aria-haspopup="dialog"
-          onClick={() => goalDialog.current?.showModal()}>ゴール一覧</button>}
-      </header>
-      <PreparedNoticeBanner notice={banner.notice} onOpen={openInbox} onFocus={banner.focus} />
-
-      <main id="surface" data-view={surface} data-board-chat={surface === 'board' && conversationVisible ? '' : undefined}>
-        <div className="feedback" hidden={feedback.message === ''}>
-          <p role="status">{feedback.message}</p>
-          {feedback.retry && <button type="button" onClick={refresh}>再試行</button>}
+          {directorConversation && <button type="button" ref={goalsButton} aria-haspopup="dialog" aria-controls="goal-list"
+            aria-expanded={goalsOpen} onClick={openGoalList}>ゴール一覧</button>}
         </div>
-        <ProgressBoard inventory={inventory} proposals={boardProposals} visible={surface === 'board'} selectedGoal={goal?.id}
-          readStatus={boardReadStatus} onGoal={openGoal} onProposal={openProposal}
-          boardRef={boardRegion} rowsRef={boardRows} headingRef={boardHeading} />
-        <Conversation name={conversationName} target={target ?? DIRECTOR} scope={scope} goal={goal} goalTitle={goalTitle} isDirector={target === DIRECTOR}
-          visible={conversationVisible} operationIds={webOperationIds} goalExecution={goal === null || !goalExecutionAvailable ? null : <GoalExecution control={goalControls.control(goal)} />}
-          headingRef={conversationVisible ? heading : null} page={page} history={history} latestJump={latestJump}
-          selectedProposalId={proposalSelection?.target === target ? proposalSelection?.id : undefined}
-          proposalListOpen={proposalListOpen} proposalFocus={proposalFocus} onProposalFocused={() => {
-            nextFocus.current = null;
-            setProposalFocus(undefined);
-          }}
-          onProposalListToggle={setProposalListOpen} onProposalSelect={(id) => {
-            if (target !== null) setProposalSelection({ target, id });
-          }}
-          composer={composer} conversationAvailable={conversationAvailable} boardRef={surface === 'board' ? boardRegion : null}
-          onFocusedShow={() => { if (nextFocus.current === null) heading.current?.focus({ preventScroll: true }); }}
-          onFocusedHide={() => {
-            if (view.surface === 'board' && view.chat !== null) boardHeading.current?.focus({ preventScroll: true });
-          }}
-          onManager={() => changeGoalTarget('manager')} onDirector={() => changeGoalTarget('director')}
-          onClose={() => { if (goal !== null) navigate({ surface: 'board', chat: null }, { goalId: goal.id }); }} refresh={refresh} />
-        {observingAgents && <Agents inventory={inventory} workers={workers.workers} agent={agent} task={task} log={activity.log}
-          workerAvailability={workerAvailability} logError={activity.error} onRefresh={refresh}
-          headingRef={heading} onSelect={(agent, task) => setSelection({ agent, task })}
-          onChat={(target) => navigate({ surface: 'conversation', target })} />}
-      </main>
+        <main id="surface" data-view={surface} data-board-chat={surface === 'board' && conversationVisible ? '' : undefined}>
+          <div className="feedback" hidden={feedback.message === ''}>
+            <p role="status">{feedback.message}</p>
+            {feedback.retry && <button type="button" onClick={refresh}>再試行</button>}
+          </div>
+          <ProgressBoard inventory={inventory} proposals={boardProposals} visible={surface === 'board'} selectedGoal={goal?.id}
+            readStatus={boardReadStatus} onGoal={openGoal} onProposal={openProposal}
+            canAnswerGoal={(id) => inquiryByGoal.has(id)} onAnswerGoal={openGoalInquiry}
+            boardRef={boardRegion} rowsRef={boardRows} headingRef={boardHeading} />
+          <Conversation name={conversationName} target={target ?? DIRECTOR} scope={scope} goal={goal} goalTitle={goalTitle} isDirector={target === DIRECTOR}
+            visible={conversationVisible} operationIds={webOperationIds}
+            onAnswerGoal={goal !== null && inquiryByGoal.has(goal.id) ? (opener) => openGoalInquiry(goal.id, opener) : undefined} goalExecution={goal === null || !goalExecutionAvailable ? null : <GoalExecution control={goalControls.control(goal)} />}
+            headingRef={conversationVisible ? heading : null} page={page} history={history} latestJump={latestJump}
+            selectedProposalId={proposalSelection?.target === target ? proposalSelection?.id : undefined}
+            proposalListOpen={proposalListOpen} proposalFocus={proposalFocus} onProposalFocused={() => {
+              nextFocus.current = null;
+              setProposalFocus(undefined);
+            }}
+            onProposalListToggle={setProposalListOpen} onProposalSelect={(id) => {
+              if (target !== null) setProposalSelection({ target, id });
+            }}
+            composer={composer} conversationAvailable={conversationAvailable} boardRef={surface === 'board' ? boardRegion : null}
+            onFocusedShow={() => { if (nextFocus.current === null) heading.current?.focus({ preventScroll: true }); }}
+            onFocusedHide={() => {
+              if (view.surface === 'board' && view.chat !== null) boardHeading.current?.focus({ preventScroll: true });
+            }}
+            onManager={() => changeGoalTarget('manager')} onDirector={() => changeGoalTarget('director')}
+            onClose={() => { if (goal !== null) navigate({ surface: 'board', chat: null }, { goalId: goal.id }); }} refresh={refresh} />
+          {observingAgents && <Agents inventory={inventory} workers={workers.workers} agent={agent} task={task} log={activity.log}
+            workerAvailability={workerAvailability} logError={activity.error} onRefresh={refresh}
+            headingRef={heading} onSelect={(agent, task) => setSelection({ agent, task })}
+            onChat={(target) => navigate({ surface: 'conversation', target })} />}
+        </main>
+      </div>
 
       <GoalDialog goals={inventory.goals} controls={goalControls} executionAvailable={goalExecutionAvailable} dialogRef={goalDialog}
-        onClose={() => goalsButton.current?.focus({ preventScroll: true })} />
-      <dialog id="inbox" className="inbox-drawer" ref={inbox} aria-labelledby="inbox-title" onClose={restoreInboxTrigger}>
-        <header className="heading actions">
-          <h2 id="inbox-title">Inbox</h2>
-          <button type="button" aria-label="Inboxを閉じる" onClick={() => inbox.current?.close()}>×</button>
-        </header>
+        onClose={restoreGoalListTrigger} />
+      <SideDrawer id="inbox" title="Inbox" dialogRef={inbox} contentRef={inboxContent} onClose={restoreInboxTrigger}>
         <p className="feedback" role="status" hidden={inboxStatus === undefined}>{inboxStatus}</p>
-        <div className="inbox-content" ref={inboxContent}>
-          <Inquiries inquiries={inventory.inquiries} visible={inboxOpen} operationIds={webOperationIds}
-            inventoryAvailable={hasSnapshot && inboxError === undefined && !inventory.incomplete} refresh={refresh} />
-          <PreparedNotices notices={preparedNotices} destination={inboxView?.notice} />
-        </div>
-      </dialog>
+        <Inquiries inquiries={inventory.inquiries} visible={inboxOpen} operationIds={webOperationIds}
+          inventoryAvailable={inventoryAvailable} destination={drawer?.kind === 'inquiry' ? drawer.id : undefined} refresh={refresh} />
+        <PreparedNotices notices={preparedNotices} destination={drawer?.kind === 'notice' ? drawer.notice : undefined} />
+      </SideDrawer>
     </div>
   );
 }

@@ -58,6 +58,7 @@ export type Inquiry = {
   id: string;
   kind: 'question' | 'operation';
   body: string;
+  goal?: string;
   source?: string;
   objective?: string;
   options?: readonly string[];

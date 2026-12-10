@@ -19,14 +19,15 @@ const ACTIVITY_LABELS = {
   unavailable: 'Status unavailable',
 } satisfies Record<BoardActivity['status'], string>;
 const ATTENTION_BADGES = {
-  answer: { label: 'Awaiting answer', symbol: '?' },
   paused: { label: 'Paused', symbol: 'Ⅱ' },
   failed: { label: 'Task failed', symbol: '!' },
-} satisfies Record<GoalAttention, { label: string; symbol: string }>;
+} satisfies Record<Exclude<GoalAttention, 'answer'>, { label: string; symbol: string }>;
 
 type GoalSelection = (goal: Goal) => void;
+type AnswerGoal = (goalId: string, opener: HTMLButtonElement) => void;
+type InquiryActions = { canAnswerGoal: (goalId: string) => boolean; onAnswerGoal: AnswerGoal };
 
-export function ProgressBoard({ inventory, proposals, selectedGoal, readStatus, onGoal, onProposal, visible, boardRef, headingRef, rowsRef }: {
+export function ProgressBoard({ inventory, proposals, selectedGoal, readStatus, onGoal, onProposal, canAnswerGoal, onAnswerGoal, visible, boardRef, headingRef, rowsRef }: {
   inventory: Inventory;
   proposals: readonly BoardProposal[];
   selectedGoal: string | undefined;
@@ -37,7 +38,7 @@ export function ProgressBoard({ inventory, proposals, selectedGoal, readStatus, 
   boardRef: RefObject<HTMLElement | null>;
   headingRef: RefObject<HTMLHeadingElement | null>;
   rowsRef: RefObject<HTMLDivElement | null>;
-}) {
+} & InquiryActions) {
   const [managerFilter, setManagerFilter] = useState('');
   const [repositoryFilter, setRepositoryFilter] = useState('');
   const onFocusedRemoval = useListFocus(rowsRef, headingRef);
@@ -81,19 +82,22 @@ export function ProgressBoard({ inventory, proposals, selectedGoal, readStatus, 
         </div>
         <div id="board-rows" aria-label="Goal progress" ref={rowsRef}>
           <BoardLanes goals={goals} proposals={visibleProposals} selected={selectedGoal} readStatus={readStatus}
-            onGoal={onGoal} onProposal={onProposal} onFocusedRemoval={onFocusedRemoval} overview />
+            onGoal={onGoal} onProposal={onProposal} onFocusedRemoval={onFocusedRemoval}
+            canAnswerGoal={canAnswerGoal} onAnswerGoal={onAnswerGoal} overview />
           {managers.map(({ id, name, repositories }) => (
             <section className="board-row" key={id}>
               <h2>{name}</h2>
               <BoardLanes goals={goals.filter((goal) => goal.managerId === id)} proposals={visibleProposals.filter((proposal) => proposal.managerId === id)}
                 showRepository={repositories.length !== 1} selected={selectedGoal} readStatus={readStatus}
-                onGoal={onGoal} onProposal={onProposal} onFocusedRemoval={onFocusedRemoval} />
+                onGoal={onGoal} onProposal={onProposal} onFocusedRemoval={onFocusedRemoval}
+                canAnswerGoal={canAnswerGoal} onAnswerGoal={onAnswerGoal} />
             </section>
           ))}
           {unassigned.length > 0 && <section className="board-row">
             <h2>Unassigned</h2>
             <BoardLanes goals={[]} proposals={unassigned} showRepository selected={undefined} readStatus={readStatus}
-              onGoal={onGoal} onProposal={onProposal} onFocusedRemoval={onFocusedRemoval} />
+              onGoal={onGoal} onProposal={onProposal} onFocusedRemoval={onFocusedRemoval}
+              canAnswerGoal={canAnswerGoal} onAnswerGoal={onAnswerGoal} />
           </section>}
           {goals.length === 0 && visibleProposals.length === 0 && <p className="small">No goals to display.</p>}
         </div>
@@ -102,7 +106,7 @@ export function ProgressBoard({ inventory, proposals, selectedGoal, readStatus, 
   );
 }
 
-function BoardLanes({ goals, proposals, showRepository = false, selected, readStatus, onGoal, onProposal, onFocusedRemoval, overview = false }: {
+function BoardLanes({ goals, proposals, showRepository = false, selected, readStatus, onGoal, onProposal, onFocusedRemoval, canAnswerGoal, onAnswerGoal, overview = false }: {
   goals: readonly Goal[];
   proposals: readonly BoardProposal[];
   showRepository?: boolean;
@@ -112,7 +116,7 @@ function BoardLanes({ goals, proposals, showRepository = false, selected, readSt
   onProposal: (proposal: BoardProposal) => void;
   onFocusedRemoval: (key: string) => void;
   overview?: boolean;
-}) {
+} & InquiryActions) {
   return (
     <div className={overview ? 'lanes lane-overview' : 'lanes'}>
       {LANES.map(([lane, title]) => {
@@ -124,7 +128,8 @@ function BoardLanes({ goals, proposals, showRepository = false, selected, readSt
               ? <BoardProposalCard key={member.proposalId} proposal={member} showRepository={showRepository}
                   onSelect={onProposal} onFocusedRemoval={onFocusedRemoval} />
               : <GoalCard key={member.id} goal={member} selected={member.id === selected} showRepository={showRepository}
-                  readStatus={readStatus} onSelect={onGoal} onFocusedRemoval={onFocusedRemoval} />)}
+                  readStatus={readStatus} onSelect={onGoal} onFocusedRemoval={onFocusedRemoval}
+                  onAnswer={canAnswerGoal(member.id) ? onAnswerGoal : undefined} />)}
           </section>
         );
       })}
@@ -148,35 +153,44 @@ function BoardProposalCard({ proposal, showRepository, onSelect, onFocusedRemova
   );
 }
 
-function GoalCard({ goal, selected, showRepository, readStatus, onSelect, onFocusedRemoval }: {
+function GoalCard({ goal, selected, showRepository, readStatus, onSelect, onFocusedRemoval, onAnswer }: {
   goal: Goal;
   showRepository: boolean;
   selected: boolean;
   readStatus: BoardReadStatus;
   onSelect: GoalSelection;
+  onAnswer?: AnswerGoal;
   onFocusedRemoval: (key: string) => void;
 }) {
   const ref = useFocusItem(goal.id, onFocusedRemoval);
   const preview = useMemo(() => markdownPreview(goal.title ?? deriveGoalTitle(goal.objective)), [goal.title, goal.objective]);
   const activity = readStatus === 'unavailable' ? undefined : goal.activity;
+  const badges = goal.attentionReasons?.filter((reason) => reason !== 'answer') ?? [];
+  const awaitingAnswer = onAnswer !== undefined || goal.attentionReasons?.includes('answer');
   return (
-    <button ref={ref} className="goal-card" type="button" data-focus-key={goal.id} aria-pressed={selected} onClick={() => onSelect(goal)}>
-      <span className="goal-card-title">
-        <strong>{preview || goal.goalId}</strong>
-        {goal.attentionReasons !== undefined && <span className="goal-attention-icons">
-          {goal.attentionReasons.map((reason) => {
-            const { label, symbol } = ATTENTION_BADGES[reason];
-            return <span key={reason} className="goal-attention-icon" role="img" aria-label={label} title={label}>{symbol}</span>;
-          })}
+    <div className="goal-card-group" data-selected={selected ? '' : undefined}>
+      <button ref={ref} className="goal-card" type="button" data-focus-key={goal.id} aria-pressed={selected} onClick={() => onSelect(goal)}>
+        <span className="goal-card-title">
+          <strong>{preview || goal.goalId}</strong>
+          {badges.length > 0 && <span className="goal-attention-icons">
+            {badges.map((reason) => {
+              const { label, symbol } = ATTENTION_BADGES[reason];
+              return <span key={reason} className="goal-attention-icon" role="img" aria-label={label} title={label}>{symbol}</span>;
+            })}
+          </span>}
+        </span>
+        {(showRepository || goal.preparedPrNumber !== undefined) && <span className="small">
+          {showRepository && goal.repository}
+          {goal.preparedPrNumber !== undefined && `${showRepository ? ' · ' : ''}PR #${goal.preparedPrNumber}`}
         </span>}
-      </span>
-      {(showRepository || goal.preparedPrNumber !== undefined) && <span className="small">
-        {showRepository && goal.repository}
-        {goal.preparedPrNumber !== undefined && `${showRepository ? ' · ' : ''}PR #${goal.preparedPrNumber}`}
-      </span>}
-      {(activity !== undefined || goal.lane === 'work' && goal.executionStatus === 'active')
-        && <GoalTaskActivity activity={activity} loading={readStatus === 'loading'} />}
-    </button>
+        {(activity !== undefined || goal.lane === 'work' && goal.executionStatus === 'active')
+          && <GoalTaskActivity activity={activity} loading={readStatus === 'loading'} />}
+      </button>
+      {awaitingAnswer && (onAnswer === undefined
+        ? <span className="goal-answer-label">回答待ち</span>
+        : <button className="goal-answer-label" type="button" aria-haspopup="dialog" aria-controls="inbox"
+          onClick={(event) => onAnswer(goal.id, event.currentTarget)}>回答待ち</button>)}
+    </div>
   );
 }
 

@@ -1,5 +1,5 @@
 import { RELEASE_UNCONFIRMED_LABEL } from '../../shared/acceptance.js';
-import { useId, useMemo, useRef, useState } from 'react';
+import { useId, useLayoutEffect, useMemo, useRef, useState, type Ref } from 'react';
 import type { Inquiry } from '../../../../src/features/web-ui/director-api.js';
 import { MarkdownView, markdownPreview } from '../../shared/markdown-view.js';
 import { canRecheck, canRelease, canRetry, canSubmit, isUnresolved, useDirectorOperations, type Submission } from '../../shared/operations.js';
@@ -18,13 +18,15 @@ function answerLabel(answer: SentAnswer): string {
   return `回答 #${answer.number} · ${SEND_TIME.format(answer.time)}`;
 }
 
-export function Inquiries({ inquiries, visible, inventoryAvailable, refresh, operationIds }: {
+export function Inquiries({ inquiries, visible, inventoryAvailable, destination, refresh, operationIds }: {
   inquiries: readonly Inquiry[];
   visible: boolean;
   inventoryAvailable: boolean;
+  destination?: string;
   refresh: () => void;
   operationIds: boolean;
 }) {
+  const selected = useRef<HTMLDetailsElement>(null);
   const [answers, setAnswers] = useState<ReadonlyMap<string, Answer>>(() => new Map());
   const [openCards, setOpenCards] = useState<ReadonlySet<string>>(() => new Set());
   const [results, setResults] = useState<AnswerResults>(() => ({ nextNumber: 1, pending: new Map(), notices: [] }));
@@ -33,6 +35,17 @@ export function Inquiries({ inquiries, visible, inventoryAvailable, refresh, ope
   const offList = [...submissions].filter(([id, submission]) => !visibleIds.has(id) && isUnresolved(submission));
   const notices = results.notices.filter(({ id }) => !visibleIds.has(id));
   const lastAnswers = new Map(results.notices.map(({ id, answer }) => [id, answer]));
+
+  useLayoutEffect(() => {
+    const details = selected.current;
+    if (destination === undefined || details === null) return;
+    // Keep the controlled state in sync with the open card before the focus change.
+    setOpenCards((current) => current.has(destination) ? current : new Set(current).add(destination));
+    details.open = true;
+    const summary = details.querySelector('summary');
+    summary?.scrollIntoView({ block: 'nearest' });
+    summary?.focus({ preventScroll: true });
+  }, [destination]);
 
   function changeAnswer(id: string, answer: Answer): void {
     setAnswers((current) => new Map(current).set(id, answer));
@@ -117,7 +130,7 @@ export function Inquiries({ inquiries, visible, inventoryAvailable, refresh, ope
                 const settled = submission?.phase === 'completed' || submission?.phase === 'failed';
                 const recorded = settled ? lastAnswers.get(inquiry.id) : undefined;
                 return (
-                  <InquiryCard key={inquiry.id} inquiry={inquiry} answer={answers.get(inquiry.id) ?? EMPTY_ANSWER}
+                  <InquiryCard key={inquiry.id} detailsRef={inquiry.id === destination ? selected : undefined} inquiry={inquiry} answer={answers.get(inquiry.id) ?? EMPTY_ANSWER}
                     answerNumber={pending?.number ?? recorded?.number ?? results.nextNumber}
                     open={openCards.has(inquiry.id)} onToggle={(open) => toggleCard(inquiry.id, open)}
                     submission={submission} onChange={(answer) => changeAnswer(inquiry.id, answer)}
@@ -154,7 +167,8 @@ export function Inquiries({ inquiries, visible, inventoryAvailable, refresh, ope
   );
 }
 
-function InquiryCard({ inquiry, open, answer, answerNumber, submission, onToggle, onChange, onAnswer, onRecheck, onRetry, onRelease }: {
+function InquiryCard({ detailsRef, inquiry, open, answer, answerNumber, submission, onToggle, onChange, onAnswer, onRecheck, onRetry, onRelease }: {
+  detailsRef?: Ref<HTMLDetailsElement>;
   inquiry: Inquiry;
   open: boolean;
   answer: Answer;
@@ -173,13 +187,14 @@ function InquiryCard({ inquiry, open, answer, answerNumber, submission, onToggle
   const operation = inquiry.kind === 'operation';
   const title = useMemo(() => markdownPreview(inquiry.body), [inquiry.body]);
   return (
-    <details className="inquiry" data-inquiry={inquiry.id} open={open} onToggle={(event) => {
+    <details ref={detailsRef} className="inquiry" data-inquiry={inquiry.id} open={open} onToggle={(event) => {
       if (event.target === event.currentTarget) onToggle(event.currentTarget.open);
     }}>
       <summary>
         {inquiry.source !== undefined && <span className="small inquiry-source">{inquiry.source}</span>}
         <span className="inquiry-title">{title || (operation ? '操作依頼' : '質問')}</span>
       </summary>
+      {open && <div className="inquiry-body"><MarkdownView text={inquiry.body} /></div>}
       <form onSubmit={(event) => {
         event.preventDefault();
         if (!operation && answer.text.trim() === '') reply.current?.focus();
@@ -218,11 +233,10 @@ function InquiryCard({ inquiry, open, answer, answerNumber, submission, onToggle
       </form>
       {open && <div className="inquiry-body">
         {inquiry.recommendation !== undefined && <section><h3>推奨回答</h3><MarkdownView text={inquiry.recommendation} /></section>}
-        <details>
+        {inquiry.operation !== undefined && <details>
           <summary>依頼の詳細</summary>
-          <MarkdownView text={inquiry.body} />
-          {inquiry.operation !== undefined && <section><h3>{inquiry.operation.toolName}</h3><pre>{inquiry.operation.args}</pre></section>}
-        </details>
+          <section><h3>{inquiry.operation.toolName}</h3><pre>{inquiry.operation.args}</pre></section>
+        </details>}
         {inquiry.objective !== undefined && <details>
           <summary>対象ゴール</summary><MarkdownView text={inquiry.objective} />
         </details>}

@@ -46,8 +46,8 @@ function managerName(manager: DirectorInventory['managers'][number]): string {
   return manager.kind === 'workspace' ? manager.name : basename(manager.repositoryDirectory);
 }
 
-function inquirySource(target: DirectorInquiry['inquiry']['target'], { managers, goals }: DirectorInventory): string | undefined {
-  const goal = target.goalId === null ? undefined : goals.find((item) => sameGoal(target, item.goal));
+function inquirySource(target: DirectorInquiry['inquiry']['target'], managers: DirectorInventory['managers'],
+  goal: DirectorGoal | undefined): string | undefined {
   const owner = target.goalId === null ? conversationId(target.owner) : goal?.managerId;
   if (owner === undefined) return undefined;
   const manager = managers.find((candidate) => conversationId(candidate) === owner);
@@ -155,11 +155,14 @@ export function displayInventory(inventory: DirectorInventory,
       compareInquiries({ ...left.target, question: left.question }, { ...right.target, question: right.question }),
     ).map((item) => {
       const { question, objective, target } = item.inquiry;
+      const goal = incomplete || target.goalId === null ? undefined : goals.find((candidate) => sameGoal(target, candidate.goal));
+      const source = incomplete ? undefined : inquirySource(target, managers, goal);
       return {
         id: dashboardId(snapshotItemKey(item)),
         kind: question.kind === 'operation_request' ? 'operation' as const : 'question' as const,
         body: question.body,
-        source: incomplete ? undefined : inquirySource(target, inventory),
+        goal: goal !== undefined && source !== undefined ? dashboardId(snapshotItemKey(goal)) : undefined,
+        source,
         objective,
         options: question.options,
         recommendation: question.recommendation,

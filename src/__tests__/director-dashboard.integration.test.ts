@@ -1093,9 +1093,10 @@ it('reports a standalone operation request through its owning Manager conversati
   const { inventory } = await json('state');
   expect(inventory.inquiries).toMatchObject([
     { kind: 'operation', body: request.body, source: 'Manager · project' },
-    { kind: 'question', body: question.body, source: 'Manager · project' },
+    { kind: 'question', body: question.body, source: 'Manager · project', goal: inventory.goals[0]!.id },
   ]);
   expect(inventory.goals[0]).toMatchObject({ lane: 'work', attentionReasons: ['answer'] });
+  expect(inventory.inquiries[0]!.goal).toBeUndefined();
   const selected = inventory.inquiries.find(({ kind }) => kind === 'operation')!;
 
   const response = await api('commands', { kind: 'inquiry', inquiry: selected.id, report: 'completed', text: '確認しました。' });

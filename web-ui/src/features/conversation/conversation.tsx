@@ -14,7 +14,7 @@ const EDITOR_MIN_HEIGHT = 52;
 const EDITOR_MAX_HEIGHT = 240;
 
 export function Conversation({ name, target, scope, goal, goalTitle, isDirector, page, history, latestJump, composer, conversationAvailable, visible, goalExecution, headingRef, boardRef,
-  onFocusedShow, onFocusedHide, onManager, onDirector, onClose, refresh, operationIds,
+  onFocusedShow, onFocusedHide, onManager, onDirector, onClose, onAnswerGoal, refresh, operationIds,
   selectedProposalId, proposalListOpen, proposalFocus, onProposalFocused, onProposalListToggle, onProposalSelect }: {
   name: string | undefined;
   target: string;
@@ -36,6 +36,7 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
   onManager: () => void;
   onDirector: () => void;
   onClose: () => void;
+  onAnswerGoal?: (opener: HTMLButtonElement) => void;
   refresh: () => void;
   operationIds: boolean;
   selectedProposalId?: string;
@@ -152,6 +153,8 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
             <div className="scope" role="group" aria-label="相談相手">
               <button type="button" aria-pressed={!isDirector} onClick={onManager}>担当Manager</button>
               <button type="button" aria-pressed={isDirector} onClick={onDirector}>Director</button>
+              {onAnswerGoal !== undefined && <button className="answer-goal" type="button" aria-haspopup="dialog" aria-controls="inbox"
+                onClick={(event) => onAnswerGoal(event.currentTarget)}>回答する</button>}
             </div>
             <details id="goal-details" key={goal.id}>
               <summary><span className="goal-context">

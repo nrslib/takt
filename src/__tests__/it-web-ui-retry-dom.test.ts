@@ -8,7 +8,7 @@ import { stringify as stringifyYaml } from 'yaml';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { chromium, type Browser, type Page } from 'playwright';
 import type { WebChatService, WebChatSessionDescription } from '../features/web-ui/chat.js';
-import type { BoardProposal, DashboardState, Goal, HistoryEntry, PreparedNotice, Proposal, Worker } from '../features/web-ui/director-api.js';
+import type { BoardProposal, DashboardState, Goal, HistoryEntry, Inquiry, PreparedNotice, Proposal, Worker } from '../features/web-ui/director-api.js';
 import { registerProject } from '../infra/config/global/projectRegistry.js';
 import { CentralTaskRepository } from '../infra/task/centralStateRepository.js';
 import { createWebUiServer, listenWebUiServer } from '../features/web-ui/server.js';
@@ -1727,6 +1727,9 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       page.setDefaultTimeout(10_000);
       await pauseBrowserClock(page);
       const inquiry = { id: 'c'.repeat(64), kind: 'question' as const, body: 'A question that will leave Inbox' };
+      const notice: PreparedNotice = {
+        id: 'header-notice', heading: '仕上げ完了 · PR #7', detail: 'Ready to merge', recordedAt: '2026-12-09T03:00:00Z',
+      };
       const proposal = {
         proposalId: randomUUID(), revision: 1, repository: 'repo', title: 'Created from the button', objective: 'Proposal body',
         acceptanceCriteria: [], constraints: [], outOfScope: [],
@@ -1753,6 +1756,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
         const state: DashboardState = {
           ...(legacy ? {} : { webOperationIds: true }),
           inventory: { managers: [], goals: [], inquiries: inquiryVisible ? [inquiry] : [], running: false, incomplete: false },
+          preparedNotices: [notice],
           conversation: url.searchParams.get('target') === null ? undefined : {
             messages: older ? [{ id: 'older', role: 'assistant', sequence: 20, text: 'Older message' }]
               : Array.from({ length: 10 }, (_, index) => ({ id: `latest-${index}`, role: 'assistant' as const,
@@ -1820,23 +1824,31 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       const nav = page.getByRole('navigation', { name: '画面の切り替え' });
       const chat = nav.getByRole('button', { name: 'Chat', exact: true });
       expect(await chat.getAttribute('aria-current')).toBe('page');
-      const toolbar = page.locator('.toolbar');
-      const goalsList = toolbar.getByRole('button', { name: 'ゴール一覧', exact: true });
-      const inboxNavigation = nav.getByRole('button', { name: /^Inbox/u });
-      await nav.getByRole('button', { name: 'Inbox 1', exact: true }).waitFor();
-      for (const [width, twoRows] of [[360, true], [320, true], [375, true], [381, false], [390, false], [421, false]] as const) {
+      const drawerTriggers = page.getByRole('group', { name: 'サイドパネル' });
+      const goalsList = drawerTriggers.getByRole('button', { name: 'ゴール一覧', exact: true });
+      const inboxNavigation = drawerTriggers.getByRole('button', { name: /^Inbox/u });
+      await drawerTriggers.getByRole('button', { name: /^Inbox 1/u }).waitFor();
+      await inboxNavigation.getByText('新着通知', { exact: true }).waitFor();
+      expect(await nav.getByRole('button').allTextContents()).toEqual(['Chat', 'Board', 'Agents']);
+      for (const width of [320, 360, 375, 381, 390, 421]) {
         await page.setViewportSize({ width, height: 760 });
         expect(await page.locator('html').evaluate((element) => 'scrollWidth' in element ? element.scrollWidth : null)).toBe(width);
         const goalsBox = (await goalsList.boundingBox())!;
         const inboxBox = (await inboxNavigation.boundingBox())!;
+        const navBox = (await nav.boundingBox())!;
         expect(goalsBox.x + goalsBox.width).toBeLessThanOrEqual(width);
-        expect(inboxBox.x + inboxBox.width).toBeLessThanOrEqual(width);
-        if (twoRows) {
-          expect(goalsBox.y + goalsBox.height).toBeLessThanOrEqual(inboxBox.y);
-        } else {
-          expect(goalsBox.y + goalsBox.height / 2).toBeCloseTo(inboxBox.y + inboxBox.height / 2, 0);
-        }
+        expect(inboxBox.x + inboxBox.width).toBeLessThanOrEqual(goalsBox.x);
+        expect(goalsBox.y + goalsBox.height / 2).toBeCloseTo(inboxBox.y + inboxBox.height / 2, 0);
+        expect(navBox.y + navBox.height).toBeLessThanOrEqual(inboxBox.y);
+        expect(Math.min(goalsBox.width, goalsBox.height, inboxBox.width, inboxBox.height)).toBeGreaterThanOrEqual(44);
       }
+      await page.setViewportSize({ width: 320, height: 760 });
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      await goalsList.click();
+      const goalsDrawer = page.getByRole('dialog', { name: 'ゴール一覧', exact: true });
+      expect(await goalsDrawer.boundingBox()).toEqual({ x: 0, y: 0, width: 320, height: 760 });
+      await page.keyboard.press('Escape');
+      await goalsList.and(page.locator(':focus')).waitFor();
       await page.setViewportSize({ width: 360, height: 760 });
       await nav.getByRole('button', { name: 'Board' }).click();
       expect(await goalsList.count()).toBe(0);
@@ -2044,7 +2056,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       expect(await release.count()).toBe(0);
 
       await page.getByRole('button', { name: 'ゴール一覧', exact: true }).click();
-      const goals = page.getByRole('dialog', { name: 'ゴール', exact: true });
+      const goals = page.getByRole('dialog', { name: 'ゴール一覧', exact: true });
       await goals.getByRole('button', { name: '一時停止', exact: true }).click();
       await goals.getByText('送信の受付を確認できませんでした。', { exact: true }).waitFor();
       await page.clock.runFor(4_000);
@@ -2087,6 +2099,12 @@ describe('Web UI Retry 本番 DOM 経路', () => {
             objective: `Proposal details ${index + 1}`, acceptanceCriteria: [], constraints: [], outOfScope: [] },
           repositoryId: repository.id, managerId: [alpha.id, beta.id, undefined][index],
         }));
+      const question: Inquiry = { id: '4'.repeat(64), goal: active.id, kind: 'question',
+        body: 'Verify the result\n\n- **Observed output**', objective: 'Original objective' };
+      const operation: Inquiry = { id: '5'.repeat(64), goal: active.id, kind: 'operation', body: 'Run the final check' };
+      let inquiries = [question, operation];
+      let earlierGoals: Goal[] = [];
+      let preparedNotices: PreparedNotice[] = [];
       let proposals = summaries;
       let current = active;
       const receipt = { target: 'director', operationId: randomUUID(), eventId: randomUUID(), status: 'pending' };
@@ -2097,7 +2115,8 @@ describe('Web UI Retry 本番 DOM 経路', () => {
         const boardProposals: BoardProposal[] = proposals.map(({ proposal: { proposalId, title, repository }, repositoryId, managerId }) =>
           ({ proposalId, title, repository, repositoryId, managerId }));
         const state: DashboardState = {
-          inventory: { managers: [alpha, beta], goals: [current, merge, done], inquiries: [], running: false, incomplete: false },
+          inventory: { managers: [alpha, beta], goals: [...earlierGoals, current, merge, done], inquiries, running: false, incomplete: false },
+          preparedNotices,
           boardProposals: params.has('board') ? boardProposals : undefined,
           conversation: target === null ? undefined : { messages: [{ id: 'reply', sequence: 1, role: 'assistant', text: 'Previous conversation' }],
             next: null, running: false, incomplete: false, proposals: target === 'director' ? proposals.map(({ proposal }) => proposal) : [] },
@@ -2127,13 +2146,13 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       const goalCard = board.getByRole('button', { name: /Alpha ongoing goal/u });
       await goalCard.waitFor();
       expect(await goalCard.getByText('alpha-repo', { exact: true }).count()).toBe(0);
-      expect(await goalCard.getByRole('img', { name: 'Awaiting answer' }).getAttribute('title')).toBe('Awaiting answer');
       expect(await goalCard.getByRole('img', { name: 'Task failed' }).textContent()).toBe('!');
       expect(await goalCard.getByRole('img', { name: 'Paused' }).isVisible()).toBe(true);
       const mergeLane = board.getByRole('region', { name: 'Awaiting merge', exact: true });
       const preparedCard = mergeLane.getByRole('button', { name: /Prepared goal/u });
       expect(await preparedCard.getByText('api-repo · PR #7').isVisible()).toBe(true);
-      expect(await preparedCard.getByRole('img', { name: 'Awaiting answer' }).isVisible()).toBe(true);
+      expect(await mergeLane.getByText('回答待ち', { exact: true }).isVisible()).toBe(true);
+      expect(await mergeLane.getByRole('button', { name: '回答待ち', exact: true }).count()).toBe(0);
       const first = board.getByRole('button', { name: 'Proposal 1', exact: true });
       expect(await first.isVisible()).toBe(true);
       expect(await board.getByRole('button', { name: /Proposal 3/u }).isVisible()).toBe(true);
@@ -2148,10 +2167,44 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       expect(await board.getByRole('button', { name: /Released goal/u }).isVisible()).toBe(true);
       await manager.selectOption('');
 
+      const cardAnswer = board.getByRole('button', { name: '回答待ち', exact: true });
+      const inbox = page.getByRole('dialog', { name: 'Inbox' });
+      await cardAnswer.press('Enter');
+      expect(await page.locator('#surface').getAttribute('data-board-chat')).toBeNull();
+      const selectedInquiry = inbox.locator(`[data-inquiry="${question.id}"]`);
+      const selectedSummary = selectedInquiry.locator('summary').first();
+      await selectedSummary.and(page.locator(':focus')).waitFor();
+      const markdown = selectedInquiry.getByText('Observed output', { exact: true });
+      const answer = selectedInquiry.getByRole('textbox', { name: '回答', exact: true });
+      await markdown.waitFor();
+      expect((await markdown.boundingBox())!.y).toBeLessThan((await answer.boundingBox())!.y);
+      expect(await inbox.getByText('Run the final check', { exact: true }).isVisible()).toBe(true);
+      expect(await selectedInquiry.getByText('Original objective', { exact: true }).isVisible()).toBe(false);
+      await answer.fill('Keep the answer draft');
+      await page.keyboard.press('Escape');
+      await cardAnswer.and(page.locator(':focus')).waitFor();
+      expect(await goalCard.getAttribute('aria-pressed')).toBe('false');
+
       await goalCard.click();
+      expect(await inbox.isVisible()).toBe(false);
       await page.getByRole('log', { name: '会話ログ' }).getByText('Previous conversation', { exact: true }).waitFor();
       const composer = page.getByRole('textbox', { name: 'メッセージ' });
       await composer.fill('Keep the selected goal draft');
+      const conversationAnswer = page.getByRole('button', { name: '回答する', exact: true });
+      await conversationAnswer.click();
+      await selectedSummary.and(page.locator(':focus')).waitFor();
+      expect(await answer.inputValue()).toBe('Keep the answer draft');
+      await page.keyboard.press('Escape');
+      await conversationAnswer.and(page.locator(':focus')).waitFor();
+
+      await conversationAnswer.click();
+      inquiries = [];
+      await page.clock.runFor(4_000);
+      await selectedInquiry.waitFor({ state: 'detached' });
+      await page.keyboard.press('Escape');
+      await page.getByRole('button', { name: /^Inbox/u }).and(page.locator(':focus')).waitFor();
+      expect(await composer.inputValue()).toBe('Keep the selected goal draft');
+      expect(await conversationAnswer.count()).toBe(0);
       current = { ...current, lane: 'merge', attentionReasons: ['answer', 'paused'] };
       await page.clock.runFor(4000);
       await mergeLane.getByRole('button', { name: /Alpha ongoing goal/u }).waitFor();
@@ -2175,6 +2228,46 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       expect(await goalCard.getAttribute('aria-pressed')).toBe('true');
       expect(await composer.inputValue()).toBe('Keep the selected goal draft');
       expect(await first.count()).toBe(0);
+
+      earlierGoals = Array.from({ length: 18 }, (_, index) => ({
+        ...current, id: (index + 16).toString(16).padStart(64, '0'), goalId: randomUUID(),
+        title: `Earlier goal ${index + 1}`, attentionReasons: [],
+      }));
+      inquiries = [question];
+      await page.getByRole('button', { name: 'パネルを閉じる', exact: true }).click();
+      await board.getByText('Earlier goal 18', { exact: true }).waitFor();
+      await goalCard.scrollIntoViewIfNeeded();
+      expect(await page.evaluate('window.scrollY')).toBeGreaterThan(0);
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      preparedNotices = [{
+        id: 'board-new-notice', heading: '仕上げ完了 · Alpha · PR #12', detail: 'Ready to merge',
+        recordedAt: '2026-12-09T00:00:00Z',
+      }];
+      await page.clock.runFor(4_000);
+      const banner = page.getByRole('button', { name: preparedNotices[0]!.heading, exact: true });
+      const triggers = page.getByRole('group', { name: 'サイドパネル' });
+      const inboxTrigger = triggers.getByRole('button', { name: /^Inbox/u });
+      await banner.waitFor();
+      const bannerBox = (await banner.boundingBox())!;
+      const triggersBox = (await triggers.boundingBox())!;
+      expect(bannerBox.x + bannerBox.width).toBeLessThanOrEqual(triggersBox.x);
+
+      await page.setViewportSize({ width: 390, height: 500 });
+      await cardAnswer.click();
+      await selectedSummary.and(page.locator(':focus')).waitFor();
+      const toolbar = page.locator('.toolbar');
+      const before = (await page.locator('.inbox-button').boundingBox())!;
+      const toolbarBefore = (await toolbar.boundingBox())!;
+      expect(before.y + before.height).toBeLessThanOrEqual(toolbarBefore.y + toolbarBefore.height);
+      inquiries = [];
+      await page.clock.runFor(4_000);
+      await selectedInquiry.waitFor({ state: 'detached' });
+      await page.keyboard.press('Escape');
+      await inboxTrigger.and(page.locator(':focus')).waitFor();
+      const after = (await inboxTrigger.boundingBox())!;
+      const toolbarAfter = (await toolbar.boundingBox())!;
+      expect(after.y).toBeGreaterThanOrEqual(toolbarAfter.y + toolbarAfter.height);
+      expect(after.y + after.height).toBeLessThanOrEqual(500);
     } finally {
       await closeBrowserFixture(browser, server);
       rmSync(directory, { recursive: true, force: true });
@@ -2237,12 +2330,19 @@ describe('Web UI Retry 本番 DOM 経路', () => {
 
       await page.goto(origin);
       const listButton = page.getByRole('button', { name: 'ゴール一覧', exact: true });
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      const rail = page.getByRole('group', { name: 'サイドパネル' });
+      const surface = page.locator('#surface');
+      const surfaceBox = (await surface.boundingBox())!;
+      expect((await rail.boundingBox())!.x).toBeGreaterThanOrEqual(surfaceBox.x + surfaceBox.width);
       await listButton.click();
-      const dialog = page.getByRole('dialog', { name: 'ゴール', exact: true });
+      const dialog = page.getByRole('dialog', { name: 'ゴール一覧', exact: true });
+      const rootBox = (await page.locator('html').boundingBox())!;
+      expect(await dialog.boundingBox()).toEqual({ x: rootBox.width - 480, y: 0, width: 480, height: 900 });
       await dialog.getByRole('button', { name: '一時停止', exact: true }).click();
       await dialog.getByText('処理結果を確認しています。').waitFor();
       await page.keyboard.press('Escape');
-      await dialog.waitFor({ state: 'hidden' });
+      await listButton.and(page.locator(':focus')).waitFor();
       await page.getByRole('button', { name: 'Board', exact: true }).click();
       await page.locator('#board').getByRole('button', { name: /Goal selected on the Board/u }).click();
       const details = page.locator('#goal-details');

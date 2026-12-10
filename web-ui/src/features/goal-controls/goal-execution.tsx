@@ -1,3 +1,4 @@
+import { SideDrawer } from '../../shared/side-drawer.js';
 import { RELEASE_UNCONFIRMED_LABEL } from '../../shared/acceptance.js';
 import { useEffect, useRef, useState, type Ref } from 'react';
 import type { Goal } from '../../../../src/features/web-ui/director-api.js';
@@ -98,31 +99,29 @@ export function GoalDialog({ goals, controls, executionAvailable, dialogRef, onC
   onClose: () => void;
 }) {
   return (
-    <dialog ref={dialogRef} className="goal-dialog" aria-labelledby="director-goals-title" onClose={onClose}>
-      <header className="heading actions">
-        <h2 id="director-goals-title">ゴール</h2>
-        <form method="dialog"><button type="submit" aria-label="ゴール一覧を閉じる">×</button></form>
-      </header>
-      {!executionAvailable && <p className="small">接続中の daemon では Web から一時停止・再開できません。</p>}
-      {controls.unlisted.map(({ key, action, title, repository, message, canRecheck, recheck, retry, release }) => (
-        <div key={key} className="actions">
-          <p className="small">{title} · {repository}</p>
-          <p className="small" role="status">{action === 'pause' ? '一時停止' : '再開'} · {message}</p>
-          {canRecheck && <button type="button" onClick={recheck}>結果を確認</button>}
-          {retry !== undefined && <button type="button" onClick={retry}>同じ操作を再試行</button>}
-          {release !== undefined && <button type="button" onClick={release}>{RELEASE_UNCONFIRMED_LABEL}</button>}
-        </div>
-      ))}
-      {goals.length === 0
-        ? <p className="small">ゴールはありません。</p>
-        : <ul>{goals.map((goal) => (
-          <li key={goal.id}>
-            <h3>{goalTitle(goal)}</h3>
-            <p className="small">{goal.repository} · {goal.executionStatus === 'paused' ? '一時停止中'
-              : goal.executionStatus === 'aborted' ? '中止' : goal.lane === 'done' ? '完了' : '有効'}</p>
-            <GoalExecution control={controls.control(goal)} />
-          </li>
-        ))}</ul>}
-    </dialog>
+    <SideDrawer id="goal-list" title="ゴール一覧" dialogRef={dialogRef} onClose={onClose}>
+      <div className="goal-list">
+        {!executionAvailable && <p className="small">接続中の daemon では Web から一時停止・再開できません。</p>}
+        {controls.unlisted.map(({ key, action, title, repository, message, canRecheck, recheck, retry, release }) => (
+          <div key={key} className="actions">
+            <p className="small">{title} · {repository}</p>
+            <p className="small" role="status">{action === 'pause' ? '一時停止' : '再開'} · {message}</p>
+            {canRecheck && <button type="button" onClick={recheck}>結果を確認</button>}
+            {retry !== undefined && <button type="button" onClick={retry}>同じ操作を再試行</button>}
+            {release !== undefined && <button type="button" onClick={release}>{RELEASE_UNCONFIRMED_LABEL}</button>}
+          </div>
+        ))}
+        {goals.length === 0
+          ? <p className="small">ゴールはありません。</p>
+          : <ul>{goals.map((goal) => (
+            <li key={goal.id}>
+              <h3>{goalTitle(goal)}</h3>
+              <p className="small">{goal.repository} · {goal.executionStatus === 'paused' ? '一時停止中'
+                : goal.executionStatus === 'aborted' ? '中止' : goal.lane === 'done' ? '完了' : '有効'}</p>
+              <GoalExecution control={controls.control(goal)} />
+            </li>
+          ))}</ul>}
+      </div>
+    </SideDrawer>
   );
 }
