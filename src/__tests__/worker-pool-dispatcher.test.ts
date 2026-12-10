@@ -423,3 +423,16 @@ it.each(['inspect', 'waiting'] as const)('preserves active ownership and discard
     expect(host.start.mock.calls).toEqual([['a', 'builtin'], ['c', 'builtin']]);
   } finally { await f.pool.close(); }
 });
+
+it('exposes the selected remote registration with a reserved task before the next refresh', async () => {
+  const f = fixture();
+  f.snapshots.get('R1')!.tasks = [{ taskName: 'remote-work', mergeTask: false, origin: 'https://example.invalid/project' }];
+  f.pool.setRemoteWorkers([{ kind: 'remote', name: 'worker', concurrency: 1, registrationGeneration: 'current' }]);
+  try {
+    await f.pool.restore();
+    expect(f.pool.pull('worker')).toMatchObject({ taskName: 'remote-work', registrationGeneration: 'current' });
+    expect(f.pool.inspectWorkers([]).assignments).toEqual([
+      { projectId: 'R1', taskName: 'remote-work', workerName: 'worker', registrationGeneration: 'current' },
+    ]);
+  } finally { await f.pool.close(); }
+});

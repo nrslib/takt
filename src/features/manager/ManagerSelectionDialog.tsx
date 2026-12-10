@@ -2,7 +2,15 @@ import { Box, Text } from 'ink';
 import type { ReactElement } from 'react';
 import { getLabel } from '../../shared/i18n/index.js';
 import { formatGoalName, formatPendingQuestion } from './goalDisplay.js';
+import { goalObjectiveHeading } from './summaryDisplay.js';
 import { MANAGER_SELECTION_PAGE_SIZE, type ManagerSelection } from './useManagerSelection.js';
+
+function selectionGoalId(id: string, candidates: readonly { id: string }[]): string {
+  const prefix = id.slice(0, 8);
+  if (!candidates.some((candidate) => candidate.id !== id && candidate.id.startsWith(prefix))) return prefix;
+  const suffix = id.slice(-8);
+  return candidates.some((candidate) => candidate.id !== id && candidate.id.endsWith(suffix)) ? id : `…${suffix}`;
+}
 
 export function ManagerSelectionDialog({ selection, lang }: {
   selection: ManagerSelection; lang: 'en' | 'ja';
@@ -19,7 +27,7 @@ export function ManagerSelectionDialog({ selection, lang }: {
         : goal.executionStatus === 'paused' ? 'paused' : goal.status === 'awaiting_merge' ? 'awaiting_merge' : 'active';
       return {
         key: goal.id,
-        text: `${formatGoalName(goal.objective)} — ${getLabel(`manager.goalStates.${state}`, lang)}`,
+        text: `${selectionGoalId(goal.id, selection.candidates)} · ${formatGoalName(goalObjectiveHeading(goal.objective, goal.title))} — ${getLabel(`manager.goalStates.${state}`, lang)}`,
       };
     });
   return (

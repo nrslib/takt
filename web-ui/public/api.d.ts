@@ -1,4 +1,17 @@
-export function getSession(): Promise<unknown>;
+import type {
+  AcceptanceResult, AgentLog, CommandReceipt, DashboardState, DirectorCommand, DirectorOperationResult, HistoryCursor, LogSubject, OperationReceipt, WorkerListing,
+} from '../../src/features/web-ui/director-api.js';
+
+export function getSession(signal?: AbortSignal): Promise<unknown>;
+export function getDirectorState(target: string | null, before: HistoryCursor | null, signal: AbortSignal, board?: boolean): Promise<DashboardState>;
+export function getDirectorWorkers(signal: AbortSignal): Promise<WorkerListing>;
+export function getDirectorLog(subject: LogSubject, signal: AbortSignal): Promise<AgentLog>;
+export function getDirectorOperation(
+  receipt: Omit<OperationReceipt, 'status'>,
+  signal?: AbortSignal,
+): Promise<DirectorOperationResult>;
+export function getDirectorAcceptance(reference: { id: string; target?: string }, signal: AbortSignal): Promise<AcceptanceResult>;
+export function sendDirectorCommand(command: DirectorCommand, images?: readonly string[]): Promise<CommandReceipt>;
 export function getTasks(): Promise<unknown>;
 export function getProjects(): Promise<unknown>;
 export function getWorkflows(projectId: string): Promise<unknown>;

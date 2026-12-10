@@ -294,7 +294,7 @@ workflow ファイルの正式ディレクトリ名は `workflows/` です。
 | `takt add` | AI と会話してタスクの要件を詰め、タスクを積みます（GitHub Issue からも可） |
 | `takt run` | 積まれたタスクをまとめて実行します |
 | `takt watch` | タスクキューを監視し、pending タスクを自動実行します（常駐プロセス） |
-| `takt ui` | 実験的な Viewer 中心の Web UI を `http://127.0.0.1:20525` で起動します |
+| `takt ui` | 実験的な Web UI を起動します。Director との会話は `http://127.0.0.1:20525` で開けます |
 | `takt manager` | ゴール相談 TUI を起動し、AI と会話しながらタスクを投入・実行します。[ゴール管理](./goal-management.ja.md)を参照してください |
 | `takt director` | 全 manager を見渡す会話 TUI を開きます。[director](#director)を参照してください |
 | `takt list` | タスクブランチを管理します（マージ、リトライ、リキュー、停止依頼、強制失敗、追加指示、削除） |

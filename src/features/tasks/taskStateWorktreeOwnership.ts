@@ -1,12 +1,39 @@
 import * as path from 'node:path';
 import { getCloneMetaPath } from '../../infra/task/clone-meta.js';
 import type { TaskState } from '../../infra/task/index.js';
+import type { WatchTask } from '../../infra/task/taskStateReader.js';
 import { assertValidLocalBranchName } from '../../shared/utils/gitBranchValidation.js';
 import { isPathInside } from '../../shared/utils/pathBoundary.js';
 import { readPrivateFileState } from '../../shared/utils/private-file.js';
 import { assertReusableWorktreePath } from './execute/reusedWorktree.js';
 
 type TaskStateWorktree = Pick<TaskState, 'branch' | 'worktreePath'>;
+
+export function resolveWatchTaskRunDirectory(project: string, task: WatchTask): string {
+  return resolveTaskRunDirectory(project, {
+    worktree: task.worktree,
+    worktreePath: task.worktree_path === undefined ? undefined : path.resolve(project, task.worktree_path),
+    branch: task.branch,
+    mergeTask: task.merge_task,
+    remoteAssignment: task.remote_assignment,
+  });
+}
+
+export function resolveTaskRunDirectory(
+  projectCwd: string,
+  task: TaskStateWorktree & Pick<TaskState, 'worktree' | 'mergeTask' | 'remoteAssignment'>,
+): string {
+  if (task.remoteAssignment !== undefined || task.worktree === false) return projectCwd;
+  if (task.worktreePath === undefined) {
+    if (task.worktree !== undefined) throw new Error('Task worktree path is missing');
+    return projectCwd;
+  }
+  if (task.mergeTask === true) {
+    assertReusableWorktreePath(projectCwd, task.worktreePath);
+    return projectCwd;
+  }
+  return ownedWorktreePath(projectCwd, task.worktreePath, task.branch);
+}
 
 function ownershipError(message: string, cause?: unknown): Error {
   return new Error(`Task worktree ownership validation failed: ${message}`, {
@@ -69,27 +96,26 @@ export function assertTaskStateWorktreeOwnership(
   projectCwd: string,
   task: TaskStateWorktree,
 ): void {
-  const worktreePath = task.worktreePath;
-  if (worktreePath === undefined) {
-    return;
-  }
+  if (task.worktreePath !== undefined) ownedWorktreePath(projectCwd, task.worktreePath, task.branch);
+}
 
-  assertReusableWorktreePath(projectCwd, worktreePath);
+function ownedWorktreePath(projectCwd: string, worktreePath: string, branch: string | undefined): string {
+  const canonical = assertReusableWorktreePath(projectCwd, worktreePath);
   if (isPathInside(projectCwd, path.resolve(worktreePath))) {
-    return;
+    return canonical;
   }
 
-  if (typeof task.branch !== 'string' || task.branch.length === 0) {
+  if (typeof branch !== 'string' || branch.length === 0) {
     throw ownershipError('an external worktree requires a branch');
   }
   try {
-    assertValidLocalBranchName(task.branch);
+    assertValidLocalBranchName(branch);
   } catch (error) {
     throw ownershipError('the task branch is invalid', error);
   }
-  readOwnershipMetadata(projectCwd, task.branch, worktreePath);
+  readOwnershipMetadata(projectCwd, branch, worktreePath);
 
   // Recheck the path boundary after reading metadata so a replacement during
   // metadata inspection cannot turn the next read into an unvalidated clone.
-  assertReusableWorktreePath(projectCwd, worktreePath);
+  return assertReusableWorktreePath(projectCwd, worktreePath);
 }

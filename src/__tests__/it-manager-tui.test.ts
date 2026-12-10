@@ -3,6 +3,7 @@ import './helpers/manager-tui-images.js';
 import './helpers/manager-tui-startup.js';
 import './helpers/manager-tui-selection.js';
 import { randomUUID } from 'node:crypto';
+import { stripVTControlCharacters } from 'node:util';
 import { expect, it, vi } from 'vitest';
 
 vi.mock('../features/interactive/clipboardImage.js', () => ({ readClipboardImage: vi.fn() }));
@@ -14,6 +15,21 @@ import { toDisplayText } from '../features/tui/displayText.js';
 import { goalRecord } from './helpers/goal-fixtures.js';
 import { createInquiry } from '../infra/goals/inquiry.js';
 import { cwd, managerConversationId, mount, showProposal, summaryA, summaryB, waitFor, finish, ENTER, UP, DOWN, ESC, QUESTION_MENU, typeAndSubmit, approveSummary, promptFrame, ManagerClientDouble } from './helpers/manager-tui-fixtures.js';
+
+function expectReplacementProposal(frame: string): void {
+  const text = stripVTControlCharacters(frame);
+  const confirmation = getLabel('manager.summary.confirmation', 'en');
+  expect(text.split(confirmation)).toHaveLength(2);
+  const dialogStart = text.lastIndexOf('╭', text.indexOf(confirmation));
+  expect(dialogStart).toBeGreaterThan(0);
+  const history = text.slice(0, dialogStart);
+  expect(history.split(summaryA.objective)).toHaveLength(2);
+  expect(history.split(summaryB.objective)).toHaveLength(2);
+  const live = text.slice(dialogStart);
+  expect(live).not.toContain(summaryA.objective);
+  const heading = live.split('\n')[1]?.replace(/^│\s*|\s*│$/gu, '');
+  expect(heading).toBe(summaryB.objective);
+}
 
 it.each(['disconnected', 'answered', 'pending', 'snapshot'] as const)(
   'recovers answer input after a missed result on %s recovery', async (recovery) => {
@@ -199,10 +215,7 @@ it.each(['typed', 'Tab completion', 'pasted'] as const)('regenerates a displayed
   ]));
   await showProposal(context, summaryB, 5);
   await finish(context, 'Replacement ready');
-  await waitFor(() => {
-    expect(context.app.lastFrame()!.split(summaryB.objective)).toHaveLength(2);
-    expect(context.app.lastFrame()!.split(summaryA.objective)).toHaveLength(2);
-  });
+  await waitFor(() => expectReplacementProposal(context.app.lastFrame()!));
   expect(context.client.commands().map((command) => command.kind)).toEqual(['message']);
   expect((context.client.getSnapshot().state?.approvals[0] ?? null)).toBeNull();
 });
@@ -417,10 +430,7 @@ it('keeps revision five on the same mounted screen after delayed revision four d
   for (const frame of await collect(metadata(5, 3), next)) receiver.receive(frame);
   receiver.receive(oldFrames.at(-1));
   for (const frame of await collect(metadata(4, 2), initial)) receiver.receive(frame);
-  await waitFor(() => {
-    expect(context.app.lastFrame()!.split(summaryB.objective)).toHaveLength(2);
-    expect(context.app.lastFrame()!.split(summaryA.objective)).toHaveLength(2);
-  });
+  await waitFor(() => expectReplacementProposal(context.app.lastFrame()!));
   approveSummary(context);
   await waitFor(() => expect(client.commands()).toEqual([{ kind: 'approve_summary', createIssue: false, proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 5, conversationId: managerConversationId }]));
 });

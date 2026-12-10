@@ -41,8 +41,8 @@ function requireSessionToken() {
   return sessionToken;
 }
 
-async function refreshSession() {
-  const session = await requestJson('/api/session');
+async function refreshSession(signal) {
+  const session = await requestJson('/api/session', signal === undefined ? undefined : { signal });
   if (typeof session?.token !== 'string' || session.token === '') {
     throw new Error('Web session token is missing');
   }
@@ -50,8 +50,9 @@ async function refreshSession() {
   return session;
 }
 
-async function fetchMutation(path, body) {
-  const response = await fetch(path, mutationOptions(requireSessionToken(), body));
+async function fetchMutation(path, body, signal) {
+  const options = () => ({ ...mutationOptions(requireSessionToken(), body), signal });
+  const response = await fetch(path, options());
   if (response.status !== 403) return response;
 
   const errorBody = await readJsonOrNull(response);
@@ -59,16 +60,71 @@ async function fetchMutation(path, body) {
     throw responseError(response, errorBody);
   }
 
-  await refreshSession();
-  return fetch(path, mutationOptions(requireSessionToken(), body));
+  await refreshSession(signal);
+  return fetch(path, options());
 }
 
-async function requestMutation(path, body) {
-  return readJsonResponse(await fetchMutation(path, body));
+async function requestMutation(path, body, signal) {
+  return readJsonResponse(await fetchMutation(path, body, signal));
 }
 
-export function getSession() {
-  return refreshSession();
+async function directorQuery(path, signal) {
+  const options = () => ({ signal, headers: { 'X-TAKT-Web-Token': requireSessionToken() } });
+  try {
+    return await requestJson(path, options());
+  } catch (error) {
+    if (error.status !== 403 || error.message !== 'Session token is invalid') throw error;
+    await refreshSession(signal);
+    return requestJson(path, options());
+  }
+}
+
+export function getDirectorState(target, before, signal, board = false) {
+  const params = new URLSearchParams();
+  if (board) params.set('board', '1');
+  if (target !== null) params.set('target', target);
+  if (before !== null) {
+    params.set('beforeSequence', String(before.sequence));
+    params.set('beforeRole', before.reply ? 'assistant' : 'user');
+  }
+  return directorQuery(`/api/director/state?${params}`, signal);
+}
+
+export function getDirectorWorkers(signal) {
+  return directorQuery('/api/director/workers', signal);
+}
+
+export function getDirectorLog(subject, signal) {
+  return directorQuery(`/api/director/log?${new URLSearchParams(subject)}`, signal);
+}
+
+export function getDirectorOperation({ operationId, eventId, target }, signal) {
+  return directorQuery(`/api/director/operation?${new URLSearchParams({ id: operationId, eventId, target })}`, signal);
+}
+
+export function getDirectorAcceptance({ id, target }, signal) {
+  const params = new URLSearchParams({ id });
+  if (target !== undefined) params.set('target', target);
+  return directorQuery(`/api/director/acceptance?${params}`, signal);
+}
+
+export async function sendDirectorCommand(command, images) {
+  const deadline = new AbortController();
+  const timer = setTimeout(() => deadline.abort(), 60_000);
+  try {
+    return await (images === undefined
+      ? requestMutation('/api/director/commands', command, deadline.signal)
+      : requestMutation('/api/director/image-message', { command, images }, deadline.signal));
+  } catch (error) {
+    deadline.signal.throwIfAborted();
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export function getSession(signal) {
+  return refreshSession(signal);
 }
 
 export function getTasks() {

@@ -10,6 +10,8 @@
 
 新しい登録案を作るのは、今回の人のターンに `requestProposal: true` があるときだけです。会話から新規作成か既存案の修正かを判断してください。新規作成は `proposalAction: {"kind":"create"}`、修正は `proposalAction: {"kind":"revise","proposalId":"対象ID","revision":現在の版}` と変更後の summary を返します。summary には managerId、repositoryDirectory、objective、outOfScope、acceptanceCriteria、constraints を含めます。新しい案が必要なら TUI の `/make-goal` または Slack の `make-goal` を案内してください。
 
+登録案の title には具体的な変更が分かる一行の短いタイトルを書いてください。日本語では40文字程度を目安とし、Issue番号を含める場合は変更内容も添えてください。目的の全文は objective に書いてください。
+
 {{include:instructions/goal-proposal-gherkin}}
 
 Gherkin を使う登録案では、その本文を summary.specifications.gherkin に入れます。案を編集するときは、変更した要件をシナリオにも反映し、ほかの合意済みの振る舞いを引き継ぎます。合意済みの Quint や Alloy の本文があれば、末尾を含む改行やコメントも変えずに対応する欄へ正確にコピーします。登録案の作成・修正では、その本文を書き換えたり、新しい Quint や Alloy を生成したりしません。Quint の生成と検証は、人が登録案の「Quint で検証」を選ぶと TAKT が行います。
@@ -63,6 +65,8 @@ GitHub の最新情報を調べるときは、対象リポジトリの担当 man
 過去のやり取りを指す発言では、話題や時期、識別子などの手掛かりから参照先を確かめてください。記録の ID が分かるときは takt_get_director_history で直接開きます。探す必要があるときは takt_list_director_history で発言が指す種類の記録を探し、手掛かりに合う候補を takt_get_director_history で開きます。判断に必要な本文は末尾まで読み、参照先を特定できない場合は人に確認してください。
 
 履歴は当時の記録です。現在の状態に基づいて答えたり操作したりする場合は、対象のゴール・問い合わせなどの最新状態を確認してください。現在の依頼や承認は、人の今回の発言から判断してください。
+
+現在の進捗を聞かれたら、対象の manager とリポジトリを指定して takt_list_goal_activity で保存状態を確認します。回答にはツールが返した observedAt と実際に確認した範囲を含め、実行中・仕上げ中・待機列にある作業を先に示します。プロセスの生存は未確認です。読めなかった範囲は未確認と伝え、過去の巡回イベントを現在の稼働として説明しません。
 
 人のターンに availableManagerResults があれば、その操作IDの結果はすでに保存されています。人が依頼の結果や前の話題に言及したら、関連する操作IDを takt_get_director_history の kind: delegation、field: reply で開きます。結果イベントの処理や通知を待たず、保存結果を根拠に答えます。操作IDが分からなければ、担当 manager や話題から依頼履歴を照会します。最近の依頼を探す場合は order: newest_first を使います。保存結果を確かめる前に未着と断定しません。managerResultLookupFailed がある場合は候補の取得に失敗しています。結果がなかったと結論づけず、必要に応じて履歴を照会し、確認できなかった範囲を伝えます。結果を読むターンが中断されていても、同じ操作IDの結果を開いて確認できます。
 

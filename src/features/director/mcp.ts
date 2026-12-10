@@ -13,7 +13,7 @@ import { conversationId } from '../../infra/conversations/identity.js';
 import { listPendingInquiries } from '../../infra/goals/pending-inquiries.js';
 import { DirectorNotificationTargetSchema, type DirectorNotificationSubject } from '../../infra/daemon/notifications.js';
 import { listTaktGoals, getTaktGoal, errorResult } from '../mcp/operations.js';
-import { getGoalInputSchema, listGoalsInputSchema, listGoalQuestionsInputSchema, getGoalQuestionInputSchema, answerGoalQuestionInputSchema } from '../mcp/schemas.js';
+import { getGoalInputSchema, listGoalsInputSchema, goalWriteInputSchema, listGoalQuestionsInputSchema, getGoalQuestionInputSchema, answerGoalQuestionInputSchema } from '../mcp/schemas.js';
 import { GoalQuestionRouteSchema } from '../../infra/goals/schema.js';
 import { getTaktGoalQuestion, listTaktGoalQuestions } from '../mcp/goalQuestionOperations.js';
 import { answerDirectorGoalQuestion, assertDirectorGoalTarget, escalateDirectorGoalQuestion, type DirectorGoalTarget } from './goalQuestions.js';
@@ -24,6 +24,7 @@ import { directorNotificationTargetPrefix } from './notificationDisplay.js';
 import { githubLookupInput, readUnassignedGitHubItem } from './githubLookup.js';
 import { DirectorHistory, getDirectorHistorySchema, listDirectorHistorySchema } from './history.js';
 import { DirectorMessageOriginSchema, type DirectorMessageOrigin } from '../../infra/conversations/schema.js';
+import { listDirectorGoalActivity } from './goalActivity.js';
 import { MAX_WATCH_ENTRIES } from '../daemon/watchers/files.js';
 import { GithubAccountSchema } from '../../core/models/daemon-config-schema.js';
 import { readManagerGithubAccounts } from '../../infra/config/global/managerGithubAccounts.js';
@@ -33,7 +34,7 @@ export const DIRECTOR_MCP_SERVER_NAME = 'takt_director';
 const WITHDRAW_INQUIRY_TOOL = 'takt_withdraw_manager_inquiry';
 export const DIRECTOR_TOOL_NAMES = [
   'takt_add_manager', 'takt_fire_manager', 'takt_set_manager_github_account',
-  'takt_list_managers', 'takt_list_goals', 'takt_get_goal', 'takt_list_manager_inquiries', 'takt_tell_manager', WITHDRAW_INQUIRY_TOOL, 'takt_notify_human',
+  'takt_list_managers', 'takt_list_goals', 'takt_get_goal', 'takt_list_goal_activity', 'takt_list_manager_inquiries', 'takt_tell_manager', WITHDRAW_INQUIRY_TOOL, 'takt_notify_human',
   'takt_list_director_history', 'takt_get_director_history', 'takt_get_github_item',
   'takt_list_goal_questions', 'takt_get_goal_question', 'takt_answer_goal_question', 'takt_set_goal_question_route', 'takt_escalate_goal_question',
 ] as const;
@@ -154,6 +155,11 @@ export function createDirectorMcpServer(configDirectory: string, actions: Direct
     const read = () => getTaktGoal(value, { readOnly: true, allowedProjectRoot: value.cwd }, signal);
     return value.path !== undefined ? read() : withManagerGithubAccount(configDirectory, value.managerId, read);
   }));
+  const activityInput = goalWriteInputSchema.partial({ goalId: true }).extend({ managerId, ...page }).strict();
+  server.registerTool('takt_list_goal_activity', {
+    description: 'Read saved task activity for a registered goal or all goals in one assigned repository. Running, finishing and queued tasks appear before recent terminal work. The response reports its scope and when the task state was read. Running is a saved state and process liveness is unverified. Follow nextOffset for other saved tasks. A read error does not establish that the repository has no active work.',
+    inputSchema: activityInput,
+  }, guarded((input: z.infer<typeof activityInput>, active) => listDirectorGoalActivity(configDirectory, input, active)));
   server.registerTool('takt_list_manager_inquiries', { description: 'Read pending human inquiries of an assigned manager.',
     inputSchema: z.object({ managerId, ...page }).strict() }, guarded(async (value: { managerId: string; offset?: number; limit?: number }) => {
     const assignment = await resolveDirectorManager(configDirectory, value.managerId);

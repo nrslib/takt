@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   cancelTaskAction,
   continueTaskAction,
+  getDirectorOperation,
   getSession,
   runTaskAction,
   sendChatMessage,
@@ -111,6 +112,22 @@ describe('Web UI public API response handling', () => {
     expect(fetchMock).toHaveBeenNthCalledWith(4, '/api/tasks', expect.objectContaining({
       headers: expect.objectContaining({ 'X-TAKT-Web-Token': 'fresh-token' }),
     }));
+  });
+
+  it('keeps the operation confirmation signal on session refresh and the retried lookup', async () => {
+    await initializeSession('expired-token');
+    const { signal } = new AbortController();
+    const operation = { operationId: 'operation', eventId: 'event', target: 'director' };
+    const path = '/api/director/operation?id=operation&eventId=event&target=director';
+    fetchMock
+      .mockResolvedValueOnce(new Response(JSON.stringify({ error: 'Session token is invalid' }), { status: 403 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ token: 'fresh-token' })))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ status: 'pending' })));
+
+    await expect(getDirectorOperation(operation, signal)).resolves.toEqual({ status: 'pending' });
+    expect(fetchMock).toHaveBeenNthCalledWith(2, path, { signal, headers: { 'X-TAKT-Web-Token': 'expired-token' } });
+    expect(fetchMock).toHaveBeenNthCalledWith(3, '/api/session', { signal });
+    expect(fetchMock).toHaveBeenNthCalledWith(4, path, { signal, headers: { 'X-TAKT-Web-Token': 'fresh-token' } });
   });
 
   it('streams thinking chunks before returning the final chat reply', async () => {

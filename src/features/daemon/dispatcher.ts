@@ -1,3 +1,4 @@
+import { conflictsWithWebOperation, eventRequestKey, WebOperationConflictError } from '../../core/daemon/webOperation.js';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { isDirectorDelegation, type ManagerDelegationRef, type ManagerResultEvent } from '../../core/daemon/managerResult.js';
@@ -312,20 +313,18 @@ export class DaemonDispatcher implements DaemonIngress, DaemonBus {
     return { ...this.receipt(event), terminalReplay: true };
   }
 
-  private requestKey(input: EventInput): string { return JSON.stringify([input.conversationId, input.requestId]); }
-
   private current(turn: TurnIdentity): ActiveTurn | undefined {
     const active = this.active.get(turn.conversationId);
     return active?.turn.operationId === turn.operationId && active.turn.generation === turn.generation ? active : undefined;
   }
 
   private indexAdmission(admission: PendingAdmission): void {
-    this.admissions.set(this.requestKey(admission.event), admission);
+    this.admissions.set(eventRequestKey(admission.event), admission);
     this.eventAdmissions.set(admission.event.eventId, admission);
   }
 
   private forgetAdmission(event: AcceptedEvent): void {
-    this.admissions.delete(this.requestKey(event));
+    this.admissions.delete(eventRequestKey(event));
     this.eventAdmissions.delete(event.eventId);
   }
 
@@ -368,8 +367,12 @@ export class DaemonDispatcher implements DaemonIngress, DaemonBus {
     const settlementEvent = input.event.kind === 'manager_result';
     // A delegation result is part of settling an already accepted request, including at shutdown.
     if (this.shutdown !== undefined && !settlementEvent) { response.reply.resolve({ kind: 'rejected', reason: 'stopping' }); return; }
-    const duplicate = this.admissions.get(this.requestKey(input)) ?? this.eventAdmissions.get(input.eventId);
+    const duplicate = this.admissions.get(eventRequestKey(input)) ?? this.eventAdmissions.get(input.eventId);
     if (duplicate !== undefined) {
+      if (conflictsWithWebOperation(duplicate.event, input)) {
+        response.reply.resolve({ kind: 'rejected', reason: 'request_conflict' });
+        return;
+      }
       if (input.event.kind === 'director_message' && input.event.registration !== undefined
         && !isDeepStrictEqual(duplicate.event.event, input.event)) {
         response.reply.resolve({ kind: 'rejected', reason: 'storage' });
@@ -411,6 +414,10 @@ export class DaemonDispatcher implements DaemonIngress, DaemonBus {
     if (!notice.result.ok) {
       this.queues.remove(admission.event.eventId);
       this.forgetAdmission(admission.event);
+      if (notice.result.error instanceof WebOperationConflictError) {
+        admission.reply.resolve({ kind: 'rejected', reason: 'request_conflict' });
+        return;
+      }
       admission.reply.resolve({ kind: 'rejected', reason: 'storage' });
       this.failure('accept', admission.event, notice.result.error, effects);
       if (this.shutdown !== undefined) this.shutdown.errors.push(notice.result.error);

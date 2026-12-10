@@ -35,8 +35,27 @@ async function isCurrentInstallation(owner: DaemonOwner, cliPath: string): Promi
   return owner.cliPath === cliPath || owner.cliPath === await realpath(cliPath);
 }
 
+function connectDirectorIpc(directory: string, owner: DaemonOwner): Promise<Socket | undefined> {
+  return connectConversationIpc(directory, owner, 'director');
+}
+
+async function waitForDaemonConnection(directory: string, owner: DaemonOwner,
+  connect = connectConversationIpc): Promise<Socket | 'exited' | 'not-ready'> {
+  const deadline = Date.now() + PROCESS_WAIT_MS;
+  while (Date.now() < deadline) {
+    if (!await isDaemonOwnerRunning(owner, io())) return 'exited';
+    const socket = await connect(directory, owner);
+    if (socket !== undefined) return socket;
+    await delay(PROCESS_POLL_MS);
+  }
+  return 'not-ready';
+}
+
 export async function stopDaemon(): Promise<void> {
-  const directory = resolve(getGlobalConfigDir());
+  return stopDaemonInDirectory(resolve(getGlobalConfigDir()));
+}
+
+async function stopDaemonInDirectory(directory: string): Promise<void> {
   const owner = await readDaemonOwner(directory);
   if (owner === undefined) return;
   if (await isDaemonOwnerRunning(owner, io())) {
@@ -54,37 +73,63 @@ export async function stopDaemon(): Promise<void> {
   log.info('Daemon exit confirmed', { pid: owner.pid });
 }
 
-export function ensureDaemon(options: { retainConnection: true }): Promise<Socket>;
+export function ensureDaemon(options: { retainConnection: true; configDirectory?: string }): Promise<Socket>;
 export function ensureDaemon(): Promise<void>;
-export async function ensureDaemon(options?: { retainConnection: true }): Promise<Socket | void> {
+export async function ensureDaemon(options?: { retainConnection: true; configDirectory?: string }): Promise<Socket | void> {
   const handoff = (socket: Socket): Socket | void => {
     if (options?.retainConnection) return socket;
     socket.destroy();
   };
-  const directory = await resolveDaemonConfigDirectory(getGlobalConfigDir());
+  const directory = await resolveDaemonConfigDirectory(options?.configDirectory ?? getGlobalConfigDir());
   const cliPath = daemonEntryPath();
-  const args = [cliPath];
   const owner = await readDaemonOwner(directory);
   if (owner !== undefined && await isDaemonOwnerRunning(owner, io())) {
     if (await isCurrentInstallation(owner, cliPath)) {
-      const deadline = Date.now() + PROCESS_WAIT_MS;
-      while (Date.now() < deadline) {
-        if (!await isDaemonOwnerRunning(owner, io())) {
-          await removeDaemonOwner(directory, owner, io());
-          break;
-        }
-        const socket = await connectConversationIpc(directory, owner);
-        if (socket !== undefined) return handoff(socket);
-        await delay(PROCESS_POLL_MS);
-      }
+      const ready = await waitForDaemonConnection(directory, owner);
+      if (typeof ready !== 'string') return handoff(ready);
+      if (ready === 'exited') await removeDaemonOwner(directory, owner, io());
       if (await isDaemonOwnerRunning(owner, io())) throw new Error('Daemon IPC readiness was not confirmed');
     } else {
       if (owner.resident === true) {
         throw new Error(`Resident daemon version/CLI path mismatch (daemon: ${owner.version} at ${owner.cliPath}; manager: ${packageVersion} at ${cliPath}). Run "takt daemon stop", then restart it with the new version using "takt daemon --resident".`);
       }
-      await stopDaemon();
+      await stopDaemonInDirectory(directory);
     }
   }
+  return handoff((await startDaemon(directory, cliPath, 'managed')).socket);
+}
+
+type ConnectedDaemon = { owner: DaemonOwner; socket: Socket };
+const independentConnections = new Map<string, Promise<ConnectedDaemon>>();
+
+/** Connects using the canonical configuration directory without replacing an existing daemon. */
+export async function connectOrStartIndependentDaemon(directory: string): Promise<Socket> {
+  const current = independentConnections.get(directory);
+  if (current !== undefined) return attachToDaemon(directory, (await current).owner);
+
+  const attempt = connectOrLaunchIndependentDaemon(directory);
+  independentConnections.set(directory, attempt);
+  try { return (await attempt).socket; }
+  finally { independentConnections.delete(directory); }
+}
+
+async function connectOrLaunchIndependentDaemon(directory: string): Promise<ConnectedDaemon> {
+  const owner = await readDaemonOwner(directory);
+  if (owner !== undefined && await isDaemonOwnerRunning(owner, io())) {
+    return { owner, socket: await attachToDaemon(directory, owner) };
+  }
+  return startDaemon(directory, daemonEntryPath(), 'independent');
+}
+
+async function attachToDaemon(directory: string, owner: DaemonOwner): Promise<Socket> {
+  const ready = await waitForDaemonConnection(directory, owner, connectDirectorIpc);
+  if (typeof ready === 'string') throw new Error('Daemon IPC readiness was not confirmed');
+  return ready;
+}
+
+async function startDaemon(directory: string, cliPath: string, mode: 'managed' | 'independent'): Promise<ConnectedDaemon> {
+  const args = mode === 'independent' ? [cliPath, '--resident'] : [cliPath];
+  const connect = mode === 'independent' ? connectDirectorIpc : connectConversationIpc;
   const logs = join(directory, 'logs');
   await ensurePrivateDirectory(logs);
   const descriptor = await open(join(logs, `daemon-start-${randomUUID()}.log`), 'wx', 0o600);
@@ -105,13 +150,13 @@ export async function ensureDaemon(options?: { retainConnection: true }): Promis
   const deadline = Date.now() + PROCESS_WAIT_MS;
   while (Date.now() < deadline) {
     const started = await readDaemonOwner(directory);
-    // A concurrent caller may have started the same daemon first; the child then exits as the loser.
+    // A concurrent owner can win registration even if this child has already exited.
     if (started !== undefined && await isDaemonOwnerRunning(started, io())
-      && (started.pid === child.pid || await isCurrentInstallation(started, cliPath))) {
-      const socket = await connectConversationIpc(directory, started);
+      && (mode === 'independent' || started.pid === child.pid || await isCurrentInstallation(started, cliPath))) {
+      const socket = await connect(directory, started);
       if (socket !== undefined) {
         log.info('Daemon startup confirmed', { pid: started.pid });
-        return handoff(socket);
+        return { owner: started, socket };
       }
     } else if (child.exitCode !== null || child.signalCode !== null) {
       break;

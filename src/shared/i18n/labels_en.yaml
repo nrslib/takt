@@ -647,6 +647,7 @@ manager:
     startBranch: "Branch to start from"
     integrationBranch: "Merge target branch"
     confirmation: "Register this goal?"
+    detailsInTranscript: "Scroll up to read the full proposal."
     outOfScope: "Out of scope"
     acceptanceCriteria: "Acceptance criteria"
     constraints: "Work constraints"

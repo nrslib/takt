@@ -6,8 +6,9 @@ import { conversationId } from '../../infra/conversations/identity.js';
 import { getLabel } from '../../shared/i18n/index.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitiveText.js';
 import { snapshotItemKey, type SnapshotDisplayItem } from '../manager/snapshotChanges.js';
+import { goalObjectiveHeading, normalizeGoalObjectiveForDisplay } from '../manager/summaryDisplay.js';
 import { layoutQuestionBody } from '../manager/questionBodyLayout.js';
-import { toSingleLineText } from '../tui/displayText.js';
+import { toDisplayText, toSingleLineText } from '../tui/displayText.js';
 
 type ManagerItem = Extract<SnapshotDisplayItem, { kind: 'director_manager' }>;
 type GoalItem = Extract<SnapshotDisplayItem, { kind: 'director_goal' }>;
@@ -15,7 +16,7 @@ type InventoryKind = 'director_goal' | 'director_manager';
 type Navigation = { kind: InventoryKind; key: string | null; detailOffset: number | null };
 type Language = 'en' | 'ja';
 
-function displayText(text: string): string { return toSingleLineText(sanitizeSensitiveText(text)); }
+function displayText(text: string): string { return toSingleLineText(sanitizeSensitiveText(toDisplayText(text))); }
 
 function shortManagerId(id: string): string { return id.slice('manager-'.length, 'manager-'.length + 8); }
 
@@ -69,7 +70,7 @@ export function useDirectorInventory(items: readonly SnapshotDisplayItem[], rows
       ...(selected.preparedPr === undefined ? [] : [displayText(selected.preparedPr.url),
         getLabel('director.inventory.preparedHead', lang, { head: selected.preparedPr.head }),
         getLabel('director.inventory.verifyPreparedPr', lang)]),
-      '', sanitizeSensitiveText(selected.goal.objective)].flatMap((line) => layoutQuestionBody(line, width));
+      '', sanitizeSensitiveText(normalizeGoalObjectiveForDisplay(selected.goal.objective))].flatMap((line) => layoutQuestionBody(line, width));
   }
   const open = (kind: InventoryKind): void => {
     const first = items.find((item) => item.kind === kind);
@@ -104,8 +105,8 @@ export function useDirectorInventory(items: readonly SnapshotDisplayItem[], rows
         : displayText(assignment.repositoryDirectory);
       return { key, selected, title, description };
     }
-    const title = `${goalStatus(item, lang)} · ${item.goal.id.slice(0, 8)} · ${displayText(item.goal.objective)}`;
-    const description = `${displayText(basename(item.goal.repositoryDirectory))} · ${managerLabel(item.managerId)}`;
+    const title = goalObjectiveHeading(item.goal.objective, item.goal.title);
+    const description = `${displayText(basename(item.goal.repositoryDirectory))} · ${goalStatus(item, lang)} · ${item.goal.id.slice(0, 8)} · ${managerLabel(item.managerId)}`;
     return { key, selected, title, description };
   });
   const offset = Math.min(navigation?.detailOffset ?? 0, lastOffset);

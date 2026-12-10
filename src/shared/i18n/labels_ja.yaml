@@ -647,6 +647,7 @@ manager:
     startBranch: "作業ブランチの作成元"
     integrationBranch: "取り込み先のブランチ"
     confirmation: "この内容でゴールを登録しますか？"
+    detailsInTranscript: "上にスクロールすると案の全文を確認できます。"
     outOfScope: "範囲外"
     acceptanceCriteria: "受け入れ条件"
     constraints: "作業の制約"

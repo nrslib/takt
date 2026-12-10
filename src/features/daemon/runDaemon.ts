@@ -233,7 +233,8 @@ export async function startDaemon(options: {
       }, channelId: config.manager.slack.channel_id,
         language: config.language ?? global.language ?? 'en' });
     }
-    ipc = await createConversationIpcServer(directory, options.owner, input, isDaemonDebugLoggingEnabled(global.logging));
+    ipc = await createConversationIpcServer(directory, options.owner, input, isDaemonDebugLoggingEnabled(global.logging),
+      async () => pool.inspectWorkers(remoteWorkers === undefined ? [] : await remoteWorkers.inspectWorkers()));
     epicWatcher = startEpicWatcher(conversations, dispatcher, reportDaemonError);
     options.signal.throwIfAborted();
     const files = new DaemonPersistedFiles(directory);

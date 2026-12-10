@@ -290,7 +290,7 @@ See the [Builtin Catalog](./docs/builtin-catalog.md) for all workflows and perso
 | `takt add` | Refine a task through AI conversation and queue it (also from GitHub Issues) |
 | `takt run` | Execute all pending tasks |
 | `takt watch` | Monitor the task queue and auto-execute pending tasks (resident process) |
-| `takt ui` | Open the experimental Viewer-first Web UI on `http://127.0.0.1:20525` |
+| `takt ui` | Start the experimental Web UI with the Director conversation at `http://127.0.0.1:20525` |
 | `takt manager` | Open the goal conversation TUI to discuss, queue, and run tasks with AI. See [Goal Management](./docs/goal-management.md) |
 | `takt director` | Open the conversation TUI for oversight across managers; see [Director](#director) |
 | `takt list` | Manage task branches (merge, retry, requeue, stop, force-fail, instruct, delete) |
@@ -348,11 +348,12 @@ takt list --non-interactive --action delete --status failed pr_failed --yes
 takt list --non-interactive --action delete --status failed pr_failed --format json
 ```
 
-The Web UI defaults to Japanese. Use the language control in the header to switch
-between Japanese and English; the selection is saved in the browser for the next
-visit. Viewer focuses on execution status, the observed execution path, live logs,
-and reports. Create a task opens the dedicated conversation surface for `/setup`
-and `/go`.
+Open the legacy Viewer (`/viewer`) from the bottom of the Director sidebar. On
+narrow screens, open the conversation picker (`会話先`). The Viewer defaults to
+Japanese. Use its header to switch between Japanese and English. The browser
+remembers your choice for the next visit. Viewer focuses on execution status, the
+observed execution path, live logs, and reports. Create a task opens the
+dedicated conversation surface for `/setup` and `/go`.
 
 TAKT also ships two client-integration entrypoints: `takt-acp` runs TAKT as an [Agent Client Protocol](./docs/cli-reference.md#acp-agent) agent over stdio JSON-RPC, and `takt-mcp` runs it as a stdio [MCP server](./docs/cli-reference.md#mcp-server) so an MCP client (Codex, Claude Code, …) can enqueue tasks, inspect task/run state, and send additional instructions to running worktree-clone tasks. Use `takt run` or `takt watch` to execute pending tasks.
 

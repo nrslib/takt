@@ -50,12 +50,11 @@ function readScannedText(path: string, taskQueueLockPath: string | undefined): s
   try {
     return readFileSync(path, 'utf8');
   } catch (error) {
-    if (taskQueueLockPath !== undefined && privateFile.hasCode(error, 'ENOENT')) {
-      // Both the public lock and its temporary publication file may be unlinked after readdir.
-      const prefix = taskQueueLockPath + '.';
-      if (path === taskQueueLockPath || path.startsWith(prefix)
-        && /^[1-9]\d*\.[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.tmp$/u.test(path.slice(prefix.length))) return undefined;
-    }
+    if (!privateFile.hasCode(error, 'ENOENT') || taskQueueLockPath === undefined) throw error;
+    // The lock and its temporary name hold process identity and can disappear after enumeration.
+    const temporaryPrefix = `${taskQueueLockPath}.`;
+    if (path === taskQueueLockPath || (path.startsWith(temporaryPrefix)
+      && /^[1-9][0-9]*\.[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\.tmp$/u.test(path.slice(temporaryPrefix.length)))) return undefined;
     throw error;
   }
 }
@@ -76,20 +75,30 @@ function filesContaining(directory: string, value: string, taskQueueLockPath?: s
   });
 }
 
-it('scans queue lock contents while tolerating disappearance of only the queue lock and its publication file', () => {
-  const directory = mkdtempSync(join(tmpdir(), 'takt-lock-scan-'));
-  const lock = join(directory, 'tasks.yaml.lock');
-  const suffix = '123.' + randomUUID() + '.tmp';
-  const temporary = lock + '.' + suffix;
+it('only tolerates disappearing task queue locks during artifact scans', () => {
+  const directory = mkdtempSync(join(getGlobalConfigDir(), 'worker-lock-scan-'));
+  const tasks = join(directory, 'tasks.yaml');
+  const lock = `${tasks}.lock`;
+  const temporaryName = `tasks.yaml.lock.${process.pid}.${randomUUID()}.tmp`;
+  const temporary = join(directory, temporaryName);
   try {
-    writeFileSync(temporary, 'lock contents');
-    expect(readScannedText(temporary, lock)).toBe('lock contents');
-    rmSync(temporary);
+    const marker = 'scan fixture marker';
+    writeFileSync(tasks, marker);
+    writeFileSync(temporary, marker);
+    expect(filesContaining(directory, marker, lock).sort()).toEqual([tasks, temporary]);
+    const listed = readdirSync(directory).map((name) => join(directory, name));
+    expect(listed).toContain(temporary);
 
-    expect(readScannedText(lock, lock)).toBeUndefined();
+    rmSync(temporary);
     expect(readScannedText(temporary, lock)).toBeUndefined();
-    expect(() => readScannedText(lock + '.other.tmp', lock)).toThrow(/ENOENT/);
-    expect(() => readScannedText(join(directory, 'other', 'tasks.yaml.lock.' + suffix), lock)).toThrow(/ENOENT/);
+    expect(readScannedText(lock, lock)).toBeUndefined();
+    expect(() => readScannedText(temporary, undefined)).toThrow(/ENOENT/u);
+    expect(() => readScannedText(`${lock}.${process.pid}.other.tmp`, lock)).toThrow(/ENOENT/u);
+    expect(() => readScannedText(join(directory, 'other', temporaryName), lock)).toThrow(/ENOENT/u);
+    rmSync(tasks);
+    expect(() => readScannedText(tasks, lock)).toThrow(/ENOENT/u);
+    mkdirSync(temporary);
+    expect(() => readScannedText(temporary, lock)).toThrow(/EISDIR/u);
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
 
