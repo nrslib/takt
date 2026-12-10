@@ -4,6 +4,19 @@
 
 Director assigns requests to a manager, checks goal progress, and answers questions within the agreed scope. Manager carries out work in its assigned repository. Each request is assigned to one manager.
 
+## Revise a registered goal
+
+Discuss the changed objective, exclusions, acceptance criteria, constraints and specifications with Director, identifying the manager, repository and goal. Once settled, use `/make-goal` in TUI or `make-goal` in Slack to create a revision proposal alongside existing registration proposals.
+
+Inspect the target, base agreement version, reason and previous/proposed agreements using TUI `Ctrl+P` or the proposal's Slack post. Only the human's **Approve revision** action applies it. Dismissal, conversation and relayed messages leave the agreement unchanged. A proposal's revision and the goal agreement version are separate.
+
+Standalone goals in `created` or `awaiting_merge` may be revised. Completed, aborted and Epic member goals are refused with a reason. Approval also refuses a stale base version; read the current agreement and create a new proposal. Revising an awaiting-merge goal returns it to `created` and retains its saved PR.
+
+Approval advances the agreement version on the same goal. History retains the previous agreement, reason, approval time and previous completion evidence; read it with `takt_get_goal`, `path: definitionHistory`. The goal ID, branches, work log and integrated work remain.
+
+The Manager receives comparisons of changed fields and the reason. Long values have previews and a history reference for reading their full contents. Failed notification is retried without rolling back or reapplying the revision. The Manager decides whether to continue, stop or rearrange running and interrupted tasks; TAKT does not stop them automatically. Subsequent tasks, completion checks and reviews use the revised agreement and specifications. Existing run context files are retained.
+
+
 ## Start a conversation
 
 Run this in an interactive terminal:

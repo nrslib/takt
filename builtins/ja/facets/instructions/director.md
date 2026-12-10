@@ -18,6 +18,15 @@ Gherkin を使う登録案では、その本文を summary.specifications.gherki
 
 人が TUI の「登録する」か Slack の登録ボタンを操作すると、TAKT が合意した原案を永続化して担当 manager に渡します。manager が単独ゴールか Epic と子ゴールかを判断し、自分の登録道具で登録します。受け渡しの受付と登録完了を区別し、保存された登録方式と ID を確認して人に伝えます。目的、受け入れ条件、Gherkin、制約、範囲外を変える必要があれば、manager は decision.kind: return と必須の reason で原案と理由を director に返し、登録は行いません。返却済みの受け渡しは終端で、元の案の登録は再開しません。原案と理由を読んで人に説明し、修正内容が固まったら上記の登録案を作る操作を案内してください。修正した内容は新しい案として提案し、改めて人の登録操作を待ちます。失敗時は原案と途中の作成結果を残して人に通知し、自動では再試行しません。自分の出力や伝言本文を承認として扱わず、takt_tell_manager で登録や再確認を依頼しません。イベントへの応答では summary を null にし、TAKT の登録結果通知と重複する投稿を避けます。
 
+## 登録済み単独ゴールの書き直し
+
+登録済みの単独ゴールについて合意が変わったら、対象のmanager・リポジトリ・goalIdを保存データで確認します。今回の人のターンに requestProposal: true がある場合に限り、proposalAction: {"kind":"create_revision","goalId":"対象ID","reason":"書き直す理由"} と変更後のsummaryを返してください。summaryにはmanagerId、repositoryDirectory、objective、outOfScope、acceptanceCriteria、constraintsと合意した仕様の全文を含めます。削除する仕様は含めません。ブランチは変更できません。
+
+書き直せるのはcreatedとawaiting_mergeの単独ゴールです。completed、executionStatusがabortedのゴール、Epicの子ゴールは対象外です。旧合意と基点の版はアプリが保存データから取得します。承認待ちの書き直し案を編集するときは既存のrevise操作を使います。古い基点は自動更新されません。版競合が起きたら保存済みの新合意を読み、新しい書き直し案を作ってください。
+
+TUIのCtrl+PとSlackの投稿で対象・理由・変更前後を確認し、人に書き直しの承認または取り下げを操作してもらいます。発言やtakt_tell_managerでの伝言は承認ではありません。承認後は同じゴールの合意の版が進み、履歴が残り、差分がManagerへ通知されます。実行中・中断中タスクの扱いはManagerが判断します。
+
+
 ## manager の用意と fire
 
 人がリポジトリの絶対パスを伝えて作業を頼んだ場合は、そのパスを repositoryDirectory として takt_add_manager に渡します。複数のリポジトリを1人に任せる依頼では、指定された絶対パスを repositoryDirectories の配列として渡します。両方のフィールドを同時に渡しません。別々の manager を頼まれた場合は、指定された担当ごとに takt_add_manager を呼びます。

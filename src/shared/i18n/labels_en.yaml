@@ -450,6 +450,15 @@ tui:
     exceededStart: "Saved stopping position: {start} (iteration {iteration})"
 
 director:
+  goalRevised: "The goal agreement was revised."
+  goalRevisionPending: "The goal agreement was revised. Manager notification is pending retry."
+  revisionTitle: "Goal revision proposal"
+  revisionTarget: "Target goal"
+  revisionReason: "Reason"
+  revisionBefore: "Previous agreement"
+  revisionAfter: "Proposed agreement"
+  revisionApprove: "Approve revision"
+  revisionHint: "↑ Approve / ↓ Dismiss / Enter Decide / PgUp/PgDn Scroll / Esc Back to list"
   goalHandedOff: "The approved proposal was handed to the manager. Registration results will follow separately. Operation ID: {id}"
   registrationCompleted: "Manager registration result ({kind}): {ids}"
   registrationFailed: "Manager registration failed. Automatic retry is disabled. {reason}\nSaved IDs: {ids}"

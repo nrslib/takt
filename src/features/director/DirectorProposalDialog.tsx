@@ -23,10 +23,11 @@ export function DirectorProposalDialog({ proposals, lang }: {
       {proposals.selected !== undefined && <Text>{proposals.selected.proposalId} (v{proposals.selected.revision})</Text>}
       <Text>{proposals.detail.join('\n')}</Text>
       {proposals.canDecide && <>
-        <Text inverse={view.detail.choice === 'approve_summary'}>{getLabel('manager.summary.approve', lang)}</Text>
+        <Text inverse={view.detail.choice === 'approve_summary'}>{getLabel(proposals.selected?.goalRevision === undefined ? 'manager.summary.approve' : 'director.revisionApprove', lang)}</Text>
         <Text inverse={view.detail.choice === 'dismiss_summary'}>{getLabel('director.dismissProposal', lang)}</Text>
       </>}
-      <Text dimColor>{label(proposals.canDecide ? 'detailHint' : 'readOnlyHint')}</Text>
+      <Text dimColor>{proposals.canDecide && proposals.selected?.goalRevision !== undefined
+        ? getLabel('director.revisionHint', lang) : label(proposals.canDecide ? 'detailHint' : 'readOnlyHint')}</Text>
     </>}
     {proposals.waiting && <Text dimColor>{label('waiting')}</Text>}
   </Box>;

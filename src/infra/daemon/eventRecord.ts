@@ -3,6 +3,7 @@ import { ApprovedDirectorGoalSchema, DirectorRegistrationProgressSchema } from '
 import { WaitCommandCompletedSchema } from '../../core/daemon/waitCommand.js';
 import { EpicEventSchema, PatrolEventSchema } from '../../core/daemon/epicEvent.js';
 import { z } from 'zod/v4';
+import { GoalRevisionEventSchema } from '../../core/daemon/goalRevision.js';
 import { ApprovalSchema, RegistrationRecoverySchema, DirectorMessageOriginSchema, ConversationActorSchema, ConversationAgentOverridesSchema, PendingSummarySchema } from '../conversations/schema.js';
 import { GoalAnswerSchema, GoalExecutionOriginSchema, GoalSchema, GoalTaskResultSchema } from '../goals/schema.js';
 import { ConversationCommandSchema } from '../../features/manager/conversationCommands.js';
@@ -35,6 +36,7 @@ const observation = z.discriminatedUnion('kind', [
 ]);
 const inquiryAnswer = z.object({ questionId: id, question: z.string().optional(), answer: GoalAnswerSchema }).strict();
 const event = z.discriminatedUnion('kind', [
+  GoalRevisionEventSchema,
   EpicEventSchema,
   WaitCommandCompletedSchema,
   ManagerResultEventSchema,

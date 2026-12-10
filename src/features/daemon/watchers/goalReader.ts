@@ -4,6 +4,7 @@ import { WATCH_INTERVALS } from './loop.js';
 
 export type WatchGoal = Pick<Goal, 'id' | 'questionRoute' | 'status' | 'executionStatus' | 'questions' | 'pullRequest' | 'branch' | 'integrationBranch'> & {
   blockedNotifications: string[];
+  revisionPublicationPending?: true;
 };
 type WatchReadOperation = { kind: 'goal'; cwd: string; goalId: string };
 export type WatchReadRequest = { id: number } & WatchReadOperation;

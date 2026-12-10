@@ -151,6 +151,18 @@ const summaryShape = {
   specifications: GoalSpecificationsSchema.optional(),
 };
 
+export const GoalAgreementSchema = z.object(summaryShape).strict();
+export type GoalAgreement = z.infer<typeof GoalAgreementSchema>;
+export const GoalAgreementChangeSchema = z.object({
+  path: z.enum(['objective', 'outOfScope', 'acceptanceCriteria', 'constraints', 'specifications.gherkin', 'specifications.quint', 'specifications.alloy']),
+  previous: z.string().max(512), proposed: z.string().max(512), truncated: z.boolean(),
+}).strict();
+export type GoalAgreementChange = z.infer<typeof GoalAgreementChangeSchema>;
+export const GoalRevisionProposalSchema = z.object({
+  goalId: GoalIdSchema, baseVersion: z.number().int().positive().safe(),
+  previous: GoalAgreementSchema, reason: goalText,
+}).strict();
+
 export const GoalSummarySchema = z.object({
   ...summaryShape,
   startBranch: goalBranch.optional(),
@@ -195,6 +207,17 @@ export const GoalCompletionSchema = z.object({
   targetSha: goalSha.optional(),
 }).strict();
 
+export const GoalDefinitionRevisionSchema = z.object({
+  proposalId: z.uuid(), proposalRevision: z.number().int().positive().safe(),
+  directorConversationId: z.string().regex(/^director-[a-f0-9]{64}$/),
+  managerId: z.string().regex(/^manager-[a-f0-9]{64}$/),
+  previousVersion: z.number().int().positive().safe(), version: z.number().int().positive().safe(),
+  previous: GoalAgreementSchema, agreement: GoalAgreementSchema,
+  reason: goalText, approvedAt: z.iso.datetime(), completion: GoalCompletionSchema.optional(),
+  notificationPending: z.literal(true).optional(),
+}).strict();
+export type GoalDefinitionRevision = z.infer<typeof GoalDefinitionRevisionSchema>;
+
 export const GoalWorkLogInputSchema = z.object({
   summary: goalText,
   kind: z.literal('patrol').optional(),
@@ -204,6 +227,7 @@ export const GoalWorkLogSchema = GoalWorkLogInputSchema.extend({
 });
 
 export const GoalRecordObjectSchema = z.object({
+  definitionHistory: z.array(GoalDefinitionRevisionSchema).optional(),
   directorProposal: directorProposalSchema.optional(),
   creationOrigin: GoalCreationOriginSchema.default('manager'),
   questionRoute: GoalQuestionRouteSchema.default('human'),

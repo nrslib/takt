@@ -252,7 +252,7 @@ export async function startDaemon(options: {
         const repository = question.operation?.cwd ?? owner.repositoryDirectory;
         if (!(await routing.display(owner)).repositoryDirectories.includes(repository)) throw new Error('Standalone answer repository is outside its assignment');
         await files.saveStandaloneInquiryAnswer(repository, question.id, question.body, question.answer);
-      }, waitGoals);
+      }, waitGoals, dispatcher);
     watchers = startDaemonWatchers({ source: watchSource,
       processes: new AsyncProcess(), commands: new AsyncCommand(), records, ingress: dispatcher,
       async filesChanged(change) {

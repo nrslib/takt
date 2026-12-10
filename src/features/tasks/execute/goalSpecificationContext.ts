@@ -2,6 +2,7 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { RunPaths } from '../../../core/workflow/run/run-paths.js';
 import { GoalStore } from '../../../infra/goals/store.js';
+import { goalAgreement } from '../../../infra/goals/revision.js';
 import { getErrorMessage } from '../../../shared/utils/error.js';
 
 const specificationFiles = {
@@ -16,25 +17,28 @@ export function stageGoalSpecificationsForExecution(
   runPaths: RunPaths,
 ): string[] {
   if (goalId === undefined) return [];
-  const { specifications } = new GoalStore(projectCwd).getSync(goalId);
-  if (specifications === undefined) return [];
+  const goal = new GoalStore(projectCwd).getSync(goalId);
+  const { specifications } = goal;
+  const agreementPath = join(runPaths.contextTaskAbs, 'goal-agreement.json');
   const directory = join(runPaths.contextTaskAbs, 'specifications');
   const files = (Object.keys(specificationFiles) as (keyof typeof specificationFiles)[])
     .flatMap((notation) => {
-      const content = specifications[notation];
+      const content = specifications?.[notation];
       return content === undefined ? [] : [{ path: join(directory, specificationFiles[notation]), content }];
     });
-  if (files.length === 0) return [];
   try {
-    mkdirSync(directory, { recursive: true });
+    mkdirSync(runPaths.contextTaskAbs, { recursive: true });
+    writeFileSync(agreementPath, JSON.stringify({ goalId, acceptanceCriteriaVersion: goal.acceptanceCriteriaVersion, ...goalAgreement(goal) }, null, 2), 'utf8');
+    if (files.length > 0) mkdirSync(directory, { recursive: true });
     for (const file of files) writeFileSync(file.path, file.content, 'utf8');
   } catch (error) {
-    try {
-      rmSync(directory, { recursive: true, force: true });
-    } catch (cleanupError) {
-      throw new AggregateError([error, cleanupError], getErrorMessage(error), { cause: error });
+    const cleanupErrors: unknown[] = [];
+    for (const path of [agreementPath, directory]) {
+      try { rmSync(path, { recursive: true, force: true }); }
+      catch (cleanupError) { cleanupErrors.push(cleanupError); }
     }
+    if (cleanupErrors.length > 0) throw new AggregateError([error, ...cleanupErrors], getErrorMessage(error), { cause: error });
     throw error;
   }
-  return files.map((file) => file.path);
+  return [agreementPath, ...files.map((file) => file.path)];
 }

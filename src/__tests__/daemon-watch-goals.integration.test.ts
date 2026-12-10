@@ -17,6 +17,7 @@ import { GoalSchema, type Goal } from '../infra/goals/schema.js';
 import { goalRecord } from './helpers/goal-fixtures.js';
 import { RemoteAssignmentSchema } from '../core/worker-pool/remoteProtocol.js';
 import { GoalStore } from '../infra/goals/store.js';
+import { goalAgreement } from '../infra/goals/revision.js';
 import { getLabel } from '../shared/i18n/index.js';
 import { createWorkspace } from '../infra/config/global/workspaceRegistry.js';
 import { EpicStore } from '../infra/epics/store.js';
@@ -24,6 +25,7 @@ import { abortEpic, completeEpic, getEpic, recordEpicVerificationResult, startEp
 import { completedEpicGoal, epicRecord, verificationResultFor } from './helpers/epic-fixtures.js';
 import { WatchObservations, type WatchRecord } from '../features/daemon/watchers/observations.js';
 import type { AcceptedEvent, EventInput } from '../core/daemon/events.js';
+import type { DaemonIngress } from '../core/daemon/ports.js';
 import { changeDirectorGoalQuestionRoute } from '../features/director/goalQuestions.js';
 import { conversationId } from '../infra/conversations/identity.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -76,6 +78,80 @@ async function watchSource(onError: (error: unknown) => void, stateChanges?: Wat
   source = new FileDaemonWatchSource(conversations, publish, onError, stateChanges);
   return { source, files: new DaemonPersistedFiles(globalDirectory) };
 }
+
+it.each([true, false])('detects the structural revision flag without returning agreement history (pending=%s)', async pending => {
+  const goal = goalRecord();
+  await new GoalStore(directory).create(goal);
+  const files = new DaemonPersistedFiles(getGlobalConfigDir());
+  await files.reviseGoal(directory, { proposalId: randomUUID(), proposalRevision: 1,
+    directorConversationId: conversationId({ kind: 'daemon' }),
+    managerId: conversationId({ kind: 'repository', repositoryDirectory: directory }),
+    approvedAt: '2026-12-09T00:00:00.000Z',
+    goalRevision: { goalId: goal.id, baseVersion: 1, previous: goalAgreement(goal), reason: 'Changed agreement' },
+    agreement: { ...goalAgreement(goal), objective: 'Literal "notificationPending":true in agreement text' },
+  }, new AbortController().signal);
+  if (!pending) await files.markGoalRevisionPublished(directory, goal.id, 2);
+  const projected = await reader.read(directory, goal.id);
+  expect(projected.revisionPublicationPending === true).toBe(pending);
+  expect(projected).not.toHaveProperty('definitionHistory');
+  expect(projected).not.toHaveProperty('objective');
+  const errors = vi.fn();
+  const { source: watched } = await watchSource(errors);
+  const accept = vi.fn<DaemonIngress['accept']>().mockImplementation(async event => ({
+    kind: 'accepted', eventId: event.eventId, operationId: event.eventId, acceptedSequence: 1,
+  }));
+  await watched.close();
+  source = new FileDaemonWatchSource(conversations!, async () => {}, errors, undefined, undefined, reader, { accept });
+  await source.inquiries();
+  expect(errors).not.toHaveBeenCalled();
+  expect(accept).toHaveBeenCalledTimes(pending ? 1 : 0);
+  if (pending) expect(accept.mock.calls[0]![0]).toMatchObject({
+    conversationId: conversationId({ kind: 'repository', repositoryDirectory: directory }),
+    event: { kind: 'goal_revised', previousVersion: 1, version: 2, historyPath: 'definitionHistory.0',
+      changes: [{ path: 'objective', previous: JSON.stringify(goal.objective),
+        proposed: JSON.stringify('Literal "notificationPending":true in agreement text'), truncated: false }],
+      reason: 'Changed agreement', approvedAt: '2026-12-09T00:00:00.000Z' },
+  });
+});
+
+it('recovers a saved goal revision notification after watcher restart without applying the agreement again', async () => {
+  const globalDirectory = join(directory, 'global');
+  await registerProject({ globalConfigDirectory: globalDirectory, projectDirectory: directory, command: 'manager', managerUsed: true });
+  const goal = { ...goalRecord(), executionStatus: 'paused' as const, objective: 'Original '.repeat(14000),
+    acceptanceCriteria: ['Criterion '.repeat(12000)] };
+  await new GoalStore(directory).create(goal);
+  const files = new DaemonPersistedFiles(globalDirectory);
+  const managerId = conversationId({ kind: 'repository', repositoryDirectory: directory });
+  await files.reviseGoal(directory, { proposalId: randomUUID(), proposalRevision: 1,
+    directorConversationId: conversationId({ kind: 'daemon' }), managerId,
+    goalRevision: { goalId: goal.id, baseVersion: 1, previous: goalAgreement(goal), reason: 'Audience changed' },
+    agreement: { ...goalAgreement(goal), objective: 'New objective' }, approvedAt: '2026-12-09T00:00:00.000Z' }, new AbortController().signal);
+  const errors = vi.fn();
+  conversations = new DaemonConversations(new ConversationStateStore(globalDirectory), new DaemonRouting(globalDirectory),
+    new DaemonNotifications(globalDirectory), async () => {}, errors, { readTurns: async () => [] });
+  const accept = vi.fn<DaemonIngress['accept']>().mockResolvedValueOnce({ kind: 'rejected', reason: 'capacity' })
+    .mockImplementation(async event => ({ kind: 'accepted', eventId: event.eventId, operationId: 'notification', acceptedSequence: 1 }));
+  source = new FileDaemonWatchSource(conversations, async () => {}, errors, undefined, undefined, reader, { accept });
+  expect(await source.hasWork(files)).toBe(true);
+  await source.inquiries();
+  expect(errors).toHaveBeenCalledOnce();
+  expect((await files.readGoal(directory, goal.id))!.definitionHistory![0]!.notificationPending).toBe(true);
+  const rejectedEvent = accept.mock.calls[0]![0];
+  await source.close();
+  reader = new WatchGoalReader();
+  source = new FileDaemonWatchSource(conversations, async () => {}, errors, undefined, undefined, reader, { accept });
+  await source.inquiries();
+  expect(accept.mock.calls[1]![0]).toEqual(rejectedEvent);
+  expect(rejectedEvent).toMatchObject({ conversationId: managerId, event: { kind: 'goal_revised', previousVersion: 1,
+    version: 2, historyPath: 'definitionHistory.0', changes: [{ path: 'objective', previous: expect.stringContaining('Original'),
+      proposed: JSON.stringify('New objective'), truncated: true }] } });
+  const restored = await new GoalStore(directory).get(goal.id);
+  expect(restored).toMatchObject({ objective: 'New objective', executionStatus: 'paused', acceptanceCriteriaVersion: 2 });
+  expect(restored.definitionHistory).toHaveLength(1);
+  expect(restored.definitionHistory![0]!.notificationPending).toBeUndefined();
+  await source.inquiries();
+  expect(accept).toHaveBeenCalledTimes(2);
+});
 
 async function inquiryDaemon(options: { slack: boolean; failPost?: string }) {
   const globalDirectory = getGlobalConfigDir();
@@ -130,7 +206,7 @@ async function inquiryDaemon(options: { slack: boolean; failPost?: string }) {
     await tui.connect();
     await vi.waitFor(() => expect(tui.getSnapshot().readStatus, JSON.stringify(tui.getSnapshot().items)).toBe('complete'));
   } catch (error) { tui.close(); await daemon.close(); throw error; }
-  return { daemon, tui, client, posts, messages, globalDirectory,
+  return { daemon, tui, client, posts, messages, globalDirectory, runner,
     failNextUpdate(channelId: string) { failUpdate = channelId; },
     async tick() { daemon.watchers.changed(); await daemon.watchers.drain(); },
     async questionCount(id: string) {
@@ -147,6 +223,40 @@ function pendingDeliveryQuestion(questionType: 'permission' | 'routine') {
   return { id: randomUUID(), body: 'Which implementation?', options: ['A', 'B'], kind: 'question' as const,
     questionType, recipient: 'human' as const, status: 'pending' as const };
 }
+
+it.each([true, false])('recovers a revision through production daemon startup without duplicate delivery (pending=%s)', async pending => {
+  const goal = goalRecord();
+  await new GoalStore(directory).create(goal);
+  const files = new DaemonPersistedFiles(getGlobalConfigDir());
+  const managerId = conversationId({ kind: 'repository', repositoryDirectory: directory });
+  await files.reviseGoal(directory, { proposalId: randomUUID(), proposalRevision: 1,
+    directorConversationId: conversationId({ kind: 'daemon' }), managerId,
+    goalRevision: { goalId: goal.id, baseVersion: 1, previous: goalAgreement(goal), reason: 'Startup recovery' },
+    agreement: { ...goalAgreement(goal), objective: 'Revised before startup' }, approvedAt: '2026-12-09T00:00:00.000Z' }, new AbortController().signal);
+  if (!pending) await files.markGoalRevisionPublished(directory, goal.id, 2);
+  const f = await inquiryDaemon({ slack: false });
+  const revisions = () => f.runner.calls.filter(call => call.input.event.event.kind === 'goal_revised');
+  try {
+    await f.daemon.dispatcher.drain();
+    expect(revisions()).toHaveLength(pending ? 1 : 0);
+    if (pending) {
+      const call = revisions()[0]!;
+      expect(call.input).toMatchObject({ turn: { conversationId: managerId }, event: { conversationId: managerId,
+        event: { kind: 'goal_revised', goalId: goal.id, previousVersion: 1, version: 2, historyPath: 'definitionHistory.0',
+          changes: [{ path: 'objective', previous: JSON.stringify(goal.objective), proposed: JSON.stringify('Revised before startup'), truncated: false }] } } });
+      await f.runner.finish(call);
+      await f.daemon.dispatcher.drain();
+      expect(f.runner.committed).toContainEqual(call.turn);
+    }
+    await f.tick();
+    await f.daemon.dispatcher.drain();
+    expect(revisions()).toHaveLength(pending ? 1 : 0);
+    const saved = (await files.readGoal(directory, goal.id))!;
+    expect(saved.acceptanceCriteriaVersion).toBe(2);
+    expect(saved.definitionHistory).toHaveLength(1);
+    expect(saved.definitionHistory![0]!.notificationPending).toBeUndefined();
+  } finally { await f.close(); }
+});
 
 it('retries an initial director Slack post on the next watcher run and saves exactly one binding', async () => {
   const question = pendingDeliveryQuestion('permission');

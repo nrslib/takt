@@ -15,6 +15,7 @@ import { beginEpicVerification, applyEpicVerificationResult, finishEpic, epicVie
 import type { AssistantCliOverrides } from '../core/config/provider-resolution.js';
 import { mergeTaktGoalPr } from '../features/mcp/goalIntegrationOperations.js';
 import { GoalStore } from '../infra/goals/store.js';
+import { DaemonPersistedFiles } from '../infra/daemon/persistedFiles.js';
 import type { TurnEvent } from '../core/daemon/events.js';
 import type { ConversationChange } from '../core/daemon/messages.js';
 import { getLabel } from '../shared/i18n/index.js';
@@ -26,6 +27,7 @@ import * as fsPromises from 'node:fs/promises';
 import * as lifecycle from '../infra/conversations/managerLifecycleLock.js';
 import { conversationId } from '../infra/conversations/identity.js';
 import type { ManagerAssignment } from '../features/manager/startupResolution.js';
+import { parseDirectorResponse } from '../features/director/turnResponse.js';
 
 vi.mock('node:crypto', async (original) => {
   const actual = await original<typeof import('node:crypto')>();
@@ -222,6 +224,7 @@ beforeEach(async () => {
   doubles.formalSpec.mockReturnValue({ mode: true, comments: false, modelCheckTimeoutSeconds: 42 });
   doubles.assignment.mockResolvedValue({ kind: 'repository', repositoryDirectory: '/repository', repositoryDirectories: ['/repository'] });
   doubles.findGoal.mockImplementation((id: string) => id === goalRecord().id ? goalRecord() : undefined);
+  vi.spyOn(DaemonPersistedFiles.prototype, 'readGoal').mockResolvedValue(goalRecord());
   doubles.getGoal.mockResolvedValue(goalRecord()); doubles.updateGoal.mockResolvedValue(goalRecord());
   doubles.validateBranches.mockImplementation(() => {});
   doubles.imageDirectory.mockResolvedValue('/manager-images');
@@ -240,6 +243,31 @@ function directorSummary(objective = '記事一覧') {
   return { objective, outOfScope: ['記事編集'], acceptanceCriteria: ['公開記事を一覧できる'], constraints: [],
     managerId: conversationId({ kind: 'repository', repositoryDirectory: '/blog' }), repositoryDirectory: '/blog' };
 }
+
+it('rejects a generated revision proposal ID collision without overwriting the existing registration proposal', async () => {
+  const f = conversationFixture('daemon');
+  f.execute.mockResolvedValueOnce({ message: 'Registration proposal', summary: directorSummary(),
+    proposalAction: { kind: 'create' }, sessionId: 'director-session', assignment: undefined });
+  await f.run(humanMessage('/make-goal', true));
+  const before = f.state();
+  expect(before.proposals).toHaveLength(1);
+  vi.mocked(randomUUID).mockReturnValue(before.proposals[0]!.proposalId as ReturnType<typeof randomUUID>);
+  const goal = goalRecord();
+  vi.mocked(DaemonPersistedFiles.prototype.readGoal).mockResolvedValue(goal);
+  doubles.findGoal.mockReturnValue(goal);
+  f.execute.mockImplementationOnce(async () => {
+    vi.mocked(randomUUID).mockClear();
+    return { ...parseDirectorResponse({ persona: 'director', status: 'done', content: '', timestamp: new Date(), structuredOutput: {
+      message: 'Revision proposal', proposalAction: { kind: 'create_revision', goalId: goal.id, reason: 'Scope changed' },
+      summary: directorSummary('Revised objective'),
+    } }, 'mock'), sessionId: 'director-session', assignment: undefined };
+  });
+  expect(await f.run(humanMessage('/make-goal', true))).toMatchObject({ result: { kind: 'error' } });
+  expect(randomUUID).toHaveBeenCalled();
+  expect(f.state().proposals).toEqual(before.proposals);
+  expect(doubles.register).not.toHaveBeenCalled();
+  expect(doubles.updateGoal).not.toHaveBeenCalled();
+});
 function directorApproval(revision: number, proposalId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'): Extract<TurnEvent, { kind: 'human_command' }> {
   return { kind: 'human_command', speaker: { namespace: 'human', id: 'test' }, command: { proposalId, kind: 'approve_summary', revision, conversationId: conversationId({ kind: 'daemon' }) } };
 }

@@ -9,12 +9,13 @@ const managerIdSchema = z.string().regex(/^manager-[a-f0-9]{64}$/);
 const repositorySchema = z.string().min(1).refine(isAbsolute);
 const DirectorProposalActionSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('create') }).strict(),
+  z.object({ kind: z.literal('create_revision'), goalId: z.uuid(), reason: z.string().trim().min(1).max(128 * 1024) }).strict(),
   z.object({ kind: z.literal('revise'), proposalId: z.uuid(), revision: z.number().int().positive().safe() }).strict(),
   z.object({ kind: z.literal('redisplay') }).strict(),
 ]);
 export type DirectorProposalAction = z.infer<typeof DirectorProposalActionSchema>;
 const envelopeSchema = z.object({ message: z.string().min(1), summary: z.unknown(), proposalAction: DirectorProposalActionSchema.nullable() }).strict()
-  .refine((value) => (value.summary !== null) === (value.proposalAction?.kind === 'create' || value.proposalAction?.kind === 'revise'));
+  .refine((value) => (value.summary !== null) === (value.proposalAction?.kind === 'create' || value.proposalAction?.kind === 'revise' || value.proposalAction?.kind === 'create_revision'));
 const eventEnvelopeSchema = z.object({
   message: z.string().describe('Reply body for information still to convey. Use an empty string if there is nothing to add. The application displays the speaker.'),
   summary: z.null(),
