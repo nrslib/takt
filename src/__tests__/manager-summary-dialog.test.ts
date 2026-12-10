@@ -1,11 +1,29 @@
 import { createElement } from 'react';
 import { renderToString } from 'ink';
 import { describe, expect, it } from 'vitest';
-import { ManagerSummaryDialog } from '../features/manager/ManagerSummaryDialog.js';
+import { ManagerSummaryDialog, summaryDialogRows } from '../features/manager/ManagerSummaryDialog.js';
 import type { Submission } from '../features/manager/conversationPort.js';
 import { getLabel } from '../shared/i18n/index.js';
 import { stripAnsi } from '../shared/utils/text.js';
-import { managerConversationId, mount, showProposal, waitFor, typeAndSubmit, approveSummary, promptFrame, finish, ESC, ENTER, UP, DOWN } from './helpers/manager-tui-fixtures.js';
+import { cwd, summaryA, managerConversationId, mount, showProposal, waitFor, typeAndSubmit, approveSummary, promptFrame, finish, ESC, ENTER, UP, DOWN } from './helpers/manager-tui-fixtures.js';
+
+const pending = { proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, repositoryDirectory: cwd, summary: summaryA };
+
+it.each([
+  { style: 'plain', objective: 'sk-headingfixture', repository: 'ghp_repositoryfixture' },
+  { style: 'with terminal styling', objective: 's\x1b[31mk-headingfixture\x1b[0m', repository: 'gh\x1b[31mp_repositoryfixture\x1b[0m' },
+])('masks $style sensitive values in the proposal heading and repository basename', ({ objective, repository }) => {
+  const proposal = { ...pending, repositoryDirectory: `/test/${repository}`, summary: {
+    ...summaryA, objective: `Export ${objective}\nKeep the details in the transcript`,
+  } };
+  const frame = stripAnsi(renderToString(createElement(ManagerSummaryDialog, {
+    pending: proposal, choice: 'dismiss', issueChoice: null, lang: 'en',
+  }), { columns: 120 }));
+  expect(frame).toContain('Export [REDACTED]');
+  expect(frame).toContain('Repository: [REDACTED]');
+  expect(frame).not.toContain('sk-headingfixture');
+  expect(frame).not.toContain('ghp_repositoryfixture');
+});
 
 const proposalReference = { proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, conversationId: managerConversationId };
 const approveCommand = { kind: 'approve_summary', createIssue: false, ...proposalReference };
@@ -46,15 +64,29 @@ it.each(['typed', 'pasted', 'no draft'] as const)('clears an Issue creation choi
 
 describe.each(['ja', 'en'] as const)('goal proposal confirmation in %s', (lang) => {
   it.each(['dismiss', 'approve', 'quint', 'discuss'] as const)('shows the registration choices with %s selected', (choice) => {
-    const text = stripAnsi(renderToString(createElement(ManagerSummaryDialog, { choice, issueChoice: null, lang }), { columns: 120 }));
+    const text = stripAnsi(renderToString(createElement(ManagerSummaryDialog, { pending, choice, issueChoice: null, lang }), { columns: 120 }));
     const rows = text.split('\n').slice(1, -1).map((row) => row.replace(/^│\s*|\s*│$/gu, ''));
-    expect(rows).toEqual(lang === 'ja' ? [
+    expect(rows.slice(0, 3)).toEqual([summaryA.objective, `${getLabel('manager.summary.repository', lang)}: manager-repository`,
+      getLabel('manager.summary.detailsInTranscript', lang)]);
+    expect(rows.slice(3)).toEqual(lang === 'ja' ? [
       'この内容でゴールを登録しますか？', 'このゴールについて話す', 'Quint で検証', '登録する', '登録せずに会話に戻る',
       '「登録せずに会話に戻る」を選ぶか修正内容を直接入力すると、登録案を取り下げます。',
     ] : [
       'Register this goal?', 'Discuss this goal', 'Verify with Quint', 'Register goal', 'Return to conversation without registering',
       'Choosing “Return to conversation without registering” or typing changes dismisses the proposal.',
     ]);
+  });
+
+  it('keeps the first line, repository and registration controls visible in a narrow proposal', () => {
+    const summary = { ...summaryA, objective: `${'CSVの出力を改善する'.repeat(12)}\n後続の詳しい説明` };
+    const text = stripAnsi(renderToString(createElement(ManagerSummaryDialog, { pending: { ...pending, summary }, choice: 'dismiss', issueChoice: null, lang }), { columns: 38 }));
+    const [, heading, repository] = text.split('\n');
+    expect(heading).toContain('CSVの出力を改善する');
+    expect(heading).toContain('…');
+    expect(repository).toContain('manager-repository');
+    expect(text).not.toContain('後続の詳しい説明');
+    expect(text).toContain(getLabel('manager.summary.approve', lang));
+    expect(text.split('\n')).toHaveLength(summaryDialogRows(38, lang));
   });
 
   it('submits Quint verification for the displayed revision without approving it', async () => {

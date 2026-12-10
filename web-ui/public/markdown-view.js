@@ -31,17 +31,17 @@ function appendInline(parent, source) {
   if (cursor < source.length) parent.append(document.createTextNode(source.slice(cursor)));
 }
 
-function appendParagraph(container, lines) {
+function appendParagraph(container, lines, preserveLineBreaks) {
   if (lines.length === 0) return;
   const paragraph = element('p', '');
   lines.forEach((line, index) => {
-    if (index > 0) paragraph.append(document.createTextNode(' '));
+    if (index > 0) paragraph.append(preserveLineBreaks ? element('br', '') : document.createTextNode(' '));
     appendInline(paragraph, line);
   });
   container.append(paragraph);
 }
 
-export function renderMarkdown(source) {
+export function renderMarkdown(source, { preserveLineBreaks = false } = {}) {
   const container = element('div', 'markdown-view');
   const lines = source.replaceAll('\r\n', '\n').split('\n');
   let paragraph = [];
@@ -49,7 +49,7 @@ export function renderMarkdown(source) {
   let code = null;
 
   const flushParagraph = () => {
-    appendParagraph(container, paragraph);
+    appendParagraph(container, paragraph, preserveLineBreaks);
     paragraph = [];
   };
   const flushList = () => {

@@ -6,7 +6,7 @@ import type { Goal } from '../../infra/goals/schema.js';
 
 type ManagerNotificationPolicy = Readonly<ReturnType<typeof resolveManagerConfig>['notifications']>;
 
-export type ManagerDisplayGoal = Pick<Goal, 'id' | 'objective' | 'status' | 'executionStatus'>;
+export type ManagerDisplayGoal = Pick<Goal, 'id' | 'title' | 'objective' | 'status' | 'executionStatus'>;
 export interface ManagerDisplayEvent {
   id: string;
   message: string;

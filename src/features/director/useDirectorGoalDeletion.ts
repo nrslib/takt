@@ -41,14 +41,14 @@ export function useDirectorGoalDeletion(client: Pick<ConversationIpcClient, 'get
   const reported = useRef(new Set<string>());
   const update = (next: Deletion | null): void => { latest.current = next; setDeletion(next); };
   const unconfirmed = getLabel('director.inventory.deleteUnconfirmed', lang);
-  const observeResult = (operationId: string, result: OperationResult): boolean => {
+  const observeResult = (operationId: string, result: OperationResult, write = report): boolean => {
     if (reported.current.has(operationId)) return true;
     const active = latest.current;
     if (active?.kind !== 'waiting' || operationId !== active.operationId) return false;
     reported.current.add(operationId);
     update(result.kind === 'notice' && client.getSnapshot().items.some((item) => matchesGoal(item, active.target))
       ? { kind: 'refreshing', target: active.target } : null);
-    report(result.kind === 'notice' || result.kind === 'error' ? result.message : unconfirmed);
+    write(result.kind === 'notice' || result.kind === 'error' ? result.message : unconfirmed);
     refresh();
     return true;
   };

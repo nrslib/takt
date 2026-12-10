@@ -44,7 +44,9 @@ export function scheduleWorkerPool(input: {
       && !assignments.some((entry) => !entry.retryReservation && entry.projectId === retry.projectId && entry.taskName === retry.taskName)
       && workerPoolAvailability({ ...retry, retryReady: true }, project, input.workers, assignments).worker !== undefined)) continue;
     const { worker } = workerPoolAvailability(task, project, input.workers.filter((worker) => input.requestedWorker === undefined || worker.name === input.requestedWorker), assignments);
-    if (worker !== undefined) selected.push({ projectId: task.projectId, taskName: task.taskName, workerName: worker.name });
+    if (worker !== undefined) selected.push({ projectId: task.projectId, taskName: task.taskName, workerName: worker.name,
+      ...(worker.registrationGeneration === undefined ? {} : { registrationGeneration: worker.registrationGeneration }),
+    });
   }
   return selected;
 }

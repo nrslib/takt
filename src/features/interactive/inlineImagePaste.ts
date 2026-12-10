@@ -1,3 +1,6 @@
+import { MAX_INLINE_IMAGE_BYTES } from '../../shared/types/image-attachments.js';
+export { MAX_INLINE_IMAGE_BYTES } from '../../shared/types/image-attachments.js';
+
 export interface PastedImage {
   mimeType: string;
   data: Buffer;
@@ -6,7 +9,6 @@ export interface PastedImage {
 export type ImagePasteHandler = (image: PastedImage) => Promise<string>;
 
 export const OSC_IMAGE_PREFIX = '\x1B]1337;File=';
-export const MAX_INLINE_IMAGE_BYTES = 10 * 1024 * 1024;
 export const MAX_PENDING_INLINE_IMAGE_CHARS = Math.ceil(MAX_INLINE_IMAGE_BYTES / 3) * 4 + 1024;
 
 export type InlineImageSequence =

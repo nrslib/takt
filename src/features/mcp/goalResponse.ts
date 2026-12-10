@@ -50,6 +50,7 @@ export function goalSummary(goal: Goal, pullRequestState?: GoalPullRequestState)
     ...(goal.pullRequest === undefined ? {} : { pullRequest: {
       ...goal.pullRequest, ...(pullRequestState === undefined ? {} : { state: pullRequestState }) } }),
     ...(goal.completion === undefined ? {} : { completion: completionSummary(goal.completion) }),
+    ...(goal.title === undefined ? {} : { title: goal.title }),
     objective: preview(goal.objective), acceptanceCriteriaVersion: goal.acceptanceCriteriaVersion,
     questions: pending.slice(0, 3).map(questionSummary),
     pendingQuestionCount: pending.length, questionCount: questions.length,

@@ -4,14 +4,14 @@ import type { SnapshotItem } from '../features/manager/conversationPort.js';
 import { createTuiConversationPort } from '../features/manager/tuiConversationPort.js';
 import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { access, appendFile, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
+import { access, appendFile, cp, mkdir, readFile, readdir, realpath, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, expect, it, vi } from 'vitest';
 import { getGlobalConfigDir } from '../infra/config/paths.js';
 import { readDaemonOwner, isDaemonOwnerRunning, writeDaemonOwner } from '../infra/daemon/owner.js';
 import { readDaemonIpcState } from '../infra/daemon/ipcEndpoint.js';
-import { isConversationIpcReady } from '../features/daemon/conversationReadiness.js';
+import { connectConversationIpc, isConversationIpcReady } from '../features/daemon/conversationReadiness.js';
 import { packageVersion } from '../shared/package-info.js';
 import { expectDaemonSurvivesIdle, managerDaemonFixture, submitManagerText, waitForManager } from './helpers/manager-daemon-tui.js';
 import { createWorkspace } from '../infra/config/global/workspaceRegistry.js';
@@ -30,8 +30,104 @@ import { TaskRunner } from '../infra/task/runner.js';
 import { firstTextContent } from './helpers/mcp-content.js';
 
 const lifecycle = await import(pathToFileURL(join(process.cwd(), 'dist/features/daemon/lifecycle.js')).href) as typeof import('../features/daemon/lifecycle.js');
+const webUi = await import(pathToFileURL(join(process.cwd(), 'dist/features/web-ui/index.js')).href) as typeof import('../features/web-ui/index.js');
 const io = () => ({ signal: new AbortController().signal, timeoutMs: 5000 });
 afterEach(async () => { await lifecycle.stopDaemon(); });
+
+async function directorApi(origin: string) {
+  const { token } = await (await fetch(`${origin}/api/session`)).json() as { token: string };
+  return (path: string, command?: object) => fetch(`${origin}/api/director/${path}`, {
+    headers: { 'X-TAKT-Web-Token': token, 'Content-Type': 'application/json' },
+    ...(command === undefined ? {} : { method: 'POST', body: JSON.stringify(command) }),
+  });
+}
+
+it('starts one independent resident daemon on the first Director requests and keeps it running after Web UI stops', async () => {
+  const directory = getGlobalConfigDir();
+  await writeFile(join(directory, 'config.yaml'), 'provider: mock\nmanager:\n  auto_run: false\n');
+  const web = await webUi.startWebUi({ port: 0 });
+  try {
+    expect(await readDaemonOwner(directory)).toBeUndefined();
+    const api = await directorApi(web.origin);
+    const [state, workers] = await Promise.all([api('state?target=director'), api('workers')]);
+    expect(state.status, await state.clone().text()).toBe(200);
+    expect(workers.status, await workers.clone().text()).toBe(200);
+    const owner = await readDaemonOwner(directory);
+    expect(owner).toMatchObject({ resident: true, cliPath: lifecycle.daemonEntryPath() });
+    expect((await readdir(join(directory, 'logs'))).filter((name) => /^daemon-start-.+\.log$/u.test(name))).toHaveLength(1);
+
+    await expect(webUi.stopWebUi()).resolves.toMatchObject({ disposition: 'stopped' });
+    expect(await readDaemonOwner(directory)).toEqual(owner);
+    expect(await isConversationIpcReady(directory, owner!)).toBe(true);
+    await expectDaemonSurvivesIdle(directory, owner!);
+  } finally {
+    if (web.server.listening) await webUi.stopWebUi();
+  }
+});
+
+it('attaches Director Web to a daemon from another installation without replacing it', async () => {
+  const directory = getGlobalConfigDir();
+  await writeFile(join(directory, 'config.yaml'), 'provider: mock\nmanager:\n  auto_run: false\n');
+  const installation = join(directory, 'daemon-installation');
+  await mkdir(installation);
+  await cp(join(process.cwd(), 'dist'), join(installation, 'dist'), { recursive: true });
+  await cp(join(process.cwd(), 'package.json'), join(installation, 'package.json'));
+  for (const asset of ['node_modules', 'builtins']) {
+    await symlink(join(process.cwd(), asset), join(installation, asset), 'junction');
+  }
+  const cliPath = join(installation, 'dist/app/daemon/index.js');
+  // The direct IPC channel can request self-termination even when the OS identity probe fails.
+  const disconnectHandler = 'const stop = () => process.kill(process.pid, "SIGTERM"); if (process.connected) process.once("disconnect", stop); else stop();';
+  const child = spawn(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(disconnectHandler)}`, cliPath], {
+    cwd: directory, env: { ...process.env, TAKT_CONFIG_DIR: directory, NODE_OPTIONS: '' }, stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+  });
+  let output = '';
+  for (const stream of [child.stdout, child.stderr]) stream?.on('data', (chunk: Buffer) => { output += chunk.toString(); });
+  const closed = new Promise<Error | undefined>((resolve) => {
+    child.once('error', resolve);
+    child.once('close', () => resolve(undefined));
+  });
+  let owned: Awaited<ReturnType<typeof captureOwnedChild>>;
+  let attached: Client | undefined;
+  try {
+    owned = await captureOwnedChild(child);
+    const { owner, socket } = await vi.waitFor(async () => {
+      const owner = await readDaemonOwner(directory);
+      if (owner === undefined || owner.pid !== child.pid) throw new Error(`Waiting for the alternate daemon: ${output}`);
+      const socket = await connectConversationIpc(directory, owner);
+      if (socket === undefined) throw new Error('Waiting for authenticated daemon IPC');
+      return { owner, socket };
+    }, { timeout: 30_000 });
+    attached = new Client(socket);
+    const conversation = await createTuiConversationPort(directory, { async deliver() { return { kind: 'delivered' }; } }).resolve({ kind: 'daemon' });
+    const opened = (await attached.request('open', conversation)).result!;
+    await attached.items(opened.read.transferId);
+    expect(owner.resident).not.toBe(true);
+    expect(await realpath(owner.cliPath)).toBe(await realpath(cliPath));
+    expect(await realpath(owner.cliPath)).not.toBe(await realpath(lifecycle.daemonEntryPath()));
+
+    const web = await webUi.startWebUi({ port: 0 });
+    try {
+      const api = await directorApi(web.origin);
+      const state = await api('state?target=director');
+      expect(state.status, await state.clone().text()).toBe(200);
+      const delivery = await api('commands', { kind: 'message', target: 'director', text: 'Check the independent connection' });
+      expect(delivery.status, await delivery.clone().text()).toBe(202);
+      await expect(webUi.stopWebUi()).resolves.toMatchObject({ disposition: 'stopped' });
+      expect(await readDaemonOwner(directory)).toEqual(owner);
+      const refreshed = (await attached.request('snapshot', { attachmentId: opened.attachmentId })).result!;
+      expect(await attached.items(refreshed.read.transferId)).toContainEqual(expect.objectContaining({ kind: 'state' }));
+    } finally {
+      if (web.server.listening) await webUi.stopWebUi();
+    }
+  } finally {
+    attached?.socket.destroy();
+    if (owned !== undefined) await terminateOwnedProcess(owned, () => child.exitCode !== null || child.signalCode !== null);
+    else if (child.connected) child.disconnect();
+    const error = await closed;
+    if (error !== undefined) throw error;
+  }
+});
 
 it.each([true, false].flatMap((ambient) => [false, true].map((assigned) => ({ ambient, assigned }))))(
   'keeps unassigned manager authentication after MCP auto-start (ambient=$ambient, assigned=$assigned)', async ({ ambient, assigned }) => {

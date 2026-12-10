@@ -1,14 +1,17 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-import { resolve } from 'node:path';
+import { basename, resolve } from 'node:path';
 import { stringify } from 'yaml';
 import { hasTaskDirectory } from '../infra/task/taskStateReader.js';
 import { readWatchTasks } from '../features/daemon/watchers/state.js';
 
-const { read, stat } = vi.hoisted(() => ({ read: vi.fn(), stat: vi.fn() }));
-vi.mock('node:fs/promises', () => ({ readFile: read, lstat: stat }));
+const { read, stat, open, close } = vi.hoisted(() => ({ read: vi.fn(), stat: vi.fn(), open: vi.fn(), close: vi.fn() }));
+vi.mock('node:fs/promises', () => ({ open, lstat: stat }));
+const directory = { isDirectory: () => true, isFile: () => false, dev: 1, ino: 1 };
+const tasksFile = { isDirectory: () => false, isFile: () => true, dev: 1, ino: 2 };
 beforeEach(() => {
   vi.resetAllMocks();
-  stat.mockResolvedValue({ isFile: () => true, isSymbolicLink: () => false });
+  stat.mockImplementation(async (path: string) => basename(path) === 'tasks.yaml' ? tasksFile : directory);
+  open.mockResolvedValue({ stat: async () => tasksFile, readFile: read, close });
 });
 
 const task = {
@@ -39,14 +42,17 @@ it('uses the same saved task directory for watcher observations and image retent
 });
 
 it('treats an absent tasks file as no task references', async () => {
-  stat.mockRejectedValue(Object.assign(new Error('absent'), { code: 'ENOENT' }));
+  stat.mockImplementation(async (path: string) => {
+    if (basename(path) === 'tasks.yaml') throw Object.assign(new Error('absent'), { code: 'ENOENT' });
+    return directory;
+  });
   expect(await hasTaskDirectory('/repository', task.task_dir)).toBe(false);
   expect(await readWatchTasks('/repository')).toEqual([]);
   expect(read).not.toHaveBeenCalled();
 });
 
 it('rejects a broken tasks file symlink before reading task references', async () => {
-  stat.mockResolvedValue({ isFile: () => false, isSymbolicLink: () => true });
+  stat.mockImplementation(async (path: string) => basename(path) === 'tasks.yaml' ? { isFile: () => false } : directory);
   read.mockRejectedValue(Object.assign(new Error('broken link'), { code: 'ENOENT' }));
   await expect(hasTaskDirectory('/repository', task.task_dir)).rejects.toThrow();
   expect(read).not.toHaveBeenCalled();

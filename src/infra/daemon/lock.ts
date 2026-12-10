@@ -17,6 +17,7 @@ interface LocalLockQueue {
 }
 
 const localQueues = new Map<string, LocalLockQueue>();
+const abandonedCommittedLocks = new Map<string, Buffer>();
 let processOwner: ReturnType<typeof readProcessOwner> | undefined;
 
 async function waitWithSignal<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
@@ -111,12 +112,14 @@ export class FileAsyncLock implements AsyncLock {
     return this.runExclusive(path, action, options, 'operation');
   }
 
-  exclusiveWithAcquisitionTimeout<T>(path: string, action: () => Promise<T>, options: IoOptions): Promise<T> {
-    return this.runExclusive(path, action, options, 'acquisition');
+  exclusiveWithAcquisitionTimeout<T>(path: string, action: () => Promise<T>, options: IoOptions,
+    reportCommittedReleaseFailure?: (error: unknown) => void): Promise<T> {
+    return this.runExclusive(path, action, options, 'acquisition', reportCommittedReleaseFailure);
   }
 
   private async runExclusive<T>(
     path: string, action: () => Promise<T>, options: IoOptions, timeoutScope: 'operation' | 'acquisition',
+    reportCommittedReleaseFailure?: (error: unknown) => void,
   ): Promise<T> {
     const scope = ioScope(options);
     try {
@@ -130,16 +133,17 @@ export class FileAsyncLock implements AsyncLock {
         value = await action();
         if (timeoutScope === 'operation') scope.signal.throwIfAborted();
       } catch (error) { failed = true; failure = error; }
-      try { await release(); } catch (error) {
+      try { await release(!failed && reportCommittedReleaseFailure !== undefined); } catch (error) {
         if (failed) throw new AggregateError([failure, error], 'Lock action and release failed');
-        throw error;
+        if (reportCommittedReleaseFailure === undefined) throw error;
+        reportCommittedReleaseFailure(error);
       }
       if (failed) throw failure;
       return value;
     } finally { scope.close(); }
   }
 
-  async acquire(path: string, options: IoOptions & FileLockContentionOptions): Promise<() => Promise<void>> {
+  async acquire(path: string, options: IoOptions & FileLockContentionOptions): Promise<(retryOnIoError?: boolean) => Promise<void>> {
     const scope = ioScope(options);
     const absolute = resolve(path);
     let content: Buffer | undefined;
@@ -149,6 +153,12 @@ export class FileAsyncLock implements AsyncLock {
       scope.signal.throwIfAborted();
       await ensurePrivateDirectory(dirname(absolute));
       scope.signal.throwIfAborted();
+      const abandoned = abandonedCommittedLocks.get(absolute);
+      if (abandoned !== undefined) {
+        await removeUnchanged(absolute, abandoned).catch((error: unknown) => { if (!hasCode(error, 'ENOENT')) throw error; });
+        abandonedCommittedLocks.delete(absolute);
+        scope.signal.throwIfAborted();
+      }
       const owner = await waitWithSignal(getProcessOwner(options), scope.signal);
       content = Buffer.from(JSON.stringify({ pid: process.pid, startTime: owner?.startTime, token: randomUUID() }));
       let nextRecovery = 0;
@@ -183,9 +193,16 @@ export class FileAsyncLock implements AsyncLock {
       const ownedContent = content;
       const ownedLocal = releaseLocal;
       releaseLocal = undefined;
-      const release = async () => {
+      const release = async (retryOnIoError = false) => {
         try {
-          if (!await removeUnchanged(absolute, ownedContent)) throw new Error(`Lock ownership changed: ${absolute}`);
+          const removed = await removeUnchanged(absolute, ownedContent).catch((error: unknown) => {
+            if (!retryOnIoError || !hasCode(error, 'EIO')) throw error;
+            return removeUnchanged(absolute, ownedContent);
+          });
+          if (!removed) throw new Error(`Lock ownership changed: ${absolute}`);
+        } catch (error) {
+          if (retryOnIoError && hasCode(error, 'EIO')) abandonedCommittedLocks.set(absolute, ownedContent);
+          throw error;
         } finally { ownedLocal(); }
       };
       try { scope.signal.throwIfAborted(); }

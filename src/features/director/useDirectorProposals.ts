@@ -1,12 +1,13 @@
+import { basename } from 'node:path';
 import type { PendingSummary } from '../../infra/conversations/schema.js';
 import type { Key } from 'ink';
 import { useEffect, useRef, useState } from 'react';
 import type { ConversationClientSnapshot, ConversationIpcClient } from '../manager/conversationIpcClient.js';
 import type { OperationResult } from '../manager/conversationPort.js';
-import { formatPendingSummary } from '../manager/summaryDisplay.js';
+import { formatPendingSummary, goalObjectiveHeading } from '../manager/summaryDisplay.js';
 import { layoutQuestionBody } from '../manager/questionBodyLayout.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitiveText.js';
-import { toSingleLineText } from '../tui/displayText.js';
+import { toDisplayText, toSingleLineText } from '../tui/displayText.js';
 import { getErrorMessage } from '../../shared/utils/error.js';
 
 type Command = 'approve_summary' | 'verify_summary_quint' | 'dismiss_summary';
@@ -33,7 +34,7 @@ export function useDirectorProposals(
   width: number,
   lang: 'ja' | 'en',
   report: (message: string) => void,
-  reportResult: (result: OperationResult) => void,
+  reportResult: (operationId: string, result: OperationResult) => void,
   refresh: () => void,
   discussProposal: (proposal: PendingSummary) => void,
 ) {
@@ -62,7 +63,7 @@ export function useDirectorProposals(
     if (!pendingResults.current.delete(operationId)) return false;
     reported.current.add(operationId);
     if (operation.current?.operationId === operationId) finishOperation();
-    reportResult(result);
+    reportResult(operationId, result);
     refresh();
     return true;
   };
@@ -158,7 +159,8 @@ export function useDirectorProposals(
     readVerificationTurn: () => verificationForDetail(latest.current, client.getSnapshot()),
     entries: proposals.slice(pageStart, pageStart + pageSize).map((proposal) => ({
       proposalId: proposal.proposalId, revision: proposal.revision,
-      objective: toSingleLineText(sanitizeSensitiveText(proposal.summary.objective)),
+      objective: goalObjectiveHeading(proposal.summary.objective, proposal.summary.title),
+      repository: toSingleLineText(sanitizeSensitiveText(toDisplayText(basename(proposal.repositoryDirectory)))),
       selected: proposal.proposalId === navigation?.proposalId,
     })),
     detail: detail.slice(offset, offset + detailRows), count: proposals.length,

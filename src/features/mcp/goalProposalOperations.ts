@@ -81,6 +81,7 @@ function proposalFields(summary: ManagerGoalSummary) {
   const optional = (path: string, value: string | undefined) => (value === undefined ? [] : [text(path, value)]);
   const specifications = summary.specifications ?? {};
   return [
+    ...optional('summary.title', summary.title),
     text('summary.objective', summary.objective),
     list('summary.outOfScope', summary.outOfScope),
     list('summary.acceptanceCriteria', summary.acceptanceCriteria),

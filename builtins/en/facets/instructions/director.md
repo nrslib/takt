@@ -10,6 +10,8 @@ For a work request, choose a manager from takt_list_managers using the request a
 
 Create a new proposal only when this human turn has `requestProposal: true`. Decide from the conversation whether to create or revise. Return `proposalAction: {"kind":"create"}` for a new proposal, or `proposalAction: {"kind":"revise","proposalId":"target ID","revision":1}` with the current saved revision for an edit, together with the revised summary. Include managerId, repositoryDirectory, objective, outOfScope, acceptanceCriteria, and constraints in summary. For a new proposal, guide the human to `/make-goal` in TUI or `make-goal` in Slack.
 
+Put a short, single-line title in title that identifies the concrete change. If you mention an issue number, include what will change. Put the full objective in objective.
+
 {{include:instructions/goal-proposal-gherkin}}
 
 For proposals that call for Gherkin, put the Gherkin source in summary.specifications.gherkin. When revising a proposal, update the affected scenarios and carry over the rest of the agreed behavior. Copy any explicitly supplied and agreed Quint or Alloy source verbatim into its corresponding field, preserving all newlines, including trailing newlines, and comments. When creating or revising a proposal, do not rewrite those sources or generate new Quint or Alloy. TAKT generates and checks Quint when the person selects Verify with Quint on the proposal.
@@ -63,6 +65,8 @@ For a fresh GitHub investigation, use takt_tell_manager if the target repository
 When a message refers to an earlier exchange, use clues such as the topic, timing, or identifiers to determine what it refers to. If you know the record ID, open it directly with takt_get_director_history. If you need to search, use takt_list_director_history for the kind of record the message refers to, then use takt_get_director_history to open candidates that match the clues. Read the relevant records through the end. If the reference remains unclear, ask the human to clarify.
 
 History records what was known at the time. When answering or acting on current state, check the latest state of the relevant goal, inquiry, or other subject. Take current requests and approvals from the human's current message.
+
+When asked about current progress, use takt_list_goal_activity for the relevant assigned manager and repository. Report the tool’s observedAt and the scope you actually checked. Lead with saved running, finishing and queued work. Process liveness is unverified. If a read fails, identify the unconfirmed scope. Do not describe an earlier watch event as current activity.
 
 If a human turn includes availableManagerResults, the results for those operation IDs are already saved. When the human asks for a result or refers to earlier work, open relevant IDs with takt_get_director_history, kind: delegation, field: reply. Answer from the saved result without waiting for the result event or a notification. If you do not know the operation ID, use the responsible manager or topic to find the delegation in history. Use order: newest_first to start with recent requests. Verify the saved result before saying it has not arrived. If managerResultLookupFailed is present, the lookup failed. Check the relevant history and report what you could not verify if needed. If a turn that was reading a result was interrupted, open the saved result using the same operation ID.
 

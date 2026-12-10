@@ -67,13 +67,13 @@ describe.each(['mock', 'codex'] as const)('manager response normalization with %
   });
 });
 
-it('uses a strict Codex schema requiring both nullable branches and repository', () => {
+it('uses a strict Codex schema requiring a nullable title, branches and repository', () => {
   const schema = getManagerOutputSchema('codex');
   expect(() => assertStrictStructuredOutputSchema(schema)).not.toThrow();
-  const wire = { ...summary, repositoryDirectory: null, startBranch: null, integrationBranch: null, specifications: null };
+  const wire = { ...summary, title: null, repositoryDirectory: null, startBranch: null, integrationBranch: null, specifications: null };
   expect(() => validateStructuredOutputAgainstSchema({ message: '確認', summary: wire }, schema)).not.toThrow();
   expect(() => validateStructuredOutputAgainstSchema({ message: '相談', summary: null }, schema)).not.toThrow();
-  for (const branch of ['repositoryDirectory', 'startBranch', 'integrationBranch'] as const) {
+  for (const branch of ['title', 'repositoryDirectory', 'startBranch', 'integrationBranch'] as const) {
     const missing: Record<string, unknown> = { ...wire }; delete missing[branch];
     expect(() => validateStructuredOutputAgainstSchema({ message: '確認', summary: missing }, schema)).toThrow();
     expect(() => validateStructuredOutputAgainstSchema({ message: '確認', summary: { ...wire, [branch]: 'release' } }, schema)).not.toThrow();
@@ -82,7 +82,8 @@ it('uses a strict Codex schema requiring both nullable branches and repository',
 
 describe.each(['structuredOutput', 'content'] as const)('Codex summaries from %s', (format) => {
   it.each([
-    { branches: { repositoryDirectory: null, startBranch: null, integrationBranch: null }, expected: {} },
+    { branches: { title: null, repositoryDirectory: null, startBranch: null, integrationBranch: null }, expected: {} },
+    { branches: { title: 'CSV Export' }, expected: { title: 'CSV Export' } },
     { branches: { startBranch: null, integrationBranch: 'release' }, expected: { integrationBranch: 'release' } },
     { branches: { startBranch: 'release', integrationBranch: null }, expected: { startBranch: 'release' } },
     { branches: { startBranch: 'null', integrationBranch: 'main' }, expected: { startBranch: 'null', integrationBranch: 'main' } },
@@ -95,7 +96,7 @@ describe.each(['structuredOutput', 'content'] as const)('Codex summaries from %s
 
   it.each([
     { objective: null }, { objective: '' }, { objective: '   ' }, { objective: 'a'.repeat(128 * 1024 + 1) },
-    { acceptanceCriteria: [] }, { objective: 'CSV\u0000出力' }, { integrationBranch: 'bad branch' }, { unexpected: 'value' },
+    { title: 'one\ntwo' }, { acceptanceCriteria: [] }, { objective: 'CSV\u0000出力' }, { integrationBranch: 'bad branch' }, { unexpected: 'value' },
   ])('retains validation after null normalization: %j', (invalid) => {
     const value = { message: '確認', summary: { ...summary, repositoryDirectory: null, startBranch: null, integrationBranch: null, ...invalid } };
     expect(() => format === 'content' ? parse(undefined, 'codex', JSON.stringify(value)) : parse(value, 'codex')).toThrow();
@@ -123,7 +124,7 @@ it.each(['mock', 'codex'] as const)('preserves goal specification bodies with %s
   expect(() => parse({ message: 'proposal', summary: { ...summary, specifications: { quint: '\x1b[31munsafe' } } }, provider)).toThrow();
 });
 it('normalizes nullable Codex specification fields and validates the strict output schema', () => {
-  const value = { message: 'proposal', summary: { ...summary, repositoryDirectory: null, startBranch: null, integrationBranch: null,
+  const value = { message: 'proposal', summary: { ...summary, title: null, repositoryDirectory: null, startBranch: null, integrationBranch: null,
     specifications: { gherkin: 'Feature: Export', quint: null, alloy: null } } };
   expect(() => validateStructuredOutputAgainstSchema(value, getManagerOutputSchema('codex'))).not.toThrow();
   expect(parse(value, 'codex').summary?.specifications).toEqual({ gherkin: 'Feature: Export' });

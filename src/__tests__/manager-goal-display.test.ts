@@ -3,6 +3,14 @@ import { formatGoalName, formatInquirySummary, formatPendingQuestion } from '../
 import { getLabel } from '../shared/i18n/index.js';
 
 describe('manager goal names', () => {
+  it('masks a title credential before truncating it to fit the terminal', () => {
+    const password = 'verysecretpassword-fixture';
+    const title = `https://u:${password}@example.com`;
+    const name = formatGoalName('An unrelated objective', title);
+    expect(name).toContain('[REDACTED]');
+    for (const fragment of ['verysecret', 'password-fixture']) expect(name).not.toContain(fragment);
+  });
+
   it('normalizes line breaks and repeated whitespace before shortening', () => {
     expect(formatGoalName('  顧客\r出力\r\nを\n 改善\t  する  ')).toBe('顧客 出力 を 改善 する');
   });

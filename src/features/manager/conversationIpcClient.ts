@@ -3,17 +3,20 @@ import { resolveGitRepositoryDirectory } from '../../infra/task/repositoryDirect
 import { resolveCurrentManagerAssignment } from './assignment.js';
 import { managerImageDirectory } from './imageAttachments.js';
 import type { Socket } from 'node:net';
+import type { WebOperation } from '../../core/daemon/webOperation.js';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod/v4';
 import { resolveDaemonConfigDirectory } from '../../infra/daemon/ipcEndpoint.js';
 import type { ConversationAssignment } from '../../infra/conversations/schema.js';
 import { ConversationFrameDecoder, encodeConversationFrame, MAX_CONVERSATION_FRAME_BYTES } from '../daemon/conversationFrames.js';
+import { conversationFeatures } from '../daemon/conversationReadiness.js';
 import { ensureDaemon } from '../daemon/lifecycle.js';
 import { createTuiConversationPort } from './tuiConversationPort.js';
 import type { ConversationCommand, ConversationOpen, ConversationPort, ConversationState, PortOutput, Submission } from './conversationPort.js';
 import { snapshotItemKey, orderSnapshotItems, type SnapshotDisplayItem } from './snapshotChanges.js';
 import { ConversationReadMetadataSchema, ConversationTransferReceiver } from './conversationTransferReceiver.js';
 import type { AssistantCliOverrides } from '../../core/config/provider-resolution.js';
+import { WorkerPoolInspectionSchema, type WorkerPoolInspection } from '../../core/worker-pool/inspection.js';
 
 const responseSchema = z.object({ protocolVersion: z.literal(1), type: z.literal('response'), requestId: z.string(),
   result: z.unknown().optional(), error: z.object({ kind: z.literal('error'), code: z.string(), message: z.string() }).strict().optional() }).strict()
@@ -31,7 +34,14 @@ export interface ConversationClientSnapshot {
 }
 type Output = Exclude<PortOutput, { kind: 'snapshot' }>;
 type Request = { resolve(value: unknown): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout> };
-type ActiveRead = { transferId?: string; response?: Promise<void> };
+type ActiveRead = { transferId?: string; response?: Promise<void>; responsePending?: boolean };
+type ConversationIpcClientOptions = {
+  port?: ConversationPort<ConversationAssignment>;
+  reconnect: boolean;
+  globalConfigDirectory?: string;
+  connectDaemon?: (configDirectory: string) => Promise<Socket>;
+  acceptLegacyProposals?: true;
+};
 
 export class ConversationIpcClient {
   private socket: Socket | undefined;
@@ -54,9 +64,11 @@ export class ConversationIpcClient {
   private view: ConversationClientSnapshot = { connection: 'connecting', readStatus: 'reading', state: null, items: [], error: null };
 
   constructor(private readonly assignment: ConversationAssignment, private readonly agentOverrides?: AssistantCliOverrides,
-    private readonly options?: { port: ConversationPort<ConversationAssignment>; reconnect: boolean }) {}
+    private readonly options?: ConversationIpcClientOptions) {}
 
   getSnapshot = (): ConversationClientSnapshot => this.view;
+  get features() { return this.socket === undefined ? undefined : conversationFeatures(this.socket); }
+  get snapshotInProgress(): boolean { return this.read !== undefined; }
   subscribe = (listener: () => void): (() => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   onOutput(listener: (output: Output) => void): () => void {
     this.outputs.add(listener);
@@ -91,11 +103,12 @@ export class ConversationIpcClient {
     }).strict().parse(value));
   }
 
-  async submit(command: ConversationCommand, onAccepted?: (operationId: string, acceptedSequence?: number) => void): Promise<Submission> {
+  async submit(command: ConversationCommand, onAccepted?: (operationId: string, acceptedSequence?: number) => void,
+    webOperation?: WebOperation): Promise<Submission> {
     if (this.view.connection !== 'connected' || this.attachmentId === undefined || this.resolved === undefined) {
       return { kind: 'error', code: 'unavailable_attachment', message: 'Conversation is disconnected' };
     }
-    const result = await this.request('submit', { attachmentId: this.attachmentId, speaker: this.resolved.speaker, command }, (value) => {
+    const result = await this.request('submit', { attachmentId: this.attachmentId, speaker: this.resolved.speaker, command, ...(webOperation === undefined ? {} : { webOperation }) }, (value) => {
       const submission = submissionSchema.parse(value);
       // 後続の result が同じ socket chunk に入っていても、先に要求と対応付ける。
       if (submission.kind === 'accepted') onAccepted?.(submission.operationId, submission.acceptedSequence);
@@ -107,6 +120,11 @@ export class ConversationIpcClient {
     }
     if (result.kind === 'error' && result.code === 'invalid_assignment') await this.reopen();
     return result;
+  }
+
+  async inspectWorkers(): Promise<WorkerPoolInspection> {
+    if (this.view.connection !== 'connected' || this.attachmentId === undefined) throw new Error('Conversation is disconnected');
+    return this.request('worker_status', { attachmentId: this.attachmentId }, (value) => WorkerPoolInspectionSchema.parse(value));
   }
 
   refresh(): Promise<void> {
@@ -145,7 +163,7 @@ export class ConversationIpcClient {
 
   private async open(): Promise<void> {
     this.update({ connection: 'connecting', readStatus: 'reading' });
-    const configDirectory = await resolveDaemonConfigDirectory(getGlobalConfigDir());
+    const configDirectory = await resolveDaemonConfigDirectory(this.options?.globalConfigDirectory ?? getGlobalConfigDir());
     const port = this.options?.port ?? createTuiConversationPort(configDirectory, { deliver: async () => ({ kind: 'unavailable', reason: 'IPC delivery only' }) });
     const selected = this.options?.port !== undefined || this.assignment.kind === 'daemon' ? this.assignment
       : await resolveCurrentManagerAssignment(this.assignment.kind === 'repository'
@@ -190,7 +208,7 @@ export class ConversationIpcClient {
               this.items = new Map(next);
             }
             this.read.transferId = undefined;
-            if (this.read.response === undefined) this.read = undefined;
+            if (!this.read.responsePending) this.read = undefined;
           }
           if (readStatus === 'reading' && this.view.readStatus === 'complete') return;
           this.update({
@@ -198,11 +216,14 @@ export class ConversationIpcClient {
             ...(readStatus === 'reading' ? {} : { items: orderSnapshotItems(this.items) }),
           });
         },
-      });
+      }, this.options?.acceptLegacyProposals === true);
     }
     this.resolved = resolved;
     this.configDirectory = configDirectory;
-    const socket = await ensureDaemon({ retainConnection: true });
+    const connectDaemon = this.options?.connectDaemon;
+    const socket = connectDaemon === undefined
+      ? await ensureDaemon({ retainConnection: true, ...(this.options?.globalConfigDirectory === undefined ? {} : { configDirectory }) })
+      : await connectDaemon(configDirectory);
     if (this.closed) { socket.destroy(); return; }
     this.socket = socket;
     if (socket.destroyed) throw new Error('Daemon disconnected before opening conversation');
@@ -237,14 +258,19 @@ export class ConversationIpcClient {
       this.attachmentId = result.attachmentId;
       this.receiver!.expectRead(result.read);
     });
+    if (this.closed) return;
+    if (this.socket !== socket || socket.destroyed) throw new Error(this.view.error ?? 'Daemon disconnected while opening conversation');
     this.update({ connection: 'connected', error: null });
   }
 
   private requestRead(method: 'open' | 'snapshot', params: unknown, parse: (value: unknown) => void): Promise<void> {
-    const read: ActiveRead = {};
+    const read: ActiveRead = { responsePending: true };
     this.read = read;
     if (this.view.readStatus !== 'complete') this.update({ readStatus: 'reading' });
-    read.response = this.request(method, params, parse).catch(async (error: unknown) => {
+    read.response = this.request(method, params, (value) => {
+      read.responsePending = false;
+      parse(value);
+    }).catch(async (error: unknown) => {
       if (this.read !== read) throw error;
       this.read = undefined;
       if (method === 'snapshot') {

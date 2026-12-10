@@ -1,3 +1,4 @@
+import { literalConversationMessage } from '../../shared/conversations/message-attachment.js';
 import { managerImageDirectory, resolveManagerImages } from './imageAttachments.js';
 import { randomUUID } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
@@ -32,7 +33,7 @@ import { hasGoalRegistrationArtifacts, registerReservedGoal } from '../../infra/
 import { validateGoalBranchReferences } from '../../infra/goals/git.js';
 import { setGoalExecutionStatus } from '../../infra/goals/execution.js';
 import { deleteFinishedGoal } from '../../infra/goals/deletion.js';
-import { deleteDirectorGoal } from '../director/deleteGoal.js';
+import { deleteDirectorGoal, GoalDeletionConfirmationError } from '../director/deleteGoal.js';
 import { TaskRunner } from '../../infra/task/runner.js';
 import { ensureManagerRun } from './autoRun.js';
 import { resolveConfigValue } from '../../infra/config/resolveConfigValue.js';
@@ -132,7 +133,9 @@ export function createConversationTurnService(configDirectory: string, runtime: 
   return {
     async execute(input, io): Promise<TurnOutcome> {
       const state = new TurnConversationState(input.state, io);
-      const event = input.event.event;
+      const storedEvent = input.event.event;
+      const event = storedEvent.kind === 'human_command' && storedEvent.command.kind === 'message'
+        ? { ...storedEvent, command: { ...storedEvent.command, text: literalConversationMessage(storedEvent.command.text) } } : storedEvent;
       const identity = input.state.assignment;
       const assignment: ConversationDisplayAssignment = identity.kind === 'daemon' ? { kind: 'daemon', repositoryDirectories: [] }
         : await resolveCurrentManagerAssignment(identity, configDirectory);
@@ -159,7 +162,7 @@ export function createConversationTurnService(configDirectory: string, runtime: 
         if (command.kind === 'delete_director_goal') {
           if (assignment.kind !== 'daemon' || event.kind !== 'human_command' || input.event.source !== 'tui'
             || event.speaker.namespace === 'agent') throw new ConversationError('invalid_input');
-          await deleteDirectorGoal(configDirectory, command.target, io.signal);
+          await deleteDirectorGoal(configDirectory, command.target, io.signal, command.confirmation);
           return { kind: 'completed', result: { kind: 'notice',
             message: getLabel('manager.goalDeleted', language, { goalId: command.target.goalId }) } };
         }
@@ -257,6 +260,8 @@ export function createConversationTurnService(configDirectory: string, runtime: 
               imageAttachmentIds: [] }, interruptedMessage: null,
               ...(state.current.interruptedImageAttachmentIds === undefined ? {} : { interruptedImageAttachmentIds: [] }) }) };
         }
+        const agentOverrides = human && !('inheritAgentOverrides' in command && command.inheritAgentOverrides === true)
+          ? event.agentOverrides : state.current.session.agentOverrides;
         if (human && command.kind === 'verify_summary_quint') {
           if (event.speaker.namespace === 'agent') throw new ConversationError('invalid_input');
           const selected = requireProposal(state.current, command.proposalId, command.revision);
@@ -269,7 +274,7 @@ export function createConversationTurnService(configDirectory: string, runtime: 
           const repository = await resolveAssignedProjectRoot(selected.repositoryDirectory, target);
           if (repository !== selected.repositoryDirectory) throw new ConversationError('invalid_assignment');
           const verificationResult = await verifyQuintProposal(selected, {
-            cwd, language, signal: io.signal, overrides: event.agentOverrides, repair: input.event.source === 'tui',
+            cwd, language, signal: io.signal, overrides: agentOverrides, repair: input.event.source === 'tui',
           });
           io.signal.throwIfAborted();
           const { kind, message } = verificationResult;
@@ -375,7 +380,6 @@ export function createConversationTurnService(configDirectory: string, runtime: 
             return await registerManagerReservation(configDirectory, state, io.signal, reservation);
           }
         } else if (command.kind === 'message') {
-          const agentOverrides = human ? event.agentOverrides : state.current.session.agentOverrides;
           const resolved = await runtime.resolve(assignment, io.signal, agentOverrides);
           try {
             if (!patrol) {
@@ -533,7 +537,9 @@ export function createConversationTurnService(configDirectory: string, runtime: 
         } else if (assignment.kind !== 'daemon') switch (command.kind) {
           case 'answer_question': result = await answerConversationInquiry(command, assignment, configDirectory, io, language); break;
           case 'pause_goal': case 'resume_goal': case 'abort_goal': {
-            const repository = await findAssignedGoalRepository(command.goalId, assignment);
+            const repository = command.kind !== 'abort_goal' && command.repositoryDirectory !== undefined
+              ? await resolveAssignedProjectRoot(command.repositoryDirectory, assignment)
+              : await findAssignedGoalRepository(command.goalId, assignment);
             const status = command.kind === 'pause_goal' ? 'paused' : command.kind === 'resume_goal' ? 'active' : 'aborted';
             await setGoalExecutionStatus(repository, command.goalId, status, io.signal, 'human');
             if (status === 'aborted') new TaskRunner(repository).invalidatePendingGoalTasks(command.goalId);
@@ -571,6 +577,8 @@ export function createConversationTurnService(configDirectory: string, runtime: 
           : command.kind === 'approve_summary' || command.kind === 'dismiss_summary' || command.kind === 'verify_summary_quint' ? command : undefined;
         return { kind: 'completed', result: error instanceof ConversationError && error.code === 'stale_summary' && proposalReference !== undefined
           ? { kind: 'error', code: error.code, message: proposalOperationError(state.current, proposalReference.proposalId, proposalReference.revision, language) }
+          : error instanceof GoalDeletionConfirmationError ? { kind: 'error', code: 'invalid_input',
+            message: getLabel('director.inventory.deleteStale', language) }
           : error instanceof IssueCreationUnconfirmedError ? { kind: 'error', code: 'registration_recovery',
             message: `${formatUnconfirmedIssue(error.attempt, language)}\n${getLabel('manager.issueRecoveryHint', language)}` }
             : conversationErrorResult(error, language),

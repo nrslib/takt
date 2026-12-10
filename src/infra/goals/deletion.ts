@@ -6,9 +6,11 @@ import { TaskRunner } from '../task/runner.js';
 import { isGoalFinished } from './activity.js';
 import { deleteGoalEvents } from './events.js';
 import { GoalStore } from './store.js';
+import type { Goal } from './schema.js';
 
 interface GoalDeletionOptions {
   signal: AbortSignal;
+  validateGoal?: (goal: Goal) => void;
   withAssignmentLock(action: () => Promise<void>): Promise<void>;
 }
 
@@ -26,7 +28,7 @@ export async function deleteFinishedGoal(
   const goal: EpicMember = { repositoryDirectory: cwd, goalId };
   const remove = async (): Promise<void> => {
     await assertNoWorkspaceEpicReferences(globalConfigDirectory, goal);
-    await deleteGoalRecords(cwd, goalId, options?.signal);
+    await deleteGoalRecords(cwd, goalId, options);
   };
   const removeFromAssignment = options === undefined ? remove : () => options.withAssignmentLock(remove);
   if (managerWorkspaceId === undefined) {
@@ -45,10 +47,11 @@ async function assertNoWorkspaceEpicReferences(globalConfigDirectory: string, go
   }
 }
 
-async function deleteGoalRecords(cwd: string, goalId: string, signal: AbortSignal | undefined): Promise<void> {
+async function deleteGoalRecords(cwd: string, goalId: string, options: GoalDeletionOptions | undefined): Promise<void> {
   await new GoalStore(cwd).delete(goalId, (goal) => {
-    signal?.throwIfAborted();
+    options?.signal.throwIfAborted();
     if (!isGoalFinished(goal)) throw new Error('Only a completed or aborted goal can be deleted');
+    options?.validateGoal?.(goal);
     new TaskRunner(cwd).deleteFinishedGoalTasks(goalId);
     // ゴールのディレクトリより先に消し、途中で失敗してもゴールが残って削除をやり直せるようにする。
     deleteGoalEvents(cwd, goalId);

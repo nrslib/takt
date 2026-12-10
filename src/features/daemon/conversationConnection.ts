@@ -1,3 +1,4 @@
+import { isWebOperationRequestId, webOperationRequestId } from '../../core/daemon/webOperation.js';
 import { type Socket } from 'node:net';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import type { DaemonOwner } from '../../infra/daemon/owner.js';
@@ -6,6 +7,8 @@ import type { ConversationDelivery, ConversationInput, SnapshotRead } from '../m
 import { conversationErrorResult, ConversationError } from '../manager/conversationErrors.js';
 import { createTuiConversationPort } from '../manager/tuiConversationPort.js';
 import { ConversationRequestSchema } from './conversationRequests.js';
+import { DIRECTOR_HELLO_ID } from './conversationReadiness.js';
+import type { WorkerPoolInspector } from '../../core/worker-pool/inspection.js';
 import { ConversationFrameDecoder, conversationTransferFrames, snapshotMetadata, writeConversationFrame } from './conversationFrames.js';
 
 const INPUT_BATCH_BYTES = 16 * 1024;
@@ -13,10 +16,11 @@ const INPUT_BATCH_BYTES = 16 * 1024;
 const OUTPUT_QUEUE_CAPACITY = 16;
 
 export function attachConversationConnection(socket: Socket, service: ConversationInput, configDirectory: string, capability: string, owner: DaemonOwner,
-  onInitializingChange: (difference: number) => void, timingOutput: IpcTimingOutput | undefined) {
+  onInitializingChange: (difference: number) => void, timingOutput: IpcTimingOutput | undefined, inspectWorkers?: WorkerPoolInspector) {
   const decoder = new ConversationFrameDecoder();
-  const owned = new Set<string>();
+  const owned = new Map<string, 'daemon' | 'repository' | 'workspace'>();
   let authenticated = false;
+  let directorWeb = false;
   let awaitingOpen = false;
   const finishInitializing = (): void => {
     if (!awaitingOpen) return;
@@ -37,7 +41,7 @@ export function attachConversationConnection(socket: Socket, service: Conversati
     if (requestTimings !== undefined) {
       for (const timing of requestTimings) timing.finish('request_disconnected');
     }
-    for (const id of owned) service.detach(id);
+    for (const id of owned.keys()) service.detach(id);
     owned.clear();
     socket.destroy();
   };
@@ -155,7 +159,7 @@ export function attachConversationConnection(socket: Socket, service: Conversati
             || JSON.stringify(request.params.speaker) !== JSON.stringify(resolved.speaker)) throw new ConversationError('invalid_input');
           // 応答は、それが知らせる read より先に届ける。
           const opened = await service.open(request.params, port.delivery, (read, attachmentId) => {
-            owned.add(attachmentId);
+            owned.set(attachmentId, resolved.assignment.kind);
             finishInitializing();
             response({ attachmentId, read: snapshotMetadata(read) }, read);
           });
@@ -169,7 +173,15 @@ export function attachConversationConnection(socket: Socket, service: Conversati
             break;
           }
           case 'submit': {
-            const result = await service.submit({ ...request.params, requestId: request.requestId });
+            const { webOperation, ...input } = request.params;
+            if (isWebOperationRequestId(request.requestId) || webOperation !== undefined && (!directorWeb
+              || !['message', 'approve_summary', 'dismiss_summary', 'verify_summary_quint', 'answer_question', 'pause_goal', 'resume_goal', 'delete_director_goal'].includes(input.command.kind))) {
+              throw new ConversationError('invalid_input');
+            }
+            if (directorWeb && input.command.kind === 'delete_director_goal'
+              && (webOperation === undefined || input.command.confirmation === undefined)) throw new ConversationError('invalid_input');
+            const requestId = webOperation === undefined ? request.requestId : webOperationRequestId(webOperation);
+            const result = await service.submit({ ...input, requestId, ...(directorWeb ? { directorWeb: true } : {}) });
             response(result);
             break;
           }
@@ -179,6 +191,11 @@ export function attachConversationConnection(socket: Socket, service: Conversati
             } });
             break;
           }
+          case 'worker_status':
+            if (owned.get(request.params.attachmentId) !== 'daemon') throw new ConversationError('invalid_assignment');
+            if (inspectWorkers === undefined) throw new ConversationError('operation_failed');
+            response(await inspectWorkers());
+            break;
           case 'detach':
             service.detach(request.params.attachmentId); owned.delete(request.params.attachmentId); cancelRead();
             response({ detached: true });
@@ -199,7 +216,10 @@ export function attachConversationConnection(socket: Socket, service: Conversati
       awaitingOpen = true;
       onInitializingChange(1);
       const timing = startTiming(request, dispatchStartedAt);
-      respond({ protocolVersion: 1, type: 'response', requestId: request.requestId, result: { owner } }, timing, false);
+      directorWeb = request.requestId === DIRECTOR_HELLO_ID;
+      const result = directorWeb
+        ? { owner, features: { inheritAgentOverrides: true, workerStatus: inspectWorkers !== undefined, webOperationIds: true, quintProposalVerification: true, proposalIssueChoice: true, proposalDiscussion: true, directorGoalDeletion: true } } : { owner };
+      respond({ protocolVersion: 1, type: 'response', requestId: request.requestId, result }, timing, false);
       return;
     }
     if (!authenticated) { fail(); return; }

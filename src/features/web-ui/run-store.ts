@@ -1,6 +1,6 @@
 import { constants } from 'node:fs';
 import { lstat, open, readdir, realpath } from 'node:fs/promises';
-import { isAbsolute, relative, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, normalize, relative, resolve, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { StatePaths } from '../../core/execution/locations.js';
 import { SESSION_LOG_SIDECAR_SUFFIXES } from '../../core/logging/contracts.js';
@@ -366,7 +366,7 @@ async function loadRunMeta(
   return parseRunMeta(raw, slug);
 }
 
-type RunStoreLocation = StatePaths;
+type RunStoreLocation = Pick<StatePaths, 'stateDirectory' | 'runsDirectory'>;
 
 /**
  * Extract the state and runs directories used by the run store.
@@ -1115,6 +1115,30 @@ export interface RunOccurrenceArtifacts {
   readonly promptsTruncated: boolean;
   readonly omittedPromptCount: number;
   readonly outcome?: RunOccurrenceOutcome;
+}
+
+async function openLocalRun(projectDirectory: string, slug: string) {
+  assertRunSlug(slug);
+  const location = { stateDirectory: projectDirectory, runsDirectory: resolve(projectDirectory, '.takt', 'runs') };
+  const snapshot = await captureRunsRoot(await resolveRunsRootDirectory(location));
+  const meta = await loadRunMeta(location, snapshot, slug);
+  return { location, snapshot, meta };
+}
+
+export async function readLocalRunWorkflow(projectDirectory: string, slug: string): Promise<string> {
+  return (await openLocalRun(projectDirectory, slug)).meta.workflow;
+}
+
+export async function readLocalRunLogs(projectDirectory: string, slug: string): Promise<{ meta: RunMeta; logs: RunLogArtifacts }> {
+  const { location, snapshot, meta } = await openLocalRun(projectDirectory, slug);
+  // Local execution can persist log paths relative to the project or relative to its state directory.
+  const stateDirectory = dirname(snapshot.directory);
+  const stateRelativeRunRoot = relative(stateDirectory, resolve(snapshot.directory, meta.runSlug));
+  const logLocation = normalize(meta.logsDirectory).startsWith(`${stateRelativeRunRoot}${sep}`)
+    ? { ...location, stateDirectory }
+    : location;
+  const logs = await loadLogArtifacts(logLocation, snapshot, meta);
+  return { meta, logs };
 }
 
 export async function readRunDetail(location: RunStoreLocation, slug: string) {

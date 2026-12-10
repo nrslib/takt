@@ -123,7 +123,8 @@ it.each([
   app.stdin.write('g');
   await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('manager.selectionTitles.goal', 'en')));
   expect(app.lastFrame()!.split('\n').filter((line) => / — /u.test(line)).map((line) => line.split(' — ')[0]!.replace(/[│\s]+/gu, ' ').trim()))
-    .toEqual(['First active', 'Second active', 'First paused', 'Second paused', 'Completed', 'Aborted']);
+    .toEqual(['active-f · First active', 'active-s · Second active', 'paused-f · First paused', 'paused-s · Second paused',
+      'complete · Completed', 'aborted · Aborted']);
   for (let move = 0; move < moves; move++) app.stdin.write('\x1b[B');
   app.stdin.write('\r');
   await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('manager.goalActions.abort', 'en')));

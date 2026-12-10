@@ -23,6 +23,7 @@ import { ConversationCommandSchema } from '../features/manager/conversationComma
 import { getLabel } from '../shared/i18n/index.js';
 import { createManagerTurnExecutor } from '../features/manager/turnExecutor.js';
 import { runFormalSpecVerification, cleanupFormalSpecVerificationArtifacts, type FormalSpecVerificationResult } from '../features/interactive/formalSpecVerification.js';
+import * as providers from '../infra/providers/index.js';
 import type { ProviderAgent } from '../infra/providers/types.js';
 import { makeProvider } from './test-helpers.js';
 import * as fsPromises from 'node:fs/promises';
@@ -45,7 +46,9 @@ vi.mock('../features/interactive/formalSpecVerification.js', async (original) =>
 }));
 
 vi.mock('../features/interactive/assistantConfig.js', () => ({
-  resolveAssistantProviderModel: () => ({ provider: 'mock', runtimeManaged: true }),
+  resolveAssistantProviderModel: (_cwd: string, overrides?: AssistantCliOverrides) => ({
+    provider: overrides?.provider ?? 'mock', model: overrides?.model, runtimeManaged: true,
+  }),
 }));
 vi.mock('../infra/providers/index.js', async (original) => ({
   ...await original<typeof import('../infra/providers/index.js')>(),
@@ -1820,8 +1823,13 @@ it.each(['repository', 'director'] as const)('adds exactly the verified Quint to
     } };
   const other = { ...proposal, proposalId: randomUUID(), summary: { ...proposal.summary, objective: 'Other proposal' } };
   f.input.state.proposals = kind === 'director' ? [other, proposal] : [proposal];
-  f.input.event.event = { kind: 'human_command', speaker: { namespace: 'human', id: 'test' },
-    command: { kind: 'verify_summary_quint', proposalId: proposal.proposalId, revision, conversationId: f.input.turn.conversationId } };
+  const savedOverrides = { provider: 'codex', model: 'saved-quint-model' } satisfies AssistantCliOverrides;
+  const attachmentOverrides = { provider: 'mock', model: 'tui-quint-model' } satisfies AssistantCliOverrides;
+  f.input.state.session.agentOverrides = savedOverrides;
+  f.input.event.event = { kind: 'human_command', speaker: { namespace: 'human', id: 'test' }, agentOverrides: attachmentOverrides,
+    command: { kind: 'verify_summary_quint', proposalId: proposal.proposalId, revision, conversationId: f.input.turn.conversationId,
+      ...(kind === 'director' ? { inheritAgentOverrides: true } : {}) } };
+  const provider = vi.spyOn(providers, 'getProvider');
   const source = 'module export {\n  action init = true\n}';
   doubles.formalSpec.mockReturnValue({ mode: false, comments: false, modelCheckTimeoutSeconds: 42 });
   doubles.generateQuint.mockResolvedValueOnce({ persona: 'quint-proposal', status: 'done', content: '```quint\n' + source + '\n```', timestamp: new Date() })
@@ -1846,6 +1854,9 @@ it.each(['repository', 'director'] as const)('adds exactly the verified Quint to
     acceptanceCriteria: ['Check specifications'], gherkin: 'Feature: Export' });
   expect(options).toMatchObject({ allowedTools: [], internalAgentIsolation: 'strict-readonly' });
   expect(JSON.parse(doubles.generateQuint.mock.calls[1]![0])).toMatchObject({ machinePassed: true, source, revision });
+  const expected = kind === 'director' ? savedOverrides : attachmentOverrides;
+  expect(provider.mock.calls).toEqual([[expected.provider], [expected.provider]]);
+  expect(doubles.generateQuint.mock.calls.map(([, options]) => options?.model)).toEqual([expected.model, expected.model]);
   expect(doubles.register).not.toHaveBeenCalled();
   expect(f.request).not.toHaveBeenCalled();
   const saved = updated;
