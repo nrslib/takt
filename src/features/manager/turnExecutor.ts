@@ -43,6 +43,7 @@ export interface ManagerTurnInput {
   abortSignal: AbortSignal;
   assignment: ManagerAssignmentIdentity | undefined;
   eventTurn?: true;
+  directorProposalBatch?: true;
   patrol?: boolean;
   verify?: ResolvedFormalSpecConfiguration & { repositoryDirectory: string };
   onProviderOutput?: () => void;

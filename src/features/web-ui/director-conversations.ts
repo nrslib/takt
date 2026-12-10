@@ -66,6 +66,10 @@ export class DirectorConversations {
     };
     return this.use(assignment, async (entry) => {
       const { client } = entry;
+      if (command.kind === 'message' && command.requestProposalBatch === true && client.features?.directorProposalBatch !== true) {
+        return { kind: 'error', code: 'unsupported_proposal_batch',
+          message: '接続中の daemon はゴール案の一括作成に対応していません。' } satisfies Submission;
+      }
       if (webOperation !== undefined && client.features?.webOperationIds !== true) {
         return { kind: 'error', code: 'unsupported_web_operation', message: 'この daemon では送信の受付を照会できません。' } satisfies Submission;
       }

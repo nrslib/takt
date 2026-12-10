@@ -150,6 +150,10 @@ export function createDaemonConversationInput(options: {
             return { kind: 'accepted', operationId: command.operationId };
           } finally { snapshot.cancel(); }
         }
+        if (command.kind === 'message' && command.requestProposalBatch === true
+          && (attachment.input.assignment.kind !== 'daemon' || attachment.input.speaker.namespace === 'agent')) {
+          throw new ConversationError('invalid_input');
+        }
         if (command.kind === 'delete_director_goal') {
           if (attachment.input.assignment.kind !== 'daemon' || attachment.input.binding.port !== 'tui'
             || attachment.input.speaker.namespace === 'agent') throw new ConversationError('invalid_input');

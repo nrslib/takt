@@ -32,7 +32,7 @@ export function createDirectorTurnExecutor(plan: DirectorConversationPlan, confi
           plan.ctx.provider.nativeStructuredOutputToolName);
         const response = await agent.call(prompt, {
           cwd: plan.cwd, model: plan.ctx.model, language: plan.ctx.lang, sessionId,
-          outputSchema: getDirectorOutputSchema(plan.ctx.providerType, input.eventTurn),
+          outputSchema: getDirectorOutputSchema(plan.ctx.providerType, input.eventTurn, input.directorProposalBatch),
           permissionMode: 'readonly', strictToolAllowlist: DIRECTOR_TOOL_ALLOWLIST,
           providerOptions: plan.ctx.providerOptions, abortSignal: input.abortSignal,
           ...(native && input.imageAttachments?.length ? { imageAttachments: input.imageAttachments } : {}),
@@ -58,7 +58,7 @@ export function createDirectorTurnExecutor(plan: DirectorConversationPlan, confi
         response = await call();
       }
       input.abortSignal.throwIfAborted();
-      return { ...parseDirectorResponse(response, plan.ctx.providerType, input.eventTurn), sessionId: response.sessionId ?? sessionId, assignment: undefined };
+      return { ...parseDirectorResponse(response, plan.ctx.providerType, input.eventTurn, input.directorProposalBatch), sessionId: response.sessionId ?? sessionId, assignment: undefined };
     } finally { await prepared.dispose(); }
   }) };
 }
