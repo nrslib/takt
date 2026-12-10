@@ -953,7 +953,7 @@ function runningRemoteTask(f: ReturnType<typeof fixture>) {
   store.update(() => ({ tasks: [TaskRecordSchema.parse({ name: 'T', content: 'work', status: 'running',
     created_at: new Date().toISOString(), started_at: new Date().toISOString(), completed_at: null,
     remote_assignment: assignment, execution_id: f.executionId, run_slug: 'test-run' })] }));
-  return { lifecycle: new RemoteTaskLifecycle(f.cwd, store, vi.fn(), (push) => push()), tasksPath: store.getTasksFilePath(),
+  return { lifecycle: new RemoteTaskLifecycle(f.cwd, store, vi.fn(() => 1), (push) => push()), tasksPath: store.getTasksFilePath(),
     execution: { kind: 'execution' as const, assignment: executionIdentity(assignment), now: Date.now() } };
 }
 

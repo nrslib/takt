@@ -74,7 +74,7 @@ export function remoteRuntimeConfiguration(input: RemoteExecutionInput): Resolve
     profileOrigins: new Map(input.runtime.profileOrigins), assignmentOrigins: input.runtime.assignmentOrigins };
 }
 
-export function prepareRemoteExecutionInput(cwd: string, task: TaskRecord, executionId: string): void {
+export function prepareRemoteExecutionInput(cwd: string, task: TaskRecord, executionId: string): number {
   const root = join(remoteExecutionDirectory(cwd, executionId), 'input');
   const runSlug = `remote-${executionId}`;
   const paths = buildRunPaths(root, runSlug);
@@ -108,6 +108,7 @@ export function prepareRemoteExecutionInput(cwd: string, task: TaskRecord, execu
     prompt = spec.taskPrompt;
   }
   const goal = task.goal_id === undefined ? undefined : new GoalStore(cwd).getSync(task.goal_id);
+  if (goal === undefined) throw new Error('Remote task input requires a goal agreement snapshot');
   const goalSpecifications = goal?.specifications;
   const goalAgreementSnapshot = goal === undefined ? undefined : { goalId: goal.id,
     acceptanceCriteriaVersion: goal.acceptanceCriteriaVersion, agreement: goalAgreement(goal) };
@@ -135,4 +136,5 @@ export function prepareRemoteExecutionInput(cwd: string, task: TaskRecord, execu
   visit('');
   const manifest = RemoteInputManifestSchema.parse({ version: 1, runSlug, directories, files });
   writeFileSync(join(dirname(root), 'input-manifest.json'), JSON.stringify(manifest), { mode: 0o600 });
+  return goal.acceptanceCriteriaVersion;
 }
