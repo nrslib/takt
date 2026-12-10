@@ -250,8 +250,7 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
   content: "";
   position: absolute;
   inset-block-start: -10px;
-  inset-inline-start: 0;
-  inline-size: 3.5rem;
+  inset-inline: 0;
   border-block-start: 1px solid var(--rule);
   pointer-events: none;
 }
