@@ -92,7 +92,7 @@ export type Inventory = {
   incomplete: boolean;
 };
 
-export type HistoryEntry = { id: string; sequence: number; role: 'user' | 'assistant'; text: string; attachment?: MessageAttachment };
+export type HistoryEntry = { id: string; sequence: number; role: 'user' | 'assistant'; text: string; speech?: true; attachment?: MessageAttachment };
 export type HistoryCursor = { sequence: number; reply: boolean };
 export type Proposal = {
   proposalId: string;

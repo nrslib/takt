@@ -1,7 +1,7 @@
 import { useRef, type ReactNode, type Ref } from 'react';
 import type { Goal, Inventory, PreparedNotice } from '../../../src/features/web-ui/director-api.js';
 import { deriveGoalTitle } from '../../../src/shared/utils/goal-title.js';
-import { DIRECTOR } from '../shared/director-target.js';
+import { DIRECTOR, managerTargetLabel } from '../shared/director-target.js';
 import { markdownPreview } from '../shared/markdown-view.js';
 
 const navigationIcons = {
@@ -53,11 +53,12 @@ export function DashboardNavigation({ current, managers, chatTarget, unread, inq
 
   const chatDestinations = [
     { id: DIRECTOR, name: 'Director' },
-    ...managers.map(({ id, name }) => ({ id, name: `Manager | ${name}` })),
+    ...managers.map(({ id, name }) => ({ id, name: managerTargetLabel(name) })),
   ].map(({ id, name }) =>
     <button type="button" key={id} title={name} aria-pressed={current === 'conversation' && chatTarget === id}
       onClick={() => choose(id)}><span className="sidebar-item-title">{name}</span></button>);
 
+  const viewerLink = <a className="viewer-link" href="/viewer">旧Viewerを開く</a>;
   const toggleLabel = collapsed ? 'サイドメニューを展開' : 'サイドメニューを折りたたむ';
   return <aside className="dashboard-navigation" aria-label="TAKT">
     <header className="toolbar-heading" data-collapsed={collapsed ? '' : undefined}>
@@ -90,6 +91,7 @@ export function DashboardNavigation({ current, managers, chatTarget, unread, inq
         </button>
       </nav>
     </div>
+    <div className="desktop-viewer-link" hidden={collapsed}>{viewerLink}</div>
     <details ref={compactChats} className="compact-destinations" onKeyDown={(event) => {
       if (event.key === 'Escape' && compactChats.current?.open) {
         event.preventDefault();
@@ -98,7 +100,10 @@ export function DashboardNavigation({ current, managers, chatTarget, unread, inq
       }
     }}>
       <summary>会話先</summary>
-      <div className="chat-destinations" role="group" aria-label="会話相手">{chatDestinations}</div>
+      <div className="compact-chat-menu">
+        <div className="chat-destinations" role="group" aria-label="会話相手">{chatDestinations}</div>
+        {viewerLink}
+      </div>
     </details>
     {!collapsed && resize}
   </aside>;

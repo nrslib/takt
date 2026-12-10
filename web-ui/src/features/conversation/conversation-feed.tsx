@@ -127,11 +127,11 @@ export class ConversationFeed extends Component<FeedProps, { following: boolean 
         if (event.currentTarget.ownerDocument.activeElement === event.currentTarget) this.viewport()?.focus({ preventScroll: true });
         this.goToLatest();
       }}><span aria-hidden="true">↓</span></button>;
-    const log = <div id="messages" className="messages" role="log" aria-label="会話ログ" tabIndex={board ? undefined : 0}
+    const log = <div id="messages" className={board ? 'messages' : 'messages conversation-scrollport'} role="log" aria-label="会話ログ" tabIndex={board ? undefined : 0}
       ref={this.log} onScroll={board ? undefined : this.onScroll}>
       {loaded && messages.length === 0 && <p className="small">発言はありません。</p>}
-      {messages.map(({ id, role, text, attachment }) => <article key={`${id}:${role}`} className="message" data-message-key={`${id}:${role}`}
-        data-user={role === 'user' ? '' : undefined}>
+      {messages.map(({ id, role, text, speech, attachment }) => <article key={`${id}:${role}`} className="message" data-message-key={`${id}:${role}`}
+        data-user={role === 'user' ? '' : undefined} data-speech={speech === true ? '' : undefined}>
         <header>{role === 'user' ? 'あなた' : name}</header>
         {attachment !== undefined && <div className="message-attachment"><AttachmentLabel attachment={attachment} /></div>}
         <MarkdownView text={text} />
@@ -146,7 +146,7 @@ export class ConversationFeed extends Component<FeedProps, { following: boolean 
         </>}
       </div>}
       <div className="conversation-feed-frame">
-        <div className="conversation-feed" ref={feed} onScroll={board ? this.onScroll : undefined}
+        <div className={board ? 'conversation-feed conversation-scrollport' : 'conversation-feed'} ref={feed} onScroll={board ? this.onScroll : undefined}
           tabIndex={board ? 0 : undefined} role={board ? 'region' : undefined} aria-label={board ? '会話と登録案' : undefined}>
           {board ? log : <div className="conversation-log-frame">{log}{latest}</div>}
           {children}

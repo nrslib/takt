@@ -348,11 +348,12 @@ takt list --non-interactive --action delete --status failed pr_failed --yes
 takt list --non-interactive --action delete --status failed pr_failed --format json
 ```
 
-The legacy Viewer (`/viewer`) defaults to Japanese. Use its header to switch
-between Japanese and English. The browser remembers your choice for the next
-visit. Viewer focuses on execution status, the observed execution path, live logs,
-and reports. Create a task opens the dedicated conversation surface for `/setup`
-and `/go`.
+Open the legacy Viewer (`/viewer`) from the bottom of the Director sidebar. On
+narrow screens, open the conversation picker (`会話先`). The Viewer defaults to
+Japanese. Use its header to switch between Japanese and English. The browser
+remembers your choice for the next visit. Viewer focuses on execution status, the
+observed execution path, live logs, and reports. Create a task opens the
+dedicated conversation surface for `/setup` and `/go`.
 
 TAKT also ships two client-integration entrypoints: `takt-acp` runs TAKT as an [Agent Client Protocol](./docs/cli-reference.md#acp-agent) agent over stdio JSON-RPC, and `takt-mcp` runs it as a stdio [MCP server](./docs/cli-reference.md#mcp-server) so an MCP client (Codex, Claude Code, …) can enqueue tasks, inspect task/run state, and send additional instructions to running worktree-clone tasks. Use `takt run` or `takt watch` to execute pending tasks.
 

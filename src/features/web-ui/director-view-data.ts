@@ -340,7 +340,8 @@ export function conversationPage(snapshot: ConversationClientSnapshot, before: H
     }
     if (item.kind !== 'turn_result') return [];
     const text = resultText(item);
-    return text === '' ? [] : [{ id: item.operationId, sequence: item.acceptedSequence, role: 'assistant', text }];
+    return text === '' ? [] : [{ id: item.operationId, sequence: item.acceptedSequence, role: 'assistant', text,
+      ...(item.result.kind === 'reply' ? { speech: true } : {}) }];
   }).filter((item) => (clearedThrough === undefined || item.sequence >= clearedThrough)
     && (before === undefined || item.sequence < before.sequence
       || item.sequence === before.sequence && before.reply && item.role === 'user'))

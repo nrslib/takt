@@ -9,6 +9,7 @@ import { ConversationFeed, type FeedPosition } from './conversation-feed.js';
 import { ComposerAttachment, type AttachmentPreview } from './conversation-attachment.js';
 import { PendingOperations } from '../../shared/pending-operations.js';
 import { MarkdownView } from '../../shared/markdown-view.js';
+import { managerTargetLabel } from '../../shared/director-target.js';
 
 const EDITOR_MIN_HEIGHT = 52;
 const EDITOR_MAX_HEIGHT = 240;
@@ -59,7 +60,7 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
   const response = !isDirector && conversationAvailable ? page?.runningResponse : undefined;
   const queuedMessages = !isDirector ? page?.queuedMessages ?? 0 : 0;
   const interruptMessage = interrupt?.target === target ? interrupt.message : undefined;
-  const heading = isDirector ? 'Director' : name === undefined ? 'Manager' : `Manager · ${name}`;
+  const heading = isDirector ? 'Director' : name === undefined ? 'Manager' : managerTargetLabel(name);
   const task = goal?.activity !== undefined && 'task' in goal.activity ? goal.activity.task : undefined;
 
   function interruptResponse(): void {

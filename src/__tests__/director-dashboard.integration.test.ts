@@ -190,7 +190,7 @@ async function openTui(assignment: Parameters<typeof conversationId>[0], overrid
   return tui;
 }
 
-it('opens Director by default, links to Viewer and protects Director APIs with the Web session', async () => {
+it('opens Director by default, serves Viewer and protects Director APIs with the Web session', async () => {
   const app = await fetch(origin);
   expect(app.status).toBe(200);
   const html = await app.text();
@@ -198,9 +198,7 @@ it('opens Director by default, links to Viewer and protects Director APIs with t
   expect(script).toBeDefined();
   expect((await fetch(origin + script)).status).toBe(200);
 
-  const viewerLink = html.match(/<a[^>]*href="(\/viewer)"/u)?.[1];
-  expect(viewerLink).toBe('/viewer');
-  const viewer = await fetch(origin + viewerLink);
+  const viewer = await fetch(`${origin}/viewer`);
   expect(viewer.status).toBe(200);
   const viewerHtml = await viewer.text();
   expect(viewerHtml).toContain('id="viewer-screen"');
@@ -1178,10 +1176,12 @@ it('paginates the saved user and assistant messages together in groups of ten', 
     '応答 記録だけを残す',
   ]);
 
+  expect(latest.messages[0]).toMatchObject({ role: 'assistant', speech: true });
+
   const { conversation: earlier } = await json(`state?target=director&beforeSequence=${latest.next!.sequence}&beforeRole=${latest.next!.reply ? 'assistant' : 'user'}`);
   expect(earlier.preparedNotices).toEqual(latest.preparedNotices);
   expect(earlier.messages).toMatchObject([
-    { role: 'user', text: '質問 1' }, { role: 'assistant', text: '応答 質問 1' }, { role: 'user', text: '質問 2' },
+    { role: 'user', text: '質問 1' }, { role: 'assistant', text: '応答 質問 1', speech: true }, { role: 'user', text: '質問 2' },
   ]);
   expect(earlier.next).toBeNull();
   expect(earlier.clearedThrough).toBeUndefined();
@@ -1190,7 +1190,10 @@ it('paginates the saved user and assistant messages together in groups of ten', 
   await fixture.settled();
   const { conversation: afterClear } = await json('state?target=director');
   expect(afterClear.messages).toHaveLength(2);
-  expect(afterClear.messages[0]?.text).toBe(' /clear ');
+  expect(afterClear.messages[0]).toMatchObject({ role: 'user', text: ' /clear ' });
+  expect(afterClear.messages[0]).not.toHaveProperty('speech');
+  expect(afterClear.messages[1]).toMatchObject({ role: 'assistant', text: expect.stringMatching(/\S/u) });
+  expect(afterClear.messages[1]).not.toHaveProperty('speech');
   expect(afterClear.clearedThrough).toBe(afterClear.messages[0]?.sequence);
   const { conversation: expiredPage } = await json(`state?target=director&beforeSequence=${latest.next!.sequence}&beforeRole=assistant`);
   expect(expiredPage).toMatchObject({ clearedThrough: afterClear.clearedThrough, messages: [], next: null });
