@@ -135,6 +135,7 @@ export function useDashboardData(conversation: { target: string } | GoalChat | n
     boardProposals: snapshot?.data.boardProposals ?? EMPTY_PROPOSALS,
     webOperationIds: snapshot?.data.webOperationIds === true,
     goalExecutionAvailable: snapshot?.data.goalExecutionUnavailable !== true,
+    goalDeletionAvailable: snapshot?.data.directorGoalDeletion === true,
     preparedNotices: snapshot?.data.preparedNotices ?? EMPTY_NOTICES,
     boardReadStatus,
     page: feedback.retry && page !== null ? { ...page, running: false } : page,

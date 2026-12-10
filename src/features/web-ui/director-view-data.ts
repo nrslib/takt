@@ -10,6 +10,7 @@ import type { OperationResult } from '../manager/conversationPort.js';
 import { formatUnconfirmedIssue } from '../manager/registrationIssueOutcome.js';
 import { getLabel } from '../../shared/i18n/index.js';
 import { parseGitHubPullRequestTarget } from '../../infra/github/pull-request-target.js';
+import { goalDeletionVersion } from '../director/deleteGoal.js';
 import { isPreparedGoalPrNotice } from '../daemon/preparedGoalPrNotice.js';
 import { isPendingHumanQuestion } from '../manager/inquiryAnswer.js';
 import { snapshotItemKey, type SnapshotDisplayItem } from '../manager/snapshotChanges.js';
@@ -23,7 +24,7 @@ export const HISTORY_PAGE_SIZE = 10;
 export type DirectorGoal = Extract<SnapshotDisplayItem, { kind: 'director_goal' }>;
 export type DirectorInquiry = Extract<SnapshotDisplayItem, { kind: 'inquiry' }>;
 type BoardGoalState = Pick<Goal, 'lane' | 'attentionReasons'>;
-export type BoardGoalObservation = BoardGoalState & Pick<Goal, 'preparedPrNumber' | 'title' | 'executionStatus' | 'objective'> & { activity?: BoardActivity; inquiries: readonly DirectorInquiry[] };
+export type BoardGoalObservation = BoardGoalState & Pick<Goal, 'preparedPrNumber' | 'title' | 'executionStatus' | 'objective' | 'deletionVersion'> & { activity?: BoardActivity; inquiries: readonly DirectorInquiry[] };
 
 export function dashboardId(key: string): string {
   return createHash('sha256').update(key).digest('hex');
@@ -148,6 +149,9 @@ export function displayInventory(inventory: DirectorInventory,
       const observed = board?.get(item);
       const { lane, attentionReasons } = observed ?? goalBoardState(item, inquiries);
       const unavailable = board !== undefined && observed === undefined && item.goal.executionStatus === 'active' && lane !== 'done';
+      const deletionVersion = observed === undefined
+        ? (isGoalFinished(item.goal) ? goalDeletionVersion(item.managerId, item.goal.repositoryDirectory, item.goal) : undefined)
+        : observed.deletionVersion;
       return {
         id: dashboardId(snapshotItemKey(item)),
         goalId: item.goal.id,
@@ -158,6 +162,7 @@ export function displayInventory(inventory: DirectorInventory,
         objective: observed?.objective ?? item.goal.objective,
         lane, attentionReasons,
         executionStatus: observed?.executionStatus ?? item.goal.executionStatus,
+        ...(!incomplete && deletionVersion !== undefined ? { deletionVersion } : {}),
         preparedPrNumber: observed === undefined ? item.preparedPr?.number : observed.preparedPrNumber,
         activity: unavailable ? { status: 'unavailable' as const } : observed?.activity,
       };

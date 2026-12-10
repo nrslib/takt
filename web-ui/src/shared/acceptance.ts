@@ -13,7 +13,7 @@ export function prepareSubmission<T extends SavedCommand>(command: T, supported:
 
 export function acceptanceReference(command: SavedCommand): AcceptanceReference | undefined {
   if (command.clientOperationId === undefined) return undefined;
-  const target = command.kind === 'create-proposal' ? DIRECTOR : 'target' in command ? command.target : undefined;
+  const target = command.kind === 'create-proposal' || command.kind === 'delete-goal' ? DIRECTOR : 'target' in command ? command.target : undefined;
   return { id: command.clientOperationId, target };
 }
 

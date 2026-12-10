@@ -30,7 +30,7 @@ async function connectDirectorDaemon(configDirectory: string): Promise<Socket> {
   catch (error) { throw new DirectorDaemonConnectionError(CONNECTION_FAILED, { cause: error }); }
 }
 
-type DirectorSnapshot = ConversationClientSnapshot & { webOperationIds: boolean; quintProposalVerification: boolean; proposalIssueChoice: boolean; proposalDiscussion: boolean };
+type DirectorSnapshot = ConversationClientSnapshot & { webOperationIds: boolean; quintProposalVerification: boolean; proposalIssueChoice: boolean; proposalDiscussion: boolean; directorGoalDeletion: boolean };
 
 type ClientEntry = { client: ConversationIpcClient; users: number; timeout?: NodeJS.Timeout; read?: Promise<ConversationClientSnapshot> };
 
@@ -47,7 +47,7 @@ export class DirectorConversations {
       const { features } = entry.client;
       return { ...snapshot, webOperationIds: features?.webOperationIds === true,
         quintProposalVerification: features?.quintProposalVerification === true, proposalIssueChoice: features?.proposalIssueChoice === true,
-        proposalDiscussion: features?.proposalDiscussion === true };
+        proposalDiscussion: features?.proposalDiscussion === true, directorGoalDeletion: features?.directorGoalDeletion === true };
     });
   }
 
@@ -85,6 +85,10 @@ export class DirectorConversations {
         const title = attachmentTitle(proposalHeader(proposal).title, '登録案');
         return send(client, { ...command, text: messageWithAttachment(command.text, { kind: 'proposal', id: proposalId, revision, title },
           { instruction: 'この登録案について相談します。' }) });
+      }
+      if (command.kind === 'delete_director_goal' && client.features?.directorGoalDeletion !== true) {
+        return { kind: 'error', code: 'unsupported_goal_deletion',
+          message: '接続中の daemon では Web からゴールを削除できません。' } satisfies Submission;
       }
       if (command.kind === 'verify_summary_quint' && client.features?.quintProposalVerification !== true) {
         return { kind: 'error', code: 'unsupported_proposal_verification',

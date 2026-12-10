@@ -6,6 +6,7 @@ import { useAgentLog } from '../features/agents/use-agent-log.js';
 import { Conversation } from '../features/conversation/conversation.js';
 import { useComposer } from '../features/conversation/use-composer.js';
 import { useConversationHistory } from '../features/conversation/use-conversation-history.js';
+import { GoalDeletion, useGoalDeletion } from '../features/goal-controls/goal-deletion.js';
 import { GoalDetail, GoalExecution, useGoalExecution } from '../features/goal-controls/goal-execution.js';
 import { DashboardInbox, type InboxDestination } from '../features/inquiries/dashboard-inbox.js';
 import { PreparedNoticeBanner, PreparedNoticeDetail, usePreparedNoticeBanner } from '../features/inquiries/prepared-notices.js';
@@ -59,7 +60,7 @@ export function DirectorDashboard() {
   const workView = view.surface === 'inbox' ? view.previous : view;
   const conversation = workView.surface === 'conversation' ? workView : workView.surface === 'board' ? boardChat : null;
   const observingAgents = surface === 'agents';
-  const { inventory, goal, goalMissing, target, scope: boardOrTargetScope, hasSnapshot, boardReadStatus, page, workers, feedback, inboxError, preparedNotices, boardProposals, webOperationIds, goalExecutionAvailable, refresh, refreshVersion }
+  const { inventory, goal, goalMissing, target, scope: boardOrTargetScope, hasSnapshot, boardReadStatus, page, workers, feedback, inboxError, preparedNotices, boardProposals, webOperationIds, goalExecutionAvailable, goalDeletionAvailable, refresh, refreshVersion }
     = useDashboardData(conversation, observingAgents, workView.surface === 'board');
   const inventoryAvailable = hasSnapshot && inboxError === undefined && !inventory.incomplete;
   const inquiryByGoal = new Map<string, string>();
@@ -69,6 +70,8 @@ export function DirectorDashboard() {
     }
   }
   const goalControls = useGoalExecution(inventory.goals, refresh, webOperationIds, goalExecutionAvailable);
+  const goalDeletion = useGoalDeletion(goalDeletionAvailable && webOperationIds, refresh);
+  const listedGoals = goalDeletion.deleted.size === 0 ? inventory.goals : inventory.goals.filter(({ id }) => !goalDeletion.deleted.has(id));
   const hasNewNotices = preparedNotices.some(({ id }) => !seenNotices.has(id));
   const conversationVisible = surface !== 'inbox' && target !== null;
   const directorConversation = workView.surface === 'conversation' && target === DIRECTOR;
@@ -79,7 +82,7 @@ export function DirectorDashboard() {
   const detailVisible = surface === 'conversation' && detailOpen && context !== null;
   const rightVisible = showGoals || detailVisible;
   const banner = usePreparedNoticeBanner(preparedNotices, hasSnapshot, surface === 'inbox', layout.overlay && rightVisible);
-  const rightGoal = goalsSelection?.kind === 'goal' ? inventory.goals.find(({ id }) => id === goalsSelection.id) : undefined;
+  const rightGoal = goalsSelection?.kind === 'goal' ? listedGoals.find(({ id }) => id === goalsSelection.id) : undefined;
   const proposalPanelVisible = showGoals && goalsSelection?.kind === 'proposal';
   const extraDirectorPage = useDirectorProposalPage(hasSnapshot && proposalPanelVisible && target !== DIRECTOR, refreshVersion);
   const directorPage = target === DIRECTOR ? page : extraDirectorPage?.page ?? null;
@@ -116,6 +119,8 @@ export function DirectorDashboard() {
         key, label: `${title} · ${repository} · ${action === 'pause' ? '一時停止' : '再開'}`, message,
         recheck: canRecheck ? recheck : undefined, retry, release,
       })),
+    ...goalDeletion.pending.filter(({ key }) => !showGoals || goalsSelection?.kind !== 'goal' || goalsSelection.id !== key)
+      .map((operation) => ({ ...operation, key: `delete:${operation.key}` })),
     ...proposalControls.pendingDecisions.filter(() => !proposalPanelVisible),
     ...managerProposalControls.pendingDecisions.filter((operation) => operation.target !== target || !conversationVisible || target === DIRECTOR),
   ];
@@ -461,15 +466,17 @@ export function DirectorDashboard() {
             }
           }} />
         </div>
-        {rightVisible && <DetailPanel headingRef={detailHeading} title={showGoals ? 'Goals' : '仕上げ通知'} onClose={closeDetail}
+        {rightVisible && <DetailPanel headingRef={detailHeading} title={showGoals ? 'Goals' : '仕上げ通知'} showCloseButton={!showGoals} onClose={closeDetail}
           resize={<SidebarResizeHandle side="right" dimensions={layout.right} controls="selected-detail" />}>
-          {showGoals ? <DashboardGoals goals={inventory.goals} proposals={target === DIRECTOR && page !== null ? page.proposals : boardProposals} selection={goalsSelection} onSelect={selectRightItem}
+          {showGoals ? <DashboardGoals goals={listedGoals} proposals={target === DIRECTOR && page !== null ? page.proposals : boardProposals} selection={goalsSelection} onSelect={selectRightItem}
             goalDetail={goalsSelection?.kind !== 'goal' ? null : <>
               <GoalDetail goalId={goalsSelection.id} goal={rightGoal} controls={goalControls} executionAvailable={goalExecutionAvailable} />
               {rightGoal !== undefined && <div className="goal-consult scope">
                 <button type="button" disabled={!inventoryAvailable} onClick={() => consultGoal(rightGoal.id, 'director')}>Directorと相談</button>
                 <button type="button" disabled={!hasAssignedManager(rightGoal)} onClick={() => consultGoal(rightGoal.id, 'manager')}>Managerと相談</button>
               </div>}
+              <GoalDeletion key={goalsSelection.id} goal={rightGoal} control={goalDeletion.controls(goalsSelection.id)}
+                available={goalDeletionAvailable && webOperationIds} inventoryAvailable={inventoryAvailable && !feedback.retry} />
             </>} proposalDetail={<>
               {extraDirectorPage?.error && <p className="feedback" role="status">{extraDirectorPage.error}</p>}
               <ProposalPanel controls={proposalControls} placement={{ kind: 'detail' }} focus={proposalFocus}
@@ -494,9 +501,10 @@ function contextScope(target: string | null, context: ChatContext): string {
   return JSON.stringify([target, context.kind, context.id, context.kind === 'proposal' ? context.revision : undefined]);
 }
 
-function DetailPanel({ title, headingRef, onClose, resize, children }: {
+function DetailPanel({ title, headingRef, showCloseButton, onClose, resize, children }: {
   title: string;
   headingRef: Ref<HTMLHeadingElement>;
+  showCloseButton: boolean;
   onClose: () => void;
   resize: ReactNode;
   children: ReactNode;
@@ -521,7 +529,7 @@ function DetailPanel({ title, headingRef, onClose, resize, children }: {
   }}>
     <header className="heading actions">
       <h2 id="selected-detail-title" ref={headingRef} tabIndex={-1}>{title}</h2>
-      <button type="button" aria-label="詳細を閉じる" onClick={onClose}>×</button>
+      {showCloseButton && <button type="button" aria-label="詳細を閉じる" onClick={onClose}>×</button>}
     </header>
     <div className="detail-content">{children}</div>
     {resize}

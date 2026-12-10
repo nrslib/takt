@@ -33,7 +33,7 @@ export function GoalsTab({ buttonRef, expanded, onToggle }: {
     if (Math.abs(dx) > Math.abs(dy) && (expanded ? dx > 0 : dx < 0)) onToggle(event.currentTarget);
   }
 
-  return <button ref={buttonRef} className="goals-tab" type="button" aria-label="Goals" title="Goals"
+  return <button ref={buttonRef} className="goals-tab" type="button" aria-label="Goals" title={expanded ? 'Goalsを閉じる' : 'Goalsを開く'}
     aria-controls="selected-detail" aria-expanded={expanded}
     onPointerDown={startSwipe} onPointerUp={completeSwipe} onPointerCancel={stopSwipe} onLostPointerCapture={stopSwipe}
     onClick={(event) => {
@@ -43,8 +43,10 @@ export function GoalsTab({ buttonRef, expanded, onToggle }: {
       }
       onToggle(event.currentTarget);
     }}>
-    <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6">
-      <circle cx="12" cy="12" r="8" /><circle cx="12" cy="12" r="4" /><circle cx="12" cy="12" r="1" fill="currentColor" />
+    <svg aria-hidden="true" width="20" height="29" viewBox="0 0 24 35" fill="none" stroke="currentColor"
+      strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <path d="m3 5 1.5 1.5L7.5 3M11 5h10M3 11l1.5 1.5 3-3M11 11h10M3 17l1.5 1.5 3-3M11 17h10" />
+      <path d={expanded ? 'm10 25 4 4-4 4' : 'm14 25-4 4 4 4'} />
     </svg>
   </button>;
 }

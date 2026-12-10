@@ -14,6 +14,13 @@ export function DashboardGoals({ goals, proposals, selection, onSelect, goalDeta
 }) {
   const active = goals.filter(({ lane }) => lane !== 'done');
   const done = goals.filter(({ lane }) => lane === 'done');
+  const doneByTitle = new Map<string, Goal[]>();
+  for (const goal of done) {
+    const title = dashboardGoalTitle(goal);
+    const sameTitle = doneByTitle.get(title);
+    if (sameTitle === undefined) doneByTitle.set(title, [goal]);
+    else sameTitle.push(goal);
+  }
   const doneSelected = selection?.kind === 'goal' && done.some(({ id }) => id === selection.id);
   const completed = useRef<HTMLDetailsElement>(null);
   useLayoutEffect(() => {
@@ -24,13 +31,20 @@ export function DashboardGoals({ goals, proposals, selection, onSelect, goalDeta
     return <ul>{items.map((goal) => {
       const { id, lane, attentionReasons } = goal;
       const title = dashboardGoalTitle(goal);
+      const sameTitle = lane === 'done' ? doneByTitle.get(title) : undefined;
+      const shortId = goal.goalId.slice(0, 8);
+      const prefixCollision = sameTitle?.some((other) => other.id !== id && other.goalId.startsWith(shortId));
+      const identifier = prefixCollision ? goal.goalId : shortId;
       const expanded = selection?.kind === 'goal' && selection.id === id;
       const state = lane === 'done' ? '完了' : attentionReasons?.length ? '要対応' : lane === 'merge' ? '取り込み待ち' : '進行中';
       return <li key={id}>
         <button className="goals-row" type="button" title={title} aria-expanded={expanded}
           onClick={() => onSelect({ kind: 'goal', id })}>
           <span className="sidebar-goal-dot" aria-hidden="true" data-attention={attentionReasons?.length ? '' : undefined} />
-          <span className="sidebar-item-title">{title}</span><span className="sr-only"> · {state}</span>
+          <span className="goals-row-label">
+            <span className="sidebar-item-title">{title}</span>
+            {sameTitle !== undefined && sameTitle.length > 1 && <span className="small goal-record-id">ID {identifier}</span>}
+          </span><span className="sr-only"> · {state}</span>
         </button>
         {expanded && goalDetail}
       </li>;

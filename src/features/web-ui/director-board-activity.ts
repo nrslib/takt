@@ -11,6 +11,7 @@ import { createLogger } from '../../shared/utils/debug.js';
 import { getErrorMessage } from '../../shared/utils/error.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitive-text.js';
 import { stripAnsi } from '../../shared/utils/text.js';
+import { goalDeletionVersion } from '../director/deleteGoal.js';
 import { goalInquiries } from '../daemon/conversationProjection.js';
 import { isPendingHumanQuestion } from '../manager/inquiryAnswer.js';
 import { currentPreparedGoalPr } from '../daemon/preparedGoalPrNotice.js';
@@ -107,6 +108,7 @@ export async function observeBoardGoals({ goals, managers }: ReturnType<typeof d
             const inquiries = [...goalInquiries(goal, repository)].filter(({ inquiry }) => isPendingHumanQuestion(inquiry.question));
             const state = goalBoardState(current, inquiries, tasks);
             pending.set(item, { ...state, title, objective, executionStatus, inquiries, preparedPrNumber: retainedPrNumber(item, goal, tasks),
+              deletionVersion: isGoalFinished(goal) ? goalDeletionVersion(item.managerId, repository, goal) : undefined,
               activity: state.lane === 'work' ? await goalActivity(repository, tasks) : undefined });
           } catch (error) {
             log.warn('Cannot read Board goal state', { project: repository, goal: item.goal.id, reason: getErrorMessage(error) });

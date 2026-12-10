@@ -11,6 +11,7 @@ import { GoalStore } from '../../infra/goals/store.js';
 import { StandaloneInquiryStore } from '../../infra/goals/standalone-inquiries.js';
 import { isGoalFinished } from '../../infra/goals/activity.js';
 import { GoalAnswerInputSchema, type GoalAnswerInput, type GoalQuestion } from '../../infra/goals/schema.js';
+import { goalDeletionVersion } from '../director/deleteGoal.js';
 import { makeGoalRequest } from '../manager/goalProposalRequest.js';
 import { globalDaemonConfiguration } from '../daemon/configuration.js';
 import { DaemonRouting } from '../daemon/routing.js';
@@ -98,6 +99,7 @@ export class DirectorDashboard {
     return {
       ...(snapshot.webOperationIds ? { webOperationIds: true } : {}),
       ...(snapshot.state?.legacyProposalProtocol ? { goalExecutionUnavailable: true } : {}),
+      ...(snapshot.directorGoalDeletion && snapshot.webOperationIds ? { directorGoalDeletion: true } : {}),
       inventory: displayInventory(inventory, board),
       boardProposals: displayBoardProposals(snapshot, inventory),
       conversation,
@@ -124,7 +126,7 @@ export class DirectorDashboard {
   }
 
   private async sendCommand(input: z.output<typeof directorCommand>, images?: readonly PastedImage[]) {
-    const requestedTarget = input.kind === 'create-proposal' ? DIRECTOR_ID : 'target' in input ? input.target : undefined;
+    const requestedTarget = input.kind === 'create-proposal' || input.kind === 'delete-goal' ? DIRECTOR_ID : 'target' in input ? input.target : undefined;
     let webOperation: WebOperation | undefined;
     if ('clientOperationId' in input && input.clientOperationId !== undefined) {
       const { clientOperationId: id, ...command } = input;
@@ -163,10 +165,26 @@ export class DirectorDashboard {
         ...(input.proposalReference === undefined ? {} : { proposalReference: input.proposalReference }),
       }, webOperation, images);
     }
-    const snapshot = await this.conversations.read(director);
+    const snapshot = await this.conversations.read(director, input.kind === 'delete-goal' ? 'fresh' : 'shared');
     const inventory = input.kind === 'inquiry' ? await this.inventoryWithStandalone(snapshot) : directorInventory(snapshot);
     const assignment = 'target' in input && input.target !== DIRECTOR_ID ? this.assignment(inventory, input.target) : director;
     await this.verifyAssignment(assignment);
+    if (input.kind === 'delete-goal') {
+      if (!snapshot.directorGoalDeletion || !snapshot.webOperationIds) {
+        throw new DirectorDashboardError(409, '接続中の daemon では Web からゴールを削除できません。');
+      }
+      if (webOperation === undefined) throw new DirectorDashboardError(400, '削除操作の識別子が必要です。');
+      if (snapshot.readStatus !== 'complete') throw new DirectorDashboardError(409, 'ゴール一覧を確認できません。');
+      const selected = inventory.goals.find((item) => dashboardId(snapshotItemKey(item)) === input.goal);
+      if (selected === undefined) throw new DirectorDashboardError(404, 'ゴールを確認できません。');
+      const { managerId, goal: { repositoryDirectory, id: goalId } } = selected;
+      const goal = await this.verifyGoal(this.assignment(inventory, managerId), repositoryDirectory, goalId);
+      if (!isGoalFinished(goal) || goalDeletionVersion(managerId, repositoryDirectory, goal) !== input.confirmation) {
+        throw new DirectorDashboardError(409, 'ゴールの情報が変わりました。内容を確認し直してください。');
+      }
+      return this.accept(director, { kind: 'delete_director_goal', target: { managerId, repositoryDirectory, goalId },
+        confirmation: input.confirmation }, webOperation);
+    }
     if (input.kind === 'goal-execution') {
       const selected = inventory.goals.find((item) => dashboardId(snapshotItemKey(item)) === input.goal);
       if (selected === undefined) throw new DirectorDashboardError(404, 'ゴールを確認できません。');
@@ -267,6 +285,8 @@ export class DirectorDashboard {
       if (command.kind === 'message') return { operationId: accepted.operationId };
       if ((command.kind === 'pause_goal' || command.kind === 'resume_goal') && command.repositoryDirectory !== undefined) {
         await this.verifyGoal(owner, command.repositoryDirectory, command.goalId);
+      } else if (command.kind === 'delete_director_goal') {
+        if (acceptedTarget !== DIRECTOR_ID || accepted.source !== 'tui' || event.speaker.namespace === 'agent') return undefined;
       } else if (command.kind !== 'approve_summary' && command.kind !== 'dismiss_summary' && command.kind !== 'verify_summary_quint') return undefined;
     } else if (event.kind === 'inquiry_answer') {
       const inquiry = event.command.target;

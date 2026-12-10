@@ -33,7 +33,7 @@ import { hasGoalRegistrationArtifacts, registerReservedGoal } from '../../infra/
 import { validateGoalBranchReferences } from '../../infra/goals/git.js';
 import { setGoalExecutionStatus } from '../../infra/goals/execution.js';
 import { deleteFinishedGoal } from '../../infra/goals/deletion.js';
-import { deleteDirectorGoal } from '../director/deleteGoal.js';
+import { deleteDirectorGoal, GoalDeletionConfirmationError } from '../director/deleteGoal.js';
 import { TaskRunner } from '../../infra/task/runner.js';
 import { ensureManagerRun } from './autoRun.js';
 import { resolveConfigValue } from '../../infra/config/resolveConfigValue.js';
@@ -162,7 +162,7 @@ export function createConversationTurnService(configDirectory: string, runtime: 
         if (command.kind === 'delete_director_goal') {
           if (assignment.kind !== 'daemon' || event.kind !== 'human_command' || input.event.source !== 'tui'
             || event.speaker.namespace === 'agent') throw new ConversationError('invalid_input');
-          await deleteDirectorGoal(configDirectory, command.target, io.signal);
+          await deleteDirectorGoal(configDirectory, command.target, io.signal, command.confirmation);
           return { kind: 'completed', result: { kind: 'notice',
             message: getLabel('manager.goalDeleted', language, { goalId: command.target.goalId }) } };
         }
@@ -577,6 +577,8 @@ export function createConversationTurnService(configDirectory: string, runtime: 
           : command.kind === 'approve_summary' || command.kind === 'dismiss_summary' || command.kind === 'verify_summary_quint' ? command : undefined;
         return { kind: 'completed', result: error instanceof ConversationError && error.code === 'stale_summary' && proposalReference !== undefined
           ? { kind: 'error', code: error.code, message: proposalOperationError(state.current, proposalReference.proposalId, proposalReference.revision, language) }
+          : error instanceof GoalDeletionConfirmationError ? { kind: 'error', code: 'invalid_input',
+            message: getLabel('director.inventory.deleteStale', language) }
           : error instanceof IssueCreationUnconfirmedError ? { kind: 'error', code: 'registration_recovery',
             message: `${formatUnconfirmedIssue(error.attempt, language)}\n${getLabel('manager.issueRecoveryHint', language)}` }
             : conversationErrorResult(error, language),

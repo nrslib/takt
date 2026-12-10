@@ -1699,7 +1699,8 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await lookupPending.waitFor();
       await page.clock.runFor(4_001);
       await proposalPanel.getByText(/First proposal · 完了しました。/u).waitFor();
-      await goalsDrawer.getByRole('button', { name: '詳細を閉じる', exact: true }).click();
+      await page.getByRole('button', { name: 'Goals', exact: true }).click();
+      await goalsDrawer.waitFor({ state: 'hidden' });
       await page.getByRole('button', { name: 'Board', exact: true }).click();
       await page.getByText('確認待ちの操作 (1)', { exact: true }).click();
       const recheck = page.getByRole('button', { name: 'Second proposal · 結果を確認', exact: true });
@@ -1768,7 +1769,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       const log = page.getByRole('log', { name: '会話ログ' });
       await log.getByText('Earlier Director reply').waitFor();
       const goalsDrawer = page.getByRole('complementary', { name: 'Goals', exact: true });
-      expect(await goalsToggle.getAttribute('title')).toBe('Goals');
+      expect(await goalsToggle.getAttribute('title')).toBe('Goalsを開く');
       expect((await goalsToggle.textContent())?.trim()).toBe('');
       async function dragGoals(distance: number) {
         const box = (await goalsToggle.boundingBox())!;
@@ -1785,6 +1786,8 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await dragGoals(-60);
       await goalsDrawer.waitFor();
       expect(await goalsToggle.getAttribute('aria-expanded')).toBe('true');
+      expect(await goalsToggle.getAttribute('title')).toBe('Goalsを閉じる');
+      expect(await goalsDrawer.getByRole('button', { name: '詳細を閉じる', exact: true }).count()).toBe(0);
       const drawerWidth = Number(await resizeRight.getAttribute('aria-valuenow'));
       await vi.waitFor(async () => {
         const tab = (await goalsToggle.boundingBox())!;
@@ -1847,7 +1850,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       const directorGeometry = (await log.boundingBox())!;
       const surfaceGeometry = (await surface.boundingBox())!;
       expect(directorGeometry.x + directorGeometry.width).toBeCloseTo(surfaceGeometry.x + surfaceGeometry.width, 0);
-      const managerTarget = left.getByRole('button', { name: 'Manager · Workspace', exact: true });
+      const managerTarget = left.getByRole('button', { name: 'Manager | Workspace', exact: true });
       await managerTarget.click();
       await page.getByRole('heading', { name: 'Manager · Workspace', exact: true }).waitFor();
       const managerGeometry = await log.boundingBox();
@@ -2011,7 +2014,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       expect(await send.isDisabled()).toBe(true);
 
       await pasteImage();
-      await page.getByRole('button', { name: 'Manager · Images', exact: true }).click();
+      await page.getByRole('button', { name: 'Manager | Images', exact: true }).click();
       await page.getByRole('heading', { name: 'Manager · Images', exact: true }).waitFor();
       expect(await preview.count()).toBe(0);
       await chat.click();
@@ -2051,7 +2054,8 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       const goalsDrawer = page.getByRole('complementary', { name: 'Goals', exact: true });
       await goalsDrawer.getByRole('button', { name: /Image review/u }).click();
       await goalsDrawer.getByRole('button', { name: 'Directorと相談', exact: true }).click();
-      await goalsDrawer.getByRole('button', { name: '詳細を閉じる', exact: true }).click();
+      await page.getByRole('button', { name: 'Goals', exact: true }).click();
+      await goalsDrawer.waitFor({ state: 'hidden' });
       const attachedGoal = page.locator('#composer').getByRole('button', { name: 'ゴール Image review', exact: true });
       await attachedGoal.waitFor();
       await composer.fill('Immediate image');
@@ -2156,7 +2160,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await send.click();
       await vi.waitFor(() => expect(sent[0]).toMatchObject({ kind: 'message', target: manager.id, goal: goal.id, text: 'Discuss before answering' }));
       await page.getByText('会話先', { exact: true }).click();
-      await page.getByRole('group', { name: '会話相手' }).getByRole('button', { name: 'Manager · Different', exact: true }).click();
+      await page.getByRole('group', { name: '会話相手' }).getByRole('button', { name: 'Manager | Different', exact: true }).click();
       await composer.fill('Different workspace chat');
       await send.click();
       await vi.waitFor(() => expect(sent[1]).toMatchObject({ kind: 'message', target: other.id, text: 'Different workspace chat' }));
@@ -2274,7 +2278,8 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await page.getByText('検証済み', { exact: true }).waitFor();
       await page.getByRole('status').filter({ hasText: 'Second proposal verified' }).waitFor();
       expect(await approve.isEnabled()).toBe(true);
-      await goalsDrawer.getByRole('button', { name: '詳細を閉じる', exact: true }).click();
+      await page.getByRole('button', { name: 'Goals', exact: true }).click();
+      await goalsDrawer.waitFor({ state: 'hidden' });
       expect(await page.getByRole('button', { name: '添付を外す', exact: true }).count()).toBe(0);
       expect(await composer.inputValue()).toBe('Keep this draft');
       expect(commands).toEqual([{ kind: 'verify-proposal-quint', target: 'director', proposalId: second.proposalId,
@@ -2402,7 +2407,10 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       const inboxNavigation = nav.getByRole('button', { name: /^Inbox/u });
       await nav.getByRole('button', { name: /^Inbox 1/u }).waitFor();
       await inboxNavigation.getByText('新着通知', { exact: true }).waitFor();
-      for (const width of [320, 360, 375, 381, 390, 421]) {
+      for (const label of ['Chat', 'Board', 'Agents', /^Inbox/u]) {
+        expect(await nav.getByRole('button', { name: label, exact: true }).locator('svg[aria-hidden="true"]').count()).toBe(1);
+      }
+      for (const width of [320, 328, 360, 375, 381, 390, 421]) {
         await page.setViewportSize({ width, height: 760 });
         expect(await page.locator('html').evaluate((element) => 'scrollWidth' in element ? element.scrollWidth : null)).toBe(width);
         const goalsBox = (await goalsList.boundingBox())!;
@@ -2659,12 +2667,124 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await page.clock.runFor(4_000);
       await goals.getByRole('heading', { name: goal.title }).waitFor({ state: 'hidden' });
       await goals.getByText('Earlier goal title · Example repository', { exact: true }).waitFor();
-      await goals.getByRole('button', { name: '詳細を閉じる', exact: true }).click();
+      await page.getByRole('button', { name: 'Goals', exact: true }).click();
+      await goals.waitFor({ state: 'hidden' });
       await page.getByRole('button', { name: 'Board', exact: true }).click();
       await page.getByText('確認待ちの操作 (1)', { exact: true }).click();
       await page.getByRole('button', { name: 'Earlier goal title · Example repository · 一時停止 · 結果を確認', exact: true }).click();
       await vi.waitFor(() => expect(goalChecks).toBe(1));
       expect(goalPosts).toBe(1);
+    } finally {
+      await closeBrowserFixture(browser, server);
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  browserRegressionTest('confirms deletion of a finished goal without deleting a revised or different goal', async () => {
+    const executablePath = browserExecutablePath();
+    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
+    const directory = mkdtempSync(join(tmpdir(), 'takt-browser-goal-deletion-'));
+    let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+    let browser: Browser | undefined;
+    try {
+      server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
+      const origin = await listenWebUiServer(server, 0);
+      browser = await chromium.launch({ executablePath, headless: true });
+      const page = await browser.newPage({ viewport: { width: 390, height: 760 } });
+      page.setDefaultTimeout(10_000);
+      await pauseBrowserClock(page);
+      const manager = { id: `manager-${'a'.repeat(64)}`, name: 'example', repositories: [{ id: 'repo', name: 'example' }] };
+      const finished: Goal = { id: '1'.repeat(64), goalId: '10000000-0000-4000-8000-000000000001', managerId: manager.id,
+        repository: 'example', repositoryId: 'repo', title: 'Same finished goal', objective: 'Finished goal objective',
+        lane: 'done', executionStatus: 'aborted', deletionVersion: 'a'.repeat(64) };
+      const active: Goal = { ...finished, id: '2'.repeat(64), goalId: randomUUID(), title: 'Active goal',
+        lane: 'work', executionStatus: 'active', deletionVersion: undefined };
+      const duplicate = { ...finished, id: '3'.repeat(64), goalId: '10000000-0000-4000-8000-000000000002', deletionVersion: 'c'.repeat(64) };
+      let current = finished;
+      let supported = false;
+      let failure = true;
+      const decisions: unknown[] = [];
+      const receipts: { target: string; operationId: string; eventId: string; status: string }[] = [];
+      await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => {
+        const state: DashboardState = { inventory: { managers: [manager], goals: [current, duplicate, active], inquiries: [], running: false, incomplete: false },
+          preparedNotices: [], directorGoalDeletion: supported ? true : undefined, webOperationIds: true,
+          conversation: { messages: [], next: null, running: false, incomplete: false, proposals: [] } };
+        return route.fulfill({ json: state });
+      });
+      await page.route('**/api/director/commands', (route) => {
+        decisions.push(route.request().postDataJSON());
+        const receipt = { target: 'director', operationId: randomUUID(), eventId: randomUUID(), status: 'pending' };
+        receipts.push(receipt);
+        return route.fulfill({ status: 202, json: receipt });
+      });
+      await page.route(/\/api\/director\/operation\?/u, (route) => {
+        const { target, operationId, eventId } = receipts.at(-1)!;
+        expect(Object.fromEntries(new URL(route.request().url()).searchParams)).toEqual({ target, id: operationId, eventId });
+        return route.fulfill({ json: failure ? { status: 'failed', message: 'A task still prevents deletion.' }
+          : { status: 'completed', message: 'Finished goal was deleted.' } });
+      });
+      await page.goto(origin);
+      await page.getByRole('button', { name: 'Goals', exact: true }).click();
+      const panel = page.getByRole('complementary', { name: 'Goals', exact: true });
+      const unavailable = panel.getByText('接続中の daemon では Web からゴールを削除できません。');
+      const remove = panel.getByRole('button', { name: 'ゴールを削除', exact: true });
+      await panel.getByRole('button', { name: /^Active goal/u }).click();
+      expect(await unavailable.count()).toBe(0);
+      expect(await remove.count()).toBe(0);
+      const completed = panel.getByText('完了 (2)', { exact: true });
+      await completed.click();
+      const sameTitle = panel.getByRole('button', { name: /^Same finished goal/u });
+      const selected = sameTitle.filter({ hasText: finished.goalId });
+      const other = sameTitle.filter({ hasText: duplicate.goalId });
+      await expect.poll(() => selected.count()).toBe(1);
+      expect(await other.count()).toBe(1);
+      const idBox = (await selected.getByText(`ID ${finished.goalId}`, { exact: true }).boundingBox())!;
+      expect(idBox.x + idBox.width).toBeLessThanOrEqual(390);
+      await selected.click();
+      await unavailable.waitFor();
+      supported = true;
+      await page.clock.runFor(4_000);
+      await remove.click();
+      const confirmation = page.getByRole('dialog', { name: 'ゴールを削除しますか？' });
+      await confirmation.getByRole('button', { name: 'キャンセル' }).and(page.locator(':focus')).waitFor();
+      expect(await confirmation.getByText(`ID ${finished.goalId}`, { exact: true }).isVisible()).toBe(true);
+      expect(await confirmation.getByText(`ID ${duplicate.goalId}`, { exact: true }).count()).toBe(0);
+      await page.keyboard.press('Escape');
+      await confirmation.waitFor({ state: 'hidden' });
+      await remove.and(page.locator(':focus')).waitFor();
+      await remove.click();
+      const submit = confirmation.getByRole('button', { name: '削除する', exact: true });
+      current = { ...finished, objective: 'Revised finished goal objective', deletionVersion: 'b'.repeat(64) };
+      await page.clock.runFor(4_000);
+      await confirmation.getByText('ゴールの情報が変わりました。内容を確認し直してください。').waitFor();
+      expect(await submit.isDisabled()).toBe(true);
+      expect(decisions).toEqual([]);
+      await confirmation.getByRole('button', { name: 'キャンセル' }).click();
+      await remove.click();
+      await confirmation.getByText('Same finished goal · example', { exact: true }).waitFor();
+      await confirmation.getByText(`ID ${finished.goalId}`, { exact: true }).waitFor();
+      await submit.click();
+      await panel.getByText('処理結果を確認しています。', { exact: true }).waitFor();
+      await page.clock.runFor(4_000);
+      await panel.getByText('A task still prevents deletion.').waitFor();
+      expect(await selected.isVisible()).toBe(true);
+      expect(await other.isVisible()).toBe(true);
+
+      failure = false;
+      await remove.click();
+      await submit.click();
+      await panel.getByText('処理結果を確認しています。', { exact: true }).waitFor();
+      await page.clock.runFor(4_000);
+      await panel.getByText('Finished goal was deleted.').waitFor();
+      expect(await selected.count()).toBe(0);
+      expect(await sameTitle.count()).toBe(1);
+      await sameTitle.click();
+      expect(await panel.getByText(`example · ${duplicate.goalId}`, { exact: true }).isVisible()).toBe(true);
+      await panel.getByRole('button', { name: /^Active goal/u }).click();
+      expect(await remove.count()).toBe(0);
+      expect(await panel.getByText('Finished goal was deleted.').count()).toBe(0);
+      expect(decisions).toEqual(Array.from({ length: 2 }, () => ({ kind: 'delete-goal', goal: finished.id,
+        confirmation: current.deletionVersion, clientOperationId: expect.stringMatching(/^[a-f0-9-]{36}$/u) })));
     } finally {
       await closeBrowserFixture(browser, server);
       rmSync(directory, { recursive: true, force: true });

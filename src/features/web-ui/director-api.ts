@@ -34,6 +34,7 @@ export const directorCommand = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('create-proposal'), clientOperationId }).strict(),
   z.object({ kind: z.literal('inquiry'), inquiry: opaqueId, text: text.optional(), report: z.enum(['completed', 'unable']).optional(), clientOperationId }).strict(),
   z.object({ kind: z.literal('goal-execution'), goal: opaqueId, action: z.enum(['pause', 'resume']), clientOperationId }).strict(),
+  z.object({ kind: z.literal('delete-goal'), goal: opaqueId, confirmation: opaqueId, clientOperationId }).strict(),
   z.object({ kind: z.literal('interrupt-response'), target: managerDestination, operationId: z.uuid(),
     generation: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER) }).strict(),
   z.object({ kind: z.literal('verify-proposal-quint'), target: destination, proposalId: z.uuid(), revision, clientOperationId }).strict(),
@@ -68,6 +69,7 @@ export type Goal = {
   lane: 'work' | 'merge' | 'done';
   attentionReasons?: readonly GoalAttention[];
   executionStatus: 'active' | 'paused' | 'aborted';
+  deletionVersion?: string;
   preparedPrNumber?: number;
   activity?: BoardActivity;
 };
@@ -134,6 +136,7 @@ export type ConversationPage = {
 export type DashboardState = {
   webOperationIds?: true;
   goalExecutionUnavailable?: true;
+  directorGoalDeletion?: true;
   inventory: Inventory;
   boardProposals?: readonly BoardProposal[];
   conversation?: ConversationPage;

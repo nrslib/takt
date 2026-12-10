@@ -1338,6 +1338,71 @@ function operationPath({ target, operationId, eventId }: Omit<z.infer<typeof rec
   return `operation?${new URLSearchParams({ target, id: operationId, eventId })}`;
 }
 
+it('deletes only a confirmed finished goal and retains the receipt after removing it', async () => {
+  const store = new GoalStore(repository);
+  const finished = await store.create({ ...goalRecord(), title: 'Goal completing during observation' });
+  const active = await store.create({ ...goalRecord(), id: randomUUID(), title: 'Active goal title' });
+  const updateBetweenReads = changeAfterDirectorSnapshot(() => store.update(finished.id, (goal) =>
+    ({ ...goal, executionStatus: 'aborted', title: 'Finished goal title' })));
+  const state = await json('state?board=1').finally(() => updateBetweenReads.mockRestore());
+  expect(state.directorGoalDeletion).toBe(true);
+  const listed = state.inventory.goals.find(({ goalId }) => goalId === finished.id);
+  const protectedGoal = state.inventory.goals.find(({ goalId }) => goalId === active.id);
+  if (listed?.deletionVersion === undefined || protectedGoal === undefined) throw new Error('The fixture goals were not projected');
+  expect(listed).toMatchObject({ lane: 'done', title: 'Finished goal title' });
+  expect(protectedGoal.deletionVersion).toBeUndefined();
+  const command = { kind: 'delete-goal', goal: listed.id, confirmation: listed.deletionVersion };
+  expect((await api('commands', command)).status).toBe(400);
+  expect((await api('commands', { ...command, goal: protectedGoal.id, clientOperationId: randomUUID() })).status).toBe(409);
+
+  const held = deferred<void>();
+  executionGate = held.promise;
+  try {
+    const client = await openTui(director);
+    expect(await client.submit({ kind: 'message', text: 'Hold Director turn' })).toMatchObject({ kind: 'accepted' });
+    const queued = await api('commands', { ...command, clientOperationId: randomUUID() });
+    expect(queued.status, await queued.clone().text()).toBe(202);
+    await store.update(finished.id, (goal) => ({ ...goal, objective: 'Updated after queued confirmation' }));
+    held.resolve();
+    await fixture.settled();
+    expect(await json(operationPath(receiptSchema.parse(await queued.json()))))
+      .toMatchObject({ status: 'failed', message: expect.stringMatching(/\S/u) });
+    expect(store.find(finished.id)?.objective).toBe('Updated after queued confirmation');
+  } finally { held.resolve(); }
+
+  expect((await api('commands', { ...command, clientOperationId: randomUUID() })).status).toBe(409);
+  const latest = (await json('state')).inventory.goals.find(({ id }) => id === listed.id)?.deletionVersion;
+  expect(latest).toMatch(/^[a-f0-9]{64}$/u);
+  expect(latest).not.toBe(command.confirmation);
+  const confirmed = { ...command, confirmation: latest, clientOperationId: randomUUID() };
+  const accepted = await api('commands', confirmed);
+  expect(accepted.status, await accepted.clone().text()).toBe(202);
+  const receipt = receiptSchema.parse(await accepted.json());
+  await fixture.settled();
+  expect(store.find(finished.id)).toBeUndefined();
+  expect(store.find(active.id)?.title).toBe(active.title);
+  expect(await json(operationPath(receipt))).toMatchObject({ status: 'completed' });
+  expect(await (await api(`acceptance?id=${confirmed.clientOperationId}&target=director`)).json()).toEqual({ status: 'accepted', receipt });
+  expect(await (await api('commands', confirmed)).json()).toEqual(receipt);
+  expect((await api('commands', { ...confirmed, confirmation: command.confirmation })).status).toBe(409);
+  expect((await api('commands', { ...confirmed, clientOperationId: randomUUID() })).status).toBe(404);
+});
+
+it('reports Web goal deletion as unavailable on a daemon without the authenticated capability', async () => {
+  const hello = useLegacyHello();
+  try {
+    const store = new GoalStore(repository);
+    const goal = await store.create({ ...goalRecord(), executionStatus: 'aborted' });
+    const state = await json('state');
+    expect(state.directorGoalDeletion).toBeUndefined();
+    const listed = state.inventory.goals.find(({ goalId }) => goalId === goal.id);
+    if (listed?.deletionVersion === undefined) throw new Error('The finished fixture goal was not projected');
+    const command = { kind: 'delete-goal', goal: listed.id, confirmation: listed.deletionVersion, clientOperationId: randomUUID() };
+    expect((await api('commands', command)).status).toBe(409);
+    expect(store.find(goal.id)).toBeDefined();
+  } finally { hello.mockRestore(); }
+});
+
 it('retrieves a queued answer by its receipt and leaves failed answers available for retry', async () => {
   const assignment = manager(repository);
   const target = conversationId(assignment);

@@ -30,6 +30,7 @@ export const ConversationCommandSchema = z.discriminatedUnion('kind', [
   }).strict()),
   ...(['abort_goal', 'delete_goal'] as const).map((kind) => z.object({ kind: z.literal(kind), goalId: id }).strict()),
   z.object({ kind: z.literal('delete_director_goal'), target: z.object({ managerId: z.string().regex(/^manager-[a-f0-9]{64}$/u),
-    repositoryDirectory: z.string().refine(isAbsolute), goalId: id }).strict() }).strict(),
+    repositoryDirectory: z.string().refine(isAbsolute), goalId: id }).strict(),
+    confirmation: z.string().regex(/^[a-f0-9]{64}$/u).optional() }).strict(),
   z.object({ kind: z.literal('abort_turn'), operationId: id, generation: revision.optional() }).strict(),
 ]);

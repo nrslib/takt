@@ -13,7 +13,7 @@ import { z } from 'zod/v4';
 // The request ID is opaque to older daemons, which answer with the original owner-only response.
 export const DIRECTOR_HELLO_ID = 'director-readiness';
 const featureSchema = z.object({ inheritAgentOverrides: z.boolean(), workerStatus: z.boolean(), webOperationIds: z.literal(true).optional(),
-  quintProposalVerification: z.literal(true).optional(), proposalIssueChoice: z.literal(true).optional(), proposalDiscussion: z.literal(true).optional() });
+  quintProposalVerification: z.literal(true).optional(), proposalIssueChoice: z.literal(true).optional(), proposalDiscussion: z.literal(true).optional(), directorGoalDeletion: z.literal(true).optional() });
 const helloResponse = z.object({ protocolVersion: z.literal(1), type: z.literal('response'), requestId: z.string(),
   result: z.object({ owner: DaemonIpcStateSchema.shape.owner, features: featureSchema.optional() }).strict() }).strict();
 const negotiatedFeatures = new WeakMap<Socket, z.infer<typeof featureSchema>>();
