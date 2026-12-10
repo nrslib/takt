@@ -1,6 +1,7 @@
 import { createElement } from 'react';
 import { render } from 'ink-testing-library';
 import { DirectorView } from '../features/director/DirectorView.js';
+import { directorNotificationTargetPrefix } from '../features/director/notificationDisplay.js';
 import type { AssistantCliOverrides } from '../core/config/provider-resolution.js';
 import type { TurnResult } from '../core/daemon/messages.js';
 import { buildRunPaths, buildRunPathsFromRunsDirectory } from '../core/workflow/run/run-paths.js';
@@ -41,7 +42,7 @@ import { GoalStore } from '../infra/goals/store.js';
 import { FileEventStore } from '../infra/daemon/eventStore.js';
 import { readDaemonOwner, writeDaemonOwner, type DaemonOwner } from '../infra/daemon/owner.js';
 import { readProcessOwner } from '../infra/daemon/process.js';
-import { DaemonNotifications } from '../infra/daemon/notifications.js';
+import { DaemonNotifications, managerResultNotificationId } from '../infra/daemon/notifications.js';
 import { DirectorManagerStateStore } from '../infra/director/managerState.js';
 import { conversationDaemon } from './helpers/conversation-daemon.js';
 import { deferred, humanTurnText } from './helpers/daemon-turn.js';
@@ -77,6 +78,7 @@ let dispatcher: TaskDispatcher;
 let executionGate: Promise<void> | undefined;
 let remoteGeneration: string;
 type TurnOutput = Awaited<ReturnType<PreparedConversationRuntime['executor']['execute']>>;
+let executeDirectorEvent: PreparedConversationRuntime['executor']['execute'] | undefined;
 const proposalResponses = new Map<string, Pick<TurnOutput, 'summary' | 'proposalAction'>>();
 const prompted = vi.fn<(text: string) => void>();
 const receivedImages = vi.fn<(images: Buffer[]) => void>();
@@ -97,6 +99,7 @@ beforeEach(async () => {
   receivedImages.mockClear();
   proposalResponses.clear();
   executionGate = undefined;
+  executeDirectorEvent = undefined;
   remoteGeneration = randomUUID();
   repository = join(directory, 'project');
   alternateRepository = join(directory, 'alternate');
@@ -111,6 +114,7 @@ beforeEach(async () => {
         executed(overrides?.model, input.sessionId);
         await executionGate;
         if (input.imageAttachments !== undefined) receivedImages(await Promise.all(input.imageAttachments.map(({ path }) => readFile(path))));
+        if (input.eventTurn === true && executeDirectorEvent !== undefined) return executeDirectorEvent(input);
         const humanText = humanTurnText(input.prompt);
         prompted(humanText);
         const text = humanText.split('\n').at(-1);
@@ -1199,6 +1203,108 @@ it('paginates the saved user and assistant messages together in groups of ten', 
   expect(expiredPage).toMatchObject({ clearedThrough: afterClear.clearedThrough, messages: [], next: null });
 });
 
+it.each(['current', 'legacy'] as const)('shows saved Director reports in their conversation turns over %s IPC', async (ipcFormat) => {
+  const notifications = new DaemonNotifications(directory);
+  const signal = new AbortController().signal;
+  const directorId = conversationId(director);
+  const managerId = conversationId(manager(repository));
+  const legacySnapshot = new Set<string>();
+  if (ipcFormat === 'legacy') {
+    const displayEvent = z.looseObject({ kind: z.literal('display_event'), event: z.looseObject({ id: z.string() }),
+      directorNotificationRecordedAt: z.string(), directorNotice: z.unknown() });
+    async function* withoutAttribution(items: AsyncIterable<unknown>): AsyncGenerator<unknown> {
+      for await (const item of items) {
+        const parsed = displayEvent.safeParse(item);
+        if (!parsed.success) {
+          yield item;
+          continue;
+        }
+        const { directorNotice: _attribution, ...legacyItem } = parsed.data;
+        legacySnapshot.add(legacyItem.event.id);
+        yield legacyItem;
+      }
+    }
+    const transfer = conversationFrames.conversationTransferFrames;
+    const wire = vi.spyOn(conversationFrames, 'conversationTransferFrames').mockImplementation((id, metadata, purpose, items) =>
+      transfer(id, metadata, purpose, id === directorId && purpose === 'snapshot' ? withoutAttribution(items) : items));
+    onTestFinished(() => { wire.mockRestore(); });
+  }
+  const tui = await openTui(director);
+  await openTui(manager(repository));
+
+  const reportTurn = async (body: string, outcome: 'legacy' | 'completed' | 'failed') => {
+    const target = { managerId, cwd: repository, goalId: randomUUID() };
+    const message = outcome === 'completed' ? directorNotificationTargetPrefix(target) + body : body;
+    const delegationId = randomUUID();
+    const id = managerResultNotificationId(delegationId);
+    executeDirectorEvent = async (input) => {
+      if (outcome !== 'legacy') {
+        expect(await input.requestDaemon?.({ kind: 'notify_director', notificationId: randomUUID(), message,
+          ...(outcome === 'completed' ? { subject: { key: id, state: 'completed', target } } : {}) }))
+          .toMatchObject({ kind: 'notification_saved', notificationId: id });
+      }
+      if (outcome === 'failed') throw new Error('Report processing stopped');
+      return { message: 'Internal Director output', summary: null, sessionId: 'test', assignment: input.assignment };
+    };
+    const eventId = randomUUID();
+    const admitted = await fixture.dispatcher.accept({ eventId, requestId: eventId, conversationId: directorId,
+      source: 'daemon', occurredAt: new Date().toISOString(),
+      event: { kind: 'manager_result', managerId, operationId: delegationId, outcome: 'completed' } });
+    if (admitted.kind !== 'accepted') throw new Error(`Could not admit Manager result: ${JSON.stringify(admitted)}`);
+    await fixture.settled();
+    if (outcome === 'legacy') {
+      await notifications.save({ id, message, turnOperationId: admitted.operationId }, signal);
+    }
+    return admitted.operationId;
+  };
+
+  const legacyText = '**Earlier report**';
+  const legacy = await reportTurn(legacyText, 'legacy');
+  for (let index = 1; index <= 5; index++) {
+    expect(await tui.submit({ kind: 'message', text: `Question ${index}` })).toMatchObject({ kind: 'accepted' });
+    await fixture.settled();
+  }
+  const completedText = '## Director report\n\n- First finding\n- Second finding';
+  const completed = await reportTurn(completedText, 'completed');
+  const failedText = '## Saved before failure\n\nReport findings';
+  const failed = await reportTurn(failedText, 'failed');
+  const preparedId = 'prepared-pr-' + 'a'.repeat(64);
+  await notifications.save({ id: preparedId, conversationId: directorId, message: 'Prepared separately' }, signal);
+  const rawId = managerResultNotificationId(randomUUID());
+  await notifications.save({ id: rawId, message: 'Internal Manager output' }, signal);
+  await notifications.save({ id: managerResultNotificationId(randomUUID()), message: 'Unmatched report', turnOperationId: randomUUID() }, signal);
+
+  const reopened = await openTui(director);
+  const lastResult = reopened.getSnapshot().items.find((item) => item.kind === 'turn_result' && item.operationId === failed);
+  if (lastResult?.kind !== 'turn_result' || lastResult.result.kind !== 'error') throw new Error('The native turn failure was not recorded');
+  const { conversation: latest, preparedNotices } = await json('state?target=director');
+  expect(latest.messages.slice(-2)).toMatchObject([
+    { id: completed, role: 'assistant', speech: true, text: `project\n\n${completedText}` },
+    { id: failed, sequence: lastResult.acceptedSequence, role: 'assistant', speech: true,
+      text: `${failedText}\n\n${lastResult.result.message}` },
+  ]);
+  if (ipcFormat === 'legacy') expect(legacySnapshot.has(rawId)).toBe(true);
+  expect(latest.messages.at(-1)).not.toHaveProperty('operationNotice');
+  expect(preparedNotices?.map(({ id }) => id)).toEqual([preparedId]);
+  expect((await json('state?target=director')).conversation.messages).toEqual(latest.messages);
+  expect((await json('state?target=director&board=1')).conversation.messages).toEqual(latest.messages);
+  expect((await json(`state?target=${managerId}`)).conversation.messages).toEqual([]);
+
+  if (latest.next === null) throw new Error('Earlier report was not pageable');
+  const olderPath = `state?target=director&beforeSequence=${latest.next.sequence}&beforeRole=${latest.next.reply ? 'assistant' : 'user'}` as const;
+  const { conversation: earlier } = await json(olderPath);
+  expect(earlier.messages[0]).toMatchObject({ id: legacy, role: 'assistant', speech: true, text: legacyText });
+  expect(earlier.next).toBeNull();
+  expect([...earlier.messages, ...latest.messages].map(({ text }) => text).join('\n'))
+    .not.toMatch(/Internal (Director|Manager) output|Unmatched report|Prepared separately/u);
+
+  expect(await tui.submit({ kind: 'message', text: '/clear' })).toMatchObject({ kind: 'accepted' });
+  await fixture.settled();
+  expect((await json(olderPath)).conversation.messages).toEqual([]);
+  expect((await json('state?target=director')).conversation.messages
+    .filter(({ id }) => [legacy, completed, failed].includes(id))).toEqual([]);
+});
+
 it.each(['current', 'legacy'] as const)('consults only the exact stored prepared notification with the %s daemon', async (daemon) => {
   const notificationStore = new DaemonNotifications(directory);
   const signal = new AbortController().signal;
@@ -1385,6 +1491,10 @@ it('deletes only a confirmed finished goal and retains the receipt after removin
   expect(store.find(finished.id)).toBeUndefined();
   expect(store.find(active.id)?.title).toBe(active.title);
   expect(await json(operationPath(receipt))).toMatchObject({ status: 'completed' });
+  const history = (await json('state?target=director')).conversation.messages;
+  const result = history.find(({ id }) => id === receipt.operationId);
+  expect(result).toMatchObject({ role: 'assistant', operationNotice: true, text: expect.stringMatching(/\S/u) });
+  expect(result).not.toHaveProperty('speech');
   expect(await (await api(`acceptance?id=${confirmed.clientOperationId}&target=director`)).json()).toEqual({ status: 'accepted', receipt });
   expect(await (await api('commands', confirmed)).json()).toEqual(receipt);
   expect((await api('commands', { ...confirmed, confirmation: command.confirmation })).status).toBe(409);

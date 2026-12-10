@@ -245,8 +245,10 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
 #surface[data-view="conversation"] .composer textarea { max-height: min(28dvh, 240px); }
 #send-status:empty { display: none; }
 .message { display: grid; gap: 6px; line-height: 1.72; }
-.message[data-speech] + .message[data-speech] { position: relative; }
-.message[data-speech] + .message[data-speech]::before {
+.message[data-speech] + .message[data-speech],
+.message[data-operation-notice] + .message[data-operation-notice] { position: relative; }
+.message[data-speech] + .message[data-speech]::before,
+.message[data-operation-notice] + .message[data-operation-notice]::before {
   content: "";
   position: absolute;
   inset-block-start: -10px;

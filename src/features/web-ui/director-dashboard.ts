@@ -29,6 +29,7 @@ import { isPendingHumanQuestion } from '../manager/inquiryAnswer.js';
 import { snapshotItemKey } from '../manager/snapshotChanges.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitive-text.js';
 import { DirectorConversations } from './director-conversations.js';
+import { readDirectorReports } from './director-report-history.js';
 import { decodeDirectorImages } from './director-images.js';
 import type { PastedImage } from '../interactive/inlineImagePaste.js';
 import { destination, directorCommand, directorImageCommand, directorImageRequest, DIRECTOR_ID, opaqueId, revision, type AcceptanceResult, type CommandReceipt, type DashboardState, type DirectorOperationResult, type WorkerListing } from './director-api.js';
@@ -60,6 +61,7 @@ function managerIdentity(manager: ManagerAssignment) {
 export class DirectorDashboard {
   private readonly conversations: DirectorConversations;
   private readonly boardFiles = new DaemonDisplayFiles();
+  private notificationHistory?: { directory: string; store: DaemonNotifications };
 
   constructor(private readonly configDirectory: string) {
     this.conversations = new DirectorConversations(configDirectory);
@@ -87,9 +89,10 @@ export class DirectorDashboard {
     let conversation: DashboardState['conversation'];
     if (parsed.target !== undefined) {
       const assignment = parsed.target === DIRECTOR_ID ? director : this.assignment(inventory, parsed.target);
-      await this.verifyAssignment(assignment);
+      const { directory } = await this.verifyAssignment(assignment);
       const current = assignment === director ? snapshot : await this.conversations.read(assignment);
-      conversation = { ...conversationPage(current, parsed.before, inventory.goals, assignment === director && parsed.board === undefined ? notices : undefined),
+      const reports = assignment === director ? await readDirectorReports(snapshot, this.notificationStore(directory)) : undefined;
+      conversation = { ...conversationPage(current, parsed.before, inventory.goals, assignment === director && parsed.board === undefined ? notices : undefined, reports),
         ...(current.quintProposalVerification ? { quintProposalVerification: true } : {}),
         ...(current.proposalIssueChoice ? { proposalIssueChoice: true } : {}),
         ...(current.proposalDiscussion ? { proposalDiscussion: true } : {}) };
@@ -247,9 +250,16 @@ export class DirectorDashboard {
     }, webOperation);
   }
 
+  private notificationStore(directory: string): DaemonNotifications {
+    if (this.notificationHistory?.directory !== directory) {
+      this.notificationHistory = { directory, store: new DaemonNotifications(directory) };
+    }
+    return this.notificationHistory.store;
+  }
+
   private async noticeMessage(id: string, text: string): Promise<string> {
     const directory = await resolveDaemonConfigDirectory(this.configDirectory);
-    const notice = await new DaemonNotifications(directory).read(id);
+    const notice = await this.notificationStore(directory).read(id);
     if (notice === undefined || (notice.conversationId ?? conversationId(director)) !== conversationId(director)) {
       throw new DirectorDashboardError(404, '仕上げ通知を確認できません。');
     }
