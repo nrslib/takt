@@ -11,7 +11,7 @@ import { sanitizeRemoteFailureReason } from '../core/worker-pool/remoteFailure.j
 import { TaskStoppedError } from '../infra/task/taskStop.js';
 import { deferred } from './helpers/controlledDaemon.js';
 
-const doubles = vi.hoisted(() => ({ git: vi.fn(), text: vi.fn(), sequence: vi.fn(), sha: vi.fn(), goal: vi.fn(), event: vi.fn(), updateGoal: vi.fn() }));
+const doubles = vi.hoisted(() => ({ git: vi.fn(), text: vi.fn(), sequence: vi.fn(), sha: vi.fn(), goal: vi.fn(), event: vi.fn(), updateGoal: vi.fn(), lockWait: vi.fn() }));
 vi.mock('../infra/goals/git-command.js', () => ({ runGoalGit: doubles.git, resolveGoalBranchSha: doubles.sha, goalGitText: doubles.text }));
 vi.mock('../infra/task/remoteExecutionStore.js', () => ({ RemoteExecutionStore: class {
   constructor(_cwd: string, private readonly id: string) {}
@@ -23,7 +23,7 @@ vi.mock('../infra/task/remoteExecutionStore.js', () => ({ RemoteExecutionStore: 
 } }));
 vi.mock('../infra/goals/store.js', () => ({ GoalStore: class { getSync = doubles.goal; update = doubles.updateGoal; } }));
 vi.mock('../infra/goals/agreement-lock.js', () => ({ withGoalAgreementLock: async (_cwd: string, _goalId: string,
-  _signal: AbortSignal | undefined, action: () => Promise<unknown>) => action() }));
+  signal: AbortSignal | undefined, action: () => Promise<unknown>) => { await doubles.lockWait(signal); return action(); } }));
 vi.mock('../infra/goals/execution-lock.js', () => ({ withGoalExecutionLock: (_cwd: string, action: () => unknown) => action() }));
 vi.mock('../infra/goals/events.js', () => ({ saveManagerEvent: doubles.event }));
 vi.mock('../infra/workflow/live-intervention-store.js', () => ({ LiveInterventionFileStore: class {
@@ -37,6 +37,7 @@ beforeEach(() => {
   doubles.text.mockResolvedValue('b'.repeat(40));
   doubles.goal.mockReturnValue(goalRecord());
   doubles.updateGoal.mockImplementation(async (_id, update) => update(goalRecord()));
+  doubles.lockWait.mockResolvedValue(undefined);
 });
 afterEach(() => { vi.restoreAllMocks(); });
 
@@ -139,6 +140,20 @@ it('keeps a remote claim pending when its prepared agreement version changes dur
   expect(retry).toMatchObject({ kind: 'claim', assignment: { taskName: 'T' } });
   expect(prepareInput.mock.results.map(({ value }) => value)).toEqual([1, 2]);
   expect(f.state().tasks[0]!.status).toBe('running');
+});
+
+it('does not persist a remote claim when agreement-lock work passes the claim deadline', async () => {
+  const f = fixture();
+  const deadlineAt = Date.now() + 100;
+  doubles.lockWait.mockImplementation(async (signal: AbortSignal | undefined) => {
+    await new Promise<void>((resolve) => setTimeout(resolve, 125));
+    expect(signal?.aborted).toBe(true);
+  });
+
+  expect(await f.lifecycle.request(f.claim, 1, deadlineAt)).toEqual({ kind: 'claim', assignment: null });
+  expect(doubles.lockWait).toHaveBeenCalledOnce();
+  expect(f.state().tasks[0]).toMatchObject({ status: 'pending' });
+  expect(f.state().tasks[0]!.remote_assignment).toBeUndefined();
 });
 
 it.each(['https://example.test/repo.git', 'https://fixture:credential@example.test/repo.git'])(

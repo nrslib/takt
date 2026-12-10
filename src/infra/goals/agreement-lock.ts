@@ -6,6 +6,7 @@ export async function withGoalAgreementLock<T>(cwd: string, goalId: string, sign
   const path = await assertGoalAgreementLockPath(cwd, goalId);
   return new FileAsyncLock().exclusiveWithAcquisitionTimeout(path, async () => {
     await assertGoalFilePath(cwd, goalId);
+    signal?.throwIfAborted();
     return action();
   }, {
     signal: signal ?? new AbortController().signal, timeoutMs: 5000,

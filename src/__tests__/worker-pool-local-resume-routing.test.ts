@@ -23,6 +23,8 @@ const doubles = vi.hoisted(() => ({ git: vi.fn(), sha: vi.fn(), text: vi.fn(), g
 vi.mock('../infra/goals/git-command.js', () => ({ runGoalGit: doubles.git, resolveGoalBranchSha: doubles.sha, goalGitText: doubles.text }));
 vi.mock('../infra/goals/store.js', () => ({ GoalStore: class { getSync = doubles.goal; update = doubles.updateGoal; } }));
 vi.mock('../infra/goals/execution-lock.js', () => ({ withGoalExecutionLock: (_cwd: string, action: () => unknown) => action() }));
+vi.mock('../infra/goals/agreement-lock.js', () => ({ withGoalAgreementLock: async (_cwd: string, _goalId: string,
+  _signal: AbortSignal | undefined, action: () => Promise<unknown>) => action() }));
 vi.mock('../infra/goals/events.js', () => ({ saveManagerEvent: vi.fn() }));
 vi.mock('../infra/config/managerConfig.js', () => ({ resolveManagerConfig: doubles.config }));
 vi.mock('../infra/config/index.js', async (original) => ({

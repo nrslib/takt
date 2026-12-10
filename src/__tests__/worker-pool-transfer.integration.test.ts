@@ -114,6 +114,7 @@ it.each([
   { type: 'http', url: 'https://example.test/mcp', headers: { 'X-Key': '${env:MCP_ACCESS}:literal-token' } },
 ])('rejects fixed MCP credentials before creating input files: %j', async (server) => {
   const f = fixture();
+  const goal = await createTestGoal(f.cwd);
   rmSync(join(f.directory, 'input-manifest.json'));
   mkdirSync(join(f.cwd, '.takt/workflows'), { recursive: true });
   writeFileSync(join(getGlobalConfigDir(), 'config.yaml'), 'provider: mock\n');
@@ -123,7 +124,7 @@ it.each([
   let diagnostic = '';
   try {
     prepareRemoteExecutionInput(f.cwd, TaskRecordSchema.parse({ name: 'T', status: 'pending', content: 'work',
-      workflow: 'root', created_at: new Date().toISOString(), started_at: null, completed_at: null }), f.executionId);
+      workflow: 'root', goal_id: goal.id, created_at: new Date().toISOString(), started_at: null, completed_at: null }), f.executionId);
   } catch (error) { diagnostic = String(error); }
   expect(diagnostic).toMatch(/MCP/);
   expect(diagnostic).not.toContain('literal-token');
@@ -138,6 +139,7 @@ it.each([
 
 it('transfers unexpanded MCP references and resolves only worker credentials, including header reference metadata', async () => {
   const f = fixture();
+  const goal = await createTestGoal(f.cwd);
   mkdirSync(join(f.cwd, '.takt/workflows'), { recursive: true });
   writeFileSync(join(getGlobalConfigDir(), 'config.yaml'), 'provider: mock\n');
   writeFileSync(join(f.cwd, '.takt/workflows/root.yaml'), 'name: root\nsteps:\n  - name: work\n    instruction: Work\n    rules:\n      - condition: when(true)\n        next: COMPLETE\n');
@@ -155,7 +157,7 @@ it('transfers unexpanded MCP references and resolves only worker credentials, in
   vi.stubEnv('MCP_TOKEN', 'daemon-secret'); vi.stubEnv('DD_ACCESS_TOKEN', 'daemon-header-secret');
   writeFileSync(join(f.cwd, '.takt/runtime.yaml'), JSON.stringify({ version: 1, mcp: { servers } }));
   invalidateGlobalConfigCache();
-  prepareRemoteExecutionInput(f.cwd, TaskRecordSchema.parse({ name: 'T', status: 'pending', content: 'work', workflow: 'root',
+  prepareRemoteExecutionInput(f.cwd, TaskRecordSchema.parse({ name: 'T', status: 'pending', content: 'work', workflow: 'root', goal_id: goal.id,
     created_at: new Date().toISOString(), started_at: null, completed_at: null }), f.executionId);
   const chunk = Buffer.from(await f.store.inputChunk('execution.json', 0), 'base64').toString();
   expect(chunk).not.toContain('daemon-secret'); expect(chunk).not.toContain('daemon-header-secret');
@@ -190,12 +192,13 @@ it('transfers unexpanded MCP references and resolves only worker credentials, in
 
 it.each([{}, { path: '/daemon/opencode' }])('transfers daemon OpenCode selection without probing the CLI: %j', async (openCode) => {
   const f = fixture();
+  const goal = await createTestGoal(f.cwd);
   mkdirSync(join(f.cwd, '.takt/workflows'), { recursive: true });
   writeFileSync(join(getGlobalConfigDir(), 'config.yaml'), 'provider: mock\n');
   writeFileSync(join(f.cwd, '.takt/workflows/root.yaml'), 'name: root\nsteps:\n  - name: work\n    instruction: Work\n    rules:\n      - condition: when(true)\n        next: COMPLETE\n');
   vi.stubEnv('TAKT_OPENCODE_PATH', 'path' in openCode ? openCode.path : undefined);
   invalidateGlobalConfigCache();
-  prepareRemoteExecutionInput(f.cwd, TaskRecordSchema.parse({ name: 'T', status: 'pending', content: 'work', workflow: 'root',
+  prepareRemoteExecutionInput(f.cwd, TaskRecordSchema.parse({ name: 'T', status: 'pending', content: 'work', workflow: 'root', goal_id: goal.id,
     created_at: new Date().toISOString(), started_at: null, completed_at: null }), f.executionId);
   const input = RemoteExecutionInputSchema.parse(JSON.parse(Buffer.from(await f.store.inputChunk('execution.json', 0), 'base64').toString()));
   expect(input).toMatchObject({ openCode });
@@ -219,12 +222,13 @@ it.each(executionLimitCases.flatMap(([field, variable, value]) => [
   { field, variable, value }, { field, variable, value: undefined },
 ]))('transfers daemon OpenCode execution setting $field=$value', async ({ field, variable, value }) => {
   const f = fixture();
+  const goal = await createTestGoal(f.cwd);
   mkdirSync(join(f.cwd, '.takt/workflows'), { recursive: true });
   writeFileSync(join(getGlobalConfigDir(), 'config.yaml'), 'provider: mock\n');
   writeFileSync(join(f.cwd, '.takt/workflows/root.yaml'), 'name: root\nsteps:\n  - name: work\n    instruction: Work\n    rules:\n      - condition: when(true)\n        next: COMPLETE\n');
   vi.stubEnv(variable, value);
   invalidateGlobalConfigCache();
-  prepareRemoteExecutionInput(f.cwd, TaskRecordSchema.parse({ name: 'T', status: 'pending', content: 'work', workflow: 'root',
+  prepareRemoteExecutionInput(f.cwd, TaskRecordSchema.parse({ name: 'T', status: 'pending', content: 'work', workflow: 'root', goal_id: goal.id,
     created_at: new Date().toISOString(), started_at: null, completed_at: null }), f.executionId);
   const input = RemoteExecutionInputSchema.parse(JSON.parse(Buffer.from(await f.store.inputChunk('execution.json', 0), 'base64').toString()));
   expect(Reflect.get(input.openCode, field)).toBe(value);
@@ -237,6 +241,7 @@ it.each([
   { name: 'Authorization', header: '${MCP_SCHEME} ${env:MCP_ACCESS}', scheme: 'Bearer' },
 ])('transfers authentication scheme references and preserves provider-specific results: %j', async ({ name, header, scheme }) => {
   const f = fixture();
+  const goal = await createTestGoal(f.cwd);
   mkdirSync(join(f.cwd, '.takt/workflows'), { recursive: true });
   writeFileSync(join(getGlobalConfigDir(), 'config.yaml'), 'provider: mock\n');
   writeFileSync(join(f.cwd, '.takt/workflows/root.yaml'), 'name: root\nsteps:\n  - name: work\n    instruction: Work\n    rules:\n      - condition: when(true)\n        next: COMPLETE\n');
@@ -248,7 +253,7 @@ it.each([
   vi.stubEnv('MCP_ACCESS', 'daemon-secret');
   writeFileSync(join(f.cwd, '.takt/runtime.yaml'), JSON.stringify({ version: 1, mcp: { servers } }));
   invalidateGlobalConfigCache();
-  prepareRemoteExecutionInput(f.cwd, TaskRecordSchema.parse({ name: 'T', status: 'pending', content: 'work', workflow: 'root',
+  prepareRemoteExecutionInput(f.cwd, TaskRecordSchema.parse({ name: 'T', status: 'pending', content: 'work', workflow: 'root', goal_id: goal.id,
     created_at: new Date().toISOString(), started_at: null, completed_at: null }), f.executionId);
   const chunk = Buffer.from(await f.store.inputChunk('execution.json', 0), 'base64').toString();
   const input = RemoteExecutionInputSchema.parse(JSON.parse(chunk));
@@ -316,6 +321,7 @@ it.each([
   { name: 'X-Key', value: '${env:MCP_HEADER_ACCESS}:${env:MCP_HEADER_KEY}', variables: ['MCP_HEADER_ACCESS', 'MCP_HEADER_KEY'], delimiter: ':' },
 ])('transfers credential header references without changing their positions: %j', async ({ name, value, variables, delimiter }) => {
   const f = fixture();
+  const goal = await createTestGoal(f.cwd);
   mkdirSync(join(f.cwd, '.takt/workflows'), { recursive: true });
   writeFileSync(join(getGlobalConfigDir(), 'config.yaml'), 'provider: mock\n');
   writeFileSync(join(f.cwd, '.takt/workflows/root.yaml'), 'name: root\nsteps:\n  - name: work\n    instruction: Work\n    rules:\n      - condition: when(true)\n        next: COMPLETE\n');
@@ -326,7 +332,7 @@ it.each([
   for (const variable of variables) vi.stubEnv(variable, `daemon-secret-${variable}`);
   writeFileSync(join(f.cwd, '.takt/runtime.yaml'), JSON.stringify({ version: 1, mcp: { servers } }));
   invalidateGlobalConfigCache();
-  prepareRemoteExecutionInput(f.cwd, TaskRecordSchema.parse({ name: 'T', status: 'pending', content: 'work', workflow: 'root',
+  prepareRemoteExecutionInput(f.cwd, TaskRecordSchema.parse({ name: 'T', status: 'pending', content: 'work', workflow: 'root', goal_id: goal.id,
     created_at: new Date().toISOString(), started_at: null, completed_at: null }), f.executionId);
   const chunk = Buffer.from(await f.store.inputChunk('execution.json', 0), 'base64').toString();
   expect(chunk).not.toContain('daemon-secret');
@@ -392,6 +398,12 @@ function fixture() {
   const source = join(cwd, 'worker-run'); mkdirSync(source);
   const destination = join(cwd, '.takt/runs/test-run');
   return { cwd, executionId, directory, source, destination, store: new RemoteExecutionStore(cwd, executionId) };
+}
+
+async function createTestGoal(cwd: string) {
+  const goal = goalRecord();
+  await new GoalStore(cwd).create(goal);
+  return goal;
 }
 
 it('transfers and stages the complete goal agreement for a remote task', async () => {
@@ -699,6 +711,7 @@ it('transfers report versions through three nested workflow namespaces', async (
 
 it('prepares daemon settings, a child workflow and binary attachments without forwarding credentials or dropping empty directories', async () => {
   const f = fixture();
+  const goal = await createTestGoal(f.cwd);
   mkdirSync(join(f.cwd, '.takt/workflows'), { recursive: true });
   mkdirSync(join(f.cwd, '.takt/tasks/input/attachments/empty'), { recursive: true });
   writeFileSync(join(getGlobalConfigDir(), 'config.yaml'), 'provider: mock\nopenai_api_key: daemon-secret\n');
@@ -708,7 +721,7 @@ it('prepares daemon settings, a child workflow and binary attachments without fo
   writeFileSync(join(f.cwd, '.takt/tasks/input/order.md'), '# Daemon order\nRead `attachments/input.bin`.\n');
   const data = Buffer.from([0, 255, 128, 10]); writeFileSync(join(f.cwd, '.takt/tasks/input/attachments/input.bin'), data);
   invalidateGlobalConfigCache();
-  prepareRemoteExecutionInput(f.cwd, TaskRecordSchema.parse({ name: 'T', status: 'pending', task_dir: '.takt/tasks/input',
+  prepareRemoteExecutionInput(f.cwd, TaskRecordSchema.parse({ name: 'T', status: 'pending', task_dir: '.takt/tasks/input', goal_id: goal.id,
     workflow: 'root', created_at: new Date().toISOString(), started_at: null, completed_at: null }), f.executionId);
   const manifest = await f.store.inputManifest();
   expect(manifest.directories.some((path) => path.endsWith('/attachments/empty'))).toBe(true);
