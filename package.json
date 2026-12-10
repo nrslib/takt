@@ -274,8 +274,8 @@
     "@anthropic-ai/claude-agent-sdk": "0.3.300",
     "@openai/codex-sdk": "0.172.0",
     "@opencode/client": "2.2.5",
-    "@earendil-works/pi-ai": "1.8.0",
-    "@earendil-works/pi-coding-agent": "1.8.0",
+    "@earendil-works/pi-ai": "1.9.0",
+    "@earendil-works/pi-coding-agent": "1.9.0",
     "marked": "18.0.11"
   },
   "bundleDependencies": [
@@ -289,11 +289,11 @@
     "@informalsystems/quint": {
       "tar": "8.1.2"
     },
-    "@earendil-works/pi-agent-core": "1.8.0",
-    "@earendil-works/pi-codemode": "1.8.0",
-    "@earendil-works/pi-mcp": "1.8.0",
-    "@earendil-works/pi-telemetry": "1.8.0",
-    "@earendil-works/pi-tui": "1.8.0",
+    "@earendil-works/pi-agent-core": "1.9.0",
+    "@earendil-works/pi-codemode": "1.9.0",
+    "@earendil-works/pi-mcp": "1.9.0",
+    "@earendil-works/pi-telemetry": "1.9.0",
+    "@earendil-works/pi-tui": "1.9.0",
     "@earendil-works/pi-coding-agent": {
       "undici": "8.12.4"
     },
