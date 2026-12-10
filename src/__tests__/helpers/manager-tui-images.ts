@@ -33,6 +33,19 @@ function mountImages() {
   return { app, client, onExit, cwd };
 }
 
+function listDirectoryEntries(root: string): string[] {
+  const entries: string[] = [];
+  const visit = (directory: string, parent: string): void => {
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      const relativePath = parent === '' ? entry.name : join(parent, entry.name);
+      entries.push(relativePath);
+      if (entry.isDirectory()) visit(join(directory, entry.name), relativePath);
+    }
+  };
+  visit(root, '');
+  return entries.sort();
+}
+
 function osc(data: Buffer, declaredSize = data.length): string {
   return `1337;File=inline=1;size=${declaredSize}:${data.toString('base64')}\x07`;
 }
@@ -240,7 +253,7 @@ it.each(['clipboard', 'split OSC'] as const)('rejects symlinked temporary image 
     const parent = component === '.takt' ? context.cwd : join(context.cwd, '.takt', ...(component === 'images' ? ['tmp'] : []));
     mkdirSync(parent, { recursive: true });
     symlinkSync(component === '.takt' ? '.' : target, join(parent, component), 'dir');
-    const before = readdirSync(target, { recursive: true });
+    const before = listDirectoryEntries(target);
     context.app.stdin.write('確認');
     await waitFor(() => expect(promptFrame(context)).toContain('確認'));
 
@@ -251,7 +264,7 @@ it.each(['clipboard', 'split OSC'] as const)('rejects symlinked temporary image 
     }
     await waitFor(() => expect(context.app.lastFrame()).toContain(getLabel('tui.errors.imagePasteFailed', 'en')));
     expect(promptFrame(context)).toContain(gesture === 'clipboard' ? '確認' : '確認末尾');
-    expect(readdirSync(target, { recursive: true })).toEqual(before);
+    expect(listDirectoryEntries(target)).toEqual(before);
     expect(context.client.prepareImage).not.toHaveBeenCalled();
     context.app.stdin.write(ENTER);
     await waitFor(() => expect(context.client.commands()).toEqual([{ kind: 'message', text: gesture === 'clipboard' ? '確認' : '確認末尾' }]));

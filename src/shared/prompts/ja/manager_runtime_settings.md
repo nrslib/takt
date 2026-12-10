@@ -1,12 +1,8 @@
 ## 現在の担当と設定
 
-以下はコードが解決した担当リポジトリと実行設定です。会話やイベントの対象をこの担当と照合して判断します。workspace では、担当する各リポジトリの形式仕様設定を配列で示します。
+以下はコードが解決した担当リポジトリと実行設定です。会話やイベントの対象をこの担当と照合して判断します。
 
 Repository: {{repository}}
-
-Formal specification configuration: {{specificationConfiguration}}
-
-形式仕様の mode は登録時に用意する仕様の種類、comments は仕様中のコメントの扱いを示します。
 
 Repository manager.main_merge: {{mainMerge}}
 

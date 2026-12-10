@@ -559,6 +559,7 @@ export type AutoRoutingEstimatorSource = 'injected' | 'engine-default' | 'absent
 export interface WorkflowEngineOptions extends PrMergeOptions {
   /** Saved goal specifications staged at the run boundary; inherited by child workflows. */
   goalSpecificationPaths?: readonly string[];
+  stagedQuintReplay?: import('../models/machine-check-types.js').StagedQuintReplay;
   toolDisplayMode?: ToolActivityDisplayMode;
   streamQuiet?: boolean;
   abortSignal?: AbortSignal;

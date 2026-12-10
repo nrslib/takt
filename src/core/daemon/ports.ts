@@ -1,5 +1,5 @@
 import type { ManagerResultEvent } from './managerResult.js';
-import type { AcceptedEvent, Admission, ControlEvent, ControlReceipt, EventInput } from './events.js';
+import type { AcceptedEvent, Admission, ControlEvent, ControlReceipt, EventInput, TurnEvent } from './events.js';
 import type { DaemonStateRequest, DaemonStateReply } from './processProtocol.js';
 import type { ConversationSnapshot, RuntimeMessage, TurnIdentity, TurnOutcome, TurnResult, TurnStart } from './messages.js';
 import type { ConversationProgress } from '../../shared/types/conversation-activity.js';
@@ -53,7 +53,7 @@ export interface ConversationTurns {
 
 /** daemon の保存所有者。apply は turn と change.operationId で冪等にする。 */
 export interface ConversationOwner {
-  begin(turn: TurnIdentity): Promise<void>;
+  begin(turn: TurnIdentity, event: TurnEvent): Promise<void>;
   inquiry(notice: import('./messages.js').InquiryNotice): Promise<void>;
   apply(result: TurnResult): Promise<void>;
   deliverSettledResult?(result: TurnResult): Promise<void>;
@@ -76,7 +76,9 @@ export interface TurnRunner {
  */
 export interface DaemonStateOwner {
   handle(turn: TurnIdentity, request: DaemonStateRequest, signal: AbortSignal,
-    context?: ManagerResultEvent | { kind: 'human_instruction'; occurredAt: string } | { kind: 'human_approval'; proposalId: string; revision: number; occurredAt?: string }): Promise<DaemonStateReply>;
+    context?: ManagerResultEvent | { kind: 'human_instruction'; occurredAt: string } | {
+      kind: 'human_approval'; proposalId: string; revision: number; occurredAt?: string; createIssue?: true
+    }): Promise<DaemonStateReply>;
 }
 
 /** 進捗・終了と、daemon が所有する限定状態の操作だけを受ける。 */

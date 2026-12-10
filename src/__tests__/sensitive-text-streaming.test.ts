@@ -142,6 +142,16 @@ describe('sensitiveText', () => {
     expect(redactor.write('remaining-part\n', {})).toBe('remaining-part\n');
   });
 
+  it('preserves a known secret match across the oversized-line boundary', () => {
+    const redactor = createSensitiveTextStreamRedactor();
+    const secret = 'ghp_' + 'A'.repeat(35) + 'g';
+    const first = redactor.write('x'.repeat(10_001) + 'ghp_', { token: secret });
+    const rest = redactor.write(secret.slice(4) + '\n', { token: secret });
+
+    expect(first + rest).toBe('x'.repeat(10_001) + '[REDACTED]\n');
+    expect(first + rest).not.toContain(secret.slice(0, -1));
+  });
+
   it.each(['PRIVATE KEY', 'RSA PRIVATE KEY', 'OPENSSH PRIVATE KEY'])('holds a complete %s block until its closing marker', (label) => {
     const redactor = createSensitiveTextStreamRedactor();
     expect(redactor.write(`before\n-----BEGIN ${label}-----\n`, {})).toBe('before\n');
@@ -246,6 +256,42 @@ describe('sensitiveText', () => {
     expect(buffer.write('xab', { token: 'abc' }, ['abc']).text).toBe('');
     const commit = buffer.write('cx\n', {}, ['abc']);
     expect(maskSensitiveRanges(commit.text, commit.ranges)).toBe('x[REDACTED]x\n');
+  });
+
+  it('masks short configured values in previews with substring matching and keeps safe progress', () => {
+    const buffer = new SensitiveTextStreamBuffer();
+    buffer.write('Compiling zab', { token: 'ab' }, ['ab']);
+    expect(buffer.preview({}, ['ab'])).toBe('Compiling z[REDACTED]');
+    buffer.write('z', {}, ['ab']);
+    expect(buffer.preview({}, ['ab'])).toBe('Compiling z[REDACTED]z');
+  });
+
+  it('does not split configured substring secrets at an oversized-line boundary', () => {
+    const redactor = createSensitiveTextStreamRedactor();
+    const secret = `credential-${'x'.repeat(30)}`;
+    const text = `${'x'.repeat(10_001)}${secret}tail`;
+
+    const committed = redactor.write(text, {}, [secret]);
+    const remainder = redactor.flush({}, [secret]);
+
+    expect(committed).toBe('x'.repeat(10_001));
+    expect(remainder).toBe('[REDACTED]tail');
+    expect(`${committed}${remainder}`).not.toContain(secret);
+  });
+
+  it('keeps assignment context until an oversized value has been masked', () => {
+    const buffer = new SensitiveTextStreamBuffer();
+    const secret = `fixture-${'s'.repeat(40)}`;
+    const text = `${'x'.repeat(9_950)} password=${secret}${'B'.repeat(100)}`;
+
+    const commit = buffer.write(text, { token: secret });
+    const preview = buffer.preview({});
+    const tail = buffer.flush({});
+    const output = maskSensitiveRanges(commit.text, commit.ranges) + preview + maskSensitiveRanges(tail.text, tail.ranges);
+
+    expect(output).toContain('password=[REDACTED]');
+    expect(output).not.toContain(secret);
+    expect(output).not.toContain('B'.repeat(100));
   });
 
   it('masks each known multiline value line even when followed by unrelated text', () => {

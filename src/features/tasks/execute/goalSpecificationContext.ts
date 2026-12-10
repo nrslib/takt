@@ -1,13 +1,16 @@
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import type { StagedQuintReplay } from '../../../core/models/machine-check-types.js';
+import { QUINT_MODEL_FILE, QUINT_TRACE_FILE, quintArtifactSha256, verifyQuintReplaySource } from '../../../shared/utils/quint-trace.js';
 import type { RunPaths } from '../../../core/workflow/run/run-paths.js';
+import type { GoalSpecifications } from '../../../infra/goals/schema.js';
 import { GoalStore } from '../../../infra/goals/store.js';
 import { goalAgreement } from '../../../infra/goals/revision.js';
 import { getErrorMessage } from '../../../shared/utils/error.js';
 
 const specificationFiles = {
   gherkin: 'gherkin.feature',
-  quint: 'quint.qnt',
+  quint: QUINT_MODEL_FILE,
   alloy: 'alloy.als',
 } as const;
 
@@ -15,30 +18,48 @@ export function stageGoalSpecificationsForExecution(
   projectCwd: string,
   goalId: string | undefined,
   runPaths: RunPaths,
-): string[] {
-  if (goalId === undefined) return [];
-  const goal = new GoalStore(projectCwd).getSync(goalId);
-  const { specifications } = goal;
-  const agreementPath = join(runPaths.contextTaskAbs, 'goal-agreement.json');
+  snapshot?: GoalSpecifications,
+): { paths: string[]; quintReplay?: StagedQuintReplay } {
+  const goal = goalId === undefined ? undefined : new GoalStore(projectCwd).getSync(goalId);
+  const specifications = snapshot ?? goal?.specifications;
   const directory = join(runPaths.contextTaskAbs, 'specifications');
+  const agreementPath = goal === undefined ? undefined : join(runPaths.contextTaskAbs, 'goal-agreement.json');
   const files = (Object.keys(specificationFiles) as (keyof typeof specificationFiles)[])
     .flatMap((notation) => {
       const content = specifications?.[notation];
       return content === undefined ? [] : [{ path: join(directory, specificationFiles[notation]), content }];
     });
+  let quintReplay: StagedQuintReplay | undefined;
+  const quint = specifications?.quint;
+  const quintTrace = specifications?.quintTrace;
+  if (quintTrace !== undefined) {
+    if (quint === undefined) throw new Error('An approved Quint trace requires a Quint specification.');
+    verifyQuintReplaySource(quintTrace, quint);
+    quintReplay = {
+      model: { path: join(directory, specificationFiles.quint), sha256: quintArtifactSha256(quint) },
+      trace: { path: join(directory, QUINT_TRACE_FILE), sha256: quintArtifactSha256(quintTrace) },
+    };
+  }
+  if (goal === undefined && files.length === 0) return { paths: [] };
   try {
     mkdirSync(runPaths.contextTaskAbs, { recursive: true });
-    writeFileSync(agreementPath, JSON.stringify({ goalId, acceptanceCriteriaVersion: goal.acceptanceCriteriaVersion, ...goalAgreement(goal) }, null, 2), 'utf8');
+    if (goal !== undefined && agreementPath !== undefined) {
+      writeFileSync(agreementPath, JSON.stringify({ goalId: goal.id, acceptanceCriteriaVersion: goal.acceptanceCriteriaVersion, ...goalAgreement(goal) }, null, 2), 'utf8');
+    }
     if (files.length > 0) mkdirSync(directory, { recursive: true });
     for (const file of files) writeFileSync(file.path, file.content, 'utf8');
+    if (quintReplay !== undefined && quintTrace !== undefined) {
+      writeFileSync(quintReplay.trace.path, quintTrace, { encoding: 'utf8', mode: 0o600 });
+    }
   } catch (error) {
     const cleanupErrors: unknown[] = [];
-    for (const path of [agreementPath, directory]) {
+    for (const path of [...(agreementPath === undefined ? [] : [agreementPath]), directory]) {
       try { rmSync(path, { recursive: true, force: true }); }
       catch (cleanupError) { cleanupErrors.push(cleanupError); }
     }
     if (cleanupErrors.length > 0) throw new AggregateError([error, ...cleanupErrors], getErrorMessage(error), { cause: error });
     throw error;
   }
-  return [agreementPath, ...files.map((file) => file.path)];
+  return { paths: [...(agreementPath === undefined ? [] : [agreementPath]), ...files.map((file) => file.path),
+    ...(quintReplay === undefined ? [] : [quintReplay.trace.path])], ...(quintReplay === undefined ? {} : { quintReplay }) };
 }

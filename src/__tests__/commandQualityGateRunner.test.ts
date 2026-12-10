@@ -6,6 +6,8 @@ import { formatCommandGateFailure } from '../core/workflow/quality-gates/command
 import { runCommandQualityGate } from '../core/workflow/quality-gates/commandGateRunner.js';
 import { runQualityGates } from '../core/workflow/quality-gates/qualityGateRunner.js';
 import { makeStep } from './engine-test-helpers.js';
+import { withExecutionEnvironment } from '../shared/utils/execution-env.js';
+import { MAX_COMMAND_OUTPUT_BYTES } from '../shared/utils/bounded-command-runner.js';
 
 describe('command quality gates', () => {
   const tempDirs: string[] = [];
@@ -299,6 +301,32 @@ describe('command quality gates', () => {
       expect(result.failure.outputLogPath).toBeDefined();
       expect(existsSync(result.failure.outputLogPath!)).toBe(true);
     }
+  });
+
+  it.each([0, 7])('redacts registered token fragments in before_report logs while preserving exit %s', async (exitCode) => {
+    const projectRoot = createTempDir();
+    const token = 'gho_' + 'A1b2C3d4'.repeat(5);
+    writeFileSync(join(projectRoot, 'boundary.cjs'), [
+      "const diagnostic = 'ordinary diagnostic\\n';",
+      "const padding = ('x'.repeat(127) + '\\n').repeat(511);",
+      'const prefix = diagnostic + padding;',
+      `process.stdout.write(prefix + 'x'.repeat(${MAX_COMMAND_OUTPUT_BYTES} - 16 - prefix.length) + process.env.GH_TOKEN, () => { process.exitCode = ${exitCode}; });`,
+    ].join('\n'));
+    const result = await withExecutionEnvironment({ GH_TOKEN: token }, () => runCommandQualityGate({
+      gate: { type: 'command', command: 'node ./boundary.cjs', runAt: 'before_report' },
+      projectRoot,
+    }));
+    expect(result.ok).toBe(exitCode === 0);
+    const output = result.ok ? result : result.failure;
+    expect(output.stdout).toContain('ordinary diagnostic\n');
+    expect(output.stdout).toContain('[REDACTED]\n[OUTPUT TRUNCATED:');
+    expect(output.stdout).not.toContain(token.slice(0, 16));
+    const logPath = result.ok ? join(projectRoot, result.evidence!.outputLogPath) : result.failure.outputLogPath!;
+    const saved = readFileSync(logPath, 'utf8');
+    expect(saved).toContain('ordinary diagnostic\n');
+    expect(saved).not.toContain(token);
+    expect(saved).not.toContain(token.slice(0, 16));
+    if (!result.ok) expect(result.failure).toMatchObject({ exitCode: 7, outputLimitExceeded: true });
   });
 
   it('should truncate command output only at a complete UTF-8 character boundary', async () => {

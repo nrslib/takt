@@ -70,7 +70,7 @@ it.each([
   expect(task.content.split(/\n{2,}/)).toHaveLength(4 + scopeSection.length);
   expect(task.data?.goal_id).toBe(goal.id);
   const runPaths = buildRunPaths(cwd, 'final-review');
-  const paths = stageGoalSpecificationsForExecution(cwd, task.data!.goal_id, runPaths);
+  const { paths } = stageGoalSpecificationsForExecution(cwd, task.data!.goal_id, runPaths);
   expect(readdirSync(join(runPaths.contextTaskAbs, 'specifications')).sort()).toEqual(['alloy.als', 'gherkin.feature', 'quint.qnt']);
   const directory = join(runPaths.contextTaskAbs, 'specifications');
   expect(paths).toHaveLength(4);

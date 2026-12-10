@@ -1247,6 +1247,7 @@ export class ParallelRunner {
           machineCheckAttempts: this.deps.machineCheckAttempts,
           machineCheckEntry,
           machineCheckRunRoot: this.deps.getRunPaths?.().runRootAbs,
+          stagedQuintReplay: this.deps.engineOptions.stagedQuintReplay,
           machineCheckEvidenceHistory: this.deps.machineCheckEvidence,
         });
         if (!beforeReportGates.ok) {

@@ -1,3 +1,4 @@
+import { buildChildProcessEnv } from '../../shared/utils/child-process-env.js';
 /**
  * GitHub Issue utilities
  */
@@ -18,6 +19,7 @@ import type {
 } from '../git/types.js';
 import { normalizePublicIssueUrl } from '../git/types.js';
 import { parseIssueNumberFromUrl } from '../git/format.js';
+import { GithubAccountUnavailableError } from './account-context.js';
 
 const log = createLogger('github');
 const OPEN_ISSUES_PER_PAGE = 100;
@@ -34,17 +36,20 @@ interface GhIssueListResponseItem {
  * Check if `gh` CLI is available and authenticated.
  */
 export function checkGhCli(cwd: string): CliStatus {
+  const env = buildChildProcessEnv();
   try {
-    execFileSync('gh', ['auth', 'status'], { cwd, stdio: 'pipe' });
+    execFileSync('gh', ['auth', 'status'], { cwd, env, stdio: 'pipe' });
     return { available: true };
-  } catch {
+  } catch (error) {
+    if (error instanceof GithubAccountUnavailableError) throw error;
     try {
-      execFileSync('gh', ['--version'], { cwd, stdio: 'pipe' });
+      execFileSync('gh', ['--version'], { cwd, env, stdio: 'pipe' });
       return {
         available: false,
         error: 'gh CLI is installed but not authenticated. Run `gh auth login` first.',
       };
-    } catch {
+    } catch (error) {
+      if (error instanceof GithubAccountUnavailableError) throw error;
       return {
         available: false,
         error: 'gh CLI is not installed. Install it from https://cli.github.com/',
@@ -63,7 +68,7 @@ export function fetchIssue(issueNumber: number, cwd: string): Issue {
   const raw = execFileSync(
     'gh',
     ['issue', 'view', String(issueNumber), '--json', 'number,title,body,labels,comments'],
-    { cwd, encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'] },
+    { cwd, env: buildChildProcessEnv(), encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'] },
   );
 
   const data = JSON.parse(raw) as {
@@ -95,6 +100,7 @@ export function commentOnIssue(issueNumber: number, body: string, cwd: string): 
   try {
     execFileSync('gh', ['issue', 'comment', String(issueNumber), '--body-file', '-'], {
       cwd,
+      env: buildChildProcessEnv(),
       encoding: 'utf-8',
       input: body,
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -138,6 +144,7 @@ function filterExistingLabels(labels: string[], cwd: string): string[] {
     const existing = new Set(
       execFileSync('gh', ['label', 'list', '--json', 'name', '-q', '.[].name'], {
         cwd,
+        env: buildChildProcessEnv(),
         encoding: 'utf-8',
         stdio: ['pipe', 'pipe', 'pipe'],
       })
@@ -175,6 +182,7 @@ export function createIssue(options: CreateIssueOptions, cwd: string): CreateIss
   try {
     output = execFileSync('gh', args, {
       cwd,
+      env: buildChildProcessEnv(),
       encoding: 'utf-8',
       stdio: ['pipe', 'pipe', 'pipe'],
     });
@@ -218,6 +226,7 @@ export function closeIssue(issueNumber: number, comment: string, cwd: string): C
   try {
     execFileSync('gh', ['issue', 'close', String(issueNumber), '--comment', comment], {
       cwd,
+      env: buildChildProcessEnv(),
       encoding: 'utf-8',
       stdio: ['pipe', 'pipe', 'pipe'],
     });

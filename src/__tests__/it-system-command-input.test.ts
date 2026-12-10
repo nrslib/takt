@@ -9,6 +9,7 @@ import { createDefaultSystemStepServices } from '../infra/workflow/system/Defaul
 import { invalidateGlobalConfigCache } from '../infra/config/global/globalConfig.js';
 import { resetScenario, setMockScenario } from '../infra/mock/index.js';
 import { makeRule, makeStep } from './test-helpers.js';
+import { withExecutionEnvironment } from '../shared/utils/execution-env.js';
 
 type CommandInput = Extract<WorkflowSystemInput, { type: 'command' }>;
 
@@ -96,6 +97,26 @@ describe('command system input execution', () => {
     expect(result).toMatchObject({ exit_code: 0, timed_out: false, stdout: '{"status":"approved"}', stderr: '' });
     if (output === 'json') expect(result).toHaveProperty('json', { status: 'approved' });
     else expect(result).not.toHaveProperty('json');
+  });
+
+  it.each(['ordinary', '[REDACTED]'])('preserves command JSON values beside %s while redacting supplied tokens before saving', async (secondKey) => {
+    const step = commandStep(script('credential-json', `
+      const token = process.env.GH_TOKEN;
+      if (!token) throw new Error('Missing supplied token');
+      process.stdout.write(JSON.stringify({ [token]: 1, [${JSON.stringify(secondKey)}]: 2,
+        outer: [{ ['prefix-' + token]: 'value-' + token }], count: 1 }));
+    `), { output: 'json' });
+    const state = await withExecutionEnvironment({ GH_TOKEN: 'fixture-key-token', GITHUB_TOKEN: 'fixture-key-token' },
+      () => engineFor([step]).run());
+    expect(state.status).toBe('completed');
+    const redactedKey = secondKey === '[REDACTED]' ? '[REDACTED]#1' : '[REDACTED]';
+    const expected = { [redactedKey]: 1, [secondKey]: 2, outer: [{ 'prefix-[REDACTED]': 'value-[REDACTED]' }], count: 1 };
+    const expectedStdout = `{"[REDACTED]":1,"${secondKey}":2,"outer":[{"prefix-[REDACTED]":"value-[REDACTED]"}],"count":1}`;
+    expect.soft(state.systemContexts.get('check')?.approval).toMatchObject({ exit_code: 0, json: expected, stdout: expectedStdout });
+    const saved = JSON.parse(readFileSync(join(runsDir, 'command-input', 'context', 'workflow-results.json'), 'utf8'));
+    expect.soft(saved.latest.context.check.approval.json).toEqual(expected);
+    expect(saved.latest.context.check.approval.stdout).toBe(expectedStdout);
+    expect(JSON.stringify(saved)).not.toContain('fixture-key-token');
   });
 
   it('does not parse invalid JSON on a nonzero exit', async () => {

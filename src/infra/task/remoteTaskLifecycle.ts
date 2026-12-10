@@ -31,7 +31,8 @@ function remoteRecord(task: TaskRecord): RemoteTaskRecord | undefined {
 
 export class RemoteTaskLifecycle {
   constructor(private readonly cwd: string, private readonly store: TaskStore,
-    private readonly prepareInput: (task: TaskRecord, executionId: string) => void) {}
+    private readonly prepareInput: (task: TaskRecord, executionId: string) => void,
+    private readonly withClaimPush: (push: (signal?: AbortSignal) => Promise<void>, deadlineAt: number | undefined) => Promise<void>) {}
 
   async origin(): Promise<string | undefined> {
     const result = await runGoalGit(this.cwd, ['config', '--get', 'remote.origin.url'], 16 * 1024, undefined, [0, 1]);
@@ -51,9 +52,9 @@ export class RemoteTaskLifecycle {
     return this.store.read().tasks.flatMap((task) => { const record = remoteRecord(task); return record === undefined ? [] : [record]; });
   }
 
-  async request(request: RemoteProjectRequest, concurrency: number): Promise<RemoteProjectReply | { kind: 'unreadable'; taskName: string }> {
+  async request(request: RemoteProjectRequest, concurrency: number, deadlineAt?: number): Promise<RemoteProjectReply | { kind: 'unreadable'; taskName: string }> {
     const startedAt = performance.now();
-    if (request.kind === 'claim') return this.claim(request, concurrency);
+    if (request.kind === 'claim') return this.claim(request, concurrency, deadlineAt);
     if (request.kind === 'execution') return this.execution(request);
     if (request.kind === 'retry-state' || request.kind === 'cleanup') {
       let updated: RemoteTaskRecord | null = null;
@@ -219,7 +220,8 @@ export class RemoteTaskLifecycle {
     return { kind: 'execution', response: { kind: 'record', acknowledgedSequence } };
   }
 
-  private async claim(request: Extract<RemoteProjectRequest, { kind: 'claim' }>, concurrency: number): Promise<RemoteProjectReply | { kind: 'unreadable'; taskName: string }> {
+  private async claim(request: Extract<RemoteProjectRequest, { kind: 'claim' }>, concurrency: number,
+    deadlineAt: number | undefined): Promise<RemoteProjectReply | { kind: 'unreadable'; taskName: string }> {
     const origin = await this.origin();
     if (origin === undefined) return { kind: 'claim', assignment: null };
     const record = this.store.read().tasks.find((task) => task.name === request.taskName);
@@ -235,7 +237,12 @@ export class RemoteTaskLifecycle {
     const originalSha = previous?.originalSha ?? await resolveGoalBranchSha(this.cwd, record.base_branch ?? goal.branch, undefined);
     const executionId = randomUUID();
     this.prepareInput(record, executionId);
-    if (previous === undefined) await runGoalGit(this.cwd, ['push', 'origin', `${originalSha}:${toLocalBranchRef(record.base_branch ?? goal.branch)}`], 16 * 1024, undefined);
+    if (previous === undefined) {
+      const refspec = `${originalSha}:${toLocalBranchRef(record.base_branch ?? goal.branch)}`;
+      await this.withClaimPush(async (signal) => {
+        await runGoalGit(this.cwd, ['push', 'origin', refspec], 16 * 1024, signal);
+      }, deadlineAt);
+    }
     let unreadable = false;
     const saved = withGoalExecutionLock(this.cwd, () => this.store.update((current) => {
       const task = current.tasks.find((task) => task.name === request.taskName);

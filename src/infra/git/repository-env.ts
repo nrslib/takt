@@ -70,16 +70,21 @@ function isGitHubEnterpriseServer(hostname: string): boolean {
   return hostname !== GITHUB_DEFAULT_HOST && !hostname.endsWith('.ghe.com');
 }
 
-function buildGitHubEnv(remote: RemoteRepository, ambientEnv: NodeJS.ProcessEnv): Record<string, string> {
-  if (isSet(ambientEnv, 'GH_REPO') || remote.path.split('/').length !== 2) return {};
-  // gh uses GH_ENTERPRISE_TOKEN for whichever Enterprise Server host a command targets. With such a token
-  // in the environment, name an Enterprise Server host only if the caller's own GH_HOST already points at
-  // it, so we never aim that token at a host the caller did not configure for it.
-  if (GITHUB_ENTERPRISE_TOKEN_KEYS.some((key) => isSet(ambientEnv, key)) && isGitHubEnterpriseServer(remote.hostname)) {
+export function canUseAmbientVcsToken(remote: RemoteRepository, provider: VcsProviderType, ambientEnv: NodeJS.ProcessEnv): boolean {
+  if (provider === 'github') {
+    // gh uses the Enterprise token for whichever Enterprise Server host a command targets.
+    if (!isGitHubEnterpriseServer(remote.hostname) || !GITHUB_ENTERPRISE_TOKEN_KEYS.some((key) => isSet(ambientEnv, key))) return true;
     const configuredHost = getEnvValue(ambientEnv, 'GH_HOST');
-    if (!isSet(ambientEnv, 'GH_HOST') || configuredHost === undefined
-      || !sameEndpoint(configuredHost, remote.webHost)) return {};
+    return configuredHost !== undefined && sameEndpoint(configuredHost, remote.webHost);
   }
+  if (!GITLAB_ENV_TOKEN_KEYS.some((key) => isSet(ambientEnv, key))) return true;
+  const hostKey = GITLAB_ENV_HOST_KEYS.find((key) => isSet(ambientEnv, key));
+  const configuredHost = hostKey === undefined ? undefined : getEnvValue(ambientEnv, hostKey);
+  return configuredHost !== undefined && sameEndpoint(configuredHost, webEndpoint(remote));
+}
+
+function buildGitHubEnv(remote: RemoteRepository, ambientEnv: NodeJS.ProcessEnv): Record<string, string> {
+  if (isSet(ambientEnv, 'GH_REPO') || remote.path.split('/').length !== 2 || !canUseAmbientVcsToken(remote, 'github', ambientEnv)) return {};
   // Always name the host, github.com included: gh's default host is not necessarily github.com (for
   // example when only one Enterprise Server host is logged in), and webHost keeps a non-default http(s)
   // port, which gh uses as part of the API host.
@@ -87,17 +92,7 @@ function buildGitHubEnv(remote: RemoteRepository, ambientEnv: NodeJS.ProcessEnv)
 }
 
 function buildGitLabEnv(remote: RemoteRepository, ambientEnv: NodeJS.ProcessEnv): Record<string, string> {
-  if (isSet(ambientEnv, 'GITLAB_REPO')) return {};
-  // With a token in the environment, name the repository only if the caller's own host variable
-  // already points at the same endpoint, so we never add a host the caller did not configure for
-  // that token. This is an environment-level check: by default glab sends the token to the host
-  // named by GITLAB_REPO, but its own config (`api_host`, `api_protocol`) can redirect the API, and
-  // this cannot see that.
-  if (GITLAB_ENV_TOKEN_KEYS.some((key) => isSet(ambientEnv, key))) {
-    const hostKey = GITLAB_ENV_HOST_KEYS.find((key) => isSet(ambientEnv, key));
-    const configuredHost = hostKey === undefined ? undefined : getEnvValue(ambientEnv, hostKey);
-    if (configuredHost === undefined || !sameEndpoint(configuredHost, webEndpoint(remote))) return {};
-  }
+  if (isSet(ambientEnv, 'GITLAB_REPO') || !canUseAmbientVcsToken(remote, 'gitlab', ambientEnv)) return {};
   // The URL form keeps the host and nested groups unambiguous: glab treats a
   // plain `host/group/project` as a group path unless the host is configured.
   return { GITLAB_REPO: `${webEndpoint(remote)}/${remote.path}` };

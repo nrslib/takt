@@ -1,11 +1,11 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import { createDaemonSlackPorts, dispatchSlackEvent } from '../features/daemon/slackPorts.js';
 import type { SlackClient, SlackEvent } from '../infra/slack/client.js';
-import type { ConversationInput, SnapshotRead } from '../features/manager/conversationPort.js';
+import type { ConversationInput, SnapshotItem, SnapshotRead } from '../features/manager/conversationPort.js';
 import type { createSlackConversationPort } from '../features/manager/slackConversationPort.js';
 import { createInquiry } from '../infra/goals/inquiry.js';
 import { conversationId } from '../infra/conversations/identity.js';
-import { SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS } from '../features/manager/slackConversationPort.js';
+import { SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS, SLACK_GOAL_VERIFY_QUINT } from '../features/manager/slackConversationPort.js';
 import { getLabel } from '../shared/i18n/index.js';
 
 function goalAction(channelId: string, userId: string, actionId: string, value: string, parentTs?: string): SlackEvent {
@@ -18,7 +18,7 @@ function goalAction(channelId: string, userId: string, actionId: string, value: 
 const doubles = vi.hoisted(() => ({ error: vi.fn(), port: vi.fn() }));
 vi.mock('../shared/utils/debug.js', () => ({ createLogger: () => ({ error: doubles.error }) }));
 vi.mock('../features/manager/slackConversationPort.js', () => ({ createSlackConversationPort: doubles.port,
-  SLACK_GOAL_APPROVE: 'takt_goal_approve', SLACK_GOAL_DISMISS: 'takt_goal_dismiss' }));
+  SLACK_GOAL_APPROVE: 'takt_goal_approve', SLACK_GOAL_DISMISS: 'takt_goal_dismiss', SLACK_GOAL_VERIFY_QUINT: 'takt_goal_verify_quint' }));
 const input: ConversationInput = { prepareImage: vi.fn<ConversationInput['prepareImage']>().mockRejectedValue(new Error('Images are not supported by Slack')), open: vi.fn(), submit: vi.fn(), snapshot: vi.fn(), detach: vi.fn() };
 beforeEach(() => {
   vi.resetAllMocks();
@@ -109,7 +109,7 @@ function directorFixture() {
   const options = { repositories: [{ repositoryDirectory: '/repo', resolveAssignment: async () => ({ kind: 'repository' as const, repositoryDirectory: '/repo', repositoryDirectories: ['/repo'] }), channelId: 'C0123', language: 'en' as const }], configDirectory: process.env.TAKT_CONFIG_DIR!, input,
     tokens: { appToken: 'app', botToken: 'bot' }, clientFactory: factory, managerAllowedUserIds: ['U0BBB'],
     director: { slack: { channelId: 'C0DIR', allowedUserIds: ['U0AAA'] }, language: 'en' as const } };
-  return { client, factory, options };
+  return { client, factory, options, read };
 }
 
 it.each(['channel', 'thread', 'broadcast', 'button'] as const)(
@@ -171,8 +171,8 @@ it('rejects every Manager route with an empty allowlist while keeping its notifi
   } finally { await ports.close(); }
 });
 
-it.each([SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS])('routes the emitted director %s button from a parent post using only the director allowlist', async (actionId) => {
-  const { client, options } = directorFixture();
+it.each([SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS, SLACK_GOAL_VERIFY_QUINT])('routes the emitted director %s button from a parent post using only the director allowlist', async (actionId) => {
+  const { client, options, read } = directorFixture();
   const managerPort = { ...mockPort(vi.fn()), delivery: { deliver: vi.fn(async () => ({ kind: 'delivered' as const })) },
     stopAccepting: vi.fn(), close: vi.fn() };
   doubles.port.mockReturnValue(managerPort);
@@ -195,23 +195,38 @@ it.each([SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS])('routes the emitted director %
     expect(input.submit).not.toHaveBeenCalled();
     expect(managerPort.receiveAction).not.toHaveBeenCalled();
 
+    if (actionId === SLACK_GOAL_APPROVE) {
+      vi.mocked(input.open).mockResolvedValueOnce({ attachmentId: 'confirmation', read: { ...read, items: (async function* () {
+        yield { kind: 'state', state: { conversationId: id, assignment: { kind: 'daemon' }, revision: 4,
+          proposals: [pending], approvals: [], running: null, interrupted: false } } satisfies SnapshotItem;
+      })() } });
+    }
     await receive(goalAction('C0DIR', 'U0AAA', actionId, button.value));
+    if (actionId === SLACK_GOAL_APPROVE) {
+      expect(input.submit).not.toHaveBeenCalled();
+      const create = client.postThreadMessage.mock.calls[0]![2]!.flatMap((block) => block.type === 'actions' ? block.elements : [])
+        .find((element) => element.type === 'button' && element.text.text === 'Create issue');
+      if (create?.type !== 'button' || create.action_id === undefined || create.value === undefined) throw new Error('Expected a create-issue button');
+      await receive(goalAction('C0DIR', 'U0BBB', create.action_id, create.value, 'parent'));
+      expect(input.submit).not.toHaveBeenCalled();
+      await receive(goalAction('C0DIR', 'U0AAA', create.action_id, create.value, 'parent'));
+    }
     expect(input.open).toHaveBeenCalledWith(expect.objectContaining({ conversationId: id, assignment: { kind: 'daemon' } }), expect.any(Object));
     expect(input.submit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ command:
-      actionId === SLACK_GOAL_APPROVE ? { kind: 'approve_summary', proposalId: pending.proposalId, revision: 4, conversationId: id, requirePending: true } : { kind: 'dismiss_summary', proposalId: pending.proposalId, revision: 4, conversationId: id } }));
+      actionId === SLACK_GOAL_APPROVE ? { kind: 'approve_summary', proposalId: pending.proposalId, revision: 4, conversationId: id, requirePending: true, createIssue: true } : { kind: actionId === SLACK_GOAL_VERIFY_QUINT ? 'verify_summary_quint' : 'dismiss_summary', proposalId: pending.proposalId, revision: 4, conversationId: id } }));
     expect(managerPort.receiveAction).not.toHaveBeenCalled();
     expect(managerPort.receive).not.toHaveBeenCalled();
   } finally { await ports.close(); }
 });
 
-it('routes a director proposal button in its thread even without an inquiry binding', async () => {
+it('routes a director proposal Issue choice in its thread even without an inquiry binding', async () => {
   const { client, options } = directorFixture();
   const ports = await createDaemonSlackPorts({ ...options, repositories: [] });
   try {
     const value = JSON.stringify({ conversationId: conversationId({ kind: 'daemon' }), proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4 });
-    await client.start.mock.calls[0]![0](goalAction('C0DIR', 'U0AAA', SLACK_GOAL_APPROVE, value, 'parent'));
+    await client.start.mock.calls[0]![0](goalAction('C0DIR', 'U0AAA', 'takt_goal_issue_skip', value, 'parent'));
     expect(input.submit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      command: { kind: 'approve_summary', proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, conversationId: conversationId({ kind: 'daemon' }), requirePending: true } }));
+      command: { kind: 'approve_summary', proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, conversationId: conversationId({ kind: 'daemon' }), requirePending: true, createIssue: false } }));
   } finally { await ports.close(); }
 });
 

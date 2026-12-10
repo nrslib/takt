@@ -1,7 +1,9 @@
+import { QUINT_TRACE_MAX_BYTES } from '../../shared/utils/quint-trace.js';
 import { isAbsolute } from 'node:path';
 import { z } from 'zod/v4';
 import { isValidLocalBranchName } from '../../shared/utils/gitBranchValidation.js';
 import { MANAGER_NOTIFICATION_KINDS } from '../../core/models/config-types.js';
+import { TrackingIssueSchema } from './registration-issue-schema.js';
 
 export const GoalExecutionOriginSchema = z.enum(['human', 'manager']);
 export type GoalExecutionOrigin = z.infer<typeof GoalExecutionOriginSchema>;
@@ -139,6 +141,7 @@ export type GoalTaskResult = z.infer<typeof GoalTaskResultSchema>;
 export const GoalSpecificationsSchema = z.object({
   gherkin: goalText.optional(),
   quint: goalText.optional(),
+  quintTrace: z.string().min(1).max(QUINT_TRACE_MAX_BYTES).refine(value => Buffer.byteLength(value) <= QUINT_TRACE_MAX_BYTES).optional(),
   alloy: goalText.optional(),
 }).strict();
 export type GoalSpecifications = z.infer<typeof GoalSpecificationsSchema>;
@@ -169,13 +172,17 @@ export const GoalSummarySchema = z.object({
   integrationBranch: goalBranch.optional(),
 }).strict();
 
+export const GoalSummaryInputSchema = GoalSummarySchema.extend({
+  specifications: GoalSpecificationsSchema.omit({ quintTrace: true }).optional(),
+});
+
 const directorProposalSchema = z.object({
   proposalId: z.uuid().optional(),
   conversationId: z.string().regex(/^director-[a-f0-9]{64}$/),
   revision: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
 }).strict();
 
-export const GoalCreateInputSchema = GoalSummarySchema.extend({
+export const GoalCreateInputSchema = GoalSummaryInputSchema.extend({
   creationOrigin: z.literal('manager').default('manager'),
   id: GoalIdSchema,
   cwd: z.string().refine(isAbsolute),
@@ -249,6 +256,7 @@ export const GoalRecordObjectSchema = z.object({
   })).optional(),
   completion: GoalCompletionSchema.optional(),
   pullRequest: z.object({ number: z.number().int().safe().positive(), url: z.url() }).strict().optional(),
+  trackingIssue: TrackingIssueSchema.optional(),
 }).strict();
 const readableGoal = GoalRecordObjectSchema.extend({ pullRequestFailure: z.unknown().optional() })
   .transform(({ pullRequestFailure: _retiredFailure, ...goal }) => goal);

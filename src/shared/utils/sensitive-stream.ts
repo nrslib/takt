@@ -22,7 +22,7 @@ export interface SensitiveTextStreamRedactor {
   write(text: string, source: unknown, substringValues?: readonly string[]): string;
   flush(source: unknown, substringValues?: readonly string[]): string;
   /** まだ確定していない末尾を、マスクして返す。 */
-  preview(source: unknown): string;
+  preview(source: unknown, substringValues?: readonly string[]): string;
 }
 
 export interface SensitiveTextCommit {
@@ -75,9 +75,9 @@ export class SensitiveTextStreamBuffer {
 
   write(text: string, source: unknown, substringValues: readonly string[] = []): SensitiveTextCommit {
     this.sensitiveValues.collect(source);
-    this.pending += text;
     let committed = '';
     const ranges: SensitiveRange[] = [];
+    this.pending += text;
     const take = (end: number): void => {
       const unit = this.take(end, substringValues);
       for (const range of unit.ranges) ranges.push({ start: committed.length + range.start, end: committed.length + range.end });
@@ -102,8 +102,26 @@ export class SensitiveTextStreamBuffer {
         continue;
       }
       if (newline >= 0) { take(newline + 1); continue; }
-      // This is a deliberate best-effort boundary, not a continuing credential context.
-      if (this.pending.length > MAX_PENDING_SENSITIVE_LINE_LENGTH) take(this.pending.length);
+      if (this.pending.length > MAX_PENDING_SENSITIVE_LINE_LENGTH) {
+        const longestKnownValue = Math.max(0, ...[...this.sensitiveValues.values, ...substringValues].map((value) => value.length));
+        let commitEnd = this.pending.length - Math.max(0, longestKnownValue - 1);
+        const sensitiveRanges = sensitiveTextRanges(this.pending, this.sensitiveValues.values);
+        const substringRanges = substringSensitiveRanges(this.pending, substringValues);
+        let changed = true;
+        while (changed && commitEnd > 0) {
+          changed = false;
+          for (const range of [...sensitiveRanges, ...substringRanges]) {
+            if (range.start < commitEnd && range.end > commitEnd) {
+              commitEnd = range.contextStart ?? range.start;
+              changed = true;
+            }
+          }
+        }
+        if (commitEnd > 0) {
+          take(commitEnd);
+          if (this.pending !== '') continue;
+        }
+      }
       break;
     }
     return { text: committed, ranges };
@@ -114,7 +132,7 @@ export class SensitiveTextStreamBuffer {
     return this.take(this.pending.length, substringValues);
   }
 
-  preview(source: unknown): string {
+  preview(source: unknown, substringValues: readonly string[] = []): string {
     if (this.pending === '') return '';
     this.sensitiveValues.collect(source);
     if (this.pemLabel !== undefined && this.pending.length > MAX_PENDING_SENSITIVE_LINE_LENGTH) return REDACTED_VALUE;
@@ -125,6 +143,7 @@ export class SensitiveTextStreamBuffer {
     values.collect(this.sensitiveValues);
     const ranges = [
       ...maskingRanges(text, values),
+      ...substringSensitiveRanges(text, substringValues),
       ...pendingSensitiveValueRanges(text),
       ...knownValuePrefixSuffixRanges(text, values.values),
     ];
@@ -144,6 +163,12 @@ export class SensitiveTextStreamBuffer {
       ],
     };
   }
+}
+
+export function sanitizeSensitiveTextStreamPreview(text: string, source: unknown, substringValues: readonly string[] = []): string {
+  const buffer = new SensitiveTextStreamBuffer();
+  const commit = buffer.write(text, source, substringValues);
+  return maskSensitiveRanges(commit.text, commit.ranges) + buffer.preview(source, substringValues);
 }
 
 /** Preserve text/thinking ownership without moving text across provider channels. */
@@ -183,6 +208,6 @@ export function createSensitiveTextStreamRedactor(): SensitiveTextStreamRedactor
     sensitiveValues: buffer.sensitiveValues,
     write: (text, source, substringValues) => mask(buffer.write(text, source, substringValues)),
     flush: (source, substringValues) => mask(buffer.flush(source, substringValues)),
-    preview: (source) => buffer.preview(source),
+    preview: (source, substringValues) => buffer.preview(source, substringValues),
   };
 }

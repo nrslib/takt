@@ -13,6 +13,8 @@ import type { PrCiFailure } from '../../core/workflow/system/pr-ci.js';
 import type { GitHubPullRequestTarget } from './pull-request-target.js';
 import { collectPrCiFailure, rerunPrCi } from './pr-ci.js';
 import type { ListOpenPrsOptions } from '../git/types.js';
+import type { RemoteRepository } from '../git/detect.js';
+import { prepareTrackingIssue } from './tracking-issue.js';
 import { fetchPrStatus, fetchPrDetails, fetchPrListItem, fetchPrSelectionData, findExistingPr, commentOnPr, closePr, createPullRequest, fetchPrReviewComments, listOpenPrNumbers, listOpenPrs, mergePr } from './pr.js';
 import type { GitProvider, CliStatus, Issue, ExistingPr, IssueListItem, PrListItem, CreateIssueOptions, CreateIssueResult, CloseIssueResult, CreatePrOptions, CreatePrResult, CommentResult, IssueCommentResult, MergeResult, PrReviewData } from '../git/types.js';
 
@@ -35,6 +37,10 @@ export class GitHubProvider implements GitProvider {
 
   createIssue(options: CreateIssueOptions, cwd?: string): CreateIssueResult {
     return createIssue(options, cwd ?? process.cwd());
+  }
+
+  prepareTrackingIssue(repository: RemoteRepository, cwd: string, signal: AbortSignal) {
+    return prepareTrackingIssue(repository, cwd, signal);
   }
 
   closeIssue(issueNumber: number, comment: string, cwd?: string): CloseIssueResult {

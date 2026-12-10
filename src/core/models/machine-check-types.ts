@@ -13,6 +13,11 @@ export interface MachineCheckReference {
   readonly onExhausted?: MachineCheckOnExhausted;
 }
 
+export interface StagedQuintReplay {
+  readonly model: { readonly path: string; readonly sha256: string };
+  readonly trace: { readonly path: string; readonly sha256: string };
+}
+
 export type MachineCheckExecutor =
   | {
     readonly type: 'builtin';
@@ -23,6 +28,7 @@ export type MachineCheckExecutor =
     readonly command: string;
     readonly cwd?: string;
     readonly timeoutMs?: number;
+    readonly quintReplay?: boolean;
   };
 
 export interface MachineCheckApplicability {

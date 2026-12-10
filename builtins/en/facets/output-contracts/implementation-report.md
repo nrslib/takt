@@ -33,4 +33,6 @@ Record the following details in the columns above:
 |------|--------|----------------------------------------|-----------------------------------------------------|
 | {unverified item, or "none"} | {incomplete implementation, failed verification, environmental limitation, etc.; state whether it is executable within the current plan (yes / no) and the concrete basis} | {alternative verification performed, or "none"} | {remaining risk, whether required for this task or out of scope, evidence, and next action; when identifying a plan defect, state why the current plan cannot execute or verify it, which premise, scope, method, or verification capability must change, and what concrete work becomes possible after the change} |
 
+## Evidence for Specification Clarification (when applicable)
+{Affected requirement, conflict or expected and observed behavior, counterexample evidence, and decision needed}
 ```

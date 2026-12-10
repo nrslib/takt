@@ -2,7 +2,10 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { afterEach, expect, it, vi } from 'vitest';
 import { spawn } from 'node:child_process';
+import { withExecutionEnvironment } from '../shared/utils/execution-env.js';
 import * as childProcess from 'node:child_process';
+import * as managerAccounts from '../infra/config/global/managerGithubAccountsSync.js';
+import { withManagerGithubAccount } from '../features/manager/githubAccount.js';
 import {
   fetchCommitIntoIsolatedClone,
   fetchCommitIntoIsolatedCloneAbortable,
@@ -36,6 +39,88 @@ afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
+});
+
+it.each(['sync', 'async'].flatMap((mode) => [false, true].map((remove) => ({ mode, remove }))))(
+  'keeps one credential snapshot per Git operation ($mode, remove during construction=$remove)', async ({ mode, remove }) => {
+    vi.stubEnv('GH_TOKEN', 'fixture-base-value');
+    vi.stubEnv('GITHUB_TOKEN', 'fixture-other-base-value');
+    const id = `manager-${'a'.repeat(64)}`;
+    let assigned = true;
+    let removeAfterRead = false;
+    vi.spyOn(managerAccounts, 'readManagerGithubAccountsSync').mockImplementation(() => {
+      const accounts = assigned ? { [id]: 'account-a' } : {};
+      if (removeAfterRead) { assigned = false; removeAfterRead = false; }
+      return accounts;
+    });
+    const environments: NodeJS.ProcessEnv[] = [];
+    vi.spyOn(childProcess, 'execFileSync').mockImplementation((command, _args, options) => {
+      if (command === 'gh') return 'fixture-account-a-value';
+      environments.push((options as { env: NodeJS.ProcessEnv }).env);
+      return Buffer.from('');
+    });
+    vi.mocked(spawn).mockImplementation((_command, _args, options) => {
+      const child = new FakeChildProcess();
+      environments.push(options!.env!);
+      queueMicrotask(() => child.emit('close', 0));
+      return child as unknown as ReturnType<typeof spawn>;
+    });
+    const fetch = async () => {
+      if (mode === 'sync') fetchCommitIntoIsolatedClone('/project', '/clone', 'abc123');
+      else await fetchCommitIntoIsolatedCloneAbortable('/project', '/clone', 'abc123');
+    };
+    await withManagerGithubAccount('/config', id, async () => {
+      removeAfterRead = remove;
+      await fetch();
+      await fetch();
+    });
+    expect(environments).toHaveLength(2);
+    for (const [index, env] of environments.entries()) {
+      const selected = index === 0 || !remove;
+      expect(env.GH_TOKEN).toBe(selected ? 'fixture-account-a-value' : 'fixture-base-value');
+      expect(env.GITHUB_TOKEN).toBe(selected ? 'fixture-account-a-value' : 'fixture-other-base-value');
+      expect(env.LC_ALL).toBe('C');
+      const entries = Array.from({ length: Number(env.GIT_CONFIG_COUNT) }, (_, offset) =>
+        [env[`GIT_CONFIG_KEY_${offset}`], env[`GIT_CONFIG_VALUE_${offset}`]]);
+      expect(entries[0]).toEqual(['core.logAllRefUpdates', 'false']);
+      if (selected) {
+        expect(entries).toHaveLength(10);
+        expect(entries.slice(1, 3)).toEqual([
+          ['credential.https://github.com.helper', ''],
+          ['credential.https://github.com.helper', '!gh auth git-credential'],
+        ]);
+        expect(entries.slice(3).map(([key]) => key)).toEqual(Array(7).fill('url.https://github.com/.insteadOf'));
+        expect(entries.slice(3).map(([, value]) => value)).toEqual([
+          'git@github.com:', 'ssh://git@github.com/', 'ssh://git@github.com:22/', 'ssh://git@github.com:443/',
+          'ssh://git@ssh.github.com:443/', 'git+ssh://git@github.com/', 'ssh+git://git@github.com/',
+        ]);
+      } else expect(entries).toEqual([['core.logAllRefUpdates', 'false']]);
+    }
+  },
+);
+
+it.each([false, true])('passes scoped credentials to Git without losing isolated settings (isolated: %s)', async (isolated) => {
+  const child = new FakeChildProcess();
+  vi.mocked(spawn).mockReturnValue(child as unknown as ReturnType<typeof spawn>);
+  await withExecutionEnvironment({ GH_TOKEN: 'fixture-selected-value', GITHUB_TOKEN: 'fixture-selected-value' }, async () => {
+    const pending = isolated ? fetchCommitIntoIsolatedCloneAbortable('/project', '/clone', 'abc123')
+      : runGitCommandAbortable('/project', ['fetch', 'origin']);
+    child.emit('close', 0);
+    await pending;
+    const env = vi.mocked(spawn).mock.lastCall?.[2]?.env;
+    expect(env).toMatchObject({ GH_TOKEN: 'fixture-selected-value', GITHUB_TOKEN: 'fixture-selected-value' });
+    if (isolated) expect(env).toMatchObject({ LC_ALL: 'C', GIT_CONFIG_COUNT: '10',
+      GIT_CONFIG_KEY_0: 'core.logAllRefUpdates', GIT_CONFIG_VALUE_0: 'false',
+      GIT_CONFIG_KEY_1: 'credential.https://github.com.helper', GIT_CONFIG_VALUE_1: '',
+      GIT_CONFIG_KEY_2: 'credential.https://github.com.helper', GIT_CONFIG_VALUE_2: '!gh auth git-credential',
+      GIT_CONFIG_KEY_3: 'url.https://github.com/.insteadOf', GIT_CONFIG_VALUE_3: 'git@github.com:',
+      GIT_CONFIG_KEY_4: 'url.https://github.com/.insteadOf', GIT_CONFIG_VALUE_4: 'ssh://git@github.com/',
+      GIT_CONFIG_KEY_5: 'url.https://github.com/.insteadOf', GIT_CONFIG_VALUE_5: 'ssh://git@github.com:22/',
+      GIT_CONFIG_KEY_6: 'url.https://github.com/.insteadOf', GIT_CONFIG_VALUE_6: 'ssh://git@github.com:443/',
+      GIT_CONFIG_KEY_7: 'url.https://github.com/.insteadOf', GIT_CONFIG_VALUE_7: 'ssh://git@ssh.github.com:443/',
+      GIT_CONFIG_KEY_8: 'url.https://github.com/.insteadOf', GIT_CONFIG_VALUE_8: 'git+ssh://git@github.com/',
+      GIT_CONFIG_KEY_9: 'url.https://github.com/.insteadOf', GIT_CONFIG_VALUE_9: 'ssh+git://git@github.com/' });
+  });
 });
 
 it('runs isolated Git commands with the C locale so that stderr stays in English', async () => {

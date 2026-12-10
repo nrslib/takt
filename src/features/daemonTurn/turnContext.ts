@@ -1,3 +1,4 @@
+import { proposalForPrompt } from '../manager/conversationPrompt.js';
 import type { ConversationDisplayAssignment } from '../manager/conversationPort.js';
 import { DaemonEpicFiles } from '../../infra/daemon/epicFiles.js';
 import { epicVerificationRecovery } from '../../infra/epics/state.js';
@@ -83,5 +84,5 @@ export async function buildTurnBusinessContext(assignment: ConversationDisplayAs
       epics.push(brief);
     }
   }
-  return `{"assignment":${JSON.stringify(assignment)},"pending":${JSON.stringify(pending)},"epics":${JSON.stringify(epics)},"epicsTruncated":${epicsTruncated},"epicRetrieval":${JSON.stringify(epicRetrieval)},"goals":${buildGoalMemory(memories)}}`;
+  return `{"assignment":${JSON.stringify(assignment)},"pending":${JSON.stringify(pending === null ? null : proposalForPrompt(pending))},"epics":${JSON.stringify(epics)},"epicsTruncated":${epicsTruncated},"epicRetrieval":${JSON.stringify(epicRetrieval)},"goals":${buildGoalMemory(memories)}}`;
 }

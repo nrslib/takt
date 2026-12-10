@@ -891,8 +891,8 @@ it('accepts another registration when the live result of an approval arrives aft
   await waitFor(() => expect(app.lastFrame()).toContain(getLabel('manager.summary.confirmation', 'en')));
   approveSummary(context);
   await waitFor(() => expect(client.commands()).toEqual([
-    { kind: 'approve_summary', proposalId, revision: 4, conversationId: managerConversationId },
-    { kind: 'approve_summary', proposalId, revision: 4, conversationId: managerConversationId },
+    { kind: 'approve_summary', createIssue: false, proposalId, revision: 4, conversationId: managerConversationId },
+    { kind: 'approve_summary', createIssue: false, proposalId, revision: 4, conversationId: managerConversationId },
   ]));
 });
 

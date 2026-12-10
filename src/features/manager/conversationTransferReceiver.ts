@@ -7,6 +7,7 @@ import { conversationId } from '../../infra/conversations/identity.js';
 import { ApprovalSchema, ConversationAssignmentSchema, ManagerConversationAssignmentSchema, ConversationIdSchema, PendingSummarySchema,
   RunningOperationSchema } from '../../infra/conversations/schema.js';
 import { GoalQuestionSchema, GoalRecordObjectSchema, GoalSchema } from '../../infra/goals/schema.js';
+import { TrackingIssueAttemptSchema } from '../../infra/goals/registration-issue-schema.js';
 import type { ConversationState, OutputVersion, PortOutput, SnapshotValue, SnapshotMode } from './conversationPort.js';
 import { directorManagerItemKey, snapshotItemKey } from './snapshotChanges.js';
 import { ToolActivityTurnStateSchema, ManagerToolActivityEntrySchema } from '../../shared/tool-activity/schema.js';
@@ -21,7 +22,10 @@ export const ConversationReadMetadataSchema = z.object({ ...version, transferId:
 export type ConversationReadMetadata = z.infer<typeof ConversationReadMetadataSchema>;
 const stateSchema = z.object({ conversationId: ConversationIdSchema, assignment: ConversationAssignmentSchema,
   revision: sequence, proposals: z.array(PendingSummarySchema), approvals: z.array(ApprovalSchema),
-  running: RunningOperationSchema.omit({ owner: true }).extend({ kind: z.string().min(1), generation: sequence.optional(), startedAt: sequence.optional() }).nullable(), interrupted: z.boolean(),
+  running: RunningOperationSchema.omit({ owner: true }).extend({ kind: z.string().min(1),
+    generation: sequence.optional(), startedAt: sequence.optional(),
+    verification: PendingSummarySchema.pick({ proposalId: true, revision: true }).optional(),
+  }).nullable(), interrupted: z.boolean(),
   queuedMessageCount: sequence.optional() }).strict()
   .superRefine((state, ctx) => {
     if (state.assignment.kind === 'daemon' && [...state.proposals, ...state.approvals].some((value) => value.managerId === undefined)) {
@@ -65,7 +69,7 @@ const operationResultSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('reply'), message: z.string() }).strict(),
   z.object({ kind: z.literal('notice'), message: z.string() }).strict(),
   z.object({ kind: z.literal('proposal_created'), proposal: PendingSummarySchema.pick({ revision: true, repositoryDirectory: true }), message: z.string() }).strict(),
-  z.object({ kind: z.literal('goal_registered'), goal: GoalSchema }).strict(),
+  z.object({ kind: z.literal('goal_registered'), goal: GoalSchema, skippedTrackingIssue: TrackingIssueAttemptSchema.optional() }).strict(),
   z.object({ kind: z.literal('answer_saved'), answerSaved: z.boolean(), message: z.string() }).strict(),
   z.object({ kind: z.literal('error'), code: z.string(), message: z.string(), answerSaved: z.boolean().optional() }).strict(),
 ]);

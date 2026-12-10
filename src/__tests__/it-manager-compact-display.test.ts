@@ -448,7 +448,7 @@ describe('manager summary transcript and terminal height', () => {
     } finally { context.dispose(); }
   });
 
-  it.each(['ja', 'en'] as const)('keeps the live area within twenty-four rows with two summary choices and a bottom status line in %s', async (lang) => {
+  it.each(['ja', 'en'] as const)('keeps the live area within twenty-four rows with four summary choices and a bottom status line in %s', async (lang) => {
     const context = mountTerminal(lang);
     try {
       await waitFor(() => expect(prompt().disabled).toBe(true));
@@ -466,10 +466,10 @@ describe('manager summary transcript and terminal height', () => {
       const resume = getLabel('manager.summary.continue', lang);
       const dialog = boxes(liveRows.join('\n')).find((box) => box.includes(approve));
       const contents = contentRows(dialog);
-      expect(contents.length).toBeGreaterThanOrEqual(4);
+      expect(contents.length).toBeGreaterThanOrEqual(5);
       expect(contents[0]!.length).toBeGreaterThan(0);
-      expect(contents.slice(1, 3)).toEqual([approve, resume]);
-      expect(contents.slice(3).join('').replace(/\s/gu, '')).toBe(getLabel('manager.summary.dismissHint', lang).replace(/\s/gu, ''));
+      expect(contents.slice(1, 5)).toEqual([getLabel('manager.proposalDiscussion.action', lang), getLabel('manager.verifyProposalQuintAction', lang), approve, resume]);
+      expect(contents.slice(5).join('').replace(/\s/gu, '')).toBe(getLabel('manager.summary.dismissHint', lang).replace(/\s/gu, ''));
       if (lang === 'en') expect(contents.join('\n')).not.toMatch(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u);
     } finally { context.dispose(); }
   });
@@ -513,8 +513,12 @@ describe('manager summary transcript and terminal height', () => {
         for (const value of summaryValues(summary).slice(1)) expect(text.split(value)).toHaveLength(2);
       }
       expect(text.indexOf(previous.objective)).toBeLessThan(text.indexOf(next.objective));
-      context.stdin.write(UP); context.stdin.write(ENTER);
-      await waitFor(() => expect(context.client.commands().at(-1)).toEqual({ kind: 'approve_summary', proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 5, conversationId: managerConversationId }));
+      context.stdin.write(UP);
+      context.stdin.write(ENTER);
+      await waitFor(async () => expect(await context.viewport()).toContain(getLabel('manager.summary.issueQuestion', lang)));
+      context.stdin.write(ENTER);
+      await waitFor(() => expect(context.client.commands().at(-1)).toEqual({ kind: 'approve_summary', createIssue: false,
+        proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 5, conversationId: managerConversationId }));
     } finally { context.dispose(); }
   });
 

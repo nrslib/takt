@@ -24,6 +24,7 @@ export interface DaemonWatchers extends DaemonResources {
 
 /** runDaemon の最終組立から開始し、DaemonResources.close で全観測・受付の完了を待つ。 */
 export function startDaemonWatchers(dependencies: {
+  configDirectory: string;
   source: DaemonWatchSource;
   processes: Pick<ProcessPort, 'inspect'>;
   commands: CommandPort;
@@ -54,7 +55,7 @@ export function startDaemonWatchers(dependencies: {
   register('process', WATCH_INTERVALS.process, () => dependencies.source.runs(), (checks, target, signal) =>
     checks.process(target, dependencies.processes, { signal, timeoutMs: WATCH_INTERVALS.process }, () => dependencies.source.run(target.targetId)));
   register('pr', WATCH_INTERVALS.long, () => dependencies.source.pullRequests(), (_checks, target, signal) =>
-    observePullRequest(target, dependencies.commands, observations, { signal, timeoutMs: WATCH_INTERVALS.long }));
+    observePullRequest(target, dependencies.commands, observations, { signal, timeoutMs: WATCH_INTERVALS.long }, dependencies.configDirectory));
   loops.push(startWatchLoop(WATCH_INTERVALS.files, () => dependencies.source.inquiries(),
     (error) => dependencies.onError(null, error)));
   register('launch', WATCH_INTERVALS.launch, () => dependencies.source.launches(), (checks, target) => checks.launch(target));

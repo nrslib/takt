@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { buildChildProcessEnv } from '../../shared/utils/child-process-env.js';
 import { PR_STATUS_TIMEOUT_MS, PrStatusTimeoutError,
   type PrStatusFetchOptions } from '../../core/workflow/system/pr-execution-context.js';
 
@@ -9,7 +10,7 @@ export async function runPrCommand(
   signal?.throwIfAborted();
   return new Promise<string>((resolve, reject) => {
     let terminationError: unknown;
-    const child = execFile('gh', args, { cwd, encoding: 'utf-8', maxBuffer }, (error, stdout, stderr) => {
+    const child = execFile('gh', args, { cwd, env: buildChildProcessEnv(), encoding: 'utf-8', maxBuffer }, (error, stdout, stderr) => {
       clearTimeout(timer);
       signal?.removeEventListener('abort', abort);
       if (terminationError !== undefined) reject(terminationError);

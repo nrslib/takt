@@ -5,6 +5,8 @@ import { assertPathSegmentsAreSafe, isRealPathInside } from '../../../shared/uti
 import { pickCommandGateNestedObservabilityEnv } from '../../../shared/telemetry/index.js';
 import { buildCommandEnv, MAX_COMMAND_OUTPUT_BYTES, runBoundedCommand } from '../../../shared/utils/bounded-command-runner.js';
 import { sanitizeSensitiveText } from './commandGateMessage.js';
+import { executionEnvironment } from '../../../shared/utils/execution-env.js';
+import { redactExecutionSecrets } from '../../../shared/utils/execution-secrets.js';
 import { resolveGateCwd } from './commandGateCwd.js';
 import {
   ensurePrivateDirectory,
@@ -71,10 +73,10 @@ function buildCommandGateEnv(
   source: NodeJS.ProcessEnv,
   childProcessEnv: Readonly<Record<string, string>> | undefined,
 ): NodeJS.ProcessEnv {
-  return {
+  return executionEnvironment({
     ...buildCommandEnv(source),
     ...pickCommandGateNestedObservabilityEnv(childProcessEnv),
-  };
+  });
 }
 
 function buildFailure(
@@ -139,13 +141,14 @@ export async function runCommandQualityGate({
   }
 
   const effectiveTimeoutMs = gate.timeoutMs ?? DEFAULT_COMMAND_GATE_TIMEOUT_MS;
-  const result = await runBoundedCommand({
+  const raw = await runBoundedCommand({
     command: gate.command,
     cwd,
     timeoutMs: effectiveTimeoutMs,
     env: buildCommandGateEnv(process.env, childProcessEnv),
     signal,
   });
+  const result = { ...raw, stdout: redactExecutionSecrets(raw.stdout), stderr: redactExecutionSecrets(raw.stderr) };
   signal?.throwIfAborted();
   if (result.exitCode === 0 && !result.timedOut && result.error === undefined) {
     if (gate.runAt === 'before_report') {

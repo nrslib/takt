@@ -1,5 +1,7 @@
+import { setExecutionSecrets } from '../shared/utils/execution-secrets.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createConversationTurnService } from '../features/manager/conversationService.js';
+import { buildManagerTurnPrompt } from '../features/manager/conversationPrompt.js';
 import * as conversationAnswers from '../features/manager/conversationAnswers.js';
 import { buildManagerEventPrompt } from '../features/daemon/inboxEvent.js';
 
@@ -18,9 +20,10 @@ import { GoalStore } from '../infra/goals/store.js';
 import { DaemonPersistedFiles } from '../infra/daemon/persistedFiles.js';
 import type { TurnEvent } from '../core/daemon/events.js';
 import type { ConversationChange } from '../core/daemon/messages.js';
+import { ConversationCommandSchema } from '../features/manager/conversationCommands.js';
 import { getLabel } from '../shared/i18n/index.js';
 import { createManagerTurnExecutor } from '../features/manager/turnExecutor.js';
-import { runFormalSpecVerification, cleanupFormalSpecVerificationArtifacts } from '../features/interactive/formalSpecVerification.js';
+import { runFormalSpecVerification, cleanupFormalSpecVerificationArtifacts, type FormalSpecVerificationResult } from '../features/interactive/formalSpecVerification.js';
 import type { ProviderAgent } from '../infra/providers/types.js';
 import { makeProvider } from './test-helpers.js';
 import * as fsPromises from 'node:fs/promises';
@@ -38,13 +41,22 @@ vi.mock('node:fs/promises', async (original) => ({ ...await original<typeof impo
   realpath: async (path: string) => path,
 }));
 
-vi.mock('../features/interactive/formalSpecVerification.js', () => ({
+vi.mock('../features/interactive/formalSpecVerification.js', async (original) => ({
+  ...await original<typeof import('../features/interactive/formalSpecVerification.js')>(),
   runFormalSpecVerification: vi.fn(), cleanupFormalSpecVerificationArtifacts: vi.fn(),
+}));
+
+vi.mock('../features/interactive/assistantConfig.js', () => ({
+  resolveAssistantProviderModel: () => ({ provider: 'mock', runtimeManaged: true }),
+}));
+vi.mock('../infra/providers/index.js', async (original) => ({
+  ...await original<typeof import('../infra/providers/index.js')>(),
+  getProvider: () => makeProvider({ setup: () => ({ call: doubles.generateQuint }) }),
 }));
 
 vi.mock('../features/interactive/taskInstructionFormat.js', () => ({ resolveFormalSpecConfigurationWithoutPrompt: doubles.formalSpec }));
 
-const doubles = vi.hoisted(() => ({ directorManager: vi.fn(), directorManagers: vi.fn(), epics: vi.fn(), readTasks: vi.fn(), assignment: vi.fn(), formalSpec: vi.fn(), register: vi.fn(), artifacts: vi.fn(),
+const doubles = vi.hoisted(() => ({ directorManager: vi.fn(), directorManagers: vi.fn(), epics: vi.fn(), readTasks: vi.fn(), assignment: vi.fn(), formalSpec: vi.fn(), generateQuint: vi.fn<ProviderAgent['call']>(), register: vi.fn(), artifacts: vi.fn(),
   validateBranches: vi.fn(), autoRun: vi.fn(), notify: vi.fn(), reconcile: vi.fn(), findGoal: vi.fn(), getGoal: vi.fn(), mergePr: vi.fn(), updateGoal: vi.fn(), setStatus: vi.fn(), invalidate: vi.fn(),
   imageDirectory: vi.fn(), resolveImages: vi.fn() }));
 vi.mock('../infra/daemon/epicFiles.js', () => ({ DaemonEpicFiles: class { async *list(workspaceId: string) { yield* await doubles.epics(workspaceId); } } }));
@@ -334,6 +346,36 @@ describe('director pending proposal actions', () => {
     ]);
     expect(doubles.register).not.toHaveBeenCalled();
     expect(f.request.mock.calls.filter(([request]) => request.kind === 'handoff_director_goal')).toEqual([]);
+  });
+
+  it('preserves saved Quint and Alloy when revising only the selected Director proposal', async () => {
+    const f = fixture();
+    f.input.state.assignment = { kind: 'daemon' };
+    f.input.turn.conversationId = conversationId(f.input.state.assignment);
+    f.input.event.conversationId = f.input.turn.conversationId;
+    const { managerId, repositoryDirectory, ...initial } = directorSummary('案 A');
+    const quint = 'module Approved { /* agreed state */ action init = true }\n';
+    const alloy = '// agreed scope\nsig Finding {}\npred Reach { some Finding }\n';
+    const a = { proposalId: randomUUID(), revision: 1, managerId, repositoryDirectory, summary: {
+      ...initial, specifications: { quint, alloy, gherkin: 'Feature: 旧条件', quintTrace: 'saved trace' },
+    } };
+    const b = { ...a, proposalId: randomUUID(), summary: { ...initial, objective: '案 B',
+      specifications: { alloy: 'sig Other {}\n' } } };
+    f.input.state.proposals = [a, b];
+    f.input.event.event = humanMessage('案 A の受け入れ条件を変更して');
+    const gherkin = 'Feature: 新条件\n  Scenario: 更新した条件';
+    const alternative = { ...directorSummary('案 A 改訂'),
+      specifications: { gherkin, alloy: 'sig Finding {}\npred Reach { no Finding }' } };
+    f.execute.mockResolvedValueOnce(output({ kind: 'revise', proposalId: a.proposalId, revision: a.revision }, alternative));
+    const revised = { ...a, revision: 2, summary: {
+      ...initial, objective: '案 A 改訂', specifications: { gherkin, quint, alloy },
+    } };
+
+    const outcome = await f.service.execute(f.input, f.io);
+
+    expect(outcome).toMatchObject({ kind: 'completed', result: { kind: 'reply' } });
+    expect(outcome.change?.proposal?.proposals).toStrictEqual([revised, b]);
+    if (outcome.kind === 'completed') expect(outcome.proposalEvent?.proposals).toStrictEqual([revised]);
   });
 
   it('asks which pending proposal to revise without changing either proposal', async () => {
@@ -1652,6 +1694,37 @@ it('rejects a director message whose target is outside the current workspace bef
 });
 
 
+it.each(['ja', 'en'] as const)('renders only structured Director registration with handoff instructions (%s)', (lang) => {
+  const directorConversationId = conversationId({ kind: 'daemon' });
+  const repositoryDirectory = '/repository';
+  const origin = 'human';
+  const delivery = { kind: 'director_message', directorConversationId, origin, repositoryDirectory } as const;
+  const specifications = { gherkin: 'Feature: Export', quint: 'module Approved {}\n', alloy: 'sig Export {}\n' };
+  const proposal = { proposalId: randomUUID(), revision: 1, directorConversationId, repositoryDirectory,
+    managerId: conversationId({ kind: 'repository', repositoryDirectory }),
+    summary: { objective: 'Export', outOfScope: [], acceptanceCriteria: ['Export a row'], constraints: [], specifications } };
+  const registration = { ...proposal, summary: { ...proposal.summary, specifications: { ...specifications, quintTrace: 'approved trace' } } };
+  const relayText = JSON.stringify({ registration: proposal });
+  const inquiryAnswer = { questionId: randomUUID(), question: 'Which format?', answer: {
+    text: 'CSV', answeredBy: 'human', source: 'tui', answeredAt: '2026-11-01T00:00:00.000Z',
+  } } as const;
+
+  const registrationPrompt = buildManagerTurnPrompt({ lang, event: { ...delivery, text: 'Stored handoff notice', registration } });
+  const ordinaryPrompt = buildManagerTurnPrompt({ lang, event: { ...delivery, text: relayText } });
+  const answerPrompt = buildManagerTurnPrompt({ lang, event: { ...delivery, text: 'Relayed answer', inquiryAnswer } });
+
+  const handoffInstruction = /\btakt_register_director_goal\b/u;
+  const preamble = (prompt: string) => prompt.slice(0, prompt.lastIndexOf('\n\n'));
+  expect(preamble(registrationPrompt)).toMatch(handoffInstruction);
+  expect(turnData(registrationPrompt)).toStrictEqual({ origin, directorConversationId, repositoryDirectory, registration: proposal });
+  expect(preamble(ordinaryPrompt)).toMatch(lang === 'ja' ? /中継した人の指示/u : /human instruction relayed by the director/u);
+  expect(preamble(ordinaryPrompt)).not.toMatch(handoffInstruction);
+  expect(turnData(ordinaryPrompt)).toStrictEqual({ text: relayText, origin, directorConversationId, repositoryDirectory });
+  expect(preamble(answerPrompt)).toMatch(lang === 'ja' ? /保存した質問への人の回答/u : /human answer to a saved inquiry/u);
+  expect(preamble(answerPrompt)).not.toMatch(handoffInstruction);
+  expect(turnData(answerPrompt)).toStrictEqual({ goalId: null, ...inquiryAnswer });
+});
+
 it('routes only a human /verify to verification and preserves the current goal proposal', async () => {
   const f = fixture();
   const pending = { proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: f.input.state.revision, repositoryDirectory: '/repository', summary: {
@@ -1745,6 +1818,298 @@ it.each([true, false])('uses the proposed repository settings rather than the wo
     expect(f.request).not.toHaveBeenCalled();
   }
   expect(f.input.state.proposals[0]!.repositoryDirectory).toBe('/B');
+});
+
+it('rejects a role-generated or externally supplied trace before it can be approved', async () => {
+  const summary = { objective: 'Export', outOfScope: [], acceptanceCriteria: ['Export CSV'], constraints: [],
+    specifications: { quint: 'module Export {}', quintTrace: '{}' } };
+  expect(ConversationCommandSchema.safeParse({ kind: 'propose_summary', conversationId: turnConversationId, summary }).success).toBe(false);
+  const f = conversationFixture();
+  f.execute.mockResolvedValueOnce({ message: 'A forged attachment', sessionId: undefined, assignment: undefined, summary });
+  expect(await f.run(humanMessage('/make-goal', true))).toMatchObject({ kind: 'completed', result: { kind: 'error' } });
+  expect(f.state().proposals).toEqual([]);
+});
+
+const acceptQuintFeedback = { persona: 'quint-proposal-feedback', status: 'done' as const, content: '',
+  structuredOutput: { decision: 'accept', source: null, message: null }, timestamp: new Date() };
+
+it.each(['repository', 'director'] as const)('adds exactly the verified Quint to the pending %s proposal for subsequent approval', async (kind) => {
+  const f = fixture();
+  const revision = f.input.state.revision;
+  if (kind === 'director') {
+    f.input.state.assignment = { kind: 'daemon' };
+    f.input.turn.conversationId = conversationId(f.input.state.assignment);
+    doubles.directorManager.mockResolvedValue({ kind: 'repository', repositoryDirectory: '/repository', repositoryDirectories: ['/repository'] });
+  }
+  const proposal = { proposalId: randomUUID(), revision, repositoryDirectory: '/repository',
+    ...(kind === 'director' ? { managerId: turnConversationId } : {}), summary: {
+      objective: 'Export', outOfScope: [], acceptanceCriteria: ['Check specifications'], constraints: [],
+      specifications: { gherkin: 'Feature: Export', alloy: 'sig Export {}' },
+    } };
+  const other = { ...proposal, proposalId: randomUUID(), summary: { ...proposal.summary, objective: 'Other proposal' } };
+  f.input.state.proposals = kind === 'director' ? [other, proposal] : [proposal];
+  f.input.event.event = { kind: 'human_command', speaker: { namespace: 'human', id: 'test' },
+    command: { kind: 'verify_summary_quint', proposalId: proposal.proposalId, revision, conversationId: f.input.turn.conversationId } };
+  const source = 'module export {\n  action init = true\n}';
+  doubles.formalSpec.mockReturnValue({ mode: false, comments: false, modelCheckTimeoutSeconds: 42 });
+  doubles.generateQuint.mockResolvedValueOnce({ persona: 'quint-proposal', status: 'done', content: '```quint\n' + source + '\n```', timestamp: new Date() })
+    .mockResolvedValueOnce(acceptQuintFeedback);
+  vi.mocked(runFormalSpecVerification).mockResolvedValue({ verdict: 'passed', verificationStarted: true,
+    quint: { status: 'passed', verify: { status: 'passed' } }, alloy: { status: 'skipped' },
+    quintFeedback: { targets: { invariants: [], temporal: [], scenarios: [] } }, quintTrace: 'approved trace' });
+  const outcome = await f.service.execute(f.input, f.io);
+  const updated = {
+    ...proposal, revision: revision + 1, summary: { ...proposal.summary, specifications: {
+      ...proposal.summary.specifications, quint: source, quintTrace: 'approved trace',
+    } },
+  };
+  expect(outcome).toMatchObject({ kind: 'completed', result: { kind: 'reply' }, change: { proposal: {
+    revision: revision + 1, proposals: kind === 'director' ? [other, updated] : [updated],
+  } } });
+  if (kind === 'director' && outcome.kind === 'completed') expect(outcome.proposalEvent?.proposals).toEqual([updated]);
+  expect(runFormalSpecVerification).toHaveBeenCalledExactlyOnceWith({ quint: [source], alloy: [] }, '/repository',
+    { abortSignal: f.io.signal, modelCheckTimeoutSeconds: 42, captureQuintTrace: true, captureQuintFeedback: true });
+  const [prompt, options] = doubles.generateQuint.mock.calls[0]!;
+  expect(JSON.parse(prompt)).toMatchObject({ repositoryDirectory: '/repository', objective: 'Export',
+    acceptanceCriteria: ['Check specifications'], gherkin: 'Feature: Export' });
+  expect(options).toMatchObject({ allowedTools: [], internalAgentIsolation: 'strict-readonly' });
+  expect(JSON.parse(doubles.generateQuint.mock.calls[1]![0])).toMatchObject({ machinePassed: true, source, revision });
+  expect(doubles.register).not.toHaveBeenCalled();
+  expect(f.request).not.toHaveBeenCalled();
+  const saved = updated;
+  f.input.state.proposals = outcome.change!.proposal!.proposals;
+  f.input.state.revision = revision + 1;
+  expect(await f.service.execute(f.input, f.io)).toMatchObject({ kind: 'completed', result: { kind: 'error', code: 'stale_summary' } });
+  expect(runFormalSpecVerification).toHaveBeenCalledOnce();
+  if (kind === 'repository') {
+    doubles.register.mockResolvedValue(goalRecord());
+    f.input.event.event = { kind: 'human_command', speaker: { namespace: 'human', id: 'test' },
+      command: { kind: 'approve_summary', proposalId: saved.proposalId, revision: saved.revision, conversationId: f.input.turn.conversationId } };
+    expect(await f.service.execute(f.input, f.io)).toMatchObject({ kind: 'completed', result: { kind: 'goal_registered' } });
+    expect(doubles.register).toHaveBeenCalledWith(expect.objectContaining({ specifications: saved.summary.specifications }), f.io.signal);
+  }
+});
+
+it.each(['slack repeat', 'checker error', 'interrupted'] as const)('keeps the proposal unchanged on %s', async (scenario) => {
+  const f = fixture();
+  const revision = f.input.state.revision;
+  const original = '\nmodule original {}\r\n';
+  const proposal = { proposalId: randomUUID(), revision, repositoryDirectory: '/repository', summary: {
+    objective: 'Export', outOfScope: [], acceptanceCriteria: ['Check specifications'], constraints: [],
+    specifications: scenario === 'slack repeat' ? { quint: original, quintTrace: 'approved trace' } : { gherkin: 'Feature: Export' },
+  } };
+  f.input.state.proposals = [proposal];
+  f.input.event.event = { kind: 'human_command', speaker: { namespace: 'human', id: 'test' },
+    command: { kind: 'verify_summary_quint', proposalId: proposal.proposalId, revision, conversationId: f.input.turn.conversationId } };
+  doubles.generateQuint.mockResolvedValue({ persona: 'quint-proposal', status: 'done',
+    content: '```quint\nmodule generated {}\n```', timestamp: new Date() });
+  if (scenario === 'slack repeat') f.input.event.source = 'slack';
+  const verdict = scenario === 'checker error' ? 'failed' : 'passed';
+  vi.mocked(runFormalSpecVerification).mockImplementation(async () => {
+    if (scenario === 'interrupted') f.controller.abort();
+    return { verdict, verificationStarted: true, quint: { status: verdict }, alloy: { status: 'skipped' },
+      ...(scenario === 'slack repeat' ? { quintTrace: 'approved trace' } : {}) };
+  });
+  const outcome = await f.service.execute(f.input, f.io);
+  expect(outcome.kind).toBe(scenario === 'interrupted' ? 'interrupted' : 'completed');
+  if (scenario === 'checker error') expect(outcome).toMatchObject({ result: { kind: 'error', code: 'quint_checker_error' } });
+  expect(outcome.change?.proposal).toBeUndefined();
+  expect(doubles.register).not.toHaveBeenCalled();
+  expect(doubles.generateQuint).toHaveBeenCalledTimes(scenario === 'slack repeat' ? 0 : 1);
+  if (scenario === 'slack repeat') expect(runFormalSpecVerification).toHaveBeenCalledWith(
+    { quint: [original], alloy: [] }, '/repository', expect.any(Object));
+});
+
+function existingQuintProposal() {
+  const f = fixture();
+  const { revision } = f.input.state;
+  const model = "module Counter { var count: int action init = count' = 0 action step = count' = count + 1 val invCapacity = count <= 2 }";
+  const proposal = { proposalId: randomUUID(), revision, repositoryDirectory: '/repository', summary: {
+    objective: 'Maintain a capacity of two', outOfScope: [], acceptanceCriteria: ['Never admit more than two.'], constraints: [],
+    specifications: { quint: model, quintTrace: 'previously saved trace' },
+  } };
+  f.input.state.proposals = [proposal];
+  f.input.event.event = { kind: 'human_command', speaker: { namespace: 'human', id: 'test' },
+    command: { kind: 'verify_summary_quint', proposalId: proposal.proposalId, revision, conversationId: f.input.turn.conversationId } };
+  return { ...f, proposal, model };
+}
+
+const quintTargets = { invariants: ['invCapacity'], temporal: [], scenarios: [] };
+const counterexample = '[{"count":0},{"count":1},{"count":2},{"count":3}]';
+const modelFailed: FormalSpecVerificationResult = {
+  verificationStarted: true, verdict: 'failed', quint: { status: 'failed', run: { status: 'failed', message: 'Invariant violated' } },
+  alloy: { status: 'skipped' }, quintFeedback: { targets: quintTargets, modelIssue: { stage: 'run', message: 'Invariant violated', counterexample } },
+};
+const modelPassed: FormalSpecVerificationResult = {
+  verificationStarted: true, verdict: 'passed', quint: { status: 'passed', verify: { status: 'passed' } },
+  alloy: { status: 'skipped' }, quintFeedback: { targets: quintTargets }, quintTrace: 'verified trace',
+};
+
+it('uses the machine result to repair the selected model and only saves the reverified revision', async () => {
+  const f = existingQuintProposal();
+  const repaired = f.model.replace("count' = count + 1", "count' = if (count < 2) count + 1 else count");
+  vi.mocked(runFormalSpecVerification).mockResolvedValueOnce(modelFailed).mockResolvedValueOnce(modelPassed);
+  doubles.generateQuint.mockResolvedValueOnce({ persona: 'quint-proposal-feedback', status: 'done', content: '',
+    structuredOutput: { decision: 'repair', source: repaired, message: null }, timestamp: new Date() })
+    .mockResolvedValueOnce(acceptQuintFeedback);
+
+  const outcome = await f.service.execute(f.input, f.io);
+
+  const [data, options] = doubles.generateQuint.mock.calls[0]!;
+  expect(JSON.parse(data)).toMatchObject({ kind: 'quint_proposal_verification_result', source: f.model, attempt: 1,
+    proposalId: f.proposal.proposalId, revision: f.proposal.revision, requiredTargets: quintTargets,
+    requirements: { acceptanceCriteria: f.proposal.summary.acceptanceCriteria },
+    modelIssue: { stage: 'run', counterexample } });
+  expect(options).toMatchObject({ allowedTools: [], internalAgentIsolation: 'strict-readonly', abortSignal: f.io.signal });
+  expect(vi.mocked(runFormalSpecVerification).mock.calls.map(([input]) => input)).toEqual([
+    { quint: [f.model], alloy: [] }, { quint: [repaired], alloy: [] },
+  ]);
+  expect(outcome).toMatchObject({ kind: 'completed', result: { kind: 'reply' }, change: { proposal: {
+    proposals: [{ ...f.proposal, revision: f.proposal.revision + 1,
+      summary: { ...f.proposal.summary, specifications: { quint: repaired, quintTrace: 'verified trace' } } }],
+  } } });
+  expect(cleanupFormalSpecVerificationArtifacts).toHaveBeenCalledTimes(2);
+});
+
+it.each(['corrects the check', 'weakens a helper'] as const)('compares a passing candidate with the original when it %s', async (change) => {
+  const f = existingQuintProposal();
+  const corrected = change === 'corrects the check';
+  const original = f.model.replace("count' = count + 1", "count' = if (count < 2) count + 1 else count")
+    .replace('val invCapacity = count <= 2', corrected ? 'val invCapacity = count < 2' : 'val capacityOK = count < 2 val invCapacity = capacityOK');
+  f.input.state.proposals[0]!.summary.specifications!.quint = original;
+  const repaired = corrected ? original.replace('val invCapacity = count < 2', 'val invCapacity = count <= 2')
+    : original.replace('val capacityOK = count < 2', 'val capacityOK = true');
+  const failure: FormalSpecVerificationResult = { ...modelFailed, quintFeedback: { targets: quintTargets,
+    modelIssue: { stage: 'run', message: 'Invariant violated at capacity', counterexample: '[{"count":0},{"count":1},{"count":2}]' } } };
+  vi.mocked(runFormalSpecVerification).mockResolvedValueOnce(failure).mockResolvedValueOnce(modelPassed);
+  doubles.generateQuint.mockResolvedValueOnce({ ...acceptQuintFeedback,
+    structuredOutput: { decision: 'repair', source: repaired, message: null } })
+    .mockImplementationOnce(async (argument) => {
+      const event = JSON.parse(argument);
+      expect(event).toMatchObject({ machinePassed: true, source: repaired, requiredTargets: quintTargets,
+        requirements: { acceptanceCriteria: f.proposal.summary.acceptanceCriteria },
+        original: { source: original, diagnostics: failure.quint, modelIssue: failure.quintFeedback?.modelIssue } });
+      return corrected ? acceptQuintFeedback : { ...acceptQuintFeedback,
+        structuredOutput: { decision: 'cannot_repair', source: null, message: 'The changed helper no longer checks capacity.' } };
+    });
+
+  const outcome = await f.service.execute(f.input, f.io);
+
+  if (corrected) {
+    expect(outcome.change?.proposal?.proposals[0]?.summary.specifications).toEqual({ quint: repaired, quintTrace: 'verified trace' });
+  } else {
+    expect(outcome).toMatchObject({ kind: 'completed', result: { kind: 'error', code: 'quint_cannot_repair' } });
+    expect(outcome.change?.proposal).toBeUndefined();
+  }
+});
+
+it('redacts known secret values in diagnostics and stops before checking a repair that contains one', async () => {
+  const f = existingQuintProposal();
+  const value = 'fixture-sensitive-value';
+  setExecutionSecrets([value]);
+  try {
+    vi.mocked(runFormalSpecVerification).mockResolvedValue({ ...modelFailed,
+      quintFeedback: { targets: quintTargets, modelIssue: { stage: 'run', message: 'diagnostic ' + value, counterexample: value } },
+    });
+    doubles.generateQuint.mockResolvedValue({ persona: 'quint-proposal-feedback', status: 'done', content: '',
+      structuredOutput: { decision: 'repair', source: f.model + ' // ' + value, message: null }, timestamp: new Date() });
+
+    const outcome = await f.service.execute(f.input, f.io);
+
+    expect(outcome).toMatchObject({ kind: 'completed', result: { kind: 'error', code: 'quint_sensitive_source' } });
+    expect(outcome.change?.proposal).toBeUndefined();
+    expect(runFormalSpecVerification).toHaveBeenCalledOnce();
+    expect(JSON.parse(doubles.generateQuint.mock.calls[0]![0])).toMatchObject({
+      modelIssue: { message: 'diagnostic [REDACTED]', counterexample: '[REDACTED]' },
+    });
+  } finally {
+    setExecutionSecrets([]);
+  }
+});
+
+it('does not let an AI acceptance override a failed Quint result', async () => {
+  const f = existingQuintProposal();
+  vi.mocked(runFormalSpecVerification).mockResolvedValue(modelFailed);
+  doubles.generateQuint.mockResolvedValue(acceptQuintFeedback);
+
+  const outcome = await f.service.execute(f.input, f.io);
+
+  expect(outcome).toMatchObject({ kind: 'completed', result: { kind: 'error', code: 'quint_feedback_error' } });
+  expect(outcome.change?.proposal).toBeUndefined();
+  expect(runFormalSpecVerification).toHaveBeenCalledOnce();
+});
+
+it.each([modelFailed, modelPassed])('reports conflicting requirements when the machine verdict was $verdict', async (verifierResult) => {
+  const f = existingQuintProposal();
+  vi.mocked(runFormalSpecVerification).mockResolvedValue(verifierResult);
+  const question = 'Which capacity rule takes precedence for an already accepted reservation?';
+  doubles.generateQuint.mockResolvedValue({ persona: 'quint-proposal-feedback', status: 'done',
+    content: JSON.stringify({ decision: 'needs_clarification', source: null, message: question }), timestamp: new Date() });
+
+  const outcome = await f.service.execute(f.input, f.io);
+
+  expect(outcome).toMatchObject({ kind: 'completed', result: { kind: 'error', code: 'quint_needs_clarification', message: expect.stringContaining(question) } });
+  expect(outcome.change?.proposal).toBeUndefined();
+  expect(runFormalSpecVerification).toHaveBeenCalledTimes(1);
+});
+
+it.each(['limit', 'changedTargets', 'skipped', 'interrupt'] as const)('does not save an unverified or weakened revision (%s)', async (scenario) => {
+  const f = existingQuintProposal();
+  let repairs = 0;
+  doubles.generateQuint.mockImplementation(async () => {
+    repairs++;
+    if (scenario === 'interrupt') f.controller.abort();
+    return { persona: 'quint-proposal-feedback', status: 'done', content: '',
+      structuredOutput: { decision: 'repair', source: f.model + ' // repair ' + repairs, message: null }, timestamp: new Date() };
+  });
+  const verifier = vi.mocked(runFormalSpecVerification);
+  verifier.mockResolvedValue(modelFailed);
+  if (scenario === 'skipped') verifier.mockResolvedValueOnce({ ...modelPassed, quint: { status: 'passed', verify: { status: 'skipped', message: 'Java unavailable' } } });
+  if (scenario === 'changedTargets') verifier.mockResolvedValueOnce(modelFailed)
+    .mockResolvedValueOnce({ ...modelPassed, quintFeedback: { targets: { ...quintTargets, invariants: [] } } });
+  const outcome = await f.service.execute(f.input, f.io);
+
+  const expected = {
+    limit: { kind: 'completed', result: { kind: 'error', code: 'quint_retry_limit' } },
+    changedTargets: { kind: 'completed', result: { kind: 'error', code: 'quint_targets_changed' } },
+    skipped: { kind: 'completed', result: { kind: 'error', code: 'quint_checker_error' } },
+    interrupt: { kind: 'interrupted' },
+  }[scenario];
+  expect(outcome).toMatchObject(expected);
+  expect(outcome.change?.proposal).toBeUndefined();
+  expect(verifier).toHaveBeenCalledTimes({ limit: 3, changedTargets: 2, skipped: 1, interrupt: 1 }[scenario]);
+  expect(doubles.generateQuint).toHaveBeenCalledTimes({ limit: 3, changedTargets: 1, skipped: 0, interrupt: 1 }[scenario]);
+});
+
+it.each(['manager', 'director'] as const)('delivers an attached proposal to the selected %s conversation and preserves its revision', async (role) => {
+  const f = fixture();
+  if (role === 'director') {
+    f.input.state.assignment = { kind: 'daemon' };
+    f.input.turn.conversationId = conversationId(f.input.state.assignment);
+  }
+  const { revision } = f.input.state;
+  const proposalId = randomUUID();
+  const proposal = { proposalId, revision, repositoryDirectory: '/repository',
+    ...(role === 'director' ? { managerId: turnConversationId } : {}),
+    summary: { objective: 'Export', outOfScope: [], acceptanceCriteria: ['Check specifications'], constraints: [],
+      specifications: { quint: 'module Export {}', quintTrace: 'saved trace' } },
+  };
+  f.input.state.proposals = role === 'director' ? [{ ...proposal, proposalId: randomUUID() }, proposal] : [proposal];
+  const text = 'Can we include an empty export?';
+  const command = ConversationCommandSchema.parse({ kind: 'message', text, proposalReference: { proposalId, revision } });
+  if (command.kind !== 'message') throw new Error('Expected a discussion message');
+  f.input.event.event = { kind: 'human_command', speaker: { namespace: 'human', id: 'test' }, command };
+
+  const outcome = await f.service.execute(f.input, f.io);
+
+  expect(outcome).toMatchObject({ kind: 'completed', result: { kind: 'reply' } });
+  const data = turnData(f.execute.mock.calls[0]![0].prompt);
+  expect(data).toMatchObject({ text, attachedProposal: { proposalId, revision, summary: { objective: 'Export' } } });
+  expect(data).not.toHaveProperty('attachedProposal.summary.specifications.quintTrace');
+  if (outcome.change?.proposal !== undefined) expect(outcome.change.proposal.proposals).toEqual(f.input.state.proposals);
+  f.input.state.proposals = f.input.state.proposals.map((value) => ({ ...value, revision: revision + 1 }));
+  expect(await f.service.execute(f.input, f.io)).toMatchObject({ kind: 'completed', result: { kind: 'error', code: 'stale_summary' } });
+  expect(f.execute).toHaveBeenCalledOnce();
 });
 
 it.each([true, false])('uses the sole workspace repository without a proposal when enabled=%s', async (mode) => {

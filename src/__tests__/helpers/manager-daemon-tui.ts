@@ -174,8 +174,11 @@ export async function mountInk(buildTree) {
         && !frame.includes(label('manager.conversation.reading')) && !frame.includes(label('manager.conversation.incomplete'));
       // 確認と入力の間に親子通信や周期更新を挟まない。
       if (inputSent) {
-        if (message.kind === 'approve_summary') { app.stdin.write('\\x1b[A'); app.stdin.write('\\r'); }
-        else app.stdin.write(message.text);
+        if (message.kind === 'approve_summary') {
+          app.stdin.write('\\x1b[A');
+          app.stdin.write('\\r');
+          app.stdin.write('\\r');
+        } else app.stdin.write(message.text);
       }
       process.send({ kind: message.kind, id: message.id, inputSent });
     }

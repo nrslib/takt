@@ -66,12 +66,22 @@ describe('failure notifications', () => {
     mockPlatform.mockReturnValue('linux');
   });
 
-  it('put the running takt version on its own last line of an error notification', () => {
+  it('end a one-line error notification with the running takt version after a space', () => {
     notifyError('TAKT', 'Workflow failed: review rejected');
 
     expect(mockExecFile).toHaveBeenCalledWith(
       'notify-send',
-      ['-u', 'critical', 'TAKT', `Workflow failed: review rejected\n[takt ${version}]`],
+      ['-u', 'critical', 'TAKT', `Workflow failed: review rejected [takt ${version}]`],
+      expect.any(Function),
+    );
+  });
+
+  it('put the running takt version on its own last line of a multi-line error notification', () => {
+    notifyError('TAKT', 'Workflow failed\nreview rejected');
+
+    expect(mockExecFile).toHaveBeenCalledWith(
+      'notify-send',
+      ['-u', 'critical', 'TAKT', `Workflow failed\nreview rejected\n[takt ${version}]`],
       expect.any(Function),
     );
   });

@@ -76,6 +76,10 @@ export function parseRemoteRepositoryUrl(url: string): RemoteRepository | undefi
     if (path === undefined) return undefined;
     const hostname = parsed.hostname.toLowerCase();
     if (!HOSTNAME_REGEX.test(hostname)) return undefined;
+    if (parsed.protocol === 'ssh:' && hostname === 'ssh.github.com' && parsed.port === '443'
+      && parsed.username === 'git' && parsed.password === '') {
+      return { hostname: 'github.com', webHost: 'github.com', webScheme: 'https', path };
+    }
     const webHost = WEB_REMOTE_URL_PROTOCOLS.has(parsed.protocol) ? parsed.host.toLowerCase() : hostname;
     const webScheme = parsed.protocol === 'http:' ? 'http' : 'https';
     return { hostname, webHost, webScheme, path };
@@ -185,5 +189,9 @@ export function detectVcsProvider(cwd?: string): VcsProviderType | undefined {
     return undefined;
   }
 
+  return detectVcsProviderFromHostname(hostname);
+}
+
+export function detectVcsProviderFromHostname(hostname: string): VcsProviderType | undefined {
   return HOST_MAP.get(hostname);
 }

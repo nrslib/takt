@@ -12,15 +12,15 @@ import type { ManagerSelectedTarget, ManagerSelectionCommand, useManagerSelectio
 import { CLEAR_COMMAND, MAKE_GOAL_COMMAND } from './conversationCommands.js';
 
 export function useManagerInput({
-  exiting, active, submittingProposal, savingAnswer, editorRef, edit, submit, onExit, contentWidth, canApprove, abortTurn,
-  abortConfirmation, questionAnswer, summaryApproval, selection, selectTarget, confirmGoalOperation, saveAnswer, register, onInputUnavailable,
+  exiting, active, isRegistering, savingAnswer, editorRef, edit, submit, onExit, contentWidth, canApprove, abortTurn,
+  abortConfirmation, questionAnswer, summaryApproval, isSummaryVisible, selection, selectTarget, confirmGoalOperation, saveAnswer, register, verifyProposal, hasProposalAttachment, clearProposalDiscussion, onInputUnavailable,
   openMenu, slashCompletion, isEpicsOpen, openEpics, handleEpicInput, browseTools, images, currentHandlers,
 }: {
   images: ReturnType<typeof useManagerImages>;
   currentHandlers: RefObject<{ pasteText(text: string): void; handleInput(input: string, key: Key): void } | null>;
   exiting: RefObject<boolean>;
   active: RefObject<boolean>;
-  submittingProposal: RefObject<boolean>;
+  isRegistering: () => boolean;
   savingAnswer: RefObject<{ operationId: string | null } | null>;
   editorRef: RefObject<EditorState>;
   edit: (next: EditorState) => void;
@@ -28,15 +28,19 @@ export function useManagerInput({
   abortTurn: () => void;
   onExit: () => void;
   contentWidth: number;
-  canApprove: boolean;
+  canApprove: () => boolean;
   abortConfirmation: ReturnType<typeof useManagerAbortConfirmation>;
   questionAnswer: ReturnType<typeof useManagerQuestionAnswer>;
   summaryApproval: ReturnType<typeof useManagerSummaryApproval>;
+  isSummaryVisible: () => boolean;
   selection: ReturnType<typeof useManagerSelection>;
   selectTarget: (target: ManagerSelectedTarget) => void;
   confirmGoalOperation: (target: ManagerGoalConfirmationTarget) => Promise<void>;
   saveAnswer: SaveManagerAnswer;
-  register: (proposal: PendingSummary) => Promise<void>;
+  register: (proposal: PendingSummary, createIssue: boolean) => Promise<void>;
+  verifyProposal: (target: PendingSummary) => Promise<void>;
+  hasProposalAttachment: boolean;
+  clearProposalDiscussion: () => boolean;
   onInputUnavailable: (confirming: ManagerGoalConfirmationTarget['kind']) => void;
   openMenu: (kind: ManagerSelectionCommand) => void;
   isEpicsOpen: () => boolean;
@@ -47,9 +51,10 @@ export function useManagerInput({
 }): void {
   const { abortTarget } = abortConfirmation;
   const { answerTarget, discussion, finishDiscussion } = questionAnswer;
-  const { pending, setPending } = summaryApproval;
+  const pending = hasProposalAttachment ? null : summaryApproval.pending;
+  const canShowIssueChoice = (): boolean => editorRef.current.text === '' && isSummaryVisible();
   const editDraft = (next: EditorState): void => {
-    if (!submittingProposal.current && pending !== null
+    if (!isRegistering() && pending !== null
       && answerTarget === null && discussion === null && !selection.isOpen() && abortTarget === null
       && next.text !== editorRef.current.text
       && !(next.text.trim() !== '' && [MAKE_GOAL_COMMAND, '/verify', CLEAR_COMMAND].some((command) => command.startsWith(next.text.trim())))) {
@@ -60,7 +65,7 @@ export function useManagerInput({
   };
   const insertText = (text: string, kind: 'insert' | 'paste' = 'insert'): void => {
     if (exiting.current || savingAnswer.current) return;
-    if (selection.isOpen() || isEpicsOpen()) return;
+    if (selection.isOpen() || isEpicsOpen() || (canShowIssueChoice() && summaryApproval.isChoosingIssue())) return;
     if (abortTarget !== null) { onInputUnavailable(abortTarget.kind); return; }
     if (answerTarget !== null) questionAnswer.switchToFreeText();
     if (answerTarget?.stage === 'report') return;
@@ -79,6 +84,7 @@ export function useManagerInput({
       onExit();
       return;
     }
+    if (canShowIssueChoice() && summaryApproval.handleIssueInput(pending, key, canApprove(), register)) return;
     if (images.hasPending()) { images.defer(() => currentHandlers.current?.handleInput(input, key)); return; }
     if (savingAnswer.current) return;
     if (answerTarget === null && !selection.isOpen() && abortTarget === null && !isEpicsOpen()) {
@@ -113,12 +119,12 @@ export function useManagerInput({
       browseTools(key.ctrl ? 'toggle' : key.pageUp ? 'previous' : 'next');
       return;
     }
+    if (key.escape && clearProposalDiscussion()) return;
     if (active.current && key.escape) {
       abortTurn();
-      setPending(null);
       return;
     }
-    if (submittingProposal.current && key.escape) {
+    if (isRegistering() && key.escape) {
       return;
     }
     if (abortTarget !== null) {
@@ -139,11 +145,11 @@ export function useManagerInput({
     if (answerTarget !== null) {
       if (questionAnswer.handleInput(key, submitInput, editorRef, saveAnswer)) return;
     }
-    if (!submittingProposal.current && canApprove && answerTarget === null && discussion === null && pending !== null
+    if (!isRegistering() && canApprove() && answerTarget === null && discussion === null && pending !== null
       && (key.escape || (editorRef.current.text === ''
         && (key.upArrow || key.downArrow || (editKey === null && !key.return)
           || (key.return && !key.shift && !key.meta))))) {
-      if (summaryApproval.handleInput(pending, key, register)) return;
+      if (summaryApproval.handleInput(pending, key, verifyProposal)) return;
     }
     if (submitInput) {
       if (key.shift || key.meta) {

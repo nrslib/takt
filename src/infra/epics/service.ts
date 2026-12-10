@@ -66,12 +66,13 @@ async function storedMember(epic: Epic, input: EpicMember): Promise<EpicMember> 
   return found;
 }
 
-export async function createEpic(input: unknown) {
+export async function createEpic(input: unknown, trackingIssue?: import('../goals/registration-issue-schema.js').TrackingIssue) {
   const request = EpicCreateSchema.parse(input);
   return withWorkspaceEpicLock(request.globalConfigDirectory, request.workspaceId, async () => {
     await requireWorkspace(request);
     const epic: Epic = {
       id: randomUUID(), workspaceId: request.workspaceId, objective: request.objective,
+      ...(trackingIssue === undefined ? {} : { trackingIssue }),
       acceptanceCriteria: request.acceptanceCriteria, verificationProcedure: request.verificationProcedure,
       revision: 1, status: 'active', members: [], targets: [], verificationRuns: [],
       changes: [{ ...changeRecord('created', request.reason), definition: {

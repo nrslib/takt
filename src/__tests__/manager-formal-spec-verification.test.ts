@@ -5,8 +5,10 @@ import type { Provider, ProviderAgent } from '../infra/providers/types.js';
 import type { FormalSpecVerificationResult } from '../features/interactive/formalSpecVerification.js';
 import { runFormalSpecVerification, cleanupFormalSpecVerificationArtifacts } from '../features/interactive/formalSpecVerification.js';
 import { loadTemplate } from '../shared/prompts/index.js';
+import { withExecutionEnvironment } from '../shared/utils/execution-env.js';
 import { PROVIDER_NATIVE_STRUCTURED_OUTPUT_TOOL_NAME } from '../shared/types/provider.js';
 import { MAX_CONVERSATION_TEXT_BYTES } from '../shared/types/conversation-activity.js';
+import { getLabel } from '../shared/i18n/index.js';
 
 vi.mock('../features/interactive/formalSpecVerification.js', () => ({
   runFormalSpecVerification: vi.fn(), cleanupFormalSpecVerificationArtifacts: vi.fn(),
@@ -28,6 +30,46 @@ function fixture(mode = true) {
 }
 beforeEach(() => { vi.clearAllMocks(); vi.mocked(runFormalSpecVerification).mockResolvedValue(verification); });
 afterEach(() => { vi.restoreAllMocks(); });
+it('redacts assigned credentials before verification artifacts, streamed tools and the returned message', async () => {
+  const f = fixture(); const onToolEvent = vi.fn();
+  f.call.mockImplementation(async (_prompt, options) => {
+    options.onStream!({ type: 'tool_result', data: { content: 'fixture-verification-value', isError: false } });
+    return { ...success, content: 'generated specification',
+      structuredOutput: { message: 'verified fixture-verification-value', summary: null } };
+  });
+  const result = await withExecutionEnvironment({ GH_TOKEN: 'fixture-verification-value' },
+    () => f.executor.execute({ ...f.input, onToolEvent }));
+  expect(runFormalSpecVerification).toHaveBeenCalledWith('generated specification', '/repo', expect.any(Object));
+  expect(result.message).toBe('verified [REDACTED]');
+  expect(onToolEvent).toHaveBeenCalledTimes(2);
+  expect(onToolEvent.mock.calls.filter(([event]) => event.type === 'tool_result')
+    .map(([event]) => event.type === 'tool_result' ? event.data.content : undefined)).toEqual(['[REDACTED]', '[REDACTED]']);
+});
+
+it('does not verify a generated specification after secret redaction changes its contents', async () => {
+  const f = fixture();
+  const secret = 'fixture-generated-spec-secret';
+  f.call.mockResolvedValue({ ...success, content: `module ${secret} {}`, sessionId: 'generated-session' });
+
+  const result = await withExecutionEnvironment({ GH_TOKEN: secret }, () => f.executor.execute(f.input));
+
+  expect(runFormalSpecVerification).not.toHaveBeenCalled();
+  expect(result.message).toContain(getLabel('manager.verifySensitiveSpecRejected', 'ja'));
+  expect(result.message).toContain('[REDACTED]');
+  expect(result.message).not.toContain(secret);
+});
+it('redacts secrets that appear after parsing an escaped interpretation response', async () => {
+  const f = fixture();
+  const secret = 'fixture-verification-secret';
+  f.call.mockResolvedValueOnce({ ...success, content: '```quint\nmodule csv {}\n```', sessionId: 'generated' });
+  f.call.mockResolvedValueOnce({ ...success, structuredOutput: undefined,
+    content: '{"message":"fixture\\u002dverification\\u002dsecret","summary":null}', sessionId: 'interpreted' });
+
+  const result = await withExecutionEnvironment({ GH_TOKEN: secret }, () => f.executor.execute(f.input));
+
+  expect(result.message).toBe('[REDACTED]');
+  expect(result.message).not.toContain(secret);
+});
 it('carries workspace access through both OpenCode verification calls while retaining read-only tools', async () => {
   const call = vi.fn<ProviderAgent['call']>()
     .mockResolvedValueOnce({ ...success, content: 'generated specification', sessionId: 'generated' })

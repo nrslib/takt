@@ -137,7 +137,7 @@ it('shows a remote message once and avoids repeating its own accepted message', 
   });
 });
 
-it.each(['ja', 'en'] as const)('creates a proposal from a conversation with /make-goal and registers only after Up and Enter in %s', async (lang) => {
+it.each(['ja', 'en'] as const)('creates a proposal from a conversation with /make-goal and registers after the default Issue choice in %s', async (lang) => {
   const context = mount(lang);
   await typeAndSubmit(context, 'Export the current data');
   await waitFor(() => expect(context.client.commands()).toHaveLength(1));
@@ -155,7 +155,28 @@ it.each(['ja', 'en'] as const)('creates a proposal from a conversation with /mak
   context.app.stdin.write(UP);
   expect(context.client.commands()).toHaveLength(2);
   context.app.stdin.write(ENTER);
-  await waitFor(() => expect(context.client.commands().at(-1)).toEqual({ kind: 'approve_summary', proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 5, conversationId: managerConversationId }));
+  await waitFor(() => expect(context.app.lastFrame()).toContain(getLabel('manager.summary.issueQuestion', lang)));
+  expect(context.client.commands()).toHaveLength(2);
+  context.app.stdin.write(ENTER);
+  await waitFor(() => expect(context.client.commands().at(-1)).toEqual({ kind: 'approve_summary', createIssue: false, proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 5, conversationId: managerConversationId }));
+});
+
+it('returns to the same Manager proposal on Escape and explicitly approves tracking issue creation', async () => {
+  const context = mount('ja');
+  await showProposal(context);
+  context.app.stdin.write(UP);
+  context.app.stdin.write(ENTER);
+  await waitFor(() => expect(context.app.lastFrame()).toContain('このゴールの Issue を作りますか？'));
+  context.app.stdin.write(UP);
+  context.app.stdin.write(ESC);
+  await waitFor(() => expect(context.app.lastFrame()).toContain('この内容でゴールを登録しますか？'));
+  expect(context.client.commands()).toEqual([]);
+  context.app.stdin.write(ENTER);
+  await waitFor(() => expect(context.app.lastFrame()).toContain('このゴールの Issue を作りますか？'));
+  context.app.stdin.write(UP);
+  context.app.stdin.write(ENTER);
+  await waitFor(() => expect(context.client.commands()).toEqual([{ kind: 'approve_summary', createIssue: true,
+    proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, conversationId: managerConversationId }]));
 });
 
 it.each(['typed', 'Tab completion', 'pasted'] as const)('regenerates a displayed proposal without approval or competing withdrawal using %s input', async (delivery) => {
@@ -260,11 +281,11 @@ it.each(['ja', 'en'] as const)('sends the summary instruction but displays only 
   await waitFor(() => expect(client.commands().at(-1)).toEqual({ kind: 'message', text: 'Next message' }));
 });
 
-it.each(['ja', 'en'] as const)('approves exactly the restored revision with Up and Enter in %s', async (lang) => {
+it.each(['ja', 'en'] as const)('approves exactly the restored revision after confirming the Issue choice in %s', async (lang) => {
   const context = mount(lang);
   await showProposal(context, summaryB, 4);
   approveSummary(context);
-  await waitFor(() => expect(context.client.commands()).toEqual([{ kind: 'approve_summary', proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, conversationId: managerConversationId }]));
+  await waitFor(() => expect(context.client.commands()).toEqual([{ kind: 'approve_summary', createIssue: false, proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, conversationId: managerConversationId }]));
   const operationId = await context.client.operation();
   const goal = { ...goalRecord(), ...summaryB };
   context.client.change({ state: { ...context.client.getSnapshot().state!, revision: 5, proposals: [] } });
@@ -324,11 +345,11 @@ it('displays a stale approval error and requires review of the refreshed revisio
   context.client.refresh.mockImplementation(async () => { context.client.proposal(summaryB, 5); });
   approveSummary(context);
   await waitFor(() => expect(context.app.lastFrame()).toContain(summaryB.objective));
-  expect(context.client.commands()).toEqual([{ kind: 'approve_summary', proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, conversationId: managerConversationId }]);
+  expect(context.client.commands()).toEqual([{ kind: 'approve_summary', createIssue: false, proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, conversationId: managerConversationId }]);
   expect(context.app.lastFrame()).toContain(getLabel('manager.conversation.stale_summary', 'en'));
   approveSummary(context);
   await waitFor(() => expect(context.client.commands()).toEqual([
-    { kind: 'approve_summary', proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, conversationId: managerConversationId }, { kind: 'approve_summary', proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 5, conversationId: managerConversationId },
+    { kind: 'approve_summary', createIssue: false, proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, conversationId: managerConversationId }, { kind: 'approve_summary', createIssue: false, proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 5, conversationId: managerConversationId },
   ]));
 });
 
@@ -344,9 +365,8 @@ it.each(['ja', 'en'] as const)('keeps original array boundaries and multiline bu
     expect(lines.slice(index, index + 3).map((line) => line.slice(indentation))).toEqual(['- CSV', '  通知', '  配信']);
     expect(lines.filter((line) => line.trim() === '- CSV').length).toBeGreaterThanOrEqual(3);
     expect((context.client.getSnapshot().state?.proposals[0] ?? null)?.summary[field]).toEqual(summary[field]);
-    context.app.stdin.write(UP);
-    context.app.stdin.write(ENTER);
-    await waitFor(() => expect(context.client.commands()).toEqual([{ kind: 'approve_summary', proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, conversationId: managerConversationId }]));
+    approveSummary(context);
+    await waitFor(() => expect(context.client.commands()).toEqual([{ kind: 'approve_summary', createIssue: false, proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, conversationId: managerConversationId }]));
     context.app.unmount();
   }
 });
@@ -402,7 +422,7 @@ it('keeps revision five on the same mounted screen after delayed revision four d
     expect(context.app.lastFrame()!.split(summaryA.objective)).toHaveLength(2);
   });
   approveSummary(context);
-  await waitFor(() => expect(client.commands()).toEqual([{ kind: 'approve_summary', proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 5, conversationId: managerConversationId }]));
+  await waitFor(() => expect(client.commands()).toEqual([{ kind: 'approve_summary', createIssue: false, proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 5, conversationId: managerConversationId }]));
 });
 
 it('disables approval after a mid-item disconnect and restores the whole proposal on the same screen and conversation', async () => {
@@ -440,6 +460,6 @@ it('disables approval after a mid-item disconnect and restores the whole proposa
   expect((client.getSnapshot().state?.proposals[0] ?? null)?.summary).toEqual(summaryA);
   approveSummary(context);
   await waitFor(() => expect(client.commands().filter((command) => command.kind === 'approve_summary')).toEqual([
-    { kind: 'approve_summary', proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, conversationId: managerConversationId },
+    { kind: 'approve_summary', createIssue: false, proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4, conversationId: managerConversationId },
   ]));
 });

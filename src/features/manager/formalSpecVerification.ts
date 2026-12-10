@@ -18,6 +18,7 @@ import { createTurnActivityReporter, reportTurnStream } from './turnActivity.js'
 import { callWithManagerSessionRecovery } from './sessionRecovery.js';
 import { withToolActivityCall } from '../../shared/tool-activity/stream.js';
 import type { ToolActivityEvent } from '../../shared/tool-activity/types.js';
+import { redactExecutionValue } from '../../shared/utils/execution-secrets.js';
 
 function assertSuccess(response: AgentResponse): void {
   if (response.status === 'done') return;
@@ -51,13 +52,18 @@ export async function verifyManagerConversation(
   ].join('\n\n'), ctx.lang) });
   const prompt = buildFormalSpecGenerationPrompt(ctx.lang, input.recovery?.context);
   let generated: AgentResponse;
+  let secretRedacted = false;
   try {
-    generated = await callWithManagerSessionRecovery(generator, { resume: prompt, fresh: prompt }, options,
+    const rawGenerated = await callWithManagerSessionRecovery(generator, { resume: prompt, fresh: prompt }, options,
       input.recovery?.invalidateSession, reporter.discard);
+    generated = redactExecutionValue(rawGenerated);
+    secretRedacted = generated.content !== rawGenerated.content;
   } finally {
     if (!input.abortSignal.aborted) reporter.flush();
   }
   input.abortSignal.throwIfAborted();
+  if (secretRedacted) return { ...unchanged, sessionId: generated.sessionId,
+    message: [getLabel('manager.verifySensitiveSpecRejected', ctx.lang), generated.content].filter(Boolean).join('\n\n') };
   const verification = await runFormalSpecVerification(generated.content, configuration.repositoryDirectory, {
     abortSignal: input.abortSignal, modelCheckTimeoutSeconds: configuration.modelCheckTimeoutSeconds,
   });
@@ -85,7 +91,7 @@ export async function verifyManagerConversation(
     }
     assertSuccess(interpreted);
     input.abortSignal.throwIfAborted();
-    const output = parseManagerResponse(interpreted, ctx.providerType);
+    const output = redactExecutionValue(parseManagerResponse(interpreted, ctx.providerType));
     return { ...unchanged, sessionId: interpreted.sessionId ?? generated.sessionId,
       message: [output.message, retained].filter(Boolean).join('\n\n') };
   } catch (error) {

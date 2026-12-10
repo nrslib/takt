@@ -1,3 +1,4 @@
+import { GithubAccountSchema } from '../models/daemon-config-schema.js';
 import { ManagerDelegationRefSchema, ManagerResultEventSchema } from './managerResult.js';
 import { ApprovedDirectorGoalSchema } from './goalRegistration.js';
 import { WaitCommandCompletedSchema, WaitCommandInputSchema } from './waitCommand.js';
@@ -8,6 +9,7 @@ import { ConversationActivitySchema, ConversationToolEventSchema, MAX_CONVERSATI
 import { ConversationCommandSchema } from '../../features/manager/conversationCommands.js';
 import { ApprovalSchema, RegistrationRecoverySchema, DirectorMessageOriginSchema, ConversationActorSchema, ConversationAgentOverridesSchema, ConversationAssignmentSchema, PendingSummarySchema } from '../../infra/conversations/schema.js';
 import { GoalAnswerSchema, GoalExecutionOriginSchema, GoalSchema, GoalTaskResultSchema } from '../../infra/goals/schema.js';
+import { TrackingIssueAttemptSchema } from '../../infra/goals/registration-issue-schema.js';
 import { DirectorNotificationSubjectSchema } from '../../infra/daemon/notifications.js';
 import type { AcceptedEvent, WatchObservation, HumanCommand, TurnEvent } from './events.js';
 import type { ConversationChange, ConversationTurnState, TurnIdentity, TurnOutcome, TurnStart } from './messages.js';
@@ -85,7 +87,7 @@ const operationResult = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('reply'), message: text }).strict(),
   z.object({ kind: z.literal('notice'), message: text }).strict(),
   z.object({ kind: z.literal('proposal_created'), proposal: PendingSummarySchema.pick({ revision: true, repositoryDirectory: true }), message: text }).strict(),
-  z.object({ kind: z.literal('goal_registered'), goal: GoalSchema }).strict(),
+  z.object({ kind: z.literal('goal_registered'), goal: GoalSchema, skippedTrackingIssue: TrackingIssueAttemptSchema.optional() }).strict(),
   z.object({ kind: z.literal('answer_saved'), answerSaved: z.boolean(), message: text }).strict(),
   z.object({ kind: z.literal('error'), code: id, message: text, answerSaved: z.boolean().optional() }).strict(),
 ]);
@@ -102,7 +104,8 @@ const start = z.object({ event: acceptedEvent, turn: TurnIdentitySchema, state, 
 const stateRequest = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('approve_goal_revision'), proposalId: z.uuid(), revision: version.refine((value) => value > 0) }).strict(),
   z.object({ kind: z.literal('handoff_director_goal'), proposalId: z.uuid(), revision: version.refine((value) => value > 0) }).strict(),
-  z.object({ kind: z.literal('add_director_manager'), repositoryDirectories: z.array(z.string().min(1)).min(1) }).strict(),
+  z.object({ kind: z.literal('add_director_manager'), repositoryDirectories: z.array(z.string().min(1)).min(1), githubAccount: GithubAccountSchema.optional() }).strict(),
+  z.object({ kind: z.literal('set_manager_github_account'), managerId: z.string().regex(/^manager-[a-f0-9]{64}$/), githubAccount: GithubAccountSchema.nullable() }).strict(),
   z.object({ kind: z.literal('fire_director_manager'), managerId: z.string().regex(/^manager-[a-f0-9]{64}$/) }).strict(),
   z.object({ kind: z.literal('publish_epic_events'), workspaceId: z.uuid(), epicId: z.uuid(), reason: z.string().trim().min(1) }).strict(),
   WaitCommandInputSchema.extend({ kind: z.literal('wait_command') }).strict(),
@@ -114,11 +117,12 @@ const stateRequest = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('get_delivery'), conversationId: id }).strict(),
 ]);
 const admission = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('accepted'), eventId: id, operationId: id, acceptedSequence: version.refine((v) => v > 0), queuedMessageCount: version.refine((v) => v > 0).optional() }).strict(),
-  z.object({ kind: z.literal('rejected'), reason: z.enum(['capacity', 'storage', 'stopping']) }).strict(),
+  z.object({ kind: z.literal('accepted'), eventId: id, operationId: id, acceptedSequence: version.refine((v) => v > 0), queuedMessageCount: version.refine((v) => v > 0).optional(), terminalReplay: z.literal(true).optional() }).strict(),
+  z.object({ kind: z.literal('rejected'), reason: z.enum(['capacity', 'storage', 'stopping', 'verification_pending']) }).strict(),
 ]);
 const stateReply = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('goal_revised'), goalId: z.uuid(), version: version.refine((value) => value > 0), notificationPending: z.boolean() }).strict(),
+  z.object({ kind: z.literal('manager_github_account_set'), managerId: z.string().regex(/^manager-[a-f0-9]{64}$/), githubAccount: GithubAccountSchema.nullable() }).strict(),
   z.object({ kind: z.enum(['director_manager_added', 'director_manager_fired']), managerId: z.string().regex(/^manager-[a-f0-9]{64}$/) }).strict(),
   z.object({ kind: z.literal('epic_events_published') }).strict(),
   z.object({ kind: z.literal('wait_command_registered'), id: z.uuid() }).strict(),

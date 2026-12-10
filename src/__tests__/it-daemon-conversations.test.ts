@@ -435,7 +435,7 @@ it('finishes an accepted turn after Ctrl+C has exited the TUI process', async ()
   } finally { await fixture.cleanup(); }
 });
 
-it('reopens the same conversation and approves its restored summary with Up and Enter', async () => {
+it('reopens the same conversation and approves its restored summary after confirming the Issue choice', async () => {
   const fixture = managerDaemonFixture('en');
   fixture.release();
   try {
@@ -828,8 +828,14 @@ it.each(['ja', 'en'] as const)('updates the restored proposal on the same mounte
     const summaryDialogs = dialogs!.filter((dialog) => dialog.includes(confirmation));
     expect(summaryDialogs).toHaveLength(1);
     const contents = summaryDialogs[0]!.split('\n').slice(1, -1).map((row) => row.replace(/^│\s*|\s*│$/gu, ''));
-    expect(contents.slice(0, 3)).toEqual([confirmation, getLabel('manager.summary.approve', language), getLabel('manager.summary.continue', language)]);
-    expect(normalize(contents.slice(3).join(''))).toBe(normalize(getLabel('manager.summary.dismissHint', language)));
+    expect(contents.slice(0, 5)).toEqual([
+      confirmation,
+      getLabel('manager.proposalDiscussion.action', language),
+      getLabel('manager.verifyProposalQuintAction', language),
+      getLabel('manager.summary.approve', language),
+      getLabel('manager.summary.continue', language),
+    ]);
+    expect(normalize(contents.slice(5).join(''))).toBe(normalize(getLabel('manager.summary.dismissHint', language)));
   };
   writeLegacyConversation(fixture.directory, saved);
   fixture.release();
@@ -944,6 +950,7 @@ it('disables summary approval after an incomplete read and restores it after the
       expect(frame).toContain((saved.proposals[0] ?? null)!.summary.objective);
     }, { timeout: 30000 });
     tui.key('\x1b[A');
+    tui.key('\r');
     tui.key('\r');
     await tui.frame();
     expect(fixture.readObservations().filter(({ event, command }) => event === 'request' && command === 'approve_summary')).toEqual([]);

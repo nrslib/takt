@@ -43,6 +43,10 @@ vi.mock('../features/tasks/execute/runTaskExecution.js', () => ({ executeRunTask
 vi.mock('../features/tasks/execute/providerPreflight.js', () => ({
   checkQueuedTaskProviders: doubles.preflight, checkPendingTaskProviders: async () => {},
 }));
+vi.mock('../infra/config/global/workspaceRegistry.js', async (original) => ({
+  ...await original<typeof import('../infra/config/global/workspaceRegistry.js')>(),
+  findWorkspaceForRepository: async () => undefined,
+}));
 vi.mock('node:fs', async (original) => {
   const actual = await original<typeof import('node:fs')>();
   return { ...actual, openSync: vi.fn(actual.openSync), writeFileSync: vi.fn(actual.writeFileSync), closeSync: vi.fn(actual.closeSync) };
