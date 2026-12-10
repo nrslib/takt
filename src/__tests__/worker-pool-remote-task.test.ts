@@ -39,7 +39,7 @@ beforeEach(() => {
   doubles.updateGoal.mockImplementation(async (_id, update) => update(goalRecord()));
   doubles.lockWait.mockResolvedValue(undefined);
 });
-afterEach(() => { vi.restoreAllMocks(); });
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
 function fixture(previousGeneration = 0, prepareInput = () => goalRecord().acceptanceCriteriaVersion,
   withClaimPush = (push: (signal?: AbortSignal) => Promise<void>) => push()) {
@@ -143,14 +143,23 @@ it('keeps a remote claim pending when its prepared agreement version changes dur
 });
 
 it('does not persist a remote claim when agreement-lock work passes the claim deadline', async () => {
+  vi.useFakeTimers();
   const f = fixture();
+  const lockWaitStarted = deferred<void>();
+  const finishLockWait = deferred<void>();
   const deadlineAt = Date.now() + 100;
   doubles.lockWait.mockImplementation(async (signal: AbortSignal | undefined) => {
-    await new Promise<void>((resolve) => setTimeout(resolve, 125));
+    lockWaitStarted.resolve();
+    await finishLockWait.promise;
     expect(signal?.aborted).toBe(true);
   });
 
-  expect(await f.lifecycle.request(f.claim, 1, deadlineAt)).toEqual({ kind: 'claim', assignment: null });
+  const claim = f.lifecycle.request(f.claim, 1, deadlineAt);
+  await lockWaitStarted.promise;
+  await vi.advanceTimersByTimeAsync(101);
+  finishLockWait.resolve();
+
+  expect(await claim).toEqual({ kind: 'claim', assignment: null });
   expect(doubles.lockWait).toHaveBeenCalledOnce();
   expect(f.state().tasks[0]).toMatchObject({ status: 'pending' });
   expect(f.state().tasks[0]!.remote_assignment).toBeUndefined();
