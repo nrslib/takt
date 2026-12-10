@@ -1347,6 +1347,106 @@ describe('WorkflowEngine Integration: Parallel Step Aggregation', () => {
     }
   });
 
+  it('hands off the first-attempt reports of reused dynamic reviewers after a rate limit fallback', async () => {
+    // Given
+    const raw = dynamicParallelWorkflowRaw();
+    raw.max_steps = 4;
+    const reviewers = raw.steps[0]!;
+    reviewers.rules = [{ condition: 'all("approved")', next: 'consumer' }];
+    const parallel = reviewers.parallel as {
+      fixed: Array<Record<string, unknown>>;
+      pool: Array<Record<string, unknown>>;
+    };
+    for (const reviewer of [...parallel.fixed, ...parallel.pool]) {
+      reviewer.output_contracts = { report: [{ name: `${String(reviewer.name)}.md`, format: 'Review report' }] };
+    }
+    raw.steps[1] = {
+      name: 'consumer',
+      persona: 'consumer',
+      instruction: 'Compare the reviews',
+      input_reports: { from_step: 'reviewers', reports: 'all' },
+      rules: [{ condition: 'approved', next: 'COMPLETE' }],
+    };
+    const config = normalizeWorkflowConfig(raw, tmpDir);
+    const consumerPrompts: string[] = [];
+    const reviewerCalls = new Map<string, number>();
+    vi.mocked(runAgent).mockImplementation(async (persona, prompt, options) => {
+      if (options?.outputSchema !== undefined) {
+        return makeResponse({
+          persona: 'selector',
+          structuredOutput: { selected_ids: ['frontend', 'backend'], rationale: 'Both changed.' },
+        });
+      }
+      options?.onPromptResolved?.({ systemPrompt: String(persona), userInstruction: prompt });
+      const name = String(persona);
+      const call = (reviewerCalls.get(name) ?? 0) + 1;
+      reviewerCalls.set(name, call);
+      if (name === 'backend' && call === 1) {
+        return makeResponse({
+          persona: name,
+          status: 'rate_limited',
+          content: '',
+          error: 'Rate limit exceeded. Please try again later.',
+          errorKind: 'rate_limit',
+          rateLimitInfo: {
+            provider: 'mock',
+            detectedAt: new Date('2026-05-13T03:00:00.000Z'),
+            source: 'sdk_error',
+          },
+        });
+      }
+      if (name === 'consumer') consumerPrompts.push(prompt);
+      return makeResponse({ persona: name, content: 'approved' });
+    });
+    const reportPhaseCalls = new Map<string, number>();
+    vi.mocked(runReportPhase).mockImplementation(async (step, _iteration, context, onReportWritten) => {
+      const call = (reportPhaseCalls.get(step.name) ?? 0) + 1;
+      reportPhaseCalls.set(step.name, call);
+      for (const contract of step.outputContracts ?? []) {
+        writePhaseReportFixture(context, contract.name, `${step.name} report from report phase ${call}`);
+        onReportWritten?.(contract.name);
+      }
+    });
+    vi.mocked(mockRuleEvaluation).mockImplementation((step) => ({
+      index: 0,
+      method: step.parallel === undefined ? 'phase3_tag' : 'aggregate',
+    }));
+    const engine = new WorkflowEngine(config, tmpDir, 'Review changes', {
+      projectCwd: tmpDir,
+      provider: 'mock',
+      selectorProvider: MOCK_SELECTOR_PROVIDER,
+      rateLimitFallback: {
+        switchChain: [{ provider: 'codex', model: 'gpt-5' }],
+      },
+    });
+    const abortReasons: string[] = [];
+    engine.on('workflow:abort', (_state, reason: string) => {
+      abortReasons.push(reason);
+    });
+
+    // When
+    const state = await engine.run();
+
+    // Then
+    expect(abortReasons).toEqual([]);
+    expect(state.status).toBe('completed');
+    expect(reviewerCalls).toEqual(new Map([
+      ['architecture', 1],
+      ['frontend', 1],
+      ['backend', 2],
+      ['consumer', 1],
+    ]));
+    expect(reportPhaseCalls).toEqual(new Map([
+      ['architecture', 1],
+      ['frontend', 1],
+      ['backend', 1],
+    ]));
+    expect(consumerPrompts).toHaveLength(1);
+    expect(consumerPrompts[0]).toContain('architecture report from report phase 1');
+    expect(consumerPrompts[0]).toContain('frontend report from report phase 1');
+    expect(consumerPrompts[0]).toContain('backend report from report phase 1');
+  });
+
   it('stops a parallel report producer before status judgment when a later step requires its report', async () => {
     const backend = makeStep('backend', {
       outputContracts: [{ name: 'backend.md', format: 'backend report' }],

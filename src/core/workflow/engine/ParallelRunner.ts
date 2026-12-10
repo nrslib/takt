@@ -114,9 +114,36 @@ type ParallelSubStepResult = {
   workflowCallExecutionRejected?: boolean;
   executionRejected?: boolean;
   terminalOperation?: StepRunResult['terminalOperation'];
+  writtenReportNames?: readonly string[];
 };
 
 type ParallelTerminalStatus = 'error' | 'blocked' | 'rate_limited';
+
+type RateLimitedAttemptConclusions = {
+  readonly iteration: number;
+  readonly stepIteration: number;
+  readonly results: ReadonlyMap<string, ParallelSubStepResult>;
+};
+
+// Results of an earlier review round stay under the same sub-step names, so only the attempt
+// that this fallback retries may supply results.
+function selectReusableConclusions(
+  conclusions: RateLimitedAttemptConclusions | undefined,
+  step: WorkflowStep,
+  stepIteration: number,
+  fallback: RuntimeStepResolution['fallback'],
+): ReadonlyMap<string, ParallelSubStepResult> {
+  if (
+    conclusions === undefined
+    || fallback === undefined
+    || fallback.stepName !== step.name
+    || fallback.originalIteration !== conclusions.iteration
+    || stepIteration !== conclusions.stepIteration
+  ) {
+    return new Map();
+  }
+  return conclusions.results;
+}
 
 type ParallelProgressNotesRequest = {
   readonly identityInstruction: string;
@@ -299,6 +326,15 @@ export interface ParallelRunnerDeps {
   readonly getWorkflowCallRunner?: () => WorkflowCallRunner;
   readonly beginReportExecution?: (step: WorkflowStep, parallelParentStepName: string) => string | undefined;
   readonly finishReportExecution?: (id: string, completed: boolean) => void;
+  readonly carryReportsIntoActiveExecution?: (
+    step: WorkflowStep,
+    parallelParentStepName: string,
+    reportNames: readonly string[],
+  ) => void;
+  readonly carryWorkflowCallReportsIntoActiveExecution?: (
+    step: WorkflowStep,
+    parallelParentStepName: string,
+  ) => void;
   readonly claimStepOccurrence: (
     step: WorkflowStep,
     resumeStackPrefix: readonly WorkflowResumePointEntry[],
@@ -351,6 +387,7 @@ export interface ParallelRunnerDeps {
 
 export class ParallelRunner {
   private readonly explicitErrorAttemptsByStep = new Map<string, number>();
+  private readonly rateLimitedAttemptConclusionsByStep = new Map<string, RateLimitedAttemptConclusions>();
 
   constructor(
     private readonly deps: ParallelRunnerDeps,
@@ -376,6 +413,9 @@ export class ParallelRunner {
     machineCheckParentEntry?: import('../machine-checks/attempts.js').MachineCheckEntry,
   ): Promise<StepRunResult> {
     const liveIntervention = this.deps.engineOptions.liveIntervention;
+    const attemptIteration = state.iteration;
+    const previousConclusions = this.rateLimitedAttemptConclusionsByStep.get(step.name);
+    this.rateLimitedAttemptConclusionsByStep.delete(step.name);
     const attemptState = captureParallelAttemptState(state);
     // Progress notes identity and the active retry request outlive rolled-back parallel attempts.
     const progressNotesRequests = new Map<string, ParallelProgressNotesRequest>();
@@ -420,6 +460,8 @@ export class ParallelRunner {
           invalidatedSessions,
           progressNotesRequests,
           pendingGateFailures,
+          attemptIteration,
+          previousConclusions,
           runtime,
           activeStepIteration,
           executionDeadlineContext,
@@ -472,6 +514,8 @@ export class ParallelRunner {
     invalidatedSessions: Map<string, string>,
     progressNotesRequests: Map<string, ParallelProgressNotesRequest>,
     pendingGateFailures: Map<string, AgentResponse>,
+    attemptIteration: number,
+    previousConclusions: RateLimitedAttemptConclusions | undefined,
     runtime?: RuntimeStepResolution,
     activeStepIteration?: number,
     executionDeadlineContext?: WorkflowStepExecutionDeadlineContext,
@@ -596,7 +640,20 @@ export class ParallelRunner {
     if (semaphore) {
       log.debug('Concurrency limit enabled', { step: step.name, concurrency: step.concurrency });
     }
-    const agentSubSteps = subSteps.filter(isAgentParallelSubStep);
+    const reusableConclusions = selectReusableConclusions(
+      previousConclusions,
+      step,
+      stepIteration,
+      runtime?.fallback,
+    );
+    const reusedResults = new Map(subSteps.flatMap((subStep) => {
+      const result = reusableConclusions.get(subStep.name);
+      return result === undefined ? [] : [[subStep.name, result] as const];
+    }));
+    const reusedAgentSubSteps = subSteps.filter(isAgentParallelSubStep)
+      .filter((subStep) => reusedResults.has(subStep.name));
+    const agentSubSteps = subSteps.filter(isAgentParallelSubStep)
+      .filter((subStep) => !reusedResults.has(subStep.name));
     const configuredProviderInfoByStep = new Map(agentSubSteps.map((subStep) => {
       const providerInfo = this.deps.optionsBuilder.resolveStepProviderModelBeforeAutoRouting(subStep, runtime);
       validateProviderModelRequirements(providerInfo.provider, providerInfo.model, {
@@ -713,6 +770,11 @@ export class ParallelRunner {
     const subStepStartedAtByName = new Map<string, number>();
     const subStepInstructionByName = new Map<string, string>();
     const dynamicFacetIdentityPath = this.deps.getCurrentWorkflowStack?.() ?? [];
+    // The rate-limited attempt gave back the iteration of every agent sub-step, including the reused ones.
+    const reusedSubIterations = new Map(reusedAgentSubSteps.map((subStep) => [
+      subStep.name,
+      incrementStepIteration(state, buildScopedStepIterationIdentity(subStep.name, [step.name])),
+    ]));
     const preparationResults = await Promise.allSettled(
       agentSubSteps.map(async (subStep) => {
         if (semaphore) {
@@ -760,6 +822,36 @@ export class ParallelRunner {
     // When semaphore is set, at most `concurrency` sub-steps execute simultaneously.
     const settled = await Promise.allSettled(
       subSteps.map(async (subStep, index) => {
+        const reusedResult = reusedResults.get(subStep.name);
+        if (reusedResult !== undefined) {
+          state.stepOutputs.set(subStep.name, reusedResult.response);
+          // The retried parent starts a new report execution and participation record, so the
+          // reports of the first attempt have to be recorded there again.
+          if (isWorkflowCallStep(subStep)) {
+            this.deps.carryWorkflowCallReportsIntoActiveExecution?.(subStep, step.name);
+          } else {
+            const subIteration = reusedSubIterations.get(subStep.name);
+            if (
+              subIteration === undefined
+              || reusedResult.providerInfo === undefined
+              || reusedResult.writtenReportNames === undefined
+            ) {
+              throw new Error(`Reused parallel sub-step "${subStep.name}" has no execution to report`);
+            }
+            this.deps.carryReportsIntoActiveExecution?.(subStep, step.name, reusedResult.writtenReportNames);
+            this.deps.stepExecutor.emitStepReports(
+              subStep,
+              {
+                iteration: state.iteration,
+                resumeStepName: step.name,
+                stepIteration: subIteration,
+                providerInfo: reusedResult.providerInfo,
+              },
+              reusedResult.writtenReportNames,
+            );
+          }
+          return reusedResult;
+        }
         if (semaphore) {
           await semaphore.acquire();
         }
@@ -1492,6 +1584,7 @@ export class ParallelRunner {
           instruction: phase1Instruction,
           providerInfo: subPm,
           durationMs: Math.max(0, finalResponse.timestamp.getTime() - startedAt),
+          writtenReportNames,
         };
             },
           );
@@ -1597,9 +1690,10 @@ export class ParallelRunner {
             : {}),
       };
     });
-    this.mergeWorkflowCallSubStepEffects(step, subResults, state, updatePersonaSessionForAttempt);
-    this.recordSubStepRoutingResults(step, subResults);
-    this.emitSubStepRoutingDecisionEvents(subResults, state.iteration);
+    const executedSubResults = subResults.filter((result) => !reusedResults.has(result.subStep.name));
+    this.mergeWorkflowCallSubStepEffects(step, executedSubResults, state, updatePersonaSessionForAttempt);
+    this.recordSubStepRoutingResults(step, executedSubResults);
+    this.emitSubStepRoutingDecisionEvents(executedSubResults, state.iteration);
 
     const gateFailures = subResults.flatMap(({ subStep }) => {
       const failure = passedBeforeReportGates.has(subStep.name) ? undefined : pendingGateFailures.get(subStep.name);
@@ -1675,6 +1769,15 @@ export class ParallelRunner {
       });
     }
     if (rateLimitedResult) {
+      this.rateLimitedAttemptConclusionsByStep.set(step.name, {
+        iteration: attemptIteration,
+        stepIteration,
+        results: new Map(subResults.flatMap((result) => (
+          result.response.status === 'done' && result.qualityGateFailure !== true
+            ? [[result.subStep.name, result] as const]
+            : []
+        ))),
+      });
       return this.createTerminalParentResult({
         ...terminalParentContext,
         terminalResults,

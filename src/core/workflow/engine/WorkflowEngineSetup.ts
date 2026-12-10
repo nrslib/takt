@@ -466,6 +466,15 @@ export function createWorkflowEngineServices(params: WorkflowEngineSetupParams):
     createEngine: params.createEngine,
   });
 
+  const buildParallelSubStepReportIdentity = (subStep: WorkflowStep, parallelParentStepName: string): string => (
+    buildWorkflowStepParticipationIdentity(
+      getWorkflowReference(params.config),
+      subStep.name,
+      params.resumeStackPrefix,
+      parallelParentStepName,
+    )
+  );
+
   const dynamicParallelSelector = new DynamicParallelSelectorCoordinator({
     engineOptions: params.options,
     getWorkflowMeta: (step) => optionsBuilder.buildWorkflowMeta(step),
@@ -530,18 +539,34 @@ export function createWorkflowEngineServices(params: WorkflowEngineSetupParams):
       const reportNames = getReportFiles(subStep.outputContracts);
       if (reportNames.length === 0) return undefined;
       return params.sharedRuntime.reportExecutions!.begin(
-        buildWorkflowStepParticipationIdentity(
-          getWorkflowReference(params.config),
-          subStep.name,
-          params.resumeStackPrefix,
-          parallelParentStepName,
-        ),
+        buildParallelSubStepReportIdentity(subStep, parallelParentStepName),
         subStep.name,
         params.runPaths.reportsAbs,
         reportNames,
       );
     },
     finishReportExecution: (id, completed) => params.sharedRuntime.reportExecutions!.finish(id, completed),
+    carryReportsIntoActiveExecution: (subStep, parallelParentStepName, reportNames) => {
+      const reportExecutions = params.sharedRuntime.reportExecutions!;
+      const identity = buildParallelSubStepReportIdentity(subStep, parallelParentStepName);
+      for (const reportName of reportNames) {
+        const report = reportExecutions.current(identity, reportName);
+        if (report === undefined) {
+          throw new Error(`Reused parallel sub-step "${subStep.name}" has no report execution for "${reportName}"`);
+        }
+        reportExecutions.capture(params.runPaths.reportsAbs, reportName, report.content);
+      }
+    },
+    carryWorkflowCallReportsIntoActiveExecution: (subStep, parallelParentStepName) => {
+      params.sharedRuntime.reportExecutions!.carryWorkflowCallReports(
+        buildWorkflowStepParticipationIdentity(
+          getWorkflowReference(params.config),
+          parallelParentStepName,
+          params.resumeStackPrefix,
+        ),
+        subStep.name,
+      );
+    },
     claimStepOccurrence: params.claimStepOccurrence,
     updateMaxSteps: params.updateMaxSteps,
     setActiveResumePoint: (step, iteration, occurrence) => params.setActiveResumePoint(

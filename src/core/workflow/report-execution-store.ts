@@ -238,6 +238,29 @@ export class ReportExecutionStore {
     });
   }
 
+  /** Copies what a workflow_call wrote during the previous execution of `identity` into its active execution. */
+  carryWorkflowCallReports(identity: string, callStepName: string): void {
+    this.update((state) => {
+      const executions = state.executions.filter((entry) => entry.identity === identity);
+      const active = executions.at(-1);
+      const previous = executions.at(-2);
+      if (active === undefined || !this.active.has(active.id) || previous === undefined) {
+        throw new Error(`Report execution "${identity}" has no previous execution to carry reports from`);
+      }
+      for (const [name, version] of Object.entries(previous.reports)) {
+        const [directory, segment] = name.split('/');
+        if (version === null || directory !== 'subworkflows' || segment === undefined
+          || parseWorkflowCallNamespaceSegment(segment)?.stepName !== callStepName) continue;
+        active.reports[name] = version;
+        const contentSha256 = previous.reportHashes?.[name];
+        if (contentSha256 !== undefined) {
+          active.reportHashes ??= {};
+          active.reportHashes[name] = contentSha256;
+        }
+      }
+    });
+  }
+
   finish(id: string, completed: boolean): void {
     this.update((state) => {
       const execution = state.executions.find((entry) => entry.id === id);

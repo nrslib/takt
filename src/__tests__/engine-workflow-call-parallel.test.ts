@@ -1121,7 +1121,7 @@ steps:
     expect(state.iteration).toBe(4);
   });
 
-  it('parallel fallback retry は非対象 workflow_call の child 固有 provider 解決を維持する', async () => {
+  it('parallel fallback retry は結論済みの workflow_call を再実行しない', async () => {
     writeWorkflow(tmpDir, 'shared/review.yaml', `name: shared/review
 subworkflow:
   callable: true
@@ -1201,7 +1201,6 @@ steps:
     mockRuleEvaluationSequence([
       { index: 0, method: 'phase3_tag' },
       { index: 0, method: 'phase3_tag' },
-      { index: 0, method: 'phase3_tag' },
       { index: 0, method: 'aggregate' },
     ]);
     engine = new WorkflowEngine(config, tmpDir, 'Run delegated parallel review', createWorkflowCallOptions(tmpDir, {
@@ -1216,8 +1215,223 @@ steps:
     expect(localAttempts).toBe(2);
     expect(childProviderCalls).toEqual([
       { resolvedProvider: 'mock', resolvedModel: 'parent-model' },
-      { resolvedProvider: 'mock', resolvedModel: 'parent-model' },
     ]);
+  });
+
+  it('fallback で再利用した sub-step のレポートを、workflow_call を from_step にする親の後続 step が解決する', async () => {
+    writeWorkflow(tmpDir, 'shared/review.yaml', `name: shared/review
+subworkflow:
+  callable: true
+initial_step: reviewers
+max_steps: 3
+steps:
+  - name: reviewers
+    instruction: "Run reviewers"
+    parallel:
+      - name: arch
+        persona: arch-reviewer
+        instruction: "Review architecture"
+        output_contracts:
+          report:
+            - name: arch.md
+              format: "Architecture review"
+        rules:
+          - condition: done
+            next: COMPLETE
+      - name: security
+        persona: security-reviewer
+        instruction: "Review security"
+        output_contracts:
+          report:
+            - name: security.md
+              format: "Security review"
+        rules:
+          - condition: done
+            next: COMPLETE
+    rules:
+      - condition: all("done")
+        next: COMPLETE
+`);
+    const config = createParentWorkflow(tmpDir, {
+      name: 'parent',
+      initial_step: 'review',
+      max_steps: 4,
+      steps: [{
+        name: 'review',
+        kind: 'workflow_call',
+        call: 'shared/review',
+        rules: [{ condition: 'COMPLETE', next: 'consume' }],
+      }, {
+        name: 'consume',
+        persona: 'consumer',
+        instruction: 'Compare the reviews',
+        input_reports: { from_step: 'review', reports: 'all' },
+        rules: [{ condition: 'done', next: 'COMPLETE' }],
+      }],
+    });
+    const callsByPersona = new Map<string, number>();
+    const consumerPrompts: string[] = [];
+    vi.mocked(runAgent).mockImplementation(async (persona, prompt, options) => {
+      options?.onPromptResolved?.({ systemPrompt: String(persona), userInstruction: prompt });
+      const name = String(persona);
+      const call = (callsByPersona.get(name) ?? 0) + 1;
+      callsByPersona.set(name, call);
+      if (name === 'arch-reviewer' && call === 1) {
+        return makeResponse({
+          persona: name,
+          status: 'rate_limited',
+          content: '',
+          error: 'Rate limit exceeded. Please try again later.',
+          errorKind: 'rate_limit',
+          rateLimitInfo: {
+            provider: 'mock',
+            detectedAt: new Date('2026-05-13T03:00:00.000Z'),
+            source: 'sdk_error',
+          },
+        } as Partial<ReturnType<typeof makeResponse>>);
+      }
+      if (name === 'consumer') consumerPrompts.push(prompt);
+      return makeResponse({ persona: name, content: 'done' });
+    });
+    const reportPhaseCalls = new Map<string, number>();
+    vi.mocked(runReportPhase).mockImplementation(async (step, _iteration, context, onReportWritten) => {
+      const call = (reportPhaseCalls.get(step.name) ?? 0) + 1;
+      reportPhaseCalls.set(step.name, call);
+      for (const contract of step.outputContracts ?? []) {
+        mkdirSync(context.reportDir, { recursive: true });
+        writePhaseReportFixture(context, contract.name, `${step.name} report from report phase ${call}`);
+        onReportWritten?.(contract.name);
+      }
+    });
+    vi.mocked(mockRuleEvaluation).mockImplementation((step) => ({
+      index: 0, method: step.parallel === undefined ? 'phase3_tag' : 'aggregate',
+    }));
+    engine = new WorkflowEngine(config, tmpDir, 'Run delegated parallel review', createWorkflowCallOptions(tmpDir, {
+      rateLimitFallback: {
+        switchChain: [{ provider: 'codex', model: 'gpt-5' }],
+      },
+    }));
+    const abort = vi.fn();
+    engine.on('workflow:abort', abort);
+
+    const state = await engine.run();
+
+    expect(abort.mock.calls.map((call) => call[1])).toEqual([]);
+    expect(state.status).toBe('completed');
+    expect(callsByPersona).toEqual(new Map([
+      ['arch-reviewer', 2],
+      ['security-reviewer', 1],
+      ['consumer', 1],
+    ]));
+    expect(reportPhaseCalls).toEqual(new Map([
+      ['security', 1],
+      ['arch', 1],
+    ]));
+    expect(consumerPrompts).toHaveLength(1);
+    expect(consumerPrompts[0]).toContain('security report from report phase 1');
+    expect(consumerPrompts[0]).toContain('arch report from report phase 1');
+  });
+
+  it('fallback で再利用した workflow_call sub-step の子のレポートを、後続 step の input_reports が解決する', async () => {
+    writeWorkflow(tmpDir, 'shared/review.yaml', `name: shared/review
+subworkflow:
+  callable: true
+initial_step: child-review
+max_steps: 3
+steps:
+  - name: child-review
+    persona: child-reviewer
+    instruction: "Review through child workflow"
+    output_contracts:
+      report:
+        - name: review.md
+          format: "Child review"
+    rules:
+      - condition: done
+        next: COMPLETE
+`);
+    const config = createParentWorkflow(tmpDir, {
+      name: 'parent',
+      initial_step: 'reviewers',
+      max_steps: 4,
+      steps: [{
+        name: 'reviewers',
+        instruction: 'Run reviewers',
+        parallel: [{
+          name: 'delegate-review',
+          kind: 'workflow_call',
+          call: 'shared/review',
+          rules: [{ condition: 'COMPLETE', next: 'COMPLETE' }],
+        }, {
+          name: 'local-review',
+          persona: 'local-reviewer',
+          instruction: 'Review locally',
+          rules: [{ condition: 'COMPLETE', next: 'COMPLETE' }],
+        }],
+        rules: [{ condition: 'all("COMPLETE")', next: 'consume' }],
+      }, {
+        name: 'consume',
+        persona: 'consumer',
+        instruction: 'Read the delegated review',
+        input_reports: { from_step: 'reviewers', reports: 'all' },
+        rules: [{ condition: 'done', next: 'COMPLETE' }],
+      }],
+    });
+    const callsByPersona = new Map<string, number>();
+    const consumerPrompts: string[] = [];
+    vi.mocked(runAgent).mockImplementation(async (persona, prompt, options) => {
+      options?.onPromptResolved?.({ systemPrompt: String(persona), userInstruction: prompt });
+      const name = String(persona);
+      const call = (callsByPersona.get(name) ?? 0) + 1;
+      callsByPersona.set(name, call);
+      if (name === 'local-reviewer' && call === 1) {
+        return makeResponse({
+          persona: name,
+          status: 'rate_limited',
+          content: '',
+          error: 'Rate limit exceeded. Please try again later.',
+          errorKind: 'rate_limit',
+          rateLimitInfo: {
+            provider: 'mock',
+            detectedAt: new Date('2026-05-13T03:00:00.000Z'),
+            source: 'sdk_error',
+          },
+        } as Partial<ReturnType<typeof makeResponse>>);
+      }
+      if (name === 'consumer') consumerPrompts.push(prompt);
+      return makeResponse({ persona: name, content: 'done' });
+    });
+    let childReportPhaseCalls = 0;
+    vi.mocked(runReportPhase).mockImplementation(async (step, _iteration, context, onReportWritten) => {
+      if (step.name !== 'child-review') return;
+      childReportPhaseCalls += 1;
+      mkdirSync(context.reportDir, { recursive: true });
+      writePhaseReportFixture(context, 'review.md', `child review from report phase ${childReportPhaseCalls}`);
+      onReportWritten?.('review.md');
+    });
+    vi.mocked(mockRuleEvaluation).mockImplementation((step) => ({
+      index: 0, method: step.parallel === undefined ? 'phase3_tag' : 'aggregate',
+    }));
+    engine = new WorkflowEngine(config, tmpDir, 'Run delegated parallel review', createWorkflowCallOptions(tmpDir, {
+      rateLimitFallback: {
+        switchChain: [{ provider: 'codex', model: 'gpt-5' }],
+      },
+    }));
+    const abort = vi.fn();
+    engine.on('workflow:abort', abort);
+
+    const state = await engine.run();
+
+    expect(abort.mock.calls.map((call) => call[1])).toEqual([]);
+    expect(state.status).toBe('completed');
+    expect(callsByPersona).toEqual(new Map([
+      ['child-reviewer', 1],
+      ['local-reviewer', 2],
+      ['consumer', 1],
+    ]));
+    expect(childReportPhaseCalls).toBe(1);
+    expect(consumerPrompts).toHaveLength(1);
+    expect(consumerPrompts[0]).toContain('child review from report phase 1');
   });
 
   it('parallel 内 workflow_call の解決失敗は parent parallel の error として集約する', async () => {
