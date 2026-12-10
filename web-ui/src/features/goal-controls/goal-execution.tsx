@@ -99,7 +99,7 @@ export function GoalDialog({ goals, controls, executionAvailable, dialogRef, onC
   onClose: () => void;
 }) {
   return (
-    <SideDrawer id="goal-list" title="ゴール一覧" dialogRef={dialogRef} onClose={onClose}>
+    <SideDrawer id="goal-list" title="Goals" dialogRef={dialogRef} onClose={onClose}>
       <div className="goal-list">
         {!executionAvailable && <p className="small">接続中の daemon では Web から一時停止・再開できません。</p>}
         {controls.unlisted.map(({ key, action, title, repository, message, canRecheck, recheck, retry, release }) => (

@@ -18,7 +18,7 @@
   --dashboard-inset: clamp(14px, 2.2vw, 32px);
   --viewer-footer-space: 0px;
   --toolbar-height: 58px;
-  --drawer-rail-width: 106px;
+  --drawer-rail-width: 88px;
   --drawer-rail-gap: 12px;
   --drawer-row-height: 0px;
   background: var(--background);
@@ -95,6 +95,12 @@ footer a { display: inline-flex; align-items: center; min-height: 24px; color: v
   grid-template: "surface drawers" / minmax(0, 1fr) var(--drawer-rail-width);
   column-gap: var(--drawer-rail-gap);
 }
+.dashboard-workspace::before {
+  content: '';
+  grid-area: drawers;
+  border-inline-start: 1px solid var(--rule);
+  pointer-events: none;
+}
 .drawer-triggers {
   grid-area: drawers;
   display: flex;
@@ -102,14 +108,26 @@ footer a { display: inline-flex; align-items: center; min-height: 24px; color: v
   align-self: start;
   position: sticky;
   top: calc(var(--toolbar-height) + 8px);
-  gap: 6px;
-  padding-block: 8px;
-  padding-inline-end: 6px;
+  gap: 2px;
+  padding: 2px 0 2px 4px;
 }
-.drawer-triggers button { padding-inline: 8px; font-size: 13px; font-weight: 650; white-space: nowrap; }
-.drawer-triggers [aria-expanded="true"] { color: var(--ink); background: var(--selection); }
-.inbox-button { position: relative; }
-.inbox-new-notice { position: absolute; inset-block-start: 3px; inset-inline-end: 3px; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+.drawer-triggers button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding-inline: 5px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--quiet);
+  font-size: 13px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+.drawer-triggers button:is(:hover, [aria-expanded="true"]) { color: var(--ink); background: var(--selection); }
+.inbox-indicators { display: flex; align-items: center; justify-content: end; gap: 4px; }
+.inbox-new-notice { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
 #inquiry-count { color: var(--notice-text); background: var(--notice); border-radius: 99px; padding: 1px 5px; }
 
 #surface { grid-area: surface; min-width: 0; min-height: 480px; }
@@ -349,6 +367,7 @@ footer a { display: inline-flex; align-items: center; min-height: 24px; color: v
 @media (max-width: 680px) {
   :root { --dashboard-inset: 0px; --drawer-row-height: 45px; }
   .dashboard-workspace { grid-template: "drawers" var(--drawer-row-height) "surface" auto / minmax(0, 1fr); }
+  .dashboard-workspace::before { content: none; }
   .drawer-triggers {
     position: static;
     flex-direction: row;

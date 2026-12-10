@@ -217,11 +217,14 @@ export function DirectorDashboard() {
         <div className="drawer-triggers" role="group" aria-label="サイドパネル">
           <button ref={inboxTrigger} className="inbox-button" type="button" aria-haspopup="dialog" aria-controls="inbox"
             aria-expanded={inboxOpen} onClick={() => openInbox({ kind: 'inbox' })}>
-            Inbox <span id="inquiry-count" hidden={inventory.inquiries.length === 0}>{inventory.inquiries.length}</span>
-            {hasNewNotices && <span className="inbox-new-notice"><span className="sr-only">新着通知</span></span>}
+            <span>Inbox</span>
+            <span className="inbox-indicators">
+              <span id="inquiry-count" hidden={inventory.inquiries.length === 0}>{inventory.inquiries.length}</span>
+              {hasNewNotices && <span className="inbox-new-notice"><span className="sr-only">新着通知</span></span>}
+            </span>
           </button>
           {directorConversation && <button type="button" ref={goalsButton} aria-haspopup="dialog" aria-controls="goal-list"
-            aria-expanded={goalsOpen} onClick={openGoalList}>ゴール一覧</button>}
+            aria-expanded={goalsOpen} onClick={openGoalList}>Goals</button>}
         </div>
         <main id="surface" data-view={surface} data-board-chat={surface === 'board' && conversationVisible ? '' : undefined}>
           <div className="feedback" hidden={feedback.message === ''}>

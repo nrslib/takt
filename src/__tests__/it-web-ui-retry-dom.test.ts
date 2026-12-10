@@ -1825,7 +1825,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       const chat = nav.getByRole('button', { name: 'Chat', exact: true });
       expect(await chat.getAttribute('aria-current')).toBe('page');
       const drawerTriggers = page.getByRole('group', { name: 'サイドパネル' });
-      const goalsList = drawerTriggers.getByRole('button', { name: 'ゴール一覧', exact: true });
+      const goalsList = drawerTriggers.getByRole('button', { name: 'Goals', exact: true });
       const inboxNavigation = drawerTriggers.getByRole('button', { name: /^Inbox/u });
       await drawerTriggers.getByRole('button', { name: /^Inbox 1/u }).waitFor();
       await inboxNavigation.getByText('新着通知', { exact: true }).waitFor();
@@ -1845,7 +1845,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await page.setViewportSize({ width: 320, height: 760 });
       await page.emulateMedia({ reducedMotion: 'reduce' });
       await goalsList.click();
-      const goalsDrawer = page.getByRole('dialog', { name: 'ゴール一覧', exact: true });
+      const goalsDrawer = page.getByRole('dialog', { name: 'Goals', exact: true });
       expect(await goalsDrawer.boundingBox()).toEqual({ x: 0, y: 0, width: 320, height: 760 });
       await page.keyboard.press('Escape');
       await goalsList.and(page.locator(':focus')).waitFor();
@@ -1860,7 +1860,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       const heading = page.getByRole('heading', { level: 1, name: 'Director', exact: true });
       expect(await heading.getAttribute('class')).toBe('sr-only');
       await page.locator('#conversation-title:focus').waitFor();
-      await page.getByRole('button', { name: 'ゴール一覧', exact: true }).focus();
+      await page.getByRole('button', { name: 'Goals', exact: true }).focus();
       const composer = page.getByRole('textbox', { name: 'メッセージ' });
       await composer.fill('Unsent Director draft');
       const log = page.getByRole('log', { name: '会話ログ' });
@@ -2055,8 +2055,8 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       expect(await send.isEnabled()).toBe(true);
       expect(await release.count()).toBe(0);
 
-      await page.getByRole('button', { name: 'ゴール一覧', exact: true }).click();
-      const goals = page.getByRole('dialog', { name: 'ゴール一覧', exact: true });
+      await page.getByRole('button', { name: 'Goals', exact: true }).click();
+      const goals = page.getByRole('dialog', { name: 'Goals', exact: true });
       await goals.getByRole('button', { name: '一時停止', exact: true }).click();
       await goals.getByText('送信の受付を確認できませんでした。', { exact: true }).waitFor();
       await page.clock.runFor(4_000);
@@ -2329,14 +2329,14 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       });
 
       await page.goto(origin);
-      const listButton = page.getByRole('button', { name: 'ゴール一覧', exact: true });
+      const listButton = page.getByRole('button', { name: 'Goals', exact: true });
       await page.emulateMedia({ reducedMotion: 'reduce' });
       const rail = page.getByRole('group', { name: 'サイドパネル' });
       const surface = page.locator('#surface');
       const surfaceBox = (await surface.boundingBox())!;
       expect((await rail.boundingBox())!.x).toBeGreaterThanOrEqual(surfaceBox.x + surfaceBox.width);
       await listButton.click();
-      const dialog = page.getByRole('dialog', { name: 'ゴール一覧', exact: true });
+      const dialog = page.getByRole('dialog', { name: 'Goals', exact: true });
       const rootBox = (await page.locator('html').boundingBox())!;
       expect(await dialog.boundingBox()).toEqual({ x: rootBox.width - 480, y: 0, width: 480, height: 900 });
       await dialog.getByRole('button', { name: '一時停止', exact: true }).click();
