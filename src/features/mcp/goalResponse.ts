@@ -50,6 +50,7 @@ export function goalSummary(goal: Goal, pullRequestState?: GoalPullRequestState)
     ...(goal.pullRequest === undefined ? {} : { pullRequest: {
       ...goal.pullRequest, ...(pullRequestState === undefined ? {} : { state: pullRequestState }) } }),
     ...(goal.completion === undefined ? {} : { completion: completionSummary(goal.completion) }),
+    ...(goal.title === undefined ? {} : { title: goal.title }),
     objective: preview(goal.objective), acceptanceCriteriaVersion: goal.acceptanceCriteriaVersion,
     definitionRevisionCount: goal.definitionHistory?.length ?? 0,
     definitionHistoryRetrieval: 'Use takt_get_goal with path: definitionHistory to read previous agreements, reasons and approval times.',

@@ -141,6 +141,13 @@ a:focus-visible {
   white-space: nowrap;
 }
 
+.global-nav a.nav-button {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 6px;
+  text-decoration: none;
+}
+
 .nav-button:hover,
 .nav-button-active {
   color: var(--text);

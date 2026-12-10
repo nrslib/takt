@@ -11,7 +11,7 @@ function hasSafeSummaryDisplay(summary: z.infer<typeof storedSummary>): boolean 
   return [
     summary.objective, ...summary.outOfScope, ...summary.acceptanceCriteria, ...summary.constraints,
     summary.specifications?.gherkin, summary.specifications?.quint, summary.specifications?.alloy,
-    summary.repositoryDirectory, summary.startBranch, summary.integrationBranch,
+    summary.title, summary.repositoryDirectory, summary.startBranch, summary.integrationBranch,
   ].every((value) => value === undefined || toDisplayText(value) === value);
 }
 const summarySchema = storedSummary.refine(hasSafeSummaryDisplay, 'Summary contains unsafe display characters');
@@ -30,6 +30,7 @@ const codexOutputSchema = toStrictManagerOutputSchema(z.object({
   message: z.string(),
   summary: z.object({
     repositoryDirectory: z.string().nullable(),
+    title: z.string().nullable(),
     objective: z.string(),
     outOfScope: z.array(z.string()),
     acceptanceCriteria: z.array(z.string()),
@@ -50,6 +51,7 @@ const codexResponseSchema = responseSchema.extend({
       summary.specifications = Object.fromEntries(Object.entries(summary.specifications).filter(([, text]) => text !== null));
     }
     if (summary.repositoryDirectory === null) delete summary.repositoryDirectory;
+    if (summary.title === null) delete summary.title;
     if (summary.startBranch === null) delete summary.startBranch;
     if (summary.integrationBranch === null) delete summary.integrationBranch;
     return summary;

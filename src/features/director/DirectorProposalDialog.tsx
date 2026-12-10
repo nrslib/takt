@@ -17,7 +17,7 @@ export function DirectorProposalDialog({ proposals, lang }: {
       {proposals.entries.length === 0 ? proposals.readStatus === 'complete' && <Text>{label('empty')}</Text>
         : proposals.entries.map((entry) => <Box key={entry.proposalId} flexDirection="column">
           <Text inverse={entry.selected}>{entry.proposalId} (v{entry.revision})</Text>
-          <Text wrap="truncate-end">{entry.objective}</Text>
+          <Text wrap="truncate-end">{entry.repository} · {entry.objective}</Text>
         </Box>)}
       <Text dimColor>{label('listHint')}</Text>
     </> : view.detail.createIssue !== undefined && !proposals.verifying ? <>

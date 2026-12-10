@@ -196,6 +196,8 @@ manager 列表（`takt_list_managers`）会列出无法读取的 project 及原�
 
 `takt ui` 在 `http://127.0.0.1:20525` 启动实验性本地 Web UI，可用 `--port` 修改端口。启动时会提示规格可能随时变更。同一 `TAKT_CONFIG_DIR` 已有实例运行时，不启动第二个进程，而是显示实际 URL 和 PID。使用 `takt ui stop` 正常停止，或使用 `takt ui restart [--port <number>]` 停止后重新启动。
 
+Director 连接到同一 `TAKT_CONFIG_DIR` 下运行的 daemon。如果 daemon 尚未运行，首次连接时会启动常驻 daemon。daemon 独立于 Web UI 运行，可用 `takt daemon stop` 停止。
+
 Web UI 的执行记录保存在 `TAKT_CONFIG_DIR` 下。不支持同时从 CLI 和 Web UI 操作同一项目；任务运行时请只使用其中一种界面。
 
 Viewer 显示执行状态、实时日志和报告。通过创建任务开始对话，再用 Chat 的 `/setup` 配置 Worktree、工作分支、基分支、自动 PR 和 Draft PR。`/go` 生成的执行指令保留当时的设置。顶部可切换显示语言。启用自动 PR 时，workflow 成功后会 commit、push 并创建 PR。失败或达到执行上限的任务可从 run 详情的 `Requeue` 使用相同设置重新加入队列。Chat 可查看对话历史。

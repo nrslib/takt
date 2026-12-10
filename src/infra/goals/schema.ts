@@ -147,6 +147,7 @@ export const GoalSpecificationsSchema = z.object({
 export type GoalSpecifications = z.infer<typeof GoalSpecificationsSchema>;
 
 const summaryShape = {
+  title: z.string().trim().min(1).max(120).refine((value) => !/[\r\n]/u.test(value)).optional(),
   objective: goalText,
   outOfScope: z.array(goalText),
   acceptanceCriteria: z.array(goalText).min(1),

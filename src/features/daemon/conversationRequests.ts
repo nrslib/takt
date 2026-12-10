@@ -1,3 +1,4 @@
+import { WebOperationSchema } from '../../core/daemon/webOperation.js';
 import { z } from 'zod/v4';
 import { ConversationCommandSchema } from '../manager/conversationCommands.js';
 import { ConversationActorSchema, ConversationAssignmentSchema, ConversationIdSchema, PortBindingSchema, ConversationAgentOverridesSchema } from '../../infra/conversations/schema.js';
@@ -10,9 +11,9 @@ export const ConversationRequestSchema = z.discriminatedUnion('method', [
     assignment: ConversationAssignmentSchema, binding: PortBindingSchema, speaker: ConversationActorSchema,
     agentOverrides: ConversationAgentOverridesSchema.optional() }).strict() }).strict(),
   z.object({ ...common, method: z.literal('submit'), params: z.object({ attachmentId: id,
-    speaker: ConversationActorSchema, command: ConversationCommandSchema }).strict() }).strict(),
+    speaker: ConversationActorSchema, command: ConversationCommandSchema, webOperation: WebOperationSchema.optional() }).strict() }).strict(),
   z.object({ ...common, method: z.literal('prepare_image'), params: z.object({ attachmentId: id,
     sourcePath: z.string().min(1) }).strict() }).strict(),
-  ...(['snapshot', 'detach'] as const).map((method) => z.object({ ...common, method: z.literal(method),
+  ...(['snapshot', 'detach', 'worker_status'] as const).map((method) => z.object({ ...common, method: z.literal(method),
     params: z.object({ attachmentId: id }).strict() }).strict()),
 ]);

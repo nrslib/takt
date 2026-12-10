@@ -15,15 +15,17 @@ export type ConversationDisplayAssignment = ManagerAssignment | { readonly kind:
 export type ProposalReference = { proposalId: string; revision: number };
 
 export type ConversationCommand =
-  | { kind: 'message'; text: string; display?: boolean; requestProposal?: boolean; imageAttachmentIds?: string[]; proposalReference?: ProposalReference }
+  | { kind: 'message'; text: string; display?: boolean; requestProposal?: boolean; inheritAgentOverrides?: true; imageAttachmentIds?: string[]; proposalReference?: ProposalReference }
   | { kind: 'approve_summary'; proposalId: string; revision: number; conversationId: string; requirePending?: boolean; createIssue?: boolean }
-  | { kind: 'verify_summary_quint'; proposalId: string; revision: number; conversationId: string }
+  | { kind: 'verify_summary_quint'; proposalId: string; revision: number; conversationId: string; inheritAgentOverrides?: true }
   | { kind: 'dismiss_summary'; proposalId: string; revision: number; conversationId: string }
   | { kind: 'propose_summary'; conversationId: string; repositoryDirectory?: string; summary: ManagerGoalSummary }
   | { kind: 'answer_question'; target: QuestionTarget; questionId: string; answer: GoalAnswerInput;
       source?: 'tui' | 'slack' }
-  | { kind: 'pause_goal' | 'resume_goal' | 'abort_goal' | 'delete_goal'; goalId: string }
-  | { kind: 'delete_director_goal'; target: { managerId: string; repositoryDirectory: string; goalId: string } }
+  | { kind: 'pause_goal' | 'resume_goal'; goalId: string; repositoryDirectory?: string }
+  | { kind: 'abort_goal'; goalId: string }
+  | { kind: 'delete_goal'; goalId: string }
+  | { kind: 'delete_director_goal'; target: { managerId: string; repositoryDirectory: string; goalId: string }; confirmation?: string }
   | { kind: 'abort_turn'; operationId: string; generation?: number };
 export type QuestionTarget = { goalId: string; repositoryDirectory: string } | { goalId: null; owner: InquiryOwner };
 export interface ConversationState {
@@ -36,8 +38,9 @@ export interface ConversationState {
     verification?: { proposalId: string; revision: number } } | null;
   interrupted: boolean;
   queuedMessageCount?: number;
+  legacyProposalProtocol?: true;
 }
-export type ConversationDisplayGoal = Pick<Goal, 'id' | 'objective' | 'status' | 'executionStatus'> & {
+export type ConversationDisplayGoal = Pick<Goal, 'id' | 'title' | 'objective' | 'status' | 'executionStatus'> & {
   repositoryDirectory: string;
   awaitingHumanMerge: boolean;
 };
@@ -51,7 +54,7 @@ export type SnapshotValue =
   | { kind: 'assignment'; assignment: ConversationDisplayAssignment }
   | { kind: 'goal'; goal: ConversationDisplayGoal }
   | { kind: 'director_manager'; manager: ManagerAssignment }
-  | { kind: 'director_goal'; goal: ConversationDisplayGoal; managerId: string; preparedPr?: { number: number; url: string; head: string } }
+  | { kind: 'director_goal'; goal: ConversationDisplayGoal; managerId: string; needsAttention?: boolean; preparedPr?: { number: number; url: string; head: string } }
   | { kind: 'inquiry'; inquiry: { target: QuestionTarget; question: GoalQuestion; objective?: string } }
   | { kind: 'display_event'; event: ManagerDisplayEvent; directorNotificationRecordedAt?: string; directorNotice?: DirectorNoticeAttribution };
 export type SnapshotItem = SnapshotValue | { kind: 'remove'; key: string };
@@ -101,7 +104,7 @@ export interface ConversationOpen {
 }
 export interface ConversationInput {
   open(input: ConversationOpen, delivery: ConversationDelivery, enqueueSnapshot?: (read: SnapshotRead, attachmentId: string) => void): Promise<{ attachmentId: string; read: SnapshotRead }>;
-  submit(input: { attachmentId: string; requestId: string; speaker: ConversationActor; command: ConversationCommand }): Promise<Submission>;
+  submit(input: { attachmentId: string; requestId: string; speaker: ConversationActor; command: ConversationCommand; directorWeb?: true }): Promise<Submission>;
   prepareImage(input: { attachmentId: string; sourcePath: string }): Promise<ManagerImageAttachmentReference>;
   snapshot(attachmentId: string, options?: { enqueueSnapshot?: (read: SnapshotRead) => void }): Promise<SnapshotRead>;
   detach(attachmentId: string): void;

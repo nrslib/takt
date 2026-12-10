@@ -41,7 +41,7 @@ it('keeps masking user messages, replies, notices and progress outside turn_text
   await vi.waitFor(() => {
     const frame = stripAnsi(app.lastFrame()!);
     for (const label of ['user', 'reply', 'progress', 'notice', 'result']) expect(frame).toContain(`${label} [REDACTED]`);
-    expect(frame).not.toContain('sk-abcdefghijk');
+    expect(frame.replace(/[│\s]/gu, '')).not.toContain('abcdefghijk');
   });
 });
 
@@ -77,6 +77,54 @@ it('shows one director result when no progress was delivered', async () => {
     expect(frame).toContain('● Director｜Final reply only');
     expect(frame.match(/Final reply only/gu)).toHaveLength(1);
   });
+});
+
+it.each([
+  { style: 'plain', value: 'sk-directorproposalfixture' },
+  { style: 'with terminal styling', value: 's\x1b[31mk-directorproposalfixture\x1b[0m' },
+])('masks $style sensitive details in the Director proposal', async ({ value }) => {
+  const { client, pending } = proposalClient();
+  const state = client.getSnapshot().state!;
+  client.change({ state: { ...state, proposals: [{
+    ...pending, summary: { ...pending.summary, objective: `Export ${value}` },
+  }] } });
+  const app = render(createElement(DirectorView, { client, startedAt, lang: 'en', onExit: vi.fn() }));
+  app.stdin.write('\x10');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain('blog · Export [REDACTED]'));
+  app.stdin.write('\r');
+  await vi.waitFor(() => {
+    const frame = stripAnsi(app.lastFrame()!);
+    expect(frame).toContain('Export [REDACTED]');
+    expect(frame.replace(/[│\s]/gu, '')).not.toContain('directorproposalfixture');
+  });
+});
+
+it.each([
+  { newline: 'LF', separator: '\n' },
+  { newline: 'CRLF', separator: '\r\n' },
+  { newline: 'CR', separator: '\r' },
+])('keeps $newline proposal line breaks when opening the detail from a compact list', async ({ separator }) => {
+  const { client, pending } = proposalClient();
+  const objectiveLines = ['CSVを出力する', '保存形式を保つ', '既存の列を残す'];
+  const objective = objectiveLines.join(separator);
+  const state = client.getSnapshot().state!;
+  client.change({ state: { ...state, proposals: [{ ...pending, summary: { ...pending.summary, objective } }] } });
+  const app = render(createElement(DirectorView, { client, startedAt, lang: 'ja', onExit: vi.fn() }));
+  Object.defineProperty(app.stdout, 'columns', { configurable: true, value: 44 });
+  Object.defineProperty(app.stdout, 'rows', { configurable: true, value: 24 });
+  app.stdout.emit('resize');
+  app.stdin.write('\x10');
+  await vi.waitFor(() => expect(app.lastFrame()).toContain(`blog · ${objectiveLines[0]}`));
+  expect(app.lastFrame()).not.toContain(objectiveLines[1]);
+  app.stdin.write('\r');
+  await vi.waitFor(() => {
+    const rows = stripAnsi(app.lastFrame()!).split('\n').map((row) => row.replace(/^│|│$/gu, '').trim());
+    const objectiveRow = `${getLabel('manager.summary.objective', 'ja')}: ${objectiveLines[0]}`;
+    const firstLine = rows.indexOf(objectiveRow);
+    expect(firstLine).toBeGreaterThanOrEqual(0);
+    expect(rows.slice(firstLine + 1, firstLine + objectiveLines.length)).toEqual(objectiveLines.slice(1));
+  });
+  expect(client.commands()).toEqual([]);
 });
 
 function humanInquiry(): Extract<SnapshotValue, { kind: 'inquiry' }> {
@@ -428,9 +476,11 @@ it('opens tools from multiple past turns only in the expanded history after conn
     { kind: 'tool_history', history: { ...noticeTurn, finished: true, history: { entries: notificationTools } } },
     { kind: 'turn_result', operationId: noticeTurn.operationId, acceptedSequence: 2, result: { kind: 'reply', message: 'Previous reply' } },
   ] });
-  await vi.waitFor(() => expect(app.lastFrame()).toMatch(/Ctrl\+O|\^O/u));
+  await vi.waitFor(() => {
+    expect(app.lastFrame()).toMatch(/Ctrl\+O|\^O/u);
+    expect(app.lastFrame()).toContain('Director｜Previous reply');
+  });
   const transcript = app.frames.join('\n');
-  expect(transcript).not.toContain('Previous reply');
   for (const entry of [ordinary, ...notificationTools]) {
     expect(transcript).not.toContain(entry.tool);
     expect(transcript).not.toContain(entry.result);
@@ -802,7 +852,8 @@ it('opens read-only goal and manager lists, retains the draft, and follows snaps
   const workspaceId = '650e8400-e29b-41d4-a716-446655440023';
   const manager = { kind: 'workspace' as const, workspaceId, name: 'Delivery workspace', repositoryDirectories: ['/org/export', '/org/import'] };
   const goal: SnapshotValue = { kind: 'director_goal', managerId: conversationId(manager), goal: {
-    id: '550e8400-e29b-41d4-a716-446655440010', repositoryDirectory: '/org/export', objective: 'Export monthly data',
+    id: '550e8400-e29b-41d4-a716-446655440010', repositoryDirectory: '/org/export',
+    objective: 'Export monthly data s\x1b[31mk-inventoryfixture\x1b[0m\rKeep the previous data',
     status: 'created', executionStatus: 'paused', awaitingHumanMerge: false,
   } };
   const directorManager: SnapshotValue = { kind: 'director_manager', manager };
@@ -812,12 +863,22 @@ it('opens read-only goal and manager lists, retains the draft, and follows snaps
   app.stdin.write('Prior conversation draft');
   app.stdin.write('\x07');
   await vi.waitFor(() => {
-    expect(app.lastFrame()).toContain('Export monthly data');
-    expect(app.lastFrame()).toContain(getLabel('manager.goalStates.paused', 'en'));
-    expect(app.lastFrame()).toContain(manager.name);
+    const frame = stripAnsi(app.lastFrame()!);
+    expect(frame).toMatch(/│\s*Export monthly data \[REDACTED\]\s*│/u);
+    expect(frame.replace(/[│\s]/gu, '')).not.toContain('inventoryfixture');
+    expect(frame).toContain(getLabel('manager.goalStates.paused', 'en'));
+    expect(frame).toContain(manager.name);
   });
   app.stdin.write('\r');
-  await vi.waitFor(() => expect(app.lastFrame()).toContain(goal.goal.id));
+  await vi.waitFor(() => {
+    const frame = stripAnsi(app.lastFrame()!);
+    expect(frame).toContain(goal.goal.id);
+    const lines = frame.split('\n').map((line) => line.replace(/^│\s*|\s*│$/gu, ''));
+    const firstLine = lines.indexOf('Export monthly data [REDACTED]');
+    expect(firstLine).toBeGreaterThanOrEqual(0);
+    expect(lines[firstLine + 1]).toBe('Keep the previous data');
+    expect(frame.replace(/[│\s]/gu, '')).not.toContain('inventoryfixture');
+  });
   app.stdin.write('\x1b[27u');
   app.stdin.write('\x1b[27u');
   await vi.waitFor(() => expect(app.lastFrame()).toContain('Prior conversation draft'));

@@ -112,7 +112,7 @@ export const updateGoalBranchesInputSchema = goalWriteInputSchema.extend({
 });
 export type UpdateGoalBranchesInput = z.infer<typeof updateGoalBranchesInputSchema>;
 export const getGoalInputSchema = goalWriteInputSchema.extend({
-  path: z.string().max(512).regex(/^(createdAt|objective|outOfScope|acceptanceCriteria|specifications|constraints|completion|pullRequest|questions|workLog|notifications|definitionHistory)(\.(\d+|gherkin|quint|alloy|body|summary|humanChecks|number|url|error|goalSha|recordedAt|id|recommendation|answer|text|options|instructions|reason|changeSummary|files|path|worktrees|previous|agreement|previousVersion|version|approvedAt|objective|outOfScope|acceptanceCriteria|constraints|specifications|completion))*$/).optional()
+  path: z.string().max(512).regex(/^(createdAt|title|objective|outOfScope|acceptanceCriteria|specifications|constraints|completion|pullRequest|questions|workLog|notifications|definitionHistory)(\.(\d+|gherkin|quint|alloy|body|summary|humanChecks|number|url|error|goalSha|recordedAt|id|recommendation|answer|text|options|instructions|reason|changeSummary|files|path|worktrees|previous|agreement|previousVersion|version|approvedAt|objective|outOfScope|acceptanceCriteria|constraints|specifications|completion))*$/).optional()
     .describe('Saved field path, for example workLog.0.summary or completion.summary. Array indices refer to saved order.'),
   recordId: z.uuid().optional().describe('Select a saved record by ID when path selects questions, workLog or notifications.'),
   limit: goalReadLimitSchema, offset: readOffsetSchema, ...textReadShape,
@@ -161,7 +161,7 @@ const goalProposalOwnerSchema = {
 };
 export const getGoalProposalInputSchema = goalProposalIdentityInputSchema.extend({
   ...goalProposalOwnerSchema,
-  path: z.string().max(128).regex(/^summary\.(objective|startBranch|integrationBranch|(outOfScope|acceptanceCriteria|constraints)(\.\d+)?|specifications\.(gherkin|quint|alloy))$/).optional()
+  path: z.string().max(128).regex(/^summary\.(title|objective|startBranch|integrationBranch|(outOfScope|acceptanceCriteria|constraints)(\.\d+)?|specifications\.(gherkin|quint|alloy))$/).optional()
     .describe('Proposal field path from the fields list of takt_list_goal_proposals, for example summary.objective or summary.acceptanceCriteria.0. Array indices refer to saved order.'),
   limit: goalReadLimitSchema, offset: readOffsetSchema, ...textReadShape,
 });

@@ -1,3 +1,4 @@
+import { displayedConversationMessage } from '../../shared/conversations/message-attachment.js';
 import { useProposalDiscussion } from './useProposalDiscussion.js';
 import { useManagerImages } from './useManagerImages.js';
 import { basename } from 'node:path';
@@ -10,7 +11,7 @@ import { useManagerSummaryApproval } from './useManagerSummaryApproval.js';
 import { useManagerInput } from './useManagerInput.js';
 import { ManagerAnswerDialog } from './ManagerAnswerDialog.js';
 import { ManagerAbortDialog } from './ManagerAbortDialog.js';
-import { ManagerSummaryDialog } from './ManagerSummaryDialog.js';
+import { ManagerSummaryDialog, summaryDialogRows } from './ManagerSummaryDialog.js';
 import { formatPendingSummary } from './summaryDisplay.js';
 import type { PendingSummary } from '../../infra/conversations/schema.js';
 import { ManagerSelectionDialog } from './ManagerSelectionDialog.js';
@@ -21,7 +22,7 @@ import { isGoalSelectionCandidate, useManagerSelection, type GoalOperation, type
 import { formatGoalName } from './goalDisplay.js';
 import type { ManagerExecutionContext } from './startupResolution.js';
 import type { ConversationClientSnapshot, ConversationIpcClient } from './conversationIpcClient.js';
-import type { ConversationCommand, OperationResult } from './conversationPort.js';
+import type { ConversationCommand, ConversationState, OperationResult } from './conversationPort.js';
 import { CLEAR_COMMAND, MAKE_GOAL_COMMAND } from './conversationCommands.js';
 import { makeGoalRequest } from './goalProposalRequest.js';
 import type { ConversationActivity } from '../../shared/types/conversation-activity.js';
@@ -154,10 +155,19 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
   const append = (content: string, role: TranscriptEntry['role'] = 'system'): void => {
     appendDisplayText(sanitizeSensitiveText(content), role);
   };
+  const appendSummary = (current: ConversationState | null, afterClear = false): void => {
+    if (current === null) return;
+    const proposal = current.proposals[0];
+    if (proposal === undefined) return;
+    const key = `${current.conversationId}:${proposal.proposalId}:${proposal.revision}`;
+    if (!afterClear && displayedSummaries.current.has(key)) return;
+    displayedSummaries.current.add(key);
+    append(formatPendingSummary(proposal, lang), 'assistant');
+  };
   const appendUserMessage = (message: { operationId: string; message: string }): void => {
     if (displayedMessages.current.has(message.operationId)) return;
     displayedMessages.current.add(message.operationId);
-    append(message.message, 'user');
+    append(displayedConversationMessage(message.message).text, 'user');
   };
   const appendTool = (entry: ToolActivityEntry): void => {
     const content = tools.transcript(entry);
@@ -230,14 +240,9 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     setPending(state?.proposals[0] ?? null);
     summaryApproval.reset();
     resetChoice();
-  }, [state?.revision, state?.proposals[0]?.proposalId]);
+  }, [state?.conversationId, state?.revision, state?.proposals[0]?.proposalId]);
   useEffect(() => {
-    if (state?.proposals[0] == null) return;
-    const key = `${state.conversationId}:${state.proposals[0]!.revision}`;
-    if (displayedSummaries.current.has(key)) return;
-    const content = formatPendingSummary(state.proposals[0]!, lang);
-    displayedSummaries.current.add(key);
-    append(content, 'assistant');
+    appendSummary(state);
   }, [state?.conversationId, state?.proposals[0], lang]);
   useEffect(() => {
     if (snapshot.error !== null && snapshot.error !== lastError.current) append(snapshot.error);
@@ -255,7 +260,8 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     if (displayedResults.current.has(operationId)) return;
     displayedResults.current.add(operationId);
     // 保存済みの結果がライブより先に届いても消すように、表示の入口で判定する。
-    if (clearOperation.current === operationId && result.kind === 'notice' && mounted.current) {
+    const cleared = clearOperation.current === operationId && result.kind === 'notice' && mounted.current;
+    if (cleared) {
       // Static は書き出した行を端末に残し、何件目まで書いたかも覚えている。配列を空にするだけでは
       // 前の会話が画面に残り、続く通知も書かれないため、端末を消してから Static を作り直す。
       // 消去は新しい Static が書き出す前に済ませる必要があるので、描画後の Effect ではなくここで行う。
@@ -265,15 +271,16 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     }
     if (result.kind === 'goal_registered') {
       append(getLabel('manager.goalRegistered', lang, {
-        name: formatGoalName(result.goal.objective), id: result.goal.id, branch: result.goal.branch,
+        name: formatGoalName(result.goal.objective, result.goal.title), id: result.goal.id, branch: result.goal.branch,
       }));
       if (result.goal.trackingIssue !== undefined) append(getLabel('manager.trackingIssue', lang, { url: result.goal.trackingIssue.url }));
       if (result.skippedTrackingIssue !== undefined) append(formatUnconfirmedIssue(result.skippedTrackingIssue, lang));
     } else {
       const message = goal !== undefined && result.kind === 'notice'
-        ? formatGoalName(goal.objective) + '\n' + result.message : result.message;
+        ? formatGoalName(goal.objective, goal.title) + '\n' + result.message : result.message;
       append(message, result.kind === 'reply' ? 'assistant' : 'system');
     }
+    if (cleared) appendSummary(client.getSnapshot().state, true);
     if (result.kind === 'error' && result.answerSaved) append(getLabel('manager.conversation.answer_saved', lang));
   };
   const showResult = (result: OperationResult, operationId: string): void => {
@@ -570,7 +577,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
   }
   const toolContentHeight = epicsOpen || selection.selection !== null || answerTarget !== null || abortTarget !== null ? 0
     : Math.max(0, (rows ?? 24) - promptRows - 2 - completionRows - 1 - hintRows - queueRows
-      - (splitStatus ? 2 : 1) - (summaryVisible ? 8 : 0) - Number(discussion !== null) - Number(proposalAttachment !== null)
+      - (splitStatus ? 2 : 1) - (summaryVisible ? summaryDialogRows(statusWidth, lang) : 0) - Number(discussion !== null) - Number(proposalAttachment !== null)
       - Number(snapshot.connection !== 'connected') - Number(snapshot.readStatus !== 'complete') - Number(state?.interrupted === true));
   const toolHeight = tools.height(toolContentHeight);
   useManagerInput({
@@ -617,13 +624,13 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     {selection.selection !== null && <ManagerSelectionDialog selection={selection.selection} lang={lang} />}
     {answerTarget !== null && selection.selection === null && <ManagerAnswerDialog answerTarget={answerTarget} bodyText={questionAnswer.bodyText} bodyRange={questionAnswer.bodyRange} lang={lang} />}
     {!epicsOpen && abortTarget !== null && selection.selection === null && <ManagerAbortDialog abortTarget={abortTarget} approve={approve} lang={lang} />}
-    {summaryVisible && <ManagerSummaryDialog choice={summaryApproval.choice}
+    {summaryVisible && pending !== null && <ManagerSummaryDialog pending={pending} choice={summaryApproval.choice}
       issueChoice={selectingSummary ? summaryApproval.issueChoice : null} lang={lang} />}
     {!epicsOpen && toolHeight > 0 && <ToolActivityView page={tools.page(toolHeight)} state={tools.state} labels={tools.labels} height={toolHeight} />}
     {imageNotice !== null && <Text color="red">{imageNotice}</Text>}
     <StatusLine busy={busy} label={statusLabel} streamed="" />
     {queueRows > 0 && <QueueView heading={queueHeading}
-      lines={queuedMessages.slice(0, queueRows - 1).map((message) => sanitizeSensitiveText(message))} />}
+      lines={queuedMessages.slice(0, queueRows - 1).map((message) => sanitizeSensitiveText(displayedConversationMessage(message).text))} />}
     {discussion !== null && <Text bold wrap="truncate-end">{getLabel('manager.discussionHeading', lang, {
       id: discussion.pending.question.id.slice(0, 8), project: toDisplayText(questionProject(discussion.pending)),
     })}</Text>}

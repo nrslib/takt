@@ -2,8 +2,7 @@ import { readRunMetaBySlug, type RunMeta } from '../../core/workflow/run/run-met
 import { LiveInterventionFileStore } from '../../infra/workflow/live-intervention-store.js';
 import { TaskRunner, type TaskState } from '../../infra/task/index.js';
 import { getErrorMessage } from '../../shared/utils/index.js';
-import { assertReusableWorktreePath } from './execute/reusedWorktree.js';
-import { assertTaskStateWorktreeOwnership } from './taskStateWorktreeOwnership.js';
+import { resolveTaskRunDirectory } from './taskStateWorktreeOwnership.js';
 
 export interface TellableRunningTask {
   readonly task: TaskState;
@@ -58,20 +57,16 @@ function resolveTellableTaskFromTask(
     return { task, runSlug, worktreePath: projectCwd, meta };
   }
   const worktreePath = task.worktreePath!;
-  const isMergeTask = task.mergeTask === true;
+  let runDirectory: string;
   try {
-    if (isMergeTask) {
-      assertReusableWorktreePath(projectCwd, worktreePath);
-    } else {
-      assertTaskStateWorktreeOwnership(projectCwd, task);
-    }
+    runDirectory = resolveTaskRunDirectory(projectCwd, task);
   } catch (error) {
     throw new Error(`Tell target run is not a valid worktree clone: ${runSlug}`, { cause: error });
   }
 
   let meta: RunMeta | null;
   try {
-    meta = readRunMetaBySlug(isMergeTask ? projectCwd : worktreePath, runSlug);
+    meta = readRunMetaBySlug(runDirectory, runSlug);
   } catch (error) {
     throw new Error(`Tell target run slug mismatch: ${runSlug}`, { cause: error });
   }

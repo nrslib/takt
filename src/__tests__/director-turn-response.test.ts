@@ -3,7 +3,7 @@ import { getDirectorOutputSchema, parseDirectorResponse } from '../features/dire
 import { getManagerOutputSchema } from '../features/manager/turnResponse.js';
 import { validateStructuredOutputAgainstSchema } from '../core/workflow/engine/structured-output-schema-validator.js';
 
-const summary = { managerId: `manager-${'a'.repeat(64)}`, repositoryDirectory: '/blog',
+const summary = { title: 'Article publication', managerId: `manager-${'a'.repeat(64)}`, repositoryDirectory: '/blog',
   objective: 'Publish articles', outOfScope: ['Editing'], acceptanceCriteria: ['List articles'], constraints: [] };
 const response = { persona: 'director', status: 'done' as const, content: 'reply', timestamp: new Date() };
 

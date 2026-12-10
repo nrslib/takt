@@ -16,6 +16,7 @@ if (check !== 'build' && check !== 'lint') {
 
 const commonInputs = [
   'tsconfig.json',
+  'web-ui/tsconfig.json',
   'package-lock.json',
   'npm-shrinkwrap.json',
   '.npmrc',
@@ -24,8 +25,10 @@ const commonInputs = [
   'scripts/changed-project-inputs.mjs',
   'scripts/npm-invocation.mjs',
 ];
+const markdownView = 'web-ui/public/markdown-view.js';
 const buildInputs = [
   'tsconfig.opencode-probe.json',
+  'scripts/bundle-director.mjs',
   'scripts/clean-build-output.mjs',
   'scripts/copy-build-assets.mjs',
   ':(glob)tools/opencode-probe/**/*.d.mts',
@@ -36,8 +39,14 @@ const buildInputs = [
   ':(glob)src/shared/i18n/labels_*.yaml',
   ':(glob)src/core/runtime/presets/*.sh',
   ':(glob)src/infra/deepseek-harness/*.mjs',
+  'web-ui/public/api.js',
+  'web-ui/public/api.d.ts',
+  'web-ui/public/task-action-ui.js',
+  markdownView,
+  'web-ui/public/markdown-view.d.ts',
 ];
 const lintInputs = [
+  markdownView,
   ':(glob)eslint.config.*',
   'scripts/daemon-reachability.mjs',
   'scripts/daemon-lint-rules.mjs',
@@ -47,6 +56,8 @@ const sourceInputs = [
   ':(glob)src/**/*.[cm]ts',
   ':(glob)src/**/*.ts',
   ':(glob)src/**/*.tsx',
+  ':(glob)web-ui/src/**/*.ts',
+  ':(glob)web-ui/src/**/*.tsx',
   ':(exclude)src/__tests__',
 ];
 const packageFields = [
@@ -57,6 +68,7 @@ const packageFields = [
 const scriptNames = new Set([
   check, `pre${check}`, `post${check}`, 'postinstall', 'patch:dependencies',
   'prepatch:dependencies', 'postpatch:dependencies',
+  ...(check === 'build' ? ['build:director', 'prebuild:director', 'postbuild:director'] : []),
 ]);
 
 const head = git('rev-parse', 'HEAD').trim();

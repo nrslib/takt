@@ -798,13 +798,15 @@ it.each(['ja', 'en'] as const)('updates the restored proposal on the same mounte
   const previousValues = summaryValues((saved.proposals[0] ?? null)!.summary);
   const nextValues = summaryValues(fixture.summary);
   const expectProposalFrame = (frame: string, updated: boolean): void => {
-    const rows = stripVTControlCharacters(frame).split('\n');
+    const text = stripVTControlCharacters(frame);
+    const rows = text.split('\n');
     const heading = getLabel('manager.assignmentHeading', language, { name: basename(fixture.repository) });
     const status = [heading, getLabel('manager.counts', language, { goals: '0', awaiting: '0', questions: '0' })].join(' | ');
     expect(rows.filter((row) => row.trim() === status)).toHaveLength(1);
     expect(rows.filter((row) => row.trim() !== '').at(-1)?.trim()).toBe(status);
     const confirmation = getLabel('manager.summary.confirmation', language);
-    const confirmationRow = rows.map((row) => row.includes(confirmation)).lastIndexOf(true);
+    expect(normalize(text).split(normalize(confirmation))).toHaveLength(2);
+    const confirmationRow = rows.findIndex((row) => row.includes(confirmation));
     expect(confirmationRow).toBeGreaterThan(0);
     const start = rows.slice(0, confirmationRow).map((row) => row.startsWith('╭')).lastIndexOf(true);
     expect(start).toBeGreaterThanOrEqual(0);
@@ -818,24 +820,27 @@ it.each(['ja', 'en'] as const)('updates the restored proposal on the same mounte
       expect(history.split(normalize(value))).toHaveLength(updated ? 3 : 2);
     }
     if (updated) expect(history.indexOf(normalize(previousValues[0]!))).toBeLessThan(history.indexOf(normalize(nextValues[0]!)));
-    for (const value of [fixture.repository, ...previousValues, ...nextValues]) {
+    const [active, inactive] = updated ? [nextValues, previousValues] : [previousValues, nextValues];
+    for (const value of [fixture.repository, inactive[0]!, ...previousValues.slice(1), ...nextValues.slice(1)]) {
       expect(normalizedLive).not.toContain(normalize(value));
     }
     expect(liveRows.length).toBeLessThanOrEqual(24);
-    expect(normalizedLive.split(normalize(confirmation))).toHaveLength(2);
     const dialogs = live.match(/╭[^\n]*\n[\s\S]*?╰[^\n]*/gu);
     expect(dialogs).not.toBeNull();
     const summaryDialogs = dialogs!.filter((dialog) => dialog.includes(confirmation));
     expect(summaryDialogs).toHaveLength(1);
     const contents = summaryDialogs[0]!.split('\n').slice(1, -1).map((row) => row.replace(/^│\s*|\s*│$/gu, ''));
-    expect(contents.slice(0, 5)).toEqual([
+    const confirmAt = contents.indexOf(confirmation);
+    expect(confirmAt).toBeGreaterThan(0);
+    expect(contents[0]).toBe(active[0]);
+    expect(contents.slice(confirmAt, confirmAt + 5)).toEqual([
       confirmation,
       getLabel('manager.proposalDiscussion.action', language),
       getLabel('manager.verifyProposalQuintAction', language),
       getLabel('manager.summary.approve', language),
       getLabel('manager.summary.continue', language),
     ]);
-    expect(normalize(contents.slice(5).join(''))).toBe(normalize(getLabel('manager.summary.dismissHint', language)));
+    expect(normalize(contents.slice(confirmAt + 5).join(''))).toBe(normalize(getLabel('manager.summary.dismissHint', language)));
   };
   writeLegacyConversation(fixture.directory, saved);
   fixture.release();

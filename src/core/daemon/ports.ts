@@ -18,7 +18,7 @@ export type StoredEvent =
   | { state: 'running'; event: AcceptedEvent; turn: TurnIdentity }
   | { state: 'settling'; event: AcceptedEvent; result: TurnResult };
 
-/** B が実装し、A が使う。各更新は atomic・冪等。重複キーは eventId または conversationId/requestId。 */
+/** B が実装し、A が使う。各更新は atomic・冪等。重複キーは eventId、conversationId/requestId、またはWeb操作ID。 */
 export interface EventStore {
   // 発言ごとの agentOverrides を含むイベント全体を保存し、restore/duplicate でも保持する。
   // 失敗時は保存途中のイベントも破棄し、復元で実行しない。
@@ -48,7 +48,7 @@ export interface TurnQueues {
 export interface ConversationTurns {
   // outcome は確定（settled）したターンだけに付ける。確定前の結果は apply が配送するため、読取が先回りして表示させない。
   readTurns(conversationId: string): Promise<readonly { operationId: string; message?: string; acceptedSequence: number; pending: boolean;
-    outcome?: TurnOutcome; directorGoalDeletion?: true }[]>;
+    outcome?: TurnOutcome; directorGoalDeletion?: true; suppressProposalNotice?: true }[]>;
 }
 
 /** daemon の保存所有者。apply は turn と change.operationId で冪等にする。 */

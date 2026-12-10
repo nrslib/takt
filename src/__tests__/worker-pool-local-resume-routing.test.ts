@@ -245,7 +245,7 @@ it('preserves builtinOnly across ProjectReplySchema IPC snapshots into pool sche
 
     const runtimeTasks: PoolTask[] = runtimeReply.data.work.tasks.map((task) => ({ ...task, projectId: '/project' }));
     expect(scheduleWorkerPool({ workers: [remoteWorker], projects: [project], pendingTasks: runtimeTasks, activeAssignments: [] }))
-      .toEqual([{ projectId: '/project', taskName: 'ordinary', workerName: 'w1' }]);
+      .toEqual([{ projectId: '/project', taskName: 'ordinary', workerName: 'w1', registrationGeneration: 'generation' }]);
   } finally { await runtime.close(); }
 
   const explicitWork = {
@@ -268,14 +268,14 @@ it('preserves builtinOnly across ProjectReplySchema IPC snapshots into pool sche
 
   expect(scheduleWorkerPool({ workers: [wideRemote], projects: [project], pendingTasks: poolTasks, activeAssignments: [] }))
     .toEqual([
-      { projectId: '/project', taskName: 'builtin-false', workerName: 'w1' },
-      { projectId: '/project', taskName: 'builtin-omitted', workerName: 'w1' },
+      { projectId: '/project', taskName: 'builtin-false', workerName: 'w1', registrationGeneration: 'generation' },
+      { projectId: '/project', taskName: 'builtin-omitted', workerName: 'w1', registrationGeneration: 'generation' },
     ]);
   expect(scheduleWorkerPool({ workers: [wideRemote, builtin], projects: [project], pendingTasks: poolTasks, activeAssignments: [] }))
     .toEqual([
       { projectId: '/project', taskName: 'builtin-true', workerName: 'builtin' },
-      { projectId: '/project', taskName: 'builtin-false', workerName: 'w1' },
-      { projectId: '/project', taskName: 'builtin-omitted', workerName: 'w1' },
+      { projectId: '/project', taskName: 'builtin-false', workerName: 'w1', registrationGeneration: 'generation' },
+      { projectId: '/project', taskName: 'builtin-omitted', workerName: 'w1', registrationGeneration: 'generation' },
     ]);
 
   expect(ProjectReplySchema.safeParse({

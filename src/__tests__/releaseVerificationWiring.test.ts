@@ -680,6 +680,11 @@ describe('release verification wiring', () => {
     { check: 'lint', input: 'scripts/daemon-lint-rules.mjs', withBaseline: true },
     { check: 'build', input: 'src/shared/prompts/ja/perform_phase1_message.md', withBaseline: true },
     { check: 'lint', input: 'package-lock.json', withBaseline: false },
+    { check: 'build', input: 'web-ui/src/features/conversation/conversation.tsx', withBaseline: true },
+    { check: 'lint', input: 'web-ui/src/features/conversation/conversation.tsx', withBaseline: false },
+    { check: 'build', input: 'web-ui/public/markdown-view.js', withBaseline: true },
+    { check: 'lint', input: 'web-ui/public/markdown-view.js', withBaseline: true },
+    { check: 'build', input: 'web-ui/public/markdown-view.d.ts', withBaseline: true },
   ])('runs $check for the changed input $input', ({ check, input, withBaseline }) => {
     withChangedInputFixture({
       'docs/README.md': 'Baseline',
@@ -706,6 +711,11 @@ describe('release verification wiring', () => {
       input: 'vendor/faceted-prompting/package.json',
       original: '{"type":"module"}',
       updated: '{"type":"commonjs"}',
+    },
+    {
+      input: 'web-ui/public/api.js',
+      original: 'export function getSession() {}',
+      updated: 'export function getSession(signal) {}',
     },
   ])('builds without running lint when only $input changes', ({ input, original, updated }) => {
     withChangedInputFixture({ [input]: original }, ({ write, run }) => {
@@ -739,15 +749,15 @@ describe('release verification wiring', () => {
     });
   });
 
-  it('runs only the affected build and lint commands when manifest inputs change', () => {
+  it.each(['prebuild', 'build:director'])('runs only the affected build and lint commands when %s changes', (script) => {
     withChangedInputFixture({
-      'package.json': JSON.stringify({ scripts: { prebuild: 'npm run patch:dependencies' } }),
+      'package.json': JSON.stringify({ scripts: { [script]: 'node original-build.mjs' } }),
     }, ({ write, run }) => {
-      write('package.json', JSON.stringify({ scripts: { prebuild: 'node prepare-build.mjs' } }));
+      write('package.json', JSON.stringify({ scripts: { [script]: 'node prepare-build.mjs' } }));
       const build = run('check-changed-project.mjs', ['build']);
       expect(build.status, build.stderr).toBe(0);
       expect(readChangedInputRun(build.stdout)).toEqual({
-        record: expect.objectContaining({ packageChanges: ['scripts.prebuild'] }),
+        record: expect.objectContaining({ packageChanges: [`scripts.${script}`] }),
         invocation: ['run', 'build'],
       });
 
