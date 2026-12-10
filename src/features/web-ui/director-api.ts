@@ -1,4 +1,4 @@
-import { DIRECTOR_TEXT_LIMIT } from '../../shared/types/director-command-limits.js';
+import { DIRECTOR_IMAGE_BASE64_LIMIT, DIRECTOR_IMAGE_COUNT_LIMIT, DIRECTOR_TEXT_LIMIT } from '../../shared/types/director-command-limits.js';
 import { z } from 'zod/v4';
 import { preparedNoticeId, type MessageAttachment } from '../../shared/conversations/message-attachment.js';
 import type { InspectedWorker } from '../../core/worker-pool/inspection.js';
@@ -13,14 +13,24 @@ const text = z.string().trim().min(1).max(DIRECTOR_TEXT_LIMIT);
 const clientOperationId = z.uuid().optional();
 const proposalDecision = z.object({ kind: z.literal('proposal'), target: destination, proposalId: z.uuid(), revision, clientOperationId }).strict();
 
+const messageCommand = z.object({
+  kind: z.literal('message'), target: destination, goal: opaqueId.optional(), preparedNotice: preparedNoticeId.optional(),
+  proposalReference: z.object({ proposalId: z.uuid(), revision }).strict().optional(), text, clientOperationId,
+}).strict();
+
+function validMessageReference({ target, goal, proposalReference, preparedNotice }: z.output<typeof messageCommand>): boolean {
+  if (proposalReference === undefined && preparedNotice === undefined) return true;
+  return target === DIRECTOR_ID && goal === undefined && (proposalReference === undefined || preparedNotice === undefined);
+}
+
+export const directorImageRequest = z.object({
+  command: z.unknown(),
+  images: z.array(z.string().min(1).max(DIRECTOR_IMAGE_BASE64_LIMIT)).min(1).max(DIRECTOR_IMAGE_COUNT_LIMIT),
+}).strict();
+export const directorImageCommand = messageCommand.extend({ text: z.string().trim().max(DIRECTOR_TEXT_LIMIT) }).refine(validMessageReference);
+
 export const directorCommand = z.discriminatedUnion('kind', [
-  z.object({
-    kind: z.literal('message'), target: destination, goal: opaqueId.optional(), preparedNotice: preparedNoticeId.optional(),
-    proposalReference: z.object({ proposalId: z.uuid(), revision }).strict().optional(), text, clientOperationId,
-  }).strict().refine(({ target, goal, proposalReference, preparedNotice }) => {
-    if (proposalReference === undefined && preparedNotice === undefined) return true;
-    return target === DIRECTOR_ID && goal === undefined && (proposalReference === undefined || preparedNotice === undefined);
-  }),
+  messageCommand.refine(validMessageReference),
   z.object({ kind: z.literal('create-proposal'), clientOperationId }).strict(),
   z.object({ kind: z.literal('inquiry'), inquiry: opaqueId, text: text.optional(), report: z.enum(['completed', 'unable']).optional(), clientOperationId }).strict(),
   z.object({ kind: z.literal('goal-execution'), goal: opaqueId, action: z.enum(['pause', 'resume']), clientOperationId }).strict(),

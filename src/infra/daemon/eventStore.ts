@@ -195,15 +195,26 @@ export class FileEventStore implements EventStore, ConversationTurns {
     return conversationId === directorId ? structuredClone(turns) : turns;
   }
 
-  readWebAcceptance(id: string) {
+  private async readWebOperation(id: string) {
     return this.exclusive(async () => {
       // Reading under the same lock excludes renamed records whose directory sync is still pending.
       const record = await this.readStored(this.path(webOperationEventId(id)));
-      if (record === undefined) return undefined;
-      if (eventRequestKey(record.event) !== webOperationKey(id)) throw new Error('Stored Director Web operation identity mismatch');
-      // A queued file can remain if both the original directory sync and its rollback failed.
-      return record.state === 'queued' ? undefined : record.event;
+      if (record !== undefined && eventRequestKey(record.event) !== webOperationKey(id)) {
+        throw new Error('Stored Director Web operation identity mismatch');
+      }
+      return record;
     });
+  }
+
+  async readWebAcceptance(id: string) {
+    const record = await this.readWebOperation(id);
+    // A queued file can remain if both the original directory sync and its rollback failed.
+    return record?.state === 'queued' ? undefined : record?.event;
+  }
+
+  async readQueuedWebOperation(id: string) {
+    const record = await this.readWebOperation(id);
+    return record?.state === 'queued' ? record.event : undefined;
   }
 
   async readDashboardOperationResult(conversationId: string, operationId: string, eventId: string) {

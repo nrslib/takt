@@ -17,6 +17,7 @@ import { PendingOperations } from '../shared/pending-operations.js';
 import { focusListItem } from '../shared/list-focus.js';
 import { DashboardNavigation, dashboardGoalTitle, type ChatContext, type GoalContext, type ProposalContext } from './dashboard-navigation.js';
 import { DashboardGoals, type GoalsSelection } from './dashboard-goals.js';
+import { GoalsTab } from './goals-tab.js';
 import { SidebarResizeHandle, useDashboardSidebarLayout } from './dashboard-sidebar-layout.js';
 import { useDirectorProposalPage } from './use-director-proposal-page.js';
 import { useDashboardData, type GoalChat } from './use-dashboard-data.js';
@@ -448,42 +449,43 @@ export function DirectorDashboard() {
           onConsultNotice={consultNotice} canConsultInquiry={(inquiry) => assignedInquiryGoal(inquiry) !== undefined}
           onConsultInquiry={consultInquiry} />
       </main>
-      <div className="goals-rail">
-        <button ref={goalsToggle} className="goals-tab" type="button" aria-controls="selected-detail"
-          aria-expanded={showGoals} onClick={(event) => {
+      <div className="goals-drawer" data-open={rightVisible ? '' : undefined}>
+        <div className="goals-rail">
+          <GoalsTab buttonRef={goalsToggle} expanded={showGoals} onToggle={(button) => {
             if (showGoals) closeDetail();
             else {
-              detailOpener.current = event.currentTarget;
+              detailOpener.current = button;
               boardReturn.current = null;
               setShowGoals(true);
               setDetailOpen(false);
             }
-          }}>Goals</button>
+          }} />
+        </div>
+        {rightVisible && <DetailPanel headingRef={detailHeading} title={showGoals ? 'Goals' : '仕上げ通知'} onClose={closeDetail}
+          resize={<SidebarResizeHandle side="right" dimensions={layout.right} controls="selected-detail" />}>
+          {showGoals ? <DashboardGoals goals={inventory.goals} proposals={target === DIRECTOR && page !== null ? page.proposals : boardProposals} selection={goalsSelection} onSelect={selectRightItem}
+            goalDetail={goalsSelection?.kind !== 'goal' ? null : <>
+              <GoalDetail goalId={goalsSelection.id} goal={rightGoal} controls={goalControls} executionAvailable={goalExecutionAvailable} />
+              {rightGoal !== undefined && <div className="goal-consult scope">
+                <button type="button" disabled={!inventoryAvailable} onClick={() => consultGoal(rightGoal.id, 'director')}>Directorと相談</button>
+                <button type="button" disabled={!hasAssignedManager(rightGoal)} onClick={() => consultGoal(rightGoal.id, 'manager')}>Managerと相談</button>
+              </div>}
+            </>} proposalDetail={<>
+              {extraDirectorPage?.error && <p className="feedback" role="status">{extraDirectorPage.error}</p>}
+              <ProposalPanel controls={proposalControls} placement={{ kind: 'detail' }} focus={proposalFocus}
+                loading={directorPage === null && extraDirectorPage?.error === undefined && (target !== DIRECTOR || !feedback.retry)}
+                onFocused={() => setProposalFocus(undefined)} onSelect={(id) => selectRightItem({ kind: 'proposal', id })} />
+              {proposalControls.proposal !== undefined && directorPage?.proposalDiscussion === true && <div className="goal-consult scope">
+                <button type="button" onClick={() => {
+                  const proposal = proposalControls.proposal;
+                  if (proposal !== undefined) consultProposal({ kind: 'proposal', id: proposal.proposalId, title: proposal.title, revision: proposal.revision });
+                }}>Directorと相談</button>
+              </div>}
+            </>} /> : context?.kind === 'notice' && <div className="goal-detail">
+            <h3>{context.notice.heading}</h3><PreparedNoticeDetail notice={context.notice} />
+          </div>}
+        </DetailPanel>}
       </div>
-      {rightVisible && <DetailPanel headingRef={detailHeading} title={showGoals ? 'Goals' : '仕上げ通知'} onClose={closeDetail}
-        resize={<SidebarResizeHandle side="right" dimensions={layout.right} controls="selected-detail" />}>
-        {showGoals ? <DashboardGoals goals={inventory.goals} proposals={target === DIRECTOR && page !== null ? page.proposals : boardProposals} selection={goalsSelection} onSelect={selectRightItem}
-          goalDetail={goalsSelection?.kind !== 'goal' ? null : <>
-            <GoalDetail goalId={goalsSelection.id} goal={rightGoal} controls={goalControls} executionAvailable={goalExecutionAvailable} />
-            {rightGoal !== undefined && <div className="goal-consult scope">
-              <button type="button" disabled={!inventoryAvailable} onClick={() => consultGoal(rightGoal.id, 'director')}>Directorと相談</button>
-              <button type="button" disabled={!hasAssignedManager(rightGoal)} onClick={() => consultGoal(rightGoal.id, 'manager')}>Managerと相談</button>
-            </div>}
-          </>} proposalDetail={<>
-            {extraDirectorPage?.error && <p className="feedback" role="status">{extraDirectorPage.error}</p>}
-            <ProposalPanel controls={proposalControls} placement={{ kind: 'detail' }} focus={proposalFocus}
-              loading={directorPage === null && extraDirectorPage?.error === undefined && (target !== DIRECTOR || !feedback.retry)}
-              onFocused={() => setProposalFocus(undefined)} onSelect={(id) => selectRightItem({ kind: 'proposal', id })} />
-            {proposalControls.proposal !== undefined && directorPage?.proposalDiscussion === true && <div className="goal-consult scope">
-              <button type="button" onClick={() => {
-                const proposal = proposalControls.proposal;
-                if (proposal !== undefined) consultProposal({ kind: 'proposal', id: proposal.proposalId, title: proposal.title, revision: proposal.revision });
-              }}>Directorと相談</button>
-            </div>}
-          </>} /> : context?.kind === 'notice' && <div className="goal-detail">
-          <h3>{context.notice.heading}</h3><PreparedNoticeDetail notice={context.notice} />
-        </div>}
-      </DetailPanel>}
     </div>
   );
 }

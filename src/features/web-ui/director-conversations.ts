@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { messageWithAttachment } from '../../shared/conversations/message-attachment.js';
 import { attachmentTitle, proposalHeader } from './director-view-data.js';
 import type { WebOperation } from '../../core/daemon/webOperation.js';
@@ -10,6 +11,7 @@ import { resolveDaemonConfigDirectory } from '../../infra/daemon/ipcEndpoint.js'
 import { connectOrStartIndependentDaemon } from '../daemon/lifecycle.js';
 import { ConversationIpcClient, type ConversationClientSnapshot } from '../manager/conversationIpcClient.js';
 import type { ConversationCommand, ConversationState, Submission } from '../manager/conversationPort.js';
+import { prepareDirectorImages, type DirectorImageDelivery } from './director-images.js';
 
 const IDLE_MS = 60_000;
 const READ_TIMEOUT_MS = 10_000;
@@ -49,17 +51,25 @@ export class DirectorConversations {
     });
   }
 
-  submit(assignment: ConversationAssignment, command: ConversationCommand, webOperation?: WebOperation) {
+  submit(assignment: ConversationAssignment, command: ConversationCommand, webOperation?: WebOperation, imageDelivery?: DirectorImageDelivery) {
     const id = conversationId(assignment);
-    const send = (client: ConversationIpcClient, request: ConversationCommand) => client.submit(
-      (request.kind === 'message' || request.kind === 'verify_summary_quint') && client.features?.inheritAgentOverrides === true
-        ? { ...request, inheritAgentOverrides: true } : request, undefined, webOperation);
+    const temporaryConnection = imageDelivery?.kind === 'prepare';
+    const send = async (client: ConversationIpcClient, request: ConversationCommand): Promise<Submission> => {
+      if (imageDelivery?.kind === 'replay') return client.submit(imageDelivery.command, undefined, webOperation);
+      if (request.kind === 'message' && imageDelivery?.kind === 'prepare') {
+        try { request = await prepareDirectorImages(client, request, imageDelivery.images); }
+        catch { return { kind: 'error', code: 'unavailable_attachment', message: '画像を準備できませんでした。' }; }
+      }
+      return client.submit(
+        (request.kind === 'message' || request.kind === 'verify_summary_quint') && client.features?.inheritAgentOverrides === true
+          ? { ...request, inheritAgentOverrides: true } : request, undefined, webOperation);
+    };
     return this.use(assignment, async (entry) => {
       const { client } = entry;
       if (webOperation !== undefined && client.features?.webOperationIds !== true) {
         return { kind: 'error', code: 'unsupported_web_operation', message: 'この daemon では送信の受付を照会できません。' } satisfies Submission;
       }
-      if (command.kind === 'message' && command.proposalReference !== undefined) {
+      if (command.kind === 'message' && command.proposalReference !== undefined && imageDelivery?.kind !== 'replay') {
         if (client.features?.proposalDiscussion !== true) {
           return { kind: 'error', code: 'unsupported_proposal_discussion',
             message: '接続中の daemon では登録案を指定して相談できません。' } satisfies Submission;
@@ -105,8 +115,8 @@ export class DirectorConversations {
         const state = this.confirmAssignment(await this.waitForRead(legacyClient, 'assignment'), id);
         if (legacyClient.features?.inheritAgentOverrides !== true && hasPendingTurn(state)) return LEGACY_BUSY;
         return send(legacyClient, command);
-      }, JSON.stringify(['legacy-message', id, overrides]), overrides);
-    });
+      }, temporaryConnection ? randomUUID() : JSON.stringify(['legacy-message', id, overrides]), overrides, temporaryConnection);
+    }, temporaryConnection ? randomUUID() : undefined, undefined, temporaryConnection);
   }
 
   workers() {
@@ -120,7 +130,7 @@ export class DirectorConversations {
   }
 
   private async use<T>(assignment: ConversationAssignment, run: (entry: ClientEntry) => Promise<T>, id = conversationId(assignment),
-    overrides?: AssistantCliOverrides): Promise<T> {
+    overrides?: AssistantCliOverrides, closeAfterUse = false): Promise<T> {
     const entry = this.acquire(assignment, id, overrides);
     try {
       await entry.client.connect();
@@ -131,8 +141,11 @@ export class DirectorConversations {
     } finally {
       entry.users--;
       if (entry.users === 0 && this.clients.get(id) === entry) {
-        entry.timeout = setTimeout(() => this.remove(id, entry), IDLE_MS);
-        entry.timeout.unref();
+        if (closeAfterUse) this.remove(id, entry);
+        else {
+          entry.timeout = setTimeout(() => this.remove(id, entry), IDLE_MS);
+          entry.timeout.unref();
+        }
       }
     }
   }

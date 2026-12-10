@@ -21,14 +21,28 @@ class InputRejection extends Error {
   constructor(readonly status: 400 | 413, message: string) { super(message); }
 }
 
-export async function sendSavedCommand(command: SavedCommand) {
+function encodeImage(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    const fail = () => reject(new InputRejection(400, '貼り付けた画像を読み込めませんでした。'));
+    reader.onerror = fail;
+    reader.onabort = fail;
+    reader.onload = () => {
+      if (typeof reader.result !== 'string') return fail();
+      resolve(reader.result.slice(reader.result.indexOf(',') + 1));
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+export async function sendSavedCommand(command: SavedCommand, images: readonly File[] = []) {
   if ('text' in command && command.text !== undefined && command.text.length > DIRECTOR_TEXT_LIMIT) {
     throw new InputRejection(400, '入力が長すぎます。文章を短くしてください。');
   }
   if (new TextEncoder().encode(JSON.stringify(command)).byteLength > DIRECTOR_COMMAND_BYTE_LIMIT) {
     throw new InputRejection(413, '送信に使えるサイズを超えています。文章を短くしてください。');
   }
-  return sendDirectorCommand(command);
+  return sendDirectorCommand(command, images.length === 0 ? undefined : await Promise.all(images.map(encodeImage)));
 }
 
 function httpStatus(error: unknown): number | undefined {

@@ -11,7 +11,7 @@ export function getDirectorOperation(
   signal?: AbortSignal,
 ): Promise<DirectorOperationResult>;
 export function getDirectorAcceptance(reference: { id: string; target?: string }, signal: AbortSignal): Promise<AcceptanceResult>;
-export function sendDirectorCommand(command: DirectorCommand): Promise<CommandReceipt>;
+export function sendDirectorCommand(command: DirectorCommand, images?: readonly string[]): Promise<CommandReceipt>;
 export function getTasks(): Promise<unknown>;
 export function getProjects(): Promise<unknown>;
 export function getWorkflows(projectId: string): Promise<unknown>;

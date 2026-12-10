@@ -1,3 +1,4 @@
+import { ComposerImage } from './composer-image.js';
 import { RELEASE_UNCONFIRMED_LABEL } from '../../shared/acceptance.js';
 import { Component, createRef, useRef, useState, type ReactNode, type Ref, type RefObject } from 'react';
 import type { ConversationPage, Goal } from '../../../../src/features/web-ui/director-api.js';
@@ -144,13 +145,24 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
             <p role="status">{attachmentStatus}</p>
             {onUpdateAttachment !== undefined && <button type="button" onClick={onUpdateAttachment}>最新の版を添付</button>}
           </div>}
-          {composer.draftConflict && <p className="small attachment-status" role="status">
-            切り替え先にも別の下書きがあります。現在の下書きを保持しました。
+          {composer.draftConflict !== undefined && <p className="small attachment-status" role="status">
+            {composer.draftConflict}
           </p>}
+          {composer.images.length > 0 && <ul className="composer-images" aria-label="添付画像">
+            {composer.images.map(({ file, id }, index) => <ComposerImage key={id} file={file} index={index + 1}
+              remove={() => { composer.removeImage(id); editor.current?.focus(); }} />)}
+          </ul>}
+          {composer.imageError !== undefined && <p className="small attachment-status" role="status">{composer.imageError}</p>}
           <label htmlFor="message" className="sr-only">メッセージ</label>
-          <textarea id="message" ref={editor} style={{ height: editorHeight }} placeholder="メッセージを入力" rows={2} required value={composer.draft}
+          <textarea id="message" ref={editor} style={{ height: editorHeight }} placeholder="メッセージを入力" rows={2} required={composer.images.length === 0} value={composer.draft}
             onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }}
             onBlur={() => { composing.current = false; }}
+            onPaste={(event) => {
+              const images = [...event.clipboardData.files].filter(({ type }) => type.startsWith('image/'));
+              if (images.length === 0) return;
+              if (event.clipboardData.getData('text/plain') === '') event.preventDefault();
+              composer.onImages(images);
+            }}
             onKeyDown={(event) => {
               if (composing.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
               if (event.key === 'Escape' && response !== undefined && !event.defaultPrevented) {

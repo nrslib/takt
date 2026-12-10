@@ -1767,6 +1767,44 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       const goalsToggle = page.getByRole('button', { name: 'Goals', exact: true });
       const log = page.getByRole('log', { name: '会話ログ' });
       await log.getByText('Earlier Director reply').waitFor();
+      const goalsDrawer = page.getByRole('complementary', { name: 'Goals', exact: true });
+      expect(await goalsToggle.getAttribute('title')).toBe('Goals');
+      expect((await goalsToggle.textContent())?.trim()).toBe('');
+      async function dragGoals(distance: number) {
+        const box = (await goalsToggle.boundingBox())!;
+        const x = box.x + box.width / 2;
+        const y = box.y + box.height / 2;
+        await page.mouse.move(x, y);
+        await page.mouse.down();
+        await page.mouse.move(x + distance, y, { steps: 4 });
+        await page.mouse.up();
+      }
+
+      await page.emulateMedia({ reducedMotion: 'no-preference' });
+      const closedTab = (await goalsToggle.boundingBox())!;
+      await dragGoals(-60);
+      await goalsDrawer.waitFor();
+      expect(await goalsToggle.getAttribute('aria-expanded')).toBe('true');
+      const drawerWidth = Number(await resizeRight.getAttribute('aria-valuenow'));
+      await vi.waitFor(async () => {
+        const tab = (await goalsToggle.boundingBox())!;
+        const pane = (await goalsDrawer.boundingBox())!;
+        expect(closedTab.x - tab.x).toBeCloseTo(drawerWidth, 0);
+        expect(pane.x).toBeCloseTo(tab.x + tab.width, 0);
+      });
+      await dragGoals(60);
+      await goalsDrawer.waitFor({ state: 'hidden' });
+      expect(await goalsToggle.getAttribute('aria-expanded')).toBe('false');
+      await goalsToggle.press('Enter');
+      await goalsDrawer.getByRole('heading', { name: 'Goals', exact: true }).and(page.locator(':focus')).waitFor();
+      await page.keyboard.press('Escape');
+      await goalsToggle.and(page.locator(':focus')).waitFor();
+      await goalsToggle.press('Space');
+      await goalsDrawer.waitFor();
+      await goalsToggle.press('Space');
+      await goalsDrawer.waitFor({ state: 'hidden' });
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      expect(await page.evaluate("getComputedStyle(document.querySelector('.goals-drawer')).transitionDuration")).toBe('0s');
       await composer.fill('Keep the layout draft');
       await page.evaluate("document.querySelector('#messages').scrollTop = 200");
       await page.getByRole('button', { name: '最新の発言へ戻る' }).waitFor();
@@ -1806,7 +1844,9 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       expect(Number(await resizeLeft.getAttribute('aria-valuenow'))).toBe(savedLeftWidth);
       await goalsToggle.click();
       expect(Number(await resizeRight.getAttribute('aria-valuenow'))).toBe(savedRightWidth);
-      const directorGeometry = await log.boundingBox();
+      const directorGeometry = (await log.boundingBox())!;
+      const surfaceGeometry = (await surface.boundingBox())!;
+      expect(directorGeometry.x + directorGeometry.width).toBeCloseTo(surfaceGeometry.x + surfaceGeometry.width, 0);
       const managerTarget = left.getByRole('button', { name: 'Manager · Workspace', exact: true });
       await managerTarget.click();
       await page.getByRole('heading', { name: 'Manager · Workspace', exact: true }).waitFor();
@@ -1894,6 +1934,152 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await vi.waitFor(() => expect(sent[1]).toEqual({ kind: 'message', target: 'director',
         proposalReference: { proposalId: proposal.proposalId, revision: proposal.revision }, text: 'Consult about the proposal' }));
     } finally {
+      await closeBrowserFixture(browser, server);
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  browserRegressionTest('pastes images into scoped conversation drafts and retries the same image with its original operation ID', async () => {
+    const executablePath = browserExecutablePath();
+    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
+    const directory = mkdtempSync(join(tmpdir(), 'takt-browser-image-paste-'));
+    let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+    let browser: Browser | undefined;
+    let releaseImageResponse!: () => void;
+    const waitForImageResponse = new Promise<void>((resolve) => { releaseImageResponse = resolve; });
+    try {
+      server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
+      const origin = await listenWebUiServer(server, 0);
+      browser = await chromium.launch({ executablePath, headless: true });
+      const page = await browser.newPage({ viewport: { width: 1280, height: 760 } });
+      page.setDefaultTimeout(10_000);
+      const manager = { id: `manager-${'a'.repeat(64)}`, name: 'Images', repositories: [{ id: 'images', name: 'Images' }] };
+      const goal: Goal = { id: '1'.repeat(64), goalId: randomUUID(), managerId: manager.id, lane: 'work',
+        repository: 'Images', repositoryId: 'images', title: 'Image review', objective: 'Review the attached image', executionStatus: 'active' };
+      const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a2ioAAAAASUVORK5CYII=';
+      const sent: Array<{ command: { clientOperationId: string }; images: string[] }> = [];
+      const checks: string[] = [];
+      await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => {
+        const target = new URL(route.request().url()).searchParams.get('target');
+        const state: DashboardState = {
+          webOperationIds: true,
+          inventory: { managers: [manager], goals: [goal], inquiries: [], incomplete: false, running: false },
+          conversation: target === null ? undefined : { messages: [], proposals: [], next: null, incomplete: false, running: false },
+        };
+        return route.fulfill({ json: state });
+      });
+      await page.route('**/api/director/image-message', async (route) => {
+        sent.push(route.request().postDataJSON());
+        if (sent.length === 1) return route.abort('failed');
+        if (sent.length === 4) await waitForImageResponse;
+        return route.fulfill({ status: 202, json: { operationId: randomUUID() } });
+      });
+      await page.route(/\/api\/director\/acceptance\?/u, (route) => {
+        checks.push(new URL(route.request().url()).search);
+        return route.fulfill({ json: { status: 'unconfirmed' } });
+      });
+      await page.goto(origin);
+      const composer = page.getByRole('textbox', { name: 'メッセージ' });
+      const preview = page.getByRole('img', { name: '貼り付けた画像 1', exact: true });
+      const send = page.getByRole('button', { name: '送信', exact: true });
+      const chat = page.getByRole('button', { name: 'Chat', exact: true });
+
+      function pasteImage(encoded = png) {
+        return page.evaluate<boolean>(`(() => {
+          const data = new DataTransfer();
+          const image = Uint8Array.from(atob(${JSON.stringify(encoded)}), (character) => character.charCodeAt(0));
+          data.items.add(new File([image], 'pasted.png', { type: 'image/png' }));
+          return document.querySelector('#message').dispatchEvent(new ClipboardEvent('paste', {
+            clipboardData: data, bubbles: true, cancelable: true
+          }));
+        })()`);
+      }
+
+      expect(await page.evaluate(`(() => {
+        const data = new DataTransfer();
+        data.setData('text/plain', '普通の貼り付け');
+        return document.querySelector('#message').dispatchEvent(new ClipboardEvent('paste', {
+          clipboardData: data, bubbles: true, cancelable: true
+        }));
+      })()`)).toBe(true);
+      expect(await pasteImage()).toBe(false);
+      await preview.waitFor();
+      await vi.waitFor(async () => expect(await page.evaluate("document.querySelector('.composer-image img').naturalWidth")).toBe(1));
+      expect(sent).toHaveLength(0);
+      await page.getByRole('button', { name: '画像 1 を外す' }).click();
+      await preview.waitFor({ state: 'hidden' });
+      expect(await send.isDisabled()).toBe(true);
+
+      await pasteImage();
+      await page.getByRole('button', { name: 'Manager · Images', exact: true }).click();
+      await page.getByRole('heading', { name: 'Manager · Images', exact: true }).waitFor();
+      expect(await preview.count()).toBe(0);
+      await chat.click();
+      await preview.waitFor();
+      await vi.waitFor(async () => expect(await send.isEnabled()).toBe(true));
+      await composer.press('Enter');
+      const recheck = page.getByRole('button', { name: '送信の受付を確認' });
+      const retry = page.getByRole('button', { name: '同じ送信を再試行' });
+      await recheck.waitFor();
+      await composer.fill('Unsent edit');
+      await recheck.click();
+      await retry.waitFor();
+      expect(sent[0]).toEqual({ command: { kind: 'message', target: 'director', text: '',
+        clientOperationId: expect.stringMatching(/^[a-f0-9-]{36}$/u) }, images: [png] });
+      expect(checks).toEqual([`?id=${sent[0]!.command.clientOperationId}&target=director`]);
+      expect(sent).toHaveLength(1);
+      await retry.click();
+      await preview.waitFor({ state: 'hidden' });
+      expect(sent[1]).toEqual(sent[0]);
+      expect(await composer.inputValue()).toBe('Unsent edit');
+
+      await page.getByRole('button', { name: 'Board', exact: true }).click();
+      await page.getByRole('button', { name: /Image review/u }).click();
+      await page.getByRole('heading', { name: 'Manager · Images', exact: true }).waitFor();
+      await composer.fill('Please check the image');
+      await pasteImage();
+      await send.click();
+      await preview.waitFor({ state: 'hidden' });
+      expect(sent[2]).toMatchObject({ command: { kind: 'message', target: manager.id, goal: goal.id,
+        text: 'Please check the image' }, images: [png] });
+      await chat.click();
+      expect(await composer.inputValue()).toBe('Unsent edit');
+      expect(await preview.count()).toBe(0);
+
+      await composer.fill('');
+      await page.getByRole('button', { name: 'Goals', exact: true }).click();
+      const goalsDrawer = page.getByRole('complementary', { name: 'Goals', exact: true });
+      await goalsDrawer.getByRole('button', { name: /Image review/u }).click();
+      await goalsDrawer.getByRole('button', { name: 'Directorと相談', exact: true }).click();
+      await goalsDrawer.getByRole('button', { name: '詳細を閉じる', exact: true }).click();
+      const attachedGoal = page.locator('#composer').getByRole('button', { name: 'ゴール Image review', exact: true });
+      await attachedGoal.waitFor();
+      await composer.fill('Immediate image');
+      await pasteImage();
+      await send.click();
+      await vi.waitFor(() => expect(sent).toHaveLength(4));
+      const laterImage = Buffer.concat([Buffer.from(png, 'base64'), Buffer.from([0])]).toString('base64');
+      await composer.fill('Keep this edited draft');
+      await pasteImage(laterImage);
+      const removeGoal = page.getByRole('button', { name: '添付を外す', exact: true });
+      await removeGoal.click();
+      await page.getByText('送信の受付を確認するまで、送信中の画像を別の下書きに移せません。', { exact: true }).waitFor();
+      expect(await attachedGoal.isVisible()).toBe(true);
+      expect(await page.getByRole('img', { name: '貼り付けた画像 2', exact: true }).isVisible()).toBe(true);
+
+      releaseImageResponse();
+      await page.getByRole('img', { name: '貼り付けた画像 2', exact: true }).waitFor({ state: 'hidden' });
+      expect(await composer.inputValue()).toBe('Keep this edited draft');
+      await removeGoal.click();
+      await attachedGoal.waitFor({ state: 'hidden' });
+      await preview.waitFor();
+      await send.click();
+      await preview.waitFor({ state: 'hidden' });
+      expect(sent[3]).toMatchObject({ command: { target: 'director', goal: goal.id, text: 'Immediate image' }, images: [png] });
+      expect(sent[4]).toMatchObject({ command: { target: 'director', text: 'Keep this edited draft' }, images: [laterImage] });
+      expect(sent[4]?.command).not.toHaveProperty('goal');
+    } finally {
+      releaseImageResponse();
       await closeBrowserFixture(browser, server);
       rmSync(directory, { recursive: true, force: true });
     }

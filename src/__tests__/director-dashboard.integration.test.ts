@@ -4,8 +4,9 @@ import { DirectorView } from '../features/director/DirectorView.js';
 import type { AssistantCliOverrides } from '../core/config/provider-resolution.js';
 import type { TurnResult } from '../core/daemon/messages.js';
 import { buildRunPaths, buildRunPathsFromRunsDirectory } from '../core/workflow/run/run-paths.js';
+import { MAX_INLINE_IMAGE_BYTES } from '../shared/types/image-attachments.js';
 import { stripAnsi } from '../shared/utils/text.js';
-import { appendFile, mkdir, readFile, realpath, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, readFile, readdir, realpath, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import type { Server } from 'node:http';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -33,6 +34,7 @@ import { createWorkspace } from '../infra/config/global/workspaceRegistry.js';
 import { getGlobalConfigDir } from '../infra/config/paths.js';
 import { saveGlobalConfig } from '../infra/config/global/globalConfig.js';
 import { conversationId } from '../infra/conversations/identity.js';
+import { ConversationImageStore } from '../infra/conversations/imageAttachments.js';
 import { answerInquiry, createInquiry } from '../infra/goals/inquiry.js';
 import { StandaloneInquiryStore } from '../infra/goals/standalone-inquiries.js';
 import { GoalStore } from '../infra/goals/store.js';
@@ -77,6 +79,8 @@ let remoteGeneration: string;
 type TurnOutput = Awaited<ReturnType<PreparedConversationRuntime['executor']['execute']>>;
 const proposalResponses = new Map<string, Pick<TurnOutput, 'summary' | 'proposalAction'>>();
 const prompted = vi.fn<(text: string) => void>();
+const receivedImages = vi.fn<(images: Buffer[]) => void>();
+const clipboardPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a2ioAAAAASUVORK5CYII=', 'base64');
 const executed = vi.fn<(model: string | undefined, sessionId: string | undefined) => void>();
 
 beforeAll(async () => {
@@ -90,6 +94,7 @@ beforeEach(async () => {
   clients = [];
   executed.mockClear();
   prompted.mockClear();
+  receivedImages.mockClear();
   proposalResponses.clear();
   executionGate = undefined;
   remoteGeneration = randomUUID();
@@ -105,6 +110,7 @@ beforeEach(async () => {
       executor: { async execute(input) {
         executed(overrides?.model, input.sessionId);
         await executionGate;
+        if (input.imageAttachments !== undefined) receivedImages(await Promise.all(input.imageAttachments.map(({ path }) => readFile(path))));
         const humanText = humanTurnText(input.prompt);
         prompted(humanText);
         const text = humanText.split('\n').at(-1);
@@ -499,6 +505,97 @@ it('sends a goal reference through the same Manager and Director conversations a
   }
 });
 
+it('sends pasted images through the authorized Manager and Director IPC and replays a queued image by its original receipt', async () => {
+  const assignment = manager(repository);
+  const managerId = conversationId(assignment);
+  const record = await new GoalStore(repository).create(goalRecord());
+  const { inventory } = await json('state');
+  const goal = inventory.goals.find(({ goalId }) => goalId === record.id);
+  if (goal === undefined) throw new Error('Expected goal in Director inventory');
+
+  const images = [clipboardPng.toString('base64')];
+  const command = { kind: 'message', target: managerId, goal: goal.id, text: '', clientOperationId: randomUUID() };
+  const request = { command, images };
+  const acceptance = `acceptance?id=${command.clientOperationId}&target=${managerId}`;
+  const prepare = vi.spyOn(fixture.input, 'prepareImage');
+  const held = deferred<void>();
+  try {
+    const denied = await fetch(`${origin}/api/director/image-message`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request),
+    });
+    expect(denied.status).toBe(403);
+    expect((await api('image-message', { ...request, images: ['###'] })).status).toBe(400);
+    expect((await api('image-message', { ...request, images: ['dGV4dA=='] })).status).toBe(400);
+    const oversized = Buffer.alloc(MAX_INLINE_IMAGE_BYTES);
+    clipboardPng.copy(oversized);
+    expect((await api('image-message', { ...request, images: [oversized.toString('base64'), images[0]] })).status).toBe(400);
+    expect((await api('image-message', { ...request, command: { ...command, imageAttachmentIds: [randomUUID()] } })).status).toBe(400);
+    expect((await api('image-message', { ...request, command: { ...command, target: conversationId(manager(alternateRepository)) } })).status).toBe(409);
+    expect(prepare).not.toHaveBeenCalled();
+
+    const tui = await openTui(assignment);
+    executionGate = held.promise;
+    expect(await tui.submit({ kind: 'message', text: 'Hold the preceding turn' })).toMatchObject({ kind: 'accepted' });
+    await fixture.executing(1);
+
+    const first = await api('image-message', request);
+    expect(first.status, await first.clone().text()).toBe(202);
+    const receipt = await first.json();
+    const queued = await fixture.events.readQueuedWebOperation(command.clientOperationId);
+    expect(queued).toMatchObject({ conversationId: managerId, event: { kind: 'human_command',
+      command: { kind: 'message', text: expect.stringContaining('[Image #1]'), imageAttachmentIds: [expect.any(String)] } } });
+    expect(await (await api(acceptance)).json()).toEqual({ status: 'unconfirmed' });
+    const otherImage = Buffer.concat([clipboardPng, Buffer.from([0])]).toString('base64');
+    expect((await api('image-message', { ...request, images: [otherImage] })).status).toBe(409);
+    const duplicate = await api('image-message', request);
+    expect(duplicate.status, await duplicate.clone().text()).toBe(202);
+    expect(await duplicate.json()).toEqual(receipt);
+    expect(prepare).toHaveBeenCalledTimes(1);
+    expect(await readdir(join(repository, '.takt', 'tmp', 'images'))).toEqual([]);
+
+    held.resolve();
+    await fixture.settled();
+    expect(receivedImages.mock.calls).toEqual([[[clipboardPng]]]);
+    expect(await (await api(acceptance)).json()).toEqual({ status: 'accepted', receipt });
+    expect(await fixture.events.readTurns(conversationId(manager(alternateRepository)))).toEqual([]);
+    const { conversation } = await json(`state?target=${managerId}`);
+    expect(conversation.messages.find(({ role, attachment }) => role === 'user' && attachment?.kind === 'goal'))
+      .toMatchObject({ text: '[Image #1]', attachment: { kind: 'goal', id: goal.id } });
+
+    const directorResponse = await api('image-message', { images, command: { kind: 'message', target: 'director', text: '画像を確認' } });
+    expect(directorResponse.status, await directorResponse.clone().text()).toBe(202);
+    await fixture.settled();
+    expect(receivedImages.mock.calls).toEqual([[[clipboardPng]], [[clipboardPng]]]);
+    expect(await readdir(join(directory, 'director', '.takt', 'tmp', 'images'))).toEqual([]);
+  } finally {
+    held.resolve();
+    prepare.mockRestore();
+  }
+});
+
+it('cleans temporary and unreferenced image copies when Clipboard preparation fails partway', async () => {
+  const command = { kind: 'message', target: 'director', text: 'Draft to retry', clientOperationId: randomUUID() };
+  const root = join(directory, 'director');
+  const images = [clipboardPng.toString('base64'), clipboardPng.toString('base64')];
+  const firstPrepared = fixture.input.prepareImage.bind(fixture.input);
+  const prepare = vi.spyOn(fixture.input, 'prepareImage')
+    .mockImplementationOnce(firstPrepared)
+    .mockRejectedValueOnce(new Error('Injected second image failure'));
+  try {
+    const rejected = await api('image-message', { command, images });
+    expect(rejected.status, await rejected.clone().text()).toBe(409);
+    expect(prepare).toHaveBeenCalledTimes(2);
+    expect(await readdir(join(root, '.takt', 'tmp', 'images'))).toEqual([]);
+    await vi.waitFor(async () => expect((await new ConversationImageStore(root, conversationId(director)).read()).images).toEqual([]));
+    expect(await fixture.events.readTurns(conversationId(director))).toEqual([]);
+
+    const retried = await api('image-message', { command, images });
+    expect(retried.status, await retried.clone().text()).toBe(202);
+    await fixture.settled();
+    expect(receivedImages.mock.calls).toEqual([[[clipboardPng, clipboardPng]]]);
+  } finally { prepare.mockRestore(); }
+});
+
 it('queues a Web message on a current daemon and inherits the preceding TUI turn model and session', async () => {
   const tuiA = await openTui(director, { provider: 'mock', model: 'first-tui-model' });
   const tuiB = await openTui(director, { provider: 'mock', model: 'selected-in-tui' });
@@ -676,6 +773,18 @@ function useLegacyHello() {
     return writeFrame(socket, response.success ? response.data : value);
   });
 }
+
+it('prepares a pasted image on an IPC peer without the newer Web receipt capability', async () => {
+  const hello = useLegacyHello();
+  try {
+    const response = await api('image-message', { images: [clipboardPng.toString('base64')],
+      command: { kind: 'message', target: 'director', text: '' } });
+    expect(response.status, await response.clone().text()).toBe(202);
+    await fixture.settled();
+    expect(receivedImages.mock.calls).toEqual([[[clipboardPng]]]);
+    expect((await json('state?target=director')).webOperationIds).toBeUndefined();
+  } finally { hello.mockRestore(); }
+});
 
 it('waits for legacy queued turns before sending once with saved overrides and skips unsupported Worker requests', async () => {
   const frame = useLegacyHello();

@@ -1,4 +1,4 @@
-import { DIRECTOR_COMMAND_BYTE_LIMIT } from '../../shared/types/director-command-limits.js';
+import { DIRECTOR_COMMAND_BYTE_LIMIT, DIRECTOR_IMAGE_REQUEST_BYTE_LIMIT } from '../../shared/types/director-command-limits.js';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync, watch, type FSWatcher } from 'node:fs';
 import { readFile } from 'node:fs/promises';
@@ -73,10 +73,11 @@ class HttpError extends Error {
   }
 }
 
-function setSecurityHeaders(response: ServerResponse): void {
+function setSecurityHeaders(response: ServerResponse, directorPage = false): void {
   response.setHeader(
     'Content-Security-Policy',
-    "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+    "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+      + (directorPage ? "; img-src 'self' blob:" : ''),
   );
   response.setHeader('Referrer-Policy', 'no-referrer');
   response.setHeader('X-Content-Type-Options', 'nosniff');
@@ -194,8 +195,9 @@ async function streamChatReply(
 function sendStatic(
   response: ServerResponse,
   asset: StaticAsset,
+  directorPage: boolean,
 ): void {
-  setSecurityHeaders(response);
+  setSecurityHeaders(response, directorPage);
   response.writeHead(200, {
     'Cache-Control': 'no-cache',
     'Content-Type': asset.contentType,
@@ -794,7 +796,7 @@ export async function createWebUiServer(options: {
       const url = new URL(requestUrl, 'http://127.0.0.1');
       const asset = method === 'GET' ? assets.get(url.pathname) : undefined;
       if (asset !== undefined) {
-        sendStatic(response, asset);
+        sendStatic(response, asset, url.pathname === '/' || url.pathname === '/director');
         return;
       }
       if (method === 'POST' && url.pathname === '/api/control/stop' && options.control !== undefined) {
@@ -825,6 +827,8 @@ export async function createWebUiServer(options: {
             sendJson(response, 200, await director.acceptance(url.searchParams));
           } else if (method === 'POST' && url.pathname === '/api/director/commands') {
             sendJson(response, 202, await director.send(await readJsonBody(request, DIRECTOR_COMMAND_BYTE_LIMIT)));
+          } else if (method === 'POST' && url.pathname === '/api/director/image-message') {
+            sendJson(response, 202, await director.sendImageMessage(await readJsonBody(request, DIRECTOR_IMAGE_REQUEST_BYTE_LIMIT)));
           } else {
             sendJson(response, 404, { error: 'Not found' });
           }

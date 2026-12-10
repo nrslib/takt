@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { DIRECTOR_COMMAND_BYTE_LIMIT } from '../../shared/types/director-command-limits.js';
 import { webOperationRequestId, type WebOperation } from '../../core/daemon/webOperation.js';
 import { z } from 'zod/v4';
 import { messageWithAttachment, plainConversationMessage } from '../../shared/conversations/message-attachment.js';
@@ -27,7 +28,9 @@ import { isPendingHumanQuestion } from '../manager/inquiryAnswer.js';
 import { snapshotItemKey } from '../manager/snapshotChanges.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitive-text.js';
 import { DirectorConversations } from './director-conversations.js';
-import { destination, directorCommand, DIRECTOR_ID, opaqueId, revision, type AcceptanceResult, type CommandReceipt, type DashboardState, type DirectorOperationResult, type WorkerListing } from './director-api.js';
+import { decodeDirectorImages } from './director-images.js';
+import type { PastedImage } from '../interactive/inlineImagePaste.js';
+import { destination, directorCommand, directorImageCommand, directorImageRequest, DIRECTOR_ID, opaqueId, revision, type AcceptanceResult, type CommandReceipt, type DashboardState, type DirectorOperationResult, type WorkerListing } from './director-api.js';
 import { observeBoardGoals } from './director-board-activity.js';
 import { attachmentTitle, conversationLog, conversationPage, dashboardId, directorInventory, displayBoardProposals, displayInventory, goalMessage, preparedNoticeDisplay, preparedNotices, registrationIssueMessage, runningManagerResponse } from './director-view-data.js';
 import { displayWorkers, workerLog } from './director-workers.js';
@@ -103,17 +106,38 @@ export class DirectorDashboard {
   }
 
   async send(value: unknown) {
-    const input = parse(directorCommand, value);
+    return this.sendCommand(parse(directorCommand, value));
+  }
+
+  async sendImageMessage(value: unknown) {
+    const { command, images } = parse(directorImageRequest, value);
+    const input = parse(directorImageCommand, command);
+    if (Buffer.byteLength(JSON.stringify(command)) > DIRECTOR_COMMAND_BYTE_LIMIT) {
+      throw new DirectorDashboardError(413, '送信に使えるサイズを超えています。文章を短くしてください。');
+    }
+    let decoded: PastedImage[];
+    try { decoded = decodeDirectorImages(images); }
+    catch (error) {
+      throw new DirectorDashboardError(400, error instanceof Error ? error.message : '画像データを読み取れません。');
+    }
+    return this.sendCommand(input, decoded);
+  }
+
+  private async sendCommand(input: z.output<typeof directorCommand>, images?: readonly PastedImage[]) {
     const requestedTarget = input.kind === 'create-proposal' ? DIRECTOR_ID : 'target' in input ? input.target : undefined;
     let webOperation: WebOperation | undefined;
     if ('clientOperationId' in input && input.clientOperationId !== undefined) {
       const { clientOperationId: id, ...command } = input;
-      webOperation = { id, fingerprint: createHash('sha256').update(JSON.stringify(command)).digest('hex') };
+      const fingerprint = createHash('sha256').update(JSON.stringify(command));
+      if (images !== undefined) {
+        fingerprint.update(JSON.stringify(images.map(({ data }) => createHash('sha256').update(data).digest('hex'))));
+      }
+      webOperation = { id, fingerprint: fingerprint.digest('hex') };
       const previous = await this.lookupAcceptance(id, requestedTarget, webOperation);
       if (previous !== undefined) return previous;
     }
     try {
-      return await this.submitCommand(input, webOperation);
+      return await this.submitCommand(input, webOperation, images);
     } catch (error) {
       if (webOperation !== undefined && error instanceof DirectorDashboardError && [404, 409].includes(error.status)) {
         // The original command may have changed the state while this request validated it.
@@ -124,7 +148,8 @@ export class DirectorDashboard {
     }
   }
 
-  private async submitCommand(input: z.output<typeof directorCommand>, webOperation: WebOperation | undefined): Promise<CommandReceipt> {
+  private async submitCommand(input: z.output<typeof directorCommand>, webOperation: WebOperation | undefined,
+    images?: readonly PastedImage[]): Promise<CommandReceipt> {
     if (input.kind === 'create-proposal') {
       const directory = await resolveDaemonConfigDirectory(this.configDirectory);
       const { language = 'en' } = await globalDaemonConfiguration(directory);
@@ -136,7 +161,7 @@ export class DirectorDashboard {
           ? await this.noticeMessage(input.preparedNotice, input.text)
           : input.proposalReference === undefined ? plainConversationMessage(input.text) : input.text,
         ...(input.proposalReference === undefined ? {} : { proposalReference: input.proposalReference }),
-      }, webOperation);
+      }, webOperation, images);
     }
     const snapshot = await this.conversations.read(director);
     const inventory = input.kind === 'inquiry' ? await this.inventoryWithStandalone(snapshot) : directorInventory(snapshot);
@@ -171,7 +196,7 @@ export class DirectorDashboard {
         const goal = await this.verifyGoal(manager, selected.goal.repositoryDirectory, selected.goal.id);
         message = goalMessage({ ...selected, goal: { ...selected.goal, title: goal.title, objective: goal.objective } }, input.text);
       }
-      return this.accept(assignment, { kind: 'message', text: message }, webOperation);
+      return this.accept(assignment, { kind: 'message', text: message }, webOperation, images);
     }
     if (input.kind === 'proposal' || input.kind === 'verify-proposal-quint') {
       const { proposalId, revision } = input;
@@ -355,8 +380,38 @@ export class DirectorDashboard {
     return inventory;
   }
 
-  private async accept(assignment: ConversationAssignment, request: Parameters<DirectorConversations['submit']>[1], webOperation?: WebOperation): Promise<CommandReceipt> {
-    const submission = await this.conversations.submit(assignment, request, webOperation).catch((error: unknown) => {
+  private async acceptImageMessage(assignment: ConversationAssignment, request: Extract<Parameters<DirectorConversations['submit']>[1], { kind: 'message' }>,
+    webOperation: WebOperation | undefined, images: readonly PastedImage[]) {
+    if (webOperation === undefined) return this.conversations.submit(assignment, request, undefined, { kind: 'prepare', images });
+    const directory = await resolveDaemonConfigDirectory(this.configDirectory);
+    const events = new FileEventStore(directory);
+    const queuedCommand = async () => {
+      const queued = await events.readQueuedWebOperation(webOperation.id);
+      if (queued === undefined) return undefined;
+      if (queued.requestId !== webOperationRequestId(webOperation) || queued.conversationId !== conversationId(assignment)
+        || queued.event.kind !== 'human_command' || queued.event.command.kind !== 'message'
+        || !queued.event.command.imageAttachmentIds?.length) {
+        throw new DirectorDashboardError(409, '送信識別子は別の操作に使用されています。');
+      }
+      return queued.event.command;
+    };
+
+    const queued = await queuedCommand();
+    if (queued !== undefined) return this.conversations.submit(assignment, request, webOperation, { kind: 'replay', command: queued });
+    const created = await this.conversations.submit(assignment, request, webOperation, { kind: 'prepare', images });
+    if (created.kind !== 'error' || created.code !== 'request_conflict') return created;
+    // A concurrent POST may have queued this exact upload while this request prepared its copies.
+    const concurrent = await queuedCommand();
+    return concurrent === undefined ? created
+      : this.conversations.submit(assignment, request, webOperation, { kind: 'replay', command: concurrent });
+  }
+
+  private async accept(assignment: ConversationAssignment, request: Parameters<DirectorConversations['submit']>[1], webOperation?: WebOperation,
+    images?: readonly PastedImage[]): Promise<CommandReceipt> {
+    const submitted = request.kind === 'message' && images !== undefined
+      ? this.acceptImageMessage(assignment, request, webOperation, images)
+      : this.conversations.submit(assignment, request, webOperation);
+    const submission = await submitted.catch((error: unknown) => {
       if (request.kind === 'verify_summary_quint' && error instanceof Error && error.cause === 'verification_pending') {
         throw new DirectorDashboardError(409, 'この版のQuint検証はすでに受け付けています。');
       }

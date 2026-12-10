@@ -108,11 +108,13 @@ export function getDirectorAcceptance({ id, target }, signal) {
   return directorQuery(`/api/director/acceptance?${params}`, signal);
 }
 
-export async function sendDirectorCommand(command) {
+export async function sendDirectorCommand(command, images) {
   const deadline = new AbortController();
   const timer = setTimeout(() => deadline.abort(), 60_000);
   try {
-    return await requestMutation('/api/director/commands', command, deadline.signal);
+    return await (images === undefined
+      ? requestMutation('/api/director/commands', command, deadline.signal)
+      : requestMutation('/api/director/image-message', { command, images }, deadline.signal));
   } catch (error) {
     deadline.signal.throwIfAborted();
     throw error;
