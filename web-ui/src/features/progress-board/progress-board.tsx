@@ -24,6 +24,7 @@ const ATTENTION_BADGES = {
 } satisfies Record<Exclude<GoalAttention, 'answer'>, { label: string; symbol: string }>;
 
 type GoalSelection = (goal: Goal) => void;
+type ProposalSelection = (proposal: BoardProposal, focusKey: string) => void;
 type AnswerGoal = (goalId: string, opener: HTMLButtonElement) => void;
 type InquiryActions = { canAnswerGoal: (goalId: string) => boolean; onAnswerGoal: AnswerGoal };
 
@@ -33,7 +34,7 @@ export function ProgressBoard({ inventory, proposals, selectedGoal, readStatus, 
   selectedGoal: string | undefined;
   readStatus: BoardReadStatus;
   onGoal: GoalSelection;
-  onProposal: (proposal: BoardProposal) => void;
+  onProposal: ProposalSelection;
   visible: boolean;
   boardRef: RefObject<HTMLElement | null>;
   headingRef: RefObject<HTMLHeadingElement | null>;
@@ -113,7 +114,7 @@ function BoardLanes({ goals, proposals, showRepository = false, selected, readSt
   selected: string | undefined;
   readStatus: BoardReadStatus;
   onGoal: GoalSelection;
-  onProposal: (proposal: BoardProposal) => void;
+  onProposal: ProposalSelection;
   onFocusedRemoval: (key: string) => void;
   overview?: boolean;
 } & InquiryActions) {
@@ -140,13 +141,13 @@ function BoardLanes({ goals, proposals, showRepository = false, selected, readSt
 function BoardProposalCard({ proposal, showRepository, onSelect, onFocusedRemoval }: {
   proposal: BoardProposal;
   showRepository: boolean;
-  onSelect: (proposal: BoardProposal) => void;
+  onSelect: ProposalSelection;
   onFocusedRemoval: (key: string) => void;
 }) {
   const key = `proposal:${proposal.proposalId}`;
   const ref = useFocusItem(key, onFocusedRemoval);
   return (
-    <button ref={ref} className="goal-card" type="button" data-focus-key={key} onClick={() => onSelect(proposal)}>
+    <button ref={ref} className="goal-card" type="button" data-focus-key={key} onClick={() => onSelect(proposal, key)}>
       <strong>{proposal.title}</strong>
       {showRepository && <span className="small">{proposal.repository}</span>}
     </button>

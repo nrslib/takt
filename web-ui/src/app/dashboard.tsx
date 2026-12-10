@@ -11,13 +11,16 @@ import { GoalDialog, GoalExecution, useGoalExecution } from '../features/goal-co
 import { Inquiries } from '../features/inquiries/inquiries.js';
 import { PreparedNoticeBanner, PreparedNotices, usePreparedNoticeBanner } from '../features/inquiries/prepared-notices.js';
 import { ProgressBoard } from '../features/progress-board/progress-board.js';
+import { ProposalPanel } from '../features/proposals/proposal-panel.js';
+import { useProposals } from '../features/proposals/use-proposals.js';
 import { DIRECTOR } from '../shared/director-target.js';
 import { focusListItem } from '../shared/list-focus.js';
 import { SideDrawer } from '../shared/side-drawer.js';
 import { markdownPreview } from '../shared/markdown-view.js';
 import { useDashboardData, type GoalChat } from './use-dashboard-data.js';
 
-type BoardReturn = { chat: GoalChat | null };
+type BoardReturn = { chat: GoalChat | null; focusKey: string; scrollY: number };
+type PendingFocus = 'heading' | { goalId: string } | { boardReturn: BoardReturn };
 type View = { surface: 'conversation'; target: string; returnToBoard?: BoardReturn }
   | { surface: 'board'; chat: GoalChat | null }
   | { surface: 'agents' };
@@ -47,7 +50,7 @@ export function DirectorDashboard() {
   const boardRegion = useRef<HTMLElement>(null);
   const boardHeading = useRef<HTMLHeadingElement>(null);
   const boardRows = useRef<HTMLDivElement>(null);
-  const nextFocus = useRef<'heading' | { goalId: string } | null>(null);
+  const nextFocus = useRef<PendingFocus | null>(null);
   const { surface } = view;
   const conversation = view.surface === 'conversation' ? view : view.surface === 'board' ? view.chat : null;
   const observingAgents = surface === 'agents';
@@ -78,6 +81,12 @@ export function DirectorDashboard() {
   const activity = useAgentLog(agentLogSubject(agent, task), observingAgents && hasSnapshot, workers.availability, refreshVersion);
   const conversationAvailable = page !== null && !page.incomplete && !feedback.retry && !goalMissing;
   const history = useConversationHistory(target, page, conversationAvailable, refresh);
+  const proposalControls = useProposals({
+    target: target ?? DIRECTOR, page, conversationAvailable, operationIds: webOperationIds, refresh,
+    selectedProposalId: proposalSelection?.target === target ? proposalSelection?.id : undefined,
+    visible: target === DIRECTOR ? directorConversation && goalsOpen : conversationVisible,
+    listOpen: target === DIRECTOR || proposalListOpen,
+  });
   const displayedConversation = useRef({ target, scope });
   useLayoutEffect(() => {
     displayedConversation.current = { target, scope };
@@ -93,12 +102,30 @@ export function DirectorDashboard() {
   useLayoutEffect(() => {
     const focus = nextFocus.current;
     if (focus === null) return;
-    if (focus === 'heading' || !focusListItem(boardRows.current, focus.goalId, false)) {
+    const returningToBoard = focus !== 'heading' && 'boardReturn' in focus;
+    let restored = false;
+    if (returningToBoard) {
+      const boardVisible = (boardRegion.current?.getClientRects().length ?? 0) > 0;
+      if (boardVisible && boardReadStatus === 'loading') return;
+      if (boardVisible) {
+        restored = focusListItem(boardRows.current, focus.boardReturn.focusKey);
+        if (restored) {
+          window.scrollTo({ top: focus.boardReturn.scrollY, behavior: 'instant' });
+          const card = document.activeElement;
+          if (card !== null && boardRows.current?.contains(card)) {
+            card.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+          }
+        }
+      }
+    } else if (focus !== 'heading') {
+      restored = focusListItem(boardRows.current, focus.goalId, false);
+    }
+    if (!restored) {
       const destination = surface === 'board' && target === null ? boardHeading.current : heading.current;
-      destination?.focus({ preventScroll: true });
+      destination?.focus({ preventScroll: !returningToBoard });
     }
     nextFocus.current = null;
-  }, [view, surface, target]);
+  }, [view, surface, target, boardReadStatus]);
 
   useLayoutEffect(() => {
     if (!drawerOpen) return;
@@ -108,7 +135,7 @@ export function DirectorDashboard() {
     return () => root.classList.remove('director-drawer-open');
   }, [drawerOpen]);
 
-  function navigate(next: View, focus: 'heading' | { goalId: string } = 'heading') {
+  function navigate(next: View, focus: PendingFocus = 'heading') {
     nextFocus.current = focus;
     setProposalFocus(undefined);
     setView(next);
@@ -121,15 +148,15 @@ export function DirectorDashboard() {
 
   function openBoard() {
     const previous = view.surface === 'conversation' ? view.returnToBoard : undefined;
-    navigate({ surface: 'board', chat: previous?.chat ?? null });
+    navigate({ surface: 'board', chat: previous?.chat ?? null }, previous === undefined ? 'heading' : { boardReturn: previous });
   }
 
-  function openProposal(proposal: BoardProposal) {
+  function openProposal(proposal: BoardProposal, focusKey: string) {
     if (view.surface !== 'board' || !boardProposals.some(({ proposalId }) => proposalId === proposal.proposalId)) return;
-    navigate({ surface: 'conversation', target: DIRECTOR, returnToBoard: { chat: view.chat } });
+    navigate({ surface: 'conversation', target: DIRECTOR, returnToBoard: { chat: view.chat, focusKey, scrollY: window.scrollY } });
     setProposalSelection({ target: DIRECTOR, id: proposal.proposalId });
-    setProposalListOpen(true);
     setProposalFocus(proposal.proposalId);
+    openGoalList();
   }
 
   function openInbox(destination: InboxDestination) {
@@ -168,7 +195,13 @@ export function DirectorDashboard() {
   function restoreGoalListTrigger() {
     if (goalDialog.current?.open) return;
     setDrawer(null);
-    goalsButton.current?.focus({ preventScroll: true });
+    const previous = view.surface === 'conversation' ? view.returnToBoard : undefined;
+    if (previous !== undefined) navigate({ surface: 'board', chat: previous.chat }, { boardReturn: previous });
+    else goalsButton.current?.focus({ preventScroll: true });
+  }
+
+  function selectProposal(id: string) {
+    if (target !== null) setProposalSelection({ target, id });
   }
 
   function openGoal(selectedGoal: Goal) {
@@ -236,17 +269,12 @@ export function DirectorDashboard() {
             canAnswerGoal={(id) => inquiryByGoal.has(id)} onAnswerGoal={openGoalInquiry}
             boardRef={boardRegion} rowsRef={boardRows} headingRef={boardHeading} />
           <Conversation name={conversationName} target={target ?? DIRECTOR} scope={scope} goal={goal} goalTitle={goalTitle} isDirector={target === DIRECTOR}
-            visible={conversationVisible} operationIds={webOperationIds}
+            visible={conversationVisible}
             onAnswerGoal={goal !== null && inquiryByGoal.has(goal.id) ? (opener) => openGoalInquiry(goal.id, opener) : undefined} goalExecution={goal === null || !goalExecutionAvailable ? null : <GoalExecution control={goalControls.control(goal)} />}
             headingRef={conversationVisible ? heading : null} page={page} history={history} latestJump={latestJump}
-            selectedProposalId={proposalSelection?.target === target ? proposalSelection?.id : undefined}
-            proposalListOpen={proposalListOpen} proposalFocus={proposalFocus} onProposalFocused={() => {
-              nextFocus.current = null;
-              setProposalFocus(undefined);
-            }}
-            onProposalListToggle={setProposalListOpen} onProposalSelect={(id) => {
-              if (target !== null) setProposalSelection({ target, id });
-            }}
+            proposals={target !== null && target !== DIRECTOR && <ProposalPanel controls={proposalControls}
+              placement={{ kind: 'inline', open: proposalListOpen, onToggle: setProposalListOpen }}
+              onSelect={selectProposal} />}
             composer={composer} conversationAvailable={conversationAvailable} boardRef={surface === 'board' ? boardRegion : null}
             onFocusedShow={() => { if (nextFocus.current === null) heading.current?.focus({ preventScroll: true }); }}
             onFocusedHide={() => {
@@ -262,6 +290,13 @@ export function DirectorDashboard() {
       </div>
 
       <GoalDialog goals={inventory.goals} controls={goalControls} executionAvailable={goalExecutionAvailable} dialogRef={goalDialog}
+        proposals={directorConversation && <>
+          {feedback.retry && <div className="feedback">
+            <p role="status">{feedback.message}</p><button type="button" onClick={refresh}>再試行</button>
+          </div>}
+          <ProposalPanel controls={proposalControls} placement={{ kind: 'drawer' }} focus={goalsOpen ? proposalFocus : undefined}
+            loading={page === null && !feedback.retry} onFocused={() => setProposalFocus(undefined)} onSelect={selectProposal} />
+        </>}
         onClose={restoreGoalListTrigger} />
       <SideDrawer id="inbox" title="Inbox" dialogRef={inbox} contentRef={inboxContent} onClose={restoreInboxTrigger}>
         <p className="feedback" role="status" hidden={inboxStatus === undefined}>{inboxStatus}</p>

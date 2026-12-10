@@ -1,6 +1,6 @@
 import { SideDrawer } from '../../shared/side-drawer.js';
 import { RELEASE_UNCONFIRMED_LABEL } from '../../shared/acceptance.js';
-import { useEffect, useRef, useState, type Ref } from 'react';
+import { useEffect, useRef, useState, type Ref, type ReactNode } from 'react';
 import type { Goal } from '../../../../src/features/web-ui/director-api.js';
 import { deriveGoalTitle } from '../../../../src/shared/utils/goal-title.js';
 import { markdownPreview } from '../../shared/markdown-view.js';
@@ -91,15 +91,17 @@ export function GoalExecution({ control }: { control: GoalControl }) {
   );
 }
 
-export function GoalDialog({ goals, controls, executionAvailable, dialogRef, onClose }: {
+export function GoalDialog({ goals, controls, executionAvailable, dialogRef, proposals, onClose }: {
   goals: readonly Goal[];
   executionAvailable: boolean;
   controls: ReturnType<typeof useGoalExecution>;
   dialogRef: Ref<HTMLDialogElement>;
+  proposals: ReactNode;
   onClose: () => void;
 }) {
   return (
     <SideDrawer id="goal-list" title="Goals" dialogRef={dialogRef} onClose={onClose}>
+      {proposals}
       <div className="goal-list">
         {!executionAvailable && <p className="small">接続中の daemon では Web から一時停止・再開できません。</p>}
         {controls.unlisted.map(({ key, action, title, repository, message, canRecheck, recheck, retry, release }) => (

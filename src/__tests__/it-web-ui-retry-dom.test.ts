@@ -1041,6 +1041,10 @@ describe('Web UI Retry 本番 DOM 経路', () => {
         const conversationError = `Manager conversation unavailable (${managerStatus})`;
         const inventoryError = 'Inventory request temporarily unavailable';
         const previousMessage = 'Previous Manager message';
+        const managerProposal: Proposal = {
+          proposalId: randomUUID(), revision: 1, repository: 'Example', title: 'Manager proposal', objective: 'Review this proposal',
+          acceptanceCriteria: [], constraints: [], outOfScope: [],
+        };
         const draft = 'Draft saved in the Manager conversation';
         let phase: 'initial' | 'failed' | 'recovered' = 'initial';
         let partialInventory = false;
@@ -1059,7 +1063,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
             },
             conversation: target === null ? undefined : {
               messages: [{ id: 'message-1', sequence: 1, role: 'assistant', text: target === manager.id ? previousMessage : 'Director message' }],
-              next: null, running: false, incomplete: false, proposals: [],
+              next: null, running: false, incomplete: false, proposals: target === manager.id ? [managerProposal] : [],
             },
           };
           return route.fulfill({ json: state });
@@ -1073,6 +1077,10 @@ describe('Web UI Retry 本番 DOM 経路', () => {
         await page.getByRole('button', { name: '会話を開く' }).click();
         const message = page.getByRole('log', { name: '会話ログ' }).getByText(previousMessage);
         await message.waitFor();
+        const managerProposals = page.locator('#conversation #proposal');
+        await managerProposals.getByText('登録案 (1)', { exact: true }).click();
+        await managerProposals.getByRole('button', { name: 'Manager proposal Example' }).click();
+        await managerProposals.getByText(managerProposal.objective, { exact: true }).waitFor();
         const composer = page.getByRole('textbox', { name: 'メッセージ' });
         await composer.fill(draft);
         await page.getByRole('button', { name: /^Inbox/u }).click();
@@ -1612,12 +1620,15 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await log.press('Home');
       await log.getByText('Older message').waitFor();
 
-      const proposalPanel = page.locator('#proposal');
+      expect(await page.locator('#conversation #proposal').count()).toBe(0);
+      const goalsButton = page.getByRole('button', { name: 'Goals', exact: true });
+      await goalsButton.click();
+      const goalsDrawer = page.getByRole('dialog', { name: 'Goals', exact: true });
+      const proposalPanel = goalsDrawer.locator('#proposal');
       const lookupPending = proposalPanel.getByRole('status').filter({ hasText: '処理結果を確認' });
       const firstChoice = proposalPanel.getByRole('button', { name: 'First proposal docs' });
       const secondChoice = proposalPanel.getByRole('button', { name: 'Second proposal api' });
-      expect(await secondChoice.count()).toBe(0);
-      await proposalPanel.getByText('登録案 (2)', { exact: true }).click();
+      await proposalPanel.getByRole('heading', { name: '登録案 (2)', exact: true }).waitFor();
       await secondChoice.click();
       await proposalPanel.getByText(second.objective, { exact: true }).waitFor();
       expect(await proposalPanel.getByText(first.objective, { exact: true }).count()).toBe(0);
@@ -1658,6 +1669,8 @@ describe('Web UI Retry 本番 DOM 経路', () => {
         { kind: 'proposal', target: 'director', proposalId: revised.proposalId, revision: revised.revision, approve: true, createIssue },
         { kind: 'proposal', target: 'director', proposalId: first.proposalId, revision: first.revision, approve: false },
       ]);
+      await page.keyboard.press('Escape');
+      await goalsButton.and(page.locator(':focus')).waitFor();
       expect(await log.getByText('Older message').isVisible()).toBe(true);
       expect(await composer.inputValue()).toBe('Unsent Director draft');
     } finally {
@@ -1707,7 +1720,10 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await page.goto(origin);
       const composer = page.getByRole('textbox', { name: 'メッセージ' });
       await composer.fill('Keep this draft');
-      await page.getByText('登録案 (2)', { exact: true }).click();
+      const goalsButton = page.getByRole('button', { name: 'Goals', exact: true });
+      await goalsButton.click();
+      const goalsDrawer = page.getByRole('dialog', { name: 'Goals', exact: true });
+      await goalsDrawer.getByRole('heading', { name: '登録案 (2)', exact: true }).waitFor();
       const firstChoice = page.getByRole('button', { name: 'First proposal docs', exact: true });
       const secondChoice = page.getByRole('button', { name: 'Second proposal api', exact: true });
       await secondChoice.click();
@@ -1728,6 +1744,8 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await page.getByText('検証済み', { exact: true }).waitFor();
       await page.getByRole('status').filter({ hasText: 'Second proposal verified' }).waitFor();
       expect(await approve.isEnabled()).toBe(true);
+      await page.keyboard.press('Escape');
+      await goalsButton.and(page.locator(':focus')).waitFor();
       expect(await composer.inputValue()).toBe('Keep this draft');
       expect(commands).toEqual([{ kind: 'verify-proposal-quint', target: 'director', proposalId: second.proposalId,
         revision: second.revision, clientOperationId: expect.stringMatching(/^[a-f0-9-]{36}$/u) }]);
@@ -1788,7 +1806,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
               : Array.from({ length: 10 }, (_, index) => ({ id: `latest-${index}`, role: 'assistant' as const,
                 sequence: 30 + index, text: `Recent message ${index}` })),
             next: older ? null : { sequence: 30, reply: true }, running: false, incomplete: false,
-            proposals: proposalCreated ? [proposal] : [],
+            proposals: proposalCreated ? [proposal] : [], proposalDecisionsUnavailable: legacy ? true : undefined,
           },
         };
         return route.fulfill({ json: state });
@@ -1875,7 +1893,6 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       expect(await goalsDrawer.boundingBox()).toEqual({ x: 0, y: 0, width: 320, height: 760 });
       await page.keyboard.press('Escape');
       await goalsList.and(page.locator(':focus')).waitFor();
-      await page.setViewportSize({ width: 360, height: 760 });
       await nav.getByRole('button', { name: 'Board' }).click();
       expect(await goalsList.count()).toBe(0);
       expect(await inboxNavigation.isVisible()).toBe(true);
@@ -1894,13 +1911,19 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await log.press('Home');
       const older = log.getByText('Older message', { exact: true });
       await older.waitFor();
-      await page.getByText('登録案 (0)', { exact: true }).click();
-      const create = page.getByRole('button', { name: 'ゴール案を作成', exact: true });
+      expect(await page.locator('#conversation #proposal').count()).toBe(0);
+      const create = page.locator('#composer').getByRole('button', { name: 'ゴール案を作成', exact: true });
+      const sendButton = page.locator('#composer').getByRole('button', { name: '送信', exact: true });
+      const createBox = (await create.boundingBox())!;
+      const sendBox = (await sendButton.boundingBox())!;
+      expect(createBox.y).toBeCloseTo(sendBox.y, 0);
+      expect(createBox.x + createBox.width).toBeLessThan(sendBox.x);
+      expect(await create.getAttribute('type')).toBe('button');
       const check = page.getByRole('button', { name: '作成依頼の受付を確認' });
       const creationRequest = page.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith('/api/director/commands'));
-      await create.click();
+      await create.press('Enter');
       await creationRequest;
-      const creating = page.locator('#proposal').getByText('送信中', { exact: true });
+      const creating = page.locator('.proposal-creation').getByText('送信中', { exact: true });
       await creating.waitFor();
       await page.clock.fastForward(59_999);
       expect(await creating.isVisible()).toBe(true);
@@ -1912,7 +1935,12 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       expect(await create.isDisabled()).toBe(true);
       expect(commands).toBe(1);
       await check.click();
-      await page.getByRole('button', { name: 'Created from the button repo' }).waitFor();
+      await page.locator('.proposal-creation').getByText('受付済み', { exact: true }).waitFor();
+      expect(await goalsDrawer.isVisible()).toBe(false);
+      await goalsList.click();
+      await goalsDrawer.getByRole('button', { name: 'Created from the button repo' }).waitFor();
+      await page.keyboard.press('Escape');
+      await goalsList.and(page.locator(':focus')).waitFor();
       expect(await older.isVisible()).toBe(true);
       expect(await composer.inputValue()).toBe('Unsent Director draft');
 
@@ -1970,6 +1998,9 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await send.click();
       await newSend;
       expect(legacySends).toBe(2);
+      await goalsList.click();
+      await goalsDrawer.getByRole('button', { name: 'Created from the button repo' }).click();
+      await goalsDrawer.getByText('接続中の daemon では Web から登録案を変更できません。', { exact: true }).waitFor();
     } finally {
       releaseCreation();
       await closeBrowserFixture(browser, server);
@@ -2238,9 +2269,10 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       expect(await composer.inputValue()).toBe('Keep the selected goal draft');
       await first.click();
 
-      const detail = page.getByRole('heading', { name: 'Proposal 1', exact: true });
-      await detail.waitFor();
-      await page.locator('.proposal h2:focus').waitFor();
+      const goalsDrawer = page.getByRole('dialog', { name: 'Goals', exact: true });
+      const detail = goalsDrawer.getByRole('heading', { name: 'Proposal 1', exact: true });
+      await detail.and(page.locator(':focus')).waitFor();
+      expect(await goalsDrawer.getByRole('button', { name: 'Proposal 1 alpha-repo', exact: true }).getAttribute('aria-pressed')).toBe('true');
       expect(await page.getByText('Proposal details 1', { exact: true }).isVisible()).toBe(true);
       expect(await page.getByRole('button', { name: '承認', exact: true }).isEnabled()).toBe(true);
       await page.getByRole('button', { name: '見送る', exact: true }).click();
@@ -2249,8 +2281,10 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await page.locator('#proposal').getByRole('status').filter({ hasText: '完了しました。' }).waitFor();
       expect(decisions).toEqual([{ kind: 'proposal', target: 'director', proposalId: summaries[0]!.proposal.proposalId,
         revision: 1, approve: false }]);
-      await boardNav.click();
+      await page.keyboard.press('Escape');
+      await goalsDrawer.waitFor({ state: 'hidden' });
       await goalCard.waitFor();
+      await page.getByRole('heading', { name: 'Manager · alpha-repo' }).and(page.locator(':focus')).waitFor();
       expect(await goalCard.getAttribute('aria-pressed')).toBe('true');
       expect(await composer.inputValue()).toBe('Keep the selected goal draft');
       expect(await first.count()).toBe(0);
@@ -2262,8 +2296,43 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       inquiries = [question];
       await page.getByRole('button', { name: 'パネルを閉じる', exact: true }).click();
       await board.getByText('Earlier goal 18', { exact: true }).waitFor();
+      const retainedProposal = board.getByRole('button', { name: /Proposal 2/u });
+      await retainedProposal.scrollIntoViewIfNeeded();
+      await retainedProposal.focus();
+      const boardScroll = await page.evaluate('window.scrollY');
+      expect(boardScroll).toBeGreaterThan(0);
+      await retainedProposal.press('Enter');
+      await goalsDrawer.getByRole('heading', { name: 'Proposal 2', exact: true }).and(page.locator(':focus')).waitFor();
+      await page.keyboard.press('Escape');
+      const focusedCard = retainedProposal.and(page.locator(':focus'));
+      const focusedProposal = goalsDrawer.getByRole('heading', { name: 'Proposal 2', exact: true }).and(page.locator(':focus'));
+      await focusedCard.waitFor();
+      expect(await page.evaluate('window.scrollY')).toBe(boardScroll);
+
+      await retainedProposal.press('Enter');
+      await focusedProposal.waitFor();
+      earlierGoals = [...earlierGoals, ...Array.from({ length: 24 }, (_, index) => ({
+        ...current, id: (index + 64).toString(16).padStart(64, '0'), goalId: randomUUID(),
+        title: `Added earlier goal ${index + 1}`, attentionReasons: [],
+      }))];
+      await page.keyboard.press('Escape');
+      await focusedCard.waitFor();
+      const moved = (await focusedCard.boundingBox())!;
+      const header = (await page.locator('.toolbar').boundingBox())!;
+      expect(moved.y).toBeGreaterThanOrEqual(header.y + header.height);
+      expect(moved.y + moved.height).toBeLessThanOrEqual(await page.evaluate('window.innerHeight'));
+      expect(await page.evaluate('window.scrollY')).toBeGreaterThan(boardScroll);
+
+      await retainedProposal.press('Enter');
+      await focusedProposal.waitFor();
+      proposals = proposals.filter(({ proposal }) => proposal.proposalId !== summaries[1]!.proposal.proposalId);
+      await page.keyboard.press('Escape');
+      const boardHeading = board.getByRole('heading', { name: 'Board', exact: true });
+      await boardHeading.and(page.locator(':focus')).waitFor();
+      const visibleHeading = (await boardHeading.boundingBox())!;
+      expect(visibleHeading.y).toBeGreaterThanOrEqual((await page.locator('.toolbar').boundingBox())!.height);
+      expect(await retainedProposal.count()).toBe(0);
       await goalCard.scrollIntoViewIfNeeded();
-      expect(await page.evaluate('window.scrollY')).toBeGreaterThan(0);
       await page.emulateMedia({ reducedMotion: 'reduce' });
       preparedNotices = [{
         id: 'board-new-notice', heading: '仕上げ完了 · Alpha · PR #12', detail: 'Ready to merge',

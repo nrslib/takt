@@ -207,6 +207,7 @@ footer a { display: inline-flex; align-items: center; min-height: 24px; color: v
   }
 }
 .composer .primary { margin-inline-start: auto; }
+.proposal-creation { display: grid; gap: 6px; }
 .chat-tools { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 0 var(--space) 10px; border-bottom: 1px solid var(--rule); }
 .chat-tools summary { width: 100%; font-size: 13px; }
 .goal-context { display: inline-flex; align-items: baseline; vertical-align: top; gap: 8px; width: calc(100% - 1.15em); }
@@ -231,6 +232,7 @@ footer a { display: inline-flex; align-items: center; min-height: 24px; color: v
 [data-lane="done"] { --lane-ink: var(--positive); }
 .lane-heading::before, .agent-state::before { content: ''; display: inline-block; width: 7px; height: 7px; background: var(--lane-ink, currentColor); border-radius: 50%; flex: none; }
 .goal-card { display: grid; gap: 5px; text-align: left; padding: 11px 12px; min-width: 0; overflow-wrap: anywhere; }
+[data-lane="proposals"] .goal-card { scroll-margin-block: var(--toolbar-height) 4px; }
 .goal-card strong { font-weight: 690; line-height: 1.45; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .goal-card-group { min-width: 0; border: 1px solid var(--rule); border-radius: 7px; background: var(--paper); }
 .goal-card-group:hover, .goal-card-group[data-selected] { border-color: var(--quiet); }
@@ -283,6 +285,9 @@ footer a { display: inline-flex; align-items: center; min-height: 24px; color: v
 #surface[data-view="board"] .composer textarea { max-height: min(25dvh, 140px); }
 
 :root.director-drawer-open { overflow: hidden; }
+.goal-proposals { display: grid; gap: 8px; padding: 12px var(--space); border-bottom: 1px solid var(--rule); }
+.goal-proposals .proposal-choices { margin-bottom: 0; }
+.goal-proposals #proposal-status:empty { display: none; }
 .goal-list > :is(p, .actions), .goal-list li { padding: 10px var(--space); }
 .goal-list ul { list-style: none; margin: 0; padding: 0; }
 .goal-list li + li { border-top: 1px solid var(--rule); }
