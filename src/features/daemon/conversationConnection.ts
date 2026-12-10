@@ -179,7 +179,7 @@ export function attachConversationConnection(socket: Socket, service: Conversati
               throw new ConversationError('invalid_input');
             }
             const requestId = webOperation === undefined ? request.requestId : webOperationRequestId(webOperation);
-            const result = await service.submit({ ...input, requestId });
+            const result = await service.submit({ ...input, requestId, ...(directorWeb ? { directorWeb: true } : {}) });
             response(result);
             break;
           }
@@ -216,7 +216,7 @@ export function attachConversationConnection(socket: Socket, service: Conversati
       const timing = startTiming(request, dispatchStartedAt);
       directorWeb = request.requestId === DIRECTOR_HELLO_ID;
       const result = directorWeb
-        ? { owner, features: { inheritAgentOverrides: true, workerStatus: inspectWorkers !== undefined, webOperationIds: true, quintProposalVerification: true, proposalIssueChoice: true } } : { owner };
+        ? { owner, features: { inheritAgentOverrides: true, workerStatus: inspectWorkers !== undefined, webOperationIds: true, quintProposalVerification: true, proposalIssueChoice: true, proposalDiscussion: true } } : { owner };
       respond({ protocolVersion: 1, type: 'response', requestId: request.requestId, result }, timing, false);
       return;
     }

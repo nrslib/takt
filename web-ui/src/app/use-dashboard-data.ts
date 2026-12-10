@@ -10,7 +10,7 @@ type DashboardFeedback = { version: number; feedback: Feedback; inboxFailure?: {
 type DashboardReadResult = { kind: 'state'; data: DashboardState; feedback: Feedback }
   | { kind: 'inbox-failure'; feedback: Feedback; message: string };
 type WorkerSnapshot = { workers: readonly Worker[]; availability: WorkerAvailability; version: number };
-export type GoalChat = { goalId: string; recipient: 'manager' | 'director' };
+export type GoalChat = { goalId: string; recipient: 'manager' | 'director'; detached?: true };
 export type BoardReadStatus = 'loading' | 'current' | 'unavailable';
 const EMPTY_INVENTORY: Inventory = { managers: [], goals: [], inquiries: [], running: false, incomplete: false };
 const EMPTY_PROPOSALS: readonly BoardProposal[] = [];

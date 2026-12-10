@@ -104,7 +104,7 @@ export interface ConversationOpen {
 }
 export interface ConversationInput {
   open(input: ConversationOpen, delivery: ConversationDelivery, enqueueSnapshot?: (read: SnapshotRead, attachmentId: string) => void): Promise<{ attachmentId: string; read: SnapshotRead }>;
-  submit(input: { attachmentId: string; requestId: string; speaker: ConversationActor; command: ConversationCommand }): Promise<Submission>;
+  submit(input: { attachmentId: string; requestId: string; speaker: ConversationActor; command: ConversationCommand; directorWeb?: true }): Promise<Submission>;
   prepareImage(input: { attachmentId: string; sourcePath: string }): Promise<ManagerImageAttachmentReference>;
   snapshot(attachmentId: string, options?: { enqueueSnapshot?: (read: SnapshotRead) => void }): Promise<SnapshotRead>;
   detach(attachmentId: string): void;

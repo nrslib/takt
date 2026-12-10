@@ -5,12 +5,14 @@ import { sendDirectorCommand } from '../../../public/api.js';
 import type { useComposer } from './use-composer.js';
 import type { useConversationHistory } from './use-conversation-history.js';
 import { ConversationFeed, type FeedPosition } from './conversation-feed.js';
+import { ComposerAttachment, type AttachmentPreview } from './conversation-attachment.js';
+import { PendingOperations } from '../../shared/pending-operations.js';
 import { MarkdownView } from '../../shared/markdown-view.js';
 
 const EDITOR_MIN_HEIGHT = 52;
 const EDITOR_MAX_HEIGHT = 240;
 
-export function Conversation({ name, target, scope, goal, goalTitle, isDirector, page, history, latestJump, composer, conversationAvailable, visible, goalExecution, headingRef, boardRef,
+export function Conversation({ name, target, scope, goal, goalTitle, isDirector, page, history, latestJump, composer, conversationAvailable, visible, attachment, attachmentStatus, onUpdateAttachment, goalExecution, headingRef, boardRef,
   onFocusedShow, onFocusedHide, onManager, onDirector, onClose, onAnswerGoal, refresh, proposals }: {
   name: string | undefined;
   target: string;
@@ -24,6 +26,12 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
   composer: ReturnType<typeof useComposer>;
   conversationAvailable: boolean;
   visible: boolean;
+  attachment: (AttachmentPreview & {
+    fromBoard: boolean; expanded?: boolean; openRef?: Ref<HTMLButtonElement>;
+    onOpen?: (button: HTMLButtonElement) => void; onRemove: () => void;
+  }) | null;
+  attachmentStatus?: string;
+  onUpdateAttachment?: () => void;
   goalExecution: ReactNode;
   headingRef: Ref<HTMLHeadingElement>;
   boardRef: RefObject<HTMLElement | null> | null;
@@ -40,6 +48,7 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
   const interrupts = useRef(new Set<string>());
   const [interrupt, setInterrupt] = useState<{ target: string; operationId: string; message: string }>();
   const editor = useRef<HTMLTextAreaElement>(null);
+  const goalDetails = useRef<HTMLDetailsElement>(null);
   const feed = useRef<HTMLDivElement>(null);
   const feedPositions = useRef(new Map<string, FeedPosition>());
   const positionKey = goal === null ? target : `board:${target}`;
@@ -49,7 +58,7 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
   const response = !isDirector && conversationAvailable ? page?.runningResponse : undefined;
   const queuedMessages = !isDirector ? page?.queuedMessages ?? 0 : 0;
   const interruptMessage = interrupt?.target === target ? interrupt.message : undefined;
-  const hiddenHeading = isDirector && boardRef === null;
+  const hiddenHeading = isDirector && boardRef === null && attachment === null;
   const heading = isDirector ? 'Director' : name === undefined ? 'Manager' : `Manager · ${name}`;
   const task = goal?.activity !== undefined && 'task' in goal.activity ? goal.activity.task : undefined;
 
@@ -89,10 +98,10 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
             <div className="scope" role="group" aria-label="相談相手">
               <button type="button" aria-pressed={!isDirector} onClick={onManager}>担当Manager</button>
               <button type="button" aria-pressed={isDirector} onClick={onDirector}>Director</button>
-              {onAnswerGoal !== undefined && <button className="answer-goal" type="button" aria-haspopup="dialog" aria-controls="inbox"
+              {onAnswerGoal !== undefined && <button className="answer-goal" type="button" aria-controls="inbox"
                 onClick={(event) => onAnswerGoal(event.currentTarget)}>回答する</button>}
             </div>
-            <details id="goal-details" key={goal.id}>
+            <details id="goal-details" key={goal.id} ref={goalDetails}>
               <summary><span className="goal-context">
                 <span>{goalTitle || goal.goalId}</span><span className="small">ゴールの詳細</span>
               </span></summary>
@@ -124,6 +133,21 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
           {proposals}
         </ConversationFeed>}
         <form id="composer" className="composer" onSubmit={(event) => { event.preventDefault(); composer.onSend(); }}>
+          {attachment !== null && <ComposerAttachment attachment={attachment}
+            details={attachment.fromBoard ? 'goal-details' : 'selected-detail'} expanded={attachment.expanded}
+            openRef={attachment.openRef} onRemove={attachment.onRemove} onOpen={(button) => {
+              if (attachment.fromBoard && goalDetails.current !== null) {
+                goalDetails.current.open = true;
+                goalDetails.current.querySelector('summary')?.focus();
+              } else attachment.onOpen?.(button);
+            }} />}
+          {attachmentStatus !== undefined && <div className="small attachment-status">
+            <p role="status">{attachmentStatus}</p>
+            {onUpdateAttachment !== undefined && <button type="button" onClick={onUpdateAttachment}>最新の版を添付</button>}
+          </div>}
+          {composer.draftConflict && <p className="small attachment-status" role="status">
+            切り替え先にも別の下書きがあります。現在の下書きを保持しました。
+          </p>}
           <label htmlFor="message" className="sr-only">メッセージ</label>
           <textarea id="message" ref={editor} style={{ height: editorHeight }} placeholder="メッセージを入力" rows={2} required value={composer.draft}
             onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }}
@@ -177,6 +201,8 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
         {composer.onRecheck !== undefined && <button type="button" onClick={composer.onRecheck}>送信の受付を確認</button>}
         {composer.onRetry !== undefined && <button type="button" onClick={composer.onRetry}>同じ送信を再試行</button>}
         {composer.onRelease !== undefined && <button type="button" onClick={composer.onRelease}>{RELEASE_UNCONFIRMED_LABEL}</button>}
+        <PendingOperations title="受付を確認する送信" operations={composer.pending}
+          resultLabel="送信の受付を確認" retryLabel="同じ送信を再試行" />
         {interruptMessage !== undefined && <p className="small" role="status">{interruptMessage}</p>}
       </div>
     </ConversationPanel>

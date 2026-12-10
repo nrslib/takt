@@ -1,3 +1,4 @@
+import { AttachmentLabel } from './conversation-attachment.js';
 import { Component, createRef, type ReactNode, type RefObject } from 'react';
 import type { HistoryEntry } from '../../../../src/features/web-ui/director-api.js';
 import { MarkdownView } from '../../shared/markdown-view.js';
@@ -129,9 +130,11 @@ export class ConversationFeed extends Component<FeedProps, { following: boolean 
     const log = <div id="messages" className="messages" role="log" aria-label="会話ログ" tabIndex={board ? undefined : 0}
       ref={this.log} onScroll={board ? undefined : this.onScroll}>
       {loaded && messages.length === 0 && <p className="small">発言はありません。</p>}
-      {messages.map(({ id, role, text }) => <article key={`${id}:${role}`} className="message" data-message-key={`${id}:${role}`}
+      {messages.map(({ id, role, text, attachment }) => <article key={`${id}:${role}`} className="message" data-message-key={`${id}:${role}`}
         data-user={role === 'user' ? '' : undefined}>
-        <header>{role === 'user' ? 'あなた' : name}</header><MarkdownView text={text} />
+        <header>{role === 'user' ? 'あなた' : name}</header>
+        {attachment !== undefined && <div className="message-attachment"><AttachmentLabel attachment={attachment} /></div>}
+        <MarkdownView text={text} />
       </article>)}
     </div>;
     return <>

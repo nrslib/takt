@@ -4,7 +4,7 @@ import { RELEASE_UNCONFIRMED_LABEL } from '../../shared/acceptance.js';
 import { MarkdownView } from '../../shared/markdown-view.js';
 import type { ProposalAction, useProposals } from './use-proposals.js';
 
-type Placement = { kind: 'drawer' } | { kind: 'inline'; open: boolean; onToggle: (open: boolean) => void };
+type Placement = { kind: 'detail' } | { kind: 'inline'; open: boolean; onToggle: (open: boolean) => void };
 
 export function ProposalPanel({ controls, placement, focus, loading, onFocused, onSelect }: {
   controls: ReturnType<typeof useProposals>;
@@ -25,7 +25,7 @@ export function ProposalPanel({ controls, placement, focus, loading, onFocused, 
 
   const title = loading ? '登録案' : `登録案 (${proposals.length})`;
   const content = <>
-    {proposals.length > 0 && <div className="proposal-choices" role="group" aria-label="登録案を選択">
+    {placement.kind === 'inline' && proposals.length > 0 && <div className="proposal-choices" role="group" aria-label="登録案を選択">
       {proposals.map(({ proposalId, title, repository }) => (
         <button type="button" key={proposalId} aria-pressed={proposalId === activeProposalId} onClick={() => onSelect(proposalId)}>
           <span>{title}</span><span className="small">{repository}</span>
@@ -40,9 +40,9 @@ export function ProposalPanel({ controls, placement, focus, loading, onFocused, 
     )}
   </>;
 
-  return <div id="proposal" className={placement.kind === 'drawer' ? 'goal-proposals' : undefined}>
-    {placement.kind === 'drawer'
-      ? <><h2>{title}</h2>{loading ? <p className="small" role="status">読み込み中</p> : content}</>
+  return <div id="proposal" className={placement.kind === 'detail' ? 'goal-proposals' : undefined}>
+    {placement.kind === 'detail'
+      ? loading ? <p className="small" role="status">読み込み中</p> : content
       : <details className="proposal-list" open={placement.open} hidden={proposals.length === 0}
         onToggle={(event) => { if (event.target === event.currentTarget) placement.onToggle(event.currentTarget.open); }}>
         <summary>{title}</summary>{content}

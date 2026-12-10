@@ -1,9 +1,8 @@
-import { SideDrawer } from '../../shared/side-drawer.js';
 import { RELEASE_UNCONFIRMED_LABEL } from '../../shared/acceptance.js';
-import { useEffect, useRef, useState, type Ref, type ReactNode } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { Goal } from '../../../../src/features/web-ui/director-api.js';
 import { deriveGoalTitle } from '../../../../src/shared/utils/goal-title.js';
-import { markdownPreview } from '../../shared/markdown-view.js';
+import { MarkdownView, markdownPreview } from '../../shared/markdown-view.js';
 import { canRecheck, canRelease, canRetry, canSubmit, isUnresolved, useDirectorOperations } from '../../shared/operations.js';
 
 type Action = 'pause' | 'resume';
@@ -67,7 +66,7 @@ export function useGoalExecution(goals: readonly Goal[], refresh: () => void, op
   const unlisted = [...attempts].flatMap(([id, { key, action, title, repository }]) => {
     const result = submissions.get(key);
     return listed.has(id) || result === undefined || !isUnresolved(result) ? [] : [{
-      key, action, title, repository, message: result.message, canRecheck: canRecheck(result),
+      id, key, action, title, repository, message: result.message, canRecheck: canRecheck(result),
       recheck: () => void recheck(key), release: canRelease(result) ? () => release(key) : undefined,
       retry: operationIds && canRetry(result) ? () => void retry(key) : undefined,
     }];
@@ -91,39 +90,28 @@ export function GoalExecution({ control }: { control: GoalControl }) {
   );
 }
 
-export function GoalDialog({ goals, controls, executionAvailable, dialogRef, proposals, onClose }: {
-  goals: readonly Goal[];
-  executionAvailable: boolean;
+export function GoalDetail({ goal, goalId, controls, executionAvailable }: {
+  goal: Goal | undefined;
+  goalId: string;
   controls: ReturnType<typeof useGoalExecution>;
-  dialogRef: Ref<HTMLDialogElement>;
-  proposals: ReactNode;
-  onClose: () => void;
+  executionAvailable: boolean;
 }) {
-  return (
-    <SideDrawer id="goal-list" title="Goals" dialogRef={dialogRef} onClose={onClose}>
-      {proposals}
-      <div className="goal-list">
-        {!executionAvailable && <p className="small">接続中の daemon では Web から一時停止・再開できません。</p>}
-        {controls.unlisted.map(({ key, action, title, repository, message, canRecheck, recheck, retry, release }) => (
-          <div key={key} className="actions">
-            <p className="small">{title} · {repository}</p>
-            <p className="small" role="status">{action === 'pause' ? '一時停止' : '再開'} · {message}</p>
-            {canRecheck && <button type="button" onClick={recheck}>結果を確認</button>}
-            {retry !== undefined && <button type="button" onClick={retry}>同じ操作を再試行</button>}
-            {release !== undefined && <button type="button" onClick={release}>{RELEASE_UNCONFIRMED_LABEL}</button>}
-          </div>
-        ))}
-        {goals.length === 0
-          ? <p className="small">ゴールはありません。</p>
-          : <ul>{goals.map((goal) => (
-            <li key={goal.id}>
-              <h3>{goalTitle(goal)}</h3>
-              <p className="small">{goal.repository} · {goal.executionStatus === 'paused' ? '一時停止中'
-                : goal.executionStatus === 'aborted' ? '中止' : goal.lane === 'done' ? '完了' : '有効'}</p>
-              <GoalExecution control={controls.control(goal)} />
-            </li>
-          ))}</ul>}
+  return <div className="goal-detail">
+    {goal !== undefined && <>
+      <h3>{goalTitle(goal)}</h3>
+      <p className="small">{goal.repository} · {goal.goalId}</p>
+      <MarkdownView text={goal.objective} />
+      {executionAvailable ? <GoalExecution control={controls.control(goal)} />
+        : <p className="small">接続中の daemon では Web から一時停止・再開できません。</p>}
+    </>}
+    {controls.unlisted.filter(({ id }) => id === goalId).map(({ key, action, title, repository, message, canRecheck, recheck, retry, release }) => (
+      <div key={key} className="scope">
+        <p className="small">{title} · {repository}</p>
+        <p className="small" role="status">{action === 'pause' ? '一時停止' : '再開'} · {message}</p>
+        {canRecheck && <button type="button" onClick={recheck}>結果を確認</button>}
+        {retry !== undefined && <button type="button" onClick={retry}>同じ操作を再試行</button>}
+        {release !== undefined && <button type="button" onClick={release}>{RELEASE_UNCONFIRMED_LABEL}</button>}
       </div>
-    </SideDrawer>
-  );
+    ))}
+  </div>;
 }

@@ -189,7 +189,7 @@ function GoalCard({ goal, selected, showRepository, readStatus, onSelect, onFocu
       </button>
       {awaitingAnswer && (onAnswer === undefined
         ? <span className="goal-answer-label">回答待ち</span>
-        : <button className="goal-answer-label" type="button" aria-haspopup="dialog" aria-controls="inbox"
+        : <button className="goal-answer-label" type="button" aria-controls="inbox"
           onClick={(event) => onAnswer(goal.id, event.currentTarget)}>回答待ち</button>)}
     </div>
   );

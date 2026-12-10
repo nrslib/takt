@@ -18,13 +18,15 @@ function answerLabel(answer: SentAnswer): string {
   return `回答 #${answer.number} · ${SEND_TIME.format(answer.time)}`;
 }
 
-export function Inquiries({ inquiries, visible, inventoryAvailable, destination, refresh, operationIds }: {
+export function Inquiries({ inquiries, visible, inventoryAvailable, destination, refresh, operationIds, canConsult, onConsult }: {
   inquiries: readonly Inquiry[];
   visible: boolean;
   inventoryAvailable: boolean;
   destination?: string;
   refresh: () => void;
   operationIds: boolean;
+  canConsult: (inquiry: Inquiry) => boolean;
+  onConsult: (inquiry: Inquiry) => void;
 }) {
   const selected = useRef<HTMLDetailsElement>(null);
   const [answers, setAnswers] = useState<ReadonlyMap<string, Answer>>(() => new Map());
@@ -38,14 +40,14 @@ export function Inquiries({ inquiries, visible, inventoryAvailable, destination,
 
   useLayoutEffect(() => {
     const details = selected.current;
-    if (destination === undefined || details === null) return;
+    if (!visible || destination === undefined || details === null) return;
     // Keep the controlled state in sync with the open card before the focus change.
     setOpenCards((current) => current.has(destination) ? current : new Set(current).add(destination));
     details.open = true;
     const summary = details.querySelector('summary');
     summary?.scrollIntoView({ block: 'nearest' });
     summary?.focus({ preventScroll: true });
-  }, [destination]);
+  }, [destination, visible]);
 
   function changeAnswer(id: string, answer: Answer): void {
     setAnswers((current) => new Map(current).set(id, answer));
@@ -132,6 +134,7 @@ export function Inquiries({ inquiries, visible, inventoryAvailable, destination,
                 return (
                   <InquiryCard key={inquiry.id} detailsRef={inquiry.id === destination ? selected : undefined} inquiry={inquiry} answer={answers.get(inquiry.id) ?? EMPTY_ANSWER}
                     answerNumber={pending?.number ?? recorded?.number ?? results.nextNumber}
+                    onConsult={canConsult(inquiry) ? () => onConsult(inquiry) : undefined}
                     open={openCards.has(inquiry.id)} onToggle={(open) => toggleCard(inquiry.id, open)}
                     submission={submission} onChange={(answer) => changeAnswer(inquiry.id, answer)}
                     onAnswer={(answer) => void submitAnswer(inquiry, answer)} onRecheck={() => void recheckAnswer(inquiry.id)}
@@ -167,7 +170,7 @@ export function Inquiries({ inquiries, visible, inventoryAvailable, destination,
   );
 }
 
-function InquiryCard({ detailsRef, inquiry, open, answer, answerNumber, submission, onToggle, onChange, onAnswer, onRecheck, onRetry, onRelease }: {
+function InquiryCard({ detailsRef, inquiry, open, answer, answerNumber, submission, onToggle, onChange, onAnswer, onRecheck, onRetry, onRelease, onConsult }: {
   detailsRef?: Ref<HTMLDetailsElement>;
   inquiry: Inquiry;
   open: boolean;
@@ -177,6 +180,7 @@ function InquiryCard({ detailsRef, inquiry, open, answer, answerNumber, submissi
   onToggle: (open: boolean) => void;
   onChange: (answer: Answer) => void;
   onAnswer: (answer: Answer) => void;
+  onConsult?: () => void;
   onRecheck: () => void;
   onRetry?: () => void;
   onRelease?: () => void;
@@ -194,7 +198,10 @@ function InquiryCard({ detailsRef, inquiry, open, answer, answerNumber, submissi
         {inquiry.source !== undefined && <span className="small inquiry-source">{inquiry.source}</span>}
         <span className="inquiry-title">{title || (operation ? '操作依頼' : '質問')}</span>
       </summary>
-      {open && <div className="inquiry-body"><MarkdownView text={inquiry.body} /></div>}
+      {open && <div className="inquiry-body">
+        <MarkdownView text={inquiry.body} />
+        {onConsult !== undefined && <button type="button" className="inquiry-consult" onClick={onConsult}>担当Managerに相談</button>}
+      </div>}
       <form onSubmit={(event) => {
         event.preventDefault();
         if (!operation && answer.text.trim() === '') reply.current?.focus();

@@ -11,7 +11,7 @@ function compareNotices(left: PreparedNotice, right: PreparedNotice): number {
   return Date.parse(right.recordedAt) - Date.parse(left.recordedAt) || right.id.localeCompare(left.id);
 }
 
-export function usePreparedNoticeBanner(notices: readonly PreparedNotice[], ready: boolean, inboxOpen: boolean) {
+export function usePreparedNoticeBanner(notices: readonly PreparedNotice[], ready: boolean, inboxOpen: boolean, covered: boolean) {
   const observed = useRef<Set<string> | null>(null);
   const [banner, setBanner] = useState<Banner>();
   useEffect(() => {
@@ -31,13 +31,17 @@ export function usePreparedNoticeBanner(notices: readonly PreparedNotice[], read
   }, [notices, ready, inboxOpen]);
 
   useEffect(() => {
-    if (banner === undefined || banner.focused) return;
+    if (covered) {
+      setBanner((current) => current?.focused ? { notice: current.pending ?? current.notice, focused: false } : current);
+      return;
+    }
+    if (banner === undefined || banner.focused || inboxOpen) return;
     const timer = window.setTimeout(() => setBanner((current) => current === banner ? undefined : current), BANNER_TIME_MS);
     return () => window.clearTimeout(timer);
-  }, [banner]);
+  }, [banner, covered, inboxOpen]);
 
   return {
-    notice: inboxOpen ? undefined : banner?.notice,
+    notice: inboxOpen || covered ? undefined : banner?.notice,
     dismiss: () => setBanner(undefined),
     focus(focused: boolean) {
       setBanner((current) => {
@@ -56,14 +60,18 @@ export function PreparedNoticeBanner({ notice, onOpen, onFocus }: {
 }) {
   return <>
     <span className="sr-only" role="status">{notice?.heading}</span>
-    {notice !== undefined && <button key={notice.id} type="button" className="prepared-notice-banner" aria-haspopup="dialog"
+    {notice !== undefined && <button key={notice.id} type="button" className="prepared-notice-banner"
       aria-controls="inbox" onClick={() => onOpen(notice)} onFocus={() => onFocus(true)} onBlur={() => onFocus(false)}>
       {notice.heading}
     </button>}
   </>;
 }
 
-export function PreparedNotices({ notices, destination }: { notices: readonly PreparedNotice[]; destination?: PreparedNotice }) {
+export function PreparedNotices({ notices, destination, onConsult }: {
+  notices: readonly PreparedNotice[];
+  destination?: PreparedNotice;
+  onConsult: (notice: PreparedNotice) => void;
+}) {
   const selected = useRef<HTMLDetailsElement>(null);
   const destinationId = destination?.id;
   useLayoutEffect(() => {
@@ -82,15 +90,23 @@ export function PreparedNotices({ notices, destination }: { notices: readonly Pr
   return <section className="prepared-notices" aria-labelledby="prepared-notices-title">
     <h2 id="prepared-notices-title">仕上げ完了の通知</h2>
     <ul>
-      {items.map(({ id, heading, recordedAt, detail, pullRequest }) => <li key={id}>
-        <details ref={id === destinationId ? selected : undefined}>
-          <summary><strong>{heading}</strong> <time dateTime={recordedAt}>{NOTICE_TIME.format(new Date(recordedAt))}</time></summary>
+      {items.map((notice) => <li key={notice.id}>
+        <details ref={notice.id === destinationId ? selected : undefined}>
+          <summary><strong>{notice.heading}</strong> <time dateTime={notice.recordedAt}>{NOTICE_TIME.format(new Date(notice.recordedAt))}</time></summary>
           <div className="prepared-notice-detail" tabIndex={0}>
-            <MarkdownView text={detail} />
-            {pullRequest !== undefined && <a href={pullRequest.url} target="_blank" rel="noreferrer">PR #{pullRequest.number}</a>}
+            <PreparedNoticeDetail notice={notice} />
+            {notice.pullRequest !== undefined && <button type="button" onClick={() => onConsult(notice)}>Directorに相談</button>}
           </div>
         </details>
       </li>)}
     </ul>
   </section>;
+}
+
+export function PreparedNoticeDetail({ notice }: { notice: PreparedNotice }) {
+  const { detail, pullRequest } = notice;
+  return <>
+    <MarkdownView text={detail} />
+    {pullRequest !== undefined && <a href={pullRequest.url} target="_blank" rel="noreferrer">PR #{pullRequest.number}</a>}
+  </>;
 }

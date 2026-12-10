@@ -1,3 +1,5 @@
+import { messageWithAttachment } from '../../shared/conversations/message-attachment.js';
+import { attachmentTitle, proposalHeader } from './director-view-data.js';
 import type { WebOperation } from '../../core/daemon/webOperation.js';
 import type { Socket } from 'node:net';
 import type { AssistantCliOverrides } from '../../core/config/provider-resolution.js';
@@ -26,7 +28,7 @@ async function connectDirectorDaemon(configDirectory: string): Promise<Socket> {
   catch (error) { throw new DirectorDaemonConnectionError(CONNECTION_FAILED, { cause: error }); }
 }
 
-type DirectorSnapshot = ConversationClientSnapshot & { webOperationIds: boolean; quintProposalVerification: boolean; proposalIssueChoice: boolean };
+type DirectorSnapshot = ConversationClientSnapshot & { webOperationIds: boolean; quintProposalVerification: boolean; proposalIssueChoice: boolean; proposalDiscussion: boolean };
 
 type ClientEntry = { client: ConversationIpcClient; users: number; timeout?: NodeJS.Timeout; read?: Promise<ConversationClientSnapshot> };
 
@@ -42,19 +44,37 @@ export class DirectorConversations {
       this.confirmAssignment(snapshot, conversationId(assignment));
       const { features } = entry.client;
       return { ...snapshot, webOperationIds: features?.webOperationIds === true,
-        quintProposalVerification: features?.quintProposalVerification === true, proposalIssueChoice: features?.proposalIssueChoice === true };
+        quintProposalVerification: features?.quintProposalVerification === true, proposalIssueChoice: features?.proposalIssueChoice === true,
+        proposalDiscussion: features?.proposalDiscussion === true };
     });
   }
 
   submit(assignment: ConversationAssignment, command: ConversationCommand, webOperation?: WebOperation) {
     const id = conversationId(assignment);
-    const send = (client: ConversationIpcClient) => client.submit(
-      (command.kind === 'message' || command.kind === 'verify_summary_quint') && client.features?.inheritAgentOverrides === true
-        ? { ...command, inheritAgentOverrides: true } : command, undefined, webOperation);
+    const send = (client: ConversationIpcClient, request: ConversationCommand) => client.submit(
+      (request.kind === 'message' || request.kind === 'verify_summary_quint') && client.features?.inheritAgentOverrides === true
+        ? { ...request, inheritAgentOverrides: true } : request, undefined, webOperation);
     return this.use(assignment, async (entry) => {
       const { client } = entry;
       if (webOperation !== undefined && client.features?.webOperationIds !== true) {
         return { kind: 'error', code: 'unsupported_web_operation', message: 'この daemon では送信の受付を照会できません。' } satisfies Submission;
+      }
+      if (command.kind === 'message' && command.proposalReference !== undefined) {
+        if (client.features?.proposalDiscussion !== true) {
+          return { kind: 'error', code: 'unsupported_proposal_discussion',
+            message: '接続中の daemon では登録案を指定して相談できません。' } satisfies Submission;
+        }
+        const snapshot = await this.readAfterPending(entry);
+        if (snapshot.readStatus !== 'complete') throw new Error('送信前に会話の状態を取得できませんでした。');
+        const { proposalId, revision } = command.proposalReference;
+        const proposal = this.confirmAssignment(snapshot, id).proposals.find((entry) =>
+          entry.proposalId === proposalId && entry.revision === revision);
+        if (proposal === undefined) {
+          return { kind: 'error', code: 'stale_summary', message: '登録案が変更されました。' } satisfies Submission;
+        }
+        const title = attachmentTitle(proposalHeader(proposal).title, '登録案');
+        return send(client, { ...command, text: messageWithAttachment(command.text, { kind: 'proposal', id: proposalId, revision, title },
+          { instruction: 'この登録案について相談します。' }) });
       }
       if (command.kind === 'verify_summary_quint' && client.features?.quintProposalVerification !== true) {
         return { kind: 'error', code: 'unsupported_proposal_verification',
@@ -71,7 +91,7 @@ export class DirectorConversations {
           return { kind: 'error', code: 'unsupported_goal_operation',
             message: 'この daemon からは Web でゴールの状態を変更できません。' } satisfies Submission;
         }
-        return send(client);
+        return send(client, command);
       }
 
       // Older daemons only receive provider/model overrides through the open request.
@@ -80,11 +100,11 @@ export class DirectorConversations {
       if (hasPendingTurn(this.confirmAssignment(snapshot, id))) return LEGACY_BUSY;
       const directory = await resolveDaemonConfigDirectory(this.configDirectory);
       const overrides = (await new ConversationStateStore(directory).read(id))?.state.session.agentOverrides;
-      if (overrides === undefined) return send(client);
+      if (overrides === undefined) return send(client, command);
       return this.use(assignment, async ({ client: legacyClient }) => {
         const state = this.confirmAssignment(await this.waitForRead(legacyClient, 'assignment'), id);
         if (legacyClient.features?.inheritAgentOverrides !== true && hasPendingTurn(state)) return LEGACY_BUSY;
-        return send(legacyClient);
+        return send(legacyClient, command);
       }, JSON.stringify(['legacy-message', id, overrides]), overrides);
     });
   }

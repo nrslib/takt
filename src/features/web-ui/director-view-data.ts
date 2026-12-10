@@ -15,6 +15,7 @@ import { isPendingHumanQuestion } from '../manager/inquiryAnswer.js';
 import { snapshotItemKey, type SnapshotDisplayItem } from '../manager/snapshotChanges.js';
 import { deriveGoalTitle } from '../../shared/utils/goal-title.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitive-text.js';
+import { displayedConversationMessage, GOAL_DISCUSSION, messageWithAttachment, type MessageAttachment } from '../../shared/conversations/message-attachment.js';
 import { stripAnsi } from '../../shared/utils/text.js';
 import type { AgentLog, AgentLogEvent, BoardActivity, BoardProposal, ConversationPage, Goal, GoalAttention, HistoryCursor, HistoryEntry, Inventory, PreparedNotice, Proposal } from './director-api.js';
 
@@ -75,7 +76,7 @@ function displayTitle(title: string | undefined): string | undefined {
 
 type SavedProposal = NonNullable<ConversationClientSnapshot['state']>['proposals'][number];
 
-function proposalHeader({ proposalId, repositoryDirectory, summary }: SavedProposal): Pick<Proposal, 'proposalId' | 'title' | 'repository'> {
+export function proposalHeader({ proposalId, repositoryDirectory, summary }: SavedProposal): Pick<Proposal, 'proposalId' | 'title' | 'repository'> {
   return {
     proposalId, repository: sanitizeSensitiveText(stripAnsi(basename(repositoryDirectory))),
     title: displayTitle(summary.title) ?? deriveGoalTitle(sanitizeSensitiveText(stripAnsi(summary.objective))),
@@ -95,17 +96,27 @@ export function displayBoardProposals(snapshot: ConversationClientSnapshot, inve
   return snapshot.state?.proposals.map((proposal) => {
     const owner = owners.get(proposal.repositoryDirectory);
     return {
-      ...proposalHeader(proposal),
+      ...proposalHeader(proposal), revision: proposal.revision,
       repositoryId: dashboardId(proposal.repositoryDirectory),
       managerId: owner === proposal.managerId ? owner : undefined,
     };
   }) ?? [];
 }
 
+export function attachmentTitle(text: string, fallback: string): string {
+  const heading = sanitizeSensitiveText(stripAnsi(text)).split(/\r?\n/u, 1)[0]?.trim();
+  return heading ? Array.from(heading).slice(0, 80).join('') : fallback;
+}
+
+function titleOfGoal(goal: DirectorGoal['goal']): string {
+  return attachmentTitle(goal.title ?? deriveGoalTitle(goal.objective), 'ゴール');
+}
+
 export function goalMessage(item: DirectorGoal, text: string): string {
   const { id, repositoryDirectory } = item.goal;
   const reference = { goalId: id, repositoryDirectory, managerId: item.managerId };
-  return `ゴールに関する相談です。対象のゴールを参照して回答してください。\n${JSON.stringify(reference)}\n\n${text}`;
+  return messageWithAttachment(text, { kind: 'goal', id: dashboardId(snapshotItemKey(item)), title: titleOfGoal(item.goal) },
+    { instruction: GOAL_DISCUSSION, ...reference });
 }
 
 function boardInquiries(inquiries: readonly DirectorInquiry[], board: ReadonlyMap<DirectorGoal, BoardGoalObservation> | undefined) {
@@ -220,7 +231,7 @@ export function conversationLog(snapshot: ConversationClientSnapshot): AgentLog 
       continue;
     }
     if (activities.length === AGENT_LOG_LIMIT) continue;
-    if (item.kind === 'user_message') addMessage('あなた', item.message);
+    if (item.kind === 'user_message') addMessage('あなた', displayedConversationMessage(item.message).text);
     else if (item.kind === 'turn_result') addMessage(item.result.kind === 'reply' ? '応答' : '処理結果', resultText(item));
     else if (item.kind === 'tool_history') {
       const entries = item.history.history.entries;
@@ -267,19 +278,35 @@ export function preparedNotices(snapshot: ConversationClientSnapshot): PreparedN
     else if (recent.length < PREPARED_NOTICE_LIMIT) recent.push({ id, recordedAt, timestamp, message });
     if (recent.length > PREPARED_NOTICE_LIMIT) recent.pop();
   }
-  return recent.map(({ id, recordedAt, message }) => {
-    const [heading = '', ...detail] = sanitizeSensitiveText(stripAnsi(message)).split(/\r?\n/u);
-    let pullRequest: PreparedNotice['pullRequest'];
-    const lastLine = detail.at(-1);
-    if (lastLine?.startsWith('https://')) {
-      try {
-        const { url, number } = parseGitHubPullRequestTarget(lastLine);
-        pullRequest = { url, number };
-        detail.pop();
-      } catch { /* Keep the original text if its last line is not a PR URL. */ }
-    }
-    return { id, recordedAt, heading, detail: detail.join('\n').trim(), ...(pullRequest === undefined ? {} : { pullRequest }) };
-  });
+  return recent.map(preparedNoticeDisplay);
+}
+
+export function preparedNoticeDisplay({ id, recordedAt, message }: { id: string; recordedAt: string; message: string }): PreparedNotice {
+  const [heading = '', ...detail] = sanitizeSensitiveText(stripAnsi(message)).split(/\r?\n/u);
+  let pullRequest: PreparedNotice['pullRequest'];
+  const lastLine = detail.at(-1);
+  if (lastLine?.startsWith('https://')) {
+    try {
+      const { url, number } = parseGitHubPullRequestTarget(lastLine);
+      pullRequest = { url, number };
+      detail.pop();
+    } catch { /* Keep the original text if its last line is not a PR URL. */ }
+  }
+  return { id, recordedAt, heading, detail: detail.join('\n').trim(), ...(pullRequest === undefined ? {} : { pullRequest }) };
+}
+
+function historyMessage(message: string, goals: readonly DirectorGoal[]): Pick<HistoryEntry, 'text' | 'attachment'> {
+  const parsed = displayedConversationMessage(message);
+  let attachment: MessageAttachment | undefined = parsed.attachment;
+  if (parsed.legacyGoal !== undefined) {
+    const { goalId, repositoryDirectory, managerId } = parsed.legacyGoal;
+    const owner = goals.find(({ goal, managerId: id }) =>
+      goal.id === goalId && goal.repositoryDirectory === repositoryDirectory && id === managerId);
+    if (owner !== undefined) attachment = { kind: 'goal', id: dashboardId(snapshotItemKey(owner)), title: titleOfGoal(owner.goal) };
+  }
+  return { text: sanitizeSensitiveText(parsed.text), ...(attachment === undefined ? {} : { attachment: {
+    ...attachment, title: attachmentTitle(attachment.title, '参照'),
+  } }) };
 }
 
 export function runningManagerResponse(snapshot: ConversationClientSnapshot) {
@@ -291,7 +318,7 @@ export function runningManagerResponse(snapshot: ConversationClientSnapshot) {
 }
 
 export function conversationPage(snapshot: ConversationClientSnapshot, before: HistoryCursor | undefined,
-  notices?: readonly PreparedNotice[]): ConversationPage {
+  goals: readonly DirectorGoal[], notices?: readonly PreparedNotice[]): ConversationPage {
   const clearRequests = new Map<string, number>();
   for (const item of snapshot.items) {
     if (item.kind === 'user_message' && item.message.trim() === CLEAR_COMMAND) clearRequests.set(item.operationId, item.acceptedSequence);
@@ -304,16 +331,18 @@ export function conversationPage(snapshot: ConversationClientSnapshot, before: H
   }
   const entries = snapshot.items.flatMap((item): HistoryEntry[] => {
     if (item.kind === 'user_message') {
-      return [{ id: item.operationId, sequence: item.acceptedSequence, role: 'user', text: sanitizeSensitiveText(item.message) }];
+      return [{ id: item.operationId, sequence: item.acceptedSequence, role: 'user', text: item.message }];
     }
     if (item.kind !== 'turn_result') return [];
     const text = resultText(item);
-    return text === '' ? [] : [{ id: item.operationId, sequence: item.acceptedSequence, role: 'assistant', text: sanitizeSensitiveText(text) }];
+    return text === '' ? [] : [{ id: item.operationId, sequence: item.acceptedSequence, role: 'assistant', text }];
   }).filter((item) => (clearedThrough === undefined || item.sequence >= clearedThrough)
     && (before === undefined || item.sequence < before.sequence
       || item.sequence === before.sequence && before.reply && item.role === 'user'))
     .sort((a, b) => a.sequence - b.sequence || Number(a.role === 'assistant') - Number(b.role === 'assistant'));
-  const messages = entries.slice(-HISTORY_PAGE_SIZE);
+  const messages = entries.slice(-HISTORY_PAGE_SIZE).map((entry): HistoryEntry =>
+    entry.role === 'user' ? { ...entry, ...historyMessage(entry.text, goals) }
+      : { ...entry, text: sanitizeSensitiveText(entry.text) });
   const oldest = messages[0];
   const next = entries.length > HISTORY_PAGE_SIZE && oldest !== undefined
     ? { sequence: oldest.sequence, reply: oldest.role === 'assistant' } : null;

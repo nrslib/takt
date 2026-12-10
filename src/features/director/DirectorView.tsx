@@ -1,3 +1,4 @@
+import { displayedConversationMessage } from '../../shared/conversations/message-attachment.js';
 import { useProposalDiscussion } from '../manager/useProposalDiscussion.js';
 import { Box, Text, useInput, usePaste, useStdout, type Key } from 'ink';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
@@ -132,7 +133,7 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
   const appendUserMessage = ({ operationId, message }: { operationId: string; message: string }, write = append): void => {
     if (displayedMessages.current.has(operationId)) return;
     displayedMessages.current.add(operationId);
-    write(message, 'user');
+    write(displayedConversationMessage(message).text, 'user');
   };
   const appendResult = (operationId: string, result: OperationResult, write = append): void => {
     if (displayedResults.current.has(operationId)) return;

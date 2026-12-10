@@ -1,3 +1,4 @@
+import { plainConversationMessage } from '../../shared/conversations/message-attachment.js';
 import { randomUUID } from 'node:crypto';
 import { webOperationEventIdFromRequest } from '../../core/daemon/webOperation.js';
 import type { DaemonIngress } from '../../core/daemon/ports.js';
@@ -124,7 +125,9 @@ export function createDaemonConversationInput(options: {
       if (request.speaker.namespace !== attachment.input.speaker.namespace || request.speaker.id !== attachment.input.speaker.id) {
         throw new ConversationError('invalid_input');
       }
-      const command = ConversationCommandSchema.parse(request.command);
+      const parsed = ConversationCommandSchema.parse(request.command);
+      const command = parsed.kind === 'message' && request.directorWeb !== true
+        ? { ...parsed, text: plainConversationMessage(parsed.text) } : parsed;
       const id = attachment.input.conversationId;
       let finishValidation = (): void => {};
       if (command.kind !== 'abort_turn') {

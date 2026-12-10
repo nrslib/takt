@@ -1,5 +1,6 @@
 import { DIRECTOR_TEXT_LIMIT } from '../../shared/types/director-command-limits.js';
 import { z } from 'zod/v4';
+import { preparedNoticeId, type MessageAttachment } from '../../shared/conversations/message-attachment.js';
 import type { InspectedWorker } from '../../core/worker-pool/inspection.js';
 
 export const DIRECTOR_ID = 'director';
@@ -13,7 +14,13 @@ const clientOperationId = z.uuid().optional();
 const proposalDecision = z.object({ kind: z.literal('proposal'), target: destination, proposalId: z.uuid(), revision, clientOperationId }).strict();
 
 export const directorCommand = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('message'), target: destination, goal: opaqueId.optional(), text, clientOperationId }).strict(),
+  z.object({
+    kind: z.literal('message'), target: destination, goal: opaqueId.optional(), preparedNotice: preparedNoticeId.optional(),
+    proposalReference: z.object({ proposalId: z.uuid(), revision }).strict().optional(), text, clientOperationId,
+  }).strict().refine(({ target, goal, proposalReference, preparedNotice }) => {
+    if (proposalReference === undefined && preparedNotice === undefined) return true;
+    return target === DIRECTOR_ID && goal === undefined && (proposalReference === undefined || preparedNotice === undefined);
+  }),
   z.object({ kind: z.literal('create-proposal'), clientOperationId }).strict(),
   z.object({ kind: z.literal('inquiry'), inquiry: opaqueId, text: text.optional(), report: z.enum(['completed', 'unable']).optional(), clientOperationId }).strict(),
   z.object({ kind: z.literal('goal-execution'), goal: opaqueId, action: z.enum(['pause', 'resume']), clientOperationId }).strict(),
@@ -73,7 +80,7 @@ export type Inventory = {
   incomplete: boolean;
 };
 
-export type HistoryEntry = { id: string; sequence: number; role: 'user' | 'assistant'; text: string };
+export type HistoryEntry = { id: string; sequence: number; role: 'user' | 'assistant'; text: string; attachment?: MessageAttachment };
 export type HistoryCursor = { sequence: number; reply: boolean };
 export type Proposal = {
   proposalId: string;
@@ -86,7 +93,7 @@ export type Proposal = {
   outOfScope: readonly string[];
   quintVerified?: true;
 };
-export type BoardProposal = Pick<Proposal, 'proposalId' | 'repository' | 'title'> & {
+export type BoardProposal = Pick<Proposal, 'proposalId' | 'revision' | 'repository' | 'title'> & {
   managerId?: string;
   repositoryId: string;
 };
@@ -109,6 +116,7 @@ export type ConversationPage = {
   runningResponse?: RunningResponse;
   quintProposalVerification?: true;
   proposalIssueChoice?: true;
+  proposalDiscussion?: true;
   proposalDecisionsUnavailable?: true;
   verifyingProposal?: { proposalId: string; revision: number };
   proposals: readonly Proposal[];

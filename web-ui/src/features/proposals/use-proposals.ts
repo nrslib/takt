@@ -42,9 +42,18 @@ export function useProposals({ target, page, visible, listOpen, selectedProposal
   const canVerify = showVerification && canDecide && canSubmit(verification);
   const priorDecisions = [...proposalOperations].flatMap(([key, entry]) => {
     const result = submissions.get(key);
-    if (entry.target !== target || key === proposalKey || key === verificationKey || result === undefined) return [];
-    return [{ key, title: entry.action === 'quint' ? `${entry.title} · Quint` : entry.title, result }];
+    return result === undefined ? [] : [{ key, target: entry.target,
+      title: entry.action === 'quint' ? `${entry.title} · Quint` : entry.title, result }];
   });
+
+  function decisionControls(key: string, result: NonNullable<typeof decision>) {
+    return {
+      message: result.message,
+      recheck: canRecheck(result) ? () => { void recheck(key); } : undefined,
+      retry: operationIds && canRetry(result) ? () => { void retry(key); } : undefined,
+      release: canRelease(result) ? () => { release(key); } : undefined,
+    };
+  }
   const currentCheck = proposalKey !== undefined && decision !== undefined && isUnresolved(decision) ? { key: proposalKey, result: decision }
     : verificationKey !== undefined && verification !== undefined && isUnresolved(verification) ? { key: verificationKey, result: verification } : undefined;
 
@@ -69,12 +78,10 @@ export function useProposals({ target, page, visible, listOpen, selectedProposal
     chooseIssue(create: boolean) {
       if (canDecide && issueChoiceKey !== undefined) setIssueChoice({ key: issueChoiceKey, create });
     },
-    priorDecisions: priorDecisions.map(({ key, title, result }) => ({
-      key, title, message: result.message,
-      recheck: canRecheck(result) ? () => { if (visible) void recheck(key); } : undefined,
-      retry: operationIds && canRetry(result) ? () => { if (visible) void retry(key); } : undefined,
-      release: canRelease(result) ? () => { if (visible) release(key); } : undefined,
-    })),
+    priorDecisions: priorDecisions.filter((entry) => entry.target === target && entry.key !== proposalKey && entry.key !== verificationKey)
+      .map(({ key, title, result }) => ({ key, title, ...decisionControls(key, result) })),
+    pendingDecisions: priorDecisions.filter((entry) => isUnresolved(entry.result))
+      .map(({ key, title, target, result }) => ({ key, label: title, target, ...decisionControls(key, result) })),
     recheck: currentCheck !== undefined && canRecheck(currentCheck.result)
       ? () => { if (visible) void recheck(currentCheck.key); } : undefined,
     retry: currentCheck !== undefined && operationIds && canRetry(currentCheck.result)

@@ -1,3 +1,4 @@
+import { literalConversationMessage } from '../../shared/conversations/message-attachment.js';
 import { managerImageDirectory, resolveManagerImages } from './imageAttachments.js';
 import { randomUUID } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
@@ -132,7 +133,9 @@ export function createConversationTurnService(configDirectory: string, runtime: 
   return {
     async execute(input, io): Promise<TurnOutcome> {
       const state = new TurnConversationState(input.state, io);
-      const event = input.event.event;
+      const storedEvent = input.event.event;
+      const event = storedEvent.kind === 'human_command' && storedEvent.command.kind === 'message'
+        ? { ...storedEvent, command: { ...storedEvent.command, text: literalConversationMessage(storedEvent.command.text) } } : storedEvent;
       const identity = input.state.assignment;
       const assignment: ConversationDisplayAssignment = identity.kind === 'daemon' ? { kind: 'daemon', repositoryDirectories: [] }
         : await resolveCurrentManagerAssignment(identity, configDirectory);

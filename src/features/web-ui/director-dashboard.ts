@@ -1,6 +1,9 @@
 import { createHash } from 'node:crypto';
 import { webOperationRequestId, type WebOperation } from '../../core/daemon/webOperation.js';
 import { z } from 'zod/v4';
+import { messageWithAttachment, plainConversationMessage } from '../../shared/conversations/message-attachment.js';
+import { truncateUtf8 } from '../../shared/utils/utf8.js';
+import { DaemonNotifications } from '../../infra/daemon/notifications.js';
 import { conversationId } from '../../infra/conversations/identity.js';
 import type { ConversationAssignment } from '../../infra/conversations/schema.js';
 import { GoalStore } from '../../infra/goals/store.js';
@@ -26,7 +29,7 @@ import { sanitizeSensitiveText } from '../../shared/utils/sensitive-text.js';
 import { DirectorConversations } from './director-conversations.js';
 import { destination, directorCommand, DIRECTOR_ID, opaqueId, revision, type AcceptanceResult, type CommandReceipt, type DashboardState, type DirectorOperationResult, type WorkerListing } from './director-api.js';
 import { observeBoardGoals } from './director-board-activity.js';
-import { conversationLog, conversationPage, dashboardId, directorInventory, displayBoardProposals, displayInventory, goalMessage, preparedNotices, registrationIssueMessage, runningManagerResponse } from './director-view-data.js';
+import { attachmentTitle, conversationLog, conversationPage, dashboardId, directorInventory, displayBoardProposals, displayInventory, goalMessage, preparedNoticeDisplay, preparedNotices, registrationIssueMessage, runningManagerResponse } from './director-view-data.js';
 import { displayWorkers, workerLog } from './director-workers.js';
 
 const director = { kind: 'daemon' } as const;
@@ -82,9 +85,10 @@ export class DirectorDashboard {
       const assignment = parsed.target === DIRECTOR_ID ? director : this.assignment(inventory, parsed.target);
       await this.verifyAssignment(assignment);
       const current = assignment === director ? snapshot : await this.conversations.read(assignment);
-      conversation = { ...conversationPage(current, parsed.before, assignment === director && parsed.board === undefined ? notices : undefined),
+      conversation = { ...conversationPage(current, parsed.before, inventory.goals, assignment === director && parsed.board === undefined ? notices : undefined),
         ...(current.quintProposalVerification ? { quintProposalVerification: true } : {}),
-        ...(current.proposalIssueChoice ? { proposalIssueChoice: true } : {}) };
+        ...(current.proposalIssueChoice ? { proposalIssueChoice: true } : {}),
+        ...(current.proposalDiscussion ? { proposalDiscussion: true } : {}) };
     }
     const board = parsed.board === undefined ? undefined
       : await observeBoardGoals(inventory, this.configDirectory, snapshot.readStatus === 'complete', this.boardFiles);
@@ -92,7 +96,7 @@ export class DirectorDashboard {
       ...(snapshot.webOperationIds ? { webOperationIds: true } : {}),
       ...(snapshot.state?.legacyProposalProtocol ? { goalExecutionUnavailable: true } : {}),
       inventory: displayInventory(inventory, board),
-      boardProposals: board === undefined ? undefined : displayBoardProposals(snapshot, inventory),
+      boardProposals: displayBoardProposals(snapshot, inventory),
       conversation,
       preparedNotices: notices,
     };
@@ -127,7 +131,12 @@ export class DirectorDashboard {
       return this.accept(director, makeGoalRequest(language), webOperation);
     }
     if (input.kind === 'message' && input.target === DIRECTOR_ID && input.goal === undefined) {
-      return this.accept(director, { kind: 'message', text: input.text }, webOperation);
+      return this.accept(director, {
+        kind: 'message', text: input.preparedNotice !== undefined
+          ? await this.noticeMessage(input.preparedNotice, input.text)
+          : input.proposalReference === undefined ? plainConversationMessage(input.text) : input.text,
+        ...(input.proposalReference === undefined ? {} : { proposalReference: input.proposalReference }),
+      }, webOperation);
     }
     const snapshot = await this.conversations.read(director);
     const inventory = input.kind === 'inquiry' ? await this.inventoryWithStandalone(snapshot) : directorInventory(snapshot);
@@ -152,15 +161,15 @@ export class DirectorDashboard {
       return this.accept(assignment, { kind: 'abort_turn', operationId: input.operationId, generation: input.generation });
     }
     if (input.kind === 'message') {
-      let message: string = input.text;
+      let message = plainConversationMessage(input.text);
       if (input.goal !== undefined) {
         const selected = inventory.goals.find((item) => dashboardId(snapshotItemKey(item)) === input.goal);
         if (selected === undefined || input.target !== DIRECTOR_ID && input.target !== selected.managerId) {
           throw new DirectorDashboardError(409, 'ゴールと会話相手の組み合わせを確認してください。');
         }
         const manager = this.assignment(inventory, selected.managerId);
-        await this.verifyGoal(manager, selected.goal.repositoryDirectory, selected.goal.id);
-        message = goalMessage(selected, input.text);
+        const goal = await this.verifyGoal(manager, selected.goal.repositoryDirectory, selected.goal.id);
+        message = goalMessage({ ...selected, goal: { ...selected.goal, title: goal.title, objective: goal.objective } }, input.text);
       }
       return this.accept(assignment, { kind: 'message', text: message }, webOperation);
     }
@@ -193,6 +202,22 @@ export class DirectorDashboard {
       kind: 'answer_question', target, questionId: question.id,
       answer: { text: input.text, report: input.report },
     }, webOperation);
+  }
+
+  private async noticeMessage(id: string, text: string): Promise<string> {
+    const directory = await resolveDaemonConfigDirectory(this.configDirectory);
+    const notice = await new DaemonNotifications(directory).read(id);
+    if (notice === undefined || (notice.conversationId ?? conversationId(director)) !== conversationId(director)) {
+      throw new DirectorDashboardError(404, '仕上げ通知を確認できません。');
+    }
+    const { heading, recordedAt, detail, pullRequest } = preparedNoticeDisplay(notice);
+    if (pullRequest === undefined) throw new DirectorDashboardError(409, '通知の対象PRを確認できません。');
+    return messageWithAttachment(text, { kind: 'notice', id, title: attachmentTitle(heading, '仕上げ通知') }, {
+      instruction: '保存済みの仕上げ通知を参照して回答してください。',
+      recordedAt,
+      pullRequest: pullRequest.url,
+      notice: truncateUtf8(detail, 8 * 1024).value,
+    });
   }
 
   async acceptance(params: URLSearchParams): Promise<AcceptanceResult> {

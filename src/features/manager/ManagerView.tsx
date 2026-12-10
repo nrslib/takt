@@ -1,3 +1,4 @@
+import { displayedConversationMessage } from '../../shared/conversations/message-attachment.js';
 import { useProposalDiscussion } from './useProposalDiscussion.js';
 import { useManagerImages } from './useManagerImages.js';
 import { basename } from 'node:path';
@@ -166,7 +167,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
   const appendUserMessage = (message: { operationId: string; message: string }): void => {
     if (displayedMessages.current.has(message.operationId)) return;
     displayedMessages.current.add(message.operationId);
-    append(message.message, 'user');
+    append(displayedConversationMessage(message.message).text, 'user');
   };
   const appendTool = (entry: ToolActivityEntry): void => {
     const content = tools.transcript(entry);
@@ -629,7 +630,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     {imageNotice !== null && <Text color="red">{imageNotice}</Text>}
     <StatusLine busy={busy} label={statusLabel} streamed="" />
     {queueRows > 0 && <QueueView heading={queueHeading}
-      lines={queuedMessages.slice(0, queueRows - 1).map((message) => sanitizeSensitiveText(message))} />}
+      lines={queuedMessages.slice(0, queueRows - 1).map((message) => sanitizeSensitiveText(displayedConversationMessage(message).text))} />}
     {discussion !== null && <Text bold wrap="truncate-end">{getLabel('manager.discussionHeading', lang, {
       id: discussion.pending.question.id.slice(0, 8), project: toDisplayText(questionProject(discussion.pending)),
     })}</Text>}
