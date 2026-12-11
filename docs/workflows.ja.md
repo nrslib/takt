@@ -1002,6 +1002,8 @@ agent step、`workflow_call`、parallel の親・子 step は同じ workflow 内
 
 `fallback_from_step` は `from_step` が未実行の場合だけ、同じ報告契約を持つ別の step の完了版を選びます。主生成元が開始した後の未完了や欠落は失敗として扱います。`previous_only: true` と自己 step の `from_step` を組み合わせると、今回の実行前に完了した最新のレポートを選びます。前回版がなければ未供給と表示します。`previous_only` には報告名を列挙し、`fallback_from_step` と `optional_if_unrun` は併用しません。
 
+`fallback_from_step` とともに `prefer_latest: true` を指定すると、同じ workflow 呼び出しスコープで開始した2つの生成元のうち最新の実行を選びます。以前の follow-up-review があっても、再計画後に新しく実行した review を選択できます。比較には共通の実行順序を使い、継承済み固定版では保存された実行メタデータを参照します。順序を取得できない場合は日時や本文から推定せず失敗します。選んだ最新実行が未完了、または必要な報告が欠落している場合も古い完了版で補わず失敗します。`prefer_latest` がない場合は従来どおり主生成元を優先します。
+
 複数の生成元は空でない配列で宣言できます。既存の単一オブジェクト形も使用できます。`optional_if_unrun` と `history` は要素ごとに適用します。
 
 ```yaml

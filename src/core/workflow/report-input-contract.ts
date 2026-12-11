@@ -62,6 +62,9 @@ export function reportInputNames(
   };
   const reserved = new Set<string>();
   return reportInputEntries(consumer.inputReports).map((input) => {
+    if (input.preferLatest === true && input.fallbackFromStep === undefined) {
+      throw new Error('prefer_latest requires fallback_from_step');
+    }
     const source = workflow.steps.find((step) => step.name === input.fromStep);
     if (source === undefined || source.name === consumer.name && input.previousOnly !== true || source.kind === 'system') {
       throw new Error(`Invalid report input source "${input.fromStep}"`);
