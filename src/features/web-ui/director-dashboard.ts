@@ -31,6 +31,7 @@ import { snapshotItemKey } from '../manager/snapshotChanges.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitive-text.js';
 import { DirectorConversations } from './director-conversations.js';
 import { readDirectorReports } from './director-report-history.js';
+import { responseActivity } from './director-response-activity.js';
 import { decodeDirectorImages } from './director-images.js';
 import type { PastedImage } from '../interactive/inlineImagePaste.js';
 import { destination, directorCommand, directorImageCommand, directorImageRequest, DIRECTOR_ID, opaqueId, revision, type AcceptanceResult, type CommandReceipt, type DashboardState, type DirectorOperationResult, type WorkerListing } from './director-api.js';
@@ -93,6 +94,7 @@ export class DirectorDashboard {
       const current = assignment === director ? snapshot : await this.conversations.read(assignment);
       const reports = assignment === director ? await readDirectorReports(snapshot, new DaemonNotifications(directory)) : undefined;
       conversation = { ...conversationPage(current, parsed.before, inventory.goals, assignment === director && parsed.board === undefined ? notices : undefined, reports),
+        ...(parsed.before === undefined ? { responseActivity: responseActivity(current) } : {}),
         ...(current.quintProposalVerification ? { quintProposalVerification: true } : {}),
         ...(current.proposalIssueChoice ? { proposalIssueChoice: true } : {}),
         ...(current.proposalDiscussion ? { proposalDiscussion: true } : {}) };

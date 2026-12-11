@@ -618,7 +618,7 @@ it('keeps question, goal, manager and history shortcuts available alongside pend
     context: { operationId: 'history-operation', generation: 1, callId: 'history-call' },
     input: {}, output: '', result: 'Saved manager history',
   }] } } }] });
-  await vi.waitFor(() => expect(context.frame()).toContain('Pending questions: 1'));
+  await vi.waitFor(() => expect(context.frame()).toContain('Q&A(1)'));
   context.app.stdin.write('\x12');
   await vi.waitFor(() => expect(context.frame()).toContain('Choose format'));
   context.app.stdin.write(ESC);
