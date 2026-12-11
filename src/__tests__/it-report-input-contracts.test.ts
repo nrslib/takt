@@ -824,6 +824,79 @@ describe('latest reviewer report selection', () => {
     rmSync(adopted.path);
     expect(fixture.resolve).toThrow();
   });
+
+  it('selects an inherited child report when the workflow-call execution has no report body', () => {
+    const child = { name: 'child', initialStep: 'child-review', maxSteps: 5, steps: [
+      makeStep({ name: 'child-review', outputContracts: [{ name: 'review.md', format: 'Review' }] }),
+    ] };
+    const consumer = makeStep({ name: 'consume', inputReports: {
+      fromStep: 'delegated-review', fallbackFromStep: 'review', preferLatest: true, reports: ['review.md'],
+    } });
+    const workflow = { name: 'latest-call-review', initialStep: 'review', maxSteps: 10, steps: [
+      makeStep({ name: 'review', outputContracts: [{ name: 'review.md', format: 'Review' }] }),
+      makeStep({ name: 'delegated-review', kind: 'workflow_call', call: 'child' }),
+      consumer,
+    ] };
+    const state = createInitialState(workflow, { projectCwd: root });
+    state.restoredStepIterationNames.add('review');
+    const participation = new WorkflowStepParticipationIndex(new Map());
+    const invocations = new WorkflowCallInvocationIndex(new Map());
+    const namespace = buildWorkflowCallNamespaceSegment('delegated-review', child.name, 1);
+    invocations.record(workflow, 'delegated-review', [], {
+      call_instance: 1, report_namespace_segment: namespace, completed: true,
+    });
+    const callFrame = {
+      workflow: workflow.name,
+      workflow_ref: getWorkflowReference(workflow),
+      step: 'delegated-review',
+      kind: 'workflow_call' as const,
+      occurrence: 1,
+      call_instance: 1,
+    };
+    participation.record(child, 'child-review', [callFrame], ['review.md']);
+    const store = new ReportExecutionStore(root);
+    const savedReviewIdentity = buildWorkflowStepParticipationIdentity('saved-parent', 'review', []);
+    const savedCallIdentity = buildWorkflowStepParticipationIdentity('saved-parent', 'delegated-review', []);
+    const oldReview = store.begin(savedReviewIdentity, 'review', root, ['review.md']);
+    store.capture(root, 'review.md', 'FALLBACK-REVIEW');
+    store.finish(oldReview, true);
+    const completedCall = store.begin(savedCallIdentity, 'delegated-review', root, []);
+    store.finish(completedCall, true);
+    const childReportDir = join(root, 'subworkflows', namespace);
+    const savedChildFrame = { ...callFrame, workflow_ref: 'saved-parent' };
+    const savedChildIdentity = buildWorkflowStepParticipationIdentity('saved-child', 'child-review', [savedChildFrame]);
+    const childExecution = store.begin(savedChildIdentity, 'child-review', childReportDir, ['review.md']);
+    store.capture(childReportDir, 'review.md', 'LATEST-CHILD-REVIEW');
+    store.finish(childExecution, true);
+    store.restoreInheritedExecutions([
+      { identity: buildWorkflowStepParticipationIdentity(getWorkflowReference(workflow), 'review', []), savedIdentity: savedReviewIdentity, reportNamespace: '' },
+      { identity: buildWorkflowStepParticipationIdentity(getWorkflowReference(workflow), 'delegated-review', []), savedIdentity: savedCallIdentity, reportNamespace: '' },
+    ]);
+    store.restoreInheritedReports([{
+      identity: buildWorkflowStepParticipationIdentity(getWorkflowReference(child), 'child-review', [callFrame]),
+      savedIdentity: savedChildIdentity,
+      reportName: 'review.md',
+      reportPath: `subworkflows/${namespace}/review.md`,
+    }]);
+
+    const inputs = resolveDeclaredReportInputs(consumer, {
+      workflow,
+      state,
+      sharedRuntime: {
+        startedAtMs: 0,
+        reportExecutions: store,
+        workflowStepParticipationIndex: participation,
+        workflowCallInvocationEvidence: { kind: 'exact', index: invocations },
+      },
+      workflowCallResolver: () => child,
+      projectCwd: root,
+      lookupCwd: root,
+      reportDir: root,
+      resumeStackPrefix: [],
+    });
+
+    expect(inputs?.reports).toMatchObject([{ producer: 'delegated-review', content: 'LATEST-CHILD-REVIEW' }]);
+  });
 });
 
 describe('report execution versions', () => {

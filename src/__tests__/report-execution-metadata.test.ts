@@ -62,6 +62,44 @@ describe('report execution metadata', () => {
     expect(doubles.read.mock.calls.every(([path]) => path === resolve(root, REPORT_EXECUTIONS_DIRECTORY, 'index.json'))).toBe(true);
   });
 
+  it('restores latest execution metadata without a report body and retains incomplete status', () => {
+    const savedIdentity = buildWorkflowStepParticipationIdentity('previous-definition', 'review', []);
+    doubles.read.mockReturnValue({ state: { exists: true }, content: Buffer.from(JSON.stringify({ lineage,
+      executions: [
+        { ...record(savedIdentity, firstId, 1, true), reports: {} },
+        { ...record(savedIdentity, secondId, 3, false), reports: {} },
+      ],
+    })) });
+    const store = new ReportExecutionStore(root);
+
+    store.restoreInheritedExecutions([{ identity, savedIdentity, reportNamespace: '' }]);
+
+    expect(store.latestExecution(identity)).toEqual({
+      id: `${lineage}/${secondId}`, producer: 'review', order: 3, completed: false,
+    });
+  });
+
+  it('rebinds inherited execution metadata with its workflow-call identity', () => {
+    const callFrame = {
+      workflow: 'root', workflow_ref: 'root', step: 'delegate', kind: 'workflow_call' as const,
+      occurrence: 4, call_instance: 4,
+    };
+    const oldIdentity = buildWorkflowStepParticipationIdentity('child', 'review', [callFrame]);
+    const newIdentity = buildWorkflowStepParticipationIdentity('child', 'review', [{ ...callFrame, occurrence: 1, call_instance: 1 }]);
+    const callIdentity = buildWorkflowStepParticipationIdentity('root', 'delegate', []);
+    doubles.read.mockReturnValue({ state: { exists: true }, content: Buffer.from(JSON.stringify({ lineage,
+      executions: [{ ...record(oldIdentity, firstId, 1, true), reports: {} }],
+    })) });
+    const store = new ReportExecutionStore(root);
+    store.restoreInheritedExecutions([{ identity: oldIdentity, savedIdentity: oldIdentity, reportNamespace: '' }]);
+
+    store.rebindInheritedInvocation(callIdentity, callIdentity, 4, 1);
+
+    expect(store.latestExecution(newIdentity)).toEqual({
+      id: `${lineage}/${firstId}`, producer: 'review', order: 1, completed: true,
+    });
+  });
+
   it('does not infer execution order from an adopted public report without execution metadata', () => {
     const store = new ReportExecutionStore(root);
     store.restoreInheritedReports([{ identity, savedIdentity: identity, reportName: 'review.md', reportPath: 'review.md' }]);

@@ -9,7 +9,7 @@ import { createLogger } from '../../shared/utils/index.js';
 import { pinReportContent } from './report-writer.js';
 import { buildWorkflowCallNamespaceSegment, parseWorkflowCallNamespaceSegment } from './workflow-call-namespace.js';
 import { parseWorkflowExecutionIdentity, serializeWorkflowExecutionIdentity } from './workflow-execution-identity-codec.js';
-import type { InheritedReportProducer } from './workflow-resume-records.js';
+import type { InheritedReportExecution, InheritedReportProducer } from './workflow-resume-records.js';
 
 const publicName = z.string().refine((value) => classifyReportRelativePath(value).kind === 'public');
 const versionPath = z.string().refine((value) => value.startsWith(`${REPORT_EXECUTIONS_DIRECTORY}/versions/`)
@@ -78,6 +78,7 @@ export class ReportExecutionStore {
     publicPath: string;
     fixed?: { path: string; execution: ReportExecutionMetadata; origin: ReportExecutionMetadata; contentSha256?: string };
   }>>();
+  private readonly inheritedExecutions = new Map<string, ReportExecutionMetadata & { readonly completed: boolean }>();
   private resuming = false;
   private readonly directory: string;
   private readonly indexPath: string;
@@ -119,6 +120,30 @@ export class ReportExecutionStore {
     }
   }
 
+  restoreInheritedExecutions(producers: readonly InheritedReportExecution[]): void {
+    this.resuming = true;
+    const state = this.read();
+    if (state === undefined) return;
+    for (const producer of producers) {
+      const savedIdentity = parseWorkflowExecutionIdentity(producer.savedIdentity);
+      const currentIdentity = parseWorkflowExecutionIdentity(producer.identity);
+      if (savedIdentity === undefined || currentIdentity === undefined) continue;
+      const execution = state.executions.filter((entry) => {
+        const identity = parseWorkflowExecutionIdentity(entry.identity);
+        return identity !== undefined
+          && identity.step === savedIdentity.step
+          && (identity.parallel_parent === savedIdentity.parallel_parent
+            || identity.parallel_parent === currentIdentity.parallel_parent)
+          && entry.namespace === producer.reportNamespace;
+      }).at(-1);
+      if (execution === undefined) continue;
+      this.inheritedExecutions.set(producer.identity, {
+        ...reportExecutionMetadata(state.lineage, execution),
+        completed: execution.completed,
+      });
+    }
+  }
+
   isInheritedProducer(identity: string): boolean {
     return this.resuming && !this.started.has(identity);
   }
@@ -139,6 +164,16 @@ export class ReportExecutionStore {
     });
     for (const move of moves) this.inherited.delete(move.from);
     for (const move of moves) this.inherited.set(move.to, move.reports);
+    const executionMoves = [...this.inheritedExecutions].flatMap(([identity, execution]) => {
+      const parsed = parseWorkflowExecutionIdentity(identity);
+      if (parsed === undefined || !oldPrefix.every((frame, index) => {
+        const actual = parsed.calls[index];
+        return actual?.workflow === frame.workflow && actual.step === frame.step && actual.kind === frame.kind && actual.instance === frame.instance;
+      })) return [];
+      return [{ from: identity, to: serializeWorkflowExecutionIdentity({ ...parsed, calls: [...newPrefix, ...parsed.calls.slice(oldPrefix.length)] }), execution }];
+    });
+    for (const move of executionMoves) this.inheritedExecutions.delete(move.from);
+    for (const move of executionMoves) this.inheritedExecutions.set(move.to, move.execution);
   }
 
   readInherited(identity: string, reportName: string, previous?: number): {
@@ -192,6 +227,7 @@ export class ReportExecutionStore {
     }
     this.started.add(identity);
     this.inherited.delete(identity);
+    this.inheritedExecutions.delete(identity);
     const id = this.update((state) => {
       for (const entry of state.executions) {
         if (entry.identity === identity) this.active.delete(entry.id);
@@ -255,6 +291,8 @@ export class ReportExecutionStore {
 
   latestExecution(identity: string): (ReportExecutionMetadata & { readonly completed: boolean }) | undefined {
     if (this.isInheritedProducer(identity)) {
+      const execution = this.inheritedExecutions.get(identity);
+      if (execution !== undefined) return execution;
       const inherited = this.inherited.get(identity);
       const fixed = inherited === undefined ? undefined : [...inherited.values()].find((report) => report.fixed !== undefined)?.fixed;
       return fixed === undefined ? undefined : { ...fixed.execution, completed: true };

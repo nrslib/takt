@@ -17,6 +17,12 @@ export interface InheritedReportProducer {
   readonly reportPath: string;
 }
 
+export interface InheritedReportExecution {
+  readonly identity: string;
+  readonly savedIdentity: string;
+  readonly reportNamespace: string;
+}
+
 export interface ResumeRecordContext {
   readonly workflow: WorkflowConfig;
   readonly workflowCallResolver?: WorkflowCallResolver;
@@ -49,10 +55,11 @@ function resolveChild(context: ResumeRecordContext, workflow: WorkflowConfig, st
 export function matchWorkflowResumeRecords(source: WorkflowResumePoint, context: ResumeRecordContext): {
   readonly point: WorkflowResumePoint;
   readonly inheritedReports: readonly InheritedReportProducer[];
+  readonly inheritedExecutions: readonly InheritedReportExecution[];
 } {
   if (source.stack[0]?.workflow !== context.workflow.name) {
     log.warn('Ignoring inherited workflow records from a different workflow name');
-    return { point: { ...source, workflow_call_invocations: {}, workflow_step_participations: {} }, inheritedReports: [] };
+    return { point: { ...source, workflow_call_invocations: {}, workflow_step_participations: {} }, inheritedReports: [], inheritedExecutions: [] };
   }
   const names = new Map(source.stack.map((entry) => [entry.workflow_ref, entry.workflow]));
   names.set(getWorkflowReference(context.workflow), context.workflow.name);
@@ -239,6 +246,7 @@ export function matchWorkflowResumeRecords(source: WorkflowResumePoint, context:
     }
   }
   const inheritedReports: InheritedReportProducer[] = [];
+  const inheritedExecutions: InheritedReportExecution[] = [];
   for (const [identity, { record, savedIdentity }] of participations) {
     const directory = reportDirectory(identity);
     if (directory === undefined) {
@@ -246,6 +254,7 @@ export function matchWorkflowResumeRecords(source: WorkflowResumePoint, context:
       participations.delete(identity);
       continue;
     }
+    inheritedExecutions.push({ identity: producerIdentity(identity), savedIdentity, reportNamespace: directory.join('/') });
     for (const reportName of record.report_names) inheritedReports.push({
       identity: producerIdentity(identity), savedIdentity, reportName, reportPath: [...directory, reportName].join('/'),
     });
@@ -273,7 +282,7 @@ export function matchWorkflowResumeRecords(source: WorkflowResumePoint, context:
     point: { ...source, stack,
       workflow_call_invocations: Object.fromEntries([...invocations].map(([key, value]) => [key, { ...value.record }])),
       workflow_step_participations: Object.fromEntries([...participations].map(([key, value]) => [key, { report_names: [...value.record.report_names] }])),
-    }, inheritedReports,
+    }, inheritedReports, inheritedExecutions,
   };
 }
 

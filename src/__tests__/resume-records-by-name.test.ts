@@ -42,6 +42,17 @@ describe('resume records matched by name', () => {
     expect(f.point).toEqual(before);
   });
 
+  it('restores execution metadata for a workflow call with no report names', () => {
+    const f = fixture();
+    const savedIdentity = buildWorkflowStepParticipationIdentity(getWorkflowReference(f.root), 'delegate', []);
+    f.point.workflow_call_invocations[f.invocation]!.completed = true;
+    f.point.workflow_step_participations[savedIdentity] = { report_names: [] };
+
+    const result = matchWorkflowResumeRecords(f.point, f.context);
+
+    expect(result.inheritedExecutions).toContainEqual({ identity: savedIdentity, savedIdentity, reportNamespace: '' });
+  });
+
   it('drops conflicting report records with a warning', () => {
     const f = fixture();
     f.point.workflow_step_participations[buildWorkflowStepParticipationIdentity(getWorkflowReference(f.child), 'plan', [f.frame])] = { report_names: ['other.md'] };
