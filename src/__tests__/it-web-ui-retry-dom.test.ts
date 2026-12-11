@@ -3223,7 +3223,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
     }
   });
 
-  browserRegressionTest('selects assigned runs from the Worker tree and interrupts only from a Manager composer', async () => {
+  browserRegressionTest('selects assigned runs from the Worker tree and interrupts the selected Director or Manager response', async () => {
     const executablePath = browserExecutablePath();
     if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
     const directory = mkdtempSync(join(tmpdir(), 'takt-browser-worker-runs-'));
@@ -3233,6 +3233,8 @@ describe('Web UI Retry 本番 DOM 経路', () => {
     const sent = new Promise<void>((resolve) => { releaseSend = resolve; });
     let releaseWorkers!: () => void;
     const waitForWorkers = new Promise<void>((resolve) => { releaseWorkers = resolve; });
+    const staleManagerInterrupt = deferResponse();
+    const managerInterrupt = deferResponse();
     try {
       server = await createWebUiServer({ globalConfigDirectory: directory,
         launch: async () => { throw new Error('The Worker browser test does not launch tasks'); } });
@@ -3240,7 +3242,18 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       browser = await chromium.launch({ executablePath, headless: true });
       const page = await browser.newPage({ viewport: { width: 1366, height: 900 } });
       page.setDefaultTimeout(10_000);
+      await pauseBrowserClock(page);
       const refreshSnapshot = () => page.locator('html').dispatchEvent('visibilitychange', { bubbles: true });
+      const waitForSnapshot = (target: string) => page.waitForResponse((response) => {
+        const { pathname, searchParams } = new URL(response.url());
+        return pathname === '/api/director/state' && searchParams.get('target') === target;
+      });
+      const waitForInterrupt = (target: string, status: number) => page.waitForResponse((response) => {
+        const request = response.request();
+        if (response.status() !== status || request.method() !== 'POST' || !request.url().endsWith('/api/director/commands')) return false;
+        const command = request.postDataJSON();
+        return command.kind === 'interrupt-response' && command.target === target;
+      });
       const alpha = { id: `manager-${'a'.repeat(64)}`, name: 'Alpha', repositories: [] };
       const beta = { id: `manager-${'b'.repeat(64)}`, name: 'Beta', repositories: [] };
       const gamma = { id: `manager-${'c'.repeat(64)}`, name: 'Gamma', repositories: [] };
@@ -3249,20 +3262,28 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       const remoteTask = { id: '3'.repeat(64), name: 'Remote run', managerId: beta.id, repository: 'API', status: 'running' as const };
       let localTasks: Worker['tasks'] = [firstTask, secondTask];
       let holdWorkers = false;
-      let run = { operationId: '11111111-1111-4111-8111-111111111111', generation: 1 };
+      const firstManagerTurn = { operationId: '11111111-1111-4111-8111-111111111111', generation: 1 };
+      let run = firstManagerTurn;
       const successor = { operationId: '22222222-2222-4222-8222-222222222222', generation: 2 };
       const accepted = '33333333-3333-4333-8333-333333333333';
       let includeAccepted = false;
+      const directorTurn = { operationId: randomUUID(), generation: 1 };
+      let directorRunning = true;
+      const currentError = 'Could not interrupt the current response';
+      const staleError = 'Observed response already ended';
+      const laterResponse = { operationId: randomUUID(), generation: 3 };
       const aborts: unknown[] = [];
       await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => {
         const target = new URL(route.request().url()).searchParams.get('target');
+        const response = target === alpha.id ? run : target === 'director' && directorRunning ? directorTurn : undefined;
         const state: DashboardState = {
           inventory: { managers: [alpha, beta, gamma], goals: [], inquiries: [], running: false, incomplete: false },
-          conversation: target === null ? undefined : { running: target === alpha.id, incomplete: false, proposals: [], next: null,
-            ...(target === alpha.id ? { runningResponse: run, queuedMessages: includeAccepted ? 1 : 0 } : {}),
+          conversation: target === null ? undefined : { running: response !== undefined, incomplete: false, proposals: [], next: null,
+            runningResponse: response, queuedMessages: target === alpha.id && includeAccepted && run === firstManagerTurn ? 1 : 0,
             messages: [
               ...(includeAccepted ? [{ id: accepted, sequence: 1, role: 'user' as const, text: 'Next response' }] : []),
               ...(run === successor ? [{ id: successor.operationId, sequence: 2, role: 'assistant' as const, text: 'Successor is active' }] : []),
+              ...(run === laterResponse ? [{ id: laterResponse.operationId, sequence: 3, role: 'user' as const, text: 'Later response is active' }] : []),
             ] },
         };
         return route.fulfill({ json: state });
@@ -3288,14 +3309,43 @@ describe('Web UI Retry 本番 DOM 経路', () => {
           return route.fulfill({ status: 202, json: { operationId: accepted } });
         }
         aborts.push(command);
-        if (aborts.length === 1) {
-          run = successor;
-          return route.fulfill({ status: 409, json: { error: 'Observed response already ended' } });
+        if (command.target === 'director') {
+          return route.fulfill({ status: 202, json: { operationId: directorTurn.operationId } });
         }
+        if (aborts.length === 2) return route.fulfill({ status: 503, json: { error: currentError } });
+        if (command.operationId === firstManagerTurn.operationId) {
+          await staleManagerInterrupt.promise;
+          return route.fulfill({ status: 409, json: { error: staleError } });
+        }
+        await managerInterrupt.promise;
         return route.fulfill({ status: 202, json: { operationId: successor.operationId } });
       });
 
       await page.goto(origin);
+      const responding = page.getByText('応答中', { exact: true });
+      await responding.waitFor();
+      const animation = () => page.evaluate<string>(
+        "getComputedStyle(document.querySelector('.response-indicator-dots > span')).animationName",
+      );
+      expect(await animation()).not.toBe('none');
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      expect(await animation()).toBe('none');
+      const stopping = page.locator('#turn-status').getByText('中断中', { exact: true });
+      const directorComposer = page.getByRole('textbox', { name: 'メッセージ' });
+      const directorAccepted = waitForInterrupt('director', 202);
+      const directorSnapshot = waitForSnapshot('director');
+      await directorComposer.press('Escape');
+      await directorAccepted;
+      await (await directorSnapshot).finished();
+      await stopping.waitFor();
+      expect(await page.locator('#turn-status').getByText(/順番待ち/u).count()).toBe(0);
+      expect(await responding.count()).toBe(0);
+      await directorComposer.press('Escape');
+      expect(aborts).toEqual([{ kind: 'interrupt-response', target: 'director', ...directorTurn }]);
+      directorRunning = false;
+      await refreshSnapshot();
+      await stopping.waitFor({ state: 'hidden' });
+
       await page.getByRole('button', { name: 'Agents', exact: true }).click();
       const tree = page.locator('#agent-tree');
       const first = tree.getByRole('button', { name: /First run/u });
@@ -3351,30 +3401,60 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await page.keyboard.press('Escape');
       await page.getByRole('region', { name: 'Inbox', exact: true }).waitFor({ state: 'hidden' });
       await page.locator('.inbox-button:focus').waitFor();
-      expect(aborts).toEqual([]);
+      expect(aborts).toHaveLength(1);
       await composer.focus();
       const input = await page.context().newCDPSession(page);
       await input.send('Input.imeSetComposition', { text: '入力中', selectionStart: 3, selectionEnd: 3 });
       await page.keyboard.press('Escape');
-      expect(aborts).toEqual([]);
+      expect(aborts).toHaveLength(1);
       await input.send('Input.imeSetComposition', { text: '', selectionStart: 0, selectionEnd: 0 });
-      await pauseBrowserClock(page);
-      const firstAbort = page.waitForRequest((request) =>
-        request.method() === 'POST' && request.url().endsWith('/api/director/commands') && request.postDataJSON().kind === 'interrupt-response');
+      const firstAbort = waitForInterrupt(alpha.id, 503);
       await composer.press('Escape');
       await firstAbort;
-      await page.getByText('Observed response already ended', { exact: true }).waitFor();
-      expect(await page.getByText('応答の中断要求を受け付けました。', { exact: true }).count()).toBe(0);
-      await page.getByText('Successor is active', { exact: true }).waitFor();
+      const error = page.getByText(currentError, { exact: true });
+      await error.waitFor();
+      await responding.waitFor();
+
+      const staleAbort = waitForInterrupt(alpha.id, 409);
       await composer.press('Escape');
-      await page.getByText('応答の中断要求を受け付けました。', { exact: true }).waitFor();
+      await stopping.waitFor();
+      await error.waitFor({ state: 'hidden' });
+      run = successor;
+      await refreshSnapshot();
+      await page.getByText('Successor is active', { exact: true }).waitFor();
+      const afterStaleAbort = waitForSnapshot(alpha.id);
+      staleManagerInterrupt.release();
+      await staleAbort;
+      await (await afterStaleAbort).finished();
+      expect(await page.getByText(staleError, { exact: true }).count()).toBe(0);
+      await responding.waitFor();
+
+      const stopped = waitForInterrupt(alpha.id, 202);
+      await composer.press('Escape');
+      await stopping.waitFor();
+      run = laterResponse;
+      await refreshSnapshot();
+      await page.getByText('Later response is active', { exact: true }).waitFor();
+      expect(await stopping.count()).toBe(0);
+      await responding.waitFor();
+      const afterAccepted = waitForSnapshot(alpha.id);
+      managerInterrupt.release();
+      await stopped;
+      await (await afterAccepted).finished();
+      expect(await page.locator('#turn-status').getByText(/順番待ち/u).count()).toBe(0);
+      expect(await responding.isVisible()).toBe(true);
+      expect(await stopping.count()).toBe(0);
       expect(aborts).toEqual([
-        { kind: 'interrupt-response', target: alpha.id, operationId: '11111111-1111-4111-8111-111111111111', generation: 1 },
+        { kind: 'interrupt-response', target: 'director', ...directorTurn },
+        { kind: 'interrupt-response', target: alpha.id, ...firstManagerTurn },
+        { kind: 'interrupt-response', target: alpha.id, ...firstManagerTurn },
         { kind: 'interrupt-response', target: alpha.id, ...successor },
       ]);
     } finally {
       releaseSend();
       releaseWorkers();
+      staleManagerInterrupt.release();
+      managerInterrupt.release();
       await closeBrowserFixture(browser, server);
       rmSync(directory, { recursive: true, force: true });
     }

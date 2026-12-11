@@ -35,7 +35,7 @@ import { decodeDirectorImages } from './director-images.js';
 import type { PastedImage } from '../interactive/inlineImagePaste.js';
 import { destination, directorCommand, directorImageCommand, directorImageRequest, DIRECTOR_ID, opaqueId, revision, type AcceptanceResult, type CommandReceipt, type DashboardState, type DirectorOperationResult, type WorkerListing } from './director-api.js';
 import { observeBoardGoals } from './director-board-activity.js';
-import { attachmentTitle, conversationLog, conversationPage, dashboardId, directorInventory, displayBoardProposals, displayInventory, goalMessage, preparedNoticeDisplay, preparedNotices, registrationIssueMessage, runningManagerResponse } from './director-view-data.js';
+import { attachmentTitle, conversationLog, conversationPage, dashboardId, directorInventory, displayBoardProposals, displayInventory, goalMessage, preparedNoticeDisplay, preparedNotices, registrationIssueMessage, interruptibleResponse } from './director-view-data.js';
 import { displayWorkers, workerLog } from './director-workers.js';
 
 const director = { kind: 'daemon' } as const;
@@ -207,7 +207,7 @@ export class DirectorDashboard {
       return this.accept(manager, { kind: input.action === 'pause' ? 'pause_goal' : 'resume_goal', goalId: id, repositoryDirectory }, webOperation);
     }
     if (input.kind === 'interrupt-response') {
-      const response = runningManagerResponse(await this.conversations.read(assignment));
+      const response = interruptibleResponse(await this.conversations.read(assignment));
       if (response?.operationId !== input.operationId || response.generation !== input.generation) {
         throw new DirectorDashboardError(409, '中断対象の応答は現在実行されていません。');
       }
