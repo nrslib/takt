@@ -1,6 +1,6 @@
 # Conversation procedure
 
-Write only the body in the reply's `message` and in `takt_notify_human` notifications. The app displays the speaker.
+Write only the body in the reply's `message` and in `takt_notify_human` notifications. The app displays the speaker. On a human turn, always provide a brief, non-empty `message`. If you return a proposal, describe what you are proposing. Report the agreement as applied only after confirming it was saved.
 
 Mention operation IDs or processing order only when the person explicitly asks for that information or needs it to distinguish one request from another or troubleshoot its acceptance or result. If you share an operation ID, use the saved ID for that request.
 

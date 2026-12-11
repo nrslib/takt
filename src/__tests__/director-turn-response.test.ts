@@ -44,6 +44,7 @@ it.each(['mock', 'codex'] as const)('accepts a notification-only %s event respon
   const output = { message: '', summary: null, proposalAction: null };
   const eventSchema = getDirectorOutputSchema(provider, true);
   expect(() => validateStructuredOutputAgainstSchema(output, eventSchema)).not.toThrow();
+  expect(() => validateStructuredOutputAgainstSchema(output, getDirectorOutputSchema(provider))).toThrow();
   expect(() => validateStructuredOutputAgainstSchema({ message: 'Follow-up', summary }, eventSchema)).toThrow();
   expect(parseDirectorResponse({ ...response, structuredOutput: output }, provider, true)).toEqual(output);
   expect(parseDirectorResponse({ ...response, content: JSON.stringify(output) }, provider, true)).toEqual(output);

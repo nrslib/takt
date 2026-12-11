@@ -14,7 +14,8 @@ const DirectorProposalActionSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('redisplay') }).strict(),
 ]);
 export type DirectorProposalAction = z.infer<typeof DirectorProposalActionSchema>;
-const envelopeSchema = z.object({ message: z.string().min(1), summary: z.unknown(), proposalAction: DirectorProposalActionSchema.nullable() }).strict()
+const humanReplySchema = z.string().min(1).describe('Non-empty reply to the person. The application displays the speaker.');
+const envelopeSchema = z.object({ message: humanReplySchema, summary: z.unknown(), proposalAction: DirectorProposalActionSchema.nullable() }).strict()
   .refine((value) => (value.summary !== null) === (value.proposalAction?.kind === 'create' || value.proposalAction?.kind === 'revise' || value.proposalAction?.kind === 'create_revision'));
 const eventEnvelopeSchema = z.object({
   message: z.string().describe('Reply body for information still to convey. Use an empty string if there is nothing to add. The application displays the speaker.'),
@@ -37,15 +38,13 @@ export function getDirectorOutputSchema(provider: ProviderType, eventTurn?: true
   if (eventTurn) return structuredClone(directorEventOutputSchema);
   const schema = structuredClone(getManagerOutputSchema(provider));
   const root = schema as OutputSchema;
-  const message = root.properties?.message;
-  if (message === undefined) throw new Error('Missing director message output schema');
-  message.description = 'Reply body. The application displays the speaker.';
-  const summary = root.properties?.summary?.anyOf?.find((branch) => branch.type === 'object');
+  if (root.properties === undefined || root.required === undefined) throw new Error('Missing director envelope');
+  root.properties.message = toManagerOutputSchema(humanReplySchema) as OutputSchema;
+  const summary = root.properties.summary?.anyOf?.find((branch) => branch.type === 'object');
   if (summary?.properties === undefined || summary.required === undefined) throw new Error('Missing goal summary output schema');
   summary.properties.managerId = { type: 'string', pattern: '^manager-[a-f0-9]{64}$' };
   summary.properties.repositoryDirectory = { type: 'string' };
   summary.required = [...new Set([...summary.required, 'managerId', 'repositoryDirectory'])];
-  if (root.properties === undefined || root.required === undefined) throw new Error('Missing director envelope');
   root.properties.proposalAction = toManagerOutputSchema(DirectorProposalActionSchema.nullable()) as OutputSchema;
   root.required.push('proposalAction');
   return schema;
