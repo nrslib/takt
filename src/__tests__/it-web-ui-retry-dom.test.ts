@@ -2043,6 +2043,11 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       })()`)).toBe(true);
       expect(await pasteImage()).toBe(false);
       await preview.waitFor();
+      await page.getByRole('button', { name: 'ゴール案を作成', exact: true }).click();
+      await page.getByRole('textbox', { name: '補足コメント', exact: true }).waitFor();
+      await preview.waitFor({ state: 'hidden' });
+      await page.getByRole('button', { name: '戻る', exact: true }).click();
+      await preview.waitFor();
       await vi.waitFor(async () => expect(await page.evaluate("document.querySelector('.composer-image img').naturalWidth")).toBe(1));
       expect(sent).toHaveLength(0);
       await page.getByRole('button', { name: '画像 1 を外す' }).click();
@@ -2326,7 +2331,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
     }
   });
 
-  browserRegressionTest('creates a Director proposal without replacing the draft and verifies lost receipts using GET only', async () => {
+  browserRegressionTest('shows the unconfirmed Director proposal and retries it without replacing the edited comment', async () => {
     const executablePath = browserExecutablePath();
     if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
     const globalConfigDirectory = mkdtempSync(join(tmpdir(), 'takt-browser-unconfirmed-'));
@@ -2353,6 +2358,10 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       let inquiryVisible = true;
       let proposalCreated = false;
       let createId: string | undefined;
+      let creationAttempts = 0;
+      const creationOperationId = randomUUID();
+      const comment = 'Recommend one proposal per issue';
+      const requestText = '/make-goal ' + comment;
       let answerId: string | undefined;
       let messageId: string | undefined;
       let messageAttempts = 0;
@@ -2374,8 +2383,9 @@ describe('Web UI Retry 本番 DOM 経路', () => {
           preparedNotices: [notice],
           conversation: url.searchParams.get('target') === null ? undefined : {
             messages: older ? [{ id: 'older', role: 'assistant', sequence: 20, text: 'Older message' }]
-              : Array.from({ length: 10 }, (_, index) => ({ id: `latest-${index}`, role: 'assistant' as const,
+              : [...Array.from({ length: 10 }, (_, index) => ({ id: `latest-${index}`, role: 'assistant' as const,
                 sequence: 30 + index, text: `Recent message ${index}` })),
+                ...(proposalCreated ? [{ id: creationOperationId, role: 'user' as const, sequence: 40, text: requestText }] : [])],
             next: older ? null : { sequence: 30, reply: true }, running: false, incomplete: false,
             proposals: proposalCreated ? [proposal] : [], proposalDecisionsUnavailable: legacy ? true : undefined,
           },
@@ -2392,8 +2402,9 @@ describe('Web UI Retry 本番 DOM 経路', () => {
         }
         expect(command.clientOperationId).toMatch(/^[a-f0-9-]{36}$/u);
         if (command.kind === 'create-proposal') {
-          expect(command).toEqual({ kind: 'create-proposal', clientOperationId: command.clientOperationId });
-          createId = command.clientOperationId;
+          createId ??= command.clientOperationId;
+          expect(command).toEqual({ kind: 'create-proposal', comment, clientOperationId: createId });
+          if (++creationAttempts === 2) return route.abort('connectionreset');
           // Leave the response open until the browser's own deadline has passed.
           await waitingCreation;
           return;
@@ -2418,7 +2429,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
           creationChecks++;
           if (creationChecks === 1) return route.fulfill({ json: { status: 'unconfirmed' } });
           proposalCreated = true;
-          return route.fulfill({ json: { status: 'accepted', receipt: { operationId: randomUUID() } } });
+          return route.fulfill({ json: { status: 'accepted', receipt: { operationId: creationOperationId } } });
         }
         if (params.get('id') === messageId && params.get('target') === 'director') {
           messageChecks++;
@@ -2492,8 +2503,18 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       expect(createBox.x + createBox.width).toBeLessThan(sendBox.x);
       expect(await create.getAttribute('type')).toBe('button');
       const check = page.getByRole('button', { name: '作成依頼の受付を確認' });
-      const creationRequest = page.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith('/api/director/commands'));
       await create.press('Enter');
+      const commentInput = page.getByRole('textbox', { name: '補足コメント', exact: true });
+      await commentInput.and(page.locator(':focus')).waitFor();
+      expect(commands).toBe(0);
+      await commentInput.fill(comment);
+      await commentInput.press('Escape');
+      expect(await composer.inputValue()).toBe('Unsent Director draft');
+      await create.click();
+      expect(await commentInput.inputValue()).toBe(comment);
+      const creationRequest = page.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith('/api/director/commands'));
+      const request = page.getByRole('button', { name: '作成を依頼', exact: true });
+      await request.click();
       await creationRequest;
       const creating = page.locator('.proposal-creation').getByText('送信中', { exact: true });
       await creating.waitFor();
@@ -2501,19 +2522,36 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       expect(await creating.isVisible()).toBe(true);
       await page.clock.runFor(1);
       await check.waitFor();
-      expect(await create.isDisabled()).toBe(true);
+      const editedComment = 'Include one proposal for every repository';
+      await commentInput.fill(editedComment);
+      const pendingProposal = page.locator('.proposal-creation').getByText('確認する依頼の補足 ' + comment, { exact: true });
+      await pendingProposal.waitFor();
+      expect(await commentInput.inputValue()).toBe(editedComment);
+      expect(await request.isDisabled()).toBe(true);
       await check.click();
       await check.waitFor();
-      expect(await create.isDisabled()).toBe(true);
+      expect(await request.isDisabled()).toBe(true);
       expect(commands).toBe(1);
+      const retryCreation = page.getByRole('button', { name: '同じ作成依頼を再試行', exact: true });
+      const retried = page.waitForRequest((request) => request.method() === 'POST' && request.postDataJSON().kind === 'create-proposal');
+      await retryCreation.click();
+      const retriedRequest = await retried;
+      expect(retriedRequest.postDataJSON()).toEqual({ kind: 'create-proposal', comment, clientOperationId: createId });
+      await check.waitFor();
+      await pendingProposal.waitFor();
+      expect(await commentInput.inputValue()).toBe(editedComment);
+      expect(creationAttempts).toBe(2);
       await check.click();
-      await page.locator('.proposal-creation').getByText('受付済み', { exact: true }).waitFor();
+      await log.getByText(requestText, { exact: true }).waitFor();
+      expect(await page.locator('.proposal-creation').count()).toBe(0);
+      expect(await commentInput.inputValue()).toBe(editedComment);
+      await commentInput.press('Escape');
       expect(await sidebarGoals.isVisible()).toBe(false);
       await goalsList.click();
       await sidebarGoals.getByRole('button', { name: /Created from the button/u }).waitFor();
       await page.keyboard.press('Escape');
       await goalsList.and(page.locator(':focus')).waitFor();
-      expect(await older.isVisible()).toBe(true);
+      expect(await log.getByText(requestText, { exact: true }).isVisible()).toBe(true);
       expect(await composer.inputValue()).toBe('Unsent Director draft');
 
       await page.getByRole('button', { name: '送信', exact: true }).click();
@@ -2547,7 +2585,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       expect(await inbox.getByText('回答待ちの問い合わせはありません。').count()).toBe(0);
       expect(creationChecks).toBe(2);
       expect(answerChecks).toBe(1);
-      expect(commands).toBe(4);
+      expect(commands).toBe(5);
 
       stateUnavailable = false;
       legacy = true;

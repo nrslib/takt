@@ -12,7 +12,8 @@ import { StandaloneInquiryStore } from '../../infra/goals/standalone-inquiries.j
 import { isGoalFinished } from '../../infra/goals/activity.js';
 import { GoalAnswerInputSchema, type GoalAnswerInput, type GoalQuestion } from '../../infra/goals/schema.js';
 import { goalDeletionVersion } from '../director/deleteGoal.js';
-import { directorGoalRequestKind, makeDirectorGoalBatchRequest, makeGoalRequest } from '../manager/goalProposalRequest.js';
+import { MAKE_GOAL_COMMAND } from '../manager/conversationCommands.js';
+import { directorGoalRequestKind, makeDirectorGoalBatchRequest, makeDirectorGoalRequest } from '../manager/goalProposalRequest.js';
 import { globalDaemonConfiguration } from '../daemon/configuration.js';
 import { DaemonRouting } from '../daemon/routing.js';
 import { standaloneInquiries } from '../daemon/conversationProjection.js';
@@ -157,10 +158,13 @@ export class DirectorDashboard {
     const goalRequest = input.kind === 'message' && input.target === DIRECTOR_ID && input.goal === undefined
       && input.preparedNotice === undefined && input.proposalReference === undefined && images === undefined
       ? directorGoalRequestKind(input.text, 'web') : undefined;
+    if (input.kind === 'create-proposal' && input.comment !== undefined) {
+      return this.accept(director, makeDirectorGoalBatchRequest(`${MAKE_GOAL_COMMAND} ${input.comment}`), webOperation);
+    }
     if (input.kind === 'create-proposal' || goalRequest === 'single') {
       const directory = await resolveDaemonConfigDirectory(this.configDirectory);
       const { language = 'en' } = await globalDaemonConfiguration(directory);
-      return this.accept(director, makeGoalRequest(language), webOperation);
+      return this.accept(director, makeDirectorGoalRequest(language), webOperation);
     }
     if (input.kind === 'message' && input.target === DIRECTOR_ID && input.goal === undefined) {
       if (goalRequest === 'batch') return this.accept(director, makeDirectorGoalBatchRequest(input.text), webOperation);

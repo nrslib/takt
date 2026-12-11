@@ -21,7 +21,7 @@ import * as conversationFrames from '../features/daemon/conversationFrames.js';
 import { ConversationRequestSchema } from '../features/daemon/conversationRequests.js';
 import { TaskDispatcher } from '../features/daemon/taskDispatcher.js';
 import * as proposalFormalVerification from '../features/manager/proposalFormalVerification.js';
-import { makeGoalRequest } from '../features/manager/goalProposalRequest.js';
+import { makeDirectorGoalRequest } from '../features/manager/goalProposalRequest.js';
 import { ConversationReadMetadataSchema } from '../features/manager/conversationTransferReceiver.js';
 import { ConversationIpcClient } from '../features/manager/conversationIpcClient.js';
 import type { PreparedConversationRuntime } from '../features/manager/conversationRuntime.js';
@@ -745,7 +745,7 @@ it('keeps a Web storage error and queued disk-only receipt unconfirmed without r
 });
 
 it('uses a dedicated proposal creation command and saves the empty redisplay reply once', async () => {
-  const expected = makeGoalRequest('en');
+  const expected = makeDirectorGoalRequest('en');
   const submit = vi.spyOn(fixture.input, 'submit');
   const text = 'Show the empty proposal list';
   proposalResponses.set(text, { summary: null, proposalAction: { kind: 'redisplay' } });
@@ -753,7 +753,11 @@ it('uses a dedicated proposal creation command and saves the empty redisplay rep
     const creation = await api('commands', { kind: 'create-proposal' });
     expect(creation.status, await creation.clone().text()).toBe(202);
     expect(submit).toHaveBeenLastCalledWith(expect.objectContaining({ command: { ...expected, inheritAgentOverrides: true } }));
+    const creationId = z.object({ operationId: z.uuid() }).parse(await creation.json()).operationId;
     await fixture.settled();
+    expect((await json('state?target=director')).conversation.messages).toContainEqual(expect.objectContaining({
+      id: creationId, role: 'user', text: expected.text,
+    }));
     const typed = await api('commands', { kind: 'message', target: 'director', text: '/make-goal' });
     expect(typed.status, await typed.clone().text()).toBe(202);
     expect(submit).toHaveBeenLastCalledWith(expect.objectContaining({ command: { ...expected, inheritAgentOverrides: true } }));
@@ -774,7 +778,7 @@ it('uses a dedicated proposal creation command and saves the empty redisplay rep
   }
 });
 
-it.each(['Web', 'TUI'] as const)('saves six independent Director proposals in one %s request without overwriting an existing draft', async (port) => {
+it.each(['Web composer', 'Web command', 'TUI'] as const)('saves six independent Director proposals in one %s request without overwriting an existing draft', async (port) => {
   const request = '/make-goal おすすめを1 Issueにつき1案';
   const managerId = conversationId(manager(repository));
   const summary = { managerId, repositoryDirectory: repository, objective: 'Existing draft',
@@ -792,10 +796,16 @@ it.each(['Web', 'TUI'] as const)('saves six independent Director proposals in on
   expect(before.proposals).toHaveLength(1);
   proposalResponses.set(request, { summary: null, proposalAction: { kind: 'create_batch', summaries } });
 
-  if (port === 'Web') {
-    const accepted = await api('commands', { kind: 'message', target: 'director', text: request, clientOperationId: randomUUID() });
+  if (port !== 'TUI') {
+    const accepted = await api('commands', port === 'Web composer'
+      ? { kind: 'create-proposal', comment: 'おすすめを1 Issueにつき1案', clientOperationId: randomUUID() }
+      : { kind: 'message', target: 'director', text: request, clientOperationId: randomUUID() });
     expect(accepted.status, await accepted.clone().text()).toBe(202);
+    const { operationId } = z.object({ operationId: z.uuid() }).parse(await accepted.json());
     await fixture.settled();
+    expect((await json('state?target=director')).conversation.messages).toContainEqual(expect.objectContaining({
+      id: operationId, role: 'user', text: request,
+    }));
   } else {
     const polling = vi.spyOn(tui, 'refresh').mockResolvedValue(undefined);
     const app = render(createElement(DirectorView, { client: tui, startedAt: Date.now(), lang: 'en', onExit() {} }));

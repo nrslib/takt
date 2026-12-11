@@ -6,6 +6,10 @@ export function makeGoalRequest(language: 'ja' | 'en'): Extract<ConversationComm
   return { kind: 'message', text: getLabel('manager.goSummaryRequest', language), display: false, requestProposal: true };
 }
 
+export function makeDirectorGoalRequest(language: 'ja' | 'en'): Extract<ConversationCommand, { kind: 'message' }> {
+  return { kind: 'message', text: getLabel('director.requestGoalProposal', language), requestProposal: true };
+}
+
 export function directorGoalRequestKind(text: string, port: 'tui' | 'web' | 'slack'): 'single' | 'batch' | undefined {
   const trimmed = text.trim();
   const boundary = trimmed.search(/\s/u);
