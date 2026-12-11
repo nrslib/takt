@@ -2331,7 +2331,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
     }
   });
 
-  browserRegressionTest('keeps the Director draft and resolves an unconfirmed proposal request with the same operation ID', async () => {
+  browserRegressionTest('shows the unconfirmed Director proposal and retries it without replacing the edited comment', async () => {
     const executablePath = browserExecutablePath();
     if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
     const globalConfigDirectory = mkdtempSync(join(tmpdir(), 'takt-browser-unconfirmed-'));
@@ -2522,6 +2522,11 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       expect(await creating.isVisible()).toBe(true);
       await page.clock.runFor(1);
       await check.waitFor();
+      const editedComment = 'Include one proposal for every repository';
+      await commentInput.fill(editedComment);
+      const pendingProposal = page.locator('.proposal-creation').getByText('確認する依頼の補足 ' + comment, { exact: true });
+      await pendingProposal.waitFor();
+      expect(await commentInput.inputValue()).toBe(editedComment);
       expect(await request.isDisabled()).toBe(true);
       await check.click();
       await check.waitFor();
@@ -2530,12 +2535,17 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       const retryCreation = page.getByRole('button', { name: '同じ作成依頼を再試行', exact: true });
       const retried = page.waitForRequest((request) => request.method() === 'POST' && request.postDataJSON().kind === 'create-proposal');
       await retryCreation.click();
-      await retried;
+      const retriedRequest = await retried;
+      expect(retriedRequest.postDataJSON()).toEqual({ kind: 'create-proposal', comment, clientOperationId: createId });
       await check.waitFor();
+      await pendingProposal.waitFor();
+      expect(await commentInput.inputValue()).toBe(editedComment);
       expect(creationAttempts).toBe(2);
       await check.click();
       await log.getByText(requestText, { exact: true }).waitFor();
       expect(await page.locator('.proposal-creation').count()).toBe(0);
+      expect(await commentInput.inputValue()).toBe(editedComment);
+      await commentInput.press('Escape');
       expect(await sidebarGoals.isVisible()).toBe(false);
       await goalsList.click();
       await sidebarGoals.getByRole('button', { name: /Created from the button/u }).waitFor();

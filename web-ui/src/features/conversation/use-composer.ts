@@ -53,6 +53,8 @@ export function useComposer(scope: string | null, target: string | null, context
   const draft = scope === null ? EMPTY_DRAFT : drafts.get(scope) ?? EMPTY_DRAFT;
   const delivery = scope === null ? undefined : deliveries.get(scope);
   const proposalDelivery = deliveries.get(CREATE_PROPOSAL);
+  const pendingProposalComment = (proposalDelivery?.phase === 'unconfirmed' || proposalDelivery?.phase === 'checking')
+    && proposalDelivery.command.kind === 'create-proposal' ? proposalDelivery.command.comment ?? '' : undefined;
   const canSend = available && scope !== null && (draft.text.trim() !== '' || draft.images.length !== 0) && permitsSend(delivery);
   const canCreate = creationAvailable && allowMakeProposal && permitsSend(proposalDelivery);
   const pendingDraft = delivery !== undefined && 'attempt' in delivery ? delivery.attempt.draft : undefined;
@@ -235,6 +237,7 @@ export function useComposer(scope: string | null, target: string | null, context
       ...proposalDraft,
       canSend: canCreate,
       status: statusOf(proposalDelivery),
+      pendingComment: pendingProposalComment,
       onOpen() {
         if (canCreate) setProposalDraft((current) => ({ ...current, open: true }));
       },

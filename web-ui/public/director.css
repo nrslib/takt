@@ -275,6 +275,7 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
 }
 .composer .primary { margin-inline-start: auto; }
 .proposal-creation { display: grid; gap: 6px; }
+.proposal-request-comment { max-height: 4.5em; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; }
 .chat-tools { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 0 var(--space) 10px; border-bottom: 1px solid var(--rule); }
 .chat-tools summary { width: 100%; font-size: 13px; }
 .goal-context { display: inline-flex; align-items: baseline; vertical-align: top; gap: 8px; width: calc(100% - 1.15em); }

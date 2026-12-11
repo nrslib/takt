@@ -209,13 +209,16 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
             </button>
           </div>
           {proposal !== undefined && proposal.status !== '' && <div className="proposal-creation">
-              <p className="small" role="status">{proposal.status}</p>
-              <div className="scope">
-                {proposal.onRecheck !== undefined && <button type="button" onClick={proposal.onRecheck}>作成依頼の受付を確認</button>}
-                {proposal.onRetry !== undefined && <button type="button" onClick={proposal.onRetry}>同じ作成依頼を再試行</button>}
-                {proposal.onRelease !== undefined && <button type="button" onClick={proposal.onRelease}>{RELEASE_UNCONFIRMED_LABEL}</button>}
-              </div>
-            </div>}
+            <p className="small" role="status">{proposal.status}</p>
+            {proposal.pendingComment !== undefined && <p className="small proposal-request-comment">
+              確認する依頼の補足{'\n'}{proposal.pendingComment === '' ? '補足なし' : proposal.pendingComment}
+            </p>}
+            <div className="scope">
+              {proposal.onRecheck !== undefined && <button type="button" onClick={proposal.onRecheck}>作成依頼の受付を確認</button>}
+              {proposal.onRetry !== undefined && <button type="button" onClick={proposal.onRetry}>同じ作成依頼を再試行</button>}
+              {proposal.onRelease !== undefined && <button type="button" onClick={proposal.onRelease}>{RELEASE_UNCONFIRMED_LABEL}</button>}
+            </div>
+          </div>}
           <button type="button" className="composer-resize" aria-label="入力欄の高さを調整（上下キー）"
             onKeyDown={(event) => {
               const height = editor.current?.offsetHeight;
