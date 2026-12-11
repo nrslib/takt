@@ -1,9 +1,7 @@
 import { execFileSync } from 'node:child_process';
-import { isLinuxProcessStartTime } from '../processIdentity.js';
+import { isLinuxProcessStartTime, PS_START } from '../processIdentity.js';
 import { readLinuxProcessIdentity } from './linuxProcessIdentity.js';
 import type { ProcessIdentity } from './process.js';
-
-const PS_START = /^(Sun|Mon|Tue|Wed|Thu|Fri|Sat) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) +([1-9]|[12]\d|3[01]) ([01]\d|2[0-3]):([0-5]\d):([0-5]\d) ([1-9]\d{3})$/;
 
 function isPsStartTime(value: string): boolean {
   return PS_START.exec(value)?.[0] === value;

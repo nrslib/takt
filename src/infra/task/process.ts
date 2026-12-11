@@ -3,7 +3,7 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { isLinuxProcessStartTime } from '../processIdentity.js';
+import { isLinuxProcessStartTime, PS_START } from '../processIdentity.js';
 import { readLinuxProcessIdentity } from './linuxProcessIdentity.js';
 import { getTaskProcessIdentity, hasTaskProcessIdentityMismatch } from './taskProcessIdentity.js';
 import { isWindowsProcessStartTime, readWindowsProcessIdentity } from './windowsProcessIdentity.js';
@@ -43,7 +43,7 @@ function readDarwinProcessIdentity(pid: number): ProcessIdentity | undefined {
     encoding: 'utf8', shell: false, timeout: 1_000, stdio: ['ignore', 'pipe', 'ignore'],
     env: { ...process.env, LC_ALL: 'C', TZ: 'UTC0' },
   }).trim();
-  const match = /^(Sun|Mon|Tue|Wed|Thu|Fri|Sat) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) +([1-9]|[12]\d|3[01]) ([01]\d|2[0-3]):([0-5]\d):([0-5]\d) ([1-9]\d{3})$/.exec(output);
+  const match = PS_START.exec(output);
   if (match === null) return undefined;
   const month = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'].indexOf(match[2]!);
   const date = calendarDate(Number(match[7]), month, Number(match[3]));

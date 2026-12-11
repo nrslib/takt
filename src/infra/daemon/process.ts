@@ -5,12 +5,10 @@ import { resolveWindowsPowerShellExecutablePathAsync } from '../../shared/utils/
 import { AsyncCommand, validateCommand } from './command.js';
 import { hasCode, readPrivateFile } from './privateFile.js';
 import { ioScope } from './io.js';
-import { isLinuxProcessStartTime, parseLinuxProcessIdentity } from '../processIdentity.js';
+import { isLinuxProcessStartTime, parseLinuxProcessIdentity, PS_START } from '../processIdentity.js';
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-const PS_START = /^(Sun|Mon|Tue|Wed|Thu|Fri|Sat) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) +([1-9]|[12]\d|3[01]) ([01]\d|2[0-3]):([0-5]\d):([0-5]\d) ([1-9]\d{3})$/;
-
 async function psStart(pid: number, options: IoOptions): Promise<string | undefined> {
   const result = await new AsyncCommand().run({ executable: '/bin/ps', args: ['-p', String(pid), '-o', 'lstart='],
     cwd: '/', env: { ...process.env, LC_ALL: 'C', LANG: 'C', TZ: 'UTC0' }, maxOutputBytes: 4096 }, options);

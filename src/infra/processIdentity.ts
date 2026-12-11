@@ -1,4 +1,5 @@
 const LINUX_START_TIME = /^linux-start-v3:([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}):(0|[1-9]\d*)$/;
+export const PS_START = /^(Sun|Mon|Tue|Wed|Thu|Fri|Sat) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) +([1-9]|[12]\d|3[01]) ([01]\d|2[0-3]):([0-5]\d):([0-5]\d) ([1-9]\d{3})$/;
 
 export function isLinuxProcessStartTime(value: string): boolean {
   const match = LINUX_START_TIME.exec(value);
