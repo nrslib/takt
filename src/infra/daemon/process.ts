@@ -5,6 +5,7 @@ import { resolveWindowsPowerShellExecutablePathAsync } from '../../shared/utils/
 import { AsyncCommand, validateCommand } from './command.js';
 import { hasCode, readPrivateFile } from './privateFile.js';
 import { ioScope } from './io.js';
+import { isLinuxProcessStartTime, parseLinuxProcessIdentity } from '../processIdentity.js';
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -25,12 +26,9 @@ export async function readProcessOwner(pid: number, options: IoOptions): Promise
     const boot = (await readPrivateFile('/proc/sys/kernel/random/boot_id', 4096))?.toString('utf8').trim();
     const stat = (await readPrivateFile(`/proc/${pid}/stat`, 16 * 1024))?.toString('utf8');
     options.signal.throwIfAborted();
-    if (boot === undefined || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(boot)
-      || stat === undefined || !stat.startsWith(`${pid} (`)) return undefined;
-    const end = stat.lastIndexOf(')');
-    const ticks = stat.slice(end + 1).trim().split(/\s+/)[19];
-    if (end < 0 || ticks === undefined || !/^(0|[1-9]\d*)$/.test(ticks) || BigInt(ticks) > 0xffffffffffffffffn) return undefined;
-    return { pid, startTime: `linux-start-v3:${boot}:${ticks}` };
+    if (boot === undefined || stat === undefined) return undefined;
+    const identity = parseLinuxProcessIdentity(pid, boot, stat);
+    return identity === undefined ? undefined : { pid, ...identity };
   }
   if (process.platform === 'darwin') {
     const value = await psStart(pid, options);
@@ -62,10 +60,14 @@ export async function observeProcess(owner: ProcessOwner, options: IoOptions): P
     if (!Number.isSafeInteger(owner.pid) || owner.pid <= 0 || owner.startTime === '') throw new Error('Invalid process owner');
     if (isMissing(owner.pid)) return { kind: 'dead' };
     if (owner.startTime === null) return { kind: 'unknown', reason: 'Process start time unavailable' };
+    // A saved Linux lstart cannot be safely mapped to start ticks after a clock correction.
+    if (process.platform === 'linux' && !isLinuxProcessStartTime(owner.startTime)) {
+      return { kind: 'unknown', reason: 'Unrecognized process identity format' };
+    }
     const bounded = { signal: scope.signal, timeoutMs: options.timeoutMs };
     let current: Awaited<ReturnType<typeof readProcessOwner>>;
-    // tasks.yaml の既存 run は ps の表示形式を保存している。
-    if (PS_START.test(owner.startTime) && (process.platform === 'darwin' || process.platform === 'linux')) {
+    // macOS tasks.yaml records retain the ps display format.
+    if (PS_START.test(owner.startTime) && process.platform === 'darwin') {
       const startTime = await psStart(owner.pid, bounded);
       if (startTime !== undefined) current = { pid: owner.pid, startTime };
     } else current = await readProcessOwner(owner.pid, bounded);
@@ -73,10 +75,7 @@ export async function observeProcess(owner: ProcessOwner, options: IoOptions): P
     if (current === undefined) return isMissing(owner.pid) ? { kind: 'dead' } : { kind: 'unknown', reason: 'Process identity unavailable' };
     if (current.startTime === owner.startTime) return { kind: 'alive', owner: current };
     const format = (value: string): string => {
-      if (/^linux-start-v3:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}:(0|[1-9]\d*)$/.test(value)) {
-        const ticks = value.slice(value.lastIndexOf(':') + 1);
-        return BigInt(ticks) <= 0xffffffffffffffffn ? 'linux' : 'unknown';
-      }
+      if (isLinuxProcessStartTime(value)) return 'linux';
       if (/^darwin-start-v2:[1-9]\d*$/.test(value) && Number.isSafeInteger(Number(value.slice('darwin-start-v2:'.length)))) return 'darwin';
       if (PS_START.test(value)) return 'ps';
       if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{7}Z$/.test(value) && !Number.isNaN(Date.parse(value))) return 'windows';
