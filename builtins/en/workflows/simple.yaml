@@ -223,6 +223,14 @@ steps:
         next: remediation
 
   - name: remediation
+    input_reports:
+      - from_step: follow-up-review
+        fallback_from_step: review
+        prefer_latest: true
+        reports: [coding-review.md]
+      - from_step: supervise
+        reports: [supervisor-validation.md]
+        optional_if_unrun: true
     uses: review-remediation
     with:
       plan_policy:

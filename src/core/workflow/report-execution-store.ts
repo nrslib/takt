@@ -253,6 +253,17 @@ export class ReportExecutionStore {
     return this.read()?.executions.filter((entry) => entry.identity === identity) ?? [];
   }
 
+  latestExecution(identity: string): (ReportExecutionMetadata & { readonly completed: boolean }) | undefined {
+    if (this.isInheritedProducer(identity)) {
+      const inherited = this.inherited.get(identity);
+      const fixed = inherited === undefined ? undefined : [...inherited.values()].find((report) => report.fixed !== undefined)?.fixed;
+      return fixed === undefined ? undefined : { ...fixed.execution, completed: true };
+    }
+    const state = this.read();
+    const latest = state?.executions.filter((entry) => entry.identity === identity).at(-1);
+    return latest === undefined ? undefined : { ...reportExecutionMetadata(state!.lineage, latest), completed: latest.completed };
+  }
+
   current(identity: string, reportName: string): {
     content: string;
     path: string;

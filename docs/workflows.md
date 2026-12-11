@@ -999,6 +999,8 @@ An agent step, `workflow_call`, or parallel parent/sub-step can declare report i
 
 `fallback_from_step` selects a completed report from another step with the same report contract only while `from_step` has not run. An incomplete or missing report after the primary source starts still fails. `previous_only: true` with the consumer's own step as `from_step` selects the latest completed report before the current execution. It marks an absent previous version as unavailable. `previous_only` requires explicit report names and cannot be combined with `fallback_from_step` or `optional_if_unrun`.
 
+Add `prefer_latest: true` together with `fallback_from_step` to select the most recently started execution of either producer within the current workflow call scope. This includes a new initial review after replanning, even when a follow-up review ran earlier. Selection uses the shared execution sequence, including saved metadata for inherited fixed versions. Missing execution order fails instead of being inferred from timestamps or report bodies. If the selected latest execution is incomplete or lacks a required report, the input fails rather than using an older completed version. Without `prefer_latest`, the existing primary-first fallback behavior is unchanged.
+
 Multiple producers can be declared as a nonempty array. The single-object form remains supported. Each entry independently applies `optional_if_unrun` and `history`:
 
 ```yaml
