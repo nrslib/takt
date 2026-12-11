@@ -454,6 +454,7 @@ director:
   registrationCompleted: "Manager registration result ({kind}): {ids}"
   registrationFailed: "Manager registration failed. Automatic retry is disabled. {reason}\nSaved IDs: {ids}"
   dismissProposal: "Dismiss proposal"
+  requestGoalProposal: "Please create a goal proposal."
   proposalCreated: "Goal proposal created: {id} (v{revision}): {objective}"
   proposalUpdated: "Goal proposal updated: {id} (v{revision}): {objective}"
   slackStatuses:

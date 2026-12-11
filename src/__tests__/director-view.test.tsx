@@ -265,7 +265,7 @@ it.each(['ja', 'en'] as const)('requests single or batch Director goal proposals
     { kind: 'message', text: '`/make-goal`' },
     { kind: 'message', text: '/make-goal please', requestProposal: true, requestProposalBatch: true },
     { kind: 'message', text: '/make' },
-    { kind: 'message', text: getLabel('manager.goSummaryRequest', lang), display: false, requestProposal: true },
+    { kind: 'message', text: getLabel('director.requestGoalProposal', lang), requestProposal: true },
   ]));
 });
 
@@ -282,7 +282,7 @@ it('completes /make-goal with Tab and waits for Enter to request a Director prop
   app.stdin.write('\r');
 
   await vi.waitFor(() => expect(client.commands()).toEqual([
-    { kind: 'message', text: getLabel('manager.goSummaryRequest', 'en'), display: false, requestProposal: true },
+    { kind: 'message', text: getLabel('director.requestGoalProposal', 'en'), requestProposal: true },
   ]));
 });
 

@@ -454,6 +454,7 @@ director:
   registrationCompleted: "manager の登録結果（{kind}）: {ids}"
   registrationFailed: "manager の登録に失敗しました。自動再試行は行いません。{reason}\n保存済み ID: {ids}"
   dismissProposal: "登録案を取り下げる"
+  requestGoalProposal: "ゴール案を作成してください。"
   proposalCreated: "ゴール案を作りました: {id} (v{revision}): {objective}"
   proposalUpdated: "ゴール案を更新しました: {id} (v{revision}): {objective}"
   slackStatuses:
