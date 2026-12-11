@@ -117,6 +117,10 @@ export type PreparedNotice = {
   pullRequest?: { url: string; number: number };
 };
 export type RunningResponse = { operationId: string; generation: number };
+export type ResponseActivity = {
+  label?: string;
+  events: readonly { label: string; at: number }[];
+};
 export type ConversationPage = {
   preparedNotices?: readonly PreparedNotice[];
   messages: readonly HistoryEntry[];
@@ -126,6 +130,7 @@ export type ConversationPage = {
   incomplete: boolean;
   queuedMessages?: number;
   runningResponse?: RunningResponse;
+  responseActivity?: ResponseActivity;
   quintProposalVerification?: true;
   proposalIssueChoice?: true;
   proposalDiscussion?: true;

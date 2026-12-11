@@ -2484,6 +2484,72 @@ it('pauses, resumes and pauses an authorized goal using a distinct durable recei
   expect((await store.get(goal.id)).executionStatus).toBe('paused');
 });
 
+it('shows two recent Director actions during the same response, with no raw tool data', async () => {
+  const gate = deferred<void>();
+  executionGate = gate.promise;
+  const path = 'state?target=director';
+  try {
+    const accepted = await api('commands', { kind: 'message', target: 'director', text: 'What is happening?' });
+    expect(accepted.status).toBe(202);
+    await fixture.executing(1);
+    const turn = await vi.waitFor(async () => {
+      const { conversation } = await json(path);
+      expect(conversation.runningResponse).toBeDefined();
+      return { conversationId: conversationId(director), ...conversation.runningResponse! };
+    });
+    const signal = new AbortController().signal;
+    const context = { operationId: turn.operationId, generation: turn.generation, callId: randomUUID() };
+    const tell = 'takt_tell_manager';
+    const start = (id: string, tool: string) => fixture.conversations.progress(turn, { kind: 'tool_event', eventId: `${id}-start`, event: {
+      type: 'tool_use', data: { id, tool, input: { private: 'tool input is private' } }, toolActivity: context,
+    } }, signal);
+    const finish = (id: string, content: string) => fixture.conversations.progress(turn, { kind: 'tool_event', eventId: `${id}-end`, event: {
+      type: 'tool_result', data: { id, content, isError: false }, toolActivity: context,
+    } }, signal);
+    const at = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(at);
+    try {
+      await start('goals', 'mcp__takt_director__takt_list_goals');
+      await start('github', 'takt_get_github_item');
+      await finish('github', '{"kind":"assigned","managerIds":["private-manager"]}');
+    } finally {
+      clock.mockRestore();
+    }
+    await vi.waitFor(async () => expect((await json(path)).conversation.responseActivity?.events).toEqual([
+      { at, label: 'GitHubの状況を確認中' },
+      { at, label: 'GitHubの確認処理が終了' },
+    ]));
+
+    await start('notice', 'takt_notify_human');
+    await finish('notice', '{"saved":false,"message":"tool result is private"}');
+    await start('manager', tell);
+    await fixture.conversations.progress(turn, { kind: 'tool', tool: tell }, signal);
+
+    await vi.waitFor(async () => {
+      const { conversation } = await json(path);
+      expect(conversation.responseActivity).toEqual({ label: '担当Managerに依頼中', events: [
+        { at: expect.any(Number), label: 'お知らせの処理が終了' },
+        { at: expect.any(Number), label: '担当Managerに依頼中' },
+      ] });
+    });
+    await finish('manager', '{"kind":"accepted"}');
+    await finish('unknown', 'result arrived without start');
+    await fixture.conversations.progress(turn, { kind: 'responding' }, signal);
+    await vi.waitFor(async () => expect((await json(path)).conversation.responseActivity).toEqual({
+      label: '返答を作成中', events: [
+        { at: expect.any(Number), label: '担当Managerへの依頼の受付結果が返りました' },
+        { at: expect.any(Number), label: '処理が終了' },
+      ],
+    }));
+    expect((await json(`${path}&beforeSequence=1&beforeRole=user`)).conversation.responseActivity).toBeUndefined();
+    gate.resolve();
+    await fixture.settled();
+    expect((await json(path)).conversation.responseActivity).toBeUndefined();
+  } finally {
+    gate.resolve();
+  }
+});
+
 it.each(['Manager', 'Director'])('shows queued %s messages and interrupts only the observed response, preserving its input in the next turn', async (role) => {
   const id = conversationId(role === 'Manager' ? manager(repository) : director);
   const target = role === 'Manager' ? id : 'director';

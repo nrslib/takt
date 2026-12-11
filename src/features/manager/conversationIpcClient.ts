@@ -67,6 +67,12 @@ export class ConversationIpcClient {
     private readonly options?: ConversationIpcClientOptions) {}
 
   getSnapshot = (): ConversationClientSnapshot => this.view;
+  activityFor(snapshot: ConversationClientSnapshot) {
+    const running = snapshot.state?.running;
+    const { activity } = this;
+    return this.view.connection === 'connected' && running !== undefined && running !== null
+      && activity?.operationId === running.operationId && activity.generation === running.generation ? activity.activity : undefined;
+  }
   get features() { return this.socket === undefined ? undefined : conversationFeatures(this.socket); }
   get snapshotInProgress(): boolean { return this.read !== undefined; }
   subscribe = (listener: () => void): (() => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
