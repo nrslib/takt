@@ -10,7 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
-- When a parallel step retries on a fallback provider after one sub-step hits a rate limit, sub-steps that already finished keep their results and are not run again. Their `auto_routing` pool models are no longer raised by one tier. When a live intervention instruction is delivered to the retry, every sub-step runs again so that all of them receive it.
+- When a parallel step retries on a fallback provider after one sub-step hits a rate limit, sub-steps that already finished keep their results and are not run again. Their `auto_routing` pool models are no longer raised by one tier. When a live intervention instruction is delivered to the retry, every sub-step runs again so that all of them receive it (#2232).
 
 ## [0.79.0] - 2026-12-05
 
