@@ -468,6 +468,8 @@ director:
   patrolFailed: "Director patrol failed"
   projectUnreadable: "Director could not read a project"
   description: "Open the director conversation TUI"
+  humanInquiryReminder: "I’ll wait for your answer. Reply in the Web Inbox or press Ctrl+R in the Director TUI."
+  standaloneInquiryReminder: "I’ll wait for your answer. Reply in the Web Inbox or press Ctrl+R in the assigned Manager’s TUI."
   pendingQuestions: "Pending questions: {count}"
   author: "Director"
   managerAuthor: "Manager"

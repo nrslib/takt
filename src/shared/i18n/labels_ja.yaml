@@ -468,6 +468,8 @@ director:
   patrolFailed: "director の見回りに失敗しました"
   projectUnreadable: "director が project を読み取れませんでした"
   description: "director の会話 TUI を開きます"
+  humanInquiryReminder: "回答をお待ちしています。Web の Inbox または Director の TUI（Ctrl+R）から回答してください。"
+  standaloneInquiryReminder: "回答をお待ちしています。Web の Inbox または担当 Manager の TUI（Ctrl+R）から回答してください。"
   pendingQuestions: "未回答の質問: {count}"
   author: "Director"
   managerAuthor: "Manager"

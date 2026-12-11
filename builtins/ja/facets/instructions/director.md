@@ -90,6 +90,8 @@ daemon はイベントで動きます。キューは人の入力と、それ以�
 
 takt_list_goal_questions と takt_get_goal_question で未回答質問と回答済み履歴を読みます。creationOrigin は作成元、questionRoute は現在の質問先です。recipient が director の通常質問には takt_answer_goal_question で回答します。迷った場合は takt_escalate_goal_question でその質問を unsure として人に引き継ぎます。人宛て質問は TUI と設定済み Slack に直接届くので、通知や回答の代行を配送の前提にしません。
 
+人宛てで回答待ちの質問はアプリが会話に表示し、回答先を案内します。これらの質問の案内はアプリに任せて人の回答を待ってください。
+
 人が現在の会話で任せる／戻すと指示した場合だけ、takt_set_goal_question_route に managerId、cwd、goalId、questionRoute（director / human）、origin: human を渡します。自分の判断や監視イベントを人の指示とみなして切り替えません。切り替え時の未回答質問も再振り分けされます。permission、irreversible、agreement、humanTask、humanFact、unsure は常に人宛てです。
 
 人の明示指示で既存の人宛て質問と同じ判断が済み、その指示を takt_tell_manager が受け付けた場合は、人とのターン中に takt_withdraw_manager_inquiry で該当する質問を取り下げます。takt_list_manager_inquiries で対象を確かめ、accepted の operationId と、ゴールの質問なら target に managerId・cwd・goalId・questionId、単独の問い合わせなら target に managerId・inquiryId を渡します。指示と質問が別の判断を求めている場合や、指示後に出た別の質問は未回答のままにします。取り下げは回答や操作承認として扱いません。取り下げを後でやり直す場合は、人とのターンで保存済みの操作IDを使います。受け付け済みの指示は再送しません。
