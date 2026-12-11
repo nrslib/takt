@@ -251,12 +251,13 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
   const modal = selection.selection !== null || questionInput || inventory.navigation !== null || proposals.navigation !== null;
   const proposalAttachment = modal || deletion.confirmation !== null ? null : proposalDiscussion.target;
   const promptRows = Math.min(MAX_VISIBLE_ROWS, layoutPromptRows(visibleEditor.text, visibleEditor.cursor, width).rows.length);
-  const fullHint = getLabel('director.inputHint', lang);
+  const inquiryHint = { count: pendingQuestionCount > 0 ? `(${pendingQuestionCount})` : '' };
+  const fullHint = getLabel('director.inputHint', lang, inquiryHint);
   const promptHint = discussion !== null ? getLabel('manager.discussionHint', lang)
-    : measureWidth(fullHint) <= columns ? fullHint : getLabel('director.compactInputHint', lang);
+    : measureWidth(fullHint) <= columns ? fullHint : getLabel('director.compactInputHint', lang, inquiryHint);
   const shortcutHints = layoutShortcutHints(promptHint, columns);
   const showShortcuts = deletion.confirmation === null && (discussion !== null || !modal);
-  const statusRows = Number(queued > 0) + Number(pendingQuestionCount > 0) + (active ? 2 : 0);
+  const statusRows = Number(queued > 0) + (active ? 2 : 0);
   const snapshotError = snapshot.error === null ? null : toDisplayText(snapshot.error);
   const interruptionNotice = snapshot.state?.interrupted ? getLabel('manager.conversation.interrupted', lang) : null;
   const toolHeight = tools.height(modal ? 0 : Math.max(1, rows - promptRows - 2 - (showShortcuts ? shortcutHints.height : 0)
@@ -424,9 +425,6 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
     {interruptionNotice !== null && <Text>{interruptionNotice}</Text>}
     {tools.state.expanded && toolHeight > 0 && <ToolActivityView page={tools.page(toolHeight)} state={tools.state} labels={tools.labels} height={toolHeight} />}
     {queued > 0 && <Text dimColor wrap="truncate-end">{getLabel('tui.ui.queuedCount', lang, { count: String(queued) })}</Text>}
-    {pendingQuestionCount > 0 && <Text dimColor wrap="truncate-end">
-      {getLabel('director.pendingQuestions', lang, { count: String(pendingQuestionCount) })}
-    </Text>}
     {active && <Box flexDirection="column" marginBottom={1}>
       <StatusLine busy={active} label={statusLabel} streamed="" />
     </Box>}

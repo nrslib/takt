@@ -470,11 +470,10 @@ director:
   description: "Open the director conversation TUI"
   humanInquiryReminder: "I’ll wait for your answer. Reply in the Web Inbox or press Ctrl+R in the Director TUI."
   standaloneInquiryReminder: "I’ll wait for your answer. Reply in the Web Inbox or press Ctrl+R in the assigned Manager’s TUI."
-  pendingQuestions: "Pending questions: {count}"
   author: "Director"
   managerAuthor: "Manager"
-  inputHint: "Enter Send  Ctrl+P Proposals  Ctrl+R Q&A  Ctrl+G Goals  Ctrl+L Mgr  Ctrl+O History  Ctrl+C Exit"
-  compactInputHint: "↵ Send  ^P Proposals  ^R Q&A  ^G Goals  ^L Mgr  ^O History  ^C Exit"
+  inputHint: "Enter Send  Ctrl+P Proposals  Ctrl+R Q&A{count}  Ctrl+G Goals  Ctrl+L Mgr  Ctrl+O History  Ctrl+C Exit"
+  compactInputHint: "↵ Send  ^P Proposals  ^R Q&A{count}  ^G Goals  ^L Mgr  ^O History  ^C Exit"
   proposals:
     title: "Goal proposals"
     empty: "There are no pending proposals."
