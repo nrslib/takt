@@ -1,23 +1,12 @@
 import { createHash } from 'node:crypto';
-import { z } from 'zod/v4';
 import type { EventInput, WatchObservation } from '../../../core/daemon/events.js';
 import type { DaemonIngress } from '../../../core/daemon/ports.js';
-
-const directorInquiryState = z.object({
-  pendingInquiries: z.array(z.uuid()).optional(),
-  pendingQuestions: z.array(z.object({ id: z.uuid() })).optional(),
-});
-
-function readDirectorInquiryState(state: string) {
-  return directorInquiryState.parse(JSON.parse(state));
-}
 
 export interface WatchRecord {
   episode: number;
   active: boolean;
   input: EventInput | null;
   accepted: boolean;
-  previouslyHumanInquiryIds?: string[];
 }
 
 /** B の非同期保存へ接続する。write は原子的・永続的に完了し、read は最後の write を返す。 */
@@ -81,26 +70,13 @@ export class WatchObservations {
     let record = await this.records.read(key);
     if (record !== undefined && !record.accepted) record = await this.acceptChange(key, record);
     const previous = record?.input?.event;
-    const previousObservation = previous?.kind === 'watch_observation' && previous.observation.kind === 'director_state_changed'
-      ? previous.observation : undefined;
-    if (previousObservation?.generation !== observation.generation) {
-      const current = readDirectorInquiryState(observation.state);
-      const previousHuman = previousObservation === undefined ? undefined : readDirectorInquiryState(previousObservation.state).pendingInquiries;
-      const observedHuman = new Set([...(previousHuman ?? []), ...(record?.previouslyHumanInquiryIds ?? [])]);
-      const currentHuman = new Set(current.pendingInquiries);
-      const newHumanInquiryIds = [...currentHuman].filter((id) => !observedHuman.has(id));
-      // A route change can move a still-pending question to Director and back to the human.
-      const previouslyHumanInquiryIds = current.pendingQuestions?.map(({ id }) => id)
-        .filter((id) => observedHuman.has(id) && !currentHuman.has(id));
+    if (previous?.kind !== 'watch_observation' || previous.observation.generation !== observation.generation) {
       const episode = (record?.episode ?? 0) + 1;
       const id = 'watch-' + key + '-' + episode;
       const quiet = record === undefined && settled;
-      record = { episode, active: !quiet, accepted: quiet,
-        ...(previouslyHumanInquiryIds?.length ? { previouslyHumanInquiryIds } : {}), input: {
+      record = { episode, active: !quiet, accepted: quiet, input: {
         eventId: id, requestId: id, conversationId: target.conversationId, source: 'watcher',
-        occurredAt: observation.observedAt, event: { kind: 'watch_observation', observation: {
-          ...observation, ...(newHumanInquiryIds.length === 0 ? {} : { newHumanInquiryIds }),
-        } },
+        occurredAt: observation.observedAt, event: { kind: 'watch_observation', observation },
       } };
       await this.records.write(key, record);
     }

@@ -80,20 +80,19 @@ describe('daemon turn process protocol', () => {
     expect(parseDaemonProcessMessage(JSON.parse(JSON.stringify(message)), common.launchId)).toEqual(message);
   });
 
-  it.each([[undefined], [['11111111-1111-4111-8111-111111111111']]])(
-    'preserves new human inquiry IDs through watch event storage and child process delivery (%j)',
-    (ids) => {
-      const event = { ...acceptedEvent, lane: 'other', source: 'watcher', event: {
-        kind: 'watch_observation', observation: {
-          kind: 'director_state_changed', targetId: 'target', generation: 'generation', observedAt: '2026-11-03T00:00:00.000Z',
-          managerConversationId: 'manager', repositoryDirectory: '/repository', goalId: 'goal', state: '{}',
-          ...(ids === undefined ? {} : { newHumanInquiryIds: ids }),
-        },
+  it.each([undefined, { goalId: '22222222-2222-4222-8222-222222222222', repositoryDirectory: '/repository' }])(
+    'preserves a Director inquiry reminder through event storage and child process delivery (%j)',
+    (goal) => {
+      const directorTurn = { ...turn, conversationId: conversationId({ kind: 'daemon' }) };
+      const event = { ...acceptedEvent, conversationId: directorTurn.conversationId, lane: 'other', source: 'watcher', event: {
+        kind: 'director_inquiry_reminder', managerId: 'manager', questionId: '11111111-1111-4111-8111-111111111111',
+        ...(goal === undefined ? {} : { goal }),
       } };
       const record = { state: 'queued', event };
       const restored = EventRecordSchema.parse(JSON.parse(JSON.stringify(record)));
       expect(restored).toEqual(record);
-      const message = { ...common, kind: 'start_turn', input: { event: restored.event, turn, state: turnState() } };
+      const message = { ...common, kind: 'start_turn', input: { event: restored.event, turn: directorTurn,
+        state: { ...turnState(), assignment: { kind: 'daemon' } } } };
       expect(parseDaemonProcessMessage(JSON.parse(JSON.stringify(message)), common.launchId)).toEqual(message);
     },
   );

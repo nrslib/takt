@@ -3,6 +3,7 @@ import { managerImageDirectory, resolveManagerImages } from './imageAttachments.
 import { randomUUID } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
 import { FileEventStore } from '../../infra/daemon/eventStore.js';
+import { DaemonNotifications } from '../../infra/daemon/notifications.js';
 import { DaemonLogger } from '../../infra/daemon/logger.js';
 import { reportDaemonError } from '../../infra/daemon/diagnostics.js';
 import { DaemonEpicFiles } from '../../infra/daemon/epicFiles.js';
@@ -146,6 +147,7 @@ async function registerManagerReservation(configDirectory: string, state: TurnCo
 
 export function createConversationTurnService(configDirectory: string, runtime: ConversationRuntime): Pick<TurnBusiness, 'execute'> {
   const events = new FileEventStore(configDirectory);
+  const notifications = new DaemonNotifications(configDirectory);
   return {
     async execute(input, io): Promise<TurnOutcome> {
       const state = new TurnConversationState(input.state, io);
@@ -164,10 +166,6 @@ export function createConversationTurnService(configDirectory: string, runtime: 
       const managerResult = event.kind === 'manager_result';
       const human = event.kind === 'human_command';
       const directorEventTurn = !human && assignment.kind === 'daemon';
-      const readInquiryReminder = () => humanInquiryReminder(configDirectory, event, language, io.signal).catch((error: unknown) => {
-        if (!io.signal.aborted) reportDaemonError(new Error('Cannot read the Director inquiry reminder: ' + getErrorMessage(error)));
-        return '';
-      });
       const patrol = event.kind === 'patrol';
       const command = human || event.kind === 'inquiry_answer' ? event.command
         : { kind: 'message' as const, text: directorMessage ? event.text : '' };
@@ -181,6 +179,15 @@ export function createConversationTurnService(configDirectory: string, runtime: 
       let promptEvent = event;
       try {
         io.signal.throwIfAborted();
+        if (event.kind === 'director_inquiry_reminder') {
+          if (assignment.kind !== 'daemon' || input.event.source !== 'watcher') throw new ConversationError('invalid_assignment');
+          const message = await humanInquiryReminder(configDirectory, event, notifications, language, io.signal).catch((error: unknown) => {
+            if (!io.signal.aborted) reportDaemonError(new Error('Cannot read the Director inquiry reminder: ' + getErrorMessage(error)));
+            return undefined;
+          });
+          io.signal.throwIfAborted();
+          return { kind: 'completed', result: message === undefined ? { kind: 'notice', message: '' } : { kind: 'reply', message } };
+        }
         if (directorProposalBatch && (!human || assignment.kind !== 'daemon' || event.speaker.namespace === 'agent'
           || command.requestProposal !== true || command.proposalReference !== undefined)) throw new ConversationError('invalid_input');
         if (command.kind === 'delete_director_goal') {
@@ -542,10 +549,8 @@ export function createConversationTurnService(configDirectory: string, runtime: 
             }
             const accessNotice = workspaceAccess === undefined ? '' : managerWorkspaceAccessNotice(
               assignment.repositoryDirectories, latest.repositoryDirectories, workspaceAccess.missingDirectories, language);
-            const inquiryReminder = directorEventTurn ? await readInquiryReminder() : '';
-            if (directorEventTurn) io.signal.throwIfAborted();
             return { kind: 'completed', ...(proposalEvent === undefined ? {} : { proposalEvent }), result: managerResult ? { kind: 'notice', message: '' }
-              : { kind: 'reply', message: [output.message, accessNotice, inquiryReminder].filter(Boolean).join('\n\n') }, ...(patrol ? {} : { change: state.change({
+              : { kind: 'reply', message: [output.message, accessNotice].filter(Boolean).join('\n\n') }, ...(patrol ? {} : { change: state.change({
               session: { ...state.current.session, sessionId: output.sessionId ?? null,
                 ...(assignment.kind !== 'daemon' && state.current.session.imageAttachmentIds === undefined && state.current.session.sessionId !== null ? {}
                   : { imageAttachmentIds: output.sessionId === undefined ? []
@@ -603,18 +608,13 @@ export function createConversationTurnService(configDirectory: string, runtime: 
         }
         const proposalReference = command.kind === 'message' ? command.proposalReference
           : command.kind === 'approve_summary' || command.kind === 'dismiss_summary' || command.kind === 'verify_summary_quint' ? command : undefined;
-        const failure: Extract<OperationResult, { kind: 'error' }> = error instanceof ConversationError && error.code === 'stale_summary' && proposalReference !== undefined
+        return { kind: 'completed', result: error instanceof ConversationError && error.code === 'stale_summary' && proposalReference !== undefined
           ? { kind: 'error', code: error.code, message: proposalOperationError(state.current, proposalReference.proposalId, proposalReference.revision, language) }
           : error instanceof GoalDeletionConfirmationError ? { kind: 'error', code: 'invalid_input',
             message: getLabel('director.inventory.deleteStale', language) }
           : error instanceof IssueCreationUnconfirmedError ? { kind: 'error', code: 'registration_recovery',
             message: `${formatUnconfirmedIssue(error.attempt, language)}\n${getLabel('manager.issueRecoveryHint', language)}` }
-            : conversationErrorResult(error, language);
-        const inquiryReminder = directorEventTurn ? await readInquiryReminder() : '';
-        if (directorEventTurn && io.signal.aborted) return { kind: 'interrupted' };
-        return { kind: 'completed', result: {
-          ...failure, message: [failure.message, inquiryReminder].filter(Boolean).join('\n\n'),
-        },
+            : conversationErrorResult(error, language),
           ...(interruptedMessageDelivered ? { change: state.change({ interruptedMessage: null,
             ...(state.current.interruptedImageAttachmentIds === undefined ? {} : { interruptedImageAttachmentIds: [] }) }) } : {}) };
       } finally {

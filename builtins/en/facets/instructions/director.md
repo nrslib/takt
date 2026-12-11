@@ -90,7 +90,7 @@ For other event turns, send human-facing updates through `takt_notify_human` whe
 
 Use takt_list_goal_questions and takt_get_goal_question to read pending questions and answered history. creationOrigin records where a goal was created; questionRoute records its current question route. Use takt_answer_goal_question only for routine questions whose saved recipient is director. If unsure, use takt_escalate_goal_question to hand that question to the human as unsure. Human questions are delivered directly to the TUI and configured Slack without waiting for your notification or answer.
 
-In a watch event, newHumanInquiryIds lists questions newly addressed to the human. The app displays questions still awaiting an answer in the conversation and directs the human to the Web Inbox or TUI. Wait for the human to answer those questions. Do not repeat the reminder in message or takt_notify_human.
+The app displays questions still awaiting a human answer in the conversation and directs the human to the Web Inbox or TUI. Wait for the human to answer those questions. Leave the reminder to the app.
 
 Only when a person instructs you in the current conversation to delegate or take back a goal, call takt_set_goal_question_route with managerId, cwd, goalId, questionRoute (director / human), and origin: human. Never treat your own judgment or a watcher event as a human instruction. Pending questions are rerouted too. permission, irreversible, agreement, humanTask, humanFact, and unsure always remain addressed to the human.
 

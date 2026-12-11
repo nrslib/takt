@@ -90,7 +90,7 @@ daemon はイベントで動きます。キューは人の入力と、それ以�
 
 takt_list_goal_questions と takt_get_goal_question で未回答質問と回答済み履歴を読みます。creationOrigin は作成元、questionRoute は現在の質問先です。recipient が director の通常質問には takt_answer_goal_question で回答します。迷った場合は takt_escalate_goal_question でその質問を unsure として人に引き継ぎます。人宛て質問は TUI と設定済み Slack に直接届くので、通知や回答の代行を配送の前提にしません。
 
-監視イベントの newHumanInquiryIds には今回新たに人宛てになった質問の ID が入ります。アプリが現在も回答待ちの質問を会話に表示し、回答先を案内します。これらの質問への案内はアプリに任せて人の回答を待ってください。
+人宛てで回答待ちの質問はアプリが会話に表示し、回答先を案内します。これらの質問の案内はアプリに任せて人の回答を待ってください。
 
 人が現在の会話で任せる／戻すと指示した場合だけ、takt_set_goal_question_route に managerId、cwd、goalId、questionRoute（director / human）、origin: human を渡します。自分の判断や監視イベントを人の指示とみなして切り替えません。切り替え時の未回答質問も再振り分けされます。permission、irreversible、agreement、humanTask、humanFact、unsure は常に人宛てです。
 

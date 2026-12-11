@@ -15,6 +15,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { stringify } from 'yaml';
 import { z } from 'zod/v4';
+import { DirectorInquiryReminders } from '../features/daemon/directorInquiryReminders.js';
 import { FileDaemonWatchSource } from '../features/daemon/watchSource.js';
 import { WatchObservations } from '../features/daemon/watchers/observations.js';
 import { FileWatchRecords } from '../infra/daemon/watchRecords.js';
@@ -1470,11 +1471,22 @@ it.each(['current', 'legacy'] as const)('consults only the exact stored prepared
   ]);
 });
 
-async function observeDirectorInquiries(publish: ConstructorParameters<typeof FileDaemonWatchSource>[1] = async () => {}) {
-  const watcher = new FileDaemonWatchSource(fixture.conversations, publish, (error) => { throw error; },
-    new WatchObservations(new FileWatchRecords(directory), fixture.dispatcher, Date.now));
-  try { await watcher.inquiries(); await fixture.settled(); }
+function directorInquiryWatcher(publish: ConstructorParameters<typeof FileDaemonWatchSource>[1] = async () => {}) {
+  const records = new FileWatchRecords(directory);
+  return new FileDaemonWatchSource(fixture.conversations, publish, (error) => { throw error; },
+    new WatchObservations(records, fixture.dispatcher, Date.now), undefined, undefined,
+    new DirectorInquiryReminders(records, new FileEventStore(directory), fixture.dispatcher, new DirectorManagerStateStore(directory)));
+}
+
+async function observeDirectorInquiries(publish?: ConstructorParameters<typeof FileDaemonWatchSource>[1]) {
+  const watcher = directorInquiryWatcher(publish);
+  try { await watcher.inquiries(); }
   finally { await watcher.close(); }
+}
+
+async function observeAndSettleDirectorInquiries(publish?: ConstructorParameters<typeof FileDaemonWatchSource>[1]) {
+  await observeDirectorInquiries(publish);
+  await fixture.settled();
 }
 
 it('shows newly human-addressed inquiries in the persisted Director conversation once', async () => {
@@ -1483,7 +1495,7 @@ it('shows newly human-addressed inquiries in the persisted Director conversation
   const store = new GoalStore(repository);
   const goal = await store.create({ ...goalRecord(), questionRoute: 'director' });
   const seenDirectly = vi.fn();
-  const observe = () => observeDirectorInquiries(async (notice) => { seenDirectly(notice); });
+  const observe = () => observeAndSettleDirectorInquiries(async (notice) => { seenDirectly(notice); });
   executeDirectorEvent = async (input) => ({ message: '', sessionId: 'test', summary: null, assignment: input.assignment });
   await observe();
   const human = createInquiry({ questionType: 'unsure', recipient: 'human', body: 'Which account should the Manager use?' });
@@ -1502,9 +1514,9 @@ it('shows newly human-addressed inquiries in the persisted Director conversation
   expect(replies).toEqual(expect.arrayContaining([
     expect.stringContaining(human.body), expect.stringContaining(standalone.body),
   ]));
-  expect(replies.find((text) => text.includes(human.body))).toMatch(/Director.*Ctrl\+R/u);
-  expect(replies.find((text) => text.includes(standalone.body))).toMatch(/Manager.*Ctrl\+R/u);
-  expect(replies.every((text) => text.includes('Inbox'))).toBe(true);
+  expect(replies.find((text) => text.includes(human.body))).toMatch(/Director TUI/u);
+  expect(replies.find((text) => text.includes(standalone.body))).toMatch(/Manager.*TUI/u);
+  expect(replies.every((text) => text.includes('Inbox') && text.includes('Ctrl+R'))).toBe(true);
   expect(replies.join('\n')).not.toContain(alreadyNotified.body);
   expect(replies.join('\n')).not.toContain(routine.body);
   expect(page.inventory.inquiries.map(({ body }) => body)).toEqual(expect.arrayContaining([human.body, standalone.body]));
@@ -1530,25 +1542,25 @@ it('shows newly human-addressed inquiries in the persisted Director conversation
   expect((await store.get(goal.id)).questions?.find(({ id }) => id === human.id)?.status).toBe('pending');
 });
 
-it('saves a Director inquiry reminder together with the provider failure once', async () => {
+it('saves a Director inquiry reminder once even if the model turn fails', async () => {
   const question = createInquiry({ body: 'Which release should we announce?', recipient: 'human' });
   const store = new GoalStore(repository);
   const goal = await store.create({ ...goalRecord(), questions: [question] });
   const error = 'The fixture provider failed';
   executeDirectorEvent = async () => { throw new Error(error); };
 
-  await observeDirectorInquiries();
+  await observeAndSettleDirectorInquiries();
   await store.update(goal.id, (value) => ({ ...value, executionStatus: 'paused' }));
-  await observeDirectorInquiries();
+  await observeAndSettleDirectorInquiries();
 
   const { conversation, inventory } = await json('state?target=director');
   const reminders = conversation.messages.filter(({ role, text }) => role === 'assistant' && text.includes(question.body));
-  expect(reminders).toEqual([expect.objectContaining({ text: expect.stringContaining(error) })]);
-  expect(reminders[0]?.text).toContain('Inbox');
+  expect(reminders).toEqual([expect.objectContaining({ text: expect.stringContaining('Inbox') })]);
+  expect(conversation.messages).toContainEqual(expect.objectContaining({ role: 'assistant', text: expect.stringContaining(error) }));
   expect(inventory.inquiries).toContainEqual(expect.objectContaining({ body: question.body }));
   const tui = await openTui(director);
   expect(tui.getSnapshot().items).toContainEqual(expect.objectContaining({
-    kind: 'turn_result', result: expect.objectContaining({ kind: 'error', code: 'operation_failed', message: expect.stringContaining(question.body) }),
+    kind: 'turn_result', result: expect.objectContaining({ kind: 'reply', message: expect.stringContaining(question.body) }),
   }));
 });
 
@@ -1558,11 +1570,11 @@ it('keeps standalone inquiry reminders scoped to their workspace when its first 
   const first = await inquiries.create({ body: 'Which release branch should we use?' });
   executeDirectorEvent = async (input) => ({ message: '', sessionId: 'test', summary: null, assignment: input.assignment });
 
-  await observeDirectorInquiries();
+  await observeAndSettleDirectorInquiries();
   await removeWorkspaceRepository(directory, id, repository);
-  await observeDirectorInquiries();
+  await observeAndSettleDirectorInquiries();
   const second = await inquiries.create({ body: 'Which release date works for you?' });
-  await observeDirectorInquiries();
+  await observeAndSettleDirectorInquiries();
 
   const { conversation } = await json('state?target=director');
   const replies = conversation.messages.filter(({ role }) => role === 'assistant');
@@ -1570,6 +1582,147 @@ it('keeps standalone inquiry reminders scoped to their workspace when its first 
   expect(replies[0]?.text).toContain(first.body);
   expect(replies[1]?.text).toContain(second.body);
   expect(replies[1]?.text).not.toContain(first.body);
+});
+
+it('retries a standalone inquiry after its workspace loses its last repository', async () => {
+  const { id } = await createWorkspace({ globalConfigDirectory: directory, name: 'Release', repositoryDirectories: [repository] });
+  const owner = { kind: 'workspace' as const, workspaceId: id };
+  const question = await new StandaloneInquiryStore(directory, owner).create({ body: 'Who should receive the release notes?' });
+  executeDirectorEvent = async (input) => ({ message: '', sessionId: 'test', summary: null, assignment: input.assignment });
+
+  const read = vi.spyOn(StandaloneInquiryStore.prototype, 'get').mockRejectedValueOnce(new Error('Temporary inquiry read failure'));
+  try {
+    await observeAndSettleDirectorInquiries();
+    expect(read).toHaveBeenCalledWith(question.id);
+  } finally { read.mockRestore(); }
+  const before = await json('state?target=director');
+  expect(before.conversation.messages.filter(({ text }) => text.includes(question.body))).toHaveLength(0);
+  expect(before.inventory.inquiries).toContainEqual(expect.objectContaining({ body: question.body }));
+  await removeWorkspaceRepository(directory, id, repository);
+
+  await observeAndSettleDirectorInquiries();
+  await observeAndSettleDirectorInquiries();
+  const after = await json('state?target=director');
+  expect(after.inventory.inquiries).toContainEqual(expect.objectContaining({ body: question.body }));
+  expect(after.conversation.messages.filter(({ role, text }) => role === 'assistant' && text.includes(question.body))).toHaveLength(1);
+});
+
+it('publishes a new standalone inquiry to its Manager and Director when the workspace has no repository', async () => {
+  const { id } = await createWorkspace({ globalConfigDirectory: directory, name: 'Release', repositoryDirectories: [] });
+  const owner = { kind: 'workspace' as const, workspaceId: id };
+  const publish = vi.fn<ConstructorParameters<typeof FileDaemonWatchSource>[1]>((notice) => fixture.dispatcher.inquiry(notice));
+  const watcher = directorInquiryWatcher(publish);
+  try {
+    await watcher.inquiries();
+    expect(await fixture.store.read(conversationId(owner))).toBeUndefined();
+    const question = await new StandaloneInquiryStore(directory, owner).create({ body: 'Can we share the release notes?' });
+    await watcher.inquiries();
+    await fixture.settled();
+    expect(publish).toHaveBeenCalledWith(expect.objectContaining({ conversationId: conversationId(owner), question }));
+    const { conversation } = await json('state?target=director');
+    expect(conversation.messages.filter(({ role, text }) => role === 'assistant' && text.includes(question.body))).toHaveLength(1);
+  } finally { await watcher.close(); }
+});
+
+it.each(['already delivered', 'queued'] as const)('keeps the same goal inquiry reminder when its Manager changes while %s', async (state) => {
+  const question = createInquiry({ body: 'Which date should the release use?' });
+  await new GoalStore(repository).create({ ...goalRecord(), questions: [question] });
+  const blocker = deferred<void>();
+  if (state === 'already delivered') blocker.resolve();
+  executeDirectorEvent = async (input) => {
+    await blocker.promise;
+    return { message: '', sessionId: 'test', summary: null, assignment: input.assignment };
+  };
+  const reminders = async () => (await json('state?target=director')).conversation.messages
+    .filter(({ role, text }) => role === 'assistant' && text.includes(question.body));
+
+  try {
+    await observeDirectorInquiries();
+    await fixture.executing(1);
+    if (state === 'already delivered') {
+      await fixture.settled();
+      expect(await reminders()).toHaveLength(1);
+    } else expect(await reminders()).toHaveLength(0);
+    await createWorkspace({ globalConfigDirectory: directory, name: 'New owner', repositoryDirectories: [repository] });
+  } finally { blocker.resolve(); }
+
+  await fixture.settled();
+  expect(await reminders()).toHaveLength(1);
+  await observeAndSettleDirectorInquiries();
+  await observeAndSettleDirectorInquiries();
+  expect(await reminders()).toHaveLength(1);
+});
+
+it('recognizes a saved notice for the same goal inquiry after its Manager changes', async () => {
+  const question = createInquiry({ body: 'Which branch should receive the release?' });
+  const goal = await new GoalStore(repository).create({ ...goalRecord(), questions: [question] });
+  const target = { managerId: conversationId(manager(repository)), cwd: repository, goalId: goal.id, inquiryId: question.id };
+  await new DaemonNotifications(directory).save({ id: randomUUID(), conversationId: conversationId(director), message: 'Previous notice',
+    subject: { key: JSON.stringify(target), state: JSON.stringify(question), target },
+  }, new AbortController().signal);
+  await createWorkspace({ globalConfigDirectory: directory, name: 'New owner', repositoryDirectories: [repository] });
+  executeDirectorEvent = async (input) => ({ message: '', sessionId: 'test', summary: null, assignment: input.assignment });
+
+  await observeAndSettleDirectorInquiries();
+  const { conversation, inventory } = await json('state?target=director');
+  expect(inventory.inquiries).toContainEqual(expect.objectContaining({ body: question.body }));
+  expect(conversation.messages.filter(({ role, text }) => role === 'assistant' && text.includes(question.body))).toHaveLength(0);
+});
+
+it('reminds when a question returns to the human after the original reminder found it addressed to Director', async () => {
+  const store = new GoalStore(repository);
+  const question = createInquiry({ body: 'Who should approve the release?' });
+  const goal = await store.create({ ...goalRecord(), questions: [question] });
+  const blocker = deferred<void>();
+  const provider = vi.fn<PreparedConversationRuntime['executor']['execute']>(async (input) => {
+    await blocker.promise;
+    return { message: '', sessionId: 'test', summary: null, assignment: input.assignment };
+  });
+  executeDirectorEvent = provider;
+  const routeTo = async (recipient: 'director' | 'human') => store.update(goal.id, (value) => ({
+    ...value, questionRoute: recipient, questions: [{ ...question, recipient }],
+  }));
+  const reminderCount = async () => (await json('state?target=director')).conversation.messages
+    .filter(({ role, text }) => role === 'assistant' && text.includes(question.body)).length;
+  try {
+    await observeDirectorInquiries();
+    await fixture.executing(1);
+    await routeTo('director');
+    await observeDirectorInquiries();
+  } finally { blocker.resolve(); }
+  await fixture.settled();
+  expect(await reminderCount()).toBe(0);
+  expect(provider).toHaveBeenCalledTimes(2);
+
+  await routeTo('human');
+  await observeAndSettleDirectorInquiries();
+  await observeAndSettleDirectorInquiries();
+  expect(await reminderCount()).toBe(1);
+  expect(provider).toHaveBeenCalledTimes(3);
+});
+
+it.each(['notifications', 'question'] as const)('retries the Director inquiry reminder after a temporary %s read failure without replaying the model turn', async (source) => {
+  const question = createInquiry({ body: 'Which environment can we use?' });
+  await new GoalStore(repository).create({ ...goalRecord(), questions: [question] });
+  const provider = vi.fn<PreparedConversationRuntime['executor']['execute']>(async (input) =>
+    ({ message: '', sessionId: 'test', summary: null, assignment: input.assignment }));
+  executeDirectorEvent = provider;
+  const fail = (): never => { throw new Error('Temporary test ' + source + ' read failure'); };
+  const read = source === 'notifications'
+    ? vi.spyOn(DaemonNotifications.prototype, 'iterate').mockImplementationOnce(async function* () { fail(); })
+    : vi.spyOn(GoalStore.prototype, 'find').mockImplementationOnce(fail);
+  try {
+    await observeAndSettleDirectorInquiries();
+    expect(read).toHaveBeenCalled();
+    const before = await json('state?target=director');
+    expect(before.conversation.messages.filter(({ text }) => text.includes(question.body))).toHaveLength(0);
+  } finally { read.mockRestore(); }
+
+  await observeAndSettleDirectorInquiries();
+  await observeAndSettleDirectorInquiries();
+  const after = await json('state?target=director');
+  expect(after.conversation.messages.filter(({ role, text }) => role === 'assistant' && text.includes(question.body))).toHaveLength(1);
+  expect(provider).toHaveBeenCalledOnce();
 });
 
 it('reports a standalone operation request through its owning Manager conversation', async () => {
