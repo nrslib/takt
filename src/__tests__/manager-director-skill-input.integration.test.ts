@@ -367,8 +367,9 @@ describe.each(['manager', 'director'] as const)('%s のスキル入力', (screen
   it.each(['/make-goal', '/verify', '/clear'])('会話にスラッシュ入力 %s を送信する', async (command) => {
     const view = await mount();
     await submit(view, command);
+    const summaryRequest = screen === 'director' ? 'director.goalProposalRequest' : 'manager.goSummaryRequest';
     const expected = command === '/make-goal'
-      ? { kind: 'message', text: getLabel('manager.goSummaryRequest', 'en'), display: false, requestProposal: true }
+      ? { kind: 'message', text: getLabel(summaryRequest, 'en'), display: false, requestProposal: true }
       : { kind: 'message', text: command };
     await waitFor(() => expect(client.commands()).toEqual([expected]));
   });
