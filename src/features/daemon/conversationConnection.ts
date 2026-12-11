@@ -218,7 +218,7 @@ export function attachConversationConnection(socket: Socket, service: Conversati
       const timing = startTiming(request, dispatchStartedAt);
       directorWeb = request.requestId === DIRECTOR_HELLO_ID;
       const result = directorWeb
-        ? { owner, features: { inheritAgentOverrides: true, workerStatus: inspectWorkers !== undefined, webOperationIds: true, quintProposalVerification: true, proposalIssueChoice: true, proposalDiscussion: true, directorGoalDeletion: true } } : { owner };
+        ? { owner, features: { inheritAgentOverrides: true, workerStatus: inspectWorkers !== undefined, webOperationIds: true, quintProposalVerification: true, proposalIssueChoice: true, proposalDiscussion: true, directorGoalDeletion: true, directorProposalBatch: true } } : { owner };
       respond({ protocolVersion: 1, type: 'response', requestId: request.requestId, result }, timing, false);
       return;
     }

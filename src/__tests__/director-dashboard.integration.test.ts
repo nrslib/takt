@@ -1,6 +1,7 @@
 import { createElement } from 'react';
 import { render } from 'ink-testing-library';
 import { DirectorView } from '../features/director/DirectorView.js';
+import { directorNotificationTargetPrefix } from '../features/director/notificationDisplay.js';
 import type { AssistantCliOverrides } from '../core/config/provider-resolution.js';
 import type { TurnResult } from '../core/daemon/messages.js';
 import { buildRunPaths, buildRunPathsFromRunsDirectory } from '../core/workflow/run/run-paths.js';
@@ -41,7 +42,7 @@ import { GoalStore } from '../infra/goals/store.js';
 import { FileEventStore } from '../infra/daemon/eventStore.js';
 import { readDaemonOwner, writeDaemonOwner, type DaemonOwner } from '../infra/daemon/owner.js';
 import { readProcessOwner } from '../infra/daemon/process.js';
-import { DaemonNotifications } from '../infra/daemon/notifications.js';
+import { DaemonNotifications, managerResultNotificationId } from '../infra/daemon/notifications.js';
 import { DirectorManagerStateStore } from '../infra/director/managerState.js';
 import { conversationDaemon } from './helpers/conversation-daemon.js';
 import { deferred, humanTurnText } from './helpers/daemon-turn.js';
@@ -77,8 +78,10 @@ let dispatcher: TaskDispatcher;
 let executionGate: Promise<void> | undefined;
 let remoteGeneration: string;
 type TurnOutput = Awaited<ReturnType<PreparedConversationRuntime['executor']['execute']>>;
+let executeDirectorEvent: PreparedConversationRuntime['executor']['execute'] | undefined;
 const proposalResponses = new Map<string, Pick<TurnOutput, 'summary' | 'proposalAction'>>();
 const prompted = vi.fn<(text: string) => void>();
+const proposalBatchMode = vi.fn<(flags: { modelMode?: true; promptMode?: true }) => void>();
 const receivedImages = vi.fn<(images: Buffer[]) => void>();
 const clipboardPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a2ioAAAAASUVORK5CYII=', 'base64');
 const executed = vi.fn<(model: string | undefined, sessionId: string | undefined) => void>();
@@ -94,9 +97,11 @@ beforeEach(async () => {
   clients = [];
   executed.mockClear();
   prompted.mockClear();
+  proposalBatchMode.mockClear();
   receivedImages.mockClear();
   proposalResponses.clear();
   executionGate = undefined;
+  executeDirectorEvent = undefined;
   remoteGeneration = randomUUID();
   repository = join(directory, 'project');
   alternateRepository = join(directory, 'alternate');
@@ -111,10 +116,17 @@ beforeEach(async () => {
         executed(overrides?.model, input.sessionId);
         await executionGate;
         if (input.imageAttachments !== undefined) receivedImages(await Promise.all(input.imageAttachments.map(({ path }) => readFile(path))));
+        if (input.eventTurn === true && executeDirectorEvent !== undefined) return executeDirectorEvent(input);
         const humanText = humanTurnText(input.prompt);
         prompted(humanText);
         const text = humanText.split('\n').at(-1);
-        return { message: `応答 ${text}`, summary: null, ...proposalResponses.get(text ?? ''),
+        const draft = proposalResponses.get(text ?? '');
+        if (draft?.proposalAction?.kind === 'create_batch') {
+          const body = z.object({ requestProposalBatch: z.literal(true).optional() })
+            .parse(JSON.parse(input.prompt.slice(input.prompt.lastIndexOf('\n\n') + 2)));
+          proposalBatchMode({ modelMode: input.directorProposalBatch, promptMode: body.requestProposalBatch });
+        }
+        return { message: `応答 ${text}`, summary: null, ...draft,
           sessionId: 'test', assignment: input.assignment };
       } },
     }),
@@ -742,9 +754,9 @@ it('uses a dedicated proposal creation command and saves the empty redisplay rep
     expect(creation.status, await creation.clone().text()).toBe(202);
     expect(submit).toHaveBeenLastCalledWith(expect.objectContaining({ command: { ...expected, inheritAgentOverrides: true } }));
     await fixture.settled();
-    const literal = await api('commands', { kind: 'message', target: 'director', text: '/make-goal' });
-    expect(literal.status, await literal.clone().text()).toBe(202);
-    expect(submit).toHaveBeenLastCalledWith(expect.objectContaining({ command: { kind: 'message', text: '/make-goal', inheritAgentOverrides: true } }));
+    const typed = await api('commands', { kind: 'message', target: 'director', text: '/make-goal' });
+    expect(typed.status, await typed.clone().text()).toBe(202);
+    expect(submit).toHaveBeenLastCalledWith(expect.objectContaining({ command: { ...expected, inheritAgentOverrides: true } }));
     await fixture.settled();
     const redisplay = await api('commands', { kind: 'message', target: 'director', text });
     expect(redisplay.status).toBe(202);
@@ -760,6 +772,113 @@ it('uses a dedicated proposal creation command and saves the empty redisplay rep
   } finally {
     submit.mockRestore();
   }
+});
+
+it.each(['Web', 'TUI'] as const)('saves six independent Director proposals in one %s request without overwriting an existing draft', async (port) => {
+  const request = '/make-goal おすすめを1 Issueにつき1案';
+  const managerId = conversationId(manager(repository));
+  const summary = { managerId, repositoryDirectory: repository, objective: 'Existing draft',
+    acceptanceCriteria: ['The result is observable'], constraints: [], outOfScope: [] };
+  const issues = [2215, 2218, 2212, 2201, 2200, 2206];
+  const summaries = issues.map((issue) => ({
+    ...summary, title: `Issue #${issue}: Fix the fixture`,
+    objective: `Fix Issue #${issue}: https://github.com/example/project/issues/${issue}`,
+  }));
+  const tui = await openTui(director);
+  proposalResponses.set(summary.objective, { summary, proposalAction: { kind: 'create' } });
+  expect(await tui.submit({ kind: 'message', text: summary.objective, requestProposal: true })).toMatchObject({ kind: 'accepted' });
+  await fixture.settled();
+  const before = (await fixture.store.read(conversationId(director)))!.record;
+  expect(before.proposals).toHaveLength(1);
+  proposalResponses.set(request, { summary: null, proposalAction: { kind: 'create_batch', summaries } });
+
+  if (port === 'Web') {
+    const accepted = await api('commands', { kind: 'message', target: 'director', text: request, clientOperationId: randomUUID() });
+    expect(accepted.status, await accepted.clone().text()).toBe(202);
+    await fixture.settled();
+  } else {
+    const polling = vi.spyOn(tui, 'refresh').mockResolvedValue(undefined);
+    const app = render(createElement(DirectorView, { client: tui, startedAt: Date.now(), lang: 'en', onExit() {} }));
+    try {
+      app.stdin.write(`\u001b[200~${request}\u001b[201~`);
+      app.stdin.write('\r');
+      await vi.waitFor(() => expect(proposalBatchMode).toHaveBeenCalledOnce());
+      await fixture.settled();
+    } finally {
+      app.unmount();
+      polling.mockRestore();
+    }
+  }
+
+  const { conversation } = await json('state?target=director');
+  const stored = (await fixture.store.read(conversationId(director)))!.record;
+  expect(stored.revision, JSON.stringify(conversation.messages)).toBe(before.revision + 1);
+  expect(stored.proposals[0]).toEqual(before.proposals[0]);
+  expect(stored.proposals.slice(1).map(({ summary: { objective } }) => objective)).toEqual(summaries.map(({ objective }) => objective));
+  expect(stored.proposals.slice(1).map(({ revision }) => revision)).toEqual(issues.map(() => 1));
+  expect(new Set(stored.proposals.map(({ proposalId }) => proposalId)).size).toBe(7);
+  expect(stored.approvals).toEqual(before.approvals);
+  expect(await new GoalStore(repository).list()).toEqual({ goals: [], errors: [] });
+  expect(proposalBatchMode).toHaveBeenCalledExactlyOnceWith({ modelMode: true, promptMode: true });
+  expect((await openTui(director)).getSnapshot().state?.proposals).toEqual(stored.proposals);
+  expect(conversation.proposals.map(({ proposalId, revision }) => ({ proposalId, revision })))
+    .toEqual(stored.proposals.map(({ proposalId, revision }) => ({ proposalId, revision })));
+  const [first, second] = conversation.proposals.slice(1);
+  if (first === undefined || second === undefined) throw new Error('Missing batch proposals');
+  const dismissed = await api('commands', { kind: 'proposal', target: 'director', approve: false, proposalId: first.proposalId, revision: first.revision });
+  expect(dismissed.status).toBe(202);
+  await fixture.settled();
+  const remaining = (await json('state?target=director')).conversation.proposals;
+  expect(remaining.map(({ proposalId }) => proposalId))
+    .toEqual(conversation.proposals.filter(({ proposalId }) => proposalId !== first.proposalId).map(({ proposalId }) => proposalId));
+  expect(remaining).toContainEqual(second);
+});
+
+it('rejects an invalid batch atomically and rejects batch output from ordinary and scoped messages', async () => {
+  const managerId = conversationId(manager(repository));
+  const summary = { managerId, repositoryDirectory: repository, objective: 'Retain this pending proposal',
+    acceptanceCriteria: ['The result is observable'], constraints: [], outOfScope: [] };
+  proposalResponses.set(summary.objective, { summary, proposalAction: { kind: 'create' } });
+  const tui = await openTui(director);
+  expect(await tui.submit({ kind: 'message', text: summary.objective, requestProposal: true })).toMatchObject({ kind: 'accepted' });
+  await fixture.settled();
+  const before = (await fixture.store.read(conversationId(director)))!.record;
+  const valid = { ...summary, objective: 'New draft' };
+  const goal = await new GoalStore(repository).create(goalRecord());
+  const activeGoal = (await json('state')).inventory.goals.find(({ goalId }) => goalId === goal.id);
+  const existing = before.proposals[0];
+  if (activeGoal === undefined || existing === undefined) throw new Error('Missing scoped fixture');
+  for (const attempt of [
+    { text: '/make-goal invalid second item', batch: true, summaries: [valid, { ...summary, repositoryDirectory: alternateRepository }] },
+    { text: '> /make-goal quoted command', batch: false, summaries: [valid] },
+    { text: '/make-goals similarly named', batch: false, summaries: [valid] },
+    { text: '/make-goal scoped goal', batch: false, summaries: [valid], goal: activeGoal.id },
+    { text: '/make-goal scoped proposal', batch: false, summaries: [valid], proposalReference: { proposalId: existing.proposalId, revision: existing.revision } },
+  ]) {
+    const { batch, summaries, ...input } = attempt;
+    proposalResponses.set(input.text, { summary: null, proposalAction: { kind: 'create_batch', summaries } });
+    const response = await api('commands', { kind: 'message', target: 'director', ...input });
+    expect(response.status, await response.clone().text()).toBe(202);
+    const { operationId } = z.object({ operationId: z.uuid() }).parse(await response.json());
+    await fixture.settled();
+    expect(proposalBatchMode).toHaveBeenLastCalledWith({ modelMode: batch ? true : undefined, promptMode: batch ? true : undefined });
+    const { conversation } = await json('state?target=director');
+    expect(conversation.messages.find(({ id, role }) => id === operationId && role === 'assistant')).toMatchObject({ text: expect.stringMatching(/\S/u) });
+    expect(conversation.messages.find(({ id, role }) => id === operationId && role === 'assistant')).not.toHaveProperty('speech');
+    const current = (await fixture.store.read(conversationId(director)))!.record;
+    expect(current.proposals).toEqual(before.proposals);
+    expect(current.revision).toBe(before.revision);
+  }
+});
+
+it('rejects a Director batch on a legacy IPC connection without submitting a message or single request', async () => {
+  const legacy = useLegacyHello();
+  onTestFinished(() => { legacy.mockRestore(); });
+  const response = await api('commands', { kind: 'message', target: 'director', text: '/make-goal Make a proposal per Issue' });
+  expect(response.status).toBe(409);
+  expect(await response.json()).toMatchObject({ error: expect.stringMatching(/daemon.*一括作成/u) });
+  expect(executed).not.toHaveBeenCalled();
+  expect((await json('state?target=director')).conversation.proposals).toEqual([]);
 });
 
 function useLegacyHello() {
@@ -1199,6 +1318,120 @@ it('paginates the saved user and assistant messages together in groups of ten', 
   expect(expiredPage).toMatchObject({ clearedThrough: afterClear.clearedThrough, messages: [], next: null });
 });
 
+it.each(['current', 'legacy'] as const)('shows saved Director reports in their conversation turns over %s IPC', async (ipcFormat) => {
+  const notifications = new DaemonNotifications(directory);
+  const signal = new AbortController().signal;
+  const directorId = conversationId(director);
+  const managerId = conversationId(manager(repository));
+  const legacySnapshot = new Set<string>();
+  if (ipcFormat === 'legacy') {
+    const displayEvent = z.looseObject({ kind: z.literal('display_event'), event: z.looseObject({ id: z.string() }),
+      directorNotificationRecordedAt: z.string(), directorNotice: z.unknown() });
+    async function* withoutAttribution(items: AsyncIterable<unknown>): AsyncGenerator<unknown> {
+      for await (const item of items) {
+        const parsed = displayEvent.safeParse(item);
+        if (!parsed.success) {
+          yield item;
+          continue;
+        }
+        const { directorNotice: _attribution, ...legacyItem } = parsed.data;
+        legacySnapshot.add(legacyItem.event.id);
+        yield legacyItem;
+      }
+    }
+    const transfer = conversationFrames.conversationTransferFrames;
+    const wire = vi.spyOn(conversationFrames, 'conversationTransferFrames').mockImplementation((id, metadata, purpose, items) =>
+      transfer(id, metadata, purpose, id === directorId && purpose === 'snapshot' ? withoutAttribution(items) : items));
+    onTestFinished(() => { wire.mockRestore(); });
+  }
+  const tui = await openTui(director);
+  await openTui(manager(repository));
+
+  const reportTurn = async (body: string, outcome: 'legacy' | 'completed' | 'failed') => {
+    const target = { managerId, cwd: repository, goalId: randomUUID() };
+    const message = outcome === 'completed' ? directorNotificationTargetPrefix(target) + body : body;
+    const delegationId = randomUUID();
+    const id = managerResultNotificationId(delegationId);
+    executeDirectorEvent = async (input) => {
+      if (outcome !== 'legacy') {
+        expect(await input.requestDaemon?.({ kind: 'notify_director', notificationId: randomUUID(), message,
+          ...(outcome === 'completed' ? { subject: { key: id, state: 'completed', target } } : {}) }))
+          .toMatchObject({ kind: 'notification_saved', notificationId: id });
+      }
+      if (outcome === 'failed') throw new Error('Report processing stopped');
+      return { message: 'Internal Director output', summary: null, sessionId: 'test', assignment: input.assignment };
+    };
+    const eventId = randomUUID();
+    const admitted = await fixture.dispatcher.accept({ eventId, requestId: eventId, conversationId: directorId,
+      source: 'daemon', occurredAt: new Date().toISOString(),
+      event: { kind: 'manager_result', managerId, operationId: delegationId, outcome: 'completed' } });
+    if (admitted.kind !== 'accepted') throw new Error(`Could not admit Manager result: ${JSON.stringify(admitted)}`);
+    await fixture.settled();
+    if (outcome === 'legacy') {
+      await notifications.save({ id, message, turnOperationId: admitted.operationId }, signal);
+    }
+    return { turnId: admitted.operationId, noticeId: id };
+  };
+
+  const legacyText = '**Earlier report**';
+  const { turnId: legacy, noticeId: legacyNotice } = await reportTurn(legacyText, 'legacy');
+  const questionMessages: Array<{ id: string; role: 'user' | 'assistant'; text: string }> = [];
+  for (let index = 1; index <= 5; index++) {
+    const text = `Question ${index}`;
+    const question = await tui.submit({ kind: 'message', text });
+    if (question.kind !== 'accepted') throw new Error(`Could not submit question ${index}`);
+    questionMessages.push({ id: question.operationId, role: 'user', text },
+      { id: question.operationId, role: 'assistant', text: `応答 ${text}` });
+    await fixture.settled();
+  }
+  const completedText = '## Director report\n\n- First finding\n- Second finding';
+  const { turnId: completed, noticeId: completedNotice } = await reportTurn(completedText, 'completed');
+  const failedText = '## Saved before failure\n\nReport findings';
+  const { turnId: failed, noticeId: failedNotice } = await reportTurn(failedText, 'failed');
+  const preparedId = 'prepared-pr-' + 'a'.repeat(64);
+  await notifications.save({ id: preparedId, conversationId: directorId, message: 'Prepared separately' }, signal);
+  const rawId = managerResultNotificationId(randomUUID());
+  await notifications.save({ id: rawId, message: 'Internal Manager output' }, signal);
+  const unmatchedId = managerResultNotificationId(randomUUID());
+  await notifications.save({ id: unmatchedId, message: 'Unmatched report', turnOperationId: randomUUID() }, signal);
+
+  const reopened = await openTui(director);
+  const lastResult = reopened.getSnapshot().items.find((item) => item.kind === 'turn_result' && item.operationId === failed);
+  if (lastResult?.kind !== 'turn_result' || lastResult.result.kind !== 'error') throw new Error('The native turn failure was not recorded');
+  const readNotice = vi.spyOn(DaemonNotifications.prototype, 'read');
+  onTestFinished(() => { readNotice.mockRestore(); });
+  const { conversation: latest, preparedNotices } = await json('state?target=director');
+  expect(readNotice.mock.calls.map(([id]) => id).sort()).toEqual([
+    legacyNotice, completedNotice, failedNotice, unmatchedId, ...(ipcFormat === 'legacy' ? [rawId] : []),
+  ].sort());
+  expect(latest.messages).toMatchObject([
+    ...questionMessages.slice(2),
+    { id: completed, role: 'assistant', speech: true, text: `project\n\n${completedText}` },
+    { id: failed, sequence: lastResult.acceptedSequence, role: 'assistant', speech: true,
+      text: `${failedText}\n\n${lastResult.result.message}` },
+  ]);
+  if (ipcFormat === 'legacy') expect(legacySnapshot.has(rawId)).toBe(true);
+  expect(latest.messages.at(-1)).not.toHaveProperty('operationNotice');
+  expect(preparedNotices?.map(({ id }) => id)).toEqual([preparedId]);
+  expect((await json('state?target=director')).conversation.messages).toEqual(latest.messages);
+  expect((await json('state?target=director&board=1')).conversation.messages).toEqual(latest.messages);
+  expect((await json(`state?target=${managerId}`)).conversation.messages).toEqual([]);
+
+  if (latest.next === null) throw new Error('Earlier report was not pageable');
+  const olderPath = `state?target=director&beforeSequence=${latest.next.sequence}&beforeRole=${latest.next.reply ? 'assistant' : 'user'}` as const;
+  const { conversation: earlier } = await json(olderPath);
+  expect(earlier.messages).toMatchObject([
+    { id: legacy, role: 'assistant', speech: true, text: legacyText }, ...questionMessages.slice(0, 2),
+  ]);
+  expect(earlier.next).toBeNull();
+
+  expect(await tui.submit({ kind: 'message', text: '/clear' })).toMatchObject({ kind: 'accepted' });
+  await fixture.settled();
+  expect((await json(olderPath)).conversation.messages).toEqual([]);
+  expect((await json('state?target=director')).conversation.messages
+    .filter(({ id }) => [legacy, completed, failed].includes(id))).toEqual([]);
+});
+
 it.each(['current', 'legacy'] as const)('consults only the exact stored prepared notification with the %s daemon', async (daemon) => {
   const notificationStore = new DaemonNotifications(directory);
   const signal = new AbortController().signal;
@@ -1385,6 +1618,10 @@ it('deletes only a confirmed finished goal and retains the receipt after removin
   expect(store.find(finished.id)).toBeUndefined();
   expect(store.find(active.id)?.title).toBe(active.title);
   expect(await json(operationPath(receipt))).toMatchObject({ status: 'completed' });
+  const history = (await json('state?target=director')).conversation.messages;
+  const result = history.find(({ id }) => id === receipt.operationId);
+  expect(result).toMatchObject({ role: 'assistant', operationNotice: true, text: expect.stringMatching(/\S/u) });
+  expect(result).not.toHaveProperty('speech');
   expect(await (await api(`acceptance?id=${confirmed.clientOperationId}&target=director`)).json()).toEqual({ status: 'accepted', receipt });
   expect(await (await api('commands', confirmed)).json()).toEqual(receipt);
   expect((await api('commands', { ...confirmed, confirmation: command.confirmation })).status).toBe(409);

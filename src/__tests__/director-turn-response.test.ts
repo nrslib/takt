@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { getDirectorOutputSchema, parseDirectorResponse } from '../features/director/turnResponse.js';
 import { getManagerOutputSchema } from '../features/manager/turnResponse.js';
-import { validateStructuredOutputAgainstSchema } from '../core/workflow/engine/structured-output-schema-validator.js';
+import { assertStrictStructuredOutputSchema, validateStructuredOutputAgainstSchema } from '../core/workflow/engine/structured-output-schema-validator.js';
 
 const summary = { title: 'Article publication', managerId: `manager-${'a'.repeat(64)}`, repositoryDirectory: '/blog',
   objective: 'Publish articles', outOfScope: ['Editing'], acceptanceCriteria: ['List articles'], constraints: [] };
@@ -112,4 +112,22 @@ it('does not allow a proposal action on an event turn', () => {
   const output = { message: 'Redisplay', summary: null, proposalAction: { kind: 'redisplay' } };
   expect(() => validateStructuredOutputAgainstSchema(output, getDirectorOutputSchema('mock', true))).toThrow();
   expect(() => parseDirectorResponse({ ...response, structuredOutput: output }, 'mock', true)).toThrow();
+});
+
+it.each(['mock', 'codex'] as const)('accepts new proposal lists only in the explicitly requested %s batch mode', (provider) => {
+  const drafts = [summary, { ...summary, objective: 'Fix Issue #2' }];
+  const wire = { message: 'Two proposals', proposalAction: { kind: 'create_batch' }, summary: provider === 'codex'
+    ? drafts.map((item) => ({ ...item, specifications: null, startBranch: null, integrationBranch: null })) : drafts };
+  const batchSchema = getDirectorOutputSchema(provider, undefined, true);
+  if (provider === 'codex') expect(() => assertStrictStructuredOutputSchema(batchSchema)).not.toThrow();
+  expect(() => validateStructuredOutputAgainstSchema(wire, batchSchema)).not.toThrow();
+  expect(() => validateStructuredOutputAgainstSchema(wire, getDirectorOutputSchema(provider))).toThrow();
+  expect(parseDirectorResponse({ ...response, structuredOutput: wire }, provider, undefined, true))
+    .toEqual({ message: wire.message, summary: null, proposalAction: { kind: 'create_batch', summaries: drafts } });
+  expect(() => parseDirectorResponse({ ...response, structuredOutput: wire }, provider)).toThrow();
+  expect(() => parseDirectorResponse({ ...response, structuredOutput: { ...wire, summary: [...wire.summary, { ...summary, repositoryDirectory: 'relative' }] } },
+    provider, undefined, true)).toThrow();
+  expect(() => parseDirectorResponse({ ...response, structuredOutput: { ...wire, summary: [] } }, provider, undefined, true)).toThrow();
+  const clarification = { message: 'Which Issues?', summary: null, proposalAction: null };
+  expect(parseDirectorResponse({ ...response, structuredOutput: clarification }, provider, undefined, true)).toEqual(clarification);
 });

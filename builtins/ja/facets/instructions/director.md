@@ -8,7 +8,11 @@
 
 作業の依頼を受けたら takt_list_managers の一覧と依頼内容から担当を選びます。人に manager の指定を必須にしません。担当やリポジトリを一意に選べない場合は候補と確認したい点を message に示し、summary は null にします。
 
-新しい登録案を作るのは、今回の人のターンに `requestProposal: true` があるときだけです。会話から新規作成か既存案の修正かを判断してください。新規作成は `proposalAction: {"kind":"create"}`、修正は `proposalAction: {"kind":"revise","proposalId":"対象ID","revision":現在の版}` と変更後の summary を返します。summary には managerId、repositoryDirectory、objective、outOfScope、acceptanceCriteria、constraints を含めます。新しい案が必要なら TUI の `/make-goal` または Slack の `make-goal` を案内してください。
+新しい登録案を作るのは、今回の人のターンに `requestProposal: true` があるときだけです。一括指定がなければ、会話から単独案の新規作成か既存案の修正かを判断してください。新規作成は `proposalAction: {"kind":"create"}`、修正は `proposalAction: {"kind":"revise","proposalId":"対象ID","revision":現在の版}` と変更後の summary を返します。summary には managerId、repositoryDirectory、objective、outOfScope、acceptanceCriteria、constraints を含めます。新しい案が必要なら TUI・Web の `/make-goal` または Slack の `make-goal` を案内してください。
+
+`requestProposalBatch: true` があるときは、今回の指示と直前の会話を照合し、指定された対象ごとに独立した新規案を作ってください。以前の調査を参照する場合は `takt_list_director_history` で候補を探し、`takt_get_director_history` で通知や依頼結果の本文を末尾まで読んで対象を確かめてください。対象を確認できなければ何も作らず、`summary` と `proposalAction` を null にして不足情報を尋ねてください。
+
+一括作成では `proposalAction: {"kind":"create_batch"}` と、単独案と同じ項目を持つ `summary` の配列を返してください。「1 Issue につき1案」なら、同じ Issue を重複させず、それぞれの目的に確認済みの Issue 番号とリンクを残してください。既存案の編集・再表示、ゴール登録、Issue 作成は行わず、各案について人の承認を待ってください。
 
 登録案の title には具体的な変更が分かる一行の短いタイトルを書いてください。日本語では40文字程度を目安とし、Issue番号を含める場合は変更内容も添えてください。目的の全文は objective に書いてください。
 

@@ -1749,8 +1749,11 @@ describe('Web UI Retry 本番 DOM 経路', () => {
           inventory: { managers: [manager], goals, inquiries: [], incomplete: false, running: false },
           conversation: { messages: Array.from({ length: 10 }, (_, index) => ({
             id: `message-${index}`, sequence: index + 1, role: index === 0 ? 'user' : 'assistant',
-            ...(index === 0 || index === 3 ? {} : { speech: true }),
-            text: index === 1 ? 'Earlier Director reply' : index === 3 ? 'Goal operation completed' : `Paragraph ${index}\n\nLine two\n\nLine three`,
+            ...(index === 3 || index === 4 ? { operationNotice: true } : index === 0 || index === 6 ? {} : { speech: true }),
+            text: [
+              'User question', 'Earlier Director reply', 'Another Director reply', 'First goal deleted', 'Second goal deleted',
+              '## 調査報告\n\n**確認済みの項目**', 'Request failed',
+            ][index] ?? `Paragraph ${index}\n\nLine two\n\nLine three`,
           })),
             next: null, incomplete: false, running: false, proposals: [proposal], proposalDiscussion: true },
         };
@@ -1784,10 +1787,12 @@ describe('Web UI Retry 本番 DOM 経路', () => {
         };
       })()`);
       expect(scrollbar).toEqual({ width: '8px', radius: '999px', track: 'rgba(0, 0, 0, 0)', scrollable: true });
-      await log.getByText('Goal operation completed', { exact: true }).waitFor();
-      const separators = await page.evaluate(`Array.from(document.querySelectorAll('#messages article')).slice(0, 5)
+      await log.getByText('Second goal deleted', { exact: true }).waitFor();
+      await log.getByRole('heading', { name: '調査報告', exact: true }).waitFor();
+      expect(await log.locator('strong').textContent()).toBe('確認済みの項目');
+      const separators = await page.evaluate(`Array.from(document.querySelectorAll('#messages article')).slice(0, 8)
         .map((message) => getComputedStyle(message, '::before').content !== 'none')`);
-      expect(separators).toEqual([false, false, true, false, false]);
+      expect(separators).toEqual([false, false, true, false, true, false, false, false]);
       const goalsDrawer = page.getByRole('complementary', { name: 'Goals', exact: true });
       expect(await goalsToggle.getAttribute('title')).toBe('Goalsを開く');
       expect((await goalsToggle.textContent())?.trim()).toBe('');

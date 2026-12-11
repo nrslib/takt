@@ -12,9 +12,14 @@ const DirectorProposalActionSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('revise'), proposalId: z.uuid(), revision: z.number().int().positive().safe() }).strict(),
   z.object({ kind: z.literal('redisplay') }).strict(),
 ]);
-export type DirectorProposalAction = z.infer<typeof DirectorProposalActionSchema>;
+const batchAction = z.object({ kind: z.literal('create_batch') }).strict();
+export type DirectorProposalAction = z.infer<typeof DirectorProposalActionSchema>
+  | { kind: 'create_batch'; summaries: ReturnType<typeof parseDirectorSummary>[] };
 const envelopeSchema = z.object({ message: z.string().min(1), summary: z.unknown(), proposalAction: DirectorProposalActionSchema.nullable() }).strict()
   .refine((value) => (value.summary !== null) === (value.proposalAction?.kind === 'create' || value.proposalAction?.kind === 'revise'));
+const batchEnvelopeSchema = z.object({ message: z.string().min(1), summary: z.array(z.unknown()).nonempty().nullable(),
+  proposalAction: batchAction.nullable() }).strict()
+  .refine((value) => (value.summary !== null) === (value.proposalAction !== null));
 const eventEnvelopeSchema = z.object({
   message: z.string().describe('Reply body for information still to convey. Use an empty string if there is nothing to add. The application displays the speaker.'),
   summary: z.null(),
@@ -29,10 +34,11 @@ interface OutputSchema {
   required?: string[];
   pattern?: string;
   minimum?: number;
+  items?: OutputSchema;
   description?: string;
 }
 
-export function getDirectorOutputSchema(provider: ProviderType, eventTurn?: true): Record<string, unknown> {
+export function getDirectorOutputSchema(provider: ProviderType, eventTurn?: true, proposalBatch?: true): Record<string, unknown> {
   if (eventTurn) return structuredClone(directorEventOutputSchema);
   const schema = structuredClone(getManagerOutputSchema(provider));
   const root = schema as OutputSchema;
@@ -41,26 +47,38 @@ export function getDirectorOutputSchema(provider: ProviderType, eventTurn?: true
   message.description = 'Reply body. The application displays the speaker.';
   const summary = root.properties?.summary?.anyOf?.find((branch) => branch.type === 'object');
   if (summary?.properties === undefined || summary.required === undefined) throw new Error('Missing goal summary output schema');
-  summary.properties.managerId = { type: 'string', pattern: '^manager-[a-f0-9]{64}$' };
+  summary.properties.managerId = { type: 'string', ...(proposalBatch ? {} : { pattern: '^manager-[a-f0-9]{64}$' }) };
   summary.properties.repositoryDirectory = { type: 'string' };
   summary.required = [...new Set([...summary.required, 'managerId', 'repositoryDirectory'])];
   if (root.properties === undefined || root.required === undefined) throw new Error('Missing director envelope');
-  root.properties.proposalAction = toManagerOutputSchema(DirectorProposalActionSchema.nullable()) as OutputSchema;
+  if (proposalBatch) root.properties.summary = { anyOf: [{ type: 'array', items: summary }, { type: 'null' }] };
+  root.properties.proposalAction = toManagerOutputSchema((proposalBatch ? batchAction : DirectorProposalActionSchema).nullable()) as OutputSchema;
   root.required.push('proposalAction');
   return schema;
 }
 
-export function parseDirectorResponse(response: AgentResponse, provider: ProviderType, eventTurn?: true) {
+function parseDirectorSummary(value: unknown, response: AgentResponse, provider: ProviderType, message: string) {
+  const summary = z.record(z.string(), z.unknown()).parse(value);
+  const { managerId, ...content } = summary;
+  const selectedManager = managerIdSchema.parse(managerId);
+  const parsed = parseManagerResponse({ ...response, structuredOutput: { message, summary: content } }, provider);
+  if (parsed.summary === null) throw new Error('Missing director goal summary');
+  return { ...parsed.summary, managerId: selectedManager, repositoryDirectory: repositorySchema.parse(parsed.summary.repositoryDirectory) };
+}
+
+export function parseDirectorResponse(response: AgentResponse, provider: ProviderType, eventTurn?: true, proposalBatch?: true) {
   const raw: unknown = response.structuredOutput ?? (response.content.trimStart().startsWith('{') ? JSON.parse(response.content) : undefined);
   if (raw === undefined) return { ...parseManagerResponse(response, provider), summary: null, proposalAction: null };
   if (eventTurn) return eventEnvelopeSchema.parse(raw);
+  if (proposalBatch) {
+    const envelope = batchEnvelopeSchema.parse(raw);
+    const proposalAction = envelope.summary === null ? null : {
+      kind: 'create_batch' as const,
+      summaries: envelope.summary.map((value) => parseDirectorSummary(value, response, provider, envelope.message)),
+    };
+    return { message: envelope.message, summary: null, proposalAction };
+  }
   const envelope = envelopeSchema.parse(raw);
-  if (envelope.summary === null) return { message: envelope.message, summary: null, proposalAction: envelope.proposalAction };
-  const summary = z.record(z.string(), z.unknown()).parse(envelope.summary);
-  const { managerId, ...content } = summary;
-  const selectedManager = managerIdSchema.parse(managerId);
-  const parsed = parseManagerResponse({ ...response, structuredOutput: { message: envelope.message, summary: content } }, provider);
-  if (parsed.summary === null) throw new Error('Missing director goal summary');
-  return { ...parsed, proposalAction: envelope.proposalAction, summary: { ...parsed.summary, managerId: selectedManager,
-    repositoryDirectory: repositorySchema.parse(parsed.summary.repositoryDirectory) } };
+  const summary = envelope.summary === null ? null : parseDirectorSummary(envelope.summary, response, provider, envelope.message);
+  return { message: envelope.message, summary, proposalAction: envelope.proposalAction };
 }

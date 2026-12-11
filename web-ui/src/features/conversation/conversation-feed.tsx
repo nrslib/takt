@@ -130,8 +130,9 @@ export class ConversationFeed extends Component<FeedProps, { following: boolean 
     const log = <div id="messages" className={board ? 'messages' : 'messages conversation-scrollport'} role="log" aria-label="会話ログ" tabIndex={board ? undefined : 0}
       ref={this.log} onScroll={board ? undefined : this.onScroll}>
       {loaded && messages.length === 0 && <p className="small">発言はありません。</p>}
-      {messages.map(({ id, role, text, speech, attachment }) => <article key={`${id}:${role}`} className="message" data-message-key={`${id}:${role}`}
-        data-user={role === 'user' ? '' : undefined} data-speech={speech === true ? '' : undefined}>
+      {messages.map(({ id, role, text, speech, operationNotice, attachment }) => <article key={`${id}:${role}`} className="message" data-message-key={`${id}:${role}`}
+        data-user={role === 'user' ? '' : undefined} data-speech={speech === true ? '' : undefined}
+        data-operation-notice={operationNotice === true ? '' : undefined}>
         <header>{role === 'user' ? 'あなた' : name}</header>
         {attachment !== undefined && <div className="message-attachment"><AttachmentLabel attachment={attachment} /></div>}
         <MarkdownView text={text} />
