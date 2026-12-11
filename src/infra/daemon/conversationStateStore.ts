@@ -9,7 +9,7 @@ import { ConversationChangeSchema, StoredTurnSchema, normalizeStoredConversation
 import { ApprovalSchema, RegistrationRecoverySchema, ConversationAgentOverridesSchema, ConversationIdSchema, ConversationRecordSchema,
   PendingSummarySchema, parseStoredConversation, type ConversationRecord } from '../conversations/schema.js';
 import { FileAsyncLock } from './lock.js';
-import { appendPrivateFile, ensurePrivateDirectory, readEntirePrivateFile, writePrivateFile } from './privateFile.js';
+import { appendPrivateFile, ensurePrivateDirectory, readAppendedPrivateFile, readEntirePrivateFile, writePrivateFile, type PrivateFilePosition } from './privateFile.js';
 import { ManagerToolActivityEntrySchema } from '../../shared/tool-activity/schema.js';
 import { limitToolOutput, SAVED_TOOL_OUTPUT_BYTES } from '../../shared/tool-activity/outputLimit.js';
 import type { ToolActivityEntry, ToolActivityTurnState } from '../../shared/tool-activity/types.js';
@@ -53,6 +53,22 @@ interface StoredConversation {
 const completedToolRecord = z.object({ kind: z.literal('completed'),
   entry: ManagerToolActivityEntrySchema.refine((entry) => entry.status !== 'running') }).strict();
 
+interface CachedToolHistory {
+  operationId: string;
+  generation: number;
+  entries: Map<string, ToolActivityEntry>;
+}
+interface ToolHistoryReadState {
+  position: PrivateFilePosition;
+  tail: Buffer;
+  turns: Map<string, CachedToolHistory>;
+}
+interface ToolHistoryRetention {
+  owners: Set<symbol>;
+  state: ToolHistoryReadState | undefined;
+  reading: Promise<ToolActivityTurnState[]> | undefined;
+}
+
 function receiptChangeFor(change: ConversationChange): z.infer<typeof receiptChange> | ConversationChange {
   const { interruptedMessage, ...fields } = change;
   if (interruptedMessage === undefined) return change;
@@ -72,6 +88,7 @@ export class ConversationStateStore {
   private readonly directory: string;
   private readonly toolHistoryDirectory: string;
   private readonly lock = new FileAsyncLock();
+  private readonly toolHistories = new Map<string, ToolHistoryRetention>();
 
   constructor(configDirectory: string) {
     this.directory = join(configDirectory, 'conversations');
@@ -134,12 +151,49 @@ export class ConversationStateStore {
     return this.lock.exclusive(`${this.path(id)}.lock`, action, { signal: new AbortController().signal, timeoutMs: 5000 });
   }
 
+  retainHistory(id: string): () => void {
+    let history = this.toolHistories.get(id);
+    if (history === undefined) {
+      history = { owners: new Set<symbol>(), state: undefined, reading: undefined };
+      this.toolHistories.set(id, history);
+    }
+    const retained = history;
+    const owner = Symbol();
+    retained.owners.add(owner);
+    return () => {
+      retained.owners.delete(owner);
+      if (retained.owners.size === 0 && this.toolHistories.get(id) === retained) {
+        retained.state = undefined;
+        retained.reading = undefined;
+        this.toolHistories.delete(id);
+      }
+    };
+  }
+
   async readToolHistories(id: string): Promise<ToolActivityTurnState[]> {
-    const content = await readEntirePrivateFile(this.toolHistoryPath(id));
-    if (content === undefined) return [];
-    const lines = content.toString('utf8').split('\n');
-    lines.pop();
-    const turns = new Map<string, ToolActivityTurnState>();
+    const retained = this.toolHistories.get(id);
+    let reading = retained?.reading;
+    if (reading === undefined) {
+      reading = this.updateToolHistories(id, retained).finally(() => {
+        if (retained !== undefined && retained.reading === reading) retained.reading = undefined;
+      });
+      if (retained !== undefined) retained.reading = reading;
+    }
+    return structuredClone(await reading);
+  }
+
+  private async updateToolHistories(id: string, retention: ToolHistoryRetention | undefined): Promise<ToolActivityTurnState[]> {
+    const previous = retention?.state;
+    const read = await readAppendedPrivateFile(this.toolHistoryPath(id), previous?.position);
+    if (read === undefined) {
+      if (retention !== undefined && this.toolHistories.get(id) === retention) retention.state = undefined;
+      return [];
+    }
+    const retained = read.reset ? undefined : previous;
+    const turns = retained?.turns ?? new Map<string, CachedToolHistory>();
+    const content = retained === undefined ? read.content : Buffer.concat([retained.tail, read.content]);
+    const boundary = content.lastIndexOf(0x0a);
+    const lines = content.subarray(0, boundary + 1).toString('utf8').split('\n');
     for (const line of lines) {
       if (line.trim() === '') continue;
       let raw: unknown;
@@ -152,14 +206,18 @@ export class ConversationStateStore {
       const { operationId, generation } = entry.context;
       if (operationId === undefined || generation === undefined) continue;
       const key = JSON.stringify([operationId, generation]);
-      let turn = turns.get(key);
-      if (turn === undefined) {
-        turn = { operationId, generation, finished: true, history: { entries: [] } };
-        turns.set(key, turn);
+      let history = turns.get(key);
+      if (history === undefined) {
+        history = { operationId, generation, entries: new Map<string, ToolActivityEntry>() };
+        turns.set(key, history);
       }
-      if (!turn.history.entries.some((saved) => saved.key === entry.key)) turn.history.entries.push(entry);
+      if (!history.entries.has(entry.key)) history.entries.set(entry.key, entry);
     }
-    return [...turns.values()];
+    if (retention !== undefined && this.toolHistories.get(id) === retention) {
+      retention.state = { position: read.position, tail: Buffer.from(content.subarray(boundary + 1)), turns };
+    }
+    return [...turns.values()].map(({ operationId, generation, entries }) => ({ operationId, generation, finished: true,
+      history: { entries: [...entries.values()] } }));
   }
 
   async appendCompletedTool(turn: TurnIdentity, entry: ToolActivityEntry): Promise<void> {

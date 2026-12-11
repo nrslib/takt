@@ -12,22 +12,29 @@ import { SnapshotChanges } from './snapshotChanges.js';
 import { requireProposal, proposalOperationError } from './conversationProposals.js';
 import { managerImageDirectory, type ManagerImageAttachments } from './imageAttachments.js';
 
+interface ConversationHistoryRetention {
+  retain(conversationId: string): () => void;
+}
+
 /** 配送先の解決は登録済みの routing 情報で行い、業務 Store を読まない。 */
 export function createDaemonConversationInput(options: {
   ingress: DaemonIngress;
   configDirectory: string;
   language: 'ja' | 'en';
   images: ManagerImageAttachments;
+  historyRetention: ConversationHistoryRetention;
   onImageCleanupError(error: unknown): void;
   resolveAssignment(selected: ConversationAssignment): Promise<ConversationAssignment>;
 }) {
-  const attachments = new Map<string, { input: ConversationOpen; delivery: ConversationDelivery; changes: SnapshotChanges; startedAt: number; validation: Promise<void>; hasImages?: boolean; activitySequence?: number }>();
+  const attachments = new Map<string, { input: ConversationOpen; delivery: ConversationDelivery; changes: SnapshotChanges; startedAt: number; validation: Promise<void>; releaseHistory: (() => void) | undefined; hasImages?: boolean; activitySequence?: number }>();
+  const pendingHistoryReleases = new Set<() => void>();
   const activities = new Map<string, { output: Extract<PortOutput, { kind: 'activity' }>; version: OutputVersion }>();
   const cleanup = new Set<Promise<void>>();
   const cleanupErrors: unknown[] = [];
   const detach = (id: string): void => {
     const attachment = attachments.get(id);
     attachments.delete(id);
+    attachment?.releaseHistory?.();
     if (attachment === undefined || !attachment.hasImages) return;
     const completion = (async () => {
       await attachment.validation;
@@ -93,15 +100,28 @@ export function createDaemonConversationInput(options: {
       if (!['tui', 'slack', 'slack-inquiry'].includes(request.binding.port)) throw new ConversationError('invalid_input');
       const assignment = await options.resolveAssignment(request.assignment);
       if (conversationId(assignment) !== request.conversationId) throw new ConversationError('invalid_assignment');
-      const attachment = { input: { ...request, assignment }, delivery, changes: new SnapshotChanges(), startedAt: Date.now(), validation: Promise.resolve() };
+      if (!accepting) throw new ConversationError('shutting_down');
+      const releaseHistory = assignment.kind !== 'daemon' && request.binding.port === 'tui'
+        ? options.historyRetention.retain(request.conversationId) : undefined;
+      if (releaseHistory !== undefined) pendingHistoryReleases.add(releaseHistory);
+      const attachment = { input: { ...request, assignment }, delivery, changes: new SnapshotChanges(), startedAt: Date.now(), validation: Promise.resolve(), releaseHistory };
       const attachmentId = randomUUID();
-      const snapshot = await read(request.conversationId, attachment, (snapshot, captured) => {
-        if (!accepting) throw new ConversationError('shutting_down');
-        enqueueSnapshot?.(replayActivityAfterRead(attachmentId, attachment, captured, snapshot), attachmentId);
-        attachments.set(attachmentId, attachment);
-        attachmentGeneration++;
-      });
-      return { attachmentId, read: snapshot };
+      try {
+        const snapshot = await read(request.conversationId, attachment, (snapshot, captured) => {
+          if (!accepting) { snapshot.cancel(); throw new ConversationError('shutting_down'); }
+          enqueueSnapshot?.(replayActivityAfterRead(attachmentId, attachment, captured, snapshot), attachmentId);
+          if (!accepting) { snapshot.cancel(); throw new ConversationError('shutting_down'); }
+          attachments.set(attachmentId, attachment);
+          if (releaseHistory !== undefined) pendingHistoryReleases.delete(releaseHistory);
+          attachmentGeneration++;
+        });
+        if (!accepting) { snapshot.cancel(); throw new ConversationError('shutting_down'); }
+        return { attachmentId, read: snapshot };
+      } catch (error) {
+        detach(attachmentId);
+        if (releaseHistory !== undefined && pendingHistoryReleases.delete(releaseHistory)) releaseHistory();
+        throw error;
+      }
     },
     async prepareImage(request) {
       const attachment = attached(request.attachmentId);
@@ -265,6 +285,7 @@ export function createDaemonConversationInput(options: {
     stopAccepting() { accepting = false; },
     async close() {
       accepting = false;
+      for (const release of pendingHistoryReleases) { pendingHistoryReleases.delete(release); release(); }
       for (const id of [...attachments.keys()]) detach(id);
       await Promise.allSettled([...cleanup]);
       activities.clear();
