@@ -219,7 +219,8 @@ export class FileDaemonWatchSource implements DaemonWatchSource {
 
   private async directorChanged(managerConversationId: string, repositoryDirectory: string, goalId: string | null, state: unknown, settled = false): Promise<void> {
     if (this.stateChanges === undefined) return;
-    const target = { conversationId: conversationId({ kind: 'daemon' }), targetId: digest([managerConversationId, repositoryDirectory, goalId]), generation: digest(state) };
+    const scope = goalId === null ? [managerConversationId] : [managerConversationId, repositoryDirectory, goalId];
+    const target = { conversationId: conversationId({ kind: 'daemon' }), targetId: digest(scope), generation: digest(state) };
     await this.stateChanges.changed(target, { ...this.stateChanges.evidence(target), kind: 'director_state_changed',
       managerConversationId, repositoryDirectory, goalId, state: JSON.stringify(state) }, settled);
   }

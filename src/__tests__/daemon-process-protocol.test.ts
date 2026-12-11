@@ -80,6 +80,24 @@ describe('daemon turn process protocol', () => {
     expect(parseDaemonProcessMessage(JSON.parse(JSON.stringify(message)), common.launchId)).toEqual(message);
   });
 
+  it.each([[undefined], [['11111111-1111-4111-8111-111111111111']]])(
+    'preserves new human inquiry IDs through watch event storage and child process delivery (%j)',
+    (ids) => {
+      const event = { ...acceptedEvent, lane: 'other', source: 'watcher', event: {
+        kind: 'watch_observation', observation: {
+          kind: 'director_state_changed', targetId: 'target', generation: 'generation', observedAt: '2026-11-03T00:00:00.000Z',
+          managerConversationId: 'manager', repositoryDirectory: '/repository', goalId: 'goal', state: '{}',
+          ...(ids === undefined ? {} : { newHumanInquiryIds: ids }),
+        },
+      } };
+      const record = { state: 'queued', event };
+      const restored = EventRecordSchema.parse(JSON.parse(JSON.stringify(record)));
+      expect(restored).toEqual(record);
+      const message = { ...common, kind: 'start_turn', input: { event: restored.event, turn, state: turnState() } };
+      expect(parseDaemonProcessMessage(JSON.parse(JSON.stringify(message)), common.launchId)).toEqual(message);
+    },
+  );
+
   it('requires a known origin for a new director state request', () => {
     const value = { kind: 'accept_director_message', eventId: 'new', requestId: 'new', conversationId: 'target',
       occurredAt: '2026-11-10T00:00:00Z', text: 'message' };

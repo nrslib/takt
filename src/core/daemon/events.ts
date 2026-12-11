@@ -1,3 +1,4 @@
+import { z } from 'zod/v4';
 import type { ManagerResultEvent } from './managerResult.js';
 import type { ApprovedDirectorGoal } from './goalRegistration.js';
 import type { WaitCommandCompleted } from './waitCommand.js';
@@ -19,6 +20,13 @@ export interface TaskRef {
   executionId?: string;
 }
 
+const observationId = z.string().min(1).max(128);
+export const DirectorStateObservationSchema = z.object({
+  kind: z.literal('director_state_changed'), targetId: observationId, generation: observationId, observedAt: z.iso.datetime(),
+  managerConversationId: observationId, repositoryDirectory: z.string(), goalId: observationId.nullable(), state: z.string(),
+  newHumanInquiryIds: z.array(z.uuid()).min(1).optional(),
+}).strict();
+
 /** E が証拠から作り、C/D が状態を再確認して扱う。unknown を死亡とみなさない。 */
 export type WatchObservation = {
   targetId: string;
@@ -31,7 +39,7 @@ export type WatchObservation = {
   | { kind: 'pr_mismatch'; repositoryDirectory: string; goalId: string; url: string; reason: string }
   | { kind: 'run_launch_stalled'; repositoryDirectory: string }
   | { kind: 'watch_failed'; reason: string }
-  | { kind: 'director_state_changed'; managerConversationId: string; repositoryDirectory: string; goalId: string | null; state: string }
+  | z.infer<typeof DirectorStateObservationSchema>
 );
 
 /** F/C/E が作り、A が優先度を決め、D が同じ会話の文脈で処理する。 */

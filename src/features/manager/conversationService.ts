@@ -25,6 +25,7 @@ import { validateManagerProposal, validateManagerSummary } from './turnResponse.
 import { ConversationError, conversationErrorResult } from './conversationErrors.js';
 import { answerConversationInquiry } from './conversationAnswers.js';
 import { listDirectorManagers, resolveDirectorManager } from '../director/managers.js';
+import { humanInquiryReminder } from '../director/humanInquiryReminder.js';
 import { requireProposal, replaceProposal, proposalOperationError } from './conversationProposals.js';
 import { CLEAR_COMMAND } from './conversationCommands.js';
 import { GoalStore } from '../../infra/goals/store.js';
@@ -162,6 +163,11 @@ export function createConversationTurnService(configDirectory: string, runtime: 
       const directorMessage = event.kind === 'director_message';
       const managerResult = event.kind === 'manager_result';
       const human = event.kind === 'human_command';
+      const directorEventTurn = !human && assignment.kind === 'daemon';
+      const readInquiryReminder = () => humanInquiryReminder(configDirectory, event, language, io.signal).catch((error: unknown) => {
+        if (!io.signal.aborted) reportDaemonError(new Error('Cannot read the Director inquiry reminder: ' + getErrorMessage(error)));
+        return '';
+      });
       const patrol = event.kind === 'patrol';
       const command = human || event.kind === 'inquiry_answer' ? event.command
         : { kind: 'message' as const, text: directorMessage ? event.text : '' };
@@ -448,7 +454,6 @@ export function createConversationTurnService(configDirectory: string, runtime: 
               ...(human && assignment.kind === 'daemon' ? { directorProposals: state.current.proposals } : {}),
               ...(imageAttachments.length === 0 ? {} : { imageAttachments }), lang: language, event: promptEvent, question,
               interruptedMessage: verify ? null : interruptedMessage });
-            const directorEventTurn = !human && assignment.kind === 'daemon';
             const output = await resolved.executor.execute({
               prompt,
               ...(event.kind === 'director_message' && event.registration !== undefined
@@ -537,8 +542,10 @@ export function createConversationTurnService(configDirectory: string, runtime: 
             }
             const accessNotice = workspaceAccess === undefined ? '' : managerWorkspaceAccessNotice(
               assignment.repositoryDirectories, latest.repositoryDirectories, workspaceAccess.missingDirectories, language);
+            const inquiryReminder = directorEventTurn ? await readInquiryReminder() : '';
+            if (directorEventTurn) io.signal.throwIfAborted();
             return { kind: 'completed', ...(proposalEvent === undefined ? {} : { proposalEvent }), result: managerResult ? { kind: 'notice', message: '' }
-              : { kind: 'reply', message: [output.message, accessNotice].filter(Boolean).join('\n\n') }, ...(patrol ? {} : { change: state.change({
+              : { kind: 'reply', message: [output.message, accessNotice, inquiryReminder].filter(Boolean).join('\n\n') }, ...(patrol ? {} : { change: state.change({
               session: { ...state.current.session, sessionId: output.sessionId ?? null,
                 ...(assignment.kind !== 'daemon' && state.current.session.imageAttachmentIds === undefined && state.current.session.sessionId !== null ? {}
                   : { imageAttachmentIds: output.sessionId === undefined ? []
@@ -596,13 +603,18 @@ export function createConversationTurnService(configDirectory: string, runtime: 
         }
         const proposalReference = command.kind === 'message' ? command.proposalReference
           : command.kind === 'approve_summary' || command.kind === 'dismiss_summary' || command.kind === 'verify_summary_quint' ? command : undefined;
-        return { kind: 'completed', result: error instanceof ConversationError && error.code === 'stale_summary' && proposalReference !== undefined
+        const failure: Extract<OperationResult, { kind: 'error' }> = error instanceof ConversationError && error.code === 'stale_summary' && proposalReference !== undefined
           ? { kind: 'error', code: error.code, message: proposalOperationError(state.current, proposalReference.proposalId, proposalReference.revision, language) }
           : error instanceof GoalDeletionConfirmationError ? { kind: 'error', code: 'invalid_input',
             message: getLabel('director.inventory.deleteStale', language) }
           : error instanceof IssueCreationUnconfirmedError ? { kind: 'error', code: 'registration_recovery',
             message: `${formatUnconfirmedIssue(error.attempt, language)}\n${getLabel('manager.issueRecoveryHint', language)}` }
-            : conversationErrorResult(error, language),
+            : conversationErrorResult(error, language);
+        const inquiryReminder = directorEventTurn ? await readInquiryReminder() : '';
+        if (directorEventTurn && io.signal.aborted) return { kind: 'interrupted' };
+        return { kind: 'completed', result: {
+          ...failure, message: [failure.message, inquiryReminder].filter(Boolean).join('\n\n'),
+        },
           ...(interruptedMessageDelivered ? { change: state.change({ interruptedMessage: null,
             ...(state.current.interruptedImageAttachmentIds === undefined ? {} : { interruptedImageAttachmentIds: [] }) }) } : {}) };
       } finally {
