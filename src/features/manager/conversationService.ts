@@ -3,6 +3,7 @@ import { managerImageDirectory, resolveManagerImages } from './imageAttachments.
 import { randomUUID } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
 import { FileEventStore } from '../../infra/daemon/eventStore.js';
+import { DaemonNotifications } from '../../infra/daemon/notifications.js';
 import { DaemonLogger } from '../../infra/daemon/logger.js';
 import { reportDaemonError } from '../../infra/daemon/diagnostics.js';
 import { DaemonEpicFiles } from '../../infra/daemon/epicFiles.js';
@@ -25,6 +26,7 @@ import { validateManagerProposal, validateManagerSummary } from './turnResponse.
 import { ConversationError, conversationErrorResult } from './conversationErrors.js';
 import { answerConversationInquiry } from './conversationAnswers.js';
 import { listDirectorManagers, resolveDirectorManager } from '../director/managers.js';
+import { humanInquiryReminder } from '../director/humanInquiryReminder.js';
 import { requireProposal, replaceProposal, proposalOperationError } from './conversationProposals.js';
 import { CLEAR_COMMAND } from './conversationCommands.js';
 import { GoalStore } from '../../infra/goals/store.js';
@@ -145,6 +147,7 @@ async function registerManagerReservation(configDirectory: string, state: TurnCo
 
 export function createConversationTurnService(configDirectory: string, runtime: ConversationRuntime): Pick<TurnBusiness, 'execute'> {
   const events = new FileEventStore(configDirectory);
+  const notifications = new DaemonNotifications(configDirectory);
   return {
     async execute(input, io): Promise<TurnOutcome> {
       const state = new TurnConversationState(input.state, io);
@@ -162,6 +165,7 @@ export function createConversationTurnService(configDirectory: string, runtime: 
       const directorMessage = event.kind === 'director_message';
       const managerResult = event.kind === 'manager_result';
       const human = event.kind === 'human_command';
+      const directorEventTurn = !human && assignment.kind === 'daemon';
       const patrol = event.kind === 'patrol';
       const command = human || event.kind === 'inquiry_answer' ? event.command
         : { kind: 'message' as const, text: directorMessage ? event.text : '' };
@@ -175,6 +179,15 @@ export function createConversationTurnService(configDirectory: string, runtime: 
       let promptEvent = event;
       try {
         io.signal.throwIfAborted();
+        if (event.kind === 'director_inquiry_reminder') {
+          if (assignment.kind !== 'daemon' || input.event.source !== 'watcher') throw new ConversationError('invalid_assignment');
+          const message = await humanInquiryReminder(configDirectory, event, notifications, language, io.signal).catch((error: unknown) => {
+            if (!io.signal.aborted) reportDaemonError(new Error('Cannot read the Director inquiry reminder: ' + getErrorMessage(error)));
+            return undefined;
+          });
+          io.signal.throwIfAborted();
+          return { kind: 'completed', result: message === undefined ? { kind: 'notice', message: '' } : { kind: 'reply', message } };
+        }
         if (directorProposalBatch && (!human || assignment.kind !== 'daemon' || event.speaker.namespace === 'agent'
           || command.requestProposal !== true || command.proposalReference !== undefined)) throw new ConversationError('invalid_input');
         if (command.kind === 'delete_director_goal') {
@@ -448,7 +461,6 @@ export function createConversationTurnService(configDirectory: string, runtime: 
               ...(human && assignment.kind === 'daemon' ? { directorProposals: state.current.proposals } : {}),
               ...(imageAttachments.length === 0 ? {} : { imageAttachments }), lang: language, event: promptEvent, question,
               interruptedMessage: verify ? null : interruptedMessage });
-            const directorEventTurn = !human && assignment.kind === 'daemon';
             const output = await resolved.executor.execute({
               prompt,
               ...(event.kind === 'director_message' && event.registration !== undefined

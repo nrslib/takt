@@ -6,7 +6,7 @@ import { z } from 'zod/v4';
 import { ApprovalSchema, RegistrationRecoverySchema, DirectorMessageOriginSchema, ConversationActorSchema, ConversationAgentOverridesSchema, PendingSummarySchema } from '../conversations/schema.js';
 import { GoalAnswerSchema, GoalExecutionOriginSchema, GoalSchema, GoalTaskResultSchema } from '../goals/schema.js';
 import { ConversationCommandSchema } from '../../features/manager/conversationCommands.js';
-import type { AcceptedEvent, EventInput } from '../../core/daemon/events.js';
+import { DirectorInquiryReminderEventSchema, DirectorStateObservationSchema, type AcceptedEvent, type EventInput } from '../../core/daemon/events.js';
 import type { ConversationChange, TurnIdentity, TurnResult } from '../../core/daemon/messages.js';
 import { conversationId } from '../conversations/identity.js';
 import { TrackingIssueAttemptSchema } from '../goals/registration-issue-schema.js';
@@ -32,13 +32,14 @@ const observation = z.discriminatedUnion('kind', [
   z.object({ ...observed, kind: z.literal('pr_mismatch'), ...repositoryGoal, url: z.string(), reason: z.string() }).strict(),
   z.object({ ...observed, kind: z.literal('run_launch_stalled'), repositoryDirectory: z.string() }).strict(),
   z.object({ ...observed, kind: z.literal('watch_failed'), reason: z.string() }).strict(),
-  z.object({ ...observed, kind: z.literal('director_state_changed'), managerConversationId: id, repositoryDirectory: z.string(), goalId: id.nullable(), state: z.string() }).strict(),
+  DirectorStateObservationSchema,
 ]);
 const inquiryAnswer = z.object({ questionId: id, question: z.string().optional(), answer: GoalAnswerSchema }).strict();
 const event = z.discriminatedUnion('kind', [
   EpicEventSchema,
   WaitCommandCompletedSchema,
   ManagerResultEventSchema,
+  DirectorInquiryReminderEventSchema,
   z.object({ kind: z.literal('inquiry_answered'), ...repositoryGoal, goalId: id, questionId: id, answer: GoalAnswerSchema }).strict(),
   z.object({ kind: z.literal('human_command'), command: ConversationCommandSchema.refine((command) => command.kind !== 'abort_turn' && command.kind !== 'answer_question'),
     speaker: ConversationActorSchema, agentOverrides: ConversationAgentOverridesSchema.optional() }).strict(),

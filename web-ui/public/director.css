@@ -275,6 +275,7 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
 }
 .composer .primary { margin-inline-start: auto; }
 .proposal-creation { display: grid; gap: 6px; }
+.proposal-request-comment { max-height: 4.5em; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; }
 .chat-tools { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 0 var(--space) 10px; border-bottom: 1px solid var(--rule); }
 .chat-tools summary { width: 100%; font-size: 13px; }
 .goal-context { display: inline-flex; align-items: baseline; vertical-align: top; gap: 8px; width: calc(100% - 1.15em); }
@@ -609,4 +610,25 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
   .pending-operations summary { min-height: 44px; }
   button.goal-answer-label { min-height: 44px; }
   .jump-to-latest { inline-size: 44px; block-size: 44px; }
+}
+
+.response-indicator, .response-indicator-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.response-indicator-dots > span {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: currentColor;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .response-indicator-dots > span { animation: director-response-dot 1.2s ease-in-out infinite; }
+  .response-indicator-dots > span:nth-child(2) { animation-delay: 150ms; }
+  .response-indicator-dots > span:nth-child(3) { animation-delay: 300ms; }
+}
+@keyframes director-response-dot {
+  0%, 60%, 100% { transform: translateY(0); opacity: .45; }
+  30% { transform: translateY(-3px); opacity: 1; }
 }

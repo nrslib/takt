@@ -14,6 +14,7 @@ import type { WatchObservations } from './watchers/observations.js';
 import { listWatchEntries } from './watchers/files.js';
 import { readWatchGoal, readWatchGoals, readWatchInquiries, readWatchTasks, type WatchTask } from './watchers/state.js';
 import { DaemonConversations } from './conversationState.js';
+import type { DaemonProjectRoute } from './projects.js';
 import { projectKey, routeAssignment } from './routing.js';
 import { globalDaemonConfiguration, readDaemonConfiguration } from './configuration.js';
 import { DaemonPersistedFiles, type DaemonInquiryOwner } from '../../infra/daemon/persistedFiles.js';
@@ -21,6 +22,7 @@ import type { ManagerPatrolTarget } from './patrols.js';
 import { WatchGoalReader } from './watchers/goalReader.js';
 import type { GoalQuestion } from '../../infra/goals/schema.js';
 import { publishPendingGoalAnswers, publishPendingInquiryAnswers, type PendingGoalAnswer } from './pendingInquiryAnswers.js';
+import type { DirectorInquiryReminders } from './directorInquiryReminders.js';
 import { isGoalFinished, isGoalPatrolCandidate } from '../../infra/goals/activity.js';
 
 const digest = (value: unknown): string => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -35,15 +37,16 @@ export class FileDaemonWatchSource implements DaemonWatchSource {
     private readonly publish: (notice: InquiryNotice) => Promise<void>, private readonly onError: (error: unknown) => void,
     private readonly stateChanges?: WatchObservations,
     private readonly publishAnswer?: (owner: DaemonInquiryOwner, question: GoalQuestion) => Promise<void>,
-    private readonly goalReader: WatchGoalReader = new WatchGoalReader()) {
+    private readonly goalReader: WatchGoalReader = new WatchGoalReader(),
+    private readonly inquiryReminders?: DirectorInquiryReminders) {
     this.epicFiles = new DaemonEpicFiles(conversations.routing.directory);
   }
 
-  private async *projects() {
-    for (const route of await this.conversations.routing.routes()) {
+  private async *projects(routes?: readonly DaemonProjectRoute[]) {
+    for (const route of routes ?? await this.conversations.routing.routes()) {
       const assignment = routeAssignment(route);
       await this.conversations.ensure(assignment);
-      yield { ...route, assignment, conversationId: conversationId(assignment) };
+      yield { ...route, conversationId: conversationId(assignment) };
     }
   }
 
@@ -160,12 +163,17 @@ export class FileDaemonWatchSource implements DaemonWatchSource {
       present.add(key);
       const version = digest(notice.question);
       if (this.inquiriesSeen.get(key) !== version) {
-        if (this.inquiriesInitialized) await this.publish(notice);
+        if (this.inquiriesInitialized) {
+          if (notice.target.goalId === null) await this.conversations.ensure(notice.target.owner);
+          await this.publish(notice);
+        }
         if (notice.target.goalId !== null && (this.inquiriesInitialized || notice.question.status === 'pending')) {
           await this.publish({ ...notice, conversationId: conversationId({ kind: 'daemon' }) });
         }
         this.inquiriesSeen.set(key, version);
       }
+      try { await this.inquiryReminders?.observe(notice); }
+      catch (error) { this.onError(error); }
     }
     this.inquiriesInitialized = true;
     for (const key of this.inquiriesSeen.keys()) if (!present.has(key)) this.inquiriesSeen.delete(key);
@@ -182,13 +190,11 @@ export class FileDaemonWatchSource implements DaemonWatchSource {
   }
 
   private async *inquiryNotices(): AsyncGenerator<InquiryNotice> {
-    const assignments = new Map<string, { assignment: Exclude<import('../../infra/conversations/schema.js').ConversationAssignment, { kind: 'daemon' }>; directory: string }>();
-    for await (const project of this.projects()) {
-      const { assignment } = project;
-      if (assignment.kind === 'daemon') throw new Error('Manager assignment required');
-      assignments.set(project.conversationId, { assignment, directory: assignment.kind === 'workspace'
-        ? join(this.conversations.routing.directory, 'workspaces', assignment.workspaceId, 'inquiries')
-        : join(this.conversations.routing.directory, 'projects', projectKey(project.repositoryDirectory), 'inquiries') });
+    const { routing } = this.conversations;
+    const routes = await routing.routes();
+    const routedManagers = new Set<string>();
+    for await (const project of this.projects(routes)) {
+      routedManagers.add(project.conversationId);
       try {
         for await (const goal of readWatchGoals(project.repositoryDirectory, this.onError, this.goalReader)) {
           await this.directorChanged(project.conversationId, project.repositoryDirectory, goal.id, { status: goal.status, executionStatus: goal.executionStatus,
@@ -203,7 +209,12 @@ export class FileDaemonWatchSource implements DaemonWatchSource {
         }
       } catch (error) { this.onError(error); }
     }
-    for (const [id, { assignment, directory }] of assignments) {
+    for (const assignment of await routing.assignments(routes)) {
+      if (assignment.kind === 'daemon') continue;
+      const id = conversationId(assignment);
+      const directory = assignment.kind === 'workspace'
+        ? join(routing.directory, 'workspaces', assignment.workspaceId, 'inquiries')
+        : join(routing.directory, 'projects', projectKey(assignment.repositoryDirectory), 'inquiries');
       const pendingInquiries: string[] = [];
       try {
         for await (const question of readWatchInquiries(directory)) {
@@ -211,15 +222,17 @@ export class FileDaemonWatchSource implements DaemonWatchSource {
           yield { conversationId: id, target: { goalId: null, owner: assignment }, question };
         }
       } catch (error) { this.onError(error); }
-      const repositories = await this.conversations.routing.display(assignment);
+      if (pendingInquiries.length === 0 || !routedManagers.has(id)) continue;
+      const repositories = await routing.display(assignment);
       const repository = repositories.repositoryDirectories[0];
-      if (repository !== undefined && pendingInquiries.length > 0) await this.directorChanged(id, repository, null, { pendingInquiries: pendingInquiries.sort() });
+      if (repository !== undefined) await this.directorChanged(id, repository, null, { pendingInquiries: pendingInquiries.sort() });
     }
   }
 
   private async directorChanged(managerConversationId: string, repositoryDirectory: string, goalId: string | null, state: unknown, settled = false): Promise<void> {
     if (this.stateChanges === undefined) return;
-    const target = { conversationId: conversationId({ kind: 'daemon' }), targetId: digest([managerConversationId, repositoryDirectory, goalId]), generation: digest(state) };
+    const scope = goalId === null ? [managerConversationId] : [managerConversationId, repositoryDirectory, goalId];
+    const target = { conversationId: conversationId({ kind: 'daemon' }), targetId: digest(scope), generation: digest(state) };
     await this.stateChanges.changed(target, { ...this.stateChanges.evidence(target), kind: 'director_state_changed',
       managerConversationId, repositoryDirectory, goalId, state: JSON.stringify(state) }, settled);
   }

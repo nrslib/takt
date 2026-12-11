@@ -1,7 +1,7 @@
 import { ComposerImage } from './composer-image.js';
 import { RELEASE_UNCONFIRMED_LABEL } from '../../shared/acceptance.js';
 import { Component, createRef, useRef, useState, type ReactNode, type Ref, type RefObject } from 'react';
-import type { ConversationPage, Goal } from '../../../../src/features/web-ui/director-api.js';
+import type { ConversationPage, Goal, RunningResponse } from '../../../../src/features/web-ui/director-api.js';
 import { sendDirectorCommand } from '../../../public/api.js';
 import type { useComposer } from './use-composer.js';
 import type { useConversationHistory } from './use-conversation-history.js';
@@ -13,6 +13,13 @@ import { managerTargetLabel } from '../../shared/director-target.js';
 
 const EDITOR_MIN_HEIGHT = 52;
 const EDITOR_MAX_HEIGHT = 240;
+
+type InterruptAttempt = { response: RunningResponse; error?: string };
+
+function isSameResponse(previous: RunningResponse | undefined, observed: RunningResponse | undefined): boolean {
+  return previous !== undefined && observed !== undefined
+    && previous.operationId === observed.operationId && previous.generation === observed.generation;
+}
 
 export function Conversation({ name, target, scope, goal, goalTitle, isDirector, page, history, latestJump, composer, conversationAvailable, visible, attachment, attachmentStatus, onUpdateAttachment, goalExecution, headingRef, boardRef,
   onFocusedShow, onFocusedHide, onManager, onDirector, onClose, onAnswerGoal, refresh, proposals }: {
@@ -47,9 +54,12 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
   proposals: ReactNode;
 }) {
   const composing = useRef(false);
-  const interrupts = useRef(new Set<string>());
-  const [interrupt, setInterrupt] = useState<{ target: string; operationId: string; message: string }>();
+  const requestedInterrupts = useRef(new Map<string, RunningResponse>());
+  const [interrupts, setInterrupts] = useState<ReadonlyMap<string, InterruptAttempt>>(() => new Map());
   const editor = useRef<HTMLTextAreaElement>(null);
+  const proposal = composer.proposal;
+  const editingProposal = proposal?.open === true;
+  const canSend = editingProposal ? proposal.canSend : composer.canSend;
   const goalDetails = useRef<HTMLDetailsElement>(null);
   const feed = useRef<HTMLDivElement>(null);
   const feedPositions = useRef(new Map<string, FeedPosition>());
@@ -57,25 +67,25 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
   const drag = useRef<{ y: number; height: number } | null>(null);
   const [editorSize, setEditorSize] = useState<{ scope: string | null; height: number }>();
   const editorHeight = editorSize?.scope === scope ? editorSize.height : undefined;
-  const response = !isDirector && conversationAvailable ? page?.runningResponse : undefined;
-  const queuedMessages = !isDirector ? page?.queuedMessages ?? 0 : 0;
-  const interruptMessage = interrupt?.target === target ? interrupt.message : undefined;
+  const response = conversationAvailable ? page?.runningResponse : undefined;
+  const queuedMessages = page?.queuedMessages ?? 0;
+  const interrupt = interrupts.get(target);
+  const matchesInterrupt = isSameResponse(interrupt?.response, response);
+  const interruptMessage = matchesInterrupt ? interrupt?.error : undefined;
+  const interrupting = matchesInterrupt && interruptMessage === undefined;
   const heading = isDirector ? 'Director' : name === undefined ? 'Manager' : managerTargetLabel(name);
   const task = goal?.activity !== undefined && 'task' in goal.activity ? goal.activity.task : undefined;
 
   function interruptResponse(): void {
-    if (!visible || response === undefined || interrupts.current.has(response.operationId)) return;
-    const { operationId, generation } = response;
-    interrupts.current.add(operationId);
-    const present = (message: string) => setInterrupt((current) =>
-      current?.operationId === operationId ? { ...current, message } : current);
-    setInterrupt({ target, operationId, message: '応答の中断を要求中' });
-    void sendDirectorCommand({ kind: 'interrupt-response', target, operationId, generation }).then(() => {
-      present('応答の中断要求を受け付けました。');
-      refresh();
-    }).catch((error: unknown) => {
-      interrupts.current.delete(operationId);
-      present(error instanceof Error ? error.message : String(error));
+    if (!visible || response === undefined || isSameResponse(requestedInterrupts.current.get(target), response)) return;
+    requestedInterrupts.current.set(target, response);
+    setInterrupts((current) => new Map(current).set(target, { response }));
+    void sendDirectorCommand({ kind: 'interrupt-response', target, ...response }).then(refresh).catch((error: unknown) => {
+      if (requestedInterrupts.current.get(target) === response) {
+        requestedInterrupts.current.delete(target);
+        const message = error instanceof Error ? error.message : String(error);
+        setInterrupts((current) => new Map(current).set(target, { response, error: message }));
+      }
       refresh();
     });
   }
@@ -128,37 +138,49 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
             if (saved.size > 2) saved.delete(saved.keys().next().value!);
           }}>
           <p id="turn-status" className="small" role="status">
-            {page?.running === true ? '応答中' : ''}
+            {page?.running === true && <span className="response-indicator">
+              <span className="response-indicator-dots" aria-hidden="true"><span /><span /><span /></span>
+              {interrupting ? '中断中' : '応答中'}
+            </span>}
             {queuedMessages > 0 && `${page?.running === true ? ' · ' : ''}順番待ち ${queuedMessages}件`}
           </p>
           {proposals}
         </ConversationFeed>}
-        <form id="composer" className="composer" onSubmit={(event) => { event.preventDefault(); composer.onSend(); }}>
-          {attachment !== null && <ComposerAttachment attachment={attachment}
-            details={attachment.fromBoard ? 'goal-details' : 'selected-detail'} expanded={attachment.expanded}
-            openRef={attachment.openRef} onRemove={attachment.onRemove} onOpen={(button) => {
-              if (attachment.fromBoard && goalDetails.current !== null) {
-                goalDetails.current.open = true;
-                goalDetails.current.querySelector('summary')?.focus();
-              } else attachment.onOpen?.(button);
-            }} />}
-          {attachmentStatus !== undefined && <div className="small attachment-status">
-            <p role="status">{attachmentStatus}</p>
-            {onUpdateAttachment !== undefined && <button type="button" onClick={onUpdateAttachment}>最新の版を添付</button>}
-          </div>}
-          {composer.draftConflict !== undefined && <p className="small attachment-status" role="status">
-            {composer.draftConflict}
-          </p>}
-          {composer.images.length > 0 && <ul className="composer-images" aria-label="添付画像">
-            {composer.images.map(({ file, id }, index) => <ComposerImage key={id} file={file} index={index + 1}
-              remove={() => { composer.removeImage(id); editor.current?.focus(); }} />)}
-          </ul>}
-          {composer.imageError !== undefined && <p className="small attachment-status" role="status">{composer.imageError}</p>}
-          <label htmlFor="message" className="sr-only">メッセージ</label>
-          <textarea id="message" ref={editor} style={{ height: editorHeight }} placeholder="メッセージを入力" rows={2} required={composer.images.length === 0} value={composer.draft}
+        <form id="composer" className="composer" onSubmit={(event) => {
+          event.preventDefault();
+          if (editingProposal) proposal.onSend();
+          else composer.onSend();
+        }}>
+          {!editingProposal && <>
+            {attachment !== null && <ComposerAttachment attachment={attachment}
+              details={attachment.fromBoard ? 'goal-details' : 'selected-detail'} expanded={attachment.expanded}
+              openRef={attachment.openRef} onRemove={attachment.onRemove} onOpen={(button) => {
+                if (attachment.fromBoard && goalDetails.current !== null) {
+                  goalDetails.current.open = true;
+                  goalDetails.current.querySelector('summary')?.focus();
+                } else attachment.onOpen?.(button);
+              }} />}
+            {attachmentStatus !== undefined && <div className="small attachment-status">
+              <p role="status">{attachmentStatus}</p>
+              {onUpdateAttachment !== undefined && <button type="button" onClick={onUpdateAttachment}>最新の版を添付</button>}
+            </div>}
+            {composer.draftConflict !== undefined && <p className="small attachment-status" role="status">
+              {composer.draftConflict}
+            </p>}
+            {composer.images.length > 0 && <ul className="composer-images" aria-label="添付画像">
+              {composer.images.map(({ file, id }, index) => <ComposerImage key={id} file={file} index={index + 1}
+                remove={() => { composer.removeImage(id); editor.current?.focus(); }} />)}
+            </ul>}
+            {composer.imageError !== undefined && <p className="small attachment-status" role="status">{composer.imageError}</p>}
+          </>}
+          <label htmlFor="message" className="sr-only">{editingProposal ? '補足コメント' : 'メッセージ'}</label>
+          <textarea id="message" ref={editor} style={{ height: editorHeight }}
+            placeholder={editingProposal ? '補足コメント（任意）' : 'メッセージを入力'} rows={2}
+            required={!editingProposal && composer.images.length === 0} value={editingProposal ? proposal.comment : composer.draft}
             onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }}
             onBlur={() => { composing.current = false; }}
             onPaste={(event) => {
+              if (editingProposal) return;
               const images = [...event.clipboardData.files].filter(({ type }) => type.startsWith('image/'));
               if (images.length === 0) return;
               if (event.clipboardData.getData('text/plain') === '') event.preventDefault();
@@ -166,27 +188,45 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
             }}
             onKeyDown={(event) => {
               if (composing.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
-              if (event.key === 'Escape' && response !== undefined && !event.defaultPrevented) {
+              if (event.key === 'Escape' && editingProposal && !event.defaultPrevented) {
+                event.preventDefault();
+                event.stopPropagation();
+                if (!event.repeat) proposal.onCancel();
+              } else if (event.key === 'Escape' && response !== undefined && !event.defaultPrevented) {
                 event.preventDefault();
                 event.stopPropagation();
                 if (!event.repeat) interruptResponse();
               } else if (event.key === 'Enter' && !event.shiftKey) {
                 event.preventDefault();
-                if (!event.repeat && composer.canSend) event.currentTarget.form?.requestSubmit();
+                if (!event.repeat && canSend) event.currentTarget.form?.requestSubmit();
               }
             }}
-            onChange={(event) => composer.onDraft(event.currentTarget.value)} />
+            onChange={(event) => {
+              if (editingProposal) proposal.onComment(event.currentTarget.value);
+              else composer.onDraft(event.currentTarget.value);
+            }} />
           <div className="actions">
-            {composer.proposal !== undefined && <button type="button" disabled={!composer.proposal.canSend}
-              onClick={composer.proposal.onSend}>ゴール案を作成</button>}
-            <button type="submit" className="primary" id="send" disabled={!composer.canSend}>送信</button>
+            {editingProposal ? <button type="button" onClick={() => {
+              proposal.onCancel();
+              editor.current?.focus();
+            }}>戻る</button>
+              : proposal !== undefined && <button type="button" disabled={!proposal.canSend} onClick={() => {
+                proposal.onOpen();
+                editor.current?.focus();
+              }}>ゴール案を作成</button>}
+            <button type="submit" className="primary" id="send" disabled={!canSend}>
+              {editingProposal ? '作成を依頼' : '送信'}
+            </button>
           </div>
-          {composer.proposal !== undefined && <div className="proposal-creation" hidden={composer.proposal.status === ''}>
-            <p className="small" role="status">{composer.proposal.status}</p>
+          {proposal !== undefined && proposal.status !== '' && <div className="proposal-creation">
+            <p className="small" role="status">{proposal.status}</p>
+            {proposal.pendingComment !== undefined && <p className="small proposal-request-comment">
+              確認する依頼の補足{'\n'}{proposal.pendingComment === '' ? '補足なし' : proposal.pendingComment}
+            </p>}
             <div className="scope">
-              {composer.proposal.onRecheck !== undefined && <button type="button" onClick={composer.proposal.onRecheck}>作成依頼の受付を確認</button>}
-              {composer.proposal.onRetry !== undefined && <button type="button" onClick={composer.proposal.onRetry}>同じ作成依頼を再試行</button>}
-              {composer.proposal.onRelease !== undefined && <button type="button" onClick={composer.proposal.onRelease}>{RELEASE_UNCONFIRMED_LABEL}</button>}
+              {proposal.onRecheck !== undefined && <button type="button" onClick={proposal.onRecheck}>作成依頼の受付を確認</button>}
+              {proposal.onRetry !== undefined && <button type="button" onClick={proposal.onRetry}>同じ作成依頼を再試行</button>}
+              {proposal.onRelease !== undefined && <button type="button" onClick={proposal.onRelease}>{RELEASE_UNCONFIRMED_LABEL}</button>}
             </div>
           </div>}
           <button type="button" className="composer-resize" aria-label="入力欄の高さを調整（上下キー）"
