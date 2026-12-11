@@ -1255,30 +1255,42 @@ it.each(['current', 'legacy'] as const)('shows saved Director reports in their c
     if (outcome === 'legacy') {
       await notifications.save({ id, message, turnOperationId: admitted.operationId }, signal);
     }
-    return admitted.operationId;
+    return { turnId: admitted.operationId, noticeId: id };
   };
 
   const legacyText = '**Earlier report**';
-  const legacy = await reportTurn(legacyText, 'legacy');
+  const { turnId: legacy, noticeId: legacyNotice } = await reportTurn(legacyText, 'legacy');
+  const questionMessages: Array<{ id: string; role: 'user' | 'assistant'; text: string }> = [];
   for (let index = 1; index <= 5; index++) {
-    expect(await tui.submit({ kind: 'message', text: `Question ${index}` })).toMatchObject({ kind: 'accepted' });
+    const text = `Question ${index}`;
+    const question = await tui.submit({ kind: 'message', text });
+    if (question.kind !== 'accepted') throw new Error(`Could not submit question ${index}`);
+    questionMessages.push({ id: question.operationId, role: 'user', text },
+      { id: question.operationId, role: 'assistant', text: `応答 ${text}` });
     await fixture.settled();
   }
   const completedText = '## Director report\n\n- First finding\n- Second finding';
-  const completed = await reportTurn(completedText, 'completed');
+  const { turnId: completed, noticeId: completedNotice } = await reportTurn(completedText, 'completed');
   const failedText = '## Saved before failure\n\nReport findings';
-  const failed = await reportTurn(failedText, 'failed');
+  const { turnId: failed, noticeId: failedNotice } = await reportTurn(failedText, 'failed');
   const preparedId = 'prepared-pr-' + 'a'.repeat(64);
   await notifications.save({ id: preparedId, conversationId: directorId, message: 'Prepared separately' }, signal);
   const rawId = managerResultNotificationId(randomUUID());
   await notifications.save({ id: rawId, message: 'Internal Manager output' }, signal);
-  await notifications.save({ id: managerResultNotificationId(randomUUID()), message: 'Unmatched report', turnOperationId: randomUUID() }, signal);
+  const unmatchedId = managerResultNotificationId(randomUUID());
+  await notifications.save({ id: unmatchedId, message: 'Unmatched report', turnOperationId: randomUUID() }, signal);
 
   const reopened = await openTui(director);
   const lastResult = reopened.getSnapshot().items.find((item) => item.kind === 'turn_result' && item.operationId === failed);
   if (lastResult?.kind !== 'turn_result' || lastResult.result.kind !== 'error') throw new Error('The native turn failure was not recorded');
+  const readNotice = vi.spyOn(DaemonNotifications.prototype, 'read');
+  onTestFinished(() => { readNotice.mockRestore(); });
   const { conversation: latest, preparedNotices } = await json('state?target=director');
-  expect(latest.messages.slice(-2)).toMatchObject([
+  expect(readNotice.mock.calls.map(([id]) => id).sort()).toEqual([
+    legacyNotice, completedNotice, failedNotice, unmatchedId, ...(ipcFormat === 'legacy' ? [rawId] : []),
+  ].sort());
+  expect(latest.messages).toMatchObject([
+    ...questionMessages.slice(2),
     { id: completed, role: 'assistant', speech: true, text: `project\n\n${completedText}` },
     { id: failed, sequence: lastResult.acceptedSequence, role: 'assistant', speech: true,
       text: `${failedText}\n\n${lastResult.result.message}` },
@@ -1293,10 +1305,10 @@ it.each(['current', 'legacy'] as const)('shows saved Director reports in their c
   if (latest.next === null) throw new Error('Earlier report was not pageable');
   const olderPath = `state?target=director&beforeSequence=${latest.next.sequence}&beforeRole=${latest.next.reply ? 'assistant' : 'user'}` as const;
   const { conversation: earlier } = await json(olderPath);
-  expect(earlier.messages[0]).toMatchObject({ id: legacy, role: 'assistant', speech: true, text: legacyText });
+  expect(earlier.messages).toMatchObject([
+    { id: legacy, role: 'assistant', speech: true, text: legacyText }, ...questionMessages.slice(0, 2),
+  ]);
   expect(earlier.next).toBeNull();
-  expect([...earlier.messages, ...latest.messages].map(({ text }) => text).join('\n'))
-    .not.toMatch(/Internal (Director|Manager) output|Unmatched report|Prepared separately/u);
 
   expect(await tui.submit({ kind: 'message', text: '/clear' })).toMatchObject({ kind: 'accepted' });
   await fixture.settled();

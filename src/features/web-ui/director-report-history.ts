@@ -12,7 +12,7 @@ export interface DirectorReport {
   context: string;
 }
 
-export async function readDirectorReports(snapshot: ConversationClientSnapshot, notifications: DaemonNotifications): Promise<ReadonlyMap<string, DirectorReport>> {
+export async function readDirectorReports(snapshot: ConversationClientSnapshot, notifications: Pick<DaemonNotifications, 'read'>): Promise<ReadonlyMap<string, DirectorReport>> {
   const candidates = new Map<string, { message: string; attribution: DirectorNoticeAttribution | undefined }>();
   const turns = new Set<string>();
   for (const item of snapshot.items) {
@@ -24,11 +24,12 @@ export async function readDirectorReports(snapshot: ConversationClientSnapshot, 
   }
 
   const reports = new Map<string, DirectorReport>();
-  if (candidates.size === 0 || turns.size === 0) return reports;
-  for await (const notice of notifications.iterateHistory()) {
-    const candidate = candidates.get(notice.id);
+  if (turns.size === 0) return reports;
+  for (const [id, candidate] of candidates) {
+    const notice = await notifications.read(id);
+    if (notice === undefined) continue;
     const { turnOperationId } = notice;
-    if (candidate?.message !== notice.message || turnOperationId === undefined || !turns.has(turnOperationId)
+    if (candidate.message !== notice.message || turnOperationId === undefined || !turns.has(turnOperationId)
       || (notice.conversationId ?? directorId) !== directorId || notice.proposalEvent !== undefined) continue;
     const attribution = candidate.attribution ?? directorNoticeAttribution(notice);
     if (attribution.author !== 'director') continue;
