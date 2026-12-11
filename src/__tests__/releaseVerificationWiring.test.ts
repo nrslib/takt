@@ -107,7 +107,6 @@ function withNpmExecutable(env: NodeJS.ProcessEnv, npmExecPath: string): NodeJS.
     ...env,
     npm_execpath: npmExecPath,
     NPM_EXECPATH: npmExecPath,
-    NPM_NODE_EXECPATH: process.execPath,
   };
 }
 
