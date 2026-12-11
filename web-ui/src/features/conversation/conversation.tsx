@@ -67,8 +67,9 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
   const response = conversationAvailable ? page?.runningResponse : undefined;
   const queuedMessages = page?.queuedMessages ?? 0;
   const interrupt = interrupts.get(target);
-  const interrupting = interrupt?.error === undefined && isSameResponse(interrupt?.response, response);
-  const interruptMessage = interrupt?.error;
+  const matchesInterrupt = isSameResponse(interrupt?.response, response);
+  const interruptMessage = matchesInterrupt ? interrupt?.error : undefined;
+  const interrupting = matchesInterrupt && interruptMessage === undefined;
   const heading = isDirector ? 'Director' : name === undefined ? 'Manager' : managerTargetLabel(name);
   const task = goal?.activity !== undefined && 'task' in goal.activity ? goal.activity.task : undefined;
 
