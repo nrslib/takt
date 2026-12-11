@@ -1471,21 +1471,21 @@ it.each(['current', 'legacy'] as const)('consults only the exact stored prepared
   ]);
 });
 
-function directorInquiryWatcher(publish: ConstructorParameters<typeof FileDaemonWatchSource>[1] = async () => {}) {
+function directorInquiryWatcher(publish: ConstructorParameters<typeof FileDaemonWatchSource>[1] = async () => {}, now = Date.now) {
   const records = new FileWatchRecords(directory);
   return new FileDaemonWatchSource(fixture.conversations, publish, (error) => { throw error; },
     new WatchObservations(records, fixture.dispatcher, Date.now), undefined, undefined,
-    new DirectorInquiryReminders(records, new FileEventStore(directory), fixture.dispatcher, new DirectorManagerStateStore(directory)));
+    new DirectorInquiryReminders(records, new FileEventStore(directory), fixture.dispatcher, new DirectorManagerStateStore(directory), now));
 }
 
-async function observeDirectorInquiries(publish?: ConstructorParameters<typeof FileDaemonWatchSource>[1]) {
-  const watcher = directorInquiryWatcher(publish);
+async function observeDirectorInquiries(publish?: ConstructorParameters<typeof FileDaemonWatchSource>[1], now = Date.now) {
+  const watcher = directorInquiryWatcher(publish, now);
   try { await watcher.inquiries(); }
   finally { await watcher.close(); }
 }
 
-async function observeAndSettleDirectorInquiries(publish?: ConstructorParameters<typeof FileDaemonWatchSource>[1]) {
-  await observeDirectorInquiries(publish);
+async function observeAndSettleDirectorInquiries(publish?: ConstructorParameters<typeof FileDaemonWatchSource>[1], now = Date.now) {
+  await observeDirectorInquiries(publish, now);
   await fixture.settled();
 }
 
@@ -1590,9 +1590,11 @@ it('retries a standalone inquiry after its workspace loses its last repository',
   const question = await new StandaloneInquiryStore(directory, owner).create({ body: 'Who should receive the release notes?' });
   executeDirectorEvent = async (input) => ({ message: '', sessionId: 'test', summary: null, assignment: input.assignment });
 
+  let now = Date.now();
+  const observe = () => observeAndSettleDirectorInquiries(undefined, () => now);
   const read = vi.spyOn(StandaloneInquiryStore.prototype, 'get').mockRejectedValueOnce(new Error('Temporary inquiry read failure'));
   try {
-    await observeAndSettleDirectorInquiries();
+    await observe();
     expect(read).toHaveBeenCalledWith(question.id);
   } finally { read.mockRestore(); }
   const before = await json('state?target=director');
@@ -1600,8 +1602,9 @@ it('retries a standalone inquiry after its workspace loses its last repository',
   expect(before.inventory.inquiries).toContainEqual(expect.objectContaining({ body: question.body }));
   await removeWorkspaceRepository(directory, id, repository);
 
-  await observeAndSettleDirectorInquiries();
-  await observeAndSettleDirectorInquiries();
+  now += 10_000;
+  await observe();
+  await observe();
   const after = await json('state?target=director');
   expect(after.inventory.inquiries).toContainEqual(expect.objectContaining({ body: question.body }));
   expect(after.conversation.messages.filter(({ role, text }) => role === 'assistant' && text.includes(question.body))).toHaveLength(1);
@@ -1674,6 +1677,8 @@ it('reminds when a question returns to the human after the original reminder fou
   const question = createInquiry({ body: 'Who should approve the release?' });
   const goal = await store.create({ ...goalRecord(), questions: [question] });
   const blocker = deferred<void>();
+  let now = Date.now();
+  const observe = () => observeDirectorInquiries(undefined, () => now);
   const provider = vi.fn<PreparedConversationRuntime['executor']['execute']>(async (input) => {
     await blocker.promise;
     return { message: '', sessionId: 'test', summary: null, assignment: input.assignment };
@@ -1685,18 +1690,21 @@ it('reminds when a question returns to the human after the original reminder fou
   const reminderCount = async () => (await json('state?target=director')).conversation.messages
     .filter(({ role, text }) => role === 'assistant' && text.includes(question.body)).length;
   try {
-    await observeDirectorInquiries();
+    await observe();
     await fixture.executing(1);
     await routeTo('director');
-    await observeDirectorInquiries();
+    await observe();
   } finally { blocker.resolve(); }
   await fixture.settled();
   expect(await reminderCount()).toBe(0);
   expect(provider).toHaveBeenCalledTimes(2);
 
   await routeTo('human');
-  await observeAndSettleDirectorInquiries();
-  await observeAndSettleDirectorInquiries();
+  now += 10_000;
+  await observe();
+  await fixture.settled();
+  await observe();
+  await fixture.settled();
   expect(await reminderCount()).toBe(1);
   expect(provider).toHaveBeenCalledTimes(3);
 });
@@ -1707,22 +1715,69 @@ it.each(['notifications', 'question'] as const)('retries the Director inquiry re
   const provider = vi.fn<PreparedConversationRuntime['executor']['execute']>(async (input) =>
     ({ message: '', sessionId: 'test', summary: null, assignment: input.assignment }));
   executeDirectorEvent = provider;
+  let now = Date.now();
+  const watcher = directorInquiryWatcher(undefined, () => now);
+  const observe = async () => { await watcher.inquiries(); await fixture.settled(); };
+  const replies = async () => (await json('state?target=director')).conversation.messages
+    .filter(({ role, text }) => role === 'assistant' && text.includes(question.body));
   const fail = (): never => { throw new Error('Temporary test ' + source + ' read failure'); };
   const read = source === 'notifications'
     ? vi.spyOn(DaemonNotifications.prototype, 'iterate').mockImplementationOnce(async function* () { fail(); })
     : vi.spyOn(GoalStore.prototype, 'find').mockImplementationOnce(fail);
+
   try {
-    await observeAndSettleDirectorInquiries();
+    await observe();
     expect(read).toHaveBeenCalled();
-    const before = await json('state?target=director');
-    expect(before.conversation.messages.filter(({ text }) => text.includes(question.body))).toHaveLength(0);
+    expect(await replies()).toHaveLength(0);
+    read.mockRestore();
+
+    now += 9_999;
+    await observe();
+    expect(await replies()).toHaveLength(0);
+    now++;
+    await observe();
+    await observe();
+    expect(await replies()).toHaveLength(1);
+    expect(provider).toHaveBeenCalledOnce();
+  } finally {
+    read.mockRestore();
+    await watcher.close();
+  }
+});
+
+it('keeps the capped retry delay for a failed Director inquiry reminder when the watcher reopens', async () => {
+  const question = createInquiry({ body: 'Which release should go to production?' });
+  await new GoalStore(repository).create({ ...goalRecord(), questions: [question] });
+  executeDirectorEvent = async (input) => ({ message: '', sessionId: 'test', summary: null, assignment: input.assignment });
+  let now = Date.now();
+  const observe = () => observeAndSettleDirectorInquiries(undefined, () => now);
+  const turns = () => fixture.events.readTurns(conversationId(director));
+  const read = vi.spyOn(GoalStore.prototype, 'find').mockImplementation(() => { throw new Error('Repeated inquiry read failure'); });
+
+  try {
+    await observe();
+    const initialTurns = await turns();
+    expect(read).toHaveBeenCalledOnce();
+    for (const [index, delay] of [10_000, 20_000, 40_000, 60_000].entries()) {
+      now += delay - 1;
+      await observe();
+      expect(await turns()).toHaveLength(initialTurns.length + index);
+      now++;
+      await observe();
+      expect(await turns()).toHaveLength(initialTurns.length + index + 1);
+      expect(read).toHaveBeenCalledTimes(index + 2);
+    }
   } finally { read.mockRestore(); }
 
-  await observeAndSettleDirectorInquiries();
-  await observeAndSettleDirectorInquiries();
-  const after = await json('state?target=director');
-  expect(after.conversation.messages.filter(({ role, text }) => role === 'assistant' && text.includes(question.body))).toHaveLength(1);
-  expect(provider).toHaveBeenCalledOnce();
+  now += 59_999;
+  await observe();
+  const replies = async () => (await json('state?target=director')).conversation.messages
+    .filter(({ role, text }) => role === 'assistant' && text.includes(question.body));
+  expect(await replies()).toHaveLength(0);
+  now++;
+  await observe();
+  await observe();
+  expect(await replies()).toHaveLength(1);
 });
 
 it('reports a standalone operation request through its owning Manager conversation', async () => {

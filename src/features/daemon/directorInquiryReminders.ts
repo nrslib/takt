@@ -13,7 +13,8 @@ export class DirectorInquiryReminders {
   constructor(private readonly records: WatchRecordStore,
     private readonly events: Pick<FileEventStore, 'directorInquiryReminderStatus'>,
     private readonly ingress: Pick<DaemonIngress, 'accept'>,
-    private readonly managers: Pick<DirectorManagerStateStore, 'isFired'>) {}
+    private readonly managers: Pick<DirectorManagerStateStore, 'isFired'>,
+    private readonly now: () => number = Date.now) {}
 
   async observe({ conversationId: managerId, target, question }: InquiryNotice): Promise<void> {
     if (question.status !== 'pending' || question.recipient !== 'human') return;
@@ -24,6 +25,7 @@ export class DirectorInquiryReminders {
     const key = createHash('sha256').update(JSON.stringify(scope)).digest('hex');
     let record = await this.records.read(key);
     if (record?.active === false) return;
+    const now = this.now();
     if (record?.accepted) {
       if (record.input === null) throw new Error('Missing Director inquiry reminder event');
       const status = await this.events.directorInquiryReminderStatus(record.input.eventId);
@@ -32,13 +34,15 @@ export class DirectorInquiryReminders {
         await this.records.write(key, { ...record, active: false });
         return;
       }
+      const delay = Math.min(5_000 * 2 ** record.episode, 60_000);
+      if (now < Date.parse(record.input.occurredAt) + delay) return;
     }
     if (await this.managers.isFired(managerId)) return;
     if (record === undefined || record.accepted) {
       const episode = (record?.episode ?? 0) + 1;
       const id = 'inquiry-reminder-' + key + '-' + episode;
       record = { episode, active: true, accepted: false, input: {
-        eventId: id, requestId: id, conversationId: director, source: 'watcher', occurredAt: new Date().toISOString(), event,
+        eventId: id, requestId: id, conversationId: director, source: 'watcher', occurredAt: new Date(now).toISOString(), event,
       } };
       await this.records.write(key, record);
     }
