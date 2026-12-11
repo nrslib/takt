@@ -274,7 +274,6 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
   }
 }
 .composer .primary { margin-inline-start: auto; }
-.proposal-creation { display: grid; gap: 6px; }
 .proposal-request-comment { max-height: 4.5em; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; }
 .chat-tools { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 0 var(--space) 10px; border-bottom: 1px solid var(--rule); }
 .chat-tools summary { width: 100%; font-size: 13px; }
@@ -407,8 +406,8 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
 #selected-detail h2 { font-size: 16px; }
 .detail-content { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
 .goal-consult { padding: 0 14px 10px; }
-.goal-delete-dialog {
-  width: min(400px, calc(100% - 2 * var(--space)));
+:is(.goal-delete-dialog, .goal-proposal-dialog) {
+  width: min(var(--dialog-width, 400px), calc(100% - 2 * var(--space)));
   max-height: calc(100dvh - 2 * var(--space));
   padding: 16px;
   border: 1px solid var(--rule);
@@ -416,8 +415,12 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
   background: var(--paper);
   color: var(--ink);
 }
-.goal-delete-dialog[open] { display: grid; gap: 10px; }
-.goal-delete-dialog::backdrop { background: #17191b66; }
+:is(.goal-delete-dialog, .goal-proposal-dialog)[open] { display: grid; gap: 10px; }
+:is(.goal-delete-dialog, .goal-proposal-dialog)::backdrop { background: #17191b66; }
+.goal-proposal-dialog { --dialog-width: 480px; }
+.goal-proposal-dialog form { display: grid; gap: 8px; }
+.goal-proposal-dialog textarea { max-height: 40dvh; }
+.goal-proposal-dialog .proposal-dialog-actions { justify-content: flex-end; }
 .goal-delete-dialog .scope { justify-content: flex-end; }
 .goal-proposals, .goal-detail { display: grid; gap: 8px; padding: 12px 14px; }
 .goal-proposals #proposal-status:empty { display: none; }
