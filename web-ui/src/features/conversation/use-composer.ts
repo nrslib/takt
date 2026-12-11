@@ -56,6 +56,7 @@ export function useComposer(scope: string | null, target: string | null, context
   const pendingProposalComment = (proposalDelivery?.phase === 'unconfirmed' || proposalDelivery?.phase === 'checking')
     && proposalDelivery.command.kind === 'create-proposal' ? proposalDelivery.command.comment ?? '' : undefined;
   const canSend = available && scope !== null && (draft.text.trim() !== '' || draft.images.length !== 0) && permitsSend(delivery);
+  const canOpenProposal = allowMakeProposal && (creationAvailable || proposalDelivery !== undefined);
   const canCreate = creationAvailable && allowMakeProposal && permitsSend(proposalDelivery);
   const pendingDraft = delivery !== undefined && 'attempt' in delivery ? delivery.attempt.draft : undefined;
   const hasPendingImage = pendingDraft !== undefined && draft.images.some((image) => pendingDraft.images.includes(image));
@@ -235,11 +236,12 @@ export function useComposer(scope: string | null, target: string | null, context
     onRelease: releaseAction(delivery),
     proposal: allowMakeProposal ? {
       ...proposalDraft,
+      canOpen: canOpenProposal,
       canSend: canCreate,
       status: statusOf(proposalDelivery),
       pendingComment: pendingProposalComment,
       onOpen() {
-        if (canCreate) setProposalDraft((current) => ({ ...current, open: true }));
+        if (canOpenProposal) setProposalDraft((current) => ({ ...current, open: true }));
       },
       onCancel() { setProposalDraft((current) => ({ ...current, open: false })); },
       onComment(comment: string) { setProposalDraft({ open: true, comment }); },
