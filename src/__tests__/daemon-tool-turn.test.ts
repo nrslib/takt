@@ -35,9 +35,11 @@ it('updates a running entry when its input arrives after output or changes later
   const f = fixture();
   const [first] = f.apply({ type: 'tool_output', data: { id: 'tool', tool: 'Tool', output: 'ready\n' } });
   if (first?.kind !== 'tool_started') throw new Error('Expected tool start');
+  expect(first.entry.startSequence).toBe(1);
   for (const command of ['first command', 'updated command']) {
     expect(f.apply({ type: 'tool_use', data: { id: 'tool', tool: 'Bash', input: { token: 'known-secret', command } } }))
-      .toMatchObject([{ kind: 'tool_started', entry: { key: first.entry.key, tool: 'Bash', input: { token: '[REDACTED]', command }, output: 'ready\n' } }]);
+      .toMatchObject([{ kind: 'tool_started', entry: { key: first.entry.key, tool: 'Bash', input: { token: '[REDACTED]', command },
+        output: 'ready\n', startSequence: 1 } }]);
   }
   expect(f.apply({ type: 'tool_result', data: { id: 'tool', content: '', isError: false } }))
     .toMatchObject([{ kind: 'tool_completed', entry: { key: first.entry.key, input: { command: 'updated command' }, output: 'ready\n' } }]);

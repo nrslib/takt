@@ -615,6 +615,17 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
   .jump-to-latest { inline-size: 44px; block-size: 44px; }
 }
 
+.conversation-turn-status {
+  align-self: flex-start;
+  max-width: 100%;
+  padding: 5px 9px;
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  background: var(--paper);
+}
+.conversation-turn-events { margin: 0; padding: 0; list-style: none; }
+.conversation-turn-events li { display: flex; gap: 8px; }
+.conversation-turn-events time { font-variant-numeric: tabular-nums; }
 .response-indicator, .response-indicator-dots {
   display: inline-flex;
   align-items: center;
