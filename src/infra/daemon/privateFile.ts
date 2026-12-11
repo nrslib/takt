@@ -1,4 +1,4 @@
-import { constants } from 'node:fs';
+import { constants, type Stats } from 'node:fs';
 import { chmod, mkdir, open, rename, unlink, type FileHandle } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { basename, dirname, join, relative, sep } from 'node:path';
@@ -22,7 +22,7 @@ export async function ensurePrivateDirectory(path: string): Promise<void> {
   }
 }
 
-async function readRegularFile(path: string, read: (file: FileHandle, size: number) => Promise<Buffer>): Promise<Buffer | undefined> {
+async function readRegularFile<T>(path: string, read: (file: FileHandle, stat: Stats) => Promise<T>): Promise<T | undefined> {
   const file = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)).catch((error: unknown) => {
     if (hasCode(error, 'ENOENT')) return undefined;
     throw error;
@@ -31,7 +31,7 @@ async function readRegularFile(path: string, read: (file: FileHandle, size: numb
   try {
     const stat = await file.stat();
     if (!stat.isFile()) throw new Error(`Invalid private file: ${path}`);
-    return await read(file, stat.size);
+    return await read(file, stat);
   } finally {
     await file.close();
   }
@@ -42,8 +42,8 @@ export class PrivateFileCapacityError extends Error {}
 /** サイズ確認後に同じ記述子から読む。増大中のファイルも上限を越えて保持しない。 */
 export async function readPrivateFile(path: string, maxBytes: number): Promise<Buffer | undefined> {
   if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) throw new Error('Invalid file capacity');
-  return readRegularFile(path, async (file, initialSize) => {
-    if (initialSize > maxBytes) throw new PrivateFileCapacityError(`Invalid or oversized private file: ${path}`);
+  return readRegularFile(path, async (file, stat) => {
+    if (stat.size > maxBytes) throw new PrivateFileCapacityError(`Invalid or oversized private file: ${path}`);
     const chunks: Buffer[] = [];
     let size = 0;
     while (true) {
@@ -60,6 +60,30 @@ export async function readPrivateFile(path: string, maxBytes: number): Promise<B
 /** 業務データとして保存したファイルを、大きさで拒否せず全体を読む。 */
 export async function readEntirePrivateFile(path: string): Promise<Buffer | undefined> {
   return readRegularFile(path, (file) => file.readFile());
+}
+
+export interface PrivateFilePosition {
+  dev: number;
+  ino: number;
+  offset: number;
+}
+
+/** 追記位置が無効なら先頭へ戻し、同じ記述子で確認したサイズまでを読む。 */
+export async function readAppendedPrivateFile(path: string, previous: PrivateFilePosition | undefined): Promise<{
+  content: Buffer; reset: boolean; position: PrivateFilePosition;
+} | undefined> {
+  return readRegularFile(path, async (file, stat) => {
+    const reset = previous === undefined || previous.dev !== stat.dev || previous.ino !== stat.ino || previous.offset > stat.size;
+    const start = reset ? 0 : previous.offset;
+    const content = Buffer.alloc(stat.size - start);
+    let offset = 0;
+    while (offset < content.length) {
+      const { bytesRead } = await file.read(content, offset, Math.min(64 * 1024, content.length - offset), start + offset);
+      if (bytesRead === 0) throw new Error(`Private file changed during read: ${path}`);
+      offset += bytesRead;
+    }
+    return { content, reset, position: { dev: stat.dev, ino: stat.ino, offset: stat.size } };
+  });
 }
 
 /** 完了したJSONL記録を追記する。初回のファイルは所有者だけが読める権限で作る。 */
