@@ -137,9 +137,11 @@ export function useDirectorProposals(
     const proposal = available.find((candidate) => candidate.proposalId === view.proposalId);
     if (view.detail !== null) {
       if (proposal === undefined || proposal.revision !== view.detail.revision) return true;
-      if (key.pageUp || key.pageDown) update({ ...view, detail: { ...view.detail,
-        offset: Math.max(0, Math.min(lastOffset, view.detail.offset + (key.pageUp ? -detailRows : detailRows))) } });
-      else if ((key.upArrow || key.downArrow) && canDecide) {
+      if (key.pageUp || key.pageDown) {
+        const visibleOffset = Math.min(view.detail.offset, lastOffset);
+        const step = key.pageUp ? -detailRows : detailRows;
+        update({ ...view, detail: { ...view.detail, offset: Math.max(0, Math.min(lastOffset, visibleOffset + step)) } });
+      } else if ((key.upArrow || key.downArrow) && canDecide) {
         const currentChoice = view.detail.choice;
         const index = currentChoice === null ? (key.upArrow ? 0 : choices.length - 1)
           : Math.max(0, Math.min(choices.length - 1, choices.indexOf(currentChoice) + (key.upArrow ? -1 : 1)));

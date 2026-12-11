@@ -298,6 +298,48 @@ it('scrolls a long proposal specification to its last line without submitting an
   expect(context.client.commands()).toEqual([]);
 });
 
+it('pages from the visible end of a proposal after its verification hint frees a line', async () => {
+  const context = fixture();
+  const b = { ...context.b, summary: { ...context.b.summary, specifications: undefined } };
+  context.client.change({ state: { ...context.state, proposals: [context.a, b] } });
+  Object.defineProperties(context.app.stdout, {
+    columns: { configurable: true, value: 42 }, rows: { configurable: true, value: 14 },
+  });
+  context.app.stdout.emit('resize');
+  await vi.waitFor(() => expect(context.app.lastFrame()).toBeTruthy());
+  context.app.stdin.write(PROPOSAL_MENU);
+  await vi.waitFor(() => expect(context.frame()).toContain(context.a.proposalId));
+  context.app.stdin.write(DOWN);
+  await vi.waitFor(() => expect(context.frame()).toContain(b.proposalId));
+  context.app.stdin.write(ENTER);
+  await vi.waitFor(() => expect(context.frame()).toContain(getLabel('manager.summary.title', 'en')));
+  const start = getLabel('manager.summary.startBranch', 'en') + ': release';
+  const integration = getLabel('manager.summary.integrationBranch', 'en') + ': main';
+  for (let count = 0; count < 30 && !context.frame().includes(integration); count++) {
+    const before = context.app.frames.length;
+    context.app.stdin.write('\x1b[6~');
+    await vi.waitFor(() => expect(context.app.frames.length).toBeGreaterThan(before));
+  }
+  expect(context.frame()).toContain(integration);
+  expect(context.frame()).not.toContain(start);
+
+  context.client.change({ state: { ...context.state, proposals: [context.a, b], running: {
+    kind: 'verify_summary_quint', operationId: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', generation: 1,
+    verification: { proposalId: b.proposalId, revision: b.revision },
+  } } });
+  await vi.waitFor(() => {
+    expect(context.frame()).toContain(getLabel('manager.verifyProposalInterruptHint', 'en'));
+    expect(context.frame()).toContain(start);
+    expect(context.frame()).toContain(integration);
+  });
+  context.app.stdin.write('\x1b[5~');
+  await vi.waitFor(() => {
+    expect(context.frame()).toContain(getLabel('manager.summary.constraints', 'en'));
+    expect(context.frame()).toContain('Keep column order');
+    expect(context.frame()).not.toContain(start);
+  });
+});
+
 it.each(['approve_summary', 'dismiss_summary'] as const)('submits only the inspected proposal for %s and waits for the daemon snapshot to remove it', async (kind) => {
   const context = fixture();
   await submitSecond(context, kind);
