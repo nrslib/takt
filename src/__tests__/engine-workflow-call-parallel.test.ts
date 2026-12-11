@@ -37,6 +37,7 @@ import {
 } from '../infra/config/index.js';
 import { getWorkflowReference } from '../core/workflow/workflow-reference.js';
 import { buildWorkflowCallSiteIdentity } from '../core/workflow/workflow-call-site-identity.js';
+import { buildScopedStepIterationIdentity } from '../core/workflow/step-iteration-identity.js';
 import {
   buildWorkflowCallNamespaceSegment,
 } from '../core/workflow/workflow-call-namespace.js';
@@ -1216,6 +1217,8 @@ steps:
     expect(childProviderCalls).toEqual([
       { resolvedProvider: 'mock', resolvedModel: 'parent-model' },
     ]);
+    expect(state.stepIterations.get(buildScopedStepIterationIdentity('delegate-review', ['reviewers']))).toBe(1);
+    expect(state.stepIterations.get(buildScopedStepIterationIdentity('local-review', ['reviewers']))).toBe(1);
   });
 
   it('fallback で再利用した sub-step のレポートを、workflow_call を from_step にする親の後続 step が解決する', async () => {

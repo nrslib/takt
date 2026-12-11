@@ -651,8 +651,6 @@ export class ParallelRunner {
       const result = reusableConclusions.get(subStep.name);
       return result === undefined ? [] : [[subStep.name, result] as const];
     }));
-    const reusedAgentSubSteps = subSteps.filter(isAgentParallelSubStep)
-      .filter((subStep) => reusedResults.has(subStep.name));
     const agentSubSteps = subSteps.filter(isAgentParallelSubStep)
       .filter((subStep) => !reusedResults.has(subStep.name));
     const configuredProviderInfoByStep = new Map(agentSubSteps.map((subStep) => {
@@ -771,8 +769,8 @@ export class ParallelRunner {
     const subStepStartedAtByName = new Map<string, number>();
     const subStepInstructionByName = new Map<string, string>();
     const dynamicFacetIdentityPath = this.deps.getCurrentWorkflowStack?.() ?? [];
-    // The rate-limited attempt gave back the iteration of every agent sub-step, including the reused ones.
-    const reusedSubIterations = new Map(reusedAgentSubSteps.map((subStep) => [
+    // The rate-limited attempt gave back the iteration of every sub-step, including the reused ones.
+    const reusedSubIterations = new Map(subSteps.filter((subStep) => reusedResults.has(subStep.name)).map((subStep) => [
       subStep.name,
       incrementStepIteration(state, buildScopedStepIterationIdentity(subStep.name, [step.name])),
     ]));
