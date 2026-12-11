@@ -76,6 +76,7 @@ let token: string;
 let clients: ConversationIpcClient[];
 let dispatcher: TaskDispatcher;
 let executionGate: Promise<void> | undefined;
+let lastPrompt: string | undefined;
 let remoteGeneration: string;
 type TurnOutput = Awaited<ReturnType<PreparedConversationRuntime['executor']['execute']>>;
 let executeDirectorEvent: PreparedConversationRuntime['executor']['execute'] | undefined;
@@ -101,6 +102,7 @@ beforeEach(async () => {
   receivedImages.mockClear();
   proposalResponses.clear();
   executionGate = undefined;
+  lastPrompt = undefined;
   executeDirectorEvent = undefined;
   remoteGeneration = randomUUID();
   repository = join(directory, 'project');
@@ -114,6 +116,7 @@ beforeEach(async () => {
       provider: 'mock', model: overrides?.model ?? null, language: 'ja', contextKey: overrides?.model ?? 'test',
       executor: { async execute(input) {
         executed(overrides?.model, input.sessionId);
+        lastPrompt = input.prompt;
         await executionGate;
         if (input.imageAttachments !== undefined) receivedImages(await Promise.all(input.imageAttachments.map(({ path }) => readFile(path))));
         if (input.eventTurn === true && executeDirectorEvent !== undefined) return executeDirectorEvent(input);
@@ -2158,13 +2161,15 @@ it('pauses, resumes and pauses an authorized goal using a distinct durable recei
   expect((await store.get(goal.id)).executionStatus).toBe('paused');
 });
 
-it('shows queued Manager messages and interrupts only the observed running response, not its successor', async () => {
-  const target = conversationId(manager(repository));
+it.each(['Manager', 'Director'])('shows queued %s messages and interrupts only the observed response, preserving its input in the next turn', async (role) => {
+  const id = conversationId(role === 'Manager' ? manager(repository) : director);
+  const target = role === 'Manager' ? id : 'director';
+  const firstMessage = 'Interrupt this response';
   const firstTurn = deferred<void>();
   const nextTurn = deferred<void>();
   executionGate = firstTurn.promise;
   try {
-    const first = await api('commands', { kind: 'message', target, text: 'Interrupt this Manager response' });
+    const first = await api('commands', { kind: 'message', target, text: firstMessage });
     expect(first.status).toBe(202);
     const { operationId } = z.object({ operationId: z.uuid() }).parse(await first.json());
     await fixture.executing(1);
@@ -2190,10 +2195,12 @@ it('shows queued Manager messages and interrupts only the observed running respo
     expect((await interrupt(response.generation)).status).toBe(409);
     nextTurn.resolve();
     await fixture.settled();
-    expect(await fixture.events.readTurns(target)).toEqual(expect.arrayContaining([
+    expect(await fixture.events.readTurns(id)).toEqual(expect.arrayContaining([
       expect.objectContaining({ operationId, outcome: expect.objectContaining({ kind: 'interrupted' }) }),
       expect.objectContaining({ operationId: nextOperation, outcome: expect.objectContaining({ kind: 'completed' }) }),
     ]));
+    expect(lastPrompt).toContain(firstMessage);
+    expect(humanTurnText(lastPrompt!)).toBe('Keep the subsequent response');
   } finally {
     firstTurn.resolve();
     nextTurn.resolve();

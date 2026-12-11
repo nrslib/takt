@@ -57,8 +57,8 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
   const drag = useRef<{ y: number; height: number } | null>(null);
   const [editorSize, setEditorSize] = useState<{ scope: string | null; height: number }>();
   const editorHeight = editorSize?.scope === scope ? editorSize.height : undefined;
-  const response = !isDirector && conversationAvailable ? page?.runningResponse : undefined;
-  const queuedMessages = !isDirector ? page?.queuedMessages ?? 0 : 0;
+  const response = conversationAvailable ? page?.runningResponse : undefined;
+  const queuedMessages = page?.queuedMessages ?? 0;
   const interruptMessage = interrupt?.target === target ? interrupt.message : undefined;
   const heading = isDirector ? 'Director' : name === undefined ? 'Manager' : managerTargetLabel(name);
   const task = goal?.activity !== undefined && 'task' in goal.activity ? goal.activity.task : undefined;
@@ -71,7 +71,7 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
       current?.operationId === operationId ? { ...current, message } : current);
     setInterrupt({ target, operationId, message: '応答の中断を要求中' });
     void sendDirectorCommand({ kind: 'interrupt-response', target, operationId, generation }).then(() => {
-      present('応答の中断要求を受け付けました。');
+      setInterrupt((current) => current?.operationId === operationId ? undefined : current);
       refresh();
     }).catch((error: unknown) => {
       interrupts.current.delete(operationId);
@@ -128,7 +128,10 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
             if (saved.size > 2) saved.delete(saved.keys().next().value!);
           }}>
           <p id="turn-status" className="small" role="status">
-            {page?.running === true ? '応答中' : ''}
+            {page?.running === true && <span className="response-indicator">
+              <span className="response-indicator-dots" aria-hidden="true"><span /><span /><span /></span>
+              応答中
+            </span>}
             {queuedMessages > 0 && `${page?.running === true ? ' · ' : ''}順番待ち ${queuedMessages}件`}
           </p>
           {proposals}

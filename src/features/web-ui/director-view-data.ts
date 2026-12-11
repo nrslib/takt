@@ -315,10 +315,10 @@ function historyMessage(message: string, goals: readonly DirectorGoal[]): Pick<H
   } }) };
 }
 
-export function runningManagerResponse(snapshot: ConversationClientSnapshot) {
+export function interruptibleResponse(snapshot: ConversationClientSnapshot) {
   const state = snapshot.state;
   const running = state?.running;
-  if (snapshot.readStatus !== 'complete' || state?.assignment.kind === 'daemon' || running?.generation === undefined
+  if (snapshot.readStatus !== 'complete' || running?.generation === undefined
     || !snapshot.items.some((item) => item.kind === 'user_message' && item.operationId === running.operationId)) return undefined;
   return { operationId: running.operationId, generation: running.generation };
 }
@@ -367,7 +367,7 @@ export function conversationPage(snapshot: ConversationClientSnapshot, before: H
     ...(notices === undefined ? {} : { preparedNotices: notices }),
     running: snapshot.state?.running != null,
     queuedMessages: snapshot.state?.queuedMessageCount ?? 0,
-    runningResponse: runningManagerResponse(snapshot),
+    runningResponse: interruptibleResponse(snapshot),
     ...(snapshot.state?.legacyProposalProtocol ? { proposalDecisionsUnavailable: true } : {}),
     verifyingProposal: snapshot.readStatus === 'complete' ? snapshot.state?.running?.verification : undefined,
     incomplete: snapshot.readStatus === 'incomplete',
