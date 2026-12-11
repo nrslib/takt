@@ -357,7 +357,7 @@ it('shows a remote message once and avoids repeating its own accepted message', 
     expect(app.lastFrame()!.split(remote.message)).toHaveLength(2);
   });
 });
-it.each(['ja', 'en'] as const)('shows a compact idle screen at 80 columns and detaches without cancelling in %s', async (lang) => {
+it.each(['ja', 'en'] as const)('keeps labels in narrow shortcuts and detaches without cancelling in %s', async (lang) => {
   const client = new ManagerClientDouble();
   client.change({ state: { ...client.getSnapshot().state!, queuedMessageCount: 0 } });
   const exit = vi.fn();
@@ -376,7 +376,12 @@ it.each(['ja', 'en'] as const)('shows a compact idle screen at 80 columns and de
   await vi.waitFor(() => expect(app.lastFrame()!.split('\n').at(-1)).toBe(getLabel('director.inputHint', lang)));
   Object.defineProperty(app.stdout, 'columns', { configurable: true, value: 42 });
   app.stdout.emit('resize');
-  await vi.waitFor(() => expect(app.lastFrame()!.split('\n').at(-1)).toBe('↵·^P·^R·^G·^L·^O·^C'));
+  await vi.waitFor(() => {
+    const frame = stripAnsi(app.lastFrame()!);
+    const footer = frame.slice(frame.lastIndexOf('╰')).split('\n').slice(1);
+    expect(footer.length).toBeGreaterThan(1);
+    expect(footer.map((line) => line.trimEnd()).join('  ')).toBe(getLabel('director.compactInputHint', lang));
+  });
   expect(stripAnsi(app.lastFrame()!).split('\n').map((line) => line.trim())).not.toContain('director');
   expect(app.lastFrame()).not.toContain(getLabel('manager.conversation.waiting', lang, { count: '0' }));
   expect(app.lastFrame()).not.toContain(getLabel('tui.ui.queuedCount', lang, { count: '0' }));
