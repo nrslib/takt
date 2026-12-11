@@ -279,7 +279,7 @@ function emitGoalRevision(f: Awaited<ReturnType<typeof directorRegistrationFixtu
 async function proposeGoalRevision(f: Awaited<ReturnType<typeof directorRegistrationFixture>>, goal: Goal,
   agreement: ManagerGoalSummary = revisedAgreement) {
   emitGoalRevision(f, goal, agreement);
-  expect(await f.submit(makeGoalRequest('en'))).toMatchObject({ kind: 'accepted' });
+  expect(await f.submit(makeGoalRequest('en', 'director'))).toMatchObject({ kind: 'accepted' });
   await f.daemon().settled();
   const state = (await f.daemon().store.read(conversationId({ kind: 'daemon' })))!.state;
   const proposal = state.proposals.find((value) => value.summary.objective === agreement.objective);
@@ -568,7 +568,7 @@ it.each(['completed', 'aborted'] as const)('goal revision refuses a %s goal at p
         summary: 'Completed under the original agreement', instructions: [],
         changeSummary: { filesChanged: 0, additions: 0, deletions: 0, files: [], truncated: false, totalsTruncated: false } } });
     const before = readFileSync(savedPath());
-    for (const command of [revisionDecision(proposal), makeGoalRequest('en')]) {
+    for (const command of [revisionDecision(proposal), makeGoalRequest('en', 'director')]) {
       if (command.kind === 'message') emitGoalRevision(f, goal);
       const admission = await f.submit(command);
       if (admission.kind !== 'accepted') throw new Error(`Expected an accepted revision operation: ${admission.message}`);
@@ -627,25 +627,27 @@ it('keeps a revision proposal base fixed when its content is edited after anothe
   } finally { await f.close(); }
 });
 
-it('does not restore Quint or Alloy omitted from an edited goal revision', async () => {
+it.each(['Quint only', 'all specifications'] as const)('keeps the intentional removal of %s when editing a goal revision', async (removed) => {
   const f = await goalRevisionFixture();
   try {
     const originalAgreement = { ...goalInput(), specifications: { gherkin: 'Feature: Original', quint: 'module original {}', alloy: 'sig Original {}' } };
     const goal = await registerReservedGoal({ ...request(), ...originalAgreement });
-    const proposed = { ...revisedAgreement, specifications: { gherkin: 'Feature: Proposed', quint: 'module proposed {}', alloy: 'sig proposed {}' } };
+    const alloy = 'sig Proposed {} // agreed model\n';
+    const proposed = { ...revisedAgreement, specifications: { gherkin: 'Feature: Proposed', quint: 'module proposed {}', alloy } };
     const proposal = await proposeGoalRevision(f, goal, proposed);
-    const editedAgreement = { ...proposed, objective: 'Edited delivery agreement', specifications: {
-      gherkin: 'Feature: Edited', alloy: 'sig Retained {}' } };
+    const { specifications: _, ...agreement } = proposed;
+    const editedAgreement = { ...agreement, objective: 'Edited delivery agreement',
+      ...(removed === 'Quint only' ? { specifications: { gherkin: 'Feature: Edited', alloy } } : {}) };
     f.directorExecute.mockResolvedValueOnce({ message: 'Edited the pending revision', proposalAction: {
       kind: 'revise', proposalId: proposal.proposalId, revision: proposal.revision,
     }, summary: { ...editedAgreement, managerId: f.managerId, repositoryDirectory: repository },
     sessionId: undefined, assignment: undefined });
 
-    await f.submit({ kind: 'message', text: 'Edit the pending revision specifications' });
+    await f.submit({ kind: 'message', text: `Edit the pending revision and remove ${removed}` });
     await f.daemon().settled();
     const edited = (await f.daemon().store.read(conversationId({ kind: 'daemon' })))!.state.proposals[0]!;
     expect(edited.summary.specifications).toEqual(editedAgreement.specifications);
-    expect(edited.summary.specifications).not.toHaveProperty('quint');
+    expect(edited.summary.specifications?.quint).toBeUndefined();
 
     await f.submit(revisionDecision(edited));
     await f.daemon().settled();
@@ -845,7 +847,7 @@ async function directorRegistrationFixture(registrationContext?: 'forward' | 'om
     },
     close: () => daemon.close(),
     async propose() {
-      expect(await submit(makeGoalRequest('ja'))).toMatchObject({ kind: 'accepted' });
+      expect(await submit(makeGoalRequest('ja', 'director'))).toMatchObject({ kind: 'accepted' });
       await daemon.settled();
       const proposed = await daemon.store.read(selected.conversationId);
       expect((proposed?.state.proposals[0] ?? null)).toMatchObject({ managerId, repositoryDirectory: repository });
@@ -945,7 +947,7 @@ it('starts a new handoff only after approval of the revised proposal and ignores
       summary: { ...f.summary, objective: '記事一覧のみ', acceptanceCriteria: ['公開記事を一覧できる'],
         outOfScope: [...f.summary.outOfScope, '取得 API'] },
       sessionId: undefined, assignment: undefined });
-    await f.submit(makeGoalRequest('ja'));
+    await f.submit(makeGoalRequest('ja', 'director'));
     await f.daemon().settled();
     const revised = ((await f.daemon().store.read(directorId))?.state.proposals[0] ?? null);
     expect(revised).toMatchObject({ summary: { objective: '記事一覧のみ', acceptanceCriteria: ['公開記事を一覧できる'] } });

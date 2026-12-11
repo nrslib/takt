@@ -34,7 +34,7 @@ export function useProposals({ target, page, visible, listOpen, selectedProposal
   const showDecisions = page?.proposalDecisionsUnavailable !== true;
   const canDecide = showDecisions && conversationAvailable && !lockedProposal && canSubmit(decision);
   const showVerification = page?.quintProposalVerification === true;
-  const showIssueChoice = page?.proposalIssueChoice === true;
+  const showIssueChoice = page?.proposalIssueChoice === true && proposal !== undefined && proposal.goalRevisionDetails === undefined;
   const issueChoiceKey = visible && listOpen && showIssueChoice ? proposalKey : undefined;
   const [issueChoice, setIssueChoice] = useState<{ key?: string; create: boolean }>({ create: false });
   if (issueChoice.key !== issueChoiceKey) setIssueChoice({ key: issueChoiceKey, create: false });

@@ -441,9 +441,11 @@ it('acknowledges queued speech in its thread and posts the result to the channel
   const delivery = input.open.mock.calls[0]![1];
   await delivery.deliver(id, result(), version);
   const heading = getLabel('director.slackStatuses.result', 'en');
-  expect(client.postMessage).toHaveBeenCalledExactlyOnceWith('C0DIR', heading + '\n\nDirector reply', [
+  const hint = getLabel('director.slackProposalHint', 'en');
+  expect(client.postMessage).toHaveBeenCalledExactlyOnceWith('C0DIR', [heading, 'Director reply', hint].join('\n\n'), [
     { type: 'header', text: { type: 'plain_text', text: heading } },
     { type: 'markdown', text: 'Director reply' },
+    { type: 'context', elements: [{ type: 'plain_text', text: hint }] },
   ]);
   expect(client.postThreadMessage).toHaveBeenCalledOnce();
   for (const [, text, blocks] of client.postMessage.mock.calls) {
@@ -565,8 +567,8 @@ it.each(['ja', 'en'] as const)('requests a Director proposal only for a standalo
       { kind: 'message', text: '`make-goal`' },
       { kind: 'message', text: '> make-goal' },
       { kind: 'message', text: 'make-goal please' },
-      { kind: 'message', text: getLabel('manager.goSummaryRequest', lang), display: false, requestProposal: true },
-      { kind: 'message', text: getLabel('manager.goSummaryRequest', lang), display: false, requestProposal: true },
+      { kind: 'message', text: getLabel('director.goalProposalRequest', lang), display: false, requestProposal: true },
+      { kind: 'message', text: getLabel('director.goalProposalRequest', lang), display: false, requestProposal: true },
     ]);
   } finally { await port.close(); }
 });

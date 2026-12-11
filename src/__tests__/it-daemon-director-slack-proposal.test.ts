@@ -360,7 +360,7 @@ async function proposals(f: Fixture): Promise<Proposal[]> {
 async function propose(f: Fixture, objective: string) {
   f.execute.mockImplementationOnce(async () => ({ proposalAction: { kind: 'create' }, message: '登録案を確認してください',
     summary: { ...summary, objective, managerId: f.managerId, repositoryDirectory: f.repository }, sessionId: undefined, assignment: undefined }));
-  expect(await f.submit(makeGoalRequest('ja'))).toMatchObject({ kind: 'accepted' });
+  expect(await f.submit(makeGoalRequest('ja', 'director'))).toMatchObject({ kind: 'accepted' });
   await f.settled();
   const created = (await proposals(f)).find((value) => value.summary.objective === objective);
   expect(created).toMatchObject({ proposalId: expect.any(String), revision: 1 });
@@ -407,7 +407,7 @@ it.each([SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS])('handles a goal revision throu
     proposalAction: { kind: 'create_revision', goalId: original.id, reason: '対象読者を変更する' },
     summary: { objective: '新しい読者向けの記事一覧', outOfScope: ['編集機能'], acceptanceCriteria: ['公開記事のみ表示する'],
       constraints: [], managerId: f.managerId, repositoryDirectory: f.repository }, sessionId: undefined, assignment: undefined }));
-  await f.submit(makeGoalRequest('ja'));
+  await f.submit(makeGoalRequest('ja', 'director'));
   await f.settled();
   const pending = (await proposals(f))[0]!;
   expect(pending).toMatchObject({ proposalId: expect.any(String), revision: 1 });
@@ -431,7 +431,7 @@ async function revise(f: Fixture, proposal: Proposal) {
     kind: 'revise', proposalId: proposal.proposalId, revision: proposal.revision,
   }, summary: { ...summary, objective: '改訂した案 A', managerId: f.managerId, repositoryDirectory: f.repository },
   sessionId: undefined, assignment: undefined }));
-  await f.submit(makeGoalRequest('ja'));
+  await f.submit(makeGoalRequest('ja', 'director'));
   await f.settled();
 }
 async function redisplay(f: Fixture) {

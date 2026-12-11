@@ -280,7 +280,7 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
       if (!mounted.current || exiting.current) return;
       if (prepared.kind === 'error') { append(prepared.message); return; }
       append(trimmed, 'user');
-      const command = target === null && trimmed === MAKE_GOAL_COMMAND ? makeGoalRequest(lang) : { kind: 'message' as const,
+      const command = target === null && trimmed === MAKE_GOAL_COMMAND ? makeGoalRequest(lang, 'director') : { kind: 'message' as const,
         text: target === null ? prepared.text : questionDiscussionMessage(target, prepared.text, lang),
       };
       const proposalReference = proposalDiscussion.take(attachment);

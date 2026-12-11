@@ -155,7 +155,7 @@ export class DirectorDashboard {
     if (input.kind === 'create-proposal') {
       const directory = await resolveDaemonConfigDirectory(this.configDirectory);
       const { language = 'en' } = await globalDaemonConfiguration(directory);
-      return this.accept(director, makeGoalRequest(language), webOperation);
+      return this.accept(director, makeGoalRequest(language, 'director'), webOperation);
     }
     if (input.kind === 'message' && input.target === DIRECTOR_ID && input.goal === undefined) {
       return this.accept(director, {

@@ -733,7 +733,7 @@ it('keeps a Web storage error and queued disk-only receipt unconfirmed without r
 });
 
 it('uses a dedicated proposal creation command and saves the empty redisplay reply once', async () => {
-  const expected = makeGoalRequest('en');
+  const expected = makeGoalRequest('en', 'director');
   const submit = vi.spyOn(fixture.input, 'submit');
   const text = 'Show the empty proposal list';
   proposalResponses.set(text, { summary: null, proposalAction: { kind: 'redisplay' } });
@@ -1677,6 +1677,47 @@ it('preserves a reserved attachment header pasted as an ordinary TUI or Slack me
     expect(messages.map(({ text, attachment }) => ({ text, attachment })))
       .toEqual([{ text: tuiText, attachment: undefined }, { text: slackText, attachment: undefined }]);
   } finally { fixture.input.detach(opened.attachmentId); }
+});
+
+it('shows the saved agreement and proposed changes before applying a Director revision through Web', async () => {
+  const store = new GoalStore(repository);
+  const previousQuint = 'module PreviousAgreement { val endOfPreviousModel = true }';
+  const proposedGherkin = 'Feature: Revised agreement\n  Scenario: New scope\n    Then the approved scope is used';
+  const goal = await store.create({ ...goalRecord(), specifications: { quint: previousQuint } });
+  const reason = 'Narrow the scope after discussion';
+  const summary = { objective: 'Revised delivery', acceptanceCriteria: ['Only approved deliveries appear'],
+    outOfScope: [], constraints: ['Keep existing records'], specifications: { gherkin: proposedGherkin },
+    managerId: conversationId(manager(repository)), repositoryDirectory: repository };
+  proposalResponses.set(makeGoalRequest('en', 'director').text, {
+    summary, proposalAction: { kind: 'create_revision', goalId: goal.id, reason },
+  });
+
+  const creation = await api('commands', { kind: 'create-proposal' });
+  expect(creation.status, await creation.clone().text()).toBe(202);
+  await fixture.settled();
+  const { conversation } = await json('state?target=director');
+  const [proposal] = conversation.proposals;
+  if (proposal?.goalRevisionDetails === undefined) throw new Error('Expected a saved revision with details');
+  expect(conversation.proposalIssueChoice).toBe(true);
+  const [proposed, previous] = proposal.goalRevisionDetails.split('変更前の合意');
+  for (const value of [goal.id, 'v1 → v2', reason, summary.objective, summary.acceptanceCriteria[0], proposedGherkin]) {
+    expect(proposed).toContain(value);
+  }
+  for (const value of [goal.objective, goal.acceptanceCriteria[0], previousQuint]) expect(previous).toContain(value);
+  expect(proposed).not.toContain(previousQuint);
+  expect(await store.get(goal.id)).toEqual(goal);
+
+  const approved = await api('commands', { kind: 'proposal', target: 'director',
+    proposalId: proposal.proposalId, revision: proposal.revision, approve: true });
+  expect(approved.status, await approved.clone().text()).toBe(202);
+  const receipt = receiptSchema.parse(await approved.json());
+  await fixture.settled();
+  expect(await json(operationPath(receipt))).toMatchObject({ status: 'completed' });
+  expect((await json('state?target=director')).conversation.proposals).toEqual([]);
+  expect(await store.get(goal.id)).toMatchObject({ id: goal.id, objective: summary.objective,
+    acceptanceCriteriaVersion: 2, specifications: { gherkin: proposedGherkin },
+    definitionHistory: [{ previousVersion: 1, version: 2, reason, previous: { specifications: { quint: previousQuint } } }],
+  });
 });
 
 it('passes only the selected Director proposal revision to native discussion and keeps the submitted text', async () => {

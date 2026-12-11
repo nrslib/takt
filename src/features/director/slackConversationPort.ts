@@ -70,14 +70,17 @@ export function createDirectorSlackConversationPort(options: {
   const detach = (attachmentId: string): void => {
     if (attachments.delete(attachmentId)) options.input.detach(attachmentId);
   };
-  const postReply = async (target: ReplyTarget, status: string, message: string) => {
+  const postReply = async (target: ReplyTarget, status: string, message: string, offerProposal = false) => {
     const heading = getLabel(`director.slackStatuses.${status}`, options.language);
     const text = escapeSlackMentions(safeSlackText(message, options.language));
     if (text === '') return { kind: 'delivered' as const };
     const blocks = text.length <= SLACK_MARKDOWN_LIMIT ? [statusBlock(heading), markdownBlock(text)] : undefined;
+    const hint = offerProposal && blocks !== undefined ? getLabel('director.slackProposalHint', options.language) : undefined;
+    if (hint !== undefined) blocks?.push({ type: 'context', elements: [{ type: 'plain_text', text: hint }] });
+    const fallback = [heading, text, hint].filter((part) => part !== undefined).join('\n\n');
     const sending = target === 'channel'
-      ? options.client.postMessage(options.channelId, `${heading}\n\n${text}`, blocks ?? [])
-      : options.client.postThreadMessage({ channelId: target.channelId, parentTs: target.parentTs }, `${heading}\n\n${text}`, blocks);
+      ? options.client.postMessage(options.channelId, fallback, blocks ?? [])
+      : options.client.postThreadMessage({ channelId: target.channelId, parentTs: target.parentTs }, fallback, blocks);
     postings.add(sending);
     try { return await sending; }
     finally { postings.delete(sending); }
@@ -117,8 +120,10 @@ export function createDirectorSlackConversationPort(options: {
       if (target === undefined) return { kind: 'delivered' };
       targets.delete(output.operationId);
       try {
+        const offerProposal = target.replyTarget === 'channel' && output.result.kind === 'reply'
+          && command.kind === 'message' && command.requestProposal !== true;
         return output.result.kind === 'goal_registered' || output.result.kind === 'goal_handed_off' ? { kind: 'delivered' }
-          : await postReply(target.replyTarget, output.result.kind === 'error' ? 'error' : 'result', output.result.message);
+          : await postReply(target.replyTarget, output.result.kind === 'error' ? 'error' : 'result', output.result.message, offerProposal);
       } finally { detach(target.attachmentId); }
     } };
     try {
@@ -168,7 +173,7 @@ export function createDirectorSlackConversationPort(options: {
     if (binding === undefined) {
       const trimmed = text.trim();
       const command: ConversationCommand = trimmed === 'make-goal' || trimmed === MAKE_GOAL_COMMAND
-        ? makeGoalRequest(options.language) : { kind: 'message', text };
+        ? makeGoalRequest(options.language, 'director') : { kind: 'message', text };
       return receiveMessage(endpoint, command, requestId, 'channel');
     }
     const current = await loadInquiry(endpoint, binding.target, binding.questionId);

@@ -78,6 +78,7 @@ function ProposalCard({ proposal, headingRef, canDecide, showDecisions, createIs
   onRelease?: () => void;
 }) {
   const issueChoiceName = useId();
+  const { goalRevisionDetails } = proposal;
   const fields = [
     ['受け入れ条件', proposal.acceptanceCriteria],
     ['制約', proposal.constraints],
@@ -85,12 +86,16 @@ function ProposalCard({ proposal, headingRef, canDecide, showDecisions, createIs
   ] as const;
   return (
     <section className="proposal">
-      <h2 ref={headingRef} tabIndex={-1}>{proposal.title}</h2><MarkdownView text={proposal.objective} />
+      <h2 ref={headingRef} tabIndex={-1}>{proposal.title}</h2>
+      {goalRevisionDetails === undefined ? <MarkdownView text={proposal.objective} /> : <>
+        <div className="proposal-revision-details">{goalRevisionDetails}</div>
+        <p className="small">承認すると同じゴールの合意が更新されます。実行中のタスクは自動停止しません。</p>
+      </>}
       <dl>
-        <dt>リポジトリ</dt><dd>{proposal.repository}</dd>
-        {showVerification && <><dt>版</dt><dd>{proposal.revision}</dd></>}
+        {goalRevisionDetails === undefined && <><dt>リポジトリ</dt><dd>{proposal.repository}</dd></>}
+        {(showVerification || goalRevisionDetails !== undefined) && <><dt>{goalRevisionDetails === undefined ? '版' : '案の版'}</dt><dd>{proposal.revision}</dd></>}
         {proposal.quintVerified && <><dt>Quint</dt><dd>検証済み</dd></>}
-        {fields.map(([name, entries]) => entries.length > 0 && <Fragment key={name}><dt>{name}</dt><dd>
+        {goalRevisionDetails === undefined && fields.map(([name, entries]) => entries.length > 0 && <Fragment key={name}><dt>{name}</dt><dd>
           <ul>{entries.map((entry, index) => <li key={index}><MarkdownView text={entry} /></li>)}</ul>
         </dd></Fragment>)}
       </dl>
@@ -102,7 +107,9 @@ function ProposalCard({ proposal, headingRef, canDecide, showDecisions, createIs
       <div className="scope">
         {showVerification && <button type="button" disabled={!canVerify} onClick={() => onAct('quint')}>Quintで検証</button>}
         {showDecisions ? <>
-          <button type="button" className="primary" disabled={!canDecide} onClick={() => onAct('approve')}>承認</button>
+          <button type="button" className="primary" disabled={!canDecide} onClick={() => onAct('approve')}>
+            {goalRevisionDetails === undefined ? '承認' : '書き直しを承認する'}
+          </button>
           <button type="button" disabled={!canDecide} onClick={() => onAct('dismiss')}>見送る</button>
         </> : <p className="small">接続中の daemon では Web から登録案を変更できません。</p>}
         {onRecheck !== undefined && <button type="button" onClick={onRecheck}>結果を確認</button>}
