@@ -1,11 +1,14 @@
-import { useLayoutEffect, useRef } from 'react';
+import { useLayoutEffect, useRef, type RefObject } from 'react';
 import { RELEASE_UNCONFIRMED_LABEL } from '../../shared/acceptance.js';
 import type { useComposer } from './use-composer.js';
 
-export function GoalProposalDialog({ proposal }: { proposal: NonNullable<ReturnType<typeof useComposer>['proposal']> }) {
+export function GoalProposalDialog({ proposal, composerInput }: {
+  proposal: NonNullable<ReturnType<typeof useComposer>['proposal']>;
+  composerInput: RefObject<HTMLTextAreaElement | null>;
+}) {
   const dialog = useRef<HTMLDialogElement>(null);
   const comment = useRef<HTMLTextAreaElement>(null);
-  const { open, onCancel } = proposal;
+  const { open, canOpen, onCancel } = proposal;
 
   useLayoutEffect(() => {
     const element = dialog.current;
@@ -15,8 +18,9 @@ export function GoalProposalDialog({ proposal }: { proposal: NonNullable<ReturnT
       comment.current?.focus();
     } else if (!open && element.open) {
       element.close();
+      if (!canOpen) composerInput.current?.focus();
     }
-  }, [open]);
+  }, [open, canOpen, composerInput]);
 
   return <dialog className="goal-proposal-dialog" ref={dialog} aria-labelledby="goal-proposal-title"
     onCancel={(event) => {

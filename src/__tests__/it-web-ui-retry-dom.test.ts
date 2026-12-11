@@ -2497,7 +2497,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       const older = log.getByText('Older message', { exact: true });
       await older.waitFor();
       expect(await page.locator('#conversation #proposal').count()).toBe(0);
-      const create = page.locator('#composer').getByRole('button', { name: 'ゴール案を作成', exact: true });
+      const create = page.locator('#composer').getByRole('button', { name: 'ゴール案を作成', exact: true, includeHidden: true });
       const sendButton = page.locator('#composer').getByRole('button', { name: '送信', exact: true });
       const createBox = (await create.boundingBox())!;
       const sendBox = (await sendButton.boundingBox())!;
@@ -2518,6 +2518,19 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await create.and(page.locator(':focus')).waitFor();
       expect(commands).toBe(0);
       expect(await composer.inputValue()).toBe('Unsent Director draft');
+
+      await create.click();
+      await commentInput.and(page.locator(':focus')).waitFor();
+      stateUnavailable = true;
+      await page.clock.runFor(4000);
+      await vi.waitFor(async () => expect(await create.isDisabled()).toBe(true));
+      await commentInput.press('Escape');
+      await composer.and(page.locator(':focus')).waitFor();
+      expect(commands).toBe(0);
+      expect(await composer.inputValue()).toBe('Unsent Director draft');
+
+      stateUnavailable = false;
+      await page.clock.runFor(4000);
       await create.click();
       expect(await commentInput.inputValue()).toBe(comment);
       const creationRequest = page.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith('/api/director/commands'));

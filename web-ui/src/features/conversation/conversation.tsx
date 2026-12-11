@@ -220,7 +220,7 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
             }}
             onLostPointerCapture={() => { drag.current = null; }} />
         </form>
-        {visible && proposal !== undefined && <GoalProposalDialog proposal={proposal} />}
+        {visible && proposal !== undefined && <GoalProposalDialog proposal={proposal} composerInput={editor} />}
         <p id="send-status" className="small" role="status">{composer.status}</p>
         {composer.onRecheck !== undefined && <button type="button" onClick={composer.onRecheck}>送信の受付を確認</button>}
         {composer.onRetry !== undefined && <button type="button" onClick={composer.onRetry}>同じ送信を再試行</button>}
