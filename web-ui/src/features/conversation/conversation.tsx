@@ -1,7 +1,7 @@
 import { ComposerImage } from './composer-image.js';
 import { RELEASE_UNCONFIRMED_LABEL } from '../../shared/acceptance.js';
 import { Component, createRef, useRef, useState, type ReactNode, type Ref, type RefObject } from 'react';
-import type { ConversationPage, Goal } from '../../../../src/features/web-ui/director-api.js';
+import type { ConversationPage, Goal, RunningResponse } from '../../../../src/features/web-ui/director-api.js';
 import { sendDirectorCommand } from '../../../public/api.js';
 import type { useComposer } from './use-composer.js';
 import type { useConversationHistory } from './use-conversation-history.js';
@@ -13,6 +13,13 @@ import { managerTargetLabel } from '../../shared/director-target.js';
 
 const EDITOR_MIN_HEIGHT = 52;
 const EDITOR_MAX_HEIGHT = 240;
+
+type InterruptAttempt = { response: RunningResponse; error?: string };
+
+function isSameResponse(previous: RunningResponse | undefined, observed: RunningResponse | undefined): boolean {
+  return previous !== undefined && observed !== undefined
+    && previous.operationId === observed.operationId && previous.generation === observed.generation;
+}
 
 export function Conversation({ name, target, scope, goal, goalTitle, isDirector, page, history, latestJump, composer, conversationAvailable, visible, attachment, attachmentStatus, onUpdateAttachment, goalExecution, headingRef, boardRef,
   onFocusedShow, onFocusedHide, onManager, onDirector, onClose, onAnswerGoal, refresh, proposals }: {
@@ -47,8 +54,8 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
   proposals: ReactNode;
 }) {
   const composing = useRef(false);
-  const interrupts = useRef(new Set<string>());
-  const [interrupt, setInterrupt] = useState<{ target: string; operationId: string; message: string }>();
+  const requestedInterrupts = useRef(new Map<string, RunningResponse>());
+  const [interrupts, setInterrupts] = useState<ReadonlyMap<string, InterruptAttempt>>(() => new Map());
   const editor = useRef<HTMLTextAreaElement>(null);
   const goalDetails = useRef<HTMLDetailsElement>(null);
   const feed = useRef<HTMLDivElement>(null);
@@ -59,23 +66,22 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
   const editorHeight = editorSize?.scope === scope ? editorSize.height : undefined;
   const response = conversationAvailable ? page?.runningResponse : undefined;
   const queuedMessages = page?.queuedMessages ?? 0;
-  const interruptMessage = interrupt?.target === target ? interrupt.message : undefined;
+  const interrupt = interrupts.get(target);
+  const interrupting = interrupt?.error === undefined && isSameResponse(interrupt?.response, response);
+  const interruptMessage = interrupt?.error;
   const heading = isDirector ? 'Director' : name === undefined ? 'Manager' : managerTargetLabel(name);
   const task = goal?.activity !== undefined && 'task' in goal.activity ? goal.activity.task : undefined;
 
   function interruptResponse(): void {
-    if (!visible || response === undefined || interrupts.current.has(response.operationId)) return;
-    const { operationId, generation } = response;
-    interrupts.current.add(operationId);
-    const present = (message: string) => setInterrupt((current) =>
-      current?.operationId === operationId ? { ...current, message } : current);
-    setInterrupt({ target, operationId, message: '応答の中断を要求中' });
-    void sendDirectorCommand({ kind: 'interrupt-response', target, operationId, generation }).then(() => {
-      setInterrupt((current) => current?.operationId === operationId ? undefined : current);
-      refresh();
-    }).catch((error: unknown) => {
-      interrupts.current.delete(operationId);
-      present(error instanceof Error ? error.message : String(error));
+    if (!visible || response === undefined || isSameResponse(requestedInterrupts.current.get(target), response)) return;
+    requestedInterrupts.current.set(target, response);
+    setInterrupts((current) => new Map(current).set(target, { response }));
+    void sendDirectorCommand({ kind: 'interrupt-response', target, ...response }).then(refresh).catch((error: unknown) => {
+      if (requestedInterrupts.current.get(target) === response) {
+        requestedInterrupts.current.delete(target);
+        const message = error instanceof Error ? error.message : String(error);
+        setInterrupts((current) => new Map(current).set(target, { response, error: message }));
+      }
       refresh();
     });
   }
@@ -130,7 +136,7 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
           <p id="turn-status" className="small" role="status">
             {page?.running === true && <span className="response-indicator">
               <span className="response-indicator-dots" aria-hidden="true"><span /><span /><span /></span>
-              応答中
+              {interrupting ? '中断中' : '応答中'}
             </span>}
             {queuedMessages > 0 && `${page?.running === true ? ' · ' : ''}順番待ち ${queuedMessages}件`}
           </p>
