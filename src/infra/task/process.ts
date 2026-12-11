@@ -3,8 +3,9 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
-import { getTaskProcessIdentity } from './taskProcessIdentity.js';
+import { isLinuxProcessStartTime } from '../processIdentity.js';
+import { readLinuxProcessIdentity } from './linuxProcessIdentity.js';
+import { getTaskProcessIdentity, hasTaskProcessIdentityMismatch } from './taskProcessIdentity.js';
 import { isWindowsProcessStartTime, readWindowsProcessIdentity } from './windowsProcessIdentity.js';
 
 /**
@@ -18,8 +19,6 @@ export interface ProcessIdentity {
 }
 
 const DARWIN_START_TIME = /^darwin-start-v2:([1-9]\d*)$/;
-const BOOT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const LINUX_START_TIME = /^linux-start-v3:([0-9a-f-]{36}):(0|[1-9]\d*)$/;
 
 function calendarDate(year: number, month: number, day: number): Date | undefined {
   const date = new Date(0);
@@ -33,9 +32,7 @@ function processIdentityFormat(identity: ProcessIdentity | undefined): 'darwin' 
   const { startTime } = identity;
   const darwin = DARWIN_START_TIME.exec(startTime);
   if (darwin !== null && darwin[0] === startTime && Number.isSafeInteger(Number(darwin[1]))) return 'darwin';
-  const linux = LINUX_START_TIME.exec(startTime);
-  if (linux !== null && linux[0] === startTime && BOOT_ID.test(linux[1]!)
-    && BigInt(linux[2]!) <= 0xffffffffffffffffn) return 'linux';
+  if (isLinuxProcessStartTime(startTime)) return 'linux';
   return isWindowsProcessStartTime(startTime) ? 'windows' : undefined;
 }
 
@@ -53,20 +50,6 @@ function readDarwinProcessIdentity(pid: number): ProcessIdentity | undefined {
   if (date === undefined || date.getUTCDay() !== ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(match[1]!)) return undefined;
   date.setUTCHours(Number(match[4]), Number(match[5]), Number(match[6]));
   return { startTime: `darwin-start-v2:${date.getTime() / 1_000}` };
-}
-
-function readLinuxProcessIdentity(pid: number): ProcessIdentity | undefined {
-  const bootId = readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
-  if (!BOOT_ID.test(bootId) || bootId.length !== 36) return undefined;
-  const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
-  // comm can contain spaces and parentheses; field 3 follows the final closing parenthesis.
-  const end = stat.lastIndexOf(')');
-  if (!stat.startsWith(`${pid} (`) || end < 0) return undefined;
-  const fields = stat.slice(end + 1).trim().split(/\s+/);
-  const ticks = fields[19]; // /proc/PID/stat field 22, preserved in clock ticks.
-  if (ticks === undefined || !/^(0|[1-9]\d*)$/.test(ticks) || BigInt(ticks) > 0xffffffffffffffffn) return undefined;
-  const identity = { startTime: `linux-start-v3:${bootId}:${ticks}` };
-  return processIdentityFormat(identity) === 'linux' ? identity : undefined;
 }
 
 function readProcessIdentity(pid: number): ProcessIdentity | undefined {
@@ -142,5 +125,5 @@ export function isStaleRunningTask(
   // Legacy records and unavailable inspectors do not prove a live owner stale.
   if (ownerStartTime === undefined) return false;
   const identity = getTaskProcessIdentity(ownerPid);
-  return identity !== undefined && identity.startTime !== ownerStartTime;
+  return hasTaskProcessIdentityMismatch({ startTime: ownerStartTime }, identity);
 }

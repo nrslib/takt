@@ -10,9 +10,11 @@ const doubles = vi.hoisted(() => ({ events: vi.fn(), remove: vi.fn(), save: vi.f
 vi.mock('../infra/goals/events.js', () => ({ readManagerEvents: doubles.events, deleteManagerEvent: doubles.remove, saveManagerEvent: doubles.save }));
 vi.mock('../infra/goals/execution-lock.js', () => ({ withGoalExecutionLock: (_path: string, action: () => unknown) => action() }));
 vi.mock('../infra/task/store.js', () => ({ TaskStore: class { update = doubles.update; } }));
-vi.mock('../infra/task/taskProcessIdentity.js', () => ({ getTaskProcessIdentity: doubles.identity }));
+vi.mock('../infra/task/taskProcessIdentity.js', async (original) => ({
+  ...await original<typeof import('../infra/task/taskProcessIdentity.js')>(), getTaskProcessIdentity: doubles.identity,
+}));
 beforeEach(() => { vi.resetAllMocks(); });
-afterEach(() => { vi.restoreAllMocks(); });
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 it('retires only pending patrol files without executing a model or deleting completion events', () => {
   const events: SavedManagerEvent[] = [
     { filePath: '/old', event: { kind: 'patrol', goalId: randomUUID(), createdAt: '2026-11-03T00:00:00.000Z' } },
@@ -22,17 +24,17 @@ it('retires only pending patrol files without executing a model or deleting comp
   expect(retirePendingPatrols('/repository')).toBe(1);
   expect(doubles.remove).toHaveBeenCalledExactlyOnceWith(events[0]);
 });
-function lostRun(runSlug: string | undefined) {
+function lostRun(runSlug: string | undefined, startTime = 'linux-start-v3:01234567-1234-1234-1234-0123456789ab:456') {
   const goalId = randomUUID();
   const task = TaskRecordSchema.parse({ name: 'task', status: 'running', content: 'work', goal_id: goalId,
     created_at: '2026-11-03T00:00:00.000Z', started_at: '2026-11-03T00:00:01.000Z', completed_at: null,
-    owner_pid: 12345, owner_start_time: 'start', run_slug: runSlug, execution_id: 'execution' });
+    owner_pid: 12345, owner_start_time: startTime, run_slug: runSlug, execution_id: 'execution' });
   let state: TasksFileData = { tasks: [task] };
   doubles.update.mockImplementation((update: (value: TasksFileData) => TasksFileData | undefined) => {
     state = TasksFileSchema.parse(update(state) ?? state); return state;
   });
   const observation: Extract<WatchObservation, { kind: 'run_process_lost' }> = {
-    kind: 'run_process_lost', targetId: 'target', generation: 'generation', observedAt: '2026-11-03T00:00:00.000Z', pid: 12345, startTime: 'start',
+    kind: 'run_process_lost', targetId: 'target', generation: 'generation', observedAt: '2026-11-03T00:00:00.000Z', pid: 12345, startTime,
     task: { repositoryDirectory: '/repository', goalId, taskName: 'task', runSlug, executionId: 'execution' },
   };
   return { observation, get state() { return state; }, task };
@@ -52,7 +54,7 @@ it.each(['EPERM', 'alive', 'unknown'])('does not classify %s as a dead process',
     if (mode === 'EPERM') throw Object.assign(new Error('denied'), { code: 'EPERM' });
     return true;
   });
-  doubles.identity.mockReturnValue(mode === 'alive' ? { startTime: 'start' } : undefined);
+  doubles.identity.mockReturnValue(mode === 'alive' ? { startTime: f.observation.startTime } : undefined);
   expect(reconcileLostRun(f.observation, new AbortController().signal)).toBe(false);
   expect(f.state.tasks[0]?.status).toBe('running'); expect(doubles.save).not.toHaveBeenCalled();
 });
@@ -66,6 +68,31 @@ it.each(['run', undefined])('preserves a newer task generation and normal comple
   ] })));
   expect(reconcileLostRun(f.observation, new AbortController().signal)).toBe(false);
   expect(doubles.save).not.toHaveBeenCalled();
+});
+
+it.each(['Mon Oct  5 12:00:00 2026', 'unknown', 'linux-start-v3:01234567-1234-1234-1234-0123456789ab:18446744073709551616'])(
+  'preserves a live Linux task when recorded identity %s cannot prove reuse', (recorded) => {
+    vi.stubGlobal('process', { ...process, platform: 'linux' });
+    const f = lostRun('run', recorded);
+    const before = structuredClone(f.state);
+    vi.spyOn(process, 'kill').mockReturnValue(true);
+    doubles.identity.mockReturnValue({ startTime: 'linux-start-v3:01234567-1234-1234-1234-0123456789ab:456' });
+    expect(reconcileLostRun(f.observation, new AbortController().signal)).toBe(false);
+    expect(f.state).toEqual(before);
+    expect(doubles.save).not.toHaveBeenCalled();
+  });
+
+it.each([
+  'linux-start-v3:01234567-1234-1234-1234-0123456789ab:457',
+  'linux-start-v3:11234567-1234-1234-1234-0123456789ab:456',
+])('confirms PID reuse from a comparable Linux identity %s before saving failure', (current) => {
+  vi.stubGlobal('process', { ...process, platform: 'linux' });
+  const f = lostRun('run');
+  vi.spyOn(process, 'kill').mockReturnValue(true);
+  doubles.identity.mockReturnValue({ startTime: current });
+  expect(reconcileLostRun(f.observation, new AbortController().signal)).toBe(true);
+  expect(f.state.tasks[0]).toMatchObject({ status: 'failed', owner_pid: null, completion: { interrupted: true } });
+  expect(doubles.save).toHaveBeenCalledOnce();
 });
 
 it.each(['ESRCH', 'EPERM', 'present'] as const)('rechecks a run without a start time and recovers only a missing PID (%s)', (mode) => {
