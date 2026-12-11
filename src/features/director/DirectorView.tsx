@@ -6,6 +6,7 @@ import type { ConversationClientSnapshot, ConversationIpcClient } from '../manag
 import { MAX_VISIBLE_ROWS, PromptInput } from '../tui/PromptInput.js';
 import { layoutPromptRows } from '../tui/promptLayout.js';
 import { StatusLine } from '../tui/StatusLine.js';
+import { layoutShortcutHints, ShortcutHints } from '../tui/ShortcutHints.js';
 import { ToolActivityView } from '../tui/ToolActivityView.js';
 import { TranscriptView, type TranscriptEntry } from '../tui/TranscriptEntryView.js';
 import { FALLBACK_USER_MESSAGE_COLORS } from '../tui/terminalColors.js';
@@ -250,10 +251,15 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
   const modal = selection.selection !== null || questionInput || inventory.navigation !== null || proposals.navigation !== null;
   const proposalAttachment = modal || deletion.confirmation !== null ? null : proposalDiscussion.target;
   const promptRows = Math.min(MAX_VISIBLE_ROWS, layoutPromptRows(visibleEditor.text, visibleEditor.cursor, width).rows.length);
+  const fullHint = getLabel('director.inputHint', lang);
+  const promptHint = discussion !== null ? getLabel('manager.discussionHint', lang)
+    : measureWidth(fullHint) <= columns ? fullHint : getLabel('director.compactInputHint', lang);
+  const shortcutHints = layoutShortcutHints(promptHint, columns);
+  const showShortcuts = deletion.confirmation === null && (discussion !== null || !modal);
   const statusRows = Number(queued > 0) + Number(pendingQuestionCount > 0) + (active ? 2 : 0);
   const snapshotError = snapshot.error === null ? null : toDisplayText(snapshot.error);
   const interruptionNotice = snapshot.state?.interrupted ? getLabel('manager.conversation.interrupted', lang) : null;
-  const toolHeight = tools.height(modal ? 0 : Math.max(1, rows - promptRows - 3
+  const toolHeight = tools.height(modal ? 0 : Math.max(1, rows - promptRows - 2 - (showShortcuts ? shortcutHints.height : 0)
     - Number(snapshot.error !== null) - Number(imageNotice !== null) - Number(snapshot.connection !== 'connected') - Number(snapshot.readStatus !== 'complete')
     - Number(proposalAttachment !== null) - Number(snapshot.state?.interrupted === true) - Number(deletion.waiting) - statusRows - Math.min(3, completion.completions.length)));
   const pasteText = (text: string): void => {
@@ -393,11 +399,6 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
   };
   currentHandlers.current = { pasteText, handleInput };
   useInput(handleInput);
-  const navigationKeys = 'Ctrl+P·Ctrl+R·Ctrl+G·Ctrl+L·Ctrl+O·Ctrl+C';
-  const abbreviatedKeys = '^P·^R·^G·^L·^O·^C';
-  const hints = [getLabel('director.inputHint', lang), getLabel('director.compactInputHint', lang),
-    `Enter·${navigationKeys}`, `↵·${abbreviatedKeys}`];
-  const promptHint = hints.find((hint) => measureWidth(hint) <= columns) ?? hints.at(-1)!;
   return <Box flexDirection="column" width={columns}>
     <TranscriptView entries={entries} userMessageColors={FALLBACK_USER_MESSAGE_COLORS} />
     <DirectorProposalDialog proposals={proposals} lang={lang} />
@@ -434,11 +435,11 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
       revision: String(proposalAttachment.revision),
     })}</Text>}
     {deletion.confirmation === null && <PromptInput text={visibleEditor.text} cursor={visibleEditor.cursor} contentWidth={width}
-      hint={discussion !== null ? getLabel('manager.discussionHint', lang) : promptHint}
-      showHint={discussion !== null || !modal}
+      hint={promptHint} showHint={false}
       placeholder={getLabel(discussion !== null ? 'manager.discussionPlaceholder'
         : answerTarget !== null ? 'manager.answerPrompt' : 'director.placeholder', lang)}
       completions={completion.completions} completionIndex={completion.completionIndex} maxVisibleCompletions={3}
       disabled={selection.selection !== null || inventory.navigation !== null || proposals.navigation !== null || answerTarget?.stage === 'report'} />}
+    {showShortcuts && <ShortcutHints rows={shortcutHints.rows} />}
   </Box>;
 }
