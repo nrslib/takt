@@ -196,6 +196,7 @@ steps:
         fallback_from_step: review
         prefer_latest: true
         reports: [coding-review.md]
+        optional_if_unrun: true
       - from_step: supervise
         reports: [supervisor-validation.md]
         optional_if_unrun: true

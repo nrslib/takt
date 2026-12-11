@@ -118,6 +118,7 @@ steps:
         fallback_from_step: review
         prefer_latest: true
         reports: [coding-review.md]
+        optional_if_unrun: true
     uses: review-remediation
     with:
       plan_policy:
