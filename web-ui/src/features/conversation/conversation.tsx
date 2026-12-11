@@ -14,6 +14,7 @@ import { managerTargetLabel } from '../../shared/director-target.js';
 
 const EDITOR_MIN_HEIGHT = 52;
 const EDITOR_MAX_HEIGHT = 240;
+const ACTIVITY_TIME = new Intl.DateTimeFormat('ja-JP', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 
 type InterruptAttempt = { response: RunningResponse; error?: string };
 
@@ -67,6 +68,8 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
   const [editorSize, setEditorSize] = useState<{ scope: string | null; height: number }>();
   const editorHeight = editorSize?.scope === scope ? editorSize.height : undefined;
   const response = conversationAvailable ? page?.runningResponse : undefined;
+  const running = conversationAvailable && page?.running === true;
+  const activity = running ? page?.responseActivity : undefined;
   const queuedMessages = page?.queuedMessages ?? 0;
   const interrupt = interrupts.get(target);
   const matchesInterrupt = isSameResponse(interrupt?.response, response);
@@ -136,15 +139,23 @@ export function Conversation({ name, target, scope, goal, goalTitle, isDirector,
             saved.set(positionKey, position);
             if (saved.size > 2) saved.delete(saved.keys().next().value!);
           }}>
-          <p id="turn-status" className="small" role="status">
-            {page?.running === true && <span className="response-indicator">
-              <span className="response-indicator-dots" aria-hidden="true"><span /><span /><span /></span>
-              {interrupting ? '中断中' : '応答中'}
-            </span>}
-            {queuedMessages > 0 && `${page?.running === true ? ' · ' : ''}順番待ち ${queuedMessages}件`}
-          </p>
           {proposals}
         </ConversationFeed>}
+        {visible && (running || queuedMessages > 0) && <div id="turn-status" className="small conversation-turn-status" role="status">
+          <div>
+            {running && <span className="response-indicator">
+              <span className="response-indicator-dots" aria-hidden="true"><span /><span /><span /></span>
+              {interrupting ? '中断中' : activity?.label ?? '応答中'}
+            </span>}
+            {queuedMessages > 0 && `${running ? ' · ' : ''}順番待ち ${queuedMessages}件`}
+          </div>
+          {activity !== undefined && activity.events.length > 0 && <ul className="conversation-turn-events">
+            {activity.events.map(({ at, label }, index) => <li key={`${at}:${label}:${index}`}>
+              <time dateTime={new Date(at).toISOString()}>{ACTIVITY_TIME.format(at)}</time>
+              <span>{label}</span>
+            </li>)}
+          </ul>}
+        </div>}
         <form id="composer" className="composer" onSubmit={(event) => {
           event.preventDefault();
           composer.onSend();

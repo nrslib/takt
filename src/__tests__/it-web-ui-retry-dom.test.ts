@@ -3293,6 +3293,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       let includeAccepted = false;
       const directorTurn = { operationId: randomUUID(), generation: 1 };
       let directorRunning = true;
+      let directorActivity: NonNullable<DashboardState['conversation']>['responseActivity'];
       const currentError = 'Could not interrupt the current response';
       const staleError = 'Observed response already ended';
       const laterResponse = { operationId: randomUUID(), generation: 3 };
@@ -3304,6 +3305,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
           inventory: { managers: [alpha, beta, gamma], goals: [], inquiries: [], running: false, incomplete: false },
           conversation: target === null ? undefined : { running: response !== undefined, incomplete: false, proposals: [], next: null,
             runningResponse: response, queuedMessages: target === alpha.id && includeAccepted && run === firstManagerTurn ? 1 : 0,
+            responseActivity: target === 'director' && directorRunning ? directorActivity : undefined,
             messages: [
               ...(includeAccepted ? [{ id: accepted, sequence: 1, role: 'user' as const, text: 'Next response' }] : []),
               ...(run === successor ? [{ id: successor.operationId, sequence: 2, role: 'assistant' as const, text: 'Successor is active' }] : []),
@@ -3354,7 +3356,24 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       expect(await animation()).not.toBe('none');
       await page.emulateMedia({ reducedMotion: 'reduce' });
       expect(await animation()).toBe('none');
-      const stopping = page.locator('#turn-status').getByText('中断中', { exact: true });
+      const turnStatus = page.locator('#turn-status');
+      const thinkingAt = Date.parse('2026-12-09T00:00:00Z');
+      const goalCheck = { at: thinkingAt, label: 'ゴールの状況を確認しました' };
+      const managerContact = { at: thinkingAt + 1_000, label: '担当Managerに依頼中' };
+      directorActivity = { label: managerContact.label, events: [goalCheck, managerContact] };
+      await refreshSnapshot();
+      await turnStatus.getByText(goalCheck.label, { exact: true }).waitFor();
+      expect(await turnStatus.getByRole('listitem').allTextContents())
+        .toEqual([expect.stringContaining(goalCheck.label), expect.stringContaining(managerContact.label)]);
+      expect(await page.getByRole('log', { name: '会話ログ' }).getByText(goalCheck.label).count()).toBe(0);
+
+      const finished = { at: thinkingAt + 2_000, label: '担当Managerへの依頼の受付結果が返りました' };
+      directorActivity = { label: '返答を作成中', events: [managerContact, finished] };
+      await refreshSnapshot();
+      await turnStatus.getByText(finished.label, { exact: true }).waitFor();
+      expect(await turnStatus.getByRole('listitem').allTextContents())
+        .toEqual([expect.stringContaining(managerContact.label), expect.stringContaining(finished.label)]);
+      const stopping = turnStatus.getByText('中断中', { exact: true });
       const directorComposer = page.getByRole('textbox', { name: 'メッセージ' });
       const directorAccepted = waitForInterrupt('director', 202);
       const directorSnapshot = waitForSnapshot('director');
@@ -3368,7 +3387,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       expect(aborts).toEqual([{ kind: 'interrupt-response', target: 'director', ...directorTurn }]);
       directorRunning = false;
       await refreshSnapshot();
-      await stopping.waitFor({ state: 'hidden' });
+      await turnStatus.waitFor({ state: 'hidden' });
 
       await page.getByRole('button', { name: 'Agents', exact: true }).click();
       const tree = page.locator('#agent-tree');
