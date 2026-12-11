@@ -61,6 +61,7 @@ export function buildManagerTurnPrompt(input: {
         ...(input.availableManagerResults === undefined || input.availableManagerResults.length === 0 ? {} : { availableManagerResults: input.availableManagerResults }),
         ...(input.managerResultLookupFailed ? { managerResultLookupFailed: true } : {}),
         ...(event.command.requestProposal === true ? { requestProposal: true } : {}),
+        ...(event.command.requestProposalBatch === true ? { requestProposalBatch: true } : {}),
       });
       break;
     case 'director_message':
@@ -91,7 +92,8 @@ export function buildManagerTurnPrompt(input: {
   }
   return [
     ...(input.interruptedMessage == null ? [] : [renderTemplate(loadTemplate('manager_turn_interrupted', lang).trim(), { body: input.interruptedMessage })]),
-    loadTemplate('manager_turn', lang, { [kind]: true, body, proposalDiscussion: input.attachedProposal !== undefined }).trim(),
+    loadTemplate('manager_turn', lang, { [kind]: true, body, proposalDiscussion: input.attachedProposal !== undefined,
+      directorProposalBatch: event.kind === 'human_command' && event.command.kind === 'message' && event.command.requestProposalBatch === true }).trim(),
     ...(input.imageAttachments?.length ? [`Image attachments: ${JSON.stringify(input.imageAttachments)}`] : []),
   ].join('\n\n');
 }

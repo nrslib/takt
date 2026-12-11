@@ -5,8 +5,7 @@ import type { Language } from '../../core/models/types.js';
 import { getLabel } from '../../shared/i18n/index.js';
 import { reportDaemonError } from '../../infra/daemon/diagnostics.js';
 import { ConversationError } from '../manager/conversationErrors.js';
-import { MAKE_GOAL_COMMAND } from '../manager/conversationCommands.js';
-import { makeGoalRequest } from '../manager/goalProposalRequest.js';
+import { directorGoalRequestKind, makeDirectorGoalBatchRequest, makeGoalRequest } from '../manager/goalProposalRequest.js';
 import type { ConversationDelivery, ConversationInput, ConversationPort } from '../manager/conversationPort.js';
 import type { DirectorNotificationDelivery } from './notificationDelivery.js';
 import { SlackInquiryBindings, slackInquiryKey } from '../../infra/slack/inquiryBindings.js';
@@ -166,9 +165,9 @@ export function createDirectorSlackConversationPort(options: {
   const receive = async (endpoint: DirectorSlackEndpoint, text: string, requestId: string) => {
     const binding = await bindings.find(endpoint.channelId, endpoint.parentTs);
     if (binding === undefined) {
-      const trimmed = text.trim();
-      const command: ConversationCommand = trimmed === 'make-goal' || trimmed === MAKE_GOAL_COMMAND
-        ? makeGoalRequest(options.language) : { kind: 'message', text };
+      const request = directorGoalRequestKind(text, 'slack');
+      const command: ConversationCommand = request === 'single' ? makeGoalRequest(options.language)
+        : request === 'batch' ? makeDirectorGoalBatchRequest(text) : { kind: 'message', text };
       return receiveMessage(endpoint, command, requestId, 'channel');
     }
     const current = await loadInquiry(endpoint, binding.target, binding.questionId);

@@ -79,6 +79,7 @@ let remoteGeneration: string;
 type TurnOutput = Awaited<ReturnType<PreparedConversationRuntime['executor']['execute']>>;
 const proposalResponses = new Map<string, Pick<TurnOutput, 'summary' | 'proposalAction'>>();
 const prompted = vi.fn<(text: string) => void>();
+const proposalBatchMode = vi.fn<(flags: { modelMode?: true; promptMode?: true }) => void>();
 const receivedImages = vi.fn<(images: Buffer[]) => void>();
 const clipboardPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a2ioAAAAASUVORK5CYII=', 'base64');
 const executed = vi.fn<(model: string | undefined, sessionId: string | undefined) => void>();
@@ -94,6 +95,7 @@ beforeEach(async () => {
   clients = [];
   executed.mockClear();
   prompted.mockClear();
+  proposalBatchMode.mockClear();
   receivedImages.mockClear();
   proposalResponses.clear();
   executionGate = undefined;
@@ -114,7 +116,13 @@ beforeEach(async () => {
         const humanText = humanTurnText(input.prompt);
         prompted(humanText);
         const text = humanText.split('\n').at(-1);
-        return { message: `応答 ${text}`, summary: null, ...proposalResponses.get(text ?? ''),
+        const draft = proposalResponses.get(text ?? '');
+        if (draft?.proposalAction?.kind === 'create_batch') {
+          const body = z.object({ requestProposalBatch: z.literal(true).optional() })
+            .parse(JSON.parse(input.prompt.slice(input.prompt.lastIndexOf('\n\n') + 2)));
+          proposalBatchMode({ modelMode: input.directorProposalBatch, promptMode: body.requestProposalBatch });
+        }
+        return { message: `応答 ${text}`, summary: null, ...draft,
           sessionId: 'test', assignment: input.assignment };
       } },
     }),
@@ -742,9 +750,9 @@ it('uses a dedicated proposal creation command and saves the empty redisplay rep
     expect(creation.status, await creation.clone().text()).toBe(202);
     expect(submit).toHaveBeenLastCalledWith(expect.objectContaining({ command: { ...expected, inheritAgentOverrides: true } }));
     await fixture.settled();
-    const literal = await api('commands', { kind: 'message', target: 'director', text: '/make-goal' });
-    expect(literal.status, await literal.clone().text()).toBe(202);
-    expect(submit).toHaveBeenLastCalledWith(expect.objectContaining({ command: { kind: 'message', text: '/make-goal', inheritAgentOverrides: true } }));
+    const typed = await api('commands', { kind: 'message', target: 'director', text: '/make-goal' });
+    expect(typed.status, await typed.clone().text()).toBe(202);
+    expect(submit).toHaveBeenLastCalledWith(expect.objectContaining({ command: { ...expected, inheritAgentOverrides: true } }));
     await fixture.settled();
     const redisplay = await api('commands', { kind: 'message', target: 'director', text });
     expect(redisplay.status).toBe(202);
@@ -760,6 +768,113 @@ it('uses a dedicated proposal creation command and saves the empty redisplay rep
   } finally {
     submit.mockRestore();
   }
+});
+
+it.each(['Web', 'TUI'] as const)('saves six independent Director proposals in one %s request without overwriting an existing draft', async (port) => {
+  const request = '/make-goal おすすめを1 Issueにつき1案';
+  const managerId = conversationId(manager(repository));
+  const summary = { managerId, repositoryDirectory: repository, objective: 'Existing draft',
+    acceptanceCriteria: ['The result is observable'], constraints: [], outOfScope: [] };
+  const issues = [2215, 2218, 2212, 2201, 2200, 2206];
+  const summaries = issues.map((issue) => ({
+    ...summary, title: `Issue #${issue}: Fix the fixture`,
+    objective: `Fix Issue #${issue}: https://github.com/example/project/issues/${issue}`,
+  }));
+  const tui = await openTui(director);
+  proposalResponses.set(summary.objective, { summary, proposalAction: { kind: 'create' } });
+  expect(await tui.submit({ kind: 'message', text: summary.objective, requestProposal: true })).toMatchObject({ kind: 'accepted' });
+  await fixture.settled();
+  const before = (await fixture.store.read(conversationId(director)))!.record;
+  expect(before.proposals).toHaveLength(1);
+  proposalResponses.set(request, { summary: null, proposalAction: { kind: 'create_batch', summaries } });
+
+  if (port === 'Web') {
+    const accepted = await api('commands', { kind: 'message', target: 'director', text: request, clientOperationId: randomUUID() });
+    expect(accepted.status, await accepted.clone().text()).toBe(202);
+    await fixture.settled();
+  } else {
+    const polling = vi.spyOn(tui, 'refresh').mockResolvedValue(undefined);
+    const app = render(createElement(DirectorView, { client: tui, startedAt: Date.now(), lang: 'en', onExit() {} }));
+    try {
+      app.stdin.write(`\u001b[200~${request}\u001b[201~`);
+      app.stdin.write('\r');
+      await vi.waitFor(() => expect(proposalBatchMode).toHaveBeenCalledOnce());
+      await fixture.settled();
+    } finally {
+      app.unmount();
+      polling.mockRestore();
+    }
+  }
+
+  const { conversation } = await json('state?target=director');
+  const stored = (await fixture.store.read(conversationId(director)))!.record;
+  expect(stored.revision, JSON.stringify(conversation.messages)).toBe(before.revision + 1);
+  expect(stored.proposals[0]).toEqual(before.proposals[0]);
+  expect(stored.proposals.slice(1).map(({ summary: { objective } }) => objective)).toEqual(summaries.map(({ objective }) => objective));
+  expect(stored.proposals.slice(1).map(({ revision }) => revision)).toEqual(issues.map(() => 1));
+  expect(new Set(stored.proposals.map(({ proposalId }) => proposalId)).size).toBe(7);
+  expect(stored.approvals).toEqual(before.approvals);
+  expect(await new GoalStore(repository).list()).toEqual({ goals: [], errors: [] });
+  expect(proposalBatchMode).toHaveBeenCalledExactlyOnceWith({ modelMode: true, promptMode: true });
+  expect((await openTui(director)).getSnapshot().state?.proposals).toEqual(stored.proposals);
+  expect(conversation.proposals.map(({ proposalId, revision }) => ({ proposalId, revision })))
+    .toEqual(stored.proposals.map(({ proposalId, revision }) => ({ proposalId, revision })));
+  const [first, second] = conversation.proposals.slice(1);
+  if (first === undefined || second === undefined) throw new Error('Missing batch proposals');
+  const dismissed = await api('commands', { kind: 'proposal', target: 'director', approve: false, proposalId: first.proposalId, revision: first.revision });
+  expect(dismissed.status).toBe(202);
+  await fixture.settled();
+  const remaining = (await json('state?target=director')).conversation.proposals;
+  expect(remaining.map(({ proposalId }) => proposalId))
+    .toEqual(conversation.proposals.filter(({ proposalId }) => proposalId !== first.proposalId).map(({ proposalId }) => proposalId));
+  expect(remaining).toContainEqual(second);
+});
+
+it('rejects an invalid batch atomically and rejects batch output from ordinary and scoped messages', async () => {
+  const managerId = conversationId(manager(repository));
+  const summary = { managerId, repositoryDirectory: repository, objective: 'Retain this pending proposal',
+    acceptanceCriteria: ['The result is observable'], constraints: [], outOfScope: [] };
+  proposalResponses.set(summary.objective, { summary, proposalAction: { kind: 'create' } });
+  const tui = await openTui(director);
+  expect(await tui.submit({ kind: 'message', text: summary.objective, requestProposal: true })).toMatchObject({ kind: 'accepted' });
+  await fixture.settled();
+  const before = (await fixture.store.read(conversationId(director)))!.record;
+  const valid = { ...summary, objective: 'New draft' };
+  const goal = await new GoalStore(repository).create(goalRecord());
+  const activeGoal = (await json('state')).inventory.goals.find(({ goalId }) => goalId === goal.id);
+  const existing = before.proposals[0];
+  if (activeGoal === undefined || existing === undefined) throw new Error('Missing scoped fixture');
+  for (const attempt of [
+    { text: '/make-goal invalid second item', batch: true, summaries: [valid, { ...summary, repositoryDirectory: alternateRepository }] },
+    { text: '> /make-goal quoted command', batch: false, summaries: [valid] },
+    { text: '/make-goals similarly named', batch: false, summaries: [valid] },
+    { text: '/make-goal scoped goal', batch: false, summaries: [valid], goal: activeGoal.id },
+    { text: '/make-goal scoped proposal', batch: false, summaries: [valid], proposalReference: { proposalId: existing.proposalId, revision: existing.revision } },
+  ]) {
+    const { batch, summaries, ...input } = attempt;
+    proposalResponses.set(input.text, { summary: null, proposalAction: { kind: 'create_batch', summaries } });
+    const response = await api('commands', { kind: 'message', target: 'director', ...input });
+    expect(response.status, await response.clone().text()).toBe(202);
+    const { operationId } = z.object({ operationId: z.uuid() }).parse(await response.json());
+    await fixture.settled();
+    expect(proposalBatchMode).toHaveBeenLastCalledWith({ modelMode: batch ? true : undefined, promptMode: batch ? true : undefined });
+    const { conversation } = await json('state?target=director');
+    expect(conversation.messages.find(({ id, role }) => id === operationId && role === 'assistant')).toMatchObject({ text: expect.stringMatching(/\S/u) });
+    expect(conversation.messages.find(({ id, role }) => id === operationId && role === 'assistant')).not.toHaveProperty('speech');
+    const current = (await fixture.store.read(conversationId(director)))!.record;
+    expect(current.proposals).toEqual(before.proposals);
+    expect(current.revision).toBe(before.revision);
+  }
+});
+
+it('rejects a Director batch on a legacy IPC connection without submitting a message or single request', async () => {
+  const legacy = useLegacyHello();
+  onTestFinished(() => { legacy.mockRestore(); });
+  const response = await api('commands', { kind: 'message', target: 'director', text: '/make-goal Make a proposal per Issue' });
+  expect(response.status).toBe(409);
+  expect(await response.json()).toMatchObject({ error: expect.stringMatching(/daemon.*一括作成/u) });
+  expect(executed).not.toHaveBeenCalled();
+  expect((await json('state?target=director')).conversation.proposals).toEqual([]);
 });
 
 function useLegacyHello() {

@@ -48,7 +48,9 @@ takt director
 
 ## 确认方案并交给 manager
 
-确定负责人和工作内容后，director 会提示如何创建注册方案。在 TUI 对话中单独输入 `/make-goal`，或在 Slack 对话线程中将 `make-goal` 作为一条独立消息发送。注册方案包含 manager、仓库、目的、范围外事项、验收条件、Gherkin 和约束，对话中会显示方案 ID 和版本。可以同时保留多个待批准的方案，为其他请求创建方案不会覆盖已有方案。修改时请指定方案 ID 和修改内容。更新后 ID 保持不变，版本递增。无法确定目标方案时，director 会询问。
+确定负责人和工作内容后，director 会提示如何创建注册方案。在 TUI 或 Web 对话中单独输入 `/make-goal`，或在 Slack 对话线程中将 `make-goal` 作为一条独立消息发送。注册方案包含 manager、仓库、目的、范围外事项、验收条件、Gherkin 和约束，对话中会显示方案 ID 和版本。可以同时保留多个待批准的方案，为其他请求创建方案不会覆盖已有方案。修改时请指定方案 ID 和修改内容。更新后 ID 保持不变，版本递增。无法确定目标方案时，director 会询问。
+
+要一次准备多个方案，请在命令同一行追加指示，例如 `/make-goal 为每个推荐的 Issue 创建一个方案`。Slack 消息中的斜线可省略。每个已确认的事项会成为单独的待批准方案，注册和是否创建跟踪 Issue 也分别选择。
 
 在 TUI 中按 `Ctrl+P` 打开“Goal proposals”（日语界面为“ゴール案一覧”）。列表显示所有待批准方案的 ID、版本和目的。用 `↑↓` 或 `PageUp` / `PageDown` 选择方案，按 `Enter` 查看详情。内容较长时可用 `PageUp` / `PageDown` 翻页。在详情中用 `↑↓` 选择“Register goal”“Verify with Quint”或“Dismiss proposal”，然后按 `Enter` 确认。验证进行中按 `Esc` 可中断。其他时候按 `Esc` 可从详情返回列表，或从列表返回对话。编辑消息时也能打开列表。当前界面不提供中文按钮名。
 

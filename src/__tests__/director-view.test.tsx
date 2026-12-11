@@ -249,7 +249,7 @@ it('keeps a CR-only bracketed paste as an unsent multi-line draft until Enter', 
   await vi.waitFor(() => expect(client.commands()).toEqual([{ kind: 'message', text: 'first\nsecond' }]));
 });
 
-it.each(['ja', 'en'] as const)('requests a Director proposal only for a standalone /make-goal message (%s)', async (lang) => {
+it.each(['ja', 'en'] as const)('requests single or batch Director goal proposals based on /make-goal input (%s)', async (lang) => {
   const client = new ManagerClientDouble();
   const app = render(createElement(DirectorView, { client, startedAt, lang, onExit: vi.fn() }));
   await vi.waitFor(() => expect(app.lastFrame()).toContain(getLabel('director.placeholder', lang)));
@@ -263,7 +263,7 @@ it.each(['ja', 'en'] as const)('requests a Director proposal only for a standalo
 
   await vi.waitFor(() => expect(client.commands()).toEqual([
     { kind: 'message', text: '`/make-goal`' },
-    { kind: 'message', text: '/make-goal please' },
+    { kind: 'message', text: '/make-goal please', requestProposal: true, requestProposalBatch: true },
     { kind: 'message', text: '/make' },
     { kind: 'message', text: getLabel('manager.goSummaryRequest', lang), display: false, requestProposal: true },
   ]));
