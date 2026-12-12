@@ -5,8 +5,24 @@ import { CURRENT_REPORT_BODY_LIMIT, renderCurrentReport } from '../core/workflow
 import { reportInputNames } from '../core/workflow/report-input-contract.js';
 import { makeStep } from './test-helpers.js';
 import type { WorkflowCallStep, WorkflowStep } from '../core/models/workflow-types.js';
+import { WorkflowReportInputRawSchema } from '../core/models/workflow-schemas.js';
 
 describe('report input declarations and rendering', () => {
+  it.each(['single', 'array'] as const)('accepts and normalizes primary-first fallback in a %s declaration', (form) => {
+    const entry = { from_step: 'follow-up', fallback_from_step: 'review',
+      reports: ['review.md'], history: { previous: 1 } };
+    const parsed = WorkflowReportInputRawSchema.parse(form === 'single' ? entry : [entry]);
+    expect(reportInputEntries(normalizeReportInputs(parsed))).toEqual([
+      { fromStep: 'follow-up', fallbackFromStep: 'review',
+        reports: ['review.md'], optionalIfUnrun: undefined, history: { previous: 1 } },
+    ]);
+  });
+
+  it.each(['single', 'array'] as const)('rejects removed prefer_latest in a %s declaration', (form) => {
+    const entry = { from_step: 'follow-up', fallback_from_step: 'review', reports: ['review.md'], prefer_latest: true };
+    expect(WorkflowReportInputRawSchema.safeParse(form === 'single' ? entry : [entry]).success).toBe(false);
+  });
+
   it('preserves the single declaration while enumerating both accepted forms', () => {
     const raw = { from_step: 'source', reports: ['plan.md'], history: { previous: 0 } };
     const single = normalizeReportInputs(raw);

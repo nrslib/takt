@@ -61,12 +61,62 @@ steps:
         requires_user_input: true
         interactive_only: true
 
-  - name: review
+  - name: replan
     input_reports:
       from_step: remediation
-      reports:
-        - review-resolution.md
-      optional_if_unrun: true
+      reports: [review-resolution.md]
+    capabilities:
+      - readonly
+    uses: development-core-plan
+    with:
+      plan_policy:
+        - design-planning
+        - architecture
+      plan_knowledge:
+        - architecture
+      plan_instruction: simple-plan
+      plan_report_format: plan
+    rules:
+      - condition: 要件が明確で実装可能
+        next: reimplement
+      - condition: ユーザーが質問をしている（実装タスクではない）
+        next: COMPLETE
+      - condition: 要件が不明確、情報不足
+        next: ABORT
+        appendix: |
+          確認事項:
+          - {質問1}
+          - {質問2}
+
+  - name: reimplement
+    input_reports:
+      - from_step: replan
+        reports: [plan.md]
+    capabilities:
+      - edit
+    uses: development-core-implement
+    with:
+      development_policy:
+        - coding
+        - testing
+        - architecture
+      development_knowledge:
+        - architecture
+      implementation_instruction: simple-implement
+      scope_report_format: coder-scope
+    rules:
+      - condition: 実装が完了した
+        next: follow-up-review
+      - condition: 計画の見直しが必要
+        next: replan
+      - condition: 実装を進行できない
+        next: ABORT
+      - condition: ユーザーへの確認事項があるためユーザー入力が必要
+        next: reimplement
+        requires_user_input: true
+        interactive_only: true
+
+  - name: review
     uses: simple-coding-review
     with:
       review_policy:
@@ -89,10 +139,7 @@ steps:
   - name: follow-up-review
     input_reports:
       from_step: remediation
-      reports:
-        - fix-plan.md
-        - fix-report.md
-        - fix-verification.md
+      reports: all
     uses: simple-coding-review
     with:
       review_policy:
@@ -113,6 +160,11 @@ steps:
         next: remediation
 
   - name: remediation
+    input_reports:
+      - from_step: follow-up-review
+        fallback_from_step: review
+        reports: [coding-review.md]
+        optional_if_unrun: true
     uses: review-remediation
     with:
       plan_policy:
@@ -135,8 +187,8 @@ steps:
       - condition: COMPLETE
         next: follow-up-review
       - condition: no_fix
-        next: review
+        next: follow-up-review
       - condition: need_replan
-        next: plan
+        next: replan
       - condition: ABORT
         next: ABORT
