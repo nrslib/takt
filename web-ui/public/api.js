@@ -87,10 +87,6 @@ export function getDashboardConcurrency(project, signal) {
   return sessionQuery(`/api/settings/concurrency?${new URLSearchParams({ project })}`, signal);
 }
 
-export function saveDashboardConcurrency(project, concurrency) {
-  return requestMutation(`/api/settings/concurrency?${new URLSearchParams({ project })}`, { concurrency });
-}
-
 function settingsYamlUrl(file, project) {
   const params = new URLSearchParams({ file, scope: project === null ? 'global' : 'project' });
   if (project !== null) params.set('project', project);

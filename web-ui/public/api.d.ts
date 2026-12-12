@@ -13,7 +13,6 @@ export interface SettingsProject {
   readonly name: string;
 }
 export function getDashboardConcurrency(project: string, signal: AbortSignal): Promise<{ concurrency: number | null; inputConcurrency: number }>;
-export function saveDashboardConcurrency(project: string, concurrency: number): Promise<{ concurrency: number }>;
 export function getDashboardSettingsYaml(file: SettingsYamlFile, project: string | null, signal: AbortSignal): Promise<SettingsYamlSnapshot>;
 export function saveDashboardSettingsYaml(file: SettingsYamlFile, project: string | null, edit: SettingsYamlSnapshot): Promise<SettingsYamlSnapshot>;
 export function restartDashboardDaemon(): Promise<{ restarted: true }>;

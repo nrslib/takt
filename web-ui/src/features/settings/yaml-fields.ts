@@ -84,3 +84,23 @@ export function replaceYamlField(source: string, field: YamlField, value: YamlFi
   const trailingBreak = field.block ? original.match(/\r?\n$/u)?.[0] ?? '' : '';
   return source.slice(0, field.start) + JSON.stringify(value) + comment + trailingBreak + source.slice(field.end);
 }
+
+export function addYamlConcurrency(source: string, value: number): string {
+  const document = parseDocument(source);
+  const mapping = document.contents;
+  if (document.errors.length > 0 || (mapping !== null && !isMap(mapping)) || document.has('concurrency')) {
+    throw new Error('並列実行数を追加できません。');
+  }
+  if (mapping?.range !== undefined && !mapping.flow) {
+    const [start, end] = mapping.range;
+    const lineStart = source.lastIndexOf('\n', start - 1) + 1;
+    const indent = source.slice(lineStart, start);
+    if (/^ *$/u.test(indent)) {
+      const lineBreak = source.includes('\r\n') ? '\r\n' : '\n';
+      const prefix = source.slice(0, end);
+      return prefix + (prefix.endsWith('\n') ? '' : lineBreak) + indent + 'concurrency: ' + value + lineBreak + source.slice(end);
+    }
+  }
+  document.set('concurrency', value);
+  return document.toString();
+}
