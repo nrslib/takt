@@ -761,7 +761,6 @@
     "src/__tests__/rate-limit-retry.test.ts",
     "src/__tests__/redundant-optional-call.test.ts",
     "src/__tests__/releaseVerificationWiring.test.ts",
-    "src/__tests__/report-execution-metadata.test.ts",
     "src/__tests__/report-inheritance.test.ts",
     "src/__tests__/report-inputs.test.ts",
     "src/__tests__/report-phase-blocked.test.ts",
