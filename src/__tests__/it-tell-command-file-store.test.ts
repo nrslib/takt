@@ -23,7 +23,8 @@ const { mockConfirmWithCancel, mockSelectOption, mockSelectOptionWithDefault, mo
 
 vi.mock('../features/interactive/aiCaller.js', () => ({ callAIWithRetry: mockCallAIWithRetry }));
 
-vi.mock('../infra/task/taskProcessIdentity.js', () => ({
+vi.mock('../infra/task/taskProcessIdentity.js', async (original) => ({
+  ...await original<typeof import('../infra/task/taskProcessIdentity.js')>(),
   getSelfTaskProcessIdentity: () => undefined,
   getTaskProcessIdentity: () => undefined,
 }));
