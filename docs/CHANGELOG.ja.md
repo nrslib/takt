@@ -11,6 +11,7 @@
 ### Fixed
 
 - 並列 step のサブステップが利用上限に当たって fallback のプロバイダーでやり直すとき、`done` で終わり品質ゲートにも通ったサブステップは再実行せず、最初の結果を使うようにしました。`auto_routing` の pool で、それらのサブステップのモデルが1段上がることもなくなります。品質ゲートに失敗したサブステップは実行し直します。やり直しに live intervention の指示が届いている場合は、指示を渡すために、すべてのサブステップを実行し直します (#2232)。
+- `deepseek-harness` provider を Windows x64 でも導入・実行できるようにしました。Linux と macOS と同じ公式 SDK/runtime を使います。管理インストーラーは POSIX 向けの代わりに Windows の ConPTY addon と Windows のプロセス同一性確認を使い、Windows ではリンクを1回の rename で置き換えられないため current SDK を junction で公開します。runtime supervisor は `node --import` に file URL を渡します（Windows では絶対パスが `c:` スキームとして解釈され拒否されます）。macOS x64 と Windows arm64 は引き続き拒否します。
 
 ## [0.80.0] - 2026-12-11
 

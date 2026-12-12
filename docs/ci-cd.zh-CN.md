@@ -206,7 +206,7 @@ export TAKT_KIRO_API_KEY=...
 
 优先级：环境变量优先于 `config.yaml` 中的设置。
 
-> **注意**：DeepSeek Harness SDK/runtime 需先通过 `takt install deepseek-harness` 安装到 TAKT 管理目录。CI 默认 provider 测试使用 local mock，不会调用 DeepSeek 计费 API。live test 采用 opt-in，只有显式配置 credential 后才运行。支持 glibc >= 2.28 的 Linux x64/arm64 和 macOS arm64 >= 14.0。Cursor、Copilot、Kiro 和 Devin 需要安装各自的 CLI。
+> **注意**：DeepSeek Harness SDK/runtime 需先通过 `takt install deepseek-harness` 安装到 TAKT 管理目录。CI 默认 provider 测试使用 local mock，不会调用 DeepSeek 计费 API。live test 采用 opt-in，只有显式配置 credential 后才运行。支持 glibc >= 2.28 的 Linux x64/arm64、macOS arm64 >= 14.0 和 Windows x64。Cursor、Copilot、Kiro 和 Devin 需要安装各自的 CLI。
 
 ## 成本注意事项
 

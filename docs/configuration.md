@@ -979,7 +979,7 @@ Environment variables take precedence over `config.yaml` settings.
 - Consider using environment variables instead.
 - Add `~/.takt/config.yaml` to your global `.gitignore` if needed.
 - Cursor provider can run without API key when `cursor-agent login` is already configured.
-- If you set credentials, installing the corresponding CLI tool (Claude SDK, Codex, or Pi) is not necessary. TAKT directly calls the respective API. DeepSeek Harness requires `takt install deepseek-harness` and supports Linux x64/arm64 with glibc `>= 2.28` and macOS arm64 `>= 14.0`.
+- If you set credentials, installing the corresponding CLI tool (Claude SDK, Codex, or Pi) is not necessary. TAKT directly calls the respective API. DeepSeek Harness requires `takt install deepseek-harness` and supports Linux x64/arm64 with glibc `>= 2.28`, macOS arm64 `>= 14.0`, and Windows x64.
 - TAKT passes the selected DeepSeek credential reference to the official runtime and never reads, copies, or rewrites saved credential values.
 - Copilot provider requires the `copilot` CLI to be installed. The GitHub token is used for authentication.
 - Kiro provider requires the `kiro-cli` CLI to be installed. `TAKT_KIRO_API_KEY` / `kiro_api_key` is passed to the child process as `KIRO_API_KEY`; if neither is set, TAKT uses the official `KIRO_API_KEY` environment variable.
@@ -1911,7 +1911,7 @@ Project config accepts local loopback addresses only. Set external proxies or ga
 
 #### DeepSeek Harness (`deepseek-harness`)
 
-DeepSeek Harness uses the official TypeScript SDK and runtime. Run `takt install deepseek-harness` before using it. The SDK installs under TAKT's managed directory (by default `~/.takt/deepseek-harness/sdk`). Supported platforms are Linux x64/arm64 with glibc `>= 2.28` and macOS arm64 `>= 14.0`. If an installation is damaged, reinstall with `takt install deepseek-harness --force`.
+DeepSeek Harness uses the official TypeScript SDK and runtime. Run `takt install deepseek-harness` before using it. The SDK installs under TAKT's managed directory (by default `~/.takt/deepseek-harness/sdk`). Supported platforms are Linux x64/arm64 with glibc `>= 2.28`, macOS arm64 `>= 14.0`, and Windows x64. If an installation is damaged, reinstall with `takt install deepseek-harness --force`.
 
 ```yaml
 provider: deepseek-harness
