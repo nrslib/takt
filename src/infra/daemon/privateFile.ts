@@ -1,4 +1,4 @@
-import { constants, type Stats } from 'node:fs';
+import { constants, type BigIntStats } from 'node:fs';
 import { chmod, mkdir, open, rename, unlink, type FileHandle } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { basename, dirname, join, relative, sep } from 'node:path';
@@ -22,14 +22,14 @@ export async function ensurePrivateDirectory(path: string): Promise<void> {
   }
 }
 
-async function readRegularFile<T>(path: string, read: (file: FileHandle, stat: Stats) => Promise<T>): Promise<T | undefined> {
+async function readRegularFile<T>(path: string, read: (file: FileHandle, stat: BigIntStats) => Promise<T>): Promise<T | undefined> {
   const file = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)).catch((error: unknown) => {
     if (hasCode(error, 'ENOENT')) return undefined;
     throw error;
   });
   if (file === undefined) return undefined;
   try {
-    const stat = await file.stat();
+    const stat = await file.stat({ bigint: true });
     if (!stat.isFile()) throw new Error(`Invalid private file: ${path}`);
     return await read(file, stat);
   } finally {
@@ -43,7 +43,7 @@ export class PrivateFileCapacityError extends Error {}
 export async function readPrivateFile(path: string, maxBytes: number): Promise<Buffer | undefined> {
   if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) throw new Error('Invalid file capacity');
   return readRegularFile(path, async (file, stat) => {
-    if (stat.size > maxBytes) throw new PrivateFileCapacityError(`Invalid or oversized private file: ${path}`);
+    if (stat.size > BigInt(maxBytes)) throw new PrivateFileCapacityError(`Invalid or oversized private file: ${path}`);
     const chunks: Buffer[] = [];
     let size = 0;
     while (true) {
@@ -63,8 +63,8 @@ export async function readEntirePrivateFile(path: string): Promise<Buffer | unde
 }
 
 export interface PrivateFilePosition {
-  dev: number;
-  ino: number;
+  dev: bigint;
+  ino: bigint;
   offset: number;
 }
 
@@ -73,16 +73,18 @@ export async function readAppendedPrivateFile(path: string, previous: PrivateFil
   content: Buffer; reset: boolean; position: PrivateFilePosition;
 } | undefined> {
   return readRegularFile(path, async (file, stat) => {
-    const reset = previous === undefined || previous.dev !== stat.dev || previous.ino !== stat.ino || previous.offset > stat.size;
+    const size = Number(stat.size);
+    if (!Number.isSafeInteger(size)) throw new Error(`Invalid private file size: ${path}`);
+    const reset = previous === undefined || previous.dev !== stat.dev || previous.ino !== stat.ino || previous.offset > size;
     const start = reset ? 0 : previous.offset;
-    const content = Buffer.alloc(stat.size - start);
+    const content = Buffer.alloc(size - start);
     let offset = 0;
     while (offset < content.length) {
       const { bytesRead } = await file.read(content, offset, Math.min(64 * 1024, content.length - offset), start + offset);
       if (bytesRead === 0) throw new Error(`Private file changed during read: ${path}`);
       offset += bytesRead;
     }
-    return { content, reset, position: { dev: stat.dev, ino: stat.ino, offset: stat.size } };
+    return { content, reset, position: { dev: stat.dev, ino: stat.ino, offset: size } };
   });
 }
 

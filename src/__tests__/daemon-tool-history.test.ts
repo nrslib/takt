@@ -13,7 +13,7 @@ const entry = (key: string, generation = 1) => ({ key, toolId: key, tool: 'Read'
   status: 'success', association: 'matched', context: { callId: 'call', operationId: 'operation', generation } });
 const line = (key: string, generation = 1) => Buffer.from(JSON.stringify({ kind: 'completed', entry: entry(key, generation) }) + '\n');
 function chunk(content: Buffer, offset: number, reset: boolean) {
-  return { content, reset, position: { dev: 1, ino: 2, offset } };
+  return { content, reset, position: { dev: 1n, ino: 2n, offset } };
 }
 beforeEach(() => { files.read.mockReset(); });
 
@@ -97,7 +97,7 @@ it('shares retained history until the last owner releases it and restores all hi
   const previous = retained.get(id)!;
   first(); first();
   expect(await store.readToolHistories(id)).toEqual(expected);
-  expect(files.read.mock.calls[1]![1]).toEqual({ dev: 1, ino: 2, offset: content.length });
+  expect(files.read.mock.calls[1]![1]).toEqual({ dev: 1n, ino: 2n, offset: content.length });
   second();
   expect(retained.size).toBe(0);
   expect(previous.state).toBeUndefined();
@@ -144,7 +144,7 @@ it.each(['completed', 'missing', 'failed'] as const)('keeps a reopened history i
   expect((await shared)[0]!.history.entries).toEqual([entry('current')]);
   files.read.mockResolvedValueOnce(chunk(Buffer.alloc(0), content.length, false));
   expect(await store.readToolHistories(id)).toEqual(await current);
-  expect(files.read.mock.calls[2]![1]).toEqual({ dev: 1, ino: 2, offset: content.length });
+  expect(files.read.mock.calls[2]![1]).toEqual({ dev: 1n, ino: 2n, offset: content.length });
   releaseNew();
   expect(histories.size).toBe(0);
 });

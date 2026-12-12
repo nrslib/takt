@@ -12,11 +12,11 @@ vi.mock('node:fs/promises', async (original) => ({
   constants: (await original<typeof import('node:fs/promises')>()).constants, open: files.open,
 }));
 
-const previous = { dev: 1, ino: 2, offset: 3 };
+const previous = { dev: 1n, ino: 2n, offset: 3 };
 beforeEach(() => {
   vi.resetAllMocks();
   files.open.mockResolvedValue({ stat: files.stat, read: files.read, close: files.close });
-  files.stat.mockResolvedValue({ dev: 1, ino: 2, size: 6, isFile: () => true });
+  files.stat.mockResolvedValue({ dev: 1n, ino: 2n, size: 6n, isFile: () => true });
   files.read.mockImplementation(async (buffer, offset, length, position) => {
     const bytesRead = Buffer.from('abcDEFextra').copy(buffer, offset, position, position + Math.min(length, 2));
     return { bytesRead, buffer };
@@ -25,7 +25,7 @@ beforeEach(() => {
 
 it('reads only the appended range through short reads up to the inspected size', async () => {
   const read = await readAppendedPrivateFile('/history', previous);
-  expect(read).toEqual({ content: Buffer.from('DEF'), reset: false, position: { dev: 1, ino: 2, offset: 6 } });
+  expect(read).toEqual({ content: Buffer.from('DEF'), reset: false, position: { dev: 1n, ino: 2n, offset: 6 } });
   expect(files.read.mock.calls.map(([, , , position]) => position)).toEqual([3, 5]);
   expect(files.open).toHaveBeenCalledWith('/history', constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
   expect(files.close).toHaveBeenCalledOnce();
@@ -39,16 +39,31 @@ it('does not read a body when no bytes have been appended', async () => {
 });
 
 it.each([
-  { dev: 3, ino: 2, size: 6 },
-  { dev: 1, ino: 3, size: 6 },
-  { dev: 1, ino: 2, size: 2 },
-])('reads from the beginning after replacement or truncation: %j', async (stat) => {
+  { dev: 3n, ino: 2n, size: 6n },
+  { dev: 1n, ino: 3n, size: 6n },
+  { dev: 1n, ino: 2n, size: 2n },
+])('reads from the beginning after replacement or truncation', async (stat) => {
   files.stat.mockResolvedValue({ ...stat, isFile: () => true });
   const read = await readAppendedPrivateFile('/history', previous);
-  expect(read).toEqual({ content: Buffer.from('abcDEF').subarray(0, stat.size), reset: true,
-    position: { dev: stat.dev, ino: stat.ino, offset: stat.size } });
+  expect(read).toEqual({ content: Buffer.from('abcDEF').subarray(0, Number(stat.size)), reset: true,
+    position: { dev: stat.dev, ino: stat.ino, offset: Number(stat.size) } });
   expect(files.read.mock.calls[0]![3]).toBe(0);
   expect(files.close).toHaveBeenCalledOnce();
+});
+
+it('detects replacement when 64-bit file identifiers differ beyond number precision', async () => {
+  const previous = { dev: 9007199254740992n, ino: 9007199254740992n, offset: 6 };
+  const stat = { dev: 9007199254740993n, ino: 9007199254740993n, size: 6n };
+  expect(Number(previous.dev)).toBe(Number(stat.dev));
+  expect(Number(previous.ino)).toBe(Number(stat.ino));
+  files.stat.mockResolvedValue({ ...stat, isFile: () => true });
+
+  const read = await readAppendedPrivateFile('/history', previous);
+
+  expect(read).toEqual({ content: Buffer.from('abcDEF'), reset: true,
+    position: { dev: stat.dev, ino: stat.ino, offset: Number(stat.size) } });
+  expect(files.stat).toHaveBeenCalledWith({ bigint: true });
+  expect(files.read.mock.calls[0]![3]).toBe(0);
 });
 
 it('starts the first read at zero without a previous position', async () => {
