@@ -7,7 +7,7 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { clearTimeout } from 'node:timers';
 import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { fileURLToPath, URL } from 'node:url';
+import { URL } from 'node:url';
 import {
   cleanupDeepSeekRuntimeResources,
   assertDeepSeekRuntimeCreationAllowedLocked,
@@ -69,7 +69,8 @@ const runtimeStderrClosed = new Promise((resolve) => { resolveRuntimeStderrClose
 const CORDIS_NPM_PLUGIN_LOAD_FAILURE_MARKER = 'TAKT_DSH_CORDIS_NPM_PLUGIN_LOAD_FAILURE';
 const MAX_RUNTIME_DIAGNOSTIC_LINE_LENGTH = 16_384;
 const runtimeDiagnosticToken = randomBytes(32);
-const runtimeDiagnosticObserver = fileURLToPath(new URL('./runtime-diagnostic-observer.mjs', import.meta.url));
+// `node --import` needs a file URL on Windows, where an absolute path parses as a c: scheme.
+const runtimeDiagnosticObserver = new URL('./runtime-diagnostic-observer.mjs', import.meta.url).href;
 const runtimeBootModule = createRequire(runtimeBin).resolve('@deepseek-ai/dsh-app-boot');
 let resolveOwnerReady;
 const ownerReady = new Promise((resolve) => { resolveOwnerReady = resolve; });

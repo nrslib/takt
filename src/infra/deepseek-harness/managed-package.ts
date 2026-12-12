@@ -132,10 +132,11 @@ async function resolveCurrentDirectory(current: string, root: string): Promise<s
   const link = await lstat(current);
   if (!link.isSymbolicLink()) throw new DeepSeekHarnessInstallRequiredError();
   const target = await readlink(current);
-  if (isAbsolute(target) || basename(target) !== target || !/^sdk-[a-f0-9-]+$/u.test(target)) {
+  // POSIX links carry the version name; Windows junctions report an absolute target.
+  const directory = isAbsolute(target) ? target : join(root, target);
+  if (dirname(directory) !== root || !/^sdk-[a-f0-9-]+$/u.test(basename(directory))) {
     throw new DeepSeekHarnessInstallRequiredError();
   }
-  const directory = join(root, target);
   if (!(await lstat(directory)).isDirectory()) throw new DeepSeekHarnessInstallRequiredError();
   return directory;
 }
@@ -160,20 +161,32 @@ interface NodePtyHashes {
   nativePath: string;
   nativeSha256: string;
   helperSha256?: string;
+  consoleListPath?: string;
+  consoleListSha256?: string;
 }
+
+/** node-pty builds `pty.node` on POSIX and the ConPTY pair on Windows. */
+const NODE_PTY_NATIVE_MODULE = process.platform === 'win32' ? 'conpty' : 'pty';
 
 async function readNodePtyHashes(directory: string): Promise<NodePtyHashes> {
   try {
+    const windows = process.platform === 'win32';
     const require = createRequire(join(directory, 'package.json'));
     const entryPath = require.resolve('node-pty');
     const utilsPath = require.resolve('node-pty/lib/utils.js');
     require('node-pty');
     const utils = require(utilsPath) as { loadNativeModule: (name: string) => { dir: string } };
-    const nativeDir = utils.loadNativeModule('pty').dir;
-    const nativePath = resolve(dirname(utilsPath), nativeDir, 'pty.node');
+    const nativeDir = utils.loadNativeModule(NODE_PTY_NATIVE_MODULE).dir;
+    const nativePath = resolve(dirname(utilsPath), nativeDir, `${NODE_PTY_NATIVE_MODULE}.node`);
+    // Windows terminals also load the console-list addon, so its integrity matters too.
+    const consoleListPath = windows
+      ? resolve(dirname(utilsPath), nativeDir, 'conpty_console_list.node') : undefined;
+    if (consoleListPath !== undefined) utils.loadNativeModule('conpty_console_list');
     const helperPath = process.platform === 'darwin'
       ? resolve(dirname(utilsPath), nativeDir, 'spawn-helper') : undefined;
-    for (const path of [entryPath, nativePath, ...(helperPath === undefined ? [] : [helperPath])]) {
+    const paths = [entryPath, nativePath, ...(helperPath === undefined ? [] : [helperPath]),
+      ...(consoleListPath === undefined ? [] : [consoleListPath])];
+    for (const path of paths) {
       if (!(await isInside(join(directory, 'node_modules'), path))) throw new DeepSeekHarnessInstallRequiredError();
     }
     if (helperPath !== undefined && ((await stat(helperPath)).mode & 0o100) === 0) {
@@ -185,6 +198,9 @@ async function readNodePtyHashes(directory: string): Promise<NodePtyHashes> {
       nativePath: relative(await realpath(directory), nativePath),
       nativeSha256: sha256(await readFile(nativePath)),
       helperSha256: helperPath === undefined ? undefined : sha256(await readFile(helperPath)),
+      consoleListPath: consoleListPath === undefined
+        ? undefined : relative(await realpath(directory), consoleListPath),
+      consoleListSha256: consoleListPath === undefined ? undefined : sha256(await readFile(consoleListPath)),
     };
   } catch (error) {
     throw new DeepSeekHarnessInstallRequiredError(error);
@@ -202,6 +218,8 @@ async function inspectInstallation(directory: string, assets: ManagedAssets): Pr
     ptyNativePath?: string;
     ptyNativeSha256?: string;
     ptyHelperSha256?: string;
+    ptyConsoleListPath?: string;
+    ptyConsoleListSha256?: string;
   };
   if (marker.manifestSha256 !== assets.manifestSha256 || marker.lockSha256 !== assets.lockSha256) {
     throw new DeepSeekHarnessInstallRequiredError();
@@ -252,15 +270,20 @@ async function inspectInstallation(directory: string, assets: ManagedAssets): Pr
   const koffi = toolkitRequire('koffi') as {
     load: (library: string) => { func: (signature: string) => () => number };
   };
-  const systemLibrary = process.platform === 'darwin' ? 'libSystem.B.dylib' : 'libc.so.6';
-  if (koffi.load(systemLibrary).func('int getpid()')() !== process.pid) {
+  const systemLibrary = process.platform === 'darwin' ? 'libSystem.B.dylib'
+    : process.platform === 'win32' ? 'kernel32.dll' : 'libc.so.6';
+  // Windows has neither libc.so.6 nor getpid(); kernel32 exports the same process identity.
+  const systemSignature = process.platform === 'win32' ? 'uint32 GetCurrentProcessId()' : 'int getpid()';
+  if (koffi.load(systemLibrary).func(systemSignature)() !== process.pid) {
     throw new DeepSeekHarnessInstallRequiredError();
   }
   const pty = await readNodePtyHashes(directory);
   if (marker.ptyEntrySha256 !== pty.entrySha256
     || marker.ptyNativePath !== pty.nativePath
     || marker.ptyNativeSha256 !== pty.nativeSha256
-    || marker.ptyHelperSha256 !== pty.helperSha256) {
+    || marker.ptyHelperSha256 !== pty.helperSha256
+    || marker.ptyConsoleListPath !== pty.consoleListPath
+    || marker.ptyConsoleListSha256 !== pty.consoleListSha256) {
     throw new DeepSeekHarnessInstallRequiredError();
   }
   for (const name of ['protobufjs']) {
@@ -478,9 +501,11 @@ async function installLocked(paths: ReturnType<typeof getDeepSeekHarnessManagedP
   const pendingLink = join(paths.root, `.sdk-link-${randomUUID()}`);
   const displacedDirectory = join(paths.root, RECOVERY_DIRECTORY);
   const journalPath = join(paths.root, RECOVERY_JOURNAL);
+  const windows = process.platform === 'win32';
   let published = false;
   let displaced = false;
   let journalWritten = false;
+  let displacedLink: string | undefined;
   try {
     await Promise.all([
       copyFile(assets.manifestPath, join(stage, 'package.json')),
@@ -503,11 +528,15 @@ async function installLocked(paths: ReturnType<typeof getDeepSeekHarnessManagedP
       ptyNativePath: pty.nativePath,
       ptyNativeSha256: pty.nativeSha256,
       ptyHelperSha256: pty.helperSha256,
+      ptyConsoleListPath: pty.consoleListPath,
+      ptyConsoleListSha256: pty.consoleListSha256,
     })}\n`, { mode: 0o600 });
     await verifyInstallation(stage, assets);
     options.signal?.throwIfAborted();
     await rename(stage, versionDirectory);
-    await symlink(versionName, pendingLink);
+    // Windows cannot replace a junction with rename(), so publication there
+    // moves the previous link aside and puts it back if publication fails.
+    await symlink(windows ? versionDirectory : versionName, pendingLink, windows ? 'junction' : 'dir');
     try {
       const current = await lstat(paths.current);
       if (current.isDirectory()) {
@@ -530,6 +559,9 @@ async function installLocked(paths: ReturnType<typeof getDeepSeekHarnessManagedP
         options.onDisplaced?.();
       } else if (!current.isSymbolicLink()) {
         throw new DeepSeekHarnessInstallRequiredError();
+      } else if (windows) {
+        displacedLink = join(paths.root, `.sdk-link-displaced-${randomUUID()}`);
+        await rename(paths.current, displacedLink);
       }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
@@ -537,6 +569,10 @@ async function installLocked(paths: ReturnType<typeof getDeepSeekHarnessManagedP
     options.signal?.throwIfAborted();
     await rename(pendingLink, paths.current);
     published = true;
+    if (displacedLink !== undefined) {
+      await rm(displacedLink, { force: true });
+      displacedLink = undefined;
+    }
     if (displaced) {
       await rename(displacedDirectory, join(paths.root, `sdk-recovered-${randomUUID()}`));
       await rm(journalPath);
@@ -545,6 +581,7 @@ async function installLocked(paths: ReturnType<typeof getDeepSeekHarnessManagedP
   } finally {
     if (!published) {
       if (displaced) await rename(displacedDirectory, paths.current);
+      if (displacedLink !== undefined) await rename(displacedLink, paths.current);
       if (journalWritten) await rm(journalPath);
     }
     await rm(stage, { recursive: true, force: true });

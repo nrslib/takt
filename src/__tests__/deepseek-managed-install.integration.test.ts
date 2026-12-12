@@ -17,7 +17,7 @@ import {
   loadManagedDeepSeekHarnessModules,
 } from '../infra/deepseek-harness/managed-package.js';
 import { callDeepSeekHarness } from '../infra/deepseek-harness/index.js';
-import { isSupportedDeepSeekHarnessPlatform } from '../infra/deepseek-harness/platform.js';
+import { isSupportedDeepSeekHarnessPlatform, assertSupportedDeepSeekHarnessPlatform } from '../infra/deepseek-harness/platform.js';
 import { createConversationSession } from '../features/interactive/conversationSession.js';
 import { makeProvider, makeSessionContext } from './test-helpers.js';
 import { hasFilesystemRootAlias, mkdtempThroughFilesystemRootAlias } from './helpers/filesystem-root-alias.js';
@@ -1978,15 +1978,14 @@ steps:
     expect(await getReadyDeepSeekHarnessPackageDirectory()).not.toBe(previous);
   });
 
-  it('rejects an unsupported platform before inspecting a managed install', async () => {
-    const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!;
-    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
-    try {
-      await expect(getReadyDeepSeekHarnessPackageDirectory())
-        .rejects.toThrow(/Windows, macOS x64, and other platforms are not supported/u);
-    } finally {
-      Object.defineProperty(process, 'platform', originalPlatform);
-    }
+  it('accepts Windows x64 and keeps rejecting the unsupported platform shapes', async () => {
+    // Windows x64 is supported now; the gate rejects only the shapes the
+    // official runtime does not build.
+    expect(isSupportedDeepSeekHarnessPlatform('win32', 'x64', {})).toBe(true);
+    expect(isSupportedDeepSeekHarnessPlatform('win32', 'arm64', {})).toBe(false);
+    expect(isSupportedDeepSeekHarnessPlatform('darwin', 'x64', {})).toBe(false);
+    expect(() => assertSupportedDeepSeekHarnessPlatform('win32', 'arm64'))
+      .toThrow(/macOS x64 and other platforms are not supported/u);
   });
 
   it('recovers an old real SDK directory without removing unrelated state', async () => {

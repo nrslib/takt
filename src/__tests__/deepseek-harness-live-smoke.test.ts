@@ -17,6 +17,7 @@ const storeOnlyCredentialAvailable = existsSync(path.join(storeOnlyHarnessHome, 
 const supportedRuntime = (
   (process.platform === 'linux' && (process.arch === 'x64' || process.arch === 'arm64'))
   || (process.platform === 'darwin' && process.arch === 'arm64')
+  || (process.platform === 'win32' && process.arch === 'x64')
 );
 const repositoryRoot = fileURLToPath(new URL('../..', import.meta.url));
 
@@ -78,7 +79,7 @@ function runPackedCli(
 describe('DeepSeek Harness live smoke', () => {
   it.skipIf(!liveSmokeEnabled)('runs the packed CLI and distribution through one real workspace turn when explicitly enabled', async () => {
     if (!supportedRuntime) {
-      throw new Error('DeepSeek Harness live smoke requires Linux x64/arm64 or macOS arm64');
+      throw new Error('DeepSeek Harness live smoke requires Linux x64/arm64, macOS arm64, or Windows x64');
     }
     const apiKey = process.env.DEEPSEEK_API_KEY;
     if (apiKey === undefined || apiKey.trim().length === 0) {
@@ -160,7 +161,7 @@ describe('DeepSeek Harness live smoke', () => {
     'runs Flash and Pro turns from the official credential store without DEEPSEEK_API_KEY',
     async () => {
       if (!supportedRuntime) {
-        throw new Error('DeepSeek Harness store-only live smoke requires Linux x64/arm64 or macOS arm64');
+        throw new Error('DeepSeek Harness store-only live smoke requires Linux x64/arm64, macOS arm64, or Windows x64');
       }
       const workspace = await mkdtemp(path.join(os.tmpdir(), 'takt-deepseek-store-only-smoke-'));
       const previousApiKey = process.env.DEEPSEEK_API_KEY;

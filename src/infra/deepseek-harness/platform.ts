@@ -9,7 +9,7 @@ const MACOS_VERSION_TIMEOUT_MS = 5_000;
 
 const SUPPORTED_PLATFORM_MESSAGE =
   'Provider "deepseek-harness" requires the official DeepSeek Harness runtime on '
-  + 'Linux x64/arm64 or macOS arm64. Windows, macOS x64, and other platforms are not supported; '
+  + 'Linux x64/arm64, macOS arm64, or Windows x64. macOS x64 and other platforms are not supported; '
   + 'no provider fallback is available.';
 
 interface DeepSeekHarnessPlatformRuntime {
@@ -73,6 +73,8 @@ export function isSupportedDeepSeekHarnessPlatform(
   const supportedArchitecture = (
     (platform === 'linux' && (arch === 'x64' || arch === 'arm64'))
     || (platform === 'darwin' && arch === 'arm64')
+    // The official runtime ships Windows x64 binaries too; this gate predates them.
+    || (platform === 'win32' && arch === 'x64')
   );
   if (!supportedArchitecture || runtime === undefined) {
     return supportedArchitecture;
@@ -80,7 +82,11 @@ export function isSupportedDeepSeekHarnessPlatform(
   if (platform === 'linux') {
     return runtime.libc === 'glibc' && isAtLeast(runtime.libcVersion, [2, 28, 0]);
   }
-  return isAtLeast(runtime.macOSVersion, [14, 0, 0]);
+  if (platform === 'darwin') {
+    return isAtLeast(runtime.macOSVersion, [14, 0, 0]);
+  }
+  // Windows x64 has no runtime-version gate to check.
+  return platform === 'win32';
 }
 
 export function assertSupportedDeepSeekHarnessPlatform(

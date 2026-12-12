@@ -11,6 +11,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 - When a parallel step retries on a fallback provider after one sub-step hits a rate limit, sub-steps that finished with `done` and passed their quality gates keep their results and are not run again. Their `auto_routing` pool models are no longer raised by one tier. A sub-step that failed a quality gate runs again. When a live intervention instruction is delivered to the retry, every sub-step runs again so that all of them receive it (#2232).
+- The `deepseek-harness` provider now installs and runs on Windows x64 with the same official SDK/runtime as Linux and macOS. The managed installer verifies the Windows ConPTY addons and the Windows process-identity probe instead of the POSIX ones, publishes the current SDK through a junction because Windows cannot replace a link in one step, and the runtime supervisor passes a file URL to `node --import`, which Windows otherwise rejects as a `c:` scheme. The platform gate still refuses macOS x64 and Windows arm64.
 
 ## [0.80.0] - 2026-12-11
 
