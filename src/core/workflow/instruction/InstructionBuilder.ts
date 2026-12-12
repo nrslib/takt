@@ -25,7 +25,8 @@ import { isNormalOrTeamLeaderWorkflowStep } from '../../models/workflow-types.js
 import { getCompanionInstructionCopy } from '../companion/evidence.js';
 import { renderWorkflowWideRules } from './workflow-wide-rules.js';
 import { formatCommandGateCwd, sanitizeCommandGatePromptText } from '../quality-gates/commandGateMessage.js';
-import { renderMachineCheckPolicy } from '../machine-checks/directives.js';
+import { maskMachineCheckPolicyIds } from '../machine-checks/directives.js';
+import { renderMachineCheckGuidance } from '../machine-checks/guidance.js';
 import { escapeMachineCheckResultTags, machineCheckDisplayResolver, prepareMachineCheckReviewResults } from '../machine-checks/review-results.js';
 
 const CONTEXT_MAX_CHARS = 2000;
@@ -268,9 +269,17 @@ export class InstructionBuilder {
       displayCheckId,
       directiveCheckIds: directiveCheckIds ?? [],
     });
+    const machineCheckGuidance = renderMachineCheckGuidance({
+      step: this.step,
+      policyContents,
+      language,
+      scope: this.context.reviewScope,
+      verifiedExtensions: machineCheckReview.verifiedUpstreamExtensions,
+      displayCheckId,
+    });
     const policyStrings = policyContents?.map((policy) => (
-      renderMachineCheckPolicy(policy, displayCheckId, machineCheckReview.verifiedUpstreamCheckIds).content
-    ));
+      maskMachineCheckPolicyIds(policy, displayCheckId).content
+    )).filter((content) => content.trim() !== '');
     const hasPolicy = !!(policyStrings && policyStrings.length > 0);
     const policyJoined = hasPolicy && policyStrings ? policyStrings.join('\n\n---\n\n') : '';
     const policyContent = hasPolicy
@@ -338,7 +347,7 @@ export class InstructionBuilder {
       reportPreparation,
     };
     const text = loadTemplate('perform_phase1_message', language, {
-      ...escapeMachineCheckResultTags(variables),
+      ...escapeMachineCheckResultTags({ ...variables, machineCheckGuidance }),
       machineCheckResults: machineCheckReview.text,
     });
     const referencedReports = new Map(

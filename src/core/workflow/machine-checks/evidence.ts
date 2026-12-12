@@ -151,7 +151,7 @@ function sanitizeEvidence(
   verificationRoot?: string,
 ): MachineCheckEvidence {
   const { uses, displayUses: savedDisplayUses, artifactCheckId, inputPath, resultPath, stdoutPath, stderrPath,
-    summaryPath, sourceFingerprint, ...details } = evidence;
+    summaryPath, sourceFingerprint, sourceExtensions, ...details } = evidence;
   const displayUses = savedDisplayUses ?? machineCheckDisplayId(uses);
   const alias = isMachineCheckOpaqueId(displayUses) ? displayUses : undefined;
   const secrets = evidenceSecrets(uses, displayUses);
@@ -171,7 +171,7 @@ function sanitizeEvidence(
     ...identity,
     ...(sanitizeValue(details, secrets) as typeof details),
     ...(visibility === 'internal' && evidence.status === 'PASS' && sourceFingerprint !== undefined
-      ? { sourceFingerprint }
+      ? { sourceFingerprint, ...(sourceExtensions === undefined ? {} : { sourceExtensions }) }
       : {}),
     ...Object.fromEntries(Object.entries(references).filter(([key, path]) => path !== undefined || Object.hasOwn(evidence, key))),
   };
@@ -323,16 +323,20 @@ export function reserveMachineCheckAttempt(input: MachineCheckAttemptReservation
 export function writeMachineCheckInput(input: MachineCheckAttemptReservationInput & {
   readonly repositoryRoot: string;
   readonly changedFiles: readonly string[];
+  readonly implementation?: number;
 }): MachineCheckArtifactReferences {
   try {
     const paths = resolveAttemptPaths(input);
     capturePrivateDirectoryReadSnapshot(paths.attemptDirectory);
-    writeNewPrivateFileWithMode(paths.inputPath, `${JSON.stringify({
+    const inputPath = input.implementation === undefined
+      ? paths.inputPath
+      : join(paths.attemptDirectory, `input-${input.implementation}.json`);
+    writeNewPrivateFileWithMode(inputPath, `${JSON.stringify({
       scope: 'task_diff',
       repository_root: input.repositoryRoot,
       changed_files: input.changedFiles,
     }, null, 2)}\n`, 0o600);
-    return toReferences(input.projectRoot, paths);
+    return toReferences(input.projectRoot, { ...paths, inputPath });
   } catch (error) {
     throw inputSaveError(error, true);
   }
@@ -343,6 +347,7 @@ function serializeExecutor(executor: MachineCheckExecutor): Record<string, unkno
   return {
     type: executor.type,
     command: executor.command,
+    ...(executor.script === undefined ? {} : { script: executor.script }),
     ...(executor.timeoutMs === undefined ? {} : { timeout_ms: executor.timeoutMs }),
   };
 }
@@ -352,7 +357,15 @@ interface EvidenceWriteInput {
   readonly projectRoot: string;
   readonly reservedStepName: string;
   readonly evidence: MachineCheckEvidence;
-  readonly executor: MachineCheckExecutor;
+  readonly executor?: MachineCheckExecutor;
+  readonly implementations?: readonly {
+    readonly languages: readonly string[];
+    readonly executor: MachineCheckExecutor;
+    readonly status: MachineCheckEvidence['status'];
+    readonly input: string;
+    readonly reason?: string;
+    readonly exitCode?: number | null;
+  }[];
   readonly cwd: string;
   readonly stdout?: string;
   readonly stderr?: string;
@@ -379,7 +392,17 @@ function serializeResult(input: EvidenceWriteInput, evidence: MachineCheckEviden
     started_at: evidence.startedAt,
     completed_at: evidence.completedAt,
     findings: evidence.findings,
-    executor: sanitizeValue(serializeExecutor(input.executor), secrets),
+    ...(input.executor === undefined ? {} : { executor: sanitizeValue(serializeExecutor(input.executor), secrets) }),
+    ...(input.implementations === undefined ? {} : { implementations: sanitizeValue(
+      input.implementations.map((item) => ({
+        languages: item.languages,
+        executor: serializeExecutor(item.executor),
+        status: item.status,
+        input: item.input,
+        ...(item.reason === undefined ? {} : { error: item.reason }),
+        ...(item.exitCode === undefined ? {} : { exit_code: item.exitCode }),
+      })), secrets,
+    ) }),
     cwd: sanitizeSensitiveText(input.cwd, secrets),
     exit_code: evidence.exitCode ?? null,
     error: evidence.reason === undefined ? null : { message: evidence.reason },
@@ -553,6 +576,7 @@ const MachineCheckSummaryAttemptSchema = z.object({
   started_at: z.string(),
   completed_at: z.string(),
   source_fingerprint: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+  source_extensions: z.array(z.string().regex(/^\.[a-z][a-z0-9]*$/)).min(1).optional(),
   findings: z.array(z.object({
     message: z.string(),
     path: z.string().optional(),
@@ -598,6 +622,7 @@ function toSummaryAttempt(evidence: MachineCheckEvidence): MachineCheckSummaryAt
     started_at: attempt.startedAt,
     completed_at: attempt.completedAt,
     ...(attempt.sourceFingerprint === undefined ? {} : { source_fingerprint: attempt.sourceFingerprint }),
+    ...(attempt.sourceExtensions === undefined ? {} : { source_extensions: [...attempt.sourceExtensions] }),
     findings: attempt.findings.map((finding) => ({ ...finding })),
     ...(attempt.exitCode === undefined ? {} : { exit_code: attempt.exitCode }),
     ...(attempt.reason === undefined ? {} : { error: attempt.reason }),
@@ -660,6 +685,7 @@ function parseMachineCheckEvidenceHistory(snapshot: PrivateFileReadSnapshot, inp
     startedAt: attempt.started_at,
     completedAt: attempt.completed_at,
     ...(attempt.source_fingerprint === undefined ? {} : { sourceFingerprint: attempt.source_fingerprint }),
+    ...(attempt.source_extensions === undefined ? {} : { sourceExtensions: attempt.source_extensions }),
     findings: attempt.findings.map((finding) => ({ ...finding })),
     ...(attempt.exit_code === undefined ? {} : { exitCode: attempt.exit_code }),
     ...(attempt.error === undefined ? {} : { reason: attempt.error }),

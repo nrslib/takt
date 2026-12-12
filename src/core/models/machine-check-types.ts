@@ -26,6 +26,7 @@ export type MachineCheckExecutor =
   | {
     readonly type: 'command';
     readonly command: string;
+    readonly script?: string;
     readonly cwd?: string;
     readonly timeoutMs?: number;
     readonly quintReplay?: boolean;
@@ -37,11 +38,25 @@ export interface MachineCheckApplicability {
   readonly tools?: { readonly all: readonly string[] };
 }
 
-export interface MachineCheckDefinition {
+export interface MachineCheckImplementation {
+  readonly languages: readonly string[];
+  readonly extensions: readonly string[];
+  readonly executor: MachineCheckExecutor;
+}
+
+export interface MachineCheckGuidance {
+  readonly uses: string;
+  readonly languageByExtension: Readonly<Record<string, string>>;
+  readonly localized: Readonly<Partial<Record<'ja' | 'en', {
+    readonly common: string;
+    readonly languages: Readonly<Record<string, string>>;
+  }>>>;
+}
+
+interface MachineCheckDefinitionBase {
   readonly name: string;
   readonly source: 'builtin' | 'global' | 'project';
   readonly sourcePath: string;
-  readonly executor: MachineCheckExecutor;
   readonly applicability: MachineCheckApplicability;
   readonly defaults: {
     readonly scope: 'task_diff';
@@ -50,6 +65,15 @@ export interface MachineCheckDefinition {
     readonly onExhausted: MachineCheckOnExhausted;
   };
 }
+
+export type MachineCheckDefinition = MachineCheckDefinitionBase & (
+  | { readonly executor: MachineCheckExecutor; readonly implementations?: never; readonly guidance?: never }
+  | {
+    readonly executor?: never;
+    readonly implementations: readonly MachineCheckImplementation[];
+    readonly guidance?: MachineCheckGuidance;
+  }
+);
 
 export interface ResolvedMachineCheck extends MachineCheckReference {
   readonly enforcement: MachineCheckEnforcement;
@@ -97,6 +121,8 @@ export interface MachineCheckEvidence {
   readonly findings: readonly MachineCheckFinding[];
   /** Internal fingerprint of the sources read for a required builtin PASS. */
   readonly sourceFingerprint?: string;
+  /** File extensions bound to the executor that produced this fingerprint. */
+  readonly sourceExtensions?: readonly string[];
   readonly reason?: string;
   readonly exitCode?: number | null;
   readonly resultPath?: string;

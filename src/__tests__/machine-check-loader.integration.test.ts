@@ -188,7 +188,7 @@ ${withPolicy ? '    policy: ai-antipattern\n' : ''}    instruction: Review the s
     }
   });
 
-  it('resolves the language-independent builtin definition', () => {
+  it('resolves the builtin check by ID from its own directory', () => {
     const root = createProject();
     const config = loadWorkflowFromFile(writeWorkflow(root, `
     - uses: ai-antipattern/redundant-optional-call
@@ -196,8 +196,51 @@ ${withPolicy ? '    policy: ai-antipattern\n' : ''}    instruction: Review the s
 
     expect(config.steps[0]?.machineChecks?.[0]).toMatchObject({
       uses: 'ai-antipattern/redundant-optional-call',
-      definition: { source: 'builtin', executor: { type: 'builtin' } },
+      definition: { source: 'builtin', implementations: [{ executor: { type: 'builtin' } }] },
     });
+  });
+
+  it('preserves a single-file definition whose check ID ends in check', () => {
+    const root = createProject();
+    writeDefinition(root, 'custom/check');
+    const registry = new MachineCheckRegistry({ projectRoot: root, customCommandsAllowed: true });
+
+    expect(registry.resolve({ uses: 'custom/check' }).definition.executor).toMatchObject({ type: 'command' });
+  });
+
+  it('retains a single-file check nested below a directory check', () => {
+    const root = createProject();
+    const directory = join(root, '.takt', 'checks', 'custom', 'parent');
+    writeDefinition(root, 'custom/parent/nested');
+    writeFileSync(join(directory, 'common.md'), 'Review this rule.');
+    writeFileSync(join(directory, 'check.yaml'), `
+name: custom/parent
+implementations: []
+guidance: {en: {common: common.md}}
+defaults: {scope: task_diff}
+`);
+    const registry = new MachineCheckRegistry({ projectRoot: root, customCommandsAllowed: true });
+
+    expect(registry.resolve({ uses: 'custom/parent' }).definition.guidance?.localized.en?.common).toBe('Review this rule.');
+    expect(registry.resolve({ uses: 'custom/parent/nested' }).definition.executor).toMatchObject({ type: 'command' });
+  });
+
+  it.skipIf(process.platform === 'win32')('rejects a directory check that links a guidance file outside its directory', () => {
+    const root = createProject();
+    const check = join(root, '.takt', 'checks', 'custom', 'linked');
+    const outside = join(root, 'outside.md');
+    mkdirSync(check, { recursive: true });
+    writeFileSync(outside, 'Outside');
+    symlinkSync(outside, join(check, 'common.md'), 'file');
+    writeFileSync(join(check, 'check.yaml'), `
+name: custom/linked
+implementations: []
+guidance: {en: {common: common.md}}
+defaults: {scope: task_diff}
+`);
+    const registry = new MachineCheckRegistry({ projectRoot: root, customCommandsAllowed: true });
+
+    expect(() => registry.resolve({ uses: 'custom/linked' })).toThrow(/symlinks.*common\.md/);
   });
 
   it('resolves omitted binding settings from a check definition', () => {

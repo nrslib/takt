@@ -1,0 +1,22 @@
+name: ai-antipattern/redundant-optional-call
+implementations:
+  - languages: [javascript, typescript]
+    executor:
+      type: builtin
+      check: redundant_optional_call
+guidance:
+  ja:
+    common: guidance/ja/common.md
+    languages:
+      javascript: guidance/ja/js-ts.md
+      typescript: guidance/ja/js-ts.md
+      python: guidance/ja/python.md
+  en:
+    common: guidance/en/common.md
+    languages:
+      javascript: guidance/en/js-ts.md
+      typescript: guidance/en/js-ts.md
+      python: guidance/en/python.md
+defaults:
+  scope: task_diff
+  enforcement: advisory

@@ -7,7 +7,7 @@ import type { MachineCheckEvidence, ResolvedMachineCheck } from '../core/models/
 import { MachineCheckAttemptTracker, machineCheckFingerprint, machineCheckOpaqueId } from '../core/workflow/machine-checks/attempts.js';
 import { InstructionBuilder } from '../core/workflow/instruction/InstructionBuilder.js';
 import { ReportInstructionBuilder } from '../core/workflow/instruction/ReportInstructionBuilder.js';
-import { expandMachineCheckDirectives } from '../core/workflow/machine-checks/directives.js';
+import { resolveMachineCheckDirectives } from '../core/workflow/machine-checks/directives.js';
 import {
   MachineCheckAttemptReservationConflictError,
   readMachineCheckAttemptAllocations,
@@ -438,11 +438,10 @@ describe('machine check evidence persistence', () => {
     setExecutionSecrets([...originalSecrets, ...fixtureSecrets]);
 
     const entry = tracker.beginStep('review', 'review');
-    const policy = expandMachineCheckDirectives({
+    const policy = resolveMachineCheckDirectives({
       content: collidingCheckIds.map((uses) => `{{machine_check:${uses}}}`).join('\n'),
-      language: 'en',
       sourceLabel: 'review policy',
-      assertKnown: (uses) => expect(collidingCheckIds).toContain(uses),
+      assertKnown: (uses) => { expect(collidingCheckIds).toContain(uses); return undefined; },
     });
     const history: MachineCheckEvidence[] = [];
     const expectedFindings = new Map([
@@ -498,7 +497,7 @@ describe('machine check evidence persistence', () => {
     });
     const resultsBlock = findMachineCheckReviewResultsBlock(instruction)!;
     const policyBody = instruction.replace(resultsBlock.text, '');
-    for (const alias of aliases) expect(policyBody.split(alias!).length - 1).toBe(1);
+    for (const alias of aliases) expect(policyBody).not.toContain(alias!);
     for (const secret of fixtureSecrets) expect(instruction).not.toContain(secret);
 
     const summaryPath = join(runRoot, 'machine-checks', 'summary.json');
@@ -645,11 +644,10 @@ describe('machine check evidence persistence', () => {
     expect(readMachineCheckAttemptAllocations(runRoot)).toEqual([]);
     const restored: MachineCheckEvidence[] = [];
     restoreMachineCheckEvidenceHistory({ ...paths, isChildWorkflow: false }, restored);
-    const policy = expandMachineCheckDirectives({
+    const policy = resolveMachineCheckDirectives({
       content: `{{machine_check:${uses}}}`,
-      language: 'en',
       sourceLabel: 'review policy',
-      assertKnown: (checkId) => expect(checkId).toBe(uses),
+      assertKnown: (checkId) => { expect(checkId).toBe(uses); return undefined; },
     });
     const instruction = new InstructionBuilder(
       makeStep('review', { policyContents: [policy] }),
@@ -681,7 +679,7 @@ describe('machine check evidence persistence', () => {
     expect(instruction).not.toContain(otherSecretValue);
   });
 
-  it('uses the restored display ID in a policy expanded after removing the secret', ({ onTestFinished }) => {
+  it('uses the restored display ID in the results after removing the secret', ({ onTestFinished }) => {
     const projectRoot = project();
     const runRoot = join(projectRoot, 'run');
     const secretValue = 'fixture-policy-value';
@@ -702,11 +700,10 @@ describe('machine check evidence persistence', () => {
 
     setExecutionSecrets(originalSecrets);
     const restored = readMachineCheckEvidenceHistory({ runRoot, projectRoot });
-    const policy = expandMachineCheckDirectives({
+    const policy = resolveMachineCheckDirectives({
       content: `{{machine_check:${uses}}}`,
-      language: 'en',
       sourceLabel: 'review policy',
-      assertKnown: (checkId) => expect(checkId).toBe(uses),
+      assertKnown: (checkId) => { expect(checkId).toBe(uses); return undefined; },
     });
     expect(policy.machineCheckIds).toEqual([uses]);
     const instruction = new InstructionBuilder(
@@ -716,7 +713,7 @@ describe('machine check evidence persistence', () => {
 
     const displayId = restored[0]!.displayUses!;
     const resultsBlock = findMachineCheckReviewResultsBlock(instruction)!;
-    expect(instruction.replace(resultsBlock.text, '')).toContain(displayId);
+    expect(instruction.replace(resultsBlock.text, '')).not.toContain(displayId);
     expect(instruction).not.toContain(secretValue);
     expect(parseMachineCheckReviewResults(instruction)).toMatchObject({
       current_results: [{ check_id: displayId, status: 'NOT_RUN' }],

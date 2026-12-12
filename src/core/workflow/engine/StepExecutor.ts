@@ -1,5 +1,5 @@
 import { reportInputEntries } from '../../models/workflow-report-input.js';
-import { renderMachineCheckPolicy } from '../machine-checks/directives.js';
+import { maskMachineCheckPolicyIds } from '../machine-checks/directives.js';
 import { machineCheckDisplayResolver, prepareMachineCheckReviewResults } from '../machine-checks/review-results.js';
 /**
  * Executes a single workflow step through the 3-phase model.
@@ -952,7 +952,7 @@ export class StepExecutor {
       {
         ...dynamicFacetStep,
         policyContents: dynamicFacetStep.policyContents?.map((policy) => (
-          renderMachineCheckPolicy(policy, displayCheckId)
+          maskMachineCheckPolicyIds(policy, displayCheckId)
         )),
       },
       state,
@@ -965,6 +965,7 @@ export class StepExecutor {
       policyContents: result.effectivePolicyContents.map((content, index) => ({
         content,
         ...(index === 0 && result.machineCheckIds.length > 0 ? { machineCheckIds: result.machineCheckIds } : {}),
+        ...(index === 0 && result.machineCheckGuidance !== undefined ? { machineCheckGuidance: result.machineCheckGuidance } : {}),
       })),
       knowledgeContents: result.effectiveKnowledgeContents.map((content) => ({ content })),
     } as AgentWorkflowStep;
@@ -1603,6 +1604,7 @@ export class StepExecutor {
       && (parallelRetry === undefined || previousOutput?.beforeReportGateFailed !== true);
     const displayCheckId = this.resolveMachineCheckDisplayId();
     const policyMachineCheckIds = step.policyContents?.flatMap((policy) => policy.machineCheckIds ?? []);
+    const policyMachineCheckGuidance = step.policyContents?.flatMap((policy) => policy.machineCheckGuidance ?? []);
     const reviewScope = this.deps.getReviewScope();
     const machineCheckEvidence = this.deps.machineCheckAttempts?.promptEvidence(
       machineCheckEntry, this.deps.machineCheckEvidence,
@@ -1621,9 +1623,7 @@ export class StepExecutor {
       stepIteration,
       // Dynamic selection combines the IDs on the first policy, regardless of where the headings appear.
       step.policyContents?.map((policy) => (
-        renderMachineCheckPolicy(
-          { ...policy, machineCheckIds: policyMachineCheckIds }, displayCheckId, machineCheckReview.verifiedUpstreamCheckIds,
-        )
+        maskMachineCheckPolicyIds({ ...policy, machineCheckIds: policyMachineCheckIds }, displayCheckId)
       )),
       transaction,
     );
@@ -1703,6 +1703,9 @@ export class StepExecutor {
           ...(policyMachineCheckIds === undefined || policyMachineCheckIds.length === 0
             ? {}
             : { machineCheckIds: policyMachineCheckIds }),
+          ...(policyMachineCheckGuidance === undefined || policyMachineCheckGuidance.length === 0
+            ? {}
+            : { machineCheckGuidance: policyMachineCheckGuidance }),
         }))
         : step.policyContents,
       policySourcePath: policySnapshot?.sourcePath,

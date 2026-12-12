@@ -23,6 +23,9 @@ import { normalizeWorkflowConfig } from '../infra/config/loaders/workflowParser.
 import { loadWorkflowFromFile } from '../infra/config/loaders/workflowFileLoader.js';
 import { buildWorkflowStepParticipationIdentity } from '../core/workflow/workflow-step-participation-index.js';
 import { canonicalJson } from '../shared/utils/canonical-json.js';
+import { MachineCheckRegistry } from '../infra/config/loaders/machineCheckDefinitionLoader.js';
+import { MachineCheckAttemptTracker } from '../core/workflow/machine-checks/attempts.js';
+import { runMachineChecks } from '../core/workflow/machine-checks/runner.js';
 
 const roots: string[] = [];
 
@@ -158,6 +161,81 @@ function historicalSequentialRun(sourceKind: 'builtin' | 'project', savedKind: '
 }
 
 describe('workflow execution bundle', () => {
+  it('runs same-content CJS and ESM scripts from their own assets in a relocated bundle', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'takt-workflow-bundle-check-author-'));
+    const worker = mkdtempSync(join(tmpdir(), 'takt-workflow-bundle-check-worker-'));
+    roots.push(root, worker);
+    const checkDirectory = join(root, '.takt', 'checks', 'project', 'portable');
+    const commonJs = join(checkDirectory, 'check.cjs');
+    const esm = join(checkDirectory, 'check.mjs');
+    mkdirSync(checkDirectory, { recursive: true });
+    writeFileSync(join(checkDirectory, 'check.yaml'), `
+name: project/portable
+implementations:
+  - languages: [python]
+    executor: {type: command, interpreter: node, script: check.cjs}
+  - languages: [typescript]
+    executor: {type: command, interpreter: node, script: check.mjs}
+defaults: {scope: task_diff}
+`);
+    const scriptBody = `
+import('node:fs').then(({ readFileSync, writeFileSync }) => {
+  const mode = typeof require === 'function' ? 'cjs' : 'esm';
+  const expectedFile = mode === 'cjs' ? 'file.py' : 'file.ts';
+  const diff = JSON.parse(readFileSync(process.env.TAKT_MACHINE_CHECK_INPUT, 'utf8'));
+  if (diff.changed_files.join(',') !== expectedFile) process.exit(8);
+  writeFileSync('check-observed-' + mode + '.txt', expectedFile);
+});
+`;
+    for (const asset of [commonJs, esm]) writeFileSync(asset, scriptBody);
+    const registry = new MachineCheckRegistry({ projectRoot: root, customCommandsAllowed: true });
+    const check = registry.resolve({ uses: 'project/portable' });
+    const config = workflow('portable-check', [{
+      name: 'edit', kind: 'agent', personaDisplayName: 'coder', instruction: 'Edit code', edit: true,
+      personaPath: commonJs,
+      machineChecks: [check],
+    }]);
+    const originalPaths = buildRunPaths(root, 'portable-check');
+    const prepared = prepareCentralBundle(root, config);
+    const objects = [...prepared.objects.values()].join('\n');
+    for (const asset of [commonJs, esm]) expect(objects).not.toContain(asset);
+    const rawHash = createHash('sha256').update(scriptBody).digest('hex');
+    expect(prepared.manifest.resources[rawHash]).toMatchObject({ kind: 'prompt' });
+    expect(Object.values(prepared.manifest.resources)).toHaveLength(3);
+    publishWorkflowExecutionBundle(originalPaths, prepared);
+
+    const received = loadWorkflowExecutionBundle(originalPaths).prepared;
+    const workerPaths = buildRunPaths(worker, 'portable-check');
+    publishWorkflowExecutionBundle(workerPaths, received);
+    for (const asset of [commonJs, esm]) writeFileSync(asset, 'process.exit(9);\n');
+    rmSync(checkDirectory, { recursive: true });
+    rmSync(originalPaths.workflowBundleAbs, { recursive: true });
+    // An extensionless script would be treated as ESM in the worker project.
+    writeFileSync(join(worker, 'package.json'), '{"type":"module"}\n');
+    writeFileSync(join(worker, 'file.py'), 'print("fixture")\n');
+    writeFileSync(join(worker, 'file.ts'), 'export const fixture = 1;\n');
+    const restored = loadWorkflowExecutionBundle(workerPaths);
+    const checks = restored.rootWorkflow.steps[0]?.machineChecks;
+    expect(checks).toHaveLength(1);
+    const attempts = new MachineCheckAttemptTracker();
+    const result = await runMachineChecks({
+      machineChecks: checks!,
+      projectRoot: worker,
+      runRoot: workerPaths.runRootAbs,
+      entry: attempts.beginStep('edit', 'portable-check'),
+      getReviewScope: () => ({
+        kind: 'collected', repositoryRoot: worker, paths: ['file.py', 'file.ts'],
+        source: { kind: 'working_tree', baseRange: { kind: 'base_branch_head' } },
+      }),
+      attempts,
+      evidenceHistory: [],
+    });
+
+    expect(result).toMatchObject({ ok: true, evidence: [{ status: 'PASS' }] });
+    expect(readFileSync(join(worker, 'check-observed-cjs.txt'), 'utf8')).toBe('file.py');
+    expect(readFileSync(join(worker, 'check-observed-esm.txt'), 'utf8')).toBe('file.ts');
+  });
+
   it.each([false, true])('attaches an unchanged historical builtin source with an unexecuted child, dry-run: %s', (dryRun) => {
     const fixture = historicalSequentialRun('builtin', 'builtin');
     const { project, source, rootWorkflow, rootRef, childRef, paths } = fixture;

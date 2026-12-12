@@ -15,7 +15,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { dirname, join } from 'node:path';
+import { dirname, extname, join } from 'node:path';
 import { WorkflowCallArgValueRawSchema } from '../../../core/models/index.js';
 import type {
   AgentWorkflowStep,
@@ -37,6 +37,7 @@ import {
   getAttachedWorkflowBundleNodeId,
 } from '../../../shared/workflowConfigMetadata.js';
 import { canonicalJson } from '../../../shared/utils/canonical-json.js';
+import { assertPathSegmentsAreSafe } from '../../../shared/utils/pathBoundary.js';
 import { isMcpCredentialFlag, isMcpCredentialKey, parseMcpFlag } from '../../../infra/config/runtime-provider/mcp-credential-fields.js';
 import { extractPersonaName } from '../../../agents/persona-spec.js';
 import { loadAgentPrompt, loadCustomAgents } from '../../../infra/config/loaders/agentLoader.js';
@@ -45,6 +46,7 @@ import { describeUnresolvedWorkflowCall } from '../../../infra/config/loaders/wo
 const BUNDLE_VERSION = 1;
 const RESOURCE_REF_PREFIX = 'bundle-resource:sha256:';
 const SHA256_PATTERN = /^[0-9a-f]{64}$/;
+const BUNDLE_RESOURCE_KINDS = ['prompt', 'arpeggio-source', 'machine-check-script'] as const;
 /**
  * Inspection must not turn a persisted run into an unbounded JSON parser.
  * These limits are deliberately per-file so a normal bundle may still contain
@@ -89,11 +91,16 @@ interface BundleManifest {
     readonly originalWorkflowRef: string;
   };
   readonly nodes: Readonly<Record<string, string>>;
-  readonly resources: Readonly<Record<string, {
-    readonly kind: 'prompt' | 'arpeggio-source';
-    readonly size: number;
-  }>>;
+  readonly resources: Readonly<Record<string, BundleResourceDescriptor>>;
 }
+
+type BundleResourceFormat =
+  | { readonly kind: Exclude<typeof BUNDLE_RESOURCE_KINDS[number], 'machine-check-script'>; readonly scriptExtension?: never }
+  | { readonly kind: 'machine-check-script'; readonly scriptExtension: string };
+
+type BundleResourceDescriptor = BundleResourceFormat & { readonly size: number };
+
+type ResourceDescriptors = Map<string, BundleResourceDescriptor>;
 
 interface PreparedNode {
   readonly nodeId: string;
@@ -281,20 +288,43 @@ function parseResourceRef(value: string): string | undefined {
   return requireSha256(value.slice(RESOURCE_REF_PREFIX.length), 'Workflow bundle resource reference');
 }
 
+function isPortableScriptExtension(value: unknown): value is string {
+  return typeof value === 'string'
+    && (value === '' || (
+      value.startsWith('.')
+      && Buffer.byteLength(value) <= 191
+      && extname(`script${value}`) === value
+      && !/[\\/:*?"<>|]/u.test(value)
+      && !/[\s.]$/u.test(value)
+      && [...value].every((character) => character.charCodeAt(0) >= 0x20)
+    ));
+}
+
+function resourceFileName(hash: string, descriptor: BundleResourceDescriptor): string {
+  return hash + (descriptor.scriptExtension ?? '');
+}
+
+function resourceHash(bytes: Buffer, format: BundleResourceFormat): string {
+  if (format.kind !== 'machine-check-script') return sha256(bytes);
+  return createHash('sha256')
+    .update(format.kind).update('\0').update(format.scriptExtension).update('\0').update(bytes)
+    .digest('hex');
+}
+
 function addResource(
   resources: Map<string, Buffer>,
-  resourceKinds: Map<string, BundleManifest['resources'][string]['kind']>,
+  descriptors: ResourceDescriptors,
   content: string | Buffer,
-  kind: BundleManifest['resources'][string]['kind'],
+  format: BundleResourceFormat,
 ): string {
   const bytes = Buffer.isBuffer(content) ? Buffer.from(content) : Buffer.from(content, 'utf-8');
-  const hash = sha256(bytes);
-  const existingKind = resourceKinds.get(hash);
-  if (existingKind !== undefined && existingKind !== kind) {
+  const hash = resourceHash(bytes, format);
+  const existing = descriptors.get(hash);
+  if (existing !== undefined && (existing.kind !== format.kind || existing.scriptExtension !== format.scriptExtension)) {
     throw new Error(`Workflow bundle resource ${hash} has conflicting kinds`);
   }
   resources.set(hash, bytes);
-  resourceKinds.set(hash, kind);
+  descriptors.set(hash, { ...format, size: bytes.length });
   return resourceRef(hash);
 }
 
@@ -315,11 +345,11 @@ function materializePersona(
   customAgents: ReturnType<typeof loadCustomAgents>,
   projectCwd: string,
   resources: Map<string, Buffer>,
-  resourceKinds: Map<string, BundleManifest['resources'][string]['kind']>,
+  descriptors: ResourceDescriptors,
 ): void {
   const prompt = resolvePersonaPrompt(owner.persona, owner.personaPath, customAgents, projectCwd);
   if (prompt === undefined) return;
-  owner.personaPath = addResource(resources, resourceKinds, prompt, 'prompt');
+  owner.personaPath = addResource(resources, descriptors, prompt, { kind: 'prompt' });
 }
 
 interface SelectorOwner {
@@ -346,24 +376,69 @@ function getSelectorOwners(step: WorkflowStep): readonly SelectorOwner[] {
   return owners;
 }
 
+function mapMachineCheckScripts(
+  step: AgentWorkflowStep,
+  resolveScript: (path: string, definitionPath: string) => string,
+): void {
+  if (step.machineChecks === undefined) return;
+  step.machineChecks = step.machineChecks.map((check) => {
+    const { definition } = check;
+    if (definition.implementations === undefined) {
+      if (definition.executor.type === 'command' && definition.executor.script !== undefined) {
+        throw new Error('Workflow bundle machine check script requires a directory definition');
+      }
+      return check;
+    }
+    const implementations = definition.implementations.map((implementation) => {
+      const { executor } = implementation;
+      if (executor.type === 'builtin') return implementation;
+      if (typeof executor.script !== 'string' || typeof executor.command !== 'string' || !/^[A-Za-z0-9._-]+$/u.test(executor.command)) {
+        throw new Error(`Workflow bundle machine check "${check.uses}" requires a script and a bare interpreter name`);
+      }
+      return { ...implementation, executor: { ...executor, script: resolveScript(executor.script, definition.sourcePath) } };
+    });
+    return { ...check, definition: { ...definition, implementations } };
+  });
+}
+
+function materializeMachineCheckScript(
+  script: string,
+  sourcePath: string,
+  resources: Map<string, Buffer>,
+  descriptors: ResourceDescriptors,
+): string {
+  const label = 'Workflow bundle machine check script';
+  const extension = extname(script);
+  if (!isPortableScriptExtension(extension)) throw new Error(`${label} has an invalid file extension`);
+  const entry = assertPathSegmentsAreSafe(
+    dirname(sourcePath), script,
+    (_violation, segment) => new Error(`${label} must stay within its definition directory: ${segment}`),
+    { rejectSamePath: true },
+  );
+  if (entry?.isFile() !== true) throw new Error(`${label} must be a regular file: ${script}`);
+  const { bytes } = readVerifiedWorkflowBundleResource(script, label, undefined, entry.size, 0, true);
+  return addResource(resources, descriptors, bytes!, { kind: 'machine-check-script', scriptExtension: extension });
+}
+
 function materializeAgentStep(
   step: AgentWorkflowStep,
   customAgents: ReturnType<typeof loadCustomAgents>,
   projectCwd: string,
   resources: Map<string, Buffer>,
-  resourceKinds: Map<string, BundleManifest['resources'][string]['kind']>,
+  descriptors: ResourceDescriptors,
 ): void {
-  materializePersona(step, customAgents, projectCwd, resources, resourceKinds);
+  materializePersona(step, customAgents, projectCwd, resources, descriptors);
+  mapMachineCheckScripts(step, (script, sourcePath) => materializeMachineCheckScript(script, sourcePath, resources, descriptors));
   for (const { selector } of getSelectorOwners(step)) {
-    materializePersona(selector, customAgents, projectCwd, resources, resourceKinds);
+    materializePersona(selector, customAgents, projectCwd, resources, descriptors);
   }
   if (step.teamLeader !== undefined) {
-    materializePersona(step.teamLeader, customAgents, projectCwd, resources, resourceKinds);
+    materializePersona(step.teamLeader, customAgents, projectCwd, resources, descriptors);
     const partOwner = {
       persona: step.teamLeader.partPersona,
       personaPath: step.teamLeader.partPersonaPath,
     };
-    materializePersona(partOwner, customAgents, projectCwd, resources, resourceKinds);
+    materializePersona(partOwner, customAgents, projectCwd, resources, descriptors);
     step.teamLeader.partPersonaPath = partOwner.personaPath;
   }
   if (step.arpeggio !== undefined) {
@@ -372,15 +447,15 @@ function materializeAgentStep(
     }
     const sourcePath = addResource(
       resources,
-      resourceKinds,
+      descriptors,
       readFileSync(step.arpeggio.sourcePath),
-      'arpeggio-source',
+      { kind: 'arpeggio-source' },
     );
     const templatePath = addResource(
       resources,
-      resourceKinds,
+      descriptors,
       readFileSync(step.arpeggio.templatePath),
-      'prompt',
+      { kind: 'prompt' },
     );
     const merge = step.arpeggio.merge.file === undefined
       ? step.arpeggio.merge
@@ -410,16 +485,16 @@ function materializeWorkflowConfig(
   customAgents: ReturnType<typeof loadCustomAgents>,
   projectCwd: string,
   resources: Map<string, Buffer>,
-  resourceKinds: Map<string, BundleManifest['resources'][string]['kind']>,
+  descriptors: ResourceDescriptors,
 ): WorkflowConfig {
   const cloned = structuredClone(workflow);
   walkSteps(cloned.steps, (step) => {
     if (step.kind === undefined || step.kind === 'agent') {
-      materializeAgentStep(step, customAgents, projectCwd, resources, resourceKinds);
+      materializeAgentStep(step, customAgents, projectCwd, resources, descriptors);
     }
   });
   for (const monitor of cloned.loopMonitors ?? []) {
-    materializePersona(monitor.judge, customAgents, projectCwd, resources, resourceKinds);
+    materializePersona(monitor.judge, customAgents, projectCwd, resources, descriptors);
   }
   return cloned;
 }
@@ -469,7 +544,7 @@ export function prepareWorkflowExecutionBundle(input: {
   ) => string | undefined;
 }): PreparedWorkflowExecutionBundle {
   const resources = new Map<string, Buffer>();
-  const resourceKinds = new Map<string, BundleManifest['resources'][string]['kind']>();
+  const descriptors: ResourceDescriptors = new Map();
   const customAgents = loadCustomAgents();
   const preparedById = new Map<string, PreparedNode>();
   const objects = new Map<string, string>();
@@ -492,7 +567,7 @@ export function prepareWorkflowExecutionBundle(input: {
       customAgents,
       input.projectCwd,
       resources,
-      resourceKinds,
+      descriptors,
     );
     const nodeId = buildNodeId(originalWorkflowRef, config, binding);
     const existing = preparedById.get(nodeId);
@@ -571,10 +646,7 @@ export function prepareWorkflowExecutionBundle(input: {
       originalWorkflowRef: root.originalWorkflowRef,
     },
     nodes: Object.fromEntries([...objectHashByNodeId].sort(([left], [right]) => left.localeCompare(right))),
-    resources: Object.fromEntries([...resources].sort(([left], [right]) => left.localeCompare(right)).map(([hash, bytes]) => [
-      hash,
-      { kind: resourceKinds.get(hash)!, size: bytes.length },
-    ])),
+    resources: Object.fromEntries([...descriptors].sort(([left], [right]) => left.localeCompare(right))),
   };
   return { manifest, objects, resources };
 }
@@ -607,7 +679,7 @@ interface VerifiedWorkflowBundleResource {
 function readVerifiedWorkflowBundleResource(
   path: string,
   label: string,
-  expectedHash: string,
+  expectedResource: { readonly hash: string; readonly format: BundleResourceFormat } | undefined,
   expectedSize: number,
   currentTotalBytes: number,
   loadResources: boolean,
@@ -647,7 +719,7 @@ function readVerifiedWorkflowBundleResource(
     if (!after.isFile() || after.size !== before.size) {
       throw new Error(`${label} changed while it was being read`);
     }
-    if (sha256(bytes) !== expectedHash) {
+    if (expectedResource !== undefined && resourceHash(bytes, expectedResource.format) !== expectedResource.hash) {
       throw new Error(`${label} failed integrity validation`);
     }
     return { size: before.size, bytes };
@@ -673,7 +745,9 @@ function writePreparedBundle(bundleRoot: string, prepared: PreparedWorkflowExecu
     writeFileSync(join(bundleRoot, 'objects', `${hash}.json`), `${encoded}\n`, { mode: 0o600 });
   }
   for (const [hash, bytes] of prepared.resources) {
-    writeFileSync(join(bundleRoot, 'resources', hash), bytes, { mode: 0o600 });
+    const descriptor = prepared.manifest.resources[hash];
+    if (descriptor === undefined) throw new Error(`Workflow bundle resource ${hash} is missing a descriptor`);
+    writeFileSync(join(bundleRoot, 'resources', resourceFileName(hash, descriptor)), bytes, { mode: 0o600 });
   }
   const manifest = canonicalJson(prepared.manifest);
   writeFileSync(join(bundleRoot, 'manifest.json'), `${manifest}\n`, { mode: 0o600 });
@@ -724,17 +798,25 @@ function parseManifest(value: unknown): BundleManifest {
   const resources: Record<string, BundleManifest['resources'][string]> = {};
   for (const [hash, entryValue] of Object.entries(resourcesRaw)) {
     const entry = requireRecord(entryValue, `Workflow bundle resource ${hash}`);
-    requireExactKeys(entry, ['kind', 'size'], `Workflow bundle resource ${hash}`);
-    if (!['prompt', 'arpeggio-source'].includes(entry.kind as string)) {
+    const kind = BUNDLE_RESOURCE_KINDS.find((candidate) => candidate === entry.kind);
+    if (kind === undefined) {
       throw new Error(`Workflow bundle resource ${hash} has invalid kind`);
     }
+    requireExactKeys(entry, kind === 'machine-check-script' ? ['kind', 'size', 'scriptExtension'] : ['kind', 'size'],
+      `Workflow bundle resource ${hash}`);
     if (!Number.isSafeInteger(entry.size) || (entry.size as number) < 0) {
       throw new Error(`Workflow bundle resource ${hash} has invalid size`);
     }
-    resources[requireSha256(hash, 'Workflow bundle resource hash')] = {
-      kind: entry.kind as BundleManifest['resources'][string]['kind'],
-      size: entry.size as number,
-    };
+    const size = entry.size as number;
+    const key = requireSha256(hash, 'Workflow bundle resource hash');
+    if (kind === 'machine-check-script') {
+      if (!isPortableScriptExtension(entry.scriptExtension)) {
+        throw new Error(`Workflow bundle script resource ${hash} has an invalid file extension`);
+      }
+      resources[key] = { kind, size, scriptExtension: entry.scriptExtension };
+    } else {
+      resources[key] = { kind, size };
+    }
   }
   const workflowName = root.workflowName;
   const originalWorkflowRef = root.originalWorkflowRef;
@@ -795,18 +877,19 @@ function parseNode(value: unknown): BundleNodeObject {
 function rebindResourcePath(
   value: unknown,
   key: string,
-  expectedKind: BundleManifest['resources'][string]['kind'],
+  expectedKind: BundleResourceDescriptor['kind'],
   manifest: BundleManifest,
   resourceRoot: string,
   usedResources: Set<string>,
 ): string {
   if (typeof value !== 'string') throw new Error(`Workflow bundle ${key} must be a resource reference`);
   const hash = parseResourceRef(value);
-  if (hash === undefined || manifest.resources[hash]?.kind !== expectedKind) {
+  const descriptor = hash === undefined ? undefined : manifest.resources[hash];
+  if (hash === undefined || descriptor?.kind !== expectedKind) {
     throw new Error(`Workflow bundle ${key} does not reference a declared ${expectedKind} resource`);
   }
   usedResources.add(hash);
-  return join(resourceRoot, hash);
+  return join(resourceRoot, resourceFileName(hash, descriptor));
 }
 
 function rebindWorkflowResourcePaths(
@@ -829,6 +912,14 @@ function rebindWorkflowResourcePaths(
   walkSteps(config.steps, (step) => {
     if (step.kind !== undefined && step.kind !== 'agent') return;
     rebindPersona(step);
+    mapMachineCheckScripts(step, (script) => rebindResourcePath(
+      script,
+      'machine check script',
+      'machine-check-script',
+      manifest,
+      resourceRoot,
+      usedResources,
+    ));
     for (const { selector } of getSelectorOwners(step)) {
       rebindPersona(selector);
     }
@@ -946,7 +1037,7 @@ function loadWorkflowExecutionBundleInternal(
   if (canonicalJson([...actualObjectFiles].sort()) !== canonicalJson([...expectedObjectFiles].sort())) {
     throw new Error('Workflow execution bundle object set does not match manifest');
   }
-  const expectedResourceFiles = new Set(Object.keys(manifest.resources));
+  const expectedResourceFiles = new Set(Object.entries(manifest.resources).map(([hash, descriptor]) => resourceFileName(hash, descriptor)));
   const actualResourceFiles = new Set(readdirSync(runPaths.workflowBundleResourcesAbs));
   if (canonicalJson([...actualResourceFiles].sort()) !== canonicalJson([...expectedResourceFiles].sort())) {
     throw new Error('Workflow execution bundle resource set does not match manifest');
@@ -954,11 +1045,11 @@ function loadWorkflowExecutionBundleInternal(
   const resources = new Map<string, Buffer>();
   let resourceBytes = 0;
   for (const [hash, descriptor] of Object.entries(manifest.resources)) {
-    const path = join(runPaths.workflowBundleResourcesAbs, hash);
+    const path = join(runPaths.workflowBundleResourcesAbs, resourceFileName(hash, descriptor));
     const verified = readVerifiedWorkflowBundleResource(
       path,
       `Workflow bundle resource ${hash}`,
-      hash,
+      { hash, format: descriptor },
       descriptor.size,
       resourceBytes,
       loadResources,

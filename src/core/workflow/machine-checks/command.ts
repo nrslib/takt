@@ -134,7 +134,9 @@ async function executeCommandMachineCheck(input: CommandMachineCheckInput): Prom
   let command: ParsedCommand;
   let executablePath: string;
   try {
-    command = parseCommand(input.executor.command);
+    command = input.executor.script === undefined
+      ? parseCommand(input.executor.command)
+      : { executable: input.executor.command, args: [input.executor.script] };
     executablePath = resolveMachineCheckExecutable(command.executable, input.projectRoot, cwd, env);
     if (!statSync(cwd).isDirectory()) throw new Error(`Machine check cwd is not a directory: ${cwd}`);
   } catch (error) {

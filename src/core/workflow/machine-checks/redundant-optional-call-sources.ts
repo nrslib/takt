@@ -18,6 +18,10 @@ const SCRIPT_KINDS: Readonly<Record<string, ScriptKind | undefined>> = {
   '.cts': 'TS',
 };
 
+export function isRedundantOptionalCallSourceExtension(extension: string): boolean {
+  return Object.hasOwn(SCRIPT_KINDS, extension);
+}
+
 export function fingerprintRedundantOptionalCallSources(
   scope: Extract<TaskReviewScope, { kind: 'collected' }>,
   inspect?: (path: string, contents: Buffer, kind: ScriptKind) => void,

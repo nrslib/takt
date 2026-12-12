@@ -7,7 +7,7 @@ import type { StructuredCaller } from '../agents/structured-caller.js';
 import type { MachineCheckEnforcement, MachineCheckEvidence, MachineCheckOnExhausted, ResolvedMachineCheck, WorkflowConfig, WorkflowResumePoint, WorkflowStep } from '../core/models/index.js';
 import type { StepProviderInfo, WorkflowEvents } from '../core/workflow/types.js';
 import { MachineCheckAttemptTracker, machineCheckIdFingerprint, machineCheckOpaqueId } from '../core/workflow/machine-checks/attempts.js';
-import { expandMachineCheckDirectives } from '../core/workflow/machine-checks/directives.js';
+import { resolveMachineCheckDirectives } from '../core/workflow/machine-checks/directives.js';
 import { renderMachineCheckReviewResults } from '../core/workflow/machine-checks/review-results.js';
 import { findMachineCheckExecutable, resolveMachineCheckExecutable } from '../core/workflow/machine-checks/executable.js';
 import { readMachineCheckEvidenceHistory, reserveMachineCheckAttempt, writeMachineCheckInput } from '../core/workflow/machine-checks/evidence.js';
@@ -126,7 +126,7 @@ function makeCheck(
   maxAttempts = 2,
   applicability: ResolvedMachineCheck['definition']['applicability'] = {},
   onExhausted: MachineCheckOnExhausted = 'abort',
-): ResolvedMachineCheck {
+): ResolvedMachineCheck & { definition: Extract<ResolvedMachineCheck['definition'], { executor: object }> } {
   return {
     uses: 'project/existing-script',
     enforcement,
@@ -340,6 +340,7 @@ function instructionReviewView(instruction: string) {
       attempts: MachineCheckEvidence[];
       latest_result: MachineCheckEvidence;
       verified_current_source?: true;
+      verified_source_extensions?: readonly string[];
     }>;
     previous_results: MachineCheckEvidence[];
   };
@@ -2317,6 +2318,9 @@ steps:
     expect(vi.mocked(runReportPhase).mock.calls[0]?.[2].machineCheckEvidence).toEqual([advisoryFinding]);
     const workCalls = vi.mocked(runAgent).mock.calls;
     expect(workCalls).toHaveLength(2);
+    const details = config.steps[0]!.machineChecks![0]!.definition.guidance!.localized.en!;
+    expect(workCalls[1]![1]).toContain(details.common);
+    expect(workCalls[1]![1]).toContain(details.languages.typescript!);
     const reviewView = instructionReviewView(workCalls[1]![1]);
     expect(reviewView.current_results).toEqual([
       { check_id: 'ai-antipattern/redundant-optional-call', status: 'NOT_RUN', attempts: [] },
@@ -2362,17 +2366,24 @@ steps:
     const checked = makeStep('edit', {
       edit: true, machineChecks: [check], rules: [makeRule('done', 'review-before')],
     });
-    const policy = expandMachineCheckDirectives({
-      content: `Review whether omitted arguments change behavior.\n\n{{machine_check:${check.uses}}}`,
+    const guidance = check.definition.guidance!;
+    const common = guidance.localized.en!.common;
+    const jsTs = guidance.localized.en!.languages.typescript!;
+    const policy = resolveMachineCheckDirectives({
+      content: `{{machine_check:${check.uses}}}`,
       sourceLabel: 'review policy',
-      language: 'en',
-      assertKnown: (uses) => expect(uses).toBe(check.uses),
+      assertKnown: (uses) => {
+        expect(uses).toBe(check.uses);
+        return guidance;
+      },
     });
     const reviewBefore = makeStep('review-before', {
+      edit: false,
       policyContents: [policy], rules: [makeRule('done', 'revise')],
     });
-    const revise = makeStep('revise', { edit: true, rules: [makeRule('done', 'review-after')] });
+    const revise = makeStep('revise', { edit: true, policyContents: [policy], rules: [makeRule('done', 'review-after')] });
     const reviewAfter = makeStep('review-after', {
+      edit: false,
       policyContents: [policy], rules: [makeRule('done', 'COMPLETE')],
     });
     engine = new WorkflowEngine({
@@ -2395,7 +2406,7 @@ steps:
     mockRuleEvaluation.mockReturnValue({ index: 0, method: 'auto_select' });
 
     expect((await engine.run()).status).toBe('completed');
-    const [, before, , after] = vi.mocked(runAgent).mock.calls.map(([, prompt]) => prompt);
+    const [, before, writing, after] = vi.mocked(runAgent).mock.calls.map(([, prompt]) => prompt);
     const initialResult = instructionReviewView(before!).upstream_results?.[0];
     expect(initialResult).toMatchObject({
       check_id: check.uses, status: 'PASS', verified_current_source: true,
@@ -2406,20 +2417,140 @@ steps:
       resultPath: expect.stringContaining('/result.json'),
     });
     expect(readResult(initialResult!.latest_result.inputPath!).changed_files).toContain('input.ts');
-    expect(before).toContain('See changed_files in inputPath for the task diff.');
-    expect(before).not.toContain('Review NOT RUN, NOT_APPLICABLE');
-    expect(before).toContain('Review whether omitted arguments change behavior.');
+    expect(before).toContain(`Machine Checked（id: ${check.uses}） — .ts`);
+    expect(before).not.toContain(jsTs);
+    expect(before?.split('Match the policy’s Machine Checked ID to check_id below.')).toHaveLength(2);
+    expect(before).toContain(common);
+    expect(writing).toContain(jsTs);
+    expect(writing).not.toContain('Machine Checked（id:');
     expect(initialResult?.latest_result).not.toHaveProperty('sourceFingerprint');
-    const { verified_current_source: _verified, ...historicalResult } = initialResult!;
+    const { verified_current_source: _verified, verified_source_extensions: _extensions, ...historicalResult } = initialResult!;
     expect(instructionReviewView(after!).upstream_results).toEqual([historicalResult]);
-    expect(after).toContain('Review NOT RUN, NOT_APPLICABLE');
-    expect(after).toContain('Review whether omitted arguments change behavior.');
+    expect(after).toContain(jsTs);
+    expect(after).not.toContain('Machine Checked（id:');
+    expect(after).toContain(common);
     const { attempts } = readSummary();
     expect(attempts).toHaveLength(1);
     const fingerprint = attempts[0]?.source_fingerprint;
     expect(fingerprint).toEqual(expect.any(String));
     expect(before).not.toContain(fingerprint);
     expect(after).not.toContain(fingerprint);
+  });
+
+  it('skips unused language gates and keeps guidance for the unmatched diff', async () => {
+    writeFileSync(join(cwd, 'input.ts'), 'export const value = 1;\n');
+    writeFileSync(join(cwd, 'input.py'), 'def save(value):\n    return value\n');
+    const builtin = makeBuiltinCheck();
+    const check: ResolvedMachineCheck = {
+      ...builtin,
+      definition: {
+        ...builtin.definition,
+        applicability: { tools: { all: ['takt-machine-check-fixture-missing-tool'] } },
+      },
+    };
+    const guidance = check.definition.guidance!;
+    const policy = resolveMachineCheckDirectives({
+      content: `{{machine_check:${check.uses}}}`,
+      sourceLabel: 'review policy',
+      assertKnown: (uses) => {
+        expect(uses).toBe(check.uses);
+        return guidance;
+      },
+    });
+    const edit = makeStep('edit', { edit: true, machineChecks: [check], rules: [makeRule('done', 'review')] });
+    const review = makeStep('review', { edit: false, policyContents: [policy], rules: [makeRule('done', 'COMPLETE')] });
+    engine = new WorkflowEngine({
+      name: 'check-out-of-scope',
+      maxSteps: 4,
+      initialStep: edit.name,
+      steps: [edit, review],
+    }, cwd, 'Review the changes', { projectCwd: cwd, provider: 'mock', reportDirName: 'machine-checks' });
+    mockRuleEvaluation.mockReturnValue({ index: 0, method: 'auto_select' });
+
+    expect((await engine.run()).status).toBe('completed');
+    const prompt = vi.mocked(runAgent).mock.calls[1]![1];
+    expect(instructionReviewView(prompt).upstream_results?.[0]).toMatchObject({
+      check_id: check.uses,
+      status: 'NOT_APPLICABLE',
+    });
+    expect(prompt).toContain(guidance.localized.en!.languages.python!);
+    expect(prompt).not.toContain(guidance.localized.en!.languages.typescript!);
+    expect(prompt).not.toContain('Machine Checked（id:');
+  });
+
+  it('routes a mixed diff to separate implementations and keeps guidance where source proof is unavailable', async () => {
+    const uses = 'project/mixed';
+    const dir = join(cwd, '.takt', 'checks', uses);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'check.yaml'), `
+name: ${uses}
+implementations:
+  - languages: [javascript, typescript]
+    executor: {type: builtin, check: redundant_optional_call}
+  - languages: [python]
+    executor: {type: command, interpreter: node, script: check.mjs}
+guidance:
+  en:
+    common: common.md
+    languages:
+      javascript: js-ts.md
+      typescript: js-ts.md
+      python: python.md
+defaults: {scope: task_diff}
+`);
+    writeFileSync(join(dir, 'check.mjs'), `
+import { readFileSync } from 'node:fs';
+const input = JSON.parse(readFileSync(process.env.TAKT_MACHINE_CHECK_INPUT, 'utf8'));
+if (input.repository_root !== process.cwd() || input.changed_files.join(',') !== 'source.py') process.exit(7);
+console.log('Python executor inspected source.py');
+`);
+    writeFileSync(join(dir, 'common.md'), 'Preserve the behavior of omitted arguments.');
+    writeFileSync(join(dir, 'js-ts.md'), 'JS/TS scoped example.');
+    writeFileSync(join(dir, 'python.md'), 'Python scoped example.');
+    git('add', '.takt/checks');
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'define check');
+    writeFileSync(join(cwd, 'source.py'), 'def save(value):\n    return value\n');
+    const lockedRegistry = new MachineCheckRegistry({ projectRoot: cwd, customCommandsAllowed: false });
+    expect(() => lockedRegistry.resolve({ uses })).toThrow(/disabled by default/);
+    const registry = new MachineCheckRegistry({ projectRoot: cwd, customCommandsAllowed: true });
+    const check = registry.resolve({ uses });
+    const policy = resolveMachineCheckDirectives({
+      content: `{{machine_check:${uses}}}`,
+      sourceLabel: 'review policy',
+      assertKnown: (id) => registry.assertDirectiveAllowed(id),
+    });
+    const edit = makeStep('edit', { edit: true, machineChecks: [check], rules: [makeRule('done', 'review')] });
+    const review = makeStep('review', { edit: false, policyContents: [policy], rules: [makeRule('done', 'COMPLETE')] });
+    engine = new WorkflowEngine({
+      name: 'check-mixed-language-diff',
+      maxSteps: 4,
+      initialStep: edit.name,
+      steps: [edit, review],
+    }, cwd, 'Review the changes', { projectCwd: cwd, provider: 'mock', reportDirName: 'machine-checks' });
+    mockRuleEvaluation.mockReturnValue({ index: 0, method: 'auto_select' });
+
+    expect((await engine.run()).status, lastAbortReason).toBe('completed');
+
+    const { attempts } = readSummary();
+    expect(attempts).toHaveLength(1);
+    const result = readResult(attempts[0]!.result);
+    expect(result).toMatchObject({
+      status: 'PASS',
+      implementations: [
+        { languages: ['javascript', 'typescript'], status: 'PASS', input: 'input-1.json' },
+        { languages: ['python'], status: 'PASS', input: 'input-2.json' },
+      ],
+    });
+    const attemptDir = dirname(attempts[0]!.result);
+    expect(readResult(join(attemptDir, 'input-1.json')).changed_files).toEqual(['input.ts']);
+    expect(readResult(join(attemptDir, 'input-2.json')).changed_files).toEqual(['source.py']);
+    const [editPrompt, reviewPrompt] = vi.mocked(runAgent).mock.calls.map(([, prompt]) => prompt);
+    expect(editPrompt).toContain('JS/TS scoped example.');
+    expect(editPrompt).toContain('Python scoped example.');
+    expect(reviewPrompt).toContain('Preserve the behavior of omitted arguments.');
+    expect(reviewPrompt).toContain(`Machine Checked（id: ${uses}） — .ts`);
+    expect(reviewPrompt).not.toContain('JS/TS scoped example.');
+    expect(reviewPrompt).toContain('Python scoped example.');
   });
 
   it.each(['agent', 'workflow_call'] as const)(
@@ -2766,6 +2897,7 @@ steps:
     expect(view.upstream_results).toEqual([{
       check_id: check.uses, status: 'PASS', attempts: [savedChildAttempt], latest_result: savedChildAttempt,
       verified_current_source: true,
+      verified_source_extensions: expect.arrayContaining(['.ts']),
     }]);
     expect(view.previous_results).toEqual([expect.objectContaining({ resultPath: parentEvidence!.result })]);
   });
@@ -3251,17 +3383,12 @@ export function run(input: string, format?: string): void {
     ]);
   });
 
-  it('uses the public check ID in the snapshot of fixed and selected dynamic policies', async () => {
+  it('masks the ID in a previously expanded dynamic policy snapshot', async () => {
     const secret = 'fixture-selected-policy-secret';
     const uses = `project/${secret}`;
     const alias = machineCheckOpaqueId(machineCheckIdFingerprint(uses));
     const fixedPolicy = 'Review the source.\n'.repeat(120);
-    const policy = expandMachineCheckDirectives({
-      content: `{{machine_check:${uses}}}`,
-      sourceLabel: 'selected review policy',
-      language: 'en',
-      assertKnown: (id) => expect(id).toBe(uses),
-    });
+    const policy = { content: `### Machine check coordination: ${uses}`, machineCheckIds: [uses] };
     const runPaths = buildRunPaths(cwd, 'machine-checks');
     const originalSecrets = getExecutionSecrets();
     onTestFinished(() => setExecutionSecrets(originalSecrets));
