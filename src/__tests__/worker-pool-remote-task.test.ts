@@ -1,8 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { rm } from 'node:fs/promises';
 import { RemoteTaskLifecycle } from '../infra/task/remoteTaskLifecycle.js';
 import { TaskStore } from '../infra/task/store.js';
 import { remoteExecutionDirectory } from '../infra/task/remoteExecutionStore.js';
@@ -16,6 +14,10 @@ import { TaskStoppedError } from '../infra/task/taskStop.js';
 import { deferred } from './helpers/controlledDaemon.js';
 
 const doubles = vi.hoisted(() => ({ git: vi.fn(), text: vi.fn(), sequence: vi.fn(), sha: vi.fn(), goal: vi.fn(), event: vi.fn(), updateGoal: vi.fn() }));
+vi.mock('node:fs/promises', async (original) => ({
+  ...await original<typeof import('node:fs/promises')>(),
+  rm: vi.fn(async () => {}),
+}));
 vi.mock('../infra/goals/git-command.js', () => ({ runGoalGit: doubles.git, resolveGoalBranchSha: doubles.sha, goalGitText: doubles.text }));
 vi.mock('../infra/task/remoteExecutionStore.js', async (original) => ({
   ...await original<typeof import('../infra/task/remoteExecutionStore.js')>(),
@@ -45,28 +47,25 @@ beforeEach(() => {
 });
 afterEach(() => { vi.restoreAllMocks(); });
 
-function fixture(previousGeneration = 0, cwd = '/project', prepareInput = vi.fn<(task: unknown, id: string) => void>()) {
+function fixture(previousGeneration = 0) {
   let state: TasksFileData = TasksFileSchema.parse({ tasks: [{ name: 'T', content: 'work', goal_id: goalRecord().id,
     status: 'pending', started_at: null, completed_at: null, created_at: '2026-11-13T00:00:00Z',
     ...(previousGeneration === 0 ? {} : { assignment_generation: previousGeneration }) }] });
-  const store = new TaskStore(cwd);
+  const store = new TaskStore('/project');
   vi.spyOn(store, 'read').mockImplementation(() => structuredClone(state));
   vi.spyOn(store, 'update').mockImplementation((mutate) => {
     const result = mutate(structuredClone(state));
     if (result !== undefined) state = TasksFileSchema.parse(result);
     return structuredClone(state);
   });
-  const lifecycle = new RemoteTaskLifecycle(cwd, store, prepareInput, (push) => push());
+  const prepareInput = vi.fn<(_task: unknown, executionId: string) => void>();
+  const lifecycle = new RemoteTaskLifecycle('/project', store, prepareInput, (push) => push());
   const claim = { kind: 'claim' as const, taskName: 'T', workerId: 'w1', registrationGeneration: randomUUID(), requestId: 'r1', leaseExpiresAt: 60_000 };
-  return { lifecycle, claim, store, state: () => state };
+  return { lifecycle, claim, store, prepareInput, state: () => state };
 }
 
 it('uses the new limit when an in-progress push resumes before publishing the claim', async () => {
-  const cwd = mkdtempSync(join(tmpdir(), 'takt-remote-claim-'));
-  const prepareInput = vi.fn((_task, executionId: string) => {
-    mkdirSync(remoteExecutionDirectory(cwd, executionId), { recursive: true });
-  });
-  const f = fixture(0, cwd, prepareInput);
+  const f = fixture();
   f.store.update((current) => ({ tasks: [...current.tasks, { ...current.tasks[0]!, name: 'running-goal',
     status: 'running', started_at: '2026-11-13T00:00:00Z' }] }));
   const pushStarted = deferred<void>();
@@ -82,17 +81,17 @@ it('uses the new limit when an in-progress push resumes before publishing the cl
   const claim = f.lifecycle.request(f.claim, () => limit);
   try {
     await pushStarted.promise;
-    const directory = remoteExecutionDirectory(cwd, prepareInput.mock.calls[0]![1]);
-    expect(existsSync(directory)).toBe(true);
+    expect(f.prepareInput).toHaveBeenCalledOnce();
+    const directory = remoteExecutionDirectory('/project', f.prepareInput.mock.calls[0]![1]);
+    expect(rm).not.toHaveBeenCalled();
     limit = 1;
     releasePush.resolve();
     await expect(claim).resolves.toEqual({ kind: 'claim', assignment: null });
     expect(f.state().tasks.find((task) => task.name === f.claim.taskName)?.status).toBe('pending');
-    expect(existsSync(directory)).toBe(false);
+    expect(rm).toHaveBeenCalledExactlyOnceWith(directory, { recursive: true, force: true });
   } finally {
     releasePush.resolve();
     await claim.catch(() => {});
-    rmSync(cwd, { recursive: true, force: true });
   }
 });
 
