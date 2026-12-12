@@ -231,9 +231,10 @@ export function WorkflowEditorPage({ headingRef, visible }: {
             </div>
             {fileError !== '' && <p role="alert">{fileError}</p>}
             {savedNotice && <p role="status">保存しました。</p>}
-            {fileError !== '' && (saved === undefined || conflict) && <button type="button" onClick={(event) => {
-              requestChange({ kind: 'reload' }, `${target.file} を読み直しますか？`, event.currentTarget);
-            }}>読み直す</button>}
+            {fileError !== '' && (saved === undefined || conflict) && <button type="button" disabled={selectedProjectUnavailable}
+              onClick={(event) => {
+                requestChange({ kind: 'reload' }, `${target.file} を読み直しますか？`, event.currentTarget);
+              }}>読み直す</button>}
           </header>
           {saved === undefined && fileError === '' && <p role="status">読み込んでいます…</p>}
           {saved !== undefined && (mode === 'fields' && canUseFields

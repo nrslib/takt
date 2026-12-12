@@ -64,8 +64,12 @@ export function DashboardNavigation({ current, managers, chatTarget, unread, inq
 
   const viewerLink = <a className="viewer-link" href="/viewer">旧Viewerを開く</a>;
   const workflowButton = <button type="button" className="workflow-nav-button"
-    aria-current={current === 'workflow' ? 'page' : undefined} onClick={() => {
-      if (compactChats.current !== null) compactChats.current.open = false;
+    aria-current={current === 'workflow' ? 'page' : undefined} onClick={(event) => {
+      const menu = compactChats.current;
+      if (menu?.open) {
+        menu.open = false;
+        if (current === 'workflow' && menu.contains(event.currentTarget)) menu.querySelector('summary')?.focus();
+      }
       onWorkflow();
     }}><NavigationLabel label="Workflow" /></button>;
   const toggleLabel = collapsed ? 'サイドメニューを展開' : 'サイドメニューを折りたたむ';

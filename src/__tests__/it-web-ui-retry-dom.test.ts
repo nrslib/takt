@@ -874,9 +874,16 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await page.getByRole('button', { name: 'candidate.yaml', exact: true }).waitFor();
       await page.getByRole('button', { name: 'Chat', exact: true }).click();
       await page.setViewportSize({ width: 320, height: 321 });
-      await page.getByText('会話先', { exact: true }).click();
-      await page.getByRole('button', { name: 'Workflow', exact: true }).click();
+      const compactMenu = page.getByText('会話先', { exact: true });
+      const compactWorkflow = page.getByRole('button', { name: 'Workflow', exact: true });
+      await compactMenu.click();
+      await compactWorkflow.click();
+      await page.getByRole('heading', { name: 'Workflow', exact: true }).and(page.locator(':focus')).waitFor();
       await candidate.waitFor();
+      await compactMenu.click();
+      await compactWorkflow.press('Enter');
+      await compactWorkflow.waitFor({ state: 'hidden' });
+      await compactMenu.and(page.locator(':focus')).waitFor();
     } finally {
       await closeBrowserFixture(browser, server);
       rmSync(directory, { recursive: true, force: true });
@@ -959,7 +966,13 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await page.getByRole('button', { name: 'project.yaml', exact: true }).click();
       await page.getByRole('button', { name: 'YAML', exact: true }).click();
       const projectDraft = 'name: project\n# unsaved project\n';
+      const external = 'name: project\n# saved externally\n';
       await yaml.fill(projectDraft);
+      writeFileSync(join(projectWorkflows, 'project.yaml'), external);
+      await page.getByRole('button', { name: '保存', exact: true }).click();
+      const reload = page.getByRole('button', { name: '読み直す', exact: true });
+      await reload.waitFor();
+      expect(await reload.isEnabled()).toBe(true);
       await chat.click();
       renameSync(projectDirectory, unavailableDirectory);
       await workflow.click();
@@ -967,6 +980,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await unavailable.waitFor({ state: 'attached' });
       expect(await picker.inputValue()).toBe(project.id);
       expect(await unavailable.isDisabled()).toBe(true);
+      expect(await reload.isDisabled()).toBe(true);
       await picker.selectOption('');
       await confirmation.waitFor();
       expect(await picker.inputValue()).toBe(project.id);
@@ -977,7 +991,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await discard.click();
       expect(await picker.inputValue()).toBe('');
       await page.getByRole('button', { name: 'alpha.yaml', exact: true }).waitFor();
-      expect(readFileSync(join(unavailableDirectory, '.takt', 'workflows', 'project.yaml'), 'utf8')).toBe('name: project\n');
+      expect(readFileSync(join(unavailableDirectory, '.takt', 'workflows', 'project.yaml'), 'utf8')).toBe(external);
     } finally {
       refresh.release();
       await closeBrowserFixture(browser, server);
