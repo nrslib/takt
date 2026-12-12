@@ -17,6 +17,7 @@ export async function checkManagedProviders(providers: Iterable<string>, confirm
     signal?.throwIfAborted();
     const state = await inspectProviderInstallation(provider);
     if (state.state === 'ready') continue;
+    if (state.state === 'incompatible') throw state.cause;
     if (confirm === undefined) {
       if (state.state === 'missing') throw new ManagedProviderInstallRequiredError(provider, state.cause);
       warnStaleProvider(provider);

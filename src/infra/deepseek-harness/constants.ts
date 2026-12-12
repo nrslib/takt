@@ -14,3 +14,18 @@ export function isSupportedDeepSeekHarnessNodeVersion(version: string): boolean 
   const valid = semver.valid(version);
   return valid !== null && semver.satisfies(valid, DEEPSEEK_HARNESS_NODE_RANGE);
 }
+
+export class DeepSeekHarnessUnsupportedNodeError extends Error {
+  constructor(version: string = process.version) {
+    super(
+      `DeepSeek Harness ${DEEPSEEK_HARNESS_SDK_VERSION} requires Node ${DEEPSEEK_HARNESS_NODE_RANGE}; current version is ${version}. Upgrade Node to a supported version before installing or using DeepSeek Harness.`,
+    );
+    this.name = 'DeepSeekHarnessUnsupportedNodeError';
+  }
+}
+
+export function assertSupportedDeepSeekHarnessNodeVersion(version: string = process.version): void {
+  if (!isSupportedDeepSeekHarnessNodeVersion(version)) {
+    throw new DeepSeekHarnessUnsupportedNodeError(version);
+  }
+}

@@ -23,10 +23,10 @@ import { assertSupportedDeepSeekHarnessPlatform } from './platform.js';
 import { resolveManagedNpmCommand } from './npm-command.js';
 import { warnStaleProvider } from '../managed-providers/messages.js';
 import {
-  DEEPSEEK_HARNESS_NODE_RANGE,
+  assertSupportedDeepSeekHarnessNodeVersion,
+  DeepSeekHarnessUnsupportedNodeError,
   DEEPSEEK_HARNESS_RUNTIME_VERSION,
   DEEPSEEK_HARNESS_SDK_VERSION,
-  isSupportedDeepSeekHarnessNodeVersion,
 } from './constants.js';
 import type { ManagedDeepSeekLlm, ManagedDeepSeekSdk } from './sdk-types.js';
 
@@ -83,11 +83,6 @@ function sha256(content: Buffer): string {
 }
 
 async function readAssets(paths: { manifestPath: string; lockPath: string }, installed = false): Promise<ManagedAssets> {
-  if (!isSupportedDeepSeekHarnessNodeVersion(process.version)) {
-    throw new Error(
-      `DeepSeek Harness ${DEEPSEEK_HARNESS_SDK_VERSION} requires Node ${DEEPSEEK_HARNESS_NODE_RANGE}; current version is ${process.version}. Upgrade Node to a supported version before installing or using DeepSeek Harness.`,
-    );
-  }
   let manifestBytes: Buffer;
   let lockBytes: Buffer;
   try {
@@ -285,6 +280,14 @@ async function verifyInstallation(directory: string, assets: ManagedAssets): Pro
   }
 }
 
+async function verifyInstalledGeneration(directory: string, bundled: ManagedAssets): Promise<void> {
+  const installed = await readAssets({ manifestPath: join(directory, 'package.json'), lockPath: join(directory, 'package-lock.json') }, true);
+  if (installed.manifestSha256 === bundled.manifestSha256 && installed.lockSha256 === bundled.lockSha256) {
+    assertSupportedDeepSeekHarnessNodeVersion();
+  }
+  await verifyInstallation(directory, installed);
+}
+
 export async function getReadyDeepSeekHarnessPackageDirectory(): Promise<string> {
   assertSupportedDeepSeekHarnessPlatform();
   const paths = getDeepSeekHarnessManagedPackagePaths();
@@ -300,7 +303,7 @@ export async function getReadyDeepSeekHarnessPackageDirectory(): Promise<string>
       ]);
       if (journal === undefined && pending === undefined) {
         const directory = await resolveCurrentDirectory(paths.current, paths.root);
-        await verifyInstallation(directory, await readAssets({ manifestPath: join(directory, 'package.json'), lockPath: join(directory, 'package-lock.json') }, true));
+        await verifyInstalledGeneration(directory, assets);
         return directory;
       }
       await runPrivateFileExclusiveAsync(
@@ -312,10 +315,10 @@ export async function getReadyDeepSeekHarnessPackageDirectory(): Promise<string>
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
     const directory = await resolveCurrentDirectory(paths.current, paths.root);
-    await verifyInstallation(directory, await readAssets({ manifestPath: join(directory, 'package.json'), lockPath: join(directory, 'package-lock.json') }, true));
+    await verifyInstalledGeneration(directory, assets);
     return directory;
   } catch (error) {
-    if (error instanceof DeepSeekHarnessInstallRequiredError) throw error;
+    if (error instanceof DeepSeekHarnessInstallRequiredError || error instanceof DeepSeekHarnessUnsupportedNodeError) throw error;
     throw new DeepSeekHarnessInstallRequiredError();
   }
 }
@@ -333,11 +336,14 @@ async function isStaleInstallation(directory: string): Promise<boolean> {
   return installed.manifestSha256 !== bundled.manifestSha256 || installed.lockSha256 !== bundled.lockSha256;
 }
 
-export async function inspectDeepSeekHarnessInstallation(): Promise<{ state: 'ready' | 'stale' | 'missing'; directory?: string; cause?: unknown }> {
+export async function inspectDeepSeekHarnessInstallation(): Promise<{ state: 'ready' | 'stale' | 'missing' | 'incompatible'; directory?: string; cause?: unknown }> {
   try {
     const directory = await getReadyDeepSeekHarnessPackageDirectory();
     return { state: await isStaleInstallation(directory) ? 'stale' : 'ready', directory };
-  } catch (cause) { return { state: 'missing', cause }; }
+  } catch (cause) {
+    if (cause instanceof DeepSeekHarnessUnsupportedNodeError) return { state: 'incompatible', cause };
+    return { state: 'missing', cause };
+  }
 }
 
 export async function loadManagedDeepSeekHarnessModules(): Promise<ManagedDeepSeekHarnessModules> {
@@ -561,6 +567,7 @@ async function installLocked(paths: ReturnType<typeof getDeepSeekHarnessManagedP
 }
 
 export async function installDeepSeekHarness(options: DeepSeekHarnessInstallOptions = {}): Promise<void> {
+  assertSupportedDeepSeekHarnessNodeVersion();
   assertSupportedDeepSeekHarnessPlatform();
   const paths = getDeepSeekHarnessManagedPackagePaths();
   const assetPaths = options.assetPaths ?? {

@@ -39,7 +39,7 @@ import type {
   DeepSeekHarnessProviderOptions,
   DeepSeekReasoningEffort,
 } from '../../core/models/workflow-types.js';
-import { DEEPSEEK_HARNESS_DEFAULT_CREDENTIAL_REFERENCE, DEEPSEEK_HARNESS_DEFAULT_MODEL } from './constants.js';
+import { DEEPSEEK_HARNESS_DEFAULT_CREDENTIAL_REFERENCE, DEEPSEEK_HARNESS_DEFAULT_MODEL, DeepSeekHarnessUnsupportedNodeError } from './constants.js';
 import { assertSupportedDeepSeekHarnessPlatform } from './platform.js';
 import {
   DeepSeekHarnessInstallRequiredError,
@@ -1617,6 +1617,9 @@ function failureDetail(
     return createProviderErrorFailure(deepSeekCleanupBlockedMessage());
   }
   if (error instanceof DeepSeekHarnessInstallRequiredError) {
+    return createProviderErrorFailure(error.message);
+  }
+  if (error instanceof DeepSeekHarnessUnsupportedNodeError) {
     return createProviderErrorFailure(error.message);
   }
   if (isAbortSignalAborted(options.abortSignal) || (error instanceof Error && error.name === 'AbortError')) {

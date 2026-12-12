@@ -210,7 +210,9 @@ program
     try {
       for (const target of provider === undefined ? MANAGED_PROVIDERS : [provider]) {
         controller.signal.throwIfAborted();
-        if ((await inspectProviderInstallation(target)).state === 'stale') await installProvider(target, { signal: controller.signal });
+        const inspected = await inspectProviderInstallation(target);
+        if (inspected.state === 'incompatible') throw inspected.cause;
+        if (inspected.state === 'stale') await installProvider(target, { signal: controller.signal });
       }
     } catch (error) {
       if (interrupted === undefined) throw error;

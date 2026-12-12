@@ -15,7 +15,7 @@ interface Manifest { name: string; dependencies: Record<string, string> }
 interface Assets { manifest: Manifest; manifestBytes: Buffer; lockBytes: Buffer }
 interface ReadyRecord { manifestSha256: string; lockSha256: string; files: Record<string, string> }
 export interface ManagedProviderInstallation {
-  state: 'missing' | 'stale' | 'ready';
+  state: 'missing' | 'stale' | 'ready' | 'incompatible';
   directory?: string;
   cause?: unknown;
   entries?: string[];

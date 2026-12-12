@@ -13,9 +13,11 @@ import {
   DeepSeekHarnessInstallRequiredError,
   getDeepSeekHarnessManagedPackagePaths,
   getReadyDeepSeekHarnessPackageDirectory,
+  inspectDeepSeekHarnessInstallation,
   installDeepSeekHarness,
   loadManagedDeepSeekHarnessModules,
 } from '../infra/deepseek-harness/managed-package.js';
+import { DEEPSEEK_HARNESS_NODE_RANGE, DeepSeekHarnessUnsupportedNodeError } from '../infra/deepseek-harness/constants.js';
 import { callDeepSeekHarness } from '../infra/deepseek-harness/index.js';
 import { isSupportedDeepSeekHarnessPlatform } from '../infra/deepseek-harness/platform.js';
 import { createConversationSession } from '../features/interactive/conversationSession.js';
@@ -38,7 +40,7 @@ import * as lineEditor from '../features/interactive/lineEditor.js';
 import { runConversationLoop } from '../features/interactive/conversationLoop.js';
 import { createTuiConversation } from '../features/tui/tuiConversation.js';
 import { inspectManagedProvider, managedModulePath } from '../infra/managed-providers/package.js';
-import { loadManagedSdk } from '../infra/managed-providers/loader.js';
+import { loadManagedSdk, requireProviderInstallation } from '../infra/managed-providers/loader.js';
 import { MANAGED_MODULES } from '../infra/managed-providers/definitions.js';
 import { persistFailedTaskRetry } from '../features/tasks/taskRetryPersistence.js';
 import { createAssistantConversationPlan } from '../features/interactive/conversationPlan.js';
@@ -265,6 +267,16 @@ async function waitForFile(path: string, child?: ReturnType<typeof spawn>, getEr
   throw new Error(`Timed out waiting for ${path}`);
 }
 
+async function withStubbedNodeVersion<T>(version: string, run: () => Promise<T>): Promise<T> {
+  const descriptor = Object.getOwnPropertyDescriptor(process, 'version');
+  Object.defineProperty(process, 'version', { value: version });
+  try {
+    return await run();
+  } finally {
+    if (descriptor) Object.defineProperty(process, 'version', descriptor);
+  }
+}
+
 async function makeOldDeepSeekInstallation(): Promise<string> {
   await installDeepSeekHarness({ npmPath: fakeNpmPath });
   const directory = await getReadyDeepSeekHarnessPackageDirectory();
@@ -300,7 +312,7 @@ async function makeOldDeepSeekInstallation(): Promise<string> {
   return directory;
 }
 
-async function runManagedCli(args: string[], platform?: 'win32', timeoutMs = 15_000): Promise<{ code: number | null; output: string }> {
+async function runManagedCli(args: string[], platform?: 'win32', timeoutMs = 15_000, nodeVersion?: string): Promise<{ code: number | null; output: string }> {
   if (args[0] === 'update') {
     const help = await runManagedCli(['--help'], platform);
     if (!/^\s+update(?:\s|\[)/mu.test(help.output)) throw new Error('takt update is not registered');
@@ -322,7 +334,8 @@ async function runManagedCli(args: string[], platform?: 'win32', timeoutMs = 15_
   }
   const preload = join(temporaryRoot, 'no-bundled-npm.cjs');
   await writeFile(preload, `process.execPath = ${JSON.stringify(nodePath)};\n${platform === undefined ? ''
-    : `Object.defineProperty(process, 'platform', { value: ${JSON.stringify(platform)}, configurable: true });\n`}`);
+    : `Object.defineProperty(process, 'platform', { value: ${JSON.stringify(platform)}, configurable: true });\n`}${nodeVersion === undefined ? ''
+    : `Object.defineProperty(process, 'version', { value: ${JSON.stringify(nodeVersion)}, configurable: true });\n`}`);
   const child = spawn(process.execPath, ['--require', preload, '--import', 'tsx', cliSource, ...args], {
     cwd: temporaryRoot,
     env: {
@@ -1661,6 +1674,49 @@ steps:
       .toMatchObject({ version: '0.2.0-rc.1' });
   });
 
+  it('inspects and loads an intact older generation as stale on an unsupported Node version', async () => {
+    const directory = await makeOldDeepSeekInstallation();
+    const warning = vi.spyOn(ui, 'warn');
+    try {
+      await withStubbedNodeVersion('v22.22.0', async () => {
+        await expect(inspectDeepSeekHarnessInstallation()).resolves.toEqual({ state: 'stale', directory });
+        await expect(getReadyDeepSeekHarnessPackageDirectory()).resolves.toBe(directory);
+        warning.mockClear();
+        const modules = await loadManagedDeepSeekHarnessModules();
+        expect(modules.directory).toBe(directory);
+        expect(modules.stale).toBe(true);
+        expect(typeof modules.sdk.DeepSeekHarness).toBe('function');
+        expect(warning.mock.calls.flat().join('\n')).toContain('deepseek-harness');
+        expect(warning.mock.calls.flat().join('\n')).toContain('takt update deepseek-harness');
+      });
+    } finally {
+      warning.mockRestore();
+    }
+  });
+
+  it('reports a current generation on an unsupported Node version as incompatible and ready again on the same directory when supported', async () => {
+    await installDeepSeekHarness({ npmPath: fakeNpmPath });
+    const directory = await getReadyDeepSeekHarnessPackageDirectory();
+    await withStubbedNodeVersion('v22.22.0', async () => {
+      const inspected = await inspectDeepSeekHarnessInstallation();
+      expect(inspected.state).toBe('incompatible');
+      expect(inspected.cause).toBeInstanceOf(DeepSeekHarnessUnsupportedNodeError);
+      expect((inspected.cause as Error).message).toContain(DEEPSEEK_HARNESS_NODE_RANGE);
+      expect((inspected.cause as Error).message).toContain('v22.22.0');
+      const failure = await getReadyDeepSeekHarnessPackageDirectory().then(() => null, (error: unknown) => error);
+      expect(failure).toBeInstanceOf(DeepSeekHarnessUnsupportedNodeError);
+      expect(failure).not.toBeInstanceOf(DeepSeekHarnessInstallRequiredError);
+      expect((failure as Error).message).toContain(DEEPSEEK_HARNESS_NODE_RANGE);
+      expect((failure as Error).message).toContain('v22.22.0');
+      await expect(loadManagedDeepSeekHarnessModules()).rejects.toBeInstanceOf(DeepSeekHarnessUnsupportedNodeError);
+      await expect(loadManagedDeepSeekHarnessModules()).rejects.not.toBeInstanceOf(DeepSeekHarnessInstallRequiredError);
+      await expect(requireProviderInstallation('deepseek-harness')).rejects.toBeInstanceOf(DeepSeekHarnessUnsupportedNodeError);
+    });
+    await withStubbedNodeVersion('v24.22.3', async () => {
+      await expect(inspectDeepSeekHarnessInstallation()).resolves.toEqual({ state: 'ready', directory });
+    });
+  });
+
   it.each([0, 1].flatMap((repeat) => ['before capture', 'after capture'].map((publication) => ({ repeat, publication }))))('keeps the loaded DeepSeek generation and timeout advice consistent ($publication, repeat=$repeat)', async ({ publication }) => {
     vi.stubEnv('TAKT_TEST_DSH_ERROR', 'timeout');
     vi.stubEnv('DEEPSEEK_API_KEY', 'TAKT_DUMMY_MANAGED_TEST_CREDENTIAL');
@@ -1827,13 +1883,48 @@ steps:
     try {
       const failure = await installDeepSeekHarness({ npmPath: fakeNpmPath })
         .then(() => null, (error: unknown) => error);
-      expect(failure).toBeInstanceOf(Error);
+      expect(failure).toBeInstanceOf(DeepSeekHarnessUnsupportedNodeError);
       expect((failure as Error).message).toContain('^24.22.3 || >=26.13.1');
       expect((failure as Error).message).toContain('v24.22.2');
     } finally {
       if (descriptor) Object.defineProperty(process, 'version', descriptor);
     }
     expect(existsSync(getDeepSeekHarnessManagedPackagePaths().root)).toBe(false);
+    await expect(readFile(log)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('fails explicit update of an older generation on an unsupported Node version without running npm or removing the generation', async () => {
+    const previous = await makeOldDeepSeekInstallation();
+    const log = join(temporaryRoot, 'npm-calls.jsonl');
+    vi.stubEnv('TAKT_TEST_NPM_LOG', log);
+    const result = await runManagedCli(['update', 'deepseek-harness'], undefined, 15_000, 'v22.22.0');
+    expect(result.code, result.output).not.toBeNull();
+    expect(result.code, result.output).not.toBe(0);
+    expect(result.output).toContain(DEEPSEEK_HARNESS_NODE_RANGE);
+    expect(result.output).toContain('v22.22.0');
+    await expect(readFile(log)).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(getReadyDeepSeekHarnessPackageDirectory()).resolves.toBe(previous);
+  });
+
+  it('fails explicit update of a current generation on an unsupported Node version instead of silently succeeding', async () => {
+    await installDeepSeekHarness({ npmPath: fakeNpmPath });
+    const previous = await getReadyDeepSeekHarnessPackageDirectory();
+    const log = join(temporaryRoot, 'npm-calls.jsonl');
+    vi.stubEnv('TAKT_TEST_NPM_LOG', log);
+    const result = await runManagedCli(['update', 'deepseek-harness'], undefined, 15_000, 'v22.22.0');
+    expect(result.code, result.output).not.toBeNull();
+    expect(result.code, result.output).not.toBe(0);
+    expect(result.output).toContain(DEEPSEEK_HARNESS_NODE_RANGE);
+    expect(result.output).toContain('v22.22.0');
+    await expect(readFile(log)).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(getReadyDeepSeekHarnessPackageDirectory()).resolves.toBe(previous);
+  });
+
+  it('does nothing for argument-less update with no DeepSeek installation on an unsupported Node version', async () => {
+    const log = join(temporaryRoot, 'npm-calls.jsonl');
+    vi.stubEnv('TAKT_TEST_NPM_LOG', log);
+    const result = await runManagedCli(['update'], undefined, 15_000, 'v22.22.0');
+    expect(result.code, result.output).toBe(0);
     await expect(readFile(log)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 

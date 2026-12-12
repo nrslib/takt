@@ -5,6 +5,9 @@ import { pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { parse as parseYaml } from 'yaml';
 import {
+  assertSupportedDeepSeekHarnessNodeVersion,
+  DEEPSEEK_HARNESS_NODE_RANGE,
+  DeepSeekHarnessUnsupportedNodeError,
   DEEPSEEK_HARNESS_RUNTIME_VERSION,
   DEEPSEEK_HARNESS_SDK_VERSION,
   isSupportedDeepSeekHarnessNodeVersion,
@@ -136,6 +139,20 @@ describe('managed SDK versions match their development or managed verification b
 
   it('keeps the TAKT root Node engine range at >=22.22.0', () => {
     expect(rootManifest.engines?.node).toBe('>=22.22.0');
+  });
+
+  it('asserts the DeepSeek Harness Node range with a typed error naming the range and current version', () => {
+    expect(() => assertSupportedDeepSeekHarnessNodeVersion('v24.22.3')).not.toThrow();
+    expect(() => assertSupportedDeepSeekHarnessNodeVersion('v26.13.1')).not.toThrow();
+    let failure: unknown;
+    try {
+      assertSupportedDeepSeekHarnessNodeVersion('v22.22.0');
+    } catch (error) {
+      failure = error;
+    }
+    expect(failure).toBeInstanceOf(DeepSeekHarnessUnsupportedNodeError);
+    expect((failure as Error).message).toContain(DEEPSEEK_HARNESS_NODE_RANGE);
+    expect((failure as Error).message).toContain('v22.22.0');
   });
 
   it.each([

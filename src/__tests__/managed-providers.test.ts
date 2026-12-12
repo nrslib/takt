@@ -10,6 +10,7 @@ import * as reusedWorktree from '../features/tasks/execute/reusedWorktree.js';
 import * as config from '../infra/config/index.js';
 import { checkWorkflowProviders } from '../infra/config/runtime-provider/execution-preparation.js';
 import { getInvocationRuntimeAssignment } from '../infra/config/runtime-provider/invocation.js';
+import { assertSupportedDeepSeekHarnessNodeVersion } from '../infra/deepseek-harness/constants.js';
 
 const mocks = vi.hoisted(() => ({ inspect: vi.fn(), install: vi.fn(), warn: vi.fn() }));
 vi.mock('../infra/config/runtime-provider/execution-preparation.js', () => ({ checkWorkflowProviders: vi.fn().mockResolvedValue(undefined) }));
@@ -178,6 +179,22 @@ describe('managed provider preflight and failure diagnostics', () => {
     await checkManagedProviders(['pi'], async () => false);
     expect(mocks.warn).toHaveBeenCalledTimes(2);
     expect(mocks.install).not.toHaveBeenCalled();
+  });
+
+  it.each(['absent', 'present'] as const)('surfaces an incompatible DeepSeek Harness SDK without confirming, installing, or warning when confirmation is %s', async (mode) => {
+    let cause: unknown;
+    try {
+      assertSupportedDeepSeekHarnessNodeVersion('v22.22.0');
+    } catch (error) {
+      cause = error;
+    }
+    expect(cause).toBeInstanceOf(Error);
+    mocks.inspect.mockResolvedValue({ state: 'incompatible', cause });
+    const confirm = vi.fn().mockResolvedValue(true);
+    await expect(checkManagedProviders(['deepseek-harness'], mode === 'present' ? confirm : undefined)).rejects.toBe(cause);
+    expect(confirm).not.toHaveBeenCalled();
+    expect(mocks.install).not.toHaveBeenCalled();
+    expect(mocks.warn).not.toHaveBeenCalled();
   });
 
   it('keeps the integrity failure as the cause of missing SDK install advice', async () => {
