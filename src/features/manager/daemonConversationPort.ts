@@ -1,6 +1,7 @@
 import { plainConversationMessage } from '../../shared/conversations/message-attachment.js';
 import { randomUUID } from 'node:crypto';
 import { webOperationEventIdFromRequest } from '../../core/daemon/webOperation.js';
+import type { Admission } from '../../core/daemon/events.js';
 import type { DaemonIngress } from '../../core/daemon/ports.js';
 import type { ConversationSnapshot } from '../../core/daemon/messages.js';
 import { conversationId } from '../../infra/conversations/identity.js';
@@ -179,12 +180,15 @@ export function createDaemonConversationInput(options: {
             }
           } finally { snapshot.cancel(); }
         }
-        const accept = () => options.ingress.accept({ eventId: webOperationEventIdFromRequest(request.requestId) ?? randomUUID(),
-          requestId: request.requestId, conversationId: id,
-          source: attachment.input.binding.port === 'tui' ? 'tui' : 'slack', occurredAt: new Date().toISOString(),
-          event: command.kind === 'answer_question' ? { kind: 'inquiry_answer', command }
-            : { kind: 'human_command', command, speaker: attachment.input.speaker,
-              ...(attachment.input.agentOverrides === undefined ? {} : { agentOverrides: attachment.input.agentOverrides }) } });
+        const accept = (): Promise<Admission> => {
+          if (!accepting) return Promise.resolve({ kind: 'rejected', reason: 'stopping' });
+          return options.ingress.accept({ eventId: webOperationEventIdFromRequest(request.requestId) ?? randomUUID(),
+            requestId: request.requestId, conversationId: id,
+            source: attachment.input.binding.port === 'tui' ? 'tui' : 'slack', occurredAt: new Date().toISOString(),
+            event: command.kind === 'answer_question' ? { kind: 'inquiry_answer', command }
+              : { kind: 'human_command', command, speaker: attachment.input.speaker,
+                ...(attachment.input.agentOverrides === undefined ? {} : { agentOverrides: attachment.input.agentOverrides }) } });
+        };
         const ids = command.kind === 'message' ? command.imageAttachmentIds ?? [] : [];
         let admission;
         if (ids.length > 0 && command.kind === 'message') {

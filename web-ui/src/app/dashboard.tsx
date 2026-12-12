@@ -8,6 +8,7 @@ import { useComposer } from '../features/conversation/use-composer.js';
 import { useConversationHistory } from '../features/conversation/use-conversation-history.js';
 import { GoalDeletion, useGoalDeletion } from '../features/goal-controls/goal-deletion.js';
 import { GoalDetail, GoalExecution, useGoalExecution } from '../features/goal-controls/goal-execution.js';
+import { DashboardSettings } from '../features/settings/dashboard-settings.js';
 import { DashboardInbox, type InboxDestination } from '../features/inquiries/dashboard-inbox.js';
 import { PreparedNoticeBanner, PreparedNoticeDetail, usePreparedNoticeBanner } from '../features/inquiries/prepared-notices.js';
 import { ProgressBoard } from '../features/progress-board/progress-board.js';
@@ -27,7 +28,7 @@ type BoardReturn = { focusKey: string; scrollY: number };
 type PendingFocus = 'heading' | { goalId: string } | { boardReturn: BoardReturn }
   | { inboxReturn: InboxDestination; scrollY: number } | { detailReturn: HTMLButtonElement | null };
 type WorkView = { surface: 'conversation'; target: string }
-  | { surface: 'board' } | { surface: 'agents' };
+  | { surface: 'board' } | { surface: 'agents' } | { surface: 'settings' };
 type View = WorkView | { surface: 'inbox'; previous: WorkView; destination: InboxDestination; scrollY: number };
 
 export function DirectorDashboard() {
@@ -80,7 +81,7 @@ export function DirectorDashboard() {
   const selectedGoal = context?.kind === 'goal' ? inventory.goals.find(({ id }) => id === context.id) : undefined;
   const selectedProposal = context?.kind === 'proposal' ? page?.proposals.find(({ proposalId }) => proposalId === context.id) : undefined;
   const detailVisible = surface === 'conversation' && detailOpen && context !== null;
-  const rightVisible = showGoals || detailVisible;
+  const rightVisible = surface !== 'settings' && (showGoals || detailVisible);
   const banner = usePreparedNoticeBanner(preparedNotices, hasSnapshot, surface === 'inbox', layout.overlay && rightVisible);
   const rightGoal = goalsSelection?.kind === 'goal' ? listedGoals.find(({ id }) => id === goalsSelection.id) : undefined;
   const proposalPanelVisible = showGoals && goalsSelection?.kind === 'proposal';
@@ -412,12 +413,18 @@ export function DirectorDashboard() {
         inquiryCount={inventory.inquiries.length} unread={hasNewNotices} inboxRef={inboxTrigger}
         collapsed={layout.collapsed} toggleRef={navigationToggle} onToggle={layout.toggle}
         onChatTarget={openChatTarget} onBoard={openBoard} onAgents={openAgents}
+        onSettings={() => {
+          if (view.surface === 'settings') return;
+          setShowGoals(false);
+          setDetailOpen(false);
+          navigate({ surface: 'settings' });
+        }}
         onInbox={() => openInbox({ kind: 'inbox' })}
         resize={<SidebarResizeHandle side="left" dimensions={layout.left} controls="dashboard-menu" />} />
       <PreparedNoticeBanner notice={banner.notice} onOpen={(notice) => openInbox({ kind: 'notice', notice })} onFocus={banner.focus} />
       <main id="surface" data-view={surface} data-board-chat={surface === 'board' && conversationVisible ? '' : undefined}>
-        <PendingOperations title="確認待ちの操作" operations={pendingOperations} resultLabel="結果を確認" retryLabel="同じ操作を再試行" />
-        <div className="feedback" hidden={feedback.message === '' || surface === 'inbox'}>
+        {surface !== 'settings' && <PendingOperations title="確認待ちの操作" operations={pendingOperations} resultLabel="結果を確認" retryLabel="同じ操作を再試行" />}
+        <div className="feedback" hidden={feedback.message === '' || surface === 'inbox' || surface === 'settings'}>
           <p role="status">{feedback.message}</p>
           {feedback.retry && <button type="button" onClick={refresh}>再試行</button>}
         </div>
@@ -445,6 +452,7 @@ export function DirectorDashboard() {
             setBoardChat(null);
             refresh();
           }} refresh={refresh} />
+        {surface === 'settings' && <DashboardSettings headingRef={heading} onRestarted={refresh} />}
         {observingAgents && <Agents inventory={inventory} workers={workers.workers} agent={agent} task={task} log={activity.log}
           workerAvailability={workerAvailability} logError={activity.error} onRefresh={refresh}
           headingRef={heading} onSelect={(agent, task) => setSelection({ agent, task })}
@@ -455,7 +463,7 @@ export function DirectorDashboard() {
           onConsultNotice={consultNotice} canConsultInquiry={(inquiry) => assignedInquiryGoal(inquiry) !== undefined}
           onConsultInquiry={consultInquiry} />
       </main>
-      <div className="goals-drawer" data-open={rightVisible ? '' : undefined}>
+      {surface !== 'settings' && <div className="goals-drawer" data-open={rightVisible ? '' : undefined}>
         <div className="goals-rail">
           <GoalsTab buttonRef={goalsToggle} expanded={showGoals} onToggle={(button) => {
             if (showGoals) closeDetail();
@@ -493,7 +501,7 @@ export function DirectorDashboard() {
             <h3>{context.notice.heading}</h3><PreparedNoticeDetail notice={context.notice} />
           </div>}
         </DetailPanel>}
-      </div>
+      </div>}
     </div>
   );
 }
