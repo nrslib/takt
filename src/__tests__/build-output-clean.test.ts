@@ -34,6 +34,8 @@ const isolatedProjectEntries = [
   'README.md',
   'bin',
   'builtins',
+  'docs/assets/takt-logo-dark.svg',
+  'docs/assets/takt-logo.svg',
   'managed',
   'package-lock.json',
   'package.json',
@@ -43,6 +45,7 @@ const isolatedProjectEntries = [
   'tsconfig.json',
   'tsconfig.opencode-probe.json',
   'vendor',
+  'web-ui',
 ] as const;
 
 function runNpm(
@@ -95,7 +98,7 @@ describe('build output cleanup', () => {
     expect(readFileSync(join(root, 'source.ts'), 'utf8')).toBe('export const current = true;\n');
   });
 
-  it('packs the SDK runtime supervisor and excludes stale dist artifacts', () => {
+  it('packs the Director browser bundle and SDK runtime assets from a clean build', () => {
     const root = mkdtempSync(join(tmpdir(), 'takt-build-package-clean-'));
     roots.push(root);
     const projectRoot = join(root, 'project');
@@ -139,6 +142,12 @@ describe('build output cleanup', () => {
     // Verify actual archive contents without extracting unrelated bundled peers.
     const requiredAssets = [
       'package/dist/index.js',
+      'package/dist/web-ui/director.js',
+      'package/web-ui/public/director.html',
+      'package/web-ui/public/director.css',
+      'package/web-ui/public/index.html',
+      'package/docs/assets/takt-logo-dark.svg',
+      'package/docs/assets/takt-logo.svg',
       'package/managed/deepseek-harness/package.json',
       'package/managed/deepseek-harness/package-lock.json',
       ...deepSeekHarnessAssetNames.map(
@@ -152,6 +161,8 @@ describe('build output cleanup', () => {
 
     const packagedRoot = join(packageExtractRoot, 'package');
     expect(existsSync(join(packagedRoot, 'dist', 'index.js'))).toBe(true);
+    expect(readFileSync(join(packagedRoot, 'dist', 'web-ui', 'director.js'), 'utf8'))
+      .toBe(readFileSync(join(projectRoot, 'dist', 'web-ui', 'director.js'), 'utf8'));
     const packagedHarnessRoot = join(
       packagedRoot,
       'dist',

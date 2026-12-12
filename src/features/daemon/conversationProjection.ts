@@ -5,6 +5,7 @@ import type { EpicSnapshot } from '../../infra/epics/projection.js';
 import type { ConversationDisplayGoal, SnapshotItem } from '../manager/conversationPort.js';
 import type { ConversationAssignment } from '../../infra/conversations/schema.js';
 import { GoalIdSchema, StandaloneInquirySchema, type Goal } from '../../infra/goals/schema.js';
+import type { InquiryOwner } from '../../infra/goals/standalone-inquiries.js';
 import { DaemonDisplayFiles, readDisplayFile } from '../../infra/daemon/displayFiles.js';
 import { getErrorMessage } from '../../shared/utils/error.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitive-text.js';
@@ -15,7 +16,7 @@ import { DaemonRouting, projectKey, routeAssignment } from './routing.js';
 import { projectManagerDisplayEvents } from '../manager/savedEvents.js';
 import { globalDaemonConfiguration, readDaemonConfiguration } from './configuration.js';
 import { readWatchTasks, TASKS_FILE_NAME, type WatchTask } from './watchers/state.js';
-import { isGoalAwaitingHumanMerge } from '../../infra/goals/activity.js';
+import { hasFailedGoalWork, isGoalAwaitingHumanMerge } from '../../infra/goals/activity.js';
 import { conversationId } from '../../infra/conversations/identity.js';
 import { DirectorManagerStateStore } from '../../infra/director/managerState.js';
 import { watchGoalDirectory } from './watchers/goalPaths.js';
@@ -27,11 +28,11 @@ function readDiagnostic(path: string, error: unknown): SnapshotItem {
 }
 
 function displayGoal(goal: Goal, directory: string, tasks: readonly WatchTask[]): ConversationDisplayGoal {
-  return { id: goal.id, objective: goal.objective, status: goal.status, executionStatus: goal.executionStatus,
+  return { id: goal.id, title: goal.title, objective: goal.objective, status: goal.status, executionStatus: goal.executionStatus,
     repositoryDirectory: directory, awaitingHumanMerge: isGoalAwaitingHumanMerge(goal, tasks) };
 }
 
-function* goalInquiries(goal: Goal, directory: string): Generator<SnapshotItem> {
+export function* goalInquiries(goal: Goal, directory: string): Generator<Extract<SnapshotItem, { kind: 'inquiry' }>> {
   for (const question of goal.questions ?? []) {
     if (question.status === 'pending' && question.recipient === 'human') {
       yield { kind: 'inquiry', inquiry: { target: { goalId: goal.id, repositoryDirectory: directory }, question, objective: goal.objective } };
@@ -91,19 +92,30 @@ export async function* conversationProjection(routing: DaemonRouting, files: Dae
         }
       }
     }
-    const root = identity.kind === 'workspace' ? join(routing.directory, 'workspaces', identity.workspaceId, 'inquiries')
-      : join(routing.directory, 'projects', projectKey(identity.repositoryDirectory), 'inquiries');
-    reading = root;
-    for (const entry of await listWatchEntries(root)) {
-      if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
-      reading = join(root, entry.name);
-      const question = StandaloneInquirySchema.parse(await readDisplayFile(reading));
-      if (`${question.id}.json` !== entry.name) throw new Error('Display inquiry identity mismatch');
-      if (question.status === 'pending') yield { kind: 'inquiry', inquiry: { target: { goalId: null, owner: identity }, question } };
-    }
+    yield* standaloneInquiries(routing.directory, identity, (path) => { reading = path; });
   } catch (error) {
     yield readDiagnostic(reading, error);
     throw error;
+  }
+}
+
+function standaloneInquiryDirectory(configDirectory: string, owner: InquiryOwner) {
+  return owner.kind === 'workspace' ? join(configDirectory, 'workspaces', owner.workspaceId, 'inquiries')
+    : join(configDirectory, 'projects', projectKey(owner.repositoryDirectory), 'inquiries');
+}
+
+export async function* standaloneInquiries(
+  configDirectory: string, owner: InquiryOwner, onRead?: (path: string) => void,
+): AsyncGenerator<Extract<SnapshotItem, { kind: 'inquiry' }>> {
+  const root = standaloneInquiryDirectory(configDirectory, owner);
+  onRead?.(root);
+  for (const entry of await listWatchEntries(root)) {
+    if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+    const path = join(root, entry.name);
+    onRead?.(path);
+    const question = StandaloneInquirySchema.parse(await readDisplayFile(path));
+    if (`${question.id}.json` !== entry.name) throw new Error('Display inquiry identity mismatch');
+    if (question.status === 'pending') yield { kind: 'inquiry', inquiry: { target: { goalId: null, owner }, question } };
   }
 }
 
@@ -163,7 +175,11 @@ export async function* directorProjection(routing: DaemonRouting, files: DaemonD
               preparedPr = { number: prepared.pr.number, url: prepared.pr.url, head: prepared.head };
             }
           } catch (error) { yield readDiagnostic(path + ' (PR preparation)', error); }
-          yield { kind: 'director_goal', goal: displayGoal(goal, directory, tasks), managerId, ...(preparedPr === undefined ? {} : { preparedPr }) };
+          yield {
+            kind: 'director_goal', goal: displayGoal(goal, directory, tasks), managerId,
+            ...(hasFailedGoalWork(goal, tasks) ? { needsAttention: true } : {}),
+            ...(preparedPr === undefined ? {} : { preparedPr }),
+          };
           yield* goalInquiries(goal, directory);
         } catch (error) {
           if (isMissing(error)) continue;

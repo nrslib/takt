@@ -1525,7 +1525,12 @@ it('commits concurrent tools in completion delivery order and matches a delayed 
     expect(app.lastFrame()).toContain('later-success');
     expect(app.lastFrame()).toContain('Bash Ran background-command ✗');
     expect(app.lastFrame()).toContain('Grep Used Grep later-search ✓');
-    const expanded = await browseToolPage(app, '\x0f');
+    const pages = [await browseToolPage(app, '\x0f')];
+    for (let page = 0; page < 30 && currentToolPage().page.hasMore; page++) {
+      pages.push(await browseToolPage(app, '\x1b[6~'));
+    }
+    expect(currentToolPage().page.hasMore).toBe(false);
+    const expanded = pages.join('\n');
     expect(expanded.split('\n')).toContain('✗ Bash Ran');
     expect(expanded.split('\n')).toContain('✓ Grep Used Grep');
     expect(expanded).toContain('background-command');
@@ -2388,9 +2393,11 @@ it('regenerates with /make-goal and registers only the new proposal after confir
   await waitFor(() => expect(outputs).toContainEqual(expect.objectContaining({ kind: 'result', result: { kind: 'reply', message: 'Replacement ready' } })));
   await waitFor(() => {
     expect(client.getSnapshot().state).toMatchObject({ proposals: [{ revision: 5, summary }], approvals: [], running: null });
-    expect(app.lastFrame()!.split(summary.objective)).toHaveLength(2);
-    expect(app.lastFrame()!.split('CSV出力')).toHaveLength(2);
-    expect(client.getSnapshot().state).toMatchObject({ proposals: [{ revision: 5, summary }], approvals: [], running: null });
+    const frame = stripAnsi(app.lastFrame()!);
+    const objectiveLabel = getLabel('manager.summary.objective', 'en');
+    expect(frame.split(`${objectiveLabel}: ${summary.objective}`)).toHaveLength(2);
+    expect(frame.split(`${objectiveLabel}: CSV出力`)).toHaveLength(2);
+    expect(frame.split('\n').find((row) => row.startsWith('│') && row.includes(summary.objective))).toBeDefined();
   });
   const record = conversationRecord(repository);
   expect((await new ConversationStateStore(directory).read(record.id))?.record).toMatchObject({
@@ -2977,7 +2984,7 @@ it('[SCN-SNAP-DELTA-P1] hides appended work logs while displaying the changed go
     { kind: 'goal', goal: { id: goal!.id, objective: goal!.objective, status: goal!.status,
       executionStatus: 'paused', awaitingHumanMerge: false, repositoryDirectory: repository } },
     { kind: 'display_event', event: { id: JSON.stringify([repository, goal!.id, 'notification', notification.id]),
-      message: formatGoalNotification(goal!, notification, 'en', 'repository', 'tui') } },
+      message: formatGoalNotification(goal!, notification, 'en', 'repository', 'tui') }, directorNotificationRecordedAt: notification.recordedAt },
   ]);
   await vi.waitFor(() => expect(app.lastFrame()!.split(notification.body)).toHaveLength(2));
   expect(await client.submit({ kind: 'message', text: 'Reply after recording internal work' })).toMatchObject({ kind: 'accepted' });
@@ -3207,7 +3214,7 @@ it.each(['transfer_data', 'transfer_end'] as const)('releases the read and retri
   expect(received.items).toContainEqual({ kind: 'goal', goal: { id: goal!.id, objective: goal!.objective, status: goal!.status,
     executionStatus: 'paused', awaitingHumanMerge: false, repositoryDirectory: repository } });
   expect(received.items).toContainEqual({ kind: 'display_event', event: { id: JSON.stringify([repository, goal!.id, 'notification', notification.id]),
-    message: formatGoalNotification(goal!, notification, 'en', 'repository', 'tui') } });
+    message: formatGoalNotification(goal!, notification, 'en', 'repository', 'tui') }, directorNotificationRecordedAt: notification.recordedAt });
   expect(displayedInquiries(client)).toEqual([previousInquiries[1]]);
   expect(displayedGoals(client)).toHaveLength(2);
   expect(released).toHaveBeenCalledTimes(2);

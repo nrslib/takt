@@ -1,3 +1,4 @@
+import { z } from 'zod/v4';
 import type { ManagerResultEvent } from './managerResult.js';
 import type { ApprovedDirectorGoal } from './goalRegistration.js';
 import type { WaitCommandCompleted } from './waitCommand.js';
@@ -19,6 +20,19 @@ export interface TaskRef {
   executionId?: string;
 }
 
+const observationId = z.string().min(1).max(128);
+export const DirectorStateObservationSchema = z.object({
+  kind: z.literal('director_state_changed'), targetId: observationId, generation: observationId, observedAt: z.iso.datetime(),
+  managerConversationId: observationId, repositoryDirectory: z.string(), goalId: observationId.nullable(), state: z.string(),
+}).strict();
+
+export const DirectorInquiryReminderEventSchema = z.object({
+  kind: z.literal('director_inquiry_reminder'), managerId: observationId, questionId: z.uuid(),
+  goal: z.object({ repositoryDirectory: z.string(), goalId: z.uuid() }).strict().optional(),
+}).strict();
+
+export type DirectorInquiryReminderEvent = z.infer<typeof DirectorInquiryReminderEventSchema>;
+
 /** E が証拠から作り、C/D が状態を再確認して扱う。unknown を死亡とみなさない。 */
 export type WatchObservation = {
   targetId: string;
@@ -31,7 +45,7 @@ export type WatchObservation = {
   | { kind: 'pr_mismatch'; repositoryDirectory: string; goalId: string; url: string; reason: string }
   | { kind: 'run_launch_stalled'; repositoryDirectory: string }
   | { kind: 'watch_failed'; reason: string }
-  | { kind: 'director_state_changed'; managerConversationId: string; repositoryDirectory: string; goalId: string | null; state: string }
+  | z.infer<typeof DirectorStateObservationSchema>
 );
 
 /** F/C/E が作り、A が優先度を決め、D が同じ会話の文脈で処理する。 */
@@ -49,6 +63,7 @@ export type TurnEvent =
   | { kind: 'goal_resumed'; repositoryDirectory: string; goalId: string; origin?: GoalExecutionOrigin }
   | { kind: 'inquiry_answered'; repositoryDirectory: string; goalId: string; questionId: string; answer: NonNullable<GoalQuestion['answer']> }
   | { kind: 'watch_observation'; observation: WatchObservation }
+  | DirectorInquiryReminderEvent
   | { kind: 'patrol'; repositoryDirectory?: string; goalIds: string[]; workspaceId?: string; epicIds?: string[] };
 
 export function eventGoalReference(event: TurnEvent): { repositoryDirectory: string; goalId?: string | null } | undefined {
@@ -94,7 +109,7 @@ export interface AcceptedEvent extends EventInput {
 /** A が永続化後に作り、F/C/E が業務上の受付確認に使う。 */
 export type Admission =
   | { kind: 'accepted'; eventId: string; operationId: string; acceptedSequence: number; queuedMessageCount?: number; terminalReplay?: true }
-  | { kind: 'rejected'; reason: 'capacity' | 'storage' | 'stopping' | 'verification_pending' };
+  | { kind: 'rejected'; reason: 'capacity' | 'storage' | 'stopping' | 'request_conflict' | 'verification_pending' };
 
 /** A が作り、F が中断対象の一致と停止完了を表示する。 */
 export type ControlReceipt = { kind: 'interrupted' | 'ignored' | 'stopped' };

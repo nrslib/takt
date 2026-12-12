@@ -38,7 +38,7 @@ export async function reconcileRegistration(configDirectory: string, context: St
     try {
       const saved = await new DaemonPersistedFiles(configDirectory).readGoal(goal.repositoryDirectory, goal.id);
       const expected = goalContent(context.proposal, goal.acceptanceCriteriaIndices);
-      if (saved !== undefined && saved.creationOrigin === 'director'
+      if (saved !== undefined && saved.creationOrigin === 'director' && saved.title === expected.title
         && isDeepStrictEqual(saved.directorProposal, proposalOrigin(context.proposal))
         && isDeepStrictEqual(saved.trackingIssue, trackingIssue)
         && Object.entries(expected).every(([key, value]) => isDeepStrictEqual(saved[key as keyof typeof saved], value))) createdGoalIds.add(goal.id);

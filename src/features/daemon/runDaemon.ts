@@ -32,6 +32,8 @@ import { DaemonRouting, routeAssignment } from './routing.js';
 import { createDaemonStateRequests } from './stateRequests.js';
 import { startDaemonWatchers } from './watchers/index.js';
 import { startWatchLoop, type WatchLoop } from './watchers/loop.js';
+import { DirectorManagerStateStore } from '../../infra/director/managerState.js';
+import { DirectorInquiryReminders } from './directorInquiryReminders.js';
 import { FileDaemonWatchSource } from './watchSource.js';
 import { receiveInboxChange, restoreLegacyConversations, retireLegacyPatrols } from './inbox.js';
 import { isPreparedGoalPrNotice, PreparedGoalPrNotices } from './preparedGoalPrNotice.js';
@@ -233,7 +235,8 @@ export async function startDaemon(options: {
       }, channelId: config.manager.slack.channel_id,
         language: config.language ?? global.language ?? 'en' });
     }
-    ipc = await createConversationIpcServer(directory, options.owner, input, isDaemonDebugLoggingEnabled(global.logging));
+    ipc = await createConversationIpcServer(directory, options.owner, input, isDaemonDebugLoggingEnabled(global.logging),
+      async () => pool.inspectWorkers(remoteWorkers === undefined ? [] : await remoteWorkers.inspectWorkers()));
     epicWatcher = startEpicWatcher(conversations, dispatcher, reportDaemonError);
     options.signal.throwIfAborted();
     const files = new DaemonPersistedFiles(directory);
@@ -252,7 +255,7 @@ export async function startDaemon(options: {
         const repository = question.operation?.cwd ?? owner.repositoryDirectory;
         if (!(await routing.display(owner)).repositoryDirectories.includes(repository)) throw new Error('Standalone answer repository is outside its assignment');
         await files.saveStandaloneInquiryAnswer(repository, question.id, question.body, question.answer);
-      }, waitGoals);
+      }, waitGoals, new DirectorInquiryReminders(records, eventStore, dispatcher, new DirectorManagerStateStore(directory)));
     watchers = startDaemonWatchers({ configDirectory: options.configDirectory, source: watchSource,
       processes: new AsyncProcess(), commands: new AsyncCommand(), records, ingress: dispatcher,
       async filesChanged(change) {

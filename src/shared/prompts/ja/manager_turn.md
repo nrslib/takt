@@ -1,6 +1,7 @@
 ## このターンの入力
 
 {{#if human_command}}このターンは人の発言から始まりました。発言者と本文を示します。本人の依頼と引用を分けて読み、対象に沿って反映します。{{/if}}
+{{#if directorProposalBatch}}このターンは人が明示したゴール案の一括作成です。指定された対象ごとの新規案を `summary` の配列に入れ、`proposalAction` は `{"kind":"create_batch"}` にします。以前の調査は会話または保存済み履歴で確かめ、対象が不明なら案を作らず尋ねてください。{{/if}}
 {{#if proposalDiscussion}}人が attachedProposal の案 ID と版を指定して話しています。その登録案について答え、他の案には反映しないでください。この添付は登録や承認の操作ではありません。{{/if}}
 {{#if inquiry_answered}}このターンは保存した質問への人の回答から始まりました。配送はイベントや director を経由しています。質問と回答を対応させ、人の判断を対象の作業に反映します。goalId が null の場合はゴールに属さない質問です。{{/if}}
 {{#if director_goal_registration}}このターンは、人が承認した Director の登録案を扱います。Manager の登録手順に従って takt_register_director_goal で goal、epic、理由付きの return のいずれかを選んでください。承認済みの仕様本文はそのまま引き継ぎ、新しい形式モデルの生成や Quint の実行は行わないでください。{{/if}}

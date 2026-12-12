@@ -1,4 +1,6 @@
+import { plainConversationMessage } from '../../shared/conversations/message-attachment.js';
 import { randomUUID } from 'node:crypto';
+import { webOperationEventIdFromRequest } from '../../core/daemon/webOperation.js';
 import type { DaemonIngress } from '../../core/daemon/ports.js';
 import type { ConversationSnapshot } from '../../core/daemon/messages.js';
 import { conversationId } from '../../infra/conversations/identity.js';
@@ -52,7 +54,7 @@ export function createDaemonConversationInput(options: {
           if (item.kind === 'display_event') {
             const { recordedAt, ...display } = item;
             if (attachment.input.assignment.kind !== 'daemon' && recordedAt !== undefined && Date.parse(recordedAt) < attachment.startedAt) continue;
-            yield display;
+            yield recordedAt === undefined ? display : { ...display, directorNotificationRecordedAt: recordedAt };
           } else if (item.kind === 'state') yield { ...item, state: { ...item.state, queuedMessageCount: snapshot.queuedMessageCount } };
           else yield item;
         }
@@ -123,7 +125,9 @@ export function createDaemonConversationInput(options: {
       if (request.speaker.namespace !== attachment.input.speaker.namespace || request.speaker.id !== attachment.input.speaker.id) {
         throw new ConversationError('invalid_input');
       }
-      const command = ConversationCommandSchema.parse(request.command);
+      const parsed = ConversationCommandSchema.parse(request.command);
+      const command = parsed.kind === 'message' && request.directorWeb !== true
+        ? { ...parsed, text: plainConversationMessage(parsed.text) } : parsed;
       const id = attachment.input.conversationId;
       let finishValidation = (): void => {};
       if (command.kind !== 'abort_turn') {
@@ -145,6 +149,10 @@ export function createDaemonConversationInput(options: {
             await options.ingress.control({ kind: 'interrupt', conversationId: id, operationId: command.operationId, generation: command.generation });
             return { kind: 'accepted', operationId: command.operationId };
           } finally { snapshot.cancel(); }
+        }
+        if (command.kind === 'message' && command.requestProposalBatch === true
+          && (attachment.input.assignment.kind !== 'daemon' || attachment.input.speaker.namespace === 'agent')) {
+          throw new ConversationError('invalid_input');
         }
         if (command.kind === 'delete_director_goal') {
           if (attachment.input.assignment.kind !== 'daemon' || attachment.input.binding.port !== 'tui'
@@ -171,7 +179,8 @@ export function createDaemonConversationInput(options: {
             }
           } finally { snapshot.cancel(); }
         }
-        const accept = () => options.ingress.accept({ eventId: randomUUID(), requestId: request.requestId, conversationId: id,
+        const accept = () => options.ingress.accept({ eventId: webOperationEventIdFromRequest(request.requestId) ?? randomUUID(),
+          requestId: request.requestId, conversationId: id,
           source: attachment.input.binding.port === 'tui' ? 'tui' : 'slack', occurredAt: new Date().toISOString(),
           event: command.kind === 'answer_question' ? { kind: 'inquiry_answer', command }
             : { kind: 'human_command', command, speaker: attachment.input.speaker,
@@ -190,7 +199,7 @@ export function createDaemonConversationInput(options: {
         }
         if (admission.kind === 'accepted') return admission;
         if (admission.reason === 'verification_pending') throw new ConversationError(admission.reason);
-        const codes = { capacity: 'queue_full', storage: 'storage_error', stopping: 'shutting_down' } as const;
+        const codes = { capacity: 'queue_full', storage: 'storage_error', stopping: 'shutting_down', request_conflict: 'request_conflict' } as const;
         return { kind: 'error', code: codes[admission.reason], message: `Event rejected: ${admission.reason}` };
       } finally { finishValidation(); }
     },

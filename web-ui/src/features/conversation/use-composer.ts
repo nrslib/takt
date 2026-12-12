@@ -1,0 +1,258 @@
+import { useEffect, useRef, useState } from 'react';
+import { MAX_INLINE_IMAGE_BYTES } from '../../../../src/shared/types/image-attachments.js';
+import { DIRECTOR_IMAGE_COUNT_LIMIT } from '../../../../src/shared/types/director-command-limits.js';
+import type { ConversationPage, DirectorCommand } from '../../../../src/features/web-ui/director-api.js';
+import { DIRECTOR } from '../../shared/director-target.js';
+import { acceptanceReference, checkAcceptance, confirmReleaseWithoutReceipt, isDefinitiveRejection, prepareSubmission, sendSavedCommand, UNCONFIRMED_ACCEPTANCE } from '../../shared/acceptance.js';
+
+type MessageCommand = Extract<DirectorCommand, { kind: 'message' }>;
+type MessageContext = Pick<MessageCommand, 'goal' | 'proposalReference' | 'preparedNotice'>;
+type DraftImage = { id: string; file: File };
+type Draft = { text: string; images: readonly DraftImage[] };
+type Attempt = { key: string; target: string; context?: MessageContext; draft: Draft; label?: string; proposal?: true };
+type ComposerCommand = MessageCommand | Extract<DirectorCommand, { kind: 'create-proposal' }>;
+type Delivery = { phase: 'sending'; attempt: Attempt } | { phase: 'accepted'; operationId: string } | { phase: 'failed'; message: string }
+  | { phase: 'unconfirmed' | 'checking'; attempt: Attempt; command: ComposerCommand };
+
+const CREATE_PROPOSAL = 'director-create-proposal';
+const EMPTY_DRAFT: Draft = { text: '', images: [] };
+const SUPPORTED_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
+
+function hasDraft(draft: Draft): boolean {
+  return draft.text !== '' || draft.images.length !== 0;
+}
+
+function sameDraft(left: Draft, right: Draft): boolean {
+  return left.text === right.text && left.images.length === right.images.length
+    && left.images.every((image, index) => image === right.images[index]);
+}
+
+function permitsSend(delivery: Delivery | undefined): boolean {
+  return delivery === undefined || delivery.phase === 'accepted' || delivery.phase === 'failed';
+}
+
+function statusOf(delivery: Delivery | undefined): string {
+  switch (delivery?.phase) {
+    case 'sending': return '送信中';
+    case 'failed': return delivery.message;
+    case 'unconfirmed': return UNCONFIRMED_ACCEPTANCE;
+    case 'checking': return '送信の受付を確認しています。';
+    case 'accepted': return '受付済み';
+    default: return '';
+  }
+}
+
+export function useComposer(scope: string | null, target: string | null, context: MessageContext | undefined, label: string | undefined, available: boolean, operationIds: boolean,
+  latestPage: ConversationPage | null, allowMakeProposal: boolean, creationAvailable: boolean, onSent: (target: string, scope: string, proposal?: true) => void) {
+  const [draftConflict, setDraftConflict] = useState<{ scope: string; reason: 'destination' | 'pending-image' }>();
+  const [proposalDraft, setProposalDraft] = useState({ open: false, comment: '' });
+  const [drafts, setDrafts] = useState<ReadonlyMap<string, Draft>>(() => new Map());
+  const [imageError, setImageError] = useState<{ scope: string; message: string }>();
+  const [deliveries, setDeliveries] = useState<ReadonlyMap<string, Delivery>>(() => new Map());
+  const sending = useRef(new Set<string>());
+  const draft = scope === null ? EMPTY_DRAFT : drafts.get(scope) ?? EMPTY_DRAFT;
+  const delivery = scope === null ? undefined : deliveries.get(scope);
+  const proposalDelivery = deliveries.get(CREATE_PROPOSAL);
+  const pendingProposalComment = (proposalDelivery?.phase === 'unconfirmed' || proposalDelivery?.phase === 'checking')
+    && proposalDelivery.command.kind === 'create-proposal' ? proposalDelivery.command.comment ?? '' : undefined;
+  const canSend = available && scope !== null && (draft.text.trim() !== '' || draft.images.length !== 0) && permitsSend(delivery);
+  const canOpenProposal = allowMakeProposal && (creationAvailable || proposalDelivery !== undefined);
+  const canCreate = creationAvailable && allowMakeProposal && permitsSend(proposalDelivery);
+  const pendingDraft = delivery !== undefined && 'attempt' in delivery ? delivery.attempt.draft : undefined;
+  const hasPendingImage = pendingDraft !== undefined && draft.images.some((image) => pendingDraft.images.includes(image));
+  const conflictMessage = draftConflict?.scope !== scope ? undefined
+    : draftConflict.reason === 'destination' ? '切り替え先にも別の下書きがあります。現在の下書きを保持しました。'
+      : hasPendingImage ? '送信の受付を確認するまで、送信中の画像を別の下書きに移せません。' : undefined;
+
+  useEffect(() => {
+    if (latestPage === null) return;
+    if (scope === null) return;
+    setDeliveries((current) => {
+      const entry = current.get(scope);
+      if (entry?.phase !== 'accepted' || latestPage.runningResponse?.operationId !== entry.operationId
+        && !latestPage.messages.some(({ id }) => id === entry.operationId)) return current;
+      const next = new Map(current);
+      next.delete(scope);
+      return next;
+    });
+  }, [latestPage, scope]);
+
+  function record(key: string, result: Delivery): void {
+    setDeliveries((current) => new Map(current).set(key, result));
+  }
+
+  function accepted(attempt: Attempt, operationId: string) {
+    const { key, target, draft, proposal } = attempt;
+    if (proposal === true) {
+      setProposalDraft((current) => current.comment === draft.text ? { open: false, comment: '' } : current);
+    } else {
+      setDrafts((current) => {
+        const edited = current.get(key);
+        if (edited === undefined) return current;
+        const remaining: Draft = { text: edited.text === draft.text ? '' : edited.text,
+          images: edited.images.filter((image) => !draft.images.includes(image)) };
+        const next = new Map(current);
+        if (hasDraft(remaining)) next.set(key, remaining);
+        else next.delete(key);
+        return next;
+      });
+    }
+    setDeliveries((current) => {
+      const next = new Map(current);
+      if (target === DIRECTOR) next.delete(key);
+      else next.set(key, { phase: 'accepted', operationId });
+      return next;
+    });
+    onSent(target, key, proposal);
+  }
+
+  async function send(attempt: Attempt, retry?: ComposerCommand) {
+    const { key, target, context, draft } = attempt;
+    if (sending.current.has(key)) return;
+    sending.current.add(key);
+    record(key, { phase: 'sending', attempt });
+    const initialCommand: ComposerCommand = attempt.proposal === true
+      ? { kind: 'create-proposal', ...(draft.text.trim() === '' ? {} : { comment: draft.text.trim() }) }
+      : { kind: 'message', target, ...context, text: draft.text.trim() };
+    const command = retry ?? prepareSubmission(initialCommand, operationIds);
+    try {
+      const { operationId } = await sendSavedCommand(command, draft.images.map(({ file }) => file));
+      accepted(attempt, operationId);
+    } catch (error) {
+      const result: Delivery = isDefinitiveRejection(error, retry !== undefined)
+        ? { phase: 'failed', message: error instanceof Error ? error.message : String(error) }
+        : { phase: 'unconfirmed', attempt, command };
+      record(key, result);
+    } finally {
+      sending.current.delete(key);
+    }
+  }
+
+  function recheckAction(entry: Delivery | undefined): (() => void) | undefined {
+    if (entry?.phase !== 'unconfirmed') return undefined;
+    const { attempt } = entry;
+    const reference = acceptanceReference(entry.command);
+    if (reference === undefined) return undefined;
+    return () => {
+      if (sending.current.has(attempt.key)) return;
+      sending.current.add(attempt.key);
+      record(attempt.key, { ...entry, phase: 'checking' });
+      void checkAcceptance(reference).then((receipt) => {
+        if (receipt === undefined || receipt.status !== undefined) record(attempt.key, entry);
+        else accepted(attempt, receipt.operationId);
+      }).catch(() => record(attempt.key, entry)).finally(() => sending.current.delete(attempt.key));
+    };
+  }
+
+  function retryAction(entry: Delivery | undefined): (() => void) | undefined {
+    return operationIds && entry?.phase === 'unconfirmed' && entry.command.clientOperationId !== undefined
+      ? () => void send(entry.attempt, entry.command) : undefined;
+  }
+
+  function releaseAction(entry: Delivery | undefined): (() => void) | undefined {
+    if (entry?.phase !== 'unconfirmed') return undefined;
+    const { key } = entry.attempt;
+    return () => {
+      if (sending.current.has(key) || !confirmReleaseWithoutReceipt()) return;
+      setDeliveries((current) => {
+        if (current.get(key) !== entry) return current;
+        const next = new Map(current);
+        next.delete(key);
+        return next;
+      });
+    };
+  }
+
+  const pending = [...deliveries].flatMap(([key, entry]) => {
+    if ((entry.phase !== 'unconfirmed' && entry.phase !== 'checking') || entry.attempt.proposal === true
+      || entry.attempt.target !== target || key === scope) return [];
+    return [{
+      key, label: entry.attempt.label ?? '添付なしのメッセージ', message: statusOf(entry),
+      recheck: recheckAction(entry), retry: retryAction(entry), release: releaseAction(entry),
+    }];
+  });
+
+  function updateDraft(change: (current: Draft) => Draft) {
+    if (scope === null) return;
+    setDraftConflict(undefined);
+    setDrafts((current) => new Map(current).set(scope, change(current.get(scope) ?? EMPTY_DRAFT)));
+  }
+
+  return {
+    draft: draft.text, images: draft.images, canSend, pending, draftConflict: conflictMessage, status: statusOf(delivery),
+    imageError: imageError?.scope === scope ? imageError.message : undefined,
+    onDraft(text: string) {
+      updateDraft((current) => ({ ...current, text }));
+    },
+    onImages(files: readonly File[]) {
+      if (scope === null) return;
+      const supported = files.every(({ type, size }) => SUPPORTED_IMAGE_TYPES.has(type) && size > 0);
+      const imageCount = draft.images.length + files.length;
+      const imageBytes = [...draft.images.map(({ file }) => file), ...files].reduce((sum, file) => sum + file.size, 0);
+      const message = !supported ? 'PNG、JPEG、GIF、WebPの画像を貼り付けてください。'
+        : imageCount > DIRECTOR_IMAGE_COUNT_LIMIT ? `添付する画像は${DIRECTOR_IMAGE_COUNT_LIMIT}枚以内にしてください。`
+          : imageBytes > MAX_INLINE_IMAGE_BYTES ? '添付する画像は合計10 MiB以内にしてください。' : undefined;
+      if (message !== undefined) {
+        setImageError({ scope, message });
+        return;
+      }
+      setImageError(undefined);
+      const additions = files.map((file) => ({ id: crypto.randomUUID(), file }));
+      updateDraft((current) => ({ ...current, images: [...current.images, ...additions] }));
+    },
+    removeImage(id: string) {
+      setImageError(undefined);
+      updateDraft((current) => ({ ...current, images: current.images.filter((image) => image.id !== id) }));
+    },
+    moveDraft(destination: string | null): boolean {
+      if (scope === null || destination === null || scope === destination || !hasDraft(draft)
+        || pendingDraft !== undefined && sameDraft(pendingDraft, draft)) {
+        setDraftConflict(undefined);
+        return true;
+      }
+      if (hasPendingImage) {
+        setDraftConflict({ scope, reason: 'pending-image' });
+        return false;
+      }
+      const saved = drafts.get(destination) ?? EMPTY_DRAFT;
+      if (hasDraft(saved) && !sameDraft(saved, draft)) {
+        setDraftConflict({ scope, reason: 'destination' });
+        return false;
+      }
+      setDraftConflict(undefined);
+      if (!hasDraft(saved)) setDrafts((current) => {
+        if (hasDraft(current.get(destination) ?? EMPTY_DRAFT)) return current;
+        const next = new Map(current);
+        next.delete(scope);
+        return next.set(destination, draft);
+      });
+      return true;
+    },
+    onSend() {
+      if (canSend && scope !== null && target !== null) void send({ key: scope, target, context, label, draft });
+    },
+    onRecheck: recheckAction(delivery),
+    onRetry: retryAction(delivery),
+    onRelease: releaseAction(delivery),
+    proposal: allowMakeProposal ? {
+      ...proposalDraft,
+      canOpen: canOpenProposal,
+      canSend: canCreate,
+      status: statusOf(proposalDelivery),
+      pendingComment: pendingProposalComment,
+      onOpen() {
+        if (canOpenProposal) setProposalDraft((current) => ({ ...current, open: true }));
+      },
+      onCancel() { setProposalDraft((current) => ({ ...current, open: false })); },
+      onComment(comment: string) { setProposalDraft({ open: true, comment }); },
+      onSend() {
+        if (canCreate && proposalDraft.open) {
+          void send({ key: CREATE_PROPOSAL, target: DIRECTOR, draft: { text: proposalDraft.comment, images: [] }, proposal: true });
+        }
+      },
+      onRecheck: recheckAction(proposalDelivery),
+      onRetry: retryAction(proposalDelivery),
+      onRelease: releaseAction(proposalDelivery),
+    } : undefined,
+  };
+}

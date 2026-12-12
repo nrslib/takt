@@ -26,7 +26,7 @@ async function openGoals(...goals: GoalItem[]) {
   const client = new ManagerClientDouble({ items: goals, state: { conversationId: conversationId(assignment), assignment,
     revision: 0, proposals: [], approvals: [], running: null, interrupted: false } });
   const app = render(createElement(DirectorView, { client, lang: 'en', startedAt: Date.now(), onExit: vi.fn() }));
-  await waitFor(() => expect(app.lastFrame()).toContain(getLabel('director.inputHint', 'en')));
+  await waitFor(() => expect(app.lastFrame()).toContain(getLabel('director.inputHint', 'en', { count: '' })));
   app.stdin.write(GOAL_MENU);
   await waitFor(() => expect(app.lastFrame()).toContain(goals[0]!.goal.objective));
   return { client, app };

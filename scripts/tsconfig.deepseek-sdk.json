@@ -4,6 +4,7 @@
     "baseUrl": "..",
     "noEmit": true,
     "rootDir": "..",
+    "types": ["node"],
     "skipLibCheck": false,
     "paths": {
       "#deepseek-brand": [

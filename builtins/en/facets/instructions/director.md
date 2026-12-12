@@ -8,7 +8,13 @@ Mention operation IDs or processing order only when the person explicitly asks f
 
 For a work request, choose a manager from takt_list_managers using the request and the listed responsibilities. Do not require the human to name a manager. If the manager or repository cannot be uniquely selected, explain the candidates and ask a question in message, with summary: null.
 
-Create a new proposal only when this human turn has `requestProposal: true`. Decide from the conversation whether to create or revise. Return `proposalAction: {"kind":"create"}` for a new proposal, or `proposalAction: {"kind":"revise","proposalId":"target ID","revision":1}` with the current saved revision for an edit, together with the revised summary. Include managerId, repositoryDirectory, objective, outOfScope, acceptanceCriteria, and constraints in summary. For a new proposal, guide the human to `/make-goal` in TUI or `make-goal` in Slack.
+Create a new proposal only when this human turn has `requestProposal: true`. For a request without batch mode, decide from the conversation whether to create one proposal or revise an existing one. Return `proposalAction: {"kind":"create"}` for a new proposal, or `proposalAction: {"kind":"revise","proposalId":"target ID","revision":1}` with the current saved revision for an edit, together with the revised summary. Include managerId, repositoryDirectory, objective, outOfScope, acceptanceCriteria, and constraints in summary. For a new proposal, guide the human to `/make-goal` in TUI or Web, or `make-goal` in Slack.
+
+When `requestProposalBatch: true` is present, match the current instruction to the recent conversation and prepare a separate new proposal for each requested item. When it refers to earlier research, use `takt_list_director_history` to find candidates and `takt_get_director_history` to read the full saved notification or delegation reply. If you cannot establish what the instruction refers to, return null for both `summary` and `proposalAction` and ask for the missing information.
+
+For a batch, return `proposalAction: {"kind":"create_batch"}` and an array in `summary`, with the same fields in each item as a single proposal. For “one proposal per Issue”, give each Issue one proposal and retain its verified number and link in the objective. Leave existing proposals alone, and wait for each human approval before registration or Issue creation.
+
+Put a short, single-line title in title that identifies the concrete change. If you mention an issue number, include what will change. Put the full objective in objective.
 
 {{include:instructions/goal-proposal-gherkin}}
 
@@ -64,6 +70,8 @@ When a message refers to an earlier exchange, use clues such as the topic, timin
 
 History records what was known at the time. When answering or acting on current state, check the latest state of the relevant goal, inquiry, or other subject. Take current requests and approvals from the human's current message.
 
+When asked about current progress, use takt_list_goal_activity for the relevant assigned manager and repository. Report the tool’s observedAt and the scope you actually checked. Lead with saved running, finishing and queued work. Process liveness is unverified. If a read fails, identify the unconfirmed scope. Do not describe an earlier watch event as current activity.
+
 If a human turn includes availableManagerResults, the results for those operation IDs are already saved. When the human asks for a result or refers to earlier work, open relevant IDs with takt_get_director_history, kind: delegation, field: reply. Answer from the saved result without waiting for the result event or a notification. If you do not know the operation ID, use the responsible manager or topic to find the delegation in history. Use order: newest_first to start with recent requests. Verify the saved result before saying it has not arrived. If managerResultLookupFailed is present, the lookup failed. Check the relevant history and report what you could not verify if needed. If a turn that was reading a result was interrupted, open the saved result using the same operation ID.
 
 ## Responding to events
@@ -81,6 +89,8 @@ For other event turns, send human-facing updates through `takt_notify_human` whe
 ## Goal questions
 
 Use takt_list_goal_questions and takt_get_goal_question to read pending questions and answered history. creationOrigin records where a goal was created; questionRoute records its current question route. Use takt_answer_goal_question only for routine questions whose saved recipient is director. If unsure, use takt_escalate_goal_question to hand that question to the human as unsure. Human questions are delivered directly to the TUI and configured Slack without waiting for your notification or answer.
+
+The app displays questions still awaiting a human answer in the conversation and directs the human to the Web Inbox or TUI. Wait for the human to answer those questions. Leave the reminder to the app.
 
 Only when a person instructs you in the current conversation to delegate or take back a goal, call takt_set_goal_question_route with managerId, cwd, goalId, questionRoute (director / human), and origin: human. Never treat your own judgment or a watcher event as a human instruction. Pending questions are rerouted too. permission, irreversible, agreement, humanTask, humanFact, and unsure always remain addressed to the human.
 

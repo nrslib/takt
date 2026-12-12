@@ -78,6 +78,25 @@ it.each(['ja', 'en'] as const)('opens all daemon proposals with ID and revision 
   expect(context.client.commands()).toEqual([]);
 });
 
+it.each(['ja', 'en'] as const)('reserves rows for the wrapped proposal shortcuts in a narrow terminal (%s)', async (lang) => {
+  const context = fixture(lang);
+  Object.defineProperties(context.app.stdout, {
+    columns: { configurable: true, value: 42 }, rows: { configurable: true, value: 12 },
+  });
+  context.app.stdout.emit('resize');
+  await vi.waitFor(() => expect(context.app.lastFrame()).toBeTruthy());
+  context.app.stdin.write(PROPOSAL_MENU);
+  const hint = getLabel('director.proposals.listHint', lang).split('  ');
+  await vi.waitFor(() => {
+    expect(context.frame()).toContain(context.a.proposalId);
+    expect(context.frame()).not.toContain(context.b.proposalId);
+    for (const item of hint) expect(context.frame()).toContain(item);
+    expect(stripAnsi(context.app.lastFrame()!).split('\n').length).toBeLessThanOrEqual(12);
+  });
+  context.app.stdin.write('\x1b[6~');
+  await vi.waitFor(() => expect(context.frame()).toContain(context.b.proposalId));
+});
+
 it('inspects the second proposal including its manager, repository, conditions, specifications and branches', async () => {
   const context = fixture();
   await inspectSecond(context);
@@ -184,7 +203,7 @@ it.each(['reading', 'incomplete'] as const)('keeps saved proposals visible and d
   await vi.waitFor(() => {
     expect(context.frame()).toContain('Download visible columns');
     expect(context.frame()).toContain(message);
-    expect(context.frame()).toContain(getLabel('director.proposals.readOnlyHint', 'en'));
+    expect(stripAnsi(context.app.lastFrame()!)).toContain(getLabel('director.proposals.readOnlyHint', 'en'));
   });
   context.app.stdin.write(UP);
   context.app.stdin.write(ENTER);
@@ -195,7 +214,7 @@ it.each(['reading', 'incomplete'] as const)('keeps saved proposals visible and d
   context.client.change({ readStatus: 'complete' });
   await vi.waitFor(() => {
     expect(context.frame()).not.toContain(message);
-    expect(context.frame()).toContain(getLabel('director.proposals.detailHint', 'en'));
+    expect(stripAnsi(context.app.lastFrame()!)).toContain(getLabel('director.proposals.detailHint', 'en'));
   });
   context.app.stdin.write(UP);
   context.app.stdin.write(ENTER);
@@ -279,6 +298,48 @@ it('scrolls a long proposal specification to its last line without submitting an
   expect(context.client.commands()).toEqual([]);
 });
 
+it('pages from the visible end of a proposal after its verification hint frees a line', async () => {
+  const context = fixture();
+  const b = { ...context.b, summary: { ...context.b.summary, specifications: undefined } };
+  context.client.change({ state: { ...context.state, proposals: [context.a, b] } });
+  Object.defineProperties(context.app.stdout, {
+    columns: { configurable: true, value: 42 }, rows: { configurable: true, value: 14 },
+  });
+  context.app.stdout.emit('resize');
+  await vi.waitFor(() => expect(context.app.lastFrame()).toBeTruthy());
+  context.app.stdin.write(PROPOSAL_MENU);
+  await vi.waitFor(() => expect(context.frame()).toContain(context.a.proposalId));
+  context.app.stdin.write(DOWN);
+  await vi.waitFor(() => expect(context.frame()).toContain(b.proposalId));
+  context.app.stdin.write(ENTER);
+  await vi.waitFor(() => expect(context.frame()).toContain(getLabel('manager.summary.title', 'en')));
+  const start = getLabel('manager.summary.startBranch', 'en') + ': release';
+  const integration = getLabel('manager.summary.integrationBranch', 'en') + ': main';
+  for (let count = 0; count < 30 && !context.frame().includes(integration); count++) {
+    const before = context.app.frames.length;
+    context.app.stdin.write('\x1b[6~');
+    await vi.waitFor(() => expect(context.app.frames.length).toBeGreaterThan(before));
+  }
+  expect(context.frame()).toContain(integration);
+  expect(context.frame()).not.toContain(start);
+
+  context.client.change({ state: { ...context.state, proposals: [context.a, b], running: {
+    kind: 'verify_summary_quint', operationId: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', generation: 1,
+    verification: { proposalId: b.proposalId, revision: b.revision },
+  } } });
+  await vi.waitFor(() => {
+    expect(context.frame()).toContain(getLabel('manager.verifyProposalInterruptHint', 'en'));
+    expect(context.frame()).toContain(start);
+    expect(context.frame()).toContain(integration);
+  });
+  context.app.stdin.write('\x1b[5~');
+  await vi.waitFor(() => {
+    expect(context.frame()).toContain(getLabel('manager.summary.constraints', 'en'));
+    expect(context.frame()).toContain('Keep column order');
+    expect(context.frame()).not.toContain(start);
+  });
+});
+
 it.each(['approve_summary', 'dismiss_summary'] as const)('submits only the inspected proposal for %s and waits for the daemon snapshot to remove it', async (kind) => {
   const context = fixture();
   await submitSecond(context, kind);
@@ -357,12 +418,12 @@ it('returns to the list when the inspected proposal has a newer revision than th
   context.client.change({ state: { ...context.state, running: { kind: 'verify_summary_quint',
     operationId: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', generation: 1,
     verification: { proposalId: context.b.proposalId, revision: context.b.revision - 1 } } } });
-  await vi.waitFor(() => expect(context.frame()).toContain(getLabel('director.proposals.readOnlyHint', 'en')));
+  await vi.waitFor(() => expect(stripAnsi(context.app.lastFrame()!)).toContain(getLabel('director.proposals.readOnlyHint', 'en')));
   expect(context.frame()).not.toContain(getLabel('manager.verifyProposalInterruptHint', 'en'));
 
   context.app.stdin.write(ESC);
 
-  await vi.waitFor(() => expect(context.frame()).toContain(getLabel('director.proposals.listHint', 'en')));
+  await vi.waitFor(() => expect(stripAnsi(context.app.lastFrame()!)).toContain(getLabel('director.proposals.listHint', 'en')));
   expect(context.client.commands()).toEqual([]);
 });
 
@@ -557,7 +618,7 @@ it('keeps question, goal, manager and history shortcuts available alongside pend
     context: { operationId: 'history-operation', generation: 1, callId: 'history-call' },
     input: {}, output: '', result: 'Saved manager history',
   }] } } }] });
-  await vi.waitFor(() => expect(context.frame()).toContain('Pending questions: 1'));
+  await vi.waitFor(() => expect(context.frame()).toContain('Q&A(1)'));
   context.app.stdin.write('\x12');
   await vi.waitFor(() => expect(context.frame()).toContain('Choose format'));
   context.app.stdin.write(ESC);

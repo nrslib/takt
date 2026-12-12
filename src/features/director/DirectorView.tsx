@@ -1,10 +1,12 @@
+import { displayedConversationMessage } from '../../shared/conversations/message-attachment.js';
 import { useProposalDiscussion } from '../manager/useProposalDiscussion.js';
 import { Box, Text, useInput, usePaste, useStdout, type Key } from 'ink';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import type { ConversationIpcClient } from '../manager/conversationIpcClient.js';
+import type { ConversationClientSnapshot, ConversationIpcClient } from '../manager/conversationIpcClient.js';
 import { MAX_VISIBLE_ROWS, PromptInput } from '../tui/PromptInput.js';
 import { layoutPromptRows } from '../tui/promptLayout.js';
 import { StatusLine } from '../tui/StatusLine.js';
+import { layoutShortcutHints, ShortcutHints } from '../tui/ShortcutHints.js';
 import { ToolActivityView } from '../tui/ToolActivityView.js';
 import { TranscriptView, type TranscriptEntry } from '../tui/TranscriptEntryView.js';
 import { FALLBACK_USER_MESSAGE_COLORS } from '../tui/terminalColors.js';
@@ -28,7 +30,7 @@ import { conversationActivityLabel } from '../tui/statusText.js';
 import { measureWidth } from '../../shared/utils/grapheme.js';
 import type { OperationResult, PortOutput } from '../manager/conversationPort.js';
 import { MAKE_GOAL_COMMAND } from '../manager/conversationCommands.js';
-import { makeGoalRequest } from '../manager/goalProposalRequest.js';
+import { directorGoalRequestKind, makeDirectorGoalBatchRequest, makeDirectorGoalRequest } from '../manager/goalProposalRequest.js';
 import { DirectorInventoryDialog, useDirectorInventory } from './DirectorInventoryDialog.js';
 import { DirectorGoalDeletionDialog } from './DirectorGoalDeletionDialog.js';
 import { useDirectorGoalDeletion } from './useDirectorGoalDeletion.js';
@@ -58,6 +60,7 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
   const exiting = useRef(false);
   const displayed = useRef(new Set<string>());
   const displayedMessages = useRef(new Set<string>());
+  const displayedResults = useRef(new Set<string>());
   const [activity, setActivity] = useState<Extract<PortOutput, { kind: 'activity' }> | null>(null);
   const mounted = useRef(true);
   const snapshotRefresh = useRef<{ client: typeof client; pending: Promise<void> | undefined }>(undefined);
@@ -92,12 +95,16 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
   const appendDisplayText = (message: string, role: TranscriptEntry['role']): void => {
     if (mounted.current) setEntries((prior) => [...prior, { role, content: toDisplayText(message) }]);
   };
-  const append = (message: string, kind: DirectorTranscriptKind = 'status'): void => {
-    if (mounted.current) setEntries((prior) => [...prior, {
-      role: kind === 'status' || kind === 'speech' ? 'assistant' : kind,
-      content: toDisplayText(sanitizeSensitiveText(message)),
-      isSpeech: kind === 'speech',
-    }]);
+  const transcriptEntry = (message: string, kind: DirectorTranscriptKind = 'status'): TranscriptEntry => ({
+    role: kind === 'status' || kind === 'speech' ? 'assistant' : kind,
+    content: toDisplayText(sanitizeSensitiveText(message)),
+    isSpeech: kind === 'speech',
+  });
+  const appendEntries = (added: TranscriptEntry[]): void => {
+    if (mounted.current && added.length > 0) setEntries((prior) => [...prior, ...added]);
+  };
+  const append = (message: string, kind?: DirectorTranscriptKind): void => {
+    appendEntries([transcriptEntry(message, kind)]);
   };
   const refreshSnapshot = (): Promise<void> | undefined => {
     const activeRefresh = snapshotRefresh.current;
@@ -117,21 +124,28 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
   };
   const deletion = useDirectorGoalDeletion(client, snapshot, lang, append, () => { void refreshSnapshot(); });
   const inventory = useDirectorInventory(deletion.items, rows, width, lang);
-  const appendNotice = (message: string, attribution?: DirectorNoticeAttribution): void => {
-    if (attribution?.author === 'system') { append(message); return; }
+  const appendNotice = (message: string, attribution?: DirectorNoticeAttribution, write = append): void => {
+    if (attribution?.author === 'system') { write(message); return; }
     const author = getLabel(attribution?.author === 'manager' ? 'director.managerAuthor' : 'director.author', lang);
     const content = attribution !== undefined && 'context' in attribution
       ? `${toSingleLineText(attribution.context)} · ${message.slice(attribution.prefixLength)}` : message;
-    append(`${author}｜${content}`, 'speech');
+    write(`${author}｜${content}`, 'speech');
   };
-  const appendResult = (result: OperationResult): void => {
+  const appendUserMessage = ({ operationId, message }: { operationId: string; message: string }, write = append): void => {
+    if (displayedMessages.current.has(operationId)) return;
+    displayedMessages.current.add(operationId);
+    write(displayedConversationMessage(message).text, 'user');
+  };
+  const appendResult = (operationId: string, result: OperationResult, write = append): void => {
+    if (displayedResults.current.has(operationId)) return;
+    displayedResults.current.add(operationId);
+    if (deletion.observeResult(operationId, result, write)) return;
     const message = result.kind === 'goal_registered'
       ? getLabel('manager.goalRegistered', lang, { name: result.goal.objective, id: result.goal.id, branch: result.goal.branch })
       : result.message;
-    if (message !== '') {
-      if (result.kind === 'reply') appendNotice(message);
-      else append(message);
-    }
+    if (message === '') return;
+    if (result.kind === 'reply') appendNotice(message, undefined, write);
+    else write(message);
   };
   const proposalDiscussion = useProposalDiscussion();
   const proposals = useDirectorProposals(client, snapshot, rows, width, lang, append, appendResult,
@@ -165,13 +179,28 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
   useEffect(() => {
     mounted.current = true;
     snapshotRefresh.current = { client, pending: undefined };
+    let restoredItems: ConversationClientSnapshot['items'] | undefined;
+    const restoreTranscript = (): void => {
+      const current = client.getSnapshot();
+      if (current.readStatus !== 'complete' || current.connection === 'disconnected' || current.items === restoredItems) return;
+      restoredItems = current.items;
+      const added: TranscriptEntry[] = [];
+      const collect: typeof append = (message, kind) => { added.push(transcriptEntry(message, kind)); };
+      for (const item of restoredItems) {
+        if (item.kind === 'user_message' && (!item.pending || current.state?.running?.operationId === item.operationId)) {
+          appendUserMessage(item, collect);
+        } else if (item.kind === 'turn_result') appendResult(item.operationId, item.result, collect);
+      }
+      appendEntries(added);
+    };
+    const unsubscribeSnapshot = client.subscribe(restoreTranscript);
+    restoreTranscript();
     const unsubscribe = client.onOutput((output) => {
-      if (output.kind === 'user_message' && !displayedMessages.current.has(output.operationId)) {
-        displayedMessages.current.add(output.operationId);
-        append(output.message, 'user');
+      if (output.kind === 'user_message') {
+        appendUserMessage(output);
       } else if (output.kind === 'result') {
         if (deletion.observeResult(output.operationId, output.result) || proposals.observeResult(output.operationId, output.result)) return;
-        appendResult(output.result);
+        appendResult(output.operationId, output.result);
       } else if (output.kind === 'activity' || output.kind === 'turn_text') {
         const current = client.getSnapshot();
         const turn = current.state?.running;
@@ -190,6 +219,7 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
       mounted.current = false;
       clearInterval(timer);
       unsubscribe();
+      unsubscribeSnapshot();
       client.close();
     };
   }, [client]);
@@ -221,10 +251,16 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
   const modal = selection.selection !== null || questionInput || inventory.navigation !== null || proposals.navigation !== null;
   const proposalAttachment = modal || deletion.confirmation !== null ? null : proposalDiscussion.target;
   const promptRows = Math.min(MAX_VISIBLE_ROWS, layoutPromptRows(visibleEditor.text, visibleEditor.cursor, width).rows.length);
-  const statusRows = Number(queued > 0) + Number(pendingQuestionCount > 0) + (active ? 2 : 0);
+  const inquiryHint = { count: pendingQuestionCount > 0 ? `(${pendingQuestionCount})` : '' };
+  const fullHint = getLabel('director.inputHint', lang, inquiryHint);
+  const promptHint = discussion !== null ? getLabel('manager.discussionHint', lang)
+    : measureWidth(fullHint) <= columns ? fullHint : getLabel('director.compactInputHint', lang, inquiryHint);
+  const shortcutHints = layoutShortcutHints(promptHint, columns);
+  const showShortcuts = deletion.confirmation === null && (discussion !== null || !modal);
+  const statusRows = Number(queued > 0) + (active ? 2 : 0);
   const snapshotError = snapshot.error === null ? null : toDisplayText(snapshot.error);
   const interruptionNotice = snapshot.state?.interrupted ? getLabel('manager.conversation.interrupted', lang) : null;
-  const toolHeight = tools.height(modal ? 0 : Math.max(1, rows - promptRows - 3
+  const toolHeight = tools.height(modal ? 0 : Math.max(1, rows - promptRows - 2 - (showShortcuts ? shortcutHints.height : 0)
     - Number(snapshot.error !== null) - Number(imageNotice !== null) - Number(snapshot.connection !== 'connected') - Number(snapshot.readStatus !== 'complete')
     - Number(proposalAttachment !== null) - Number(snapshot.state?.interrupted === true) - Number(deletion.waiting) - statusRows - Math.min(3, completion.completions.length)));
   const pasteText = (text: string): void => {
@@ -250,11 +286,12 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
         : { kind: 'message' as const, text: trimmed };
       if (!mounted.current || exiting.current) return;
       if (prepared.kind === 'error') { append(prepared.message); return; }
-      append(trimmed, 'user');
-      const command = target === null && trimmed === MAKE_GOAL_COMMAND ? makeGoalRequest(lang) : { kind: 'message' as const,
-        text: target === null ? prepared.text : questionDiscussionMessage(target, prepared.text, lang),
-      };
       const proposalReference = proposalDiscussion.take(attachment);
+      const request = target === null ? directorGoalRequestKind(trimmed, 'tui') : undefined;
+      const command = request === 'single' ? makeDirectorGoalRequest(lang)
+        : request === 'batch' && attachment === null && resolved.ids.length === 0 ? makeDirectorGoalBatchRequest(trimmed)
+          : { kind: 'message' as const, text: target === null ? prepared.text : questionDiscussionMessage(target, prepared.text, lang) };
+      append(request === 'single' ? command.text : trimmed, 'user');
       const result = await client.submit({ ...command, ...(proposalReference === undefined ? {} : { proposalReference }),
         ...(resolved.ids.length === 0 ? {} : { imageAttachmentIds: resolved.ids }),
       }, (id) => { displayedMessages.current.add(id); });
@@ -363,11 +400,6 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
   };
   currentHandlers.current = { pasteText, handleInput };
   useInput(handleInput);
-  const navigationKeys = 'Ctrl+P·Ctrl+R·Ctrl+G·Ctrl+L·Ctrl+O·Ctrl+C';
-  const abbreviatedKeys = '^P·^R·^G·^L·^O·^C';
-  const hints = [getLabel('director.inputHint', lang), getLabel('director.compactInputHint', lang),
-    `Enter·${navigationKeys}`, `↵·${abbreviatedKeys}`];
-  const promptHint = hints.find((hint) => measureWidth(hint) <= columns) ?? hints.at(-1)!;
   return <Box flexDirection="column" width={columns}>
     <TranscriptView entries={entries} userMessageColors={FALLBACK_USER_MESSAGE_COLORS} />
     <DirectorProposalDialog proposals={proposals} lang={lang} />
@@ -393,9 +425,6 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
     {interruptionNotice !== null && <Text>{interruptionNotice}</Text>}
     {tools.state.expanded && toolHeight > 0 && <ToolActivityView page={tools.page(toolHeight)} state={tools.state} labels={tools.labels} height={toolHeight} />}
     {queued > 0 && <Text dimColor wrap="truncate-end">{getLabel('tui.ui.queuedCount', lang, { count: String(queued) })}</Text>}
-    {pendingQuestionCount > 0 && <Text dimColor wrap="truncate-end">
-      {getLabel('director.pendingQuestions', lang, { count: String(pendingQuestionCount) })}
-    </Text>}
     {active && <Box flexDirection="column" marginBottom={1}>
       <StatusLine busy={active} label={statusLabel} streamed="" />
     </Box>}
@@ -404,11 +433,11 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
       revision: String(proposalAttachment.revision),
     })}</Text>}
     {deletion.confirmation === null && <PromptInput text={visibleEditor.text} cursor={visibleEditor.cursor} contentWidth={width}
-      hint={discussion !== null ? getLabel('manager.discussionHint', lang) : promptHint}
-      showHint={discussion !== null || !modal}
+      hint={promptHint} showHint={false}
       placeholder={getLabel(discussion !== null ? 'manager.discussionPlaceholder'
         : answerTarget !== null ? 'manager.answerPrompt' : 'director.placeholder', lang)}
       completions={completion.completions} completionIndex={completion.completionIndex} maxVisibleCompletions={3}
       disabled={selection.selection !== null || inventory.navigation !== null || proposals.navigation !== null || answerTarget?.stage === 'report'} />}
+    {showShortcuts && <ShortcutHints rows={shortcutHints.rows} />}
   </Box>;
 }

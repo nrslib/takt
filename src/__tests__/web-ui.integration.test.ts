@@ -2353,7 +2353,7 @@ describe('Web UI HTTP boundary', () => {
       .resolves.toMatchObject({ status: 403 });
   });
 
-  it('serves the application shell and JavaScript assets', async () => {
+  it('serves the Viewer shell and JavaScript assets', async () => {
     const globalConfigDirectory = await createTemporaryDirectory('takt-web-ui-global-');
     const server = await createWebUiServer({
       globalConfigDirectory,
@@ -2362,7 +2362,7 @@ describe('Web UI HTTP boundary', () => {
     servers.push(server);
     const origin = await listenWebUiServer(server, 0);
 
-    const response = await fetch(origin);
+    const response = await fetch(`${origin}/viewer`);
     expect(response.status).toBe(200);
     const html = await response.text();
     expect(html).toContain('id="viewer-screen"');

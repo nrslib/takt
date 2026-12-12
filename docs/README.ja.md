@@ -294,7 +294,7 @@ workflow ファイルの正式ディレクトリ名は `workflows/` です。
 | `takt add` | AI と会話してタスクの要件を詰め、タスクを積みます（GitHub Issue からも可） |
 | `takt run` | 積まれたタスクをまとめて実行します |
 | `takt watch` | タスクキューを監視し、pending タスクを自動実行します（常駐プロセス） |
-| `takt ui` | 実験的な Viewer 中心の Web UI を `http://127.0.0.1:20525` で起動します |
+| `takt ui` | 実験的な Web UI を起動します。Director との会話は `http://127.0.0.1:20525` で開けます |
 | `takt manager` | ゴール相談 TUI を起動し、AI と会話しながらタスクを投入・実行します。[ゴール管理](./goal-management.ja.md)を参照してください |
 | `takt director` | 全 manager を見渡す会話 TUI を開きます。[director](#director)を参照してください |
 | `takt list` | タスクブランチを管理します（マージ、リトライ、リキュー、停止依頼、強制失敗、追加指示、削除） |
@@ -352,6 +352,8 @@ takt list --non-interactive --action delete --status failed pr_failed --yes
 takt list --non-interactive --action delete --status failed pr_failed --format json
 ```
 
+Web UI のサイドバーから従来の Viewer を開けます。起動時の URL に `/viewer` を付けても開けます。Director ダッシュボードの使い方は [Web UI のガイド](../web-ui/README.md#director)を参照してください。
+
 クライアント連携用のコマンドも 2 つ同梱しています。`takt-acp` は TAKT を stdio JSON-RPC の [Agent Client Protocol](./cli-reference.ja.md#acp-agent) エージェントとして起動します。`takt-mcp` は stdio の [MCP サーバー](./cli-reference.ja.md#mcp-server)として起動し、MCP クライアント（Codex、Claude Code など）からタスクの追加、タスクや実行の状態確認、実行中の worktree clone への追加指示ができます。pending タスクの実行には `takt run` または `takt watch` を使用します。
 
 MCP の `takt_cleanup_tasks` では、対象一覧を確認してからタスクを削除できます。`takt_stop_goal_task` では、ほかのタスクやゴールを続けたまま、実行中のゴールタスク1件に停止を依頼できます。引数、削除範囲、停止・中断後の扱いは[タスク管理](./task-management.ja.md)と[ゴール管理](./goal-management.ja.md)を参照してください。
@@ -394,6 +396,8 @@ director の TUI には画像を貼り付けて送れます。director は会話
 グローバルの `~/.takt/config.yaml` に `director.slack.channel_id` と `director.slack.allowed_user_ids` を設定します。詳しくは[グローバル設定フィールドリファレンス](./configuration.ja.md#グローバル設定フィールドリファレンス)を参照してください。
 
 **director の Slack:** manager と同じ Slack App と `TAKT_SLACK_APP_TOKEN` / `TAKT_SLACK_BOT_TOKEN` を使い、ボットを director のチャンネルへ招待します。Slack 設定を変更したら daemon を起動し直してください。`director.slack` を設定すると、まとめた通知が届き、許可された人が会話できます。受付の知らせは元の発言のスレッドに届き、通常会話の結果は設定したチャンネルに新しい投稿として届きます。問い合わせへの回答や議論は元のスレッドに残ります。接続手順は[Slack で director と会話する](./configuration.ja.md#slack-で-director-と会話する)、詳しい役割と制限は[director の役割](./goal-management.ja.md#director-の役割)を参照してください。
+
+リポジトリごとに `manager.slack.allowed_user_ids` を設定していた場合は `~/.takt/config.yaml` に移してください。同じ daemon の全 Manager に適用されます。`manager.slack.channel_id` はリポジトリ設定に残します。
 
 ## 設定
 

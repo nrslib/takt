@@ -50,7 +50,7 @@ export function toReusedTaskInfo(task: TaskInfo | TaskListItem, preparation?: Re
  * executions may still choose a new clone when no reusable path is supplied;
  * retry/instruct callers must not use that fallback.
  */
-export function assertReusableWorktreePath(projectDir: string, candidatePath: string): void {
+export function assertReusableWorktreePath(projectDir: string, candidatePath: string): string {
   let stats: fs.Stats;
   try {
     stats = fs.lstatSync(candidatePath);
@@ -110,6 +110,7 @@ export function assertReusableWorktreePath(projectDir: string, candidatePath: st
   if (!isRealPathInside(boundaryRoot, realCandidatePath)) {
     throw new Error(`Worktree path is outside the clone base directory: ${candidatePath}`);
   }
+  return realCandidatePath;
 }
 
 /** Permit a missing clone only while a saved PR merge task is still preparing it. */

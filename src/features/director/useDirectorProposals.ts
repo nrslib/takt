@@ -1,13 +1,16 @@
+import { basename } from 'node:path';
 import type { PendingSummary } from '../../infra/conversations/schema.js';
 import type { Key } from 'ink';
 import { useEffect, useRef, useState } from 'react';
 import type { ConversationClientSnapshot, ConversationIpcClient } from '../manager/conversationIpcClient.js';
 import type { OperationResult } from '../manager/conversationPort.js';
-import { formatPendingSummary } from '../manager/summaryDisplay.js';
+import { formatPendingSummary, goalObjectiveHeading } from '../manager/summaryDisplay.js';
 import { layoutQuestionBody } from '../manager/questionBodyLayout.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitiveText.js';
-import { toSingleLineText } from '../tui/displayText.js';
+import { toDisplayText, toSingleLineText } from '../tui/displayText.js';
 import { getErrorMessage } from '../../shared/utils/error.js';
+import { getLabel } from '../../shared/i18n/index.js';
+import { layoutShortcutHints } from '../tui/ShortcutHints.js';
 
 type Command = 'approve_summary' | 'verify_summary_quint' | 'dismiss_summary';
 type Choice = Command | 'discuss';
@@ -33,7 +36,7 @@ export function useDirectorProposals(
   width: number,
   lang: 'ja' | 'en',
   report: (message: string) => void,
-  reportResult: (result: OperationResult) => void,
+  reportResult: (operationId: string, result: OperationResult) => void,
   refresh: () => void,
   discussProposal: (proposal: PendingSummary) => void,
 ) {
@@ -47,22 +50,28 @@ export function useDirectorProposals(
   const readStatus = snapshot.connection === 'connected' ? snapshot.readStatus : 'incomplete';
   const proposals = snapshot.state?.proposals ?? [];
   const selected = proposals.find((proposal) => proposal.proposalId === navigation?.proposalId);
-  const pageSize = Math.max(1, Math.min(12, Math.floor((rows - 8) / 2)));
-  const detailRows = Math.max(1, rows - 12);
+  const current = readStatus === 'complete';
+  const canDecide = current && snapshot.state?.running == null && !waiting;
+  const verifying = verificationForDetail(navigation, snapshot) !== undefined;
+  const listShortcuts = layoutShortcutHints(getLabel('director.proposals.listHint', lang), width);
+  const detailHint = verifying ? 'manager.verifyProposalInterruptHint'
+    : !canDecide ? 'director.proposals.readOnlyHint'
+      : navigation?.detail?.createIssue !== undefined ? 'manager.summary.issueHint' : 'director.proposals.detailHint';
+  const shortcuts = navigation?.detail == null ? listShortcuts : layoutShortcutHints(getLabel(detailHint, lang), width);
+  const pageSize = Math.max(1, Math.min(12, Math.floor((rows - 7 - listShortcuts.height) / 2)));
+  const detailRows = Math.max(1, rows - 11 - shortcuts.height);
   const detail = selected === undefined || navigation?.detail == null ? []
     : layoutQuestionBody(sanitizeSensitiveText(formatPendingSummary(selected, lang)), width);
   const lastOffset = Math.max(0, detail.length - detailRows);
   const index = Math.max(0, proposals.findIndex((proposal) => proposal.proposalId === navigation?.proposalId));
   const pageStart = Math.floor(index / pageSize) * pageSize;
-  const current = readStatus === 'complete';
-  const canDecide = current && snapshot.state?.running == null && !waiting;
   const finishOperation = (): void => { operation.current = null; setWaiting(false); };
   const observeResult = (operationId: string, result: OperationResult): boolean => {
     if (reported.current.has(operationId)) return true;
     if (!pendingResults.current.delete(operationId)) return false;
     reported.current.add(operationId);
     if (operation.current?.operationId === operationId) finishOperation();
-    reportResult(result);
+    reportResult(operationId, result);
     refresh();
     return true;
   };
@@ -128,9 +137,11 @@ export function useDirectorProposals(
     const proposal = available.find((candidate) => candidate.proposalId === view.proposalId);
     if (view.detail !== null) {
       if (proposal === undefined || proposal.revision !== view.detail.revision) return true;
-      if (key.pageUp || key.pageDown) update({ ...view, detail: { ...view.detail,
-        offset: Math.max(0, Math.min(lastOffset, view.detail.offset + (key.pageUp ? -detailRows : detailRows))) } });
-      else if ((key.upArrow || key.downArrow) && canDecide) {
+      if (key.pageUp || key.pageDown) {
+        const visibleOffset = Math.min(view.detail.offset, lastOffset);
+        const step = key.pageUp ? -detailRows : detailRows;
+        update({ ...view, detail: { ...view.detail, offset: Math.max(0, Math.min(lastOffset, visibleOffset + step)) } });
+      } else if ((key.upArrow || key.downArrow) && canDecide) {
         const currentChoice = view.detail.choice;
         const index = currentChoice === null ? (key.upArrow ? 0 : choices.length - 1)
           : Math.max(0, Math.min(choices.length - 1, choices.indexOf(currentChoice) + (key.upArrow ? -1 : 1)));
@@ -154,11 +165,12 @@ export function useDirectorProposals(
   };
   const offset = Math.min(navigation?.detail?.offset ?? 0, lastOffset);
   return {
-    navigation, waiting, canDecide, selected, readStatus, verifying: verificationForDetail(navigation, snapshot) !== undefined,
+    navigation, waiting, canDecide, selected, readStatus, verifying, shortcutRows: shortcuts.rows,
     readVerificationTurn: () => verificationForDetail(latest.current, client.getSnapshot()),
     entries: proposals.slice(pageStart, pageStart + pageSize).map((proposal) => ({
       proposalId: proposal.proposalId, revision: proposal.revision,
-      objective: toSingleLineText(sanitizeSensitiveText(proposal.summary.objective)),
+      objective: goalObjectiveHeading(proposal.summary.objective, proposal.summary.title),
+      repository: toSingleLineText(sanitizeSensitiveText(toDisplayText(basename(proposal.repositoryDirectory)))),
       selected: proposal.proposalId === navigation?.proposalId,
     })),
     detail: detail.slice(offset, offset + detailRows), count: proposals.length,

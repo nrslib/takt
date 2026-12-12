@@ -86,3 +86,10 @@ export interface ConversationSnapshot extends SnapshotRead {
   generation: number | null;
   turnState: ConversationTurnState;
 }
+
+export function usesProposalResultForTranscript(outcome: TurnOutcome): boolean {
+  return outcome.kind === 'completed' && outcome.proposalEvent !== undefined
+    && (outcome.result.kind === 'goal_handed_off' || outcome.result.kind === 'notice'
+      || (outcome.result.kind === 'reply' && outcome.proposalEvent.proposals.length === 0))
+    && outcome.result.message === outcome.proposalEvent.message;
+}

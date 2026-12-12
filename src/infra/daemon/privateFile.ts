@@ -73,16 +73,19 @@ export async function appendPrivateFile(path: string, content: string): Promise<
   }
 }
 
+export async function syncPrivateDirectory(path: string): Promise<void> {
+  if (process.platform === 'win32') return;
+  const directory = await open(path, 'r');
+  try { await directory.sync(); } finally { await directory.close(); }
+}
+
 /** Publishes a new private image without replacing an existing file. */
 export async function writeNewPrivateFile(path: string, content: Uint8Array): Promise<void> {
   const file = await open(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0), 0o600);
   try {
     try { await file.writeFile(content); await file.sync(); }
     finally { await file.close(); }
-    if (process.platform !== 'win32') {
-      const parent = await open(dirname(path), 'r');
-      try { await parent.sync(); } finally { await parent.close(); }
-    }
+    await syncPrivateDirectory(dirname(path));
   } catch (error) {
     await unlink(path);
     throw error;
@@ -107,10 +110,7 @@ export async function writePrivateFile(path: string, content: string | Uint8Arra
     }
     signal?.throwIfAborted();
     await rename(temporary, path);
-    if (process.platform !== 'win32') {
-      const parent = await open(directory, 'r');
-      try { await parent.sync(); } finally { await parent.close(); }
-    }
+    await syncPrivateDirectory(directory);
   } catch (error) {
     failed = true;
     failure = error;

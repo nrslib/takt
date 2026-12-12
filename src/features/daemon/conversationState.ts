@@ -9,7 +9,7 @@ import { eventGoalReference, type TurnEvent } from '../../core/daemon/events.js'
 import { DaemonPersistedFiles } from '../../infra/daemon/persistedFiles.js';
 import { globalDaemonConfiguration, readDaemonConfiguration } from './configuration.js';
 import type { ConversationTurns, ConversationOwner } from '../../core/daemon/ports.js';
-import type { ConversationSnapshot, TurnIdentity, TurnOutcome, TurnResult, TurnStart } from '../../core/daemon/messages.js';
+import { usesProposalResultForTranscript, type ConversationSnapshot, type TurnIdentity, type TurnOutcome, type TurnResult, type TurnStart } from '../../core/daemon/messages.js';
 import { ConversationStateStore } from '../../infra/daemon/conversationStateStore.js';
 import { DaemonDisplayFiles } from '../../infra/daemon/displayFiles.js';
 import { DaemonNotifications, managerResultNotificationId } from '../../infra/daemon/notifications.js';
@@ -26,11 +26,17 @@ import { currentIpcTiming, type IpcRequestTiming } from '../../shared/utils/ipc-
 import { directorNoticeAttribution } from '../director/notificationDisplay.js';
 import { formatUnconfirmedIssue } from '../manager/registrationIssueOutcome.js';
 
-/** 配送する結果と読取で戻す結果を同じ形にし、再表示がライブ表示と食い違わないようにする。 */
-function operationResultOf(outcome: Exclude<TurnOutcome, { kind: 'deferred' }>): OperationResult {
-  if (outcome.kind === 'completed' && outcome.proposalEvent !== undefined && 'message' in outcome.result
-    && outcome.result.message === outcome.proposalEvent.message) return { ...outcome.result, message: '' };
+export function operationResultOf(outcome: Exclude<TurnOutcome, { kind: 'deferred' }>): OperationResult {
   return outcome.kind === 'completed' ? outcome.result : { kind: 'error', code: outcome.kind, message: outcome.message ?? 'Turn interrupted' };
+}
+
+function proposalNoticeId(operationId: string): string { return `proposal-${operationId}`; }
+
+function transcriptResultOf(outcome: Exclude<TurnOutcome, { kind: 'deferred' }>): OperationResult {
+  const result = operationResultOf(outcome);
+  if (outcome.kind === 'completed' && outcome.proposalEvent !== undefined && 'message' in result
+    && result.message === outcome.proposalEvent.message && !usesProposalResultForTranscript(outcome)) return { ...result, message: '' };
+  return result;
 }
 
 function runningTurnState(turn: TurnIdentity, event: TurnEvent): RunningTurn['state'] {
@@ -162,10 +168,11 @@ export class DaemonConversations implements ConversationOwner {
       else this.interrupted.delete(result.conversationId);
       const outcome = result.outcome;
       if (current.state.assignment.kind === 'daemon' && outcome.kind === 'completed' && outcome.proposalEvent !== undefined) {
-        const notice = { id: `proposal-${result.operationId}`, conversationId: result.conversationId,
+        const notice = { id: proposalNoticeId(result.operationId), conversationId: result.conversationId,
           turnOperationId: result.operationId, message: outcome.proposalEvent.message,
           proposalEvent: { proposals: outcome.proposalEvent.proposals } };
-        if (await this.notifications.save(notice, new AbortController().signal)) {
+        const saved = await this.notifications.save(notice, new AbortController().signal);
+        if (saved && !usesProposalResultForTranscript(outcome)) {
           void this.send(result.conversationId, { kind: 'notice', id: notice.id, message: notice.message },
             this.version(result.conversationId, current.state.revision, result.operationId));
         }
@@ -220,7 +227,7 @@ export class DaemonConversations implements ConversationOwner {
   private sendResult(result: TurnResult, revision: number): Promise<void> | undefined {
     if (result.outcome.kind === 'deferred') return undefined;
     return this.send(result.conversationId, { kind: 'result', operationId: result.operationId,
-      result: operationResultOf(result.outcome) }, this.version(result.conversationId, revision, result.operationId));
+      result: transcriptResultOf(result.outcome) }, this.version(result.conversationId, revision, result.operationId));
   }
 
   async deliverSettledResult(result: TurnResult): Promise<void> {
@@ -374,8 +381,8 @@ export class DaemonConversations implements ConversationOwner {
     for await (const notice of this.notifications.iterateHistory()) {
       if ((notice.conversationId ?? conversationId({ kind: 'daemon' })) === id) {
         items.push({ kind: 'display_event', event: { id: notice.id, message: notice.message },
-          ...(current.state.assignment.kind === 'daemon'
-            ? { directorNotificationRecordedAt: notice.recordedAt, directorNotice: directorNoticeAttribution(notice) } : {}) });
+          directorNotificationRecordedAt: notice.recordedAt,
+          ...(current.state.assignment.kind === 'daemon' ? { directorNotice: directorNoticeAttribution(notice) } : {}) });
       }
     }
     timing?.mark('notificationHistoryRead');
@@ -384,7 +391,11 @@ export class DaemonConversations implements ConversationOwner {
       timing?.mark('turnHistoryRead');
       const cleared = turns.filter(({ message, outcome }) => message?.trim() === CLEAR_COMMAND
         && outcome?.kind === 'completed' && outcome.result.kind === 'notice').at(-1);
-      for (const { outcome, directorGoalDeletion, ...saved } of turns) {
+      const duplicateNotices = new Set<string>();
+      for (const { outcome, directorGoalDeletion, suppressProposalNotice, ...saved } of turns) {
+        if (suppressProposalNotice === true || outcome !== undefined && usesProposalResultForTranscript(outcome)) {
+          duplicateNotices.add(proposalNoticeId(saved.operationId));
+        }
         for (const item of items) {
           if (item.kind === 'tool_history' && item.history.operationId === saved.operationId) item.acceptedSequence = saved.acceptedSequence;
         }
@@ -392,13 +403,14 @@ export class DaemonConversations implements ConversationOwner {
         if (cleared !== undefined && saved.acceptedSequence < cleared.acceptedSequence && !directorGoalDeletion) continue;
         if (saved.message !== undefined) items.push({ kind: 'user_message', ...saved, message: saved.message });
         if (outcome !== undefined && outcome.kind !== 'deferred') {
-          items.push({ kind: 'turn_result', operationId: saved.operationId, acceptedSequence: saved.acceptedSequence, result: operationResultOf(outcome) });
+          items.push({ kind: 'turn_result', operationId: saved.operationId, acceptedSequence: saved.acceptedSequence, result: transcriptResultOf(outcome) });
         }
       }
-      if (cleared !== undefined) {
-        items = items.filter((item) => item.kind !== 'tool_history' || item.acceptedSequence === undefined
-          || item.acceptedSequence >= cleared.acceptedSequence);
-      }
+      items = items.filter((item) => {
+        if (item.kind === 'display_event') return !duplicateNotices.has(item.event.id);
+        return cleared === undefined || item.kind !== 'tool_history' || item.acceptedSequence === undefined
+          || item.acceptedSequence >= cleared.acceptedSequence;
+      });
     }
     const frozen = structuredClone(items);
     const version = this.version(id, current.state.revision, running?.operationId ?? null);

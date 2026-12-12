@@ -508,14 +508,18 @@ it.each(['matching', 'other', 'director'] as const)('validates standalone inquir
   const read = f.metadata(4, 1);
   const inquiry = { kind: 'inquiry', inquiry: { question: goalInquiry().inquiry.question,
     target: { goalId: null, owner: { ...assignment, repositoryDirectory: owner === 'other' ? '/other' : '/repository' } } } };
-  const values = await f.frames(read, [{ kind: 'state', state: f.state }, inquiry]);
+  const directorInventory: SnapshotValue[] = owner === 'director' ? [
+    { kind: 'assignment', assignment: { kind: 'daemon', repositoryDirectories: [] } },
+    { kind: 'director_manager', manager: { ...assignment, repositoryDirectories: [assignment.repositoryDirectory] } },
+  ] : [];
+  const values = await f.frames(read, [{ kind: 'state', state: f.state }, ...directorInventory, inquiry]);
   if (owner === 'matching') {
     values.forEach(frame => f.receiver.receive(frame));
     expect(f.observer.item).toHaveBeenCalledWith(inquiry, read.transferId, read);
     expect(f.observer.read).toHaveBeenLastCalledWith('complete', read.transferId, 'initial', read);
   } else {
-    expect(() => values.forEach(frame => f.receiver.receive(frame))).toThrow();
-    expect(f.observer.item).not.toHaveBeenCalled();
+    expect(() => values.forEach(frame => f.receiver.receive(frame))).toThrow('Inquiry owner mismatch');
+    expect(f.observer.item.mock.calls.some(([item]) => item.kind === 'inquiry')).toBe(false);
     expect(f.observer.read).toHaveBeenLastCalledWith('incomplete', read.transferId, 'initial', read);
   }
 });

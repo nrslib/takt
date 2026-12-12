@@ -10,7 +10,7 @@ import { ApprovalSchema, RegistrationRecoverySchema, DirectorMessageOriginSchema
 import { GoalAnswerSchema, GoalExecutionOriginSchema, GoalSchema, GoalTaskResultSchema } from '../../infra/goals/schema.js';
 import { TrackingIssueAttemptSchema } from '../../infra/goals/registration-issue-schema.js';
 import { DirectorNotificationSubjectSchema } from '../../infra/daemon/notifications.js';
-import type { AcceptedEvent, WatchObservation, HumanCommand, TurnEvent } from './events.js';
+import { DirectorInquiryReminderEventSchema, DirectorStateObservationSchema, type AcceptedEvent, type WatchObservation, type HumanCommand, type TurnEvent } from './events.js';
 import type { ConversationChange, ConversationTurnState, TurnIdentity, TurnOutcome, TurnStart } from './messages.js';
 
 export const TURN_PROTOCOL_VERSION = 1;
@@ -50,7 +50,7 @@ const observation = z.discriminatedUnion('kind', [
   z.object({ ...observed, kind: z.literal('pr_mismatch'), ...repositoryGoal, url: text, reason: text }).strict(),
   z.object({ ...observed, kind: z.literal('run_launch_stalled'), repositoryDirectory: text }).strict(),
   z.object({ ...observed, kind: z.literal('watch_failed'), reason: text }).strict(),
-  z.object({ ...observed, kind: z.literal('director_state_changed'), managerConversationId: id, repositoryDirectory: text, goalId: id.nullable(), state: text }).strict(),
+  DirectorStateObservationSchema,
 ]) satisfies z.ZodType<WatchObservation>;
 const humanCommand = z.custom<HumanCommand>((value) => {
   const parsed = ConversationCommandSchema.safeParse(value);
@@ -64,6 +64,7 @@ const event = z.discriminatedUnion('kind', [
   EpicEventSchema,
   WaitCommandCompletedSchema,
   ManagerResultEventSchema,
+  DirectorInquiryReminderEventSchema,
   z.object({ kind: z.literal('inquiry_answered'), ...repositoryGoal, goalId: id, questionId: id, answer: GoalAnswerSchema }).strict(),
   z.object({ kind: z.literal('human_command'), command: humanCommand, speaker: ConversationActorSchema,
     agentOverrides: ConversationAgentOverridesSchema.optional() }).strict(),
@@ -115,7 +116,7 @@ const stateRequest = z.discriminatedUnion('kind', [
 ]);
 const admission = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('accepted'), eventId: id, operationId: id, acceptedSequence: version.refine((v) => v > 0), queuedMessageCount: version.refine((v) => v > 0).optional(), terminalReplay: z.literal(true).optional() }).strict(),
-  z.object({ kind: z.literal('rejected'), reason: z.enum(['capacity', 'storage', 'stopping', 'verification_pending']) }).strict(),
+  z.object({ kind: z.literal('rejected'), reason: z.enum(['capacity', 'storage', 'stopping', 'request_conflict', 'verification_pending']) }).strict(),
 ]);
 const stateReply = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('manager_github_account_set'), managerId: z.string().regex(/^manager-[a-f0-9]{64}$/), githubAccount: GithubAccountSchema.nullable() }).strict(),
