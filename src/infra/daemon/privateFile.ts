@@ -118,22 +118,24 @@ export async function writeNewPrivateFile(path: string, content: Uint8Array): Pr
   }
 }
 
-export async function writePrivateFile(path: string, content: string | Uint8Array, signal?: AbortSignal): Promise<void> {
+export async function writePrivateFile(path: string, content: string | Uint8Array, signal?: AbortSignal,
+  options?: { directoryExists: true; mode?: number; beforePublish?: () => Promise<void> }): Promise<void> {
   signal?.throwIfAborted();
   const directory = dirname(path);
-  await ensurePrivateDirectory(directory);
+  if (options?.directoryExists !== true) await ensurePrivateDirectory(directory);
   const temporary = join(directory, `.${basename(path)}.${randomUUID()}.tmp`);
   const file = await open(temporary, 'wx', 0o600);
   let failure: unknown;
   let failed = false;
   try {
     try {
-      await file.chmod(0o600);
       await file.writeFile(content);
+      await file.chmod(options?.mode ?? 0o600);
       await file.sync();
     } finally {
       await file.close();
     }
+    await options?.beforePublish?.();
     signal?.throwIfAborted();
     await rename(temporary, path);
     await syncPrivateDirectory(directory);

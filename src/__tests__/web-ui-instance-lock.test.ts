@@ -2,6 +2,27 @@ import { lstat, mkdir, mkdtemp, readFile, unlink, writeFile } from 'node:fs/prom
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+
+// NTFS file IDs carry a sequence number in their top 16 bits, so `ino` often exceeds
+// Number.MAX_SAFE_INTEGER on Windows. A test turns this on to report such IDs everywhere.
+const largeInodes = vi.hoisted(() => ({ enabled: false }));
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  const widen = <Stats extends { ino: number | bigint }>(stats: Stats): Stats => {
+    if (largeInodes.enabled && typeof stats.ino === 'number') stats.ino += 2 ** 56;
+    return stats;
+  };
+  return {
+    ...actual,
+    lstat: (async (...args: Parameters<typeof actual.lstat>) => widen(await actual.lstat(...args))) as typeof actual.lstat,
+    open: (async (...args: Parameters<typeof actual.open>) => {
+      const handle = await actual.open(...args);
+      const stat = handle.stat.bind(handle);
+      handle.stat = (async (...statArgs: Parameters<typeof handle.stat>) => widen(await stat(...statArgs))) as typeof handle.stat;
+      return handle;
+    }) as typeof actual.open,
+  };
+});
 import {
   acquireWebUiInstanceLock,
   readWebUiInstance,
@@ -53,6 +74,21 @@ describe('Web UI instance lock', () => {
     await lock.release();
     await expect(readWebUiInstance(globalConfigDirectory)).resolves.toMatchObject({ port: 4179 });
     await next.release();
+  });
+
+  it('acquires and reads back a lock whose inode is beyond Number.MAX_SAFE_INTEGER (#2220)', async () => {
+    const globalConfigDirectory = await mkdtemp(join(tmpdir(), 'takt-web-ui-lock-'));
+    largeInodes.enabled = true;
+    try {
+      const lock = await acquireWebUiInstanceLock(globalConfigDirectory, 4178);
+      const owner = JSON.parse(await readFile(lock.path, 'utf8')) as { inode: number };
+      expect(Number.isSafeInteger(owner.inode)).toBe(false);
+      await expect(readWebUiInstance(globalConfigDirectory)).resolves.toMatchObject({ pid: process.pid, port: 4178 });
+      await lock.release();
+      await expect(readWebUiInstance(globalConfigDirectory)).resolves.toBeUndefined();
+    } finally {
+      largeInodes.enabled = false;
+    }
   });
 
   it('rejects a second live Web UI instance', async () => {

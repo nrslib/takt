@@ -14,7 +14,7 @@ import { z } from 'zod/v4';
 export const DIRECTOR_HELLO_ID = 'director-readiness';
 const featureSchema = z.object({ inheritAgentOverrides: z.boolean(), workerStatus: z.boolean(), webOperationIds: z.literal(true).optional(),
   quintProposalVerification: z.literal(true).optional(), proposalIssueChoice: z.literal(true).optional(), proposalDiscussion: z.literal(true).optional(), directorGoalDeletion: z.literal(true).optional(),
-  directorProposalBatch: z.literal(true).optional() });
+  directorProposalBatch: z.literal(true).optional(), restartGeneration: z.uuid().optional() });
 const helloResponse = z.object({ protocolVersion: z.literal(1), type: z.literal('response'), requestId: z.string(),
   result: z.object({ owner: DaemonIpcStateSchema.shape.owner, features: featureSchema.optional() }).strict() }).strict();
 const negotiatedFeatures = new WeakMap<Socket, z.infer<typeof featureSchema>>();
