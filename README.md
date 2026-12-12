@@ -399,6 +399,8 @@ Set `director.slack.channel_id` and `director.slack.allowed_user_ids` in global 
 
 **Director on Slack:** Use the same Slack App and `TAKT_SLACK_APP_TOKEN` / `TAKT_SLACK_BOT_TOKEN` as manager, invite the bot to the director channel, and restart the daemon after changing Slack settings. Configuring `director.slack` enables grouped notices and conversations with permitted users. Acceptance notices appear in the original message thread, ordinary conversation results are posted as new messages in the configured channel, and inquiry answers and discussion stay in their original threads. See [Slack conversations with director](./docs/configuration.md#slack-conversations-with-director) for setup and [Director responsibilities](./docs/goal-management.md#director-responsibilities) for the full responsibilities and restrictions.
 
+If you previously set `manager.slack.allowed_user_ids` per repository, move the list to `~/.takt/config.yaml`. It applies to all Managers in the daemon. Keep `manager.slack.channel_id` in each repository.
+
 ## Configuration
 
 Minimal `~/.takt/config.yaml`:
