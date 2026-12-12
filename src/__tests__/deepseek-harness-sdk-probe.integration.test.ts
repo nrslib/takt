@@ -74,7 +74,7 @@ interface LocalApiMock {
   close(): Promise<void>;
 }
 
-const SDK_VERSION = '0.2.1-rc.5';
+const SDK_VERSION = '0.3.0-rc.1';
 const STDERR_SENTINEL = 'TAKT_DSH_PROBE_STDERR_SENTINEL';
 const isSupportedDshRuntimePlatform = (
   (process.platform === 'linux' && (process.arch === 'x64' || process.arch === 'arm64'))
@@ -591,11 +591,12 @@ describe('DeepSeek Harness TypeScript SDK feasibility probes', () => {
       return [name, readPackageManifest(peerPath).version] as const;
     });
     expect(peerVersions).toEqual(expect.arrayContaining([
+      ['@deepseek-ai/dsh-error', SDK_VERSION],
       ['@deepseek-ai/dsh-llm', SDK_VERSION],
       ['@deepseek-ai/dsh-sdk-protocol', SDK_VERSION],
       ['@deepseek-ai/dsh-session', SDK_VERSION],
     ]));
-    expect(peerVersions.find(([name]) => name === '@deepseek-ai/cordis')?.[1]).toBe('4.0.5');
+    expect(peerVersions.find(([name]) => name === '@deepseek-ai/cordis')?.[1]).toBe('4.2.0');
   });
 
   it.skipIf(!isSupportedDshRuntimePlatform)('continues multiple FIFO turns in one live runtime with an unchanged configuration', async () => {
@@ -708,6 +709,8 @@ describe('DeepSeek Harness TypeScript SDK feasibility probes', () => {
   it.skipIf(process.platform === 'win32')('terminates the runtime and its spawned tool child when an active turn is aborted', async () => {
     const { harness, launchDirectory } = await createHarness({ mode: 'hang-after-receipt' });
     const pendingTurn = harness.run('wait for cancellation', { sessionId: 'abort-session' });
+    // Observe the turn now so a marker-wait failure cannot leave its later rejection unhandled.
+    void pendingTurn.catch(() => undefined);
     await waitForFile(join(launchDirectory, 'started.marker'));
     await waitForFile(join(launchDirectory, 'tool-child.pid'));
     const runtimePid = readPidFile(join(launchDirectory, 'runtime.pid'));
