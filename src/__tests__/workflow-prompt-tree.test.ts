@@ -143,9 +143,50 @@ describe('workflow prompt definition tree', () => {
     expect(resolver).toHaveBeenCalledTimes(1);
   });
 
-  it('rejects a definition that makes the current marker ambiguous', () => {
-    const tree = buildWorkflowPromptTree(workflow('root', [makeStep({ description: '← 現在' })]), undefined, '/project', '/work');
-    expect(() => renderWorkflowPromptTree(tree, [['steps', 0]], 'ja')).toThrow(/exactly one/);
+  describe.each([
+    { language: 'ja', marker: '← 現在', workflowLabel: '（ワークフロー）' },
+    { language: 'en', marker: '← current', workflowLabel: ' (workflow)' },
+  ] as const)('$language current marker', ({ language, marker, workflowLabel }) => {
+    it.each(['workflow', 'current step', 'other step'] as const)('preserves a marker in the %s description and marks only the current step', (position) => {
+      const workflowDescription = position === 'workflow' ? `Workflow mentions ${marker} here` : 'Workflow description';
+      const currentDescription = position === 'current step' ? `Current step mentions ${marker} here` : 'Current step description';
+      const otherDescription = position === 'other step' ? `Other step mentions ${marker} here` : 'Other step description';
+      const root = workflow('root', [
+        makeStep({ name: 'other', description: otherDescription }),
+        makeStep({ name: 'current', description: currentDescription }),
+      ], workflowDescription);
+      const tree = buildWorkflowPromptTree(root, undefined, '/project', '/work');
+      const location = locateWorkflowPromptStep(tree, [], ['steps', 1]);
+
+      const rendered = renderWorkflowPromptTree(tree, location.route, language);
+
+      expect(rendered.split('\n')).toEqual([
+        `- root${workflowLabel}: ${workflowDescription}`,
+        `  - other: ${otherDescription}`,
+        `  - current: ${currentDescription} ${marker}`,
+      ]);
+    });
+
+    it('keeps the exact output when descriptions contain no marker', () => {
+      const root = workflow('root', [
+        makeStep({ name: 'other', description: 'Other step description' }),
+        makeStep({ name: 'current', description: 'Current step description' }),
+      ], 'Workflow description');
+      const tree = buildWorkflowPromptTree(root, undefined, '/project', '/work');
+
+      const rendered = renderWorkflowPromptTree(tree, [['steps', 1]], language);
+
+      expect(rendered).toBe(`- root${workflowLabel}: Workflow description
+  - other: Other step description
+  - current: Current step description ${marker}`);
+    });
+  });
+
+  it('fails when the current route identifies multiple rows', () => {
+    const tree = buildWorkflowPromptTree(workflow('root', [makeStep({ name: 'current' })]), undefined, '/project', '/work');
+    const duplicateRouteTree = { ...tree, rows: [...tree.rows, tree.rows[1]!] };
+
+    expect(() => renderWorkflowPromptTree(duplicateRouteTree, [['steps', 0]], 'ja')).toThrow();
   });
 
   it('fails when the current route does not identify exactly one row', () => {

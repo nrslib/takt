@@ -15,7 +15,7 @@ const doubles = vi.hoisted(() => ({
   records: vi.fn(), claim: vi.fn(), recheck: vi.fn(), waiting: vi.fn(), goal: vi.fn(), config: vi.fn(),
   owner: vi.fn(), acquire: vi.fn(), release: vi.fn(), state: vi.fn(), preflight: vi.fn(), execute: vi.fn(), event: vi.fn(),
   terminate: vi.fn(), cleanup: vi.fn(),
-  remoteOrigin: vi.fn(), remoteRecords: vi.fn(), remoteRequest: vi.fn(),
+  workflowConfig: vi.fn(), remoteOrigin: vi.fn(), remoteRecords: vi.fn(), remoteRequest: vi.fn(),
 }));
 vi.mock('../infra/task/remoteTaskLifecycle.js', () => ({ RemoteTaskLifecycle: class {
   origin = doubles.remoteOrigin; records = doubles.remoteRecords; request = doubles.remoteRequest;
@@ -28,7 +28,7 @@ vi.mock('../infra/task/runner.js', () => ({ TaskRunner: class {
 } }));
 vi.mock('../infra/task/store.js', () => ({ TaskStore: class { read() { return { tasks: doubles.records() }; } } }));
 vi.mock('../infra/goals/store.js', () => ({ GoalStore: class { getSync = doubles.goal; } }));
-vi.mock('../infra/config/index.js', () => ({ invalidateGlobalConfigCache: vi.fn(), resolveWorkflowConfigValues: () => ({ concurrency: 3, ignoreExceed: false }) }));
+vi.mock('../infra/config/index.js', () => ({ invalidateGlobalConfigCache: vi.fn(), resolveWorkflowConfigValues: doubles.workflowConfig }));
 vi.mock('../infra/config/managerConfig.js', () => ({ resolveManagerConfig: doubles.config }));
 vi.mock('../features/manager/githubAccount.js', () => ({ withManagerGithubAccountAsync: vi.fn() }));
 vi.mock('../infra/config/global/workspaceRegistry.js', async (original) => ({
@@ -56,6 +56,7 @@ beforeEach(() => {
   doubles.terminate.mockResolvedValue(undefined);
   doubles.cleanup.mockResolvedValue(undefined);
   doubles.config.mockReturnValue({ autoRun: true });
+  doubles.workflowConfig.mockReturnValue({ concurrency: 3, ignoreExceed: false });
   doubles.goal.mockReturnValue(GoalSchema.parse(goalRecord()));
   doubles.records.mockReturnValue([{ name: 'a', status: 'pending', content: 'work', goal_id: goalRecord().id,
     created_at: new Date().toISOString(), started_at: null, completed_at: null, worktree: false }]);
@@ -80,6 +81,33 @@ it('reports eligible tasks without claiming them and preserves project concurren
   } finally { await runtime.close(); }
 });
 
+it('refreshes the project limit while a task is still executing', async () => {
+  const runtime = new BuiltinProjectRuntime('/project', vi.fn(), vi.fn());
+  const [pending] = doubles.records();
+  const claimed = toTaskInfo('/project', '/project/.takt/tasks.yaml', {
+    ...pending, status: 'running', execution_id: 'execution-a',
+  });
+  const result = deferred<{ runSlug: string; completion: { success: boolean; interrupted: boolean } }>();
+  doubles.claim.mockReturnValueOnce({ kind: 'claimed', task: claimed }).mockReturnValueOnce({ kind: 'declined' });
+  doubles.execute.mockReturnValue(result.promise);
+  try {
+    expect(await runtime.inspect()).toMatchObject({ concurrency: 3 });
+    expect(await runtime.start('a', 'builtin')).toEqual({ kind: 'started' });
+    doubles.records.mockReturnValue([{ ...pending, name: 'b' }]);
+    doubles.workflowConfig.mockReturnValue({ concurrency: 1, ignoreExceed: false });
+    expect(await runtime.inspect()).toMatchObject({ concurrency: 1 });
+    expect(await runtime.start('b', 'builtin')).toEqual({ kind: 'declined' });
+    expect(doubles.claim).toHaveBeenLastCalledWith('b', 'builtin', expect.any(Function));
+    expect(doubles.claim.mock.lastCall?.[2]()).toBe(1);
+    expect(doubles.execute).toHaveBeenCalledOnce();
+    const executionOptions = doubles.execute.mock.calls[0]?.[4];
+    expect(executionOptions.abortSignal.aborted).toBe(false);
+  } finally {
+    result.resolve({ runSlug: 'run-a', completion: { success: true, interrupted: false } });
+    await runtime.close();
+  }
+});
+
 it('uses the project lock for a remote claim without preparing a provider or executing a local workflow', async () => {
   const runtime = new BuiltinProjectRuntime('/project', vi.fn(), vi.fn(), true);
   const request = { kind: 'claim' as const, taskName: 'a', workerId: 'w1', registrationGeneration: 'generation',
@@ -88,7 +116,9 @@ it('uses the project lock for a remote claim without preparing a provider or exe
   try {
     expect(await runtime.remote(request)).toEqual({ kind: 'claim', assignment: null });
     expect(doubles.acquire).toHaveBeenCalledExactlyOnceWith('/project', 'run');
-    expect(doubles.remoteRequest).toHaveBeenCalledExactlyOnceWith(request, 3, undefined);
+    expect(doubles.remoteRequest).toHaveBeenCalledExactlyOnceWith(request, expect.any(Function), undefined);
+    const resolveConcurrency = doubles.remoteRequest.mock.calls[0]![1] as () => number;
+    expect(resolveConcurrency()).toBe(3);
     expect(doubles.preflight).not.toHaveBeenCalled();
     expect(doubles.execute).not.toHaveBeenCalled();
     expect(doubles.release).toHaveBeenCalledOnce();
@@ -228,7 +258,8 @@ it('passes only a confirmed assignment to execution and saves completion before 
   const result = deferred<{ runSlug: string; completion: { success: boolean; interrupted: boolean } }>();
   doubles.execute.mockReturnValue(result.promise);
   expect(await runtime.start('a', 'builtin')).toEqual({ kind: 'started' });
-  expect(doubles.claim).toHaveBeenCalledExactlyOnceWith('a', 'builtin');
+  expect(doubles.claim).toHaveBeenCalledExactlyOnceWith('a', 'builtin', expect.any(Function));
+  expect(doubles.claim.mock.lastCall?.[2]()).toBe(3);
   expect(doubles.execute).toHaveBeenCalledWith(claimed, expect.anything(), '/project', undefined,
     { abortSignal: expect.any(AbortSignal), outputMode: 'silent' }, undefined);
   expect(doubles.release).not.toHaveBeenCalled();

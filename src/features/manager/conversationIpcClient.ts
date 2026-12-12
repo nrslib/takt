@@ -133,6 +133,12 @@ export class ConversationIpcClient {
     return this.request('worker_status', { attachmentId: this.attachmentId }, (value) => WorkerPoolInspectionSchema.parse(value));
   }
 
+  async restartDaemon(): Promise<{ kind: 'accepted' | 'busy' }> {
+    if (this.view.connection !== 'connected' || this.attachmentId === undefined) throw new Error('Conversation is disconnected');
+    return this.request('restart_daemon', { attachmentId: this.attachmentId },
+      (value) => z.object({ kind: z.enum(['accepted', 'busy']) }).strict().parse(value));
+  }
+
   refresh(): Promise<void> {
     if (this.read !== undefined) return this.read.response ?? Promise.resolve();
     if (this.attachmentId === undefined || this.view.connection !== 'connected') return Promise.reject(new Error('Conversation is disconnected'));

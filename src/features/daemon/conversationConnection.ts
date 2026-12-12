@@ -15,8 +15,14 @@ const INPUT_BATCH_BYTES = 16 * 1024;
 // Keep a short burst of notifications without retaining an unbounded backlog for a slow TUI.
 const OUTPUT_QUEUE_CAPACITY = 16;
 
+export interface DaemonRestartControl {
+  generation(): string | undefined;
+  prepare(): boolean;
+  restart(): void;
+}
+
 export function attachConversationConnection(socket: Socket, service: ConversationInput, configDirectory: string, capability: string, owner: DaemonOwner,
-  onInitializingChange: (difference: number) => void, timingOutput: IpcTimingOutput | undefined, inspectWorkers?: WorkerPoolInspector) {
+  onInitializingChange: (difference: number) => void, timingOutput: IpcTimingOutput | undefined, inspectWorkers?: WorkerPoolInspector, daemonRestart?: DaemonRestartControl) {
   const decoder = new ConversationFrameDecoder();
   const owned = new Map<string, 'daemon' | 'repository' | 'workspace'>();
   let authenticated = false;
@@ -196,6 +202,19 @@ export function attachConversationConnection(socket: Socket, service: Conversati
             if (inspectWorkers === undefined) throw new ConversationError('operation_failed');
             response(await inspectWorkers());
             break;
+          case 'restart_daemon': {
+            if (!directorWeb || owned.get(request.params.attachmentId) !== 'daemon') throw new ConversationError('invalid_assignment');
+            if (daemonRestart === undefined) throw new ConversationError('operation_failed');
+            if (!daemonRestart.prepare()) { response({ kind: 'busy' }); break; }
+            // After reservations are paused, finish the restart even if the requester disconnects.
+            enqueue({ fail: daemonRestart.restart, async write() {
+              try {
+                await writeConversationFrame(socket, { protocolVersion: 1, type: 'response', requestId: request.requestId,
+                  result: { kind: 'accepted' } });
+              } finally { daemonRestart.restart(); }
+            } });
+            break;
+          }
           case 'detach':
             service.detach(request.params.attachmentId); owned.delete(request.params.attachmentId); cancelRead();
             response({ detached: true });
@@ -217,8 +236,10 @@ export function attachConversationConnection(socket: Socket, service: Conversati
       onInitializingChange(1);
       const timing = startTiming(request, dispatchStartedAt);
       directorWeb = request.requestId === DIRECTOR_HELLO_ID;
+      const restartGeneration = daemonRestart?.generation();
       const result = directorWeb
-        ? { owner, features: { inheritAgentOverrides: true, workerStatus: inspectWorkers !== undefined, webOperationIds: true, quintProposalVerification: true, proposalIssueChoice: true, proposalDiscussion: true, directorGoalDeletion: true, directorProposalBatch: true } } : { owner };
+        ? { owner, features: { inheritAgentOverrides: true, workerStatus: inspectWorkers !== undefined, webOperationIds: true, quintProposalVerification: true, proposalIssueChoice: true, proposalDiscussion: true, directorGoalDeletion: true, directorProposalBatch: true,
+          ...(restartGeneration === undefined ? {} : { restartGeneration }) } } : { owner };
       respond({ protocolVersion: 1, type: 'response', requestId: request.requestId, result }, timing, false);
       return;
     }

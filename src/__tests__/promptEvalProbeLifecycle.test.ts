@@ -494,6 +494,41 @@ describe('prompt eval probe lifecycle', () => {
     expect(executeFile).not.toHaveBeenCalled();
   });
 
+  it('should retry an initial Windows snapshot after its command timeout while cleanup time remains', async () => {
+    vi.useFakeTimers();
+    const snapshot = JSON.stringify([
+      { ProcessId: 4321, ParentProcessId: 1000, CreationDate: windowsCreationDate(0) },
+      { ProcessId: 5001, ParentProcessId: 4321, CreationDate: windowsCreationDate(1) },
+    ]);
+    let queryCount = 0;
+    let resolveFirstQueryStarted: (() => void) | undefined;
+    const firstQueryStarted = new Promise<void>((resolve) => {
+      resolveFirstQueryStarted = resolve;
+    });
+    const executeFile = vi.fn(async (file: string) => {
+      if (file !== 'powershell.exe') return undefined;
+      queryCount += 1;
+      if (queryCount === 1) {
+        resolveFirstQueryStarted?.();
+        return new Promise(() => {});
+      }
+      return { stdout: queryCount < 5 ? snapshot : '[]' };
+    });
+
+    try {
+      const cleanup = terminateWindowsProcessTree(4321, executeFile);
+      await firstQueryStarted;
+      await vi.advanceTimersByTimeAsync(5_000);
+      await expect(cleanup).resolves.toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(queryCount).toBe(5);
+    expect(executeFile.mock.calls.filter(([file]) => file === 'taskkill')).toHaveLength(2);
+    expectWindowsCommandTimeoutsWithinGrace(executeFile);
+  });
+
   it('should batch slow Windows identity queries without starving descendant termination', async () => {
     let clock = 0;
     let queryCount = 0;
