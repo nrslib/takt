@@ -67,24 +67,27 @@ export async function updateSettingsYaml(settings: SettingsYamlTarget, lockDirec
   edit: (snapshot: SettingsYamlSnapshot) => string): Promise<SettingsYamlSnapshot> {
   const root = await realpath(settings.directory);
   return withFileLocks([join(lockDirectory, 'settings-yaml.lock')], signal, async () => {
-    const source = await readSettingsYamlSource(root, settings);
-    const content = edit(source.config);
-    if (content === source.config.content) return source.config;
-    if (Buffer.byteLength(content, 'utf8') > MAX_SETTINGS_YAML_BYTES) throw new Error('Settings file exceeds capacity');
-    await mkdir(dirname(source.target), { recursive: true });
-    await writePrivateFile(source.target, content, signal, {
-      directoryExists: true, mode: source.mode,
-      async beforePublish() {
-        const current = await readSettingsYamlSource(root, settings);
-        if (current.target !== source.target || current.config.revision !== source.config.revision) {
-          throw new SettingsYamlConflict('Settings file changed');
-        }
-      },
-    });
-    if (settings.file === 'config.yaml') {
-      if (settings.scope === 'global') invalidateGlobalConfigCache();
-      else invalidateResolvedConfigCache(settings.directory);
+    try {
+      const source = await readSettingsYamlSource(root, settings);
+      const content = edit(source.config);
+      if (content === source.config.content) return source.config;
+      if (Buffer.byteLength(content, 'utf8') > MAX_SETTINGS_YAML_BYTES) throw new Error('Settings file exceeds capacity');
+      await mkdir(dirname(source.target), { recursive: true });
+      await writePrivateFile(source.target, content, signal, {
+        directoryExists: true, mode: source.mode,
+        async beforePublish() {
+          const current = await readSettingsYamlSource(root, settings);
+          if (current.target !== source.target || current.config.revision !== source.config.revision) {
+            throw new SettingsYamlConflict('Settings file changed');
+          }
+        },
+      });
+      return { content, revision: createHash('sha256').update(content, 'utf8').digest('hex') };
+    } finally {
+      if (settings.file === 'config.yaml') {
+        if (settings.scope === 'global') invalidateGlobalConfigCache();
+        else invalidateResolvedConfigCache(settings.directory);
+      }
     }
-    return { content, revision: createHash('sha256').update(content, 'utf8').digest('hex') };
   });
 }

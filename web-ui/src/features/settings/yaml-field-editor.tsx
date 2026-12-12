@@ -8,7 +8,7 @@ import {
   type YamlEntry, type YamlField,
 } from './yaml-fields.js';
 
-export function YamlFieldEditor({ source, original, activeId, disabled, raw, catalog, concurrency, onSelect, onChange }: {
+export function YamlFieldEditor({ source, original, activeId, disabled, raw, catalog, concurrency, revision, onBeginEdit, onSelect, onChange }: {
   source: string;
   original: string;
   activeId: string | undefined;
@@ -16,6 +16,8 @@ export function YamlFieldEditor({ source, original, activeId, disabled, raw, cat
   raw: boolean;
   catalog: { fields: readonly SettingsField[] } | { error: string } | undefined;
   concurrency: { value: number } | { error: string } | undefined;
+  revision: string;
+  onBeginEdit: () => void;
   onSelect: (id: string) => void;
   onChange: (source: string) => void;
 }) {
@@ -25,7 +27,7 @@ export function YamlFieldEditor({ source, original, activeId, disabled, raw, cat
   const metadata = new Map(catalogFields.map((field) => [field.name, field]));
   const available = catalogFields.filter((field) => document?.roots.has(field.name) === false);
   const locked = disabled || raw;
-  const [editing, setEditing] = useState<{ name: string; current?: string }>();
+  const [editing, setEditing] = useState<{ name: string; current?: string; revision: string }>();
   const [error, setError] = useState<string>();
   const changedLines = new Set<number>();
   for (const field of document?.fields.values() ?? []) {
@@ -68,9 +70,14 @@ export function YamlFieldEditor({ source, original, activeId, disabled, raw, cat
     setEditing(undefined);
   }
 
+  function beginEdit(name: string, current?: string) {
+    onBeginEdit();
+    setEditing({ name, current, revision });
+  }
+
   function editOrRemove(name: string, action: 'edit' | 'remove') {
     try {
-      if (action === 'edit') setEditing({ name, current: readYamlSetting(source, name) });
+      if (action === 'edit') beginEdit(name, readYamlSetting(source, name));
       else apply(name, undefined);
     } catch (cause) { setError(cause instanceof Error ? cause.message : '設定項目を編集できませんでした。'); }
   }
@@ -108,7 +115,7 @@ export function YamlFieldEditor({ source, original, activeId, disabled, raw, cat
               </div>
             : <p className="settings-feedback" data-error="" role="alert">{concurrency.error}</p>)}
           {available.length > 0 && <AvailableSettings fields={available} disabled={locked}
-            onAdd={(name) => setEditing({ name })} />}
+            onAdd={beginEdit} />}
         </>}
         {catalog !== undefined && 'error' in catalog && <p className="settings-feedback" data-error="" role="alert">{catalog.error}</p>}
         {error !== undefined && <p className="settings-feedback" data-error="" role="alert">{error}</p>}
@@ -131,7 +138,10 @@ export function YamlFieldEditor({ source, original, activeId, disabled, raw, cat
           </pre>}
     </section>
     {editing !== undefined && <SettingValueDialog name={editing.name} field={metadata.get(editing.name)} current={editing.current}
-      onCancel={() => setEditing(undefined)} onApply={(content) => apply(editing.name, content)} />}
+      onCancel={() => setEditing(undefined)} onApply={(content) => {
+        if (editing.revision !== revision) throw new Error('YAML が更新されました。いったん閉じて編集を開き直してください。');
+        apply(editing.name, content);
+      }} />}
   </div>;
 }
 
@@ -144,7 +154,7 @@ function AvailableSettings({ fields, disabled, onAdd }: {
   const needle = query.trim().toLowerCase();
   const required = fields.filter(({ required }) => required);
   const optional = fields.filter((field) => !field.required && (needle === '' || field.name.toLowerCase().includes(needle)
-    || field.description.includes(needle) || field.nestedKeys.some((key) => key.toLowerCase().includes(needle))));
+    || field.description.toLowerCase().includes(needle) || field.nestedKeys.some((key) => key.toLowerCase().includes(needle))));
   const add = (field: SettingsField) => <li key={field.name}>
     <div className="scope settings-available-heading">
       <code>{field.name}</code>

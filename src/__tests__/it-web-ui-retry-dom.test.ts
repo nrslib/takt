@@ -999,7 +999,10 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       const save = page.getByRole('button', { name: '保存', exact: true });
       const saved = page.getByRole('status').getByText('保存しました。', { exact: true });
       await fields.getByText('未設定の項目を追加', { exact: true }).click();
-      await fields.getByRole('searchbox', { name: '未設定の項目を検索', exact: true }).fill('concurrency');
+      const search = fields.getByRole('searchbox', { name: '未設定の項目を検索', exact: true });
+      await search.fill('AI');
+      await fields.getByRole('button', { name: 'model を追加', exact: true }).waitFor();
+      await search.fill('concurrency');
       await fields.getByRole('button', { name: 'concurrency を追加', exact: true }).click();
       const adding = page.getByRole('dialog', { name: 'concurrency を追加', exact: true });
       await adding.getByText('同時に実行できるタスクの上限です。', { exact: false }).waitFor();
@@ -1009,10 +1012,18 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await adding.getByRole('button', { name: '適用', exact: true }).click();
       const hint = fields.getByLabel('concurrency の説明', { exact: true });
       expect(await hint.getAttribute('title')).toContain('同時に実行できるタスクの上限');
+      await page.setViewportSize({ width: 850, height: 800 });
       await hint.focus();
       await hint.press('Enter');
-      await fields.getByText('同時に実行できるタスクの上限です。', { exact: false }).waitFor();
+      const tooltip = fields.getByText('同時に実行できるタスクの上限です。', { exact: false });
+      await tooltip.waitFor();
+      const row = fields.locator('.settings-yaml-configured').filter({ has: page.getByLabel('concurrency の説明', { exact: true }) });
+      const rowBounds = await row.boundingBox();
+      const tooltipBounds = await tooltip.boundingBox();
+      if (rowBounds === null || tooltipBounds === null) throw new Error('Expected the settings hint and row to be visible');
+      expect(tooltipBounds.x).toBeGreaterThanOrEqual(rowBounds.x);
       await hint.press('Escape');
+      await page.setViewportSize({ width: 1280, height: 720 });
       await fields.getByLabel('language の操作', { exact: true }).click();
       await fields.getByRole('button', { name: '設定から削除', exact: true }).click();
 
@@ -1038,7 +1049,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
     }
   });
 
-  browserRegressionTest('reloads clean settings on reopening and preserves an edit made during the read', async () => {
+  browserRegressionTest.each(['inline', 'dialog'])('reloads clean settings and preserves a pending %s edit during the read', async (editMode) => {
     const executablePath = browserExecutablePath();
     if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
     const directory = mkdtempSync(join(tmpdir(), 'takt-browser-settings-'));
@@ -1092,8 +1103,20 @@ describe('Web UI Retry 本番 DOM 経路', () => {
         await settings.click();
         const request = await opening;
         const cancelled = page.waitForEvent('requestfailed', { predicate: (failed) => failed === request });
-        await interval.fill('180');
-        await cancelled;
+        if (editMode === 'inline') {
+          await interval.fill('180');
+          await cancelled;
+        } else {
+          await fields.getByLabel('task_poll_interval_ms の操作', { exact: true }).click();
+          await fields.getByRole('button', { name: 'YAML を編集', exact: true }).click();
+          await cancelled;
+          gate.release();
+          const dialog = page.getByRole('dialog', { name: 'task_poll_interval_ms の YAML を編集', exact: true });
+          const fragment = dialog.getByRole('textbox', { name: '項目の YAML', exact: true });
+          expect(await fragment.inputValue()).toContain('task_poll_interval_ms: 150');
+          await fragment.fill('task_poll_interval_ms: 180\n');
+          await dialog.getByRole('button', { name: '適用', exact: true }).click();
+        }
         await yaml.getByText('task_poll_interval_ms: 180', { exact: true }).waitFor();
         await page.getByRole('button', { name: '保存', exact: true }).click();
         await page.getByRole('alert').getByText('開いたあとにファイルが変更されました。読み直してから保存してください。').waitFor();

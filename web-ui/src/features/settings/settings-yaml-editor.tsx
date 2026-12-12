@@ -183,7 +183,7 @@ export function SettingsYamlEditor({ visible, projects, sessionReady, sessionErr
         </div>
       : <YamlFieldEditor key={JSON.stringify([file, projectId])} source={draft} original={snapshot.content} activeId={activeId}
           disabled={locked || projectUnavailable} raw={raw} catalog={catalog} concurrency={concurrency}
-          onSelect={setActiveId} onChange={edit} />}
+          revision={snapshot.revision} onBeginEdit={() => readRequest.current?.abort()} onSelect={setActiveId} onChange={edit} />}
     {projectUnavailable && <p className="settings-feedback" data-error="" role="alert">このプロジェクトの設定は現在保存できません。</p>}
     {!projectUnavailable && (error !== undefined || saved) && <div className="scope">
       {error !== undefined && <p className="settings-feedback" data-error="" role="alert">{error}</p>}

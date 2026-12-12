@@ -215,7 +215,7 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
 .settings-yaml-field-list { display: grid; gap: 8px; }
 .settings-yaml-field-list details > div { margin: 8px 0 0 10px; padding-inline-start: 12px; border-inline-start: 1px solid var(--rule); }
 .settings-yaml-field-list summary { cursor: pointer; overflow-wrap: anywhere; }
-.settings-yaml-configured { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 6px; }
+.settings-yaml-configured { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 6px; }
 .settings-yaml-field-actions { position: relative; }
 .settings-yaml-field-actions > summary { color: var(--quiet); list-style: none; padding: 4px 8px; }
 .settings-yaml-field-actions > summary::-webkit-details-marker { display: none; }
@@ -733,8 +733,8 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
   30% { transform: translateY(-3px); opacity: 1; }
 }
 
-.settings-field-controls { position: relative; display: flex; align-items: start; gap: 4px; }
-.settings-field-controls .tooltip-hint-content { inset-inline: auto 0; width: min(245px, 65vw); }
+.settings-field-controls { display: flex; align-items: start; gap: 4px; }
+.settings-field-controls .tooltip-hint-content { inset-block-start: 29px; inset-inline: auto 0; width: min(245px, 100%); }
 .settings-yaml-available li { display: grid; grid-template-columns: minmax(0, 1fr); padding: 8px 4px; border-bottom: 1px solid var(--rule); }
 .settings-available-heading { justify-content: space-between; }
 .settings-field-help { display: grid; gap: 5px; min-width: 0; font-size: 13px; }

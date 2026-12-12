@@ -37,7 +37,9 @@ import * as runStore from '../features/web-ui/run-store.js';
 import { registerProject } from '../infra/config/global/projectRegistry.js';
 import { createWorkspace, removeWorkspaceRepository } from '../infra/config/global/workspaceRegistry.js';
 import { getGlobalConfigDir } from '../infra/config/paths.js';
-import { saveGlobalConfig } from '../infra/config/global/globalConfig.js';
+import { invalidateGlobalConfigCache, loadGlobalConfig, saveGlobalConfig } from '../infra/config/global/globalConfig.js';
+import * as settingsPrivateFiles from '../infra/daemon/privateFile.js';
+import { updateSettingsYaml } from '../infra/config/settingsYaml.js';
 import { conversationId } from '../infra/conversations/identity.js';
 import { ConversationImageStore } from '../infra/conversations/imageAttachments.js';
 import { answerInquiry, createInquiry } from '../infra/goals/inquiry.js';
@@ -273,6 +275,24 @@ it('edits project YAML verbatim and rejects stale revisions, invalid config and 
     expect((await save({ ...latest, content: final })).status).toBe(422);
     expect(await readFile(outside, 'utf8')).toBe('# unrelated\n');
   }
+});
+
+it('invalidates settings caches when a write fails after publishing new YAML', async () => {
+  const path = join(await realpath(directory), 'config.yaml');
+  await writeFile(path, 'concurrency: 2\n');
+  invalidateGlobalConfigCache();
+  expect(loadGlobalConfig().concurrency).toBe(2);
+  const write = settingsPrivateFiles.writePrivateFile;
+  const publish = vi.spyOn(settingsPrivateFiles, 'writePrivateFile').mockImplementation(async (...args) => {
+    await write(...args);
+    if (args[0] === path) throw new Error('Storage reported an error after publication');
+  });
+  try {
+    await expect(updateSettingsYaml({ scope: 'global', directory, file: 'config.yaml' }, directory,
+      AbortSignal.timeout(5_000), () => 'concurrency: 4\n')).rejects.toThrow('after publication');
+    expect(await readFile(path, 'utf8')).toBe('concurrency: 4\n');
+    expect(loadGlobalConfig().concurrency).toBe(4);
+  } finally { publish.mockRestore(); }
 });
 
 it.each([
