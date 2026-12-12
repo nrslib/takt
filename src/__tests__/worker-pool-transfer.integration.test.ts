@@ -975,15 +975,15 @@ it('acknowledges records and delivers controls without replacing the tasks file'
   const { lifecycle, tasksPath, execution } = runningRemoteTask(f);
   const tasksInode = statSync(tasksPath).ino;
   const log = record(1, 'first\n');
-  expect(await lifecycle.request({ ...execution, command: { kind: 'record', record: log } }, 1))
+  expect(await lifecycle.request({ ...execution, command: { kind: 'record', record: log } }, () => 1))
     .toEqual({ kind: 'execution', response: { kind: 'record', acknowledgedSequence: 1 } });
   expect(statSync(tasksPath).ino).toBe(tasksInode);
 
   await new LiveInterventionFileStore(f.cwd, 'test-run').issue('first instruction');
-  expect(await lifecycle.request({ ...execution, command: { kind: 'controls', acknowledgedSequence: 0 } }, 1))
+  expect(await lifecycle.request({ ...execution, command: { kind: 'controls', acknowledgedSequence: 0 } }, () => 1))
     .toMatchObject({ kind: 'execution', response: { kind: 'controls', controls: [{ sequence: 1, content: 'first instruction' }] } });
   expect(statSync(tasksPath).ino).toBe(tasksInode);
-  expect(await lifecycle.request({ ...execution, command: { kind: 'controls', acknowledgedSequence: 1 } }, 1))
+  expect(await lifecycle.request({ ...execution, command: { kind: 'controls', acknowledgedSequence: 1 } }, () => 1))
     .toEqual({ kind: 'execution', response: { kind: 'controls', controls: [] } });
   expect(statSync(tasksPath).ino).toBe(tasksInode);
 });
@@ -995,10 +995,10 @@ it('records a remote delivery without overwriting a later pending daemon instruc
   await instructions.issue('first'); await instructions.issue('later pending instruction');
   const delivery = { ...execution,
     command: { kind: 'intervention-delivery' as const, instructionIds: [1], context: { mode: 'next_step' as const, step: 'work', phase: 1 as const } } };
-  expect(await lifecycle.request(delivery, 1)).toEqual({ kind: 'execution', response: { kind: 'intervention-delivery' } });
+  expect(await lifecycle.request(delivery, () => 1)).toEqual({ kind: 'execution', response: { kind: 'intervention-delivery' } });
   expect(instructions.read()).toMatchObject({ pending: 1, issuedTotal: 2, deliveredNextStep: 1,
     instructions: [{ instructionId: 1, state: 'deliveredNextStep' }, { instructionId: 2, content: 'later pending instruction', state: 'pending' }] });
-  await lifecycle.request(delivery, 1);
+  await lifecycle.request(delivery, () => 1);
   expect(instructions.read()).toMatchObject({ pending: 1, deliveredNextStep: 1 });
 });
 

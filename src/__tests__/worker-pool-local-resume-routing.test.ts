@@ -149,7 +149,7 @@ it('does not assign a local resume retry to a remote claim', async () => {
   const prepareInput = vi.fn(() => 1);
   const lifecycle = new RemoteTaskLifecycle('/project', new TaskStore('/project'), prepareInput, (push) => push());
   expect(await lifecycle.request({ kind: 'claim', taskName: 'T', workerId: 'w1', registrationGeneration: randomUUID(),
-    requestId: 'r1', leaseExpiresAt: 60_000 }, 1)).toEqual({ kind: 'claim', assignment: null });
+    requestId: 'r1', leaseExpiresAt: 60_000 }, () => 1)).toEqual({ kind: 'claim', assignment: null });
   expect(state.tasks[0]).toMatchObject({ status: 'pending', source_run_slug: 'old-run', resume_mode: 'retry' });
   expect(state.tasks[0]!.remote_assignment).toBeUndefined();
   expect(prepareInput).not.toHaveBeenCalled();
@@ -163,7 +163,7 @@ it('rejects a remote claim if the task becomes a local resume retry before the l
   });
   const lifecycle = new RemoteTaskLifecycle('/project', new TaskStore('/project'), prepareInput, (push) => push());
   expect(await lifecycle.request({ kind: 'claim', taskName: 'T', workerId: 'w1', registrationGeneration: randomUUID(),
-    requestId: 'r1', leaseExpiresAt: 60_000 }, 1)).toEqual({ kind: 'claim', assignment: null });
+    requestId: 'r1', leaseExpiresAt: 60_000 }, () => 1)).toEqual({ kind: 'claim', assignment: null });
   expect(state.tasks[0]).toMatchObject({ status: 'pending', source_run_slug: 'old-run', resume_mode: 'retry' });
   expect(state.tasks[0]!.remote_assignment).toBeUndefined();
 });
