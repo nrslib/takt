@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, statSync, type Stats } from 'node:fs';
+import { readdirSync, readFileSync, realpathSync, statSync, type Stats } from 'node:fs';
 import { dirname, extname, join, relative, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import type {
@@ -28,7 +28,7 @@ type DirectoryDefinition = ReturnType<typeof MachineCheckDirectorySchema.parse>;
 type Languages = ReadonlyMap<string, readonly string[]>;
 type DefinitionFile =
   | { readonly path: string; readonly kind: 'single' }
-  | { readonly path: string; readonly kind: 'directory'; readonly raw: object };
+  | { readonly path: string; readonly kind: 'directory'; readonly parsed: DirectoryDefinition };
 
 function readDefinitionDirectory(path: string, followSymlink = false): Stats | null {
   const entry = lstatIfExists(path);
@@ -39,29 +39,43 @@ function readDefinitionDirectory(path: string, followSymlink = false): Stats | n
   return stat;
 }
 
-function listDefinitionFiles(root: string, directory = root): DefinitionFile[] {
+function isYamlFile(path: string): boolean {
+  return ['.yaml', '.yml'].includes(extname(path));
+}
+
+function listDefinitionFiles(root: string, directory = root, scripts = new Set<string>()): DefinitionFile[] {
   const files: DefinitionFile[] = [];
   const entries = readdirSync(directory, { withFileTypes: true }).sort((left, right) => left.name.localeCompare(right.name));
   let directoryDefinition: Extract<DefinitionFile, { kind: 'directory' }> | undefined;
-  if (directory !== root && entries.some((entry) => entry.name === CHECK_FILENAME && entry.isFile())) {
-    const path = join(directory, CHECK_FILENAME);
-    const raw = readYaml(path);
+  const manifest = resolve(directory, CHECK_FILENAME);
+  if (directory !== root && entries.some((entry) => entry.name === CHECK_FILENAME && entry.isFile())
+    && (scripts.size === 0 || !scripts.has(realpathSync.native(manifest)))) {
+    const raw = readYaml(manifest);
     if (raw !== null && typeof raw === 'object' && 'implementations' in raw) {
-      directoryDefinition = { path, kind: 'directory', raw };
+      const parsed = validateDefinition(manifest, MachineCheckDirectorySchema.safeParse(raw));
+      directoryDefinition = { path: manifest, kind: 'directory', parsed };
+      for (const { executor } of parsed.implementations) {
+        if (executor.type !== 'command' || !isYamlFile(executor.script.toLowerCase())) continue;
+        const script = realpathSync.native(definitionAsset(manifest, executor.script));
+        if (script === realpathSync.native(manifest)) throw new Error(`Machine check definition cannot also be its own script: ${manifest}`);
+        if (isYamlFile(script)) scripts.add(script);
+      }
     }
   }
   for (const entry of entries) {
-    const entryPath = join(directory, entry.name);
+    const entryPath = resolve(directory, entry.name);
     if (directoryDefinition?.path === entryPath) {
       files.push(directoryDefinition);
       continue;
     }
     if (entry.isSymbolicLink()) throw new Error(`Machine check entries must not be symlinks: ${entryPath}`);
     if (entry.isDirectory() && readDefinitionDirectory(entryPath) !== null) {
-      files.push(...listDefinitionFiles(root, entryPath));
+      files.push(...listDefinitionFiles(root, entryPath, scripts));
     }
     if (directory === root && entry.name === LANGUAGES_FILENAME) continue;
-    if (entry.isFile() && ['.yaml', '.yml'].includes(extname(entry.name))) files.push({ path: entryPath, kind: 'single' });
+    if (entry.isFile() && isYamlFile(entry.name) && (scripts.size === 0 || !scripts.has(realpathSync.native(entryPath)))) {
+      files.push({ path: entryPath, kind: 'single' });
+    }
   }
   return files;
 }
@@ -241,7 +255,7 @@ function addDefinitions(
   for (const entry of listDefinitionFiles(root)) {
     const sourcePath = entry.path;
     const definition = entry.kind === 'directory'
-      ? toDirectoryDefinition(validateDefinition(sourcePath, MachineCheckDirectorySchema.safeParse(entry.raw)), source, sourcePath, languages)
+      ? toDirectoryDefinition(entry.parsed, source, sourcePath, languages)
       : toDefinition(validateDefinition(sourcePath, MachineCheckDefinitionSchema.safeParse(readYaml(sourcePath))), source, sourcePath);
     const expectedPath = entry.kind === 'directory'
       ? `${definition.name}/${CHECK_FILENAME}`

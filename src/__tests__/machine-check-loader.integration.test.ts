@@ -208,21 +208,35 @@ ${withPolicy ? '    policy: ai-antipattern\n' : ''}    instruction: Review the s
     expect(registry.resolve({ uses: 'custom/check' }).definition.executor).toMatchObject({ type: 'command' });
   });
 
-  it('retains a single-file check nested below a directory check', () => {
+  it('uses explicitly referenced YAML files as scripts and retains unrelated nested definitions', () => {
     const root = createProject();
     const directory = join(root, '.takt', 'checks', 'custom', 'parent');
-    writeDefinition(root, 'custom/parent/nested');
-    writeFileSync(join(directory, 'common.md'), 'Review this rule.');
+    writeDefinition(root, 'custom/parent/scripts/nested');
+    writeDefinition(root, 'custom/parent/scripts/commands');
+    const checkScript = join(directory, 'scripts', 'check.yaml');
+    const commandsScript = join(directory, 'scripts', 'commands.yml');
+    const commandsDefinition = join(directory, 'scripts', 'commands.yaml');
+    writeFileSync(checkScript, '#!/bin/sh\nprintf "check script"\n');
+    writeFileSync(commandsScript, readFileSync(commandsDefinition));
+    rmSync(commandsDefinition);
+    const checkReference = existsSync(join(directory, 'SCRIPTS', 'CHECK.YAML')) ? 'SCRIPTS/CHECK.YAML' : 'scripts/check.yaml';
     writeFileSync(join(directory, 'check.yaml'), `
 name: custom/parent
-implementations: []
-guidance: {en: {common: common.md}}
+implementations:
+  - languages: [python]
+    executor: {type: command, interpreter: bash, script: ${checkReference}}
+  - languages: [typescript]
+    executor: {type: command, interpreter: custom-checker, script: scripts/commands.yml}
 defaults: {scope: task_diff}
 `);
     const registry = new MachineCheckRegistry({ projectRoot: root, customCommandsAllowed: true });
 
-    expect(registry.resolve({ uses: 'custom/parent' }).definition.guidance?.localized.en?.common).toBe('Review this rule.');
-    expect(registry.resolve({ uses: 'custom/parent/nested' }).definition.executor).toMatchObject({ type: 'command' });
+    expect(registry.resolve({ uses: 'custom/parent' }).definition.implementations).toMatchObject([
+      { executor: { script: join(directory, checkReference) } },
+      { executor: { script: commandsScript } },
+    ]);
+    expect(registry.resolve({ uses: 'custom/parent/scripts/nested' }).definition.executor).toMatchObject({ type: 'command' });
+    expect(() => registry.resolve({ uses: 'custom/parent/scripts/commands' })).toThrow(/Unknown machine check/);
   });
 
   it.skipIf(process.platform === 'win32')('rejects a directory check that links a guidance file outside its directory', () => {

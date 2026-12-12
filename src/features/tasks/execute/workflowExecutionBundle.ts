@@ -10,12 +10,13 @@ import {
   readFileSync,
   readSync,
   readdirSync,
+  realpathSync,
   renameSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { dirname, extname, join } from 'node:path';
+import { basename, dirname, extname, join } from 'node:path';
 import { WorkflowCallArgValueRawSchema } from '../../../core/models/index.js';
 import type {
   AgentWorkflowStep,
@@ -47,6 +48,8 @@ const BUNDLE_VERSION = 1;
 const RESOURCE_REF_PREFIX = 'bundle-resource:sha256:';
 const SHA256_PATTERN = /^[0-9a-f]{64}$/;
 const BUNDLE_RESOURCE_KINDS = ['prompt', 'arpeggio-source', 'machine-check-script'] as const;
+const NODE_PACKAGE_FILE = 'package.json';
+const NEUTRAL_NODE_SCOPE = '{}\n';
 /**
  * Inspection must not turn a persisted run into an unbounded JSON parser.
  * These limits are deliberately per-file so a normal bundle may still contain
@@ -304,6 +307,36 @@ function resourceFileName(hash: string, descriptor: BundleResourceDescriptor): s
   return hash + (descriptor.scriptExtension ?? '');
 }
 
+function isAmbiguousNodeExtension(extension: string): boolean {
+  return extension === '' || extension === '.js';
+}
+
+function needsNeutralNodeScope(manifest: BundleManifest): boolean {
+  return Object.values(manifest.resources).some((resource) => resource.kind === 'machine-check-script'
+    && isAmbiguousNodeExtension(resource.scriptExtension));
+}
+
+function readNodeScriptPackageType(script: string): 'commonjs' | 'module' | undefined {
+  let directory = dirname(realpathSync.native(script));
+  while (basename(directory) !== 'node_modules') {
+    let contents: string | undefined;
+    try {
+      contents = readFileSync(join(directory, NODE_PACKAGE_FILE), 'utf-8');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+    if (contents !== undefined) {
+      const metadata: unknown = JSON.parse(contents.replace(/^\uFEFF/u, ''));
+      const type = metadata !== null && typeof metadata === 'object' && 'type' in metadata ? metadata.type : undefined;
+      return type === 'commonjs' || type === 'module' ? type : undefined;
+    }
+    const parent = dirname(directory);
+    if (parent === directory) break;
+    directory = parent;
+  }
+  return undefined;
+}
+
 function resourceHash(bytes: Buffer, format: BundleResourceFormat): string {
   if (format.kind !== 'machine-check-script') return sha256(bytes);
   return createHash('sha256')
@@ -378,7 +411,7 @@ function getSelectorOwners(step: WorkflowStep): readonly SelectorOwner[] {
 
 function mapMachineCheckScripts(
   step: AgentWorkflowStep,
-  resolveScript: (path: string, definitionPath: string) => string,
+  resolveScript: (path: string, definitionPath: string, interpreter: string) => string,
 ): void {
   if (step.machineChecks === undefined) return;
   step.machineChecks = step.machineChecks.map((check) => {
@@ -395,7 +428,8 @@ function mapMachineCheckScripts(
       if (typeof executor.script !== 'string' || typeof executor.command !== 'string' || !/^[A-Za-z0-9._-]+$/u.test(executor.command)) {
         throw new Error(`Workflow bundle machine check "${check.uses}" requires a script and a bare interpreter name`);
       }
-      return { ...implementation, executor: { ...executor, script: resolveScript(executor.script, definition.sourcePath) } };
+      const script = resolveScript(executor.script, definition.sourcePath, executor.command);
+      return { ...implementation, executor: { ...executor, script } };
     });
     return { ...check, definition: { ...definition, implementations } };
   });
@@ -404,6 +438,7 @@ function mapMachineCheckScripts(
 function materializeMachineCheckScript(
   script: string,
   sourcePath: string,
+  interpreter: string,
   resources: Map<string, Buffer>,
   descriptors: ResourceDescriptors,
 ): string {
@@ -416,8 +451,12 @@ function materializeMachineCheckScript(
     { rejectSamePath: true },
   );
   if (entry?.isFile() !== true) throw new Error(`${label} must be a regular file: ${script}`);
+  const packageType = /^node(?:js|\.exe)?$/iu.test(interpreter) && isAmbiguousNodeExtension(extension)
+    ? readNodeScriptPackageType(script)
+    : undefined;
+  const scriptExtension = packageType === 'module' ? '.mjs' : packageType === 'commonjs' ? '.cjs' : extension;
   const { bytes } = readVerifiedWorkflowBundleResource(script, label, undefined, entry.size, 0, true);
-  return addResource(resources, descriptors, bytes!, { kind: 'machine-check-script', scriptExtension: extension });
+  return addResource(resources, descriptors, bytes!, { kind: 'machine-check-script', scriptExtension });
 }
 
 function materializeAgentStep(
@@ -428,7 +467,9 @@ function materializeAgentStep(
   descriptors: ResourceDescriptors,
 ): void {
   materializePersona(step, customAgents, projectCwd, resources, descriptors);
-  mapMachineCheckScripts(step, (script, sourcePath) => materializeMachineCheckScript(script, sourcePath, resources, descriptors));
+  mapMachineCheckScripts(step, (script, sourcePath, interpreter) => (
+    materializeMachineCheckScript(script, sourcePath, interpreter, resources, descriptors)
+  ));
   for (const { selector } of getSelectorOwners(step)) {
     materializePersona(selector, customAgents, projectCwd, resources, descriptors);
   }
@@ -749,6 +790,9 @@ function writePreparedBundle(bundleRoot: string, prepared: PreparedWorkflowExecu
     if (descriptor === undefined) throw new Error(`Workflow bundle resource ${hash} is missing a descriptor`);
     writeFileSync(join(bundleRoot, 'resources', resourceFileName(hash, descriptor)), bytes, { mode: 0o600 });
   }
+  if (needsNeutralNodeScope(prepared.manifest)) {
+    writeFileSync(join(bundleRoot, 'resources', NODE_PACKAGE_FILE), NEUTRAL_NODE_SCOPE, { mode: 0o600 });
+  }
   const manifest = canonicalJson(prepared.manifest);
   writeFileSync(join(bundleRoot, 'manifest.json'), `${manifest}\n`, { mode: 0o600 });
   writeFileSync(join(bundleRoot, 'manifest.sha256'), `${sha256(manifest)}\n`, { mode: 0o600 });
@@ -1038,6 +1082,17 @@ function loadWorkflowExecutionBundleInternal(
     throw new Error('Workflow execution bundle object set does not match manifest');
   }
   const expectedResourceFiles = new Set(Object.entries(manifest.resources).map(([hash, descriptor]) => resourceFileName(hash, descriptor)));
+  if (needsNeutralNodeScope(manifest)) {
+    expectedResourceFiles.add(NODE_PACKAGE_FILE);
+    readVerifiedWorkflowBundleResource(
+      join(runPaths.workflowBundleResourcesAbs, NODE_PACKAGE_FILE),
+      'Workflow bundle Node package scope',
+      { hash: sha256(NEUTRAL_NODE_SCOPE), format: { kind: 'prompt' } },
+      Buffer.byteLength(NEUTRAL_NODE_SCOPE),
+      0,
+      true,
+    );
+  }
   const actualResourceFiles = new Set(readdirSync(runPaths.workflowBundleResourcesAbs));
   if (canonicalJson([...actualResourceFiles].sort()) !== canonicalJson([...expectedResourceFiles].sort())) {
     throw new Error('Workflow execution bundle resource set does not match manifest');

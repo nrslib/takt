@@ -1,5 +1,6 @@
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -23,6 +24,7 @@ import { normalizeWorkflowConfig } from '../infra/config/loaders/workflowParser.
 import { loadWorkflowFromFile } from '../infra/config/loaders/workflowFileLoader.js';
 import { buildWorkflowStepParticipationIdentity } from '../core/workflow/workflow-step-participation-index.js';
 import { canonicalJson } from '../shared/utils/canonical-json.js';
+import { buildCommandEnv } from '../shared/utils/bounded-command-runner.js';
 import { MachineCheckRegistry } from '../infra/config/loaders/machineCheckDefinitionLoader.js';
 import { MachineCheckAttemptTracker } from '../core/workflow/machine-checks/attempts.js';
 import { runMachineChecks } from '../core/workflow/machine-checks/runner.js';
@@ -234,6 +236,65 @@ import('node:fs').then(({ readFileSync, writeFileSync }) => {
     expect(result).toMatchObject({ ok: true, evidence: [{ status: 'PASS' }] });
     expect(readFileSync(join(worker, 'check-observed-cjs.txt'), 'utf8')).toBe('file.py');
     expect(readFileSync(join(worker, 'check-observed-esm.txt'), 'utf8')).toBe('file.ts');
+  });
+
+  it.each([
+    { filename: 'check.js', sourceType: 'commonjs', workerType: 'module', mode: 'cjs', neutralSource: false, esmSyntax: false },
+    { filename: 'check', sourceType: 'module', workerType: 'commonjs', mode: 'esm', neutralSource: false, esmSyntax: false },
+    { filename: 'check.js', sourceType: 'module', workerType: 'module', mode: 'cjs', neutralSource: true, esmSyntax: false },
+    { filename: 'check', sourceType: 'commonjs', workerType: 'commonjs', mode: 'esm', neutralSource: true, esmSyntax: true },
+  ])('retains Node mode $mode for $filename after relocation (typeless nearest package: $neutralSource)', async (fixture) => {
+    const root = mkdtempSync(join(tmpdir(), 'takt-bundle-node-author-'));
+    const worker = mkdtempSync(join(tmpdir(), 'takt-bundle-node-worker-'));
+    roots.push(root, worker);
+    const checkDirectory = join(root, '.takt', 'checks', 'project', 'node-mode');
+    mkdirSync(checkDirectory, { recursive: true });
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ type: fixture.sourceType }));
+    writeFileSync(join(worker, 'package.json'), JSON.stringify({ type: fixture.workerType }));
+    if (fixture.neutralSource) writeFileSync(join(checkDirectory, 'package.json'), '{}');
+    const script = join(checkDirectory, fixture.filename);
+    const body = `console.log(typeof require === 'function' ? 'cjs' : 'esm');\n`;
+    writeFileSync(script, fixture.esmSyntax ? `export {};\n${body}` : body);
+    writeFileSync(join(checkDirectory, 'check.yaml'), `
+name: project/node-mode
+implementations:
+  - languages: [python]
+    executor: {type: command, interpreter: node, script: ${fixture.filename}}
+defaults: {scope: task_diff}
+`);
+    const originalMode = execFileSync(process.execPath, [script], {
+      cwd: root, encoding: 'utf-8', env: buildCommandEnv(process.env),
+    }).trim();
+    expect(originalMode).toBe(fixture.mode);
+    const registry = new MachineCheckRegistry({ projectRoot: root, customCommandsAllowed: true });
+    const originalRun = buildRunPaths(root, 'node-script-mode');
+    publishWorkflowExecutionBundle(originalRun, prepareCentralBundle(root, workflow('node-script-mode', [{
+      name: 'edit', kind: 'agent', personaDisplayName: 'coder', instruction: 'Edit code', edit: true,
+      machineChecks: [registry.resolve({ uses: 'project/node-mode' })],
+    }])));
+
+    const workerRun = buildRunPaths(worker, 'node-script-mode');
+    cpSync(originalRun.workflowBundleAbs, workerRun.workflowBundleAbs, { recursive: true });
+    rmSync(root, { recursive: true });
+    writeFileSync(join(worker, 'file.py'), 'print("fixture")\n');
+    const restored = loadWorkflowExecutionBundle(workerRun);
+    const attempts = new MachineCheckAttemptTracker();
+    const result = await runMachineChecks({
+      machineChecks: restored.rootWorkflow.steps[0]!.machineChecks!,
+      projectRoot: worker,
+      runRoot: workerRun.runRootAbs,
+      getReviewScope: () => ({
+        kind: 'collected', repositoryRoot: worker, paths: ['file.py'],
+        source: { kind: 'working_tree', baseRange: { kind: 'base_branch_head' } },
+      }),
+      entry: attempts.beginStep('edit', 'node-script-mode'),
+      attempts,
+      evidenceHistory: [],
+    });
+
+    expect(result).toMatchObject({ ok: true, evidence: [{ status: 'PASS' }] });
+    if (!result.ok || result.evidence?.[0]?.stdoutPath === undefined) throw new Error('Expected a captured script result');
+    expect(readFileSync(join(worker, result.evidence[0].stdoutPath), 'utf8').trimEnd()).toBe(`[python]\n${fixture.mode}`);
   });
 
   it.each([false, true])('attaches an unchanged historical builtin source with an unexecuted child, dry-run: %s', (dryRun) => {
