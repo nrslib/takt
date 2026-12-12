@@ -4,6 +4,11 @@ implementations:
     executor:
       type: builtin
       check: redundant_optional_call
+  - languages: [python]
+    executor:
+      type: command
+      interpreter: python3
+      script: scripts/python/check.py
 guidance:
   ja:
     common: guidance/ja/common.md

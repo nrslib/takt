@@ -256,6 +256,8 @@ defaults: {scope: task_diff, enforcement: advisory}
 
 同じ実装に割り当てた言語はまとめて一度だけ検査します。各実装には担当ファイルだけを `input-N.json` で渡し、`result.json` の `implementations` に各実行結果と入力を記録します。試行回数・停止方針はチェック全体で共有します。いずれかの実装が ERROR を返せば ERROR、ERROR がなく FAIL があれば FAIL、ひとつ以上合格すれば PASS、対象の言語がなければ NOT_APPLICABLE です。
 
+同梱の `ai-antipattern/redundant-optional-call` は `scripts/js/` の JavaScript・TypeScript 実装と `scripts/python/` の Python 実装を使います。Python ファイルが差分に含まれる場合は実行環境の PATH に `python3` が必要です。Python の検査結果は証跡に残り、レビューには Python 向けの説明も渡します。Git で削除を確認したファイルは読み飛ばします。ファイルが取得できない場合や構文解析に失敗した場合は ERROR になり、必須の検査では実行を停止します。
+
 ### 単一ファイルの検査を定義する
 
 外部 YAML は strict schema です。

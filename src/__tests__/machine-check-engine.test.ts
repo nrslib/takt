@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, isAbsolute, join, relative, sep } from 'node:path';
@@ -12,7 +12,7 @@ import { renderMachineCheckReviewResults } from '../core/workflow/machine-checks
 import { findMachineCheckExecutable, resolveMachineCheckExecutable } from '../core/workflow/machine-checks/executable.js';
 import { readMachineCheckEvidenceHistory, reserveMachineCheckAttempt, writeMachineCheckInput } from '../core/workflow/machine-checks/evidence.js';
 import { runMachineChecks } from '../core/workflow/machine-checks/runner.js';
-import * as redundantOptionalCall from '../core/workflow/machine-checks/redundant-optional-call.js';
+import * as builtinMachineCheck from '../core/workflow/machine-checks/builtin.js';
 import * as machineCheckApplicability from '../core/workflow/machine-checks/applicability.js';
 import * as machineCheckCommand from '../core/workflow/machine-checks/command.js';
 import * as reviewScope from '../core/workflow/review-scope.js';
@@ -2441,11 +2441,14 @@ steps:
     writeFileSync(join(cwd, 'input.ts'), 'export const value = 1;\n');
     writeFileSync(join(cwd, 'input.py'), 'def save(value):\n    return value\n');
     const builtin = makeBuiltinCheck();
+    const { definition } = builtin;
+    if (definition.implementations === undefined) throw new Error('Expected a language-specific check');
     const check: ResolvedMachineCheck = {
       ...builtin,
       definition: {
-        ...builtin.definition,
+        ...definition,
         applicability: { tools: { all: ['takt-machine-check-fixture-missing-tool'] } },
+        implementations: definition.implementations.filter(({ languages }) => !languages.includes('python')),
       },
     };
     const guidance = check.definition.guidance!;
@@ -2476,6 +2479,141 @@ steps:
     expect(prompt).toContain(guidance.localized.en!.languages.python!);
     expect(prompt).not.toContain(guidance.localized.en!.languages.typescript!);
     expect(prompt).not.toContain('Machine Checked（id:');
+  });
+
+  const pythonAvailable = spawnSync('python3', ['--version'], { timeout: 4000 }).status === 0;
+
+  it.skipIf(!pythonAvailable).each([
+    {
+      file: 'example.py',
+      source: 'if value is not None:\n    save(path, opt=value)\nelse:\n    save(path)\n',
+      status: 'FAIL',
+    },
+    {
+      file: 'example.pyi',
+      source: 'if value is not None:\n    save(path, opt=other)\nelse:\n    save(path)\n',
+      status: 'PASS',
+    },
+  ])('runs the packaged Python check on $file and records $status', async ({ file, source, status }) => {
+    writeFileSync(join(cwd, file), source);
+    const registry = new MachineCheckRegistry({ projectRoot: cwd, customCommandsAllowed: false });
+    const uses = 'ai-antipattern/redundant-optional-call';
+    const check = registry.resolve({ uses, enforcement: 'required', maxAttempts: 1, onExhausted: 'continue' });
+    const policy = resolveMachineCheckDirectives({
+      content: `{{machine_check:${uses}}}`,
+      sourceLabel: 'review policy',
+      assertKnown: (id) => registry.assertDirectiveAllowed(id),
+    });
+    const edit = makeStep('edit', { edit: true, machineChecks: [check], rules: [makeRule('done', 'review')] });
+    const review = makeStep('review', { edit: false, policyContents: [policy], rules: [makeRule('done', 'COMPLETE')] });
+    engine = new WorkflowEngine({
+      name: 'check-packaged-python', maxSteps: 4, initialStep: edit.name, steps: [edit, review],
+    }, cwd, 'Review the changes', { projectCwd: cwd, provider: 'mock', reportDirName: 'machine-checks' });
+    mockRuleEvaluation.mockReturnValue({ index: 0, method: 'auto_select' });
+
+    expect((await engine.run()).status, lastAbortReason).toBe('completed');
+    const { attempts } = readSummary();
+    expect(attempts).toHaveLength(1);
+    const result = readResult(attempts[0]!.result);
+    expect(result).toMatchObject({
+      status,
+      implementations: [
+        { languages: ['javascript', 'typescript'], status: 'PASS', input: 'input-1.json' },
+        { languages: ['python'], status, input: 'input-2.json' },
+      ],
+    });
+    expect(readResult(join(dirname(attempts[0]!.result), 'input-2.json')).changed_files).toEqual([file]);
+    if (status === 'FAIL') {
+      expect(result).toMatchObject({
+        continued_after_exhaustion: true,
+        findings: [expect.objectContaining({ message: expect.stringContaining(`${file}:1:`) })],
+      });
+    }
+    const reviewPrompt = vi.mocked(runAgent).mock.calls.at(-1)![1];
+    const upstream = instructionReviewView(reviewPrompt).upstream_results?.[0];
+    expect(upstream).toMatchObject({ status });
+    expect(upstream?.verified_source_extensions?.includes('.py') ?? false).toBe(false);
+    expect(reviewPrompt).toContain(check.definition.guidance!.localized.en!.languages.python!);
+  });
+
+  it.skipIf(!pythonAvailable)('stops a required Python check on invalid syntax even with continue on exhaustion', async () => {
+    const file = 'malformed.py';
+    writeFileSync(join(cwd, file), 'def impossible(\n');
+    createEngine({ ...makeBuiltinCheck(), onExhausted: 'continue' });
+    mockRuleEvaluation.mockReturnValue({ index: 0, method: 'auto_select' });
+
+    expect((await engine!.run()).status).toBe('aborted');
+    const [attempt] = readSummary().attempts;
+    const result = readResult(attempt!.result);
+    expect(result).toMatchObject({
+      status: 'ERROR', exit_code: 2, continued_after_exhaustion: false, findings: [],
+      error: { message: expect.stringContaining(file) },
+    });
+  });
+
+  it.skipIf(!pythonAvailable)('rejects a Python source omitted by sparse checkout even with continue on exhaustion', async () => {
+    const file = 'omitted/check.py';
+    git('checkout', '-qb', 'feature');
+    mkdirSync(join(cwd, 'omitted'));
+    writeFileSync(join(cwd, file), 'if option:\n    save(path, opt=option)\nelse:\n    save(path)\n');
+    git('add', file);
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'add Python source');
+    git('sparse-checkout', 'set', '--cone', '--sparse-index', 'included');
+    expect(existsSync(join(cwd, file))).toBe(false);
+    createEngine({ ...makeBuiltinCheck(), onExhausted: 'continue' });
+    mockRuleEvaluation.mockReturnValue({ index: 0, method: 'auto_select' });
+
+    expect((await engine!.run()).status).toBe('aborted');
+    const [attempt] = readSummary().attempts;
+    const result = readResult(attempt!.result);
+    expect(result).toMatchObject({
+      status: 'ERROR', continued_after_exhaustion: false,
+      error: { message: expect.stringContaining(file) },
+    });
+    expect(readResult(join(dirname(attempt!.result), 'input-2.json'))).toMatchObject({
+      changed_files: [file], deleted_files: [],
+    });
+  });
+
+  it.skipIf(!pythonAvailable).each([
+    { change: 'a deletion', source: undefined, status: 'PASS' },
+    { change: 'a directory replacement with clean Python', source: 'save(path)\n', status: 'PASS' },
+    {
+      change: 'a directory replacement with a Python finding',
+      source: 'if mode:\n    save(path, opt=mode)\nelse:\n    save(path)\n',
+      status: 'FAIL',
+    },
+  ])('inspects Python files after $change', async ({ source, status }) => {
+    const file = 'deleted.py';
+    const nested = `${file}/nested.py`;
+    writeFileSync(join(cwd, file), 'if option:\n    save(path, opt=option)\nelse:\n    save(path)\n');
+    git('add', file);
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'add Python source');
+    rmSync(join(cwd, file));
+    if (source !== undefined) {
+      mkdirSync(join(cwd, file));
+      writeFileSync(join(cwd, nested), source);
+      git('add', '-A', '--', file);
+    }
+    createEngine({ ...makeBuiltinCheck(), onExhausted: 'continue' });
+    mockRuleEvaluation.mockReturnValue({ index: 0, method: 'auto_select' });
+
+    expect((await engine!.run()).status, lastAbortReason).toBe('completed');
+    const [attempt] = readSummary().attempts;
+    const result = readResult(attempt!.result);
+    expect(result).toMatchObject({
+      status,
+      implementations: [
+        { languages: ['javascript', 'typescript'], status: 'PASS' },
+        { languages: ['python'], status },
+      ],
+    });
+    expect(readResult(join(dirname(attempt!.result), 'input-2.json'))).toMatchObject({
+      changed_files: source === undefined ? [file] : [file, nested], deleted_files: [file],
+    });
+    expect(result.findings).toEqual(status === 'FAIL'
+      ? [expect.objectContaining({ message: expect.stringContaining(`${nested}:1:`) })]
+      : []);
   });
 
   it('routes a mixed diff to separate implementations and keeps guidance where source proof is unavailable', async () => {
@@ -2543,7 +2681,9 @@ console.log('Python executor inspected source.py');
     });
     const attemptDir = dirname(attempts[0]!.result);
     expect(readResult(join(attemptDir, 'input-1.json')).changed_files).toEqual(['input.ts']);
-    expect(readResult(join(attemptDir, 'input-2.json')).changed_files).toEqual(['source.py']);
+    expect(readResult(join(attemptDir, 'input-2.json'))).toEqual({
+      scope: 'task_diff', repository_root: cwd, changed_files: ['source.py'],
+    });
     const [editPrompt, reviewPrompt] = vi.mocked(runAgent).mock.calls.map(([, prompt]) => prompt);
     expect(editPrompt).toContain('JS/TS scoped example.');
     expect(editPrompt).toContain('Python scoped example.');
@@ -3313,7 +3453,7 @@ export function run(input: string, format?: string): void {
   it('interrupts without saving evidence when builtin execution is aborted', async () => {
     const controller = new AbortController();
     const check = makeBuiltinCheck();
-    const builtinSpy = vi.spyOn(redundantOptionalCall, 'runRedundantOptionalCallCheck').mockImplementationOnce(() => {
+    const builtinSpy = vi.spyOn(builtinMachineCheck, 'runBuiltinMachineCheck').mockImplementationOnce(async () => {
       controller.abort(new Error('cancelled'));
       return { findings: [], sourceFingerprint: undefined };
     });

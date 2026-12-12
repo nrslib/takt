@@ -20,7 +20,7 @@ import {
 import { runMachineChecks } from '../core/workflow/machine-checks/runner.js';
 import { renderMachineCheckReviewResults } from '../core/workflow/machine-checks/review-results.js';
 import { getExecutionSecrets, setExecutionSecrets } from '../shared/utils/execution-secrets.js';
-import * as redundantOptionalCall from '../core/workflow/machine-checks/redundant-optional-call.js';
+import * as builtinMachineCheck from '../core/workflow/machine-checks/builtin.js';
 import { makeStep } from './engine-test-helpers.js';
 import { makeInstructionContext } from './test-helpers.js';
 import { makeMachineCheckEvidence } from './helpers/machine-check-evidence.js';
@@ -194,7 +194,7 @@ async function runPassingCheckWithSaveFailure(
   const evidenceHistory: MachineCheckEvidence[] = [];
   const attempts = new MachineCheckAttemptTracker();
   const checkedSources = { findings: [], sourceFingerprint: undefined };
-  const checkExecutor = vi.spyOn(redundantOptionalCall, 'runRedundantOptionalCallCheck').mockImplementationOnce(() => {
+  const checkExecutor = vi.spyOn(builtinMachineCheck, 'runBuiltinMachineCheck').mockImplementationOnce(async () => {
     const attemptDirectory = reservedAttemptDirectory(runRoot, stepName, check.uses, 1);
     if (failure === 'paths') {
       const lstat = vi.mocked(lstatSync).getMockImplementation()!;
@@ -227,7 +227,7 @@ async function runPassingCheckWithSaveFailure(
       evidenceHistory,
     });
     expect(checkExecutor).toHaveBeenCalledTimes(1);
-    expect(checkExecutor).toHaveReturnedWith(checkedSources);
+    await expect(checkExecutor.mock.results[0]?.value).resolves.toEqual(checkedSources);
     return { result, evidenceHistory };
   } finally {
     checkExecutor.mockRestore();

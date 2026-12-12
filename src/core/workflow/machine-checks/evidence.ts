@@ -323,6 +323,7 @@ export function reserveMachineCheckAttempt(input: MachineCheckAttemptReservation
 export function writeMachineCheckInput(input: MachineCheckAttemptReservationInput & {
   readonly repositoryRoot: string;
   readonly changedFiles: readonly string[];
+  readonly deletedFiles?: readonly string[];
   readonly implementation?: number;
 }): MachineCheckArtifactReferences {
   try {
@@ -335,6 +336,7 @@ export function writeMachineCheckInput(input: MachineCheckAttemptReservationInpu
       scope: 'task_diff',
       repository_root: input.repositoryRoot,
       changed_files: input.changedFiles,
+      ...(input.deletedFiles === undefined ? {} : { deleted_files: input.deletedFiles }),
     }, null, 2)}\n`, 0o600);
     return toReferences(input.projectRoot, { ...paths, inputPath });
   } catch (error) {

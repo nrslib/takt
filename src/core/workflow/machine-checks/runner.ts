@@ -7,7 +7,7 @@ import type {
   ResolvedMachineCheck,
   StagedQuintReplay,
 } from '../../models/machine-check-types.js';
-import type { TaskReviewScope } from '../review-scope.js';
+import { readTaskReviewScopeDeletedPaths, type TaskReviewScope } from '../review-scope.js';
 import { resolveGateCwd } from '../quality-gates/commandGateCwd.js';
 import { machineCheckFingerprint, type MachineCheckAttemptTracker, type MachineCheckEntry } from './attempts.js';
 import { evaluateMachineCheckApplicability, type MachineCheckApplicabilityResult } from './applicability.js';
@@ -43,6 +43,7 @@ interface ImplementationRun {
   readonly executor: MachineCheckExecutor;
   readonly scope: CollectedScope;
   readonly inputPath: string;
+  readonly bundledScript: boolean;
 }
 
 interface ImplementationResult {
@@ -107,6 +108,7 @@ async function executeMachineCheck(
   scope: CollectedScope,
   inputPath: string,
   options: RunMachineChecksOptions,
+  bundledScript = false,
 ): Promise<MachineCheckExecution> {
   const { repositoryRoot } = scope;
   try {
@@ -119,14 +121,14 @@ async function executeMachineCheck(
         repositoryRoot,
         projectRoot: options.projectRoot,
         inputPath,
+        ...(bundledScript ? { bundledScript } : {}),
         quintTracePath,
         childProcessEnv: options.childProcessEnv,
         signal: options.signal,
       });
     }
-    const { runRedundantOptionalCallCheck } = await import('./redundant-optional-call.js');
-    options.signal?.throwIfAborted();
-    const { findings, sourceFingerprint } = runRedundantOptionalCallCheck(scope);
+    const { runBuiltinMachineCheck } = await import('./builtin.js');
+    const { findings, sourceFingerprint } = await runBuiltinMachineCheck(executor.check, scope, options.signal);
     const status = findings.length > 0 ? 'FAIL' : 'PASS';
     return {
       status,
@@ -164,7 +166,12 @@ async function executeImplementations(
   for (const implementation of implementations) {
     options.signal?.throwIfAborted();
     const execution = await executeMachineCheck(
-      implementation.executor, check.enforcement, implementation.scope, implementation.inputPath, options,
+      implementation.executor,
+      check.enforcement,
+      implementation.scope,
+      implementation.inputPath,
+      options,
+      implementation.bundledScript,
     );
     if (execution.sourceFingerprint !== undefined) {
       proof = { sourceFingerprint: execution.sourceFingerprint, sourceExtensions: implementation.extensions };
@@ -298,9 +305,19 @@ export async function runMachineChecks(options: RunMachineChecksOptions): Promis
           };
           writeMachineCheckInput(input);
           if (applicability.status === 'APPLICABLE' && plan !== undefined) {
+            let deletedPaths: ReadonlySet<string> | undefined;
             routed = plan.map(({ implementation, paths, index }) => {
-              const files = writeMachineCheckInput({ ...input, changedFiles: paths, implementation: index + 1 });
-              return { ...implementation, scope: { ...scope, paths }, inputPath: files.absoluteInputPath };
+              const bundledScript = check.definition.source === 'builtin'
+                && implementation.executor.type === 'command' && implementation.executor.script !== undefined;
+              let deletedFiles: string[] | undefined;
+              if (bundledScript) {
+                const gitDeletions = deletedPaths ??= readTaskReviewScopeDeletedPaths(scope);
+                deletedFiles = paths.filter((path) => gitDeletions.has(path));
+              }
+              const files = writeMachineCheckInput({
+                ...input, changedFiles: paths, deletedFiles, implementation: index + 1,
+              });
+              return { ...implementation, scope: { ...scope, paths }, inputPath: files.absoluteInputPath, bundledScript };
             });
           }
           inputPath = references.inputPath;

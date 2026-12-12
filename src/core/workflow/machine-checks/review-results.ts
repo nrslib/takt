@@ -1,11 +1,10 @@
-import { extname } from 'node:path';
 import type { MachineCheckEvidence, WorkflowStep } from '../../models/types.js';
 import { isNormalOrTeamLeaderWorkflowStep } from '../../models/workflow-types.js';
 import { sanitizeSensitiveText } from '../../../shared/utils/sensitiveText.js';
 import type { TaskReviewScope } from '../review-scope.js';
 import { sanitizeMachineCheckEvidence } from './evidence.js';
 import { indexMachineCheckIdsByFullFingerprint, isMachineCheckOpaqueId, machineCheckDisplayId, machineCheckEvidenceId, machineCheckOpaqueId } from './attempts.js';
-import { fingerprintRedundantOptionalCallSources } from './redundant-optional-call-sources.js';
+import { fingerprintMachineCheckSources, JAVASCRIPT_SOURCE_EXTENSIONS } from './source-fingerprint.js';
 
 const MAX_PREVIOUS_RESULTS = 20;
 export const MACHINE_CHECK_RESULTS_TAG = 'takt-machine-check-results';
@@ -50,10 +49,8 @@ function reviewSourceFingerprint(scope: TaskReviewScope | undefined, extensions?
     return undefined;
   }
   try {
-    return fingerprintRedundantOptionalCallSources(extensions === undefined ? scope : {
-      ...scope,
-      paths: scope.paths.filter((path) => extensions.includes(extname(path))),
-    });
+    // Older attempts recorded fingerprints for JS/TS without listing their extensions.
+    return fingerprintMachineCheckSources(scope, extensions === undefined ? JAVASCRIPT_SOURCE_EXTENSIONS : new Set(extensions));
   } catch {
     // Files that cannot be read contribute no proof of current coverage.
     return undefined;

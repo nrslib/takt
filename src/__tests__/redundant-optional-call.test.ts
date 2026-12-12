@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import ts from 'typescript';
-import { findRedundantOptionalCalls } from '../core/workflow/machine-checks/redundant-optional-call.js';
+import { findRedundantOptionalCalls } from '../../builtins/checks/ai-antipattern/redundant-optional-call/scripts/js/check.mjs';
 
 vi.mock('typescript', async (importOriginal) => {
   const { default: actual } = await importOriginal<{ default: typeof ts }>();

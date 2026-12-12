@@ -196,7 +196,13 @@ ${withPolicy ? '    policy: ai-antipattern\n' : ''}    instruction: Review the s
 
     expect(config.steps[0]?.machineChecks?.[0]).toMatchObject({
       uses: 'ai-antipattern/redundant-optional-call',
-      definition: { source: 'builtin', implementations: [{ executor: { type: 'builtin' } }] },
+      definition: {
+        source: 'builtin',
+        implementations: [
+          { executor: { type: 'builtin' } },
+          { languages: ['python'], executor: { type: 'command', command: 'python3' } },
+        ],
+      },
     });
   });
 

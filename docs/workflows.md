@@ -250,6 +250,8 @@ Paths to scripts and guidance are relative to `check.yaml` and must refer to rea
 
 Languages that share an implementation run together once. Each implementation reads its own files from `input-N.json`, and `result.json` records individual outcomes and inputs under `implementations`. The check shares one attempt count and enforcement policy. An ERROR takes precedence, then FAIL, then PASS if any implementation passed. An empty selection returns NOT_APPLICABLE.
 
+The bundled `ai-antipattern/redundant-optional-call` check uses the JavaScript and TypeScript implementation in `scripts/js/` and the Python implementation in `scripts/python/`. Python files in the task diff require `python3` on the execution environment's PATH. The Python result is included in the evidence and reviews still receive the Python guidance. The check skips files that Git reports as deleted. Unavailable source files and parsing errors produce ERROR and stop a run when the check is required.
+
 ### Single-file machine checks
 
 Each external YAML definition has a strict schema:

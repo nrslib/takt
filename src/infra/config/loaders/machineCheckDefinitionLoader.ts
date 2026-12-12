@@ -13,7 +13,7 @@ import {
   MachineCheckDirectorySchema,
   MachineCheckLanguagesSchema,
 } from '../../../core/workflow/machine-checks/definition-schema.js';
-import { isRedundantOptionalCallSourceExtension } from '../../../core/workflow/machine-checks/redundant-optional-call-sources.js';
+import { builtinMachineCheckExtensions } from '../../../core/workflow/machine-checks/builtin.js';
 import { assertPathSegmentsAreSafe, lstatIfExists } from '../../../shared/utils/pathBoundary.js';
 import { hasMatchingDirectoryIdentity } from '../../../shared/utils/private-path-identity.js';
 import { getResourcesDir } from '../../resources/index.js';
@@ -183,7 +183,8 @@ function toDirectoryDefinition(
       return extensionsFor(language);
     });
     if (executor.type === 'builtin') {
-      if (builtinRouted || !extensions.every(isRedundantOptionalCallSourceExtension)) {
+      const allowedExtensions = builtinMachineCheckExtensions(executor.check);
+      if (builtinRouted || !extensions.every((extension) => allowedExtensions.has(extension))) {
         throw new Error(`List the supported languages for the builtin machine check in one implementation in ${sourcePath}`);
       }
       builtinRouted = true;
