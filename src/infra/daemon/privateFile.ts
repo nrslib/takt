@@ -1,5 +1,5 @@
 import { constants } from 'node:fs';
-import { chmod, mkdir, open, rename, unlink, type FileHandle } from 'node:fs/promises';
+import { chmod, link, mkdir, open, rename, unlink, type FileHandle } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { basename, dirname, join, relative, sep } from 'node:path';
 
@@ -93,7 +93,7 @@ export async function writeNewPrivateFile(path: string, content: Uint8Array): Pr
 }
 
 export async function writePrivateFile(path: string, content: string | Uint8Array, signal?: AbortSignal,
-  options?: { directoryExists: true; mode?: number; beforePublish?: () => Promise<void> }): Promise<void> {
+  options?: { directoryExists: true; mode?: number; beforePublish?: () => Promise<void>; overwrite?: boolean }): Promise<void> {
   signal?.throwIfAborted();
   const directory = dirname(path);
   if (options?.directoryExists !== true) await ensurePrivateDirectory(directory);
@@ -111,7 +111,8 @@ export async function writePrivateFile(path: string, content: string | Uint8Arra
     }
     await options?.beforePublish?.();
     signal?.throwIfAborted();
-    await rename(temporary, path);
+    if (options?.overwrite === false) await link(temporary, path);
+    else await rename(temporary, path);
     await syncPrivateDirectory(directory);
   } catch (error) {
     failed = true;

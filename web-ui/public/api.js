@@ -79,6 +79,34 @@ async function sessionQuery(path, signal) {
   }
 }
 
+function workflowEditorPath(scope, file, draft, route = '/api/workflow-editor') {
+  const params = new URLSearchParams(scope);
+  if (file !== undefined) params.set('file', file);
+  if (draft) params.set('draft', '1');
+  return `${route}?${params}`;
+}
+
+export function listEditableWorkflows(scope, signal) {
+  return sessionQuery(workflowEditorPath(scope), signal);
+}
+
+export function openEditableWorkflow(scope, file, draft, signal) {
+  return sessionQuery(workflowEditorPath(scope, file, draft), signal);
+}
+
+export function saveEditableWorkflow(scope, file, edit) {
+  return requestMutation(workflowEditorPath(scope, file), edit);
+}
+
+export function getWorkflowDraftStepNames(scope, file, content, signal) {
+  return requestMutation(workflowEditorPath(scope, file, false, '/api/workflow-editor/steps'), { content }, signal);
+}
+
+export function requestWorkflowEdit(scope, file, request, signal) {
+  const path = workflowEditorPath(scope, file, false, '/api/workflow-editor/chat');
+  return requestMutation(path, request, signal);
+}
+
 export function getDashboardSettingsProjects(signal) {
   return sessionQuery('/api/settings/projects', signal);
 }

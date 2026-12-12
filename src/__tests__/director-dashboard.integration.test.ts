@@ -1,3 +1,4 @@
+import * as agentUsecases from '../agents/agent-usecases.js';
 import { createElement } from 'react';
 import { render } from 'ink-testing-library';
 import { DirectorView } from '../features/director/DirectorView.js';
@@ -13,12 +14,13 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
-import { stringify } from 'yaml';
+import { isMap, parseDocument, stringify } from 'yaml';
 import { z } from 'zod/v4';
 import { DirectorInquiryReminders } from '../features/daemon/directorInquiryReminders.js';
 import { FileDaemonWatchSource } from '../features/daemon/watchSource.js';
 import { WatchObservations } from '../features/daemon/watchers/observations.js';
 import { FileWatchRecords } from '../infra/daemon/watchRecords.js';
+import * as privateFiles from '../infra/daemon/privateFile.js';
 import { createConversationIpcServer } from '../features/daemon/conversationIpcServer.js';
 import { connectConversationIpc, DIRECTOR_HELLO_ID } from '../features/daemon/conversationReadiness.js';
 import * as conversationFrames from '../features/daemon/conversationFrames.js';
@@ -273,6 +275,90 @@ it('edits project YAML verbatim and rejects stale revisions, invalid config and 
     expect((await save({ ...latest, content: final })).status).toBe(422);
     expect(await readFile(outside, 'utf8')).toBe('# unrelated\n');
   }
+});
+
+it('creates workflow YAML in the selected scope and keeps revisions independent', async () => {
+  const project = await registerProject({ globalConfigDirectory: directory, projectDirectory: repository, command: 'ui' });
+  const headers = { 'Content-Type': 'application/json', 'X-TAKT-Web-Token': token };
+  const editor = `${origin}/api/workflow-editor`;
+  const global = `${editor}?scope=global`;
+  const local = `${editor}?scope=project&project=${project.id}`;
+  expect((await fetch(global)).status).toBe(403);
+  await expect((await fetch(global, { headers })).json()).resolves.toEqual({ files: [] });
+  const file = '&file=demo.yaml';
+  const draft = z.object({ file: z.string(), revision: z.string(), content: z.string() })
+    .parse(await (await fetch(global + file + '&draft=1', { headers })).json());
+  expect(draft).toMatchObject({ file: 'demo.yaml', revision: 'missing' });
+  const save = (scope: string, content: string, revision: string) => fetch(scope + file,
+    { method: 'POST', headers, body: JSON.stringify({ content, revision }) });
+  expect((await save(global, 'steps: []\n', draft.revision)).status).toBe(422);
+  expect((await save(global, draft.content, draft.revision)).status).toBe(200);
+  expect((await save(global, draft.content, draft.revision)).status).toBe(409);
+  const localContents = '# Local rules\n' + draft.content;
+  expect((await save(local, localContents, draft.revision)).status).toBe(200);
+  const localPath = join(repository, '.takt', 'workflows', 'demo.yaml');
+  const duplicate = parseDocument(localContents);
+  const firstStep = duplicate.getIn(['steps', 0], true);
+  if (!isMap(firstStep)) throw new Error('Expected a workflow step in the scaffold');
+  duplicate.addIn(['steps'], firstStep.clone());
+  const localRevision = createHash('sha256').update(localContents, 'utf8').digest('hex');
+  const rejected = await save(local, duplicate.toString(), localRevision);
+  expect(rejected.status).toBe(422);
+  await expect(rejected.text()).resolves.toContain('ステップ名が重複しています。');
+  await expect((await fetch(local + file, { headers })).json()).resolves.toMatchObject({ content: localContents });
+  await expect((await fetch(global + file, { headers })).json()).resolves.toMatchObject({ content: draft.content });
+  expect(await readFile(localPath, 'utf8')).toBe(localContents);
+  expect((await fetch(global + '&file=../config.yaml', { headers })).status).toBe(400);
+});
+
+it('validates Workflow chat proposals and keeps edits in the draft until saving', async () => {
+  await writeFile(join(directory, 'config.yaml'), 'provider: mock\n');
+  const headers = { 'Content-Type': 'application/json', 'X-TAKT-Web-Token': token };
+  const draftUrl = `${origin}/api/workflow-editor?scope=global&file=chat.yaml&draft=1`;
+  const draft = z.object({ content: z.string(), revision: z.string() })
+    .parse(await (await fetch(draftUrl, { headers })).json());
+  const chatUrl = `${origin}/api/workflow-editor/chat?scope=global&file=chat.yaml`;
+  const send = (headers: Record<string, string>) => fetch(chatUrl, { method: 'POST', headers,
+    body: JSON.stringify({ content: draft.content, message: '説明を変えて', history: [], step: 'step1' }) });
+  const edited = '# updated description\n' + draft.content;
+  const agent = vi.spyOn(agentUsecases, 'executeIsolatedStructuredInternalAgent');
+  try {
+    const reply = (content: string) => ({ persona: 'workflow-editor', status: 'done' as const, content: '', timestamp: new Date(),
+      structuredOutput: { message: '変更案です。', content } });
+    agent.mockResolvedValueOnce(reply('steps: []\n')).mockResolvedValueOnce(reply(edited));
+    expect((await send({ 'Content-Type': 'application/json' })).status).toBe(403);
+    expect((await send(headers)).status).toBe(422);
+    const proposal = await send(headers);
+    expect(proposal.status).toBe(200);
+    await expect(proposal.json()).resolves.toEqual({ message: '変更案です。', content: edited });
+    await expect(readFile(join(directory, 'workflows', 'chat.yaml'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(JSON.parse(agent.mock.calls[1]![1])).toMatchObject({ content: draft.content, step: 'step1' });
+    expect((await fetch(draftUrl, { method: 'POST', headers, body: JSON.stringify({ ...draft, content: edited }) })).status).toBe(200);
+    expect(await readFile(join(directory, 'workflows', 'chat.yaml'), 'utf8')).toBe(edited);
+  } finally { agent.mockRestore(); }
+});
+
+it('preserves a Workflow file created externally during new file publication', async () => {
+  const headers = { 'Content-Type': 'application/json', 'X-TAKT-Web-Token': token };
+  const url = `${origin}/api/workflow-editor?scope=global&file=concurrent.yaml`;
+  const draft = z.object({ content: z.string(), revision: z.string() })
+    .parse(await (await fetch(`${url}&draft=1`, { headers })).json());
+  const target = join(await realpath(directory), 'workflows', 'concurrent.yaml');
+  const external = '# Created externally\n' + draft.content;
+  const write = privateFiles.writePrivateFile;
+  const publication = vi.spyOn(privateFiles, 'writePrivateFile').mockImplementation((path, content, signal, options) => {
+    if (path !== target || options === undefined) return write(path, content, signal, options);
+    return write(path, content, signal, { ...options, async beforePublish() {
+      await options.beforePublish?.();
+      await writeFile(target, external, { flag: 'wx' });
+    } });
+  });
+  try {
+    const response = await fetch(url, { method: 'POST', headers, body: JSON.stringify(draft) });
+    expect(response.status).toBe(409);
+    expect(await readFile(target, 'utf8')).toBe(external);
+    expect(await readdir(join(directory, 'workflows'))).toEqual(['concurrent.yaml']);
+  } finally { publication.mockRestore(); }
 });
 
 it('protects daemon restart and waits for a new runtime generation', async () => {
