@@ -20,6 +20,20 @@ it.each(['mock', 'codex'] as const)('requires an assignment in the %s output sch
   expect(getManagerOutputSchema(provider)).toEqual(before);
 });
 
+it('keeps the Codex output schema strict while parsing human replies as non-empty', () => {
+  const schema = getDirectorOutputSchema('codex', undefined, true);
+  const emptyReply = { message: '', summary: null, proposalAction: null };
+  expect(() => assertStrictStructuredOutputSchema(schema)).not.toThrow();
+  expect(() => validateStructuredOutputAgainstSchema(emptyReply, getDirectorOutputSchema('codex'))).not.toThrow();
+  expect(() => parseDirectorResponse({ ...response, structuredOutput: emptyReply }, 'codex')).toThrow();
+  expect(() => parseDirectorResponse({ ...response, structuredOutput: emptyReply }, 'codex', undefined, true)).toThrow();
+});
+
+it('keeps empty human replies out of the mock output schema', () => {
+  const emptyReply = { message: '', summary: null, proposalAction: null };
+  expect(() => validateStructuredOutputAgainstSchema(emptyReply, getDirectorOutputSchema('mock'))).toThrow();
+});
+
 it('normalizes Codex nullable fields while preserving the selected manager', () => {
   const parsed = parseDirectorResponse({ ...response, structuredOutput: { message: 'Review the proposal', proposalAction: { kind: 'create' }, summary: {
     ...summary, specifications: { gherkin: 'Feature: Articles', quint: null, alloy: null }, startBranch: null, integrationBranch: null,
@@ -44,7 +58,6 @@ it.each(['mock', 'codex'] as const)('accepts a notification-only %s event respon
   const output = { message: '', summary: null, proposalAction: null };
   const eventSchema = getDirectorOutputSchema(provider, true);
   expect(() => validateStructuredOutputAgainstSchema(output, eventSchema)).not.toThrow();
-  expect(() => validateStructuredOutputAgainstSchema(output, getDirectorOutputSchema(provider))).toThrow();
   expect(() => validateStructuredOutputAgainstSchema({ message: 'Follow-up', summary }, eventSchema)).toThrow();
   expect(parseDirectorResponse({ ...response, structuredOutput: output }, provider, true)).toEqual(output);
   expect(parseDirectorResponse({ ...response, content: JSON.stringify(output) }, provider, true)).toEqual(output);

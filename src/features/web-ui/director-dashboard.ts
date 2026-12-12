@@ -166,7 +166,8 @@ export class DirectorDashboard {
     if (input.kind === 'create-proposal' || goalRequest === 'single') {
       const directory = await resolveDaemonConfigDirectory(this.configDirectory);
       const { language = 'en' } = await globalDaemonConfiguration(directory);
-      return this.accept(director, makeGoalRequest(language, 'director'), webOperation);
+      const request = makeGoalRequest(language, 'director');
+      return this.accept(director, input.kind === 'create-proposal' ? { ...request, display: true } : request, webOperation);
     }
     if (input.kind === 'message' && input.target === DIRECTOR_ID && input.goal === undefined) {
       if (goalRequest === 'batch') return this.accept(director, makeDirectorGoalBatchRequest(input.text), webOperation);

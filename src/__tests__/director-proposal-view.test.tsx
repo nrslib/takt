@@ -87,7 +87,7 @@ it.each(['ja', 'en'] as const)('shows arrow-selection guidance while inspecting 
 
   await inspectSecond(context);
 
-  expect(context.frame()).toContain(getLabel('director.proposals.detailHint', lang));
+  expect(context.frame()).toContain(getLabel('director.proposals.detailHint', lang).replace(/\s+/gu, ' '));
 });
 
 it.each(['ja', 'en'] as const)('reserves rows for the wrapped proposal shortcuts in a narrow terminal (%s)', async (lang) => {

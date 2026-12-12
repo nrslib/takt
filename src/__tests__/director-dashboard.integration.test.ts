@@ -887,7 +887,7 @@ it('uses a dedicated proposal creation command and saves the empty redisplay rep
   try {
     const creation = await api('commands', { kind: 'create-proposal' });
     expect(creation.status, await creation.clone().text()).toBe(202);
-    expect(submit).toHaveBeenLastCalledWith(expect.objectContaining({ command: { ...expected, inheritAgentOverrides: true } }));
+    expect(submit).toHaveBeenLastCalledWith(expect.objectContaining({ command: { ...expected, display: true, inheritAgentOverrides: true } }));
     const creationId = z.object({ operationId: z.uuid() }).parse(await creation.json()).operationId;
     await fixture.settled();
     expect((await json('state?target=director')).conversation.messages).toContainEqual(expect.objectContaining({

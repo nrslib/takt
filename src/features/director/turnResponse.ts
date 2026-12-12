@@ -16,7 +16,8 @@ const DirectorProposalActionSchema = z.discriminatedUnion('kind', [
 const batchAction = z.object({ kind: z.literal('create_batch') }).strict();
 export type DirectorProposalAction = z.infer<typeof DirectorProposalActionSchema>
   | { kind: 'create_batch'; summaries: ReturnType<typeof parseDirectorSummary>[] };
-const humanReplySchema = z.string().min(1).describe('Non-empty reply to the person. The application displays the speaker.');
+const humanReplyDescription = 'Non-empty reply to the person. The application displays the speaker.';
+const humanReplySchema = z.string().min(1).describe(humanReplyDescription);
 const envelopeSchema = z.object({ message: humanReplySchema, summary: z.unknown(), proposalAction: DirectorProposalActionSchema.nullable() }).strict()
   .refine((value) => (value.summary !== null) === (value.proposalAction?.kind === 'create' || value.proposalAction?.kind === 'revise' || value.proposalAction?.kind === 'create_revision'));
 const batchEnvelopeSchema = z.object({ message: humanReplySchema, summary: z.array(z.unknown()).nonempty().nullable(),
@@ -45,7 +46,9 @@ export function getDirectorOutputSchema(provider: ProviderType, eventTurn?: true
   const schema = structuredClone(getManagerOutputSchema(provider));
   const root = schema as OutputSchema;
   if (root.properties === undefined || root.required === undefined) throw new Error('Missing director envelope');
-  root.properties.message = toManagerOutputSchema(humanReplySchema) as OutputSchema;
+  const message = root.properties.message;
+  if (message === undefined) throw new Error('Missing director message output schema');
+  message.description = humanReplyDescription;
   const summary = root.properties.summary?.anyOf?.find((branch) => branch.type === 'object');
   if (summary?.properties === undefined || summary.required === undefined) throw new Error('Missing goal summary output schema');
   summary.properties.managerId = { type: 'string', ...(proposalBatch ? {} : { pattern: '^manager-[a-f0-9]{64}$' }) };
