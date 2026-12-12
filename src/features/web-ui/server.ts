@@ -8,6 +8,7 @@ import { DashboardSettingsError, PROJECT_YAML_REQUEST_BYTE_LIMIT, readDashboardP
   restartDashboardDaemon, saveDashboardProjectYaml, saveDashboardSettings } from './dashboard-settings.js';
 import { DirectorDashboard, DirectorDashboardError } from './director-dashboard.js';
 import { getProjectWorkflowsDir } from '../../infra/config/paths.js';
+import { proposeWorkflowEdit, WORKFLOW_CHAT_REQUEST_BYTES } from './workflow-edit-chat.js';
 import { WorkflowEditorError, WORKFLOW_EDITOR_REQUEST_BYTES, listEditableWorkflows, openEditableWorkflow,
   saveEditableWorkflow, workflowEditorDirectory } from './workflow-editor.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitive-text.js';
@@ -817,7 +818,8 @@ export async function createWebUiServer(options: {
         });
         return;
       }
-      if (url.pathname === '/api/workflow-editor' && (method === 'GET' || method === 'POST')) {
+      const workflowChat = url.pathname === '/api/workflow-editor/chat' && method === 'POST';
+      if (workflowChat || (url.pathname === '/api/workflow-editor' && (method === 'GET' || method === 'POST'))) {
         requireSessionToken(request, sessionToken);
         try {
           const scope = url.searchParams.get('scope');
@@ -826,7 +828,19 @@ export async function createWebUiServer(options: {
           if (scope !== 'global' && scope !== 'project') throw new HttpError(400, 'Workflow の保存先を選択してください。');
           const parent = scope === 'global' ? configDirectory : (await resolveProject(configDirectory, projectIdFromQuery(url))).canonicalDirectory;
           const location = await workflowEditorDirectory(parent, scope === 'global' ? join(parent, 'workflows') : getProjectWorkflowsDir(parent));
-          if (method === 'GET') {
+          if (workflowChat) {
+            if (file === null) throw new HttpError(400, '編集する Workflow を選択してください。');
+            const body = await readJsonBody(request, WORKFLOW_CHAT_REQUEST_BYTES);
+            const controller = new AbortController();
+            const stop = () => controller.abort();
+            response.once('close', stop);
+            try {
+              const proposal = await proposeWorkflowEdit(location, file, body, {
+                globalConfigDirectory: configDirectory, projectDirectory: scope === 'project' ? parent : undefined,
+              }, AbortSignal.any([controller.signal, AbortSignal.timeout(180_000)]));
+              if (!response.destroyed) sendJson(response, 200, proposal);
+            } finally { response.removeListener('close', stop); }
+          } else if (method === 'GET') {
             sendJson(response, 200, file === null ? { files: await listEditableWorkflows(location) }
               : await openEditableWorkflow(location, file, url.searchParams.get('draft') === '1'));
           } else {

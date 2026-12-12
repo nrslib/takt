@@ -215,16 +215,12 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
 .workflow-editor-heading { position: sticky; inset-block-start: 0; z-index: 1; display: grid; gap: 6px; padding-block: 8px; background: var(--paper); }
 .workflow-editor-toolbar { justify-content: space-between; }
 .workflow-editor-page input:not([type="checkbox"]) { min-width: 0; color: var(--ink); background: var(--paper); border: 1px solid var(--rule); border-radius: 6px; padding: 7px 9px; font: inherit; }
-.workflow-tree, .workflow-list { display: grid; gap: 8px; min-width: 0; }
+.workflow-tree { display: grid; gap: 8px; min-width: 0; }
 .workflow-field-group, .workflow-list-item { min-width: 0; border: 1px solid var(--rule); border-radius: 7px; padding: 8px 10px; }
 .workflow-field-group > :not(summary), .workflow-list-item > :not(summary) { margin-top: 8px; }
 .workflow-field-group summary, .workflow-list-item summary { font-weight: 650; overflow-wrap: anywhere; }
-.workflow-list-actions button { min-height: 28px; padding: 3px 8px; font-size: 12px; }
 .workflow-scalar { display: grid; grid-template-columns: minmax(95px, 130px) minmax(0, 1fr); align-items: start; gap: 8px; }
-.workflow-scalar label { padding-top: 6px; }
-.workflow-scalar input[type="checkbox"] { justify-self: start; }
 .workflow-editor-yaml { min-height: 360px; font-family: ui-monospace, monospace; line-height: 1.6; }
-.workflow-add-field > .scope { margin-top: 6px; }
 .workflow-editor-page [role="alert"] { color: var(--notice-text); }
 @media (max-width: 680px) {
   .workflow-editor-layout { grid-template-columns: minmax(0, 1fr); }
@@ -700,4 +696,25 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
 @keyframes director-response-dot {
   0%, 60%, 100% { transform: translateY(0); opacity: .45; }
   30% { transform: translateY(-3px); opacity: 1; }
+}
+
+.workflow-editor-layout[data-chat] { grid-template-columns: minmax(185px, 220px) minmax(0, 1fr) minmax(290px, 390px); }
+.workflow-edit-chat { display: grid; align-content: start; gap: 12px; padding: 16px; min-width: 0; border-inline-start: 1px solid var(--rule); }
+.workflow-edit-chat-messages { display: grid; gap: 12px; max-height: 45dvh; overflow: auto; }
+.workflow-edit-chat-message p { white-space: pre-wrap; }
+.workflow-edit-chat-message[data-role="user"] { justify-self: end; background: var(--sidebar); padding: 8px 10px; border-radius: 8px; }
+.workflow-edit-chat form, .workflow-edit-proposal { display: grid; gap: 8px; min-width: 0; }
+.workflow-edit-chat form > button { justify-self: end; }
+.workflow-edit-chat textarea { width: 100%; }
+.workflow-scalar > span:last-child { white-space: pre-wrap; overflow-wrap: anywhere; }
+.workflow-edit-diff { overflow: auto; max-height: 24dvh; margin: 0; padding: 8px; border: 1px solid var(--rule); border-radius: 6px; }
+.workflow-edit-diff ins { color: var(--healthy, #a8d5bb); text-decoration: none; }
+.workflow-edit-diff del { color: var(--notice-text); text-decoration: none; }
+@media (max-width: 1080px) {
+  .workflow-editor-layout[data-chat] { grid-template-columns: minmax(185px, 220px) minmax(0, 1fr); }
+  .workflow-edit-chat { grid-column: 2; border-inline-start: 0; border-block-start: 1px solid var(--rule); }
+}
+@media (max-width: 680px) {
+  .workflow-editor-layout[data-chat] { grid-template-columns: minmax(0, 1fr); }
+  .workflow-edit-chat { grid-column: 1; }
 }

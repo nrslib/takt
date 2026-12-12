@@ -1,3 +1,4 @@
+import * as agentUsecases from '../agents/agent-usecases.js';
 import { createElement } from 'react';
 import { render } from 'ink-testing-library';
 import { DirectorView } from '../features/director/DirectorView.js';
@@ -308,6 +309,33 @@ it('creates workflow YAML in the selected scope and keeps revisions independent'
   await expect((await fetch(global + file, { headers })).json()).resolves.toMatchObject({ content: draft.content });
   expect(await readFile(localPath, 'utf8')).toBe(localContents);
   expect((await fetch(global + '&file=../config.yaml', { headers })).status).toBe(400);
+});
+
+it('validates Workflow chat proposals and keeps edits in the draft until saving', async () => {
+  await writeFile(join(directory, 'config.yaml'), 'provider: mock\n');
+  const headers = { 'Content-Type': 'application/json', 'X-TAKT-Web-Token': token };
+  const draftUrl = `${origin}/api/workflow-editor?scope=global&file=chat.yaml&draft=1`;
+  const draft = z.object({ content: z.string(), revision: z.string() })
+    .parse(await (await fetch(draftUrl, { headers })).json());
+  const chatUrl = `${origin}/api/workflow-editor/chat?scope=global&file=chat.yaml`;
+  const send = (headers: Record<string, string>) => fetch(chatUrl, { method: 'POST', headers,
+    body: JSON.stringify({ content: draft.content, message: '説明を変えて', history: [], step: 'step1' }) });
+  const edited = '# updated description\n' + draft.content;
+  const agent = vi.spyOn(agentUsecases, 'executeIsolatedStructuredInternalAgent');
+  try {
+    const reply = (content: string) => ({ persona: 'workflow-editor', status: 'done' as const, content: '', timestamp: new Date(),
+      structuredOutput: { message: '変更案です。', content } });
+    agent.mockResolvedValueOnce(reply('steps: []\n')).mockResolvedValueOnce(reply(edited));
+    expect((await send({ 'Content-Type': 'application/json' })).status).toBe(403);
+    expect((await send(headers)).status).toBe(422);
+    const proposal = await send(headers);
+    expect(proposal.status).toBe(200);
+    await expect(proposal.json()).resolves.toEqual({ message: '変更案です。', content: edited });
+    await expect(readFile(join(directory, 'workflows', 'chat.yaml'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(JSON.parse(agent.mock.calls[1]![1])).toMatchObject({ content: draft.content, step: 'step1' });
+    expect((await fetch(draftUrl, { method: 'POST', headers, body: JSON.stringify({ ...draft, content: edited }) })).status).toBe(200);
+    expect(await readFile(join(directory, 'workflows', 'chat.yaml'), 'utf8')).toBe(edited);
+  } finally { agent.mockRestore(); }
 });
 
 it('preserves a Workflow file created externally during new file publication', async () => {

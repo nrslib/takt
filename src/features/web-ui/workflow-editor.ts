@@ -14,7 +14,7 @@ import { resolveConfigValueWithSource } from '../../infra/config/resolveConfigVa
 import { findDuplicateWorkflowStepName } from '../../shared/workflowStepNameValidator.js';
 import { createWorkflowScaffold } from '../workflowAuthoring/template.js';
 
-const MAX_WORKFLOW_BYTES = 256 * 1024;
+export const MAX_WORKFLOW_BYTES = 256 * 1024;
 export const WORKFLOW_EDITOR_REQUEST_BYTES = 6 * MAX_WORKFLOW_BYTES + 1024;
 
 export class WorkflowEditorError extends Error {
@@ -113,45 +113,18 @@ export async function openEditableWorkflow(directory: string, file: string, draf
   return { file, content, revision };
 }
 
-export async function saveEditableWorkflow(directory: string, file: string, input: unknown, scope: {
-  globalConfigDirectory: string;
-  projectDirectory?: string;
-}) {
+export type WorkflowEditorScope = { globalConfigDirectory: string; projectDirectory?: string };
+
+export async function saveEditableWorkflow(directory: string, file: string, input: unknown, scope: WorkflowEditorScope) {
   const edit = editSchema.safeParse(input);
   if (!edit.success) throw new WorkflowEditorError(400, 'YAML と読み込み時のリビジョンが必要です。');
   const { content, revision } = edit.data;
-  if (Buffer.byteLength(content, 'utf8') > MAX_WORKFLOW_BYTES) throw new WorkflowEditorError(413, 'Workflow は 256 KiB まで保存できます。');
   const signal = AbortSignal.timeout(5_000);
   return withFileLocks([join(scope.globalConfigDirectory, 'web-ui', 'workflow-editor.lock')], signal, async () => {
     const target = await workflowTarget(directory, file);
     const source = await readSource(target);
     if (source.revision !== revision) throw new WorkflowEditorError(409, modifiedWorkflow);
-    const document = parseDocument(content);
-    if (document.errors.length > 0) throw new WorkflowEditorError(422, 'YAML の構文を確認してください。');
-    try {
-      const raw = withGlobalConfigDirOverride(scope.globalConfigDirectory, () => {
-        invalidateGlobalConfigCache();
-        try {
-          const lang = resolveConfigValueWithSource(scope.projectDirectory ?? scope.globalConfigDirectory, 'language').value;
-          return parseWorkflowRaw(document.toJS(), { workflowPath: target, context: {
-            projectDir: scope.projectDirectory, workflowDir: dirname(target), lang, repertoireDir: getRepertoireDir(),
-          } });
-        } finally { invalidateGlobalConfigCache(); }
-      });
-      const duplicate = findDuplicateWorkflowStepName(raw.steps);
-      if (duplicate !== undefined) {
-        throw new WorkflowEditorError(422, `Workflow の ${duplicate.path.map(String).join('.')} のステップ名が重複しています。`);
-      }
-      const diagnostics: WorkflowDiagnostic[] = [];
-      validateDoctorGraph(raw, diagnostics);
-      const problem = diagnostics.find((diagnostic) => diagnostic.level === 'error');
-      if (problem !== undefined) throw new WorkflowEditorError(422, problem.message);
-    } catch (error) {
-      if (error instanceof WorkflowEditorError) throw error;
-      const first = error instanceof z.ZodError ? error.issues[0] : undefined;
-      const field = first?.path.filter((part) => typeof part !== 'symbol').join('.');
-      throw new WorkflowEditorError(422, field ? `Workflow の ${field} を確認してください。` : 'Workflow の構造と参照先を確認してください。');
-    }
+    validateWorkflowContent(target, content, scope);
     await mkdir(dirname(target), { recursive: true });
     const overwrite = revision !== 'missing';
     try {
@@ -169,4 +142,38 @@ export async function saveEditableWorkflow(directory: string, file: string, inpu
     }
     return { file, content, revision: revisionFor(content) };
   });
+}
+
+export async function validateWorkflowDraft(directory: string, file: string, content: string, scope: WorkflowEditorScope): Promise<void> {
+  validateWorkflowContent(await workflowTarget(directory, file), content, scope);
+}
+
+function validateWorkflowContent(target: string, content: string, scope: WorkflowEditorScope): void {
+  if (Buffer.byteLength(content, 'utf8') > MAX_WORKFLOW_BYTES) throw new WorkflowEditorError(413, 'Workflow は 256 KiB まで編集できます。');
+  const document = parseDocument(content);
+  if (document.errors.length > 0) throw new WorkflowEditorError(422, 'YAML の構文を確認してください。');
+  try {
+    const raw = withGlobalConfigDirOverride(scope.globalConfigDirectory, () => {
+      invalidateGlobalConfigCache();
+      try {
+        const lang = resolveConfigValueWithSource(scope.projectDirectory ?? scope.globalConfigDirectory, 'language').value;
+        return parseWorkflowRaw(document.toJS(), { workflowPath: target, context: {
+          projectDir: scope.projectDirectory, workflowDir: dirname(target), lang, repertoireDir: getRepertoireDir(),
+        } });
+      } finally { invalidateGlobalConfigCache(); }
+    });
+    const duplicate = findDuplicateWorkflowStepName(raw.steps);
+    if (duplicate !== undefined) {
+      throw new WorkflowEditorError(422, `Workflow の ${duplicate.path.map(String).join('.')} のステップ名が重複しています。`);
+    }
+    const diagnostics: WorkflowDiagnostic[] = [];
+    validateDoctorGraph(raw, diagnostics);
+    const problem = diagnostics.find((diagnostic) => diagnostic.level === 'error');
+    if (problem !== undefined) throw new WorkflowEditorError(422, problem.message);
+  } catch (error) {
+    if (error instanceof WorkflowEditorError) throw error;
+    const first = error instanceof z.ZodError ? error.issues[0] : undefined;
+    const field = first?.path.filter((part) => typeof part !== 'symbol').join('.');
+    throw new WorkflowEditorError(422, field ? `Workflow の ${field} を確認してください。` : 'Workflow の構造と参照先を確認してください。');
+  }
 }

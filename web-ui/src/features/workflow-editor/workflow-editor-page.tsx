@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useReducer, useRef, useState, type Ref } from 'react';
-import { isMap, parseDocument, type Document } from 'yaml';
+import { isMap, parseDocument } from 'yaml';
 import {
   getDashboardSettingsProjects, getSession, listEditableWorkflows, openEditableWorkflow, saveEditableWorkflow,
   type EditableWorkflow, type SettingsProject, type WorkflowEditorScope,
 } from '../../../public/api.js';
 import { ModalDialog } from '../../shared/modal-dialog.js';
-import { WorkflowTree } from './components/workflow-tree.js';
+import { WorkflowView } from './components/workflow-view.js';
+import { WorkflowEditChat } from './components/workflow-edit-chat.js';
 
 type WorkflowTarget = { file: string; draft: boolean };
 type WorkflowChange = { kind: 'target'; target?: WorkflowTarget; scopeValue: string } | { kind: 'reload' };
@@ -41,7 +42,8 @@ export function WorkflowEditorPage({ headingRef, visible }: {
   const [content, setContent] = useState('');
   const [files, setFiles] = useState<readonly string[]>();
   const [name, setName] = useState('');
-  const [mode, setMode] = useState<'fields' | 'yaml'>('fields');
+  const [mode, setMode] = useState<'view' | 'yaml'>('view');
+  const [step, setStep] = useState<string>();
   const [fileError, setFileError] = useState('');
   const [listError, setListError] = useState('');
   const [conflict, setConflict] = useState(false);
@@ -121,6 +123,7 @@ export function WorkflowEditorPage({ headingRef, visible }: {
     setConflict(false);
     setFileError('');
     setContent('');
+    setStep(undefined);
     if (change.kind === 'reload') {
       if (conflict && target?.draft === true) {
         setTarget({ file: target.file, draft: false });
@@ -133,7 +136,7 @@ export function WorkflowEditorPage({ headingRef, visible }: {
     setSelectedProject(project);
     setTarget(change.target);
     setName('');
-    setMode('fields');
+    setMode('view');
   }
 
   function changeContent(next: string) {
@@ -163,15 +166,9 @@ export function WorkflowEditorPage({ headingRef, visible }: {
     }
   }
 
-  function updateDocument(edit: (draft: Document) => void) {
-    const draft = document.clone();
-    edit(draft);
-    changeContent(draft.toString());
-  }
-
   return <section className="workflow-editor-page" hidden={!visible} aria-labelledby="workflow-editor-heading">
     <header className="heading"><h1 id="workflow-editor-heading" ref={visible ? headingRef : null} tabIndex={-1}>Workflow</h1></header>
-    <div className="workflow-editor-layout">
+    <div className="workflow-editor-layout" data-chat={saved !== undefined ? '' : undefined}>
       <aside className="workflow-editor-files" aria-label="Workflow 一覧">
         <label htmlFor="workflow-scope">保存先</label>
         <select id="workflow-scope" value={scopeValue} disabled={saving} onChange={(event) => {
@@ -222,8 +219,8 @@ export function WorkflowEditorPage({ headingRef, visible }: {
               <h2 ref={targetHeading} tabIndex={-1}>{target.file}</h2>
               {saved !== undefined && <div className="scope">
                 <div className="scope" role="group" aria-label="編集方法">
-                  <button type="button" aria-pressed={mode === 'fields'} onClick={() => setMode('fields')}>設定項目</button>
-                  <button type="button" aria-pressed={mode === 'yaml'} onClick={() => setMode('yaml')}>YAML</button>
+                  <button type="button" aria-pressed={mode === 'view'} onClick={() => setMode('view')}>概要</button>
+                  <button type="button" aria-pressed={mode === 'yaml'} onClick={() => setMode('yaml')}>YAML を編集</button>
                 </div>
                 <button type="button" className="primary" disabled={!dirty || saving || conflict}
                   onClick={() => { void save(); }}>{saving ? '保存中…' : '保存'}</button>
@@ -237,15 +234,18 @@ export function WorkflowEditorPage({ headingRef, visible }: {
               }}>読み直す</button>}
           </header>
           {saved === undefined && fileError === '' && <p role="status">読み込んでいます…</p>}
-          {saved !== undefined && (mode === 'fields' && canUseFields
-            ? <WorkflowTree document={document} change={updateDocument} disabled={saving} />
+          {saved !== undefined && (mode === 'view' && canUseFields
+            ? <WorkflowView document={document} step={step} onStep={setStep} />
             : <>
-              {mode === 'fields' && <p role="status">YAML を修正すると設定項目で編集できます。</p>}
+              {mode === 'view' && <p role="status">YAML を修正すると概要を表示できます。</p>}
               <textarea className="workflow-editor-yaml" aria-label="Workflow YAML" spellCheck={false} value={content}
                 disabled={saving} onChange={(event) => changeContent(event.target.value)} />
             </>)}
         </>}
       </div>
+      {saved !== undefined && <WorkflowEditChat key={JSON.stringify([scopeValue, saved.file, fileVersion])}
+        scope={toScope(scopeValue)} file={saved.file} content={content} step={step}
+        disabled={saving || conflict || selectedProjectUnavailable} onApply={(updated) => { changeContent(updated); setStep(undefined); }} />}
     </div>
     {confirmation !== undefined && <ModalDialog title="未保存の変更があります" restoreFocusTo={confirmation.trigger}
       fallbackFocus={targetHeading} onCancel={() => setConfirmation(undefined)}>
