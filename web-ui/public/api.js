@@ -98,6 +98,10 @@ export function saveEditableWorkflow(scope, file, edit) {
   return requestMutation(workflowEditorPath(scope, file), edit);
 }
 
+export function getWorkflowDraftStepNames(scope, file, content, signal) {
+  return requestMutation(workflowEditorPath(scope, file, false, '/api/workflow-editor/steps'), { content }, signal);
+}
+
 export function requestWorkflowEdit(scope, file, request, signal) {
   const path = workflowEditorPath(scope, file, false, '/api/workflow-editor/chat');
   return requestMutation(path, request, signal);

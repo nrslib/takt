@@ -10,7 +10,7 @@ import { DirectorDashboard, DirectorDashboardError } from './director-dashboard.
 import { getProjectWorkflowsDir } from '../../infra/config/paths.js';
 import { proposeWorkflowEdit, WORKFLOW_CHAT_REQUEST_BYTES } from './workflow-edit-chat.js';
 import { WorkflowEditorError, WORKFLOW_EDITOR_REQUEST_BYTES, listEditableWorkflows, openEditableWorkflow,
-  saveEditableWorkflow, workflowEditorDirectory } from './workflow-editor.js';
+  resolveWorkflowDraftSteps, saveEditableWorkflow, workflowEditorDirectory } from './workflow-editor.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitive-text.js';
 import {
   readProjectRegistry,
@@ -819,7 +819,8 @@ export async function createWebUiServer(options: {
         return;
       }
       const workflowChat = url.pathname === '/api/workflow-editor/chat' && method === 'POST';
-      if (workflowChat || (url.pathname === '/api/workflow-editor' && (method === 'GET' || method === 'POST'))) {
+      const workflowSteps = url.pathname === '/api/workflow-editor/steps' && method === 'POST';
+      if (workflowChat || workflowSteps || (url.pathname === '/api/workflow-editor' && (method === 'GET' || method === 'POST'))) {
         requireSessionToken(request, sessionToken);
         try {
           const scope = url.searchParams.get('scope');
@@ -828,6 +829,7 @@ export async function createWebUiServer(options: {
           if (scope !== 'global' && scope !== 'project') throw new HttpError(400, 'Workflow の保存先を選択してください。');
           const parent = scope === 'global' ? configDirectory : (await resolveProject(configDirectory, projectIdFromQuery(url))).canonicalDirectory;
           const location = await workflowEditorDirectory(parent, scope === 'global' ? join(parent, 'workflows') : getProjectWorkflowsDir(parent));
+          const editorScope = { globalConfigDirectory: configDirectory, projectDirectory: scope === 'project' ? parent : undefined };
           if (workflowChat) {
             if (file === null) throw new HttpError(400, '編集する Workflow を選択してください。');
             const body = await readJsonBody(request, WORKFLOW_CHAT_REQUEST_BYTES);
@@ -835,19 +837,19 @@ export async function createWebUiServer(options: {
             const stop = () => controller.abort();
             response.once('close', stop);
             try {
-              const proposal = await proposeWorkflowEdit(location, file, body, {
-                globalConfigDirectory: configDirectory, projectDirectory: scope === 'project' ? parent : undefined,
-              }, AbortSignal.any([controller.signal, AbortSignal.timeout(180_000)]));
+              const proposal = await proposeWorkflowEdit(location, file, body, editorScope, AbortSignal.any([controller.signal, AbortSignal.timeout(180_000)]));
               if (!response.destroyed) sendJson(response, 200, proposal);
             } finally { response.removeListener('close', stop); }
+          } else if (workflowSteps) {
+            if (file === null) throw new HttpError(400, '表示する Workflow を選択してください。');
+            const body = await readJsonBody(request, WORKFLOW_EDITOR_REQUEST_BYTES);
+            sendJson(response, 200, await resolveWorkflowDraftSteps(location, file, body, editorScope));
           } else if (method === 'GET') {
             sendJson(response, 200, file === null ? { files: await listEditableWorkflows(location) }
               : await openEditableWorkflow(location, file, url.searchParams.get('draft') === '1'));
           } else {
             if (file === null) throw new HttpError(400, '保存する Workflow を選択してください。');
-            sendJson(response, 200, await saveEditableWorkflow(location, file, await readJsonBody(request, WORKFLOW_EDITOR_REQUEST_BYTES), {
-              globalConfigDirectory: configDirectory, projectDirectory: scope === 'project' ? parent : undefined,
-            }));
+            sendJson(response, 200, await saveEditableWorkflow(location, file, await readJsonBody(request, WORKFLOW_EDITOR_REQUEST_BYTES), editorScope));
           }
         } catch (error) {
           if (error instanceof WorkflowEditorError) throw new HttpError(error.status, error.message);

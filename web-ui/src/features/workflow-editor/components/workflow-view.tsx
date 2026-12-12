@@ -1,7 +1,9 @@
 import { isMap, isScalar, isSeq, type Document } from 'yaml';
 
-export function WorkflowView({ document, step, onStep }: {
+export function WorkflowView({ document, names, error, step, onStep }: {
   document: Document;
+  names: readonly (string | undefined)[];
+  error?: string;
   step: string | undefined;
   onStep: (step: string | undefined) => void;
 }) {
@@ -12,10 +14,12 @@ export function WorkflowView({ document, step, onStep }: {
     {fields.map(({ key, value }, index) => <WorkflowValue key={index} label={isScalar(key) ? String(key.value) : '項目'} value={value} />)}
     {isSeq(steps) && <section className="workflow-tree" aria-label="ステップ">
       <h3>ステップ</h3>
+      {error !== undefined && <p role="alert">{error}</p>}
       {steps.items.map((item, index) => {
-        const name = isMap(item) ? item.get('name') : undefined;
+        const name = names[index];
+        const reference = isMap(item) ? item.get('uses') : undefined;
         return <details className="workflow-list-item" key={index}>
-          <summary>{typeof name === 'string' ? name : `ステップ ${index + 1}`}</summary>
+          <summary>{name ?? (typeof reference === 'string' ? reference : `ステップ ${index + 1}`)}</summary>
           {typeof name === 'string' && <button type="button" aria-pressed={step === name}
             onClick={() => onStep(step === name ? undefined : name)}>チャットの対象にする</button>}
           <WorkflowValue label="詳細" value={item} />

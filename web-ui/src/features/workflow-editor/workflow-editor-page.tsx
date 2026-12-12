@@ -5,6 +5,7 @@ import {
   type EditableWorkflow, type SettingsProject, type WorkflowEditorScope,
 } from '../../../public/api.js';
 import { ModalDialog } from '../../shared/modal-dialog.js';
+import { useWorkflowStepNames } from './use-workflow-step-names.js';
 import { WorkflowView } from './components/workflow-view.js';
 import { WorkflowEditChat } from './components/workflow-edit-chat.js';
 
@@ -60,6 +61,8 @@ export function WorkflowEditorPage({ headingRef, visible }: {
   const selectedProjectUnavailable = selectedProject !== null && projectAtScope(scopeValue, projects) === undefined;
   const document = useMemo(() => parseDocument(content), [content]);
   const canUseFields = document.errors.length === 0 && isMap(document.contents);
+  const stepNames = useWorkflowStepNames(document, content, scopeValue, saved?.file,
+    visible && canUseFields && !selectedProjectUnavailable);
 
   useEffect(() => {
     if (!visible) return;
@@ -140,6 +143,7 @@ export function WorkflowEditorPage({ headingRef, visible }: {
   }
 
   function changeContent(next: string) {
+    setStep(undefined);
     setContent(next);
     if (!conflict) setFileError('');
     setSavedNotice(false);
@@ -235,7 +239,7 @@ export function WorkflowEditorPage({ headingRef, visible }: {
           </header>
           {saved === undefined && fileError === '' && <p role="status">読み込んでいます…</p>}
           {saved !== undefined && (mode === 'view' && canUseFields
-            ? <WorkflowView document={document} step={step} onStep={setStep} />
+            ? <WorkflowView document={document} names={stepNames.names} error={stepNames.error} step={step} onStep={setStep} />
             : <>
               {mode === 'view' && <p role="status">YAML を修正すると概要を表示できます。</p>}
               <textarea className="workflow-editor-yaml" aria-label="Workflow YAML" spellCheck={false} value={content}
@@ -245,7 +249,7 @@ export function WorkflowEditorPage({ headingRef, visible }: {
       </div>
       {saved !== undefined && <WorkflowEditChat key={JSON.stringify([scopeValue, saved.file, fileVersion])}
         scope={toScope(scopeValue)} file={saved.file} content={content} step={step}
-        disabled={saving || conflict || selectedProjectUnavailable} onApply={(updated) => { changeContent(updated); setStep(undefined); }} />}
+        disabled={saving || conflict || selectedProjectUnavailable} onApply={changeContent} />}
     </div>
     {confirmation !== undefined && <ModalDialog title="未保存の変更があります" restoreFocusTo={confirmation.trigger}
       fallbackFocus={targetHeading} onCancel={() => setConfirmation(undefined)}>

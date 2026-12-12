@@ -1004,12 +1004,14 @@ describe('Web UI Retry 本番 DOM 経路', () => {
     if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
     const directory = mkdtempSync(join(tmpdir(), 'takt-browser-workflow-'));
     const file = join(directory, 'workflows', 'chat.yaml');
-    const original = 'name: chat\nsteps:\n  - name: review\n    instruction: Review.\n    rules:\n      - condition: done\n        next: COMPLETE\n';
-    const revised = original.replace('Review.', 'Review the diff.');
+    const original = 'name: chat\ninitial_step: review\nsteps:\n  - uses: review-rule\n    rules:\n      - condition: done\n        next: COMPLETE\n';
+    const revised = original.replace('uses: review-rule\n', 'uses: review-rule\n    instruction: Review the diff.\n');
     let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
     let browser: Browser | undefined;
     try {
       mkdirSync(join(directory, 'workflows'));
+      mkdirSync(join(directory, 'steps'));
+      writeFileSync(join(directory, 'steps', 'review-rule.yaml'), 'name: review\ninstruction: Review.\n');
       writeFileSync(file, original);
       server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
       const origin = await listenWebUiServer(server, 0);
@@ -1032,10 +1034,16 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       const proposal = page.getByRole('region', { name: 'Workflow の変更案' });
       await proposal.getByText(/instruction: Review the diff\./u).waitFor();
       expect(readFileSync(file, 'utf8')).toBe(original);
-      await proposal.getByRole('button', { name: '下書きに反映' }).click();
-      expect(readFileSync(file, 'utf8')).toBe(original);
+      const apply = proposal.getByRole('button', { name: '下書きに反映' });
       await page.getByRole('button', { name: 'YAML を編集', exact: true }).click();
-      expect(await page.getByRole('textbox', { name: 'Workflow YAML' }).inputValue()).toBe(revised);
+      const yaml = page.getByRole('textbox', { name: 'Workflow YAML' });
+      await yaml.fill(original.replace('uses: review-rule', 'name: other'));
+      await page.getByText('対象のステップ', { exact: false }).waitFor({ state: 'hidden' });
+      expect(await apply.isDisabled()).toBe(true);
+      await yaml.fill(original);
+      await apply.click();
+      expect(readFileSync(file, 'utf8')).toBe(original);
+      expect(await yaml.inputValue()).toBe(revised);
       await page.getByRole('button', { name: '保存', exact: true }).click();
       await page.getByText('保存しました。', { exact: true }).waitFor();
       expect(readFileSync(file, 'utf8')).toBe(revised);

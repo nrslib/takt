@@ -148,7 +148,14 @@ export async function validateWorkflowDraft(directory: string, file: string, con
   validateWorkflowContent(await workflowTarget(directory, file), content, scope);
 }
 
-function validateWorkflowContent(target: string, content: string, scope: WorkflowEditorScope): void {
+export async function resolveWorkflowDraftSteps(directory: string, file: string, body: unknown, scope: WorkflowEditorScope) {
+  const input = z.object({ content: z.string() }).strict().safeParse(body);
+  if (!input.success) throw new WorkflowEditorError(400, 'Workflow の YAML を確認してください。');
+  const draft = validateWorkflowContent(await workflowTarget(directory, file), input.data.content, scope);
+  return { names: draft.steps.map(({ name }) => name) };
+}
+
+function validateWorkflowContent(target: string, content: string, scope: WorkflowEditorScope): ReturnType<typeof parseWorkflowRaw> {
   if (Buffer.byteLength(content, 'utf8') > MAX_WORKFLOW_BYTES) throw new WorkflowEditorError(413, 'Workflow は 256 KiB まで編集できます。');
   const document = parseDocument(content);
   if (document.errors.length > 0) throw new WorkflowEditorError(422, 'YAML の構文を確認してください。');
@@ -170,6 +177,7 @@ function validateWorkflowContent(target: string, content: string, scope: Workflo
     validateDoctorGraph(raw, diagnostics);
     const problem = diagnostics.find((diagnostic) => diagnostic.level === 'error');
     if (problem !== undefined) throw new WorkflowEditorError(422, problem.message);
+    return raw;
   } catch (error) {
     if (error instanceof WorkflowEditorError) throw error;
     const first = error instanceof z.ZodError ? error.issues[0] : undefined;
