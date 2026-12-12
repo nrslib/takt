@@ -1037,9 +1037,15 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       const apply = proposal.getByRole('button', { name: '下書きに反映' });
       await page.getByRole('button', { name: 'YAML を編集', exact: true }).click();
       const yaml = page.getByRole('textbox', { name: 'Workflow YAML' });
-      await yaml.fill(original.replace('uses: review-rule', 'name: other'));
+      await yaml.fill(original.replace('next: COMPLETE', 'next: unknown-step'));
       await page.getByText('対象のステップ', { exact: false }).waitFor({ state: 'hidden' });
       expect(await apply.isDisabled()).toBe(true);
+      await page.getByRole('button', { name: '概要', exact: true }).click();
+      await page.locator('summary').filter({ hasText: /^review$/u }).click();
+      await page.getByRole('button', { name: 'チャットの対象にする', exact: true }).click();
+      await page.getByRole('button', { name: 'YAML を編集', exact: true }).click();
+      await yaml.fill(original.replace('uses: review-rule', 'name: other'));
+      await page.getByText('対象のステップ', { exact: false }).waitFor({ state: 'hidden' });
       await yaml.fill(original);
       await apply.click();
       expect(readFileSync(file, 'utf8')).toBe(original);
