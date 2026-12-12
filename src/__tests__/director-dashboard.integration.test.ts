@@ -235,7 +235,7 @@ it('edits project YAML verbatim and rejects stale revisions, invalid config and 
   const project = await registerProject({ globalConfigDirectory: directory, projectDirectory: repository, command: 'ui' });
   const path = join(repository, '.takt', 'config.yaml');
   const headers = { 'Content-Type': 'application/json', 'X-TAKT-Web-Token': token };
-  const url = `${origin}/api/settings/yaml?project=${project.id}`;
+  const url = `${origin}/api/settings/yaml?scope=project&file=config.yaml&project=${project.id}`;
   const read = async () => {
     const response = await fetch(url, { headers });
     expect(response.status).toBe(200);
@@ -272,6 +272,44 @@ it('edits project YAML verbatim and rejects stale revisions, invalid config and 
     expect((await fetch(url, { headers })).status).toBe(422);
     expect((await save({ ...latest, content: final })).status).toBe(422);
     expect(await readFile(outside, 'utf8')).toBe('# unrelated\n');
+  }
+});
+
+it.each([
+  { scope: 'global', file: 'config.yaml', valid: '# Global settings\nconcurrency: 4  # inherited\n', invalid: 'concurrency: 11\n' },
+  { scope: 'global', file: 'runtime.yaml', valid: '# Global runtime\nversion: 1\n', invalid: 'version: 2\n' },
+  { scope: 'project', file: 'runtime.yaml', valid: '# Project runtime\nversion: 1\ncompanion:\n  enabled: false\n', invalid: 'version: 2\n' },
+])('edits settings YAML for $scope $file without changing another scope', async ({ scope, file, valid, invalid }) => {
+  const project = await registerProject({ globalConfigDirectory: directory, projectDirectory: repository, command: 'ui' });
+  const headers = { 'Content-Type': 'application/json', 'X-TAKT-Web-Token': token };
+  const params = new URLSearchParams({ scope, file });
+  if (scope === 'project') params.set('project', project.id);
+  const url = `${origin}/api/settings/yaml?${params}`;
+  const path = scope === 'global' ? join(directory, file) : join(repository, '.takt', file);
+  const save = (content: string, revision: string) => fetch(url, {
+    method: 'POST', headers, body: JSON.stringify({ content, revision }),
+  });
+
+  expect((await fetch(url)).status).toBe(403);
+  const response = await fetch(url, { headers });
+  expect(response.headers.get('cache-control')).toBe('no-store');
+  const snapshot = z.object({ content: z.string(), revision: z.string() }).parse(await response.json());
+  expect((await save(invalid, snapshot.revision)).status).toBe(422);
+  const saved = await save(valid, snapshot.revision);
+  expect(saved.status).toBe(200);
+  const result = z.object({ content: z.string(), revision: z.string() }).parse(await saved.json());
+  expect(result.content).toBe(valid);
+  expect(await readFile(path, 'utf8')).toBe(valid);
+  expect((await save(valid, snapshot.revision)).status).toBe(409);
+
+  const otherPath = scope === 'global' ? join(repository, '.takt', file) : join(directory, file);
+  await expect(readFile(otherPath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+  const invalidFile = new URL(url);
+  invalidFile.searchParams.set('file', '../config.yaml');
+  expect((await fetch(invalidFile, { headers })).status).toBe(400);
+  if (scope === 'global' && file === 'config.yaml') {
+    const inherited = await fetch(`${origin}/api/settings/concurrency?project=${project.id}`, { headers });
+    await expect(inherited.json()).resolves.toEqual({ concurrency: null, inputConcurrency: 4 });
   }
 });
 

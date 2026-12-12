@@ -197,12 +197,46 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
 .settings-group .settings-feedback { color: var(--positive); }
 .settings-group .settings-feedback[data-error] { color: var(--notice-text); }
 
-.project-yaml-dialog { width: min(760px, calc(100% - 32px)); max-height: calc(100% - 32px); padding: 18px; border: 1px solid var(--rule); border-radius: 10px; background: var(--paper); color: var(--ink); }
-.project-yaml-dialog::backdrop { background: rgb(0 0 0 / 45%); }
-.project-yaml-dialog form { display: grid; gap: 12px; }
-.project-yaml-dialog textarea { min-height: 180px; height: min(52dvh, 520px); resize: vertical; font-family: ui-monospace, monospace; line-height: 1.6; tab-size: 2; }
-.project-yaml-dialog footer { justify-content: end; }
-.project-yaml-dialog [data-error] { color: var(--notice-text); }
+.settings-yaml-dialog { width: min(1060px, calc(100% - 32px)); max-height: calc(100% - 32px); padding: 18px; border: 1px solid var(--rule); border-radius: 10px; background: var(--paper); color: var(--ink); }
+.settings-yaml-dialog::backdrop { background: rgb(0 0 0 / 45%); }
+.settings-yaml-dialog form { display: grid; gap: 12px; }
+.settings-yaml-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+.settings-yaml-header h2 { min-width: 0; }
+.settings-yaml-raw { width: 100%; min-height: 180px; height: min(62dvh, 620px); resize: vertical; font: 13px/1.6 ui-monospace, monospace; tab-size: 2; }
+.settings-yaml-dialog footer { justify-content: end; }
+.settings-yaml-dialog [data-error] { color: var(--notice-text); }
+
+.settings-yaml-split { display: grid; grid-template-columns: minmax(250px, 2fr) minmax(0, 3fr); min-height: 160px; }
+.settings-yaml-fields, .settings-yaml-preview { min-width: 0; max-height: min(62dvh, 620px); overflow: auto; }
+.settings-yaml-fields { padding: 10px 12px; border: 1px solid var(--rule); border-radius: 6px 0 0 6px; }
+.settings-yaml-field-list { display: grid; gap: 8px; }
+.settings-yaml-field-list details > div { margin: 8px 0 0 10px; padding-inline-start: 12px; border-inline-start: 1px solid var(--rule); }
+.settings-yaml-field-list summary { cursor: pointer; overflow-wrap: anywhere; }
+.settings-yaml-field { display: grid; grid-template-columns: minmax(0, 1fr) minmax(96px, 1fr); align-items: center; gap: 8px; }
+.settings-yaml-field label { font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
+.settings-yaml-dialog .settings-yaml-field input:not([type="checkbox"]), .settings-yaml-field textarea {
+  width: 100%; min-width: 0; min-height: 32px; padding: 5px 7px; color: var(--ink);
+  background: var(--paper); border: 1px solid var(--rule); border-radius: 5px; font: inherit;
+}
+.settings-yaml-dialog .settings-yaml-field input[type="checkbox"] { width: 16px; min-height: auto; margin: 0; accent-color: var(--accent); }
+.settings-yaml-raw-field { width: 100%; text-align: start; overflow-wrap: anywhere; }
+.settings-yaml-raw-field span { margin-inline-start: 8px; color: var(--quiet); font-size: 12px; }
+.settings-yaml-preview {
+  margin: 0; padding-block: 10px; background: var(--sidebar); border: 1px solid var(--rule); border-inline-start: 0;
+  border-radius: 0 6px 6px 0; font: 13px/1.65 ui-monospace, monospace; tab-size: 2;
+}
+.settings-yaml-line { display: flex; gap: 10px; min-width: max-content; padding-inline: 9px 12px; border-inline-start: 3px solid transparent; }
+.settings-yaml-line[data-active] { background: var(--selection); }
+.settings-yaml-line[data-modified] { border-inline-start-color: var(--positive); }
+.settings-yaml-line-number { min-width: 2em; color: var(--quiet); text-align: end; user-select: none; }
+.settings-yaml-line code { font: inherit; }
+
+@media (max-width: 640px) {
+  .settings-yaml-split { grid-template-columns: 1fr; }
+  .settings-yaml-fields, .settings-yaml-preview { max-height: 32dvh; }
+  .settings-yaml-fields { border-radius: 6px 6px 0 0; }
+  .settings-yaml-preview { border: 1px solid var(--rule); border-block-start: 0; border-radius: 0 0 6px 6px; }
+}
 
 .markdown-view { min-width: 0; overflow-wrap: anywhere; }
 .markdown-view > * { margin: 0 0 .65em; }

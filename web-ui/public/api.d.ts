@@ -2,6 +2,10 @@ import type {
   AcceptanceResult, AgentLog, CommandReceipt, DashboardState, DirectorCommand, DirectorOperationResult, HistoryCursor, LogSubject, OperationReceipt, WorkerListing,
 } from '../../src/features/web-ui/director-api.js';
 
+import type { SettingsYamlFile, SettingsYamlSnapshot } from '../../src/core/models/settings-yaml.js';
+
+export type { SettingsYamlFile, SettingsYamlSnapshot };
+
 export function getSession(signal?: AbortSignal): Promise<unknown>;
 export function getDashboardSettingsProjects(signal: AbortSignal): Promise<{ projects: readonly SettingsProject[] }>;
 export interface SettingsProject {
@@ -10,12 +14,8 @@ export interface SettingsProject {
 }
 export function getDashboardConcurrency(project: string, signal: AbortSignal): Promise<{ concurrency: number | null; inputConcurrency: number }>;
 export function saveDashboardConcurrency(project: string, concurrency: number): Promise<{ concurrency: number }>;
-export interface ProjectYamlSnapshot {
-  readonly content: string;
-  readonly revision: string;
-}
-export function getDashboardProjectYaml(project: string, signal: AbortSignal): Promise<ProjectYamlSnapshot>;
-export function saveDashboardProjectYaml(project: string, edit: ProjectYamlSnapshot): Promise<ProjectYamlSnapshot>;
+export function getDashboardSettingsYaml(file: SettingsYamlFile, project: string | null, signal: AbortSignal): Promise<SettingsYamlSnapshot>;
+export function saveDashboardSettingsYaml(file: SettingsYamlFile, project: string | null, edit: SettingsYamlSnapshot): Promise<SettingsYamlSnapshot>;
 export function restartDashboardDaemon(): Promise<{ restarted: true }>;
 export function getDirectorState(target: string | null, before: HistoryCursor | null, signal: AbortSignal, board?: boolean): Promise<DashboardState>;
 export function getDirectorWorkers(signal: AbortSignal): Promise<WorkerListing>;

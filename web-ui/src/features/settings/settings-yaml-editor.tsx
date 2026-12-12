@@ -1,11 +1,21 @@
-import { useEffect, useReducer, useRef, useState } from 'react';
-import { getDashboardProjectYaml, saveDashboardProjectYaml, type ProjectYamlSnapshot } from '../../../public/api.js';
+import { useEffect, useId, useReducer, useRef, useState } from 'react';
+import { getDashboardSettingsYaml, saveDashboardSettingsYaml, type SettingsYamlFile, type SettingsYamlSnapshot } from '../../../public/api.js';
+import { YamlFieldEditor } from './yaml-field-editor.js';
 
-export function ProjectYamlEditor({ project, disabled, onSaved }: { project: string; disabled: boolean; onSaved: () => void }) {
+export function SettingsYamlEditor({ file, project, scopeLabel, disabled, onSaved }: {
+  file: SettingsYamlFile;
+  project: string | null;
+  scopeLabel: string;
+  disabled: boolean;
+  onSaved?: () => void;
+}) {
+  const titleId = useId();
+  const [raw, setRaw] = useState(false);
+  const [activeId, setActiveId] = useState<string>();
   const dialog = useRef<HTMLDialogElement>(null);
   const [open, setOpen] = useState(false);
   const [version, reload] = useReducer((current: number) => current + 1, 0);
-  const [snapshot, setSnapshot] = useState<ProjectYamlSnapshot>();
+  const [snapshot, setSnapshot] = useState<SettingsYamlSnapshot>();
   const [draft, setDraft] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string>();
@@ -16,7 +26,7 @@ export function ProjectYamlEditor({ project, disabled, onSaved }: { project: str
   useEffect(() => {
     if (!open) return;
     const controller = new AbortController();
-    void getDashboardProjectYaml(project, controller.signal).then((result) => {
+    void getDashboardSettingsYaml(file, project, controller.signal).then((result) => {
       if (controller.signal.aborted) return;
       setSnapshot(result);
       setDraft(result.content);
@@ -24,7 +34,7 @@ export function ProjectYamlEditor({ project, disabled, onSaved }: { project: str
       if (!controller.signal.aborted) setError(error instanceof Error ? error.message : 'YAML を開けませんでした。');
     });
     return () => controller.abort();
-  }, [open, project, version]);
+  }, [open, file, project, version]);
 
   function reset() {
     setSnapshot(undefined);
@@ -32,6 +42,7 @@ export function ProjectYamlEditor({ project, disabled, onSaved }: { project: str
     setError(undefined);
     setConflict(false);
     setSaved(false);
+    setActiveId(undefined);
   }
 
   async function save() {
@@ -40,26 +51,45 @@ export function ProjectYamlEditor({ project, disabled, onSaved }: { project: str
     setError(undefined);
     setSaved(false);
     try {
-      const result = await saveDashboardProjectYaml(project, { revision: snapshot.revision, content: draft });
+      const result = await saveDashboardSettingsYaml(file, project, { revision: snapshot.revision, content: draft });
       setSnapshot(result);
       setDraft(result.content);
       setSaved(true);
-      onSaved();
+      onSaved?.();
     } catch (error) {
       setConflict(error instanceof Error && 'status' in error && error.status === 409);
       setError(error instanceof Error ? error.message : 'YAML を保存できませんでした。');
     } finally { setSaving(false); }
   }
 
+  function edit(content: string) {
+    setDraft(content);
+    if (!conflict) setError(undefined);
+    setSaved(false);
+  }
+
   return <div>
-    <button type="button" disabled={disabled} onClick={() => { reset(); setOpen(true); dialog.current?.showModal(); }}>YAML を編集</button>
-    <dialog ref={dialog} className="project-yaml-dialog" aria-labelledby="project-yaml-title"
-      onClose={() => setOpen(false)} onCancel={(event) => { if (dirty || saving) event.preventDefault(); }}>
+    <button type="button" disabled={disabled} onClick={() => {
+      reset();
+      setRaw(false);
+      setOpen(true);
+      dialog.current?.showModal();
+    }}>{file} を編集</button>
+    <dialog ref={dialog} className="settings-yaml-dialog" aria-labelledby={titleId}
+      onClose={() => { setOpen(false); reset(); }} onCancel={(event) => { if (dirty || saving) event.preventDefault(); }}>
       <form onSubmit={(event) => { event.preventDefault(); void save(); }}>
-        <header><h2 id="project-yaml-title">.takt/config.yaml</h2></header>
+        <header className="settings-yaml-header">
+          <h2 id={titleId}>{scopeLabel} / {file}</h2>
+          {snapshot !== undefined && <button type="button" disabled={saving} onClick={() => setRaw(!raw)}>
+            {raw ? '項目で編集' : 'YAML を直接編集'}
+          </button>}
+        </header>
         {snapshot === undefined && error === undefined && <p role="status">YAML を読み込んでいます…</p>}
-        {snapshot !== undefined && <textarea aria-label="設定 YAML" spellCheck={false} value={draft} disabled={saving}
-          onChange={(event) => { setDraft(event.target.value); if (!conflict) setError(undefined); setSaved(false); }} />}
+        {snapshot !== undefined && (raw
+          ? <textarea className="settings-yaml-raw" aria-label="設定 YAML" spellCheck={false} value={draft} disabled={saving}
+            onChange={(event) => edit(event.target.value)} />
+          : <YamlFieldEditor source={draft} original={snapshot.content} activeId={activeId} disabled={saving}
+            onSelect={setActiveId} onChange={edit} onEditRaw={() => setRaw(true)} />)}
         {error !== undefined && <p className="settings-feedback" data-error="" role="alert">{error}</p>}
         {saved && <p className="settings-feedback" role="status">保存しました。</p>}
         <footer className="scope">

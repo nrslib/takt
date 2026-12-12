@@ -4,8 +4,9 @@ import { existsSync, watch, type FSWatcher } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { isAbsolute } from 'node:path';
-import { DashboardSettingsError, PROJECT_YAML_REQUEST_BYTE_LIMIT, readDashboardProjectYaml, readDashboardSettings,
-  restartDashboardDaemon, saveDashboardProjectYaml, saveDashboardSettings } from './dashboard-settings.js';
+import type { SettingsYamlTarget } from '../../infra/config/settingsYaml.js';
+import { DashboardSettingsError, SETTINGS_YAML_REQUEST_BYTE_LIMIT, readDashboardSettings, readDashboardSettingsYaml,
+  restartDashboardDaemon, saveDashboardSettings, saveDashboardSettingsYaml } from './dashboard-settings.js';
 import { DirectorDashboard, DirectorDashboardError } from './director-dashboard.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitive-text.js';
 import {
@@ -828,9 +829,14 @@ export async function createWebUiServer(options: {
               : await saveDashboardSettings(directory, project.canonicalDirectory, await readJsonBody(request, 512));
             sendJson(response, 200, result);
           } else if ((method === 'GET' || method === 'POST') && url.pathname === '/api/settings/yaml') {
-            const project = await resolveProject(directory, projectIdFromQuery(url));
-            const result = method === 'GET' ? await readDashboardProjectYaml(project.canonicalDirectory)
-              : await saveDashboardProjectYaml(directory, project.canonicalDirectory, await readJsonBody(request, PROJECT_YAML_REQUEST_BYTE_LIMIT));
+            const scope = url.searchParams.get('scope');
+            const file = url.searchParams.get('file');
+            if (scope !== 'global' && scope !== 'project') throw new HttpError(400, '設定の保存先を選択してください。');
+            if (file !== 'config.yaml' && file !== 'runtime.yaml') throw new HttpError(400, '編集する YAML を選択してください。');
+            const target: SettingsYamlTarget = { scope, file, directory: scope === 'global'
+              ? directory : (await resolveProject(directory, projectIdFromQuery(url))).canonicalDirectory };
+            const result = method === 'GET' ? await readDashboardSettingsYaml(target)
+              : await saveDashboardSettingsYaml(directory, target, await readJsonBody(request, SETTINGS_YAML_REQUEST_BYTE_LIMIT));
             sendJson(response, 200, result);
           } else if (method === 'POST' && url.pathname === '/api/settings/daemon/restart') {
             await readJsonBody(request, 512);

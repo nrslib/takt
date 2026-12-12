@@ -7,7 +7,7 @@ import {
   saveDashboardConcurrency,
   type SettingsProject,
 } from '../../../public/api.js';
-import { ProjectYamlEditor } from './project-yaml-editor.js';
+import { SettingsYamlEditor } from './settings-yaml-editor.js';
 import { TooltipHint } from '../../shared/tooltip-hint.js';
 
 type Feedback = { kind: 'error' | 'success'; message: string };
@@ -41,6 +41,8 @@ export function DashboardSettings({ headingRef, onRestarted }: {
     return () => controller.abort();
   }, [version]);
 
+  const projectName = projects?.find(({ id }) => id === project)?.name;
+
   async function restart() {
     if (restarting || saving) return;
     setRestarting(true);
@@ -57,6 +59,13 @@ export function DashboardSettings({ headingRef, onRestarted }: {
   return <section className="dashboard-settings" aria-labelledby="settings-heading">
     <header className="heading"><h1 id="settings-heading" tabIndex={-1} ref={headingRef}>設定</h1></header>
     <div className="settings-content">
+      <section className="settings-group" aria-labelledby="settings-global-heading">
+        <h2 id="settings-global-heading">グローバル</h2>
+        <div className="scope settings-yaml-actions">
+          <SettingsYamlEditor file="config.yaml" project={null} scopeLabel="グローバル" disabled={saving || restarting} onSaved={reloadConfig} />
+          <SettingsYamlEditor file="runtime.yaml" project={null} scopeLabel="グローバル" disabled={saving || restarting} />
+        </div>
+      </section>
       <section className="settings-group" aria-labelledby="settings-projects-heading">
         <h2 id="settings-projects-heading">プロジェクト</h2>
         {projects === undefined
@@ -69,9 +78,12 @@ export function DashboardSettings({ headingRef, onRestarted }: {
               disabled={saving || restarting} onChange={(event) => setProject(event.target.value)}>
               {projects.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
             </select>
-            {project !== '' && <>
+            {projectName !== undefined && <>
               <ProjectConcurrency key={`${project}:${configVersion}`} project={project} disabled={saving || restarting} onSaving={setSaving} />
-              <ProjectYamlEditor key={project} project={project} disabled={saving || restarting} onSaved={reloadConfig} />
+              <div className="scope settings-yaml-actions" key={project}>
+                <SettingsYamlEditor file="config.yaml" project={project} scopeLabel={projectName} disabled={saving || restarting} onSaved={reloadConfig} />
+                <SettingsYamlEditor file="runtime.yaml" project={project} scopeLabel={projectName} disabled={saving || restarting} />
+              </div>
             </>}
           </>}
       </section>
