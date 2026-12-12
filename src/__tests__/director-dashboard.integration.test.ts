@@ -275,6 +275,31 @@ it('edits project YAML verbatim and rejects stale revisions, invalid config and 
   }
 });
 
+it('creates workflow YAML in the selected scope and keeps revisions independent', async () => {
+  const project = await registerProject({ globalConfigDirectory: directory, projectDirectory: repository, command: 'ui' });
+  const headers = { 'Content-Type': 'application/json', 'X-TAKT-Web-Token': token };
+  const editor = `${origin}/api/workflow-editor`;
+  const global = `${editor}?scope=global`;
+  const local = `${editor}?scope=project&project=${project.id}`;
+  expect((await fetch(global)).status).toBe(403);
+  await expect((await fetch(global, { headers })).json()).resolves.toEqual({ files: [] });
+  const file = '&file=demo.yaml';
+  const draft = z.object({ file: z.string(), revision: z.string(), content: z.string() })
+    .parse(await (await fetch(global + file + '&draft=1', { headers })).json());
+  expect(draft).toMatchObject({ file: 'demo.yaml', revision: 'missing' });
+  const save = (scope: string, content: string, revision: string) => fetch(scope + file,
+    { method: 'POST', headers, body: JSON.stringify({ content, revision }) });
+  expect((await save(global, 'steps: []\n', draft.revision)).status).toBe(422);
+  expect((await save(global, draft.content, draft.revision)).status).toBe(200);
+  expect((await save(global, draft.content, draft.revision)).status).toBe(409);
+  const localContents = '# Local rules\n' + draft.content;
+  expect((await save(local, localContents, draft.revision)).status).toBe(200);
+  await expect((await fetch(local + file, { headers })).json()).resolves.toMatchObject({ content: localContents });
+  await expect((await fetch(global + file, { headers })).json()).resolves.toMatchObject({ content: draft.content });
+  expect(await readFile(join(repository, '.takt', 'workflows', 'demo.yaml'), 'utf8')).toBe(localContents);
+  expect((await fetch(global + '&file=../config.yaml', { headers })).status).toBe(400);
+});
+
 it('protects daemon restart and waits for a new runtime generation', async () => {
   const url = `${origin}/api/settings/daemon/restart`;
   const request = (authenticated: boolean) => fetch(url, { method: 'POST', body: '{}', headers: {

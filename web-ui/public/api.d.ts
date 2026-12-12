@@ -3,6 +3,11 @@ import type {
 } from '../../src/features/web-ui/director-api.js';
 
 export function getSession(signal?: AbortSignal): Promise<unknown>;
+export type WorkflowEditorScope = { scope: 'global' } | { scope: 'project'; project: string };
+export type EditableWorkflow = ProjectYamlSnapshot & { readonly file: string };
+export function listEditableWorkflows(scope: WorkflowEditorScope, signal: AbortSignal): Promise<{ files: readonly string[] }>;
+export function openEditableWorkflow(scope: WorkflowEditorScope, file: string, draft: boolean, signal: AbortSignal): Promise<EditableWorkflow>;
+export function saveEditableWorkflow(scope: WorkflowEditorScope, file: string, edit: ProjectYamlSnapshot): Promise<EditableWorkflow>;
 export function getDashboardSettingsProjects(signal: AbortSignal): Promise<{ projects: readonly SettingsProject[] }>;
 export interface SettingsProject {
   readonly id: string;
