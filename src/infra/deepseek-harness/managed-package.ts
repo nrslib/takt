@@ -23,8 +23,10 @@ import { assertSupportedDeepSeekHarnessPlatform } from './platform.js';
 import { resolveManagedNpmCommand } from './npm-command.js';
 import { warnStaleProvider } from '../managed-providers/messages.js';
 import {
+  DEEPSEEK_HARNESS_NODE_RANGE,
   DEEPSEEK_HARNESS_RUNTIME_VERSION,
   DEEPSEEK_HARNESS_SDK_VERSION,
+  isSupportedDeepSeekHarnessNodeVersion,
 } from './constants.js';
 import type { ManagedDeepSeekLlm, ManagedDeepSeekSdk } from './sdk-types.js';
 
@@ -81,6 +83,11 @@ function sha256(content: Buffer): string {
 }
 
 async function readAssets(paths: { manifestPath: string; lockPath: string }, installed = false): Promise<ManagedAssets> {
+  if (!isSupportedDeepSeekHarnessNodeVersion(process.version)) {
+    throw new Error(
+      `DeepSeek Harness ${DEEPSEEK_HARNESS_SDK_VERSION} requires Node ${DEEPSEEK_HARNESS_NODE_RANGE}; current version is ${process.version}. Upgrade Node to a supported version before installing or using DeepSeek Harness.`,
+    );
+  }
   let manifestBytes: Buffer;
   let lockBytes: Buffer;
   try {
@@ -97,8 +104,8 @@ async function readAssets(paths: { manifestPath: string; lockPath: string }, ins
   };
   if (manifest.name !== 'takt-deepseek-harness-runtime'
     || manifest.overrides?.fflate !== '0.8.3'
-    || (!installed && manifest.dependencies?.['@deepseek-ai/cordis'] !== '4.0.5')
-    || (!installed && manifest.dependencies?.['@deepseek-ai/cordis-plugin-group'] !== '1.0.5')
+    || (!installed && manifest.dependencies?.['@deepseek-ai/cordis'] !== '4.2.0-alpha.4')
+    || (!installed && manifest.dependencies?.['@deepseek-ai/cordis-plugin-group'] !== '1.2.0-alpha.4')
     || (!installed && manifest.dependencies?.['@deepseek-ai/dsh-sdk-client'] !== DEEPSEEK_HARNESS_SDK_VERSION)
     || (!installed && manifest.dependencies?.['@deepseek-ai/dsh-llm'] !== DEEPSEEK_HARNESS_SDK_VERSION)
     || (!installed && manifest.dependencies?.['@deepseek-ai/dsh'] !== DEEPSEEK_HARNESS_RUNTIME_VERSION)

@@ -1812,11 +1812,29 @@ steps:
     await installDeepSeekHarness({ npmPath: fakeNpmPath });
     const first = await getReadyDeepSeekHarnessPackageDirectory();
     expect((await loadManagedDeepSeekHarnessModules()).directory).toBe(first);
-    expect((await readFile(join(first, 'node_modules', '@deepseek-ai', 'dsh', 'package.json'), 'utf8'))).toContain('0.2.1-rc.5');
+    expect((await readFile(join(first, 'node_modules', '@deepseek-ai', 'dsh', 'package.json'), 'utf8'))).toContain('0.3.0-alpha.1');
 
     vi.stubEnv('TAKT_TEST_NPM_FAIL', '1');
     await installDeepSeekHarness({ npmPath: fakeNpmPath });
     expect(await getReadyDeepSeekHarnessPackageDirectory()).toBe(first);
+  });
+
+  it('rejects installation before any side effect when the Node version is unsupported', async () => {
+    const descriptor = Object.getOwnPropertyDescriptor(process, 'version');
+    const log = join(temporaryRoot, 'npm-calls.jsonl');
+    vi.stubEnv('TAKT_TEST_NPM_LOG', log);
+    Object.defineProperty(process, 'version', { value: 'v24.22.2' });
+    try {
+      const failure = await installDeepSeekHarness({ npmPath: fakeNpmPath })
+        .then(() => null, (error: unknown) => error);
+      expect(failure).toBeInstanceOf(Error);
+      expect((failure as Error).message).toContain('^24.22.3 || >=26.13.1');
+      expect((failure as Error).message).toContain('v24.22.2');
+    } finally {
+      if (descriptor) Object.defineProperty(process, 'version', descriptor);
+    }
+    expect(existsSync(getDeepSeekHarnessManagedPackagePaths().root)).toBe(false);
+    await expect(readFile(log)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
   it('replaces a ready generation through the CLI --force option', async () => {

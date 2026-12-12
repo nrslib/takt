@@ -7,7 +7,7 @@ import { posix } from 'node:path';
 import process from 'node:process';
 import { satisfies } from 'semver';
 
-const sdkVersion = '0.2.1-rc.5';
+const sdkVersion = '0.3.0-alpha.1';
 
 /** Resolve a peer at the declaring package's placement level, then at ancestor levels. */
 function resolvePeerEntry(packages, packagePath, peerName) {
@@ -43,8 +43,8 @@ export function verifyDeepSeekManagedLock(root, rootLock, managed, lock, constan
       throw new Error(`${name} must be pinned for the managed runtime and SDK boundary`);
     }
   }
-  if (managed.dependencies['@deepseek-ai/cordis'] !== '4.0.5'
-    || managed.dependencies['@deepseek-ai/cordis-plugin-group'] !== '1.0.5') {
+  if (managed.dependencies['@deepseek-ai/cordis'] !== '4.2.0-alpha.4'
+    || managed.dependencies['@deepseek-ai/cordis-plugin-group'] !== '1.2.0-alpha.4') {
     throw new Error('The managed npm project must pin Cordis and cordis-plugin-group within the SDK peer ranges');
   }
   for (const [name, version] of Object.entries(managed.dependencies)) {
@@ -60,9 +60,9 @@ export function verifyDeepSeekManagedLock(root, rootLock, managed, lock, constan
     || lock.packages?.['node_modules/fflate']?.version !== '0.8.3') {
     throw new Error('The managed npm project must resolve fflate 0.8.3');
   }
-  if (managed.overrides?.['@earendil-works/pi-ai'] !== '1.8.0'
-    || lock.packages?.['node_modules/@earendil-works/pi-ai']?.version !== '1.8.0') {
-    throw new Error('The managed npm project must resolve the transitive Pi AI dependency to 1.8.0');
+  if (managed.overrides?.['@earendil-works/pi-ai'] !== '1.9.0'
+    || lock.packages?.['node_modules/@earendil-works/pi-ai']?.version !== '1.9.0') {
+    throw new Error('The managed npm project must resolve the transitive Pi AI dependency to 1.9.0');
   }
   if (managed.dependencies['@deepseek-ai/libreoffice-kit'] !== '0.1.5') {
     throw new Error('The managed npm project must pin libreoffice-kit 0.1.5');
@@ -75,7 +75,7 @@ export function verifyDeepSeekManagedLock(root, rootLock, managed, lock, constan
   }
   const peers = lock.packages['node_modules/@deepseek-ai/dsh-sdk-client']?.peerDependencies;
   for (const [name, version] of Object.entries(peers ?? {})) {
-    const pinned = name === '@deepseek-ai/cordis' ? '4.0.5' : version;
+    const pinned = name === '@deepseek-ai/cordis' ? '4.2.0-alpha.4' : version;
     if (managed.dependencies[name] !== pinned) {
       throw new Error(`${name} SDK peer must be explicitly pinned in the managed npm project`);
     }

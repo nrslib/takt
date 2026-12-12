@@ -20,6 +20,7 @@ type PackageLock = {
 };
 
 const PI_SDK_VERSION = '1.8.0';
+const DEEPSEEK_PI_AI_VERSION = '1.9.0';
 const PI_SDK_PACKAGES = [
   '@earendil-works/pi-ai',
   '@earendil-works/pi-coding-agent',
@@ -74,27 +75,27 @@ describe('pi SDK dependency versions', () => {
     }
   });
 
-  it(`resolves the existing managed DSH Pi AI range to ${PI_SDK_VERSION}`, () => {
-    expect(managedDeepSeekManifest.overrides['@earendil-works/pi-ai']).toBe(PI_SDK_VERSION);
+  it(`resolves the existing managed DSH Pi AI range to ${DEEPSEEK_PI_AI_VERSION}`, () => {
+    expect(managedDeepSeekManifest.overrides['@earendil-works/pi-ai']).toBe(DEEPSEEK_PI_AI_VERSION);
     expect(
       managedDeepSeekLockfile.packages['node_modules/@deepseek-ai/dsh-llm-pi-ai']
         ?.dependencies?.['@earendil-works/pi-ai'],
-    ).toBe('^1.1.0');
+    ).toBe('^1.9.0');
     expect(
       managedDeepSeekLockfile.packages['node_modules/@earendil-works/pi-ai']?.version,
-    ).toBe(PI_SDK_VERSION);
+    ).toBe(DEEPSEEK_PI_AI_VERSION);
   });
 
   it.each([
-    ['root', lockfile],
-    ['managed Pi', managedLockfile],
-    ['managed DSH', managedDeepSeekLockfile],
-  ] as const)(`locks every %s Pi SDK instance at ${PI_SDK_VERSION}`, (_name, lock) => {
+    ['root', lockfile, PI_SDK_VERSION],
+    ['managed Pi', managedLockfile, PI_SDK_VERSION],
+    ['managed DSH', managedDeepSeekLockfile, DEEPSEEK_PI_AI_VERSION],
+  ] as const)('locks every %s Pi SDK instance at its pinned version', (_name, lock, expectedVersion) => {
     const entries = Object.entries(lock.packages).filter(([path]) =>
       /(?:^|\/)node_modules\/@earendil-works\/pi-[^/]+$/.test(path),
     );
     expect(entries.some(([path]) => path.endsWith('node_modules/@earendil-works/pi-ai'))).toBe(true);
-    for (const [, entry] of entries) expect(entry.version).toBe(PI_SDK_VERSION);
+    for (const [, entry] of entries) expect(entry.version).toBe(expectedVersion);
   });
 
   it.each([

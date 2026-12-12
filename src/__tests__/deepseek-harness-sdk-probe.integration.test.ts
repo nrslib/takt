@@ -74,7 +74,7 @@ interface LocalApiMock {
   close(): Promise<void>;
 }
 
-const SDK_VERSION = '0.2.1-rc.5';
+const SDK_VERSION = '0.3.0-alpha.1';
 const STDERR_SENTINEL = 'TAKT_DSH_PROBE_STDERR_SENTINEL';
 const isSupportedDshRuntimePlatform = (
   (process.platform === 'linux' && (process.arch === 'x64' || process.arch === 'arm64'))
@@ -591,11 +591,12 @@ describe('DeepSeek Harness TypeScript SDK feasibility probes', () => {
       return [name, readPackageManifest(peerPath).version] as const;
     });
     expect(peerVersions).toEqual(expect.arrayContaining([
+      ['@deepseek-ai/dsh-error', SDK_VERSION],
       ['@deepseek-ai/dsh-llm', SDK_VERSION],
       ['@deepseek-ai/dsh-sdk-protocol', SDK_VERSION],
       ['@deepseek-ai/dsh-session', SDK_VERSION],
     ]));
-    expect(peerVersions.find(([name]) => name === '@deepseek-ai/cordis')?.[1]).toBe('4.0.5');
+    expect(peerVersions.find(([name]) => name === '@deepseek-ai/cordis')?.[1]).toBe('4.2.0-alpha.4');
   });
 
   it.skipIf(!isSupportedDshRuntimePlatform)('continues multiple FIFO turns in one live runtime with an unchanged configuration', async () => {
