@@ -77,6 +77,7 @@ export interface InstructionContext {
   machineCheckEvidence?: readonly import('../../models/machine-check-types.js').MachineCheckEvidence[];
   machineCheckEntrySequence?: number;
   machineCheckDisplayId?: (uses: string) => string;
+  machineCheckReview?: import('../machine-checks/review-results.js').MachineCheckReviewResults;
   /** Resolved policy content strings for injection into instruction */
   policyContents?: readonly ResolvedFacetContent[];
   /** Source path for policy snapshot */
