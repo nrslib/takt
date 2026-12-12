@@ -31,6 +31,7 @@ const runtimeBehavior = vi.hoisted(() => ({
   environments: [] as NodeJS.ProcessEnv[],
   runGate: undefined as ((prompt: string) => Promise<void>) | undefined,
   onClose: undefined as (() => Promise<void>) | undefined,
+  npmPluginFailureMarkerContent: undefined as string | undefined,
 }));
 const runtimeStateBehavior = vi.hoisted(() => ({
   blockCreationAtStart: false,
@@ -99,6 +100,11 @@ const DeepSeekHarness = class {
     runtimeBehavior.runCount += 1;
     await runtimeBehavior.runGate?.(_prompt);
     if (runtimeBehavior.runError !== undefined) {
+      const markerPath = this.options.env?.TAKT_DSH_NPM_PLUGIN_FAILURE_MARKER_PATH;
+      if (runtimeBehavior.npmPluginFailureMarkerContent !== undefined && markerPath !== undefined) {
+        await mkdir(path.dirname(markerPath), { recursive: true });
+        await writeFile(markerPath, runtimeBehavior.npmPluginFailureMarkerContent);
+      }
       throw runtimeBehavior.runError;
     }
     for (const notification of runtimeBehavior.notifications) {
@@ -292,6 +298,7 @@ describe('DeepSeek Harness SDK error mapping', () => {
     runtimeBehavior.environments.length = 0;
     runtimeBehavior.runGate = undefined;
     runtimeBehavior.onClose = undefined;
+    runtimeBehavior.npmPluginFailureMarkerContent = undefined;
     pluginResolutionBehavior.failureStage = undefined;
     pluginResolutionBehavior.failFirstPluginDisposal = false;
     pluginResolutionBehavior.pluginResolutionCount = 0;
@@ -406,6 +413,54 @@ describe('DeepSeek Harness SDK error mapping', () => {
     expect(events.at(-1)).toMatchObject({
       type: 'result',
       data: { success: false, error: expected, result: expected, failureCategory: category },
+    });
+    expect(JSON.stringify({ response, events })).not.toContain(RAW_FAILURE_SENTINEL);
+  });
+
+  it('returns the npm plugin load diagnostic when the supervisor marker has the exact content', async () => {
+    runtimeBehavior.npmPluginFailureMarkerContent = 'npm-plugin-load-failure\n';
+    runtimeBehavior.runError = new JsonRpcResponseError(-32000, `raw ${RAW_FAILURE_SENTINEL}`);
+    const events: StreamEvent[] = [];
+    const response = await callDeepSeekHarness('worker', 'trigger an SDK failure', {
+      cwd: temporaryRoot,
+      onStream: (event) => events.push(event),
+    });
+
+    const expected = 'DeepSeek Harness npm plugin failed to load. Check the package entrypoint and configuration, then retry. Upstream error details are withheld.';
+    expect(runtimeBehavior.environments.at(-1)?.TAKT_DSH_NPM_PLUGIN_FAILURE_MARKER_PATH).toEqual(expect.any(String));
+    expect(response).toMatchObject({
+      status: 'error',
+      failureCategory: AGENT_FAILURE_CATEGORIES.PROVIDER_ERROR,
+      content: expected,
+      error: expected,
+    });
+    expect(events.at(-1)).toMatchObject({
+      type: 'result',
+      data: { success: false, error: expected, result: expected, failureCategory: AGENT_FAILURE_CATEGORIES.PROVIDER_ERROR },
+    });
+    expect(JSON.stringify({ response, events })).not.toContain(RAW_FAILURE_SENTINEL);
+  });
+
+  it('does not return the npm plugin load diagnostic when the marker content differs', async () => {
+    runtimeBehavior.npmPluginFailureMarkerContent = 'npm-plugin-load-failure';
+    runtimeBehavior.runError = new JsonRpcResponseError(-32000, `raw ${RAW_FAILURE_SENTINEL}`);
+    const events: StreamEvent[] = [];
+    const response = await callDeepSeekHarness('worker', 'trigger an SDK failure', {
+      cwd: temporaryRoot,
+      onStream: (event) => events.push(event),
+    });
+
+    const expected = 'DeepSeek Harness runtime returned a JSON-RPC error. Upstream error details are withheld.';
+    expect(runtimeBehavior.environments.at(-1)?.TAKT_DSH_NPM_PLUGIN_FAILURE_MARKER_PATH).toEqual(expect.any(String));
+    expect(response).toMatchObject({
+      status: 'error',
+      failureCategory: AGENT_FAILURE_CATEGORIES.PROVIDER_ERROR,
+      content: expected,
+      error: expected,
+    });
+    expect(events.at(-1)).toMatchObject({
+      type: 'result',
+      data: { success: false, error: expected, result: expected, failureCategory: AGENT_FAILURE_CATEGORIES.PROVIDER_ERROR },
     });
     expect(JSON.stringify({ response, events })).not.toContain(RAW_FAILURE_SENTINEL);
   });
