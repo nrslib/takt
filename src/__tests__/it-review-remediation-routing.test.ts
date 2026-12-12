@@ -184,7 +184,7 @@ describe('review-remediation return routing and report handoff', () => {
 
   async function expectNoFixRoutesToIndependentJudgment(language: string, name: string) {
     const { state, prompts, writtenReports, abortReasons } = await run(language, name, 'no_fix');
-    const destination = name === 'simple-mini' ? 'review' : 'supervise';
+    const destination = name === 'simple-mini' ? 'follow-up-review' : 'supervise';
     const judge = prompts.find((prompt) => prompt.step === destination);
     expect(state.status, abortReasons.join('; ')).toBe('completed');
     expect(judge?.text).toContain('### remediation: review-resolution.md\nADJUDICATION_DECISION_EVIDENCE');
@@ -192,7 +192,8 @@ describe('review-remediation return routing and report handoff', () => {
     expect(writtenReports).toContain('review-resolution.md');
     expect(writtenReports).not.toContain('fix-plan.md');
     expect(writtenReports).not.toContain('fix-report.md');
-    expect(prompts.some((prompt) => prompt.step === 'follow-up-review' || prompt.step === 'coding-review')).toBe(false);
+    expect(prompts.some((prompt) => prompt.step === 'coding-review' || prompt.step === 'review')).toBe(false);
+    expect(prompts.some((prompt) => prompt.step === 'follow-up-review')).toBe(name === 'simple-mini');
   }
 
   it.each(cases.filter(({ name }) => !isReviewFix(name)))(
@@ -213,7 +214,7 @@ describe('review-remediation return routing and report handoff', () => {
     const { state, prompts, abortReasons } = await run(language, name, 'missing_resolution');
     expect(state.status).toBe('aborted');
     expect(abortReasons.join('; ')).toContain('review-resolution.md');
-    expect(prompts.some((prompt) => prompt.step === (name === 'simple-mini' ? 'review' : 'supervise'))).toBe(false);
+    expect(prompts.some((prompt) => prompt.step === (name === 'simple-mini' ? 'follow-up-review' : 'supervise'))).toBe(false);
   });
 
   it.each(cases)('$language/$name supplies both completed repair reports to follow-up review', async ({ language, name }) => {

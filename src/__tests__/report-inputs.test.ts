@@ -8,29 +8,19 @@ import type { WorkflowCallStep, WorkflowStep } from '../core/models/workflow-typ
 import { WorkflowReportInputRawSchema } from '../core/models/workflow-schemas.js';
 
 describe('report input declarations and rendering', () => {
-  it.each(['single', 'array'] as const)('accepts and normalizes latest-execution selection in a %s declaration', (form) => {
-    const entry = { from_step: 'follow-up', fallback_from_step: 'review', prefer_latest: true,
+  it.each(['single', 'array'] as const)('accepts and normalizes primary-first fallback in a %s declaration', (form) => {
+    const entry = { from_step: 'follow-up', fallback_from_step: 'review',
       reports: ['review.md'], history: { previous: 1 } };
     const parsed = WorkflowReportInputRawSchema.parse(form === 'single' ? entry : [entry]);
     expect(reportInputEntries(normalizeReportInputs(parsed))).toEqual([
-      { fromStep: 'follow-up', fallbackFromStep: 'review', preferLatest: true,
+      { fromStep: 'follow-up', fallbackFromStep: 'review',
         reports: ['review.md'], optionalIfUnrun: undefined, history: { previous: 1 } },
     ]);
   });
 
-  it.each([
-    { from_step: 'review', reports: ['review.md'], prefer_latest: true },
-    { from_step: 'follow-up', fallback_from_step: 'review', reports: ['review.md'], prefer_latest: 'true' },
-  ])('rejects invalid latest-execution selection: %j', (entry) => {
-    expect(WorkflowReportInputRawSchema.safeParse(entry).success).toBe(false);
-  });
-
-  it('rejects latest-execution selection without a fallback at the runtime contract boundary', () => {
-    const source = makeStep({ name: 'review', outputContracts: [{ name: 'review.md', format: 'Review' }] });
-    const workflow = { name: 'reviews', initialStep: 'review', maxSteps: 10, steps: [source] };
-    const inputReports = { fromStep: 'review', reports: ['review.md'], preferLatest: true as const };
-    expect(() => reportInputNames(workflow, { name: 'consume', inputReports },
-      { projectCwd: '/', lookupCwd: '/' })).toThrow();
+  it.each(['single', 'array'] as const)('rejects removed prefer_latest in a %s declaration', (form) => {
+    const entry = { from_step: 'follow-up', fallback_from_step: 'review', reports: ['review.md'], prefer_latest: true };
+    expect(WorkflowReportInputRawSchema.safeParse(form === 'single' ? entry : [entry]).success).toBe(false);
   });
 
   it('preserves the single declaration while enumerating both accepted forms', () => {

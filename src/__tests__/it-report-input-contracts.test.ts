@@ -124,7 +124,7 @@ describe('builtin implementation report input contracts', () => {
       writeFileSync(join(root, '.takt', 'config.yaml'), `language: ${language}\n`);
       const resolver: WorkflowCallResolver = ({ parentWorkflow, step }) => resolveWorkflowCallTarget(parentWorkflow, step, root);
       const context = { projectCwd: root, lookupCwd: root, workflowCallResolver: resolver };
-      for (const name of ['peer-review', 'review-fix-backend', 'review-fix-backend-cqrs', 'review-fix-dual', 'review-fix-dual-cqrs', 'review-fix-frontend', 'development-remediation', 'development-remediation-dynamic', 'review-remediation', 'mini-core', 'workflow-maker']) {
+      for (const name of ['simple', 'simple-core', 'simple-mini', 'peer-review', 'review-fix-backend', 'review-fix-backend-cqrs', 'review-fix-dual', 'review-fix-dual-cqrs', 'review-fix-frontend', 'development-remediation', 'development-remediation-dynamic', 'review-remediation', 'mini-core', 'workflow-maker']) {
         const workflow = loadWorkflowFromFile(join(getBuiltinWorkflowsDir(language), `${name}.yaml`), root);
         for (const step of workflow.steps) expect(() => reportInputNames(workflow, step, context)).not.toThrow();
         for (const monitor of workflow.loopMonitors ?? []) {
@@ -700,12 +700,12 @@ describe('multiple report input declarations', () => {
   });
 });
 
-describe('latest reviewer report selection', () => {
+describe('primary-first reviewer report selection', () => {
   let root: string;
   beforeEach(() => { root = mkdtempSync(join(tmpdir(), 'takt-latest-review-')); });
   afterEach(() => rmSync(root, { recursive: true, force: true }));
 
-  function runtime(preferLatest: boolean) {
+  function runtime() {
     const outputContracts = [{ name: 'review.md', format: 'Review' }];
     const workflow = { name: 'latest-review', initialStep: 'review', maxSteps: 20, steps: [
       makeStep({ name: 'review', outputContracts }),
@@ -715,20 +715,19 @@ describe('latest reviewer report selection', () => {
     const participation = new WorkflowStepParticipationIndex(new Map());
     const store = new ReportExecutionStore(root);
     const identity = (name: string) => buildWorkflowStepParticipationIdentity(getWorkflowReference(workflow), name, []);
-    const inputReports = { fromStep: 'follow-up', fallbackFromStep: 'review', reports: ['review.md'],
-      ...(preferLatest ? { preferLatest: true as const } : {}) };
+    const inputReports = { fromStep: 'follow-up', fallbackFromStep: 'review', reports: ['review.md'] };
     const resolve = () => resolveDeclaredReportInputs({ name: 'consume', inputReports }, {
       workflow, state, projectCwd: root, lookupCwd: root, reportDir: root, resumeStackPrefix: [],
       sharedRuntime: { startedAtMs: 0, reportExecutions: store, workflowStepParticipationIndex: participation,
         workflowCallInvocationEvidence: { kind: 'exact', index: new WorkflowCallInvocationIndex(new Map()) } },
     })!;
-    const record = (name: string, body: string | undefined, completed: boolean) => {
+    const record = (name: string, body: string | undefined) => {
       const id = store.begin(identity(name), name, root, ['review.md']);
       if (body !== undefined) {
         writeFileSync(join(root, 'review.md'), body);
         store.capture(root, 'review.md', body);
       }
-      store.finish(id, completed);
+      store.finish(id, true);
       participation.record(workflow, name, [], ['review.md']);
       state.stepOutputs.set(name, { persona: name, status: 'done', content: 'reviewed', timestamp: new Date(0) });
       return id;
@@ -736,15 +735,13 @@ describe('latest reviewer report selection', () => {
     return { workflow, state, participation, store, identity, resolve, record };
   }
 
-  it('follows review, follow-up, and replanned review in execution order within the same run', () => {
-    const fixture = runtime(true);
-    fixture.record('review', 'INITIAL', true);
+  it('switches from the fallback to the latest primary version in the same run', () => {
+    const fixture = runtime();
+    fixture.record('review', 'INITIAL');
     expect(fixture.resolve().reports[0]).toMatchObject({ producer: 'review', content: 'INITIAL' });
-    fixture.record('follow-up', 'FOLLOW-UP', true);
+    fixture.record('follow-up', 'FOLLOW-UP');
     expect(fixture.resolve().reports[0]).toMatchObject({ producer: 'follow-up', content: 'FOLLOW-UP' });
-    fixture.record('follow-up', 'SECOND-FOLLOW-UP', true);
-    fixture.record('follow-up', 'THIRD-FOLLOW-UP', true);
-    const latest = fixture.record('review', 'REPLANNED', true);
+    const latest = fixture.record('follow-up', 'REPLANNED-FOLLOW-UP');
     const otherIdentity = buildWorkflowStepParticipationIdentity(getWorkflowReference(fixture.workflow), 'follow-up', [
       { workflow: 'parent', workflow_ref: 'parent', step: 'delegate', kind: 'workflow_call', occurrence: 2, call_instance: 2 },
     ]);
@@ -752,37 +749,29 @@ describe('latest reviewer report selection', () => {
     fixture.store.capture(join(root, 'other'), 'review.md', 'UNRELATED');
     fixture.store.finish(unrelated, true);
     const report = fixture.resolve().reports[0]!;
-    expect(report).toMatchObject({ producer: 'review', content: 'REPLANNED' });
+    expect(report).toMatchObject({ producer: 'follow-up', content: 'REPLANNED-FOLLOW-UP' });
     expect(report.execution?.id).toContain(latest);
-    expect(readFileSync(report.path!, 'utf8')).toBe('REPLANNED');
+    expect(readFileSync(report.path!, 'utf8')).toBe('REPLANNED-FOLLOW-UP');
   });
 
-  it('keeps primary-first fallback selection when latest-execution selection is absent', () => {
-    const fixture = runtime(false);
-    fixture.record('review', 'INITIAL', true);
-    fixture.record('follow-up', 'PRIMARY', true);
-    fixture.record('review', 'NEWER-FALLBACK', true);
+  it('keeps the primary report even when the fallback ran more recently', () => {
+    const fixture = runtime();
+    fixture.record('review', 'INITIAL');
+    fixture.record('follow-up', 'PRIMARY');
+    fixture.record('review', 'NEWER-FALLBACK');
     expect(fixture.resolve().reports[0]).toMatchObject({ producer: 'follow-up', content: 'PRIMARY' });
   });
 
-  it.each(['review', 'follow-up'])('rejects a latest incomplete %s instead of an older completed version', (source) => {
-    const fixture = runtime(true);
-    fixture.record('review', 'OLD-REVIEW', true);
-    fixture.record('follow-up', 'OLD-FOLLOW-UP', true);
-    fixture.record(source, 'PARTIAL', false);
+  it('rejects a primary execution missing its report instead of selecting the fallback', () => {
+    const fixture = runtime();
+    fixture.record('review', 'OLD-REVIEW');
+    fixture.record('follow-up', 'OLD-FOLLOW-UP');
+    fixture.record('follow-up', undefined);
     expect(fixture.resolve).toThrow();
   });
 
-  it('rejects a latest execution missing its report instead of selecting the other reviewer', () => {
-    const fixture = runtime(true);
-    fixture.record('review', 'OLD-REVIEW', true);
-    fixture.record('follow-up', 'OLD-FOLLOW-UP', true);
-    fixture.record('review', undefined, true);
-    expect(fixture.resolve).toThrow();
-  });
-
-  it('selects inherited fixed versions by their saved execution order after identity rebinding', () => {
-    const fixture = runtime(true);
+  it('selects the inherited primary fixed version even when the saved fallback is newer', () => {
+    const fixture = runtime();
     const producers = ['follow-up', 'review'].map((source) => {
       const savedIdentity = buildWorkflowStepParticipationIdentity('previous-definition', source, []);
       const id = fixture.store.begin(savedIdentity, source, root, ['review.md']);
@@ -793,36 +782,7 @@ describe('latest reviewer report selection', () => {
       return { identity: fixture.identity(source), savedIdentity, reportName: 'review.md', reportPath: 'review.md' };
     });
     fixture.store.restoreInheritedReports(producers);
-    expect(fixture.resolve().reports[0]).toMatchObject({ producer: 'review', content: 'LATEST-SAVED' });
-  });
-
-  it('rejects competing restored reports when execution order is unavailable', () => {
-    const fixture = runtime(true);
-    writeFileSync(join(root, 'review.md'), 'PUBLIC-WITHOUT-EXECUTION');
-    const producers = ['review', 'follow-up'].map((source) => {
-      fixture.participation.record(fixture.workflow, source, [], ['review.md']);
-      fixture.state.restoredStepIterationNames.add(source);
-      return { identity: fixture.identity(source), savedIdentity: fixture.identity(source),
-        reportName: 'review.md', reportPath: 'review.md' };
-    });
-    fixture.store.restoreInheritedReports(producers);
-    expect(fixture.resolve).toThrow();
-  });
-
-  it('rejects a missing latest inherited body instead of omitting it or using the older public report', () => {
-    const fixture = runtime(true);
-    fixture.record('follow-up', 'OLDER-PUBLIC-REPORT', true);
-    const savedIdentity = buildWorkflowStepParticipationIdentity('previous-definition', 'review', []);
-    const execution = fixture.store.begin(savedIdentity, 'review', root, ['review.md']);
-    fixture.store.capture(root, 'review.md', 'LATEST-SAVED-REPORT');
-    fixture.store.finish(execution, true);
-    fixture.participation.record(fixture.workflow, 'review', [], ['review.md']);
-    fixture.state.restoredStepIterationNames.add('review');
-    fixture.store.restoreInheritedReports([{ identity: fixture.identity('review'), savedIdentity,
-      reportName: 'review.md', reportPath: 'review.md' }]);
-    const adopted = fixture.store.readInherited(fixture.identity('review'), 'review.md')!;
-    rmSync(adopted.path);
-    expect(fixture.resolve).toThrow();
+    expect(fixture.resolve().reports[0]).toMatchObject({ producer: 'follow-up', content: 'EARLIER-SAVED' });
   });
 
   it('selects an inherited child report when the workflow-call execution has no report body', () => {
@@ -830,7 +790,7 @@ describe('latest reviewer report selection', () => {
       makeStep({ name: 'child-review', outputContracts: [{ name: 'review.md', format: 'Review' }] }),
     ] };
     const consumer = makeStep({ name: 'consume', inputReports: {
-      fromStep: 'delegated-review', fallbackFromStep: 'review', preferLatest: true, reports: ['review.md'],
+      fromStep: 'delegated-review', fallbackFromStep: 'review', reports: ['review.md'],
     } });
     const workflow = { name: 'latest-call-review', initialStep: 'review', maxSteps: 10, steps: [
       makeStep({ name: 'review', outputContracts: [{ name: 'review.md', format: 'Review' }] }),
@@ -856,22 +816,15 @@ describe('latest reviewer report selection', () => {
     participation.record(child, 'child-review', [callFrame], ['review.md']);
     const store = new ReportExecutionStore(root);
     const savedReviewIdentity = buildWorkflowStepParticipationIdentity('saved-parent', 'review', []);
-    const savedCallIdentity = buildWorkflowStepParticipationIdentity('saved-parent', 'delegated-review', []);
     const oldReview = store.begin(savedReviewIdentity, 'review', root, ['review.md']);
     store.capture(root, 'review.md', 'FALLBACK-REVIEW');
     store.finish(oldReview, true);
-    const completedCall = store.begin(savedCallIdentity, 'delegated-review', root, []);
-    store.finish(completedCall, true);
     const childReportDir = join(root, 'subworkflows', namespace);
     const savedChildFrame = { ...callFrame, workflow_ref: 'saved-parent' };
     const savedChildIdentity = buildWorkflowStepParticipationIdentity('saved-child', 'child-review', [savedChildFrame]);
     const childExecution = store.begin(savedChildIdentity, 'child-review', childReportDir, ['review.md']);
     store.capture(childReportDir, 'review.md', 'LATEST-CHILD-REVIEW');
     store.finish(childExecution, true);
-    store.restoreInheritedExecutions([
-      { identity: buildWorkflowStepParticipationIdentity(getWorkflowReference(workflow), 'review', []), savedIdentity: savedReviewIdentity, reportNamespace: '' },
-      { identity: buildWorkflowStepParticipationIdentity(getWorkflowReference(workflow), 'delegated-review', []), savedIdentity: savedCallIdentity, reportNamespace: '' },
-    ]);
     store.restoreInheritedReports([{
       identity: buildWorkflowStepParticipationIdentity(getWorkflowReference(child), 'child-review', [callFrame]),
       savedIdentity: savedChildIdentity,

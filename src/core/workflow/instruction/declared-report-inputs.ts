@@ -25,7 +25,6 @@ import { pinReportContent } from '../report-writer.js';
 import { collectWorkflowReportProducers } from '../workflow-resume-records.js';
 import { parseWorkflowExecutionIdentity, serializeWorkflowExecutionIdentity } from '../workflow-execution-identity-codec.js';
 import { createLogger } from '../../../shared/utils/index.js';
-import type { ReportExecutionMetadata } from '../report-execution-store.js';
 
 const log = createLogger('declared-report-inputs');
 
@@ -86,29 +85,9 @@ function resolveReportInputEntry(
   names: readonly string[],
 ): DeclaredReportInputs {
   const primary = context.workflow.steps.find((step) => step.name === declaration.fromStep);
-  let source = primary !== undefined && declaration.fallbackFromStep !== undefined && !hasSourceExecutionEvidence(primary, context)
+  const source = primary !== undefined && declaration.fallbackFromStep !== undefined && !hasSourceExecutionEvidence(primary, context)
     ? context.workflow.steps.find((step) => step.name === declaration.fallbackFromStep)
     : primary;
-  if (declaration.preferLatest === true) {
-    let latest: { source: WorkflowStep; execution: ReportExecutionMetadata & { readonly completed: boolean } } | undefined;
-    for (const candidate of context.workflow.steps.filter((step) => step.name === declaration.fromStep || step.name === declaration.fallbackFromStep)) {
-      if (!hasSourceExecutionEvidence(candidate, context)) continue;
-      const identity = buildWorkflowStepParticipationIdentity(getWorkflowReference(context.workflow), candidate.name, context.resumeStackPrefix);
-      const execution = context.sharedRuntime.reportExecutions?.latestExecution(identity);
-      if (execution === undefined) {
-        throw new Error(`Report input execution order is unavailable for "${candidate.name}"`);
-      }
-      if (latest !== undefined && (execution.id.split('/')[0] !== latest.execution.id.split('/')[0]
-        || execution.order === latest.execution.order)) {
-        throw new Error('Report input execution order is ambiguous');
-      }
-      if (latest === undefined || execution.order > latest.execution.order) latest = { source: candidate, execution };
-    }
-    if (latest !== undefined) {
-      if (!latest.execution.completed) throw new Error(`Latest report input from "${latest.source.name}" is incomplete`);
-      source = latest.source;
-    }
-  }
   if (source === undefined) {
     throw new Error(`Report input source "${declaration.fromStep}" is not a step in this workflow`);
   }
@@ -202,9 +181,6 @@ function resolveReportInputEntry(
     }
     return [{ ...report, reference: name, scope: 'declared-producer' as const, producer: source.name }];
   });
-  if (declaration.preferLatest === true && inheritedReports.length !== inheritedNames.size) {
-    throw new Error(`Latest inherited report input from "${source.name}" is missing or ambiguous`);
-  }
   if (inheritedNames.size === names.length && names.length > 0) return { declaredNames: names, reports: inheritedReports };
   const result = resolveWorkflowStepReportNamesWithDiagnostics(source, createReviewReportDiscoveryContext({
     reportExecutions: store,

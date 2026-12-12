@@ -314,7 +314,6 @@ export class WorkflowEngine extends EventEmitter {
       this.sharedRuntime.workflowCallInvocationEvidence = restoreWorkflowCallInvocationEvidence(resumeRecords.point);
       this.sharedRuntime.workflowStepParticipationIndex = restoreWorkflowStepParticipationIndex(resumeRecords.point);
       this.sharedRuntime.reportExecutions.restoreInheritedReports(resumeRecords.inheritedReports);
-      this.sharedRuntime.reportExecutions.restoreInheritedExecutions(resumeRecords.inheritedExecutions);
     }
     this.options.sharedRuntime = this.sharedRuntime;
     if (restartNavigator !== undefined) {
