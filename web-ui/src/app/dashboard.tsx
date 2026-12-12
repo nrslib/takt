@@ -139,7 +139,7 @@ export function DirectorDashboard() {
     ? `${context.title} · 第${context.revision}版` : context?.title ?? (boardAttachment ? goalTitle : undefined), conversationAvailable && contextAvailable,
     webOperationIds, page, directorConversation, conversationAvailable, (sentTarget, sentScope, proposal) => {
     const displayed = displayedConversation.current;
-    if (!proposal && displayed.target === sentTarget && displayed.scope === sentScope) {
+    if (displayed.target === sentTarget && (proposal === true || displayed.scope === sentScope)) {
       jumpToLatest();
     }
     refresh();

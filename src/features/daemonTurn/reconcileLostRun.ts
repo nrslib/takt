@@ -1,6 +1,6 @@
 import type { WatchObservation } from '../../core/daemon/events.js';
 import { TaskStore } from '../../infra/task/store.js';
-import { getTaskProcessIdentity } from '../../infra/task/taskProcessIdentity.js';
+import { getTaskProcessIdentity, hasTaskProcessIdentityMismatch } from '../../infra/task/taskProcessIdentity.js';
 import { withGoalExecutionLock } from '../../infra/goals/execution-lock.js';
 import { saveManagerEvent } from '../../infra/goals/events.js';
 import type { GoalTaskResult } from '../../infra/goals/schema.js';
@@ -10,7 +10,7 @@ function recordedProcessLost(pid: number, startTime: string | null): boolean {
   catch (error) { return (error as NodeJS.ErrnoException).code === 'ESRCH'; }
   if (startTime === null) return false;
   const actual = getTaskProcessIdentity(pid);
-  return actual !== undefined && actual.startTime !== startTime;
+  return hasTaskProcessIdentityMismatch({ startTime }, actual);
 }
 
 export function reconcileLostRun(observation: Extract<WatchObservation, { kind: 'run_process_lost' }>, signal: AbortSignal): boolean {

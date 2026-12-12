@@ -19,6 +19,7 @@ import { deriveGoalTitle } from '../../shared/utils/goal-title.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitive-text.js';
 import { displayedConversationMessage, GOAL_DISCUSSION, messageWithAttachment, type MessageAttachment } from '../../shared/conversations/message-attachment.js';
 import { stripAnsi } from '../../shared/utils/text.js';
+import type { DirectorReport } from './director-report-history.js';
 import type { AgentLog, AgentLogEvent, BoardActivity, BoardProposal, ConversationPage, Goal, GoalAttention, HistoryCursor, HistoryEntry, Inventory, PreparedNotice, Proposal } from './director-api.js';
 
 export const HISTORY_PAGE_SIZE = 10;
@@ -315,16 +316,17 @@ function historyMessage(message: string, goals: readonly DirectorGoal[]): Pick<H
   } }) };
 }
 
-export function runningManagerResponse(snapshot: ConversationClientSnapshot) {
+export function interruptibleResponse(snapshot: ConversationClientSnapshot) {
   const state = snapshot.state;
   const running = state?.running;
-  if (snapshot.readStatus !== 'complete' || state?.assignment.kind === 'daemon' || running?.generation === undefined
+  if (snapshot.readStatus !== 'complete' || running?.generation === undefined
     || !snapshot.items.some((item) => item.kind === 'user_message' && item.operationId === running.operationId)) return undefined;
   return { operationId: running.operationId, generation: running.generation };
 }
 
 export function conversationPage(snapshot: ConversationClientSnapshot, before: HistoryCursor | undefined,
-  goals: readonly DirectorGoal[], notices?: readonly PreparedNotice[]): ConversationPage {
+  goals: readonly DirectorGoal[], notices: readonly PreparedNotice[] | undefined,
+  directorReports?: ReadonlyMap<string, DirectorReport>): ConversationPage {
   const clearRequests = new Map<string, number>();
   for (const item of snapshot.items) {
     if (item.kind === 'user_message' && item.message.trim() === CLEAR_COMMAND) clearRequests.set(item.operationId, item.acceptedSequence);
@@ -340,9 +342,15 @@ export function conversationPage(snapshot: ConversationClientSnapshot, before: H
       return [{ id: item.operationId, sequence: item.acceptedSequence, role: 'user', text: item.message }];
     }
     if (item.kind !== 'turn_result') return [];
-    const text = resultText(item);
+    const report = directorReports?.get(item.operationId);
+    let text = resultText(item);
+    if (report !== undefined) {
+      const result = stripAnsi(text).trim();
+      text = [report.context, report.body, result === report.body ? '' : result].filter(Boolean).join('\n\n');
+    }
     return text === '' ? [] : [{ id: item.operationId, sequence: item.acceptedSequence, role: 'assistant', text,
-      ...(item.result.kind === 'reply' ? { speech: true } : {}) }];
+      ...(report !== undefined || item.result.kind === 'reply' ? { speech: true } : {}),
+      ...(report === undefined && item.result.kind === 'notice' ? { operationNotice: true } : {}) }];
   }).filter((item) => (clearedThrough === undefined || item.sequence >= clearedThrough)
     && (before === undefined || item.sequence < before.sequence
       || item.sequence === before.sequence && before.reply && item.role === 'user'))
@@ -360,7 +368,7 @@ export function conversationPage(snapshot: ConversationClientSnapshot, before: H
     ...(notices === undefined ? {} : { preparedNotices: notices }),
     running: snapshot.state?.running != null,
     queuedMessages: snapshot.state?.queuedMessageCount ?? 0,
-    runningResponse: runningManagerResponse(snapshot),
+    runningResponse: interruptibleResponse(snapshot),
     ...(snapshot.state?.legacyProposalProtocol ? { proposalDecisionsUnavailable: true } : {}),
     verifyingProposal: snapshot.readStatus === 'complete' ? snapshot.state?.running?.verification : undefined,
     incomplete: snapshot.readStatus === 'incomplete',

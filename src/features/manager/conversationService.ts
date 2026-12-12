@@ -3,6 +3,7 @@ import { managerImageDirectory, resolveManagerImages } from './imageAttachments.
 import { randomUUID } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
 import { FileEventStore } from '../../infra/daemon/eventStore.js';
+import { DaemonNotifications } from '../../infra/daemon/notifications.js';
 import { DaemonLogger } from '../../infra/daemon/logger.js';
 import { reportDaemonError } from '../../infra/daemon/diagnostics.js';
 import { DaemonEpicFiles } from '../../infra/daemon/epicFiles.js';
@@ -26,10 +27,11 @@ import { ConversationError, conversationErrorResult } from './conversationErrors
 import { answerConversationInquiry } from './conversationAnswers.js';
 import { listDirectorManagers, resolveDirectorManager } from '../director/managers.js';
 import { prepareGoalRevision } from '../director/goalRevision.js';
+import { humanInquiryReminder } from '../director/humanInquiryReminder.js';
 import { requireProposal, replaceProposal, proposalOperationError } from './conversationProposals.js';
 import { CLEAR_COMMAND } from './conversationCommands.js';
 import { GoalStore } from '../../infra/goals/store.js';
-import type { Goal } from '../../infra/goals/schema.js';
+import type { Goal, ManagerGoalSummary } from '../../infra/goals/schema.js';
 import { hasGoalRegistrationArtifacts, registerReservedGoal } from '../../infra/goals/service.js';
 import { validateGoalBranchReferences } from '../../infra/goals/git.js';
 import { setGoalExecutionStatus } from '../../infra/goals/execution.js';
@@ -59,6 +61,21 @@ function nextRevision(revision: number): number {
   if (revision >= Number.MAX_SAFE_INTEGER) throw new ConversationError('operation_failed');
   return revision + 1;
 }
+async function resolveDirectorProposal(configDirectory: string, summary: ManagerGoalSummary & { managerId?: string; repositoryDirectory?: string },
+  selected: PendingSummary | undefined): Promise<PendingSummary> {
+  const { managerId, repositoryDirectory: requested, ...content } = summary;
+  if (managerId === undefined || requested === undefined) throw new ConversationError('invalid_assignment');
+  const manager = await resolveDirectorManager(configDirectory, managerId);
+  const repositoryDirectory = await resolveAssignedProjectRoot(requested, manager);
+  validateManagerProposal(content);
+  validateGoalBranchReferences(repositoryDirectory, content.startBranch, content.integrationBranch);
+  const { quint, alloy } = selected?.summary.specifications ?? {};
+  const modelOverrides = { ...(quint === undefined ? {} : { quint }), ...(alloy === undefined ? {} : { alloy }) };
+  return { proposalId: selected?.proposalId ?? randomUUID(), revision: selected === undefined ? 1 : nextRevision(selected.revision),
+    repositoryDirectory, managerId, summary: quint === undefined && alloy === undefined ? content
+      : { ...content, specifications: { ...content.specifications, ...modelOverrides } } };
+}
+
 function identityOf(assignment: Exclude<ConversationDisplayAssignment, { kind: 'daemon' }>): Exclude<ConversationAssignment, { kind: 'daemon' }>;
 function identityOf(assignment: ConversationDisplayAssignment): ConversationAssignment;
 function identityOf(assignment: ConversationDisplayAssignment): ConversationAssignment {
@@ -131,6 +148,7 @@ async function registerManagerReservation(configDirectory: string, state: TurnCo
 
 export function createConversationTurnService(configDirectory: string, runtime: ConversationRuntime): Pick<TurnBusiness, 'execute'> {
   const events = new FileEventStore(configDirectory);
+  const notifications = new DaemonNotifications(configDirectory);
   return {
     async execute(input, io): Promise<TurnOutcome> {
       const state = new TurnConversationState(input.state, io);
@@ -148,9 +166,11 @@ export function createConversationTurnService(configDirectory: string, runtime: 
       const directorMessage = event.kind === 'director_message';
       const managerResult = event.kind === 'manager_result';
       const human = event.kind === 'human_command';
+      const directorEventTurn = !human && assignment.kind === 'daemon';
       const patrol = event.kind === 'patrol';
       const command = human || event.kind === 'inquiry_answer' ? event.command
         : { kind: 'message' as const, text: directorMessage ? event.text : '' };
+      const directorProposalBatch = command.kind === 'message' && command.requestProposalBatch === true;
       const verify = human && command.kind === 'message' && command.text.trim() === '/verify' && assignment.kind !== 'daemon';
       const clear = human && command.kind === 'message' && command.text.trim() === CLEAR_COMMAND;
       let result: OperationResult;
@@ -160,6 +180,17 @@ export function createConversationTurnService(configDirectory: string, runtime: 
       let promptEvent = event;
       try {
         io.signal.throwIfAborted();
+        if (event.kind === 'director_inquiry_reminder') {
+          if (assignment.kind !== 'daemon' || input.event.source !== 'watcher') throw new ConversationError('invalid_assignment');
+          const message = await humanInquiryReminder(configDirectory, event, notifications, language, io.signal).catch((error: unknown) => {
+            if (!io.signal.aborted) reportDaemonError(new Error('Cannot read the Director inquiry reminder: ' + getErrorMessage(error)));
+            return undefined;
+          });
+          io.signal.throwIfAborted();
+          return { kind: 'completed', result: message === undefined ? { kind: 'notice', message: '' } : { kind: 'reply', message } };
+        }
+        if (directorProposalBatch && (!human || assignment.kind !== 'daemon' || event.speaker.namespace === 'agent'
+          || command.requestProposal !== true || command.proposalReference !== undefined)) throw new ConversationError('invalid_input');
         if (command.kind === 'delete_director_goal') {
           if (assignment.kind !== 'daemon' || event.kind !== 'human_command' || input.event.source !== 'tui'
             || event.speaker.namespace === 'agent') throw new ConversationError('invalid_input');
@@ -442,12 +473,12 @@ export function createConversationTurnService(configDirectory: string, runtime: 
               ...(human && assignment.kind === 'daemon' ? { directorProposals: state.current.proposals } : {}),
               ...(imageAttachments.length === 0 ? {} : { imageAttachments }), lang: language, event: promptEvent, question,
               interruptedMessage: verify ? null : interruptedMessage });
-            const directorEventTurn = !human && assignment.kind === 'daemon';
             const output = await resolved.executor.execute({
               prompt,
               ...(event.kind === 'director_message' && event.registration !== undefined
                 ? { directorRegistration: { operationId: input.turn.operationId, proposal: event.registration } } : {}),
               ...(directorEventTurn ? { eventTurn: true } : {}),
+              ...(directorProposalBatch ? { directorProposalBatch: true } : {}),
               ...(workspaceAccess === undefined ? {} : { openCodeWorkspaceAccess: workspaceAccess.access }),
               ...(imageAttachments.length === 0 ? {} : { imageAttachments }),
               requestDaemon: io.request,
@@ -481,7 +512,21 @@ export function createConversationTurnService(configDirectory: string, runtime: 
             let proposalEvent: { proposals: PendingSummary[]; message: string } | undefined;
             const action = output.proposalAction;
             if (!human && (output.summary !== null || action != null)) throw new Error('Event turns cannot propose a registration');
-            if (human && assignment.kind === 'daemon' && action != null) {
+            if (action?.kind === 'create_batch') {
+              if (!directorProposalBatch || output.summary !== null || action.summaries.length === 0) throw new ConversationError('invalid_input');
+              const created: PendingSummary[] = [];
+              for (const summary of action.summaries) {
+                io.signal.throwIfAborted();
+                const proposal = await resolveDirectorProposal(configDirectory, summary, undefined);
+                proposals = replaceProposal({ proposals, approvals: state.current.approvals }, proposal, true);
+                created.push(proposal);
+              }
+              io.signal.throwIfAborted();
+              proposalEvent = { proposals: created, message: created.map((proposal) => getLabel('director.proposalCreated', language,
+                { id: proposal.proposalId, revision: String(proposal.revision), objective: proposal.summary.objective })).join('\n') };
+            } else if (directorProposalBatch && (output.summary !== null || action != null)) {
+              throw new ConversationError('invalid_input');
+            } else if (human && assignment.kind === 'daemon' && action != null) {
               if (action.kind === 'redisplay') {
                 if (output.summary !== null) throw new ConversationError('invalid_input');
                 proposalEvent = { proposals, message: proposals.length === 0 ? output.message
@@ -518,7 +563,7 @@ export function createConversationTurnService(configDirectory: string, runtime: 
                 proposals = replaceProposal(state.current, pending, action.kind !== 'revise');
                 proposalEvent = { proposals: [pending], message: getLabel(
                   selected === undefined ? 'director.proposalCreated' : 'director.proposalUpdated', language,
-                  { id: pending.proposalId, revision: String(pending.revision), objective: content.objective }) };
+                  { id: pending.proposalId, revision: String(pending.revision), objective: pending.summary.objective }) };
               }
             }
             if (output.summary !== null && human && command.requestProposal === true && !verify && assignment.kind !== 'daemon') {
@@ -546,7 +591,7 @@ export function createConversationTurnService(configDirectory: string, runtime: 
                     : [...new Set([...(state.current.session.imageAttachmentIds ?? []), ...imageIds])] }) },
               ...(interruptedMessageDelivered ? { interruptedMessage: null,
                 ...(state.current.interruptedImageAttachmentIds === undefined ? {} : { interruptedImageAttachmentIds: [] }) } : {}),
-              ...(human && !verify && (assignment.kind !== 'daemon' || pending !== null)
+              ...(human && !verify && (assignment.kind !== 'daemon' || pending !== null || action?.kind === 'create_batch')
                 ? { proposal: { revision: assignment.kind === 'daemon' ? nextRevision(state.current.revision) : pending?.revision ?? state.current.revision, proposals } } : {}),
             }) }) };
           } finally { await resolved.release?.(); }

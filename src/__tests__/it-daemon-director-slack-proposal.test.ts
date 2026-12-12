@@ -30,6 +30,7 @@ import { readManagerEvents } from '../infra/goals/events.js';
 import * as slackClient from '../infra/slack/client.js';
 import type { SlackClient, SlackEvent } from '../infra/slack/client.js';
 import { directorConversationRecord } from './helpers/conversation-fixtures.js';
+import { humanTurnText } from './helpers/daemon-turn.js';
 import { registerDirectorGoal } from '../features/manager/directorGoalRegistration.js';
 import { goalRecord } from './helpers/goal-fixtures.js';
 import { GitHubProvider } from '../infra/github/GitHubProvider.js';
@@ -186,6 +187,38 @@ async function fixture(managerDecision?: 'goal' | 'return') {
 
 type Proposal = { proposalId: string; revision: number; managerId: string; repositoryDirectory: string; summary: typeof summary };
 type Fixture = Awaited<ReturnType<typeof fixture>>;
+
+it('saves a batch requested from a Slack message and posts a separate approval for each new proposal', async () => {
+  const f = await fixture();
+  const previous = await propose(f, '既存の登録案');
+  const postedBefore = new Set(f.posts.keys());
+  const request = 'make-goal おすすめを1 Issueにつき1案';
+  const summaries = [1, 2].map((number) => ({
+    ...summary, objective: `Issue #${number}: https://github.com/example/blog/issues/${number}`,
+    managerId: f.managerId, repositoryDirectory: f.repository,
+  }));
+  f.execute.mockClear();
+  f.execute.mockImplementationOnce(async (input) => {
+    expect(input.directorProposalBatch).toBe(true);
+    expect(humanTurnText(input.prompt)).toBe(request);
+    return { message: '登録案を確認してください', summary: null, proposalAction: { kind: 'create_batch', summaries },
+      sessionId: undefined, assignment: undefined };
+  });
+
+  await f.receive(messageEvent(request));
+
+  expect(f.execute).toHaveBeenCalledOnce();
+  const [retained, ...created] = await proposals(f);
+  expect(retained).toEqual(previous);
+  expect(created.map(({ summary: { objective }, revision }) => ({ objective, revision })))
+    .toEqual(summaries.map(({ objective }) => ({ objective, revision: 1 })));
+  expect(new Set(created.map(({ proposalId }) => proposalId)).size).toBe(2);
+  const posts = proposalPosts(f).filter(([ts]) => !postedBefore.has(ts));
+  const approvals = posts.map(([, post]) => buttons(post.blocks).filter((button) => button.action_id === SLACK_GOAL_APPROVE)
+    .map((button) => JSON.parse(button.value!)));
+  expect(approvals).toEqual(created.map(({ proposalId, revision }) => [{ conversationId: id, proposalId, revision }]));
+  expect(await f.goals()).toEqual({ goals: [], errors: [] });
+});
 
 it.each(['uncertain', 'deferred'] as const)(
   'replays a later proposal past a saved %s proposal and does not duplicate it on another restart', async (state) => {

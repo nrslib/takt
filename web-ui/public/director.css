@@ -245,8 +245,10 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
 #surface[data-view="conversation"] .composer textarea { max-height: min(28dvh, 240px); }
 #send-status:empty { display: none; }
 .message { display: grid; gap: 6px; line-height: 1.72; }
-.message[data-speech] + .message[data-speech] { position: relative; }
-.message[data-speech] + .message[data-speech]::before {
+.message[data-speech] + .message[data-speech],
+.message[data-operation-notice] + .message[data-operation-notice] { position: relative; }
+.message[data-speech] + .message[data-speech]::before,
+.message[data-operation-notice] + .message[data-operation-notice]::before {
   content: "";
   position: absolute;
   inset-block-start: -10px;
@@ -272,7 +274,7 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
   }
 }
 .composer .primary { margin-inline-start: auto; }
-.proposal-creation { display: grid; gap: 6px; }
+.proposal-request-comment { max-height: 4.5em; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; }
 .chat-tools { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 0 var(--space) 10px; border-bottom: 1px solid var(--rule); }
 .chat-tools summary { width: 100%; font-size: 13px; }
 .goal-context { display: inline-flex; align-items: baseline; vertical-align: top; gap: 8px; width: calc(100% - 1.15em); }
@@ -404,8 +406,8 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
 #selected-detail h2 { font-size: 16px; }
 .detail-content { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
 .goal-consult { padding: 0 14px 10px; }
-.goal-delete-dialog {
-  width: min(400px, calc(100% - 2 * var(--space)));
+:is(.goal-delete-dialog, .goal-proposal-dialog) {
+  width: min(var(--dialog-width, 400px), calc(100% - 2 * var(--space)));
   max-height: calc(100dvh - 2 * var(--space));
   padding: 16px;
   border: 1px solid var(--rule);
@@ -413,8 +415,12 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
   background: var(--paper);
   color: var(--ink);
 }
-.goal-delete-dialog[open] { display: grid; gap: 10px; }
-.goal-delete-dialog::backdrop { background: #17191b66; }
+:is(.goal-delete-dialog, .goal-proposal-dialog)[open] { display: grid; gap: 10px; }
+:is(.goal-delete-dialog, .goal-proposal-dialog)::backdrop { background: #17191b66; }
+.goal-proposal-dialog { --dialog-width: 480px; }
+.goal-proposal-dialog form { display: grid; gap: 8px; }
+.goal-proposal-dialog textarea { max-height: 40dvh; }
+.goal-proposal-dialog .proposal-dialog-actions { justify-content: flex-end; }
 .goal-delete-dialog .scope { justify-content: flex-end; }
 .goal-proposals, .goal-detail { display: grid; gap: 8px; padding: 12px 14px; }
 .goal-proposals #proposal-status:empty { display: none; }
@@ -608,4 +614,36 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
   .pending-operations summary { min-height: 44px; }
   button.goal-answer-label { min-height: 44px; }
   .jump-to-latest { inline-size: 44px; block-size: 44px; }
+}
+
+.conversation-turn-status {
+  align-self: flex-start;
+  max-width: 100%;
+  padding: 5px 9px;
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  background: var(--paper);
+}
+.conversation-turn-events { margin: 0; padding: 0; list-style: none; }
+.conversation-turn-events li { display: flex; gap: 8px; }
+.conversation-turn-events time { font-variant-numeric: tabular-nums; }
+.response-indicator, .response-indicator-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.response-indicator-dots > span {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: currentColor;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .response-indicator-dots > span { animation: director-response-dot 1.2s ease-in-out infinite; }
+  .response-indicator-dots > span:nth-child(2) { animation-delay: 150ms; }
+  .response-indicator-dots > span:nth-child(3) { animation-delay: 300ms; }
+}
+@keyframes director-response-dot {
+  0%, 60%, 100% { transform: translateY(0); opacity: .45; }
+  30% { transform: translateY(-3px); opacity: 1; }
 }

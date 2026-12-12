@@ -3,21 +3,36 @@ import type { TaskRecord, TasksFileData } from '../infra/task/schema.js';
 import { randomUUID } from 'node:crypto';
 import { RemoteAssignmentSchema } from '../core/worker-pool/remoteProtocol.js';
 
-const { inspect } = vi.hoisted(() => ({ inspect: vi.fn() }));
+const { inspect, readStat } = vi.hoisted(() => ({ inspect: vi.fn(), readStat: vi.fn() }));
+const bootId = '01234567-1234-1234-1234-0123456789ab';
+const linuxBirth = `linux-start-v3:${bootId}:456`;
+function linuxStat(pid: number, ticks: string): string {
+  return `${pid} (worker ) name) S ${Array<string>(18).fill('0').join(' ')} ${ticks}`;
+}
 vi.mock('node:child_process', async (importOriginal) => ({
   ...await importOriginal<typeof import('node:child_process')>(),
   execFileSync: inspect,
 }));
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return { ...actual, readFileSync: (...args: Parameters<typeof actual.readFileSync>) => {
+    const path = String(args[0]);
+    if (path === '/proc/sys/kernel/random/boot_id') return '01234567-1234-1234-1234-0123456789ab';
+    if (path.startsWith('/proc/')) return readStat(path);
+    return Reflect.apply(actual.readFileSync, undefined, args);
+  } };
+});
 
 beforeEach(() => {
   vi.resetModules();
   inspect.mockReset().mockReturnValue('Mon Oct  5 12:00:00 2026\n');
+  readStat.mockReset().mockImplementation((path: string) => linuxStat(Number(path.split('/')[2]), '456'));
   vi.stubGlobal('process', { ...process, platform: 'linux' });
   vi.spyOn(process, 'kill').mockReturnValue(true);
 });
 
 describe('interrupted task recovery outside the update lock', () => {
-  const birthTime = 'Mon Oct  5 12:00:00 2026';
+  const birthTime = linuxBirth;
   let state: TasksFileData;
   let store: import('../infra/task/store.js').TaskStore;
   let lifecycle: import('../infra/task/taskLifecycleService.js').TaskLifecycleService;
@@ -48,7 +63,7 @@ describe('interrupted task recovery outside the update lock', () => {
     expect(lifecycle.failInterruptedRunningTasks(undefined, onRecovered)).toBe(0);
 
     expect(store.read).toHaveBeenCalledOnce();
-    expect(inspect).toHaveBeenCalledTimes(1);
+    expect(readStat).toHaveBeenCalledTimes(1);
     expect(store.update).not.toHaveBeenCalled();
     expect(state).toEqual(before);
     expect(onRecovered).not.toHaveBeenCalled();
@@ -65,22 +80,22 @@ describe('interrupted task recovery outside the update lock', () => {
     expect(lifecycle.failInterruptedRunningTasks()).toBe(0);
     expect(state).toEqual(original);
     expect(store.update).not.toHaveBeenCalled();
-    expect(inspect).not.toHaveBeenCalled();
+    expect(readStat).not.toHaveBeenCalled();
   });
 
   it('checks owners before updating and notifies only after saving the recovered task', () => {
-    inspect.mockReturnValue('different birth time');
+    readStat.mockImplementation((path: string) => linuxStat(Number(path.split('/')[2]), '457'));
     const update = vi.mocked(store.update).getMockImplementation()!;
     let inUpdate = false;
     vi.mocked(store.update).mockImplementationOnce((mutator) => {
-      expect(inspect).toHaveBeenCalledTimes(1);
+      expect(readStat).toHaveBeenCalledTimes(1);
       inUpdate = true;
       try { return update(mutator); }
       finally { inUpdate = false; }
     });
-    inspect.mockImplementation(() => {
+    readStat.mockImplementation((path: string) => {
       expect(inUpdate).toBe(false);
-      return 'different birth time';
+      return linuxStat(Number(path.split('/')[2]), '457');
     });
     vi.mocked(process.kill).mockImplementation(() => {
       expect(inUpdate).toBe(false);
@@ -94,7 +109,7 @@ describe('interrupted task recovery outside the update lock', () => {
     expect(lifecycle.failInterruptedRunningTasks(undefined, onRecovered)).toBe(1);
 
     expect(store.update).toHaveBeenCalledOnce();
-    expect(inspect).toHaveBeenCalledTimes(1);
+    expect(readStat).toHaveBeenCalledTimes(1);
     expect(process.kill).toHaveBeenCalledTimes(1);
     expect(state.tasks[0]).toMatchObject({ status: 'failed', owner_pid: null, owner_start_time: null,
       failure: { error: expect.stringContaining('interrupted') }, completed_at: expect.any(String) });
@@ -106,7 +121,7 @@ describe('interrupted task recovery outside the update lock', () => {
     if (field === 'status') {
       state = { tasks: [{ ...original, owner_pid: null, owner_start_time: null }] };
     }
-    inspect.mockReturnValue('different birth time');
+    readStat.mockImplementation((path: string) => linuxStat(Number(path.split('/')[2]), '457'));
     const onRecovered = vi.fn();
     let changed: TaskRecord;
     vi.mocked(store.update).mockImplementationOnce((mutator) => {
@@ -137,14 +152,13 @@ describe('interrupted task recovery outside the update lock', () => {
       { ...original, name: 'other-goal', owner_pid: 34567, goal_id: '650e8400-e29b-41d4-a716-446655440001' },
       { ...original, name: 'pending', status: 'pending', started_at: null, owner_pid: null, owner_start_time: null },
     ] };
-    inspect.mockReturnValue('different birth time');
+    readStat.mockImplementation((path: string) => linuxStat(Number(path.split('/')[2]), '457'));
     lifecycle = new TaskLifecycleService('/project', store.getTasksFilePath(), store, undefined, scope === 'goalTasksOnly');
 
     expect(lifecycle.failInterruptedRunningTasks(scope === 'goalId' ? goalId : undefined)).toBe(scope === 'goalId' ? 1 : 2);
 
-    expect(inspect.mock.calls.map((call) => call[1])).toEqual(scope === 'goalId'
-      ? [['-o', 'lstart=', '-p', '12345']]
-      : [['-o', 'lstart=', '-p', '12345'], ['-o', 'lstart=', '-p', '34567']]);
+    expect(readStat.mock.calls.map(([path]) => path)).toEqual(scope === 'goalId'
+      ? ['/proc/12345/stat'] : ['/proc/12345/stat', '/proc/34567/stat']);
     expect(state.tasks.map(({ status }) => status)).toEqual(scope === 'goalId'
       ? ['failed', 'running', 'running', 'pending'] : ['failed', 'running', 'failed', 'pending']);
   });
@@ -155,7 +169,50 @@ afterEach(() => {
 });
 
 describe('ordinary task owner process identity', () => {
+  it.each([
+    ['linux', linuxBirth, linuxBirth, false],
+    ['linux', linuxBirth, `linux-start-v3:${bootId}:457`, true],
+    ['linux', 'Mon Oct  5 12:00:00 2026', linuxBirth, false],
+    ['linux', linuxBirth, undefined, false],
+    ['linux', undefined, linuxBirth, false],
+    ['darwin', 'Mon Oct  5 12:00:00 2026', 'Mon Oct  5 12:00:01 2026', true],
+    ['darwin', 'Mon Oct  5 12:00:00 2026', 'Mon Oct  5 12:00:00 2026', false],
+    ['darwin', 'unknown', 'Mon Oct  5 12:00:00 2026', false],
+    ['darwin', 'Mon Oct  5 12:00:00 2026\n', 'Mon Oct  5 12:00:01 2026', false],
+    ['win32', 'stored', 'different', false],
+  ] as const)('proves a task identity mismatch on %s only for comparable values (%s, %s)', async (platform, recorded, current, expected) => {
+    vi.stubGlobal('process', { ...process, platform });
+    const { hasTaskProcessIdentityMismatch } = await import('../infra/task/taskProcessIdentity.js');
+    expect(hasTaskProcessIdentityMismatch(recorded === undefined ? undefined : { startTime: recorded },
+      current === undefined ? undefined : { startTime: current })).toBe(expected);
+  });
+
+  it('uses boot ID and start ticks for Linux task identities across a clock correction', async () => {
+    const { getTaskProcessIdentity, getSelfTaskProcessIdentity } = await import('../infra/task/taskProcessIdentity.js');
+    expect(getSelfTaskProcessIdentity()).toEqual({ startTime: linuxBirth });
+    expect(getTaskProcessIdentity(12345)).toEqual({ startTime: linuxBirth });
+    inspect.mockReturnValue('Mon Oct  5 11:00:00 2026');
+    expect(getTaskProcessIdentity(12345)).toEqual({ startTime: linuxBirth });
+    expect(getSelfTaskProcessIdentity()).toEqual({ startTime: linuxBirth });
+  });
+
+  it.each(['Mon Oct  5 11:00:00 2026', 'unknown', `linux-start-v3:${bootId}:18446744073709551616`])(
+    'does not recover a live Linux owner from an incomparable recorded identity %s', async (recorded) => {
+      const { isStaleRunningTask } = await import('../infra/task/process.js');
+      expect(isStaleRunningTask(12345, recorded)).toBe(false);
+    });
+
+  it.each(['12345 (worker S 0', linuxStat(12346, '456'), linuxStat(12345, '-1'), linuxStat(12345, '18446744073709551616')])(
+    'does not recover a live owner from malformed proc stat %s', async (stat) => {
+      readStat.mockReturnValue(stat);
+      const { getTaskProcessIdentity } = await import('../infra/task/taskProcessIdentity.js');
+      const { isStaleRunningTask } = await import('../infra/task/process.js');
+      expect(getTaskProcessIdentity(12345)).toBeUndefined();
+      expect(isStaleRunningTask(12345, linuxBirth)).toBe(false);
+    });
+
   it('normalizes the inspector locale and timezone', async () => {
+    vi.stubGlobal('process', { ...process, platform: 'darwin' });
     const { getTaskProcessIdentity } = await import('../infra/task/taskProcessIdentity.js');
     expect(getTaskProcessIdentity(12345)).toEqual({ startTime: 'Mon Oct  5 12:00:00 2026' });
     expect(inspect).toHaveBeenCalledWith('ps', ['-o', 'lstart=', '-p', '12345'],
@@ -167,14 +224,14 @@ describe('ordinary task owner process identity', () => {
 
   it('keeps the existing central lock inspector and its cache separate', async () => {
     vi.stubGlobal('process', { ...process, platform: 'darwin' });
-    inspect.mockReturnValueOnce('Mon Oct  5 12:00:00 2026\n').mockReturnValueOnce('task identity');
+    inspect.mockReturnValueOnce('Mon Oct  5 12:00:00 2026\n').mockReturnValueOnce('Mon Oct  5 12:00:01 2026');
     const { getSelfProcessIdentity } = await import('../infra/task/process.js');
     const { getSelfTaskProcessIdentity } = await import('../infra/task/taskProcessIdentity.js');
     const lockIdentity = { startTime: 'darwin-start-v2:1791201600' };
     expect(getSelfProcessIdentity()).toEqual(lockIdentity);
-    expect(getSelfTaskProcessIdentity()).toEqual({ startTime: 'task identity' });
+    expect(getSelfTaskProcessIdentity()).toEqual({ startTime: 'Mon Oct  5 12:00:01 2026' });
     expect(getSelfProcessIdentity()).toEqual(lockIdentity);
-    expect(getSelfTaskProcessIdentity()).toEqual({ startTime: 'task identity' });
+    expect(getSelfTaskProcessIdentity()).toEqual({ startTime: 'Mon Oct  5 12:00:01 2026' });
     expect(inspect).toHaveBeenCalledTimes(2);
     expect(inspect.mock.calls[0]?.[0]).toBe('/bin/ps');
     expect(inspect.mock.calls[1]?.[0]).toBe('ps');
@@ -182,12 +239,12 @@ describe('ordinary task owner process identity', () => {
 
   it('preserves a live owner with the same recorded birth time', async () => {
     const { isStaleRunningTask } = await import('../infra/task/process.js');
-    expect(isStaleRunningTask(12345, 'Mon Oct  5 12:00:00 2026')).toBe(false);
+    expect(isStaleRunningTask(12345, linuxBirth)).toBe(false);
   });
 
   it('recovers an interrupted task when the live PID has a different birth time', async () => {
     const { isStaleRunningTask } = await import('../infra/task/process.js');
-    expect(isStaleRunningTask(12345, 'Thu Jan  1 00:00:00 1970')).toBe(true);
+    expect(isStaleRunningTask(12345, `linux-start-v3:${bootId}:455`)).toBe(true);
   });
 
   it('preserves a live legacy owner without a recorded identity', async () => {
@@ -197,10 +254,10 @@ describe('ordinary task owner process identity', () => {
   });
 
   it.each(['empty', 'error'])('preserves a live owner when inspection returns %s', async (result) => {
-    if (result === 'empty') inspect.mockReturnValue('');
-    else inspect.mockImplementation(() => { throw new Error('ps unavailable'); });
+    if (result === 'empty') readStat.mockReturnValue('');
+    else readStat.mockImplementation(() => { throw new Error('proc unavailable'); });
     const { isStaleRunningTask } = await import('../infra/task/process.js');
-    expect(isStaleRunningTask(12345, 'stored birth')).toBe(false);
+    expect(isStaleRunningTask(12345, linuxBirth)).toBe(false);
   });
 
   it('preserves a live owner on an unsupported platform', async () => {

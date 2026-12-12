@@ -33,6 +33,7 @@ import { useConversationSkillCompletion } from '../tui/useConversationSkillCompl
 import { prepareSkillSubmission } from '../tui/skillSubmission.js';
 import { TranscriptView, type TranscriptEntry } from '../tui/TranscriptEntryView.js';
 import { StatusLine } from '../tui/StatusLine.js';
+import { layoutShortcutHints, ShortcutHints } from '../tui/ShortcutHints.js';
 import { applyEditorKey, createEditorState, rememberEditorText, type EditorState } from '../tui/editorState.js';
 import { FALLBACK_USER_MESSAGE_COLORS } from '../tui/terminalColors.js';
 import { toDisplayText, toSingleLineText } from '../tui/displayText.js';
@@ -513,9 +514,6 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
   const inputHint = getLabel(selectingSummary && summaryApproval.issueChoice !== null ? 'manager.summary.issueHint' : selectingSummary
     ? (busy ? 'manager.summaryInputHintWorking' : 'manager.summaryInputHint')
     : 'manager.inputHint', lang);
-  const hintSeparator = selectingSummary ? ' / ' : '  ';
-  const hintItems = inputHint.split(hintSeparator).map((item, index, items) =>
-    item + (index < items.length - 1 ? hintSeparator : ''));
   const statusDetails = getLabel('manager.counts', lang, {
     goals: String(goals.filter((goal) => isGoalSelectionCandidate('abort', goal) && !goal.awaitingHumanMerge).length),
     awaiting: String(goals.filter((goal) => isGoalSelectionCandidate('abort', goal) && goal.awaitingHumanMerge).length),
@@ -536,21 +534,11 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     ...(state?.interrupted ? [getLabel('manager.conversation.interrupted', lang)] : []),
   ];
   const epicNoticeLines = epicsOpen ? noticeMessages.flatMap((text) => layoutQuestionBody(text, statusWidth)) : [];
-  const epicFooterLines: string[] = [];
-  if (epicsOpen) {
-    let line = '';
-    for (const item of hintItems) {
-      if (line !== '' && measureWidth(line + item) > statusWidth) {
-        epicFooterLines.push(...layoutQuestionBody(line, statusWidth));
-        line = '';
-      }
-      line += item;
-    }
-    epicFooterLines.push(...layoutQuestionBody(line, statusWidth));
-  }
+  const showShortcuts = discussion !== null || (!questionInput && selection.selection?.kind !== 'answer');
+  const shortcuts = layoutShortcutHints(discussion !== null ? getLabel('manager.discussionHint', lang) : inputHint, statusWidth);
   // Reserve dialog/prompt borders, status/footer rows and Ink's final line break.
   const epicChromeRows = 2 + epicTitleLines.length + epicHintLines.length + epicNoticeLines.length
-    + 1 + 2 + epicFooterLines.length + (splitStatus ? 2 : 1) + 1;
+    + 1 + 2 + shortcuts.height + (splitStatus ? 2 : 1) + 1;
   const minimumEpicRows = epics.navigation?.kind === 'list' ? 2 : 1;
   const epicPromptRows = Math.max(1, Math.min(MAX_VISIBLE_ROWS,
     epicsOpen ? layoutPromptRows(visibleEditor.text, visibleEditor.cursor, contentWidth).rows.length : MAX_VISIBLE_ROWS,
@@ -565,18 +553,8 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
     ...(hiddenQueued > 0 ? [getLabel('tui.ui.queuedMore', lang, { count: String(hiddenQueued) })] : [])].join('  ');
   const promptRows = Math.min(MAX_VISIBLE_ROWS, layoutPromptRows(visibleEditor.text, visibleEditor.cursor, contentWidth).rows.length);
   const completionRows = conversationInput ? Math.min(3, slashCompletion.completions.length) : 0;
-  let hintRows = 1;
-  let hintRowWidth = 0;
-  for (const item of hintItems) {
-    const width = measureWidth(item);
-    if (hintRowWidth > 0 && hintRowWidth + width > statusWidth) {
-      hintRows++;
-      hintRowWidth = 0;
-    }
-    hintRowWidth += width;
-  }
   const toolContentHeight = epicsOpen || selection.selection !== null || answerTarget !== null || abortTarget !== null ? 0
-    : Math.max(0, (rows ?? 24) - promptRows - 2 - completionRows - 1 - hintRows - queueRows
+    : Math.max(0, (rows ?? 24) - promptRows - 2 - completionRows - 1 - (showShortcuts ? shortcuts.height : 0) - queueRows
       - (splitStatus ? 2 : 1) - (summaryVisible ? summaryDialogRows(statusWidth, lang) : 0) - Number(discussion !== null) - Number(proposalAttachment !== null)
       - Number(snapshot.connection !== 'connected') - Number(snapshot.readStatus !== 'complete') - Number(state?.interrupted === true));
   const toolHeight = tools.height(toolContentHeight);
@@ -647,11 +625,7 @@ export function ManagerView({ cwd, lang, client, initialDiagnostics, onExit, ass
       completionIndex={slashCompletion.completionIndex}
       maxVisibleCompletions={3}
       disabled={epicsOpen || selection.selection !== null || abortTarget !== null || selectingSummary} />
-    {discussion !== null ? <Text dimColor>{getLabel('manager.discussionHint', lang)}</Text>
-      : questionInput || selection.selection?.kind === 'answer' ? null
-      : epicsOpen ? <Text dimColor wrap="truncate-end">{epicFooterLines.join('\n')}</Text> : <Box flexWrap="wrap">{hintItems.map((item) =>
-      <Box key={item} width={measureWidth(item)} flexShrink={0}><Text dimColor>{item}</Text></Box>,
-    )}</Box>}
+    {showShortcuts && <ShortcutHints rows={shortcuts.rows} />}
     <Box flexDirection={splitStatus ? 'column' : 'row'} width={statusWidth}>
       <Box width={headingWidth} flexShrink={0}><Text dimColor wrap="truncate-middle">{assignmentHeading}</Text></Box>
       <Text dimColor wrap="truncate-end">{splitStatus ? statusDetails : ` | ${statusDetails}`}</Text>

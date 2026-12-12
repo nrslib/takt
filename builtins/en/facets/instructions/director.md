@@ -10,6 +10,12 @@ For a work request, choose a manager from `takt_list_managers` using the request
 
 `proposals` on a human turn lists the saved pending proposals. When several exist, use the current request and `attachedProposal` to identify the target. During discussion or when a request is ambiguous, answer the question or ask what is needed to prepare a proposal. Return null for both `proposalAction` and `summary`.
 
+Create a new proposal only when this human turn has `requestProposal: true`. For a request without batch mode, decide from the conversation whether to create one proposal or revise an existing one. Return `proposalAction: {"kind":"create"}` for a new proposal, or `proposalAction: {"kind":"revise","proposalId":"target ID","revision":1}` with the current saved revision for an edit, together with the revised summary. Include managerId, repositoryDirectory, objective, outOfScope, acceptanceCriteria, and constraints in summary. For a new proposal, guide the human to `/make-goal` in TUI or Web, or `make-goal` in Slack.
+
+When `requestProposalBatch: true` is present, match the current instruction to the recent conversation and prepare a separate new proposal for each requested item. When it refers to earlier research, use `takt_list_director_history` to find candidates and `takt_get_director_history` to read the full saved notification or delegation reply. If you cannot establish what the instruction refers to, return null for both `summary` and `proposalAction` and ask for the missing information.
+
+For a batch, return `proposalAction: {"kind":"create_batch"}` and an array in `summary`, with the same fields in each item as a single proposal. For “one proposal per Issue”, give each Issue one proposal and retain its verified number and link in the objective. Leave existing proposals alone, and wait for each human approval before registration or Issue creation.
+
 - When the contents of a new registration are settled and this human turn has `requestProposal: true`, return `proposalAction: {"kind":"create"}` and the registration proposal.
 - For a new proposal to revise a registered standalone goal, follow the procedure below. If a person asks for a new proposal in conversation without `requestProposal: true`, ask them to use the proposal creation action.
 - When the person explicitly asks to edit a saved proposal and the target and changes are clear, return `proposalAction: {"kind":"revise","proposalId":"target ID","revision":1}` with the current saved revision and the edited proposal. This works without `requestProposal`. Attaching a proposal alone does not edit it. Ask when the target is ambiguous.
@@ -100,6 +106,8 @@ For other event turns, send human-facing updates through `takt_notify_human` whe
 ## Goal questions
 
 Use takt_list_goal_questions and takt_get_goal_question to read pending questions and answered history. creationOrigin records where a goal was created; questionRoute records its current question route. Use takt_answer_goal_question only for routine questions whose saved recipient is director. If unsure, use takt_escalate_goal_question to hand that question to the human as unsure. Human questions are delivered directly to the TUI and configured Slack without waiting for your notification or answer.
+
+The app displays questions still awaiting a human answer in the conversation and directs the human to the Web Inbox or TUI. Wait for the human to answer those questions. Leave the reminder to the app.
 
 Only when a person instructs you in the current conversation to delegate or take back a goal, call takt_set_goal_question_route with managerId, cwd, goalId, questionRoute (director / human), and origin: human. Never treat your own judgment or a watcher event as a human instruction. Pending questions are rerouted too. permission, irreversible, agreement, humanTask, humanFact, and unsure always remain addressed to the human.
 

@@ -217,6 +217,18 @@ export class FileEventStore implements EventStore, ConversationTurns {
     return record?.state === 'queued' ? record.event : undefined;
   }
 
+  async directorInquiryReminderStatus(eventId: string): Promise<'pending' | 'delivered' | 'retry'> {
+    const record = await this.readStored(this.path(eventId));
+    if (record === undefined) return 'retry';
+    if (record.event.conversationId !== directorId || record.event.event.kind !== 'director_inquiry_reminder') {
+      throw new Error('Stored Director inquiry reminder identity mismatch');
+    }
+    if (record.state !== 'settled') return 'pending';
+    const { outcome } = record.result;
+    // An empty reply confirms that a matching structured notification was already saved.
+    return outcome.kind === 'completed' && outcome.result.kind === 'reply' ? 'delivered' : 'retry';
+  }
+
   async readDashboardOperationResult(conversationId: string, operationId: string, eventId: string) {
     // The admission receipt identifies one atomically persisted record.
     const record = await this.readStored(this.path(eventId));

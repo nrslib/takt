@@ -68,10 +68,11 @@ export class WatchObservations {
   async changed(target: WatchTarget, observation: Extract<WatchObservation, { kind: 'director_state_changed' }>, settled = false): Promise<void> {
     const key = createHash('sha256').update(JSON.stringify([target.conversationId, target.targetId, observation.kind])).digest('hex');
     let record = await this.records.read(key);
+    if (record !== undefined && !record.accepted) record = await this.acceptChange(key, record);
     const previous = record?.input?.event;
     if (previous?.kind !== 'watch_observation' || previous.observation.generation !== observation.generation) {
       const episode = (record?.episode ?? 0) + 1;
-      const id = `watch-${key}-${episode}`;
+      const id = 'watch-' + key + '-' + episode;
       const quiet = record === undefined && settled;
       record = { episode, active: !quiet, accepted: quiet, input: {
         eventId: id, requestId: id, conversationId: target.conversationId, source: 'watcher',
@@ -79,11 +80,17 @@ export class WatchObservations {
       } };
       await this.records.write(key, record);
     }
-    if (record === undefined || record.input === null) throw new Error('Missing state change event');
-    if (record.accepted) return;
+    if (record === undefined) throw new Error('Missing state change event');
+    if (!record.accepted) await this.acceptChange(key, record);
+  }
+
+  private async acceptChange(key: string, record: WatchRecord): Promise<WatchRecord> {
+    if (record.input === null) throw new Error('Missing state change event');
     const admission = await this.ingress.accept(record.input);
-    if (admission.kind === 'rejected') throw new Error(`State change admission rejected: ${admission.reason}`);
-    await this.records.write(key, { ...record, accepted: true });
+    if (admission.kind === 'rejected') throw new Error('State change admission rejected: ' + admission.reason);
+    const accepted = { ...record, accepted: true };
+    await this.records.write(key, accepted);
+    return accepted;
   }
 
   evidence(target: WatchTarget): { targetId: string; generation: string; observedAt: string } {

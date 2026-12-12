@@ -15,7 +15,7 @@ export type ConversationDisplayAssignment = ManagerAssignment | { readonly kind:
 export type ProposalReference = { proposalId: string; revision: number };
 
 export type ConversationCommand =
-  | { kind: 'message'; text: string; display?: boolean; requestProposal?: boolean; inheritAgentOverrides?: true; imageAttachmentIds?: string[]; proposalReference?: ProposalReference }
+  | { kind: 'message'; text: string; display?: boolean; requestProposal?: boolean; requestProposalBatch?: true; inheritAgentOverrides?: true; imageAttachmentIds?: string[]; proposalReference?: ProposalReference }
   | { kind: 'approve_summary'; proposalId: string; revision: number; conversationId: string; requirePending?: boolean; createIssue?: boolean }
   | { kind: 'verify_summary_quint'; proposalId: string; revision: number; conversationId: string; inheritAgentOverrides?: true }
   | { kind: 'dismiss_summary'; proposalId: string; revision: number; conversationId: string }

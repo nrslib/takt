@@ -359,7 +359,7 @@ it('updates an existing Slack question through promotion and return and rejects 
   } finally { await port.close(); }
 });
 
-it.each(['CSV', 'make-goal', '/make-goal'])('delivers a human inquiry to Director Slack and saves %s as an answer', async (text) => {
+it.each(['CSV', 'make-goal', '/make-goal', '/make-goal one per Issue'])('delivers a human inquiry to Director Slack and saves %s as an answer', async (text) => {
   const { port, input, client, read } = fixture();
   const notice: Extract<PortOutput, { kind: 'inquiry' }> = { kind: 'inquiry',
     target: { goalId: '550e8400-e29b-41d4-a716-446655440000', repositoryDirectory: '/assigned' },
@@ -558,15 +558,17 @@ it('binds Slack speech to the daemon conversation and preserves the original mes
   expect(input.detach).toHaveBeenCalledExactlyOnceWith('attachment');
 });
 
-it.each(['ja', 'en'] as const)('requests a Director proposal only for a standalone make-goal message in Slack (%s)', async (lang) => {
+it.each(['ja', 'en'] as const)('distinguishes single, batch and quoted Director make-goal requests in Slack (%s)', async (lang) => {
   const { port, input } = fixture(lang);
   try {
-    for (const text of ['`make-goal`', '> make-goal', 'make-goal please', '  make-goal  ', '/make-goal']) await port.receive(endpoint, text);
+    for (const text of ['`make-goal`', '> make-goal', 'make-goals please', 'make-goal one per Issue', '/make-goal one per Issue', '  make-goal  ', '/make-goal']) await port.receive(endpoint, text);
 
     expect(input.submit.mock.calls.map(([submission]) => submission.command)).toEqual([
       { kind: 'message', text: '`make-goal`' },
       { kind: 'message', text: '> make-goal' },
-      { kind: 'message', text: 'make-goal please' },
+      { kind: 'message', text: 'make-goals please' },
+      { kind: 'message', text: 'make-goal one per Issue', requestProposal: true, requestProposalBatch: true },
+      { kind: 'message', text: '/make-goal one per Issue', requestProposal: true, requestProposalBatch: true },
       { kind: 'message', text: getLabel('director.goalProposalRequest', lang), display: false, requestProposal: true },
       { kind: 'message', text: getLabel('director.goalProposalRequest', lang), display: false, requestProposal: true },
     ]);

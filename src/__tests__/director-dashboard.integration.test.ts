@@ -1,6 +1,7 @@
 import { createElement } from 'react';
 import { render } from 'ink-testing-library';
 import { DirectorView } from '../features/director/DirectorView.js';
+import { directorNotificationTargetPrefix } from '../features/director/notificationDisplay.js';
 import type { AssistantCliOverrides } from '../core/config/provider-resolution.js';
 import type { TurnResult } from '../core/daemon/messages.js';
 import { buildRunPaths, buildRunPathsFromRunsDirectory } from '../core/workflow/run/run-paths.js';
@@ -14,6 +15,10 @@ import { createHash, randomUUID } from 'node:crypto';
 import { afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { stringify } from 'yaml';
 import { z } from 'zod/v4';
+import { DirectorInquiryReminders } from '../features/daemon/directorInquiryReminders.js';
+import { FileDaemonWatchSource } from '../features/daemon/watchSource.js';
+import { WatchObservations } from '../features/daemon/watchers/observations.js';
+import { FileWatchRecords } from '../infra/daemon/watchRecords.js';
 import { createConversationIpcServer } from '../features/daemon/conversationIpcServer.js';
 import { connectConversationIpc, DIRECTOR_HELLO_ID } from '../features/daemon/conversationReadiness.js';
 import * as conversationFrames from '../features/daemon/conversationFrames.js';
@@ -30,7 +35,7 @@ import { DirectorConversations } from '../features/web-ui/director-conversations
 import { DirectorDashboard } from '../features/web-ui/director-dashboard.js';
 import * as runStore from '../features/web-ui/run-store.js';
 import { registerProject } from '../infra/config/global/projectRegistry.js';
-import { createWorkspace } from '../infra/config/global/workspaceRegistry.js';
+import { createWorkspace, removeWorkspaceRepository } from '../infra/config/global/workspaceRegistry.js';
 import { getGlobalConfigDir } from '../infra/config/paths.js';
 import { saveGlobalConfig } from '../infra/config/global/globalConfig.js';
 import { conversationId } from '../infra/conversations/identity.js';
@@ -41,7 +46,7 @@ import { GoalStore } from '../infra/goals/store.js';
 import { FileEventStore } from '../infra/daemon/eventStore.js';
 import { readDaemonOwner, writeDaemonOwner, type DaemonOwner } from '../infra/daemon/owner.js';
 import { readProcessOwner } from '../infra/daemon/process.js';
-import { DaemonNotifications } from '../infra/daemon/notifications.js';
+import { DaemonNotifications, managerResultNotificationId } from '../infra/daemon/notifications.js';
 import { DirectorManagerStateStore } from '../infra/director/managerState.js';
 import { conversationDaemon } from './helpers/conversation-daemon.js';
 import { deferred, humanTurnText } from './helpers/daemon-turn.js';
@@ -75,10 +80,13 @@ let token: string;
 let clients: ConversationIpcClient[];
 let dispatcher: TaskDispatcher;
 let executionGate: Promise<void> | undefined;
+let lastPrompt: string | undefined;
 let remoteGeneration: string;
 type TurnOutput = Awaited<ReturnType<PreparedConversationRuntime['executor']['execute']>>;
+let executeDirectorEvent: PreparedConversationRuntime['executor']['execute'] | undefined;
 const proposalResponses = new Map<string, Pick<TurnOutput, 'summary' | 'proposalAction'>>();
 const prompted = vi.fn<(text: string) => void>();
+const proposalBatchMode = vi.fn<(flags: { modelMode?: true; promptMode?: true }) => void>();
 const receivedImages = vi.fn<(images: Buffer[]) => void>();
 const clipboardPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a2ioAAAAASUVORK5CYII=', 'base64');
 const executed = vi.fn<(model: string | undefined, sessionId: string | undefined) => void>();
@@ -94,9 +102,12 @@ beforeEach(async () => {
   clients = [];
   executed.mockClear();
   prompted.mockClear();
+  proposalBatchMode.mockClear();
   receivedImages.mockClear();
   proposalResponses.clear();
   executionGate = undefined;
+  lastPrompt = undefined;
+  executeDirectorEvent = undefined;
   remoteGeneration = randomUUID();
   repository = join(directory, 'project');
   alternateRepository = join(directory, 'alternate');
@@ -109,12 +120,20 @@ beforeEach(async () => {
       provider: 'mock', model: overrides?.model ?? null, language: 'ja', contextKey: overrides?.model ?? 'test',
       executor: { async execute(input) {
         executed(overrides?.model, input.sessionId);
+        lastPrompt = input.prompt;
         await executionGate;
         if (input.imageAttachments !== undefined) receivedImages(await Promise.all(input.imageAttachments.map(({ path }) => readFile(path))));
+        if (input.eventTurn === true && executeDirectorEvent !== undefined) return executeDirectorEvent(input);
         const humanText = humanTurnText(input.prompt);
         prompted(humanText);
         const text = humanText.split('\n').at(-1);
-        return { message: `応答 ${text}`, summary: null, ...proposalResponses.get(text ?? ''),
+        const draft = proposalResponses.get(text ?? '');
+        if (draft?.proposalAction?.kind === 'create_batch') {
+          const body = z.object({ requestProposalBatch: z.literal(true).optional() })
+            .parse(JSON.parse(input.prompt.slice(input.prompt.lastIndexOf('\n\n') + 2)));
+          proposalBatchMode({ modelMode: input.directorProposalBatch, promptMode: body.requestProposalBatch });
+        }
+        return { message: `応答 ${text}`, summary: null, ...draft,
           sessionId: 'test', assignment: input.assignment };
       } },
     }),
@@ -741,10 +760,14 @@ it('uses a dedicated proposal creation command and saves the empty redisplay rep
     const creation = await api('commands', { kind: 'create-proposal' });
     expect(creation.status, await creation.clone().text()).toBe(202);
     expect(submit).toHaveBeenLastCalledWith(expect.objectContaining({ command: { ...expected, inheritAgentOverrides: true } }));
+    const creationId = z.object({ operationId: z.uuid() }).parse(await creation.json()).operationId;
     await fixture.settled();
-    const literal = await api('commands', { kind: 'message', target: 'director', text: '/make-goal' });
-    expect(literal.status, await literal.clone().text()).toBe(202);
-    expect(submit).toHaveBeenLastCalledWith(expect.objectContaining({ command: { kind: 'message', text: '/make-goal', inheritAgentOverrides: true } }));
+    expect((await json('state?target=director')).conversation.messages).toContainEqual(expect.objectContaining({
+      id: creationId, role: 'user', text: expected.text,
+    }));
+    const typed = await api('commands', { kind: 'message', target: 'director', text: '/make-goal' });
+    expect(typed.status, await typed.clone().text()).toBe(202);
+    expect(submit).toHaveBeenLastCalledWith(expect.objectContaining({ command: { ...expected, inheritAgentOverrides: true } }));
     await fixture.settled();
     const redisplay = await api('commands', { kind: 'message', target: 'director', text });
     expect(redisplay.status).toBe(202);
@@ -760,6 +783,119 @@ it('uses a dedicated proposal creation command and saves the empty redisplay rep
   } finally {
     submit.mockRestore();
   }
+});
+
+it.each(['Web composer', 'Web command', 'TUI'] as const)('saves six independent Director proposals in one %s request without overwriting an existing draft', async (port) => {
+  const request = '/make-goal おすすめを1 Issueにつき1案';
+  const managerId = conversationId(manager(repository));
+  const summary = { managerId, repositoryDirectory: repository, objective: 'Existing draft',
+    acceptanceCriteria: ['The result is observable'], constraints: [], outOfScope: [] };
+  const issues = [2215, 2218, 2212, 2201, 2200, 2206];
+  const summaries = issues.map((issue) => ({
+    ...summary, title: `Issue #${issue}: Fix the fixture`,
+    objective: `Fix Issue #${issue}: https://github.com/example/project/issues/${issue}`,
+  }));
+  const tui = await openTui(director);
+  proposalResponses.set(summary.objective, { summary, proposalAction: { kind: 'create' } });
+  expect(await tui.submit({ kind: 'message', text: summary.objective, requestProposal: true })).toMatchObject({ kind: 'accepted' });
+  await fixture.settled();
+  const before = (await fixture.store.read(conversationId(director)))!.record;
+  expect(before.proposals).toHaveLength(1);
+  proposalResponses.set(request, { summary: null, proposalAction: { kind: 'create_batch', summaries } });
+
+  if (port !== 'TUI') {
+    const accepted = await api('commands', port === 'Web composer'
+      ? { kind: 'create-proposal', comment: 'おすすめを1 Issueにつき1案', clientOperationId: randomUUID() }
+      : { kind: 'message', target: 'director', text: request, clientOperationId: randomUUID() });
+    expect(accepted.status, await accepted.clone().text()).toBe(202);
+    const { operationId } = z.object({ operationId: z.uuid() }).parse(await accepted.json());
+    await fixture.settled();
+    expect((await json('state?target=director')).conversation.messages).toContainEqual(expect.objectContaining({
+      id: operationId, role: 'user', text: request,
+    }));
+  } else {
+    const polling = vi.spyOn(tui, 'refresh').mockResolvedValue(undefined);
+    const app = render(createElement(DirectorView, { client: tui, startedAt: Date.now(), lang: 'en', onExit() {} }));
+    try {
+      app.stdin.write(`\u001b[200~${request}\u001b[201~`);
+      app.stdin.write('\r');
+      await vi.waitFor(() => expect(proposalBatchMode).toHaveBeenCalledOnce());
+      await fixture.settled();
+    } finally {
+      app.unmount();
+      polling.mockRestore();
+    }
+  }
+
+  const { conversation } = await json('state?target=director');
+  const stored = (await fixture.store.read(conversationId(director)))!.record;
+  expect(stored.revision, JSON.stringify(conversation.messages)).toBe(before.revision + 1);
+  expect(stored.proposals[0]).toEqual(before.proposals[0]);
+  expect(stored.proposals.slice(1).map(({ summary: { objective } }) => objective)).toEqual(summaries.map(({ objective }) => objective));
+  expect(stored.proposals.slice(1).map(({ revision }) => revision)).toEqual(issues.map(() => 1));
+  expect(new Set(stored.proposals.map(({ proposalId }) => proposalId)).size).toBe(7);
+  expect(stored.approvals).toEqual(before.approvals);
+  expect(await new GoalStore(repository).list()).toEqual({ goals: [], errors: [] });
+  expect(proposalBatchMode).toHaveBeenCalledExactlyOnceWith({ modelMode: true, promptMode: true });
+  expect((await openTui(director)).getSnapshot().state?.proposals).toEqual(stored.proposals);
+  expect(conversation.proposals.map(({ proposalId, revision }) => ({ proposalId, revision })))
+    .toEqual(stored.proposals.map(({ proposalId, revision }) => ({ proposalId, revision })));
+  const [first, second] = conversation.proposals.slice(1);
+  if (first === undefined || second === undefined) throw new Error('Missing batch proposals');
+  const dismissed = await api('commands', { kind: 'proposal', target: 'director', approve: false, proposalId: first.proposalId, revision: first.revision });
+  expect(dismissed.status).toBe(202);
+  await fixture.settled();
+  const remaining = (await json('state?target=director')).conversation.proposals;
+  expect(remaining.map(({ proposalId }) => proposalId))
+    .toEqual(conversation.proposals.filter(({ proposalId }) => proposalId !== first.proposalId).map(({ proposalId }) => proposalId));
+  expect(remaining).toContainEqual(second);
+});
+
+it('rejects an invalid batch atomically and rejects batch output from ordinary and scoped messages', async () => {
+  const managerId = conversationId(manager(repository));
+  const summary = { managerId, repositoryDirectory: repository, objective: 'Retain this pending proposal',
+    acceptanceCriteria: ['The result is observable'], constraints: [], outOfScope: [] };
+  proposalResponses.set(summary.objective, { summary, proposalAction: { kind: 'create' } });
+  const tui = await openTui(director);
+  expect(await tui.submit({ kind: 'message', text: summary.objective, requestProposal: true })).toMatchObject({ kind: 'accepted' });
+  await fixture.settled();
+  const before = (await fixture.store.read(conversationId(director)))!.record;
+  const valid = { ...summary, objective: 'New draft' };
+  const goal = await new GoalStore(repository).create(goalRecord());
+  const activeGoal = (await json('state')).inventory.goals.find(({ goalId }) => goalId === goal.id);
+  const existing = before.proposals[0];
+  if (activeGoal === undefined || existing === undefined) throw new Error('Missing scoped fixture');
+  for (const attempt of [
+    { text: '/make-goal invalid second item', batch: true, summaries: [valid, { ...summary, repositoryDirectory: alternateRepository }] },
+    { text: '> /make-goal quoted command', batch: false, summaries: [valid] },
+    { text: '/make-goals similarly named', batch: false, summaries: [valid] },
+    { text: '/make-goal scoped goal', batch: false, summaries: [valid], goal: activeGoal.id },
+    { text: '/make-goal scoped proposal', batch: false, summaries: [valid], proposalReference: { proposalId: existing.proposalId, revision: existing.revision } },
+  ]) {
+    const { batch, summaries, ...input } = attempt;
+    proposalResponses.set(input.text, { summary: null, proposalAction: { kind: 'create_batch', summaries } });
+    const response = await api('commands', { kind: 'message', target: 'director', ...input });
+    expect(response.status, await response.clone().text()).toBe(202);
+    const { operationId } = z.object({ operationId: z.uuid() }).parse(await response.json());
+    await fixture.settled();
+    expect(proposalBatchMode).toHaveBeenLastCalledWith({ modelMode: batch ? true : undefined, promptMode: batch ? true : undefined });
+    const { conversation } = await json('state?target=director');
+    expect(conversation.messages.find(({ id, role }) => id === operationId && role === 'assistant')).toMatchObject({ text: expect.stringMatching(/\S/u) });
+    expect(conversation.messages.find(({ id, role }) => id === operationId && role === 'assistant')).not.toHaveProperty('speech');
+    const current = (await fixture.store.read(conversationId(director)))!.record;
+    expect(current.proposals).toEqual(before.proposals);
+    expect(current.revision).toBe(before.revision);
+  }
+});
+
+it('rejects a Director batch on a legacy IPC connection without submitting a message or single request', async () => {
+  const legacy = useLegacyHello();
+  onTestFinished(() => { legacy.mockRestore(); });
+  const response = await api('commands', { kind: 'message', target: 'director', text: '/make-goal Make a proposal per Issue' });
+  expect(response.status).toBe(409);
+  expect(await response.json()).toMatchObject({ error: expect.stringMatching(/daemon.*一括作成/u) });
+  expect(executed).not.toHaveBeenCalled();
+  expect((await json('state?target=director')).conversation.proposals).toEqual([]);
 });
 
 function useLegacyHello() {
@@ -1199,6 +1335,120 @@ it('paginates the saved user and assistant messages together in groups of ten', 
   expect(expiredPage).toMatchObject({ clearedThrough: afterClear.clearedThrough, messages: [], next: null });
 });
 
+it.each(['current', 'legacy'] as const)('shows saved Director reports in their conversation turns over %s IPC', async (ipcFormat) => {
+  const notifications = new DaemonNotifications(directory);
+  const signal = new AbortController().signal;
+  const directorId = conversationId(director);
+  const managerId = conversationId(manager(repository));
+  const legacySnapshot = new Set<string>();
+  if (ipcFormat === 'legacy') {
+    const displayEvent = z.looseObject({ kind: z.literal('display_event'), event: z.looseObject({ id: z.string() }),
+      directorNotificationRecordedAt: z.string(), directorNotice: z.unknown() });
+    async function* withoutAttribution(items: AsyncIterable<unknown>): AsyncGenerator<unknown> {
+      for await (const item of items) {
+        const parsed = displayEvent.safeParse(item);
+        if (!parsed.success) {
+          yield item;
+          continue;
+        }
+        const { directorNotice: _attribution, ...legacyItem } = parsed.data;
+        legacySnapshot.add(legacyItem.event.id);
+        yield legacyItem;
+      }
+    }
+    const transfer = conversationFrames.conversationTransferFrames;
+    const wire = vi.spyOn(conversationFrames, 'conversationTransferFrames').mockImplementation((id, metadata, purpose, items) =>
+      transfer(id, metadata, purpose, id === directorId && purpose === 'snapshot' ? withoutAttribution(items) : items));
+    onTestFinished(() => { wire.mockRestore(); });
+  }
+  const tui = await openTui(director);
+  await openTui(manager(repository));
+
+  const reportTurn = async (body: string, outcome: 'legacy' | 'completed' | 'failed') => {
+    const target = { managerId, cwd: repository, goalId: randomUUID() };
+    const message = outcome === 'completed' ? directorNotificationTargetPrefix(target) + body : body;
+    const delegationId = randomUUID();
+    const id = managerResultNotificationId(delegationId);
+    executeDirectorEvent = async (input) => {
+      if (outcome !== 'legacy') {
+        expect(await input.requestDaemon?.({ kind: 'notify_director', notificationId: randomUUID(), message,
+          ...(outcome === 'completed' ? { subject: { key: id, state: 'completed', target } } : {}) }))
+          .toMatchObject({ kind: 'notification_saved', notificationId: id });
+      }
+      if (outcome === 'failed') throw new Error('Report processing stopped');
+      return { message: 'Internal Director output', summary: null, sessionId: 'test', assignment: input.assignment };
+    };
+    const eventId = randomUUID();
+    const admitted = await fixture.dispatcher.accept({ eventId, requestId: eventId, conversationId: directorId,
+      source: 'daemon', occurredAt: new Date().toISOString(),
+      event: { kind: 'manager_result', managerId, operationId: delegationId, outcome: 'completed' } });
+    if (admitted.kind !== 'accepted') throw new Error(`Could not admit Manager result: ${JSON.stringify(admitted)}`);
+    await fixture.settled();
+    if (outcome === 'legacy') {
+      await notifications.save({ id, message, turnOperationId: admitted.operationId }, signal);
+    }
+    return { turnId: admitted.operationId, noticeId: id };
+  };
+
+  const legacyText = '**Earlier report**';
+  const { turnId: legacy, noticeId: legacyNotice } = await reportTurn(legacyText, 'legacy');
+  const questionMessages: Array<{ id: string; role: 'user' | 'assistant'; text: string }> = [];
+  for (let index = 1; index <= 5; index++) {
+    const text = `Question ${index}`;
+    const question = await tui.submit({ kind: 'message', text });
+    if (question.kind !== 'accepted') throw new Error(`Could not submit question ${index}`);
+    questionMessages.push({ id: question.operationId, role: 'user', text },
+      { id: question.operationId, role: 'assistant', text: `応答 ${text}` });
+    await fixture.settled();
+  }
+  const completedText = '## Director report\n\n- First finding\n- Second finding';
+  const { turnId: completed, noticeId: completedNotice } = await reportTurn(completedText, 'completed');
+  const failedText = '## Saved before failure\n\nReport findings';
+  const { turnId: failed, noticeId: failedNotice } = await reportTurn(failedText, 'failed');
+  const preparedId = 'prepared-pr-' + 'a'.repeat(64);
+  await notifications.save({ id: preparedId, conversationId: directorId, message: 'Prepared separately' }, signal);
+  const rawId = managerResultNotificationId(randomUUID());
+  await notifications.save({ id: rawId, message: 'Internal Manager output' }, signal);
+  const unmatchedId = managerResultNotificationId(randomUUID());
+  await notifications.save({ id: unmatchedId, message: 'Unmatched report', turnOperationId: randomUUID() }, signal);
+
+  const reopened = await openTui(director);
+  const lastResult = reopened.getSnapshot().items.find((item) => item.kind === 'turn_result' && item.operationId === failed);
+  if (lastResult?.kind !== 'turn_result' || lastResult.result.kind !== 'error') throw new Error('The native turn failure was not recorded');
+  const readNotice = vi.spyOn(DaemonNotifications.prototype, 'read');
+  onTestFinished(() => { readNotice.mockRestore(); });
+  const { conversation: latest, preparedNotices } = await json('state?target=director');
+  expect(readNotice.mock.calls.map(([id]) => id).sort()).toEqual([
+    legacyNotice, completedNotice, failedNotice, unmatchedId, ...(ipcFormat === 'legacy' ? [rawId] : []),
+  ].sort());
+  expect(latest.messages).toMatchObject([
+    ...questionMessages.slice(2),
+    { id: completed, role: 'assistant', speech: true, text: `project\n\n${completedText}` },
+    { id: failed, sequence: lastResult.acceptedSequence, role: 'assistant', speech: true,
+      text: `${failedText}\n\n${lastResult.result.message}` },
+  ]);
+  if (ipcFormat === 'legacy') expect(legacySnapshot.has(rawId)).toBe(true);
+  expect(latest.messages.at(-1)).not.toHaveProperty('operationNotice');
+  expect(preparedNotices?.map(({ id }) => id)).toEqual([preparedId]);
+  expect((await json('state?target=director')).conversation.messages).toEqual(latest.messages);
+  expect((await json('state?target=director&board=1')).conversation.messages).toEqual(latest.messages);
+  expect((await json(`state?target=${managerId}`)).conversation.messages).toEqual([]);
+
+  if (latest.next === null) throw new Error('Earlier report was not pageable');
+  const olderPath = `state?target=director&beforeSequence=${latest.next.sequence}&beforeRole=${latest.next.reply ? 'assistant' : 'user'}` as const;
+  const { conversation: earlier } = await json(olderPath);
+  expect(earlier.messages).toMatchObject([
+    { id: legacy, role: 'assistant', speech: true, text: legacyText }, ...questionMessages.slice(0, 2),
+  ]);
+  expect(earlier.next).toBeNull();
+
+  expect(await tui.submit({ kind: 'message', text: '/clear' })).toMatchObject({ kind: 'accepted' });
+  await fixture.settled();
+  expect((await json(olderPath)).conversation.messages).toEqual([]);
+  expect((await json('state?target=director')).conversation.messages
+    .filter(({ id }) => [legacy, completed, failed].includes(id))).toEqual([]);
+});
+
 it.each(['current', 'legacy'] as const)('consults only the exact stored prepared notification with the %s daemon', async (daemon) => {
   const notificationStore = new DaemonNotifications(directory);
   const signal = new AbortController().signal;
@@ -1232,6 +1482,315 @@ it.each(['current', 'legacy'] as const)('consults only the exact stored prepared
     { role: 'user', text, attachment: { kind: 'notice', id: preparedNotice, title } },
     { role: 'assistant', text: `応答 ${text}` },
   ]);
+});
+
+function directorInquiryWatcher(publish: ConstructorParameters<typeof FileDaemonWatchSource>[1] = async () => {}, now = Date.now) {
+  const records = new FileWatchRecords(directory);
+  return new FileDaemonWatchSource(fixture.conversations, publish, (error) => { throw error; },
+    new WatchObservations(records, fixture.dispatcher, Date.now), undefined, undefined, undefined,
+    new DirectorInquiryReminders(records, new FileEventStore(directory), fixture.dispatcher, new DirectorManagerStateStore(directory), now));
+}
+
+async function observeDirectorInquiries(publish?: ConstructorParameters<typeof FileDaemonWatchSource>[1], now = Date.now) {
+  const watcher = directorInquiryWatcher(publish, now);
+  try { await watcher.inquiries(); }
+  finally { await watcher.close(); }
+}
+
+async function observeAndSettleDirectorInquiries(publish?: ConstructorParameters<typeof FileDaemonWatchSource>[1], now = Date.now) {
+  await observeDirectorInquiries(publish, now);
+  await fixture.settled();
+}
+
+it('shows newly human-addressed inquiries in the persisted Director conversation once', async () => {
+  const id = conversationId(director);
+  const managerId = conversationId(manager(repository));
+  const store = new GoalStore(repository);
+  const goal = await store.create({ ...goalRecord(), questionRoute: 'director' });
+  const seenDirectly = vi.fn();
+  const observe = () => observeAndSettleDirectorInquiries(async (notice) => { seenDirectly(notice); });
+  executeDirectorEvent = async (input) => ({ message: '', sessionId: 'test', summary: null, assignment: input.assignment });
+  await observe();
+  const human = createInquiry({ questionType: 'unsure', recipient: 'human', body: 'Which account should the Manager use?' });
+  const alreadyNotified = createInquiry({ questionType: 'humanFact', recipient: 'human', body: 'The human already has this reminder.' });
+  const routine = createInquiry({ questionType: 'routine', recipient: 'director', body: 'Which test should I run?' });
+  const standalone = await new StandaloneInquiryStore(directory, manager(repository)).create({ body: 'Where can I find the signed form?' });
+  const target = { managerId, cwd: repository, goalId: goal.id, inquiryId: alreadyNotified.id };
+  await new DaemonNotifications(directory).save({ id: randomUUID(), conversationId: id, message: 'Previous notice',
+    subject: { key: JSON.stringify(target), state: JSON.stringify(alreadyNotified), target },
+  }, new AbortController().signal);
+  await store.update(goal.id, (value) => ({ ...value, questions: [human, alreadyNotified, routine] }));
+  await observe();
+  const page = await json('state?target=director');
+  const replies = page.conversation.messages.filter(({ role }) => role === 'assistant').map(({ text }) => text);
+  expect(replies).toHaveLength(2);
+  expect(replies).toEqual(expect.arrayContaining([
+    expect.stringContaining(human.body), expect.stringContaining(standalone.body),
+  ]));
+  expect(replies.find((text) => text.includes(human.body))).toMatch(/Director TUI/u);
+  expect(replies.find((text) => text.includes(standalone.body))).toMatch(/Manager.*TUI/u);
+  expect(replies.every((text) => text.includes('Inbox') && text.includes('Ctrl+R'))).toBe(true);
+  expect(replies.join('\n')).not.toContain(alreadyNotified.body);
+  expect(replies.join('\n')).not.toContain(routine.body);
+  expect(page.inventory.inquiries.map(({ body }) => body)).toEqual(expect.arrayContaining([human.body, standalone.body]));
+  expect(seenDirectly).toHaveBeenCalledWith(expect.objectContaining({ conversationId: id, question: expect.objectContaining({ id: human.id }) }));
+  const tui = await openTui(director);
+  expect(tui.getSnapshot().items).toContainEqual(expect.objectContaining({
+    kind: 'turn_result', result: expect.objectContaining({ kind: 'reply', message: expect.stringContaining(human.body) }),
+  }));
+
+  await store.update(goal.id, (value) => ({ ...value, executionStatus: 'paused' }));
+  await observe();
+  for (const questionRoute of ['human', 'director', 'human'] as const) {
+    await store.update(goal.id, (value) => ({ ...value, questionRoute,
+      questions: value.questions?.map((question) => question.id === routine.id ? { ...question, recipient: questionRoute } : question),
+    }));
+    await observe();
+  }
+  const later = await json('state?target=director');
+  const laterReplies = later.conversation.messages.filter(({ role }) => role === 'assistant').map(({ text }) => text);
+  expect(laterReplies).toHaveLength(3);
+  expect(laterReplies.slice(0, 2)).toEqual(replies);
+  expect(laterReplies.at(-1)).toContain(routine.body);
+  expect((await store.get(goal.id)).questions?.find(({ id }) => id === human.id)?.status).toBe('pending');
+});
+
+it('saves a Director inquiry reminder once even if the model turn fails', async () => {
+  const question = createInquiry({ body: 'Which release should we announce?', recipient: 'human' });
+  const store = new GoalStore(repository);
+  const goal = await store.create({ ...goalRecord(), questions: [question] });
+  const error = 'The fixture provider failed';
+  executeDirectorEvent = async () => { throw new Error(error); };
+
+  await observeAndSettleDirectorInquiries();
+  await store.update(goal.id, (value) => ({ ...value, executionStatus: 'paused' }));
+  await observeAndSettleDirectorInquiries();
+
+  const { conversation, inventory } = await json('state?target=director');
+  const reminders = conversation.messages.filter(({ role, text }) => role === 'assistant' && text.includes(question.body));
+  expect(reminders).toEqual([expect.objectContaining({ text: expect.stringContaining('Inbox') })]);
+  expect(conversation.messages).toContainEqual(expect.objectContaining({ role: 'assistant', text: expect.stringContaining(error) }));
+  expect(inventory.inquiries).toContainEqual(expect.objectContaining({ body: question.body }));
+  const tui = await openTui(director);
+  expect(tui.getSnapshot().items).toContainEqual(expect.objectContaining({
+    kind: 'turn_result', result: expect.objectContaining({ kind: 'reply', message: expect.stringContaining(question.body) }),
+  }));
+});
+
+it('keeps standalone inquiry reminders scoped to their workspace when its first repository changes', async () => {
+  const { id } = await createWorkspace({ globalConfigDirectory: directory, name: 'Release', repositoryDirectories: [repository, alternateRepository] });
+  const inquiries = new StandaloneInquiryStore(directory, { kind: 'workspace', workspaceId: id });
+  const first = await inquiries.create({ body: 'Which release branch should we use?' });
+  executeDirectorEvent = async (input) => ({ message: '', sessionId: 'test', summary: null, assignment: input.assignment });
+
+  await observeAndSettleDirectorInquiries();
+  await removeWorkspaceRepository(directory, id, repository);
+  await observeAndSettleDirectorInquiries();
+  const second = await inquiries.create({ body: 'Which release date works for you?' });
+  await observeAndSettleDirectorInquiries();
+
+  const { conversation } = await json('state?target=director');
+  const replies = conversation.messages.filter(({ role }) => role === 'assistant');
+  expect(replies).toHaveLength(2);
+  expect(replies[0]?.text).toContain(first.body);
+  expect(replies[1]?.text).toContain(second.body);
+  expect(replies[1]?.text).not.toContain(first.body);
+});
+
+it('retries a standalone inquiry after its workspace loses its last repository', async () => {
+  const { id } = await createWorkspace({ globalConfigDirectory: directory, name: 'Release', repositoryDirectories: [repository] });
+  const owner = { kind: 'workspace' as const, workspaceId: id };
+  const question = await new StandaloneInquiryStore(directory, owner).create({ body: 'Who should receive the release notes?' });
+  executeDirectorEvent = async (input) => ({ message: '', sessionId: 'test', summary: null, assignment: input.assignment });
+
+  let now = Date.now();
+  const observe = () => observeAndSettleDirectorInquiries(undefined, () => now);
+  const read = vi.spyOn(StandaloneInquiryStore.prototype, 'get').mockRejectedValueOnce(new Error('Temporary inquiry read failure'));
+  try {
+    await observe();
+    expect(read).toHaveBeenCalledWith(question.id);
+  } finally { read.mockRestore(); }
+  const before = await json('state?target=director');
+  expect(before.conversation.messages.filter(({ text }) => text.includes(question.body))).toHaveLength(0);
+  expect(before.inventory.inquiries).toContainEqual(expect.objectContaining({ body: question.body }));
+  await removeWorkspaceRepository(directory, id, repository);
+
+  now += 10_000;
+  await observe();
+  await observe();
+  const after = await json('state?target=director');
+  expect(after.inventory.inquiries).toContainEqual(expect.objectContaining({ body: question.body }));
+  expect(after.conversation.messages.filter(({ role, text }) => role === 'assistant' && text.includes(question.body))).toHaveLength(1);
+});
+
+it('publishes a new standalone inquiry to its Manager and Director when the workspace has no repository', async () => {
+  const { id } = await createWorkspace({ globalConfigDirectory: directory, name: 'Release', repositoryDirectories: [] });
+  const owner = { kind: 'workspace' as const, workspaceId: id };
+  const publish = vi.fn<ConstructorParameters<typeof FileDaemonWatchSource>[1]>((notice) => fixture.dispatcher.inquiry(notice));
+  const watcher = directorInquiryWatcher(publish);
+  try {
+    await watcher.inquiries();
+    expect(await fixture.store.read(conversationId(owner))).toBeUndefined();
+    const question = await new StandaloneInquiryStore(directory, owner).create({ body: 'Can we share the release notes?' });
+    await watcher.inquiries();
+    await fixture.settled();
+    expect(publish).toHaveBeenCalledWith(expect.objectContaining({ conversationId: conversationId(owner), question }));
+    const { conversation } = await json('state?target=director');
+    expect(conversation.messages.filter(({ role, text }) => role === 'assistant' && text.includes(question.body))).toHaveLength(1);
+  } finally { await watcher.close(); }
+});
+
+it.each(['already delivered', 'queued'] as const)('keeps the same goal inquiry reminder when its Manager changes while %s', async (state) => {
+  const question = createInquiry({ body: 'Which date should the release use?' });
+  await new GoalStore(repository).create({ ...goalRecord(), questions: [question] });
+  const blocker = deferred<void>();
+  if (state === 'already delivered') blocker.resolve();
+  executeDirectorEvent = async (input) => {
+    await blocker.promise;
+    return { message: '', sessionId: 'test', summary: null, assignment: input.assignment };
+  };
+  const reminders = async () => (await json('state?target=director')).conversation.messages
+    .filter(({ role, text }) => role === 'assistant' && text.includes(question.body));
+
+  try {
+    await observeDirectorInquiries();
+    await fixture.executing(1);
+    if (state === 'already delivered') {
+      await fixture.settled();
+      expect(await reminders()).toHaveLength(1);
+    } else expect(await reminders()).toHaveLength(0);
+    await createWorkspace({ globalConfigDirectory: directory, name: 'New owner', repositoryDirectories: [repository] });
+  } finally { blocker.resolve(); }
+
+  await fixture.settled();
+  expect(await reminders()).toHaveLength(1);
+  await observeAndSettleDirectorInquiries();
+  await observeAndSettleDirectorInquiries();
+  expect(await reminders()).toHaveLength(1);
+});
+
+it('recognizes a saved notice for the same goal inquiry after its Manager changes', async () => {
+  const question = createInquiry({ body: 'Which branch should receive the release?' });
+  const goal = await new GoalStore(repository).create({ ...goalRecord(), questions: [question] });
+  const target = { managerId: conversationId(manager(repository)), cwd: repository, goalId: goal.id, inquiryId: question.id };
+  await new DaemonNotifications(directory).save({ id: randomUUID(), conversationId: conversationId(director), message: 'Previous notice',
+    subject: { key: JSON.stringify(target), state: JSON.stringify(question), target },
+  }, new AbortController().signal);
+  await createWorkspace({ globalConfigDirectory: directory, name: 'New owner', repositoryDirectories: [repository] });
+  executeDirectorEvent = async (input) => ({ message: '', sessionId: 'test', summary: null, assignment: input.assignment });
+
+  await observeAndSettleDirectorInquiries();
+  const { conversation, inventory } = await json('state?target=director');
+  expect(inventory.inquiries).toContainEqual(expect.objectContaining({ body: question.body }));
+  expect(conversation.messages.filter(({ role, text }) => role === 'assistant' && text.includes(question.body))).toHaveLength(0);
+});
+
+it('reminds when a question returns to the human after the original reminder found it addressed to Director', async () => {
+  const store = new GoalStore(repository);
+  const question = createInquiry({ body: 'Who should approve the release?' });
+  const goal = await store.create({ ...goalRecord(), questions: [question] });
+  const blocker = deferred<void>();
+  let now = Date.now();
+  const observe = () => observeDirectorInquiries(undefined, () => now);
+  const provider = vi.fn<PreparedConversationRuntime['executor']['execute']>(async (input) => {
+    await blocker.promise;
+    return { message: '', sessionId: 'test', summary: null, assignment: input.assignment };
+  });
+  executeDirectorEvent = provider;
+  const routeTo = async (recipient: 'director' | 'human') => store.update(goal.id, (value) => ({
+    ...value, questionRoute: recipient, questions: [{ ...question, recipient }],
+  }));
+  const reminderCount = async () => (await json('state?target=director')).conversation.messages
+    .filter(({ role, text }) => role === 'assistant' && text.includes(question.body)).length;
+  try {
+    await observe();
+    await fixture.executing(1);
+    await routeTo('director');
+    await observe();
+  } finally { blocker.resolve(); }
+  await fixture.settled();
+  expect(await reminderCount()).toBe(0);
+  expect(provider).toHaveBeenCalledTimes(2);
+
+  await routeTo('human');
+  now += 10_000;
+  await observe();
+  await fixture.settled();
+  await observe();
+  await fixture.settled();
+  expect(await reminderCount()).toBe(1);
+  expect(provider).toHaveBeenCalledTimes(3);
+});
+
+it.each(['notifications', 'question'] as const)('retries the Director inquiry reminder after a temporary %s read failure without replaying the model turn', async (source) => {
+  const question = createInquiry({ body: 'Which environment can we use?' });
+  await new GoalStore(repository).create({ ...goalRecord(), questions: [question] });
+  const provider = vi.fn<PreparedConversationRuntime['executor']['execute']>(async (input) =>
+    ({ message: '', sessionId: 'test', summary: null, assignment: input.assignment }));
+  executeDirectorEvent = provider;
+  let now = Date.now();
+  const watcher = directorInquiryWatcher(undefined, () => now);
+  const observe = async () => { await watcher.inquiries(); await fixture.settled(); };
+  const replies = async () => (await json('state?target=director')).conversation.messages
+    .filter(({ role, text }) => role === 'assistant' && text.includes(question.body));
+  const fail = (): never => { throw new Error('Temporary test ' + source + ' read failure'); };
+  const read = source === 'notifications'
+    ? vi.spyOn(DaemonNotifications.prototype, 'iterate').mockImplementationOnce(async function* () { fail(); })
+    : vi.spyOn(GoalStore.prototype, 'find').mockImplementationOnce(fail);
+
+  try {
+    await observe();
+    expect(read).toHaveBeenCalled();
+    expect(await replies()).toHaveLength(0);
+    read.mockRestore();
+
+    now += 9_999;
+    await observe();
+    expect(await replies()).toHaveLength(0);
+    now++;
+    await observe();
+    await observe();
+    expect(await replies()).toHaveLength(1);
+    expect(provider).toHaveBeenCalledOnce();
+  } finally {
+    read.mockRestore();
+    await watcher.close();
+  }
+});
+
+it('keeps the capped retry delay for a failed Director inquiry reminder when the watcher reopens', async () => {
+  const question = createInquiry({ body: 'Which release should go to production?' });
+  await new GoalStore(repository).create({ ...goalRecord(), questions: [question] });
+  executeDirectorEvent = async (input) => ({ message: '', sessionId: 'test', summary: null, assignment: input.assignment });
+  let now = Date.now();
+  const observe = () => observeAndSettleDirectorInquiries(undefined, () => now);
+  const turns = () => fixture.events.readTurns(conversationId(director));
+  const read = vi.spyOn(GoalStore.prototype, 'find').mockImplementation(() => { throw new Error('Repeated inquiry read failure'); });
+
+  try {
+    await observe();
+    const initialTurns = await turns();
+    expect(read).toHaveBeenCalledOnce();
+    for (const [index, delay] of [10_000, 20_000, 40_000, 60_000].entries()) {
+      now += delay - 1;
+      await observe();
+      expect(await turns()).toHaveLength(initialTurns.length + index);
+      now++;
+      await observe();
+      expect(await turns()).toHaveLength(initialTurns.length + index + 1);
+      expect(read).toHaveBeenCalledTimes(index + 2);
+    }
+  } finally { read.mockRestore(); }
+
+  now += 59_999;
+  await observe();
+  const replies = async () => (await json('state?target=director')).conversation.messages
+    .filter(({ role, text }) => role === 'assistant' && text.includes(question.body));
+  expect(await replies()).toHaveLength(0);
+  now++;
+  await observe();
+  await observe();
+  expect(await replies()).toHaveLength(1);
 });
 
 it('reports a standalone operation request through its owning Manager conversation', async () => {
@@ -1385,6 +1944,10 @@ it('deletes only a confirmed finished goal and retains the receipt after removin
   expect(store.find(finished.id)).toBeUndefined();
   expect(store.find(active.id)?.title).toBe(active.title);
   expect(await json(operationPath(receipt))).toMatchObject({ status: 'completed' });
+  const history = (await json('state?target=director')).conversation.messages;
+  const result = history.find(({ id }) => id === receipt.operationId);
+  expect(result).toMatchObject({ role: 'assistant', operationNotice: true, text: expect.stringMatching(/\S/u) });
+  expect(result).not.toHaveProperty('speech');
   expect(await (await api(`acceptance?id=${confirmed.clientOperationId}&target=director`)).json()).toEqual({ status: 'accepted', receipt });
   expect(await (await api('commands', confirmed)).json()).toEqual(receipt);
   expect((await api('commands', { ...confirmed, confirmation: command.confirmation })).status).toBe(409);
@@ -1962,13 +2525,81 @@ it('pauses, resumes and pauses an authorized goal using a distinct durable recei
   expect((await store.get(goal.id)).executionStatus).toBe('paused');
 });
 
-it('shows queued Manager messages and interrupts only the observed running response, not its successor', async () => {
-  const target = conversationId(manager(repository));
+it('shows two recent Director actions during the same response, with no raw tool data', async () => {
+  const gate = deferred<void>();
+  executionGate = gate.promise;
+  const path = 'state?target=director';
+  try {
+    const accepted = await api('commands', { kind: 'message', target: 'director', text: 'What is happening?' });
+    expect(accepted.status).toBe(202);
+    await fixture.executing(1);
+    const turn = await vi.waitFor(async () => {
+      const { conversation } = await json(path);
+      expect(conversation.runningResponse).toBeDefined();
+      return { conversationId: conversationId(director), ...conversation.runningResponse! };
+    });
+    const signal = new AbortController().signal;
+    const context = { operationId: turn.operationId, generation: turn.generation, callId: randomUUID() };
+    const tell = 'takt_tell_manager';
+    const start = (id: string, tool: string) => fixture.conversations.progress(turn, { kind: 'tool_event', eventId: `${id}-start`, event: {
+      type: 'tool_use', data: { id, tool, input: { private: 'tool input is private' } }, toolActivity: context,
+    } }, signal);
+    const finish = (id: string, content: string) => fixture.conversations.progress(turn, { kind: 'tool_event', eventId: `${id}-end`, event: {
+      type: 'tool_result', data: { id, content, isError: false }, toolActivity: context,
+    } }, signal);
+    const at = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(at);
+    try {
+      await start('goals', 'mcp__takt_director__takt_list_goals');
+      await start('github', 'takt_get_github_item');
+      await finish('github', '{"kind":"assigned","managerIds":["private-manager"]}');
+    } finally {
+      clock.mockRestore();
+    }
+    await vi.waitFor(async () => expect((await json(path)).conversation.responseActivity?.events).toEqual([
+      { at, label: 'GitHubの状況を確認中' },
+      { at, label: 'GitHubの確認処理が終了' },
+    ]));
+
+    await start('notice', 'takt_notify_human');
+    await finish('notice', '{"saved":false,"message":"tool result is private"}');
+    await start('manager', tell);
+    await fixture.conversations.progress(turn, { kind: 'tool', tool: tell }, signal);
+
+    await vi.waitFor(async () => {
+      const { conversation } = await json(path);
+      expect(conversation.responseActivity).toEqual({ label: '担当Managerに依頼中', events: [
+        { at: expect.any(Number), label: 'お知らせの処理が終了' },
+        { at: expect.any(Number), label: '担当Managerに依頼中' },
+      ] });
+    });
+    await finish('manager', '{"kind":"accepted"}');
+    await finish('unknown', 'result arrived without start');
+    await fixture.conversations.progress(turn, { kind: 'responding' }, signal);
+    await vi.waitFor(async () => expect((await json(path)).conversation.responseActivity).toEqual({
+      label: '返答を作成中', events: [
+        { at: expect.any(Number), label: '担当Managerへの依頼の受付結果が返りました' },
+        { at: expect.any(Number), label: '処理が終了' },
+      ],
+    }));
+    expect((await json(`${path}&beforeSequence=1&beforeRole=user`)).conversation.responseActivity).toBeUndefined();
+    gate.resolve();
+    await fixture.settled();
+    expect((await json(path)).conversation.responseActivity).toBeUndefined();
+  } finally {
+    gate.resolve();
+  }
+});
+
+it.each(['Manager', 'Director'])('shows queued %s messages and interrupts only the observed response, preserving its input in the next turn', async (role) => {
+  const id = conversationId(role === 'Manager' ? manager(repository) : director);
+  const target = role === 'Manager' ? id : 'director';
+  const firstMessage = 'Interrupt this response';
   const firstTurn = deferred<void>();
   const nextTurn = deferred<void>();
   executionGate = firstTurn.promise;
   try {
-    const first = await api('commands', { kind: 'message', target, text: 'Interrupt this Manager response' });
+    const first = await api('commands', { kind: 'message', target, text: firstMessage });
     expect(first.status).toBe(202);
     const { operationId } = z.object({ operationId: z.uuid() }).parse(await first.json());
     await fixture.executing(1);
@@ -1994,10 +2625,12 @@ it('shows queued Manager messages and interrupts only the observed running respo
     expect((await interrupt(response.generation)).status).toBe(409);
     nextTurn.resolve();
     await fixture.settled();
-    expect(await fixture.events.readTurns(target)).toEqual(expect.arrayContaining([
+    expect(await fixture.events.readTurns(id)).toEqual(expect.arrayContaining([
       expect.objectContaining({ operationId, outcome: expect.objectContaining({ kind: 'interrupted' }) }),
       expect.objectContaining({ operationId: nextOperation, outcome: expect.objectContaining({ kind: 'completed' }) }),
     ]));
+    expect(lastPrompt).toContain(firstMessage);
+    expect(humanTurnText(lastPrompt!)).toBe('Keep the subsequent response');
   } finally {
     firstTurn.resolve();
     nextTurn.resolve();

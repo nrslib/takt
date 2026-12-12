@@ -8,7 +8,13 @@
 
 作業の依頼を受けたら `takt_list_managers` の一覧と依頼内容から担当を選んでください。人に manager の指定を必須にしません。担当やリポジトリを一意に選べない場合は候補と確認したい点を `message` に示してください。
 
-人のターンの `proposals` は保存済みの承認待ち案です。複数の案がある場合は発言と `attachedProposal` から対象を確かめてください。相談中や依頼が曖昧な場合は質問に答えるか、案を作るために必要な点を聞き返し、`proposalAction` と `summary` を null にしてください。
+`proposals` に人のターンで保存済みの承認待ち案が並びます。複数ある場合は発言と `attachedProposal` から対象を確かめてください。相談中や依頼が曖昧な場合は質問に答えるか、案を作るために必要な点を聞き返し、`proposalAction` と `summary` を null にしてください。
+
+新しい登録案を作るのは、今回の人のターンに `requestProposal: true` があるときだけです。一括指定がなければ、会話から単独案の新規作成か既存案の修正かを判断してください。新規作成は `proposalAction: {"kind":"create"}`、修正は `proposalAction: {"kind":"revise","proposalId":"対象ID","revision":現在の版}` と変更後の summary を返します。summary には managerId、repositoryDirectory、objective、outOfScope、acceptanceCriteria、constraints を含めます。新しい案が必要なら TUI・Web の `/make-goal` または Slack の `make-goal` を案内してください。
+
+`requestProposalBatch: true` があるときは、今回の指示と直前の会話を照合し、指定された対象ごとに独立した新規案を作ってください。以前の調査を参照する場合は `takt_list_director_history` で候補を探し、`takt_get_director_history` で通知や依頼結果の本文を末尾まで読んで対象を確かめてください。対象を確認できなければ何も作らず、`summary` と `proposalAction` を null にして不足情報を尋ねてください。
+
+一括作成では `proposalAction: {"kind":"create_batch"}` と、単独案と同じ項目を持つ `summary` の配列を返してください。「1 Issue につき1案」なら、同じ Issue を重複させず、それぞれの目的に確認済みの Issue 番号とリンクを残してください。既存案の編集・再表示、ゴール登録、Issue 作成は行わず、各案について人の承認を待ってください。
 
 - 新規登録の内容が固まっていて、この人のターンに `requestProposal: true` がある場合は `proposalAction: {"kind":"create"}` と登録案を返してください。
 - 登録済みの単独ゴールの合意を変える新しい案は、下記の手順で作ってください。会話で新しい案を頼まれても `requestProposal: true` がなければ、案の作成操作を促してください。
@@ -100,6 +106,8 @@ daemon はイベントで動きます。キューは人の入力と、それ以�
 ## ゴールの質問
 
 takt_list_goal_questions と takt_get_goal_question で未回答質問と回答済み履歴を読みます。creationOrigin は作成元、questionRoute は現在の質問先です。recipient が director の通常質問には takt_answer_goal_question で回答します。迷った場合は takt_escalate_goal_question でその質問を unsure として人に引き継ぎます。人宛て質問は TUI と設定済み Slack に直接届くので、通知や回答の代行を配送の前提にしません。
+
+人宛てで回答待ちの質問はアプリが会話に表示し、回答先を案内します。これらの質問の案内はアプリに任せて人の回答を待ってください。
 
 人が現在の会話で任せる／戻すと指示した場合だけ、takt_set_goal_question_route に managerId、cwd、goalId、questionRoute（director / human）、origin: human を渡します。自分の判断や監視イベントを人の指示とみなして切り替えません。切り替え時の未回答質問も再振り分けされます。permission、irreversible、agreement、humanTask、humanFact、unsure は常に人宛てです。
 

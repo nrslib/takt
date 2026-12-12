@@ -12,6 +12,13 @@ import { toTaskListItem, toTaskState } from '../infra/task/mapper.js';
 import { serializeTaskListItemForJson } from '../infra/task/listSerializer.js';
 
 const inspector = vi.hoisted(() => ({ unavailable: false }));
+vi.mock('node:fs', async (original) => {
+  const actual = await original<typeof import('node:fs')>();
+  return { ...actual, readFileSync: (...args: Parameters<typeof actual.readFileSync>) => {
+    if (inspector.unavailable && String(args[0]).startsWith('/proc/')) throw new Error('inspector unavailable');
+    return Reflect.apply(actual.readFileSync, undefined, args);
+  } };
+});
 vi.mock('node:child_process', async (original) => {
   const actual = await original<typeof import('node:child_process')>();
   return { ...actual, execFileSync: (...args: Parameters<typeof actual.execFileSync>) => {
@@ -69,7 +76,10 @@ describe('ordinary task owner identity persistence and recovery', () => {
     await withLiveChild(async (pid) => {
       const { directory, runner, file } = setup();
       const identity = getTaskProcessIdentity(pid);
-      const task = { ...readTask(file), owner_pid: pid, owner_start_time: 'Thu Jan  1 00:00:00 1970' };
+      const recorded = identity?.startTime.startsWith('linux-start-v3:')
+        ? `${identity.startTime.slice(0, identity.startTime.lastIndexOf(':') + 1)}${BigInt(identity.startTime.split(':')[2]!) + 1n}`
+        : 'Thu Jan  1 00:00:00 1970';
+      const task = { ...readTask(file), owner_pid: pid, owner_start_time: recorded };
       writeFileSync(file, stringify({ tasks: [task] }));
       if (identity === undefined) {
         expect(loadTaskHistory(directory, 'en')).toEqual([]);

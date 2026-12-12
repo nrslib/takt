@@ -1749,8 +1749,11 @@ describe('Web UI Retry 本番 DOM 経路', () => {
           inventory: { managers: [manager], goals, inquiries: [], incomplete: false, running: false },
           conversation: { messages: Array.from({ length: 10 }, (_, index) => ({
             id: `message-${index}`, sequence: index + 1, role: index === 0 ? 'user' : 'assistant',
-            ...(index === 0 || index === 3 ? {} : { speech: true }),
-            text: index === 1 ? 'Earlier Director reply' : index === 3 ? 'Goal operation completed' : `Paragraph ${index}\n\nLine two\n\nLine three`,
+            ...(index === 3 || index === 4 ? { operationNotice: true } : index === 0 || index === 6 ? {} : { speech: true }),
+            text: [
+              'User question', 'Earlier Director reply', 'Another Director reply', 'First goal deleted', 'Second goal deleted',
+              '## 調査報告\n\n**確認済みの項目**', 'Request failed',
+            ][index] ?? `Paragraph ${index}\n\nLine two\n\nLine three`,
           })),
             next: null, incomplete: false, running: false, proposals: [proposal], proposalDiscussion: true },
         };
@@ -1784,10 +1787,12 @@ describe('Web UI Retry 本番 DOM 経路', () => {
         };
       })()`);
       expect(scrollbar).toEqual({ width: '8px', radius: '999px', track: 'rgba(0, 0, 0, 0)', scrollable: true });
-      await log.getByText('Goal operation completed', { exact: true }).waitFor();
-      const separators = await page.evaluate(`Array.from(document.querySelectorAll('#messages article')).slice(0, 5)
+      await log.getByText('Second goal deleted', { exact: true }).waitFor();
+      await log.getByRole('heading', { name: '調査報告', exact: true }).waitFor();
+      expect(await log.locator('strong').textContent()).toBe('確認済みの項目');
+      const separators = await page.evaluate(`Array.from(document.querySelectorAll('#messages article')).slice(0, 8)
         .map((message) => getComputedStyle(message, '::before').content !== 'none')`);
-      expect(separators).toEqual([false, false, true, false, false]);
+      expect(separators).toEqual([false, false, true, false, true, false, false, false]);
       const goalsDrawer = page.getByRole('complementary', { name: 'Goals', exact: true });
       expect(await goalsToggle.getAttribute('title')).toBe('Goalsを開く');
       expect((await goalsToggle.textContent())?.trim()).toBe('');
@@ -2037,6 +2042,13 @@ describe('Web UI Retry 本番 DOM 経路', () => {
         }));
       })()`)).toBe(true);
       expect(await pasteImage()).toBe(false);
+      await preview.waitFor();
+      await page.getByRole('button', { name: 'ゴール案を作成', exact: true }).click();
+      const proposalDialog = page.getByRole('dialog', { name: 'ゴール案を作成', exact: true });
+      await proposalDialog.getByRole('textbox', { name: '補足コメント', exact: true }).waitFor();
+      expect(await page.locator('#composer img').count()).toBe(1);
+      await proposalDialog.getByRole('button', { name: 'キャンセル', exact: true }).click();
+      await proposalDialog.waitFor({ state: 'hidden' });
       await preview.waitFor();
       await vi.waitFor(async () => expect(await page.evaluate("document.querySelector('.composer-image img').naturalWidth")).toBe(1));
       expect(sent).toHaveLength(0);
@@ -2371,7 +2383,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
     }
   });
 
-  browserRegressionTest('creates a Director proposal without replacing the draft and verifies lost receipts using GET only', async () => {
+  browserRegressionTest('shows the unconfirmed Director proposal and retries it without replacing the edited comment', async () => {
     const executablePath = browserExecutablePath();
     if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
     const globalConfigDirectory = mkdtempSync(join(tmpdir(), 'takt-browser-unconfirmed-'));
@@ -2398,6 +2410,10 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       let inquiryVisible = true;
       let proposalCreated = false;
       let createId: string | undefined;
+      let creationAttempts = 0;
+      const creationOperationId = randomUUID();
+      const comment = 'Recommend one proposal per issue';
+      const requestText = '/make-goal ' + comment;
       let answerId: string | undefined;
       let messageId: string | undefined;
       let messageAttempts = 0;
@@ -2419,8 +2435,9 @@ describe('Web UI Retry 本番 DOM 経路', () => {
           preparedNotices: [notice],
           conversation: url.searchParams.get('target') === null ? undefined : {
             messages: older ? [{ id: 'older', role: 'assistant', sequence: 20, text: 'Older message' }]
-              : Array.from({ length: 10 }, (_, index) => ({ id: `latest-${index}`, role: 'assistant' as const,
+              : [...Array.from({ length: 10 }, (_, index) => ({ id: `latest-${index}`, role: 'assistant' as const,
                 sequence: 30 + index, text: `Recent message ${index}` })),
+                ...(proposalCreated ? [{ id: creationOperationId, role: 'user' as const, sequence: 40, text: requestText }] : [])],
             next: older ? null : { sequence: 30, reply: true }, running: false, incomplete: false,
             proposals: proposalCreated ? [proposal] : [], proposalDecisionsUnavailable: legacy ? true : undefined,
           },
@@ -2437,8 +2454,9 @@ describe('Web UI Retry 本番 DOM 経路', () => {
         }
         expect(command.clientOperationId).toMatch(/^[a-f0-9-]{36}$/u);
         if (command.kind === 'create-proposal') {
-          expect(command).toEqual({ kind: 'create-proposal', clientOperationId: command.clientOperationId });
-          createId = command.clientOperationId;
+          createId ??= command.clientOperationId;
+          expect(command).toEqual({ kind: 'create-proposal', comment, clientOperationId: createId });
+          if (++creationAttempts === 2) return route.abort('connectionreset');
           // Leave the response open until the browser's own deadline has passed.
           await waitingCreation;
           return;
@@ -2463,7 +2481,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
           creationChecks++;
           if (creationChecks === 1) return route.fulfill({ json: { status: 'unconfirmed' } });
           proposalCreated = true;
-          return route.fulfill({ json: { status: 'accepted', receipt: { operationId: randomUUID() } } });
+          return route.fulfill({ json: { status: 'accepted', receipt: { operationId: creationOperationId } } });
         }
         if (params.get('id') === messageId && params.get('target') === 'director') {
           messageChecks++;
@@ -2529,36 +2547,85 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       const older = log.getByText('Older message', { exact: true });
       await older.waitFor();
       expect(await page.locator('#conversation #proposal').count()).toBe(0);
-      const create = page.locator('#composer').getByRole('button', { name: 'ゴール案を作成', exact: true });
+      const create = page.locator('#composer').getByRole('button', { name: 'ゴール案を作成', exact: true, includeHidden: true });
       const sendButton = page.locator('#composer').getByRole('button', { name: '送信', exact: true });
       const createBox = (await create.boundingBox())!;
       const sendBox = (await sendButton.boundingBox())!;
       expect(createBox.y).toBeCloseTo(sendBox.y, 0);
       expect(createBox.x + createBox.width).toBeLessThan(sendBox.x);
       expect(await create.getAttribute('type')).toBe('button');
-      const check = page.getByRole('button', { name: '作成依頼の受付を確認' });
-      const creationRequest = page.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith('/api/director/commands'));
+      const proposalDialog = page.getByRole('dialog', { name: 'ゴール案を作成', exact: true });
+      const check = proposalDialog.getByRole('button', { name: '作成依頼の受付を確認' });
       await create.press('Enter');
+      const commentInput = proposalDialog.getByRole('textbox', { name: '補足コメント', exact: true });
+      await commentInput.and(page.locator(':focus')).waitFor();
+      expect(await page.locator('#message').inputValue()).toBe('Unsent Director draft');
+      await page.locator('#message').focus();
+      await commentInput.and(page.locator(':focus')).waitFor();
+      await commentInput.fill(comment);
+      await commentInput.press('Escape');
+      await proposalDialog.waitFor({ state: 'hidden' });
+      await create.and(page.locator(':focus')).waitFor();
+      expect(commands).toBe(0);
+      expect(await composer.inputValue()).toBe('Unsent Director draft');
+
+      await create.click();
+      await commentInput.and(page.locator(':focus')).waitFor();
+      stateUnavailable = true;
+      await page.clock.runFor(4000);
+      await vi.waitFor(async () => expect(await create.isDisabled()).toBe(true));
+      await commentInput.press('Escape');
+      await composer.and(page.locator(':focus')).waitFor();
+      expect(commands).toBe(0);
+      expect(await composer.inputValue()).toBe('Unsent Director draft');
+
+      stateUnavailable = false;
+      await page.clock.runFor(4000);
+      await create.click();
+      expect(await commentInput.inputValue()).toBe(comment);
+      const creationRequest = page.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith('/api/director/commands'));
+      const request = proposalDialog.getByRole('button', { name: '作成を依頼', exact: true });
+      await request.click();
       await creationRequest;
-      const creating = page.locator('.proposal-creation').getByText('送信中', { exact: true });
+      const creating = proposalDialog.getByRole('status').filter({ hasText: '送信中' });
       await creating.waitFor();
       await page.clock.fastForward(59_999);
       expect(await creating.isVisible()).toBe(true);
       await page.clock.runFor(1);
       await check.waitFor();
-      expect(await create.isDisabled()).toBe(true);
+      await proposalDialog.getByRole('button', { name: '閉じる', exact: true }).click();
+      await create.click();
+      await check.waitFor();
+      const editedComment = 'Include one proposal for every repository';
+      await commentInput.fill(editedComment);
+      const pendingProposal = proposalDialog.getByText('確認する依頼の補足 ' + comment, { exact: true });
+      await pendingProposal.waitFor();
+      expect(await commentInput.inputValue()).toBe(editedComment);
+      expect(await request.isDisabled()).toBe(true);
       await check.click();
       await check.waitFor();
-      expect(await create.isDisabled()).toBe(true);
+      expect(await request.isDisabled()).toBe(true);
       expect(commands).toBe(1);
+      const retryCreation = proposalDialog.getByRole('button', { name: '同じ作成依頼を再試行', exact: true });
+      const retried = page.waitForRequest((request) => request.method() === 'POST' && request.postDataJSON().kind === 'create-proposal');
+      await retryCreation.click();
+      const retriedRequest = await retried;
+      expect(retriedRequest.postDataJSON()).toEqual({ kind: 'create-proposal', comment, clientOperationId: createId });
+      await check.waitFor();
+      await pendingProposal.waitFor();
+      expect(await commentInput.inputValue()).toBe(editedComment);
+      expect(creationAttempts).toBe(2);
       await check.click();
-      await page.locator('.proposal-creation').getByText('受付済み', { exact: true }).waitFor();
+      await pendingProposal.waitFor({ state: 'hidden' });
+      expect(await commentInput.inputValue()).toBe(editedComment);
+      await commentInput.press('Escape');
+      await log.getByText(requestText, { exact: true }).waitFor();
       expect(await sidebarGoals.isVisible()).toBe(false);
       await goalsList.click();
       await sidebarGoals.getByRole('button', { name: /Created from the button/u }).waitFor();
       await page.keyboard.press('Escape');
       await goalsList.and(page.locator(':focus')).waitFor();
-      expect(await older.isVisible()).toBe(true);
+      expect(await log.getByText(requestText, { exact: true }).isVisible()).toBe(true);
       expect(await composer.inputValue()).toBe('Unsent Director draft');
 
       await page.getByRole('button', { name: '送信', exact: true }).click();
@@ -2592,7 +2659,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       expect(await inbox.getByText('回答待ちの問い合わせはありません。').count()).toBe(0);
       expect(creationChecks).toBe(2);
       expect(answerChecks).toBe(1);
-      expect(commands).toBe(4);
+      expect(commands).toBe(5);
 
       stateUnavailable = false;
       legacy = true;
@@ -3230,7 +3297,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
     }
   });
 
-  browserRegressionTest('selects assigned runs from the Worker tree and interrupts only from a Manager composer', async () => {
+  browserRegressionTest('selects assigned runs from the Worker tree and interrupts the selected Director or Manager response', async () => {
     const executablePath = browserExecutablePath();
     if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
     const directory = mkdtempSync(join(tmpdir(), 'takt-browser-worker-runs-'));
@@ -3240,6 +3307,8 @@ describe('Web UI Retry 本番 DOM 経路', () => {
     const sent = new Promise<void>((resolve) => { releaseSend = resolve; });
     let releaseWorkers!: () => void;
     const waitForWorkers = new Promise<void>((resolve) => { releaseWorkers = resolve; });
+    const staleManagerInterrupt = deferResponse();
+    const managerInterrupt = deferResponse();
     try {
       server = await createWebUiServer({ globalConfigDirectory: directory,
         launch: async () => { throw new Error('The Worker browser test does not launch tasks'); } });
@@ -3247,7 +3316,18 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       browser = await chromium.launch({ executablePath, headless: true });
       const page = await browser.newPage({ viewport: { width: 1366, height: 900 } });
       page.setDefaultTimeout(10_000);
+      await pauseBrowserClock(page);
       const refreshSnapshot = () => page.locator('html').dispatchEvent('visibilitychange', { bubbles: true });
+      const waitForSnapshot = (target: string) => page.waitForResponse((response) => {
+        const { pathname, searchParams } = new URL(response.url());
+        return pathname === '/api/director/state' && searchParams.get('target') === target;
+      });
+      const waitForInterrupt = (target: string, status: number) => page.waitForResponse((response) => {
+        const request = response.request();
+        if (response.status() !== status || request.method() !== 'POST' || !request.url().endsWith('/api/director/commands')) return false;
+        const command = request.postDataJSON();
+        return command.kind === 'interrupt-response' && command.target === target;
+      });
       const alpha = { id: `manager-${'a'.repeat(64)}`, name: 'Alpha', repositories: [] };
       const beta = { id: `manager-${'b'.repeat(64)}`, name: 'Beta', repositories: [] };
       const gamma = { id: `manager-${'c'.repeat(64)}`, name: 'Gamma', repositories: [] };
@@ -3256,20 +3336,30 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       const remoteTask = { id: '3'.repeat(64), name: 'Remote run', managerId: beta.id, repository: 'API', status: 'running' as const };
       let localTasks: Worker['tasks'] = [firstTask, secondTask];
       let holdWorkers = false;
-      let run = { operationId: '11111111-1111-4111-8111-111111111111', generation: 1 };
+      const firstManagerTurn = { operationId: '11111111-1111-4111-8111-111111111111', generation: 1 };
+      let run = firstManagerTurn;
       const successor = { operationId: '22222222-2222-4222-8222-222222222222', generation: 2 };
       const accepted = '33333333-3333-4333-8333-333333333333';
       let includeAccepted = false;
+      const directorTurn = { operationId: randomUUID(), generation: 1 };
+      let directorRunning = true;
+      let directorActivity: NonNullable<DashboardState['conversation']>['responseActivity'];
+      const currentError = 'Could not interrupt the current response';
+      const staleError = 'Observed response already ended';
+      const laterResponse = { operationId: randomUUID(), generation: 3 };
       const aborts: unknown[] = [];
       await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => {
         const target = new URL(route.request().url()).searchParams.get('target');
+        const response = target === alpha.id ? run : target === 'director' && directorRunning ? directorTurn : undefined;
         const state: DashboardState = {
           inventory: { managers: [alpha, beta, gamma], goals: [], inquiries: [], running: false, incomplete: false },
-          conversation: target === null ? undefined : { running: target === alpha.id, incomplete: false, proposals: [], next: null,
-            ...(target === alpha.id ? { runningResponse: run, queuedMessages: includeAccepted ? 1 : 0 } : {}),
+          conversation: target === null ? undefined : { running: response !== undefined, incomplete: false, proposals: [], next: null,
+            runningResponse: response, queuedMessages: target === alpha.id && includeAccepted && run === firstManagerTurn ? 1 : 0,
+            responseActivity: target === 'director' && directorRunning ? directorActivity : undefined,
             messages: [
               ...(includeAccepted ? [{ id: accepted, sequence: 1, role: 'user' as const, text: 'Next response' }] : []),
               ...(run === successor ? [{ id: successor.operationId, sequence: 2, role: 'assistant' as const, text: 'Successor is active' }] : []),
+              ...(run === laterResponse ? [{ id: laterResponse.operationId, sequence: 3, role: 'user' as const, text: 'Later response is active' }] : []),
             ] },
         };
         return route.fulfill({ json: state });
@@ -3295,14 +3385,60 @@ describe('Web UI Retry 本番 DOM 経路', () => {
           return route.fulfill({ status: 202, json: { operationId: accepted } });
         }
         aborts.push(command);
-        if (aborts.length === 1) {
-          run = successor;
-          return route.fulfill({ status: 409, json: { error: 'Observed response already ended' } });
+        if (command.target === 'director') {
+          return route.fulfill({ status: 202, json: { operationId: directorTurn.operationId } });
         }
+        if (aborts.length === 2) return route.fulfill({ status: 503, json: { error: currentError } });
+        if (command.operationId === firstManagerTurn.operationId) {
+          await staleManagerInterrupt.promise;
+          return route.fulfill({ status: 409, json: { error: staleError } });
+        }
+        await managerInterrupt.promise;
         return route.fulfill({ status: 202, json: { operationId: successor.operationId } });
       });
 
       await page.goto(origin);
+      const responding = page.getByText('応答中', { exact: true });
+      await responding.waitFor();
+      const animation = () => page.evaluate<string>(
+        "getComputedStyle(document.querySelector('.response-indicator-dots > span')).animationName",
+      );
+      expect(await animation()).not.toBe('none');
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      expect(await animation()).toBe('none');
+      const turnStatus = page.locator('#turn-status');
+      const thinkingAt = Date.parse('2026-12-09T00:00:00Z');
+      const goalCheck = { at: thinkingAt, label: 'ゴールの状況を確認しました' };
+      const managerContact = { at: thinkingAt + 1_000, label: '担当Managerに依頼中' };
+      directorActivity = { label: managerContact.label, events: [goalCheck, managerContact] };
+      await refreshSnapshot();
+      await turnStatus.getByText(goalCheck.label, { exact: true }).waitFor();
+      expect(await turnStatus.getByRole('listitem').allTextContents())
+        .toEqual([expect.stringContaining(goalCheck.label), expect.stringContaining(managerContact.label)]);
+      expect(await page.getByRole('log', { name: '会話ログ' }).getByText(goalCheck.label).count()).toBe(0);
+
+      const finished = { at: thinkingAt + 2_000, label: '担当Managerへの依頼の受付結果が返りました' };
+      directorActivity = { label: '返答を作成中', events: [managerContact, finished] };
+      await refreshSnapshot();
+      await turnStatus.getByText(finished.label, { exact: true }).waitFor();
+      expect(await turnStatus.getByRole('listitem').allTextContents())
+        .toEqual([expect.stringContaining(managerContact.label), expect.stringContaining(finished.label)]);
+      const stopping = turnStatus.getByText('中断中', { exact: true });
+      const directorComposer = page.getByRole('textbox', { name: 'メッセージ' });
+      const directorAccepted = waitForInterrupt('director', 202);
+      const directorSnapshot = waitForSnapshot('director');
+      await directorComposer.press('Escape');
+      await directorAccepted;
+      await (await directorSnapshot).finished();
+      await stopping.waitFor();
+      expect(await page.locator('#turn-status').getByText(/順番待ち/u).count()).toBe(0);
+      expect(await responding.count()).toBe(0);
+      await directorComposer.press('Escape');
+      expect(aborts).toEqual([{ kind: 'interrupt-response', target: 'director', ...directorTurn }]);
+      directorRunning = false;
+      await refreshSnapshot();
+      await turnStatus.waitFor({ state: 'hidden' });
+
       await page.getByRole('button', { name: 'Agents', exact: true }).click();
       const tree = page.locator('#agent-tree');
       const first = tree.getByRole('button', { name: /First run/u });
@@ -3358,30 +3494,60 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await page.keyboard.press('Escape');
       await page.getByRole('region', { name: 'Inbox', exact: true }).waitFor({ state: 'hidden' });
       await page.locator('.inbox-button:focus').waitFor();
-      expect(aborts).toEqual([]);
+      expect(aborts).toHaveLength(1);
       await composer.focus();
       const input = await page.context().newCDPSession(page);
       await input.send('Input.imeSetComposition', { text: '入力中', selectionStart: 3, selectionEnd: 3 });
       await page.keyboard.press('Escape');
-      expect(aborts).toEqual([]);
+      expect(aborts).toHaveLength(1);
       await input.send('Input.imeSetComposition', { text: '', selectionStart: 0, selectionEnd: 0 });
-      await pauseBrowserClock(page);
-      const firstAbort = page.waitForRequest((request) =>
-        request.method() === 'POST' && request.url().endsWith('/api/director/commands') && request.postDataJSON().kind === 'interrupt-response');
+      const firstAbort = waitForInterrupt(alpha.id, 503);
       await composer.press('Escape');
       await firstAbort;
-      await page.getByText('Observed response already ended', { exact: true }).waitFor();
-      expect(await page.getByText('応答の中断要求を受け付けました。', { exact: true }).count()).toBe(0);
-      await page.getByText('Successor is active', { exact: true }).waitFor();
+      const error = page.getByText(currentError, { exact: true });
+      await error.waitFor();
+      await responding.waitFor();
+
+      const staleAbort = waitForInterrupt(alpha.id, 409);
       await composer.press('Escape');
-      await page.getByText('応答の中断要求を受け付けました。', { exact: true }).waitFor();
+      await stopping.waitFor();
+      await error.waitFor({ state: 'hidden' });
+      run = successor;
+      await refreshSnapshot();
+      await page.getByText('Successor is active', { exact: true }).waitFor();
+      const afterStaleAbort = waitForSnapshot(alpha.id);
+      staleManagerInterrupt.release();
+      await staleAbort;
+      await (await afterStaleAbort).finished();
+      expect(await page.getByText(staleError, { exact: true }).count()).toBe(0);
+      await responding.waitFor();
+
+      const stopped = waitForInterrupt(alpha.id, 202);
+      await composer.press('Escape');
+      await stopping.waitFor();
+      run = laterResponse;
+      await refreshSnapshot();
+      await page.getByText('Later response is active', { exact: true }).waitFor();
+      expect(await stopping.count()).toBe(0);
+      await responding.waitFor();
+      const afterAccepted = waitForSnapshot(alpha.id);
+      managerInterrupt.release();
+      await stopped;
+      await (await afterAccepted).finished();
+      expect(await page.locator('#turn-status').getByText(/順番待ち/u).count()).toBe(0);
+      expect(await responding.isVisible()).toBe(true);
+      expect(await stopping.count()).toBe(0);
       expect(aborts).toEqual([
-        { kind: 'interrupt-response', target: alpha.id, operationId: '11111111-1111-4111-8111-111111111111', generation: 1 },
+        { kind: 'interrupt-response', target: 'director', ...directorTurn },
+        { kind: 'interrupt-response', target: alpha.id, ...firstManagerTurn },
+        { kind: 'interrupt-response', target: alpha.id, ...firstManagerTurn },
         { kind: 'interrupt-response', target: alpha.id, ...successor },
       ]);
     } finally {
       releaseSend();
       releaseWorkers();
+      staleManagerInterrupt.release();
+      managerInterrupt.release();
       await closeBrowserFixture(browser, server);
       rmSync(directory, { recursive: true, force: true });
     }

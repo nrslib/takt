@@ -419,6 +419,7 @@ export const lightNamedIntegrationTestFiles = Object.freeze([
   'src/__tests__/daemon-configuration.integration.test.ts',
   'src/__tests__/daemon-conversation-events.integration.test.ts',
   'src/__tests__/daemon-conversation-ipc.integration.test.ts',
+  'src/__tests__/daemon-process-identity.integration.test.ts',
   'src/__tests__/daemon-retired-watch-events.integration.test.ts',
   'src/__tests__/deepseek-runtime-mode-input.integration.test.ts',
   'src/__tests__/director-dashboard.integration.test.ts',

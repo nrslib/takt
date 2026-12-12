@@ -4,6 +4,7 @@ import { attachmentTitle, proposalHeader } from './director-view-data.js';
 import type { WebOperation } from '../../core/daemon/webOperation.js';
 import type { Socket } from 'node:net';
 import type { AssistantCliOverrides } from '../../core/config/provider-resolution.js';
+import type { ConversationActivity } from '../../shared/types/conversation-activity.js';
 import type { ConversationAssignment } from '../../infra/conversations/schema.js';
 import { conversationId } from '../../infra/conversations/identity.js';
 import { ConversationStateStore } from '../../infra/daemon/conversationStateStore.js';
@@ -30,7 +31,7 @@ async function connectDirectorDaemon(configDirectory: string): Promise<Socket> {
   catch (error) { throw new DirectorDaemonConnectionError(CONNECTION_FAILED, { cause: error }); }
 }
 
-type DirectorSnapshot = ConversationClientSnapshot & { webOperationIds: boolean; quintProposalVerification: boolean; proposalIssueChoice: boolean; proposalDiscussion: boolean; directorGoalDeletion: boolean };
+type DirectorSnapshot = ConversationClientSnapshot & { activity?: ConversationActivity; webOperationIds: boolean; quintProposalVerification: boolean; proposalIssueChoice: boolean; proposalDiscussion: boolean; directorGoalDeletion: boolean };
 
 type ClientEntry = { client: ConversationIpcClient; users: number; timeout?: NodeJS.Timeout; read?: Promise<ConversationClientSnapshot> };
 
@@ -45,7 +46,7 @@ export class DirectorConversations {
       const snapshot = freshness === 'fresh' ? await this.readAfterPending(entry) : await this.readEntry(entry);
       this.confirmAssignment(snapshot, conversationId(assignment));
       const { features } = entry.client;
-      return { ...snapshot, webOperationIds: features?.webOperationIds === true,
+      return { ...snapshot, activity: entry.client.activityFor(snapshot), webOperationIds: features?.webOperationIds === true,
         quintProposalVerification: features?.quintProposalVerification === true, proposalIssueChoice: features?.proposalIssueChoice === true,
         proposalDiscussion: features?.proposalDiscussion === true, directorGoalDeletion: features?.directorGoalDeletion === true };
     });
@@ -66,6 +67,10 @@ export class DirectorConversations {
     };
     return this.use(assignment, async (entry) => {
       const { client } = entry;
+      if (command.kind === 'message' && command.requestProposalBatch === true && client.features?.directorProposalBatch !== true) {
+        return { kind: 'error', code: 'unsupported_proposal_batch',
+          message: '接続中の daemon はゴール案の一括作成に対応していません。' } satisfies Submission;
+      }
       if (webOperation !== undefined && client.features?.webOperationIds !== true) {
         return { kind: 'error', code: 'unsupported_web_operation', message: 'この daemon では送信の受付を照会できません。' } satisfies Submission;
       }

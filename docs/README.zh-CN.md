@@ -346,6 +346,8 @@ takt list --non-interactive --action delete --status failed pr_failed --yes
 takt list --non-interactive --action delete --status failed pr_failed --format json
 ```
 
+可以通过 Web UI 的侧栏或在启动地址后追加 `/viewer` 打开原有 Viewer。Director 仪表板的用法详见 [Web UI 指南（日文）](../web-ui/README.md#director)。
+
 TAKT 还提供两个客户端集成入口：`takt-acp` 通过 stdio JSON-RPC 作为 [Agent Client Protocol](./cli-reference.zh-CN.md#acp-agent) agent 运行；`takt-mcp` 作为 stdio [MCP server](./cli-reference.zh-CN.md#mcp-server) 运行，让 MCP 客户端（Codex、Claude Code 等）可以加入任务队列、读取 task/run 状态，并向正在运行的 worktree clone 任务发送追加指令。使用 `takt run` 或 `takt watch` 执行待处理任务。
 
 MCP 工具 `takt_cleanup_tasks` 可以先查看匹配的任务，再执行删除。`takt_stop_goal_task` 可以请求停止一个运行中的目标任务，其他任务和目标会继续运行。参数、删除范围以及停止或中断后的处理，请参阅[任务管理](./task-management.zh-CN.md)和[目标管理（英文）](./goal-management.md)。
@@ -390,6 +392,8 @@ manager 选择、注册、Slack 按钮、问题接收方、提升与交回、移
 在全局 `~/.takt/config.yaml` 中设置 `director.slack.channel_id` 和 `director.slack.allowed_user_ids`。
 
 **director 的 Slack：** 使用与 manager 相同的 Slack App 和 `TAKT_SLACK_APP_TOKEN` / `TAKT_SLACK_BOT_TOKEN`，将机器人邀请到 director 频道，并在修改 Slack 配置后重新启动 daemon。配置 `director.slack` 后，可以接收汇总通知并允许获准用户对话。受理通知发送到原消息的线程，普通对话的结果作为新消息发布到已配置的频道；对询问的回答和讨论保留在原线程。连接步骤参阅[通过 Slack 与 director 对话](./configuration.zh-CN.md#通过-slack-与-director-对话)，完整的分工与限制参阅 [director CLI 说明](./cli-reference.zh-CN.md#director)。
+
+如果之前在各仓库中设置了 `manager.slack.allowed_user_ids`，请将该列表移至 `~/.takt/config.yaml`。同一 daemon 下的所有 Manager 共用该列表。`manager.slack.channel_id` 仍在各仓库中设置。
 
 ## 配置
 
