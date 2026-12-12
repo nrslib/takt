@@ -189,6 +189,134 @@ function api(path: string, command?: object, signal?: AbortSignal) {
   });
 }
 
+it('edits concurrency in a registered project without Git or a Manager', async () => {
+  const base = `${origin}/api/settings`;
+  const headers = { 'Content-Type': 'application/json', 'X-TAKT-Web-Token': token };
+  const localFolder = join(directory, 'local-folder');
+  await mkdir(localFolder);
+  await registerProject({ globalConfigDirectory: directory, projectDirectory: localFolder, command: 'ui' });
+  expect((await fetch(`${base}/projects`)).status).toBe(403);
+  const { projects } = z.object({ projects: z.array(z.object({ id: z.string(), name: z.string() })) })
+    .parse(await (await fetch(`${base}/projects`, { headers })).json());
+  expect(projects.map(({ name }) => name).sort()).toEqual(['alternate', 'local-folder', 'project']);
+  const url = (name: string) => `${base}/concurrency?project=${projects.find((repo) => repo.name === name)!.id}`;
+  expect((await fetch(`${base}/concurrency`, { headers })).status).toBe(400);
+  expect((await fetch(`${base}/concurrency?project=${'a'.repeat(64)}`, { headers })).status).toBe(400);
+  const save = (name: string, body: object) => fetch(url(name), { method: 'POST', headers, body: JSON.stringify(body) });
+  const globalPath = join(directory, 'config.yaml');
+  const path = join(repository, '.takt', 'config.yaml');
+  const localPath = join(localFolder, '.takt', 'config.yaml');
+  const globalConfig = 'concurrency: 4\n';
+  await expect((await fetch(url('project'), { headers })).json()).resolves.toEqual({ concurrency: null, inputConcurrency: 1 });
+  await writeFile(globalPath, globalConfig);
+  await expect((await fetch(url('project'), { headers })).json()).resolves.toEqual({ concurrency: null, inputConcurrency: 4 });
+  const initial = '# Project limit\nconcurrency: 2 # custom limit\nprovider: mock\n';
+  await mkdir(join(repository, '.takt'), { recursive: true });
+  await writeFile(path, initial);
+  await expect((await fetch(url('project'), { headers })).json()).resolves.toEqual({ concurrency: 2, inputConcurrency: 2 });
+  for (const body of [{ concurrency: 0 }, { concurrency: 11 }, { concurrency: 1.5 }, { concurrency: '3' },
+    { concurrency: 3, provider: 'claude-sdk' }]) {
+    expect((await save('project', body)).status).toBe(400);
+  }
+  expect(await readFile(path, 'utf8')).toBe(initial);
+  const saved = await save('project', { concurrency: 3 });
+  expect(saved.status).toBe(200);
+  await expect(saved.json()).resolves.toEqual({ concurrency: 3 });
+  expect(await readFile(path, 'utf8')).toBe(initial.replace('concurrency: 2', 'concurrency: 3'));
+  await expect((await fetch(url('local-folder'), { headers })).json()).resolves.toEqual({ concurrency: null, inputConcurrency: 4 });
+  await expect((await save('local-folder', { concurrency: 1 })).json()).resolves.toEqual({ concurrency: 1 });
+  expect(await readFile(localPath, 'utf8')).toBe('concurrency: 1\n');
+  await expect((await fetch(url('alternate'), { headers })).json()).resolves.toEqual({ concurrency: null, inputConcurrency: 4 });
+  await expect((await fetch(url('project'), { headers })).json()).resolves.toEqual({ concurrency: 3, inputConcurrency: 3 });
+  expect(await readFile(globalPath, 'utf8')).toBe(globalConfig);
+});
+
+it('edits project YAML verbatim and rejects stale revisions, invalid config and links outside the project', async () => {
+  const project = await registerProject({ globalConfigDirectory: directory, projectDirectory: repository, command: 'ui' });
+  const path = join(repository, '.takt', 'config.yaml');
+  const headers = { 'Content-Type': 'application/json', 'X-TAKT-Web-Token': token };
+  const url = `${origin}/api/settings/yaml?project=${project.id}`;
+  const read = async () => {
+    const response = await fetch(url, { headers });
+    expect(response.status).toBe(200);
+    return z.object({ content: z.string(), revision: z.string() }).parse(await response.json());
+  };
+  const save = (edit: { content: string; revision: string }) => fetch(url, {
+    method: 'POST', headers, body: JSON.stringify(edit),
+  });
+  expect((await fetch(url)).status).toBe(403);
+  await expect(read()).resolves.toEqual({ content: '', revision: 'missing' });
+  const initial = '# Local config\nprovider: mock\nconcurrency: 2\n';
+  expect((await save({ content: initial, revision: 'missing' })).status).toBe(200);
+  expect(await readFile(path, 'utf8')).toBe(initial);
+  const current = await read();
+  expect(current.content).toBe(initial);
+  expect((await save({ ...current, content: 'concurrency: [\n' })).status).toBe(422);
+  expect((await save({ ...current, content: 'concurrency: 11\n' })).status).toBe(422);
+  const external = initial.replace('concurrency: 2', 'concurrency: 3');
+  await writeFile(path, external);
+  expect((await save({ ...current, content: 'concurrency: 4\n' })).status).toBe(409);
+  expect(await readFile(path, 'utf8')).toBe(external);
+  const latest = await read();
+  const final = '# Keep whitespace\n\nconcurrency: 5  # custom\n';
+  expect((await save({ ...latest, content: final })).status).toBe(200);
+  expect(await readFile(path, 'utf8')).toBe(final);
+  await expect((await fetch(`${origin}/api/settings/concurrency?project=${project.id}`, { headers })).json())
+    .resolves.toEqual({ concurrency: 5, inputConcurrency: 5 });
+
+  if (process.platform !== 'win32') {
+    const outside = join(directory, 'outside.yaml');
+    await writeFile(outside, '# unrelated\n');
+    await rm(path);
+    await symlink(outside, path);
+    expect((await fetch(url, { headers })).status).toBe(422);
+    expect((await save({ ...latest, content: final })).status).toBe(422);
+    expect(await readFile(outside, 'utf8')).toBe('# unrelated\n');
+  }
+});
+
+it('protects daemon restart and waits for a new runtime generation', async () => {
+  const url = `${origin}/api/settings/daemon/restart`;
+  const request = (authenticated: boolean) => fetch(url, { method: 'POST', body: '{}', headers: {
+    'Content-Type': 'application/json', ...(authenticated ? { 'X-TAKT-Web-Token': token } : {}),
+  } });
+  expect((await request(false)).status).toBe(403);
+  expect((await request(true)).status).toBe(409);
+
+  await ipc.close();
+  const generation = randomUUID();
+  const started = deferred<void>();
+  let restarting: Promise<void> | undefined;
+  let busy = true;
+  ipc = await createConversationIpcServer(directory, owner, fixture.input, false, undefined, {
+    generation: () => generation,
+    prepare: () => !busy,
+    restart() {
+      restarting ??= (async () => {
+        await ipc.close();
+        await started.promise;
+        ipc = await createConversationIpcServer(directory, owner, fixture.input, false, undefined, {
+          generation: () => successor, prepare: () => false, restart() {},
+        });
+      })();
+    },
+  });
+  const successor = randomUUID();
+  expect((await request(true)).status).toBe(409);
+  expect(restarting).toBeUndefined();
+  busy = false;
+  const response = request(true);
+  try {
+    await vi.waitFor(() => expect(restarting).toBeDefined());
+    started.resolve();
+    await restarting;
+    await expect((await response).json()).resolves.toEqual({ restarted: true });
+  } finally {
+    started.resolve();
+    await response;
+  }
+});
+
 function json(path: 'state'): Promise<State>;
 function json(path: 'state?board=1'): Promise<State>;
 function json(path: `state?${string}`): Promise<State & { conversation: NonNullable<State['conversation']> }>;

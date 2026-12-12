@@ -78,6 +78,11 @@ export class BuiltinProjectRuntime implements WorkerProject {
     return this.config = resolveWorkflowConfigValues(this.cwd, ['concurrency', 'ignoreExceed']);
   }
 
+  private refreshConcurrency(): number {
+    invalidateGlobalConfigCache();
+    return resolveWorkflowConfigValues(this.cwd, ['concurrency']).concurrency;
+  }
+
   private retryPending(): ProjectClaimRetry | undefined {
     return this.claimRetryAt !== undefined && Date.now() < this.claimRetryAt
       ? { kind: 'claim_retry', retryAt: this.claimRetryAt } : undefined;
@@ -119,7 +124,11 @@ export class BuiltinProjectRuntime implements WorkerProject {
           return false;
         }
       });
-      if (this.config === undefined || (tasks.length > 0 && this.active.size === 0 && this.starting.size === 0)) this.resolveConfig();
+      if (this.config === undefined || (tasks.length > 0 && this.active.size === 0 && this.starting.size === 0)) {
+        this.resolveConfig();
+      } else if (tasks.length > 0) {
+        this.config.concurrency = this.refreshConcurrency();
+      }
       const origin = this.remoteEnabled ? await this.remoteTasks.origin() : undefined;
       const remoteRecords = this.remoteEnabled ? this.remoteTasks.records() : [];
       if (remoteRecords.some((record) => record.status === 'running') && this.lock === undefined
@@ -181,7 +190,8 @@ export class BuiltinProjectRuntime implements WorkerProject {
     }
     try {
       this.config ??= this.resolveConfig();
-      const result = await this.remoteTasks.request(request, this.config.concurrency, deadlineAt);
+      const concurrency = request.kind === 'claim' ? this.refreshConcurrency() : this.config.concurrency;
+      const result = await this.remoteTasks.request(request, concurrency, deadlineAt);
       if (result.kind === 'unreadable') {
         this.saveCompletion(this.runner.failUnreadableGoalTask(result.taskName));
         return { kind: 'claim', assignment: null };
@@ -301,7 +311,9 @@ export class BuiltinProjectRuntime implements WorkerProject {
     }
     if (this.controller.signal.aborted) return { kind: 'declined' };
     let claim: TaskClaimResult;
-    try { claim = this.runner.claimTask(taskName, workerName); this.claimRetryAt = undefined; }
+    const { ignoreExceed } = this.config!;
+    const concurrency = this.refreshConcurrency();
+    try { claim = this.runner.claimTask(taskName, workerName, concurrency); this.claimRetryAt = undefined; }
     catch (error) {
       if (this.isAcquisitionFailure(error)) return this.acquisitionFailed(error);
       return this.preparationFailed(error);
@@ -316,7 +328,7 @@ export class BuiltinProjectRuntime implements WorkerProject {
       (action, signal) => this.withAssignedGithubAccount(action, undefined, signal),
       () => executeRunTaskAndCompleteWithDetails(task, this.runner, this.cwd, undefined,
         { abortSignal: this.controller.signal, outputMode: 'silent' },
-        this.config!.ignoreExceed ? { ignoreIterationLimit: true } : undefined),
+        ignoreExceed ? { ignoreIterationLimit: true } : undefined),
     ).then((result) => {
         if (result.completion === undefined || result.runSlug === undefined) throw new Error('Goal task result was not saved');
         void publishGoalTaskCompletion(this.cwd, this.runner, task, goalId, result.runSlug, result.completion, this.controller.signal);

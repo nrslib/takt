@@ -9,6 +9,7 @@ import { TaskRunner } from '../infra/task/runner.js';
 import { TaskStore } from '../infra/task/store.js';
 import { getProjectExecutionOwner } from '../infra/task/project-execution-lock.js';
 import { readManagerEvents } from '../infra/goals/events.js';
+import { saveProjectConcurrency } from '../infra/config/project/concurrency.js';
 import { getGlobalConfigDir } from '../infra/config/paths.js';
 import { invalidateGlobalConfigCache } from '../infra/config/global/globalConfig.js';
 import { goalRecord } from './helpers/goal-fixtures.js';
@@ -290,19 +291,19 @@ it('cancels the prepared Webhook on watch scheduling shutdown and saves the task
   }
 });
 
-it.each(['preparation', 'execution'] as const)('retains resolved settings during %s and refreshes the next group', async (stage) => {
+it.each(['preparation', 'execution'] as const)('reloads the concurrency limit during %s and leaves the current task running', async (stage) => {
   const globalFile = join(getGlobalConfigDir(), 'config.yaml');
   writeFileSync(globalFile, 'provider: mock\nconcurrency: 3\nignore_exceed: false\n');
   writeFileSync(join(cwd, '.takt', 'config.yaml'), 'provider: mock\n');
   invalidateGlobalConfigCache();
-  const tasks = ['first', 'second', 'next'].map((content) => runner.addTask(content, { goal_id: goalRecord().id }));
+  const tasks = ['first', 'next'].map((content) => runner.addTask(content, { goal_id: goalRecord().id }));
   const preparation = deferred<void>();
   const execution = deferred<void>();
   doubles.preflight.mockImplementation(async (_cwd, task: TaskInfo) => {
     if (stage === 'preparation' && task.name === tasks[0]!.name) await preparation.promise;
   });
   doubles.execute.mockImplementation(async (task: TaskInfo, executingRunner: TaskRunner) => {
-    if (task.name !== tasks[2]!.name) await execution.promise;
+    if (task.name === tasks[0]!.name) await execution.promise;
     const completion = { success: true, interrupted: false, workflowResult: 'completed' as const };
     executingRunner.completeTask({ task, success: true, completion, response: 'done', executionLog: [],
       startedAt: new Date().toISOString(), completedAt: new Date().toISOString() });
@@ -313,23 +314,25 @@ it.each(['preparation', 'execution'] as const)('retains resolved settings during
     const starting = runtime.start(tasks[0]!.name, 'builtin');
     if (stage === 'preparation') await vi.waitFor(() => expect(doubles.preflight).toHaveBeenCalledOnce());
     else expect(await starting).toEqual({ kind: 'started' });
-    writeFileSync(globalFile, 'provider: mock\nconcurrency: 1\nignore_exceed: true\n');
-    expect(await runtime.inspect()).toMatchObject({ concurrency: 3 });
+    writeFileSync(globalFile, 'provider: mock\nconcurrency: 3\nignore_exceed: true\n');
+    await saveProjectConcurrency(cwd, 1, join(getGlobalConfigDir(), 'web-ui'), new AbortController().signal);
+    expect(await runtime.inspect()).toMatchObject({ concurrency: 1 });
     preparation.resolve();
     expect(await starting).toEqual({ kind: 'started' });
-    expect(await runtime.start(tasks[1]!.name, 'builtin')).toEqual({ kind: 'started' });
-    expect(await runtime.inspect()).toMatchObject({ concurrency: 3 });
-    expect(doubles.execute.mock.calls.slice(0, 2).map((args) => args[5])).toEqual([undefined, undefined]);
+    expect(await runtime.start(tasks[1]!.name, 'builtin')).toEqual({ kind: 'declined' });
+    expect(doubles.execute).toHaveBeenCalledOnce();
+    expect(doubles.execute.mock.calls[0]![5]).toBeUndefined();
+    expect(runner.listTaskStateItems().map((task) => task.status)).toEqual(['running', 'pending']);
     execution.resolve();
     await vi.waitFor(() => {
-      expect(finished).toHaveBeenCalledTimes(2);
+      expect(finished).toHaveBeenCalledExactlyOnceWith(tasks[0]!.name);
       expect(getProjectExecutionOwner(cwd)).toBeUndefined();
     });
     expect(await runtime.inspect()).toMatchObject({ concurrency: 1 });
-    expect(await runtime.start(tasks[2]!.name, 'builtin')).toEqual({ kind: 'started' });
-    await vi.waitFor(() => expect(finished).toHaveBeenCalledTimes(3));
-    expect(doubles.execute.mock.calls[2]![5]).toEqual({ ignoreIterationLimit: true });
-    expect(runner.listTaskStateItems().map((task) => task.status)).toEqual(['completed', 'completed', 'completed']);
+    expect(await runtime.start(tasks[1]!.name, 'builtin')).toEqual({ kind: 'started' });
+    await vi.waitFor(() => expect(finished).toHaveBeenCalledTimes(2));
+    expect(doubles.execute.mock.calls[1]![5]).toEqual({ ignoreIterationLimit: true });
+    expect(runner.listTaskStateItems().map((task) => task.status)).toEqual(['completed', 'completed']);
   } finally {
     preparation.resolve();
     execution.resolve();
@@ -614,8 +617,8 @@ it.each([
         if (task.name === b.name) { preparing.resolve(); await prepared.promise; }
       });
       const originalClaim = TaskRunner.prototype.claimTask;
-      vi.spyOn(TaskRunner.prototype, 'claimTask').mockImplementation(function (this: TaskRunner, name, worker) {
-        const result = originalClaim.call(this, name, worker);
+      vi.spyOn(TaskRunner.prototype, 'claimTask').mockImplementation(function (this: TaskRunner, name, worker, concurrency) {
+        const result = originalClaim.call(this, name, worker, concurrency);
         if (name === b.name && !goalFailure) full = stage !== 'success';
         return result;
       });

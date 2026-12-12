@@ -4,6 +4,8 @@ import { existsSync, watch, type FSWatcher } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { isAbsolute } from 'node:path';
+import { DashboardSettingsError, PROJECT_YAML_REQUEST_BYTE_LIMIT, readDashboardProjectYaml, readDashboardSettings,
+  restartDashboardDaemon, saveDashboardProjectYaml, saveDashboardSettings } from './dashboard-settings.js';
 import { DirectorDashboard, DirectorDashboardError } from './director-dashboard.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitive-text.js';
 import {
@@ -812,6 +814,31 @@ export async function createWebUiServer(options: {
         });
         return;
       }
+      if (url.pathname.startsWith('/api/settings/')) {
+        requireSessionToken(request, sessionToken);
+        const directory = options.globalConfigDirectory;
+        if (method === 'GET' && url.pathname === '/api/settings/projects') {
+          const { projects } = await readProjectRegistry(directory);
+          sendJson(response, 200, { projects: projects.filter(({ available }) => available)
+            .map(({ id, displayName }) => ({ id, name: displayName })) });
+        } else if ((method === 'GET' || method === 'POST') && url.pathname === '/api/settings/concurrency') {
+          const project = await resolveProject(directory, projectIdFromQuery(url));
+          const result = method === 'GET' ? await readDashboardSettings(directory, project.canonicalDirectory)
+            : await saveDashboardSettings(directory, project.canonicalDirectory, await readJsonBody(request, 512));
+          sendJson(response, 200, result);
+        } else if ((method === 'GET' || method === 'POST') && url.pathname === '/api/settings/yaml') {
+          const project = await resolveProject(directory, projectIdFromQuery(url));
+          const result = method === 'GET' ? await readDashboardProjectYaml(project.canonicalDirectory)
+            : await saveDashboardProjectYaml(directory, project.canonicalDirectory, await readJsonBody(request, PROJECT_YAML_REQUEST_BYTE_LIMIT));
+          sendJson(response, 200, result);
+        } else if (method === 'POST' && url.pathname === '/api/settings/daemon/restart') {
+          await readJsonBody(request, 512);
+          sendJson(response, 200, await restartDashboardDaemon(directory));
+        } else {
+          sendJson(response, 404, { error: 'Not found' });
+        }
+        return;
+      }
       if (url.pathname.startsWith('/api/director/')) {
         requireSessionToken(request, sessionToken);
         try {
@@ -1198,7 +1225,7 @@ export async function createWebUiServer(options: {
         if (!response.writableEnded && !response.destroyed) response.end();
         return;
       }
-      const httpError = asHttpError(error);
+      const httpError = error instanceof DashboardSettingsError ? error : asHttpError(error);
       sendJson(response, httpError.status, { error: httpError.message });
     }
   });

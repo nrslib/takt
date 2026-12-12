@@ -44,6 +44,21 @@ it('reserves a shared slot until completion and then dispatches only one pending
   } finally { await f.pool.close(); }
 });
 
+it('pauses all reservations for restart only after active work completes', async () => {
+  const f = fixture();
+  try {
+    await f.pool.dispatch();
+    f.pool.setRemoteWorkers([{ name: 'remote', kind: 'remote', concurrency: 1 }]);
+    expect(f.pool.tryPauseForRestart()).toBe(false);
+    f.finished.get('R1')!('a');
+    expect(f.pool.tryPauseForRestart()).toBe(true);
+    expect(f.pool.pull('builtin')).toBeUndefined();
+    expect(f.pool.pull('remote')).toBeUndefined();
+    await f.pool.dispatch();
+    expect(f.hosts.get('R1')!.start).toHaveBeenCalledOnce();
+  } finally { await f.pool.close(); }
+});
+
 it('restores project snapshots without starting pending work until normal dispatch is enabled', async () => {
   const f = fixture();
   try {

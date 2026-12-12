@@ -49,8 +49,8 @@ export class TaskRunner {
     this.store.ensureDirs();
   }
 
-  claimTask(taskName: string, workerName: string): TaskClaimResult {
-    return this.lifecycle.claimTask(taskName, workerName);
+  claimTask(taskName: string, workerName: string, concurrency?: number): TaskClaimResult {
+    return this.lifecycle.claimTask(taskName, workerName, concurrency);
   }
 
   failUnreadableGoalTask(taskName: string): TaskState | undefined {

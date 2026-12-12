@@ -14,6 +14,6 @@ export const ConversationRequestSchema = z.discriminatedUnion('method', [
     speaker: ConversationActorSchema, command: ConversationCommandSchema, webOperation: WebOperationSchema.optional() }).strict() }).strict(),
   z.object({ ...common, method: z.literal('prepare_image'), params: z.object({ attachmentId: id,
     sourcePath: z.string().min(1) }).strict() }).strict(),
-  ...(['snapshot', 'detach', 'worker_status'] as const).map((method) => z.object({ ...common, method: z.literal(method),
+  ...(['snapshot', 'detach', 'worker_status', 'restart_daemon'] as const).map((method) => z.object({ ...common, method: z.literal(method),
     params: z.object({ attachmentId: id }).strict() }).strict()),
 ]);

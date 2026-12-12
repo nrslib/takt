@@ -2,6 +2,7 @@ import { DaemonWaitCommands } from './waitCommands.js';
 import { startEpicWatcher } from './epicWatcher.js';
 import { WatchGoalReader } from './watchers/goalReader.js';
 import { getErrorMessage } from '../../shared/utils/error.js';
+import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -56,6 +57,7 @@ export async function startDaemon(options: {
   tokens: { appToken: string; botToken: string } | undefined;
   signal: AbortSignal;
   runnerFactory?: (bus: DaemonBus) => TurnRunner;
+  onRestart?: () => void;
 }) {
   const directory = options.configDirectory;
   const global = await globalDaemonConfiguration(directory);
@@ -81,6 +83,7 @@ export async function startDaemon(options: {
   let preparedLoop: WatchLoop | undefined;
   let storageRetry: ReturnType<typeof setTimeout> | undefined;
   let stopping = false;
+  let ready = false;
   let finishStartup!: () => void;
   const startupFinished = new Promise<void>((resolve) => { finishStartup = resolve; });
   let markStopped!: () => void;
@@ -235,8 +238,24 @@ export async function startDaemon(options: {
       }, channelId: config.manager.slack.channel_id,
         language: config.language ?? global.language ?? 'en' });
     }
+    const restartGeneration = randomUUID();
+    const onRestart = options.onRestart;
     ipc = await createConversationIpcServer(directory, options.owner, input, isDaemonDebugLoggingEnabled(global.logging),
-      async () => pool.inspectWorkers(remoteWorkers === undefined ? [] : await remoteWorkers.inspectWorkers()));
+      async () => pool.inspectWorkers(remoteWorkers === undefined ? [] : await remoteWorkers.inspectWorkers()),
+      onRestart === undefined ? undefined : {
+        generation: () => ready ? restartGeneration : undefined,
+        prepare() {
+          if (!ready || stopping || dispatcher.hasPendingEvents || waitCommands.hasWork || !pool.tryPauseForRestart()) return false;
+          input.stopAccepting();
+          slack?.stopAccepting();
+          return true;
+        },
+        restart() {
+          if (stopping) return;
+          onRestart();
+          void close().catch(reportDaemonError);
+        },
+      });
     epicWatcher = startEpicWatcher(conversations, dispatcher, reportDaemonError);
     options.signal.throwIfAborted();
     const files = new DaemonPersistedFiles(directory);
@@ -301,6 +320,7 @@ export async function startDaemon(options: {
       // 確認中に接続が成立すると、切断済みでも保存内容が変わっている可能性がある。
       if (!await watchSource.hasWork(files) && !await preparedNotices.hasUnprocessedNotice() && idle() && input.attachmentGeneration === attachmentGeneration) void close().catch(reportDaemonError);
     }, reportDaemonError);
+    ready = true;
     return { dispatcher, input, conversations, watchers, stopped, close,
       ...(workerServer === undefined ? {} : { workerPort: workerServer.port }) };
   } catch (error) {
@@ -338,14 +358,24 @@ export async function runDaemon(resident = false): Promise<void> {
   const logger = new DaemonLogger(directory);
   const restoreErrorLog = installDaemonErrorLog((message) => logger.write('error', message));
   let daemon: Awaited<ReturnType<typeof startDaemon>> | undefined;
-  let cleanupSucceeded = false;
+  let cleanupSucceeded = true;
   const failures: unknown[] = [];
   try {
-    daemon = await startDaemon({ configDirectory: directory, owner, tokens: appToken && botToken ? { appToken, botToken } : undefined, signal: controller.signal });
-    await logger.write('info', `Daemon started (${process.pid})${daemon.workerPort === undefined ? '' : `, worker port: ${daemon.workerPort}`}`);
-    await Promise.race([stopped, daemon.stopped]);
+    while (!controller.signal.aborted) {
+      let restart = false;
+      daemon = await startDaemon({ configDirectory: directory, owner,
+        tokens: appToken && botToken ? { appToken, botToken } : undefined, signal: controller.signal,
+        onRestart: () => { restart = true; } });
+      await logger.write('info', `Daemon started (${process.pid})${daemon.workerPort === undefined ? '' : `, worker port: ${daemon.workerPort}`}`);
+      await Promise.race([stopped, daemon.stopped]);
+      if (!restart || controller.signal.aborted) break;
+      // Keep the process owner and startup credentials while replacing the runtime and its IPC endpoint.
+      await daemon.close();
+      daemon = undefined;
+      await logger.write('info', `Restarting daemon (${process.pid})`);
+    }
   } catch (error) {
-    if (daemon === undefined) cleanupSucceeded = !(error instanceof DaemonCleanupError);
+    cleanupSucceeded = daemon === undefined && !(error instanceof DaemonCleanupError);
     if (error !== controller.signal.reason) { reportDaemonError(error); failures.push(error); }
   } finally {
     stop();
