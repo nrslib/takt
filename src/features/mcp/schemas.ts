@@ -112,7 +112,7 @@ export const updateGoalBranchesInputSchema = goalWriteInputSchema.extend({
 });
 export type UpdateGoalBranchesInput = z.infer<typeof updateGoalBranchesInputSchema>;
 export const getGoalInputSchema = goalWriteInputSchema.extend({
-  path: z.string().max(512).regex(/^(createdAt|title|objective|outOfScope|acceptanceCriteria|specifications|constraints|completion|pullRequest|questions|workLog|notifications)(\.(\d+|gherkin|quint|alloy|body|summary|humanChecks|number|url|error|goalSha|recordedAt|id|recommendation|answer|text|options|instructions|reason|changeSummary|files|path|worktrees))*$/).optional()
+  path: z.string().max(512).regex(/^(createdAt|title|objective|outOfScope|acceptanceCriteria|specifications|constraints|completion|pullRequest|questions|workLog|notifications|definitionHistory)(\.(\d+|gherkin|quint|alloy|body|summary|humanChecks|number|url|error|goalSha|recordedAt|id|recommendation|answer|text|options|instructions|reason|changeSummary|files|path|worktrees|previous|agreement|previousVersion|version|approvedAt|objective|outOfScope|acceptanceCriteria|constraints|specifications|completion))*$/).optional()
     .describe('Saved field path, for example workLog.0.summary or completion.summary. Array indices refer to saved order.'),
   recordId: z.uuid().optional().describe('Select a saved record by ID when path selects questions, workLog or notifications.'),
   limit: goalReadLimitSchema, offset: readOffsetSchema, ...textReadShape,

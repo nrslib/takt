@@ -20,6 +20,20 @@ it.each(['mock', 'codex'] as const)('requires an assignment in the %s output sch
   expect(getManagerOutputSchema(provider)).toEqual(before);
 });
 
+it('keeps the Codex output schema strict while parsing human replies as non-empty', () => {
+  const schema = getDirectorOutputSchema('codex', undefined, true);
+  const emptyReply = { message: '', summary: null, proposalAction: null };
+  expect(() => assertStrictStructuredOutputSchema(schema)).not.toThrow();
+  expect(() => validateStructuredOutputAgainstSchema(emptyReply, getDirectorOutputSchema('codex'))).not.toThrow();
+  expect(() => parseDirectorResponse({ ...response, structuredOutput: emptyReply }, 'codex')).toThrow();
+  expect(() => parseDirectorResponse({ ...response, structuredOutput: emptyReply }, 'codex', undefined, true)).toThrow();
+});
+
+it('keeps empty human replies out of the mock output schema', () => {
+  const emptyReply = { message: '', summary: null, proposalAction: null };
+  expect(() => validateStructuredOutputAgainstSchema(emptyReply, getDirectorOutputSchema('mock'))).toThrow();
+});
+
 it('normalizes Codex nullable fields while preserving the selected manager', () => {
   const parsed = parseDirectorResponse({ ...response, structuredOutput: { message: 'Review the proposal', proposalAction: { kind: 'create' }, summary: {
     ...summary, specifications: { gherkin: 'Feature: Articles', quint: null, alloy: null }, startBranch: null, integrationBranch: null,
@@ -57,6 +71,25 @@ it('rejects invalid structured output rather than using a valid content proposal
 });
 
 const proposalId = '11111111-1111-4111-8111-111111111111';
+
+it.each(['mock', 'codex'] as const)('accepts a targeted goal revision with its reason through the %s output contract', (provider) => {
+  const proposalAction = { kind: 'create_revision', goalId: proposalId, reason: 'The agreed scope has changed' };
+  const output = { message: 'Review the revised agreement', proposalAction, summary: {
+    ...summary, specifications: { gherkin: 'Feature: Revised articles', ...(provider === 'codex' ? { quint: null, alloy: null } : {}) },
+    ...(provider === 'codex' ? { startBranch: null, integrationBranch: null } : {}),
+  } };
+  expect(() => validateStructuredOutputAgainstSchema(output, getDirectorOutputSchema(provider))).not.toThrow();
+  expect(parseDirectorResponse({ ...response, structuredOutput: output }, provider)).toMatchObject({
+    proposalAction, summary: { ...summary, specifications: { gherkin: 'Feature: Revised articles' } },
+  });
+});
+
+it.each([
+  { goalId: undefined }, { goalId: 'unknown' }, { reason: undefined }, { reason: '' }, { reason: '   ' },
+])('rejects a goal revision without a valid target and nonblank reason: %j', (change) => {
+  const proposalAction = { kind: 'create_revision', goalId: proposalId, reason: 'Scope changed', ...change };
+  expect(() => parseDirectorResponse({ ...response, structuredOutput: { message: 'Review', proposalAction, summary } }, 'mock')).toThrow();
+});
 
 it.each(['mock', 'codex'] as const)('validates and preserves create, targeted revise and redisplay actions for %s', (provider) => {
   for (const output of [

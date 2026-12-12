@@ -53,6 +53,9 @@ export function buildManagerTurnPrompt(input: {
   let kind: string = event.kind;
   let body: string;
   switch (event.kind) {
+    case 'goal_revised':
+      body = JSON.stringify(event);
+      break;
     case 'human_command':
       if (event.command.kind !== 'message') throw new Error('Only message commands start model turns');
       body = JSON.stringify({ speaker: event.speaker, text: event.command.text,

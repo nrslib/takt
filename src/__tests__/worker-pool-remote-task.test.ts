@@ -13,7 +13,7 @@ import { sanitizeRemoteFailureReason } from '../core/worker-pool/remoteFailure.j
 import { TaskStoppedError } from '../infra/task/taskStop.js';
 import { deferred } from './helpers/controlledDaemon.js';
 
-const doubles = vi.hoisted(() => ({ git: vi.fn(), text: vi.fn(), sequence: vi.fn(), sha: vi.fn(), goal: vi.fn(), event: vi.fn(), updateGoal: vi.fn() }));
+const doubles = vi.hoisted(() => ({ git: vi.fn(), text: vi.fn(), sequence: vi.fn(), sha: vi.fn(), goal: vi.fn(), event: vi.fn(), updateGoal: vi.fn(), lockWait: vi.fn() }));
 vi.mock('node:fs/promises', async (original) => ({
   ...await original<typeof import('node:fs/promises')>(),
   rm: vi.fn(async () => {}),
@@ -31,6 +31,8 @@ vi.mock('../infra/task/remoteExecutionStore.js', async (original) => ({
   },
 }));
 vi.mock('../infra/goals/store.js', () => ({ GoalStore: class { getSync = doubles.goal; update = doubles.updateGoal; } }));
+vi.mock('../infra/goals/agreement-lock.js', () => ({ withGoalAgreementLock: async (_cwd: string, _goalId: string,
+  signal: AbortSignal | undefined, action: () => Promise<unknown>) => { await doubles.lockWait(signal); return action(); } }));
 vi.mock('../infra/goals/execution-lock.js', () => ({ withGoalExecutionLock: (_cwd: string, action: () => unknown) => action() }));
 vi.mock('../infra/goals/events.js', () => ({ saveManagerEvent: doubles.event }));
 vi.mock('../infra/workflow/live-intervention-store.js', () => ({ LiveInterventionFileStore: class {
@@ -44,10 +46,13 @@ beforeEach(() => {
   doubles.text.mockResolvedValue('b'.repeat(40));
   doubles.goal.mockReturnValue(goalRecord());
   doubles.updateGoal.mockImplementation(async (_id, update) => update(goalRecord()));
+  doubles.lockWait.mockResolvedValue(undefined);
 });
-afterEach(() => { vi.restoreAllMocks(); });
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
-function fixture(previousGeneration = 0) {
+function fixture(previousGeneration = 0,
+  prepareInput = vi.fn((_task: unknown, _executionId: string) => goalRecord().acceptanceCriteriaVersion),
+  withClaimPush = (push: (signal?: AbortSignal) => Promise<void>) => push()) {
   let state: TasksFileData = TasksFileSchema.parse({ tasks: [{ name: 'T', content: 'work', goal_id: goalRecord().id,
     status: 'pending', started_at: null, completed_at: null, created_at: '2026-11-13T00:00:00Z',
     ...(previousGeneration === 0 ? {} : { assignment_generation: previousGeneration }) }] });
@@ -58,8 +63,7 @@ function fixture(previousGeneration = 0) {
     if (result !== undefined) state = TasksFileSchema.parse(result);
     return structuredClone(state);
   });
-  const prepareInput = vi.fn<(_task: unknown, executionId: string) => void>();
-  const lifecycle = new RemoteTaskLifecycle('/project', store, prepareInput, (push) => push());
+  const lifecycle = new RemoteTaskLifecycle('/project', store, prepareInput, withClaimPush);
   const claim = { kind: 'claim' as const, taskName: 'T', workerId: 'w1', registrationGeneration: randomUUID(), requestId: 'r1', leaseExpiresAt: 60_000 };
   return { lifecycle, claim, store, prepareInput, state: () => state };
 }
@@ -169,6 +173,54 @@ it('claims a remote task without a PID and persists the full assignment with run
     workLocation: null, retryReservation: false });
 });
 
+it('keeps a remote claim pending when its prepared agreement version changes during the base push', async () => {
+  let version = 1;
+  const pushStarted = deferred<void>();
+  const finishPush = deferred<void>();
+  const prepareInput = vi.fn(() => version);
+  const f = fixture(0, prepareInput, async (push) => {
+    pushStarted.resolve();
+    await finishPush.promise;
+    await push();
+  });
+  const firstClaim = f.lifecycle.request(f.claim, () => 1);
+
+  await pushStarted.promise;
+  version = 2;
+  doubles.goal.mockReturnValue({ ...goalRecord(), acceptanceCriteriaVersion: version });
+  finishPush.resolve();
+
+  expect(await firstClaim).toEqual({ kind: 'claim', assignment: null });
+  expect(f.state().tasks[0]!.status).toBe('pending');
+  const retry = await f.lifecycle.request(f.claim, () => 1);
+  expect(retry).toMatchObject({ kind: 'claim', assignment: { taskName: 'T' } });
+  expect(prepareInput.mock.results.map(({ value }) => value)).toEqual([1, 2]);
+  expect(f.state().tasks[0]!.status).toBe('running');
+});
+
+it('does not persist a remote claim when agreement-lock work passes the claim deadline', async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  const lockWaitStarted = deferred<void>();
+  const finishLockWait = deferred<void>();
+  const deadlineAt = Date.now() + 100;
+  doubles.lockWait.mockImplementation(async (signal: AbortSignal | undefined) => {
+    lockWaitStarted.resolve();
+    await finishLockWait.promise;
+    expect(signal?.aborted).toBe(true);
+  });
+
+  const claim = f.lifecycle.request(f.claim, () => 1, deadlineAt);
+  await lockWaitStarted.promise;
+  await vi.advanceTimersByTimeAsync(101);
+  finishLockWait.resolve();
+
+  expect(await claim).toEqual({ kind: 'claim', assignment: null });
+  expect(doubles.lockWait).toHaveBeenCalledOnce();
+  expect(f.state().tasks[0]).toMatchObject({ status: 'pending' });
+  expect(f.state().tasks[0]!.remote_assignment).toBeUndefined();
+});
+
 it.each(['https://example.test/repo.git', 'https://fixture:credential@example.test/repo.git'])(
   'normalizes %s before exposing origin or persisting an assignment', async (origin) => {
     doubles.git.mockResolvedValue({ output: Buffer.from(origin), code: 0, truncated: false });
@@ -267,7 +319,7 @@ it.each([false, true])('preserves received PR results and completion replay afte
   expect(doubles.event.mock.calls[0]![1]).toMatchObject({ result: { success: !prFailed, sha: artifacts.sha } });
   if (prFailed) expect(f.state().tasks[0]!.failure?.error).toBe('PR creation failed: Failed to update pull request comment.');
   else expect(f.state().tasks[0]!.pr_url).toBe('https://example.test/pr/17');
-  const restored = new RemoteTaskLifecycle('/project', f.store, () => {}, (push) => push());
+  const restored = new RemoteTaskLifecycle('/project', f.store, () => 1, (push) => push());
   expect(restored.records()[0]?.status).toBe(prFailed ? 'pr_failed' : 'completed');
   const reply = await restored.request(request, () => 1);
   expect(reply).toMatchObject({ kind: 'updated', record: { status: prFailed ? 'pr_failed' : 'completed' } });
@@ -435,7 +487,7 @@ it.each(['fail', 'finish'] as const)('reserves the original worker after a remot
   expect(f.state().tasks[0]).toMatchObject({ status: 'failed', remote_assignment: {
     executionId: identity.executionId, workerName: 'w1', retryReservation: true,
   } });
-  const restored = new RemoteTaskLifecycle('/project', f.store, vi.fn(), (push) => push());
+  const restored = new RemoteTaskLifecycle('/project', f.store, vi.fn(() => 1), (push) => push());
   expect(restored.records()).toEqual([expect.objectContaining({ status: 'failed', assignment: expect.objectContaining({
     executionId: identity.executionId, retryReservation: true,
   }) })]);

@@ -9,6 +9,8 @@ import { AcceptedEventSchema, EventRecordSchema, EventRecordWriteSchema, StoredR
 import { conversationId } from '../infra/conversations/identity.js';
 import { ManagerEventSchema } from '../infra/goals/events.js';
 import { managerInboxTurnEvent } from '../features/daemon/inboxEvent.js';
+import { goalRecord } from './helpers/goal-fixtures.js';
+import { goalAgreement, goalAgreementChanges } from '../infra/goals/revision.js';
 
 const common = { protocolVersion: TURN_PROTOCOL_VERSION, launchId: 'launch-1' } as const;
 const turn = { conversationId: 'conversation', operationId: 'operation', generation: 1 };
@@ -17,6 +19,27 @@ const change = { operationId: 'save-1', expectedVersion: 0, session: turnState()
 const request: TurnProcessMessage = { ...common, kind: 'daemon_request', turn, requestId: 'rpc-1', request: { kind: 'save_conversation', change } };
 
 describe('daemon turn process protocol', () => {
+  it('preserves goal revision comparisons through durable events and child turn IPC', () => {
+    const previous = goalAgreement(goalRecord());
+    const event = { ...acceptedEvent, lane: 'other', source: 'director', event: {
+      kind: 'goal_revised', repositoryDirectory: '/repo', goalId: goalRecord().id, previousVersion: 1, version: 2,
+      changes: goalAgreementChanges(previous, { ...previous, objective: 'Changed objective', specifications: { gherkin: 'Feature: Changed' } }),
+      historyPath: 'definitionHistory.0',
+      reason: 'Changed requirements', approvedAt: '2026-12-09T00:00:00.000Z',
+    } };
+    const record = { state: 'queued', event };
+    expect(EventRecordWriteSchema.parse(JSON.parse(JSON.stringify(record)))).toEqual(record);
+    expect(EventRecordSchema.parse(JSON.parse(JSON.stringify(record)))).toEqual(record);
+    const start = { ...common, kind: 'start_turn', input: { event, turn, state: turnState() } };
+    expect(parseDaemonProcessMessage(JSON.parse(JSON.stringify(start)), common.launchId)).toEqual(start);
+    const approval = { ...request, request: { kind: 'approve_goal_revision', proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 1 } };
+    expect(parseTurnProcessMessage(JSON.parse(JSON.stringify(approval)), common.launchId)).toEqual(approval);
+    expect(() => parseTurnProcessMessage({ ...approval, request: { ...approval.request, agreement: previous } }, common.launchId)).toThrow();
+    const reply = { ...common, kind: 'daemon_reply', turn, requestId: 'rpc-1', reply: {
+      kind: 'goal_revised', goalId: goalRecord().id, version: 2, notificationPending: true,
+    } };
+    expect(parseDaemonProcessMessage(JSON.parse(JSON.stringify(reply)), common.launchId)).toEqual(reply);
+  });
   it('roundtrips internal registration recovery and its explicit clearing without relaxing new approvals', () => {
     const registrationRecovery = { goalId: '11111111-1111-4111-8111-111111111111', revision: 4, repositoryDirectory: '/repo',
       summary: { objective: 'Reserved', outOfScope: [], acceptanceCriteria: ['Ready'], constraints: [] } };

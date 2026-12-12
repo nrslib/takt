@@ -32,6 +32,7 @@ import type { SlackClient, SlackEvent } from '../infra/slack/client.js';
 import { directorConversationRecord } from './helpers/conversation-fixtures.js';
 import { humanTurnText } from './helpers/daemon-turn.js';
 import { registerDirectorGoal } from '../features/manager/directorGoalRegistration.js';
+import { goalRecord } from './helpers/goal-fixtures.js';
 import { GitHubProvider } from '../infra/github/GitHubProvider.js';
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -392,7 +393,7 @@ async function proposals(f: Fixture): Promise<Proposal[]> {
 async function propose(f: Fixture, objective: string) {
   f.execute.mockImplementationOnce(async () => ({ proposalAction: { kind: 'create' }, message: '登録案を確認してください',
     summary: { ...summary, objective, managerId: f.managerId, repositoryDirectory: f.repository }, sessionId: undefined, assignment: undefined }));
-  expect(await f.submit(makeGoalRequest('ja'))).toMatchObject({ kind: 'accepted' });
+  expect(await f.submit(makeGoalRequest('ja', 'director'))).toMatchObject({ kind: 'accepted' });
   await f.settled();
   const created = (await proposals(f)).find((value) => value.summary.objective === objective);
   expect(created).toMatchObject({ proposalId: expect.any(String), revision: 1 });
@@ -430,12 +431,40 @@ async function click(f: Fixture, proposal: Proposal, action = SLACK_GOAL_APPROVE
     .find((candidate) => candidate.text.text === (createIssue ? '作る' : '作らない'));
   if (choice !== undefined) await f.receive(actionEvent(choice.action_id, choice.value, userId, post![0]));
 }
+
+it.each([SLACK_GOAL_APPROVE, SLACK_GOAL_DISMISS])('handles a goal revision through its emitted Slack %s button', async (action) => {
+  const f = await fixture();
+  const original = goalRecord();
+  await new GoalStore(f.repository).create(original);
+  f.execute.mockImplementationOnce(async () => ({ message: '合意の変更を確認してください',
+    proposalAction: { kind: 'create_revision', goalId: original.id, reason: '対象読者を変更する' },
+    summary: { objective: '新しい読者向けの記事一覧', outOfScope: ['編集機能'], acceptanceCriteria: ['公開記事のみ表示する'],
+      constraints: [], managerId: f.managerId, repositoryDirectory: f.repository }, sessionId: undefined, assignment: undefined }));
+  await f.submit(makeGoalRequest('ja', 'director'));
+  await f.settled();
+  const pending = (await proposals(f))[0]!;
+  expect(pending).toMatchObject({ proposalId: expect.any(String), revision: 1 });
+  const text = proposalPosts(f).map(([, post]) => post.text).join('\n');
+  for (const content of [original.id, original.objective, '新しい読者向けの記事一覧', '対象読者を変更する']) expect(text).toContain(content);
+  await click(f, pending, action, { userId: 'U_STRANGER' });
+  expect(await new GoalStore(f.repository).get(original.id)).toEqual(original);
+  await click(f, pending, action);
+  const saved = await new GoalStore(f.repository).get(original.id);
+  expect(saved).toMatchObject(action === SLACK_GOAL_APPROVE
+    ? { id: original.id, objective: '新しい読者向けの記事一覧', acceptanceCriteriaVersion: 2,
+      definitionHistory: [{ previous: expect.objectContaining({ objective: original.objective }), reason: '対象読者を変更する' }] }
+    : original);
+  expect(await proposals(f)).toEqual([]);
+  await f.restart();
+  await click(f, pending, action);
+  expect(await new GoalStore(f.repository).get(original.id)).toEqual(saved);
+});
 async function revise(f: Fixture, proposal: Proposal) {
   f.execute.mockImplementationOnce(async () => ({ message: '登録案を更新しました', proposalAction: {
     kind: 'revise', proposalId: proposal.proposalId, revision: proposal.revision,
   }, summary: { ...summary, objective: '改訂した案 A', managerId: f.managerId, repositoryDirectory: f.repository },
   sessionId: undefined, assignment: undefined }));
-  await f.submit(makeGoalRequest('ja'));
+  await f.submit(makeGoalRequest('ja', 'director'));
   await f.settled();
 }
 async function redisplay(f: Fixture) {

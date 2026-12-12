@@ -944,14 +944,15 @@ describe('release verification wiring', () => {
     ]);
   });
 
-  it('routes Epic filesystem storage to light IT and real Git lifecycle scenarios to heavy IT', () => {
+  it('routes Epic filesystem storage to light IT and locking and Git lifecycle scenarios to heavy IT', () => {
     const storage = 'src/__tests__/epic-storage.integration.test.ts';
+    const lock = 'src/__tests__/epic-lock.integration.test.ts';
     const lifecycle = 'src/__tests__/it-workspace-epics.test.ts';
     expect(lightIntegrationConfig.test?.include).toContain(storage);
     expect(heavyParallelIntegrationConfig.test?.exclude).toContain(storage);
-    expect(selectNpmTestRuns([storage, lifecycle])).toEqual([
+    expect(selectNpmTestRuns([storage, lock, lifecycle])).toEqual([
       { npmArgs: ['run', 'test:it:light', '--', storage] },
-      { npmArgs: ['run', 'test:it:heavy:parallel', '--ignore-scripts', '--', lifecycle] },
+      { npmArgs: ['run', 'test:it:heavy:parallel', '--ignore-scripts', '--', lock, lifecycle] },
     ]);
   });
 
@@ -966,6 +967,7 @@ describe('release verification wiring', () => {
 
     expect(listed.length).toBeGreaterThan(0);
     expect(listed).toContain('src/__tests__/epic-schema.test.ts');
+    expect(listed).toContain('src/__tests__/epic-lock.integration.test.ts');
     expect(listed).toContain('src/__tests__/epic-storage.integration.test.ts');
     expect(listed).toContain('src/__tests__/it-workspace-epics.test.ts');
     expect(listed).toContain('src/__tests__/initialization.test.ts');

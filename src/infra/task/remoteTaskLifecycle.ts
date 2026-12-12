@@ -3,6 +3,7 @@ import { rm } from 'node:fs/promises';
 import { RemoteAssignmentSchema, sameExecution, type RemoteProjectRequest, type RemoteProjectReply,
   type RemoteTaskRecord } from '../../core/worker-pool/remoteProtocol.js';
 import { withGoalExecutionLock } from '../goals/execution-lock.js';
+import { withGoalAgreementLock } from '../goals/agreement-lock.js';
 import { GoalStore } from '../goals/store.js';
 import { appendGoalWorkLog } from '../goals/workLog.js';
 import { isGoalPaused } from '../goals/state.js';
@@ -32,7 +33,7 @@ function remoteRecord(task: TaskRecord): RemoteTaskRecord | undefined {
 
 export class RemoteTaskLifecycle {
   constructor(private readonly cwd: string, private readonly store: TaskStore,
-    private readonly prepareInput: (task: TaskRecord, executionId: string) => void,
+    private readonly prepareInput: (task: TaskRecord, executionId: string) => number,
     private readonly withClaimPush: (push: (signal?: AbortSignal) => Promise<void>, deadlineAt: number | undefined) => Promise<void>) {}
 
   async origin(): Promise<string | undefined> {
@@ -239,39 +240,61 @@ export class RemoteTaskLifecycle {
     const executionId = randomUUID();
     let publishAttempted = false;
     try {
-      this.prepareInput(record, executionId);
+      const acceptanceCriteriaVersion = this.prepareInput(record, executionId);
       if (previous === undefined) {
         const refspec = `${originalSha}:${toLocalBranchRef(record.base_branch ?? goal.branch)}`;
         await this.withClaimPush(async (signal) => {
           await runGoalGit(this.cwd, ['push', 'origin', refspec], 16 * 1024, signal);
         }, deadlineAt);
       }
+
+      const claimDeadlineError = new Error('Remote task claim deadline exceeded');
+      let lockSignal: AbortSignal | undefined;
+      let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+      if (deadlineAt !== undefined) {
+        const remainingMs = deadlineAt - Date.now();
+        if (remainingMs <= 0) return { kind: 'claim', assignment: null };
+        const deadlineController = new AbortController();
+        lockSignal = deadlineController.signal;
+        deadlineTimer = setTimeout(() => deadlineController.abort(claimDeadlineError), remainingMs);
+      }
       let unreadable = false;
-      const saved = withGoalExecutionLock(this.cwd, () => this.store.update((current) => {
-        const task = current.tasks.find((task) => task.name === request.taskName);
-        if (task?.status !== 'pending' || task.goal_id !== record.goal_id || task.deletion !== undefined || task.merge_task === true
-          || resumesLocalRun(task)
-          || current.tasks.filter((task) => task.status === 'running' && task.goal_id !== undefined).length >= resolveConcurrency()) return undefined;
-        const currentGoal = new GoalStore(this.cwd).getSync(task.goal_id!);
-        if (isGoalPaused(currentGoal) || currentGoal.executionStatus === 'aborted') return undefined;
-        try { resolveTaskContent(this.cwd, task); }
-        catch { unreadable = true; return undefined; }
-        const assignment = RemoteAssignmentSchema.parse({ projectId: this.cwd, taskName: task.name,
-          workerId: request.workerId, workerName: request.workerId, registrationGeneration: request.registrationGeneration,
-          requestId: request.requestId, executionId, assignmentGeneration: (task.assignment_generation ?? 0) + 1,
-          originalSha, origin, branch: previous === undefined ? task.branch ?? `takt/remote-${executionId}` : `takt/remote-${executionId}`,
-          leaseExpiresAt: request.leaseExpiresAt, lastAcknowledgedLogSequence: 0, controlSequence: 0,
-          workLocation: previous?.retryReservation ? previous.workLocation : null, retryReservation: false,
-          ...(previous?.restartReason === undefined ? {} : { restartReason: previous.restartReason }) });
-        publishAttempted = true;
-        return { tasks: current.tasks.map((candidate) => candidate !== task ? candidate : {
-          ...task, status: 'running', execution_id: executionId, worker_name: request.workerId, waiting_reason: undefined,
-          assignment_generation: assignment.assignmentGeneration, remote_assignment: assignment,
-          branch: assignment.branch,
-          started_at: new Date().toISOString(), completed_at: null, owner_pid: null, owner_start_time: null,
-          run_slug: `remote-${executionId}`, completion: undefined, stop_request: undefined,
-        }) };
-      }));
+      let saved: ReturnType<TaskStore['update']> | undefined;
+      try {
+        saved = await withGoalAgreementLock(this.cwd, record.goal_id, lockSignal, async () => withGoalExecutionLock(this.cwd, () => this.store.update((current) => {
+          if (deadlineAt !== undefined && Date.now() >= deadlineAt) return undefined;
+          const task = current.tasks.find((task) => task.name === request.taskName);
+          if (task?.status !== 'pending' || task.goal_id !== record.goal_id || task.deletion !== undefined || task.merge_task === true
+            || resumesLocalRun(task)
+            || current.tasks.filter((task) => task.status === 'running' && task.goal_id !== undefined).length >= resolveConcurrency()) return undefined;
+          const currentGoal = new GoalStore(this.cwd).getSync(task.goal_id!);
+          if (isGoalPaused(currentGoal) || currentGoal.executionStatus === 'aborted') return undefined;
+          if (currentGoal.acceptanceCriteriaVersion !== acceptanceCriteriaVersion) return undefined;
+          try { resolveTaskContent(this.cwd, task); }
+          catch { unreadable = true; return undefined; }
+          const assignment = RemoteAssignmentSchema.parse({ projectId: this.cwd, taskName: task.name,
+            workerId: request.workerId, workerName: request.workerId, registrationGeneration: request.registrationGeneration,
+            requestId: request.requestId, executionId, assignmentGeneration: (task.assignment_generation ?? 0) + 1,
+            originalSha, origin, branch: previous === undefined ? task.branch ?? `takt/remote-${executionId}` : `takt/remote-${executionId}`,
+            leaseExpiresAt: request.leaseExpiresAt, lastAcknowledgedLogSequence: 0, controlSequence: 0,
+            workLocation: previous?.retryReservation ? previous.workLocation : null, retryReservation: false,
+            ...(previous?.restartReason === undefined ? {} : { restartReason: previous.restartReason }) });
+          publishAttempted = true;
+          return { tasks: current.tasks.map((candidate) => candidate !== task ? candidate : {
+            ...task, status: 'running', execution_id: executionId, worker_name: request.workerId, waiting_reason: undefined,
+            assignment_generation: assignment.assignmentGeneration, remote_assignment: assignment,
+            branch: assignment.branch,
+            started_at: new Date().toISOString(), completed_at: null, owner_pid: null, owner_start_time: null,
+            run_slug: `remote-${executionId}`, completion: undefined, stop_request: undefined,
+          }) };
+        })));
+      } catch (error) {
+        if (error === claimDeadlineError) return { kind: 'claim', assignment: null };
+        throw error;
+      } finally {
+        if (deadlineTimer !== undefined) clearTimeout(deadlineTimer);
+      }
+      if (saved === undefined) return { kind: 'claim', assignment: null };
       if (unreadable) return { kind: 'unreadable', taskName: request.taskName };
       const assignment = saved.tasks.find((task) => task.name === request.taskName && task.execution_id === executionId)?.remote_assignment;
       return { kind: 'claim', assignment: assignment ?? null };

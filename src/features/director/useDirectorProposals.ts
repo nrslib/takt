@@ -151,7 +151,8 @@ export function useDirectorProposals(
           discussProposal(proposal);
           update(null);
         } else if (view.detail.choice === 'approve_summary') {
-          update({ ...view, detail: { ...view.detail, createIssue: false } });
+          if (proposal.goalRevision !== undefined) submit(view, 'approve_summary');
+          else update({ ...view, detail: { ...view.detail, createIssue: false } });
         } else submit(view, view.detail.choice);
       }
     } else if (key.upArrow || key.downArrow || key.pageUp || key.pageDown || key.return) {

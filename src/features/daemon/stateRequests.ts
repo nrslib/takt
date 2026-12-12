@@ -1,5 +1,6 @@
 import { realpath, stat } from 'node:fs/promises';
 import { handoffDirectorGoal } from '../director/goalRegistration.js';
+import { approveGoalRevision } from '../director/goalRevision.js';
 import { DaemonEpicFiles } from '../../infra/daemon/epicFiles.js';
 import { publishEpicEvents } from './epicEvents.js';
 import { WaitCommandInputSchema } from '../../core/daemon/waitCommand.js';
@@ -90,6 +91,12 @@ export function createDaemonStateRequests(options: {
       return { kind: 'event_accepted', admission };
     }
     if (source?.state.assignment.kind !== 'daemon' || turn.conversationId !== conversationId({ kind: 'daemon' })) return forbidden();
+    if (request.kind === 'approve_goal_revision') {
+      if (context?.kind !== 'human_approval' || context.proposalId !== request.proposalId
+        || context.revision !== request.revision || context.occurredAt === undefined) return forbidden();
+      return { kind: 'goal_revised', ...await approveGoalRevision(conversations, options.ingress, turn,
+        request.proposalId, request.revision, context.occurredAt, signal) };
+    }
     if (request.kind === 'handoff_director_goal') {
       if (context?.kind !== 'human_approval' || context.proposalId !== request.proposalId || context.revision !== request.revision) return forbidden();
       return { kind: 'event_accepted', admission: await handoffDirectorGoal(conversations, options.ingress, turn, request.proposalId, request.revision, signal, context.createIssue) };

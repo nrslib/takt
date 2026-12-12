@@ -512,6 +512,7 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
 .proposal-issue label { display: inline-flex; align-items: center; gap: 4px; }
 .proposal { display: grid; gap: 8px; padding: 12px; border-inline-start: 3px solid var(--accent); background: var(--selection); }
 .proposal dl { display: grid; gap: 4px; margin: 0; }
+.proposal-revision-details { white-space: pre-wrap; overflow-wrap: anywhere; }
 .proposal dd { margin: 0 0 4px; color: var(--quiet); overflow-wrap: anywhere; }
 .proposal dd > ul { margin: 0; padding-inline-start: 1.5em; }
 

@@ -450,6 +450,15 @@ tui:
     exceededStart: "保存済みの停止位置: {start}（iteration {iteration}）"
 
 director:
+  goalProposalRequest: "現在の会話で合意した内容に沿ってゴール案を作成してください。新規登録、保存済みの案の編集、登録済みゴールの書き直しから対象に合う操作を選んでください。対象や内容が未確定なら必要な点を質問し、案は作成しないでください。"
+  goalRevised: "ゴールの合意を更新しました。"
+  goalRevisionPending: "ゴールの合意は更新済みです。Managerへの通知は再送待ちです。"
+  revisionTitle: "ゴールの書き直し案"
+  revisionTarget: "対象ゴール"
+  revisionReason: "書き直す理由"
+  revisionBefore: "変更前の合意"
+  revisionAfter: "変更後の合意"
+  revisionApprove: "書き直しを承認する"
   goalHandedOff: "承認済みの案を manager へ渡しました。登録結果は別途通知します。操作 ID: {id}"
   registrationCompleted: "manager の登録結果（{kind}）: {ids}"
   registrationFailed: "manager の登録に失敗しました。自動再試行は行いません。{reason}\n保存済み ID: {ids}"
@@ -463,6 +472,7 @@ director:
     error: "Director｜処理失敗"
     notice: "Director｜お知らせ"
   slackAcceptance: "現在　受付済み・処理待ち\n操作 ID {id}"
+  slackProposalHint: "内容が固まったら、make-goal だけを送ってゴール案を作成できます。"
   slackReadDetails: "返信の全文は Director の TUI で確認できます。"
   slackReadNoticeDetails: "通知の全文は Director の TUI で通知 ID {id} を指定して確認してください。"
   patrolFailed: "director の見回りに失敗しました"

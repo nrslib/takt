@@ -7,6 +7,7 @@ import type { WatchTask } from '../../infra/task/taskStateReader.js';
 import type { ConversationClientSnapshot } from '../manager/conversationIpcClient.js';
 import { CLEAR_COMMAND } from '../manager/conversationCommands.js';
 import type { OperationResult } from '../manager/conversationPort.js';
+import { formatGoalRevision } from '../manager/summaryDisplay.js';
 import { formatUnconfirmedIssue } from '../manager/registrationIssueOutcome.js';
 import { getLabel } from '../../shared/i18n/index.js';
 import { parseGitHubPullRequestTarget } from '../../infra/github/pull-request-target.js';
@@ -375,6 +376,7 @@ export function conversationPage(snapshot: ConversationClientSnapshot, before: H
       ...proposalHeader(proposal), revision: proposal.revision,
       objective: proposal.summary.objective, acceptanceCriteria: proposal.summary.acceptanceCriteria,
       constraints: proposal.summary.constraints, outOfScope: proposal.summary.outOfScope,
+      ...(proposal.goalRevision === undefined ? {} : { goalRevisionDetails: sanitizeSensitiveText(formatGoalRevision(proposal, 'ja')) }),
       ...(proposal.summary.specifications?.quintTrace === undefined ? {} : { quintVerified: true }),
     })) ?? [],
   };

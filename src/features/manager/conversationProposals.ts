@@ -24,6 +24,7 @@ export function proposalOperationError(state: ProposalState, proposalId: string,
   const current = state.proposals.find((value) => value.proposalId === proposalId);
   if (current !== undefined && current.revision !== revision) return getLabel('manager.conversation.stale_summary', language);
   const terminal = state.approvals.find((value) => value.proposalId === proposalId);
+  if (terminal?.state === 'revised') return getLabel('director.goalRevised', language);
   if (terminal?.state === 'handed_off') return getLabel('manager.conversation.handed_off_summary', language);
   if (terminal !== undefined && terminal.state !== 'reserved') return terminal.state === 'dismissed'
     ? getLabel('manager.conversation.dismissed_summary', language)

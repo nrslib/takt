@@ -1,5 +1,5 @@
 import { formatCodeBlock } from '../../shared/utils/markdown.js';
-import type { GoalSpecifications } from '../../infra/goals/schema.js';
+import type { GoalAgreement, GoalSpecifications } from '../../infra/goals/schema.js';
 import type { PendingSummary } from '../../infra/conversations/schema.js';
 import { getLabel } from '../../shared/i18n/index.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitiveText.js';
@@ -29,6 +29,7 @@ export function goalObjectiveHeading(objective: string, title?: string): string 
 }
 
 export function formatPendingSummary(pending: PendingSummary, lang: 'ja' | 'en'): string {
+  if (pending.goalRevision !== undefined) return formatGoalRevision(pending, lang);
   const { summary } = pending;
   const lines = [
     getLabel('manager.summary.title', lang) + (summary.title === undefined ? '' : ` · ${goalObjectiveHeading(summary.objective, summary.title)}`),
@@ -46,4 +47,27 @@ export function formatPendingSummary(pending: PendingSummary, lang: 'ja' | 'en')
   if (summary.startBranch !== undefined) lines.push(`${getLabel('manager.summary.startBranch', lang)}: ${toDisplayText(summary.startBranch)}`);
   if (summary.integrationBranch !== undefined) lines.push(`${getLabel('manager.summary.integrationBranch', lang)}: ${toDisplayText(summary.integrationBranch)}`);
   return lines.join('\n');
+}
+
+function formatAgreement(agreement: GoalAgreement, lang: 'ja' | 'en'): string {
+  return [
+    `${getLabel('manager.summary.objective', lang)}: ${toDisplayText(agreement.objective)}`,
+    `${getLabel('manager.summary.outOfScope', lang)}:\n${formatSummaryList(agreement.outOfScope, lang)}`,
+    `${getLabel('manager.summary.acceptanceCriteria', lang)}:\n${formatSummaryList(agreement.acceptanceCriteria, lang)}`,
+    `${getLabel('manager.summary.constraints', lang)}:\n${formatSummaryList(agreement.constraints, lang)}`,
+    ...formatGoalSpecifications(agreement.specifications),
+  ].join('\n');
+}
+
+export function formatGoalRevision(pending: PendingSummary, lang: 'ja' | 'en'): string {
+  const revision = pending.goalRevision;
+  if (revision === undefined || pending.managerId === undefined) throw new Error('Goal revision requires its target and manager');
+  return [getLabel('director.revisionTitle', lang),
+    `${getLabel('manager.summary.manager', lang)}: ${toDisplayText(pending.managerId)}`,
+    `${getLabel('manager.summary.repository', lang)}: ${toDisplayText(pending.repositoryDirectory)}`,
+    `${getLabel('director.revisionTarget', lang)}: ${revision.goalId} (v${revision.baseVersion} → v${revision.baseVersion + 1})`,
+    `${getLabel('director.revisionReason', lang)}: ${toDisplayText(revision.reason)}`,
+    getLabel('director.revisionAfter', lang), formatAgreement(pending.summary, lang),
+    `${getLabel('director.revisionBefore', lang)} (v${revision.baseVersion})`, formatAgreement(revision.previous, lang),
+  ].join('\n');
 }

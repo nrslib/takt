@@ -76,7 +76,9 @@ export interface TurnRunner {
  */
 export interface DaemonStateOwner {
   handle(turn: TurnIdentity, request: DaemonStateRequest, signal: AbortSignal,
-    context?: ManagerResultEvent | { kind: 'human_instruction'; occurredAt: string } | { kind: 'human_approval'; proposalId: string; revision: number; createIssue?: true }): Promise<DaemonStateReply>;
+    context?: ManagerResultEvent | { kind: 'human_instruction'; occurredAt: string } | {
+      kind: 'human_approval'; proposalId: string; revision: number; occurredAt?: string; createIssue?: true
+    }): Promise<DaemonStateReply>;
 }
 
 /** 進捗・終了と、daemon が所有する限定状態の操作だけを受ける。 */

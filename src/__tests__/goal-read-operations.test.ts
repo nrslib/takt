@@ -2,6 +2,10 @@ import { beforeEach,expect,it,vi } from 'vitest';
 import { getTaktGoalDiff,getTaktGoalHistory,getTaktGoalRelation } from '../features/mcp/goalReadOperations.js';
 import { completeGoalInputSchema,getGoalInputSchema,goalDiffInputSchema,goalHistoryInputSchema,mergeGoalTaskInputSchema } from '../features/mcp/schemas.js';
 import { goalRecord } from './helpers/goal-fixtures.js';
+import { getTaktGoal } from '../features/mcp/operations.js';
+import { goalAgreement, reviseGoalDefinition } from '../infra/goals/revision.js';
+import { conversationId } from '../infra/conversations/identity.js';
+import { firstTextContent } from './helpers/mcp-content.js';
 const doubles = vi.hoisted(() => ({ diff: vi.fn(), history: vi.fn(), relation: vi.fn(), allowed: vi.fn(), get: vi.fn() }));
 vi.mock('../infra/goals/store.js', () => ({ GoalStore: class { get = doubles.get; } }));
 vi.mock('../infra/goals/inspection.js', () => ({
@@ -69,4 +73,32 @@ it('does not return oversized serialized metadata as a complete result', async (
   expect(result.isError).toBeUndefined();
   expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThanOrEqual(65536);
   expect(JSON.parse((result.content[0] as { text: string }).text)).toMatchObject({ truncated: true, patch: expect.any(String) });
+});
+
+it('reads the previous agreement, reason and approval time through the public goal history selector', async () => {
+  const specification = 'Feature: Preserved specification\n'.repeat(100);
+  const goal = { ...goalRecord(), specifications: { gherkin: specification } };
+  const approvedAt = '2026-12-09T00:00:00.000Z';
+  const saved = reviseGoalDefinition(goal, { proposalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', proposalRevision: 1,
+    directorConversationId: conversationId({ kind: 'daemon' }), managerId: conversationId({ kind: 'repository', repositoryDirectory: input.cwd }),
+    goalRevision: { goalId: goal.id, baseVersion: 1, previous: goalAgreement(goal), reason: 'New requirements' },
+    agreement: { ...goalAgreement(goal), objective: 'New objective' }, approvedAt });
+  doubles.get.mockResolvedValue(saved);
+  const selected = getGoalInputSchema.parse({ ...input, path: 'definitionHistory' });
+  const response = await getTaktGoal(selected, {});
+  expect(response.isError).not.toBe(true);
+  expect(JSON.parse(firstTextContent(response.content))).toMatchObject({ items: [{
+    previous: goalAgreement(goal), reason: 'New requirements', approvedAt,
+  }] });
+  const nested = getGoalInputSchema.parse({ ...input, path: 'definitionHistory.0.previous.objective' });
+  expect(JSON.parse(firstTextContent((await getTaktGoal(nested, {})).content))).toMatchObject({ content: goal.objective });
+  let offset: number | null = 0;
+  let restored = '';
+  do {
+    const path = getGoalInputSchema.parse({ ...input, path: 'definitionHistory.0.previous.specifications.gherkin', textOffset: offset, maxBytes: 512 });
+    const page = JSON.parse(firstTextContent((await getTaktGoal(path, {})).content)) as { content: string; nextOffset: number | null };
+    restored += page.content;
+    offset = page.nextOffset;
+  } while (offset !== null);
+  expect(restored).toBe(specification);
 });

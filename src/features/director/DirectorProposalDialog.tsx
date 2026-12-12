@@ -27,7 +27,7 @@ export function DirectorProposalDialog({ proposals, lang }: {
       {proposals.selected !== undefined && <Text>{proposals.selected.proposalId} (v{proposals.selected.revision})</Text>}
       <Text>{proposals.detail.join('\n')}</Text>
       {proposals.canDecide && <>
-        <Text inverse={view.detail.choice === 'approve_summary'}>{getLabel('manager.summary.approve', lang)}</Text>
+        <Text inverse={view.detail.choice === 'approve_summary'}>{getLabel(proposals.selected?.goalRevision === undefined ? 'manager.summary.approve' : 'director.revisionApprove', lang)}</Text>
         <Text inverse={view.detail.choice === 'verify_summary_quint'}>{getLabel('manager.verifyProposalQuintAction', lang)}</Text>
         <Text inverse={view.detail.choice === 'discuss'}>{getLabel('manager.proposalDiscussion.action', lang)}</Text>
         <Text inverse={view.detail.choice === 'dismiss_summary'}>{getLabel('director.dismissProposal', lang)}</Text>

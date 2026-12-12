@@ -104,6 +104,7 @@ export type Proposal = {
   constraints: readonly string[];
   outOfScope: readonly string[];
   quintVerified?: true;
+  goalRevisionDetails?: string;
 };
 export type BoardProposal = Pick<Proposal, 'proposalId' | 'revision' | 'repository' | 'title'> & {
   managerId?: string;

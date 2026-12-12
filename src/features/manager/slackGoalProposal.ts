@@ -1,7 +1,7 @@
 import type { KnownBlock } from '@slack/types';
 import type { PendingSummary } from '../../infra/conversations/schema.js';
 import { getLabel } from '../../shared/i18n/index.js';
-import { formatSummaryList, formatGoalSpecifications } from './summaryDisplay.js';
+import { formatSummaryList, formatGoalSpecifications, formatGoalRevision } from './summaryDisplay.js';
 import type { SlackClient, SlackThread } from '../../infra/slack/client.js';
 import type { ConversationCommand, ConversationInput, ConversationOpen, ConversationState } from './conversationPort.js';
 import { ConversationError } from './conversationErrors.js';
@@ -38,10 +38,12 @@ export async function receiveSlackGoalProposalAction(input: {
   }
   if (actionId !== SLACK_GOAL_APPROVE) return undefined;
   const state = await readProposalState(conversation, resolved);
-  if (!state.proposals.some((pending) => pending.proposalId === proposal.proposalId && pending.revision === proposal.revision)) {
+  const pending = state.proposals.find((candidate) => candidate.proposalId === proposal.proposalId && candidate.revision === proposal.revision);
+  if (pending === undefined) {
     await client.postThreadMessage(endpoint, proposalOperationError(state, proposal.proposalId, proposal.revision, language));
     return undefined;
   }
+  if (pending.goalRevision !== undefined) return { kind: 'approve_summary', ...proposal, requirePending: true };
   const question = getLabel('manager.summary.issueQuestion', language);
   await client.postThreadMessage(endpoint, question, [
     { type: 'section', text: { type: 'plain_text', text: question } },
@@ -91,6 +93,7 @@ export function buildSlackGoalProposal(conversationId: string, pending: PendingS
   ];
   if (summary.startBranch !== undefined) sections.push(`${getLabel('manager.summary.startBranch', language)}: ${summary.startBranch}`);
   if (summary.integrationBranch !== undefined) sections.push(`${getLabel('manager.summary.integrationBranch', language)}: ${summary.integrationBranch}`);
+  if (pending.goalRevision !== undefined) sections.splice(0, sections.length, formatGoalRevision(pending, language));
   const messages: { text: string; blocks: KnownBlock[] }[] = [];
   let fragments: string[] = [];
   const flush = () => {
@@ -112,7 +115,7 @@ export function buildSlackGoalProposal(conversationId: string, pending: PendingS
   if (final.text.length === 0) final.text = getLabel('manager.makeGoalDescription', language);
   const value = JSON.stringify({ conversationId, proposalId: pending.proposalId, revision: pending.revision });
   final.blocks.push({ type: 'actions', elements: [
-    { type: 'button', action_id: SLACK_GOAL_APPROVE, text: { type: 'plain_text', text: getLabel('manager.slackGoalApprove', language) }, value },
+    { type: 'button', action_id: SLACK_GOAL_APPROVE, text: { type: 'plain_text', text: getLabel(pending.goalRevision === undefined ? 'manager.slackGoalApprove' : 'director.revisionApprove', language) }, value },
     { type: 'button', action_id: SLACK_GOAL_VERIFY_QUINT, text: { type: 'plain_text', text: getLabel('manager.verifyProposalQuintAction', language) }, value },
     { type: 'button', action_id: SLACK_GOAL_DISMISS, text: { type: 'plain_text', text: dismissLabel ?? getLabel('manager.slackGoalDismiss', language) }, value },
   ] });

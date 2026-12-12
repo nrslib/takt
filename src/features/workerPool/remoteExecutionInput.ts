@@ -14,8 +14,9 @@ import { withConfigSnapshot } from '../../infra/config/configSnapshot.js';
 import { resolveInvocationRuntimeProviderFileWithOrigins } from '../../infra/config/runtime-provider/invocation.js';
 import type { ResolvedRuntimeProviderFileWithOrigins } from '../../infra/config/runtime-provider/loader.js';
 import { TaskExecutionConfigSchema, TaskExecutionConfigObjectSchema } from '../../infra/task/taskExecutionSchemas.js';
-import { GoalSpecificationsSchema } from '../../infra/goals/schema.js';
+import { GoalAgreementSchema, GoalIdSchema, GoalSpecificationsSchema } from '../../infra/goals/schema.js';
 import { GoalStore } from '../../infra/goals/store.js';
+import { goalAgreement } from '../../infra/goals/revision.js';
 import type { TaskRecord } from '../../infra/task/schema.js';
 import { resolveTaskContent } from '../../infra/task/mapper.js';
 import { remoteExecutionDirectory } from '../../infra/task/remoteExecutionStore.js';
@@ -31,10 +32,13 @@ const traceEntry = z.object({ origin, fileValue: z.unknown().optional(), fileOri
 const traceSchema = z.record(z.string(), traceEntry);
 type SerializedTrace = z.infer<typeof traceSchema>;
 const objectSchema = z.record(z.string(), z.unknown());
+const goalAgreementSnapshotSchema = z.object({ goalId: GoalIdSchema,
+  acceptanceCriteriaVersion: z.number().int().positive().safe(), agreement: GoalAgreementSchema }).strict();
 export const RemoteExecutionInputSchema = z.object({ version: z.literal(1), runSlug: RemoteRunSlugSchema,
   resumeSource: z.object({ sourceRunSlug: z.string().optional(), resumeMode: z.enum(['requeue', 'retry', 'instruct']) }).optional(),
   task: z.string().min(1), taskConfig: TaskExecutionConfigSchema, hasTaskSpec: z.boolean(),
   goalSpecifications: GoalSpecificationsSchema.optional(),
+  goalAgreementSnapshot: goalAgreementSnapshotSchema.optional(),
   project: objectSchema, global: objectSchema, projectTrace: traceSchema, globalTrace: traceSchema,
   openCode: RemoteOpenCodeEnvironmentSchema,
   runtime: z.object({ runtimeFile: z.unknown().optional(), profileOrigins: z.array(z.tuple([z.string(), z.enum(['global', 'project'])])),
@@ -70,7 +74,7 @@ export function remoteRuntimeConfiguration(input: RemoteExecutionInput): Resolve
     profileOrigins: new Map(input.runtime.profileOrigins), assignmentOrigins: input.runtime.assignmentOrigins };
 }
 
-export function prepareRemoteExecutionInput(cwd: string, task: TaskRecord, executionId: string): void {
+export function prepareRemoteExecutionInput(cwd: string, task: TaskRecord, executionId: string): number {
   const root = join(remoteExecutionDirectory(cwd, executionId), 'input');
   const runSlug = `remote-${executionId}`;
   const paths = buildRunPaths(root, runSlug);
@@ -103,8 +107,13 @@ export function prepareRemoteExecutionInput(cwd: string, task: TaskRecord, execu
     stageTaskSpecForExecution(spec, paths);
     prompt = spec.taskPrompt;
   }
-  const goalSpecifications = task.goal_id === undefined ? undefined : new GoalStore(cwd).getSync(task.goal_id).specifications;
-  const input = RemoteExecutionInputSchema.parse({ version: 1, runSlug, task: prompt, taskConfig, goalSpecifications,
+  const goal = task.goal_id === undefined ? undefined : new GoalStore(cwd).getSync(task.goal_id);
+  if (goal === undefined) throw new Error('Remote task input requires a goal agreement snapshot');
+  const goalSpecifications = goal?.specifications;
+  const goalAgreementSnapshot = goal === undefined ? undefined : { goalId: goal.id,
+    acceptanceCriteriaVersion: goal.acceptanceCriteriaVersion, agreement: goalAgreement(goal) };
+  const input = RemoteExecutionInputSchema.parse({ version: 1, runSlug, task: prompt, taskConfig,
+    goalSpecifications, goalAgreementSnapshot,
     ...(task.resume_mode === undefined ? {} : { resumeSource: { sourceRunSlug: task.source_run_slug, resumeMode: task.resume_mode } }),
     hasTaskSpec: task.task_dir !== undefined,
     openCode: captureRemoteOpenCodeEnvironment(process.env),
@@ -127,4 +136,5 @@ export function prepareRemoteExecutionInput(cwd: string, task: TaskRecord, execu
   visit('');
   const manifest = RemoteInputManifestSchema.parse({ version: 1, runSlug, directories, files });
   writeFileSync(join(dirname(root), 'input-manifest.json'), JSON.stringify(manifest), { mode: 0o600 });
+  return goal.acceptanceCriteriaVersion;
 }

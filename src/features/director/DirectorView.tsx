@@ -30,7 +30,7 @@ import { conversationActivityLabel } from '../tui/statusText.js';
 import { measureWidth } from '../../shared/utils/grapheme.js';
 import type { OperationResult, PortOutput } from '../manager/conversationPort.js';
 import { MAKE_GOAL_COMMAND } from '../manager/conversationCommands.js';
-import { directorGoalRequestKind, makeDirectorGoalBatchRequest, makeDirectorGoalRequest } from '../manager/goalProposalRequest.js';
+import { directorGoalRequestKind, makeDirectorGoalBatchRequest, makeGoalRequest } from '../manager/goalProposalRequest.js';
 import { DirectorInventoryDialog, useDirectorInventory } from './DirectorInventoryDialog.js';
 import { DirectorGoalDeletionDialog } from './DirectorGoalDeletionDialog.js';
 import { useDirectorGoalDeletion } from './useDirectorGoalDeletion.js';
@@ -288,7 +288,7 @@ export function DirectorView({ client, lang, onExit, startedAt }: {
       if (prepared.kind === 'error') { append(prepared.message); return; }
       const proposalReference = proposalDiscussion.take(attachment);
       const request = target === null ? directorGoalRequestKind(trimmed, 'tui') : undefined;
-      const command = request === 'single' ? makeDirectorGoalRequest(lang)
+      const command = request === 'single' ? makeGoalRequest(lang, 'director')
         : request === 'batch' && attachment === null && resolved.ids.length === 0 ? makeDirectorGoalBatchRequest(trimmed)
           : { kind: 'message' as const, text: target === null ? prepared.text : questionDiscussionMessage(target, prepared.text, lang) };
       append(request === 'single' ? command.text : trimmed, 'user');

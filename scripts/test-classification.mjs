@@ -269,6 +269,7 @@ export const fileSystemIntegrationTestFiles = Object.freeze([
   'src/__tests__/devin-client.test.ts',
   'src/__tests__/directRunFinder.test.ts',
   'src/__tests__/directRunResume.test.ts',
+  'src/__tests__/director-goal-revision.test.ts',
   'src/__tests__/entrypoint.test.ts',
   'src/__tests__/error-version-sinks.test.ts',
   'src/__tests__/escape.test.ts',
@@ -507,6 +508,8 @@ export const lightIntegrationTestFiles = Object.freeze([
 ]);
 
 export const heavyParallelIntegrationTestFiles = Object.freeze([
+  'src/__tests__/epic-lock.integration.test.ts',
+  'src/__tests__/goal-revision-paths.integration.test.ts',
   'src/__tests__/it-manager-github-credential.test.ts',
   'src/__tests__/it-merge-task-execution-ownership.test.ts',
   'src/__tests__/it-task-execution-ownership.test.ts',

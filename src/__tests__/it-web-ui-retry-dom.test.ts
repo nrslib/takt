@@ -2333,6 +2333,56 @@ describe('Web UI Retry 本番 DOM 経路', () => {
     }
   });
 
+  browserRegressionTest('displays the full Director revision and sends its approval without an Issue choice', async () => {
+    const executablePath = browserExecutablePath();
+    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
+    const directory = mkdtempSync(join(tmpdir(), 'takt-browser-goal-revision-'));
+    let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+    let browser: Browser | undefined;
+    try {
+      server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
+      const origin = await listenWebUiServer(server, 0);
+      browser = await chromium.launch({ executablePath, headless: true });
+      const page = await browser.newPage({ viewport: { width: 390, height: 760 }, isMobile: true, hasTouch: true });
+      page.setDefaultTimeout(10_000);
+      await pauseBrowserClock(page);
+      const revisionDetails = [
+        'ゴールの書き直し案', '対象ゴール: saved-goal (v4 → v5)', '書き直す理由: Replace the legacy protocol',
+        '変更後の合意', 'New model', '変更前の合意', 'longLine'.repeat(160), 'End of the previous model',
+      ].join('\n');
+      const proposal: Proposal = { proposalId: randomUUID(), revision: 2, title: 'Revise delivery', repository: 'api',
+        objective: 'Update delivery', acceptanceCriteria: [], outOfScope: [], constraints: [], goalRevisionDetails: revisionDetails };
+      await page.route(/\/api\/director\/state(?:\?|$)/u, (route) => {
+        const state: DashboardState = { inventory: { managers: [], goals: [], inquiries: [], running: false, incomplete: false },
+          webOperationIds: true, conversation: { proposalIssueChoice: true, quintProposalVerification: true,
+            messages: [], next: null, running: false, incomplete: false, proposals: [proposal] } };
+        return route.fulfill({ json: state });
+      });
+      const receipt = { target: 'director', operationId: randomUUID(), eventId: randomUUID(), status: 'pending' };
+      await page.route('**/api/director/commands', (route) => route.fulfill({ status: 202, json: receipt }));
+      await page.route(/\/api\/director\/operation\?/u, (route) => route.fulfill({ json: { status: 'completed', message: 'Agreement updated' } }));
+
+      await page.goto(origin);
+      await page.getByRole('button', { name: 'Goals', exact: true }).click();
+      const drawer = page.locator('#sidebar-goals');
+      await drawer.getByTitle(proposal.title, { exact: true }).click();
+      const details = drawer.getByText('End of the previous model', { exact: false });
+      expect(await details.textContent()).toBe(revisionDetails);
+      expect(await details.evaluate((element: { scrollWidth: number; clientWidth: number }) => element.scrollWidth <= element.clientWidth)).toBe(true);
+      await drawer.getByRole('button', { name: 'Quintで検証', exact: true }).waitFor();
+      expect(await drawer.getByRole('group', { name: '追跡用 Issue', exact: true }).count()).toBe(0);
+      const approval = drawer.getByRole('button', { name: '書き直しを承認する', exact: true });
+      const submitted = page.waitForRequest((request) => request.url().endsWith('/api/director/commands') && request.method() === 'POST');
+      await approval.click();
+      expect((await submitted).postDataJSON()).toEqual({ kind: 'proposal', target: 'director',
+        proposalId: proposal.proposalId, revision: proposal.revision, approve: true,
+        clientOperationId: expect.stringMatching(/^[a-f0-9-]{36}$/u) });
+    } finally {
+      await closeBrowserFixture(browser, server);
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   browserRegressionTest('shows the unconfirmed Director proposal and retries it without replacing the edited comment', async () => {
     const executablePath = browserExecutablePath();
     if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');

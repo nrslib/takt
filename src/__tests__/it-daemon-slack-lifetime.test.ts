@@ -166,7 +166,9 @@ it.each(['manager', 'director'] as const)('keeps Slack credentials out of %s pro
   child.stderr.on('data', (chunk) => { stderr += String(chunk); });
   const owner = await captureOwnedChild(child);
   const heading = getLabel('director.slackStatuses.result', 'ja') + '\n\n';
-  const replyBody = (text: string): string => agent === 'director' && text.startsWith(heading) ? text.slice(heading.length) : text;
+  const hint = '\n\n' + getLabel('director.slackProposalHint', 'ja');
+  const replyBody = (text: string): string => agent === 'director' && text.startsWith(heading) && text.endsWith(hint)
+    ? text.slice(heading.length, -hint.length) : text;
   try {
     await vi.waitFor(() => {
       const replies = existsSync(posted) ? readFileSync(posted, 'utf8').trim().split('\n').map((line) => JSON.parse(line) as { text: string }) : [];

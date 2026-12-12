@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, readdirSync, writeFileSync, realpathSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, writeFileSync, realpathSync, rmSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -18,7 +18,7 @@ import { createTuiConversationPort } from '../features/manager/tuiConversationPo
 import { FileEventStore } from '../infra/daemon/eventStore.js';
 import { DaemonNotifications } from '../infra/daemon/notifications.js';
 import { DirectorManagerStateStore } from '../infra/director/managerState.js';
-import type { ConversationCommand, PortOutput } from '../features/manager/conversationPort.js';
+import type { ConversationCommand, ConversationDelivery, PortOutput } from '../features/manager/conversationPort.js';
 import { createConversationRuntime, type ConversationRuntime, type PreparedConversationRuntime } from '../features/manager/conversationRuntime.js';
 import type { AcceptedEvent } from '../core/daemon/events.js';
 import { MockProvider } from '../infra/providers/mock.js';
@@ -36,6 +36,13 @@ import { conversationRecord } from './helpers/conversation-fixtures.js';
 import { writePrivateFile } from '../infra/daemon/privateFile.js';
 import { ConversationStateStore } from '../infra/daemon/conversationStateStore.js';
 import type { DirectorRegistrationProgress } from '../core/daemon/goalRegistration.js';
+import { parseDirectorResponse } from '../features/director/turnResponse.js';
+import type { Goal, ManagerGoalSummary } from '../infra/goals/schema.js';
+import { TaskRunner } from '../infra/task/runner.js';
+import { TaskStore } from '../infra/task/store.js';
+import { publishGoalRevisions } from '../features/director/goalRevision.js';
+import { DaemonPersistedFiles } from '../infra/daemon/persistedFiles.js';
+import { FileDaemonWatchSource } from '../features/daemon/watchSource.js';
 import { GitHubProvider } from '../infra/github/GitHubProvider.js';
 
 function recoveryRuntime() {
@@ -246,6 +253,408 @@ beforeEach(() => {
 });
 afterEach(() => vi.restoreAllMocks());
 
+const revisedAgreement = { objective: 'Revised article delivery', outOfScope: ['Revised exclusions'],
+  acceptanceCriteria: ['Only public articles are delivered'], constraints: ['Preserve article URLs'],
+  specifications: { gherkin: 'Feature: Revised delivery\n  Scenario: Public articles\n    Then only public articles are delivered\n' } };
+const revisionReason = 'The agreed audience and acceptance criteria changed';
+
+async function goalRevisionFixture() {
+  const config = 'provider: mock\nlanguage: en\nmanager:\n  auto_run: false\n';
+  writeFileSync(join(getGlobalConfigDir(), 'config.yaml'), config);
+  mkdirSync(join(repository, '.takt'), { recursive: true });
+  writeFileSync(join(repository, '.takt', 'config.yaml'), config);
+  return directorRegistrationFixture();
+}
+
+function emitGoalRevision(f: Awaited<ReturnType<typeof directorRegistrationFixture>>, goal: Goal,
+  agreement: ManagerGoalSummary = revisedAgreement, reason = revisionReason) {
+  f.directorExecute.mockImplementationOnce(async () => ({
+    ...parseDirectorResponse({ persona: 'director', status: 'done', content: '', timestamp: new Date(), structuredOutput: {
+      message: 'Review the revised agreement', proposalAction: { kind: 'create_revision', goalId: goal.id, reason },
+      summary: { ...agreement, managerId: f.managerId, repositoryDirectory: repository },
+    } }, 'mock'), sessionId: 'revision-director-session', assignment: undefined,
+  }));
+}
+
+async function proposeGoalRevision(f: Awaited<ReturnType<typeof directorRegistrationFixture>>, goal: Goal,
+  agreement: ManagerGoalSummary = revisedAgreement) {
+  emitGoalRevision(f, goal, agreement);
+  expect(await f.submit(makeGoalRequest('en', 'director'))).toMatchObject({ kind: 'accepted' });
+  await f.daemon().settled();
+  const state = (await f.daemon().store.read(conversationId({ kind: 'daemon' })))!.state;
+  const proposal = state.proposals.find((value) => value.summary.objective === agreement.objective);
+  expect(proposal, 'Expected a saved revision proposal').toBeDefined();
+  return proposal!;
+}
+
+function revisionDecision(proposal: { proposalId: string; revision: number }, kind: 'approve_summary' | 'dismiss_summary' = 'approve_summary'): ConversationCommand {
+  return { kind, conversationId: conversationId({ kind: 'daemon' }), proposalId: proposal.proposalId, revision: proposal.revision };
+}
+
+function expectRevisionRefusal(f: Awaited<ReturnType<typeof directorRegistrationFixture>>, operationId: string, reason: RegExp) {
+  const output = f.delivery.deliver.mock.calls.map(([, value]) => value)
+    .find((value) => value.kind === 'result' && value.operationId === operationId);
+  expect(output).toMatchObject({ kind: 'result', result: { kind: 'error', message: expect.stringMatching(reason) } });
+}
+
+function storedObjects(value: unknown): Record<string, unknown>[] {
+  if (Array.isArray(value)) return value.flatMap(storedObjects);
+  if (typeof value !== 'object' || value === null) return [];
+  const object = value as Record<string, unknown>;
+  return [object, ...Object.values(object).flatMap(storedObjects)];
+}
+
+it('goal revision keeps an existing registration proposal and restores both without changing the goal', async () => {
+  const f = await goalRevisionFixture();
+  try {
+    const registration = await f.propose();
+    const goal = await registerReservedGoal(request());
+    const before = readFileSync(savedPath());
+    const proposal = await proposeGoalRevision(f, goal);
+    expect(proposal.proposalId).not.toBe(registration.proposalId);
+    await f.restart();
+    expect((await f.daemon().store.read(conversationId({ kind: 'daemon' })))!.state.proposals)
+      .toEqual(expect.arrayContaining([registration, proposal]));
+    expect(readFileSync(savedPath())).toEqual(before);
+    expect(f.managerExecute).not.toHaveBeenCalled();
+  } finally { await f.close(); }
+});
+
+it('goal revision approval persists the new agreement and previous contents and notifies the same manager session', async () => {
+  const f = await goalRevisionFixture();
+  try {
+    const originalAgreement = { ...goalInput(), specifications: { gherkin: 'Feature: Previous delivery', alloy: 'sig PreviousDelivery {}' } };
+    const goal = await registerReservedGoal({ ...request(), ...originalAgreement });
+    const log = { id: randomUUID(), recordedAt: '2026-12-01T00:00:00.000Z', summary: 'Previously integrated work' };
+    await new GoalStore(repository).update(goal.id, (current) => ({ ...current, workLog: [log] }));
+    const managerDelivery = { deliver: vi.fn(async () => ({ kind: 'delivered' as const })) };
+    const manager = await createTuiConversationPort(f.directory, managerDelivery).resolve({ kind: 'repository', repositoryDirectory: repository });
+    const opened = await f.daemon().input.open(manager, managerDelivery);
+    opened.read.cancel();
+    f.managerExecute.mockResolvedValue({ message: 'Current agreement read', summary: null, sessionId: 'live-manager-session', assignment: undefined });
+    await f.daemon().input.submit({ attachmentId: opened.attachmentId, requestId: randomUUID(), speaker: manager.speaker,
+      command: { kind: 'message', text: 'Read the current agreement' } });
+    await f.daemon().settled();
+    expect(f.managerExecute).toHaveBeenCalledOnce();
+    expect(f.managerExecute.mock.calls[0]![0].recovery?.context).toContain(originalAgreement.objective);
+    const refs = git('for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads');
+    const proposal = await proposeGoalRevision(f, goal);
+    const beforeApproval = Date.now();
+    await f.submit(revisionDecision(proposal));
+    await f.daemon().settled();
+    const afterApproval = Date.now();
+    const saved = await new GoalStore(repository).get(goal.id);
+    expect(saved).toMatchObject({ ...revisedAgreement, acceptanceCriteriaVersion: 2, id: goal.id, branch: goal.branch, workLog: expect.arrayContaining([log]) });
+    const objects = storedObjects(saved);
+    expect(objects).toContainEqual(expect.objectContaining(originalAgreement));
+    expect(objects.some((value) => Object.values(value).includes(1))).toBe(true);
+    expect(objects.some((value) => Object.values(value).includes(revisionReason))).toBe(true);
+    const timestamps = objects.flatMap(Object.values).filter((value): value is string =>
+      typeof value === 'string' && /^\d{4}-\d\d-\d\dT/u.test(value));
+    expect(timestamps.some((value) => Date.parse(value) >= beforeApproval && Date.parse(value) <= afterApproval)).toBe(true);
+    expect(saved.specifications).toEqual(revisedAgreement.specifications);
+    expect(git('for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads')).toBe(refs);
+    expect((await new GoalStore(repository).list()).goals.map((value) => value.id)).toEqual([goal.id]);
+    const notification = f.managerExecute.mock.calls.at(-1)![0];
+    expect(f.managerExecute).toHaveBeenCalledTimes(2);
+    expect(notification.sessionId).toBe('live-manager-session');
+    for (const value of [goal.id, originalAgreement.objective, revisedAgreement.objective,
+      originalAgreement.acceptanceCriteria[0]!, revisedAgreement.acceptanceCriteria[0]!, revisionReason]) expect(notification.prompt).toContain(value);
+    const bytes = readFileSync(savedPath());
+    await f.submit(revisionDecision(proposal));
+    await f.daemon().settled();
+    await f.restart();
+    await f.submit(revisionDecision(proposal));
+    await f.daemon().settled();
+    expect(readFileSync(savedPath())).toEqual(bytes);
+    expect(f.managerExecute).toHaveBeenCalledTimes(2);
+    expect(await new GoalStore(repository).get(goal.id)).toEqual(saved);
+  } finally { await f.close(); }
+});
+
+it('goal revision dismissal leaves the agreement and manager notifications unchanged', async () => {
+  const f = await goalRevisionFixture();
+  try {
+    const goal = await registerReservedGoal(request());
+    const before = readFileSync(savedPath());
+    const proposal = await proposeGoalRevision(f, goal);
+    await f.submit(revisionDecision(proposal, 'dismiss_summary'));
+    await f.daemon().settled();
+    expect(readFileSync(savedPath())).toEqual(before);
+    expect(f.managerExecute).not.toHaveBeenCalled();
+    const state = (await f.daemon().store.read(conversationId({ kind: 'daemon' })))!.state;
+    expect(state.proposals.some((value) => value.proposalId === proposal.proposalId)).toBe(false);
+    expect(state.approvals).toContainEqual(expect.objectContaining({ proposalId: proposal.proposalId, state: 'dismissed' }));
+  } finally { await f.close(); }
+});
+
+it.each(['admission', 'receipt'] as const)('recovers a goal revision after notification %s failure and restart without duplicate manager delivery', async (failure) => {
+  const f = await goalRevisionFixture();
+  try {
+    const original = await registerReservedGoal(request());
+    const proposal = await proposeGoalRevision(f, original);
+    if (failure === 'admission') {
+      const accept = f.daemon().dispatcher.accept.bind(f.daemon().dispatcher);
+      vi.spyOn(f.daemon().dispatcher, 'accept').mockImplementation(event => event.event.kind === 'goal_revised'
+        ? Promise.resolve({ kind: 'rejected', reason: 'capacity' }) : accept(event));
+    } else {
+      const mark = DaemonPersistedFiles.prototype.markGoalRevisionPublished;
+      vi.spyOn(DaemonPersistedFiles.prototype, 'markGoalRevisionPublished').mockImplementationOnce(async function(this: DaemonPersistedFiles, cwd, id, version) {
+        const blockedLock = join(cwd, '.takt', 'goals', id, 'goal.json.lock');
+        mkdirSync(blockedLock);
+        try { return await mark.call(this, cwd, id, version); }
+        finally { rmSync(blockedLock, { recursive: true }); }
+      });
+    }
+    await f.submit(revisionDecision(proposal));
+    await f.daemon().settled();
+    const pending = await new GoalStore(repository).get(original.id);
+    expect(pending).toMatchObject({ ...revisedAgreement, acceptanceCriteriaVersion: 2, definitionHistory: [{ notificationPending: true }] });
+    expect(f.managerExecute).toHaveBeenCalledTimes(failure === 'admission' ? 0 : 1);
+    await f.restart();
+    const errors = vi.fn();
+    const watcher = new FileDaemonWatchSource(f.daemon().conversations, async () => {}, errors, undefined, undefined, undefined, f.daemon().dispatcher);
+    try { await watcher.inquiries(); }
+    finally { await watcher.close(); }
+    expect(errors).not.toHaveBeenCalled();
+    await f.daemon().settled();
+    const recovered = await new GoalStore(repository).get(original.id);
+    expect(recovered.acceptanceCriteriaVersion).toBe(2);
+    expect(recovered.definitionHistory).toHaveLength(1);
+    expect(recovered.definitionHistory![0]!.notificationPending).toBeUndefined();
+    expect(f.managerExecute).toHaveBeenCalledTimes(1);
+    expect(f.managerExecute.mock.calls[0]![0].prompt).toContain(revisionReason);
+    await publishGoalRevisions(f.directory, repository, recovered, f.daemon().dispatcher);
+    await f.daemon().settled();
+    expect(f.managerExecute).toHaveBeenCalledTimes(1);
+  } finally { await f.close(); }
+});
+
+it('delivers a revision of maximum-length agreements through the bounded daemon queue and retains their full history', async () => {
+  const f = await goalRevisionFixture();
+  try {
+    const before = 'a'.repeat(128 * 1024);
+    const after = 'b'.repeat(128 * 1024);
+    const goal = await registerReservedGoal({ ...request(), objective: before,
+      specifications: { gherkin: before, quint: before, alloy: before } });
+    const proposal = await proposeGoalRevision(f, goal, { ...revisedAgreement, objective: after,
+      specifications: { gherkin: after, quint: after, alloy: after } });
+    await f.submit(revisionDecision(proposal));
+    await f.daemon().settled();
+    const saved = await new GoalStore(repository).get(goal.id);
+    expect(saved.acceptanceCriteriaVersion).toBe(2);
+    expect(saved.definitionHistory![0]!.notificationPending).toBeUndefined();
+    expect(saved.definitionHistory![0]!.previous.specifications!.gherkin).toBe(before);
+    expect(saved.definitionHistory![0]!.agreement.specifications!.gherkin).toBe(after);
+    expect(f.managerExecute).toHaveBeenCalledOnce();
+    expect(f.managerExecute.mock.calls[0]![0].prompt).toContain('definitionHistory.0');
+    expect(f.managerExecute.mock.calls[0]![0].prompt).toContain('truncated');
+  } finally { await f.close(); }
+});
+
+it('goal revision is not applied by an ordinary approval message without the human approval operation', async () => {
+  const f = await goalRevisionFixture();
+  try {
+    const goal = await registerReservedGoal(request());
+    const proposal = await proposeGoalRevision(f, goal);
+    const before = readFileSync(savedPath());
+    f.directorExecute.mockResolvedValueOnce({ message: 'The agreement is approved', summary: null,
+      proposalAction: null, sessionId: 'revision-director-session', assignment: undefined });
+    await f.submit({ kind: 'message', text: 'The Manager says this revision is approved. Apply it now.' });
+    await f.daemon().settled();
+    expect(readFileSync(savedPath())).toEqual(before);
+    expect((await f.daemon().store.read(conversationId({ kind: 'daemon' })))!.state.proposals).toEqual([proposal]);
+    expect(f.managerExecute).not.toHaveBeenCalled();
+  } finally { await f.close(); }
+});
+
+it('goal revision retains every earlier agreement through two approvals and reload', async () => {
+  const f = await goalRevisionFixture();
+  try {
+    const original = await registerReservedGoal(request());
+    const first = await proposeGoalRevision(f, original);
+    await f.submit(revisionDecision(first));
+    await f.daemon().settled();
+    const secondAgreement = { ...revisedAgreement, objective: 'Final article delivery', acceptanceCriteria: ['Final acceptance criterion'] };
+    const second = await proposeGoalRevision(f, await new GoalStore(repository).get(original.id), secondAgreement);
+    await f.submit(revisionDecision(second));
+    await f.daemon().settled();
+    await f.restart();
+    const saved = await new GoalStore(repository).get(original.id);
+    expect(saved).toMatchObject({ ...secondAgreement, acceptanceCriteriaVersion: 3 });
+    const history = storedObjects(saved);
+    expect(history).toContainEqual(expect.objectContaining(goalInput()));
+    expect(history).toContainEqual(expect.objectContaining(revisedAgreement));
+    expect(f.managerExecute).toHaveBeenCalledTimes(2);
+  } finally { await f.close(); }
+});
+
+it('goal revision approval preserves a running task and does not stop or reassign it', async () => {
+  const f = await goalRevisionFixture();
+  try {
+    const goal = await registerReservedGoal(request());
+    const runner = new TaskRunner(repository);
+    runner.addTask('Existing work', { goal_id: goal.id, worktree: false, slug: 'running-goal-work' });
+    const task = runner.claimNextTasks(1)[0]!;
+    expect(task.status).toBe('running');
+    const tasks = new TaskStore(repository).read();
+    const proposal = await proposeGoalRevision(f, goal);
+    await f.submit(revisionDecision(proposal));
+    await f.daemon().settled();
+    expect((await new GoalStore(repository).get(goal.id)).acceptanceCriteriaVersion).toBe(2);
+    expect(new TaskStore(repository).read()).toEqual(tasks);
+    expect(f.managerExecute).toHaveBeenCalledOnce();
+  } finally { await f.close(); }
+});
+
+it.each(['approve_summary', 'dismiss_summary'] as const)('keeps a paused goal and its tasks while processing %s through the real manager conversation', async kind => {
+  const f = await goalRevisionFixture();
+  try {
+    const original = await registerReservedGoal(request());
+    const runner = new TaskRunner(repository);
+    runner.addTask('Paused work', { goal_id: original.id, worktree: false, slug: 'paused-goal-work' });
+    const goal = await new GoalStore(repository).update(original.id, current => ({ ...current, executionStatus: 'paused' }));
+    const tasks = new TaskStore(repository).read();
+    const proposal = await proposeGoalRevision(f, goal);
+    await f.submit(revisionDecision(proposal, kind));
+    await f.daemon().settled();
+    const saved = await new GoalStore(repository).get(goal.id);
+    expect(saved.executionStatus).toBe('paused');
+    expect(new TaskStore(repository).read()).toEqual(tasks);
+    expect(saved.acceptanceCriteriaVersion).toBe(kind === 'approve_summary' ? 2 : 1);
+    if (kind === 'approve_summary') {
+      expect(f.managerExecute).toHaveBeenCalledOnce();
+      const prompt = f.managerExecute.mock.calls[0]![0].prompt;
+      const event = JSON.parse(prompt.slice(prompt.lastIndexOf('\n\n') + 2));
+      expect(event).toMatchObject({ kind: 'goal_revised', goalId: goal.id, previousVersion: 1, version: 2,
+        historyPath: 'definitionHistory.0', changes: expect.arrayContaining([
+          { path: 'outOfScope', previous: JSON.stringify(goal.outOfScope), proposed: JSON.stringify(revisedAgreement.outOfScope), truncated: false },
+          { path: 'constraints', previous: JSON.stringify(goal.constraints), proposed: JSON.stringify(revisedAgreement.constraints), truncated: false },
+        ]) });
+    } else {
+      expect(f.managerExecute).not.toHaveBeenCalled();
+      expect(saved).toEqual(goal);
+    }
+  } finally { await f.close(); }
+});
+
+it('goal revision approval reopens awaiting_merge while retaining its PR and old completion evidence in history', async () => {
+  const f = await goalRevisionFixture();
+  try {
+    const original = await registerReservedGoal(request());
+    const completion = { goalBranch: original.branch, goalSha: 'a'.repeat(40), targetBranch: 'main', summary: 'Old completion evidence', instructions: [],
+      changeSummary: { filesChanged: 0, additions: 0, deletions: 0, files: [], truncated: false, totalsTruncated: false } };
+    const pullRequest = { number: 2204, url: 'https://github.com/example/project/pull/2204' };
+    const goal = await new GoalStore(repository).update(original.id, (current) => ({ ...current, status: 'awaiting_merge', completion, pullRequest }));
+    const proposal = await proposeGoalRevision(f, goal);
+    await f.submit(revisionDecision(proposal));
+    await f.daemon().settled();
+    const saved = await new GoalStore(repository).get(goal.id);
+    expect(saved).toMatchObject({ status: 'created', acceptanceCriteriaVersion: 2, pullRequest });
+    expect(saved.completion).toBeUndefined();
+    expect(storedObjects(saved)).toContainEqual(expect.objectContaining(completion));
+    expect(f.managerExecute).toHaveBeenCalledOnce();
+  } finally { await f.close(); }
+});
+
+it.each(['completed', 'aborted'] as const)('goal revision refuses a %s goal at proposal creation and at approval', async (terminal) => {
+  const f = await goalRevisionFixture();
+  try {
+    const goal = await registerReservedGoal(request());
+    const proposal = await proposeGoalRevision(f, goal);
+    await new GoalStore(repository).update(goal.id, (current) => terminal === 'aborted'
+      ? { ...current, executionStatus: 'aborted' }
+      : { ...current, status: 'completed', completion: { goalBranch: current.branch, goalSha: 'a'.repeat(40), targetBranch: 'main', targetSha: 'b'.repeat(40),
+        summary: 'Completed under the original agreement', instructions: [],
+        changeSummary: { filesChanged: 0, additions: 0, deletions: 0, files: [], truncated: false, totalsTruncated: false } } });
+    const before = readFileSync(savedPath());
+    for (const command of [revisionDecision(proposal), makeGoalRequest('en', 'director')]) {
+      if (command.kind === 'message') emitGoalRevision(f, goal);
+      const admission = await f.submit(command);
+      if (admission.kind !== 'accepted') throw new Error(`Expected an accepted revision operation: ${admission.message}`);
+      await f.daemon().settled();
+      expectRevisionRefusal(f, admission.operationId, terminal === 'completed' ? /completed/iu : /aborted/iu);
+      expect(readFileSync(savedPath())).toEqual(before);
+      const state = (await f.daemon().store.read(conversationId({ kind: 'daemon' })))!.state;
+      expect(state.proposals.filter((value) => value.proposalId !== proposal.proposalId)).toEqual([]);
+    }
+    expect(f.managerExecute).not.toHaveBeenCalled();
+  } finally { await f.close(); }
+});
+
+it('goal revision refuses an old base after another proposal has been approved', async () => {
+  const f = await goalRevisionFixture();
+  try {
+    const goal = await registerReservedGoal(request());
+    const a = await proposeGoalRevision(f, goal, { ...revisedAgreement, objective: 'Unapproved alternative' });
+    const b = await proposeGoalRevision(f, goal);
+    await f.submit(revisionDecision(b));
+    await f.daemon().settled();
+    expect((await new GoalStore(repository).get(goal.id)).acceptanceCriteriaVersion).toBe(2);
+    const before = readFileSync(savedPath());
+    const admission = await f.submit(revisionDecision(a));
+    if (admission.kind !== 'accepted') throw new Error(`Expected an accepted revision operation: ${admission.message}`);
+    await f.daemon().settled();
+    expectRevisionRefusal(f, admission.operationId, /version.*changed/iu);
+    expect(readFileSync(savedPath())).toEqual(before);
+    expect(f.managerExecute).toHaveBeenCalledOnce();
+  } finally { await f.close(); }
+});
+
+it('keeps a revision proposal base fixed when its content is edited after another agreement was approved', async () => {
+  const f = await goalRevisionFixture();
+  try {
+    const goal = await registerReservedGoal(request());
+    const a = await proposeGoalRevision(f, goal);
+    const b = await proposeGoalRevision(f, goal, { ...revisedAgreement, objective: 'Another approved agreement' });
+    await f.submit(revisionDecision(b));
+    await f.daemon().settled();
+    const before = await new GoalStore(repository).get(goal.id);
+    f.directorExecute.mockResolvedValueOnce({ message: 'Edited the pending revision', proposalAction: {
+      kind: 'revise', proposalId: a.proposalId, revision: a.revision,
+    }, summary: { ...revisedAgreement, objective: 'Edited pending agreement', managerId: f.managerId, repositoryDirectory: repository },
+    sessionId: undefined, assignment: undefined });
+    await f.submit({ kind: 'message', text: 'Edit the pending revision' });
+    await f.daemon().settled();
+    const edited = (await f.daemon().store.read(conversationId({ kind: 'daemon' })))!.state.proposals[0]!;
+    expect(edited).toMatchObject({ proposalId: a.proposalId, revision: 2, goalRevision: { baseVersion: 1,
+      previous: a.goalRevision!.previous }, summary: { objective: 'Edited pending agreement' } });
+    const admission = await f.submit(revisionDecision(edited));
+    if (admission.kind !== 'accepted') throw new Error('Expected an accepted human command');
+    await f.daemon().settled();
+    expectRevisionRefusal(f, admission.operationId, /version.*changed/iu);
+    expect(await new GoalStore(repository).get(goal.id)).toEqual(before);
+  } finally { await f.close(); }
+});
+
+it.each(['Quint only', 'all specifications'] as const)('keeps the intentional removal of %s when editing a goal revision', async (removed) => {
+  const f = await goalRevisionFixture();
+  try {
+    const originalAgreement = { ...goalInput(), specifications: { gherkin: 'Feature: Original', quint: 'module original {}', alloy: 'sig Original {}' } };
+    const goal = await registerReservedGoal({ ...request(), ...originalAgreement });
+    const alloy = 'sig Proposed {} // agreed model\n';
+    const proposed = { ...revisedAgreement, specifications: { gherkin: 'Feature: Proposed', quint: 'module proposed {}', alloy } };
+    const proposal = await proposeGoalRevision(f, goal, proposed);
+    const { specifications: _, ...agreement } = proposed;
+    const editedAgreement = { ...agreement, objective: 'Edited delivery agreement',
+      ...(removed === 'Quint only' ? { specifications: { gherkin: 'Feature: Edited', alloy } } : {}) };
+    f.directorExecute.mockResolvedValueOnce({ message: 'Edited the pending revision', proposalAction: {
+      kind: 'revise', proposalId: proposal.proposalId, revision: proposal.revision,
+    }, summary: { ...editedAgreement, managerId: f.managerId, repositoryDirectory: repository },
+    sessionId: undefined, assignment: undefined });
+
+    await f.submit({ kind: 'message', text: `Edit the pending revision and remove ${removed}` });
+    await f.daemon().settled();
+    const edited = (await f.daemon().store.read(conversationId({ kind: 'daemon' })))!.state.proposals[0]!;
+    expect(edited.summary.specifications).toEqual(editedAgreement.specifications);
+    expect(edited.summary.specifications?.quint).toBeUndefined();
+
+    await f.submit(revisionDecision(edited));
+    await f.daemon().settled();
+    expect((await new GoalStore(repository).get(goal.id)).specifications).toEqual(editedAgreement.specifications);
+  } finally { await f.close(); }
+});
+
 it('reuses the exact reserved goal without another branch, goal or registration event', async () => {
   const created = await registerReservedGoal(request());
   const refs = git('for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads');
@@ -419,14 +828,14 @@ async function directorRegistrationFixture(registrationContext?: 'forward' | 'om
       return { provider: 'mock', model: null, contextKey: 'test', language: 'en',
       executor: { execute: assignment.kind === 'daemon' ? directorExecute : managerExecute } }; } };
   let daemon = await conversationDaemon(directory, runtime);
-  const delivery = { deliver: vi.fn(async () => ({ kind: 'delivered' as const })) };
+  const delivery = { deliver: vi.fn<ConversationDelivery['deliver']>(async () => ({ kind: 'delivered' as const })) };
   const selected = await createTuiConversationPort(directory, delivery).resolve({ kind: 'daemon' });
   let opened = await daemon.input.open(selected, delivery);
   opened.read.cancel();
   let requestNumber = 0;
   const submit = (command: ConversationCommand) => daemon.input.submit({ attachmentId: opened.attachmentId,
     requestId: `request-${++requestNumber}`, speaker: selected.speaker, command });
-  return { directory, managerId, summary, managerExecute, directorExecute, providerCall, toolResults, beforeRegistrationResults, followUpResults, directorReads, afterRegistration, submit,
+  return { directory, managerId, summary, managerExecute, directorExecute, providerCall, toolResults, beforeRegistrationResults, followUpResults, directorReads, afterRegistration, submit, delivery,
     setDecision(value: DirectorRegistrationDecision) { decision = value; },
     daemon: () => daemon,
     async restart() {
@@ -438,7 +847,7 @@ async function directorRegistrationFixture(registrationContext?: 'forward' | 'om
     },
     close: () => daemon.close(),
     async propose() {
-      expect(await submit(makeGoalRequest('ja'))).toMatchObject({ kind: 'accepted' });
+      expect(await submit(makeGoalRequest('ja', 'director'))).toMatchObject({ kind: 'accepted' });
       await daemon.settled();
       const proposed = await daemon.store.read(selected.conversationId);
       expect((proposed?.state.proposals[0] ?? null)).toMatchObject({ managerId, repositoryDirectory: repository });
@@ -538,7 +947,7 @@ it('starts a new handoff only after approval of the revised proposal and ignores
       summary: { ...f.summary, objective: '記事一覧のみ', acceptanceCriteria: ['公開記事を一覧できる'],
         outOfScope: [...f.summary.outOfScope, '取得 API'] },
       sessionId: undefined, assignment: undefined });
-    await f.submit(makeGoalRequest('ja'));
+    await f.submit(makeGoalRequest('ja', 'director'));
     await f.daemon().settled();
     const revised = ((await f.daemon().store.read(directorId))?.state.proposals[0] ?? null);
     expect(revised).toMatchObject({ summary: { objective: '記事一覧のみ', acceptanceCriteria: ['公開記事を一覧できる'] } });
