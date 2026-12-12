@@ -78,7 +78,8 @@ function parseOwner(value: unknown): LockOwner | null {
     || (raw.pid as number) <= 0
     || !Number.isInteger(raw.port)
     || typeof raw.startedAt !== 'string'
-    || !Number.isSafeInteger(raw.inode)
+    // Written from Stats.ino, which exceeds MAX_SAFE_INTEGER for many NTFS file IDs (#2220).
+    || !Number.isInteger(raw.inode)
     || (raw.inode as number) < 0
   ) return null;
   if (raw.controlToken !== undefined && (

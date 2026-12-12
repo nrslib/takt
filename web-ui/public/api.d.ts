@@ -3,6 +3,20 @@ import type {
 } from '../../src/features/web-ui/director-api.js';
 
 export function getSession(signal?: AbortSignal): Promise<unknown>;
+export function getDashboardSettingsProjects(signal: AbortSignal): Promise<{ projects: readonly SettingsProject[] }>;
+export interface SettingsProject {
+  readonly id: string;
+  readonly name: string;
+}
+export function getDashboardConcurrency(project: string, signal: AbortSignal): Promise<{ concurrency: number | null; inputConcurrency: number }>;
+export function saveDashboardConcurrency(project: string, concurrency: number): Promise<{ concurrency: number }>;
+export interface ProjectYamlSnapshot {
+  readonly content: string;
+  readonly revision: string;
+}
+export function getDashboardProjectYaml(project: string, signal: AbortSignal): Promise<ProjectYamlSnapshot>;
+export function saveDashboardProjectYaml(project: string, edit: ProjectYamlSnapshot): Promise<ProjectYamlSnapshot>;
+export function restartDashboardDaemon(): Promise<{ restarted: true }>;
 export function getDirectorState(target: string | null, before: HistoryCursor | null, signal: AbortSignal, board?: boolean): Promise<DashboardState>;
 export function getDirectorWorkers(signal: AbortSignal): Promise<WorkerListing>;
 export function getDirectorLog(subject: LogSubject, signal: AbortSignal): Promise<AgentLog>;
