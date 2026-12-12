@@ -2,11 +2,9 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod/v4';
 import { ProjectConcurrencySchema, readProjectConcurrency, saveProjectConcurrency } from '../../infra/config/project/concurrency.js';
-import { GlobalConfigSchema, ProjectConfigSchema } from '../../core/models/config-schemas.js';
 import { omitDeprecatedAssistantGherkin } from '../../infra/config/deprecatedAssistantConfig.js';
 import { MAX_SETTINGS_YAML_BYTES, parseSettingsYaml, readSettingsYaml, SettingsYamlConflict,
   type SettingsYamlTarget, updateSettingsYaml } from '../../infra/config/settingsYaml.js';
-import { RuntimeProviderFileSchema } from '../../infra/config/runtime-provider/schema.js';
 import { validateMcpSectionReferences } from '../../infra/config/runtime-provider/mcp-schema.js';
 import { invalidateGlobalConfigCache } from '../../infra/config/global/globalConfig.js';
 import { withGlobalConfigDirOverride } from '../../infra/config/paths.js';
@@ -16,6 +14,7 @@ import { readDaemonOwner } from '../../infra/daemon/owner.js';
 import { connectConversationIpc, conversationFeatures } from '../daemon/conversationReadiness.js';
 import { connectOrStartIndependentDaemon } from '../daemon/lifecycle.js';
 import { ConversationIpcClient } from '../manager/conversationIpcClient.js';
+import { settingsSchema } from './settings-fields.js';
 
 export const SETTINGS_YAML_REQUEST_BYTE_LIMIT = 6 * MAX_SETTINGS_YAML_BYTES + 512;
 const yamlEditSchema = z.object({
@@ -23,7 +22,7 @@ const yamlEditSchema = z.object({
   revision: z.string().regex(/^(?:missing|[a-f0-9]{64})$/u),
 }).strict();
 
-const settingsSchema = z.object({ concurrency: ProjectConcurrencySchema }).strict();
+const concurrencySchema = z.object({ concurrency: ProjectConcurrencySchema }).strict();
 
 export class DashboardSettingsError extends Error {
   constructor(readonly status: number, message: string, options?: ErrorOptions) {
@@ -45,7 +44,7 @@ export async function readDashboardSettings(directory: string, projectDirectory:
 }
 
 export async function saveDashboardSettings(directory: string, projectDirectory: string, input: unknown) {
-  const settings = settingsSchema.safeParse(input);
+  const settings = concurrencySchema.safeParse(input);
   if (!settings.success) throw new DashboardSettingsError(400, '並行実行数には 1〜10 の整数を指定してください。');
   try { return { concurrency: await saveProjectConcurrency(projectDirectory, settings.data.concurrency, join(directory, 'web-ui'), AbortSignal.timeout(5_000)) }; }
   catch (cause) { throw new DashboardSettingsError(422, '.takt/config.yaml に並行実行数を保存できませんでした。', { cause }); }
@@ -65,7 +64,7 @@ function validateSettingsYaml(target: SettingsYamlTarget, content: string): void
   }
   if (target.file === 'runtime.yaml') {
     if (value == null) return;
-    const result = RuntimeProviderFileSchema.safeParse(value);
+    const result = settingsSchema('runtime.yaml', target.scope).safeParse(value);
     if (!result.success) throwSettingsYamlIssue(result.error.issues[0]?.path);
     if (result.data.mcp !== undefined) {
       try { validateMcpSectionReferences(result.data.mcp); }
@@ -75,7 +74,7 @@ function validateSettingsYaml(target: SettingsYamlTarget, content: string): void
     }
     return;
   }
-  const schema = target.scope === 'global' ? GlobalConfigSchema : ProjectConfigSchema;
+  const schema = settingsSchema('config.yaml', target.scope);
   const result = schema.safeParse(omitDeprecatedAssistantGherkin(value ?? {}).config);
   if (!result.success) throwSettingsYamlIssue(result.error.issues[0]?.path);
 }

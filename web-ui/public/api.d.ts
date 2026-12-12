@@ -2,7 +2,7 @@ import type {
   AcceptanceResult, AgentLog, CommandReceipt, DashboardState, DirectorCommand, DirectorOperationResult, HistoryCursor, LogSubject, OperationReceipt, WorkerListing,
 } from '../../src/features/web-ui/director-api.js';
 
-import type { SettingsYamlFile, SettingsYamlSnapshot } from '../../src/core/models/settings-yaml.js';
+import type { SettingsField, SettingsYamlFile, SettingsYamlSnapshot } from '../../src/core/models/settings-yaml.js';
 
 export type { SettingsYamlFile, SettingsYamlSnapshot };
 
@@ -14,6 +14,7 @@ export interface SettingsProject {
 }
 export function getDashboardConcurrency(project: string, signal: AbortSignal): Promise<{ concurrency: number | null; inputConcurrency: number }>;
 export function getDashboardSettingsYaml(file: SettingsYamlFile, project: string | null, signal: AbortSignal): Promise<SettingsYamlSnapshot>;
+export function getDashboardSettingsFields(file: SettingsYamlFile, project: string | null, signal: AbortSignal): Promise<readonly SettingsField[]>;
 export function saveDashboardSettingsYaml(file: SettingsYamlFile, project: string | null, edit: SettingsYamlSnapshot): Promise<SettingsYamlSnapshot>;
 export function restartDashboardDaemon(): Promise<{ restarted: true }>;
 export function getDirectorState(target: string | null, before: HistoryCursor | null, signal: AbortSignal, board?: boolean): Promise<DashboardState>;

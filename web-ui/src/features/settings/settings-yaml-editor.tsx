@@ -1,11 +1,14 @@
 import { useEffect, useEffectEvent, useReducer, useRef, useState } from 'react';
 import {
-  getDashboardConcurrency, getDashboardSettingsYaml, saveDashboardSettingsYaml,
+  getDashboardConcurrency, getDashboardSettingsFields, getDashboardSettingsYaml, saveDashboardSettingsYaml,
   type SettingsProject, type SettingsYamlFile, type SettingsYamlSnapshot,
 } from '../../../public/api.js';
+import type { SettingsField } from '../../../../src/core/models/settings-yaml.js';
+import { SettingsDialog } from './settings-dialog.js';
 import { YamlFieldEditor } from './yaml-field-editor.js';
 
 const FILES = ['config.yaml', 'runtime.yaml'] as const;
+type SettingsChange = { file: SettingsYamlFile; project: SettingsProject | null } | 'reload';
 
 export function SettingsYamlEditor({ visible, projects, sessionReady, sessionError, disabled, onSaving }: {
   visible: boolean;
@@ -26,12 +29,17 @@ export function SettingsYamlEditor({ visible, projects, sessionReady, sessionErr
   const [conflict, setConflict] = useState(false);
   const [saved, setSaved] = useState(false);
   const [concurrency, setConcurrency] = useState<{ value: number } | { error: string }>();
+  const [catalog, setCatalog] = useState<{ fields: readonly SettingsField[] } | { error: string }>();
+  const [confirmation, setConfirmation] = useState<{ change: SettingsChange; trigger: HTMLElement }>();
   const readRequest = useRef<AbortController>(null);
   const projectId = project?.id ?? null;
   const projectUnavailable = project !== null && projects !== undefined && !projects.some(({ id }) => id === project.id);
   const dirty = snapshot !== undefined && draft !== snapshot.content;
   const locked = disabled || saving;
   const isClean = useEffectEvent(() => !dirty && !saving);
+  const pending = confirmation?.change;
+  const pendingUnavailable = pending !== undefined && pending !== 'reload' && pending.project !== null
+    && projects?.some(({ id }) => id === pending.project?.id) !== true;
 
   useEffect(() => {
     if (!visible || !sessionReady || projectUnavailable || !isClean()) return;
@@ -44,6 +52,17 @@ export function SettingsYamlEditor({ visible, projects, sessionReady, sessionErr
       setDocument({ snapshot: result, draft: result.content });
     }).catch((error: unknown) => {
       if (!controller.signal.aborted) setError(errorMessage(error, 'YAML を開けませんでした。'));
+    });
+    return () => controller.abort();
+  }, [file, projectId, projectUnavailable, sessionReady, version, visible]);
+
+  useEffect(() => {
+    if (!visible || !sessionReady || projectUnavailable) return;
+    const controller = new AbortController();
+    void getDashboardSettingsFields(file, projectId, controller.signal).then((fields) => {
+      if (!controller.signal.aborted) setCatalog({ fields });
+    }).catch((error: unknown) => {
+      if (!controller.signal.aborted) setCatalog({ error: errorMessage(error, '設定項目を読み込めませんでした。') });
     });
     return () => controller.abort();
   }, [file, projectId, projectUnavailable, sessionReady, version, visible]);
@@ -75,15 +94,28 @@ export function SettingsYamlEditor({ visible, projects, sessionReady, sessionErr
     setSaved(false);
     setActiveId(undefined);
     setConcurrency(undefined);
+    setCatalog(undefined);
     setRaw(false);
   }
 
-  function changeTarget(nextFile: SettingsYamlFile, nextProject: SettingsProject | null) {
+  function changeTarget(nextFile: SettingsYamlFile, nextProject: SettingsProject | null, trigger: HTMLElement) {
     if (locked || (nextFile === file && nextProject?.id === project?.id)) return;
-    if (dirty && !window.confirm('保存していない変更を破棄して切り替えますか？')) return;
+    requestChange({ file: nextFile, project: nextProject }, trigger);
+  }
+
+  function requestChange(change: SettingsChange, trigger: HTMLElement) {
+    if (dirty) setConfirmation({ change, trigger });
+    else applyChange(change);
+  }
+
+  function applyChange(change: SettingsChange) {
     reset();
-    setFile(nextFile);
-    setProject(nextProject);
+    setConfirmation(undefined);
+    if (change === 'reload') reload();
+    else {
+      setFile(change.file);
+      setProject(change.project);
+    }
   }
 
   async function save() {
@@ -112,14 +144,15 @@ export function SettingsYamlEditor({ visible, projects, sessionReady, sessionErr
     setSaved(false);
   }
 
-  return <form className="settings-yaml-editor" onSubmit={(event) => { event.preventDefault(); void save(); }}>
+  return <div className="settings-yaml-editor">
     <div className="settings-yaml-toolbar">
       <div className="scope settings-yaml-target">
         <label className="sr-only" htmlFor="settings-yaml-target">設定の対象</label>
         <select id="settings-yaml-target" value={projectId ?? ''} disabled={locked} onChange={(event) => {
           const id = event.target.value;
+          event.currentTarget.value = projectId ?? '';
           const target = projects?.find((candidate) => candidate.id === id);
-          if (id === '' || target !== undefined) changeTarget(file, target ?? null);
+          if (id === '' || target !== undefined) changeTarget(file, target ?? null, event.currentTarget);
         }}>
           <option value="">グローバル</option>
           {projectUnavailable && <option value={project.id} disabled>{project.name}（利用不可）</option>}
@@ -129,13 +162,13 @@ export function SettingsYamlEditor({ visible, projects, sessionReady, sessionErr
         </select>
         <div className="scope settings-yaml-files" role="group" aria-label="設定ファイル">
           {FILES.map((candidate) => <button key={candidate} type="button" aria-pressed={candidate === file}
-            disabled={locked || projectUnavailable} onClick={() => changeTarget(candidate, project)}>{candidate}</button>)}
+            disabled={locked || projectUnavailable} onClick={(event) => changeTarget(candidate, project, event.currentTarget)}>{candidate}</button>)}
         </div>
       </div>
       <div className="scope settings-yaml-actions">
         <button type="button" disabled={snapshot === undefined || locked}
           onClick={() => setRaw(!raw)}>{raw ? '項目で編集' : 'YAML を直接編集'}</button>
-        <button type="submit" className="primary" disabled={!dirty || locked || conflict || projectUnavailable}>
+        <button type="button" className="primary" disabled={!dirty || locked || conflict || projectUnavailable} onClick={() => { void save(); }}>
           {saving ? '保存中…' : '保存'}
         </button>
       </div>
@@ -148,16 +181,29 @@ export function SettingsYamlEditor({ visible, projects, sessionReady, sessionErr
           </section>
           <section className="settings-yaml-pane" aria-label="YAML"><h2>YAML</h2></section>
         </div>
-      : <YamlFieldEditor source={draft} original={snapshot.content} activeId={activeId} disabled={locked || projectUnavailable}
-          raw={raw} concurrency={concurrency} onSelect={setActiveId} onChange={edit} onEditRaw={() => setRaw(true)} />}
+      : <YamlFieldEditor key={JSON.stringify([file, projectId])} source={draft} original={snapshot.content} activeId={activeId}
+          disabled={locked || projectUnavailable} raw={raw} catalog={catalog} concurrency={concurrency}
+          onSelect={setActiveId} onChange={edit} />}
     {projectUnavailable && <p className="settings-feedback" data-error="" role="alert">このプロジェクトの設定は現在保存できません。</p>}
     {!projectUnavailable && (error !== undefined || saved) && <div className="scope">
       {error !== undefined && <p className="settings-feedback" data-error="" role="alert">{error}</p>}
       {saved && <p className="settings-feedback" role="status">保存しました。</p>}
       {(conflict || snapshot === undefined) && <button type="button" disabled={locked}
-        onClick={() => { reset(); reload(); }}>{dirty ? '変更を破棄して読み直す' : '読み直す'}</button>}
+        onClick={(event) => requestChange('reload', event.currentTarget)}>{dirty ? '変更を破棄して読み直す' : '読み直す'}</button>}
     </div>}
-  </form>;
+    {pending !== undefined && <SettingsDialog title="未保存の変更があります" restoreFocusTo={confirmation?.trigger}
+      onCancel={() => setConfirmation(undefined)}>
+      <p>{pending === 'reload' ? `${file} を読み直しますか？`
+        : `${pending.project?.name ?? 'グローバル'} の ${pending.file} に切り替えますか？`}</p>
+      {pendingUnavailable && <p role="alert">選んだプロジェクトは現在利用できません。</p>}
+      <div className="scope settings-dialog-actions">
+        <button type="button" data-initial-focus onClick={() => setConfirmation(undefined)}>キャンセル</button>
+        <button type="button" disabled={pendingUnavailable} onClick={() => applyChange(pending)}>
+          {pending === 'reload' ? '破棄して読み直す' : '破棄して切り替える'}
+        </button>
+      </div>
+    </SettingsDialog>}
+  </div>;
 }
 
 function errorMessage(error: unknown, fallback: string): string {

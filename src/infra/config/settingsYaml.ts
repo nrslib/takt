@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
 import { lstat, mkdir, realpath } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
-import { isMap, parseDocument } from 'yaml';
-import type { SettingsYamlFile, SettingsYamlSnapshot } from '../../core/models/settings-yaml.js';
+import { parseDocument } from 'yaml';
+import { settingsYamlMapping, type SettingsYamlFile, type SettingsYamlSnapshot } from '../../core/models/settings-yaml.js';
 import { withFileLocks } from '../daemon/fileLocks.js';
 import { hasCode, readPrivateFile, writePrivateFile } from '../daemon/privateFile.js';
 import { invalidateGlobalConfigCache } from './global/globalConfig.js';
@@ -59,7 +59,7 @@ export function parseSettingsYaml(content: string) {
     const line = error.linePos?.[0]?.line;
     throw new Error(line === undefined ? 'YAML の構文を確認してください。' : `YAML の ${line} 行目付近に構文エラーがあります。`);
   }
-  if (document.contents !== null && !isMap(document.contents)) throw new Error('YAML の最上位には設定項目を並べてください。');
+  if (settingsYamlMapping(document.contents) === undefined) throw new Error('YAML の最上位には設定項目を並べてください。');
   return document;
 }
 

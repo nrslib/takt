@@ -215,6 +215,23 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
 .settings-yaml-field-list { display: grid; gap: 8px; }
 .settings-yaml-field-list details > div { margin: 8px 0 0 10px; padding-inline-start: 12px; border-inline-start: 1px solid var(--rule); }
 .settings-yaml-field-list summary { cursor: pointer; overflow-wrap: anywhere; }
+.settings-yaml-configured { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 6px; }
+.settings-yaml-field-actions { position: relative; }
+.settings-yaml-field-actions > summary { color: var(--quiet); list-style: none; padding: 4px 8px; }
+.settings-yaml-field-actions > summary::-webkit-details-marker { display: none; }
+.settings-yaml-field-list .settings-yaml-field-actions > div {
+  position: absolute; z-index: 1; inset-inline-end: 0; display: grid; min-width: max-content;
+  margin: 0; padding: 5px; border: 1px solid var(--rule); border-radius: 6px; background: var(--paper);
+}
+.settings-yaml-available { margin-top: 14px; padding-top: 8px; border-top: 1px solid var(--rule); }
+.settings-yaml-available ul { display: grid; gap: 4px; list-style: none; margin: 8px 0; padding: 0; }
+.settings-yaml-available li { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 5px; align-items: center; }
+.settings-yaml-available code { overflow-wrap: anywhere; }
+.settings-yaml-available input { width: 100%; margin-block: 8px 2px; }
+.settings-yaml-available input, .settings-dialog-field input {
+  min-height: 32px; padding: 5px 7px; color: var(--ink); background: var(--paper);
+  border: 1px solid var(--rule); border-radius: 5px; font: inherit;
+}
 .settings-yaml-field { display: grid; grid-template-columns: minmax(0, 1fr) minmax(96px, 1fr); align-items: center; gap: 8px; }
 .settings-yaml-field label { font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
 .settings-yaml-field input:not([type="checkbox"]), .settings-yaml-field textarea {
@@ -470,7 +487,7 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
 #selected-detail h2 { font-size: 16px; }
 .detail-content { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
 .goal-consult { padding: 0 14px 10px; }
-:is(.goal-delete-dialog, .goal-proposal-dialog) {
+:is(.goal-delete-dialog, .goal-proposal-dialog, .settings-dialog) {
   width: min(var(--dialog-width, 400px), calc(100% - 2 * var(--space)));
   max-height: calc(100dvh - 2 * var(--space));
   padding: 16px;
@@ -479,8 +496,13 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
   background: var(--paper);
   color: var(--ink);
 }
-:is(.goal-delete-dialog, .goal-proposal-dialog)[open] { display: grid; gap: 10px; }
-:is(.goal-delete-dialog, .goal-proposal-dialog)::backdrop { background: #17191b66; }
+:is(.goal-delete-dialog, .goal-proposal-dialog, .settings-dialog)[open] { display: grid; gap: 10px; }
+:is(.goal-delete-dialog, .goal-proposal-dialog, .settings-dialog)::backdrop { background: #17191b66; }
+.settings-dialog { --dialog-width: 520px; overflow-wrap: anywhere; }
+.settings-dialog-field { display: grid; gap: 5px; }
+.settings-dialog-field textarea { max-height: 46dvh; resize: vertical; font: 13px/1.6 ui-monospace, monospace; }
+.settings-dialog-schema { max-height: 18dvh; overflow: auto; margin: 8px 0; }
+.settings-dialog-actions { justify-content: flex-end; }
 .goal-proposal-dialog { --dialog-width: 480px; }
 .goal-proposal-dialog form { display: grid; gap: 8px; }
 .goal-proposal-dialog textarea { max-height: 40dvh; }

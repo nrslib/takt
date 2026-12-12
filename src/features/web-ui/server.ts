@@ -8,6 +8,7 @@ import type { SettingsYamlTarget } from '../../infra/config/settingsYaml.js';
 import { DashboardSettingsError, SETTINGS_YAML_REQUEST_BYTE_LIMIT, readDashboardSettings, readDashboardSettingsYaml,
   restartDashboardDaemon, saveDashboardSettings, saveDashboardSettingsYaml } from './dashboard-settings.js';
 import { DirectorDashboard, DirectorDashboardError } from './director-dashboard.js';
+import { settingsFields } from './settings-fields.js';
 import { sanitizeSensitiveText } from '../../shared/utils/sensitive-text.js';
 import {
   readProjectRegistry,
@@ -828,14 +829,16 @@ export async function createWebUiServer(options: {
             const result = method === 'GET' ? await readDashboardSettings(directory, project.canonicalDirectory)
               : await saveDashboardSettings(directory, project.canonicalDirectory, await readJsonBody(request, 512));
             sendJson(response, 200, result);
-          } else if ((method === 'GET' || method === 'POST') && url.pathname === '/api/settings/yaml') {
+          } else if ((method === 'GET' && url.pathname === '/api/settings/fields') ||
+            ((method === 'GET' || method === 'POST') && url.pathname === '/api/settings/yaml')) {
             const scope = url.searchParams.get('scope');
             const file = url.searchParams.get('file');
             if (scope !== 'global' && scope !== 'project') throw new HttpError(400, '設定の保存先を選択してください。');
             if (file !== 'config.yaml' && file !== 'runtime.yaml') throw new HttpError(400, '編集する YAML を選択してください。');
             const target: SettingsYamlTarget = { scope, file, directory: scope === 'global'
               ? directory : (await resolveProject(directory, projectIdFromQuery(url))).canonicalDirectory };
-            const result = method === 'GET' ? await readDashboardSettingsYaml(target)
+            const result = url.pathname === '/api/settings/fields' ? settingsFields(target.file, target.scope)
+              : method === 'GET' ? await readDashboardSettingsYaml(target)
               : await saveDashboardSettingsYaml(directory, target, await readJsonBody(request, SETTINGS_YAML_REQUEST_BYTE_LIMIT));
             sendJson(response, 200, result);
           } else if (method === 'POST' && url.pathname === '/api/settings/daemon/restart') {

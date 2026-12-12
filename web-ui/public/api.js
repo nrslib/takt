@@ -87,18 +87,22 @@ export function getDashboardConcurrency(project, signal) {
   return sessionQuery(`/api/settings/concurrency?${new URLSearchParams({ project })}`, signal);
 }
 
-function settingsYamlUrl(file, project) {
+function settingsFileUrl(resource, file, project) {
   const params = new URLSearchParams({ file, scope: project === null ? 'global' : 'project' });
   if (project !== null) params.set('project', project);
-  return `/api/settings/yaml?${params}`;
+  return `/api/settings/${resource}?${params}`;
 }
 
 export function getDashboardSettingsYaml(file, project, signal) {
-  return sessionQuery(settingsYamlUrl(file, project), signal);
+  return sessionQuery(settingsFileUrl('yaml', file, project), signal);
+}
+
+export function getDashboardSettingsFields(file, project, signal) {
+  return sessionQuery(settingsFileUrl('fields', file, project), signal);
 }
 
 export function saveDashboardSettingsYaml(file, project, edit) {
-  return requestMutation(settingsYamlUrl(file, project), edit);
+  return requestMutation(settingsFileUrl('yaml', file, project), edit);
 }
 
 export function restartDashboardDaemon() {
