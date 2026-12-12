@@ -5,8 +5,8 @@ export const DEEPSEEK_HARNESS_DEFAULT_MODEL = 'deepseek-v4-flash';
 export const DEEPSEEK_HARNESS_DEFAULT_CREDENTIAL_REFERENCE = 'DEEPSEEK_API_KEY';
 export const DEEPSEEK_HARNESS_PUBLIC_BASE_URL = 'https://api.deepseek.com';
 
-export const DEEPSEEK_HARNESS_SDK_VERSION = '0.3.0-alpha.1';
-export const DEEPSEEK_HARNESS_RUNTIME_VERSION = '0.3.0-alpha.1';
+export const DEEPSEEK_HARNESS_SDK_VERSION = '0.3.0-rc.1';
+export const DEEPSEEK_HARNESS_RUNTIME_VERSION = '0.3.0-rc.1';
 export const DEEPSEEK_HARNESS_NODE_RANGE = '^24.22.3 || >=26.13.1';
 
 /** Check an exact Node version such as `v24.22.3` against the managed runtime engines range. */

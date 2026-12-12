@@ -22,10 +22,10 @@ function createFixture() {
   };
 }
 
-const SDK_VERSION = '0.3.0-alpha.1';
-const CORDIS_VERSION = '4.2.0-alpha.4';
-const CORDIS_PLUGIN_GROUP_VERSION = '1.2.0-alpha.4';
-const CORDIS_PLUGIN_LOADER_VERSION = '1.2.0-alpha.4';
+const SDK_VERSION = '0.3.0-rc.1';
+const CORDIS_VERSION = '4.2.0';
+const CORDIS_PLUGIN_GROUP_VERSION = '1.2.0';
+const CORDIS_PLUGIN_LOADER_VERSION = '1.2.0';
 const STALE_VERSION = '0.0.0-stale';
 const sdkDependencies = {
   '@deepseek-ai/cordis': CORDIS_VERSION,
@@ -84,7 +84,7 @@ function createDeepSeekFixture(): {
         'node_modules/@deepseek-ai/dsh-sdk-client': {
           version: SDK_VERSION,
           peerDependencies: {
-            '@deepseek-ai/cordis': '~4.2.0-alpha.4',
+            '@deepseek-ai/cordis': '~4.2.0',
             '@deepseek-ai/dsh-error': SDK_VERSION,
             '@deepseek-ai/dsh-llm': SDK_VERSION,
             '@deepseek-ai/dsh-sdk-protocol': SDK_VERSION,
@@ -94,14 +94,14 @@ function createDeepSeekFixture(): {
         'node_modules/@deepseek-ai/cordis-plugin-group': {
           version: CORDIS_PLUGIN_GROUP_VERSION,
           peerDependencies: {
-            '@deepseek-ai/cordis': '~4.2.0-alpha.4',
-            '@deepseek-ai/cordis-plugin-loader': '~1.2.0-alpha.4',
+            '@deepseek-ai/cordis': '~4.2.0',
+            '@deepseek-ai/cordis-plugin-loader': '~1.2.0',
           },
         },
         'node_modules/@deepseek-ai/dsh-sandbox': {
           version: SDK_VERSION,
           peerDependencies: {
-            '@deepseek-ai/cordis': '~4.2.0-alpha.4',
+            '@deepseek-ai/cordis': '~4.2.0',
             '@deepseek-ai/dsh-llm': SDK_VERSION,
             '@deepseek-ai/dsh-session': SDK_VERSION,
           },
@@ -196,9 +196,9 @@ describe('managed DeepSeek npm dependency graph', () => {
     )).not.toThrow();
   });
 
-  it('rejects a Cordis pin other than 4.2.0-alpha.4 in the managed SDK graph', () => {
+  it('rejects a Cordis pin other than 4.2.0 in the managed SDK graph', () => {
     const fixture = createDeepSeekFixture();
-    const staleVersion = '4.2.0-alpha.3';
+    const staleVersion = '4.2.0-alpha.4';
     fixture.managed.dependencies['@deepseek-ai/cordis'] = staleVersion;
     fixture.lock.packages['']!.dependencies!['@deepseek-ai/cordis'] = staleVersion;
     fixture.lock.packages['node_modules/@deepseek-ai/cordis']!.version = staleVersion;
@@ -224,12 +224,12 @@ describe('managed DeepSeek npm dependency graph', () => {
       fixture.managed,
       fixture.lock,
       fixture.constants,
-    )).toThrow('@deepseek-ai/dsh-sandbox must be pinned to 0.3.0-alpha.1');
+    )).toThrow('@deepseek-ai/dsh-sandbox must be pinned to 0.3.0-rc.1');
   });
 
   it('rejects a managed dependency lock with a peer outside the declared range', () => {
     const fixture = createDeepSeekFixture();
-    fixture.lock.packages['node_modules/@deepseek-ai/cordis-plugin-loader']!.version = '1.2.0-alpha.3';
+    fixture.lock.packages['node_modules/@deepseek-ai/cordis-plugin-loader']!.version = '1.2.0-alpha.4';
 
     expect(() => verifyDeepSeekManagedLock(
       fixture.root,
@@ -237,7 +237,7 @@ describe('managed DeepSeek npm dependency graph', () => {
       fixture.managed,
       fixture.lock,
       fixture.constants,
-    )).toThrow('@deepseek-ai/cordis-plugin-group peer @deepseek-ai/cordis-plugin-loader@~1.2.0-alpha.4');
+    )).toThrow('@deepseek-ai/cordis-plugin-group peer @deepseek-ai/cordis-plugin-loader@~1.2.0');
   });
 
   it.each([false, true])('validates a transitive peer even when optional=%s', (optional) => {

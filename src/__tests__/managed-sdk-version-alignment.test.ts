@@ -74,7 +74,7 @@ describe('managed SDK versions match their development or managed verification b
       expect(Object.keys(dependencies ?? {}).filter((name) => name.startsWith('@deepseek-ai/'))).toEqual([]);
     }
     expect(Object.keys(rootLock.packages).filter((path) => path.includes('node_modules/@deepseek-ai/'))).toEqual([]);
-    expect(DEEPSEEK_HARNESS_SDK_VERSION).toBe('0.3.0-alpha.1');
+    expect(DEEPSEEK_HARNESS_SDK_VERSION).toBe('0.3.0-rc.1');
     expect(DEEPSEEK_HARNESS_RUNTIME_VERSION).toBe(DEEPSEEK_HARNESS_SDK_VERSION);
 
     for (const [name, version] of Object.entries(managed.dependencies)) {
@@ -97,7 +97,7 @@ describe('managed SDK versions match their development or managed verification b
     const sdkManifest = JSON.parse(readFileSync(sdkPackagePath, 'utf8')) as PackageManifest;
     for (const peerName of Object.keys(sdkManifest.peerDependencies ?? {})) {
       const expected = peerName === '@deepseek-ai/cordis'
-        ? '4.2.0-alpha.4'
+        ? '4.2.0'
         : DEEPSEEK_HARNESS_SDK_VERSION;
       expect(managed.dependencies[peerName], `${peerName} SDK peer explicitly pinned in managed package.json`)
         .toBe(expected);

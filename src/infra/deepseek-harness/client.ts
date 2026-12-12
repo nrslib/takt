@@ -101,7 +101,7 @@ const DEEPSEEK_HARNESS_RUNTIME_ENV_NAMES = ['PATH'] as const;
 const DEEPSEEK_HARNESS_NPM_PLUGIN_LOAD_FAILURE_MARKER = 'TAKT_DSH_CORDIS_NPM_PLUGIN_LOAD_FAILURE';
 const DEEPSEEK_HARNESS_NPM_PLUGIN_LOAD_FAILURE_MESSAGE =
   'DeepSeek Harness npm plugin failed to load';
-// 0.3.0-alpha.1 answers in-flight requests with this error while the supervisor tears the runtime down.
+// 0.3.0-rc.1 answers in-flight requests with this error while the supervisor tears the runtime down.
 const DEEPSEEK_HARNESS_SERVER_SHUTTING_DOWN_MESSAGE = 'SDK server is shutting down';
 
 interface HarnessRunResult {

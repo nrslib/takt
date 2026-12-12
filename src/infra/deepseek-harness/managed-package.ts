@@ -99,8 +99,8 @@ async function readAssets(paths: { manifestPath: string; lockPath: string }, ins
   };
   if (manifest.name !== 'takt-deepseek-harness-runtime'
     || manifest.overrides?.fflate !== '0.8.3'
-    || (!installed && manifest.dependencies?.['@deepseek-ai/cordis'] !== '4.2.0-alpha.4')
-    || (!installed && manifest.dependencies?.['@deepseek-ai/cordis-plugin-group'] !== '1.2.0-alpha.4')
+    || (!installed && manifest.dependencies?.['@deepseek-ai/cordis'] !== '4.2.0')
+    || (!installed && manifest.dependencies?.['@deepseek-ai/cordis-plugin-group'] !== '1.2.0')
     || (!installed && manifest.dependencies?.['@deepseek-ai/dsh-sdk-client'] !== DEEPSEEK_HARNESS_SDK_VERSION)
     || (!installed && manifest.dependencies?.['@deepseek-ai/dsh-llm'] !== DEEPSEEK_HARNESS_SDK_VERSION)
     || (!installed && manifest.dependencies?.['@deepseek-ai/dsh'] !== DEEPSEEK_HARNESS_RUNTIME_VERSION)

@@ -70,7 +70,7 @@ function handleRequest(message) {
     const prompt = params?.contentBlocks?.[0]?.text;
     const messageId = `probe-message-${messageSerial}`;
     appendHistory({ sessionId, prompt });
-    // The 0.3.0-alpha.1 client routes run() input through session/query and expects a prompt routing result.
+    // The 0.3.0-rc.1 client routes run() input through session/query and expects a prompt routing result.
     respond(message.id, message.method === 'session/query' ? { kind: 'prompt', messageId } : { messageId });
     notify('session.event', {
       sessionId,
