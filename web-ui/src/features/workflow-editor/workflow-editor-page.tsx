@@ -1,10 +1,15 @@
-import { useEffect, useMemo, useReducer, useState, type Ref } from 'react';
+import { useEffect, useMemo, useReducer, useRef, useState, type Ref } from 'react';
 import { isMap, parseDocument, type Document } from 'yaml';
 import {
   getDashboardSettingsProjects, getSession, listEditableWorkflows, openEditableWorkflow, saveEditableWorkflow,
   type EditableWorkflow, type SettingsProject, type WorkflowEditorScope,
 } from '../../../public/api.js';
+import { ModalDialog } from '../../shared/modal-dialog.js';
 import { WorkflowTree } from './components/workflow-tree.js';
+
+type WorkflowTarget = { file: string; draft: boolean };
+type WorkflowChange = { kind: 'target'; target?: WorkflowTarget; scopeValue: string } | { kind: 'reload' };
+type WorkflowConfirmation = { change: WorkflowChange; prompt: string; trigger: HTMLElement | null };
 
 function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
@@ -14,13 +19,24 @@ function toScope(value: string): WorkflowEditorScope {
   return value === '' ? { scope: 'global' } : { scope: 'project', project: value };
 }
 
+function projectAtScope(scope: string, projects: readonly SettingsProject[] | undefined): SettingsProject | null | undefined {
+  return scope === '' ? null : projects?.find(({ id }) => id === scope);
+}
+
+function destinationProject(change: WorkflowChange, scopeValue: string, projects: readonly SettingsProject[] | undefined) {
+  const scope = change.kind === 'target' ? change.scopeValue : scopeValue;
+  return projectAtScope(scope, projects);
+}
+
 export function WorkflowEditorPage({ headingRef, visible }: {
   headingRef: Ref<HTMLHeadingElement>;
   visible: boolean;
 }) {
   const [projects, setProjects] = useState<readonly SettingsProject[]>();
-  const [scopeValue, setScopeValue] = useState('');
-  const [target, setTarget] = useState<{ file: string; draft: boolean }>();
+  const latestProjects = useRef<readonly SettingsProject[]>(undefined);
+  const [selectedProject, setSelectedProject] = useState<SettingsProject | null>(null);
+  const scopeValue = selectedProject?.id ?? '';
+  const [target, setTarget] = useState<WorkflowTarget>();
   const [saved, setSaved] = useState<EditableWorkflow>();
   const [content, setContent] = useState('');
   const [files, setFiles] = useState<readonly string[]>();
@@ -31,10 +47,15 @@ export function WorkflowEditorPage({ headingRef, visible }: {
   const [conflict, setConflict] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
+  const [confirmation, setConfirmation] = useState<WorkflowConfirmation>();
+  const targetHeading = useRef<HTMLHeadingElement>(null);
+  const newWorkflowButton = useRef<HTMLButtonElement>(null);
   const [listVersion, reloadList] = useReducer((version: number) => version + 1, 0);
   const [fileVersion, reloadFile] = useReducer((version: number) => version + 1, 0);
   const ready = projects !== undefined;
   const dirty = saved !== undefined && (content !== saved.content || saved.revision === 'missing');
+  const destinationUnavailable = confirmation !== undefined && destinationProject(confirmation.change, scopeValue, projects) === undefined;
+  const selectedProjectUnavailable = selectedProject !== null && projectAtScope(scopeValue, projects) === undefined;
   const document = useMemo(() => parseDocument(content), [content]);
   const canUseFields = document.errors.length === 0 && isMap(document.contents);
 
@@ -45,7 +66,10 @@ export function WorkflowEditorPage({ headingRef, visible }: {
       try {
         await getSession(controller.signal);
         const { projects } = await getDashboardSettingsProjects(controller.signal);
-        if (!controller.signal.aborted) setProjects(projects);
+        if (controller.signal.aborted) return;
+        // A confirmation can arrive before React renders the refreshed list.
+        latestProjects.current = projects;
+        setProjects(projects);
       } catch (error) {
         if (!controller.signal.aborted) setListError(errorMessage(error, 'プロジェクトを読み込めませんでした。'));
       }
@@ -68,23 +92,46 @@ export function WorkflowEditorPage({ headingRef, visible }: {
     if (!visible || target === undefined || saved !== undefined) return;
     const controller = new AbortController();
     void openEditableWorkflow(toScope(scopeValue), target.file, target.draft, controller.signal).then((source) => {
-      if (!controller.signal.aborted) { setSaved(source); setContent(source.content); }
+      if (!controller.signal.aborted) { setSaved(source); setContent(source.content); setFileError(''); }
     }).catch((error: unknown) => {
       if (!controller.signal.aborted) setFileError(errorMessage(error, 'Workflow を開けませんでした。'));
     });
     return () => controller.abort();
   }, [target, scopeValue, saved, fileVersion, visible]);
 
-  function changeTarget(next: typeof target, nextScope = scopeValue) {
-    if (saving || (dirty && !window.confirm('保存していない変更を破棄しますか？'))) return;
-    if (scopeValue !== nextScope) { setFiles(undefined); setListError(''); }
+  useEffect(() => {
+    if (!dirty) return;
+    const beforeUnload = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener('beforeunload', beforeUnload);
+    return () => window.removeEventListener('beforeunload', beforeUnload);
+  }, [dirty]);
+
+  function requestChange(change: WorkflowChange, prompt: string, trigger: HTMLElement | null) {
+    if (saving) return;
+    if (dirty) setConfirmation({ change, prompt, trigger });
+    else applyChange(change);
+  }
+
+  function applyChange(change: WorkflowChange) {
+    const project = destinationProject(change, scopeValue, latestProjects.current);
+    if (saving || project === undefined) return;
+    setConfirmation(undefined);
     setSaved(undefined);
     setSavedNotice(false);
     setConflict(false);
     setFileError('');
     setContent('');
-    setScopeValue(nextScope);
-    setTarget(next);
+    if (change.kind === 'reload') {
+      if (conflict && target?.draft === true) {
+        setTarget({ file: target.file, draft: false });
+        reloadList();
+      }
+      reloadFile();
+      return;
+    }
+    if (scopeValue !== change.scopeValue) { setFiles(undefined); setListError(''); }
+    setSelectedProject(project);
+    setTarget(change.target);
     setName('');
     setMode('fields');
   }
@@ -127,9 +174,17 @@ export function WorkflowEditorPage({ headingRef, visible }: {
     <div className="workflow-editor-layout">
       <aside className="workflow-editor-files" aria-label="Workflow 一覧">
         <label htmlFor="workflow-scope">保存先</label>
-        <select id="workflow-scope" value={scopeValue} disabled={saving}
-          onChange={(event) => changeTarget(undefined, event.target.value)}>
+        <select id="workflow-scope" value={scopeValue} disabled={saving} onChange={(event) => {
+          const picker = event.currentTarget;
+          const nextScope = picker.value;
+          const label = picker.selectedOptions.item(0)?.label;
+          picker.value = scopeValue;
+          if (nextScope !== scopeValue && label !== undefined) {
+            requestChange({ kind: 'target', scopeValue: nextScope }, `保存先を ${label} に切り替えますか？`, picker);
+          }
+        }}>
           <option value="">グローバル</option>
+          {selectedProjectUnavailable && <option value={selectedProject.id} disabled>{selectedProject.name}（利用不可）</option>}
           {projects !== undefined && projects.length > 0 && <optgroup label="プロジェクト">
             {projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
           </optgroup>}
@@ -137,11 +192,15 @@ export function WorkflowEditorPage({ headingRef, visible }: {
         <form className="workflow-new" onSubmit={(event) => {
           event.preventDefault();
           const workflowName = name.trim();
-          if (workflowName !== '') changeTarget({ file: `${workflowName}.yaml`, draft: true });
+          if (!ready || workflowName === '') return;
+          const file = `${workflowName}.yaml`;
+          const active = event.currentTarget.ownerDocument.activeElement;
+          const trigger = active instanceof HTMLElement && event.currentTarget.contains(active) ? active : newWorkflowButton.current;
+          requestChange({ kind: 'target', target: { file, draft: true }, scopeValue }, `${file} を新規作成しますか？`, trigger);
         }}>
           <input aria-label="新しい Workflow の名前" placeholder="新しい Workflow の名前" value={name} disabled={saving}
             onChange={(event) => setName(event.target.value)} />
-          <button disabled={!ready || saving || name.trim() === ''}>新規作成</button>
+          <button type="submit" ref={newWorkflowButton} disabled={!ready || saving || name.trim() === ''}>新規作成</button>
         </form>
         {listError !== '' ? <div className="workflow-inline-notice"><p role="alert">{listError}</p><button type="button"
           onClick={() => { setListError(''); reloadList(); }}>再試行</button></div>
@@ -149,14 +208,18 @@ export function WorkflowEditorPage({ headingRef, visible }: {
             : files.length === 0 && <p>この保存先に Workflow はありません。</p>}
         {files !== undefined && files.length > 0 && <ul>
           {files.map((file) => <li key={file}><button type="button" disabled={saving} aria-pressed={target?.file === file}
-            onClick={() => { if (target?.file !== file) changeTarget({ file, draft: false }); }}>{file}</button></li>)}
+            onClick={(event) => {
+              if (target?.file !== file) {
+                requestChange({ kind: 'target', target: { file, draft: false }, scopeValue }, `${file} を開きますか？`, event.currentTarget);
+              }
+            }}>{file}</button></li>)}
         </ul>}
       </aside>
       <div className="workflow-editor-body">
         {target === undefined ? <p>Workflow を選ぶか、新規作成してください。</p> : <>
           <header className="workflow-editor-heading">
             <div className="scope workflow-editor-toolbar">
-              <h2>{target.file}</h2>
+              <h2 ref={targetHeading} tabIndex={-1}>{target.file}</h2>
               {saved !== undefined && <div className="scope">
                 <div className="scope" role="group" aria-label="編集方法">
                   <button type="button" aria-pressed={mode === 'fields'} onClick={() => setMode('fields')}>設定項目</button>
@@ -168,9 +231,8 @@ export function WorkflowEditorPage({ headingRef, visible }: {
             </div>
             {fileError !== '' && <p role="alert">{fileError}</p>}
             {savedNotice && <p role="status">保存しました。</p>}
-            {fileError !== '' && (saved === undefined || conflict) && <button type="button" onClick={() => {
-              if (dirty && !window.confirm('保存していない変更を破棄して読み直しますか？')) return;
-              setSaved(undefined); setConflict(false); setFileError(''); reloadFile();
+            {fileError !== '' && (saved === undefined || conflict) && <button type="button" onClick={(event) => {
+              requestChange({ kind: 'reload' }, `${target.file} を読み直しますか？`, event.currentTarget);
             }}>読み直す</button>}
           </header>
           {saved === undefined && fileError === '' && <p role="status">読み込んでいます…</p>}
@@ -184,5 +246,17 @@ export function WorkflowEditorPage({ headingRef, visible }: {
         </>}
       </div>
     </div>
+    {confirmation !== undefined && <ModalDialog title="未保存の変更があります" restoreFocusTo={confirmation.trigger}
+      fallbackFocus={targetHeading} onCancel={() => setConfirmation(undefined)}>
+      <p>{confirmation.prompt}</p>
+      {destinationUnavailable && <p role="alert">選んだ保存先は現在利用できません。</p>}
+      <div className="scope modal-dialog-actions">
+        <button type="button" data-initial-focus onClick={() => setConfirmation(undefined)}>キャンセル</button>
+        <button type="button" disabled={destinationUnavailable} onClick={() => applyChange(confirmation.change)}>
+          {confirmation.change.kind === 'reload' ? '破棄して読み直す'
+            : confirmation.change.target?.draft === true ? '破棄して作成' : '破棄して切り替える'}
+        </button>
+      </div>
+    </ModalDialog>}
   </section>;
 }

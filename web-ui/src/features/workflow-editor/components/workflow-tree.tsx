@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { isMap, isScalar, isSeq, type Document } from 'yaml';
 
 type Key = string | number;
@@ -44,48 +44,7 @@ export function WorkflowTree({ document, change, disabled, path = [] }: {
       }} />
     </div>;
   }
-  if (isSeq(node)) {
-    const items = node.items;
-    const kind = path.at(-1);
-    return <div className="workflow-list">
-      {items.map((item, index) => {
-        const title = isMap(item) ? item.get('name') ?? item.get('condition') : undefined;
-        const next = kind === 'rules' && isMap(item) ? item.get('next') : undefined;
-        return <details className="workflow-list-item" key={index} open={kind === 'steps' && index === 0}>
-          <summary>{typeof title === 'string' && title.trim() !== '' ? title : `${label} ${index + 1}`}
-            {typeof next === 'string' && <span className="small"> → {next}</span>}
-          </summary>
-          <div className="scope workflow-list-actions">
-            <button type="button" disabled={disabled || index === 0} onClick={() => move(index, -1)}>上へ</button>
-            <button type="button" disabled={disabled || index === items.length - 1} onClick={() => move(index, 1)}>下へ</button>
-            <button type="button" disabled={disabled} onClick={() => change((draft) => draft.deleteIn([...path, index]))}>削除</button>
-          </div>
-          <WorkflowTree document={document} change={change} disabled={disabled} path={[...path, index]} />
-        </details>;
-      })}
-      <div className="scope">
-        <button type="button" disabled={disabled} onClick={() => {
-          const existingNames = new Set(items.map((item) => isMap(item) ? item.get('name') : undefined));
-          let number = items.length + 1;
-          while (existingNames.has(`step${number}`)) number++;
-          const rule = { condition: '', next: 'COMPLETE' };
-          const entry = kind === 'steps' ? { name: `step${number}`, rules: [rule] }
-            : kind === 'parallel' ? { name: `step${number}`, instruction: '' }
-              : kind === 'rules' ? rule : isMap(items.at(-1)) ? {} : isSeq(items.at(-1)) ? [] : '';
-          change((draft) => draft.addIn(path, entry));
-        }}>{kind === 'steps' ? 'ステップを追加' : kind === 'rules' ? 'ルールを追加' : '項目を追加'}</button>
-      </div>
-    </div>;
-
-    function move(from: number, direction: -1 | 1) {
-      change((draft) => {
-        const sequence = draft.getIn(path, true);
-        if (!isSeq(sequence)) return;
-        const [item] = sequence.items.splice(from, 1);
-        sequence.items.splice(from + direction, 0, item);
-      });
-    }
-  }
+  if (isSeq(node)) return <WorkflowSequence items={node.items} document={document} change={change} disabled={disabled} path={path} />;
   if (!isScalar(node)) return <p>{label} は YAML から編集できます。</p>;
   const value = node.value;
   const setValue = (value: unknown) => change((draft) => draft.setIn(path, value));
@@ -101,6 +60,74 @@ export function WorkflowTree({ document, change, disabled, path = [] }: {
           ? <textarea id={controlId} value={value} disabled={disabled} onChange={(event) => setValue(event.target.value)} />
           : <input id={controlId} type="text" value={value === null ? '' : String(value)} disabled={disabled} onChange={(event) => setValue(event.target.value)} />}
   </div>;
+}
+
+function WorkflowSequence({ items, document, change, disabled, path }: {
+  items: readonly unknown[];
+  document: Document;
+  change: Change;
+  disabled: boolean;
+  path: readonly Key[];
+}) {
+  const kind = path.at(-1);
+  // Keep the initial open prop fixed at the row's identity so native toggles survive reordering.
+  const [rows, setRows] = useState(() => items.map((_, index) => ({ key: index, initiallyOpen: kind === 'steps' && index === 0 })));
+  const nextKey = useRef(items.length);
+
+  function remove(index: number) {
+    change((draft) => draft.deleteIn([...path, index]));
+    setRows((current) => current.filter((_, position) => position !== index));
+  }
+
+  function move(from: number, direction: -1 | 1) {
+    const to = from + direction;
+    change((draft) => {
+      const sequence = draft.getIn(path, true);
+      if (isSeq(sequence)) moveRow(sequence.items, from, to);
+    });
+    setRows((current) => {
+      const reordered = [...current];
+      moveRow(reordered, from, to);
+      return reordered;
+    });
+  }
+
+  const label = fieldLabel(kind);
+  return <div className="workflow-list">
+    {items.map((item, index) => {
+      const title = isMap(item) ? item.get('name') ?? item.get('condition') : undefined;
+      const next = kind === 'rules' && isMap(item) ? item.get('next') : undefined;
+      return <details className="workflow-list-item" key={rows[index]?.key} open={rows[index]?.initiallyOpen}>
+        <summary>{typeof title === 'string' && title.trim() !== '' ? title : `${label} ${index + 1}`}
+          {typeof next === 'string' && <span className="small"> → {next}</span>}
+        </summary>
+        <div className="scope workflow-list-actions">
+          <button type="button" disabled={disabled || index === 0} onClick={() => move(index, -1)}>上へ</button>
+          <button type="button" disabled={disabled || index === items.length - 1} onClick={() => move(index, 1)}>下へ</button>
+          <button type="button" disabled={disabled} onClick={() => remove(index)}>削除</button>
+        </div>
+        <WorkflowTree document={document} change={change} disabled={disabled} path={[...path, index]} />
+      </details>;
+    })}
+    <div className="scope">
+      <button type="button" disabled={disabled} onClick={() => {
+        const existingNames = new Set(items.map((item) => isMap(item) ? item.get('name') : undefined));
+        let number = items.length + 1;
+        while (existingNames.has(`step${number}`)) number++;
+        const rule = { condition: '', next: 'COMPLETE' };
+        const entry = kind === 'steps' ? { name: `step${number}`, rules: [rule] }
+          : kind === 'parallel' ? { name: `step${number}`, instruction: '' }
+            : kind === 'rules' ? rule : isMap(items.at(-1)) ? {} : isSeq(items.at(-1)) ? [] : '';
+        change((draft) => draft.addIn(path, entry));
+        const key = nextKey.current++;
+        setRows((current) => [...current, { key, initiallyOpen: false }]);
+      }}>{kind === 'steps' ? 'ステップを追加' : kind === 'rules' ? 'ルールを追加' : '項目を追加'}</button>
+    </div>
+  </div>;
+}
+
+function moveRow<T>(items: T[], from: number, to: number) {
+  items.splice(to, 0, ...items.splice(from, 1));
 }
 
 type FieldType = 'text' | 'number' | 'boolean' | 'list' | 'map';

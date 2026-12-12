@@ -63,6 +63,11 @@ export function DashboardNavigation({ current, managers, chatTarget, unread, inq
       onClick={() => choose(id)}><span className="sidebar-item-title">{name}</span></button>);
 
   const viewerLink = <a className="viewer-link" href="/viewer">旧Viewerを開く</a>;
+  const workflowButton = <button type="button" className="workflow-nav-button"
+    aria-current={current === 'workflow' ? 'page' : undefined} onClick={() => {
+      if (compactChats.current !== null) compactChats.current.open = false;
+      onWorkflow();
+    }}><NavigationLabel label="Workflow" /></button>;
   const toggleLabel = collapsed ? 'サイドメニューを展開' : 'サイドメニューを折りたたむ';
   return <aside className="dashboard-navigation" aria-label="TAKT">
     <header className="toolbar-heading" data-collapsed={collapsed ? '' : undefined}>
@@ -94,8 +99,8 @@ export function DashboardNavigation({ current, managers, chatTarget, unread, inq
           </span>
         </button>
         <div className="navigation-settings" role="group" aria-label="設定">
+          {workflowButton}
           <button type="button" aria-current={current === 'settings' ? 'page' : undefined} onClick={onSettings}><NavigationLabel label="設定" /></button>
-          <button type="button" aria-current={current === 'workflow' ? 'page' : undefined} onClick={onWorkflow}><NavigationLabel label="Workflow" /></button>
         </div>
       </nav>
     </div>
@@ -110,6 +115,7 @@ export function DashboardNavigation({ current, managers, chatTarget, unread, inq
       <summary>会話先</summary>
       <div className="compact-chat-menu">
         <div className="chat-destinations" role="group" aria-label="会話相手">{chatDestinations}</div>
+        {workflowButton}
         {viewerLink}
       </div>
     </details>

@@ -457,7 +457,7 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
 #selected-detail h2 { font-size: 16px; }
 .detail-content { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
 .goal-consult { padding: 0 14px 10px; }
-:is(.goal-delete-dialog, .goal-proposal-dialog) {
+:is(.goal-delete-dialog, .goal-proposal-dialog, .modal-dialog) {
   width: min(var(--dialog-width, 400px), calc(100% - 2 * var(--space)));
   max-height: calc(100dvh - 2 * var(--space));
   padding: 16px;
@@ -466,8 +466,10 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
   background: var(--paper);
   color: var(--ink);
 }
-:is(.goal-delete-dialog, .goal-proposal-dialog)[open] { display: grid; gap: 10px; }
-:is(.goal-delete-dialog, .goal-proposal-dialog)::backdrop { background: #17191b66; }
+:is(.goal-delete-dialog, .goal-proposal-dialog, .modal-dialog)[open] { display: grid; gap: 10px; }
+:is(.goal-delete-dialog, .goal-proposal-dialog, .modal-dialog)::backdrop { background: #17191b66; }
+.modal-dialog { --dialog-width: 520px; overflow-wrap: anywhere; }
+.modal-dialog-actions { justify-content: flex-end; }
 .goal-proposal-dialog { --dialog-width: 480px; }
 .goal-proposal-dialog form { display: grid; gap: 8px; }
 .goal-proposal-dialog textarea { max-height: 40dvh; }
@@ -596,6 +598,8 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
   .home img { width: 52px; }
   .toolbar nav { display: flex; gap: 0; }
   .toolbar nav button { padding-inline: 4px; justify-content: center; font-size: 12px; }
+  .toolbar .navigation-settings { margin: 0; padding: 0; border: 0; }
+  .toolbar .workflow-nav-button { display: none; }
   .navigation-label { flex-direction: column; gap: 2px; line-height: 1.1; }
   .compact-destinations { display: block; flex: none; }
   .compact-destinations summary { display: list-item; align-content: center; font-size: 12px; padding-inline: 4px; }

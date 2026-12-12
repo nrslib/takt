@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
@@ -777,6 +777,266 @@ describe('Web UI Retry 本番 DOM 経路', () => {
   const browserRegressionTest = process.env.CI === undefined
     ? it.skipIf(browserExecutablePath() === undefined)
     : it;
+
+  browserRegressionTest('keeps Workflow drafts and selection until a discard is confirmed', async () => {
+    const executablePath = browserExecutablePath();
+    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
+    const directory = mkdtempSync(join(tmpdir(), 'takt-browser-workflow-'));
+    const projectDirectory = join(directory, 'example-project');
+    const globalWorkflows = join(directory, 'workflows');
+    const projectWorkflows = join(projectDirectory, '.takt', 'workflows');
+    let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+    let browser: Browser | undefined;
+    try {
+      mkdirSync(globalWorkflows, { recursive: true });
+      mkdirSync(projectWorkflows, { recursive: true });
+      writeFileSync(join(globalWorkflows, 'alpha.yaml'), 'name: alpha\n');
+      writeFileSync(join(globalWorkflows, 'beta.yaml'), 'name: beta\n');
+      writeFileSync(join(projectWorkflows, 'project.yaml'), 'name: project\n');
+      const project = await registerProject({ globalConfigDirectory: directory, projectDirectory, command: 'ui' });
+      server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
+      const origin = await listenWebUiServer(server, 0);
+      browser = await chromium.launch({ executablePath, headless: true });
+      const page = await browser.newPage();
+      page.setDefaultTimeout(10_000);
+      await page.goto(origin);
+      await page.getByRole('button', { name: 'Workflow', exact: true }).click();
+      const configuration = page.getByRole('group', { name: '設定', exact: true });
+      expect(await configuration.getByRole('button').allTextContents()).toEqual(['Workflow', '設定']);
+      const picker = page.getByLabel('保存先', { exact: true });
+      const alpha = page.getByRole('button', { name: 'alpha.yaml', exact: true });
+      const beta = page.getByRole('button', { name: 'beta.yaml', exact: true });
+      const editYaml = page.getByRole('button', { name: 'YAML', exact: true });
+      const yaml = page.getByRole('textbox', { name: 'Workflow YAML', exact: true });
+      const confirmation = page.getByRole('dialog', { name: '未保存の変更があります', exact: true });
+      const cancel = confirmation.getByRole('button', { name: 'キャンセル', exact: true });
+      const discardSwitch = confirmation.getByRole('button', { name: '破棄して切り替える', exact: true });
+
+      await alpha.click();
+      await editYaml.click();
+      await yaml.fill('name: alpha\n# unsaved alpha\n');
+      await beta.click();
+      await confirmation.waitFor();
+      expect(await alpha.getAttribute('aria-pressed')).toBe('true');
+      expect(await beta.getAttribute('aria-pressed')).toBe('false');
+      expect(await yaml.inputValue()).toBe('name: alpha\n# unsaved alpha\n');
+      await page.keyboard.press('Escape');
+      await beta.and(page.locator(':focus')).waitFor();
+      await beta.click();
+      await discardSwitch.click();
+      await page.getByRole('heading', { name: 'beta.yaml', exact: true }).waitFor();
+      expect(readFileSync(join(globalWorkflows, 'alpha.yaml'), 'utf8')).toBe('name: alpha\n');
+
+      await editYaml.click();
+      await yaml.fill('name: beta\n# unsaved beta\n');
+      await picker.selectOption(project.id);
+      await confirmation.waitFor();
+      expect(await picker.inputValue()).toBe('');
+      expect(await yaml.inputValue()).toBe('name: beta\n# unsaved beta\n');
+      await cancel.click();
+      await picker.and(page.locator(':focus')).waitFor();
+      await picker.selectOption(project.id);
+      await discardSwitch.click();
+      expect(await picker.inputValue()).toBe(project.id);
+
+      await page.getByRole('button', { name: 'project.yaml', exact: true }).click();
+      await editYaml.click();
+      await yaml.fill('name: project\n# unsaved project\n');
+      const name = page.getByRole('textbox', { name: '新しい Workflow の名前', exact: true });
+      await name.fill('candidate');
+      await name.press('Enter');
+      await confirmation.waitFor();
+      expect(await name.inputValue()).toBe('candidate');
+      expect(await yaml.inputValue()).toBe('name: project\n# unsaved project\n');
+      await cancel.click();
+      await name.and(page.locator(':focus')).waitFor();
+      await page.getByRole('button', { name: '新規作成', exact: true }).click();
+      await confirmation.getByRole('button', { name: '破棄して作成', exact: true }).click();
+      const candidate = page.getByRole('heading', { name: 'candidate.yaml', exact: true });
+      await candidate.and(page.locator(':focus')).waitFor();
+      await editYaml.click();
+      const external = '# created externally\n' + await yaml.inputValue();
+      const freshDraft = await yaml.inputValue() + '# unsaved candidate\n';
+      await yaml.fill(freshDraft);
+      writeFileSync(join(projectWorkflows, 'candidate.yaml'), external);
+      await page.getByRole('button', { name: '保存', exact: true }).click();
+      const reload = page.getByRole('button', { name: '読み直す', exact: true });
+      await reload.click();
+      await confirmation.waitFor();
+      expect(await yaml.inputValue()).toBe(freshDraft);
+      await page.keyboard.press('Escape');
+      await reload.and(page.locator(':focus')).waitFor();
+      await reload.click();
+      await confirmation.getByRole('button', { name: '破棄して読み直す', exact: true }).click();
+      await candidate.and(page.locator(':focus')).waitFor();
+      await yaml.waitFor();
+      expect(await yaml.inputValue()).toBe(external);
+      await page.getByRole('button', { name: 'candidate.yaml', exact: true }).waitFor();
+      await page.getByRole('button', { name: 'Chat', exact: true }).click();
+      await page.setViewportSize({ width: 320, height: 321 });
+      await page.getByText('会話先', { exact: true }).click();
+      await page.getByRole('button', { name: 'Workflow', exact: true }).click();
+      await candidate.waitFor();
+    } finally {
+      await closeBrowserFixture(browser, server);
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  browserRegressionTest('keeps a Workflow draft when the requested or selected project disappears', async () => {
+    const executablePath = browserExecutablePath();
+    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
+    const directory = mkdtempSync(join(tmpdir(), 'takt-browser-workflow-'));
+    const projectDirectory = join(directory, 'project-b');
+    const unavailableDirectory = join(directory, 'unavailable-project');
+    const projectWorkflows = join(projectDirectory, '.takt', 'workflows');
+    const globalWorkflows = join(directory, 'workflows');
+    const path = join(globalWorkflows, 'alpha.yaml');
+    const original = 'name: alpha\n';
+    const draft = original + '# unsaved\n';
+    const refresh = deferResponse();
+    let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+    let browser: Browser | undefined;
+    try {
+      mkdirSync(projectWorkflows, { recursive: true });
+      mkdirSync(globalWorkflows, { recursive: true });
+      writeFileSync(path, original);
+      writeFileSync(join(projectWorkflows, 'project.yaml'), 'name: project\n');
+      const project = await registerProject({ globalConfigDirectory: directory, projectDirectory, command: 'ui' });
+      server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
+      const origin = await listenWebUiServer(server, 0);
+      browser = await chromium.launch({ executablePath, headless: true });
+      const page = await browser.newPage();
+      page.setDefaultTimeout(10_000);
+      await page.goto(origin);
+      const workflow = page.getByRole('button', { name: 'Workflow', exact: true });
+      const picker = page.getByLabel('保存先', { exact: true });
+      const yaml = page.getByRole('textbox', { name: 'Workflow YAML', exact: true });
+      const unloadAllowed = () => page.evaluate(() =>
+        (globalThis as typeof globalThis & EventTarget).dispatchEvent(new Event('beforeunload', { cancelable: true })));
+
+      await workflow.click();
+      await picker.locator(`option[value="${project.id}"]`).waitFor({ state: 'attached' });
+      await page.getByRole('button', { name: 'alpha.yaml', exact: true }).click();
+      await page.getByRole('button', { name: 'YAML', exact: true }).click();
+      expect(await unloadAllowed()).toBe(true);
+      await yaml.fill(draft);
+      await vi.waitFor(async () => expect(await unloadAllowed()).toBe(false));
+      await page.getByRole('button', { name: 'Chat', exact: true }).click();
+      expect(await unloadAllowed()).toBe(false);
+
+      await page.route('**/api/settings/projects', async (route) => {
+        await refresh.promise;
+        await route.continue();
+      }, { times: 1 });
+      const refreshing = page.waitForRequest((request) => new URL(request.url()).pathname === '/api/settings/projects');
+      await workflow.click();
+      await refreshing;
+      expect(await yaml.inputValue()).toBe(draft);
+      await picker.selectOption(project.id);
+      const confirmation = page.getByRole('dialog', { name: '未保存の変更があります', exact: true });
+      await confirmation.waitFor();
+      const discard = confirmation.getByRole('button', { name: '破棄して切り替える', exact: true });
+      expect(await discard.isEnabled()).toBe(true);
+      renameSync(projectDirectory, unavailableDirectory);
+      refresh.release();
+      await confirmation.getByRole('alert').getByText('選んだ保存先は現在利用できません。', { exact: true }).waitFor();
+      expect(await discard.isDisabled()).toBe(true);
+      expect(await picker.inputValue()).toBe('');
+      expect(await yaml.inputValue()).toBe(draft);
+      await confirmation.getByRole('button', { name: 'キャンセル', exact: true }).click();
+      await picker.and(page.locator(':focus')).waitFor();
+
+      await yaml.fill(original);
+      await vi.waitFor(async () => expect(await unloadAllowed()).toBe(true));
+      expect(readFileSync(path, 'utf8')).toBe(original);
+
+      renameSync(unavailableDirectory, projectDirectory);
+      const chat = page.getByRole('button', { name: 'Chat', exact: true });
+      await chat.click();
+      await workflow.click();
+      await picker.selectOption(project.id);
+      await page.getByRole('button', { name: 'project.yaml', exact: true }).click();
+      await page.getByRole('button', { name: 'YAML', exact: true }).click();
+      const projectDraft = 'name: project\n# unsaved project\n';
+      await yaml.fill(projectDraft);
+      await chat.click();
+      renameSync(projectDirectory, unavailableDirectory);
+      await workflow.click();
+      const unavailable = picker.locator('option:checked').filter({ hasText: 'project-b（利用不可）' });
+      await unavailable.waitFor({ state: 'attached' });
+      expect(await picker.inputValue()).toBe(project.id);
+      expect(await unavailable.isDisabled()).toBe(true);
+      await picker.selectOption('');
+      await confirmation.waitFor();
+      expect(await picker.inputValue()).toBe(project.id);
+      expect(await yaml.inputValue()).toBe(projectDraft);
+      await confirmation.getByRole('button', { name: 'キャンセル', exact: true }).click();
+      expect(await yaml.inputValue()).toBe(projectDraft);
+      await picker.selectOption('');
+      await discard.click();
+      expect(await picker.inputValue()).toBe('');
+      await page.getByRole('button', { name: 'alpha.yaml', exact: true }).waitFor();
+      expect(readFileSync(join(unavailableDirectory, '.takt', 'workflows', 'project.yaml'), 'utf8')).toBe('name: project\n');
+    } finally {
+      refresh.release();
+      await closeBrowserFixture(browser, server);
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  browserRegressionTest('keeps pending Workflow row inputs with the row through rename, movement, and deletion', async () => {
+    const executablePath = browserExecutablePath();
+    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
+    const directory = mkdtempSync(join(tmpdir(), 'takt-browser-workflow-'));
+    let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+    let browser: Browser | undefined;
+    try {
+      mkdirSync(join(directory, 'workflows'));
+      writeFileSync(join(directory, 'workflows', 'rows.yaml'), 'name: rows\nsteps:\n  - name: first\n  - name: second\n');
+      server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
+      const origin = await listenWebUiServer(server, 0);
+      browser = await chromium.launch({ executablePath, headless: true });
+      const page = await browser.newPage();
+      page.setDefaultTimeout(10_000);
+      await page.goto(origin);
+      const workflow = page.getByRole('button', { name: 'Workflow', exact: true });
+      await workflow.click();
+      const rows = page.getByRole('button', { name: 'rows.yaml', exact: true });
+      await rows.waitFor();
+      await page.route('**/api/workflow-editor?*', (route) => route.fulfill({
+        status: 422, json: { error: '一時的に開けませんでした。' },
+      }), { times: 1 });
+      await rows.click();
+      const readError = page.getByRole('alert').getByText('一時的に開けませんでした。', { exact: true });
+      await readError.waitFor();
+      await page.getByRole('button', { name: 'Chat', exact: true }).click();
+      await workflow.click();
+      const row = (name: string) => page.locator('details.workflow-list-item').filter({ has: page.getByText(name, { exact: true }) });
+      const first = row('first');
+      await first.getByText('設定項目を追加', { exact: true }).click();
+      await readError.waitFor({ state: 'hidden' });
+      const keyName = '設定項目のキー';
+      await first.getByRole('textbox', { name: keyName, exact: true }).fill('draft-field');
+      await first.getByRole('textbox', { name: '名前', exact: true }).fill('renamed');
+      const renamed = row('renamed');
+      const pending = renamed.getByRole('textbox', { name: keyName, exact: true });
+      expect(await pending.inputValue()).toBe('draft-field');
+
+      await renamed.getByRole('button', { name: '下へ', exact: true }).click();
+      await pending.waitFor();
+      expect(await pending.inputValue()).toBe('draft-field');
+      const second = row('second');
+      expect(await second.getAttribute('open')).toBeNull();
+      await second.getByText('second', { exact: true }).click();
+      await second.getByRole('button', { name: '削除', exact: true }).click();
+      await pending.waitFor();
+      expect(await pending.inputValue()).toBe('draft-field');
+    } finally {
+      await closeBrowserFixture(browser, server);
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
 
   browserRegressionTest(
     'preserves Markdown rendering and literal line breaks in the rendered browser',

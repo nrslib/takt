@@ -11,13 +11,14 @@ import type { WorkflowDiagnostic } from '../../infra/config/loaders/workflowDoct
 import { getRepertoireDir, withGlobalConfigDirOverride } from '../../infra/config/paths.js';
 import { invalidateGlobalConfigCache } from '../../infra/config/global/globalConfig.js';
 import { resolveConfigValueWithSource } from '../../infra/config/resolveConfigValue.js';
+import { findDuplicateWorkflowStepName } from '../../shared/workflowStepNameValidator.js';
 import { createWorkflowScaffold } from '../workflowAuthoring/template.js';
 
 const MAX_WORKFLOW_BYTES = 256 * 1024;
 export const WORKFLOW_EDITOR_REQUEST_BYTES = 6 * MAX_WORKFLOW_BYTES + 1024;
 
 export class WorkflowEditorError extends Error {
-  constructor(readonly status: number, message: string) { super(message); }
+  constructor(readonly status: number, message: string, options?: ErrorOptions) { super(message, options); }
 }
 
 const editSchema = z.object({
@@ -25,6 +26,7 @@ const editSchema = z.object({
   revision: z.string().regex(/^(?:missing|[a-f0-9]{64})$/u),
 }).strict();
 const yamlFilename = /^[^./\\][^/\\]*\.ya?ml$/iu;
+const modifiedWorkflow = '編集中に Workflow が変更されました。読み直してください。';
 
 async function fileInfo(path: string) {
   try { return await lstat(path); }
@@ -123,7 +125,7 @@ export async function saveEditableWorkflow(directory: string, file: string, inpu
   return withFileLocks([join(scope.globalConfigDirectory, 'web-ui', 'workflow-editor.lock')], signal, async () => {
     const target = await workflowTarget(directory, file);
     const source = await readSource(target);
-    if (source.revision !== revision) throw new WorkflowEditorError(409, '編集中に Workflow が変更されました。読み直してください。');
+    if (source.revision !== revision) throw new WorkflowEditorError(409, modifiedWorkflow);
     const document = parseDocument(content);
     if (document.errors.length > 0) throw new WorkflowEditorError(422, 'YAML の構文を確認してください。');
     try {
@@ -136,6 +138,10 @@ export async function saveEditableWorkflow(directory: string, file: string, inpu
           } });
         } finally { invalidateGlobalConfigCache(); }
       });
+      const duplicate = findDuplicateWorkflowStepName(raw.steps);
+      if (duplicate !== undefined) {
+        throw new WorkflowEditorError(422, `Workflow の ${duplicate.path.map(String).join('.')} のステップ名が重複しています。`);
+      }
       const diagnostics: WorkflowDiagnostic[] = [];
       validateDoctorGraph(raw, diagnostics);
       const problem = diagnostics.find((diagnostic) => diagnostic.level === 'error');
@@ -147,14 +153,20 @@ export async function saveEditableWorkflow(directory: string, file: string, inpu
       throw new WorkflowEditorError(422, field ? `Workflow の ${field} を確認してください。` : 'Workflow の構造と参照先を確認してください。');
     }
     await mkdir(dirname(target), { recursive: true });
-    await writePrivateFile(target, content, signal, {
-      directoryExists: true, mode: source.mode,
-      async beforePublish() {
-        if (target !== await workflowTarget(directory, file) || (await readSource(target)).revision !== revision) {
-          throw new WorkflowEditorError(409, '編集中に Workflow が変更されました。読み直してください。');
-        }
-      },
-    });
+    const overwrite = revision !== 'missing';
+    try {
+      await writePrivateFile(target, content, signal, {
+        directoryExists: true, mode: source.mode, overwrite,
+        async beforePublish() {
+          if (target !== await workflowTarget(directory, file) || (overwrite && (await readSource(target)).revision !== revision)) {
+            throw new WorkflowEditorError(409, modifiedWorkflow);
+          }
+        },
+      });
+    } catch (error) {
+      if (!overwrite && hasCode(error, 'EEXIST')) throw new WorkflowEditorError(409, modifiedWorkflow, { cause: error });
+      throw error;
+    }
     return { file, content, revision: revisionFor(content) };
   });
 }
