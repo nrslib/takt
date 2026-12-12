@@ -12,7 +12,10 @@ export type SettingsValue = string | number | boolean | null;
 export interface SettingsField {
   readonly name: string;
   readonly required: boolean;
-  readonly hasDefault: boolean;
+  readonly description: string;
+  readonly exampleYaml: string;
+  readonly defaultYaml?: string;
+  readonly defaultNote?: string;
   readonly kind: 'string' | 'number' | 'boolean' | 'choice' | 'yaml';
   readonly choices?: readonly SettingsValue[];
   readonly minimum?: number;

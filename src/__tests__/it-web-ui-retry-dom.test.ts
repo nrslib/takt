@@ -1002,8 +1002,17 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await fields.getByRole('searchbox', { name: '未設定の項目を検索', exact: true }).fill('concurrency');
       await fields.getByRole('button', { name: 'concurrency を追加', exact: true }).click();
       const adding = page.getByRole('dialog', { name: 'concurrency を追加', exact: true });
+      await adding.getByText('同時に実行できるタスクの上限です。', { exact: false }).waitFor();
+      await adding.getByText('既定値', { exact: true }).locator('..').getByText('1', { exact: true }).waitFor();
+      await adding.getByText('concurrency: 2', { exact: true }).waitFor();
       await adding.getByRole('spinbutton', { name: '値', exact: true }).fill('2');
       await adding.getByRole('button', { name: '適用', exact: true }).click();
+      const hint = fields.getByLabel('concurrency の説明', { exact: true });
+      expect(await hint.getAttribute('title')).toContain('同時に実行できるタスクの上限');
+      await hint.focus();
+      await hint.press('Enter');
+      await fields.getByText('同時に実行できるタスクの上限です。', { exact: false }).waitFor();
+      await hint.press('Escape');
       await fields.getByLabel('language の操作', { exact: true }).click();
       await fields.getByRole('button', { name: '設定から削除', exact: true }).click();
 

@@ -732,3 +732,11 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
   0%, 60%, 100% { transform: translateY(0); opacity: .45; }
   30% { transform: translateY(-3px); opacity: 1; }
 }
+
+.settings-field-controls { position: relative; display: flex; align-items: start; gap: 4px; }
+.settings-field-controls .tooltip-hint-content { inset-inline: auto 0; width: min(245px, 65vw); }
+.settings-yaml-available li { display: grid; grid-template-columns: minmax(0, 1fr); padding: 8px 4px; border-bottom: 1px solid var(--rule); }
+.settings-available-heading { justify-content: space-between; }
+.settings-field-help { display: grid; gap: 5px; min-width: 0; font-size: 13px; }
+.settings-field-reference { display: grid; grid-template-columns: 4em minmax(0, 1fr); gap: 6px; color: var(--quiet); }
+.settings-field-reference code { color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; }

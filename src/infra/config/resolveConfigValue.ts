@@ -129,6 +129,10 @@ const PROJECT_LOCAL_DEFAULTS: Partial<Record<ConfigParameterKey, unknown>> = {
   ignoreExceed: false,
 };
 
+export function projectConfigDefault(key: ConfigParameterKey): unknown {
+  return PROJECT_LOCAL_DEFAULTS[key];
+}
+
 function loadProjectConfigCached(projectDir: string) {
   const snapshot = getProjectConfigSnapshot(projectDir);
   if (snapshot !== undefined) return snapshot.project;

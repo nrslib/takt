@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import type { SettingsField } from '../../../../src/core/models/settings-yaml.js';
+import { SettingHelp } from './setting-help.js';
 import { SettingsDialog } from './settings-dialog.js';
 import { emptyYamlSetting, yamlSetting } from './yaml-fields.js';
 
@@ -28,6 +29,7 @@ export function SettingValueDialog({ field, name, current, onCancel, onApply }: 
   }
 
   return <SettingsDialog title={current === undefined ? `${name} を追加` : `${name} の YAML を編集`} onCancel={onCancel}>
+    {field !== undefined && <SettingHelp field={field} />}
     {kind === 'yaml' ? <label className="settings-dialog-field">項目の YAML
       <textarea data-initial-focus spellCheck={false} rows={8} value={input} onChange={(event) => setInput(event.target.value)} />
     </label>

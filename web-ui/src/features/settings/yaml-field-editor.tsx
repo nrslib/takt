@@ -1,5 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { SettingsField, SettingsValue } from '../../../../src/core/models/settings-yaml.js';
+import { TooltipHint } from '../../shared/tooltip-hint.js';
+import { SettingHelp } from './setting-help.js';
 import { SettingValueDialog } from './setting-value-dialog.js';
 import {
   fieldId, inspectYamlFields, readYamlSetting, replaceYamlField, writeYamlSetting, yamlSetting,
@@ -79,17 +81,25 @@ export function YamlFieldEditor({ source, original, activeId, disabled, raw, cat
       <div className="settings-yaml-fields">
         {document === undefined ? <p>YAML の構文を直接編集で確認してください。</p> : <>
           <div className="settings-yaml-field-list">
-            {document.entries.map((entry) => <div className="settings-yaml-configured" key={entry.id}>
-              <YamlEntryEditor entry={entry} field={metadata.get(entry.label)} disabled={locked} onSelect={onSelect}
-                onChange={update} onEditRaw={() => editOrRemove(entry.label, 'edit')} />
-              <details className="settings-yaml-field-actions">
-                <summary aria-label={`${entry.label} の操作`}>…</summary>
-                <div className="scope">
-                  {entry.kind !== 'raw' && <button type="button" disabled={locked} onClick={() => editOrRemove(entry.label, 'edit')}>YAML を編集</button>}
-                  <button type="button" disabled={locked} onClick={() => editOrRemove(entry.label, 'remove')}>設定から削除</button>
+            {document.entries.map((entry) => {
+              const field = metadata.get(entry.label);
+              return <div className="settings-yaml-configured" key={entry.id}>
+                <YamlEntryEditor entry={entry} field={field} disabled={locked} onSelect={onSelect}
+                  onChange={update} onEditRaw={() => editOrRemove(entry.label, 'edit')} />
+                <div className="settings-field-controls">
+                  {field !== undefined && <TooltipHint label={`${field.name} の説明`} hoverText={field.description}>
+                    {field.description}
+                  </TooltipHint>}
+                  <details className="settings-yaml-field-actions">
+                    <summary aria-label={`${entry.label} の操作`}>…</summary>
+                    <div className="scope">
+                      {entry.kind !== 'raw' && <button type="button" disabled={locked} onClick={() => editOrRemove(entry.label, 'edit')}>YAML を編集</button>}
+                      <button type="button" disabled={locked} onClick={() => editOrRemove(entry.label, 'remove')}>設定から削除</button>
+                    </div>
+                  </details>
                 </div>
-              </details>
-            </div>)}
+              </div>;
+            })}
           </div>
           {showConcurrency && ('value' in concurrency
             ? <div className="scope settings-yaml-inherited">
@@ -134,11 +144,14 @@ function AvailableSettings({ fields, disabled, onAdd }: {
   const needle = query.trim().toLowerCase();
   const required = fields.filter(({ required }) => required);
   const optional = fields.filter((field) => !field.required && (needle === '' || field.name.toLowerCase().includes(needle)
-    || field.nestedKeys.some((key) => key.toLowerCase().includes(needle))));
+    || field.description.includes(needle) || field.nestedKeys.some((key) => key.toLowerCase().includes(needle))));
   const add = (field: SettingsField) => <li key={field.name}>
-    <code>{field.name}</code>
-    <span className="small">{field.required ? '必須' : field.hasDefault ? '既定値あり' : '未設定'}</span>
-    <button type="button" aria-label={`${field.name} を追加`} disabled={disabled} onClick={() => onAdd(field.name)}>追加</button>
+    <div className="scope settings-available-heading">
+      <code>{field.name}</code>
+      {field.required && <span className="small">必須</span>}
+      <button type="button" aria-label={`${field.name} を追加`} disabled={disabled} onClick={() => onAdd(field.name)}>追加</button>
+    </div>
+    <SettingHelp field={field} />
   </li>;
 
   return <div className="settings-yaml-available">
