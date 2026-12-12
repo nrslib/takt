@@ -181,6 +181,29 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
 .primary { color: var(--on-accent); background: var(--accent); border-color: var(--accent); font-weight: 650; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
+.settings-content { max-width: 680px; padding: 20px var(--space) 28px; }
+.settings-group { display: grid; gap: 8px; padding-bottom: 20px; }
+.settings-group + .settings-group { padding-top: 20px; border-top: 1px solid var(--rule); }
+.settings-group h2, .settings-concurrency label { font-size: 16px; font-weight: 650; }
+.settings-hinted-heading { position: relative; }
+.tooltip-hint > summary { display: grid; place-items: center; width: 24px; height: 24px; list-style: none; border: 1px solid var(--rule); border-radius: 50%; color: var(--quiet); cursor: pointer; font-size: 12px; font-weight: 650; }
+.tooltip-hint > summary::-webkit-details-marker { display: none; }
+.tooltip-hint > summary:hover, .tooltip-hint[open] > summary { color: var(--ink); border-color: var(--quiet); }
+.tooltip-hint-content { position: absolute; z-index: 2; inset-block-start: calc(100% + 5px); inset-inline-start: 0; width: min(290px, 100%); padding: 8px 10px; border: 1px solid var(--rule); border-radius: 6px; background: var(--paper); color: var(--ink); font-size: 13px; line-height: 1.6; }
+.settings-project-picker { width: min(100%, 320px); }
+.settings-concurrency { display: grid; gap: 8px; margin-top: 8px; }
+.settings-group p { margin: 0; color: var(--quiet); }
+.settings-group input { width: 80px; min-height: 36px; padding: 6px 8px; color: var(--ink); background: var(--paper); border: 1px solid var(--rule); border-radius: 6px; }
+.settings-group .settings-feedback { color: var(--positive); }
+.settings-group .settings-feedback[data-error] { color: var(--notice-text); }
+
+.project-yaml-dialog { width: min(760px, calc(100% - 32px)); max-height: calc(100% - 32px); padding: 18px; border: 1px solid var(--rule); border-radius: 10px; background: var(--paper); color: var(--ink); }
+.project-yaml-dialog::backdrop { background: rgb(0 0 0 / 45%); }
+.project-yaml-dialog form { display: grid; gap: 12px; }
+.project-yaml-dialog textarea { min-height: 180px; height: min(52dvh, 520px); resize: vertical; font-family: ui-monospace, monospace; line-height: 1.6; tab-size: 2; }
+.project-yaml-dialog footer { justify-content: end; }
+.project-yaml-dialog [data-error] { color: var(--notice-text); }
+
 .markdown-view { min-width: 0; overflow-wrap: anywhere; }
 .markdown-view > * { margin: 0 0 .65em; }
 .markdown-view > :last-child { margin-bottom: 0; }

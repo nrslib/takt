@@ -17,6 +17,7 @@ export class TaskDispatcher implements WorkerPullPort {
   private readonly retiringHosts = new Map<WorkerProject, { projectId: string; cleanup: Promise<HostCleanup> }>();
   private readonly work = new Map<string, ProjectWork>();
   private readonly active = new Map<string, PoolAssignment>();
+  private pausedForRestart = false;
   private running: Promise<void> | undefined;
   private closing: Promise<void> | undefined;
   private remoteWorkers: readonly PoolWorker[] = [];
@@ -31,6 +32,13 @@ export class TaskDispatcher implements WorkerPullPort {
   }) {}
 
   get activeTaskCount(): number { return [...this.active.values()].filter((entry) => !entry.retryReservation).length; }
+
+  tryPauseForRestart(): boolean {
+    if (this.pausedForRestart || this.closing !== undefined || this.running !== undefined
+      || this.retiringHosts.size > 0 || this.activeTaskCount > 0) return false;
+    this.pausedForRestart = true;
+    return true;
+  }
 
   project(projectId: string): WorkerProject | undefined { return this.hosts.get(projectId); }
 
@@ -111,7 +119,7 @@ export class TaskDispatcher implements WorkerPullPort {
 
   // All adapters reserve through this synchronous boundary before transferring a task to an executor.
   pull(workerName: string): PoolAssignment | undefined {
-    if (this.closing !== undefined) return undefined;
+    if (this.pausedForRestart || this.closing !== undefined) return undefined;
     const worker = [...this.input.workers.map((adapter) => adapter.worker), ...this.remoteWorkers].find((worker) => worker.name === workerName);
     if (worker === undefined) throw new Error(`Unknown worker: ${workerName}`);
     const assignment = scheduleWorkerPool({ workers: [...this.input.workers.map((adapter) => adapter.worker), ...this.remoteWorkers], requestedWorker: worker.name,
@@ -136,12 +144,12 @@ export class TaskDispatcher implements WorkerPullPort {
   }
 
   dispatch(): Promise<void> {
-    if (this.closing !== undefined) return Promise.resolve();
+    if (this.pausedForRestart || this.closing !== undefined) return Promise.resolve();
     return this.running ??= this.dispatchAvailable(true).finally(() => { this.running = undefined; });
   }
 
   restore(): Promise<void> {
-    if (this.closing !== undefined) return Promise.resolve();
+    if (this.pausedForRestart || this.closing !== undefined) return Promise.resolve();
     return this.running ??= this.dispatchAvailable(false).finally(() => { this.running = undefined; });
   }
 

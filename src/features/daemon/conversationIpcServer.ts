@@ -7,7 +7,7 @@ import { isDaemonOwnerRunning, type DaemonOwner } from '../../infra/daemon/owner
 import { openIpcTimingLog } from '../../infra/daemon/ipcTimingLog.js';
 import type { ConversationInput } from '../manager/conversationPort.js';
 import type { WorkerPoolInspector } from '../../core/worker-pool/inspection.js';
-import { attachConversationConnection } from './conversationConnection.js';
+import { attachConversationConnection, type DaemonRestartControl } from './conversationConnection.js';
 import { announceIpcTiming } from '../../shared/utils/ipc-request-timing.js';
 
 async function endpointIsListening(endpoint: string): Promise<boolean> {
@@ -43,7 +43,8 @@ async function prepareEndpoint(configDirectory: string, endpoint: string, owner:
   await unlink(endpoint);
 }
 
-export async function createConversationIpcServer(configDirectory: string, owner: DaemonOwner, service: ConversationInput, enableTiming = false, inspectWorkers?: WorkerPoolInspector) {
+export async function createConversationIpcServer(configDirectory: string, owner: DaemonOwner, service: ConversationInput, enableTiming = false,
+  inspectWorkers?: WorkerPoolInspector, daemonRestart?: DaemonRestartControl) {
   const endpoint = conversationIpcEndpoint(configDirectory, process.platform, process.getuid?.() ?? 0);
   await prepareEndpoint(configDirectory, endpoint, owner);
   const capability = randomBytes(32).toString('hex');
@@ -55,7 +56,7 @@ export async function createConversationIpcServer(configDirectory: string, owner
     if (!accepting) { socket.destroy(); return; }
     sockets.add(socket);
     socket.once('close', () => { sockets.delete(socket); });
-    attachConversationConnection(socket, service, configDirectory, capability, owner, (difference) => { initializingCount += difference; }, timingLog?.write, inspectWorkers);
+    attachConversationConnection(socket, service, configDirectory, capability, owner, (difference) => { initializingCount += difference; }, timingLog?.write, inspectWorkers, daemonRestart);
   });
   try {
     await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(endpoint, resolve); });

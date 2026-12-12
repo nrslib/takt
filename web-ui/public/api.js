@@ -68,7 +68,7 @@ async function requestMutation(path, body, signal) {
   return readJsonResponse(await fetchMutation(path, body, signal));
 }
 
-async function directorQuery(path, signal) {
+async function sessionQuery(path, signal) {
   const options = () => ({ signal, headers: { 'X-TAKT-Web-Token': requireSessionToken() } });
   try {
     return await requestJson(path, options());
@@ -79,6 +79,30 @@ async function directorQuery(path, signal) {
   }
 }
 
+export function getDashboardSettingsProjects(signal) {
+  return sessionQuery('/api/settings/projects', signal);
+}
+
+export function getDashboardConcurrency(project, signal) {
+  return sessionQuery(`/api/settings/concurrency?${new URLSearchParams({ project })}`, signal);
+}
+
+export function saveDashboardConcurrency(project, concurrency) {
+  return requestMutation(`/api/settings/concurrency?${new URLSearchParams({ project })}`, { concurrency });
+}
+
+export function getDashboardProjectYaml(project, signal) {
+  return sessionQuery(`/api/settings/yaml?${new URLSearchParams({ project })}`, signal);
+}
+
+export function saveDashboardProjectYaml(project, edit) {
+  return requestMutation(`/api/settings/yaml?${new URLSearchParams({ project })}`, edit);
+}
+
+export function restartDashboardDaemon() {
+  return requestMutation('/api/settings/daemon/restart', {});
+}
+
 export function getDirectorState(target, before, signal, board = false) {
   const params = new URLSearchParams();
   if (board) params.set('board', '1');
@@ -87,25 +111,25 @@ export function getDirectorState(target, before, signal, board = false) {
     params.set('beforeSequence', String(before.sequence));
     params.set('beforeRole', before.reply ? 'assistant' : 'user');
   }
-  return directorQuery(`/api/director/state?${params}`, signal);
+  return sessionQuery(`/api/director/state?${params}`, signal);
 }
 
 export function getDirectorWorkers(signal) {
-  return directorQuery('/api/director/workers', signal);
+  return sessionQuery('/api/director/workers', signal);
 }
 
 export function getDirectorLog(subject, signal) {
-  return directorQuery(`/api/director/log?${new URLSearchParams(subject)}`, signal);
+  return sessionQuery(`/api/director/log?${new URLSearchParams(subject)}`, signal);
 }
 
 export function getDirectorOperation({ operationId, eventId, target }, signal) {
-  return directorQuery(`/api/director/operation?${new URLSearchParams({ id: operationId, eventId, target })}`, signal);
+  return sessionQuery(`/api/director/operation?${new URLSearchParams({ id: operationId, eventId, target })}`, signal);
 }
 
 export function getDirectorAcceptance({ id, target }, signal) {
   const params = new URLSearchParams({ id });
   if (target !== undefined) params.set('target', target);
-  return directorQuery(`/api/director/acceptance?${params}`, signal);
+  return sessionQuery(`/api/director/acceptance?${params}`, signal);
 }
 
 export async function sendDirectorCommand(command, images) {

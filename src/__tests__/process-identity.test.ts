@@ -3,6 +3,8 @@ import { readFileSync, realpathSync, statSync, type Stats } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { isLinuxProcessStartTime, parseLinuxProcessIdentity } from '../infra/processIdentity.js';
+import { readLinuxProcessIdentity } from '../infra/task/linuxProcessIdentity.js';
 
 vi.mock('node:child_process', async (importOriginal) => ({
   ...await importOriginal<typeof import('node:child_process')>(),
@@ -24,6 +26,42 @@ const inspectionOptions = {
   encoding: 'utf8', shell: false, timeout: 5_000,
   stdio: ['ignore', 'pipe', 'ignore'],
 };
+
+describe('shared Linux process identity', () => {
+  const boot = '01234567-1234-1234-1234-0123456789ab';
+
+  it.each(['0', '456', '18446744073709551615'])('accepts start ticks %s without losing precision', (ticks) => {
+    const identity = `linux-start-v3:${boot}:${ticks}`;
+    expect(isLinuxProcessStartTime(identity)).toBe(true);
+    expect(parseLinuxProcessIdentity(123, `${boot}\n`, `123 (worker ) name) S ${Array<string>(18).fill('0').join(' ')} ${ticks}`))
+      .toEqual({ startTime: identity });
+  });
+
+  it.each([
+    `linux-start-v3:${boot}:-1`, `linux-start-v3:${boot}:01`,
+    `linux-start-v3:${boot}:18446744073709551616`, `linux-start-v3:${boot}:456\n`,
+    'linux-start-v3:unknown:456', 'Mon Oct  5 12:00:00 2026',
+  ])('does not recognize malformed or legacy identity %j', (identity) => {
+    expect(isLinuxProcessStartTime(identity)).toBe(false);
+  });
+
+  it.each([
+    '123 (worker S 0', '123 (worker) S 0',
+    `124 (worker) S ${Array<string>(18).fill('0').join(' ')} 456`,
+    `123 (worker) S ${Array<string>(18).fill('0').join(' ')} -1`,
+  ])('does not derive an identity from malformed stat %j', (stat) => {
+    expect(parseLinuxProcessIdentity(123, boot, stat)).toBeUndefined();
+  });
+
+  it('uses the same parser for synchronous proc reads and propagates read failure to the caller', () => {
+    vi.mocked(readFileSync).mockImplementation((path) => String(path).endsWith('boot_id')
+      ? boot : `123 (worker) S ${Array<string>(18).fill('0').join(' ')} 456`);
+    expect(readLinuxProcessIdentity(123)).toEqual({ startTime: `linux-start-v3:${boot}:456` });
+    const error = new Error('proc read unavailable');
+    vi.mocked(readFileSync).mockImplementation(() => { throw error; });
+    expect(() => readLinuxProcessIdentity(123)).toThrow(error);
+  });
+});
 
 beforeEach(() => {
   vi.resetModules();
