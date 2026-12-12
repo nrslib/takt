@@ -96,7 +96,12 @@ export async function terminateWindowsProcessTree(pid, executeFile) {
 async function terminateWindowsProcessTreeInternal(pid, executeFile) {
   const deadline = Date.now() + WINDOWS_DISCOVERY_AND_CLEANUP_MS;
   const failures = [];
-  const snapshot = await listWindowsProcesses(executeFile, deadline);
+  let snapshot = await listWindowsProcesses(executeFile, deadline);
+  // A per-command timeout can leave time to retry the read-only snapshot and
+  // still verify process identities before terminating anything.
+  if (snapshot.status === 'deadline' && Date.now() < deadline) {
+    snapshot = await listWindowsProcesses(executeFile, deadline);
+  }
   if (snapshot.status === 'deadline') {
     recordFailure(failures, 'WMI process snapshot deadline exceeded');
     throw createWindowsProcessTreeError(pid, [], true, failures);
