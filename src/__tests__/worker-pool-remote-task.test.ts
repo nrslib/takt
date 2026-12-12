@@ -17,14 +17,17 @@ import { deferred } from './helpers/controlledDaemon.js';
 
 const doubles = vi.hoisted(() => ({ git: vi.fn(), text: vi.fn(), sequence: vi.fn(), sha: vi.fn(), goal: vi.fn(), event: vi.fn(), updateGoal: vi.fn() }));
 vi.mock('../infra/goals/git-command.js', () => ({ runGoalGit: doubles.git, resolveGoalBranchSha: doubles.sha, goalGitText: doubles.text }));
-vi.mock(import('../infra/task/remoteExecutionStore.js'), async (original) => ({ ...(await original()), RemoteExecutionStore: class {
-  constructor(_cwd: string, private readonly id: string) {}
-  inputManifest() { return Promise.resolve({ version: 1, runSlug: `remote-${this.id}`, directories: [], files: [] }); }
-  acknowledgedSequence = doubles.sequence;
-  async assertFinalSequence(sequence: number) {
-    if (sequence !== await doubles.sequence()) throw new Error('Remote final log sequence has not been saved');
-  }
-} }));
+vi.mock('../infra/task/remoteExecutionStore.js', async (original) => ({
+  ...await original<typeof import('../infra/task/remoteExecutionStore.js')>(),
+  RemoteExecutionStore: class {
+    constructor(_cwd: string, private readonly id: string) {}
+    inputManifest() { return Promise.resolve({ version: 1, runSlug: `remote-${this.id}`, directories: [], files: [] }); }
+    acknowledgedSequence = doubles.sequence;
+    async assertFinalSequence(sequence: number) {
+      if (sequence !== await doubles.sequence()) throw new Error('Remote final log sequence has not been saved');
+    }
+  },
+}));
 vi.mock('../infra/goals/store.js', () => ({ GoalStore: class { getSync = doubles.goal; update = doubles.updateGoal; } }));
 vi.mock('../infra/goals/execution-lock.js', () => ({ withGoalExecutionLock: (_cwd: string, action: () => unknown) => action() }));
 vi.mock('../infra/goals/events.js', () => ({ saveManagerEvent: doubles.event }));
