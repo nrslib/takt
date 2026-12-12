@@ -19,7 +19,7 @@ type PackageLock = {
   }>;
 };
 
-const PI_SDK_VERSION = '1.9.1';
+const PI_SDK_VERSION = '1.10.0';
 const PI_SDK_PACKAGES = [
   '@earendil-works/pi-ai',
   '@earendil-works/pi-coding-agent',

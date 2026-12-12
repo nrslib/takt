@@ -937,7 +937,7 @@ describe('DeepSeek Harness TypeScript SDK client', () => {
         'pi-ai',
         'package.json',
       )),
-      piAiVersion: '1.9.1',
+      piAiVersion: '1.10.0',
     });
     expect(api.requests).toHaveLength(1);
     expect(initial).toMatchObject({ status: 'done', content: 'mock client response 1' });
