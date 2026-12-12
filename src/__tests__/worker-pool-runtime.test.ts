@@ -97,7 +97,8 @@ it('refreshes the project limit while a task is still executing', async () => {
     doubles.workflowConfig.mockReturnValue({ concurrency: 1, ignoreExceed: false });
     expect(await runtime.inspect()).toMatchObject({ concurrency: 1 });
     expect(await runtime.start('b', 'builtin')).toEqual({ kind: 'declined' });
-    expect(doubles.claim).toHaveBeenLastCalledWith('b', 'builtin', 1);
+    expect(doubles.claim).toHaveBeenLastCalledWith('b', 'builtin', expect.any(Function));
+    expect(doubles.claim.mock.lastCall?.[2]()).toBe(1);
     expect(doubles.execute).toHaveBeenCalledOnce();
     const executionOptions = doubles.execute.mock.calls[0]?.[4];
     expect(executionOptions.abortSignal.aborted).toBe(false);
@@ -257,7 +258,8 @@ it('passes only a confirmed assignment to execution and saves completion before 
   const result = deferred<{ runSlug: string; completion: { success: boolean; interrupted: boolean } }>();
   doubles.execute.mockReturnValue(result.promise);
   expect(await runtime.start('a', 'builtin')).toEqual({ kind: 'started' });
-  expect(doubles.claim).toHaveBeenCalledExactlyOnceWith('a', 'builtin', 3);
+  expect(doubles.claim).toHaveBeenCalledExactlyOnceWith('a', 'builtin', expect.any(Function));
+  expect(doubles.claim.mock.lastCall?.[2]()).toBe(3);
   expect(doubles.execute).toHaveBeenCalledWith(claimed, expect.anything(), '/project', undefined,
     { abortSignal: expect.any(AbortSignal), outputMode: 'silent' }, undefined);
   expect(doubles.release).not.toHaveBeenCalled();

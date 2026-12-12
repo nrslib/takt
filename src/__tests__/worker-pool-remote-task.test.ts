@@ -1,7 +1,11 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { RemoteTaskLifecycle } from '../infra/task/remoteTaskLifecycle.js';
 import { TaskStore } from '../infra/task/store.js';
+import { remoteExecutionDirectory } from '../infra/task/remoteExecutionStore.js';
 import { TaskRetryService } from '../infra/task/taskRetryService.js';
 import { TaskLifecycleService } from '../infra/task/taskLifecycleService.js';
 import { TasksFileSchema, type TasksFileData } from '../infra/task/schema.js';
@@ -13,7 +17,7 @@ import { deferred } from './helpers/controlledDaemon.js';
 
 const doubles = vi.hoisted(() => ({ git: vi.fn(), text: vi.fn(), sequence: vi.fn(), sha: vi.fn(), goal: vi.fn(), event: vi.fn(), updateGoal: vi.fn() }));
 vi.mock('../infra/goals/git-command.js', () => ({ runGoalGit: doubles.git, resolveGoalBranchSha: doubles.sha, goalGitText: doubles.text }));
-vi.mock('../infra/task/remoteExecutionStore.js', () => ({ RemoteExecutionStore: class {
+vi.mock(import('../infra/task/remoteExecutionStore.js'), async (original) => ({ ...(await original()), RemoteExecutionStore: class {
   constructor(_cwd: string, private readonly id: string) {}
   inputManifest() { return Promise.resolve({ version: 1, runSlug: `remote-${this.id}`, directories: [], files: [] }); }
   acknowledgedSequence = doubles.sequence;
@@ -38,24 +42,28 @@ beforeEach(() => {
 });
 afterEach(() => { vi.restoreAllMocks(); });
 
-function fixture(previousGeneration = 0) {
+function fixture(previousGeneration = 0, cwd = '/project', prepareInput = vi.fn<(task: unknown, id: string) => void>()) {
   let state: TasksFileData = TasksFileSchema.parse({ tasks: [{ name: 'T', content: 'work', goal_id: goalRecord().id,
     status: 'pending', started_at: null, completed_at: null, created_at: '2026-11-13T00:00:00Z',
     ...(previousGeneration === 0 ? {} : { assignment_generation: previousGeneration }) }] });
-  const store = new TaskStore('/project');
+  const store = new TaskStore(cwd);
   vi.spyOn(store, 'read').mockImplementation(() => structuredClone(state));
   vi.spyOn(store, 'update').mockImplementation((mutate) => {
     const result = mutate(structuredClone(state));
     if (result !== undefined) state = TasksFileSchema.parse(result);
     return structuredClone(state);
   });
-  const lifecycle = new RemoteTaskLifecycle('/project', store, vi.fn(), (push) => push());
+  const lifecycle = new RemoteTaskLifecycle(cwd, store, prepareInput, (push) => push());
   const claim = { kind: 'claim' as const, taskName: 'T', workerId: 'w1', registrationGeneration: randomUUID(), requestId: 'r1', leaseExpiresAt: 60_000 };
   return { lifecycle, claim, store, state: () => state };
 }
 
 it('uses the new limit when an in-progress push resumes before publishing the claim', async () => {
-  const f = fixture();
+  const cwd = mkdtempSync(join(tmpdir(), 'takt-remote-claim-'));
+  const prepareInput = vi.fn((_task, executionId: string) => {
+    mkdirSync(remoteExecutionDirectory(cwd, executionId), { recursive: true });
+  });
+  const f = fixture(0, cwd, prepareInput);
   f.store.update((current) => ({ tasks: [...current.tasks, { ...current.tasks[0]!, name: 'running-goal',
     status: 'running', started_at: '2026-11-13T00:00:00Z' }] }));
   const pushStarted = deferred<void>();
@@ -71,11 +79,33 @@ it('uses the new limit when an in-progress push resumes before publishing the cl
   const claim = f.lifecycle.request(f.claim, () => limit);
   try {
     await pushStarted.promise;
+    const directory = remoteExecutionDirectory(cwd, prepareInput.mock.calls[0]![1]);
+    expect(existsSync(directory)).toBe(true);
     limit = 1;
     releasePush.resolve();
     await expect(claim).resolves.toEqual({ kind: 'claim', assignment: null });
     expect(f.state().tasks.find((task) => task.name === f.claim.taskName)?.status).toBe('pending');
-  } finally { releasePush.resolve(); }
+    expect(existsSync(directory)).toBe(false);
+  } finally {
+    releasePush.resolve();
+    await claim.catch(() => {});
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+it('reads the local execution limit during the task store update', () => {
+  const f = fixture();
+  f.store.update((current) => ({ tasks: [...current.tasks, { ...current.tasks[0]!, name: 'running-goal',
+    status: 'running', started_at: '2026-11-13T00:00:00Z' }] }));
+  let limit = 3;
+  const update = f.store.update.bind(f.store);
+  vi.mocked(f.store.update).mockImplementationOnce((mutate, options) => {
+    limit = 1;
+    return update(mutate, options);
+  });
+  const local = new TaskLifecycleService('/project', '/project/.takt/tasks.yaml', f.store);
+  expect(local.claimTask('T', 'builtin', () => limit)).toEqual({ kind: 'declined' });
+  expect(f.state().tasks[0]?.status).toBe('pending');
 });
 
 it('persists one retry deadline and clears checkpoint ownership when restarting from the original SHA', async () => {

@@ -310,8 +310,7 @@ export class BuiltinProjectRuntime implements WorkerProject {
     if (this.controller.signal.aborted) return { kind: 'declined' };
     let claim: TaskClaimResult;
     const { ignoreExceed } = this.config!;
-    const concurrency = this.refreshConcurrency();
-    try { claim = this.runner.claimTask(taskName, workerName, concurrency); this.claimRetryAt = undefined; }
+    try { claim = this.runner.claimTask(taskName, workerName, () => this.refreshConcurrency()); this.claimRetryAt = undefined; }
     catch (error) {
       if (this.isAcquisitionFailure(error)) return this.acquisitionFailed(error);
       return this.preparationFailed(error);

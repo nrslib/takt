@@ -253,8 +253,8 @@ export class TaskLifecycleService {
     return this.claimPendingTasks(count, undefined, goalSetupFailure).claimed;
   }
 
-  claimTask(taskName: string, workerName: string, concurrency?: number): TaskClaimResult {
-    const result = this.claimPendingTasks(1, { taskName, workerName, concurrency });
+  claimTask(taskName: string, workerName: string, resolveConcurrency?: () => number): TaskClaimResult {
+    const result = this.claimPendingTasks(1, { taskName, workerName, resolveConcurrency });
     if (result.claimed[0] !== undefined) return { kind: 'claimed', task: result.claimed[0] };
     if (result.failed[0] !== undefined) return { kind: 'failed', task: result.failed[0] };
     return { kind: 'declined' };
@@ -306,7 +306,7 @@ export class TaskLifecycleService {
 
   private claimPendingTasks(
     count: number,
-    selection?: { taskName: string; workerName: string; concurrency?: number },
+    selection?: { taskName: string; workerName: string; resolveConcurrency?: () => number },
     goalSetupFailure?: (task: TaskInfo) => string | undefined,
   ): { claimed: TaskInfo[]; failed: TaskState[] } {
     if (count <= 0) {
@@ -317,7 +317,7 @@ export class TaskLifecycleService {
     const failed = new Set<string>();
 
     const saved = withGoalExecutionLock(this.projectDir, () => this.store.update((current) => {
-      const concurrency = selection?.concurrency;
+      const concurrency = selection?.resolveConcurrency?.();
       if (concurrency !== undefined && current.tasks.filter((task) =>
         task.status === 'running' && (this.goalTasksOnly !== true || task.goal_id !== undefined)).length >= concurrency) return undefined;
       let remaining = count;
