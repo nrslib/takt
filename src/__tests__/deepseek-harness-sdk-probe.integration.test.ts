@@ -709,6 +709,8 @@ describe('DeepSeek Harness TypeScript SDK feasibility probes', () => {
   it.skipIf(process.platform === 'win32')('terminates the runtime and its spawned tool child when an active turn is aborted', async () => {
     const { harness, launchDirectory } = await createHarness({ mode: 'hang-after-receipt' });
     const pendingTurn = harness.run('wait for cancellation', { sessionId: 'abort-session' });
+    // Observe the turn now so a marker-wait failure cannot leave its later rejection unhandled.
+    void pendingTurn.catch(() => undefined);
     await waitForFile(join(launchDirectory, 'started.marker'));
     await waitForFile(join(launchDirectory, 'tool-child.pid'));
     const runtimePid = readPidFile(join(launchDirectory, 'runtime.pid'));

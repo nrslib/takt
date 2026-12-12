@@ -383,6 +383,12 @@ describe('DeepSeek Harness SDK error mapping', () => {
       'DeepSeek Harness npm plugin failed to load. Check the package entrypoint and configuration, then retry. Upstream error details are withheld.',
     ],
     [
+      'official server shutdown response to a failed npm plugin load',
+      new JsonRpcResponseError(-32603, 'SDK server is shutting down'),
+      AGENT_FAILURE_CATEGORIES.PROVIDER_ERROR,
+      'DeepSeek Harness npm plugin failed to load. Check the package entrypoint and configuration, then retry. Upstream error details are withheld.',
+    ],
+    [
       'request timeout errors',
       new RequestTimeoutError(`request timed out; stderr ${RAW_FAILURE_SENTINEL}`),
       AGENT_FAILURE_CATEGORIES.PART_TIMEOUT,
@@ -471,6 +477,26 @@ describe('DeepSeek Harness SDK error mapping', () => {
       content: 'DeepSeek Harness runtime returned a JSON-RPC error. Upstream error details are withheld.',
     });
     expect(response.content).not.toContain('invalid request');
+    expect(runtimeBehavior.runCount).toBe(1);
+  });
+
+  it.each([
+    ['the shutdown message with a different error code', new JsonRpcResponseError(-32000, 'SDK server is shutting down')],
+    ['the shutdown message carrying additional upstream text', new JsonRpcResponseError(-32603, `SDK server is shutting down ${RAW_FAILURE_SENTINEL}`)],
+  ] as const)('keeps the generic JSON-RPC diagnostic for %s', async (_label, sdkError) => {
+    runtimeBehavior.runError = sdkError;
+    const events: StreamEvent[] = [];
+    const response = await callDeepSeekHarness('worker', 'trigger a non-plugin-load SDK failure', {
+      cwd: temporaryRoot,
+      onStream: (event) => events.push(event),
+    });
+
+    expect(response).toMatchObject({
+      status: 'error',
+      failureCategory: AGENT_FAILURE_CATEGORIES.PROVIDER_ERROR,
+      content: 'DeepSeek Harness runtime returned a JSON-RPC error. Upstream error details are withheld.',
+    });
+    expect(JSON.stringify({ response, events })).not.toContain(RAW_FAILURE_SENTINEL);
     expect(runtimeBehavior.runCount).toBe(1);
   });
 

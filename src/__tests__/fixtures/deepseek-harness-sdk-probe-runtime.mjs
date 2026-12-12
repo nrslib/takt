@@ -60,7 +60,7 @@ function handleRequest(message) {
     return;
   }
 
-  if (message.method === 'session/prompt') {
+  if (message.method === 'session/prompt' || message.method === 'session/query') {
     if (startedFile !== undefined) writeFileSync(startedFile, 'prompt received', 'utf8');
     if (mode === 'turn-timeout') return;
 
@@ -70,7 +70,8 @@ function handleRequest(message) {
     const prompt = params?.contentBlocks?.[0]?.text;
     const messageId = `probe-message-${messageSerial}`;
     appendHistory({ sessionId, prompt });
-    respond(message.id, { messageId });
+    // The 0.3.0-alpha.1 client routes run() input through session/query and expects a prompt routing result.
+    respond(message.id, message.method === 'session/query' ? { kind: 'prompt', messageId } : { messageId });
     notify('session.event', {
       sessionId,
       event: {

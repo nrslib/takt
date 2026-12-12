@@ -516,8 +516,9 @@ describe.skipIf(!supportedRuntime)('DeepSeek Harness credential store integratio
     expect(endpoint.requests[5]?.toolNames).toContain('read');
     expect(endpoint.requests.map((request) => request.model)).toEqual(Array(7).fill('deepseek-v4-flash'));
     expect(endpoint.requests.map((request) => request.reasoningEffort)).toEqual(Array(7).fill('low'));
+    // 0.3.0-alpha.1 system-prompt assembly trims each section's text before sending it to the endpoint.
     expect(endpoint.requests.map((request) => request.system))
-      .toEqual(Array(7).fill(withProgressNotesGuidance(plan.strategy.systemPrompt, 'en')));
+      .toEqual(Array(7).fill(withProgressNotesGuidance(plan.strategy.systemPrompt, 'en').trim()));
     expect(endpoint.requests.every((request) => request.apiKey?.includes(STORE_KEY))).toBe(true);
     expect(endpoint.requests.every((request) => !request.toolResultContainsStoreKey)).toBe(true);
     expect(endpoint.requests.every((request) => !request.hasSessionLog)).toBe(true);

@@ -1,7 +1,7 @@
 import { executionEnvironment } from '../../shared/utils/execution-env.js';
 import { createHash, randomBytes } from 'node:crypto';
 import { withUpdateAdvice } from '../managed-providers/messages.js';
-import { realpathSync, unwatchFile, watchFile } from 'node:fs';
+import { readFileSync, realpathSync, unwatchFile, watchFile } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -101,6 +101,8 @@ const DEEPSEEK_HARNESS_RUNTIME_ENV_NAMES = ['PATH'] as const;
 const DEEPSEEK_HARNESS_NPM_PLUGIN_LOAD_FAILURE_MARKER = 'TAKT_DSH_CORDIS_NPM_PLUGIN_LOAD_FAILURE';
 const DEEPSEEK_HARNESS_NPM_PLUGIN_LOAD_FAILURE_MESSAGE =
   'DeepSeek Harness npm plugin failed to load';
+// 0.3.0-alpha.1 answers in-flight requests with this error while the supervisor tears the runtime down.
+const DEEPSEEK_HARNESS_SERVER_SHUTTING_DOWN_MESSAGE = 'SDK server is shutting down';
 
 interface HarnessRunResult {
   sessionId: string;
@@ -972,6 +974,7 @@ class DeepSeekHarnessProcess {
   lastUsed = ++runtimeUseSequence;
   sessionId: string | undefined;
   private readonly cleanupConfirmationPath: string;
+  private readonly npmPluginFailureMarkerPath: string;
 
   /** Configure the stock SDK with the managed supervisor executable, credential patch and per-instance exit receipt. */
   constructor(
@@ -990,6 +993,7 @@ class DeepSeekHarnessProcess {
       'cleanup-receipts',
       `${path.basename(patchDirectory)}.confirmed`,
     );
+    this.npmPluginFailureMarkerPath = path.join(patchDirectory, 'npm-plugin-load-failure.marker');
     const supervisorPath = fileURLToPath(new URL('./runtime-supervisor.mjs', import.meta.url));
     const env: NodeJS.ProcessEnv = {
       ...environment.env,
@@ -1003,6 +1007,7 @@ class DeepSeekHarnessProcess {
         ...pluginResolution.cleanupPaths,
       ]),
       TAKT_DSH_NPM_PLUGIN_ENTRYPOINTS: JSON.stringify(pluginResolution.npmPluginEntrypoints),
+      TAKT_DSH_NPM_PLUGIN_FAILURE_MARKER_PATH: this.npmPluginFailureMarkerPath,
       TAKT_DSH_MANAGED_PACKAGE_DIRECTORY: modules.directory,
     };
     this.harness = new modules.sdk.DeepSeekHarness({
@@ -1071,7 +1076,7 @@ class DeepSeekHarnessProcess {
           throw new DeepSeekHarnessTransportError(deepSeekCleanupBlockedMessage(), 'cleanup-failed');
         }
       }
-      throw mapSdkError(error, this.modules.sdk);
+      throw mapSdkError(error, this.modules.sdk, this.hasNpmPluginLoadFailureMarker());
     }
   }
 
@@ -1117,7 +1122,7 @@ class DeepSeekHarnessProcess {
         await this.close();
         throw abortError(abortSignal?.reason);
       }
-      throw mapSdkError(error, this.modules.sdk);
+      throw mapSdkError(error, this.modules.sdk, this.hasNpmPluginLoadFailureMarker());
     }
   }
 
@@ -1285,13 +1290,35 @@ class DeepSeekHarnessProcess {
       return false;
     }
   }
+
+  /** Accept only this invocation's supervisor marker, written after token-validated observation. */
+  private hasNpmPluginLoadFailureMarker(): boolean {
+    try {
+      return readFileSync(this.npmPluginFailureMarkerPath, 'utf8') === 'npm-plugin-load-failure\n';
+    } catch {
+      return false;
+    }
+  }
 }
 
 const pendingCleanupProcesses = new Set<DeepSeekHarnessProcess>();
 const pendingCleanupFailures = new Map<DeepSeekHarnessProcess, unknown>();
 
+/** Fixed transport error for an official npm plugin load failure, however the SDK surfaces it. */
+function npmPluginLoadFailureTransportError(): DeepSeekHarnessTransportError {
+  return new DeepSeekHarnessTransportError(
+    `${DEEPSEEK_HARNESS_NPM_PLUGIN_LOAD_FAILURE_MESSAGE}. Check the package entrypoint and configuration, then retry.`,
+    'npm-plugin-load-failed',
+    DEEPSEEK_HARNESS_NPM_PLUGIN_LOAD_FAILURE_MESSAGE,
+  );
+}
+
 /** Map SDK error types to fixed diagnostics without exposing raw upstream data. */
-function mapSdkError(error: unknown, sdk: ManagedDeepSeekHarnessModules['sdk']): Error {
+function mapSdkError(
+  error: unknown,
+  sdk: ManagedDeepSeekHarnessModules['sdk'],
+  npmPluginLoadFailureObserved = false,
+): Error {
   if (error instanceof DeepSeekRuntimeBusyError) return error;
   if (error instanceof DeepSeekRuntimeCreationBlockedError) {
     return new DeepSeekHarnessTransportError(deepSeekCleanupBlockedMessage(), 'cleanup-failed');
@@ -1299,6 +1326,7 @@ function mapSdkError(error: unknown, sdk: ManagedDeepSeekHarnessModules['sdk']):
   if (error instanceof AggregateError) {
     return new DeepSeekHarnessTransportError(deepSeekCleanupBlockedMessage(), 'cleanup-failed');
   }
+  if (npmPluginLoadFailureObserved) return npmPluginLoadFailureTransportError();
   if (error instanceof sdk.RequestTimeoutError) {
     return new DeepSeekHarnessTimeoutError('DeepSeek Harness SDK request timed out; the runtime was closed.');
   }
@@ -1309,6 +1337,13 @@ function mapSdkError(error: unknown, sdk: ManagedDeepSeekHarnessModules['sdk']):
       && /^session "[^"\r\n]+" already exists$/u.test(error.message)
     ) {
       return new DeepSeekHarnessContinuationError();
+    }
+    if (
+      error.code === -32603
+      && error.data === undefined
+      && error.message === DEEPSEEK_HARNESS_SERVER_SHUTTING_DOWN_MESSAGE
+    ) {
+      return npmPluginLoadFailureTransportError();
     }
     return new DeepSeekHarnessProviderError(
       'DeepSeek Harness runtime returned a JSON-RPC error. Upstream error details are withheld.',
@@ -1321,11 +1356,7 @@ function mapSdkError(error: unknown, sdk: ManagedDeepSeekHarnessModules['sdk']):
   }
   if (error instanceof sdk.TransportClosedError) {
     if (error.message.includes(DEEPSEEK_HARNESS_NPM_PLUGIN_LOAD_FAILURE_MARKER)) {
-      return new DeepSeekHarnessTransportError(
-        `${DEEPSEEK_HARNESS_NPM_PLUGIN_LOAD_FAILURE_MESSAGE}. Check the package entrypoint and configuration, then retry.`,
-        'npm-plugin-load-failed',
-        DEEPSEEK_HARNESS_NPM_PLUGIN_LOAD_FAILURE_MESSAGE,
-      );
+      return npmPluginLoadFailureTransportError();
     }
     return new DeepSeekHarnessTransportError(
       'DeepSeek Harness runtime connection closed. Upstream error details are withheld.',
