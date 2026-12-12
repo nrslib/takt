@@ -2363,7 +2363,7 @@ steps:
       edit: true, machineChecks: [check], rules: [makeRule('done', 'review-before')],
     });
     const policy = expandMachineCheckDirectives({
-      content: `{{machine_check:${check.uses}}}`,
+      content: `Review whether omitted arguments change behavior.\n\n{{machine_check:${check.uses}}}`,
       sourceLabel: 'review policy',
       language: 'en',
       assertKnown: (uses) => expect(uses).toBe(check.uses),
@@ -2401,9 +2401,19 @@ steps:
       check_id: check.uses, status: 'PASS', verified_current_source: true,
       attempts: [expect.objectContaining({ stepName: checked.name, status: 'PASS' })],
     });
+    expect(initialResult?.latest_result).toMatchObject({
+      inputPath: expect.stringContaining('/input.json'),
+      resultPath: expect.stringContaining('/result.json'),
+    });
+    expect(readResult(initialResult!.latest_result.inputPath!).changed_files).toContain('input.ts');
+    expect(before).toContain('See changed_files in inputPath for the task diff.');
+    expect(before).not.toContain('Review NOT RUN, NOT_APPLICABLE');
+    expect(before).toContain('Review whether omitted arguments change behavior.');
     expect(initialResult?.latest_result).not.toHaveProperty('sourceFingerprint');
     const { verified_current_source: _verified, ...historicalResult } = initialResult!;
     expect(instructionReviewView(after!).upstream_results).toEqual([historicalResult]);
+    expect(after).toContain('Review NOT RUN, NOT_APPLICABLE');
+    expect(after).toContain('Review whether omitted arguments change behavior.');
     const { attempts } = readSummary();
     expect(attempts).toHaveLength(1);
     const fingerprint = attempts[0]?.source_fingerprint;

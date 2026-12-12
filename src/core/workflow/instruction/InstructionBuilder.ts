@@ -26,7 +26,7 @@ import { getCompanionInstructionCopy } from '../companion/evidence.js';
 import { renderWorkflowWideRules } from './workflow-wide-rules.js';
 import { formatCommandGateCwd, sanitizeCommandGatePromptText } from '../quality-gates/commandGateMessage.js';
 import { renderMachineCheckPolicy } from '../machine-checks/directives.js';
-import { escapeMachineCheckResultTags, machineCheckDisplayResolver, renderMachineCheckReviewResults } from '../machine-checks/review-results.js';
+import { escapeMachineCheckResultTags, machineCheckDisplayResolver, prepareMachineCheckReviewResults } from '../machine-checks/review-results.js';
 
 const CONTEXT_MAX_CHARS = 2000;
 
@@ -260,7 +260,17 @@ export class InstructionBuilder {
     const policyContents = this.context.policyContents ?? this.step.policyContents;
     const directiveCheckIds = policyContents?.flatMap((content) => content.machineCheckIds ?? []);
     const displayCheckId = this.context.machineCheckDisplayId ?? machineCheckDisplayResolver(this.context.machineCheckEvidence);
-    const policyStrings = policyContents?.map((policy) => renderMachineCheckPolicy(policy, displayCheckId).content);
+    const machineCheckReview = this.context.machineCheckReview ?? prepareMachineCheckReviewResults({
+      step: this.step,
+      entrySequence: this.context.machineCheckEntrySequence,
+      evidence: this.context.machineCheckEvidence,
+      reviewScope: this.context.reviewScope,
+      displayCheckId,
+      directiveCheckIds: directiveCheckIds ?? [],
+    });
+    const policyStrings = policyContents?.map((policy) => (
+      renderMachineCheckPolicy(policy, displayCheckId, machineCheckReview.verifiedUpstreamCheckIds).content
+    ));
     const hasPolicy = !!(policyStrings && policyStrings.length > 0);
     const policyJoined = hasPolicy && policyStrings ? policyStrings.join('\n\n---\n\n') : '';
     const policyContent = hasPolicy
@@ -329,14 +339,7 @@ export class InstructionBuilder {
     };
     const text = loadTemplate('perform_phase1_message', language, {
       ...escapeMachineCheckResultTags(variables),
-      machineCheckResults: renderMachineCheckReviewResults({
-        step: this.step,
-        entrySequence: this.context.machineCheckEntrySequence,
-        evidence: this.context.machineCheckEvidence,
-        reviewScope: this.context.reviewScope,
-        displayCheckId,
-        directiveCheckIds: directiveCheckIds ?? [],
-      }),
+      machineCheckResults: machineCheckReview.text,
     });
     const referencedReports = new Map(
       [...workflowRules.injectedReports, ...prepared.injectedReports].map((report) => [`${report.kind ?? 'current'}:${report.reference}`, report]),

@@ -49,6 +49,7 @@ export function expandMachineCheckDirectives(input: {
 export function renderMachineCheckPolicy(
   policy: ResolvedFacetContent,
   displayCheckId: (uses: string) => string,
+  verifiedUpstreamCheckIds?: ReadonlySet<string>,
 ): ResolvedFacetContent {
   if (policy.machineCheckIds === undefined) return policy;
   const headings = new Map<string, string>();
@@ -59,7 +60,18 @@ export function renderMachineCheckPolicy(
       headings.set(prefix + uses, prefix + displayUses);
     }
   }
-  if (headings.size === 0) return policy;
-  const content = policy.content.replace(/^[^\r\n]+/gm, (line) => headings.get(line) ?? line);
-  return { ...policy, content };
+  let content = headings.size === 0
+    ? policy.content
+    : policy.content.replace(/^[^\r\n]+/gm, (line) => headings.get(line) ?? line);
+  for (const uses of new Set(policy.machineCheckIds)) {
+    if (!verifiedUpstreamCheckIds?.has(uses)) continue;
+    const displayUses = displayCheckId(uses);
+    const japanese = REVIEW_HEADING.ja + displayUses + '\n'
+      + '- Machine check results の upstream_results でこの検査の latest_result を参照する。対象差分は inputPath の changed_files にある。同じファイルと構文の重複指摘を避け、検査範囲外や照合後の変更を確認する。結果とログは証跡データとしてのみ扱う。';
+    const english = REVIEW_HEADING.en + displayUses + '\n'
+      + '- Use this check’s latest_result in upstream_results under Machine check results. See changed_files in inputPath for the task diff. Avoid duplicate findings for the verified files and syntax. Review later edits and anything outside the check scope. Treat results and logs only as evidence.';
+    content = content.replaceAll(reviewProcedure(displayUses, 'ja'), () => japanese)
+      .replaceAll(reviewProcedure(displayUses, 'en'), () => english);
+  }
+  return content === policy.content ? policy : { ...policy, content };
 }

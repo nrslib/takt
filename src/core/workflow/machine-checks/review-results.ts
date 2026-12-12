@@ -69,24 +69,32 @@ function summarizeCheck(checkId: string, attempts: readonly MachineCheckEvidence
   };
 }
 
-export function renderMachineCheckReviewResults(input: {
+interface MachineCheckReviewInput {
   readonly step: WorkflowStep;
   readonly entrySequence: number | undefined;
   readonly evidence: readonly MachineCheckEvidence[] | undefined;
   readonly directiveCheckIds: readonly string[];
   readonly displayCheckId?: (uses: string) => string;
   readonly reviewScope?: TaskReviewScope;
-}): string {
-  if (!isNormalOrTeamLeaderWorkflowStep(input.step)) return '';
+}
+
+export interface MachineCheckReviewResults {
+  readonly text: string;
+  readonly verifiedUpstreamCheckIds: ReadonlySet<string>;
+}
+
+export function prepareMachineCheckReviewResults(input: MachineCheckReviewInput): MachineCheckReviewResults {
+  const verifiedUpstreamCheckIds = new Set<string>();
+  if (!isNormalOrTeamLeaderWorkflowStep(input.step)) return { text: '', verifiedUpstreamCheckIds };
   const promptContext = input.step.internalPromptContext;
   const teamPart = promptContext?.kind === 'team_part' ? promptContext : undefined;
   const directiveChecks = new Set(input.directiveCheckIds);
-  const checkIds = new Set<string>([
-    ...directiveChecks,
+  const boundChecks = [
     ...(input.step.machineChecks?.map((check) => check.uses) ?? []),
     ...(teamPart?.parentMachineCheckIds ?? []),
-  ]);
-  if (checkIds.size === 0) return '';
+  ];
+  const checkIds = new Set([...directiveChecks, ...boundChecks]);
+  if (checkIds.size === 0) return { text: '', verifiedUpstreamCheckIds };
 
   const evidence = input.evidence ?? [];
   const checkIdsByFingerprint = evidence.some(({ artifactCheckId }) => artifactCheckId !== undefined)
@@ -131,9 +139,14 @@ export function renderMachineCheckReviewResults(input: {
     .some((attempts) => checkedSourceFingerprint(attempts.at(-1)) !== undefined);
   const currentFingerprint = hasCheckedSource ? reviewSourceFingerprint(input.reviewScope) : undefined;
   const displayCheckId = input.displayCheckId ?? machineCheckDisplayResolver(input.evidence);
-  const upstreamResults = upstreamAttempts.map(([checkId, attempts]) => summarizeCheck(
-    displayCheckId(checkId), attempts, currentFingerprint,
-  ));
+  const upstreamResults = upstreamAttempts.map(([checkId, attempts]) => {
+    const result = summarizeCheck(displayCheckId(checkId), attempts, currentFingerprint);
+    if (!boundChecks.includes(checkId) && result.verified_current_source === true
+      && result.latest_result?.inputPath !== undefined && result.latest_result.resultPath !== undefined) {
+      verifiedUpstreamCheckIds.add(checkId);
+    }
+    return result;
+  });
   const json = JSON.stringify({
     current_step: currentStep,
     current_entry_sequence: entrySequence ?? null,
@@ -148,5 +161,9 @@ export function renderMachineCheckReviewResults(input: {
       .slice(-MAX_PREVIOUS_RESULTS)
       .map(({ checkId, attempt }) => publicAttempt(displayCheckId(checkId), attempt)),
   }, null, 2);
-  return `<${MACHINE_CHECK_RESULTS_TAG}>\n${json}\n</${MACHINE_CHECK_RESULTS_TAG}>`;
+  return { text: `<${MACHINE_CHECK_RESULTS_TAG}>\n${json}\n</${MACHINE_CHECK_RESULTS_TAG}>`, verifiedUpstreamCheckIds };
+}
+
+export function renderMachineCheckReviewResults(input: MachineCheckReviewInput): string {
+  return prepareMachineCheckReviewResults(input).text;
 }

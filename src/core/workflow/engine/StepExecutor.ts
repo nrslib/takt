@@ -1,6 +1,6 @@
 import { reportInputEntries } from '../../models/workflow-report-input.js';
 import { renderMachineCheckPolicy } from '../machine-checks/directives.js';
-import { machineCheckDisplayResolver } from '../machine-checks/review-results.js';
+import { machineCheckDisplayResolver, prepareMachineCheckReviewResults } from '../machine-checks/review-results.js';
 /**
  * Executes a single workflow step through the 3-phase model.
  *
@@ -1603,13 +1603,27 @@ export class StepExecutor {
       && (parallelRetry === undefined || previousOutput?.beforeReportGateFailed !== true);
     const displayCheckId = this.resolveMachineCheckDisplayId();
     const policyMachineCheckIds = step.policyContents?.flatMap((policy) => policy.machineCheckIds ?? []);
+    const reviewScope = this.deps.getReviewScope();
+    const machineCheckEvidence = this.deps.machineCheckAttempts?.promptEvidence(
+      machineCheckEntry, this.deps.machineCheckEvidence,
+    ) ?? this.deps.machineCheckEvidence;
+    const machineCheckReview = prepareMachineCheckReviewResults({
+      step,
+      entrySequence: machineCheckEntry?.entrySequence,
+      evidence: machineCheckEvidence,
+      reviewScope,
+      displayCheckId,
+      directiveCheckIds: policyMachineCheckIds ?? [],
+    });
     const policySnapshot = this.writeFacetSnapshot(
       'policy',
       step.name,
       stepIteration,
       // Dynamic selection combines the IDs on the first policy, regardless of where the headings appear.
       step.policyContents?.map((policy) => (
-        renderMachineCheckPolicy({ ...policy, machineCheckIds: policyMachineCheckIds }, displayCheckId)
+        renderMachineCheckPolicy(
+          { ...policy, machineCheckIds: policyMachineCheckIds }, displayCheckId, machineCheckReview.verifiedUpstreamCheckIds,
+        )
       )),
       transaction,
     );
@@ -1656,7 +1670,6 @@ export class StepExecutor {
     const resumeReportConsumerKey = buildResumeReportConsumerKeyFromStack(
       this.deps.getCurrentWorkflowStack?.() ?? [],
     );
-    const reviewScope = this.deps.getReviewScope();
     const instruction = new InstructionBuilder(step, {
       task,
       goalSpecificationPaths: this.deps.goalSpecificationPaths,
@@ -1681,10 +1694,7 @@ export class StepExecutor {
       retryNote: this.deps.getRetryNote(),
       prContext: this.deps.getPrContext?.(),
       reviewScope,
-      machineCheckEvidence: this.deps.machineCheckAttempts?.promptEvidence(
-        machineCheckEntry, this.deps.machineCheckEvidence,
-      ) ?? this.deps.machineCheckEvidence,
-      machineCheckEntrySequence: machineCheckEntry?.entrySequence,
+      machineCheckReview,
       machineCheckDisplayId: displayCheckId,
       policyContents: policySnapshot
         ? policySnapshot.content.map((content) => ({
