@@ -144,7 +144,7 @@ it('attaches images to a question discussion while keeping direct answers and se
   c.client.change({ items: [{ kind: 'inquiry', inquiry: {
     target: { goalId: randomUUID(), repositoryDirectory: '/assigned' }, objective: 'Export goal', question,
   } }] });
-  await waitFor(() => expect(c.app.lastFrame()).toContain('Pending questions: 1'));
+  await waitFor(() => expect(c.app.lastFrame()).toContain('Q&A(1)'));
   c.app.stdin.write('\x12');
   await waitFor(() => expect(c.app.lastFrame()).toContain('Export goal'));
   c.app.stdin.write('\x16');

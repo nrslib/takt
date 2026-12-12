@@ -8,6 +8,40 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.80.0] - 2026-12-11
+
+### Added
+
+- Add the experimental Director dashboard to `takt ui`. It shares conversations with the daemon and shows goals, agent activity, inquiries, and response logs. The previous Viewer is available at `/viewer` (#2210, #2226, #2228, #2229, #2234, #2235).
+- Keep multiple goal proposals pending in Director. Open the list with `Ctrl+P` in the TUI or request the proposals in Slack. Each proposal can be discussed and registered independently (#2216).
+- Create several Director goal proposals from one `/make-goal` request by appending instructions that identify the targets (#2227).
+- Choose whether to create a tracking issue in the target repository when registering a goal or Epic from Manager or Director (#2222).
+- Validate a goal proposal with Quint before registration. When configured, a workflow check can replay an approved trace against the implementation (#2217).
+- Assign a GitHub account to each Manager for GitHub operations in a shared daemon. A workspace Manager shares the configured account across its repositories (#2202).
+- Define reusable `machine_checks` for workflow steps. Built-in and custom checks can validate task output or run a configured command, and failed checks can send the step back for another attempt (#2129, #2209).
+
+### Changed
+
+- **BREAKING:** Move `manager.slack.allowed_user_ids` from project configuration to global `~/.takt/config.yaml`. This list applies to all Managers in the daemon. Keep each Manager's Slack channel in the project configuration (#2205).
+- Post Director's ordinary Slack replies as new messages in the configured channel. Acceptance notices and inquiry discussions stay in their original threads (#2197).
+- Update the managed Pi SDK to 1.8.0. Run `takt install pi` to update an existing installation (#2192).
+
+### Fixed
+
+- Show inquiries addressed to people in Director's conversation and display the pending count in the TUI (#2230, #2235).
+- Keep Director and Manager final responses from appearing twice. Clarify operation IDs and waiting notices, and accept goal proposals returned over daemon IPC or relayed to a Manager (#2188, #2190, #2191, #2193).
+- Keep worker requests responsive while restoring reports from the previous run during task resume (#2198, #2211).
+- Let the report phase read existing verification records. Record a sanitized diagnostic when a provider fails during report generation (#2196, #2158).
+- Allow Copilot CLI to receive multiline prompts on Windows and give Claude SDK more time to complete its CLI startup check (#2207, #2208).
+- Include the running TAKT version in error messages and keep operating-system notification messages on one line (#2160, #2219).
+- Apply the same path comparison rules to differently cased Windows paths when checking MCP access, and write lock ownership before publishing the lock file (#2161, #2165).
+- Ask implementation agents to verify configured value selection and preserve existing behavior where the task does not change it (#2194).
+
+### Internal
+
+- Share TUI shortcut rendering between Director and Manager. Document the Web UI component layout (#2231, #2214).
+- Run the test container as a non-root user and remove outdated design and evaluation artifacts (#2178, #2195).
+
 ## [0.79.0] - 2026-12-05
 
 ### Added

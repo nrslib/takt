@@ -470,11 +470,10 @@ director:
   description: "director の会話 TUI を開きます"
   humanInquiryReminder: "回答をお待ちしています。Web の Inbox または Director の TUI（Ctrl+R）から回答してください。"
   standaloneInquiryReminder: "回答をお待ちしています。Web の Inbox または担当 Manager の TUI（Ctrl+R）から回答してください。"
-  pendingQuestions: "未回答の質問: {count}"
   author: "Director"
   managerAuthor: "Manager"
-  inputHint: "Enter 送信  Ctrl+P ゴール案  Ctrl+R 問合  Ctrl+G ゴール  Ctrl+L Mgr  Ctrl+O 履歴  Ctrl+C 終了"
-  compactInputHint: "↵ 送信  ^P 案  ^R 問合  ^G ゴール  ^L Mgr  ^O 履歴  ^C 終了"
+  inputHint: "Enter 送信  Ctrl+P ゴール案  Ctrl+R 問合せ{count}  Ctrl+G ゴール  Ctrl+L Mgr  Ctrl+O 履歴  Ctrl+C 終了"
+  compactInputHint: "↵ 送信  ^P 案  ^R 問合せ{count}  ^G ゴール  ^L Mgr  ^O 履歴  ^C 終了"
   proposals:
     title: "ゴール案一覧"
     empty: "承認待ちのゴール案はありません。"

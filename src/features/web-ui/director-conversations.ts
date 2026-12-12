@@ -4,6 +4,7 @@ import { attachmentTitle, proposalHeader } from './director-view-data.js';
 import type { WebOperation } from '../../core/daemon/webOperation.js';
 import type { Socket } from 'node:net';
 import type { AssistantCliOverrides } from '../../core/config/provider-resolution.js';
+import type { ConversationActivity } from '../../shared/types/conversation-activity.js';
 import type { ConversationAssignment } from '../../infra/conversations/schema.js';
 import { conversationId } from '../../infra/conversations/identity.js';
 import { ConversationStateStore } from '../../infra/daemon/conversationStateStore.js';
@@ -30,7 +31,7 @@ async function connectDirectorDaemon(configDirectory: string): Promise<Socket> {
   catch (error) { throw new DirectorDaemonConnectionError(CONNECTION_FAILED, { cause: error }); }
 }
 
-type DirectorSnapshot = ConversationClientSnapshot & { webOperationIds: boolean; quintProposalVerification: boolean; proposalIssueChoice: boolean; proposalDiscussion: boolean; directorGoalDeletion: boolean };
+type DirectorSnapshot = ConversationClientSnapshot & { activity?: ConversationActivity; webOperationIds: boolean; quintProposalVerification: boolean; proposalIssueChoice: boolean; proposalDiscussion: boolean; directorGoalDeletion: boolean };
 
 type ClientEntry = { client: ConversationIpcClient; users: number; timeout?: NodeJS.Timeout; read?: Promise<ConversationClientSnapshot> };
 
@@ -45,7 +46,7 @@ export class DirectorConversations {
       const snapshot = freshness === 'fresh' ? await this.readAfterPending(entry) : await this.readEntry(entry);
       this.confirmAssignment(snapshot, conversationId(assignment));
       const { features } = entry.client;
-      return { ...snapshot, webOperationIds: features?.webOperationIds === true,
+      return { ...snapshot, activity: entry.client.activityFor(snapshot), webOperationIds: features?.webOperationIds === true,
         quintProposalVerification: features?.quintProposalVerification === true, proposalIssueChoice: features?.proposalIssueChoice === true,
         proposalDiscussion: features?.proposalDiscussion === true, directorGoalDeletion: features?.directorGoalDeletion === true };
     });

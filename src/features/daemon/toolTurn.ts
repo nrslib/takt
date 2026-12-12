@@ -23,6 +23,7 @@ export class ToolTurn {
   private readonly active = new Map<string, ActiveTool>();
   private readonly completed: ToolActivityEntry[] = [];
   private readonly values = createBoundedSensitiveValues();
+  private sequence = 0;
 
   constructor(private readonly turn: TurnIdentity) {}
 
@@ -38,6 +39,10 @@ export class ToolTurn {
     if (event.type === 'tool_use') this.values.collect(event.data.input);
     const normalized = toolResultSensitiveValues(this.values);
     const outputs: PortOutput[] = [];
+    const publishStart = (tool: ActiveTool): void => {
+      tool.entry.startSequence ??= ++this.sequence;
+      outputs.push({ kind: 'tool_started', entry: { ...tool.entry } });
+    };
     const publishOutput = (tool: ActiveTool, text: string, safePreview?: string): void => {
       if (tool.outputCount++ >= LIVE_TOOL_OUTPUT_LIMIT) return;
       outputs.push({ kind: 'tool_output', key: tool.entry.key, text,
@@ -54,12 +59,12 @@ export class ToolTurn {
           startedAt: Date.now(), ...(message.transcriptSummaryOnly ? { transcriptSummaryOnly: true } : {}) };
         tool = { entry, redactor: createSensitiveTextStreamRedactor(), terminal: new TerminalTextStream(), outputCount: 0 };
         this.active.set(identity, tool);
-        if (event.type === 'tool_output') outputs.push({ kind: 'tool_started', entry: { ...entry } });
+        if (event.type === 'tool_output') publishStart(tool);
       }
       if (event.type === 'tool_use') {
         tool.entry = { ...tool.entry, tool: sanitizeNormalizedToolResultText(event.data.tool, normalized),
           input: sanitizeSensitiveValueWithKnownValues(event.data.input, normalized) as Record<string, unknown>, association: 'matched' };
-        outputs.push({ kind: 'tool_started', entry: { ...tool.entry } });
+        publishStart(tool);
       } else if (event.type === 'tool_output') {
         const knownValues = [...normalized.values];
         const text = tool.redactor.write(tool.terminal.write(event.data.output), normalized, knownValues);
@@ -73,6 +78,7 @@ export class ToolTurn {
         values.collect(normalized);
         const result = sanitizeNormalizedToolResultText(event.data.content, values);
         const entry: ToolActivityEntry = { ...tool.entry, status: event.data.isError ? 'failure' : 'success', completedAt: Date.now(),
+          completionSequence: ++this.sequence,
           output: result === '' ? limitToolOutput(output, RETAINED_TOOL_OUTPUT_BYTES) : '',
           result: limitToolOutput(result, RETAINED_TOOL_OUTPUT_BYTES) };
         this.active.delete(identity);
