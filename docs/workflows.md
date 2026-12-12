@@ -109,7 +109,7 @@ Section maps are optional. Facets can be referenced directly by bare name (e.g.,
 
 For `policy` and `knowledge`, facets with identical content after `$param` substitution and `include` / `extends` expansion are included only once: the first occurrence is kept, preserving order. This applies regardless of reference names, paths, or whether the content comes from a file or an inline definition. References to the same real path are both retained when their source layers resolve `include` / `extends` differently and produce different content. Repeated `instruction` entries and repeated `{{include:...}}` directives within a facet are preserved.
 
-A policy file may associate its always-present rule body with a check using `{{machine_check:<namespace>/<name>}}` on its own line. The directive expands to the localized review procedure and validates the check ID. Bundled check IDs are validated against the bundled definitions. Custom directives and executable bindings also validate the global and project definitions. Unknown IDs and directives embedded in prose (for example, a sentence containing `{{machine_check:custom/check}}`) fail facet resolution. Only a required PASS with `verified_current_source: true` suppresses duplicate findings for the exact covered syntax; unsupported syntax, NOT RUN, NOT_APPLICABLE, UNKNOWN, advisory FAIL/ERROR, and unresolved exhausted-continue FAIL remain normal review work. Actual structured outcomes are never embedded in the facet: Phase 1 and Phase 2 instructions expose them separately as `Machine check results`, with result/log/summary references. An inline policy string supplied directly in a section map, such as a test fixture, keeps directive examples as literal text. Directive-like text in non-policy facets also stays literal.
+A policy file may associate its always-present rule body with a check using `{{machine_check:<namespace>/<name>}}` on its own line. The directive validates and registers the check ID. A check with guidance in its `check.yaml` supplies its common guidance and the guidance for the languages in the diff. In read-only steps, an upstream required builtin pass with matching sources displays `Machine Checked（id: <namespace>/<name>）` within the verified scope. The reviewer prompt explains how to read the results once under `Machine check results`. Bundled check IDs are validated against the bundled definitions. Custom directives and executable bindings also validate the global and project definitions. Unknown IDs and directives embedded in prose (for example, a sentence containing `{{machine_check:custom/check}}`) fail facet resolution. Only a required PASS with `verified_current_source: true` suppresses duplicate findings for the exact covered syntax; unsupported syntax, NOT RUN, NOT_APPLICABLE, UNKNOWN, advisory FAIL/ERROR, and unresolved exhausted-continue FAIL remain normal review work. Actual structured outcomes are never embedded in the facet: Phase 1 and Phase 2 instructions expose them separately as `Machine check results`, with result/log/summary references. An inline policy string supplied directly in a section map, such as a test fixture, keeps directive examples as literal text. Directive-like text in non-policy facets also stays literal.
 
 ### Workflow-wide rules (`all_steps.rules`)
 
@@ -222,9 +222,37 @@ machine_checks:
 
 The bundled `ai-antipattern/redundant-optional-call` check defaults to `advisory` because it matches syntax and call semantics depend on the callee. The example explicitly opts into `required`. With the default, findings reach Phase 2 and the reviewer without retrying or blocking the transition.
 
-`uses` resolves the same ID from bundled `builtins/checks/`, global `~/.takt/checks/`, or project `.takt/checks/`, recursively. IDs are namespaced lowercase names and must match their `<namespace>/<name>.yaml` path. Only `.yaml` and `.yml` files are definitions; scripts are not loaded as definitions. Unknown IDs, path/name mismatches, duplicate bindings after all overrides, invalid conditions, symlink escapes, and duplicate IDs across any source fail workflow loading; global or project definitions never silently replace another definition. Step fragments may declare `machine_checks`; references and command permission are validated after fragment expansion.
+`uses` resolves the same ID from bundled `builtins/checks/`, global `~/.takt/checks/`, or project `.takt/checks/`, recursively. IDs are namespaced lowercase names and must match `<ID>/check.yaml` or the single-file form `<ID>.yaml` / `<ID>.yml`. Unknown IDs, path/name mismatches, duplicate bindings after all overrides, invalid conditions, symlink escapes, and duplicate IDs across any source fail workflow loading; global or project definitions never silently replace another definition. Step fragments may declare `machine_checks`; references and command permission are validated after fragment expansion.
 
 A project may link its `.takt` directory to another real directory. The `checks/` directory and its entries must remain real directories and files. A checks directory shared by global and project configuration is loaded once.
+
+### Language-specific machine checks
+
+Put the definition for `project/redundant-calls` in `.takt/checks/project/redundant-calls/check.yaml`. A `checks/languages.yaml` maps language names to extensions, for example `python: [.py, .pyi]`. Global and project catalogs can extend the bundled catalog. Duplicate language names and extensions are rejected.
+
+```yaml
+name: project/redundant-calls
+implementations:
+  - languages: [javascript, typescript]
+    executor: {type: builtin, check: redundant_optional_call}
+  - languages: [python]
+    executor: {type: command, interpreter: bash, script: scripts/python/check.sh}
+guidance:
+  en:
+    common: guidance/en/common.md
+    languages: {python: guidance/en/python.md}
+defaults: {scope: task_diff, enforcement: advisory}
+```
+
+The agent gets the common guidance at the start of work plus guidance for languages present in the task diff. Guidance can also cover a language without an executor. In read-only reviews, a matching source fingerprint from a required builtin check replaces only the verified part with `Machine Checked`. Common guidance and guidance for uncovered languages remain available.
+
+Paths to scripts and guidance are relative to `check.yaml` and must refer to real files inside its directory. TAKT passes the script path as an argument to the named interpreter and uses the runtime ProjectRoot as the working directory. The execution bundle captures only the configured script file. A saved bundle can run after the original is changed or removed. Scripts can read project files from the working directory. Node scripts that use `.js` or have no extension retain the source module format. A YAML file referenced by `script` is treated as a script asset and skipped during definition discovery. If the interpreter cannot be started, the result is ERROR. Custom commands require `workflow_machine_checks.custom_scripts: true`.
+
+Languages that share an implementation run together once. Each implementation reads its own files from `input-N.json`, and `result.json` records individual outcomes and inputs under `implementations`. The check shares one attempt count and enforcement policy. An ERROR takes precedence, then FAIL, then PASS if any implementation passed. An empty selection returns NOT_APPLICABLE.
+
+The bundled `ai-antipattern/redundant-optional-call` check uses the JavaScript and TypeScript implementation in `scripts/js/` and the Python implementation in `scripts/python/`. Python files in the task diff require `python3` on the execution environment's PATH. The Python result is included in the evidence and reviews still receive the Python guidance. The check skips files that Git reports as deleted. Unavailable source files and parsing errors produce ERROR and stop a run when the check is required.
+
+### Single-file machine checks
 
 Each external YAML definition has a strict schema:
 

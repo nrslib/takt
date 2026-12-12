@@ -50,6 +50,11 @@ export function createPartStep(step: WorkflowStep, part: PartDefinition): Normal
       ownerStepName: step.name,
       partName: part.id,
       parentMachineCheckIds: step.machineChecks?.map((check) => check.uses),
+      ...(step.machineChecks === undefined ? {} : {
+        parentMachineCheckGuidance: step.machineChecks.flatMap(({ definition }) => (
+          definition.guidance === undefined ? [] : [definition.guidance]
+        )),
+      }),
     },
     description: part.title,
     persona: partPersona,

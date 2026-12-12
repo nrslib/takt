@@ -74,6 +74,7 @@ function toPoolFacetContent(resolved: ResolvedFacetContent): ResolvedFacetConten
     ...(resolved.refName === undefined ? {} : { refName: resolved.refName }),
     ...(resolved.literalContent === undefined ? {} : { literalContent: resolved.literalContent }),
     ...(resolved.machineCheckIds === undefined ? {} : { machineCheckIds: resolved.machineCheckIds }),
+    ...(resolved.machineCheckGuidance === undefined ? {} : { machineCheckGuidance: resolved.machineCheckGuidance }),
   };
 }
 

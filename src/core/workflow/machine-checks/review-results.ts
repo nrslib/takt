@@ -4,7 +4,7 @@ import { sanitizeSensitiveText } from '../../../shared/utils/sensitiveText.js';
 import type { TaskReviewScope } from '../review-scope.js';
 import { sanitizeMachineCheckEvidence } from './evidence.js';
 import { indexMachineCheckIdsByFullFingerprint, isMachineCheckOpaqueId, machineCheckDisplayId, machineCheckEvidenceId, machineCheckOpaqueId } from './attempts.js';
-import { fingerprintRedundantOptionalCallSources } from './redundant-optional-call-sources.js';
+import { fingerprintMachineCheckSources, JAVASCRIPT_SOURCE_EXTENSIONS } from './source-fingerprint.js';
 
 const MAX_PREVIOUS_RESULTS = 20;
 export const MACHINE_CHECK_RESULTS_TAG = 'takt-machine-check-results';
@@ -42,14 +42,15 @@ function checkedSourceFingerprint(attempt: MachineCheckEvidence | undefined): st
   return attempt?.status === 'PASS' && attempt.enforcement === 'required' ? attempt.sourceFingerprint : undefined;
 }
 
-function reviewSourceFingerprint(scope: TaskReviewScope | undefined): string | undefined {
+function reviewSourceFingerprint(scope: TaskReviewScope | undefined, extensions?: readonly string[]): string | undefined {
   if (scope?.kind !== 'collected') return undefined;
   const { source } = scope;
   if (source.kind === 'pull_request' ? source.diffRange === undefined : source.baseRange.kind === 'unresolved') {
     return undefined;
   }
   try {
-    return fingerprintRedundantOptionalCallSources(scope);
+    // Older attempts recorded fingerprints for JS/TS without listing their extensions.
+    return fingerprintMachineCheckSources(scope, extensions === undefined ? JAVASCRIPT_SOURCE_EXTENSIONS : new Set(extensions));
   } catch {
     // Files that cannot be read contribute no proof of current coverage.
     return undefined;
@@ -59,34 +60,46 @@ function reviewSourceFingerprint(scope: TaskReviewScope | undefined): string | u
 function summarizeCheck(checkId: string, attempts: readonly MachineCheckEvidence[], currentFingerprint: string | undefined) {
   const visibleAttempts = attempts.map((attempt) => publicAttempt(checkId, attempt));
   const latest = visibleAttempts.at(-1);
-  const sourceMatches = currentFingerprint !== undefined && currentFingerprint === checkedSourceFingerprint(attempts.at(-1));
+  const lastAttempt = attempts.at(-1);
+  const sourceMatches = currentFingerprint !== undefined && currentFingerprint === checkedSourceFingerprint(lastAttempt);
   return {
     check_id: checkId,
     status: latest?.status ?? 'NOT_RUN',
     attempts: visibleAttempts,
     ...(latest === undefined ? {} : { latest_result: latest }),
     ...(sourceMatches ? { verified_current_source: true } : {}),
+    ...(sourceMatches && lastAttempt?.sourceExtensions !== undefined
+      ? { verified_source_extensions: lastAttempt.sourceExtensions }
+      : {}),
   };
 }
 
-export function renderMachineCheckReviewResults(input: {
+interface MachineCheckReviewInput {
   readonly step: WorkflowStep;
   readonly entrySequence: number | undefined;
   readonly evidence: readonly MachineCheckEvidence[] | undefined;
   readonly directiveCheckIds: readonly string[];
   readonly displayCheckId?: (uses: string) => string;
   readonly reviewScope?: TaskReviewScope;
-}): string {
-  if (!isNormalOrTeamLeaderWorkflowStep(input.step)) return '';
+}
+
+export interface MachineCheckReviewResults {
+  readonly text: string;
+  readonly verifiedUpstreamExtensions: ReadonlyMap<string, readonly string[]>;
+}
+
+export function prepareMachineCheckReviewResults(input: MachineCheckReviewInput): MachineCheckReviewResults {
+  const verifiedUpstreamExtensions = new Map<string, readonly string[]>();
+  if (!isNormalOrTeamLeaderWorkflowStep(input.step)) return { text: '', verifiedUpstreamExtensions };
   const promptContext = input.step.internalPromptContext;
   const teamPart = promptContext?.kind === 'team_part' ? promptContext : undefined;
   const directiveChecks = new Set(input.directiveCheckIds);
-  const checkIds = new Set<string>([
-    ...directiveChecks,
+  const boundChecks = [
     ...(input.step.machineChecks?.map((check) => check.uses) ?? []),
     ...(teamPart?.parentMachineCheckIds ?? []),
-  ]);
-  if (checkIds.size === 0) return '';
+  ];
+  const checkIds = new Set([...directiveChecks, ...boundChecks]);
+  if (checkIds.size === 0) return { text: '', verifiedUpstreamExtensions };
 
   const evidence = input.evidence ?? [];
   const checkIdsByFingerprint = evidence.some(({ artifactCheckId }) => artifactCheckId !== undefined)
@@ -127,20 +140,31 @@ export function renderMachineCheckReviewResults(input: {
       .filter(({ checkId: previousCheckId, attempt }) => previousCheckId === checkId && attempt.entrySequence === sourceEntry)
       .map(({ attempt }) => attempt),
   ] as const);
-  const hasCheckedSource = [...currentAttempts.values(), ...upstreamAttempts.map(([, attempts]) => attempts)]
-    .some((attempts) => checkedSourceFingerprint(attempts.at(-1)) !== undefined);
-  const currentFingerprint = hasCheckedSource ? reviewSourceFingerprint(input.reviewScope) : undefined;
+  const fingerprints = new Map<string, string | undefined>();
+  const fingerprintFor = (attempt: MachineCheckEvidence | undefined): string | undefined => {
+    if (checkedSourceFingerprint(attempt) === undefined) return undefined;
+    const key = JSON.stringify(attempt?.sourceExtensions ?? null);
+    if (!fingerprints.has(key)) fingerprints.set(key, reviewSourceFingerprint(input.reviewScope, attempt?.sourceExtensions));
+    return fingerprints.get(key);
+  };
   const displayCheckId = input.displayCheckId ?? machineCheckDisplayResolver(input.evidence);
-  const upstreamResults = upstreamAttempts.map(([checkId, attempts]) => summarizeCheck(
-    displayCheckId(checkId), attempts, currentFingerprint,
-  ));
+  const upstreamResults = upstreamAttempts.map(([checkId, attempts]) => {
+    const latest = attempts.at(-1);
+    const result = summarizeCheck(displayCheckId(checkId), attempts, fingerprintFor(latest));
+    if (input.step.edit === false && !boundChecks.includes(checkId) && result.verified_current_source === true
+      && result.latest_result?.inputPath !== undefined && result.latest_result.resultPath !== undefined) {
+      const extensions = latest?.sourceExtensions;
+      if (extensions !== undefined) verifiedUpstreamExtensions.set(checkId, extensions);
+    }
+    return result;
+  });
   const json = JSON.stringify({
     current_step: currentStep,
     current_entry_sequence: entrySequence ?? null,
     current_results: [...checkIds].map((checkId) => summarizeCheck(
       displayCheckId(checkId),
       currentAttempts.get(checkId) ?? [],
-      currentFingerprint,
+      fingerprintFor(currentAttempts.get(checkId)?.at(-1)),
     )),
     ...(upstreamResults.length === 0 ? {} : { upstream_results: upstreamResults }),
     previous_results: previousAttempts
@@ -148,5 +172,12 @@ export function renderMachineCheckReviewResults(input: {
       .slice(-MAX_PREVIOUS_RESULTS)
       .map(({ checkId, attempt }) => publicAttempt(displayCheckId(checkId), attempt)),
   }, null, 2);
-  return `<${MACHINE_CHECK_RESULTS_TAG}>\n${json}\n</${MACHINE_CHECK_RESULTS_TAG}>`;
+  return {
+    text: `<${MACHINE_CHECK_RESULTS_TAG}>\n${json}\n</${MACHINE_CHECK_RESULTS_TAG}>`,
+    verifiedUpstreamExtensions,
+  };
+}
+
+export function renderMachineCheckReviewResults(input: MachineCheckReviewInput): string {
+  return prepareMachineCheckReviewResults(input).text;
 }

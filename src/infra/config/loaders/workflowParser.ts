@@ -146,7 +146,7 @@ export function normalizeWorkflowConfig(
     customCommandsAllowed: workflowMachineChecksPolicy?.customScripts === true,
   });
   const assertMachineCheckExists = (uses: string) => machineCheckRegistry.assertDirectiveAllowed(uses);
-  const machineCheckContext = { lang: context?.lang ?? 'en', assertMachineCheckExists };
+  const machineCheckContext = { assertMachineCheckExists };
   const facetContext: FacetResolutionContext | undefined = context === undefined
     ? undefined
     : { ...context, assertMachineCheckExists };

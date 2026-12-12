@@ -12,6 +12,9 @@
     "noEmit": true,
     "rootDir": "."
   },
+  "files": [
+    "builtins/checks/ai-antipattern/redundant-optional-call/scripts/js/check.mjs"
+  ],
   "include": [
     "e2e/helpers/managed-sdk-setup.ts",
     "e2e/specs/daemon.e2e.ts",

@@ -5,30 +5,21 @@ import { isRealPathInside } from '../../../shared/utils/index.js';
 import { lstatOrUndefined } from '../../../shared/utils/private-path-identity.js';
 import { readTaskReviewScopeDeletedPaths, type TaskReviewScope } from '../review-scope.js';
 
-type ScriptKind = 'JS' | 'JSX' | 'TS' | 'TSX';
+export const JAVASCRIPT_SOURCE_EXTENSIONS: ReadonlySet<string> = new Set([
+  '.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts',
+]);
 
-const SCRIPT_KINDS: Readonly<Record<string, ScriptKind | undefined>> = {
-  '.js': 'JS',
-  '.jsx': 'JSX',
-  '.mjs': 'JS',
-  '.cjs': 'JS',
-  '.ts': 'TS',
-  '.tsx': 'TSX',
-  '.mts': 'TS',
-  '.cts': 'TS',
-};
-
-export function fingerprintRedundantOptionalCallSources(
+export function fingerprintMachineCheckSources(
   scope: Extract<TaskReviewScope, { kind: 'collected' }>,
-  inspect?: (path: string, contents: Buffer, kind: ScriptKind) => void,
+  sourceExtensions: ReadonlySet<string>,
+  inspect?: (path: string, contents: Buffer) => void,
 ): string | undefined {
   const { repositoryRoot, paths } = scope;
   const hash = createHash('sha256').update(JSON.stringify(repositoryRoot));
   let hasSource = false;
   let deletedPaths: ReadonlySet<string> | undefined;
   for (const changedFile of paths) {
-    const scriptKind = SCRIPT_KINDS[extname(changedFile)];
-    if (scriptKind === undefined) continue;
+    if (!sourceExtensions.has(extname(changedFile))) continue;
     const sourcePath = resolve(repositoryRoot, changedFile);
     let canonicalPath: string;
     try {
@@ -50,7 +41,7 @@ export function fingerprintRedundantOptionalCallSources(
     const contents = readFileSync(canonicalPath);
     hash.update(JSON.stringify([changedFile, contents.length])).update(contents);
     hasSource = true;
-    inspect?.(changedFile, contents, scriptKind);
+    inspect?.(changedFile, contents);
   }
   return hasSource ? hash.digest('hex') : undefined;
 }
