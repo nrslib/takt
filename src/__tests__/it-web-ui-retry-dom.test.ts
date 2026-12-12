@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
@@ -777,6 +777,358 @@ describe('Web UI Retry 本番 DOM 経路', () => {
   const browserRegressionTest = process.env.CI === undefined
     ? it.skipIf(browserExecutablePath() === undefined)
     : it;
+
+  browserRegressionTest('reflects a settings field edit in the adjacent YAML pane before saving', async () => {
+    const executablePath = browserExecutablePath();
+    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
+    const directory = mkdtempSync(join(tmpdir(), 'takt-browser-settings-'));
+    const path = join(directory, 'config.yaml');
+    const original = 'language: ja  # the display language\n';
+    let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+    let browser: Browser | undefined;
+    try {
+      writeFileSync(path, original);
+      server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
+      const origin = await listenWebUiServer(server, 0);
+      browser = await chromium.launch({ executablePath, headless: true });
+      const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+      page.setDefaultTimeout(10_000);
+      await page.goto(origin);
+      await page.getByRole('button', { name: '設定', exact: true }).click();
+      const fields = page.getByRole('region', { name: '設定項目', exact: true });
+      const yaml = page.getByRole('region', { name: 'YAML', exact: true });
+      const language = fields.getByRole('combobox', { name: 'language', exact: true });
+      await language.waitFor();
+      const left = (await fields.boundingBox())!;
+      const right = (await yaml.boundingBox())!;
+      expect(left.x).toBeLessThan(right.x);
+      expect(left.y).toBeCloseTo(right.y, 0);
+
+      await language.selectOption({ label: 'en' });
+      const changed = yaml.getByLabel('YAML プレビュー').locator('[data-active][data-modified] code');
+      expect(await changed.textContent()).toBe('language: "en"  # the display language');
+      expect(readFileSync(path, 'utf8')).toBe(original);
+
+      await page.getByRole('button', { name: '保存', exact: true }).click();
+      await page.getByRole('status').getByText('保存しました。', { exact: true }).waitFor();
+      expect(readFileSync(path, 'utf8')).toBe('language: "en"  # the display language\n');
+    } finally {
+      await closeBrowserFixture(browser, server);
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  browserRegressionTest('preserves the selected project and draft when its directory becomes unavailable', async () => {
+    const executablePath = browserExecutablePath();
+    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
+    const directory = mkdtempSync(join(tmpdir(), 'takt-browser-settings-'));
+    const projectDirectory = join(directory, 'example-project');
+    const offlineDirectory = join(directory, 'offline-project');
+    let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+    let browser: Browser | undefined;
+    try {
+      mkdirSync(join(projectDirectory, '.takt'), { recursive: true });
+      writeFileSync(join(projectDirectory, '.takt', 'config.yaml'), 'concurrency: 2\n');
+      const project = await registerProject({ globalConfigDirectory: directory, projectDirectory, command: 'ui' });
+      server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
+      const origin = await listenWebUiServer(server, 0);
+      browser = await chromium.launch({ executablePath, headless: true });
+      const page = await browser.newPage();
+      page.setDefaultTimeout(10_000);
+      await page.goto(origin);
+      const settings = page.getByRole('button', { name: '設定', exact: true });
+      const agents = page.getByRole('button', { name: 'Agents', exact: true });
+      const scope = page.getByLabel('設定の対象', { exact: true });
+      const concurrency = page.getByRole('region', { name: '設定項目', exact: true }).getByLabel('concurrency', { exact: true });
+      const save = page.getByRole('button', { name: '保存', exact: true });
+      await settings.click();
+      await scope.selectOption(project.id);
+      await concurrency.fill('4');
+      await agents.click();
+      renameSync(projectDirectory, offlineDirectory);
+      await settings.click();
+      await page.getByRole('alert').getByText('このプロジェクトの設定は現在保存できません。').waitFor();
+      expect(await scope.inputValue()).toBe(project.id);
+      expect(await scope.locator('option:checked').textContent()).toBe('example-project（利用不可）');
+      expect(await concurrency.inputValue()).toBe('4');
+      expect(await save.isDisabled()).toBe(true);
+      expect(readFileSync(join(offlineDirectory, '.takt', 'config.yaml'), 'utf8')).toBe('concurrency: 2\n');
+
+      await scope.selectOption('');
+      const confirmation = page.getByRole('dialog', { name: '未保存の変更があります', exact: true });
+      await confirmation.waitFor();
+      expect(await scope.inputValue()).toBe(project.id);
+      await confirmation.getByRole('button', { name: 'キャンセル', exact: true }).click();
+      expect(await scope.evaluate((element) => element === document.activeElement)).toBe(true);
+      await agents.click();
+      renameSync(offlineDirectory, projectDirectory);
+      await settings.click();
+      await page.getByRole('alert').getByText('このプロジェクトの設定は現在保存できません。').waitFor({ state: 'hidden' });
+      expect(await concurrency.inputValue()).toBe('4');
+      await save.click();
+      await page.getByRole('status').getByText('保存しました。', { exact: true }).waitFor();
+      expect(readFileSync(join(projectDirectory, '.takt', 'config.yaml'), 'utf8')).toBe('concurrency: 4\n');
+    } finally {
+      await closeBrowserFixture(browser, server);
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  browserRegressionTest('keeps the current target and YAML until discarding a settings draft', async () => {
+    const executablePath = browserExecutablePath();
+    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
+    const directory = mkdtempSync(join(tmpdir(), 'takt-browser-settings-'));
+    const path = join(directory, 'config.yaml');
+    const original = 'concurrency: 2\n';
+    let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+    let browser: Browser | undefined;
+    try {
+      writeFileSync(path, original);
+      server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
+      const origin = await listenWebUiServer(server, 0);
+      browser = await chromium.launch({ executablePath, headless: true });
+      const page = await browser.newPage();
+      page.setDefaultTimeout(10_000);
+      await page.goto(origin);
+      await page.getByRole('button', { name: '設定', exact: true }).click();
+      const fields = page.getByRole('region', { name: '設定項目', exact: true });
+      const concurrency = fields.getByLabel('concurrency', { exact: true });
+      const config = page.getByRole('button', { name: 'config.yaml', exact: true });
+      const runtime = page.getByRole('button', { name: 'runtime.yaml', exact: true });
+      const confirmation = page.getByRole('dialog', { name: '未保存の変更があります', exact: true });
+      await concurrency.fill('4');
+      await runtime.click();
+      await confirmation.waitFor();
+      expect(await config.getAttribute('aria-pressed')).toBe('true');
+      expect(await concurrency.inputValue()).toBe('4');
+      await page.keyboard.press('Escape');
+      await confirmation.waitFor({ state: 'hidden' });
+      expect(await runtime.evaluate((element) => element === document.activeElement)).toBe(true);
+      expect(await concurrency.inputValue()).toBe('4');
+
+      await runtime.click();
+      await confirmation.getByRole('button', { name: '破棄して切り替える', exact: true }).click();
+      await fields.getByRole('button', { name: 'version を追加', exact: true }).waitFor();
+      expect(await runtime.getAttribute('aria-pressed')).toBe('true');
+      await config.click();
+      await concurrency.waitFor();
+      expect(await concurrency.inputValue()).toBe('2');
+      expect(readFileSync(path, 'utf8')).toBe(original);
+    } finally {
+      await closeBrowserFixture(browser, server);
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  browserRegressionTest('adds required and complex runtime settings through the catalog and removes a value', async () => {
+    const executablePath = browserExecutablePath();
+    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
+    const directory = mkdtempSync(join(tmpdir(), 'takt-browser-settings-'));
+    const path = join(directory, 'runtime.yaml');
+    const header = '---\r\n# runtime notes\r\n';
+    const footer = '... # end notes\r\n';
+    let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+    let browser: Browser | undefined;
+    try {
+      writeFileSync(path, header + footer);
+      server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
+      const origin = await listenWebUiServer(server, 0);
+      browser = await chromium.launch({ executablePath, headless: true });
+      const page = await browser.newPage();
+      page.setDefaultTimeout(10_000);
+      await page.goto(origin);
+      await page.getByRole('button', { name: '設定', exact: true }).click();
+      await page.getByRole('button', { name: 'runtime.yaml', exact: true }).click();
+      const fields = page.getByRole('region', { name: '設定項目', exact: true });
+      const save = page.getByRole('button', { name: '保存', exact: true });
+      const saved = page.getByRole('status').getByText('保存しました。', { exact: true });
+      await fields.getByRole('button', { name: 'version を追加', exact: true }).click();
+      const version = page.getByRole('dialog', { name: 'version を追加', exact: true });
+      await version.getByRole('combobox', { name: '値', exact: true }).selectOption({ label: '1' });
+      await version.getByRole('button', { name: '適用', exact: true }).click();
+      await fields.getByText('未設定の項目を追加', { exact: true }).click();
+      await fields.getByRole('searchbox', { name: '未設定の項目を検索', exact: true }).fill('companion');
+      await fields.getByRole('button', { name: 'companion を追加', exact: true }).click();
+      const companion = page.getByRole('dialog', { name: 'companion を追加', exact: true });
+      await companion.getByRole('textbox', { name: '項目の YAML', exact: true }).fill('companion:\n  enabled: false  # keep this note\n');
+      await companion.getByRole('button', { name: '適用', exact: true }).click();
+      await save.click();
+      await saved.waitFor();
+      expect(readFileSync(path, 'utf8')).toBe(header + 'version: 1\r\ncompanion:\r\n  enabled: false  # keep this note\r\n' + footer);
+
+      await fields.getByLabel('companion の操作', { exact: true }).click();
+      await fields.getByRole('button', { name: '設定から削除', exact: true }).click();
+      await save.click();
+      await saved.waitFor();
+      expect(readFileSync(path, 'utf8')).toBe(header + 'version: 1\r\n' + footer);
+
+      await fields.getByLabel('version の操作', { exact: true }).click();
+      await fields.getByRole('button', { name: '設定から削除', exact: true }).click();
+      await save.click();
+      await saved.waitFor();
+      expect(readFileSync(path, 'utf8')).toBe(header + footer);
+    } finally {
+      await closeBrowserFixture(browser, server);
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  browserRegressionTest.each(['', '  '])('preserves the YAML BOM, neighboring keys and comments at indentation %j', async (indent) => {
+    const executablePath = browserExecutablePath();
+    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
+    const directory = mkdtempSync(join(tmpdir(), 'takt-browser-settings-'));
+    const path = join(directory, 'config.yaml');
+    const prefix = indent === '' ? '\uFEFF' : '\uFEFF---\r\n';
+    const rootLines = (...lines: string[]) => lines.map((line) => `${indent}${line}\r\n`).join('');
+    const managerLines = ['manager:', '  auto_run: true', '  # manager trailing comment'];
+    const manager = rootLines(...managerLines);
+    const baseBranch = '\r\n' + rootLines('# Base branch rationale') + '\r\n' + rootLines('base_branch: main');
+    const footer = '... # end notes\r\n';
+    let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+    let browser: Browser | undefined;
+    try {
+      writeFileSync(path, prefix + rootLines('language: ja') + manager + baseBranch + footer);
+      server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
+      const origin = await listenWebUiServer(server, 0);
+      browser = await chromium.launch({ executablePath, headless: true });
+      const page = await browser.newPage();
+      page.setDefaultTimeout(10_000);
+      await page.goto(origin);
+      await page.getByRole('button', { name: '設定', exact: true }).click();
+      const fields = page.getByRole('region', { name: '設定項目', exact: true });
+      const save = page.getByRole('button', { name: '保存', exact: true });
+      const saved = page.getByRole('status').getByText('保存しました。', { exact: true });
+      await fields.getByText('未設定の項目を追加', { exact: true }).click();
+      const search = fields.getByRole('searchbox', { name: '未設定の項目を検索', exact: true });
+      await search.fill('AI');
+      await fields.getByRole('button', { name: 'model を追加', exact: true }).waitFor();
+      await search.fill('concurrency');
+      await fields.getByRole('button', { name: 'concurrency を追加', exact: true }).click();
+      const adding = page.getByRole('dialog', { name: 'concurrency を追加', exact: true });
+      await adding.getByText('同時に実行できるタスクの上限です。', { exact: false }).waitFor();
+      await adding.getByText('既定値', { exact: true }).locator('..').getByText('1', { exact: true }).waitFor();
+      await adding.getByText('concurrency: 2', { exact: true }).waitFor();
+      await adding.getByRole('spinbutton', { name: '値', exact: true }).fill('2');
+      await adding.getByRole('button', { name: '適用', exact: true }).click();
+      const hint = fields.getByLabel('concurrency の説明', { exact: true });
+      expect(await hint.getAttribute('title')).toContain('同時に実行できるタスクの上限');
+      await page.setViewportSize({ width: 850, height: 800 });
+      await hint.focus();
+      await hint.press('Enter');
+      const tooltip = fields.getByText('同時に実行できるタスクの上限です。', { exact: false });
+      await tooltip.waitFor();
+      const row = fields.locator('.settings-yaml-configured').filter({ has: page.getByLabel('concurrency の説明', { exact: true }) });
+      const rowBounds = await row.boundingBox();
+      const tooltipBounds = await tooltip.boundingBox();
+      if (rowBounds === null || tooltipBounds === null) throw new Error('Expected the settings hint and row to be visible');
+      expect(tooltipBounds.x).toBeGreaterThanOrEqual(rowBounds.x);
+      await hint.press('Escape');
+      await page.setViewportSize({ width: 1280, height: 720 });
+      await fields.getByLabel('language の操作', { exact: true }).click();
+      await fields.getByRole('button', { name: '設定から削除', exact: true }).click();
+
+      await fields.getByLabel('manager の操作', { exact: true }).click();
+      await fields.getByRole('button', { name: 'YAML を編集', exact: true }).click();
+      const editing = page.getByRole('dialog', { name: 'manager の YAML を編集', exact: true });
+      const fragment = editing.getByRole('textbox', { name: '項目の YAML', exact: true });
+      const scopedManager = managerLines.join('\n') + '\n';
+      expect(await fragment.inputValue()).toBe(scopedManager);
+      await fragment.fill(scopedManager.replace('true', 'false'));
+      await editing.getByRole('button', { name: '適用', exact: true }).click();
+      await save.click();
+      await saved.waitFor();
+      expect(readFileSync(path, 'utf8')).toBe(prefix + manager.replace('true', 'false') + baseBranch + rootLines('concurrency: 2') + footer);
+
+      await fields.getByRole('button', { name: '設定から削除', exact: true }).click();
+      await save.click();
+      await saved.waitFor();
+      expect(readFileSync(path, 'utf8')).toBe(prefix + baseBranch + rootLines('concurrency: 2') + footer);
+    } finally {
+      await closeBrowserFixture(browser, server);
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  browserRegressionTest.each(['inline', 'dialog'])('reloads clean settings and preserves a pending %s edit during the read', async (editMode) => {
+    const executablePath = browserExecutablePath();
+    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
+    const directory = mkdtempSync(join(tmpdir(), 'takt-browser-settings-'));
+    const projectDirectory = join(directory, 'example-project');
+    const globalConfig = join(directory, 'config.yaml');
+    const projectConfig = join(projectDirectory, '.takt', 'config.yaml');
+    let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+    let browser: Browser | undefined;
+    try {
+      mkdirSync(join(projectDirectory, '.takt'), { recursive: true });
+      writeFileSync(globalConfig, 'concurrency: 2\n');
+      writeFileSync(projectConfig, 'task_poll_interval_ms: 120\n');
+      const project = await registerProject({ globalConfigDirectory: directory, projectDirectory, command: 'ui' });
+      server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
+      const origin = await listenWebUiServer(server, 0);
+      browser = await chromium.launch({ executablePath, headless: true });
+      const page = await browser.newPage();
+      page.setDefaultTimeout(10_000);
+      await page.goto(origin);
+      const settings = page.getByRole('button', { name: '設定', exact: true });
+      const agents = page.getByRole('button', { name: 'Agents', exact: true });
+      const scope = page.getByLabel('設定の対象', { exact: true });
+      const fields = page.getByRole('region', { name: '設定項目', exact: true });
+      const yaml = page.getByRole('region', { name: 'YAML', exact: true });
+      const interval = fields.getByLabel('task_poll_interval_ms', { exact: true });
+      await settings.click();
+      await scope.selectOption(project.id);
+      await fields.getByText('並列実行数の適用値 2', { exact: true }).waitFor();
+
+      await agents.click();
+      writeFileSync(projectConfig, 'task_poll_interval_ms: 150\n');
+      await settings.click();
+      await yaml.getByText('task_poll_interval_ms: 150', { exact: true }).waitFor();
+      expect(await interval.inputValue()).toBe('150');
+
+      await agents.click();
+      writeFileSync(globalConfig, 'concurrency: 3\n');
+      await settings.click();
+      await fields.getByText('並列実行数の適用値 3', { exact: true }).waitFor();
+      expect(await interval.inputValue()).toBe('150');
+
+      await agents.click();
+      writeFileSync(projectConfig, 'task_poll_interval_ms: 200\n');
+      const gate = deferResponse();
+      await page.route('**/api/settings/yaml?*', async (route) => {
+        await gate.promise;
+        if (route.request().failure() === null) await route.continue();
+      }, { times: 1 });
+      const opening = page.waitForRequest((request) => new URL(request.url()).pathname === '/api/settings/yaml');
+      try {
+        await settings.click();
+        const request = await opening;
+        const cancelled = page.waitForEvent('requestfailed', { predicate: (failed) => failed === request });
+        if (editMode === 'inline') {
+          await interval.fill('180');
+          await cancelled;
+        } else {
+          await fields.getByLabel('task_poll_interval_ms の操作', { exact: true }).click();
+          await fields.getByRole('button', { name: 'YAML を編集', exact: true }).click();
+          await cancelled;
+          gate.release();
+          const dialog = page.getByRole('dialog', { name: 'task_poll_interval_ms の YAML を編集', exact: true });
+          const fragment = dialog.getByRole('textbox', { name: '項目の YAML', exact: true });
+          expect(await fragment.inputValue()).toContain('task_poll_interval_ms: 150');
+          await fragment.fill('task_poll_interval_ms: 180\n');
+          await dialog.getByRole('button', { name: '適用', exact: true }).click();
+        }
+        await yaml.getByText('task_poll_interval_ms: 180', { exact: true }).waitFor();
+        await page.getByRole('button', { name: '保存', exact: true }).click();
+        await page.getByRole('alert').getByText('開いたあとにファイルが変更されました。読み直してから保存してください。').waitFor();
+        expect(readFileSync(projectConfig, 'utf8')).toBe('task_poll_interval_ms: 200\n');
+      } finally {
+        gate.release();
+      }
+    } finally {
+      await closeBrowserFixture(browser, server);
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
 
   browserRegressionTest(
     'preserves Markdown rendering and literal line breaks in the rendered browser',
