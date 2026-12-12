@@ -807,6 +807,18 @@ it.each(['paused', 'aborted', 'unreadable goal'] as const)('keeps %s distinct fr
   expect(readManagerEvents(cwd)).toEqual([]);
 });
 
+it('does not reserve a goal slot for an unrelated pending-recovery run', async () => {
+  await saveProjectConcurrency(cwd, 1, join(getGlobalConfigDir(), 'web-ui'), new AbortController().signal);
+  const manual = new TaskRunner(cwd);
+  const previous = manual.addTask('manual work');
+  expect(manual.claimTask(previous.name, 'manual').kind).toBe('claimed');
+  const task = runner.addTask('goal work', { goal_id: goalRecord().id });
+  doubles.execute.mockResolvedValue({ completion: { success: true, interrupted: false }, runSlug: 'goal-run' });
+  expect(await runtime.start(task.name, 'builtin')).toEqual({ kind: 'started' });
+  await vi.waitFor(() => expect(finished).toHaveBeenCalledExactlyOnceWith(task.name));
+  expect(manual.listTaskStateItems().find(({ name }) => name === previous.name)?.status).toBe('running');
+});
+
 it('only claims the selected task and saves the worker with the execution identity', async () => {
   const first = runner.addTask('first', { goal_id: goalRecord().id });
   const selected = runner.addTask('selected', { goal_id: goalRecord().id });

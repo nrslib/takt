@@ -52,9 +52,9 @@ export class RemoteTaskLifecycle {
     return this.store.read().tasks.flatMap((task) => { const record = remoteRecord(task); return record === undefined ? [] : [record]; });
   }
 
-  async request(request: RemoteProjectRequest, concurrency: number, deadlineAt?: number): Promise<RemoteProjectReply | { kind: 'unreadable'; taskName: string }> {
+  async request(request: RemoteProjectRequest, resolveConcurrency: () => number, deadlineAt?: number): Promise<RemoteProjectReply | { kind: 'unreadable'; taskName: string }> {
     const startedAt = performance.now();
-    if (request.kind === 'claim') return this.claim(request, concurrency, deadlineAt);
+    if (request.kind === 'claim') return this.claim(request, resolveConcurrency, deadlineAt);
     if (request.kind === 'execution') return this.execution(request);
     if (request.kind === 'retry-state' || request.kind === 'cleanup') {
       let updated: RemoteTaskRecord | null = null;
@@ -220,7 +220,7 @@ export class RemoteTaskLifecycle {
     return { kind: 'execution', response: { kind: 'record', acknowledgedSequence } };
   }
 
-  private async claim(request: Extract<RemoteProjectRequest, { kind: 'claim' }>, concurrency: number,
+  private async claim(request: Extract<RemoteProjectRequest, { kind: 'claim' }>, resolveConcurrency: () => number,
     deadlineAt: number | undefined): Promise<RemoteProjectReply | { kind: 'unreadable'; taskName: string }> {
     const origin = await this.origin();
     if (origin === undefined) return { kind: 'claim', assignment: null };
@@ -248,7 +248,7 @@ export class RemoteTaskLifecycle {
       const task = current.tasks.find((task) => task.name === request.taskName);
       if (task?.status !== 'pending' || task.goal_id !== record.goal_id || task.deletion !== undefined || task.merge_task === true
         || resumesLocalRun(task)
-        || current.tasks.filter((task) => task.status === 'running').length >= concurrency) return undefined;
+        || current.tasks.filter((task) => task.status === 'running' && task.goal_id !== undefined).length >= resolveConcurrency()) return undefined;
       const currentGoal = new GoalStore(this.cwd).getSync(task.goal_id!);
       if (isGoalPaused(currentGoal) || currentGoal.executionStatus === 'aborted') return undefined;
       try { resolveTaskContent(this.cwd, task); }

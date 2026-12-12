@@ -189,9 +189,7 @@ export class BuiltinProjectRuntime implements WorkerProject {
       }
     }
     try {
-      this.config ??= this.resolveConfig();
-      const concurrency = request.kind === 'claim' ? this.refreshConcurrency() : this.config.concurrency;
-      const result = await this.remoteTasks.request(request, concurrency, deadlineAt);
+      const result = await this.remoteTasks.request(request, () => this.refreshConcurrency(), deadlineAt);
       if (result.kind === 'unreadable') {
         this.saveCompletion(this.runner.failUnreadableGoalTask(result.taskName));
         return { kind: 'claim', assignment: null };

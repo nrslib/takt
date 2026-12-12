@@ -115,7 +115,9 @@ it('uses the project lock for a remote claim without preparing a provider or exe
   try {
     expect(await runtime.remote(request)).toEqual({ kind: 'claim', assignment: null });
     expect(doubles.acquire).toHaveBeenCalledExactlyOnceWith('/project', 'run');
-    expect(doubles.remoteRequest).toHaveBeenCalledExactlyOnceWith(request, 3, undefined);
+    expect(doubles.remoteRequest).toHaveBeenCalledExactlyOnceWith(request, expect.any(Function), undefined);
+    const resolveConcurrency = doubles.remoteRequest.mock.calls[0]![1] as () => number;
+    expect(resolveConcurrency()).toBe(3);
     expect(doubles.preflight).not.toHaveBeenCalled();
     expect(doubles.execute).not.toHaveBeenCalled();
     expect(doubles.release).toHaveBeenCalledOnce();

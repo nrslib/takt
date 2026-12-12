@@ -318,7 +318,8 @@ export class TaskLifecycleService {
 
     const saved = withGoalExecutionLock(this.projectDir, () => this.store.update((current) => {
       const concurrency = selection?.concurrency;
-      if (concurrency !== undefined && current.tasks.filter((task) => task.status === 'running').length >= concurrency) return undefined;
+      if (concurrency !== undefined && current.tasks.filter((task) =>
+        task.status === 'running' && (this.goalTasksOnly !== true || task.goal_id !== undefined)).length >= concurrency) return undefined;
       let remaining = count;
       const goalStore = new GoalStore(this.projectDir);
       const blockedByGoal = new Map<string, boolean>();

@@ -34,6 +34,30 @@ async function fixture(kind: 'repository' | 'daemon' = 'repository', language: '
     command: { kind: 'message', text } });
   return { port, ingress, loadSnapshot, selected, opened, submit, delivery };
 }
+it('declines an image message if admission stops during image preparation', async () => {
+  const f = await fixture();
+  const preparing = gate<void>();
+  const release = gate<void>();
+  const images = vi.spyOn(ManagerImageAttachments.prototype, 'accept').mockImplementationOnce(async (_cwd, _id, _owner, _text, _ids, accept) => {
+    preparing.resolve();
+    await release.promise;
+    return accept();
+  });
+  const submission = f.port.submit({ attachmentId: f.opened.attachmentId, requestId: 'image', speaker: f.selected.speaker,
+    command: { kind: 'message', text: '[Image #1]', imageAttachmentIds: ['11111111-1111-4111-8111-111111111111'] } });
+  try {
+    await preparing.promise;
+    f.port.stopAccepting();
+    release.resolve();
+    await expect(submission).resolves.toMatchObject({ kind: 'error', code: 'shutting_down' });
+    expect(f.ingress.accept).not.toHaveBeenCalled();
+  } finally {
+    release.resolve();
+    images.mockRestore();
+    await f.port.close();
+  }
+});
+
 it('preserves the notification time in the director TUI snapshot without altering diagnostics', async () => {
   const f = await fixture('daemon');
   const snapshot = await f.ingress.snapshot(f.selected.conversationId);

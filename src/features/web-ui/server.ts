@@ -816,26 +816,31 @@ export async function createWebUiServer(options: {
       }
       if (url.pathname.startsWith('/api/settings/')) {
         requireSessionToken(request, sessionToken);
-        const directory = options.globalConfigDirectory;
-        if (method === 'GET' && url.pathname === '/api/settings/projects') {
-          const { projects } = await readProjectRegistry(directory);
-          sendJson(response, 200, { projects: projects.filter(({ available }) => available)
-            .map(({ id, displayName }) => ({ id, name: displayName })) });
-        } else if ((method === 'GET' || method === 'POST') && url.pathname === '/api/settings/concurrency') {
-          const project = await resolveProject(directory, projectIdFromQuery(url));
-          const result = method === 'GET' ? await readDashboardSettings(directory, project.canonicalDirectory)
-            : await saveDashboardSettings(directory, project.canonicalDirectory, await readJsonBody(request, 512));
-          sendJson(response, 200, result);
-        } else if ((method === 'GET' || method === 'POST') && url.pathname === '/api/settings/yaml') {
-          const project = await resolveProject(directory, projectIdFromQuery(url));
-          const result = method === 'GET' ? await readDashboardProjectYaml(project.canonicalDirectory)
-            : await saveDashboardProjectYaml(directory, project.canonicalDirectory, await readJsonBody(request, PROJECT_YAML_REQUEST_BYTE_LIMIT));
-          sendJson(response, 200, result);
-        } else if (method === 'POST' && url.pathname === '/api/settings/daemon/restart') {
-          await readJsonBody(request, 512);
-          sendJson(response, 200, await restartDashboardDaemon(directory));
-        } else {
-          sendJson(response, 404, { error: 'Not found' });
+        try {
+          const directory = options.globalConfigDirectory;
+          if (method === 'GET' && url.pathname === '/api/settings/projects') {
+            const { projects } = await readProjectRegistry(directory);
+            sendJson(response, 200, { projects: projects.filter(({ available }) => available)
+              .map(({ id, displayName }) => ({ id, name: displayName })) });
+          } else if ((method === 'GET' || method === 'POST') && url.pathname === '/api/settings/concurrency') {
+            const project = await resolveProject(directory, projectIdFromQuery(url));
+            const result = method === 'GET' ? await readDashboardSettings(directory, project.canonicalDirectory)
+              : await saveDashboardSettings(directory, project.canonicalDirectory, await readJsonBody(request, 512));
+            sendJson(response, 200, result);
+          } else if ((method === 'GET' || method === 'POST') && url.pathname === '/api/settings/yaml') {
+            const project = await resolveProject(directory, projectIdFromQuery(url));
+            const result = method === 'GET' ? await readDashboardProjectYaml(project.canonicalDirectory)
+              : await saveDashboardProjectYaml(directory, project.canonicalDirectory, await readJsonBody(request, PROJECT_YAML_REQUEST_BYTE_LIMIT));
+            sendJson(response, 200, result);
+          } else if (method === 'POST' && url.pathname === '/api/settings/daemon/restart') {
+            await readJsonBody(request, 512);
+            sendJson(response, 200, await restartDashboardDaemon(directory));
+          } else {
+            sendJson(response, 404, { error: 'Not found' });
+          }
+        } catch (error) {
+          if (error instanceof DashboardSettingsError) throw new HttpError(error.status, error.message);
+          throw error;
         }
         return;
       }
@@ -1225,7 +1230,7 @@ export async function createWebUiServer(options: {
         if (!response.writableEnded && !response.destroyed) response.end();
         return;
       }
-      const httpError = error instanceof DashboardSettingsError ? error : asHttpError(error);
+      const httpError = asHttpError(error);
       sendJson(response, httpError.status, { error: httpError.message });
     }
   });

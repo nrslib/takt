@@ -381,6 +381,7 @@ export async function runDaemon(resident = false): Promise<void> {
     stop();
     try {
       if (daemon !== undefined) {
+        cleanupSucceeded = false;
         await daemon.close();
         cleanupSucceeded = true;
       }
