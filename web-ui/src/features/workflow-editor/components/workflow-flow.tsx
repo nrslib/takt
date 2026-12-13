@@ -66,21 +66,27 @@ function outlinePaths(steps: readonly WorkflowStepOutline[], byName: ReadonlyMap
   return { primary, remaining };
 }
 
-export function WorkflowFlow({ steps, byName, initial, onSelect }: {
+export function WorkflowFlow({ steps, byName, initial, selectedIndex, onSelect }: {
   steps: readonly WorkflowStepOutline[];
   byName: ReadonlyMap<string, WorkflowStepOutline>;
   initial: WorkflowStepOutline | undefined;
+  selectedIndex: number | undefined;
   onSelect: (index: number) => void;
 }) {
   const { primary, remaining } = outlinePaths(steps, byName, initial);
   return <div className="workflow-flow" role="region" aria-label="Workflow のフロー">
-    {primary.length > 0 ? <FlowRows rows={primary} label="開始" onSelect={onSelect} />
+    {primary.length > 0 ? <FlowRows rows={primary} label="開始" selectedIndex={selectedIndex} onSelect={onSelect} />
       : <p className="small">開始ステップを確認してください。</p>}
-    {remaining.length > 0 && <FlowRows rows={remaining} label="ほかのステップ" onSelect={onSelect} />}
+    {remaining.length > 0 && <FlowRows rows={remaining} label="ほかのステップ" selectedIndex={selectedIndex} onSelect={onSelect} />}
   </div>;
 }
 
-function FlowRows({ rows, label, onSelect }: { rows: readonly FlowRow[]; label: string; onSelect: (index: number) => void }) {
+function FlowRows({ rows, label, selectedIndex, onSelect }: {
+  rows: readonly FlowRow[];
+  label: string;
+  selectedIndex: number | undefined;
+  onSelect: (index: number) => void;
+}) {
   return <section className="workflow-flow-group" aria-label={label}>
     <h4>{label}</h4>
     <ol className="workflow-flow-list">
@@ -90,7 +96,8 @@ function FlowRows({ rows, label, onSelect }: { rows: readonly FlowRow[]; label: 
         {row.firstBranch && <span className="workflow-flow-fork" aria-hidden="true" />}
         {row.kind === 'step' ? <>
           {row.condition !== undefined && <span className="workflow-flow-condition">{row.condition}</span>}
-          <button type="button" className="workflow-flow-step" aria-label={`${row.step.title} のステップを開く`} onClick={() => onSelect(row.step.index)}>
+          <button type="button" className="workflow-flow-step" aria-label={`${row.step.title} のステップを開く`}
+            aria-current={row.step.index === selectedIndex ? 'step' : undefined} onClick={() => onSelect(row.step.index)}>
             <strong>{row.step.title}</strong>
             {row.step.call !== undefined && <span className="small">サブ Workflow · {row.step.call}</span>}
             {row.step.parallel && <span className="small">並列</span>}

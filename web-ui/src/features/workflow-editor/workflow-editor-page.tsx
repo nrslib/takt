@@ -6,6 +6,8 @@ import {
 } from '../../../public/api.js';
 import { ModalDialog } from '../../shared/modal-dialog.js';
 import { useWorkflowDraftSteps } from './use-workflow-draft-steps.js';
+import { describeWorkflow, workflowStepKey, type WorkflowOutline } from './workflow-outline.js';
+import { WorkflowFlow } from './components/workflow-flow.js';
 import { WorkflowView } from './components/workflow-view.js';
 import { WorkflowEditChat } from './components/workflow-edit-chat.js';
 import { WorkflowYamlEditor } from './components/workflow-yaml-editor.js';
@@ -44,8 +46,10 @@ export function WorkflowEditorPage({ headingRef, visible }: {
   const [content, setContent] = useState('');
   const [files, setFiles] = useState<readonly string[]>();
   const [name, setName] = useState('');
-  const [yamlEditStart, setYamlEditStart] = useState<string>();
+  const [yamlEditStart, setYamlEditStart] = useState<{ content: string; outline: WorkflowOutline | undefined }>();
   const [step, setStep] = useState<string>();
+  const [stepSelection, setStepSelection] = useState<{ key: string }>();
+  const [yamlJump, setYamlJump] = useState<{ offset: number }>();
   const [fileError, setFileError] = useState('');
   const [projectError, setProjectError] = useState('');
   const [listError, setListError] = useState('');
@@ -67,6 +71,10 @@ export function WorkflowEditorPage({ headingRef, visible }: {
   const canUseFields = document.errors.length === 0 && isMap(document.contents);
   const draftSteps = useWorkflowDraftSteps(document, content, scopeValue, saved?.file,
     visible && canUseFields && !selectedProjectUnavailable);
+  const outline = useMemo(() => describeWorkflow(document, draftSteps.steps), [document, draftSteps.steps]);
+  const flowOutline = outline ?? yamlEditStart?.outline;
+  const selectedStep = flowOutline?.steps.find((item) => workflowStepKey(item, flowOutline.byName) === stepSelection?.key);
+  const activeStep = selectedStep ?? flowOutline?.initial ?? flowOutline?.steps[0];
 
   useEffect(() => {
     if (!visible) return;
@@ -134,6 +142,8 @@ export function WorkflowEditorPage({ headingRef, visible }: {
     setFileError('');
     setContent('');
     setStep(undefined);
+    setStepSelection(undefined);
+    setYamlJump(undefined);
     setYamlEditStart(undefined);
     if (change.kind === 'reload') {
       if (conflict && target?.draft === true) {
@@ -157,22 +167,32 @@ export function WorkflowEditorPage({ headingRef, visible }: {
   }
 
   function toggleYamlEditing() {
+    setYamlJump(undefined);
     if (yamlEditStart === undefined) {
-      setYamlEditStart(content);
+      setYamlEditStart({ content, outline });
     } else {
-      if (content !== yamlEditStart) changeContent(yamlEditStart);
+      if (content !== yamlEditStart.content) changeContent(yamlEditStart.content);
       setYamlEditStart(undefined);
     }
   }
 
   function applyChatProposal(next: string) {
     changeContent(next);
-    if (editingYaml) setYamlEditStart(next);
+    if (editingYaml) setYamlEditStart({ content: next, outline: describeWorkflow(parseDocument(next), undefined) });
   }
 
   function consultStep(next: string | undefined) {
     setStep(next);
     chatInput.current?.focus();
+  }
+
+  function visitStep(index: number) {
+    const item = flowOutline?.steps[index];
+    if (item === undefined || flowOutline === undefined) return;
+    setStepSelection({ key: workflowStepKey(item, flowOutline.byName) });
+    if (editingYaml && outline !== undefined && item.sourceOffset !== undefined) {
+      setYamlJump({ offset: item.sourceOffset });
+    }
   }
 
   async function save() {
@@ -198,60 +218,68 @@ export function WorkflowEditorPage({ headingRef, visible }: {
   }
 
   return <section className="workflow-editor-page" hidden={!visible} aria-labelledby="workflow-editor-heading">
-    <header className="heading workflow-editor-page-heading">
-      <h1 id="workflow-editor-heading" ref={visible ? headingRef : null} tabIndex={-1}>Workflow</h1>
-      <div className="workflow-editor-scope">
-        <label htmlFor="workflow-scope">保存先</label>
-        <select id="workflow-scope" value={scopeValue} disabled={saving} onChange={(event) => {
-          const picker = event.currentTarget;
-          const nextScope = picker.value;
-          const label = picker.selectedOptions.item(0)?.label;
-          picker.value = scopeValue;
-          if (nextScope !== scopeValue && label !== undefined) {
-            requestChange({ kind: 'target', scopeValue: nextScope }, `保存先を ${label} に切り替えますか？`, picker);
-          }
-        }}>
-          <option value="">グローバル</option>
-          {selectedProjectUnavailable && <option value={selectedProject.id} disabled>{selectedProject.name}（利用不可）</option>}
-          {projects !== undefined && projects.length > 0 && <optgroup label="プロジェクト">
-            {projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
-          </optgroup>}
-        </select>
-      </div>
-    </header>
+    <h1 className="sr-only" id="workflow-editor-heading" ref={visible ? headingRef : null} tabIndex={-1}>Workflow</h1>
     <div className="workflow-editor-layout" data-chat={saved !== undefined ? '' : undefined}>
-      <aside className="workflow-editor-files" aria-label="Workflow 一覧">
-        <form className="workflow-new" onSubmit={(event) => {
-          event.preventDefault();
-          const workflowName = name.trim();
-          if (!ready || workflowName === '') return;
-          const file = `${workflowName}.yaml`;
-          const active = event.currentTarget.ownerDocument.activeElement;
-          const trigger = active instanceof HTMLElement && event.currentTarget.contains(active) ? active : newWorkflowButton.current;
-          requestChange({ kind: 'target', target: { file, draft: true }, scopeValue }, `${file} を新規作成しますか？`, trigger);
-        }}>
-          <input aria-label="新しい Workflow の名前" placeholder="Workflow 名" value={name} disabled={saving}
-            onChange={(event) => setName(event.target.value)} />
-          <button type="submit" ref={newWorkflowButton} disabled={!ready || saving || name.trim() === ''}>新規作成</button>
-        </form>
-        {(projectError !== '' || listError !== '') ? <div className="workflow-inline-notice">
-          {projectError !== '' && <p role="alert">{projectError}</p>}
-          {listError !== '' && <p role="alert">{listError}</p>}
-          <button type="button" onClick={reloadList}>再試行</button>
-        </div>
-          : files === undefined ? <p role="status">Workflow を読み込んでいます…</p>
-            : files.length === 0 && <p>この保存先に Workflow はありません。</p>}
-        {files !== undefined && files.length > 0 && <ul>
-          {files.map((file) => {
-            const selected = target?.file === file && !target.draft;
-            return <li key={file}><button type="button" disabled={saving} aria-pressed={selected} onClick={(event) => {
-              if (!selected) {
-                requestChange({ kind: 'target', target: { file, draft: false }, scopeValue }, `${file} を開きますか？`, event.currentTarget);
+      <div className="workflow-editor-sidebar">
+        <aside className="workflow-editor-files" aria-label="Workflow 一覧">
+          <div className="workflow-editor-scope">
+            <label htmlFor="workflow-scope">保存先</label>
+            <select id="workflow-scope" value={scopeValue} disabled={saving} onChange={(event) => {
+              const picker = event.currentTarget;
+              const nextScope = picker.value;
+              const label = picker.selectedOptions.item(0)?.label;
+              picker.value = scopeValue;
+              if (nextScope !== scopeValue && label !== undefined) {
+                requestChange({ kind: 'target', scopeValue: nextScope }, `保存先を ${label} に切り替えますか？`, picker);
               }
-            }}>{file}</button></li>;
-          })}
-        </ul>}
-      </aside>
+            }}>
+              <option value="">グローバル</option>
+              {selectedProjectUnavailable && <option value={selectedProject.id} disabled>{selectedProject.name}（利用不可）</option>}
+              {projects !== undefined && projects.length > 0 && <optgroup label="プロジェクト">
+                {projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
+              </optgroup>}
+            </select>
+          </div>
+          <form className="workflow-new" onSubmit={(event) => {
+            event.preventDefault();
+            const workflowName = name.trim();
+            if (!ready || workflowName === '') return;
+            const file = `${workflowName}.yaml`;
+            const active = event.currentTarget.ownerDocument.activeElement;
+            const trigger = active instanceof HTMLElement && event.currentTarget.contains(active) ? active : newWorkflowButton.current;
+            requestChange({ kind: 'target', target: { file, draft: true }, scopeValue }, `${file} を新規作成しますか？`, trigger);
+          }}>
+            <input aria-label="新しい Workflow の名前" placeholder="Workflow 名" value={name} disabled={saving}
+              onChange={(event) => setName(event.target.value)} />
+            <button type="submit" ref={newWorkflowButton} disabled={!ready || saving || name.trim() === ''}>新規作成</button>
+          </form>
+          {(projectError !== '' || listError !== '') ? <div className="workflow-inline-notice">
+            {projectError !== '' && <p role="alert">{projectError}</p>}
+            {listError !== '' && <p role="alert">{listError}</p>}
+            <button type="button" onClick={reloadList}>再試行</button>
+          </div>
+            : files === undefined ? <p role="status">Workflow を読み込んでいます…</p>
+              : files.length === 0 && <p>この保存先に Workflow はありません。</p>}
+          {files !== undefined && files.length > 0 && <ul>
+            {files.map((file) => {
+              const selected = target?.file === file && !target.draft;
+              return <li key={file}><button type="button" disabled={saving} aria-pressed={selected} onClick={(event) => {
+                if (!selected) {
+                  requestChange({ kind: 'target', target: { file, draft: false }, scopeValue }, `${file} を開きますか？`, event.currentTarget);
+                }
+              }}>{file}</button></li>;
+            })}
+          </ul>}
+        </aside>
+        {saved !== undefined && <div className="workflow-editor-graph">
+          {outline === undefined && flowOutline !== undefined && <p className="small" role="status">編集開始時のフローを表示中</p>}
+          {draftSteps.error !== undefined && <p role="alert">{draftSteps.error}</p>}
+          {flowOutline !== undefined && flowOutline.steps.length > 0
+            ? <WorkflowFlow steps={flowOutline.steps} byName={flowOutline.byName} initial={flowOutline.initial}
+              selectedIndex={activeStep?.index} onSelect={visitStep} />
+            : <p className="small">{flowOutline === undefined ? 'YAML を修正するとフローを表示できます。' : 'ステップはありません。'}</p>}
+        </div>}
+      </div>
       <div className="workflow-editor-body">
         {target === undefined ? <p>Workflow を選ぶか、新規作成してください。</p> : <>
           <header className="workflow-editor-heading">
@@ -273,11 +301,12 @@ export function WorkflowEditorPage({ headingRef, visible }: {
               }}>読み直す</button>}
           </header>
           {saved === undefined && fileError === '' && <p role="status">読み込んでいます…</p>}
-          {saved !== undefined && (!editingYaml && canUseFields
-            ? <WorkflowView document={document} file={target.file} resolvedSteps={draftSteps.steps} error={draftSteps.error} onConsultStep={consultStep} />
+          {saved !== undefined && (!editingYaml && outline !== undefined
+            ? <WorkflowView outline={outline} file={target.file} activeStep={activeStep} selection={stepSelection}
+              onVisit={visitStep} onConsultStep={consultStep} />
             : <>
               {!editingYaml && <p role="status">YAML を修正すると概要を表示できます。</p>}
-              <WorkflowYamlEditor content={content} disabled={saving} readOnly={!editingYaml} onChange={changeContent} />
+              <WorkflowYamlEditor content={content} disabled={saving} readOnly={!editingYaml} jump={yamlJump} onChange={changeContent} />
             </>)}
         </>}
       </div>

@@ -1,55 +1,26 @@
-import { useLayoutEffect, useRef, useState, type Ref } from 'react';
-import { isMap, isScalar, isSeq, type Document } from 'yaml';
-import type { ResolvedWorkflowDraftStep } from '../../../../../src/features/web-ui/workflow-draft-step.js';
-import { describeWorkflowStep, workflowStepsByName, type WorkflowStepOutline } from '../workflow-outline.js';
-import { workflowYamlValue } from '../workflow-yaml-value.js';
-import { WorkflowFlow } from './workflow-flow.js';
+import { useLayoutEffect, useRef, type Ref } from 'react';
+import { isMap, isScalar, isSeq } from 'yaml';
+import type { WorkflowOutline, WorkflowStepOutline } from '../workflow-outline.js';
 
-export function WorkflowView({ document, file, resolvedSteps, error, onConsultStep }: {
-  document: Document;
+export function WorkflowView({ outline, file, activeStep, selection, onVisit, onConsultStep }: {
+  outline: WorkflowOutline;
   file: string;
-  resolvedSteps: readonly ResolvedWorkflowDraftStep[] | undefined;
-  error?: string;
+  activeStep: WorkflowStepOutline | undefined;
+  selection: { key: string } | undefined;
+  onVisit: (index: number) => void;
   onConsultStep: (name: string) => void;
 }) {
-  const [view, setView] = useState<'steps' | 'flow'>('steps');
-  const [selection, setSelection] = useState<{ key: string }>();
-  const cards = useRef(new Map<string, HTMLLIElement>());
+  const card = useRef<HTMLElement>(null);
 
   useLayoutEffect(() => {
-    if (view !== 'steps' || selection === undefined) return;
-    const card = cards.current.get(selection.key);
-    card?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-    card?.focus({ preventScroll: true });
-  }, [selection, view]);
+    if (selection === undefined) return;
+    card.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    card.current?.focus({ preventScroll: true });
+  }, [selection]);
 
-  if (!isMap(document.contents)) return null;
-  const workflow = document.contents;
-  const read = (key: string) => workflowYamlValue(document, workflow.get(key, true));
-  const items = read('steps');
-  const name = read('name');
-  const initialStep = read('initial_step');
-  const maxSteps = read('max_steps');
-  const description = read('description');
-  const extra = workflow.items.filter(({ key }) => !isScalar(key)
-    || !['name', 'description', 'initial_step', 'max_steps', 'steps'].includes(String(key.value)));
+  const { name, initialStep, maxSteps, description, extra, byName } = outline;
   const customName = typeof name === 'string' && name !== file.replace(/\.ya?ml$/iu, '') ? name : undefined;
   const stepLimit = maxSteps === 'infinite' ? '無制限' : typeof maxSteps === 'number' ? `${maxSteps}回` : undefined;
-  const steps = isSeq(items) ? items.items.map((item, index) =>
-    describeWorkflowStep(document, workflowYamlValue(document, item), index, resolvedSteps?.[index])) : [];
-  const byName = workflowStepsByName(steps);
-  const initial = typeof initialStep === 'string' ? byName.get(initialStep) : steps[0];
-
-  function stepKey(step: WorkflowStepOutline) {
-    return step.name !== undefined && byName.has(step.name) ? `name:${step.name}` : `index:${step.index}`;
-  }
-
-  function visitStep(index: number) {
-    const step = steps[index];
-    if (step === undefined) return;
-    setSelection({ key: stepKey(step) });
-    setView('steps');
-  }
   return <div className="workflow-tree">
     {typeof description === 'string' && <p className="workflow-description">{description}</p>}
     {(customName !== undefined || typeof initialStep === 'string' || stepLimit !== undefined) && <dl className="workflow-facts">
@@ -57,23 +28,8 @@ export function WorkflowView({ document, file, resolvedSteps, error, onConsultSt
       {typeof initialStep === 'string' && <div><dt>開始ステップ</dt><dd>{initialStep}</dd></div>}
       {stepLimit !== undefined && <div><dt>ステップ上限</dt><dd>{stepLimit}</dd></div>}
     </dl>}
-    {steps.length > 0 && <section className="workflow-tree" aria-label="ステップとフロー">
-      <div className="scope workflow-view-switch" role="group" aria-label="Workflow の表示">
-        <button type="button" aria-pressed={view === 'steps'} onClick={() => setView('steps')}>ステップ</button>
-        <button type="button" aria-pressed={view === 'flow'} onClick={() => setView('flow')}>フロー</button>
-      </div>
-      {error !== undefined && <p role="alert">{error}</p>}
-      {view === 'steps' ? <ol className="workflow-steps" aria-label="ステップ">
-        {steps.map((step) => {
-          const key = stepKey(step);
-          return <WorkflowStepCard key={key} step={step} byName={byName} onConsult={onConsultStep} onVisit={visitStep}
-            selected={selection?.key === key} cardRef={(card) => {
-              if (card === null) cards.current.delete(key);
-              else cards.current.set(key, card);
-            }} />;
-        })}
-      </ol> : <WorkflowFlow steps={steps} byName={byName} initial={initial} onSelect={visitStep} />}
-    </section>}
+    {activeStep !== undefined && <WorkflowStepCard key={activeStep.index} step={activeStep} byName={byName}
+      onConsult={onConsultStep} onVisit={onVisit} cardRef={card} />}
     {extra.length > 0 && <details className="workflow-field-group">
       <summary>Workflow の設定</summary>
       <div className="workflow-tree">{extra.map(({ key, value }, index) =>
@@ -82,18 +38,17 @@ export function WorkflowView({ document, file, resolvedSteps, error, onConsultSt
   </div>;
 }
 
-function WorkflowStepCard({ step, byName, selected, cardRef, onConsult, onVisit }: {
+function WorkflowStepCard({ step, byName, cardRef, onConsult, onVisit }: {
   step: WorkflowStepOutline;
   byName: ReadonlyMap<string, WorkflowStepOutline>;
-  selected: boolean;
-  cardRef: Ref<HTMLLIElement>;
+  cardRef: Ref<HTMLElement>;
   onConsult: (name: string) => void;
   onVisit: (index: number) => void;
 }) {
   const name = step.name;
-  return <li className="workflow-step-card" tabIndex={-1} ref={cardRef} data-highlighted={selected ? '' : undefined}>
+  return <section className="workflow-step-card" aria-label="ステップの詳細" tabIndex={-1} ref={cardRef}>
     <div className="scope workflow-step-heading">
-      <h4>{step.title}</h4>
+      <h3>{step.title}</h3>
       {name !== undefined && <button type="button" aria-label={`${name} についてAIに相談`} onClick={() => onConsult(name)}>AIに相談</button>}
     </div>
     {step.description !== undefined && <p className="workflow-description">{step.description}</p>}
@@ -112,7 +67,7 @@ function WorkflowStepCard({ step, byName, selected, cardRef, onConsult, onVisit 
       <div className="workflow-tree">{step.fields.map(({ label, value }, index) =>
         <WorkflowValue key={index} label={label} value={value} />)}</div>
     </details>}
-  </li>;
+  </section>;
 }
 
 function WorkflowValue({ label, value }: { label: string; value: unknown }) {

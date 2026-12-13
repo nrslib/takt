@@ -803,8 +803,8 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await page.getByRole('button', { name: 'Workflow', exact: true }).click();
       const configuration = page.getByRole('group', { name: '設定', exact: true });
       expect(await configuration.getByRole('button').allTextContents()).toEqual(['Workflow', '設定']);
-      const workflowHeader = page.locator('header').filter({ has: page.getByRole('heading', { name: 'Workflow', exact: true }) });
-      const picker = workflowHeader.getByRole('combobox', { name: '保存先', exact: true });
+      const picker = page.getByRole('complementary', { name: 'Workflow 一覧', exact: true })
+        .getByRole('combobox', { name: '保存先', exact: true });
       const alpha = page.getByRole('button', { name: 'alpha.yaml', exact: true });
       const beta = page.getByRole('button', { name: 'beta.yaml', exact: true });
       const editYaml = page.getByRole('button', { name: 'YAML を編集', exact: true });
@@ -1142,7 +1142,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       const gutter = page.locator('.workflow-yaml-gutter pre');
       const editorBounds = await yaml.boundingBox();
       const chatBounds = await page.getByRole('complementary', { name: 'AIと作る', exact: true }).boundingBox();
-      const listBounds = await page.getByRole('complementary', { name: 'Workflow 一覧', exact: true }).boundingBox();
+      const listBounds = await page.locator('.workflow-editor-sidebar').boundingBox();
       if (editorBounds === null || chatBounds === null || listBounds === null) throw new Error('Expected the three Workflow panes');
       expect(editorBounds.height).toBeGreaterThan(650);
       expect(editorBounds.y + editorBounds.height).toBeGreaterThan(860);
@@ -1204,7 +1204,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
     }
   });
 
-  browserRegressionTest('follows Workflow transitions and shows branches, loops, and joins', async () => {
+  browserRegressionTest('keeps the Workflow flow visible while navigating steps and editing YAML', async () => {
     const executablePath = browserExecutablePath();
     if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
     const directory = mkdtempSync(join(tmpdir(), 'takt-browser-workflow-'));
@@ -1254,14 +1254,17 @@ steps:
       await page.getByRole('button', { name: 'Workflow', exact: true }).click();
       await page.getByRole('button', { name: 'flow.yaml', exact: true }).click();
       await page.getByRole('button', { name: 'planned。implement に移動', exact: true }).press('Enter');
-      const focused = page.locator('.workflow-step-card[data-highlighted]:focus');
+      const focused = page.getByRole('region', { name: 'ステップの詳細', exact: true }).and(page.locator(':focus'));
       await focused.getByRole('heading', { name: 'implement', exact: true }).waitFor();
       await focused.getByRole('button', { name: 'all("implemented")。review に移動', exact: true }).click();
       await focused.getByRole('heading', { name: 'review', exact: true }).waitFor();
 
-      await page.getByRole('button', { name: 'フロー', exact: true }).click();
       const flow = page.getByRole('region', { name: 'Workflow のフロー', exact: true });
       const primary = flow.getByRole('region', { name: '開始', exact: true });
+      const flowBounds = (await flow.boundingBox())!;
+      const stepBounds = (await focused.boundingBox())!;
+      expect(flowBounds.x + flowBounds.width).toBeLessThan(stepBounds.x);
+      expect(await primary.getByRole('button', { name: 'review のステップを開く', exact: true }).getAttribute('aria-current')).toBe('step');
       expect(await primary.getByRole('button').first().getAttribute('aria-label')).toBe('plan のステップを開く');
       await primary.getByRole('button', { name: 'implement のステップを開く', exact: true }).getByText('並列', { exact: true }).waitFor();
       await primary.getByRole('button', { name: 'review に合流', exact: true }).waitFor();
@@ -1271,6 +1274,18 @@ steps:
       await primary.getByRole('button', { name: 'implement に戻る', exact: true }).click();
       await focused.getByRole('heading', { name: 'implement', exact: true }).waitFor();
       expect(await page.getByRole('button', { name: '相談するステップを外す', exact: true }).count()).toBe(0);
+
+      await page.getByRole('button', { name: 'YAML を編集', exact: true }).click();
+      const yaml = page.getByRole('textbox', { name: 'Workflow YAML', exact: true });
+      const source = await yaml.inputValue();
+      await primary.getByRole('button', { name: 'review のステップを開く', exact: true }).click();
+      await yaml.and(page.locator(':focus')).waitFor();
+      expect(await yaml.evaluate((editor) => Reflect.get(editor, 'selectionStart'))).toBe(source.indexOf('name: review'));
+      await yaml.fill('name: [');
+      await page.getByRole('status').getByText('編集開始時のフローを表示中', { exact: true }).waitFor();
+      await primary.getByRole('button', { name: 'review のステップを開く', exact: true }).waitFor();
+      await page.getByRole('button', { name: '編集を取り消す', exact: true }).click();
+      await focused.getByRole('heading', { name: 'review', exact: true }).waitFor();
     } finally {
       await closeBrowserFixture(browser, server);
       rmSync(directory, { recursive: true, force: true });
