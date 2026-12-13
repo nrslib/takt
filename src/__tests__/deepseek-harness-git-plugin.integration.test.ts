@@ -820,8 +820,9 @@ describe('DeepSeek Harness Git plugin resolution', () => {
     const callLog = path.join(temporaryRoot, 'npm-calls.jsonl');
     const fakeNpm = path.join(temporaryRoot, 'fake-npm.cjs');
     await writeFile(fakeNpm, [
-      "const { appendFileSync } = require('node:fs');",
-      'appendFileSync(process.env.NPM_CALL_LOG, JSON.stringify({ args: process.argv.slice(2), cwd: process.cwd() }) + "\\n");',
+      "const { appendFileSync, readFileSync } = require('node:fs');",
+      'const manifest = JSON.parse(readFileSync("package.json", "utf8"));',
+      'appendFileSync(process.env.NPM_CALL_LOG, JSON.stringify({ args: process.argv.slice(2), cwd: process.cwd(), packageName: manifest.name }) + "\\n");',
     ].join('\n'));
     vi.stubEnv('NPM_CALL_LOG', callLog);
     npmCommandOverride.value = { command: process.execPath, argsPrefix: [fakeNpm] };
@@ -831,10 +832,10 @@ describe('DeepSeek Harness Git plugin resolution', () => {
       }]);
       resolutions.push(resolution);
       const calls = (await readFile(callLog, 'utf8')).trim().split('\n')
-        .map((line) => JSON.parse(line) as { args: string[]; cwd: string });
+        .map((line) => JSON.parse(line) as { args: string[]; cwd: string; packageName: string });
       expect(calls).toHaveLength(1);
       expect(calls[0]?.args).toEqual(['install', '--ignore-scripts', '--no-audit', '--no-fund', '--package-lock=false']);
-      expect(path.basename(calls[0]!.cwd)).toMatch(/^takt-deepseek-plugin-/u);
+      expect(calls[0]?.packageName).toBe('resolved-npm-plugin');
     } finally {
       npmCommandOverride.value = undefined;
     }

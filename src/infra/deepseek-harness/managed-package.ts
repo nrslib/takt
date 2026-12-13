@@ -533,10 +533,13 @@ async function recoverDisplacedLink(
     return;
   }
   if (!currentState.isSymbolicLink()) throw new DeepSeekHarnessInstallRequiredError();
-  const current = await resolveCurrentDirectory(paths.current, paths.root);
-  const atTarget = basename(current) === journal.targetVersion;
+  // The recorded junction identity stays valid when its target generation is already gone,
+  // so decide from the identity before resolving a link target that may no longer exist.
   const atOldLink = currentState.dev === journal.dev && currentState.ino === journal.ino;
-  if (!atTarget && !atOldLink) throw new DeepSeekHarnessInstallRequiredError();
+  if (!atOldLink) {
+    const current = await resolveCurrentDirectory(paths.current, paths.root);
+    if (basename(current) !== journal.targetVersion) throw new DeepSeekHarnessInstallRequiredError();
+  }
   if (displacedState !== undefined) {
     if (!displacedState.isSymbolicLink()) throw new DeepSeekHarnessInstallRequiredError();
     await rm(displacedLink, { force: true });

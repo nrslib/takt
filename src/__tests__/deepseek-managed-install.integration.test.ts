@@ -2266,6 +2266,43 @@ await installDeepSeekHarness({
     expect(entries).not.toContain(basename(displaced));
   });
 
+  it.skipIf(process.platform !== 'win32')('recovers a displaced SDK junction whose recorded link target is already missing', async () => {
+    await installDeepSeekHarness({ npmPath: fakeNpmPath });
+    const paths = getDeepSeekHarnessManagedPackagePaths();
+    const current = await lstat(paths.current);
+    const target = await readlink(paths.current);
+    await rm(target, { recursive: true, force: true });
+    const displaced = join(paths.root, `.sdk-link-displaced-${randomUUID()}`);
+    await writeFile(join(paths.root, '.sdk-recovery.json'), `${JSON.stringify({
+      dev: current.dev,
+      ino: current.ino,
+      targetVersion: `sdk-${randomUUID()}`,
+      displacedLink: basename(displaced),
+    })}\n`);
+
+    await installDeepSeekHarness({ npmPath: fakeNpmPath, force: true });
+
+    const entries = await readdir(paths.root);
+    expect(entries).not.toContain('.sdk-recovery.json');
+    await getReadyDeepSeekHarnessPackageDirectory();
+  });
+
+  it.skipIf(process.platform !== 'win32')('rejects a recovery journal whose junction identity and published target both mismatch', async () => {
+    await installDeepSeekHarness({ npmPath: fakeNpmPath });
+    const paths = getDeepSeekHarnessManagedPackagePaths();
+    const displaced = join(paths.root, `.sdk-link-displaced-${randomUUID()}`);
+    await writeFile(join(paths.root, '.sdk-recovery.json'), `${JSON.stringify({
+      dev: -1,
+      ino: -1,
+      targetVersion: `sdk-${randomUUID()}`,
+      displacedLink: basename(displaced),
+    })}\n`);
+
+    await expect(installDeepSeekHarness({ npmPath: fakeNpmPath, force: true }))
+      .rejects.toBeInstanceOf(DeepSeekHarnessInstallRequiredError);
+    expect(await readdir(paths.root)).toContain('.sdk-recovery.json');
+  });
+
   it('waits for the installation lock before reporting a temporarily missing SDK junction', async () => {
     await installDeepSeekHarness({ npmPath: fakeNpmPath });
     const paths = getDeepSeekHarnessManagedPackagePaths();
