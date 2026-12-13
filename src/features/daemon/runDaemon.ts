@@ -147,6 +147,11 @@ export async function startDaemon(options: {
   } });
   const images = new ManagerImageAttachments(eventStore);
   const input = createDaemonConversationInput({ ingress: dispatcher, configDirectory: directory, language: global.language ?? 'en',
+    historyRetention: { retain(id) {
+      const releaseTurns = eventStore.retainHistory(id);
+      const releaseTools = store.retainHistory(id);
+      return () => { releaseTurns(); releaseTools(); };
+    } },
     images, onImageCleanupError: reportDaemonError, async resolveAssignment(selected) {
     const assignment = await routing.resolve(selected);
     await conversations.ensure(assignment);
@@ -274,7 +279,7 @@ export async function startDaemon(options: {
         const repository = question.operation?.cwd ?? owner.repositoryDirectory;
         if (!(await routing.display(owner)).repositoryDirectories.includes(repository)) throw new Error('Standalone answer repository is outside its assignment');
         await files.saveStandaloneInquiryAnswer(repository, question.id, question.body, question.answer);
-      }, waitGoals, new DirectorInquiryReminders(records, eventStore, dispatcher, new DirectorManagerStateStore(directory)));
+      }, waitGoals, dispatcher, new DirectorInquiryReminders(records, eventStore, dispatcher, new DirectorManagerStateStore(directory)));
     watchers = startDaemonWatchers({ configDirectory: options.configDirectory, source: watchSource,
       processes: new AsyncProcess(), commands: new AsyncCommand(), records, ingress: dispatcher,
       async filesChanged(change) {

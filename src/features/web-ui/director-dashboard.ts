@@ -13,7 +13,7 @@ import { isGoalFinished } from '../../infra/goals/activity.js';
 import { GoalAnswerInputSchema, type GoalAnswerInput, type GoalQuestion } from '../../infra/goals/schema.js';
 import { goalDeletionVersion } from '../director/deleteGoal.js';
 import { MAKE_GOAL_COMMAND } from '../manager/conversationCommands.js';
-import { directorGoalRequestKind, makeDirectorGoalBatchRequest, makeDirectorGoalRequest } from '../manager/goalProposalRequest.js';
+import { directorGoalRequestKind, makeDirectorGoalBatchRequest, makeGoalRequest } from '../manager/goalProposalRequest.js';
 import { globalDaemonConfiguration } from '../daemon/configuration.js';
 import { DaemonRouting } from '../daemon/routing.js';
 import { standaloneInquiries } from '../daemon/conversationProjection.js';
@@ -166,7 +166,8 @@ export class DirectorDashboard {
     if (input.kind === 'create-proposal' || goalRequest === 'single') {
       const directory = await resolveDaemonConfigDirectory(this.configDirectory);
       const { language = 'en' } = await globalDaemonConfiguration(directory);
-      return this.accept(director, makeDirectorGoalRequest(language), webOperation);
+      const request = makeGoalRequest(language, 'director');
+      return this.accept(director, input.kind === 'create-proposal' ? { ...request, display: true } : request, webOperation);
     }
     if (input.kind === 'message' && input.target === DIRECTOR_ID && input.goal === undefined) {
       if (goalRequest === 'batch') return this.accept(director, makeDirectorGoalBatchRequest(input.text), webOperation);

@@ -6,6 +6,7 @@ import { createExecTuiConversation } from '../features/exec/tuiConversation.js';
 import type { ConversationViewProps } from '../features/tui/ConversationView.js';
 import { makeProvider, makeSessionContext } from './test-helpers.js';
 import { ManagedProviderInstallRequiredError } from '../infra/managed-providers/loader.js';
+import { DeepSeekHarnessUnsupportedNodeError } from '../infra/deepseek-harness/constants.js';
 import { callAIWithRetry } from '../features/interactive/aiCaller.js';
 import { checkManagedProviders } from '../infra/managed-providers/preflight.js';
 
@@ -213,6 +214,19 @@ describe('managed provider preparation around TUI mounts', () => {
     expect(mocks.confirm).toHaveBeenCalledTimes(2);
     expect(mocks.inspect.mock.invocationCallOrder[1]).toBeGreaterThan(onHandoff.mock.invocationCallOrder[0]!);
     expect(mocks.inspect.mock.invocationCallOrder[1]).toBeLessThan(mocks.mount.mock.invocationCallOrder[1]!);
+    expect(mocks.install).not.toHaveBeenCalled();
+  });
+
+  it('displays an incompatible Node version error on the bare terminal and mounts Ink', async () => {
+    mocks.inspect.mockResolvedValue({ state: 'incompatible', cause: new DeepSeekHarnessUnsupportedNodeError('v22.22.0') });
+    await expect(runTuiConversation(runOptions())).resolves.toEqual(cancelled.exit.result);
+    expect(mocks.error).toHaveBeenCalledOnce();
+    const displayed = mocks.error.mock.calls[0]![0] as string;
+    expect(displayed).toContain('^24.22.3 || >=26.13.1');
+    expect(displayed).toContain('v22.22.0');
+    expect(mocks.error.mock.invocationCallOrder[0]).toBeLessThan(mocks.mount.mock.invocationCallOrder[0]!);
+    expect(mocks.mount).toHaveBeenCalledOnce();
+    expect(mocks.confirm).not.toHaveBeenCalled();
     expect(mocks.install).not.toHaveBeenCalled();
   });
 

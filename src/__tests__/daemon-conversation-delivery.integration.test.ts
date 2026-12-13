@@ -72,7 +72,7 @@ async function fixture() {
     stateRequests: { handle: async () => ({ kind: 'error', code: 'forbidden', message: 'Unused state request' }) },
     resources: { close: async () => {} }, limits: { maxPendingEvents: 32, maxPendingBytes: 1024 * 1024 }, onFailure: ({error}) => { throw error; } });
   await dispatcher.restore(0, (async function* () {})());
-  const service = createDaemonConversationInput({ language: 'en', configDirectory: '/unused', images: new ManagerImageAttachments({ hasImageReference: async () => false }), onImageCleanupError: (error: unknown) => { throw error; }, ingress: dispatcher, resolveAssignment: async (assignment) => assignment });
+  const service = createDaemonConversationInput({ language: 'en', configDirectory: '/unused', historyRetention: { retain: (id) => store.retainHistory(id) }, images: new ManagerImageAttachments({ hasImageReference: async () => false }), onImageCleanupError: (error: unknown) => { throw error; }, ingress: dispatcher, resolveAssignment: async (assignment) => assignment });
   const turn: TurnStart = { turn: { conversationId: record.id, operationId: randomUUID(), generation: 1 }, state,
     event: { eventId: 'first', requestId: 'first', conversationId: record.id, operationId: '', acceptedSequence: 1, lane: 'human',
       occurredAt: new Date().toISOString(), source: 'tui', event: { kind: 'human_command', speaker: record.counterpart, command: { kind: 'message', text: 'first' } } } };

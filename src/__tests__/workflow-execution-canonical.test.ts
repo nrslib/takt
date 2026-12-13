@@ -205,6 +205,7 @@ vi.mock('../core/workflow/run/run-paths.js', () => ({
     reportsAbs: '/tmp/reports',
     reportsRel: '.takt/runs/test-report-dir/reports',
     contextAbs: '/tmp/context',
+    contextTaskAbs: '/tmp/context/task',
     contextKnowledgeAbs: '/tmp/context/knowledge',
     contextPolicyAbs: '/tmp/context/policy',
     contextPreviousResponsesAbs: '/tmp/context/previous_responses',
@@ -529,6 +530,30 @@ describe('workflow execution canonical entrypoints', () => {
     expect(mockWorkflowEngine).not.toHaveBeenCalled();
     expect(mockProjectTerminal).toHaveBeenCalledWith(expect.objectContaining({
       status: 'failed', iterations: 0, reason: 'bundle resolver failed',
+    }));
+  });
+
+  it('returns a preparation failure when provider preparation reports an unsupported Node version', async () => {
+    const preparation = await import('../infra/config/runtime-provider/execution-preparation.js');
+    const { DeepSeekHarnessUnsupportedNodeError } = await import('../infra/deepseek-harness/constants.js');
+    vi.mocked(preparation.checkResolvedWorkflowProviders).mockRejectedValueOnce(
+      new DeepSeekHarnessUnsupportedNodeError('v22.22.0'),
+    );
+    const { executeWorkflow } = await import('../features/tasks/execute/workflowExecution.js');
+
+    const result = await executeWorkflow({
+      name: 'default', initialStep: 'plan', maxSteps: 1,
+      steps: [{ name: 'plan', personaDisplayName: 'planner', instruction: 'Plan the work' }],
+    }, 'task', '/tmp/project', { projectCwd: '/tmp/project', provider: 'mock' });
+
+    expect(result).toMatchObject({
+      success: false,
+      reason: expect.stringContaining('^24.22.3 || >=26.13.1'),
+    });
+    expect(result).toMatchObject({ reason: expect.stringContaining('v22.22.0') });
+    expect(mockWorkflowEngine).not.toHaveBeenCalled();
+    expect(mockProjectTerminal).toHaveBeenCalledWith(expect.objectContaining({
+      status: 'failed', iterations: 0, reason: expect.stringContaining('v22.22.0'),
     }));
   });
 

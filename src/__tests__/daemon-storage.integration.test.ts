@@ -45,6 +45,8 @@ const injection = vi.hoisted(() => ({
   eventUnlinkFailure: undefined as string | undefined,
   lockReleaseFailures: 0,
   unlinkBeforeOpen: undefined as string | undefined,
+  toolReadBytes: 0,
+  failToolRead: false,
 }));
 vi.mock('node:fs/promises', async (original) => {
   const fs = await original<typeof import('node:fs/promises')>();
@@ -68,8 +70,22 @@ vi.mock('node:fs/promises', async (original) => {
       const file = await fs.open(...args);
       const temporary = String(args[0]).endsWith('.tmp');
       const eventDirectory = args[1] === 'r' && basename(String(args[0])) === 'daemon-events';
-      if (!temporary && !eventDirectory) return file;
+      const toolHistory = String(args[0]).endsWith('.jsonl');
+      if (!temporary && !eventDirectory && !toolHistory) return file;
       return new Proxy(file, { get(target, property) {
+        const value: unknown = Reflect.get(target, property);
+        if (toolHistory && (property === 'read' || property === 'readFile') && typeof value === 'function') {
+          return async (...input: unknown[]) => {
+            if (injection.failToolRead) {
+              injection.failToolRead = false;
+              throw Object.assign(new Error('history read failed'), { code: 'EIO' });
+            }
+            const result: unknown = await Reflect.apply(value, target, input);
+            injection.toolReadBytes += Buffer.isBuffer(result) ? result.length : typeof result === 'string' ? Buffer.byteLength(result)
+              : (result as { bytesRead: number }).bytesRead;
+            return result;
+          };
+        }
         if (property === 'sync') return async () => {
           if (eventDirectory && injection.eventDirectorySyncFailure) {
             injection.eventDirectorySyncFailure = false;
@@ -78,7 +94,6 @@ vi.mock('node:fs/promises', async (original) => {
           await target.sync();
           if (temporary) await injection.beforeSync?.();
         };
-        const value: unknown = Reflect.get(target, property);
         return typeof value === 'function' ? value.bind(target) : value;
       } });
     },
@@ -140,6 +155,7 @@ afterEach(async () => {
   vi.useRealTimers();
   injection.beforeSync = undefined; injection.afterRename = undefined; injection.renameFailure = false; injection.afterRenameFailure = false; injection.lockReleaseFailures = 0; injection.unlinkBeforeOpen = undefined;
   injection.eventDirectorySyncFailure = false; injection.eventUnlinkFailure = undefined;
+  injection.toolReadBytes = 0; injection.failToolRead = false;
   for (const path of roots.splice(0)) await rm(path, { recursive: true, force: true });
 });
 
@@ -337,12 +353,99 @@ describe('durable daemon event storage', () => {
     expect((await restarted.readTurns(first.conversationId)).filter((turn) => turn.message !== undefined)).toEqual(settled);
   });
 
-  it('reuses settled Director turns from the durable index without reopening their files on snapshots', async () => {
+  it('restores event indexes without retaining unopened Manager turn bodies', async () => {
     const directory = await root();
-    const directorId = conversationId({ kind: 'daemon' });
     const writer = new FileEventStore(directory);
-    const first = { ...event('first', 1), conversationId: directorId };
-    const second = { ...event('second', 2), conversationId: directorId };
+    const conversations = [id, conversationId({ kind: 'repository', repositoryDirectory: '/other' }), conversationId({ kind: 'daemon' })];
+    for (const [index, conversation] of conversations.entries()) {
+      const input = { ...event(`saved-${index}`, index + 1), conversationId: conversation };
+      await writer.accept(input);
+      await settle(writer, input, { kind: 'completed', result: { kind: 'reply', message: 'saved reply' } });
+    }
+    const reader = new FileEventStore(directory);
+    await reader.restore();
+    const retained = Reflect.get(reader, 'settledTurns') as Map<string, unknown>;
+    expect(retained.size).toBe(1);
+    expect(await reader.readTurns(id)).toHaveLength(1);
+    expect(retained.size).toBe(1);
+    expect(await reader.readTurns(conversations[2]!)).toHaveLength(1);
+  });
+
+  it('retains only the open Manager turns and releases them after the final owner leaves', async () => {
+    const directory = await root();
+    const writer = new FileEventStore(directory);
+    const input = { ...event('retained', 1), conversationId: id };
+    await writer.accept(input);
+    await settle(writer, input, { kind: 'completed', result: { kind: 'reply', message: 'saved reply' } });
+    const reader = new FileEventStore(directory);
+    await reader.restore();
+    const histories = Reflect.get(reader, 'managerHistories') as Map<string, { turns: Map<string, unknown> }>;
+    const first = reader.retainHistory(id);
+    const second = reader.retainHistory(id);
+    const expected = await reader.readTurns(id);
+    const previous = histories.get(id)!;
+    expect(previous.turns.size).toBe(1);
+    first(); first();
+    const reads = vi.spyOn(privateFiles, 'readEntirePrivateFile');
+    expect(await reader.readTurns(id)).toEqual(expected);
+    expect(reads).not.toHaveBeenCalled();
+    second();
+    expect(histories.size).toBe(0);
+    expect(previous.turns.size).toBe(0);
+    expect(await reader.readTurns(id)).toEqual(expected);
+    expect(histories.size).toBe(0);
+    expect(reads).toHaveBeenCalledOnce();
+    const release = reader.retainHistory(id);
+    expect(await reader.readTurns(id)).toEqual(expected);
+    reads.mockClear();
+    expect(await reader.readTurns(id)).toEqual(expected);
+    expect(reads).not.toHaveBeenCalled();
+    release();
+    expect(histories.size).toBe(0);
+  });
+
+  it('does not repopulate released Manager turns when an old read finishes after reopening', async () => {
+    const directory = await root();
+    const writer = new FileEventStore(directory);
+    const input = { ...event('pending-read', 1), conversationId: id };
+    await writer.accept(input);
+    await settle(writer, input, { kind: 'completed', result: { kind: 'reply', message: 'saved reply' } });
+    const reader = new FileEventStore(directory);
+    await reader.restore();
+    const histories = Reflect.get(reader, 'managerHistories') as Map<string, { turns: Map<string, unknown> }>;
+    const releaseOld = reader.retainHistory(id);
+    const previous = histories.get(id)!;
+    const entered = deferred<void>();
+    const pending = deferred<void>();
+    const read = privateFiles.readEntirePrivateFile;
+    const path = join(directory, 'daemon-events', `${createHash('sha256').update(input.eventId).digest('hex')}.json`);
+    let pause = true;
+    vi.spyOn(privateFiles, 'readEntirePrivateFile').mockImplementation(async (file) => {
+      if (file === path && pause) { pause = false; entered.resolve(); await pending.promise; }
+      return read(file);
+    });
+    const old = reader.readTurns(id);
+    await entered.promise;
+    releaseOld();
+    expect(histories.size).toBe(0);
+    const releaseNew = reader.retainHistory(id);
+    const current = reader.readTurns(id);
+    pending.resolve();
+    expect(await old).toEqual(await current);
+    expect(previous.turns.size).toBe(0);
+    expect(histories.get(id)!.turns.size).toBe(1);
+    releaseOld();
+    expect(histories.get(id)!.turns.size).toBe(1);
+    releaseNew();
+    expect(histories.size).toBe(0);
+  });
+
+  it.each(['Director', 'Manager'] as const)('reuses settled %s turns from the durable index without reopening their files on snapshots', async (agent) => {
+    const directory = await root();
+    const targetId = agent === 'Director' ? conversationId({ kind: 'daemon' }) : id;
+    const writer = new FileEventStore(directory);
+    const first = { ...event('first', 1), conversationId: targetId };
+    const second = { ...event('second', 2), conversationId: targetId };
     const outcome = { kind: 'completed', result: { kind: 'reply', message: 'saved reply' } } as const;
     await writer.accept(first);
     await writer.accept(second);
@@ -355,45 +458,51 @@ describe('durable daemon event storage', () => {
     const expected = [first, second].map(({ operationId, eventId, acceptedSequence }) => ({
       operationId, message: eventId, acceptedSequence, pending: false, outcome,
     }));
-    const firstRead = await reader.readTurns(directorId);
+    const release = agent === 'Manager' ? reader.retainHistory(targetId) : undefined;
+    const firstRead = await reader.readTurns(targetId);
     expect(firstRead).toEqual(expected);
+    if (agent === 'Director') expect(reads).not.toHaveBeenCalled();
+    reads.mockClear();
     const returned = firstRead[0]?.outcome;
     if (returned?.kind !== 'completed' || returned.result.kind !== 'reply') throw new Error('Expected a saved reply');
     returned.result.message = 'changed by reader';
-    expect(await reader.readTurns(directorId)).toEqual(expected);
+    expect(await reader.readTurns(targetId)).toEqual(expected);
     expect(reads).not.toHaveBeenCalled();
+    release?.();
   });
 
-  it('observes another store settling an active Director turn and forgetting a removed settled turn', async () => {
+  it.each(['Director', 'Manager'] as const)('observes another store settling an active %s turn and forgetting a removed settled turn', async (agent) => {
     const directory = await root();
-    const directorId = conversationId({ kind: 'daemon' });
+    const targetId = agent === 'Director' ? conversationId({ kind: 'daemon' }) : id;
     const writer = new FileEventStore(directory);
-    const input = { ...event('active', 1), conversationId: directorId };
+    const input = { ...event('active', 1), conversationId: targetId };
     const output = result(input);
     await writer.accept(input);
     const reader = new FileEventStore(directory);
     const turn = { operationId: input.operationId, message: 'active', acceptedSequence: 1 };
+    const release = agent === 'Manager' ? reader.retainHistory(targetId) : undefined;
 
-    expect(await reader.readTurns(directorId)).toEqual([{ ...turn, pending: true }]);
+    expect(await reader.readTurns(targetId)).toEqual([{ ...turn, pending: true }]);
     await writer.markStarted(input.eventId, output);
-    expect(await reader.readTurns(directorId)).toEqual([{ ...turn, pending: false }]);
+    expect(await reader.readTurns(targetId)).toEqual([{ ...turn, pending: false }]);
     await writer.saveResult(input.eventId, output);
-    expect(await reader.readTurns(directorId)).toEqual([{ ...turn, pending: false }]);
+    expect(await reader.readTurns(targetId)).toEqual([{ ...turn, pending: false }]);
     await writer.markSettled(input.eventId, output);
-    expect(await reader.readTurns(directorId)).toEqual([{ ...turn, pending: false, outcome: output.outcome }]);
+    expect(await reader.readTurns(targetId)).toEqual([{ ...turn, pending: false, outcome: output.outcome }]);
 
     const reads = vi.spyOn(privateFiles, 'readEntirePrivateFile');
-    expect(await reader.readTurns(directorId)).toEqual([{ ...turn, pending: false, outcome: output.outcome }]);
+    expect(await reader.readTurns(targetId)).toEqual([{ ...turn, pending: false, outcome: output.outcome }]);
     const path = join(directory, 'daemon-events', `${createHash('sha256').update(input.eventId).digest('hex')}.json`);
     await rm(path);
-    expect(await reader.readTurns(directorId)).toEqual([]);
+    expect(await reader.readTurns(targetId)).toEqual([]);
     expect(reads).not.toHaveBeenCalled();
 
     const replacement = { ...input, operationId: 'replacement', acceptedSequence: 2 };
     expect(await writer.accept(replacement)).toEqual({ kind: 'stored' });
-    expect(await reader.readTurns(directorId)).toEqual([{
+    expect(await reader.readTurns(targetId)).toEqual([{
       ...turn, operationId: replacement.operationId, acceptedSequence: replacement.acceptedSequence, pending: true,
     }]);
+    release?.();
   });
 
   it('readTurns does not read event files of other conversations', async () => {
@@ -1538,6 +1647,126 @@ const toolHistoryFile = (directory: string) => join(directory, 'conversation-too
 const toolHistoryLine = (value: unknown) => `${JSON.stringify(value)}\n`;
 const savedToolEntry = (key: string, toolId: string) => ({ key, toolId, tool: 'Read', input: {}, output: '', result: toolId,
   status: 'success' as const, association: 'matched' as const, context: { callId: 'call', operationId: turn.operationId, generation: turn.generation } });
+
+it('reads only appended tool history bytes and shares concurrent reads without duplicating entries', async () => {
+  const directory = await root();
+  const writer = new ConversationStateStore(directory);
+  const reader = new ConversationStateStore(directory);
+  const release = reader.retainHistory(id);
+  const first = { ...savedToolEntry('first', 'first'), input: { nested: { path: 'before.ts' } } };
+  await writer.appendCompletedTool(turn, first);
+  const expected = [{ operationId: turn.operationId, generation: turn.generation, finished: true, history: { entries: [first] } }];
+  expect(await reader.readToolHistories(id)).toEqual(expected);
+  expect(injection.toolReadBytes).toBe((await stat(toolHistoryFile(directory))).size);
+
+  injection.toolReadBytes = 0;
+  expect(await reader.readToolHistories(id)).toEqual(expected);
+  expect(await reader.readToolHistories(id)).toEqual(expected);
+  expect(injection.toolReadBytes).toBe(0);
+
+  const next = { ...turn, generation: 2 };
+  const second = { ...savedToolEntry('second', 'second'), context: { callId: 'next', operationId: next.operationId, generation: 2 } };
+  const previousSize = (await stat(toolHistoryFile(directory))).size;
+  await writer.appendCompletedTool(next, second);
+  await writer.appendCompletedTool(next, second);
+  const appendedSize = (await stat(toolHistoryFile(directory))).size - previousSize;
+  const updated = [...expected, { operationId: next.operationId, generation: 2, finished: true, history: { entries: [second] } }];
+  const concurrent = await Promise.all([reader.readToolHistories(id), reader.readToolHistories(id), reader.readToolHistories(id)]);
+  for (const history of concurrent) expect(history).toEqual(updated);
+  expect(injection.toolReadBytes).toBe(appendedSize);
+
+  const returned = concurrent[0]![0]!.history.entries[0]!;
+  returned.result = 'changed';
+  returned.input.nested = { path: 'changed.ts' };
+  concurrent[0]![0]!.history.entries.length = 0;
+  expect(await reader.readToolHistories(id)).toEqual(updated);
+  expect(injection.toolReadBytes).toBe(appendedSize);
+  release();
+});
+
+it('retains incomplete UTF-8 bytes until a complete tool history line is appended exactly once', async () => {
+  const directory = await root();
+  const store = new ConversationStateStore(directory);
+  const release = store.retainHistory(id);
+  const first = { ...savedToolEntry('first', 'first'), result: '前\n後' };
+  await store.appendCompletedTool(turn, first);
+  const entries = async () => (await store.readToolHistories(id)).flatMap((history) => history.history.entries);
+  expect(await entries()).toEqual([first]);
+  const second = { ...savedToolEntry('second', 'second'), result: '追加' };
+  const bytes = Buffer.from(toolHistoryLine({ kind: 'completed', entry: second }));
+  const split = bytes.indexOf(Buffer.from('追')) + 1;
+  expect(split).toBeGreaterThan(1);
+  await appendFile(toolHistoryFile(directory), bytes.subarray(0, split));
+  expect(await entries()).toEqual([first]);
+  await appendFile(toolHistoryFile(directory), bytes.subarray(split, -1));
+  expect(await entries()).toEqual([first]);
+  await appendFile(toolHistoryFile(directory), '\n');
+  expect(await entries()).toEqual([first, second]);
+  expect(await entries()).toEqual([first, second]);
+  release();
+});
+
+it('ignores invalid and unfinished tool rows across repeated reads while retaining valid history', async () => {
+  const directory = await root();
+  const store = new ConversationStateStore(directory);
+  const release = store.retainHistory(id);
+  const first = savedToolEntry('first', 'first');
+  await store.appendCompletedTool(turn, first);
+  expect((await store.readToolHistories(id))[0]!.history.entries).toEqual([first]);
+  await appendFile(toolHistoryFile(directory), '\n{\n' + toolHistoryLine({ kind: 'completed', entry: {} })
+    + toolHistoryLine({ kind: 'completed', entry: { ...first, key: 'running', status: 'running' } })
+    + toolHistoryLine({ kind: 'completed', entry: { ...first, key: 'missing-context', context: { callId: 'call' } } })
+    + '{"kind":"completed"');
+  const before = await readFile(toolHistoryFile(directory));
+  for (let index = 0; index < 3; index++) {
+    expect((await store.readToolHistories(id))[0]!.history.entries).toEqual([first]);
+  }
+  expect(await readFile(toolHistoryFile(directory))).toEqual(before);
+  release();
+});
+
+it.each(['removed', 'replaced', 'truncated'] as const)('discards cached tool history when its file is %s', async (change) => {
+  const directory = await root();
+  const store = new ConversationStateStore(directory);
+  const release = store.retainHistory(id);
+  const first = { ...savedToolEntry('first', 'first'), result: 'original'.repeat(100) };
+  await store.appendCompletedTool(turn, first);
+  expect((await store.readToolHistories(id))[0]!.history.entries).toEqual([first]);
+  const second = { ...savedToolEntry('other', 'other'), result: change === 'replaced' ? first.result : 'short' };
+  const content = '\n' + toolHistoryLine({ kind: 'completed', entry: second });
+  const path = toolHistoryFile(directory);
+  if (change === 'removed') {
+    await rm(path);
+    expect(await store.readToolHistories(id)).toEqual([]);
+    await new ConversationStateStore(directory).appendCompletedTool(turn, second);
+  } else if (change === 'replaced') {
+    const previousSize = (await stat(path)).size;
+    await writePrivateFile(path, content);
+    expect((await stat(path)).size).toBe(previousSize);
+  } else {
+    await writeFile(path, content);
+  }
+  expect((await store.readToolHistories(id))[0]!.history.entries).toEqual([second]);
+  expect((await store.readToolHistories(id))[0]!.history.entries).toEqual([second]);
+  release();
+});
+
+it('retries unread appended tool history after a read failure without losing or duplicating entries', async () => {
+  const directory = await root();
+  const writer = new ConversationStateStore(directory);
+  const reader = new ConversationStateStore(directory);
+  const release = reader.retainHistory(id);
+  const first = savedToolEntry('first', 'first');
+  const second = savedToolEntry('second', 'second');
+  await writer.appendCompletedTool(turn, first);
+  expect((await reader.readToolHistories(id))[0]!.history.entries).toEqual([first]);
+  await writer.appendCompletedTool(turn, second);
+  injection.failToolRead = true;
+  await expect(reader.readToolHistories(id)).rejects.toThrow('history read failed');
+  expect((await reader.readToolHistories(id))[0]!.history.entries).toEqual([first, second]);
+  expect((await reader.readToolHistories(id))[0]!.history.entries).toEqual([first, second]);
+  release();
+});
 
 
 it('masks both earlier and newly discovered input values in subsequent output chunks', async () => {
