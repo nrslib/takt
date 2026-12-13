@@ -34,6 +34,7 @@ type View = WorkView | { surface: 'inbox'; previous: WorkView; destination: Inbo
 
 export function DirectorDashboard() {
   const [view, setView] = useState<View>({ surface: 'conversation', target: DIRECTOR });
+  const [settingsOpened, setSettingsOpened] = useState(false);
   const [showGoals, setShowGoals] = useState(false);
   const layout = useDashboardSidebarLayout();
   const navigationToggle = useRef<HTMLButtonElement>(null);
@@ -214,6 +215,7 @@ export function DirectorDashboard() {
 
   function openConfiguration(surface: 'settings' | 'workflow') {
     if (view.surface === surface) return;
+    if (surface === 'settings') setSettingsOpened(true);
     setShowGoals(false);
     setDetailOpen(false);
     navigate({ surface });
@@ -456,7 +458,7 @@ export function DirectorDashboard() {
             setBoardChat(null);
             refresh();
           }} refresh={refresh} />
-        {surface === 'settings' && <DashboardSettings headingRef={heading} onRestarted={refresh} />}
+        {settingsOpened && <DashboardSettings visible={surface === 'settings'} headingRef={surface === 'settings' ? heading : null} onRestarted={refresh} />}
         <WorkflowEditorPage headingRef={heading} visible={surface === 'workflow'} />
         {observingAgents && <Agents inventory={inventory} workers={workers.workers} agent={agent} task={task} log={activity.log}
           workerAvailability={workerAvailability} logError={activity.error} onRefresh={refresh}

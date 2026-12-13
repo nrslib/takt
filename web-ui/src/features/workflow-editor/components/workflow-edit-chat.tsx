@@ -36,7 +36,7 @@ export function WorkflowEditChat({ scope, file, content, step, disabled, onApply
       if (controller.signal.aborted) return;
       setMessages([...messages, { role: 'user', text: message }, { role: 'assistant', text: reply.message }]);
       setInput('');
-      setProposal(reply.content === null ? undefined : { before: content, after: reply.content });
+      if (reply.content !== null) setProposal({ before: content, after: reply.content });
     } catch (cause) {
       if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : '編集案を取得できませんでした。');
     } finally {
