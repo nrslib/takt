@@ -205,6 +205,7 @@ vi.mock('../core/workflow/run/run-paths.js', () => ({
     reportsAbs: '/tmp/reports',
     reportsRel: '.takt/runs/test-report-dir/reports',
     contextAbs: '/tmp/context',
+    contextTaskAbs: '/tmp/context/task',
     contextKnowledgeAbs: '/tmp/context/knowledge',
     contextPolicyAbs: '/tmp/context/policy',
     contextPreviousResponsesAbs: '/tmp/context/previous_responses',

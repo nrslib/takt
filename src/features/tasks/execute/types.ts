@@ -308,6 +308,8 @@ export interface WorkflowExecutionOptions extends PrMergeOptions {
   taskSpec?: ResolvedTaskSpec;
   /** Approved specifications supplied by the remote execution owner. */
   goalSpecificationSnapshot?: import('../../../infra/goals/schema.js').GoalSpecifications;
+  /** Goal agreement supplied by the remote execution owner. */
+  goalAgreementSnapshot?: import('./goalSpecificationContext.js').GoalAgreementSnapshot;
   /** Goal whose saved specifications are staged into this run. */
   goalId?: string;
   /** External abort signal for parallel execution — when provided, SIGINT handling is delegated to caller */

@@ -10,9 +10,11 @@ import type { IoOptions } from '../../core/daemon/io.js';
 import type { Language } from '../../core/models/types.js';
 import { managerTurnFailureNotification } from '../goals/notifications.js';
 import { FileAsyncLock } from './lock.js';
-import { readDisplayFile } from './displayFiles.js';
-import { hasCode, readPrivateFile, writePrivateFile } from './privateFile.js';
+import { hasCode, readPrivateFile, readEntirePrivateFile, writePrivateFile } from './privateFile.js';
 import { readInboxJson } from './inboxFiles.js';
+import { reviseGoalDefinition, type GoalRevisionInput } from '../goals/revision.js';
+import { withGoalAgreementLock } from '../goals/agreement-lock.js';
+import { assertGoalFilePath } from '../goals/goal-paths.js';
 
 const MAX_PROJECTION_BYTES = 256 * 1024;
 // 業務 schema の値 import は run の同期読取まで到達するため、ここでは保存形式だけを検証する。
@@ -66,11 +68,30 @@ export class DaemonPersistedFiles {
   }
 
   async readGoal(repositoryDirectory: string, goalId: string) {
-    const content = await readPrivateFile(this.goalPath(repositoryDirectory, goalId), MAX_PROJECTION_BYTES);
+    return this.readGoalFile(repositoryDirectory, goalId);
+  }
+
+  // 合意履歴を保持するゴール全体は、表示用の投影サイズでは制限しない。
+  private async readGoalFile(repositoryDirectory: string, goalId: string): Promise<Goal | undefined> {
+    const path = await assertGoalFilePath(repositoryDirectory, goalId);
+    const content = await readEntirePrivateFile(path);
     if (content === undefined) return undefined;
     const goal = GoalSchema.parse(JSON.parse(content.toString('utf8')) as unknown);
     if (goal.id !== goalId) throw new Error('Stored goal identity mismatch');
     return goal;
+  }
+
+  async reviseGoal(repositoryDirectory: string, input: GoalRevisionInput, signal: AbortSignal): Promise<Goal> {
+    return withGoalAgreementLock(repositoryDirectory, input.goalRevision.goalId, signal, () =>
+      this.updateGoal(repositoryDirectory, input.goalRevision.goalId,
+        (goal) => reviseGoalDefinition(goal, input), { signal, timeoutMs: 5000 }));
+  }
+
+  async markGoalRevisionPublished(repositoryDirectory: string, goalId: string, version: number): Promise<Goal> {
+    return this.updateGoal(repositoryDirectory, goalId, (goal) => ({ ...goal,
+      definitionHistory: goal.definitionHistory?.map((entry) => entry.version === version
+        ? { ...entry, notificationPending: undefined } : entry),
+    }), { signal: new AbortController().signal, timeoutMs: 5000 });
   }
 
   async saveTurnFailure(repositoryDirectory: string, goalId: string, operationId: string, message: string, language: Language): Promise<void> {
@@ -83,25 +104,22 @@ export class DaemonPersistedFiles {
 
   // GoalStore.update と同じ 2 つのロックファイル（goal.json.lock と goal-execution.lock）を同じ順で取る。
   private async updateGoal(repositoryDirectory: string, goalId: string, transform: (goal: Goal) => Goal, options: IoOptions): Promise<Goal> {
-    const path = this.goalPath(repositoryDirectory, goalId);
+    const path = await assertGoalFilePath(repositoryDirectory, goalId);
     const lock = new FileAsyncLock();
     return lock.exclusive(`${path}.lock`, () => lock.exclusive(join(repositoryDirectory, '.takt', 'goal-execution.lock'), async () => {
-      const goal = await this.readStoredGoal(path, goalId);
+      const goal = await this.readStoredGoal(repositoryDirectory, goalId);
       const updated = transform(goal);
       if (updated === goal) return goal;
       const saved = GoalSchema.parse(updated);
+      await assertGoalFilePath(repositoryDirectory, goalId);
       await writePrivateFile(path, JSON.stringify(saved), options.signal);
       return saved;
     }, options), options);
   }
 
-  private goalPath(repositoryDirectory: string, goalId: string): string {
-    return join(repositoryDirectory, '.takt', 'goals', GoalIdSchema.parse(goalId), 'goal.json');
-  }
-
-  private async readStoredGoal(path: string, goalId: string): Promise<Goal> {
-    const goal = GoalSchema.parse(await readDisplayFile(path));
-    if (goal.id !== goalId) throw new Error('Stored goal identity mismatch');
+  private async readStoredGoal(repositoryDirectory: string, goalId: string): Promise<Goal> {
+    const goal = await this.readGoalFile(repositoryDirectory, goalId);
+    if (goal === undefined) throw Object.assign(new Error(`Goal disappeared: ${join(repositoryDirectory, '.takt', 'goals', goalId, 'goal.json')}`), { code: 'ENOENT' });
     return goal;
   }
 
@@ -132,7 +150,7 @@ export class DaemonPersistedFiles {
   async saveGoalAnswer(repositoryDirectory: string, goalId: string, questionId: string,
     answer: z.infer<typeof GoalAnswerSchema>): Promise<void> {
     // saveManagerEvent と同じく、中止済みのゴールの回答は manager へ知らせない。
-    if ((await this.readStoredGoal(this.goalPath(repositoryDirectory, goalId), goalId)).executionStatus === 'aborted') return;
+    if ((await this.readStoredGoal(repositoryDirectory, goalId)).executionStatus === 'aborted') return;
     await this.saveAnswerEvent(repositoryDirectory, { kind: 'answer', goalId, questionId, answer });
   }
 
