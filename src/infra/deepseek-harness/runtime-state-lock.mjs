@@ -1,5 +1,3 @@
-#!/usr/bin/env node
-
 import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import process from 'node:process';
 import { setTimeout as delay } from 'node:timers/promises';
