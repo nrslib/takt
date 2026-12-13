@@ -1,6 +1,7 @@
 import { toLocalBranchRef } from '../../shared/utils/gitBranchValidation.js';
 import { fetchGoalIntegrationBranchSha, goalGitText, isGoalCommitIncluded, resolveGoalBranchSha, runGoalGit } from './git-command.js';
 import { targetWorktrees } from './merge-git.js';
+import { hasGoalOrigin } from './origin.js';
 import type { GoalBranchSync } from './schema.js';
 
 export class GoalBranchSyncError extends Error {
@@ -17,8 +18,7 @@ export async function synchronizeGoalBranch(
   const deadline = AbortSignal.timeout(30_000);
   const cancellation = signal === undefined ? deadline : AbortSignal.any([signal, deadline]);
   const localSha = await resolveGoalBranchSha(cwd, branch, cancellation);
-  const remotes = (await goalGitText(cwd, ['remote'], cancellation)).split('\n');
-  if (!remotes.includes('origin')) return { status: 'no_origin', localSha };
+  if (!await hasGoalOrigin(cwd, cancellation)) return { status: 'no_origin', localSha };
   const ref = toLocalBranchRef(branch);
   const advertised = await runGoalGit(cwd, ['ls-remote', '--exit-code', '--heads', 'origin', ref], 4096, cancellation, [0, 2]);
   if (advertised.truncated) throw new Error('Goal remote ref output exceeds the limit');

@@ -1,6 +1,6 @@
 import { loadProjectConfig } from './project/projectConfig.js';
 import { loadGlobalConfig } from './global/globalConfig.js';
-import type { ManagerNotificationKind, ManagerPermission, ManagerRuntimeAssignmentsConfig, ManagerWorkflowsConfig } from '../../core/models/config-types.js';
+import type { MainMergeMode, ManagerNotificationKind, ManagerPermission, ManagerRuntimeAssignmentsConfig, ManagerWorkflowsConfig } from '../../core/models/config-types.js';
 import type { ProviderType } from '../../shared/types/provider.js';
 
 function providerPermission(permissions: Record<string, ManagerPermission> | undefined, provider: ProviderType | undefined): ManagerPermission | undefined {
@@ -14,7 +14,7 @@ function providerPermission(permissions: Record<string, ManagerPermission> | und
 
 export function resolveManagerConfig(cwd: string, provider?: ProviderType): {
   permission: ManagerPermission;
-  autoRun: boolean; preserveGoalWorktree: boolean; mainMerge: 'auto' | 'approve';
+  autoRun: boolean; preserveGoalWorktree: boolean; mainMerge: MainMergeMode;
   workflows?: ManagerWorkflowsConfig;
   refreshIntervalMs: number;
   runtimeAssignments?: ManagerRuntimeAssignmentsConfig;
@@ -30,7 +30,7 @@ export function resolveManagerConfig(cwd: string, provider?: ProviderType): {
     preserveGoalWorktree: project?.preserveGoalWorktree ?? global?.preserveGoalWorktree ?? false,
     workflows: project?.workflows ?? global?.workflows,
     runtimeAssignments: project?.runtimeAssignments ?? global?.runtimeAssignments,
-    mainMerge: project?.mainMerge ?? 'approve',
+    mainMerge: project?.mainMerge ?? global?.mainMerge ?? 'approve',
     refreshIntervalMs: project?.refreshIntervalMs ?? global?.refreshIntervalMs ?? 500,
     notifications: {
       question: project?.notifications?.question ?? global?.notifications?.question ?? true,

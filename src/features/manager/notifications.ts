@@ -6,6 +6,7 @@ import type { Goal, GoalQuestion, GoalTaskResult } from '../../infra/goals/schem
 import { getSlackWebhookUrl, sendSlackNotification } from '../../shared/utils/slackWebhook.js';
 import { parseGitHubPullRequestTarget } from '../../infra/github/pull-request-target.js';
 import { saveManagerEvent } from '../../infra/goals/events.js';
+import type { MainMergeMode } from '../../core/models/config-types.js';
 import type { TaskInfo, TaskRunner } from '../../infra/task/index.js';
 import { createLogger } from '../../shared/utils/debug.js';
 import { getErrorMessage } from '../../shared/utils/error.js';
@@ -15,7 +16,7 @@ import { deliverSlackPrState } from './slackPrFailureDelivery.js';
 import { escapeSlackMentions, slackLinks } from '../../shared/utils/slackText.js';
 
 export function resolveManagerNotificationOptions(cwd: string): {
-  policy: GoalNotificationPolicy; webhookUrl: string | undefined; mainMerge: 'auto' | 'approve'; preserveGoalWorktree: boolean;
+  policy: GoalNotificationPolicy; webhookUrl: string | undefined; mainMerge: MainMergeMode; preserveGoalWorktree: boolean;
 } {
   const config = resolveManagerConfig(cwd);
   return { policy: config.notifications, mainMerge: config.mainMerge, preserveGoalWorktree: config.preserveGoalWorktree, webhookUrl: getSlackWebhookUrl() };

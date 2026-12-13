@@ -3,12 +3,12 @@ import { z } from 'zod/v4';
 import type { Language } from '../../core/models/types.js';
 import { getLabel } from '../../shared/i18n/index.js';
 import { truncateUtf8 } from '../../shared/utils/utf8.js';
-import { toLocalBranchRef } from '../../shared/utils/gitBranchValidation.js';
 import { createPullRequestSafely } from '../git/index.js';
 import { GitHubProvider } from '../github/GitHubProvider.js';
 import { parseGitHubPullRequestTarget } from '../github/pull-request-target.js';
 import { runPrCommand } from '../github/pr-command.js';
 import { runGoalGit } from './git-command.js';
+import { pushGoalBranchToOrigin } from './origin.js';
 import type { Goal, GoalPrNotificationFailure } from './schema.js';
 import { resolveConfigValue } from '../config/resolveConfigValue.js';
 import { detectVcsProvider } from '../git/detect.js';
@@ -46,7 +46,7 @@ function escapeGoalBodyMarkers(value: string): string {
 function buildGoalPullRequestBody(
   goal: Goal, completion: NonNullable<Goal['completion']>, humanChecks: string, language: Language,
 ): string {
-  const changes = completion.changeSummary;
+  const changes = completion.changeSummary!;
   return [
     TAKT_BODY_START,
     `## ${getLabel('manager.goalPr.objective', language)}`, escapeGoalBodyMarkers(goal.objective),
@@ -119,7 +119,7 @@ export async function prepareGoalPullRequest(
   }
   await assertCurrent();
   try {
-    await runGoalGit(cwd, ['push', '--', 'origin', `${completion.goalSha}:${toLocalBranchRef(goal.branch)}`], 4096, signal);
+    await pushGoalBranchToOrigin(cwd, completion.goalSha, goal.branch, signal);
   } catch (error) {
     signal?.throwIfAborted();
     throw new GoalPullRequestUnavailableError(`Goal PR push failed: ${safeExternalErrorMessage(error)}`, 'push');

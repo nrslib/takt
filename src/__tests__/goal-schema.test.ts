@@ -104,6 +104,31 @@ describe('Goal saved record schema', () => {
     expect(GoalSchema.safeParse({ ...goalRecord(), status: 'completed', completion }).success).toBe(false);
     expect(GoalSchema.parse({ ...goalRecord(), status: 'completed', completion: { ...completion, targetSha: 'b'.repeat(40) } }).status).toBe('completed');
   });
+
+  it.each(['approve', 'auto', 'branch', 'local'])('preserves the %s completion mode in a completed goal record', (mode) => {
+    const record = { ...goalRecord(), status: 'completed', completion: {
+      goalBranch: goalRecord().branch, goalSha: 'a'.repeat(40), targetBranch: 'main', targetSha: 'b'.repeat(40),
+      summary: 'criteria and evidence', instructions: [], mode,
+      changeSummary: { filesChanged: 0, additions: 0, deletions: 0, files: [], truncated: false, totalsTruncated: false },
+    } };
+    expect(GoalSchema.parse(record)).toEqual(record);
+  });
+
+  it('allows a branch completion without a change summary', () => {
+    const record = { ...goalRecord(), status: 'completed', completion: {
+      goalBranch: goalRecord().branch, goalSha: 'a'.repeat(40), targetBranch: 'main', targetSha: 'b'.repeat(40),
+      summary: 'criteria and evidence', instructions: [], mode: 'branch',
+    } };
+    expect(GoalSchema.parse(record)).toEqual(record);
+  });
+
+  it.each(['approve', 'auto', 'local'])('rejects a %s completion without a change summary', (mode) => {
+    const record = { ...goalRecord(), status: 'completed', completion: {
+      goalBranch: goalRecord().branch, goalSha: 'a'.repeat(40), targetBranch: 'main', targetSha: 'b'.repeat(40),
+      summary: 'criteria and evidence', instructions: [], mode,
+    } };
+    expect(GoalSchema.safeParse(record).success).toBe(false);
+  });
 });
 
 describe('goal execution state and question participants', () => {
