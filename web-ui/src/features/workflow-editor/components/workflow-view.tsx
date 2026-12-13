@@ -1,4 +1,5 @@
 import { isMap, isScalar, isSeq, type Document } from 'yaml';
+import { workflowYamlValue } from '../workflow-yaml-value.js';
 
 export function WorkflowView({ document, file, names, error, onConsultStep }: {
   document: Document;
@@ -9,26 +10,27 @@ export function WorkflowView({ document, file, names, error, onConsultStep }: {
 }) {
   if (!isMap(document.contents)) return null;
   const workflow = document.contents;
-  const steps = workflow.get('steps', true);
-  const name = workflow.get('name');
-  const initialStep = workflow.get('initial_step');
-  const maxSteps = workflow.get('max_steps');
-  const description = workflow.get('description');
+  const steps = workflowYamlValue(document, workflow.get('steps', true));
+  const name = workflowYamlValue(document, workflow.get('name', true));
+  const initialStep = workflowYamlValue(document, workflow.get('initial_step', true));
+  const maxSteps = workflowYamlValue(document, workflow.get('max_steps', true));
+  const description = workflowYamlValue(document, workflow.get('description', true));
   const extra = workflow.items.filter(({ key }) => !isScalar(key)
     || !['name', 'description', 'initial_step', 'max_steps', 'steps'].includes(String(key.value)));
   const customName = typeof name === 'string' && name !== file.replace(/\.ya?ml$/iu, '') ? name : undefined;
+  const stepLimit = maxSteps === 'infinite' ? '無制限' : typeof maxSteps === 'number' ? `${maxSteps}回` : undefined;
   return <div className="workflow-tree">
     {typeof description === 'string' && <p className="workflow-description">{description}</p>}
-    {(customName !== undefined || typeof initialStep === 'string' || typeof maxSteps === 'number') && <dl className="workflow-facts">
+    {(customName !== undefined || typeof initialStep === 'string' || stepLimit !== undefined) && <dl className="workflow-facts">
       {customName !== undefined && <div><dt>名前</dt><dd>{customName}</dd></div>}
       {typeof initialStep === 'string' && <div><dt>開始ステップ</dt><dd>{initialStep}</dd></div>}
-      {typeof maxSteps === 'number' && <div><dt>ステップ上限</dt><dd>{maxSteps}回</dd></div>}
+      {stepLimit !== undefined && <div><dt>ステップ上限</dt><dd>{stepLimit}</dd></div>}
     </dl>}
     {isSeq(steps) && <section className="workflow-tree" aria-label="ステップ">
       <h3>ステップ</h3>
       {error !== undefined && <p role="alert">{error}</p>}
       <ol className="workflow-steps">
-        {steps.items.map((item, index) => <WorkflowStep key={index} item={item} name={names[index]}
+        {steps.items.map((item, index) => <WorkflowStep key={index} document={document} item={workflowYamlValue(document, item)} name={names[index]}
           position={index + 1} onConsult={onConsultStep} />)}
       </ol>
     </section>}
@@ -40,16 +42,17 @@ export function WorkflowView({ document, file, names, error, onConsultStep }: {
   </div>;
 }
 
-function WorkflowStep({ item, name, position, onConsult }: {
+function WorkflowStep({ document, item, name, position, onConsult }: {
+  document: Document;
   item: unknown;
   name: string | undefined;
   position: number;
   onConsult: (name: string) => void;
 }) {
-  const reference = isMap(item) ? item.get('uses') : undefined;
-  const description = isMap(item) ? item.get('description') : undefined;
-  const rules = isMap(item) ? item.get('rules', true) : undefined;
-  const transitions = isSeq(rules) ? rules.items.map(toTransition) : [];
+  const reference = isMap(item) ? workflowYamlValue(document, item.get('uses', true)) : undefined;
+  const description = isMap(item) ? workflowYamlValue(document, item.get('description', true)) : undefined;
+  const rules = isMap(item) ? workflowYamlValue(document, item.get('rules', true)) : undefined;
+  const transitions = isSeq(rules) ? rules.items.map((rule) => toTransition(document, workflowYamlValue(document, rule))) : [];
   const extra = isMap(item) ? item.items.filter(({ key }) => {
     if (!isScalar(key)) return true;
     if (key.value === 'rules') return transitions.length === 0 || transitions.some(({ complete }) => !complete);
@@ -75,11 +78,11 @@ function WorkflowStep({ item, name, position, onConsult }: {
   </li>;
 }
 
-function toTransition(rule: unknown): { label?: string; destination?: string; complete: boolean } {
+function toTransition(document: Document, rule: unknown): { label?: string; destination?: string; complete: boolean } {
   if (!isMap(rule)) return { complete: false };
-  const label = rule.get('condition');
-  const next = rule.get('next');
-  const returned = rule.get('return');
+  const label = workflowYamlValue(document, rule.get('condition', true));
+  const next = workflowYamlValue(document, rule.get('next', true));
+  const returned = workflowYamlValue(document, rule.get('return', true));
   if (typeof label !== 'string') return { complete: false };
   const destination = typeof returned === 'string' ? `戻り値 ${returned}`
     : next === 'COMPLETE' ? '完了' : next === 'ABORT' ? '中止' : next;

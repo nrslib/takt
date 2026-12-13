@@ -1076,7 +1076,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
     if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
     const directory = mkdtempSync(join(tmpdir(), 'takt-browser-workflow-'));
     const file = join(directory, 'workflows', 'chat.yaml');
-    const original = 'name: chat\ninitial_step: review\nsteps:\n  - uses: review-rule\n    rules:\n      - condition: done\n        next: COMPLETE\n';
+    const original = 'name: chat\nmax_steps: infinite\nsteps:\n  - uses: review-rule\n    rules:\n      - condition: &entry review\n        next: &destination COMPLETE\n      - condition: fallback\n        next: *destination\ninitial_step: *entry\n';
     const revised = original.replace('uses: review-rule\n', 'uses: review-rule\n    instruction: Review the diff.\n');
     const clarification = deferResponse();
     let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
@@ -1089,7 +1089,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
       const origin = await listenWebUiServer(server, 0);
       browser = await chromium.launch({ executablePath, headless: true });
-      const page = await browser.newPage();
+      const page = await browser.newPage({ viewport: { width: 1480, height: 900 } });
       page.setDefaultTimeout(10_000);
       await page.route('**/api/workflow-editor/chat?*', async (route) => {
         const request = route.request().postDataJSON();
@@ -1105,7 +1105,11 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await page.goto(origin);
       await page.getByRole('button', { name: 'Workflow', exact: true }).click();
       await page.getByRole('button', { name: 'chat.yaml', exact: true }).click();
-      await page.getByRole('list', { name: '遷移', exact: true }).getByText('完了', { exact: true }).waitFor();
+      const facts = page.locator('.workflow-facts');
+      await facts.getByText('review', { exact: true }).waitFor();
+      await facts.getByText('無制限', { exact: true }).waitFor();
+      const finishes = page.getByRole('list', { name: '遷移', exact: true }).getByText('完了', { exact: true });
+      await vi.waitFor(async () => expect(await finishes.count()).toBe(2));
       const consultStep = page.getByRole('button', { name: 'review についてAIに相談', exact: true });
       const input = page.getByRole('textbox', { name: 'AI へのメッセージ', exact: true });
       const attachedStep = page.getByText('相談するステップ', { exact: false });
@@ -1135,8 +1139,16 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await editYaml.click();
       const yaml = page.getByRole('textbox', { name: 'Workflow YAML' });
       const gutter = page.locator('.workflow-yaml-gutter pre');
+      const editorBounds = await yaml.boundingBox();
+      const chatBounds = await page.getByRole('complementary', { name: 'AIと作る', exact: true }).boundingBox();
+      const listBounds = await page.getByRole('complementary', { name: 'Workflow 一覧', exact: true }).boundingBox();
+      if (editorBounds === null || chatBounds === null || listBounds === null) throw new Error('Expected the three Workflow panes');
+      expect(editorBounds.height).toBeGreaterThan(650);
+      expect(editorBounds.y + editorBounds.height).toBeGreaterThan(860);
+      expect(chatBounds.y + chatBounds.height).toBeCloseTo(900, 0);
+      expect(listBounds.y + listBounds.height).toBeCloseTo(900, 0);
       expect((await gutter.textContent())?.split('\n')).toHaveLength(original.split('\n').length);
-      const draftWithUnknownStep = original.replace('next: COMPLETE', 'next: unknown-step');
+      const draftWithUnknownStep = original.replace('next: *destination', 'next: unknown-step');
       const nameResolution = page.waitForResponse((response) => response.url().includes('/api/workflow-editor/steps?')
         && response.request().postDataJSON().content === draftWithUnknownStep);
       await yaml.fill(draftWithUnknownStep);
@@ -1149,8 +1161,31 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await yaml.fill(original.replace('uses: review-rule', 'name: other'));
       await attachedStep.waitFor({ state: 'hidden' });
       await yaml.fill(original + '# comment\n'.repeat(55));
+      const lineCenters = () => page.evaluate<{ content: number; gutter: number }>(String.raw`(() => {
+        const input = document.querySelector('.workflow-editor-yaml');
+        const numbers = document.querySelector('.workflow-yaml-gutter pre').firstChild;
+        const lines = numbers.textContent.split('\n');
+        const index = 16;
+        const start = lines.slice(0, index).join('\n').length + 1;
+        const range = document.createRange();
+        range.setStart(numbers, start);
+        range.setEnd(numbers, start + lines[index].length);
+        const number = range.getBoundingClientRect();
+        const style = getComputedStyle(input);
+        return {
+          content: input.getBoundingClientRect().top + input.clientTop + parseFloat(style.paddingTop)
+            + (index + 0.5) * parseFloat(style.lineHeight) - input.scrollTop,
+          gutter: number.top + number.height / 2,
+        };
+      })()`);
+      const checkLineAlignment = async () => {
+        const centers = await lineCenters();
+        expect(Math.abs(centers.content - centers.gutter)).toBeLessThan(2);
+      };
+      await yaml.evaluate((input: { scrollTop: number }) => { input.scrollTop = 0; });
+      await vi.waitFor(checkLineAlignment);
       await yaml.evaluate((input: { scrollTop: number }) => { input.scrollTop = 240; });
-      await vi.waitFor(async () => expect(await gutter.getAttribute('style')).toContain('translateY(-240px)'));
+      await vi.waitFor(checkLineAlignment);
       await yaml.fill(original);
       await apply.click();
       expect(readFileSync(file, 'utf8')).toBe(original);

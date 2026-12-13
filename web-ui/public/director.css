@@ -263,8 +263,11 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
 }
 
 .navigation-settings { display: grid; gap: 2px; border-top: 1px solid var(--rule); margin-top: 6px; padding-top: 6px; }
-.workflow-editor-layout { display: grid; grid-template-columns: minmax(185px, 240px) minmax(0, 1fr); min-height: 460px; }
+.workflow-editor-page { display: flex; flex-direction: column; min-block-size: calc(100dvh - var(--toolbar-height) - 2 * var(--dashboard-inset)); }
+.workflow-editor-page > .heading { flex: none; }
+.workflow-editor-layout { display: grid; flex: 1; grid-template-columns: minmax(185px, 240px) minmax(0, 1fr); }
 .workflow-editor-files, .workflow-editor-body { display: grid; align-content: start; gap: 12px; padding: 16px var(--space); min-width: 0; }
+.workflow-editor-body { display: flex; flex-direction: column; }
 .workflow-editor-files { border-inline-end: 1px solid var(--rule); }
 .workflow-editor-files label { font-weight: 650; }
 .workflow-editor-files ul { display: grid; gap: 4px; list-style: none; padding: 0; margin: 0; }
@@ -292,7 +295,7 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
 .workflow-yaml-editor { display: grid; grid-template-columns: auto minmax(0, 1fr); border: 1px solid var(--rule); border-radius: 6px; overflow: hidden; font: 13px/1.6 ui-monospace, monospace; }
 .workflow-yaml-gutter { position: relative; overflow: hidden; width: calc(6ch + 12px); border-inline-end: 1px solid var(--rule); background: var(--sidebar); color: var(--quiet); user-select: none; }
 .workflow-yaml-gutter pre { position: absolute; inset: 0 0 auto; margin: 0; padding: 10px 6px; text-align: end; font: inherit; }
-.workflow-editor-yaml { min-height: 360px; padding: 10px; border: 0; border-radius: 0; background: var(--background); tab-size: 2; }
+.workflow-editor-yaml { min-height: max(360px, 60dvh); padding: 10px; border: 0; border-radius: 0; background: var(--background); tab-size: 2; }
 .workflow-editor-yaml:focus-visible { outline-offset: -2px; }
 .workflow-editor-page [role="alert"] { color: var(--notice-text); }
 @media (max-width: 680px) {
@@ -790,6 +793,17 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
 .workflow-edit-diff { overflow: auto; max-height: 24dvh; margin: 0; padding: 8px; border: 1px solid var(--rule); border-radius: 6px; }
 .workflow-edit-diff ins { color: var(--healthy, #a8d5bb); text-decoration: none; }
 .workflow-edit-diff del { color: var(--notice-text); text-decoration: none; }
+@media (width > 1080px) and (height >= 560px) {
+  .workflow-editor-page { block-size: calc(100dvh - var(--toolbar-height) - 2 * var(--dashboard-inset)); }
+  .workflow-editor-layout { min-block-size: 0; grid-template-rows: minmax(0, 1fr); }
+  .workflow-editor-files, .workflow-editor-body, .workflow-edit-chat { min-block-size: 0; overflow: auto; overscroll-behavior: contain; }
+  .workflow-editor-body > :not(.workflow-yaml-editor) { flex: none; }
+  .workflow-yaml-editor { flex: 1; grid-template-rows: minmax(0, 1fr); }
+  .workflow-editor-yaml { min-height: 0; resize: none; }
+  .workflow-edit-chat { display: flex; flex-direction: column; }
+  .workflow-edit-chat > :not(.workflow-edit-chat-messages) { flex: none; }
+  .workflow-edit-chat-messages { flex: 1; min-block-size: 0; max-height: none; align-content: start; }
+}
 @media (max-width: 1080px) {
   .workflow-editor-layout[data-chat] { grid-template-columns: minmax(185px, 220px) minmax(0, 1fr); }
   .workflow-edit-chat { grid-column: 2; border-inline-start: 0; border-block-start: 1px solid var(--rule); }

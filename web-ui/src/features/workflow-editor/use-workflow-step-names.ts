@@ -1,19 +1,20 @@
 import { useEffect, useState } from 'react';
 import { isMap, isSeq, type Document } from 'yaml';
 import { getWorkflowDraftStepNames } from '../../../public/api.js';
+import { workflowYamlValue } from './workflow-yaml-value.js';
 
 interface Resolution { key: string; names: readonly string[]; error?: string }
 
 export function useWorkflowStepNames(document: Document, content: string, project: string, file: string | undefined, enabled: boolean) {
   const [resolution, setResolution] = useState<Resolution>();
-  const steps = document.get('steps', true);
-  const items = isSeq(steps) ? steps.items : [];
+  const steps = workflowYamlValue(document, document.get('steps', true));
+  const items = isSeq(steps) ? steps.items.map((item) => workflowYamlValue(document, item)) : [];
   const explicitNames = items.map((item) => {
-    const name = isMap(item) ? item.get('name') : undefined;
+    const name = isMap(item) ? workflowYamlValue(document, item.get('name', true)) : undefined;
     return typeof name === 'string' && name.trim() !== '' ? name : undefined;
   });
   const resolveReferences = items.some((item, index) =>
-    explicitNames[index] === undefined && isMap(item) && typeof item.get('uses') === 'string');
+    explicitNames[index] === undefined && isMap(item) && typeof workflowYamlValue(document, item.get('uses', true)) === 'string');
   const key = resolveReferences ? JSON.stringify([project, file, content]) : '';
 
   useEffect(() => {
