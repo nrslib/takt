@@ -315,9 +315,12 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
   align-content: center;
   justify-self: stretch;
   min-block-size: 16px;
-  padding: 4px 0 4px calc(var(--flow-anchor) + 8px);
-  color: var(--quiet);
-  font-size: 12px;
+  padding-block: 5px 3px;
+  padding-inline: calc(var(--flow-anchor) + 10px) 4px;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.5;
   overflow-wrap: anywhere;
 }
 .workflow-flow-edge::before {
