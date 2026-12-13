@@ -1265,7 +1265,16 @@ steps:
       const stepBounds = (await focused.boundingBox())!;
       expect(flowBounds.x + flowBounds.width).toBeLessThan(stepBounds.x);
       expect(await primary.getByRole('button', { name: 'review のステップを開く', exact: true }).getAttribute('aria-current')).toBe('step');
-      expect(await primary.getByRole('button').first().getAttribute('aria-label')).toBe('plan のステップを開く');
+      const entryBounds = (await primary.locator('.workflow-flow-edge').first().boundingBox())!;
+      const planBounds = (await primary.getByRole('button', { name: 'plan のステップを開く', exact: true }).boundingBox())!;
+      const plannedBounds = (await primary.getByText('planned', { exact: true }).boundingBox())!;
+      const implementBounds = (await primary.getByRole('button', { name: 'implement のステップを開く', exact: true }).boundingBox())!;
+      const reviewBounds = (await primary.getByRole('button', { name: 'review のステップを開く', exact: true }).boundingBox())!;
+      expect(entryBounds.x).toBe(planBounds.x);
+      expect(entryBounds.y + entryBounds.height).toBe(planBounds.y);
+      expect(plannedBounds.y).toBe(planBounds.y + planBounds.height);
+      expect(plannedBounds.x).toBeGreaterThan(planBounds.x);
+      expect(implementBounds.x).toBe(reviewBounds.x);
       await primary.getByRole('button', { name: 'implement のステップを開く', exact: true }).getByText('並列', { exact: true }).waitFor();
       await primary.getByRole('button', { name: 'review に合流', exact: true }).waitFor();
       await primary.getByText('完了', { exact: true }).waitFor();

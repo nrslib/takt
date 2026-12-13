@@ -295,16 +295,50 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
 .workflow-transition-link { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 6px; max-width: 100%; min-height: 32px; padding: 4px 8px; background: var(--background); text-align: start; }
 .workflow-transition-link .workflow-transition-destination { color: var(--accent); }
 .workflow-transition-link:hover { background: var(--selection); }
-.workflow-flow { display: grid; gap: 20px; }
+.workflow-flow {
+  --flow-indent: 14px;
+  --flow-anchor: 12px;
+  --flow-elbow: 6px;
+  --flow-line: color-mix(in srgb, var(--quiet) 64%, var(--rule));
+  display: grid;
+  gap: 20px;
+}
+.workflow-flow-group { min-inline-size: 0; overflow-x: auto; padding: 4px; }
 .workflow-flow-group h4 { margin: 0 0 8px; color: var(--quiet); font-weight: 600; }
-.workflow-flow-list { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; }
-.workflow-flow-row { position: relative; display: grid; justify-items: start; gap: 4px; min-width: 0; padding: 0 0 10px 18px; }
-.workflow-flow-row::before { position: absolute; inset-block: 0; inset-inline-start: 4px; border-inline-start: 1px solid var(--rule); content: ''; }
-.workflow-flow-row::after { position: absolute; inset-block-start: 11px; inset-inline-start: 4px; width: 10px; border-block-start: 1px solid var(--rule); content: ''; }
-.workflow-flow-row:last-child::before { inset-block-end: auto; height: 11px; }
-.workflow-flow-guide { position: absolute; inset-block: 0; border-inline-start: 1px solid var(--rule); }
-.workflow-flow-fork { position: absolute; inset-block-start: 0; inset-inline-start: calc(4px - 1em); width: 1em; border-block-start: 1px solid var(--rule); }
-.workflow-flow-condition { color: var(--quiet); font-size: 12px; overflow-wrap: anywhere; }
+.workflow-flow-group[data-entry] h4 { margin-block-end: 0; }
+.workflow-flow-list { position: relative; display: grid; gap: 0; margin: 0; padding: 0; list-style: none; }
+.workflow-flow-row { display: grid; justify-items: start; min-width: 0; }
+.workflow-flow-row + .workflow-flow-row[data-root] { margin-block-start: 12px; }
+.workflow-flow-guide { position: absolute; inset-block: 0; border-inline-start: 1px solid var(--flow-line); pointer-events: none; }
+.workflow-flow-edge {
+  position: relative;
+  align-content: center;
+  justify-self: stretch;
+  min-block-size: 16px;
+  padding: 4px 0 4px calc(var(--flow-anchor) + 8px);
+  color: var(--quiet);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.workflow-flow-edge::before {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: var(--flow-anchor);
+  border-inline-start: 1px solid var(--flow-line);
+  content: '';
+}
+.workflow-flow-edge[data-fork]::before { inset-block-start: var(--flow-elbow); }
+.workflow-flow-edge[data-fork]::after {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-start: calc(var(--flow-anchor) - var(--flow-indent));
+  box-sizing: content-box;
+  inline-size: calc(var(--flow-indent) - 1px);
+  block-size: var(--flow-elbow);
+  border-inline-start: 1px solid var(--flow-line);
+  border-block-end: 1px solid var(--flow-line);
+  content: '';
+}
 .workflow-flow-step, .workflow-flow-reference, .workflow-flow-end { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; max-width: 100%; text-align: start; overflow-wrap: anywhere; }
 .workflow-flow-step { min-width: min(100%, 11rem); padding: 6px 10px; background: var(--sidebar); }
 .workflow-flow-step[aria-current="step"] { border-color: var(--accent); background: var(--selection); }
