@@ -803,7 +803,8 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await page.getByRole('button', { name: 'Workflow', exact: true }).click();
       const configuration = page.getByRole('group', { name: '設定', exact: true });
       expect(await configuration.getByRole('button').allTextContents()).toEqual(['Workflow', '設定']);
-      const picker = page.getByLabel('保存先', { exact: true });
+      const workflowHeader = page.locator('header').filter({ has: page.getByRole('heading', { name: 'Workflow', exact: true }) });
+      const picker = workflowHeader.getByRole('combobox', { name: '保存先', exact: true });
       const alpha = page.getByRole('button', { name: 'alpha.yaml', exact: true });
       const beta = page.getByRole('button', { name: 'beta.yaml', exact: true });
       const editYaml = page.getByRole('button', { name: 'YAML を編集', exact: true });

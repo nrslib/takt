@@ -198,9 +198,9 @@ export function WorkflowEditorPage({ headingRef, visible }: {
   }
 
   return <section className="workflow-editor-page" hidden={!visible} aria-labelledby="workflow-editor-heading">
-    <header className="heading"><h1 id="workflow-editor-heading" ref={visible ? headingRef : null} tabIndex={-1}>Workflow</h1></header>
-    <div className="workflow-editor-layout" data-chat={saved !== undefined ? '' : undefined}>
-      <aside className="workflow-editor-files" aria-label="Workflow 一覧">
+    <header className="heading workflow-editor-page-heading">
+      <h1 id="workflow-editor-heading" ref={visible ? headingRef : null} tabIndex={-1}>Workflow</h1>
+      <div className="workflow-editor-scope">
         <label htmlFor="workflow-scope">保存先</label>
         <select id="workflow-scope" value={scopeValue} disabled={saving} onChange={(event) => {
           const picker = event.currentTarget;
@@ -217,6 +217,10 @@ export function WorkflowEditorPage({ headingRef, visible }: {
             {projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
           </optgroup>}
         </select>
+      </div>
+    </header>
+    <div className="workflow-editor-layout" data-chat={saved !== undefined ? '' : undefined}>
+      <aside className="workflow-editor-files" aria-label="Workflow 一覧">
         <form className="workflow-new" onSubmit={(event) => {
           event.preventDefault();
           const workflowName = name.trim();

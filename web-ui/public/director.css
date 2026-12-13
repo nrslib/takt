@@ -264,12 +264,14 @@ summary { color: var(--accent); cursor: pointer; width: fit-content; }
 
 .navigation-settings { display: grid; gap: 2px; border-top: 1px solid var(--rule); margin-top: 6px; padding-top: 6px; }
 .workflow-editor-page { display: flex; flex-direction: column; min-block-size: calc(100dvh - var(--toolbar-height) - 2 * var(--dashboard-inset)); }
-.workflow-editor-page > .heading { flex: none; }
+.workflow-editor-page-heading { flex: none; display: flex; align-items: center; flex-wrap: wrap; gap: 8px 24px; }
+.workflow-editor-scope { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.workflow-editor-scope label { flex: none; color: var(--quiet); font-size: 12px; font-weight: 650; }
+.workflow-editor-scope select { min-width: 0; max-width: 240px; text-overflow: ellipsis; }
 .workflow-editor-layout { display: grid; flex: 1; grid-template-columns: minmax(185px, 240px) minmax(0, 1fr); }
 .workflow-editor-files, .workflow-editor-body { display: grid; align-content: start; gap: 12px; padding: 16px var(--space); min-width: 0; }
 .workflow-editor-body { display: flex; flex-direction: column; }
 .workflow-editor-files { border-inline-end: 1px solid var(--rule); }
-.workflow-editor-files label { font-weight: 650; }
 .workflow-editor-files ul { display: grid; gap: 4px; list-style: none; padding: 0; margin: 0; }
 .workflow-editor-files li button { width: 100%; text-align: start; overflow-wrap: anywhere; }
 .workflow-new { display: grid; gap: 6px; padding-bottom: 8px; border-bottom: 1px solid var(--rule); }
