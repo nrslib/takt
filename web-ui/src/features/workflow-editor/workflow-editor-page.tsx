@@ -8,6 +8,7 @@ import { ModalDialog } from '../../shared/modal-dialog.js';
 import { useWorkflowStepNames } from './use-workflow-step-names.js';
 import { WorkflowView } from './components/workflow-view.js';
 import { WorkflowEditChat } from './components/workflow-edit-chat.js';
+import { WorkflowYamlEditor } from './components/workflow-yaml-editor.js';
 
 type WorkflowTarget = { file: string; draft: boolean };
 type WorkflowChange = { kind: 'target'; target?: WorkflowTarget; scopeValue: string } | { kind: 'reload' };
@@ -46,12 +47,14 @@ export function WorkflowEditorPage({ headingRef, visible }: {
   const [yamlEditStart, setYamlEditStart] = useState<string>();
   const [step, setStep] = useState<string>();
   const [fileError, setFileError] = useState('');
+  const [projectError, setProjectError] = useState('');
   const [listError, setListError] = useState('');
   const [conflict, setConflict] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
   const [confirmation, setConfirmation] = useState<WorkflowConfirmation>();
   const targetHeading = useRef<HTMLHeadingElement>(null);
+  const chatInput = useRef<HTMLTextAreaElement>(null);
   const newWorkflowButton = useRef<HTMLButtonElement>(null);
   const [listVersion, reloadList] = useReducer((version: number) => version + 1, 0);
   const [fileVersion, reloadFile] = useReducer((version: number) => version + 1, 0);
@@ -76,8 +79,9 @@ export function WorkflowEditorPage({ headingRef, visible }: {
         // A confirmation can arrive before React renders the refreshed list.
         latestProjects.current = projects;
         setProjects(projects);
+        setProjectError('');
       } catch (error) {
-        if (!controller.signal.aborted) setListError(errorMessage(error, 'プロジェクトを読み込めませんでした。'));
+        if (!controller.signal.aborted) setProjectError(errorMessage(error, 'プロジェクトを読み込めませんでした。'));
       }
     })();
     return () => controller.abort();
@@ -98,9 +102,11 @@ export function WorkflowEditorPage({ headingRef, visible }: {
     if (!visible || target === undefined || saved !== undefined) return;
     const controller = new AbortController();
     void openEditableWorkflow(toScope(scopeValue), target.file, target.draft, controller.signal).then((source) => {
-      if (!controller.signal.aborted) { setSaved(source); setContent(source.content); setFileError(''); }
+      if (!controller.signal.aborted) { setSaved(source); setContent(source.content); setFileError(''); setConflict(false); }
     }).catch((error: unknown) => {
-      if (!controller.signal.aborted) setFileError(errorMessage(error, 'Workflow を開けませんでした。'));
+      if (controller.signal.aborted) return;
+      setConflict(target.draft && error instanceof Error && 'status' in error && error.status === 409);
+      setFileError(errorMessage(error, 'Workflow を開けませんでした。'));
     });
     return () => controller.abort();
   }, [target, scopeValue, saved, fileVersion, visible]);
@@ -164,6 +170,11 @@ export function WorkflowEditorPage({ headingRef, visible }: {
     if (editingYaml) setYamlEditStart(next);
   }
 
+  function consultStep(next: string | undefined) {
+    setStep(next);
+    chatInput.current?.focus();
+  }
+
   async function save() {
     if (saved === undefined || !dirty || saving || conflict) return;
     setSaving(true);
@@ -215,21 +226,26 @@ export function WorkflowEditorPage({ headingRef, visible }: {
           const trigger = active instanceof HTMLElement && event.currentTarget.contains(active) ? active : newWorkflowButton.current;
           requestChange({ kind: 'target', target: { file, draft: true }, scopeValue }, `${file} を新規作成しますか？`, trigger);
         }}>
-          <input aria-label="新しい Workflow の名前" placeholder="新しい Workflow の名前" value={name} disabled={saving}
+          <input aria-label="新しい Workflow の名前" placeholder="Workflow 名" value={name} disabled={saving}
             onChange={(event) => setName(event.target.value)} />
           <button type="submit" ref={newWorkflowButton} disabled={!ready || saving || name.trim() === ''}>新規作成</button>
         </form>
-        {listError !== '' ? <div className="workflow-inline-notice"><p role="alert">{listError}</p><button type="button"
-          onClick={() => { setListError(''); reloadList(); }}>再試行</button></div>
+        {(projectError !== '' || listError !== '') ? <div className="workflow-inline-notice">
+          {projectError !== '' && <p role="alert">{projectError}</p>}
+          {listError !== '' && <p role="alert">{listError}</p>}
+          <button type="button" onClick={reloadList}>再試行</button>
+        </div>
           : files === undefined ? <p role="status">Workflow を読み込んでいます…</p>
             : files.length === 0 && <p>この保存先に Workflow はありません。</p>}
         {files !== undefined && files.length > 0 && <ul>
-          {files.map((file) => <li key={file}><button type="button" disabled={saving} aria-pressed={target?.file === file}
-            onClick={(event) => {
-              if (target?.file !== file) {
+          {files.map((file) => {
+            const selected = target?.file === file && !target.draft;
+            return <li key={file}><button type="button" disabled={saving} aria-pressed={selected} onClick={(event) => {
+              if (!selected) {
                 requestChange({ kind: 'target', target: { file, draft: false }, scopeValue }, `${file} を開きますか？`, event.currentTarget);
               }
-            }}>{file}</button></li>)}
+            }}>{file}</button></li>;
+          })}
         </ul>}
       </aside>
       <div className="workflow-editor-body">
@@ -254,16 +270,15 @@ export function WorkflowEditorPage({ headingRef, visible }: {
           </header>
           {saved === undefined && fileError === '' && <p role="status">読み込んでいます…</p>}
           {saved !== undefined && (!editingYaml && canUseFields
-            ? <WorkflowView document={document} names={stepNames.names} error={stepNames.error} step={step} onStep={setStep} />
+            ? <WorkflowView document={document} file={target.file} names={stepNames.names} error={stepNames.error} onConsultStep={consultStep} />
             : <>
               {!editingYaml && <p role="status">YAML を修正すると概要を表示できます。</p>}
-              <textarea className="workflow-editor-yaml" aria-label="Workflow YAML" spellCheck={false} value={content}
-                disabled={saving} readOnly={!editingYaml} onChange={(event) => changeContent(event.target.value)} />
+              <WorkflowYamlEditor content={content} disabled={saving} readOnly={!editingYaml} onChange={changeContent} />
             </>)}
         </>}
       </div>
       {saved !== undefined && <WorkflowEditChat key={JSON.stringify([scopeValue, saved.file, fileVersion])}
-        scope={toScope(scopeValue)} file={saved.file} content={content} step={step}
+        scope={toScope(scopeValue)} file={saved.file} content={content} step={step} inputRef={chatInput} onRemoveStep={() => consultStep(undefined)}
         disabled={saving || conflict || selectedProjectUnavailable} onApply={applyChatProposal} />}
     </div>
     {confirmation !== undefined && <ModalDialog title="未保存の変更があります" restoreFocusTo={confirmation.trigger}

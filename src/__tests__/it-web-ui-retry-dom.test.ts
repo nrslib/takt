@@ -879,18 +879,70 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await editYaml.click();
       expect(await yaml.inputValue()).toBe(external);
       await page.getByRole('button', { name: 'candidate.yaml', exact: true }).waitFor();
-      await page.getByRole('button', { name: 'Chat', exact: true }).click();
-      await page.setViewportSize({ width: 320, height: 321 });
+    } finally {
+      await closeBrowserFixture(browser, server);
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  browserRegressionTest('opens Workflow from the compact navigation and returns keyboard focus', async () => {
+    const executablePath = browserExecutablePath();
+    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
+    const directory = mkdtempSync(join(tmpdir(), 'takt-browser-workflow-'));
+    let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+    let browser: Browser | undefined;
+    try {
+      server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
+      const origin = await listenWebUiServer(server, 0);
+      browser = await chromium.launch({ executablePath, headless: true });
+      const page = await browser.newPage({ viewport: { width: 320, height: 321 } });
+      page.setDefaultTimeout(10_000);
+      await page.goto(origin);
       const compactMenu = page.getByText('会話先', { exact: true });
       const compactWorkflow = page.getByRole('button', { name: 'Workflow', exact: true });
       await compactMenu.click();
       await compactWorkflow.click();
       await page.getByRole('heading', { name: 'Workflow', exact: true }).and(page.locator(':focus')).waitFor();
-      await candidate.waitFor();
       await compactMenu.click();
       await compactWorkflow.press('Enter');
       await compactWorkflow.waitFor({ state: 'hidden' });
       await compactMenu.and(page.locator(':focus')).waitFor();
+    } finally {
+      await closeBrowserFixture(browser, server);
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  browserRegressionTest('can open an existing Workflow after a duplicate creation attempt', async () => {
+    const executablePath = browserExecutablePath();
+    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
+    const directory = mkdtempSync(join(tmpdir(), 'takt-browser-workflow-'));
+    const path = join(directory, 'workflows', 'review.yaml');
+    const original = 'name: review\n';
+    let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+    let browser: Browser | undefined;
+    try {
+      mkdirSync(join(directory, 'workflows'));
+      writeFileSync(path, original);
+      server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
+      const origin = await listenWebUiServer(server, 0);
+      browser = await chromium.launch({ executablePath, headless: true });
+      const page = await browser.newPage();
+      page.setDefaultTimeout(10_000);
+      await page.goto(origin);
+      await page.getByRole('button', { name: 'Workflow', exact: true }).click();
+      const create = page.getByRole('textbox', { name: '新しい Workflow の名前', exact: true });
+      const existing = page.getByRole('button', { name: 'review.yaml', exact: true });
+      const conflict = page.getByRole('alert').getByText('同じ名前の Workflow が存在します。', { exact: true });
+      await existing.waitFor();
+      await create.fill('review');
+      await create.press('Enter');
+      await conflict.waitFor();
+      expect(await existing.getAttribute('aria-pressed')).toBe('false');
+      await existing.click();
+      await page.getByRole('button', { name: 'YAML を編集', exact: true }).click();
+      expect(await page.getByRole('textbox', { name: 'Workflow YAML', exact: true }).inputValue()).toBe(original);
+      expect(readFileSync(path, 'utf8')).toBe(original);
     } finally {
       await closeBrowserFixture(browser, server);
       rmSync(directory, { recursive: true, force: true });
@@ -931,6 +983,19 @@ describe('Web UI Retry 本番 DOM 経路', () => {
 
       await workflow.click();
       await picker.locator(`option[value="${project.id}"]`).waitFor({ state: 'attached' });
+      await picker.selectOption(project.id);
+      await page.getByRole('button', { name: 'project.yaml', exact: true }).waitFor();
+      await page.getByRole('button', { name: 'Chat', exact: true }).click();
+      await page.route('**/api/settings/projects', (route) => route.fulfill({ status: 503, json: { error: 'プロジェクト一覧を取得できませんでした。' } }), { times: 1 });
+      await workflow.click();
+      const projectError = page.getByRole('alert').getByText('プロジェクト一覧を取得できませんでした。', { exact: true });
+      await projectError.waitFor();
+      await picker.selectOption('');
+      await page.getByRole('button', { name: 'alpha.yaml', exact: true }).waitFor();
+      expect(await projectError.isVisible()).toBe(true);
+      await page.getByRole('complementary', { name: 'Workflow 一覧' }).getByRole('button', { name: '再試行', exact: true }).click();
+      await projectError.waitFor({ state: 'hidden' });
+
       await page.getByRole('button', { name: 'alpha.yaml', exact: true }).click();
       await page.getByRole('button', { name: 'YAML を編集', exact: true }).click();
       expect(await unloadAllowed()).toBe(true);
@@ -1013,6 +1078,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
     const file = join(directory, 'workflows', 'chat.yaml');
     const original = 'name: chat\ninitial_step: review\nsteps:\n  - uses: review-rule\n    rules:\n      - condition: done\n        next: COMPLETE\n';
     const revised = original.replace('uses: review-rule\n', 'uses: review-rule\n    instruction: Review the diff.\n');
+    const clarification = deferResponse();
     let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
     let browser: Browser | undefined;
     try {
@@ -1029,6 +1095,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
         const request = route.request().postDataJSON();
         expect(request).toMatchObject({ step: 'review', content: original });
         if (request.message === 'レビュー対象を変えたい') {
+          await clarification.promise;
           await route.fulfill({ json: { message: '変更差分と全体のどちらをレビューしますか？', content: null } });
           return;
         }
@@ -1038,12 +1105,24 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await page.goto(origin);
       await page.getByRole('button', { name: 'Workflow', exact: true }).click();
       await page.getByRole('button', { name: 'chat.yaml', exact: true }).click();
-      await page.locator('summary').filter({ hasText: /^review$/u }).click();
-      await page.getByRole('button', { name: 'チャットの対象にする' }).click();
-      const input = page.getByRole('textbox', { name: '編集リクエスト' });
+      await page.getByRole('list', { name: '遷移', exact: true }).getByText('完了', { exact: true }).waitFor();
+      const consultStep = page.getByRole('button', { name: 'review についてAIに相談', exact: true });
+      const input = page.getByRole('textbox', { name: 'AI へのメッセージ', exact: true });
+      const attachedStep = page.getByText('相談するステップ', { exact: false });
+      const removeStep = page.getByRole('button', { name: '相談するステップを外す', exact: true });
+      await consultStep.click();
+      await input.and(page.locator(':focus')).waitFor();
+      await removeStep.click();
+      await removeStep.waitFor({ state: 'hidden' });
+      await consultStep.click();
       const proposal = page.getByRole('region', { name: 'Workflow の変更案' });
       await input.fill('レビュー対象を変えたい');
       await input.press('Enter');
+      await page.getByRole('log').getByText('レビュー対象を変えたい', { exact: true }).waitFor();
+      await page.getByRole('status').getByText('AIの応答を待っています', { exact: true }).waitFor();
+      await page.locator('.workflow-chat-elapsed').filter({ hasText: /^[1-9]\d*秒$/u }).waitFor();
+      expect(await proposal.count()).toBe(0);
+      clarification.release();
       await page.getByText('変更差分と全体のどちらをレビューしますか？', { exact: true }).waitFor();
       expect(await proposal.count()).toBe(0);
       await input.fill('レビュー対象を差分にして');
@@ -1055,19 +1134,23 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       const cancelYaml = page.getByRole('button', { name: '編集を取り消す', exact: true });
       await editYaml.click();
       const yaml = page.getByRole('textbox', { name: 'Workflow YAML' });
+      const gutter = page.locator('.workflow-yaml-gutter pre');
+      expect((await gutter.textContent())?.split('\n')).toHaveLength(original.split('\n').length);
       const draftWithUnknownStep = original.replace('next: COMPLETE', 'next: unknown-step');
       const nameResolution = page.waitForResponse((response) => response.url().includes('/api/workflow-editor/steps?')
         && response.request().postDataJSON().content === draftWithUnknownStep);
       await yaml.fill(draftWithUnknownStep);
       await expect((await nameResolution).json()).resolves.toMatchObject({ names: ['review'] });
-      await page.getByText('対象のステップ', { exact: false }).waitFor({ state: 'hidden' });
+      await attachedStep.waitFor({ state: 'hidden' });
       expect(await apply.isDisabled()).toBe(true);
       await cancelYaml.click();
-      await page.locator('summary').filter({ hasText: /^review$/u }).click();
-      await page.getByRole('button', { name: 'チャットの対象にする', exact: true }).click();
+      await consultStep.click();
       await editYaml.click();
       await yaml.fill(original.replace('uses: review-rule', 'name: other'));
-      await page.getByText('対象のステップ', { exact: false }).waitFor({ state: 'hidden' });
+      await attachedStep.waitFor({ state: 'hidden' });
+      await yaml.fill(original + '# comment\n'.repeat(55));
+      await yaml.evaluate((input: { scrollTop: number }) => { input.scrollTop = 240; });
+      await vi.waitFor(async () => expect(await gutter.getAttribute('style')).toContain('translateY(-240px)'));
       await yaml.fill(original);
       await apply.click();
       expect(readFileSync(file, 'utf8')).toBe(original);
@@ -1079,6 +1162,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await page.getByText('保存しました。', { exact: true }).waitFor();
       expect(readFileSync(file, 'utf8')).toBe(revised);
     } finally {
+      clarification.release();
       await closeBrowserFixture(browser, server);
       rmSync(directory, { recursive: true, force: true });
     }
