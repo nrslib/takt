@@ -5,7 +5,7 @@ import {
   type EditableWorkflow, type SettingsProject, type WorkflowEditorScope,
 } from '../../../public/api.js';
 import { ModalDialog } from '../../shared/modal-dialog.js';
-import { useWorkflowStepNames } from './use-workflow-step-names.js';
+import { useWorkflowDraftSteps } from './use-workflow-draft-steps.js';
 import { WorkflowView } from './components/workflow-view.js';
 import { WorkflowEditChat } from './components/workflow-edit-chat.js';
 import { WorkflowYamlEditor } from './components/workflow-yaml-editor.js';
@@ -65,7 +65,7 @@ export function WorkflowEditorPage({ headingRef, visible }: {
   const selectedProjectUnavailable = selectedProject !== null && projectAtScope(scopeValue, projects) === undefined;
   const document = useMemo(() => parseDocument(content), [content]);
   const canUseFields = document.errors.length === 0 && isMap(document.contents);
-  const stepNames = useWorkflowStepNames(document, content, scopeValue, saved?.file,
+  const draftSteps = useWorkflowDraftSteps(document, content, scopeValue, saved?.file,
     visible && canUseFields && !selectedProjectUnavailable);
 
   useEffect(() => {
@@ -270,7 +270,7 @@ export function WorkflowEditorPage({ headingRef, visible }: {
           </header>
           {saved === undefined && fileError === '' && <p role="status">読み込んでいます…</p>}
           {saved !== undefined && (!editingYaml && canUseFields
-            ? <WorkflowView document={document} file={target.file} names={stepNames.names} error={stepNames.error} onConsultStep={consultStep} />
+            ? <WorkflowView document={document} file={target.file} resolvedSteps={draftSteps.steps} error={draftSteps.error} onConsultStep={consultStep} />
             : <>
               {!editingYaml && <p role="status">YAML を修正すると概要を表示できます。</p>}
               <WorkflowYamlEditor content={content} disabled={saving} readOnly={!editingYaml} onChange={changeContent} />

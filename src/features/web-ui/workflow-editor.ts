@@ -13,6 +13,7 @@ import { invalidateGlobalConfigCache } from '../../infra/config/global/globalCon
 import { resolveConfigValueWithSource } from '../../infra/config/resolveConfigValue.js';
 import { findDuplicateWorkflowStepName } from '../../shared/workflowStepNameValidator.js';
 import { createWorkflowScaffold } from '../workflowAuthoring/template.js';
+import type { ResolvedWorkflowDraftStep } from './workflow-draft-step.js';
 
 export const MAX_WORKFLOW_BYTES = 256 * 1024;
 export const WORKFLOW_EDITOR_REQUEST_BYTES = 6 * MAX_WORKFLOW_BYTES + 1024;
@@ -148,11 +149,16 @@ export async function validateWorkflowDraft(directory: string, file: string, con
   validateWorkflowContent(await workflowTarget(directory, file), content, scope);
 }
 
-export async function resolveWorkflowDraftSteps(directory: string, file: string, body: unknown, scope: WorkflowEditorScope) {
+export async function resolveWorkflowDraftSteps(directory: string, file: string, body: unknown, scope: WorkflowEditorScope): Promise<{ steps: ResolvedWorkflowDraftStep[] }> {
   const input = z.object({ content: z.string() }).strict().safeParse(body);
   if (!input.success) throw new WorkflowEditorError(400, 'Workflow の YAML を確認してください。');
   const draft = parseWorkflowContent(await workflowTarget(directory, file), input.data.content, scope);
-  return { names: draft.steps.map(({ name }) => name) };
+  return { steps: draft.steps.map(({ name, call, parallel, rules }) => ({
+    name,
+    call: typeof call === 'string' ? call : undefined,
+    parallel: parallel !== undefined,
+    rules: rules?.map(({ condition, next, return: returned }) => ({ condition, next, returned })),
+  })) };
 }
 
 function validateWorkflowContent(target: string, content: string, scope: WorkflowEditorScope): void {

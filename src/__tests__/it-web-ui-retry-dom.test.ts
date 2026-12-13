@@ -1152,7 +1152,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       const nameResolution = page.waitForResponse((response) => response.url().includes('/api/workflow-editor/steps?')
         && response.request().postDataJSON().content === draftWithUnknownStep);
       await yaml.fill(draftWithUnknownStep);
-      await expect((await nameResolution).json()).resolves.toMatchObject({ names: ['review'] });
+      await expect((await nameResolution).json()).resolves.toMatchObject({ steps: [{ name: 'review' }] });
       await attachedStep.waitFor({ state: 'hidden' });
       expect(await apply.isDisabled()).toBe(true);
       await cancelYaml.click();
@@ -1198,6 +1198,79 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       expect(readFileSync(file, 'utf8')).toBe(revised);
     } finally {
       clarification.release();
+      await closeBrowserFixture(browser, server);
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  browserRegressionTest('follows Workflow transitions and shows branches, loops, and joins', async () => {
+    const executablePath = browserExecutablePath();
+    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
+    const directory = mkdtempSync(join(tmpdir(), 'takt-browser-workflow-'));
+    let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+    let browser: Browser | undefined;
+    try {
+      mkdirSync(join(directory, 'workflows'));
+      mkdirSync(join(directory, 'steps'));
+      writeFileSync(join(directory, 'steps', 'implement-step.yaml'), 'parallel:\n  - name: work\n    instruction: Implement the change.\n');
+      writeFileSync(join(directory, 'workflows', 'flow.yaml'), `name: flow
+initial_step: plan
+steps:
+  - name: plan
+    rules:
+      - condition: planned
+        next: implement
+      - condition: skip implementation
+        next: review
+  - name: implement
+    uses: implement-step
+    rules:
+      self:
+        - condition: all("implemented")
+          next: review
+      parallel:
+        work:
+          - condition: implemented
+  - name: review
+    rules:
+      - condition: approved
+        next: COMPLETE
+      - condition: needs fix
+        next: implement
+      - condition: blocked
+        next: ABORT
+  - name: independent
+    rules:
+      - condition: done
+        next: COMPLETE
+`);
+      server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
+      const origin = await listenWebUiServer(server, 0);
+      browser = await chromium.launch({ executablePath, headless: true });
+      const page = await browser.newPage({ viewport: { width: 1480, height: 820 } });
+      page.setDefaultTimeout(10_000);
+      await page.goto(origin);
+      await page.getByRole('button', { name: 'Workflow', exact: true }).click();
+      await page.getByRole('button', { name: 'flow.yaml', exact: true }).click();
+      await page.getByRole('button', { name: 'planned。implement に移動', exact: true }).press('Enter');
+      const focused = page.locator('.workflow-step-card[data-highlighted]:focus');
+      await focused.getByRole('heading', { name: 'implement', exact: true }).waitFor();
+      await focused.getByRole('button', { name: 'all("implemented")。review に移動', exact: true }).click();
+      await focused.getByRole('heading', { name: 'review', exact: true }).waitFor();
+
+      await page.getByRole('button', { name: 'フロー', exact: true }).click();
+      const flow = page.getByRole('region', { name: 'Workflow のフロー', exact: true });
+      const primary = flow.getByRole('region', { name: '開始', exact: true });
+      expect(await primary.getByRole('button').first().getAttribute('aria-label')).toBe('plan のステップを開く');
+      await primary.getByRole('button', { name: 'implement のステップを開く', exact: true }).getByText('並列', { exact: true }).waitFor();
+      await primary.getByRole('button', { name: 'review に合流', exact: true }).waitFor();
+      await primary.getByText('完了', { exact: true }).waitFor();
+      await primary.getByText('中止', { exact: true }).waitFor();
+      await flow.getByRole('region', { name: 'ほかのステップ', exact: true }).getByRole('button', { name: 'independent のステップを開く', exact: true }).waitFor();
+      await primary.getByRole('button', { name: 'implement に戻る', exact: true }).click();
+      await focused.getByRole('heading', { name: 'implement', exact: true }).waitFor();
+      expect(await page.getByRole('button', { name: '相談するステップを外す', exact: true }).count()).toBe(0);
+    } finally {
       await closeBrowserFixture(browser, server);
       rmSync(directory, { recursive: true, force: true });
     }
