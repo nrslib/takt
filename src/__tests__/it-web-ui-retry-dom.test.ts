@@ -814,6 +814,13 @@ describe('Web UI Retry 本番 DOM 経路', () => {
 
       await alpha.click();
       await editYaml.click();
+      const cancelYaml = page.getByRole('button', { name: '編集を取り消す', exact: true });
+      await yaml.fill('name: [\n');
+      await cancelYaml.click();
+      await yaml.waitFor({ state: 'hidden' });
+      await editYaml.and(page.locator(':focus')).waitFor();
+      await editYaml.click();
+      expect(await yaml.inputValue()).toBe('name: alpha\n');
       await yaml.fill('name: alpha\n# unsaved alpha\n');
       await beta.click();
       await confirmation.waitFor();
@@ -869,7 +876,7 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await reload.click();
       await confirmation.getByRole('button', { name: '破棄して読み直す', exact: true }).click();
       await candidate.and(page.locator(':focus')).waitFor();
-      await yaml.waitFor();
+      await editYaml.click();
       expect(await yaml.inputValue()).toBe(external);
       await page.getByRole('button', { name: 'candidate.yaml', exact: true }).waitFor();
       await page.getByRole('button', { name: 'Chat', exact: true }).click();
@@ -1021,6 +1028,11 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await page.route('**/api/workflow-editor/chat?*', async (route) => {
         const request = route.request().postDataJSON();
         expect(request).toMatchObject({ step: 'review', content: original });
+        if (request.message === 'レビュー対象を変えたい') {
+          await route.fulfill({ json: { message: '変更差分と全体のどちらをレビューしますか？', content: null } });
+          return;
+        }
+        expect(request.history).toContainEqual({ role: 'user', text: 'レビュー対象を変えたい' });
         await route.fulfill({ json: { message: 'レビューの指示を具体化しました。', content: revised } });
       });
       await page.goto(origin);
@@ -1029,27 +1041,40 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await page.locator('summary').filter({ hasText: /^review$/u }).click();
       await page.getByRole('button', { name: 'チャットの対象にする' }).click();
       const input = page.getByRole('textbox', { name: '編集リクエスト' });
+      const proposal = page.getByRole('region', { name: 'Workflow の変更案' });
+      await input.fill('レビュー対象を変えたい');
+      await input.press('Enter');
+      await page.getByText('変更差分と全体のどちらをレビューしますか？', { exact: true }).waitFor();
+      expect(await proposal.count()).toBe(0);
       await input.fill('レビュー対象を差分にして');
       await input.press('Enter');
-      const proposal = page.getByRole('region', { name: 'Workflow の変更案' });
       await proposal.getByText(/instruction: Review the diff\./u).waitFor();
       expect(readFileSync(file, 'utf8')).toBe(original);
       const apply = proposal.getByRole('button', { name: '下書きに反映' });
-      await page.getByRole('button', { name: 'YAML を編集', exact: true }).click();
+      const editYaml = page.getByRole('button', { name: 'YAML を編集', exact: true });
+      const cancelYaml = page.getByRole('button', { name: '編集を取り消す', exact: true });
+      await editYaml.click();
       const yaml = page.getByRole('textbox', { name: 'Workflow YAML' });
-      await yaml.fill(original.replace('next: COMPLETE', 'next: unknown-step'));
+      const draftWithUnknownStep = original.replace('next: COMPLETE', 'next: unknown-step');
+      const nameResolution = page.waitForResponse((response) => response.url().includes('/api/workflow-editor/steps?')
+        && response.request().postDataJSON().content === draftWithUnknownStep);
+      await yaml.fill(draftWithUnknownStep);
+      await expect((await nameResolution).json()).resolves.toMatchObject({ names: ['review'] });
       await page.getByText('対象のステップ', { exact: false }).waitFor({ state: 'hidden' });
       expect(await apply.isDisabled()).toBe(true);
-      await page.getByRole('button', { name: '概要', exact: true }).click();
+      await cancelYaml.click();
       await page.locator('summary').filter({ hasText: /^review$/u }).click();
       await page.getByRole('button', { name: 'チャットの対象にする', exact: true }).click();
-      await page.getByRole('button', { name: 'YAML を編集', exact: true }).click();
+      await editYaml.click();
       await yaml.fill(original.replace('uses: review-rule', 'name: other'));
       await page.getByText('対象のステップ', { exact: false }).waitFor({ state: 'hidden' });
       await yaml.fill(original);
       await apply.click();
       expect(readFileSync(file, 'utf8')).toBe(original);
       expect(await yaml.inputValue()).toBe(revised);
+      await yaml.fill(revised + '# discard this manual edit\n');
+      await cancelYaml.click();
+      await yaml.waitFor({ state: 'hidden' });
       await page.getByRole('button', { name: '保存', exact: true }).click();
       await page.getByText('保存しました。', { exact: true }).waitFor();
       expect(readFileSync(file, 'utf8')).toBe(revised);

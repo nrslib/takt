@@ -43,7 +43,7 @@ export function WorkflowEditorPage({ headingRef, visible }: {
   const [content, setContent] = useState('');
   const [files, setFiles] = useState<readonly string[]>();
   const [name, setName] = useState('');
-  const [mode, setMode] = useState<'view' | 'yaml'>('view');
+  const [yamlEditStart, setYamlEditStart] = useState<string>();
   const [step, setStep] = useState<string>();
   const [fileError, setFileError] = useState('');
   const [listError, setListError] = useState('');
@@ -56,6 +56,7 @@ export function WorkflowEditorPage({ headingRef, visible }: {
   const [listVersion, reloadList] = useReducer((version: number) => version + 1, 0);
   const [fileVersion, reloadFile] = useReducer((version: number) => version + 1, 0);
   const ready = projects !== undefined;
+  const editingYaml = yamlEditStart !== undefined;
   const dirty = saved !== undefined && (content !== saved.content || saved.revision === 'missing');
   const destinationUnavailable = confirmation !== undefined && destinationProject(confirmation.change, scopeValue, projects) === undefined;
   const selectedProjectUnavailable = selectedProject !== null && projectAtScope(scopeValue, projects) === undefined;
@@ -127,6 +128,7 @@ export function WorkflowEditorPage({ headingRef, visible }: {
     setFileError('');
     setContent('');
     setStep(undefined);
+    setYamlEditStart(undefined);
     if (change.kind === 'reload') {
       if (conflict && target?.draft === true) {
         setTarget({ file: target.file, draft: false });
@@ -139,7 +141,6 @@ export function WorkflowEditorPage({ headingRef, visible }: {
     setSelectedProject(project);
     setTarget(change.target);
     setName('');
-    setMode('view');
   }
 
   function changeContent(next: string) {
@@ -147,6 +148,20 @@ export function WorkflowEditorPage({ headingRef, visible }: {
     setContent(next);
     if (!conflict) setFileError('');
     setSavedNotice(false);
+  }
+
+  function toggleYamlEditing() {
+    if (yamlEditStart === undefined) {
+      setYamlEditStart(content);
+    } else {
+      if (content !== yamlEditStart) changeContent(yamlEditStart);
+      setYamlEditStart(undefined);
+    }
+  }
+
+  function applyChatProposal(next: string) {
+    changeContent(next);
+    if (editingYaml) setYamlEditStart(next);
   }
 
   async function save() {
@@ -157,6 +172,7 @@ export function WorkflowEditorPage({ headingRef, visible }: {
       const result = await saveEditableWorkflow(toScope(scopeValue), saved.file, { content, revision: saved.revision });
       setSaved(result);
       setContent(result.content);
+      setYamlEditStart(undefined);
       setSavedNotice(true);
       if (saved.revision === 'missing') {
         setTarget({ file: saved.file, draft: false });
@@ -222,12 +238,11 @@ export function WorkflowEditorPage({ headingRef, visible }: {
             <div className="scope workflow-editor-toolbar">
               <h2 ref={targetHeading} tabIndex={-1}>{target.file}</h2>
               {saved !== undefined && <div className="scope">
-                <div className="scope" role="group" aria-label="編集方法">
-                  <button type="button" aria-pressed={mode === 'view'} onClick={() => setMode('view')}>概要</button>
-                  <button type="button" aria-pressed={mode === 'yaml'} onClick={() => setMode('yaml')}>YAML を編集</button>
-                </div>
-                <button type="button" className="primary" disabled={!dirty || saving || conflict}
-                  onClick={() => { void save(); }}>{saving ? '保存中…' : '保存'}</button>
+                <button type="button" disabled={saving} onClick={toggleYamlEditing}>
+                  {editingYaml ? '編集を取り消す' : 'YAML を編集'}
+                </button>
+                {(dirty || editingYaml) && <button type="button" className="primary" disabled={!dirty || saving || conflict}
+                  onClick={() => { void save(); }}>{saving ? '保存中…' : '保存'}</button>}
               </div>}
             </div>
             {fileError !== '' && <p role="alert">{fileError}</p>}
@@ -238,18 +253,18 @@ export function WorkflowEditorPage({ headingRef, visible }: {
               }}>読み直す</button>}
           </header>
           {saved === undefined && fileError === '' && <p role="status">読み込んでいます…</p>}
-          {saved !== undefined && (mode === 'view' && canUseFields
+          {saved !== undefined && (!editingYaml && canUseFields
             ? <WorkflowView document={document} names={stepNames.names} error={stepNames.error} step={step} onStep={setStep} />
             : <>
-              {mode === 'view' && <p role="status">YAML を修正すると概要を表示できます。</p>}
+              {!editingYaml && <p role="status">YAML を修正すると概要を表示できます。</p>}
               <textarea className="workflow-editor-yaml" aria-label="Workflow YAML" spellCheck={false} value={content}
-                disabled={saving} onChange={(event) => changeContent(event.target.value)} />
+                disabled={saving} readOnly={!editingYaml} onChange={(event) => changeContent(event.target.value)} />
             </>)}
         </>}
       </div>
       {saved !== undefined && <WorkflowEditChat key={JSON.stringify([scopeValue, saved.file, fileVersion])}
         scope={toScope(scopeValue)} file={saved.file} content={content} step={step}
-        disabled={saving || conflict || selectedProjectUnavailable} onApply={changeContent} />}
+        disabled={saving || conflict || selectedProjectUnavailable} onApply={applyChatProposal} />}
     </div>
     {confirmation !== undefined && <ModalDialog title="未保存の変更があります" restoreFocusTo={confirmation.trigger}
       fallbackFocus={targetHeading} onCancel={() => setConfirmation(undefined)}>

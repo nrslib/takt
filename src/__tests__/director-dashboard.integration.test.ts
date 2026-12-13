@@ -323,16 +323,27 @@ it('validates Workflow chat proposals and keeps edits in the draft until saving'
   const edited = '# updated description\n' + draft.content;
   const agent = vi.spyOn(agentUsecases, 'executeIsolatedStructuredInternalAgent');
   try {
-    const reply = (content: string) => ({ persona: 'workflow-editor', status: 'done' as const, content: '', timestamp: new Date(),
+    const reply = (content: string | null) => ({ persona: 'workflow-editor', status: 'done' as const, content: '', timestamp: new Date(),
       structuredOutput: { message: '変更案です。', content } });
-    agent.mockResolvedValueOnce(reply('steps: []\n')).mockResolvedValueOnce(reply(edited));
+    agent.mockResolvedValueOnce({ ...reply(null), structuredOutput: { message: 'どの説明を変えますか？', content: null } })
+      .mockResolvedValueOnce(reply('steps: []\n')).mockResolvedValueOnce(reply(edited));
     expect((await send({ 'Content-Type': 'application/json' })).status).toBe(403);
+    const clarification = await send(headers);
+    expect(clarification.status).toBe(200);
+    await expect(clarification.json()).resolves.toEqual({ message: 'どの説明を変えますか？', content: null });
     expect((await send(headers)).status).toBe(422);
     const proposal = await send(headers);
     expect(proposal.status).toBe(200);
     await expect(proposal.json()).resolves.toEqual({ message: '変更案です。', content: edited });
     await expect(readFile(join(directory, 'workflows', 'chat.yaml'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
-    expect(JSON.parse(agent.mock.calls[1]![1])).toMatchObject({ content: draft.content, step: 'step1' });
+    const [prompt, input] = agent.mock.calls[2]!;
+    expect(prompt).toContain('ask the smallest question needed');
+    expect(prompt).toContain('kind: workflow_call');
+    expect(JSON.parse(input)).toMatchObject({ content: draft.content, step: 'step1', builtinExamples: [
+      { file: 'simple-mini.yaml', yaml: expect.stringContaining('name: simple-mini') },
+      { file: 'review.yaml', yaml: expect.stringContaining('call: development-review') },
+      { file: 'development-review.yaml', yaml: expect.stringContaining('subworkflow:') },
+    ] });
     expect((await fetch(draftUrl, { method: 'POST', headers, body: JSON.stringify({ ...draft, content: edited }) })).status).toBe(200);
     expect(await readFile(join(directory, 'workflows', 'chat.yaml'), 'utf8')).toBe(edited);
   } finally { agent.mockRestore(); }
