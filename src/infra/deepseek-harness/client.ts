@@ -970,6 +970,7 @@ class DeepSeekHarnessProcess {
     promise: Promise<boolean | undefined | null>;
   } | undefined;
   private cleanupReceiptListener: (() => void) | undefined;
+  private npmPluginLoadFailureObserved = false;
   activeTurns = 1;
   lastUsed = ++runtimeUseSequence;
   sessionId: string | undefined;
@@ -1055,6 +1056,8 @@ class DeepSeekHarnessProcess {
         },
         async () => {
           if (this.closed) return true;
+          // Failure cleanup removes the marker directory, so retain the authenticated observation first.
+          this.observeNpmPluginLoadFailure();
           try {
             await this.harness.close();
             return true;
@@ -1076,7 +1079,7 @@ class DeepSeekHarnessProcess {
           throw new DeepSeekHarnessTransportError(deepSeekCleanupBlockedMessage(), 'cleanup-failed');
         }
       }
-      throw mapSdkError(error, this.modules.sdk, this.hasNpmPluginLoadFailureMarker());
+      throw mapSdkError(error, this.modules.sdk, this.observeNpmPluginLoadFailure());
     }
   }
 
@@ -1122,7 +1125,7 @@ class DeepSeekHarnessProcess {
         await this.close();
         throw abortError(abortSignal?.reason);
       }
-      throw mapSdkError(error, this.modules.sdk, this.hasNpmPluginLoadFailureMarker());
+      throw mapSdkError(error, this.modules.sdk, this.observeNpmPluginLoadFailure());
     }
   }
 
@@ -1292,12 +1295,16 @@ class DeepSeekHarnessProcess {
   }
 
   /** Accept only this invocation's supervisor marker, written after token-validated observation. */
-  private hasNpmPluginLoadFailureMarker(): boolean {
-    try {
-      return readFileSync(this.npmPluginFailureMarkerPath, 'utf8') === 'npm-plugin-load-failure\n';
-    } catch {
-      return false;
+  private observeNpmPluginLoadFailure(): boolean {
+    if (!this.npmPluginLoadFailureObserved) {
+      try {
+        this.npmPluginLoadFailureObserved =
+          readFileSync(this.npmPluginFailureMarkerPath, 'utf8') === 'npm-plugin-load-failure\n';
+      } catch {
+        // The marker is gone or unreadable; keep any observation already retained.
+      }
     }
+    return this.npmPluginLoadFailureObserved;
   }
 }
 

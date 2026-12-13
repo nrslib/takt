@@ -17,6 +17,7 @@ vi.mock('../infra/deepseek-harness/managed-package.js', async (importOriginal) =
 });
 
 const runtimeBehavior = vi.hoisted(() => ({
+  startError: undefined as unknown,
   runError: undefined as unknown,
   closeError: undefined as unknown,
   notifications: [] as unknown[],
@@ -87,9 +88,22 @@ const DeepSeekHarness = class {
     if (receipt !== undefined) runtimeBehavior.cleanupReceipts.push(receipt);
   }
 
-  /** Count SDK startup calls without creating a runtime process. */
+  /** Publish the supervisor marker exactly as the real runtime would before a failure surfaces. */
+  private async writeNpmPluginFailureMarker(): Promise<void> {
+    const markerPath = this.options.env?.TAKT_DSH_NPM_PLUGIN_FAILURE_MARKER_PATH;
+    if (runtimeBehavior.npmPluginFailureMarkerContent !== undefined && markerPath !== undefined) {
+      await mkdir(path.dirname(markerPath), { recursive: true });
+      await writeFile(markerPath, runtimeBehavior.npmPluginFailureMarkerContent);
+    }
+  }
+
+  /** Count SDK startup calls without creating a runtime process, or reject after the supervisor observed a plugin failure. */
   async start(): Promise<void> {
     runtimeBehavior.startCount += 1;
+    if (runtimeBehavior.startError !== undefined) {
+      await this.writeNpmPluginFailureMarker();
+      throw runtimeBehavior.startError;
+    }
   }
 
   /** Simulate SDK events or a controlled rejection, allowing tests to gate execution and inspect failure mapping. */
@@ -100,11 +114,7 @@ const DeepSeekHarness = class {
     runtimeBehavior.runCount += 1;
     await runtimeBehavior.runGate?.(_prompt);
     if (runtimeBehavior.runError !== undefined) {
-      const markerPath = this.options.env?.TAKT_DSH_NPM_PLUGIN_FAILURE_MARKER_PATH;
-      if (runtimeBehavior.npmPluginFailureMarkerContent !== undefined && markerPath !== undefined) {
-        await mkdir(path.dirname(markerPath), { recursive: true });
-        await writeFile(markerPath, runtimeBehavior.npmPluginFailureMarkerContent);
-      }
+      await this.writeNpmPluginFailureMarker();
       throw runtimeBehavior.runError;
     }
     for (const notification of runtimeBehavior.notifications) {
@@ -281,6 +291,7 @@ describe('DeepSeek Harness SDK error mapping', () => {
     process.env.DEEPSEEK_API_KEY = 'TAKT_DUMMY_ERROR_MAPPING_CREDENTIAL';
     delete process.env.DEEPSEEK_BASE_URL;
     await mkdir(process.env.DSH_HOME, { recursive: true });
+    runtimeBehavior.startError = undefined;
     runtimeBehavior.runError = undefined;
     runtimeBehavior.closeError = undefined;
     runtimeStateBehavior.blockCreationAtStart = false;
@@ -452,6 +463,34 @@ describe('DeepSeek Harness SDK error mapping', () => {
 
     const expected = 'DeepSeek Harness runtime returned a JSON-RPC error. Upstream error details are withheld.';
     expect(runtimeBehavior.environments.at(-1)?.TAKT_DSH_NPM_PLUGIN_FAILURE_MARKER_PATH).toEqual(expect.any(String));
+    expect(response).toMatchObject({
+      status: 'error',
+      failureCategory: AGENT_FAILURE_CATEGORIES.PROVIDER_ERROR,
+      content: expected,
+      error: expected,
+    });
+    expect(events.at(-1)).toMatchObject({
+      type: 'result',
+      data: { success: false, error: expected, result: expected, failureCategory: AGENT_FAILURE_CATEGORIES.PROVIDER_ERROR },
+    });
+    expect(JSON.stringify({ response, events })).not.toContain(RAW_FAILURE_SENTINEL);
+  });
+
+  it('returns the npm plugin load diagnostic when startup fails after the supervisor marker is cleaned up', async () => {
+    runtimeBehavior.npmPluginFailureMarkerContent = 'npm-plugin-load-failure\n';
+    runtimeBehavior.startError = new JsonRpcResponseError(-32000, `raw ${RAW_FAILURE_SENTINEL}`);
+    runtimeBehavior.onClose = async () => {
+      const markerPath = runtimeBehavior.environments.at(-1)?.TAKT_DSH_NPM_PLUGIN_FAILURE_MARKER_PATH;
+      if (markerPath !== undefined) await rm(path.dirname(markerPath), { recursive: true, force: true });
+    };
+    const events: StreamEvent[] = [];
+    const response = await callDeepSeekHarness('worker', 'trigger a startup failure', {
+      cwd: temporaryRoot,
+      onStream: (event) => events.push(event),
+    });
+
+    const expected = 'DeepSeek Harness npm plugin failed to load. Check the package entrypoint and configuration, then retry. Upstream error details are withheld.';
+    expect(runtimeBehavior.startCount).toBe(1);
     expect(response).toMatchObject({
       status: 'error',
       failureCategory: AGENT_FAILURE_CATEGORIES.PROVIDER_ERROR,
