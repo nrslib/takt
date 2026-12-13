@@ -33,6 +33,7 @@ type View = WorkView | { surface: 'inbox'; previous: WorkView; destination: Inbo
 
 export function DirectorDashboard() {
   const [view, setView] = useState<View>({ surface: 'conversation', target: DIRECTOR });
+  const [settingsOpened, setSettingsOpened] = useState(false);
   const [showGoals, setShowGoals] = useState(false);
   const layout = useDashboardSidebarLayout();
   const navigationToggle = useRef<HTMLButtonElement>(null);
@@ -415,6 +416,7 @@ export function DirectorDashboard() {
         onChatTarget={openChatTarget} onBoard={openBoard} onAgents={openAgents}
         onSettings={() => {
           if (view.surface === 'settings') return;
+          setSettingsOpened(true);
           setShowGoals(false);
           setDetailOpen(false);
           navigate({ surface: 'settings' });
@@ -452,7 +454,7 @@ export function DirectorDashboard() {
             setBoardChat(null);
             refresh();
           }} refresh={refresh} />
-        {surface === 'settings' && <DashboardSettings headingRef={heading} onRestarted={refresh} />}
+        {settingsOpened && <DashboardSettings visible={surface === 'settings'} headingRef={surface === 'settings' ? heading : null} onRestarted={refresh} />}
         {observingAgents && <Agents inventory={inventory} workers={workers.workers} agent={agent} task={task} log={activity.log}
           workerAvailability={workerAvailability} logError={activity.error} onRefresh={refresh}
           headingRef={heading} onSelect={(agent, task) => setSelection({ agent, task })}
