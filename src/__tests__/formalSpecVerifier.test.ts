@@ -317,6 +317,27 @@ function mockTlcVerification(response: MockProcessResponse): void {
   );
 }
 
+function queueApalacheVerification(response: MockProcessResponse): void {
+  processResponses.push(
+    { code: 0 },
+    { code: 0 },
+    { code: 0 },
+    { code: 0, stderr: 'openjdk version "17.0.1"' },
+    response,
+  );
+}
+
+function expectApalacheTimeoutGuidance(message: string | undefined): void {
+  expect(message).toContain('Process timed out after 300000 ms');
+  expect(message).toContain('Apalache');
+  expect(message).toMatch(/20\s*(?:steps?|ステップ)/i);
+  expect(message).toContain('nondet');
+  expect(message).toMatch(/\bany\b/);
+  expect(message).toMatch(/integer|\bint\b|整数/i);
+  expect(message).toMatch(/\bsets?\b|集合/i);
+  expect(message).toMatch(/\bmaps?\b/i);
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   mockIsProcessAlive.mockReset().mockReturnValue(true);
@@ -1524,6 +1545,102 @@ describe('runFormalSpecVerification', () => {
 
       expect(result.quint.verify?.message).toContain('Process timed out after 2000 ms');
       expect(result.quint.verify?.message).toContain('TLC');
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    { capture: true, outputLength: 0 },
+    { capture: true, outputLength: 1024 * 1024 + 1 },
+    { capture: false, outputLength: 0 },
+    { capture: false, outputLength: 1024 * 1024 + 1 },
+  ])('should explain how to shrink the model after an Apalache timeout (feedback=$capture, output=$outputLength)', async ({ capture, outputLength }) => {
+    vi.useFakeTimers();
+    const directory = createTestDirectory();
+    queueApalacheVerification({ hang: true, stdout: 'x'.repeat(outputLength) });
+
+    try {
+      const verification = runFormalSpecVerification('```quint\nmodule verify {}\n```', directory, {
+        modelCheckTimeoutSeconds: 300,
+        ...(capture ? { captureQuintFeedback: true } : {}),
+      });
+      await vi.advanceTimersByTimeAsync(300_000);
+      const result = await verification;
+
+      expectApalacheTimeoutGuidance(result.quint.verify?.message);
+      expectApalacheTimeoutGuidance(result.message);
+      if (capture) {
+        expect(result.quintFeedback?.modelIssue?.stage).toBe('verify');
+        expectApalacheTimeoutGuidance(result.quintFeedback?.modelIssue?.message);
+      } else {
+        expect(result.quintFeedback).toBeUndefined();
+      }
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('should provide the TLC timeout and its finite-range guidance as a verify model issue', async () => {
+    vi.useFakeTimers();
+    const directory = createTestDirectory();
+    mockTlcVerification({ hang: true });
+
+    try {
+      const verification = runFormalSpecVerification('```quint\nmodule verify {}\n```', directory, {
+        modelCheckTimeoutSeconds: 300, captureQuintFeedback: true,
+      });
+      await vi.advanceTimersByTimeAsync(300_000);
+      const result = await verification;
+      const issue = result.quintFeedback?.modelIssue;
+
+      expect(issue?.stage).toBe('verify');
+      expect(issue?.message).toContain('Process timed out after 300000 ms');
+      expect(issue?.message).toContain('TLC');
+      expect(issue?.message).toMatch(/finite|有限/);
+      expect(issue?.message).not.toMatch(/Apalache|nondet/i);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    { checker: 'Apalache', failure: 'spawn error', queue: queueApalacheVerification, response: { error: new Error('spawn quint ENOENT') } },
+    { checker: 'Apalache', failure: 'signal', queue: queueApalacheVerification, response: { code: null, signal: 'SIGKILL' as const } },
+    { checker: 'TLC', failure: 'spawn error', queue: mockTlcVerification, response: { error: new Error('spawn quint ENOENT') } },
+    { checker: 'TLC', failure: 'signal', queue: mockTlcVerification, response: { code: null, signal: 'SIGKILL' as const } },
+  ])('should not treat an $checker $failure as a model issue', async ({ queue, response }) => {
+    const directory = createTestDirectory();
+    queue(response);
+
+    try {
+      const result = await runFormalSpecVerification('```quint\nmodule verify {}\n```', directory, {
+        modelCheckTimeoutSeconds: 300, captureQuintFeedback: true,
+      });
+
+      expect(spawnedProcesses.some(({ args }) => args.includes('verify'))).toBe(true);
+      expect(result.quint.verify?.status).toBe('error');
+      expect(result.quintFeedback?.modelIssue).toBeUndefined();
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('should not apply model-check timeout handling to a Quint run timeout', async () => {
+    vi.useFakeTimers();
+    const directory = createTestDirectory();
+    processResponses.push({ code: 0 }, { code: 0 }, { hang: true });
+
+    try {
+      const verification = runFormalSpecVerification('```quint\nmodule verify {}\n```', directory, {
+        modelCheckTimeoutSeconds: 300, captureQuintFeedback: true,
+      });
+      await vi.advanceTimersByTimeAsync(60_000);
+      const result = await verification;
+
+      expect(result.quint.run?.message).toContain('Process timed out after 60000 ms');
+      expect(result.quint.run?.message).not.toContain('Apalache');
+      expect(result.quintFeedback?.modelIssue).toBeUndefined();
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
