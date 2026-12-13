@@ -147,6 +147,11 @@ export async function startDaemon(options: {
   } });
   const images = new ManagerImageAttachments(eventStore);
   const input = createDaemonConversationInput({ ingress: dispatcher, configDirectory: directory, language: global.language ?? 'en',
+    historyRetention: { retain(id) {
+      const releaseTurns = eventStore.retainHistory(id);
+      const releaseTools = store.retainHistory(id);
+      return () => { releaseTurns(); releaseTools(); };
+    } },
     images, onImageCleanupError: reportDaemonError, async resolveAssignment(selected) {
     const assignment = await routing.resolve(selected);
     await conversations.ensure(assignment);
