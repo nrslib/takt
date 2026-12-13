@@ -3,8 +3,9 @@ import { lstat, mkdir, readdir, realpath } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { parseDocument } from 'yaml';
 import { z } from 'zod/v4';
-import { withFileLocks } from '../../infra/daemon/fileLocks.js';
-import { hasCode, readPrivateFile, writePrivateFile } from '../../infra/daemon/privateFile.js';
+import { FileAsyncLock } from '../../infra/daemon/lock.js';
+import { hasCode, PrivateFileCapacityError, PrivateFileWriteError, readPrivateFile, writePrivateFile } from '../../infra/daemon/privateFile.js';
+import { validateReturnRules } from '../../infra/config/loaders/workflowCallableRuleValidation.js';
 import { parseWorkflowRaw } from '../../infra/config/loaders/workflowRawParser.js';
 import { validateDoctorGraph } from '../../infra/config/loaders/workflowDoctorGraph.js';
 import type { WorkflowDiagnostic } from '../../infra/config/loaders/workflowDoctorTypes.js';
@@ -12,6 +13,7 @@ import { getRepertoireDir, withGlobalConfigDirOverride } from '../../infra/confi
 import { invalidateGlobalConfigCache } from '../../infra/config/global/globalConfig.js';
 import { resolveConfigValueWithSource } from '../../infra/config/resolveConfigValue.js';
 import { findDuplicateWorkflowStepName } from '../../shared/workflowStepNameValidator.js';
+import { debugLog } from '../../shared/utils/debug.js';
 import { createWorkflowScaffold } from '../workflowAuthoring/template.js';
 import type { ResolvedWorkflowDraftStep } from './workflow-draft-step.js';
 
@@ -28,6 +30,9 @@ const editSchema = z.object({
 }).strict();
 const yamlFilename = /^[^./\\][^/\\]*\.ya?ml$/iu;
 const modifiedWorkflow = '編集中に Workflow が変更されました。読み直してください。';
+const workflowCapacityMessage = 'Workflow は 256 KiB まで編集できます。';
+const unconfirmedWorkflow = 'Workflow を書き込んだ後の状態を確認できませんでした。読み直してください。';
+const workflowSaveWarning = 'Workflow の内容は反映されましたが、保存処理の完了を確認できませんでした。';
 
 async function fileInfo(path: string) {
   try { return await lstat(path); }
@@ -45,10 +50,14 @@ function isWithin(root: string, path: string): boolean {
   return !isAbsolute(child) && child !== '..' && !child.startsWith('..' + sep);
 }
 
+function isWorkflowPathSegment(part: string): boolean {
+  return part.length > 0 && !part.startsWith('.') && !/[\\:\p{Cc}]/u.test(part);
+}
+
 function fileSegments(file: string): string[] {
   const parts = file.split('/');
   if (!yamlFilename.test(parts.at(-1) ?? '') ||
-    parts.some((part) => part.length === 0 || part.startsWith('.') || /[\\:\p{Cc}]/u.test(part))) {
+    !parts.every(isWorkflowPathSegment)) {
     throw new WorkflowEditorError(400, 'Workflow のファイル名を確認してください。');
   }
   return parts;
@@ -70,7 +79,7 @@ export async function listEditableWorkflows(directory: string): Promise<string[]
         throw error;
       });
     for (const entry of entries) {
-      if (entry.name.startsWith('.')) continue;
+      if (!isWorkflowPathSegment(entry.name)) continue;
       const relativePath = relativeDirectory === '' ? entry.name : `${relativeDirectory}/${entry.name}`;
       if (entry.isDirectory()) await visit(relativePath);
       else if (entry.isFile() && yamlFilename.test(entry.name)) files.push(relativePath);
@@ -94,7 +103,10 @@ function revisionFor(content: string | Buffer): string {
 async function readSource(target: string) {
   const entry = await fileInfo(target);
   if (entry !== undefined && !entry.isFile()) throw new WorkflowEditorError(422, 'Workflow ファイルを開けません。');
-  const bytes = await readPrivateFile(target, MAX_WORKFLOW_BYTES);
+  const bytes = await readPrivateFile(target, MAX_WORKFLOW_BYTES).catch((error: unknown) => {
+    if (error instanceof PrivateFileCapacityError) throw new WorkflowEditorError(413, workflowCapacityMessage, { cause: error });
+    throw error;
+  });
   if (entry !== undefined && bytes === undefined) throw new WorkflowEditorError(409, 'Workflow が変更されました。読み直してください。');
   return { mode: entry === undefined ? 0o600 : entry.mode & 0o777, content: bytes?.toString('utf8') ?? '',
     revision: bytes === undefined ? 'missing' : revisionFor(bytes) };
@@ -116,21 +128,35 @@ export async function openEditableWorkflow(directory: string, file: string, draf
 
 export type WorkflowEditorScope = { globalConfigDirectory: string; projectDirectory?: string };
 
+async function confirmPublishedWorkflow(directory: string, file: string, target: string, revision: string, failure: unknown) {
+  let matches: boolean;
+  try {
+    matches = target === await workflowTarget(directory, file) && (await readSource(target)).revision === revision;
+  } catch (error) {
+    throw new WorkflowEditorError(409, unconfirmedWorkflow, { cause: new AggregateError([failure, error]) });
+  }
+  if (!matches) throw new WorkflowEditorError(409, unconfirmedWorkflow, { cause: failure });
+}
+
 export async function saveEditableWorkflow(directory: string, file: string, input: unknown, scope: WorkflowEditorScope) {
   const edit = editSchema.safeParse(input);
   if (!edit.success) throw new WorkflowEditorError(400, 'YAML と読み込み時のリビジョンが必要です。');
   const { content, revision } = edit.data;
-  const signal = AbortSignal.timeout(5_000);
-  return withFileLocks([join(scope.globalConfigDirectory, 'web-ui', 'workflow-editor.lock')], signal, async () => {
+  const timeoutMs = 5_000;
+  const signal = AbortSignal.timeout(timeoutMs);
+  const lockPath = join(scope.globalConfigDirectory, 'web-ui', 'workflow-editor.lock');
+  let releaseFailure: { cause: unknown } | undefined;
+  const { target, saved } = await new FileAsyncLock().exclusiveWithAcquisitionTimeout(lockPath, async () => {
     const target = await workflowTarget(directory, file);
     const source = await readSource(target);
     if (source.revision !== revision) throw new WorkflowEditorError(409, modifiedWorkflow);
     validateWorkflowContent(target, content, scope);
     await mkdir(dirname(target), { recursive: true });
     const overwrite = revision !== 'missing';
+    const saved = { file, content, revision: revisionFor(content) };
     try {
       await writePrivateFile(target, content, signal, {
-        directoryExists: true, mode: source.mode, overwrite,
+        directoryExists: true, mode: source.mode, overwrite, reportPublication: true,
         async beforePublish() {
           if (target !== await workflowTarget(directory, file) || (overwrite && (await readSource(target)).revision !== revision)) {
             throw new WorkflowEditorError(409, modifiedWorkflow);
@@ -138,11 +164,27 @@ export async function saveEditableWorkflow(directory: string, file: string, inpu
         },
       });
     } catch (error) {
-      if (!overwrite && hasCode(error, 'EEXIST')) throw new WorkflowEditorError(409, modifiedWorkflow, { cause: error });
-      throw error;
+      if (error instanceof PrivateFileWriteError) {
+        if (error.cleanupError !== undefined) {
+          debugLog('workflow-editor', 'Failed to remove the temporary Workflow file', error.cleanupError);
+        }
+        if (error.published) {
+          await confirmPublishedWorkflow(directory, file, target, saved.revision, error);
+          debugLog('workflow-editor', 'Workflow was published but the write did not finish', error.cause);
+          return { target, saved: { ...saved, warning: workflowSaveWarning } };
+        }
+      }
+      const cause = error instanceof PrivateFileWriteError ? error.cause : error;
+      if (!overwrite && hasCode(cause, 'EEXIST')) throw new WorkflowEditorError(409, modifiedWorkflow, { cause: error });
+      throw cause;
     }
-    return { file, content, revision: revisionFor(content) };
-  });
+    return { target, saved };
+  }, { signal, timeoutMs }, (error) => { releaseFailure = { cause: error }; });
+
+  if (releaseFailure === undefined) return saved;
+  debugLog('workflow-editor', 'Could not release the lock after saving the Workflow', releaseFailure.cause);
+  await confirmPublishedWorkflow(directory, file, target, saved.revision, releaseFailure.cause);
+  return { ...saved, warning: workflowSaveWarning };
 }
 
 export async function validateWorkflowDraft(directory: string, file: string, content: string, scope: WorkflowEditorScope): Promise<void> {
@@ -153,10 +195,11 @@ export async function resolveWorkflowDraftSteps(directory: string, file: string,
   const input = z.object({ content: z.string() }).strict().safeParse(body);
   if (!input.success) throw new WorkflowEditorError(400, 'Workflow の YAML を確認してください。');
   const draft = parseWorkflowContent(await workflowTarget(directory, file), input.data.content, scope);
-  return { steps: draft.steps.map(({ name, call, parallel, rules }) => ({
+  return { steps: draft.steps.map(({ name, call, parallel, rules, wait }) => ({
     name,
     call: typeof call === 'string' ? call : undefined,
     parallel: parallel !== undefined,
+    onTimeout: wait?.on_timeout,
     rules: rules?.map(({ condition, next, return: returned }) => ({ condition, next, returned })),
   })) };
 }
@@ -167,6 +210,11 @@ function validateWorkflowContent(target: string, content: string, scope: Workflo
   if (duplicate !== undefined) {
     throw new WorkflowEditorError(422, `Workflow の ${duplicate.path.map(String).join('.')} のステップ名が重複しています。`);
   }
+  try {
+    validateReturnRules(raw);
+  } catch (error) {
+    throw new WorkflowEditorError(422, 'Workflow の戻り値ルールを確認してください。', { cause: error });
+  }
   const diagnostics: WorkflowDiagnostic[] = [];
   validateDoctorGraph(raw, diagnostics);
   const problem = diagnostics.find((diagnostic) => diagnostic.level === 'error');
@@ -174,7 +222,7 @@ function validateWorkflowContent(target: string, content: string, scope: Workflo
 }
 
 function parseWorkflowContent(target: string, content: string, scope: WorkflowEditorScope): ReturnType<typeof parseWorkflowRaw> {
-  if (Buffer.byteLength(content, 'utf8') > MAX_WORKFLOW_BYTES) throw new WorkflowEditorError(413, 'Workflow は 256 KiB まで編集できます。');
+  if (Buffer.byteLength(content, 'utf8') > MAX_WORKFLOW_BYTES) throw new WorkflowEditorError(413, workflowCapacityMessage);
   const document = parseDocument(content);
   if (document.errors.length > 0) throw new WorkflowEditorError(422, 'YAML の構文を確認してください。');
   try {

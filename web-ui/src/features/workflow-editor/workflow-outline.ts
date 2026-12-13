@@ -11,6 +11,7 @@ export interface WorkflowRoute {
 export interface WorkflowStepOutline {
   index: number;
   sourceOffset?: number;
+  sourceIdentity?: string;
   name?: string;
   title: string;
   description?: string;
@@ -29,7 +30,7 @@ export function describeWorkflow(document: Document, resolvedSteps: readonly Res
     ...describeWorkflowStep(document, workflowYamlValue(document, item), index, resolvedSteps?.[index]),
     sourceOffset: isNode(item) ? item.range?.[0] : undefined,
   })) : [];
-  const byName = workflowStepsByName(steps);
+  const byName = uniqueWorkflowSteps(steps, (step) => step.name);
   const initialStep = read('initial_step');
   return {
     name: read('name'),
@@ -38,6 +39,7 @@ export function describeWorkflow(document: Document, resolvedSteps: readonly Res
     maxSteps: read('max_steps'),
     steps,
     byName,
+    bySource: uniqueWorkflowSteps(steps, (step) => step.sourceIdentity),
     initial: typeof initialStep === 'string' ? byName.get(initialStep) : steps[0],
     extra: workflow.items.filter(({ key }) => !isScalar(key)
       || !['name', 'description', 'initial_step', 'max_steps', 'steps'].includes(String(key.value))),
@@ -46,8 +48,8 @@ export function describeWorkflow(document: Document, resolvedSteps: readonly Res
 
 export type WorkflowOutline = NonNullable<ReturnType<typeof describeWorkflow>>;
 
-export function workflowStepKey(step: WorkflowStepOutline, byName: WorkflowOutline['byName']): string {
-  return step.name !== undefined && byName.has(step.name) ? `name:${step.name}` : `index:${step.index}`;
+export function workflowStepKey(step: WorkflowStepOutline, bySource: WorkflowOutline['bySource']): string {
+  return step.sourceIdentity !== undefined && bySource.has(step.sourceIdentity) ? step.sourceIdentity : `index:${step.index}`;
 }
 
 function workflowRoute(condition: unknown, next: unknown, returned: unknown): WorkflowRoute | undefined {
@@ -66,8 +68,12 @@ function stringValue(value: unknown) {
 function describeWorkflowStep(document: Document, item: unknown, index: number, resolved?: ResolvedWorkflowDraftStep): WorkflowStepOutline {
   const mapping = isMap(item) ? item : undefined;
   const read = (key: string) => workflowYamlValue(document, mapping?.get(key, true));
-  const name = resolved?.name ?? stringValue(read('name'));
-  const title = name ?? stringValue(read('uses')) ?? `ステップ ${index + 1}`;
+  const localName = stringValue(read('name'));
+  const uses = stringValue(read('uses'));
+  const name = resolved?.name ?? localName;
+  const title = name ?? uses ?? `ステップ ${index + 1}`;
+  const sourceIdentity = localName !== undefined ? `name:${localName}`
+    : uses !== undefined ? `uses:${uses}` : undefined;
   const rawRules = read('rules');
   const rules = isSeq(rawRules) ? rawRules.items.map((item) => workflowYamlValue(document, item)) : [];
   const routes = rules.map((rule) => {
@@ -80,26 +86,33 @@ function describeWorkflowStep(document: Document, item: unknown, index: number, 
   const fields = mapping?.items.filter(({ key }) => !isScalar(key) || (key.value !== 'name' && key.value !== 'description'
     && (key.value !== 'rules' || !simpleRules))).map(({ key, value }) => ({ label: isScalar(key) ? String(key.value) : '項目', value }));
   const effectiveRoutes = resolved?.rules?.map(({ condition, next, returned }) => workflowRoute(condition, next, returned)) ?? routes;
+  const wait = read('wait');
+  const onTimeout = resolved === undefined && isMap(wait) ? workflowYamlValue(document, wait.get('on_timeout', true)) : resolved?.onTimeout;
+  const timeoutRoute = workflowRoute('タイムアウト', onTimeout, undefined);
   return {
     index,
+    sourceIdentity,
     name,
     title,
     description: stringValue(read('description')),
     call: resolved?.call ?? stringValue(read('call')),
     parallel: resolved?.parallel ?? read('parallel') !== undefined,
-    routes: effectiveRoutes.filter((route) => route !== undefined),
+    routes: [...effectiveRoutes, timeoutRoute].filter((route) => route !== undefined),
     fields: fields ?? [{ label: 'ステップの設定', value: item }],
   };
 }
 
-function workflowStepsByName(steps: readonly WorkflowStepOutline[]): ReadonlyMap<string, WorkflowStepOutline> {
+function uniqueWorkflowSteps(
+  steps: readonly WorkflowStepOutline[], identityOf: (step: WorkflowStepOutline) => string | undefined,
+): ReadonlyMap<string, WorkflowStepOutline> {
   const index = new Map<string, WorkflowStepOutline>();
   const duplicate = new Set<string>();
   for (const step of steps) {
-    if (step.name === undefined) continue;
-    if (index.has(step.name)) duplicate.add(step.name);
-    index.set(step.name, step);
+    const identity = identityOf(step);
+    if (identity === undefined) continue;
+    if (index.has(identity)) duplicate.add(identity);
+    index.set(identity, step);
   }
-  for (const name of duplicate) index.delete(name);
+  for (const identity of duplicate) index.delete(identity);
   return index;
 }

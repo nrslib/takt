@@ -73,7 +73,7 @@ export function WorkflowEditorPage({ headingRef, visible }: {
     visible && canUseFields && !selectedProjectUnavailable);
   const outline = useMemo(() => describeWorkflow(document, draftSteps.steps), [document, draftSteps.steps]);
   const flowOutline = outline ?? yamlEditStart?.outline;
-  const selectedStep = flowOutline?.steps.find((item) => workflowStepKey(item, flowOutline.byName) === stepSelection?.key);
+  const selectedStep = flowOutline?.steps.find((item) => workflowStepKey(item, flowOutline.bySource) === stepSelection?.key);
   const activeStep = selectedStep ?? flowOutline?.initial ?? flowOutline?.steps[0];
 
   useEffect(() => {
@@ -189,9 +189,9 @@ export function WorkflowEditorPage({ headingRef, visible }: {
   function visitStep(index: number) {
     const item = flowOutline?.steps[index];
     if (item === undefined || flowOutline === undefined) return;
-    setStepSelection({ key: workflowStepKey(item, flowOutline.byName) });
+    setStepSelection({ key: workflowStepKey(item, flowOutline.bySource) });
     if (editingYaml && outline !== undefined && item.sourceOffset !== undefined) {
-      setYamlJump({ offset: item.sourceOffset });
+      setYamlJump({ offset: content.slice(0, item.sourceOffset).replace(/\r\n?/gu, '\n').length });
     }
   }
 
@@ -204,7 +204,8 @@ export function WorkflowEditorPage({ headingRef, visible }: {
       setSaved(result);
       setContent(result.content);
       setYamlEditStart(undefined);
-      setSavedNotice(true);
+      setSavedNotice(result.warning === undefined);
+      if (result.warning !== undefined) setFileError(result.warning);
       if (saved.revision === 'missing') {
         setTarget({ file: saved.file, draft: false });
         reloadList();
@@ -243,7 +244,8 @@ export function WorkflowEditorPage({ headingRef, visible }: {
           <form className="workflow-new" onSubmit={(event) => {
             event.preventDefault();
             const workflowName = name.trim();
-            if (!ready || workflowName === '') return;
+            if (!ready || saving || workflowName === '') return;
+            if (projectAtScope(scopeValue, latestProjects.current) === undefined) return;
             const file = `${workflowName}.yaml`;
             const active = event.currentTarget.ownerDocument.activeElement;
             const trigger = active instanceof HTMLElement && event.currentTarget.contains(active) ? active : newWorkflowButton.current;
@@ -251,8 +253,9 @@ export function WorkflowEditorPage({ headingRef, visible }: {
           }}>
             <input aria-label="新しい Workflow の名前" placeholder="Workflow 名" value={name} disabled={saving}
               onChange={(event) => setName(event.target.value)} />
-            <button type="submit" ref={newWorkflowButton} disabled={!ready || saving || name.trim() === ''}>新規作成</button>
+            <button type="submit" ref={newWorkflowButton} disabled={!ready || saving || name.trim() === '' || selectedProjectUnavailable}>新規作成</button>
           </form>
+          {selectedProjectUnavailable && <p role="alert">選んだ保存先は現在利用できません。</p>}
           {(projectError !== '' || listError !== '') ? <div className="workflow-inline-notice">
             {projectError !== '' && <p role="alert">{projectError}</p>}
             {listError !== '' && <p role="alert">{listError}</p>}

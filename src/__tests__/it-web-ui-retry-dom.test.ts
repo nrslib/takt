@@ -1054,6 +1054,10 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       expect(await picker.inputValue()).toBe(project.id);
       expect(await unavailable.isDisabled()).toBe(true);
       expect(await reload.isDisabled()).toBe(true);
+      await page.getByRole('textbox', { name: '新しい Workflow の名前' }).fill('offline-workflow');
+      expect(await page.getByRole('button', { name: '新規作成', exact: true }).isDisabled()).toBe(true);
+      await page.getByRole('complementary', { name: 'Workflow 一覧' }).getByRole('alert')
+        .getByText('選んだ保存先は現在利用できません。', { exact: true }).waitFor();
       await picker.selectOption('');
       await confirmation.waitFor();
       expect(await picker.inputValue()).toBe(project.id);
@@ -1139,16 +1143,6 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       const cancelYaml = page.getByRole('button', { name: '編集を取り消す', exact: true });
       await editYaml.click();
       const yaml = page.getByRole('textbox', { name: 'Workflow YAML' });
-      const gutter = page.locator('.workflow-yaml-gutter pre');
-      const editorBounds = await yaml.boundingBox();
-      const chatBounds = await page.getByRole('complementary', { name: 'AIと作る', exact: true }).boundingBox();
-      const listBounds = await page.locator('.workflow-editor-sidebar').boundingBox();
-      if (editorBounds === null || chatBounds === null || listBounds === null) throw new Error('Expected the three Workflow panes');
-      expect(editorBounds.height).toBeGreaterThan(650);
-      expect(editorBounds.y + editorBounds.height).toBeGreaterThan(860);
-      expect(chatBounds.y + chatBounds.height).toBeCloseTo(900, 0);
-      expect(listBounds.y + listBounds.height).toBeCloseTo(900, 0);
-      expect((await gutter.textContent())?.split('\n')).toHaveLength(original.split('\n').length);
       const draftWithUnknownStep = original.replace('next: *destination', 'next: unknown-step');
       const nameResolution = page.waitForResponse((response) => response.url().includes('/api/workflow-editor/steps?')
         && response.request().postDataJSON().content === draftWithUnknownStep);
@@ -1161,7 +1155,53 @@ describe('Web UI Retry 本番 DOM 経路', () => {
       await editYaml.click();
       await yaml.fill(original.replace('uses: review-rule', 'name: other'));
       await attachedStep.waitFor({ state: 'hidden' });
-      await yaml.fill(original + '# comment\n'.repeat(55));
+      await yaml.fill(original);
+      await apply.click();
+      expect(readFileSync(file, 'utf8')).toBe(original);
+      expect(await yaml.inputValue()).toBe(revised);
+      await yaml.fill(revised + '# discard this manual edit\n');
+      await cancelYaml.click();
+      await yaml.waitFor({ state: 'hidden' });
+      await page.getByRole('button', { name: '保存', exact: true }).click();
+      await page.getByText('保存しました。', { exact: true }).waitFor();
+      expect(readFileSync(file, 'utf8')).toBe(revised);
+    } finally {
+      clarification.release();
+      await closeBrowserFixture(browser, server);
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  browserRegressionTest('keeps the editor panes full-height and the line-number gutter aligned while scrolling YAML', async () => {
+    const executablePath = browserExecutablePath();
+    if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
+    const directory = mkdtempSync(join(tmpdir(), 'takt-browser-workflow-'));
+    const content = 'name: scroll\n' + '# comment\n'.repeat(70);
+    let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
+    let browser: Browser | undefined;
+    try {
+      mkdirSync(join(directory, 'workflows'));
+      writeFileSync(join(directory, 'workflows', 'scroll.yaml'), content);
+      server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
+      const origin = await listenWebUiServer(server, 0);
+      browser = await chromium.launch({ executablePath, headless: true });
+      const page = await browser.newPage({ viewport: { width: 1480, height: 900 } });
+      page.setDefaultTimeout(10_000);
+      await page.goto(origin);
+      await page.getByRole('button', { name: 'Workflow', exact: true }).click();
+      await page.getByRole('button', { name: 'scroll.yaml', exact: true }).click();
+      await page.getByRole('button', { name: 'YAML を編集', exact: true }).click();
+      const yaml = page.getByRole('textbox', { name: 'Workflow YAML' });
+      const gutter = page.locator('.workflow-yaml-gutter pre');
+      const editorBounds = await yaml.boundingBox();
+      const chatBounds = await page.getByRole('complementary', { name: 'AIと作る', exact: true }).boundingBox();
+      const listBounds = await page.locator('.workflow-editor-sidebar').boundingBox();
+      if (editorBounds === null || chatBounds === null || listBounds === null) throw new Error('Expected the three Workflow panes');
+      expect(editorBounds.height).toBeGreaterThan(650);
+      expect(editorBounds.y + editorBounds.height).toBeGreaterThan(860);
+      expect(chatBounds.y + chatBounds.height).toBeCloseTo(900, 0);
+      expect(listBounds.y + listBounds.height).toBeCloseTo(900, 0);
+      expect((await gutter.textContent())?.split('\n')).toHaveLength(content.split('\n').length);
       const lineCenters = () => page.evaluate<{ content: number; gutter: number }>(String.raw`(() => {
         const input = document.querySelector('.workflow-editor-yaml');
         const numbers = document.querySelector('.workflow-yaml-gutter pre').firstChild;
@@ -1183,22 +1223,18 @@ describe('Web UI Retry 本番 DOM 経路', () => {
         const centers = await lineCenters();
         expect(Math.abs(centers.content - centers.gutter)).toBeLessThan(2);
       };
-      await yaml.evaluate((input: { scrollTop: number }) => { input.scrollTop = 0; });
+      const before = await yaml.evaluate((input: { scrollTop: number }) => {
+        input.scrollTop = 0;
+        return input.scrollTop;
+      });
       await vi.waitFor(checkLineAlignment);
-      await yaml.evaluate((input: { scrollTop: number }) => { input.scrollTop = 240; });
+      const after = await yaml.evaluate((input: { scrollTop: number }) => {
+        input.scrollTop = 240;
+        return input.scrollTop;
+      });
+      expect(after).toBeGreaterThan(before);
       await vi.waitFor(checkLineAlignment);
-      await yaml.fill(original);
-      await apply.click();
-      expect(readFileSync(file, 'utf8')).toBe(original);
-      expect(await yaml.inputValue()).toBe(revised);
-      await yaml.fill(revised + '# discard this manual edit\n');
-      await cancelYaml.click();
-      await yaml.waitFor({ state: 'hidden' });
-      await page.getByRole('button', { name: '保存', exact: true }).click();
-      await page.getByText('保存しました。', { exact: true }).waitFor();
-      expect(readFileSync(file, 'utf8')).toBe(revised);
     } finally {
-      clarification.release();
       await closeBrowserFixture(browser, server);
       rmSync(directory, { recursive: true, force: true });
     }
@@ -1208,12 +1244,13 @@ describe('Web UI Retry 本番 DOM 経路', () => {
     const executablePath = browserExecutablePath();
     if (executablePath === undefined) throw new Error('A Chrome or Playwright browser executable is required for this regression test');
     const directory = mkdtempSync(join(tmpdir(), 'takt-browser-workflow-'));
+    const stepsResponse = deferResponse();
     let server: Awaited<ReturnType<typeof createWebUiServer>> | undefined;
     let browser: Browser | undefined;
     try {
       mkdirSync(join(directory, 'workflows'));
       mkdirSync(join(directory, 'steps'));
-      writeFileSync(join(directory, 'steps', 'implement-step.yaml'), 'parallel:\n  - name: work\n    instruction: Implement the change.\n');
+      writeFileSync(join(directory, 'steps', 'implement-step.yaml'), 'name: implement\nparallel:\n  - name: work\n    instruction: Implement the change.\n');
       writeFileSync(join(directory, 'workflows', 'flow.yaml'), `name: flow
 initial_step: plan
 steps:
@@ -1223,8 +1260,7 @@ steps:
         next: implement
       - condition: skip implementation
         next: review
-  - name: implement
-    uses: implement-step
+  - uses: implement-step
     rules:
       self:
         - condition: all("implemented")
@@ -1244,29 +1280,58 @@ steps:
     rules:
       - condition: done
         next: COMPLETE
-`);
+  - name: wait_local
+    mode: system
+    system_inputs:
+      - type: pr_status
+        source: current_pr
+        as: status
+    wait:
+      until: 'when(context.wait_local.status.ci.finished == true)'
+      on_timeout: review
+    rules:
+      - condition: 'when(true)'
+        next: COMPLETE
+`.replaceAll('\n', '\r\n'));
       server = await createWebUiServer({ globalConfigDirectory: directory, launch: async () => { throw new Error('Unexpected task launch'); } });
       const origin = await listenWebUiServer(server, 0);
       browser = await chromium.launch({ executablePath, headless: true });
       const page = await browser.newPage({ viewport: { width: 1480, height: 820 } });
       page.setDefaultTimeout(10_000);
+      await page.route('**/api/workflow-editor/steps?*', async (route) => {
+        await stepsResponse.promise;
+        await route.continue();
+      });
       await page.goto(origin);
       await page.getByRole('button', { name: 'Workflow', exact: true }).click();
       await page.getByRole('button', { name: 'flow.yaml', exact: true }).click();
-      await page.getByRole('button', { name: 'planned。implement に移動', exact: true }).press('Enter');
+      const flow = page.getByRole('region', { name: 'Workflow のフロー', exact: true });
+      const primary = flow.getByRole('region', { name: '開始', exact: true });
       const focused = page.getByRole('region', { name: 'ステップの詳細', exact: true }).and(page.locator(':focus'));
+      const waitLocal = flow.getByRole('button', { name: 'wait_local のステップを開く', exact: true });
+      const timeout = focused.getByRole('button', { name: 'タイムアウト。review に移動', exact: true });
+      await waitLocal.click();
+      await timeout.waitFor();
+      await flow.getByRole('button', { name: 'implement-step のステップを開く', exact: true }).click();
+      await focused.getByRole('heading', { name: 'implement-step', exact: true }).waitFor();
+      const resolution = page.waitForResponse((response) => response.url().includes('/api/workflow-editor/steps?'));
+      stepsResponse.release();
+      await expect((await resolution).json()).resolves.toMatchObject({ steps: expect.arrayContaining([expect.objectContaining({ name: 'implement' })]) });
+      await focused.getByRole('heading', { name: 'implement', exact: true }).waitFor();
+      const plan = page.getByRole('button', { name: 'plan のステップを開く', exact: true });
+      await plan.click();
+      await page.getByRole('button', { name: 'planned。implement に移動', exact: true }).press('Enter');
       await focused.getByRole('heading', { name: 'implement', exact: true }).waitFor();
       await focused.getByRole('button', { name: 'all("implemented")。review に移動', exact: true }).click();
       await focused.getByRole('heading', { name: 'review', exact: true }).waitFor();
 
-      const flow = page.getByRole('region', { name: 'Workflow のフロー', exact: true });
-      const primary = flow.getByRole('region', { name: '開始', exact: true });
       const flowBounds = (await flow.boundingBox())!;
       const stepBounds = (await focused.boundingBox())!;
       expect(flowBounds.x + flowBounds.width).toBeLessThan(stepBounds.x);
       expect(await primary.getByRole('button', { name: 'review のステップを開く', exact: true }).getAttribute('aria-current')).toBe('step');
-      const entryBounds = (await primary.locator('.workflow-flow-edge').first().boundingBox())!;
-      const planBounds = (await primary.getByRole('button', { name: 'plan のステップを開く', exact: true }).boundingBox())!;
+      const entry = primary.locator('.workflow-flow-row').filter({ has: plan }).locator('.workflow-flow-edge');
+      const entryBounds = (await entry.boundingBox())!;
+      const planBounds = (await plan.boundingBox())!;
       const plannedBounds = (await primary.getByText('planned', { exact: true }).boundingBox())!;
       const implementBounds = (await primary.getByRole('button', { name: 'implement のステップを開く', exact: true }).boundingBox())!;
       const reviewBounds = (await primary.getByRole('button', { name: 'review のステップを開く', exact: true }).boundingBox())!;
@@ -1295,7 +1360,12 @@ steps:
       await primary.getByRole('button', { name: 'review のステップを開く', exact: true }).waitFor();
       await page.getByRole('button', { name: '編集を取り消す', exact: true }).click();
       await focused.getByRole('heading', { name: 'review', exact: true }).waitFor();
+
+      await waitLocal.click();
+      await timeout.click();
+      await focused.getByRole('heading', { name: 'review', exact: true }).waitFor();
     } finally {
+      stepsResponse.release();
       await closeBrowserFixture(browser, server);
       rmSync(directory, { recursive: true, force: true });
     }

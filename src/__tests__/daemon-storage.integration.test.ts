@@ -43,6 +43,7 @@ const injection = vi.hoisted(() => ({
   afterRenameFailure: false,
   eventDirectorySyncFailure: false,
   eventUnlinkFailure: undefined as string | undefined,
+  temporaryUnlinkFailure: false,
   lockReleaseFailures: 0,
   unlinkBeforeOpen: undefined as string | undefined,
   toolReadBytes: 0,
@@ -52,6 +53,10 @@ vi.mock('node:fs/promises', async (original) => {
   const fs = await original<typeof import('node:fs/promises')>();
   return { ...fs,
     unlink: async (...args: Parameters<typeof fs.unlink>) => {
+      if (injection.temporaryUnlinkFailure && String(args[0]).endsWith('.tmp')) {
+        injection.temporaryUnlinkFailure = false;
+        throw Object.assign(new Error('temporary cleanup failed'), { code: 'EIO' });
+      }
       if (injection.eventUnlinkFailure === args[0]) {
         injection.eventUnlinkFailure = undefined;
         throw Object.assign(new Error('event rollback failed'), { code: 'EIO' });
@@ -155,8 +160,20 @@ afterEach(async () => {
   vi.useRealTimers();
   injection.beforeSync = undefined; injection.afterRename = undefined; injection.renameFailure = false; injection.afterRenameFailure = false; injection.lockReleaseFailures = 0; injection.unlinkBeforeOpen = undefined;
   injection.eventDirectorySyncFailure = false; injection.eventUnlinkFailure = undefined;
+  injection.temporaryUnlinkFailure = false;
   injection.toolReadBytes = 0; injection.failToolRead = false;
   for (const path of roots.splice(0)) await rm(path, { recursive: true, force: true });
+});
+
+it('keeps a new-file conflict separate from a temporary cleanup failure', async () => {
+  const directory = await root();
+  const target = join(directory, 'existing.yaml');
+  await writeFile(target, 'existing');
+  injection.temporaryUnlinkFailure = true;
+  await expect(writePrivateFile(target, 'replacement', undefined, {
+    directoryExists: true, overwrite: false, reportPublication: true,
+  })).rejects.toMatchObject({ published: false, cause: { code: 'EEXIST' }, cleanupError: { code: 'EIO' } });
+  expect(await readFile(target, 'utf8')).toBe('existing');
 });
 
 it('cancels conversation creation before publication and permits a later retry', async () => {

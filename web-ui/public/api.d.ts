@@ -12,7 +12,7 @@ export type WorkflowEditorScope = { scope: 'global' } | { scope: 'project'; proj
 export type EditableWorkflow = ProjectYamlSnapshot & { readonly file: string };
 export function listEditableWorkflows(scope: WorkflowEditorScope, signal: AbortSignal): Promise<{ files: readonly string[] }>;
 export function openEditableWorkflow(scope: WorkflowEditorScope, file: string, draft: boolean, signal: AbortSignal): Promise<EditableWorkflow>;
-export function saveEditableWorkflow(scope: WorkflowEditorScope, file: string, edit: ProjectYamlSnapshot): Promise<EditableWorkflow>;
+export function saveEditableWorkflow(scope: WorkflowEditorScope, file: string, edit: ProjectYamlSnapshot): Promise<EditableWorkflow & { readonly warning?: string }>;
 export function getWorkflowDraftSteps(scope: WorkflowEditorScope, file: string, content: string, signal: AbortSignal): Promise<{ steps: readonly ResolvedWorkflowDraftStep[] }>;
 export interface WorkflowChatMessage { readonly role: 'user' | 'assistant'; readonly text: string }
 export function requestWorkflowEdit(scope: WorkflowEditorScope, file: string, request: {

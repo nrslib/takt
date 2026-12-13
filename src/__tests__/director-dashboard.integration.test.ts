@@ -56,7 +56,24 @@ import { deferred, humanTurnText } from './helpers/daemon-turn.js';
 import { saveCloneMeta } from '../infra/task/clone-meta.js';
 import { goalRecord } from './helpers/goal-fixtures.js';
 
-const doubles = vi.hoisted(() => ({ ensure: vi.fn() }));
+const doubles = vi.hoisted(() => ({
+  ensure: vi.fn(),
+  workflowLockRelease: undefined as { path: string; failures: number } | undefined,
+}));
+vi.mock('node:fs/promises', async (original) => {
+  const fs = await original<typeof import('node:fs/promises')>();
+  return {
+    ...fs,
+    async unlink(path: Parameters<typeof fs.unlink>[0]) {
+      const fault = doubles.workflowLockRelease;
+      if (fault !== undefined && fault.path === path && fault.failures > 0) {
+        fault.failures--;
+        throw Object.assign(new Error('Workflow lock release failed'), { code: 'EIO' });
+      }
+      await fs.unlink(path);
+    },
+  };
+});
 vi.mock('../features/daemon/lifecycle.js', async (original) => ({
   ...await original<typeof import('../features/daemon/lifecycle.js')>(), ensureDaemon: doubles.ensure,
 }));
@@ -326,18 +343,20 @@ it('validates Workflow chat proposals and keeps edits in the draft until saving'
   try {
     const reply = (content: string | null) => ({ persona: 'workflow-editor', status: 'done' as const, content: '', timestamp: new Date(),
       structuredOutput: { message: '変更案です。', content } });
+    const invalidReturn = 'name: chat\nsteps:\n  - name: step1\n    rules:\n      - condition: done\n        return: ok\n';
     agent.mockResolvedValueOnce({ ...reply(null), structuredOutput: { message: 'どの説明を変えますか？', content: null } })
-      .mockResolvedValueOnce(reply('steps: []\n')).mockResolvedValueOnce(reply(edited));
+      .mockResolvedValueOnce(reply('steps: []\n')).mockResolvedValueOnce(reply(invalidReturn)).mockResolvedValueOnce(reply(edited));
     expect((await send({ 'Content-Type': 'application/json' })).status).toBe(403);
     const clarification = await send(headers);
     expect(clarification.status).toBe(200);
     await expect(clarification.json()).resolves.toEqual({ message: 'どの説明を変えますか？', content: null });
     expect((await send(headers)).status).toBe(422);
+    expect((await send(headers)).status).toBe(422);
     const proposal = await send(headers);
     expect(proposal.status).toBe(200);
     await expect(proposal.json()).resolves.toEqual({ message: '変更案です。', content: edited });
     await expect(readFile(join(directory, 'workflows', 'chat.yaml'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
-    const [prompt, input] = agent.mock.calls[2]!;
+    const [prompt, input] = agent.mock.calls[3]!;
     expect(prompt).toContain('ask the smallest question needed');
     expect(prompt).toContain('kind: workflow_call');
     expect(JSON.parse(input)).toMatchObject({ content: draft.content, step: 'step1', builtinExamples: [
@@ -348,6 +367,146 @@ it('validates Workflow chat proposals and keeps edits in the draft until saving'
     expect((await fetch(draftUrl, { method: 'POST', headers, body: JSON.stringify({ ...draft, content: edited }) })).status).toBe(200);
     expect(await readFile(join(directory, 'workflows', 'chat.yaml'), 'utf8')).toBe(edited);
   } finally { agent.mockRestore(); }
+});
+
+it('keeps unsupported paths out of the editable Workflow list', async () => {
+  const headers = { 'X-TAKT-Web-Token': token };
+  const workflowDirectory = join(directory, 'workflows');
+  await mkdir(join(workflowDirectory, 'team'), { recursive: true });
+  await writeFile(join(workflowDirectory, 'team', 'review.yaml'), 'name: review\n');
+  if (process.platform !== 'win32') {
+    await mkdir(join(workflowDirectory, 'team:other'));
+    await writeFile(join(workflowDirectory, 'team:review.yaml'), 'name: review\n');
+    await writeFile(join(workflowDirectory, 'team:other', 'review.yaml'), 'name: review\n');
+  }
+  const base = `${origin}/api/workflow-editor?scope=global`;
+  await expect((await fetch(base, { headers })).json()).resolves.toEqual({ files: ['team/review.yaml'] });
+  expect((await fetch(base + '&file=team/review.yaml', { headers })).status).toBe(200);
+});
+
+it('returns the editor capacity error for an oversized existing Workflow', async () => {
+  const headers = { 'X-TAKT-Web-Token': token };
+  const workflowDirectory = join(directory, 'workflows');
+  await mkdir(workflowDirectory, { recursive: true });
+  await writeFile(join(workflowDirectory, 'large.yaml'), Buffer.alloc(256 * 1024 + 1));
+  const response = await fetch(`${origin}/api/workflow-editor?scope=global&file=large.yaml`, { headers });
+  expect(response.status).toBe(413);
+  await expect(response.json()).resolves.toEqual({ error: 'Workflow は 256 KiB まで編集できます。' });
+});
+
+it('validates callable return rules before saving a new Workflow', async () => {
+  const headers = { 'Content-Type': 'application/json', 'X-TAKT-Web-Token': token };
+  const url = `${origin}/api/workflow-editor?scope=global&file=returns.yaml`;
+  const save = (content: string) => fetch(url, { method: 'POST', headers, body: JSON.stringify({ content, revision: 'missing' }) });
+  const content = 'name: returns\nsteps:\n  - name: step1\n    rules:\n      - condition: done\n        return: ok\n';
+  const rejected = await save(content);
+  expect(rejected.status).toBe(422);
+  await expect(readFile(join(directory, 'workflows', 'returns.yaml'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+  const callable = 'subworkflow:\n  callable: true\n  returns: [ok]\n' + content;
+  expect((await save(callable)).status).toBe(200);
+  expect(await readFile(join(directory, 'workflows', 'returns.yaml'), 'utf8')).toBe(callable);
+});
+
+it('creates and updates a Workflow with a long valid filename', async () => {
+  const headers = { 'Content-Type': 'application/json', 'X-TAKT-Web-Token': token };
+  const file = 'long-'.padEnd(232, 'a') + '.yaml';
+  const url = `${origin}/api/workflow-editor?scope=global&file=${file}`;
+  const save = (content: string, revision: string) => fetch(url,
+    { method: 'POST', headers, body: JSON.stringify({ content, revision }) });
+  const content = 'name: long\nsteps:\n  - name: step1\n    rules:\n      - condition: done\n        next: COMPLETE\n';
+  const created = await save(content, 'missing');
+  expect(created.status).toBe(200);
+  const { revision } = z.object({ revision: z.string() }).parse(await created.json());
+  const updated = '# Updated\n' + content;
+  expect((await save(updated, revision)).status).toBe(200);
+  expect(await readFile(join(directory, 'workflows', file), 'utf8')).toBe(updated);
+});
+
+it.each([false, true])('reports a Workflow publication warning and returns the verified revision (existing: %s)', async (existing) => {
+  const headers = { 'Content-Type': 'application/json', 'X-TAKT-Web-Token': token };
+  const url = `${origin}/api/workflow-editor?scope=global&file=published.yaml`;
+  const path = join(directory, 'workflows', 'published.yaml');
+  const content = 'name: published\nsteps:\n  - name: step1\n    rules:\n      - condition: done\n        next: COMPLETE\n';
+  const save = (content: string, revision: string) => fetch(url,
+    { method: 'POST', headers, body: JSON.stringify({ content, revision }) });
+  const originalRevision = existing ? createHash('sha256').update(content).digest('hex') : 'missing';
+  if (existing) {
+    await mkdir(join(directory, 'workflows'), { recursive: true });
+    await writeFile(path, content);
+  }
+  const write = privateFiles.writePrivateFile;
+  const publish = vi.spyOn(privateFiles, 'writePrivateFile').mockImplementationOnce(async (...args) => {
+    await write(...args);
+    throw new privateFiles.PrivateFileWriteError(true, new Error('Directory synchronization failed'));
+  });
+  try {
+    const edited = '# Edited\n' + content;
+    const response = await save(edited, originalRevision);
+    expect(response.status).toBe(200);
+    const result = z.object({ content: z.string(), revision: z.string(), warning: z.string() }).parse(await response.json());
+    expect(result.content).toBe(edited);
+    expect(result.revision).toBe(createHash('sha256').update(edited).digest('hex'));
+    expect(await readFile(path, 'utf8')).toBe(edited);
+    const next = '# Next\n' + edited;
+    expect((await save(next, result.revision)).status).toBe(200);
+    expect(await readFile(path, 'utf8')).toBe(next);
+  } finally { publish.mockRestore(); }
+});
+
+it.each([1, 2])('keeps a published Workflow editable after %s failed lock release attempts', async (failures) => {
+  const headers = { 'Content-Type': 'application/json', 'X-TAKT-Web-Token': token };
+  const url = `${origin}/api/workflow-editor?scope=global&file=locked.yaml`;
+  const path = join(directory, 'workflows', 'locked.yaml');
+  const lockPath = join(directory, 'web-ui', 'workflow-editor.lock');
+  const content = 'name: locked\nsteps:\n  - name: step1\n    rules:\n      - condition: done\n        next: COMPLETE\n';
+  const save = (content: string, revision: string) => fetch(url,
+    { method: 'POST', headers, body: JSON.stringify({ content, revision }) });
+  const resultSchema = z.object({ content: z.string(), revision: z.string(), warning: z.string().optional() });
+  const fault = { path: lockPath, failures };
+  doubles.workflowLockRelease = fault;
+  try {
+    const response = await save(content, 'missing');
+    expect(response.status).toBe(200);
+    const result = resultSchema.parse(await response.json());
+    expect(result.content).toBe(content);
+    expect(result.revision).toBe(createHash('sha256').update(content).digest('hex'));
+    expect(await readFile(path, 'utf8')).toBe(content);
+    expect(fault.failures).toBe(0);
+    if (failures === 1) {
+      expect(result.warning).toBeUndefined();
+      await expect(readFile(lockPath)).rejects.toMatchObject({ code: 'ENOENT' });
+    } else {
+      expect(result.warning).toMatch(/Workflow の内容は反映されました/u);
+      await expect(readFile(lockPath)).resolves.toBeDefined();
+    }
+
+    const next = '# Next\n' + content;
+    const nextResponse = await save(next, result.revision);
+    expect(nextResponse.status).toBe(200);
+    expect(resultSchema.parse(await nextResponse.json())).toEqual({
+      content: next, revision: createHash('sha256').update(next).digest('hex'),
+    });
+    expect(await readFile(path, 'utf8')).toBe(next);
+    await expect(readFile(lockPath)).rejects.toMatchObject({ code: 'ENOENT' });
+  } finally { doubles.workflowLockRelease = undefined; }
+});
+
+it('requires reloading a Workflow when it cannot verify a reported publication', async () => {
+  const headers = { 'Content-Type': 'application/json', 'X-TAKT-Web-Token': token };
+  const url = `${origin}/api/workflow-editor?scope=global&file=unknown-publication.yaml`;
+  const path = join(directory, 'workflows', 'unknown-publication.yaml');
+  const content = 'name: publication\nsteps:\n  - name: step1\n    rules:\n      - condition: done\n        next: COMPLETE\n';
+  const external = '# Different persisted content\n' + content;
+  await mkdir(join(directory, 'workflows'), { recursive: true });
+  await writeFile(path, external);
+  const publish = vi.spyOn(privateFiles, 'writePrivateFile')
+    .mockRejectedValueOnce(new privateFiles.PrivateFileWriteError(true, new Error('Directory synchronization failed')));
+  try {
+    const revision = createHash('sha256').update(external).digest('hex');
+    const response = await fetch(url, { method: 'POST', headers, body: JSON.stringify({ content, revision }) });
+    expect(response.status).toBe(409);
+    expect(await readFile(path, 'utf8')).toBe(external);
+  } finally { publish.mockRestore(); }
 });
 
 it('preserves a Workflow file created externally during new file publication', async () => {
