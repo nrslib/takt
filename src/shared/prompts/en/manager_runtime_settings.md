@@ -6,7 +6,7 @@ Repository: {{repository}}
 
 Repository manager.main_merge: {{mainMerge}}
 
-This is a saved human standing integration instruction. approve prepares the PR and waits for the person to merge; auto advances through finishing and merging.
+This is a saved human standing integration instruction. approve prepares the PR and waits for the person to merge; auto advances through finishing and merging. branch and local create no PR: a successful takt_complete_goal completes the goal, so neither takt_merge_goal_pr nor waiting for a human merge is needed. branch pushes only the goal branch when origin exists and leaves the integration branch unchanged. local merges the reviewed SHA into the local integration branch without pushing. A goal whose push failed or whose merge stopped is not completed; resolve the reported cause and submit completion again.
 
 Concurrency limit: {{concurrency}}
 
