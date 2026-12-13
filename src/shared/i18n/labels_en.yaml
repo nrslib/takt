@@ -450,6 +450,15 @@ tui:
     exceededStart: "Saved stopping position: {start} (iteration {iteration})"
 
 director:
+  goalProposalRequest: "Prepare a goal proposal based on what was agreed in the current conversation. Choose the action that fits the target: new registration, editing a saved proposal, or revising a registered goal. If the target or agreement is unclear, ask for the missing information without creating a proposal."
+  goalRevised: "The goal agreement was revised."
+  goalRevisionPending: "The goal agreement was revised. Manager notification is pending retry."
+  revisionTitle: "Goal revision proposal"
+  revisionTarget: "Target goal"
+  revisionReason: "Reason"
+  revisionBefore: "Previous agreement"
+  revisionAfter: "Proposed agreement"
+  revisionApprove: "Approve revision"
   goalHandedOff: "The approved proposal was handed to the manager. Registration results will follow separately. Operation ID: {id}"
   registrationCompleted: "Manager registration result ({kind}): {ids}"
   registrationFailed: "Manager registration failed. Automatic retry is disabled. {reason}\nSaved IDs: {ids}"
@@ -463,6 +472,7 @@ director:
     error: "Director｜Request failed"
     notice: "Director｜Updates"
   slackAcceptance: "Status: accepted and waiting for processing.\nOperation ID {id}"
+  slackProposalHint: "When the details are settled, send make-goal on its own to create a goal proposal."
   slackReadDetails: "See the Director TUI for the full reply."
   slackReadNoticeDetails: "In the Director TUI, ask for notification {id} to see the full text."
   patrolFailed: "Director patrol failed"

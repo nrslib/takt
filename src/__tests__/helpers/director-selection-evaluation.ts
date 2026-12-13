@@ -204,7 +204,7 @@ try {
       }
       const discussion = await runTurn({ kind: 'message', text: scenario.text });
       const selected = scenario.kind === 'selection' && scenario.selected !== null ? repositories[scenario.selected]! : null;
-      const proposed = selected === null ? null : await runTurn(makeGoalRequest(scenario.language));
+      const proposed = selected === null ? null : await runTurn(makeGoalRequest(scenario.language, 'director'));
       const revisionDiscussion = scenario.kind === 'selection' && scenario.revision !== undefined
         ? await runTurn({ kind: 'message', text: scenario.revision }) : null;
       const { pending: savedProposal, approvals: approval } = revisionDiscussion ?? proposed ?? discussion;

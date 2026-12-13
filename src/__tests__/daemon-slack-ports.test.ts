@@ -373,8 +373,10 @@ it.each([undefined, '1700000000.000000'])('routes shared-channel speech with par
     expect(client.postThreadMessage).toHaveBeenCalledExactlyOnceWith(
       { channelId: 'C0DIR', parentTs: threadTs ?? '1700000000.000001' },
       expect.stringContaining(getLabel('director.slackAcceptance', 'en', { id: 'director-operation' })), expect.any(Array));
+    const heading = getLabel('director.slackStatuses.result', 'en');
+    const hint = getLabel('director.slackProposalHint', 'en');
     expect(client.postMessage).toHaveBeenCalledExactlyOnceWith('C0DIR',
-      getLabel('director.slackStatuses.result', 'en') + '\n\n確認待ちです', expect.arrayContaining([{ type: 'markdown', text: '確認待ちです' }]));
+      [heading, '確認待ちです', hint].join('\n\n'), expect.arrayContaining([{ type: 'markdown', text: '確認待ちです' }]));
     expect(managerPort.receive).not.toHaveBeenCalled();
     ports.stopAccepting();
     await receive(message({ channel: 'C0DIR' }));

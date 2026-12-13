@@ -2,8 +2,8 @@ import { getLabel } from '../../shared/i18n/index.js';
 import { MAKE_GOAL_COMMAND } from './conversationCommands.js';
 import type { ConversationCommand } from './conversationPort.js';
 
-export function makeGoalRequest(language: 'ja' | 'en'): Extract<ConversationCommand, { kind: 'message' }> {
-  return { kind: 'message', text: getLabel('manager.goSummaryRequest', language), display: false, requestProposal: true };
+export function makeGoalRequest(language: 'ja' | 'en', audience: 'director' | 'manager' = 'manager'): Extract<ConversationCommand, { kind: 'message' }> {
+  return { kind: 'message', text: getLabel(audience === 'director' ? 'director.goalProposalRequest' : 'manager.goSummaryRequest', language), display: false, requestProposal: true };
 }
 
 export function makeDirectorGoalRequest(language: 'ja' | 'en'): Extract<ConversationCommand, { kind: 'message' }> {

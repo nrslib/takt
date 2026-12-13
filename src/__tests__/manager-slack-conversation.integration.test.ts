@@ -86,7 +86,7 @@ beforeEach(async () => {
       return snapshot;
     }),
   };
-  input = createDaemonConversationInput({ language: 'en', configDirectory: process.env.TAKT_CONFIG_DIR!, images: new ManagerImageAttachments({ hasImageReference: async () => false }), onImageCleanupError: (error: unknown) => { throw error; }, ingress, resolveAssignment: async (selected) => selected });
+  input = createDaemonConversationInput({ language: 'en', configDirectory: process.env.TAKT_CONFIG_DIR!, historyRetention: { retain: vi.fn(() => vi.fn()) }, images: new ManagerImageAttachments({ hasImageReference: async () => false }), onImageCleanupError: (error: unknown) => { throw error; }, ingress, resolveAssignment: async (selected) => selected });
   slack = await createDaemonSlackPorts({ configDirectory: process.env.TAKT_CONFIG_DIR!, input,
     managerAllowedUserIds: ['U1', 'U2'],
     repositories: [{ repositoryDirectory, resolveAssignment: async () => assignment, channelId: 'C1', language: 'en' }],

@@ -28,12 +28,87 @@ async function fixture(kind: 'repository' | 'daemon' = 'repository', language: '
   const loadSnapshot = vi.fn(async () => snapshot());
   const ingress: DaemonIngress = { accept: vi.fn().mockResolvedValue({ kind: 'accepted', eventId: 'event', operationId: 'queued', acceptedSequence: 2 }),
     snapshot: vi.fn(async (_id, request) => { const read = await loadSnapshot(); request?.capture?.(read); return read; }), control: vi.fn().mockResolvedValue({ kind: 'interrupted' }) };
-  const port = createDaemonConversationInput({ language, configDirectory: '/config', images: new ManagerImageAttachments({ hasImageReference: async () => false }), onImageCleanupError: (error: unknown) => { throw error; }, ingress, resolveAssignment: async (assignment) => assignment });
+  const historyRetention = { retain: vi.fn((_id: string) => vi.fn<() => void>()) };
+  const port = createDaemonConversationInput({ language, configDirectory: '/config', historyRetention, images: new ManagerImageAttachments({ hasImageReference: async () => false }), onImageCleanupError: (error: unknown) => { throw error; }, ingress, resolveAssignment: async (assignment) => assignment });
   const opened = await port.open({ ...selected, agentOverrides: { provider: 'codex', model: 'selected-model' } }, delivery);
   const submit = (text: string, requestId: string) => port.submit({ attachmentId: opened.attachmentId, requestId, speaker: selected.speaker,
     command: { kind: 'message', text } });
-  return { port, ingress, loadSnapshot, selected, opened, submit, delivery };
+  return { port, ingress, loadSnapshot, selected, opened, submit, delivery, historyRetention };
 }
+it('retains Manager history before the first snapshot and releases each attachment once without images', async () => {
+  const f = await fixture();
+  const snapshot = await f.loadSnapshot();
+  const firstRelease = f.historyRetention.retain.mock.results[0]!.value;
+  expect(f.historyRetention.retain).toHaveBeenCalledExactlyOnceWith(f.selected.conversationId);
+  f.loadSnapshot.mockImplementationOnce(async () => {
+    expect(f.historyRetention.retain).toHaveBeenCalledTimes(2);
+    return snapshot;
+  });
+  const second = await f.port.open(f.selected, f.delivery);
+  const secondRelease = f.historyRetention.retain.mock.results[1]!.value;
+  f.port.detach(f.opened.attachmentId);
+  f.port.detach(f.opened.attachmentId);
+  expect(firstRelease).toHaveBeenCalledOnce();
+  expect(secondRelease).not.toHaveBeenCalled();
+  await f.port.close();
+  f.port.detach(second.attachmentId);
+  expect(firstRelease).toHaveBeenCalledOnce();
+  expect(secondRelease).toHaveBeenCalledOnce();
+});
+
+it('does not reacquire detached history when a snapshot notification arrives', async () => {
+  const f = await fixture();
+  f.port.detach(f.opened.attachmentId);
+  const read = await f.loadSnapshot();
+  vi.mocked(f.ingress.snapshot).mockClear();
+  await f.port.deliver(f.selected.conversationId, { kind: 'snapshot', read }, read);
+  expect(read.cancel).toHaveBeenCalledOnce();
+  expect(f.ingress.snapshot).not.toHaveBeenCalled();
+  expect(f.historyRetention.retain).toHaveBeenCalledOnce();
+  expect(f.historyRetention.retain.mock.results[0]!.value).toHaveBeenCalledOnce();
+  await f.port.close();
+});
+
+it('releases a failed open without disturbing an existing attachment', async () => {
+  const f = await fixture();
+  const failure = new Error('snapshot failed');
+  f.loadSnapshot.mockRejectedValueOnce(failure);
+  await expect(f.port.open(f.selected, f.delivery)).rejects.toBe(failure);
+  expect(f.historyRetention.retain.mock.results[1]!.value).toHaveBeenCalledOnce();
+  expect(f.historyRetention.retain.mock.results[0]!.value).not.toHaveBeenCalled();
+  expect(f.port.attachmentCount).toBe(1);
+  await f.port.close();
+});
+
+it('releases a pending open on close and does not attach it after its snapshot completes', async () => {
+  const f = await fixture();
+  const snapshot = await f.loadSnapshot();
+  const pending = gate<ConversationSnapshot>();
+  const entered = gate<void>();
+  f.loadSnapshot.mockImplementationOnce(async () => { entered.resolve(undefined); return pending.promise; });
+  const opening = f.port.open(f.selected, f.delivery);
+  const rejected = expect(opening).rejects.toMatchObject({ code: 'shutting_down' });
+  await entered.promise;
+  const release = f.historyRetention.retain.mock.results[1]!.value;
+  await f.port.close();
+  expect(release).toHaveBeenCalledOnce();
+  pending.resolve(snapshot);
+  await rejected;
+  expect(release).toHaveBeenCalledOnce();
+  expect(f.port.attachmentCount).toBe(0);
+});
+
+it('does not retain Manager history for Slack attachments or Director TUI attachments', async () => {
+  const f = await fixture();
+  const slack = await f.port.open({ ...f.selected, binding: { ...f.selected.binding, port: 'slack' } }, f.delivery);
+  expect(f.historyRetention.retain).toHaveBeenCalledOnce();
+  f.port.detach(slack.attachmentId);
+  const director = await fixture('daemon');
+  expect(director.historyRetention.retain).not.toHaveBeenCalled();
+  await f.port.close();
+  await director.port.close();
+});
+
 it('declines an image message if admission stops during image preparation', async () => {
   const f = await fixture();
   const preparing = gate<void>();

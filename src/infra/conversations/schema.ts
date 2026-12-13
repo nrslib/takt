@@ -1,6 +1,6 @@
 import { isAbsolute } from 'node:path';
 import { z } from 'zod/v4';
-import { GoalSummarySchema } from '../goals/schema.js';
+import { GoalSummarySchema, GoalRevisionProposalSchema } from '../goals/schema.js';
 import { RegistrationIssueSchema } from '../goals/registration-issue-schema.js';
 import { conversationId } from './identity.js';
 import { PROVIDER_TYPES } from '../../shared/types/provider.js';
@@ -42,6 +42,7 @@ export const PortBindingSchema = z.object({
   port: nonempty, key: nonempty, counterpart: ConversationActorSchema,
 }).strict();
 export const PendingSummarySchema = z.object({
+  goalRevision: GoalRevisionProposalSchema.optional(),
   proposalId: z.uuid(),
   revision: revision.refine((value) => value > 0),
   managerId: z.string().regex(/^manager-[a-f0-9]{64}$/).optional(),
@@ -61,6 +62,9 @@ export const ApprovalSchema = z.union([z.object({
 }).strict(), z.object({
   state: z.literal('dismissed'), proposalId: z.uuid(), revision: revision.refine((value) => value > 0),
   repositoryDirectory: repository, managerId: z.string().regex(/^manager-[a-f0-9]{64}$/).optional(),
+}).strict(), z.object({
+  state: z.literal('revised'), proposalId: z.uuid(), revision: revision.refine((value) => value > 0),
+  goalId: z.uuid(), managerId: z.string().regex(/^manager-[a-f0-9]{64}$/), repositoryDirectory: repository,
 }).strict()]);
 export const ProposalsSchema = z.array(PendingSummarySchema).refine(
   (values) => new Set(values.map((value) => value.proposalId)).size === values.length,
