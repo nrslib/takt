@@ -7,6 +7,7 @@ import { hasCacciaEffect } from '../../../core/workflow/workflow-step-traversal.
 import { getAllParallelSubSteps } from '../../../core/models/index.js';
 import { workflowEntryMatchesWorkflow } from '../../../core/workflow/workflow-reference.js';
 import { ManagedProviderInstallRequiredError } from '../../../infra/managed-providers/loader.js';
+import { DeepSeekHarnessUnsupportedNodeError } from '../../../infra/deepseek-harness/constants.js';
 import { join } from 'node:path';
 import { resolveConfigValues } from '../../../infra/config/resolveConfigValue.js';
 import { resolveTaskRepositoryIdentityEnv } from '../../../infra/git/repository-env.js';
@@ -956,7 +957,7 @@ async function terminalizeBootstrapFailure(input: {
   } catch (error) {
     finalizationErrors.push(error);
   }
-  if (input.primaryError instanceof ManagedProviderInstallRequiredError && finalizationErrors.length === 0) {
+  if ((input.primaryError instanceof ManagedProviderInstallRequiredError || input.primaryError instanceof DeepSeekHarnessUnsupportedNodeError) && finalizationErrors.length === 0) {
     const reason = getErrorMessage(input.primaryError);
     input.onPreparationFailure(reason);
     return { success: false, reason };

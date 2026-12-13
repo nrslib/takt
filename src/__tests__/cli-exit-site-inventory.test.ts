@@ -50,7 +50,7 @@ const inventory: readonly InventoryEntry[] = [
   { file: 'src/features/workflowMaker/command.ts', enclosing: 'runWorkflowMakerCommand', syntax: 'exitCode', count: 1, diagnostic: 'shared/ui error()' },
   { file: 'src/infra/deepseek-harness/runtime-diagnostic-observer.mjs', enclosing: '<module>', syntax: 'exit', count: 1,
     diagnostic: 'machine-facing DeepSeek runtime child' },
-  { file: 'src/infra/deepseek-harness/runtime-supervisor.mjs', enclosing: '<module>', syntax: 'exit', count: 6,
+  { file: 'src/infra/deepseek-harness/runtime-supervisor.mjs', enclosing: '<module>', syntax: 'exit', count: 7,
     diagnostic: 'machine-facing DeepSeek runtime child' },
   { file: 'src/infra/deepseek-harness/runtime-supervisor.mjs', enclosing: '<module>', syntax: 'exitCode', count: 2,
     diagnostic: 'machine-facing DeepSeek runtime child' },
