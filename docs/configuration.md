@@ -218,6 +218,7 @@ Dynamic parallel and `dynamic_facets` selectors use read-only mode with only `Re
 | `ignore_exceed` | boolean | `false` | Configures iteration-limit bypass for `takt run` and `takt watch`; a CLI `--ignore-exceed` flag takes precedence when specified |
 | `sync_project_local_takt_on_retry` | boolean | `true` | Sync the root project-local `.takt` into a reused worktree before selecting a retry position or checking SDKs. Synced files remain if SDK installation is declined or the selection is cancelled. Set `false` to keep the worktree copy. |
 | `worktree_dir` | string | - | Directory for shared clones (defaults to `../{clone-name}`) |
+| `manager.main_merge` | `"approve"` \| `"auto"` \| `"branch"` \| `"local"` | `"approve"` | How manager completes goals. The project value overrides the global value; see [Goal completion modes](#goal-completion-modes). |
 | `manager.preserve_goal_worktree` | boolean | `false` | Preserve goal task worktrees and their run artifacts after manager integrates them; see [Goal task worktree retention](#goal-task-worktree-retention). |
 | `allow_git_hooks` | boolean | `false` | Allow git hooks during TAKT-managed auto-commit |
 | `allow_git_filters` | boolean | `false` | Allow git filters during TAKT-managed auto-commit |
@@ -624,9 +625,28 @@ Most config keys can be overridden with an environment variable named `TAKT_` pl
 
 Separately from config-key overrides, `TAKT_NOTIFY_WEBHOOK` sets a Slack Incoming Webhook URL. When it is set, TAKT posts a Slack notification on pipeline completion and when a `takt run` task batch finishes (run summary). Enabled manager goal notifications use the same webhook.
 
-## Goal PR preparation
+## Goal completion modes
 
-Set project `.takt/config.yaml` `manager.main_merge` to `approve` (default) or `auto`. Both publish a PR on completion submission. With `approve`, manager enqueues preparation using `takt_merge_goal_pr` with `until: prepare` and waits for human merge. `auto` uses `until: merge` to prepare and merge, as does an explicit human merge instruction. Completion does not merge locally, and PR creation failures have no timed or counted automatic retries.
+Set `manager.main_merge` in project `.takt/config.yaml` or global `~/.takt/config.yaml`.
+The project value overrides the global value.
+When neither sets it, the value is `approve`.
+
+```yaml
+manager:
+  main_merge: approve
+```
+
+- `approve` (default): completion submission publishes a PR. Manager enqueues preparation using `takt_merge_goal_pr` with `until: prepare` and waits for human merge.
+- `auto`: completion submission publishes a PR. Manager uses `until: merge` to prepare and merge.
+- `branch`: no PR. When `origin` exists, only the goal branch is pushed; without `origin`, nothing is pushed. The integration branch is unchanged, and `completion.targetSha` is the reviewed SHA.
+- `local`: no PR and no push. The reviewed SHA is merged into the local integration branch, and `completion.targetSha` is that branch's SHA after the merge. When the integration branch is checked out in any worktree or the merge conflicts, completion stops without changing it.
+
+In `approve` and `auto` modes, an explicit human merge instruction also uses `until: merge`.
+Completion in these two modes does not merge locally, and PR creation failures have no timed or counted automatic retries.
+
+In `branch` and `local` modes, a successful completion submission completes the goal.
+`humanChecks` is optional; when supplied, it is saved in the completion record and included in the completed notification.
+A failed push in `branch` mode leaves the goal uncompleted and records the reason in the work log and a `blocked` notification.
 
 `until: prepare` uses `merge.prepare_workflow`, defaulting to `merge-prepare`. `until: merge` uses `merge.workflow`, defaulting to `merge-review-fix-simple`; manager does not select a workflow name. `merge.prepare_workflow` applies only to this manager operation and does not change workflow selection for `takt merge`. `merge.auto_start` controls startup after ordinary task PR publication. Manager explicitly enqueues goal PR merge tasks.
 

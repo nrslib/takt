@@ -218,6 +218,7 @@ dynamic parallel と `dynamic_facets` の selector は読み取り専用で、`R
 | `ignore_exceed` | boolean | `false` | `takt run` / `takt watch` の iteration 上限無視を設定します。CLI で `--ignore-exceed` を指定した場合は CLI 指定が優先されます |
 | `sync_project_local_takt_on_retry` | boolean | `true` | 既存 worktree の再試行位置を選ぶ前、または SDK を確認する前にルートの project-local `.takt` を同期します。SDK 導入を断った場合や選択を中止した場合も同期済みのファイルは残ります。`false` では worktree 側のコピーを維持します。 |
 | `worktree_dir` | string | - | 共有クローンのディレクトリ（デフォルトは `../{clone-name}`） |
+| `manager.main_merge` | `"approve"` \| `"auto"` \| `"branch"` \| `"local"` | `"approve"` | manager がゴールを完成させる方式。プロジェクトの値がグローバルより優先されます。[ゴールの完成方式](#ゴールの完成方式)を参照。 |
 | `manager.preserve_goal_worktree` | boolean | `false` | manager がゴールタスクの成果を取り込んだ後も worktree と run 証跡を保持します。[ゴールタスクの worktree 保持](#ゴールタスクの-worktree-保持)を参照。 |
 | `allow_git_hooks` | boolean | `false` | TAKT 管理の auto-commit 時に git hooks を許可 |
 | `allow_git_filters` | boolean | `false` | TAKT 管理の auto-commit 時に git filter を許可 |
@@ -620,9 +621,28 @@ pipeline または対話モードが現在のディレクトリに PR をチェ�
 
 設定キー上書きとは別に、`TAKT_NOTIFY_WEBHOOK` には Slack Incoming Webhook URL を設定できます。設定すると、pipeline 完了時と `takt run` のタスクバッチ完了時（run summary）に Slack へ通知が送信されます。manager の有効なゴール通知にも同じ Webhook を使用します。
 
-## ゴール PR の仕上げ
+## ゴールの完成方式
 
-`manager.main_merge` はプロジェクトの `.takt/config.yaml` で `approve`（既定）または `auto` を指定します。どちらも完成申請で PR を作成します。`approve` は manager が `takt_merge_goal_pr` の `until: prepare` で仕上げて人のマージを待ち、`auto` は `until: merge` でマージまで進めます。人の明示的なマージ指示も `until: merge` を使います。手元への直接マージや、PR 作成失敗の時間・回数による自動再試行は行いません。
+`manager.main_merge` は、プロジェクトの `.takt/config.yaml` またはグローバルの `~/.takt/config.yaml` で指定します。
+プロジェクトの値がグローバルの値より優先されます。
+どちらにも指定がなければ `approve` です。
+
+```yaml
+manager:
+  main_merge: approve
+```
+
+- `approve`（既定）: 完成申請で PR を作成します。manager が `takt_merge_goal_pr` の `until: prepare` で仕上げて、人のマージを待ちます。
+- `auto`: 完成申請で PR を作成します。manager が `until: merge` でマージまで進めます。
+- `branch`: PR は作りません。`origin` があればゴールブランチだけを push し、無ければ push しません。取り込み先は変えず、`completion.targetSha` は確認済みの SHA です。
+- `local`: PR は作らず、push もしません。確認済みの SHA を手元の取り込み先へマージし、`completion.targetSha` はマージ後の取り込み先の SHA です。取り込み先がいずれかの作業コピーでチェックアウトされているか、マージが衝突すると、取り込み先を変えずに止まります。
+
+`approve` と `auto` では、人の明示的なマージ指示も `until: merge` を使います。
+この2方式は手元への直接マージを行わず、PR 作成に失敗しても時間・回数による自動再試行をしません。
+
+`branch` と `local` は、完成申請の成功でゴールが完成します。
+`humanChecks` は省略でき、渡すと完成の記録に残り、完成の通知に載ります。
+`branch` で push に失敗すると、ゴールは完成せず、理由を作業記録と `blocked` 通知に残します。
 
 `until: prepare` は `merge.prepare_workflow`（未設定なら `merge-prepare`）を使います。`until: merge` は `merge.workflow`（未設定なら `merge-review-fix-simple`）を使い、manager はワークフロー名を指定しません。`merge.prepare_workflow` はこの manager の操作だけに適用され、`takt merge` の workflow 選択は変わりません。`merge.auto_start` は通常タスクの PR 公開後の起動を制御し、ゴール PR は manager が明示的にタスクを積みます。
 
