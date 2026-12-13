@@ -1,12 +1,13 @@
-import { dirname } from 'node:path';
+import { basename, dirname, extname } from 'node:path';
 import type { AgentResponse } from '../../models/response.js';
 import type {
   MachineCheckEvidence,
+  MachineCheckExecutor,
   MachineCheckFinding,
   ResolvedMachineCheck,
   StagedQuintReplay,
 } from '../../models/machine-check-types.js';
-import type { TaskReviewScope } from '../review-scope.js';
+import { readTaskReviewScopeDeletedPaths, type TaskReviewScope } from '../review-scope.js';
 import { resolveGateCwd } from '../quality-gates/commandGateCwd.js';
 import { machineCheckFingerprint, type MachineCheckAttemptTracker, type MachineCheckEntry } from './attempts.js';
 import { evaluateMachineCheckApplicability, type MachineCheckApplicabilityResult } from './applicability.js';
@@ -28,7 +29,31 @@ export type MachineCheckRunResult =
   | { readonly ok: true; readonly evidence?: readonly MachineCheckEvidence[] }
   | { readonly ok: false; readonly response: AgentResponse };
 
-type MachineCheckExecution = MachineCheckExecutionResult & { readonly sourceFingerprint?: string };
+type MachineCheckExecution = MachineCheckExecutionResult & {
+  readonly sourceFingerprint?: string;
+  readonly sourceExtensions?: readonly string[];
+  readonly implementations?: readonly ImplementationResult[];
+};
+
+type CollectedScope = Extract<TaskReviewScope, { kind: 'collected' }>;
+
+interface ImplementationRun {
+  readonly languages: readonly string[];
+  readonly extensions: readonly string[];
+  readonly executor: MachineCheckExecutor;
+  readonly scope: CollectedScope;
+  readonly inputPath: string;
+  readonly bundledScript: boolean;
+}
+
+interface ImplementationResult {
+  readonly languages: readonly string[];
+  readonly executor: MachineCheckExecutor;
+  readonly input: string;
+  readonly status: MachineCheckExecutionResult['status'];
+  readonly reason?: string;
+  readonly exitCode?: number | null;
+}
 
 interface RunMachineChecksOptions {
   readonly machineChecks: readonly ResolvedMachineCheck[];
@@ -78,45 +103,38 @@ function failureResponse(stepName: string, attempt: MachineCheckEvidence, termin
 }
 
 async function executeMachineCheck(
-  check: ResolvedMachineCheck,
-  scope: Extract<TaskReviewScope, { kind: 'collected' }>,
+  executor: MachineCheckExecutor,
+  enforcement: ResolvedMachineCheck['enforcement'],
+  scope: CollectedScope,
   inputPath: string,
-  applicability: MachineCheckApplicabilityResult,
   options: RunMachineChecksOptions,
+  bundledScript = false,
 ): Promise<MachineCheckExecution> {
   const { repositoryRoot } = scope;
   try {
-    if (applicability.status !== 'APPLICABLE') {
-      return {
-        status: applicability.status,
-        findings: [],
-        reason: applicability.reason,
-        cwd: repositoryRoot,
-      };
-    }
-    if (check.definition.executor.type === 'command') {
-      const quintTracePath = check.definition.executor.quintReplay === true && options.stagedQuintReplay !== undefined
+    if (executor.type === 'command') {
+      const quintTracePath = executor.quintReplay === true && options.stagedQuintReplay !== undefined
         ? prepareQuintReplay(options.runRoot, inputPath, options.stagedQuintReplay)
         : undefined;
       return await runCommandMachineCheck({
-        executor: check.definition.executor,
+        executor,
         repositoryRoot,
         projectRoot: options.projectRoot,
         inputPath,
+        ...(bundledScript ? { bundledScript } : {}),
         quintTracePath,
         childProcessEnv: options.childProcessEnv,
         signal: options.signal,
       });
     }
-    const { runRedundantOptionalCallCheck } = await import('./redundant-optional-call.js');
-    options.signal?.throwIfAborted();
-    const { findings, sourceFingerprint } = runRedundantOptionalCallCheck(scope);
+    const { runBuiltinMachineCheck } = await import('./builtin.js');
+    const { findings, sourceFingerprint } = await runBuiltinMachineCheck(executor.check, scope, options.signal);
     const status = findings.length > 0 ? 'FAIL' : 'PASS';
     return {
       status,
       findings,
       cwd: repositoryRoot,
-      ...(status === 'PASS' && check.enforcement === 'required' ? { sourceFingerprint } : {}),
+      ...(status === 'PASS' && enforcement === 'required' ? { sourceFingerprint } : {}),
     };
   } catch (error) {
     options.signal?.throwIfAborted();
@@ -127,6 +145,64 @@ async function executeMachineCheck(
       cwd: repositoryRoot,
     };
   }
+}
+
+function notRun(
+  status: Exclude<MachineCheckApplicabilityResult, { status: 'APPLICABLE' }>['status'],
+  reason: string,
+  cwd: string,
+): MachineCheckExecution {
+  return { status, reason, findings: [], cwd };
+}
+
+async function executeImplementations(
+  implementations: readonly ImplementationRun[],
+  check: ResolvedMachineCheck,
+  options: RunMachineChecksOptions,
+): Promise<MachineCheckExecution> {
+  const results: ImplementationResult[] = [];
+  const executions: MachineCheckExecution[] = [];
+  let proof: Pick<MachineCheckExecution, 'sourceFingerprint' | 'sourceExtensions'> = {};
+  for (const implementation of implementations) {
+    options.signal?.throwIfAborted();
+    const execution = await executeMachineCheck(
+      implementation.executor,
+      check.enforcement,
+      implementation.scope,
+      implementation.inputPath,
+      options,
+      implementation.bundledScript,
+    );
+    if (execution.sourceFingerprint !== undefined) {
+      proof = { sourceFingerprint: execution.sourceFingerprint, sourceExtensions: implementation.extensions };
+    }
+    const { status, reason, exitCode } = execution;
+    results.push({
+      languages: implementation.languages,
+      executor: implementation.executor,
+      input: basename(implementation.inputPath),
+      status,
+      ...(reason === undefined ? {} : { reason }),
+      ...(exitCode === undefined ? {} : { exitCode }),
+    });
+    executions.push(execution);
+  }
+  const primary = executions.find(({ status }) => status === 'ERROR')
+    ?? executions.find(({ status }) => status === 'FAIL')
+    ?? executions.find(({ status }) => status === 'PASS')
+    ?? executions[0]!;
+  const logs = (stream: 'stdout' | 'stderr') => executions.flatMap((execution, index) => {
+    const output = execution[stream];
+    return output === undefined || output === '' ? [] : [`[${results[index]!.languages.join(', ')}]\n${output}`];
+  }).join('\n');
+  return {
+    ...primary,
+    ...(primary.status === 'PASS' ? proof : {}),
+    findings: executions.flatMap(({ findings }) => findings),
+    implementations: results,
+    stdout: logs('stdout'),
+    stderr: logs('stderr'),
+  };
 }
 
 function unavailableScopeResult(reason: string, projectRoot: string): MachineCheckExecutionResult {
@@ -173,7 +249,8 @@ export async function runMachineChecks(options: RunMachineChecksOptions): Promis
           continue;
         }
         options.signal?.throwIfAborted();
-        if (check.definition.executor.type === 'command' && check.definition.executor.quintReplay === true
+        const { executor, implementations } = check.definition;
+        if (executor?.type === 'command' && executor.quintReplay === true
           && options.stagedQuintReplay === undefined) {
           execution = { status: 'NOT_APPLICABLE', findings: [], reason: 'No approved Quint replay trace for this run.', cwd: options.projectRoot };
           break;
@@ -195,19 +272,27 @@ export async function runMachineChecks(options: RunMachineChecksOptions): Promis
           break;
         }
         const changedFiles = excludeMachineCheckArtifactPaths(scope.paths, scope.repositoryRoot, options.runRoot);
-        const applicability = evaluateMachineCheckApplicability(check.definition.applicability, {
+        const plan = implementations?.flatMap((implementation, index) => {
+          const paths = changedFiles.filter((file) => implementation.extensions.includes(extname(file)));
+          return paths.length === 0 ? [] : [{ implementation, paths, index }];
+        });
+        const applicability: MachineCheckApplicabilityResult = plan?.length === 0 ? {
+          status: 'NOT_APPLICABLE',
+          reason: 'No machine check implementation matched the languages in the task diff.',
+        } : evaluateMachineCheckApplicability(check.definition.applicability, {
           repositoryRoot: scope.repositoryRoot,
           changedFiles,
           excludedProjectFileRoots: [dirname(options.runRoot)],
           projectRoot: options.projectRoot,
           commandCwd: resolveGateCwd(
             options.projectRoot,
-            check.definition.executor.type === 'command' ? check.definition.executor.cwd : undefined,
+            executor?.type === 'command' ? executor.cwd : undefined,
           ),
         });
+        let routed: ImplementationRun[] = [];
         try {
           options.signal?.throwIfAborted();
-          writeMachineCheckInput({
+          const input = {
             runRoot: options.runRoot,
             projectRoot: options.projectRoot,
             stepName: options.entry.stepName,
@@ -217,7 +302,24 @@ export async function runMachineChecks(options: RunMachineChecksOptions): Promis
             entrySequence,
             repositoryRoot: scope.repositoryRoot,
             changedFiles,
-          });
+          };
+          writeMachineCheckInput(input);
+          if (applicability.status === 'APPLICABLE' && plan !== undefined) {
+            let deletedPaths: ReadonlySet<string> | undefined;
+            routed = plan.map(({ implementation, paths, index }) => {
+              const bundledScript = check.definition.source === 'builtin'
+                && implementation.executor.type === 'command' && implementation.executor.script !== undefined;
+              let deletedFiles: string[] | undefined;
+              if (bundledScript) {
+                const gitDeletions = deletedPaths ??= readTaskReviewScopeDeletedPaths(scope);
+                deletedFiles = paths.filter((path) => gitDeletions.has(path));
+              }
+              const files = writeMachineCheckInput({
+                ...input, changedFiles: paths, deletedFiles, implementation: index + 1,
+              });
+              return { ...implementation, scope: { ...scope, paths }, inputPath: files.absoluteInputPath, bundledScript };
+            });
+          }
           inputPath = references.inputPath;
         } catch (error) {
           if (!(error instanceof MachineCheckAttemptReservationConflictError)) throw error;
@@ -226,13 +328,15 @@ export async function runMachineChecks(options: RunMachineChecksOptions): Promis
           continue;
         }
         options.signal?.throwIfAborted();
-        execution = await executeMachineCheck(
-          check,
-          { ...scope, paths: changedFiles },
-          references.absoluteInputPath,
-          applicability,
-          options,
-        );
+        if (applicability.status !== 'APPLICABLE') {
+          execution = notRun(applicability.status, applicability.reason, scope.repositoryRoot);
+        } else if (executor === undefined) {
+          execution = await executeImplementations(routed, check, options);
+        } else {
+          execution = await executeMachineCheck(
+            executor, check.enforcement, { ...scope, paths: changedFiles }, references.absoluteInputPath, options,
+          );
+        }
         break;
       }
     } catch (error) {
@@ -265,6 +369,7 @@ export async function runMachineChecks(options: RunMachineChecksOptions): Promis
       ...(execution.exitCode === undefined ? {} : { exitCode: execution.exitCode }),
       ...(inputPath === undefined ? {} : { inputPath }),
       ...(execution.sourceFingerprint === undefined ? {} : { sourceFingerprint: execution.sourceFingerprint }),
+      ...(execution.sourceExtensions === undefined ? {} : { sourceExtensions: execution.sourceExtensions }),
     });
     try {
       options.signal?.throwIfAborted();
@@ -273,7 +378,8 @@ export async function runMachineChecks(options: RunMachineChecksOptions): Promis
         projectRoot: options.projectRoot,
         reservedStepName: options.entry.stepName,
         evidence,
-        executor: check.definition.executor,
+        executor: check.definition.executor ?? (execution.implementations?.length === 1 ? execution.implementations[0]?.executor : undefined),
+        implementations: execution.implementations,
         cwd: execution.cwd,
         stdout: execution.stdout,
         stderr: execution.stderr,

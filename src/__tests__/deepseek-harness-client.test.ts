@@ -937,7 +937,7 @@ describe('DeepSeek Harness TypeScript SDK client', () => {
         'pi-ai',
         'package.json',
       )),
-      piAiVersion: '1.8.0',
+      piAiVersion: '1.10.0',
     });
     expect(api.requests).toHaveLength(1);
     expect(initial).toMatchObject({ status: 'done', content: 'mock client response 1' });
@@ -3223,6 +3223,43 @@ describe('DeepSeek Harness TypeScript SDK client', () => {
     expect(result.timedOut).toBe(false);
     expect(result.exitCode).toBe(0);
     expect(result.stderr).toBe('');
+    expect(await readdir(paths.owners)).toEqual([]);
+  }, 15_000);
+
+  it.skipIf(!SUPPORTED_RUNTIME)('keeps the npm plugin failure marker path out of the runtime child environment', async () => {
+    const paths = getDeepSeekRuntimePaths();
+    const markerPath = join(temporaryRoot, 'npm-plugin-load-failure.marker');
+    const parentRecordPath = join(temporaryRoot, 'supervisor-marker-env-presence.json');
+    const runtimeRecordPath = join(temporaryRoot, 'runtime-marker-env-presence.json');
+    const runtimeScript = [
+      "const { writeFileSync } = require('node:fs');",
+      `writeFileSync(${JSON.stringify(runtimeRecordPath)}, JSON.stringify({ present: 'TAKT_DSH_NPM_PLUGIN_FAILURE_MARKER_PATH' in process.env }));`,
+    ].join('\n');
+    const supervisorUrl = new URL('../infra/deepseek-harness/runtime-supervisor.mjs', import.meta.url).href;
+    const script = [
+      "const childProcess = (await import('node:child_process')).default;",
+      "const fs = (await import('node:fs')).default;",
+      "const { syncBuiltinESMExports } = await import('node:module');",
+      `fs.writeFileSync(${JSON.stringify(parentRecordPath)}, JSON.stringify({ present: 'TAKT_DSH_NPM_PLUGIN_FAILURE_MARKER_PATH' in process.env }));`,
+      'const originalSpawn = childProcess.spawn;',
+      `childProcess.spawn = (_command, _args, options) => originalSpawn(process.execPath, ['-e', ${JSON.stringify(runtimeScript)}], options);`,
+      'syncBuiltinESMExports();',
+      `await import(${JSON.stringify(supervisorUrl)});`,
+    ].join('\n');
+    const result = await runSeparateParentProcess(script, {
+      PATH: process.env.PATH ?? '/usr/bin:/bin',
+      TAKT_DSH_OWNER_DIRECTORY: paths.owners,
+      TAKT_DSH_STATE_DIRECTORY: paths.state,
+      TAKT_DSH_PARENT_PID: String(process.pid),
+      TAKT_DSH_MANAGED_PACKAGE_DIRECTORY: managedTestModules.directory,
+      TAKT_DSH_NPM_PLUGIN_FAILURE_MARKER_PATH: markerPath,
+    }, 8_000, true);
+
+    expect(result.timedOut).toBe(false);
+    expect(result.exitCode).toBe(0);
+    expect(result.stderr).toBe('');
+    expect(JSON.parse(await readFile(parentRecordPath, 'utf8'))).toEqual({ present: true });
+    expect(JSON.parse(await readFile(runtimeRecordPath, 'utf8'))).toEqual({ present: false });
     expect(await readdir(paths.owners)).toEqual([]);
   }, 15_000);
 

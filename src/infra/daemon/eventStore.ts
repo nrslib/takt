@@ -23,6 +23,10 @@ import { DaemonPersistedFiles } from './persistedFiles.js';
 const fileKey = (id: string): string => createHash('sha256').update(id).digest('hex');
 const directorId = idForAssignment({ kind: 'daemon' });
 type ConversationTurn = Awaited<ReturnType<ConversationTurns['readTurns']>>[number];
+interface ManagerHistoryRetention {
+  owners: Set<symbol>;
+  turns: Map<string, ConversationTurn>;
+}
 
 function toConversationTurn(record: EventRecord): ConversationTurn {
   const { event } = record;
@@ -69,7 +73,8 @@ export class FileEventStore implements EventStore, ConversationTurns {
   private readonly directorDelegations = new Map<string, { path: string; sequence: number; managerId: string }>();
   private readonly directorObservations = new Map<string, string>();
   private readonly knownFiles = new Set<string>();
-  private readonly settledDirectorTurns = new Map<string, ConversationTurn>();
+  private readonly settledTurns = new Map<string, ConversationTurn>();
+  private readonly managerHistories = new Map<string, ManagerHistoryRetention>();
   private readonly lock = new FileAsyncLock();
   private readonly conversations: ConversationStateStore;
   private readonly files: DaemonPersistedFiles;
@@ -133,6 +138,24 @@ export class FileEventStore implements EventStore, ConversationTurns {
 
   private path(eventId: string): string { return join(this.directory, `${fileKey(eventId)}.json`); }
 
+  retainHistory(conversationId: string): () => void {
+    let history = this.managerHistories.get(conversationId);
+    if (history === undefined) {
+      history = { owners: new Set<symbol>(), turns: new Map<string, ConversationTurn>() };
+      this.managerHistories.set(conversationId, history);
+    }
+    const retained = history;
+    const owner = Symbol();
+    retained.owners.add(owner);
+    return () => {
+      retained.owners.delete(owner);
+      if (retained.owners.size === 0 && this.managerHistories.get(conversationId) === retained) {
+        retained.turns.clear();
+        this.managerHistories.delete(conversationId);
+      }
+    };
+  }
+
   private index(record: EventRecord, path: string): void {
     const { event } = record;
     const request = eventRequestKey(event);
@@ -156,18 +179,20 @@ export class FileEventStore implements EventStore, ConversationTurns {
     }
     this.lastSequence = Math.max(this.lastSequence, event.acceptedSequence);
     this.knownFiles.add(path);
-    this.cacheSettledDirectorTurn(path, record);
+    if (event.conversationId === directorId) this.cacheSettledTurn(path, record, this.settledTurns);
   }
 
-  private cacheSettledDirectorTurn(path: string, record: EventRecord): ConversationTurn | undefined {
+  private cacheSettledTurn(path: string, record: EventRecord, cache: Map<string, ConversationTurn>): ConversationTurn | undefined {
     // 他のストアが更新する登録進捗は履歴に含まれず、settled の結果は確定後に変わらない。
-    if (record.event.conversationId !== directorId || record.state !== 'settled') return undefined;
+    if (record.state !== 'settled') return undefined;
     const turn = toConversationTurn(record);
-    this.settledDirectorTurns.set(path, turn);
+    cache.set(path, turn);
     return turn;
   }
 
   async readTurns(conversationId: string): ReturnType<ConversationTurns['readTurns']> {
+    const retained = this.managerHistories.get(conversationId);
+    const cache = conversationId === directorId ? this.settledTurns : retained?.turns;
     const timing = currentIpcTiming();
     timing?.mark('eventStoreLockRequested');
     const turns = await this.exclusive(async () => {
@@ -178,7 +203,7 @@ export class FileEventStore implements EventStore, ConversationTurns {
       const paths = this.byConversation.get(conversationId);
       if (paths === undefined) return history;
       for (const path of [...paths.values()]) {
-        const settled = this.settledDirectorTurns.get(path);
+        const settled = cache?.get(path);
         if (settled !== undefined) {
           history.push(settled);
           continue;
@@ -188,11 +213,12 @@ export class FileEventStore implements EventStore, ConversationTurns {
           this.forget(path);
           continue;
         }
-        history.push(this.cacheSettledDirectorTurn(path, record) ?? toConversationTurn(record));
+        const active = conversationId === directorId || retained !== undefined && this.managerHistories.get(conversationId) === retained;
+        history.push(active && cache !== undefined ? this.cacheSettledTurn(path, record, cache) ?? toConversationTurn(record) : toConversationTurn(record));
       }
       return history.sort((left, right) => left.acceptedSequence - right.acceptedSequence);
     });
-    return conversationId === directorId ? structuredClone(turns) : turns;
+    return structuredClone(turns);
   }
 
   private async readWebOperation(id: string) {
@@ -377,7 +403,8 @@ export class FileEventStore implements EventStore, ConversationTurns {
 
   private forget(path: string): void {
     this.knownFiles.delete(path);
-    this.settledDirectorTurns.delete(path);
+    this.settledTurns.delete(path);
+    for (const history of this.managerHistories.values()) history.turns.delete(path);
     const removedIds = new Set<string>();
     for (const [eventId, candidate] of this.ids) {
       if (candidate === path) {

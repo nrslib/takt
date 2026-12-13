@@ -109,7 +109,7 @@ section map は任意です。facet は bare name で直接参照できます（
 
 `policy` と `knowledge` は、`$param` 展開後、さらに `include` / `extends` を展開した後の内容が同じファセットについて、最初の指定だけを残し、出現順を保ちます。参照名やパス、ファイル・インライン定義の違いにかかわらず、展開後の内容が同じなら1回だけ組み込みます。同じ実パスを参照していても、参照元の層によって `include` / `extends` の解決結果が異なる場合は両方を保持します。`instruction` の繰り返しと、ファセット内部の `{{include:...}}` の繰り返しは保持します。
 
-policy ファイルでは、常に残すルール本文とは別に、独立した1行の `{{machine_check:<namespace>/<name>}}` で検査を関連付けられます。directive は check ID を検証し、日英の固定レビュー手順へ展開します。同梱 check の ID は同梱定義で検証します。カスタム check の directive と実行用 binding は global / project 定義も検証します。未知 ID や、文章中に `{{machine_check:custom/check}}` を埋め込むような記述は facet 解決エラーです。`verified_current_source: true` が付いた required PASS の同一構文だけ重複指摘を避け、対象外構文、NOT RUN、NOT_APPLICABLE、UNKNOWN、advisory FAIL/ERROR、exhausted 後の continue で未解消の FAIL は通常レビューします。実際の構造化結果は facet へ埋め込まず、Phase 1 / Phase 2 instruction の `Machine check results` に result/log/summary への参照とともに渡します。テストの fixture など、section map に直接渡したインライン policy 文字列では、directive の例示は文字列のまま保持します。policy 以外の facet にある directive 形式の文字列もそのまま保持します。
+policy ファイルでは、常に残すルール本文とは別に、独立した1行の `{{machine_check:<namespace>/<name>}}` で検査を関連付けられます。directive は check ID を検証し、結果への参照を登録します。検査の `check.yaml` に説明を登録すると、作業エージェントに共通の説明と差分に含まれる言語の説明を渡します。読み取り専用レビューで必須検査の証跡と現在のソースが一致した範囲には `Machine Checked（id: <namespace>/<name>）` を表示します。結果の読み方はレビュープロンプトの `Machine check results` にまとめて表示します。同梱 check の ID は同梱定義で検証します。カスタム check の directive と実行用 binding は global / project 定義も検証します。未知 ID や、文章中に `{{machine_check:custom/check}}` を埋め込むような記述は facet 解決エラーです。`verified_current_source: true` が付いた required PASS の同一構文だけ重複指摘を避け、対象外構文、NOT RUN、NOT_APPLICABLE、UNKNOWN、advisory FAIL/ERROR、exhausted 後の continue で未解消の FAIL は通常レビューします。実際の構造化結果は facet へ埋め込まず、Phase 1 / Phase 2 instruction の `Machine check results` に result/log/summary への参照とともに渡します。テストの fixture など、section map に直接渡したインライン policy 文字列では、directive の例示は文字列のまま保持します。policy 以外の facet にある directive 形式の文字列もそのまま保持します。
 
 ### ワークフロー横断ルール（`all_steps.rules`）
 
@@ -228,9 +228,37 @@ machine_checks:
 
 同梱の `ai-antipattern/redundant-optional-call` は構文に一致する呼び出しを検出し、呼び出しの意味は呼び出し先に依存するため、既定は `advisory` です。上の例では `required` を明示的に選んでいます。既定では再試行や遷移の阻止をせず、検出結果を Phase 2 と reviewer に渡します。
 
-`uses` は、同梱の `builtins/checks/`、global `~/.takt/checks/`、project `.takt/checks/` 配下を再帰的に読んだ定義から同じ形式で ID を解決します。ID は namespace 付きの小文字名で、`<namespace>/<name>.yaml` の path と一致している必要があります。`.yaml` / `.yml` だけを定義として読み、script を定義と誤認しません。未知 ID、path と name の不一致、全 override 適用後の重複、無効な条件、symlink による外部参照、任意の source 間の同名定義は workflow 読み込みエラーになり、global や project が別の定義を黙って上書きすることはありません。step fragment にも `machine_checks` を書け、参照と command 許可は fragment 展開後に検証されます。
+`uses` は、同梱の `builtins/checks/`、global `~/.takt/checks/`、project `.takt/checks/` 配下を再帰的に読んだ定義から同じ形式で ID を解決します。ID は namespace 付きの小文字名です。`<ID>/check.yaml` または単一ファイルの `<ID>.yaml` / `<ID>.yml` と一致する必要があります。未知 ID、path と name の不一致、全 override 適用後の重複、無効な条件、symlink による外部参照、任意の source 間の同名定義は workflow 読み込みエラーになり、global や project が別の定義を黙って上書きすることはありません。step fragment にも `machine_checks` を書け、参照と command 許可は fragment 展開後に検証されます。
 
 project の `.takt` は別の実ディレクトリへの symlink にできます。`checks/` とその配下には実ディレクトリと実ファイルを置いてください。global と project が同じ checks ディレクトリを共有する場合は一度だけ読み込みます。
+
+### 言語別の検査を定義する
+
+`project/redundant-calls` を追加する場合は `.takt/checks/project/redundant-calls/check.yaml` に定義を置きます。言語の対象拡張子は `checks/languages.yaml` に `python: [.py, .pyi]` の形式で書けます。同梱の言語定義に global と project の定義を順に追加し、同じ言語名や拡張子の再定義はエラーにします。
+
+```yaml
+name: project/redundant-calls
+implementations:
+  - languages: [javascript, typescript]
+    executor: {type: builtin, check: redundant_optional_call}
+  - languages: [python]
+    executor: {type: command, interpreter: bash, script: scripts/python/check.sh}
+guidance:
+  ja:
+    common: guidance/ja/common.md
+    languages: {python: guidance/ja/python.md}
+defaults: {scope: task_diff, enforcement: advisory}
+```
+
+共通の説明はエージェントの作業開始前に渡し、現在のタスク差分に含まれる言語については説明を追加します。実行先のない言語も説明を登録できます。読み取り専用レビューで必須の組み込み検査の証跡と現在のソースの一致を確認できた場合は、その範囲だけ `Machine Checked` を表示します。共通の注意事項と検査対象外の言語の説明は引き続き渡します。
+
+相対参照の起点は `check.yaml` のディレクトリです。スクリプトと説明はディレクトリ内の実ファイルを指定します。スクリプトは `interpreter` の引数として渡し、作業ディレクトリを実行時の ProjectRoot にします。実行バンドルに同梱するのは指定したスクリプト本体です。発行元のファイルを更新・削除した後も保存した実行バンドルを使えます。対象リポジトリのファイルは作業ディレクトリから参照します。Node の `.js` と拡張子なしのスクリプトは発行元のモジュール形式を引き継ぎます。YAML を `script` に指定すると実行用の資産として扱い、そのファイルを検査定義として読み込みません。指定した interpreter を起動できない場合は ERROR になります。カスタムの外部コマンドには `workflow_machine_checks.custom_scripts: true` が必要です。
+
+同じ実装に割り当てた言語はまとめて一度だけ検査します。各実装には担当ファイルだけを `input-N.json` で渡し、`result.json` の `implementations` に各実行結果と入力を記録します。試行回数・停止方針はチェック全体で共有します。いずれかの実装が ERROR を返せば ERROR、ERROR がなく FAIL があれば FAIL、ひとつ以上合格すれば PASS、対象の言語がなければ NOT_APPLICABLE です。
+
+同梱の `ai-antipattern/redundant-optional-call` は `scripts/js/` の JavaScript・TypeScript 実装と `scripts/python/` の Python 実装を使います。Python ファイルが差分に含まれる場合は実行環境の PATH に `python3` が必要です。Python の検査結果は証跡に残り、レビューには Python 向けの説明も渡します。Git で削除を確認したファイルは読み飛ばします。ファイルが取得できない場合や構文解析に失敗した場合は ERROR になり、必須の検査では実行を停止します。
+
+### 単一ファイルの検査を定義する
 
 外部 YAML は strict schema です。
 

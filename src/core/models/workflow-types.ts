@@ -16,7 +16,7 @@ import type {
   WorkflowSystemInput,
 } from './workflow-system-input-types.js';
 import type { WorkflowRuleCondition } from './workflow-rule-condition.js';
-import type { ResolvedMachineCheck } from './machine-check-types.js';
+import type { MachineCheckGuidance, ResolvedMachineCheck } from './machine-check-types.js';
 import type {
   CompanionSelection,
   CompanionWorkflowState,
@@ -245,6 +245,7 @@ export interface ResolvedFacetContent {
   readonly refName?: string;
   readonly literalContent?: true;
   readonly machineCheckIds?: readonly string[];
+  readonly machineCheckGuidance?: readonly MachineCheckGuidance[];
 }
 
 export interface ResolvedFacetPoolCandidate {
@@ -329,6 +330,7 @@ interface WorkflowStepBase {
         readonly ownerStepName: string;
         readonly partName: string;
         readonly parentMachineCheckIds?: readonly string[];
+        readonly parentMachineCheckGuidance?: readonly MachineCheckGuidance[];
       }
     | { readonly kind: 'loop_monitor'; readonly ownerStepName: string };
   /** Engine-owned provider identity. Workflow YAML cannot set these fields. */

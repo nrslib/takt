@@ -19,11 +19,9 @@ export interface MachineCheckExecutionResult {
   readonly stderr?: string;
 }
 
-function commandFailureFinding(exitCode: number | null, stdout: string, stderr: string): MachineCheckFinding {
+function commandExitMessage(exitCode: number, stdout: string, stderr: string): string {
   const output = truncateUtf8([stdout.trim(), stderr.trim()].filter((value) => value.length > 0).join('\n'), 8192).value;
-  return {
-    message: [`Command exited with code ${exitCode ?? 'unavailable'}.`, output].filter((value) => value.length > 0).join('\n'),
-  };
+  return [`Command exited with code ${exitCode}.`, output].filter((value) => value.length > 0).join('\n');
 }
 
 interface ParsedCommand {
@@ -109,6 +107,7 @@ interface CommandMachineCheckInput {
   readonly repositoryRoot: string;
   readonly projectRoot: string;
   readonly inputPath: string;
+  readonly bundledScript?: boolean;
   readonly quintTracePath?: string;
   readonly childProcessEnv?: Readonly<Record<string, string>>;
   readonly signal?: AbortSignal;
@@ -134,7 +133,9 @@ async function executeCommandMachineCheck(input: CommandMachineCheckInput): Prom
   let command: ParsedCommand;
   let executablePath: string;
   try {
-    command = parseCommand(input.executor.command);
+    command = input.executor.script === undefined
+      ? parseCommand(input.executor.command)
+      : { executable: input.executor.command, args: [input.executor.script] };
     executablePath = resolveMachineCheckExecutable(command.executable, input.projectRoot, cwd, env);
     if (!statSync(cwd).isDirectory()) throw new Error(`Machine check cwd is not a directory: ${cwd}`);
   } catch (error) {
@@ -194,9 +195,13 @@ async function executeCommandMachineCheck(input: CommandMachineCheckInput): Prom
     };
   }
   if (result.exitCode === 0) return { status: 'PASS', findings: [], exitCode: 0, ...output };
+  const message = commandExitMessage(result.exitCode, output.stdout, output.stderr);
+  if (input.bundledScript === true && result.exitCode !== 1) {
+    return { status: 'ERROR', findings: [], reason: message, exitCode: result.exitCode, ...output };
+  }
   return {
     status: 'FAIL',
-    findings: [commandFailureFinding(result.exitCode, output.stdout, output.stderr)],
+    findings: [{ message }],
     exitCode: result.exitCode,
     ...output,
   };

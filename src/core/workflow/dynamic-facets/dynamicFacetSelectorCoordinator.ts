@@ -75,6 +75,7 @@ export interface DynamicFacetSelectionResult {
   readonly effectivePolicyContents: readonly string[];
   readonly effectiveKnowledgeContents: readonly string[];
   readonly machineCheckIds: readonly string[];
+  readonly machineCheckGuidance?: readonly import('../../models/machine-check-types.js').MachineCheckGuidance[];
   readonly snapshot: DynamicFacetSelectionSnapshot;
 }
 
@@ -305,10 +306,12 @@ export class DynamicFacetSelectorCoordinator {
     const composed = composeDynamicFacets(pool, selectedIds, fixed);
     const selectedIdSet = new Set(selectedIds);
     const machineCheckIds = new Set((step.policyContents ?? []).flatMap((content) => content.machineCheckIds ?? []));
+    const guidance = (step.policyContents ?? []).flatMap((content) => content.machineCheckGuidance ?? []);
     for (const candidate of pool.candidates) {
       if (!selectedIdSet.has(candidate.id)) continue;
       for (const content of candidate.resolvedPolicyContents) {
         for (const id of content.machineCheckIds ?? []) machineCheckIds.add(id);
+        guidance.push(...(content.machineCheckGuidance ?? []));
       }
     }
     return {
@@ -316,6 +319,7 @@ export class DynamicFacetSelectorCoordinator {
       effectivePolicyContents: composed.policyContents,
       effectiveKnowledgeContents: composed.knowledgeContents,
       machineCheckIds: [...machineCheckIds],
+      ...(guidance.length === 0 ? {} : { machineCheckGuidance: guidance }),
       snapshot,
     };
   }

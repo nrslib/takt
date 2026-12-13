@@ -369,7 +369,7 @@ describe.each(['manager', 'director'] as const)('%s のスキル入力', (screen
     await submit(view, command);
     const expected = command !== '/make-goal' ? { kind: 'message', text: command }
       : screen === 'manager' ? { kind: 'message', text: getLabel('manager.goSummaryRequest', 'en'), display: false, requestProposal: true }
-        : { kind: 'message', text: getLabel('director.requestGoalProposal', 'en'), requestProposal: true };
+        : { kind: 'message', text: getLabel('director.goalProposalRequest', 'en'), display: false, requestProposal: true };
     await waitFor(() => expect(client.commands()).toEqual([expected]));
   });
 

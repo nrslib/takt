@@ -1,14 +1,11 @@
+// @ts-check
 import ts from 'typescript';
-import type { MachineCheckFinding } from '../../models/machine-check-types.js';
-import type { TaskReviewScope } from '../review-scope.js';
-import { fingerprintRedundantOptionalCallSources } from './redundant-optional-call-sources.js';
 
-interface BranchCall {
-  readonly call: ts.CallExpression;
-  readonly awaited: boolean;
-}
+/** @typedef {{readonly call: ts.CallExpression, readonly awaited: boolean}} BranchCall */
+/** @typedef {import('../../../../../../src/core/models/machine-check-types.js').MachineCheckFinding} MachineCheckFinding */
 
-function getSingleBranchCall(statement: ts.Statement): BranchCall | undefined {
+/** @param {ts.Statement} statement @returns {BranchCall | undefined} */
+function getSingleBranchCall(statement) {
   const onlyStatement = ts.isBlock(statement)
     ? statement.statements.length === 1 ? statement.statements[0] : undefined
     : statement;
@@ -20,45 +17,55 @@ function getSingleBranchCall(statement: ts.Statement): BranchCall | undefined {
   return { call, awaited };
 }
 
-function isComparableCallee(expression: ts.Expression): boolean {
+/** @param {ts.Expression} expression @returns {boolean} */
+function isComparableCallee(expression) {
   if (ts.isIdentifier(expression) || expression.kind === ts.SyntaxKind.ThisKeyword) return true;
   return ts.isPropertyAccessExpression(expression)
     && expression.questionDotToken === undefined
     && isComparableCallee(expression.expression);
 }
 
-function printNode(node: ts.Node, sourceFile: ts.SourceFile, printer: ts.Printer): string {
+/**
+ * @param {ts.Node} node
+ * @param {ts.SourceFile} sourceFile
+ * @param {ts.Printer} printer
+ */
+function printNode(node, sourceFile, printer) {
   return printer.printNode(ts.EmitHint.Unspecified, node, sourceFile);
 }
 
-function sameCallee(
-  left: ts.Expression,
-  right: ts.Expression,
-  sourceFile: ts.SourceFile,
-  printer: ts.Printer,
-): boolean {
+/**
+ * @param {ts.Expression} left
+ * @param {ts.Expression} right
+ * @param {ts.SourceFile} sourceFile
+ * @param {ts.Printer} printer
+ */
+function sameCallee(left, right, sourceFile, printer) {
   return isComparableCallee(left)
     && isComparableCallee(right)
     && printNode(left, sourceFile, printer) === printNode(right, sourceFile, printer);
 }
 
-function sameTypeArguments(
-  left: ts.CallExpression,
-  right: ts.CallExpression,
-  sourceFile: ts.SourceFile,
-  printer: ts.Printer,
-): boolean {
+/**
+ * @param {ts.CallExpression} left
+ * @param {ts.CallExpression} right
+ * @param {ts.SourceFile} sourceFile
+ * @param {ts.Printer} printer
+ */
+function sameTypeArguments(left, right, sourceFile, printer) {
   const leftTypes = left.typeArguments ?? [];
   const rightTypes = right.typeArguments ?? [];
   return leftTypes.length === rightTypes.length && leftTypes.every((type, index) => (
-    printNode(type, sourceFile, printer) === printNode(rightTypes[index]!, sourceFile, printer)
+    printNode(type, sourceFile, printer) === printNode(/** @type {ts.TypeNode} */ (rightTypes[index]), sourceFile, printer)
   ));
 }
 
-function getConditionValue(
-  condition: ts.Expression,
-  longerBranch: 'then' | 'else',
-): ts.Expression | undefined {
+/**
+ * @param {ts.Expression} condition
+ * @param {'then' | 'else'} longerBranch
+ * @returns {ts.Expression | undefined}
+ */
+function getConditionValue(condition, longerBranch) {
   while (ts.isParenthesizedExpression(condition)) condition = condition.expression;
   if (longerBranch === 'then' && !ts.isBinaryExpression(condition)) return condition;
   if (!ts.isBinaryExpression(condition)) return undefined;
@@ -71,11 +78,12 @@ function getConditionValue(
   return undefined;
 }
 
-function matchesRedundantOptionalCall(
-  statement: ts.IfStatement,
-  sourceFile: ts.SourceFile,
-  printer: ts.Printer,
-): boolean {
+/**
+ * @param {ts.IfStatement} statement
+ * @param {ts.SourceFile} sourceFile
+ * @param {ts.Printer} printer
+ */
+function matchesRedundantOptionalCall(statement, sourceFile, printer) {
   if (statement.elseStatement === undefined) return false;
   const thenCall = getSingleBranchCall(statement.thenStatement);
   const elseCall = getSingleBranchCall(statement.elseStatement);
@@ -93,13 +101,13 @@ function matchesRedundantOptionalCall(
   if (!sameTypeArguments(longer, shorter, sourceFile, printer)) return false;
   if ([...longer.arguments, ...shorter.arguments].some(ts.isSpreadElement)) return false;
   if (!shorter.arguments.every((argument, index) => (
-    printNode(argument, sourceFile, printer) === printNode(longer.arguments[index]!, sourceFile, printer)
+    printNode(argument, sourceFile, printer) === printNode(/** @type {ts.Expression} */ (longer.arguments[index]), sourceFile, printer)
   ))) return false;
 
-  const option = longer.arguments.at(-1)!;
-  if (!ts.isObjectLiteralExpression(option) || option.properties.length !== 1) return false;
-  const property = option.properties[0]!;
-  if (!ts.isPropertyAssignment(property) && !ts.isShorthandPropertyAssignment(property)) return false;
+  const option = longer.arguments.at(-1);
+  if (option === undefined || !ts.isObjectLiteralExpression(option) || option.properties.length !== 1) return false;
+  const property = option.properties[0];
+  if (property === undefined || (!ts.isPropertyAssignment(property) && !ts.isShorthandPropertyAssignment(property))) return false;
   if (ts.isShorthandPropertyAssignment(property) && property.objectAssignmentInitializer !== undefined) return false;
   if (!ts.isIdentifier(property.name) && !ts.isStringLiteral(property.name)) return false;
   const conditionValue = getConditionValue(statement.expression, longerBranch);
@@ -109,16 +117,19 @@ function matchesRedundantOptionalCall(
   return printNode(propertyValue, sourceFile, printer) === printNode(conditionValue, sourceFile, printer);
 }
 
-function inspectSource(sourceFile: ts.SourceFile): MachineCheckFinding[] {
-  const parseDiagnostics = (sourceFile as ts.SourceFile & {
-    readonly parseDiagnostics?: readonly ts.Diagnostic[];
-  }).parseDiagnostics;
+/** @param {ts.SourceFile} sourceFile @returns {MachineCheckFinding[]} */
+function inspectSyntaxTree(sourceFile) {
+  const parseDiagnostics = /** @type {ts.SourceFile & {readonly parseDiagnostics?: readonly ts.Diagnostic[]}} */ (
+    sourceFile
+  ).parseDiagnostics;
   if (parseDiagnostics === undefined || parseDiagnostics.length > 0) {
     throw new Error(`Could not parse ${sourceFile.fileName}`);
   }
   const printer = ts.createPrinter();
-  const findings: MachineCheckFinding[] = [];
-  const visit = (node: ts.Node): void => {
+  /** @type {MachineCheckFinding[]} */
+  const findings = [];
+  /** @param {ts.Node} node */
+  const visit = (node) => {
     if (ts.isIfStatement(node) && matchesRedundantOptionalCall(node, sourceFile, printer)) {
       findings.push({
         path: sourceFile.fileName,
@@ -132,15 +143,17 @@ function inspectSource(sourceFile: ts.SourceFile): MachineCheckFinding[] {
   return findings;
 }
 
-export function findRedundantOptionalCalls(
-  sourceText: string,
-  fileName = 'source.ts',
-): MachineCheckFinding[] {
-  const sourceFile = ts.createSourceFile(fileName, sourceText, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
-  return inspectSource(sourceFile);
+/**
+ * @param {string} sourceText
+ * @param {string} [fileName]
+ */
+export function findRedundantOptionalCalls(sourceText, fileName = 'source.ts') {
+  const sourceFile = ts.createSourceFile(fileName, sourceText, ts.ScriptTarget.Latest, true);
+  return inspectSyntaxTree(sourceFile);
 }
 
-function decodeSource(contents: Buffer): string {
+/** @param {Buffer} contents */
+function decodeSource(contents) {
   if (contents[0] === 0xff && contents[1] === 0xfe) return contents.toString('utf16le', 2);
   if (contents[0] === 0xfe && contents[1] === 0xff) {
     const end = contents.length - contents.length % 2;
@@ -150,13 +163,5 @@ function decodeSource(contents: Buffer): string {
   return contents.toString('utf8', hasUtf8Bom ? 3 : 0);
 }
 
-export function runRedundantOptionalCallCheck(
-  scope: Extract<TaskReviewScope, { kind: 'collected' }>,
-): { readonly findings: MachineCheckFinding[]; readonly sourceFingerprint: string | undefined } {
-  const findings: MachineCheckFinding[] = [];
-  const sourceFingerprint = fingerprintRedundantOptionalCallSources(scope, (path, contents, kind) => {
-    const sourceFile = ts.createSourceFile(path, decodeSource(contents), ts.ScriptTarget.Latest, true, ts.ScriptKind[kind]);
-    findings.push(...inspectSource(sourceFile));
-  });
-  return { findings, sourceFingerprint };
-}
+/** @type {typeof import('./check.mjs').inspectSource} */
+export const inspectSource = (path, contents) => findRedundantOptionalCalls(decodeSource(contents), path);

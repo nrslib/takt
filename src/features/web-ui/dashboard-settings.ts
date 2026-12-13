@@ -2,10 +2,10 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod/v4';
 import { ProjectConcurrencySchema, readProjectConcurrency, saveProjectConcurrency } from '../../infra/config/project/concurrency.js';
-import { ProjectConfigSchema } from '../../core/models/config-schemas.js';
 import { omitDeprecatedAssistantGherkin } from '../../infra/config/deprecatedAssistantConfig.js';
-import { MAX_PROJECT_CONFIG_YAML_BYTES, parseProjectConfigYaml, ProjectConfigYamlConflict,
-  readProjectConfigYaml, updateProjectConfigYaml } from '../../infra/config/project/configYaml.js';
+import { MAX_SETTINGS_YAML_BYTES, parseSettingsYaml, readSettingsYaml, SettingsYamlConflict,
+  type SettingsYamlTarget, updateSettingsYaml } from '../../infra/config/settingsYaml.js';
+import { validateMcpSectionReferences } from '../../infra/config/runtime-provider/mcp-schema.js';
 import { invalidateGlobalConfigCache } from '../../infra/config/global/globalConfig.js';
 import { withGlobalConfigDirOverride } from '../../infra/config/paths.js';
 import { resolveConfigValueWithSource } from '../../infra/config/resolveConfigValue.js';
@@ -14,14 +14,15 @@ import { readDaemonOwner } from '../../infra/daemon/owner.js';
 import { connectConversationIpc, conversationFeatures } from '../daemon/conversationReadiness.js';
 import { connectOrStartIndependentDaemon } from '../daemon/lifecycle.js';
 import { ConversationIpcClient } from '../manager/conversationIpcClient.js';
+import { settingsSchema } from './settings-fields.js';
 
-export const PROJECT_YAML_REQUEST_BYTE_LIMIT = 6 * MAX_PROJECT_CONFIG_YAML_BYTES + 512;
+export const SETTINGS_YAML_REQUEST_BYTE_LIMIT = 6 * MAX_SETTINGS_YAML_BYTES + 512;
 const yamlEditSchema = z.object({
   content: z.string(),
   revision: z.string().regex(/^(?:missing|[a-f0-9]{64})$/u),
 }).strict();
 
-const settingsSchema = z.object({ concurrency: ProjectConcurrencySchema }).strict();
+const concurrencySchema = z.object({ concurrency: ProjectConcurrencySchema }).strict();
 
 export class DashboardSettingsError extends Error {
   constructor(readonly status: number, message: string, options?: ErrorOptions) {
@@ -43,48 +44,64 @@ export async function readDashboardSettings(directory: string, projectDirectory:
 }
 
 export async function saveDashboardSettings(directory: string, projectDirectory: string, input: unknown) {
-  const settings = settingsSchema.safeParse(input);
+  const settings = concurrencySchema.safeParse(input);
   if (!settings.success) throw new DashboardSettingsError(400, '並行実行数には 1〜10 の整数を指定してください。');
   try { return { concurrency: await saveProjectConcurrency(projectDirectory, settings.data.concurrency, join(directory, 'web-ui'), AbortSignal.timeout(5_000)) }; }
   catch (cause) { throw new DashboardSettingsError(422, '.takt/config.yaml に並行実行数を保存できませんでした。', { cause }); }
 }
 
-export async function readDashboardProjectYaml(projectDirectory: string) {
-  try { return await readProjectConfigYaml(projectDirectory); }
-  catch (cause) { throw new DashboardSettingsError(422, '.takt/config.yaml を開けませんでした。', { cause }); }
+export async function readDashboardSettingsYaml(target: SettingsYamlTarget) {
+  try { return await readSettingsYaml(target); }
+  catch (cause) { throw new DashboardSettingsError(422, `${target.file} を開けませんでした。`, { cause }); }
 }
 
-export async function saveDashboardProjectYaml(directory: string, projectDirectory: string, input: unknown) {
-  const edit = yamlEditSchema.safeParse(input);
-  if (!edit.success) throw new DashboardSettingsError(400, 'YAML と読み込み時のリビジョンが必要です。');
-  const { content, revision } = edit.data;
-  if (Buffer.byteLength(content, 'utf8') > MAX_PROJECT_CONFIG_YAML_BYTES) {
-    throw new DashboardSettingsError(413, 'YAML は 256 KiB まで保存できます。');
-  }
-  let value: Record<string, unknown>;
-  try {
-    const document = parseProjectConfigYaml(content);
-    value = document.toJS() ?? {};
-  } catch (cause) {
+function validateSettingsYaml(target: SettingsYamlTarget, content: string): void {
+  let value: Record<string, unknown> | null;
+  try { value = parseSettingsYaml(content).toJS(); }
+  catch (cause) {
     const message = cause instanceof Error && cause.message.startsWith('YAML の') ? cause.message : 'YAML の構造を確認してください。';
     throw new DashboardSettingsError(422, message, { cause });
   }
-  const validation = ProjectConfigSchema.safeParse(omitDeprecatedAssistantGherkin(value).config);
-  if (!validation.success) {
-    const issue = validation.error.issues[0];
-    const field = issue?.path.filter((part) => typeof part !== 'symbol').join('.');
-    throw new DashboardSettingsError(422, field ? `YAML の ${field} の値を確認してください。` : 'YAML の設定項目を確認してください。');
+  if (target.file === 'runtime.yaml') {
+    if (value == null) return;
+    const result = settingsSchema('runtime.yaml', target.scope).safeParse(value);
+    if (!result.success) throwSettingsYamlIssue(result.error.issues[0]?.path);
+    if (result.data.mcp !== undefined) {
+      try { validateMcpSectionReferences(result.data.mcp); }
+      catch (cause) {
+        throw new DashboardSettingsError(422, 'runtime.yaml の MCP サーバーと割り当ての参照を確認してください。', { cause });
+      }
+    }
+    return;
   }
+  const schema = settingsSchema('config.yaml', target.scope);
+  const result = schema.safeParse(omitDeprecatedAssistantGherkin(value ?? {}).config);
+  if (!result.success) throwSettingsYamlIssue(result.error.issues[0]?.path);
+}
+
+function throwSettingsYamlIssue(path: readonly PropertyKey[] | undefined): never {
+  const field = path?.filter((part) => typeof part !== 'symbol').join('.');
+  throw new DashboardSettingsError(422, field ? `YAML の ${field} の値を確認してください。` : 'YAML の設定項目を確認してください。');
+}
+
+export async function saveDashboardSettingsYaml(directory: string, target: SettingsYamlTarget, input: unknown) {
+  const edit = yamlEditSchema.safeParse(input);
+  if (!edit.success) throw new DashboardSettingsError(400, 'YAML と読み込み時のリビジョンが必要です。');
+  const { content, revision } = edit.data;
+  if (Buffer.byteLength(content, 'utf8') > MAX_SETTINGS_YAML_BYTES) {
+    throw new DashboardSettingsError(413, 'YAML は 256 KiB まで保存できます。');
+  }
+  validateSettingsYaml(target, content);
   try {
-    return await updateProjectConfigYaml(projectDirectory, join(directory, 'web-ui'), AbortSignal.timeout(5_000), (current) => {
-      if (current.revision !== revision) throw new ProjectConfigYamlConflict('Project configuration changed');
+    return await updateSettingsYaml(target, join(directory, 'web-ui'), AbortSignal.timeout(5_000), (current) => {
+      if (current.revision !== revision) throw new SettingsYamlConflict('Settings file changed');
       return content;
     });
   } catch (cause) {
-    if (cause instanceof ProjectConfigYamlConflict) {
+    if (cause instanceof SettingsYamlConflict) {
       throw new DashboardSettingsError(409, '開いたあとにファイルが変更されました。読み直してから保存してください。', { cause });
     }
-    throw new DashboardSettingsError(422, '.takt/config.yaml を保存できませんでした。', { cause });
+    throw new DashboardSettingsError(422, `${target.file} を保存できませんでした。`, { cause });
   }
 }
 

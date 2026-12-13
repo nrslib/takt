@@ -12,7 +12,7 @@ import {
   writeMachineCheckEvidence,
   writeMachineCheckInput,
 } from '../core/workflow/machine-checks/evidence.js';
-import { resolveRefToContent, resolveRefToContentWithSource, type FacetResolutionContext } from '../infra/config/loaders/resource-resolver.js';
+import { resolveRefListWithSource, resolveRefToContent, resolveRefToContentWithSource, type FacetResolutionContext } from '../infra/config/loaders/resource-resolver.js';
 import { normalizeWorkflowConfig } from '../infra/config/loaders/workflowParser.js';
 import { findMachineCheckReviewResultsBlock, parseMachineCheckReviewResults } from './helpers/machine-check-review-results.js';
 import { makeInstructionContext, makeStep } from './test-helpers.js';
@@ -35,7 +35,7 @@ function writeFacet(facetType: 'policies' | 'output-contracts', content: string)
   writeFileSync(join(directory, 'review.md'), content);
 }
 
-function context(lang: 'en' | 'ja', assertMachineCheckExists?: (uses: string) => void): FacetResolutionContext {
+function context(lang: 'en' | 'ja', assertMachineCheckExists?: FacetResolutionContext['assertMachineCheckExists']): FacetResolutionContext {
   return { projectDir, lang, ...(assertMachineCheckExists === undefined ? {} : { assertMachineCheckExists }) };
 }
 
@@ -91,7 +91,7 @@ describe('machine check facet directives', () => {
     expect(policy?.content).not.toContain('{{machine_check:');
   });
 
-  it.each(['en', 'ja'] as const)('%s: keeps the rule body and expands a known section directive', (lang) => {
+  it.each(['en', 'ja'] as const)('%s: keeps the rule body and records a known check reference', (lang) => {
     writeFacet('policies', 'Always review this rule.\n\n{{machine_check:custom/check}}\n');
     const assertKnown = vi.fn();
 
@@ -99,9 +99,21 @@ describe('machine check facet directives', () => {
 
     expect(facet?.content).toContain('Always review this rule.');
     expect(facet?.content).not.toContain('{{machine_check:');
-    expect(facet?.content).toContain('custom/check');
+    expect(facet?.content).not.toContain('custom/check');
     expect(facet?.machineCheckIds).toEqual(['custom/check']);
     expect(assertKnown).toHaveBeenCalledExactlyOnceWith('custom/check');
+  });
+
+  it('keeps both check references when two policy bodies are identical', () => {
+    const ids = ['custom/first', 'custom/second'];
+    for (const [index, id] of ids.entries()) {
+      writeFileSync(join(projectDir, `review-${index}.md`), `Review.\n{{machine_check:${id}}}\n`);
+    }
+    const policies = resolveRefListWithSource(
+      ['./review-0.md', './review-1.md'], undefined, projectDir, 'policies', context('en', vi.fn()),
+    );
+
+    expect(policies).toEqual([expect.objectContaining({ machineCheckIds: ids })]);
   });
 
   it('rejects an unknown check ID at facet resolution', () => {

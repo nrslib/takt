@@ -5,6 +5,7 @@ import { spawn } from 'node:child_process';
 import { Buffer } from 'node:buffer';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { clearTimeout } from 'node:timers';
+import { writeFileSync } from 'node:fs';
 import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, URL } from 'node:url';
@@ -41,6 +42,11 @@ try {
   }
   validateDeepSeekRuntimeCleanup(stateDirectory, cleanupPaths, cleanupConfirmationPath, cleanupRoot);
 } catch {
+  process.exit(70);
+}
+
+const npmPluginFailureMarkerPath = process.env.TAKT_DSH_NPM_PLUGIN_FAILURE_MARKER_PATH;
+if (npmPluginFailureMarkerPath !== undefined && npmPluginFailureMarkerPath.length === 0) {
   process.exit(70);
 }
 
@@ -88,6 +94,13 @@ function inspectRuntimeDiagnosticLine(line) {
   if (receivedToken.length !== runtimeDiagnosticToken.length
     || !timingSafeEqual(receivedToken, runtimeDiagnosticToken)) return;
   npmPluginLoadFailureObserved = true;
+  if (npmPluginFailureMarkerPath !== undefined) {
+    try {
+      writeFileSync(npmPluginFailureMarkerPath, 'npm-plugin-load-failure\n', { mode: 0o600 });
+    } catch {
+      // The marker channel must not change startup behavior; the stderr marker remains a fallback.
+    }
+  }
   if (runtime?.pid !== undefined) signalProcessGroup(runtime.pid, 'SIGTERM');
 }
 
@@ -250,13 +263,15 @@ try {
   await withDeepSeekRuntimeStateFileLock(stateDirectory, async (lock) => {
     await assertDeepSeekRuntimeCreationAllowedLocked(stateDirectory, ownerDirectory, parentPid, lock);
     try {
+      const runtimeEnv = {
+        ...process.env,
+        TAKT_DSH_RUNTIME_BOOT_MODULE: runtimeBootModule,
+        TAKT_DSH_NPM_PLUGIN_ENTRYPOINTS: JSON.stringify(npmPluginEntrypoints),
+      };
+      delete runtimeEnv.TAKT_DSH_NPM_PLUGIN_FAILURE_MARKER_PATH;
       runtime = spawn(process.execPath, ['--import', runtimeDiagnosticObserver, runtimeBin, ...process.argv.slice(2)], {
         cwd: process.cwd(),
-        env: {
-          ...process.env,
-          TAKT_DSH_RUNTIME_BOOT_MODULE: runtimeBootModule,
-          TAKT_DSH_NPM_PLUGIN_ENTRYPOINTS: JSON.stringify(npmPluginEntrypoints),
-        },
+        env: runtimeEnv,
         detached: process.platform !== 'win32',
         stdio: ['pipe', 'inherit', 'pipe', 'pipe', 'pipe'],
       });

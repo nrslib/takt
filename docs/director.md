@@ -4,6 +4,19 @@
 
 Director assigns requests to a manager, checks goal progress, and answers questions within the agreed scope. Manager carries out work in its assigned repository. Each request is assigned to one manager.
 
+## Revise a registered goal
+
+Discuss the changed objective, exclusions, acceptance criteria, constraints and specifications with Director, identifying the manager, repository and goal. Once settled, use `/make-goal` in TUI, `make-goal` in Slack, or the proposal creation button (「ゴール案を作成」) in the Web UI. The revision proposal appears alongside existing registration proposals.
+
+Inspect the target, base agreement version, reason and previous/proposed agreements using TUI `Ctrl+P`, the proposal's Slack post, or **Goals** in the Web UI. Only the human's **Approve revision** action applies it. Dismissal, conversation and relayed messages leave the agreement unchanged. A proposal's revision and the goal agreement version are separate.
+
+Standalone goals in `created` or `awaiting_merge` may be revised. Completed, aborted and Epic member goals are refused with a reason. Approval also refuses a stale base version; read the current agreement and create a new proposal. Revising an awaiting-merge goal returns it to `created` and retains its saved PR.
+
+Approval advances the agreement version on the same goal. History retains the previous agreement, reason, approval time and previous completion evidence; read it with `takt_get_goal`, `path: definitionHistory`. The goal ID, branches, work log and integrated work remain.
+
+The Manager receives comparisons of changed fields and the reason. Long values have previews and a history reference for reading their full contents. Failed notification is retried without rolling back or reapplying the revision. The Manager decides whether to continue, stop or rearrange running and interrupted tasks; TAKT does not stop them automatically. Subsequent tasks, completion checks and reviews use the revised agreement and specifications. Existing run context files are retained.
+
+
 ## Start a conversation
 
 Run this in an interactive terminal:
@@ -48,9 +61,9 @@ To select a GitHub account, ask Director to use a gh username, for example “Us
 
 ## Review goal proposals
 
-When the assignment and work are settled, director prompts you to request a proposal. Enter `/make-goal` on its own in the TUI or Web chat, or send `make-goal` as a standalone message in a Slack conversation thread. A proposal includes its manager, repository, objective, out-of-scope items, acceptance criteria, Gherkin, and constraints. The conversation shows its ID and revision. Several proposals can await approval at once; a proposal for another request leaves the existing ones pending. To revise a proposal, provide its ID and the changes you want. An update keeps the ID and increases its revision. Director asks which proposal you mean if the target is unclear.
+When the assignment and work are settled, Director prompts you to create a proposal. Enter `/make-goal` on its own in the TUI, send `make-goal` as a standalone message in a Slack conversation thread, or use the proposal creation button in the Web UI. A proposal includes its manager, repository, objective, out-of-scope items, acceptance criteria, Gherkin, and constraints. The conversation shows its ID and revision. Several proposals can await approval at once; a proposal for another request leaves the existing ones pending. To revise a proposal, provide its ID and the changes you want. An update keeps the ID and increases its revision. Director asks which proposal you mean if the target is unclear.
 
-To prepare several proposals at once, append an instruction on the same line, for example `/make-goal one proposal per recommended Issue`. Slack messages accept either spelling with or without the slash. Each confirmed item becomes a separate pending proposal. Approve each proposal and choose whether to create its tracking Issue individually.
+To prepare several proposals at once, append an instruction on the same line, for example `/make-goal one proposal per recommended Issue`. In Slack, you can send `make-goal one proposal per recommended Issue` with or without the slash. Each confirmed item becomes a separate pending proposal. Approve each proposal and choose whether to create its tracking Issue individually.
 
 Press `Ctrl+P` in the TUI to open “Goal proposals.” The list shows the ID, revision, and objective of each pending proposal. Select one with `↑↓` or `PageUp` / `PageDown` and press `Enter` to inspect it. Use `PageUp` / `PageDown` to read long details. In the detail view, use `↑↓` to choose “Register goal,” “Verify with Quint,” “Discuss this goal,” or “Dismiss proposal” and press `Enter` to confirm. “Verify with Quint” repairs and rechecks model defects when it can preserve the agreed requirements. The conversation reports completion and requests clarification when necessary. Press `Esc` to interrupt a running verification. “Discuss this goal” returns to the conversation with the proposal ID and revision attached. The input shows the attachment for your next message. Press `Esc` to detach it before sending. In a proposal detail or list, `Esc` returns to the preceding view. You can open the list while drafting a message.
 

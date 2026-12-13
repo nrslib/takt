@@ -10,6 +10,7 @@ import {
 } from '../paths.js';
 import { getLanguageResourcesDir } from '../../resources/index.js';
 import type { Language } from '../../../core/models/index.js';
+import type { MachineCheckGuidance } from '../../../core/models/machine-check-types.js';
 
 type PathOperations = Pick<typeof path, 'dirname' | 'isAbsolute' | 'join' | 'relative' | 'resolve' | 'sep'>;
 
@@ -19,7 +20,7 @@ export interface FacetResolutionContext {
   workflowDir?: string;
   repertoireDir?: string;
   resourceRoot?: string;
-  assertMachineCheckExists?: (uses: string) => void;
+  assertMachineCheckExists?: (uses: string) => MachineCheckGuidance | undefined;
 }
 
 export function getIsolatedWorkflowResourceDir(

@@ -36,6 +36,7 @@ import { buildScopedStepIterationIdentity } from '../core/workflow/step-iteratio
 import { runAgent } from '../agents/runner.js';
 import { mockRuleEvaluation } from './rule-evaluator-test-double.js';
 import { runReportPhase } from '../core/workflow/phase-runner.js';
+import { writePhaseReportFixture } from './helpers/phase-report-fixture.js';
 import {
   applyDefaultMocks,
   buildDefaultWorkflowConfig,
@@ -1096,7 +1097,6 @@ describe('WorkflowEngine rate limit fallback', () => {
       makeResponse({ persona: 'arch-review', content: '[STEP:1] done' }),
       makeResponse({ persona: 'security-review', content: '[STEP:1] done' }),
       makeResponse({ persona: 'arch-review', content: '[STEP:1] done' }),
-      makeResponse({ persona: 'security-review', content: '[STEP:1] done' }),
     ]);
     let rateLimitedArchReview = true;
     vi.mocked(runReportPhase)
@@ -1113,7 +1113,6 @@ describe('WorkflowEngine rate limit fallback', () => {
         return undefined;
       });
     mockRuleEvaluationSequence([
-      { index: 0, method: 'phase3_tag' },
       { index: 0, method: 'phase3_tag' },
       { index: 0, method: 'phase3_tag' },
       { index: 0, method: 'aggregate' },
@@ -1137,10 +1136,14 @@ describe('WorkflowEngine rate limit fallback', () => {
     const providersByPersona = providerCallsByPersona();
     expect(providersByPersona).toEqual(new Map([
       ['../personas/arch-review.md', ['claude', 'codex']],
-      ['../personas/security-review.md', ['claude', 'claude']],
+      ['../personas/security-review.md', ['claude']],
     ]));
-    expect(runReportPhase).toHaveBeenCalledTimes(4);
-    expect(mockRuleEvaluation).toHaveBeenCalledTimes(4);
+    expect(vi.mocked(runReportPhase).mock.calls.map(([step]) => step.name).sort()).toEqual([
+      'arch-review',
+      'arch-review',
+      'security-review',
+    ]);
+    expect(mockRuleEvaluation).toHaveBeenCalledTimes(3);
   });
 
   it('parallel sub-step の provider が親 step と異なる場合は rate limit した sub-step provider を再選択しない', async () => {
@@ -1181,10 +1184,8 @@ describe('WorkflowEngine rate limit fallback', () => {
       makeRateLimitedResponse('codex', { persona: 'arch-review' }),
       makeResponse({ persona: 'security-review', content: '[STEP:1] done' }),
       makeResponse({ persona: 'arch-review', content: '[STEP:1] done' }),
-      makeResponse({ persona: 'security-review', content: '[STEP:1] done' }),
     ]);
     mockRuleEvaluationSequence([
-      { index: 0, method: 'phase3_tag' },
       { index: 0, method: 'phase3_tag' },
       { index: 0, method: 'phase3_tag' },
       { index: 0, method: 'aggregate' },
@@ -1195,14 +1196,229 @@ describe('WorkflowEngine rate limit fallback', () => {
 
     // Then
     expect(state.status).toBe('completed');
-    expect(providerCalls().map((call) => call.resolvedProvider)).toEqual([
-      'codex',
-      'claude',
-      'opencode',
-      'claude',
+    expect(providerCallsByPersona()).toEqual(new Map([
+      ['../personas/arch-review.md', ['codex', 'opencode']],
+      ['../personas/security-review.md', ['claude']],
+    ]));
+    expect(mockRuleEvaluation).toHaveBeenCalledTimes(3);
+  });
+
+  it('parallel sub-step の1つが rate_limited の場合、結論済みの sub-step は再実行せず1回目の結果で集約する', async () => {
+    // Given
+    const engine = new WorkflowEngine(parallelStepConfig(), tmpDir, 'test task', createEngineOptions(tmpDir, {
+      rateLimitFallback: {
+        switchChain: [{ provider: 'codex', model: 'gpt-5' }],
+      },
+    }));
+    mockRunAgentSequence([
+      makeRateLimitedResponse('claude', { persona: 'arch-review' }),
+      makeResponse({ persona: 'security-review', content: '[STEP:1] security concluded on the first attempt' }),
+      makeResponse({ persona: 'arch-review', content: '[STEP:1] arch concluded on the fallback provider' }),
     ]);
-    expect(runAgent).toHaveBeenCalledTimes(4);
-    expect(mockRuleEvaluation).toHaveBeenCalledTimes(4);
+    mockRuleEvaluationSequence([
+      { index: 0, method: 'phase3_tag' },
+      { index: 0, method: 'phase3_tag' },
+      { index: 0, method: 'aggregate' },
+    ]);
+
+    // When
+    const state = await engine.run();
+
+    // Then
+    expect(state.status).toBe('completed');
+    expect(providerCallsByPersona()).toEqual(new Map([
+      ['../personas/arch-review.md', ['claude', 'codex']],
+      ['../personas/security-review.md', ['claude']],
+    ]));
+    expect(state.stepOutputs.get('security-review')?.content).toBe(
+      '[STEP:1] security concluded on the first attempt',
+    );
+    expect(state.stepOutputs.get('reviewers')?.content).toMatch(
+      /arch concluded on the fallback provider[\s\S]*security concluded on the first attempt/,
+    );
+    expect(state.iteration).toBe(1);
+    expect(state.stepIterations.get('reviewers')).toBe(1);
+    expect(state.stepIterations.get(
+      buildScopedStepIterationIdentity('arch-review', ['reviewers']),
+    )).toBe(1);
+    expect(state.stepIterations.get(
+      buildScopedStepIterationIdentity('security-review', ['reviewers']),
+    )).toBe(1);
+    expect(mockRuleEvaluation).toHaveBeenCalledTimes(3);
+  });
+
+  it('parallel sub-step の rate_limited と error が同じ試行にある場合は、fallback で両方を再実行する', async () => {
+    // Given
+    const engine = new WorkflowEngine(parallelStepConfig(), tmpDir, 'test task', createEngineOptions(tmpDir, {
+      rateLimitFallback: {
+        switchChain: [{ provider: 'codex', model: 'gpt-5' }],
+      },
+    }));
+    const securityError = makeResponse({
+      persona: 'security-review',
+      status: 'error',
+      content: '',
+      error: 'security reviewer failed',
+    });
+    mockRunAgentSequence([
+      makeRateLimitedResponse('claude', { persona: 'arch-review' }),
+      securityError,
+      // error の sub-step は同じ試行の中で新規セッションの再試行が1回走る
+      securityError,
+      makeResponse({ persona: 'arch-review', content: '[STEP:1] done' }),
+      makeResponse({ persona: 'security-review', content: '[STEP:1] done' }),
+    ]);
+    mockRuleEvaluationSequence([
+      { index: 0, method: 'phase3_tag' },
+      { index: 0, method: 'phase3_tag' },
+      { index: 0, method: 'aggregate' },
+    ]);
+
+    // When
+    const state = await engine.run();
+
+    // Then
+    expect(state.status).toBe('completed');
+    expect(providerCallsByPersona()).toEqual(new Map([
+      ['../personas/arch-review.md', ['claude', 'codex']],
+      ['../personas/security-review.md', ['claude', 'claude', 'claude']],
+    ]));
+    expect(state.stepOutputs.get('security-review')?.status).toBe('done');
+  });
+
+  it('fallback retry の parallel auto-routing では、結論済みの sub-step を再判定せず1回目のモデルのままにする', async () => {
+    // Given
+    const estimate = vi.fn(async (_input: RoutingModelInput) => ({
+      requiredTier: 'low' as const,
+      reasonCodes: ['focused-change'],
+    }));
+    const engine = new WorkflowEngine(
+      parallelStepConfig(),
+      tmpDir,
+      'test task',
+      createEngineOptions(tmpDir, {
+        provider: 'mock',
+        model: 'top-level-model',
+        providerSource: 'project',
+        modelSource: 'project',
+        autoRouting: parallelAutoRoutingConfig(),
+        autoRoutingEstimator: { estimate },
+        rateLimitFallback: {
+          switchChain: [{ provider: 'codex', model: 'gpt-5' }],
+        },
+      }),
+    );
+    const routedStepNames: string[] = [];
+    engine.on('routing:decision', (step: { name: string }) => {
+      routedStepNames.push(step.name);
+    });
+    mockRunAgentSequence([
+      makeRateLimitedResponse('claude-sdk', { persona: 'arch-review' }),
+      makeResponse({ persona: 'security-review', content: '[STEP:1] done' }),
+      makeResponse({ persona: 'arch-review', content: '[STEP:1] done' }),
+    ]);
+    mockRuleEvaluationSequence([
+      { index: 0, method: 'phase3_tag' },
+      { index: 0, method: 'phase3_tag' },
+      { index: 0, method: 'aggregate' },
+    ]);
+
+    // When
+    const state = await engine.run();
+
+    // Then
+    expect(state.status).toBe('completed');
+    expect(estimate.mock.calls.map(([input]) => input.step.name).sort()).toEqual([
+      'arch-review',
+      'arch-review',
+      'security-review',
+    ]);
+    expect(routedStepNames).toEqual(['arch-review', 'security-review', 'arch-review']);
+    const securityCalls = vi.mocked(runAgent).mock.calls
+      .filter(([persona]) => persona === '../personas/security-review.md')
+      .map(([, , options]) => ({
+        provider: options.resolvedExecution?.provider ?? options.resolvedProvider,
+        model: options.resolvedExecution?.model ?? options.resolvedModel,
+      }));
+    expect(securityCalls).toEqual([
+      { provider: 'claude-sdk', model: 'claude-haiku-4-5-20251001' },
+    ]);
+    expect(providerCallsByPersona().get('../personas/arch-review.md')).toEqual(['claude-sdk', 'codex']);
+  });
+
+  it('fallback で再利用した sub-step のレポートを、後続 step の input_reports が1回目の内容で解決する', async () => {
+    // Given
+    const config = buildDefaultWorkflowConfig({
+      initialStep: 'reviewers',
+      maxSteps: 4,
+      steps: [
+        makeStep('reviewers', {
+          parallel: [
+            makeStep('arch-review', {
+              outputContracts: [{ name: 'arch-review.md', format: 'markdown' }],
+              rules: [makeRule('done', 'COMPLETE')],
+            }),
+            makeStep('security-review', {
+              outputContracts: [{ name: 'security-review.md', format: 'markdown' }],
+              rules: [makeRule('done', 'COMPLETE')],
+            }),
+          ],
+          rules: [makeRule('any("done")', 'consumer')],
+        }),
+        makeStep('consumer', {
+          inputReports: { fromStep: 'reviewers', reports: 'all' },
+          rules: [makeRule('done', 'COMPLETE')],
+        }),
+      ],
+    });
+    const engine = new WorkflowEngine(config, tmpDir, 'test task', createEngineOptions(tmpDir, {
+      rateLimitFallback: {
+        switchChain: [{ provider: 'codex', model: 'gpt-5' }],
+      },
+    }));
+    const consumerPrompts: string[] = [];
+    let archReviewCalls = 0;
+    vi.mocked(runAgent).mockImplementation(async (persona, prompt, options) => {
+      options?.onPromptResolved?.({ systemPrompt: String(persona), userInstruction: prompt });
+      if (persona === '../personas/arch-review.md' && ++archReviewCalls === 1) {
+        return makeRateLimitedResponse('claude', { persona: 'arch-review' });
+      }
+      if (persona === '../personas/consumer.md') consumerPrompts.push(prompt);
+      return makeResponse({ persona: String(persona), content: '[STEP:1] done' });
+    });
+    const reportPhaseCalls = new Map<string, number>();
+    vi.mocked(runReportPhase).mockImplementation(async (step, _iteration, context, onReportWritten) => {
+      const call = (reportPhaseCalls.get(step.name) ?? 0) + 1;
+      reportPhaseCalls.set(step.name, call);
+      for (const contract of step.outputContracts ?? []) {
+        writePhaseReportFixture(context, contract.name, `${step.name} report from report phase ${call}`);
+        onReportWritten?.(contract.name);
+      }
+      return undefined;
+    });
+    vi.mocked(mockRuleEvaluation).mockImplementation((step) => ({
+      index: 0,
+      method: step.parallel === undefined ? 'phase3_tag' : 'aggregate',
+    }));
+    const abortReasons: string[] = [];
+    engine.on('workflow:abort', (_state, reason: string) => {
+      abortReasons.push(reason);
+    });
+
+    // When
+    const state = await engine.run();
+
+    // Then
+    expect(abortReasons).toEqual([]);
+    expect(state.status).toBe('completed');
+    expect(providerCallsByPersona().get('../personas/security-review.md')).toEqual(['claude']);
+    expect(reportPhaseCalls).toEqual(new Map([
+      ['security-review', 1],
+      ['arch-review', 1],
+    ]));
+    expect(consumerPrompts).toHaveLength(1);
+    expect(consumerPrompts[0]).toContain('security-review report from report phase 1');
+    expect(consumerPrompts[0]).toContain('arch-review report from report phase 1');
   });
 
   it('team_leader の report phase が rate_limited の場合は previous response snapshot に保存しない', async () => {

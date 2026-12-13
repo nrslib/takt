@@ -101,6 +101,15 @@ function hasIntegrationFileName(filePath: string): boolean {
 
 const wiringTestPath = 'src/__tests__/releaseVerificationWiring.test.ts';
 
+// Windows env keys are case-insensitive and Node keeps the lexicographically first duplicate, so an inherited NPM_EXECPATH would shadow an overridden npm_execpath; set both.
+function withNpmExecutable(env: NodeJS.ProcessEnv, npmExecPath: string): NodeJS.ProcessEnv {
+  return {
+    ...env,
+    npm_execpath: npmExecPath,
+    NPM_EXECPATH: npmExecPath,
+  };
+}
+
 function withChangedInputFixture(
   files: Record<string, string>,
   exercise: (fixture: {
@@ -162,14 +171,14 @@ if (reportArg !== undefined && !['empty', 'fail'].includes(mode)) {
       run(script, args = [], npmBehavior = 'pass') {
         const result = spawnSync(process.execPath, [join(process.cwd(), 'scripts', script), ...args], {
           cwd, encoding: 'utf8', timeout: 10_000,
-          env: { ...process.env, npm_execpath: npmExecPath, TAKT_FIXTURE_NPM_BEHAVIOR: npmBehavior },
+          env: withNpmExecutable({ ...process.env, TAKT_FIXTURE_NPM_BEHAVIOR: npmBehavior }, npmExecPath),
         });
         if (result.error !== undefined) throw result.error;
         return result;
       },
     });
   } finally {
-    rmSync(cwd, { recursive: true, force: true });
+    rmSync(cwd, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
   }
 }
 
@@ -223,13 +232,12 @@ if (command === process.env.TAKT_FAIL_COMMAND) {
     const result = spawnSync(process.execPath, [join(repositoryRoot, 'scripts/run-release-check.mjs')], {
       encoding: 'utf8',
       cwd: tempRoot,
-      env: {
+      env: withNpmExecutable({
         ...process.env,
         ...heavyItEnv,
-        npm_execpath: npmStubPath,
         TAKT_FAIL_COMMAND: failingCommand === undefined ? '' : failingCommand,
         TAKT_RELEASE_LOG: logPath,
-      },
+      }, npmStubPath),
       timeout: 10_000,
     });
     if (result.error !== undefined) {
@@ -239,7 +247,7 @@ if (command === process.env.TAKT_FAIL_COMMAND) {
     const log = readFileSync(releaseLogPath, 'utf8');
     return { commands, status: result.status, stdout: result.stdout, stderr: result.stderr, log };
   } finally {
-    rmSync(tempRoot, { recursive: true, force: true });
+    rmSync(tempRoot, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
   }
 }
 
@@ -297,13 +305,12 @@ writeFileSync(process.env.TAKT_PREPARATION_LOG, JSON.stringify(process.argv.slic
     ], {
       encoding: 'utf8',
       cwd,
-      env: {
+      env: withNpmExecutable({
         ...inheritedEnv,
         ...localHeavyItEnv,
         ...heavyItEnv,
-        npm_execpath: npmStub,
         TAKT_PREPARATION_LOG: preparationLog,
-      },
+      }, npmStub),
       timeout: 10_000,
     });
     if (result.error !== undefined) {
@@ -324,7 +331,7 @@ writeFileSync(process.env.TAKT_PREPARATION_LOG, JSON.stringify(process.argv.slic
       preparation: existsSync(preparationLog) ? readFileSync(preparationLog, 'utf8') : '',
     };
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
   }
 }
 
@@ -944,14 +951,15 @@ describe('release verification wiring', () => {
     ]);
   });
 
-  it('routes Epic filesystem storage to light IT and real Git lifecycle scenarios to heavy IT', () => {
+  it('routes Epic filesystem storage to light IT and locking and Git lifecycle scenarios to heavy IT', () => {
     const storage = 'src/__tests__/epic-storage.integration.test.ts';
+    const lock = 'src/__tests__/epic-lock.integration.test.ts';
     const lifecycle = 'src/__tests__/it-workspace-epics.test.ts';
     expect(lightIntegrationConfig.test?.include).toContain(storage);
     expect(heavyParallelIntegrationConfig.test?.exclude).toContain(storage);
-    expect(selectNpmTestRuns([storage, lifecycle])).toEqual([
+    expect(selectNpmTestRuns([storage, lock, lifecycle])).toEqual([
       { npmArgs: ['run', 'test:it:light', '--', storage] },
-      { npmArgs: ['run', 'test:it:heavy:parallel', '--ignore-scripts', '--', lifecycle] },
+      { npmArgs: ['run', 'test:it:heavy:parallel', '--ignore-scripts', '--', lock, lifecycle] },
     ]);
   });
 
@@ -966,6 +974,7 @@ describe('release verification wiring', () => {
 
     expect(listed.length).toBeGreaterThan(0);
     expect(listed).toContain('src/__tests__/epic-schema.test.ts');
+    expect(listed).toContain('src/__tests__/epic-lock.integration.test.ts');
     expect(listed).toContain('src/__tests__/epic-storage.integration.test.ts');
     expect(listed).toContain('src/__tests__/it-workspace-epics.test.ts');
     expect(listed).toContain('src/__tests__/initialization.test.ts');

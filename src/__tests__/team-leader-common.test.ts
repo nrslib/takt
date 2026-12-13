@@ -13,6 +13,30 @@ import { InstructionBuilder } from '../core/workflow/instruction/InstructionBuil
 import { makeInstructionContext } from './test-helpers.js';
 
 describe('createPartStep', () => {
+  it('gives each part the parent machine check guidance while the parent owns execution', () => {
+    const uses = 'test/scope';
+    const common = 'Preserve the check-specific behavior.';
+    const step: WorkflowStep = {
+      name: 'implement',
+      personaDisplayName: 'leader',
+      instruction: 'Decompose work',
+      edit: true,
+      teamLeader: { persona: 'leader', maxConcurrency: 3, timeoutMs: 30_000 },
+      machineChecks: [{
+        uses, enforcement: 'advisory', maxAttempts: 1, onExhausted: 'abort',
+        definition: {
+          name: uses, source: 'project', sourcePath: 'check.yaml', applicability: {}, implementations: [],
+          defaults: { scope: 'task_diff', enforcement: 'advisory', maxAttempts: 1, onExhausted: 'abort' },
+          guidance: { uses, languageByExtension: {}, localized: { en: { common, languages: {} } } },
+        },
+      }],
+    };
+
+    const part = createPartStep(step, { id: 'part-1', title: 'API', instruction: 'Implement API' });
+    expect(new InstructionBuilder(part, makeInstructionContext()).build()).toContain(common);
+    expect(part.machineChecks).toBeUndefined();
+  });
+
   it('Given teamLeader.partTags, When creating a part step, Then part tags replace parent tags', () => {
     const step: WorkflowStep = {
       name: 'implement',

@@ -25,7 +25,7 @@ import * as conversationFrames from '../features/daemon/conversationFrames.js';
 import { ConversationRequestSchema } from '../features/daemon/conversationRequests.js';
 import { TaskDispatcher } from '../features/daemon/taskDispatcher.js';
 import * as proposalFormalVerification from '../features/manager/proposalFormalVerification.js';
-import { makeDirectorGoalRequest } from '../features/manager/goalProposalRequest.js';
+import { makeGoalRequest } from '../features/manager/goalProposalRequest.js';
 import { ConversationReadMetadataSchema } from '../features/manager/conversationTransferReceiver.js';
 import { ConversationIpcClient } from '../features/manager/conversationIpcClient.js';
 import type { PreparedConversationRuntime } from '../features/manager/conversationRuntime.js';
@@ -37,7 +37,9 @@ import * as runStore from '../features/web-ui/run-store.js';
 import { registerProject } from '../infra/config/global/projectRegistry.js';
 import { createWorkspace, removeWorkspaceRepository } from '../infra/config/global/workspaceRegistry.js';
 import { getGlobalConfigDir } from '../infra/config/paths.js';
-import { saveGlobalConfig } from '../infra/config/global/globalConfig.js';
+import { invalidateGlobalConfigCache, loadGlobalConfig, saveGlobalConfig } from '../infra/config/global/globalConfig.js';
+import * as settingsPrivateFiles from '../infra/daemon/privateFile.js';
+import { updateSettingsYaml } from '../infra/config/settingsYaml.js';
 import { conversationId } from '../infra/conversations/identity.js';
 import { ConversationImageStore } from '../infra/conversations/imageAttachments.js';
 import { answerInquiry, createInquiry } from '../infra/goals/inquiry.js';
@@ -235,7 +237,7 @@ it('edits project YAML verbatim and rejects stale revisions, invalid config and 
   const project = await registerProject({ globalConfigDirectory: directory, projectDirectory: repository, command: 'ui' });
   const path = join(repository, '.takt', 'config.yaml');
   const headers = { 'Content-Type': 'application/json', 'X-TAKT-Web-Token': token };
-  const url = `${origin}/api/settings/yaml?project=${project.id}`;
+  const url = `${origin}/api/settings/yaml?scope=project&file=config.yaml&project=${project.id}`;
   const read = async () => {
     const response = await fetch(url, { headers });
     expect(response.status).toBe(200);
@@ -272,6 +274,62 @@ it('edits project YAML verbatim and rejects stale revisions, invalid config and 
     expect((await fetch(url, { headers })).status).toBe(422);
     expect((await save({ ...latest, content: final })).status).toBe(422);
     expect(await readFile(outside, 'utf8')).toBe('# unrelated\n');
+  }
+});
+
+it('invalidates settings caches when a write fails after publishing new YAML', async () => {
+  const path = join(await realpath(directory), 'config.yaml');
+  await writeFile(path, 'concurrency: 2\n');
+  invalidateGlobalConfigCache();
+  expect(loadGlobalConfig().concurrency).toBe(2);
+  const write = settingsPrivateFiles.writePrivateFile;
+  const publish = vi.spyOn(settingsPrivateFiles, 'writePrivateFile').mockImplementation(async (...args) => {
+    await write(...args);
+    if (args[0] === path) throw new Error('Storage reported an error after publication');
+  });
+  try {
+    await expect(updateSettingsYaml({ scope: 'global', directory, file: 'config.yaml' }, directory,
+      AbortSignal.timeout(5_000), () => 'concurrency: 4\n')).rejects.toThrow('after publication');
+    expect(await readFile(path, 'utf8')).toBe('concurrency: 4\n');
+    expect(loadGlobalConfig().concurrency).toBe(4);
+  } finally { publish.mockRestore(); }
+});
+
+it.each([
+  { scope: 'global', file: 'config.yaml', valid: '# Global settings\nconcurrency: 4  # inherited\n', invalid: 'concurrency: 11\n' },
+  { scope: 'global', file: 'runtime.yaml', valid: '# Global runtime\nversion: 1\n', invalid: 'version: 2\n' },
+  { scope: 'project', file: 'runtime.yaml', valid: '# Project runtime\nversion: 1\ncompanion:\n  enabled: false\n', invalid: 'version: 2\n' },
+])('edits settings YAML for $scope $file without changing another scope', async ({ scope, file, valid, invalid }) => {
+  const project = await registerProject({ globalConfigDirectory: directory, projectDirectory: repository, command: 'ui' });
+  const headers = { 'Content-Type': 'application/json', 'X-TAKT-Web-Token': token };
+  const params = new URLSearchParams({ scope, file });
+  if (scope === 'project') params.set('project', project.id);
+  const url = `${origin}/api/settings/yaml?${params}`;
+  const path = scope === 'global' ? join(directory, file) : join(repository, '.takt', file);
+  const save = (content: string, revision: string) => fetch(url, {
+    method: 'POST', headers, body: JSON.stringify({ content, revision }),
+  });
+
+  expect((await fetch(url)).status).toBe(403);
+  const response = await fetch(url, { headers });
+  expect(response.headers.get('cache-control')).toBe('no-store');
+  const snapshot = z.object({ content: z.string(), revision: z.string() }).parse(await response.json());
+  expect((await save(invalid, snapshot.revision)).status).toBe(422);
+  const saved = await save(valid, snapshot.revision);
+  expect(saved.status).toBe(200);
+  const result = z.object({ content: z.string(), revision: z.string() }).parse(await saved.json());
+  expect(result.content).toBe(valid);
+  expect(await readFile(path, 'utf8')).toBe(valid);
+  expect((await save(valid, snapshot.revision)).status).toBe(409);
+
+  const otherPath = scope === 'global' ? join(repository, '.takt', file) : join(directory, file);
+  await expect(readFile(otherPath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+  const invalidFile = new URL(url);
+  invalidFile.searchParams.set('file', '../config.yaml');
+  expect((await fetch(invalidFile, { headers })).status).toBe(400);
+  if (scope === 'global' && file === 'config.yaml') {
+    const inherited = await fetch(`${origin}/api/settings/concurrency?project=${project.id}`, { headers });
+    await expect(inherited.json()).resolves.toEqual({ concurrency: null, inputConcurrency: 4 });
   }
 });
 
@@ -880,14 +938,14 @@ it('keeps a Web storage error and queued disk-only receipt unconfirmed without r
 });
 
 it('uses a dedicated proposal creation command and saves the empty redisplay reply once', async () => {
-  const expected = makeDirectorGoalRequest('en');
+  const expected = makeGoalRequest('en', 'director');
   const submit = vi.spyOn(fixture.input, 'submit');
   const text = 'Show the empty proposal list';
   proposalResponses.set(text, { summary: null, proposalAction: { kind: 'redisplay' } });
   try {
     const creation = await api('commands', { kind: 'create-proposal' });
     expect(creation.status, await creation.clone().text()).toBe(202);
-    expect(submit).toHaveBeenLastCalledWith(expect.objectContaining({ command: { ...expected, inheritAgentOverrides: true } }));
+    expect(submit).toHaveBeenLastCalledWith(expect.objectContaining({ command: { ...expected, display: true, inheritAgentOverrides: true } }));
     const creationId = z.object({ operationId: z.uuid() }).parse(await creation.json()).operationId;
     await fixture.settled();
     expect((await json('state?target=director')).conversation.messages).toContainEqual(expect.objectContaining({
@@ -1615,7 +1673,7 @@ it.each(['current', 'legacy'] as const)('consults only the exact stored prepared
 function directorInquiryWatcher(publish: ConstructorParameters<typeof FileDaemonWatchSource>[1] = async () => {}, now = Date.now) {
   const records = new FileWatchRecords(directory);
   return new FileDaemonWatchSource(fixture.conversations, publish, (error) => { throw error; },
-    new WatchObservations(records, fixture.dispatcher, Date.now), undefined, undefined,
+    new WatchObservations(records, fixture.dispatcher, Date.now), undefined, undefined, undefined,
     new DirectorInquiryReminders(records, new FileEventStore(directory), fixture.dispatcher, new DirectorManagerStateStore(directory), now));
 }
 
@@ -2368,6 +2426,47 @@ it('preserves a reserved attachment header pasted as an ordinary TUI or Slack me
     expect(messages.map(({ text, attachment }) => ({ text, attachment })))
       .toEqual([{ text: tuiText, attachment: undefined }, { text: slackText, attachment: undefined }]);
   } finally { fixture.input.detach(opened.attachmentId); }
+});
+
+it('shows the saved agreement and proposed changes before applying a Director revision through Web', async () => {
+  const store = new GoalStore(repository);
+  const previousQuint = 'module PreviousAgreement { val endOfPreviousModel = true }';
+  const proposedGherkin = 'Feature: Revised agreement\n  Scenario: New scope\n    Then the approved scope is used';
+  const goal = await store.create({ ...goalRecord(), specifications: { quint: previousQuint } });
+  const reason = 'Narrow the scope after discussion';
+  const summary = { objective: 'Revised delivery', acceptanceCriteria: ['Only approved deliveries appear'],
+    outOfScope: [], constraints: ['Keep existing records'], specifications: { gherkin: proposedGherkin },
+    managerId: conversationId(manager(repository)), repositoryDirectory: repository };
+  proposalResponses.set(makeGoalRequest('en', 'director').text, {
+    summary, proposalAction: { kind: 'create_revision', goalId: goal.id, reason },
+  });
+
+  const creation = await api('commands', { kind: 'create-proposal' });
+  expect(creation.status, await creation.clone().text()).toBe(202);
+  await fixture.settled();
+  const { conversation } = await json('state?target=director');
+  const [proposal] = conversation.proposals;
+  if (proposal?.goalRevisionDetails === undefined) throw new Error('Expected a saved revision with details');
+  expect(conversation.proposalIssueChoice).toBe(true);
+  const [proposed, previous] = proposal.goalRevisionDetails.split('変更前の合意');
+  for (const value of [goal.id, 'v1 → v2', reason, summary.objective, summary.acceptanceCriteria[0], proposedGherkin]) {
+    expect(proposed).toContain(value);
+  }
+  for (const value of [goal.objective, goal.acceptanceCriteria[0], previousQuint]) expect(previous).toContain(value);
+  expect(proposed).not.toContain(previousQuint);
+  expect(await store.get(goal.id)).toEqual(goal);
+
+  const approved = await api('commands', { kind: 'proposal', target: 'director',
+    proposalId: proposal.proposalId, revision: proposal.revision, approve: true });
+  expect(approved.status, await approved.clone().text()).toBe(202);
+  const receipt = receiptSchema.parse(await approved.json());
+  await fixture.settled();
+  expect(await json(operationPath(receipt))).toMatchObject({ status: 'completed' });
+  expect((await json('state?target=director')).conversation.proposals).toEqual([]);
+  expect(await store.get(goal.id)).toMatchObject({ id: goal.id, objective: summary.objective,
+    acceptanceCriteriaVersion: 2, specifications: { gherkin: proposedGherkin },
+    definitionHistory: [{ previousVersion: 1, version: 2, reason, previous: { specifications: { quint: previousQuint } } }],
+  });
 });
 
 it('passes only the selected Director proposal revision to native discussion and keeps the submitted text', async () => {

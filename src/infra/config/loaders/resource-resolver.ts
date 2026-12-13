@@ -15,7 +15,7 @@ import {
   assertAllowedPersonaPath,
 } from './workflowPersonaPathPolicy.js';
 import { expandFacetIncludes } from '#faceted-prompting/cli/facet-includes';
-import { expandMachineCheckDirectives } from '../../../core/workflow/machine-checks/directives.js';
+import { hasMachineCheckDirectives, resolveMachineCheckDirectives } from '../../../core/workflow/machine-checks/directives.js';
 import {
   buildCandidateDirsWithPackage,
   buildFacetsRoots,
@@ -46,7 +46,7 @@ export {
 
 export type { FacetResolutionContext } from './workflowPackageScope.js';
 
-export type MachineCheckDirectiveContext = Pick<FacetResolutionContext, 'lang' | 'assertMachineCheckExists'>;
+export type MachineCheckDirectiveContext = Pick<FacetResolutionContext, 'assertMachineCheckExists'>;
 
 export interface ResolvedFacetContent {
   content: string;
@@ -55,6 +55,7 @@ export interface ResolvedFacetContent {
   refName?: string;
   literalContent?: true;
   machineCheckIds?: readonly string[];
+  machineCheckGuidance?: readonly import('../../../core/models/machine-check-types.js').MachineCheckGuidance[];
 }
 
 export type ResolvedSectionMap = Record<string, ResolvedFacetContent>;
@@ -656,22 +657,20 @@ function applyFacetDirectives(
       allowedRoots: includeRoots,
     }).body;
   }
-  if (machineCheckContext === undefined || resolved.facetType !== 'policies' || !body.includes('{{machine_check:')) {
+  if (machineCheckContext === undefined || resolved.facetType !== 'policies' || !hasMachineCheckDirectives(body)) {
     return body !== resolved.content ? { ...resolved, content: body } : resolved;
   }
   if (machineCheckContext.assertMachineCheckExists === undefined) {
     throw new Error(`Machine check directives require a definition registry: ${resolved.sourcePath}`);
   }
-  const expanded = expandMachineCheckDirectives({
+  const directive = resolveMachineCheckDirectives({
     content: body,
     sourceLabel: resolved.sourcePath,
-    language: machineCheckContext.lang,
     assertKnown: machineCheckContext.assertMachineCheckExists,
   });
   return {
     ...resolved,
-    content: expanded.content,
-    machineCheckIds: expanded.machineCheckIds,
+    ...directive,
   };
 }
 
@@ -878,13 +877,25 @@ export function resolveRefListWithSource(
   if (refs == null) return undefined;
   const list = Array.isArray(refs) ? refs : [refs];
   const contents: ResolvedFacetContent[] = [];
-  const seen = new Set<string>();
+  const seen = new Map<string, number>();
   for (const ref of list) {
     const resolved = resolveRefToContentWithSource(ref, resolvedMap, workflowDir, facetType, context, options);
     if (!resolved) continue;
     if (facetType === 'policies' || facetType === 'knowledge') {
-      if (seen.has(resolved.content)) continue;
-      seen.add(resolved.content);
+      const prior = seen.get(resolved.content);
+      if (prior !== undefined) {
+        if (resolved.machineCheckIds?.length) {
+          const kept = contents[prior]!;
+          const guidance = [...(kept.machineCheckGuidance ?? []), ...(resolved.machineCheckGuidance ?? [])];
+          contents[prior] = {
+            ...kept,
+            machineCheckIds: [...new Set([...(kept.machineCheckIds ?? []), ...resolved.machineCheckIds])],
+            ...(guidance.length === 0 ? {} : { machineCheckGuidance: guidance }),
+          };
+        }
+        continue;
+      }
+      seen.set(resolved.content, contents.length);
     }
     contents.push(resolved);
   }
