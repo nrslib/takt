@@ -4030,7 +4030,16 @@ describe('DeepSeek Harness TypeScript SDK client', () => {
         return realKill(pid, signal);
       });
 
-      expect(await acknowledgeDeepSeekRuntimeCleanupLocked(paths.state, paths.owners, receiptPath)).toBe(true);
+      // This fixture models POSIX process groups, which do not exist on Windows.
+      const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform')!;
+      Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+      let acknowledged: boolean | undefined | null;
+      try {
+        acknowledged = await acknowledgeDeepSeekRuntimeCleanupLocked(paths.state, paths.owners, receiptPath);
+      } finally {
+        Object.defineProperty(process, 'platform', platformDescriptor);
+      }
+      expect(acknowledged).toBe(true);
       expect(existsSync(receiptPath)).toBe(false);
       expect(existsSync(barrierPath)).toBe(true);
     },

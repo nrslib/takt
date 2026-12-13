@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { createRequire } from 'node:module';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { Buffer } from 'node:buffer';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { clearTimeout } from 'node:timers';
@@ -164,8 +164,21 @@ async function writeOwner(cleanupFailure = false) {
 
 /** Probe the whole runtime group, preserving uncertainty as distinct from exit. */
 function processGroupState(pid) {
+  if (process.platform === 'win32') return processState(pid);
   try {
     process.kill(-pid, 0);
+    return true;
+  } catch (error) {
+    if (error?.code === 'ESRCH') return false;
+    if (error?.code === 'EPERM') return true;
+    return undefined;
+  }
+}
+
+/** Probe one process on Windows, where the runtime has no POSIX process group. */
+function processState(pid) {
+  try {
+    process.kill(pid, 0);
     return true;
   } catch (error) {
     if (error?.code === 'ESRCH') return false;
@@ -186,6 +199,7 @@ async function waitForProcessGroupExit(pid, timeoutMs) {
 
 /** Signal the entire supervised group without surfacing raw OS diagnostic text. */
 function signalProcessGroup(pid, signal) {
+  if (process.platform === 'win32') return terminateWindowsProcessTree(pid);
   try {
     process.kill(-pid, signal);
     return true;
@@ -193,6 +207,19 @@ function signalProcessGroup(pid, signal) {
     if (error?.code === 'ESRCH') return true;
     return false;
   }
+}
+
+/** End a Windows runtime tree; taskkill /T is the OS-provided descendant termination. */
+function terminateWindowsProcessTree(pid) {
+  const systemRoot = process.env.SystemRoot ?? process.env.windir;
+  const taskkill = systemRoot === undefined ? 'taskkill' : join(systemRoot, 'System32', 'taskkill.exe');
+  const result = spawnSync(taskkill, ['/PID', String(pid), '/T', '/F'], {
+    stdio: 'ignore',
+    windowsHide: true,
+    timeout: 10_000,
+  });
+  if (result.error?.code === 'ENOENT') return processState(pid) === false;
+  return result.status === 0 || processState(pid) === false;
 }
 
 /** Persist failed cleanup, including unpublished runtime PIDs, or retain the state lock. */

@@ -41,6 +41,11 @@ function isProcessAlive(pid) {
   }
 }
 
+/** Probe a runtime; Windows has no process groups, so its PID is the whole identity. */
+function isRuntimeAlive(pid) {
+  return process.platform === 'win32' ? isProcessAlive(pid) : isProcessGroupAlive(pid);
+}
+
 /** Validate that cleanup only targets TAKT-owned temporary directories and a state-owned receipt. */
 export function validateDeepSeekRuntimeCleanup(stateDirectory, cleanupPaths, cleanupConfirmationPath, cleanupRoot) {
   if (!Array.isArray(cleanupPaths) || !cleanupPaths.every((path) => typeof path === 'string')) {
@@ -180,7 +185,7 @@ async function readCleanupBarrier(stateDirectory) {
 /** Clear a barrier only when every recorded process group is confirmed exited. */
 async function clearExitedCleanupBarrier(barrier) {
   if (barrier.unknownRuntime === true
-    || barrier.runtimePids.some((pid) => isProcessGroupAlive(pid) !== false)) {
+    || barrier.runtimePids.some((pid) => isRuntimeAlive(pid) !== false)) {
     return false;
   }
   try {
@@ -279,7 +284,7 @@ export async function assertDeepSeekRuntimeCreationAllowedLocked(
       throw cleanupBlockedError();
     }
 
-    const groupAlive = isProcessGroupAlive(owner.runtimePid);
+    const groupAlive = isRuntimeAlive(owner.runtimePid);
     if (groupAlive === false) {
       let cleanup;
       try {
@@ -377,7 +382,7 @@ export async function acknowledgeDeepSeekRuntimeCleanup(stateDirectory, ownerDir
       return true;
     }
 
-    if (isProcessGroupAlive(matchingOwner.runtimePid) !== false) return false;
+    if (isRuntimeAlive(matchingOwner.runtimePid) !== false) return false;
     let ownerResources;
     try {
       ownerResources = ownerCleanup(matchingOwner, stateDirectory);

@@ -336,6 +336,11 @@ export async function getReadyDeepSeekHarnessPackageDirectory(): Promise<string>
       );
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      await runPrivateFileExclusiveAsync(
+        paths.lock,
+        () => recoverDisplacedDirectory(paths, assets),
+        { timeoutMs: LOCK_TIMEOUT_MS },
+      );
     }
     const directory = await resolveCurrentDirectory(paths.current, paths.root);
     await verifyInstalledGeneration(directory, assets);
@@ -415,7 +420,10 @@ interface RecoveryJournal {
   dev: number;
   ino: number;
   targetVersion: string;
+  displacedLink?: string;
 }
+
+const DISPLACED_LINK_PATTERN = /^\.sdk-link-displaced-[a-f0-9-]+$/u;
 
 async function lstatIfExists(path: string): Promise<Awaited<ReturnType<typeof lstat>> | undefined> {
   try {
@@ -444,8 +452,15 @@ async function readRecoveryJournal(path: string): Promise<RecoveryJournal | unde
   if (state === undefined) return undefined;
   if (!state.isFile()) throw new DeepSeekHarnessInstallRequiredError();
   const journal = JSON.parse(await readFile(path, 'utf8')) as RecoveryJournal;
-  if (!Number.isSafeInteger(journal.dev) || !Number.isSafeInteger(journal.ino)
-    || !/^sdk-[a-f0-9-]+$/u.test(journal.targetVersion)) {
+  // Windows file IDs exceed Number.MAX_SAFE_INTEGER; a displaced junction is identified by
+  // its recorded name and the round-tripped lstat values, not by safe-integer arithmetic.
+  const identityValid = journal.displacedLink === undefined
+    ? Number.isSafeInteger(journal.dev) && Number.isSafeInteger(journal.ino)
+    : Number.isFinite(journal.dev) && Number.isFinite(journal.ino);
+  if (!identityValid
+    || !/^sdk-[a-f0-9-]+$/u.test(journal.targetVersion)
+    || (journal.displacedLink !== undefined
+      && (typeof journal.displacedLink !== 'string' || !DISPLACED_LINK_PATTERN.test(journal.displacedLink)))) {
     throw new DeepSeekHarnessInstallRequiredError();
   }
   return journal;
@@ -464,6 +479,11 @@ async function recoverDisplacedDirectory(
   ]);
   if (journal === undefined) {
     if (pendingState !== undefined) throw new DeepSeekHarnessInstallRequiredError();
+    return;
+  }
+  if (journal.displacedLink !== undefined) {
+    await recoverDisplacedLink(paths, journal, journal.displacedLink, pendingState, currentState);
+    await rm(journalPath);
     return;
   }
   if (pendingState !== undefined) {
@@ -492,6 +512,35 @@ async function recoverDisplacedDirectory(
     throw new DeepSeekHarnessInstallRequiredError();
   }
   await rm(journalPath);
+}
+
+/** Restore or discard a displaced SDK junction recorded before its rename. */
+async function recoverDisplacedLink(
+  paths: ReturnType<typeof getDeepSeekHarnessManagedPackagePaths>,
+  journal: RecoveryJournal,
+  displacedLinkName: string,
+  pendingState: Awaited<ReturnType<typeof lstat>> | undefined,
+  currentState: Awaited<ReturnType<typeof lstat>> | undefined,
+): Promise<void> {
+  if (pendingState !== undefined) throw new DeepSeekHarnessInstallRequiredError();
+  const displacedLink = join(paths.root, displacedLinkName);
+  const displacedState = await lstatIfExists(displacedLink);
+  if (currentState === undefined) {
+    if (displacedState === undefined || !displacedState.isSymbolicLink()) {
+      throw new DeepSeekHarnessInstallRequiredError();
+    }
+    await rename(displacedLink, paths.current);
+    return;
+  }
+  if (!currentState.isSymbolicLink()) throw new DeepSeekHarnessInstallRequiredError();
+  const current = await resolveCurrentDirectory(paths.current, paths.root);
+  const atTarget = basename(current) === journal.targetVersion;
+  const atOldLink = currentState.dev === journal.dev && currentState.ino === journal.ino;
+  if (!atTarget && !atOldLink) throw new DeepSeekHarnessInstallRequiredError();
+  if (displacedState !== undefined) {
+    if (!displacedState.isSymbolicLink()) throw new DeepSeekHarnessInstallRequiredError();
+    await rm(displacedLink, { force: true });
+  }
 }
 
 async function installLocked(paths: ReturnType<typeof getDeepSeekHarnessManagedPackagePaths>, assets: ManagedAssets, options: DeepSeekHarnessInstallOptions): Promise<void> {
@@ -573,8 +622,16 @@ async function installLocked(paths: ReturnType<typeof getDeepSeekHarnessManagedP
       } else if (!current.isSymbolicLink()) {
         throw new DeepSeekHarnessInstallRequiredError();
       } else if (windows) {
-        displacedLink = join(paths.root, `.sdk-link-displaced-${randomUUID()}`);
-        await rename(paths.current, displacedLink);
+        const nextDisplacedLink = join(paths.root, `.sdk-link-displaced-${randomUUID()}`);
+        await writeRecoveryJournal(paths, {
+          dev: current.dev,
+          ino: current.ino,
+          targetVersion: versionName,
+          displacedLink: basename(nextDisplacedLink),
+        });
+        journalWritten = true;
+        await rename(paths.current, nextDisplacedLink);
+        displacedLink = nextDisplacedLink;
       }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
@@ -585,6 +642,8 @@ async function installLocked(paths: ReturnType<typeof getDeepSeekHarnessManagedP
     if (displacedLink !== undefined) {
       await rm(displacedLink, { force: true });
       displacedLink = undefined;
+      await rm(journalPath);
+      journalWritten = false;
     }
     if (displaced) {
       await rename(displacedDirectory, join(paths.root, `sdk-recovered-${randomUUID()}`));

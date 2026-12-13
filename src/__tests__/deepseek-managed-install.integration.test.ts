@@ -1,11 +1,11 @@
 import { spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { parse, stringify } from 'yaml';
-import { chmod, copyFile, mkdir, mkdtemp, readFile, readdir, readlink, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, lstat, mkdir, mkdtemp, readFile, readdir, readlink, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { existsSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { once } from 'node:events';
 import { tmpdir } from 'node:os';
-import { delimiter, dirname, join } from 'node:path';
+import { basename, delimiter, dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -45,11 +45,13 @@ import { MANAGED_MODULES } from '../infra/managed-providers/definitions.js';
 import { persistFailedTaskRetry } from '../features/tasks/taskRetryPersistence.js';
 import { createAssistantConversationPlan } from '../features/interactive/conversationPlan.js';
 import { createSessionImageAttachmentStore } from '../features/interactive/imageAttachments.js';
+import { runPrivateFileExclusiveAsync } from '../shared/utils/private-file-lock.js';
 
-const { mockConfirm, mockSdkInvocation, afterReadlink } = vi.hoisted(() => ({
+const { mockConfirm, mockSdkInvocation, afterReadlink, failDisplacedRename } = vi.hoisted(() => ({
   mockConfirm: vi.fn().mockResolvedValue(false),
   afterReadlink: vi.fn<(path: unknown, target: unknown) => Promise<void>>().mockResolvedValue(undefined),
   mockSdkInvocation: vi.fn(() => { throw new Error('A development SDK was used without a managed installation'); }),
+  failDisplacedRename: { value: false },
 }));
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
@@ -59,6 +61,13 @@ vi.mock('node:fs/promises', async (importOriginal) => {
       const target = await actual.readlink(...args);
       await afterReadlink(args[0], target);
       return target;
+    },
+    rename: async (...args: Parameters<typeof actual.rename>) => {
+      if (failDisplacedRename.value && String(args[1]).includes('.sdk-link-displaced-')) {
+        failDisplacedRename.value = false;
+        throw Object.assign(new Error('injected displaced rename failure'), { code: 'EPERM' });
+      }
+      return actual.rename(...args);
     },
   };
 });
@@ -108,6 +117,7 @@ beforeEach(async () => {
   mockConfirm.mockReset().mockResolvedValue(false);
   afterReadlink.mockReset().mockResolvedValue(undefined);
   mockSdkInvocation.mockClear();
+  failDisplacedRename.value = false;
   temporaryRoot = await mkdtemp(join(process.cwd(), '.deepseek-managed-test-'));
   vi.stubEnv('TAKT_CONFIG_DIR', join(temporaryRoot, 'config'));
   vi.stubEnv('DSH_HOME', join(temporaryRoot, 'credential-source'));
@@ -220,19 +230,25 @@ fs.mkdirSync(protobuf, { recursive: true });
 fs.writeFileSync(path.join(protobuf, 'package.json'), JSON.stringify({ name: 'protobufjs', version: '1.0.0', main: 'index.cjs' }));
 fs.writeFileSync(path.join(protobuf, 'index.cjs'), 'module.exports = {};\\n');
 const pty = path.join('node_modules', 'node-pty');
-const nativeDir = path.join(pty, 'prebuilds', process.platform + '-' + process.arch);
+const effectivePlatform = process.env.TAKT_TEST_EFFECTIVE_PLATFORM || process.platform;
+const nativeDir = path.join(pty, 'prebuilds', effectivePlatform + '-' + process.arch);
 fs.mkdirSync(path.join(pty, 'lib'), { recursive: true });
 fs.mkdirSync(nativeDir, { recursive: true });
 fs.writeFileSync(path.join(pty, 'package.json'), JSON.stringify({ name: 'node-pty', version: '1.0.0', main: 'lib/index.js' }));
 fs.writeFileSync(path.join(pty, 'lib', 'index.js'), 'exports.spawn = () => {};\\n');
 fs.writeFileSync(path.join(pty, 'lib', 'utils.js'),
   'const fs = require("node:fs"); const path = require("node:path");\\n' +
-  'exports.loadNativeModule = () => {\\n' +
+  'exports.loadNativeModule = (name) => {\\n' +
   '  const dir = "../prebuilds/" + process.platform + "-" + process.arch;\\n' +
-  '  if (!fs.existsSync(path.resolve(__dirname, dir, "pty.node"))) throw new Error("pty.node missing");\\n' +
+  '  const file = name + ".node";\\n' +
+  '  if (!fs.existsSync(path.resolve(__dirname, dir, file))) throw new Error(file + " missing");\\n' +
   '  return { dir };\\n' +
   '};\\n');
 fs.writeFileSync(path.join(nativeDir, 'pty.node'), 'native fixture');
+if (effectivePlatform === 'win32') {
+  fs.writeFileSync(path.join(nativeDir, 'conpty.node'), 'native fixture');
+  fs.writeFileSync(path.join(nativeDir, 'conpty_console_list.node'), 'native fixture');
+}
 if (process.platform === 'darwin') {
   fs.writeFileSync(path.join(nativeDir, 'spawn-helper'), '#!/bin/sh\\nexit 0\\n', { mode: 0o755 });
 }
@@ -313,6 +329,7 @@ async function makeOldDeepSeekInstallation(): Promise<string> {
 }
 
 async function runManagedCli(args: string[], platform?: 'win32', timeoutMs = 15_000, nodeVersion?: string): Promise<{ code: number | null; output: string }> {
+  const effectivePlatform = platform ?? process.platform;
   if (args[0] === 'update') {
     const help = await runManagedCli(['--help'], platform);
     if (!/^\s+update(?:\s|\[)/mu.test(help.output)) throw new Error('takt update is not registered');
@@ -320,21 +337,21 @@ async function runManagedCli(args: string[], platform?: 'win32', timeoutMs = 15_
   const npmExecutable = join(temporaryRoot, 'npm');
   await writeFile(npmExecutable, '#!/bin/sh\nexec node "$TAKT_TEST_FAKE_NPM_SCRIPT" "$@"\n');
   await chmod(npmExecutable, 0o755);
-  const nodePath = join(temporaryRoot, 'node-without-npm', 'bin', platform === 'win32' ? 'node.exe' : 'node');
+  const nodePath = join(temporaryRoot, 'node-without-npm', 'bin', effectivePlatform === 'win32' ? 'node.exe' : 'node');
   await mkdir(dirname(nodePath), { recursive: true });
   try {
     await symlink(process.execPath, nodePath);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
   }
-  if (platform === 'win32') {
+  if (effectivePlatform === 'win32') {
     const npmCli = join(dirname(nodePath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
     await mkdir(dirname(npmCli), { recursive: true });
     await writeFile(npmCli, `require(${JSON.stringify(fakeNpmPath)});\n`);
   }
   const preload = join(temporaryRoot, 'no-bundled-npm.cjs');
   await writeFile(preload, `process.execPath = ${JSON.stringify(nodePath)};\n${platform === undefined ? ''
-    : `Object.defineProperty(process, 'platform', { value: ${JSON.stringify(platform)}, configurable: true });\n`}${nodeVersion === undefined ? ''
+    : `Object.defineProperty(process, 'platform', { value: ${JSON.stringify(platform)}, configurable: true });\nprocess.env.TAKT_TEST_EFFECTIVE_PLATFORM = ${JSON.stringify(platform)};\n`}${nodeVersion === undefined ? ''
     : `Object.defineProperty(process, 'version', { value: ${JSON.stringify(nodeVersion)}, configurable: true });\n`}`);
   const child = spawn(process.execPath, ['--require', preload, '--import', 'tsx', cliSource, ...args], {
     cwd: temporaryRoot,
@@ -395,10 +412,16 @@ steps:
 }
 
 async function useFakeNpmForCurrentProcess(): Promise<void> {
-  const nodePath = join(temporaryRoot, 'node-without-npm', 'bin', 'node');
+  const windows = process.platform === 'win32';
+  const nodePath = join(temporaryRoot, 'node-without-npm', 'bin', windows ? 'node.exe' : 'node');
   await mkdir(dirname(nodePath), { recursive: true });
   if (!existsSync(nodePath)) await symlink(nodeExecutable, nodePath);
   else expect(realpathSync(nodePath)).toBe(realpathSync(nodeExecutable));
+  if (windows) {
+    const npmCli = join(dirname(nodePath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
+    await mkdir(dirname(npmCli), { recursive: true });
+    await writeFile(npmCli, `require(${JSON.stringify(fakeNpmPath)});\n`);
+  }
   await writeFile(join(temporaryRoot, 'npm'), '#!/bin/sh\nexec node "$TAKT_TEST_FAKE_NPM_SCRIPT" "$@"\n', { mode: 0o755 });
   vi.stubEnv('PATH', `${temporaryRoot}${delimiter}${process.env.PATH ?? ''}`);
   vi.stubEnv('TAKT_TEST_FAKE_NPM_SCRIPT', fakeNpmPath);
@@ -2041,9 +2064,15 @@ steps:
     expect(second).not.toBe(first);
   });
 
+  const nativePrebuilds = `prebuilds/${process.platform}-${process.arch}`;
   const ptyFiles: Array<[string, string]> = [
     ['entry', 'lib/index.js'],
-    ['native binary', `prebuilds/${process.platform}-${process.arch}/pty.node`],
+    ...(process.platform === 'win32'
+      ? [
+        ['native binary', `${nativePrebuilds}/conpty.node`] as [string, string],
+        ['console list', `${nativePrebuilds}/conpty_console_list.node`] as [string, string],
+      ]
+      : [['native binary', `${nativePrebuilds}/pty.node`] as [string, string]]),
     ...(process.platform === 'darwin'
       ? [['spawn-helper', `prebuilds/${process.platform}-${process.arch}/spawn-helper`] as [string, string]]
       : []),
@@ -2180,6 +2209,86 @@ await installDeepSeekHarness({
     expect(recovered).toBeDefined();
     expect(await readFile(join(paths.root, recovered!, 'sentinel'), 'utf8')).toBe('original SDK');
     expect((await readdir(paths.root))).not.toContain('sdk-recovered-pending');
+  });
+
+  it.skipIf(process.platform !== 'win32')('reports the original error and keeps the SDK junction when displacing it fails', async () => {
+    await installDeepSeekHarness({ npmPath: fakeNpmPath });
+    const paths = getDeepSeekHarnessManagedPackagePaths();
+    const previous = await getReadyDeepSeekHarnessPackageDirectory();
+    failDisplacedRename.value = true;
+
+    await expect(installDeepSeekHarness({ npmPath: fakeNpmPath, force: true }))
+      .rejects.toMatchObject({ code: 'EPERM', message: 'injected displaced rename failure' });
+
+    expect(await getReadyDeepSeekHarnessPackageDirectory()).toBe(previous);
+    const entries = await readdir(paths.root);
+    expect(entries.filter((name) => name.startsWith('.sdk-link-displaced-'))).toEqual([]);
+    expect(entries).not.toContain('.sdk-recovery.json');
+  });
+
+  it.skipIf(process.platform !== 'win32')('restores a displaced SDK junction recorded in the recovery journal', async () => {
+    await installDeepSeekHarness({ npmPath: fakeNpmPath });
+    const paths = getDeepSeekHarnessManagedPackagePaths();
+    const previous = await getReadyDeepSeekHarnessPackageDirectory();
+    const current = await lstat(paths.current);
+    const displaced = join(paths.root, `.sdk-link-displaced-${randomUUID()}`);
+    await rename(paths.current, displaced);
+    await writeFile(join(paths.root, '.sdk-recovery.json'), `${JSON.stringify({
+      dev: current.dev,
+      ino: current.ino,
+      targetVersion: `sdk-${randomUUID()}`,
+      displacedLink: basename(displaced),
+    })}\n`);
+
+    expect(await getReadyDeepSeekHarnessPackageDirectory()).toBe(previous);
+    const entries = await readdir(paths.root);
+    expect(entries).not.toContain('.sdk-recovery.json');
+    expect(entries).not.toContain(basename(displaced));
+  });
+
+  it.skipIf(process.platform !== 'win32')('discards a displaced SDK junction when the published SDK matches the journal target', async () => {
+    await installDeepSeekHarness({ npmPath: fakeNpmPath });
+    const paths = getDeepSeekHarnessManagedPackagePaths();
+    const previous = await getReadyDeepSeekHarnessPackageDirectory();
+    const current = await lstat(paths.current);
+    const displaced = join(paths.root, `.sdk-link-displaced-${randomUUID()}`);
+    await symlink(previous, displaced, 'junction');
+    await writeFile(join(paths.root, '.sdk-recovery.json'), `${JSON.stringify({
+      dev: current.dev,
+      ino: current.ino,
+      targetVersion: basename(previous),
+      displacedLink: basename(displaced),
+    })}\n`);
+
+    expect(await getReadyDeepSeekHarnessPackageDirectory()).toBe(previous);
+    const entries = await readdir(paths.root);
+    expect(entries).not.toContain('.sdk-recovery.json');
+    expect(entries).not.toContain(basename(displaced));
+  });
+
+  it('waits for the installation lock before reporting a temporarily missing SDK junction', async () => {
+    await installDeepSeekHarness({ npmPath: fakeNpmPath });
+    const paths = getDeepSeekHarnessManagedPackagePaths();
+    const previous = await getReadyDeepSeekHarnessPackageDirectory();
+    const moved = join(paths.root, `.sdk-reader-race-${randomUUID()}`);
+    let release!: () => void;
+    const held = runPrivateFileExclusiveAsync(paths.lock, () => new Promise<void>((resolve) => { release = resolve; }));
+    try {
+      await rename(paths.current, moved);
+      const reader = getReadyDeepSeekHarnessPackageDirectory().then(
+        (value) => ({ value }),
+        (error: unknown) => ({ error }),
+      );
+      await delay(200);
+      await rename(moved, paths.current);
+      release();
+      await held;
+      expect(await reader).toEqual({ value: previous });
+    } finally {
+      release?.();
+      await held.catch(() => undefined);
+      if (!existsSync(paths.current) && existsSync(moved)) await rename(moved, paths.current);
+    }
   });
 
   it.each([

@@ -55,7 +55,10 @@ export async function resolveManagedNpmCommand(options: ResolveNpmOptions = {}):
   for (const directory of path.split(windows ? ';' : delimiter)) {
     if (!isAbsolute(directory)) continue;
     const candidate = join(directory, windows ? 'npm.cmd' : 'npm');
-    if (await isRunnableFile(candidate, !windows)) return { command: candidate, argsPrefix: [] };
+    if (!(await isRunnableFile(candidate, !windows))) continue;
+    if (!windows) return { command: candidate, argsPrefix: [] };
+    const pathCli = join(directory, 'node_modules', 'npm', 'bin', 'npm-cli.js');
+    if (await isRunnableFile(pathCli, false)) return { command: nodePath, argsPrefix: [pathCli] };
   }
   throw new Error('npm was not found. Add npm to PATH, then rerun `takt install <provider>`.');
 }

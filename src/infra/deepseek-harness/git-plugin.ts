@@ -10,6 +10,7 @@ import type {
   DeepSeekHarnessPluginResolution,
   ResolvedDeepSeekHarnessPlugin,
 } from './plugin-types.js';
+import { resolveManagedNpmCommand } from './npm-command.js';
 
 const execFile = promisify(execFileCallback);
 const PLUGIN_DIRECTORY_PREFIX = 'takt-deepseek-plugin-';
@@ -164,7 +165,15 @@ async function installDependencies(directory: string, signal?: AbortSignal): Pro
     throw new DeepSeekHarnessPluginResolutionError('dependency-install');
   }
   try {
-    await execFile('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', '--package-lock=false'], {
+    const npm = await resolveManagedNpmCommand();
+    await execFile(npm.command, [
+      ...npm.argsPrefix,
+      'install',
+      '--ignore-scripts',
+      '--no-audit',
+      '--no-fund',
+      '--package-lock=false',
+    ], {
       cwd: directory,
       signal,
       timeout: 300_000,
